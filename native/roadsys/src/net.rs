@@ -117,7 +117,13 @@ impl Slot {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Part { pub edge: usize, pub fwd: bool, pub s0: f64, pub s1: f64 }
+pub struct Part {
+    pub edge: usize,
+    pub fwd: bool,
+    pub s0: f64,       // lane ownership includes the link from the previous feature
+    source_s0: f64,    // mapped distances start at this feature's own first vertex
+    pub s1: f64,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sup { pub s0: f64, pub s1: f64, pub kind: u8, pub sid: u32, pub level: f64, pub depth: f64 }
@@ -144,7 +150,8 @@ pub struct Stroke {
     pub sup: Vec<Sup>,
     pub cls: i64,
     pub cls_s: String,
-    pub kmh: f64,
+    pub kmh: f64,                 // design speed, including the class fallback
+    pub posted_kmh: f64,          // fastest mapped limit on the stroke; zero if none
     pub region: usize,
     pub snap0: Option<Snap>,
     pub snap1: Option<Snap>,
@@ -444,6 +451,14 @@ fn left_off(place: &str, n: i64, w: f64) -> f64 {
     }
 }
 
+/// As lanegraph's CLASS_KMH, but only where a design speed is needed, never as evidence of a posted limit.
+fn design_kmh(s: &Seg) -> f64 {
+    if s.kmh > 0.0 && s.kmh.is_finite() { return s.kmh; }
+    match s.cls_s.as_str() {
+        "motorway" => 100.0, "trunk" => 90.0, "primary" => 70.0, "secondary" => 60.0, _ => 50.0,
+    }
+}
+
 fn mutcd_m(w: f64, kmh: f64) -> f64 {
     let s = kmh / MPH;
     if s >= 45.0 { w * s } else { w * s * s / 60.0 }
@@ -725,7 +740,7 @@ impl Net {
             side = if x < 0.0 { -1.0 } else { 1.0 };
         }
         let right = (side < 0.0) == diverge;
-        let kmh = sm.kmh;
+        let kmh = design_kmh(sm);
         let motorway = |s: &Seg| s.cls == 1 && !s.link;
         let street = !(motorway(st) && motorway(sm));
         if street && [&pt_, &pm_, &pb_].iter().any(|p| self.at_grade_end(p, AT_GRADE_M)) { return Err("at_grade"); }
@@ -1057,17 +1072,18 @@ fn strokes(net: &mut Net) {
             let s = &net.segs[ed.seg];
             let vs: Vec<usize> = if f { (ed.va..=ed.vb).collect() } else { (ed.va..=ed.vb).rev().collect() };
             let s0 = acc;
+            let mut source_s0 = acc;
             for (k, &v) in vs.iter().enumerate() {
                 let p = s.pts[v];
                 if let Some(&q) = pts.last() {
                     let l = norm(sub(p, q));
-                    if k == 0 && l < 1e-9 { continue; }
                     if l < 1e-6 { continue; }
                     acc += l;
+                    if k == 0 { source_s0 = acc; }
                 }
                 pts.push(p);
             }
-            ps.push(Part { edge: e, fwd: f, s0, s1: acc });
+            ps.push(Part { edge: e, fwd: f, s0, source_s0, s1: acc });
         }
         if pts.len() < 2 { continue; }
         let first = ps[0];
@@ -1080,8 +1096,13 @@ fn strokes(net: &mut Net) {
         let seg = &net.segs[g];
         let region = net.region[g];
         let mut cls = i64::MAX;
-        let mut kmh: f64 = 0.0;
-        for p in &ps { let s = net.seg_of_edge(p.edge); if s.cls > 0 && s.cls < cls { cls = s.cls; } if s.kmh > kmh { kmh = s.kmh; } }
+        let (mut kmh, mut posted_kmh) = (0.0_f64, 0.0_f64);
+        for p in &ps {
+            let s = net.seg_of_edge(p.edge);
+            if s.cls > 0 && s.cls < cls { cls = s.cls; }
+            kmh = kmh.max(design_kmh(s));
+            if s.kmh.is_finite() { posted_kmh = posted_kmh.max(s.kmh); }
+        }
         if cls == i64::MAX { cls = 0; }
         let line = Line::new(pts);
         // support intervals
@@ -1092,13 +1113,20 @@ fn strokes(net: &mut Net) {
             let (rs, lv) = seg_ranges(s);
             let l = Line::new(s.pts.clone());
             let (aa, ab) = (l.s[ed.va], l.s[ed.vb]);
-            let to_st = |x: f64| if p.fwd { p.s0 + (x - aa) } else { p.s0 + (ab - x) };
+            let to_st = |x: f64| p.source_s0 + if p.fwd { x - aa } else { ab - x };
+            let prev = sup.len();
             let level_at = |x: f64| lv.iter().find(|r| x >= r.0 && x <= r.1).map(|r| r.2).unwrap_or(0.0);
             for &(a, b, k) in &rs {
                 let (a2, b2) = (a.max(aa), b.min(ab));
                 if b2 - a2 < 0.5 { continue; }
                 let (x0, x1) = (to_st(a2), to_st(b2));
-                let (lo, hi) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
+                let (mut lo, hi) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
+                // Two supported features meeting at the connector also support its short link.
+                // A ground approach never moves the start or end of the mapped structure.
+                if p.source_s0 > p.s0 && lo <= p.source_s0 + 1e-6
+                    && sup[..prev].iter().rev().any(|u| u.kind == k && u.s1 >= p.s0 - 1e-6) {
+                    lo = p.s0;
+                }
                 sup.push(Sup { s0: lo, s1: hi, kind: k, sid: 0, level: level_at((a2 + b2) / 2.0), depth: if k == SUP_STRUCT { s.depth } else { 0.0 } });
             }
         }
@@ -1117,7 +1145,7 @@ fn strokes(net: &mut Net) {
         net.strokes.push(Stroke {
             uid, parts: ps, line, n0, n1, oneway: seg.dir != 0, lht, slots: Vec::new(), anchor_l: Prog::default(),
             anchor_r: Prog::default(), right_windows: Vec::new(), stations: Vec::new(), dense: Vec::new(), sup: merged,
-            cls, cls_s: seg.cls_s.clone(), kmh: if kmh > 0.0 { kmh } else { 50.0 }, region, snap0: None, snap1: None,
+            cls, cls_s: seg.cls_s.clone(), kmh, posted_kmh, region, snap0: None, snap1: None,
             cut0: 0.0, cut1: 0.0, absorbed: false, lane_scale: Vec::new(), cap_nbrs: Vec::new(), reach: 0.0, over: Vec::new(),
             area: Vec::new(), skews: Vec::new(),
         });
@@ -1371,7 +1399,7 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
             let (up, dn) = if need_walk { (net.walk(node, arm_in, FEED_M + 10.0), net.walk(node, arm_out, FEED_M + 10.0)) }
                            else { (Path { line: Line::new(vec![[0.0, 0.0]]), pieces: vec![] }, Path { line: Line::new(vec![[0.0, 0.0]]), pieces: vec![] }) };
             let (right_drv, why, feed) = net.add_side(wide, wide_fwd, narrow, &dn, &up, add, region);
-            let kmh = si_.kmh.max(so_.kmh);
+            let kmh = design_kmh(&si_).max(design_kmh(&so_));
             let w = net.lane_w(if add { pout.edge } else { pin.edge });
             let len_t = match (why, feed) {
                 ("bay", _) => mutcd_m(w * dl as f64, kmh),
@@ -1546,26 +1574,18 @@ fn xsec_slots(net: &mut Net, parts: &[Part], oneway: bool, slots: &mut Vec<Slot>
     }
 }
 
-/// m of clearance under a structure over lower road seg at its arc fraction x (M5, the user 2026-11-24: "use real when
-/// can"): its height limit there (a maxheight sign, + SIGN_MARGIN_M; within SIGN_MIN_M..SIGN_MAX_M, roads.road_sign_at's
-/// range), else the unsigned clearance its class keeps (roads.LOWER_CLEAR_M, the 2026-11-17 clearance study): main
-/// roads by country (US 16 ft, UK 16 ft 6 in, Germany 4.50 + 0.20 m, France 4.75 m, Canada 5.0 m, Japan 4.5 m), other
-/// public roads 4.5 m (France 4.3 m, the UK and Canada their main roads'), service roads and tracks 4.0 m, foot, cycle
-/// and bridle ways 2.5 m. (Was today's 6.15 m headroom over every road: decks lifted over farm tracks 1.7 m too high.)
+/// Free space under the soffit, not the height of the deck surface. A local height sign takes precedence
+/// over the unsigned truck envelope. Tracks, service roads and non-motor routes keep their smaller gauges.
 pub fn clearance_of(seg: &Seg, x: f64) -> f64 {
     if let Some(h) = seg.maxh.iter().filter(|m| x >= m.0 - 1e-6 && x <= m.1 + 1e-6 && m.2 >= SIGN_MIN_M && m.2 <= SIGN_MAX_M)
         .map(|m| m.2).fold(None, |a: Option<f64>, h| Some(a.map_or(h, |a| a.min(h)))) {
         return h + SIGN_MARGIN_M;
     }
-    let c = seg.code.to_ascii_uppercase();
-    let main = |c: &str| match c { "CA" => 5.0, "DE" => 4.7, "FR" => 4.75, "GB" => 5.03, "JP" => 4.5, "NL" => 4.5, _ => 4.9 };
     let cls = seg.cls_s.as_str();
-    let base = cls.strip_suffix("_link").unwrap_or(cls);
-    match base {
-        "motorway" | "trunk" | "primary" => main(&c),
+    match cls.strip_suffix("_link").unwrap_or(cls) {
         "service" | "track" => 4.0,
         "footway" | "path" | "cycleway" | "pedestrian" | "bridleway" | "steps" | "corridor" => 2.5,
-        _ => match c.as_str() { "GB" => 5.03, "CA" => 5.0, "DE" => 4.7, "FR" => 4.3, "JP" => 4.5, _ => 4.5 },
+        _ => TODAY_HEADROOM_M,
     }
 }
 
@@ -1577,7 +1597,8 @@ fn seg_at(net: &Net, si: usize, s: f64) -> (&Seg, f64) {
     let seg = &net.segs[ed.seg];
     let l = Line::new(seg.pts.clone());
     let (aa, ab) = (l.s[ed.va], l.s[ed.vb]);
-    let x = if p.fwd { aa + (s - p.s0) } else { ab - (s - p.s0) };
+    let along = (s - p.source_s0).max(0.0);
+    let x = if p.fwd { aa + along } else { ab - along };
     let len = l.len();
     (seg, if len > 0.0 { clampf(x / len, 0.0, 1.0) } else { 0.0 })
 }

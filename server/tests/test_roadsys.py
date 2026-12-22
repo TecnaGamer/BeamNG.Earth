@@ -175,25 +175,19 @@ class SquareTest(unittest.TestCase):
         zb = float(fast._ef.roadsys_blend([b], pts, tans, ["m"], True)[0])
         self.assertLessEqual(zb, za + 1e-6)
 
-    def test_end_lifts_raise_a_chain_onto_its_abutments_only_so_far(self):
-        """(M3) roadsys_end_lifts: a free end under the plans' approach is lifted onto it (at most lift_max), never
-        dropped; a joint takes the harmonic blend; the binding checks its shapes."""
-        a = (np.array([[0.0, 0.0], [50.0, 0.0]]), np.array([10.0, 11.0]))
-        b = (np.array([[50.0, 0.0], [100.0, 0.0]]), np.array([11.0, 10.0]))
-        l = fast._ef.roadsys_end_lifts([a, b], [(10.6, float("nan")), (float("nan"), 9.0)], 1.0)
-        self.assertAlmostEqual(float(l[0][0]), 0.6)
-        self.assertAlmostEqual(float(l[1][1]), 0.0)
-        self.assertAlmostEqual(float(l[0][1]), float(l[1][0]))
-        l = fast._ef.roadsys_end_lifts([a, b], [(14.0, float("nan")), (float("nan"), 9.0)], 1.0)
-        self.assertAlmostEqual(float(l[0][0]), 1.0)
+    def test_deck_match_protects_the_collision_samples_on_both_sides_of_a_hold(self):
+        p = np.column_stack((np.arange(0., 101., 5.), np.zeros(21)))
+        a = (p, np.full(len(p), 20.0))
+        opts = (20.0, 20.0, 1.962)
+        lifts, ramps, short = fast._ef.roadsys_end_lifts(
+            [a], [(10., 25.)], [[42.5, 58.2]], [(60., 25.)], [(0.05, 31.3)], opts)
+        np.testing.assert_array_equal(lifts[0][8:13], 0.)
+        self.assertLess(float(lifts[0][0]), 0.)
+        self.assertGreater(float(lifts[0][-1]), 0.)
+        self.assertLessEqual(ramps[0][0], 40.0)
+        self.assertGreater(short, 8.0)
         with self.assertRaises(ValueError):
-            fast._ef.roadsys_end_lifts([a], [], 1.0)
-        # dropped onto a lower approach, back on the profile by the part's hold (a floor it holds at 25 m)
-        a3 = (np.array([[0.0, 0.0], [25.0, 0.0], [50.0, 0.0]]), np.array([10.0, 10.5, 11.0]))
-        l = fast._ef.roadsys_end_lifts([a3], [(9.0, 11.0)], float("inf"), float("inf"), [[25.0]])
-        self.assertAlmostEqual(float(l[0][0]), -1.0)
-        self.assertAlmostEqual(float(l[0][1]), 0.0)
-        self.assertAlmostEqual(float(l[0][2]), 0.0)
+            fast._ef.roadsys_end_lifts([a], [], [[]], [(0., 0.)], [(0.05, 31.3)], opts)
 
     def test_floor_points_are_the_decks_over_other_roads(self):
         """(M3) roadsys_floor_points: the motorway's floor over the street, on its own feature."""
@@ -201,6 +195,20 @@ class SquareTest(unittest.TestCase):
         got = fast._ef.roadsys_floor_points([a], [-400.0, -100.0, -200.0, 100.0])
         self.assertTrue(any(f == "m" and abs(x + 300.0) < 1.0 and abs(y) < 1.0 for x, y, f in got), got)
         self.assertFalse(any(f != "m" for _x, _y, f in got))
+        self.assertLess(min(y for x, y, f in got), -3.5)
+        self.assertGreater(max(y for x, y, f in got), 3.5)
+
+    def test_skewed_stacked_crossing_holds_each_deck_on_its_own_feature(self):
+        upper = seg("upper|0", [[-900, -450], [900, 450]], bridge=(0.45, 0.55))
+        upper[-1][-1] = (0.45, 0.55, 2.0, 2.0)
+        lower = seg("lower|0", [[-900, 0], [900, 0]], bridge=(0.45, 0.55))
+        sq = self.square([upper, lower])
+        pts = fast._ef.roadsys_floor_points([sq], [-40., -40., 40., 40.])
+        for owner in ("lower", "upper"):
+            xy = [(x, y) for x, y, f in pts if f == owner]
+            self.assertTrue(any(x < -8. for x, y in xy) and any(x > 8. for x, y in xy), pts)
+            for x, y in xy:
+                self.assertAlmostEqual(y, 0.5 * x if owner == "upper" else 0., places=6)
 
     def test_chain_heights_through_a_store(self):
         """roadsys.chain_heights on a store standing in for roads.BridgeProfiles: the deck at the squares' heights,
@@ -475,32 +483,107 @@ class EndGroundTest(unittest.TestCase):
 
 
 class KeptEndsTest(unittest.TestCase):
-    """(M5 round 8, surface 12) A short chain keeps its profile's deck end where the plans' ground past it lies in a
-    hollow, and its approach is ramped to it: the kept end's approach read along its own map feature to the first
-    junction (approach_run), the decision (kept_ends: a 32 m trunk deck, its north end's ground 2 m under its profile
-    end, 60 m of approach free: kept, a 33.3 m ramp; the same with a junction 40 m on: not), and pins_near's ramp from
-    the deck end's height at its read point back to the plans' own at the ramp's length (ramp_dz)."""
+    """A deck stays on its profile where its own approach has room. No ramp crosses a junction."""
+
+    def test_only_the_connected_approach_can_receive_a_ten_metre_ramp(self):
+        import geotiles
+        import roadsys
+        frame = geotiles.WorldFrame(0.0, 0.0)
+        store = type("Store", (), {"frame": frame, "cell_fn": staticmethod(lambda key: [])})()
+        store.elev = lambda la, lo: np.zeros_like(la)
+        key = ("bridge", 0)
+        spec = type("Spec", (), {"cls": "motorway", "width": 8.0})()
+        xy = np.column_stack((np.arange(0., 101., 5.), np.zeros(21)))
+        deck = (xy, np.full(len(xy), 10.0))
+        eps = np.array([[-0.5, 0.], [100.5, 0.]])
+        lines = [(xy, [(0., 1)], [0., 100.]),
+                 (np.array([[0., 0.], [-400., 0.]]), [(0., 1)], []),
+                 (np.array([[100., -50.], [100., 50.]]), [], [])]
+        with mock.patch.object(roadsys, "KEEP_ON", True), \
+                mock.patch.object(roadsys, "_run_lines", return_value=(lines, {"bridge": 0})):
+            lifts, kept = roadsys._match_ends(store, [key], {key: (spec, xy)}, [deck],
+                                              eps, np.zeros(2, bool), [[42.5, 55.]])
+        np.testing.assert_array_equal(lifts[0], 0.)
+        self.assertEqual(len(kept[key]), 1)
+        end, ll, dz, half = kept[key][0]
+        self.assertEqual(end, 0)
+        self.assertAlmostEqual(dz[0], 10.0, places=3)
+        self.assertEqual(dz[-1], 0.)
+        self.assertTrue(np.all(ll[:, 1] <= 0.0))
+        self.assertAlmostEqual(-frame.geodetic_to_enu(*ll[-1], 0.)[0], 300., delta=0.01)
+
+    def test_short_connector_fits_to_a_held_deck_without_a_step_at_the_portal(self):
+        import geotiles
+        import roadsys
+        frame = geotiles.WorldFrame(0., 0.)
+        store = type("Store", (), {"frame": frame, "cell_fn": staticmethod(lambda key: [])})()
+        store.elev = lambda la, lo: 56.2 - .05 * frame.geodetic_to_enu(la, lo, 0.)[0]
+        key = ("bridge", 0)
+        spec = type("Spec", (), {"cls": "motorway", "width": 14., "kmh": 100.})()
+        xy = np.column_stack((np.arange(0., 61., 2.), np.zeros(31)))
+        deck = (xy, 57.6 - .02 * xy[:, 0])
+        lines = [(xy, [(0., 1)], [0., 60.]), (np.array([[0., 0.], [-80., 0.]]), [(0., 1)], [18.])]
+        with mock.patch.object(roadsys, "KEEP_ON", True), \
+                mock.patch.object(roadsys, "_run_lines", return_value=(lines, {"bridge": 0})):
+            lifts, kept = roadsys._match_ends(store, [key], {key: (spec, xy)}, [deck],
+                                              np.array([[-.5, 0.], [60.5, 0.]]), np.zeros(2, bool), [[9., 20.]])
+        end, ll, dz, half = kept[key][0]
+        self.assertEqual(end, 0)
+        h = store.elev(*ll.T) + dz
+        self.assertAlmostEqual(h[0], 57.6 + lifts[0][0], delta=.001)
+        self.assertAlmostEqual(h[-1], 57.1, delta=.001)
+        self.assertLessEqual(np.max(abs(np.diff(h))) / 2., .0501)
+        self.assertLessEqual(np.max(abs(np.diff(h, 2))) / 4. * (100. / 3.6) ** 2, 1.999)
+
+    def test_signed_ramp_keeps_the_deck_hold_and_uses_the_road_speed_in_kmh(self):
+        import geotiles
+        import roads
+        import roadsys
+        frame = geotiles.WorldFrame(0., 0.)
+        store = type("Store", (), {"frame": frame, "cell_fn": staticmethod(lambda key: [])})()
+        store.elev = lambda la, lo: np.zeros_like(la)
+        key = ("bridge", 0)
+        xy = np.column_stack((np.arange(0., 101., 5.), np.zeros(21)))
+        def ramp(kmh, rise=3.):
+            deck = (xy, np.full(len(xy), rise))
+            sp = roads.Spec(8., "paved", False, "secondary", False, kmh=kmh)
+            ep = np.array([[-0.5, 0.], [100.5, 0.]])
+            lines = [(xy, [(0., 1)], [0., 100.]), (np.array([[0., 0.], [-400., 0.]]), [(0., 1)], [])]
+            with mock.patch.object(roadsys, "KEEP_ON", True), \
+                    mock.patch.object(roadsys, "_run_lines", return_value=(lines, {"bridge": 0})):
+                lifts, kept = roadsys._match_ends(store, [key], {key: (sp, xy)}, [deck],
+                                                  ep, np.zeros(2, bool), [[2.5]])
+            np.testing.assert_array_equal(lifts[0], 0.)
+            _end, ll, dz, _half = kept[key][0]
+            self.assertAlmostEqual(dz[0], rise, places=3)
+            self.assertEqual(dz[-1], 0.)
+            return -frame.geodetic_to_enu(*ll[-1], 0.)[0]
+        slow, unsigned, fast = ramp(40.), ramp(None), ramp(120.)
+        self.assertLess(slow, unsigned)
+        self.assertLess(unsigned, fast)
+        self.assertGreater(fast, 2. * slow)
+        self.assertGreaterEqual(fast, 1.5 * 3. / 0.04 - 0.01)
+        # On a shallow lift it is acceleration, not grade, that sets the run. Convert km/h exactly once.
+        length = ramp(120., 0.5)
+        need = np.sqrt(6. * 0.5 * (120. / 3.6) ** 2 / roadsys.RAMP_RIDE_A)
+        self.assertLessEqual(need, length)
+        self.assertLess(length, need + roadsys.RAMP_STEP_M)
 
     def test_decision_and_ramp(self):
         import roadsys
-        fast.require(roadsys.KEPT_KERNEL, "test")
         part = (np.array([[0.0, 0.0], [0.0, -32.0]]), np.array([70.0, 69.7]))
-        prm = (roadsys.KEEP_SHORT_M, roadsys.KEEP_DZ_M, roadsys.RAMP_MIN_M, roadsys.RAMP_CLEAR_M, roadsys.RAMP_RIDE_A)
-        trunk = type("Spec", (), {"cls": "trunk", "link": False, "width": 10.0})()
-        g, v = roadsys._class_grade(trunk), roadsys._class_speed(trunk)
-        self.assertEqual(g, 0.06)
-        # (130 m free: the curve's limit at 60 mph, v sqrt(6 x 2 / a) = 54 m, over the grade's 33 m)
-        got = fast._ef.roadsys_kept_ends([part], [(68.0, 69.9)], [(130.0, 130.0)], [g], [v], prm)
-        self.assertAlmostEqual(got[0][0], v * (12.0 / roadsys.RAMP_RIDE_A) ** 0.5)
-        self.assertEqual(got[0][1], 0.0, "wholly kept")
-        self.assertTrue(np.isnan(got[0][2]), "0.2 m off: lifted as before")
-        got = fast._ef.roadsys_kept_ends([part], [(68.0, 69.9)], [(60.0, 60.0)], [g], [v], prm)
-        self.assertTrue(np.isnan(got[0][0]), "a junction 60 m on: 40 m of ramp take only part of it: not kept")
-        got = fast._ef.roadsys_kept_ends([part], [(68.0, 69.9)], [(35.0, 60.0)], [g], [v], prm)
-        self.assertTrue(np.isnan(got[0][0]), "no room before the junction")
-        dz = np.asarray(fast._ef.roadsys_ramp_dz(np.array([0.0, 10.0, 33.3, 40.0]), 2.0, 33.3))
-        self.assertEqual(dz[0], 2.0)
-        self.assertTrue(0.0 < dz[1] < 2.0 and dz[2] == 0.0 and dz[3] == 0.0, dz)
+        prm = (roadsys.RAMP_MIN_M, roadsys.RAMP_CLEAR_M, roadsys.RAMP_RIDE_A)
+        limits = [(0.05, 31.3)]
+        lifts, ramps, short = fast._ef.roadsys_end_lifts(
+            [part], [(60., np.nan)], [[12.]], [(330., 0.)], limits, prm)
+        self.assertEqual(short, 0.0)
+        np.testing.assert_array_equal(lifts[0], 0.)
+        length, dz, other, _ = ramps[0]
+        self.assertEqual((length, dz, other), (300., 10., 0.))
+        vals = fast._ef.roadsys_ramp_dz(np.arange(302.), dz, length)
+        self.assertEqual(vals[0], 10.0)
+        self.assertEqual(vals[-1], 0.0)
+        self.assertLessEqual(np.abs(np.diff(vals)).max(), 0.05)
 
     def test_approach_run_stops_at_the_first_junction(self):
         import roadsys
@@ -517,7 +600,7 @@ class KeptEndsTest(unittest.TestCase):
         fast.require(roadsys.KEPT_KERNEL, "test")
         ll = np.column_stack((np.linspace(54.0, 54.0003, 18), np.full(18, 12.6)))
         arc = np.linspace(0.0, 33.36, 18)
-        entry = (ll, arc, 2.0, 33.3, 5.0)
+        entry = (ll, fast._ef.roadsys_ramp_dz(arc, 2., 33.3), 5.)
         with mock.patch.object(roadsys, "_kept_near", lambda g0, h0, g1, h1, cell_fn: [entry]):
             pins = roadsys._ramp_pins(53.9999, 12.5999, 54.0001, 12.6001, None, lambda la, lo: np.full(len(la), 68.0))
         self.assertEqual(len(pins), 1)
@@ -582,7 +665,9 @@ class StructureDepthTest(unittest.TestCase):
         self.assertEqual(roadsys.structure_depth(120.0, bt.NBI_THROUGH_TRUSS), roadsys.DEPTH_FLOOR_SYSTEM_M)
         self.assertAlmostEqual(roadsys.structure_depth(60.0, bt.NBI_DECK_TRUSS), 5.0)
         self.assertAlmostEqual(roadsys.structure_depth(8.0), 0.6)
-        self.assertAlmostEqual(roadsys.structure_depth(44.0), 2.0)
+        self.assertAlmostEqual(roadsys.structure_depth(44.0), 1.375)
+        self.assertAlmostEqual(roadsys.structure_depth(200.0), 1.8)
+        self.assertAlmostEqual(roadsys.structure_depth(44.0, bt.PLAIN), 2.0)
         self.assertAlmostEqual(roadsys.structure_depth(200.0, bt.PLAIN), 4.0)
         self.assertLess(roadsys.structure_depth(15.0), roadsys.structure_depth(60.0))
 
@@ -699,6 +784,34 @@ class PoolMetricTest(unittest.TestCase):
                 fracs.append((float(a), float(b)))
             worst = max(worst, self._worst(ll, fracs))
         self.assertLess(worst, 0.05)
+
+    def test_a_deck_in_a_later_lane_section_has_its_own_run(self):
+        import mapcells
+        import roadsys
+        ll = np.array([[0., 0.], [.001, 0.], [.002, 0.], [.003, 0.]], np.float64)
+        fr, xy = self._frame(ll)
+        ids = ["w~lanes000000000-333333333", "w~lanes333333333-1000000000", "w"]
+
+        class Layer:
+            part_off, rules = np.arange(4), {}
+            def __len__(self):
+                return len(self.ids)
+            def parts(self, i):
+                return [[(ll[:2], ll[1:], ll)[i]]]
+
+        layer = Layer()
+        layer.ids = ids
+        layer.__dict__["_tag_ranges"] = [[], [(0., .5, 1)], [(1./3, 2./3, 1)]]
+        home = mapcells.cell_of(0., .002)
+        def cell(key):
+            return layer if key == home else []
+
+        with mock.patch.object(roadsys, "_run_memo", {}):
+            for fid in (ids[1], "w"):
+                with self.subTest(fid=fid):
+                    run, path = roadsys._approach_of(cell, fr, fid, xy[2], xy[2] + [.5, 0.])
+                    self.assertAlmostEqual(run, float(xy[-1, 0] - xy[2, 0]) - .5, delta=.01)
+                    np.testing.assert_allclose(path[-1], xy[-1], atol=.01)
 
     def test_run_lines_puts_a_connector_at_its_vertex(self):
         """(Codex r259c-roadfix #3) _run_lines' connectors lie at the vertex the lane graph picks (connector_vertices),
@@ -1331,7 +1444,11 @@ class SurfaceTest(unittest.TestCase):
         self.assertEqual(np.asarray(a[1]).tobytes(), np.asarray(b[1]).tobytes())
 
     def test_ground_end_meets_the_ground(self):
-        V, T, K, F, D, feats, runs, MV, MT, MC, fallback, js = self.decks(bridge_network(), self.lines(z_end=10.4))
+        lines = self.lines(z_end=10.1)
+        # A matchable approach. A 6 m hump over 36 m has already exhausted the
+        # grade allowance; the final blend must not steepen it to reach the ground.
+        lines[0][1][1, 2] = ground(-300., 0.) + .1
+        V, T, K, F, D, feats, runs, MV, MT, MC, fallback, js = self.decks(bridge_network(), lines)
         V = np.asarray(V)
         y0 = -900.0 + 0.48 * 1800.0
         end = [p for p in V if abs(p[1] - y0) < 0.05 and abs(p[0] + 300.0) < 4.0]
@@ -1339,6 +1456,36 @@ class SurfaceTest(unittest.TestCase):
         want = float(ground(-300.0, y0 - 0.5))
         for p in end:
             self.assertAlmostEqual(p[2], want, delta=0.02)
+
+    def test_final_solid_clears_the_truck_at_the_centre_and_both_edges(self):
+        import roadsys
+        import roadmesh
+        rows = bridge_network()
+        depth = roadsys.structure_depth(44.)
+        rows[-1][-1].append((0., 1., 3., depth))
+        flat = lambda e, n: np.full_like(e, 10., dtype=np.float64)
+        sq = fast._ef.roadsys_square(table(rows), (-1, 0), flat)
+        xy = np.column_stack((np.full(19, -300.), np.linspace(-36., 36., 19)))
+        z = fast._ef.roadsys_blend([sq], xy, np.tile([0., 1.], (len(xy), 1)), ["m"] * len(xy), True)
+        fp = fast._ef.roadsys_floor_points([sq], [-400., -100., -200., 100.])
+        holds = roadsys._stations_near(xy, [(x, y) for x, y, f in fp if f == "m"], 3.)
+        lifts, _, _ = fast._ef.roadsys_end_lifts([(xy, z)], [(10., 10.)], [holds], [(0., 0.)],
+                                                   [(0.05, 31.3)], (20., 20., roadsys.RAMP_RIDE_A))
+        quad = [(-428., -128.), (-172., -128.), (-172., 128.), (-428., 128.)]
+        v, t, kind, _, depths, *_ = fast._ef.roadsys_decks(table(rows), quad, flat, [("m", np.c_[xy, z + lifts[0]])])
+        np.testing.assert_allclose(np.asarray(depths)[np.asarray(kind) != 9], depth)
+        chunk = dict(rs_face=True, fixed=True, xy=v[:, :2], deck_z=v[:, 2], T=t, deck_depth=depth)
+        p, tri, *_ = roadmesh.deck([chunk], (-300., 0., 10.), parapets=[])
+        # Every triangle intersecting the truck corridor, including those spanning between samples.
+        face = p[tri]
+        for y in (-3.5, 0., 3.5):
+            across = face[(face[:, :, 1].min(axis=1) <= y) & (face[:, :, 1].max(axis=1) >= y)]
+            self.assertGreater(len(across), 0)
+            self.assertGreaterEqual(across[:, :, 2].min(), 6.)
+        # Compare corresponding points, not the height range of the sloping deck.
+        top, bottom = face[:len(t)], face[len(t):2 * len(t), ::-1]
+        np.testing.assert_array_equal(top[:, :, :2], bottom[:, :, :2])
+        np.testing.assert_allclose(top[:, :, 2] - bottom[:, :, 2], depth, atol=1e-5)
 
     def test_hidden_chunks_are_drawn_by_neither_mesh(self):
         import roadmesh
@@ -1822,11 +1969,11 @@ class GroundStateMemoTest(unittest.TestCase):
             def __init__(self, dz):
                 self.dz = dz
 
-            def parts_published_short(self, cells, reg, m):
+            def parts_published(self, cells, reg):
                 return [("part", None, None, None, None)]
 
             def kept_of_part(self, key):
-                return [(None, np.array([[54.0, 12.6], [54.0001, 12.6]]), np.array([0.0, 11.0]), self.dz, 30.0, 4.0)]
+                return [(None, np.array([[54.0, 12.6], [54.0001, 12.6]]), np.array([self.dz, 0.]), 4.)]
 
         def decks(frame):
             made.append(frame)
@@ -1839,12 +1986,12 @@ class GroundStateMemoTest(unittest.TestCase):
                 a = roadsys._kept_near(*box, lambda k: object())
                 b = roadsys._kept_near(*box, lambda k: object())
                 self.assertEqual(len(made), 1, "a memo hit")
-                self.assertEqual([x[2] for x in a], [1.0])
+                self.assertEqual([x[1][0] for x in a], [1.0])
                 self.assertIs(a, b)
                 roadsys.set_ground_state(("lids",))
                 c = roadsys._kept_near(*box, lambda k: object())
                 self.assertEqual(len(made), 2, "the view made again")
-                self.assertEqual([x[2] for x in c], [2.0])
+                self.assertEqual([x[1][0] for x in c], [2.0])
                 self.assertTrue(all(k[-1] == ("lids",) for k in roadsys._kept_memo))
                 self.assertTrue(all(k[-1] == ("lids",) for k in roadsys._views))
         finally:

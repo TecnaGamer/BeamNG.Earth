@@ -53,8 +53,8 @@ product declares and hands them over.
       and tunnel ranges and the hand-over ends from the map's tags, roads.tag_level_ranges; a deck of the deck builder
       lengthened past them takes the profile there; under surface the deck builder and the grading take the map's
       ranges too, roads.MAPPED_RANGES: a bridge stops at its mapped end, the road goes on onto its graded approach); a
-      railway line under a structure holds a floor (rail_clearance), as a road does; a floor is the lower road's clearance (its maxheight sign, else its class's: main roads by
-      country, other public roads, service roads and tracks, foot and cycle ways; net.rs clearance_of) + the
+      railway line under a structure holds a floor (rail_clearance), as a road does; a floor is the lower road's clearance
+      (its maxheight sign, else truck headroom on through roads and smaller gauges on minor ways; net.rs clearance_of) + the
       structure's own depth (structure_depth: its design and span), the road under cut up to 5 m where that is gentler
       than lifting (one solve); twin decks one height; surface decks drawn their whole depth until the girder kits.
       Round 4 (surface, earthfast 630): the ground under a deck at most at its soffit less 0.3 m (DESIGN.md G5; native/
@@ -108,7 +108,7 @@ SHADOW = MODE == "shadow"
 SURFACE = MODE == "surface"             # (M4 surface: structures, and the decks from the road system's own faces)
 STRUCTURES = MODE in ("structures", "surface")      # (M3 structures: heights and the deck ends' hand-over, below)
 HEIGHTS = MODE in ("heights", "structures", "surface")
-FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
+FORMAT = 4                  # shadow records and disk squares: source-relative stations and posted speeds
 HEIGHTS_KERNEL = 697        # (697, tq265 friday merge: roadgen's 694 + roadfix's 695 in one native) (695, tq259: SQ_FORMAT 7, run-end owners, no moved portal, legacy per range, the 16-arm cap) (694, tq257: SQ_FORMAT 6, resolve_joint, kcases / tq) (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)  [roads-general-rule: earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; roadsys_floor_points: the crossings' own stations only, the faces' edges are not holds (tq259 r15 cut of tq238 F2))]
 STRUCTURES_KERNEL = 603     # earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
 SURFACE_KERNEL = 697        # (697: = HEIGHTS_KERNEL, friday merge) earthfast.roadsys_decks (695, tq259 round 15, Codex r259o B2: = HEIGHTS_KERNEL, surface draws over the heights solve, which already needs 695; one floor, KernelFloorTest) (685: decks over the face floors; 686: QP_FORMAT 9)  [roads-general-rule: earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9; 690: QP_FORMAT 10; 694: QP_FORMAT 11)]
@@ -368,7 +368,9 @@ def _table(cell, feats, rows):
         out["ids"].append(k)
         out["xsec"].append(_xsec_text(feats, idx) if XSEC and idx is not None else "")
         out["texts"].append((str(code or ""), spec[3], str(r["turn"] or ""), str(r["turn_bw"] or ""), str(r["place"] or "")))
-        out["nums"].append((spec[0], spec[1], float(r["kmh"]), float(r["lane_w"])))
+        # The lane graph's kmh already includes CLASS_KMH. Keep "no sign" distinct for longitudinal grades;
+        # net::design_kmh supplies those same defaults for lane geometry and design-speed curves.
+        out["nums"].append((spec[0], spec[1], float(getattr(sp, "kmh", None) or 0.), float(r["lane_w"])))
         out["ints"].append((spec[2], spec[4], int(r["cls"]), 1 if r["link"] else 0, int(r["dir"]), int(r["lanes"]),
                             int(r["lfw"]), int(r["lbw"]), int(r["region"])))
         out["ll"].append(ll[:, :2])
@@ -435,11 +437,13 @@ def _deck_depth(ll, a, b):
 # 43B; None: not matched) and the main span: a through truss, through arch, suspension, cable-stayed or movable span
 # carries its road on a floor system with the structure overhead; a deck truss stands under its road at about a tenth
 # of its span; a deck arch's crown and spandrel deck a thirtieth; girders, slabs and boxes their span / 22 (AASHTO's
-# 0.045 L), a short slab thin, a long-span flyover's girders up to 4 m.
+# 0.045 L), a short slab thin, a long-span flyover's girders up to 4 m. Without an inventory match the mapped
+# length can cover several spans. Estimate a continuous slab rather than one deep single-span girder.
 DEPTH_FLOOR_SYSTEM_M = 1.2
 DEPTH_DECK_TRUSS = (12.0, 2.0, 8.0)     # span / this, within these
 DEPTH_DECK_ARCH = (30.0, 1.0, 3.0)
 DEPTH_GIRDER = (22.0, 0.6, 4.0)
+DEPTH_ESTIMATE = (32.0, 0.6, 1.8)
 
 
 def structure_depth(span, kind=None):
@@ -449,7 +453,7 @@ def structure_depth(span, kind=None):
                 bt.NBI_BASCULE, bt.NBI_SWING):
         return DEPTH_FLOOR_SYSTEM_M
     r, lo, hi = (DEPTH_DECK_TRUSS if kind == bt.NBI_DECK_TRUSS else DEPTH_DECK_ARCH if kind == bt.NBI_DECK_ARCH
-                 else DEPTH_GIRDER)
+                 else DEPTH_ESTIMATE if kind is None else DEPTH_GIRDER)
     return round(float(min(hi, max(lo, span / r))), 4)
 
 
@@ -977,27 +981,13 @@ def _stations_near(line, pts, reach):
 
 END_PAST_M = 0.5            # m past a deck's free end its approach's ground is read (chain_heights' lift)
 DECK_HALF_MIN_M = 2.0       # m: a deck part's half width at least, for the ends on another deck (_ends_on_decks)
-# (M5 round 8, BNE_ROADSYS=surface 12, earthfast 643; road shape first) A short chain keeps its profile's deck end where
-# the plans' ground past it lies in a hollow of the elevation, and its approach is ramped to the deck instead (native/
-# roadsys endmatch.rs kept_ends / approach_run / ramp_dz; pins_near's ramps). The profile squares solve each deck within
-# its class's grades; endmatch then lifted or dropped every free end onto the plans' first stage, and over a surface
-# model's filtered embankment (0bff: a 7-9 m trench at the bridge's north end) or a scree cone over a covered section
-# (Stelvio's SS38) a 32 m deck climbed 18-20 % and a 33 m one fell 45 %. Kept: a free end alone at its node of a chain
-# KEEP_SHORT_M long at most, its ground more than KEEP_DZ_M off, with room on its approach (to the first junction or
-# structure, RAMP_MAX_M + RAMP_CLEAR_M read at most) for a ramp of |dz| / its class grade (RAMP_MIN_M at least) and
-# RAMP_CLEAR_M more: the ramp ends that far short of a junction, so the roads there (and their own pins) keep theirs.
+# Match each deck to the ground along its own connected road. Reserve the pin field's reach before
+# a junction or another structure. A 10 m change at a 5% peak grade needs 300 m of smoothstep.
 KEEP_ON = SURFACE
 KEPT_KERNEL = 649
-# (the roads built to a design grade, not their links: a track's or a path's profile follows its ground, and a 12 m
-# track deck kept at its profile over a gully stood 15 m off it, Stelvio; a motorway link's kept end at Vancouver's
-# interchange left its 4 m end 0.1 m off the ramped ground at its corners: lips over 20 mm 156 -> 176)
-KEEP_CLASSES = ("motorway", "trunk", "primary", "secondary", "tertiary")
-KEEP_SHORT_M = 60.0
-KEEP_DZ_M = 0.75
 RAMP_MIN_M = 20.0
-RAMP_CLEAR_M = 20.0         # (the pin field's reach past a road's half width: grading.PIN_TAPER_M + a lane)
-RAMP_MAX_M = 100.0         # (with RAMP_CLEAR_M: the decks the ramps are read from lie within the ceiling's own read, so
-                            # its solves serve them: at 150 m they asked chains no one else did, Springfield +53 % CPU)
+RAMP_CLEAR_M = 20.0
+RAMP_MAX_M = 320.0
 RAMP_STEP_M = 2.0
 RAMP_RIDE_A = 0.2 * 9.81    # m/s^2: a ramp's curve at its road's design speed (_class_speed) takes at most this (0.3 g: 0bff
                             # one sample over 0.5 g at 70 mph more than dev)
@@ -1013,7 +1003,7 @@ def _class_speed(spec):
 
 
 def _class_grade(spec):
-    """The class grade limit the profile squares hold a stroke to (native/roadsys prof.rs grade_limit)."""
+    """The class ceiling before the native posted-speed limit (native/roadsys prof.rs class_grade)."""
     cls = getattr(spec, "cls", None)
     link = bool(getattr(spec, "link", False))
     if link:
@@ -1031,13 +1021,14 @@ def _node_id(s):
 
 def _run_lines(cell_fn, home, frame):
     """approach_run's neighbourhood of map cell home: (lines [(points (n, 2) in frame, [(arc m, connector id)], [arc m
-    of each tagged structure or tunnel range's ends])], {feature: line index}) of every road line in the 3 x 3 cells
-    round it (each feature once: home's copy first, then the cells as str() sorts them; single-part lines only).
+    of each tagged structure or tunnel range's ends])], {section id: line index}) of every road line in the 3 x 3
+    cells round it (each section once: home's copy first, then the cells as str() sorts them; single-part lines only).
     Memoised per frame and cell; None when a cell cannot be read."""
     import dnp
     import fast
     import mapcells
     import roads
+    import roadshape
     fast.require(POOL_KERNEL, "pool_stations")
     mk = (_frame_key(frame), str(home))
     with _memo_lock:
@@ -1056,9 +1047,10 @@ def _run_lines(cell_fn, home, frame):
         if not len(feats):
             continue
         table = feats.rules.get("connectors")
-        rngs = None
         for i in range(len(feats)):
-            fid = feature(str(feats.ids[i]))
+            # Consecutive lane sections have different lines, stops and connectors. Collapsing
+            # them to the parent ID here left all but the first section without an approach.
+            fid = str(feats.ids[i]).split("|", 1)[0]
             if fid in index or int(feats.part_off[i + 1] - feats.part_off[i]) != 1:
                 continue
             ring = feats.parts(i)[0]
@@ -1088,6 +1080,12 @@ def _run_lines(cell_fn, home, frame):
             stops = sorted(set(fast._ef.pool_stations(np.ascontiguousarray(ll[:, :2], np.float64), xy, us))) if us else []
             index[fid] = len(lines)
             lines.append((xy, sorted(nodes), stops))
+    # A neighbouring cell can also supply the unsplit line. Do not count the same
+    # continuation twice at a connector, which would turn it into a junction.
+    chosen = roadshape.whole_or_sections([(i, fid) for fid, i in index.items()])
+    if len(chosen) != len(lines):
+        lines = [lines[i] for i, _ in chosen]
+        index = {fid: j for j, (_, fid) in enumerate(chosen)}
     got = (lines, index)
     with _memo_lock:
         if len(_run_memo) > 64:
@@ -1108,11 +1106,30 @@ def _approach_of(cell_fn, frame, fid, end_xy, past_xy):
     if got is None:
         return None
     lines, index = got
-    li = index.get(feature(fid))
+    sid = str(fid).split("|", 1)[0]
+    li = index.get(sid)
     if li is None:
-        return None
+        parent = feature(sid)
+        li = index.get(parent)
+        if li is None:
+            # The deck can come from the whole copy but the road graph from sections.
+            # At a section boundary, prefer the line carrying the outward sample.
+            choices = []
+            for name, j in index.items():
+                if feature(name) != parent:
+                    continue
+                line = lines[j][0]
+                if not _stations_near(line, [end_xy], HOLD_M):
+                    continue
+                run = abs(_arc_of(line, past_xy) - _arc_of(line, end_xy))
+                choices.append((-run, name, j))
+            if not choices:
+                return None
+            li = min(choices)[2]
     xy = lines[li][0]
     s_past, s_end = _arc_of(xy, past_xy), _arc_of(xy, end_xy)
+    if not _stations_near(xy, [end_xy], HOLD_M):
+        return None
     if abs(s_past - s_end) < 1e-6:
         # (the deck ends at its line's end: the walk starts there, outward, onto the line going on past it)
         L = float(np.sum(dnp.hypot(*np.diff(xy, axis=0).T)))
@@ -1135,63 +1152,84 @@ def _arc_of(xy, p):
     return float(np.r_[0.0, np.cumsum(L)][k] + t[k] * L[k])
 
 
-def _keep_ends(store, sf, ks, parts_in, plist, ep, gu):
-    """chain_heights' kept ends (KEEP_*): (the ends' ground with each kept end's set to NaN, so endmatch leaves it at the
-    profile's height; {part key: [(end 0 / 1, its approach's ramp line [(lat, lon)] from its read point, the line's arc
-    m, the deck end's height less the ground there, ramp m, the deck's half width)]}). Only a chain KEEP_SHORT_M long at most reads its
-    ends' approaches (_approach_of); the rule itself is native/roadsys endmatch.rs kept_ends."""
+def _match_ends(store, ks, parts, plist, ep, on_deck, holds):
+    """Match deck ends and publish the complementary ramps on the very lines that provided the ground."""
     import dnp
     import fast
-    kept = {}
-    total = sum(float(np.sum(dnp.hypot(*np.diff(xy, axis=0).T))) for xy, _z in plist)
-    if not total <= KEEP_SHORT_M:
-        return gu, kept
-    zend = np.array([v for _xy, z in plist for v in (float(z[0]), float(z[-1]))], np.float64)
-    runs, appr = [], {}
-    for i, k in enumerate(ks):
-        r = [float("nan"), float("nan")]
-        if getattr(parts_in[k][0], "cls", None) not in KEEP_CLASSES or bool(getattr(parts_in[k][0], "link", False)):
-            runs.append((r[0], r[1]))
+    fast.require(KEPT_KERNEL, "roadsys_end_lifts")
+    sf = store.frame
+    runs = np.zeros((len(ks), 2))
+    approaches = {}
+    if KEEP_ON:
+        for i, k in enumerate(ks):
+            xy = plist[i][0]
+            for e in (0, 1):
+                j = 2 * i + e
+                if on_deck[j]:
+                    continue
+                got = _approach_of(store.cell_fn, sf, k[0] if isinstance(k, tuple) else k,
+                                   xy[0] if e == 0 else xy[-1], ep[j])
+                if got is None or got[0] <= 0.0:
+                    continue
+                pts = np.asarray(got[1], np.float64)
+                runs[i, e] = got[0]
+                ep[j] = pts[0]
+                approaches[i, e] = pts
+    la, lo, _ = sf.enu_to_geodetic(ep[:, 0], ep[:, 1], 0.0)
+    la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+    g = np.asarray(store.elev(la, lo), np.float64).reshape(-1)
+    gu = np.asarray(sf.geodetic_to_enu(la, lo, g)[2], np.float64)
+    valid = ~on_deck & np.isfinite(gu)
+    if KEEP_ON:
+        valid &= runs.ravel() > 0.0
+    ends = np.where(valid, gu, np.nan).reshape(-1, 2)
+    limits = [(_class_grade(parts[k][0]), _class_speed(parts[k][0])) for k in ks]
+    kmh = [float(getattr(parts[k][0], "kmh", None) or 0.) for k in ks]
+    lifts, ramps, short = fast._ef.roadsys_end_lifts(plist, [tuple(p) for p in ends], holds,
+                                                     [tuple(p) for p in runs], limits,
+                                                     (RAMP_MIN_M, RAMP_CLEAR_M, RAMP_RIDE_A), kmh)
+    kept, unresolved = {}, 0.
+    for (i, e), pts in approaches.items():
+        ramp, dz = ramps[i][2 * e:2 * e + 2]
+        xy, z = plist[i]
+        j, nb = (0, 1) if e == 0 else (-1, -2)
+        top = z[j] + lifts[i][j]
+        gap = top - ends[i, e]
+        if not np.isfinite(gap):
             continue
-        for e in (0, 1):
-            g = float(gu[2 * i + e])
-            if np.isfinite(g) and abs(g - zend[2 * i + e]) > KEEP_DZ_M:
-                xy = plist[i][0]
-                got = _approach_of(store.cell_fn, sf, k[0] if isinstance(k, tuple) else k, xy[0] if e == 0 else xy[-1],
-                                   ep[2 * i + e])
-                if got is not None:
-                    r[e] = float(got[0])
-                    appr[(i, e)] = np.asarray(got[1], np.float64)
-        runs.append((r[0], r[1]))
-    if not appr:
-        return gu, kept
-    fast.require(KEPT_KERNEL, "roadsys_kept_ends")
-    ramps = fast._ef.roadsys_kept_ends(plist, [(float(gu[2 * i]), float(gu[2 * i + 1])) for i in range(len(ks))], runs,
-                                       [_class_grade(parts_in[k][0]) for k in ks],
-                                       [_class_speed(parts_in[k][0]) for k in ks],
-                                       (KEEP_SHORT_M, KEEP_DZ_M, RAMP_MIN_M, RAMP_CLEAR_M, RAMP_RIDE_A))
-    gu = np.array(gu, np.float64, copy=True)
-    for i, k in enumerate(ks):
-        for e in (0, 1):
-            ramp, lift = float(ramps[i][2 * e]), float(ramps[i][2 * e + 1])
-            if not np.isfinite(ramp) or (i, e) not in appr:
+        # The junction/structure at the far end stays fixed. On a connector too
+        # short for the usual clear margin, a new *absolute* profile can still fit.
+        link = (short > 0.00005 and abs(gap - dz) > 0.00005
+                and 2 * RAMP_STEP_M <= runs[i, e] < RAMP_MIN_M + RAMP_CLEAR_M)
+        if ramp <= 0. and not link:
+            unresolved = max(unresolved, abs(gap))
+            continue
+        arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pts, axis=0).T))]
+        if not link:
+            cut = int(np.searchsorted(arc, ramp, side="left")) + 1
+            pts, arc = pts[:cut], arc[:cut]
+        la, lo, _u = sf.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+        ll = np.ascontiguousarray(np.column_stack((la, lo)), np.float64)
+        if link:
+            h = np.asarray(store.elev(la, lo), np.float64)
+            ground = np.ascontiguousarray(sf.geodetic_to_enu(la, lo, h)[2], np.float64)
+            ds = float(dnp.hypot(*(xy[j] - xy[nb])))
+            tangent = (top - z[nb] - lifts[i][nb]) / max(ds, 1e-6)
+            delta = fast._ef.roadsys_link_dz(arc, ground, top, tangent, limits[i], kmh[i], RAMP_RIDE_A)
+            if delta is None:
+                unresolved = max(unresolved, abs(gap))
                 continue
-            pts = appr[(i, e)]
-            arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pts, axis=0).T))]
-            cut = arc <= ramp + RAMP_STEP_M + 1e-9
-            pts, arc = pts[cut], np.ascontiguousarray(arc[cut])
-            if len(pts) < 2:
-                continue
-            la, lo, _u = sf.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-            ll = np.ascontiguousarray(np.column_stack((np.asarray(la, np.float64), np.asarray(lo, np.float64))))
-            # (the end brought by the lift alone, endmatch's ground there its height so moved; the ramp the rest)
-            to = round(float(zend[2 * i + e]) + lift, 4)
-            kept.setdefault(k, []).append((e, ll, arc, round(to - float(gu[2 * i + e]), 4), ramp,
-                                           _half_width(parts_in[k])))
-            gu[2 * i + e] = to
+        else:
+            delta = fast._ef.roadsys_ramp_dz(arc, round(dz, 4), ramp)
+            unresolved = max(unresolved, abs(gap - dz))
+        k = ks[i]
+        kept.setdefault(k, []).append((e, ll, np.round(delta, 4), _half_width(parts[k])))
+    if unresolved > 0.05:
+        log.debug("roadsys: %.2f m of deck end mismatch beyond available approach and deck run", unresolved)
     with _memo_lock:
         STATS["kept_ends"] = STATS.get("kept_ends", 0) + sum(len(v) for v in kept.values())
-    return gu, kept
+        STATS["end_short_max_m"] = max(STATS.get("end_short_max_m", 0.0), unresolved)
+    return lifts, kept
 
 
 def _half_width(part):
@@ -1233,16 +1271,20 @@ def chain_heights(store, comp, parts, ground_ll=None):
     fast.require(HEIGHTS_KERNEL, "roadsys_blend")
     t0 = time.perf_counter()
     parts_in = parts
-    keys, seen = [], set()
-    for k in sorted(comp, key=str):     # (one deck kept twice under two part keys: once, the first key's)
+    keys, seen, copies = [], {}, {}
+    for k in sorted(comp, key=str):
         v = parts.get(k)
         if v is None or len(v[1]) < 2:
             continue
-        xy = np.asarray(v[1], np.float64)[:, :2]
-        sig, rsig = np.round(xy, 2).tobytes(), np.round(xy[::-1], 2).tobytes()
-        if sig in seen or rsig in seen:
+        # Identical XY is not enough: two stacked features can have the same plan line.
+        feat = feature(k[0] if isinstance(k, tuple) else k)
+        xy = np.round(np.asarray(v[1], np.float64)[:, :2], 2)
+        sig = (feat, xy.tobytes())
+        if sig in seen:
+            copies[k] = seen[sig]
             continue
-        seen.add(sig)
+        seen[sig] = (k, False)
+        seen.setdefault((feat, xy[::-1].tobytes()), (k, True))
         keys.append(k)
     with _memo_lock:
         STATS["chains"] += 1
@@ -1282,11 +1324,7 @@ def chain_heights(store, comp, parts, ground_ll=None):
         out[k] = np.asarray(sf.geodetic_to_enu(la, lo, z)[2], np.float64)
     kept_ends = {}
     if not bad and out:
-        # (M3: the chain brought onto its abutments' ground, the plans' first stage just past each free end (their
-        # approach fills), lifted or dropped; a drop reaches no further than the part's nearest floor over another road
-        # (its holds), so the floors the profile met stay met; native/roadsys endmatch.rs. The terrain targets leave the
-        # approaches to the plans, pins_near)
-        ks = [k for k in keys if k in out]
+        ks = keys
         plist, ends_ll = [], []
         for k in ks:
             xy = np.asarray(parts_in[k][1], np.float64)[:, :2]
@@ -1296,37 +1334,25 @@ def chain_heights(store, comp, parts, ground_ll=None):
                 n = float(np.sqrt(d[0] * d[0] + d[1] * d[1]))
                 ends_ll.append(a + (d / n if n > 1e-9 else 0.0) * END_PAST_M)
         ep = np.asarray(ends_ll, np.float64)
-        la, lo, _ = sf.enu_to_geodetic(ep[:, 0], ep[:, 1], 0.0)
-        la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
-        g = np.asarray(store.elev(la, lo), np.float64).reshape(-1)
-        gu = np.asarray(sf.geodetic_to_enu(la, lo, g)[2], np.float64)
-        gu = np.where(np.isfinite(gu), gu, np.nan)
         # (M5: an end whose approach point lies on another deck of the chain is no abutment: the deck goes on there
         # (two parts of one viaduct a metre or two apart, past endmatch's JOIN_M), so no ground is read for it. The
         # ground under the next deck brought a viaduct's joint down to the floor of the valley: an 8 m V, railramp)
         others = [(k, np.asarray(parts_in[k][1], np.float64)[:, :2], _half_width(parts_in[k]))
                   for k in keys]
         on_deck = _ends_on_decks(ep, [k for k in ks for _ in (0, 1)], others)
-        gu = np.where(on_deck, np.nan, gu)
-        # (688, tq240: a free end's abutment ground is the plans', undug. 687 took off it the dig the profile gives a
-        # floor's lower road there (square.rs dig_at; the binding roadsys_end_digs, removed in 689); a partial dig brought whole decks 0.4-0.6 m
-        # down onto the lanes of other decks under them (seal: envelope 82 -> 227 m2). The end's dug ground waits for a
-        # level-aware on-deck test, APPROACH-GROUND-DESIGN.md S2)
-        # (M5 round 8: the ends a short chain keeps at its profile's heights, their approaches ramped to them: KEEP_*)
-        if KEEP_ON:
-            gu, kept_ends = _keep_ends(store, sf, ks, parts_in, plist, ep, gu)
-        # (the floors each part holds over other roads, its holds: a dropped end comes back to the profile by its nearest)
+        # Hold the crossing footprint on the corresponding feature, not a nearby or stacked road.
         # ((695, tq259 own pass, Codex r259-roadfix #1) floor_points lie on the knots' chord, matched to the deck part's
         # pool line within HOLD_M: a hold matches a deck part of its own feature, so its stroke is a structure stroke,
         # knotted every deck.rs KNOT_M 1 m: the chord is at most 0.5 m off the line (square.rs chord_slack), under HOLD_M)
         fp = fast._ef.roadsys_floor_points(sqs, [box[0] - 5.0, box[1] - 5.0, box[2] + 5.0, box[3] + 5.0])
         holds = []
-        for k in ks:
-            d = decks[keys.index(k)]
+        by_feature = {}
+        for x, y, f in fp:
+            by_feature.setdefault(f, []).append((x, y))
+        for k, d in zip(ks, decks):
             feat = feature(k[0] if isinstance(k, tuple) else k)
-            holds.append(_stations_near(d, [(x, y) for x, y, f in fp if f == feat], HOLD_M))
-        lifts = fast._ef.roadsys_end_lifts(plist, [(float(gu[2 * i]), float(gu[2 * i + 1])) for i in range(len(ks))],
-                                           float("inf"), float("inf"), holds)
+            holds.append(_stations_near(d, by_feature.get(feat), HOLD_M))
+        lifts, kept_ends = _match_ends(store, ks, parts_in, plist, ep, on_deck, holds)
         for k, lf in zip(ks, lifts):
             out[k] = np.asarray(out[k], np.float64) + np.round(np.asarray(lf, np.float64), 4)
     if bad:
@@ -1335,21 +1361,10 @@ def chain_heights(store, comp, parts, ground_ll=None):
         log.debug("roadsys heights: chain %s: %d deck vertices on no structure of their feature: today's heights",
                   min(comp, key=str), bad)
         return None
-    kept = {}
-    for k in keys:
-        xy = np.asarray(parts[k][1], np.float64)[:, :2]
-        kept.setdefault(np.round(xy, 2).tobytes(), (k, False))
-        kept.setdefault(np.round(xy[::-1], 2).tobytes(), (k, True))
-    for k in comp:          # (a deck kept twice under two part keys: the first key's heights, its way round)
-        v = parts.get(k)
-        if k in out or v is None or len(v[1]) < 2:
-            continue
-        got2 = kept.get(np.round(np.asarray(v[1], np.float64)[:, :2], 2).tobytes())
-        if got2 is not None:
-            z = out[got2[0]]
-            out[k] = z[::-1].copy() if got2[1] else z.copy()
-            if got2[0] in depth:
-                depth[k] = depth[got2[0]]
+    for k, (src, reverse) in copies.items():
+        out[k] = out[src][::-1].copy() if reverse else out[src].copy()
+        if src in depth:
+            depth[k] = depth[src]
     import hashlib
     h = hashlib.sha256()
     for k in sorted(out, key=str):
@@ -1360,9 +1375,8 @@ def chain_heights(store, comp, parts, ground_ll=None):
     for k in sorted(depth, key=str):
         h.update(str(k).encode() + np.float64(depth[k]).tobytes())
     for k in sorted(kept_ends, key=str):
-        for e, ll, arc, dz0, ramp, half in kept_ends[k]:
-            h.update(str(k).encode() + np.array([e, dz0, ramp, half], np.float64).tobytes() + ll.tobytes()
-                     + arc.tobytes())
+        for e, ll, dz, half in kept_ends[k]:
+            h.update(str(k).encode() + np.array([e, half], np.float64).tobytes() + ll.tobytes() + dz.tobytes())
     return {"deck_z": out, "depth": depth, "pins": [], "digest": h.hexdigest()[:16], "knots": [],
             "squares": [s.info()[2] for s in sqs], "kept": kept_ends}
 
@@ -1516,33 +1530,28 @@ RAMP_SNAP_M = 64.0          # m: the grid a query's box is snapped out to for it
 
 def _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll):
     """(M5 round 8) The kept deck ends' approach ramps (KEEP_*) whose lines come into the box (degrees, grown by the
-    caller's reach) as pins_near's pins: each whole (the same whichever query asks), its change native/roadsys
-    endmatch.rs ramp_dz along its arc (the deck end's height at its read point, back to the plans' own at its ramp's
-    length), its height today the plans' first stage there, the deck's half width, fade and share 1 (_kept_near: the
-    kept ends of the chains near the box)."""
-    import fast
+    caller's reach) as pins_near's pins. The chain publishes the changes at every station, including on short
+    links between structures. Every query reads the same whole ramp against its first-stage ground."""
     found = [f for f in _kept_near(g0, h0, g1, h1, cell_fn)
              if not (f[0][:, 0].max() < g0 or f[0][:, 0].min() > g1 or f[0][:, 1].max() < h0 or f[0][:, 1].min() > h1)]
     if not found:
         return []
-    fast.require(KEPT_KERNEL, "roadsys_ramp_dz")
     t = np.asarray(today_ll(np.concatenate([f[0][:, 0] for f in found]), np.concatenate([f[0][:, 1] for f in found])),
                    np.float64)
     out, k = [], 0
-    for ll, arc, dz0, ramp, half in found:
+    for ll, dz, half in found:
         tt = t[k:k + len(ll)]
         k += len(ll)
-        dz = np.asarray(fast._ef.roadsys_ramp_dz(arc, float(dz0), float(ramp)), np.float64)
         if not np.isfinite(tt).all():
             continue
         one = np.ones(len(ll))
-        out.append((np.ascontiguousarray(ll[:, 0]), np.ascontiguousarray(ll[:, 1]), np.round(dz, 4), np.round(tt, 4),
+        out.append((np.ascontiguousarray(ll[:, 0]), np.ascontiguousarray(ll[:, 1]), dz, np.round(tt, 4),
                     float(half), one, one))
     return out
 
 
 def _kept_near(g0, h0, g1, h1, cell_fn):
-    """[(ramp line [(lat, lon)], its arc m, dz at its read point, ramp m, half width)] of the kept deck ends of the
+    """[(ramp line [(lat, lon)], dz at its stations, half width)] of the kept deck ends of the
     bridge chains whose decks come within a ramp's reach of the box (degrees): every one whose ramp can reach into it,
     whatever the box (a kept end is its chain's alone), from the decks published round it (ChainView.kept_of_part, the
     box's region's view; its box snapped out to RAMP_SNAP_M and grown by the ramps' reach: only the chains there are
@@ -1578,10 +1587,10 @@ def _kept_near(g0, h0, g1, h1, cell_fn):
     with revisit.scope() as rd:
         try:
             cells = [cell_fn(k) for k in keys]
-            for key, _spec, _xy, _z, _lon in view.parts_published_short(cells, reg, KEEP_SHORT_M + 10.0):
-                for _e, ll, arc, dz0, ramp, half in view.kept_of_part(key):
-                    kk = (ll.tobytes(), arc.tobytes(), float(dz0), float(ramp), float(half))
-                    out.setdefault(kk, (ll, arc, float(dz0), float(ramp), float(half)))
+            for key, _spec, _xy, _z, _lon in view.parts_published(cells, reg):
+                for _e, ll, dz, half in view.kept_of_part(key):
+                    kk = (ll.tobytes(), dz.tobytes(), float(half))
+                    out.setdefault(kk, (ll, dz, float(half)))
         except Exception as ex:             # (no ramps rather than no ground: not kept)
             (log.debug if isinstance(ex, OSError) else log.warning)("roadsys ramps: %s: %s", type(ex).__name__, ex)
             revisit.fault()
@@ -2517,14 +2526,15 @@ def deck_tops(frame, exact, bridges, country, end_box, features):
     elif isinstance(r, str):
         out = (r,)
     else:
-        V, T, K, bounds = r
+        V, T, bounds = r
         quad = getattr(exact, "quad", bounds)
-        sel = ~np.isin(K, (K_STRIP, K_MEDIAN))
-        if not sel.any():
+        # roadmesh.deck includes the widened edge strips and median in the colliding
+        # slab. Only the painted skin omits them. Seat the whole physical top.
+        if not len(T):
             out = ("none",)
         else:
             uv = np.zeros((len(V), 2), np.float64)
-            xyz, _uv, clipped, _src = fast._ef.clip_tris_convex(np.ascontiguousarray(V), uv, np.ascontiguousarray(T[sel]),
+            xyz, _uv, clipped, _src = fast._ef.clip_tris_convex(np.ascontiguousarray(V), uv, np.ascontiguousarray(T),
                                                                 np.ascontiguousarray(quad), True)
             out = ("ok", np.asarray(xyz, np.float64), np.asarray(clipped, np.int64))
     return (*out, raw.get("chains", ""))
@@ -2664,8 +2674,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
             chains.update(repr((fid, shape)).encode())
             chains.update(digest)
         raw_out["chains"] = chains.hexdigest()
-        raw_out["raw"] = (np.asarray(V, np.float64), np.asarray(T, np.int64), np.asarray(K, np.int64),
-                          np.asarray(quad, np.float64))
+        raw_out["raw"] = (np.asarray(V, np.float64), np.asarray(T, np.int64), np.asarray(quad, np.float64))
     with _memo_lock:
         DECK_STATS["built"] += 1
         DECK_STATS["cells"] += ncells

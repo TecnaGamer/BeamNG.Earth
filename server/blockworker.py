@@ -2395,6 +2395,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     P.dmesh = roadmeshmod.deck(chunks, (x0, y0, 0.0), _piers, ctx, _beams, ground=cover,
                                parapets=parapets, low_parapet_decks=low_parapet_decks, pads=pads)
     mark("deck_mesh")
+    P.ground_guard = (roadsmod._ground_waterguard(frame, cover, drawn, q, cells, drive)
+                      if cover and getattr(_s, "sea", None) is not None else None)
     import fences
     try:                            # the mapped stone walls (GitHub #938), in the retaining walls' stone
         rwalls = rwalls + fences.stone_walls(frame, infra_fn, box, elev, roads=near_roads)
@@ -2632,7 +2634,8 @@ def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, 
                               signs=P.signs, custom_entries=P.custom_entries, wells=P.wells, bld_none=bool(buildings),
                                barrier_mesh=P.barrier_mesh, barrier_chunks=P.barrier_chunks, turbines=P.turbines, towns=P.town_faces,
                                walk_ground=lambda x, y: roadmeshmod.drawn_ground(frame, P.drawn, np.c_[x, y], q),
-                               speed_traps=P.speed_traps, bus_col=P.bus_col, cliff_mesh=P.cliff) + (P.fuel_pads, P.fuel_tried)
+                               speed_traps=P.speed_traps, bus_col=P.bus_col, cliff_mesh=P.cliff,
+                               water_frame=frame, ground_guard=P.ground_guard) + (P.fuel_pads, P.fuel_tried)
     mark("write")
     return out
 
@@ -2782,7 +2785,8 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
                                    barrier_chunks=getattr(P, "barrier_chunks", ()),
                                    turbines=getattr(P, "turbines", ()), towns=getattr(P, "town_faces", None),
                                    speed_traps=getattr(P, "speed_traps", ()), bus_col=getattr(P, "bus_col", None),
-                                   cliff_mesh=getattr(P, "cliff", None))
+                                   cliff_mesh=getattr(P, "cliff", None), water_frame=tile.frame,
+                                   ground_guard=getattr(P, "ground_guard", None))
         with open(os.path.join(tmpdir, f"roads_0_{tile}_None.json"), encoding="utf-8") as f:
             data = json.loads(f.read())
         files = roadsmod.shape_files(0, tile, None)
@@ -3466,14 +3470,17 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
 
     local = isinstance(wear, dict) and wear.get("local_skin")
     if mesh is not None:
-        roadmeshmod.write(os.path.join(out_dir, names["road"]), mesh, materials=local_names(mesh[3]) if local else None)
+        # The ground or the separate deck supports both skins. A bottom spanning
+        # the outline can cut across the lanes above a sag or a banked bend.
+        roadmeshmod.write(os.path.join(out_dir, names["road"]), mesh, close=False,
+                          materials=local_names(mesh[3]) if local else None)
         data["road"] = {"shape": f"{vfs_dir}/{names['road']}", "pos": list(origin)}
         # the puddles (roadwear.puddle_chunks): a mesh of their own, draped as the road's, which the mod draws only
         # while the ground is wet (roads.lua setPuddles)
         pmesh = roadmeshmod.build(frame, chunks, elev, origin, lift, clip=bbox, follow=True, q=q, drawn=drawn,
                                   clip_poly=quad, puddles=True) if any(c.get("puddle") for c in chunks) else None
         if pmesh is not None:
-            roadmeshmod.write(os.path.join(out_dir, names["puddle"]), pmesh)
+            roadmeshmod.write(os.path.join(out_dir, names["puddle"]), pmesh, close=False)
             # (with the spots the mod's aquaplaning looks the tyres up in: roadwear.puddle_spots)
             data["puddle"] = {"shape": f"{vfs_dir}/{names['puddle']}", "pos": list(origin),
                               "spots": roadwear.puddle_spots(chunks, pmesh, origin)}

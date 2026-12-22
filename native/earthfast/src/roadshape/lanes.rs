@@ -334,6 +334,19 @@ impl Main<'_> {
     fn at(&self, s: f64) -> (P2, P2) {
         if s < 0.0 { let (p, t) = self.up.at(-s); (p, [-t[0], -t[1]]) } else { self.dn.at(s) }
     }
+    /// The two arms share a connector ID, not necessarily a position. Lane placement can
+    /// move one centre line by half a lane. Ease that displacement with the edge offset;
+    /// otherwise one pair of rows takes the whole sideways step and the shoulders fold.
+    fn row_at(&self, s: f64, shift: f64) -> (P2, P2) {
+        let (mut p, t) = self.at(s);
+        if s.abs() < 0.5 * shift {
+            let d = sub(self.dn.p[0], self.up.p[0]);
+            let u = quintic(0.5 + s / shift) - if s < 0.0 { 0.0 } else { 1.0 };
+            p[0] += d[0] * u;
+            p[1] += d[1] * u;
+        }
+        (p, t)
+    }
     fn lo(&self) -> f64 { -self.up.len() }
     fn hi(&self) -> f64 { self.dn.len() }
 }
@@ -396,7 +409,7 @@ fn rows_json(m: &Main, an: &Anchor, left_anchor: bool, strips: &Strips, s_lo: f6
     let mut first = true;
     let mut unordered = false;
     loop {
-        let (p, tg) = m.at(s);
+        let (p, tg) = m.row_at(s, shift);
         let nrm = [-tg[1], tg[0]];
         let a = an.at(s, shift);
         let ws: Vec<f64> = strips.w.iter().map(|f| { let v = f(s); if v > 0.0 { v } else { 0.0 } }).collect();
@@ -872,7 +885,7 @@ fn add_drop_events(c: &Ctx, n: usize) -> Vec<String> {
         let lo_s = { let v = t0 - margin; if v < main.lo() { main.lo() } else { v } };
         let hi_s = { let v = t1 + margin; if v > main.hi() { main.hi() } else { v } };
         let rows = if two_way {
-            two_way_rows(&main, &strips, lo_s, hi_s, c.prm[P_OUT], &mut flags)
+            two_way_rows(&main, &strips, lo_s, hi_s, c.prm[P_OUT], c.prm[P_SHIFT], &mut flags)
         } else {
             rows_json(&main, &an, right, &strips, lo_s, hi_s, c.prm[P_OUT], c.prm[P_SHIFT], &mut flags)
         };
@@ -893,13 +906,14 @@ fn add_drop_events(c: &Ctx, n: usize) -> Vec<String> {
 fn n_vertex(c: &Ctx, n: usize) -> (usize, usize) { c.rows[n][0] }
 
 /// A two-way road's rows: its boundaries centred on its mapped line (t_0 = W / 2, then down by each lane).
-fn two_way_rows(m: &Main, strips: &Strips, s_lo: f64, s_hi: f64, step: f64, flags: &mut Vec<&'static str>) -> String {
+fn two_way_rows(m: &Main, strips: &Strips, s_lo: f64, s_hi: f64, step: f64, shift: f64,
+                flags: &mut Vec<&'static str>) -> String {
     let mut out = String::new();
     let mut s = s_lo;
     let mut first = true;
     let mut unordered = false;
     loop {
-        let (p, tg) = m.at(s);
+        let (p, tg) = m.row_at(s, shift);
         let nrm = [-tg[1], tg[0]];
         let ws: Vec<f64> = strips.w.iter().map(|f| { let v = f(s); if v > 0.0 { v } else { 0.0 } }).collect();
         let mut tot = 0.0;

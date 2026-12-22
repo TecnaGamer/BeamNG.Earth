@@ -80,9 +80,9 @@ local TEXTURES = {      -- field, East Coast's file, the stock fallback (0.40 mo
 }
 
 local want = nil         -- { anchorId, tiles = { key -> tile }, rivers = { key -> river } } from the server
-local rawWant = nil      -- server geometry before finite-column tunnel exclusions
+local rawWant = nil      -- server geometry before bore depth and bridge surface limits
 local guardOwners, guardRecords = {}, {} -- road tile instances, retained until their last mesh is deleted
-local segments, fluidDirty = {}, false
+local segments, decks, fluidDirty = {}, {}, false
 -- The reconcile passes of update (made vs want, missing tiles and rivers made) cost O(tiles + rivers) a frame. They can
 -- change nothing until want, made or madeRivers changes: every function that changes them bumps setVer (bump()) BEFORE
 -- its first write (a delete or a mapping can throw: a change cut short must still wake the passes, which finish it, as
@@ -258,15 +258,20 @@ local function sameRiver(a, b)
   for i, n in ipairs(a.nodes) do for j = 1, 5 do if n[j] ~= b.nodes[i][j] then return false end end end
   return true
 end
-local function replan(protectionChanged)
+local function replan(protectionChanged, changes)
   if not rawWant then return end
+  local tiles = waterguard.blocks(rawWant.tiles, segments, M.DEPTH_M / 2, decks, changes, want and want.tiles)
+  local rivers = waterguard.rivers(rawWant.rivers, segments, decks, changes, want and want.rivers)
+  if changes then
+    -- The invisible block can extend past a shoreline even when no drawn water changed.
+    if phys and waterguard.surface(decks, phys.x, phys.y, phys.size) < phys.z then removePhys() end
+    if tiles == want.tiles and rivers == want.rivers then return end
+  end
   bump()                    -- (first: want is published below before the deletes, which can throw)
-  M.riversVersion = M.riversVersion + 1
-  want = { anchorId = rawWant.anchorId, shores = rawWant.shores,
-    tiles = waterguard.blocks(rawWant.tiles, segments, M.DEPTH_M / 2),
-    rivers = waterguard.rivers(rawWant.rivers, segments) }
-  -- Synchronous removal is intentional: roads.update runs before sea.update. No old deep fluid volume may
-  -- survive until after the new tunnel collision has been published, even when creations span many frames.
+  if not want or rivers ~= want.rivers then M.riversVersion = M.riversVersion + 1 end
+  want = { anchorId = rawWant.anchorId, shores = rawWant.shores, tiles = tiles, rivers = rivers }
+  -- Synchronous removal is intentional: roads.update runs before sea.update. No old fluid volume may
+  -- survive until after the new road collision has been published, even when creations span many frames.
   for key, m in pairs(made) do
     if not sameTile(m.t, want.tiles[key]) then
       local o = m.id and scenetree.findObjectById(m.id); if o then o:delete() end
@@ -278,36 +283,39 @@ local function replan(protectionChanged)
     if not sameRiver(riverData[key], want.rivers[key]) then
       local o = scenetree.findObjectById(id); if o then o:delete() end
       madeRivers[key], riverData[key], riverBox[key], riverHidden[key] = nil, nil, nil, nil
-      fluidDirty = true
+      if not changes then fluidDirty = true end
     end
   end
   if protectionChanged or fluidDirty then removePhys(); physStale, fluidDirty = true, true end
 end
 local function rebuildGuards()
-  local records = {}; for id, r in pairs(guardRecords) do records[id] = r.record end
+  local records = {}
+  for id, r in pairs(guardRecords) do if not r.record.top then records[id] = r.record end end
   segments = waterguard.segments(records)
   replan(true)
 end
 
 -- token identifies a road tile INSTANCE, not its reusable tile key. Object references retain it through
--- time-sliced deletion, content swaps and disconnects. Records carry geodetic floor points from the server.
+-- time-sliced deletion, content swaps and disconnects. Records carry a geodetic bore axis or deck top.
 function M.protect(token, records, anchor)
   if not anchor or type(records) ~= 'table' or #records == 0 or guardOwners[token] then return end
-  local ids, changed = {}, false
+  local ids, bores, changes = {}, false, {}
   for _, r in ipairs(records) do
-    if type(r.nodes) == 'table' and #r.nodes >= 2 and type(r.id) == 'string' and r.r and r.h then
+    local deck = type(r.top) == 'table' and #r.top >= 3 and #r.top % 3 == 0
+    if type(r.nodes) == 'table' and #r.nodes >= 2 and type(r.id) == 'string' and (deck or (r.r and r.h)) then
       local entry = guardRecords[r.id]
       if not entry then
         local nodes = {}
         for _, p in ipairs(r.nodes) do nodes[#nodes + 1] = { anchor:geodeticToWorld(p[1], p[2], p[3]) } end
-        entry = { refs = 0, geo = r, record = { nodes = nodes, r = r.r, h = r.h } }
-        guardRecords[r.id], changed = entry, true
+        entry = { refs = 0, geo = r, record = { nodes = nodes, r = r.r, h = r.h, top = r.top } }
+        guardRecords[r.id] = entry
+        if deck then changes[#changes + 1] = waterguard.deck(decks, entry.record, true) else bores = true end
       end
       if not ids[r.id] then ids[r.id] = true; entry.refs = entry.refs + 1 end
     end
   end
   guardOwners[token] = { refs = 1, ids = ids }
-  if changed then rebuildGuards() end
+  if bores then rebuildGuards() elseif #changes > 0 then replan(false, changes) end
   return token
 end
 function M.retain(token)
@@ -319,12 +327,15 @@ function M.release(token)
   owner.refs = owner.refs - 1
   if owner.refs > 0 then return end
   guardOwners[token] = nil
-  local changed = false
+  local bores, changes = false, {}
   for id in pairs(owner.ids) do
     local entry = guardRecords[id]; entry.refs = entry.refs - 1
-    if entry.refs == 0 then guardRecords[id], changed = nil, true end
+    if entry.refs == 0 then
+      guardRecords[id] = nil
+      if entry.record.top then changes[#changes + 1] = waterguard.deck(decks, entry.record, false) else bores = true end
+    end
   end
-  if changed then rebuildGuards() end
+  if bores then rebuildGuards() elseif #changes > 0 then replan(false, changes) end
 end
 
 -- A 'sea' message: { anchorId, tiles = { {key, x, y, z, size, nx, ny}, ... } }.
@@ -464,20 +475,26 @@ function M.update(anchorId, player)
       if phys then removePhys() end
     else
       -- the tile's (tilted) surface under the player: a river falls across its tile
-      local z = t.z - (t.nx or 0) * (player.x - t.x) - (t.ny or 0) * (player.y - t.y)
-      local size = M.PHYS_SIZE
-      local depth = waterguard.cap({ x = player.x, y = player.y, z = z, size = size }, segments, M.DEPTH_M / 2)
-      while depth <= .01 and size > 4 do
-        size = size / 2
-        depth = waterguard.cap({ x = player.x, y = player.y, z = z, size = size }, segments, M.DEPTH_M / 2)
-      end
-      if depth <= .01 then removePhys()
-      elseif (physStale and n == 0) or not phys or math.abs(player.x - phys.x) > math.max(1, phys.size / 4)
-          or math.abs(player.y - phys.y) > math.max(1, phys.size / 4) or math.abs(z - phys.z) > 0.05
-          or depth < phys.depth - .001 or size ~= phys.size then
-        makePhys(player, z, size, depth)
-        physStale = false
-        if player.z < z + 1 then nudge = true end      -- in the water: its physics must take this one
+      local nx, ny = t.nx or 0, t.ny or 0
+      local nz = math.sqrt(math.max(1e-12, 1 - nx * nx - ny * ny))
+      local z = t.z - (nx * (player.x - t.x) + ny * (player.y - t.y)) / nz
+      if (physStale and n == 0) or not phys or math.abs(player.x - phys.x) > math.max(1, phys.size / 4)
+          or math.abs(player.y - phys.y) > math.max(1, phys.size / 4) or math.abs(z - phys.z) > .05 then
+        -- A high, flat proxy beside a low crossing must not reach back over the road. Prefer a
+        -- smaller proxy at the local water level; at a tight edge use the drawn blocks' own fluid.
+        local size, depth = M.PHYS_SIZE, 0
+        while size >= 4 do
+          if waterguard.surface(decks, player.x, player.y, size) >= z then
+            depth = waterguard.cap({ x = player.x, y = player.y, z = z, size = size }, segments, M.DEPTH_M / 2)
+            if depth > .01 then break end
+          end
+          size = size / 2
+        end
+        if depth <= .01 then removePhys() else
+          makePhys(player, z, size, depth)
+          physStale = false
+          if player.z < z + 1 then nudge = true end      -- in the water: its physics must take this one
+        end
       end
     end
     if n > 0 then physStale = true end
@@ -552,17 +569,20 @@ function M.transform(xf, newAnchorId, anchor)
       if not shared then mapTile(t) end
     end
     for key, r in pairs(rawWant.rivers) do
+      r.box = nil
       if r ~= (want and want.rivers or {})[key] then
         for _, p in ipairs(r.nodes) do p[1], p[2], p[3] = xf:apply(p[1], p[2], p[3]) end
       end
     end
     rawWant.anchorId = newAnchorId
   end
+  decks = {}
   for _, r in pairs(guardRecords) do
     for i, p in ipairs(r.record.nodes) do
       if anchor then r.record.nodes[i] = { anchor:geodeticToWorld(unpack(r.geo.nodes[i])) }
       else p[1], p[2], p[3] = xf:apply(p[1], p[2], p[3]) end
     end
+    if r.record.top then waterguard.deck(decks, r.record, true) end
   end
   if next(guardRecords) then rebuildGuards() end
 end
@@ -579,7 +599,7 @@ function M.reset()
   bump()
   M.riversVersion = M.riversVersion + 1
   want, rawWant, made, madeRivers, riverData, madeAnchor, phys, physStale = nil, nil, {}, {}, {}, nil, nil, false
-  guardOwners, guardRecords, segments, fluidDirty = {}, {}, {}, false
+  guardOwners, guardRecords, segments, decks, fluidDirty = {}, {}, {}, {}, false
   riverBox, riverHidden = {}, {}
 end
 

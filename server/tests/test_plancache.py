@@ -79,6 +79,22 @@ class PlanCacheTest(unittest.TestCase):
         self.assertTrue(np.array_equal(self.grader(FakeMD(f), shared=False).apply(la, lo, np.zeros(50)), za),
                         "the same as without the cache")
 
+    def test_a_warm_cache_cannot_supply_the_old_road_heights(self):
+        old = features([[(-300, 0), (300, 0)]], ["primary"])
+        new = features([[(-300, 150), (300, 150)]], ["primary"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-80, 80, 10), np.zeros(10), 0.)
+        with mock.patch.object(plancache, "PLANS_FORMAT", 115):
+            previous = self.grader(FakeMD(old)).apply(la, lo, np.zeros(10))
+            os.environ[plancache.RUN_ENV] = "warm"
+            md = FakeMD(new)
+            np.testing.assert_array_equal(self.grader(md).apply(la, lo, np.zeros(10)), previous)
+            self.assertEqual(md.calls, 0, "the previous generation is on disk")
+        os.environ[plancache.RUN_ENV] = "updated"
+        now = self.grader(FakeMD(new)).apply(la, lo, np.zeros(10))
+        cold = self.grader(FakeMD(new), shared=False).apply(la, lo, np.zeros(10))
+        self.assertFalse(np.array_equal(previous, cold))
+        np.testing.assert_array_equal(now, cold)
+
     def test_complete_plans_kept_for_the_next_run(self):
         f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
         la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
@@ -2458,7 +2474,7 @@ class AirportTagTest(unittest.TestCase):
     earthd's tunnel_raw and the tunnel chain stores' raw: ground(..., airports=False), as tq410 left the bus yards out),
     so no road plan depends on the airports: every cell keeps dev's plans key with airports on or off, near a runway
     too, takes baked, decided and shared plans and shares its own as on dev (the per-cell tag of Codex r1 F2,
-    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 114 and FACTS_FORMAT 35 stay."""
+    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone)."""
 
     def setUp(self):
         import airportgrade
@@ -2507,12 +2523,8 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 114 and FACTS_FORMAT 35 stay, and cells keep the very key dev gave them (literals made on dev
-        d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*); the runway's cells the dev
-        formula above."""
+        """At dev d8f3237ec's format and switch marker the keys still match its airport-independent literals."""
         import revisit
-        import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (114, 35))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))
