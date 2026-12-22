@@ -202,10 +202,17 @@ impl Entry {
 /// A decoded directory stores one varint column each for tile ID deltas,
 /// run lengths, byte lengths and offsets. No per-column scratch arrays.
 pub fn parse_dir(b: &[u8]) -> Result<Vec<Entry>, String> {
+    parse_entries(b, usize::MAX)
+}
+
+fn parse_entries(b: &[u8], entry_bytes: usize) -> Result<Vec<Entry>, String> {
     let mut i = 0;
     let n = usize::try_from(varint(b, &mut i)?).map_err(|_| "directory count overflow")?;
     if n > (b.len() - i) / 4 {
         return Err("directory count past its bytes".into());
+    }
+    if n > entry_bytes / size_of::<Entry>() {
+        return Err("decoded directory exceeds memory limit".into());
     }
     let mut entries = Vec::new();
     entries
@@ -261,13 +268,19 @@ pub fn find(entries: &[Entry], t: u64) -> Option<Entry> {
 const DIRECTORY_BYTES: usize = 64 << 20;
 
 fn directory(dir: &[u8]) -> Result<Vec<Entry>, String> {
+    directory_limited(dir, usize::MAX)
+}
+
+/// Limit both expanded varints and the resulting table. Four single-byte
+/// varints per row can expand into four u64 values.
+pub fn directory_limited(dir: &[u8], entry_bytes: usize) -> Result<Vec<Entry>, String> {
     if dir.len() > DIRECTORY_BYTES && !dir.starts_with(GZIP) {
         return Err("directory exceeds size limit".into());
     }
     if dir.starts_with(GZIP) {
-        parse_dir(&gunzip_limited(dir, DIRECTORY_BYTES)?)
+        parse_entries(&gunzip_limited(dir, DIRECTORY_BYTES)?, entry_bytes)
     } else {
-        parse_dir(dir)
+        parse_entries(dir, entry_bytes)
     }
 }
 
