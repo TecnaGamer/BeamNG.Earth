@@ -3,6 +3,11 @@
 //! geocentric latitude, lam the longitude). The Python loop over EGM2008's 2,191 degrees took 37.8 CPU-s of the server
 //! process per 15 minutes, under its one interpreter lock (.claude/work/rust_port_plan.md 6a, 2026-11-07). Same
 //! recursion, rescale points and zonal terms; the row products summed in f64 (Python: in the coefficients' dtype).
+mod binding;
+mod coefficients;
+mod columns;
+mod zonal;
+
 use crate::dm::Dm;
 use numpy::{IntoPyArray, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -112,3 +117,11 @@ macro_rules! row_sums_py {
 
 row_sums_py!(gravity_row_sums_f32, f32);
 row_sums_py!(gravity_row_sums_f64, f64);
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("GRAVITY_TABLES_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(binding::gravity_coefficients, m)?)?;
+    m.add_function(wrap_pyfunction!(columns::gravity_columns, m)?)?;
+    m.add_function(wrap_pyfunction!(zonal::gravity_zonal, m)?)?;
+    Ok(())
+}

@@ -153,18 +153,26 @@ def normal_gravity_exact(lat, h=0.0, vector=False):
     return float(-sp * g[0] + cp * g[1]), float(cp * g[0] + sp * g[1])
 
 
+def _tables_kernel():
+    fast.require(703, "gravity model tables")
+    if getattr(fast._ef, "GRAVITY_TABLES_ABI", None) != 1:
+        raise fast.NativeMissing(f"Gravity model tables require interface 1. {fast.REBUILD}")
+    return fast._ef
+
+
 def normal_zonal_coefficients(nmax=20):
     """Fully normalised C_n0 of the WGS84 normal gravitational potential (GM, a scaling), n <= nmax.
 
     J2 from the defining constants, J2n by Heiskanen & Moritz (1967) eq. 2-92:
         J2n = (-1)^(n+1) 3 e^2n / ((2n+1)(2n+3)) (1 - n + 5 n J2 / e^2),   C_2n,0 = -J2n / sqrt(4n+1)
     """
-    j2 = E2 / 3 * (1 - 2 * M_RATIO * EP / (15 * Q0))
     c = np.zeros(nmax + 1)
-    c[0] = 1.0
-    for n in range(1, nmax // 2 + 1):
-        j2n = (-1) ** (n + 1) * 3 * dnp.power(E2, n) / ((2 * n + 1) * (2 * n + 3)) * (1 - n + 5 * n * j2 / E2)
-        c[2 * n] = -j2n / math.sqrt(4 * n + 1)
+    if isinstance(nmax, np.ndarray) and nmax.ndim:
+        # NumPy accepts a shape vector. Preserve the leading index error
+        # on an empty axis before rejecting a nonscalar degree.
+        _ = c[0]
+        nmax.__index__()
+    _tables_kernel().gravity_zonal(c, Q0)
     return c
 
 
@@ -214,97 +222,19 @@ class GravityModel:
         self.nmax, self.gm, self.a, self.name = nmax, float(gm), float(a), name
         self.height_offset = float(height_offset)
         self.dtype = np.dtype(dtype)
-        # Built column by column: the process peaks at ~390 MB while building degree 2190.
-        n_f = np.repeat(np.arange(nmax + 1, dtype=np.int32), np.arange(1, nmax + 2))
-        m_f = np.arange(L, dtype=np.int32) - n_f * (n_f + 1) // 2
-        # disturbing potential: subtract the normal field, rescaled to the model's GM and radius
-        dc = np.array(c[:L], dtype=np.float64)
-        ds = np.array(s[:L], dtype=np.float64)
-        dc[0] = 1.0
-        nz = normal_zonal_coefficients(self.NZONAL)
-        self.zonal = nz * (GM / self.gm) * dnp.power(A / self.a, np.arange(len(nz)))
-        k = min(len(nz), nmax + 1)
-        zidx = np.arange(k) * (np.arange(k) + 1) // 2
-        dc[zidx] -= self.zonal[:k]
-        # Columns of the per-degree matmul. With v = P_nm (true scale), c_m = cos m lam, s_m = sin:
-        #   0, 1  T:        sum v (C c + S s)
-        #   2, 3  d/dlam:   sum v m (S c - C s)
-        #   4..7  d/dtheta: sum dP/dtheta (C c + S s) = sum v [c (cl P1 + sl P2) + s (cl P3 - sl P4)]
-        # where P1..P4 are the coefficients shifted by one order (dP_nm/dtheta mixes P_n,m+-1 and
-        # cos (m+-1) lam = c cl -+ s sl, cl = cos lam), so no derivative row is needed in the loop.
-        #   8, 9  NGA's zeta-to-N geoid correction (metres, a surface harmonic, EGM2008 to degree
-        #         2160). Only the geoid height uses it; without it N is off by up to 2.6 m on
-        #         Everest (0.8 mGal through the MSL height).
-        # float32 (the default) halves the memory; against float64 the field moves by < 0.001 mGal
-        # and the geoid by < 0.01 mm (measured at 30 points, degree 2190). The Legendre recursion
-        # itself always runs in float64.
-        ncol = 10 if corr_c is not None else 8
-        coef = self.coef = np.zeros((L, ncol), dtype=self.dtype)
-        coef[:, 0], coef[:, 1] = dc, ds
-        coef[:, 2], coef[:, 3] = m_f * dc, m_f * ds
-        da, db = self._tables(n_f, m_f)
-        del n_f
-        # dP_nm/dtheta = da P_n,m-1 - db P_n,m+1. The shifts may cross a row end: there da (m = 0)
-        # and db (m = n) are zero, so nothing leaks between degrees.
-        for x, col_minus, col_plus in ((dc, 4, 7), (ds, 6, 5)):
-            u = np.zeros(L)
-            u[:-1] = da[1:] * x[1:]                      # U_m = da_m+1 X_m+1
-            w = np.zeros(L)
-            w[1:] = db[:-1] * x[:-1]                     # W_m = db_m-1 X_m-1
-            coef[:, col_minus] = u - w                   # P1 = U1 - W1, P3 = U2 - W2
-            coef[:, col_plus] = u + w                    # P4 = U1 + W1, P2 = U2 + W2
-            del u, w
-        del da, db, dc, ds, m_f
+        if L == 0:
+            raise IndexError("index 0 is out of bounds for axis 0 with size 0")
+        kernel = _tables_kernel()
+        (self.zonal, self.coef, self.ra, self.rb, self.log_sect, self.sect_next,
+         self.check_every, self.off) = kernel.gravity_coefficients(
+            nmax, np.ascontiguousarray(c[:L], dtype=np.float64),
+            np.ascontiguousarray(s[:L], dtype=np.float64), normal_zonal_coefficients(self.NZONAL),
+            self.gm, self.a, corr_c is not None, self.dtype == np.float32)
+        self.coef = self.coef.astype(self.dtype, copy=False)
         if corr_c is not None:
             nc = int(round((math.sqrt(8 * len(corr_c) + 1) - 3) / 2))
             lc = tri_len(min(corr_nmax, nmax, nc))
-            coef[:lc, 8], coef[:lc, 9] = corr_c[:lc], corr_s[:lc]
-
-    def _tables(self, n_f, m_f):
-        """Recursion tables (kept) and the derivative factors da, db (returned)."""
-        nmax = self.nmax
-        n, m = n_f.astype(np.float64), m_f.astype(np.float64)
-        valid = m <= n - 2
-        with np.errstate(divide="ignore", invalid="ignore"):
-            nm2 = (n - m) * (n + m)
-            ra = (2 * n - 1) * (2 * n + 1)
-            ra /= nm2
-            np.sqrt(ra, out=ra)
-            ra[~valid] = 0.0
-            self.ra = ra
-            rb = (2 * n + 1) * (n + m - 1)
-            rb *= n - m - 1
-            nm2 *= 2 * n - 3
-            rb /= nm2
-            np.sqrt(rb, out=rb)
-            rb[~valid] = 0.0
-            self.rb = rb
-            del nm2, valid
-        # sectoral P_mm = cos(phi)^m * prod: keep log(prod); P_m+1,m = sqrt(2m+3) t P_mm
-        k = np.arange(nmax + 1, dtype=np.float64)
-        steps = np.zeros(nmax + 1)
-        steps[1:] = 0.5 * dnp.log((2 * k[1:] + 1) / (2 * k[1:]))
-        steps[1] = 0.5 * dmath.log(3.0)
-        self.log_sect = np.cumsum(steps)
-        self.sect_next = np.sqrt(2 * k + 3)
-        # |P_n| <= (|ra| + |rb|) max(|P_n-1|, |P_n-2|): renormalising every `check_every` degrees
-        # keeps every scaled column below RESCALE^2 = 1e200
-        growth = max(float(np.max(self.ra + self.rb)), float(self.sect_next[-1]), 2.0)
-        self.check_every = max(1, int(100 / dmath.log10(growth)))
-        self.off = (np.arange(nmax + 2) * np.arange(1, nmax + 3)) // 2
-        # dP_nm/dtheta = da * P_n,m-1 - db * P_n,m+1  (theta = colatitude, geodesy normalisation)
-        da = (n + m) * (n - m + 1)
-        np.sqrt(da, out=da)
-        da *= 0.5
-        da[m == 1] *= math.sqrt(2.0)
-        da[m == 0] = 0.0
-        db = (n - m) * (n + m + 1)
-        np.maximum(db, 0.0, out=db)
-        np.sqrt(db, out=db)
-        db *= 0.5
-        zero = m == 0
-        db[zero] = np.sqrt(n[zero] * (n[zero] + 1) / 2)
-        return da, db
+            self.coef[:lc, 8], self.coef[:lc, 9] = corr_c[:lc], corr_s[:lc]
 
     def _row_sums(self, t, u, lam):
         """Per-degree sums over m (radius-independent): the (nmax+1, 2, ncol) matrices
@@ -471,17 +401,8 @@ def _download(url, dest, sha256, size, attempts=10, min_rate=50e3, log=print, ne
 
 
 def _col_to_row(cf, nmax, mmax, sine):
-    """Column-major (m, then n = m..nmax; sine sets start at m = 1) -> row-major full triangle."""
-    L = tri_len(nmax)
-    n_f = np.repeat(np.arange(nmax + 1), np.arange(1, nmax + 2))
-    m_f = np.arange(L) - n_f * (n_f + 1) // 2
-    ok = (m_f <= mmax) & (m_f >= (1 if sine else 0))
-    n, m = n_f[ok], m_f[ok]
-    j = m - 1 if sine else m                 # column number in the file
-    start = j * (nmax + 1) - j * (j - 1) // 2 - (j if sine else 0)
-    out = np.zeros(L)
-    out[ok] = cf[start + (n - m)]
-    return out
+    """Convert a GeographicLib column block to a complete row-major triangle."""
+    return _tables_kernel().gravity_columns(cf, nmax, mmax, sine)
 
 
 def read_cof(fileobj):
