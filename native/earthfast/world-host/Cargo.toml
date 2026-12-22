@@ -7,6 +7,7 @@ publish = false
 description = "Native BeamNG.Earth world session event loop"
 
 [dependencies]
+libm = "=0.2.16"
 png = "=0.17.16"
 earth-ground-query = { path = "../ground-query" }
 earth-float-cache = { path = "../float-cache" }

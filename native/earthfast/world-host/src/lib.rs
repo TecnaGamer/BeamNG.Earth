@@ -19,6 +19,7 @@ pub mod ground;
 pub mod leases;
 pub mod streams;
 mod workers;
+pub mod weather;
 pub mod world;
 
 pub type Message = Map<String, Value>;
