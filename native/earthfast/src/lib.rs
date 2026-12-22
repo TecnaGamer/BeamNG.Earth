@@ -182,6 +182,22 @@ mod bldmesh;
 mod specs;
 mod gsrows;
 mod places;
+// Routing, place lookup and directions.
+mod directions;
+mod geocode_providers;
+mod geocode_ranking;
+mod geopoint;
+mod groundahead;
+mod map_labels;
+mod place_names;
+mod placecandidates;
+mod places_api;
+mod routeahead;
+mod routegeometry;
+mod routeposts;
+mod routeprovider;
+mod routeresponse;
+
 mod planends;
 mod planset;
 mod corridor;
@@ -1272,11 +1288,7 @@ fn g2e_one(lat: f64, lon: f64, hv: f64, o: &[f64; 3], r: &[[f64; 3]; 3]) -> (f64
     let (sl, cl) = (phi.dsin(), phi.dcos());
     let nr = A / (1.0 - E2 * sl * sl).sqrt();
     let rr = (nr + hv) * cl;
-    let x = rr * lam.dcos() - o[0];
-    let y = rr * lam.dsin() - o[1];
-    let z = (nr * (1.0 - E2) + hv) * sl - o[2];
-    (r[0][0] * x + r[0][1] * y + r[0][2] * z, r[1][0] * x + r[1][1] * y + r[1][2] * z,
-     r[2][0] * x + r[2][1] * y + r[2][2] * z)
+    geopoint::core::to_enu(rr * lam.dcos(), rr * lam.dsin(), (nr * (1.0 - E2) + hv) * sl, o, r)
 }
 
 /// geodesy.EnuFrame.enu_to_geodetic's maths for one point: ENU (e, n, u) -> ECEF through the frame -> (lat, lon, h)
@@ -1288,9 +1300,7 @@ fn e2g_one(ev: f64, nv: f64, uv: f64, o: &[f64; 3], r: &[[f64; 3]; 3]) -> (f64, 
     const B: f64 = A * (1.0 - F);
     const E2: f64 = F * (2.0 - F);
     const EP2: f64 = E2 / (1.0 - E2);
-    let x = o[0] + r[0][0] * ev + r[1][0] * nv + r[2][0] * uv;
-    let y = o[1] + r[0][1] * ev + r[1][1] * nv + r[2][1] * uv;
-    let z = o[2] + r[0][2] * ev + r[1][2] * nv + r[2][2] * uv;
+    let (x, y, z) = geopoint::core::to_ecef(ev, nv, uv, o, r);
     let p2 = x * x + y * y;
     let p = p2.sqrt();
     let z2 = z * z;
@@ -2853,29 +2863,8 @@ fn route_samples<'py>(py: Python<'py>, lat: PyReadonlyArray1<'py, f64>, lon: PyR
                       step: f64) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
     let (lat, lon) = (lat.as_array(), lon.as_array());
     let n = lat.len().min(lon.len());
-    let (mut ola, mut olo) = (Vec::new(), Vec::new());
-    if n > 0 {
-        ola.push(lat[0]);
-        olo.push(lon[0]);
-    }
-    let m = 111320.0;
-    let c = lat.get(0).copied().unwrap_or(0.0).to_radians().dcos();
-    let xy = |i: usize| (lon[i] * m * c, lat[i] * m);
-    let (mut next, mut cum) = (step, 0.0);
-    for i in 1..n {
-        let ((ax, ay), (bx, by)) = (xy(i - 1), xy(i));
-        let seg = (bx - ax).dhypot(by - ay);
-        while step > 0.0 && next <= cum + seg && next <= max_m {
-            let t = if seg > 0.0 { (next - cum) / seg } else { 0.0 };
-            ola.push(lat[i - 1] + (lat[i] - lat[i - 1]) * t);
-            olo.push(lon[i - 1] + (lon[i] - lon[i - 1]) * t);
-            next += step;
-        }
-        cum += seg;
-        if cum >= max_m {
-            break;
-        }
-    }
+    let (ola, olo): (Vec<_>, Vec<_>) = routeahead::samples(n, |i| (lat[i], lon[i]), max_m, step)
+        .into_iter().unzip();
     (ola.into_pyarray(py), olo.into_pyarray(py))
 }
 
@@ -7151,6 +7140,20 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_function(wrap_pyfunction!(places::roof_corners, m)?)?;
     m.add_function(wrap_pyfunction!(places::grid_marks, m)?)?;
+    directions::register(m)?;
+    geocode_providers::register(m)?;
+    geocode_ranking::register(m)?;
+    geopoint::register(m)?;
+    groundahead::register(m)?;
+    map_labels::register(m)?;
+    place_names::register(m)?;
+    placecandidates::register(m)?;
+    places_api::register(m)?;
+    routeahead::register(m)?;
+    routegeometry::register(m)?;
+    routeposts::register(m)?;
+    routeprovider::register(m)?;
+    routeresponse::register(m)?;
     m.add_function(wrap_pyfunction!(roadwear::wear_plan, m)?)?;
     // 202: roadwear (wear_plan: tyre polish, concrete joints, cracks, patches, manholes, oil spots along a tile's roads)
     m.add_function(wrap_pyfunction!(roadtone::paint_lines_toned, m)?)?;
