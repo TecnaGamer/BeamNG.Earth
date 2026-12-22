@@ -1,6 +1,7 @@
 //! Offline compatibility from eight compressed mirror files to game terrain.
+use earth_world::terrain::resident::Error;
 use earth_world::terrain::{anchor::Anchor, Terrain};
-use earth_world_host::elevation::mirror::Window;
+use earth_world_host::elevation::mirror::{terrain::Cache, Window};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
@@ -45,7 +46,35 @@ fn cached_survey_quantization_and_v9_bytes_match_dev() {
         .unwrap()
         .block(anchor.frame(), (0., 0.), 1., 256, q, || false)
         .unwrap();
-    fs::remove_dir_all(root).unwrap();
+    // No cell list supplied. A budget of four is enough for both
+    // resolutions only if the survey's tiles are released first.
+    let cache = Cache {
+        root: &root,
+        now: 0.,
+        budget_mib: 4,
+    };
+    let fresh = Anchor::new(0., 0., 32, 15, 256.);
+    let read = |cache: &Cache| cache.raw_block(&fresh, (0., 0.), 1., 256, || false);
+    assert!(matches!(
+        cache.raw_block(&fresh, (0., 0.), 1., 256, || true),
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        read(&Cache {
+            budget_mib: 3,
+            ..cache
+        }),
+        Err(Error::InvalidGrid)
+    ));
+    let discovered = read(&cache).unwrap();
+    assert_eq!(discovered.samples(), block.samples());
+    assert_eq!(discovered.base, block.base);
+    assert_eq!(discovered.q, block.q);
+    fs::remove_dir_all(root.join("10")).unwrap();
+    // No survey pixels or fine pixels can leak into the next job.
+    assert_eq!(read(&cache).unwrap().samples(), block.samples());
+    fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(read(&cache), Err(Error::Missing { zoom: 15, .. })));
 
     // Captured on dev b648dc3 with survey_q, grid_u, block_params,
     // block_quantize and write_ter. All six values precede the file bytes.

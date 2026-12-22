@@ -7,6 +7,14 @@ use serde_json::{value::RawValue, Value};
 use std::sync::Arc;
 
 impl Request<'_> {
+    pub(super) fn progress(&self, request: &Value) -> Result<(), SendError> {
+        let progress = RawValue::from_string(format!(
+            r#"{{"type":"anchor_progress","requestId":{request},"stage":"preparing","elapsed":0.0}}"#
+        ))
+        .expect("validated request id");
+        self.reply.send(&progress)
+    }
+
     /// Try the map fast path before scheduling a terrain worker. A false
     /// result leaves the request untouched. The callback queues optional
     /// background effects (colour region preparation, horizon grids).
@@ -29,11 +37,7 @@ impl Request<'_> {
             return Ok(false);
         };
         let request = self.msg.get("requestId").unwrap_or(&Value::Null);
-        let progress = RawValue::from_string(format!(
-            r#"{{"type":"anchor_progress","requestId":{request},"stage":"preparing","elapsed":0.0}}"#
-        ))
-        .expect("validated request id");
-        self.reply.send(&progress)?;
+        self.progress(request)?;
         let state = &mut self.client.preparations;
         let seq = state.begin().ok_or(SendError::Disconnected)?;
         let size = f64::from(world.block) * world.square;

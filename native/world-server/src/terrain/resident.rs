@@ -55,6 +55,13 @@ pub trait TileSource: Sync {
     fn heights(&self) -> Option<&[f32]>;
 }
 
+/// Worker-local provider for grids whose exact coverage is not yet known.
+/// Coordinates are canonical tile indices, including at the dateline.
+/// Keep returned pixels stable for the lifetime of the provider.
+pub trait TileLookup: Sync {
+    fn lookup(&self, zoom: u32, x: i64, y: i64) -> Result<&[f32], Error>;
+}
+
 enum Entry<'a> {
     Ready(&'a [f32]),
     Source(&'a dyn TileSource),
@@ -124,6 +131,7 @@ pub struct Tiles<'a> {
     zoom: u32,
     count: i64,
     data: BTreeMap<(i64, i64), Entry<'a>>,
+    provider: Option<&'a dyn TileLookup>,
 }
 
 impl<'a> Tiles<'a> {
@@ -135,7 +143,14 @@ impl<'a> Tiles<'a> {
             zoom,
             count: 1 << zoom,
             data: BTreeMap::new(),
+            provider: None,
         })
+    }
+
+    pub fn with_provider(zoom: u32, provider: &'a dyn TileLookup) -> Result<Self, Error> {
+        let mut tiles = Self::new(zoom)?;
+        tiles.provider = Some(provider);
+        Ok(tiles)
     }
 
     pub fn insert(&mut self, x: i64, y: i64, pixels: &'a [f32]) -> Result<(), Error> {
@@ -169,16 +184,18 @@ impl<'a> Tiles<'a> {
             x,
             y,
         };
-        match self.data.get(&(x, y)).ok_or(missing)? {
-            Entry::Ready(tile) => Ok(tile),
-            Entry::Source(source) => {
-                let values = source.heights().ok_or(missing)?;
-                if values.len() != SIDE * SIDE {
-                    return Err(Error::InvalidTile);
-                }
-                Ok(values)
+        let pixels = match self.data.get(&(x, y)) {
+            Some(Entry::Ready(tile)) => return Ok(tile),
+            Some(Entry::Source(source)) => source.heights().ok_or(missing)?,
+            None if (0..self.count).contains(&y) => {
+                self.provider.ok_or(missing)?.lookup(self.zoom, x, y)?
             }
+            None => return Err(missing),
+        };
+        if pixels.len() != SIDE * SIDE {
+            return Err(Error::InvalidTile);
         }
+        Ok(pixels)
     }
 
     /// Raw heights at paired latitude/longitude coordinates, in input
@@ -377,8 +394,9 @@ impl<'a> Tiles<'a> {
         xs: &[f64],
         ys: &[f64],
         cancel: &impl Fn() -> bool,
-    ) -> Result<Vec<f64>, Error> {
-        let mut up = Vec::with_capacity(xs.len() * ys.len());
+        mut emit: impl FnMut(&[f64]),
+    ) -> Result<(), Error> {
+        let mut row = Vec::with_capacity(xs.len());
         let width = (self.count * SIDE as i64) as f64;
         let mut first = None;
         let mut current = None;
@@ -408,10 +426,12 @@ impl<'a> Tiles<'a> {
                 if !z.is_finite() {
                     return Err(Error::NonFinite);
                 }
-                up.push(z);
+                row.push(z);
             }
+            emit(&row);
+            row.clear();
         }
-        Ok(up)
+        Ok(())
     }
 
     /// 30 km anchor survey on the coarser z10 layer.
@@ -425,7 +445,10 @@ impl<'a> Tiles<'a> {
             return Err(Error::InvalidGrid);
         }
         let axis: [f64; 241] = std::array::from_fn(|i| i as f64 * 125. - 15000.);
-        let heights = self.rows(frame, &axis, &axis, &cancel)?;
+        let mut heights = Vec::with_capacity(axis.len() * axis.len());
+        self.rows(frame, &axis, &axis, &cancel, |row| {
+            heights.extend_from_slice(row)
+        })?;
         let k = ((block_m / 125. + 1e-9).floor() + 1.).clamp(2., 241.) as usize;
         let p = relief::percentile(241, 241, k, 95., |y, x| heights[y * 241 + x])
             .map_err(|_| Error::InvalidGrid)?;
@@ -454,13 +477,14 @@ impl<'a> Tiles<'a> {
                 .and_then(|start| grid.axis(start, size))
                 .map_err(|_| Error::InvalidGrid)
         };
-        let values = self.rows(frame, &axis(center.0)?, &axis(center.1)?, &cancel)?;
-        let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let mut values = Compact::new(size * size);
+        self.rows(frame, &axis(center.0)?, &axis(center.1)?, &cancel, |row| {
+            values.extend(row)
+        })?;
+        let (lo, hi) = (values.lo, values.hi);
         let (q, base, max_height) =
             params(lo, hi, q, &LADDER, 8., 8.).map_err(|_| Error::NonFinite)?;
-        let quantizer = Quantizer::new(q, base);
-        let samples = values.into_iter().map(|u| quantizer.sample(u)).collect();
+        let samples = values.quantize(q, base);
         Ok(Block {
             size,
             q,
@@ -470,6 +494,70 @@ impl<'a> Tiles<'a> {
             hi,
             samples,
         })
+    }
+}
+
+// Height scratch buffer, valid only for terrain::resident::LADDER.
+// All midpoints for these quantizers lie at integer multiples of 1/2048 m.
+// Even codes mark exact multiples, odd codes mark the open intervals
+// between them. Record the original extrema before discarding any bits.
+struct Compact {
+    lo: f64,
+    hi: f64,
+    codes: Vec<i32>,
+    wide: Vec<f64>,
+}
+
+impl Compact {
+    fn new(n: usize) -> Self {
+        Self {
+            lo: f64::INFINITY,
+            hi: f64::NEG_INFINITY,
+            codes: Vec::with_capacity(n),
+            wide: Vec::new(),
+        }
+    }
+
+    fn extend(&mut self, row: &[f64]) {
+        self.lo = row.iter().copied().fold(self.lo, f64::min);
+        self.hi = row.iter().copied().fold(self.hi, f64::max);
+        // 500000 * 4096 + the largest rounding bias fits in i32.
+        if self.lo >= -500_000. && self.hi <= 500_000. {
+            self.codes.extend(row.iter().map(|&z| {
+                let y = z * 2048.;
+                let t = y as i32;
+                let cmp = f64::from(t);
+                let sticky = i32::from(y > cmp) - i32::from(y < cmp);
+                2 * t + sticky
+            }));
+        } else {
+            if self.wide.is_empty() {
+                let remaining = self.codes.capacity() - self.codes.len();
+                self.codes.shrink_to_fit();
+                self.wide.reserve_exact(remaining);
+            }
+            self.wide.extend_from_slice(row);
+        }
+    }
+
+    fn quantize(self, q: f64, base: f64) -> Vec<u16> {
+        let shift = ((q * 4096.) as u32).trailing_zeros();
+        debug_assert!((2..=8).contains(&shift));
+        let bias = (1 << (shift - 1)) - 1;
+        let quantizer = Quantizer::new(q, base);
+        // A wide negative outlier may place the base below i32::MIN
+        // in quantum units. All compact samples then saturate at u16::MAX.
+        let offset = quantizer.offset as i32;
+        let mut result = Vec::with_capacity(self.codes.len() + self.wide.len());
+        result.extend(self.codes.iter().map(|&code| {
+            // Signed right shift rounds down, including below zero.
+            // Round half up only if the lower integer is odd.
+            let parity = (code >> shift) & 1;
+            let rounded = (code + bias + parity) >> shift;
+            rounded.saturating_sub(offset).clamp(0, 65535) as u16
+        }));
+        result.extend(self.wide.iter().map(|&z| quantizer.sample(z)));
+        result
     }
 }
 
@@ -503,6 +591,61 @@ mod tests {
     use super::*;
     use crate::terrain::Terrain;
     use std::cell::Cell;
+
+    #[test]
+    fn compact_preserves_midpoints_on_every_rung() {
+        for q in LADDER {
+            for base in [-499992., -8., 0., 8720., 499992.] {
+                let values: Vec<_> = [-1, 0, 1, 2, 3, 127, 8191, 32000, 65534, 65535]
+                    .into_iter()
+                    .flat_map(|n| {
+                        let h = base + (f64::from(n) + 0.5) * q;
+                        [h.next_down(), h, h.next_up()]
+                    })
+                    .collect();
+                let mut scratch = Compact::new(values.len());
+                scratch.extend(&values);
+                let expected = Quantizer::new(q, base);
+                assert_eq!(
+                    scratch.quantize(q, base),
+                    values
+                        .iter()
+                        .map(|&v| expected.sample(v))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_preserves_extrema_and_switches_to_exact_rows_on_outlier() {
+        for outlier in [-f64::MAX, -500_001., 500_001., f64::MAX] {
+            let heights = [
+                0.125_f64.next_down(),
+                -0.,
+                0.125_f64.next_up(),
+                outlier,
+                0.25,
+                1.,
+            ];
+            let mut scratch = Compact::new(heights.len());
+            for row in heights.chunks(2) {
+                scratch.extend(row);
+            }
+            assert_eq!(scratch.codes.len(), 2);
+            assert_eq!(scratch.wide, heights[2..]);
+            let lo = heights.into_iter().fold(f64::INFINITY, f64::min);
+            let hi = heights.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            assert_eq!(scratch.lo.to_bits(), lo.to_bits());
+            assert_eq!(scratch.hi.to_bits(), hi.to_bits());
+            let (q, base, _) = params(lo, hi, LADDER[0], &LADDER, 8., 8.).unwrap();
+            let expected = Quantizer::new(q, base);
+            assert_eq!(
+                scratch.quantize(q, base),
+                heights.map(|v| expected.sample(v))
+            );
+        }
+    }
 
     #[test]
     fn paired_points_interpolate_across_dateline_and_equator() {

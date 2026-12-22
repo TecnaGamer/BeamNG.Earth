@@ -1,4 +1,4 @@
-//! Real loopback sockets, synthetic world providers. No game or filesystem.
+//! Real loopback sockets, synthetic world providers. No game. Only the first-block test uses a temporary cache.
 use earth_transport::{frame, End, Options};
 use earth_world_host::{
     streams::{Available, Changes},
@@ -22,6 +22,7 @@ struct Fixture {
     resets: usize,
     adopted: Vec<String>,
     gone: Vec<String>,
+    first: Vec<earth_world_host::world::first::First>,
 }
 
 impl Backend for Fixture {
@@ -75,6 +76,10 @@ impl Backend for Fixture {
         })
         .unwrap()
         {
+            return;
+        }
+        if let Some(job) = r.begin_raw_first(&self.info, 15).unwrap() {
+            self.first.push(job);
             return;
         }
         if r.kind == "prepare_anchor" {
@@ -133,6 +138,7 @@ fn server() -> Host {
         resets: 0,
         adopted: vec![],
         gone: vec![],
+        first: vec![],
     };
     let state = Resources {
         slots_created: 4,
@@ -702,4 +708,105 @@ fn map_preparation_replies_without_a_terrain_job_and_pins_until_commit() {
     send(&mut a, &json!({"type":"commit_anchor","anchorId":2}));
     until(&mut host, |f| f.requests == 4);
     assert_eq!(host.retire_anchors(Default::default()), [1]);
+}
+
+#[test]
+fn provisional_files_stay_leased_through_commit_and_stale_builds_cannot_publish() {
+    use earth_world_host::{elevation::mirror::terrain::Cache, world::revision::Session};
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("earth-first-wire-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let dir = root.join("game/temp/beamngEarth/s");
+    fs::create_dir_all(&dir).unwrap();
+    let session = Session::new(&dir).unwrap();
+    let body = earth_float_cache::pack(&vec![1500.; 512 * 512], 1).unwrap();
+    for zoom in [10, 15] {
+        let mid = 1 << (zoom - 1);
+        for x in [mid - 1, mid] {
+            let folder = root.join(format!("{zoom}/{x}"));
+            fs::create_dir_all(&folder).unwrap();
+            for y in [mid - 1, mid] {
+                fs::write(folder.join(format!("{y}.f32z")), &body).unwrap();
+            }
+        }
+    }
+    let mut host = server();
+    host.service_mut().backend.info.sea = false;
+    let mut socket = connect(&host);
+    let mut greeting = full();
+    greeting["terrainFiles"] = json!(1);
+    greeting["version"] = json!("1.11.6-beta");
+    let (welcome, _) = hello(&mut host, &mut socket, greeting);
+    let token = welcome["leaseId"].as_str().unwrap();
+    let recv = |s: &mut TcpStream| -> Value {
+        serde_json::from_slice(&frame::read_frame(s).unwrap().unwrap()).unwrap()
+    };
+    for request in 1..=3 {
+        send(
+            &mut socket,
+            &json!({"type":"prepare_anchor","requestId":request,"lat":0.,"lon":0.}),
+        );
+        until(&mut host, |f| f.requests == request);
+        assert_eq!(recv(&mut socket)["type"], "anchor_progress");
+        if request == 1 {
+            let job = host.service_mut().backend.first.pop().unwrap();
+            assert!(matches!(
+                host.finish_raw_first(Box::new(job.cancel()), None),
+                Ok(None)
+            ));
+            assert_eq!(recv(&mut socket)["type"], "anchor_error");
+        }
+    }
+    let job = host.service_mut().backend.first.pop().unwrap();
+    let stale = host.service_mut().backend.first.pop().unwrap();
+    let cache = Cache {
+        root: &root,
+        now: 0.,
+        budget_mib: 4,
+    };
+    let ready = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| job.build(&cache, &session, || false));
+        // A second session can negotiate while the first one builds.
+        let mut other = connect(&host);
+        hello(&mut host, &mut other, full());
+        worker.join().unwrap()
+    });
+    assert!(ready.error().is_none());
+    let committed = host
+        .finish_raw_first(Box::new(ready), Some(0))
+        .ok()
+        .flatten()
+        .unwrap();
+    assert_eq!((committed.aid, committed.center), (3, (0., 0.)));
+    let msg = recv(&mut socket);
+    assert_eq!(msg["requestId"], 3);
+    assert_eq!(msg["groundZ"], 1500.);
+    assert_eq!(msg["terrain"]["terrainTicket"], 1);
+    assert_eq!(msg["terrain"]["ter"], "/temp/beamngEarth/s/hm_3_0_0_0.ter");
+    let delayed = stale.build(&cache, &session, || false);
+    assert!(matches!(
+        host.finish_raw_first(Box::new(delayed), None),
+        Ok(None)
+    ));
+    assert!(host.service().resources.anchors.get(2).is_none());
+    assert_eq!(host.service().backend.removed.len(), 2);
+    assert!(host
+        .service()
+        .backend
+        .removed
+        .iter()
+        .all(|p| p.contains("hm_2_")));
+    send(&mut socket, &json!({"type":"commit_anchor","anchorId":3}));
+    until(&mut host, |f| f.requests == 4);
+    assert!(host.service().resources.terrain.holds(token));
+    send(
+        &mut socket,
+        &json!({"type":"terrain_release","tickets":[1]}),
+    );
+    until(&mut host, |f| f.removed.len() == 4);
+    assert!(!host.service().resources.terrain.holds(token));
+    assert!(host.service().backend.removed[2..]
+        .iter()
+        .all(|p| p.contains("hm_3_")));
+    fs::remove_dir_all(root).unwrap();
 }

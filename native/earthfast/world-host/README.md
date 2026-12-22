@@ -44,6 +44,19 @@ For other preparations, pair a connection ID with the sequence from `Preparation
 
 Pass the visible footprints and first block to `Client::activate` at commit. It moves the player, camera and footprints to the new frame before releasing the preparation pin. A player outside the first block moves to its centre with zero velocity. The backend still owns file cleanup, job scheduling, load priority and the game notification.
 
+## First terrain from a local cache
+
+This path handles a first join with file tickets, no masks, no imagery and no airport or road modifications. The backend opts in only if those conditions hold and provisional terrain is enabled. Sessions tied to a provider answer ledger must use the provider. Remote fetch, grading, repainting, refinement and launcher integration remain separate work.
+
+1. Create one `world::revision::Session` per new game output folder. The directory must be an absolute UTF-8 path ending in `temp/beamngEarth/<session>`. Keep the allocator across all the workers for that folder.
+2. Call `Request::begin_raw_first` after routing map views. None leaves the request with the regular backend. Submit a returned job to a bounded worker or use `First::cancel` if the queue refuses it. Return every completion to the same server.
+3. Supply `First::build` with the session, cancellation probe and an `elevation::mirror::terrain::Cache` scoped to a single release and filter. A pass reads a tile when a projected sample first needs it. A four MiB budget allows four 512² decoded float tiles at once. The survey releases all its tiles before the fine pass. Account separately for the decoder, grid and output. A missing tile fails the job. Never publish a partial grid.
+4. Inspect `Completion::error` before finishing. A ground point outside the block needs a separate provider lookup. This limited backend sends a terminal error on failure. Use `Server::finish_raw_first` on the session thread and retry only returned blocked completions after draining. Keep the centre of a successful publication for commit and graded refinement. The host tracks file tickets until release or lease cleanup. The backend queues filesystem cleanup for the paths returned to `released`.
+
+The physics grid is south-first. One compact signed integer per height distinguishes exact rounding thresholds from values between thresholds at each supported height step. The extrema remain double precision. An outlier beyond 500,000 metres switches the remaining rows to doubles. The PNG writer reverses the rows one at a time and writes 16-bit big-endian heights. The Torque v9 writer keeps the original row order.
+
+The integration fixture uses dev 8c09ea1, a constant 1500 metre source, a 1024 metre block, square size 1, a z10 survey and z15 heights at the equator and prime meridian. It checks the full Torque file, the decoded PNG and the ordered ready reply after replacing the session name. PNG compression bytes can differ. A separate socket test covers cancellation, overlapping preparations, another client connecting during a build, commit and ticket release.
+
 ## Dependency review
 
 The normal Cargo dependency trees for x86-64 Linux GNU and Windows MSVC contain no interpreter or binding crate. Inspect each target using `cargo tree --locked --edges normal --target TARGET` in this directory. The host lockfile uses the same package versions and checksums as the integrated server workspace. The dependency purposes are as follows.
@@ -53,8 +66,8 @@ The normal Cargo dependency trees for x86-64 Linux GNU and Windows MSVC contain 
 | serde, serde_core, serde_json, memchr, itoa, zmij | Decode bounded game frames and serialize replies |
 | getrandom, cfg-if, Linux libc | Obtain OS randomness for lease IDs |
 | libm | Deterministic coordinate transforms and zoom selection |
-| png, image-webp, byteorder-lite, bitflags, quick-error | Decode the supported elevation raster formats |
-| crc32fast, fdeflate, flate2, miniz_oxide, adler2, simd-adler32 | Check and decompress PNG data |
+| png, image-webp, byteorder-lite, bitflags, quick-error | Decode elevation rasters and encode 16-bit terrain PNG rows |
+| crc32fast, fdeflate, flate2, miniz_oxide, adler2, simd-adler32 | Check, compress and decompress PNG data |
 | zstd, zstd-safe, zstd-sys | Read compressed elevation cache entries and session recordings. The bundled Zstandard library is external C code under BSD-3-Clause. |
 
 The two miniz_oxide versions are transitive requirements of the PNG stack. The archive checksums matched the lock file for all 44 cached external packages, including build and test tools. The remaining entry, r-efi 6.0.0, is absent from both target dependency trees. These checks cover this host library. Final binary inspection, runtime licenses and in-game checks remain release gates.

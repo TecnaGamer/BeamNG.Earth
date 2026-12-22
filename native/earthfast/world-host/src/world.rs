@@ -1,11 +1,14 @@
 //! Common game-facing state for the native world services. Resource ownership
 //! changes immediately on the host thread, prior to the next service call.
 pub mod anchors;
+pub mod first;
 pub mod handoff;
 pub mod maintenance;
 mod notices;
 pub mod prepare;
 pub mod preparations;
+pub mod provisional;
+pub mod revision;
 mod view;
 mod welcome;
 use crate::{

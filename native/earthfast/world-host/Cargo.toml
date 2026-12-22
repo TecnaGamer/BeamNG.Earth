@@ -7,6 +7,7 @@ publish = false
 description = "Native BeamNG.Earth world session event loop"
 
 [dependencies]
+png = "=0.17.16"
 earth-ground-query = { path = "../ground-query" }
 earth-float-cache = { path = "../float-cache" }
 earth-elevation = { path = "../../elevation" }
@@ -18,4 +19,3 @@ getrandom = { version = "0.4", features = ["std"] }
 
 [dev-dependencies]
 sha2 = "0.10"
-png = "=0.17.16"
