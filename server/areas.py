@@ -462,6 +462,8 @@ class Areas:
             parts["cip"] = getattr(cip, "release", None) if cip is not None else None
             src = getattr(md, "bdtopo", None)
             parts["bdtopo"] = os.path.basename(src.dir) if src is not None and getattr(src, "dir", None) else None
+            src = getattr(md, "hklamps", None)
+            parts["hklamps"] = os.path.basename(src.dir) if src is not None and getattr(src, "dir", None) else None
         box = (a["s"], a["w"], a["n"], a["e"])
         tiles = route_tiles(a["route"]) if a.get("route") else box_tiles(box)
         try:
@@ -568,7 +570,9 @@ class Areas:
         had is asked again later without holding the cell's map data: the OSM road tags joined into the roads at their
         decode ("osmtags", CELL_Z, x, y: the run's weekly tag shard tile; a tag host down left the roads cell done
         without them), France's measured buildings for the buildings cells there ("bdtopo"; GitHub #1573: asked inside
-        the buildings cell's step at a kind the WFS's policy refused, and that never told the area)."""
+        the buildings cell's step at a kind the WFS's policy refused, and that never told the area) and Hong Kong's
+        street lamps for the infrastructure cells there ("hklamps": the world tiles' lamps, asked inside the
+        infrastructure cell's step before GitHub #1573)."""
         md = self.s.mapdata
         if md is None:
             return []
@@ -580,6 +584,10 @@ class Areas:
         src = getattr(md, "bdtopo", None)
         if src is not None and "buildings" in layers:
             out += [("bdtopo", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)
+                    if src.wanted(mapcells.CellKey(CELL_Z, x, y))]
+        src = getattr(md, "hklamps", None)
+        if src is not None and "infrastructure" in layers:
+            out += [("hklamps", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)
                     if src.wanted(mapcells.CellKey(CELL_Z, x, y))]
         return out
 
@@ -609,6 +617,9 @@ class Areas:
         if kind == "bdtopo":
             import mapcells
             return self.s.mapdata.bdtopo.on_disk(mapcells.CellKey(step[1], step[2], step[3]))
+        if kind == "hklamps":
+            import mapcells
+            return self.s.mapdata.hklamps.on_disk(mapcells.CellKey(step[1], step[2], step[3]))
         if kind == "osmtags":
             import mapcells
             return self.s.mapdata.osm_tags_on_disk(mapcells.CellKey(step[1], step[2], step[3]))
@@ -653,7 +664,7 @@ class Areas:
         im = self.s.imagery
         sizes = self._sizes()
         req = {}
-        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, "bdtopo": 0, "osmtags": 0}
+        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, "bdtopo": 0, "hklamps": 0, "osmtags": 0}
         dl = disk = 0.0
         for st in steps:
             if st[0] == "cell":
@@ -679,6 +690,11 @@ class Areas:
                     missing["bdtopo"] += 1
                     req["data.geopf.fr#ign_wfs"] = req.get("data.geopf.fr#ign_wfs", 0) + 1
                     dl += 3e5
+            elif st[0] == "hklamps":    # (Hong Kong's street lamps: a page or two a cell, ~30 KB on the wire)
+                if not self._present(st):
+                    missing["hklamps"] += 1
+                    req["portal.csdi.gov.hk"] = req.get("portal.csdi.gov.hk", 0) + 2
+                    dl += 6e4
         cells = len(missing["cell"])
         if cells:
             req["overturemaps-us-west-2.s3.us-west-2.amazonaws.com"] = cells * 4     # (a few range reads a cell)
@@ -715,7 +731,7 @@ class Areas:
         seconds = n_req * REQUEST_S + cells * CELL_S + geo_missing * WORLD_TILE_S
         return {"ok": True, "km2": round(km2, 2), "items": len(steps),
                 "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"] + missing["bdtopo"]
-                + missing["osmtags"],
+                + missing["hklamps"] + missing["osmtags"],
                 "downloadBytes": int(dl), "diskBytes": int(disk), "seconds": int(seconds), "days": round(days, 2),
                 "hosts": hosts, "excluded": sorted(excluded), "worldTiles": len(geo), "worldMissing": geo_missing}
 
@@ -1265,7 +1281,7 @@ class Areas:
                 import mapcells
                 fetch(mapcells.CellKey(st[1], st[2], st[3]), kind="predownload")
             return
-        if kind in ("bdtopo", "osmtags"):
+        if kind in ("bdtopo", "hklamps", "osmtags"):
             # (optional: a refusal that passes is waited for as any; any other failure leaves the cell short, its map
             # data kept, asked again later: never a reason for the whole area to wait)
             import mapcells
@@ -1273,12 +1289,15 @@ class Areas:
             try:
                 if kind == "bdtopo":
                     self.s.mapdata.bdtopo.load(key, "predownload", raise_errors=True)
+                elif kind == "hklamps":
+                    self.s.mapdata.hklamps.load(key, "predownload", raise_errors=True)
                 else:
                     self.s.mapdata.osm_tags_predownload(key)
             except (netfetch.Deferred, netfetch.RateLimited, netfetch.Offline):
                 raise
             except Exception as e:
-                what = "France's measured buildings" if kind == "bdtopo" else "OpenStreetMap road tags"
+                what = {"bdtopo": "France's measured buildings", "hklamps": "Hong Kong's street lamps"}.get(
+                    kind, "OpenStreetMap road tags")
                 raise Short(f"{what}: {reason(e)}") from e
             return
         if kind == "cell":

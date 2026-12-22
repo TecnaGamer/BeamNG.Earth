@@ -128,6 +128,7 @@ FEATURES = {
     "bld:bdtopo-fr": "IGN BD TOPO",
     "bld:nyc-3d": "NYC 3-D Building Model (OTI)",
     "roadz:hk": "HK Gov TD and CEDD (DATA.GOV.HK, CSDI)",
+    "lamps:hk": "HK Gov HyD (DATA.GOV.HK, CSDI)",
     "air:ourairports": "OurAirports", "grav:egm2008": "NGA EGM2008", "climate:beck-kg": "Beck et al. (Koppen-Geiger)",
     # (PR #1545's species maps. The canopy uses the forest type map.)
     "eco:resolve": "RESOLVE (Dinerstein et al. 2017)",
@@ -141,6 +142,8 @@ LONG = {
     # (a modified product: the forest types counted into two shares; the LC100 manual's wording for that)
     "leaf:lc100": "Contains modified Copernicus Service information 2020 (Copernicus Global Land Service Land Cover "
                   "100 m, collection 3, epoch 2019, Forest Type layer; Buchhorn et al., doi:10.5281/zenodo.3939050)",
+    "lamps:hk": "Street lamp positions in Hong Kong: Lamp Post Location Data of the Highways Department, (c) Government "
+                "of the Hong Kong SAR, from DATA.GOV.HK and the CSDI Portal, data changed",
     IMS_ID: "U.S. National Ice Center. 2008. IMS Daily Northern Hemisphere Snow and Ice Analysis "
             "(G02156, Version 1). NSIDC. DOI 10.7265/N52R3PMC. Subset: daily 1 km snow cover.",
     "roadz:hk": "Road and bridge heights in Hong Kong: Road Network of the Transport Department and 2020 LiDAR of the "
@@ -182,6 +185,7 @@ GROUPS = [("img", "Imagery", "Far imagery"), ("dem", "Elevation", "Far elevation
           ("bridge", "Bridges", "Far bridges"), ("model", "3D models", "Far 3D models"),
           ("roof", "Roofs", "Far roofs"), ("bld", "Buildings", "Far buildings"),
           ("roadz", "Road heights", "Far road heights"),
+          ("lamps", "Street lamps", "Far street lamps"),
           ("air", "Airports", "Far airports"), ("wx", "Weather", "Far weather"),
           ("grav", "Gravity", "Far gravity"), ("climate", "Climate", "Far climate")]
 # Display order of the ids (unknown ones follow, by name)

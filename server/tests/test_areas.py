@@ -827,6 +827,51 @@ class AreasTest(unittest.TestCase):
         self.assertEqual(b.message()["areas"][0]["msg"], "")
         self.assertEqual(src.disk, set(cells))
 
+    def test_hong_kongs_street_lamps_are_steps_of_their_own(self):
+        """Hong Kong's street lamp records (hklamps, the world tiles' lamps) were asked inside the infrastructure cell's
+        step, which GitHub #1573 took out for France's: a step per cell there, after the cells, short when the host
+        refuses (the cell's map data stored, asked again later), counted by the estimate under the CSDI host."""
+        s = StubServer()
+
+        class Src:
+            def __init__(self):
+                self.disk, self.calls, self.fail = set(), [], netfetch.HostUnavailable("down", "u", "portal.csdi.gov.hk")
+
+            def wanted(self, key):
+                return True
+
+            def on_disk(self, key):
+                return tuple(key) in self.disk
+
+            def load(self, key, kind="demand", raise_errors=False):
+                self.calls.append((tuple(key), kind, raise_errors))
+                if self.fail is not None:
+                    raise self.fail
+                self.disk.add(tuple(key))
+        s.mapdata.hklamps = src = Src()
+        a, _ = self.make(server=s)
+        steps = a.steps(BOX)
+        hk = [st for st in steps if st[0] == "hklamps"]
+        cells = sorted({st[1:4] for st in steps if st[0] == "cell"})
+        self.assertEqual(sorted(st[1:4] for st in hk), cells, "one per cell")
+        self.assertGreater(steps.index(hk[0]), max(i for i, st in enumerate(steps) if st[0] == "cell"))
+        p = a.plan(*BOX)
+        self.assertEqual(p["missing"], sum(1 for st in steps if st[0] in ("cell", "dem", "hklamps")))
+        self.assertIn("portal.csdi.gov.hk", [h[0] for h in p["hosts"]])
+        with mock.patch.object(areas, "PASS_RETRY_S", 1e6), mock.patch.object(areas, "PASS_RETRY_MIN_S", 1e6):
+            a.start()
+            a.add(*BOX)
+            self.assertTrue(wait_for(lambda: "short" in a.message()["areas"][0]["msg"]))
+            a.close()
+        self.assertIn("Hong Kong's street lamps", a.message()["areas"][0]["msg"])
+        self.assertEqual({(c[1], c[2]) for c in src.calls}, {("predownload", True)})
+        src.fail = None
+        with mock.patch.object(areas, "PASS_RETRY_S", 0.0):
+            b, _ = self.make(server=s, start=True)
+            self.assertTrue(wait_for(lambda: b.message()["areas"][0]["state"] == "done"))
+        self.assertEqual(b.message()["areas"][0]["msg"], "")
+        self.assertEqual(src.disk, set(cells))
+
     def test_a_queued_area_says_what_it_waits_for(self):
         """One area downloads at a time: one queued behind another says so, and a running one held by live play
         says that (GitHub #1573: "Queued" and nothing else)."""

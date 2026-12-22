@@ -10,6 +10,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Poland should now have its own road signs: the D-6 pedestrian crossing sign (also on the left of one-way roads), the yellow give-way sign and speed limits in Poland's own digits and sizes (thanks Mob1K7105, #1503). Not yet checked in a game by us.
 - Norway: two-lane roads and tunnels can take their centre and edge lines from the road authority's own survey (NVDB). Off by default: set BNE_NVDB_MARKINGS=on (thanks stormoliver4-svg, #1621). Not yet checked in a game.
 - Settings > World > Season date: pick a month and day, or follow the real date, for the colours of trees, grass and ground (Restart world server applies it). Deciduous woods should have fewer conifers, winter trees thinner crowns, and grass should look drier and thinner in winter (thanks cody196, #1781). Not yet checked in a game.
+- Hong Kong: street lamps should stand where the Highways Department's surveyed lamp posts are instead of at a guessed spacing; roads on flyovers and in tunnels keep guessed lamps (thanks glki6, #1492). Not yet checked in a game by us.
 
 ### Changed
 - With "Adaptive traffic amount" on (off by default), the number of cars should now also follow the kind of road, its lane count and the time of day: more on motorways, fewer on residential streets and at night (thanks OmdevShastri, #1381). Not yet checked in a game; in small towns or at night it may drop to one car or none.
