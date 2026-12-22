@@ -296,11 +296,11 @@ class GradePointsTest(unittest.TestCase):
         # changes nothing for a road at 20 degrees to it.
         np.testing.assert_array_equal(self.open_tunnel_case(True, 20.0)[1], self.open_tunnel_case(False, 20.0)[1])
 
-    def trench_case(self, section, angle_deg=0.0, along=False):
+    def trench_case(self, section, angle_deg=0.0, along=False, plans=False):
         """grade_points across a primary street 5 m over a trunk's tunnel section held in the open (a trench, the tunnel
         covered elsewhere: not open_tunnel), as the map has them in Barcelona: the street's line 8.3 m off the trunk's,
         its 13.1 m carriageway reaching 4.25 m over the trunk's 12 m one. At angle_deg to the trunk, through (0, -8.3);
-        across it (along: along its line, from 20 m before that point): (offsets, heights)."""
+        across it (along: along its line, from 20 m before that point): (offsets, heights; and the plans if plans)."""
         tun = grading.Plan(np.array([[-200.0, 0.0], [200.0, 0.0]]), np.array([4.3, 4.3]), 6.0)
         tun.rank = grading.grade_rank(roads.Spec(12.0, "paved", True, "trunk"))
         tun.tunnel_section = section
@@ -313,28 +313,117 @@ class GradePointsTest(unittest.TestCase):
         s = np.arange(-20.0, 8.01, 0.5)
         n = d if along else np.array([-d[1], d[0]])     # (across the street: toward the trunk)
         pts = o[None, :] + (s[:, None] + 8.3) * n[None, :]
-        return s, grading.grade_points(pts[:, 0], pts[:, 1], np.full(len(s), 9.3), [tun, street])
+        got = grading.grade_points(pts[:, 0], pts[:, 1], np.full(len(s), 9.3), [tun, street])
+        return (s, got, [tun, street]) if plans else (s, got)
 
     def test_a_street_beside_a_trench_keeps_its_ground(self):
-        # A primary along the top of a trunk's trench (a tunnel section held in the open, covered further on), within
-        # the rank gap of the trunk (RANK_SIDE_MAX_DIFF): the side ease took its carriageway from 9.3 m down to 5.9 m
-        # at the trench's painted edge, its lanes tilted 50 % and the trucks on them in the ground at the kerb (the
-        # junction eval's Barcelona trench: 32 of its 36 hits). Flagged a tunnel section, the street keeps its level up
-        # to the trench's painted edge, and the trench's carriageway holds under the part of the street mapped over it.
-        y, old = self.trench_case(False)
+        # A primary along the top of a trunk's trench (a tunnel section held in the open, covered further on): the
+        # side ease took its carriageway from 9.3 m down to 5.9 m at the trench's painted edge, its lanes tilted 50 %
+        # and the trucks on them in the ground at the kerb (the junction eval's Barcelona trench: 32 of its 36 hits).
+        # Flagged, the street keeps its level, and the trench floor 5 m below it does not cut the street's
+        # carriageway/shoulder core: the street's 9.55 m core (up to y = 1.25) holds at 9.3 where it overlaps the
+        # trench; beside the core the floor holds and the ground eases between them. Unflagged, the trunk 5 m below is
+        # another level too (grading.LANE_UNDER_M): the street keeps its level and its own carriageway over the
+        # trench; past its painted edge its shoulder gives way to the trunk's carriageway below (carriageway first,
+        # CarriagewayFirstTest).
+        y, z, plans = self.trench_case(True, plans=True)
         street = (y >= -8.3 - 6.55 + 0.01) & (y <= -6.0 - 0.01)
         trench = np.abs(y) <= 6.0 - 0.01
-        self.assertLess(float(old[street].min()), 8.0, "(the ease this fixes)")
-        y, z = self.trench_case(True)
         self.assertTrue(np.allclose(z[street], 9.3, atol=0.02), f"the street keeps its level: {z[street]}")
-        self.assertTrue(np.allclose(z[trench], 4.3, atol=0.02), f"the trench's carriageway holds: {z[trench]}")
-        np.testing.assert_array_equal(z[trench], old[trench])
+        core = trench & (y <= -8.3 + 9.55 - 0.01)
+        self.assertTrue(np.allclose(z[core], 9.3, atol=0.02), f"the street's core holds over the trench: {z[core]}")
+        beside = grading.grade_points(np.zeros(1), np.full(1, 5.5), np.full(1, 9.3), plans)
+        self.assertTrue(4.29 <= float(beside[0]) < 8.0, f"beside the street's core the ground falls to the trench: {beside}")
+        y, z, plans = self.trench_case(False, plans=True)
+        carriageway = y <= -8.3 + 6.55 - 0.01
+        self.assertTrue(np.allclose(z[street], 9.3, atol=0.02), f"the unflagged street keeps its level: {z[street]}")
+        self.assertTrue(np.allclose(z[core & carriageway], 9.3, atol=0.02),
+                        f"the street's carriageway holds over the trench: {z[core & carriageway]}")
+        self.assertTrue(np.allclose(z[core & ~carriageway], 4.3, atol=0.02),
+                        f"its shoulder gives way to the trunk's lane below: {z[core & ~carriageway]}")
 
-    def test_a_street_crossing_a_trench_section_grades_as_before(self):
-        # The flag is for a road beside the section: one crossing it at grade grades the same with and without it.
-        y, z = self.trench_case(True, 90.0, along=True)
-        np.testing.assert_array_equal(z, self.trench_case(False, 90.0, along=True)[1])
-        self.assertTrue(np.allclose(z[np.abs(y) <= 6.0 - 0.01], 4.3, atol=0.02), "(over the trench: its floor)")
+    def test_a_street_crossing_a_trench_section_at_another_level_keeps_its_core(self):
+        # A primary crossing a trunk's trench 5 m below it keeps its carriageway/shoulder core across the trench: the
+        # lower trench's floor (flagged or not: it is another level, grading.LANE_UNDER_M, gradebins LANE_UNDER_M) does
+        # not cut through it, however its rank; beside the street's core the trench's floor holds.
+        for section in (True, False):
+            y, z, plans = self.trench_case(section, 90.0, along=True, plans=True)
+            self.assertTrue(np.allclose(z, 9.3, atol=0.02), f"the crossing street keeps its level over the trench: {z}")
+            self.assertTrue(np.allclose(z[np.abs(y) <= 6.0 - 0.01], 9.3, atol=0.02), "(over the trench: the street's)")
+            z_beside = grading.grade_points(np.array([15.0, 40.0]), np.zeros(2), np.full(2, 9.3), plans)
+            self.assertTrue(4.29 <= z_beside[0] < 8.0 and np.isclose(z_beside[1], 4.3, atol=0.02),
+                            f"beside the street's core the trench's floor holds: {z_beside}")
+
+    def test_a_lower_road_at_another_level_does_not_cut_a_crossing_road(self):
+        # Porte Maillot's f222a: the Peripherique's trunk plan 6.26 m below (no tunnel flag; rank trunk > primary),
+        # its 4.75 m core reaching 3.6 m into the primary's outer lane (outside the trunk's own 1.75 m carriageway).
+        # The primary keeps its solved ground over the lower road's core and band; the lower floor holds beside the
+        # primary's core. (Inside the lower carriageway the carriageway-first rule still keeps its ground.)
+        x = np.linspace(-200.0, 200.0, 41)
+        lower = grading.Plan(np.c_[x, np.full_like(x, -3.6)], np.full(len(x), 30.24), 4.75, road_half=1.75)
+        lower.rank = grading.grade_rank(roads.Spec(12.0, "paved", True, "trunk"))
+        upper = grading.Plan(np.c_[np.full(len(x), 50.0), x], np.full(len(x), 36.5), 10.60, road_half=7.60)
+        upper.rank = grading.grade_rank(roads.Spec(15.2, "paved", True, "primary"))
+        lower.rid, upper.rid = 1, 2
+        ys = np.array([-0.5, 0.0, 0.5, 1.0])
+        # outer wheel track 6.6 m from the upper line: 3.1 to 4.6 m from the lower's, in its core not its carriageway
+        z = grading.grade_points(np.full(len(ys), 56.6), ys, np.full(len(ys), 30.0), [lower, upper])
+        self.assertTrue(np.allclose(z, 36.5, atol=0.05), f"the crossing road keeps its core: {z}")
+        # its band outside its own core, inside the upper core, also gives way
+        z_band = grading.grade_points(np.array([56.6]), np.array([2.0]), np.array([30.0]), [lower, upper])
+        self.assertTrue(np.isclose(z_band[0], 36.5, atol=0.05), f"the lower road's band gives way: {z_band}")
+        # beside the upper core the lower road's floor holds
+        z2 = grading.grade_points(np.array([20.0]), np.array([-3.6]), np.array([30.0]), [lower, upper])
+        self.assertTrue(np.isclose(z2[0], 30.24, atol=0.05), f"the lower floor holds beside the core: {z2}")
+
+    def test_a_bent_road_s_carriageway_is_read_across_its_own_segments(self):
+        # Porte Maillot's f222a outer lane: at a point in the carriageway of one segment of the curved primary, an
+        # adjacent segment's end target is a little higher and the point lies in its shoulder. The level read the
+        # shoulder (not a carriageway) and let the lower roads' core at 30.21 cut the lane, one sample down 3 m.
+        # The carriageway is the road's, whichever of its segments reaches the point.
+        x = np.array([-4.0, 0.0, 4.0, 8.0])
+        upper = grading.Plan(np.c_[x, np.zeros_like(x)], np.array([36.87, 36.64, 36.43, 36.25]), 10.60, road_half=7.60)
+        upper.rank = grading.grade_rank(roads.Spec(15.2, "paved", True, "primary"))
+        lower = grading.Plan(np.array([[-200.0, 3.16], [200.0, 3.16]]), np.array([30.21, 30.21]), 10.0, road_half=7.0)
+        trunk = grading.Plan(np.array([[-200.0, -0.83], [200.0, -0.83]]), np.array([30.24, 30.24]), 4.75,
+                             road_half=1.75)
+        trunk.rank = grading.grade_rank(roads.Spec(12.0, "paved", True, "trunk"))
+        upper.rid, lower.rid, trunk.rid = 2, 1, 3
+        # the point is 6.75 m from the primary's line: 8.11 m from the first segment's end (in its shoulder),
+        # 6.77 m from the second's (in its carriageway); 3.59 m from the lower core's line
+        z = grading.grade_points(np.array([4.5]), np.array([6.75]), np.array([30.0]), [lower, trunk, upper])
+        self.assertTrue(np.isclose(z[0], 36.4, atol=0.05), f"the bent road keeps its own carriageway: {z}")
+
+    def test_a_tunnel_open_section_below_a_crossing_road_does_not_cut_its_outer_lane(self):
+        # Porte Maillot's f222a (Voie BF/17: a primary 4-lane one-way carriageway, 15.2 m wide, road_half 7.6 m)
+        # crossing the open section of the Peripherique (a trunk tunnel) 2.65 m above its floor (32.45 against the
+        # road's 35.1 after the design-speed law lowered the tunnel): the tunnel's floor took the road's outer wheel
+        # track 6.6 m from its centre line, one 1 m sample 2.665 m down (step_m 3.8). A tunnel's open section or
+        # trench at another level below a road does not cut the road's carriageway/shoulder core (grading.LANE_UNDER_M,
+        # gradebins LANE_UNDER_M): the outer lane keeps the road's surface, and the tunnel's floor holds beside the core.
+        for open_tunnel, tunnel_section in ((True, False), (False, True)):
+            tun = grading.Plan(np.array([[-200.0, 0.0], [200.0, 0.0]]), np.array([32.45, 32.45]), 11.0,
+                               road_half=9.0)
+            tun.rank = grading.grade_rank(roads.Spec(30.0, "paved", True, "trunk"))
+            tun.open_tunnel = open_tunnel
+            tun.tunnel_section = tunnel_section
+            road = grading.Plan(np.array([[0.0, -200.0], [0.0, 200.0]]), np.array([35.1, 35.1]), 9.6,
+                                road_half=7.6)
+            road.rank = grading.grade_rank(roads.Spec(15.2, "paved", True, "primary"))
+            tun.rid, road.rid = 1, 2
+            ys = np.arange(-12.0, 12.01, 1.0)       # the outer wheel track, 6.6 m from the road's centre line
+            pts = np.c_[np.full(len(ys), 6.6), ys]
+            z = grading.grade_points(pts[:, 0], pts[:, 1], np.full(len(ys), 30.0), [tun, road])
+            self.assertTrue(np.allclose(z, 35.1, atol=0.02), f"the road keeps its surface: {z}")
+            # (the tunnel's floor holds beside the road's core: x = 20, off its 9.6 m half width and its ease)
+            z2 = grading.grade_points(np.array([20.0]), np.array([0.0]), np.array([30.0]), [tun, road])
+            self.assertTrue(np.allclose(z2, 32.45, atol=0.02), f"the tunnel's floor holds beside the road: {z2}")
+            # (the lane surface: the road's own solved surface across the wheel track, the tunnel's beside it)
+            pack = grading.PlanPack([tun, road])
+            surf, share = grading.lane_surface(pts[:, 0], pts[:, 1], pack)
+            self.assertTrue(np.allclose(surf, 35.1, atol=0.02) and np.allclose(share, 1.0))
+            surf2, share2 = grading.lane_surface(np.array([20.0]), np.array([0.0]), pack)
+            self.assertTrue(np.allclose(surf2, 32.45, atol=0.02) and np.allclose(share2, 1.0))
 
     def test_a_deeper_dirt_road_still_leaves_the_paved_carriageway_whole(self):
         # A dirt path 1.8 m under the asphalt's level beside it (the height rule's fade starts at 1.5 m): the paved

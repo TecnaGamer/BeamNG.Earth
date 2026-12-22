@@ -8363,8 +8363,8 @@ def lane_surface(px, py, pack, lift=0.0, decks=None, portals=None):
 def _lane_segments(pack, px, py):
     """The road segments of the pack near the points, as lane_surface reads them: (a, b, za, zb, h, rh, rid, ba, bb,
     ends (k, 2): where the grading ends the road's own ground on its left, then its right (Plan.cut's line; NaN: none),
-    links (k,): bit 1 a segment of the plan before it, bit 2 one after it (the pack's lk), trench (k,): a covered
-    tunnel's section in the open (PLAN_TUNNEL)), or None."""
+    links (k,): bit 1 a segment of the plan before it, bit 2 one after it (the pack's lk), trench (k,): a tunnel's
+    section in the open, covered or not (PLAN_TUNNEL, PLAN_OPEN_TUNNEL)), or None."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
     if not len(px) or not pack.n or not (np.isfinite(px) & np.isfinite(py)).any():
@@ -8381,7 +8381,7 @@ def _lane_segments(pack, px, py):
             np.asarray(zb, np.float64)[use], np.maximum(h[use], rh[use]), rh[use], np.asarray(rid)[use],
             np.nan_to_num(np.asarray(ba, np.float64)[use]), np.nan_to_num(np.asarray(bb, np.float64)[use]),
             np.asarray(cut, np.float64)[use][:, [0, 3]], np.asarray(lk).astype(np.int64)[use],
-            (st[use] & PLAN_TUNNEL) != 0)
+            (st[use] & (PLAN_TUNNEL | PLAN_OPEN_TUNNEL)) != 0)
 
 
 def _lane_index(a, b, reach):
