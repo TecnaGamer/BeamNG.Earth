@@ -472,6 +472,17 @@ class EndGroundTest(unittest.TestCase):
             pla, plo, _ = store.frame.enu_to_geodetic(np.array([pt[0]]), np.array([pt[1]]), 0.0)
             want = float(np.asarray(store.frame.geodetic_to_enu(pla, plo, np.array([30.0]))[2])[0])
             self.assertAlmostEqual(gu, want, places=9)
+        # approaches raised to the profile (a bridge newer than its survey): the end is there already, no ground of its
+        # own, except where the plans have the approach higher than that: the deck comes up to it (GitHub #1717, a deck
+        # 5 m under both its roads)
+        with mock.patch.object(fast._ef, "roadsys_end_lifts", spy), \
+                mock.patch.object(roadsys, "_filled_ends", lambda *_a, **_k: np.ones(2, bool)):
+            for ground_z, own in ((30.0, False), (1.0, True)):
+                store.elev = lambda la, lo, z=ground_z: np.full(np.shape(la), z)
+                seen.clear()
+                self.assertIsNotNone(roadsys.chain_heights(store, [("m", 0)], {("m", 0): (None, deck, np.zeros(7), None)},
+                                                           g_ll))
+                self.assertEqual([bool(np.isnan(g)) for g in seen[0][0]], [own, own], ground_z)
 
 
 class KeptEndsTest(unittest.TestCase):
