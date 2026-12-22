@@ -8,6 +8,7 @@ import os
 import sys
 import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -49,6 +50,77 @@ def relight(rgb, kind, occ, suns, cell=None, dem=None, r0=0, c0=0, step=16, step
     lost = EF.gg_relight(out, kind, occ, cell, np.asarray(suns, np.float32), gg.RELIT, t, dem, r0, c0, step, steps,
                          gg.SHADE_REACH_M, gr, gc)
     return out, lost
+
+
+class GridTest(unittest.TestCase):
+    def test_cell_codes_at_and_around_edges(self):
+        nz = 1 << gg.mapcells.ZOOM
+        half = np.pi * gg.R_MERC
+        edges = np.arange(nz + 1) * (2 * half / nz) - half
+        x = np.stack((np.nextafter(edges, -np.inf), edges, np.nextafter(edges, np.inf)), axis=1)
+        y = -x[::-1]
+        tx = np.clip(np.floor((x + half) / (2 * half) * nz), 0, nz - 1).astype(np.int64)
+        ty = np.clip(np.floor((half - y) / (2 * half) * nz), 0, nz - 1).astype(np.int64)
+        np.testing.assert_array_equal(gg._shade_codes(x, y), tx * nz + ty)
+
+    def test_one_grid_even_when_incomplete(self):
+        frame = geodesy.EnuFrame(40.877, -77.566)
+        rgb = np.zeros((128, 128, 3), np.uint8)
+        real = gg.texel_fields
+
+        def incomplete(*args):
+            return real(*args)[0], False
+
+        self.addCleanup(gg._fields_last.clear)
+        with mock.patch.object(gg, "texel_fields", side_effect=incomplete) as fields, \
+                mock.patch.object(gg, "cell_sun", return_value=(None, {})) as fit:
+            out, complete = gg.generate(rgb, frame, -64.25, -64.25, 128., 128, None, None, imagery=object())
+            self.assertFalse(complete)
+            self.assertTrue(fit.called)
+            self.assertEqual(fields.call_count, 1)
+        with mock.patch.object(gg, "_shade_codes") as codes:
+            plain, _ = gg.generate(rgb, frame, -64.25, -64.25, 128., 128, None, None, imagery=object(), relight=False)
+            codes.assert_not_called()
+        np.testing.assert_array_equal(out, plain)
+
+    def test_canopy_overlaps_and_band_edges(self):
+        import maprasters
+        y, x = np.indices((135, 7), dtype=np.float64)
+        x[:, 0] = np.nextafter(0., -1.)
+        a = maprasters.Raster(np.full((135, 6), 4, np.uint8), "EPSG:3857", 0., 134., 1., 1.)
+        b = maprasters.Raster(np.full((65, 3), 9, np.uint8), "EPSG:3857", 3., 128., 1., 1.)
+        expected = np.full(x.shape, gg.CANOPY_NODATA, np.uint8)
+        expected[:, 1:6] = 4
+        expected[64:129, 3:6] = 9
+        np.testing.assert_array_equal(gg.canopy_grid(x, y, [a, None, b]), expected)
+        grid = np.arange(135 * 7, dtype=np.uint8).reshape(x.shape)
+        full = maprasters.Raster(grid, "EPSG:3857", -1., 134., 1., 1.)
+        np.testing.assert_array_equal(gg.canopy_grid(x - 1, y, [full]), grid[::-1])
+
+    def test_raster_inside_and_mixed_batches(self):
+        import maprasters
+        data = np.arange(8, dtype=np.uint8).reshape(2, 4)
+        raster = maprasters.Raster(data, "EPSG:3857", 0., 2., 1., 1., nodata=255)
+        x = np.array([0., np.nextafter(1., 0.), 1., np.nextafter(4., 0.), 4.])
+        y = np.array([2., 1., 1., 2., 2.])
+        inside = raster.sample(x[:-1], y[:-1])
+        np.testing.assert_array_equal(inside, [0, 4, 5, 3])
+        inside[:] = 99
+        np.testing.assert_array_equal(raster.sample(x, y), [0, 4, 5, 3, 255])
+
+    def test_no_outer_canopy_keeps_inner_and_buildings(self):
+        frame = geodesy.EnuFrame(40.877, -77.566)
+        inner = np.array([[3, 255], [8, 0]], np.uint8)
+        inner.flags.writeable = False
+        seen = []
+        with mock.patch.object(gg, "building_heights", return_value=np.full((4, 4), 5, np.float32)), \
+                mock.patch.object(gg, "_grid_rect") as grid:
+            got = gg._occluders(frame, -2, -2, 4, 4, None, [], inner=(1, inner), seen=seen)
+            grid.assert_not_called()
+        self.assertTrue(any(layer == "canopy" and r is None for _, layer, r in seen))
+        expected = np.full((4, 4), 5, np.float32)
+        expected[2, 1] = 8
+        np.testing.assert_array_equal(got, expected)
 
 
 class RelightTest(unittest.TestCase):
@@ -177,7 +249,6 @@ class PendingFitTest(unittest.TestCase):
         # (Codex review of a8da6b7b, high) the block's photo is rendered first: a tile missing for both is already in
         # the caller's pending set, so the fit's render adds nothing new; it must still count as partial and be made
         # again once the tile is here
-        from unittest import mock
         TILE = ("lazy", 14, 1, 2)
         state = {"missing": True}
 
@@ -211,7 +282,6 @@ class KeptFitTest(unittest.TestCase):
     def setUp(self):
         import tempfile
         import revisit
-        from unittest import mock
         self.revisit = revisit
         gg._retries.clear()
         gg._fits.clear()
@@ -330,7 +400,6 @@ class KeptFitTest(unittest.TestCase):
         def faulty(*a, **k):
             self.revisit.fault()                # (a cell read failed: a stand-in, an unreadable file)
             return base(*a, **k)
-        from unittest import mock
         with mock.patch.object(gg, "_occluders", faulty):
             self._fit()
         self._fit()

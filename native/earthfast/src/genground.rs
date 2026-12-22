@@ -789,7 +789,7 @@ struct Coarse {
     rgb: Vec<[i32; 3]>, // the cell's mean photo colour (0..255), -1 where the cell is not whole inside the square
     lum: Vec<i32>,      // smoothed luminance x 16
     open: Vec<bool>,    // the cell is one open region with no region border within 12 m
-    barrier: Vec<(i64, i64)>, // the barrier's gradient direction (cells), (0, 0): none
+    nearest: Vec<Option<(i64, i64, i64, i64)>>, // barrier row, column and gradient for each coarse cell
 }
 
 fn coarse_barriers(s2: &[u8], kind: &[u8], region: &[u32], dist: &[u32], n: usize, gr: i64, gc: i64) -> Coarse {
@@ -887,27 +887,28 @@ fn coarse_barriers(s2: &[u8], kind: &[u8], region: &[u32], dist: &[u32], n: usiz
             }
         }
     }
-    Coarse { nr, nc, pr, pc, rgb, lum, open, barrier }
+    // The nearest barrier is shared by a whole COARSE x COARSE cell. Include
+    // the partial cells at the bottom and right, which can see the last full cell.
+    let mut nearest = Vec::with_capacity((nr + 1) * (nc + 1));
+    for a in 0..=nr {
+        for b in 0..=nc {
+            nearest.push(nearest_barrier(&barrier, nr, nc, a as i64, b as i64));
+        }
+    }
+    Coarse { nr, nc, pr, pc, rgb, lum, open, nearest }
 }
 
-
-/// The colour of texel (r, c)'s side of the strongest barrier within a cell of its own cell, and its weight (1 within
-/// BARRIER_NEAR_M of the barrier's line, fading out by BARRIER_FADE_M), or None. The step between the sides is
-/// smoothed over 1.5 m either side of the line (through the barrier cell's centre, across its direction).
-fn barrier_colour(cg: &Coarse, r: usize, c: usize, n: usize, t: f64, region: &[u32]) -> Option<([f32; 3], f32)> {
-    if r < cg.pr || c < cg.pc || cg.nr == 0 || cg.nc == 0 {
-        return None;
-    }
-    let (a0, b0) = (((r - cg.pr) / COARSE) as i64, ((c - cg.pc) / COARSE) as i64);
+fn nearest_barrier(barrier: &[(i64, i64)], nr: usize, nc: usize, a0: i64, b0: i64)
+    -> Option<(i64, i64, i64, i64)> {
     let mut best: Option<(i64, i64, i64, i64)> = None;
     let mut best_d2 = i64::MAX;
     for da in -1..=1i64 {
         for db in -1..=1i64 {
             let (a, b) = (a0 + da, b0 + db);
-            if a < 0 || b < 0 || a >= cg.nr as i64 || b >= cg.nc as i64 {
+            if a < 0 || b < 0 || a >= nr as i64 || b >= nc as i64 {
                 continue;
             }
-            let (dx, dy) = cg.barrier[a as usize * cg.nc + b as usize];
+            let (dx, dy) = barrier[a as usize * nc + b as usize];
             if dx == 0 && dy == 0 {
                 continue;
             }
@@ -918,7 +919,18 @@ fn barrier_colour(cg: &Coarse, r: usize, c: usize, n: usize, t: f64, region: &[u
             }
         }
     }
-    let (a, b, dx, dy) = best?;
+    best
+}
+
+/// The colour of texel (r, c)'s side of the strongest barrier within a cell of its own cell, and its weight (1 within
+/// BARRIER_NEAR_M of the barrier's line, fading out by BARRIER_FADE_M), or None. The step between the sides is
+/// smoothed over 1.5 m either side of the line (through the barrier cell's centre, across its direction).
+fn barrier_colour(cg: &Coarse, r: usize, c: usize, n: usize, t: f64, region: &[u32]) -> Option<([f32; 3], f32)> {
+    if r < cg.pr || c < cg.pc || cg.nr == 0 || cg.nc == 0 {
+        return None;
+    }
+    let (a0, b0) = ((r - cg.pr) / COARSE, (c - cg.pc) / COARSE);
+    let (a, b, dx, dy) = cg.nearest[a0 * (cg.nc + 1) + b0]?;
     // the texel's signed distance (m) from the line through the cell's centre, across the edge (gradient direction)
     let half = COARSE as f64 / 2.0;
     let (cy, cx) = (cg.pr as f64 + a as f64 * COARSE as f64 + half, cg.pc as f64 + b as f64 * COARSE as f64 + half);
@@ -1192,7 +1204,10 @@ fn gen_ground_impl<'py>(py: Python<'py>, s2: PyReadonlyArray3<'py, u8>, kind: Py
         }).collect();
         // (stage 4) the open ground's colour for the texels under unplaced canopy (dirty): the kind's open texels round
         // each 8 m cell's middle (KIND_WIN), found once per cell and kind (not per texel), bilinear between the cells
-        let mut gap_need = vec![false; cg.nr * cg.nc * NKINDS];
+        // A clean block never reads a gap colour. Avoid allocating and
+        // scanning the per-kind table (over 11 MiB at 1280²) in that case.
+        let gap_len = if dirty.contains(&true) { cg.nr * cg.nc * NKINDS } else { 0 };
+        let mut gap_need = vec![false; gap_len];
         for i in 0..n * n {
             if dirty[i] {
                 let (r, c) = (i / n, i % n);
@@ -1207,7 +1222,7 @@ fn gen_ground_impl<'py>(py: Python<'py>, s2: PyReadonlyArray3<'py, u8>, kind: Py
                 }
             }
         }
-        let mut gap = vec![[0f32; 4]; cg.nr * cg.nc * NKINDS];
+        let mut gap = vec![[0f32; 4]; gap_len];
         par::rows(&mut gap, cg.nc.max(1) * NKINDS, threads, |a, row| {
             for (j, v) in row.iter_mut().enumerate() {
                 let (b, k) = (j / NKINDS, (j % NKINDS) as u8);
@@ -1251,8 +1266,7 @@ fn gen_ground_impl<'py>(py: Python<'py>, s2: PyReadonlyArray3<'py, u8>, kind: Py
         });
         // (dual: each texel's colour then its canopy version's, gen_ground_pair)
         let stride = if dual { 6 } else { 3 };
-        let mut col = vec![0f32; n * n * stride];
-        par::rows(&mut col, n * stride, threads, |r, row| {
+        render_rows(n, &dist, dual, threads, |r, row| {
             for c in 0..n {
                 let i = r * n + c;
                 let k = kind[i];
@@ -1427,34 +1441,7 @@ fn gen_ground_impl<'py>(py: Python<'py>, s2: PyReadonlyArray3<'py, u8>, kind: Py
                     row[c * stride + 3..c * stride + 6].copy_from_slice(&rgb2);
                 }
             }
-        });
-        // the borders' texels (a 4-neighbour in another region) antialiased: the mean of their 3 x 3 (the regions'
-        // 1 m stairs; the photo's are softer)
-        let aa = |off: usize| -> Vec<u8> {
-            let mut out = vec![0u8; n * n * 3];
-            par::rows(&mut out, n * 3, threads, |r, row| {
-                for c in 0..n {
-                    let i = r * n + c;
-                    for ch in 0..3 {
-                        let v = if dist[i] <= 3 {
-                            let (mut sum, mut k) = (0f32, 0f32);
-                            for y in r.saturating_sub(1)..=(r + 1).min(n - 1) {
-                                for x in c.saturating_sub(1)..=(c + 1).min(n - 1) {
-                                    sum += col[(y * n + x) * stride + off + ch];
-                                    k += 1.0;
-                                }
-                            }
-                            sum / k
-                        } else {
-                            col[i * stride + off + ch]
-                        };
-                        row[c * 3 + ch] = v.round().clamp(0.0, 255.0) as u8;
-                    }
-                }
-            });
-            out
-        };
-        (aa(0), if dual { Some(aa(3)) } else { None })
+        })
     });
     let (out, can) = out;
     let arr = numpy::ndarray::Array3::from_shape_vec((n, n, 3), out)
@@ -1465,6 +1452,64 @@ fn gen_ground_impl<'py>(py: Python<'py>, s2: PyReadonlyArray3<'py, u8>, kind: Py
         None => None,
     };
     Ok((arr.into_pyarray(py), can))
+}
+
+/// Only the border filter needs neighbouring colours. Each worker paints
+/// its band plus one row on either side, keeping just three float rows live
+/// instead of a 3- or 6-channel float image. Each output row has one writer.
+fn render_rows(n: usize, dist: &[u32], dual: bool, threads: usize,
+               paint: impl Fn(usize, &mut [f32]) + Sync) -> (Vec<u8>, Option<Vec<u8>>) {
+    let stride = if dual { 6 } else { 3 };
+    let mut out = vec![0u8; n * n * 3];
+    let mut canopy = dual.then(|| vec![0u8; out.len()]);
+    let band_rows = n.div_ceil(threads);
+    let bytes = band_rows * n * 3;
+    let mut second = canopy.as_deref_mut().unwrap_or_default().chunks_mut(bytes);
+    let parts = out.chunks_mut(bytes).enumerate()
+        .map(|(b, dst)| (b * band_rows, dst, second.next())).collect();
+    par::run_parts(parts, threads, |(start, dst, mut can)| {
+        let mut rows = [(); 3].map(|_| vec![0f32; n * stride]);
+        let mut next = start.saturating_sub(1);
+        for (j, row) in dst.chunks_mut(n * 3).enumerate() {
+            let r = start + j;
+            let lo = r.saturating_sub(1);
+            let hi = (r + 1).min(n - 1);
+            while next <= hi {
+                paint(next, &mut rows[next % 3]);
+                next += 1;
+            }
+            let filter = |out: &mut [u8], off: usize| {
+                for c in 0..n {
+                    let base = c * stride + off;
+                    let mut rgb = [0f32; 3];
+                    if dist[r * n + c] <= 3 {
+                        // Same 3 x 3 mean as before, including row-major addition order.
+                        let mut count = 0f32;
+                        for y in lo..=hi {
+                            let src = &rows[y % 3];
+                            for x in c.saturating_sub(1)..=(c + 1).min(n - 1) {
+                                for ch in 0..3 {
+                                    rgb[ch] += src[x * stride + off + ch];
+                                }
+                                count += 1.0;
+                            }
+                        }
+                        for v in &mut rgb { *v /= count; }
+                    } else {
+                        rgb.copy_from_slice(&rows[r % 3][base..base + 3]);
+                    }
+                    for ch in 0..3 {
+                        out[c * 3 + ch] = rgb[ch].round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            };
+            filter(row, 0);
+            if let Some(ref mut buf) = can {
+                filter(&mut buf[j * n * 3..(j + 1) * n * 3], 3);
+            }
+        }
+    });
+    (out, canopy)
 }
 
 /// genground._grid and canopy_grid's Web-Mercator coordinates in one pass on the kernels' threads (stage 3: the
@@ -1485,19 +1530,30 @@ pub fn gg_grid<'py>(py: Python<'py>, origin: PyReadonlyArray1<'py, f64>, rot: Py
     const R_MERC: f64 = 6378137.0;
     let rad = std::f64::consts::PI / 180.0;
     let (lat, lon, mx, my) = py.detach(move || {
-        let mut ll = vec![[0.0f64; 4]; rows * cols];
-        let threads = par::threads_for(rows * cols, 65536);
-        par::rows(&mut ll, cols, threads, |i, row| {
-            let n = top - (i as f64 + 0.5) * t;
-            for (j, v) in row.iter_mut().enumerate() {
-                let e = x0 + (j as f64 + 0.5) * t;
-                let (la, lo, _) = crate::e2g_one(e, n, 0.0, &o, &r);
-                let my = R_MERC * libm::log(libm::tan(std::f64::consts::PI / 4.0 + la * rad / 2.0));
-                *v = [la, lo, R_MERC * (lo * rad), my];
+        // Write each plane directly. An interleaved staging grid and four
+        // strided copies would double the peak allocation (50 MiB more at 1280²).
+        let plane = || vec![0.0f64; rows * cols];
+        let (mut lat, mut lon, mut mx, mut my) = (plane(), plane(), plane(), plane());
+        let threads = par::threads_for(rows * cols, 65536).min(rows);
+        let band_rows = rows.div_ceil(threads);
+        let band = band_rows * cols;
+        let parts = lat.chunks_mut(band).zip(lon.chunks_mut(band))
+            .zip(mx.chunks_mut(band).zip(my.chunks_mut(band))).enumerate().collect();
+        par::run_parts(parts, threads, |(bi, ((la, lo), (x, y)))| {
+            for i in 0..la.len() / cols {
+                let n = top - ((bi * band_rows + i) as f64 + 0.5) * t;
+                for j in 0..cols {
+                    let k = i * cols + j;
+                    let e = x0 + (j as f64 + 0.5) * t;
+                    let (a, b, _) = crate::e2g_one(e, n, 0.0, &o, &r);
+                    la[k] = a;
+                    lo[k] = b;
+                    x[k] = R_MERC * (b * rad);
+                    y[k] = R_MERC * libm::log(libm::tan(std::f64::consts::PI / 4.0 + a * rad / 2.0));
+                }
             }
         });
-        let pick = |k: usize| ll.iter().map(|v| v[k]).collect::<Vec<f64>>();
-        (pick(0), pick(1), pick(2), pick(3))
+        (lat, lon, mx, my)
     });
     let mk = |v: Vec<f64>| -> PyResult<Bound<'py, PyArray2<f64>>> {
         Ok(numpy::ndarray::Array2::from_shape_vec((rows, cols), v)
@@ -1565,6 +1621,55 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearest_barrier_ties_and_partial_cells() {
+        let mut b = [(0, 0); 9];
+        b[1] = (1, 0);
+        b[3] = (0, 1);
+        b[8] = (-1, 1);
+        assert_eq!(nearest_barrier(&b, 3, 3, 1, 1), Some((0, 1, 1, 0)));
+        assert_eq!(nearest_barrier(&b, 3, 3, 3, 3), Some((2, 2, -1, 1)));
+        assert_eq!(nearest_barrier(&b, 3, 3, 3, 0), None);
+        b[4] = (-1, 0);
+        assert_eq!(nearest_barrier(&b, 3, 3, 1, 1), Some((1, 1, -1, 0)));
+    }
+
+    #[test]
+    fn filtered_rows_match_full_grid_at_band_boundaries() {
+        for n in [2usize, 3, 7, 19] {
+            let dist: Vec<_> = (0..n * n).map(|i| if i % 5 == 0 { 6 } else { 3 }).collect();
+            let value = |r: usize, c: usize, ch: usize| ((r * 23 + c * 11 + ch * 41) % 255) as f32 + 0.5;
+            for dual in [false, true] {
+                for threads in [1, 2, 5] {
+                    let (out, can) = render_rows(n, &dist, dual, threads, |r, row| {
+                        for (c, pixel) in row.chunks_mut(if dual { 6 } else { 3 }).enumerate() {
+                            for (ch, v) in pixel.iter_mut().enumerate() {
+                                *v = value(r, c, ch);
+                            }
+                        }
+                    });
+                    assert_eq!(can.is_some(), dual);
+                    for (plane, image) in std::iter::once(out).chain(can).enumerate() {
+                        for (i, pixel) in image.chunks_exact(3).enumerate() {
+                            let (r, c) = (i / n, i % n);
+                            let rad = usize::from(dist[i] <= 3);
+                            for (ch, &v) in pixel.iter().enumerate() {
+                                let (mut sum, mut count) = (0f32, 0f32);
+                                for y in r.saturating_sub(rad)..=(r + rad).min(n - 1) {
+                                    for x in c.saturating_sub(rad)..=(c + rad).min(n - 1) {
+                                        sum += value(y, x, ch + 3 * plane);
+                                        count += 1.;
+                                    }
+                                }
+                                assert_eq!(v, (sum / count).round() as u8);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn distance_is_three_at_borders() {

@@ -312,6 +312,19 @@ class PairTest(unittest.TestCase):
         return (rgb, kind, region, canopy, poly, dirs, phases, float(x0 + t / 2), float(y0 + size - t / 2), float(t),
                 gr, gc), fl, md
 
+    def test_pair_across_worker_boundaries(self):
+        ef = gg.fast._ef
+        args, floor, mode = self.inputs(2, px=461)
+        try:
+            ef.set_native_threads(1)
+            serial = ef.gen_ground_pair(*args, floor, mode, True)
+            ef.set_native_threads(3)
+            parallel = ef.gen_ground_pair(*args, floor, mode, True)
+            for expected, actual in zip(serial, parallel):
+                np.testing.assert_array_equal(actual, expected)
+        finally:
+            ef.set_native_threads(0)
+
     def test_pair_is_the_two_calls(self):
         import fast
         if getattr(fast._ef, "VERSION", 0) < gg.PAIR_NEED:

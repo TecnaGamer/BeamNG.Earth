@@ -82,18 +82,23 @@ fn sweep(h: &[f32], rows: usize, cols: usize, t: f32, s: Sun, reach: f32) -> Vec
         let dc: i64 = if s.se > 0.0 { 1 } else { -1 };
         let dr = -s.sn / s.se.abs();
         let drop = s.tan * t * (1.0 + dr * dr).sqrt();
-        let order: Vec<usize> = if dc > 0 { (0..cols).rev().collect() } else { (0..cols).collect() };
-        for c in order {
-            let cp = c as i64 + dc;
-            for r in 0..rows {
+        // The source rows are the current row and its neighbour towards
+        // the sun. Finish that neighbour first, then walk this row from
+        // the sunward edge. This keeps the recurrence in contiguous memory
+        // and computes the fractional offset only once per row.
+        for step in 0..rows {
+            let r = if dr > 0.0 { rows - 1 - step } else { step };
+            let y = r as f32 + dr;
+            let y0 = y.floor();
+            let f = y - y0;
+            let a = y0 as i64;
+            for col in 0..cols {
+                let c = if dc > 0 { cols - 1 - col } else { col };
                 let i = r * cols + c;
                 let mut v = hc(i);
-                if cp >= 0 && (cp as usize) < cols {
-                    let y = r as f32 + dr;
-                    let y0 = y.floor();
-                    let f = y - y0;
-                    let a = y0 as i64;
-                    let get = |rr: i64| if rr >= 0 && (rr as usize) < rows { z[rr as usize * cols + cp as usize] } else { 0.0 };
+                if col != 0 {
+                    let cp = (c as i64 + dc) as usize;
+                    let get = |rr: i64| if rr >= 0 && (rr as usize) < rows { z[rr as usize * cols + cp] } else { 0.0 };
                     let p = get(a) * (1.0 - f) + get(a + 1) * f;
                     v = v.max(p - drop);
                 }
@@ -105,17 +110,18 @@ fn sweep(h: &[f32], rows: usize, cols: usize, t: f32, s: Sun, reach: f32) -> Vec
         let dr: i64 = if s.sn > 0.0 { -1 } else { 1 };
         let dc = s.se / s.sn.abs();
         let drop = s.tan * t * (1.0 + dc * dc).sqrt();
-        let order: Vec<usize> = if dr < 0 { (0..rows).collect() } else { (0..rows).rev().collect() };
-        for r in order {
+        let offsets: Vec<_> = (0..cols).map(|c| {
+            let x = c as f32 + dc;
+            (x.floor() as i64, x - x.floor())
+        }).collect();
+        for step in 0..rows {
+            let r = if dr < 0 { step } else { rows - 1 - step };
             let rp = r as i64 + dr;
             for c in 0..cols {
                 let i = r * cols + c;
                 let mut v = hc(i);
                 if rp >= 0 && (rp as usize) < rows {
-                    let x = c as f32 + dc;
-                    let x0 = x.floor();
-                    let f = x - x0;
-                    let a = x0 as i64;
+                    let (a, f) = offsets[c];
                     let get = |cc: i64| if cc >= 0 && (cc as usize) < cols { z[rp as usize * cols + cc as usize] } else { 0.0 };
                     let p = get(a) * (1.0 - f) + get(a + 1) * f;
                     v = v.max(p - drop);
@@ -350,15 +356,18 @@ pub fn gg_sun_fit<'py>(py: Python<'py>, dem: Option<PyReadonlyArray2<'py, f32>>,
                 let z = sweep(o, *rows, *cols, res_b as f32, s, reach as f32);
                 let thr = thr.unwrap_or(0);
                 let (mut tp, mut fp, mut fneg, mut tn) = (0f64, 0f64, 0f64, 0f64);
-                let mut sh = vec![false; rows * cols];
-                let mut ground = vec![false; rows * cols];
+                // Only the winning fit needs the per-pixel masks for edge_sums.
+                let mut sh = if measure { vec![false; rows * cols] } else { Vec::new() };
+                let mut ground = if measure { vec![false; rows * cols] } else { Vec::new() };
                 for i in 0..rows * cols {
                     if !(o[i] < 0.5) || p[i] == [0, 0, 0] {
                         continue;
                     }
-                    ground[i] = true;
                     let shadow = z[i] - LIFT_B >= 0.5 * SOFT_B;
-                    sh[i] = shadow;
+                    if measure {
+                        ground[i] = true;
+                        sh[i] = shadow;
+                    }
                     let dark = luma(p[i]) <= thr;
                     match (shadow, dark) {
                         (true, true) => tp += 1.0,
@@ -475,8 +484,11 @@ pub fn gg_relight<'py>(py: Python<'py>, mut rgb: PyReadwriteArray3<'py, u8>, kin
     let t = t as f32;
     let out = py.detach(|| {
         let nn = n * w;
-        let mut geo = vec![0f32; nn];
-        let mut lamv = vec![0f32; nn];
+        // Only the sign of the shadow strength enters the dilation. The
+        // Lambert grid is read only for the stronger terrain fit.
+        let mut geo = vec![false; nn];
+        let slopes = dem.is_some() && srow.iter().any(|row| row[5] > 1.5);
+        let mut lamv = if slopes { vec![0f32; nn] } else { Vec::new() };
         for (si, row) in srow.iter().enumerate() {
             if si >= 255 || !cell.iter().any(|&c| c as usize == si) {
                 continue;
@@ -501,21 +513,21 @@ pub fn gg_relight<'py>(py: Python<'py>, mut rgb: PyReadwriteArray3<'py, u8>, kin
                     let own = if occ[j].is_finite() { occ[j].min(cap).max(0.0) } else { 0.0 };
                     g = ((z[j] - own - LIFT_B) / SOFT_B).clamp(0.0, 1.0);
                 }
-                let mut lam = s.sin;
                 if let (Some((alpha, lamn)), Some((_, rows, cols))) = (&tn, &dem) {
                     let (r, c) = ((i / w) as i64, (i % w) as i64);
                     let y = ((r - node_r0) as f32 / node_step as f32).clamp(0.0, (*rows - 1) as f32);
                     let x = ((c - node_c0) as f32 / node_step as f32).clamp(0.0, (*cols - 1) as f32);
                     g = g.max(bilinear(alpha, *rows, *cols, y, x));
-                    lam = bilinear(lamn, *rows, *cols, y, x);
+                    if row[5] > 1.5 {
+                        lamv[i] = bilinear(lamn, *rows, *cols, y, x);
+                    }
                 }
-                geo[i] = g;
-                lamv[i] = lam;
+                geo[i] = g > 0.0;
             }
         }
         // where a shadow may be: the geometry's, dilated by the registration error (6 m)
-        let zone = dilate(&geo.iter().map(|&g| g > 0.0).collect::<Vec<bool>>(), n, w,
-                          (6.0 / t).round().max(0.0) as usize);
+        let zone = dilate(&geo, n, w, (6.0 / t).round().max(0.0) as usize);
+        drop(geo);
         // the image's lit reference: per cell of REF_CELL texels (the global grid's: gr, gc) and kind, the lit texels'
         // luminance (sum, count), as summed-area tables of the kinds in the zone
         let (ro, co) = (gr.rem_euclid(REF_CELL as i64) as usize, gc.rem_euclid(REF_CELL as i64) as usize);
@@ -654,4 +666,30 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gg_sun_fit, m)?)?;
     m.add_function(wrap_pyfunction!(gg_relight, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_agrees_with_transposed_sun() {
+        // Across the long axis the sweep walks along a row. Transpose the
+        // map and sun to get the same dependencies in the row-to-row path.
+        let (rows, cols) = (29, 53);
+        let h: Vec<_> = (0..rows * cols).map(|i| match i % 23 {
+            0 => f32::NAN, 1 => 300.0, 2 => -1.0, _ => (i % 13) as f32,
+        }).collect();
+        let transpose = |grid: &[f32]| (0..rows * cols)
+            .map(|i| grid[(i % rows) * cols + i / rows]).collect::<Vec<_>>();
+        let ht = transpose(&h);
+        for se in [-1., 1.] {
+            for sn in [-0.99999994, -0.41, -0.0000001, 0., 0.0000001, 0.41, 0.99999994] {
+                let s = Sun { se, sn, tan: 0.63, sin: 0.5, cos: 0.866 };
+                let st = Sun { se: -sn, sn: -se, ..s };
+                assert_eq!(transpose(&sweep(&h, rows, cols, 1., s, 88.)),
+                           sweep(&ht, cols, rows, 1., st, 88.));
+            }
+        }
+    }
 }
