@@ -14,7 +14,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Roads should no longer climb the hillside just before a tunnel and drop down again inside it: the road should now run level into the hill, and tunnels that were partly open trenches because of this should be covered (part of #1751). Measured offline at 75 places; not seen in a game yet.
 
 ### Changed
-- **More undersea tunnels** is no longer a setting: these tunnels should now always be built. It should bring back tunnels that were missing, such as all four tubes of Baltimore's Fort McHenry Tunnel, one of London's Blackwall Tunnel and part of the Tokyo Bay Aqua-Line. Measured offline at 25 undersea tunnels; not seen in a game yet.
+- **More undersea tunnels** is no longer a setting: these tunnels should now always be built. It should bring back tunnels that were missing, such as all four tubes of Baltimore's Fort McHenry Tunnel, one of London's Blackwall Tunnel and part of the Tokyo Bay Aqua-Line. Short ones whose water is deep right at the bank should be there too: Cork's Jack Lynch Tunnel (#1204), the Limerick Tunnel, Vancouver's George Massey Tunnel and the Detroit-Windsor Tunnel. Measured offline at 28 undersea places; not seen in a game yet.
 - **Traffic through tunnels** (experimental, off by default): one-lane tunnels of motorways and trunk roads (slip roads, single bores such as most of Zurich's Milchbucktunnel) should now be open to AI traffic and Autodrive too. Measured offline; not seen in a game yet (GitHub #1390, #1042).
 
 ## 1.11.6 beta (2026-12-21)
