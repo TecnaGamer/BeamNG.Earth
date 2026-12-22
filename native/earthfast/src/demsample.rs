@@ -30,6 +30,13 @@ const MAX_DEPTH: u32 = 64;
 /// read mask: never, by construction).
 pub(crate) fn bilinear_mosaic(ts: &[Option<ArrayView2<'_, f32>>], nx: usize, tile: usize, xs: ArrayView1<'_, f64>,
                               ys: ArrayView1<'_, f64>) -> Result<Array1<f64>, ()> {
+    let mut out = vec![0.; xs.len()];
+    bilinear_into(ts, nx, tile, xs, ys, &mut out)?;
+    Ok(Array1::from_vec(out))
+}
+
+fn bilinear_into(ts: &[Option<ArrayView2<'_, f32>>], nx: usize, tile: usize, xs: ArrayView1<'_, f64>,
+                 ys: ArrayView1<'_, f64>, out: &mut [f64]) -> Result<(), ()> {
     let ny = ts.len() / nx;
     let (h, w) = (ny * tile, nx * tile);
     let px = |y: usize, x: usize, bad: &mut bool| match &ts[(y / tile) * nx + x / tile] {
@@ -42,7 +49,7 @@ pub(crate) fn bilinear_mosaic(ts: &[Option<ArrayView2<'_, f32>>], nx: usize, til
     // (each point from its own position and the tiles: over par's threads, the same bits on any number; a pixel
     // outside the tiles read marks the call bad, whichever thread meets it)
     let bad_at = std::sync::atomic::AtomicBool::new(false);
-    let v = crate::par::map(xs.len(), |i| {
+    crate::par::fill(out, |i| {
         let mut bad = false;
         let (x, y) = (xs[i], ys[i]);
         let ix = (x.floor() as i64).clamp(0, w as i64 - 2) as usize;
@@ -56,7 +63,7 @@ pub(crate) fn bilinear_mosaic(ts: &[Option<ArrayView2<'_, f32>>], nx: usize, til
         }
         blend([v00, v10, v01, v11], wx, wy)
     });
-    if bad_at.load(std::sync::atomic::Ordering::Relaxed) { Err(()) } else { Ok(Array1::from_vec(v)) }
+    if bad_at.load(std::sync::atomic::Ordering::Relaxed) { Err(()) } else { Ok(()) }
 }
 
 struct Cfg {
@@ -186,7 +193,7 @@ fn put_valid(cfg: &Cfg, la: &[f64], lo: &[f64], valid: &[bool], out: &mut [f64],
              polar: &Bound<'_, PyAny>, depth: u32) -> PyResult<()> {
     let vla: Vec<f64> = la.iter().zip(valid).filter(|p| *p.1).map(|p| *p.0).collect();
     let vlo: Vec<f64> = lo.iter().zip(valid).filter(|p| *p.1).map(|p| *p.0).collect();
-    let sub = sample_box(cfg, &vla, &vlo, fetch, polar, depth)?;
+    let sub = sample_box(cfg, vla, vlo, fetch, polar, depth)?;
     let mut j = 0;
     for (o, &v) in out.iter_mut().zip(valid) {
         if v {
@@ -199,7 +206,7 @@ fn put_valid(cfg: &Cfg, la: &[f64], lo: &[f64], valid: &[bool], out: &mut [f64],
 
 /// The Python's whole sample of Rust-owned points (a split group's: the polar caps looked at again, as its recursive
 /// call did).
-fn sample_points(cfg: &Cfg, la: &[f64], lo: &[f64], fetch: &Bound<'_, PyAny>, polar: &Bound<'_, PyAny>, depth: u32)
+fn sample_points(cfg: &Cfg, la: Vec<f64>, lo: Vec<f64>, fetch: &Bound<'_, PyAny>, polar: &Bound<'_, PyAny>, depth: u32)
     -> PyResult<Vec<f64>> {
     let np = la.len();
     let valid: Vec<bool> = gil_free(fetch.py(), np, || la.iter().map(|&a| a.abs() < cfg.from_lat).collect());
@@ -208,10 +215,10 @@ fn sample_points(cfg: &Cfg, la: &[f64], lo: &[f64], fetch: &Bound<'_, PyAny>, po
         return sample_box(cfg, la, lo, fetch, polar, depth);
     }
     let mut out = vec![0.0f64; np];
-    let r = polar_call(polar, la, lo, &valid)?;
+    let r = polar_call(polar, &la, &lo, &valid)?;
     polar_put(&r, &valid, &mut out)?;
     if nvalid > 0 {
-        put_valid(cfg, la, lo, &valid, &mut out, fetch, polar, depth)?;
+        put_valid(cfg, &la, &lo, &valid, &mut out, fetch, polar, depth)?;
     }
     Ok(out)
 }
@@ -273,12 +280,31 @@ fn plan(cfg: &Cfg, lat: &[f64], lon: &[f64]) -> Result<Plan, PlanErr> {
     let mut sparse = false;
     if cfg.sparse_min < boxn && boxn <= cfg.max_tiles {
         // points along a line (a road's profile) in a large box: only the tiles near points are asked
-        let mut tid: Vec<i64> = fx.iter().zip(&fy)
-            .map(|(&x, &y)| (floor_i(x).div_euclid(t) - tx0) * ny + (floor_i(y).div_euclid(t) - ty0))
-            .collect();
-        tid.sort_unstable();
-        tid.dedup();
-        sparse = boxn > cfg.sparse_ratio.saturating_mul(tid.len() as i64);
+        let id = |x, y| (floor_i(x).div_euclid(t) - tx0) * ny + (floor_i(y).div_euclid(t) - ty0);
+        let distinct = if boxn > 0 && (boxn as usize) <= fx.len() && ymin >= 0. && ymax < w {
+            // The dense case: count occupied tiles in box-sized storage, even
+            // when millions of points project onto the same few tiles.
+            let mut seen = vec![false; boxn as usize];
+            let mut count = 0;
+            for (&x, &y) in fx.iter().zip(&fy) {
+                let present = &mut seen[id(x, y) as usize];
+                if !*present {
+                    *present = true;
+                    count += 1;
+                    if boxn <= cfg.sparse_ratio.saturating_mul(count) {
+                        break;
+                    }
+                }
+            }
+            count
+        } else {
+            // Sparse points and projections outside the clipped latitude band.
+            let mut tid: Vec<i64> = fx.iter().zip(&fy).map(|(&x, &y)| id(x, y)).collect();
+            tid.sort_unstable();
+            tid.dedup();
+            tid.len() as i64
+        };
+        sparse = boxn > cfg.sparse_ratio.saturating_mul(distinct);
     }
     if boxn > cfg.max_tiles || sparse {
         // spread-out points: groups of nearby tiles sampled separately (the same values), in the order of their
@@ -320,35 +346,46 @@ fn plan(cfg: &Cfg, lat: &[f64], lon: &[f64]) -> Result<Plan, PlanErr> {
     // it) and the next one right and down, whatever their weights.
     let nxu = nx as usize;
     let (wpx, hpx) = (nx * t, ny * t);
-    let mut read = vec![false; nxu * ny as usize];
+    let mut remaining = nxu * ny as usize;
+    let mut read = vec![false; remaining];
     for (&x, &y) in fx.iter().zip(&fy) {
         let ix = floor_i(x).clamp(0, wpx - 2);
         let iy = floor_i(y).clamp(0, hpx - 2);
-        for dx in 0..2 {
-            for dy in 0..2 {
-                read[((iy + dy) / t) as usize * nxu + ((ix + dx) / t) as usize] = true;
+        let (x0, x1) = (ix / t, (ix + 1) / t);
+        let (y0, y1) = (iy / t, (iy + 1) / t);
+        for row in y0..=y1 {
+            for col in x0..=x1 {
+                let used = &mut read[row as usize * nxu + col as usize];
+                if !*used {
+                    *used = true;
+                    remaining -= 1;
+                }
             }
+        }
+        if remaining == 0 {
+            break;
         }
     }
     Ok(Plan::Box { fx, fy, tx0, ty0, nx, ny, read })
 }
 
 /// The heights of points that are all inside the caps (|lat| < from_lat), each call of the Python's sample on them.
-fn sample_box(cfg: &Cfg, lat: &[f64], lon: &[f64], fetch: &Bound<'_, PyAny>, polar: &Bound<'_, PyAny>, depth: u32)
+fn sample_box(cfg: &Cfg, lat: Vec<f64>, lon: Vec<f64>, fetch: &Bound<'_, PyAny>, polar: &Bound<'_, PyAny>, depth: u32)
     -> PyResult<Vec<f64>> {
     if lat.is_empty() {
         return Ok(Vec::new());
     }
     let py = fetch.py();
     let np = lat.len();
-    let (fx, fy, tx0, ty0, nx, ny, read) = match gil_free(py, np, || plan(cfg, lat, lon))? {
+    let (fx, fy, tx0, ty0, nx, ny, read) = match gil_free(py, np, || plan(cfg, &lat, &lon))? {
         Plan::Split(groups) => {
             if depth >= MAX_DEPTH {
                 return Err(PyRecursionError::new_err("dem.sample: maximum recursion depth exceeded"));
             }
-            let mut out = vec![0.0f64; np];
+            drop(lon);
+            let mut out = lat;
             for (idx, sla, slo) in groups {
-                let sub = sample_points(cfg, &sla, &slo, fetch, polar, depth + 1)?;
+                let sub = sample_points(cfg, sla, slo, fetch, polar, depth + 1)?;
                 for (&i, v) in idx.iter().zip(sub) {
                     out[i] = v;
                 }
@@ -358,6 +395,10 @@ fn sample_box(cfg: &Cfg, lat: &[f64], lon: &[f64], fetch: &Bound<'_, PyAny>, pol
         Plan::Box { fx, fy, tx0, ty0, nx, ny, read } => (fx, fy, tx0, ty0, nx, ny, read),
     };
     let n: i64 = 1i64 << cfg.zoom;
+    // plan owns every projected pixel. Release the longitude snapshot before
+    // the tile callback and reuse the latitude allocation for all the results.
+    drop(lon);
+    let mut out = lat;
     let (nxu, tu) = (nx as usize, cfg.tile as usize);
     let keys = PyList::empty(py);
     for ty in ty0..ty0 + ny {
@@ -383,7 +424,7 @@ fn sample_box(cfg: &Cfg, lat: &[f64], lon: &[f64], fetch: &Bound<'_, PyAny>, pol
     }
     let guards: Vec<PyReadonlyArray2<'_, f32>> = arrs.iter().map(borrowed).collect::<PyResult<_>>()?;
     let bad = |_| PyValueError::new_err("dem_sample: a pixel outside the tiles read");
-    let out = if snapshot(np, nkeys, tu) {
+    if snapshot(np, nkeys, tu) {
         // (copies of the tiles: read with the GIL released, no Python thread can write them meanwhile)
         let owned: Vec<numpy::ndarray::Array2<f32>> = guards.iter().map(|g| g.as_array().to_owned()).collect();
         drop(guards);
@@ -391,16 +432,16 @@ fn sample_box(cfg: &Cfg, lat: &[f64], lon: &[f64], fetch: &Bound<'_, PyAny>, pol
             let mut it = owned.iter();
             let ts: Vec<Option<ArrayView2<'_, f32>>> =
                 read.iter().map(|&r| if r { it.next().map(|a| a.view()) } else { None }).collect();
-            bilinear_mosaic(&ts, nxu, tu, ArrayView1::from(&fx[..]), ArrayView1::from(&fy[..]))
+            bilinear_into(&ts, nxu, tu, ArrayView1::from(&fx[..]), ArrayView1::from(&fy[..]), &mut out)
         }).map_err(bad)?
     } else {
         // (in place, with the GIL held: no Python thread can write a tile while it is read)
         let mut it = guards.iter();
         let ts: Vec<Option<ArrayView2<'_, f32>>> =
             read.iter().map(|&r| if r { it.next().map(|a| a.as_array()) } else { None }).collect();
-        bilinear_mosaic(&ts, nxu, tu, ArrayView1::from(&fx[..]), ArrayView1::from(&fy[..])).map_err(bad)?
+        bilinear_into(&ts, nxu, tu, ArrayView1::from(&fx[..]), ArrayView1::from(&fy[..]), &mut out).map_err(bad)?
     };
-    Ok(out.into_raw_vec_and_offset().0)
+    Ok(out)
 }
 
 /// dem.Dem.sample's heights (m, float64) at lat / lon (1-D float64, one length) from zoom-level tiles of tile x tile
@@ -424,12 +465,13 @@ pub fn dem_sample<'py>(py: Python<'py>, lat: Bound<'py, PyAny>, lon: Bound<'py, 
     }
     let cfg = Cfg { zoom, from_lat, tile, max_tiles, sparse_min, sparse_ratio, sparse_group };
     let np = la.len();
+    // Most blocks are wholly within Web Mercator. Only construct a mask
+    // if a polar callback will actually need it. NaN is outside as before.
+    if gil_free(py, np, || la.iter().all(|a| a.abs() < from_lat)) {
+        return Ok(sample_box(&cfg, la, lo, &fetch, &polar, 0)?.into_pyarray(py));
+    }
     let valid: Vec<bool> = gil_free(py, np, || la.iter().map(|&a| a.abs() < from_lat).collect());
     let nvalid = valid.iter().filter(|&&v| v).count();
-    if nvalid == np {
-        let out = if np > 0 { sample_box(&cfg, &la, &lo, &fetch, &polar, 0)? } else { Vec::new() };
-        return Ok(out.into_pyarray(py));
-    }
     let mut out = vec![0.0f64; np];
     let r = polar_call(&polar, &la, &lo, &valid)?;
     if nvalid > 0 {
