@@ -399,6 +399,21 @@ class GraphTest(unittest.TestCase):
         self.assertTrue(inside)
         self.assertTrue(all(abs(n[2] - 3.) < .05 for n in inside), "the graph uses the rendered open floor")
 
+    def test_a_one_lane_tunnel_is_the_ais_on_a_motorway_only(self):
+        """A one-lane ramp or bore of a motorway or trunk road is driven through (Zurich's Milchbucktunnel was left out);
+        a city street's (Park Avenue in Manhattan, a street corner at its mouth) stays the minimap's line."""
+        for cls, driven in (("motorway", True), ("trunk", True), ("primary", False), ("service", False)):
+            f = features([[(0, 0), (300, 0)]], [cls], levels=[(0, -1.0, 0.4, 0.7)])
+            fid = str(f.ids[0])
+            floor = (np.array([[120.0, 0.0], [210.0, 0.0]]), np.array([3.0, 3.0]))
+            with mock.patch.object(navgraph, "AI_TUNNELS", True), mock.patch.object(navgraph, "driving_width",
+                                                                                    lambda spec: 3.8):
+                g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [floor]})
+            inside = [n for n in g["nodes"].values() if 130 < n[0] < 200]
+            self.assertEqual(bool(inside), driven, cls)
+            self.assertEqual(not g["lines"], driven, cls)
+            self.assertTrue(all(abs(n[2] - 3.0) < 0.05 for n in inside), cls)
+
     def test_the_approach_narrows_to_the_tube_at_the_portal(self):
         """A road wider than its tunnel's tube narrows to the tube's AI half width at the portal over PORTAL_LEAD_M
         (Fort Pitt: the AI spread its lanes over the wide approach into the pier): the portal node's radius is the

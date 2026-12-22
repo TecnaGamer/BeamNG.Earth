@@ -12,6 +12,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Side tunnels that branch off the middle of another tunnel (an exit from a gallery, a road into a cavern) should now leave it at its road's height, instead of climbing up through the hill to the ground above. This should help at the way out above Göschenen and in Tromsø's tunnels. Measured offline; not seen in a game yet (GitHub #1461, #1160).
 - Road tunnels longer than about 10 km should no longer climb out of the mountain. The far end of such a tunnel was missing from the map data it was built from, and the cut was taken for an entrance: the Gotthard road tunnel rose 1,300 m to a mountain top. It should now run level from Göschenen to Airolo, and Norway's 24 km Lærdal tunnel should be whole. Measured offline; not seen in a game yet (GitHub #1649).
 
+- **Traffic through tunnels** (experimental, off by default): one-lane tunnels of motorways and trunk roads (slip roads, single bores such as most of Zurich's Milchbucktunnel) should now be open to AI traffic and Autodrive too. Measured offline; not seen in a game yet (GitHub #1390, #1042).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
