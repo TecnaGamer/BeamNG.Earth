@@ -519,6 +519,31 @@ class PortalClearTest(unittest.TestCase):
             out.append([((p[0] - LON) * M_LON, (p[1] - LAT) * M_LAT) for p in (ring[0], ring[-1])])
         return out
 
+    def test_single_point_extension_keeps_column_major_order(self):
+        from test_roads import features
+        y = roads.carriageway("trunk", "paved", False) / 2 + grading.T_MAX - 1.5
+        f = features([[(0., -40.), (0., y)], [(-200., 0.), (200., 0.)]],
+                     ["service", "trunk"], flags=[(0, "is_tunnel")])
+        ring = np.asfortranarray(f.parts(0)[0][0])
+        out, = roads._clear_portals(f, 0, [ring])
+        self.assertEqual(out.shape, (3, 2))
+        self.assertEqual(out.strides, (8, 24))
+        np.testing.assert_array_equal(out[:2], ring)
+
+    def test_short_tube_skips_index_and_keeps_input(self):
+        from test_roads import features
+        f = features([[(0., 0.), (0., .5)]], ["service"], flags=[(0, "is_tunnel")])
+        ring = f.parts(0)[0][0]
+        with mock.patch.object(roads, "_portal_roads", side_effect=AssertionError("unexpected index lookup")):
+            out, = roads._clear_portals(f, 0, [ring])
+        self.assertIs(out, ring)
+
+    def test_only_nonparallel_crossings_count(self):
+        a = np.array([[0., 0.], [1., 0.]])
+        self.assertTrue(roads._crosses(a, np.array([[1., 0.], [1., 2.]])))
+        self.assertFalse(roads._crosses(a, a[::-1]))
+        self.assertFalse(roads._crosses(a, np.array([[.5, 0.], [.5, 1e-12]])))
+
     def test_end_under_a_road_carried_past_it(self):
         with mock.patch.object(roads, "MAPPED_RANGES", lambda: False):     # (the default mode's rule)
             (a, b), = self.ends([[(0, -40), (0, 7)], [(-200, 0), (200, 0)]], ["service", "trunk"], [(0, "is_tunnel")])
