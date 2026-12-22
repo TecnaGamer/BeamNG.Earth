@@ -716,8 +716,8 @@ class WalkwaySpanTest(unittest.TestCase):
 
 
 class DeckEnuTest(unittest.TestCase):
-    """_Planner._deck_enu (#876): deck rows read the map's own cell when it can have no deck row; the build's cell
-    only where a deck can be (a bridge, walk span, rail bridge or ground road crossing a tube)."""
+    """_Planner._deck_enu (#876): deck rows read the map's own cell, except where a ground road crosses a tube (the
+    solve can make a deck there and move the line in plan)."""
 
     def planner(self, f):
         return grading._Planner(FRAME, FakeMD(f), lambda la, lo: np.zeros(np.shape(la)))
@@ -735,7 +735,7 @@ class DeckEnuTest(unittest.TestCase):
         self.assertEqual(calls, [(False, True)])
         self.assertEqual(got["bridges"], [])
 
-    def test_a_bridge_reads_the_build_cell(self):
+    def test_a_bridge_reads_the_map_only_cell(self):
         pl = self.planner(features([[(-10, 0), (10, 0)]], ["motorway"], flags=[(0, "is_bridge")]))
         bridge = np.array([[0.0, 0.0], [10.0, 0.0]])
         calls = []
@@ -746,8 +746,8 @@ class DeckEnuTest(unittest.TestCase):
         with unittest.mock.patch.object(grading._Planner, "_cell_enu_calc", calc), \
                 unittest.mock.patch.object(grading, "ENU_AHEAD_ON", False):
             got = pl._deck_enu(mapcells.cell_of(LAT, LON))
-        self.assertEqual(calls, [(False, True), (False, False)], "map's own first, then the build's")
-        self.assertEqual(len(got["bridges"]), 1, "the build cell's bridge")
+        self.assertEqual(calls, [(False, True)], "the map's own cell")
+        self.assertEqual(len(got["bridges"]), 1)
 
     def test_a_ground_road_over_a_tube_reads_the_build_cell(self):
         f = features([[(0, -100), (0, 100)], [(-100, 0), (100, 0)]], ["residential", "primary"],
@@ -761,7 +761,7 @@ class DeckEnuTest(unittest.TestCase):
         with unittest.mock.patch.object(grading._Planner, "_cell_enu_calc", calc), \
                 unittest.mock.patch.object(grading, "ENU_AHEAD_ON", False):
             pl._deck_enu(mapcells.cell_of(LAT, LON))
-        self.assertEqual(calls, [(False, True), (False, False)], "a solved deck can be made: the build cell")
+        self.assertEqual(calls, [(False, False)], "a solved deck can be made: the build cell")
 
 
 class DirtTest(unittest.TestCase):

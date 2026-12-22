@@ -4613,18 +4613,12 @@ class _Planner:
         return out, short
 
     def _deck_enu(self, k):
-        """_cell_enu(k, ground=False) for deck rows: the map's own cell when it has no bridge, walk span, rail bridge
-        or road on the ground crossing a tube (no deck row then), else the build's cell (the solve's decks and the
-        roads it moved in plan, #876)."""
+        """_cell_enu(k, ground=False) for deck rows: the map's own cell unless a road on the ground crosses a tube
+        (the solve's solved decks and the lines it moved in plan, #876)."""
         with roadsmod.map_only():
-            c_map = self._cell_enu(k, ground=False)
-            if c_map.get("bridges") or c_map.get("rail_bridges") or c_map.get("span_bridges"):
-                need = True
-            else:
-                f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
-                need = f is not None and len(f) > 0 and _tubes_crossed(f)
-        if not need:
-            return c_map
+            f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+            if f is None or not len(f) or not _tubes_crossed(f):
+                return self._cell_enu(k, ground=False)
         return self._cell_enu(k, ground=False)
 
     def _deck_rows_of(self, k):
