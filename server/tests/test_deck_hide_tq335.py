@@ -60,10 +60,12 @@ class DeckHideTest(unittest.TestCase):
         self.mid = (y0 + y1) / 2
         self.z = 20.
 
-    def _build(self, outside_kind=0, outside_in_tile=False, paint=(), marks=(), read=None, skew=False, cell_fn=None):
+    def _build(self, outside_kind=0, outside_in_tile=False, paint=(), marks=(), read=None, skew=False, cell_fn=None,
+               runs=()):
         """build_tile over two bridge features ("outside": legacy chunk ending 3 m inside the tile's west edge, its
         native faces 5 m short of that edge unless outside_in_tile; "inside": across the tile, faces in it) plus the
-        fid-less paint polylines; marks: (x0, x1, y0, y1, colour) road-system marking quads. Returns (legacy chunks by
+        fid-less paint polylines; marks: (x0, x1, y0, y1, colour) road-system marking quads; runs: the native parapet
+        runs. Returns (legacy chunks by
         fid, fid-less chunks, deck_faces' result)."""
         x0, y0, x1, y1 = self.box
         mid, z = self.mid, self.z
@@ -101,7 +103,7 @@ class DeckHideTest(unittest.TestCase):
                 mc.extend([colour, colour])
             MV = np.vstack(mv) if mv else np.zeros((0, 3), np.float64)
             MT = np.asarray(mt, np.int64).reshape(-1, 3)
-            return V, T, K, F, D, ["outside", "inside"], [], MV, MT, np.asarray(mc, np.int64), [], "{}"
+            return V, T, K, F, D, ["outside", "inside"], list(runs), MV, MT, np.asarray(mc, np.int64), [], "{}"
 
         seen = {}
         line = np.array([[x0, mid], [x1, mid]], np.float64)
@@ -139,6 +141,18 @@ class DeckHideTest(unittest.TestCase):
         self.assertEqual(covered, {"inside"})
         self.assertTrue(decks["inside|0"].get("rs_hide"), "the surviving feature's legacy chunk hidden")
         self.assertFalse(decks["outside|0"].get("rs_hide"), "the clipped-out feature's legacy deck stays drawn")
+
+    def test_parapet_runs_name_their_bridge(self):
+        """Every parapet run carries the feature the kernel names for it (all of a tile's runs ride on one chunk without
+        a fid of its own): without it BNE_BRIDGE_RAILINGS could not tell a village's bridge and gave St. Ilgen's
+        Meiergasse (OSM way 268148236) the guard rail (the user's report, 2026-12-22). None for a run of no feature."""
+        x0, _y0, x1, _y1 = self.box
+        pts = np.array([[x0 + 70., self.mid, self.z], [x1 - 70., self.mid, self.z]])
+        out = np.array([[0., 1.], [0., 1.]])
+        _d, _f, got = self._build(runs=[(pts, out, False, 1), (pts, -out, False, 0), (pts, out, False, -1)])
+        self.assertIsNotNone(got)
+        runs = next(ch["deck_runs"] for ch in got[0] if ch.get("deck_runs"))
+        self.assertEqual([r["fid"] for r in runs], ["inside", "outside", None])
 
     def test_strip_only_feature_is_not_covered(self):
         """A feature surviving in the tile only as parapet base strips (K_STRIP) owns no drawn top: not covered."""
