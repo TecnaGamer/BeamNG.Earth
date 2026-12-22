@@ -38,19 +38,23 @@ import netfetch
 from dataclasses import replace
 
 
-def source_lines(frame, features, quad):
-    """Ground/bridge/tunnel intervals from the source map, independently of emitted road meshes."""
+def source_lines(frame, features, quad, urban_fn=None, widths=None, left_hand=False):
+    """Ground/bridge/tunnel intervals from the source map, independently of emitted road meshes. Each at the width the
+    road tiles draw it: road_specs with the land cover and the measured widths on the ground, bridge_specs on decks,
+    tunnel_specs in tunnels. (The class's plain width put lanes under kerbs and parapets that stand beside the road.)"""
     lines = []
     seen = set()
     low, high = quad.min(0), quad.max(0)
     for featureset in features:
-        specs = roads.road_specs(featureset)
-        for i, spec in enumerate(specs):
+        specs = roads.road_specs(featureset, urban_fn, widths, left_hand)
+        built = dict(ground=specs, bridge=roads.bridge_specs(featureset), tunnel=roads.tunnel_specs(featureset))
+        for i, ground in enumerate(specs):
             fid = str(featureset.ids[i])
-            if fid in seen or spec is None or spec.cls in {"footway", "cycleway", "path", "steps", "pedestrian"}:
+            if fid in seen or ground is None or ground.cls in {"footway", "cycleway", "path", "steps", "pedestrian"}:
                 continue
             seen.add(fid)
             for level in ("ground", "bridge", "tunnel"):
+                spec = built[level][i] or ground
                 for ring in roads._parts_by_level_new(featureset, i, level, rngs=roads.tag_level_ranges(featureset, i)):
                     x, y, _ = frame.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.)
                     xy = np.column_stack((x, y))
@@ -230,7 +234,8 @@ def build(place, cache, out, radius, offline):
             if offline:
                 if not block.get("roadsComplete") or not block.get("surfaceComplete"):
                     raise ValueError(f"{key} incomplete terrain layers")
-                surveyed = source_lines(frame, features, quad)
+                surveyed = source_lines(frame, features, quad, bw._s.surface.urban if bw._s.surface else None,
+                                        bw._s.widths, bool(rules["rightHandDrive"]))
                 context = dict(lines=surveyed, quad=quad.tolist(), outlines=outlines, layers=layers,
                                block={k:block[k] for k in ("cx", "cy", "zBase", "q", "mats") if k in block})
                 (out / (key + ".source.json")).write_text(json.dumps(context))
