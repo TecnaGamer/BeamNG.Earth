@@ -10,6 +10,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Junctions inside tunnels: where two tunnels meet or one branches off, neither one's wall should run across the other's lanes any more, so roundabouts and side exits inside a mountain should be driveable (Tromsø, Oslo's Operatunnelen). Measured offline; not seen in a game yet (GitHub #1213).
 - Revamped roads (experimental): two one-way roads that share one tunnel should now lie at the same height inside it. Each followed its own entrances before, so one road could stand up to about 3 m over the other with a step between them (2.8 m in Zurich's Milchbucktunnel). Not seen in a game yet. ([#1535](https://github.com/TecnaGamer/BeamNG.Earth/issues/1535))
 - Side tunnels that branch off the middle of another tunnel (an exit from a gallery, a road into a cavern) should now leave it at its road's height, instead of climbing up through the hill to the ground above. This should help at the way out above Göschenen and in Tromsø's tunnels. Measured offline; not seen in a game yet (GitHub #1461, #1160).
+- Road tunnels longer than about 10 km should no longer climb out of the mountain. The far end of such a tunnel was missing from the map data it was built from, and the cut was taken for an entrance: the Gotthard road tunnel rose 1,300 m to a mountain top. It should now run level from Göschenen to Airolo, and Norway's 24 km Lærdal tunnel should be whole. Measured offline; not seen in a game yet (GitHub #1649).
 
 ## 1.11.6 beta (2026-12-21)
 

@@ -92,6 +92,7 @@ mod tunnelchain;
 mod tunnelopen;
 mod tunnellevel;
 mod tunnelside;
+mod tunnelwhole;
 mod tunnelrec;
 mod portal;
 mod gradesep;
@@ -6804,6 +6805,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_portal_cover, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelside::tunnel_side_joins, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelside::tunnel_nodes_between, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelwhole::tunnel_whole_line, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_copy_groups, m)?)?;

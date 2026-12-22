@@ -1188,6 +1188,25 @@ class ChainPins(unittest.TestCase):
         nk, _, crossing = t._chain_edges(pool, ground)
         self.assertEqual({k for k in crossing if crossing[k]}, set(pool), "solved as one network")
 
+    def test_a_long_tunnel_s_cut_copies_are_one_line(self):
+        # (the Gotthard road tunnel: each map cell's copy ends six cells out, GitHub #1649)
+        t = self._profiles()
+        trunk = Spec(8.0, "paved", False, "trunk")
+        part = lambda a, b: (trunk, line(a, b), 8.6, -1.0, 2, "")       # noqa: E731
+        copies = {"14/1/1": part(0.0, 11200.0), "14/1/2": part(3000.0, 16800.0), "14/1/3": part(5600.0, 17200.0)}
+        t._cell_entries = lambda key: ([(("A", 0), copies[str(key)])], [])
+        one = {("A", 0): copies["14/1/1"]}
+        self.assertTrue(t._canon_pool(one, sorted(copies)))
+        many, _ = t._merged_pool(sorted(copies))
+        for pool in (one, many):
+            xy = pool[("A", 0)][1]
+            self.assertAlmostEqual(xy[0][0], 0.0)
+            self.assertAlmostEqual(xy[-1][0], 17200.0)
+            step = np.diff(xy[:, 0])
+            self.assertTrue(((step > 1.0) & (step < 8.0)).all())
+        self.assertFalse(t._canon_pool(one, sorted(copies)), "settled")
+        self.assertIs(t._whole(copies["14/1/2"], [copies["14/1/2"][1]]), copies["14/1/2"])
+
     def test_a_part_alone_keeps_its_ends(self):
         t = self._profiles()
         trunk = Spec(8.0, "paved", False, "trunk")

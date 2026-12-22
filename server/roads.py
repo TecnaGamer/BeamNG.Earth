@@ -6598,6 +6598,7 @@ TUNNEL_COPY_SHARE = 0.5     # ... for this share of the shorter one's points: on
 TUNNEL_HALO_M = 20.0        # m round a network's parts whose cells are read too (a part beside or crossing them)
 TUNNEL_CANON_PASSES = 8
 TUNNEL_CANON_CELLS = 24
+TUNNEL_WHOLE_M = 20.0       # m: a part another cell's copy carries on by more than this is cut, and made whole (_whole)
 _ALIAS_LOCK = threading.Lock()  # (TunnelProfiles' merged-copy tables: a leaf lock, taken with others held)
 TUNNEL_OPEN_COVER = 4.0 # m: a 'tunnel' whose ground nowhere rises this far over the straight line between its portals
                         # is an underpass in the open (under a bridge the map does not draw as a deck over it): a road
@@ -10620,6 +10621,20 @@ class TunnelProfiles(BridgeProfiles):
                 out.append((k, v, (int(home), ln, int(v[4]))))
         return out
 
+    @staticmethod
+    def _whole(v, copies):
+        """Part value v with its line carried on along its other cells' copies (earthfast tunnelwhole.rs): a cell follows
+        a road pmtiles.CAP rings of tiles out, and a tunnel cut there got a portal under the mountain (GitHub #1649)."""
+        if len(copies) < 2 or len(v[1]) < 2:
+            return v
+        import fast
+        lines = [np.asarray(c, np.float64)[:, :2] for c in [v[1]] + [c for c in copies if c is not v[1]]]
+        got = fast._ef.tunnel_whole_line(
+            np.ascontiguousarray(np.concatenate(lines).reshape(-1)),
+            np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), float(TUNNEL_COPY_TOL_M),
+            float(TUNNEL_WHOLE_M))
+        return v if got is None else (v[0], np.asarray(got)) + tuple(v[2:])
+
     def _merged_pool(self, cells, extra=None):
         """(pool, alias) from the cells (keys, sorted): every piece once under its representative copy's key (a cell's
         copy, the home copy, the longest, the most map vertices, the least key, the first cell's: earthfast
@@ -10643,11 +10658,13 @@ class TunnelProfiles(BridgeProfiles):
         xy = np.ascontiguousarray(np.concatenate(lines).reshape(-1))
         rep = np.asarray(fast._ef.tunnel_copy_groups(fid, starts, xy, float(TUNNEL_COPY_TOL_M),
                                                      float(TUNNEL_COPY_SHARE)), np.int64)
-        pool, alias = {}, {}
+        pool, alias, copies = {}, {}, {}
         for i, c in enumerate(cands):
             r = cands[int(rep[i])]
             pool.setdefault(r[0], r[1])
             alias.setdefault(c[0], r[0])
+            copies.setdefault(r[0], []).append(c[1][1])
+        pool = {k: self._whole(v, copies[k]) for k, v in pool.items()}
         return {k: pool[k] for k in sorted(pool, key=str)}, alias
 
     def _need_cells(self, comp, pool):
@@ -10722,7 +10739,7 @@ class TunnelProfiles(BridgeProfiles):
         is kept as it was. True when a part changed."""
         old = dict(pool)
         pool.clear()
-        best = {}
+        best, copies = {}, {}
         for c in sorted(cells):
             z, x, y = (int(v) for v in c.split("/"))
             for k, v in self._cell_entries(mapcells.CellKey(z, x, y))[0]:
@@ -10734,10 +10751,11 @@ class TunnelProfiles(BridgeProfiles):
                 rank = (home, int(round(math.fsum(dnp.hypot(*np.diff(xy[:, :2], axis=0).T).tolist()) * 1000.0))
                         if len(xy) > 1 else 0, v[4])
                 got = best.get(k)
+                copies.setdefault(k, []).append(v[1])
                 if got is None or rank > got[0]:
                     best[k] = (rank, v)
         for k in sorted(best, key=str):
-            pool[k] = best[k][1]
+            pool[k] = self._whole(best[k][1], copies[k])
         for k in sorted(set(old) - set(pool), key=str):
             pool[k] = old[k]
         def same(a, b):
