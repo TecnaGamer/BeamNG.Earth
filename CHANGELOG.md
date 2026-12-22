@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- With **Revamped roads** switched on (Experimental settings), divided roads should keep the number of lanes the map gives them more often: a carriageway should no longer be squeezed to one lane just before a junction or where the map cuts it into pieces, and wide freeways through towns should no longer be cut to 12 m (GitHub #1206, #507). Where two carriageways run close together, the wider one now gets more of the room. Motorways that the map gives a number but no name should no longer lie over their opposite side, which hid the inner edge lines (GitHub #1252: the E6 at Vestby). Some short pieces of divided streets that were built one-way without the map saying so should be two-way again. Roads with Revamped roads off are unchanged. Areas built before with Revamped roads on are built again once. Long motorways should also keep one width where they run from one map square into the next (the M62 at Milnrow, the A3 at Portici). Checked on map data of 96 places, not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
