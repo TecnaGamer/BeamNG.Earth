@@ -8,6 +8,8 @@ use super::{
 use crate::geodesy::Frame;
 use std::collections::BTreeMap;
 
+mod peak;
+pub use peak::CellPeak;
 mod window;
 pub use window::Window;
 

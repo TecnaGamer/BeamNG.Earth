@@ -158,22 +158,6 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         .min(available)
         .min(usize::from(performance.choices.cores.unwrap_or(64)));
     let ground = workers.min(2);
-    let mut tiles = budget.caches.dem_tiles.max(0) as usize;
-    let window_mib = mirror::terrain::WINDOW_MIB;
-    let reuse = tiles >= window_mib + 8 * (workers + ground)
-        && env::var_os("BNGE_TERRAIN_REUSE").is_none_or(|v| v != "0");
-    if reuse {
-        tiles -= window_mib;
-    }
-    let tile_mib = (tiles / (workers + ground)).min(512);
-    if tile_mib < 4 {
-        return Err(invalid(
-            "insufficient decoded elevation budget for this worker count",
-        ));
-    }
-    let shutdown = platform::Shutdown::install()?;
-    let (sid, dir, marker) = reserve(profile)?;
-    let version = include_str!("../../../VERSION").trim();
     let mode = |key| {
         env::var(key)
             .unwrap_or_default()
@@ -199,6 +183,34 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
             extra.insert("snow", serde_json::value::to_raw_value(&value)?);
         }
     }
+    let mut tiles = budget.caches.dem_tiles.max(0) as usize;
+    let window_mib = mirror::terrain::WINDOW_MIB;
+    let reuse = tiles >= window_mib + 8 * (workers + ground)
+        && env::var_os("BNGE_TERRAIN_REUSE").is_none_or(|v| v != "0");
+    if reuse {
+        tiles -= window_mib;
+    }
+    // Never take the four MiB per worker needed for terrain admission.
+    // If the budget is tight, skip relief for cells that do not fit.
+    #[cfg(feature = "weather-http")]
+    let relief_mib = if cover {
+        let mib = tiles
+            .saturating_sub(4 * (workers + ground))
+            .min(earth_world_host::weather::relief::Relief::MAX_MIB);
+        tiles -= mib;
+        mib
+    } else {
+        0
+    };
+    let tile_mib = (tiles / (workers + ground)).min(512);
+    if tile_mib < 4 {
+        return Err(invalid(
+            "insufficient decoded elevation budget for this worker count",
+        ));
+    }
+    let shutdown = platform::Shutdown::install()?;
+    let (sid, dir, marker) = reserve(profile)?;
+    let version = include_str!("../../../VERSION").trim();
     let mut attribution = String::from(
         "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen",
     );
@@ -264,10 +276,23 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     if live {
         let current = forecast::provider(cache)?;
         if hourly {
+            let pinned = root.clone();
+            let mut peaks = earth_world_host::weather::relief::Relief::default();
             let sender = host.enable_weather_and_winter(
                 current,
                 forecast::winter(cache, appearance)?,
                 cover,
+                move |cell| {
+                    peaks.pinned(
+                        &pinned,
+                        cell,
+                        relief_mib,
+                        std::time::SystemTime::UNIX_EPOCH
+                            .elapsed()
+                            .unwrap_or_default()
+                            .as_secs_f64(),
+                    )
+                },
             )?;
             host.service_mut().backend.wet = Some(sender);
         } else if wet {

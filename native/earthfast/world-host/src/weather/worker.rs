@@ -21,6 +21,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+type ReliefSource = Box<dyn FnMut(derive::Point) -> Option<i64> + Send>;
 type Forecast = Arc<RawValue>;
 type RoadProvider =
     Box<dyn FnMut(&snow_tracker::Job, Option<&[i64; 5]>) -> Result<present::State, f64> + Send>;
@@ -235,7 +236,7 @@ impl<B: Backend> Server<World<B>> {
         &mut self,
         fetch: impl FnMut(f64, f64) -> Result<Value, f64> + Send + 'static,
     ) -> io::Result<()> {
-        self.start_weather(fetch, None, None).map(drop)
+        self.start_weather(fetch, None, None, None).map(drop)
     }
 
     pub fn enable_weather_and_roads(
@@ -243,7 +244,7 @@ impl<B: Backend> Server<World<B>> {
         fetch: impl FnMut(f64, f64) -> Result<Value, f64> + Send + 'static,
         mut roads: impl FnMut(&snow_tracker::Job) -> Result<present::State, f64> + Send + 'static,
     ) -> io::Result<Roads> {
-        self.start_weather(fetch, Some(Box::new(move |job, _| roads(job))), None)
+        self.start_weather(fetch, Some(Box::new(move |job, _| roads(job))), None, None)
     }
 
     /// Accept full winter point results only for explicit no-pack sessions.
@@ -255,11 +256,13 @@ impl<B: Backend> Server<World<B>> {
             + Send
             + 'static,
         cover: bool,
+        relief: impl FnMut(derive::Point) -> Option<i64> + Send + 'static,
     ) -> io::Result<Roads> {
         self.start_weather(
             fetch,
             Some(Box::new(move |job, banks| provider(job, banks.ok_or(0.)?))),
             Some(cover),
+            cover.then(|| Box::new(relief) as ReliefSource),
         )
     }
 
@@ -277,6 +280,7 @@ impl<B: Backend> Server<World<B>> {
         mut fetch: impl FnMut(f64, f64) -> Result<Value, f64> + Send + 'static,
         mut roads: Option<RoadProvider>,
         cover: Option<bool>,
+        mut relief: Option<ReliefSource>,
     ) -> io::Result<Roads> {
         if self.service.weather.is_some() {
             return Err(io::Error::new(
@@ -326,8 +330,11 @@ impl<B: Backend> Server<World<B>> {
                                     let commit = driver
                                         .banks
                                         .map(|_| {
-                                            shared::Commit::new(&state, driver.job.pose.point, None)
-                                                .map(Box::new)
+                                            let site = driver.job.pose.point;
+                                            let top = relief.as_mut().and_then(|sample| {
+                                                sample(derive::cell(site.0, site.1))
+                                            });
+                                            shared::Commit::new(&state, site, top).map(Box::new)
                                         })
                                         .transpose()
                                         .map_err(|_| 0.)?;

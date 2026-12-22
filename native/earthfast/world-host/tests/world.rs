@@ -998,6 +998,10 @@ fn private_winter_precedes_shared_cover_and_teleport_clears_both_peers() {
                     .map_err(|_| 0.)
             },
             true,
+            |cell| {
+                assert_eq!(cell, (0., 0.));
+                Some(750)
+            },
         )
         .unwrap();
     host.service_mut().backend.wet = Some(roads);
@@ -1022,6 +1026,13 @@ fn private_winter_precedes_shared_cover_and_teleport_clears_both_peers() {
     assert_eq!(view["type"], "snow");
     assert!(view["snow"]["cover"].as_u64().unwrap() > 0);
     assert_eq!(read_weather(&mut host, &mut b), view);
+    assert!(host
+        .winter_state()
+        .unwrap()
+        .rows()
+        .unwrap()
+        .iter()
+        .all(|row| row[0] <= 950));
     // Another private state with unchanged shared bands.
     send(&mut a, &json!({"type":"pose","anchorId":1,"z":175}));
     assert_eq!(read_weather(&mut host, &mut a), state);
