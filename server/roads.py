@@ -16258,7 +16258,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         import railways
         rail_cuts = railways.walk_cut_lines(frame, cells, near if mapped_slabs else own_box)
     if mapped_slabs or european_walks:
-        for fid, line, style in europewalks.mapped_walks(frame, cells, near):
+        for fid, line, style in europewalks.mapped_walks(frame, cells, near, country=line_country):
             half = _mapped_walk_half(line, style.width) if mapped_slabs else style.width / 2
             openings = ([(part, width + half) for part, width in (*walk_cuts, *rail_cuts)]
                         if mapped_slabs else list(walk_cuts))

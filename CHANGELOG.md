@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+- Separately mapped footpaths use a continuous slab top. Australian sidewalks use a lower edge, with grey concrete and 1.5 m width as defaults where mapping is incomplete.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

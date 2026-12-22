@@ -113,14 +113,21 @@ impl Mesh {
         let mut prof = Vec::with_capacity(curb.len());
         for (i, c) in curb.iter().enumerate() {
             let w = widths[i];
-            let mut pr = profile_v2(hv[i], w, hr[i], roll[i], drop[i]);
-            if vertical_back || (w - base_width).abs() > 1e-5 {
-                // At a facade the toe sits directly under the slab edge.
-                pr[7][0] = w;
-            }
+            let pr = if vertical_back {
+                let top = hv[i] + w * CROSS_SLOPE;
+                let back = if drop[i].is_finite() { top - drop[i] } else { -SINK };
+                vec![[0.0, -SINK], [0.0, hv[i]], [w, top], [w, back]]
+            } else {
+                let mut pr = profile_v2(hv[i], w, hr[i], roll[i], drop[i]);
+                if (w - base_width).abs() > 1e-5 {
+                    // At a facade the toe sits directly under the slab edge.
+                    pr[7][0] = w;
+                }
+                pr.to_vec()
+            };
             ring.push(pr.iter().map(|q| [c[0] + out[i][0] * q[0] - origin[0], c[1] + out[i][1] * q[0] - origin[1],
                                          c[2] + q[1] - origin[2]]).collect());
-            prof.push(pr.to_vec());
+            prof.push(pr);
         }
         (ring, prof)
     }
@@ -180,7 +187,11 @@ impl Mesh {
         }
         let k = curb.len();
         let (mut ring, mut prof) = Mesh::sections_v2(&curb, &out, &widths, w, &hv, &hr, &roll, &drop, origin, vertical_back);
-        if lean {
+        if vertical_back {
+            let slab_faces = [(0, 1, 0, v_band_low(), v_light_low()), (1, 2, 1, V_SLAB_IN, V_SLAB_OUT),
+                              (2, 3, 0, v_light_low(), v_band_low())];
+            self.strips(&ring, &prof, &out, &s, &slab_faces, None, slab);
+        } else if lean {
             ring = ring.iter().map(|r| LEAN.iter().map(|&j| r[j]).collect()).collect();
             prof = prof.iter().map(|r| LEAN.iter().map(|&j| r[j]).collect()).collect();
             let ls: Vec<(usize, usize, i64, f64, f64)> = (0..LEAN.len() - 1).map(|i| (i, i + 1, 0, 0.0, 0.0)).collect();

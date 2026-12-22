@@ -122,6 +122,30 @@ class EuropeanSidewalksTest(unittest.TestCase):
         self.assertGreater(len(faces), 0)
         self.assertGreater(len(builder.col.arrays()[1]), 0)
 
+    def test_australian_mapped_sidewalks_use_low_concrete_and_keep_mapped_details(self):
+        feats = self.features([[(20, y), (175, y)] for y in (100, 110, 120)], ["footway"] * 3,
+                              surfaces=[(1, "paving_stones"), (2, "gravel")], widths=[(1, 2.2)],
+                              subclasses=[(i, "sidewalk") for i in range(3)])
+        walks = []
+        with mock.patch.dict(os.environ, {"BNE_MAPPED_FOOTPATHS": "on"}):
+            roads.build_tile(geodesy.EnuFrame(LAT, LON), 0, 0, [feats], test_roads.flat, walks=walks,
+                             country="AU", left_hand=True)
+        by_id = {w["fid"]: (w["w"], w["height"], w["surface"]) for w in walks}
+        self.assertEqual(set(by_id), {"id000", "id001"})
+        self.assertEqual(by_id["id000"], (1.5, .02, "concrete"))
+        self.assertAlmostEqual(by_id["id001"][0], 2.2)
+        self.assertEqual(by_id["id001"][1:], (.02, "pavers"))
+        slab = next(w for w in walks if w["fid"] == "id000")
+        builder = sidewalks.Builder((0., 0., 0.), collision=True)
+        builder.add_walk(slab, roads.SIDEWALK["w"])
+        p, triangles, _, mats = builder.arrays()
+        faces = p[triangles]
+        normals = np.cross(faces[:, 1] - faces[:, 0], faces[:, 2] - faces[:, 0])
+        top = normals[:, 2] > 1e-6
+        self.assertTrue(top.any())
+        self.assertTrue(np.all(mats[top] == builder.materials.index("sidewalk1")))
+        self.assertGreater(len(builder.col.arrays()[1]), 0)
+
     def test_mapped_slab_clears_a_cross_slope_across_its_width(self):
         pts = np.array([[0., 0., 0.], [20., 0., 0.]])
         for bank, ridge in ((-.18, False), (.18, False), (0., True)):
