@@ -1538,8 +1538,8 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
         # takes (1 - keep_w) of the base dig there, a record mouth its whole dig (dig_w = max(kept base, mouth)); tq259
         # round 14: the squares are solved without the tunnel record, so no record mouth reaches this loop)
         d0 = z - t
-        # (SQ_FORMAT 9: and raised to the profile on the approaches of a bridge newer than the survey: the plans' ground
-        # is the survey's, flat where the embankment now stands)
+        # (SQ_FORMAT 9, 10: and raised to the profile on the approaches of a bridge newer than the survey, and close to a
+        # measured one's ends: the plans' ground is the survey's, flat where the embankment now stands)
         dz = (1.0 - hand) * low * np.minimum(d0, 0.0) + fill * np.maximum(d0, 0.0)
         if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:
             continue
