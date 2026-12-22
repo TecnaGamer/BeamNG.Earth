@@ -1166,7 +1166,9 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
         zx = zall[k:k + nb + len(xy) + na]
         k += nb + len(xy) + na
         if decks and not coarse:        # (the part's samples and its extensions', smoothed together)
-            zx = deck_capped(np.concatenate([before, xy, after]), zx, decks)
+            on = abut[j] if abut is not None and ABUT_FILL_ON else (False, False)
+            zx = deck_capped(np.concatenate([before, xy, after]), zx, decks,
+                             (ABUT_NEAR_M if on[0] and not nb else 0.0, ABUT_NEAR_M if on[1] and not na else 0.0))
         if obs is not None:
             o = obs(xy, spec)
             # (an interchange newer than its lidar survey: the ramps dug 6 m into their own embankments down to the old
@@ -9549,11 +9551,12 @@ class _Decks(list):
         return got
 
 
-def deck_capped(pts, z, decks):
+def deck_capped(pts, z, decks, near=(0.0, 0.0)):
     """z (n,), the ground at points pts (n, 2) along a road in order, capped where decks [(line (k, 2), half width)]
     cross over it (UNDER_DECK_*): from UNDER_DECK_SIDE_M past the deck's sides, at most the straight line between the
-    ground there. A crossing within APPROACH_MIN_CROSS_M of a deck's end is a junction at grade and is left. Returns z
-    itself when nothing is capped. Pure. (native underdeck.rs: every near deck's segments against the road's in one
+    ground there. A crossing within APPROACH_MIN_CROSS_M of a deck's end is a junction at grade and is left. near: m
+    from the line's start and end that lie on the slope of the abutment it leads onto: a deck's side there takes the
+    ground across the deck where that is higher (GitHub #1599). Returns z itself when nothing is capped. Pure. (native underdeck.rs: every near deck's segments against the road's in one
     call; numpy per road part was ~half of plan_roads on a dense tile, 2026-11-08)"""
     if not decks or len(pts) < 2:
         return z
@@ -9570,7 +9573,7 @@ def deck_capped(pts, z, decks):
     la = dnp.hypot(*r.T)
     import fast
     code, out = fast.deck_capped(pts, z, la, decks.box, test_box, decks.flat(), UNDER_DECK_MAX_M,
-                                 UNDER_DECK_SIDE_M, APPROACH_MIN_CROSS_M)
+                                 UNDER_DECK_SIDE_M, APPROACH_MIN_CROSS_M, near)
     return z if code == 0 else np.asarray(z, np.float64) if code == 1 else out
 
 

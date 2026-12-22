@@ -489,13 +489,16 @@ def deck_ground_apply(e, n, base, off, xy, half, soff, rows, blend, end):
                                  float(end))
 
 
-def deck_capped(pts, z, la, box, test_box, flat, max_m, side_m, min_cross):
-    """grading.deck_capped's native work (underdeck.rs): (code, out) with code 0 z as it is, 1 z as float64, 2 out."""
+def deck_capped(pts, z, la, box, test_box, flat, max_m, side_m, min_cross, near=(0.0, 0.0)):
+    """grading.deck_capped's native work (underdeck.rs): (code, out) with code 0 z as it is, 1 z as float64, 2 out.
+    near: m from the road's start and end that lie on an abutment's slope (a kernel without DECK_CAP_ABUT: as 0)."""
     require(169, "deck_capped")
     off, q, sv, lb, half = flat
+    more = (float(near[0]), float(near[1])) if any(near) and hasattr(_ef, "DECK_CAP_ABUT") else ()
     return _ef.deck_capped(pts, np.ascontiguousarray(z, np.float64), np.ascontiguousarray(la, np.float64),
                            np.ascontiguousarray(box, np.float64), bool(test_box), off, q, sv,
-                           np.ascontiguousarray(lb, np.float64), half, float(max_m), float(side_m), float(min_cross))
+                           np.ascontiguousarray(lb, np.float64), half, float(max_m), float(side_m), float(min_cross),
+                           *more)
 
 
 def photo_jpeg(rgb, quality, full_chroma):

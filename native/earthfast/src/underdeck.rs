@@ -111,19 +111,36 @@ fn col_min_max(p: &numpy::ndarray::ArrayView2<f64>, c: usize) -> (f64, f64) {
     if nan { (f64::NAN, f64::NAN) } else { (lo, hi) }
 }
 
+/// The ground (za, zb) at the two sides (arcs a < b of a road `len` long) of a deck crossing over it. A side within
+/// near0 of the road's start (near1 of its end) stands on the slope of the abutment the road leads onto, metres under
+/// the road: the other side's ground is taken there where it is higher. (Katy Freeway in Texas, mapped to end 12 m
+/// short of its embankment's top under a ramp's deck, was cut down to the embankment's foot, its bridge with it: GitHub
+/// #1599.)
+fn abut_sides(a: f64, b: f64, len: f64, near0: f64, near1: f64, za: f64, zb: f64) -> (f64, f64) {
+    let (at0, at1) = (a < near0, b > len - near1);
+    match (at0, at1) {
+        (true, false) if zb > za => (zb, zb),
+        (false, true) if za > zb => (za, za),
+        _ => (za, zb),
+    }
+}
+
 /// grading.deck_capped's work for road pts (n, 2) with ground z (n,), la (n - 1,) its segment lengths (numpy's
 /// np.hypot; its arcs summed in order, as np.cumsum), against the decks: box (d, 4) x0 y0 x1 y1 each (test_box false: every deck is near), their
 /// segments off[k]..off[k + 1] of q (starts), sv (vectors), lb (lengths: numpy's np.hypot) and half[k] (half width)
 /// each; a deck's arcs summed here as np.cumsum sums them (in order, from its first segment). (code, out): code 0 nothing capped before the windows (z itself), 1 windows but nothing
-/// lowered (z as float64), 2 out (the capped ground).
+/// lowered (z as float64), 2 out (the capped ground). near0, near1: m from the road's start / end within which the
+/// ground is a bridge abutment's slope and not the road's own (0: none): there the ground across the deck holds where
+/// it is the higher (abut_sides).
 #[pyfunction]
+#[pyo3(signature = (pts, z, la, box_, test_box, off, q, sv, lb, half, max_m, side_m, min_cross, near0=0.0, near1=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub fn deck_capped<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, z: PyReadonlyArray1<'py, f64>,
                         la: PyReadonlyArray1<'py, f64>,
                         box_: PyReadonlyArray2<'py, f64>, test_box: bool, off: PyReadonlyArray1<'py, i64>,
                         q: PyReadonlyArray2<'py, f64>, sv: PyReadonlyArray2<'py, f64>,
                         lb: PyReadonlyArray1<'py, f64>, half: PyReadonlyArray1<'py, f64>,
-                        max_m: f64, side_m: f64, min_cross: f64)
+                        max_m: f64, side_m: f64, min_cross: f64, near0: f64, near1: f64)
                         -> PyResult<(i32, Option<Bound<'py, PyArray1<f64>>>)> {
     let (p, z, la) = (pts.as_array(), z.as_array(), la.as_array());
     let (bx, off, q, sv, lb, half) = (box_.as_array(), off.as_array(), q.as_array(), sv.as_array(), lb.as_array(),
@@ -223,7 +240,7 @@ pub fn deck_capped<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, z: PyR
         if b - a < 1e-6 || !s.iter().any(|&v| v > a && v < b) {
             continue;
         }
-        let (za, zb) = (interp(a, &s, &zv), interp(b, &s, &zv));
+        let (za, zb) = abut_sides(a, b, s_last, near0, near1, interp(a, &s, &zv), interp(b, &s, &zv));
         for k in 0..n {
             if s[k] > a && s[k] < b {
                 let line = za + (zb - za) * (s[k] - a) / (b - a);
@@ -236,5 +253,23 @@ pub fn deck_capped<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, z: PyR
         Ok((2, Some(out.into_pyarray(py))))
     } else {
         Ok((1, None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::abut_sides;
+
+    #[test]
+    fn the_abutments_slope_is_not_the_roads_ground() {
+        // the road's start on its abutment's slope, 6.6 m under the ground across the deck
+        assert_eq!(abut_sides(0.0, 35.0, 150.0, 14.0, 0.0, 40.4, 47.0), (47.0, 47.0));
+        assert_eq!(abut_sides(115.0, 150.0, 150.0, 0.0, 14.0, 47.0, 40.4), (47.0, 47.0));
+        // no bridge there, the deck farther in, or the road climbing onto its bridge: as measured
+        assert_eq!(abut_sides(0.0, 35.0, 150.0, 0.0, 14.0, 40.4, 47.0), (40.4, 47.0));
+        assert_eq!(abut_sides(20.0, 55.0, 150.0, 14.0, 14.0, 40.4, 47.0), (40.4, 47.0));
+        assert_eq!(abut_sides(0.0, 35.0, 150.0, 14.0, 0.0, 47.0, 40.4), (47.0, 40.4));
+        // a bridge at both ends: neither side's ground is better than the other's
+        assert_eq!(abut_sides(0.0, 30.0, 30.0, 14.0, 14.0, 40.4, 47.0), (40.4, 47.0));
     }
 }
