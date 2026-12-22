@@ -1077,50 +1077,37 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     return proc
 
 
-ECHO_LEVELS = (" WARNING ", " ERROR ", " CRITICAL ")
+def _launch_monitor():
+    """Load on first use so help and early startup diagnostics stay independent of the server."""
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import fast
+    fast.require(703, "server startup monitoring")
+    if getattr(fast._ef, "LAUNCH_MONITOR_ABI", None) != 1:
+        raise fast.NativeMissing(f"server startup needs LAUNCH_MONITOR_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def echo_lines(lines, state):
-    """The lines of the server's log the console shows: warnings, errors and tracebacks (with their lines up to
-    the next log record), and 'Game connected' once. state: a dict kept between calls. Pure but for state."""
-    out = []
-    for line in lines:
-        line = line.rstrip("\n")
-        record = line[:4].isdigit() and line[4:5] == "-"        # '2026-10-17 07:04:50,488 INFO earthd: ...'
-        if record or line.startswith("earthd listening"):
-            state["tb"] = False
-        if line.startswith("Traceback"):
-            state["tb"] = True
-        if "client connected" in line and not state.get("connected"):
-            state["connected"] = True
-            out.append("  Game          connected to the world server")
-        elif state.get("tb") or (record and any(k in line for k in ECHO_LEVELS)):
-            out.append("  server: " + (line[11:] if record else line))
-    return out
+    """Console warnings, errors, tracebacks and the first connection, in log order."""
+    return _launch_monitor().launch_log_echo(lines, state)
 
 
 def keep_previous_log(path, keep=2):
-    """The last runs' logs as server.log.1 .. .<keep> (GitHub #687: a crashed session's log, with Python's fatal error
-    dump, was overwritten by the next start before the player could attach it)."""
-    try:
-        if not os.path.isfile(path) or os.path.getsize(path) == 0:
-            return
-        for i in range(keep, 1, -1):
-            older = f"{path}.{i - 1}"
-            if os.path.isfile(older):
-                os.replace(older, f"{path}.{i}")
-        os.replace(path, path + ".1")
-    except OSError:
-        pass                    # (still open somewhere on Windows: overwritten as before)
+    """Preserve crash logs across launches (#687)."""
+    _launch_monitor().launch_log_rotate(path, keep)
 
 
 def echo_server_log(path, proc):
     state = {}
+    monitor = _launch_monitor()
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             while True:
-                lines = f.readlines()
-                for text in echo_lines(lines, state):
+                # Limit each batch to roughly one startup tail, finishing the last line.
+                lines = f.readlines(monitor.LAUNCH_TAIL_BYTES)
+                for text in monitor.launch_log_echo(lines, state):
                     _out(text)
                 if not lines:
                     if proc.poll() is not None:
@@ -1147,74 +1134,32 @@ def server_port_busy(port=SERVER_PORT):
 
 def _startup_tail(log_path):
     """A bounded, complete-line tail: startup failures can produce very large tracebacks/logs."""
+    limit = _launch_monitor().LAUNCH_TAIL_BYTES
     try:
         with open(log_path, "rb") as stream:
             stream.seek(0, os.SEEK_END)
-            start = max(0, stream.tell() - 65536)
+            start = max(0, stream.tell() - limit)
             stream.seek(start)
-            tail = stream.read(65536)
+            tail = stream.read(limit)
         return tail.partition(b"\n")[2] if start else tail
     except OSError:
         return b""
 
 
 def _startup_phase(tail):
-    phase = None
-    for line in tail.decode("utf-8", errors="replace").splitlines():
-        if " INFO earthd: startup: " in line:
-            phase = line.split(" INFO earthd: startup: ", 1)[1][:180]
-    return phase
+    return _launch_monitor().launch_log_phase(tail)
 
 
 def server_start_diagnostic(proc, log_path):
     """Describe exit versus deadline and the last known step/error, without dumping the whole log."""
-    import re
-    tail = _startup_tail(log_path)
-    code = proc.poll()
-    text = (f"The companion stopped before it was ready (exit code {code})." if code is not None else
-            "The companion is still running but did not become ready before the startup deadline.")
-    phase = _startup_phase(tail)
-    if phase:
-        text += " Last startup step: " + phase + "."
-    error = None
-    for line in tail.decode("utf-8", errors="replace").splitlines():
-        if " ERROR " in line or " CRITICAL " in line or re.match(r"^[\w.]+(?:Error|Exception):", line):
-            error = line.split(": ", 1)[-1] if " ERROR " in line or " CRITICAL " in line else line
-    if error:
-        error = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", error)[:400]
-        text += " Last error: " + error
-    return text
+    return _launch_monitor().launch_log_diagnostic(_startup_tail(log_path), proc.poll())
 
 
 def wait_server_ready(proc, log_path, port=SERVER_PORT, timeout=SERVER_START_S):
-    """Read the owned child's post-bind marker from its freshly truncated startup log.
-
-    Do not connect to the game protocol just to test readiness: that creates a fake game session.
-    Only the last 64 KiB are read each poll, even when startup produced a large log.
-    """
-    marker = b"earthd listening on 127.0.0.1:"
-    deadline = time.monotonic() + timeout
-    last_phase = None
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            return False
-        try:
-            tail = _startup_tail(log_path)
-            phase = _startup_phase(tail)
-            if phase and phase != last_phase:
-                row(t("launcher.label.worldServer"), phase)
-                last_phase = phase
-            for line in tail.splitlines():
-                if not line.startswith(marker):
-                    continue
-                number, separator, _ = line[len(marker):].partition(b" ")
-                if separator and number.isdigit() and 0 < int(number) < 65536:
-                    if port == 0 or int(number) == port:
-                        return proc.poll() is None
-        except OSError:
-            pass
-        time.sleep(0.25)
-    return False
+    """Wait for the owned child's post-bind marker. A connection probe would create a fake game session."""
+    return _launch_monitor().launch_wait_ready(
+        proc, log_path, port, timeout, time.monotonic, time.sleep, _startup_tail,
+        lambda phase: row(t("launcher.label.worldServer"), phase))
 
 
 # The game is started before the world server is waited for (run): BNGE_GAME_FIRST=off waits for the server first, as
