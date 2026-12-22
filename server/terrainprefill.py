@@ -53,6 +53,7 @@ import zipfile
 import numpy as np
 
 import bc7
+import fast
 import pacer
 import staging
 import terraincache
@@ -259,6 +260,13 @@ def wet_layer_keys(materials, lua_text, px, base_sizes=BASE_SIZES):
 
 
 # --- the sources -------------------------------------------------------------------------------------------------
+def _overlay_kernel():
+    fast.require(703, "terrain overlay lookup")
+    if getattr(fast._ef, "TERRAIN_OVERLAYS_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain overlays need TERRAIN_OVERLAYS_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 class Sources:
     """VFS paths -> (bytes, mtime) from the game's archives (content/assets/materials/<x>.zip), the installed mod
     (<user>/mods/unpacked/beamng_earth; the build's copy when not there) and the user folder (/temp/...)."""
@@ -288,7 +296,7 @@ class Sources:
             return set()
 
     def _zip_overlay_names(self, path):
-        """A mod zip's entry names (lower case, /, no leading /), or None when zipfile cannot list them, for any
+        """A mod zip's original entry names, or None when zipfile cannot list them, for any
         reason: a name flagged UTF-8 that is not, a damaged or truncated directory, a method it lacks, MemoryError
         (tq273 round 3, Codex r273b: no lenient reader of our own; the caller fails closed on None)."""
         try:
@@ -298,7 +306,7 @@ class Sources:
             log.warning("terrain prefill: mod zip %s: %s: %s: its files are unknown, so no pack whose sources a mod "
                         "can replace is made", os.path.basename(path), type(e).__name__, e)
             return None
-        return [n.replace("\\", "/").lower().lstrip("/") for n in names]
+        return names
 
     def _overlay_index(self):
         """The VFS paths (lower case) a mounted mod or unpacked mod replaces. A mod whose files cannot be listed (a
@@ -308,64 +316,15 @@ class Sources:
         Known residual (pre-existing, Codex r273b; not tq273's scope): the index is a snapshot per Sources, so a mod
         installed or turned on after it is taken and before a pack is written can still get that pack at its key."""
         if self._overlay is None:
-            found = set()
-            unknown = False
-            off = self._inactive_mods()
             mods = os.path.join(self.user_dir or "", "mods")
-
-            def walk_error(e):          # (os.walk would skip an unreadable folder silently)
-                nonlocal unknown
-                if not (isinstance(e, FileNotFoundError) and os.path.normpath(e.filename or "") == os.path.normpath(
-                        mods)):
-                    log.warning("terrain prefill: mods folder %s: %s", e.filename, e)
-                    unknown = True      # (no mods folder at all is no mod; anything else might be one)
-            for dirpath, dirnames, filenames in os.walk(mods, onerror=walk_error):
-                rel_dir = os.path.relpath(dirpath, mods)
-                if rel_dir.split(os.sep)[:2] == ["unpacked", MOD_NAME]:
-                    dirnames[:] = []
-                    continue
-                if rel_dir.split(os.sep)[0] == "unpacked" and len(rel_dir.split(os.sep)) == 2:
-                    root = dirpath          # an unpacked mod: its files are VFS paths relative to it
-                    dirnames[:] = []
-                    if os.path.basename(dirpath).lower() in off:
-                        continue            # (off in the mod manager: not mounted)
-                    if os.path.isdir(os.path.join(root, *OUR_CODE.split("/"))):
-                        continue            # (a copy of BeamNG.Earth under another name)
-                    for sub, _, files in os.walk(root, onerror=walk_error):
-                        for name in files:
-                            vfs = os.path.relpath(os.path.join(sub, name), root).replace(os.sep, "/").lower()
-                            if vfs.startswith(self.OVERLAY_PREFIXES):
-                                found.add(vfs)
-                    continue
-                for name in filenames:
-                    # Known residual (pre-existing, Codex r273b; not tq273's scope): "off" is matched by the zip's
-                    # base name, while the game's mod id keeps folder names (mods/pack/textures.zip is packtextures),
-                    # so a disabled mods/textures.zip also skips an active mods/pack/textures.zip here.
-                    if not name.lower().endswith(".zip") or name.lower() == MOD_NAME + ".zip" \
-                            or name.lower()[:-4] in off:
-                        continue
-                    names = self._zip_overlay_names(os.path.join(dirpath, name))
-                    if names is None:
-                        unknown = True
-                        continue
-                    if any(n.startswith(OUR_CODE.lower()) for n in names):
-                        continue    # (a copy of BeamNG.Earth: a BeamMP server's download of it, a renamed zip)
-                    found.update(n for n in names if n.startswith(self.OVERLAY_PREFIXES))
-            self._overlay, self._overlay_unknown = found, unknown
+            self._overlay, self._overlay_unknown = _overlay_kernel().terrain_overlays(
+                mods, self._inactive_mods(), self._zip_overlay_names, log.warning)
         return self._overlay
 
     def overridden(self, vfs):
-        """Does a mod (not ours) or a loose file in the user folder replace this source in the game's VFS? (Yes for
-        any /assets/materials/ or /levels/ source while a mounted mod's files are unknown.)"""
-        rel = vfs.lstrip("/")
-        if rel.lower() in self._overlay_index():
-            return True
-        if self._overlay_unknown and rel.lower().startswith(self.OVERLAY_PREFIXES):
-            return True
-        if vfs.startswith(("/assets/", "/levels/")):  # (a loose user-folder file over the stock or the level's own; the
-            # /temp/ squares are the server's own files there: the source itself, not an overlay)
-            return os.path.isfile(os.path.join(self.user_dir or "", rel.replace("/", os.sep)))
-        return False
+        """Check mounted replacements, unknown archives and loose files before prefilling."""
+        return _overlay_kernel().terrain_overridden(self.user_dir or "", vfs, self._overlay_index(),
+                                                     self._overlay_unknown)
 
     def close(self):
         for z, _, _ in self._zips.values():
