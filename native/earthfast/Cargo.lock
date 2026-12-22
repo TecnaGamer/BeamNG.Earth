@@ -417,12 +417,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "earth-elevation"
+version = "0.1.0"
+dependencies = [
+ "image-webp",
+ "png",
+]
+
+[[package]]
+name = "earth-float-cache"
+version = "0.1.0"
+dependencies = [
+ "zstd",
+]
+
+[[package]]
+name = "earth-ground-query"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "earth-world"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "earthfast"
 version = "0.1.0"
 dependencies = [
  "blake2",
  "bytemuck",
  "clarabel",
+ "earth-elevation",
+ "earth-float-cache",
+ "earth-ground-query",
+ "earth-world",
  "ed25519-dalek",
  "flate2",
  "fontdue",

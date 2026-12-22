@@ -627,11 +627,8 @@ PLACES_FOLLOWUPS, PLACES_TRIES = 4, 24
 # the modding API's towns (Connection.towns): the radius and count when the request names none (placenames caps both)
 TOWNS_RADIUS_DEFAULT_M, TOWNS_LIMIT_DEFAULT = 20000.0, 50
 # The modding API's ground heights (api.groundHeight 1.13, the mod's ground.lua; the 2026-11-27 AWS Tornado study):
-# at most this many points a request; each read from the DEM at the zoom whose pixels are about its distance from the
-# origin / GROUND_FAR_PX_DIV (the far tiles' own scale), at least GROUND_FAR_PX_MIN m.
+# the limit mirrors earth-ground-query's MAX_POINTS. Rust selects the DEM zoom from each point's distance.
 GROUND_POINTS_MAX = 512
-GROUND_FAR_PX_DIV, GROUND_FAR_PX_MIN = 48.0, 16.0
-GROUND_COORD_MAX = 2.0e7        # m from the origin: past half the earth's circumference a coordinate is nonsense
 GROUND_TASKS = 4                # ground requests running at once per connection (the ui_pool is shared)
 
 HM_CACHE = 48               # heightmaps kept, the protected ones with them (6 before 2026-10-30: a fast player's
@@ -1334,8 +1331,10 @@ def survey_q(frame, dem, block_m=BLOCK_SURVEY_M):
     xs = np.linspace(-SURVEY_HALF, SURVEY_HALF, SURVEY_N)
     u = heightmap.surface_u(frame, lambda la, lo: dem.sample(la, lo, SURVEY_ZOOM), xs, xs)
     k = max(2, min(len(xs), int(math.floor(SURVEY_WINDOW * block_m / (xs[1] - xs[0]) + 1e-9)) + 1))
-    win = np.lib.stride_tricks.sliding_window_view(u, (k, k))
-    return heightmap.block_q(float(np.percentile(win.max(axis=(2, 3)) - win.min(axis=(2, 3)), SURVEY_PERCENTILE)))
+    fast.require(703, "anchor height survey")
+    if getattr(fast._ef, "SURVEY_RELIEF_ABI", None) != 1:
+        raise fast.NativeMissing(f"anchor survey needs SURVEY_RELIEF_ABI 1: {fast.REBUILD}")
+    return heightmap.block_q(fast._ef.survey_relief(np.asarray(u, np.float64), k, SURVEY_PERCENTILE))
 
 
 def game_running(at_start=True):
@@ -2339,10 +2338,10 @@ class Server:
 
     def new_anchor(self, lat, lon):
         a = Anchor(Server.alloc_anchor_id(self), lat, lon, geodesy.EnuFrame(lat, lon))
-        a.hm_zoom = demmod.zoom_for(lat, 1.25, demmod.FINE_ZOOM)    # ~1 m pixels where the data exists (dem.FINE_ZOOM)
-        a.zooms = {lvl: self.layout.dem_zoom(lat, lvl) for lvl in range(1, farfield.HORIZON_MAX_LEVEL + 1)}
-        a.zooms[0] = a.hm_zoom                      # L0 shares the terrain's DEM (§1.4)
-        a.zf = farfield.global_zoom(lat)            # the global far tiles' finest zoom (geotiles phase 3b)
+        fast.require(703, "anchor elevation levels")
+        if getattr(fast._ef, "ANCHOR_LOD_ABI", None) != 1:
+            raise fast.NativeMissing(f"anchor levels need ANCHOR_LOD_ABI 1: {fast.REBUILD}")
+        a.hm_zoom, a.zooms, a.zf = fast._ef.anchor_lod(lat, self.layout.cells, demmod.FINE_ZOOM)
         if self.deshadow is not None:
             self.deshadow.prepare(lat, lon)         # the regions around it, in the background
         if self.colormatch is not None:
@@ -9150,11 +9149,17 @@ class Server:
                 self.retex_stats["sent"] += 1
             c.credits.poke(c)               # the new texture's sources (the corrected one names S2 too)
 
+    @staticmethod
+    def _retirement():
+        fast.require(703, "anchor retirement")
+        if getattr(fast._ef, "ANCHOR_RETIRE_ABI", None) != 1:
+            raise fast.NativeMissing(f"anchor retirement needs ANCHOR_RETIRE_ABI 1: {fast.REBUILD}")
+        return fast._ef
+
     def schedule_prune(self, keep_from):
         """prune(keep_from) after prune_delay seconds (once per keep_from), then whenever no held anchor is older
         (_prune_pass)."""
-        if keep_from in self._prune_scheduled or keep_from in self._prune_ready or \
-                not any(a < keep_from for a in self._known_anchor_ids()):
+        if not self._retirement().anchor_schedule(self, keep_from):
             return
         self._prune_scheduled.add(keep_from)
 
@@ -9187,47 +9192,16 @@ class Server:
         if self._prune_timer is not None:
             self._prune_timer.cancel()
             self._prune_timer = None
-        held = set(self.held_anchors())
-        floor = min(held) if held else None
-        runnable = [k for k in self._prune_ready if floor is None or k <= floor]
-        if runnable:
-            self._prune_ready.difference_update(runnable)
-            self.prune(max(runnable))       # (a busy anchor: _prune_again adds it back)
-        # (of two blocked values with no anchor and no held anchor between them, the larger one does all the smaller
-        # one would, as soon as it may: the set stays as small as the distinct anchors behind the held ones)
-        known = self._known_anchor_ids()
-        points = sorted(known | held)
-        keep = []
-        for k in sorted(self._prune_ready):
-            if not any(a < k for a in known):
-                continue                    # (nothing older left to forget, nor being prepared)
-            if keep and not any(keep[-1] <= a < k for a in points):
-                keep.pop()
-            keep.append(k)
-        self._prune_ready = set(keep)
+        # Run the largest unblocked cutoff, then compact the set including any busy-anchor retries.
+        self._retirement().anchor_cutoffs(self)
         if self._prune_ready and self._prune_timer is None:
             self._prune_timer = asyncio.get_running_loop().call_later(self.prune_recheck, self._prune_pass)
 
     def prune(self, keep_from):
         """Forget anchors older than keep_from and delete their files."""
-        # (farowner O5: a lease, a dispatched delete or a waiting request of a local slot holds its anchor; global
-        # slots' anchor id GLOBAL_AID is never an anchor's)
-        busy = {k[0] for k in self.far_owner} | {k[0] for k in self.far_deleting} | {k[0] for k in self.far_waiters}
-        busy.update(k[0] for k in self.hm_inflight)
-        busy.update(k[0] for k in self.prov_info)
-        busy.update(aid for aid, anchor in self.anchors.items() if getattr(anchor, "swap_gate", None) is not None)
-        # every connection's active anchor and the ones its prepare requests pin (Codex r259b #5, r259c S4): keep_from
-        # is one connection's far field done, and the mod's held report leaves out its own current anchor, so B's done
-        # pruned A's active anchor (A's stream then stopped serving its queue and its pose code met a missing anchor);
-        # and A's view anchor between its anchor_ready and the commit (the commit was then ignored as unknown)
-        for c in list(self.connections):
-            a = getattr(c, "active", None)
-            if a is not None:
-                busy.add(a)
-            busy.update(getattr(c, "anchor_pins", ()))
-        # (an older anchor still being prepared, pinned but not in s.anchors yet: this keep_from comes back for it once
-        # it can go, Codex r259h S5)
-        retry = any(a < keep_from for a in self._known_anchor_ids() - set(self.anchors))
+        # Retain every connection's active and preparing anchors, including pins before publication.
+        # File writers, slot owners, pending deletes, terrain jobs and swaps can all defer retirement.
+        batches, retry = self._retirement().anchor_retire(self, keep_from)
         # (the session folders listed once: a glob per anchor and file kind, ~10 each, scanned folders of thousands of
         # files on the event loop, 2 s stalls when the 3D map's view moved the origin often, 2026-11-07)
         # (and indexed once by "<kind>_<anchor id>_": a scan of every name for each anchor and kind was ~10 x anchors x
@@ -9253,27 +9227,22 @@ class Server:
 
         def listed(p):
             return os.path.basename(p) in names(os.path.dirname(p))[0]
-        for aid in [a for a in self.anchors if a < keep_from]:
-            if aid in busy:
-                # A running worker still owns its files and pooled shape slot.
-                # Its asyncio Future must not be cancelled to hurry pruning.
-                retry = True
-                continue
+        for aid, tile_keys, error_keys, texture_keys in batches:
             del self.anchors[aid]
             self.horizon_grids.pop(aid, None)
             self.horizon_failed.pop(aid, None)
             self.pvs_fields.pop(aid, None)      # (its rings and viewpoints: ~15 MB)
             self.pvs_failed.pop(aid, None)
-            for ck in [k for k in self.tiles if k[0] == aid]:
+            for ck in tile_keys:
                 del self.tiles[ck]
-            for k in [k for k in self.lod_errs if k[0] == aid]:
+            for k in error_keys:
                 del self.lod_errs[k]
             self.lod_errs_gen = getattr(self, "lod_errs_gen", 0) + 1
             for ck in [k for k in self.matslots.holders() if k[0] == aid]:
                 self.matslots.release(ck)
             for ck in [ck for ck in list(self.degraded) if ck[0] == aid]:     # list(): workers add meanwhile
                 self.degraded.discard(ck)
-            for ck in [k for k in self.tex_rev if k[0] == aid]:
+            for ck in texture_keys:
                 del self.tex_rev[ck]
             self.retex_todo = {ck for ck in self.retex_todo if ck[0] != aid}
             refused = self.__dict__.get("renew_refused", {})
@@ -10440,63 +10409,30 @@ class Connection:
     async def ground(self, msg):
         """The modding API's ground heights {"id", "anchorId", "pts": [x, y, ...]} (game coordinates of that anchor's
         frame) -> ground_result {"id", "anchorId", "z": [m or false, ...], "error"?}: the land's height there in the
-        same frame (false for a point with no elevation or a bad coordinate: not finite, or GROUND_COORD_MAX or more
+        same frame (false for a point with no elevation or a bad coordinate: not finite, or 20,000,000 m or more
         from the origin), from the DEM at a zoom set by the point's distance from the origin alone, so a point's
         height does not depend on which far tiles happen to be loaded. The mod's ground.lua asks for the 16 m lattice
         corners a mod's getTerrainHeight / getSurfaceHeightBelow / api.groundHeight needs past the terrain block.
         At most GROUND_TASKS of these run at once per connection (the rest wait here, not in the shared pool)."""
-        rid, aid = msg.get("id"), msg.get("anchorId")
-        pts = msg.get("pts")
-        if not isinstance(pts, list) or len(pts) % 2 or len(pts) > 2 * GROUND_POINTS_MAX:
-            self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": [],
-                       "error": "bad request" if not isinstance(pts, list) else "bad points"})
+        fast.require(703, "ground queries")
+        if getattr(fast._ef, "GROUND_QUERY_ABI", None) != 1:
+            raise fast.NativeMissing(f"ground queries require GROUND_QUERY_ABI 1: {fast.REBUILD}")
+        out = {"type": "ground_result", "id": msg.get("id"), "anchorId": msg.get("anchorId"), "z": []}
+        job = fast._ef.ground_request(msg.get("pts"), out["anchorId"], self.s, out)
+        if job is None:
+            self.send(out)
             return
-        anchor = self.s.anchors.get(aid) if isinstance(aid, int) else None
-        if anchor is None or self.s.dem is None:
-            self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": [],
-                       "error": "no such anchor" if anchor is None else "no elevation data"})
-            return
-        vals = []
-        for v in pts:                   # (a bad coordinate spoils its own point only)
-            f = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else math.nan
-            vals.append(f if math.isfinite(f) and abs(f) < GROUND_COORD_MAX else math.nan)
         sem = getattr(self, "_ground_sem", None)
         if sem is None:
             sem = self._ground_sem = asyncio.Semaphore(GROUND_TASKS)
         async with sem:
             try:
-                z = await asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self._ground_heights, anchor,
-                                                                     vals[0::2], vals[1::2])
+                out["z"] = await asyncio.get_running_loop().run_in_executor(
+                    self.s.ui_pool, fast._ef.ground_heights, *job, self.s.dem)
             except Exception as e:      # a damaged DEM tile, offline for an uncached one: none, and why
                 log.info("ground heights: %s: %s", type(e).__name__, e)
-                self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": [], "error": type(e).__name__})
-                return
-        self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": z})
-
-    def _ground_heights(self, anchor, xs, ys):
-        """(ground) z in anchor's frame at the plane points (xs, ys; NaN: a bad one): [m or False]. The DEM zoom is
-        the one whose pixels are about the point's distance from the origin / GROUND_FAR_PX_DIV (at least
-        GROUND_FAR_PX_MIN m, no finer than the anchor's terrain zoom): the far tiles' own scale. Blocking."""
-        xs, ys = np.asarray(xs, np.float64), np.asarray(ys, np.float64)
-        good = np.isfinite(xs) & np.isfinite(ys)
-        out = [False] * len(xs)
-        if not good.any():
-            return out
-        gx, gy = xs[good], ys[good]
-        lat, lon, _ = anchor.frame.enu_to_geodetic(gx, gy, 0.0)
-        lat, lon = np.atleast_1d(np.asarray(lat, np.float64)), np.atleast_1d(np.asarray(lon, np.float64))
-        zooms = np.array([min(anchor.hm_zoom, demmod.zoom_for(
-            float(la), max(GROUND_FAR_PX_MIN, math.hypot(x, y) / GROUND_FAR_PX_DIV))) for la, x, y in zip(lat, gx, gy)],
-            np.int64)
-        h = np.full(len(gx), np.nan)
-        for zoom in sorted(set(zooms.tolist())):
-            m = zooms == zoom
-            h[m] = np.asarray(self.s.dem.sample(lat[m], lon[m], int(zoom)), np.float64)
-        _, _, z = anchor.frame.geodetic_to_enu(lat, lon, np.where(np.isfinite(h), h, 0.0))
-        z = np.atleast_1d(np.asarray(z, np.float64))
-        for k, idx in enumerate(np.flatnonzero(good)):      # (false, not null: JSON arrays keep it in place)
-            out[int(idx)] = round(float(z[k]), 2) if math.isfinite(h[k]) else False
-        return out
+                out["error"] = type(e).__name__
+        self.send(out)
 
     async def _where_place_later(self, out, lat, lon, seq):
         """where()'s place parts for a region not on disk yet: fetched as a background job (netfetch "background":
@@ -12400,27 +12336,17 @@ class Connection:
         if old is not None:
             # Tiles of the old anchor stay visible (the mod moves them); track their
             # footprints in the new frame so they are removed once covered.
-            self.shown = {k: farfield.transform_bbox(old.frame, anchor.frame, bb) for k, bb in self.shown.items()}
-            fx, fy, _ = anchor.frame.ecef_to_enu(*old.frame.enu_to_ecef(*self.focus, 0.0))
-            self.focus = (float(fx), float(fy))
-            if self.view_at is not None:
-                # the camera away from the car too (the far field's centre until the next pose: left in the old
-                # frame, the far field was selected that far off at the commit and global tiles went and came back,
-                # Pikes Peak 2026-10-29)
-                vx, vy, _ = anchor.frame.ecef_to_enu(*old.frame.enu_to_ecef(*self.view_at, 0.0))
-                self.view_at = (float(vx), float(vy))
-            log.debug("commit anchor %d: player at (%.0f, %.0f) in its frame, first terrain %s", aid, fx, fy,
-                      anchor.first_terrain)
-            if anchor.first_terrain is not None:
-                bx0, by0, bx1, by1 = self.s.layout.block_at(*anchor.first_terrain).bbox
-                if not (bx0 <= fx <= bx1 and by0 <= fy <= by1):
-                    # Not a rebase but a teleport: the mod places the player on the new
-                    # anchor's first terrain, and its next pose may come only after that.
-                    self.focus, self.vel = (float(anchor.first_terrain[0]), float(anchor.first_terrain[1])), (0.0, 0.0)
-                    self.view_at = None
-                    self.boost_t0 = time.monotonic()
-                    self.s.load_boost(True, "teleport")
-                    self.anchor_at = time.monotonic()   # (a new place's first far field: far_first_pending)
+            first = anchor.first_terrain
+            area = None if first is None else (first, self.s.layout.block_at(*first).bbox)
+            self.focus, self.view_at, (fx, fy), jumped = farfield.transform_bbox(
+                old.frame, anchor.frame, self._far(), observer=(self.focus, self.view_at, area))
+            log.debug("commit anchor %d: player at (%.0f, %.0f) in its frame, first terrain %s", aid, fx, fy, first)
+            if jumped:
+                # The game places the car on the first terrain. Its next pose may arrive much later.
+                self.vel = (0.0, 0.0)
+                self.boost_t0 = time.monotonic()
+                self.s.load_boost(True, "teleport")
+                self.anchor_at = time.monotonic()
         else:
             self.anchor_at = time.monotonic()           # (the session's first place: far_first_pending)
             self.shown = {k: bb for k, bb in self.shown.items() if k[0] in self.s.anchors}
