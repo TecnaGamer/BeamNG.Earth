@@ -205,6 +205,7 @@ mod seawater;
 mod shellbottom;
 mod subpoly;
 mod parkclear;
+mod vegseat;
 mod railunder;
 mod railcrossings;
 mod railspans;
@@ -7739,6 +7740,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<railunder::UnderpassIndex>()?;
     shellbottom::register(m)?;
     parkclear::register(m)?;
+    vegseat::register(m)?;
     m.add_class::<railunder::UnderpassSeen>()?;
     m.add_function(wrap_pyfunction!(railunder::rail_underpass_select, m)?)?;
     // 491: the full port's railways.parts feature loop (railindex: a layer's rail features per frame in a RailIndex,

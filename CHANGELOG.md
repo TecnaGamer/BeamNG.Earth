@@ -28,6 +28,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - With closed meshes on (`BNE_WATERTIGHT`, experimental), the hidden bottom of a sidewalk on a ramp should no longer come up through the sidewalk and catch a car's wheels (GitHub #1708). Checked on generated tiles, not yet seen in a game. Needs the rebuilt native module.
 - Buildings should no longer stand in roads whose class the map leaves open (GitHub #1500). They are now cut back to the road's edge, or left out, as along any other street. Checked on generated tiles, not yet seen in a game.
 - Parked cars should no longer stand in the service roads through a car park (GitHub #576). Checked on generated tiles, not yet seen in a game. Needs the rebuilt native module.
+- Trees and bushes at the top of a rock face or a steep cutting should no longer float over the slope. Checked on generated tiles, not yet seen in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
