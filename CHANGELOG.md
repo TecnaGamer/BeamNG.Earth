@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- With **Revamped roads** switched on (Experimental settings), more main roads should keep their mapped lane count where they cross from one map square into the next. Before, a square that lacked the road's lane tag guessed the count, so the road could change width between junctions. Checked on road data at 24 places, not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

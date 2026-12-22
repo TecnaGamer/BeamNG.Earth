@@ -4412,6 +4412,36 @@ def _osm_values(feats, name, lo, hi):
                                None if hi is None else float(hi))
 
 
+# Revamped roads: the classes whose copies in several cells take one mapped lane count (_home_lanes): a home cell is
+# read for these alone (their other facts read it already: lane_flow, level_ranges)
+HOME_LANE_CLASSES = frozenset(("motorway", "trunk", "primary", "secondary", "tertiary"))
+
+
+def _home_lanes(feats, classes, own):
+    """own (OpenStreetMap's lane count per feature, NaN none) with the home cell's (home_copy) for a road of
+    HOME_LANE_CLASSES that has none here (Revamped roads only: lanegraph.MODE surface). A cell joins the tags of the ways
+    in it, so one copy of a road had its count and the next cell's had none (24 places, 2026-12-22: 51 of 769 copies
+    away from home). A count of its own stays: either may be a same-named way's (earthfast osmjoin), the layer does not
+    tell which. A home copy without a count takes nothing from the others."""
+    import lanegraph
+    me = feats.__dict__.get("_bnge_cell")
+    if lanegraph.MODE != "surface" or me is None or feats.__dict__.get("_bnge_neighbours") is None:
+        return own
+    homes, out, counts = _home_cells(feats), np.array(own, np.float64), {}
+    for i, c in enumerate(classes):
+        if np.isfinite(out[i]) or homes[i] == me[0] or c not in HOME_LANE_CLASSES:
+            continue
+        home = home_copy(feats, i)
+        if home is not None:
+            other, j = home
+            if id(other) not in counts:
+                counts[id(other)] = _osm_values(other, "lanes", *OSM_LANES)
+            v = counts[id(other)][j]
+            if np.isfinite(v):
+                out[i] = v
+    return out
+
+
 def _map_surface_values(feats):
     """_map_surface_value of every feature (None, a str or the rule's np.str_), kept on feats
     (earthfast roadnet::surfaces::map_surface_values)."""
@@ -4467,7 +4497,7 @@ def _spec_inputs_made(feats):
     has_w, wv = _rule_cols(width_table(feats), n)
     has_ow, owv = _rule_cols(rules.get("oneway"), n)
     has_k, kv = _rule_cols(rules.get("max_speed_kmh"), n)
-    osm_lanes = _osm_values(feats, "lanes", *OSM_LANES)
+    osm_lanes = _home_lanes(feats, cls_s, _osm_values(feats, "lanes", *OSM_LANES))
     ncon = sc["ncon"]
     over = np.full(n, -1, np.int64)
     for i, v in _lane_overrides(feats).items():
