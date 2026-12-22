@@ -178,66 +178,62 @@ def problem(msg, hint=None):
 data_dir, app_settings, save_app_settings = apppaths.data_dir, apppaths.app_settings, apppaths.save_app_settings
 
 
+def _cache_kernel():
+    # The supervisors use the cache before NumPy and the world server are loaded.
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast as ef
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "launcher cache selection")
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "LAUNCH_CACHE_ABI", None) != 1:
+        raise RuntimeError("launcher cache needs LAUNCH_CACHE_ABI 1: rebuild with python3 tools/build_native.py")
+    return ef
+
+
+def _cache_preference(given, read, save=None):
+    return _cache_kernel().launch_cache_preference(
+        given, read, lambda p: os.path.abspath(os.path.expanduser(p)), apppaths.drive_relative_problem,
+        lambda p: os.makedirs(p, exist_ok=True), save)
+
+
 def cache_dir_arg(given, dd=None):
-    """The download cache's folder for the server (GitHub #254: "re locate the map files to a different hard drive"):
-    --cache-dir PATH is remembered for the next starts, --cache-dir default forgets it. Returns the folder, or None
-    (the server's default, .cache/beamng-earth in the home folder). Files already downloaded stay where they were: the
-    player moves the folder over (or they are downloaded again)."""
-    if given is not None:
-        if given.strip().lower() in ("", "default"):
-            save_app_settings(dd, cacheDir=None)
-            return None
-        bad = apppaths.drive_relative_problem(given)
-        if bad:                         # (GitHub #895: not the current folder in silence)
-            raise OSError(bad)
-        path = os.path.abspath(os.path.expanduser(given.strip().strip('"')))
-        os.makedirs(path, exist_ok=True)
-        save_app_settings(dd, cacheDir=path)
-        return path
-    path = app_settings(dd).get("cacheDir")
-    return path if isinstance(path, str) and path else None
+    """Make and remember --cache-dir PATH, forget it on default, or read the saved folder. Existing downloads stay put."""
+    return _cache_preference(given, lambda: app_settings(dd), lambda p: save_app_settings(dd, cacheDir=p))
+
+
+def _parsed_cache(parsed, default):
+    return _cache_kernel().launch_cache_options(
+        parsed, default, lambda p: os.path.abspath(os.path.join(ROOT, os.path.expanduser(p))))
 
 
 def options_cache(extra, default):
-    """(the download cache a server started with options extra uses, whether they say --offline), from earthd's own
-    parse of them (server_profile; tq259 round 7 own pass: a scan of their text missed "--cache-d X" and "--off"):
-    their --cache-dir in any form earthd takes, home expanded, relative to its folder ROOT, else default. Options earthd
-    refuses: (default, True): offline, nothing is fetched for a command that never serves (both supervisors exit on the
-    refusal; tq259 round 8, Codex r259j #3)."""
-    import overturepick
-    parsed = server_profile("", [str(x) for x in extra])
-    if parsed.refused is not None or parsed.args.cache_dir is None:
-        return overturepick.cache_dir_of([], default, ROOT), parsed.refused is not None or bool(parsed.args.offline)
-    return os.path.abspath(os.path.join(ROOT, os.path.expanduser(parsed.args.cache_dir))), bool(parsed.args.offline)
+    """(cache, offline) from earthd's parse, including --cache-d and --off. A refused command is always offline."""
+    return _parsed_cache(server_profile("", list(extra)), default)
 
 
 def pick_cache_dir(given, extra, dd=None):
-    """The download cache the server will use, without saving anything (cache_dir_arg saves), by the server's own
-    rules (options_cache: the --cache-dir earthd's parse of its options takes, relative to its folder ROOT), else
-    --cache-dir (given), else the saved folder, else the server's default."""
-    default = apppaths.default_cache_dir()
-    if given is not None and given.strip().lower() not in ("", "default"):
-        default = os.path.abspath(os.path.expanduser(given.strip().strip('"')))
-    elif given is None:
-        saved = app_settings(dd).get("cacheDir")
-        if isinstance(saved, str) and saved:
-            default = saved
+    """Preview the server's download folder without saving or creating it."""
+    default = _cache_preference(given, lambda: app_settings(dd)) or apppaths.default_cache_dir()
     return options_cache(extra, default)[0]
 
 
+def session_pick(options, given, read):
+    """Both supervisors use one earthd parse for refusal, cache and offline mode. Never fetch for a refused command."""
+    parsed = server_profile("", options)
+    if parsed.refused is not None:
+        return None
+    default = _cache_preference(given, read) or apppaths.default_cache_dir()
+    import overturepick
+    return overturepick.Pick(*_parsed_cache(parsed, default))
+
+
 def overture_pick(args):
-    """The map data's Overture release for this app session (server/overturepick.py), decided once: started now, in a
-    thread of its own, while the start goes on; the first server start takes it (waiting overturepick.PICK_S from now
-    at most) and every restart gets the same. None when it cannot be made (the server's own default then) or for a
-    command earthd refuses (tq259 round 8, Codex r259j #3: "-- --help" started a Pick that fetched the switch file)."""
+    """Start one Overture release decision shared by every server restart in this app session."""
     try:
-        sys.path.insert(0, os.path.join(ROOT, "server"))
-        import overturepick
         extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
-        if server_profile("", RECOMMENDED + list(extra)).refused is not None:
-            return None     # (a command earthd refuses or answers with --help never serves: no Pick, nothing fetched)
-        return overturepick.Pick(pick_cache_dir(getattr(args, "cache_dir", None), extra),
-                                 offline=options_cache(extra, None)[1])     # (earthd's parse: "--off" too)
+        return session_pick(RECOMMENDED + list(extra), getattr(args, "cache_dir", None), lambda: app_settings(None))
     except Exception as e:              # (never in the way of a start)
         say(f"(map data release: the build's own: {type(e).__name__}: {e})")
         return None

@@ -38,6 +38,7 @@ mod dembias;
 mod regionaldem;
 mod lidarbc;
 mod polardem;
+mod launchcache;
 mod dmmatmul;
 mod species;
 mod pyin;   // (species.rs' validated-input layer: the only reader of its callers' objects)
@@ -7329,6 +7330,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lidarbc::bc_sample, m)?)?;
     m.add_function(wrap_pyfunction!(lidarbc::bc_sparse, m)?)?;
     polardem::register(m)?;
+    launchcache::register(m)?;
         // 264: 262 (deterministic maths) and 263 (stationgeom) in one module
     // 266: bldclear::footprint_twins (the same building mapped twice: one of the two outlines left out, London's
     // reports 2026-11-12); junctions_find's one-way / single-lane arms' stop lines (London reports 3, 8, 9)
