@@ -35,7 +35,6 @@ import json
 import math
 import os
 import ioprofiler
-import struct
 import sys
 import tarfile
 import threading
@@ -408,17 +407,10 @@ def _col_to_row(cf, nmax, mmax, sine):
 def read_cof(fileobj):
     """GeographicLib .egm.cof: 8-byte id, then (N, M, C, S) for the potential and for the
     zeta-to-N correction. Returns dict of row-major triangles."""
-    ident = fileobj.read(8)
-    sets = []
-    for _ in range(2):
-        nmax, mmax = struct.unpack("<ii", fileobj.read(8))
-        nc = (mmax + 1) * (2 * nmax - mmax + 2) // 2
-        ns = mmax * (2 * nmax - mmax + 1) // 2
-        cf = np.frombuffer(fileobj.read(8 * nc), dtype="<f8")
-        sf = np.frombuffer(fileobj.read(8 * ns), dtype="<f8")
-        sets.append((nmax, _col_to_row(cf, nmax, mmax, False), _col_to_row(sf, nmax, mmax, True)))
-    return {"id": ident.decode("ascii"), "nmax": sets[0][0], "c": sets[0][1], "s": sets[0][2],
-            "corr_nmax": sets[1][0], "corr_c": sets[1][1], "corr_s": sets[1][2]}
+    kernel = _tables_kernel()
+    if getattr(kernel, "GRAVITY_READER_ABI", None) != 1:
+        raise fast.NativeMissing(f"Gravity coefficient reader requires interface 1. {fast.REBUILD}")
+    return kernel.gravity_read_cof(fileobj, _col_to_row)
 
 
 def ensure_egm2008(cache_dir=CACHE_DIR, log=print, net=None):
@@ -567,12 +559,16 @@ def egm2008_cached(cache_dir=CACHE_DIR):
     return all(os.path.exists(os.path.join(cache_dir, n)) for n in ("egm2008_rowmajor.npy", "egm2008_rowmajor.json"))
 
 
+def _tracker_kernel():
+    fast.require(703, "gravity updates")
+    if getattr(fast._ef, "GRAVITY_TRACKER_ABI", None) != 1:
+        raise fast.NativeMissing(f"Gravity updates require interface 1. {fast.REBUILD}")
+    return fast._ef
+
+
 def distance_m(lat1, lon1, lat2, lon2):
     """Great-circle distance in m (spherical Earth; plenty for the recompute rule)."""
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    a = (dnp.sq(dmath.sin((p2 - p1) / 2))
-         + dmath.cos(p1) * dmath.cos(p2) * dnp.sq(dmath.sin(math.radians(lon2 - lon1) / 2)))
-    return 2 * 6371008.8 * dmath.asin(min(1.0, math.sqrt(a)))
+    return _tracker_kernel().gravity_distance(lat1, lon1, lat2, lon2)
 
 
 class Provider:
@@ -660,13 +656,7 @@ class Tracker:
         self.msg = None
 
     def due(self, prov, lat, lon, h):
-        if self.inflight:
-            return False
-        if self.last is None:
-            return True
-        llat, llon, lh, src = self.last
-        return (src != prov.source() or abs(h - lh) > RECOMPUTE_DH
-                or distance_m(llat, llon, lat, lon) > RECOMPUTE_M)
+        return _tracker_kernel().gravity_due(self, prov, lat, lon, h, RECOMPUTE_DH, RECOMPUTE_M)
 
     def on_pose(self, conn, frame, x, y, z):
         """earthd Connection.on_pose: the player at (x, y, z) in its anchor's frame (z above sea

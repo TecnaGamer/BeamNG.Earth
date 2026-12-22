@@ -1,5 +1,5 @@
-use super::coefficients::{Model, Tables};
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use super::coefficients::Model;
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1};
 use pyo3::{
     exceptions::{PyIndexError, PyValueError, PyZeroDivisionError},
     prelude::*,
@@ -17,22 +17,53 @@ type Output<'py> = (
     Bound<'py, PyArray1<i64>>,
 );
 
-fn arrays<'py, T: numpy::Element>(
+fn arrays<'py, T: numpy::Element + Copy + Send>(
     py: Python<'py>,
-    data: Tables<T>,
-    cols: usize,
+    src: Model<'_>,
+    dtype: &str,
+    convert: impl Fn(f64) -> T + Send,
 ) -> PyResult<Output<'py>> {
-    let coef = numpy::ndarray::Array2::from_shape_vec((data.ra.len(), cols), data.coef)
-        .map_err(|_| PyValueError::new_err("inconsistent coefficient table"))?;
+    let cols = if src.correction { 10 } else { 8 };
+    let len = src.c.len();
+    // Use the same allocator as the caller. All outputs are independent
+    // arrays with a fallible allocation and zeroed correction slots.
+    let zeros = py.import("numpy")?.getattr("zeros")?;
+    let coef = zeros
+        .call1(((len, cols), dtype))?
+        .cast_into::<PyArray2<T>>()?;
+    let ra = zeros.call1((len,))?.cast_into::<PyArray1<f64>>()?;
+    let rb = zeros.call1((len,))?.cast_into::<PyArray1<f64>>()?;
+    let (zonal, log_sect, sect_next, check_every, off) = {
+        let mut buffer = coef.try_readwrite()?;
+        let mut first = ra.try_readwrite()?;
+        let mut second = rb.try_readwrite()?;
+        let out = buffer.as_slice_mut()?;
+        let a = first.as_slice_mut()?;
+        let b = second.as_slice_mut()?;
+        if out.len() != len * cols || a.len() != len || b.len() != len {
+            return Err(PyValueError::new_err("inconsistent gravity table dimensions"));
+        }
+        let data = py.detach(move || src.build_into(convert, out, a, b));
+        debug_assert_eq!(data.coef.len(), len * cols);
+        debug_assert_eq!(data.ra.len(), len);
+        debug_assert_eq!(data.rb.len(), len);
+        (
+            data.zonal,
+            data.log_sect,
+            data.sect_next,
+            data.check_every,
+            data.off,
+        )
+    };
     Ok((
-        data.zonal.into_pyarray(py),
-        coef.into_pyarray(py).into_any(),
-        data.ra.into_pyarray(py),
-        data.rb.into_pyarray(py),
-        data.log_sect.into_pyarray(py),
-        data.sect_next.into_pyarray(py),
-        data.check_every,
-        data.off.into_pyarray(py),
+        zonal.into_pyarray(py),
+        coef.into_any(),
+        ra,
+        rb,
+        log_sect.into_pyarray(py),
+        sect_next.into_pyarray(py),
+        check_every,
+        off.into_pyarray(py),
     ))
 }
 
@@ -82,10 +113,9 @@ pub fn gravity_coefficients<'py>(
         radius,
         correction,
     };
-    let cols = if correction { 10 } else { 8 };
     if single {
-        arrays(py, py.detach(|| src.build(|x| x as f32)), cols)
+        arrays(py, src, "float32", |x| x as f32)
     } else {
-        arrays(py, py.detach(|| src.build(|x| x)), cols)
+        arrays(py, src, "float64", |x| x)
     }
 }

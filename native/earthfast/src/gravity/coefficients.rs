@@ -11,11 +11,11 @@ pub(super) const E2: f64 = F * (2. - F);
 pub(super) const EP: f64 = 0.08209443794969568;
 pub(super) const M_RATIO: f64 = OMEGA * OMEGA * (A * A) * B / GM;
 
-pub(super) struct Tables<T> {
+pub(super) struct Tables<C, R> {
     pub zonal: Vec<f64>,
-    pub coef: Vec<T>,
-    pub ra: Vec<f64>,
-    pub rb: Vec<f64>,
+    pub coef: C,
+    pub ra: R,
+    pub rb: R,
     pub log_sect: Vec<f64>,
     pub sect_next: Vec<f64>,
     pub check_every: usize,
@@ -33,12 +33,32 @@ pub(super) struct Model<'a> {
 }
 
 impl Model<'_> {
-    pub fn build<T: Copy>(&self, convert: impl Fn(f64) -> T) -> Tables<T> {
+    /// Exercise the same writer with owned buffers in the standalone test.
+    #[cfg(test)]
+    pub fn build<T: Copy + Default>(&self, convert: impl Fn(f64) -> T) -> Tables<Vec<T>, Vec<f64>> {
+        let len = self.c.len();
+        let cols = if self.correction { 10 } else { 8 };
+        self.build_into(
+            convert,
+            vec![T::default(); len * cols],
+            vec![0.; len],
+            vec![0.; len],
+        )
+    }
+
+    pub fn build_into<T: Copy, C: AsMut<[T]>, R: AsMut<[f64]>>(
+        &self,
+        convert: impl Fn(f64) -> T,
+        mut coef: C,
+        mut ra: R,
+        mut rb: R,
+    ) -> Tables<C, R> {
         let nmax = self.degree;
         let len = self.c.len();
-        let mut coef = Vec::with_capacity(len * if self.correction { 10 } else { 8 });
-        let mut ra = Vec::with_capacity(len);
-        let mut rb = Vec::with_capacity(len);
+        let cols = if self.correction { 10 } else { 8 };
+        let a_out = ra.as_mut();
+        let b_out = rb.as_mut();
+        let mut rows = coef.as_mut().chunks_exact_mut(cols);
         let mut log_sect = Vec::with_capacity(nmax + 1);
         let mut sect_next = Vec::with_capacity(nmax + 1);
         let mut off = Vec::with_capacity(nmax + 2);
@@ -83,8 +103,8 @@ impl Model<'_> {
                 } else {
                     (0., 0.)
                 };
-                ra.push(r1);
-                rb.push(r2);
+                a_out[i] = r1;
+                b_out[i] = r2;
                 growth = growth.max(r1 + r2);
 
                 // Preserve the sign of zero across degree boundaries. The
@@ -108,10 +128,11 @@ impl Model<'_> {
                 let [c, s] = here;
                 let [uc, us] = after.map(|x| up * x);
                 let [wc, ws] = prev.map(|x| down * x);
-                coef.extend([c, s, j * c, j * s, uc - wc, us + ws, us - ws, uc + wc].map(&convert));
-                if self.correction {
-                    coef.extend([convert(0.); 2]);
-                }
+                let row = rows.next().expect("one coefficient row per input pair");
+                row[..8].copy_from_slice(
+                    &[c, s, j * c, j * s, uc - wc, us + ws, us - ws, uc + wc].map(&convert),
+                );
+                // The correction slots were zeroed when the arrays were allocated.
                 // At order zero the downward derivative rounds differently.
                 down = if m == 0 {
                     (k * (k + 1.) / 2.).sqrt()

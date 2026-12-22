@@ -20,10 +20,28 @@ pub fn to_enu(x: f64, y: f64, z: f64, o: &Origin, r: &Rotation) -> Point {
 /// Haversine on the WGS84 mean sphere. The input subtraction stays in
 /// the caller's dtype, including when the two longitudes are float32.
 pub fn distance(lat1: f64, lat2: f64, delta_lon: f64) -> f64 {
+    metres(haversine(lat1, lat2, delta_lon))
+}
+
+/// Gravity's Python API raises on a negative square-root argument, while
+/// geodesy.distance historically clamps that case to the antipodal distance.
+pub fn checked_distance(lat1: f64, lat2: f64, delta_lon: f64) -> Option<f64> {
+    let a = haversine(lat1, lat2, delta_lon);
+    if a < 0. {
+        None
+    } else {
+        Some(metres(a))
+    }
+}
+
+fn haversine(lat1: f64, lat2: f64, delta_lon: f64) -> f64 {
     let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
     let y = sin((p2 - p1) / 2.);
     let x = sin(delta_lon.to_radians() / 2.);
-    let a = y * y + cos(p1) * cos(p2) * (x * x);
+    y * y + cos(p1) * cos(p2) * (x * x)
+}
+
+fn metres(a: f64) -> f64 {
     2. * 6371008.8 * asin(a.sqrt().min(1.))
 }
 /// geodesy.EnuFrame.geodetic_to_enu's maths for one point (lat, lon degrees, h m): WGS84 to ECEF, then into the frame

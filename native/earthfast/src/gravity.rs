@@ -6,6 +6,8 @@
 mod binding;
 mod coefficients;
 mod columns;
+mod reader;
+mod tracker;
 mod zonal;
 
 use crate::dm::Dm;
@@ -119,6 +121,11 @@ row_sums_py!(gravity_row_sums_f32, f32);
 row_sums_py!(gravity_row_sums_f64, f64);
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("GRAVITY_READER_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(reader::gravity_read_cof, m)?)?;
+    m.add("GRAVITY_TRACKER_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(tracker::gravity_distance, m)?)?;
+    m.add_function(wrap_pyfunction!(tracker::gravity_due, m)?)?;
     m.add("GRAVITY_TABLES_ABI", 1)?;
     m.add_function(wrap_pyfunction!(binding::gravity_coefficients, m)?)?;
     m.add_function(wrap_pyfunction!(columns::gravity_columns, m)?)?;
