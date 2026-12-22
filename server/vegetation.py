@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import os
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -202,15 +203,29 @@ class Items:
         return out
 
 
+@functools.cache
+def _scatter_kernel():
+    fast.require(703, "vegetation scatter")
+    if getattr(fast._ef, "VEG_SCATTER_ABI", None) != 1:
+        raise fast.NativeMissing(f"vegetation scatter needs VEG_SCATTER_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _hash01(a, b, salt):
     """Deterministic uniform [0, 1) from two integer arrays and a salt."""
-    a = np.asarray(a, np.uint64)
-    b = np.asarray(b, np.uint64)
-    x = a * np.uint64(0x9E3779B97F4A7C15) ^ (b + np.uint64(salt)) * np.uint64(0xC2B2AE3D27D4EB4F)
-    x ^= x >> np.uint64(31)
-    x *= np.uint64(0xBF58476D1CE4E5B9)
-    x ^= x >> np.uint64(29)
-    return (x >> np.uint64(11)).astype(np.float64) / float(1 << 53)
+    a, b = np.asarray(a, np.uint64), np.asarray(b, np.uint64)
+    if a.shape != b.shape:
+        a, b = np.broadcast_arrays(a, b)
+    return _scatter_kernel().veg_hash_grid(a.ravel(), b.ravel(), salt).reshape(a.shape)[()]
+
+
+def _scatter_sand(lc, cls, px, py, lat):
+    """Probe beaches only for bare or grassy points that would otherwise get a rock or bush."""
+    sec = 1.0 / dnp.cos(np.radians(lat))
+
+    def at(idx, dx, dy):
+        return lc.sample(*_to4326(px[idx] + dx * sec[idx], py[idx] + dy * sec[idx]))
+    return beaches.sand_points(cls, at)
 
 
 def _merc_k(lat):
@@ -228,16 +243,7 @@ def _shift_max(a, r):
 
 def _dilate(m, r):
     """Bool mask grown by r pixels (a square window, separable)."""
-    out = m.copy()
-    for axis in (0, 1):
-        acc = out.copy()
-        for k in range(1, r + 1):
-            acc[tuple(slice(k, None) if a == axis else slice(None) for a in range(2))] |= \
-                out[tuple(slice(None, -k) if a == axis else slice(None) for a in range(2))]
-            acc[tuple(slice(None, -k) if a == axis else slice(None) for a in range(2))] |= \
-                out[tuple(slice(k, None) if a == axis else slice(None) for a in range(2))]
-        out = acc
-    return out
+    return _scatter_kernel().veg_dilate(np.ascontiguousarray(m, bool), r)
 
 
 def _dry_west(lat, lon):
@@ -303,95 +309,78 @@ NZ_TOWN_DECIDUOUS = (0.10, 0.35)    # built-up land's European trees, north and 
 NZ_PALM_MAX_M = 300.0               # palms stand on ground under this
 
 
+@functools.cache
+def _regions_kernel():
+    fast.require(703, "vegetation regions")
+    if getattr(fast._ef, "VEG_REGIONS_ABI", None) != 1:
+        raise fast.NativeMissing(f"vegetation regions need VEG_REGIONS_ABI 1: {fast.REBUILD}")
+    return fast._ef.VegRegions(
+        (MED_BOX, RIPARIAN_BOX, HOT_DESERT_BOX, NZ_BOX), MED_KOPPEN, HOT_DESERT_KOPPEN,
+        (ZONE_MED, ZONE_RIPARIAN, ZONE_HOT_DESERT),
+        (G_DECIDUOUS, G_CONIFER, G_SHRUB, G_DESERT_SHRUB, G_ROCK, G_DESERT_ROCK),
+        NZ_TREES, (G_NZ_SHRUB_NORTH, G_NZ_SHRUB_SOUTH), WC["built"], NZ_MIX_LAT, NZ_MIX,
+        NZ_NORTH_SOUTH, NZ_TOWN_DECIDUOUS, NZ_PALM_MAX_M)
+
+
+def _region_points(lat, lon):
+    a, b = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+    if a.shape != b.shape:
+        a, b = np.broadcast_arrays(a, b)
+    return a.ravel(), b.ravel(), a.shape
+
+
+def _nz_columns(group, lat, lon, lcls, u, town_u, leaf, elevation=None):
+    group = np.ascontiguousarray(group, np.uint8)
+
+    def column(a, dtype=np.float64):
+        a = np.asarray(a, dtype)
+        return np.ascontiguousarray(a if a.shape == group.shape else np.broadcast_to(a, group.shape))
+
+    return _regions_kernel().nz_groups(group, column(lat), column(lon), column(lcls, np.uint8), column(u),
+                                       column(town_u), None if leaf is None else column(leaf, bool), elevation)
+
+
 def nz_groups(group, lat, lon, lcls, u, town_u, leaf=None):
     """The groups of New Zealand's items (inside NZ_BOX; elsewhere unchanged) from regional()'s: its trees by NZ_MIX
     at their latitude, built-up land's partly left European; its bushes the north's or the south's (a share falling
     southward). Desert bushes and rocks, which regional() gives dry-looking land north of 42, are New Zealand's scrub
     and stone. u, town_u: two hashed [0, 1) per item. leaf (None: no item): True where the map says the tree's leaf
     type, which is then kept (a conifer a pine, a broadleaf one of the broad-leaved trees). Pure."""
-    group = np.asarray(group, np.uint8)
-    n = len(group)
-    lat, lon = (np.broadcast_to(np.asarray(a, np.float64), (n,)) for a in (lat, lon))
-    out = group.copy()
-    nz = _in_box(lat, lon, NZ_BOX)
-    if not nz.any():
-        return out
-    alat = np.abs(lat)
-    mix = np.column_stack([dnp.interp(alat, NZ_MIX_LAT, [m[k] for m in NZ_MIX]) for k in range(len(NZ_TREES))])
-    tree = nz & ((group == G_DECIDUOUS) | (group == G_CONIFER))
-    town = tree & (np.asarray(lcls) == WC["built"]) \
-        & (np.asarray(town_u) < dnp.interp(alat, NZ_NORTH_SOUTH, NZ_TOWN_DECIDUOUS))
-    pick = np.minimum((np.asarray(u)[:, None] >= np.cumsum(mix, axis=1)).sum(1), len(NZ_TREES) - 1)
-    out[tree] = np.asarray(NZ_TREES, np.uint8)[pick[tree]]
-    out[town] = G_DECIDUOUS
-    if leaf is not None:
-        said = tree & np.asarray(leaf, bool)
-        broad = said & (group == G_DECIDUOUS) & ~town
-        share = mix[:, 0] / (mix[:, 0] + mix[:, 1])          # (of the two broad-leaved: NZ_TREES' first two)
-        out[broad] = np.where(np.asarray(u)[broad] < share[broad], G_NZ_BROADLEAF, G_NZ_EVERGREEN)
-        out[said & (group == G_CONIFER)] = G_NZ_PINE
-    shrub = nz & ((group == G_SHRUB) | (group == G_DESERT_SHRUB))
-    north = np.asarray(u) < dnp.interp(alat, NZ_NORTH_SOUTH, (1.0, 0.0))
-    out[shrub & north] = G_NZ_SHRUB_NORTH
-    out[shrub & ~north] = G_NZ_SHRUB_SOUTH
-    out[nz & (group == G_DESERT_ROCK)] = G_ROCK
-    return out
+    return _nz_columns(group, lat, lon, lcls, u, town_u, leaf)
 
 
 def _near_nz(lat, lon):
     """Whether any point is inside NZ_BOX: elsewhere nz_groups changes nothing, and its hashes are not made."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    return lat.size > 0 and bool(_in_box(lat, lon, NZ_BOX).any())
+    a, b, _ = _region_points(lat, lon)
+    return _regions_kernel().near_nz(a, b)
 
 
 def _in_box(lat, lon, box):
     return (lat >= box[0]) & (lat <= box[2]) & (lon >= box[1]) & (lon <= box[3])
 
 
+def _koppen(lat, lon):
+    import climate
+    return np.ascontiguousarray(climate.koppen_many(lat, lon), np.int64)
+
+
 def zones(lat, lon, riparian=None):
     """Per point: its regional zone for earthfast.regional_groups (ZONE_*; 0 none)."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    z = np.where(mediterranean(lat, lon), ZONE_MED, 0).astype(np.uint8)
-    if riparian is not None:
-        z[(z == 0) & np.asarray(riparian, bool) & _in_box(lat, lon, RIPARIAN_BOX)] = ZONE_RIPARIAN
-    box = _in_box(lat, lon, HOT_DESERT_BOX)
-    if box.any():
-        import climate
-        hot = np.zeros(len(lat), bool)
-        hot[box] = np.isin(climate.koppen_many(lat[box], lon[box]), HOT_DESERT_KOPPEN)
-        z[hot & (z == 0)] = ZONE_HOT_DESERT
-    return np.ascontiguousarray(z)
+    a, b, shape = _region_points(lat, lon)
+    river = None if riparian is None else np.broadcast_to(np.asarray(riparian, bool), shape).ravel()
+    return np.ascontiguousarray(_regions_kernel().zones(a, b, river, False, _koppen).reshape(shape))
 
 
 def mediterranean(lat, lon):
     """Per point: in the Mediterranean basin's Cs climates (MED_KOPPEN inside MED_BOX)."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    box = (lat >= MED_BOX[0]) & (lat <= MED_BOX[2]) & (lon >= MED_BOX[1]) & (lon <= MED_BOX[3])
-    out = np.zeros(lat.shape, bool)
-    if box.any():
-        import climate
-        out[box] = np.isin(climate.koppen_many(lat[box], lon[box]), MED_KOPPEN)
-    return np.ascontiguousarray(out)
-
-
-def _north_america(lat, lon):
-    lat, lon = np.asarray(lat), np.asarray(lon)
-    return (lat > 24.0) & (lon > -170.0) & (lon < -50.0)
+    a, b, shape = _region_points(lat, lon)
+    return np.ascontiguousarray((_regions_kernel().zones(a, b, None, True, _koppen) == ZONE_MED).reshape(shape))
 
 
 def _conifer_share(lat, lon):
-    """The regional share of conifers (a coarse climate stand-in until a species map). Beyond North America
-    (2026-10-15: Douglas firs stood in Punjab's fields): few in the tropics and subtropics, the pines of the
-    Mediterranean, the boreal north."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    west = lon < -100.0
-    share = np.where(west, 0.7, 0.2)
-    share = np.where(np.abs(lat) > 45.0, np.maximum(share, 0.6), share)
-    alat = np.abs(lat)
-    other = np.where(alat < 23.5, 0.02, np.where(alat < 35.0, 0.08, np.where(alat <= 45.0, 0.2, share)))
-    mediterranean = (lat > 30.0) & (lat < 46.0) & (lon > -10.0) & (lon < 40.0)
-    other = np.where(mediterranean, 0.3, other)
-    return np.where(_north_america(lat, lon), share, other)
+    """The coarse regional conifer share before applying height and mapped leaf type."""
+    a, b, shape = _region_points(lat, lon)
+    return _regions_kernel().conifers(a, b).reshape(shape)
 
 
 def _plain(o):
@@ -428,6 +417,14 @@ def rs_tag(cells):
         return ""
     t = roadsurf.cells_tags(cells)
     return t[0] if t else ""
+
+
+@functools.cache
+def _canopy_kernel():
+    fast.require(703, "vegetation canopy")
+    if getattr(fast._ef, "VEG_CANOPY_ABI", None) != 1:
+        raise fast.NativeMissing(f"vegetation canopy needs VEG_CANOPY_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 class Vegetation:
@@ -748,18 +745,16 @@ class Vegetation:
         lc = cd.layers.get("landcover")
         if chm is None:
             return _empty()
-        h = np.where(chm.data == (chm.nodata if chm.nodata is not None else 255), 0, chm.data).astype(np.float32)
-        # pixel centres (EPSG:3857) of the CHM window, cut to the cell (the window may be larger)
-        n_r, n_c = h.shape
-        mx = chm.x0 + (np.arange(n_c) + 0.5) * chm.dx
-        my = chm.y0 - (np.arange(n_r) + 0.5) * chm.dy
+        # Pixel centres in EPSG:3857, clipped to the cell (the CHM window may be larger).
+        kernel = _canopy_kernel()
+        h = chm.data
         lon0, lat0, lon1, lat1 = cd.bounds
         ex0, ey0 = _to3857(lon0, lat0)
         ex1, ey1 = _to3857(lon1, lat1)
-        ci = (mx >= ex0) & (mx < ex1)
-        rj = (my > ey0) & (my <= ey1)
-        if not ci.any() or not rj.any():
+        window = kernel.veg_canopy_window(h, (chm.x0, chm.y0, chm.dx, chm.dy), (ex0, ey0, ex1, ey1))
+        if window is None:
             return _empty()
+        mx, my, ci, rj = window
         # the blocked pixels: buildings, roads, water (on the CHM grid, with the neighbours' features)
         blocked = np.zeros(h.shape, bool)
         road = np.zeros(h.shape, bool)
@@ -807,40 +802,14 @@ class Vegetation:
             self._short()
         # the rounded corners of curbless junctions (roadcorners.py): no tree, bush or rock on their asphalt
         _mask_corners(road_cells, (road, curb), chm, cd.bounds, getattr(self.surface, "urban", None), self.widths)
-        # smoothed heights (3 x 3 mean), then the local maxima by height band
-        p = np.pad(h, 1, mode="edge")
-        hs = sum(p[a:a + n_r, b:b + n_c] for a in range(3) for b in range(3)) / 9.0
-        tops = np.zeros(h.shape, bool)
-        k = _merc_k((lat0 + lat1) / 2)     # (the radii below in pixels at MERC_REF_LAT: scaled to the ground's)
-        for lo_m, hi_m, r in ((BUSH_MIN_M, TREE_MIN_M, 1), (TREE_MIN_M, 8.0, 2), (8.0, 15.0, 3), (15.0, 1e9, 4)):
-            band = (hs >= lo_m) & (hs < hi_m)
-            if band.any():
-                tops |= band & (hs >= _shift_max(hs, max(1, int(round(r * k)))))
-        tops &= ~blocked
-        tops[~rj, :] = False
-        tops[:, ~ci] = False
-        # street trees: a top over a road corridor (its crown overhangs the street) moves just out of it,
-        # onto the verge / sidewalk by the curb, unless that lands on a building, water or another road
-        tops &= ~deck                       # (over a deck: the crown of a tree below it, or none; not moved off it
-        blocked |= deck                     # onto the river or the bank under the deck, East Pratt Street 2026-10-31)
-        on_road = tops & road
-        tops &= ~road
-        rj_, ri_ = np.nonzero(on_road)
-        if len(rj_):
-            nc = np.rint(ri_ + push[0, rj_, ri_]).astype(np.int64)
-            nr = np.rint(rj_ + push[1, rj_, ri_]).astype(np.int64)
-            ok = (nc >= 0) & (nc < n_c) & (nr >= 0) & (nr < n_r)
-            ok[ok] &= ~blocked[nr[ok], nc[ok]] & ~curb[nr[ok], nc[ok]]
-            moved = np.zeros(h.shape, bool)
-            moved[nr[ok], nc[ok]] = True
-            moved[~rj, :] = False
-            moved[:, ~ci] = False
-            hs = hs.copy()
-            hs[nr[ok], nc[ok]] = np.maximum(hs[nr[ok], nc[ok]], hs[rj_[ok], ri_[ok]])     # keep its height
-            tops |= moved
+        # Edge-padded mean, height-band maxima and moves from the street onto its verge.
+        k = _merc_k((lat0 + lat1) / 2)
+        grid = np.ascontiguousarray(h, np.uint8 if h.dtype == np.uint8 else np.float32)
+        hs, jj, ii = kernel.veg_canopy(grid, chm.nodata, ci, rj, blocked, deck, road, curb, push,
+                                       k, BUSH_MIN_M, TREE_MIN_M)
+        blocked |= deck
         solid = blocked.copy()              # (buildings, water, decks: no mapped tree there, natural_trees)
         blocked |= road
-        jj, ii = np.nonzero(tops)
         # one top per crown (flat crowns had several); a crown's radius in pixels as at MERC_REF_LAT (chm.dx / k), and
         # equal heights (a canopy raster upsampled into flat plateaus) ranked by a hash of the global pixel, not by
         # position: the position order left the tops of a plateau on a regular lattice, rows seen from afar
@@ -1124,55 +1093,20 @@ class Vegetation:
         band = _dilate(road, max(1, int(round(EDGE_M / chm.dx)))) & ~blocked
         if not band.any():
             return _empty()
-        ex0, ey0 = _to3857(lon0, lat0)
-        ex1, ey1 = _to3857(lon1, lat1)
-        s = EDGE_CELL_M * _merc_k((lat0 + lat1) / 2)     # (in ground metres as at MERC_REF_LAT)
-        GI, GJ = np.meshgrid(np.arange(math.floor(ex0 / s), math.ceil(ex1 / s)),
-                             np.arange(math.floor(ey0 / s), math.ceil(ey1 / s)))
-        GI, GJ = GI.ravel(), GJ.ravel()
-        px = (GI + _hash01(GI, GJ, 21)) * s
-        py = (GJ + _hash01(GI, GJ, 22)) * s
-        c_ = np.floor((px - chm.x0) / chm.dx).astype(np.int64)
-        r_ = np.floor((chm.y0 - py) / chm.dy).astype(np.int64)
-        ok = (px >= ex0) & (px < ex1) & (py >= ey0) & (py < ey1) & (c_ >= 0) & (c_ < hs.shape[1]) \
-            & (r_ >= 0) & (r_ < hs.shape[0])
-        ok[ok] &= band[r_[ok], c_[ok]] & (hs[r_[ok], c_[ok]] >= TREE_MIN_M)     # under the forest's canopy
-        ok &= _hash01(GI, GJ, 23) < EDGE_P
-        if not ok.any():
-            return _empty()
-        GI, GJ, px, py = GI[ok], GJ[ok], px[ok], py[ok]
-        lon, lat = _to4326(px, py)
-        cls = lc.sample(lon, lat)
-        forest = cls == WC["tree"]          # not under street trees in town
-        if not forest.any():
-            return _empty()
-        GI, GJ, lon, lat, cls = GI[forest], GJ[forest], lon[forest], lat[forest], cls[forest]
-        size = 1.2 + 1.8 * _hash01(GI, GJ, 24)
-        n = len(lon)
-        group = regional(np.full(n, G_SHRUB, np.uint8), size, lat, lon, cls, _hash01(GI, GJ, 25))
-        if _near_nz(lat, lon):
-            u_nz = _hash01(GI, GJ, 41)
-            group = nz_groups(group, lat, lon, cls, u_nz, u_nz)
-        return Items(lon, lat, size.astype(np.float32), (size * 0.6).astype(np.float32),
-                     np.full(n, KIND_BUSH, np.uint8), group,
-                     _hash01(GI, GJ, 26).astype(np.float32), (_hash01(GI, GJ, 27) * 360.0).astype(np.float32),
-                     (0.8 + 0.4 * _hash01(GI, GJ, 28)).astype(np.float32))
+        return self._place(cd, lc, band, chm, hs, None, True)
 
     def _nz(self, group, lat, lon, lcls, u, town_u, leaf=None):
         """nz_groups, with its palms on high ground (NZ_PALM_MAX_M, from the DEM) made dark evergreens. A DEM that
         cannot answer: the cell is not kept (_short)."""
-        out = nz_groups(group, lat, lon, lcls, u, town_u, leaf)
-        palm = np.flatnonzero(out == G_NZ_PALM)
-        if len(palm) and self.dem is not None:
+        def heights(a, b):
             try:
-                z = np.asarray(self.dem.sample(np.asarray(lat)[palm], np.asarray(lon)[palm], ROCK_SLOPE_ZOOM),
-                               np.float64)
+                return np.ascontiguousarray(self.dem.sample(a, b, ROCK_SLOPE_ZOOM), np.float64)
             except Exception as e:          # (offline, no tile)
                 log.debug("vegetation: no height for palms: %s", e)
                 self._short()
-                return out
-            out[palm[z > NZ_PALM_MAX_M]] = G_NZ_EVERGREEN
-        return out
+                return None
+
+        return _nz_columns(group, lat, lon, lcls, u, town_u, leaf, heights if self.dem is not None else None)
 
     def _slope(self, px, py):
         """The ground's slope (rise over run) at Web Mercator points (px, py), from the DEM ROCK_SLOPE_D m either side
@@ -1206,85 +1140,25 @@ class Vegetation:
         bare rock and scree as bare ground where the land cover is sparse (bare, shrubs, moss)."""
         if lc is None:
             return _empty()
-        lon0, lat0, lon1, lat1 = cd.bounds
-        ex0, ey0 = _to3857(lon0, lat0)
-        ex1, ey1 = _to3857(lon1, lat1)
-        s = SCATTER_CELL_M * _merc_k((lat0 + lat1) / 2)  # (in ground metres as at MERC_REF_LAT)
-        gi = np.arange(math.floor(ex0 / s), math.ceil(ex1 / s))
-        gj = np.arange(math.floor(ey0 / s), math.ceil(ey1 / s))
-        GI, GJ = np.meshgrid(gi, gj)
-        GI, GJ = GI.ravel(), GJ.ravel()
-        px = (GI + _hash01(GI, GJ, 11)) * s
-        py = (GJ + _hash01(GI, GJ, 12)) * s
-        keep = (px >= ex0) & (px < ex1) & (py >= ey0) & (py < ey1)
-        px, py, GI, GJ = px[keep], py[keep], GI[keep], GJ[keep]
-        lon, lat = _to4326(px, py)
-        cls = lc.sample(lon, lat)
-        u = _hash01(GI, GJ, 13)
-        pb = np.zeros(len(px))
-        pr = np.zeros(len(px))
-        for c, (b, r) in SCATTER_P.items():
-            pb = np.where(cls == c, b, pb)
-            pr = np.where(cls == c, r, pr)
-        # on the CHM grid: not blocked, no canopy there already (the trees are the CHM's)
-        c_ = np.floor((px - chm.x0) / chm.dx).astype(np.int64)
-        r_ = np.floor((chm.y0 - py) / chm.dy).astype(np.int64)
-        ok = (c_ >= 0) & (c_ < hs.shape[1]) & (r_ >= 0) & (r_ < hs.shape[0])
-        if nat is not None:
-            code = np.zeros(len(px), np.uint8)
-            code[ok] = nat[r_[ok], c_[ok]]
-            # (mapped bare rock / scree as bare ground where the land cover found it sparse: shrubs, moss; its
-            # meadows and forests keep their own scatter, the mapped polygon refines the raster's)
-            rocky = (code == natural.GROUND_ROCKY) & np.isin(cls, (WC["bare"], WC["shrub"], WC["moss"]))
-            if rocky.any():
-                cls = np.where(rocky, WC["bare"], cls).astype(cls.dtype)
-                pb = np.where(rocky, SCATTER_P[WC["bare"]][0], pb)
-                pr = np.where(rocky, SCATTER_P[WC["bare"]][1], pr)
-            ok &= ~np.isin(code, (natural.GROUND_SANDY, natural.GROUND_ICE))
-        free = np.zeros(len(px), bool)
-        free[ok] = ~blocked[r_[ok], c_[ok]] & ((hs[r_[ok], c_[ok]] < BUSH_MIN_M) | (cls[ok] == UNDERSTORY))
-        # bare land in a town is a square, a lot or a building site, not a rock field (desert rocks stood on
-        # Mexico City's Zocalo, 2026-10-15): none where built-up land is around (2 of 4 points BUILT_NEAR_M away)
-        bare = np.flatnonzero(free & (cls == WC["bare"]))
-        if len(bare):
-            near = np.zeros(len(bare), np.int64)
-            for dx, dy in ((BUILT_NEAR_M, 0.0), (-BUILT_NEAR_M, 0.0), (0.0, BUILT_NEAR_M), (0.0, -BUILT_NEAR_M)):
-                lo2, la2 = _to4326(px[bare] + dx, py[bare] + dy)
-                near += lc.sample(lo2, la2) == WC["built"]
-            free[bare[near >= 2]] = False
-        # a beach's sand (beaches.py, GitHub #578): neither rocks nor bushes
-        # (only the points that would get one: a few % of them, the test samples ~70 points round each)
-        sandy = np.flatnonzero(free & (u < pr + pb) & ((cls == WC["bare"]) | (cls == WC["grass"])))
-        if len(sandy):
-            sec = 1.0 / dnp.cos(np.radians(lat[sandy]))      # (Web Mercator metres per ground metre)
-            pxs, pys = px[sandy], py[sandy]
+        return self._place(cd, lc, blocked, chm, hs, nat, False)
 
-            def at(idx, dx, dy):
-                return lc.sample(*_to4326(pxs[idx] + dx * sec[idx], pys[idx] + dy * sec[idx]))
-            free[sandy[beaches.sand_points(cls[sandy], at)]] = False
-        rock = free & (u < pr)
-        bare_rock = np.flatnonzero(rock & (cls == WC["bare"]))
-        if len(bare_rock) and self.dem is not None:
-            slope = self._slope(px[bare_rock], py[bare_rock])
-            if slope is not None:
-                lo_s, hi_s = ROCK_SLOPE
-                keep = _hash01(GI[bare_rock], GJ[bare_rock], 19) < np.clip((slope - lo_s) / (hi_s - lo_s), 0.0, 1.0)
-                rock[bare_rock[~keep]] = False
-                free[bare_rock[~keep]] = False     # (nor a bush there: bare ground stays bare)
-        bush = free & ~rock & (u < pr + pb)
-        sel = rock | bush
-        n = int(sel.sum())
-        size = 0.4 + 1.6 * dnp.sq(_hash01(GI[sel], GJ[sel], 14))
-        group = regional(np.where(rock[sel], G_ROCK, G_SHRUB), size, lat[sel], lon[sel], cls[sel],
-                         _hash01(GI[sel], GJ[sel], 18)) if n else None
-        if n and _near_nz(lat[sel], lon[sel]):
-            u_nz = _hash01(GI[sel], GJ[sel], 41)
-            group = nz_groups(group, lat[sel], lon[sel], cls[sel], u_nz, u_nz)
-        return Items(lon[sel], lat[sel], size.astype(np.float32), (size * 0.6).astype(np.float32),
-                     np.where(rock[sel], KIND_ROCK, KIND_BUSH).astype(np.uint8), group,
-                     _hash01(GI[sel], GJ[sel], 15).astype(np.float32),
-                     (_hash01(GI[sel], GJ[sel], 16) * 360.0).astype(np.float32),
-                     (0.8 + 0.4 * _hash01(GI[sel], GJ[sel], 17)).astype(np.float32)) if n else _empty()
+    def _place(self, cd, lc, mask, chm, hs, nat, edge):
+        """Place candidates on the world grid, then apply the regional species rules to survivors."""
+        lon0, lat0, lon1, lat1 = cd.bounds
+        bounds = (*_to3857(lon0, lat0), *_to3857(lon1, lat1))
+        step = (EDGE_CELL_M if edge else SCATTER_CELL_M) * _merc_k((lat0 + lat1) / 2)
+        placed = _scatter_kernel().veg_place(
+            sys.modules[__name__], self, lc, bounds, step, chm, np.ascontiguousarray(mask, bool),
+            np.ascontiguousarray(hs, np.float32), edge, None if nat is None else np.ascontiguousarray(nat, np.uint8))
+        if placed is None:
+            return _empty()
+        lon, lat, size, kind, cls, rank, yaw, scale, u, u_nz = placed
+        base = np.full(len(lon), G_SHRUB, np.uint8) if edge else np.where(kind == KIND_ROCK, G_ROCK, G_SHRUB)
+        group = regional(base, size, lat, lon, cls, u)
+        if _near_nz(lat, lon):
+            group = nz_groups(group, lat, lon, cls, u_nz, u_nz)
+        return Items(lon, lat, size.astype(np.float32), (size * 0.6).astype(np.float32),
+                     kind, group, rank, yaw, scale)
 
 
 def _thin(jj, ii, h, px, k=1.0):
@@ -1459,12 +1333,16 @@ def clumps(tree, lcls, lat, roads=None):
                                (np.asarray(cu) * 360.0).astype(np.float32), np.ones(n, np.float32)))
 
 
+@functools.cache
+def _field_kernel():
+    fast.require(703, "planted vegetation")
+    if getattr(fast._ef, "VEG_FIELDS_ABI", None) != 1:
+        raise fast.NativeMissing(f"planted vegetation needs VEG_FIELDS_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _fid_key(fid):
-    x = 1469598103934665603
-    for b in str(fid).encode():
-        x ^= b
-        x = (x * 1099511628211) & 0xFFFFFFFFFFFFFFFF
-    return x
+    return _field_kernel().veg_field_key(str(fid))
 
 
 def _lattice(xy, holes, u, along, across, phase_a, phase_b, max_steps=300):
@@ -1487,89 +1365,45 @@ def orchard_items(feats, chm, blocked, bounds=None):
     """Trees in lines on land_use class orchard: along the long side, one line every ORCHARD_ACROSS_M.
     blocked is the canopy grid's buildings, roads and water. bounds (lon0, lat0, lon1, lat1) keeps a tree
     in this cell. None of the random canopy."""
+    return _planted(feats, chm, blocked, bounds, farm=False)
+
+
+def _planted(feats, chm, blocked, bounds, farm):
     if feats is None or len(getattr(feats, "kind", ())) == 0 or feats.attrs.get("class") is None:
         return _empty()
     cls = np.asarray(feats.attrs["class"]).astype(str)
-    ids = getattr(feats, "ids", None)
-    xs, ys, hs, yaws, ranks, us = [], [], [], [], [], []
-    seen = set()
-    for i in np.flatnonzero((np.asarray(feats.kind) == 3) & (cls == "orchard")):
-        fid = ids[i] if ids is not None else i
-        if str(fid) in seen:
-            continue
-        seen.add(str(fid))
-        parts = feats.parts(int(i))
-        if not parts or not parts[0] or len(parts[0][0]) < 3:
-            continue
-        ring = np.asarray(parts[0][0], np.float64)
-        if len(ring) >= 2 and np.allclose(ring[0], ring[-1]):
-            ring = ring[:-1]
-        x, y = _to3857(ring[:, 0], ring[:, 1])
-        xy = np.column_stack([x, y])
-        area = abs(float(dnp.dot(x, np.roll(y, -1)) - dnp.dot(y, np.roll(x, -1)))) * 0.5
-        if area < ORCHARD_MIN_M2:
-            continue
-        u = _orchard_axis(xy)
-        v = np.array([-u[1], u[0]])
-        span_a = float((dnp.matmul(xy, u)).max() - (dnp.matmul(xy, u)).min())
-        span_b = float((dnp.matmul(xy, v)).max() - (dnp.matmul(xy, v)).min())
-        along, across = ORCHARD_ALONG_M, ORCHARD_ACROSS_M
-        factor = 1
-        while factor < 16 and (area / (along * across) > ORCHARD_POLY_MAX or span_a / along > 300
-                               or span_b / across > 300):
-            factor += 1
-            along, across = ORCHARD_ALONG_M * factor, ORCHARD_ACROSS_M * factor
-        phase_a = float(_hash01(np.array([_fid_key(fid)], np.uint64), np.array([1], np.uint64), 11)[0]) * along
-        phase_b = float(_hash01(np.array([_fid_key(fid)], np.uint64), np.array([2], np.uint64), 11)[0]) * across
-        pts = _lattice(xy, parts[0][1:], u, along, across, phase_a, phase_b)
-        if pts is None:
-            continue
-        if len(pts) == 0:
-            continue
-        key = np.uint64(_fid_key(fid))
-        jit_a = (_hash01(np.full(len(pts), key), np.arange(len(pts), dtype=np.uint64), 3) - 0.5) * 0.6
-        jit_b = (_hash01(np.full(len(pts), key), np.arange(len(pts), dtype=np.uint64), 4) - 0.5) * 0.3
-        pts = pts + jit_a[:, None] * u + jit_b[:, None] * v
-        if blocked is not None and np.any(blocked):
-            c = np.floor((pts[:, 0] - chm.x0) / chm.dx).astype(np.int64)
-            r = np.floor((chm.y0 - pts[:, 1]) / chm.dy).astype(np.int64)
-            n_r, n_c = blocked.shape
-            ok = (r >= 0) & (r < n_r) & (c >= 0) & (c < n_c)
-            bad = np.zeros(len(pts), bool)
-            bad[ok] = blocked[r[ok], c[ok]]
-            pts = pts[~bad]
-        if len(pts) == 0:
-            continue
-        if bounds is not None:
-            lon0, lat0, lon1, lat1 = bounds
-            ex0, ey0 = _to3857(lon0, lat0)
-            ex1, ey1 = _to3857(lon1, lat1)
-            pts = pts[(pts[:, 0] >= ex0) & (pts[:, 0] < ex1) & (pts[:, 1] > ey0) & (pts[:, 1] <= ey1)]
-        if len(pts) == 0:
-            continue
-        lon, lat = _to4326(pts[:, 0], pts[:, 1])
-        uh = _hash01(np.full(len(pts), key), np.arange(len(pts), dtype=np.uint64), 5)
-        yaw0 = math.degrees(dmath.atan2(float(u[1]), float(u[0])))
-        xs.append(lon)
-        ys.append(lat)
-        hs.append(4.2 + 2.3 * uh)
-        yaws.append(yaw0 + (uh - 0.5) * 24.0)
-        ranks.append(uh * 0.18)
-        us.append(uh)
-    if not xs:
+    ids = np.flatnonzero((np.asarray(feats.kind) == 3) & (cls == ("farmland" if farm else "orchard")))
+    if not len(ids):
         return _empty()
-    lon, lat = np.concatenate(xs), np.concatenate(ys)
-    height = np.concatenate(hs).astype(np.float32)
-    yaw = np.concatenate(yaws).astype(np.float32)
-    rank = np.concatenate(ranks).astype(np.float32)
-    u = np.concatenate(us)
-    if len(lon) > ORCHARD_CELL_MAX:
-        keep = np.sort(np.argsort(rank, kind="stable")[:ORCHARD_CELL_MAX])
-        lon, lat, height, yaw, rank, u = lon[keep], lat[keep], height[keep], yaw[keep], rank[keep], u[keep]
-    group = np.full(len(lon), G_DECIDUOUS, np.uint8)
-    group = regional(group, height, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u)
-    return Items(lon, lat, height, (0.12 * height + 1.0).astype(np.float32),
-                 np.full(len(lon), KIND_TREE, np.uint8), group, rank, yaw, np.ones(len(lon), np.float32))
+
+    def rings(i):
+        parts = feats.parts(i)
+        return [np.asarray(r, np.float64).reshape(-1, 2) for r in parts[0]] if parts else []
+
+    if farm:
+        import surface as sf
+        phase = sf._field_phase
+        spacing = (FARM_BUSH_ALONG, sf.FARM_ROW_M, sf.FARM_FURROW_M)
+        limits = (FARM_MIN_M2, FARM_BUSH_POLY, FARM_BUSH_CELL)
+    else:
+        phase = None
+        spacing = (ORCHARD_ALONG_M, ORCHARD_ACROSS_M, 0.)
+        limits = (ORCHARD_MIN_M2, ORCHARD_POLY_MAX, ORCHARD_CELL_MAX)
+    mask = None if blocked is None else np.ascontiguousarray(blocked, bool)
+    grid = None if mask is None or chm is None else (chm.x0, chm.y0, chm.dx, chm.dy)
+    rows = _field_kernel().veg_fields(ids, getattr(feats, "ids", None), rings, phase, spacing, limits,
+                                      mask, grid, bounds)
+    if rows is None:
+        return _empty()
+    lon, lat, height, radius, rank, yaw, u = rows
+    group = np.full(len(lon), G_SHRUB if farm else G_DECIDUOUS, np.uint8)
+    crop = np.full(len(lon), WC["crop"], np.uint8)
+    group = regional(group, height, lat, lon, crop, u)
+    if farm and _near_nz(lat, lon):
+        u_nz = (u * 7919.0) % 1.0
+        group = nz_groups(group, lat, lon, crop, u_nz, u_nz)
+    kind = np.full(len(lon), KIND_BUSH if farm else KIND_TREE, np.uint8)
+    return Items(lon, lat, height, radius, kind, group, rank, yaw, np.ones(len(lon), np.float32))
 
 
 # Vineyards (Overture land_use class vineyard; the asset survey's #11): Italy's grape_vine_group, three rows 2.45 m
@@ -1604,15 +1438,18 @@ VINE_FILL_MAX_SAMPLES = 2_000_000
 EDGE_AXIS_DEG = 8.0         # _edge_axis: edges this near a direction count for it
 
 
+@functools.cache
+def _bale_kernel():
+    fast.require(703, "crop fields and bales")
+    if getattr(fast._ef, "VEG_BALES_ABI", None) != 1:
+        raise fast.NativeMissing(f"crop fields and bales need VEG_BALES_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _blocked_at(pts, chm, blocked):
     """Per Web Mercator point (m, 2): on a set pixel of the canopy-grid mask blocked."""
-    c = np.floor((pts[:, 0] - chm.x0) / chm.dx).astype(np.int64)
-    r = np.floor((chm.y0 - pts[:, 1]) / chm.dy).astype(np.int64)
-    n_r, n_c = blocked.shape
-    ok = (r >= 0) & (r < n_r) & (c >= 0) & (c < n_c)
-    bad = np.zeros(len(pts), bool)
-    bad[ok] = blocked[r[ok], c[ok]]
-    return bad
+    return _bale_kernel().veg_blocked_at(np.asarray(pts, np.float64), np.ascontiguousarray(blocked, bool),
+                                         (chm.x0, chm.y0, chm.dx, chm.dy))
 
 
 def _field_rings(feats, cls_name, min_m2):
@@ -1622,254 +1459,91 @@ def _field_rings(feats, cls_name, min_m2):
         return
     cls = np.asarray(feats.attrs["class"]).astype(str)
     ids = getattr(feats, "ids", None)
-    seen = set()
+    scan = _bale_kernel().VegFieldRings(min_m2)
     for i in np.flatnonzero((np.asarray(feats.kind) == 3) & (cls == cls_name)):
         fid = ids[i] if ids is not None else i
-        if str(fid) in seen:
-            continue
-        seen.add(str(fid))
-        parts = feats.parts(int(i))
-        if not parts or not parts[0] or len(parts[0][0]) < 3:
-            continue
-        ring = np.asarray(parts[0][0], np.float64)
-        if len(ring) >= 2 and np.allclose(ring[0], ring[-1]):
-            ring = ring[:-1]
-        x, y = _to3857(ring[:, 0], ring[:, 1])
-        area = abs(float(dnp.dot(x, np.roll(y, -1)) - dnp.dot(y, np.roll(x, -1)))) * 0.5
-        if area >= min_m2:
-            yield fid, np.column_stack([x, y]), parts[0][1:], area
+        field = scan.read(fid, int(i), feats.parts, np.asarray)
+        if field is not None:
+            yield (fid, *field)
+
+
+def _vineyard_kernel():
+    fast.require(703, "vineyard rows")
+    if getattr(fast._ef, "VEG_VINES_ABI", None) != 1:
+        raise fast.NativeMissing(f"vineyard rows need VEG_VINES_ABI 1: {fast.REBUILD}")
+    return fast._ef.Vineyard(
+        (VINE_ALONG_M, VINE_ACROSS_M, VINE_JOIN_M, VINE_ROW_M, VINE_SEG_M),
+        (VINE_FILL_STEP_M, VINE_FILL_MIN, VINE_FILL_OVER, VINE_FILL_MAX_SAMPLES),
+        (VINE_FALL_STEP_M, VINE_FALL_POINTS, VINE_FALL_D_M, VINE_FALL_MIN, VINE_SNAP_DEG, EDGE_AXIS_DEG, VINE_RUN_PCT),
+        (G_VINE, G_VINE_ROW), VINE_CELL_MAX, VINE_H_M)
+
+
+def _vine_holes(holes):
+    rings = []
+    for hole in holes:
+        if len(hole) >= 3:
+            h = np.asarray(hole, np.float64)
+            rings.append(np.column_stack(_to3857(h[:, 0], h[:, 1])))
+    return rings
+
+
+def _vine_dem(heights):
+    if heights is None:
+        return None
+
+    def sample(lat, lon):
+        z = heights(lat, lon)
+        return None if z is None else np.asarray(z, np.float64).ravel()
+
+    return sample
+
+
+def _vine_mask(chm, blocked):
+    if blocked is None:
+        return None, None
+    return np.ascontiguousarray(blocked, bool), None if chm is None else (chm.x0, chm.y0, chm.dx, chm.dy)
 
 
 def _canonical_axis(u):
-    """A unit axis pointing east, or north when it runs north-south (as _edge_axis gives it)."""
-    u = np.asarray(u, np.float64)
-    if u[0] < -1e-9 or (abs(float(u[0])) <= 1e-9 and u[1] < 0):
-        u = -u
-    return u
+    """A unit axis pointing east, or north when it runs north-south."""
+    return np.asarray(_vineyard_kernel().canonical(u))
 
 
 def _fall_axis(xy, holes, area, heights, sec):
-    """(the fall line's axis as a unit vector pointing east or north, the mean slope as rise over run) of a field
-    (ring xy and area in Web Mercator m, holes as lon / lat rings; sec: Web Mercator m per ground m), or None (too
-    few points, the DEM cannot say). heights(lat, lon): the ground's heights, or None. The gradients' structure
-    tensor rather than their mean: a field over a crest, its sides falling either way, has one axis (World-to-BeamNG's
-    _fall_line)."""
-    from polygon import Path
-    x0, y0 = (float(v) for v in xy.min(axis=0))
-    x1, y1 = (float(v) for v in xy.max(axis=0))
-    step = max(VINE_FALL_STEP_M * sec, dmath.sqrt(area / VINE_FALL_POINTS))
-    gx, gy = np.meshgrid(np.arange(x0 + step / 2, x1, step), np.arange(y0 + step / 2, y1, step))
-    p = np.column_stack([gx.ravel(), gy.ravel()])
-    if len(p) == 0:
-        return None
-    inside = np.asarray(Path(xy).contains_points(p), bool)
-    for hole in holes:
-        hole = np.asarray(hole, np.float64)
-        if len(hole) >= 3:
-            inside &= ~np.asarray(Path(np.column_stack(_to3857(hole[:, 0], hole[:, 1]))).contains_points(p), bool)
-    p = p[inside]
-    if len(p) < 3:
-        return None
-    d = VINE_FALL_D_M * sec
-    px = np.concatenate([p[:, 0] + d, p[:, 0] - d, p[:, 0], p[:, 0]])
-    py = np.concatenate([p[:, 1], p[:, 1], p[:, 1] + d, p[:, 1] - d])
-    lon, lat = _to4326(px, py)
-    z = heights(lat, lon)
-    if z is None:
-        return None
-    z = np.asarray(z, np.float64).reshape(4, len(p))
-    ge = (z[0] - z[1]) / (2 * VINE_FALL_D_M)
-    gn = (z[2] - z[3]) / (2 * VINE_FALL_D_M)
-    sxx, syy, sxy = float(np.mean(ge * ge)), float(np.mean(gn * gn)), float(np.mean(ge * gn))
-    angle = 0.5 * dmath.atan2(2.0 * sxy, sxx - syy)        # (the tensor's major eigenvector)
-    u = _canonical_axis([dmath.cos(angle), dmath.sin(angle)])
-    return u, float(np.mean(np.sqrt(ge * ge + gn * gn))), ge, gn
+    """Terrain gradient tensor's major axis, mean slope and the two gradient columns, or None."""
+    return _vineyard_kernel().fall_axis(np.asarray(xy, np.float64), _vine_holes(holes), area, sec, _vine_dem(heights))
 
 
 def _row_axis(xy, holes, area, heights, sec):
-    """(the way a vineyard's rows run, their slope along it) (VINE_FALL_MIN, VINE_SNAP_DEG): the fall line on a
-    slope, the field's dominant edge (_edge_axis) where that is near it, on flat ground or without heights. The slope
-    (rise over run) is a steep part of the field's along the rows (VINE_RUN_PCT): the groups and single rows lie
-    pitched on it (_vine_tilt), so they are spaced by their length as it runs over the ground (_row_cos)."""
-    edge = _edge_axis(xy)
-    if heights is None:
-        return edge, 0.0
-    fall = _fall_axis(xy, holes, area, heights, sec)
-    if fall is None:
-        return edge, 0.0
-    u = fall[0]
-    if fall[1] < VINE_FALL_MIN or (abs(float(edge[0] * u[0] + edge[1] * u[1]))
-                                   >= dmath.cos(math.radians(VINE_SNAP_DEG))):
-        u = edge
-    run = np.abs(fall[2] * float(u[0]) + fall[3] * float(u[1]))
-    return u, float(np.percentile(run, VINE_RUN_PCT))
+    """Vineyard row direction and along-row slope, snapping shallow and near-parallel slopes to the field edge."""
+    return _vineyard_kernel().row_axis(np.asarray(xy, np.float64), _vine_holes(holes), area, sec, _vine_dem(heights))
 
 
 def _row_cos(slope):
     """An item's run over the ground per metre of its length, pitched on slope (rise over run)."""
-    return 1.0 / dmath.sqrt(1.0 + slope * slope)
+    return _vineyard_kernel().run_cos(slope)
 
 
 def vineyard_items(feats, chm, blocked, bounds=None, heights=None):
-    """The rows of vines of land_use class vineyard (VINE_*): G_VINE items, yaw along the rows. blocked: the canopy
-    grid's buildings, roads and water; bounds (lon0, lat0, lon1, lat1) keeps an item in this cell; heights(lat, lon):
-    the ground's heights (or None: the DEM cannot say), for rows down the slope (_row_axis)."""
-    from polygon import Path
-    xs, ys, yaws, us, gs = [], [], [], [], []
-    for fid, xy, holes, area in _field_rings(feats, "vineyard", VINE_MIN_M2):
-        key = np.uint64(_fid_key(fid))
-        sec = 1.0 / max(dmath.cos(math.radians(float(_to4326(xy[:1, 0], xy[:1, 1])[1][0]))), 0.05)   # (merc m / m)
-        u, run = _row_axis(xy, holes, area, heights, sec)
-        # end to end along the rows as the pitched groups run over the ground, a little overlapping (VINE_JOIN_M:
-        # the mesh is 7.96 / 7.88 m either side of its origin, every other group is turned round); 15.9 m flat
-        # apart left a gap of a few decimetres at every joint on a slope (the user's in-game check 2026-11-20)
-        cos_run = _row_cos(run)
-        along, across = (VINE_ALONG_M - VINE_JOIN_M) * cos_run * sec, VINE_ACROSS_M * sec
-        phase_a = float(_hash01(np.array([key]), np.array([1], np.uint64), 31)[0]) * along
-        phase_b = float(_hash01(np.array([key]), np.array([2], np.uint64), 31)[0]) * across
-        pts = _lattice(xy, holes, u, along, across, phase_a, phase_b)
-        if pts is None:                 # (a side of more than max_steps: none, as before)
-            continue
-        path = Path(xy)
-        hole_paths = [Path(np.column_stack(_to3857(np.asarray(h, np.float64)[:, 0], np.asarray(h, np.float64)[:, 1])))
-                      for h in holes if len(h) >= 3]
-        pts = np.asarray(pts, np.float64).reshape(-1, 2)
-        if len(pts):
-            # each of its three rows inside the field and free at its middle and both ends (a quarter metre in from
-            # them): only the middle row's were looked at, and an outer row stood up to a row's width past the field's
-            # edge or on a road along the rows; what a group leaves, the single rows fill (_row_fill)
-            k = (0.5 * VINE_ALONG_M - 0.25) * cos_run * sec
-            vv = np.array([-u[1], u[0]]) * (VINE_ROW_M * sec)
-            probes = [pts + a * k * u + b * vv for b in (-1, 0, 1) for a in (-1, 0, 1)]
-            ok = np.ones(len(pts), bool)
-            for p in probes:
-                ok &= np.asarray(path.contains_points(p), bool)
-            for hp in hole_paths:
-                for p in probes:
-                    ok &= ~np.asarray(hp.contains_points(p), bool)
-            if blocked is not None and np.any(blocked):
-                for p in probes:
-                    ok &= ~_blocked_at(p, chm, blocked)
-            pts = pts[ok]
-        # the rows' rest up to the field's edge, its roads, paths and buildings: single rows (_row_fill)
-        fill = _row_fill(xy, path, hole_paths, u, phase_b, pts, chm, blocked, sec, cos_run)
-        group = np.concatenate([np.full(len(pts), G_VINE, np.uint8), np.full(len(fill), G_VINE_ROW, np.uint8)])
-        pts = np.concatenate([pts, fill]) if len(fill) else pts
-        if bounds is not None and len(pts):
-            ex0, ey0 = _to3857(bounds[0], bounds[1])
-            ex1, ey1 = _to3857(bounds[2], bounds[3])
-            inb = (pts[:, 0] >= ex0) & (pts[:, 0] < ex1) & (pts[:, 1] > ey0) & (pts[:, 1] <= ey1)
-            pts, group = pts[inb], group[inb]
-        if len(pts) == 0:
-            continue
-        # (hashed by position, not by index: a row's fill and the groups keep their flips whatever else the cell has)
-        qx = np.floor(pts[:, 0] * 10.0).astype(np.int64).astype(np.uint64)
-        qy = np.floor(pts[:, 1] * 10.0).astype(np.int64).astype(np.uint64)
-        uh = _hash01(qx ^ key, qy, 32)
-        yaw0 = math.degrees(dmath.atan2(float(u[1]), float(u[0])))
-        xs.append(pts[:, 0])
-        ys.append(pts[:, 1])
-        yaws.append(yaw0 + 180.0 * (uh < 0.5))
-        us.append(uh)
-        gs.append(group)
-    if not xs:
+    """Place grouped vines and single-row segments within the parcel, leaving roads and buildings clear."""
+    fields = ((_fid_key(fid), xy, _vine_holes(holes), area)
+              for fid, xy, holes, area in _field_rings(feats, "vineyard", VINE_MIN_M2))
+    box = None if bounds is None else (*_to3857(*bounds[:2]), *_to3857(*bounds[2:]))
+    got = _vineyard_kernel().plant(fields, *_vine_mask(chm, blocked), box, _vine_dem(heights))
+    if got is None:
         return _empty()
-    x, y, yaw, u, g = (np.concatenate(a) for a in (xs, ys, yaws, us, gs))
-    rank = (u * 0.15).astype(np.float32)
-    if len(x) > VINE_CELL_MAX:
-        keep = np.sort(np.argsort(rank, kind="stable")[:VINE_CELL_MAX])
-        x, y, yaw, u, rank, g = x[keep], y[keep], yaw[keep], u[keep], rank[keep], g[keep]
+    x, y, height, group, rank, yaw = got
     lon, lat = _to4326(x, y)
     n = len(lon)
-    h = (VINE_H_M * (0.95 + 0.1 * _hash01(np.arange(n, dtype=np.uint64), np.full(n, 7, np.uint64), 33))).astype(
-        np.float32)
-    return Items(lon, lat, h, np.full(n, 1.2, np.float32), np.full(n, KIND_BUSH, np.uint8),
-                 g, rank, yaw.astype(np.float32), np.ones(n, np.float32))
+    return Items(lon, lat, height, np.full(n, 1.2, np.float32), np.full(n, KIND_BUSH, np.uint8),
+                 group, rank, yaw, np.ones(n, np.float32))
 
 
 def _row_fill(xy, path, hole_paths, u, phase_b, groups, chm, blocked, sec, cos_run=1.0):
-    """The single rows (Italy's grape_vine, VINE_SEG_M long) that carry each row of a vineyard on from its groups up to
-    the field's edge, its holes and the canopy grid's blocked pixels (roads, paths, buildings, water): the groups'
-    15.9 m steps left stairs and open triangles along a road or a slanted edge. As World-to-BeamNG lays its rows, a
-    row's free stretch is filled end to end and never past its ends; here always closed (World-to-BeamNG's nearest
-    count spread the segments apart when rounded down and left stretches under VINE_FILL_MIN empty: a gap beside
-    each group and small triangles at a slanted edge, the user's in-game check 2026-11-20). groups: the groups'
-    centres (Web Mercator m, before the cell's bounds) whose rows are taken; cos_run: the items' run over the ground
-    per metre of length (_row_cos: pitched on the slope, a group and a segment cover that much less of the map).
-    The centres of the segments, (k, 2) Web Mercator m."""
-    v = np.array([-u[1], u[0]])
-    row, seg, step = VINE_ROW_M * sec, VINE_SEG_M * cos_run * sec, VINE_FILL_STEP_M * sec
-    t_ring, s_ring = dnp.matmul(xy, u), dnp.matmul(xy, v)
-    m0 = int(np.ceil((float(s_ring.min()) - phase_b) / row))
-    m1 = int(np.floor((float(s_ring.max()) - phase_b) / row))
-    if m1 < m0:
-        return np.zeros((0, 2))
-    t0, t1 = float(t_ring.min()), float(t_ring.max())
-    n_t = int(np.ceil((t1 - t0) / step))
-    if (m1 - m0 + 1) * n_t > VINE_FILL_MAX_SAMPLES:       # (a huge field: coarser samples)
-        step = (t1 - t0) * (m1 - m0 + 1) / VINE_FILL_MAX_SAMPLES
-        n_t = int(np.ceil((t1 - t0) / step))
-    ts = t0 + (np.arange(n_t) + 0.5) * step
-    ss = phase_b + np.arange(m0, m1 + 1) * row
-    tt, sv = np.meshgrid(ts, ss)
-    p = tt.reshape(-1, 1) * u + sv.reshape(-1, 1) * v
-    free = np.asarray(path.contains_points(p), bool)
-    for hp in hole_paths:
-        free &= ~np.asarray(hp.contains_points(p), bool)
-    if blocked is not None and np.any(blocked):
-        free &= ~_blocked_at(p, chm, blocked)
-    free = free.reshape(len(ss), n_t)
-    taken = None
-    if len(groups):
-        # a group's three rows are taken along its length (a difference array over the samples, then its sum)
-        tg, sg = dnp.matmul(groups, u), dnp.matmul(groups, v)
-        mid = np.rint((sg - phase_b) / row).astype(np.int64) - m0
-        half = 0.5 * (VINE_ALONG_M - VINE_JOIN_M) * cos_run * sec
-        a = np.clip(np.ceil((tg - half - t0) / step - 0.5).astype(np.int64), 0, n_t)
-        b = np.clip(np.floor((tg + half - t0) / step - 0.5).astype(np.int64) + 1, 0, n_t)
-        diff = np.zeros((len(ss), n_t + 1), np.int64)
-        for dm in (-1, 0, 1):
-            r = mid + dm
-            ok = (r >= 0) & (r < len(ss)) & (b > a)
-            np.add.at(diff, (r[ok], a[ok]), 1)
-            np.add.at(diff, (r[ok], b[ok]), -1)
-        taken = np.cumsum(diff, axis=1)[:, :n_t] > 0
-        free &= ~taken
-    # the free stretches of each row: runs of free samples
-    pad = np.zeros((len(ss), 1), bool)
-    edges = np.diff(np.hstack([pad, free, pad]).astype(np.int8), axis=1)
-    out = []
-    for r, c in zip(*np.nonzero(edges == 1)):
-        stop = int(np.flatnonzero(edges[r, c:] == -1)[0]) + c
-        lo, hi = t0 + c * step, t0 + stop * step          # (the stretch's ends: its outer samples' half steps)
-        length = hi - lo
-        # Closed end to end, as many segments as cover it (rounded up: overlapping a little rather than leaving a gap
-        # beside a group or a triangle at a slanted edge), flush with both ends. A stretch beside a group may take a
-        # segment longer than itself: it reaches into the group's rows, where the overlap does not show. Between the
-        # field's edge, roads or buildings on both sides, one under VINE_FILL_MIN segments stays empty.
-        by_lo = taken is not None and c > 0 and bool(taken[r, c - 1])
-        by_hi = taken is not None and stop < n_t and bool(taken[r, stop])
-        if length < seg:
-            if by_lo and by_hi:
-                t = np.array([(lo + hi) / 2.0])
-            elif by_lo:
-                t = np.array([hi - seg / 2.0])
-            elif by_hi:
-                t = np.array([lo + seg / 2.0])
-            elif length >= seg * VINE_FILL_MIN:
-                t = np.array([(lo + hi) / 2.0])
-            else:
-                continue
-        else:
-            # (a stretch up to VINE_FILL_OVER segments longer than a whole number of them: that many end to end in its
-            # middle, a few decimetres short of each end, rather than one more on top of the others)
-            count = max(1, int(np.ceil(length / seg - VINE_FILL_OVER)))
-            if count * seg >= length:
-                t = np.linspace(lo + seg / 2.0, hi - seg / 2.0, count) if count > 1 else np.array([(lo + hi) / 2.0])
-            else:
-                t = (lo + hi) / 2.0 + (np.arange(count) - (count - 1) / 2.0) * seg
-        out.append(t.reshape(-1, 1) * u + ss[r] * v)
-    return np.vstack(out) if out else np.zeros((0, 2))
+    """Single segments filling a vineyard's free stretches, in row order, before clipping to the cell."""
+    return _vineyard_kernel().fill(np.asarray(xy, np.float64), path.vertices, [h.vertices for h in hole_paths],
+                                    u, phase_b, np.asarray(groups, np.float64).reshape(-1, 2),
+                                    sec, cos_run, *_vine_mask(chm, blocked))
 
 
 # Round bales on fields after the harvest (the asset survey's #16): the stock race props s_haybaleround_large_01
@@ -1896,166 +1570,28 @@ BALE_CLASSES = {"farmland": (G_STRAW_N, G_STRAW_S), "meadow": (G_SILAGE_N, G_SIL
 def bale_items(feats, chm, blocked, bounds=None):
     """Round bales on a share of the fields (BALE_*): items of the BALE_GROUPS by the field's class and hemisphere.
     blocked: the canopy grid's buildings, roads and water; bounds (lon0, lat0, lon1, lat1) keeps a bale in this cell."""
-    xs, ys, yaws, gs, us = [], [], [], [], []
-    for cls_name, (g_north, g_south) in BALE_CLASSES.items():
-        for fid, xy, holes, area in _field_rings(feats, cls_name, BALE_MIN_M2):
-            lat = float(_to4326(xy[:1, 0], xy[:1, 1])[1][0])
-            if abs(lat) < 23.5:
-                continue
-            sec = 1.0 / max(dmath.cos(math.radians(lat)), 0.05)
-            if area > BALE_FIELD_MAX_M2 * sec * sec:
-                continue                    # (many fields in one polygon: no field's edges to follow)
-            key = np.uint64(_fid_key(fid))
-            if float(_hash01(np.array([key]), np.array([0], np.uint64), 42)[0]) >= BALE_SHARE:
-                continue
-            u = _edge_axis(xy)
-            along, across = BALE_ALONG_M * sec, BALE_ACROSS_M * sec
-            phase_a = float(_hash01(np.array([key]), np.array([1], np.uint64), 41)[0]) * along
-            phase_b = float(_hash01(np.array([key]), np.array([2], np.uint64), 41)[0]) * across
-            pts = _lattice(xy, holes, u, along, across, phase_a, phase_b, max_steps=800)
-            if pts is None or len(pts) == 0:
-                continue
-            idx = np.arange(len(pts), dtype=np.uint64)
-            baled = _hash01(np.full(len(pts), key), idx, 43) < BALE_KEEP
-            pts, idx = pts[baled], idx[baled]
-            pts = pts + ((_hash01(np.full(len(pts), key), idx, 44) - 0.5) * 2 * BALE_JITTER_M * sec)[:, None] * u
-            if len(pts):                    # (the headland: BALE_EDGE_M in from the field's edge, every way)
-                from polygon import Path
-                path, v = Path(xy), np.array([-u[1], u[0]])
-                for d in (u, -u, v, -v):
-                    pts = pts[np.asarray(path.contains_points(pts + d * BALE_EDGE_M * sec), bool)]
-            if blocked is not None and np.any(blocked):
-                pts = pts[~_blocked_at(pts, chm, blocked)]
-            if bounds is not None and len(pts):
-                ex0, ey0 = _to3857(bounds[0], bounds[1])
-                ex1, ey1 = _to3857(bounds[2], bounds[3])
-                pts = pts[(pts[:, 0] >= ex0) & (pts[:, 0] < ex1) & (pts[:, 1] > ey0) & (pts[:, 1] <= ey1)]
-            if len(pts) == 0:
-                continue
-            uh = _hash01(np.full(len(pts), key), np.arange(len(pts), dtype=np.uint64), 45)
-            yaw0 = math.degrees(dmath.atan2(float(u[1]), float(u[0])))
-            xs.append(pts[:, 0])
-            ys.append(pts[:, 1])
-            yaws.append(yaw0 + 90.0 + (uh - 0.5) * 50.0)
-            gs.append(np.full(len(pts), g_north if lat >= 0 else g_south, np.uint8))
-            us.append(uh)
-    if not xs:
+    fields = ((_fid_key(fid), xy, (np.asarray(h, np.float64) for h in holes if len(h) >= 3), area, groups)
+              for cls, groups in BALE_CLASSES.items() for fid, xy, holes, area in _field_rings(feats, cls, BALE_MIN_M2))
+    mask = None if blocked is None else np.ascontiguousarray(blocked, bool)
+    grid = None if mask is None or chm is None else (chm.x0, chm.y0, chm.dx, chm.dy)
+    box = None if bounds is None else (*_to3857(*bounds[:2]), *_to3857(*bounds[2:]))
+    layout = (BALE_ALONG_M, BALE_ACROSS_M, BALE_EDGE_M, BALE_JITTER_M, BALE_H_M, EDGE_AXIS_DEG)
+    got = _bale_kernel().veg_bales(fields, mask, grid, box, layout, (BALE_SHARE, BALE_KEEP, BALE_FIELD_MAX_M2),
+                                   BALE_CELL_MAX)
+    if got is None:
         return _empty()
-    x, y, yaw, g, u = (np.concatenate(a) for a in (xs, ys, yaws, gs, us))
-    rank = (u * 0.3).astype(np.float32)
-    if len(x) > BALE_CELL_MAX:
-        keep = np.sort(np.argsort(rank, kind="stable")[:BALE_CELL_MAX])
-        x, y, yaw, g, u, rank = x[keep], y[keep], yaw[keep], g[keep], u[keep], rank[keep]
+    x, y, h, group, rank, yaw = got
     lon, lat = _to4326(x, y)
     n = len(lon)
-    h = (BALE_H_M * (0.95 + 0.25 * u)).astype(np.float32)      # (1.2-1.5 m bales)
-    return Items(lon, lat, h, np.full(n, 0.8, np.float32), np.full(n, KIND_BUSH, np.uint8), g, rank,
-                 yaw.astype(np.float32), np.ones(n, np.float32))
+    return Items(lon, lat, h, np.full(n, 0.8, np.float32), np.full(n, KIND_BUSH, np.uint8), group, rank,
+                 yaw, np.ones(n, np.float32))
 
 
 def farm_foliage(feats, chm, blocked, bounds=None):
     """Shrubs in lines between the crop rows of land_use class farmland (surface.FARM_ROW_M): one line down
     the middle of each gap between the dirt furrows. Roads (blocked) are left bare, so a dirt track through a
     field is not planted. bounds (lon0, lat0, lon1, lat1) keeps a shrub in this cell."""
-    if feats is None or len(getattr(feats, "kind", ())) == 0 or feats.attrs.get("class") is None:
-        return _empty()
-    import geodesy
-    import surface as sf
-    from polygon import Path
-    cls = np.asarray(feats.attrs["class"]).astype(str)
-    ids = getattr(feats, "ids", None)
-    xs, ys, hs, yaws, ranks, us = [], [], [], [], [], []
-    seen = set()
-    row = sf.FARM_ROW_M
-    for i in np.flatnonzero((np.asarray(feats.kind) == 3) & (cls == "farmland")):
-        fid = ids[i] if ids is not None else i
-        if str(fid) in seen:
-            continue
-        seen.add(str(fid))
-        parts = feats.parts(int(i))
-        if not parts or not parts[0] or len(parts[0][0]) < 3:
-            continue
-        ring = np.asarray(parts[0][0], np.float64)
-        if len(ring) >= 2 and np.allclose(ring[0], ring[-1]):
-            ring = ring[:-1]
-        frame = geodesy.EnuFrame(float(np.mean(ring[:, 1])), float(np.mean(ring[:, 0])))
-        e, n, _ = frame.geodetic_to_enu(ring[:, 1], ring[:, 0], np.zeros(len(ring)))
-        xy = np.column_stack([np.asarray(e, np.float64), np.asarray(n, np.float64)])
-        area = abs(float(dnp.dot(xy[:, 0], np.roll(xy[:, 1], -1)) - dnp.dot(xy[:, 1], np.roll(xy[:, 0], -1)))) * 0.5
-        if area < FARM_MIN_M2:
-            continue
-        c = xy.mean(axis=0)
-        u = _orchard_axis(xy)
-        v = np.array([-float(u[1]), float(u[0])])
-        rel = xy - c
-        span_a = float((dnp.matmul(rel, u)).max() - (dnp.matmul(rel, u)).min())
-        span_b = float((dnp.matmul(rel, v)).max() - (dnp.matmul(rel, v)).min())
-        along = FARM_BUSH_ALONG
-        est = max(span_a, 1.0) / along * max(span_b, 1.0) / row
-        while est > FARM_BUSH_POLY and along < 24.0:
-            along += 4.0
-            est = max(span_a, 1.0) / along * max(span_b, 1.0) / row
-        phase = sf._field_phase(fid, xy)
-        target = (phase + 0.5 * (sf.FARM_FURROW_M + row)) % row
-        amin, amax = float((dnp.matmul(rel, u)).min()), float((dnp.matmul(rel, u)).max())
-        bmin, bmax = float((dnp.matmul(rel, v)).min()), float((dnp.matmul(rel, v)).max())
-        i0, i1 = math.floor(amin / along), math.ceil(amax / along)
-        j0, j1 = math.floor((bmin - target) / row), math.ceil((bmax - target) / row)
-        if i1 < i0 or j1 < j0 or i1 - i0 > 400 or j1 - j0 > 200:
-            continue
-        ii, jj = np.meshgrid(np.arange(i0, i1 + 1), np.arange(j0, j1 + 1), indexing="ij")
-        pts = c + (ii.ravel() * along)[:, None] * u + (target + jj.ravel() * row)[:, None] * v
-        inside = np.asarray(Path(xy).contains_points(pts), bool)
-        pts = pts[inside]
-        if len(pts) == 0:
-            continue
-        key = np.uint64(_fid_key(fid))
-        jit = (_hash01(np.full(len(pts), key), np.arange(len(pts), dtype=np.uint64), 21) - 0.5) * 0.8
-        pts = pts + jit[:, None] * u
-        la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
-        la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
-        if blocked is not None and np.any(blocked):
-            x, y = _to3857(lo, la)
-            cc = np.floor((x - chm.x0) / chm.dx).astype(np.int64)
-            rr = np.floor((chm.y0 - y) / chm.dy).astype(np.int64)
-            n_r, n_c = blocked.shape
-            ok = (rr >= 0) & (rr < n_r) & (cc >= 0) & (cc < n_c)
-            bad = np.zeros(len(pts), bool)
-            bad[ok] = blocked[rr[ok], cc[ok]]
-            la, lo = la[~bad], lo[~bad]
-        if len(la) == 0:
-            continue
-        if bounds is not None:
-            lon0, lat0, lon1, lat1 = bounds
-            keep = (lo >= lon0) & (lo < lon1) & (la > lat0) & (la <= lat1)
-            la, lo = la[keep], lo[keep]
-        if len(la) == 0:
-            continue
-        uh = _hash01(np.full(len(la), key), np.arange(len(la), dtype=np.uint64), 22)
-        yaw0 = math.degrees(dmath.atan2(float(u[1]), float(u[0])))
-        xs.append(lo)
-        ys.append(la)
-        hs.append(1.3 + 0.7 * uh)
-        yaws.append(yaw0 + (uh - 0.5) * 16.0)
-        ranks.append(uh * 0.2)
-        us.append(uh)
-    if not xs:
-        return _empty()
-    lon, lat = np.concatenate(xs), np.concatenate(ys)
-    height = np.concatenate(hs).astype(np.float32)
-    yaw = np.concatenate(yaws).astype(np.float32)
-    rank = np.concatenate(ranks).astype(np.float32)
-    u = np.concatenate(us)
-    if len(lon) > FARM_BUSH_CELL:
-        keep = np.sort(np.argsort(rank, kind="stable")[:FARM_BUSH_CELL])
-        lon, lat, height, yaw, rank, u = lon[keep], lat[keep], height[keep], yaw[keep], rank[keep], u[keep]
-    group = np.full(len(lon), G_SHRUB, np.uint8)
-    group = regional(group, height, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u)
-    if _near_nz(lat, lon):
-        u_nz = (np.asarray(u, np.float64) * 7919.0) % 1.0
-        group = nz_groups(group, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u_nz, u_nz)
-    return Items(lon, lat, height, (0.4 * height).astype(np.float32),
-                 np.full(len(lon), KIND_BUSH, np.uint8), group, rank, yaw, np.ones(len(lon), np.float32))
+    return _planted(feats, chm, blocked, bounds, farm=True)
 
 
 def _edge_axis(xy):
@@ -2068,27 +1604,7 @@ def _edge_axis(xy):
 
 def _orchard_axis(xy):
     """Unit long-side axis of a ring in metres, pointing east, or north when it runs north-south."""
-    p = np.asarray(xy, np.float64)
-    if len(p) >= 2 and np.allclose(p[0], p[-1]):
-        p = p[:-1]
-    d = p - p.mean(axis=0)
-    if len(d) < 2:
-        return np.array([1.0, 0.0])
-    cov = dnp.matmul(d.T, d)
-    tr = float(cov[0, 0] + cov[1, 1])
-    det = float(cov[0, 0] * cov[1, 1] - cov[0, 1] * cov[0, 1])
-    lam = tr / 2.0 + math.sqrt(max(tr * tr / 4.0 - det, 0.0))
-    if abs(float(cov[0, 1])) > 1e-8:
-        vx, vy = lam - float(cov[1, 1]), float(cov[0, 1])
-    elif float(cov[0, 0]) >= float(cov[1, 1]):
-        vx, vy = 1.0, 0.0
-    else:
-        vx, vy = 0.0, 1.0
-    nrm = math.hypot(vx, vy) or 1.0
-    u = np.array([vx / nrm, vy / nrm])
-    if u[0] < -1e-9 or (abs(u[0]) <= 1e-9 and u[1] < 0):
-        u = -u
-    return u
+    return np.asarray(_field_kernel().veg_orchard_axis(np.asarray(xy, np.float64)))
 
 
 def _mask_polys(f, mask, chm, grow_m, kind=3, select=None):
@@ -2309,14 +1825,27 @@ def _no_items(as_json, lat, lon):
 GRADED_CLEAR_M = 1.5
 
 
+@functools.cache
+def _tile_kernel():
+    fast.require(703, "vegetation tiles")
+    if getattr(fast._ef, "VEG_TILES_ABI", None) != 1:
+        raise fast.NativeMissing(f"vegetation tiles need VEG_TILES_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def _f64(values):
+    return np.ascontiguousarray(values, np.float64)
+
+
 def _off_graded(it, e, n, zg, raw):
     """(it, e, n, zg) without the trees and bushes standing where the graded ground zg is GRADED_CLEAR_M or more off
     the DEM's (raw(lat, lon); None: all kept)."""
     if raw is None or not len(it):
         return it, e, n, zg
-    zr = np.asarray(raw(it.lat, it.lon), np.float64)
-    keep = (np.abs(zg - zr) < GRADED_CLEAR_M) | np.isin(it.group, (G_ROCK, G_DESERT_ROCK))
-    if keep.all():
+    zr = np.broadcast_to(np.asarray(raw(it.lat, it.lon), np.float64), np.shape(zg))
+    keep = _tile_kernel().veg_clearance(np.ascontiguousarray(it.group, np.uint8), _f64(zg), _f64(zr),
+                                        (G_ROCK, G_DESERT_ROCK), GRADED_CLEAR_M)
+    if keep is None:
         return it, e, n, zg
     return it.take(keep), e[keep], n[keep], zg[keep]
 
@@ -2324,13 +1853,8 @@ def _off_graded(it, e, n, zg, raw):
 def _capped(it):
     """The rows a tile sends (sorted indices): the TILE_ROWS_MAX lowest ranks of its single items, and the
     CLUMP_ROWS_MAX lowest of its far clumps beside them (they never show where the single ones do)."""
-    clump = np.isin(it.group, CLUMP_GROUPS)
-    out = []
-    for sel, cap in ((np.flatnonzero(~clump), TILE_ROWS_MAX), (np.flatnonzero(clump), CLUMP_ROWS_MAX)):
-        if len(sel) > cap:
-            sel = sel[np.sort(np.argsort(it.rank[sel], kind="stable")[:cap])]
-        out.append(sel)
-    return np.sort(np.concatenate(out))
+    return _tile_kernel().veg_cap(np.ascontiguousarray(it.group, np.uint8), _f64(it.rank), CLUMP_GROUPS,
+                                   (TILE_ROWS_MAX, CLUMP_ROWS_MAX))
 
 
 def tile_items(frame, tx, ty, veg, cell_ready, elev, sea=None, as_json=False, raw=None):
@@ -2423,57 +1947,34 @@ TILT_STRIDE = 10            # a tile with vines: FLAT_STRIDE's numbers and the i
 def _tile_rows(it, e, n, z, tilt, as_json, clat, clon):
     """tile_items' rows [group, x, y, z, yaw, scale, height, rank] (as_json: their JsonRows text), each with its
     [pitch, roll] after them when tilt (_vine_tilt: a tile with vines) is given; the stride is the row's length."""
-    if as_json:
-        # Rust: the same text json.dumps would write for the rows below, without a Python list per tree
-        fast.require(0, "veg_rows_json")
-        f64 = lambda a: np.ascontiguousarray(a, np.float64)     # noqa: E731
-        text = fast._ef.veg_rows_json(np.ascontiguousarray(it.group, np.int64), f64(e), f64(n), f64(z),
-                                      f64(it.yaw), f64(it.scale), f64(it.height), f64(it.rank))
-        if tilt is not None:
-            # (the native module's rows with the tilt spliced in: only a tile with vines, and no rebuild of earthfast)
-            extra = [f",{round(float(p), 1)!r},{round(float(r), 1)!r}" for p, r in zip(tilt[0], tilt[1])]
-            parts = text[2:-2].split("],[")
-            text = "[[" + "],[".join(a + b for a, b in zip(parts, extra)) + "]]"
-        out = JsonRows(text)
-        out.n = len(it)
-        out.nz = _nz_used(it.group)
-        out.stride = FLAT_STRIDE if tilt is None else TILT_STRIDE
-        out.audio, out.biome = _ambience(it.group, e, n, z, it.height, clat, clon)
-        return out
-    rows = [[int(g), round(float(a), 2), round(float(b), 2), round(float(c), 2), round(float(yw), 1),
-             round(float(sc), 3), round(float(h), 1), round(float(r), 4)]
-            for g, a, b, c, yw, sc, h, r in zip(it.group, e, n, np.asarray(z), it.yaw, it.scale, it.height, it.rank)]
-    if tilt is not None:
-        for row, p, r in zip(rows, tilt[0], tilt[1]):
-            row += [round(float(p), 1), round(float(r), 1)]
-    return rows
+    columns = tuple(map(_f64, (e, n, z, it.yaw, it.scale, it.height, it.rank)))
+    rows = _tile_kernel().veg_tile_rows(np.ascontiguousarray(it.group, np.int64), columns,
+                                        None if tilt is None else _f64(tilt), as_json)
+    if not as_json:
+        return rows
+    out = JsonRows(rows)
+    out.n = len(it)
+    out.nz = _nz_used(it.group)
+    out.stride = FLAT_STRIDE if tilt is None else TILT_STRIDE
+    out.audio, out.biome = _ambience(it.group, e, n, z, it.height, clat, clon)
+    return out
+
+
+def _tile_ground(frame, elev):
+    """Sample the drawn ground at one batch of tile-frame offsets."""
+    def sample(ex, ny):
+        la, lo, _ = frame.enu_to_geodetic(ex, ny, np.zeros(len(ex)))
+        _, _, zz = frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))
+        return _f64(zz).ravel()
+
+    return sample
 
 
 def _vine_tilt(frame, it, e, n, elev):
-    """(pitch, roll) in degrees of each item, or None when the tile has no vines: a vine group (Italy's
-    grape_vine_group, 15.9 m along its x, three rows across) lies on the slope as World-to-BeamNG's rows do, its x
-    from the ground at its two ends, its y from the ground under its outer rows (VINE_ROW_M); laid flat its ends
-    stood 0.8 m clear of a 10 % slope or sank into it. A single row (G_VINE_ROW, _row_fill) pitches from its own ends
-    and does not roll (World-to-BeamNG's segments: upright across the row). Everything else 0 (upright)."""
-    grp = np.asarray(it.group)
-    vine = (grp == G_VINE) | (grp == G_VINE_ROW)
-    if not vine.any():
-        return None
-    k = np.flatnonzero(vine)
-    single = grp[k] == G_VINE_ROW
-    yaw = np.radians(np.asarray(it.yaw, np.float64)[k])
-    c, s = dnp.cos(yaw), dnp.sin(yaw)
-    a = np.where(single, 0.5 * VINE_SEG_M - 0.3, 0.5 * VINE_ALONG_M - 1.0)
-    w = VINE_ROW_M
-    ex = np.concatenate([e[k] + a * c, e[k] - a * c, e[k] - w * s, e[k] + w * s])
-    ny = np.concatenate([n[k] + a * s, n[k] - a * s, n[k] + w * c, n[k] - w * c])
-    la, lo, _ = frame.enu_to_geodetic(ex, ny, np.zeros(len(ex)))
-    _, _, zz = frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))
-    zz = np.asarray(zz, np.float64).reshape(4, len(k))
-    out = np.zeros((2, len(it)), np.float64)
-    out[0, k] = np.degrees(dnp.arctan2(zz[0] - zz[1], 2 * a))
-    out[1, k] = np.where(single, 0.0, np.degrees(dnp.arctan2(zz[2] - zz[3], np.full(len(k), 2 * w))))
-    return np.clip(out, -VINE_TILT_MAX_DEG, VINE_TILT_MAX_DEG)
+    """Pitch and roll in degrees, or None for tiles without vines. Single rows pitch but do not roll."""
+    return _tile_kernel().veg_tilt(np.ascontiguousarray(it.group, np.uint8), _f64(it.yaw), _f64(e), _f64(n),
+                                    (G_VINE, G_VINE_ROW), (VINE_ALONG_M, VINE_SEG_M, VINE_ROW_M, VINE_TILT_MAX_DEG),
+                                    _tile_ground(frame, elev))
 
 
 ROCK_SINK = 0.35            # a rock sinks this share of its height per unit of ground slope (1 = 45 degrees) ...
@@ -2484,20 +1985,10 @@ SLOPE_STEP_M = 1.5
 
 def _sink_rocks(frame, it, e, n, z, elev):
     """z with the rocks lowered into sloping ground (ROCK_SINK)."""
-    rock = (it.group == G_ROCK) | (it.group == G_DESERT_ROCK)
-    if not rock.any():
-        return z
-    k = np.flatnonzero(rock)
-    d = SLOPE_STEP_M
-    ex = np.concatenate([e[k] + d, e[k] - d, e[k], e[k]])
-    ny = np.concatenate([n[k], n[k], n[k] + d, n[k] - d])
-    la, lo, _ = frame.enu_to_geodetic(ex, ny, np.zeros(len(ex)))
-    _, _, zz = frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))
-    zz = np.asarray(zz, np.float64).reshape(4, len(k))
-    slope = dnp.hypot(zz[0] - zz[1], zz[2] - zz[3]) / (2 * d)
-    z = z.copy()
-    z[k] -= np.minimum(ROCK_SINK * slope, ROCK_SINK_MAX) * it.height[k]
-    return z
+    result = _tile_kernel().veg_sink(np.ascontiguousarray(it.group, np.uint8), _f64(it.height),
+                                      _f64(e), _f64(n), _f64(z), (G_ROCK, G_DESERT_ROCK),
+                                      (SLOPE_STEP_M, ROCK_SINK, ROCK_SINK_MAX), _tile_ground(frame, elev))
+    return z if result is None else result
 
 
 def _fit_cliffs(frame, it, e, n, z, elev):
@@ -2507,20 +1998,16 @@ def _fit_cliffs(frame, it, e, n, z, elev):
     if not len(k):
         return it, z
     import roads as roadsmod
-    ef = natural.require()
+    natural.require()
     shapes = [float(v) for sh in roadsmod.CLIFF_SHAPES for v in sh]
-    f64 = lambda a: np.ascontiguousarray(a, np.float64)     # noqa: E731
-    pr = np.asarray(ef.natural_cliff_probes(f64(e[k]), f64(n[k]), f64(it.yaw[k]), f64(it.height[k]), shapes,
-                                            float(roadsmod.CLIFF_TALL_M), natural.CLIFF_PROBE_M))
-    la, lo, _ = frame.enu_to_geodetic(pr[:, 0], pr[:, 1], np.zeros(len(pr)))
-    _, _, zz = frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))
-    zc, hc = ef.natural_cliff_fit(f64(it.height[k]), f64(zz), f64(it.rank[k] / 0.3), shapes,
-                                  float(roadsmod.CLIFF_TALL_M), natural.CLIFF_SINK_M, natural.CLIFF_OVER_M,
-                                  natural.CLIFF_MAX_M)
+    zc, hc = _tile_kernel().veg_cliffs(
+        k, _f64(it.height[k]), _f64(it.yaw[k]), _f64(it.rank[k] / 0.3), _f64(e), _f64(n), shapes,
+        natural.CLIFF_PROBE_M, (roadsmod.CLIFF_TALL_M, natural.CLIFF_SINK_M, natural.CLIFF_OVER_M,
+                                natural.CLIFF_MAX_M), _tile_ground(frame, elev))
     z = z.copy()
     z[k] = zc
     height = it.height.copy()
-    height[k] = np.asarray(hc, np.float32)
+    height[k] = hc
     it = Items(it.lon, it.lat, height, it.radius, it.kind, it.group, it.rank, it.yaw, it.scale)
     return it, z
 
@@ -2540,9 +2027,8 @@ def flat_json(rows):
     the same numbers as json.dumps writes in the rows: no table per item in the game's Lua, which every garbage
     collection walks (trees.lua). The JsonRows text is flattened as text, without Python objects."""
     import json
-    if isinstance(rows, JsonRows):
-        return "[" + rows[2:-2].replace("],[", ",") + "]" if len(rows) > 2 else "[]"
-    return json.dumps([v for r in rows for v in r], separators=(",", ":"))
+    flat = _tile_kernel().veg_flat(rows)
+    return flat if isinstance(rows, JsonRows) else json.dumps(flat, separators=(",", ":"))
 
 
 def groups_list():
@@ -2557,10 +2043,7 @@ NZ_SPARSE = 1       # a tile header's "nzp": its NZ group names only where it ha
 
 def _nz_used(group):
     """The NZ_IDS among a tile's item groups, ascending."""
-    g = np.asarray(group)
-    if not len(g) or int(g.max()) < NZ_IDS[0]:
-        return ()
-    return tuple(int(v) for v in np.unique(g) if NZ_IDS[0] <= v <= NZ_IDS[-1])
+    return tuple(_tile_kernel().veg_nz_used(np.ascontiguousarray(group, np.int64), NZ_IDS))
 
 
 def tile_groups(used):
@@ -2568,14 +2051,7 @@ def tile_groups(used):
     one (used: its item groups, or those of NZ_IDS): "" in the others' places, the list cut after its last name. The
     numbers stay; a tile elsewhere names the groups as before S2 of #1574 (its file byte for byte), and the mod
     registers the NZ shrub caps from the header alone, no row read (trees.lua, Codex r1 P2-2)."""
-    names = groups_list()
-    have = {int(g) for g in used}
-    for g in NZ_IDS:
-        if g not in have:
-            names[g] = ""
-    while names and names[-1] == "":
-        names.pop()
-    return names
+    return _tile_kernel().veg_tile_groups(groups_list(), NZ_IDS, list(set(map(int, used))))
 
 
 def write_tile(out_dir, vfs_dir, aid, tx, ty, rows, flat=False, geo=None):
