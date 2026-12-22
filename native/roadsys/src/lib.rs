@@ -16,6 +16,7 @@ pub mod deck;
 pub mod derive;
 pub mod endmatch;
 pub mod geom;
+pub mod gorecut;
 pub mod handover;
 pub mod io;
 pub mod mark;

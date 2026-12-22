@@ -22,7 +22,7 @@
 use crate::geom::*;
 use crate::io::Place;
 use crate::net::{self, Net, Opts, K_ZONE, SUP_STRUCT};
-use crate::{mark, part, prof, product};
+use crate::{gorecut, mark, part, prof, product};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const K_STRIP: u8 = 9;
@@ -190,7 +190,7 @@ fn struct_boxes(net: &Net) -> Vec<(usize, [f64; 4])> {
 /// half width) of any structure stroke whose mapped band holds q, across it (within 60 deg of its normal), past q
 /// outward; at most WIDEN_MAX_M. own: the edge's stroke (its map level), usize::MAX for a zone's edge. (M5: any stroke's, not only the edge's own: a ramp mapped beside the main deck
 /// before its nose, its line 1.5 m past the main deck's faces, had the parapet across its mapped lanes, I-95)
-fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], q: P2, out: P2, own: usize) -> f64 {
+fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], cuts: &gorecut::Cuts, q: P2, out: P2, own: usize) -> f64 {
     let lvl = if own == usize::MAX { None } else { let st = &net.strokes[own]; Some(st.support_at(st.line.project(q, 0.0, st.len()).0).level) };
     let mut best = 0.0f64;
     for &(sj, b) in sts {
@@ -200,6 +200,7 @@ fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], q: P2, out: P2, own: usize) -
         if st.support_at(s_).kind != SUP_STRUCT { continue; }
         let part = st.parts.iter().find(|p| s_ >= p.s0 - 1e-6 && s_ <= p.s1 + 1e-6).unwrap_or(&st.parts[0]);
         let half = net.segs[net.edges[part.edge].seg].pave * 0.5;
+        let half = half.min(cuts.half(sj, s_, if off >= 0.0 { 0 } else { 1 }));
         if !(half > 0.0) || absf(off) >= half { continue; }
         // (a stroke running along the edge (within 25 deg) at its own map level: never one crossing it or one over it,
         // whose mapped band filled the gap between two carriageways round a ramp crossing them, I-95)
@@ -207,7 +208,7 @@ fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], q: P2, out: P2, own: usize) -
         let t = st.line.at(s_).1;
         let c = dot(out, [-t[1], t[0]]);
         if absf(c) < TWIN_PAR_COS { continue; }
-        let ext = if c > 0.0 { half - off } else { half + off };
+        let ext = if c > 0.0 { half.min(cuts.half(sj, s_, 0)) - off } else { half.min(cuts.half(sj, s_, 1)) + off };
         if ext > best { best = ext; }
     }
     best.min(WIDEN_MAX_M)
@@ -423,6 +424,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             blend_max_mm = blend_max_mm.max(absf(mis) * 1000.0);
         }
     }
+    // a deck's shoulder drawn in where it hangs low over the lanes of a road beside it (gorecut.rs)
+    let gore_cuts = gorecut::draw_in(&mut net, &pr, &need, near, g_of);
     // a structure interval near the tile with a knot no deck line holds: a fallback (today's deck for its feature)
     let mut matched: BTreeMap<(usize, u32), bool> = BTreeMap::new();
     let mut fallback: BTreeSet<String> = BTreeSet::new();
@@ -548,7 +551,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             // (M5: a twin is a kept face across a gap of at most TWIN_M once both decks are widened to their map's
             // paved half widths (the strips below): two 14 m carriageways 12 m apart are twins, the gap filled, not
             // two parapets each 2.5 m into the other's mapped lanes)
-            let r_self = widen_out(&net, &sboxes, mid, out, si_of);
+            let r_self = widen_out(&net, &sboxes, &gore_cuts, mid, out, si_of);
             let mut gap = 0.0;
             let mut dd = COVER_OUT_M + TWIN_STEP_M;
             while dd <= TWIN_M + r_self + WIDEN_MAX_M + 1e-9 {
@@ -565,7 +568,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
                     let st2 = &net.strokes[sj];
                     let (s2, _o) = st2.line.project(q, 0.0, st2.len());
                     absf(dot(dir, st2.line.at(s2).1)) >= TWIN_PAR_COS
-                        && dd <= TWIN_M + r_self + widen_out(&net, &sboxes, q, [-out[0], -out[1]], sj) + 1e-9
+                        && dd <= TWIN_M + r_self + widen_out(&net, &sboxes, &gore_cuts, q, [-out[0], -out[1]], sj) + 1e-9
                 });
                 if hit { gap = dd; break; }
                 dd += TWIN_STEP_M;
@@ -651,7 +654,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
         // (a strip's width per edge: half the gap to a twin deck; else STRIP_W past the map's paved half width from its
         // line where the faces end short of it (a carriageway's lanes on its line, its shoulders apart): the slab and
         // parapet as wide as the map's road, as today's decks)
-        let reach = |i: usize, e: usize| -> f64 { widen_out(&net, &sboxes, p[i], rn[e], _sis[e]) };
+        let reach = |i: usize, e: usize| -> f64 { widen_out(&net, &sboxes, &gore_cuts, p[i], rn[e], _sis[e]) };
         // (M5: a widened strip stops short of any kept face it would reach (another deck at its height, a zone): one
         // owner per drivable point, never a strip lying on a neighbour's face)
         let clear = |e: usize, w: f64| -> f64 {
@@ -773,8 +776,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     out.fallback = fallback.into_iter().collect();
     let t4 = crate::cpu_now();
     out.json = format!(
-        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
-        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, out.mt.len(),
+        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"gore_cuts\":{},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
+        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, gore_cuts.len(), kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, out.mt.len(),
         (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t3 - t2) * 1e3, (t4 - t3) * 1e3, (t4 - t0) * 1e3);
     Ok(out)
 }
@@ -939,6 +942,34 @@ mod tests {
         assert!(absf(xmax_at(yl) - xmax_at(yr)) < 0.02);
         let file = encode_input_skewed(&place(false), Q, (4000.0, 2000.0), &[], &lines(), false, &sk);
         assert_eq!(&file[..8], b"RSDECK02");
+    }
+
+    /// A one-lane ramp's deck (b, 8.3 m) 4 m over a two-lane road beside it, their lines 9 m apart: its shoulder on that
+    /// side is drawn in, its lane and its other edge stay, and so does its whole width at both ends; 8 m over it, or
+    /// with that road 20 m off, nothing moves.
+    #[test]
+    fn a_ramps_shoulder_gives_way_over_the_road_beside_it() {
+        let run = |dy: f64, up: f64| {
+            let mut segs = place(false).segs;
+            segs.truncate(3);
+            for s in &mut segs { s.pave = 8.3; s.drive = 4.8; s.lanes = 1; s.dir = 1; s.cls_s = "motorway".into(); s.cls = 1; }
+            let mut y = seg("y", &[[-400.0, dy], [400.0, dy]], &[], None);
+            y.pave = 13.0; y.drive = 7.2; y.dir = 1; y.cls_s = "motorway".into(); y.cls = 1;
+            segs.push(y);
+            let ls = vec![DeckLine { feat: "b".into(), p: vec![[-40.0, 0.0, 10.0 + up], [40.0, 0.0, 10.0 + up]] }];
+            let o = build(&Place { segs, ..Default::default() }, Q, &g, &ls, Opts::default());
+            let top: Vec<[f64; 3]> = o.t.iter().zip(o.kind.iter()).filter(|(_, &k)| k <= K_STRIP)
+                .flat_map(|(t, _)| t.iter().map(|&i| o.v[i as usize])).collect();
+            let at = |x: f64| top.iter().filter(|p| absf(p[0] - x) < 1.0)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |m, p| (m.0.min(p[1]), m.1.max(p[1])));
+            (at(0.0), at(-39.5))
+        };
+        let (far, far_end) = run(20.0, 4.0);
+        let (cut, cut_end) = run(9.0, 4.0);
+        assert!(far.1 - cut.1 > 0.5, "{far:?} {cut:?}");
+        assert!(cut.1 > 1.5 && absf(cut.0 - far.0) < 0.05, "{far:?} {cut:?}");
+        assert!(absf(cut_end.1 - far_end.1) < 0.05, "{far_end:?} {cut_end:?}");
+        assert!(absf(run(9.0, 8.0).0.1 - far.1) < 0.05);
     }
 
     #[test]
