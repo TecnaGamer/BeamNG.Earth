@@ -864,31 +864,12 @@ pub fn tunnel_copy_groups<'py>(py: Python<'py>, fid: PyReadonlyArray1<'py, i64>,
         .into_iter().map(|v| v as i64).collect::<Vec<i64>>().into_pyarray(py)
 }
 
-/// (654, BNE_ROADSYS=surface) Side-by-side bores of an underwater tunnel held at one floor: the lower of the two at
-/// each station, eased back to each bore's own solved floor (its pinned portal) near its ends. subsea.profiles solves
-/// each bore's floor alone under its own ground line, so two bores beside each other came a few centimetres apart
-/// where their floors meet: 12-14 cm lips between Fort McHenry's bore floors 260-330 ft in from its west portal
-/// (2026-11-26). Modelled on the T1 record's twin rule (roadsys prof.rs twin_pairs: near parallel within cos_par,
-/// apart by at most their half widths + gap): a station of bore a is held by bore b where its nearest point on b's
-/// line lies inside b (not past its ends), the two run within cos_par of parallel and lie within half[a] + half[b] +
-/// gap of each other; held fully while the two solved floors differ by dz_full or less, not at all from dz_off (bores
-/// at two levels), smoothly between. The hold only lowers a floor (each bore's own floor is under its bounds, the
-/// lower of two is too), and a floor's change is eased in over ease_m from each of its ends (with ease_grade > 0, t1g:
-/// as long as the change near that end asks at that grade, at most ease_m; a portal keeps its pinned
-/// height; a joint with another part keeps its solved one). Iterated to a fixpoint (a row of bores: the lowest holds
-/// them all), every round from the last round's floors (Jacobi: the same answer in any order of the bores).
-/// xy: flat [x0, y0, ...] of every bore's samples, z their solved floors, s their arcs; starts: n + 1 offsets in
-/// samples; half: per bore its half width. Pure: comparisons, IEEE products, sums and sqrt only.
-#[allow(clippy::too_many_arguments)]
-pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64], gap: f64, cos_par: f64,
-                 dz_full: f64, dz_off: f64, ease_m: f64, ease_grade: f64, grow: f64, scale: Option<&[f64]>) -> Vec<f64> {
+/// Per station of every bore (xy, starts: twin_hold's), the bores running beside it (twin_hold's rule: its nearest point
+/// on the other bore inside that one, near parallel within cos_par, within half[a] + half[b] + gap): (segment k on that
+/// bore, its fraction t), in the bores' order.
+pub(crate) fn bores_beside(xy: &[f64], starts: &[usize], half: &[f64], gap: f64, cos_par: f64) -> Vec<Vec<(usize, f64)>> {
     let nb = half.len();
-    let np_ = z.len();
-    let out = z.to_vec();
-    if nb < 2 || starts.len() != nb + 1 || xy.len() != 2 * np_ || s.len() != np_ || starts[nb] != np_
-        || starts.windows(2).any(|w| w[1] < w[0]) {
-        return out;
-    }
+    let np_ = xy.len() / 2;
     let pt = |k: usize| [xy[2 * k], xy[2 * k + 1]];
     let mut chain_of = vec![0usize; np_];
     for b in 0..nb {
@@ -912,9 +893,7 @@ pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64
             }
         }
     }
-    let smooth = |x: f64| { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
-    // per station: the bores holding it, (segment k on that bore, its fraction t, weight by the floors' difference)
-    let mut held: Vec<Vec<(usize, f64, f64)>> = vec![Vec::new(); np_];
+    let mut near: Vec<Vec<(usize, f64)>> = vec![Vec::new(); np_];
     let mut cand: Vec<usize> = Vec::new();
     for a in 0..nb {
         let (i0, i1) = (starts[a], starts[a + 1]);
@@ -961,17 +940,59 @@ pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64
                 let (dx, dy) = (bb[0] - aa[0], bb[1] - aa[1]);
                 let l = (dx * dx + dy * dy).sqrt();
                 if ((ta[0] * dx + ta[1] * dy) / l).abs() < cos_par { continue; }
-                let zb = z[k] + t * (z[k + 1] - z[k]);
-                let dz = (z[g] - zb).abs();
-                let w = if dz <= dz_full { 1.0 } else if dz >= dz_off { 0.0 } else { smooth((dz_off - dz) / (dz_off - dz_full)) };
-                // (659, t1j: `scale` marks the tunnels' own samples (>= 0.5) on chains carried on along their
-                // approaches: an approach's station is held only by another chain's tunnel beside it (portals
-                // staggered along the road: one surface across the row there), not by another approach)
-                if let Some(sc) = scale {
-                    if sc.len() == np_ && sc[g] < 0.5 && !(sc[k] >= 0.5 && sc[k + 1] >= 0.5) { continue; }
-                }
-                if w > 0.0 { held[g].push((k, t, w)); }
+                near[g].push((k, t));
             }
+        }
+    }
+    near
+}
+
+/// (654, BNE_ROADSYS=surface) Side-by-side bores of an underwater tunnel held at one floor: the lower of the two at
+/// each station, eased back to each bore's own solved floor (its pinned portal) near its ends. subsea.profiles solves
+/// each bore's floor alone under its own ground line, so two bores beside each other came a few centimetres apart
+/// where their floors meet: 12-14 cm lips between Fort McHenry's bore floors 260-330 ft in from its west portal
+/// (2026-11-26). Modelled on the T1 record's twin rule (roadsys prof.rs twin_pairs: near parallel within cos_par,
+/// apart by at most their half widths + gap): a station of bore a is held by bore b where its nearest point on b's
+/// line lies inside b (not past its ends), the two run within cos_par of parallel and lie within half[a] + half[b] +
+/// gap of each other; held fully while the two solved floors differ by dz_full or less, not at all from dz_off (bores
+/// at two levels), smoothly between. The hold only lowers a floor (each bore's own floor is under its bounds, the
+/// lower of two is too), and a floor's change is eased in over ease_m from each of its ends (with ease_grade > 0, t1g:
+/// as long as the change near that end asks at that grade, at most ease_m; a portal keeps its pinned
+/// height; a joint with another part keeps its solved one). Iterated to a fixpoint (a row of bores: the lowest holds
+/// them all), every round from the last round's floors (Jacobi: the same answer in any order of the bores).
+/// xy: flat [x0, y0, ...] of every bore's samples, z their solved floors, s their arcs; starts: n + 1 offsets in
+/// samples; half: per bore its half width. Pure: comparisons, IEEE products, sums and sqrt only.
+#[allow(clippy::too_many_arguments)]
+pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64], gap: f64, cos_par: f64,
+                 dz_full: f64, dz_off: f64, ease_m: f64, ease_grade: f64, grow: f64, scale: Option<&[f64]>) -> Vec<f64> {
+    let nb = half.len();
+    let np_ = z.len();
+    let out = z.to_vec();
+    if nb < 2 || starts.len() != nb + 1 || xy.len() != 2 * np_ || s.len() != np_ || starts[nb] != np_
+        || starts.windows(2).any(|w| w[1] < w[0]) {
+        return out;
+    }
+    let mut chain_of = vec![0usize; np_];
+    for b in 0..nb {
+        for c in &mut chain_of[starts[b]..starts[b + 1]] {
+            *c = b;
+        }
+    }
+    let smooth = |x: f64| { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+    // per station: the bores holding it, (segment k on that bore, its fraction t, weight by the floors' difference)
+    let mut held: Vec<Vec<(usize, f64, f64)>> = vec![Vec::new(); np_];
+    for (g, near) in bores_beside(xy, starts, half, gap, cos_par).into_iter().enumerate() {
+        for (k, t) in near {
+            let zb = z[k] + t * (z[k + 1] - z[k]);
+            let dz = (z[g] - zb).abs();
+            let w = if dz <= dz_full { 1.0 } else if dz >= dz_off { 0.0 } else { smooth((dz_off - dz) / (dz_off - dz_full)) };
+            // (659, t1j: `scale` marks the tunnels' own samples (>= 0.5) on chains carried on along their
+            // approaches: an approach's station is held only by another chain's tunnel beside it (portals
+            // staggered along the road: one surface across the row there), not by another approach)
+            if let Some(sc) = scale {
+                if sc.len() == np_ && sc[g] < 0.5 && !(sc[k] >= 0.5 && sc[k + 1] >= 0.5) { continue; }
+            }
+            if w > 0.0 { held[g].push((k, t, w)); }
         }
     }
     if held.iter().all(|h| h.is_empty()) {

@@ -1155,6 +1155,41 @@ class ChainPins(unittest.TestCase):
         self.assertEqual(int(kinds[-1]), 2, "deep in the hill at the joint: the tube goes on")
 
 
+class LevelBores(unittest.TestCase):
+    """(BNE_ROADSYS=surface) Two carriageways side by side in one tube lie at one height (TunnelProfiles._level_bores):
+    each bore's floor followed its own portals, so the Milchbucktunnel's two one-way roads lay up to 2.8 m apart in the
+    one tube they share (GitHub #1535)."""
+
+    def floors(self, surface, drop, apart=9.0, cls="trunk"):
+        import geodesy
+        import roadsys
+        t = roads.TunnelProfiles(geodesy.EnuFrame(46.6, 8.6), lambda key: None, None)
+        gfn = lambda xy: hill(xy) - np.where(np.asarray(xy)[:, 1] > apart / 2, drop, 0.0)       # noqa: E731
+        t._ends_ground = gfn
+        spec = Spec(8.0, "paved", False, cls)
+        a, b = line(0.0, 1000.0), line(0.0, 1000.0, y=apart)
+        pool = {("A", 0): (spec, a, 8.6, -1.0, len(a), ""), ("B", 0): (spec, b, 8.6, -1.0, len(b), "")}
+        laid = {k: t._dry_floor(k, pool, {}, gfn, {}) for k in pool}
+        if surface:
+            t._level_bores(laid, pool)
+        return laid[("A", 0)][3], laid[("B", 0)][3]
+
+    def test_side_by_side_bores_share_the_lower_floor(self):
+        a0, b0 = self.floors(False, 2.0)
+        self.assertGreater(float(np.abs(a0 - b0)[35:-35].max()), 1.5)
+        a, b = self.floors(True, 2.0)
+        self.assertLess(float(np.abs(a - b)[35:-35].max()), 0.05)
+        np.testing.assert_allclose(b, b0, atol=0.05)                    # (the lower one stays)
+        self.assertAlmostEqual(a[0], a0[0], places=3)                   # (each portal at its own ground)
+        self.assertAlmostEqual(a[-1], a0[-1], places=3)
+        self.assertLess(float(np.abs(np.diff(a)).max()) / 4.0, 0.04)    # (no step where it comes down)
+
+    def test_two_levels_bores_apart_and_service_roads_stay_as_they_are(self):
+        for case in ((5.0, 9.0), (2.0, 30.0), (2.0, 9.0, "service")):
+            for z0, z in zip(self.floors(False, *case), self.floors(True, *case)):
+                np.testing.assert_allclose(z, z0, atol=1e-9)
+
+
 class CanonicalPool(unittest.TestCase):
     """One tunnel network, the same parts whichever cell asked for it (TunnelProfiles._resolve): two map cells hold
     copies of one part whose coordinates differ (each cell's tile quantises them: I-395's copies 0.33 m apart), and the
