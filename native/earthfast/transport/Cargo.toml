@@ -1,0 +1,12 @@
+[package]
+name = "earth-transport"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "BeamNG.Earth game connections, frame queues and session recordings"
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["std"] }
+serde_json = { version = "1", features = ["raw_value"] }
+zstd = { version = "0.13", default-features = false }

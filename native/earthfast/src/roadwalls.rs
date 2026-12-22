@@ -16,7 +16,7 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2}
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyTuple};
 
-use crate::dm::Dm;
+use crate::devctx::pairwise;
 
 const MAX_THREADS: usize = 8;
 const PAR_MIN: usize = 48;              // roads: fewer are measured on the calling thread
@@ -51,83 +51,7 @@ pub(crate) fn par_map<T: Send, F: Fn(usize) -> T + Sync>(n: usize, min_n: usize,
     parts.into_iter().flat_map(|p| p.1).collect()
 }
 
-/// mapcells.tile_xy for one point: fractional Web-Mercator tile coordinates at n tiles per axis.
-#[inline]
-fn tile_xy(lat: f64, lon: f64, n: f64) -> (f64, f64) {
-    const MAX_LAT: f64 = 85.0511287798066;
-    // (np.clip: a NaN stays NaN)
-    let lat = if lat < -MAX_LAT { -MAX_LAT } else if lat > MAX_LAT { MAX_LAT } else { lat };
-    let x = (lon / 360.0 + 0.5) * n;
-    let y = (0.5 - lat.to_radians().dtan().dasinh() / (2.0 * std::f64::consts::PI)) * n;
-    (x, y)
-}
-
-/// roadwidth.RoadWidths._near_walls' cells of one road (lon, lat of its points): the cells within pad of its points
-/// every near_step m along it, sorted as their 'z/x/y' strings sort. None for a road the Python code decides
-/// (a coordinate that is not finite, fewer than one point).
-fn near_cells(lon: &[f64], lat: &[f64], near_step: f64, dlat: f64, z: u32) -> Option<Vec<(i64, i64)>> {
-    let k = lon.len();
-    if k == 0 || lon.iter().chain(lat.iter()).any(|v| !v.is_finite()) {
-        return None;
-    }
-    // s: the arc length, as hypot(dlat * 111320, dlon * 111320 * cos(lat))
-    let mut s = Vec::with_capacity(k);
-    s.push(0.0f64);
-    for i in 1..k {
-        let a = (lat[i] - lat[i - 1]) * 111320.0;
-        let b = (lon[i] - lon[i - 1]) * 111320.0 * lat[i - 1].to_radians().dcos();
-        s.push(s[i - 1] + a.dhypot(b));
-    }
-    let total = s[k - 1];
-    if !total.is_finite() {
-        return None;
-    }
-    // t = r_[arange(0, total, near_step), total], or one zero
-    let mut t: Vec<f64> = Vec::new();
-    if total > 0.0 {
-        let cnt = (total / near_step).ceil().max(0.0) as usize;
-        for i in 0..cnt {
-            t.push(i as f64 * near_step);
-        }
-        t.push(total);
-    } else {
-        t.push(0.0);
-    }
-    let la: Vec<f64> = t.iter().map(|&x| crate::np_interp(x, &s, lat)).collect();
-    let lo: Vec<f64> = t.iter().map(|&x| crate::np_interp(x, &s, lon)).collect();
-    let mean = crate::devctx::pairwise(&la) / la.len() as f64;
-    let c = mean.to_radians().dcos();
-    let dlon = dlat / if c > 0.05 { c } else { 0.05 };
-    let n = 1i64 << z;
-    #[allow(clippy::disallowed_methods)] // powi: 2^z is exact (a power of two) whatever computes it
-    let nf = (2.0f64).powi(z as i32);
-    let mut keys: Vec<(i64, i64)> = Vec::new();
-    for (&la, &lo) in la.iter().zip(lo.iter()) {
-        let (x0, y1) = tile_xy(la - dlat, lo - dlon, nf);
-        let (x1, y0) = tile_xy(la + dlat, lo + dlon, nf);
-        if !(x0.is_finite() && x1.is_finite() && y0.is_finite() && y1.is_finite()) {
-            return None;
-        }
-        let (ix0, ix1) = (x0.floor() as i64, x1.floor() as i64);
-        let iy0 = (y0.floor() as i64).clamp(0, n - 1);
-        let iy1 = (y1.floor() as i64).clamp(0, n - 1);
-        if ix1 - ix0 > 64 || iy1 - iy0 > 64 {
-            return None;
-        }
-        for ix in ix0..=ix1 {
-            for iy in iy0..=iy1 {
-                let key = (ix.rem_euclid(n), iy);
-                if !keys.contains(&key) {
-                    keys.push(key);
-                }
-            }
-        }
-    }
-    // sorted(keys, key=str): 'z/x/y' as text
-    let mut named: Vec<(String, (i64, i64))> = keys.into_iter().map(|k| (format!("{}/{}/{}", z, k.0, k.1), k)).collect();
-    named.sort();
-    Some(named.into_iter().map(|p| p.1).collect())
-}
+mod near;
 
 /// The cells of every road: (cells (K, 2) x y, off (R + 1,), ok (R,)) of the roads lonlat[off[r]..off[r + 1]]
 /// ((N, 2) lon lat): road r's cells cells[coff[r]..coff[r + 1]] in roadwidth's order (the first one's frame is the
@@ -148,27 +72,58 @@ pub fn road_near_cells<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>,
         || !(near_step > 0.0) || z > 30 {
         return Err(bad("offsets"));
     }
-    let lon: Vec<f64> = ll.column(0).iter().copied().collect();
-    let lat: Vec<f64> = ll.column(1).iter().copied().collect();
+    // Snapshot the coordinates before releasing the GIL. Interleave
+    // them once so both contiguous and strided arrays use the same kernel.
+    let points: Vec<[f64; 2]> = if let Some(v) = ll.as_slice() {
+        v.as_chunks::<2>().0.to_vec()
+    } else {
+        ll.outer_iter().map(|row| [row[0], row[1]]).collect()
+    };
     let nr = off.len() - 1;
-    let got = py.detach(|| {
-        par_map(nr, PAR_MIN * 4, |r| {
-            let (a, b) = (off[r] as usize, off[r + 1] as usize);
-            near_cells(&lon[a..b], &lat[a..b], near_step, dlat, z)
+    // Keep contiguous results per batch instead of retaining a heap
+    // allocation per road. Preserve the input order when joining batches.
+    let mut parts = py.detach(|| {
+        let batch = if nr < PAR_MIN * 4 || std::thread::available_parallelism().is_ok_and(|n| n.get() == 1) {
+            nr.max(1)
+        } else {
+            nr.div_ceil(MAX_THREADS * 8)
+        };
+        par_map(nr.div_ceil(batch), 1, |i| {
+            let first = i * batch;
+            let end = (first + batch).min(nr);
+            let mut cells = Vec::with_capacity(2 * (end - first));
+            let mut offsets = Vec::with_capacity(end - first + 1);
+            let mut ok = Vec::with_capacity(end - first);
+            offsets.push(0i64);
+            for bounds in off[first..=end].windows(2) {
+                let line = &points[bounds[0] as usize..bounds[1] as usize];
+                let got = near::near_cells_with(line, near_step, dlat, z);
+                ok.push(got.is_some());
+                for (x, y) in got.unwrap_or_default() {
+                    cells.extend([x, y]);
+                }
+                offsets.push((cells.len() / 2) as i64);
+            }
+            (cells, offsets, ok)
         })
     });
-    let mut cells = Vec::new();
-    let mut coff = Vec::with_capacity(nr + 1);
-    let mut ok = Vec::with_capacity(nr);
-    coff.push(0i64);
-    for g in got {
-        ok.push(g.is_some());
-        for (x, y) in g.unwrap_or_default() {
-            cells.push(x);
-            cells.push(y);
+    drop(points);
+    let (cells, coff, ok) = if parts.len() == 1 {
+        parts.pop().unwrap()
+    } else {
+        let size: usize = parts.iter().map(|p| p.0.len()).sum();
+        let mut cells = Vec::with_capacity(size);
+        let mut coff = Vec::with_capacity(nr + 1);
+        let mut ok = Vec::with_capacity(nr);
+        coff.push(0i64);
+        for (part, offsets, flags) in parts {
+            let base = (cells.len() / 2) as i64;
+            cells.extend(part);
+            coff.extend(offsets.into_iter().skip(1).map(|v| base + v));
+            ok.extend(flags);
         }
-        coff.push((cells.len() / 2) as i64);
-    }
+        (cells, coff, ok)
+    };
     let n = cells.len() / 2;
     let arr = numpy::ndarray::Array2::from_shape_vec((n, 2), cells).map_err(|e| bad(&e.to_string()))?;
     Ok((arr.into_pyarray(py), coff.into_pyarray(py), ok.into_pyarray(py)))
