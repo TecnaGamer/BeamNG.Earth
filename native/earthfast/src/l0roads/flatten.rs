@@ -294,6 +294,80 @@ fn nearest(p: &[[f64; 2]], cum: &[f64], x: f64, y: f64) -> (f64, f64) {
     best
 }
 
+// Project expanded road boxes onto 32 bins of each grid axis. Intersect
+// two bitsets per endpoint before the exact distance test. Bit positions
+// follow live order, including when off-grid roads were skipped, so ties
+// are resolved exactly as in the small-layer scan.
+struct Junctions {
+    origin: [f64; 2],
+    scale: [f64; 2],
+    words: usize,
+    bits: Vec<u64>,
+}
+
+impl Junctions {
+    const BINS: usize = 32;
+
+    fn bin(&self, axis: usize, value: f64) -> usize {
+        // Saturation sends off-grid ends and boxes to their edge bins.
+        let pos = ((value - self.origin[axis]) * self.scale[axis]) as usize;
+        axis * Self::BINS + pos.min(Self::BINS - 1)
+    }
+
+    fn new(
+        live: &[usize],
+        roads: &[Road],
+        boxes: &[[f64; 4]],
+        settings: Settings,
+        size: [usize; 2],
+    ) -> Option<Self> {
+        if live.len() <= 128
+            || !settings.join_reach.is_finite()
+            || !settings.x0.is_finite()
+            || !settings.y0.is_finite()
+            || !settings.sq.is_finite()
+        {
+            return None;
+        }
+        let words = live.len().div_ceil(64);
+        let mut index = Self {
+            origin: [settings.x0, settings.y0],
+            scale: size.map(|n| Self::BINS as f64 / (n as f64 * settings.sq)),
+            words,
+            bits: vec![0; words * Self::BINS * 2],
+        };
+        for (i, &j) in live.iter().enumerate() {
+            let r = roads[j].core + settings.join_reach;
+            let b = boxes[j];
+            for axis in 0..2 {
+                let lo = index.bin(axis, b[axis] - r);
+                let hi = index.bin(axis, b[axis + 2] + r);
+                for bin in lo..=hi {
+                    index.bits[bin * words + i / 64] |= 1 << (i % 64);
+                }
+            }
+        }
+        Some(index)
+    }
+
+    fn select<'a>(&self, q: [f64; 2], live: &'a [usize], out: &'a mut Vec<usize>) -> &'a [usize] {
+        if !q[0].is_finite() || !q[1].is_finite() {
+            return live;
+        }
+        out.clear();
+        let x = self.bin(0, q[0]) * self.words;
+        let y = self.bin(1, q[1]) * self.words;
+        for i in 0..self.words {
+            let mut matches = self.bits[x + i] & self.bits[y + i];
+            while matches != 0 {
+                out.push(live[i * 64 + matches.trailing_zeros() as usize]);
+                matches &= matches - 1;
+            }
+        }
+        out
+    }
+}
+
 /// Flatten south-first row-major heights in place. The result reports
 /// changed samples, maximum absolute change in metres and ends joined.
 pub fn flatten(
@@ -385,6 +459,8 @@ pub fn flatten(
             .unwrap_or(std::cmp::Ordering::Equal)
             .then(a.cmp(&b))
     });
+    let index = Junctions::new(&live, roads, &boxes, settings, [nx, ny]);
+    let mut nearby = Vec::new();
     let mut joined = 0usize;
     for &k in &by_rank {
         let total = *cums[k].last().unwrap();
@@ -398,7 +474,11 @@ pub fn flatten(
                 roads[k].points[roads[k].points.len() - 1]
             };
             let mut best: Option<(f64, f64, usize, f64)> = None; // (rank, distance, road, its height there)
-            for &j in &live {
+            let candidates = match &index {
+                Some(ix) => ix.select(q, &live, &mut nearby),
+                None => &live,
+            };
+            for &j in candidates {
                 if j == k || roads[j].rank < roads[k].rank {
                     continue;
                 }
@@ -497,6 +577,7 @@ pub fn flatten(
             joined += 1;
         }
     }
+    drop((index, nearby, by_rank));
     // the corridors raster, the roads by rank, lowest first: each rank's roads blended among themselves (weights
     // a^2), then laid over what the lower ranks made by their ease a
     let mut order = live;
@@ -507,133 +588,163 @@ pub fn flatten(
             .unwrap_or(std::cmp::Ordering::Equal)
             .then(a.cmp(&b))
     });
-    let mut sw = vec![0.0f64; nx * ny];
-    let mut swh = vec![0.0f64; nx * ny];
-    let mut amax = vec![0.0f32; nx * ny];
+    // A sample only depends on its own accumulators until the final
+    // blur. Preserve source order within each rank, but recycle the
+    // three working planes after each band instead of after a full grid.
+    const ROWS: usize = 128;
+    let band_size = nx * ny.min(ROWS);
+    let mut sw = vec![0.0f64; band_size];
+    let mut swh = vec![0.0f64; band_size];
+    let mut amax = vec![0.0f32; band_size];
     let mut tgt = vec![0.0f64; nx * ny]; // the target height so far
     let mut alpha = vec![0.0f32; nx * ny]; // how much of it the ground takes (0: untouched)
     let mut touched: Vec<usize> = Vec::new();
-    let mut g = 0usize;
-    while g < order.len() {
-        let mut g_end = g + 1;
-        while g_end < order.len() && roads[order[g_end]].rank == roads[order[g]].rank {
-            g_end += 1;
-        }
-        touched.clear();
-        for &k in &order[g..g_end] {
-            let p = &roads[k].points;
-            let reach = roads[k].core + t_max;
-            let (st, prof) = (&profs[k].0, &profs[k].1);
-            let cum = &cums[k];
-            for i in 0..p.len() - 1 {
-                let (ax, ay, bx, by) = (p[i][0], p[i][1], p[i + 1][0], p[i + 1][1]);
-                let (dx, dy) = (bx - ax, by - ay);
-                let l2 = dx * dx + dy * dy;
-                let (sa, l) = (cum[i], cum[i + 1] - cum[i]);
-                let cmin = (((ax.min(bx) - reach - x0) / sq).floor() as i64).max(0);
-                let cmax = (((ax.max(bx) + reach - x0) / sq).ceil() as i64).min(nx as i64 - 1);
-                let rmin = (((ay.min(by) - reach - y0) / sq).floor() as i64).max(0);
-                let rmax = (((ay.max(by) + reach - y0) / sq).ceil() as i64).min(ny as i64 - 1);
-                if cmin > cmax || rmin > rmax {
+    for bottom in (0..ny).step_by(ROWS) {
+        let top = (bottom + ROWS).min(ny) - 1;
+        let offset = bottom * nx;
+        let mut g = 0usize;
+        while g < order.len() {
+            let mut g_end = g + 1;
+            while g_end < order.len() && roads[order[g_end]].rank == roads[order[g]].rank {
+                g_end += 1;
+            }
+            touched.clear();
+            for &k in &order[g..g_end] {
+                let p = &roads[k].points;
+                let reach = roads[k].core + t_max;
+                let b = boxes[k];
+                if ((b[3] + reach - y0) / sq).ceil() < bottom as f64
+                    || ((b[1] - reach - y0) / sq).floor() > top as f64
+                {
                     continue;
                 }
-                for r in rmin..=rmax {
-                    let py_ = y0 + r as f64 * sq;
-                    for c in cmin..=cmax {
-                        let px = x0 + c as f64 * sq;
-                        let (qx, qy) = (px - ax, py_ - ay);
-                        let t = if l2 > 1e-12 {
-                            ((qx * dx + qy * dy) / l2).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        let (ex, ey) = (qx - t * dx, qy - t * dy);
-                        let d2 = ex * ex + ey * ey;
-                        if d2 > reach * reach {
-                            continue;
-                        }
-                        let d = d2.sqrt();
-                        let h = at(st, prof, sa + t * l); // the profile at the foot of the perpendicular
-                        if !h.is_finite() {
-                            continue;
-                        }
-                        let idx = r as usize * nx + c as usize;
-                        let z0 = u[idx];
-                        let a = if d <= roads[k].core {
-                            1.0
-                        } else {
-                            if t_min.is_nan() || t_max.is_nan() || t_min > t_max {
-                                return Err("l0_flatten: invalid transition bounds");
-                            }
-                            let tw = (slope_run * (h - z0).abs()).clamp(t_min, t_max);
-                            let e = (d - roads[k].core) / tw;
-                            if e >= 1.0 {
+                let (st, prof) = (&profs[k].0, &profs[k].1);
+                let cum = &cums[k];
+                for i in 0..p.len() - 1 {
+                    let (ax, ay, bx, by) = (p[i][0], p[i][1], p[i + 1][0], p[i + 1][1]);
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let l2 = dx * dx + dy * dy;
+                    let (sa, l) = (cum[i], cum[i + 1] - cum[i]);
+                    let cmin = (((ax.min(bx) - reach - x0) / sq).floor() as i64).max(0);
+                    let cmax = (((ax.max(bx) + reach - x0) / sq).ceil() as i64).min(nx as i64 - 1);
+                    let rmin = (((ay.min(by) - reach - y0) / sq).floor() as i64).max(bottom as i64);
+                    let rmax = (((ay.max(by) + reach - y0) / sq).ceil() as i64).min(top as i64);
+                    if cmin > cmax || rmin > rmax {
+                        continue;
+                    }
+                    for r in rmin..=rmax {
+                        let py_ = y0 + r as f64 * sq;
+                        for c in cmin..=cmax {
+                            let px = x0 + c as f64 * sq;
+                            let (qx, qy) = (px - ax, py_ - ay);
+                            let t = if l2 > 1e-12 {
+                                ((qx * dx + qy * dy) / l2).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let (ex, ey) = (qx - t * dx, qy - t * dy);
+                            let d2 = ex * ex + ey * ey;
+                            if d2 > reach * reach {
                                 continue;
                             }
-                            1.0 - smoothstep(e)
-                        };
-                        if sw[idx] == 0.0 {
-                            touched.push(idx);
-                        }
-                        let w = (a * a / (1.0 + libm::pow(d / blend_r, blend_pow))).max(1e-12);
-                        sw[idx] += w;
-                        swh[idx] += w * h;
-                        if a as f32 > amax[idx] {
-                            amax[idx] = a as f32;
+                            let d = d2.sqrt();
+                            let h = at(st, prof, sa + t * l); // the profile at the foot of the perpendicular
+                            if !h.is_finite() {
+                                continue;
+                            }
+                            let idx = r as usize * nx + c as usize;
+                            let z0 = u[idx];
+                            let a = if d <= roads[k].core {
+                                1.0
+                            } else {
+                                if t_min.is_nan() || t_max.is_nan() || t_min > t_max {
+                                    return Err("l0_flatten: invalid transition bounds");
+                                }
+                                let tw = (slope_run * (h - z0).abs()).clamp(t_min, t_max);
+                                let e = (d - roads[k].core) / tw;
+                                if e >= 1.0 {
+                                    continue;
+                                }
+                                1.0 - smoothstep(e)
+                            };
+                            let idx = idx - offset;
+                            if sw[idx] == 0.0 {
+                                touched.push(idx);
+                            }
+                            let w = (a * a / (1.0 + libm::pow(d / blend_r, blend_pow))).max(1e-12);
+                            sw[idx] += w;
+                            swh[idx] += w * h;
+                            if a as f32 > amax[idx] {
+                                amax[idx] = a as f32;
+                            }
                         }
                     }
                 }
             }
-        }
-        for &idx in &touched {
-            let h = swh[idx] / sw[idx];
-            let a = amax[idx];
-            if alpha[idx] <= 0.0 {
-                tgt[idx] = h;
-                alpha[idx] = a;
-            } else {
-                tgt[idx] += a as f64 * (h - tgt[idx]);
-                if a > alpha[idx] {
+            for &local in &touched {
+                let idx = offset + local;
+                let h = swh[local] / sw[local];
+                let a = amax[local];
+                if alpha[idx] <= 0.0 {
+                    tgt[idx] = h;
                     alpha[idx] = a;
+                } else {
+                    tgt[idx] += a as f64 * (h - tgt[idx]);
+                    if a > alpha[idx] {
+                        alpha[idx] = a;
+                    }
                 }
+                sw[local] = 0.0;
+                swh[local] = 0.0;
+                amax[local] = 0.0;
             }
-            sw[idx] = 0.0;
-            swh[idx] = 0.0;
-            amax[idx] = 0.0;
+            g = g_end;
         }
-        g = g_end;
     }
+    drop((swh, amax, touched, order, boxes, profs, cums));
     // the target and its share rounded over blur_m (a Gaussian, normalised by the share): the rank overlays and
     // junction edges left kinks in the carriageways (a grade change in a metre), now a curve over a few metres;
     // a flat cross-section stays flat and the ground's own bumps do not come back (only the target is blurred)
-    drop(amax);
-    drop(touched);
     if blur_m > 0.0 {
         // three box passes of 2h + 1 samples a way (~ a Gaussian of blur_m, O(1) a sample whatever its width)
         let h = (((4.0 * square(blur_m / sq) + 1.0).sqrt() - 1.0) / 2.0)
             .round()
             .max(1.0) as usize;
-        // The rank loop cleared every touched weight. These buffers
-        // are all zero, ready for the weighted blur without a fill.
-        let (mut at_, mut a_) = (swh, sw);
+        // Blur the weights first so the original target is only needed
+        // at samples whose normalizer is too small to divide by. Reuse
+        // the target plane for the numerator. Never blur the input DEM.
+        let mut line = Vec::new();
+        let mut blur = |values: &mut [f64]| {
+            for _ in 0..3 {
+                box_rows(values, nx, ny, h, &mut line);
+                box_cols(values, nx, ny, h, &mut line);
+            }
+        };
+        sw.resize(nx * ny, 0.);
+        for (weight, &share) in sw.iter_mut().zip(&alpha) {
+            *weight = f64::from(share);
+        }
+        blur(&mut sw);
+        let mut original = Vec::new();
         for idx in 0..nx * ny {
-            if alpha[idx] > 0.0 {
-                a_[idx] = alpha[idx] as f64;
-                at_[idx] = a_[idx] * tgt[idx];
+            if alpha[idx] > 0. {
+                if sw[idx] <= 1e-12 {
+                    original.push(tgt[idx]);
+                }
+                tgt[idx] *= f64::from(alpha[idx]);
+            } else {
+                tgt[idx] = 0.;
             }
         }
-        let mut line = Vec::new();
-        for _ in 0..3 {
-            box_rows(&mut at_, nx, ny, h, &mut line);
-            box_rows(&mut a_, nx, ny, h, &mut line);
-            box_cols(&mut at_, nx, ny, h, &mut line);
-            box_cols(&mut a_, nx, ny, h, &mut line);
-        }
-        // (only where the roads reach, the share itself unblurred: blurred, it would spread the flattening past
-        // the ease)
+        blur(&mut tgt);
+        let mut saved = original.into_iter();
         for idx in 0..nx * ny {
-            if alpha[idx] > 0.0 && a_[idx] > 1e-12 {
-                tgt[idx] = at_[idx] / a_[idx];
+            if alpha[idx] > 0. {
+                if sw[idx] <= 1e-12 {
+                    tgt[idx] = saved.next().unwrap();
+                } else {
+                    tgt[idx] /= sw[idx];
+                }
             }
         }
     }
@@ -711,6 +822,42 @@ mod tests {
         (0..ny * nx)
             .map(|i| ((3 * (i % nx) + 7 * (i / nx) + (i * 137 + 3) % 31) as f64 - 11.) / 128.)
             .collect()
+    }
+
+    #[test]
+    fn indexed_junctions_preserve_order_and_inclusive_edges() {
+        let s = settings((87, 128), 1., 0.);
+        let mut boxes = Vec::new();
+        let mut roads = Vec::new();
+        let mut live = Vec::new();
+        for j in 0..341 {
+            let x = (j % 27) as f64 * 8. - 100.;
+            let y = ((17 * j) % 153) as f64 - 80.;
+            boxes.push([x, y, x + 23., y + 11.]);
+            roads.push(Road {
+                points: vec![],
+                core: 5.,
+                sigma: 4.,
+                median_m: 0.,
+                rank: 1.,
+            });
+            if j % 4 != 0 {
+                live.push(j);
+            }
+        }
+        assert!(Junctions::new(&live[..128], &roads, &boxes, s, [128, 87]).is_none());
+        let ix = Junctions::new(&live, &roads, &boxes, s, [128, 87]).unwrap();
+        let mut out = Vec::new();
+        for &[x, y, u, v] in &boxes {
+            for q in [[x - 8., y - 8.], [u + 8., v + 8.], [x, y], [u, v]] {
+                let inside = |&&j: &&usize| {
+                    let b = boxes[j];
+                    q[0] >= b[0] - 8. && q[0] <= b[2] + 8. && q[1] >= b[1] - 8. && q[1] <= b[3] + 8.
+                };
+                let got = ix.select(q, &live, &mut out);
+                assert!(got.iter().filter(inside).eq(live.iter().filter(inside)));
+            }
+        }
     }
 
     #[test]

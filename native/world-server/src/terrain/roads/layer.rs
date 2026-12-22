@@ -400,6 +400,32 @@ impl Prepared<'_> {
         })
     }
 
+    /// Add this layer in source order, keeping the original lines alive
+    /// across blocks. Use the existing level spans or pass refined ones.
+    pub fn append_preview<'a>(
+        &'a self,
+        preview: &mut super::preview::Preview<'a>,
+        ground: &[Option<specs::Ground<'_>>],
+        refined: Option<&[Vec<Span>]>,
+    ) -> Result<(), &'static str> {
+        let spans = refined.unwrap_or(&self.spans);
+        if ground.len() != self.input.rows.len() || spans.len() != ground.len() {
+            return Err("preview columns differ in length");
+        }
+        preview.append(|preview| {
+            for ((row, spec), ranges) in self.input.rows.iter().zip(ground).zip(spans) {
+                let Some(g) = spec else { continue };
+                let rings = if row.single {
+                    std::slice::from_ref(&row.points)
+                } else {
+                    row.rings
+                };
+                preview.push(row.id, rings, ranges, &g.spec.corridor())?;
+            }
+            Ok(())
+        })
+    }
+
     /// Isolated layer, e.g. a local map without a cell provider.
     pub fn ground(
         &self,
@@ -479,6 +505,11 @@ mod tests {
         assert_eq!(p.spans[0][0].kind, Kind::Bridge);
         let ground = p.ground(specs::Options::default(), None).unwrap();
         assert!(ground[0].is_none() && ground[1].is_none());
+        let mut preview = super::super::preview::Preview::default();
+        assert!(p.append_preview(&mut preview, &ground, Some(&[])).is_err());
+        assert!(preview.is_empty());
+        p.append_preview(&mut preview, &ground, None).unwrap();
+        assert!(!preview.is_empty());
         let cycle = ground[2].unwrap().spec;
         assert_eq!(cycle.corridor().sides, Some(true));
         let f = p.features();

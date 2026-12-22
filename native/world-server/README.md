@@ -48,7 +48,17 @@ The field evaluator accepts fully normalised coefficients through the Tables tra
 
 `policy::Policy` supplies the smoothing, shoulder width, junction priority and profile settings for each road. An absent street context and an explicit street with no attached sidewalk have different effects. Set the typed fields from startup configuration and skip the call when provisional roads are disabled. `flatten_grid` operates on the original south-first heights before surface classification and quantization. Use regular axes with equal positive spacing. No Python object crosses this API. The kernel is shared with the development extension via its Rust source file.
 
-This library does not load map cells, infer road widths or levels, schedule replacement blocks, or enable road rendering in the offline launcher. The provisional treatment does not replace the later graded road plans.
+### Grading a block from decoded map layers
+
+1. Build a `roads::layer::Input` from each decoded map cell. Keep the original row order, IDs and complete coordinates. Call `prepare` with the location lookup, or `prepare_with` to include home-cell lane evidence. Resolve `ground` with the block's urban cover provider. Hosts supplying neighbouring flow corrections and regional votes can use `ground_with`.
+2. Create a `roads::preview::Preview` for the active policy. Append each prepared layer with `append_preview` in source order. Use the map's level spans for a quick preview, or supply refined spans once available. A bad layer returns an error without retaining partial geometry. Retain the prepared layers while the preview borrows them.
+3. Call `terrain::resident::Tiles::preview_block` in the requested frame. The preview can be reused for adjacent blocks. Bounds and duplicate IDs are evaluated anew for each block. The returned statistics give the changed sample count, maximum change in metres and joined road ends. Empty previews take the regular streaming path. Nonempty previews keep one full unquantized height grid for sampling profiles and blend the roads before choosing the base and height quantum.
+
+The host supplies decoded map cells, decides when to replace provisional blocks and schedules the later graded road plans. This API alone does not enable roads in the offline launcher.
+
+### Measured widths
+
+The provisional path mirrors dev's unmeasured specifications. For detailed street geometry, use `Prepared::measured_cached` with a `wall_cache::Cache` and a source for missing building cells. Construct a separate cache for each map release, tile source and building selection policy. The budget covers resident segment and spatial index buffers. Active requests may retain evicted entries. Never persist a resolution with `complete == false`. A later request should retry the original map source. The optional disk store reads and writes only v4 wall arrays and reconstructs its index in memory.
 
 ### Bridge and tunnel tags
 
