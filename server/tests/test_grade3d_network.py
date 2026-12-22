@@ -303,16 +303,17 @@ def test_a_deck_landing_on_a_roads_middle_is_not_over_a_road_leaving_it_beside()
     assert _cleared(net) == []
 
 
-def test_two_roads_crossing_at_a_node_of_both_are_joined_there_whatever_their_levels():
-    # (Barcelona's bus depot: a floor mapped as layer 1, no bridge, crossing an aisle on its middle at a node of both:
-    # the map connects them there. A deck crossing a road with no node of both stays over it)
+def test_a_structure_and_a_ground_road_crossing_at_a_node_of_both_are_a_crossing_not_a_join():
+    # (#877: a shared map connector both lines pass through, one a structure at a level and the other on the ground, is
+    # an overpass crossing, not a junction: LA Pregerson's flyover ramp and the ground spur under it. A deck crossing a
+    # road with no node of both stays over it too)
     def mm(key, line, kind, level, at):
         return Member(key, np.asarray(line, np.float64), kind, "service", None, level, 3.0, None,
                       frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=3.0)
     aisle = mm("aisle", _line(-50, 0, 50, 0, 11), "ground", 0.0, [("a0", -50.0, 0.0), ("x", 0.0, 0.0), ("a1", 50.0, 0.0)])
     floor = mm("floor", _line(0, -50, 0, 50, 11), "deck", 1.0, [("f0", 0.0, -50.0), ("x", 0.0, 0.0), ("f1", 0.0, 50.0)])
     net = network.build([aisle, floor])
-    assert net.crossings == [] and len(net.joins) == 1
+    assert net.joins == [] and len(net.crossings) == 1
     linenet.reset()
     bridge = mm("bridge", _line(0, -50, 0, 50, 11), "deck", 1.0, [("b0", 0.0, -50.0), ("b1", 0.0, 50.0)])
     net = network.build([aisle, bridge])
