@@ -179,6 +179,16 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         pool.enable_window();
     }
     let service = Cached {
+        winter: env::var("BNE_WINTER").ok().and_then(|name| {
+            let roads = env::var("BNE_WINTER_ROADS").unwrap_or_default();
+            earth_world_host::world::winter::Preset::new(
+                &name.trim().to_ascii_lowercase(),
+                !matches!(
+                    roads.trim().to_ascii_lowercase().as_str(),
+                    "off" | "0" | "no" | "false"
+                ),
+            )
+        }),
         gravity: None,
         profile: std::path::absolute(profile)?,
         info,

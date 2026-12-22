@@ -21,6 +21,8 @@ pub mod leases;
 pub mod snow;
 #[path = "../../src/snowpack/calendar.rs"]
 mod snowpack;
+#[path = "../../src/snowroad/appearance.rs"]
+pub mod snowroad;
 pub mod streams;
 mod workers;
 pub mod weather;
