@@ -76,6 +76,15 @@ class EpicManifestTest(Tmp):
         self.write("G.txt", {"DisplayName": "BeamNG.drive", "InstallLocation": epic})
         self.assertEqual(GI.epic_installs(self.path("manifests")), [os.path.normpath(epic)])
 
+    def test_oversize_and_hidden_manifests_are_ignored_in_filename_order(self):
+        a, z = make_game(self.path("A")), make_game(self.path("Z"))
+        self.write("Z.item", {"InstallLocation": z, "LaunchExecutable": "BeamNG.drive.exe"})
+        data = {"InstallLocation": a, "MainGameAppName": "bEaMnG"}
+        self.write("B.item", None, raw=" " * GI.MANIFEST_MAX + json.dumps(data))
+        self.write("A.item", None, raw="\ufeff" + json.dumps(data))
+        self.write(".hidden.item", data)
+        self.assertEqual(GI.epic_installs(self.path("manifests")), [a, z])
+
     def test_deeply_nested_manifest_is_skipped(self):
         # (Codex review of ee11b37e: under MANIFEST_MAX, 100,000 nested arrays raised RecursionError out of json and
         # stopped every Windows start, a Steam copy's too)
@@ -128,6 +137,11 @@ class FindTest(Tmp):
         # rootpath before its other values, each folder once
         self.assertEqual([(i.root, i.store, i.source) for i in found],
                          [(epic_copy, "epic", "ini"), (steam_copy, "steam", "registry"), (own, "other", "registry")])
+
+    def test_epic_record_overrides_steam_store_but_keeps_the_first_source(self):
+        root = make_game(self.path("library", "steamapps", "common", "BeamNG.drive"))
+        found = GI.find_windows(saved=root, registry=[("rootpath", root)], manifest_dir=self.epic(root))
+        self.assertEqual(found, [GI.Install(root, "epic", "saved")])
 
     def test_saved_first_and_revalidated(self):
         a = make_game(self.path("A"))
