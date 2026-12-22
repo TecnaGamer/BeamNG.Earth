@@ -37,3 +37,7 @@ The Windows target check verifies compilation. Runtime checks still require a Wi
 ## Player gravity
 
 The offline launcher uses WGS84 normal gravity from the player's pose when `--gravity on` (the default). The host uses the original anchor even for a delayed pose after a rebase. It measures movement from the last delivered position and sends a new reading after more than 2 km horizontally or more than 200 m vertically. A repeated hello on the same connection repeats the last reading. Use `--gravity off` to suppress both. This first step implements the normal-gravity path without downloading or loading EGM2008.
+
+## EGM2008 tables
+
+The field evaluator accepts fully normalised coefficients through the Tables trait. Derived reads the NumPy v1 files in a trusted local egm2008_model_v1 folder. Raw uses the four converted row-major arrays in egm2008_rowmajor.npy directly. Both readers operate on one degree at a time. The latter builds recurrence terms while streaming and reproduces float32 table rounding before the double-precision sums. No NumPy or Python runtime is needed. The cache formats come from server/gravity.py. Keep the original coefficient source and attribution with any distributed data.

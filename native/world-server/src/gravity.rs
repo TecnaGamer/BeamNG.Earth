@@ -1,5 +1,8 @@
 //! WGS84 gravity at the player's geodetic location. Keep the original
 //! coordinates for the movement thresholds, rounding only on the wire.
+pub mod cache;
+pub mod model;
+pub mod raw;
 use crate::geodesy::{distance, e2g_one, Frame, Point};
 
 const A: f64 = 6378137.;
