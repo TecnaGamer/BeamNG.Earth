@@ -626,5 +626,23 @@ class CreditsTest(unittest.TestCase):
             self.assertIn(k, credits.LONG)
 
 
+class RampExcessTest(unittest.TestCase):
+    """grading.RAMP_EXCESS "es": the ramps by a junction's excess only in Spain's cells, with the Spanish look on."""
+
+    def test_spain_only(self):
+        import grading
+        import mapcells as mc
+        p = grading._Planner.__new__(grading._Planner)
+        here, there = mc.cell_of(41.4580, 2.2097), mc.cell_of(48.8566, 2.3522)     # Santa Coloma, Paris
+        with patch.object(grading, "RAMP_EXCESS", "es"):
+            with patch.object(es, "ON", True):
+                self.assertTrue(p._ramp_excess(here))
+                self.assertFalse(p._ramp_excess(there))
+            with patch.object(es, "ON", False):
+                self.assertFalse(p._ramp_excess(here))
+        with patch.object(grading, "RAMP_EXCESS", "off"), patch.object(es, "ON", True):
+            self.assertFalse(p._ramp_excess(here))
+
+
 if __name__ == "__main__":
     unittest.main()

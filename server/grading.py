@@ -3137,7 +3137,7 @@ class _Planner:
                     # undipped height, 6.9 m over the dipped trunk it leaves at its gore: Sao Paulo's 23 de Maio under
                     # the Radial Leste-Oeste, GitHub #1329)
                     ctx = (ctx[0], ctx[1], _floor_now(ctx[2], plans) if RAMP_FLOOR_NOW else ctx[2])
-                    ramp_envelope(plans, pspecs, *ctx)
+                    ramp_envelope(plans, pspecs, *ctx, excess=self._ramp_excess(key))
                 except Exception as e:
                     _caught(e)
                     log.debug("grading: ramp envelope of %s: %s: %s", key, type(e).__name__, e)
@@ -3954,9 +3954,23 @@ class _Planner:
                        and (np.abs(np.asarray(p.z, np.float64) - before[i]).max() > 0.05
                             or (i in freeway_approach and np.abs(before[i] - floor[i]).max() > 0.05))]
             if changed:             # (now, and once more after the junctions' last snap and the decks' pins: _plan_cell)
-                ramp_envelope(plans, specs, changed, held, floor)
+                ramp_envelope(plans, specs, changed, held, floor, excess=self._ramp_excess(key))
                 with self.lock:
                     self.__dict__.setdefault("_ramp_ctx", {})[str(key)] = (changed, held, floor)
+
+    def _ramp_excess(self, key):
+        """Does ramp_envelope raise this cell's roads by a node's excess only (RAMP_EXCESS)?"""
+        if RAMP_EXCESS == "on":
+            return True
+        if RAMP_EXCESS != "es":
+            return False
+        import spainhouses
+        if not spainhouses.ON:
+            return False
+        if not hasattr(key, "bounds"):
+            return False
+        lon0, lat0, lon1, lat1 = key.bounds()          # (the cell's middle: a cell is in Spain or not, whichever tile)
+        return bool(spainhouses.in_spain(np.array([(lat0 + lat1) / 2]), np.array([(lon0 + lon1) / 2])).any())
 
     def _raise_junctions(self, plans, specs, touch):
         """The roads leaving a junction that a short approach (JUNCTION_STUB_M) runs into from a raised abutment, raised
@@ -9893,6 +9907,14 @@ def under_dip(d, depth, room=(math.inf, math.inf)):
 
 
 RAMP_ENVELOPE_ON = os.environ.get("BNE_RAMP_ENVELOPE", "on") != "off"
+# (BNE_RAMP_EXCESS) ramp_envelope raises a road round a raised node by the node's excess over that road's own height
+# there (its height before any ramp, the floor), tapered at RAMP_GRADE, and no more than before: a street that really
+# climbs faster than RAMP_GRADE is no longer filled up to a line at RAMP_GRADE from its top junction. Santa Coloma de
+# Gramenet (41.4578, 2.2101): Carrer d'en Gaspar climbs 13 % (40 -> 66 m in 200 m, IGN MDT05); a junction raised 5 m
+# 300 m away spread through the steep streets round it and stood the foot of the hill 27 m over the ground, a cliff
+# where the streets meet the one below. "es" (the default): where the Spanish look is on (spainhouses.ON) and the cell
+# is in Spain; "on": everywhere; "off": as before.
+RAMP_EXCESS = os.environ.get("BNE_RAMP_EXCESS", "es").lower()
 BREAK_STEP_M = 0.3          # m: roads meeting this far apart at a node are a break (ramp_envelope) ...
 BREAK_GRADE = 0.12          # ... and a raised road climbing faster than this (and than before the passes)
 RAMP_GRADE = 0.06            # the steepest a road is left climbing to a raised junction or approach (ramp_envelope)
@@ -9917,7 +9939,7 @@ def _floor_now(floor, plans):
     return out
 
 
-def ramp_envelope(plans, specs, seeds, held=(), floor=None):
+def ramp_envelope(plans, specs, seeds, held=(), floor=None, excess=False):
     """Raise, in place, the plans (fid, Plan) around the raised ones (indices seeds) so no road meets a higher one with a
     step and none climbs to it steeper than RAMP_GRADE. Nodes: road ends within RAMP_NODE_M of each other, and where a
     road's end meets another's middle (a side road joining it: the junction's snap tapered it over 40 m, a 16 % hump).
@@ -10068,17 +10090,30 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None):
                     node_h[k] = max(node_h.get(k, -np.inf), float(z[i][v]))
         for i in scope:
             lo = z[i].copy()
-            for k, a_, _v in plan_nodes[i]:
+            fl = (np.asarray(floor[i], np.float64) if excess and floor is not None and len(floor[i]) == len(lo)
+                  else None)        # (excess: the road's own heights before any ramp)
+            for k, a_, v in plan_nodes[i]:
                 if k in node_h:
-                    lo = np.maximum(lo, node_h[k] - RAMP_GRADE * np.abs(arcs[i] - a_))
+                    c = node_h[k] - RAMP_GRADE * np.abs(arcs[i] - a_)
+                    if fl is not None:      # (only the node's excess over this road there, tapered: no more than before)
+                        c = np.minimum(c, fl + (node_h[k] - fl[v]) - RAMP_GRADE * np.abs(arcs[i] - a_))
+                    lo = np.maximum(lo, c)
             # (and along a road the passes made too steep: no stretch climbing faster than RAMP_GRADE, its lower side
             # raised; a raised road's own ramp, capped by the roads beside, fell 15 % over its first 30 m)
             if i in steep or too_steep(i, lo).any():
                 ds = np.diff(arcs[i])
-                for q in range(1, len(lo)):
-                    lo[q] = max(lo[q], lo[q - 1] - RAMP_GRADE * ds[q - 1])
-                for q in range(len(lo) - 2, -1, -1):
-                    lo[q] = max(lo[q], lo[q + 1] - RAMP_GRADE * ds[q])
+                if fl is not None:  # (excess: its rise over its own profile tapered, a steep street keeps its climb)
+                    e = lo - fl
+                    for q in range(1, len(e)):
+                        e[q] = max(e[q], e[q - 1] - RAMP_GRADE * ds[q - 1])
+                    for q in range(len(e) - 2, -1, -1):
+                        e[q] = max(e[q], e[q + 1] - RAMP_GRADE * ds[q])
+                    lo = np.maximum(lo, fl + e)
+                else:
+                    for q in range(1, len(lo)):
+                        lo[q] = max(lo[q], lo[q - 1] - RAMP_GRADE * ds[q - 1])
+                    for q in range(len(lo) - 2, -1, -1):
+                        lo[q] = max(lo[q], lo[q + 1] - RAMP_GRADE * ds[q])
             for k, _a, v in plan_nodes[i]:
                 if k in fixed:
                     lo[v] = z[i][v]                 # (a fixed node keeps its height)

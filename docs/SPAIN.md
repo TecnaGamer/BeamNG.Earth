@@ -246,6 +246,26 @@ la plaza como tableros sueltos, porque Overture marca como puente solo algunos t
 `w531161678`...) y otros no (`w727309201`). Arreglarlo es cosa de la red de carreteras (rangos de nivel de un anillo y
 falsos túneles), no de la capa España.
 
+## Santa Coloma: precipicios falsos (tercera pasada, 22-12-2026)
+
+Comparado el terreno del juego con el MDT05 del IGN en 800 x 800 m alrededor de 41,4550, 2,2090: RMSE 6,3 m, y las
+calles del noreste hasta +28 m por encima, en líneas rectas (el terreno libre coincide). Una calle empinada de verdad,
+como el Carrer d'en Gaspar (13 %, 40 -> 66 m en 200 m), acababa contra una pared al llegar a la de abajo.
+
+Causa: `grading.ramp_envelope`. Un cruce elevado 5 m en la Avinguda Pallaresa (41,4595, 2,2135) es un nodo «roto».
+Desde él, el suelo de cada calle unida era la altura del nodo menos el 6 % de la distancia, y las calles con cuesta
+propia mayor del 12 % se rellenaban hasta esa línea. Así el ramal `w32474618` acababa a 67,1 m donde el suelo está a
+40,5. Lo confirma `BNE_RAMP_ENVELOPE=off`: el ramal se queda en 40,5. Las otras variables (`BNE_TUNNEL_BURY`,
+`BNE_GRADESEP`, `BNE_TUNNEL_CHAINS`) no cambian nada.
+
+Arreglo (`BNE_RAMP_EXCESS`, `es` por defecto: solo en las celdas de España con la capa activada): el nodo sube cada
+calle solo en su **exceso** sobre la altura propia de esa calle allí (su perfil antes de cualquier rampa), y lo reparte
+al 6 %. Una calle empinada conserva su pendiente y vuelve a su perfil a 5 / 0,06 = 83 m del cruce. Con `on` se aplica en
+todo el mundo; con `off`, como antes. Prueba: `test_ramp_envelope.SteepStreetExcessTest`; plan sin el juego: el ramal
+en 40,5 m (suelo 40,5) y el Carrer d'en Gaspar a +0,4 m. **En el juego** (`BNE_RAMP_EXCESS=on`), la misma rejilla de
+800 x 800 m contra el MDT05: RMSE de 6,26 a 0,81 m, error medio de +2,42 a +0,21 m, puntos a más de 6 m de 829 a 4
+(quedan +9 m junto al Besòs, en 41,4565, 2,2055, sin mirar). La calle sube la ladera sin pared.
+
 ## Pendiente de comprobar
 
 - En el juego solo se ha mirado el aspecto (capturas). Ni FPS ni colisiones. La cobertura de alfa de las

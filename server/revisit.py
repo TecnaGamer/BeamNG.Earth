@@ -1067,6 +1067,10 @@ def _switch_keys():
             import spainhouses      # (the Spanish look's tables, as in code_key: an older generation built from other tables
             if spainhouses.ON:      # under the same switches is no stand-in; they change buildings and ground, no plan)
                 full.update(("es=" + spainhouses.signature()).encode())
+                import grading      # (and its ramps: grading.RAMP_EXCESS changes Spain's road plans, kept across code
+                if grading.RAMP_EXCESS == "es":     # changes by their format number: not a plan of before)
+                    full.update(b"ramp=excess-1")
+                    plans.update(b"ramp=excess-1")
             _switches.extend((full.hexdigest()[:16], plans.hexdigest()[:16]))
         return _switches[0], _switches[-1]
 
