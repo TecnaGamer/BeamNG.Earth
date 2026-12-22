@@ -518,9 +518,10 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     // (an abutment or bridge is not on the point's ground), and a road's own other stretches never give way: hairpins
     // as before)
     let mut tgt = target;
-    let ranked = g.rk < RANK_BUILT || st.hrank - g.rk <= RANK_SIDE_MAX_DIFF;
-    let side_ease = ranked || st.hopen;
-    if g.rk >= 0 && st.hrank > g.rk && side_ease && !g.abut && st.hid != g.rid {
+    // hrank starts at i64::MIN. Subtract only for a higher rank and a non-negative road.
+    let higher = g.rk >= 0 && st.hrank > g.rk;
+    let ranked = higher && (g.rk < RANK_BUILT || st.hrank - g.rk <= RANK_SIDE_MAX_DIFF);
+    if higher && (ranked || st.hopen) && !g.abut && st.hid != g.rid {
         // (on the higher road's own carriageway its ground is held whole, whatever the height difference: a dirt path
         // 1-2 m lower beside the asphalt still left a dip in it. Past the painted edge the height fade decides: a road
         // far above or below is not on its ground)
