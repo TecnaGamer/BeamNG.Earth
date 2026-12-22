@@ -223,6 +223,7 @@ mod ggshapes;
 mod ggshade;
 mod layerfold;
 mod terrainblock;
+mod terrainio;
 mod blockgrid;
 mod blockphoto;
 mod farstandin;
@@ -4563,10 +4564,6 @@ fn bilinear_tiles<'py>(
     Ok(out.into_pyarray(py))
 }
 
-fn terrarium_value(r: u8, g: u8, b: u8) -> f32 {
-    r as f32 * 256.0 + g as f32 + b as f32 / 256.0 - 32768.0
-}
-
 /// dem.decode_terrarium's arithmetic on the decoded image (h, w, 3|4 uint8): R * 256 + G + B / 256 - 32768 in float32,
 /// in numpy's order, without the RGB conversion and float temporaries.
 #[pyfunction]
@@ -4574,7 +4571,7 @@ fn terrarium_heights<'py>(py: Python<'py>, img: PyReadonlyArray3<'py, u8>) -> Bo
     let a = img.as_array();
     let out = py.detach(|| {
         numpy::ndarray::Array2::from_shape_fn((a.shape()[0], a.shape()[1]), |(y, x)| {
-            terrarium_value(a[[y,x,0]], a[[y,x,1]], a[[y,x,2]])
+            earth_elevation::terrarium_value(a[[y,x,0]], a[[y,x,1]], a[[y,x,2]])
         })
     });
     out.into_pyarray(py)
@@ -7910,6 +7907,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(farstandin::far_standin, m)?)?;   // 597
     m.add_function(wrap_pyfunction!(landcover::landcover_samples, m)?)?;
     m.add_function(wrap_pyfunction!(blockgrid::block_cached_grid, m)?)?;
+    terrainio::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_params, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_height_at, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_dry_west, m)?)?;
