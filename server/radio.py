@@ -720,10 +720,12 @@ class RadioService:
         if msg.get("on") is not True:
             self.stop()
             return
-        options = msg.get("sources")
-        options = options if isinstance(options, dict) else {}
-        sources = tuple(s for s in (*OFFICIAL, *THIRD_PARTY) if options.get(s, s in OFFICIAL) is True)
-        self.realism = "clean" if msg.get("realism") == "clean" else "real"
+        if not self.on:
+            fast.require(703, "Earth Radio controls")
+            if getattr(ef, "RADIO_CONTROLS_ABI", None) != 1:
+                raise fast.NativeMissing("Earth Radio needs RADIO_CONTROLS_ABI 1: " + fast.REBUILD)
+            self.controls = ef.RadioControls(OFFICIAL, THIRD_PARTY, BANDS)
+        sources, self.realism = self.controls.setup(msg)
         if self.on:
             if self.sources != sources:
                 self._invalidate()
@@ -752,10 +754,11 @@ class RadioService:
 
     def _restore(self):
         if self.restore:
-            band, freq = self.restore
-            if band in BANDS:
+            request = self.controls.restore(*self.restore)
+            if request is not None:
+                band, freq = request
                 self.tuner.set_band(band)
-                if type(freq) in (int, float) and 0 < freq <= 1710:
+                if freq is not None:
                     self.tuner.command("tune", freq)
 
     def _invalidate(self):
@@ -811,37 +814,24 @@ class RadioService:
             self.pose_at = self.clock()
 
     def control(self, msg):
-        seq = msg.get("seq")
-        if not self.on or type(seq) is not int or not self.seq < seq < 2**53:
+        parsed = self.controls.control(msg, self.seq) if self.on else None
+        if parsed is None:
             return
-        self.seq = seq
-        ctl = {k: msg.get(k) is True for k in ("inVeh", "power", "quiet", "tunnel")}
-        ctl["ign"] = msg.get("ign") if msg.get("ign") in ("off", "acc", "on", "crank") else "off"
-        ctl["music"] = number(msg.get("music"), 1, 0, 1)
-        ctl["vol"] = number(msg.get("vol"), 1, 0, 2)
-        ctl["ducks"] = []
-        ducks = msg.get("ducks")
-        if isinstance(ducks, list):
-            for d in ducks[:8]:
-                if isinstance(d, dict) and all(type(d.get(k)) in (int, float) and -1e12 < d[k] < 1e12
-                                               for k in ("flash", "t0", "depth")):
-                    ctl["ducks"].append({k: d[k] for k in ("flash", "t0", "depth")})
+        self.seq, ctl = parsed
         self.game_time = game_utc(msg.get("tod"), time.time())
         self.ctl_at = self.clock()
         self.ctl = ctl
 
     def command(self, msg):
-        ident, cmd = msg.get("id"), msg.get("cmd")
-        if (not self.on or type(ident) is not int or not self.cmd_id < ident < 2**53 or
-                cmd not in ("seek", "scan", "tune", "step", "band", "autostore") or len(self.commands) >= 16):
-            return
-        self.cmd_id = ident
-        self.commands.append((ident, cmd, number(msg.get("arg"), 1, -10000, 10000),
-                              self.clock() + COMMAND_WAIT_SECONDS))
+        request = self.controls.command(msg, self.cmd_id, len(self.commands)) if self.on else None
+        if request is not None:
+            self.cmd_id = request[0]
+            self.commands.append((*request, self.clock() + COMMAND_WAIT_SECONDS))
 
     def list(self, msg):
-        ident, band = msg.get("id"), msg.get("band")
-        if self.on and type(ident) is int and 0 <= ident < 2**53 and band in BANDS:
+        request = self.controls.list_request(msg) if self.on else None
+        if request is not None:
+            ident, band = request
             self.conn.send({"type": "radio_list_result", "id": ident, "band": band,
                             "items": json.loads(self.tuner.list(band))})
 
@@ -849,29 +839,11 @@ class RadioService:
         if not self.on:
             return
         self.synth_error = reason
-        slots = report.get("slots") if isinstance(report, dict) else None
-        titles = report.get("rt") if isinstance(report, dict) else None
-        rows = []
-        failures = set()
         sent = self.last_synth.get("voices", ()) if self.last_synth else ()
-        for slot in slots[:3] if isinstance(slots, list) else ():
-            if not isinstance(slot, dict):
-                continue
-            key, st = slot.get("key"), slot.get("st")
-            if isinstance(key, str) and len(key) <= 64 and isinstance(st, str):
-                rt = titles.get(key) if isinstance(titles, dict) else None
-                rows.append((key, st[:16], rt[:512] if isinstance(rt, str) else ""))
-                reason = slot.get("reason")
-                if st == "failed" and isinstance(reason, str):
-                    failure = (key, slot.get("slot"), reason[:32])
-                    if type(failure[1]) is not int:
-                        continue
-                    failures.add(failure)
-                    if failure not in self.reported_failures:
-                        voice = next((v for v in sent if v["slot"] == failure[1] and v["key"] == key), None)
-                        # S6 rotates alternate URLs internally. A single URL is unambiguous across retries.
-                        if voice is not None and len(voice["urls"]) == 1 and not self.directory.fixture:
-                            self.directory.failed_url(key, voice["urls"][0], reason, slot.get("retryAfter"))
+        rows, failures, actions = self.controls.synth_status(report, sent, self.reported_failures)
+        if not self.directory.fixture:
+            for args in actions:
+                self.directory.failed_url(*args)
         self.reported_failures = failures
         self.tuner.stream_status(rows)
 
@@ -979,14 +951,15 @@ class RadioService:
             self._horizon(self.pose[:2], now)
         reply = {}
         dt = now - self.last_tick
-        for i, (ident, cmd, arg, deadline) in enumerate(self.commands):
-            station_command = cmd in ("seek", "scan", "autostore")
-            if station_command and (not self.ready or self.ready_since > deadline):
-                if not self.ready and self.db_error is None and now < deadline:
-                    continue  # later manual controls can run on the empty dial
+        action = self.controls.next_command(self.commands, self.ready_since if self.ready else None,
+                                            self.db_error is not None, now, pose is not None) if self.commands else None
+        if action is not None:
+            i, unavailable, update_first = action
+            ident, cmd, arg, _ = self.commands[i]
+            if unavailable:
                 reply["msg"] = "unavailable"
             else:
-                if station_command and pose is not None:
+                if update_first:
                     self.tuner.update(pose, dt, int(utc * 1000), ctl.get("tunnel", False),
                                       self.profile, self.realism == "clean")
                     pose, dt, self.profile = None, 0, None
@@ -994,27 +967,17 @@ class RadioService:
                 reply = json.loads(self.tuner.command(cmd, arg))
             reply["cmdId"] = ident
             del self.commands[i]
-            break
         state, line, uuid = self.tuner.update(pose, dt, int(utc * 1000), ctl.get("tunnel", False),
                                               self.profile, self.realism == "clean")
         self.profile = None
         self.last_tick = now
-        powered = live_ctl and ctl["power"] and ctl["inVeh"] and ctl["ign"] in ("on", "acc")
+        powered = self.controls.powered(ctl, live_ctl)
         capable = self.synth.radio_start(self.conn, powered)
         self.state = json.loads(state)
         snapshot = json.loads(line)
-        voices = []
-        for voice in snapshot["voices"] if powered else ():
-            voice["urls"] = self.directory.available(voice["key"], voice["urls"])
-            if voice["urls"]:
-                voices.append(voice)
-            elif voice["key"] == self.state.get("key"):
-                self.state["audio"] = "failed"
+        voices = self.controls.voices(self.state, snapshot, powered, self.directory.available)
         reason = self.synth_error or self.db_error
-        status = ("failed" if reason else "starting" if not capable else "ready" if self.ready else "loading")
-        display = dict(self.state, **reply, status=status, on=True)
-        if reason:
-            display["reason"] = reason
+        display = self.controls.display(self.state, reply, reason, capable, self.ready)
         if display != self.last_state or now - self.sent_at >= 1:
             self.conn.send(dict(display, type="radio_state", seq=max(0, self.seq)))
             self.last_state, self.sent_at = display, now
@@ -1023,8 +986,7 @@ class RadioService:
             self.last_synth = None
             self.clicked = None
             return
-        snapshot.update(on=powered, quiet=ctl["quiet"], music=ctl["music"], voices=voices,
-                        vol=ctl["vol"], ducks=ctl["ducks"], tone={"bass": 0, "treble": 0})
+        self.controls.snapshot(snapshot, powered, ctl, voices)
         if snapshot != self.last_synth or now - self.synth_at >= 1:
             self.synth.radio_line(self.conn, snapshot)
             self.last_synth, self.synth_at = snapshot, now

@@ -464,6 +464,39 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                 if f:
                     await asyncio.gather(f, return_exceptions=True)
 
+    async def test_control_input_bounds_and_queue(self):
+        self.dispatch(dict(type="radio_setup", on=True, sources={"fcc": 1, "tunein": True}, realism="clean"))
+        r = self.c.radio
+        r.timer.cancel()
+        self.assertNotIn("fcc", r.sources)
+        self.assertIn("tunein", r.sources)
+        ducks = [{"flash": True, "depth": -4, "t0": 1}, {"flash": 1, "depth": 1e12, "t0": 1}]
+        ducks += [{"flash": n, "depth": -4, "t0": 1, "ignored": 2} for n in range(10)]
+        r.control(dict(CTL, seq=3, ducks=ducks, quiet=1, vol=4, music=-1))
+        r.control(dict(CTL, seq=3))
+        r.control(dict(CTL, seq=2**53))
+        self.assertEqual((r.seq, r.ctl["quiet"], r.ctl["vol"], r.ctl["music"]), (3, False, 2, 0))
+        self.assertEqual(r.ctl["ducks"], [{"flash": n, "depth": -4, "t0": 1} for n in range(6)])
+        for ident in (True, -1, 2**53, *range(18)):
+            r.command({"id": ident, "cmd": "step", "arg": -20000})
+        self.assertEqual([c[0] for c in r.commands], list(range(16)))
+        self.assertEqual((r.cmd_id, r.commands[0][2]), (15, -10000))
+
+    async def test_synth_failures_only_penalize_unique_addresses(self):
+        self.dispatch(dict(type="radio_setup", on=True))
+        r = self.c.radio
+        r.timer.cancel()
+        r.tuner = Mock()
+        r.last_synth = {"voices": [{"key": "a", "slot": 1, "urls": ["first"]},
+                                    {"key": "b", "slot": 2, "urls": ["second", "other"]}]}
+        report = {"slots": [{"key": key, "slot": i, "st": "failed", "reason": "http 429", "retryAfter": 123}
+                            for i, key in enumerate(("a", "b"), 1)], "rt": {"a": "🎵" * 600}}
+        with patch.object(r.directory, "fixture", False), patch.object(r.directory, "failed_url") as failed:
+            r.synth_status(report)
+            r.synth_status(report)
+            failed.assert_called_once_with("a", "first", "http 429", 123)
+        r.tuner.stream_status.assert_called_with([("a", "failed", "🎵" * 512), ("b", "failed", "")])
+
     async def test_off_and_full_synth_snapshots(self):
         self.dispatch(CTL)
         self.dispatch(dict(type="radio_cmd", cmd="step", id=1))
