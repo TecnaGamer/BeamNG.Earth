@@ -9,6 +9,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import bridgetypes  # noqa: E402
 import roads  # noqa: E402
+import dnp  # noqa: E402
 import roadmesh  # noqa: E402
 
 
@@ -111,6 +112,48 @@ class CurveProfile(unittest.TestCase):
         self.assertTrue(np.all(got >= z - 1e-10))
         self.assertGreaterEqual(got[s == 180.0][0], 0.1 - 1e-10)
         np.testing.assert_allclose(got[[0, -1]], z[[0, -1]], atol=1e-10)
+
+    def test_easing_keeps_bypassed_arrays_and_queries_only_long_finite_parts(self):
+        x = np.arange(0., 101., 4.)
+        xyz = np.c_[x, x * 0., x / 5.]
+        z = x * 0.
+        bad = z.copy()
+        bad[4] = np.nan
+        lines = [xyz[:2], xyz[:5], xyz, xyz[::-1], xyz]
+        heights = [z[:2], z[:5], bad, z, z]
+        queries = []
+
+        def ground(xy):
+            queries.append((xy.shape, xy.strides, xy.tobytes()))
+            return np.full(len(xy), -2.)
+
+        result = roads._ease(lines, heights, ground)
+        self.assertEqual(queries, [(a.shape, a.strides, a.tobytes()) for a in (xyz[::-1, :2], xyz[:, :2])])
+        for got, original in zip(result[:3], heights[:3]):
+            self.assertIs(got, original)
+        self.assertEqual(result[3].tobytes(), z.tobytes())
+
+    def test_zero_length_lift_keeps_pins(self):
+        heights = np.array([1., 2., 3., 4.])
+        out = roads._lift_smooth(np.zeros(4), heights, [5., 6., 7., 8.])
+        np.testing.assert_array_equal(out, [1., 6., 7., 4.])
+        np.testing.assert_array_equal(heights, [1., 2., 3., 4.])
+
+    def test_upper_hull_keeps_scalar_precision_near_a_chord(self):
+        rng = np.random.default_rng(589)
+        for _ in range(10):
+            s = np.linspace(0., 42.5, 20, dtype=np.float32)
+            z = np.asarray(s * rng.uniform(-1., 1.), dtype=np.float32)
+            hull = []
+            for a, b in zip(s, z):
+                while len(hull) >= 2:
+                    (x1, y1), (x2, y2) = hull[-2:]
+                    if (x2 - x1) * (b - y1) - (y2 - y1) * (a - x1) < 0:
+                        break
+                    hull.pop()
+                hull.append((a, b))
+            expected = dnp.interp(s, *zip(*hull))
+            self.assertEqual(roads._no_sag(s, z).tobytes(), expected.tobytes())
 
     def test_water_span_clearance(self):
         ln = line(0, 1000, 4.0)

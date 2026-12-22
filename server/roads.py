@@ -6257,36 +6257,25 @@ def deck_curve(lines, ground_fn, crossings=(), spans=(), clear=None, lift=None, 
 DECK_EASE_M = 24.0      # m, the moving average run over each part after the merges (deck_profile, curve mode)
 
 
+@functools.cache
+def _easing_kernel():
+    fast.require(703, "bridge deck easing")
+    if getattr(fast._ef, "DECK_EASING_ABI", None) != 1:
+        raise fast.NativeMissing(f"bridge deck easing needs DECK_EASING_ABI 1. {fast.REBUILD}")
+    return fast._ef
+
+
+def _lift_settings():
+    return LIFT_GRADE, LIFT_EASE_M, LIFT_END_GRADE, DECK_CLEAR
+
+
 def _ease(lines, zs, ground_fn, lift=None):
     """Each part's heights after _merge_overlaps / the deck-over-deck rounds, run through a DECK_EASE_M moving
     average on a 1 m grid with its end heights kept (a linear correction) and never under the ground + lift:
     blending a part with its neighbour where their surfaces overlap left 2.5-4.3 % grade changes between deck
     points (Steel, Broadway, 2026-10-19). Pure given ground_fn."""
-    lift = DECK_CLEAR if lift is None else lift
-    out = []
-    for ln, z in zip(lines, zs):
-        z = np.asarray(z, np.float64)
-        if len(z) < 3 or not np.isfinite(z).all():
-            out.append(z)
-            continue
-        xy = np.asarray(ln, np.float64)[:, :2]
-        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-        L = s[-1]
-        n = int(round(DECK_EASE_M))
-        if L < 2 * n:
-            out.append(z)
-            continue
-        g = np.arange(0.0, L + 1e-9, 1.0)
-        zg = dnp.interp(g, s, z)
-        r = n // 2
-        ext = np.r_[2 * zg[0] - zg[r:0:-1], zg, 2 * zg[-1] - zg[-2:-r - 2:-1]]
-        sm = dnp.convolve(ext, np.ones(2 * r + 1) / (2 * r + 1), mode="valid")
-        sm = sm + (zg[0] - sm[0]) + ((zg[-1] - sm[-1]) - (zg[0] - sm[0])) * g / L
-        zz = dnp.interp(s, g, sm)
-        gz = np.asarray(ground_fn(xy), np.float64) + lift
-        zz[0], zz[-1] = z[0], z[-1]
-        out.append(_lift_smooth(s, zz, gz))
-    return out
+    return _easing_kernel().deck_ease(lines, zs, ground_fn, DECK_CLEAR if lift is None else lift,
+                                      round(DECK_EASE_M), _lift_settings())
 
 
 LIFT_GRADE = 0.03       # _lift_smooth: a lift over the ground is run out along the deck at this grade ...
@@ -6299,70 +6288,7 @@ def _lift_smooth(s, z, floor, iters=8):
     LIFT_GRADE and is rounded over LIFT_EASE_M. Spreading absolute floor heights instead turned a legitimate 5 %
     uphill deck into a 3 % envelope held metres above its low abutment, then reset that end in one step.
     The ends keep their heights; whatever the rounding leaves short is clamped last. Pure."""
-    s = np.asarray(s, np.float64)
-    z = np.array(z, np.float64)
-    floor = np.asarray(floor, np.float64)
-    if len(z) < 3 or s[-1] <= 0:
-        z[1:-1] = np.maximum(z[1:-1], floor[1:-1])
-        return z
-    # Uniform and end-inclusive: tiny rotation/length roundoff must not add an almost-zero final interval.
-    g = np.linspace(0.0, s[-1], max(1, int(math.ceil(s[-1] - 1e-9))) + 1)
-    zg = dnp.interp(g, s, z)
-    # Within LIFT_EASE_M / 2 of an abutment, limit the lift to the landing grade,
-    # but never put the deck under the ground itself.
-    def bounded_floor(at, levels):
-        d0, d1 = at, s[-1] - at
-        cap = np.minimum(np.where(d0 < LIFT_EASE_M / 2 - 1e-8, z[0] + LIFT_END_GRADE * d0, np.inf),
-                         np.where(d1 < LIFT_EASE_M / 2 - 1e-8, z[-1] + LIFT_END_GRADE * d1, np.inf))
-        return np.maximum(np.minimum(levels, cap), levels - DECK_CLEAR)
-    fg = bounded_floor(g, dnp.interp(g, s, floor))
-    fs = bounded_floor(s, floor)
-    r = int(LIFT_EASE_M // 2)
-    inner = np.ones(len(g), bool)
-    inner[0] = inner[-1] = False
-    if not (fg[inner] > zg[inner] + 0.01).any() and not (fs[1:-1] > z[1:-1] + 0.01).any():
-        out = np.array(z)
-        out[1:-1] = np.maximum(out[1:-1], np.maximum(fs, dnp.interp(s, g, fg))[1:-1])
-        return out
-    # The metre grid can straddle a terrain peak sampled at a mapped vertex.
-    # Feed each original requirement into both bracketing grid points before
-    # smoothing, rather than losing it in the interpolation to and from g.
-    source = s[1:-1]
-    hi = np.minimum(np.searchsorted(g, source), len(g) - 1)
-    left = np.maximum(hi - 1, 0)
-    at_left = np.abs(g[left] - source) < 1e-9
-    at_right = np.abs(g[hi] - source) < 1e-9
-    lo = np.where(at_right, hi, left)
-    hi = np.where(at_left, left, hi)
-    want = np.maximum(fg - zg, 0.0)
-    source_want = np.maximum(fs[1:-1] - z[1:-1], 0.0)
-    np.maximum.at(want, lo, source_want)
-    np.maximum.at(want, hi, source_want)
-    addition = np.zeros_like(zg)
-    for _ in range(iters):
-        cone = _tents(g, np.where(inner, want, -np.inf), LIFT_GRADE)
-        tgt = np.maximum(cone, 0.0)
-        ext = np.r_[np.full(r, tgt[0]), tgt, np.full(r, tgt[-1])]
-        addition = dnp.convolve(ext, np.ones(2 * r + 1) / (2 * r + 1), mode="valid")
-        addition[0], addition[-1] = 0.0, 0.0
-        zz = zg + addition
-        short = np.where(inner, fg - zz, 0.0)
-        source_short = np.maximum(fs[1:-1] - z[1:-1] - dnp.interp(source, g, addition), 0.0)
-        if max(short.max(), source_short.max()) <= 0.01:
-            break
-        increase = np.maximum(short, 0.0)
-        np.maximum.at(increase, lo, source_short)
-        np.maximum.at(increase, hi, source_short)
-        want += increase
-    # Interpolate only the lift: resampling the solved profile itself could
-    # lower an existing peak and lose its clearance at a mapped station.
-    out = z + dnp.interp(s, g, addition)
-    out[0], out[-1] = z[0], z[-1]
-    ff = np.maximum(fs, dnp.interp(s, g, fg))
-    out[1:-1] = np.maximum(out[1:-1], ff[1:-1])
-    return out
-
-
+    return _easing_kernel().deck_lift_smooth(s, z, floor, iters, _lift_settings())
 
 
 DECK_SIGMA = 12.0       # m, deck profile smoothing (at least) ...
@@ -6396,17 +6322,7 @@ def _curve_deck(s, z, floor, cap, crest_r=None):
 def _no_sag(s, z):
     """The upper concave hull of the profile (s, z) at s: every dip between two higher points filled with the
     straight grade between them. Pure."""
-    hull = []
-    for p in zip(s, z):
-        while len(hull) >= 2:
-            (x1, y1), (x2, y2) = hull[-2], hull[-1]
-            if (x2 - x1) * (p[1] - y1) - (y2 - y1) * (p[0] - x1) >= 0:      # hull[-1] under the chord: dropped
-                hull.pop()
-            else:
-                break
-        hull.append(p)
-    hx, hy = zip(*hull)
-    return dnp.interp(s, hx, hy)
+    return _easing_kernel().deck_no_sag(s, z)
 
 
 def _dedupe(xy, tol=0.5):

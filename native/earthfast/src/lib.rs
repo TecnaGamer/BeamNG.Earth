@@ -6800,6 +6800,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadlanes::lane_flow_cells, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::lane_shifts, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_gaps, m)?)?;
+    decks::easing::register(m)?;
     m.add_function(wrap_pyfunction!(decks::deck_tents, m)?)?;
     m.add_function(wrap_pyfunction!(levels::tag_level_ranges, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_gather, m)?)?;
