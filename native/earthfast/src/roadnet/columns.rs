@@ -288,7 +288,7 @@ pub fn spec_columns<'py>(py: Python<'py>, n: usize, names: Vec<String>, unbuilt:
 /// Iterating the boundaries here avoids two np.split calls and two swapaxes calls for every group.
 #[pyfunction]
 pub fn rule_row_index<'py>(py: Python<'py>, feature: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
-    use pyo3::types::{PyInt, PySlice};
+    use pyo3::types::PyInt;
     let np = py.import("numpy")?;
     let kw = PyDict::new(py);
     kw.set_item("kind", "stable")?;
@@ -302,7 +302,7 @@ pub fn rule_row_index<'py>(py: Python<'py>, feature: &Bound<'py, PyAny>) -> PyRe
     let mut start = 0;
     for end in cuts.as_slice()?.iter().map(|&i| i as isize + 1).chain(std::iter::once(n as isize)) {
         let key = py.get_type::<PyInt>().call1((sorted.get_item(start)?,))?;
-        out.set_item(key, order.get_item(PySlice::new(py, start, end, 1))?)?;
+        out.set_item(key, order.get_item(crate::owned_slice(py, start, end, 1)?)?)?;
         start = end;
     }
     Ok(out)

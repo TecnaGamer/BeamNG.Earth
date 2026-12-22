@@ -5,6 +5,13 @@
 // whose keys vary per process or per Rust release. A site that needs one anyway carries a narrow #[allow(...)] with its
 // reason; `cargo clippy` fails on a new one.
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::iter_over_hash_type)]
+// PyO3 0.30.1 PySlice::new passes three owned integers to the borrowing
+// PySlice_New API. Building the Python arguments through call1 gives each
+// temporary a Rust owner and releases the bounds when the slice goes away.
+fn owned_slice(py: Python<'_>, start: isize, stop: isize, step: isize) -> PyResult<Bound<'_, PyAny>> {
+    py.get_type::<pyo3::types::PySlice>().call1((start, stop, step))
+}
+
 mod cliffcuts;
 mod powerplants;
 mod mapcells;
