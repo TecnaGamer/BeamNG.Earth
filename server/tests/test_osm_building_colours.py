@@ -67,6 +67,13 @@ def build(out, rows=ROWS, **kw):
                          out, source="test", log=lambda s: None, **kw)
 
 
+def _plain_versions(md):
+    """A stand-in for md.versions: {"pipeline": 1}, and with buildings=True the real MapData.versions over it
+    (blockworker._md_versions asks the map data itself for the building tiles' key)."""
+    import mapdata
+    return lambda buildings=False: mapdata.MapData.versions(md, buildings=True) if buildings else {"pipeline": 1}
+
+
 class ColourParseTest(unittest.TestCase):
     def test_values_osm_has_most(self):
         cases = {"DarkGreen": GREEN, "darkgreen": GREEN, "dark_green": GREEN, "Dark Green": GREEN,
@@ -311,7 +318,7 @@ class BuildAndReadTest(unittest.TestCase):
         import mapdata
         with mock.patch.object(osmcolours, "BASE", BASE):
             md = self.md()
-            md.versions = lambda: {"pipeline": 1}
+            md.versions = _plain_versions(md)
             with mock.patch.object(blockworker, "_s", SimpleNamespace(md=md)):
                 self.assertEqual(blockworker._md_versions(), {"pipeline": 1})
                 self.assertEqual(blockworker._md_versions(True)["osmcolours"], self.man["built"])
@@ -319,7 +326,8 @@ class BuildAndReadTest(unittest.TestCase):
                                                          cache_dir=md.cache_dir), buildings=True)
             self.assertEqual((v["osmcolours"], v["pipeline"]), (self.man["built"], 1))
             self.assertIn("osmyears", v)
-        off = SimpleNamespace(fetcher=None, cache_dir=self.tmp, versions=lambda: {"pipeline": 1})
+        off = SimpleNamespace(fetcher=None, cache_dir=self.tmp)
+        off.versions = _plain_versions(off)
         with mock.patch.object(blockworker, "_s", SimpleNamespace(md=off)):
             self.assertEqual(blockworker._md_versions(True)["osmcolours"], "off")
         self.assertIn("osmcolours", decisions.WEEKLY)
