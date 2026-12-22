@@ -172,7 +172,7 @@ pub struct ProfStats {
     pub floor_short_max_m: f64,
     pub floors_relaxed: usize,          // floors the grade limits cannot reach from the sections' held ends
     pub floors_measured_out: usize,     // (M3) floors left out: both decks measured there, closer than the floor
-    pub stale: usize,                   // (QP 12) crossings whose structure's survey is older than the bridge
+    pub stale: usize,                   // (QP 12) structures whose survey is older than the bridge
     pub floors_measured: usize,         // (M5) floors at the clearance a measured deck keeps over the road under it
     pub floor_faces: usize,             // (QP 8) face floors (a crossing's floor at the crossed face's edges, FACE_*)
     pub floor_faces_met: usize,
@@ -1184,7 +1184,9 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
     // (QP 12) a survey older than the bridge: where a structure's measured heights lie on the ground of a road it crosses
     // (closer than any road passes under) and on its own ground there, the survey saw the ground before the interchange
     // was built: that structure is not measured (Indianapolis I-465 / I-69, GitHub #1736: every ramp at the height of the
-    // roads it crosses)
+    // roads it crosses). Every crossing it is measured at has to say so: one low sample (a dropout, a ramp's foot) on a
+    // bridge measured well above another road leaves its survey standing
+    let mut old: Vec<(usize, usize, bool)> = Vec::new();        // (stroke, its structure in sup, the survey is older here)
     for c in &net.crossings {
         let (up, us, lo, ls) = if c.upper == c.a { (c.a, c.sa, c.b, c.sb) } else { (c.b, c.sb, c.a, c.sa) };
         if c.along || ob[up].is_empty() || g[lo].is_empty() || net.strokes[lo].support_at(ls).kind != SUP_GROUND { continue; }
@@ -1194,15 +1196,23 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         let Some(o) = (0..=r).flat_map(|d| [at.checked_sub(d), Some(at + d)]).flatten()
             .find_map(|i| ob[up].get(i).copied().filter(|v| v.is_finite())) else { continue };
         let few = least_floor(net, lo, ls) - LEAST_DIG_M;
-        if !(o - at_knots(&g[lo], h[lo], ls) < few && o - at_knots(&g[up], h[up], us) < few) { continue; }
-        let Some(u) = net.strokes[up].sup.iter().find(|u| u.kind == SUP_STRUCT && us >= u.s0 && us <= u.s1) else { continue };
+        let Some(k) = net.strokes[up].sup.iter().position(|u| u.kind == SUP_STRUCT && us >= u.s0 && us <= u.s1) else { continue };
+        let low = o - at_knots(&g[lo], h[lo], ls) < few && o - at_knots(&g[up], h[up], us) < few;
+        match old.iter_mut().find(|x| x.0 == up && x.1 == k) {
+            Some(x) => x.2 &= low,
+            None => old.push((up, k, low)),
+        }
+        if std::env::var("ROADSYS_DEBUG_FLOORS").is_ok() {
+            eprintln!("survey {:x} at {:.0}: low {}, measured {:.2}, its ground {:.2}, the road under it {:.2}, p {:?}", net.strokes[up].uid, us, low, o,
+                      at_knots(&g[up], h[up], us), at_knots(&g[lo], h[lo], ls), c.p);
+        }
+    }
+    for (up, k, low) in old {
+        if !low { continue; }
+        let u = &net.strokes[up].sup[k];
         for (i, v) in ob[up].iter_mut().enumerate() {
             let s = i as f64 * h[up];
             if s >= u.s0 - h[up] && s <= u.s1 + h[up] { *v = f64::NAN; }
-        }
-        if std::env::var("ROADSYS_DEBUG_FLOORS").is_ok() {
-            eprintln!("stale {:x} s {:.0}..{:.0} at {:.0}: measured {:.2}, its ground {:.2}, the road under it {:.2}, p {:?}", net.strokes[up].uid, u.s0, u.s1, us, o,
-                      at_knots(&g[up], h[up], us), at_knots(&g[lo], h[lo], ls), c.p);
         }
         stale.push((up, u.s0, u.s1));
     }
