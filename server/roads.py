@@ -2193,15 +2193,16 @@ def _feature_length_m(feats, i):
     return got
 
 
+@functools.cache
+def _interval_kernel():
+    fast.require(703, "road level intervals")
+    if getattr(fast._ef, "ROAD_INTERVALS_ABI", None) != 1:
+        raise fast.NativeMissing(f"road level intervals need ROAD_INTERVALS_ABI 1. {fast.REBUILD}")
+    return fast._ef
+
+
 def _feature_length_new(feats, i):
-    total = 0.0
-    for part in feats.parts(i):
-        for ring in part:
-            r = np.asarray(ring, np.float64)
-            if len(r) >= 2:
-                c = dmath.cos(math.radians(float(np.mean(r[:, 1]))))
-                total += float(dnp.hypot(np.diff(r[:, 0]) * c, np.diff(r[:, 1])).sum()) * 111320.0
-    return total
+    return _interval_kernel().road_feature_length(feats, i)
 
 
 _F64D = np.dtype(np.float64)
@@ -2286,26 +2287,12 @@ def _parts_by_level(feats, i, want):
 
 def ground_ranges(rngs):
     """The on-ground (start, end) fractions of a feature with level_ranges rngs."""
-    pieces, at = [], 0.0
-    for a, b, _ in rngs:
-        if a - at > MIN_PART:
-            pieces.append((at, a))
-        at = max(at, b)
-    if 1.0 - at > MIN_PART:
-        pieces.append((at, 1.0))
-    return pieces
+    return _interval_kernel().road_ground_ranges(rngs, MIN_PART)
 
 
 def _parts_by_level_new(feats, i, want, rngs=None):
     rngs = level_ranges(feats, i) if rngs is None else rngs
-    if want == "ground":
-        pieces = ground_ranges(rngs)
-    elif want == "bridge":
-        pieces = [(a, b) for a, b, _ in _bridge_level_spans(feats, i, rngs)]
-    else:
-        pieces = [(a, b) for a, b, k in rngs if k == want and b - a > MIN_PART]
-    rings = [ring for part in feats.parts(i) for ring in part if len(ring) >= 2]
-    return [r for r in sub_polylines(rings, pieces) if len(r) >= 2]
+    return _interval_kernel().road_level_parts(feats, i, want, rngs, MIN_PART)
 
 
 def _part_keys_new(feats, i, want, rngs=None):
@@ -2319,32 +2306,8 @@ def _part_keys_new(feats, i, want, rngs=None):
     stores keep one. A piece over no such range (the lidar's elevated stretch) keys by its own start. rngs: the level
     ranges to take (level_ranges' by default), as _parts_by_level_new's."""
     rngs = level_ranges(feats, i) if rngs is None else rngs
-    raw = raw_level_ranges(feats, i)
-    if want == "ground":
-        pieces, rawp = ground_ranges(rngs), ground_ranges(raw)
-    elif want == "bridge":
-        pieces = [(a, b) for a, b, _ in _bridge_level_spans(feats, i, rngs)]
-        rawp = [(a, b) for a, b, k in raw if k == want]
-    else:
-        pieces = [(a, b) for a, b, k in rngs if k == want and b - a > MIN_PART]
-        rawp = [(a, b) for a, b, k in raw if k == want]
-    bases = []
-    for a, b in pieces:
-        best, at = 0.0, None
-        for ra, rb in rawp:
-            o = min(b, rb) - max(a, ra)
-            if o > best:
-                best, at = o, ra
-        bases.append(int(round(at * 1e6)) if at is not None else PART_KEY_OWN + int(round(a * 1e6)))
-    keys, seen = [], {}
-    for base in bases:
-        n = seen.get(base, 0)
-        seen[base] = n + 1
-        keys.append(base * PART_KEY_SUB + min(n, PART_KEY_SUB - 1))
-    rings = [ring for part in feats.parts(i) for ring in part if len(ring) >= 2]
-    rows = sub_polylines(rings, pieces, rows_only=True)
-    n = len(pieces)
-    return [r * PART_KEY_RING + k for r in range(len(rings)) for j, k in enumerate(keys) if rows[r * n + j] >= 2]
+    keys = (raw_level_ranges(feats, i), PART_KEY_OWN, PART_KEY_SUB, PART_KEY_RING)
+    return _interval_kernel().road_level_parts(feats, i, want, rngs, MIN_PART, keys)
 
 
 PART_KEY_OWN = 2_000_000        # (a part key: base over this, the piece's own start; under it, its raw range's start ...
@@ -2382,31 +2345,13 @@ def part_keys(feats, i, want):
 
 def _bridge_level_spans(feats, i, rngs=None):
     """(start, end, level) of each bridge part, split at mapped local level transitions in Rust."""
-    import fast
     rngs = level_ranges(feats, i) if rngs is None else rngs
-    if not any(k == "bridge" for _a, _b, k in rngs):
-        return []           # (no bridge range: no span, whatever the level rule; most roads, asked per piece)
-    memo = feats.__dict__.setdefault("_bridge_level_spans", {})
-    key = (i, tuple(map(tuple, rngs)))
-    if key in memo:
-        return memo[key]
-    t = feats.rules.get("level")
-    rows = list(t.rows(i)) if t is not None and len(t.feature) else []
-    fast.require(171, "local bridge levels")
-    spans, lv = fast._ef.bridge_level_spans(
-        np.asarray([(a, b) for a, b, k in rngs if k == "bridge"], np.float64).reshape(-1, 2),
-        np.asarray([t.start[j] for j in rows], np.float64), np.asarray([t.end[j] for j in rows], np.float64),
-        [str(t.value[j]) for j in rows], MIN_PART)
-    got = [(float(a), float(b), float(v)) for (a, b), v in zip(spans, lv)]
-    memo[key] = got
-    return got
+    return _interval_kernel().road_bridge_spans(feats, i, rngs, MIN_PART, False)
 
 
 def bridge_levels(feats, i):
     """The local level of each bridge_parts(feats, i), in the same ring/part order."""
-    lv = [v for _, _, v in _bridge_level_spans(feats, i)]
-    rings = sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
-    return lv * rings
+    return _interval_kernel().road_bridge_spans(feats, i, level_ranges(feats, i), MIN_PART, True)
 
 
 def ground_parts(feats, i):
