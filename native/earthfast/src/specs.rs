@@ -22,7 +22,7 @@ use pyo3::types::PyDict;
 
 use crate::gradesep::np_interp;
 use crate::levels::np_sum;
-use crate::{dual_side_core, polyline_dist_core, tight_bends_core};
+use crate::{dual_side_core, polyline_dist_core};
 
 type P = [f64; 2];
 
@@ -613,77 +613,9 @@ impl Prm {
     }
 }
 
-/// roads.switchbacks of lon/lat points.
-fn switchbacks(ll: &[P], span: f64, turn: f64) -> usize {
-    if ll.len() < 3 {
-        return 0;
-    }
-    let lat: Vec<f64> = ll.iter().map(|p| p[1]).collect();
-    let kx = 111320.0 * (np_mean(&lat)).to_radians().dcos();
-    let mut flat = Vec::with_capacity(ll.len() * 2);
-    for p in ll {
-        flat.push((p[0] - ll[0][0]) * kx);
-        flat.push((p[1] - ll[0][1]) * 111320.0);
-    }
-    let xy = ArrayView2::from_shape((ll.len(), 2), &flat).unwrap();
-    let m = tight_bends_core(xy, span, turn);
-    let mut c = if m[0] { 1 } else { 0 };
-    for k in 1..m.len() {
-        if m[k] && !m[k - 1] {
-            c += 1;
-        }
-    }
-    c
-}
-
-/// (degrees of heading change per km, length m) of a lon/lat line, its heading read along chords of `step` m (a line
-/// resampled every step m: a densely drawn or jittery line counts no more turning than its shape has). A winding
-/// mountain road turns 300-1000 deg a km; a rural road through hills 50-200.
-pub fn winding(ll: &[P], step: f64) -> (f64, f64) {
-    if ll.len() < 2 {
-        return (0.0, 0.0);
-    }
-    let lat: Vec<f64> = ll.iter().map(|p| p[1]).collect();
-    let kx = 111320.0 * (np_mean(&lat)).to_radians().dcos();
-    let xy: Vec<[f64; 2]> = ll.iter().map(|p| [(p[0] - ll[0][0]) * kx, (p[1] - ll[0][1]) * 110540.0]).collect();
-    let mut s = vec![0.0f64; xy.len()];
-    for k in 1..xy.len() {
-        s[k] = s[k - 1] + (xy[k][0] - xy[k - 1][0]).dhypot(xy[k][1] - xy[k - 1][1]);
-    }
-    let total = s[s.len() - 1];
-    if total < 2.0 * step {
-        return (0.0, total);
-    }
-    let m = (total / step).floor() as usize;
-    let mut pts = Vec::with_capacity(m + 1);
-    let mut j = 0usize;
-    for q in 0..=m {
-        let at = q as f64 * step;
-        while j + 2 < s.len() && s[j + 1] < at {
-            j += 1;
-        }
-        let d = (s[j + 1] - s[j]).max(1e-9);
-        let t = ((at - s[j]) / d).clamp(0.0, 1.0);
-        pts.push([xy[j][0] + t * (xy[j + 1][0] - xy[j][0]), xy[j][1] + t * (xy[j + 1][1] - xy[j][1])]);
-    }
-    let mut turn = 0.0f64;
-    let mut prev: Option<f64> = None;
-    for w in pts.windows(2) {
-        let h = (w[1][1] - w[0][1]).datan2(w[1][0] - w[0][0]);
-        if let Some(p) = prev {
-            let mut d = h - p;
-            if d > std::f64::consts::PI {
-                d -= 2.0 * std::f64::consts::PI;
-            }
-            if d < -std::f64::consts::PI {
-                d += 2.0 * std::f64::consts::PI;
-            }
-            turn += d.abs();
-        }
-        prev = Some(h);
-    }
-    (turn.to_degrees() / (m as f64 * step) * 1000.0, total)
-}
+mod bends;
+use bends::switchbacks;
+pub use bends::winding;
 
 /// roads.WIDTH_REGIONS' default widths: (regions, classes, 5) of [town two-way, town one-way, rural two-way, rural
 /// one-way, a winding rural road's at most], NaN where the class formula stands.
