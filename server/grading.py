@@ -7512,6 +7512,7 @@ class _Planner:
                 continue
             if feats is None or not len(feats):
                 continue
+            specs = None            # (once a cell: a cell with a source missing does not keep them)
             for i in range(len(feats)):
                 # (by the map's tags and the feature's box first: a neighbour cell's specs ask for its buildings, and
                 # every planned cell asked for its eight neighbours': only a tunnel-tagged road reaching the box is
@@ -7520,7 +7521,8 @@ class _Planner:
                     continue
                 if not self._feature_near(feats, i, box):
                     continue
-                if roadsmod.tunnel_specs(feats)[i] is None:
+                specs = roadsmod.tunnel_specs(feats) if specs is None else specs
+                if specs[i] is None:
                     continue
                 fid = str(feats.ids[i])
                 for j, ring in roadsmod._keyed(roadsmod.TunnelProfiles.keys_of, roadsmod.tunnel_parts, feats, i):
@@ -7579,7 +7581,7 @@ class _Planner:
             e, n, _ = self.frame.geodetic_to_enu(r[:, 1], r[:, 0], 0.0)
             return np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
 
-        got = {}                # cell -> its roads
+        got, made = {}, {}      # cell -> its roads, their tunnels' specs
 
         def roads_of(ck):
             if str(ck) not in got:
@@ -7601,7 +7603,9 @@ class _Planner:
                     if (not any(kd == "tunnel" for _a, _b, kd in roadsmod.tag_level_ranges(feats, i))
                             or not self._feature_near(feats, i, b)):
                         continue
-                    sp = roadsmod.tunnel_specs(feats)[i]
+                    if str(ck) not in made:         # (once a cell: a cell with a source missing does not keep them)
+                        made[str(ck)] = roadsmod.tunnel_specs(feats)
+                    sp = made[str(ck)][i]
                     if sp is None:
                         continue
                     for j, ring in roadsmod._keyed(roadsmod.TunnelProfiles.keys_of, roadsmod.tunnel_parts, feats, i):
