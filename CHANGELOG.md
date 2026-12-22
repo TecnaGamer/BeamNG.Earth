@@ -2,6 +2,13 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Bridge supports should no longer stand in the lanes below: a bridge's piers now keep clear of each road's own width
+  and of lower bridges, and a steel truss under a deck is drawn shallower, or left out, where a road passes under it
+  (#1744, #1743). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

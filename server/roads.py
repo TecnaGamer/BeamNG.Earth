@@ -8632,20 +8632,92 @@ PIER_SPAN_M = 32.0      # m between a bridge's piers (a span), longer under a hi
 PIER_SPAN_PER_M = 0.6
 PIER_SPAN_MAX = 60.0
 PIER_MIN_CLEAR = 1.5    # m from the ground up to a pier's top (under the girders): lower, the deck rests on the ground
-PIER_ROAD_M = 7.0       # m a pier keeps from the centre line of a road under the deck (its half width + room)
+PIER_ROAD_M = 7.0       # m a pier keeps from the centre line of a road under the deck of unknown width, or of a track
+PIER_SIDE_M = 3.0       # ... and a pier's middle from the edge of one whose width is known (half its PIER_T + 2.1 m)
+PIER_MOVE = 0.45        # a pier moves at most this share of a span off what is under the deck
+PIER_MOVE_STEP_M = 1.0
+PIER_APART = 0.4        # ... and two of one part stand at least this share of a span from each other
+PIER_DECK_OVER_M = 3.0  # a deck at least this far under the bridge's own is in its piers' way (not the bridge itself,
+                        # its other carriageway or a ramp leaving it)
 PIER_CHANNEL_CLEAR = 15.0   # no pier in water whose run wants this much clearance (water_clear): a ship channel
 PIER_IN_WATER_M = 8.0   # m a pier in water reaches under its surface
 
 
-def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None):
+def pier_foot(width):
+    """(half length of the wall, column offsets) of the pier under a deck width m wide, across it, as roadmesh._pier
+    draws it: a wall (no columns), or a bent's columns."""
+    import roadmesh
+    if width > roadmesh.PIER_BENT_W:
+        nc = max(2, int(round(width / 9.0)))
+        return 0.0, [float(o) for o in np.linspace(-(width / 2 - 2.0), width / 2 - 2.0, nc)]
+    return float(np.clip(0.7 * width, 2.5, 14.0)) / 2, []
+
+
+def _pier_arcs(s, xy, z, width, n, span, road_lines, road_half, decks):
+    """[[arc, ...] per nominal pier 1 .. n - 1]: where each may stand, the best first (pier_sites)."""
+    import fast
+    L = float(s[-1])
+    lines = [(np.asarray(ln, np.float64)[:, :2], None if h is None else float(h) + PIER_SIDE_M, None)
+             for ln, h in zip(road_lines, road_half if road_half is not None else [None] * len(road_lines))]
+    if hasattr(fast._ef, "bridge_pier_arcs"):
+        lines += [(np.asarray(dxy, np.float64)[:, :2], float(h) + PIER_SIDE_M, np.asarray(dz, np.float64))
+                  for dxy, dz, h in decks]
+        lines = [v for v in lines if len(v[0]) >= 2]
+        none = np.zeros((0, 2))
+        A = np.concatenate([none] + [ln[:-1] for ln, _, _ in lines])
+        B = np.concatenate([none] + [ln[1:] for ln, _, _ in lines])
+        clear = np.concatenate([none[:, 0]] + [np.full(len(ln) - 1, PIER_ROAD_M if c is None else c)
+                                               for ln, c, _ in lines])
+        za = np.concatenate([none[:, 0]] + [np.full(len(ln) - 1, np.nan) if dz is None else dz[:-1]
+                                            for ln, _, dz in lines])
+        zb = np.concatenate([none[:, 0]] + [np.full(len(ln) - 1, np.nan) if dz is None else dz[1:]
+                                            for ln, _, dz in lines])
+        wall, columns = pier_foot(width)
+        return fast._ef.bridge_pier_arcs(s, np.ascontiguousarray(xy[:, :2]), np.asarray(z, np.float64), wall, columns,
+                                         A, B, clear, za, zb, n, PIER_MOVE * span, 0.5 * span, PIER_MOVE_STEP_M,
+                                         PIER_DECK_OVER_M)
+    # (a kernel without it: the middle and ends of a wall PIER_ROAD_M off the roads' centre lines, five places tried)
+    segs = [ln for ln, _, _ in lines if len(ln) >= 2]
+    A = np.concatenate([ln[:-1] for ln in segs]) if segs else np.zeros((0, 2))
+    B = np.concatenate([ln[1:] for ln in segs]) if segs else np.zeros((0, 2))
+    pw = float(np.clip(0.7 * width, 2.5, 14.0))
+    out = []
+    for i in range(1, n):
+        got = []
+        for off in (0.0, 0.25, -0.25, 0.4, -0.4):
+            sc = L * i / n + off * span
+            if sc < 0.5 * span or sc > L - 0.5 * span:
+                continue
+            p, t = _on_line(s, xy, sc)
+            nrm = np.array([-t[1], t[0]])
+            foot = np.array([p + nrm * pw / 2, p - nrm * pw / 2, p])
+            if len(A):
+                fast.require(0, "points_near_segments")
+                if np.asarray(fast._ef.points_near_segments(foot, A, B, np.full(len(A), PIER_ROAD_M))).any():
+                    continue
+            got.append(sc)
+        out.append(got)
+    return out
+
+
+def _on_line(s, xy, sc):
+    """(point, unit along) of the line xy (arcs s) at arc sc."""
+    p = np.array([dnp.interp(sc, s, xy[:, 0]), dnp.interp(sc, s, xy[:, 1])])
+    j = min(int(np.searchsorted(s, sc)), len(s) - 1)
+    t = xy[j] - xy[max(j - 1, 0)]
+    return p, t / max(float(dnp.hypot(*t)), 1e-9)
+
+
+def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None, road_half=None, decks=()):
     """The piers under a bridge deck (xy (k, 2), deck top z (k,), width m): [(x, y, ux, uy, z_top, z_bottom, width)],
     (ux, uy) along the deck, z_top under its girders (roadmesh.DECK_DEPTH + GIRDER_D), z_bottom in the ground (or
     PIER_IN_WATER_M under water); evenly spaced inside the part (its ends are abutments or joints) at PIER_SPAN_M,
-    longer under a higher deck; none where the deck is within PIER_MIN_CLEAR of the ground, moved along up to 40 % of
-    a span off a road under it (PIER_ROAD_M) or left out; none in a ship channel. The official maps' bridges stand
-    on piers (Italy's tapered walls, East Coast's) where ours floated (the user, 2026-10-17: "Bridges need a lot of
-    work in general"). Pure given ground_fn(xy) -> heights, wet_fn(xy) -> bool."""
-    import fast
+    longer under a higher deck; none where the deck is within PIER_MIN_CLEAR of the ground, moved along up to PIER_MOVE
+    of a span off what is under it or left out; none in a ship channel. Under it: the roads and tracks road_lines, each
+    with its half width in road_half (None: not known), and the bridges' decks [(xy, top z, half width)], those that lie
+    lower (GitHub #1744: piers in a motorway's outer lanes, and through the lower decks of a stack). The official maps'
+    bridges stand on piers (Italy's tapered walls, East Coast's) where ours floated (the user, 2026-10-17: "Bridges
+    need a lot of work in general"). Pure given ground_fn(xy) -> heights, wet_fn(xy) -> bool."""
     import roadmesh
     xy = np.asarray(xy, np.float64)
     if len(xy) < 2 or not np.isfinite(z).all():
@@ -8659,32 +8731,17 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None):
     if n < 2:
         return []
     under = DECK_FULL_DEPTH if depth is None else float(depth)
-    segs = [np.asarray(ln, np.float64) for ln in road_lines if len(ln) >= 2]
-    A = np.concatenate([ln[:-1] for ln in segs]) if segs else np.zeros((0, 2))
-    B = np.concatenate([ln[1:] for ln in segs]) if segs else np.zeros((0, 2))
     wet_runs = None
     if wet_fn is not None:
         w = np.asarray(wet_fn(xy), bool)
         wet_runs = (w, s)
-    out = []
-    pw = float(np.clip(0.7 * width, 2.5, 14.0))
-    for i in range(1, n):
+    out, last = [], -np.inf
+    for arcs in _pier_arcs(s, xy, z, width, n, span, road_lines, road_half, decks):
         placed = None
-        for off in (0.0, 0.25, -0.25, 0.4, -0.4):
-            sc = L * i / n + off * span
-            if sc < 0.5 * span or sc > L - 0.5 * span:
+        for sc in arcs:
+            if sc - last < PIER_APART * span:
                 continue
-            p = np.array([dnp.interp(sc, s, xy[:, 0]), dnp.interp(sc, s, xy[:, 1])])
-            j = min(int(np.searchsorted(s, sc)), len(s) - 1)
-            t = xy[j] - xy[max(j - 1, 0)]
-            t = t / max(float(dnp.hypot(*t)), 1e-9)
-            nrm = np.array([-t[1], t[0]])
-            foot = np.array([p + nrm * pw / 2, p - nrm * pw / 2, p])
-            if len(A):
-                fast.require(0, "points_near_segments")
-                hit = fast._ef.points_near_segments(foot, A, B, np.full(len(A), PIER_ROAD_M))
-                if np.asarray(hit).any():
-                    continue
+            p, t = _on_line(s, xy, sc)
             zt = float(dnp.interp(sc, s, z)) - under
             g = float(ground_fn(p[None])[0])
             if zt - g < PIER_MIN_CLEAR:
@@ -8707,6 +8764,7 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None):
             break
         if placed is not None:
             out.append(placed)
+            last = sc
     return out
 
 
@@ -10027,7 +10085,11 @@ class BridgeProfiles:
                     # (M5 round 8: the ends the chain kept at its profile's heights, their approaches' ramps:
                     # roadsys._keep_ends, read by roadsys.pins_near through ChainView.kept_of_part)
                     kk[k] = tuple(prof.get("kept", {}).get(k, ()))
-        pre = {k: self._precommit(k, shaped[k], ground) for k in keep}
+        # (the chain's decks as they will be drawn: its piers stand clear of the lower ones)
+        decks = {k: (v[1], v[2], v[0].width / 2) for k, v in ((k, shaped.get(k) or before[k]) for k in comp)
+                 if v is not None}
+        pre = {k: self._precommit(k, shaped[k], ground, [decks[c] for c in comp if c != k and c in decks])
+               for k in keep}
         beams = tpiers = None
         # (BNE_DECK_STRUCT=shadow, road revamp RS: the chain's structure groups as a JSON, from what this solve read
         # alone: its pool, its heights, the bridge outlines its structure reads (infra); nothing published changes.
@@ -10207,16 +10269,18 @@ class BridgeProfiles:
             for k in mine:
                 of[k] = ck
 
-    def _precommit(self, k, part, ground=None):
+    def _precommit(self, k, part, ground=None, decks=()):
         """Before part k (spec, xy, z, lon) is published, outside the lock: what its commit reads (its piers:
         pier_sites samples the ground under them; TunnelProfiles: nothing). Handed to _commit."""
         spec, xy, z, _lon = part
         # (its ground roads and railways: the chain's ground also holds its cells' height limits, ("lim", cell), which
         # are no lines: pier_sites raised on them and the bridge lost every pier, the Bowker Overpass 2026-11-14)
-        lines = [ln for gk, v in (ground or {}).items() if gk[1] in ("g", "r") for ln in v]
+        hw = self.__dict__.get("_ghw", {})
+        under = [(ln, hw.get(gk)) for gk, v in (ground or {}).items() if gk[1] in ("g", "r") for ln in v]
         try:
-            return pier_sites(np.asarray(xy, np.float64), np.asarray(z, np.float64), spec.width,
-                              self._ground, lines, self._wet_at, self.__dict__.get("depth", {}).get(k))
+            return pier_sites(np.asarray(xy, np.float64), np.asarray(z, np.float64), spec.width, self._ground,
+                              [ln for ln, _h in under], self._wet_at, self.__dict__.get("depth", {}).get(k),
+                              [h for _ln, h in under], decks)
         except Exception as ex:             # no piers rather than no bridge
             log.debug("piers of %s: %s: %s", k, type(ex).__name__, ex)
             return []
@@ -10233,7 +10297,8 @@ class BridgeProfiles:
         return np.asarray(self.wet(la, lo), np.float64) > 0.5
 
     def _roads_near(self, xy):
-        """The ground road lines (k, 2) of the map cells around the points xy (n, 2) (an anchor pier's site)."""
+        """The ground roads (line (k, 2), half width) of the map cells around the points xy (n, 2) (an anchor pier's
+        site, a deck truss's stations)."""
         la, lo, _ = self.frame.enu_to_geodetic(np.asarray(xy)[:, 0], np.asarray(xy)[:, 1], 0.0)
         out = []
         for key in {mapcells.cell_of(float(a), float(b)) for a, b in zip(la, lo)}:
@@ -10245,7 +10310,7 @@ class BridgeProfiles:
                 if rs[i] is not None:
                     for ring in ground_parts(feats, i):
                         e, n = mapgeom.enu_xy(feats, self.frame, ring)
-                        out.append(np.stack([e, n], axis=1))
+                        out.append((np.stack([e, n], axis=1), rs[i].width / 2))
         return out
 
     def _waterways(self, comp, pool):
@@ -10736,7 +10801,7 @@ class TunnelProfiles(BridgeProfiles):
         # 45 m and 30 m pieces, the shorter one's sections cut the longer one's terrain 15 m short, 2026-10-17)
         return f"{key[0]}.{key[1]}"
 
-    def _precommit(self, k, part, ground=None):
+    def _precommit(self, k, part, ground=None, decks=()):
         return None                 # (a tunnel part has no piers: its sections were staged by its solve)
 
     def _commit(self, k, ground=None, pre=None):
