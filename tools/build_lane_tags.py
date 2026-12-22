@@ -57,7 +57,8 @@ LANE_KEYS = ("turn:lanes", "turn:lanes:forward", "turn:lanes:backward", "turn:la
              "bus:lanes", "bus:lanes:forward", "bus:lanes:backward", "psv:lanes", "busway", "busway:left",
              "busway:right", "busway:both", "hov:lanes", "cycleway:lanes", "access:lanes")
 SIDEWALK_KEYS = ("sidewalk:left", "sidewalk:right", "sidewalk:both")
-TAGS = LANE_KEYS + ("highway", "lanes", "oneway", "junction") + SIDEWALK_KEYS
+KERB_KEYS = ("kerb", "kerb:left", "kerb:right", "kerb:both")
+TAGS = LANE_KEYS + ("highway", "lanes", "oneway", "junction") + SIDEWALK_KEYS + KERB_KEYS
 # roundabout rings too, lane tags or not (roads._rings: their circulatory width; Layercake's highways file has no
 # junction column)
 RINGS = ("roundabout", "circular")
@@ -98,7 +99,7 @@ XSEC_KEYS = tuple(dict.fromkeys(
     + ["bus:lanes", "bus:lanes:forward", "bus:lanes:backward", "psv:lanes", "psv:lanes:forward", "psv:lanes:backward"]
     + ["shoulder", "shoulder:width", "shoulder:surface"] + [f"shoulder:{s}{x}" for s in _SIDES for x in ("", ":width", ":surface")]
     + ["sidewalk:width", "sidewalk:kerb"] + [f"sidewalk:{s}{x}" for s in _SIDES for x in ("", ":width", ":kerb")]
-    + ["kerb:height", "kerb:left:height", "kerb:right:height", "width:carriageway", "est_width"]))
+    + list(KERB_KEYS) + ["kerb:height", "kerb:left:height", "kerb:right:height", "width:carriageway", "est_width"]))
 XSEC_HIGHWAYS = frozenset(("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
                            "living_street", "service", "road", "busway", "motorway_link", "trunk_link", "primary_link",
                            "secondary_link", "tertiary_link"))
@@ -148,7 +149,7 @@ class XsecRows:
 
 # what the first pass asks pyosmium for, a way and a node each only their own keys (an object with none never reaches
 # Python; every tagged node is checked: three keys, not all of these, keep that cheap)
-WAY_KEYS = tuple(dict.fromkeys(LANE_KEYS + ("junction",) + RULE_KEYS + SIDEWALK_KEYS))
+WAY_KEYS = tuple(dict.fromkeys(LANE_KEYS + ("junction",) + RULE_KEYS + SIDEWALK_KEYS + KERB_KEYS))
 NODE_KEYS = SIGN_KEYS
 
 

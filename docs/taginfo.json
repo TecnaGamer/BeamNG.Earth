@@ -311,6 +311,26 @@
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
     },
     {
+      "key": "kerb",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "kerb:both",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "kerb:left",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "kerb:right",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
       "key": "lane_markings",
       "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"

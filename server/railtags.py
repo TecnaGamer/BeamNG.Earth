@@ -593,11 +593,15 @@ XSEC_ATTR = "osm_xsec"
 @lru_cache(maxsize=8)
 def _local_xsec_build(path):
     """Pin the manifest from the local --xsec build for this server run."""
-    with open(os.path.join(path, "manifest.json"), "rb") as fh:
-        data = fh.read(1_000_001)
-    manifest = json.loads(data) if len(data) <= 1_000_000 else None
-    if not isinstance(manifest, dict) or not isinstance(manifest.get("built"), str) or not manifest["built"]:
-        raise ValueError("invalid cross-section build manifest")
+    try:
+        with open(os.path.join(path, "manifest.json"), "rb") as fh:
+            data = fh.read(1_000_001)
+        manifest = json.loads(data) if len(data) <= 1_000_000 else None
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("built"), str) or not manifest["built"]:
+            raise ValueError("invalid cross-section build manifest")
+    except (FileNotFoundError, ValueError) as exc:
+        log.warning("Ignoring local lane cross-sections until restart. Rebuild their manifest in %s (%s)", path, exc)
+        return None
     return hashlib.sha256(data).hexdigest()
 
 
@@ -663,6 +667,9 @@ def xsec_table(sh, key):
                 raise ValueError("invalid local cross-section shard")
             d = doc.get("xsec")
             _XSEC_LOCAL[slot] = XsecTable(d) if isinstance(d, dict) else None
+        except FileNotFoundError:
+            # Regional builds omit empty cells. Absence has the same result as an empty shard for this manifest.
+            _XSEC_LOCAL[slot] = None
         except (OSError, EOFError, ValueError, TypeError) as exc:
             import revisit
             revisit.fault()
@@ -683,6 +690,7 @@ LANE_COLUMNS = ("lanes", "turn:lanes", "turn:lanes:forward", "turn:lanes:backwar
 # kept apart from LANE_COLUMNS, which the markings read as lane data (roads.lane_tags, LANE_PARTS)
 RULE_COLUMNS = ("priority_road", "zone:maxspeed")
 SIDEWALK_COLUMNS = ("sidewalk:left", "sidewalk:right", "sidewalk:both")
+KERB_COLUMNS = ("kerb", "kerb:left", "kerb:right", "kerb:both")
 
 
 # per road feature of several ways: [(start, end, way id, its tags)], else None. The tags are the shard's own (Ways'
@@ -906,7 +914,7 @@ class LaneTags(Shards):
         ways = sh.get("ways", {})
         rec = feats.attrs.get("src_record")
         n = len(feats)
-        columns = LANE_COLUMNS + SIDEWALK_COLUMNS
+        columns = LANE_COLUMNS + SIDEWALK_COLUMNS + KERB_COLUMNS
         cols = {c: np.empty(n, object) for c in columns}     # (all None)
         if rec is not None and ways:
             if isinstance(ways, Ways):          # (each distinct tag set once: the rows of its roads)

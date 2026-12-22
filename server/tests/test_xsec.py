@@ -104,6 +104,40 @@ class BuilderTest(unittest.TestCase):
 
 
 class ReaderTest(unittest.TestCase):
+    def test_sparse_cross_section_build_does_not_fault_for_an_empty_cell(self):
+        import mapdata
+        import revisit
+        from test_roads import features
+
+        key = mapdata.mapcells.CellKey(14, 68 << 7, 41 << 7)
+        self.addCleanup(railtags._local_xsec_build.cache_clear)
+        with tempfile.TemporaryDirectory() as folder, patch.object(railtags, "XSEC_DIR", folder), \
+                patch.object(railtags, "XSEC_ON", True), patch.object(railtags, "_XSEC_LOCAL", {}):
+            (Path(folder) / "manifest.json").write_text('{"built":"regional"}', encoding="utf-8")
+            f = features([[(10, 60), (110, 60)]], ["residential"])
+            f.attrs["src_record"] = np.array(["w11"], object)
+            tags = railtags.LaneTags(None, None)
+            shard = {"ways": {"11": {"kerb:right": "no"}}}
+            with patch.object(tags, "of_cell", return_value=shard), revisit.scope() as first:
+                self.assertIsNot(tags.join(f, key), False)
+                self.assertTrue(first.complete)
+            self.assertEqual(f.attrs["osm_kerb_right"].tolist(), ["no"])
+            self.assertEqual(list(railtags._XSEC_LOCAL.values()), [None])
+            with patch.object(railtags.gzip, "open", side_effect=AssertionError("empty cell read again")):
+                self.assertIsNone(railtags.xsec_table({}, key))
+
+    def test_manifest_warning_is_once_and_disables_only_the_local_fallback(self):
+        import revisit
+
+        self.addCleanup(railtags._local_xsec_build.cache_clear)
+        with tempfile.TemporaryDirectory() as folder, patch.object(railtags, "XSEC_DIR", folder), \
+                patch.object(railtags, "XSEC_ON", True), patch.object(railtags.log, "warning") as warning, \
+                revisit.scope() as result:
+            self.assertIsNone(railtags.xsec_identity())
+            self.assertIsNone(railtags.xsec_identity())
+            warning.assert_called_once()
+            self.assertTrue(result.complete)
+
     def test_partial_gzip_does_not_cache_a_cross_section_or_finish_the_join(self):
         import mapdata
         import revisit
