@@ -183,3 +183,18 @@ Offline sessions use the same recorded 404s as an unavailable provider in dev. T
 In offline mode a recorded provider miss for z13–16 can use the closest verified ancestor. Every skipped level needs its own recorded miss. Missing local files alone do not permit a fallback. The z12 ground model can come from the processed mirror or from the original tiles described above. The reader stays within a single pinned release and filter, and rejects a path that crosses a regional override. An intermediate z13 or z14 mirror alone cannot establish that original data exists at that depth.
 
 Zoom 16 first loads z15, including any fallback to a lower level. Conversion to f32 after each pass preserves the same rounding as the game server. The worker expands a 512 × 512 tile in its original allocation using two interpolated rows and a deferred output row. The terrain window checks the source bytes and interpolation path again before reuse. No derived tiles are written to the player's cache.
+
+## Linux package experiment
+
+This is an unsigned, internal test of the offline feature set. It does not change the release workflow. Build the launcher from a full clean checkout using the locked dependencies and a Linux x86-64 toolchain. Use Python 3.11 or later and Pillow on the build host for the existing icon conversion. The Python tooling stays outside the AppImage.
+
+```sh
+cargo build --manifest-path native/launcher/Cargo.toml --locked --release --features bundled-mod
+python3 tools/build_offline.py --launcher native/launcher/target/release/earth-launcher \
+  --notices "$REVIEWED_NOTICES" --tool "$APPIMAGETOOL" --runtime "$TYPE2_RUNTIME" \
+  --output BeamNG.Earth-Offline.AppImage
+```
+
+The builder verifies the official AppImage releases by SHA-256 before use. Use appimagetool asset 715388534 and type2-runtime asset 657374641 on GitHub. Supply the reviewed third-party notices for this exact binary and runtime. The AppRun link targets the Rust program directly. Only committed files in mod/beamng_earth and mod/texture_sources are selected. The build writes a separate JSON manifest with the executable, package and input file digests.
+
+Use `--appimage-extract-and-run` as the first argument on systems without FUSE. The test package needs the same offline arguments and elevation data as the source binary. Check each file against the adjacent build manifest after extraction. Do not publish this prototype. Runtime dependencies, including the statically linked libfuse source and relinking requirements, toolchain support libraries and adapter inventory require release review.
