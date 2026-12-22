@@ -12,17 +12,28 @@ fn road_tile_bounds(
     rotation: PyReadonlyArray2<'_, f64>,
     bounds: (f64, f64, f64, f64),
     margin: f64,
+    world: Option<(f64, f64)>,
 ) -> PyResult<(f64, f64, f64, f64)> {
     let (o, r) = frame_of(&origin, &rotation)?;
     let (x0, y0, x1, y1) = bounds;
-    let (mut south, mut west, _) = e2g_one(x0 - margin, y0 - margin, 0., &o, &r);
+    // A GeoBox uses the inverse of the ellipsoid's world placement.
+    // The anchor plane inverse can lose an entire cell at an exact edge.
+    let frame = world.map(|(lat, lon)| super::geotiles::Frame::new(lat, lon));
+    let project = |x, y| match &frame {
+        Some(frame) => frame.world_to_latlon(x, y),
+        None => {
+            let (lat, lon, _) = e2g_one(x, y, 0., &o, &r);
+            (lat, lon)
+        }
+    };
+    let (mut south, mut west) = project(x0 - margin, y0 - margin);
     let (mut north, mut east) = (south, west);
     for (x, y) in [
         (x1 + margin, y0 - margin),
         (x0 - margin, y1 + margin),
         (x1 + margin, y1 + margin),
     ] {
-        let (lat, lon, _) = e2g_one(x, y, 0., &o, &r);
+        let (lat, lon) = project(x, y);
         south = south.min(lat);
         west = west.min(lon);
         north = north.max(lat);

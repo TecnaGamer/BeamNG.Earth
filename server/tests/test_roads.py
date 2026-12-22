@@ -1625,6 +1625,13 @@ class UrbanBesideTest(unittest.TestCase):
 
 
 class TileNeedsTest(unittest.TestCase):
+    def test_geotile_on_the_equator_keeps_both_rows_and_columns(self):
+        import geotiles
+        import mapcells
+        tile = geotiles.GeoBox(*geotiles.tile_of(0., 0.))
+        self.assertEqual(roads.cells_of_tile(tile.frame, tile, None, 0.),
+                         [mapcells.CellKey(14, x, y) for y in (8191, 8192) for x in (8191, 8192)])
+
     def test_water_without_buildings_and_polar_coverage(self):
         import mapcells
         frame = geodesy.EnuFrame(43.2965, 5.3698)

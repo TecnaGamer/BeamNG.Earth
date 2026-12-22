@@ -8122,7 +8122,9 @@ def cells_of_tile(frame, tx, ty, margin=OVERLAP):
     fast.require(703, "road tile coverage")
     if getattr(fast._ef, "ROAD_NEEDS_ABI", None) != 1:
         raise fast.NativeMissing(f"road tile coverage needs ROAD_NEEDS_ABI 1: {fast.REBUILD}")
-    bounds = fast._ef.road_tile_bounds(frame.origin, frame.rot, tile_bbox(tx, ty), margin)
+    import geotiles
+    world = (frame.lat0, frame.lon0) if isinstance(frame, geotiles.WorldFrame) else None
+    bounds = fast._ef.road_tile_bounds(frame.origin, frame.rot, tile_bbox(tx, ty), margin, world)
     return mapcells.cells_for_bbox(*bounds)
 
 
