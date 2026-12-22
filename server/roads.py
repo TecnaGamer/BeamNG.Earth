@@ -14173,13 +14173,19 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
             else:
                 ordinary.append(i)
 
-        def chunks_for(indices, cuts=None):
+        surfaces = {g: (*cuts, [got[i][2] for i in at], [float(got[i][1].width) for i in at])
+                    for g, (at, cuts) in by_group.items()}
+
+        def chunks_for(indices, cuts=None, group=None):
+            mine = set(indices)
             return _deck_chunks([got[i] for i in indices], exact, bridges._ground, depth, walks, shift_of,
                                 width_of, context_m, marks_of=marks_of, shapes=[shapes[i] for i in indices]
                                 if shapes is not None else None, sheet_wide=wide, sheet_marks=sheet_marks,
-                                profiled=pf, surface_cuts=cuts)
-        for indices, cuts in by_group.values():
-            face_chunks.extend(chunks_for(indices, cuts))
+                                profiled=pf, surface_cuts=cuts,
+                                beside=[d for i, d in enumerate(got) if i not in mine],
+                                surfaces=[v for g, v in surfaces.items() if g != group])
+        for group, (indices, cuts) in by_group.items():
+            face_chunks.extend(chunks_for(indices, cuts, group))
         return chunks_for(ordinary) + face_chunks
     if not bseen:
         return []
@@ -15281,7 +15287,8 @@ def _cut_ends(ch, line, box):
 
 
 def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of=None, width_of=None, context_m=None,
-                 marks_of=None, shapes=None, sheet_wide=None, sheet_marks=None, profiled=None, surface_cuts=None):
+                 marks_of=None, shapes=None, sheet_wide=None, sheet_marks=None, profiled=None, surface_cuts=None,
+                 beside=(), surfaces=()):
     """Deck + line chunks of bridge parts [(fid, spec, pts (k, 3), lon)] clipped to the box `exact`, and their decks
     within context_m (default DECK_CONTEXT_M) as "ctx" chunks (not drawn: build_tile's caller hands them to roadmesh.deck).
     ground_fn(xy) -> heights: a part's ends on the ground are its abutments (each deck chunk's "abut" points: the
@@ -15291,7 +15298,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
     deck its roadshape shape or None: a shaped deck's rows kept to the chord rule, its ends skewed and buried
     (_deck_shape_ends), no junction surface. sheet_marks (BNE_ROADSHAPE=sheet): a list that gets the forks' nodes round
     the tile, deck_pads' skip (_sheet_marks). profiled (BNE_ROADSHAPE=profile, P3b): the part ids at their chain's
-    joint profile (its sheet couplings held there: no tile-time pins)."""
+    joint profile (its sheet couplings held there: no tile-time pins). beside: the tile's decks another call draws, and
+    surfaces: the lane surfaces they draw (rampmerges.cut_surfaces): these decks' lines are not drawn on theirs."""
     import rampmerges, roadmarkings
     def geometry(fid, spec, pts):
         sh = shift_of(fid, pts) if shift_of else None
@@ -15302,6 +15310,7 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
     if roadshape.SHEET and surface_cuts is None:     # (road revamp v2 P2b: an exit off a bridge one deck with its road; its heights pinned first)
         sheet_recs, decks = _sheet_plan(decks, walks, shapes, sheet_wide, sheet_marks, profiled)
     layouts = [] if surface_cuts is not None else rampmerges.plans(decks, geometry=geometry, pavement=geometry)
+    line_overlaps = rampmerges.overlaps([*decks, *beside], layouts, geometry, len(decks))
     walks = walks or {}
     out = []
     abut = {}
@@ -15405,7 +15414,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
         lines = [({**_deck_look(spec), "deck": True}, dw, offset_polyline(pts, dc) if dc else pts)]
         ws = width_of(fid, pts) if width_of else None
         ex = marks_of(fid, spec, pts, lon, ws) if marks_of else extras(spec, pts, lon, ws=ws, defer_dashes=True)
-        for look, w, line in rampmerges.trim(fid, ex, layouts):
+        ex = rampmerges.cut_overlaps(spec, rampmerges.trim(fid, ex, layouts), line_overlaps.get(i))
+        for look, w, line in ex:
             if look["m"] not in (SIDEWALK["m"], GUTTER["m"], EDGE_DECAL["m"]):     # (no ground beside a deck)
                 lines.append((look, w, line))
         if walks.get(fid):                      # its sidewalks, flush on the deck beside the carriageway
@@ -15478,6 +15488,7 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
         cuts, wide_cuts = surface_cuts
         out = [c for c in out if c.get("deck")] + [
             dict(c, fixed=True) for c in roadsurf3.cut_chunks(marks, cuts, wide_cuts, roadsurf3._is_edge)]
+    out = rampmerges.cut_surfaces(out, surfaces)
     out.extend(rampmerges.chunks(layouts, exact, fixed=True))
     return roadmarkings.paint(out)
 
