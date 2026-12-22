@@ -71,6 +71,46 @@ class Bc7FadeTest(unittest.TestCase):
         bc7._GPU_FAILED, self._gpu = True, bc7._GPU_FAILED        # (the CPU's encoder: the same blocks everywhere)
         self.addCleanup(setattr, bc7, "_GPU_FAILED", self._gpu)
 
+    def test_native_chain_matches_every_mip_before_encoding(self):
+        rng = np.random.default_rng(23)
+        kernel = bc7.fast._ef
+        for channels, crown_channels in ((3, 3), (4, 3), (4, 4)):
+            floor = rng.integers(0, 256, (33, 65, channels), np.uint8)[:, ::-1]
+            canopy = rng.integers(0, 256, (33, 65, crown_channels), np.uint8)
+            original = floor.copy(), canopy.copy()
+            a = bc7.mips(floor)
+            c = bc7.mips(canopy)
+            for texel in (0.0, 0.25, 0.7071067811865476, 1.0, 1.4142135623730951, 2.0):
+                with mock.patch.object(kernel, "bc7_fade_mips", wraps=kernel.bc7_fade_mips) as native, \
+                        mock.patch.object(bc7, "_encode_gpu", return_value=b"") as encode:
+                    bc7.dds(floor, (canopy, texel))
+                    native.assert_called_once()
+                    chain = encode.call_args.args[0]
+                self.assertEqual(len(chain), len(a))
+                for level, x, y, s in zip(chain, a, c, gg.fade_weights(texel, len(a))):
+                    q = round(s * 256)
+                    expected = (x[..., :3].astype(np.uint32) * q + y[..., :3].astype(np.uint32) * (256 - q) + 128) >> 8
+                    np.testing.assert_array_equal(level[..., :3], expected)
+                    if channels == 4:
+                        np.testing.assert_array_equal(level[..., 3], x[..., 3])
+                    self.assertTrue(level.flags.c_contiguous)
+                    self.assertEqual(level.dtype, np.uint8)
+            np.testing.assert_array_equal(floor, original[0])
+            np.testing.assert_array_equal(canopy, original[1])
+
+    def test_native_fade_guards_and_reuses_unchanged_top(self):
+        img = np.zeros((16, 16, 4), np.uint8)
+        with mock.patch.object(bc7, "_encode_gpu", return_value=b"") as encode:
+            bc7.dds(img, (img[:, :, :3], 0.25))
+            self.assertIs(encode.call_args.args[0][0], img)
+        with self.assertRaisesRegex(ValueError, "canopy version"):
+            bc7.dds(img, (img[:8], 0.25))
+        with self.assertRaisesRegex(ValueError, "photo_mix"):
+            bc7.dds(img[:, :, :3], (img, 1.4142135623730951))
+        with mock.patch.object(bc7.fast._ef, "BC7_FADE_ABI", 0):
+            with self.assertRaisesRegex(bc7.fast.NativeMissing, "BC7_FADE_ABI"):
+                bc7.dds(img, (img, 0.5))
+
     def test_identity_when_floor_is_canopy(self):
         rng = np.random.default_rng(7)
         img = rgba(rng.integers(0, 256, (64, 64, 3), np.uint8))
