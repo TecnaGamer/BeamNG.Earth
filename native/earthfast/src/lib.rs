@@ -158,6 +158,7 @@ mod mdhtml;
 mod reportpack;
 mod farrestore;
 mod roadlanes;
+mod roadlayer;
 mod propassembly;
 mod waytags;
 mod pmtiles;
@@ -7573,6 +7574,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 379: R2a's spec input columns (roadnet::columns: cycle_streets, rule_cols, osm_values, layer_lengths,
     // spec_columns: roads._spec_inputs' class codes, eligibility, rings, smoothness, name codes, sidewalks, connectors)
     m.add_function(wrap_pyfunction!(roadnet::cachecols::road_cache_items, m)?)?;
+    roadlayer::register(m)?;
     m.add_function(wrap_pyfunction!(roadnet::columns::rule_row_index, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::levelkinds::range_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::levelkinds::range_todo, m)?)?;
