@@ -376,6 +376,24 @@ class GradePointsTest(unittest.TestCase):
         z2 = grading.grade_points(np.array([20.0]), np.array([-3.6]), np.array([30.0]), [lower, upper])
         self.assertTrue(np.isclose(z2[0], 30.24, atol=0.05), f"the lower floor holds beside the core: {z2}")
 
+    def test_a_bent_road_s_carriageway_is_read_across_its_own_segments(self):
+        # Porte Maillot's f222a outer lane: at a point in the carriageway of one segment of the curved primary, an
+        # adjacent segment's end target is a little higher and the point lies in its shoulder. The level read the
+        # shoulder (not a carriageway) and let the lower roads' core at 30.21 cut the lane, one sample down 3 m.
+        # The carriageway is the road's, whichever of its segments reaches the point.
+        x = np.array([-4.0, 0.0, 4.0, 8.0])
+        upper = grading.Plan(np.c_[x, np.zeros_like(x)], np.array([36.87, 36.64, 36.43, 36.25]), 10.60, road_half=7.60)
+        upper.rank = grading.grade_rank(roads.Spec(15.2, "paved", True, "primary"))
+        lower = grading.Plan(np.array([[-200.0, 3.16], [200.0, 3.16]]), np.array([30.21, 30.21]), 10.0, road_half=7.0)
+        trunk = grading.Plan(np.array([[-200.0, -0.83], [200.0, -0.83]]), np.array([30.24, 30.24]), 4.75,
+                             road_half=1.75)
+        trunk.rank = grading.grade_rank(roads.Spec(12.0, "paved", True, "trunk"))
+        upper.rid, lower.rid, trunk.rid = 2, 1, 3
+        # the point is 6.75 m from the primary's line: 8.11 m from the first segment's end (in its shoulder),
+        # 6.77 m from the second's (in its carriageway); 3.59 m from the lower core's line
+        z = grading.grade_points(np.array([4.5]), np.array([6.75]), np.array([30.0]), [lower, trunk, upper])
+        self.assertTrue(np.isclose(z[0], 36.4, atol=0.05), f"the bent road keeps its own carriageway: {z}")
+
     def test_a_tunnel_open_section_below_a_crossing_road_does_not_cut_its_outer_lane(self):
         # Porte Maillot's f222a (Voie BF/17: a primary 4-lane one-way carriageway, 15.2 m wide, road_half 7.6 m)
         # crossing the open section of the Peripherique (a trunk tunnel) 2.65 m above its floor (32.45 against the

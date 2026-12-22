@@ -52,6 +52,14 @@ pub const TUNNEL: u8 = 4;
 /// m: two surfaces this far apart where one road crosses another are two levels (grading.LANE_UNDER_M): a road
 /// below another's carriageway/shoulder core at another level gives way inside that core
 pub const LANE_UNDER_M: f64 = 2.45;
+
+/// True when two road surfaces at a point are two levels: the upper more than LANE_UNDER_M above the lower
+/// (grading.LANE_UNDER_M). A carriageway at another level gives way inside the higher road's core; the
+/// carriageway-first exemption and the overlap yield hold only at the same level.
+#[inline(always)]
+pub fn another_level(upper: f64, lower: f64) -> bool {
+    upper - lower > LANE_UNDER_M
+}
 /// the steepest a segment's line is carried on past its end (extrap): steeper than any road's grade; a steeper
 /// segment (a step held in a plan over a few cm) is carried on at this
 pub const EXTRAP_MAX_GRADE: f64 = 0.35;
@@ -455,10 +463,18 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
             if target < st.tunz {
                 st.tunz = target;
             }
-        } else if d <= hs0 && target > st.level {
-            st.level = target;
-            st.levelid = g.rid;
-            st.levelcar = d <= cr;
+        } else if d <= hs0 {
+            // (the level's carriageway: the point may lie in a shoulder of the segment with the highest target at
+            // this level and in the carriageway of another segment of the same road there: a road's own bend is
+            // still the road's carriageway, not its shoulder; a lower road's core does not pull that lane down)
+            if target > st.level {
+                let same = g.rid == st.levelid && !another_level(target, st.level);
+                st.levelcar = d <= cr || (same && st.levelcar);
+                st.level = target;
+                st.levelid = g.rid;
+            } else if d <= cr && !another_level(st.level, target) {
+                st.levelcar = true;
+            }
         }
     }
     let ranked = g.rk >= 0 && !g.abut && !past_wall0 && d - hs0 < p.rank_fade;
@@ -536,7 +552,7 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     let drop = cwall.is_finite() && !ctop.is_finite() && d > cwall;
     // (level) a tunnel's open section or trench at another level below the point's road core gives way inside it:
     // its floor, cover trench or band does not cut the core above (grading.LANE_UNDER_M, Porte Maillot's f222a)
-    let lower = st.level - target > LANE_UNDER_M;
+    let lower = another_level(st.level, target);
     if (g.open || g.tun) && lower {
         if st.hid == g.rid {
             st.hunder = true;
@@ -596,7 +612,10 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     let ramp = p.yield_ramp.max(1e-6);
     let apart = |dz: f64| smooth((dz.abs() - p.wall_cut + ramp) / ramp);
     let mut yf = 0.0f64;
-    if st.carid >= 0 && st.carid != g.rid {
+    // (level) where the point is in the highest road core's carriageway and the other carriageway is another level
+    // below it, that other carriageway gives way inside the core (below), it does not take the carriageway above;
+    // in the higher road's shoulder only, the other carriageway still holds (carriageway first)
+    if st.carid >= 0 && st.carid != g.rid && !(st.levelcar && another_level(st.level, st.carz)) {
         yf = apart(target - st.carz);
     }
     // (a cutting's band: another road's alone; a pass road's legs (grading.LEG_RID_SHIFT: the same road) blend over
@@ -604,7 +623,7 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     // which notches at every vertex: spikes between a hairpin's legs, the user's report 2026-11-01. On each other's
     // lanes they still give way, above)
     // (level) a cutting band at another level below the road does not pull its core down (grading.LANE_UNDER_M)
-    if st.bid >= 0 && st.bid & LEG_ROAD_MASK != g.rid & LEG_ROAD_MASK && target - st.bz <= LANE_UNDER_M {
+    if st.bid >= 0 && st.bid & LEG_ROAD_MASK != g.rid & LEG_ROAD_MASK && !another_level(target, st.bz) {
         yf = yf.max(apart(target - st.bz));
     }
     // (two carriageways overlapping in plan at other levels, a wall between them: the point is the road's whose
@@ -625,11 +644,11 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     yf *= smooth((d - rhe + over) / ramp);
     // (level) a road's core holds its solved ground over a tunnel's open section or trench at another level below
     // it, and over a road at another level below it does not ease onto the lower ground
-    let over_tunnel = g.rk >= 0 && !g.abut && !g.open && !g.tun && d <= hs && st.tunz < target - LANE_UNDER_M;
+    let over_tunnel = g.rk >= 0 && !g.abut && !g.open && !g.tun && d <= hs && another_level(target, st.tunz);
     if over_tunnel {
         yf = 0.0;
     }
-    let over_lower = target - st.hz > LANE_UNDER_M;
+    let over_lower = another_level(target, st.hz);
     // (a lower-ranked road gives way over a higher-ranked one's ground (grading.grade_rank): a built (paved / cobble)
     // road keeps its own ground where an unpaved dirt road or track runs beside it, and a built side road eases onto
     // a higher built one the same way. On the higher road's carriageway the lower one gives way whole; past its
