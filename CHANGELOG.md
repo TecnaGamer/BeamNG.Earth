@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Revamped roads: a street under a bridge on low ground by the sea is no longer dug under the sea's level and flooded (Bal
+  Harbour, Miami, under the Haulover bridge: checked in the game there). The bridge keeps a little less headroom instead.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 11;           // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 12;           // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit; 12: no road dug under the sea (off_sea)
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -126,6 +126,11 @@ const MEASURED_MIN_CLEAR_M: f64 = 2.0;
 const RAIL_UNDER_M: f64 = 0.5;      // (M5) m a railway line's ground lies under the deck's own ground at least to be under it  // (M5) m a measured deck stands over the road under it at least for its floor to hold
 const MEASURED_NEAR_M: f64 = 60.0;  // (M3) m from a floor its decks' measurements are looked for  // (M3) m two measured decks may lie closer than a floor before it is left out
 const DIG_MAX: f64 = 5.0;          // (M5: 2 -> 5 m, the user 2026-11-24: where the floor needs more than the comfort limits allow the deck to lift, the road under is cut, the one solve weighing both by class)
+// (QP 12) A road is not dug under the sea: the sea's water tiles flood their whole square (server/seatiles.py), so a street
+// dug under a bridge on low ground by the sea lay under water (Bal Harbour's streets under the Haulover bridge, 0.7-1 m
+// up, dug to -0.6 and -1.0 m). Today's grading keeps the same rule and numbers (grading.UNDER_SEA_M, UNDER_POLDER_M).
+const SEA_KEEP: f64 = 0.5;         // m over the sea (heights are above it) a dig's floor stays
+const SEA_POLDER: f64 = -1.0;      // m: ground this far under the sea is behind dikes (the water tiles split off it): dug as before
 const OPEN_MIN: f64 = 2.5;         // (QP 10, R1) m a deck's landing opens over the road's ground at most for no dig to be credited (the audit's opening_blocked height)
 const LANDING_STEP_M: f64 = 0.5;   // (QP 10) m past a structure interval's end its stroke is looked at for another structure going on
 const OBS_W: f64 = 50.0;
@@ -550,6 +555,14 @@ fn landing_dig(net: &Net, g: &[Vec<f64>], h: &[f64], cont: &[(bool, bool)], up: 
     (DIG_MAX * landing_ramp(top - at_knots(&g[lo], h[lo], ls), floor), top)
 }
 
+/// (QP 12) The least height low (its ground less the dig) of a ground road whose ground is g, held off the sea: SEA_KEEP over
+/// it on ground above that, the ground itself on lower ground, low as it is behind dikes (g at or under SEA_POLDER) or
+/// where g is not a number. Pure: comparisons.
+fn off_sea(g: f64, low: f64) -> f64 {
+    let hold = if g >= SEA_KEEP { SEA_KEEP } else if g > SEA_POLDER { g } else { return low; };
+    if hold > low { hold } else { low }
+}
+
 /// The objective and limits of stroke spans: DEM following, smoothing, grade, comfort, deck over ground, tunnel cover.
 fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64>], cont: &[(bool, bool)], qp: &mut Qp) {
     for sp in spans {
@@ -585,7 +598,7 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
             }
             // (M2: a ground road dips at most DIG_MAX under its ground: a floor out of reach is relaxed, not dug)
             if sup.kind == SUP_GROUND {
-                qp.cons.push(Ineq { f: mklin(&[(var(i), 1.0)]), bound: gs[i] - DIG_MAX, ge: true, w: W_SIDE, kind: 3, orig: f64::NAN });
+                qp.cons.push(Ineq { f: mklin(&[(var(i), 1.0)]), bound: off_sea(gs[i], gs[i] - DIG_MAX), ge: true, w: W_SIDE, kind: 3, orig: f64::NAN });
             }
             // (M5: an end the structure goes on past is no abutment: deck over ground holds up to it)
             let (ca, cb) = (cont[sp.si].0 && sup.s0 <= END_CONT_M, cont[sp.si].1 && sup.s1 >= st.len() - END_CONT_M);
@@ -1379,7 +1392,9 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                         let mut lf = if a > b { a } else { b };
                         if net.strokes[lo].support_at(ls_).kind == SUP_GROUND {
                             // (QP 10, R1: at a deck's landing less or no dig is credited: the floor relaxes instead)
-                            let gd = at_knots(&g[lo], h[lo], ls_) - dig;
+                            // (QP 12: nor is a dig under the sea credited)
+                            let gl_ = at_knots(&g[lo], h[lo], ls_);
+                            let gd = off_sea(gl_, gl_ - dig);
                             if gd > lf { lf = gd; }
                             // (and the lower road's ground knots under the deck's face may dip only that far)
                             for (i, b) in landing_knot_bounds(net, &g, &h, &cont, up, us, lo, ls_, true_floor, spl.i0, spl.i1) {
@@ -1435,7 +1450,8 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                                 let (a, b) = (tier_a[lo][spl.i0] - gl_lo * (xl - l0).max(0.0), tier_a[lo][spl.i1] - gl_lo * (l1 - xl).max(0.0));
                                 let mut v = if a > b { a } else { b };
                                 if net.strokes[lo].support_at(xl).kind == SUP_GROUND {
-                                    let gd = at_knots(&g[lo], h[lo], xl) - dig_e;
+                                    let gl_ = at_knots(&g[lo], h[lo], xl);
+                                    let gd = off_sea(gl_, gl_ - dig_e);
                                     if gd > v { v = gd; }
                                 }
                                 lf = v;
@@ -1860,6 +1876,32 @@ mod tests {
         assert!(seen, "no deck end gave a face knot a tighter bound than its centre");
         // (a deck end far off: every knot credited in full, no bound)
         assert!(bounds_at(400.0).1.is_empty());
+    }
+
+    /// (QP 12) A street under a bridge is dug for the deck's floor on high ground, never under SEA_KEEP by the sea (Bal
+    /// Harbour's, 1 m up, dug to -1.0 m and flooded), not at all on ground lower than that; behind dikes as on high ground.
+    #[test]
+    fn an_underpass_is_not_dug_under_the_sea() {
+        let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, 0.0], [600.0, 0.0]], Some((520.0 / 1200.0, 680.0 / 1200.0))),
+                                                 seg("q", &[[0.0, -600.0], [0.0, 600.0]], None)], ..Default::default() };
+        let net = crate::net::build(&place, &[0, 1]);
+        let low = |ground: f64| {
+            let pr = solve(&net, &|pts: &[P2]| vec![ground; pts.len()], None);
+            let cr = net.crossings.iter().find(|c| !c.along).unwrap();
+            let lo = if cr.upper == cr.a { cr.b } else { cr.a };
+            let (s, _) = net.strokes[lo].line.project([0.0, 0.0], 0.0, net.strokes[lo].len());
+            (0..81).map(|k| pr.at(lo, s - 40.0 + k as f64)).fold(f64::INFINITY, f64::min)
+        };
+        let high = low(20.0) - 20.0;
+        assert!(high < -1.0, "the street is dug on high ground: {high}");
+        assert!(low(1.0) >= SEA_KEEP - 0.02, "{}", low(1.0));
+        assert!(low(0.2) >= 0.2 - 0.02, "{}", low(0.2));
+        assert!(absf(low(-3.0) + 3.0 - high) < 0.02, "a polder's: {}", low(-3.0));
+        assert_eq!(off_sea(1.0, -4.0), SEA_KEEP);
+        assert_eq!(off_sea(1.0, 0.8), 0.8);
+        assert_eq!(off_sea(0.2, -4.0), 0.2);
+        assert_eq!(off_sea(-3.0, -8.0), -8.0);
+        assert!(off_sea(f64::NAN, -1.0) == -1.0);
     }
 
     /// (T1, Opts.tunnels) Twin tunnels side by side take one floor (their tubes overlapped where their floors parted,
