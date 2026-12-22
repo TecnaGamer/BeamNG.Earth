@@ -4053,8 +4053,8 @@ class Server:
                                  low_parapet_decks=low_parapet_decks, pads=pads,
                                  railing_decks=bridgerailings.railing_decks(
                                      anchor.frame, parapets, low_parapet_decks,
-                                     towns=bridgerailings.tile_towns(
-                                         anchor.frame, parapets, cell_fn,
+                                     towns=lambda runs: bridgerailings.tile_towns(
+                                         anchor.frame, runs, cell_fn,
                                          lambda f: roadsmod.road_specs(f, urban, self.road_widths,
                                                                        self.left_hand(anchor)))))
         import fences

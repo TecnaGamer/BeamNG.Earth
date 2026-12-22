@@ -27,8 +27,9 @@ import dnp
 log = logging.getLogger("bridgerailings")
 _warned = False             # the town classification's failure is logged once per process (tile_towns)
 
-# 6: the road system's runs name their bridge (all were rural under BNE_ROADSYS=surface)
-VERSION = "bridge-railings-6"     # 5: the whole bridge town only when every approach is (chain_town); 4: whole bridge, border data keyed
+# 4: one edge for a whole bridge, the border data keyed; 5: town only when every approach is (chain_town); 6: the road
+# system's runs name their bridge (all were rural under BNE_ROADSYS=surface); 7: the country at each run's own middle
+VERSION = "bridge-railings-7"
 COUNTRIES = {"DE"}          # ISO codes whose road bridges get this edge (each added with its own evidence; _country_at
                             # looks up Germany alone, a country added needs a lookup that faults alike)
 
@@ -107,7 +108,10 @@ def railing_decks(frame, parapets, mapped=(), country_fn=None, towns=None):
     """{deck id: in town} for the parapet runs (roadmesh.parapet_runs) that take this edge: switch on, the run's middle
     point in COUNTRIES, its deck not one a mapped guard rail supports (`mapped`: guardrails' supported_decks_out).
     In town the edge has no guard rail: towns {the run's "fid" (its deck chunk's bridge): in town} (bridge_towns: the
-    whole bridge classified once, the same in every tile it crosses); a fid not in it (or towns None) is rural.
+    whole bridge classified once, the same in every tile it crosses); a fid not in it (or towns None) is rural. towns
+    may be a function of the runs that take the edge giving that dict, asked only when there are any: the walk reads map
+    cells, and one not at hand would fault a tile abroad whose mesh cannot change (the automated review of PR #1587,
+    2026-12-22).
     country_fn(frame, (x, y, z)) -> ISO code (default _country_at); one that raises is no country there and faults the
     build (revisit.fault: its stock parapet not kept). Empty with the switch off."""
     if not enabled() or not parapets:
@@ -115,28 +119,28 @@ def railing_decks(frame, parapets, mapped=(), country_fn=None, towns=None):
     if country_fn is None:
         country_fn = _country_at
     mapped = set(mapped or ())
-    towns = towns or {}
-    out, seen = {}, {}
+    took = {}                   # deck -> its run that is in COUNTRIES
     for run in parapets:
         d = run.get("deck")
-        if d in mapped or d in out:
+        if d in mapped or d in took:
             continue
         edge = np.asarray(run["edge"], np.float64)
         if len(edge) < 2:
             continue
         mid = edge[len(edge) // 2]
         z = float(np.asarray(run["z"], np.float64)[len(edge) // 2])
-        cell = (round(float(mid[0]) / 500.0), round(float(mid[1]) / 500.0))    # (one border lookup per 500 m square)
-        if cell not in seen:
-            try:
-                seen[cell] = country_fn(frame, (float(mid[0]), float(mid[1]), z))
-            except Exception:
-                import revisit
-                revisit.fault()
-                seen[cell] = None
-        if seen[cell] in COUNTRIES:
-            out[d] = bool(towns.get(run.get("fid"), False))
-    return out
+        try:
+            country = country_fn(frame, (float(mid[0]), float(mid[1]), z))
+        except Exception:
+            import revisit
+            revisit.fault()
+            country = None
+        if country in COUNTRIES:
+            took[d] = run
+    if callable(towns):
+        towns = towns(list(took.values())) if took else {}
+    towns = towns or {}
+    return {d: bool(towns.get(run.get("fid"), False)) for d, run in took.items()}
 
 
 def in_town(spec):
@@ -279,12 +283,8 @@ class _MapNear:
                 continue
             bs, gs = roads.bridge_specs(feats), self.specs_fn(feats)
             boxes = feats.boxes(self.frame)
-            for i in range(len(feats)):
-                if bs[i] is None and gs[i] is None:
-                    continue
-                b = boxes[i]
-                if b[2] < x0 or b[0] > x1 or b[3] < y0 or b[1] > y1:
-                    continue
+            hit = (boxes[:, 2] >= x0) & (boxes[:, 0] <= x1) & (boxes[:, 3] >= y0) & (boxes[:, 1] <= y1)
+            for i in np.flatnonzero(hit).tolist():
                 for spec, parts, into in ((bs[i], roads.bridge_parts, bridges), (gs[i], roads.ground_parts, ground)):
                     if spec is None:
                         continue

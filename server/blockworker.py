@@ -2400,8 +2400,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
                                parapets=parapets, low_parapet_decks=low_parapet_decks, pads=pads,
                                railing_decks=bridgerailings.railing_decks(
                                    frame, parapets, low_parapet_decks,
-                                   towns=bridgerailings.tile_towns(
-                                       frame, parapets, cell_fn,
+                                   towns=lambda runs: bridgerailings.tile_towns(
+                                       frame, runs, cell_fn,
                                        lambda f: roadsmod.road_specs(f, urban, _s.widths, left_hand))))
     mark("deck_mesh")
     import fences

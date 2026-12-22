@@ -15,6 +15,8 @@ def run_fid(parts, run):
     p = np.asarray(run[len(run) // 2, :3], np.float64)
     best = None
     for fid, _sp, line, _lon in parts:
+        if len(line) < 2:
+            continue
         a, v = line[:-1, :3], np.diff(line[:, :3], axis=0)
         t = np.clip(((p - a) * v).sum(axis=1) / np.maximum((v * v).sum(axis=1), 1e-12), 0.0, 1.0)
         d = float(dnp.sq(a + v * t[:, None] - p).sum(axis=1).min())
