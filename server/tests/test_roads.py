@@ -2481,6 +2481,23 @@ class GravelTest(unittest.TestCase):
         f.attrs["name"] = np.array(["County Road 1089", "County Road 1090", "", "None", "County Road 1103"])
         self.assertEqual(roads.road_specs(f)[-1].kind, "gravel")      # (three names, two unnamed ways: 4 roads)
 
+    def test_in_the_us_the_tagged_roads_must_stand_for_the_area(self):
+        # GitHub #1321 (Georgia): 4.8 km of mapped gravel roads among 40 km without a surface decide nothing; the same
+        # share outside the US, or most of the roads tagged, does as before
+        def country(state, untagged):
+            f = features([[(-600.0, 30.0 * k), (600.0, 30.0 * k)] for k in range(4 + untagged)],
+                         ["residential"] * (4 + untagged))
+            f.attrs["osm_surface"] = np.array(["gravel"] * 4 + [""] * untagged)
+            f._marking_states = np.array([state] * len(f))
+            return f
+        self.assertEqual(roads.road_specs(country("GA", 33))[-1].kind, "paved")
+        self.assertEqual(roads.road_specs(country("GA", 33))[0].kind, "gravel", "a tagged road as it is tagged")
+        self.assertEqual(roads.road_specs(country("IA", 3))[-1].kind, "gravel")
+        self.assertEqual(roads.road_specs(country("", 33))[-1].kind, "gravel")
+        f = country("IA", 1)                    # (driveways without a surface are no evidence against the roads)
+        f.attrs["class"] = np.array(["residential"] * 4 + ["service"])
+        self.assertEqual(roads.road_specs(f)[-1].kind, "gravel")
+
     def test_a_street_with_built_up_land_beside_it_stays_paved(self):
         # a village's / subdivision's street (GitHub #824): built-up land 30 m south of the untagged road at y = -50,
         # none on it (not a town street by the land-cover test), none beside the mapped gravel roads

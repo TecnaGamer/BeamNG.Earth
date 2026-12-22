@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- In the United States, side roads without a surface in the map data should no longer turn to dirt because a few gravel roads nearby are mapped as gravel: they now stay paved unless enough of the area's roads have a mapped surface (GitHub #1321, Georgia and Alabama). Roads mapped as gravel or dirt stay that way, and so should the untagged ones in places such as Iowa's gravel road grid. Some truly unpaved roads without a mapped surface may now be paved. Road data of every area is worked out again once after the update. Checked on map data, not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
