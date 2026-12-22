@@ -1682,6 +1682,43 @@ class TerminalCleanup(unittest.TestCase):
             self.assertFalse(far.is_inflight(ck))
 
 
+class AnchorCutoffs(unittest.TestCase):
+    def test_prepare_retry_and_held_cutoff(self):
+        s = earthd.Server.__new__(earthd.Server)
+        s._prune_ready = {2, 4, 7, 8, 10, 11}
+        s._prune_timer = None
+        s.prune_recheck = 0.1
+        s.held_anchors = lambda: {4, 9}
+        s.anchors = {6: None, 10: None}
+        s.connections = [SimpleNamespace(anchor_pins={1: 2})]
+        called = []
+
+        def blocked(cutoff):
+            called.append((cutoff, s._prune_ready.copy()))
+            s._prune_again(cutoff)
+
+        s.prune = blocked
+        with mock.patch.object(asyncio, "get_running_loop") as loop:
+            s._prune_pass()
+            self.assertEqual(called, [(4, {7, 8, 10, 11})])
+            self.assertEqual(s._prune_ready, {4, 8, 10, 11})
+            loop.return_value.call_later.assert_called_once_with(0.1, s._prune_pass)
+
+    def test_retirement_indexes_only_unowned_entries_in_publication_order(self):
+        s = earthd.Server.__new__(earthd.Server)
+        s.anchors = dict.fromkeys([4, 3, 2, 1, 9])
+        s.far_owner, s.far_deleting, s.far_waiters, s.hm_inflight, s.prov_info = {}, {}, {}, {}, {}
+        s.connections = [SimpleNamespace(active=2, anchor_pins={3: 1, 5: 1})]
+        s.tiles = {(i, "tile"): None for i in (0, 1, 2, 3, 4, 9)}
+        s.lod_errs = {(1, "a"): 1.0, (1, "b"): 2.0}
+        s.tex_rev = {(4, "mesh"): 2}
+        batches, retry = s._retirement().anchor_retire(s, 9)
+        self.assertTrue(retry)
+        self.assertEqual(batches, [(4, [(4, "tile")], [], [(4, "mesh")]),
+                                   (1, [(1, "tile")], [(1, "a"), (1, "b")], [])])
+        self.assertEqual(list(s.anchors), [4, 3, 2, 1, 9])
+
+
 class PruneAnchors(unittest.TestCase):
     """Codex r259b #5: Server.prune(keep_from) runs on ONE connection's far_done (keep_from its own active anchor), and
     the mod's held report leaves out that game's current anchor, so with two games on one server (BeamMP, a second
