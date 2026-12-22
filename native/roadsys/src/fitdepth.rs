@@ -45,10 +45,18 @@ pub fn depths(net: &Net, pr: &Profiles, g_of: &dyn Fn(&[P2]) -> Vec<f64>, owns: 
         if !(apart >= APART_MIN_M) { return; }
         if let Some(i) = at(si, s) { out[si][i] = fit(out[si][i], apart - clear - net::LEVEL_MARGIN_M); }
     };
+    let debug = std::env::var("ROADSYS_DEBUG_FIT").is_ok();     // (stderr only: every crossing, what holds it)
     for c in &net.crossings {
         let (up, us, lo, ls) = if c.upper == c.a { (c.a, c.sa, c.b, c.sb) } else { (c.b, c.sb, c.a, c.sa) };
         if !owns(c.p) || pr.z[up].is_empty() || pr.z[lo].is_empty() || net.strokes[lo].support_at(ls).kind == SUP_TUNNEL { continue; }
         let clear = net::clearance_at(net, lo, ls);
+        if debug {
+            let kn = |v: &Vec<Vec<f64>>, si: usize, s: f64| v[si].get((s / pr.h[si]).round() as usize).copied().unwrap_or(f64::NAN);
+            let id = |si: usize, s: f64| net.strokes[si].parts.iter().find(|p| s >= p.s0 && s <= p.s1).map(|p| net.segs[net.edges[p.edge].seg].fid.clone()).unwrap_or_default();
+            eprintln!("fit up {} s {:.0}/{:.0} z {:.2} g {:.2} ob {:.2} | lo {} cls {} s {:.0}/{:.0} z {:.2} g {:.2} sup {} | apart {:.2} clear {:.2} own {:.2} floor {:.2} along {} at {:?}",
+                      id(up, us), us, net.strokes[up].len(), pr.at(up, us), kn(&pr.g, up, us), kn(&pr.ob, up, us), id(lo, ls), net.strokes[lo].cls, ls, net.strokes[lo].len(), pr.at(lo, ls), kn(&pr.g, lo, ls),
+                      net.strokes[lo].support_at(ls).kind, pr.at(up, us) - pr.at(lo, ls), clear, own(&net.strokes[up].support_at(us)), c.floor, c.along, c.p);
+        }
         take(up, us, pr.at(up, us) - pr.at(lo, ls), clear);
         if c.along { continue; }
         let (du, dl, cos) = prof::face_reach(net, up, us, lo, ls);

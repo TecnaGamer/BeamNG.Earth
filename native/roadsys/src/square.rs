@@ -25,10 +25,16 @@ use crate::prof;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub const SQ_FORMAT: u64 = 8;    // 8: structures drawn no deeper than the room under them (fitdepth.rs), the depths in the key; 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
+pub const SQ_FORMAT: u64 = 9;    // 9: fill (the approaches of a bridge newer than its survey); 8: structures drawn no deeper than the room under them (fitdepth.rs), the depths in the key; 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
 pub const SQUARE_M: f64 = 2000.0;
 pub const BAND_M: f64 = 250.0;
 pub const MARGIN_M: f64 = 850.0;
+/// (SQ 9) m round the ends of a bridge newer than its survey its approaches are raised to the profile, over how many m
+/// that ends, and the raise (m) it begins at and is whole after so many more (less is the ground's own roughness).
+const FILL_REACH_M: f64 = 400.0;
+const FILL_FADE_M: f64 = 100.0;
+const FILL_FROM_M: f64 = 0.1;
+const FILL_FULL_M: f64 = 0.4;
 const KEEP_M: f64 = BAND_M + 15.0;      // knots kept round the square (its weight reaches BAND_M past it)
 const GRID_M: f64 = 32.0;
 const MATCH_M: f64 = 3.0;               // m a deck vertex may lie off its structure's knots
@@ -387,6 +393,7 @@ pub struct SqStroke {
     pub tq: Vec<[TunEnd; 2]>,               // (694, tq257) with the record: per tunnel range (sup order) its two ends' questions
     pub tpts: Vec<[P2; 2]>,                 // (695, tq259) with the record: per tunnel range its two mapped end points, exact (the net line's, not the knots' chord): tunnel_mouths' owner point
     pub hand_m: f64,                        // (M3) m from those over which the ground goes back to the plans' own
+    pub fill: Vec<f64>,                     // (SQ 9) per station, 1 where the ground is raised to the profile (an approach of a bridge newer than its survey: no ground there knows of it); empty: nowhere
     pub floors: Vec<f64>,                   // (M3) stations of the floors it is the upper road of (chain_heights' holds)
     pub tun: Vec<crate::tunnel::Run>,       // (T1, BNE_ROADSYS_TUNNELS) its tunnel record: covered runs (tunnel.rs)
 }
@@ -428,6 +435,15 @@ impl SqStroke {
     }
     fn depth_at(&self, s: f64) -> Option<f64> {
         self.sup.iter().filter(|u| u.2 == SUP_STRUCT && s >= u.0 - DECK_PAST_M && s <= u.1 + DECK_PAST_M).map(|u| u.3).next()
+    }
+    /// (SQ 9) How far (0..1) the ground at station s is raised to the profile.
+    fn fill_w(&self, s: f64) -> f64 {
+        let n = self.s.len();
+        if self.fill.len() != n || n < 2 { return 0.0; }
+        let k = self.s.partition_point(|&x| x <= s).saturating_sub(1).min(n - 2);
+        let l = self.s[k + 1] - self.s[k];
+        let u = if l > 0.0 { clampf((s - self.s[k]) / l, 0.0, 1.0) } else { 0.0 };
+        self.fill[k] * (1.0 - u) + self.fill[k + 1] * u
     }
     /// (M3) 1 at the stations where the plans' ground is kept (hand), falling to 0 over hand_m.
     fn hand_w(&self, s: f64) -> f64 {
@@ -696,6 +712,22 @@ impl Square {
         best
     }
 
+    /// (SQ 9) How far (0..1) the ground at q is raised to the profile of a road running along t there (SqStroke::fill):
+    /// the most of the strokes within MATCH_M of q running that way; 0: none.
+    pub fn fill_at(&self, q: P2, t: Option<P2>) -> f64 {
+        let mut best = 0.0f64;
+        for k in self.near(q, MATCH_M) {
+            let st = &self.strokes[k];
+            if st.s.len() < 2 || st.fill.is_empty() { continue; }
+            let (s, d, ts) = st.project(q);
+            if d > MATCH_M { continue; }
+            if let Some(t) = t { if absf(dot(t, ts)) < MATCH_COS { continue; } }
+            let w = st.fill_w(s);
+            if w > best { best = w; }
+        }
+        best
+    }
+
     /// (M3) The floors it holds over other roads inside a box: (point, its map feature) of every station where a stroke
     /// of it is the upper road of a crossing, in stroke order.
     pub fn floor_points(&self, b: [f64; 4]) -> Vec<(P2, String)> {
@@ -757,6 +789,8 @@ impl Square {
             u(&mut b, st.tpts.len() as u64);
             for e in &st.tpts { for q in e { f(&mut b, q[0]); f(&mut b, q[1]); } }
             f(&mut b, st.hand_m);
+            u(&mut b, st.fill.len() as u64);
+            for a in &st.fill { f(&mut b, *a); }
             u(&mut b, st.floors.len() as u64);
             for a in &st.floors { f(&mut b, *a); }
         }
@@ -853,6 +887,9 @@ impl Square {
             if st.tq.iter().any(|q| !same(&q[0], &q[1])) { return Err("roadsys square: tunnel range questions".into()); }
             for _ in 0..n { st.tpts.push([[fl(&mut pos)?, fl(&mut pos)?], [fl(&mut pos)?, fl(&mut pos)?]]); }
             st.hand_m = fl(&mut pos)?;
+            let n = rd(&mut pos)? as usize;
+            if n != 0 && n != st.s.len() { return Err("roadsys square: fill".into()); }
+            for _ in 0..n { st.fill.push(fl(&mut pos)?); }
             let n = rd(&mut pos)? as usize;
             if n > 100_000_000 { return Err("roadsys square: size".into()); }
             for _ in 0..n { st.floors.push(fl(&mut pos)?); }
@@ -1202,6 +1239,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         }
     }
     let mut out = Square { sq, ..Default::default() };
+    let stale_ends: Vec<P2> = pr.stale.iter().flat_map(|&(si, a, b)| [net.strokes[si].line.at(a).0, net.strokes[si].line.at(b).0]).collect();
     let fitted = crate::fitdepth::depths(&net, &pr, g_of, &|p| sq_of(p) == sq);
     let mut sis: Vec<usize> = Vec::new();       // (each kept stroke's index in net.strokes: keep_ends)
     let mut offs = Vec::new();
@@ -1228,6 +1266,20 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
             ss.feats.push((p.s0, p.s1, feature_of(fid).to_string()));
         }
         for (u, &dp) in st.sup.iter().zip(&fitted[si]) { if u.kind != SUP_GROUND { ss.sup.push((u.s0, u.s1, u.kind, dp)); } }
+        if !stale_ends.is_empty() {
+            let own: Vec<(f64, f64)> = pr.stale.iter().filter(|x| x.0 == si).map(|x| (x.1, x.2)).collect();
+            let w: Vec<f64> = (k0..=k1).map(|i| {
+                let s = (i as f64 * h).min(len);
+                let up = smooth((pr.z[si][i] - pr.g[si][i] - FILL_FROM_M) / FILL_FULL_M);
+                // (its own ends too: one the profile does not lift off the ground keeps its abutment's ground)
+                if own.iter().any(|&(a, b)| s >= a - SUP_TOL_M && s <= b + SUP_TOL_M) { return up; }
+                if st.support_at(s).kind != SUP_GROUND { return 0.0; }
+                let p = st.line.at(s).0;
+                let d = stale_ends.iter().fold(f64::INFINITY, |m, &e| m.min(norm(sub(p, e))));
+                up * smooth((FILL_REACH_M - d) / FILL_FADE_M)
+            }).collect();
+            if w.iter().any(|&x| x > 0.0) { ss.fill = w; }
+        }
         let reach = prof::reach_m(&net, si);
         let fade = clampf(0.5 * reach, 30.0, 150.0);
         for &(s0, s1, cid) in &pr.sections[si] {
@@ -1346,6 +1398,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
     // (SQ 8: and the structures' drawn depths, fitted to the roads under them: a lower road's height is in no kept
     // stroke's own key)
     for st in &out.strokes { for u in &st.sup { if u.2 == SUP_STRUCT { h = net::uid_of("depth", &[h, st.uid, u.0.to_bits(), u.3.to_bits()]); } } }
+    for st in &out.strokes { if !st.fill.is_empty() { h = net::uid_of("fill", &[h, st.uid]); for &x in &st.fill { h = net::uid_of("w", &[h, x.to_bits()]); } } }
     // (694, tq257: and the keep cases and the tunnel ends' questions, legacy_weights' inputs)
     for st in &out.strokes {
         if st.kcases.is_empty() && st.tq.is_empty() { continue; }
@@ -1382,7 +1435,7 @@ pub fn blend(squares: &BTreeMap<(i64, i64), &Square>, q: P2, t: Option<P2>, feat
 }
 
 pub struct PinRaw { pub feat: String, pub pts: Vec<P2>, pub tan: Vec<P2>, pub w: Vec<f64>, pub share: Vec<f64>, pub half: f64,
-                   pub hand: Vec<f64>, pub low: Vec<f64>,
+                   pub hand: Vec<f64>, pub low: Vec<f64>, pub fill: Vec<f64>,
                    // (637, T1 r5) the same line with any of its stroke's tunnels left off the record (TunnelProfiles' legacy
                    // solve: under water, a record fallback), each tunnel on its own (legacy_weights): the weight before any
                    // tunnel fade (wf), the distance along to the nearest low that is not one of the record's mouths nor a
@@ -1554,7 +1607,7 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
                     // (T1: the record's floor is this profile: the approach takes it right up to the portal, no fade)
                     let wt_leg = if dt.is_finite() { smooth(dt / TUNNEL_FADE_M) } else { 1.0 };
                     let wt = if sqr.tunnels { 1.0 } else { wt_leg };
-                    let c = cur.get_or_insert_with(|| PinRaw { feat: feat.clone(), pts: Vec::new(), tan: Vec::new(), w: Vec::new(), share: Vec::new(), half: 0.0, hand: Vec::new(), low: Vec::new(),
+                    let c = cur.get_or_insert_with(|| PinRaw { feat: feat.clone(), pts: Vec::new(), tan: Vec::new(), w: Vec::new(), share: Vec::new(), half: 0.0, hand: Vec::new(), low: Vec::new(), fill: Vec::new(),
                                                                wf: Vec::new(), dbase: Vec::new(), hand_m: st.hand_m, qs: qs.clone(),
                                                                kcs: if !sqr.tunnels { Vec::new() } else { st.kcases.iter().map(|c| { let mut q: Vec<usize> = c.ends().into_iter().map(&qi).collect(); q.sort(); q.dedup(); PinCase { case: c.clone(), q, kw: Vec::new() } }).collect() },
                                                                tuns: if !sqr.tunnels || st.tq.len() != tunnels.len() { Vec::new() } else { st.tq.iter().map(|q| PinTun { dist: f64::INFINITY, face: 0, q: [qi(&q[0]), qi(&q[1])], dt: Vec::new(), dm: [Vec::new(), Vec::new()], dx: [Vec::new(), Vec::new()] }).collect() } });
@@ -1564,6 +1617,7 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
                     let lw = low_w(s);
                     c.hand.push(if lw > 0.0 { 0.0 } else { hand_w(s) });
                     c.low.push(if lw > 0.0 { st.dig_w(s) } else { 0.0 });
+                    c.fill.push(st.fill_w(s));
                     // (each tunnel range on the stroke: its distances, and the line's nearest end of it, first of the nearest
                     // in station order; with the record only)
                     if sqr.tunnels {
@@ -1647,6 +1701,24 @@ mod tests {
         assert_eq!(back.sample([-300.0, 0.0], Some([0.0, 1.0]), "m", true), Some(z));
         assert!(a.sample([-300.0, 0.0], Some([0.0, 1.0]), "a", true).is_none());
         assert!(!pins(&a).is_empty());
+    }
+
+    /// (QP 12) One low sample over one street does not make a bridge measured well above another street older than its
+    /// survey; measured low over both it is.
+    #[test]
+    fn a_bridge_measured_above_one_road_keeps_its_survey() {
+        let mut p = place(false, 0.0);
+        p.segs.push(seg("e|0", &[[-600.0, 26.0], [0.0, 26.0]], 4, 0, 50.0, &[], None));
+        let run = |far: f64| {
+            let ob = move |r: &[prof::ObsRun]| -> Vec<Vec<f64>> {
+                r.iter().map(|x| x.pts.iter().map(|q| g(&[*q])[0] + if q[1] > 13.0 { far } else { 0.0 }).collect()).collect()
+            };
+            prof::store_clear();
+            solve_obs(&p, (-1, 0), &g, Some(&ob), Opts::default())
+        };
+        assert!(run(7.0).strokes.iter().all(|s| s.fill.is_empty()));
+        assert!(run(0.0).strokes.iter().any(|s| s.fill.iter().any(|&w| w > 0.9)));
+        prof::store_clear();
     }
 
     fn crossings_between(p: &Place, a: &str, b: &str) -> usize {
@@ -1746,6 +1818,33 @@ mod tests {
         assert!(dp(&low) < 4.0 && dp(&low) >= crate::fitdepth::MIN_M, "{}", dp(&low));
         assert!(apart - dp(&low) >= 4.5, "{} m open under {} m of deck", apart - dp(&low), dp(&low));
         assert_ne!(free.key, low.key);
+        prof::store_clear();
+    }
+
+    /// (SQ 9, QP 12) A bridge measured on the ground of the road it crosses is newer than its survey: not measured, its
+    /// floor held, and its approaches raised to it; the street under it is not. The same bridge measured 7 m up is
+    /// measured, with nothing raised.
+    #[test]
+    fn a_bridge_newer_than_its_survey_rises_and_its_approaches_with_it() {
+        let p = place(false, 0.0);
+        let q = [-300.0, 0.0];
+        let run = |up: f64| {
+            let ob = move |r: &[prof::ObsRun]| -> Vec<Vec<f64>> { r.iter().map(|x| x.pts.iter().map(|q| g(&[*q])[0] + up).collect()).collect() };
+            prof::store_clear();
+            solve_obs(&p, (-1, 0), &g, Some(&ob), Opts::default())
+        };
+        let apart = |s: &Square| s.sample(q, Some([0.0, 1.0]), "m", true).unwrap() - s.sample(q, Some([1.0, 0.0]), "a", false).unwrap();
+        let old = run(0.0);
+        assert!(apart(&old) > 6.0, "{}", apart(&old));
+        // (the deck ends at y = +-36)
+        assert!(old.fill_at([-300.0, 45.0], Some([0.0, 1.0])) > 0.9 && old.fill_at([-300.0, -45.0], Some([0.0, 1.0])) > 0.9);
+        assert_eq!(old.fill_at([-250.0, 0.0], Some([1.0, 0.0])), 0.0, "the street under it");
+        assert!(pins(&old).iter().any(|l| l.feat == "m" && l.fill.iter().any(|&w| w > 0.9)));
+        assert_eq!(Square::from_bytes(&old.to_bytes()).unwrap().to_bytes(), old.to_bytes());
+        let new = run(7.0);
+        assert!(new.strokes.iter().all(|s| s.fill.is_empty()));
+        assert!(absf(apart(&new) - 7.0) < 0.3, "{}", apart(&new));
+        assert_ne!(old.key, new.key);
         prof::store_clear();
     }
 

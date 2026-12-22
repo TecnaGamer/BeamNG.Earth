@@ -6,6 +6,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Fixed
 - Revamped roads: bridges should no longer hang as low over the road under them. A bridge's girders are now drawn no thicker than the room between its road and the clearance the road below needs, instead of always at the full thickness for its span. Measured on built tiles at two reported places (Cincinnati I-75/I-71, GitHub #1744, and GitHub #1772), the lanes with too little headroom under a bridge went down by more than 90 %. Not seen in a game yet; needs the new server module.
+- Revamped roads: interchanges built after the lidar survey should no longer be flattened. Where the survey shows a bridge lying on the road it crosses, it is older than the bridge: that height is now ignored, the bridge should rise over the road, and its ramps should climb to it. Measured on built tiles near Indianapolis (I-465 / I-69, GitHub #1736): lanes with too little headroom went down from 601 to 96 samples. The bridge should also come up to its road where that was already raised higher (#1717, a bridge 5 m under both its ends). Ramps can be steeper than before where they are short. Not seen in a game yet; needs the new server module.
 
 ## 1.11.6 beta (2026-12-21)
 
