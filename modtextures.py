@@ -81,7 +81,9 @@ def plan(sources=SOURCES, entries=None, *, env=None):
         env.get(flag, "off").strip().lower() in {"1", "on", "true"} for flag in e["requires_any"])}
     if not entries:
         return {}
-    texdds = native().TEXDDS_ID
+    ef = native()
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "TEXTURE_PLAN_ABI", None) != 1:
+        raise TexturesError("texture planning needs TEXTURE_PLAN_ABI 1: rebuild with python3 tools/build_native.py")
     overrides = {}
     if any("/cliff/" in rel for rel in entries):
         import clifftextures
@@ -91,24 +93,19 @@ def plan(sources=SOURCES, entries=None, *, env=None):
         if not CliffSettings.from_env(env).enabled:
             entries = {rel: e for rel, e in entries.items() if "/cliff/" not in rel}
         overrides = clifftextures.source_overrides(entries, env)
-    hashes = {}
-    out = {}
-    for rel, e in sorted(entries.items()):
-        src = overrides.get(e["source"]) or os.path.join(sources, *e["source"].split("/"))
-        if src not in hashes:
-            try:
-                hashes[src] = _sha256_file(src)
-            except OSError as err:
-                raise TexturesError(f"texture source missing: {err}") from None
-        key = hashlib.sha256("\0".join((texdds, e["format"], e["role"], e.get("derive", ""), hashes[src]))
-                             .encode()).hexdigest()
-        out[rel] = dict(e, path=src, key=key)
-        if e["source"] in overrides:
-            fallback = os.path.join(sources, *e["source"].split("/"))
-            fallback_key = hashlib.sha256("\0".join((texdds, e["format"], e["role"], e.get("derive", ""),
-                                                    _sha256_file(fallback))).encode()).hexdigest()
-            out[rel]["fallback"] = dict(path=fallback, key=fallback_key)
-    return out
+    return ef.texture_plan(sources, entries, overrides, _source_error)
+
+
+def _source_error(code, path, fallback):
+    """Preserve the installer's distinction between a missing primary and a missing fallback."""
+    import errno
+    if os.name == "nt" and code is not None:
+        code = OSError(0, "", None, code).errno
+    code = code or errno.EIO
+    err = OSError(code, os.strerror(code), os.fspath(path))
+    if fallback:
+        raise err
+    raise TexturesError(f"texture source missing: {err}") from None
 
 
 def read_stamp(mod_dir):

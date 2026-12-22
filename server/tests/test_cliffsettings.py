@@ -84,20 +84,16 @@ class PlanReadsOnceTest(unittest.TestCase):
     a save between them could keep the cliff textures of one choice and the pack choice of another. One read now."""
 
     def test_one_read(self):
-        import types
         from unittest import mock
         import experimental
         import modtextures
         reads = []
-        entries = {"art/cliff/a.dds": {"source": "cliff/a.png", "format": "BC7", "role": "color"}}
-        fake = types.SimpleNamespace(TEXDDS_ID="t")
-        with mock.patch.object(modtextures, "native", return_value=fake), \
-                mock.patch.object(modtextures, "_sha256_file", return_value="h"), \
-                mock.patch.object(experimental, "read_settings",
-                                  side_effect=lambda u: reads.append(u) or {"naturalCliffs": True}):
+        entries = {"art/cliff/a.dds": {"source": _os.path.basename(__file__), "format": "BC7", "role": "color"}}
+        with mock.patch.object(experimental, "read_settings",
+                               side_effect=lambda u: reads.append(u) or {"naturalCliffs": True}):
             import cliffsettings
             env = cliffsettings.frozen_env({"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/u"})   # (the start point's read)
-            todo = modtextures.plan(entries=entries, env=env)
+            todo = modtextures.plan(_os.path.dirname(__file__), entries=entries, env=env)
         self.assertEqual(reads, ["/u"], "the start point's one read; the plan reads nothing (round 7)")
         self.assertEqual(set(todo), {"art/cliff/a.dds"})
 
@@ -141,14 +137,11 @@ class Round7NoImportReadTest(unittest.TestCase):
         self.assertEqual(cs.SETTINGS, cs.CliffSettings.from_env({"BNE_CLIFFS": "1"}, {}), "the defaults")
 
     def test_cold_plan_reads_nothing(self):
-        import types
-        from unittest import mock
         import modtextures
         self.cold()
-        entries = {"art/cliff/a.dds": {"source": "cliff/a.png", "format": "BC7", "role": "color"}}
-        with mock.patch.object(modtextures, "native", return_value=types.SimpleNamespace(TEXDDS_ID="t")), \
-                mock.patch.object(modtextures, "_sha256_file", return_value="h"):
-            todo = modtextures.plan(entries=entries, env={"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/installer"})
+        entries = {"art/cliff/a.dds": {"source": _os.path.basename(__file__), "format": "BC7", "role": "color"}}
+        todo = modtextures.plan(_os.path.dirname(__file__), entries=entries,
+                                env={"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/installer"})
         self.assertEqual(self.reads, [], "no folder opened: the plan takes its caller's frozen choice (r259g F2)")
         self.assertEqual(set(todo), {"art/cliff/a.dds"}, "nothing frozen: the defaults (natural cliffs on)")
 
