@@ -730,6 +730,7 @@ class SliceRuleKeyTest(unittest.TestCase):
                             "a rule-2 archive never mixes with a rule-1 one")
 
     VKEY_RULE2 = "f2527037db973eff93a4785778ba1603"      # (the frozen 1.11.4 doc + slice_rule 2; tq557, pinned once)
+    VKEY_LIVE = "02d82d8a34b38cdf5f2912763e86a21e"       # (... + PLANS_FORMAT 116, the tunnel batch 2026-12-22)
 
     def test_vkey_doc_live_default_env(self):
         """PLAN-v6 8 / 9: in a fresh interpreter with a default player's environment (build_decisions.player_env,
@@ -751,8 +752,12 @@ class SliceRuleKeyTest(unittest.TestCase):
                            capture_output=True, text=True, timeout=300)
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])
         doc, vk = json.loads(p.stdout.strip().splitlines()[-1])
-        self.assertEqual(doc, rule2, "the live doc moved from 1.11.4's by more than slice_rule (a moved golden: stop)")
-        self.assertEqual(vk, self.VKEY_RULE2)
+        # (PLANS_FORMAT 114 to 116, the tunnel batch: tunnels, their ramps and mouths are planned differently, so the
+        # plans' own part of the key moves, and nothing else in it; archives built with 114 are not read)
+        live = dict(rule2, plans="116.35")
+        self.assertEqual(doc, live, "the live doc moved from 1.11.4's by more than slice_rule and PLANS_FORMAT (a moved "
+                                    "golden: stop)")
+        self.assertEqual(vk, self.VKEY_LIVE)
 
     def test_vkey_doc_requires_native_first(self):
         import types
