@@ -6889,10 +6889,11 @@ def _within_any(c, cuts, boxes):
     return False
 
 
-def cut_outside(pts, blockers, spacing=2.0, min_piece=None):
+def cut_outside(pts, blockers, spacing=2.0, min_piece=None, slab=None):
     """The pieces of a polyline (k, 3) outside every blocker (centreline xy (m, 2), half width): densified
-    to `spacing`, points inside a blocker removed, runs of at least min_piece (default MIN_PIECE_M) kept. Pure."""
-    if not blockers:
+    to `spacing`, points inside a blocker removed, runs of at least min_piece (default MIN_PIECE_M) kept. slab: (half
+    width of the slab laid along the line, _RoadCuts its edges must be outside too). Pure."""
+    if not blockers and not (slab and slab[1]):
         return [pts]
     d = densify(np.asarray(pts, np.float64), spacing)
     import fast
@@ -6902,7 +6903,15 @@ def cut_outside(pts, blockers, spacing=2.0, min_piece=None):
     else:
         segs, starts, hws = _blocker_segments(blockers)
         inside = np.asarray(fast._ef.inside_blockers(np.ascontiguousarray(d[:, :2]), segs, starts, hws))
+    if slab and slab[1] and len(d) >= 2:
+        from sidewalks import normals_2d
+        off = normals_2d(d[:, :2]) * slab[0]
+        inside = inside | slab[1].inside(np.ascontiguousarray(d[:, :2] + off)) \
+            | slab[1].inside(np.ascontiguousarray(d[:, :2] - off))
     return _runs_outside(d, inside, MIN_PIECE_M if min_piece is None else min_piece)
+
+
+WALK_IN_LANE_M = 0.3    # m a sidewalk's edge may lie over another road's carriageway
 
 
 class _TileRoads:
@@ -7702,6 +7711,13 @@ def join_walk_ends(runs, carriageways):
         if any(_seg_dist_min(cl, q[:2]) < h + hw * 0.5 for cl, h in carriageways for q in gap_pts):
             continue                            # the gap would cross a road
         used.update((a, b))
+        if abs(ri["w"] - rj["w"]) > WALK_JOIN_DW_M:
+            # (another width: each keeps its own, up to the middle of the gap, its kerb on one line across it. One run of
+            # the first's width laid a 4.5 m slab along the 2.5 m one's middle, a metre of it over that street's lanes:
+            # Queen Street into Cantonment Street, Fremantle, by GitHub #524)
+            pi_, pj_ = _meet_in_gap(pi_, pj_, si, ri["w"], rj["w"], len(gap_pts))
+            ri["pts"], rj["pts"] = (pi_ if ei else pi_[::-1]), (pj_ if not ej else pj_[::-1])
+            continue
         pts = np.vstack([pi_, gap_pts, pj_]) if len(gap_pts) else np.vstack([pi_, pj_])
         j0 = ri["j"][0] if ei else ri["j"][1]
         j1 = rj["j"][1] if not ej else rj["j"][0]
@@ -7716,6 +7732,28 @@ def join_walk_ends(runs, carriageways):
         runs[kj] = None
         alias[kj] = ki
     return [r for r in runs if r is not None]
+
+
+WALK_JOIN_DW_M = 0.05   # m: sidewalks whose widths differ by less are joined as one run
+
+
+def _meet_in_gap(pi, pj, side, wi, wj, n):
+    """(pi, pj) run on to the middle of the gap between pi's end and pj's start (join_walk_ends; both in travel order,
+    their road on the same side): the kerb straight across it, each centre line its own half width behind."""
+    from sidewalks import normals_2d
+    ni, nj = normals_2d(pi[:, :2])[-1] * side, normals_2d(pj[:, :2])[0] * side
+    ci, cj = pi[-1].copy(), pj[0].copy()
+    ci[:2] -= ni * (wi / 2)
+    cj[:2] -= nj * (wj / 2)
+
+    def at(t, w):
+        d = ni + (nj - ni) * t
+        q = ci + (cj - ci) * t
+        q[:2] += d / max(float(dnp.hypot(*d)), 1e-9) * (w / 2)
+        return q
+    ts = np.linspace(0.0, 0.5, n // 2 + 2)[1:]
+    return (np.vstack([pi] + [at(t, wi) for t in ts.tolist()]),
+            np.vstack([at(1.0 - t, wj) for t in ts[::-1].tolist()] + [pj]))
 
 
 def _seg_dist_min(line, p):
@@ -16595,6 +16633,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                   list(walk_cuts) + trams)
         crossing_rails = [c for c in rail_cuts if railways.crosses(pts[:, :2], c[0])]
         walk_blockers += crossing_rails
+        # (and none of a slab in the other's lanes: the centre lines of two one-way halves of a street 6 m apart let
+        # one's sidewalk, its own middle just past the other's curb, lie over a metre of it: Fremantle, by #524)
+        slab_blockers = _RoadCuts(tr, walk_blockers.keep, tr.half - WALK_IN_LANE_M)
         # a median's band stops at the other carriageways' curbs only (their sidewalk is on their far side: it cut
         # one carriageway's half of Boston Street's median away)
         curb_blockers = _RoadCuts(tr, ne, tr.half, trams + crossing_rails)
@@ -16649,7 +16690,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 # whole runs near the tile first (joined across tile borders below), clipped to the tile after
                 for piece in clip_polyline(line, *near):
                     for cpiece, (j0, j1) in junctions.apply_cuts(piece, [] if detached else jcuts.get((fid, side), [])):
-                        pieces = (densify(simplify(r0)) for r0 in cut_outside(cpiece, wb, 0.5))
+                        pieces = (densify(simplify(r0)) for r0 in cut_outside(
+                            cpiece, wb, 0.5, slab=None if detached or look.get("median") else (w / 2, slab_blockers)))
                         for run in (pieces if detached else (r for p in pieces for r in _on_level(frame, elev, p))):
                             if len(run) < 2:
                                 continue

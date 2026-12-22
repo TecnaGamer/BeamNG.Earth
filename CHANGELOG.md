@@ -11,6 +11,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - In the United States and Canada, two-lane roads out of town should now have a double yellow line, or a solid one on one side, where a curve or a hill hides the road ahead, instead of a broken line all the way (GitHub #1152). The game works these zones out from the road's own shape, so they will not match every real road; where OpenStreetMap maps where passing is allowed, that still counts. Not seen in a game yet.
 - With **Revamped roads** switched on (Experimental settings), the asphalt of a motorway ramp or trunk road that ends at a roundabout should now stop at the roundabout's edge, instead of lying over its lanes up to the middle of the ring (GitHub #1562: Portici and Malaga). Checked on drawings of the built road surface, not seen in a game yet.
 - With **Revamped roads** switched on (Experimental settings), more main roads should keep their mapped lane count where they cross from one map square into the next. Before, a square that lacked the road's lane tag guessed the count, so the road could change width between junctions. Checked on road data at 24 places, not seen in a game yet.
+- Sidewalks should no longer lie over the lanes of the street next to them where two streets run close side by side, or where a wide sidewalk turns the corner into a narrower one. Found at Fremantle (near GitHub #524) and Fort Collins (GitHub #1298), checked on drawings of the built road tiles, not seen in a game yet.
 
 ## 1.11.6 beta (2026-12-21)
 
