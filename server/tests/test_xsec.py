@@ -104,6 +104,35 @@ class BuilderTest(unittest.TestCase):
 
 
 class ReaderTest(unittest.TestCase):
+    def test_partial_gzip_does_not_cache_a_cross_section_or_finish_the_join(self):
+        import mapdata
+        import revisit
+        from test_roads import features
+
+        key = mapdata.mapcells.CellKey(14, 68 << 7, 41 << 7)
+        self.addCleanup(railtags._local_xsec_build.cache_clear)
+        with tempfile.TemporaryDirectory() as folder, patch.object(railtags, "XSEC_DIR", folder), \
+                patch.object(railtags, "XSEC_ON", True), patch.object(railtags, "_XSEC_LOCAL", {}):
+            root = Path(folder)
+            (root / "manifest.json").write_text(json.dumps({"built": "first"}), encoding="utf-8")
+            (root / "68").mkdir()
+            shard = root / "68" / "41.json.gz"
+            content = {"xsec": rail._xsec_table([(11, {"sidewalk:right": "separate"})])}
+            gzip_bytes = gzip.compress(json.dumps(content).encode())
+            (root / "68" / "41.json.gz").write_bytes(gzip_bytes[:-8])
+            f = features([[(10, 60), (110, 60)]], ["residential"])
+            f.attrs["src_record"] = np.array(["w11"], object)
+            tags = railtags.LaneTags(None, None)
+            with patch.object(tags, "of_cell", return_value={}), revisit.scope() as first:
+                self.assertIs(tags.join(f, key), False)
+                self.assertFalse(first.complete)
+                self.assertFalse(railtags._XSEC_LOCAL)
+            shard.write_bytes(gzip_bytes)
+            with patch.object(tags, "of_cell", return_value={}), revisit.scope() as retried:
+                self.assertIsNot(tags.join(f, key), False)
+                self.assertTrue(retried.complete)
+            self.assertEqual(railtags.xsec_table({}, key).get_many([11]), [{"sidewalk:right": "separate"}])
+
     def test_local_rebuild_changes_joined_data_and_cache_keys_on_restart(self):
         import mapdata
         import plancache
