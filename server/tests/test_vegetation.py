@@ -756,10 +756,13 @@ class CellKeyTest(unittest.TestCase):
     BASE_446_FOLDER = "1236904cf25d2336956796cf"
     # tq557 iso-F (Codex r7 P1-2, "RE-PLAN ONCE"): the identity of before plus "iso": revisit.ISO_EPOCH (a release
     # before may have masked a cell with the decision archive's road answers under the identity above).
-    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"iso":1,"layers":{"roads":10},'
+    # And the bundled leaf type map's own hash (PR #1781, with vegetation.VERSION 36: every cell is made again then).
+    FOREST = "ef16c485d6f6bfd4c919d28b5b9ce99ed05950769e98296ecd9c89c756ceaa0e"
+    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"forest":["' + FOREST +
+                  '"],"iso":1,"layers":{"roads":10},'
                   '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
                   '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
-    ISO1_FOLDER = "b25f73a3a94b4604f5ee5300"
+    ISO1_FOLDER = "c887d3bb740cd146c3e5272f"
 
     def test_default_identity_is_db446ba51s_salted(self):
         """tq557 iso-C (Codex r5 P3): namespace () (archive off, a cache that never had it on): the cells' identity
@@ -775,7 +778,7 @@ class CellKeyTest(unittest.TestCase):
             v = veg.Vegetation(self.md(), self.tmp.name)
             text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
             self.assertEqual(text, self.ISO1_IDENT)
-            self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1))
+            self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1, forest=[self.FOREST]))
             self.assertEqual(v._folder(), self.ISO1_FOLDER)
             self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v36",
                                                                  self.ISO1_FOLDER, str(KEY.x), f"{KEY.y}.npz"))

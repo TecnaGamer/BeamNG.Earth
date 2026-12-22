@@ -173,8 +173,8 @@ class EnvReadTest(unittest.TestCase):
         self.assertNotIn(name, revisit.UNKEYED_VALUES)
 
     def test_on_only_switch(self):
-        """BNE_MT_ENDPOINT, the one on-only name left: keyed only when on (one spelling for every on value)."""
-        self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT",))
+        """BNE_MT_ENDPOINT and BNE_MAPPED_FOOTPATHS (PR #1614): keyed only when on (one spelling for every on value)."""
+        self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS"))
 
 # Every BNGE_* name the server (server/**/*.py but its tests), the native module (native/earthfast/src/**/*.rs) and
 # launcher.py read, as the terrain blocks' and chunks' base key (blockcache.env_key) treats it: KEYED (in the key: any
@@ -341,6 +341,8 @@ ENV_INVENTORY = {
     "BNGE_GROUND_SQUARE": (KEYED, "heightmap: the ground square's size (block geometry)"),
     "BNGE_GUTTER_FETCH": (KEYED, "imagery: photo gutters fetched (photo pixels)"),
     "BNGE_HANDOVER_DUMP": (KEYED, "blockworker: a probe's dump; keyed as in 1.11.0"),
+    "BNGE_HK_BUILDINGS_WAIT": (KEYED, _KEPT),
+    "BNGE_HK_LAMPS_WAIT": (KEYED, _KEPT),
     "BNGE_HOST": (KEYED, "protocol: the native host on or off; keyed as in 1.11.0"),
     "BNGE_HOST_MERGE": (KEYED, _KEPT),
     "BNGE_HOST_RECORD": (KEYED, "protocol: a session recording; keyed as in 1.11.0"),

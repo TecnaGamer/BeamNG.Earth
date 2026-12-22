@@ -685,13 +685,13 @@ class FakeFetcher:
     def calls(self):
         return len(self.urls)
 
-    def get(self, url, kind="demand", lane=None, headers=None, max_bytes=None):
+    def get(self, url, kind="demand", lane=None, headers=None, max_bytes=None, retry_fault=None):
         self.urls.append(url)
         time.sleep(self.delay)
         if self.fail:
             raise IOError("offline")
         k = int(params(url).get("resultOffset", 0)) // hkbuildings.hklidar.PAGE
-        return Res(json.dumps({"features": self.pages[k], "exceededTransferLimit": k + 1 < len(self.pages)}).encode())
+        return Res(json.dumps({"type": "FeatureCollection", "features": self.pages[k], "exceededTransferLimit": k + 1 < len(self.pages)}).encode())
 
 
 class Transport:

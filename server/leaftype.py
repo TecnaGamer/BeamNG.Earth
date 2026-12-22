@@ -25,6 +25,7 @@ MODE = "LA"             # band 0 the conifers' share, band 1 the evergreen broad
 NONE = 255
 
 _grids = {}         # path -> (h, w, 2) uint8
+_ids = {}           # (path, mtime, size) -> its sha256 (forest_id)
 _lock = threading.Lock()
 
 
@@ -98,8 +99,13 @@ def forest_id(paths):
     """The bundled forest maps are immutable for this run. Key vegetation cells by their contents."""
     ids = []
     for path in paths:
-        with open(path, "rb") as f:
-            ids.append(hashlib.sha256(f.read()).hexdigest())
+        st = os.stat(path)
+        k = (path, st.st_mtime_ns, st.st_size)      # (asked at every cell lookup: 2.4 MB hashed once a process)
+        got = _ids.get(k)
+        if got is None:
+            with open(path, "rb") as f:
+                got = _ids[k] = hashlib.sha256(f.read()).hexdigest()
+        ids.append(got)
     return tuple(ids)
 
 
