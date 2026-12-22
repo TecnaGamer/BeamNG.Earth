@@ -429,6 +429,13 @@ def _cell_name(key):
     return "_".join(str(int(v)) for v in key) if isinstance(key, (list, tuple)) else str(key).replace("/", "_")
 
 
+def _freeze_weekly(bw):
+    """The weekly builds decided before the first read, as earthd does (tq572): a cold cache's first reads otherwise
+    find them undecided at the seams: stand-ins, short plans. Called right after bw.init/init_late."""
+    if bw._s.md is not None:
+        bw._s.md.freeze_manifests()()
+
+
 def child(a):
     """One place, in a process of its own (the tree's modules, fresh in-memory caches). --fanout: one cell of it
     (--cell), or the place's last process (the rest of its plans, its facts, the merged outputs)."""
@@ -548,6 +555,7 @@ def child(a):
     initargs = (a.cache, not a.online, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None,
                 True)
     (bw.init_late if a.retry else bw.init)(*initargs)      # (a retry: a process of the late pool, its own run)
+    _freeze_weekly(bw)
     frame = geodesy.EnuFrame(place["lat"], place["lon"])
     h = float(place["plan_half_m"])
     la, lo, _ = frame.enu_to_geodetic(np.array([-h, h]), np.array([-h, h]), 0.0)

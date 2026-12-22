@@ -1411,5 +1411,79 @@ class DepmapTest(Base):
                 depmap.report(self._srv(**kw))
 
 
+class FreezeAfterInitTest(Base):
+    """tq572: a build's weekly datasets are decided before its first read (as earthd), else a cold cache's first reads
+    find them undecided: stand-in ring cells (mapdata rule G), short plans. child() run with stand-in server modules
+    up to its first anchor: the order of init, freeze, wait and anchor."""
+
+    class Stop(Exception):
+        pass
+
+    def _run(self, retry=None, md=True):
+        import types
+        events = []
+
+        def waiter():
+            events.append("wait")
+
+        def freeze():
+            events.append("freeze")
+            return waiter
+        s = types.SimpleNamespace(md=None)       # (blockworker._s: its map data made by init)
+
+        def init(*a, late=False):
+            events.append("init_late" if late else "init")
+            s.md = types.SimpleNamespace(freeze_manifests=freeze) if md else None
+
+        def anchor(*a):
+            events.append("anchor")
+            raise self.Stop()
+        s.anchor = anchor
+        bw = types.SimpleNamespace(init=init, init_late=lambda *a: init(*a, late=True), AIRPORTS_POINTER=None, _s=s)
+
+        class PlanCache:
+            def store(self, *a, **k):
+                return True
+
+        class Frame:
+            def __init__(self, lat, lon):
+                pass
+
+            def enu_to_geodetic(self, x, y, z):
+                return np.asarray(x) * 1e-5, np.asarray(y) * 1e-5, z
+        fakes = {
+            "npyguard": types.SimpleNamespace(apply=lambda: None),
+            "blockworker": bw,
+            "earthd": types.SimpleNamespace(raise_open_files=lambda: None),
+            "geodesy": types.SimpleNamespace(EnuFrame=Frame),
+            "mapcells": types.SimpleNamespace(cells_for_bbox=lambda *a: []),
+            "plancache": types.SimpleNamespace(PlanCache=PlanCache, STAGE_ON=False),
+            "revisit": types.SimpleNamespace(),
+            "roads": types.SimpleNamespace(),
+            "mapdata": types.SimpleNamespace(),
+        }
+        place = {"lat": 1.0, "lon": 2.0, "plan_half_m": 100}
+        a = types.SimpleNamespace(server_dir=self.tmp, places="p", stage_share=None, tiles=None, run="r1",
+                                  build_token=None, out=self.a, cell=None, retry=retry, retry_round=1, revisit="off",
+                                  script=None, online=False, cache=self.b)
+        path = list(sys.path)
+        try:
+            with mock.patch.dict(sys.modules, fakes), mock.patch.dict(os.environ), \
+                    mock.patch.object(pcommon, "places", lambda n: [("p", place)]), self.assertRaises(self.Stop):
+                build.child(a)
+        finally:
+            sys.path[:] = path
+        return events
+
+    def test_ordinary_child_freezes_and_waits_before_the_first_anchor(self):
+        self.assertEqual(self._run(), ["init", "freeze", "wait", "anchor"])
+
+    def test_retry_child_freezes_and_waits_before_the_first_anchor(self):
+        self.assertEqual(self._run(retry="14/1/2"), ["init_late", "freeze", "wait", "anchor"])
+
+    def test_no_map_data_skips_the_freeze(self):
+        self.assertEqual(self._run(md=False), ["init", "anchor"])
+        self.assertEqual(self._run(retry="14/1/2", md=False), ["init_late", "anchor"])
+
 if __name__ == "__main__":
     unittest.main()
