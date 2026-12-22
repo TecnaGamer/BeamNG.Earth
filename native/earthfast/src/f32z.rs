@@ -9,42 +9,17 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-const MAGIC: &[u8; 4] = b"F32Z";
-
-pub fn pack(v: &[f32], level: i32) -> Result<Vec<u8>, String> {
-    let n = v.len();
-    let mut planes = vec![0u8; 4 * n];
-    for (i, x) in v.iter().enumerate() {
-        let b = x.to_le_bytes();
-        for k in 0..4 {
-            planes[k * n + i] = b[k];
-        }
-    }
-    let body = zstd::bulk::compress(&planes, level).map_err(|e| format!("zstd: {e}"))?;
-    let mut out = Vec::with_capacity(12 + body.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&(n as u64).to_le_bytes());
-    out.extend_from_slice(&body);
-    Ok(out)
-}
-
-pub fn unpack(data: &[u8]) -> Result<Vec<f32>, String> {
-    if data.len() < 12 || &data[..4] != MAGIC {
-        return Err("not an F32Z raster".into());
-    }
-    let n = u64::from_le_bytes(data[4..12].try_into().unwrap()) as usize;
-    let planes = zstd::bulk::decompress(&data[12..], 4 * n).map_err(|e| format!("zstd: {e}"))?;
-    if planes.len() != 4 * n {
-        return Err("truncated F32Z raster".into());
-    }
-    Ok((0..n).map(|i| f32::from_le_bytes([planes[i], planes[n + i], planes[2 * n + i], planes[3 * n + i]])).collect())
-}
+pub use earth_float_cache::{pack, unpack};
 
 /// dem.py: a float32 raster (flattened) packed (level: zstd's).
 #[pyfunction]
 #[pyo3(signature = (a, level = 1))]
 pub fn f32_pack<'py>(py: Python<'py>, a: PyReadonlyArray1<'py, f32>, level: i32) -> PyResult<Bound<'py, PyBytes>> {
-    let v = a.as_slice().map_err(|e| PyValueError::new_err(format!("{e}")))?.to_vec();
+    let values = a.as_slice().map_err(|e| PyValueError::new_err(format!("{e}")))?;
+    if values.len() > earth_float_cache::MAX_VALUES {
+        return Err(PyValueError::new_err("oversized F32Z raster"));
+    }
+    let v = values.to_vec();
     let out = py.detach(|| pack(&v, level)).map_err(PyValueError::new_err)?;
     Ok(PyBytes::new(py, &out))
 }

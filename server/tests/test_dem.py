@@ -154,6 +154,54 @@ class MirrorTest(unittest.TestCase):
             gc.collect()  # the mirror's mappings closed: Windows deletes no mapped file
 
 
+class MirrorStorageTest(unittest.TestCase):
+    def test_packed_and_mapped_cache_bits_and_failed_publication(self):
+        tile = np.arange(64, dtype=np.float32).reshape(8, 8)[:, ::-1]
+        tile.view(np.uint32)[0, :2] = (0x80000000, 0x7fc12345)
+        for packed in (False, True):
+            with self.subTest(packed=packed), tempfile.TemporaryDirectory() as root, \
+                    mock.patch.multiple(demmod, MIRROR_ZSTD=packed, MIRROR_MB=1., TILE=8), \
+                    mock.patch.multiple(demmod.Dem, _mirror_written=0, _mirror_pruned=time.monotonic()):
+                reader = demmod.Dem(root, fetcher=TerrariumFetcher())
+                key = (12, 100, 101)
+                path = Path(reader._mirror_path(key))
+                reader._mirror_put(key, tile)
+                before = path.read_bytes()
+                if packed:
+                    self.assertEqual(before, demmod.fast._ef.f32_pack(tile.ravel()))
+                got = reader._mirror_get(key)
+                self.assertEqual(got.flags.writeable, packed)
+                np.testing.assert_array_equal(got.view(np.uint32), tile.view(np.uint32))
+                del got  # close the mmap before replacing the file on Windows
+                with mock.patch.object(demmod.staging, "replace_cached", side_effect=PermissionError("held")):
+                    self.assertIsNone(reader._mirror_put(key, tile + 1))
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(list(path.parent.glob("*.tmp")), [])
+                self.assertEqual(demmod.Dem._mirror_written, tile.nbytes)
+                if packed:
+                    path.write_bytes(b"F32Z" + b"\\xff" * 8 + before[12:])
+                else:
+                    np.save(path, np.zeros((8, 8), np.int32))
+                self.assertIsNone(reader._mirror_get(key))
+
+    def test_prune_threshold_oldest_first_preserves_claims_and_other_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            reader = demmod.Dem(root, fetcher=TerrariumFetcher())
+            decoded = Path(reader.cache_dir) / "decoded"
+            decoded.mkdir(exist_ok=True)
+            names = ["c.f32z", "a.npy", "b.npy", "x.npy.claim", "z.f32z.tmp"]
+            for name in names:
+                p = decoded / name
+                p.write_bytes(b"1234")
+                os.utime(p, (1000, 1000))
+            with mock.patch.object(demmod, "MIRROR_MB", 12 / 1e6):
+                reader._mirror_prune()
+            self.assertTrue(all((decoded / n).exists() for n in names))
+            with mock.patch.object(demmod, "MIRROR_MB", 9 / 1e6):
+                reader._mirror_prune()
+            self.assertEqual([n for n in names if (decoded / n).exists()], ["c.f32z", "x.npy.claim", "z.f32z.tmp"])
+
+
 class LidarDepthFetcher(TerrariumFetcher):
     """Mapterhorn with lidar to z14 (height = 100 + zoom, the whole tile) and nothing at z15 (404)."""
 
