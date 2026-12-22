@@ -22,7 +22,7 @@ fn arc(ring: &[Point]) -> Vec<f64> {
 
 /// 'upper' is the first station strictly past x. An exact hit takes
 /// the last of any equal stations, even for signed-zero coordinates.
-fn endpoint(ring: &[Point], s: &[f64], x: f64, upper: usize) -> Point {
+pub(in crate::terrain::roads) fn endpoint(ring: &[Point], s: &[f64], x: f64, upper: usize) -> Point {
     if x.is_nan() {
         return [x; 2];
     }
