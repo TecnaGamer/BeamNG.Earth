@@ -3342,6 +3342,15 @@ def find_installs():
     return gameinstall.find_linux(apppaths.saved_game_dir(), install._steam_roots())
 
 
+def _launch_choice_kernel():
+    # Leave launcher help available before the kernel is installed.
+    import modtextures
+    ef = modtextures.native()
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "LAUNCH_CHOICE_ABI", None) != 1:
+        raise RuntimeError("game selection needs LAUNCH_CHOICE_ABI 1: rebuild with python3 tools/build_native.py")
+    return ef
+
+
 def choose_game(installs, ask=None):
     """Several copies (or --choose-game): the player picks one, or another folder (M); kept (app.json gameDir). Returns
     the folder chosen, or None (no console to ask in, or nothing chosen)."""
@@ -3350,34 +3359,22 @@ def choose_game(installs, ask=None):
     for i, inst in enumerate(installs, 1):
         say(f"  {i}. {inst.label()}")
     say(t("launcher.game.otherFolder"))
-    span = f"1-{len(installs)}, M" if installs else "M"
-    for _ in range(3):
-        try:
-            a = (ask(t("launcher.game.choice", span=span)) or "").strip().lower()
-        except (EOFError, OSError):
-            return None
-        if a == "m":
-            return ask_game_dir(ask, searched=False)
-        if a.isdigit() and 1 <= int(a) <= len(installs):
-            root = installs[int(a) - 1].root
-            if apppaths.set_game_dir(root):
-                say(t("launcher.game.useInstall", path=root))
-                return root
-        say(t("launcher.game.chooseNumber"))
-    return None
+
+    def save(root):
+        if apppaths.set_game_dir(root):
+            say(t("launcher.game.useInstall", path=root))
+            return True
+        return False
+
+    return _launch_choice_kernel().launch_menu(
+        installs, lambda span: ask(t("launcher.game.choice", span=span)), save,
+        lambda: ask_game_dir(ask, searched=False), lambda: say(t("launcher.game.chooseNumber")))
 
 
 def ask_launch_mode(inst, ask=None):
-    """With the copy just chosen, a Steam copy: through Steam, or directly without Steam (app.json launchMode)."""
-    if inst.store != "steam":
-        return
-    ask = ask or input
-    try:
-        a = (ask(t("launcher.game.launchMode"))
-             or "").strip().lower()
-    except (EOFError, OSError):
-        return
-    apppaths.set_launch_mode("direct" if a in ("d", "direct") else "auto")
+    """Store the Steam player's startup preference after choosing a copy."""
+    _launch_choice_kernel().launch_mode_prompt(
+        inst.store, lambda: (ask or input)(t("launcher.game.launchMode")), apppaths.set_launch_mode)
 
 
 def resolve_launch(args, user_dir, build, can_ask=True, ask=None):
@@ -3389,32 +3386,18 @@ def resolve_launch(args, user_dir, build, can_ask=True, ask=None):
         apppaths.set_launch_mode(given)
         row(t("launcher.label.launch"), f"{given} (kept for the next starts; --launch auto goes back to the default)")
     gamescope = not IS_WIN and under_gamescope()
-    can_ask = can_ask and not gamescope         # (Game Mode: no console; the start as before)
-    build_name = "proton" if build == "proton" else "windows" if IS_WIN else "native"
-    installs = [] if build_name == "proton" else find_installs()   # (the Windows build under Proton: through Steam)
-    choose = getattr(args, "choose_game", False)
-    pick = None
-    if installs and installs[0].source == "saved" and not choose:
-        pick = installs[0]
-    elif can_ask and build_name != "proton" and (choose or len(installs) > 1):
-        if choose_game(installs, ask):
-            installs = find_installs()
-            pick = installs[0] if installs else None
-            if pick and not given:
-                ask_launch_mode(pick, ask)
-        elif installs:
-            pick = installs[0]
+
+    def notice(pick, count):
+        if count is None:
             row(t("launcher.label.game"), f"nothing chosen: using {pick.root} this time (--choose-game asks again)")
-    elif len(installs) > 1:
-        pick = installs[0]
-        row(t("launcher.label.game"), f"{len(installs)} copies of BeamNG.drive found, none chosen: using {pick.root} (start the app "
-                    "with --choose-game in a console to pick)")
-    elif installs:
-        pick = installs[0]
-    elif can_ask and build_name != "proton":
-        if ask_game_dir(ask):
-            installs = find_installs()
-            pick = installs[0] if installs else None
+        else:
+            row(t("launcher.label.game"), f"{count} copies of BeamNG.drive found, none chosen: using {pick.root} (start the app "
+                "with --choose-game in a console to pick)")
+
+    pick, build_name = _launch_choice_kernel().launch_select(
+        IS_WIN, build == "proton", gamescope, bool(can_ask), bool(getattr(args, "choose_game", False)), bool(given),
+        find_installs, lambda copies: choose_game(copies, ask), lambda: ask_game_dir(ask),
+        lambda inst: ask_launch_mode(inst, ask), notice)
     chosen = apppaths.saved_launch_mode()
     mode, note = gameinstall.resolve_mode(chosen, pick, build_name, gamescope)
     launch = gameinstall.Launch(pick, build_name, gameinstall.user_base(user_dir), chosen, mode,

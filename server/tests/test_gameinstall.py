@@ -272,6 +272,29 @@ class ResolveTest(Tmp):
         self.assertEqual((la.install.root, la.mode), (self.steam_copy, "direct"))
         self.assertEqual(apppaths.saved_launch_mode(), "direct")
 
+    def test_explicit_mode_survives_rejected_selection_and_steam_pick(self):
+        self.copies = [GI.Install(self.epic_copy, "epic", "ini"), GI.Install(self.steam_copy, "steam", "steam")]
+        answers = iter(["1", "0", " ٢ "])
+        save = apppaths.set_game_dir
+        with mock.patch.object(apppaths, "set_game_dir", side_effect=lambda root: root == self.steam_copy and save(root)):
+            la = launcher.resolve_launch(args(launch="direct"), "/u/current", "native", ask=lambda _: next(answers))
+        self.assertEqual((la.install.root, la.mode, la.chosen), (self.steam_copy, "direct", "direct"))
+
+    def test_manual_pick_disappears_before_rediscovery(self):
+        self.copies = [GI.Install(self.epic_copy, "epic", "ini")]
+        with mock.patch.object(launcher, "ask_game_dir", return_value="/manual"), \
+                mock.patch.object(launcher, "find_installs", side_effect=[self.copies, []]), \
+                mock.patch.object(launcher, "ask_launch_mode") as mode:
+            la = launcher.resolve_launch(args(choose_game=True), "/u/current", "native", ask=lambda _: " M ")
+        mode.assert_not_called()
+        self.assertIsNone(la.install)
+
+    def test_proton_skips_discovery_even_when_asked_to_choose(self):
+        with mock.patch.object(launcher, "find_installs") as find:
+            la = launcher.resolve_launch(args(choose_game=True), "/u/current", "proton", ask=self.no_ask)
+        find.assert_not_called()
+        self.assertEqual((la.build, la.mode, la.install), ("proton", "steam", None))
+
     def test_several_copies_without_a_console(self):
         self.copies = [GI.Install(self.steam_copy, "steam", "ini"), GI.Install(self.epic_copy, "epic", "epic")]
 
