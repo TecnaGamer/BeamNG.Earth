@@ -1270,11 +1270,13 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
             let own: Vec<(f64, f64)> = pr.stale.iter().filter(|x| x.0 == si).map(|x| (x.1, x.2)).collect();
             let w: Vec<f64> = (k0..=k1).map(|i| {
                 let s = (i as f64 * h).min(len);
-                if own.iter().any(|&(a, b)| s >= a - SUP_TOL_M && s <= b + SUP_TOL_M) { return 1.0; }
+                let up = smooth((pr.z[si][i] - pr.g[si][i] - FILL_FROM_M) / FILL_FULL_M);
+                // (its own ends too: one the profile does not lift off the ground keeps its abutment's ground)
+                if own.iter().any(|&(a, b)| s >= a - SUP_TOL_M && s <= b + SUP_TOL_M) { return up; }
                 if st.support_at(s).kind != SUP_GROUND { return 0.0; }
                 let p = st.line.at(s).0;
                 let d = stale_ends.iter().fold(f64::INFINITY, |m, &e| m.min(norm(sub(p, e))));
-                smooth((pr.z[si][i] - pr.g[si][i] - FILL_FROM_M) / FILL_FULL_M) * smooth((FILL_REACH_M - d) / FILL_FADE_M)
+                up * smooth((FILL_REACH_M - d) / FILL_FADE_M)
             }).collect();
             if w.iter().any(|&x| x > 0.0) { ss.fill = w; }
         }
@@ -1699,6 +1701,24 @@ mod tests {
         assert_eq!(back.sample([-300.0, 0.0], Some([0.0, 1.0]), "m", true), Some(z));
         assert!(a.sample([-300.0, 0.0], Some([0.0, 1.0]), "a", true).is_none());
         assert!(!pins(&a).is_empty());
+    }
+
+    /// (QP 12) One low sample over one street does not make a bridge measured well above another street older than its
+    /// survey; measured low over both it is.
+    #[test]
+    fn a_bridge_measured_above_one_road_keeps_its_survey() {
+        let mut p = place(false, 0.0);
+        p.segs.push(seg("e|0", &[[-600.0, 26.0], [0.0, 26.0]], 4, 0, 50.0, &[], None));
+        let run = |far: f64| {
+            let ob = move |r: &[prof::ObsRun]| -> Vec<Vec<f64>> {
+                r.iter().map(|x| x.pts.iter().map(|q| g(&[*q])[0] + if q[1] > 13.0 { far } else { 0.0 }).collect()).collect()
+            };
+            prof::store_clear();
+            solve_obs(&p, (-1, 0), &g, Some(&ob), Opts::default())
+        };
+        assert!(run(7.0).strokes.iter().all(|s| s.fill.is_empty()));
+        assert!(run(0.0).strokes.iter().any(|s| s.fill.iter().any(|&w| w > 0.9)));
+        prof::store_clear();
     }
 
     fn crossings_between(p: &Place, a: &str, b: &str) -> usize {
