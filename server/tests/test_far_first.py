@@ -28,6 +28,34 @@ class _Writer:
         return ("127.0.0.1", 0)
 
 
+class AnchorLevelsTest(unittest.TestCase):
+    def test_every_level_matches_layout_at_latitude_extremes(self):
+        import dem
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        for layout in (ff.Layout(32), ff.Layout(64), ff.Layout(32, mesh=False)):
+            s = SimpleNamespace(_next_anchor=1, layout=layout, deshadow=None, colormatch=None)
+            for cap in (15, 16):
+                with patch.object(dem, "FINE_ZOOM", cap):
+                    for lat in (-90.0, -84.9, -37.52, 0.0, 46.8625, 85.0511287798, 90.0):
+                        a = earthd.Server.new_anchor(s, lat, -180.0)
+                        expected = {i: layout.dem_zoom(lat, i) for i in range(1, ff.HORIZON_MAX_LEVEL + 1)}
+                        expected[0] = dem.zoom_for(lat, 1.25, cap)
+                        self.assertEqual(list(a.zooms.items()), list(expected.items()))
+                        self.assertEqual(a.hm_zoom, expected[0])
+                        self.assertEqual(a.zf, ff.global_zoom(lat))
+
+    def test_both_background_jobs_see_the_reserved_id(self):
+        from types import SimpleNamespace
+        calls = []
+        shadow = SimpleNamespace(prepare=lambda *p: calls.append(("shadow", p, s._next_anchor)))
+        color = SimpleNamespace(prepare=lambda *p: calls.append(("color", p, s._next_anchor)))
+        s = SimpleNamespace(_next_anchor=5, layout=ff.Layout(64), deshadow=shadow, colormatch=color)
+        a = earthd.Server.new_anchor(s, LAT, LON)
+        self.assertEqual(a.id, 5)
+        self.assertEqual(calls, [("shadow", (LAT, LON), 6), ("color", (LAT, LON), 6)])
+
+
 class MeshDriveSelectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_whole_upcoming_swap_precedes_nearer_side_tile(self):
         with tempfile.TemporaryDirectory() as tmp:
