@@ -25,11 +25,12 @@ release files this is used with (an Overture release, WorldCover v200, CHMv2), s
 needs revalidating; the caller puts the release id into cache_dir.
 """
 import datetime
+import functools
 import logging
 import os
 import re
+import sys
 import threading
-from collections import OrderedDict
 
 import netfetch
 import staging
@@ -46,6 +47,15 @@ PAR_BLOCKS = int(os.environ.get("BNGE_RANGE_PAR_BLOCKS") or 8)
 RUN_THREADS = 8
 _pool = None
 _pool_lock = threading.Lock()
+
+
+@functools.cache
+def _kernel():
+    import fast
+    fast.require(703, "remote range reader")
+    if getattr(fast._ef, "RANGE_READER_ABI", None) != 1:
+        raise fast.NativeMissing(f"remote range reader needs RANGE_READER_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def _run_pool():
@@ -114,7 +124,7 @@ def pinned_version(fetcher, url, folder, kind, ttl_s, retry_s, what):
     try:
         with open(down) as f:
             fails = max(1, int(f.read().strip() or 1))
-        wait = min(ttl_s, retry_s * 2 ** min(fails - 1, 30)) if etag is not None else retry_s
+        wait = _kernel().range_retry_delay(ttl_s, retry_s, min(fails - 1, 30)) if etag is not None else retry_s
         left = wait - (now - os.path.getmtime(down))
     except (OSError, ValueError):
         fails, left = 0, 0.0
@@ -134,7 +144,7 @@ def pinned_version(fetcher, url, folder, kind, ttl_s, retry_s, what):
         _write_small(down, f"{fails + 1}\n")
         if etag is None:
             raise
-        wait = min(ttl_s, retry_s * 2 ** min(fails, 30))
+        wait = _kernel().range_retry_delay(ttl_s, retry_s, min(fails, 30))
         log.log(logging.INFO if fails == 0 else logging.DEBUG,
                 "%s: version check failed (%s: %s); the pinned %s stays in use, asked again in %.0f s",
                 what, type(e).__name__, e, etag, wait)
@@ -163,42 +173,28 @@ def _write_small(path, text):
 
 
 # --- the process-wide in-memory block LRU -------------------------------------------------------
-_mem = OrderedDict()            # (cache_dir, block index) -> bytes
+_mem = None
 _mem_lock = threading.Lock()
-_mem_used = 0
 
 
-def _mem_get(k):
-    with _mem_lock:
-        b = _mem.get(k)
-        if b is not None:
-            _mem.move_to_end(k)
-        return b
-
-
-def _mem_put(k, b):
-    global _mem_used
-    with _mem_lock:
-        old = _mem.pop(k, None)
-        if old is not None:
-            _mem_used -= len(old)
-        _mem[k] = b
-        _mem_used += len(b)
-        while _mem_used > MEM_BYTES and _mem:
-            _mem_used -= len(_mem.popitem(last=False)[1])
+def _memory():
+    global _mem
+    if _mem is None:
+        native = _kernel()
+        with _mem_lock:
+            if _mem is None:
+                _mem = native.RangeMemory()
+    return _mem
 
 
 def mem_bytes():
     """Bytes of blocks held in memory (at most MEM_BYTES)."""
-    with _mem_lock:
-        return _mem_used
+    return _mem.used if _mem is not None else 0
 
 
 def clear_memory():
-    global _mem_used
-    with _mem_lock:
+    if _mem is not None:
         _mem.clear()
-        _mem_used = 0
 
 
 class RemoteFile:
@@ -215,7 +211,8 @@ class RemoteFile:
         self.urls = (urls,) if isinstance(urls, str) else tuple(urls)
         self.cache_dir = cache_dir
         self.fetcher = fetcher
-        self._key = os.path.abspath(cache_dir)
+        self._key = os.fsencode(os.path.abspath(cache_dir))
+        self._memory = _memory()
         self.size = self._saved_size() if size is None else int(size)
         self._inflight = {}                 # block index -> threading.Event
         self._lock = threading.Lock()
@@ -248,7 +245,7 @@ class RemoteFile:
         staging.replace_cached(tmp, path)
 
     def _block_from_cache(self, i):
-        b = _mem_get((self._key, i))
+        b = self._memory.get(self._key, i)
         if b is not None:
             with self._lock:
                 self.stats["mem_blocks"] += 1
@@ -268,7 +265,7 @@ class RemoteFile:
         return b
 
     def _remember(self, i, b):
-        _mem_put((self._key, i), b)
+        self._memory.put(self._key, i, b, MEM_BYTES)
 
     def _block_len(self, i):
         return max(0, min(self.block, self.size - i * self.block))
@@ -302,132 +299,34 @@ class RemoteFile:
             raise err
         return out
 
+    def _mark_missing(self, marker):
+        os.makedirs(self.cache_dir, exist_ok=True)
+        open(marker, "wb").close()
+
     def _fetch_run(self, i0, i1, kind):
         """Blocks i0..i1-1 in one Range request (mirrors in turn); stores and returns them."""
-        start = i0 * self.block
-        end = i1 * self.block if self.size is None else min(self.size, i1 * self.block)
-        marker = os.path.join(self.cache_dir, "404")
-        if self.fetcher.miss_alive(marker, self.urls[0]):
-            raise Missing(f"{self.urls[0]}: not found (remembered)")
-        err = None
-        # the mirrors take turns by block (Overture's AWS and Azure copies: twice the connections the hosts allow one
-        # client), each one's failure asking the next
-        k = (i0 // MAX_RUN + i0) % len(self.urls)
-        for url in self.urls[k:] + self.urls[:k]:
-            hd = {"Range": f"bytes={start}-{end - 1}"}
-            if self.if_match:
-                hd["If-Match"] = self.if_match
-            try:
-                r = self.fetcher.get(url, kind=kind, headers=hd)
-            except netfetch.FetchFailed as e:
-                if self.if_match and getattr(e, "status", None) == 412:
-                    raise Changed(f"{url}: no longer {self.if_match}") from e
-                err = e
-                continue
-            except netfetch.NotFound as e:
-                os.makedirs(self.cache_dir, exist_ok=True)
-                open(marker, "wb").close()
-                raise Missing(f"{url}: not found") from e
-            except _FAILOVER as e:
-                err = e
-                continue
-            body = r.body
-            learned_size = None
-            if self.if_match and r.headers.get("etag", self.if_match).strip() != self.if_match:
-                raise Changed(f"{url}: {r.headers.get('etag')} is not {self.if_match}")
-            if r.status == 206:
-                m = CONTENT_RANGE.fullmatch(r.headers.get("content-range", "").strip())
-                if not m or int(m.group(1)) != start or int(m.group(2)) < start:
-                    raise RangeError(f"{url}: bad Content-Range {r.headers.get('content-range')!r}")
-                if m.group(3) != "*":
-                    total = int(m.group(3))
-                    if int(m.group(2)) >= total:
-                        raise RangeError(f"{url}: Content-Range extends beyond file size {total}")
-                    if self.size is None:
-                        learned_size = total
-                        end = min(end, total)
-                    elif total != self.size:
-                        raise RangeError(f"{url}: size {total} differs from the index's {self.size}")
-                if int(m.group(2)) != end - 1:
-                    raise RangeError(f"{url}: Content-Range does not cover {start}-{end - 1}")
-            elif not (r.status == 200 and start == 0 and self.size is not None and len(body) == self.size):
-                raise RangeError(f"{url}: HTTP {r.status} without the range")
-            else:
-                body = body[:end]
-            if len(body) != end - start:
-                raise RangeError(f"{url}: {len(body)} bytes for range {start}-{end - 1}")
-            if learned_size is not None:
-                self._learn_size(learned_size)    # persist only after the entire answer is validated
-            with self._lock:
-                self.stats["requests"] += 1
-                self.stats["net_bytes"] += len(body)
-            out = {}
-            for i in range(i0, i1):
-                b = body[(i - i0) * self.block:(i - i0 + 1) * self.block]
-                if not b:
-                    break
-                self._store(i, b)
-                out[i] = b
-            return out
-        if isinstance(err, netfetch.FetchError):
-            raise err
-        raise RangeError(f"no mirror of {self.urls[0]} could deliver")
+        native = _kernel()
+        body, learned_size = native.range_request(sys.modules[__name__], self, i0, i1, kind,
+                                                  os.path.join(self.cache_dir, "404"))
+        if learned_size is not None:
+            self._learn_size(learned_size)    # only after the entire answer is validated
+        with self._lock:
+            self.stats["requests"] += 1
+            self.stats["net_bytes"] += len(body)
+        return native.range_store(self, i0, i1, body)
 
     def blocks(self, i0, i1, kind="demand"):
         """{i: bytes} for blocks i0..i1-1 (beyond the end of the file: absent)."""
-        if self.size is not None:
-            i1 = min(i1, -(-self.size // self.block))
-        out, missing = {}, []
-        for i in range(i0, i1):
-            b = self._block_from_cache(i)
-            if b is not None:
-                out[i] = b
-            else:
-                missing.append(i)
-        if not missing or kind == "cached_only":
+        native = _kernel()
+        out, missing = native.range_cached(self, i0, i1, kind)
+        if not missing:
             return out
-        mine, theirs = [], []
         with self._lock:
-            for i in missing:
-                ev = self._inflight.get(i)
-                if ev is None:
-                    self._inflight[i] = threading.Event()
-                    mine.append(i)
-                else:
-                    theirs.append((i, ev))
+            mine, theirs = native.range_claim(self._inflight, missing, threading.Event)
         try:
-            # a thread that fetched one of them between our cache look and the lock has stored it and
-            # left _inflight (it stores before it lets go): look again, never fetch a block twice
-            need = []
-            for i in mine:
-                b = self._block_from_cache(i)
-                if b is not None:
-                    out[i] = b
-                else:
-                    need.append(i)
-            # the blocks another of the server's processes is fetching are waited for (xproc): every process starts
-            # on a new place at once and reads the same footers and row groups
-            held = [i for i in need if xproc.take(self._lock_path(i), kind)]
-            later = sorted(set(need) - set(held))
+            held = []
             try:
-                # A different process may have stored the block after our cache look and released its
-                # lock just before take(). Check while holding the lock, as xproc.once() does.
-                pending = []
-                for i in held:
-                    b = self._block_from_cache(i)
-                    if b is not None:
-                        out[i] = b
-                    else:
-                        pending.append(i)
-                runs, run = [], []
-                # (split only with the file's size known: a first read learns it, its runs must not pass the end)
-                cap = MAX_RUN if (self.size is None or len(pending) <= PAR_BLOCKS) else PAR_BLOCKS
-                for i in pending + [None]:
-                    if run and (i is None or i != run[-1] + 1 or len(run) >= cap):
-                        runs.append((run[0], run[-1] + 1))
-                        run = []
-                    if i is not None:
-                        run.append(i)
+                runs, later = native.range_runs(sys.modules[__name__], self, mine, out, kind, held)
                 out.update(self._fetch_runs(runs, kind))
             finally:
                 for i in held:
@@ -446,38 +345,13 @@ class RemoteFile:
             with self._lock:
                 for i in mine:
                     self._inflight.pop(i).set()
-        for i, ev in theirs:
-            ev.wait()
-            b = self._block_from_cache(i)
-            if b is None:                   # the other thread failed: ask ourselves
-                b = self._fetch_run(i, i + 1, kind).get(i)
-            if b is not None:
-                out[i] = b
+        if theirs:
+            native.range_wait(self, out, kind, theirs)
         return out
 
     def read(self, start, end, kind="demand"):
         """Bytes [start, end) of the file (cut at its end)."""
-        if self.size is not None:
-            end = min(end, self.size)
-        if end <= start:
-            return b""
-        i0, i1 = start // self.block, (end - 1) // self.block + 1
-        got = self.blocks(i0, i1, kind)
-        # An unknown size can become known during blocks(); a genuine EOF is a valid short read.
-        if self.size is not None:
-            end = min(end, self.size)
-            if end <= start:
-                return b""
-            i1 = (end - 1) // self.block + 1
-        missing = [i for i in range(i0, i1) if i not in got]
-        if missing:
-            raise RangeError(f"missing blocks {missing} for range {start}-{end - 1}")
-        buf = b"".join(got[i] for i in range(i0, i1))
-        out = buf[start - i0 * self.block:end - i0 * self.block]
-        # (a block left out mid-range would shift every byte after it: a corrupt page for DuckDB, not an error)
-        if len(out) != end - start:
-            raise RangeError(f"short read for range {start}-{end - 1}: {len(out)} bytes")
-        return out
+        return _kernel().range_read(sys.modules[__name__], self, start, end, kind)
 
 
 # --- fsspec filesystem for DuckDB ----------------------------------------------------------------
