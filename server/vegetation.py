@@ -2371,7 +2371,8 @@ def tile_items(frame, tx, ty, veg, cell_ready, elev, sea=None, as_json=False, ra
     if len(it) == 0:
         return _no_items(as_json, clat, clon)
     _, _, z = frame.geodetic_to_enu(it.lat, it.lon, zg)
-    z = _sink_rocks(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _seat_steep(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _sink_rocks(frame, it, e, n, z, elev)
     it, z = _fit_cliffs(frame, it, e, n, z, elev)
     return _tile_rows(it, e, n, z, _vine_tilt(frame, it, e, n, elev), as_json, clat, clon)
 
@@ -2411,7 +2412,8 @@ def geo_tile_items(gx, gy, veg, cell_ready, elev, sea=None, as_json=False, raw=N
     if len(it) == 0:
         return _no_items(as_json, clat, clon), 0.0
     _, _, z = frame.geodetic_to_enu(it.lat, it.lon, zg)
-    z = _sink_rocks(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _seat_steep(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _sink_rocks(frame, it, e, n, z, elev)
     it, z = _fit_cliffs(frame, it, e, n, z, elev)
     pivot = round(float(np.median(z)), 2)
     return _tile_rows(it, e, n, z, _vine_tilt(frame, it, e, n, elev), as_json, clat, clon), pivot
@@ -2480,6 +2482,35 @@ ROCK_SINK = 0.35            # a rock sinks this share of its height per unit of 
 ROCK_SINK_MAX = 0.6         # ... up to this share: on a steep slope its downhill side stood clear of the ground and
                             # its flat underside showed (Stelvio pass, the user's report 2026-10-17)
 SLOPE_STEP_M = 1.5
+
+
+SEAT_HALF_M = 1.0           # m: half a square the terrain is drawn in (heightmap: 2 m) ...
+SEAT_STEEP_M = 0.6          # ... whose corners differ by more than this (a slope over some 20 %): there a tree is seated
+SEATED_NOT = (G_ROCK, G_DESERT_ROCK, G_VINE, G_VINE_ROW, G_CLIFF)       # (each fitted to the ground by its own rule)
+
+
+def _seat_steep(frame, it, e, n, z, elev):
+    """z with the trees and bushes on steep ground no higher than the terrain's drawn squares can be under them
+    (earthfast vegseat.rs: at the top of a face they hung in the air). An older native module: z as it is."""
+    _ef = fast._ef
+    if not hasattr(_ef, "veg_seat"):
+        return z
+    k = np.flatnonzero(~np.isin(it.group, SEATED_NOT))
+    if not len(k):
+        return z
+
+    def heights(pts):
+        la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
+        return np.ascontiguousarray(frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2], np.float64)
+    ek, nk = np.ascontiguousarray(e[k], np.float64), np.ascontiguousarray(n[k], np.float64)
+    corners = heights(_ef.veg_seat_probes(ek, nk, SEAT_HALF_M, False))
+    s = _ef.veg_seat_steep(corners, SEAT_STEEP_M)
+    if not len(s):
+        return z
+    z = z.copy()
+    z[k] = _ef.veg_seat(np.ascontiguousarray(z[k], np.float64), s, corners,
+                        heights(_ef.veg_seat_probes(ek[s], nk[s], SEAT_HALF_M, True)))
+    return z
 
 
 def _sink_rocks(frame, it, e, n, z, elev):
