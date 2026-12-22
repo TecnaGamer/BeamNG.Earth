@@ -15,7 +15,11 @@ pub use earth_float_cache::{pack, unpack};
 #[pyfunction]
 #[pyo3(signature = (a, level = 1))]
 pub fn f32_pack<'py>(py: Python<'py>, a: PyReadonlyArray1<'py, f32>, level: i32) -> PyResult<Bound<'py, PyBytes>> {
-    let v = a.as_slice().map_err(|e| PyValueError::new_err(format!("{e}")))?.to_vec();
+    let values = a.as_slice().map_err(|e| PyValueError::new_err(format!("{e}")))?;
+    if values.len() > earth_float_cache::MAX_VALUES {
+        return Err(PyValueError::new_err("oversized F32Z raster"));
+    }
+    let v = values.to_vec();
     let out = py.detach(|| pack(&v, level)).map_err(PyValueError::new_err)?;
     Ok(PyBytes::new(py, &out))
 }

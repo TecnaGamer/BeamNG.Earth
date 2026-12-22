@@ -5,9 +5,15 @@
 //! (2026-11-04). Lossless: f32_unpack gives back the same bits.
 
 const MAGIC: &[u8; 4] = b"F32Z";
+/// Largest supported raster, shared by direct and file-backed calls.
+const MAX_SIDE: usize = 4096;
+pub const MAX_VALUES: usize = MAX_SIDE * MAX_SIDE;
 
 pub fn pack(v: &[f32], level: i32) -> Result<Vec<u8>, String> {
     let n = v.len();
+    if n > MAX_VALUES {
+        return Err("oversized F32Z raster".into());
+    }
     let mut planes = vec![0u8; 4 * n];
     // Expose four equal-length slices to the vectorizer instead of computing
     // n, 2*n and 3*n offsets and checking their bounds for every pixel.
@@ -31,10 +37,11 @@ pub fn unpack(data: &[u8]) -> Result<Vec<f32>, String> {
     }
     let n = usize::try_from(u64::from_le_bytes(data[4..12].try_into().unwrap()))
         .map_err(|_| "oversized F32Z raster")?;
-    let size = n
-        .checked_mul(4)
-        .filter(|&s| s <= isize::MAX as usize)
-        .ok_or("oversized F32Z raster")?;
+    // The bulk decoder allocates its destination before parsing the frame.
+    if n > MAX_VALUES {
+        return Err("oversized F32Z raster".into());
+    }
+    let size = n * 4;
     let planes = zstd::bulk::decompress(&data[12..], size).map_err(|e| format!("zstd: {e}"))?;
     if planes.len() != size {
         return Err("truncated F32Z raster".into());
@@ -56,7 +63,7 @@ use std::{fs::File, io::Read, path::Path, time::UNIX_EPOCH};
 /// file, since writers replace a previous entry by atomic rename. Do not
 /// allocate from an untrusted count or read more than the writer can emit.
 pub fn read_tile(path: &Path, side: usize, now: f64, max_age: f64) -> Option<Vec<f32>> {
-    if !(1..=4096).contains(&side) {
+    if !(1..=MAX_SIDE).contains(&side) {
         return None;
     }
     let count = side * side;
@@ -85,6 +92,14 @@ pub fn read_tile(path: &Path, side: usize, now: f64, max_age: f64) -> Option<Vec
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn direct_decoder_refuses_excessive_count_before_decompression() {
+        let mut bytes = pack(&[1.], 1).unwrap();
+        bytes[4..12].copy_from_slice(&(MAX_VALUES as u64 + 1).to_le_bytes());
+        assert_eq!(unpack(&bytes).unwrap_err(), "oversized F32Z raster");
+        assert_eq!(unpack(&pack(&[], 1).unwrap()).unwrap(), Vec::<f32>::new());
+    }
 
     #[test]
     fn reads_only_fresh_complete_tiles_of_the_expected_size() {
