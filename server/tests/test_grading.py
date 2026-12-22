@@ -749,19 +749,19 @@ class DeckEnuTest(unittest.TestCase):
         self.assertEqual(calls, [(False, True)], "the map's own cell")
         self.assertEqual(len(got["bridges"]), 1)
 
-    def test_a_ground_road_over_a_tube_reads_the_build_cell(self):
+    def test_a_ground_road_over_a_tube_reads_the_map_layer_with_solved_decks(self):
         f = features([[(0, -100), (0, 100)], [(-100, 0), (100, 0)]], ["residential", "primary"],
                      flags=[(1, "is_tunnel", 0.25, 0.75)], ids=["across", "tube"])
         pl = self.planner(f)
         calls = []
 
-        def calc(planner, k, ground):
-            calls.append((ground, roads.in_map_only()))
+        def calc(planner, k, ground, feats=None):
+            calls.append((ground, roads.in_map_only(), feats is not None, str(feats.ids[0]) if feats is not None else None))
             return {"bridges": [], "rail_bridges": [], "span_bridges": []}
         with unittest.mock.patch.object(grading._Planner, "_cell_enu_calc", calc), \
                 unittest.mock.patch.object(grading, "ENU_AHEAD_ON", False):
             pl._deck_enu(mapcells.cell_of(LAT, LON))
-        self.assertEqual(calls, [(False, False)], "a solved deck can be made: the build cell")
+        self.assertEqual(calls, [(False, False, True, "across")], "the map layer, with solved decks enabled")
 
 
 class DirtTest(unittest.TestCase):

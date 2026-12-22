@@ -4321,9 +4321,9 @@ class _Planner:
                     del self.enu_making[key]
             ev.set()
 
-    def _cell_enu_calc(self, k, ground):
+    def _cell_enu_calc(self, k, ground, feats=None):
         parts = {}
-        f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+        f = feats if feats is not None else self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
         span_ll = []
         mouth_ll = []                   # (the ends of the tunnels' pieces, lon / lat, placed as the roads' are)
         if f is not None and len(f):
@@ -4613,13 +4613,31 @@ class _Planner:
         return out, short
 
     def _deck_enu(self, k):
-        """_cell_enu(k, ground=False) for deck rows: the map's own cell unless a road on the ground crosses a tube
-        (the solve's solved decks and the lines it moved in plan, #876)."""
+        """_cell_enu(k, ground=False) for deck rows: the map's own cell, and where a ground road crosses a tube its
+        map layer with the solve's solved decks (no planned_roads: #876)."""
+        if roadsmod.in_map_only():
+            return self._cell_enu(k, ground=False)
+        key = str(k)
+        with self.lock:
+            got = self.__dict__.get("_deck_solved_c", {}).get(key)
+        if got is not None:
+            import revisit
+            revisit.replay(got[1])
+            return got[0]
         with roadsmod.map_only():
             f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
             if f is None or not len(f) or not _tubes_crossed(f):
                 return self._cell_enu(k, ground=False)
-        return self._cell_enu(k, ground=False)
+        import neighbours
+        import revisit
+        with revisit.scope() as made, neighbours.map_neighbours():
+            c = self._cell_enu_calc(k, ground=False, feats=f)
+        marks = revisit.marks_of(made)
+        with self.lock:
+            d = self.__dict__.setdefault("_deck_solved_c", {})
+            c, marks = d.setdefault(key, (c, marks))
+        revisit.replay(marks)
+        return c
 
     def _deck_rows_of(self, k):
         """_deck_rows of cell k (made once per cell's parts), or None when its road data could not be read (asked
