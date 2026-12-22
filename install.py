@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """BeamNG.Earth installer (Windows and Linux; Python 3.10+, standard library only, and the server's native module
-server/earthfast for the mod's textures).
+server/earthfast for game discovery and the mod's textures).
 
 What it does:
   1. finds your BeamNG.drive user folder (or takes --user-dir),
@@ -22,7 +22,6 @@ import glob
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -87,34 +86,8 @@ def homes():
 
 
 def _steam_roots():
-    roots = []
-    for home in homes():
-        roots += [
-            os.path.join(home, ".steam", "steam"),
-            os.path.join(home, ".steam", "root"),
-            os.path.join(home, ".local", "share", "Steam"),
-            os.path.join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"),  # Flatpak
-            os.path.join(home, "snap", "steam", "common", ".local", "share", "Steam"),
-        ]
-    libs = []
-    for r in roots:
-        if not os.path.isdir(r):
-            continue
-        libs.append(r)
-        vdf = os.path.join(r, "steamapps", "libraryfolders.vdf")
-        try:
-            with open(vdf, encoding="utf-8", errors="replace") as f:
-                libs += re.findall(r'"path"\s+"([^"]+)"', f.read())
-        except OSError:
-            pass
-    out, seen = [], set()
-    for lib in libs:
-        lib = lib.replace("\\\\", "\\")
-        key = os.path.realpath(lib)
-        if key not in seen and os.path.isdir(lib):
-            seen.add(key)
-            out.append(lib)
-    return out
+    import gameinstall
+    return gameinstall.steam_roots(homes())
 
 
 FLATPAK_STEAM = "com.valvesoftware.Steam"

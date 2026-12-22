@@ -165,7 +165,7 @@ class Reporter:
         self.allowed = allowed or (lambda: True)
         # perf(): the "perf" section (perfstats.Collector.take), sent only under the "Performance data" switch
         self.perf = perf
-        # keep_id False (privacyregion.NO_ID: Russia): a random id of this run only, never stored
+        # keep_id False (Russia, see privacyregion/core.rs): a random id of this run only, never stored
         self.id = install_id(cache_dir) if keep_id else secrets.token_hex(16)
         self.seen = {}              # (pid, instance) -> ({host: {counter: n}}, {detail key: n}) last counted
         self.carry = {}             # host -> counts not yet in a report
