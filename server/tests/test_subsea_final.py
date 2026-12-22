@@ -89,6 +89,28 @@ class SubseaFinalTest(unittest.TestCase):
         self.assertIs(got, subsea.LEFT_OUT)
         self.assertTrue(b.complete)
 
+    def test_a_ring_of_side_roads_does_not_leave_the_tunnel_out(self):
+        # (a service road's ring of two parts off the Sydney Harbour Tunnel: no portal of its own, the network has two)
+        spec = types.SimpleNamespace(width=7.0)
+        o = _owner({self.cell})
+
+        def water(la, lo):
+            x = np.asarray(o.frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.size(la)))[0])
+            return np.where((x > 400.0) & (x < 600.0), 2.0, 0.0), np.zeros(np.size(la))
+        o.water = water
+        line = lambda *p: (spec, np.array(p, np.float64), None, 0, len(p))      # noqa: E731
+        pool = {("a", 1): line((0.0, 0.0), (300.0, 0.0)), ("b", 1): line((300.0, 0.0), (1000.0, 0.0)),
+                ("r", 1): line((300.0, 0.0), (300.0, 60.0), (330.0, 60.0)),
+                ("s", 1): line((330.0, 60.0), (330.0, 30.0), (300.0, 0.0))}
+        for keep in (("a", "b"), ("a", "b", "r", "s")):
+            got, b = self.solve(o, {k: v for k, v in pool.items() if k[0] in keep})
+            self.assertTrue(got and all(np.isfinite(got[0][(k, 1)]).all() for k in keep), keep)
+            self.assertTrue(b.complete)
+        floors = got[0]
+        joint = [floors[("a", 1)][-1], floors[("b", 1)][0], floors[("r", 1)][0], floors[("s", 1)][-1]]
+        np.testing.assert_allclose(joint, joint[0], atol=0.01)
+        self.assertAlmostEqual(floors[("r", 1)][-1], floors[("s", 1)][0], delta=0.01)
+
     def test_a_dry_network_is_solved_as_before(self):
         got, _ = self.solve(_owner({self.cell}, wet_from=1e9))
         self.assertEqual(got[0], {})
