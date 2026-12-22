@@ -36,23 +36,26 @@ def default_cache_dir():
     return os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth")
 
 
+def _profile_native(abi):
+    """Check the rebuilt kernel only when an installer or preference call needs it."""
+    root = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
+    server = os.path.join(root, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import fast
+    fast.require(703, "installer and profile settings")
+    if getattr(fast._ef, abi, None) != 1:
+        raise fast.NativeMissing(f"installer and profile settings need {abi} 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def app_settings(dd=None):
-    try:
-        with open(os.path.join(dd or data_dir(), APP_SETTINGS), encoding="utf-8") as f:
-            d = json.load(f)
-            return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return _profile_native("PROFILE_PREFS_ABI").profile_app_settings(dd, data_dir, APP_SETTINGS, os, open, json)
 
 
 def save_app_settings(dd=None, **kw):
-    dd = dd or data_dir()
-    d = app_settings(dd)
-    d.update(kw)
-    d = {k: v for k, v in d.items() if v is not None}
-    os.makedirs(dd, exist_ok=True)
-    with open(os.path.join(dd, APP_SETTINGS), "w", encoding="utf-8") as f:
-        json.dump(d, f, indent=2)
+    _profile_native("PROFILE_PREFS_ABI").profile_save_app_settings(
+        dd, kw, data_dir, app_settings, APP_SETTINGS, (os, open, json))
 
 
 def drive_relative(path):
@@ -81,14 +84,12 @@ def clean(path):
 # --- the game's user folder, as the game itself reported it -----------------------------------------
 
 def saved_user_dir(dd=None):
-    """The BeamNG user folder (its version folder, "current") the game said it uses (the mod's hello userPath, saved by
-    the world server when it differed from the one it was given), or None."""
-    p = app_settings(dd).get("gameUserDir")
-    return p if isinstance(p, str) and p and os.path.isdir(p) else None
+    """The user's game folder, if it still exists."""
+    return _profile_native("PROFILE_PREFS_ABI").profile_saved_user_dir(dd, app_settings, os)
 
 
 def set_user_dir(path, dd=None):
-    save_app_settings(dd, gameUserDir=os.path.normpath(path) if path else None)
+    _profile_native("PROFILE_PREFS_ABI").profile_set_user_dir(path, dd, save_app_settings, os)
 
 
 def same_dir(a, b):
@@ -106,8 +107,7 @@ def same_dir(a, b):
 # --- the download cache ---------------------------------------------------------------------------
 
 def saved_cache_dir(dd=None):
-    p = app_settings(dd).get("cacheDir")
-    return p if isinstance(p, str) and p else None
+    return _profile_native("PROFILE_PREFS_ABI").profile_saved_cache_dir(dd, app_settings)
 
 
 def set_cache_dir(path, dd=None):

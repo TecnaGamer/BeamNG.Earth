@@ -28,6 +28,7 @@ import subprocess
 import sys
 
 import modtextures
+from apppaths import _profile_native
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MOD_SRC = os.path.join(ROOT, "mod", "beamng_earth")
@@ -245,54 +246,13 @@ def tree_hash(path, skip=()):
 
 
 def ensure_mod_active(user_dir):
-    """Turn the mod back on in the game's mod list (mods/db.json) if something turned it off: joining a BeamMP server
-    turns off every mod the server doesn't send and leaves them off afterwards (2026-10-22). Only this mod's entry
-    changes. True if it did."""
-    path = os.path.join(user_dir, "mods", "db.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            db = json.load(f)
-    except (OSError, ValueError):
-        return False
-    entry = db.get("mods", {}).get(MOD_NAME) if isinstance(db, dict) else None
-    if not isinstance(entry, dict) or entry.get("active") is not False:
-        return False
-    entry["active"] = True
-    tmp = path + ".bnge-tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(db, f, indent=2)
-    os.replace(tmp, path)
-    return True
+    """Re-enable this mod if BeamMP left it disabled in mods/db.json."""
+    return _profile_native("PROFILE_ENABLE_ABI").profile_enable(user_dir, MOD_NAME, os, open, json)
 
 
 def ensure_mods_not_disabled(user_dir):
-    """Undo the game's "mods disabled after an update" (settings/settings.json disableModsAfterUpdate): after a game
-    update BeamNG turns every mod off, and the setting keeps them all off at every start until the player turns them
-    back on in the main menu, so BeamNG.Earth's level was simply missing (Discord, 2026-11-04/05: "the mods were
-    disabled by the game itself after the update"). Clearing it is what the menu's button does
-    (core_modmanager.enableModsAfterUpdate): each mod comes back as its db.json entry says. Only while the game is not
-    running (it keeps its settings in memory and writes them back). True if it changed the file."""
-    path = os.path.join(user_dir, "settings", "settings.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return False
-    if not isinstance(data, dict) or data.get("disableModsAfterUpdate") is not True:
-        return False
-    data["disableModsAfterUpdate"] = False
-    tmp = path + ".bnge-tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        return False
-    return True
+    """Clear the post-update switch while the game is stopped."""
+    return _profile_native("PROFILE_ENABLE_ABI").profile_enable(user_dir, None, os, open, json)
 
 
 def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False, env=None):
@@ -309,12 +269,8 @@ def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False, 
     packed = os.path.join(user_dir, "mods", MOD_NAME + ".zip")
     if os.path.isfile(packed):
         say(f"Note: there is also a zipped copy at {packed}; remove it so the game does not load two versions.")
-    if not dry_run and not game_running and ensure_mods_not_disabled(user_dir):
-        say("Mods: BeamNG.drive had turned all mods off after its update; turned them back on (as its main menu's "
-            "\"enable mods\" button does).")
-    enabled = not dry_run and ensure_mod_active(user_dir)
-    if enabled:
-        say("Mod: it had been turned off in the game's mod list (a BeamMP server does that); turned it back on.")
+    enabled = _profile_native("PROFILE_ENABLE_ABI").profile_start(
+        user_dir, dry_run, game_running, ensure_mods_not_disabled, ensure_mod_active, say)
     try:
         todo = modtextures.plan(env=dict(os.environ if env is None else env, BNGE_USER_DIR=user_dir))
     except modtextures.TexturesError as e:
