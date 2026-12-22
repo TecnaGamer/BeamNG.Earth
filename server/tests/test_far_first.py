@@ -28,6 +28,37 @@ class _Writer:
         return ("127.0.0.1", 0)
 
 
+class VisibleRebaseTest(unittest.TestCase):
+    def test_move_in_place_and_keep_tile_order(self):
+        import geodesy
+        c = earthd.Connection.__new__(earthd.Connection)
+        shown = {(7, "A"): (0., 0., 256., 256.), (0, "m"): (-128., -128., 128., 128.),
+                 (7, "C"): (-1024., 300., 0., 1324.)}
+        c.shown = shown
+        src = geodesy.EnuFrame(45.0, 179.999)
+        dst = geodesy.EnuFrame(45.001, -179.999)
+        camera = (32., 192.)
+        focus, view, _, jumped = ff.rebase_kernel().rebase_visible(src, dst, c.far, (0., 0.), camera, None)
+        want = [(k, ff.transform_bbox(src, dst, b)) for k, b in shown.items()]
+        self.assertEqual(list(c.shown.items()), want)
+        self.assertEqual(focus, dst.ecef_to_enu(*src.enu_to_ecef(0., 0.))[:2])
+        self.assertEqual(view, dst.ecef_to_enu(*src.enu_to_ecef(*camera))[:2])
+        self.assertFalse(jumped)
+
+    def test_teleport_discards_camera_only_outside_the_first_block(self):
+        import geodesy
+        import math
+        frame = geodesy.EnuFrame(0., 0.)
+        c = earthd.Connection.__new__(earthd.Connection)
+        far = c._far()
+        first = ((0., 0.), (-512., -512., 512., 512.))
+        for x, outside in [(512., False), (math.nextafter(512., math.inf), True)]:
+            focus, view, _, jumped = ff.rebase_kernel().rebase_visible(frame, frame, far, (x, 0.), (5., 6.), first)
+            self.assertEqual(jumped, outside)
+            self.assertEqual(focus, (0., 0.) if outside else (x, 0.))
+            self.assertEqual(view, None if outside else (5., 6.))
+
+
 class MeshDriveSelectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_whole_upcoming_swap_precedes_nearer_side_tile(self):
         with tempfile.TemporaryDirectory() as tmp:

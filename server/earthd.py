@@ -12400,27 +12400,17 @@ class Connection:
         if old is not None:
             # Tiles of the old anchor stay visible (the mod moves them); track their
             # footprints in the new frame so they are removed once covered.
-            self.shown = {k: farfield.transform_bbox(old.frame, anchor.frame, bb) for k, bb in self.shown.items()}
-            fx, fy, _ = anchor.frame.ecef_to_enu(*old.frame.enu_to_ecef(*self.focus, 0.0))
-            self.focus = (float(fx), float(fy))
-            if self.view_at is not None:
-                # the camera away from the car too (the far field's centre until the next pose: left in the old
-                # frame, the far field was selected that far off at the commit and global tiles went and came back,
-                # Pikes Peak 2026-10-29)
-                vx, vy, _ = anchor.frame.ecef_to_enu(*old.frame.enu_to_ecef(*self.view_at, 0.0))
-                self.view_at = (float(vx), float(vy))
-            log.debug("commit anchor %d: player at (%.0f, %.0f) in its frame, first terrain %s", aid, fx, fy,
-                      anchor.first_terrain)
-            if anchor.first_terrain is not None:
-                bx0, by0, bx1, by1 = self.s.layout.block_at(*anchor.first_terrain).bbox
-                if not (bx0 <= fx <= bx1 and by0 <= fy <= by1):
-                    # Not a rebase but a teleport: the mod places the player on the new
-                    # anchor's first terrain, and its next pose may come only after that.
-                    self.focus, self.vel = (float(anchor.first_terrain[0]), float(anchor.first_terrain[1])), (0.0, 0.0)
-                    self.view_at = None
-                    self.boost_t0 = time.monotonic()
-                    self.s.load_boost(True, "teleport")
-                    self.anchor_at = time.monotonic()   # (a new place's first far field: far_first_pending)
+            first = anchor.first_terrain
+            area = None if first is None else (first, self.s.layout.block_at(*first).bbox)
+            self.focus, self.view_at, (fx, fy), jumped = farfield.rebase_kernel().rebase_visible(
+                old.frame, anchor.frame, self._far(), self.focus, self.view_at, area)
+            log.debug("commit anchor %d: player at (%.0f, %.0f) in its frame, first terrain %s", aid, fx, fy, first)
+            if jumped:
+                # The game places the car on the first terrain. Its next pose may arrive much later.
+                self.vel = (0.0, 0.0)
+                self.boost_t0 = time.monotonic()
+                self.s.load_boost(True, "teleport")
+                self.anchor_at = time.monotonic()
         else:
             self.anchor_at = time.monotonic()           # (the session's first place: far_first_pending)
             self.shown = {k: bb for k, bb in self.shown.items() if k[0] in self.s.anchors}
