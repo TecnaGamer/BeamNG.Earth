@@ -1155,6 +1155,51 @@ class ChainPins(unittest.TestCase):
         self.assertEqual(int(kinds[-1]), 2, "deep in the hill at the joint: the tube goes on")
 
 
+class BuriedStreets(unittest.TestCase):
+    """GitHub #1656 (Bucharest's Obor underpass): a road mapped as a tunnel under a level crossroads, too short to be
+    roofed on the burial's ramps, was dug 5 m deep and roofed nowhere: an open pit across the streets over it."""
+
+    @staticmethod
+    def _solve(half, streets, cls="residential"):
+        from test_roads import features, FRAME
+        lines = [[(-half - 200, 0), (half + 200, 0)]] + [[(x, -150), (x, 150)] for x in streets]
+        a = 200.0 / (2 * half + 400)
+        f = features(lines, ["primary"] + [cls] * len(streets), flags=[(0, "is_tunnel", a, 1.0 - a)])
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, lambda la, lo: np.full(np.shape(la), 20.0))
+        box = (-half - 50, -50, half + 50, 50)
+        rows = [(np.asarray(xy)[:, 0], np.asarray(z), True) for _f, _s, xy, z, _l in tp.open_parts([f], box)]
+        rows += [(np.asarray(xy)[:, 0], np.asarray(z), False) for _f, _s, xy, z, _l in tp.parts([f], box)]
+        assert rows
+        return rows
+
+    def _at(self, rows, x):
+        """(m of ground over the floor, is it open there) at x."""
+        got = []
+        for xs, z, is_open in rows:
+            if xs.min() - 1e-6 <= x <= xs.max() + 1e-6:
+                o = np.argsort(xs)
+                got.append((20.0 - float(np.interp(x, xs[o], z[o])), is_open))
+        self.assertTrue(got, x)
+        return got[0]
+
+    def test_a_short_one_under_a_crossroads_is_no_pit(self):
+        rows = self._solve(85.0, [-24.0, 24.0])
+        for x in (-24.0, 24.0):
+            deep, is_open = self._at(rows, x)
+            self.assertTrue(not is_open or deep < 1.0, (x, deep, is_open))
+
+    def test_a_long_one_goes_under_the_streets_it_can(self):
+        rows = self._solve(400.0, [-370.0, 0.0])
+        deep, is_open = self._at(rows, 0.0)
+        self.assertTrue(deep >= roads.BURY_OPEN_M - 0.01 and not is_open, (deep, is_open))
+        deep, is_open = self._at(rows, -370.0)      # (30 m in: no ramp gets under it, the road crosses it at the ground)
+        self.assertTrue(deep < 1.0, deep)
+
+    def test_a_service_way_over_it_holds_nothing(self):
+        deep, _open = self._at(self._solve(400.0, [-340.0], "service"), -340.0)
+        self.assertGreater(deep, 2.0)
+
+
 class CanonicalPool(unittest.TestCase):
     """One tunnel network, the same parts whichever cell asked for it (TunnelProfiles._resolve): two map cells hold
     copies of one part whose coordinates differ (each cell's tile quantises them: I-395's copies 0.33 m apart), and the

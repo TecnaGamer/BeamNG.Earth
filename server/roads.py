@@ -6627,7 +6627,10 @@ BURY_SIDE_N = 9         # the first read is found by its walls (earthfast.tunnel
 BURY_WALL_M = 2.5       # Washington is 45-75 m across; the ground stepping up this much from one read to the next)
 BURY_TRENCH_JOIN_M = 60.0   # m: a stretch this short between two trench stretches is in the trench (a lid, a bridge)
 BURY_FLAT_M = 2.0       # m: the ground beside within this of the ground over the line: flat (not a cutting or a slope)
-BURY_GRADE = 0.06       # the ramps down to a buried tunnel's floor and back
+BURY_GRADE = 0.06       # the ramps down to a buried tunnel's floor and back ...
+BURY_MAX_GRADE = 0.08   # ... as steep as this where a street over it would still be over the open ramp, or the tunnel too
+                        # short to be roofed at all; what is not roofed then is not dug there (150-220 m under a
+                        # crossroads was an open pit across it: Bucharest's Obor, GitHub #1656)
 BURY_NEED_M = 6.5       # m a buried tunnel's floor lies under the ground over it: a concrete box (MAJOR_LOW_H) and its
                         # roof and soil (8.5 m for a full tube dug the replays' lid junctions 2-3 m under their trenches)
 BURY_RUN_M = 150.0      # m of flat ground the hull leaves open, at least, to bury a tunnel under it (shorter: a box
@@ -6638,6 +6641,8 @@ GAP_CLOSE_M = 40.0      # m: an open gap this short between two covered sections
 GAP_TRENCH_M = 3.0      # ... unless the ground beside it stands this far over the line (a cutting: daylight)
 BURY_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary",
                 "secondary_link", "tertiary", "tertiary_link"}
+BURY_STREETS = BURY_CLASSES | {"unclassified", "residential", "living_street"}     # the roads whose crossing a buried
+                        # tunnel's open ramp does not cut (TunnelProfiles._streets)
 ROAD_OVER_ON = os.environ.get("BNE_TUNNEL_ROAD_OVER", "on") != "off"  # cover_roads: only roads over the tunnel's level
 BORE_FIT = os.environ.get("BNE_TUNNEL_BORE_FIT", "on") != "off"   # a tube no taller than the room under a road over it
 BORE_FIT_M = 0.7        # m kept between a tube's vault and a road over it (arch_raise's soil + 0.1)
@@ -10350,7 +10355,7 @@ class BridgeProfiles:
 
 
 def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M, cover_g=None, sides=None,
-                    flags=None, portals=(True, True), net_buried=False):
+                    flags=None, portals=(True, True), net_buried=False, street=None):
     """A tunnel's road level and its sections from the ground over it (g at arc lengths s): (floor, kinds). floor: the
     lower convex hull of (s, g), the road's level under the covered parts and the ground where it lies open; kinds per
     sample: 0 open road, 1 a low arch, 2 a full tunnel (a run with TUNNEL_OPEN_COVER over the floor, full where it
@@ -10361,7 +10366,8 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     earthfast.tunnel_sections_buried); flags (a dict): flags["buried"] set when it was (its portals then stand where
     the ramps reach BURY_OPEN_M: portal_cover is not for it); portals: (start, end) is a portal the ramps climb to (not a
     joint or a cell's clip inside the tunnel); net_buried: the part's network was buried (_chain_pins): a part of it
-    joined inside is buried too (the ramp up from the buried floor). The Rust kernel (fast). Pure."""
+    joined inside is buried too (the ramp up from the buried floor); street: per sample whether a street crosses over it
+    (TunnelProfiles._streets): never left over an open ramp the burial dug. The Rust kernel (fast). Pure."""
     s = np.ascontiguousarray(s, np.float64)
     g = np.ascontiguousarray(g, np.float64)
     oc = TUNNEL_OPEN_COVER if open_cover is None else open_cover
@@ -10376,7 +10382,8 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
             s, g, gc, np.ascontiguousarray(sides[0], np.float64), np.ascontiguousarray(sides[1], np.float64),
             np.asarray([oc, fc, BURY_NEED_M, BURY_GRADE, BURY_FLAT_M, BURY_RUN_M, GAP_CLOSE_M,
                         GAP_TRENCH_M, BURY_OPEN_M, float(portals[0]), float(portals[1]),
-                        float(bool(net_buried) and not all(portals))], np.float64), int(min_n))
+                        float(bool(net_buried) and not all(portals)), BURY_MAX_GRADE], np.float64), int(min_n),
+            None if street is None else np.ascontiguousarray(street, np.float64))
         if flags is not None:
             flags["buried"] = bool(buried)
         return _short_piece(s, gc, np.asarray(f), np.array(k, np.int64), oc, fc, cover_g is not None)
@@ -10843,7 +10850,7 @@ class TunnelProfiles(BridgeProfiles):
         gfn = self._raw_ground if self.raw is not None else self._ground
         nk = _EndJoin(CHAIN_JOIN_M)     # (wider than the chain's own 0.5 m: Tromsø's roundabout pieces end ~1 m apart)
         ea, eb, starts, ss, gs, ends_xy = [], [], [0], [], [], {}
-        sls, srs = [], []
+        sls, srs, sts = [], [], []
         for k in keys:
             xy = np.asarray(pool[k][1], np.float64)[:, :2]
             a, b = nk(xy[0]), nk(xy[-1])
@@ -10856,6 +10863,8 @@ class TunnelProfiles(BridgeProfiles):
             sd = tunnel_side_ground(xy, ss[-1], gs[-1], pool[k][0], gfn, ground)
             sls.append(sd[0] if sd is not None else np.full(len(xy), np.nan))
             srs.append(sd[1] if sd is not None else np.full(len(xy), np.nan))
+            st = self._streets(k, xy, ss[-1], ground) if sd is not None else None
+            sts.append(st if st is not None else np.zeros(len(xy)))
             starts.append(starts[-1] + len(xy))
         n = nk.n
         deg = np.zeros(n, np.int64)
@@ -10938,8 +10947,9 @@ class TunnelProfiles(BridgeProfiles):
             np.ascontiguousarray(np.concatenate(ss)), np.ascontiguousarray(np.concatenate(gs)),
             np.ascontiguousarray(np.concatenate(sls)), np.ascontiguousarray(np.concatenate(srs)),
             np.ascontiguousarray(fixed), float(TUNNEL_COVER),
-            np.asarray([TUNNEL_OPEN_COVER, BURY_NEED_M, BURY_GRADE, BURY_FLAT_M, BURY_RUN_M]
-                       if BURY_ON else [], np.float64)), np.float64)
+            np.asarray([TUNNEL_OPEN_COVER, BURY_NEED_M, BURY_GRADE, BURY_FLAT_M, BURY_RUN_M, BURY_OPEN_M,
+                        BURY_MAX_GRADE]
+                       if BURY_ON else [], np.float64), np.ascontiguousarray(np.concatenate(sts))), np.float64)
         if BURY_ON:     # (the network was buried: the burial moved a joint off the hull's)
             z0 = np.asarray(fast._ef.tunnel_chain_nodes(
                 int(n), np.asarray(ea, np.int64), np.asarray(eb, np.int64), np.asarray(starts, np.int64),
@@ -11103,7 +11113,8 @@ class TunnelProfiles(BridgeProfiles):
                 fl = {}
                 floor, kinds = tunnel_sections(s, g, cover_g=gc, sides=sides, flags=fl,
                                                portals=(not pinned[0], not pinned[1]),
-                                               net_buried=self._part_id(k) in self.__dict__.get("_net_buried", ()))
+                                               net_buried=self._part_id(k) in self.__dict__.get("_net_buried", ()),
+                                               street=self._streets(k, xy, s, ground) if sides is not None else None)
                 if not fl.get("buried"):
                     kinds = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
                 kinds = self._cover_roads(xy, s, kinds, ground, (g if gc is None else gc) - floor)
@@ -11581,6 +11592,29 @@ class TunnelProfiles(BridgeProfiles):
         self._gcls.update(cls)
         if read.complete:
             done.add(str(key))          # (only once made complete: a short one is made again by the next solve)
+
+    def _streets(self, k, xy, s, ground):
+        """Per point of tunnel part k's line xy (arc s) whether a street on the ground crosses over it there: a road for
+        motor traffic (not a service way, nor k's own road), its carriageway and TUNNEL_ROAD_CLEAR_M past it, not one
+        ending there (earthfast.tunnel_street_marks); None: none known. tunnel_sections' and the network's street."""
+        lines, halves = [], []
+        for gk, lns in sorted((ground or {}).items(), key=lambda q: str(q[0])):
+            hw = self._hw.get(gk)
+            if hw is None or gk[0] == k[0] or self._gcls.get(gk) not in BURY_STREETS:
+                continue
+            for ln in lns:
+                ln = np.asarray(ln, np.float64).reshape(-1, 2)
+                if len(ln) >= 2:
+                    lines.append(ln)
+                    halves.append(hw)
+        if not lines:
+            return None
+        import fast
+        return np.asarray(fast._ef.tunnel_street_marks(
+            np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]), np.ascontiguousarray(s, np.float64),
+            np.ascontiguousarray(np.concatenate(lines)), np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64),
+            np.asarray(halves, np.float64), float(TUNNEL_ROAD_CLEAR_M), float(TUNNEL_ROAD_MIN_SIN),
+            float(TUNNEL_PORTAL_END_M)), np.float64)
 
     def _cover_roads(self, xy, s, kinds, ground, cover=None):
         """kinds with each covered section carried on until the ground roads crossing over it are covered (their

@@ -2584,19 +2584,41 @@ fn sections_of(s: &[f64], g: &[f64], gc: &[f64], open_cover: f64, full_cover: f6
 /// has a tunnel under (side_l / side_r: the ground beside it) to `need` under it, ramps of `grade` from its ends; the
 /// kinds read on cover_g, short open gaps under no cutting closed (tunnelchain::close_gaps). prm: [open_cover,
 /// full_cover, need, grade, flat_m, min_run, gap_m, trench_m, open_cover of a buried line, start is a portal, end is a
-/// portal (1 / 0), a part of a buried network (1 / 0)]. (floor, kinds, buried)
-#[pyfunction]
+/// portal (1 / 0), a part of a buried network (1 / 0), the steepest its ramps may be made to be roofed
+/// (tunnelchain::Roof; without it a stretch may be dug and roofed nowhere)]; street: per sample whether a street on
+/// the ground crosses over it (tunnel_street_marks). (floor, kinds, buried)
+#[pyfunction(signature = (s, g, cover_g, side_l, side_r, prm, min_n, street=None))]
 #[allow(clippy::too_many_arguments)]
 fn tunnel_sections_buried<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, g: PyReadonlyArray1<'py, f64>,
                                cover_g: PyReadonlyArray1<'py, f64>, side_l: PyReadonlyArray1<'py, f64>,
-                               side_r: PyReadonlyArray1<'py, f64>, prm: PyReadonlyArray1<'py, f64>, min_n: usize)
+                               side_r: PyReadonlyArray1<'py, f64>, prm: PyReadonlyArray1<'py, f64>, min_n: usize,
+                               street: Option<PyReadonlyArray1<'py, f64>>)
                                -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>, bool) {
     let (s, g, gc) = (s.as_slice().unwrap(), g.as_slice().unwrap(), cover_g.as_slice().unwrap());
     let prm = prm.as_slice().unwrap();
-    let ends = if prm.len() >= 11 { (prm[9] > 0.5, prm[10] > 0.5) } else { (true, true) };
+    let mut ends = if prm.len() >= 11 { (prm[9] > 0.5, prm[10] > 0.5) } else { (true, true) };
+    let roof = (prm.len() >= 13).then(|| tunnelchain::Roof {
+        covered: prm[8],
+        max_grade: prm[12],
+        street: street.as_ref().map_or(&[][..], |v| v.as_slice().unwrap()),
+    });
+    if roof.is_some() && prm[11] <= 0.5 && !g.is_empty() {
+        // (a joint of a network the burial left alone, at the ground: the road is in the open there, so a part dug from
+        // it needs its ramp as from a portal)
+        let last = g.len() - 1;
+        ends.0 |= gc[0] - g[0] < prm[0];
+        ends.1 |= gc[last] - g[last] < prm[0];
+    }
+    // (a part of a buried network joined inside: its joints are the network's buried floor, so the hull between them has
+    // something over it all along, but not the box under the street: Perth's 1.4 km tunnel under Northbridge lay
+    // straight between its joints, 4 m under the streets over it, their road through its roof. Held to its box's cover)
+    let bare = match roof {
+        Some(r) if prm[11] > 0.5 => r.covered.max(prm[0]),
+        _ => prm[0],
+    };
     let (floor, buried) = tunnelchain::buried_floor_flag(s, g, gc, side_l.as_slice().unwrap(),
-                                                         side_r.as_slice().unwrap(), prm[0], prm[2], prm[3], prm[4],
-                                                         prm[5], ends);
+                                                         side_r.as_slice().unwrap(), bare, prm[2], prm[3], prm[4],
+                                                         prm[5], ends, roof);
     // (a part of a buried network, prm[11]: joined inside to a floor the burial lowered, it is the ramp up from it:
     // I-395's 106 m piece from the tunnel under Washington's Mall up to D Street was a tube to its last metre)
     // (a buried line covered only where its box fits under the ground: prm[8], its portals where the ramps reach that;
@@ -2607,6 +2629,9 @@ fn tunnel_sections_buried<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, g
     if prm.len() >= 8 {
         tunnelchain::close_gaps(s, gc, side_l.as_slice().unwrap(), side_r.as_slice().unwrap(), &mut kinds, prm[6],
                                 prm[7]);
+    }
+    if buried && roof.is_some() {
+        tunnelchain::boxed_shallow(s, gc, &floor, &mut kinds, prm[1]);
     }
     (floor.into_pyarray(py), kinds.into_pyarray(py), buried)
 }
@@ -6770,6 +6795,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bc7_encode_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelcover::tunnel_street_marks, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_chain_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_portal_cover, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
