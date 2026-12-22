@@ -2025,7 +2025,7 @@ class SquarePinsTest(unittest.TestCase):
         np.testing.assert_allclose(got[0][3], [5.0, 5.0])
 
     def test_pins_near_raises_the_approaches_of_a_bridge_newer_than_its_survey(self):
-        """(SQ_FORMAT 9) where a square's line is filled (RoadsysSquare.fills) the target is the profile's height also
+        """(SQ_FORMAT 8) where a square's line is filled (RoadsysSquare.fills) the target is the profile's height also
         above today's ground; where it is not, a line above it still asks for nothing."""
         import roadsys
         env, (lat0, lon0, fid, frame, sq) = self._square_env()

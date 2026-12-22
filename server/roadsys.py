@@ -1353,7 +1353,7 @@ def chain_heights(store, comp, parts, ground_ll=None):
                   for k in keys]
         on_deck = _ends_on_decks(ep, [k for k in ks for _ in (0, 1)], others)
         gu = np.where(on_deck, np.nan, gu)
-        # (SQ_FORMAT 9: an end whose approach is raised to the profile (pins_near) is there already; not one whose
+        # (SQ_FORMAT 8: an end whose approach is raised to the profile (pins_near) is there already; not one whose
         # approach the plans have higher than that: the deck comes up to it, GitHub #1717)
         zend = np.array([v for _xy, z in plist for v in (float(z[0]), float(z[-1]))], np.float64)
         filled = _filled_ends(sqs, fast, ep_ll=(la, lo), frame=frame, parts=plist, sf=sf)
@@ -1461,7 +1461,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
     out = []
     cache = {tuple(sq): me}
     lines = me.pins()
-    # (SQ_FORMAT 9: how far each point's ground is raised to the profile; none with a module before it)
+    # (SQ_FORMAT 8: how far each point's ground is raised to the profile; none with a module before it)
     fills = me.fills() if hasattr(me, "fills") else [np.zeros(len(x[1])) for x in lines]
     for (feat, pts, tans, w, share, half, hand, low), fill in zip(lines, fills):
         box = [float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())]
@@ -1564,7 +1564,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
         # takes (1 - keep_w) of the base dig there, a record mouth its whole dig (dig_w = max(kept base, mouth)); tq259
         # round 14: the squares are solved without the tunnel record, so no record mouth reaches this loop)
         d0 = z - t
-        # (SQ_FORMAT 9, 10: and raised to the profile on the approaches of a bridge newer than the survey, and close to a
+        # (SQ_FORMAT 8: and raised to the profile on the approaches of a bridge newer than the survey, and close to a
         # measured one's ends: the plans' ground is the survey's, flat where the embankment now stands)
         dz = (1.0 - hand) * low * np.minimum(d0, 0.0) + fill * np.maximum(d0, 0.0)
         if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:

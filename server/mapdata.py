@@ -1246,7 +1246,7 @@ class MapData:
 
     def _good(self, key, layer, arrays):
         """May a stored layer of this cell be used as it is (_mode_ok, _placed)?"""
-        return arrays is not None and _mode_ok(layer, arrays) and (not self._pmt(layer) or _placed(key, layer, arrays))
+        return arrays is not None and _mode_ok(layer, arrays) and (not MapData._pmt(self, layer) or _placed(key, layer, arrays))
 
     @staticmethod
     def layer_name(layer):
@@ -1396,7 +1396,7 @@ class MapData:
         arrays)."""
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
-            if self._good(key, layer, got):
+            if MapData._good(self, key, layer, got):
                 return got
         if layer in VECTOR_LAYERS:
             # the roads' OpenStreetMap tag shard tile is fetched alongside Overture's (each half a fresh cell's wait),

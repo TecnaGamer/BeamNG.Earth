@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 13;           // 13: a fork's side from a lane's width (geom.rs branch_side; 12: another open branch); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 12;           // 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -494,7 +494,7 @@ fn chord(st: &crate::net::Stroke, sup: crate::net::Sup, h: f64, gs: &[f64], s: f
     Some(za + (zb - za) * clampf((s - a) / (b - a), 0.0, 1.0))
 }
 
-/// (QP 14) Past each structure's end that lies on the side of what it crosses (banks.rs), the ground samples gs (h m
+/// (QP 12) Past each structure's end that lies on the side of what it crosses (banks.rs), the ground samples gs (h m
 /// apart along st) up to the slope's top are set to the top's height.
 fn level_banks(st: &crate::net::Stroke, h: f64, gs: &mut [f64]) {
     let kind = |i: i64| st.support_at((i as f64 * h).min(st.len())).kind;
@@ -1760,7 +1760,7 @@ mod tests {
         assert!(z1 >= 4.0 + 7.0 + crate::net::DECK_FULL_M - 0.1, "{z1}");
     }
 
-    /// (QP 14) A bridge mapped to end down the side of the cutting it crosses (GitHub #1670): the road at its end is
+    /// (QP 12) A bridge mapped to end down the side of the cutting it crosses (GitHub #1670): the road at its end is
     /// level with the slope's top, up to 8 m over the ground there; on level ground nothing moves.
     #[test]
     fn a_deck_ends_level_with_the_cuttings_top() {

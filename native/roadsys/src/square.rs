@@ -25,21 +25,21 @@ use crate::prof;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub const SQ_FORMAT: u64 = 11;    // 11: a fork's side from a lane's width (geom.rs branch_side; 8 to 10: other open branches); 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
+pub const SQ_FORMAT: u64 = 8;     // 8: fitted depths, raised approaches (fill), a fork's side from a lane's width (geom.rs branch_side); 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
 pub const SQUARE_M: f64 = 2000.0;
 pub const BAND_M: f64 = 250.0;
 pub const MARGIN_M: f64 = 850.0;
-/// (SQ 9) m round the ends of a bridge newer than its survey its approaches are raised to the profile, over how many m
+/// (SQ 8) m round the ends of a bridge newer than its survey its approaches are raised to the profile, over how many m
 /// that ends, and the raise (m) it begins at and is whole after so many more (less is the ground's own roughness).
 const FILL_REACH_M: f64 = 400.0;
 const FILL_FADE_M: f64 = 100.0;
-/// (SQ 10) The same round a structure's end that is measured (within FILL_OB_M in from it) and solved there within
+/// (SQ 8) The same round a structure's end that is measured (within FILL_OB_M in from it) and solved there within
 /// FILL_OB_DZ_M of that; its approaches further on are the survey's.
 const FILL_NEAR_M: f64 = 30.0;
 const FILL_NEAR_FADE_M: f64 = 20.0;
 const FILL_OB_M: f64 = 20.0;
 const FILL_OB_DZ_M: f64 = 0.5;
-/// (SQ 10) And only of a road that can be that end's approach: no further from its height than this grade makes over
+/// (SQ 8) And only of a road that can be that end's approach: no further from its height than this grade makes over
 /// the distance and a step, or a road passing under or beside the deck would be raised too.
 const FILL_NEAR_GRADE: f64 = 0.1;
 const FILL_NEAR_DZ_M: f64 = 0.5;
@@ -406,7 +406,7 @@ pub struct SqStroke {
     pub tq: Vec<[TunEnd; 2]>,               // (694, tq257) with the record: per tunnel range (sup order) its two ends' questions
     pub tpts: Vec<[P2; 2]>,                 // (695, tq259) with the record: per tunnel range its two mapped end points, exact (the net line's, not the knots' chord): tunnel_mouths' owner point
     pub hand_m: f64,                        // (M3) m from those over which the ground goes back to the plans' own
-    pub fill: Vec<f64>,                     // (SQ 9) per station, 1 where the ground is raised to the profile (an approach of a bridge newer than its survey: no ground there knows of it); empty: nowhere
+    pub fill: Vec<f64>,                     // (SQ 8) per station, 1 where the ground is raised to the profile (an approach of a bridge newer than its survey: no ground there knows of it); empty: nowhere
     pub floors: Vec<f64>,                   // (M3) stations of the floors it is the upper road of (chain_heights' holds)
     pub tun: Vec<crate::tunnel::Run>,       // (T1, BNE_ROADSYS_TUNNELS) its tunnel record: covered runs (tunnel.rs)
 }
@@ -449,7 +449,7 @@ impl SqStroke {
     fn depth_at(&self, s: f64) -> Option<f64> {
         self.sup.iter().filter(|u| u.2 == SUP_STRUCT && s >= u.0 - DECK_PAST_M && s <= u.1 + DECK_PAST_M).map(|u| u.3).next()
     }
-    /// (SQ 9) How far (0..1) the ground at station s is raised to the profile.
+    /// (SQ 8) How far (0..1) the ground at station s is raised to the profile.
     fn fill_w(&self, s: f64) -> f64 {
         let n = self.s.len();
         if self.fill.len() != n || n < 2 { return 0.0; }
@@ -725,7 +725,7 @@ impl Square {
         best
     }
 
-    /// (SQ 9) How far (0..1) the ground at q is raised to the profile of a road running along t there (SqStroke::fill):
+    /// (SQ 8) How far (0..1) the ground at q is raised to the profile of a road running along t there (SqStroke::fill):
     /// the most of the strokes within MATCH_M of q running that way; 0: none.
     pub fn fill_at(&self, q: P2, t: Option<P2>) -> f64 {
         let mut best = 0.0f64;
@@ -1286,7 +1286,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         }
     }
     let mut out = Square { sq, ..Default::default() };
-    // (SQ 9 / 10) the structure ends whose approaches are raised to the profile: a bridge newer than its survey's,
+    // (SQ 8) the structure ends whose approaches are raised to the profile: a bridge newer than its survey's,
     // and (near_ends) an end measured near it and solved at its measurement (the deck is the better known of the two: a hole
     // in the elevation beside an abutment brought Chicago's Kennedy ramps' decks 3 m down onto the lanes under them,
     // GitHub #1785)
@@ -1900,7 +1900,7 @@ mod tests {
         prof::store_clear();
     }
 
-    /// (SQ 9, QP 12) A bridge measured on the ground of the road it crosses is newer than its survey: not measured, its
+    /// (SQ 8, QP 12) A bridge measured on the ground of the road it crosses is newer than its survey: not measured, its
     /// floor held, and its approaches raised to it; the street under it is not. The same bridge measured 7 m up is
     /// measured, with nothing raised.
     #[test]
