@@ -891,8 +891,9 @@ def keyed_value(k, v):
         v = "on"
     if k in KEYED_ONLY_OFF:
         v = "off"                       # (keyed only when off: one spelling, KEYED_ONLY_OFF)
-    # The surface generation includes the supporting deck and its parapet outline.
-    n = 8 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
+    # The surface generation includes the supporting deck and its parapet outline; 12: minor streets between far
+    # buildings are narrower than the room there (roads.MEASURE_PAST_SHARE).
+    n = 12 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
     if k == "BNE_ROADSYS" and v.strip().lower() == "structures":
         n = f"{n}s{ROADSYS_STRUCTURES_VERSION}"     # (heights' meaning and its own: either moves its keys)
     if k == "BNE_ROADSYS" and v.strip().lower() == "surface":
