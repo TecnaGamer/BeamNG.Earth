@@ -144,7 +144,7 @@ pub struct Pt {
     // over its shoulder: a lower road's ground blends in from the painted edge out): see pass 1. hrank2: the
     // second-highest rank there (equal to hrank when another road of its rank is at the point, so its carriageway
     // is not held over that one's)
-    hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hcar: bool, hdx: f64, hdy: f64,
+    hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hcar: bool, hdx: f64, hdy: f64, hlat: f64, hrh: f64,
     // (rank) that road is a tunnel's open section (OPEN_TUNNEL)
     hopen: bool,
     // the highest rank of a plan leading onto a bridge (abut) whose carriageway holds the point within ARANK_NEAR_M of
@@ -161,7 +161,7 @@ impl Pt {
             num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
-            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, arank: i64::MIN, az: f64::NAN,
+            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hlat: 0.0, hrh: 0.0, hopen: false, arank: i64::MIN, az: f64::NAN,
         }
     }
 
@@ -416,6 +416,8 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
         st.hopen = g.open;
         st.hdx = g.abx / g.len.max(1e-9);       // (its direction there: the side ease below)
         st.hdy = g.aby / g.len.max(1e-9);
+        st.hlat = qx * st.hdy - qy * st.hdx;    // (and how far beside its line the point lies, signed: pair1's end_clear)
+        st.hrh = q.rh;
     }
     // (past the other effects' reach only the rank's own: the rest of pass 0 changes nothing there, and running it
     // for the rank's wider reach cost ~10 % of a city block's grading)
@@ -450,6 +452,20 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
             st.cz += cn * target;
         }
     }
+}
+
+/// m the abutment nearest the point (its road's whole carriageway there, both edges) stands clear of the carriageway of
+/// the road at grade under the point (Pt.hid, taken as straight there); negative inside it.
+#[inline(always)]
+fn end_clear(st: &Pt, g: &Seg, q: &Pre) -> f64 {
+    if g.l2 <= 1e-12 {
+        return f64::NEG_INFINITY;
+    }
+    let t = ((q.qx * g.abx + q.qy * g.aby) / g.l2).clamp(0.0, 1.0);
+    let (vx, vy) = (q.qx - t * g.abx, q.qy - t * g.aby);        // (from the road's end to the point)
+    let lat = st.hlat - (vx * st.hdy - vy * st.hdx);
+    let along = ((g.abx * st.hdx + g.aby * st.hdy) / g.len).abs();
+    lat.abs() - q.rh * along - st.hrh
 }
 
 /// Pass 1 of one pair: its weight in the blend. far1: past it (d - h) no weight.
@@ -510,6 +526,16 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         0.0
     };
     yf *= smooth((d - q.rh + over) / ramp);
+    // (past its own abutment end a road is over the deck: its round end gives way whole to the core of a road at grade
+    // lower down, that road's shoulder too, not only its carriageway: the fill under a street's bridge end stood 3 m
+    // high on the shoulder of I-70/71 in Columbus, GitHub #1753. Only where the abutment itself stands clear of that
+    // road's carriageway: one inside it holds its ground across the lanes, and cut off there it stood as a wall; and
+    // not where a third road's carriageway at the bridge's own level holds the point: a street along the deck's end)
+    if q.past > 0.0 && st.hid >= 0 && st.hid != g.rid && target > st.hz {
+        let free = if st.carid >= 0 && st.carid != g.rid { apart(target - st.carz) } else { 1.0 };
+        yf = yf.max(free * apart(target - st.hz) * smooth(q.past / ramp) * smooth(-st.hdeep / ramp)
+                    * smooth(end_clear(st, g, q) / ramp));
+    }
     // (a lower-ranked road gives way over a higher-ranked one's ground (grading.grade_rank): a built (paved / cobble)
     // road keeps its own ground where an unpaved dirt road or track runs beside it, and a built side road eases onto
     // a higher built one the same way. On the higher road's carriageway the lower one gives way whole; past its
@@ -1036,5 +1062,50 @@ fn bins_part_impl(c: &BinCtx, b0: usize, b1: usize, res: &mut [f64]) {
         for j in 0..m {
             res[idv[j]] = sts[j].finish(p.lift);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use numpy::ndarray::{arr1, arr2};
+
+    /// grading.py's settings (2026-12-22).
+    fn prm() -> Prm {
+        Prm { extrap: 4.0, lift: 0.0, slope_run: 2.0, t_min: 5.0, t_max: 12.0, steep_run: 0.5, steep_t_min: 1.5, blend_r: 4.0,
+              bucket: 32.0, wall_cut: 2.0, wall_t: 0.8, wall_flat: 1.0, wall_ahead: 2.5, sep: true, sep_from: 2.0,
+              sep_full: 4.0, core_fade: 2.0, side_fade: 2.0, sharp_step: 1.0, yield_ramp: 0.5, rank_fade: 8.0,
+              rank_height_fade: 8.0, abut_under: 0.08 }
+    }
+
+    /// A motorway along y (0 m, 8 m of carriageway and 3 m of shoulder each side) and a street 5.5 m up from the
+    /// east, its bridge starting at x = 12.8: the ground at the points along the street's line. low_z: the motorway's.
+    fn ground(xs: &[f64], low_z: f64) -> Vec<f64> {
+        let nan = f64::NAN;
+        let (a, b) = (arr2(&[[0.0, -100.0], [60.0, 0.0]]), arr2(&[[0.0, 100.0], [12.8, 0.0]]));
+        let z = arr1(&[low_z, 5.5]);
+        let (h, rh) = (arr1(&[11.0, 6.7]), arr1(&[8.0, 4.9]));
+        let (rid, rk) = (arr1(&[0i64, 1]), arr1(&[7i64, 5]));
+        let (abut, zero, flat) = (arr1(&[0u8, 1]), arr1(&[0u8, 0]), arr1(&[0.0, 0.0]));
+        let cut = arr2(&[[nan; 6], [nan; 6]]);
+        let abut_d = arr2(&[[nan, nan], [nan, 0.0]]);
+        let s = Segs { a: a.view(), b: b.view(), za: z.view(), zb: z.view(), width_delta: None, h: h.view(), rh: rh.view(),
+                       rid: rid.view(), rk: rk.view(), abut: abut.view(), cut: cut.view(), ba: flat.view(), bb: flat.view(),
+                       steep: zero.view(), link: zero.view(), abut_d: abut_d.view() };
+        let (px, py, base) = (arr1(xs), arr1(&vec![0.0; xs.len()]), arr1(&vec![low_z; xs.len()]));
+        let got = bucketed(px.view(), py.view(), base.view(), &s, &prm(), None);
+        let bins = binned(px.view(), py.view(), base.view(), &s, &prm(), None, 8.0);
+        assert!(got.iter().zip(&bins).all(|(u, v)| u.to_bits() == v.to_bits()));
+        got
+    }
+
+    #[test]
+    fn a_bridge_end_leaves_the_shoulder_under_it_clear() {
+        let z = ground(&[0.0, 7.9, 8.7, 9.5, 10.4, 20.0], 0.0);
+        assert!(z[..5].iter().all(|v| v.abs() < 0.05), "{z:?}");
+        assert!((z[5] - 5.5).abs() < 0.05, "{z:?}");       // (the street's own approach stays up)
+        // a road at the street's own level is no road under a bridge: nothing gives way
+        let z = ground(&[8.7, 10.4], 5.5);
+        assert!(z.iter().all(|v| (v - 5.5).abs() < 0.3), "{z:?}");
     }
 }
