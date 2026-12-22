@@ -103,6 +103,21 @@ class GoldenTest(unittest.TestCase):
         self.assertAlmostEqual(float(a["tverts"][0, 1]), 1.0 - uvd[0, 1])
 
 
+class ShadingTest(unittest.TestCase):
+    def test_tangents_use_unrounded_uvs_before_splitting(self):
+        pos = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]])
+        tris = np.array([[2, 0, 1]])
+        # Distinct in f64 but a single point in f32. UV rounding before
+        # shading would produce the fallback tangent along the x axis.
+        uv = np.array([[1., 1.], [1., 1. + 1e-9], [1. + 1e-9, 1.]])
+        data = cdae.decode(cdae.encode(pos, tris, uvs=uv))
+        mesh = cdae.mesh_arrays(data["meshes"][0])
+        np.testing.assert_array_equal(mesh["tverts"], [[1., 0.]] * 3)
+        np.testing.assert_array_equal(mesh["tangents"][:, :3], [[0., 1., 0.]] * 3)
+        np.testing.assert_array_equal(mesh["verts"], pos[tris[0]])
+        np.testing.assert_array_equal(mesh["indices"], [2, 1, 0])
+
+
 class FormatTest(unittest.TestCase):
     def test_msgpack_roundtrip_and_int_floats(self):
         vals = [0, 1, 127, 128, 255, 256, 65535, 65536, 2 ** 32 - 1, -1, -32, -33, -129, -40000,
