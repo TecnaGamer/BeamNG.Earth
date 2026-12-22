@@ -3965,6 +3965,7 @@ class Server:
                 key = f"{anchor.frame.lat0:.8f}:{anchor.frame.lon0:.8f}:{tx}:{ty}"
                 self.keep_fuel_pads(streetfront.pad_items(anchor.frame, box, key, paving, front_grass))
             park += spots
+            park = parkingmod.clear_ways(park, near_roads)
             park = gasstationsmod.clear_park(park, fuel)
             if park is not None:
                 import busstationpark

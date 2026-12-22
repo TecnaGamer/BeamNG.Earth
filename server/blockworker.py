@@ -2301,6 +2301,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             key = tx.key if hasattr(tx, "key") else f"{frame.lat0:.8f}:{frame.lon0:.8f}:{tx}:{ty}"
             fuel_pads.extend(streetfront.pad_items(frame, box, key, paving, front_grass))
         park += spots
+        park = parkingmod.clear_ways(park, near_roads)
         if fuel:
             import gasstations
             park = gasstations.clear_park(park, fuel)
