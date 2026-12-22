@@ -174,6 +174,7 @@ mod furnstations;
 mod delineators;
 mod stationgeom;
 mod busstation;
+mod bridgepiers;
 mod railpiers;
 mod bdtopo;
 mod nycmassing;
@@ -7333,6 +7334,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 266: bldclear::footprint_twins (the same building mapped twice: one of the two outlines left out, London's
     // reports 2026-11-12); junctions_find's one-way / single-lane arms' stop lines (London reports 3, 8, 9)
     // and a rail / walkway bridge's piers kept off every road and footway under it
+    // (bridgepiers: roads.pier_sites; a pier clear of the widths of the roads and the decks under its bridge)
+    m.add_function(wrap_pyfunction!(bridgepiers::bridge_pier_arcs, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::deck_truss_depths, m)?)?;
     // (railpiers: rail_pier_sites; railways._sited counted only the roads the track crosses at grade)
     m.add_function(wrap_pyfunction!(railpiers::rail_pier_sites, m)?)?;
     // 267: 266 and the in-game reports' privacy scrub, log tails and upload body (reportpack: report_scrub, report_scrub_json,
