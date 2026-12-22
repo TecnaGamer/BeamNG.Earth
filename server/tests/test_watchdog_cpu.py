@@ -41,6 +41,40 @@ def running_future():
     return fut
 
 
+class CpuWindowTest(unittest.TestCase):
+    def test_first_seen_wins_a_tie_and_retired_processes_leave(self):
+        values = {8: 2., 7: 10.}
+        watch = pools.CpuWatch(values.get, every=5., window=10.)
+        self.assertIsNone(watch.progress())
+        self.assertTrue(watch.sample(0., [8, 7]))
+        self.assertEqual(watch.progress(), "short")
+        values.update({8: 3., 7: 11.})
+        self.assertFalse(watch.sample(4., None), "an early poll must not even enumerate pids")
+        self.assertTrue(watch.sample(5., [7, 8]))
+        self.assertEqual(watch.progress(), (8, 1., 5., 3.))
+        values.update({8: None, 7: 12.})
+        watch.sample(16., [8, 7])
+        self.assertEqual(watch.progress(), (7, 1., 11., 12.), "retain the last sample before the window")
+        values[7] = 2.
+        watch.sample(21., [7])
+        self.assertEqual(watch.progress(), (7, 0., 16., 2.), "a counter reset cannot yield negative CPU")
+        watch.sample(26., [])
+        self.assertIsNone(watch.progress())
+
+    def test_read_failure_keeps_partial_history_and_rate_limit(self):
+        def read(pid):
+            if pid == 9:
+                raise OSError("worker left")
+            return 1.
+        watch = pools.CpuWatch(read, every=2.)
+        with self.assertRaisesRegex(OSError, "worker left"):
+            watch.sample(0., [7, 9])
+        self.assertFalse(watch.sample(1., [9]))
+        watch.read = lambda pid: 2.
+        self.assertTrue(watch.sample(2., [7]))
+        self.assertEqual(watch.progress(), (7, 1., 2., 2.))
+
+
 class WatchdogCpuTest(unittest.TestCase):
     def setUp(self):
         # (the pool's own watchdog thread asleep for the test: its steps are driven here, at fake times)
@@ -67,6 +101,19 @@ class WatchdogCpuTest(unittest.TestCase):
                 return self.now
             self.now += step
         return None
+
+    def test_overdue_boundaries_and_warning_once_per_job(self):
+        with unittest.mock.patch.object(self.pool.cpu, "progress", return_value=(7, 1., 20., 4.)) as progress:
+            self.assertEqual(self.pool.overdue(9.9, 10.), "")
+            self.assertEqual(self.pool.overdue(30., 10.), "running for 30 s, past 3x its 10 s")
+            progress.assert_not_called()
+            with self.assertLogs("earthd.pools", "WARNING") as logs:
+                for ran in (10., 12.):
+                    self.assertEqual(self.pool.overdue(ran, 10., fut=self.fut), "")
+            self.assertEqual(len(logs.records), 1)
+            progress.return_value = (7, 0.99, 20., 4.)
+            self.assertEqual(self.pool.overdue(12., 10., fut=self.fut),
+                             "running for 12 s, its processes idle (1.0 s CPU at most in the last 20 s)")
 
     def test_rising_cpu_is_busy_one_warning_no_restart(self):
         self.rates.update({101: 0.9, 102: 0.0})      # (one process planning, the other waiting)
