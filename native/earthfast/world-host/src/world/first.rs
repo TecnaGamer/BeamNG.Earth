@@ -1,0 +1,307 @@
+//! Opt-in anchor and follow jobs using only processed elevation.
+//! The backend decides whether any requested layers require another worker.
+use super::{
+    preparations::Sequence,
+    prepare::{self, Plan},
+    provisional::{self, Terrain},
+    revision::Session,
+    Backend, Description, Request, World,
+};
+use crate::{elevation::mirror::terrain::Cache, Reply, SendError, Server};
+use earth_world::terrain::{anchor::Anchor, resident};
+use serde_json::{value::RawValue, Value};
+use std::{io, sync::Arc};
+
+enum Target {
+    Anchor(Sequence, Plan),
+    Follow { request: Value, center: (f64, f64) },
+}
+impl Target {
+    fn center(&self) -> (f64, f64) {
+        match self {
+            Self::Anchor(_, plan) => plan.center,
+            Self::Follow { center, .. } => *center,
+        }
+    }
+}
+
+#[must_use = "run or cancel the reservation and return its completion to the host"]
+pub struct First {
+    connection: u64,
+    target: Target,
+    aid: u64,
+    anchor: Arc<Anchor>,
+    square: f64,
+    size: usize,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Elevation(resident::Error),
+    Files(io::Error),
+    Reply(provisional::Error),
+    Cancelled,
+}
+
+#[must_use = "finish on the original server to release the reservation and files"]
+pub struct Completion {
+    job: First,
+    result: Result<Terrain, Error>,
+    files: Vec<String>,
+}
+
+impl Request<'_> {
+    /// Reuse the current frame. No new anchor ID or preparation pin.
+    pub fn begin_follow(&self, world: &Description) -> Option<First> {
+        if self.kind != "prepare_terrain" {
+            return None;
+        }
+        let (aid, center) = self.follow_target(f64::from(world.block) * world.square / 8.)?;
+        let anchor = self.resources.anchors.get(aid)?.clone();
+        let request = self.msg.get("requestId").cloned().unwrap_or(Value::Null);
+        Some(First {
+            connection: self.id,
+            target: Target::Follow { request, center },
+            aid,
+            anchor,
+            square: world.square,
+            size: world.block as usize,
+        })
+    }
+
+    /// Call only when the backend accepts an unpainted, ungraded first
+    /// revision. None leaves the request to the normal validation and
+    /// provider path, including legacy clients and unsupported purposes.
+    /// Route views with an active car through try_map_view first. Without
+    /// a car, even opening the map needs the initial terrain block.
+    pub fn begin_raw_first(
+        &mut self,
+        world: &Description,
+        fine: u32,
+    ) -> Result<Option<First>, SendError> {
+        if self.kind != "prepare_anchor"
+            || self.client.unloaded
+            || !self.client.terrain_files
+            || self.client.lease().is_none()
+        {
+            return Ok(None);
+        }
+        let side = f64::from(world.block) * world.square;
+        let old = self
+            .client
+            .active
+            .and_then(|id| self.resources.anchors.get(id));
+        let frame = old.as_ref().map(|a| (a.frame(), self.client.view.focus));
+        let Ok(plan) = prepare::parse(self.msg, side / 8., frame) else {
+            return Ok(None);
+        };
+        if old.is_some() && !(plan.declared || plan.carback || plan.rebase) {
+            return Ok(None);
+        }
+        self.progress(&plan.request_id)?;
+        let state = &mut self.client.preparations;
+        let seq = state.begin().ok_or(SendError::Disconnected)?;
+        let Some((aid, anchor)) =
+            self.resources
+                .anchors
+                .begin(Anchor::new(plan.lat, plan.lon, world.cells, fine, side))
+        else {
+            state.end(seq, false);
+            return Err(SendError::Disconnected);
+        };
+        if !state.pin(seq, aid) {
+            self.resources.anchors.abandon(aid);
+            state.end(seq, false);
+            return Err(SendError::Disconnected);
+        }
+        Ok(Some(First {
+            connection: self.id,
+            target: Target::Anchor(seq, plan),
+            aid,
+            anchor,
+            square: world.square,
+            size: world.block as usize,
+        }))
+    }
+}
+
+impl First {
+    pub(super) fn is_follow(&self) -> bool {
+        matches!(self.target, Target::Follow { .. })
+    }
+    pub fn connection(&self) -> u64 {
+        self.connection
+    }
+    pub fn cancel(self) -> Completion {
+        Completion {
+            job: self,
+            result: Err(Error::Cancelled),
+            files: vec![],
+        }
+    }
+    /// Execute on a bounded worker. The output contains just metadata,
+    /// never decoded tiles or a copy of the sample grid.
+    pub fn build(
+        self,
+        cache: &Cache<'_>,
+        session: &Session,
+        cancel: impl Fn() -> bool + Sync,
+    ) -> Completion {
+        let mut files = vec![];
+        let result = (|| {
+            let block = cache
+                .raw_block(
+                    &self.anchor,
+                    self.target.center(),
+                    self.square,
+                    self.size,
+                    &cancel,
+                )
+                .map_err(Error::Elevation)?;
+            let rev = session
+                .publish_raw(self.aid, self.target.center(), &block, cancel)
+                .map_err(Error::Files)?;
+            files = rev
+                .paths
+                .into_iter()
+                .map(|p| {
+                    p.into_os_string()
+                        .into_string()
+                        .expect("session validated UTF-8 path")
+                })
+                .collect();
+            match &self.target {
+                Target::Anchor(_, plan) => {
+                    Terrain::from_block(plan, &block, self.square, rev.heightmap, rev.ter)
+                }
+                Target::Follow { center, .. } => {
+                    Terrain::follow(*center, &block, self.square, rev.heightmap, rev.ter)
+                }
+            }
+            .map_err(Error::Reply)
+        })();
+        Completion {
+            job: self,
+            result,
+            files,
+        }
+    }
+}
+
+impl Completion {
+    pub fn connection(&self) -> u64 {
+        self.job.connection()
+    }
+    pub fn error(&self) -> Option<&Error> {
+        self.result.as_ref().err()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Published {
+    pub aid: u64,
+    pub center: (f64, f64),
+}
+
+impl<B: Backend> Server<World<B>> {
+    /// Return a blocked completion unchanged for retry on the next drain.
+    /// Ok(None) covers stale jobs, failures and follow deliveries. A new
+    /// anchor is returned only after a successful anchor reply. Then
+    /// queue refinement for the returned anchor and retain its first centre.
+    pub fn finish_raw_first(
+        &mut self,
+        done: Box<Completion>,
+        koppen: Option<u8>,
+    ) -> Result<Option<Published>, Box<Completion>> {
+        let id = done.job.connection;
+        let client = self.clients.get_mut(&id);
+        let valid = client.filter(|c| {
+            !c.wire.is_closing()
+                && !c.session.unloaded
+                && match &done.job.target {
+                    Target::Anchor(seq, _) => c.session.preparations.is_latest(*seq),
+                    Target::Follow { .. } => c.session.active == Some(done.job.aid),
+                }
+        });
+        if valid.as_ref().is_some_and(|c| c.blocked) {
+            return Err(done);
+        }
+        let Completion { job, result, files } = *done;
+        let resources = &mut self.service.resources;
+        let Some(c) = valid else {
+            if let Target::Anchor(seq, _) = job.target {
+                if let Some(c) = self.clients.get_mut(&id) {
+                    c.session.preparations.end(seq, false);
+                }
+                resources.anchors.abandon(job.aid);
+            }
+            self.service.backend.released(vec![], files);
+            return Ok(None);
+        };
+        let token = c.session.lease().expect("ticketed connection");
+        let mut ready = false;
+        let mut dispose = files;
+        if let Ok(terrain) = result {
+            let ticket = resources.terrain.hold(token.to_owned(), dispose.clone());
+            dispose = resources.terrain.retire(dispose);
+            let payload = match &job.target {
+                Target::Anchor(_, plan) => terrain.reply(plan, job.aid, Some(ticket), koppen),
+                Target::Follow { request, .. } => terrain.follow_reply(request, job.aid, ticket),
+            };
+            if let Ok(payload) = payload {
+                // Publication and delivery happen on this one event loop.
+                if payload.get().len() <= earth_transport::frame::MAX_FRAME
+                    && (job.is_follow() || resources.anchors.publish(job.aid))
+                {
+                    ready = Reply(&c.wire).send(&payload).is_ok();
+                }
+            }
+            if !ready {
+                dispose.extend(resources.terrain.release(token, vec![ticket]));
+            }
+        }
+        let mut published = None;
+        let failure = match job.target {
+            Target::Follow { request, center } => {
+                if ready {
+                    c.session.blocks.offer(center);
+                    None
+                } else {
+                    Some(super::follow::failure(
+                        &request,
+                        &Value::from(job.aid),
+                        "terrain unavailable",
+                    ))
+                }
+            }
+            Target::Anchor(seq, plan) => {
+                c.session.preparations.end(seq, ready);
+                if ready {
+                    published = Some(Published {
+                        aid: job.aid,
+                        center: plan.center,
+                    });
+                    None
+                } else {
+                    if !resources.anchors.abandon(job.aid) {
+                        resources.anchors.due(job.aid + 1);
+                    }
+                    let request = &plan.request_id;
+                    Some(RawValue::from_string(format!(
+                        r#"{{"type":"anchor_error","requestId":{request},"stage":"preparing","error":"first terrain unavailable"}}"#
+                    )).expect("validated request id"))
+                }
+            }
+        };
+        if let Some(failure) = failure {
+            if Reply(&c.wire).send(&failure).is_err() {
+                c.wire.abort();
+            }
+        }
+        c.blocked = c.wire.drain_wait();
+        if !dispose.is_empty() {
+            self.service.backend.released(vec![], dispose);
+        }
+        Ok(published)
+    }
+}
