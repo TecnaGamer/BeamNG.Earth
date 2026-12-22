@@ -1,0 +1,31 @@
+[package]
+name = "earth-launcher"
+version = "0.1.0"
+edition = "2021"
+description = "BeamNG.Earth launcher decisions and Steam status"
+license = "MIT"
+publish = false
+
+[dependencies]
+earth-world = { path = "../world-server" }
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
+serde = { version = "1", default-features = false, features = ["std"] }
+sha2 = { version = "0.10", optional = true }
+earth-world-host = { path = "../earthfast/world-host", optional = true }
+earth-transport = { path = "../earthfast/transport", optional = true }
+getrandom = { version = "0.4", features = ["std"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[features]
+cached-world = ["dep:zstd", "dep:libm", "dep:sha2", "dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]
+
+[build-dependencies]
+zstd = { version = "0.13", default-features = false, optional = true }
+libm = { version = "0.2", optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[dev-dependencies]
+sha2 = "0.10"
+earth-float-cache = { path = "../earthfast/float-cache" }
