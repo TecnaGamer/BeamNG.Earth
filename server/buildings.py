@@ -4645,7 +4645,9 @@ ROAD_CLEAR_SKIP_SUB = ("driveway", "parking_aisle", "drive-through")    # (a gar
 # surface is cut back or left out as on a street (Spa-Francorchamps, Overture 2026-10-21.0: Microsoft's footprints
 # of 282 and 679 m2, 4.0 and 4.9 m from the track's centre line, stood on its asphalt). Only the clearance: a raceway
 # is still not a road that lifts a building over it (THROUGH_CLASSES).
-ROAD_CLEAR_CLASSES = THROUGH_CLASSES | {"service", "raceway"}
+# ... and the roads whose class the map leaves open (Overture's "unknown", 5 m wide and drawn like the others): two
+# buildings stood 2.5 m into one at Beja (GitHub #1500).
+ROAD_CLEAR_CLASSES = THROUGH_CLASSES | {"service", "raceway", "unknown"}
 ROAD_CLEAR_SKIP_CLS = CANOPY_CLASSES | BRIDGE_CLASSES | {"ship", "toll_booth", landmarks.LANDMARK}
 
 

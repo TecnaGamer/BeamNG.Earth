@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Buildings should no longer stand in roads whose class the map leaves open (GitHub #1500). They are now cut back to the road's edge, or left out, as along any other street. Checked on generated tiles, not yet seen in a game.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
