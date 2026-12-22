@@ -853,6 +853,9 @@ def keyed_env(k):
 #  - a bridge's stretches placed right where the map's pieces of a road do not meet (net.rs part_gap): a deck had a hole
 #    as long as the step between them;
 #  - a deck's widening to the map's paved width tapers off (deck.rs WIDEN_RATE).
+#  - an edge strip is its own bridge piece's (name, thickness), not its chain's first (deck.rs);
+#  - GitHub #1748: a junction where more roads come in on a bridge than off it is the bridge's (deck.rs zone_struct),
+#    the side road's mouth at the ground there: nobody drew the road across it.
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want

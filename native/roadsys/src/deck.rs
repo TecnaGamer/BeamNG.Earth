@@ -54,6 +54,8 @@ pub const WIDEN_MAX_M: f64 = 8.0;
 /// m a strip's width changes at most per m along the edge (#1749: the map's paved width stepping by metres at a joint
 /// put a jog in the parapet; the wider side now tapers off over the narrower one)
 pub const WIDEN_RATE: f64 = 0.1;
+/// m a side road's mouth lies above or below the bridge it joins at most (the lanes of the bridge stay near even)
+pub const SIDE_STEP_M: f64 = 0.3;
 const CELL_M: f64 = 8.0;
 /// m past a ground end the ground it is brought onto is read (roadsys.END_PAST_M)
 pub const END_PAST_M: f64 = 0.5;
@@ -176,8 +178,6 @@ impl Grid {
     }
 }
 
-/// Is cluster cl's junction on a structure (every arm on one at its end there)? Else it is the ground's: no deck face,
-/// and a structure ending at it ends on the ground.
 /// The structure strokes and their boxes grown by their widest mapped half width (widen_out's candidates).
 fn struct_boxes(net: &Net) -> Vec<(usize, [f64; 4])> {
     let mut out = Vec::new();
@@ -217,13 +217,18 @@ fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], cuts: &gorecut::Cuts, q: P2, 
     best.min(WIDEN_MAX_M)
 }
 
+/// Is cluster cl's junction on a structure (every arm on one at its end there)? Else it is the ground's: no deck face,
+/// and a structure ending at it ends on the ground.
+/// So is one where more roads come in on a bridge than off it (#1748: a turnaround's ground road meets a motorway mapped
+/// as bridge right across it: the ground draws no road the map calls a bridge, and nobody drew the 17 m between).
 fn zone_struct(net: &Net, lay: &part::Layout, cl: usize) -> bool {
     let arms = &lay.arms[cl];
-    !arms.is_empty() && arms.iter().all(|a| {
+    let on = arms.iter().filter(|a| {
         let st = &net.strokes[a.stroke];
         let s = if a.start { st.cut0 } else { st.len() - st.cut1 };
         st.support_at(s).kind == SUP_STRUCT
-    })
+    }).count();
+    on > 0 && (on == arms.len() || (on >= 2 && on > arms.len() - on))
 }
 
 /// Station s brought inside structure interval u (its feature's, not a neighbour's at a shared end).
@@ -425,6 +430,31 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             }
             blends += 1;
             blend_max_mm = blend_max_mm.max(absf(mis) * 1000.0);
+        }
+    }
+    // a ground road coming into a junction on a bridge (zone_struct): its mouth at the ground really there, the deck's
+    // height SIDE_STEP_M either way at most (its own profile knows nothing of the graded ground: the junction's faces
+    // dipped 0.7 m towards it across the bridge's lanes, #1748)
+    let mut side: Vec<(usize, f64, P2, f64)> = Vec::new();      // (stroke, station, point, the deck's height)
+    for (cl, arms) in lay.arms.iter().enumerate() {
+        if arms.is_empty() || !zone_struct(&net, &lay, cl) { continue; }
+        let at = |a: &part::ArmInfo| { let st = &net.strokes[a.stroke]; if a.start { st.cut0 } else { st.len() - st.cut1 } };
+        let on = |a: &part::ArmInfo| net.strokes[a.stroke].support_at(at(a)).kind == SUP_STRUCT;
+        let (mut z, mut n) = (0.0, 0.0);
+        for a in arms { if on(a) && !pr.z[a.stroke].is_empty() { z += pr.at(a.stroke, at(a)); n += 1.0; } }
+        if !(n > 0.0) { continue; }
+        for a in arms {
+            if on(a) || pr.z[a.stroke].is_empty() { continue; }
+            let p = net.strokes[a.stroke].line.at(at(a)).0;
+            if inside(near, p) { side.push((a.stroke, at(a), p, z / n)); }
+        }
+    }
+    if !side.is_empty() {
+        let gz = g_of(&side.iter().map(|x| x.2).collect::<Vec<_>>());
+        for (k, &(si, s, _p, zd)) in side.iter().enumerate() {
+            let want = match gz.get(k) { Some(&g) if g.is_finite() => clampf(g, zd - SIDE_STEP_M, zd + SIDE_STEP_M), _ => zd };
+            let (h, dz) = (pr.h[si], want - pr.at(si, s));
+            for i in 0..pr.z[si].len() { if absf(i as f64 * h - s) <= h + 1.0 { pr.z[si][i] += dz; } }
         }
     }
     // a deck's shoulder drawn in where it hangs low over the lanes of a road beside it (gorecut.rs)
@@ -994,6 +1024,34 @@ mod tests {
             seen.insert(want);
         }
         assert_eq!(seen.len(), 2);
+    }
+
+    /// (#1748) A ground road meets a road mapped as one bridge right across it: the deck goes on through the junction,
+    /// open to the side road. Where only one road comes in on a bridge, the junction stays the ground's.
+    #[test]
+    fn a_side_road_leaves_no_gap_in_a_bridge() {
+        let area = |both: bool| {
+            let segs = vec![
+                seg("a", &[[-400.0, 0.0], [-60.0, 0.0]], &[("n1", 1)], None),
+                seg("b", &[[-60.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+                seg("c", &[[0.0, 0.0], [60.0, 0.0]], &[("n2", 0), ("n3", 1)], if both { Some((0.0, 1.0)) } else { None }),
+                seg("d", &[[60.0, 0.0], [400.0, 0.0]], &[("n3", 0)], None),
+                seg("t", &[[0.0, 0.0], [0.0, 100.0]], &[("n2", 0)], None),
+            ];
+            let ln = |f: &str, x0: f64, x1: f64| DeckLine { feat: f.into(), p: vec![[x0, 0.0, 16.0], [x1, 0.0, 16.0]] };
+            let mut l = vec![ln("b", -60.0, 0.0)];
+            if both { l.push(ln("c", 0.0, 60.0)); }
+            let o = build(&Place { segs, ..Default::default() }, Q, &g, &l, Opts::default());
+            assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+            // no parapet across the side road
+            assert!(o.runs.iter().all(|r| r.p.windows(2).all(|w| !(w[0][1].min(w[1][1]) > 2.0 && w[0][0].min(w[1][0]) < -0.5 && w[0][0].max(w[1][0]) > 0.5))), "{both}");
+            // m2 of deck within 5 m of the node, on the road
+            o.t.iter().zip(&o.kind).filter(|(_, &k)| k < K_STRIP).map(|(t, _)| t.map(|i| o.v[i as usize]))
+                .filter(|t| absf((t[0][0] + t[1][0] + t[2][0]) / 3.0) < 5.0)
+                .map(|t| absf((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])) / 2.0).sum::<f64>()
+        };
+        assert!(area(true) > 55.0, "{}", area(true));
+        assert!(area(false) < 20.0, "{}", area(false));
     }
 
     /// (627) A skewed end (the hand-over's decision at x = -40, its end line at 60 degrees): the deck's end edge runs
