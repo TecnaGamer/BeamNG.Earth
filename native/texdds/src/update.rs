@@ -88,6 +88,31 @@ pub fn install_mod(
     env: &HashMap<String, String>,
     overrides: HashMap<String, PathBuf>,
 ) -> io::Result<Status> {
+    install_while(bundle, user, game_running, env, overrides, || true)
+}
+
+/// A supervising process may disappear during encoding. Recheck before
+/// each batch and immediately before changing the live directory. Finish
+/// the swap or rollback once it has begun.
+pub fn install_while(
+    bundle: &Path,
+    user: &Path,
+    game_running: bool,
+    env: &HashMap<String, String>,
+    overrides: HashMap<String, PathBuf>,
+    active: impl Fn() -> bool,
+) -> io::Result<Status> {
+    let check = || {
+        if active() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Installation cancelled",
+            ))
+        }
+    };
+    check()?;
     stage::check(bundle, true)?;
     let source = bundle.join("beamng_earth");
     stage::check(&source, true)?;
@@ -145,6 +170,7 @@ pub fn install_mod(
         &textures.generated(),
     )?;
     let current = exists && files.current() && textures.current;
+    check()?;
     let prepared = if current {
         None
     } else {
@@ -152,7 +178,8 @@ pub fn install_mod(
         files.copy(&candidate.0)?;
         let summary = textures
             .relocate(&candidate.0)?
-            .finish(&candidate.0, None, 0)?;
+            .finish(&candidate.0, None, 0, &check)?;
+        check()?;
         folder(&unpacked)?;
         replace(&candidate.0, &dest, &previous, exists)?;
         Some(summary)
@@ -222,6 +249,21 @@ mod tests {
         assert!(run().is_err());
         assert_eq!(fs::read(live.join("file")).unwrap(), b"old");
         fs::remove_dir(work.join("previous")).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let error = install_while(
+            &bundle,
+            &user,
+            false,
+            &HashMap::new(),
+            HashMap::new(),
+            || {
+                calls.set(calls.get() + 1);
+                calls.get() <= 2
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fs::read(live.join("file")).unwrap(), b"old");
         assert_eq!(run().unwrap().status, "updated");
         assert_eq!(fs::read(live.join("file")).unwrap(), b"new");
         assert_eq!(run().unwrap().status, "current");

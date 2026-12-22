@@ -64,4 +64,4 @@ pub use stage::{prepare, Summary};
 mod activation;
 mod tree;
 mod update;
-pub use update::{install_mod, Status};
+pub use update::{install_mod, install_while, Status};

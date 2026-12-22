@@ -81,7 +81,7 @@ impl Host for Manual<'_> {
         super::validate(&resolved)?;
         #[cfg(feature = "bundled-mod")]
         if install && !self.cancelled() {
-            prepare_mod(&command, &resolved, running)?;
+            prepare_mod(&command, &resolved, &self.shutdown)?;
         }
         command.stdin(Stdio::null());
         Ok(command)
@@ -115,7 +115,7 @@ impl Host for Manual<'_> {
 fn prepare_mod(
     command: &Command,
     resolved: &earth_world::startup::Plan,
-    running: Option<bool>,
+    shutdown: &Shutdown,
 ) -> io::Result<()> {
     use earth_world::server_flags::Value;
     let Some(Value::Path(profile)) = resolved.get("--user-dir") else {
@@ -135,9 +135,63 @@ fn prepare_mod(
         vars.get(std::ffi::OsStr::new(key))
             .map(|v| v.to_os_string())
     })?;
+    // The installer owns the large codec allocations. Reap it before
+    // spawning the server so the supervisor retains no image buffers or
+    // free allocator arenas while the game runs.
+    let mut installer = Command::new(command.get_program())
+        .arg("--stage-bundled-mod")
+        .arg(std::path::absolute(profile)?)
+        .env_clear()
+        .envs(vars)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()?;
+    // Forward cancellation cooperatively. Killing the helper between
+    // activation renames could strand the only live copy in the backup.
+    let mut delay = 2;
+    let mut sent = false;
+    let status = loop {
+        if let Some(status) = installer.try_wait()? {
+            break status;
+        }
+        if !sent && shutdown.requested() {
+            sent = request_stop(&installer).unwrap_or(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        delay = (delay * 2).min(25);
+    };
+    if shutdown.requested() {
+        return Ok(());
+    }
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "Mod preparation exited with {status}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "bundled-mod")]
+pub(crate) fn stage_child(profile: &Path) -> io::Result<()> {
+    if !profile.is_absolute()
+        || !profile.is_dir()
+        || env::var("BNGEARTH_PARENT")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .is_none_or(|id| id == 0)
+    {
+        return Err(invalid(
+            "mod preparation requires a supervisor and an absolute profile",
+        ));
+    }
+    let shutdown = Shutdown::install()?;
+    if shutdown.requested() {
+        return Err(invalid("supervisor unavailable"));
+    }
+    let running = super::presence::running();
     // Neither the working directory nor server environment overrides choose
     // the package. Use the resolved executable that will run the child.
-    let bundle = Path::new(command.get_program())
+    let bundle = env::current_exe()?
         .parent()
         .ok_or_else(|| invalid("missing launcher directory"))?
         .join("mod");
@@ -157,16 +211,16 @@ fn prepare_mod(
             )));
         }
     }
-    let frozen = vars
-        .into_iter()
+    let frozen = env::vars_os()
         .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
         .collect();
-    let status = earth_texdds::install_mod(
+    let status = earth_texdds::install_while(
         &bundle,
         profile,
         running.unwrap_or(true),
         &frozen,
         Default::default(),
+        || !shutdown.requested(),
     )?;
     eprintln!("Mod: {}", status.status);
     if status.packed_copy {

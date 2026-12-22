@@ -9,7 +9,9 @@ use std::{
 };
 
 const STAMP: &str = ".bne_textures.json";
-const BATCH: usize = 24;
+// Publish one small group at a time. All workers can encode independent
+// strips even when one texture dominates the group.
+const BATCH: usize = 4;
 const MAX_JSON: u64 = 4 << 20;
 
 #[derive(Debug, serde::Serialize)]
@@ -80,11 +82,11 @@ fn as_text(path: &Path) -> io::Result<&str> {
         .ok_or_else(|| invalid("DDS encoder needs a UTF-8 path"))
 }
 
-#[derive(Default)]
-struct Local(Vec<String>);
-impl install::Encoder for Local {
+struct Local<'a>(Vec<String>, &'a dyn Fn() -> io::Result<()>);
+impl install::Encoder for Local<'_> {
     type Error = io::Error;
     fn encode(&mut self, jobs: Vec<install::Job>, threads: usize) -> io::Result<Vec<String>> {
+        (self.1)()?;
         Ok(encode_files(&jobs, threads))
     }
     fn retry(&mut self, _: &str) -> io::Result<()> {
@@ -115,7 +117,7 @@ pub fn prepare(
             fallbacks: vec![],
         });
     }
-    plan.finish(stage, cache, threads)
+    plan.finish(stage, cache, threads, &|| Ok(()))
 }
 
 pub(crate) struct Plan {
@@ -260,10 +262,16 @@ impl Plan {
         Ok(self)
     }
 
-    pub fn finish(self, stage: &Path, cache: Option<&Path>, threads: usize) -> io::Result<Summary> {
+    pub fn finish(
+        self,
+        stage: &Path,
+        cache: Option<&Path>,
+        threads: usize,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<Summary> {
         let Self { jobs, kept, .. } = self;
         let stamp_file = checked(stage, STAMP)?;
-        let mut local = Local::default();
+        let mut local = Local(vec![], check);
         let result = install::build(jobs, cache, BATCH, threads, &mut local)?;
         if !result.errors.is_empty() {
             return Err(invalid(result.errors.join("\n")));

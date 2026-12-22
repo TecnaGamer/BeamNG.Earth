@@ -126,6 +126,16 @@ fn main() -> ExitCode {
             }
             "the world server"
         }
+        #[cfg(feature = "bundled-mod")]
+        Ok(Request::StageMod(profile)) => {
+            return match cached_world::manual::stage_child(&profile) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("{program}: mod preparation: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Ok(Request::Worker(_)) => "worker processes",
         Ok(Request::Addon(_)) => "add-ons",
         Ok(Request::CheckNumpy) => "the packaged NumPy check",

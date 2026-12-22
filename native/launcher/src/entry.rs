@@ -16,6 +16,8 @@ pub enum Request {
     Addon(Vec<OsString>),
     Worker(Vec<OsString>),
     CheckNumpy,
+    #[cfg(feature = "bundled-mod")]
+    StageMod(PathBuf),
 }
 
 #[derive(Debug, PartialEq)]
@@ -170,6 +172,14 @@ fn resolve(name: &str, full: &str) -> Result<Option<(&'static str, &'static Kind
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Request, String> {
     let mut args = args.into_iter().peekable();
     if let Some(first) = args.peek() {
+        #[cfg(feature = "bundled-mod")]
+        if first == "--stage-bundled-mod" {
+            args.next();
+            if let (Some(path), None) = (args.next(), args.next()) {
+                return Ok(Request::StageMod(path.into()));
+            }
+            return Err("mod preparation requires one profile".into());
+        }
         if first == "--server" {
             return Ok(Request::Server(args.skip(1).collect()));
         }
