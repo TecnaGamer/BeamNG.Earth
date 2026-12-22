@@ -347,6 +347,24 @@ class MergeTest(unittest.TestCase):
             length = lambda e: sum(rampmerges.roadmarkings.arc(np.asarray(p))[-1] for _, _, p in e)
             self.assertAlmostEqual(length(got), length(ex), places=6)
 
+    def test_a_line_is_not_drawn_on_another_groups_surface_at_its_level(self):
+        cut = [np.array([[0., -5.], [50., -5.], [50., 5.], [0., 5.]])]
+        deck = np.array([[-100., 0., 10.], [100., 0., 10.]])
+        for z, left in ((10.1, 150.), (15., 200.)):
+            line = {'m': 'line_white', 'w': .2, 'fixed': True, 'n': [[-100., 1., z], [100., 1., z]]}
+            slab = {'m': 'asphalt', 'deck': True, 'n': deck.tolist()}
+            got = rampmerges.cut_surfaces([slab, line], [(cut, cut, [deck], [10.])])
+            self.assertEqual(got[0], slab)
+            self.assertTrue(all(c['fixed'] for c in got[1:]))
+            self.assertAlmostEqual(sum(rampmerges.roadmarkings.arc(np.asarray(c['n']))[-1] for c in got[1:]), left, delta=.2)
+
+    def test_overlaps_with_decks_drawn_in_another_call(self):
+        main, ramp = rows(count=2)
+        decks = [main, ('ramp', ramp[1], np.array([[0., -4., 10.], [200., -40., 10.]]), -85.)]
+        geometry = lambda _f, sp, p: (p, sp.width)
+        self.assertEqual(sorted(rampmerges.overlaps(decks, [], geometry)), [0, 1])
+        self.assertEqual(sorted(rampmerges.overlaps(decks, [], geometry, 1)), [0])
+
     def test_unconnected_opposing_and_elevated_roads_do_not_merge(self):
         for change in ('offset', 'opposing', 'height'):
             source = rows()

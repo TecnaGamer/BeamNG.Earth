@@ -547,13 +547,15 @@ def trim(fid, extras, layouts):
     return out
 
 
-def overlaps(rows, layouts, geometry):
+def overlaps(rows, layouts, geometry, count=None):
     """{row index: [(axis, half driving width per axis point, first)]}: the other one-way carriageways a deck's lines
-    lie in beside a ramp that plans() could not lay out as a taper. first: the other's lane lines win there."""
+    lie in beside a ramp that plans() could not lay out as a taper. first: the other's lane lines win there. count: only the first count rows' (the rest: decks drawn
+    in another call)."""
     import roads
     highway = [i for i, (_, sp, p, _) in enumerate(rows) if sp.kind == 'paved' and sp.oneway and len(p) >= 2
                and (sp.link or sp.cls in ('motorway', 'trunk'))]
-    if not any(rows[i][1].link for i in highway):
+    count = len(rows) if count is None else count
+    if not any(rows[i][1].link for i in highway) or not any(i < count for i in highway):
         return {}
     areas, boxes = {}, {}
     for i in highway:
@@ -565,6 +567,8 @@ def overlaps(rows, layouts, geometry):
     rank = lambda i: (rows[i][1].link, -rows[i][1].width, str(rows[i][0]))
     out = {}
     for i in highway:
+        if i >= count:
+            break
         for j in highway:
             if (rows[i][0] == rows[j][0] or not (rows[i][1].link or rows[j][1].link)
                     or np.any(boxes[i][0] > boxes[j][1]) or np.any(boxes[j][0] > boxes[i][1])
@@ -600,6 +604,37 @@ def cut_overlaps(spec, extras, others):
         out.extend((look, width, p) for p in pieces
                    if p is line or roadmarkings.arc(p)[-1] >= _least(look))
     return out
+
+
+def cut_surfaces(chunks, surfaces):
+    """A deck's lines without the parts in a lane surface another group of decks draws at its level (Revamped roads: a
+    ramp whose heights leave the motorway's further on is no part of its group, yet the motorway's surface draws the
+    lanes of both where they part). surfaces: [(cut polygons, those for edge blends, deck lines (k, 3), widths)]."""
+    import fast
+    import roads
+    import roadsurf3
+    for cut, wide, lines, widths in surfaces:
+        if not cut:
+            continue
+        box = np.concatenate(cut)
+        lo, hi = box.min(0), box.max(0)
+        lines = [np.ascontiguousarray(np.asarray(p, np.float64)[:, :3]) for p in lines]
+        out = []
+        for c in chunks:
+            p = None if c.get("deck") or c.get("n") is None else np.asarray(c["n"], np.float64)[:, :3]
+            if p is None or len(p) < 2 or np.any(p[:, :2].min(0) > hi) or np.any(p[:, :2].max(0) < lo):
+                out.append(c)
+                continue
+            q = roads.densify(p, STEP)
+            q = q[[roadsurf3._inside_any(x, cut) for x in q[:, :2]]]
+            if not len(q) or np.median(np.abs(
+                    np.asarray(fast._ef.deck_surface_z(np.ascontiguousarray(q[:, :2]), lines, widths)) - q[:, 2])) > HEIGHT:
+                out.append(c)
+                continue
+            out.extend(dict(d, fixed=c.get("fixed")) for d in roadsurf3.cut_chunks(
+                [dict(c, fixed=False)], cut, wide, roadsurf3._is_edge))
+        chunks = out
+    return chunks
 
 
 def _least(look):
