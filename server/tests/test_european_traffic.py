@@ -128,6 +128,18 @@ class RoundaboutTraffic(unittest.TestCase):
         self.assertEqual(a["nodes"], b["nodes"])
         self.assertEqual(sorted(a["edges"]), sorted(b["edges"]))
 
+    def test_ring_under_a_viaduct_is_still_one_way(self):
+        """A motorway viaduct over a roundabout (GitHub #1703, the A3 over a ring in Larnaca): the graph's ring takes
+        the road tiles' ground parts, so the deck over it is no through road and the ring stays one-way."""
+        for flags, one_way in (([(0, "is_bridge", 0.2, 0.8)], True), ([], False)):
+            with self.subTest(bridge=bool(flags)):
+                over = features([[(0.0, -60.0), (0.0, 60.0)]], ["motorway"], flags=flags, ids=["viaduct"])
+                g = navgraph.build(FRAME, [roundabout(), over], flat, (0, 0), mph=False)
+                arcs = tuple(f"id00{k}" for k in range(6))       # the ring's six arcs (roundabout())
+                ring = [e for e in g["edges"] if any(a in str(n) for a in arcs for n in e[:2])]
+                self.assertTrue(ring)
+                self.assertEqual(all(e[2] == 1 for e in ring), one_way)
+
     def test_loop_crossed_by_a_road_keeps_its_two_way_connections(self):
         spec = roads.Spec(5.0, "paved", False, "residential", False)
         ring = [(f"r{k}", spec, arc(18, k * math.pi / 3, (k + 1) * math.pi / 3, 9), None) for k in range(6)]
