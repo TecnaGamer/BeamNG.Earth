@@ -76,10 +76,13 @@ def linux(args, work, output):
     for p in [image, *image.rglob("*")]:
         if not p.is_symlink():
             p.chmod(0o755 if p.is_dir() or p == home / NAME else 0o644)
+    # The pinned runtime can leave its extracted helper tree behind. Use
+    # the private build directory so concurrent builds never share it and
+    # TemporaryDirectory cleans up on both success and failure.
     subprocess.run([args.tool, "--appimage-extract-and-run", "--no-appstream",
                     "--runtime-file", args.runtime, "--mksquashfs-opt", "-processors",
                     "--mksquashfs-opt", "2", image, output], check=True, cwd=work,
-                   env=dict(os.environ, ARCH="x86_64"))
+                   env=dict(os.environ, ARCH="x86_64", TMPDIR=str(work)))
     output.chmod(0o755)
     return {path.relative_to(image).as_posix(): digest(path)
             for path in sorted(image.rglob("*")) if path.is_file() and not path.is_symlink()}
