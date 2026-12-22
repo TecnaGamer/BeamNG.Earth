@@ -174,6 +174,19 @@ def grid_render(hpad, pe, n, sun=SUN, cast=True, shade=True, dark=False, seed=1)
     return jpeg(ds.to_srgb(A * EXPO * light + HAZE)), lit, lam
 
 
+class AnchorRegionsTest(unittest.TestCase):
+    def test_near_windows_and_polar_limit(self):
+        regions = ds._regions.imagery_regions(0., 0., 12, 16000., 2000.)
+        self.assertEqual([key for key, wait in regions if wait],
+                         [(2047, 2047), (2048, 2047), (2047, 2048), (2048, 2048)])
+        self.assertEqual(list(ds._regions.imagery_regions(90., 0., 12, 16000., 2000.)), [])
+
+    def test_colour_wraps_longitude_while_shadows_keep_the_unwrapped_distance(self):
+        key = (0, 2048)
+        self.assertLess(ds._regions.imagery_distance((0., 180.), key, 12, True), 8000.)
+        self.assertGreater(ds._regions.imagery_distance((0., 180.), key, 12, False), 39_000_000.)
+
+
 class FilterTest(unittest.TestCase):
     def test_box_matches_brute_force(self):
         rng = np.random.default_rng(3)

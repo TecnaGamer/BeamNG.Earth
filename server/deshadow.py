@@ -62,7 +62,6 @@ import threading
 import time
 from collections import OrderedDict
 
-import mercator
 from dataclasses import dataclass
 
 import numpy as np
@@ -653,6 +652,12 @@ def _atomic_write(path, write):
     staging.replace_cached(tmp, path)
 
 
+fast.require(703, "imagery correction regions")
+if getattr(fast._ef, "IMAGERY_PREP_ABI", None) != 1:
+    raise fast.NativeMissing(f"imagery correction needs IMAGERY_PREP_ABI 1: {fast.REBUILD}")
+_regions = fast._ef
+
+
 class Deshadow:
     """Region values (background thread) and per-tile relight for one Imagery (bind())."""
     disk = cachemod.NONE    # the server's cache.Cache (last use per file, the size cap); set by earthd
@@ -740,11 +745,7 @@ class Deshadow:
     def _distance(self, rk):
         if self._center is None:
             return 0.0
-        lat, lon = self._region_center(rk)
-        la0, lo0 = self._center
-        dy = (lat - la0) * 111320.0
-        dx = (lon - lo0) * 111320.0 * dmath.cos(math.radians(la0))
-        return math.hypot(dx, dy)
+        return _regions.imagery_distance(self._center, rk, REGION_Z, False)
 
     def _enqueue(self, rk):
         """Queue a region (once). Caller holds the lock. In memory only: one on disk the worker reads (prepare, on the
@@ -763,38 +764,16 @@ class Deshadow:
     def prepare(self, lat, lon, radius=PREP_M):
         """Anchor set: queue the regions within radius, nearest first (renders wait up to wait_s
         for the ones within NEAR_M)."""
-        z = REGION_Z
-        w = TILE * 2 ** z
         with self._lock:
             self._center = (lat, lon)
             self._queue = sorted((self._distance(rk), s, rk) for _, s, rk in self._queue)
-        if abs(lat) >= mercator.MAX_LAT:        # no Web-Mercator imagery to correct (the poles)
-            return
-        lat_r = math.radians(lat)
-        x = (lon / 360.0 + 0.5) * w
-        y = (0.5 - dmath.asinh(dmath.tan(lat_r)) / (2 * math.pi)) * w
-        rpx = radius / res_at(lat, z)
+        candidates = _regions.imagery_regions(lat, lon, REGION_Z, radius, NEAR_M)
         with self._lock:
             now = time.monotonic()
-            for ry in range(max(0, int((y - rpx) // TILE)), min(2 ** z - 1, int((y + rpx) // TILE)) + 1):
-                for rx in mercator.columns(x, rpx, TILE, 2 ** z):
-                    rk = (rx % 2 ** z, ry)
-                    if not 0 <= ry < 2 ** z:
-                        continue
-                    d = self._distance(rk)
-                    if d > radius + 6000:
-                        continue
-                    self._enqueue(rk)
-                    if d <= NEAR_M + 6000 and self._near(rk, x, y, lat):
-                        self._wait_until[rk] = now + self.wait_s
-
-    @staticmethod
-    def _near(rk, x, y, lat):
-        """The region's square comes within NEAR_M of the point (global z12 px x, y)."""
-        r = NEAR_M / res_at(lat, REGION_Z)
-        dx = max(rk[0] * TILE - x, 0, x - (rk[0] + 1) * TILE)
-        dy = max(rk[1] * TILE - y, 0, y - (rk[1] + 1) * TILE)
-        return math.hypot(dx, dy) <= r
+            for rk, wait in candidates:
+                self._enqueue(rk)
+                if wait:
+                    self._wait_until[rk] = now + self.wait_s
 
     def region(self, rk, wait=True):
         """Region (params, grids) if ready; else None (queued; waits up to the anchor deadline)."""
