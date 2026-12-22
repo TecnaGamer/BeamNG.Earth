@@ -1441,6 +1441,57 @@ class BaleTest(unittest.TestCase):
         feats.attrs["class"] = np.array([cls] * n, object)
         return feats, frame
 
+    def test_native_cell_cap_preserves_rank_winners_and_field_order(self):
+        from unittest.mock import patch
+        feats, _ = self._fields(48.3, "farmland")
+        full = veg.bale_items(feats, None, None)
+        self.assertGreater(len(full), 9)
+        expected = np.sort(np.argsort(full.rank, kind="stable")[:9])
+        with patch.object(veg, "BALE_CELL_MAX", 9), patch.object(
+                veg.fast._ef, "veg_bales", wraps=veg.fast._ef.veg_bales) as kernel:
+            cropped = veg.bale_items(feats, None, np.zeros((12, 12), bool))
+        kernel.assert_called_once()
+        for name in ("lon", "lat", "height", "radius", "kind", "group", "rank", "yaw", "scale"):
+            want = getattr(full, name)[expected]
+            got = getattr(cropped, name)
+            self.assertEqual(got.dtype, want.dtype)
+            np.testing.assert_array_equal(got, want)
+
+    def test_field_scan_claims_empty_first_copy_and_loads_lazily(self):
+        source, _ = self._fields(-35., "meadow", n=4)
+        loaded = []
+
+        def parts(i):
+            loaded.append(i)
+            return [] if i == 0 else source.parts(i)
+
+        feats = SimpleNamespace(kind=source.kind, attrs=source.attrs, ids=["a", "a", "b", "c"], parts=parts)
+        fields = veg._field_rings(feats, "meadow", veg.BALE_MIN_M2)
+        fid, ring, holes, area = next(fields)
+        self.assertEqual(loaded, [0, 2])
+        self.assertEqual((fid, ring.shape, len(holes)), ("b", (4, 2), 0))
+        self.assertGreater(area, veg.BALE_MIN_M2)
+        self.assertEqual([f[0] for f in fields], ["c"])
+        self.assertEqual(loaded, [0, 2, 3])
+
+    def test_shared_lattice_indices_survive_holes_and_step_limit(self):
+        veg.fast.require(201, "field_lattice")
+        outer = [[0., 0.], [4., 0.], [4., 3.], [0., 3.]]
+        hole = [[1., 1.], [2., 1.], [2., 2.], [1., 2.]]
+        args = (np.array(outer + hole), np.array([0, 4, 8], np.int64), (1., 0.), 1., 1., 0., 0.)
+        self.assertIsNone(veg.fast._ef.field_lattice(*args, 3))
+        xy, ii, jj = veg.fast._ef.field_lattice(*args, 4)
+        expected = [(i, j) for i in range(4) for j in range(3) if (i, j) != (1, 1)]
+        np.testing.assert_array_equal(xy, expected)
+        self.assertEqual(list(zip(ii, jj)), expected)
+
+    def test_blocked_grid_strides_and_outer_edges(self):
+        blocked = np.array([[False, True], [True, False]])[:, ::-1]
+        grid = SimpleNamespace(x0=0., y0=2., dx=2., dy=1.)
+        points = np.array([[0., 2.], [-0.1, 2.], [2., 1.], [2., 0.], [4., 1.], [1., 1.]])
+        np.testing.assert_array_equal(veg._blocked_at(points, grid, blocked),
+                                      [True, False, True, False, False, False])
+
     def test_bales_on_a_share_of_the_fields(self):
         feats, frame = self._fields(48.3, "farmland")
         it = veg.bale_items(feats, None, None, None)

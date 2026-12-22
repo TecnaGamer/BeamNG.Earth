@@ -1604,15 +1604,18 @@ VINE_FILL_MAX_SAMPLES = 2_000_000
 EDGE_AXIS_DEG = 8.0         # _edge_axis: edges this near a direction count for it
 
 
+@functools.cache
+def _bale_kernel():
+    fast.require(703, "crop fields and bales")
+    if getattr(fast._ef, "VEG_BALES_ABI", None) != 1:
+        raise fast.NativeMissing(f"crop fields and bales need VEG_BALES_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _blocked_at(pts, chm, blocked):
     """Per Web Mercator point (m, 2): on a set pixel of the canopy-grid mask blocked."""
-    c = np.floor((pts[:, 0] - chm.x0) / chm.dx).astype(np.int64)
-    r = np.floor((chm.y0 - pts[:, 1]) / chm.dy).astype(np.int64)
-    n_r, n_c = blocked.shape
-    ok = (r >= 0) & (r < n_r) & (c >= 0) & (c < n_c)
-    bad = np.zeros(len(pts), bool)
-    bad[ok] = blocked[r[ok], c[ok]]
-    return bad
+    return _bale_kernel().veg_blocked_at(np.asarray(pts, np.float64), np.ascontiguousarray(blocked, bool),
+                                         (chm.x0, chm.y0, chm.dx, chm.dy))
 
 
 def _field_rings(feats, cls_name, min_m2):
@@ -1622,22 +1625,12 @@ def _field_rings(feats, cls_name, min_m2):
         return
     cls = np.asarray(feats.attrs["class"]).astype(str)
     ids = getattr(feats, "ids", None)
-    seen = set()
+    scan = _bale_kernel().VegFieldRings(min_m2)
     for i in np.flatnonzero((np.asarray(feats.kind) == 3) & (cls == cls_name)):
         fid = ids[i] if ids is not None else i
-        if str(fid) in seen:
-            continue
-        seen.add(str(fid))
-        parts = feats.parts(int(i))
-        if not parts or not parts[0] or len(parts[0][0]) < 3:
-            continue
-        ring = np.asarray(parts[0][0], np.float64)
-        if len(ring) >= 2 and np.allclose(ring[0], ring[-1]):
-            ring = ring[:-1]
-        x, y = _to3857(ring[:, 0], ring[:, 1])
-        area = abs(float(dnp.dot(x, np.roll(y, -1)) - dnp.dot(y, np.roll(x, -1)))) * 0.5
-        if area >= min_m2:
-            yield fid, np.column_stack([x, y]), parts[0][1:], area
+        field = scan.read(fid, int(i), feats.parts, np.asarray)
+        if field is not None:
+            yield (fid, *field)
 
 
 def _canonical_axis(u):
@@ -1896,61 +1889,21 @@ BALE_CLASSES = {"farmland": (G_STRAW_N, G_STRAW_S), "meadow": (G_SILAGE_N, G_SIL
 def bale_items(feats, chm, blocked, bounds=None):
     """Round bales on a share of the fields (BALE_*): items of the BALE_GROUPS by the field's class and hemisphere.
     blocked: the canopy grid's buildings, roads and water; bounds (lon0, lat0, lon1, lat1) keeps a bale in this cell."""
-    xs, ys, yaws, gs, us = [], [], [], [], []
-    for cls_name, (g_north, g_south) in BALE_CLASSES.items():
-        for fid, xy, holes, area in _field_rings(feats, cls_name, BALE_MIN_M2):
-            lat = float(_to4326(xy[:1, 0], xy[:1, 1])[1][0])
-            if abs(lat) < 23.5:
-                continue
-            sec = 1.0 / max(dmath.cos(math.radians(lat)), 0.05)
-            if area > BALE_FIELD_MAX_M2 * sec * sec:
-                continue                    # (many fields in one polygon: no field's edges to follow)
-            key = np.uint64(_fid_key(fid))
-            if float(_hash01(np.array([key]), np.array([0], np.uint64), 42)[0]) >= BALE_SHARE:
-                continue
-            u = _edge_axis(xy)
-            along, across = BALE_ALONG_M * sec, BALE_ACROSS_M * sec
-            phase_a = float(_hash01(np.array([key]), np.array([1], np.uint64), 41)[0]) * along
-            phase_b = float(_hash01(np.array([key]), np.array([2], np.uint64), 41)[0]) * across
-            pts = _lattice(xy, holes, u, along, across, phase_a, phase_b, max_steps=800)
-            if pts is None or len(pts) == 0:
-                continue
-            idx = np.arange(len(pts), dtype=np.uint64)
-            baled = _hash01(np.full(len(pts), key), idx, 43) < BALE_KEEP
-            pts, idx = pts[baled], idx[baled]
-            pts = pts + ((_hash01(np.full(len(pts), key), idx, 44) - 0.5) * 2 * BALE_JITTER_M * sec)[:, None] * u
-            if len(pts):                    # (the headland: BALE_EDGE_M in from the field's edge, every way)
-                from polygon import Path
-                path, v = Path(xy), np.array([-u[1], u[0]])
-                for d in (u, -u, v, -v):
-                    pts = pts[np.asarray(path.contains_points(pts + d * BALE_EDGE_M * sec), bool)]
-            if blocked is not None and np.any(blocked):
-                pts = pts[~_blocked_at(pts, chm, blocked)]
-            if bounds is not None and len(pts):
-                ex0, ey0 = _to3857(bounds[0], bounds[1])
-                ex1, ey1 = _to3857(bounds[2], bounds[3])
-                pts = pts[(pts[:, 0] >= ex0) & (pts[:, 0] < ex1) & (pts[:, 1] > ey0) & (pts[:, 1] <= ey1)]
-            if len(pts) == 0:
-                continue
-            uh = _hash01(np.full(len(pts), key), np.arange(len(pts), dtype=np.uint64), 45)
-            yaw0 = math.degrees(dmath.atan2(float(u[1]), float(u[0])))
-            xs.append(pts[:, 0])
-            ys.append(pts[:, 1])
-            yaws.append(yaw0 + 90.0 + (uh - 0.5) * 50.0)
-            gs.append(np.full(len(pts), g_north if lat >= 0 else g_south, np.uint8))
-            us.append(uh)
-    if not xs:
+    fields = ((_fid_key(fid), xy, (np.asarray(h, np.float64) for h in holes if len(h) >= 3), area, groups)
+              for cls, groups in BALE_CLASSES.items() for fid, xy, holes, area in _field_rings(feats, cls, BALE_MIN_M2))
+    mask = None if blocked is None else np.ascontiguousarray(blocked, bool)
+    grid = None if mask is None or chm is None else (chm.x0, chm.y0, chm.dx, chm.dy)
+    box = None if bounds is None else (*_to3857(*bounds[:2]), *_to3857(*bounds[2:]))
+    layout = (BALE_ALONG_M, BALE_ACROSS_M, BALE_EDGE_M, BALE_JITTER_M, BALE_H_M, EDGE_AXIS_DEG)
+    got = _bale_kernel().veg_bales(fields, mask, grid, box, layout, (BALE_SHARE, BALE_KEEP, BALE_FIELD_MAX_M2),
+                                   BALE_CELL_MAX)
+    if got is None:
         return _empty()
-    x, y, yaw, g, u = (np.concatenate(a) for a in (xs, ys, yaws, gs, us))
-    rank = (u * 0.3).astype(np.float32)
-    if len(x) > BALE_CELL_MAX:
-        keep = np.sort(np.argsort(rank, kind="stable")[:BALE_CELL_MAX])
-        x, y, yaw, g, u, rank = x[keep], y[keep], yaw[keep], g[keep], u[keep], rank[keep]
+    x, y, h, group, rank, yaw = got
     lon, lat = _to4326(x, y)
     n = len(lon)
-    h = (BALE_H_M * (0.95 + 0.25 * u)).astype(np.float32)      # (1.2-1.5 m bales)
-    return Items(lon, lat, h, np.full(n, 0.8, np.float32), np.full(n, KIND_BUSH, np.uint8), g, rank,
-                 yaw.astype(np.float32), np.ones(n, np.float32))
+    return Items(lon, lat, h, np.full(n, 0.8, np.float32), np.full(n, KIND_BUSH, np.uint8), group, rank,
+                 yaw, np.ones(n, np.float32))
 
 
 def farm_foliage(feats, chm, blocked, bounds=None):

@@ -228,6 +228,7 @@ mod blockgrid;
 mod blockphoto;
 mod farstandin;
 mod landcover;
+mod vegbales;
 mod roadsurf;
 mod levelways;
 mod meshtrim;
@@ -7887,6 +7888,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(landcover::landcover_lawns, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_sand, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::koppen_samples, m)?)?;
+    vegbales::register(m)?;
     m.add_function(wrap_pyfunction!(blockgrid::block_chunk_grid, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::build_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockphoto::block_base_photo, m)?)?;
