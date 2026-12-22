@@ -193,6 +193,36 @@ def test_a_curve_law_in_a_contradiction_is_named():
         any(ln.startswith("clearance 5.00 m") for ln in named) and sum(ln.startswith("join") for ln in named) == 2, named
 
 
+def test_a_short_stricter_grade_stretch_is_held_at_its_midpoint_not_across_its_coefficient_s_span():
+    # (#867, Compiegne: a car park ramp's 5 m landing at 5 % held the ramp's first 16 m to 5 %, a grade coefficient's
+    # span taking the strictest law of every segment it covered. A coefficient whose span mixes laws takes the loosest
+    # of them, and each stricter segment is held once more at its midpoint at its own limit: here a 4 m landing at 5 %
+    # at a ramp's start, the ramp then climbing 12 m at its own 18 % grade; the strictest-over-span rule held the
+    # coefficients over the whole 120 m to 5 % and could climb only 11.2 m)
+    from grade3d import curves
+    s = np.arange(0.0, 121.0, 4.0)
+    xy = np.stack([s, np.zeros_like(s)], axis=1)
+    curve = curves.Curve([0.0, 40.0, 80.0, 120.0])
+    ramp = _chain(np.full(len(s), 10.0), xy, 0.0, 0.18, 0.0, ground=False)
+    ramp["curve"] = curve
+    ramp["glim"] = np.where(np.arange(len(s) - 1) < 1, 0.05, 0.18)      # (the first 4 m segment a 5 % landing)
+    ramp["tau"] = curves.fit(curve, s, np.full(len(s), 10.0))
+    low = _chain(np.full(1, 10.0), [[0.0, 20.0]], 0.0, 0.0, 1e6)
+    high = _chain(np.full(1, 22.0), [[120.0, 20.0]], 0.0, 0.0, 1e6)
+    pr = problem.Problem([low, ramp, high],
+                         [(0, 0, 1, 0, "eq", 0.0), (1, len(s) - 1, 2, 0, "eq", 0.0)],
+                         [("join", 0), ("join", 1)], ["the low street", "the ramp", "the high street"])
+    lim, mid, glm = solve._grade_span(ramp)
+    assert np.allclose(lim, 0.18)                                        # (the loosest law of each mixed span)
+    assert len(mid) == 1 and abs(float(mid[0]) - 2.0) < 1e-9 and abs(float(glm[0]) - 0.05) < 1e-12
+    sol = solve.solve(pr)
+    got = solve.measure(pr, sol)
+    assert got["grade_excess_max"] < 1e-6 and got["join_gap_max"] < 1e-6, got
+    g = curves.basis(curve, mid, 1) @ sol.c[1:1 + curve.n_control]
+    assert abs(float(g[0])) <= 0.05 + 1e-6
+    assert abs(float(sol.z[1:1 + len(s)][-1]) - 22.0) < 1e-4
+
+
 def test_a_problem_with_an_answer_has_no_conflict():
     _net, _sm, _lw, pr = _pose(_grid_with_bridges())
     assert solve.conflict(pr) == []
