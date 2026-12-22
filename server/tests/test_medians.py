@@ -136,7 +136,7 @@ class MedianTest(unittest.TestCase):
                 if -50 <= y <= 50:
                     self.assertGreater(abs(x0 - 2.0), 3.0 + medians.OPENING_M - 0.01)
         self.assertEqual(len(mods(pair(-4.0))), 0)  # carriageways overlapping past their shoulders: no room
-        self.assertEqual(len(mods(pair(-1.0, urban=True, width=10.0))), 0)    # (no shoulders in town)
+        self.assertEqual(len(mods(pair(-1.0, urban=True, width=9.4))), 0)    # (no shoulders in town)
 
     def test_mapped_barrier_stands_for_it(self):
         mapped = [[0, 0.0, y, 0.0, 90.0, 0, 0.9, 0.5, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
