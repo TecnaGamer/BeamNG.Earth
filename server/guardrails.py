@@ -508,6 +508,7 @@ CROSS_SAMPLES = 7               # points along a module checked
 LANE_PARALLEL_DOT = 0.97        # |cos| of 14 deg: a module this well aligned with a deck runs along it
 LANE_INSET_M = 0.3              # m inside a deck's drawn outline (its uncertainty) a skewed module may reach
 LANE_LEVEL_TOL_M = 2.5          # m: a deck this near a module's height is its level (stacked decks: 5 m and more)
+LANE_CELL_M = 24.0              # m: _across_deck_lanes_many tests the modules of a cell this size together
 # Known gaps of this test (reviewed residuals, not done):
 #  - It does not cover rails crossing at 14 deg or less (treated as aligned), nor rails crossing a road at ground
 #    level (the ground mode is unchanged: only deck and median rows are tested).
@@ -551,24 +552,58 @@ def _across_deck_lanes(a, b, za, zb, lsegs):
     and heights only: a cap, on its module's line, gets the module's decision."""
     if lsegs is None:
         return False
-    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
-    direction = b - a
-    length = float(dnp.hypot(direction[0], direction[1]))
-    if length < 1e-6:
-        return False
+    return bool(_across_deck_lanes_many(np.asarray(a, np.float64)[None, :2], np.asarray(b, np.float64)[None, :2],
+                                        np.array([float(za)]), np.array([float(zb)]), lsegs)[0])
+
+
+def _across_deck_lanes_many(a, b, za, zb, lsegs):
+    """_across_deck_lanes of m modules at once (a, b: (m, 2); za, zb: (m,)): bool (m,). Each module's answer is
+    computed alone (the same element-wise steps); a segment whose box is far from a module's cannot reach it and is
+    not looked at."""
+    a, b = np.asarray(a, np.float64).reshape(-1, 2), np.asarray(b, np.float64).reshape(-1, 2)
+    za, zb = np.asarray(za, np.float64).reshape(-1), np.asarray(zb, np.float64).reshape(-1)
+    out = np.zeros(len(a), bool)
+    if lsegs is None or not len(a):
+        return out
     s = np.linspace(0.0, 1.0, CROSS_SAMPLES)
-    pts = a + s[:, None] * direction
-    zr = float(za) + s * (float(zb) - float(za))
-    su, sl, sh = lsegs["unit"], lsegs["len"], lsegs["half"]
-    par = np.abs(dnp.matmul(su, direction / length)) >= LANE_PARALLEL_DOT
-    v = pts[:, None, :] - lsegs["a"][None]
-    along = np.clip(np.sum(v * su[None], axis=2), 0.0, sl[None])
-    d = dnp.hypot(*(v - along[..., None] * su[None]).transpose(2, 0, 1))
-    zs = lsegs["z0"][None] + (lsegs["z1"] - lsegs["z0"])[None] * (along / sl[None])
-    level = np.abs(zs - zr[:, None]) <= LANE_LEVEL_TOL_M
-    deep = ((d < sh[None] - LANE_INSET_M) & level & ~par[None]).any(axis=1)
-    owned = ((d < sh[None] + RAIL_CLEAR_M) & level & par[None]).any(axis=1)
-    return bool(np.any(deep & ~owned))
+    sa_all = lsegs["a"]
+    sb_all = sa_all + lsegs["unit"] * lsegs["len"][:, None]
+    pad = lsegs["half"] + RAIL_CLEAR_M + 1.0
+    seg_lo = np.minimum(sa_all, sb_all) - pad[:, None]
+    seg_hi = np.maximum(sa_all, sb_all) + pad[:, None]
+    # (modules in small square cells, a cell's modules against the segments whose boxes reach it: the answer of each
+    # module is its own, whichever modules share its batch)
+    mid = 0.5 * (a + b)
+    cell = np.floor(mid / LANE_CELL_M).astype(np.int64)
+    order = np.lexsort((cell[:, 1], cell[:, 0]))
+    bounds = np.flatnonzero(np.any(np.diff(cell[order], axis=0) != 0, axis=1)) + 1
+    for group in np.split(order, bounds):
+        lo = np.minimum(a[group], b[group]).min(axis=0)
+        hi = np.maximum(a[group], b[group]).max(axis=0)
+        hit = np.flatnonzero(np.all(seg_lo <= hi, axis=1) & np.all(seg_hi >= lo, axis=1))
+        if not len(hit):
+            continue
+        su, sl, sh = lsegs["unit"][hit], lsegs["len"][hit], lsegs["half"][hit]
+        sa, z0, z1 = lsegs["a"][hit], lsegs["z0"][hit], lsegs["z1"][hit]
+        ca, cb = a[group], b[group]
+        direction = cb - ca
+        length = dnp.hypot(direction[:, 0], direction[:, 1])
+        ok = length >= 1e-6
+        if not ok.any():
+            continue
+        unit = direction / np.where(ok, length, 1.0)[:, None]
+        par = np.abs(dnp.matmul(unit, su.T)) >= LANE_PARALLEL_DOT                       # (k, n)
+        pts = ca[:, None, :] + s[None, :, None] * direction[:, None, :]                 # (k, s, 2)
+        zr = za[group, None] + s[None, :] * (zb[group] - za[group])[:, None]
+        v = pts[:, :, None, :] - sa[None, None]                                         # (k, s, n, 2)
+        along = np.clip(np.sum(v * su[None, None], axis=3), 0.0, sl[None, None])
+        d = dnp.hypot(*(v - along[..., None] * su[None, None]).transpose(3, 0, 1, 2))
+        zs = z0[None, None] + (z1 - z0)[None, None] * (along / sl[None, None])
+        level = np.abs(zs - zr[:, :, None]) <= LANE_LEVEL_TOL_M
+        deep = ((d < sh[None, None] - LANE_INSET_M) & level & ~par[:, None, :]).any(axis=2)
+        owned = ((d < sh[None, None] + RAIL_CLEAR_M) & level & par[:, None, :]).any(axis=2)
+        out[group] = ok & np.any(deep & ~owned, axis=1)
+    return out
 
 
 def _road_segments(roads):
@@ -1261,6 +1296,77 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
     if supported_decks_out is not None:
         supported_decks_out.update(supported_decks)
     return result
+
+
+# The last check on every barrier row of a road tile (lane_clear: the mapped rails, the medians, the drop rails, the
+# estimated European verges, Sweden's centre barriers), whatever made it: no module stands across the lanes of a ground
+# road or a deck at its own height. The tests above sit inside each maker and each has its own gaps (the ground mode's
+# road test only against roads it is not parallel to and from the mapped line's middle third; the drop rails and the
+# verges from the module's middle only; the medians none), so a rail under an overpass could still be left across the
+# road beneath it. This is _across_deck_lanes with the ground carriageways as level segments too (their centre lines'
+# own heights), so one rule holds for all of them: a module running along a carriageway (its median, its edge) is kept.
+CAP_HALF_M = 0.75               # m of a cap's line tested either side of its point (the run's modules: half their length)
+
+
+def _barrier_group(group):
+    """Whether a row's group is a barrier module (the stock rail, its caps and back faces, the jersey barrier and its
+    end, the cable barrier, the European rails): not a post (kantstolpe) or a sign."""
+    return 0 <= group <= G_CABLE or group >= len(STOCK_GROUPS)
+
+
+def _cap_group(group):
+    if group >= len(STOCK_GROUPS):
+        return (group - len(STOCK_GROUPS)) % 3 != 0          # (euguardrails.GROUPS: run, start, end per family)
+    return group in (1, 2, 4, 5, G_JERSEY_END)
+
+
+def lane_clear(rows, decks=(), roads=(), reach=30.0):
+    """rows less the barrier modules that stand across the lanes of a deck or of a ground road at their own height
+    (_across_deck_lanes), and the number left out. decks: [{"n": (k, 3), "w"}]; roads: build_tile roads_out
+    ((fid, spec, centreline (k, 3), ...)). Other rows (posts, signs) pass. Order-free: each row is judged alone."""
+    rows = list(rows)
+    keep = [i for i, r in enumerate(rows) if len(r) >= 17 and _barrier_group(int(r[0]))]
+    if not keep:
+        return rows, 0
+    level = [{"n": d.get("n", ()), "w": d.get("w", 0.0)} for d in decks or ()]
+    for item in roads or ():
+        spec, line = item[1], np.asarray(item[2], np.float64)
+        if spec is None or line.ndim != 2 or len(line) < 2 or line.shape[1] < 3:
+            continue
+        level.append({"n": line, "w": float(spec.width)})
+    xy = np.asarray([rows[i][1:3] for i in keep], np.float64)
+    lo, hi = xy.min(axis=0) - reach, xy.max(axis=0) + reach
+    near = []
+    for item in level:
+        n = np.asarray(item["n"], np.float64)
+        if n.ndim != 2 or len(n) < 2 or n.shape[1] < 3:
+            continue
+        if (n[:, 0].max() < lo[0] or n[:, 0].min() > hi[0] or n[:, 1].max() < lo[1] or n[:, 1].min() > hi[1]):
+            continue
+        near.append(item)
+    lsegs = _deck_level_segments(near)
+    if lsegs is None:
+        return rows, 0
+    ends = []
+    for i in keep:
+        r = rows[i]
+        g = int(r[0])
+        axis = np.asarray(r[11:14] if g in (G_JERSEY, G_JERSEY_END) else r[8:11], np.float64)
+        norm = float(dnp.norm(axis))
+        if not np.isfinite(norm) or norm < 1e-9:
+            axis = np.zeros(3, np.float64)          # (no line: a point, never across)
+        else:
+            axis = axis / norm
+        half = CAP_HALF_M if _cap_group(g) else 0.5 * MODULE_LENGTH_M
+        p, z = np.asarray(r[1:3], np.float64), float(r[3])
+        ends.append((*(p - axis[:2] * half), *(p + axis[:2] * half), z - float(axis[2]) * half,
+                     z + float(axis[2]) * half))
+    e = np.asarray(ends, np.float64).reshape(-1, 6)
+    across = _across_deck_lanes_many(e[:, 0:2], e[:, 2:4], e[:, 4], e[:, 5], lsegs)
+    if not across.any():
+        return rows, 0
+    dropped = {keep[j] for j in np.flatnonzero(across)}
+    return [r for i, r in enumerate(rows) if i not in dropped], len(dropped)
 
 
 def bridge_rows(parapets, frame=None):
