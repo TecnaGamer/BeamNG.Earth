@@ -715,6 +715,55 @@ class WalkwaySpanTest(unittest.TestCase):
         self.assertGreater(float(grading.deck_capped(pts, z, []).max()), 7.0)
 
 
+class DeckEnuTest(unittest.TestCase):
+    """_Planner._deck_enu (#876): deck rows read the map's own cell when it can have no deck row; the build's cell
+    only where a deck can be (a bridge, walk span, rail bridge or ground road crossing a tube)."""
+
+    def planner(self, f):
+        return grading._Planner(FRAME, FakeMD(f), lambda la, lo: np.zeros(np.shape(la)))
+
+    def test_no_deck_reads_the_map_only_cell(self):
+        pl = self.planner(features([[(-10, 0), (10, 0)]], ["residential"]))
+        calls = []
+
+        def calc(planner, k, ground):
+            calls.append((ground, roads.in_map_only()))
+            return {"bridges": [], "rail_bridges": [], "span_bridges": []}
+        with unittest.mock.patch.object(grading._Planner, "_cell_enu_calc", calc), \
+                unittest.mock.patch.object(grading, "ENU_AHEAD_ON", False):
+            got = pl._deck_enu(mapcells.cell_of(LAT, LON))
+        self.assertEqual(calls, [(False, True)])
+        self.assertEqual(got["bridges"], [])
+
+    def test_a_bridge_reads_the_build_cell(self):
+        pl = self.planner(features([[(-10, 0), (10, 0)]], ["motorway"], flags=[(0, "is_bridge")]))
+        bridge = np.array([[0.0, 0.0], [10.0, 0.0]])
+        calls = []
+
+        def calc(planner, k, ground):
+            calls.append((ground, roads.in_map_only()))
+            return {"bridges": [bridge], "rail_bridges": [], "span_bridges": []}
+        with unittest.mock.patch.object(grading._Planner, "_cell_enu_calc", calc), \
+                unittest.mock.patch.object(grading, "ENU_AHEAD_ON", False):
+            got = pl._deck_enu(mapcells.cell_of(LAT, LON))
+        self.assertEqual(calls, [(False, True), (False, False)], "map's own first, then the build's")
+        self.assertEqual(len(got["bridges"]), 1, "the build cell's bridge")
+
+    def test_a_ground_road_over_a_tube_reads_the_build_cell(self):
+        f = features([[(0, -100), (0, 100)], [(-100, 0), (100, 0)]], ["residential", "primary"],
+                     flags=[(1, "is_tunnel", 0.25, 0.75)], ids=["across", "tube"])
+        pl = self.planner(f)
+        calls = []
+
+        def calc(planner, k, ground):
+            calls.append((ground, roads.in_map_only()))
+            return {"bridges": [], "rail_bridges": [], "span_bridges": []}
+        with unittest.mock.patch.object(grading._Planner, "_cell_enu_calc", calc), \
+                unittest.mock.patch.object(grading, "ENU_AHEAD_ON", False):
+            pl._deck_enu(mapcells.cell_of(LAT, LON))
+        self.assertEqual(calls, [(False, True), (False, False)], "a solved deck can be made: the build cell")
+
+
 class DirtTest(unittest.TestCase):
     """A dirt road is worn: potholes and patches on its profile (grading.dirt_bumps), a lean to one side
     (grading.dirt_bank). A built road gets neither, and a main dirt road much less than a country lane."""

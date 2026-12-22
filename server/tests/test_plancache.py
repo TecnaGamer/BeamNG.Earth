@@ -1132,7 +1132,11 @@ class RoadStageTest(unittest.TestCase):
                         del pl.enu_cache[k]
                 bad.discard(str(X))
                 for k in gone:                                      # (the slow maker publishes X clean)
-                    pl._cell_enu(X, ground=k[1])
+                    if k[2] == "@map":
+                        with roads.map_only():
+                            pl._cell_enu(X, ground=k[1])
+                    else:
+                        pl._cell_enu(X, ground=k[1])
         for target, name, fn in ((grading._Planner, "_cell_enu_calc", calc), (grading._Planner, "_deck_rows", rows),
                                  (grading, "ENU_AHEAD_ON", False), (grading, "DECK_GROUND_ON", True)):
             pch = mock.patch.object(target, name, fn)
