@@ -2395,8 +2395,6 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
 # A game update turns every mod off (core_modmanager.getModsDisabledAfterUpdate: "Mods will be disabled after updating
 # from version ...") until the player turns them back on in the main menu; without that BeamNG.Earth is just not there
 # (BeamNG 0.40, 2026-10-19). The game's log is read while it starts and the player told what to do.
-MODS_OFF_LINES = ("Mods will be disabled after updating",       # (the first start after the update)
-                  "Mods disabled by setting disableModsAfterUpdate")  # (each start while the setting is on)
 GAME_LOG_WATCH_S = 600       # s after the game's start the log is watched
 
 
@@ -2413,26 +2411,28 @@ def clear_level_flag(user_dir):
             pass
 
 
+def _game_log():
+    """Load only when the launcher starts reading game status."""
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import fast
+    fast.require(703, "game log monitoring")
+    if getattr(fast._ef, "GAME_LOG_ABI", None) != 1:
+        raise fast.NativeMissing(f"game logs need GAME_LOG_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def watch_game_log(user_dir, since):
-    """In the background: the game's log (written anew at each start) read for the mods-off line."""
-    path = os.path.join(user_dir, "beamng.log")
+    """In the background, report disabled mods from this launch's log."""
+    monitor = _game_log()
 
     def run():
         t0, pos = time.time(), 0
         while time.time() - t0 < GAME_LOG_WATCH_S:
             time.sleep(2)
-            try:
-                if os.path.getmtime(path) < since:
-                    continue                    # the last run's log: the game has not started writing yet
-                with open(path, "rb") as f:
-                    if os.path.getsize(path) < pos:
-                        pos = 0
-                    f.seek(pos)
-                    data = f.read()
-                    pos += len(data)
-            except OSError:
-                continue
-            if any(line.encode() in data for line in MODS_OFF_LINES):
+            pos, disabled = monitor.game_log_poll(user_dir, since, pos)
+            if disabled:
                 problem("BeamNG.drive was updated and turned all mods off, BeamNG.Earth too.",
                         "In the game's main menu, choose to enable your mods again (or Mods > Manage, turn "
                         "BeamNG.Earth on), then pick Freeroam > BeamNG.Earth. The world server keeps running; "
@@ -2453,26 +2453,8 @@ PATCH_WATCH_S = 600         # s after the game's start the status files are watc
 
 
 def patch_state(text, since=None):
-    """(state, message) of a status file's text: "on", "off", "failed" or "none" (no line, or one from before since);
-    the same rules as the mod's enginepatches.classify."""
-    line = (text or "").splitlines()[0] if (text or "").strip() else ""
-    head, sep, msg = line.partition(":")
-    try:
-        t = int(head.split()[0])
-    except (ValueError, IndexError):
-        return "none", None
-    msg = msg.strip()
-    if not sep or (since is not None and t < since - 3):
-        return "none", None
-    low = msg.lower()
-    if any(k in low for k in ("half applied", "not applied", "could not be patched", "no thread")) or \
-            low.startswith("stopped"):
-        return "failed", msg
-    if low.startswith("off"):
-        return "off", msg
-    if low.startswith(("applied", "ready", "stock", "installed", "already applied")):
-        return "on", msg
-    return "failed", msg
+    """Read the first status record for this launch, matching enginepatches.classify."""
+    return _game_log().game_patch_state(text, since)
 
 
 def clouds_switched_on(cache_dir):
@@ -2498,37 +2480,30 @@ def optional_patches(cache_dir):
 
 
 def patch_row(name, state, msg, optional=None):
-    """watch_patch_status's verdict on one patch's first status line: ("problem", msg) or ("row", text)."""
-    switched = (optional or {}).get(name)
-    if switched is not None and not switched():
-        return "row", f"{name}: off (not switched on)" + (f"; the patch says: {msg}" if state == "failed" else "")
-    if state == "failed":
-        return "problem", msg
-    return "row", f"{name}: {state}"
+    """Whether to show an ordinary status row or report a problem."""
+    return _game_log().game_patch_row(name, state, msg, optional)
 
 
 def watch_patch_status(user_dir, since, names=tuple(ENGINE_PATCHES), optional=None):
-    """In the background: each engine patch's first status line of this game start; a failed one is a problem (not one
-    of optional's while its feature is not switched on: patch_row)."""
+    """Report the first current status of each component in name order."""
+    monitor = _game_log()
+
+    def read(name):
+        with open(os.path.join(user_dir, "temp", f"beamngEarth_{name}.txt"), errors="replace") as stream:
+            return stream.readline()
+
+    def report(name, kind, text):
+        if kind == "problem":
+            problem(t("launcher.enginePatch.failed", patch=name, purpose=t(ENGINE_PATCHES[name]), detail=text),
+                    t("launcher.enginePatch.hint", path=f"temp/beamngEarth_{name}.txt"))
+        else:
+            row(t("launcher.label.enginePatch"), text)
+
     def run():
-        left, t0 = set(names), time.time()
+        left, t0 = list(names), time.time()
         while left and time.time() - t0 < PATCH_WATCH_S:
             time.sleep(2)
-            for name in sorted(left):
-                try:
-                    with open(os.path.join(user_dir, "temp", f"beamngEarth_{name}.txt"), errors="replace") as f:
-                        state, msg = patch_state(f.read(), since)
-                except OSError:
-                    continue
-                if state == "none":
-                    continue
-                left.discard(name)
-                kind, text = patch_row(name, state, msg, optional)
-                if kind == "problem":
-                    problem(t("launcher.enginePatch.failed", patch=name, purpose=t(ENGINE_PATCHES[name]), detail=text),
-                            t("launcher.enginePatch.hint", path=f"temp/beamngEarth_{name}.txt"))
-                else:
-                    row(t("launcher.label.enginePatch"), text)
+            left = monitor.game_patch_poll(left, since, read, optional, report)
 
     threading.Thread(target=run, name="watch-patch-status", daemon=True).start()
 
