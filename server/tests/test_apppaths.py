@@ -115,6 +115,28 @@ class PickTest(unittest.TestCase):
             self.assertEqual(apppaths.pick("folder", "T", run=run(b"", 255)), ("none", None))
 
 
+class DialogPolicyTest(unittest.TestCase):
+    def test_windows_file_name_and_title_are_only_environment_data(self):
+        title = "Łódź & $games"
+        name = "BeamMP Launcher.exe"
+        with mock.patch.object(apppaths, "IS_WIN", True), \
+                mock.patch.object(apppaths.shutil, "which", side_effect=[None, "powershell.exe"]):
+            argv, env = apppaths.pick_command("file", title, ".", name=name)
+        self.assertEqual(argv[0], "powershell.exe")
+        self.assertNotIn(title, argv)
+        self.assertNotIn(name, argv)
+        self.assertEqual(env["BNGE_PICK_TITLE"], title)
+        self.assertEqual(env["BNGE_PICK_START"], ".")
+        self.assertTrue(env["BNGE_PICK_FILTER"].startswith(f"{name}|{name}|"))
+
+    def test_desktop_fallback_order(self):
+        env = {"WAYLAND_DISPLAY": "1", "XDG_CURRENT_DESKTOP": "KDE", "GAMESCOPE_WAYLAND_DISPLAY": ""}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(apppaths.shutil, "which", side_effect=[None, "/bin/zenity"]) as which:
+            self.assertEqual(apppaths._linux_tool(), "zenity")
+            self.assertEqual(which.call_args_list, [mock.call("kdialog"), mock.call("zenity")])
+
+
 class AskPathTest(unittest.TestCase):
     def answers(self, *texts):
         it = iter(texts)
@@ -136,6 +158,16 @@ class AskPathTest(unittest.TestCase):
         with mock.patch.object(apppaths, "pick", return_value=("ok", "/picked")):
             self.assertEqual(apppaths.ask_path("Where?", "file", lambda p: p, ask=self.answers(""), say=lambda m: None),
                              "/picked")
+
+    def test_cancel_reopens_but_no_window_switches_to_text(self):
+        value = object()
+        accept = mock.Mock(return_value=value)
+        with mock.patch.object(apppaths, "pick", side_effect=[("cancel", None), ("none", None)]) as pick:
+            got = apppaths.ask_path("Where?", "folder", accept,
+                                    ask=self.answers("", "", "  Łódź  "), say=lambda _: None)
+        self.assertEqual(pick.call_count, 2)
+        accept.assert_called_once_with("Łódź")
+        self.assertIs(got, value)
 
     def test_skip(self):
         self.assertIsNone(apppaths.ask_path("Where?", "folder", lambda p: p, ask=self.answers("s"), say=lambda m: None))
