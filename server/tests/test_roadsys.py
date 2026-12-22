@@ -202,6 +202,33 @@ class SquareTest(unittest.TestCase):
         self.assertTrue(any(f == "m" and abs(x + 300.0) < 1.0 and abs(y) < 1.0 for x, y, f in got), got)
         self.assertFalse(any(f != "m" for _x, _y, f in got))
 
+    def test_floor_grounds_are_the_roads_under_the_decks(self):
+        """roadsys_floor_grounds: floor_points' floors, each with the ground street's points under the deck; the room
+        _floor_gives reads there is what the plans dug it, 0 where they did not or have no ground."""
+        import roadsys
+        a = self.square(bridge_network())
+        if not hasattr(fast._ef, "roadsys_floor_grounds"):
+            self.skipTest("a kernel without roadsys_floor_grounds")
+        box = [-400.0, -100.0, -200.0, 100.0]
+        got = fast._ef.roadsys_floor_grounds([a], box)
+        self.assertEqual([(x, y, f) for x, y, f, _l in got], fast._ef.roadsys_floor_points([a], box))
+        low = [q for x, y, _f, l in got if abs(x + 300.0) < 1.0 for q in l]
+        self.assertEqual(len(low), 3, got)
+        self.assertTrue(all(abs(y) < 1.0 for _x, y, _z in low) and len({x for x, _y, _z in low}) == 3, low)
+        _fid, frame = roadsys.region(40.0, -75.0)
+        z = {x: h for x, _y, h in low}
+
+        def gives(ground):
+            class Store:
+                @staticmethod
+                def elev(la, lo):
+                    e = frame.geodetic_to_enu(la, lo, 0.0)[0]
+                    return np.array([ground(z[min(z, key=lambda k: abs(k - x))]) for x in np.asarray(e)])
+            return [g for x, _y, _f, g in roadsys._floor_gives(Store, frame, [a], box) if abs(x + 300.0) < 1.0]
+        for ground, want in ((lambda h: h - 8.0, 8.0), (lambda h: h + 1.0, 0.0), (lambda h: float("nan"), 0.0)):
+            for g in gives(ground):
+                self.assertAlmostEqual(g, want, places=6)
+
     def test_chain_heights_through_a_store(self):
         """roadsys.chain_heights on a store standing in for roads.BridgeProfiles: the deck at the squares' heights,
         in the store's frame; a deck of no structure: None (today's)."""

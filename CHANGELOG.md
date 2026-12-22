@@ -16,6 +16,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: where a motorway lane joins and its mapped line crosses the main road just before the join, the lane should now be drawn on the side it really comes from. It was drawn on the other side, which left a stretch of the joining road without pavement (GitHub #1753, I-70/71 in Columbus). Not seen in a game yet.
 - Bridges: the earth under a bridge's end should no longer spill onto the paved shoulder of the road below. It stood up to 3 m high at the edge of I-70/71 in Columbus (GitHub #1753). Not seen in a game yet.
 
+- Revamped roads: a flat highway's bridge over a road that has been dug out under it no longer humps several metres up and down again (NH34 near Aligarh, India, #1707). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
