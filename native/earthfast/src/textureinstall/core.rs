@@ -64,23 +64,14 @@ impl Files {
     }
 
     fn copy(&mut self, from: &Path, to: &Path) -> io::Result<()> {
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut tmp = to.as_os_str().to_owned();
-        tmp.push(".tmp");
-        {
-            let mut src = File::open(from)?;
-            let mut dst = File::create(&tmp)?;
-            loop {
-                let n = src.read(&mut self.0)?;
-                if n == 0 {
-                    break;
-                }
-                dst.write_all(&self.0[..n])?;
+        let mut src = File::open(from)?;
+        crate::texture_output::publish(to, |mut dst| loop {
+            let n = src.read(&mut self.0)?;
+            if n == 0 {
+                return Ok(());
             }
-        }
-        fs::rename(tmp, to)
+            dst.write_all(&self.0[..n])?;
+        })
     }
 }
 
@@ -211,12 +202,15 @@ mod tests {
         let hash = format!("{:x}", Sha256::digest(&data));
         fs::write(&src, &data).unwrap();
         fs::write(&dst, vec![0; 400_000]).unwrap();
+        let foreign = root.join("dst.tmp");
+        fs::write(&foreign, b"unrelated").unwrap();
         let mut files = Files::new();
         files.copy(&src, &dst).unwrap();
         assert!(files.matches(&dst, 300_001, &hash));
         assert!(!files.matches(&dst, 300_001, "different"));
         assert!(!files.matches(&dst, 1, &hash));
-        assert!(!root.join("dst.tmp").exists());
+        assert_eq!(fs::read(&foreign).unwrap(), b"unrelated");
+        fs::remove_file(foreign).unwrap();
         fs::remove_file(src).unwrap();
         fs::remove_file(dst).unwrap();
         fs::remove_dir(root).unwrap();

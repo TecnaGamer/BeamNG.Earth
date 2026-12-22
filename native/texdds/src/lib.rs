@@ -3,6 +3,8 @@
 #[path = "../../earthfast/src/dm/ops.rs"]
 mod dm;
 #[path = "../../earthfast/src/texdds.rs"]
+// The game renderer also uses the scalar and linear mip encoders.
+#[allow(dead_code)]
 mod texdds;
 
 pub use texdds::{encode_files, encode_source, FileJob, TEXDDS_ID};
@@ -46,3 +48,15 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[path = "../../earthfast/src/textureinstall/core.rs"]
+mod install;
+mod manifest;
+#[path = "../../earthfast/src/textureplan/core.rs"]
+mod plan;
+mod stage;
+#[path = "../../earthfast/src/texturestamp/core.rs"]
+mod stamp;
+#[path = "../../earthfast/src/texture_output.rs"]
+mod texture_output;
+pub use stage::{prepare, Summary};
