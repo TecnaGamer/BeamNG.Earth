@@ -2732,7 +2732,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         return None
     # the parapets: on the free edges' base strips (their outer lines), clipped to the box after the whole run
     runs_out = []
-    for pts, nrm, closed, _fi in runs:
+    for pts, nrm, closed, fi in runs:
         pts, nrm = np.asarray(pts, np.float64), np.asarray(nrm, np.float64)
         if len(pts) < 2:
             continue
@@ -2747,7 +2747,8 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
             o = r[:, 3:5] / np.maximum(dnp.hypot(r[:, 3], r[:, 4]), 1e-9)[:, None]
             runs_out.append(dict(edge=r[:, :2], z=r[:, 2], out=o, mid=r[:, :2],
                                  inner=r[:, :2] - o * roadmesh.PARAPET_W,
-                                 line=r[:, :2] - o * (roadmesh.PARAPET_W * 0.5), ends=list(ends), nose=False, v=None))
+                                 line=r[:, :2] - o * (roadmesh.PARAPET_W * 0.5), ends=list(ends), nose=False, v=None,
+                                 fid=feats[fi] if fi >= 0 else None))     # (its bridge: bridgerailings.bridge_towns)
     out[0]["deck_runs"] = runs_out
     out[0]["rs_skews"] = list(skews)       # (627: the ground roads' ends there cut along them too, roads.py)
     # the markings on the decks' faces

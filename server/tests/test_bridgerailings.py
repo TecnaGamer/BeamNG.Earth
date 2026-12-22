@@ -218,6 +218,32 @@ class WholeBridge(unittest.TestCase):
         runs = roadmesh.parapet_runs(Deck.CHUNKS)
         self.assertEqual({r["fid"] for r in runs}, {"railed", "plain"})
 
+    def test_face_runs_keep_their_own_fid(self):
+        """The road system's runs (BNE_ROADSYS=surface) ride on one chunk without a fid and name their bridge
+        themselves: that name reaches the town answer (St. Ilgen's Meiergasse, 2026-12-22)."""
+        def face(y, fid):
+            r = _run(0, 310.0, 590.0, y)
+            return dict(r, inner=r["edge"], line=r["edge"], nose=False, fid=fid)
+        chunks = [{"tri": True, "deck_runs": [face(5.0, "b"), face(-5.0, "b"), face(60.0, None)]}]
+        with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "off"}):
+            self.assertEqual([r["deck"] for r in roadmesh.parapet_runs(chunks)], [-1, -1, -1], "off: as before")
+        with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "on"}):
+            runs = roadmesh.parapet_runs(chunks)
+            self.assertEqual([r["fid"] for r in runs], ["b", "b", None])
+            self.assertEqual([r["deck"] for r in runs], [-1, -1, -2], "a deck per bridge")
+            towns = br.bridge_towns(runs, self._map([self.VILLAGE, self.VILLAGE_FAR]))
+            got = br.railing_decks(None, runs, country_fn=_de, towns=towns)
+        self.assertEqual(got, {-1: True, -2: False})
+
+    def test_nearest_part_names_a_run(self):
+        """roadsurf3_decks' runs: the part the run lies along, by height too (a bridge over a bridge)."""
+        import roadsurf3_decks
+        x = np.linspace(0.0, 100.0, 11)
+        parts = [("low", None, np.c_[x, np.full(11, 0.0), np.full(11, 10.0)], 0.0),
+                 ("high", None, np.c_[x, np.full(11, 2.0), np.full(11, 20.0)], 0.0)]
+        run = np.c_[x, np.full(11, 4.0), np.full(11, 10.0), np.zeros(11), np.ones(11)]
+        self.assertEqual(roadsurf3_decks.run_fid(parts, run), "low")
+
     def test_cell_not_at_hand_faults(self):
         import revisit
 

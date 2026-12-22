@@ -8,6 +8,21 @@ import fast
 import roadsurf3
 
 
+def run_fid(parts, run):
+    """The id of the part [(fid, spec, profile (k, 3), lon)] a parapet run (rows x, y, z, ...) lies along: the nearest
+    centreline at the run's middle row, in height too (one bridge over another). Its bridge for
+    bridgerailings.bridge_towns; the native free-edge walk names none."""
+    p = np.asarray(run[len(run) // 2, :3], np.float64)
+    best = None
+    for fid, _sp, line, _lon in parts:
+        a, v = line[:-1, :3], np.diff(line[:, :3], axis=0)
+        t = np.clip(((p - a) * v).sum(axis=1) / np.maximum((v * v).sum(axis=1), 1e-12), 0.0, 1.0)
+        d = float(dnp.sq(a + v * t[:, None] - p).sum(axis=1).min())
+        if best is None or d < best[0]:
+            best = (d, fid)
+    return None if best is None else best[1]
+
+
 def assembly(parts, events, exact, depths, country):
     import roadmesh
     import roads
@@ -64,11 +79,12 @@ def assembly(parts, events, exact, depths, country):
     for a, b in zip(offsets, offsets[1:]):
         full = data[a:b]
         ends = full[[0, -1], :2].tolist()
+        fid = run_fid(parts, full)
         for r in roads.clip_polyline(full, *exact):
             runs.append(dict(edge=r[:, :2], z=r[:, 2], out=r[:, 3:5], mid=r[:, :2],
                              inner=r[:, :2] - r[:, 3:5] * roadmesh.PARAPET_W,
                              line=r[:, :2] - r[:, 3:5] * (roadmesh.PARAPET_W * 0.5),
-                             ends=ends, nose=False, v=None))
+                             ends=ends, nose=False, v=None, fid=fid))
     if chunks:
         chunks[0]["deck_runs"] = runs
     marks = []

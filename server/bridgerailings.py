@@ -27,7 +27,8 @@ import dnp
 log = logging.getLogger("bridgerailings")
 _warned = False             # the town classification's failure is logged once per process (tile_towns)
 
-VERSION = "bridge-railings-5"     # 5: the whole bridge town only when every approach is (chain_town); 4: whole bridge, border data keyed
+# 6: the road system's runs name their bridge (all were rural under BNE_ROADSYS=surface)
+VERSION = "bridge-railings-6"     # 5: the whole bridge town only when every approach is (chain_town); 4: whole bridge, border data keyed
 COUNTRIES = {"DE"}          # ISO codes whose road bridges get this edge (each added with its own evidence; _country_at
                             # looks up Germany alone, a country added needs a lookup that faults alike)
 

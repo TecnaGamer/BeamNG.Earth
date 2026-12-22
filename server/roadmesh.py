@@ -3039,7 +3039,15 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=()):
         _, rb = _slab_ribbons(chunks, ctx, junctions)
     else:
         rb = _rb
-    face_runs = [dict(run, deck=-1-i, fid=c.get("fid")) for i, c in enumerate(chunks) for run in c.get("deck_runs", ())]
+    # (a tile's face runs all ride on one chunk, which has no fid: each run names its bridge itself)
+    face_runs = [dict(run, deck=-1-i, fid=run.get("fid", c.get("fid"))) for i, c in enumerate(chunks)
+                 for run in c.get("deck_runs", ())]
+    if face_runs:
+        import bridgerailings
+        if bridgerailings.enabled():    # (a "deck" per bridge: one tile's bridges may take different edges)
+            number = {}
+            for run in face_runs:
+                run["deck"] = number.setdefault((run["deck"], run["fid"]), -1 - len(number))
     if not rb and not face_runs:
         return []
     approaches = _ground_carriageways(list(chunks) + list(ground))
