@@ -46,11 +46,11 @@ pub fn evidence(
 }
 
 #[derive(Clone, Copy)]
-pub struct Rule {
+pub struct Rule<T = f64> {
     pub feature: usize,
     pub start: f32,
     pub end: f32,
-    pub value: f64,
+    pub value: T,
 }
 
 #[derive(Default)]
@@ -134,11 +134,11 @@ fn limit(class: &str, lanes: u8) -> f64 {
 
 // Reuse one winner buffer across all three tables. A full sort would
 // additionally allocate a permutation and spans for every row.
-fn select(
+pub(super) fn select<T: Copy>(
     winners: &mut [usize],
-    rules: &[Rule],
+    rules: &[Rule<T>],
     rejected: &[bool],
-    mut assign: impl FnMut(usize, f64),
+    mut assign: impl FnMut(usize, T),
 ) -> Result<(), &'static str> {
     winners.fill(usize::MAX);
     for (i, r) in rules.iter().enumerate() {

@@ -3,6 +3,7 @@
 pub mod attributes;
 #[path = "../../../earthfast/src/l0roads/flatten.rs"]
 pub mod flatten;
+pub mod lanes;
 pub mod levels;
 pub mod policy;
 pub mod widths;
