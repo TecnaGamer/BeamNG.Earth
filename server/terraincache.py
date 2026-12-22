@@ -20,71 +20,36 @@ base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value) writes that cache file for
 mips, as the game's own: DXGI 99, bc7.py), after the photo itself exists. Returns its path.
 """
 import os
-import struct
 
 import numpy as np
 import staging
 
-import fast
 import bc7
 import fast
 
-M64 = 0xFFFFFFFFFFFFFFFF
-P1, P2, P3, P4, P5 = (11400714785074694791, 14029467366897019727, 1609587929392839161, 9650029242287828579,
-                      2870177450012600261)
 
-
-def _rotl(x, r):
-    return ((x << r) | (x >> (64 - r))) & M64
-
-
-def _round(acc, v):
-    acc = (acc + v * P2) & M64
-    return (_rotl(acc, 31) * P1) & M64
-
-
-def _merge(acc, v):
-    acc ^= _round(0, v)
-    return (acc * P1 + P4) & M64
+def _key_kernel():
+    fast.require(703, "terrain cache keys")
+    if getattr(fast._ef, "TERRAIN_KEY_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain cache keys need TERRAIN_KEY_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def xxh64(data, seed=0):
-    """XXH64 of bytes (pure Python; the keys are a few hundred bytes)."""
-    n, i = len(data), 0
-    if n >= 32:
-        v1, v2, v3, v4 = (seed + P1 + P2) & M64, (seed + P2) & M64, seed, (seed - P1) & M64
-        while i + 32 <= n:
-            a, b, c, d = struct.unpack_from("<4Q", data, i)
-            v1, v2, v3, v4 = _round(v1, a), _round(v2, b), _round(v3, c), _round(v4, d)
-            i += 32
-        h = (_rotl(v1, 1) + _rotl(v2, 7) + _rotl(v3, 12) + _rotl(v4, 18)) & M64
-        for v in (v1, v2, v3, v4):
-            h = _merge(h, v)
-    else:
-        h = (seed + P5) & M64
-    h = (h + n) & M64
-    while i + 8 <= n:
-        h ^= _round(0, struct.unpack_from("<Q", data, i)[0])
-        h = (_rotl(h, 27) * P1 + P4) & M64
-        i += 8
-    if i + 4 <= n:
-        h ^= (struct.unpack_from("<I", data, i)[0] * P1) & M64
-        h = (_rotl(h, 23) * P2 + P3) & M64
-        i += 4
-    while i < n:
-        h ^= (data[i] * P5) & M64
-        h = (_rotl(h, 11) * P1) & M64
-        i += 1
-    h ^= h >> 33
-    h = (h * P2) & M64
-    h ^= h >> 29
-    h = (h * P3) & M64
-    return h ^ (h >> 32)
+    """Unsigned XXH64 of a byte buffer, with a seed modulo 2**64."""
+    if not isinstance(data, bytes):
+        data = memoryview(data).tobytes()
+    return _key_kernel().terrain_xxh64(data, seed & 0xffffffffffffffff)
+
+
+def pack_key(sources):
+    """The game's cache filename stem for a material's VFS paths in channel order."""
+    return _key_kernel().terrain_pack_key(tuple(sources))
 
 
 def base_key(base_vfs, ao_vfs):
     """The cache file name (without .dds) of a base-colour texture: 16 lower-case hex digits."""
-    return f"{xxh64((base_vfs * 3 + ao_vfs).encode()):016x}"
+    return _key_kernel().terrain_base_key(base_vfs, ao_vfs)
 
 
 def cache_dir(user_dir):

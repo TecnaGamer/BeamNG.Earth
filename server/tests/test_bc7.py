@@ -51,6 +51,31 @@ class Bc7Test(unittest.TestCase):
 
 
 class TerrainCacheKeyTest(unittest.TestCase):
+    def test_seed_and_word_boundaries(self):
+        import terraincache
+        for size, expected in ((0, 0x298F4C84B24F5380), (1, 0x8BA3328805E37C90), (4, 0x50EE1D0D77C6CA04),
+                               (8, 0x367A57C649C7A5AC), (31, 0x208E0384FFFFDB7A), (32, 0x35220DFDB7D4D7C9),
+                               (33, 0x5677D5193D356C20), (65, 0xFA0F7B9ED6B1F9EE)):
+            data = bytes(range(size))
+            self.assertEqual(terraincache.xxh64(data, -1), expected)
+            self.assertEqual(terraincache.xxh64(bytearray(data), 2**65 - 1), expected)
+
+    def test_channel_paths_and_interface(self):
+        import terraincache
+        import terrainprefill
+        from unittest import mock
+        kernel = terraincache._key_kernel()
+        with mock.patch.object(kernel, "terrain_pack_key", wraps=kernel.terrain_pack_key) as pack:
+            paths = ("/é", "/é", "/é", "/ao")
+            key = terrainprefill.key(paths)
+            pack.assert_called_once_with(paths)
+        self.assertEqual(key, terraincache.base_key(paths[0], paths[3]))
+        self.assertEqual(key, f"{terraincache.xxh64(''.join(paths).encode()):016x}")
+        self.assertNotEqual(key, terrainprefill.key(reversed(paths)))
+        with mock.patch.object(kernel, "TERRAIN_KEY_ABI", 0):
+            with self.assertRaisesRegex(terraincache.fast.NativeMissing, "TERRAIN_KEY_ABI"):
+                terraincache.base_key("b", "ao")
+
     def test_xxh64_and_the_games_key(self):
         import terraincache
         self.assertEqual(terraincache.xxh64(b""), 0xEF46DB3751D8E999)

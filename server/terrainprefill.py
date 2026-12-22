@@ -88,9 +88,7 @@ class Pack:
         return f"Pack({self.kind} {self.key} {self.px}px {self.what})"
 
 
-def key(sources):
-    """The cache file name (no .dds) of a packed texture of these four VFS paths (terraincache.xxh64)."""
-    return f"{terraincache.xxh64(''.join(sources).encode()):016x}"
+key = terraincache.pack_key
 
 
 def slot_packs(fields, slot, px, what=""):
