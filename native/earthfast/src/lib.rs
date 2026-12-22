@@ -36,6 +36,7 @@ mod terrainready;
 mod provisional;
 mod dembias;
 mod regionaldem;
+mod steamruntime;
 mod lidarbc;
 mod polardem;
 mod dmmatmul;
@@ -7326,6 +7327,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     provisional::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;
     regionaldem::register(m)?;
+    steamruntime::register(m)?;
     m.add_function(wrap_pyfunction!(lidarbc::bc_sample, m)?)?;
     m.add_function(wrap_pyfunction!(lidarbc::bc_sparse, m)?)?;
     polardem::register(m)?;

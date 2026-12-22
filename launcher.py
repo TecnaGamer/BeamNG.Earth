@@ -1535,68 +1535,48 @@ def game_still_running(alive=None, wait_s=GAME_CLOSING_S, step_s=1.5, sleep=time
     return True
 
 
+def _steam_runtime_kernel():
+    """Load only when selecting a Linux launch path."""
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import fast
+    fast.require(703, "Linux Steam runtime selection")
+    if getattr(fast._ef, "STEAM_RUNTIME_ABI", None) != 1:
+        raise fast.NativeMissing(f"Steam runtime selection needs STEAM_RUNTIME_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def _read_steam_process(path):
+    with open(path) as stream:
+        return stream.read()
+
+
 def steam_running():
+    """Confirm the Steam client, including Flatpak PID namespaces and reused PIDs."""
     import install
-    pidfiles = []
-    for home in install.homes():        # (a container's own home inside the real one: GitHub #709)
-        pidfiles += [os.path.join(home, ".steam", "steam.pid"),
-                     os.path.join(home, ".var", "app", "com.valvesoftware.Steam", ".steam", "steam.pid")]
-    for pidfile in pidfiles:
-        try:
-            with open(pidfile) as f:
-                pid = int(f.read().strip())
-            with open(f"/proc/{pid}/comm") as f:
-                if f.read().strip() == "steam":
-                    return True
-        except (OSError, ValueError):
-            pass
-    # (a Flatpak Steam runs in its own PID namespace: its steam.pid names a pid the host cannot see — the user's
-    # report, 2026-10-26: the app then started the game through Steam, where the GPU choice and the grass patch do
-    # not reach the game — so a running client is also recognised by its process)
-    for d in os.listdir("/proc"):
-        if not d.isdigit():
-            continue
-        try:
-            with open(f"/proc/{d}/comm") as f:
-                if f.read().strip() == "steam":
-                    return True
-        except OSError:
-            continue
-    return False
+    return _steam_runtime_kernel().steam_client_running(install.homes(), _read_steam_process, os.listdir)
 
 
 def steam_runtime(exe):
-    """The Steam Linux Runtime ("sniper") container's entry point in the game's Steam library, or None. Steam runs the
-    native game inside it; started on the host instead, the game's UI (CEF) failed on SteamOS: "failed to initialize
-    application, shutting down" right after its window opened (a Steam Deck, 2026-10-20). LD_PRELOAD reaches the
-    game through it (pressure-vessel carries preloaded libraries into the container)."""
-    common = os.path.dirname(os.path.dirname(os.path.dirname(exe)))       # .../steamapps/common
-    entry = os.path.join(common, "SteamLinuxRuntime_sniper", "_v2-entry-point")
-    return entry if os.path.isfile(entry) and os.access(entry, os.X_OK) else None
+    """Steam Linux Runtime ("sniper") in the game's own library, needed by CEF on SteamOS."""
+    return _steam_runtime_kernel().steam_sniper_runtime(exe, os.access, os.X_OK)
 
 
 def under_gamescope():
     """Linux: running in a Steam Deck's Game Mode (gamescope's session)."""
-    return bool(os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")) or os.environ.get("XDG_CURRENT_DESKTOP") == "gamescope"
+    return _steam_runtime_kernel().steam_gamescope(os.environ)
 
 
 def steam_overlay_lib():
-    """Steam's 64-bit overlay library (gameoverlayrenderer.so), or None. In Game Mode gamescope shows only the windows
-    it tags as the running Steam game, which this library does: the game started directly without it ran, but the
-    screen kept Steam's loading spinner (a Steam Deck, 2026-10-20)."""
+    """Steam's 64-bit overlay library, which identifies the game window to gamescope."""
     import install
-    for root in install._steam_roots():
-        lib = os.path.join(root, "ubuntu12_64", "gameoverlayrenderer.so")
-        if os.path.isfile(lib):
-            return lib
-    return None
+    return _steam_runtime_kernel().steam_overlay_path(install._steam_roots())
 
 
 def sandboxed_game(exe):
     """The game is installed by a Flatpak / snap Steam: it only runs inside that sandbox (through Steam)."""
-    home = os.path.expanduser("~")
-    return any(os.path.realpath(exe).startswith(os.path.realpath(os.path.join(home, *p)) + os.sep)
-               for p in ((".var", "app"), ("snap",)))
+    return _steam_runtime_kernel().steam_sandboxed(exe, os.path.expanduser("~"), os.path.realpath)
 
 
 def gcpatch_stale_source(lib):

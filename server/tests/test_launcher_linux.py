@@ -127,6 +127,23 @@ class FlatpakSteam(unittest.TestCase):
         self.assertTrue(launcher.sandboxed_game(self.exe))
         self.assertFalse(launcher.sandboxed_game("/usr/games/steam/BeamNG.drive.x64"))
 
+    def test_runtime_must_be_executable_and_in_the_game_library(self):
+        self.assertIsNone(launcher.steam_runtime(self.exe))
+        common = os.path.dirname(os.path.dirname(os.path.dirname(self.exe)))
+        entry = os.path.join(common, "SteamLinuxRuntime_sniper", "_v2-entry-point")
+        touch(entry)
+        os.chmod(entry, 0o600)
+        self.assertIsNone(launcher.steam_runtime(self.exe))
+        os.chmod(entry, 0o700)
+        self.assertEqual(launcher.steam_runtime(self.exe), entry)
+
+    def test_sandbox_check_resolves_symlinks_and_requires_a_path_boundary(self):
+        link = os.path.join(self.home, "game-link")
+        os.symlink(self.exe, link)
+        self.assertTrue(launcher.sandboxed_game(link))
+        self.assertFalse(launcher.sandboxed_game(os.path.join(self.home, "snapshots", "game")))
+        self.assertFalse(launcher.sandboxed_game(os.path.join(self.home, ".var", "app")))
+
     def test_flatpak_steam_pid(self):
         touch(os.path.join(self.home, *FP, ".steam", "steam.pid"))
         with open(os.path.join(self.home, *FP, ".steam", "steam.pid"), "w") as f:
