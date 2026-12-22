@@ -154,6 +154,15 @@ mod streetlabels;
 mod host;
 mod perfclean;
 mod membudget;
+mod cpu_detection;
+mod cpu_split;
+mod memwatch;
+mod placedest;
+mod prefillrun;
+mod preload;
+mod urgency;
+mod warmpriority;
+mod worker_sizing;
 mod mdhtml;
 mod reportpack;
 mod farrestore;
@@ -7289,6 +7298,17 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
         // 256: tunnel_side_ground (the ground beside a tunnel read out to the walls of a trench, held where a road on
         // the ground joins it; tunnel_sections_buried's network flag)
     // 257: membudget (budget.py / memwatch.py: the settings page's Max RAM, its tiers, sizes and watchdog; 254 before)
+    membudget::py::register(m)?;
+    cpu_detection::register(m)?;
+    cpu_split::register(m)?;
+    memwatch::register(m)?;
+    placedest::register(m)?;
+    prefillrun::register(m)?;
+    preload::register(m)?;
+    warmpriority::register(m)?;
+    worker_sizing::register(m)?;
+    m.add("URGENCY_ABI", 1)?;
+    m.add("urgency", urgency::Urgency::from_env())?;
     m.add_function(wrap_pyfunction!(membudget::ram_auto_mb, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_limit_mb, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_tier, m)?)?;

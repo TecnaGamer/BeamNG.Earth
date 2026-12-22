@@ -16,6 +16,8 @@ pub mod frame;
 mod merge;
 mod matslots;
 mod leases;
+mod late;
+mod pool;
 mod blockfiles;
 mod credits;
 mod shapes;
@@ -682,6 +684,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pyjson::pyjson_dumps, m)?)?;
     m.add_function(wrap_pyfunction!(pyjson::pyjson_dumps_j, m)?)?;
     m.add_function(wrap_pyfunction!(pyjson::pyjson_round, m)?)?;
+    late::register(m)?;
+    pool::register(m)?;
     pyjob::register(m)?;
     sched::register(m)?;
     msgs::register(m)?;
