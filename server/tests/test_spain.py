@@ -606,10 +606,10 @@ class CreditsTest(unittest.TestCase):
 
     def test_the_look_is_credited_in_spain_only(self):
         with patch.object(es, "ON", True):
-            self.assertTrue(es.credited_near(None, 41.4553, 2.2090, 1000))      # Santa Coloma de Gramenet
+            self.assertTrue(es.credited_near(None, 41.3870, 2.1700, 1000))      # Barcelona
             self.assertFalse(es.credited_near(None, 48.8566, 2.3522, 1000))     # Paris
         with patch.object(es, "ON", False):
-            self.assertFalse(es.credited_near(None, 41.4553, 2.2090, 1000))
+            self.assertFalse(es.credited_near(None, 41.3870, 2.1700, 1000))
 
     def test_the_catastro_is_credited_with_its_switch_alone(self):
         with patch.object(es, "ON", False):
@@ -633,7 +633,7 @@ class RampExcessTest(unittest.TestCase):
         import grading
         import mapcells as mc
         p = grading._Planner.__new__(grading._Planner)
-        here, there = mc.cell_of(41.4580, 2.2097), mc.cell_of(48.8566, 2.3522)     # Santa Coloma, Paris
+        here, there = mc.cell_of(41.3870, 2.1700), mc.cell_of(48.8566, 2.3522)     # Barcelona, Paris
         with patch.object(grading, "RAMP_EXCESS", "es"):
             with patch.object(es, "ON", True):
                 self.assertTrue(p._ramp_excess(here))

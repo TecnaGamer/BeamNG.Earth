@@ -209,11 +209,11 @@ Sigue sin resolver (no es solo de España, o necesita más trabajo):
 - Con *Local road state* activado las calzadas y aceras se ven mojadas con tiempo seco en algunas sesiones; en otra con
   el servidor recién arrancado no hubo ningún cambio de color. No es específico de España.
 
-## Barcelona y Santa Coloma (segunda pasada, 21-12-2026)
+## Barcelona (segunda pasada, 21-12-2026)
 
 Recorrido por 30 puntos con la capa activada (Plaça de Catalunya, Rambla, Gòtic, Glòries, Port Vell, Montjuïc, Park
 Güell, Sagrada Família, Bunkers del Carmel, Ronda Litoral, Nus de la Trinitat, Plaça d'Espanya, Arc de Triomf, Casa
-Batlló, Pedrera, Camp Nou, Hotel Arts, Santa Coloma de Gramenet), comparado con Street View. Corregido, solo en España:
+Batlló, Pedrera, Camp Nou, Hotel Arts y las afueras), comparado con Street View. Corregido, solo en España:
 
 | Qué | Antes | Ahora |
 |---|---|---|
@@ -225,8 +225,7 @@ Batlló, Pedrera, Camp Nou, Hotel Arts, Santa Coloma de Gramenet), comparado con
 
 Visto y sin corregir todavía: semáforos de pórtico americano; escalones y astillas entre la plaza y la acera en la
 Rambla; parches en Glòries; costa en dientes de sierra en el Port Vell y el Litoral; muros ciegos y rocas en las
-laderas (Ronda de Dalt, Santa Coloma alta); el Pont de Can Peixauet con dos pórticos en vez de su mástil único con
-tirantes rojos.
+laderas (Ronda de Dalt); un puente atirantado con dos pórticos en vez de su mástil único con tirantes rojos.
 
 Césped de Plaça de Catalunya, lo que se sabe: `surface.paint_plazas` pinta en el servidor 8.573 muestras de césped
 en el bloque de la plaza (el proceso tiene la capa activada y encuentra los 27 céspedes), pero el terreno del juego
@@ -239,22 +238,22 @@ Semáforos: el único semáforo de columna de los recursos comunes del juego (`a
 el material `trafficlight-material`, no `instanced_trafficlight`, así que sus luces no se encenderían con la IA
 (`navgraph.lua` cambia el color de la instancia). Hace falta un modelo propio o adaptar ese.
 
-Rotondas: Plaça de Tetuan, Francesc Macià y tres de Santa Coloma encajan bien con sus calles (anillo, isleta, bordillos
-y alturas). La que falla es **Plaça de Monterrey**, donde el Pont de Can Peixauet llega a Barcelona: en la realidad es
+Rotondas: Plaça de Tetuan, Francesc Macià y tres de las afueras encajan bien con sus calles (anillo, isleta, bordillos
+y alturas). La que falla es **Plaça de Monterrey**, donde ese puente llega a Barcelona: en la realidad es
 una losa continua sobre la Ronda Litoral, que el mapa marca como túnel; Earth deja la ronda en zanja abierta y dibuja
 la plaza como tableros sueltos, porque Overture marca como puente solo algunos tramos del anillo (`w727309203`,
 `w531161678`...) y otros no (`w727309201`). Arreglarlo es cosa de la red de carreteras (rangos de nivel de un anillo y
 falsos túneles), no de la capa España.
 
-## Santa Coloma: precipicios falsos (tercera pasada, 22-12-2026)
+## Precipicios falsos en las laderas (tercera pasada, 22-12-2026)
 
-Comparado el terreno del juego con el MDT05 del IGN en 800 x 800 m alrededor de 41,4550, 2,2090: RMSE 6,3 m, y las
-calles del noreste hasta +28 m por encima, en líneas rectas (el terreno libre coincide). Una calle empinada de verdad,
-como el Carrer d'en Gaspar (13 %, 40 -> 66 m en 200 m), acababa contra una pared al llegar a la de abajo.
+Comparado el terreno del juego con el MDT05 del IGN en 800 x 800 m de una ladera junto a Barcelona: RMSE 6,3 m, y
+varias calles hasta +28 m por encima, en líneas rectas (el terreno libre coincide). Una calle empinada de verdad,
+(13 %, 40 -> 66 m en 200 m), acababa contra una pared al llegar a la de abajo.
 
-Causa: `grading.ramp_envelope`. Un cruce elevado 5 m en la Avinguda Pallaresa (41,4595, 2,2135) es un nodo «roto».
+Causa: `grading.ramp_envelope`. Un cruce elevado 5 m en la avenida de abajo es un nodo «roto».
 Desde él, el suelo de cada calle unida era la altura del nodo menos el 6 % de la distancia, y las calles con cuesta
-propia mayor del 12 % se rellenaban hasta esa línea. Así el ramal `w32474618` acababa a 67,1 m donde el suelo está a
+propia mayor del 12 % se rellenaban hasta esa línea. Así un ramal acababa a 67,1 m donde el suelo está a
 40,5. Lo confirma `BNE_RAMP_ENVELOPE=off`: el ramal se queda en 40,5. Las otras variables (`BNE_TUNNEL_BURY`,
 `BNE_GRADESEP`, `BNE_TUNNEL_CHAINS`) no cambian nada.
 
@@ -262,9 +261,9 @@ Arreglo (`BNE_RAMP_EXCESS`, `es` por defecto: solo en las celdas de España con 
 calle solo en su **exceso** sobre la altura propia de esa calle allí (su perfil antes de cualquier rampa), y lo reparte
 al 6 %. Una calle empinada conserva su pendiente y vuelve a su perfil a 5 / 0,06 = 83 m del cruce. Con `on` se aplica en
 todo el mundo; con `off`, como antes. Prueba: `test_ramp_envelope.SteepStreetExcessTest`; plan sin el juego: el ramal
-en 40,5 m (suelo 40,5) y el Carrer d'en Gaspar a +0,4 m. **En el juego** (`BNE_RAMP_EXCESS=on`), la misma rejilla de
+en 40,5 m (suelo 40,5) y la calle empinada a +0,4 m. **En el juego** (`BNE_RAMP_EXCESS=on`), la misma rejilla de
 800 x 800 m contra el MDT05: RMSE de 6,26 a 0,81 m, error medio de +2,42 a +0,21 m, puntos a más de 6 m de 829 a 4
-(quedan +9 m junto al Besòs, en 41,4565, 2,2055, sin mirar). La calle sube la ladera sin pared.
+(quedan +9 m junto al río, sin mirar). La calle sube la ladera sin pared.
 
 ## Pendiente de comprobar
 

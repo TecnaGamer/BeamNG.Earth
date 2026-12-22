@@ -34,9 +34,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Fixed
 - Spain: steep streets no longer end against a false cliff next to a raised junction. The ramp envelope filled a street that
-  really climbs (13 %) up to a 6 % line from the junction: 27 m over the ground at Santa Coloma de Gramenet. It now raises
+  really climbs (13 %) up to a 6 % line from the junction: 27 m over the ground on a hillside near Barcelona. It now raises
   each street only by the junction's excess over that street's own height (`BNE_RAMP_EXCESS`, `es` by default: Spain's
-  cells with the regional look on; `on` everywhere). In game, 800 x 800 m of Santa Coloma against IGN's MDT05: RMSE
+  cells with the regional look on; `on` everywhere). In game, 800 x 800 m there against IGN's MDT05: RMSE
   6.3 -> 0.8 m.
 - The credits overlay names the Spanish look's and the cadastre's sources where they were used (`bld:spain-es`,
   `bld:catastro-es`; needs the native module rebuilt).

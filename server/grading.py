@@ -9909,8 +9909,8 @@ def under_dip(d, depth, room=(math.inf, math.inf)):
 RAMP_ENVELOPE_ON = os.environ.get("BNE_RAMP_ENVELOPE", "on") != "off"
 # (BNE_RAMP_EXCESS) ramp_envelope raises a road round a raised node by the node's excess over that road's own height
 # there (its height before any ramp, the floor), tapered at RAMP_GRADE, and no more than before: a street that really
-# climbs faster than RAMP_GRADE is no longer filled up to a line at RAMP_GRADE from its top junction. Santa Coloma de
-# Gramenet (41.4578, 2.2101): Carrer d'en Gaspar climbs 13 % (40 -> 66 m in 200 m, IGN MDT05); a junction raised 5 m
+# climbs faster than RAMP_GRADE is no longer filled up to a line at RAMP_GRADE from its top junction. On a hillside
+# near Barcelona a street climbs 13 % (40 -> 66 m in 200 m, IGN MDT05); a junction raised 5 m
 # 300 m away spread through the steep streets round it and stood the foot of the hill 27 m over the ground, a cliff
 # where the streets meet the one below. "es" (the default): where the Spanish look is on (spainhouses.ON) and the cell
 # is in Spain; "on": everywhere; "off": as before.

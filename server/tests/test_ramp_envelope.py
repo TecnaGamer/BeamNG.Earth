@@ -98,7 +98,7 @@ if __name__ == "__main__":
 
 
 class SteepStreetExcessTest(unittest.TestCase):
-    """BNE_RAMP_EXCESS, Santa Coloma de Gramenet's Carrer d'en Gaspar: a street that really climbs 13 % up to a junction
+    """BNE_RAMP_EXCESS, a hillside street near Barcelona: one that really climbs 13 % up to a junction
     raised 5 m. Filled up to a line at RAMP_GRADE from the junction, the foot of the hill stood 26 m over the ground; by
     the junction's excess only, it rises 5 m at the junction and is back on its own profile within 5 / RAMP_GRADE."""
 
