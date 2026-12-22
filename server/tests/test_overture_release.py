@@ -75,6 +75,25 @@ class PickTest(unittest.TestCase):
         # (after a test's own gates open, before the folder goes: the picks' threads may still write the switch copy)
         self.addCleanup(lambda: [t.join(5) for t in threading.enumerate() if t.name.startswith("overture-pick")])
 
+    def test_catalogue_accepts_only_exact_child_links(self):
+        href = f"./{NEW}/catalog.json"
+        root = {"links": [None, {"rel": "child", "href": href + ".old"}, {"rel": "self", "href": href}]}
+        self.assertEqual(op.check_stac(NEW, stac_get(root=root)),
+                         (False, "not listed in Overture's STAC catalogue"))
+        root["links"].append({"rel": "child", "href": href})
+        self.assertEqual(op.check_stac(NEW, stac_get(root=root)), (True, op.SUPPORTED_SCHEMAS[0]))
+        with self.assertRaisesRegex(op.Unreachable, "unreadable"):
+            op.check_stac(NEW, stac_get(root={"links": None}))
+
+    def test_deadline_includes_exact_timestamp_without_waiting_past_it(self):
+        p = op.Pick(self.cache, environ={op.RELEASE_ENV: NEW}, clock=lambda: 15.0, deadline_s=0)
+        thread = mock.Mock()
+        result = (NEW, "ready")
+        self.assertEqual(p._ready(thread, [(result, 15.0)]), result)
+        thread.join.assert_called_once_with(0.0)
+        self.assertIsNone(p._ready(None, [(result, 15.01)]))
+        self.assertIsNone(p._ready(None, [(None, 14.0)]))
+
     def test_switch_off_is_the_build_s_own(self):
         p = pick(self.cache, stac_get(switch={"imagery": {}}))
         self.assertEqual(p.release(), op.RELEASE)
@@ -594,6 +613,29 @@ class SessionPrepTest(unittest.TestCase):
 
 class SwitchCapTest(unittest.TestCase):
     BIG = {"overture": {"release": NEW}, "pad": "x" * (op.SWITCH_MAX_BYTES + 10)}
+
+    def test_exact_limit_and_unrelated_temporary_file(self):
+        body = b'{"radar":{"clouds":true}}'.ljust(op.SWITCH_MAX_BYTES, b" ")
+        self.assertTrue(op.radar_clouds(op.parse_switch(bytearray(body))))
+        self.assertIsNone(op.parse_switch(body + b" "))
+        with tempfile.TemporaryDirectory() as cache:
+            path = Path(cache, "cdn.json")
+            path.write_bytes(body)
+            self.assertTrue(op.radar_clouds(op.read_switch_file(path)))
+            other = Path(f"{path}.{os.getpid()}.{threading.get_ident()}.tmp")
+            other.write_bytes(b"another writer")
+            op.keep_switch(path, {"overture": {"release": NEW}})
+            self.assertEqual(op.read_switch_file(path), {"overture": {"release": NEW}})
+            self.assertEqual(other.read_bytes(), b"another writer")
+            self.assertEqual(set(Path(cache).iterdir()), {path, other})
+
+    def test_failed_replacement_leaves_no_temporary_file(self):
+        with tempfile.TemporaryDirectory() as cache:
+            target = Path(cache, "cdn.json")
+            target.mkdir()
+            op.keep_switch(target, {"overture": {"release": NEW}})
+            self.assertTrue(target.is_dir())
+            self.assertEqual(list(Path(cache).iterdir()), [target])
 
     def test_oversized_switch_from_the_net_is_no_answer(self):
         with tempfile.TemporaryDirectory() as cache:
