@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- A street mapped right over a tunnel's open ramp should no longer leave a ridge across the ramp's lanes before the entrance, such as at the Holland Tunnel. Measured offline; not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
