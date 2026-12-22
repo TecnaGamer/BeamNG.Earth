@@ -1,6 +1,7 @@
 //! A bounded job window on a pinned release's processed elevation cache.
 //! The session owner supplies a root specific to the release and filters.
 //! Endpoint sessions that require an answer ledger must skip this source.
+mod local;
 pub mod terrain;
 
 use earth_world::terrain::resident::{Error, TileSource, Tiles};
@@ -15,6 +16,10 @@ use std::{
 /// sampling must all use this same mapping.
 pub trait Roots: Sync {
     fn directory(&self, zoom: u32, x: i64, y: i64) -> &Path;
+    /// Only a release-aware implementation may provide original rasters.
+    fn raw_directory(&self, _zoom: u32, _x: i64, _y: i64) -> Option<&Path> {
+        None
+    }
 }
 
 impl Roots for Path {
@@ -30,7 +35,8 @@ impl Roots for PathBuf {
 }
 
 struct Cached {
-    path: PathBuf,
+    files: local::Files,
+    zoom: u32,
     now: f64,
     pixels: OnceLock<Option<Vec<f32>>>,
 }
@@ -38,7 +44,7 @@ struct Cached {
 impl TileSource for Cached {
     fn heights(&self) -> Option<&[f32]> {
         self.pixels
-            .get_or_init(|| earth_float_cache::read_tile(&self.path, 512, self.now, 30. * 86400.))
+            .get_or_init(|| self.files.read(self.now)?.decode(self.zoom))
             .as_deref()
     }
 }
@@ -85,7 +91,6 @@ impl Window {
             return Err(Error::InvalidTile);
         }
         let n = 1i64 << zoom;
-        let zoom_dir = zoom.to_string();
         let mut entries = BTreeMap::new();
         for (x, y) in cells {
             if !(0..n).contains(&x) || !(0..n).contains(&y) {
@@ -97,11 +102,8 @@ impl Window {
                     return Err(Error::InvalidGrid);
                 }
                 e.insert(Cached {
-                    path: root
-                        .directory(zoom, x, y)
-                        .join(&zoom_dir)
-                        .join(x.to_string())
-                        .join(format!("{y}.f32z")),
+                    files: local::Files::new(root, zoom, x, y),
+                    zoom,
                     now,
                     pixels: OnceLock::new(),
                 });

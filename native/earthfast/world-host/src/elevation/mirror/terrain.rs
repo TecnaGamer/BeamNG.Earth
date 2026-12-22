@@ -1,5 +1,6 @@
 //! Stream the survey and a raw physics block from a pinned processed cache.
 //! Each grid is projected once. A miss invalidates the entire job.
+use super::local::{Body, Files};
 use earth_world::terrain::{
     anchor::Anchor,
     resident::{Block, Error, TileLookup, Tiles, Window},
@@ -29,18 +30,13 @@ pub const WINDOW_MIB: usize = 14;
 /// timestamp and size. Revalidate before using a single cached sample.
 #[derive(Default)]
 struct Sources {
-    tiles: BTreeMap<(i64, i64), Vec<u8>>,
+    tiles: BTreeMap<(i64, i64), Body>,
     bytes: usize,
     overflow: bool,
 }
 
-fn read(root: &dyn super::Roots, zoom: u32, x: i64, y: i64, now: f64) -> Option<Vec<u8>> {
-    let path = root
-        .directory(zoom, x, y)
-        .join(zoom.to_string())
-        .join(x.to_string())
-        .join(format!("{y}.f32z"));
-    earth_float_cache::read_encoded_tile(&path, 512, now, 30. * 86400.)
+fn read(root: &dyn super::Roots, zoom: u32, x: i64, y: i64, now: f64) -> Option<Body> {
+    Files::new(root, zoom, x, y).read(now)
 }
 
 impl Sources {
@@ -52,10 +48,10 @@ impl Sources {
 
     fn decode(&mut self, pass: &Pass<'_>, zoom: u32, x: i64, y: i64) -> Option<Vec<f32>> {
         if let Some(bytes) = self.tiles.get(&(x, y)) {
-            return earth_float_cache::unpack(bytes).ok();
+            return bytes.decode(zoom);
         }
         let bytes = read(pass.root, zoom, x, y, pass.now)?;
-        let pixels = earth_float_cache::unpack(&bytes).ok()?;
+        let pixels = bytes.decode(zoom)?;
         if self.tiles.len() >= MAX_INPUTS || self.bytes + bytes.capacity() > 3 * MIB {
             self.overflow = true;
         } else {
@@ -99,7 +95,7 @@ impl TileLookup for Pass<'_> {
                 if let Some(sources) = &self.sources {
                     sources.lock().ok()?.decode(self, zoom, x, y)
                 } else {
-                    earth_float_cache::unpack(&read(self.root, zoom, x, y, self.now)?).ok()
+                    read(self.root, zoom, x, y, self.now)?.decode(zoom)
                 }
             })
             .as_deref()
@@ -350,6 +346,40 @@ mod tests {
             read(&cache, &other, 64., &mut reuse),
             Err(Error::Missing { zoom: 14, .. })
         ));
+        // A new processed file must supersede a retained original even
+        // when the next move would otherwise reuse every height.
+        struct Both(std::path::PathBuf);
+        impl crate::elevation::mirror::Roots for Both {
+            fn directory(&self, _: u32, _: i64, _: i64) -> &std::path::Path {
+                &self.0
+            }
+            fn raw_directory(&self, _: u32, _: i64, _: i64) -> Option<&std::path::Path> {
+                Some(&self.0)
+            }
+        }
+        let both = Both(root.clone());
+        let cache = Cache {
+            root: &both,
+            ..cache
+        };
+        let mut raster = Vec::new();
+        let mut encoder = png::Encoder::new(&mut raster, 512, 512);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[133, 219, 0].repeat(512 * 512))
+            .unwrap();
+        fs::write(old.with_extension("webp"), raster).unwrap();
+        let raw = read(&cache, &other, 64., &mut reuse).unwrap();
+        assert_eq!(raw.samples(), got.samples());
+        read(&cache, &other, 64., &mut reuse).unwrap();
+        assert_eq!(reuse.window.reused(), 64);
+        fs::write(&old, &original).unwrap();
+        let processed = read(&cache, &other, 64., &mut reuse).unwrap();
+        assert_eq!(reuse.window.reused(), 0);
+        assert_eq!(processed.samples(), moved.samples());
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -76,6 +76,9 @@ fn switch_release(path: &Path) -> Option<String> {
 pub(super) struct Layout {
     base: PathBuf,
     hk: Option<PathBuf>,
+    original: Option<PathBuf>,
+    canada_bias: bool,
+    canada_fine: bool,
 }
 
 impl Layout {
@@ -101,6 +104,9 @@ impl Layout {
             Self {
                 base: root.into(),
                 hk: None,
+                original: None,
+                canada_bias: false,
+                canada_fine: false,
             }
         } else {
             if text("BNGE_DEM_MIRROR_ZSTD")?.as_deref() == Some("0")
@@ -138,11 +144,24 @@ impl Layout {
                 .join(namespace(release));
             Self {
                 base: dir.join(format!("g1{suffix}")),
+                original: Some(
+                    std::path::absolute(cache)?
+                        .join("dem/mapterhorn")
+                        .join(release_dir(release)),
+                ),
+                canada_bias: hr,
+                canada_fine: !suffix.is_empty(),
                 hk: (text("BNE_HKDTM")?.as_deref() != Some("off"))
                     .then(|| dir.join(format!("g1h{suffix}"))),
             }
         };
-        if !layout.base.is_absolute() || !layout.base.join("10").is_dir() {
+        if !layout.base.is_absolute()
+            || !(layout.base.join("10").is_dir()
+                || layout
+                    .original
+                    .as_ref()
+                    .is_some_and(|p| p.join("10").is_dir()))
+        {
             return Err(invalid(
                 "the selected elevation directory must be absolute and contain the zoom 10 survey",
             ));
@@ -151,7 +170,48 @@ impl Layout {
     }
 }
 
+// mtrelease.release_dir escapes capitals and a terminal dot so distinct
+// pins remain distinct on case-insensitive Windows filesystems.
+fn release_dir(pin: &str) -> String {
+    use std::fmt::Write;
+    let mut dir = String::with_capacity(pin.len());
+    for (i, b) in pin.bytes().enumerate() {
+        if b.is_ascii_uppercase() || (b == b'.' && i + 1 == pin.len()) {
+            write!(dir, "%{b:02X}").unwrap();
+        } else {
+            dir.push(char::from(b));
+        }
+    }
+    dir
+}
+
 impl Roots for Layout {
+    fn raw_directory(&self, z: u32, x: i64, y: i64) -> Option<&Path> {
+        let raw = self.original.as_deref()?;
+        if z == 10 {
+            return Some(raw);
+        }
+        if !(13..=16).contains(&z) || self.directory(z, x, y) != self.base {
+            return None;
+        }
+        // Conservative coverage enclosing Canadian HRDEM and BC lidar.
+        // Do not publish raw elevations where regional bias or a fine
+        // correction could be needed, even when those files are absent.
+        let n = 1_i64 << z;
+        let canada =
+            (x + 1) * 10 > n && x * 100 < 36 * n && y * 100 < 39 * n && (y + 1) * 100 > 24 * n;
+        if canada
+            && (if z < 15 {
+                self.canada_bias
+            } else {
+                self.canada_fine
+            })
+        {
+            return None;
+        }
+        Some(raw)
+    }
+
     fn directory(&self, z: u32, x: i64, y: i64) -> &Path {
         // hkdtm.covers uses strict overlap with the SAR bounds
         // (22.13,113.82)..(22.57,114.45) starting at z15. These are
@@ -197,6 +257,9 @@ mod tests {
         let roots = Layout {
             base: "normal".into(),
             hk: Some("regional".into()),
+            original: Some("raw".into()),
+            canada_bias: true,
+            canada_fine: true,
         };
         for (z, w, e, n, s) in [
             (15, 26744, 26801, 14274, 14317),
@@ -214,6 +277,16 @@ mod tests {
             }
         }
         assert_eq!(roots.directory(14, 13385, 7150), Path::new("normal"));
+        assert_eq!(release_dir("12A."), "12%41%2E");
+        assert_eq!(release_dir("1A.b-C"), "1%41.b-%43");
+        assert!(roots.raw_directory(15, 26769, 14300).is_none());
+        assert!(roots.raw_directory(13, 1310, 2803).is_none());
+        assert!(roots.raw_directory(16, 10480, 22424).is_none());
+        assert!(roots.raw_directory(12, 2048, 2048).is_none());
+        assert_eq!(
+            roots.raw_directory(16, 32768, 32768),
+            Some(Path::new("raw"))
+        );
     }
 
     #[test]
