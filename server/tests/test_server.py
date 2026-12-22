@@ -1655,6 +1655,24 @@ class FlagsTest(unittest.TestCase):
 
 
 class AnchorQTest(unittest.TestCase):
+    def test_survey_relief_matches_overlapping_windows(self):
+        import earthfast
+
+        self.assertEqual(earthfast.SURVEY_RELIEF_ABI, 1)
+        a = np.random.default_rng(1149).normal(size=(23, 19))
+        for grid in (a, a.T, a[::-1, ::2]):
+            for k in (1, 2, 9, min(grid.shape)):
+                windows = np.lib.stride_tricks.sliding_window_view(grid, (k, k))
+                relief = np.ptp(windows, axis=(2, 3))
+                for p in (0., 17., 50., 95., 100.):
+                    self.assertEqual(earthfast.survey_relief(grid, k, p), np.percentile(relief, p))
+        with self.assertRaises(ValueError):
+            earthfast.survey_relief(a, 20, 95.)
+        a[-1, -1] = np.nan
+        self.assertTrue(math.isnan(earthfast.survey_relief(a, 9, 95.)))
+        a[-1, -1] = np.inf
+        self.assertTrue(math.isnan(earthfast.survey_relief(a, 9, 100.)))
+
     def test_survey_q(self):
         import geodesy
 

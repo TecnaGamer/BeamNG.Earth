@@ -1334,8 +1334,10 @@ def survey_q(frame, dem, block_m=BLOCK_SURVEY_M):
     xs = np.linspace(-SURVEY_HALF, SURVEY_HALF, SURVEY_N)
     u = heightmap.surface_u(frame, lambda la, lo: dem.sample(la, lo, SURVEY_ZOOM), xs, xs)
     k = max(2, min(len(xs), int(math.floor(SURVEY_WINDOW * block_m / (xs[1] - xs[0]) + 1e-9)) + 1))
-    win = np.lib.stride_tricks.sliding_window_view(u, (k, k))
-    return heightmap.block_q(float(np.percentile(win.max(axis=(2, 3)) - win.min(axis=(2, 3)), SURVEY_PERCENTILE)))
+    fast.require(703, "anchor height survey")
+    if getattr(fast._ef, "SURVEY_RELIEF_ABI", None) != 1:
+        raise fast.NativeMissing(f"anchor survey needs SURVEY_RELIEF_ABI 1: {fast.REBUILD}")
+    return heightmap.block_q(fast._ef.survey_relief(np.asarray(u, np.float64), k, SURVEY_PERCENTILE))
 
 
 def game_running(at_start=True):
