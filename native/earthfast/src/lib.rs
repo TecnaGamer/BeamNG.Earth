@@ -48,6 +48,7 @@ mod roofs;
 mod onewayjoin;
 mod osmrows;
 mod textcol;
+mod pages;
 mod osmjoin;
 mod lanesjoin;
 mod domes;
@@ -7173,6 +7174,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railbeds::rail_join_beds, m)?)?;
     // 209: railbeds (railprofile.smooth / join_beds: a node window's ground beds smoothed and its switches joined, in
     // one call each; that branch's 206)
+    pages::register(m)?;
     m.add_function(wrap_pyfunction!(osmtagshards::otg_decode, m)?)?;
     // 210: osmtagshards (otg_decode: a tile of the weekly OSM road tag shards, tools/build_osm_tag_shards.py,
     // server/osmtagshards.py; that branch's 207)
