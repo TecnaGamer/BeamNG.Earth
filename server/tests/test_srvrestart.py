@@ -1817,6 +1817,22 @@ class Round16CliffPublicationTest(unittest.TestCase):
         own, _, _ = self.capture({}, dict(self.CHOICE))
         self.assertEqual(own.textures, "bundled", "cliffs off: the defaults")
 
+    def test_offline_installer_does_not_change_the_shared_frozen_env(self):
+        import cliffsettings
+        import install
+        import launcher
+        frozen = {cliffsettings.CHOICES_ENV: "{}"}
+        served = types.SimpleNamespace(profile="/profile", args=types.SimpleNamespace(offline=True))
+        with mock.patch.object(launcher, "start_settings", return_value=(self.CHOICE, True, "checked")) as read, \
+                mock.patch.object(launcher, "server_base_env", return_value={}), \
+                mock.patch.object(install, "freeze_cliff_choice", return_value=frozen) as freeze:
+            view, installer = launcher.first_start("/mod", served)
+        read.assert_called_once_with("/profile")
+        freeze.assert_called_once_with("/mod", self.CHOICE, env={})
+        self.assertEqual(view, (self.CHOICE, True, "checked", "{}"))
+        self.assertEqual(installer[launcher.PREP_OFFLINE_ENV], "1")
+        self.assertNotIn(launcher.PREP_OFFLINE_ENV, frozen)
+
     def launch_first(self, freeze_fails):
         """launcher.first_start then the first start_server with its read; freeze_fails: the calls of
         cliffsettings.frozen_env (1-based) that raise. (child env, preparation env, installer env, freezes)"""
