@@ -51,8 +51,32 @@ impl Backend for Fixture {
     fn reset_traffic(&mut self, _: u64) {
         self.resets += 1;
     }
-    fn request(&mut self, r: Request<'_>) {
+    fn request(&mut self, mut r: Request<'_>) {
         self.requests += 1;
+        if r.kind == "commit_anchor" {
+            let id = r.msg["anchorId"].as_u64().unwrap();
+            r.client.activate(
+                &r.resources.anchors,
+                id,
+                None,
+                &mut Vec::<(u64, (), _)>::new(),
+            );
+            return;
+        }
+        if r.try_map_view(&self.info, 16, |id, plan, anchor| {
+            assert!(plan.view);
+            assert_eq!(id, 2);
+            assert_eq!(
+                anchor
+                    .quantum(|| panic!("view requested elevation"), || false)
+                    .unwrap(),
+                1. / 32.
+            );
+        })
+        .unwrap()
+        {
+            return;
+        }
         if r.kind == "prepare_anchor" {
             assert_eq!(r.route.unwrap().handler, "prepare_anchor");
             assert!(r.resources.leases.sent(r.id, 2, 7));
@@ -629,4 +653,53 @@ fn another_connections_cutoff_respects_held_frames_and_replacement() {
     assert_eq!(host.retire_anchors([2].into()), [1, 3]);
     assert_eq!(host.retire_anchors(Default::default()), [2]);
     assert!(!host.service().resources.anchors.needs_retry());
+}
+
+#[test]
+fn map_preparation_replies_without_a_terrain_job_and_pins_until_commit() {
+    let mut host = server();
+    let anchors = &mut host.service_mut().resources.anchors;
+    let (id, _) = anchors
+        .begin(earth_world::terrain::anchor::Anchor::new(
+            0., 0., 64, 16, 1024.,
+        ))
+        .unwrap();
+    assert!(anchors.publish(id));
+    let mut a = connect(&host);
+    hello(&mut host, &mut a, full());
+    send(&mut a, &json!({"type":"commit_anchor","anchorId":id}));
+    send(
+        &mut a,
+        &json!({"type":"prepare_anchor","purpose":"view","requestId":4,"lat":92.,"lon":1.0}),
+    );
+    until(&mut host, |f| f.requests == 2);
+    let read = |sock: &mut TcpStream| {
+        String::from_utf8(frame::read_frame(sock).unwrap().unwrap()).unwrap()
+    };
+    assert_eq!(
+        read(&mut a),
+        r#"{"type":"anchor_progress","requestId":4,"stage":"preparing","elapsed":0.0}"#
+    );
+    assert_eq!(
+        read(&mut a),
+        r#"{"type":"anchor_error","requestId":4,"error":"invalid lat/lon/cx/cy"}"#
+    );
+    send(
+        &mut a,
+        &json!({"type":"prepare_anchor","purpose":"view","requestId":5,"lat":45.,"lon":181.0}),
+    );
+    until(&mut host, |f| f.requests == 3);
+    assert_eq!(
+        read(&mut a),
+        r#"{"type":"anchor_progress","requestId":5,"stage":"preparing","elapsed":0.0}"#
+    );
+    assert_eq!(
+        read(&mut a),
+        r#"{"type":"anchor_ready","requestId":5,"anchorId":2,"lat":45.0,"lon":-179.0,"groundZ":null,"floorZ":null,"terrain":null,"provisional":false,"view":true}"#
+    );
+    host.service_mut().resources.anchors.due(3);
+    assert!(host.retire_anchors(Default::default()).is_empty());
+    send(&mut a, &json!({"type":"commit_anchor","anchorId":2}));
+    until(&mut host, |f| f.requests == 4);
+    assert_eq!(host.retire_anchors(Default::default()), [1]);
 }

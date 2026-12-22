@@ -115,7 +115,7 @@ impl<B: Backend> Server<World<B>> {
         }
         for socket in self.clients.values() {
             busy.extend(socket.session.active);
-            busy.extend(socket.session.anchor_pins.iter().copied());
+            busy.extend(socket.session.preparations.pins());
         }
         r.anchors.retire(&r.leases.held_anchors().collect(), busy)
     }
@@ -147,6 +147,34 @@ mod tests {
         assert_eq!(a.retire(&BTreeSet::new(), BTreeSet::new()), [first]);
         assert!(!a.needs_retry());
         assert!(a.publish(second));
+    }
+
+    #[test]
+    fn preparation_pin_hands_off_to_active_without_a_retirement_gap() {
+        let mut a = Anchors::default();
+        let mut client = Client::default();
+        let seq = client.preparations.begin().unwrap();
+        let (view, _) = begin(&mut a);
+        assert!(client.preparations.pin(seq, view));
+        assert!(a.publish(view));
+        client.preparations.end(seq, true);
+        let (other, _) = begin(&mut a);
+        assert!(a.publish(other));
+        a.due(other);
+        let retire = |a: &mut Anchors, c: &Client| {
+            a.retire(
+                &BTreeSet::new(),
+                c.preparations.pins().chain(c.active).collect(),
+            )
+        };
+        assert!(retire(&mut a, &client).is_empty());
+        client.active = Some(view);
+        client.preparations.commit_unpin(view);
+        assert!(client.preparations.pins().next().is_none());
+        assert!(retire(&mut a, &client).is_empty());
+        client.active = Some(other);
+        assert_eq!(retire(&mut a, &client), [view]);
+        assert!(!a.needs_retry());
     }
 
     #[test]

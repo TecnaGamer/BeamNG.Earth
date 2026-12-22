@@ -7,6 +7,8 @@ use super::{
 use crate::geodesy::Frame;
 use std::sync::{Mutex, OnceLock};
 
+pub const VIEW_QUANTUM: f64 = 1.0 / 32.0;
+
 pub struct Anchor {
     frame: Frame,
     zooms: Zooms,
@@ -24,6 +26,14 @@ impl Anchor {
             quantum: OnceLock::new(),
             survey: Mutex::new(()),
         }
+    }
+
+    /// A view-only anchor never hosts a driveable terrain block. Its
+    /// fixed quantum lets the far field start without a relief survey.
+    pub fn view(lat: f64, lon: f64, cells: u32, fine: u32, block_m: f64) -> Self {
+        let mut anchor = Self::new(lat, lon, cells, fine, block_m);
+        anchor.quantum = OnceLock::from(VIEW_QUANTUM);
+        anchor
     }
 
     pub fn frame(&self) -> &Frame {

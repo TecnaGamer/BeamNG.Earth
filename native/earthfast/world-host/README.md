@@ -36,6 +36,14 @@ Call `enable_ground` before accepting clients, passing the worker budget, `World
 
 The processed cache provider `elevation::mirror::points` budgets all touched tiles before disk reads. A miss, unsupported polar sample or coverage exceeding the budget must be handled by the caller. Never replace missing data with sea level. Loopback tests cover the dateline, stale sessions, concurrent clients and a slow provider. They exercise the native host without the Python extension. A complete live world backend and release integration are still in development.
 
+## Map views and anchor changes
+
+Call `Request::try_map_view` before queueing terrain. With an active car and a view request it validates the position, replies with progress, and prepares a map frame with a fixed height step of 1/32 metre. The callback can queue background work such as a horizon grid. It must return promptly. A first join still needs terrain. A false result leaves that work to the backend.
+
+For other preparations, pair a connection ID with the sequence from `Preparations::begin`. Parse the request with `prepare::parse`, reserve an anchor, then pin the ID before publishing. Call `end` on every exit. Pass true only when the transport accepted the ready reply. An older worker finishing late cannot unpin the latest reply.
+
+Pass the visible footprints and first block to `Client::activate` at commit. It moves the player, camera and footprints to the new frame before releasing the preparation pin. A player outside the first block moves to its centre with zero velocity. The backend still owns file cleanup, job scheduling, load priority and the game notification.
+
 ## Dependency review
 
 The normal Cargo dependency trees for x86-64 Linux GNU and Windows MSVC contain no interpreter or binding crate. Inspect each target using `cargo tree --locked --edges normal --target TARGET` in this directory. The host lockfile uses the same package versions and checksums as the integrated server workspace. The dependency purposes are as follows.

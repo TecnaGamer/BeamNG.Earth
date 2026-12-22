@@ -1,8 +1,12 @@
 //! Common game-facing state for the native world services. Resource ownership
 //! changes immediately on the host thread, prior to the next service call.
 pub mod anchors;
+pub mod handoff;
 pub mod maintenance;
 mod notices;
+pub mod prepare;
+pub mod preparations;
+mod view;
 mod welcome;
 use crate::{
     leases::Registry,
@@ -55,7 +59,8 @@ pub struct Client {
     pub network_note: String,
     pub last_status: String,
     pub active: Option<u64>,
-    pub anchor_pins: BTreeSet<u64>,
+    pub view: handoff::View,
+    pub preparations: preparations::Preparations,
     sessions: BTreeSet<String>,
 }
 

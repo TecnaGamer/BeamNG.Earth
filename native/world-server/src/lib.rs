@@ -6,6 +6,7 @@ pub mod geodesy;
 pub mod host;
 pub mod membudget;
 pub mod placement;
+pub mod rebase;
 pub mod server_flags;
 pub mod staging;
 pub mod startup;
