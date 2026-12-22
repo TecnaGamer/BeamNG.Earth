@@ -377,6 +377,13 @@ def _outward(c):
     return np.array([-ui[1], ui[0]]), -np.array([-uj[1], uj[0]])
 
 
+def edge_normals(c):
+    """Outward normals along the pavement edge, square to the straight road edges at the joins."""
+    normals = np.array(c["inward"], np.float64)
+    normals[0], normals[-1] = _outward(c)
+    return normals
+
+
 def _decal_line(c):
     """The gravel edge decal's centre line along a corner's arc (as roads.extras puts it beside a straight edge: the road
     on the right of its direction)."""
@@ -411,12 +418,14 @@ def _cut_decal(piece, blockers):
     return roads.cut_outside(piece, blockers, 0.5)
 
 
-def tile(rows, box, draw_pavement, country=None, left_hand=False, rings=(), no_decal=(), exact=None):
+def tile(rows, box, draw_pavement, country=None, left_hand=False, rings=(), no_decal=(), exact=None,
+         kerb_sides=(), kerb_corners=None):
     """(chunks, cuts) of a road tile: the corners' fill polygons (draw_pavement: the roads are meshes, not painted into
     the ground; each corner by the tile its arc's middle is in, exact (x0, y0, x1, y1)), the gravel edge decal along each
     arc and, where both roads have edge lines, the curved edge line, clipped to box; cuts {(fid, side): [(node xy, u,
     t)]}: the straight edge lines and decals of those road sides end at the tangents (junctions.apply_cuts). rows: the
-    tile's roads [(fid, spec, pts (k, 3), lon)]; no_decal: fids whose edges have no gravel decal (parking aisles)."""
+    tile's roads [(fid, spec, pts (k, 3), lon)]; no_decal: fids whose edges have no gravel decal (parking aisles).
+    kerb_corners collects corners with a kerbed approach so the kerb can follow the same pavement edge."""
     import roads
     import markings
     chunks, cuts = [], {}
@@ -431,6 +440,8 @@ def tile(rows, box, draw_pavement, country=None, left_hand=False, rings=(), no_d
         sides = c["road_sides"]
         for side, cut in zip(sides, c["edge_cuts"]):
             cuts.setdefault(side, []).append(cut)       # (every corner's: its cut reaches past its arc)
+        if kerb_corners is not None and any(side in kerb_sides for side in sides):
+            kerb_corners.append(c)
         polys = polygons(c)
         arc = np.array(c["arc"], np.float64)
         allp = np.vstack([arc] + polys)
@@ -443,7 +454,7 @@ def tile(rows, box, draw_pavement, country=None, left_hand=False, rings=(), no_d
             for p in polys:
                 chunks.append({"m": look["m"], "w": 0.0, "tl": look["tl"], "p": look["p"],
                                "poly": [[round(float(v), 3) for v in q] for q in p], "n": []})
-        if not any(fid in no_decal for fid, _ in sides):
+        if not all(side in kerb_sides for side in sides) and not any(fid in no_decal for fid, _ in sides):
             # (as the straight decals: none where another carriageway is near; the roads at this junction not counted,
             # the arc keeps off them, and a through road split at the node had its other half wipe the arc)
             X = c["edge_cuts"][0][0]

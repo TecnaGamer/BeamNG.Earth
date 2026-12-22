@@ -4021,6 +4021,8 @@ def _specs_from(data, n):
 SIDEWALK_TAG = {"both": (1, -1), "left": (1,), "right": (-1,), "no": (), "none": (), "separate": ()}
 SEPARATE_KERB_W = 0.30
 RESIDENTIAL_KERB_CLASSES = {"residential", "living_street"}
+AU_SUBURBAN_KERB_CLASSES = RESIDENTIAL_KERB_CLASSES | {"unclassified"}
+AU_SUBURBAN_KERB_H = 0.10
 
 
 def _separate_walk_sides(feats, i, default=(), explicit_only=False):
@@ -4044,6 +4046,23 @@ def _separate_walk_sides(feats, i, default=(), explicit_only=False):
              for side, override in zip((1, -1), overrides)]
     return (tuple(side for side, tag in sides if tag == "yes"),
             tuple(side for side, tag in sides if tag == "separate"))
+
+
+def _au_kerb_only_sides(spec, feats, i, left_hand):
+    """Australian suburban kerbs and separately mapped footways are independent on each side."""
+    attached = set(walk_sides(spec, left_hand)) if has_sidewalks(spec) else set()
+    if spec.street is not None:
+        attached = {side for side, _ in spec.street.walks()}
+    xsec = feats.attrs.get("osm_xsec")
+    tags = (xsec[i] if xsec is not None else None) or {}
+
+    def value(key):
+        col = feats.attrs.get("osm_" + key.replace(":", "_"))
+        return (col[i] if col is not None else None) or tags.get(key)
+
+    common = value("kerb:both") or value("kerb")
+    return tuple(side for side, key in ((1, "kerb:left"), (-1, "kerb:right"))
+                 if side not in attached and (value(key) or common) not in {"no", "flush"})
 
 
 
@@ -7326,7 +7345,10 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     if kind not in BUILT:
         return out
     for side in kerb_sides:
-        out.append(({**SIDEWALK, "side": side, "kerb_only": True}, SEPARATE_KERB_W,
+        look = {**SIDEWALK, "side": side, "kerb_only": True}
+        if country == "AU":
+            look["h"] = AU_SUBURBAN_KERB_H
+        out.append((look, SEPARATE_KERB_W,
                     offset_polyline(pts, side * (wv / 2 + SEPARATE_KERB_W / 2))))
     street = getattr(spec, "street", None)
     if street is not None or has_sidewalks(spec):
@@ -7945,7 +7967,7 @@ def _drape_walks_v2(frame, elev, walks, ground):
             wk["_v2"] = roll
             probe_xy.append(arc[:, :2])
             probe_n.append(np.asarray(c["inward"], np.float64)[:, :2])
-            probe_toe.append(np.full(len(arc), 2.5 + WALK_V2_TOE_M))
+            probe_toe.append(np.full(len(arc), float(wk.get("w", SIDEWALK["w"])) + WALK_V2_TOE_M))
             h0, lo, hi = nominal(wk, roll)
             wv.append(np.full(len(arc), np.nan))
             extra.append(arc[:, :2])
@@ -16446,14 +16468,46 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     # stood across the asphalt between the stall rows, Canton, 2026-10-28)
     lot_aisles = {fid for fid, (f, i, sp) in seen.items()
                   if sp.kind == "paved" and _rule_value(f.rules.get("subclass"), i) == "parking_aisle"}
+    kerbs_by_road = {}
+    for fid, spec, _, _ in roads:
+        if fid not in seen or fid in jinternal:
+            continue
+        f, i = seen[fid][:2]
+        suburban = spec.urban and spec.kind == "paved" and not has_median(spec)
+        if line_country == "AU" and suburban and spec.cls in AU_SUBURBAN_KERB_CLASSES:
+            kerbs_by_road[fid] = _au_kerb_only_sides(spec, f, i, left_hand)
+        elif spec.cls in RESIDENTIAL_KERB_CLASSES:
+            kerbs_by_road[fid] = _separate_walk_sides(f, i)[1]
+    au_kerb_sides = {(fid, side) for fid, sides in kerbs_by_road.items() for side in sides
+                     if (fid, side) not in inner} if walks is not None and line_country == "AU" else set()
     # rounded corners where curbless paved roads meet (roadcorners.py, from PR #363): their fills when the roads are
     # meshes (else painted into the ground: surface.py), the gravel edge decal along each arc and a curved edge line
     # where both roads have them; corner_cuts end those road sides' straight edge lines and decals at the tangents
     import roadcorners
+    kerb_corners = []
     corner_chunks, corner_cuts = roadcorners.tile(
         roads, box, not ROADS_IN_GROUND, line_country, left_hand,
-        rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=lot_aisles, exact=wexact)
+        rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=lot_aisles, exact=wexact,
+        kerb_sides=au_kerb_sides, kerb_corners=kerb_corners if au_kerb_sides else None)
     chunks.extend(corner_chunks)
+    kerb_cuts, kerb_tangents = {}, {}
+    for c in kerb_corners:
+        sides = c["road_sides"]
+        for key, cut in zip(sides, c["edge_cuts"]):
+            if key in au_kerb_sides:
+                kerb_cuts.setdefault(key, []).append(cut)
+        if not all(key in au_kerb_sides for key in sides):
+            continue
+        arc = np.asarray(c["arc"], np.float64)
+        normals = roadcorners.edge_normals(c)
+        for key, i in zip(sides, (0, -1)):
+            kerb_tangents.setdefault(key, []).append((arc[i, :2], normals[i]))
+        back = arc.copy()
+        back[:, :2] += SEPARATE_KERB_W * normals
+        both_edges = np.vstack((arc, back))
+        if skin_own(*arc[len(arc) // 2, :2]) or (sm and _sw_v2() and _box_meets(both_edges, wexact)):
+            corner = {"arc": arc.copy(), "inward": normals, "outer": back[::-1].tolist(), "road_sides": sides}
+            walks.append({"corner": corner, "kerb_only": True, "h": AU_SUBURBAN_KERB_H, "w": SEPARATE_KERB_W})
     import drivefeat
     circle_cuts = []
     if drivefeat.ENDS:
@@ -16525,9 +16579,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 sh = shift_at(ls, slo, sla)
         import lanesections
         phase = lanesections.phase(*seen[fid][:2]) if fid in seen else 0.
-        kerb_sides = ()
-        if fid in seen and spec.cls in RESIDENTIAL_KERB_CLASSES:
-            kerb_sides = _separate_walk_sides(*seen[fid][:2])[1]
+        kerb_sides = kerbs_by_road.get(fid, ())
         ex = extras(spec, pts, lon, left_hand, line_country, lane_tags(*seen[fid][:2]) if fid in seen else None, ws,
                     sh, defer_dashes=True, phase=phase, kerb_sides=kerb_sides
                     ) if fid not in jinternal or fid in whole else []    # inside a junction: none
@@ -16617,7 +16669,10 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 wb = wb + path_cuts
                 # whole runs near the tile first (joined across tile borders below), clipped to the tile after
                 for piece in clip_polyline(line, *near):
-                    for cpiece, (j0, j1) in junctions.apply_cuts(piece, [] if detached else jcuts.get((fid, side), [])):
+                    cuts = [] if detached else jcuts.get((fid, side), [])
+                    if look.get("kerb_only"):
+                        cuts = cuts + kerb_cuts.get((fid, side), [])
+                    for cpiece, (j0, j1) in junctions.apply_cuts(piece, cuts):
                         pieces = (densify(simplify(r0)) for r0 in cut_outside(cpiece, wb, 0.5))
                         for run in (pieces if detached else (r for p in pieces for r in _on_level(frame, elev, p))):
                             if len(run) < 2:
@@ -16628,7 +16683,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                               "median": bool(look.get("median")),
                                               "open": (not _on_box(run[0], near), not _on_box(run[-1], near)),
                                               **({"footway": footway} if footway is not None else {}),
-                                              **({"kerb_only": True} if look.get("kerb_only") else {})})
+                                              **{k: look[k] for k in ("kerb_only", "h") if k in look}})
                 continue
             if walks is not None and gutter:     # gutters end where their curb turns
                 gcuts = jcuts.get((fid, side), [])
@@ -16640,7 +16695,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             if (look.get("kind") == "edge" or look["m"] == EDGE_DECAL["m"]) and (fid, side) in corner_cuts:
                 pieces = [cp for p in pieces for cp, _ in junctions.apply_cuts(p, corner_cuts[(fid, side)])]
             if look["m"] == EDGE_DECAL["m"]:
-                if fid in lot_aisles:
+                if fid in lot_aisles or (fid, side) in au_kerb_sides:
                     continue
                 # no gravel edge where another carriageway is near: a ramp's gore and a narrow median are paved
                 pieces = [r for pc in pieces for r in cut_outside(pc, decal_blockers, 0.5)]
@@ -16694,6 +16749,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             import fast
             import townwalk
             returns = townwalk.junction_sections(return_corners, runs_near)
+            for key, tangents in kerb_tangents.items():
+                returns.setdefault(key, []).extend(tangents)
             import buildings as _bld
             import streetfront
             brick_region = _bld.brick_share(frame.lat0, frame.lon0) >= .7
@@ -16767,7 +16824,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 ramps = [] if detached else junctions.ramp_ranges(run, rl)
                 walks.append({"pts": run, "side": side, "caps": caps, "ramps": ramps, "w": w, "fid": fid,
                               "median": rn.get("median", False), **style, **v2_extra,
-                              **({"kerb_only": True} if rn.get("kerb_only") else {})})
+                              **{k: rn[k] for k in ("kerb_only", "h") if k in rn}})
                 if v2_extra:
                     ends = []
                     for q in (run[0, :2], run[-1, :2]):

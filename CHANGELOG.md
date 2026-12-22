@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Australian suburban road kerbs follow rounded junctions and can appear on both sides even where a footpath is mapped on only one side.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

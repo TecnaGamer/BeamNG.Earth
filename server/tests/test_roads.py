@@ -359,6 +359,31 @@ class BuildTileTest(unittest.TestCase):
                     y = walk["pts"][:, 1].mean()
                     self.assertAlmostEqual(y, 60 + walk["side"] * (sp.width + walk["w"]) / 2, delta=0.2)
 
+    def test_australian_suburban_kerbs_do_not_depend_on_which_side_has_a_footpath(self):
+        f = features([[(10, 60), (110, 60)]], ["residential"])
+        f.attrs.update(osm_sidewalk_left=np.array(["separate"]), osm_sidewalk_right=np.array(["no"]))
+        urban = lambda la, lo: np.ones(np.shape(la), bool)
+        for kerb_tag, sides in (("", {-1, 1}), ("no", {1}), ("flush", {1})):
+            f.attrs["osm_kerb_right"] = np.array([kerb_tag])
+            walks = []
+            roads.build_tile(FRAME, 0, 0, [f], flat, urban, walks=walks, country="AU", left_hand=True)
+            self.assertEqual({w["side"] for w in walks if w.get("kerb_only")}, sides)
+
+    def test_australian_kerb_returns_match_the_pavement_corner(self):
+        import roadcorners
+
+        f = features([[(20, 100), (120, 100), (220, 100)], [(120, 100), (120, 210)]], ["residential"] * 2)
+        f.attrs["osm_sidewalk"] = np.array(["no", "separate"])
+        walks, rows = [], []
+        roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool),
+                         walks=walks, roads_out=rows, country="AU", left_hand=True)
+        arcs = {c["road_sides"]: c["arc"] for c in roadcorners.find(rows)}
+        kerbs = {w["corner"]["road_sides"]: w["corner"]["arc"] for w in walks if "corner" in w and w.get("kerb_only")}
+        self.assertEqual(len(arcs), 2)
+        self.assertEqual(set(arcs), set(kerbs))
+        for key, arc in arcs.items():
+            np.testing.assert_allclose(kerbs[key][:, :2], arc[:, :2])
+
     def test_mapped_turning_circle_keeps_its_centre_and_diameter_in_the_road_tile(self):
         import drivefeat
         import roadends
