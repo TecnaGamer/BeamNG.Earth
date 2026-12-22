@@ -2,7 +2,7 @@
 //! use the resolved lane count and the surface after regional corrections.
 use super::{locations::Region, surfaces::Kind, widths::Values};
 
-const PARKING: f64 = 2.3;
+pub(super) const PARKING: f64 = 2.3;
 const LINK_LANE: f64 = 4.8;
 
 #[derive(Clone, Copy, Debug)]
@@ -55,7 +55,7 @@ fn style(class: &str, oneway: bool) -> f64 {
     }
 }
 
-fn parks(class: &str) -> bool {
+pub(super) fn parks(class: &str) -> bool {
     matches!(
         class,
         "residential" | "tertiary" | "secondary" | "unclassified" | "living_street"

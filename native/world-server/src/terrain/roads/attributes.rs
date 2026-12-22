@@ -42,7 +42,7 @@ pub(super) fn strip(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
-fn sidewalk(text: &str) -> i8 {
+pub(super) fn sidewalk(text: &str) -> i8 {
     let s = strip(text);
     if s.eq_ignore_ascii_case("both") {
         0

@@ -4,7 +4,7 @@ use super::{
     attributes, flow, geometry, lanes,
     levels::{Ring, Span, Tags},
     locations::Location,
-    regional, specs, surfaces, urban,
+    measured, regional, specs, surfaces, urban,
     widths::{self, Lanes, Rule},
 };
 
@@ -318,6 +318,49 @@ impl Prepared<'_> {
                 surface: &self.surfaces.rows[i],
             })
             .collect()
+    }
+
+    /// Keep the original ground specs intact for callers that need
+    /// unmeasured widths (e.g. bridge reach). Country survey providers
+    /// can extend these contexts and use measured::apply directly.
+    pub fn measurement_context(&self) -> Result<Vec<measured::Context<'_>>, &'static str> {
+        let mut ctx: Vec<_> = self
+            .input
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| measured::Context {
+                points: r.points.len(),
+                ring: self.attributes.rows[i].ring,
+                mapped: self.values[i].width.is_some() || self.values[i].osm_width.is_finite(),
+                sidewalk: self.input.attributes.sidewalk.map_or("", |s| s[i]),
+                ..Default::default()
+            })
+            .collect();
+        if !self.input.subclasses.is_empty() {
+            widths::select(
+                &mut vec![usize::MAX; ctx.len()],
+                self.input.subclasses,
+                &[],
+                |i, v| ctx[i].alley = v == "alley",
+            )?;
+        }
+        Ok(ctx)
+    }
+
+    pub fn measured<'g>(
+        &self,
+        ground: &[Option<specs::Ground<'g>>],
+        provider: &mut impl measured::Provider,
+        width_model: bool,
+    ) -> Result<Vec<Option<measured::Section<'g>>>, &'static str> {
+        if ground.len() != self.input.rows.len() {
+            return Err("measurement ground length differs from layer");
+        }
+        let ctx = self.measurement_context()?;
+        let mut out: Vec<_> = ground.iter().map(|g| g.map(|g| g.spec.into())).collect();
+        measured::apply(&mut out, &ctx, provider, width_model)?;
+        Ok(out)
     }
 
     /// Isolated layer, e.g. a local map without a cell provider.

@@ -15,6 +15,7 @@ pub mod lanes;
 pub mod layer;
 pub mod levels;
 pub mod locations;
+pub mod measured;
 mod pairing;
 mod parallel;
 pub mod policy;
@@ -22,6 +23,8 @@ pub mod regional;
 pub mod specs;
 pub mod surfaces;
 pub mod urban;
+pub mod wall_cells;
+pub mod wall_profile;
 pub mod widths;
 
 use crate::geodesy::{g2e_one, Frame};
