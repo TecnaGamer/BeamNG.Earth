@@ -8,10 +8,7 @@ Off (the default) nothing here is used: today's executors and worker pools, byte
 in the Rust.
 """
 import contextlib
-import json
 import os
-import threading
-import time
 
 ON = os.environ.get("BNE_V2_HOST", "").strip().lower() in ("on", "1", "true")
 
@@ -21,14 +18,17 @@ SCHED_VERSION = 605                     # earthfast.Sched / Lane / sched_cancell
 _sched = None
 
 
+def _control():
+    import fast
+    fast.require(703, "host scheduling and road prefetch")
+    if getattr(fast._ef, "HOST_CONTROL_ABI", None) != 1:
+        raise fast.NativeMissing(f"host controls need HOST_CONTROL_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def thread_range():
     """(min, max) of the adaptive target: 2 to half the logical CPUs (BNE_V2_THREADS: a hard cap, the settings')."""
-    n = os.cpu_count() or 4
-    hi = max(2, n // 2)
-    cap = os.environ.get("BNE_V2_THREADS", "").strip()
-    if cap.isdigit() and int(cap) > 0:
-        hi = max(1, min(hi, int(cap)))
-    return min(2, hi), hi
+    return _control().host_thread_range(os.cpu_count() or 4, os.environ.get("BNE_V2_THREADS", "").strip())
 
 
 def sched():
@@ -78,21 +78,7 @@ def summary():
     s = _sched
     if s is None:
         return None
-    st = s.stats(True)
-    parts = []
-    for name, c in st["classes"].items():
-        if not (c["done"] or c["failed"] or c["dropped"] or c["refused"]):
-            continue
-        late = "" if c["lateP50"] is None else (f", late p50 {c['lateP50']:.2f} / p95 {c['lateP95']:.2f} / max "
-                                                f"{c['lateMax']:.2f} s ({c['missed']} past)")
-        wait = "" if c["waitP95"] is None else f", wait p95 {c['waitP95']:.2f} s"
-        parts.append(f"{name} {c['done']} done{late}{wait}, {c['failed']} failed, {c['dropped']} dropped, "
-                     f"{c['refused']} refused")
-    if not parts:
-        return None
-    base = st["baseMs"]
-    return (f"v2 sched: target {st['target']} (frame base {'-' if base is None else f'{base:.1f} ms'}, cpu pressure "
-            f"{st['psi']:.0f} %); " + "; ".join(parts))
+    return _control().host_scheduler_summary(s.stats(True))
 
 
 _warm_io = None
@@ -116,58 +102,16 @@ class WarmBoard:
 
     def __init__(self, path):
         self.path = path
-        self._lock = threading.Lock()
-        self._latest, self._pending, self._seq = None, False, 0
+        self._state = _control().WarmBoardState()
 
     def put_nowait(self, item):
-        with self._lock:
-            self._latest = item
-            if self._pending:
-                return
-            self._pending = True
-        _warm_executor().submit(self._write)
+        if self._state.offer(item):
+            _warm_executor().submit(self._write)
 
     def _write(self):
-        with self._lock:
-            item, self._latest, self._pending = self._latest, None, False
-            self._seq += 1
-            seq = self._seq
-        if item is None:
-            return
-        aid, lat, lon, keys, *rest = item
-        data = json.dumps({"seq": seq, "aid": None if aid is None else int(aid), "lat": float(lat), "lon": float(lon),
-                           "keys": [[int(v) for v in k] for k in keys], "readOnly": bool(rest and rest[0])})
-        tmp = f"{self.path}.{seq}.tmp"
-        for i in range(5):          # (Windows: a reader's open file holds the rename off a moment)
-            try:
-                with open(tmp, "w", encoding="utf-8") as f:
-                    f.write(data)
-                os.replace(tmp, self.path)
-                return
-            except OSError:
-                time.sleep(0.005 * (i + 1))
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        self._state.write(self.path)
 
 
 def read_warm(path, seen):
-    """(a block process) WarmBoard's list when its file changed since seen (its last (mtime, size)): ((aid, lat, lon,
-    keys, [read_only]), seen), else (None, seen). A file being replaced is read next time."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None, seen
-    mark = (st.st_mtime_ns, st.st_size)
-    if mark == seen:
-        return None, seen
-    try:
-        with open(path, "rb") as f:
-            d = json.loads(f.read().decode("utf-8"))
-        import mapcells
-        keys = [mapcells.CellKey(int(k[0]), int(k[1]), int(k[2])) for k in d["keys"]]
-        got = (d["aid"], float(d["lat"]), float(d["lon"]), keys, [bool(d.get("readOnly"))])
-    except (OSError, ValueError, KeyError, TypeError, IndexError):
-        return None, seen
-    return got, mark
+    """Return the latest plan and file mark or (None, seen) while unchanged or unavailable."""
+    return _control().read_warm_board(path, seen)

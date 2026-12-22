@@ -272,37 +272,14 @@ class Collector:
                     del self.active[job_id]
                     if row["outcome"] == "error" and row.get("rootId") == job_id:
                         self.failed_roots[job_id] = now
-            for job_id, row in self.active.items():
-                if row.get("outcome") == "error" and row.get("rootId") == job_id and "doneAt" in row:
-                    self.failed_roots[job_id] = row["doneAt"]
-            while len(self.failed_roots) > MAX_ACTIVE:
-                self.failed_roots.popitem(last=False)
-            # A cancelled future, dead process or dropped end event must not leave a worker busy forever.
-            for job_id, row in list(self.active.items()):
-                if "doneAt" not in row and row.get("rootId") in self.failed_roots:
-                    row.update(doneAt=self.failed_roots[row["rootId"]], outcome="error")
-                if (row.get("external") and "doneAt" not in row and row.get("rootId") not in self.active
-                        and now - row.get("observedAt", now) > 3):
-                    row.update(doneAt=now - 2, outcome="unknown")
-                if "doneAt" in row and now - row["doneAt"] > 1:
-                    row["incomplete"] = True
-                    row["ageMs"] = max(0, (row["doneAt"] - row["submitted"]) * 1000)
-                    self.recent.append(row)
-                    del self.active[job_id]
-            live = []
-            for row in self.active.values():
-                live.append({**row, "ageMs": max(0, (now - row["submitted"]) * 1000),
-                             "runMs": max(0, (now - row["start"]) * 1000) if "start" in row else None,
-                             "queueMs": max(0, ((row.get("start") or now) - row["submitted"]) * 1000)})
-            def offsets(row):
-                out = dict(row)
-                for key in ("submitted", "start", "end", "doneAt"):
-                    if key in out:
-                        out[key + "OffsetMs"] = (out[key] - self.started) * 1000
-                return out
-            return {"enabled": True, 'mode': self.mode, "elapsedMs": (now - self.started) * 1000,
-                    "active": [offsets(row) for row in live],
-                    "recent": [offsets(row) for row in self.recent], "skipped": self.skipped}
+            import fast
+            fast.require(703, "profiler rows")
+            if getattr(fast._ef, 'PROFILER_ROWS_ABI', None) != 1:
+                raise fast.NativeMissing(f"profiler rows need PROFILER_ROWS_ABI 1: {fast.REBUILD}")
+            live, recent = fast._ef.profiler_rows(self.active, self.recent, self.failed_roots,
+                                                  MAX_ACTIVE, now, self.started)
+            return {"enabled": True, "mode": self.mode, "elapsedMs": (now - self.started) * 1000,
+                    "active": live, "recent": recent, "skipped": self.skipped}
 
     def io_snapshot(self, server=None):
         with self.lock:
@@ -367,35 +344,31 @@ class TileJobs(_ProfiledSubmit):
         self._pool.shutdown(wait=wait, cancel_futures=cancel_futures)
 
 
+def stream_kernel():
+    import fast
+    fast.require(703, "runtime profiler subscriptions")
+    if getattr(fast._ef, "PROFILER_STREAM_ABI", None) != 1:
+        raise fast.NativeMissing("runtime profiler subscriptions need a rebuilt earthfast")
+    return fast._ef
+
+
 async def stream(server):
     """Only live subscribers enable collection. Queue RPCs stay off the event loop."""
+    kernel = stream_kernel()
     interval = PUBLISH_S
     last = None             # (enabled, mode) last configured: off, nothing goes to a thread (each second, all session)
     try:
         while True:
             await asyncio.sleep(interval)
-            clients = [c for c in server.connections if getattr(c, "profile_until", 0) > time.monotonic()]
             try:
-                mode = 'full' if any(getattr(c, 'profile_mode', 'full') == 'full' for c in clients) else 'essential'
-                interval = PUBLISH_S if mode == 'full' else max(1.0, PUBLISH_S)
+                clients, mode, interval = kernel.profiler_clients(server.connections, time.monotonic, PUBLISH_S)
                 if (bool(clients), mode) != last:
                     await asyncio.to_thread(collector.configure, bool(clients), mode)
                     last = (bool(clients), mode)
                 if clients:
                     state = await asyncio.to_thread(collector.snapshot)
                     state['io'] = await asyncio.to_thread(collector.io_snapshot, server)
-                    for c in clients:
-                        # A slow consumer must not grow the world connection's write buffer without limit.
-                        if c.writer.transport.get_write_buffer_size() < 256 * 1024:
-                            client_mode = getattr(c, 'profile_mode', 'full')
-                            profile = dict(state, collectionMode=mode, mode=client_mode)
-                            if client_mode == 'essential':
-                                profile.update(active=[], recent=[])
-                                io = dict(state['io'], mode='essential', processes=[])
-                                io['services'] = [{k:v for k,v in row.items() if k not in ('responseHistory','responseP95Ms','jitterMs')}
-                                                  for row in io.get('services',[])]
-                                profile['io'] = io
-                            c.send({"type": "runtime_profiler", "profile": profile})
+                    kernel.profiler_send(clients, state, mode)
             except Exception:
                 logging.getLogger("earthd").exception("runtime profiler telemetry failed")
     finally:
