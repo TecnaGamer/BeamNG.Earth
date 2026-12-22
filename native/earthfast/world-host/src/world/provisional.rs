@@ -1,0 +1,325 @@
+//! A teleport's private first revision. Only for unpainted ground without
+//! imagery, far cover, leaf calendars or fuel shapes. The caller owns the
+//! files, ticket and refinement, and must check provisional mode is enabled.
+use super::prepare::Plan;
+use earth_world::terrain::{resident::Block, Contact, Grid};
+use serde::{ser::SerializeMap, Serialize, Serializer};
+use serde_json::value::{to_raw_value, RawValue};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    UnsupportedRequest,
+    /// BeamMP placed the car outside this block. Ask ground_z_at for the
+    /// actual position instead of returning a missing or clamped height.
+    NeedsGroundLookup,
+    InvalidBlock,
+    InvalidRevision,
+    InvalidId,
+    Encoding,
+}
+
+/// The only data that needs to leave the terrain worker after publication.
+#[derive(Debug)]
+pub struct Terrain {
+    pub cx: f64,
+    pub cy: f64,
+    pub size: usize,
+    pub square: f64,
+    pub z_base: f64,
+    pub max_height: f64,
+    pub q: f64,
+    pub heightmap: String,
+    pub ter: String,
+    pub ground_z: Option<f64>,
+    origin: (f64, f64),
+    place: Option<(f64, f64)>,
+}
+
+impl Terrain {
+    /// Coordinates refer to the south-first quantized grid, never the
+    /// north-first PNG or the original DEM. The final NE strip is outside.
+    pub fn height_at(
+        block: &Block,
+        center: (f64, f64),
+        square: f64,
+        point: (f64, f64),
+    ) -> Result<Option<f64>, Error> {
+        if !matches!(square, 1. | 2.)
+            || ![
+                center.0,
+                center.1,
+                point.0,
+                point.1,
+                block.base,
+                block.max_height,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
+            || block.max_height <= 0.
+            || block.max_height != block.q * 65536.
+        {
+            return Err(Error::InvalidBlock);
+        }
+        let Some(contact) = Contact::locate(block.shape().0, center, point, square)
+            .map_err(|_| Error::InvalidBlock)?
+        else {
+            return Ok(None);
+        };
+        let z = contact.height(block.base, block.max_height, |y, x| {
+            Ok::<_, Error>(f64::from(block.at(y, x)))
+        })?;
+        if !z.is_finite() {
+            return Err(Error::InvalidBlock);
+        }
+        // CPython round(z, 3) rounds the exact float to decimal ties-even.
+        // Scaling by 1000 first introduces a second rounding at half steps.
+        let rounded = format!("{z:.3}").parse().map_err(|_| Error::Encoding)?;
+        Ok(Some(rounded))
+    }
+
+    /// Pass the two complete game VFS paths for one immutable revision.
+    pub fn from_block(
+        plan: &Plan,
+        block: &Block,
+        square: f64,
+        heightmap: String,
+        ter: String,
+    ) -> Result<Self, Error> {
+        if plan.view || !plan.teleport {
+            return Err(Error::UnsupportedRequest);
+        }
+        let stem = heightmap
+            .strip_suffix(".png")
+            .ok_or(Error::InvalidRevision)?;
+        if !stem.starts_with("/temp/beamngEarth/")
+            || stem.split('/').any(|part| part == "..")
+            || stem.contains('\\')
+            || ter.strip_suffix(".ter") != Some(stem)
+        {
+            return Err(Error::InvalidRevision);
+        }
+        let ground_z = Self::height_at(block, plan.center, square, plan.place.unwrap_or_default())?;
+        if plan.place.is_some() && ground_z.is_none() {
+            return Err(Error::NeedsGroundLookup);
+        }
+        Ok(Self {
+            cx: plan.center.0,
+            cy: plan.center.1,
+            size: block.shape().0,
+            square,
+            z_base: block.base,
+            max_height: block.max_height,
+            q: block.q,
+            heightmap,
+            ter,
+            ground_z,
+            origin: (plan.lat, plan.lon),
+            place: plan.place,
+        })
+    }
+
+    /// A legacy hold has no ticket on the wire. An unavailable climate
+    /// lookup omits koppen, whereas a successful ocean lookup sends zero.
+    pub fn reply(
+        &self,
+        plan: &Plan,
+        aid: u64,
+        ticket: Option<u64>,
+        koppen: Option<u8>,
+    ) -> Result<Box<RawValue>, Error> {
+        if plan.view
+            || !plan.teleport
+            || plan.center != (self.cx, self.cy)
+            || self.origin != (plan.lat, plan.lon)
+            || self.place != plan.place
+        {
+            return Err(Error::UnsupportedRequest);
+        }
+        let invalid = |id: u64| !(1..1 << 53).contains(&id);
+        if invalid(aid) || ticket.is_some_and(invalid) {
+            return Err(Error::InvalidId);
+        }
+        to_raw_value(&Ready {
+            plan,
+            aid,
+            terrain: Delivery(self, ticket),
+            koppen,
+        })
+        .map_err(|_| Error::Encoding)
+    }
+}
+
+struct Delivery<'a>(&'a Terrain, Option<u64>);
+struct Ready<'a> {
+    plan: &'a Plan,
+    aid: u64,
+    terrain: Delivery<'a>,
+    koppen: Option<u8>,
+}
+
+impl Serialize for Delivery<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let t = self.0;
+        let mut out = serializer.serialize_map(None)?;
+        out.serialize_entry("cx", &t.cx)?;
+        out.serialize_entry("cy", &t.cy)?;
+        out.serialize_entry("heightmap", &t.heightmap)?;
+        out.serialize_entry("size", &t.size)?;
+        out.serialize_entry("squareSize", &t.square)?;
+        out.serialize_entry("zBase", &t.z_base)?;
+        out.serialize_entry("maxHeight", &t.max_height)?;
+        out.serialize_entry("q", &t.q)?;
+        out.serialize_entry("ter", &t.ter)?;
+        if let Some(ticket) = self.1 {
+            out.serialize_entry("terrainTicket", &ticket)?;
+        }
+        out.end()
+    }
+}
+
+impl Serialize for Ready<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_map(None)?;
+        out.serialize_entry("type", "anchor_ready")?;
+        out.serialize_entry("requestId", &self.plan.request_id)?;
+        out.serialize_entry("anchorId", &self.aid)?;
+        out.serialize_entry("lat", &self.plan.lat)?;
+        out.serialize_entry("lon", &self.plan.lon)?;
+        out.serialize_entry("groundZ", &self.terrain.0.ground_z)?;
+        out.serialize_entry("floorZ", &())?;
+        out.serialize_entry("terrain", &self.terrain)?;
+        out.serialize_entry("provisional", &true)?;
+        if let Some((x, y)) = self.plan.place {
+            out.serialize_entry("px", &x)?;
+            out.serialize_entry("py", &y)?;
+        }
+        if let Some(k) = self.koppen {
+            out.serialize_entry("koppen", &k)?;
+        }
+        out.end()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::prepare;
+    use earth_world::{geodesy::Frame, terrain::resident::Tiles};
+    use serde_json::json;
+
+    fn plan() -> Plan {
+        let msg = json!({"requestId":"mp","lat":0,"lon":180,"px":0.5,"py":0.5});
+        prepare::parse(msg.as_object().unwrap(), 128., None).unwrap()
+    }
+
+    fn seam() -> Block {
+        // Same four central samples as terrain::resident's dateline fixture.
+        let pixels = [0., 20., 10., 30.].map(|v| vec![v; 512 * 512]);
+        let mut tiles = Tiles::new(15).unwrap();
+        for (i, data) in pixels.iter().enumerate() {
+            tiles
+                .insert([32767, 0][i % 2], 16383 + (i / 2) as i64, data)
+                .unwrap();
+        }
+        tiles
+            .block(
+                &Frame::new(0., -180., 0.),
+                (0., 0.),
+                1.,
+                4,
+                1. / 1024.,
+                || false,
+            )
+            .unwrap()
+    }
+
+    fn build(plan: &Plan, block: &Block) -> Result<Terrain, Error> {
+        let (cx, cy) = plan.center;
+        let stem = format!("/temp/beamngEarth/test/hm_1_{cx}_{cy}_0");
+        Terrain::from_block(
+            plan,
+            block,
+            1.,
+            format!("{stem}.png"),
+            format!("{stem}.ter"),
+        )
+    }
+
+    #[test]
+    fn multiplayer_ground_and_ticket_preserve_wire_order() {
+        let plan = plan();
+        let terrain = build(&plan, &seam()).unwrap();
+        assert_eq!(
+            terrain.reply(&plan, 1, Some(9), Some(0)).unwrap().get(),
+            concat!(
+                r#"{"type":"anchor_ready","requestId":"mp","anchorId":1,"lat":0.0,"lon":-180.0,"groundZ":17.079,"floorZ":null,"#,
+                r#""terrain":{"cx":0.0,"cy":0.0,"heightmap":"/temp/beamngEarth/test/hm_1_0_0_0.png","size":4,"squareSize":1.0,"#,
+                r#""zBase":-8.0,"maxHeight":64.0,"q":0.0009765625,"ter":"/temp/beamngEarth/test/hm_1_0_0_0.ter","terrainTicket":9},"#,
+                r#""provisional":true,"px":0.5,"py":0.5,"koppen":0}"#
+            )
+        );
+    }
+
+    #[test]
+    fn off_block_origin_is_null_but_beammp_needs_another_lookup() {
+        let block = seam();
+        let mut plan = plan();
+        plan.center = (128., 0.);
+        assert_eq!(build(&plan, &block).unwrap_err(), Error::NeedsGroundLookup);
+        plan.place = None;
+        let terrain = build(&plan, &block).unwrap();
+        let reply = terrain.reply(&plan, 1, None, None).unwrap();
+        assert!(reply.get().contains(r#""groundZ":null"#));
+        assert!(!reply.get().contains("terrainTicket"));
+        assert!(reply.get().ends_with(r#""provisional":true}"#));
+    }
+
+    #[test]
+    fn edge_samples_and_exact_decimal_ties() {
+        let pixels = vec![1.0625; 512 * 512];
+        let mut tiles = Tiles::new(0).unwrap();
+        tiles.insert(0, 0, &pixels).unwrap();
+        let block = tiles
+            .block(&Frame::new(0., 0., 0.), (0., 0.), 2., 4, 1. / 1024., || {
+                false
+            })
+            .unwrap();
+        let height = |point| Terrain::height_at(&block, (0., 0.), 2., point).unwrap();
+        assert_eq!(height((-4., -4.)), Some(1.062));
+        assert_eq!(height((2., 2.)), Some(1.062));
+        assert_eq!(height((2.01, 2.)), None);
+    }
+
+    #[test]
+    fn reject_other_modes_stale_positions_and_invalid_tickets() {
+        let mut plan = plan();
+        let block = seam();
+        let terrain = build(&plan, &block).unwrap();
+        assert_eq!(
+            Terrain::from_block(
+                &plan,
+                &block,
+                1.,
+                terrain.heightmap.clone(),
+                "/temp/beamngEarth/test/hm_1_0_0_1.ter".into(),
+            )
+            .unwrap_err(),
+            Error::InvalidRevision
+        );
+        for invalid in [0, 1 << 53] {
+            assert_eq!(
+                terrain.reply(&plan, 1, Some(invalid), None).unwrap_err(),
+                Error::InvalidId
+            );
+        }
+        plan.place = None;
+        assert_eq!(
+            terrain.reply(&plan, 1, None, None).unwrap_err(),
+            Error::UnsupportedRequest
+        );
+        plan.teleport = false;
+        assert_eq!(build(&plan, &block).unwrap_err(), Error::UnsupportedRequest);
+        plan.view = true;
+        assert_eq!(build(&plan, &block).unwrap_err(), Error::UnsupportedRequest);
+    }
+}
