@@ -263,7 +263,7 @@ mod tests {
     fn caps_keep_input_order_and_separate_clumps() {
         let ranks = [0., -0., 0.1, f64::NAN, 0.1, 0.1];
         assert_eq!(cap(&[1, 1, 2, 1, 2, 2], &ranks, &[2], [1, 2]), [0, 2, 4]);
-        assert_eq!(cap(&[1, 2], &ranks[..2], &[2], [0, 0]), []);
+        assert!(cap(&[1, 2], &ranks[..2], &[2], [0, 0]).is_empty());
     }
 
     #[test]
