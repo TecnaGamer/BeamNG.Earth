@@ -240,6 +240,7 @@ impl Tiles<'_> {
                         right = right.max(x);
                         first
                     },
+                    |_, _| {},
                     |row| {
                         values.extend(row);
                         upper_rows.push(values.upper.len());

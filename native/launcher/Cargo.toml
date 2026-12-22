@@ -28,7 +28,7 @@ snowpack-reader = ["cached-world", "earth-world-host/snowpack-reader"]
 weather-http = ["cached-world", "earth-world-host/wet-roads", "dep:ureq", "dep:rustls"]
 embedded-mod = ["bundled-mod"]
 bundled-mod = ["cached-world", "dep:earth-texdds"]
-cached-world = ["serde/derive", "dep:zstd", "dep:libm", "dep:sha2", "dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]
+cached-world = ["earth-world-host/worldcover", "serde/derive", "dep:zstd", "dep:libm", "dep:sha2", "dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]
 
 [build-dependencies]
 zstd = { version = "0.13", default-features = false, optional = true }

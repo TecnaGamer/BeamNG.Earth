@@ -280,3 +280,11 @@ Use the direct `--server` example with an explicit `BNGE_PINNED_DEM`. Set `BNGE_
 This exercises the missing WorldCover case on purpose, even where raster files exist. The worker samples the DEM once per block and classifies steep rock against dirt before quantization. It keeps two rows of elevation scratch and one byte per material sample. It folds rare rock patches unless `BNE_LAYER_FOLD=off`. It bypasses the sliding window because the cached height codes discard precision needed for the slope threshold. With surfaces off, the existing sliding window remains available.
 
 The game gets a heightmap, a Torque file and one or two north-first masks per ticket. Pending work reserves four paths per job out of 256. Files still awaiting deletion count toward the limit. This preview does not read land cover, roads, imagery, sea or winter layers.
+
+## Cached WorldCover preview
+
+For a direct offline server, set `BNGE_WORLDCOVER=1` and leave `BNGE_SLOPE_ONLY` unset. Use a pinned processed DEM and `BNE_WINTER=off`. Run with `--server --offline --surface on --near-visual terrain --imagery off --airports off`. This uses the existing `--cache-dir` for the WorldCover cells. A second opt-in, a live weather request or a winter scenario cannot activate this path.
+
+The worker reads standard v2 WorldCover v200-2021 NPZ files. Missing, damaged, unsupported and over-budget cells follow the same dirt or rock fallback as uncached land. No files are downloaded or rewritten. Each job starts with a fresh view of the cache. CIP-only and packed mirror data, vector paint, ocean bathymetry, hole generation, snow updates and imagery remain outside this preview.
+
+Classification uses exact projected coordinates and unrounded heights. The terrain includes climate-sensitive grass, lawns, beaches, rock, snow and forest, including the New Zealand bush cutoff. `BNE_LAYER_FOLD=off` keeps rare materials. Each worker reserves 15 paths to cover all 13 possible ground layers, even with folding disabled. The server advertises the source credits in its welcome message.

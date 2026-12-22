@@ -101,3 +101,13 @@ The writer emits only the slots used by this revision, including the replacement
 The 8 by 8 regression test exercises a lawn, bush, hidden snow sample and a cancelled publication. An offline comparison against dev 8c09ea1 also checked 30 synthetic blocks, all 21 material IDs, the ordered terrain payload, exact Torque bytes, decoded heights and all 87 advertised masks. This covers publication after classification and folding. The existing raw worker still requests the single dirt material.
 
 The opt-in `Session::with_slopes` worker now supplies rock and dirt indices from unquantized rows. The launcher reserves four names per job with `job_paths()`. If a previous file cannot be removed after a later write fails, the worker returns that name with the failed completion so cleanup can retry. Standalone publication callers remain responsible for their private scratch directory.
+
+## WorldCover cache and ground classification
+
+The optional `worldcover` feature is enabled by the cached launcher. Use a trusted stable cache root. The reader accepts local regular files below `mapdata/v2/worldcover/v200-2021/landcover/14/X/Y.npz`. It recognizes NumPy's stored and deflated archives including forced ZIP64 local sizes. It verifies local and central records, member lengths and CRCs before interpreting unsigned bytes, scalar JSON metadata and the missing flag. Only the expected members qualify. No Python or object arrays are loaded.
+
+Each file is limited to 512 KiB. Raster shape and georeferencing must agree with the z14 window. One job can touch 512 cells and retain up to 8 MiB of decoded pixels. An absent or invalid file gives class zero and an incomplete snapshot. A persisted missing marker is a complete empty cell. These decisions expire with the job. No source cell survives the projection pass.
+
+The worker warps only the raster lookup. Climate and lawn decisions use the original coordinates. Each projected height feeds a two-row slope buffer before quantization. The output byte holds the slope flags and coastal flags before becoming a material index. Folding uses a bit per sample plus a queue of 32-bit indices only when sample replacement is needed.
+
+The build script encodes raw arid-class transitions from the existing Beck grid separately from coastal weather votes. Direct dependencies crc32fast 1.5.4 and flate2 1.1.10 with its Rust backend already belong to the PNG dependency tree. There are no added packages or external processes. The test fixture `native/launcher/tests/fixtures/cover.npz` is a synthetic 264 by 264 constant snow cell written by dev at compression level 3.

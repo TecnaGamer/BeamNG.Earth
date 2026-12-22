@@ -15,7 +15,7 @@ use std::{
 
 // Each job reserves all names until its result is delivered. Keep
 // released names charged until deletion succeeds, even after a rollback.
-const PATH_LIMIT: usize = 256;
+pub(super) const PATH_LIMIT: usize = 256;
 
 fn available(held: usize, jobs: usize, removing: usize, per_job: usize) -> bool {
     held.saturating_add(removing)
@@ -133,6 +133,8 @@ mod tests {
 
     #[test]
     fn job_delivery_release_and_removal_transfer_the_same_budget() {
+        assert!(available(0, 16, 0, 15));
+        assert!(!available(2, 16, 0, 15));
         assert!(available(0, 63, 0, 4));
         assert!(!available(0, 64, 0, 4));
         assert!(!available(0, 63, 1, 4));

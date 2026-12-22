@@ -4,6 +4,11 @@ const ROCK: u8 = 4;
 const DIRT: u8 = 15;
 // surface.classify passes dmath.tan(math.radians(35.0)) to landcover_classify.
 const LIMIT: f64 = 0.7002075382097097;
+// NZ forest holds on slopes up to 50 degrees. Keep the lower three
+// bits available for the coastal passes on the same allocation.
+const BUSH_LIMIT: f64 = 1.19175359259421;
+pub(super) const STEEP: u8 = 8;
+pub(super) const CLIFF: u8 = 16;
 
 /// Retain two rows of unquantized elevations. The caller lends the third.
 /// Input and output are both south first, like the terrain block.
@@ -47,7 +52,7 @@ impl Slope {
         self.rows += 1;
     }
 
-    pub fn finish(mut self, fold: bool) -> Vec<u8> {
+    pub(super) fn grades(mut self) -> Vec<u8> {
         let n = self.pending.len();
         assert_eq!(self.rows, n);
         classify(
@@ -58,10 +63,19 @@ impl Slope {
             true,
             &mut self.ids[(n - 1) * n..],
         );
-        if fold {
-            fold_rock(&mut self.ids, n, self.square);
-        }
         self.ids
+    }
+
+    pub fn finish(self, fold: bool) -> Vec<u8> {
+        let (n, square) = (self.pending.len(), self.square);
+        let mut ids = self.grades();
+        for v in &mut ids {
+            *v = if *v & STEEP != 0 { ROCK } else { DIRT };
+        }
+        if fold {
+            fold_rock(&mut ids, n, square);
+        }
+        ids
     }
 }
 
@@ -72,11 +86,9 @@ fn classify(south: &[f64], row: &[f64], north: &[f64], square: f64, edge: bool, 
     let at = |x: usize, west: usize, east: usize, scale: f64| {
         let gx = (row[east] - row[west]) * scale;
         let gy = (north[x] - south[x]) * dy;
-        if gx * gx + gy * gy > LIMIT * LIMIT {
-            ROCK
-        } else {
-            DIRT
-        }
+        let slope = gx * gx + gy * gy;
+        (u8::from(slope > LIMIT * LIMIT) * STEEP)
+            | (u8::from(slope > BUSH_LIMIT * BUSH_LIMIT) * CLIFF)
     };
     let last = row.len() - 1;
     out[0] = at(0, 0, 1, dx);

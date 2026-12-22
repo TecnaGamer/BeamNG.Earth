@@ -69,14 +69,14 @@ pub(super) fn validate(plan: &Plan) -> io::Result<()> {
 
 // Manual sessions always use validate() above. Only a direct --server
 // start can opt in. An explicit --offline always takes priority.
-fn validate_mode(plan: &Plan, opt_in: bool, slopes: bool) -> io::Result<bool> {
+fn validate_mode(plan: &Plan, opt_in: bool, surface_opt_in: bool) -> io::Result<bool> {
     let offline = matches!(plan.get("--offline"), Some(Value::Boolean(true)));
     let live =
         cfg!(feature = "weather-http") && opt_in && !offline && text(plan, "--weather")? == "on";
     if (!offline && !live)
         || !matches!(plan.get("--imagery"), Some(Value::Imagery(None)))
         || !(text(plan, "--surface")? == "off"
-            || (offline && slopes && text(plan, "--surface")? == "on"))
+            || (offline && surface_opt_in && text(plan, "--surface")? == "on"))
         || text(plan, "--airports")? != "off"
         || text(plan, "--near-visual")? != "terrain"
     {
@@ -194,14 +194,18 @@ fn snow_greeting(winter: &str, snow: &str) -> Option<serde_json::Value> {
 }
 
 pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
-    let slopes = text(plan, "--surface")? == "on"
-        && env::var_os("BNGE_PINNED_DEM").is_some()
-        && env::var("BNGE_SLOPE_ONLY").as_deref() == Ok("1");
+    let surface = text(plan, "--surface")? == "on" && env::var_os("BNGE_PINNED_DEM").is_some();
+    let slopes = surface && env::var("BNGE_SLOPE_ONLY").as_deref() == Ok("1");
+    let cover_enabled = surface && env::var("BNGE_WORLDCOVER").as_deref() == Ok("1");
+    if slopes && cover_enabled {
+        return Err(invalid("choose either BNGE_SLOPE_ONLY or BNGE_WORLDCOVER"));
+    }
+    let painted = slopes || cover_enabled;
     let live = validate_mode(
         plan,
         env::var_os("BNGE_PINNED_DEM").is_some()
             && env::var("BNGE_LIVE_WEATHER").as_deref() == Ok("1"),
-        slopes,
+        painted,
     )?;
     let Some(Value::Path(cache)) = plan.get("--cache-dir") else {
         return Err(invalid("--cache-dir"));
@@ -232,6 +236,16 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         .clamp(1, 64)
         .min(available)
         .min(usize::from(performance.choices.cores.unwrap_or(64)));
+    // Each WorldCover worker holds at most eight MiB of decoded cells.
+    // Avoid idle worker stacks beyond the session's file admission limit.
+    let workers = if cover_enabled {
+        workers.min(
+            (budget.caches.map_mb.max(8) as usize / 8)
+                .min(files::PATH_LIMIT / Session::COVER_PATHS),
+        )
+    } else {
+        workers
+    };
     let ground = workers.min(2);
     let mode = |key| {
         env::var(key)
@@ -240,8 +254,8 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
             .to_ascii_lowercase()
     };
     let winter = mode("BNE_WINTER");
-    if slopes && !matches!(winter.as_str(), "" | "off" | "0" | "false" | "no") {
-        return Err(invalid("slope-only terrain needs BNE_WINTER=off"));
+    if painted && !matches!(winter.as_str(), "" | "off" | "0" | "false" | "no") {
+        return Err(invalid("offline surface terrain needs BNE_WINTER=off"));
     }
     let wet = wet_roads(live, &mode("BNE_WET_ROADS"), &winter);
     let hourly = live_winter(live, &winter, &mode("BNGE_SNOWPACK"));
@@ -273,7 +287,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     }
     let mut tiles = budget.caches.dem_tiles.max(0) as usize;
     let window_mib = mirror::terrain::WINDOW_MIB;
-    let reuse = !slopes
+    let reuse = !painted
         && tiles >= window_mib + 8 * (workers + ground)
         && env::var_os("BNGE_TERRAIN_REUSE").is_none_or(|v| v != "0");
     if reuse {
@@ -303,6 +317,11 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     let mut attribution = String::from(
         "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen",
     );
+    if cover_enabled {
+        attribution.push_str(" | ");
+        attribution.push_str(earth_world_host::cover::CREDIT);
+        attribution.push_str(" | Climate: Beck et al. (2023), Köppen-Geiger, CC BY 4.0");
+    }
     if live {
         attribution.push_str(" | ");
         attribution.push_str(earth_world_host::weather::derive::CREDIT);
@@ -332,7 +351,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     };
     let capacity = workers * 2;
     let mut session = Session::new(&dir)?;
-    if slopes {
+    if painted {
         let fold = !matches!(
             env::var("BNE_LAYER_FOLD")
                 .unwrap_or_default()
@@ -340,7 +359,11 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
                 .as_str(),
             "off" | "0" | "false" | "no"
         );
-        session = session.with_slopes(fold);
+        session = if cover_enabled {
+            session.with_worldcover(cache.to_owned(), fold)
+        } else {
+            session.with_slopes(fold)
+        };
     }
     let per_job = session.job_paths();
     let pool = Pool::new(

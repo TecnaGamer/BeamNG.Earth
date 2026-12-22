@@ -459,6 +459,47 @@ fn slope_preview_publishes_dev_terrain_and_releases_all_four_paths() {
 }
 
 #[test]
+fn cached_cover_mixes_one_development_cell_and_three_misses() {
+    let root = fixture();
+    // dev 8c09ea1 mapdata._savez_deflated at level 3, class 70 for
+    // every pixel of the 264 by 264 northeast cell. No real map data.
+    let folder = root
+        .0
+        .join("cache/mapdata/v2/worldcover/v200-2021/landcover/14/8192");
+    fs::create_dir_all(&folder).unwrap();
+    let cell = folder.join("8191.npz");
+    let fixture = include_bytes!("fixtures/cover.npz");
+    fs::write(&cell, fixture).unwrap();
+    let (mut server, port, sid) = configured_surface(&root.0, "on", |cmd| {
+        cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+            .env("BNGE_WORLDCOVER", "1");
+    });
+    let mut driver = connect(port);
+    hello(&mut driver, &sid);
+    let ready = prepare(&mut driver, 1, "", 0., "anchor_ready");
+    let t = &ready["terrain"];
+    assert_eq!(
+        t["materials"],
+        json!([
+            ["bngEarthGroundLoose", "DIRT_DUSTY_LOOSE"],
+            ["bngEarthGroundSnow", "SNOW"],
+            ["beamngEarthDirt", "DIRT"]
+        ])
+    );
+    let dir = root.0.join("game/temp/beamngEarth").join(&sid);
+    let paths = [".ter", ".png", "_m3.png", "_m5.png", "_m15.png"]
+        .map(|suffix| dir.join(format!("hm_1_0_0_0{suffix}")));
+    assert!(paths.iter().all(|p| p.is_file()));
+    let bytes = fs::read(&paths[0]).unwrap();
+    let at = |x, y| bytes[5 + 2 * 2048 * 2048 + y * 2048 + x];
+    assert_eq!(at(1536usize, 1536usize), 1);
+    assert_eq!(at(512usize, 512usize), 2);
+    release(&mut driver, t["terrainTicket"].as_u64().unwrap(), &paths);
+    assert_eq!(fs::read(&cell).unwrap(), fixture);
+    stop(&mut server);
+}
+
+#[test]
 fn map_return_and_teleports_keep_each_terrain_ticket_until_release() {
     let root = fixture();
     let (mut server, port, sid) = launch(&root.0);

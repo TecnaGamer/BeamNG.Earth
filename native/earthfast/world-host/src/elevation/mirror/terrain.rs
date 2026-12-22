@@ -1,6 +1,7 @@
 //! Stream the survey and a raw physics block from a pinned processed cache.
 //! Each grid is projected once. A miss invalidates the entire job.
 use super::local::{Body, Files};
+use crate::world::revision::Paint;
 use earth_world::terrain::{
     anchor::Anchor,
     resident::{Block, Error, TileLookup, Tiles, Window},
@@ -117,6 +118,8 @@ enum Projection<'a> {
     Fresh,
     Sliding(&'a mut Reuse),
     Slopes(&'a mut Slope),
+    #[cfg(feature = "worldcover")]
+    Cached(&'a mut Slope, &'a mut Vec<u8>, &'a std::path::Path),
 }
 
 impl Cache<'_> {
@@ -131,30 +134,55 @@ impl Cache<'_> {
         self.generate(anchor, center, square, size, cancel, Projection::Fresh)
     }
 
-    /// The offline class-zero case needs exact elevations for gradients.
+    /// Ground classification needs exact elevations for gradients.
     /// Observe the fresh pass without retaining another full height grid.
-    pub(crate) fn slope_block(
+    pub(crate) fn surface_block(
         &self,
         anchor: &Anchor,
         center: (f64, f64),
         square: f64,
         size: usize,
         cancel: impl Fn() -> bool + Sync,
-        fold: bool,
+        paint: &Paint,
     ) -> Result<(Block, Vec<u8>), Error> {
         if !(2..=2048).contains(&size) || !matches!(square, 1. | 2.) {
             return Err(Error::InvalidGrid);
         }
         let mut slope = Slope::new(size, square);
-        let block = self.generate(
-            anchor,
-            center,
-            square,
-            size,
-            cancel,
-            Projection::Slopes(&mut slope),
-        )?;
-        Ok((block, slope.finish(fold)))
+        match paint {
+            Paint::Slopes(fold) => {
+                let block = self.generate(
+                    anchor,
+                    center,
+                    square,
+                    size,
+                    cancel,
+                    Projection::Slopes(&mut slope),
+                )?;
+                Ok((block, slope.finish(*fold)))
+            }
+            #[cfg(feature = "worldcover")]
+            Paint::Cached { root, fold } => {
+                let mut classes = Vec::with_capacity(size * size);
+                let block = self.generate(
+                    anchor,
+                    center,
+                    square,
+                    size,
+                    &cancel,
+                    Projection::Cached(&mut slope, &mut classes, root),
+                )?;
+                let mut ids = earth_world::terrain::cover::finish(size, square, &classes, slope);
+                drop(classes);
+                if cancel() {
+                    return Err(Error::Cancelled);
+                }
+                if *fold {
+                    earth_world::terrain::fold::fold(&mut ids, size, square);
+                }
+                Ok((block, ids))
+            }
+        }
     }
 
     pub(crate) fn sliding_block(
@@ -244,6 +272,32 @@ impl Cache<'_> {
                 &cancel,
             )
         };
+        #[cfg(feature = "worldcover")]
+        if let Projection::Cached(slope, classes, root) = projection {
+            use earth_world::terrain::cover::{material, warp};
+            let mut source = crate::cover::Sampler::new(root);
+            let block = Tiles::with_provider(zoom, &pass())?.block_rows(
+                anchor.frame(),
+                center,
+                square,
+                size,
+                q,
+                &cancel,
+                |lat, lon| {
+                    let (a, b) = warp(lat, lon);
+                    let class = source.sample(a, b);
+                    classes.push(material(class, lat, lon, crate::cover::dry));
+                },
+                |row| slope.row(row),
+            )?;
+            // An incomplete block is still driveable. Nothing from this
+            // snapshot is retained, so the next job sees newly cached cells.
+            return if cancel() {
+                Err(Error::Cancelled)
+            } else {
+                Ok(block)
+            };
+        }
         let block = if let Projection::Slopes(slope) = projection {
             Tiles::with_provider(zoom, &pass())?.block_rows(
                 anchor.frame(),
@@ -252,6 +306,7 @@ impl Cache<'_> {
                 size,
                 q,
                 &cancel,
+                |_, _| {},
                 |row| slope.row(row),
             )?
         } else if let Projection::Sliding(old) = projection {

@@ -2,6 +2,8 @@
 //! The caller owns staging, atomic publication and Windows retry policy.
 use std::io::{self, Write};
 pub mod anchor;
+pub mod cover;
+pub mod fold;
 pub mod lattice;
 pub mod read;
 pub mod relief;

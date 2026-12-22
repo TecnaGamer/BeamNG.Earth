@@ -429,9 +429,18 @@ impl<'a> Tiles<'a> {
         emit: impl FnMut(&[f64]),
     ) -> Result<(), Error> {
         let mut first = None;
-        self.project_rows(frame, xs, ys, cancel, |x| *first.get_or_insert(x), emit)
+        self.project_rows(
+            frame,
+            xs,
+            ys,
+            cancel,
+            |x| *first.get_or_insert(x),
+            |_, _| {},
+            emit,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_rows(
         &self,
         frame: &Frame,
@@ -439,6 +448,7 @@ impl<'a> Tiles<'a> {
         ys: &[f64],
         cancel: &impl Fn() -> bool,
         mut reference: impl FnMut(f64) -> f64,
+        mut coordinate: impl FnMut(f64, f64),
         mut emit: impl FnMut(&[f64]),
     ) -> Result<(), Error> {
         let mut row = Vec::with_capacity(xs.len());
@@ -467,6 +477,7 @@ impl<'a> Tiles<'a> {
                 if !z.is_finite() {
                     return Err(Error::NonFinite);
                 }
+                coordinate(lat, lon);
                 row.push(z);
             }
             emit(&row);
@@ -509,7 +520,7 @@ impl<'a> Tiles<'a> {
         q: f64,
         cancel: impl Fn() -> bool,
     ) -> Result<Block, Error> {
-        self.block_rows(frame, center, square, size, q, cancel, |_| {})
+        self.block_rows(frame, center, square, size, q, cancel, |_, _| {}, |_| {})
     }
 
     /// Observe each projected south-first row before compact encoding.
@@ -524,15 +535,25 @@ impl<'a> Tiles<'a> {
         size: usize,
         q: f64,
         cancel: impl Fn() -> bool,
+        coordinate: impl FnMut(f64, f64),
         mut observe: impl FnMut(&[f64]),
     ) -> Result<Block, Error> {
         let (grid, (x, y)) = block_lattice(center, square, size, q)?;
         let axis = |start| grid.axis(start, size).map_err(|_| Error::InvalidGrid);
         let mut values = Compact::new(size * size);
-        self.rows(frame, &axis(x)?, &axis(y)?, &cancel, |row| {
-            observe(row);
-            values.extend(row)
-        })?;
+        let mut first = None;
+        self.project_rows(
+            frame,
+            &axis(x)?,
+            &axis(y)?,
+            &cancel,
+            |x| *first.get_or_insert(x),
+            coordinate,
+            |row| {
+                observe(row);
+                values.extend(row)
+            },
+        )?;
         let (lo, hi) = (values.lo, values.hi);
         let (q, base, max_height) =
             params(lo, hi, q, &LADDER, 8., 8.).map_err(|_| Error::NonFinite)?;

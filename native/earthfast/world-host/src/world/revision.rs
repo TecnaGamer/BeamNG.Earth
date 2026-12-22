@@ -45,11 +45,20 @@ fn check(cancel: &impl Fn() -> bool) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) enum Paint {
+    Slopes(bool),
+    #[cfg(feature = "worldcover")]
+    Cached {
+        root: PathBuf,
+        fold: bool,
+    },
+}
+
 pub struct Session {
     dir: PathBuf,
     prefix: String,
     next: AtomicU64,
-    pub(super) slope_fold: Option<bool>,
+    pub(super) paint: Option<Paint>,
 }
 
 /// Keep private until the ready reply is accepted. Hand the absolute
@@ -89,24 +98,33 @@ impl Session {
             dir: dir.to_owned(),
             prefix: format!("/temp/beamngEarth/{sid}/"),
             next: AtomicU64::new(0),
-            slope_fold: None,
+            paint: None,
         })
     }
 
     /// Limit this session to the no-WorldCover path, without imagery,
     /// tunnel holes or deep winter. An explicit false disables folding.
     pub fn with_slopes(mut self, fold: bool) -> Self {
-        self.slope_fold = Some(fold);
+        self.paint = Some(Paint::Slopes(fold));
+        self
+    }
+
+    #[cfg(feature = "worldcover")]
+    pub fn with_worldcover(mut self, root: PathBuf, fold: bool) -> Self {
+        self.paint = Some(Paint::Cached { root, fold });
         self
     }
 
     /// Maximum names per worker job, including fallback masks. The slope
     /// path can only emit dirt and rock. Check that bound before any write.
     pub fn job_paths(&self) -> usize {
-        if self.slope_fold.is_some() {
-            4
-        } else {
-            2
+        match self.paint {
+            Some(Paint::Slopes(_)) => 4,
+            #[cfg(feature = "worldcover")]
+            // Unpainted WorldCover emits up to thirteen IDs including
+            // reserved replacements. Never depend on folding for safety.
+            Some(Paint::Cached { .. }) => Self::COVER_PATHS,
+            None => 2,
         }
     }
 
@@ -122,7 +140,9 @@ impl Session {
         self.publish(id, center, block, None, cancel)
     }
 
-    /// The owner must reserve this many paths per job before enabling layers.
+    /// Two base files and up to thirteen distinct unpainted materials.
+    pub const COVER_PATHS: usize = 2 + 13;
+    /// The maximum for arbitrary layers, including road paints.
     pub const MAX_PATHS: usize = 2 + MATERIALS.len();
 
     pub fn publish(
@@ -178,7 +198,7 @@ impl Session {
                 .collect();
             Masks { layers, materials }
         });
-        if self.slope_fold.is_some() && paths.len() > self.job_paths() {
+        if self.paint.is_some() && paths.len() > self.job_paths() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         for path in &paths {

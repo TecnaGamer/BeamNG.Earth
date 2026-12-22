@@ -168,15 +168,15 @@ impl First {
         let result = (|| {
             // Never queue concurrent drivers behind a cache lock. A busy
             // window is just a miss. Release it before writing game files.
-            let (block, indices) = if let Some(fold) = session.slope_fold {
+            let (block, indices) = if let Some(paint) = &session.paint {
                 let (block, indices) = cache
-                    .slope_block(
+                    .surface_block(
                         &self.anchor,
                         self.target.center(),
                         self.square,
                         self.size,
                         &cancel,
-                        fold,
+                        paint,
                     )
                     .map_err(Error::Elevation)?;
                 (block, Some(indices))

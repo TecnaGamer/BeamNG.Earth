@@ -127,11 +127,13 @@ dependencies = [
 name = "earth-world-host"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "earth-elevation",
  "earth-float-cache",
  "earth-ground-query",
  "earth-transport",
  "earth-world",
+ "flate2",
  "getrandom",
  "libm",
  "png",
