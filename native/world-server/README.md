@@ -1,0 +1,39 @@
+# World server core
+
+This library supplies the shared server code for the Rust migration in [#1809](https://github.com/TecnaGamer/BeamNG.Earth/pull/1809). It builds separately so that changes to its dependency graph are easy to review. The released application still uses the existing launcher and server. This library alone cannot start a game session.
+
+## Review guide
+
+| Source | Responsibility | What the caller supplies |
+| --- | --- | --- |
+| `server_flags`, `startup` | Parse options, resolve paths and settings, produce command help | Process arguments, environment and app defaults |
+| `cpu_detection`, `cpu_split`, `placement`, `membudget` | Plan worker placement, cache budgets and memory pressure responses | Hardware and memory observations |
+| `host` | Classify frames, track stream and block ownership, plan queue and retirement work | Socket and worker events, leases, session timers |
+| `geodesy`, `terrain` | Local coordinate frames, elevation levels, relief surveys, height sampling, quantization and terrain bytes | A validated layout, elevation tiles or tile sources, cancellation and output buffers |
+| `staging` | Publish completed files and sweep stale staging files | Trusted application paths and a writer |
+
+A worker can share an `Anchor` across terrain jobs. Only a successful z10 survey is cached, so a cancelled attempt or missing tile can be retried. A completed survey retains the height quantum and releases its working grid. A ground query outside the supported resident coverage returns an error to the provider. The provider decides whether to use another source. Treating a cache miss as zero metres would create false ground.
+
+## Dependencies and system calls
+
+The only external crate in the Linux and Windows dependency trees is `libm` 0.2.16 (MIT), pinned to the same version as the existing map kernels. Its archive checksum matches `Cargo.lock`. The crate supplies deterministic mathematical functions, including architecture-specific square root and fused multiply-add paths. Its build script selects compile-time features. It has no network or storage role in the application.
+
+`host/pool.rs` reads process CPU time using Linux procfs and the system clock tick rate, or Windows query-only process handles and GetProcessTimes. File publication uses the Rust standard library. The core has no interpreter, Python bindings, game scripts or network client. The executable host, bundled adapters, native dependencies and distribution runtimes still require separate review.
+
+## Verification
+
+From this directory with the locked dependencies available, run the following.
+
+```sh
+cargo tree --locked
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo check --locked --all-targets --target x86_64-pc-windows-msvc
+```
+
+The Windows target check verifies compilation. Runtime checks still require a Windows machine. The native host integration also exercises framed TCP sessions and compares the cached terrain output with the development server.
+
+## Player gravity
+
+The offline launcher uses WGS84 normal gravity from the player's pose when `--gravity on` (the default). The host uses the original anchor even for a delayed pose after a rebase. It measures movement from the last delivered position and sends a new reading after more than 2 km horizontally or more than 200 m vertically. A repeated hello on the same connection repeats the last reading. Use `--gravity off` to suppress both. This first step implements the normal-gravity path without downloading or loading EGM2008.
