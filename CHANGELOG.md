@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- A motorway should no longer dip down, up to 4 m in places, where a farm track or service road passes under it in a short tunnel. With Revamped roads the tunnel should now stay covered under the road, and with both kinds of roads a shallow underpass should no longer pull the motorway down onto it (#1688, #1722, #1292). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
