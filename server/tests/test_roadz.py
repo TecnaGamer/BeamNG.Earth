@@ -663,6 +663,7 @@ class FloorAsDevTest(unittest.TestCase):
     """INVARIANT (tq259 round 18, the joint floor rule CUT): the tunnel floor is dev's (bb9014a92) rule in EVERY road
     system mode: off / shadow / heights / structures / surface solve and publish the same floor bytes on any network
     (TunnelProfiles._solve -> per part _observed_floor with the network's joint flags; no mode flag read on the way).
+    But for bores side by side in surface mode (roads.LEVEL_BORES, test_tunnels.LevelBores); none here are.
     Off is dev's code path (its _solve / _chain_pins / _observed_floor AST-equal dev's, the record block aside)."""
 
     MODES = ("off", "shadow", "heights", "structures", "surface")

@@ -6586,6 +6586,9 @@ TUNNEL_WET_RUN_M = 20.0 # ... and a tunnel chain passing under water this far aw
 # shorter than UNDERWATER_FULL_MIN_M a box too. Off (the default mode): open below TUNNEL_COVER as before (Fort
 # McHenry's 1,100-1,250 ft open trenches from both portals, 2026-11-26)
 UNDERWATER_BOX = roadsys.SURFACE
+# (BNE_ROADSYS=surface) Through roads side by side in one dry tunnel lie at one height (TunnelProfiles._level_bores, GitHub
+# #1535): the second exception, after the box above, to one tunnel floor in every road system mode.
+LEVEL_BORES = roadsys.SURFACE
 UNDERWATER_FULL_MIN_M = 30.0
 # (BNE_ROADSYS=surface, earthfast 654) A tunnel network read as a fixpoint of its own cells, every piece once
 # (TunnelProfiles._resolve_canon): the same network, parts and keys from whichever part and cell. Off: as before.
@@ -11050,7 +11053,7 @@ class TunnelProfiles(BridgeProfiles):
         uw_box = UNDERWATER_BOX and olds is not None and not getattr(self._tls, "no_box", False)
         uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if uw_box else {}
         laid = {k: self._dry_floor(k, pool, ground, gfn, pins) for k in dry if len(pool[k][1]) >= 2}
-        if roadsys.SURFACE:
+        if LEVEL_BORES:
             self._level_bores(laid, pool)
         for k in comp:
             xy = np.asarray(pool[k][1], np.float64)
