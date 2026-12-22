@@ -21,6 +21,7 @@ pub mod geom;
 pub mod gorecut;
 pub mod handover;
 pub mod io;
+pub mod lanetrack;
 pub mod mark;
 pub mod net;
 pub mod part;
