@@ -170,6 +170,28 @@ class ModTexturesTest(unittest.TestCase):
             (Path(d) / modtextures.STAMP).write_text(json.dumps(stamp))
             self.assertEqual(modtextures.reusable(d, todo), set(todo) - {some})
 
+    def test_empty_plan_keeps_native_optional(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(modtextures, "native", side_effect=AssertionError):
+            self.assertEqual(modtextures.build(d, {})[:2], (0, 0))
+            self.assertEqual((Path(d) / modtextures.STAMP).read_bytes(), b"{}")
+            self.assertTrue(modtextures.current(d, {}))
+
+    def test_cache_hit_and_same_size_tamper(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cache = root / "cache"
+            cache.mkdir()
+            data = bytes(range(256)) * 1200
+            (cache / "hit.dds").write_bytes(data)
+            todo = {"tiles/a.dds": {"key": "hit"}}
+            self.assertEqual(modtextures.build(root, todo, cache_dir=cache)[:2], (0, 1))
+            path = root / "tiles/a.dds"
+            self.assertEqual(path.read_bytes(), data)
+            self.assertTrue(modtextures.current(root, todo))
+            path.write_bytes(data[::-1])
+            self.assertFalse(modtextures.current(root, todo))
+            self.assertEqual(modtextures.reusable(root, todo), set())
+
     def test_encode_batches_keep_fallback_and_cache_stamp(self):
         from PIL import Image
 
@@ -192,14 +214,14 @@ class ModTexturesTest(unittest.TestCase):
             todo["kept.dds"] = dict(todo["tiles/0.dds"], key="already-kept")
             todo["cached.dds"] = dict(todo["tiles/0.dds"], key="already-cached")
 
-            encoder = mock.Mock(texture_dds_files=mock.Mock(wraps=native.texture_dds_files))
-            with mock.patch.object(modtextures, "native", return_value=encoder), \
+            encoder = mock.Mock(wraps=native.texture_dds_files)
+            with mock.patch.object(native, "texture_dds_files", encoder), \
                  mock.patch.object(modtextures, "DDS_BATCH_SIZE", 2):
                 made_count, reused_count, _ = modtextures.build(str(mod), todo, keep={"kept.dds"},
                                                                threads=3, cache_dir=str(cache))
 
             self.assertEqual((made_count, reused_count), (6, 2))
-            self.assertEqual([(len(call.args[0]), call.args[1]) for call in encoder.texture_dds_files.call_args_list],
+            self.assertEqual([(len(call.args[0]), call.args[1]) for call in encoder.call_args_list],
                              [(2, 3), (2, 3), (1, 1), (2, 3)])
             bundled = native.texture_dds(fallback.read_bytes(), "BC7", "data")
             self.assertEqual((mod / "tiles/3.dds").read_bytes(), bundled)

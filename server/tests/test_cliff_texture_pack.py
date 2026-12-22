@@ -172,7 +172,7 @@ class InstallPackTest(unittest.TestCase):
             def fail_optional(jobs, threads):
                 calls.append(jobs)
                 return ['optional conversion failure'] if jobs[0][0] == str(optional) else encoder(jobs, threads)
-            with patch.object(mt, 'native', return_value=SimpleNamespace(texture_dds_files=fail_optional)):
+            with patch.object(native, 'texture_dds_files', fail_optional):
                 mt.build(target, retry, threads=1)
             self.assertEqual(len(calls), 2)
             self.assertEqual((target / rel).read_bytes(), original_bytes)
