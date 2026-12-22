@@ -8,6 +8,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import dnp  # noqa: E402
 import grading  # noqa: E402
 import roadmesh  # noqa: E402
 import roads  # noqa: E402
@@ -35,6 +36,39 @@ class ChordTest(unittest.TestCase):
         # the chord cannot clear a road 2 m higher: the curve profile is still used, and holds the clearance
         s, g, z = self.overpass_profile(road=1.7)
         self.assertGreater(float(z.max()), 7.57 + 0.15, "it climbs over the chord")
+
+    def test_shelf_ignores_only_requirements_near_approaches(self):
+        s = np.arange(0., 101.)
+        ground = np.where((s < 8.) | (s > 92.), 10., 4.)
+        need = ground.copy()
+        need[2] = 20.
+        args = (s, ground, need, 10., 10., 0., 0., .1)
+        np.testing.assert_array_equal(roads._chord(*args), np.full(len(s), 10.))
+        need[50] = 10.7
+        curve = roads._chord(*args)
+        self.assertGreater(curve[50], 10.)
+        self.assertIsNone(roads._chord(*args, cap=np.full(len(s), 10.)))
+        need[50] = 20.
+        self.assertIsNone(roads._chord(*args))
+
+    def test_curve_trial_matches_one_full_window_reduction(self):
+        s = np.arange(0., 101.)
+        want = .001 * np.minimum(s, s[-1] - s)
+        original = want.copy()
+        args = (s, want, np.full(len(s), 3.), 0., 0., 0., 0., 1., s[-1], 0.)
+        self.assertIs(roads._curve_try(*args, 0), want)
+        # The grade is shallow enough for the minimum width to govern.
+        width = int(round(roads.DECK_CURVE_MIN)) | 1
+        padded = np.pad(want, width // 2)
+        sm = dnp.convolve(padded, np.ones(width) / width, mode="valid")
+        expected = sm + (0. - sm[0]) + ((0. - sm[-1]) - (0. - sm[0])) * (s / s[-1])
+        self.assertEqual(roads._curve_try(*args, 1).tobytes(), expected.tobytes())
+        np.testing.assert_array_equal(want, original)
+
+    def test_repeated_stations_report_zero_step(self):
+        with np.errstate(divide="ignore"):
+            with self.assertRaises(OverflowError):
+                roads.curve_profile(np.zeros(3), np.ones(3), np.ones(3), 1., 1.)
 
 
 class DepthTest(unittest.TestCase):

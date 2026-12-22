@@ -93,6 +93,7 @@ mod portal;
 mod gradesep;
 mod lamps;
 mod decks;
+mod deckcurve;
 mod deckjoints;
 mod deckmerge;
 mod levels;
@@ -6791,6 +6792,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ambience::shore_lines, m)?)?;
     m.add_function(wrap_pyfunction!(power::power_line_layout, m)?)?;
     m.add_function(wrap_pyfunction!(lamps::lamp_stations, m)?)?;
+    deckcurve::register(m)?;
     m.add_function(wrap_pyfunction!(decks::deck_beside, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_end_joins, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::road_tapers, m)?)?;
