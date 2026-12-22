@@ -135,11 +135,13 @@ class WordingTest(unittest.TestCase):
         self.assertEqual(server.attribution(), expected)
 
     # Every imagery provider credited before the credit pass (2026-12-14): the pass changes wordings, never the list
-    PROVIDERS = {"au_nsw", "au_tas", "austria", "bcortho", "bngaer", "bngs2", "ct2023", "czechia", "dc2025", "de_bayern",
-                 "de_berlin", "de_bw", "de_hessen", "de_nds", "de_nrw", "delaware", "eox2016", "estonia", "flanders",
-                 "france", "hongkong", "indiana", "it_bolzano", "it_pcn", "japan", "luxembourg", "ma2025", "md6in",
-                 "naip", "naipusda", "ncarolina", "netherlands", "newjersey", "newyork", "ohio", "ontario", "penn",
-                 "poland", "pt_dgt2018", "pt_dgt2021", "spain", "swiss", "usgs", "vermont", "virginia"}
+    # (and the ten German states of #1542)
+    PROVIDERS = {"au_nsw", "au_tas", "austria", "bcortho", "bngaer", "bngs2", "ct2023", "czechia", "dc2025",
+                 "de_bayern", "de_bb", "de_berlin", "de_bremen", "de_bw", "de_hamburg", "de_hessen", "de_mv", "de_nds",
+                 "de_nrw", "de_rp", "de_saarland", "de_sh", "de_sn", "de_st", "de_th", "delaware", "eox2016", "estonia",
+                 "flanders", "france", "hongkong", "indiana", "it_bolzano", "it_pcn", "japan", "luxembourg", "ma2025",
+                 "md6in", "naip", "naipusda", "ncarolina", "netherlands", "newjersey", "newyork", "ohio", "ontario",
+                 "penn", "poland", "pt_dgt2018", "pt_dgt2021", "spain", "swiss", "usgs", "vermont", "virginia"}
     # What each licence asks the credit to carry (~/bnge-aiops/handoffs/tq-provider-terms.md, 2026-12-14): the
     # modification note (CC BY 4.0 3(a)(1)(B), dl-de/by-2-0 clause 3, Hesse's HVGG section 18, GSI's processed note,
     # CUZK's description of the changes, Bavaria's "whether changes were made"), the years / dates and the forms
@@ -159,6 +161,17 @@ class WordingTest(unittest.TestCase):
         "de_bw": ["LGL-BW (2026) dl-de/by-2-0, www.lgl-bw.de", "data changed"],
         "de_nds": ["LGLN (2026) CC BY 4.0", "data changed"],
         "de_hessen": ["HVBG Hessen", "HVGG", "data changed"],
+        # (the ten states of #1542: CC BY 4.0 and dl-de/by-2-0 both ask for the change note; RP's own form for it)
+        "de_hamburg": ["LGV", "DOP 2024", "dl-de/by-2-0", "data changed"],
+        "de_bremen": ["Landesamt GeoInformation Bremen", "CC BY 4.0", "data changed"],
+        "de_sh": ["LVermGeo SH", "CC BY 4.0", "data changed"],
+        "de_mv": ["GeoBasis-DE/M-V 2025", "CC BY 4.0", "data changed"],
+        "de_bb": ["GeoBasis-DE/LGB", "dl-de/by-2-0", "data changed"],
+        "de_st": ["LVermGeo ST", "dl-de/by-2-0", "data changed"],
+        "de_sn": ["GeoSN", "dl-de/by-2-0", "data changed"],
+        "de_th": ["GDI-Th", "CC BY 4.0", "data changed"],
+        "de_saarland": ["LVGL-SL (2026)", "dl-de/by-2-0", "data changed"],
+        "de_rp": ["LVermGeoRP (2026)", "dl-de/by-2-0", "[Daten bearbeitet]"],
         "japan": ["Made by processing", "Geospatial Information Authority of Japan", "(c) Axelspace"],
         "hongkong": ["Aerial Photograph from Lands Department"],
         # (licence not confirmed: the service's own text, quoted, or none claimed; tq-credits-open-licences.md)
