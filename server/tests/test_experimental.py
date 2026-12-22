@@ -71,6 +71,26 @@ def fresh_keys():
 
 
 class ChoiceTest(unittest.TestCase):
+    def test_batched_views_preserve_page_order_and_distinguish_manual_choices(self):
+        d = {"version": 5, "expWinter": False, "expLeafCycle": True, "expLocalRoadState": True}
+        base = {"BNE_WINTER": "heavy"}
+        env = base.copy()
+        experimental.apply(env, None, d)
+        saved = experimental.settings_view(d)
+        actual = experimental.env_view(env)
+        self.assertEqual(tuple(saved), experimental.IDS)
+        self.assertEqual(tuple(actual), experimental.IDS)
+        self.assertFalse(saved["expLeafCycle"])
+        self.assertTrue(actual["expLeafCycle"])
+        self.assertFalse(actual["expLocalRoadState"])
+        self.assertEqual(experimental.fixed(d, env, base), ["expWinter", "expLocalRoadState"])
+
+    def test_unknown_environment_switch_has_no_default_reader(self):
+        with self.assertRaises(KeyError):
+            experimental.env_on({}, "unknown")
+        with self.assertRaises(KeyError):
+            experimental.env_effective({}, "unknown")
+
     def test_defaults_add_the_default_on_switches(self):
         self.assertEqual(experimental.DEFAULT_ON, frozenset(DEFAULT_ON))
         self.assertEqual(experimental.DEFAULT_ON_SINCE, {sid: 5 for sid in DEFAULT_ON})

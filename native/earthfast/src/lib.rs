@@ -241,6 +241,7 @@ mod aerialcov;
 mod decisions;
 mod decslice;  // the decision archives' digests (tq567: decisions.canonical / slice_digest / dep_digest / ring)
 mod decslice_core;
+mod experiment;
 mod lidarz;
 mod jobtrace;  // the opt-in job trace (tq384 stage 0, server/jobtrace.py)
 mod demledger;  // tq334's session answer ledger (server/demledger.py): loopback listener on Rust threads
@@ -7371,6 +7372,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // cell facts, signed manifests, ed25519 checks, the npz transform; server/decisions.py, tools/build_decisions.py)
     decisions::register(m)?;
     decslice::register(m)?;  // (tq567: needs the module number decisions.SLICE_NATIVE names)
+    experiment::register(m)?;
     // 285 (on 283; 284 is the governor branch's): the mod's textures encoded at install time from their lossless sources (texdds: texture_dds_files,
     // texture_dds, TEXDDS_ID; modtextures.py, install.py, tools/package.py)
     texdds::register(m)?;
