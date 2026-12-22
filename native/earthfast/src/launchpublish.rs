@@ -175,6 +175,7 @@ fn launch_ground_source<'py>(
     restart: &Obj<'py>,
     say: &Obj<'py>,
     translate: &Obj<'py>,
+    name: &str,
 ) -> PyResult<()> {
     let py = env.py();
     let result = (|| {
@@ -183,7 +184,6 @@ fn launch_ground_source<'py>(
             .call0()?
             .call_method1("apply_ground_source", (env, resolve(&exp, user, settings)?))
     })();
-    let name = "BNE_GEN_GROUND";
     if let Err(e) = result {
         let e = ordinary(py, e)?;
         let value = env.call_method1("get", (name,))?;
@@ -196,8 +196,8 @@ fn launch_ground_source<'py>(
         return diagnostic(say, translate, key, &e);
     }
     if env.call_method1("get", (name,))?.is_truthy()? {
-        let message = PyString::new(py, "Ground: BNE_GEN_GROUND={}")
-            .call_method1("format", (env.get_item(name)?,))?;
+        let message = PyString::new(py, "Ground: {}={}")
+            .call_method1("format", (name, env.get_item(name)?))?;
         say.call1((message,))?;
     }
     Ok(())

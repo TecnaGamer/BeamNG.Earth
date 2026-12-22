@@ -656,7 +656,9 @@ def experimental_env(user_dir, env, settings=None):
 
 def ground_source_env(user_dir, env, settings=None):
     """Apply the Ground selection, preserving hand-set source overrides."""
-    return _publish_kernel().launch_ground_source(user_dir, env, settings, _experiments, _srvrestart, say, t)
+    # The environment key belongs to the launcher. World planning is independent of the ground display mode.
+    return _publish_kernel().launch_ground_source(
+        user_dir, env, settings, _experiments, _srvrestart, say, t, "BNE_GEN_GROUND")
 
 
 def _srvrestart():
