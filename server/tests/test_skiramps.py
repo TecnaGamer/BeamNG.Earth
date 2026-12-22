@@ -98,6 +98,37 @@ class FastDeckEnds(unittest.TestCase):
         self.assertIsNone(roads.deck_curve(lines, ground, fast=True))
         ground.assert_not_called()
 
+    def test_reversed_approach_uses_nonuniform_grade_at_next_station(self):
+        import dnp
+
+        lines = [line(0., 100.), line(100., 200.), line(100., 90., 0., 12.)]
+        paths = [[(0, False), (1, False)], [(2, False)]]
+        s = np.array([0., 99., 100.13, 140., 200.])
+        z = np.array([1., 2., 2.13, 6., 5.])
+        arrivals = []
+
+        def fit(lines, order, *args, ends):
+            arrivals.append(ends)
+            return {k: np.zeros(len(lines[k])) for k, _ in order}, np.c_[s, s * 0.], s, z
+
+        with mock.patch.object(roads, "_deck_paths", return_value=paths), mock.patch.object(roads, "_path_curve", fit):
+            heights = roads.deck_curve(lines, self.fail)
+        self.assertEqual(len(heights), 3)
+        self.assertEqual(arrivals, [(None, None), ((float(dnp.interp(100., s, z)), -float(np.gradient(z, s)[2])), None)])
+
+    def test_disconnected_loop_preserves_road_clearance_in_fallback(self):
+        a = line(0., 80.)
+        lines = [a, line(200., 250.), a[::-1]]
+        signed = roads.RoadClear(7.)
+        with mock.patch.object(roads, "bridge_profile_mode", return_value="curve"), \
+                mock.patch.object(roads, "deck_profile_once", return_value=[None, None]) as fallback:
+            got = roads.deck_curve(lines, self.fail, [(1, 40., 2.), (2, 40., 1., signed)], crest=[100., 200., 300.])
+        self.assertIsNone(got)
+        fallback.assert_called_once()
+        self.assertEqual(fallback.call_args.args[2], [(1, 40., 1., signed)])
+        self.assertIs(fallback.call_args.args[2][0][3], signed)
+        self.assertEqual(fallback.call_args.kwargs["crest"], [100., 300.])
+
     def test_one_line_unchanged(self):
         ln = line(0.0, 320.0)
         cr = [(0, 160.0, 10.0)]
