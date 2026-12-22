@@ -35,6 +35,7 @@ What changed in each release of BeamNG.Earth, newest first.
   and of lower bridges, and a steel truss under a deck is drawn shallower, or left out, where a road passes under it
   (#1744, #1743). Not seen in a game yet.
 - Roads should no longer dip several metres down the side of a cutting at the end of a bridge, or between two bridges close together, where the map ends the bridge part way down that slope. The road should now stay level with the top of the slope, with both kinds of roads (#1670). Not seen in a game yet.
+- A motorway should no longer dip down, up to 4 m in places, where a farm track or service road passes under it in a short tunnel. With Revamped roads the tunnel should now stay covered under the road, and with both kinds of roads a shallow underpass should no longer pull the motorway down onto it (#1688, #1722, #1292). Not seen in a game yet.
 
 ## 1.11.6 beta (2026-12-21)
 

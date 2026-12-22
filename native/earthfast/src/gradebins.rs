@@ -544,7 +544,7 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     // (an abutment or bridge is not on the point's ground), and a road's own other stretches never give way: hairpins
     // as before)
     let mut tgt = target;
-    let ranked = g.rk < RANK_BUILT || st.hrank - g.rk <= RANK_SIDE_MAX_DIFF;
+    let ranked = g.rk < RANK_BUILT || st.hrank.wrapping_sub(g.rk) <= RANK_SIDE_MAX_DIFF;
     let side_ease = ranked || st.hopen;
     if g.rk >= 0 && st.hrank > g.rk && side_ease && !g.abut && st.hid != g.rid {
         // (on the higher road's own carriageway its ground is held whole, whatever the height difference: a dirt path
@@ -576,6 +576,14 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         } else {
             tgt = target + (st.hz - target) * raise;
         }
+    }
+    // (a motorway or trunk mapped on the ground over a tunnel's open section, no cover in the elevation: the hard hold
+    // is not for its rank (RANK_HOLD_MAX), and a farm track's shallow underpass pulled I-35's lanes near Des Moines
+    // 1.2 m down onto its floor, GitHub #1722. The section gives way to the road over it across that road's
+    // carriageway, easing back in over its shoulder; one beside it, not crossing, blends as before)
+    if g.open && !st.hopen && st.hid != g.rid && st.hrank > g.rk && st.hrank > RANK_HOLD_MAX {
+        let c = ((g.abx * st.hdx + g.aby * st.hdy) / g.len.max(1e-9)).abs();
+        yf = yf.max(st.hyield * (1.0 - smooth((c - 0.5) / (0.866 - 0.5))));
     }
     if w > 0.0 && !drop && yf < 1.0 && !(d > hs && ahead < side && target < st.top - p.wall_cut) {
         let w = w * (1.0 - yf);
@@ -1107,5 +1115,37 @@ mod tests {
         // a road at the street's own level is no road under a bridge: nothing gives way
         let z = ground(&[8.7, 10.4], 5.5);
         assert!(z.iter().all(|v| (v - 5.5).abs() < 0.3), "{z:?}");
+    }
+
+    /// A motorway (0 m, 7.4 m of carriageway and 3 m of shoulder each side) along y crossing a farm track's tunnel part
+    /// 2 m under it, open all along or not: the ground along the motorway's line, off metres beside it.
+    fn over_track(open: bool, off: f64) -> Vec<f64> {
+        let nan = f64::NAN;
+        let (a, b) = (arr2(&[[0.0, -100.0], [-100.0, 0.0]]), arr2(&[[0.0, 100.0], [100.0, 0.0]]));
+        let z = arr1(&[0.0, -2.0]);
+        let (h, rh) = (arr1(&[10.4, 2.5]), arr1(&[7.4, 2.0]));
+        let (rid, rk) = (arr1(&[0i64, 1]), arr1(&[RANK_HOLD_MAX + 1, RANK_BUILT + 1]));
+        let (zero, flat) = (arr1(&[0u8, 0]), arr1(&[0.0, 0.0]));
+        let st = arr1(&[0u8, if open { OPEN_TUNNEL } else { 0 }]);
+        let (cut, abut_d) = (arr2(&[[nan; 6], [nan; 6]]), arr2(&[[nan, nan], [nan, nan]]));
+        let s = Segs { a: a.view(), b: b.view(), za: z.view(), zb: z.view(), width_delta: None, h: h.view(), rh: rh.view(),
+                       rid: rid.view(), rk: rk.view(), abut: zero.view(), cut: cut.view(), ba: flat.view(), bb: flat.view(),
+                       steep: st.view(), link: zero.view(), abut_d: abut_d.view() };
+        let ys: Vec<f64> = (0..41).map(|i| i as f64 - 20.0).collect();
+        let (px, py, base) = (arr1(&[off; 41]), arr1(&ys), arr1(&[0.0; 41]));
+        let got = bucketed(px.view(), py.view(), base.view(), &s, &prm(), None);
+        let bins = binned(px.view(), py.view(), base.view(), &s, &prm(), None, 8.0);
+        assert!(got.iter().zip(&bins).all(|(u, v)| u.to_bits() == v.to_bits()));
+        got
+    }
+
+    #[test]
+    fn an_open_tunnel_gives_way_under_a_motorway() {
+        let low = |z: &[f64]| z.iter().fold(0.0f64, |m, v| m.min(*v));
+        assert!(low(&over_track(false, 0.0)) < -0.5);       // (the dip this fixes)
+        for off in [-7.0, 0.0, 7.0] {
+            assert!(low(&over_track(true, off)) > -0.01, "the lanes keep their height {off} m from the middle");
+        }
+        assert!(low(&over_track(true, 25.0)) < -1.9, "the track keeps its own beside the motorway");
     }
 }

@@ -891,6 +891,8 @@ ROADSYS_SURFACE_VERSION = 27
 # fork's branch side from a lane's width of separation (native/roadsys geom.rs branch_side; GitHub #1753). 9 and 10,
 # and 18 to 20, are other open branches' numbers.
 ROADSYS_SURFACE_VERSION = 25
+# BNE_ROADSYS 24: a tube too low for its way stays covered under a road crossing over it (roads.low_tube_under); 18 to 23
+# are other open pull requests' (the plans keep the tunnels' open sections).
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
