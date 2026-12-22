@@ -1,6 +1,8 @@
 //! Provisional road corridors for a terrain block. The caller resolves
 //! feature specs. Map tags or resolved ground parts determine where to flatten.
 pub mod attributes;
+pub mod dimensions;
+pub mod europe;
 pub mod flow;
 #[path = "../../../earthfast/src/l0roads/flatten.rs"]
 pub mod flatten;
@@ -8,6 +10,7 @@ pub mod geometry;
 pub mod home;
 pub mod lanes;
 pub mod levels;
+pub mod locations;
 pub mod policy;
 pub mod regional;
 pub mod surfaces;

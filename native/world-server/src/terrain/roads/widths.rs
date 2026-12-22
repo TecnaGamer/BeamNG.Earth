@@ -122,13 +122,7 @@ fn valid(value: f64, low: f64, high: f64) -> f64 {
 
 // Factor, lane widths and shoulder from dev's default road rules.
 fn limit(class: &str, lanes: u8) -> f64 {
-    let lane = match class {
-        "motorway" => 4.,
-        "trunk" => 3.8,
-        "primary" | "secondary" => 3.3,
-        "tertiary" => 3.1,
-        _ => 3.,
-    };
+    let lane = super::dimensions::lane_width(class);
     1.6 * f64::from(lanes) * lane + 2. * 3.
 }
 

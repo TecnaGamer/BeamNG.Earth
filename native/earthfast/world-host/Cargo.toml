@@ -33,4 +33,6 @@ worldcover = ["dep:png", "dep:flate2", "dep:crc32fast"]
 wet-roads = ["dep:png"]
 
 [build-dependencies]
+# Compile Census polygons into a read-only latitude index, retaining exact coordinates.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 png = { version = "=0.17.16", optional = true }

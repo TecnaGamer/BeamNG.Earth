@@ -39,6 +39,7 @@ pub mod snowpack;
 mod snowpack;
 #[path = "../../src/snowroad/appearance.rs"]
 pub mod snowroad;
+pub mod states;
 pub mod streams;
 mod workers;
 pub mod weather;

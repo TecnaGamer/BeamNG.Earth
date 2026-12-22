@@ -1,6 +1,10 @@
+#[path = "src/states/build.rs"]
+mod state_index;
+
 // Use the same integer kernel as the snow pack builders, without the
 // Python and NumPy extension entry points.
 fn main() {
+    state_index::build();
     #[cfg(any(feature = "wet-roads", feature = "worldcover"))]
     build_climate();
     println!("cargo:rustc-check-cfg=cfg(snow_standalone)");
