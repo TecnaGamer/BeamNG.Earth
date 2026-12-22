@@ -1,0 +1,22 @@
+[package]
+name = "earth-world-host"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Native BeamNG.Earth world session event loop"
+
+[dependencies]
+libm = "=0.2.16"
+png = "=0.17.16"
+earth-ground-query = { path = "../ground-query" }
+earth-float-cache = { path = "../float-cache" }
+earth-elevation = { path = "../../elevation" }
+earth-world = { path = "../../world-server" }
+earth-transport = { path = "../transport" }
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
+serde = { version = "1", default-features = false, features = ["std"] }
+getrandom = { version = "0.4", features = ["std"] }
+
+[dev-dependencies]
+sha2 = "0.10"
