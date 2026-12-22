@@ -20,12 +20,13 @@ impl Env for Environment<'_, '_> {
         PyKeyError::new_err(k.to_owned())
     }
     fn get(&self, k: &str) -> PyResult<String> {
+        if k == "BNE_HRDEM" {
+            let v = self.0.call_method1("get", (k, "1"))?;
+            return Ok(if v.ne("0")? { "" } else { "0" }.to_string());
+        }
         let v = self.raw(k)?;
         if v.is_none() {
             return Ok(String::new());
-        }
-        if k == "BNE_HRDEM" {
-            return Ok(if v.eq("0")? { "0" } else { "" }.to_string());
         }
         Ok(v.str()?.to_string_lossy().into_owned())
     }
