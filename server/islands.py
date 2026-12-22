@@ -318,17 +318,16 @@ def _island_band(poly, roads_hw, z, plain=True, slip_triangle=False):
     if plain:
         segments, widths = fast.segments(roads_hw)
         traced = np.ascontiguousarray(poly), segments, widths, *c, RAYS, RAY_STEP_M, rmax, ISLAND_BAND_M + BAND_CORE_M
-        if not hasattr(fast._ef, "island_band_fit"):             # (a kernel before it: as before)
-            if sidewalks.V2:
-                fast.require(570, "island_band_ring")
-                return _lift_ring(fast._ef.island_band_ring(*traced), z), ISLAND_BAND_M
-        else:
-            # (an island too narrow for the full band gets a narrower one, which folded over itself there)
+        if hasattr(fast._ef, "island_band_fit"):
+            # From the island's roomiest spot, the band's inner edge first, a narrower band where the full one has no room:
+            # traced from a middle near one road, or too narrow for its band, a kerb folded over itself.
             fitted = fast._ef.island_band_fit(*traced, NARROW_BAND_M + BAND_CORE_M)
             if fitted is None:
                 return None, ISLAND_BAND_M
-            if sidewalks.V2 or fitted[1] < ISLAND_BAND_M + BAND_CORE_M:
-                return _lift_ring(fitted[0], z), fitted[1] - BAND_CORE_M
+            return _lift_ring(fitted[0], z), fitted[1] - BAND_CORE_M
+        if sidewalks.V2:                                        # (a kernel before it: as before)
+            fast.require(570, "island_band_ring")
+            return _lift_ring(fast._ef.island_band_ring(*traced), z), ISLAND_BAND_M
     ring = fast.island_ring_rays(poly, roads_hw, c, RAYS, RAY_STEP_M, rmax, refine=sidewalks.V2)
     return _ring_finish(ring, z), ISLAND_BAND_M
 

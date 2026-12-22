@@ -2992,12 +2992,16 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
         if got is None and urban_fn is None:    # (the land cover's are the server's own: not shared, cell_facts)
             got = _specs_from(_facts_load(feats, "specs", extra), len(feats))
         if got is None:
+            import lanegraph
             import revisit
             f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
             towns = [] if widths is None and urban_fn is not None else None
+            # The grading asks without the land cover (urban_fn None): its roads have no sidewalks, the room between the
+            # buildings keeps the ground level under the drawn road's, so it takes all of it.
+            past = {"past": True} if urban_fn is not None and lanegraph.MODE == "surface" else {}
             with revisit.scope(local=True) as rd:   # (a TTL answer read in it: until, not a fault; tq427 S5)
                 got = (_road_specs(feats, urban_fn, left_hand, towns) if widths is None else
-                       _measured_widths(feats, road_specs(feats, urban_fn, None, left_hand), widths))
+                       _measured_widths(feats, road_specs(feats, urban_fn, None, left_hand), widths, **past))
             if widths is None:
                 _made("specs")          # (a measured one's plain specs counted by its own call above)
             clean = (revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0 and rd.until is None
@@ -4875,13 +4879,12 @@ def _measure_many(feats, widths, asks):
     many(todo)
 
 
-def _measured_widths(feats, specs, widths):
+def _measured_widths(feats, specs, widths, past=False):
     """specs with the widths measured between the buildings (roadwidth.py: widths(id, lonlat) -> (carriageway m,
-    sidewalk m) or None) where the map gives none. Pure given widths."""
+    sidewalk m) or None) where the map gives none. past: only a share of the room past a minor street's class default
+    (MEASURE_PAST_SHARE). Pure given widths."""
     import europewalks
-    import lanegraph
 
-    past = lanegraph.MODE == "surface"
     rules = feats.rules
     tags = feats.attrs.get("osm_sidewalk")
     frontage = getattr(getattr(widths, "__self__", None), "frontage", None)

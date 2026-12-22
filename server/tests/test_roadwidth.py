@@ -75,6 +75,10 @@ class UseTest(unittest.TestCase):
             self.assertLessEqual(width("residential", 60.0), dflt, "implausible: the default stays")
             self.assertEqual(width("primary", 18.0), 18.0, "a main road: as measured")
             self.assertEqual(width("residential", 18.0, [(0, "cobblestone", 0.0, 1.0)]), 18.0, "a cobbled square")
+            # the grading's roads (no land cover, so no sidewalks): all the room, or the drawn road's sidewalks end up
+            # under the ground beside them (Irvine: 541 of 7,460 m2, 283 before the share)
+            f = features([[(-300, 50), (300, 50)]], ["residential"])
+            self.assertEqual(roads.road_specs(f, None, lambda fid, ll: (dflt + 8.0, 3.6))[0].width, dflt + 8.0)
         self.assertEqual(width("residential", 18.0), 18.0)
 
 
