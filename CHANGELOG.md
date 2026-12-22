@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- A building should no longer stand up through the road where a bridge begins or ends close to the ground (GitHub #1437, the block on Route 1 at Selfoss's bridge). Checked on generated tiles, not yet seen in a game.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

@@ -4635,6 +4635,7 @@ ROAD_CLEAR_ML_SHARE = 0.5       # ... of a machine-learned one (more: left out)
 ROAD_CLEAR_ML_DEPTH_M = 1.0     # m: a machine-learned footprint reaching further into the lanes is left out, not cut (an
                                 # outline traced off a photo is seldom off by more; deeper: a vehicle, or a house the
                                 # road has replaced since the photo)
+ROAD_CLEAR_DECK_M = 0.3         # m a building may stand over a bridge deck's top beside its road before it is cut back
 ROAD_CLEAR_STEP_M = 0.5         # m between the samples of a footprint
 ROAD_CLEAR_PASSAGE_H = 4.5      # m: a passage's clear height under a mapped building the road runs into (ROAD_PASSAGE_H)
 ROAD_CLEAR_LINTEL_M = 2.5       # m of building over it at least (a storey), else it stands beside the road in pieces
@@ -4807,10 +4808,8 @@ def _clear_roads(items, carriageways, frame, x0, y0, elev, count):
     for j, k in enumerate(idx):
         spec = items[k][0]
         st = int(status[j])
-        if st == 1 and (share[j] > (ROAD_CLEAR_ML_SHARE if spec.ml else ROAD_CLEAR_SHARE)
-                        or (spec.ml and depth[j] > ROAD_CLEAR_ML_DEPTH_M)):
-            st = 2              # (more than its share, or a machine-learned one deep in the lanes: as one the cut could
-                                # not clear)
+        if st == 1 and not _trims(spec, st, share[j], depth[j]):
+            st = 2
         if st == 1:
             cut.append((k, np.asarray(out_xy[out_off[j]:out_off[j + 1]], np.float64)))
             count(spec, "trimmed")
@@ -4820,22 +4819,75 @@ def _clear_roads(items, carriageways, frame, x0, y0, elev, count):
         elif st:
             split.append((k, rings[j], bool(boxed[j])))
     items = list(items)
-    if cut:
-        for (k, r), gr in zip(cut, _ground_up(frame, x0, y0, elev, [r for _, r in cut])):
-            if not np.isfinite(gr).all():
-                continue        # (keeps its outline: no ground read under the new one)
-            spec, _g0, _g1 = items[k]
-            spec.ring = r
-            if spec.holes:      # (a courtyard the cut reached is no longer one)
-                from polygon import Path
-                pth = Path(r)
-                spec.holes = [h for h in spec.holes if pth.contains_points(np.asarray(h)[:, :2]).all()] or None
-            spec.gring = gr
-            items[k] = (spec, float(gr.min()), float(gr.max()))
+    _cut_items(items, cut, frame, x0, y0, elev)
     extra = _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop) if split else []
     if drop:
         items = [it for k, it in enumerate(items) if k not in drop]
     return items + extra
+
+
+def _clear_decks(items, decks, frame, x0, y0, elev, stats=None):
+    """items with no building standing up through the road of a bridge's low end (decks: [(xy (k, 2), z (k,), width)],
+    tile-relative; the ground roads are road_clearance's): cut back to the deck's edge as there, a machine-learned one a
+    cut cannot clear left out, a mapped one kept as it is (a tower the map has the road run through has its way:
+    _passages). GitHub #1437: a machine-learned shed 3.6 m high, 1.9 m into Selfoss's bridge where its deck is 2.4 m
+    over the ground."""
+    lines = [(np.asarray(d[0], np.float64)[:, :2], np.asarray(d[1], np.float64), float(d[2])) for d in decks
+             if len(d) > 2 and len(d[0]) > 1 and d[2] > 0]
+    idx, rings, boxed, off = _clear_rings(items)
+    if not lines or not idx:
+        return items
+    foot = np.array([items[k][1] for k in idx], np.float64)
+    top = np.array([items[k][2] + float(items[k][0].height or 0.0) for k in idx], np.float64)
+    out_xy, out_off, status, share, depth = fast._ef.footprint_deck_clear(
+        np.ascontiguousarray(np.concatenate(rings)), off, boxed, foot, top,
+        np.concatenate([np.c_[xy[:-1], xy[1:]] for xy, _z, _w in lines]),
+        np.concatenate([np.full(len(xy) - 1, w / 2) for xy, _z, w in lines]),
+        np.concatenate([np.c_[z[:-1], z[1:]] for _xy, z, _w in lines]), ROAD_CLEAR_DECK_M, ROAD_CLEAR_TOL_M,
+        ROAD_CLEAR_MARGIN_M, max(ROAD_CLEAR_SHARE, ROAD_CLEAR_ML_SHARE), ROAD_CLEAR_STEP_M)
+
+    def count(spec, name):
+        if stats is not None:
+            key = ("ml_" if spec.ml else "osm_") + name
+            stats[key] = stats.get(key, 0) + 1
+    drop, cut = set(), []
+    for j, k in enumerate(idx):
+        if not status[j]:
+            continue
+        spec = items[k][0]
+        if _trims(spec, int(status[j]), share[j], depth[j]):
+            cut.append((k, np.asarray(out_xy[out_off[j]:out_off[j + 1]], np.float64)))
+            count(spec, "trimmed")
+        elif spec.ml:
+            drop.add(k)
+            count(spec, "dropped")
+    items = list(items)
+    _cut_items(items, cut, frame, x0, y0, elev)
+    return [it for k, it in enumerate(items) if k not in drop] if drop else items
+
+
+def _trims(spec, status, share, depth):
+    """Does a footprint_clear cut stand (road_clearance): not more than its share, nor a machine-learned footprint deep in
+    the lanes (as one the cut could not clear)?"""
+    return status == 1 and share <= (ROAD_CLEAR_ML_SHARE if spec.ml else ROAD_CLEAR_SHARE) \
+        and not (spec.ml and depth > ROAD_CLEAR_ML_DEPTH_M)
+
+
+def _cut_items(items, cut, frame, x0, y0, elev):
+    """The footprints cut [(item index, ring)] put into items, on the ground under their new corners."""
+    if not cut:
+        return
+    for (k, r), gr in zip(cut, _ground_up(frame, x0, y0, elev, [r for _, r in cut])):
+        if not np.isfinite(gr).all():
+            continue        # (keeps its outline: no ground read under the new one)
+        spec, _g0, _g1 = items[k]
+        spec.ring = r
+        if spec.holes:      # (a courtyard the cut reached is no longer one)
+            from polygon import Path
+            pth = Path(r)
+            spec.holes = [h for h in spec.holes if pth.contains_points(np.asarray(h)[:, :2]).all()] or None
+        spec.gring = gr
+        items[k] = (spec, float(gr.min()), float(gr.max()))
 
 
 def _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop):
@@ -5949,6 +6001,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             passages = (np.ascontiguousarray(np.concatenate(tun_passages[0]), np.float64),
                         np.ascontiguousarray(np.concatenate(tun_passages[1]), np.float64))
         out = road_clearance(out, carriageways, frame, x0, y0, elev, clear_stats, passages=passages)
+    if decks and ROAD_CLEAR_ON:
+        out = _clear_decks(out, decks, frame, x0, y0, elev, clear_stats)
     return out
 
 

@@ -575,6 +575,65 @@ pub fn footprint_clear<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off
     Ok((out.into_pyarray(py), offs, st, sh, dp, ov))
 }
 
+/// The indices of the deck segments (seg, half, their z at both ends) a building stands up through: beside the ring's
+/// box, over its foot less `under` (a deck that low over the ground is a causeway: its bank carries it) and under its
+/// top less `under`.
+fn through(ring: &[Pt], foot: f64, top: f64, seg: &numpy::ndarray::ArrayView2<f64>, half: &numpy::ndarray::ArrayView1<f64>,
+           z: &numpy::ndarray::ArrayView2<f64>, under: f64) -> Vec<usize> {
+    if ring.len() < 3 {
+        return Vec::new();
+    }
+    let (lo, hi) = bbox(ring);
+    (0..half.len()).filter(|&k| {
+        let (w, z0, z1) = (half[k], z[[k, 0]], z[[k, 1]]);
+        (0..2).all(|d| {
+            let (p, q) = (seg[[k, d]], seg[[k, d + 2]]);
+            p.min(q) - w <= hi[d] && p.max(q) + w >= lo[d]
+        }) && z0.min(z1) < top - under && z0.max(z1) > foot - under
+    }).collect()
+}
+
+/// footprint_clear against bridge decks (buildings._clear_decks): a deck concerns only the buildings that stand up
+/// through its road. foot, top (R,): each building's height range; z (S, 2): each deck segment's height at its two
+/// ends, in the same frame; under: m a building may stay under a deck's top. The rest and the result as
+/// footprint_clear's; a building no deck concerns is CLEAR.
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn footprint_deck_clear<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
+                                 boxed: PyReadonlyArray1<'py, u8>, foot: PyReadonlyArray1<'py, f64>,
+                                 top: PyReadonlyArray1<'py, f64>, seg: PyReadonlyArray2<'py, f64>,
+                                 half: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray2<'py, f64>, under: f64, tol: f64,
+                                 margin: f64, max_share: f64, step: f64)
+                                 -> PyResult<(Bound<'py, PyArray2<f64>>, Vec<i64>, Vec<u8>, Vec<f64>, Vec<f64>)> {
+    let rings = rings_of(&xy.as_array(), &off.as_array())?;
+    let (bx, foot, top) = (boxed.as_array(), foot.as_array(), top.as_array());
+    let (sg, hf, z) = (seg.as_array(), half.as_array(), z.as_array());
+    if bx.len() != rings.len() || foot.len() != rings.len() || top.len() != rings.len() || sg.ncols() < 4
+        || sg.nrows() != hf.len() || z.ncols() != 2 || z.nrows() != hf.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "bldclear: boxed, foot, top (R,), seg (S, 4), half (S,), z (S, 2)"));
+    }
+    let step = if step > 0.05 { step } else { 0.5 };
+    let (mut pts, mut offs, mut st, mut sh, mut dp) = (Vec::<Pt>::new(), vec![0i64], vec![], vec![], vec![]);
+    for (i, r) in rings.iter().enumerate() {
+        let ks = through(r, foot[i], top[i], &sg, &hf, &z, under);
+        let (code, ring, share, d, _) = if ks.is_empty() {
+            (CLEAR, r.clone(), 0.0, f64::NEG_INFINITY, 0.0)
+        } else {
+            let own = Segs::new(&sg.select(numpy::ndarray::Axis(0), &ks).view(),
+                                &hf.select(numpy::ndarray::Axis(0), &ks).view());
+            clear_one(r, bx[i] != 0, &own, tol, margin, max_share, step)
+        };
+        pts.extend(ring);
+        offs.push(pts.len() as i64);
+        st.push(code);
+        sh.push(share);
+        dp.push(d);
+    }
+    let out = Array2::from_shape_fn((pts.len(), 2), |(i, d)| pts[i][d]);
+    Ok((out.into_pyarray(py), offs, st, sh, dp))
+}
+
 /// Twin footprints (buildings.footprint_twins): the same building mapped twice, one outline over the other (OSM's two
 /// multipolygons of 75-76 Berners Street on the same outer ways, London: two walls in one plane, their facades
 /// z-fighting, the user's report 2026-11-12). For each pair of rings whose bounding boxes meet, the share of each
@@ -676,6 +735,17 @@ mod tests {
         assert_eq!(clear_one(&rect(0.0, -2.0, 10.0, 10.0), false, &s, 0.3, 0.25, 0.4, 0.5).0, DEEP);
         // the centre line through the middle
         assert_eq!(clear_one(&rect(0.0, -6.0, 10.0, 12.0), false, &s, 0.3, 0.25, 0.4, 0.5).0, THROUGH);
+    }
+
+    #[test]
+    fn a_deck_concerns_the_buildings_standing_up_through_it() {
+        let (seg, half, z) = (arr2(&[[-100.0, 0.0, 100.0, 0.0]]), arr1(&[4.0]), arr2(&[[12.0, 13.0]]));
+        let hit = |r: &[Pt], foot, top| through(r, foot, top, &seg.view(), &half.view(), &z.view(), 0.3).len();
+        let house = rect(0.0, 2.0, 10.0, 10.0);
+        assert_eq!(hit(&house, 10.0, 14.0), 1);
+        assert_eq!(hit(&house, 5.0, 11.0), 0);          // (under the bridge)
+        assert_eq!(hit(&house, 14.0, 20.0), 0);         // (on the hill over it)
+        assert_eq!(hit(&rect(0.0, 5.0, 10.0, 10.0), 10.0, 14.0), 0);
     }
 
     #[test]
