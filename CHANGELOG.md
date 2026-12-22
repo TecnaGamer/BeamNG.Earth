@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Sidewalks should no longer lie over the lanes of the street next to them where two streets run close side by side, or where a wide sidewalk turns the corner into a narrower one. Found at Fremantle (near GitHub #524) and Fort Collins (GitHub #1298), checked on drawings of the built road tiles, not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
