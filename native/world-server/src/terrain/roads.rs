@@ -12,6 +12,7 @@ pub mod geometry;
 pub mod home;
 pub mod junctions;
 pub mod lanes;
+pub mod layer;
 pub mod levels;
 pub mod locations;
 mod pairing;

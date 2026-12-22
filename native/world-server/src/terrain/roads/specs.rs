@@ -30,9 +30,9 @@ pub struct Feature<'a> {
     pub surface: &'a surfaces::Row<'a>,
 }
 
-pub struct Layer<'a> {
-    features: &'a [Feature<'a>],
-    segments: &'a [Segment<'a>],
+pub struct Layer<'s, 'a> {
+    features: &'s [Feature<'a>],
+    segments: &'s [Segment<'a>],
     lanes: Vec<junctions::Road<'a>>,
 }
 
@@ -226,10 +226,10 @@ impl<'a> Feature<'a> {
     }
 }
 
-impl<'a> Layer<'a> {
+impl<'s, 'a> Layer<'s, 'a> {
     pub fn new(
-        features: &'a [Feature<'a>],
-        segments: &'a [Segment<'a>],
+        features: &'s [Feature<'a>],
+        segments: &'s [Segment<'a>],
     ) -> Result<Self, &'static str> {
         if features.len() != segments.len() {
             return Err("one flow segment per road");
