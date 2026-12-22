@@ -4681,6 +4681,7 @@ class _Planner:
         short_memo = self.__dict__.setdefault("_dg_short", {})     # key -> (monotonic time, patch): made short
         out, todo = {}, []
         now = time.monotonic()
+        mode = roadsmod.in_map_only()     # (the solve's map's-own decks apart from the build's: #852)
         # (the corrections made while something they read failed, or stood on the lidar rule: never among the kept
         # ones. Each is used, and said to its reader (as _short_read), for DECK_GROUND_RETRY_S at most, then made
         # again: once its inputs are there it is complete and kept. key -> (monotonic time, patch, its marks:
@@ -4691,14 +4692,15 @@ class _Planner:
         hits = []       # (the marks of the kept ones read here: said again below)
         with self.lock:
             for k in decks:
-                if k in memo:
-                    memo.move_to_end(k)
-                    out[k] = memo[k]
-                elif k in faulted and now - faulted[k][0] < DECK_GROUND_RETRY_S:
-                    out[k] = faulted[k][1]
-                    hits.append(faulted[k][2])
-                elif k in short_memo and now - short_memo[k][0] < RETRY_S:
-                    out[k] = short_memo[k][1]
+                j = (mode, k)
+                if j in memo:
+                    memo.move_to_end(j)
+                    out[k] = memo[j]
+                elif j in faulted and now - faulted[j][0] < DECK_GROUND_RETRY_S:
+                    out[k] = faulted[j][1]
+                    hits.append(faulted[j][2])
+                elif j in short_memo and now - short_memo[j][0] < RETRY_S:
+                    out[k] = short_memo[j][1]
                     hits.append((True, False, False))
                 else:
                     todo.append(k)
@@ -4733,14 +4735,15 @@ class _Planner:
                 marks = {k: tuple(True if i == kind else m[i] for i in range(3)) for k, m in marks.items()}
         with self.lock:
             for k, (patch, ok, _f) in got.items():
+                j = (mode, k)
                 if not ok:          # (a neighbour cell missing: made again after RETRY_S, as the cell is asked again)
-                    short_memo[k] = (now, patch)
+                    short_memo[j] = (now, patch)
                 elif any(marks[k]):
-                    faulted[k] = (now, patch, marks[k])
+                    faulted[j] = (now, patch, marks[k])
                     stats["short"] += 1
                 else:
-                    memo[k] = patch
-                    faulted.pop(k, None)
+                    memo[j] = patch
+                    faulted.pop(j, None)
             while len(memo) > DECK_GROUND_KEPT:
                 memo.popitem(last=False)
             if len(short_memo) > DECK_GROUND_KEPT:
@@ -4957,19 +4960,39 @@ class _Planner:
                 kept.popitem(last=False)
         return dg, True
 
-    def _deck_pack_cells(self, keys, portal=False):
+    def _map_cell_deck_patches(self, key):
+        """_cell_deck_patches of cell key on the map's own roads (map_only), for the 3D solve's elevation: whatever this
+        process has planned (#852)."""
+        memo = self.__dict__.setdefault("_dg_map_cells", {})
+        with self.lock:
+            got = memo.get(str(key))
+        if got is not None:
+            return got
+        with roadsmod.map_only():
+            got = self._cell_deck_patches(key)
+        with self.lock:
+            if len(memo) > 2 * ENU_CACHE_MAX:
+                memo.clear()
+            memo[str(key)] = got
+        return got
+
+    def _deck_pack_cells(self, keys, portal=False, map_only=False):
         """_pack_of the corrected decks kept with the plans of cells keys (planned: _cell_plans), each deck once.
         portal (a tunnel portal's ground, apply roads_only): the cells' own corrected decks instead, made whatever is
-        planned (_portal_cell_decks; never dgcells). Kept per cell set and kind."""
-        mk = (tuple(sorted(str(k) for k in keys)), bool(portal))
+        planned (_portal_cell_decks; never dgcells). map_only: the map's own corrected decks, whatever is planned
+        (_map_cell_deck_patches, the 3D solve's elevation). Kept per cell set and kind."""
+        mk = (tuple(sorted(str(k) for k in keys)), bool(portal), bool(map_only))
         memo = self.__dict__.setdefault("_dg_cell_packs", OrderedDict())
         with self.lock:
             if mk in memo:
                 memo.move_to_end(mk)
                 return memo[mk]
-            if not portal:
+            if not portal and not map_only:
                 recs = [self.dgcells.get(k) for k in keys]
-        if portal:
+        if map_only:
+            recs = [self._map_cell_deck_patches(k) for k in keys]
+            done = True
+        elif portal:
             got = [self._portal_cell_decks(k) for k in keys]
             recs = [dg for dg, _kept in got]
             done = all(kept for _dg, kept in got)
@@ -5011,6 +5034,10 @@ class _Planner:
             past = None
             if near:
                 pack, past = None, np.ones(len(z), bool)
+            elif keys is None and roadsmod.in_map_only():
+                # (the 3D solve reads the map's own decks alone: whatever cell this thread is planning and whatever
+                # was planned before, the map's own corrected decks of the cells the points lie in, #852)
+                pack = self._deck_pack_cells(self._cells_round(lat, lon, 0.0), map_only=True)
             elif keys is None:
                 stack = self._dg_local.__dict__.get("stack")
                 if stack:
@@ -5086,7 +5113,7 @@ class _Planner:
             hit = hit[near]
         if not len(hit):
             return None
-        mk = tuple(sorted(keys[i] for i in hit))
+        mk = (roadsmod.in_map_only(), tuple(sorted(keys[i] for i in hit)))
         memo = self.__dict__.setdefault("_dg_near_packs", OrderedDict())
         with self.lock:
             got = memo.get(mk)
@@ -5109,8 +5136,8 @@ class _Planner:
             # DECK_GROUND_RETRY_S, as _deck_patches makes them again)
             # (and the faults of their finding, where a deck's line came from a short read: _near_decks keeps none)
             fm = _union_marks([revisit.marks_of(b), revisit.marks_of(found)]
-                              + [(bool(seen[k][0]), bool(seen[k][1]), False) for k in mk if k in seen])
-            whole = all(k in dm for k in mk) and not (fm[0] or fm[1])
+                              + [(bool(seen[k][0]), bool(seen[k][1]), False) for k in mk[1] if k in seen])
+            whole = all((mk[0], k) in dm for k in mk[1]) and not (fm[0] or fm[1])
             memo[mk] = (pack, None if whole else time.monotonic(), fm if any(fm) else None)
             while len(memo) > DECK_GROUND_PACKS_KEPT:
                 memo.popitem(last=False)
