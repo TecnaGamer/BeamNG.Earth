@@ -884,6 +884,9 @@ ROADSYS_STRUCTURES_VERSION = 2
 # BNE_ROADSYS=surface 26: the ground under a deck running along its own approach at one height keeps the approach's
 # pavement (native/roadsys ceil.rs allow, SAME_LEVEL_M).
 ROADSYS_SURFACE_VERSION = 26
+# BNE_ROADSYS=surface 27: a bridge deck's outer shoulder drawn in where it hangs low over the lanes of a road running
+# along beside it (native/roadsys gorecut.rs, GitHub #1785). (26 is another branch's.)
+ROADSYS_SURFACE_VERSION = 27
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
