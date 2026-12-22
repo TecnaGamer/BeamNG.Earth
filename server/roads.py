@@ -6654,6 +6654,10 @@ TUNNEL_FULL_H = 6.8     # m: roadmesh.TUNNEL_H (a full tube's height: the shorte
 CHAIN_PORTAL_M = 3.0    # m: a tunnel part's end this near its own road's ground part is a portal (_chain_pins) ...
 CHAIN_END_M = 1.0       # ... or this near another ground road's end, or on one running on in line with it
 CHAIN_JOIN_M = 1.5      # m: tunnel parts' ends this near one another are one joint of the network
+SIDE_JOIN_M = 0.5       # m: a tunnel part's end this near another tunnel's line, away from its ends, joins it there ...
+SIDE_JOIN_PORTAL_M = 20.0       # ... nor this near that one's portal (its headwall and wings), and lies there ...
+SIDE_JOIN_PASSES = 6    # ... at that one's floor: solved this often at most (a branch's own branch waits for its floor)
+SIDE_JOIN_TOL_M = 0.02  # m: settled when no joined end moves more than this
 PORTAL_TAIL_N = 9       # a part's last points (DECK_STEP apart: ~32 m) where a road it was carried past ends
 CHAIN_INLINE_COS = 0.87 # (within 30 degrees)
 TUNNEL_LOW_H = 3.6      # m: the lowest tube (floor to vault)
@@ -10926,6 +10930,7 @@ class TunnelProfiles(BridgeProfiles):
                         approach[q] = True
         # every single end a portal too, as before: a portal onto a bridge has no ground road at it (Stuttgart's B14 at
         # the Heslacher tunnel was closed 43 m down in the hill as a dead end); a junction at a portal needs the road
+        road_on = approach.copy()
         approach |= deg == 1
         # (a connected network with no road mapped on from any of its ends: every single end of it a portal, as before;
         # a chain also holds parts crossing it, not joined)
@@ -10944,28 +10949,63 @@ class TunnelProfiles(BridgeProfiles):
             if not approach[m].any():
                 approach[m] = deg[m] == 1
         node_g = np.asarray(gfn(nodes_xy), np.float64)
+        cat = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)        # noqa: E731
+        bury = [TUNNEL_OPEN_COVER, BURY_NEED_M, BURY_GRADE, BURY_FLAT_M, BURY_RUN_M, BURY_OPEN_M,
+                BURY_MAX_GRADE] if BURY_ON else []
+
+        def solved(fixed, bury):
+            return np.asarray(fast._ef.tunnel_chain_nodes(
+                int(n), np.asarray(ea, np.int64), np.asarray(eb, np.int64), np.asarray(starts, np.int64), cat(ss),
+                cat(gs), cat(sls), cat(srs), np.ascontiguousarray(fixed), float(TUNNEL_COVER),
+                np.asarray(bury, np.float64), *([cat(sts)] if bury else [])), np.float64)
+        # a branch joined to another tunnel's middle (tunnelside.rs): no portal, that one's floor there. Not at that
+        # one's mouth, nor where a road on the ground goes on from the branch's end and that one is hardly under it
+        # (Perth's Northbridge Tunnel: a slip road mapped across its mouth): the end is a portal
         fixed = np.where(approach, node_g, np.nan)
-        z = np.asarray(fast._ef.tunnel_chain_nodes(
-            int(n), np.asarray(ea, np.int64), np.asarray(eb, np.int64), np.asarray(starts, np.int64),
-            np.ascontiguousarray(np.concatenate(ss)), np.ascontiguousarray(np.concatenate(gs)),
-            np.ascontiguousarray(np.concatenate(sls)), np.ascontiguousarray(np.concatenate(srs)),
-            np.ascontiguousarray(fixed), float(TUNNEL_COVER),
-            np.asarray([TUNNEL_OPEN_COVER, BURY_NEED_M, BURY_GRADE, BURY_FLAT_M, BURY_RUN_M, BURY_OPEN_M,
-                        BURY_MAX_GRADE]
-                       if BURY_ON else [], np.float64), np.ascontiguousarray(np.concatenate(sts))), np.float64)
+        z = solved(fixed, bury)
+        wait, joins, read, own_ = {}, {}, {}, None
+        for i, e, j, seg, u in self._joined_sides(keys, pool):
+            wait.setdefault((ea, eb)[e][i], (j, seg, u))
+        for _ in range(SIDE_JOIN_PASSES if wait else 0):
+            floors, moved = {}, 0.0
+            for q, (i, seg, u) in sorted({**wait, **joins}.items()):
+                ends = (ea[i], eb[i])
+                if i not in floors:
+                    floors[i] = self._part_floor(keys[i], pool, gs[i], ss[i], sls[i], srs[i], [z[v] for v in ends],
+                                                 [approach[v] for v in ends], read)
+                along = lambda a: float(a[seg] + u * (a[seg + 1] - a[seg]))         # noqa: E731, B023
+                at, s_at = along(floors[i]), along(ss[i])
+                if not np.isfinite(at):
+                    continue
+                if q in wait:
+                    if (road_on[q] and along(gs[i]) - at < TUNNEL_OPEN_COVER) or (approach[ends[0]] and s_at < SIDE_JOIN_PORTAL_M) or \
+                            (approach[ends[1]] and ss[i][-1] - s_at < SIDE_JOIN_PORTAL_M):
+                        continue
+                    joins[q] = wait.pop(q)
+                    approach[q], moved = False, math.inf
+                else:
+                    moved = max(moved, abs(at - fixed[q]))
+                fixed[q] = at
+            if moved <= SIDE_JOIN_TOL_M:
+                break
+            # (what the network's own portals hold stays: a branch joins a tunnel, it does not move it. Tromso's
+            # roundabouts rose 40 m to a side road's long way out)
+            own_ = np.asarray(fast._ef.tunnel_nodes_between(np.asarray(ea, np.int64), np.asarray(eb, np.int64),
+                                                            approach))
+            z0 = solved(np.where(approach, node_g, np.nan), bury)
+            fixed = np.where(own_ & np.isfinite(z0), z0, np.where(approach, node_g, fixed))
+            z = solved(fixed, bury)
         if BURY_ON:     # (the network was buried: the burial moved a joint off the hull's)
-            z0 = np.asarray(fast._ef.tunnel_chain_nodes(
-                int(n), np.asarray(ea, np.int64), np.asarray(eb, np.int64), np.asarray(starts, np.int64),
-                np.ascontiguousarray(np.concatenate(ss)), np.ascontiguousarray(np.concatenate(gs)),
-                np.ascontiguousarray(np.concatenate(sls)), np.ascontiguousarray(np.concatenate(srs)),
-                np.ascontiguousarray(fixed), float(TUNNEL_COVER), np.zeros(0)), np.float64)
+            z0 = solved(fixed, [])
             both = np.isfinite(z) & np.isfinite(z0)
             if (np.abs(z - z0)[both] > 0.05).any():
                 with self.lock:
                     self.__dict__.setdefault("_net_buried", set()).update(self._part_id(k) for k in keys)
         # pinned: a node inside (not a portal) the network solved; a free single end the kernel made a portal at its
         # ground keeps the part's own end (its graded ground)
-        pin = np.isfinite(z) & ~approach & ~((deg == 1) & (np.abs(z - node_g) < 1e-6))
+        side = np.zeros(n, bool)
+        side[list(joins)] = True
+        pin = np.isfinite(z) & ~approach & (side | ~((deg == 1) & (np.abs(z - node_g) < 1e-6)))
         _la, _lo, h = self.frame.enu_to_geodetic(nodes_xy[:, 0], nodes_xy[:, 1], np.where(pin, z, 0.0))
         h = np.where(pin, np.asarray(h, np.float64), np.nan)
         zz = np.where(pin, z, np.nan)
@@ -10976,6 +11016,45 @@ class TunnelProfiles(BridgeProfiles):
         with self.lock:
             self._pins.update(geo)
         return out
+
+    @staticmethod
+    def _joined_sides(keys, pool):
+        """[(part, 0 its start or 1 its end, the part it joins, segment, share of it)], parts by index in keys: the
+        parts' ends on another tunnel's line away from that one's ends (earthfast tunnelside.rs)."""
+        import fast
+        lines = [np.asarray(pool[k][1], np.float64)[:, :2] for k in keys]
+        if len(lines) < 2:
+            return []
+        number = {f: i for i, f in enumerate(sorted({str(k[0]) for k in keys}))}
+        got = np.asarray(fast._ef.tunnel_side_joins(
+            np.ascontiguousarray(np.concatenate(lines).reshape(-1)),
+            np.r_[0, np.cumsum([len(v) for v in lines])].astype(np.int64),
+            np.asarray([number[str(k[0])] for k in keys], np.int64), float(SIDE_JOIN_M), float(CHAIN_JOIN_M)), np.float64)
+        return [(int(i) // 2, int(i) % 2, int(got[i, 0]), int(got[i, 1]), float(got[i, 2]))
+                for i in np.flatnonzero(got[:, 0] >= 0)]
+
+    def _chain_edges(self, pool, ground):
+        """BridgeProfiles._chain_edges, and a branch solved with the tunnel whose middle it joins."""
+        nk, by_node, crossing = super()._chain_edges(pool, ground)
+        if CHAIN_PINS:
+            keys = sorted(pool)
+            for i, _e, j, _s, _u in self._joined_sides(keys, pool):
+                crossing.setdefault(keys[i], set()).add(keys[j])
+                crossing.setdefault(keys[j], set()).add(keys[i])
+        return nk, by_node, crossing
+
+    def _part_floor(self, k, pool, g, s, side_l, side_r, ends, portals, read):
+        """Part k's floor as _solve will lay it (g its raw ground at arc s, side_l / side_r _chain_pins' sides), its ends
+        at the network's heights `ends`, at a portal the graded ground (read: {k: those}, read once)."""
+        xy = np.asarray(pool[k][1], np.float64)
+        at = [e for e in (0, 1) if portals[e] or not np.isfinite(ends[e])]
+        if k not in read:
+            read[k] = np.asarray(self._ends_ground(xy[[0, -1]][at]), np.float64) if at else np.zeros(0)
+        gc, g = g, np.array(g, np.float64)
+        g[0], g[-1] = (ends[e] if e not in at else read[k][at.index(e)] for e in (0, 1))
+        sides = (side_l, side_r) if np.isfinite(side_l).any() or np.isfinite(side_r).any() else None
+        return np.asarray(tunnel_sections(s, g, cover_g=gc, sides=sides, portals=tuple(e in at for e in (0, 1)))[0],
+                          np.float64)
 
     def part_pins(self, key, ring):
         """(start, end) geodetic floor heights of tunnel part key's (fid, j) ends inside the hill (_chain_pins; NaN at a
