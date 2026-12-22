@@ -2436,6 +2436,9 @@ def _road_specs_kept(feats, urban_fn=None, widths=None):
     memo = feats.__dict__.setdefault("_road_specs", {})
     import europewalks
     import franceroads
+    import neighbours
+    view = neighbours._map_only()
+    near = neighbours.in_map_neighbours()
     k = _street_spec_key(urban_fn, widths)     # (franceroads / europewalks on: their own; off: as before)
     got = memo.get(k)
     if got is None:             # (the measured widths on the specs without them: those are asked for too, _bridge_reach)
@@ -2448,16 +2451,17 @@ def _road_specs_kept(feats, urban_fn=None, widths=None):
         cid = _fact_cell(feats.__dict__)
         # (the land cover's too, by this process's urban_fn: its own Surface, the same all along; a city layer's
         # specs with its parking widths were ~0.37 s of each of its road tiles after every reload, 2026-11-02)
-        mk = None if cid is None else (cid, "specs", extra) if urban_fn is None else \
-            (cid, "specs_urban", extra, id(getattr(urban_fn, "__self__", urban_fn)), getattr(urban_fn, "__name__", ""))
+        mk = None if cid is None else ((cid, "specs", extra, view) if urban_fn is None else
+            (cid, "specs_urban", extra, view, id(getattr(urban_fn, "__self__", urban_fn)),
+             getattr(urban_fn, "__name__", "")))
         towns = None            # (road_towns': the land cover's town per feature, made with the specs, kept with them)
-        tk = ("towns", urban_fn)
+        tk = ("towns", urban_fn, view)
         if mk is not None:      # (_FACTS_MEM: made in this process before, for another copy of the layer; the specs
             with _FACTS_LOCK:   # and their towns one entry (specs, towns), so they are kept and trimmed together)
                 mem = _FACTS_MEM.get(mk)
             if mem is not None and len(mem[0]) == len(feats):
                 got, towns = mem
-        if got is None and urban_fn is None:    # (the land cover's are the server's own: not shared, cell_facts)
+        if got is None and urban_fn is None and not near:    # (the land cover's are the server's own: not shared, cell_facts)
             got = _specs_from(_facts_load(feats, "specs", extra), len(feats))
         if got is None:
             import revisit
@@ -2470,8 +2474,8 @@ def _road_specs_kept(feats, urban_fn=None, widths=None):
                 _made("specs")          # (a measured one's plain specs counted by its own call above)
             clean = (revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0 and rd.until is None
                      and not feats.__dict__.get("_lidar_rule"))
-            if urban_fn is None and clean and _facts_key(feats, "specs", extra) is not None:
-                # (their stored form only where it is kept)
+            if urban_fn is None and clean and not near and _facts_key(feats, "specs", extra) is not None:
+                # (their stored form only where it is kept; never from a map_neighbours read: #804)
                 _facts_store(feats, "specs", extra, _specs_json(got))
             keep = clean
             if clean:
@@ -2496,7 +2500,8 @@ def road_towns(feats, urban_fn=None):
     failed: designs.in_town then reads spec.urban, and revisit.fault keeps no build made then)."""
     if urban_fn is None:
         return [False] * len(feats)
-    tk = ("towns", urban_fn)
+    import neighbours
+    tk = ("towns", urban_fn, neighbours._map_only())
     got = feats.__dict__.get("_road_specs", {}).get(tk)
     if got is None:
         road_specs(feats, urban_fn, None)
@@ -2507,13 +2512,14 @@ def road_towns(feats, urban_fn=None):
 def _street_spec_key(urban_fn, widths):
     import europewalks
     import franceroads
+    import neighbours
 
     k = (urban_fn, widths)      # (the layer's driving side its own, one per layer: left_hand_of)
     if franceroads.ON:
         k += (franceroads.VERSION,)
     if europewalks.enabled():
         k += (europewalks.VERSION,)
-    return k
+    return k + (neighbours._map_only(),)     # (the neighbours as this caller reads them: planned or the map's own, #804)
 
 
 # Lane tapers (the user, 2026-10-31: "the bridge geometry as lanes merge and split is rough"; bridgewidth.py: 54 of
