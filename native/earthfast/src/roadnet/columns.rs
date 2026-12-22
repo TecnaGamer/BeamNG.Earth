@@ -8,7 +8,6 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use super::pyobj::{items, lower_is, py_float, py_float_strict, py_str, py_strip};
-use crate::dm::Dm;
 use super::pyobj::{CArr1, CArr2};
 
 /// roads.SIDEWALK_TAG's keys by the kernels' side code (roads._SIDES_OF: both, left, right, none).
@@ -115,41 +114,20 @@ pub fn layer_lengths<'py>(py: Python<'py>, part_off: CArr1<'py, i64>, ring_off: 
     }
     super::lanesplit::check_lonlat(ll.ncols())?;
     super::lanesplit::check_offsets(n, po, ro, co, ll.nrows())?;
-    let a: Vec<i64> = (0..n).map(|i| co[ro[po[i] as usize] as usize]).collect();
-    let b: Vec<i64> = (0..n).map(|i| co[ro[po[i + 1] as usize] as usize]).collect();
-    let cnt: Vec<i64> = a.iter().zip(&b).map(|(x, y)| y - x).collect();
-    if cnt.iter().sum::<i64>() < 2 {
-        return Ok(out.into_pyarray(py));
-    }
-    let m = 111320.0f64;
-    let np_ = ll.nrows() as i64;
-    let c: Vec<f64> = a.iter().map(|&x| ll[[x.min(np_ - 1) as usize, 1]].to_radians().dcos()).collect();
-    // fid = repeat(arange(n), cnt); pos = arange(a[0], b[-1])
-    let mut fid: Vec<usize> = Vec::new();
-    for (i, &k) in cnt.iter().enumerate() {
-        for _ in 0..k.max(0) {
-            fid.push(i);
-        }
-    }
-    let p0 = a[0];
-    let len = (b[n - 1] - p0).max(0) as usize;
-    if fid.len() != len {
-        return Err(pyo3::exceptions::PyValueError::new_err("layer_lengths: the features' points are not contiguous"));
-    }
-    let mut l = vec![0.0f64; n];
-    for k in 0..len.saturating_sub(1) {
-        if fid[k + 1] != fid[k] {
-            continue;
-        }
-        let (q0, q1) = ((p0 as usize) + k, (p0 as usize) + k + 1);
-        let dx = (ll[[q1, 0]] - ll[[q0, 0]]) * m * c[fid[k]];
-        let dy = (ll[[q1, 1]] - ll[[q0, 1]]) * m;
-        l[fid[k]] += dx.dhypot(dy);
-    }
-    for i in 0..n {
-        if cnt[i] >= 2 {
-            out[i] = l[i];
-        }
+    // The checked offsets are monotone. Stream the whole feature, counting
+    // gaps between parts but never crossing into the next feature.
+    let offset = |i: usize| co[ro[po[i] as usize] as usize] as usize;
+    let points = ll.as_slice().map(|v| v.as_chunks::<2>().0);
+    let mut start = offset(0);
+    for (i, value) in out.iter_mut().enumerate() {
+        let end = offset(i + 1);
+        *value = if let Some(p) = points {
+            let span = &p[start..end];
+            super::rings::length(span.len(), |j| span[j])
+        } else {
+            super::rings::length(end - start, |j| [ll[[start + j, 0]], ll[[start + j, 1]]])
+        };
+        start = end;
     }
     Ok(out.into_pyarray(py))
 }
