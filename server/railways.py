@@ -84,6 +84,11 @@ FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "off") == "on"
 # lines across country roads in South Wales, Rheinland-Pfalz, Indiana). BNE_RAIL_LIFECYCLE=on; off by default until
 # reviewed in game (a disused street track, as Fells Point's trolley lines, then stops at every street it crosses).
 RAIL_LIFECYCLE = os.environ.get("BNE_RAIL_LIFECYCLE", "off") == "on"
+# An abandoned railway (OSM railway=abandoned: the rails are gone, a path, a field or a house on its line) has no track
+# (the user, 2026-12-22; until then drawn rusty and grown over: GitHub #837, #1652, #498, tracks through houses and across
+# streets); a disused one, its rails still there, does. BNE_ABANDONED_RAILS=on draws them again. No road dips
+# under its bridges either (grading's rail_decks, PLANS_FORMAT 119); a road bridge over the line keeps its height.
+ABANDONED_ON = os.environ.get("BNE_ABANDONED_RAILS", "off") == "on"
 # Railway-at-road fixes (the user's in-game reports r63 / r64 / r92, 2026-11-17; the Revamped roads switch set): a track
 # that ends at a road with its line going on beyond it (a worn line cut at the road, a siding mapped up to each side of
 # a paved-over crossing) gets no buffer stop there (dead_ends, _road_ends); a level crossing is one record per track
@@ -854,6 +859,11 @@ def drawn(feats, i, bridges=False):
     return None if k < 0 else (_DRAWN_CLASSES[k], w[i])
 
 
+def hidden(wear):
+    """Has a line of this wear (drawn()) no track in the world: an abandoned one (ABANDONED_ON)?"""
+    return wear >= 2 and not ABANDONED_ON
+
+
 def heritage(feats, i):
     """A heritage line by OSM's tags (railtags.py): usage=tourism or railway:preserved=yes. A worn one of these (a
     preserved line tagged disused out of season, a museum line) keeps its level crossings with BNE_RAIL_LIFECYCLE: cut
@@ -972,7 +982,8 @@ def walk_cut_lines(frame, cells, box, reach=60.0):
             if fid in seen:
                 continue
             seen.add(fid)
-            if drawn(feats, i) is None:
+            got = drawn(feats, i)
+            if got is None or hidden(got[1]):
                 continue
             for kind, rings in _pieces(feats, i):
                 if kind != "ground":

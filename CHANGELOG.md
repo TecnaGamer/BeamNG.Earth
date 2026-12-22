@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+- Railways that OpenStreetMap marks as abandoned, where the rails are gone in real life, should no longer be drawn (GitHub #837, #1652, #498). Disused lines, whose rails are still there, stay. `BNE_ABANDONED_RAILS=on` brings the abandoned ones back. Checked on generated tiles, not yet seen in a game.
+- Roads should no longer dip under the bridge of such an abandoned railway (GitHub #837, #1652, #498). Checked on generated ground, not yet seen in a game.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

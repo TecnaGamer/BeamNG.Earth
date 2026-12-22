@@ -549,9 +549,14 @@ fn rail_tile_mesh<'p>(
         if rails.len()? == 0 && walk.is_empty() {
             return pack(py.None().into_bound(py), decks, both);
         }
+        // (an abandoned line has no track, railways.hidden: left out after the beds, which its neighbours' share)
+        let gone = |i: usize| -> PyResult<bool> {
+            let wear = worn.call_method1("get", (rails.get_item(i)?.get_item(0)?, 0))?;
+            rw.call_method1("hidden", (wear,))?.is_truthy()
+        };
         let mut keep = Vec::new();
         for i in 0..rails.len()? {
-            if !skip.contains(&i) && !drop.contains(i)? {
+            if !skip.contains(&i) && !drop.contains(i)? && !gone(i)? {
                 keep.push(i);
             }
         }

@@ -191,6 +191,8 @@ def tile_chunks(frame, tx, ty, cells, country=None, urban_fn=None, records=None)
             # they cross a carriageway (its street track across the road, which railways.py leaves to the road),
             # nothing on open ground
             got = railways.drawn(feats, i) if str(sub[i]) == "rail" else None
+            if got is not None and railways.hidden(got[1]):
+                continue
             meshed = got is not None
             if str(sub[i]) == "rail" and not meshed and str(cls[i]) != "tram":
                 continue
