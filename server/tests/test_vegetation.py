@@ -311,6 +311,33 @@ class LatitudeTest(unittest.TestCase):
         self.assertAlmostEqual(veg._merc_k(-69.0), veg._merc_k(69.0), places=12)
 
 
+class PlantationTest(unittest.TestCase):
+    """New Zealand's mapped needle-leaved forests are pines."""
+
+    def groups(self, leaf_type):
+        import json
+        from unittest import mock
+        md = FakeMapData()
+        if leaf_type:
+            w, s, e, n = KEY.bounds()
+            f = Feats(3, [[(w, s), (e, s), (e, n), (w, n), (w, s)]], ["forest"])
+            f.attrs["tags"] = np.array([json.dumps({"leaf_type": leaf_type})], object)
+            md.cd.layers["land"] = f
+        # (New Zealand moved over the fake cell at Baltimore; its mix all broad-leaved, so a pine is the forest's)
+        with mock.patch.object(veg, "NZ_BOX", (39.0, -77.0, 40.0, -76.0)), \
+                mock.patch.object(veg, "NZ_MIX", ((1.0, 0.0, 0.0, 0.0),) * len(veg.NZ_MIX)), \
+                mock.patch.object(veg, "NZ_PLANTATION_PINE", 1.0):
+            it = veg.Vegetation(md, None).cell(KEY)
+        trees = it.take(it.kind == veg.KIND_TREE)
+        self.assertGreater(len(trees), 0)
+        return set(trees.group.tolist())
+
+    def test_needle_leaved_forest_is_pine(self):
+        self.assertEqual(self.groups("needleleaved"), {veg.G_NZ_PINE})
+        for other in ("broadleaved", None):
+            self.assertNotIn(veg.G_NZ_PINE, self.groups(other), other)
+
+
 class RegionalTest(unittest.TestCase):
     def g(self, group, h, lat, lon, lcls, u=0.9):
         return int(veg.regional(np.array([group]), np.array([h]), np.array([lat]), np.array([lon]),
@@ -721,9 +748,9 @@ class CellKeyTest(unittest.TestCase):
             self.assertEqual(text, self.ISO1_IDENT)
             self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1))
             self.assertEqual(v._folder(), self.ISO1_FOLDER)
-            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v35",
+            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v36",
                                                                  self.ISO1_FOLDER, str(KEY.x), f"{KEY.y}.npz"))
-            old = os.path.join(self.tmp.name, "vegetation", "v35", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
+            old = os.path.join(self.tmp.name, "vegetation", "v36", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
             built = []
 
             def build(x, y):

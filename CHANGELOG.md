@@ -8,6 +8,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - With "Adaptive traffic amount" on (off by default), the number of cars should now also follow the kind of road, its lane count and the time of day: more on motorways, fewer on residential streets and at night (thanks OmdevShastri, #1381). Not yet checked in a game; in small towns or at night it may drop to one car or none.
 - In driver and passenger views, nearby raindrops now fade out farther from the camera, which should keep rain out of the cabin while leaving it visible beyond the windshield (thanks MihneaTeodorStoica, #1764). Not yet checked in a game by us.
 - Updating the mod should now replace only the files that changed, so a game that is already running should no longer briefly lose the BeamNG.Earth level during an update (thanks Madderose, #1419).
+- New Zealand: no-passing centre lines should now be yellow, scrub land should have the green bush floor, more houses should keep their own outline, and forests the map calls needle-leaved should be pine plantations. Trees are worked out again once everywhere after this update (thanks thrashcardiom, #1798). Not yet checked in a game.
 
 ### Fixed
 - Reduced the chance of a road tile failing to build on very narrow paved roads (1.6 to 2.0 m wide, as on some Philadelphia streets): they now get no dip (sag) puddles, while their gutter and wheel-path puddles stay (thanks focalfury, #1795). Not yet checked in a game.

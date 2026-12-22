@@ -110,6 +110,7 @@ LAWN_PATCH_M = 30.0
 # Arctic Ocean's year-round sea ice (the user, 2026-10-22: "add polar support"), WorldCover's "snow and ice".
 POLAR_CLASS = 70
 TREE_CLASS = 10             # WorldCover's tree cover
+SHRUB_CLASS = 20
 ROCK_SLOPE_DEG = 35.0       # steeper ground is rock (cliffs, scree), except snow
 # Organic borders (user 2026-10-11: rectangular grass in Monument Valley). WorldCover's 10 m square
 # pixels give stair-stepped, ruler-straight class borders, which the grass makes visible. Every
@@ -146,9 +147,17 @@ def classify(classes, u, square, lat=None, lon=None):
     import climate
     fast.require(564, "terrain surface classification")
     classes = np.asarray(classes, np.uint8)
-    grid = None
+    grid = woody = None
     if lat is not None and lon is not None:
         lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+        # (a block whose latitudes all lie north or south of the New Zealand box skips the per-sample test: most of the
+        # world, at two reductions; NaN takes the per-sample path)
+        if lat.size and not (np.min(lat) > NZ_BOX[2] or np.max(lat) < NZ_BOX[0]):
+            nz = _in_nz(*np.broadcast_arrays(lat, lon))
+            woody = nz & ((classes == TREE_CLASS) | (classes == SHRUB_CLASS))
+            # (New Zealand's scrub, gorse and manuka, is green and thick: drawn as its bush, by that class's rules; the
+            # shrubland's dusty layer was tan, and its stock shrubs are not New Zealand's)
+            classes = np.where(nz & (classes == SHRUB_CLASS), np.uint8(TREE_CLASS), classes)
         if (classes == 30).any():
             grid = climate._load()
     else:
@@ -161,12 +170,10 @@ def classify(classes, u, square, lat=None, lon=None):
                                            dmath.tan(math.radians(rock_deg)),
                                            (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances())
     out = materials(ROCK_SLOPE_DEG)
-    # (New Zealand's forest floor: its bush, without grass. A block whose latitudes all lie north or south of the box
-    # skips the per-sample test: most of the world, at two reductions; NaN takes the per-sample path)
-    if lat is not None and lat.size and not (np.min(lat) > NZ_BOX[2] or np.max(lat) < NZ_BOX[0]):
-        nz = _in_nz(lat, lon)
-        steep = nz & (classes == TREE_CLASS) & (out == ROCK)
-        if steep.any():             # (its bush holds on up to NZ_BUSH_ROCK_DEG)
+    # (New Zealand's forest floor: its bush and scrub hold on up to NZ_BUSH_ROCK_DEG, and the bush has no grass)
+    if woody is not None:
+        steep = woody & (out == ROCK)
+        if steep.any():
             out = np.where(steep, materials(NZ_BUSH_ROCK_DEG), out)
         bush = (out == FOREST) & nz
         if bush.any():
