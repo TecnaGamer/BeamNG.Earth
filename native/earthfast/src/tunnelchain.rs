@@ -69,6 +69,7 @@ struct Net<'a> {
     starts: &'a [i64],
     s: &'a [f64],
     g: &'a [f64],
+    street: &'a [f64],
     sl: &'a [f64],
     sr: &'a [f64],
 }
@@ -110,10 +111,10 @@ impl<'a> Net<'a> {
     }
 
     /// The profile along the path ending at node `end` (prev from paths): s, g, the ground beside it on its left and
-    /// right (as walked), and the arc at each of its nodes.
+    /// right (as walked), the streets over it, and the arc at each of its nodes.
     #[allow(clippy::type_complexity)]
     fn profile(&self, end: usize, prev: &[Option<(usize, usize)>])
-               -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<(usize, f64)>) {
+               -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<(usize, f64)>) {
         let mut steps = Vec::new(); // (edge, from node) from the end back to the start
         let mut u = end;
         while let Some((e, p)) = prev[u] {
@@ -122,7 +123,7 @@ impl<'a> Net<'a> {
         }
         steps.reverse();
         let (mut ss, mut gs, mut nodes) = (Vec::new(), Vec::new(), vec![(u, 0.0)]);
-        let (mut ls, mut rs) = (Vec::new(), Vec::new());
+        let (mut ls, mut rs, mut sts) = (Vec::new(), Vec::new(), Vec::new());
         let mut off = 0.0;
         for (e, from) in steps {
             let (a, b) = (self.starts[e] as usize, self.starts[e + 1] as usize);
@@ -136,6 +137,7 @@ impl<'a> Net<'a> {
                 let si = if fwd { self.s[i] - self.s[a] } else { self.s[b - 1] - self.s[i] };
                 ss.push(off + si);
                 gs.push(self.g[i]);
+                sts.push(self.street.get(i).copied().unwrap_or(0.0));
                 let (l, r) = (self.sl.get(i).copied().unwrap_or(f64::NAN), self.sr.get(i).copied().unwrap_or(f64::NAN));
                 ls.push(if fwd { l } else { r });
                 rs.push(if fwd { r } else { l });
@@ -144,7 +146,7 @@ impl<'a> Net<'a> {
             let to = self.adj[from].iter().find(|&&(e2, _)| e2 == e).map(|&(_, v)| v).unwrap_or(from);
             nodes.push((to, off));
         }
-        (ss, gs, ls, rs, nodes)
+        (ss, gs, ls, rs, sts, nodes)
     }
 }
 
@@ -160,16 +162,76 @@ impl<'a> Net<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn buried_floor(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_r: &[f64], open_cover: f64, need: f64,
                     grade: f64, flat_m: f64, min_run: f64) -> Vec<f64> {
-    buried_floor_flag(s, g, gc, side_l, side_r, open_cover, need, grade, flat_m, min_run, (true, true)).0
+    buried_floor_flag(s, g, gc, side_l, side_r, open_cover, need, grade, flat_m, min_run, (true, true), None).0
+}
+
+/// What a buried line is roofed by (buried_floor_flag's roof): covered, the ground over the floor from which its box is
+/// built (roads.BURY_OPEN_M; shallower, the ramp is an open trench), max_grade, the steepest its ramps may be made to
+/// reach that, and street, per sample whether a street on the ground crosses over the line there (tunnel_street_marks;
+/// > 0.5, empty: none known).
+#[derive(Clone, Copy)]
+pub struct Roof<'a> {
+    pub covered: f64,
+    pub max_grade: f64,
+    pub street: &'a [f64],
+}
+
+/// m: a street over a ramp dug this little under its hull is not cut (the grading eases it)
+const STREET_DUG_M: f64 = 0.5;
+
+/// m: a dug stretch has at least this much of it under a roof, or it is not dug (a street and its pavements)
+const ROOF_RUN_M: f64 = 20.0;
+/// the ramps' grade goes up by this much at a time (Roof)
+const ROOF_GRADE_STEP: f64 = 0.01;
+
+/// The stretches of a buried line (floor `out` under its hull `floor`) with no ROOF_RUN_M of it under `covered` of
+/// ground: [first, last] samples, dug below the hull all along. One that runs to an end that is no portal is not
+/// judged here: the network goes on there.
+fn roofless(s: &[f64], gc: &[f64], floor: &[f64], out: &[f64], covered: f64, portals: (bool, bool))
+            -> Vec<(usize, usize)> {
+    let n = s.len();
+    let dug = |q: usize| floor[q] - out[q] > 1e-9;
+    let mut bad = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if !dug(i) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j + 1 < n && dug(j + 1) {
+            j += 1;
+        }
+        let (mut run, mut best) = (0.0f64, 0.0f64);
+        for q in i..j {
+            if gc[q] - out[q] >= covered && gc[q + 1] - out[q + 1] >= covered {
+                run += s[q + 1] - s[q];
+                best = best.max(run);
+            } else {
+                run = 0.0;
+            }
+        }
+        // (an end's own sample keeps its height, so a stretch reaching it starts one sample in)
+        let inside = (i <= 1 && !portals.0) || (j + 2 >= n && !portals.1);
+        if best < ROOF_RUN_M && !inside {
+            bad.push((i, j));
+        }
+        i = j + 1;
+    }
+    bad
 }
 
 /// buried_floor and whether it buried any of the line (true: its portals stand where the ramps reach the depth).
 /// portals: (start, end) is a portal the ramps climb to; else a point inside the tunnel (a joint, a map cell's clip)
-/// that holds its height but no ramp.
+/// that holds its height but no ramp. roof: nothing is dug that is not roofed where it matters (Bucharest's
+/// Obor underpass, 171 m under a crossroads, was dug 5.4 m and roofed nowhere, an open pit across it: GitHub #1656).
+/// The ramps are made steeper, up to max_grade, until every street over the line is over its box and each dug stretch
+/// has one; a street still over an open ramp then holds the road at the ground, as a road joining it does, and a
+/// stretch with no roof at all is not dug.
 #[allow(clippy::too_many_arguments)]
 pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_r: &[f64], open_cover: f64,
-                         need: f64, grade: f64, flat_m: f64, min_run: f64, portals: (bool, bool))
-                         -> (Vec<f64>, bool) {
+                         need: f64, grade: f64, flat_m: f64, min_run: f64, portals: (bool, bool),
+                         roof: Option<Roof<'_>>) -> (Vec<f64>, bool) {
     let n = s.len();
     let floor = lower_hull(s, g);
     if n < 3 || !(need > 0.0) || gc.len() != n || side_l.len() != n || side_r.len() != n {
@@ -214,24 +276,69 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
     if !any {
         return (floor, false);
     }
+    // (and no lower than `grade` from where a road on the ground joins it: HELD)
+    let mut held: Vec<usize> = (0..n).filter(|&i| side_l[i] == HELD && side_r[i] == HELD && gc[i].is_finite()).collect();
+    let Some(r) = roof else {
+        return (ramped(s, gc, &floor, &target, &held, grade, grade, portals), true);
+    };
+    // (a portal's ramp down to a joint the network holds deeper than `grade` reaches: as steep as that takes)
+    let fall = match portals {
+        (true, false) => floor[0] - floor[n - 1],
+        (false, true) => floor[n - 1] - floor[0],
+        _ => 0.0,
+    };
+    let most = r.max_grade.max(grade);
+    let first = grade.max((fall / (s[n - 1] - s[0]).max(1e-9)).min(most));
+    let street = |q: usize| r.street.get(q).is_some_and(|&v| v > 0.5);
+    loop {
+        let mut gr = first;
+        let (mut out, mut cut, mut bad);
+        loop {
+            out = ramped(s, gc, &floor, &target, &held, grade, gr, portals);
+            cut = (0..n).filter(|&q| street(q) && floor[q] - out[q] > STREET_DUG_M && gc[q] - out[q] < r.covered)
+                .collect::<Vec<usize>>();
+            bad = roofless(s, gc, &floor, &out, r.covered, portals);
+            if (cut.is_empty() && bad.is_empty()) || gr >= most - 1e-9 {
+                break;
+            }
+            gr = (gr + ROOF_GRADE_STEP).min(most);
+        }
+        if !cut.is_empty() {
+            held.extend(cut);           // (each held once: a held sample is on the hull)
+            continue;
+        }
+        for (i, j) in bad {
+            out[i..=j].copy_from_slice(&floor[i..=j]);
+        }
+        let buried = (0..n).any(|q| floor[q] - out[q] > 1e-9);
+        return (out, buried);
+    }
+}
+
+/// buried_floor's floor for one grade of its ramps (gentle: the grade it follows the ground at between them): the hull `floor` lowered to `target` (infinity: nothing wanted there), eased in
+/// and out at grade and no lower than grade from the portals and the joins (held), rounded.
+fn ramped(s: &[f64], gc: &[f64], floor: &[f64], target: &[f64], held: &[usize], gentle: f64, grade: f64,
+          portals: (bool, bool)) -> Vec<f64> {
+    let n = s.len();
     // eased in and out at grade (the lower envelope of the targets' cones), never over the hull
-    let mut c = target.clone();
+    let mut c = target.to_vec();
+    // (under the ground it is buried in, no steeper than gentle: a ramp made steeper for a street over it is no reason
+    // for the whole tunnel to follow the ground over it as steeply)
+    let step = |q: usize| if target[q].is_finite() && target[q + 1].is_finite() { gentle } else { grade };
     for q in 1..n {
-        c[q] = c[q].min(c[q - 1] + grade * (s[q] - s[q - 1]));
+        c[q] = c[q].min(c[q - 1] + step(q - 1) * (s[q] - s[q - 1]));
     }
     for q in (0..n - 1).rev() {
-        c[q] = c[q].min(c[q + 1] + grade * (s[q + 1] - s[q]));
+        c[q] = c[q].min(c[q + 1] + step(q) * (s[q + 1] - s[q]));
     }
     let (z0, z1, total) = (floor[0], floor[n - 1], s[n - 1]);
-    // (and no lower than `grade` from where a road on the ground joins it: HELD)
-    let held: Vec<usize> = (0..n).filter(|&i| side_l[i] == HELD && side_r[i] == HELD && gc[i].is_finite()).collect();
-    let mut out = floor.clone();
+    let mut out = floor.to_vec();
     let mut lows = vec![f64::NEG_INFINITY; n];
     for q in 0..n {
         let a = if portals.0 { z0 - grade * s[q] } else { f64::NEG_INFINITY };
         let b = if portals.1 { z1 - grade * (total - s[q]) } else { f64::NEG_INFINITY };
         let mut low = a.max(b);
-        for &h in &held {
+        for &h in held {
             low = low.max(gc[h] - grade * (s[q] - s[h]).abs());
         }
         lows[q] = low.min(floor[q]);
@@ -258,7 +365,7 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
         out[0] = z0;
         out[n - 1] = z1;
     }
-    (out, true)
+    out
 }
 
 /// m: the half window of buried_floor's rounding passes
@@ -270,8 +377,9 @@ const BURY_SMOOTH_M: f64 = 12.0;
 /// ground's lower hull through its two ends gives the nodes along it; then the next, until none is left. Then the free
 /// ends: a dead end with less than `cover` of ground over the node it is reached from is a portal at its ground (a
 /// map's tunnel end with no road mapped on to it, as before), else a closed end at that node's height (a cavern, a
-/// chain cut short by the map cells read). NaN where no portal reaches. Pure.
-#[pyfunction]
+/// chain cut short by the map cells read). NaN where no portal reaches. street: per sample whether a street crosses over
+/// it (Roof.street), along s. Pure.
+#[pyfunction(signature = (n_nodes, ea, eb, starts, s, g, side_l, side_r, fixed, cover, bury, street=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_chain_nodes<'py>(
     py: Python<'py>,
@@ -286,23 +394,27 @@ pub fn tunnel_chain_nodes<'py>(
     fixed: PyReadonlyArray1<'py, f64>,
     cover: f64,
     bury: PyReadonlyArray1<'py, f64>,
+    street: Option<PyReadonlyArray1<'py, f64>>,
 ) -> Bound<'py, PyArray1<f64>> {
     let (ea, eb, starts, s, g, fixed) =
         (ea.as_slice().unwrap(), eb.as_slice().unwrap(), starts.as_slice().unwrap(), s.as_slice().unwrap(),
          g.as_slice().unwrap(), fixed.as_slice().unwrap());
     chain_nodes(n_nodes, ea, eb, starts, s, g, side_l.as_slice().unwrap(), side_r.as_slice().unwrap(), fixed, cover,
-                bury.as_slice().unwrap())
+                bury.as_slice().unwrap(), street.as_ref().map_or(&[][..], |v| v.as_slice().unwrap()))
         .into_pyarray(py)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], g: &[f64], sl: &[f64], sr: &[f64],
-                   fixed: &[f64], cover: f64, bury: &[f64]) -> Vec<f64> {
-    // bury: [open_cover, need, grade, flat_m, min_run] for buried_floor (need <= 0 or empty: the hull)
+                   fixed: &[f64], cover: f64, bury: &[f64], street: &[f64]) -> Vec<f64> {
+    // bury: [open_cover, need, grade, flat_m, min_run, covered, max_grade] for buried_floor (need <= 0 or empty: the
+    // hull; covered, max_grade: its Roof, none without them)
     let portal: Vec<bool> = (0..n).map(|k| fixed.get(k).map_or(false, |v| v.is_finite())).collect();
-    let floor_of = |ss: &[f64], gs: &[f64], gc: &[f64], ls: &[f64], rs: &[f64], ends: (bool, bool)| -> Vec<f64> {
+    let floor_of = |ss: &[f64], gs: &[f64], gc: &[f64], ls: &[f64], rs: &[f64], sts: &[f64], ends: (bool, bool)|
+                   -> Vec<f64> {
+        let roof = (bury.len() >= 7).then(|| Roof { covered: bury[5], max_grade: bury[6], street: sts });
         if bury.len() >= 5 {
-            buried_floor_flag(ss, gs, gc, ls, rs, bury[0], bury[1], bury[2], bury[3], bury[4], ends).0
+            buried_floor_flag(ss, gs, gc, ls, rs, bury[0], bury[1], bury[2], bury[3], bury[4], ends, roof).0
         } else {
             lower_hull(ss, gs)
         }
@@ -319,7 +431,7 @@ pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], 
             adj[b].push((e, a));
         }
     }
-    let net = Net { adj, ea, starts, s, g, sl, sr };
+    let net = Net { adj, ea, starts, s, g, street, sl, sr };
     let mut known: Vec<bool> = z.iter().map(|v| v.is_finite()).collect();
     // the ground at each node (its first sample along an edge)
     let mut node_g = vec![f64::NAN; n];
@@ -366,7 +478,7 @@ pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], 
             }
         }
         if let Some((_d, k, j, prev)) = best {
-            let (ss, mut gs, ls, rs, nodes) = net.profile(j, &prev);
+            let (ss, mut gs, ls, rs, sts, nodes) = net.profile(j, &prev);
             if gs.len() < 2 {
                 break;
             }
@@ -374,7 +486,7 @@ pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], 
             let last = gs.len() - 1;
             gs[0] = z[k];
             gs[last] = z[j];
-            let f = floor_of(&ss, &gs, &gc, &ls, &rs, (portal[k], portal[j]));
+            let f = floor_of(&ss, &gs, &gc, &ls, &rs, &sts, (portal[k], portal[j]));
             for &(nd, at) in &nodes {
                 if !known[nd] {
                     let i = ss.partition_point(|&v| v < at - 1e-9).min(last);
@@ -401,7 +513,7 @@ pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], 
             }
         }
         let Some((_d, k, j, prev)) = far else { break };
-        let (ss, mut gs, ls, rs, nodes) = net.profile(j, &prev);
+        let (ss, mut gs, ls, rs, sts, nodes) = net.profile(j, &prev);
         if gs.len() < 2 {
             known[j] = true;
             z[j] = node_g[j];
@@ -413,7 +525,7 @@ pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], 
         let ge = gs[last];
         // shallow: a portal at its ground; deep inside: closed, level with the node it is reached from
         gs[last] = if ge - z[k] < cover { ge } else { z[k] };
-        let f = floor_of(&ss, &gs, &gc, &ls, &rs, (portal[k], false));
+        let f = floor_of(&ss, &gs, &gc, &ls, &rs, &sts, (portal[k], false));
         for &(nd, at) in &nodes {
             if !known[nd] {
                 let i = ss.partition_point(|&v| v < at - 1e-9).min(last);
@@ -423,6 +535,33 @@ pub fn chain_nodes(n: usize, ea: &[i64], eb: &[i64], starts: &[i64], s: &[f64], 
         }
     }
     z
+}
+
+/// m: the shortest stretch of a buried line that is a full tunnel between its boxes (boxed_shallow)
+const DEEP_RUN_M: f64 = 100.0;
+
+/// A buried line's full runs (kind 2) as boxes (1) where the ground over the floor gc - floor is less than full_cover:
+/// one deep spot made the whole line under a street a full tunnel, its vault up through the street wherever only the
+/// box fits (Perth's Northbridge tunnel, 6.5 m under the streets for 1.2 km, its 6.8 m tube in their carriageways). A
+/// stretch as deep as a full tunnel stays one from DEEP_RUN_M on. Pure.
+pub fn boxed_shallow(s: &[f64], gc: &[f64], floor: &[f64], kinds: &mut [i64], full_cover: f64) {
+    let n = kinds.len();
+    let mut i = 0;
+    while i < n {
+        if kinds[i] != 2 {
+            i += 1;
+            continue;
+        }
+        let deep = |q: usize| gc[q] - floor[q] >= full_cover;
+        let mut j = i;
+        while j + 1 < n && kinds[j + 1] == 2 && deep(j + 1) == deep(i) {
+            j += 1;
+        }
+        if !deep(i) || s[j] - s[i] < DEEP_RUN_M {
+            kinds[i..=j].fill(1);
+        }
+        i = j + 1;
+    }
 }
 
 /// roads.tunnel_side_ground: the ground beside a tunnel line as the burial reads it (buried_floor's side_l / side_r,
@@ -2374,7 +2513,7 @@ mod tests {
             starts.push(s.len() as i64);
         }
         let nan = vec![f64::NAN; g.len()];
-        chain_nodes(fixed.len(), &ea, &eb, &starts, &s, &g, &nan, &nan, fixed, 8.0, &[])
+        chain_nodes(fixed.len(), &ea, &eb, &starts, &s, &g, &nan, &nan, fixed, 8.0, &[], &[])
     }
 
     #[test]
@@ -2434,6 +2573,93 @@ mod tests {
         // a gallery on a hillside: one side higher
         let f = buried_floor(&s, &g, &g, &cut, &flat, 4.0, 8.0, 0.06, 2.0, 40.0);
         assert!(f.iter().all(|&v| (v - 20.0).abs() < 1e-9));
+    }
+
+    /// (arcs, floor, buried) of a level line of `len` m (a sample every 4 m) under flat ground at 20 m, as roads.py's
+    /// BURY_* have it: roads joining it at the samples `held`, streets over it at the arcs `streets`; roof: the rule
+    /// that what is dug is roofed, or as without it.
+    fn level_line(len: f64, held: &[usize], streets: &[f64], roof: bool) -> (Vec<f64>, Vec<f64>, bool) {
+        let n = (len / 4.0).round() as usize + 1;
+        let s: Vec<f64> = (0..n).map(|i| i as f64 * len / (n - 1) as f64).collect();
+        let g = vec![20.0; n];
+        let mut side = g.clone();
+        for &h in held {
+            side[h] = super::HELD;
+        }
+        let street: Vec<f64> = s.iter().map(|&v| if streets.iter().any(|&c| (v - c).abs() <= 6.0) { 1.0 } else { 0.0 })
+            .collect();
+        let roof = roof.then_some(super::Roof { covered: 6.0, max_grade: 0.08, street: &street });
+        let (f, b) = super::buried_floor_flag(&s, &g, &g, &side, &side, 4.0, 6.5, 0.06, 2.0, 150.0, (true, true), roof);
+        (s, f, b)
+    }
+
+    #[test]
+    fn a_short_buried_line_is_roofed_not_an_open_pit() {
+        // GitHub #1656: 171 m under a crossroads, dug to 5 m on 6 % ramps and roofed (from 6 m) nowhere
+        let (_, f, b) = level_line(171.0, &[], &[], false);
+        assert!(b && f.iter().all(|&v| 20.0 - v < 6.0) && f.iter().any(|&v| 20.0 - v > 4.0), "{:?}", f);
+        let mut roofed = 0;
+        for len in [152.0, 171.0, 190.0, 210.0, 230.0] {
+            let (s, f, b) = level_line(len, &[], &[], true);
+            let deep: Vec<usize> = (0..f.len()).filter(|&q| 20.0 - f[q] >= 6.0).collect();
+            assert!((1..f.len()).all(|q| (f[q] - f[q - 1]).abs() <= 0.08 * (s[q] - s[q - 1]) + 1e-9), "{} m", len);
+            if b {
+                assert!(s[deep[deep.len() - 1]] - s[deep[0]] >= super::ROOF_RUN_M, "{} m: {:?}", len, f);
+                roofed += 1;
+            } else {
+                assert!(f.iter().all(|&v| v == 20.0), "{} m: {:?}", len, f);
+            }
+        }
+        assert!(roofed >= 3, "{}", roofed);
+    }
+
+    #[test]
+    fn a_long_buried_line_is_as_without_a_roof() {
+        assert_eq!(level_line(600.0, &[], &[], false), level_line(600.0, &[], &[300.0], true));
+    }
+
+    #[test]
+    fn a_street_over_the_ramp_is_not_cut() {
+        // 600 m with a street 40 m in: the road crosses it at the ground, then goes down; the one at 300 m is roofed
+        let (s, f, b) = level_line(600.0, &[], &[40.0, 300.0], true);
+        assert!(b);
+        for (&at, &z) in s.iter().zip(&f) {
+            if (at - 40.0).abs() <= 6.0 {
+                assert!(z == 20.0, "{} {}", at, z);
+            }
+            if (at - 300.0).abs() <= 6.0 {
+                assert!(20.0 - z >= 6.0, "{} {}", at, z);
+            }
+        }
+        // a crossroads 40 m wide over a line too short to be under it on ramps of its own: at the ground, no pit
+        let (_, f, b) = level_line(171.0, &[], &[62.0, 109.0], true);
+        assert!(!b && f.iter().all(|&v| v == 20.0), "{:?}", f);
+        // a street one steeper ramp reaches under (6 % does not: 105 m to 6 m)
+        let (s, f, _) = level_line(600.0, &[], &[96.0], true);
+        assert!(s.iter().zip(&f).all(|(&at, &z)| (at - 96.0).abs() > 6.0 || 20.0 - z >= 6.0), "{:?}", f);
+    }
+
+    #[test]
+    fn a_buried_line_is_a_full_tunnel_only_where_it_is_deep() {
+        let s: Vec<f64> = (0..100).map(|i| i as f64 * 4.0).collect();
+        let floor = vec![0.0; 100];
+        let gc: Vec<f64> = (0..100).map(|i| if (10..13).contains(&i) || i >= 60 { 9.0 } else { 6.5 }).collect();
+        let mut kinds = vec![2i64; 100];
+        kinds[0] = 0;
+        boxed_shallow(&s, &gc, &floor, &mut kinds, 8.0);
+        assert!(kinds[0] == 0 && kinds[1..60].iter().all(|&k| k == 1) && kinds[60..].iter().all(|&k| k == 2));
+    }
+
+    #[test]
+    fn what_cannot_be_roofed_is_not_dug() {
+        // a street joining the line in the middle of 160 m: no room for a ramp and a roof on either side
+        let (_, f, b) = level_line(160.0, &[20], &[], true);
+        assert!(!b && f.iter().all(|&v| v == 20.0), "{:?}", f);
+        // the same join near one end of a longer line: only the side without the room stays at the ground
+        let (s, f, b) = level_line(500.0, &[20], &[], true);
+        assert!(b, "{:?}", f);
+        assert!((0..f.len()).filter(|&q| s[q] <= 80.0).all(|q| f[q] == 20.0), "{:?}", f);
+        assert!((f[f.len() / 2 + 10] - 13.5).abs() < 1e-6);
     }
 
     #[test]

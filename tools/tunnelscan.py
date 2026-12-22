@@ -17,6 +17,8 @@ broken or out of place"):
   blocked      the graded ground 3-15 m out of a mouth more than 1 m over the floor's line (terrain across the opening)
   mouth_step   the graded road 2 m out of a mouth vs the floor at the mouth, more than 0.5 m apart
   breaks_upper a ground road or a deck crossing over a covered section lower than the tube's top + 0.3 m
+  pit          a road for motor traffic crossing over a mapped tunnel built as an open road there, the ground more than
+               1.5 m over its floor: the open trench cuts through that road (GitHub #1656)
   untagged     a ground road (motorway..tertiary) with the DEM more than 8 m over its own lower hull for 40 m or more:
                ground over a road the map does not call a tunnel
 The entrances as built (2026-11-12, the user: "focus on tunnel entrances"; the road tile's tunnel mesh round each
@@ -146,6 +148,28 @@ def _by_section(secs):
     return sorted(secs, key=lambda q: (q[0], q[1], bool(q[5])))
 
 
+PIT_M = 1.5         # m of ground over the open floor where a road crosses it: a pit in that road
+NO_CARS = {"footway", "path", "steps", "cycleway", "pedestrian", "bridleway", "track", "corridor", "service"}
+
+
+def _pits(roads, pid, cls, sxy, sz, ground_lines, raw_xy, ll):
+    """The pit rows of an open section (sxy, its floor sz) of tunnel part pid: [(m, part, class, "road:" class, ll)]."""
+    import numpy as np
+    out = []
+    s_ = np.r_[0.0, np.cumsum(np.hypot(*np.diff(sxy, axis=0).T))]
+    for gi, cr in enumerate(roads._crossings_by([sxy], [gl for *_x, gl in ground_lines])):
+        gfid, gcls, _hw, gl = ground_lines[gi]
+        if gfid == pid.split(".")[0] or gcls in NO_CARS:
+            continue
+        for _pi, a, pt in cr:
+            if min(np.hypot(*(gl[0] - pt)), np.hypot(*(gl[-1] - pt))) < 2.0:      # (a junction at that road's end)
+                continue
+            deep = float(raw_xy(np.asarray(pt)[None])[0] - np.interp(a, s_, sz))
+            if deep > PIT_M:
+                out.append((round(deep, 1), pid[:14], cls, "road:" + gcls, ll(pt)))
+    return out
+
+
 def scan(cache, lat, lon, R):
     import numpy as np
     import blockworker
@@ -255,7 +279,7 @@ def scan(cache, lat, lon, R):
             if any(q2 in mapped and np.hypot(*(mapped[q2][1] - mid).T).min() < 3.0 for q2 in pids[:k]):
                 del mapped[q]
     res = {k: [] for k in ("left_out", "opened", "joint_rise", "joint_step", "steep", "thin", "portal_open",
-                           "portal_deep", "blocked", "mouth_step", "breaks_upper", "untagged") + ENTRANCE_CATS}
+                           "portal_deep", "blocked", "mouth_step", "breaks_upper", "pit", "untagged") + ENTRANCE_CATS}
     mouth_pts = []          # (p, out, fid, cls) of every mouth: entrance_checks
     res["parts"] = len(mapped)
     res["built"] = len(subs)
@@ -347,6 +371,8 @@ def scan(cache, lat, lon, R):
                 res["joint_rise"].append((round(cv, 1), round(float(np.nanmax(covall))), pid[:14], spec.cls,
                                           ll(pxy[e])))
         for n, fid, spec_, sxy, sz, is_open in ss:
+            if is_open and len(sxy) >= 2:
+                res["pit"].extend(_pits(roads, pid, spec.cls, sxy, sz, ground_lines, raw_xy, ll))
             if is_open or len(sxy) < 2:
                 continue
             th = float(tun.height(fid))
@@ -709,7 +735,7 @@ def report(res):
     print(f"{name} {lat},{lon} R {R:.0f}: {res['parts']} tunnel parts ({res['length_m'] / 1000:.1f} km), "
           f"{res['built']} built")
     for k in ("left_out", "opened", "joint_rise", "joint_step", "steep", "thin", "portal_open", "portal_deep",
-              "blocked", "mouth_step", "breaks_upper", "untagged") + ENTRANCE_CATS:
+              "blocked", "mouth_step", "breaks_upper", "pit", "untagged") + ENTRANCE_CATS:
         if k not in res:
             continue
         v = res[k]

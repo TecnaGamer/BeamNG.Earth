@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Short tunnels under a city street should no longer be an open pit across it: a tunnel under flat ground is now dug only where it can also be roofed, and its ramps should no longer cut through streets crossing over them. Some short underpasses, such as Bucharest's Obor underpass, are now a road at street level instead of a pit, until the approach roads outside a tunnel can ramp down too. A long shallow tunnel with one deep spot, such as Perth's Northbridge tunnel, should no longer stand up through the streets over it. Measured offline at 73 reported places; not seen in a game yet (GitHub #1656, #1242, #464).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
