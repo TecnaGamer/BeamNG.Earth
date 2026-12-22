@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+
+## Unreleased
+
+### Fixed
+- In the United States, traffic should now stop at many stop signs it used to drive past. A crosswalk, sidewalk, path or driveway just before the junction was taken for another junction, so cars got no stop there. Signs on short links in the middle of divided roads are still ignored.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
@@ -24,6 +30,7 @@ Not re-run for this release: the game itself is unchanged from 1.11.5 beta apart
 ### Known issues
 - The first visit to each place after updating from an earlier release should be slower than usual, once (see the 1.11.5 beta re-plan entry): in the US it may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate. Places you visit again afterwards should load as before.
 - Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
+
 
 ## 1.11.5 beta (2026-12-20)
 

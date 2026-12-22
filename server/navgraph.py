@@ -514,6 +514,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     copies = roads.copies_of(feats_list)
     placement = roads.placement_context(feats_list, urban_fn, widths, left_hand)    # (as the road tiles draw them)
     prop_arms = {}          # connector name -> [(fid, spec, unit vector away, point, end, length)] (the props' view)
+    road_marks = {}         # fid -> [(node name, x, y)] along the road, start to end
+    service_fids = set()    # service/driveway roads: interior points of the road they touch, not real junctions
     pieces = {}             # fid -> [ground part (k, 2)]: the road tiles' roads (designs._arm_line: an arm's own road)
     ring_cands = []         # the roads the road tiles draw (fid, spec, pts, None): roundabout rings (islands.ring_fids)
     approaches = {}         # (connector, fid, end) -> (graph node next to it, traffic comes in)
@@ -564,6 +566,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 continue
             # A distant copy can share the ID of a longer road through this window.
             seen.add(fid)
+            if spec.cls == "service":
+                service_fids.add(fid)
             if rspecs[i] is not None:
                 ring_cands.append((fid, rspecs[i], np.column_stack([p, np.zeros(len(p))]), None))
             seg = dnp.hypot(*np.diff(p, axis=0).T)
@@ -670,6 +674,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             if abs(offset) > 1e-6:
                 xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], offset)[:, :2]
             names = [marks[v] for v in full]
+            road_marks[fid] = [(nm, float(xy[j][0]), float(xy[j][1])) for j, nm in enumerate(names)]
             section_width = None
             if lanesections.profile(feats, i):
                 la, lon, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
@@ -814,7 +819,9 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             e[5] = min(e[5], round(RING_MS, 2))
     # keep the edges with both ends in the window; z of their nodes from the ground
     inside = {nm for nm, (x, y) in pending.items() if abs(x - cx) <= window and abs(y - cy) <= window}
-    edges = [e for e in edges if e[0] in inside and e[1] in inside]
+    old_edges = edges
+    edges = [e for e in old_edges if e[0] in inside and e[1] in inside]
+    edge_fids = [fid for fid, e in zip(edge_fids, old_edges) if e[0] in inside and e[1] in inside]
     used = sorted({e[0] for e in edges} | {e[1] for e in edges})
     if used:
         X = np.array([pending[nm][0] for nm in used])
@@ -850,7 +857,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     yields, priorities = [], []
     signals = _signals(prop_arms, approaches, nodes, left_hand, set(ring), carriage, signals, country, priority,
                        decks=signal_decks, ground=signal_ground, de_ctx=de_ctx, pieces=pieces, yields=yields,
-                       priorities=priorities)
+                       priorities=priorities, road_marks=road_marks, road_service=service_fids,
+                       road_edges=[(fid, e[0], e[1], int(e[2])) for fid, e in zip(edge_fids, edges)])
     if yields:
         _give_way(edges, approaches, yields)
     if priorities:
@@ -1165,7 +1173,8 @@ def _priority_way(edges, approaches, priorities):
 
 
 def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), signals=None, country=None, priority=None,
-             decks=(), ground=None, de_ctx=None, pieces=None, yields=None, priorities=None):
+             decks=(), ground=None, de_ctx=None, pieces=None, yields=None, priorities=None, road_marks=None,
+             road_edges=(), road_service=()):
     """[{"j": junction node, "kind": "signal" | "stop", "app": [[approach node, x, y, z, dir x, dir y, phase, prop x,
     prop y, prop z, prop yaw, left shape?]]}] of the urban junctions furniture.junction_controls controls, decided on the arms
     the road tiles' props see (arms) and built for the graph's approaches into them (approaches): per incoming
@@ -1190,6 +1199,65 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
     xy = np.asarray([v[:2] for v in nodes.values()], np.float64).reshape(-1, 2)
     bounds = (*xy.min(0), *xy.max(0)) if len(xy) else (0.0, 0.0, 0.0, 0.0)
     clearance = furniture.RoadClearance(lines, decks, bounds=bounds)
+    road_marks = road_marks or {}
+    road_service = set(road_service or ())
+    mark_xy = {}
+    for ms in road_marks.values():
+        for nm, x, y in ms:
+            mark_xy.setdefault(nm, (x, y))
+    edge_at = {}
+    edge_arrays = None
+    if road_edges:
+        ef, ea, eb, ew = [], [], [], []
+        for f2, a2, b2, ow2 in road_edges:
+            if a2 not in nodes or b2 not in nodes:
+                continue
+            edge_at.setdefault(a2, set()).add(f2)
+            edge_at.setdefault(b2, set()).add(f2)
+            ef.append(f2)
+            ea.append(a2)
+            eb.append(b2)
+            ew.append(ow2)
+        if ea:
+            ax = np.array([nodes[x][0] for x in ea], np.float64)
+            ay = np.array([nodes[x][1] for x in ea], np.float64)
+            bx = np.array([nodes[x][0] for x in eb], np.float64)
+            by = np.array([nodes[x][1] for x in eb], np.float64)
+            ra = np.array([nodes[x][3] for x in ea], np.float64)
+            rb = np.array([nodes[x][3] for x in eb], np.float64)
+            ow = np.array(ew, np.int8)
+            ex, ey = bx - ax, by - ay
+            el = dnp.hypot(ex, ey)
+            edge_arrays = (ef, ea, eb, ax, ay, bx, by, ra, rb, ow, ex, ey, el, el > 0.1)
+
+    def real_road_junction(nm, fid):
+        return any(f2 != fid and f2 not in road_service for f2 in edge_at.get(nm, ()))
+
+    def nearest_edge(qx, qy, incx, incy):
+        if edge_arrays is None:
+            return None
+        ef, ea, eb, ax, ay, bx, by, ra, rb, ow, ex, ey, el, good = edge_arrays
+        den = np.where(good, el, 1.0)
+        dot = ex / den * incx + ey / den * incy
+        s = np.where(dot > 0.5, 1, np.where((ow == 0) & (dot < -0.5), -1, 0))
+        ok = good & (s != 0)
+        sx = np.where(s == 1, ax, bx)
+        sy = np.where(s == 1, ay, by)
+        tx = np.where(s == 1, bx, ax)
+        ty = np.where(s == 1, by, ay)
+        rs = np.where(s == 1, ra, rb)
+        rt = np.where(s == 1, rb, ra)
+        dx, dy = tx - sx, ty - sy
+        l2 = dx * dx + dy * dy
+        t = np.clip(((qx - sx) * dx + (qy - sy) * dy) / np.maximum(l2, 1e-12), 0.0, 1.0)
+        px, py = sx + t * dx, sy + t * dy
+        d = dnp.hypot(qx - px, qy - py)
+        ok = ok & (d < np.maximum(8.0, rs + t * (rt - rs)))
+        if not ok.any():
+            return None
+        i = int(np.argmin(np.where(ok, d, np.inf)))
+        return float(d[i]), ef[i], ea[i], eb[i]
+
     german = {}
     if de_ctx is not None:
         import designs
@@ -1228,12 +1296,69 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             nb, incoming = approaches.get((name, fid, end), (None, False))
             if not incoming or nb not in nodes:
                 continue
-            if str(nb).startswith("c") and math.hypot(nodes[nb][0] - nodes[name][0],
-                                                      nodes[nb][1] - nodes[name][1]) < SHORT_APPROACH_M:
-                continue            # from another connector a few metres away (a road vertex there is no reason)
+            skip = (str(nb).startswith("c") and
+                    math.hypot(nodes[nb][0] - nodes[name][0], nodes[nb][1] - nodes[name][1]) < SHORT_APPROACH_M)
+            interior_fix = False
+            names = None
+            m_idx = m_step = 0
+            if skip and kind == "stop" and str(country or "").upper() == "US" and road_marks:
+                marks = road_marks.get(fid)
+                names = [m[0] for m in marks] if marks else []
+                m_step = 1 if end == 0 else -1
+                m_idx = 0 if end == 0 else len(names) - 1
+                if names and 0 <= m_idx < len(names) and names[m_idx] == name:
+                    far_idx = len(names) - 1 if m_step > 0 else 0
+                    nb_idx = m_idx + m_step
+                    if (nb_idx != far_idx and 0 < nb_idx < len(names) - 1 and names[nb_idx] == nb
+                            and not real_road_junction(nb, fid)):
+                        prev = None
+                        k = nb_idx
+                        while (k <= far_idx) if m_step > 0 else (k >= far_idx):
+                            nm = names[k]
+                            if str(nm).startswith("c") and (
+                                    k == far_idx or real_road_junction(nm, fid)):
+                                prev = nm
+                                break
+                            k += m_step
+                        pv = nodes.get(prev) if prev is not None else None
+                        px, py = (pv[0], pv[1]) if pv is not None else mark_xy.get(prev, (math.inf, math.inf))
+                        if prev is None or math.hypot(px - nodes[name][0], py - nodes[name][1]) >= SHORT_APPROACH_M:
+                            skip = False
+                            interior_fix = True
+            if skip:
+                continue
             inc = -u
             right = np.array([inc[1], -inc[0]]) * (-1 if left_hand else 1)     # the side traffic keeps to
             q = np.array([jx, jy]) + u * (wide + STOP_BACK_M) + right * (spec.width / 4)
+            app_node = nb
+            if interior_fix and names:
+                chain = []
+                k0 = m_idx
+                while True:
+                    k1 = k0 + m_step
+                    if k1 < 0 or k1 >= len(names):
+                        break
+                    na, nb2 = names[k0], names[k1]
+                    if na not in nodes or nb2 not in nodes:
+                        break
+                    ax_, ay_ = nodes[na][0], nodes[na][1]
+                    bx_, by_ = nodes[nb2][0], nodes[nb2][1]
+                    sx, sy = bx_ - ax_, by_ - ay_
+                    l2 = sx * sx + sy * sy
+                    if l2 > 1e-12:
+                        t = ((q[0] - ax_) * sx + (q[1] - ay_) * sy) / l2
+                        tc = min(1.0, max(0.0, t))
+                        px, py = ax_ + tc * sx, ay_ + tc * sy
+                        chain.append((math.hypot(q[0] - px, q[1] - py), len(chain), na, nb2, px, py))
+                    k0 = k1
+                if chain:
+                    _, _, near_nm, far_nm, px, py = min(chain, key=lambda c: (c[0], c[1]))
+                    app_node = far_nm
+                    win = nearest_edge(float(q[0]), float(q[1]), float(inc[0]), float(inc[1]))
+                    if win is not None:
+                        _, wfid, wa, wb = win
+                        if wfid != fid or {wa, wb} != {near_nm, far_nm}:
+                            q = np.array([px, py])
             phase = 0 if abs(float(dnp.matmul(u, axis))) > 0.7 else 1
             def support(x, y):
                 return float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15 if ground is not None else jz + 0.15
@@ -1247,7 +1372,7 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
                                            base_z=jz + 0.15, ground=support, clearance=clearance, yaw=yaw)
             head = [None] * 4 if pp is None else [round(float(pp[0]), 2), round(float(pp[1]), 2), round(support(*pp), 2),
                                                   yaw]
-            approach = [nb, round(float(q[0]), 2), round(float(q[1]), 2), round(jz, 2),
+            approach = [app_node, round(float(q[0]), 2), round(float(q[1]), 2), round(jz, 2),
                         round(float(inc[0]), 4), round(float(inc[1]), 4), phase] + head
             if left_hand and what == furniture.G_SIGNAL:
                 approach.append(1)       # optional app[12]: the reflected left-kerb signal shape
