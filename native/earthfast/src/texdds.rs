@@ -80,7 +80,7 @@ pub(crate) fn decode_png(data: &[u8]) -> Result<(usize, usize, usize, Vec<u8>), 
         png::ColorType::Grayscale => (1, buf),
         png::ColorType::GrayscaleAlpha => {
             let mut o = Vec::with_capacity(n * 4);
-            for t in buf.chunks_exact(2) {
+            for t in buf.as_chunks::<2>().0 {
                 o.extend_from_slice(&[t[0], t[0], t[0], t[1]]);
             }
             (4, o)
@@ -92,9 +92,9 @@ pub(crate) fn decode_png(data: &[u8]) -> Result<(usize, usize, usize, Vec<u8>), 
     if px.len() != n * chans {
         return Err("png: unexpected buffer size".into());
     }
-    if chans == 4 && px.chunks_exact(4).all(|t| t[3] == 255) {
+    if chans == 4 && px.as_chunks::<4>().0.iter().all(|t| t[3] == 255) {
         let mut o = Vec::with_capacity(n * 3);
-        for t in px.chunks_exact(4) {
+        for t in px.as_chunks::<4>().0 {
             o.extend_from_slice(&t[..3]);
         }
         return Ok((w, h, 3, o));
@@ -116,9 +116,9 @@ fn decode_webp(data: &[u8]) -> Result<(usize, usize, usize, Vec<u8>), String> {
     if buf.len() != w * h * chans {
         return Err("webp: unexpected buffer size".into());
     }
-    if chans == 4 && buf.chunks_exact(4).all(|t| t[3] == 255) {
+    if chans == 4 && buf.as_chunks::<4>().0.iter().all(|t| t[3] == 255) {
         let mut o = Vec::with_capacity(w * h * 3);
-        for t in buf.chunks_exact(4) {
+        for t in buf.as_chunks::<4>().0 {
             o.extend_from_slice(&t[..3]);
         }
         return Ok((w, h, 3, o));
@@ -363,7 +363,7 @@ fn normal_box(w: usize, h: usize, c: usize, px: &[u8], strength: f64) -> Vec<u8>
 fn percentile(sorted: &[f64], q: f64) -> f64 {
     let n = sorted.len();
     let qf = q / 100.0;
-    let virt = n as f64 * qf + (1.0 + qf * (1.0 - 1.0 - 1.0)) - 1.0;
+    let virt = n as f64 * qf + (1.0 - qf) - 1.0;
     let lo = virt.floor();
     let t = virt - lo;
     let i = (lo.max(0.0) as usize).min(n - 1);
@@ -906,7 +906,7 @@ pub type FileJob = (String, String, String, String, String);
 /// a WebP (lossless for these); format "BC7_SRGB" / "BC7" / "BC5" / "BC4"; role "color" / "normal" / "data" (how the
 /// mips are made); derive "" (the source itself) or the map made from the source colour map ("normal_fft:S",
 /// "rough_fft:LO:HI", "normal_box:S", "rough_box": the dev tools' own functions). threads 0: one per CPU. Each DDS is
-/// written to "<path>.tmp" and renamed into place (its folder made). Returns one string per job: "" when written, else
+/// written to an exclusive sibling file and renamed into place (its folder made). Returns one string per job: "" when written, else
 /// what went wrong (the other jobs are still written).
 pub fn encode_files(jobs: &[FileJob], threads: usize) -> Vec<String> {
     let mut errs = vec![String::new(); jobs.len()];
@@ -929,14 +929,8 @@ pub fn encode_files(jobs: &[FileJob], threads: usize) -> Vec<String> {
         match r {
             Err(e) => errs[i] = format!("{src}: {e}"),
             Ok(data) => {
-                let tmp = format!("{dst}.tmp");
-                let res = std::path::Path::new(dst)
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|_| std::fs::write(&tmp, &data))
-                    .and_then(|_| std::fs::rename(&tmp, dst));
-                if let Err(e) = res {
-                    let _ = std::fs::remove_file(&tmp);
+                use std::io::Write;
+                if let Err(e) = crate::texture_output::publish(dst.as_ref(), |mut file| file.write_all(&data)) {
                     errs[i] = format!("{dst}: {e}");
                 }
             }
@@ -966,7 +960,7 @@ mod coverage_tests {
         let px: Vec<u8> = (0..w * h)
             .map(|i| {
                 let x = (i as u32).wrapping_mul(2654435761) >> 7;
-                if x % 10 == 0 { 255 } else { (x % 41) as u8 }
+                if x.is_multiple_of(10) { 255 } else { (x % 41) as u8 }
             })
             .collect();
         let mut chain = mip_chain(w, h, 1, px, Role::Data);

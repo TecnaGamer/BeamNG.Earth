@@ -64,6 +64,7 @@ mod spaceclouds;
 mod cdaez;
 mod texdds;
 mod texdds_py;
+mod texture_output;
 mod clearance;
 mod f32z;
 mod blockstore;
