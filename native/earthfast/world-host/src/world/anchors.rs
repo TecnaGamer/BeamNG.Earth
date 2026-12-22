@@ -55,6 +55,24 @@ impl Anchors {
         !self.ready.is_empty()
     }
 
+    fn retire_cached<'a>(
+        &mut self,
+        held: impl Iterator<Item = u64>,
+        clients: impl Iterator<Item = &'a Client>,
+    ) -> Vec<u64> {
+        if !self.needs_retry() {
+            return vec![];
+        }
+        // No far-field swaps depend on earlier frames. Each lease, including
+        // a detached one, keeps exactly the frames that it still references.
+        let mut busy = held.collect::<BTreeSet<_>>();
+        for client in clients {
+            busy.extend(client.active);
+            busy.extend(client.preparations.pins());
+        }
+        self.retire(&BTreeSet::new(), busy)
+    }
+
     fn retire(&mut self, held: &BTreeSet<u64>, mut busy: BTreeSet<u64>) -> Vec<u64> {
         if self.ready.is_empty() {
             return vec![];
@@ -105,6 +123,16 @@ impl<B: Backend> World<B> {
 }
 
 impl<B: Backend> Server<World<B>> {
+    /// Only for standalone cached terrain with independent, ticketed files.
+    /// Backends with shared far-field resources must use retire_anchors.
+    pub fn retire_cached_anchors(&mut self) -> Vec<u64> {
+        let r = &mut self.service.resources;
+        r.anchors.retire_cached(
+            r.leases.held_anchors(),
+            self.clients.values().map(|socket| &socket.session),
+        )
+    }
+
     /// Run after any cutoff becomes due or on the retry timer. The backend
     /// adds slots, file deletes and outstanding swap holds. Only returned IDs
     /// are eligible for cache eviction and file cleanup.
@@ -174,6 +202,44 @@ mod tests {
         assert!(retire(&mut a, &client).is_empty());
         client.active = Some(other);
         assert_eq!(retire(&mut a, &client), [view]);
+        assert!(!a.needs_retry());
+    }
+
+    #[test]
+    fn detached_terrain_lease_does_not_retain_other_players_cached_views() {
+        let mut a = Anchors::default();
+        for _ in 0..4 {
+            let (id, _) = begin(&mut a);
+            assert!(a.publish(id));
+            a.due(id + 1);
+        }
+        let mut leases = crate::leases::Registry::default();
+        let lease = leases
+            .attach(11, &Default::default(), "s", 0, |_| false, || Ok([7; 16]))
+            .unwrap();
+        leases.disconnect(11, 0., Some(1), Default::default(), true);
+        assert!(leases.expire(1000., 900.).is_empty());
+
+        let mut b = Client {
+            active: Some(3),
+            ..Default::default()
+        };
+        let seq = b.preparations.begin().unwrap();
+        assert!(b.preparations.pin(seq, 4));
+        b.preparations.end(seq, true);
+        let sweep = |a: &mut Anchors, b: &Client, leases: &crate::leases::Registry| {
+            a.retire_cached(leases.held_anchors(), std::iter::once(b))
+        };
+        assert_eq!(sweep(&mut a, &b, &leases), [2]);
+        assert!(a.get(1).is_some() && a.get(3).is_some() && a.get(4).is_some());
+        b.active = Some(4);
+        b.preparations.commit_unpin(4);
+        assert_eq!(sweep(&mut a, &b, &leases), [3]);
+        assert!(leases.release_pin(&lease.token, 11));
+        assert!(leases.expire(1001., 900.).is_empty());
+        assert_eq!(sweep(&mut a, &b, &leases), [1]);
+        b.active = None;
+        assert_eq!(sweep(&mut a, &b, &leases), [4]);
         assert!(!a.needs_retry());
     }
 

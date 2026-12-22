@@ -349,3 +349,125 @@ fn ridge_and_slopes_match_the_development_server_across_four_tiles() {
     );
     stop(&mut server);
 }
+
+#[test]
+fn map_return_and_teleports_keep_each_terrain_ticket_until_release() {
+    fn prepare(s: &mut TcpStream, request: u64, purpose: &str, lat: f64, reply: &str) -> Value {
+        let mut msg = json!({"type":"prepare_anchor","requestId":request,"lat":lat,"lon":0.0});
+        if !purpose.is_empty() {
+            msg["purpose"] = json!(purpose);
+        }
+        send(s, msg);
+        let progress = receive(s, "anchor_progress");
+        assert_eq!(progress["requestId"], request);
+        assert_eq!(progress["stage"], "preparing");
+        let result = receive(s, reply);
+        assert_eq!(result["requestId"], request);
+        result
+    }
+
+    fn commit(s: &mut TcpStream, aid: u64) {
+        send(s, json!({"type":"commit_anchor","anchorId":aid}));
+    }
+
+    fn release(s: &mut TcpStream, ticket: u64, paths: &[PathBuf; 2]) {
+        send(s, json!({"type":"terrain_release","tickets":[ticket]}));
+        let start = Instant::now();
+        while paths.iter().any(|p| p.try_exists().unwrap()) {
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "ticket {ticket} retained"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let root = fixture();
+    let (mut server, port, sid) = launch(&root.0);
+    let dir = root.0.join("game/temp/beamngEarth").join(&sid);
+    let mut player = connect(port);
+    let lease = hello(&mut player, &sid);
+
+    let revision = |msg: Value, aid: u64, ticket: u64| {
+        assert_eq!(msg["anchorId"], aid);
+        assert_eq!(msg["groundZ"], 1500.);
+        assert_eq!(msg["terrain"]["terrainTicket"], ticket);
+        let stem = msg["terrain"]["ter"]
+            .as_str()
+            .unwrap()
+            .strip_prefix(&format!("/temp/beamngEarth/{sid}/"))
+            .unwrap()
+            .strip_suffix(".ter")
+            .unwrap();
+        let serial = stem.strip_prefix(&format!("hm_{aid}_0_0_")).unwrap();
+        assert!(serial.parse::<u64>().is_ok());
+        [("heightmap", "png"), ("ter", "ter")].map(|(field, ext)| {
+            let name = format!("{stem}.{ext}");
+            assert_eq!(
+                msg["terrain"][field],
+                format!("/temp/beamngEarth/{sid}/{name}")
+            );
+            let path = dir.join(name);
+            assert!(path.is_file());
+            path
+        })
+    };
+
+    let first = revision(prepare(&mut player, 10, "", 0., "anchor_ready"), 1, 1);
+    commit(&mut player, 1);
+    // The map can open outside the mirror because a view needs no terrain.
+    let view = prepare(&mut player, 11, "view", 49., "anchor_ready");
+    assert_eq!(view["anchorId"], 2);
+    assert_eq!(view["view"], true);
+    assert_eq!(view["provisional"], false);
+    assert_eq!(view.get("terrain"), Some(&Value::Null));
+    assert_eq!(view.get("groundZ"), Some(&Value::Null));
+    commit(&mut player, 2);
+    let returned = prepare(&mut player, 12, "carback", 0., "anchor_ready");
+    assert_eq!(returned["provisional"], false);
+    let car = revision(returned, 3, 2);
+    commit(&mut player, 1); // Late commit while the return is awaiting activation.
+    commit(&mut player, 3);
+    assert_eq!(hello(&mut player, &sid), lease);
+    assert!(first.iter().all(|p| p.is_file()));
+    release(&mut player, 1, &first);
+    assert!(car.iter().all(|p| p.is_file()));
+
+    // Even a short explicit teleport needs its own driveable block.
+    let moved = revision(
+        prepare(&mut player, 13, "teleport", 0.002, "anchor_ready"),
+        4,
+        3,
+    );
+    commit(&mut player, 4);
+    commit(&mut player, 2); // A delayed map commit must not disturb the driver.
+    let failure = prepare(&mut player, 14, "teleport", 49., "anchor_error");
+    assert_eq!(failure["stage"], "preparing");
+    assert!(failure.get("terrain").is_none());
+    assert!(car.iter().chain(&moved).all(|p| p.is_file()));
+    send(
+        &mut player,
+        json!({"type":"ground","id":17,"anchorId":4,"pts":[0,0]}),
+    );
+    let ground = receive(&mut player, "ground_result");
+    assert_eq!(ground["anchorId"], 4);
+    assert_eq!(ground["z"], json!([1500.0]));
+
+    // A failed reservation consumes an anchor ID but publishes no revision.
+    let recovered = revision(
+        prepare(&mut player, 15, "teleport", -0.002, "anchor_ready"),
+        6,
+        4,
+    );
+    commit(&mut player, 5);
+    commit(&mut player, 6);
+    assert_eq!(hello(&mut player, &sid), lease);
+    release(&mut player, 3, &moved);
+    assert!(car.iter().chain(&recovered).all(|p| p.is_file()));
+    release(&mut player, 2, &car);
+    assert!(recovered.iter().all(|p| p.is_file()));
+    release(&mut player, 4, &recovered);
+    assert!(dir.join(".earthd-session").is_file());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    stop(&mut server);
+}

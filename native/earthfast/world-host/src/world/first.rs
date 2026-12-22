@@ -1,4 +1,4 @@
-//! Opt-in path for a ticketed first join using only processed elevation.
+//! Opt-in path for a ticketed first join or declared teleport using only processed elevation.
 //! The backend decides whether any requested layers require another worker.
 use super::{
     preparations::Sequence,
@@ -41,25 +41,35 @@ pub struct Completion {
 impl Request<'_> {
     /// Call only when the backend accepts an unpainted, ungraded first
     /// revision. None leaves the request to the normal validation and
-    /// provider path, including legacy clients and all map requests.
+    /// provider path, including legacy clients and nearby graded rebases.
+    /// Route views with an active car through try_map_view first. Without
+    /// a car, even opening the map needs the initial terrain block.
     pub fn begin_raw_first(
         &mut self,
         world: &Description,
         fine: u32,
     ) -> Result<Option<First>, SendError> {
         if self.kind != "prepare_anchor"
-            || self.client.active.is_some()
             || self.client.unloaded
             || !self.client.terrain_files
             || self.client.lease().is_none()
-            || self.msg.get("purpose").and_then(|v| v.as_str()) == Some("view")
         {
             return Ok(None);
         }
         let side = f64::from(world.block) * world.square;
-        let Ok(plan) = prepare::parse(self.msg, side / 8., None) else {
+        let old = self
+            .client
+            .active
+            .and_then(|id| self.resources.anchors.get(id));
+        let frame = old.as_ref().map(|a| (a.frame(), self.client.view.focus));
+        let Ok(plan) = prepare::parse(self.msg, side / 8., frame) else {
             return Ok(None);
         };
+        // An implicit distance-based jump needs live pose tracking.
+        // An explicit teleport or return from the map supplies a destination.
+        if old.is_some() && !plan.declared && !plan.carback {
+            return Ok(None);
+        }
         self.progress(&plan.request_id)?;
         let state = &mut self.client.preparations;
         let seq = state.begin().ok_or(SendError::Disconnected)?;
@@ -205,7 +215,11 @@ impl<B: Backend> Server<World<B>> {
         }
         c.session.preparations.end(job.seq, ready);
         if !ready {
-            resources.anchors.abandon(job.aid);
+            // Publication may have succeeded before a send failed. No
+            // client can own this ID. Retire that live frame on the next sweep.
+            if !resources.anchors.abandon(job.aid) {
+                resources.anchors.due(job.aid + 1);
+            }
             let request = &job.plan.request_id;
             let failure = RawValue::from_string(format!(
                 r#"{{"type":"anchor_error","requestId":{request},"stage":"preparing","error":"first terrain unavailable"}}"#

@@ -13,7 +13,7 @@ cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --ser
 
 ## Offline first terrain
 
-The optional `cached-world` feature connects the source launcher's `--server` route to a native loopback server. It supports a ticketed initial join, an unpainted provisional terrain block, commit, ground queries and explicit release. Its on-disk source is a single pinned, processed elevation mirror. There is no network fallback. Startup does not install a mod or start the game.
+The optional `cached-world` feature connects the source launcher's `--server` route to a native loopback server. It supports a ticketed initial join, unpainted provisional terrain, commits, ground queries, explicit teleports and file release. With an active car, a map request creates just a frame. A map request before the initial join needs terrain. Returning to the car with `carback` restores a full raw block at its saved position. Only the latest successfully delivered preparation on the same connection can be committed. A failed jump leaves the current frame in place. Its on-disk source is a single pinned, processed elevation mirror. There is no network fallback. Startup does not install a mod or start the game.
 
 Run the process test from the repository root. It creates synthetic cache files, starts the launcher with a private profile, connects two clients and verifies every byte of the Torque terrain against dev. It also checks a missing tile, a ground sample after commit, ticket ownership and graceful shutdown.
 
@@ -35,7 +35,7 @@ For a one-metre grid the 2048 metre terrain uses 2048 samples per side. The surv
 
 The server prints the actual bound port and unique session directory after startup. Send SIGINT or SIGTERM on Linux or signal the supervisor's named stop event on Windows. The listener wakes when a worker finishes. Capacity covers queued, active and completed requests. Disconnected jobs cancel and late results cannot reach a replacement connection. The output worker maintains the session marker and retires only files the host releases.
 
-This mode uses the first-block protocol only. It does not provide refinement, later driveable blocks, map streaming, live providers, settings restarts, full multiplayer or distribution packaging. It does not claim the other services enabled by the general-purpose CLI defaults. Without the feature and an explicit pinned mirror the launcher retains its original behavior.
+This mode serves the initial block at each declared destination. It does not provide pose-based rebases, refinement, adjacent driveable blocks, map streaming, live providers, settings restarts, full multiplayer or distribution packaging. It does not claim the other services enabled by the general-purpose CLI defaults. Without the feature and an explicit pinned mirror the launcher retains its original behavior.
 
 ## Default behavior
 

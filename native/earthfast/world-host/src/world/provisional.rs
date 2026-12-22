@@ -85,7 +85,7 @@ impl Terrain {
         heightmap: String,
         ter: String,
     ) -> Result<Self, Error> {
-        if plan.view || !plan.teleport {
+        if plan.view || !(plan.teleport || plan.carback) {
             return Err(Error::UnsupportedRequest);
         }
         let stem = heightmap
@@ -128,7 +128,7 @@ impl Terrain {
         koppen: Option<u8>,
     ) -> Result<Box<RawValue>, Error> {
         if plan.view
-            || !plan.teleport
+            || !(plan.teleport || plan.carback)
             || plan.center != (self.cx, self.cy)
             || self.origin != (plan.lat, plan.lon)
             || self.place != plan.place
@@ -188,7 +188,9 @@ impl Serialize for Ready<'_> {
         out.serialize_entry("groundZ", &self.terrain.0.ground_z)?;
         out.serialize_entry("floorZ", &())?;
         out.serialize_entry("terrain", &self.terrain)?;
-        out.serialize_entry("provisional", &true)?;
+        // Returning from the map restores the saved block. The offline
+        // backend has no graded replacement to wait for on this path.
+        out.serialize_entry("provisional", &!self.plan.carback)?;
         if let Some((x, y)) = self.plan.place {
             out.serialize_entry("px", &x)?;
             out.serialize_entry("py", &y)?;
@@ -272,6 +274,17 @@ mod tests {
         assert!(reply.get().contains(r#""groundZ":null"#));
         assert!(!reply.get().contains("terrainTicket"));
         assert!(reply.get().ends_with(r#""provisional":true}"#));
+    }
+
+    #[test]
+    fn returning_to_the_saved_car_is_a_complete_terrain_reply() {
+        let car = Frame::new(0., -180., 0.);
+        let req = json!({"purpose":"carback","lat":0.,"lon":-180.});
+        let plan = prepare::parse(req.as_object().unwrap(), 128., Some((&car, (0., 0.)))).unwrap();
+        assert!(plan.carback && !plan.teleport && !plan.view);
+        let terrain = build(&plan, &seam()).unwrap();
+        let reply = terrain.reply(&plan, 3, Some(4), None).unwrap();
+        assert!(reply.get().ends_with(r#""provisional":false}"#));
     }
 
     #[test]

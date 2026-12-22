@@ -2,15 +2,17 @@ use super::files::Files;
 use earth_transport::End;
 use earth_world_host::{
     streams::Changes,
-    world::{
-        first::{Completion, Published},
-        first_pool::Pool,
-        Backend, Client, Description, Request, World,
-    },
+    world::{first::Completion, first_pool::Pool, Backend, Client, Description, Request, World},
     Message, Reply, Server,
 };
 use serde_json::{json, value::to_raw_value, Value};
 use std::collections::{BTreeMap, VecDeque};
+
+pub(super) struct Pending {
+    aid: u64,
+    // A map frame has no terrain. Keep the player's position across its commit.
+    center: Option<(f64, f64)>,
+}
 
 pub(super) struct Cached {
     pub info: Description,
@@ -19,7 +21,7 @@ pub(super) struct Cached {
     pub capacity: usize,
     pub fine: u32,
     pub blocked: VecDeque<Box<Completion>>,
-    pub awaiting: BTreeMap<u64, Published>,
+    pub awaiting: BTreeMap<u64, Pending>,
 }
 
 fn refuse(r: &Request<'_>, reason: &str) {
@@ -47,15 +49,38 @@ impl Backend for Cached {
     fn relinquished(&mut self, _: &str) {}
     fn reset_traffic(&mut self, _: u64) {}
     fn disconnected(&mut self, id: u64, _: Option<End>) {
+        self.unloaded(id);
+    }
+    fn unloaded(&mut self, id: u64) {
         self.pool.cancel(id);
         self.awaiting.remove(&id);
     }
     fn request(&mut self, mut r: Request<'_>) {
+        if r.client.unloaded {
+            return;
+        }
         match r.kind {
             "prepare_anchor" => {
                 // New requests supersede the previous uncommitted result,
                 // including when the replacement is malformed or refused.
                 self.awaiting.remove(&r.id);
+                if r.client.terrain_files && r.client.lease().is_some() {
+                    let mut view = None;
+                    let result =
+                        r.try_map_view(&self.info, self.fine, |aid, _, _| view = Some(aid));
+                    if let Some(aid) = view {
+                        // Publication can succeed even if delivery fails. The session
+                        // thread retires it once its preparation pin is gone.
+                        r.resources.anchors.due(aid + 1);
+                        if matches!(result, Ok(true)) {
+                            self.awaiting.insert(r.id, Pending { aid, center: None });
+                        }
+                    }
+                    if !matches!(result, Ok(false)) {
+                        self.pool.cancel(r.id);
+                        return;
+                    }
+                }
                 if self.pool.pending() + self.blocked.len() < self.capacity
                     && self.pool.can_submit(r.id)
                 {
@@ -76,7 +101,7 @@ impl Backend for Cached {
                 }
                 refuse(
                     &r,
-                    "cached terrain requires an available worker and a ticketed first join",
+                    "cached terrain needs a ticketed first join, map view or explicit teleport and an available worker",
                 );
             }
             "commit_anchor" => {
@@ -87,9 +112,10 @@ impl Backend for Cached {
                 if aid != Some(first.aid as f64) {
                     return;
                 }
-                let (x, y) = first.center;
                 let half = f64::from(self.info.block) * self.info.square * 0.5;
-                let first_block = Some((first.center, (x - half, y - half, x + half, y + half)));
+                let first_block = first
+                    .center
+                    .map(|(x, y)| ((x, y), (x - half, y - half, x + half, y + half)));
                 r.client.activate(
                     &r.resources.anchors,
                     first.aid,
@@ -119,7 +145,13 @@ pub(super) fn finish(host: &mut Host) {
                 // current driver, and reconnect grace of every client.
                 let world = host.service_mut();
                 world.resources.anchors.due(first.aid + 1);
-                world.backend.awaiting.insert(id, first);
+                world.backend.awaiting.insert(
+                    id,
+                    Pending {
+                        aid: first.aid,
+                        center: Some(first.center),
+                    },
+                );
             }
             Ok(None) => {}
         }

@@ -24,6 +24,7 @@ pub struct Plan {
     pub place: Option<(f64, f64)>,
     pub view: bool,
     pub declared: bool,
+    pub carback: bool,
     pub teleport: bool,
 }
 
@@ -78,6 +79,7 @@ fn coordinates(msg: &Message, grid: f64, old: Option<(&Frame, (f64, f64))>) -> O
         place,
         view,
         declared,
+        carback: old.is_some() && purpose == Some("carback"),
         teleport,
     })
 }

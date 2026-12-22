@@ -191,7 +191,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, root: &Path) -> io::Re
             // This mode tracks only its own session. The file worker
             // refreshes its marker. No detached game is presumed dead.
             let _ = host.begin_sweep(swept, None);
-            host.retire_anchors(Default::default());
+            host.retire_cached_anchors();
         }
     }
     host.shutdown();

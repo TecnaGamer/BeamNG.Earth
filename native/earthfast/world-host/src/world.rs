@@ -6,8 +6,8 @@ pub mod first_pool;
 pub mod handoff;
 pub mod maintenance;
 mod notices;
-pub mod prepare;
 pub mod preparations;
+pub mod prepare;
 pub mod provisional;
 pub mod revision;
 mod view;
@@ -105,6 +105,8 @@ pub trait Backend {
     fn relinquished(&mut self, session: &str);
     fn reset_traffic(&mut self, id: u64);
     fn request(&mut self, request: Request<'_>);
+    /// The game has released all terrain, even if this socket remains open.
+    fn unloaded(&mut self, _id: u64) {}
     fn disconnected(&mut self, id: u64, error: Option<End>);
 }
 
@@ -249,6 +251,9 @@ impl<B: Backend> Service for World<B> {
                     let paths = if msg.get("unloaded") == Some(&Value::Bool(true)) {
                         let paths = self.resources.terrain.close(token);
                         c.unloaded = true;
+                        c.active = None;
+                        c.preparations.close();
+                        self.backend.unloaded(id);
                         paths
                     } else if let Some(batch) = tickets(msg.get("tickets")) {
                         self.resources.terrain.release(token, batch)
