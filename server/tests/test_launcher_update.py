@@ -59,6 +59,12 @@ class UpdateAtStart(unittest.TestCase):
         self.assertEqual(download.call_args.kwargs["expected_version"], NEWER["latest"])
         handover.assert_not_called()
 
+    def test_popup_requires_literal_approval(self):
+        for answer in (1, "yes", object()):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.go(popup=lambda text: answer), (False, []))
+        self.assertEqual((self.downloads, self.started), ([], []))
+
     def test_an_injected_download_gets_the_approved_version_too(self):
         """The pinned version reaches whichever download runs, not only the default one."""
         seen = []
@@ -344,6 +350,15 @@ class Popup(unittest.TestCase):
         self.assertTrue(launcher.update_popup("Install 1.1.0 now?", run=run, which=lambda n: n == "kdialog",
                                               windows=False))
         self.assertEqual(seen[0][0], "kdialog")
+
+    def test_unavailable_dialog_falls_through_but_refusal_is_final(self):
+        for diagnostic, expected in ((b"symbol lookup error", True), (b"version `Qt' not found", True),
+                                     (b"version `Qt' loaded", False)):
+            run = mock.Mock(side_effect=[mock.Mock(returncode=1, stderr=diagnostic),
+                                         mock.Mock(returncode=0, stderr=b"")])
+            result = launcher.update_popup("Update?", run=run, which=lambda n: True, windows=False)
+            self.assertIs(result, expected)
+            self.assertEqual(run.call_count, 2 if expected else 1)
 
     def test_a_tool_that_cannot_load_is_not_a_no(self):
         """kdialog under the AppImage's library path: "version `CXXABI_1.3.15' not found", exit 1 (2026-11-07)."""

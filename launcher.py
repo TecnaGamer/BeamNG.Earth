@@ -3050,45 +3050,32 @@ def prune_old_copies(environ=None):
 HANDOVER_CHECK_S = 5.0          # hand_over: the new copy must still run this long after its start (else: this one)
 
 
+def _update_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "launcher update prompts")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_UPDATE_ABI", None) != 1:
+        raise RuntimeError("launcher updates need LAUNCH_UPDATE_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def update_popup(text, run=None, which=None, windows=None):
-    """A pop-up the player sees before the game starts (yes / no): True, False, or None when none could be shown
-    (then the question goes to the console window). Windows: the system's message box, in front of everything;
-    Linux: zenity or kdialog when installed."""
-    if not isinstance(text, str) or not any(c.isalnum() for c in text):
-        return None
-    title = localized_prompt("launcher.title.update") or "BeamNG.Earth update"
-    windows = IS_WIN if windows is None else windows
-    if windows:
-        try:
-            import ctypes
-            # MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST; IDYES = 6
-            return ctypes.windll.user32.MessageBoxW(None, text, title, 0x4 | 0x20 | 0x10000 | 0x40000) == 6
-        except Exception:
-            return None
-    which, run = which or shutil.which, run or subprocess.run
-    # (shown as it is: zenity reads Pango markup in --text unless told not to, and kdialog, which has no such switch,
-    # reads text with a tag as rich text: a catalog's <span font_family="{latest} {current}">Continue?</span> showed
-    # only "Continue?", both versions hidden; such text goes to the console, Codex r2 P2 on #1484)
-    for cmd in (["zenity", "--question", "--no-markup", "--title", title, "--text", text, "--no-wrap"],
-                ["kdialog", "--title", title, "--yesno", text]):
-        if not which(cmd[0]) or (cmd[0] == "kdialog" and "<" in text):
-            continue
-        try:
-            # (clean_env: under the AppImage's own library path kdialog could not load its Qt libraries and exited 1,
-            # read as "No": the update was never offered on KDE desktops, 2026-11-07)
-            r = run(cmd, timeout=600, env=clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        except (OSError, subprocess.SubprocessError):
-            continue
-        err = r.stderr.decode("utf-8", "replace") if isinstance(r.stderr, bytes) else str(r.stderr or "")
-        if POPUP_BROKEN.search(err):
-            continue                    # (the tool did not start: not an answer)
-        if r.returncode in (0, 1):
-            return r.returncode == 0
-    return None
+    """Return True or False for an answer, None when the console should ask instead."""
+    def message(question, title):
+        import ctypes
+        # MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST
+        return ctypes.windll.user32.MessageBoxW(None, question, title, 0x4 | 0x20 | 0x10000 | 0x40000)
 
-
-# a pop-up tool that failed to load (the dynamic loader's own messages), not the player's "No"
-POPUP_BROKEN = re.compile(r"error while loading shared libraries|symbol lookup error|version `[^']*' not found")
+    run = run or subprocess.run
+    return _update_kernel().launchupdate_popup(
+        text, IS_WIN if windows is None else windows, lambda: localized_prompt("launcher.title.update") or
+        "BeamNG.Earth update", message, which or shutil.which,
+        lambda cmd: run(cmd, timeout=600, env=clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE),
+        subprocess.SubprocessError)
 
 
 UPDATE_CHECK_S = 4.0     # GitHub's answer about a newer version waited for this long at the start (then: none)
@@ -3111,7 +3098,9 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
     the same as the in-game "Update now") and starts it instead. True when the new copy was started. Offline, up to
     date, a source copy, --no-update-check or nowhere to ask: False and nothing asked."""
     packaged = (FROZEN or bool(os.environ.get("APPIMAGE"))) if packaged is None else packaged
-    if getattr(args, "no_update_check", False) or not packaged or os.environ.get("BNE_UPDATER_RESTARTED"):
+    kernel = _update_kernel()
+    if not kernel.launchupdate_enabled(bool(getattr(args, "no_update_check", False)), bool(packaged),
+                                       bool(os.environ.get("BNE_UPDATER_RESTARTED"))):
         return False
     try:
         sys.path.insert(0, os.path.join(ROOT, "server"))
@@ -3124,56 +3113,36 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
         got = bounded(lambda: (check or updates.check)(current, net), UPDATE_CHECK_S)
     except Exception:                   # never a reason not to start
         return False
-    if not got:
-        return False
-    versions = {"latest": got.get("latest"), "current": got.get("current")}
-    question = localized_prompt("launcher.update.question", ("latest", "current"), **versions)
-    if question is None:
-        return False
-    row(t("launcher.label.update"), t("launcher.update.available", **versions))
-    yes = popup(question)
-    if yes is None:
-        if not (sys.stdin and sys.stdin.isatty()):
-            return False
-        prompt = localized_prompt("launcher.update.prompt")
-        if prompt is None:
-            return False
-        try:
-            answer = ask(question + "\n\n" + prompt)
-            yes = isinstance(answer, str) and answer.strip().casefold() in ("", "y", "yes", "t", "tak")
-        except (EOFError, OSError, KeyboardInterrupt):
-            return False
-    if yes is not True:
-        say(t("launcher.update.keep"))
-        return False
 
     def progress(done, total):
         if total:
             _out("\r  " + t("launcher.update.progress", percent=done * 100 // total, done=done >> 20, total=total >> 20))
 
-    try:
-        # (the version the player said yes to is pinned whichever download runs: a newer one published meanwhile is
-        # refused as a changed offer)
-        version, new_path = (download or selfupdate.download)(net, current, None, progress,
-                                                               expected_version=versions["latest"])
-    except Exception as e:              # selfupdate.UpdateError or anything else: this version starts
+    def fetch(*args, **kwargs):
+        # Preserve the host downloader's tuple unpacking and its error details.
+        version, new_path = (download or selfupdate.download)(*args, **kwargs)
+        return version, new_path
+
+    def failure(e):
         say()
         detail = str(e)
         if isinstance(e, selfupdate.UpdateOfferChanged):
             detail = localized_prompt("launcher.update.offerChanged") or detail
         problem(t("launcher.update.failure", error=detail), t("launcher.update.current"))
-        return False
-    say()
-    row(t("launcher.label.update"), t("launcher.update.downloaded", version=version))
-    replaced = False
-    if not IS_WIN and asset_is_appimage():
-        try:
-            replaced = os.path.realpath(new_path) == os.path.realpath(os.environ.get(selfupdate.APP_PATH_ENV) or "")
-        except Exception:
-            replaced = False
-    if replaced:                        # (Linux: this AppImage's file was replaced in place: run the file again)
-        return (start or start_replaced)(new_path)
-    return (start or hand_over)()
+
+    def success(version):
+        say()
+        row(t("launcher.label.update"), t("launcher.update.downloaded", version=version))
+
+    return kernel.launchupdate_offer(
+        got, question=lambda new, old: localized_prompt("launcher.update.question", ("latest", "current"),
+                                                        latest=new, current=old),
+        available=lambda new, old: row(t("launcher.label.update"), t("launcher.update.available", latest=new, current=old)),
+        popup=popup, tty=lambda: sys.stdin and sys.stdin.isatty(), prompt=lambda: localized_prompt("launcher.update.prompt"),
+        ask=ask, keep=lambda: say(t("launcher.update.keep")), download=fetch, net=net, current=current,
+        progress=progress, failure=failure, success=success, windows=IS_WIN, appimage=asset_is_appimage,
+        realpath=os.path.realpath, app_path=lambda: os.environ.get(selfupdate.APP_PATH_ENV) or "",
+        replace=lambda path: (start or start_replaced)(path), hand_over=lambda: (start or hand_over)())
 
 
 def asset_is_appimage():
@@ -3190,25 +3159,15 @@ def start_replaced(path):
     restart again (RESTARTED_ENV). True when it was started (and stays up for HANDOVER_CHECK_S)."""
     import selfupdate
     path = os.path.realpath(path)
-    if not os.path.isabs(path) or not os.path.isfile(path) or not os.access(path, os.X_OK):
-        problem(t("launcher.update.startFailed", detail=path), t("launcher.update.current"))
-        return False
-    print(t("launcher.update.launching", name=os.path.basename(path)), flush=True)
-    env = clean_env()
-    env[selfupdate.RESTARTED_ENV] = "1"
-    try:
-        proc = subprocess.Popen([path] + sys.argv[1:], env=env, cwd=os.path.dirname(path), start_new_session=True)
-    except OSError as e:
-        problem(t("launcher.update.startFailed", detail=str(e)), t("launcher.update.current"))
-        return False
-    try:
-        code = proc.wait(timeout=HANDOVER_CHECK_S)
-    except subprocess.TimeoutExpired:
-        return True
-    if code == 0:
-        return True
-    problem(t("launcher.update.exitedEarly", code=code), t("launcher.update.current"))
-    return False
+    return _update_kernel().launchupdate_start(
+        path, os.path, access=lambda p: os.access(p, os.X_OK),
+        announce=lambda name: print(t("launcher.update.launching", name=name), flush=True),
+        clean=clean_env, marker=selfupdate.RESTARTED_ENV,
+        spawn=lambda env: subprocess.Popen([path] + sys.argv[1:], env=env, cwd=os.path.dirname(path),
+                                           start_new_session=True),
+        wait=lambda proc: proc.wait(timeout=HANDOVER_CHECK_S), timeout=subprocess.TimeoutExpired,
+        failed=lambda detail: problem(t("launcher.update.startFailed", detail=detail), t("launcher.update.current")),
+        exited=lambda code: problem(t("launcher.update.exitedEarly", code=code), t("launcher.update.current")))
 
 
 def beammp_wait_seconds(value):

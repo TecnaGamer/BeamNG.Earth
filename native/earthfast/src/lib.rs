@@ -113,6 +113,7 @@ mod areacover;
 mod geotiles;
 mod chaingraph;
 mod geocontent;
+mod launchupdate;
 mod farcontent;
 mod sidewalks;
 mod townwalk;
@@ -7405,6 +7406,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 298: buildyears::oby_decode (a tile of the OSM building construction years, tools/build_osm_building_years.py,
     // server/osmyears.py: the towers' facades by era, buildings.plan)
     buildyears::register(m)?;
+    launchupdate::register(m)?;
     // 301 (299 is the detail packs' branch, 300 a shelved branch's): buildcolours::obc_decode (a tile of the OSM
     // building and part colours, tools/build_osm_building_colours.py, server/osmcolours.py: the colours Overture drops)
     buildcolours::register(m)?;
