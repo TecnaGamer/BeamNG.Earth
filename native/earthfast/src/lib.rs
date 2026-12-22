@@ -153,6 +153,7 @@ mod dejunction;
 mod streetlabels;
 mod host;
 mod perfclean;
+mod launchcrash;
 mod membudget;
 mod mdhtml;
 mod reportpack;
@@ -7975,6 +7976,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 635 (633 and 634 kept for the tunnel and winter W3 branches): tpacks_* (terrainpacks.rs: the ledger, prune, cap
     // and one-time wipe of our photo packs in the game's terrain texture cache, server/terrainpacks.py)
     terrainpacks::register(m)?;
+    launchcrash::register(m)?;
     // 636 (the tunnel branch's 633 renumbered over dev's 635): tunnel plan T1 round 3, the tunnel record's lids under
     // a road crossing over the tube kept (tunnel.rs StrokeIn.held), RoadsysSquare.tunnel_pins (the squares' targets as
     // without the record: roadsys.pins_near legacy)
