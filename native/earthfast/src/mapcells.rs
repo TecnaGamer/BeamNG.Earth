@@ -6,6 +6,10 @@
 //! The same numbers as the Python: tile_xy's formula with the deterministic libm (dnp / dmath), the edge rules' own
 //! scalar arithmetic.
 
+mod bindings;
+mod coverage;
+pub use bindings::register;
+
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;

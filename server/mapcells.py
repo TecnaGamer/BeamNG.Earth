@@ -167,26 +167,23 @@ class CellBudgetExceeded(ValueError):
     """A spatial query exceeds its fixed map-cell budget."""
 
 
+def _coverage():
+    import fast
+    fast.require(703, "map cell coverage")
+    if getattr(fast._ef, "MAP_COVERAGE_ABI", None) != 1:
+        raise fast.NativeMissing("map cell coverage needs a rebuilt earthfast")
+    return fast._ef
+
+
 def cells_for_bbox(lat0, lon0, lat1, lon1, z=ZOOM, max_cells=4096):
     """Every cell that intersects the lat/lon box (west lon0 to east lon1; lon1 < lon0 crosses the
     antimeridian), in row-major order (north to south, west to east), each once. Latitudes are
     clamped to MAX_LAT; a box entirely beyond it has no cells. Raises ValueError for more than
     max_cells cells."""
     n = 1 << z
-    la0, la1 = sorted((lat0, lat1))
-    if la0 > MAX_LAT or la1 < -MAX_LAT:
+    ix0, ix1, iy0, iy1 = _coverage().mapcells_box(lat0, lon0, lat1, lon1, z)
+    if iy1 < iy0:
         return []
-    la0, la1 = max(-MAX_LAT, la0), min(MAX_LAT, la1)
-    _, y0 = tile_xy(la1, 0.0, z)
-    _, y1 = tile_xy(la0, 0.0, z)
-    x0 = (lon0 / 360.0 + 0.5) * n
-    x1 = (lon1 / 360.0 + 0.5) * n
-    if x1 < x0:
-        x1 += n
-    ix0, ix1 = int(math.floor(x0)), int(math.ceil(x1)) - 1
-    ix1 = min(max(ix1, ix0), ix0 + n - 1)                   # a box wrapping the world: each column once
-    iy0 = min(n - 1, max(0, int(math.floor(float(y0)))))   # y0 can be -1e-12 at MAX_LAT
-    iy1 = max(iy0, min(n - 1, int(math.ceil(float(y1))) - 1))
     count = (ix1 - ix0 + 1) * (iy1 - iy0 + 1)
     if count > max_cells:
         raise CellBudgetExceeded(f"{count} cells in the box (max {max_cells})")
@@ -216,24 +213,9 @@ def bbox_ranges(lat0, lon0, lat1, lon1, z=ZOOM):
     """cells_for_bbox of many boxes at once (arrays): per box its columns ix0..ix1 (wrapped mod 2**z) and rows
     iy0..iy1, the same cells (an empty row range where it has none). For small boxes only: a box of more than 4096
     cells raises ValueError, as cells_for_bbox does."""
-    n = 1 << z
-    lat0, lat1 = np.asarray(lat0, np.float64), np.asarray(lat1, np.float64)
-    la0, la1 = np.minimum(lat0, lat1), np.maximum(lat0, lat1)
-    none = (la0 > MAX_LAT) | (la1 < -MAX_LAT)
-    la0, la1 = np.maximum(-MAX_LAT, la0), np.minimum(MAX_LAT, la1)
-    _, y0 = tile_xy(la1, np.zeros_like(la1), z)
-    _, y1 = tile_xy(la0, np.zeros_like(la0), z)
-    x0 = (np.asarray(lon0, np.float64) / 360.0 + 0.5) * n
-    x1 = (np.asarray(lon1, np.float64) / 360.0 + 0.5) * n
-    x1 = np.where(x1 < x0, x1 + n, x1)
-    ix0 = np.floor(x0).astype(np.int64)
-    ix1 = np.minimum(np.maximum(np.ceil(x1).astype(np.int64) - 1, ix0), ix0 + n - 1)
-    iy0 = np.minimum(n - 1, np.maximum(0, np.floor(y0).astype(np.int64)))
-    iy1 = np.maximum(iy0, np.minimum(n - 1, np.ceil(y1).astype(np.int64) - 1))
-    iy1 = np.where(none, iy0 - 1, iy1)
-    if len(ix0) and (((ix1 - ix0 + 1) * np.maximum(iy1 - iy0 + 1, 0)) > 4096).any():
-        raise ValueError("more than 4096 cells in a box")
-    return ix0, ix1, iy0, iy1
+    arrays = np.broadcast_arrays(*(np.asarray(v, np.float64) for v in (lat0, lon0, lat1, lon1)))
+    values = _coverage().mapcells_ranges(*(v.ravel() for v in arrays), z)
+    return tuple(v.reshape(arrays[0].shape) for v in values)
 
 
 def cells_for_points(lat, lon, pad_lat=0.0, pad_lon=0.0, z=ZOOM, max_cells=4096):
@@ -280,19 +262,9 @@ def owner(lon_c, lat_c, z=ZOOM):
     generator that builds only the owned features of each cell builds every feature once). Edges
     as cell_of(), except that a centre at exactly 180 E belongs to the last column: only that cell
     lists such a feature (its box ends at 180; the first column's starts at -180)."""
-    n = 1 << z
-    lon = np.asarray(lon_c, np.float64)
-    lat = np.asarray(lat_c, np.float64)
-    x, y = tile_xy(lat, lon, z)
-    ox = np.floor(x).astype(np.int64)
-    oy = np.clip(np.floor(y).astype(np.int64), 0, n - 1)
-    near = np.flatnonzero((np.abs(x - np.round(x)) < EDGE_EPS) | (np.abs(y - np.round(y)) < EDGE_EPS))
-    import fast
-    for i in near:                  # on an edge (rare): the exact rule (cell_of's, its column before it wraps)
-        ox.flat[i], oy.flat[i] = fast._ef.mapcells_cell(float(np.clip(lat.flat[i], -MAX_LAT, MAX_LAT)),
-                                                        float(lon.flat[i]), int(z), False)
-    ox = np.where(ox == n, n - 1, ox)                       # 180 E: the last column
-    return ox % n, oy
+    lon, lat = np.asarray(lon_c, np.float64), np.asarray(lat_c, np.float64)
+    x, y = _coverage().mapcells_owner(lon.ravel(), lat.ravel(), z)
+    return x.reshape(lon.shape), y.reshape(lat.shape)
 
 
 def load_cells(md, keys, layers, kind="demand"):

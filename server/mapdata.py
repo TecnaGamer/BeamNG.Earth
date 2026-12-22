@@ -56,12 +56,12 @@ import joinwit
 import json
 import logging
 import os
-import re
 import stat
 import sys
 import threading
 import time
 from collections import OrderedDict
+from functools import cache
 from runtimeprofiler import ThreadPoolExecutor
 import contextlib
 from contextlib import contextmanager
@@ -2655,10 +2655,15 @@ def _warn_once(key, msg, *args):
 # code that deletes in the mirror; the others are a person's: cache.py clear() / clear_all() (the player's "Clear
 # cache") and tools/portcheck/build.py drop_decoded_roads (a developer's work copies).
 _NT = os.name == "nt"           # (Windows' name rules: _canon; a module switch so every OS's tests run them)
-_NAME = re.compile(r"[\x21-\x7e]{1,255}")
-_NT_BAD = re.compile(r'[:<>"|?*~]')
-_NT_DEVICES = frozenset(["con", "prn", "aux", "nul", "conin$", "conout$"] + [f"com{i}" for i in range(1, 10)]
-                        + [f"lpt{i}" for i in range(1, 10)])
+
+
+@cache
+def _mirror_paths():
+    import fast
+    fast.require(703, "MapData mirror paths")
+    if getattr(fast._ef, "MIRROR_PATHS_ABI", None) != 1:
+        raise fast.NativeMissing("MapData needs MIRROR_PATHS_ABI 1, rebuild with python3 tools/build_native.py")
+    return fast._ef.MirrorPaths(VECTOR_LAYERS, _MARK, PACK_FILE, _ROAD_BLOB, PACK_MARK)
 
 
 def _canon(c):
@@ -2668,13 +2673,7 @@ def _canon(c):
     unlink of 'ok.' by path would hit 'ok'), a stream's ':', the 8.3 short name's '~', <>"|?* and a device name
     ('con.npy'), and folds case (its readers open d/ok whatever its case); POSIX keeps the exact case (the writers
     write lowercase: a hand-made 'OK' is foreign)."""
-    if not isinstance(c, str) or not _NAME.fullmatch(c) or c in (".", "..") or "/" in c or "\\" in c:
-        return None
-    if not _NT:
-        return c
-    if c[-1] == "." or _NT_BAD.search(c) or c.split(".")[0].lower() in _NT_DEVICES:
-        return None
-    return c.lower()
+    return _mirror_paths().canon(c, _NT)
 
 
 class G(NamedTuple):
@@ -2689,23 +2688,15 @@ class G(NamedTuple):
 
 
 ROOT_G = G("ROOT", None, 0, None, None)
-_RX_V = re.compile(r"v[1-9]\d{0,3}")
-_RX_PMT = re.compile(r"overture-pmt[1-9]\d{0,3}")
-_RX_RELEASE = {"overture": overture.RELEASE_RE, "overture-pmt": overture.RELEASE_RE,
-               "worldcover": re.compile(r"v\d{1,4}-\d{4}"),
-               "chm": re.compile(r"v\d{1,4}-[a-z0-9]{1,16}(?:-bc(?:[0-9a-f]{10}|x){2})?")}
-_RX_LAYER = re.compile(r"([a-z][a-z_]{0,31})(?:\.[1-9]\d{0,3})?")
-_LAYERS_OF = {"overture": frozenset(VECTOR_LAYERS), "overture-pmt": frozenset(VECTOR_LAYERS),
-              "worldcover": frozenset(["landcover"]), "chm": frozenset(["canopy"])}
-# (source, layer) pairs no writer makes any more that older caches may still hold: the grammar keeps accepting them,
-# so they are still counted and pruned (none so far: the layers' history holds only '.N' bumps, roads.2-10, canopy.2)
-_RETIRED_LAYERS = ()
-_RX_Z = re.compile(r"0|[1-9]\d?")
-_RX_X = re.compile(r"0|[1-9]\d{0,9}")
-_RX_LEAF = re.compile(r"(0|[1-9]\d{0,9})(\.dec|\.lanes)?(?:(\.[1-9]\d{0,9}\.\d{1,20}\.\d{1,20}\.old)"
-                      r"|(\.[1-9]\d{0,9}\.\d{1,20}(?:\.\d{1,20})?\.tmp))?")
-_RX_NPY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}\.npy")       # (the legacy writer's one file per array)
-_KIND_OF = {None: "MIRROR", ".dec": "DEC", ".lanes": "LANES"}
+
+
+class _RX_NPY:
+    """Keep the legacy array-name predicate shared with the pruner and its tests."""
+    @staticmethod
+    def fullmatch(name):
+        return _mirror_paths().npy(name)
+
+
 WRITE_NAMES = {"MIRROR": frozenset([_MARK, "pack.bin"]), "DEC": frozenset([_MARK, _ROAD_BLOB]),
                "LANES": frozenset([_MARK])}
 _TMP_STALE_S = 24 * 3600.0      # a writer's tmp untouched this long is a killed writer's (review C3): swept
@@ -2713,57 +2704,14 @@ _TMP_STALE_S = 24 * 3600.0      # a writer's tmp untouched this long is a killed
 
 def child(parent, name, is_dir):
     """What name (is_dir: a real folder by lstat; a link or junction is never one) in the folder parent (a G) is:
-    design 3 sec. 2, one regex per call; FOREIGN absorbs (a TMP's and a MEMBER's insides are foreign too)."""
-    d = parent.depth + 1
-    t = parent.tag
-    foreign = G("FOREIGN", None, d, None, None)
-    c = _canon(name) if t in ("ROOT", "PREFIX", "ENTRY", "ASIDE") else None
-    if c is None:
-        return foreign
-    if t in ("ENTRY", "ASIDE"):
-        k = parent.kind
-        if not is_dir and (c in WRITE_NAMES[k] or (k == "MIRROR" and _RX_NPY.fullmatch(c))):
-            return G("MEMBER", k, d, parent.source, parent.base)
-        return foreign
-    if not is_dir:
-        return G("SIGNAL", None, 1, None, None) if d == 1 and c == ".grew" else foreign
-    src, base = parent.source, parent.base
-    if d == 1:
-        ok = _RX_V.fullmatch(c)
-    elif d == 2:
-        src = c if c in ("overture", "worldcover", "chm") else "overture-pmt" if _RX_PMT.fullmatch(c) else None
-        ok = src is not None
-    elif d == 3:
-        ok = _RX_RELEASE[src].fullmatch(c)
-    elif d == 4:
-        m = _RX_LAYER.fullmatch(c)
-        base = m.group(1) if m else None
-        ok = m and (base in _LAYERS_OF[src] or (src, base) in _RETIRED_LAYERS)
-    elif d == 5:
-        ok = _RX_Z.fullmatch(c)
-    elif d == 6:
-        ok = _RX_X.fullmatch(c)
-    elif d == 7:
-        m = _RX_LEAF.fullmatch(c)
-        if not m or (m.group(2) and base != "roads"):
-            return foreign
-        tag = "ASIDE" if m.group(3) else "TMP" if m.group(4) else "ENTRY"
-        return G(tag, _KIND_OF[m.group(2)], d, src, base)
-    else:
-        ok = False
-    return G("PREFIX", None, d, src, base) if ok else foreign
+    design 3 sec. 2. FOREIGN absorbs (a TMP's and a MEMBER's insides are foreign too)."""
+    return G(*_mirror_paths().child(parent, name, is_dir, _NT))
 
 
 def classify(rel, is_dir):
     """What the path rel (its components under the mirror's root) is: child() folded from ROOT_G, every component but
     the last a folder."""
-    g = ROOT_G
-    last = len(rel) - 1
-    for i, n in enumerate(rel):
-        g = child(g, n, True if i < last else is_dir)
-        if g.tag == "FOREIGN":
-            return G("FOREIGN", None, len(rel), None, None)
-    return g
+    return G(*_mirror_paths().classify(tuple(rel), is_dir, _NT))
 
 
 def payload(kind, members, head):
@@ -2774,30 +2722,13 @@ def payload(kind, members, head):
     empty 'ok' must not strand it), and the .npy the marker lists when it marks no pack (legacy, 086fc28ff; read by
     lines: '\\r\\n' too): legacy is what the MARKER says, never the listing (Codex r5 P2a), and a listed name is only
     ever looked up, never joined into a path. DEC: roads.zst. LANES: nothing but its 'ok'."""
-    ok = members.get(_MARK)
-    if ok is None:
-        return None, frozenset()
-    if kind == "DEC":
-        return ok, frozenset(members[n] for n in (_ROAD_BLOB,) if n in members)
-    if kind != "MIRROR":
-        return ok, frozenset()
-    if head is None:
-        return ok, None
-    go = {members[PACK_FILE]} if PACK_FILE in members else set()
-    lines = head.splitlines()
-    if lines[1:2] != [PACK_MARK.encode()]:
-        for n in lines[1:]:
-            c = _canon(n.decode("ascii", "replace") + ".npy") if n else None
-            if c is not None and c in members and _RX_NPY.fullmatch(c):
-                go.add(members[c])
-    return ok, frozenset(go)
+    return _mirror_paths().payload(kind, members, head, _NT)
 
 
 def _ambiguous(names):
     """Two listed names with one canonical form (a case-sensitive NTFS folder, WSL): the unit is not counted, nothing
     of it unlinked (design 3 sec. 3)."""
-    cs = [c for c in map(_canon, names) if c is not None]
-    return len(cs) != len(set(cs))
+    return _mirror_paths().ambiguous(names, _NT)
 
 
 def _regular(st):

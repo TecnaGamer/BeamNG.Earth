@@ -9,6 +9,7 @@
 //! than the ground), the targets from the max rasters with the refracted earth's (higher), so a cell is hidden only when
 //! terrain that is surely there hides all the ground that may be there; a cell outside every ring is never hidden (the
 //! caller treats a tile not wholly inside them as visible).
+pub mod prepare;
 use crate::dm::Dm;
 
 use numpy::ndarray::Array3;
@@ -32,12 +33,14 @@ struct Ring {
 /// far) and an early end once nothing in reach can rise above it (zmax: the highest target anywhere). rings: (lo, hi,
 /// x0, y0, cell): n x n rasters of the min / max heights above sea level of the cells [x0 + i cell, x0 + (i + 1) cell)
 /// x [y0 + j cell, ...) (row j north), nested (each the next's middle). r_occ / r_tgt: the earth's radius the
-/// occluders' / targets' drop goes by (d^2 / 2r).
+/// occluders' / targets' drop goes by (d^2 / 2r). packed: mark each visible block directly in a big-endian
+/// bit vector as in numpy.packbits, returning (k, 1, ceil(blocks * blocks / 8)) arrays for the viewpoint cache.
 #[pyfunction]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[pyo3(signature = (rings, views, azimuths, gran, d0, rmax, r_occ, r_tgt, *, packed=false))]
 pub fn far_pvs<'py>(py: Python<'py>, rings: Vec<(PyReadonlyArray2<'py, f32>, PyReadonlyArray2<'py, f32>, f64, f64, f64)>,
                     views: PyReadonlyArray2<'py, f64>, azimuths: usize, gran: usize, d0: f64, rmax: f64, r_occ: f64,
-                    r_tgt: f64) -> PyResult<Vec<Bound<'py, PyArray3<u8>>>> {
+                    r_tgt: f64, packed: bool) -> PyResult<Vec<Bound<'py, PyArray3<u8>>>> {
     if rings.is_empty() || gran == 0 || azimuths == 0 {
         return Err(PyValueError::new_err("far_pvs: rings, gran > 0 and azimuths > 0"));
     }
@@ -56,15 +59,19 @@ pub fn far_pvs<'py>(py: Python<'py>, rings: Vec<(PyReadonlyArray2<'py, f32>, PyR
         return Err(PyValueError::new_err("far_pvs: views (k, 3): x, y, eye"));
     }
     let views: Vec<[f64; 3]> = v.rows().into_iter().map(|r| [r[0], r[1], r[2]]).collect();
-    let out = py.detach(|| run(&rs, &views, azimuths, gran, d0, rmax, r_occ, r_tgt));
+    let trace = if packed { run::<true> } else { run::<false> };
+    let out = py.detach(|| trace(&rs, &views, azimuths, gran, d0, rmax, r_occ, r_tgt));
     Ok(out.into_iter().map(|a| a.into_pyarray(py)).collect())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(rs: &[Ring], views: &[[f64; 3]], azimuths: usize, gran: usize, d0: f64, rmax: f64, r_occ: f64, r_tgt: f64)
+fn run<const PACKED: bool>(rs: &[Ring], views: &[[f64; 3]], azimuths: usize, gran: usize, d0: f64, rmax: f64, r_occ: f64, r_tgt: f64)
        -> Vec<Array3<u8>> {
     let gns: Vec<usize> = rs.iter().map(|r| r.n.div_ceil(gran)).collect();
-    let mut vis: Vec<Array3<u8>> = gns.iter().map(|&g| Array3::zeros((views.len(), g, g))).collect();
+    let mut vis: Vec<Array3<u8>> = gns.iter().map(|&g| {
+        let (h, w) = if PACKED { (1, (g * g).div_ceil(8)) } else { (g, g) };
+        Array3::zeros((views.len(), h, w))
+    }).collect();
     let zmax = rs.iter().flat_map(|r| r.lohi.iter().map(|p| p[1])).fold(f32::MIN, f32::max) as f64;
     let (ko, kt) = (0.5 / r_occ, 0.5 / r_tgt);
     let dirs: Vec<(f64, f64)> = (0..azimuths).map(|k| {
@@ -114,7 +121,13 @@ fn run(rs: &[Ring], views: &[[f64; 3]], azimuths: usize, gran: usize, d0: f64, r
                         let (i, j) = (i as usize, j as usize);
                         let [lo, hi] = r.lohi[j * n + i];
                         if (hi as f64 - eye) * id - d * kt > hor {
-                            g[(j / gran) * gn + i / gran] = 1;
+                            // The production 4x4 blocks need no variable integer divisions per visible sample.
+                            let block = if gran == 4 { (j / 4) * gn + i / 4 } else { (j / gran) * gn + i / gran };
+                            if PACKED {
+                                g[block / 8] |= 128 >> (block % 8);
+                            } else {
+                                g[block] = 1;
+                            }
                         }
                         let o = (lo as f64 - eye) * id - d * ko;
                         if o > hor {
@@ -370,7 +383,7 @@ mod tests {
         let n = lo.nrows();
         let lohi = lo.iter().map(|&v| [v, v]).collect();
         let rs = vec![Ring { lohi, x0, y0: x0, cell, n }];
-        let v = run(&rs, views, 1024, gran, 50.0, 1e9, 6.371e6, 7.3e6).remove(0);
+        let v = run::<false>(&rs, views, 1024, gran, 50.0, 1e9, 6.371e6, 7.3e6).remove(0);
         v.fold_axis(numpy::ndarray::Axis(0), 0u8, |&acc, &b| acc | b)
     }
 
@@ -419,8 +432,8 @@ mod tests {
         // two views in one call: each its own, the same as alone
         let n = a.nrows();
         let rs = vec![Ring { lohi: a.iter().map(|&v| [v, v]).collect(), x0, y0: x0, cell, n }];
-        let both = run(&rs, &[[0.0, 0.0, 2.0], [0.0, 0.0, 2000.0]], 1024, 1, 50.0, 1e9, 6.371e6, 7.3e6).remove(0);
-        let lone = run(&rs, &[[0.0, 0.0, 2000.0]], 1024, 1, 50.0, 1e9, 6.371e6, 7.3e6).remove(0);
+        let both = run::<false>(&rs, &[[0.0, 0.0, 2.0], [0.0, 0.0, 2000.0]], 1024, 1, 50.0, 1e9, 6.371e6, 7.3e6).remove(0);
+        let lone = run::<false>(&rs, &[[0.0, 0.0, 2000.0]], 1024, 1, 50.0, 1e9, 6.371e6, 7.3e6).remove(0);
         assert_eq!(both.index_axis(numpy::ndarray::Axis(0), 1), lone.index_axis(numpy::ndarray::Axis(0), 0));
         assert_ne!(both.index_axis(numpy::ndarray::Axis(0), 0), both.index_axis(numpy::ndarray::Axis(0), 1));
     }
