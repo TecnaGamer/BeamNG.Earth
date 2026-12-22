@@ -115,3 +115,12 @@ The build script encodes raw arid-class transitions from the existing Beck grid 
 WorldCover projection uses up to three threads per block including the caller. Each lane holds eight rows of coordinates, offsets and heights. This adds at most 1.875 MiB of band buffers per 2048-square job, excluding stacks and per-row scratch. Only the caller reads WorldCover and consumes rows, including classification and quantization. Each lane reuses the four noise values at the corners of its current grid cell separately for each frequency. The projection shares the first longitude across all bands to preserve the dateline convention.
 
 A helper that cannot start leaves its work to the caller. Cancelling a job closes its channels and joins the helpers. This assumes fixed DEM inputs during generation. Concurrent source changes or a resource failure can affect which error is reported.
+
+## Overture vector tiles
+
+Enable `map-tiles` to decode PMTiles v3 directories and MVT layers without an interpreter. This reuses flate2's Rust backend, serde_json and libm. The existing earthfast extension wraps the same source for development callers. Its NumPy conversions are isolated in the adapter.
+
+* `pmtiles::archive` reads headers and directories, groups ranges and checks byte offsets. Limit individual archive directory lookups and decompressed MVT bodies to 64 MiB each. The low-level unbounded `gunzip` and `parse_dir` helpers are for callers that already apply their own limits.
+* `pmtiles::Request::decode` accepts a starting set of tile bodies. Its optional callback receives any additional tile coordinates in order. Return the same number of bodies, using empty bytes for an absent tile and an error for an unavailable source. Inspect `need`, `partial` and `partial_ids` before retaining results. Preserve `columns.sources` for attribution.
+* `road_tiles::query` assembles the first batch of up to nine transportation tiles and follows features out to six tiles in up to eight rounds. Pass an immutable archive identity including the release, theme and ETag. An empty identity disables decompressed tile sharing. The process cache holds up to 4,096 tiles and 64 MiB of tile and key buffer capacity, excluding metadata and active queries.
+* `road_tiles::map_only_preview` takes ordered references to decoded columns. Its result borrows source coordinates and IDs, and can be used with `Tiles::preview_block`. Supply existing urban cover when available. This path does not join supplemental OSM attributes, sample lidar or imagery, or load live map data by itself.

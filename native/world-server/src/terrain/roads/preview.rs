@@ -14,7 +14,7 @@ use std::{collections::HashSet, ops::Range};
 struct Candidate<'a> {
     id: &'a str,
     bounds: Bounds,
-    rings: &'a [Ring<'a>],
+    rings: Range<usize>,
     spans: Range<usize>,
     params: Params,
 }
@@ -24,6 +24,7 @@ pub struct Preview<'a> {
     policy: Policy,
     features: Vec<Candidate<'a>>,
     spans: Vec<Span>,
+    rings: Vec<Ring<'a>>,
 }
 
 impl<'a> Preview<'a> {
@@ -43,7 +44,7 @@ impl<'a> Preview<'a> {
     pub fn push(
         &mut self,
         id: &'a str,
-        rings: &'a [Ring<'a>],
+        rings: &[Ring<'a>],
         spans: &[Span],
         spec: &Spec<'_>,
     ) -> Result<(), &'static str> {
@@ -69,12 +70,14 @@ impl<'a> Preview<'a> {
             bounds.south = bounds.south.min(y);
             bounds.north = bounds.north.max(y);
         }
+        let ring_start = self.rings.len();
+        self.rings.extend_from_slice(rings);
         let start = self.spans.len();
         self.spans.extend_from_slice(spans);
         self.features.push(Candidate {
             id,
             bounds,
-            rings,
+            rings: ring_start..self.rings.len(),
             spans: start..self.spans.len(),
             params: self.policy.params(spec),
         });
@@ -87,9 +90,13 @@ impl<'a> Preview<'a> {
         let area = block.padded();
         for f in &self.features {
             if area.meets(f.bounds) && seen.insert(f.id) {
-                levels::for_ground(f.rings, &self.spans[f.spans.clone()], |part| {
-                    roads.push(project(frame, f.params, part));
-                });
+                levels::for_ground(
+                    &self.rings[f.rings.clone()],
+                    &self.spans[f.spans.clone()],
+                    |part| {
+                        roads.push(project(frame, f.params, part));
+                    },
+                );
             }
         }
         roads
@@ -110,10 +117,11 @@ impl<'a> Preview<'a> {
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
-        let (features, spans) = (self.features.len(), self.spans.len());
+        let (features, spans, rings) = (self.features.len(), self.spans.len(), self.rings.len());
         f(self).inspect_err(|_| {
             self.features.truncate(features);
             self.spans.truncate(spans);
+            self.rings.truncate(rings);
         })
     }
 }

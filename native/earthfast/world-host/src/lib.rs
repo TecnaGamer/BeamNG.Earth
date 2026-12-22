@@ -24,6 +24,11 @@ pub mod borders;
 pub mod elevation;
 pub mod ground;
 pub mod leases;
+#[cfg(feature = "map-tiles")]
+#[path = "../../src/pmtiles/native.rs"]
+pub mod pmtiles;
+#[cfg(feature = "map-tiles")]
+pub mod road_tiles;
 #[cfg(feature = "snowpack-reader")]
 pub mod pack;
 #[path = "../../src/snow.rs"]
