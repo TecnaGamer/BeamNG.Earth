@@ -967,6 +967,7 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
     except (ValueError, OverflowError):
         return rails
 
+    bands = getattr(elev, "content_bands", None)
     seen = set()
     placements = []
     for key in keys:
@@ -1008,9 +1009,6 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                 line = line[np.r_[True, seglen > 1e-4]]
                 if len(line) < 2:
                     continue
-                bands = getattr(elev, "content_bands", None)
-                if bands and deck_hint is not True and bands.intersects(line, JOIN_LENGTH_M):
-                    continue
                 closed_a = closed_b = False         # (an end run on to a deck: it joins the bridge's rail, no cap)
                 if rail and deck_hint is not False:
                     line, closed_a, closed_b = _close_gap_to_deck(line, ends)
@@ -1040,6 +1038,13 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
 
                 if not spans:
                     continue
+                # (the modules at a bridge's end, whose ground follows the anchor; the rest of the line stands, #1650)
+                banded = set()
+                if bands and deck_hint is not True:
+                    here = [s for s in spans if any(geotiles.box_owns(exact, *map(float, q)) for q in s[1:4])]
+                    hits = bands.modules([s[3] for s in here], 0.5 * MODULE_LENGTH_M)
+                    banded = {s[0] for s, hit in zip(here, hits) if hit}
+                first_k, last_k = spans[0][0], spans[-1][0]
                 _, first_a, first_b, _, first_rank = spans[0]
                 _, last_a, last_b, _, last_rank = spans[-1]
                 candidates = []
@@ -1060,7 +1065,7 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                                 supports = _overlaps_bridge_approach(a, b, parapets[run_no])
                             if supports:
                                 support_hits[run_no].add((fid, part_no, k))
-                    if geotiles.box_owns(exact, p[0], p[1]):
+                    if k not in banded and geotiles.box_owns(exact, p[0], p[1]):
                         candidates.append((module, p, a, b, rank, False))
                         if two_sided:
                             candidates.append((3, p, a, b, rank, True))
@@ -1069,11 +1074,11 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                 # cable barrier ends with its last module.)
                 if not rail:
                     pass
-                elif not closed_a and geotiles.box_owns(exact, first_a[0], first_a[1]):
+                elif not closed_a and first_k not in banded and geotiles.box_owns(exact, first_a[0], first_a[1]):
                     candidates.append((1, first_a, first_a, first_b, first_rank, False))
                     if two_sided:
                         candidates.append((4, first_a, first_a, first_b, first_rank, True))
-                if rail and not closed_b and geotiles.box_owns(exact, last_b[0], last_b[1]):
+                if rail and not closed_b and last_k not in banded and geotiles.box_owns(exact, last_b[0], last_b[1]):
                     candidates.append((2, last_b, last_a, last_b, last_rank, False))
                     if two_sided:
                         candidates.append((5, last_b, last_a, last_b, last_rank, True))
