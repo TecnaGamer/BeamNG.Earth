@@ -1334,8 +1334,11 @@ def chain_heights(store, comp, parts, ground_ll=None):
                   for k in keys]
         on_deck = _ends_on_decks(ep, [k for k in ks for _ in (0, 1)], others)
         gu = np.where(on_deck, np.nan, gu)
-        # (SQ_FORMAT 9: an end whose approach is raised to the profile (pins_near) is there already)
-        gu = np.where(_filled_ends(sqs, fast, ep_ll=(la, lo), frame=frame, parts=plist, sf=sf), np.nan, gu)
+        # (SQ_FORMAT 9: an end whose approach is raised to the profile (pins_near) is there already; not one whose
+        # approach the plans have higher than that: the deck comes up to it, GitHub #1717)
+        zend = np.array([v for _xy, z in plist for v in (float(z[0]), float(z[-1]))], np.float64)
+        filled = _filled_ends(sqs, fast, ep_ll=(la, lo), frame=frame, parts=plist, sf=sf)
+        gu = np.where(filled & ~(gu > zend), np.nan, gu)
         # (688, tq240: a free end's abutment ground is the plans', undug. 687 took off it the dig the profile gives a
         # floor's lower road there (square.rs dig_at; the binding roadsys_end_digs, removed in 689); a partial dig brought whole decks 0.4-0.6 m
         # down onto the lanes of other decks under them (seal: envelope 82 -> 227 m2). The end's dug ground waits for a
