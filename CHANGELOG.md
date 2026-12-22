@@ -12,6 +12,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - With **Revamped roads** switched on (Experimental settings), the asphalt of a motorway ramp or trunk road that ends at a roundabout should now stop at the roundabout's edge, instead of lying over its lanes up to the middle of the ring (GitHub #1562: Portici and Malaga). Checked on drawings of the built road surface, not seen in a game yet.
 - With **Revamped roads** switched on (Experimental settings), more main roads should keep their mapped lane count where they cross from one map square into the next. Before, a square that lacked the road's lane tag guessed the count, so the road could change width between junctions. Checked on road data at 24 places, not seen in a game yet.
 - Sidewalks should no longer lie over the lanes of the street next to them where two streets run close side by side, or where a wide sidewalk turns the corner into a narrower one. Found at Fremantle (near GitHub #524) and Fort Collins (GitHub #1298), checked on drawings of the built road tiles, not seen in a game yet.
+- After the next rebuild of the lane data, motorways and trunk roads mapped only with a plain lane count should get that count along their whole length, instead of a guess taken from a junction or a default (GitHub #1252, #1523, by IliasR). Nothing changes in the game until that data is published.
 
 ## 1.11.6 beta (2026-12-21)
 
