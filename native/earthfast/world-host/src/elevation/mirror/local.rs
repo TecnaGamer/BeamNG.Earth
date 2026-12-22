@@ -1,14 +1,14 @@
 //! Offline snapshots. A processed tile always takes precedence. Read a
 //! pinned raw tile only when the processed file is absent and its provider
 //! does not need an additional regional layer.
-use super::Roots;
+use super::{ancestor::Plan, Roots};
 use std::{
     fs::{self, File},
     io::Read,
     path::PathBuf,
 };
 
-const SIDE: usize = 512;
+pub(super) const SIDE: usize = 512;
 const MAX_BODY: u64 = 2 * 1024 * 1024;
 const AGE: f64 = 30. * 86400.;
 
@@ -18,6 +18,7 @@ pub(super) struct Files {
     zoom: u32,
     rounds: Option<u8>,
     probe: Option<Box<Probe>>,
+    lineage: Option<(i64, i64)>,
 }
 
 struct Probe {
@@ -55,6 +56,7 @@ impl Probe {
 pub(super) enum Body {
     Processed(Vec<u8>),
     Original(Vec<u8>, Option<u8>),
+    Ancestor(Box<Body>, Plan),
 }
 
 impl Files {
@@ -81,11 +83,20 @@ impl Files {
         } else {
             None
         };
+        let processed = root.directory(zoom, x, y);
+        // Only descend through the same release and filter. A regional
+        // override can apply to a parent even if it skips the child.
+        let lineage = (raw.is_some()
+            && (13..=16).contains(&zoom)
+            && (12..zoom).all(|z| {
+                let (px, py) = (x >> (zoom - z), y >> (zoom - z));
+                root.directory(z, px, py) == processed
+                    && (z == 12 || root.raw_directory(z, px, py) == raw)
+            }))
+        .then_some((x, y));
         Self {
-            processed: root
-                .directory(zoom, x, y)
-                .join(&folder)
-                .join(format!("{y}.f32z")),
+            lineage,
+            processed: processed.join(&folder).join(format!("{y}.f32z")),
             original: raw.map(|p| p.join(&folder).join(format!("{y}.webp"))),
             zoom,
             rounds,
@@ -105,11 +116,61 @@ impl Files {
         {
             return None;
         }
-        let raw = raw_file(path)?;
+        let Some(raw) = raw_file(path) else {
+            return self.read_parent(now);
+        };
         // Recheck the probe outcome alongside source bytes when validating
         // overlap. It is the decision, not the child's heights, that matters.
         let rounds = self.rounds.or_else(|| self.probe.as_ref()?.find());
         Some(Body::Original(raw, rounds))
+    }
+
+    fn read_parent(&self, now: f64) -> Option<Body> {
+        let (x, y) = self.lineage?;
+        let path = self.original.as_ref()?;
+        let raw = path.ancestors().nth(3)?;
+        if !super::miss::offline(raw, path, y) {
+            return None;
+        }
+        let processed = self.processed.ancestors().nth(3)?;
+        for source in (12..self.zoom).rev() {
+            let (px, py) = (x >> (self.zoom - source), y >> (self.zoom - source));
+            let dir = PathBuf::from(source.to_string()).join(px.to_string());
+            let mirror = processed.join(&dir).join(format!("{py}.f32z"));
+            let original = raw.join(&dir).join(format!("{py}.webp"));
+            let derived = |body| {
+                Some(Body::Ancestor(
+                    Box::new(body),
+                    Plan {
+                        source,
+                        target: self.zoom,
+                        x,
+                        y,
+                    },
+                ))
+            };
+
+            // z16 always loads z15, even when the latter is itself
+            // derived. z12 needs the processed ground model. At other
+            // depths dev probes original coverage before loading the
+            // deepest available provider tile through the mirror.
+            let direct = source == 15 || source == 12;
+            if direct || original.try_exists().ok()? {
+                if let Some(bytes) = earth_float_cache::read_encoded_tile(&mirror, SIDE, now, AGE) {
+                    return derived(Body::Processed(bytes));
+                }
+                if source == 12 || mirror.try_exists().ok()? {
+                    return None;
+                }
+                if let Some(bytes) = raw_file(&original) {
+                    return derived(Body::Original(bytes, Some(24)));
+                }
+            }
+            if !super::miss::offline(raw, &original, py) {
+                return None;
+            }
+        }
+        None
     }
 }
 
@@ -131,11 +192,17 @@ impl Body {
     pub(super) fn capacity(&self) -> usize {
         match self {
             Self::Processed(b) | Self::Original(b, _) => b.capacity(),
+            Self::Ancestor(body, _) => std::mem::size_of::<Self>() + body.capacity(),
         }
     }
     pub(super) fn decode(&self) -> Option<Vec<f32>> {
         match self {
             Self::Processed(b) => earth_float_cache::unpack(b).ok(),
+            Self::Ancestor(body, plan) => {
+                let mut tile = body.decode()?;
+                plan.apply(&mut tile);
+                Some(tile)
+            }
             Self::Original(b, rounds) => {
                 let mut pixels = earth_elevation::decode(b, SIDE)?;
                 if pixels.contains(&0.) && !pixels.iter().all(|&z| z == 0.) {
@@ -262,6 +329,62 @@ mod tests {
         }
     }
     #[test]
+    fn ancestor_requires_an_unbroken_chain_and_a_matching_source() {
+        struct Pack(PathBuf, bool);
+        impl Roots for Pack {
+            fn directory(&self, _: u32, _: i64, _: i64) -> &std::path::Path {
+                &self.0
+            }
+            fn raw_directory(&self, z: u32, _: i64, _: i64) -> Option<&std::path::Path> {
+                (!(self.1 && z == 14)).then_some(&self.0)
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "anc-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let pack = Pack(dir.clone(), false);
+        let leaf = Files::new(&pack, 16, 80, 48);
+        let write = |path: &str, bytes: &[u8]| {
+            let file = dir.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, bytes).unwrap();
+        };
+        let mirror = |v: f32| earth_float_cache::pack(&vec![v; SIDE * SIDE], 1).unwrap();
+        write("12/5/3.f32z", &mirror(12.));
+        write("16/80/_misses", b"48 1\n");
+        write("15/40/_misses", b"24 1\n");
+        write("13/10/_misses", b"6 1\n");
+        assert!(leaf.read(0.).is_none());
+        write("14/20/_misses", b"12 1\n");
+        let from_ground = leaf.read(0.).unwrap();
+        assert!(from_ground.decode().unwrap().iter().all(|&z| z == 12.));
+        assert!(leaf.read(1e12).is_none());
+        assert!(Files::new(&Pack(dir.clone(), true), 16, 80, 48)
+            .read(0.)
+            .is_none());
+        assert!(Files::new(&dir, 16, 80, 48).read(0.).is_none());
+        // A mirrored intermediate tile is not proof of raw coverage.
+        write("14/20/12.f32z", &mirror(14.));
+        assert!(leaf.read(0.).unwrap() == from_ground);
+        // z16 uses a loaded z15 unconditionally. Revalidation must
+        // distinguish that from the previous two-stage path.
+        write("15/40/24.f32z", &mirror(15.));
+        let direct = leaf.read(0.).unwrap();
+        assert!(direct != from_ground);
+        assert_eq!(direct.decode().unwrap()[0], 15.);
+        write("15/40/24.f32z", b"bad");
+        assert!(leaf.read(0.).is_none());
+        write("16/80/48.f32z", &mirror(16.));
+        assert_eq!(leaf.read(0.).unwrap().decode().unwrap()[0], 16.);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn missing_file_can_use_original_but_never_bypass_a_bad_processed_copy() {
         let dir = std::env::temp_dir().join(format!(
             "raw-{}-{}",
@@ -291,6 +414,7 @@ mod tests {
             zoom: 13,
             rounds: Some(24),
             probe: None,
+            lineage: None,
         };
         let original = files.read(0.).unwrap();
         files.zoom = 10;

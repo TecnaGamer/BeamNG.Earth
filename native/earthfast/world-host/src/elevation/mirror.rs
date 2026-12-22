@@ -1,6 +1,7 @@
 //! A bounded job window on a pinned release's processed elevation cache.
 //! The session owner supplies a root specific to the release and filters.
 //! Endpoint sessions that require an answer ledger must skip this source.
+mod ancestor;
 mod local;
 mod miss;
 pub mod terrain;
