@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Revamped roads (experimental): two one-way roads that share one tunnel should now lie at the same height inside it. Each followed its own entrances before, so one road could stand up to about 3 m over the other with a step between them (2.8 m in Zurich's Milchbucktunnel). Not seen in a game yet. ([#1535](https://github.com/TecnaGamer/BeamNG.Earth/issues/1535))
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
