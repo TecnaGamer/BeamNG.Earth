@@ -11158,6 +11158,7 @@ class TunnelProfiles(BridgeProfiles):
                     # its own cover, the Burnley Tunnel's 5.94 m service-lane box stood 0.87 m over the motorway's
                     # 5.07 m beside it, its roof's edge a seam along the row, 8 of the west portal's 13 floor cracks)
                     th = low_h
+                fit = None
                 if BORE_FIT and s[b] - s[a] <= BORE_FIT_MAX_M:
                     # (the tube under a road or a railway crossing over it: no taller than the room under it allows; a
                     # section is one height, so only a short one: one road near the Gotthard tunnel's portal made all
@@ -11172,16 +11173,22 @@ class TunnelProfiles(BridgeProfiles):
                 if MAPPED_RANGES() and not underwater and th < roadmesh.TUNNEL_H - 0.05:
                     # (t1k: a low tube clears its way as the way needs, tube_clearance: the floor goes down for it
                     # (dip_floor), never the vault up into what is over it; where the floor cannot go down within the
-                    # grade and curvature limits, the section is open road, as the default mode builds it)
+                    # grade and curvature limits, the section is open road, as the default mode builds it, but for one
+                    # under a road, low_tube_under: the default mode has a deck there, this one drew the trench
+                    # through the motorway over a farm track, 4 m deep, GitHub #1688)
                     need = tube_height_for(pool[k][0], th, self.__dict__.get("_maxh", {}).get(str(k[0])))
                     if need > th + 1e-6:
                         dipped = self._dip_for(s, floor, cover, a, b, kd, need, room_cover, pinned, xy, ground)
                         if dipped is None:
-                            secs[n] = (a, b, 0)
-                            subs[n] = (0, None, None, None, None)
-                            continue
-                        floor = dipped
-                        th = need
+                            low = None if fit is None else low_tube_under(fit, low_h)
+                            if low is None:
+                                secs[n] = (a, b, 0)
+                                subs[n] = (0, None, None, None, None)
+                                continue
+                            th = low    # (a road runs over it: covered all the same, that road's ground stays)
+                        else:
+                            floor = dipped
+                            th = need
                 ups = []
                 for near in (s[a:b + 1] <= s[a] + PORTAL_LOOK_M, s[a:b + 1] >= s[b] - PORTAL_LOOK_M):
                     cv = float(np.max(cover[a:b + 1][near])) if near.any() else th
@@ -12829,6 +12836,18 @@ def tube_height_for(spec, th, maxheight=None):
         else:
             lo = mid
     return float(hi)
+
+
+UNDER_ROAD_MIN_H = 2.8      # m: the lowest tube kept under a road where the way through it should be taller (low_tube_under)
+UNDER_ROAD_SOIL_M = 0.6     # m kept between that tube's vault and the road over it (arch_raise's soil)
+
+
+def low_tube_under(fit, low_h):
+    """(MAPPED_RANGES) The height (floor to vault) of a tube too low for its way and not to be lowered, a road crossing
+    over it with fit m of room (TunnelProfiles._bore_fit: BORE_FIT_M already off): low_h, less where the road needs it.
+    None under UNDER_ROAD_MIN_H: no tube fits there. Opened instead, its trench cut through the road over it."""
+    th = min(float(low_h), float(fit) + BORE_FIT_M - UNDER_ROAD_SOIL_M)
+    return th if th >= UNDER_ROAD_MIN_H else None
 
 
 def dip_floor(s, floor, a, b, depth, pinned):

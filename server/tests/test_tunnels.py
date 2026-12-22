@@ -177,6 +177,34 @@ class LowArch(unittest.TestCase):
         self.assertLess(P[:, 2].max(), 15.0 + max(roads.PORTAL_GROUND_M, portals.LOOKS[3][4] if portals.ON else 0) + 0.01)
 
 
+    def test_a_tube_too_low_for_its_way_stays_under_a_road(self):
+        # GitHub #1688, #1292 (roads.MAPPED_RANGES): a farm track's 40 m under a motorway's 5 m bank, too short for its
+        # floor to go down the 0.9 m its clearance asks for. Opened, its trench ran 4 m deep through the motorway.
+        from test_roads import features, FRAME, LON, M_LON
+
+        def bank(la, lo):
+            e = (np.asarray(lo) - LON) * M_LON
+            return 10.0 + np.where(np.abs(e) < 15.0, 5.0, 0.0)
+
+        def tubes(over):
+            lines, cls, fl = [[(-20, 0), (20, 0)]], ["service"], [(0, "is_tunnel")]
+            if over:
+                lines, cls = lines + [[(0, -100), (0, 100)]], cls + ["motorway"]
+            f = features(lines, cls, flags=fl)
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, bank)
+            return [c for c in roads._tunnel_chunks(tp, [f], (-128.0, -128.0, 128.0, 128.0)) if c.get("tunnel")]
+        with mock.patch.object(roads, "MAPPED_RANGES", lambda: True):
+            self.assertFalse(tubes(False), "(no road over it: an open cutting, as before)")
+            tube = tubes(True)
+        self.assertTrue(tube, "covered under the motorway")
+        self.assertLess(max(c["tunnel_h"] for c in tube) + 10.0 + roads.UNDER_ROAD_SOIL_M, 15.0, "under its lanes")
+
+    def test_the_lowest_tube_under_a_road(self):
+        room = lambda h: h + roads.UNDER_ROAD_SOIL_M - roads.BORE_FIT_M      # noqa: E731
+        self.assertEqual(roads.low_tube_under(room(5.0), 3.6), 3.6)
+        self.assertAlmostEqual(roads.low_tube_under(room(3.0), 3.6), 3.0)
+        self.assertIsNone(roads.low_tube_under(room(2.5), 3.6), "no room for one")
+
     def test_a_motorway_s_low_arch_is_concrete(self):
         # the Gotthard road tunnel's portal at Goeschenen (a cut-and-cover box under a meadow) stood as a park's stone arch
         from test_roads import features, FRAME, LON, M_LON
