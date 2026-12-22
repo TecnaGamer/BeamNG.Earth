@@ -12,6 +12,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: a motorway should no longer have a trench in its lanes where a ramp leaves it on a bridge. The ground was cut away under the ramp's bridge also where the ramp still lies on the motorway's own surface. Measured on built tiles at one reported place (Columbus, GitHub #1762), spots with a step in the lane went down from 3088 to 335. Not seen in a game yet; needs the new server module.
 - Revamped roads: the bridge of a ramp should no longer hang as far into the lane of the road beside it. Where a ramp climbs away close to its motorway, the bridge's shoulder on that side is now narrower, never its lane (up to 2 m at Chicago's Kennedy Expressway, #1785). Measured on built tiles. Not seen in a game yet.
 - Revamped roads: the bridge of a ramp should no longer hang as far into the lane of the road beside it. Where a ramp climbs away close to its motorway, the bridge's shoulder on that side is now narrower, never its lane (up to 2 m at Chicago's Kennedy Expressway, #1785), also at the very end of a bridge that starts well above the road beside it (Columbus, #1752). Measured on built tiles. Not seen in a game yet.
+- Bridges: a map tile with bridge piers should now come out the same whatever was built before it. The piers and truss beams were drawn in the order their bridges happened to be worked out, so the same tile could be saved as slightly different files. Not seen in a game yet.
 
 ## 1.11.6 beta (2026-12-21)
 
