@@ -11245,7 +11245,7 @@ class TunnelProfiles(BridgeProfiles):
             pack([np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(v, axis=0).T))] for v in xys]), offs,
             np.asarray([pool[k][0].width / 2 for k in keys], np.float64),
             [float(v) for v in (subsea.TWIN_GAP_M, subsea.TWIN_COS, subsea.HOLD_DZ_FULL_M, subsea.HOLD_DZ_OFF_M,
-                                self.LEVEL_EASE_M, subsea.TWIN_EASE_GRADE, subsea.TWIN_EASE_GROW,
+                                self.LEVEL_EASE_M,
                                 self.LEVEL_WORSE_M, self.LEVEL_GRADE)]), np.float64)
         for n, k in enumerate(keys):
             laid[k][3] = z[offs[n]:offs[n + 1]].copy()

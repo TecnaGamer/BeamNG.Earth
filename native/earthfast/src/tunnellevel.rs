@@ -17,8 +17,6 @@ pub struct Row<'a> {
     pub dz_full: f64,
     pub dz_off: f64,
     pub ease_m: f64,
-    pub ease_grade: f64,
-    pub grow: f64,
     pub worse_m: f64,
     pub let_grade: f64,
 }
@@ -86,14 +84,17 @@ fn spread(r: &Row, z: &[f64], held: &[f64]) -> Vec<f64> {
             if drop <= 1e-6 {
                 continue;
             }
+            let from_end = |g: usize| smooth((r.s[g] - r.s[i0]).min(r.s[i1 - 1] - r.s[g]) / r.ease_m);
+            let at_h = from_end(h).max(1e-9);
             let reach = 1.5 * drop / r.let_grade;       // (the smooth step's steepest is 1.5 of its mean)
             let mut put = |g: usize| -> bool {
                 let ds = (r.s[g] - r.s[h]).abs();
                 if ds >= reach {
                     return false;
                 }
-                let end = (r.s[g] - r.s[i0]).min(r.s[i1 - 1] - r.s[g]);
-                out[g] = out[g].min(z[g] - drop * smooth(1.0 - ds / reach).min(smooth(end / r.ease_m)));
+                // (toward the bore's end no faster than the hold itself comes in from it)
+                let back = (from_end(g) / at_h).min(1.0);
+                out[g] = out[g].min(z[g] - drop * smooth(1.0 - ds / reach).min(back));
                 true
             };
             let _ = (h + 1..i1).all(&mut put);
@@ -114,8 +115,8 @@ fn hold(r: &Row, z: &[f64], free: &[bool]) -> Vec<f64> {
         starts.push(zs.len());
         half.push(r.half[b]);
     }
-    let held = twin_hold(&xy, &zs, &s, &starts, &half, r.gap, r.cos_par, r.dz_full, r.dz_off, r.ease_m, r.ease_grade,
-                         r.grow, None);
+    let held = twin_hold(&xy, &zs, &s, &starts, &half, r.gap, r.cos_par, r.dz_full, r.dz_off, r.ease_m, 0.0, 0.0,
+                         None);
     let mut out = z.to_vec();
     for (n, b) in (0..free.len()).filter(|&b| free[b]).enumerate() {
         out[r.starts[b]..r.starts[b + 1]].copy_from_slice(&held[starts[n]..starts[n + 1]]);
@@ -124,15 +125,15 @@ fn hold(r: &Row, z: &[f64], free: &[bool]) -> Vec<f64> {
 }
 
 /// level: xy flat [x0, y0, ...] of every bore's samples, z their floors, s their arcs, starts n + 1 offsets, half per
-/// bore; prm: [gap, cos_par, dz_full, dz_off, ease_m, ease_grade, grow, worse_m, let_grade].
+/// bore; prm: [gap, cos_par, dz_full, dz_off, ease_m, worse_m, let_grade].
 #[pyfunction]
 pub fn tunnel_level_bores<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray1<'py, f64>,
                                s: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
-                               half: PyReadonlyArray1<'py, f64>, prm: [f64; 9]) -> Bound<'py, PyArray1<f64>> {
+                               half: PyReadonlyArray1<'py, f64>, prm: [f64; 7]) -> Bound<'py, PyArray1<f64>> {
     let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
-    let [gap, cos_par, dz_full, dz_off, ease_m, ease_grade, grow, worse_m, let_grade] = prm;
+    let [gap, cos_par, dz_full, dz_off, ease_m, worse_m, let_grade] = prm;
     let r = Row { xy: xy.as_slice().unwrap(), s: s.as_slice().unwrap(), starts: &st, half: half.as_slice().unwrap(), gap,
-                  cos_par, dz_full, dz_off, ease_m, ease_grade, grow, worse_m, let_grade };
+                  cos_par, dz_full, dz_off, ease_m, worse_m, let_grade };
     level(&r, z.as_slice().unwrap()).into_pyarray(py)
 }
 
@@ -153,7 +154,7 @@ mod tests {
         }
         let half = vec![4.0; bores.len()];
         let r = Row { xy: &xy, s: &s, starts: &starts, half: &half, gap: 3.4, cos_par: 0.9063077870366499, dz_full: 3.0,
-                      dz_off: 4.0, ease_m: 120.0, ease_grade: 0.01, grow: 0.04, worse_m: 0.3, let_grade: 0.03 };
+                      dz_off: 4.0, ease_m: 120.0, worse_m: 0.3, let_grade: 0.03 };
         let out = level(&r, &z);
         starts.windows(2).map(|w| out[w[0]..w[1]].to_vec()).collect()
     }
@@ -184,6 +185,16 @@ mod tests {
         assert!((z[0][100] - 98.0).abs() < 1e-9 && z[0][200] == 100.0);
         let steepest = z[0].windows(2).map(|w| (w[1] - w[0]).abs() / 4.0).fold(0.0, f64::max);
         assert!(steepest <= 0.04, "{steepest}");
+    }
+
+    #[test]
+    fn no_step_where_the_neighbour_begins_near_a_portal() {
+        // (San Francisco's Yerba Buena Tunnel, #534: one bore starts 50 m into the other)
+        let z = run(&[(0.0, 1000.0, 0.0, 100.0), (52.0, 1000.0, 9.0, 97.0)]);
+        assert_eq!(z[0][0], 100.0);
+        assert!((z[0][125] - 97.0).abs() < 1e-9);
+        let steepest = z[0].windows(2).map(|w| (w[1] - w[0]).abs() / 4.0).fold(0.0, f64::max);
+        assert!(steepest <= 0.05, "{steepest}");
     }
 
     #[test]
