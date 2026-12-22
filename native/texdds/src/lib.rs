@@ -60,3 +60,8 @@ mod stamp;
 #[path = "../../earthfast/src/texture_output.rs"]
 mod texture_output;
 pub use stage::{prepare, Summary};
+
+mod activation;
+mod tree;
+mod update;
+pub use update::{install_mod, Status};

@@ -41,7 +41,7 @@ fn json(path: &Path) -> io::Result<Vec<u8>> {
 
 // Only operate on ordinary files below roots provided by the installer.
 // The staging directory is private to one installation for its lifetime.
-fn check(path: &Path, dir: bool) -> io::Result<()> {
+pub(crate) fn check(path: &Path, dir: bool) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             #[cfg(windows)]
@@ -107,6 +107,30 @@ pub fn prepare(
     overrides: HashMap<String, PathBuf>,
     threads: usize,
 ) -> io::Result<Summary> {
+    let plan = inspect(sources, stage, cache, env, overrides)?;
+    if plan.current {
+        return Ok(Summary {
+            encoded: 0,
+            reused: plan.kept,
+            fallbacks: vec![],
+        });
+    }
+    plan.finish(stage, cache, threads)
+}
+
+pub(crate) struct Plan {
+    jobs: Vec<install::Texture>,
+    kept: usize,
+    pub current: bool,
+}
+
+pub(crate) fn inspect(
+    sources: &Path,
+    stage: &Path,
+    cache: Option<&Path>,
+    env: &HashMap<String, String>,
+    overrides: HashMap<String, PathBuf>,
+) -> io::Result<Plan> {
     check(sources, true)?;
     check(stage, true)?;
     if let Some(path) = cache {
@@ -192,39 +216,78 @@ pub fn prepare(
             fallback,
         });
     }
-    if kept == jobs.len() && prior.as_ref().is_some_and(|s| s.len() == kept) {
-        return Ok(Summary {
-            encoded: 0,
-            reused: kept,
-            fallbacks: vec![],
-        });
-    }
-    drop(files);
-    drop(prior);
-    let mut local = Local::default();
-    let result = install::build(jobs, cache, BATCH, threads, &mut local)?;
-    if !result.errors.is_empty() {
-        return Err(invalid(result.errors.join("\n")));
-    }
-    fs::create_dir_all(stage)?;
-    stamp::publish(
-        &stamp_file,
-        result
-            .stamp
-            .into_iter()
-            .map(|s| stamp::Entry {
-                name: s.name,
-                key: s.key,
-                size: s.size,
-                digest: s.sha256,
-            })
-            .collect(),
-    )?;
-    Ok(Summary {
-        encoded: result.encoded,
-        reused: kept + result.cached,
-        fallbacks: local.0,
+    let current = kept == jobs.len() && prior.as_ref().is_some_and(|s| s.len() == kept);
+    Ok(Plan {
+        jobs,
+        kept,
+        current,
     })
+}
+
+impl Plan {
+    pub fn generated(&self) -> std::collections::HashSet<String> {
+        self.jobs
+            .iter()
+            .map(|t| t.name.clone())
+            .chain([STAMP.to_owned()])
+            .collect()
+    }
+
+    // Keep the old tree readable throughout the build. Reused files are
+    // immutable and all new DDS output is published by renaming a sibling.
+    pub fn relocate(mut self, stage: &Path) -> io::Result<Self> {
+        for t in &mut self.jobs {
+            let dest = checked(stage, &t.name)?;
+            as_text(&dest)?;
+            if dest.try_exists()? {
+                return Err(invalid(format!(
+                    "Output already exists at {}",
+                    dest.display()
+                )));
+            }
+            if t.keep {
+                fs::create_dir_all(dest.parent().unwrap())?;
+                if fs::hard_link(&t.dest, &dest).is_err() {
+                    let old = fs::metadata(&t.dest)?;
+                    let mut source = fs::File::open(&t.dest)?;
+                    let mut target = fs::File::create_new(&dest)?;
+                    io::copy(&mut source, &mut target)?;
+                    target.set_modified(old.modified()?)?;
+                }
+            }
+            t.dest = dest;
+        }
+        Ok(self)
+    }
+
+    pub fn finish(self, stage: &Path, cache: Option<&Path>, threads: usize) -> io::Result<Summary> {
+        let Self { jobs, kept, .. } = self;
+        let stamp_file = checked(stage, STAMP)?;
+        let mut local = Local::default();
+        let result = install::build(jobs, cache, BATCH, threads, &mut local)?;
+        if !result.errors.is_empty() {
+            return Err(invalid(result.errors.join("\n")));
+        }
+        fs::create_dir_all(stage)?;
+        stamp::publish(
+            &stamp_file,
+            result
+                .stamp
+                .into_iter()
+                .map(|s| stamp::Entry {
+                    name: s.name,
+                    key: s.key,
+                    size: s.size,
+                    digest: s.sha256,
+                })
+                .collect(),
+        )?;
+        Ok(Summary {
+            encoded: result.encoded,
+            reused: kept + result.cached,
+            fallbacks: local.0,
+        })
+    }
 }
 
 #[cfg(test)]
