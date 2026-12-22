@@ -5,6 +5,8 @@ mod files;
 mod layout;
 pub(super) mod manual;
 mod platform;
+#[cfg(feature = "bundled-mod")]
+mod presence;
 mod survey;
 use backend::{Cached, Host};
 use earth_launcher::player::Performance;

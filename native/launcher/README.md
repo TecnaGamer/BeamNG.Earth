@@ -67,7 +67,23 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
 
 Use the same cache layout as the direct server. The launcher reads saved app.json paths when omitted. Give any per-session cache override after the separator. This mode leaves saved preferences and the installed mod untouched. It does not install assets, choose a game, clear caches, check for updates, launch BeamMP or start the game. Options for changing saved paths or clearing the cache are rejected.
 
-The parent starts its own executable with the server arguments and the selected profile's settings. It relays the validated loopback address from the log, including the assigned port if you passed `--port 0`. The app data directory holds `logs/cached-server.log` and its lock. Only one supervisor per app directory can use this log. The parent waits for the child on shutdown. Linux accepts SIGTERM or SIGINT and Windows uses the existing named stop event. The child also watches for parent loss. Automatic installation, online services and production release packaging still require work.
+The parent starts its own executable with the server arguments and the selected profile's settings. It relays the validated loopback address from the log, including the assigned port if you passed `--port 0`. The app data directory holds `logs/cached-server.log` and its lock. Only one supervisor per app directory can use this log. The parent waits for the child on shutdown. Linux accepts SIGTERM or SIGINT and Windows uses the existing named stop event. The child also watches for parent loss. Normal game startup, online services and production release packaging still require work.
+
+## Manual startup from a trusted bundle
+
+Build with `--features bundled-mod` to include the staged installer and the cached world server in the same executable. Place the complete mod directory beside the executable. The required layout is `mod/beamng_earth` and `mod/texture_sources`. The path comes from the actual executable, independently of the working directory and the child environment. Pass `--keep-mod` to skip all installation steps and process checks.
+
+Without `--keep-mod` this command replaces the selected profile's unpacked BeamNG.Earth directory, including untracked files there. It can re-enable the mod and the game's post-update mod setting. Use a test profile for development.
+
+```sh
+./earth-launcher --no-game --user-dir "$TEST_PROFILE" \
+  -- --offline --cache-dir "$CACHE" --near-visual terrain \
+  --surface off --airports off --imagery off
+```
+
+The supervisor checks the effective server options and elevation directory before installing. The installer uses the same chosen profile and frozen settings as the first child process. A failed installation stops the launch. The supervisor sets up the bundle once, including when the child later requests a restart. As with the direct server, a usable cache directory is no guarantee of coverage for a particular destination.
+
+Linux checks process names, arguments and executable links. Windows enumerates process names and conservatively counts a same-name helper as a possible running game. An unknown or positive result leaves the post-update setting alone. Manual mode does not launch or reload BeamNG. Restart an already running game to pick up changed files. See the [installer documentation](../texdds/README.md) for backup recovery and trusted source assumptions.
 
 ## Default behavior
 

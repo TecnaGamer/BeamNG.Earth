@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+earth-texdds = { path = "../texdds", optional = true }
 earth-world = { path = "../world-server" }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
 serde = { version = "1", default-features = false, features = ["std"] }
@@ -19,6 +20,7 @@ getrandom = { version = "0.4", features = ["std"], optional = true }
 libc = { version = "0.2", optional = true }
 
 [features]
+bundled-mod = ["cached-world", "dep:earth-texdds"]
 cached-world = ["dep:zstd", "dep:libm", "dep:sha2", "dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]
 
 [build-dependencies]

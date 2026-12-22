@@ -78,7 +78,10 @@ fn invalid_server_options_use_the_expected_stream_and_usage() {
 fn planning_does_not_start_a_server() {
     for args in [
         &["--server", "--block", "512", "--offline"][..],
+        #[cfg(not(feature = "bundled-mod"))]
         &["--no-game", "--", "--offline"],
+        #[cfg(feature = "bundled-mod")]
+        &["--no-game", "--", "--imagery", "off"],
     ] {
         let out = reduced(args);
         assert_eq!(out.status.code(), Some(1));

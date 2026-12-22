@@ -1,5 +1,5 @@
-//! Manual sessions with an already installed game adapter. Keep all
-//! installation changes, updates and game launch out of this offline path.
+//! Manual offline sessions. With bundled-mod the launcher prepares the
+//! installed copy from its own bundle unless --keep-mod was selected.
 use super::{invalid, platform::Shutdown};
 use earth_launcher::{
     app_settings::{self, AppSettings},
@@ -35,6 +35,8 @@ fn invalid_option(err: Error) -> io::Error {
 
 impl Host for Manual<'_> {
     fn prepare(&mut self, generation: Generation<'_>) -> io::Result<Command> {
+        #[cfg(feature = "bundled-mod")]
+        let install = generation.first && !generation.options.keep_mod;
         let (plan, saved) = if let Some(initial) = self.first.take() {
             initial
         } else {
@@ -49,14 +51,18 @@ impl Host for Manual<'_> {
         };
         let cache = saved.cache_dir();
         let snapshot = plan.snapshot();
+        #[cfg(feature = "bundled-mod")]
+        let running = install.then(super::presence::running).flatten();
         let mut command = plan.into_command(
             env::vars_os(),
             Inputs {
                 settings: snapshot.settings(),
+                #[cfg(feature = "bundled-mod")]
+                running,
                 ..Default::default()
             },
             |selected| Ok(selected.or(cache).unwrap_or(self.app).into()),
-            // Keep the installed mod intact. This mode produces only terrain.
+            // Validate the effective child settings before changing the game profile.
             |_| Ok(()),
         )?;
         // Resolve the child's actual grid and filters before rotating logs.
@@ -73,6 +79,10 @@ impl Host for Manual<'_> {
         });
         let resolved = settings.resolve(&args).map_err(invalid_option)?;
         super::validate(&resolved)?;
+        #[cfg(feature = "bundled-mod")]
+        if install && !self.cancelled() {
+            prepare_mod(&command, &resolved, running)?;
+        }
         command.stdin(Stdio::null());
         Ok(command)
     }
@@ -99,6 +109,76 @@ impl Host for Manual<'_> {
     fn request_stop(&mut self, child: &mut Child) -> io::Result<bool> {
         request_stop(child)
     }
+}
+
+#[cfg(feature = "bundled-mod")]
+fn prepare_mod(
+    command: &Command,
+    resolved: &earth_world::startup::Plan,
+    running: Option<bool>,
+) -> io::Result<()> {
+    use earth_world::server_flags::Value;
+    let Some(Value::Path(profile)) = resolved.get("--user-dir") else {
+        return Err(invalid("--user-dir"));
+    };
+    let Some(Value::Path(cache)) = resolved.get("--cache-dir") else {
+        return Err(invalid("--cache-dir"));
+    };
+    if !profile.is_dir() {
+        return Err(invalid("--user-dir must name the existing game profile"));
+    }
+    let vars = command
+        .get_envs()
+        .filter_map(|(k, v)| Some((k, v?)))
+        .collect::<std::collections::HashMap<_, _>>();
+    super::layout::Layout::resolve(cache, |key| {
+        vars.get(std::ffi::OsStr::new(key))
+            .map(|v| v.to_os_string())
+    })?;
+    // Neither the working directory nor server environment overrides choose
+    // the package. Use the resolved executable that will run the child.
+    let bundle = Path::new(command.get_program())
+        .parent()
+        .ok_or_else(|| invalid("missing launcher directory"))?
+        .join("mod");
+    for name in [
+        "beamng_earth/scripts/beamng_earth/modScript.lua",
+        "beamng_earth/levels/beamng_earth/info.json",
+        "texture_sources/textures.json",
+    ] {
+        if !bundle
+            .join(name)
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Err(invalid(&format!(
+                "missing bundled mod file {}. Use --keep-mod for a preinstalled adapter",
+                bundle.join(name).display()
+            )));
+        }
+    }
+    let frozen = vars
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
+        .collect();
+    let status = earth_texdds::install_mod(
+        &bundle,
+        profile,
+        running.unwrap_or(true),
+        &frozen,
+        Default::default(),
+    )?;
+    eprintln!("Mod: {}", status.status);
+    if status.packed_copy {
+        eprintln!("A packed copy of BeamNG.Earth is also installed.");
+    }
+    if status.settings_changed {
+        eprintln!("Re-enabled mods after a game update.");
+    }
+    if running != Some(false) && earth_launcher::session::changed(status.status) {
+        eprintln!("Restart BeamNG.drive to load the updated mod if the game is already running.");
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -141,7 +221,7 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
         || options.launch.is_some()
         || options.language.is_some()
     {
-        return Err(invalid("offline manual mode leaves preferences and files intact. Pass --cache-dir after -- for this session"));
+        return Err(invalid("offline manual mode cannot change launch preferences or clear the cache. Pass --cache-dir after -- for this session"));
     }
     let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(std::path::PathBuf::from)

@@ -112,6 +112,7 @@ name = "earth-launcher"
 version = "0.1.0"
 dependencies = [
  "earth-float-cache",
+ "earth-texdds",
  "earth-transport",
  "earth-world",
  "earth-world-host",
@@ -122,6 +123,19 @@ dependencies = [
  "serde_json",
  "sha2",
  "zstd",
+]
+
+[[package]]
+name = "earth-texdds"
+version = "0.1.0"
+dependencies = [
+ "image-webp",
+ "libm",
+ "png",
+ "serde",
+ "serde_json",
+ "sha2",
+ "texture-compressor",
 ]
 
 [[package]]
@@ -322,6 +336,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -389,6 +404,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "texture-compressor"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd995ac5e81d8ccf08cc8ac9fe0982f7c603b1619d732ab37fbf594a1ec67653"
+dependencies = [
+ "libm",
 ]
 
 [[package]]

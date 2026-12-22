@@ -761,3 +761,102 @@ fn manual_host_reports_an_unavailable_child_without_touching_the_mod() {
     );
     assert!(!root.join("game/temp").exists());
 }
+
+#[cfg(feature = "bundled-mod")]
+fn bundled_command(root: &Path) -> Command {
+    let package = root.join("app bundle");
+    let exe = package.join(if cfg!(windows) {
+        "earth-launcher.exe"
+    } else {
+        "earth-launcher"
+    });
+    if !exe.exists() {
+        fs::create_dir_all(&package).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_earth-launcher"), &exe).unwrap();
+    }
+    let manual = manual_command(root);
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(root)
+        .env_clear()
+        .envs(manual.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .args(manual.get_args().filter(|arg| *arg != "--keep-mod"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    cmd
+}
+
+#[cfg(feature = "bundled-mod")]
+fn bundle(root: &Path) {
+    let dir = root.join("app bundle/mod");
+    for (file, data) in [
+        (
+            "beamng_earth/scripts/beamng_earth/modScript.lua",
+            "-- bundled",
+        ),
+        ("beamng_earth/levels/beamng_earth/info.json", "{}"),
+        ("texture_sources/textures.json", r#"{"textures":{}}"#),
+    ] {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+}
+
+#[cfg(feature = "bundled-mod")]
+#[test]
+fn manual_installs_only_the_executable_bundle_before_starting_the_server() {
+    let scratch = fixture();
+    let root = &scratch.0;
+    bundle(root);
+    let script = "scripts/beamng_earth/modScript.lua";
+    let decoy = root.join("mod/beamng_earth").join(script);
+    fs::create_dir_all(decoy.parent().unwrap()).unwrap();
+    fs::write(decoy, "-- wrong").unwrap();
+    let profile = root.join("second profile");
+    fs::create_dir(&profile).unwrap();
+    let mut cmd = bundled_command(root);
+    cmd.arg("--user-dir").arg(&profile);
+    let (mut launcher, port, sid) = spawn_ready(cmd);
+    let installed = profile.join("mods/unpacked/beamng_earth");
+    assert_eq!(fs::read(installed.join(script)).unwrap(), b"-- bundled");
+    assert_eq!(
+        fs::read(installed.join(".bne_textures.json")).unwrap(),
+        b"{}"
+    );
+    assert!(!root.join("game/mods").exists());
+    let mut peer = connect(port);
+    hello(&mut peer, &sid);
+    let ready = prepare(&mut peer, 1, "", 0., "anchor_ready");
+    assert_eq!(ready["groundZ"], 1500.);
+    commit(&mut peer, 1);
+    drop(peer);
+    stop(&mut launcher);
+}
+
+#[cfg(feature = "bundled-mod")]
+#[test]
+fn missing_or_invalid_sources_and_unusable_mirror_never_replace_the_mod() {
+    let scratch = fixture();
+    let root = &scratch.0;
+    let marker = root.join("game/mods/unpacked/beamng_earth/sentinel");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, b"installed").unwrap();
+    let refuses = |mut command: Command, message: &str| {
+        let out = command.output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(message), "{err}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(fs::read(&marker).unwrap(), b"installed");
+    };
+    refuses(bundled_command(root), "missing bundled mod file");
+    bundle(root);
+    let mut missing = bundled_command(root);
+    missing.env("BNGE_PINNED_DEM", root.join("none"));
+    refuses(missing, "zoom 10");
+    fs::write(
+        root.join("app bundle/mod/texture_sources/textures.json"),
+        r#"{"textures":{"art/file.dds":{"source":"missing.png","format":"BC7","role":"data"}}}"#,
+    )
+    .unwrap();
+    refuses(bundled_command(root), "missing.png");
+}

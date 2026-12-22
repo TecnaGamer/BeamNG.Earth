@@ -79,7 +79,11 @@ fn main() -> ExitCode {
                 Err(error) => return server_message(error, columns, 1, true),
             };
             #[cfg(feature = "cached-world")]
-            if options.no_game && options.keep_mod {
+            if options.no_game
+                && (options.keep_mod
+                    || (cfg!(feature = "bundled-mod")
+                        && _parsed.boolean("--offline") == Some(true)))
+            {
                 return match cached_world::manual::run(&options, &_parsed) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {
