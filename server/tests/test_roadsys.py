@@ -195,6 +195,22 @@ class SquareTest(unittest.TestCase):
         self.assertAlmostEqual(float(l[0][1]), 0.0)
         self.assertAlmostEqual(float(l[0][2]), 0.0)
 
+    @unittest.skipUnless(hasattr(fast._ef, "roadsys_couple_lifts"), "the compiled module predates it")
+    def test_couple_lifts_brings_neighbouring_decks_together(self):
+        """(BNE_ROADSYS 19, GitHub #514) roadsys_couple_lifts: the lower of two decks side by side rises to the other, a deck
+        apart from them keeps its lift; the binding checks its shapes."""
+        def deck(y, lift):
+            x = np.arange(0.0, 201.0, 5.0)
+            return np.ascontiguousarray(np.column_stack((x, np.full(len(x), y)))), np.full(len(x), 10.0), 4.0, \
+                np.full(len(x), lift), []
+        parts = [deck(0.0, 0.0), deck(8.2, 0.5), deck(40.0, 0.3)]
+        low, high, apart = fast._ef.roadsys_couple_lifts(parts, [(False, False)] * 3)
+        self.assertGreater(float(low.min()), 0.4)
+        self.assertLess(float(np.abs(high - low).max()), 0.05)
+        np.testing.assert_array_equal(apart, parts[2][3])
+        with self.assertRaises(ValueError):
+            fast._ef.roadsys_couple_lifts(parts, [])
+
     def test_floor_points_are_the_decks_over_other_roads(self):
         """(M3) roadsys_floor_points: the motorway's floor over the street, on its own feature."""
         a = self.square(bridge_network())
@@ -2044,6 +2060,28 @@ class SquarePinsTest(unittest.TestCase):
                 got = roadsys.pins_near(*box)
         self.assertEqual(len(got), 1)
         np.testing.assert_allclose(got[0][2], [5.0, 2.5])
+        # (how far the ground takes the road's height over its whole width goes with the line, profile_pin_field's qflat)
+        np.testing.assert_allclose(got[0][7], [1.0, 0.5])
+
+    @unittest.skipUnless(hasattr(fast._ef, "PIN_FLAT"), "the compiled module predates it")
+    def test_a_raised_approach_is_level_across_the_road(self):
+        """(BNE_ROADSYS 19) _pin_field hands a raised line's flat over: ground that falls 7 % across the road ends level at
+        the road's height; a line without it, or beside a raised one, keeps its crossfall."""
+        import grading
+        import geotiles
+        g = grading._Planner.__new__(grading._Planner)
+        g.frame = geotiles.WorldFrame(40.0, -75.0)
+        x = np.array([0.0, 60.0])
+        la, lo, _ = g.frame.enu_to_geodetic(x, np.zeros(2), 0.0)
+        one = np.ones(2)
+        pin = (np.asarray(la), np.asarray(lo), 5.0 * one, 10.0 * one, 8.0, one, one)
+        e, n = np.array([30.0, 30.0]), np.array([6.0, -6.0])
+        z = 10.0 - 0.07 * n
+        pla, plo, _ = g.frame.enu_to_geodetic(e, n, 0.0)
+        for pins, want in (([pin], [14.58, 15.42]), ([pin + (one,)], [15.0, 15.0])):
+            with mock.patch.object(grading, "PROFILE_PINS", lambda *_a, _p=pins: _p):
+                dz = g._pin_field(np.asarray(pla), np.asarray(plo), e, n, z)
+            np.testing.assert_allclose(z + dz, want, atol=1e-4)
 
     def test_pin_field_swallows_no_roadsys_pins_error(self):
         """grading._pin_field catches every PROFILE_PINS exception (the player gets a world), logs it at ERROR once per

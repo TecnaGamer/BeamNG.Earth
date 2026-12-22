@@ -25,7 +25,7 @@ use crate::prof;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub const SQ_FORMAT: u64 = 8;     // 8: fitted depths, raised approaches (fill), a fork's side from a lane's width (geom.rs branch_side); 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
+pub const SQ_FORMAT: u64 = 9;     // 9: approaches on a smeared slope raised too (on_slope); 8: fitted depths, raised approaches (fill), a fork's side from a lane's width (geom.rs branch_side); 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
 pub const SQUARE_M: f64 = 2000.0;
 pub const BAND_M: f64 = 250.0;
 pub const MARGIN_M: f64 = 850.0;
@@ -44,6 +44,11 @@ const FILL_OB_DZ_M: f64 = 0.5;
 const FILL_NEAR_GRADE: f64 = 0.1;
 const FILL_NEAR_DZ_M: f64 = 0.5;
 const FILL_FROM_M: f64 = 0.1;
+/// (SQ 9) An end that is not measured counts as well where the ground just past it lies FILL_SLOPE_M or more under the
+/// road and comes back up to it (FILL_NEAR_DZ_M) within FILL_BACK_M along the road: the elevation has the slope of the
+/// embankment there, smeared over some ten metres, and the abutment on it is the road's.
+const FILL_SLOPE_M: f64 = 1.0;
+const FILL_BACK_M: f64 = 60.0;
 const FILL_FULL_M: f64 = 0.4;
 const KEEP_M: f64 = BAND_M + 15.0;      // knots kept round the square (its weight reaches BAND_M past it)
 const GRID_M: f64 = 32.0;
@@ -1230,6 +1235,23 @@ fn keep_ends(net: &Net, arms: &[Vec<(usize, bool)>], sis: &[usize], strokes: &mu
     }
 }
 
+/// (SQ 9) Whether the ground past the structure's end at station e of stroke si (dir: the way out) is the smeared slope of
+/// the embankment its road is on (FILL_SLOPE_M): how far off the ground is back at the road. Read up to the next structure.
+fn on_slope(st: &net::Stroke, pr: &prof::Profiles, si: usize, e: f64, dir: f64) -> Option<f64> {
+    let (h, n) = (pr.h[si], pr.z[si].len().min(pr.g[si].len()));
+    let mut i = if dir > 0.0 { (e / h).floor() as i64 + 1 } else { (e / h).ceil() as i64 - 1 };
+    let mut first = true;
+    while i >= 0 && (i as usize) < n && absf(i as f64 * h - e) <= FILL_BACK_M {
+        if st.support_at((i as f64 * h).min(st.len())).kind != SUP_GROUND { return None; }
+        let over = pr.z[si][i as usize] - pr.g[si][i as usize];
+        if !over.is_finite() || (first && over < FILL_SLOPE_M) { return None; }
+        if over <= FILL_NEAR_DZ_M { return Some(absf(i as f64 * h - e)); }
+        first = false;
+        i += dir as i64;
+    }
+    None
+}
+
 /// (695) The key h with every stroke's floors (stations, in order) hashed in; h itself where no stroke has any.
 fn floors_key(mut h: u64, strokes: &[SqStroke]) -> u64 {
     for st in strokes { if !st.floors.is_empty() { h = net::uid_of("floors", &[h, st.uid]); for &x in &st.floors { h = net::uid_of("fl", &[h, x.to_bits()]); } for &x in &st.held { h = net::uid_of("hd", &[h, x.to_bits()]); } } }
@@ -1300,11 +1322,11 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
     // in the elevation beside an abutment brought Chicago's Kennedy ramps' decks 3 m down onto the lanes under them,
     // GitHub #1785)
     let fill_ends: Vec<P2> = pr.stale.iter().flat_map(|&(si, a, b)| [net.strokes[si].line.at(a).0, net.strokes[si].line.at(b).0]).collect();
-    let mut near_ends: Vec<(P2, f64)> = Vec::new();     // (a measured end and its height)
+    let mut near_ends: Vec<(P2, f64, f64)> = Vec::new();     // (an end, its height, how far it reaches)
     let mut fill_own: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
     for &(si, a, b) in &pr.stale { fill_own.entry(si).or_default().push((a, b)); }
     for (si, st) in net.strokes.iter().enumerate() {
-        if pr.z[si].is_empty() || pr.ob[si].is_empty() { continue; }
+        if pr.z[si].is_empty() { continue; }
         for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
             for (e, dir) in [(u.s0, 1.0), (u.s1, -1.0)] {
                 let known = (0..pr.ob[si].len()).any(|i| {
@@ -1312,8 +1334,12 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
                     let d = (s - e) * dir;
                     d >= 0.0 && d <= FILL_OB_M && s >= u.s0 && s <= u.s1 && o.is_finite() && absf(o - pr.z[si][i]) <= FILL_OB_DZ_M
                 });
-                if !known { continue; }
-                near_ends.push((st.line.at(e).0, pr.at(si, e)));
+                let reach = match (known, on_slope(st, &pr, si, e, -dir)) {
+                    (true, _) => FILL_NEAR_M,
+                    (false, Some(back)) => (back + FILL_NEAR_FADE_M).max(FILL_NEAR_M),
+                    (false, None) => continue,
+                };
+                near_ends.push((st.line.at(e).0, pr.at(si, e), reach));
                 let (a, b) = (e, e + dir * FILL_OB_M);
                 fill_own.entry(si).or_default().push((a.min(b).max(u.s0), a.max(b).min(u.s1)));
             }
@@ -1356,11 +1382,11 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
                 let p = st.line.at(s).0;
                 if up <= 0.0 { return 0.0; }
                 let far = fill_ends.iter().fold(f64::INFINITY, |m, &e| m.min(norm(sub(p, e))));
-                let near = near_ends.iter().fold(0.0f64, |m, &(e, ze)| {
+                let near = near_ends.iter().fold(0.0f64, |m, &(e, ze, reach)| {
                     let d = norm(sub(p, e));
-                    if d >= FILL_NEAR_M { return m; }
+                    if d >= reach { return m; }
                     let off = absf(pr.z[si][i] - ze) - FILL_NEAR_GRADE * d;
-                    m.max(smooth((FILL_NEAR_M - d) / FILL_NEAR_FADE_M) * smooth((2.0 * FILL_NEAR_DZ_M - off) / FILL_NEAR_DZ_M))
+                    m.max(smooth((reach - d) / FILL_NEAR_FADE_M) * smooth((2.0 * FILL_NEAR_DZ_M - off) / FILL_NEAR_DZ_M))
                 });
                 up * smooth((FILL_REACH_M - far) / FILL_FADE_M).max(near)
             }).collect();
@@ -1910,6 +1936,28 @@ mod tests {
         assert!(dp(&low) < 4.0 && dp(&low) >= crate::fitdepth::MIN_M, "{}", dp(&low));
         assert!(apart - dp(&low) >= 4.5, "{} m open under {} m of deck", apart - dp(&low), dp(&low));
         assert_ne!(free.key, low.key);
+        prof::store_clear();
+    }
+
+    /// (SQ 9) A bridge that is not measured, ending on an embankment the elevation has smeared to a slope (GitHub #514): the
+    /// ground is raised to the road as far as the slope goes. On ground that is level up to its ends nothing is.
+    #[test]
+    fn an_approach_on_a_smeared_slope_is_raised_as_far_as_it_goes() {
+        let p = place(false, 0.0);
+        let run = |low: f64| {
+            // (level 60 m from the street's line; from there the ground falls to `low` under it at 32 m)
+            let hill = move |q: &[P2]| -> Vec<f64> {
+                q.iter().map(|a| 20.0 - low * clampf((60.0 - absf(a[1])) / 28.0, 0.0, 1.0)).collect()
+            };
+            prof::store_clear();
+            solve(&p, (-1, 0), &hill, Opts::default())
+        };
+        let at = |s: &Square, y: f64| s.fill_at([-300.0, y], Some([0.0, 1.0]));
+        let (hill, flat) = (run(6.0), run(0.0));
+        assert!(at(&hill, 40.0) > 0.9 && at(&hill, 48.0) > 0.9 && at(&hill, -40.0) > 0.9, "{} {}", at(&hill, 40.0), at(&hill, 48.0));
+        assert_eq!(at(&hill, 36.0 + FILL_BACK_M + FILL_NEAR_FADE_M + 5.0), 0.0);
+        assert_eq!(hill.fill_at([-250.0, 0.0], Some([1.0, 0.0])), 0.0, "the street under it");
+        assert!((40..100).step_by(4).all(|y| at(&flat, y as f64) == 0.0));
         prof::store_clear();
     }
 

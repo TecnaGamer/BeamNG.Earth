@@ -11,6 +11,7 @@
 pub mod areas;
 pub mod audit;
 pub mod banks;
+pub mod beside;
 pub mod ceil;
 pub mod check;
 pub mod deck;

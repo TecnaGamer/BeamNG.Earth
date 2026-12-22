@@ -23,6 +23,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 pub const PIN_PARAMS: usize = 3;
+const FLAT_EDGE_M: f64 = 2.0;       // m past the road's edge its raised ground is back to the slope under it
 
 pub struct Pin {
     pub xy: Vec<[f64; 2]>,
@@ -31,6 +32,7 @@ pub struct Pin {
     pub w: Vec<f64>,
     pub sh: Vec<f64>,       // (its share along it: 1 at its abutment, less away from it, 523)
     pub half: f64,
+    pub flat: Vec<f64>,     // (per knot, or empty: 0) 1 where the ground takes the road's height over its whole width
     pub lo: [f64; 2],
     pub hi: [f64; 2],
 }
@@ -48,7 +50,7 @@ pub fn pin(xy: Vec<[f64; 2]>, dz: Vec<f64>, h: Vec<f64>, w: Vec<f64>, sh: Vec<f6
             }
         }
     }
-    Pin { xy, dz, h, w, sh, half, lo, hi }
+    Pin { xy, dz, h, w, sh, half, flat: Vec::new(), lo, hi }
 }
 
 fn smooth(f: f64) -> f64 {
@@ -68,7 +70,7 @@ pub fn field_core(pts: &[[f64; 2]], z: &[f64], pins: &[Pin], prm: &[f64]) -> Vec
                 continue;
             }
             let m = q.xy.len();
-            let (mut best, mut bdz, mut bh, mut bw, mut bs) = (f64::INFINITY, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            let (mut best, mut bdz, mut bh, mut bw, mut bs, mut bf) = (f64::INFINITY, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
             for j in 0..m.saturating_sub(1) {
                 let (s0, s1) = (q.xy[j], q.xy[j + 1]);
                 let (ex, ey) = (s1[0] - s0[0], s1[1] - s0[1]);
@@ -82,6 +84,7 @@ pub fn field_core(pts: &[[f64; 2]], z: &[f64], pins: &[Pin], prm: &[f64]) -> Vec
                     bh = q.h[j] + t * (q.h[j + 1] - q.h[j]);
                     bw = q.w[j] + t * (q.w[j + 1] - q.w[j]);
                     bs = q.sh[j] + t * (q.sh[j + 1] - q.sh[j]);
+                    if !q.flat.is_empty() { bf = q.flat[j] + t * (q.flat[j + 1] - q.flat[j]); }
                 }
             }
             if !(best < reach) {
@@ -93,9 +96,15 @@ pub fn field_core(pts: &[[f64; 2]], z: &[f64], pins: &[Pin], prm: &[f64]) -> Vec
             // plausible crossfall away from the centre, and place the centre
             // at its target even between stations. Compare like lift datums.
             let residual = z[v] + prm.get(3).copied().unwrap_or(0.) - bh;
+            // (only over the road itself: past its edge a neighbour's lanes have a crossfall of their own)
+            let bf = bf.max(0.0).min(1.0) * smooth(1.0 - (best - q.half) / FLAT_EDGE_M);
             if prm.len() == 4 {
-                let crossfall = 0.08 * best;
+                // (raised to the road on ground that is a slope of its own (GitHub #514): what that slope has across
+                // the road is no crossfall. It left the raised ground 2 to 15 cm under the deck it leads onto)
+                let crossfall = 0.08 * best * (1.0 - bf);
                 bdz += residual.clamp(-crossfall, crossfall) - residual;
+            } else if bf > 0.0 {
+                bdz -= bf * residual;
             }
             let dh = residual.abs();
             let wg = if dh <= gate0 { 1.0 } else { smooth(1.0 - (dh - gate0) / (gate1 - gate0)) };
@@ -132,28 +141,32 @@ fn check_off(off: &[i64], n: usize) -> bool {
 }
 
 /// profile_pin_field(points (n, 2), their graded heights (n,), pin knots (m, 2), pin offsets, pin dz (m,), pin heights
-/// today (m,), pin fades (m,), pin shares (m,), pin half widths, params) -> the change per point (n,): see the module's notes.
+/// today (m,), pin fades (m,), pin shares (m,), pin half widths, params, flat (m,) or None) -> the change per point (n,):
+/// see the module's notes.
 #[pyfunction]
+#[pyo3(signature = (pxy, pz, qxy, qoff, qdz, qh, qw, qs, qhalf, params, qflat = None))]
 pub fn profile_pin_field<'py>(py: Python<'py>, pxy: PyReadonlyArray2<'py, f64>, pz: PyReadonlyArray1<'py, f64>,
                               qxy: PyReadonlyArray2<'py, f64>, qoff: Vec<i64>, qdz: PyReadonlyArray1<'py, f64>,
                               qh: PyReadonlyArray1<'py, f64>, qw: PyReadonlyArray1<'py, f64>, qs: PyReadonlyArray1<'py, f64>,
                               qhalf: Vec<f64>,
-                              params: Vec<f64>)
+                              params: Vec<f64>, qflat: Option<PyReadonlyArray1<'py, f64>>)
                               -> PyResult<Vec<f64>> {
     let (pxy, pz, qxy, qdz, qh, qw, qs) = (pxy.as_array(), pz.as_array(), qxy.as_array(), qdz.as_array(),
                                            qh.as_array(), qw.as_array(), qs.as_array());
     if pxy.ncols() != 2 || qxy.ncols() != 2 || pz.len() != pxy.nrows() || !check_off(&qoff, qxy.nrows())
         || qhalf.len() + 1 != qoff.len() || qdz.len() != qxy.nrows() || qh.len() != qxy.nrows() || qw.len() != qxy.nrows()
-        || qs.len() != qxy.nrows()
-        || !(PIN_PARAMS..=PIN_PARAMS + 1).contains(&params.len()) || !(params[0] > 0.0) || !(params[2] > params[1]) {
+        || qs.len() != qxy.nrows() || qflat.as_ref().is_some_and(|f| f.as_array().len() != qxy.nrows())
+        || !(PIN_PARAMS..=PIN_PARAMS + 2).contains(&params.len()) || !(params[0] > 0.0) || !(params[2] > params[1]) {
         return Err(PyValueError::new_err("profile_pin_field: bad shapes"));
     }
     let pts: Vec<[f64; 2]> = (0..pxy.nrows()).map(|k| [pxy[[k, 0]], pxy[[k, 1]]]).collect();
     let z: Vec<f64> = pz.iter().copied().collect();
     let pins: Vec<Pin> = (0..qhalf.len()).map(|i| {
         let r = qoff[i] as usize..qoff[i + 1] as usize;
-        pin(r.clone().map(|k| [qxy[[k, 0]], qxy[[k, 1]]]).collect(), r.clone().map(|k| qdz[k]).collect(),
-            r.clone().map(|k| qh[k]).collect(), r.clone().map(|k| qw[k]).collect(), r.map(|k| qs[k]).collect(), qhalf[i])
+        // (params: a fourth, the points' datum against the pins', asks for the robust solve's crossfall; a fifth: only that)
+        let flat = qflat.as_ref().map(|f| r.clone().map(|k| f.as_array()[k]).collect()).unwrap_or_default();
+        Pin { flat, ..pin(r.clone().map(|k| [qxy[[k, 0]], qxy[[k, 1]]]).collect(), r.clone().map(|k| qdz[k]).collect(),
+            r.clone().map(|k| qh[k]).collect(), r.clone().map(|k| qw[k]).collect(), r.map(|k| qs[k]).collect(), qhalf[i]) }
     }).collect();
     Ok(py.detach(|| field_core(&pts, &z, &pins, &params)))
 }
@@ -175,6 +188,24 @@ mod tests {
         assert_eq!(got[2], 0.0);                       // (past it)
         assert_eq!(got[3], 0.0);                       // (a road 7 m over the approach: its own)
         assert!(got[4] > 0.0 && got[4] < 2.0);         // (behind the first knot, under the deck end: tapered)
+    }
+
+    #[test]
+    fn a_raised_approach_is_level_across() {
+        // (the ground under it falls 7 % across: the road's height kept as crossfall, or, raised, level)
+        let mut q = pin(vec![[0.0, 0.0], [100.0, 0.0]], vec![5.0, 5.0], vec![10.0, 10.0], vec![1.0, 1.0], vec![1.0, 1.0], 8.0);
+        let (pts, z) = ([[50.0, 6.0], [50.0, -6.0]], [9.58, 10.42]);
+        let got = field_core(&pts, &z, &[pin(q.xy.clone(), q.dz.clone(), q.h.clone(), q.w.clone(), q.sh.clone(), 8.0)], &[12.0, 1.0, 3.0, 0.0]);
+        assert!((z[0] + got[0] - 14.58).abs() < 1e-9 && (z[1] + got[1] - 15.42).abs() < 1e-9);
+        q.flat = vec![1.0, 1.0];
+        let got = field_core(&pts, &z, &[q], &[12.0, 1.0, 3.0, 0.0]);
+        assert!((z[0] + got[0] - 15.0).abs() < 1e-9 && (z[1] + got[1] - 15.0).abs() < 1e-9);
+        // (a road beside it, 2 m and more past its edge, is moved as without it)
+        let mut b = pin(vec![[0.0, 0.0], [100.0, 0.0]], vec![5.0, 5.0], vec![10.0, 10.0], vec![1.0, 1.0], vec![1.0, 1.0], 8.0);
+        let far = |b: &[Pin]| field_core(&[[50.0, 10.5]], &[9.3], b, &[12.0, 1.0, 3.0, 0.0, 0.0])[0];
+        let plain = far(std::slice::from_ref(&b));
+        b.flat = vec![1.0, 1.0];
+        assert_eq!(far(&[b]), plain);
     }
 
     #[test]

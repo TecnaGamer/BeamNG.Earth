@@ -542,6 +542,23 @@ pub fn roadsys_end_lifts<'py>(py: Python<'py>, parts: Vec<(PyReadonlyArray2<'py,
     Ok(got.into_iter().map(|v| PyArray1::from_vec(py, v)).collect())
 }
 
+/// (GitHub #514) The lifts of a chain's parts with the decks that run side by side brought together (native/roadsys
+/// beside.rs): parts [(points (n, 2), heights before the lifts (n,), half width, lifts (n,), stations of its floors)],
+/// free [(its first end stands on an abutment, its last)] -> the lifts per part.
+#[pyfunction]
+pub fn roadsys_couple_lifts<'py>(py: Python<'py>, parts: Vec<(PyReadonlyArray2<'py, f64>, PyReadonlyArray1<'py, f64>, f64, PyReadonlyArray1<'py, f64>, Vec<f64>)>,
+                                 free: Vec<(bool, bool)>) -> PyResult<Vec<Bound<'py, PyArray1<f64>>>> {
+    if free.len() != parts.len() { return Err(PyValueError::new_err("roadsys_couple_lifts: one pair of ends per part")); }
+    let mut pp = Vec::with_capacity(parts.len());
+    for (p, z, half, lift, holds) in &parts {
+        let (p, z, lift) = (p.as_array(), z.as_slice()?, lift.as_slice()?);
+        if p.ncols() != 2 || p.nrows() != z.len() || z.len() != lift.len() { return Err(PyValueError::new_err("roadsys_couple_lifts: inconsistent part")); }
+        pp.push(roadsys::beside::Deck { pts: (0..p.nrows()).map(|i| [p[[i, 0]], p[[i, 1]]]).collect(), z: z.to_vec(), half: *half, lift: lift.to_vec(), holds: holds.clone() });
+    }
+    let got = py.detach(|| roadsys::beside::couple(&pp, &free));
+    Ok(got.into_iter().map(|v| PyArray1::from_vec(py, v)).collect())
+}
+
 /// (643, M5 round 8) The ends a short chain keeps at its profile's heights (native/roadsys endmatch.rs kept_ends): parts
 /// [(points (n, 2), heights (n,))], ends [(ground past its first end, past its last end)], runs [(m its approach is free
 /// there, ...)] (NaN: not read), grades, speeds (m/s; per part: its class's), prm (short_m, dz_m, ramp_min_m, clear_m, ride_a) -> per part
@@ -991,6 +1008,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadsys_blend, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_deck_depth, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_end_lifts, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_couple_lifts, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_kept_ends, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_approach_run, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_ramp_dz, m)?)?;

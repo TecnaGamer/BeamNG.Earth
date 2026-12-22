@@ -1384,6 +1384,13 @@ def chain_heights(store, comp, parts, ground_ll=None):
         lift_args = [plist, [(float(gu[2 * i]), float(gu[2 * i + 1])) for i in range(len(ks))], float("inf"),
                      float("inf"), holds]
         lifts = fast._ef.roadsys_end_lifts(*lift_args, *([gives] if any(map(any, gives)) else []))
+        if len(ks) > 1 and hasattr(fast._ef, "roadsys_couple_lifts"):
+            # (BNE_ROADSYS 19: decks side by side take their lifts together, native/roadsys beside.rs)
+            hw = {k: h for k, _xy, h in others}
+            lifts = fast._ef.roadsys_couple_lifts(
+                [(xy, z, float(hw[k]), np.asarray(lf, np.float64), h) for k, (xy, z), lf, h in
+                 zip(ks, plist, lifts, holds)],
+                [(not on_deck[2 * i], not on_deck[2 * i + 1]) for i in range(len(ks))])
         for k, lf in zip(ks, lifts):
             out[k] = np.asarray(out[k], np.float64) + np.round(np.asarray(lf, np.float64), 4)
     if bad:
@@ -1569,7 +1576,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
         dz = (1.0 - hand) * low * np.minimum(d0, 0.0) + fill * np.maximum(d0, 0.0)
         if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:
             continue
-        pins.append((pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share))
+        pins.append((pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share) + ((fill,) if fill.any() else ()))
     return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m)
 
 
