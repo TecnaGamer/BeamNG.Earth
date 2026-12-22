@@ -4413,12 +4413,26 @@ def _in_median(c, roads_xy):
     return False
 
 
+def _decks_wide(bridges_xy):
+    """The lines of bridges_xy with a half-width (bridge_lines' road decks), a RoadLines; none from a plain list (a
+    footbridge's line alone would drop whatever stands within ML_ROAD_M of it)."""
+    out = RoadLines()
+    for ln, h in zip(bridges_xy, getattr(bridges_xy, "half", None) or []):
+        if h is not None:
+            out.append(ln)
+            out.half.append(h)
+    return out
+
+
 def _ml_false(ring, bridges_xy, water_xy, roads_xy=None):
     """A machine-learned footprint (Microsoft's, Google's) that is a bridge deck, a boat or a vehicle: a road bridge
     runs through it, its centre lies on mapped water (Tower Bridge's river: barges as brick buildings, 2026-10-18), on
     a public road's lanes (_on_lanes: a lorry on a Norwegian trunk road stood as a white building over the lanes,
-    GitHub #2; one in I-280's fast lane, ML_ROAD_EDGE_M) or in a dual carriageway's median (_in_median, GitHub #90)."""
-    if bridges_xy and road_through(ring, bridges_xy) >= ML_BRIDGE_M:
+    GitHub #2; one in I-280's fast lane, ML_ROAD_EDGE_M) or in a dual carriageway's median (_in_median, GitHub #90).
+    On a road bridge the lanes count too: a lorry in a 3-lane flyover's outer lane clears its centre line by a metre,
+    and road_lines holds only the roads' ground parts (GitHub #1709, NH34 at Sikandarabad)."""
+    if bridges_xy and (road_through(ring, bridges_xy) >= ML_BRIDGE_M
+                       or _on_lanes(ring.mean(0), _decks_wide(bridges_xy))):
         return True
     if roads_xy and (_on_lanes(ring.mean(0), roads_xy) or _in_median(ring.mean(0), roads_xy)):
         return True
@@ -4517,16 +4531,21 @@ def way_lines(frame, road_layers, x0, y0, margin=ML_FAR_FROM_WAY_M + 20.0, size=
 
 
 def bridge_lines(frame, road_layers, x0, y0, margin=50.0, size=256.0):
-    """Polylines (k, 2) relative to (x0, y0) of the road bridges near the tile (their bridge ranges)."""
+    """Polylines (k, 2) relative to (x0, y0) of the road bridges near the tile (their bridge ranges), a RoadLines: .half
+    the deck's half-width of a public road's or a racetrack's bridge (ML_ROAD_CLASSES), None for the others (a
+    footbridge): _ml_false's on-the-lanes test on a deck (GitHub #1709)."""
     import roads as roadsmod
-    out = []
+    out = RoadLines()
     for f in road_layers:
         if f is None or len(f.kind) == 0:
             continue
         bs = roadsmod.bridge_specs(f)
+        cls = f.attrs.get("class")
         for i in range(len(f.kind)):
             if bs[i] is None:
                 continue
+            w = float(bs[i].width)      # (the deck's width; only a public road's or a racetrack's: ML_ROAD_CLASSES)
+            half = w / 2 if cls is not None and str(cls[i]) in ML_ROAD_CLASSES and np.isfinite(w) and w > 0 else None
             for ring in roadsmod.bridge_parts(f, i):
                 e, n = mapgeom.enu_xy(f, frame, ring)
                 xy = np.stack([e - x0, n - y0], 1)
@@ -4534,6 +4553,7 @@ def bridge_lines(frame, road_layers, x0, y0, margin=50.0, size=256.0):
                         xy[:, 1].max() < -margin or xy[:, 1].min() > size + margin:
                     continue
                 out.append(xy)
+                out.half.append(half)
     return out
 
 
