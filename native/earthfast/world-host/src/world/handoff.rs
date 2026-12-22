@@ -62,7 +62,7 @@ impl Client {
             Change::Initial
         };
         // A ready preparation remains pinned right up to this handoff.
-        self.active = Some(aid);
+        self.previous = self.active.replace(aid);
         self.blocks.reset(first.map(|(center, _)| center));
         self.preparations.commit_unpin(aid);
         change

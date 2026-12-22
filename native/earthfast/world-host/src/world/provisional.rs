@@ -106,7 +106,7 @@ impl Terrain {
         heightmap: String,
         ter: String,
     ) -> Result<Self, Error> {
-        if plan.view || !(plan.teleport || plan.carback) {
+        if plan.view || !(plan.teleport || plan.carback || plan.rebase) {
             return Err(Error::UnsupportedRequest);
         }
         Self::revision(
@@ -193,7 +193,7 @@ impl Terrain {
         koppen: Option<u8>,
     ) -> Result<Box<RawValue>, Error> {
         if plan.view
-            || !(plan.teleport || plan.carback)
+            || !(plan.teleport || plan.carback || plan.rebase)
             || plan.center != (self.cx, self.cy)
             || self.source != Source::anchor(plan)
         {
@@ -289,9 +289,9 @@ impl Serialize for Ready<'_> {
         out.serialize_entry("groundZ", &self.terrain.0.ground_z)?;
         out.serialize_entry("floorZ", &())?;
         out.serialize_entry("terrain", &self.terrain)?;
-        // Returning from the map restores the saved block. The offline
-        // backend has no graded replacement to wait for on this path.
-        out.serialize_entry("provisional", &!self.plan.carback)?;
+        // Ordinary driving rebases and returns to the car install a
+        // complete raw block. Far jumps use the teleport protocol.
+        out.serialize_entry("provisional", &(self.plan.teleport && !self.plan.carback))?;
         if let Some((x, y)) = self.plan.place {
             out.serialize_entry("px", &x)?;
             out.serialize_entry("py", &y)?;

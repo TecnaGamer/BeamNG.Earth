@@ -25,6 +25,8 @@ pub struct Plan {
     pub view: bool,
     pub declared: bool,
     pub carback: bool,
+    /// A normal driving rebase or a resync after a transport change.
+    pub rebase: bool,
     pub teleport: bool,
 }
 
@@ -80,6 +82,7 @@ fn coordinates(msg: &Message, grid: f64, old: Option<(&Frame, (f64, f64))>) -> O
         view,
         declared,
         carback: old.is_some() && purpose == Some("carback"),
+        rebase: old.is_some() && matches!(purpose, Some("rebase" | "resync")),
         teleport,
     })
 }
@@ -202,6 +205,21 @@ mod tests {
         let a = parse(msg.as_object().unwrap(), 256., None).unwrap();
         assert_eq!((a.lat, a.lon), (0., 1.));
         assert_eq!(a.center, (0., -256.));
+    }
+
+    #[test]
+    fn rebase_uses_current_player_focus_and_resync_can_be_a_first_join() {
+        let frame = Frame::new(0., 0., 0.);
+        for purpose in ["rebase", "resync"] {
+            let msg = json!({"lat":0.,"lon":0.25,"purpose":purpose});
+            let msg = msg.as_object().unwrap();
+            let plan = parse(msg, 256., Some((&frame, (16500., 0.)))).unwrap();
+            assert!(plan.rebase && !plan.teleport);
+            let distant = parse(msg, 256., Some((&frame, (0., 0.)))).unwrap();
+            assert!(distant.rebase && distant.teleport);
+            let first = parse(msg, 256., None).unwrap();
+            assert!(!first.rebase && first.teleport);
+        }
     }
 
     #[test]

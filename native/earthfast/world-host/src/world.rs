@@ -7,6 +7,7 @@ mod follow;
 pub mod handoff;
 pub mod maintenance;
 mod notices;
+mod pose;
 pub mod preparations;
 pub mod prepare;
 pub mod provisional;
@@ -64,6 +65,10 @@ pub struct Client {
     pub network_note: String,
     pub last_status: String,
     pub active: Option<u64>,
+    /// Last frame replaced on this connection. A delayed pose can still
+    /// arrive in its coordinates while the game applies the new frame.
+    pub previous: Option<u64>,
+    pub player_z: f64,
     blocks: follow::Blocks,
     pub view: handoff::View,
     pub preparations: preparations::Preparations,
@@ -254,6 +259,7 @@ impl<B: Backend> Service for World<B> {
                         let paths = self.resources.terrain.close(token);
                         c.unloaded = true;
                         c.active = None;
+                        c.previous = None;
                         c.blocks.reset(None);
                         c.preparations.close();
                         self.backend.unloaded(id);

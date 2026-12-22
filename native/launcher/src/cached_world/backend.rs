@@ -33,6 +33,36 @@ fn refuse(r: &Request<'_>, reason: &str) {
 }
 
 impl Cached {
+    fn activate_pending(&mut self, r: &mut Request<'_>) {
+        // Never adopt a globally published frame on another driver's socket.
+        // The only candidate is the latest ready reply sent to this client.
+        let Some(first) = self.awaiting.get(&r.id) else {
+            return;
+        };
+        if r.msg.get("anchorId").and_then(Value::as_f64) != Some(first.aid as f64) {
+            return;
+        }
+        if r.kind == "pose" && !Client::can_adopt_pose(r.msg) {
+            return;
+        }
+        if r.kind == "commit_terrain"
+            && (first.center.is_none() || r.commit_center(&self.info) != first.center)
+        {
+            return;
+        }
+        let half = f64::from(self.info.block) * self.info.square * 0.5;
+        let first_block = first
+            .center
+            .map(|(x, y)| ((x, y), (x - half, y - half, x + half, y + half)));
+        r.client.activate(
+            &r.resources.anchors,
+            first.aid,
+            first_block,
+            &mut Vec::<(u64, (), _)>::new(),
+        );
+        self.awaiting.remove(&r.id);
+    }
+
     fn has_room(&self, r: &Request<'_>) -> bool {
         let jobs = self.pool.pending() + self.blocked.len();
         jobs < self.capacity
@@ -80,7 +110,23 @@ impl Backend for Cached {
                     r.refuse_follow("invalid request or inactive terrain anchor");
                 }
             }
-            "commit_terrain" => r.commit_follow(&self.info),
+            "commit_terrain" => {
+                self.activate_pending(&mut r);
+                r.commit_follow(&self.info);
+            }
+            "pose" => {
+                self.activate_pending(&mut r);
+                let Some(aid) = r.msg.get("anchorId").and_then(Value::as_f64) else {
+                    return;
+                };
+                if [r.client.active, r.client.previous]
+                    .into_iter()
+                    .flatten()
+                    .any(|id| aid == id as f64)
+                {
+                    r.client.update_pose(&r.resources.anchors, r.msg);
+                }
+            }
             "prepare_anchor" => {
                 // New requests supersede the previous uncommitted result,
                 // including when the replacement is malformed or refused.
@@ -123,26 +169,7 @@ impl Backend for Cached {
                     "cached terrain requires a supported ticketed request, an available worker and free terrain file capacity",
                 );
             }
-            "commit_anchor" => {
-                let aid = r.msg.get("anchorId").and_then(Value::as_f64);
-                let Some(first) = self.awaiting.get(&r.id) else {
-                    return;
-                };
-                if aid != Some(first.aid as f64) {
-                    return;
-                }
-                let half = f64::from(self.info.block) * self.info.square * 0.5;
-                let first_block = first
-                    .center
-                    .map(|(x, y)| ((x, y), (x - half, y - half, x + half, y + half)));
-                r.client.activate(
-                    &r.resources.anchors,
-                    first.aid,
-                    first_block,
-                    &mut Vec::<(u64, (), _)>::new(),
-                );
-                self.awaiting.remove(&r.id);
-            }
+            "commit_anchor" => self.activate_pending(&mut r),
             _ => {}
         }
     }

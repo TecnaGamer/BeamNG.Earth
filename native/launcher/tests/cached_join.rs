@@ -542,3 +542,66 @@ fn adjacent_terrain_is_ticketed_only_for_the_active_driver() {
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     stop(&mut server);
 }
+
+#[test]
+fn pose_and_terrain_commit_adopt_only_the_drivers_pending_frames() {
+    fn follow(s: &mut TcpStream, id: u64, aid: u64, expected: &str) -> Value {
+        send(
+            s,
+            json!({"type":"prepare_terrain","requestId":id,"anchorId":aid,"cx":512,"cy":0}),
+        );
+        let reply = receive(s, expected);
+        assert_eq!(reply["requestId"], id);
+        assert_eq!(reply["anchorId"], aid);
+        reply
+    }
+
+    let root = fixture();
+    let (mut server, port, sid) = launch(&root.0);
+    let dir = root.0.join("game/temp/beamngEarth").join(&sid);
+    let mut driver = connect(port);
+    let lease = hello(&mut driver, &sid);
+    let first = prepare(&mut driver, 30, "", 0., "anchor_ready");
+    assert_eq!(first["anchorId"], 1);
+    assert_eq!(first["terrain"]["terrainTicket"], 1);
+
+    // No commit_anchor. Only the client that prepared this frame can adopt it.
+    let pose = json!({"type":"pose","anchorId":1,"x":0.,"y":0.,"z":1500.,"vx":0.,"vy":0.,
+        "lat":0.,"lon":0.,"speed":0.,"follow":true});
+    let mut other = connect(port);
+    assert_ne!(hello(&mut other, &sid), lease);
+    send(&mut other, pose.clone());
+    follow(&mut other, 31, 1, "terrain_error");
+
+    send(&mut driver, pose.clone());
+    let next = prepare(&mut driver, 32, "rebase", 0.002, "anchor_ready");
+    assert_eq!(next["anchorId"], 2);
+    assert_eq!(next["provisional"], false);
+    assert_eq!(next["terrain"]["terrainTicket"], 2);
+    assert_eq!(next["terrain"]["cx"], 0.);
+    assert_eq!(next["terrain"]["cy"], 0.);
+
+    // The game may confirm the installed terrain before the next pose arrives.
+    // A queued pose from the old frame must leave the new frame active.
+    let installed = json!({"type":"commit_terrain","anchorId":2,"cx":0,"cy":0});
+    send(&mut other, installed.clone());
+    follow(&mut other, 33, 2, "terrain_error");
+    send(&mut driver, installed);
+    send(&mut driver, pose);
+    follow(&mut driver, 34, 1, "terrain_error");
+    let moved = follow(&mut driver, 35, 2, "terrain_ready");
+    assert_eq!(moved["terrainTicket"], 3);
+    assert_eq!(moved["cx"], 512.);
+    assert_eq!(moved["cy"], 0.);
+    assert_eq!(
+        moved["ter"],
+        format!("/temp/beamngEarth/{sid}/hm_2_512_0_2.ter")
+    );
+
+    for (ticket, stem) in [(1, "hm_1_0_0_0"), (2, "hm_2_0_0_1"), (3, "hm_2_512_0_2")] {
+        let paths = ["png", "ter"].map(|ext| dir.join(format!("{stem}.{ext}")));
+        assert!(paths.iter().all(|p| p.is_file()));
+        release(&mut driver, ticket, &paths);
+    }
+    stop(&mut server);
+}

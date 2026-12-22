@@ -37,7 +37,9 @@ The server prints the actual bound port and unique session directory after start
 
 After commit, the active driver can request another block on the same frame with `prepare_terrain`. A successful `terrain_ready` carries its own ticket. Send `commit_terrain` when the block is installed and release each ticket when the game no longer needs those files. Follow requests reuse the anchor survey, share the same workers and are limited to the active driveable frame. View-only frames have no physics terrain.
 
-This mode does not provide pose-based rebases, refinement, map streaming, live providers, settings restarts, full multiplayer or distribution packaging. It does not claim the other services enabled by the general-purpose CLI defaults. Without the feature and an explicit pinned mirror the launcher retains its original behavior.
+Player poses update position, velocity and the camera target. A pose or matching terrain commit can acknowledge the most recent frame prepared for that connection. Delayed poses from the immediately previous frame are projected into the current one while it remains available. A driving rebase or resync can use a new frame without a teleport when the destination is near the player.
+
+This mode does not provide refinement, map streaming, live providers, settings restarts, full multiplayer or distribution packaging. It does not claim the other services enabled by the general-purpose CLI defaults. Without the feature and an explicit pinned mirror the launcher retains its original behavior.
 
 ## Default behavior
 

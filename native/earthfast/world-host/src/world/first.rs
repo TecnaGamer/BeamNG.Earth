@@ -71,7 +71,7 @@ impl Request<'_> {
 
     /// Call only when the backend accepts an unpainted, ungraded first
     /// revision. None leaves the request to the normal validation and
-    /// provider path, including legacy clients and nearby graded rebases.
+    /// provider path, including legacy clients and unsupported purposes.
     /// Route views with an active car through try_map_view first. Without
     /// a car, even opening the map needs the initial terrain block.
     pub fn begin_raw_first(
@@ -95,9 +95,7 @@ impl Request<'_> {
         let Ok(plan) = prepare::parse(self.msg, side / 8., frame) else {
             return Ok(None);
         };
-        // An implicit distance-based jump needs live pose tracking.
-        // An explicit teleport or return from the map supplies a destination.
-        if old.is_some() && !plan.declared && !plan.carback {
+        if old.is_some() && !(plan.declared || plan.carback || plan.rebase) {
             return Ok(None);
         }
         self.progress(&plan.request_id)?;

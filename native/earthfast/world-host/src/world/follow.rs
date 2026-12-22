@@ -59,6 +59,19 @@ pub(super) fn failure(request: &Value, aid: &Value, error: &str) -> Box<RawValue
 }
 
 impl Request<'_> {
+    /// A terrain commit may also acknowledge a new anchor. Confirm
+    /// both coordinates before changing the active frame.
+    pub fn commit_center(&self, world: &super::Description) -> Option<Center> {
+        if self.kind != "commit_terrain" {
+            return None;
+        }
+        let grid = f64::from(world.block) * world.square / 8.;
+        Some((
+            snap(self.msg.get("cx")?, grid)?,
+            snap(self.msg.get("cy")?, grid)?,
+        ))
+    }
+
     pub(super) fn follow_target(&self, grid: f64) -> Option<(u64, Center)> {
         let id = self.client.active?;
         if self.client.unloaded
