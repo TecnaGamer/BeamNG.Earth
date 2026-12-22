@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Side tunnels that branch off the middle of another tunnel (an exit from a gallery, a road into a cavern) should now leave it at its road's height, instead of climbing up through the hill to the ground above. This should help at the way out above Göschenen and in Tromsø's tunnels. Measured offline; not seen in a game yet (GitHub #1461, #1160).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

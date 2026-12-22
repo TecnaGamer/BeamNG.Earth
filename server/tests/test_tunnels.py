@@ -1138,6 +1138,27 @@ class ChainPins(unittest.TestCase):
         with mock.patch.object(roads, "CHAIN_PINS", False):
             self.assertEqual(t._chain_pins(sorted(pool), pool, ground), {})
 
+    def test_a_branch_meets_the_middle_of_a_tunnel_at_its_floor(self):
+        # (the side exit of the gallery above Goeschenen, GitHub #1461: no part of the tunnel ends where it leaves)
+        t = self._profiles()
+        t.ends = t.raw
+        trunk, side = Spec(8.0, "paved", False, "trunk"), Spec(4.0, "paved", False, "service")
+        a = line(0.0, 1000.0)
+        y = np.arange(0.0, 300.1, 4.0)
+        b = np.c_[np.full(len(y), 400.0), y]            # (from the tunnel's middle to a closed end in the hill)
+        c = np.c_[np.full(len(y), 600.0), -y]           # (and one on to a road outside)
+        pool = {("A", 0): (trunk, a, 8.6, -1.0, len(a), ""), ("B", 0): (side, b, 4.0, -1.0, len(b), ""),
+                ("C", 0): (side, c, 4.0, -1.0, len(c), "")}
+        ground = {("R1", "g"): [line(-60.0, 0.0)], ("R2", "g"): [line(1000.0, 1060.0)],
+                  ("R3", "g"): [np.c_[np.full(16, 600.0), np.linspace(-300.0, -360.0, 16)]]}
+        pins = t._chain_pins(sorted(pool), pool, ground)
+        self.assertTrue(np.isnan(pins[("A", 0)]).all(), "the tunnel itself keeps its portals")
+        self.assertAlmostEqual(pins[("B", 0)][0], 104.0, delta=0.1)
+        self.assertAlmostEqual(pins[("C", 0)][0], 106.0, delta=0.1)
+        self.assertTrue(np.isnan(pins[("C", 0)][1]), "a portal keeps its own ground")
+        nk, _, crossing = t._chain_edges(pool, ground)
+        self.assertEqual({k for k in crossing if crossing[k]}, set(pool), "solved as one network")
+
     def test_a_part_alone_keeps_its_ends(self):
         t = self._profiles()
         trunk = Spec(8.0, "paved", False, "trunk")

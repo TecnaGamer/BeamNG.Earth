@@ -1,0 +1,166 @@
+//! roads.TunnelProfiles: where a tunnel's end lies on another tunnel's line, between that one's own ends.
+//!
+//! The map joins a side exit, a ramp or a cavern's road to the middle of the road it branches from: no end of that road
+//! is there, so the end looked like a portal and its floor climbed out of the hill to the ground over it (4.4 m over
+//! the road it joins above Goeschenen, GitHub #1461 #1160). Comparisons, IEEE products, sums and sqrt only, no hash
+//! order: the same on every machine.
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1};
+use pyo3::prelude::*;
+
+/// Per part its two ends (start, end): the part whose line it lies on within tol, the segment and the share of it, or
+/// None. xy flat [x0, y0, ...], starts n + 1 offsets, road per part its road's number: a road's own parts are no
+/// branches of each other. Not where the end lies within `ends` of an end of that part: those are joined there already.
+/// The nearest line, the first of equals; none between two parts that end on each other.
+pub fn side_joins(xy: &[f64], starts: &[usize], road: &[i64], tol: f64, ends: f64) -> Vec<Option<(usize, usize, f64)>> {
+    let n = starts.len().saturating_sub(1);
+    let at = |i: usize| [xy[2 * i], xy[2 * i + 1]];
+    let gap2 = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]);
+    let boxes: Vec<[f64; 4]> = (0..n).map(|k| (starts[k]..starts[k + 1]).map(at)
+        .fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+              |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])).collect();
+    let mut out: Vec<Option<(usize, usize, f64)>> = vec![None; 2 * n];
+    for k in 0..n {
+        if starts[k + 1] < starts[k] + 2 {
+            continue;
+        }
+        for (e, i) in [starts[k], starts[k + 1] - 1].into_iter().enumerate() {
+            let p = at(i);
+            let mut best = tol * tol;
+            for j in 0..n {
+                let (a, b) = (starts[j], starts[j + 1]);
+                let q = &boxes[j];
+                if road[j] == road[k] || b < a + 2 || p[0] < q[0] - tol || p[1] < q[1] - tol || p[0] > q[2] + tol || p[1] > q[3] + tol
+                    || gap2(p, at(a)) <= ends * ends || gap2(p, at(b - 1)) <= ends * ends {
+                    continue;
+                }
+                for s in a..b - 1 {
+                    let (u, v) = (at(s), at(s + 1));
+                    let (dx, dy) = (v[0] - u[0], v[1] - u[1]);
+                    let l2 = dx * dx + dy * dy;
+                    let t = if l2 > 0.0 { (((p[0] - u[0]) * dx + (p[1] - u[1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                    let d2 = gap2(p, [u[0] + t * dx, u[1] + t * dy]);
+                    if d2 < best {
+                        best = d2;
+                        out[2 * k + e] = Some((j, s - a, t));
+                    }
+                }
+            }
+        }
+    }
+    // (two that each end on the other's line run past one another, merging: neither is the other's branch, and each
+    // waited for the other's floor: Perth's Northbridge Tunnel ramps)
+    let joins = |k: usize, j: usize| (0..2).any(|e| out[2 * k + e].is_some_and(|q| q.0 == j));
+    let both: Vec<usize> = (0..2 * n).filter(|&i| out[i].is_some_and(|q| joins(q.0, i / 2))).collect();
+    for i in both {
+        out[i] = None;
+    }
+    out
+}
+
+/// Per node of a network (edges ea[e]-eb[e]): does it lie between two portals, so that the network's own floor is known
+/// there without its branches? What is left once every end that is no portal is taken off, end after end, where two
+/// portals or more hold it.
+pub fn between(n: usize, ea: &[usize], eb: &[usize], portal: &[bool]) -> Vec<bool> {
+    let (mut left, mut there) = (vec![true; ea.len()], vec![true; n]);
+    loop {
+        let mut deg = vec![0usize; n];
+        for e in (0..ea.len()).filter(|&e| left[e]) {
+            deg[ea[e]] += 1;
+            deg[eb[e]] += 1;
+        }
+        let gone: Vec<usize> = (0..n).filter(|&k| there[k] && !portal[k] && deg[k] <= 1).collect();
+        if gone.is_empty() {
+            break;
+        }
+        for k in gone {
+            there[k] = false;
+        }
+        for e in 0..ea.len() {
+            left[e] = left[e] && there[ea[e]] && there[eb[e]];
+        }
+    }
+    // (the least node number over what is left connected)
+    let mut root: Vec<usize> = (0..n).collect();
+    let mut moved = true;
+    while moved {
+        moved = false;
+        for e in (0..ea.len()).filter(|&e| left[e]) {
+            let m = root[ea[e]].min(root[eb[e]]);
+            if root[ea[e]] != m || root[eb[e]] != m {
+                root[ea[e]] = m;
+                root[eb[e]] = m;
+                moved = true;
+            }
+        }
+    }
+    let mut held = vec![0usize; n];
+    for k in (0..n).filter(|&k| portal[k]) {
+        held[root[k]] += 1;
+    }
+    (0..n).map(|k| there[k] && held[root[k]] >= 2).collect()
+}
+
+/// between, as arrays.
+#[pyfunction]
+pub fn tunnel_nodes_between<'py>(py: Python<'py>, ea: PyReadonlyArray1<'py, i64>, eb: PyReadonlyArray1<'py, i64>,
+                                 portal: PyReadonlyArray1<'py, bool>) -> PyResult<Bound<'py, PyArray1<bool>>> {
+    let portal = portal.as_array().to_vec();
+    let n = portal.len();
+    let edge = |a: PyReadonlyArray1<'py, i64>| a.as_array().iter().map(|&v| usize::try_from(v).ok().filter(|&v| v < n)).collect();
+    match (edge(ea), edge(eb)) {
+        (Some::<Vec<usize>>(a), Some::<Vec<usize>>(b)) if a.len() == b.len() => Ok(between(n, &a, &b, &portal).into_pyarray(py)),
+        _ => Err(pyo3::exceptions::PyValueError::new_err("tunnel_nodes_between: an edge past the nodes")),
+    }
+}
+
+/// side_joins as (2 n, 3): (the part, the segment of its line, the share of it), -1 where the end lies on none.
+#[pyfunction]
+pub fn tunnel_side_joins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
+                              road: PyReadonlyArray1<'py, i64>, tol: f64, ends: f64) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let (xy, st, road) = (xy.as_array().to_vec(), starts.as_array().to_vec(), road.as_array().to_vec());
+    let bad = st.is_empty() || st[0] < 0 || st.windows(2).any(|w| w[1] < w[0]) || 2 * st[st.len() - 1] as usize > xy.len()
+        || road.len() + 1 != st.len();
+    if bad {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_side_joins: the parts' offsets do not fit"));
+    }
+    let st: Vec<usize> = st.into_iter().map(|v| v as usize).collect();
+    let got = side_joins(&xy, &st, &road, tol, ends);
+    let flat = got.iter().flat_map(|q| q.map_or([-1.0, -1.0, -1.0], |(j, s, t)| [j as f64, s as f64, t])).collect();
+    Ok(numpy::ndarray::Array2::from_shape_vec((got.len(), 3), flat)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?.into_pyarray(py))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_branch_from_the_middle_is_a_join_and_a_shared_end_is_not() {
+        let xy = [0.0, 0.0, 50.0, 0.0, 100.0, 0.0,   70.0, 0.1, 70.0, 40.0,   100.0, 0.5, 130.0, 20.0,   20.0, 3.0, 20.0, 40.0];
+        let got = side_joins(&xy, &[0, 3, 5, 7, 9], &[0, 1, 2, 3], 0.5, 2.0);
+        let (j, s, t) = got[2].unwrap();
+        assert_eq!((j, s), (0, 1));
+        assert!((t - 0.4).abs() < 1e-12);
+        assert_eq!(got.iter().flatten().count(), 1);
+    }
+
+    #[test]
+    fn two_that_end_on_each_other_are_no_branches() {
+        let xy = [0.0, 0.0, 100.0, 0.0,   96.0, 0.2, 200.0, 0.0];
+        assert!(side_joins(&xy, &[0, 2, 4], &[0, 1], 0.5, 2.0).iter().all(|q| q.is_none()));
+    }
+
+    #[test]
+    fn only_what_two_portals_hold_is_known_without_the_branches() {
+        // 0 - 1 - 2 a tunnel, 1 - 3 - 4 a branch to a free end; 5 - 6 one portal and a free end; 7 = 8 a ring
+        let got = between(9, &[0, 1, 1, 3, 5, 7, 7], &[1, 2, 3, 4, 6, 8, 8],
+                          &[true, false, true, false, false, true, false, false, false]);
+        assert_eq!(got, [true, true, true, false, false, false, false, false, false]);
+    }
+
+    #[test]
+    fn a_roads_own_parts_are_not_its_branches() {
+        let xy = [0.0, 0.0, 100.0, 0.0, 50.0, 0.0, 50.0, 40.0];
+        assert!(side_joins(&xy, &[0, 2, 4], &[7, 7], 0.5, 2.0).iter().all(|q| q.is_none()));
+    }
+}

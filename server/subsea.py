@@ -388,13 +388,25 @@ def _one_solve(owner, chains, active, ends, ext, mid):
     return np.concatenate(floors), approaches, np.concatenate(olds)
 
 
+def _opened(parts, sequences):
+    """The chains, each ring of several parts (a chain back at its own start) as two that share both their ends. A ring
+    has no portal of its own, but the network it hangs on has: a ring of service roads (179 m) under the Domain left the
+    whole Sydney Harbour Tunnel out, a ring of bus lanes Boston's Ted Williams Tunnel. Pure."""
+    out = []
+    for seq in sequences:
+        (i, rev), (j, back) = seq[0], seq[-1]
+        ring = node(parts[i][1][-1 if rev else 0]) == node(parts[j][1][0 if back else -1])
+        out += [seq[:1], seq[1:]] if ring and len(seq) > 1 else [seq]
+    return out
+
+
 def _profiles(owner, comp, pool, roads_ground=None):
     """{part key: floor array} and actual wet-chain membership; None on an unsolved/missing-input bore."""
     if owner.water is None:
         return None
     keys = sorted(comp)
     parts = [(k, np.asarray(pool[k][1], np.float64)) for k in keys]
-    sequences = carriageways.chains(parts, tol=1e-6)
+    sequences = _opened(parts, carriageways.chains(parts, tol=1e-6))
     chains, locations, ends = [], {}, {}
     for seq in sequences:
         pieces, offset = [], 0.
