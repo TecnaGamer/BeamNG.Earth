@@ -237,6 +237,30 @@ mod bldclear;
 mod bnwt;
 mod cip;
 mod quality;
+
+// Source and packaged launcher, add-ons, radio and graphics settings.
+mod addon_registry;
+mod launchcli;
+mod launchflight;
+mod launchgeneration;
+mod launchhandoff;
+mod launchlocation;
+mod launchmp;
+mod launchnotice;
+mod launchprepare;
+mod launchprofile;
+mod launchpublish;
+mod launchroute;
+mod launchsequence;
+mod launchshutdown;
+mod launchstartup;
+mod launchupdate;
+mod launchworker;
+mod radio_controls;
+mod radio_directory;
+mod startsupervisor;
+mod worldgraphics;
+
 mod aerialcov;
 mod decisions;
 mod decslice;  // the decision archives' digests (tq567: decisions.canonical / slice_digest / dep_digest / ring)
@@ -7387,6 +7411,30 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // stage_claim, stage_wait, stage_release, stage_busy, stage_put, stage_get; server/plancache.py's stage_*,
     // grading._Planner._road_stage)
     stageshare::register(m)?;
+
+    // Source and packaged launcher, add-ons, radio and graphics settings.
+    addon_registry::register(m)?;
+    launchcli::register(m)?;
+    launchflight::register(m)?;
+    launchgeneration::register(m)?;
+    launchhandoff::register(m)?;
+    launchlocation::register(m)?;
+    launchmp::register(m)?;
+    launchnotice::register(m)?;
+    launchprepare::register(m)?;
+    launchprofile::register(m)?;
+    launchpublish::register(m)?;
+    launchroute::register(m)?;
+    launchsequence::register(m)?;
+    launchshutdown::register(m)?;
+    launchstartup::register(m)?;
+    launchupdate::register(m)?;
+    launchworker::register(m)?;
+    radio_controls::register(m)?;
+    radio_directory::register(m)?;
+    startsupervisor::register(m)?;
+    worldgraphics::register(m)?;
+
     // 293 (291 and 292 are other branches'): RoadReach.grow takes the driver's intent (intent_turn, intent_brake,
     // intent_s: server/reach.py intent())
     // 295 (on 293; 294 is the stage-sharing fix branch's; written as 288 on 285, then 291 on 290): a ground photo's
