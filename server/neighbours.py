@@ -82,6 +82,11 @@ def _map_only():
     return bool(roads.in_map_only() or getattr(_NEAR, "on", False))
 
 
+def in_map_neighbours():
+    """Whether this thread is in map_neighbours (#804: the decks reader's own layer planned, its neighbours the map's own)."""
+    return getattr(_NEAR, "on", False)
+
+
 def _layer_stale(f):
     import mapdata
     return mapdata._layer_stale(f)

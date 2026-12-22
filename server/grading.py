@@ -5007,6 +5007,10 @@ class _Planner:
         made whatever is planned (_deck_pack_cells)."""
         if not DECK_GROUND_ON or not len(z):
             return z
+        if roadsmod.in_map_only():
+            # (the 3D solve reads the elevation raw: the deck patches come from the cells planned so far, and its own
+            # under_decks handles the decks in the network; #852)
+            return z
         try:
             past = None
             if near:
@@ -5121,7 +5125,9 @@ class _Planner:
         (_decks_in), kept per cell set while every cell was read and none of them short of something (_near_pack asks
         for the same few sets all along). seen: as _decks_in's (nothing on a kept set's read: kept only clean)."""
         import revisit
-        mk = tuple(str(k) for k in keys)
+        # (the decks as this thread reads the roads, map_only: the 3D solve's read of a cell has the map's decks, the build's
+        # the solved ones too: one set kept for both gave each the other's, by whichever read first, #852)
+        mk = (roadsmod.in_map_only(), *(str(k) for k in keys))
         memo = self.__dict__.setdefault("_dg_near_cells", OrderedDict())
         with self.lock:
             if mk in memo:
