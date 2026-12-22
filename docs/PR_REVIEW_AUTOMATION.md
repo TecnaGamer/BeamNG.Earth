@@ -7,12 +7,19 @@ and `workflow_dispatch` needs the file there too. So a change to either file tak
 
 ## Sensitive paths (`sensitive-paths.yml`)
 
-- Runs when a PR (draft or not) is opened, reopened, pushed to or marked ready. No AI, no secrets.
-- Matches CI config, AI agent files, native code, binaries, archives, dependency lists, version numbers, the CDN switch,
-  self-update, telemetry and install, launch, build and hosting files. The list is fixed: new such scripts need a rule.
+- Runs when a PR (draft or not) is opened, reopened, pushed to, marked ready or moved to another base branch. No AI, no
+  secrets.
+- Matches CI config, AI agent and editor files (in any folder), native code, binaries, archives, dependency lists, version
+  numbers, the CDN switch, self-update, add-ons, telemetry, install, launch and hosting files, and the scripts that
+  `release.yml` and `quality.yml` run. Upper and lower case count as the same. The list is fixed: new such scripts need a
+  rule here, and in the AI review's copy of the list.
+- Not matched: the rest of the server, the mod and the tests, though the release's test gate and smoke tests run them too.
 - On a match: the `sensitive-paths` label and one comment, edited in place. Otherwise silent. If a later push no longer
-  matches, the label goes and the comment becomes a one-line note. Past 3,000 files it says not all were checked (a very long
-  comment can cut that note off).
+  matches, the label goes and the comment becomes a one-line note. A PR with more than 1,000 files is flagged as not
+  checked, without reading its file list: the request quota is shared by the whole repository.
+- **No label is not proof of a clean PR.** It means "nothing found" only if the `sensitive paths` run for the PR's current
+  commit succeeded. When the check fails (API error, rate limit), it retries, then tries to add the label and a "did not
+  finish" comment, but those can fail too. Re-run a failed run from the Actions tab; nothing re-runs it by itself.
 
 ## AI review (`ai-review.yml`)
 
@@ -21,35 +28,41 @@ and `workflow_dispatch` needs the file there too. So a change to either file tak
 | `ai-review` | Claude Sonnet 5.6 | $0.09 | $0.24 |
 | `ai-review-deep` | Claude Opus 5.6 | $0.18 | $0.48 |
 
-- Only a user with write or admin permission can start it: apply a label (triage is not enough), or use **Run workflow**
-  with the PR number, the full head commit SHA and, optionally, `deep` (Opus) or `force`.
-- The PR must be open, not a draft and still at that commit. A run is skipped, unless forced, only when the comment
-  now on the PR is for that commit and model: Sonnet, then Opus, then Sonnet again on one commit is three paid reviews. The label is then removed. One comment per PR, edited in place: "Automated review, not a verdict".
+- Only a person (no app or bot) with write or admin permission can start it: apply a label (triage is not
+  enough), or use **Run workflow** with the PR number, the full head commit SHA and, optionally, `deep` (Opus) or `force`.
+- The PR must be open, not a draft and still at that commit and base branch. A run is skipped, unless forced, only when
+  the comment now on the PR is for that commit and model: Sonnet, then Opus, then Sonnet again on one commit is three paid reviews. The label is then removed. One comment per PR, edited in place: "Automated review, not a verdict".
 - Sent: title, author, branches, commit, the description (first 4,000 characters), file names and patches (40,000
-  characters a file, 200,000 in all, file headers included). Vendored crates, `server/data/`, files without a patch and patches over budget are
-  only named (the first 200 of them). The same prompt and PR content
-  first go to the token-count endpoint. The model sees nothing else of the repo and has no tools.
+  characters a file, 200,000 bytes in all, file headers included). Vendored crates, `server/data/`, files without a patch
+  and patches over budget are only named. The same prompt and PR content first go to the token-count endpoint. The model
+  sees nothing else of the repo and has no tools.
+- The comment's header counts the files not sent and the files cut at the per-file limit; the list at the end names them
+  (up to 12,000 bytes, then a count). These numbers come from the workflow, not from the model.
+- A diff over the token limit gets no review and no comment: the reason is in the run's job summary.
 
 ## Security properties
 
 - No checkout, no PR code run, no third-party actions. PR content is read through the API and treated as data.
 - Only one step gets the API key, in a job with a read-only GitHub token; the jobs that write never see the key.
-- PR text is fenced with a random id. The answer is shown literally in a code block, with control and selected invisible
-  characters removed, mentions defused and the size capped. Bot comments are matched by author and a hidden marker.
+- PR text is fenced with a random id. The answer is shown literally in a code block, with control and invisible
+  characters replaced, mentions defused and the size capped. Bot comments are matched by author and a hidden marker.
 - A PR can still try to steer the model (prompt injection), so a review never replaces reading the diff.
 
 ## Cost and limits
 
 - Estimates come from recent PR sizes, not measurements (prices read 2026-12-21). Per review: 90,000 input tokens at most
   (counted first, or no paid call), 6,000 output tokens, one paid call, no retry. Cost goes to the run's job summary.
-- One review runs at a time and one can wait; a third replaces the waiting one (remove and re-apply its label).
+- One review runs at a time and one can wait; a third replaces the waiting one (request it again). Requests count only after
+  the permission check. Two requests for the same PR run one after the other.
 - The only monthly cap is a **$25 spend limit on a dedicated Claude Console workspace** that owns the API key.
 
 ## One-time setup
 
 In the Claude Console, create a workspace used for nothing else, set its monthly spend limit to $25 and create an API key
-in it. In the repo, add the Actions secret `ANTHROPIC_API_KEY` and variable `AI_REVIEW_ENABLED` = `true`, keep default
-workflow permissions read-only, do not let Actions create or approve PRs, and create these labels:
+in it. In the repo, create the environment `ai-review`, limit its deployment branches to `main`, and add
+`ANTHROPIC_API_KEY` as a secret **of that environment**, not of the repository (a repository secret can be read by a
+workflow pushed to any branch). Keep default workflow permissions read-only, do not let Actions create or approve PRs, and
+create these labels. Last, set the Actions variable `AI_REVIEW_ENABLED` = `true`.
 
 | Label | Colour | Description |
 |---|---|---|
@@ -73,8 +86,8 @@ may still be billed. The sensitive-path flag has no switch: disable its workflow
 ## Not yet verified
 
 Neither workflow has run on GitHub. To check: that its token can read a user's permission (if not, nothing runs), whether
-the job permissions are right, how the spend limit behaves when reached, when a running job sees a changed variable, and
-whether 6,000 output tokens are enough.
+the job permissions are right, that the `ai-review` environment gives the key to a label-started run, how the
+spend limit behaves when reached, when a running job sees a changed variable, and whether 6,000 output tokens are enough.
 
 ## Data sent to Anthropic
 
