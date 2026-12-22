@@ -30,8 +30,10 @@ const CACHE_BANDS: usize = 96;
 
 struct Run {
     ring: u32,
-    start: usize,
-    end: usize,
+    start: u32,
+    end: u32,
+    west: i32,
+    east: i32,
 }
 
 #[derive(Default)]
@@ -205,11 +207,21 @@ impl Map {
                 y = y.wrapping_add(i32::from_le_bytes(buf[4..].try_into().unwrap()));
                 b.points.push((x, y));
             }
-            b.runs.push(Run {
-                ring,
-                start,
-                end: b.points.len(),
-            });
+            let pts = &b.points[start..];
+            if pts.len() >= 2 {
+                let (west, east) = pts.iter().fold((i32::MAX, i32::MIN), |(lo, hi), p| {
+                    (lo.min(p.0), hi.max(p.0))
+                });
+                b.runs.push(Run {
+                    ring,
+                    start: start as u32,
+                    end: u32::try_from(b.points.len()).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "oversized country band")
+                    })?,
+                    west,
+                    east,
+                });
+            }
         }
         // Finish the decoder to check the end of the frame, including checksum.
         io::copy(&mut stream, &mut io::sink())?;
@@ -246,7 +258,19 @@ impl Map {
                 let x = (lon + 360. * ((self.ring_centre[i] - lon) / 360.).round()) * 1e6;
                 let mut odd = false;
                 for r in ring {
-                    for w in band.points[r.start..r.end].windows(2) {
+                    // A run wholly west of the ray contributes nothing.
+                    // Wholly east, internal vertices toggle twice so only
+                    // the endpoints matter. Use a microdegree margin to
+                    // preserve the original arithmetic at rounded edges.
+                    if x > f64::from(r.east) + 1. {
+                        continue;
+                    }
+                    let pts = &band.points[r.start as usize..r.end as usize];
+                    if x < f64::from(r.west) - 1. {
+                        odd ^= (f64::from(pts[0].1) > y) != (f64::from(pts[pts.len() - 1].1) > y);
+                        continue;
+                    }
+                    for w in pts.windows(2) {
                         let (y0, y1) = (f64::from(w[0].1), f64::from(w[1].1));
                         if (y0 > y) != (y1 > y) {
                             let (x0, x1) = (f64::from(w[0].0), f64::from(w[1].0));
