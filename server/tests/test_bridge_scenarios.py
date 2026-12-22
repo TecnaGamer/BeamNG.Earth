@@ -6,6 +6,7 @@ decks at the height of the road they continue. A bug found in a real place gets 
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -143,6 +144,17 @@ class LaneTaperScenarios(unittest.TestCase):
         self.assertEqual(list(roads.road_tapers(f))[:2], [(), ()], "across a junction: as real streets, no taper")
         f = chain([10.0, 16.0], classes=["primary", "secondary"])
         self.assertEqual(roads.road_tapers(f)[0], (), "another class: a junction, not the same road")
+
+    def test_v3_a_street_going_on_as_another_class_tapers(self):
+        import lanegraph
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            f = chain([10.0, 16.0], classes=["residential", "living_street"])
+            self.assertAlmostEqual(width_at(f, 0, 0.0), 13.0, delta=0.05)
+            self.assertAlmostEqual(width_at(f, 1, 0.0), 13.0, delta=0.05)
+            f = chain([10.0, 16.0], classes=["service", "residential"])
+            self.assertEqual(list(roads.road_tapers(f)), [(), ()], "a driveway at a street's end")
+            f = chain([10.0, 16.0], classes=["primary", "tertiary"], extra=[([(0.0, 0.0), (0.0, 200.0)], "residential")])
+            self.assertEqual(list(roads.road_tapers(f))[:2], [(), ()], "across a junction: no taper")
 
     def test_edge_lines_follow_the_taper(self):
         f = chain([10.0, 16.0], classes=["trunk", "trunk"])

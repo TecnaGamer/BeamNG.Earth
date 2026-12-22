@@ -3055,6 +3055,11 @@ TAPER_MAX_TURN = 35.0           # degrees between two roads' directions at a joi
 # with it on every road, not only on lane sections. Off by default until reviewed in game (then on with a PLANS_FORMAT
 # bump); BNE_SPEED_TAPERS=on.
 SPEED_TAPERS = os.environ.get("BNE_SPEED_TAPERS", "off") == "on"
+# Revamped roads (lanegraph.MODE surface): these classes taper into each other too, where a street goes on as one of
+# another class (a motorway's end as a primary, a residential street as a living street): the width stepped there. Not
+# service ways (a driveway at a street's end) nor what is no street.
+THROUGH_CLASSES = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
+                   "living_street"}
 # class -> its rank for tapers::design_speed_kmh (0 motorway ... 6 service / track; any other: 5)
 _SPEED_RANK = {"motorway": 0, "trunk": 1, "primary": 2, "secondary": 3, "tertiary": 4, "unclassified": 5,
                "residential": 5, "living_street": 5, "service": 6, "track": 6, "unknown": 5}
@@ -3100,13 +3105,16 @@ def _tapers(feats, specs, decks=False):
     lonlat = np.concatenate([feats.lonlat[a:b] for a, b in zip(starts, stops)]) if off[-1] else np.zeros((0, 2))
     attrs = np.full((n, 9 if SPEED_TAPERS else 5), np.nan)
     codes, own = {}, []
+    import lanegraph
+    through = lanegraph.MODE == "surface"
     for i, sp in enumerate(specs):
         bs = bridge[i]
         if sp is None and bs is None:
             attrs[i, 1] = -1.0
             continue
         cls = (sp or bs).cls
-        attrs[i, 1] = codes.setdefault(cls, len(codes))
+        joins = through and cls in THROUGH_CLASSES and (sp or bs).kind in BUILT
+        attrs[i, 1] = codes.setdefault("through" if joins else cls, len(codes))
         if SPEED_TAPERS:                        # (tapers::design_speed_kmh's inputs)
             ref = sp or bs
             attrs[i, 5] = np.nan if ref.kmh is None else float(ref.kmh)
