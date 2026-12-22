@@ -3,21 +3,23 @@
 # runs the copy on the branch chosen in the form; the environment's branch limit keeps the key from other branches.
 # Maintainer doc: docs/PR_REVIEW_AUTOMATION.md.
 #
-# A user with write or admin permission applies a label to a PR -> one Claude review of the PR head commit
-# the label was applied at, posted as ONE comment edited in place ("automated review, not a verdict"):
-#   - label 'ai-review'      -> claude-sonnet-5-6 (about $0.09 per review, estimated)
-#   - label 'ai-review-deep' -> claude-opus-5-6   (about $0.18 per review, estimated)
-# The label is removed afterwards by a separate cleanup job: it is a one-shot request; re-apply it after new
-# commits. workflow_dispatch does the same for a PR number + head sha (dispatch already needs write access).
+# One Claude review of a PR's head commit, posted as ONE comment edited in place ("automated review, not a verdict"):
+#   - AUTOMATIC, claude-sonnet-5-6 (about $0.09 per review, estimated): a PR from an outside contributor is opened,
+#     reopened, marked ready, gets a new head commit, or moves to another base branch. Not for drafts, authors with
+#     write or admin on the repo, or bot authors (nobody waits for that feedback, they can push often, and some can be
+#     prompted by strangers). No limit per PR or per day: the owner's decision, 2026-12-21;
+#   - ON REQUEST, on any PR, by a person with write or admin: label 'ai-review' (claude-sonnet-5-6), label
+#     'ai-review-deep' (claude-opus-5-6, about $0.18), or workflow_dispatch with a PR number + head sha. A cleanup job
+#     removes the label afterwards: it is a one-shot request.
 #
 # Safety rules this file keeps:
 #   - no checkout, no PR code run, no third-party actions (gh, jq, curl, openssl ship on the runner image);
 #   - the PR's title, body, file names and patches are fetched with `gh api` as DATA and sent inside fences
 #     whose id is a fresh random nonce; the model gets NO tools (plain Messages API call), so its only output
 #     is text;
-#   - the review is bound to the head sha of the event (label) or of the dispatch input: a different head at
-#     the gate, during the fetch, or just before publishing stops the run (a paid call already made is still
-#     logged with its cost in the job summary);
+#   - the review is bound to one head sha: the event's (label), the input (dispatch), or the PR's head when the gate of
+#     an automatic run reads it. A different head during the fetch or just before publishing stops the run (a paid
+#     call already made is still logged with its cost in the job summary);
 #   - the job that holds ANTHROPIC_API_KEY has a read-only GitHub token; the jobs that write (comment, label)
 #     never see the API key and treat the model's text as untrusted: it is rendered literally (indented code
 #     block, control and invisible characters replaced, @ and <!-- defused), and the whole comment is capped at
@@ -31,17 +33,16 @@
 #     step (the job-level `if:` is only a cheap first filter: Actions expression == ignores case). It stops NEW
 #     reviews; it is not relied on to stop a job already under way: for that, cancel the run (and disable the
 #     key in the Console). A request the API has already accepted may still be billed;
-#   - cost: per review, input capped by a REQUIRED count_tokens call (fails closed), max_tokens capped, paid
-#     call with --retry 0; all review jobs share ONE concurrency group, so Actions runs one review at a
-#     time. The monthly cap is the spend limit of the dedicated Claude Console workspace that owns the key
-#     ($25, set by a maintainer): no counter in the workflow;
+#   - cost: per review, input capped by a REQUIRED count_tokens call (fails closed), max_tokens capped, one paid call:
+#     only an HTTP 429 (refused, nothing generated) is tried again. The only monthly cap is the spend limit of the
+#     dedicated Claude Console workspace that owns the key ($25, set by a maintainer): no counter in the workflow;
 #   - set +x, umask 077, curl -q --fail-with-body with connect and total timeouts; no verbose tracing; the
 #     raw API response body is never printed.
-name: ai review (label, comment only)
+name: ai review (comment only)
 
 on:
   pull_request_target:
-    types: [labeled]
+    types: [opened, reopened, synchronize, ready_for_review, edited, labeled]   # edited: only a changed base branch
   workflow_dispatch:            # write access needed to dispatch; the gate checks the permission again
     inputs:
       pr:
@@ -63,20 +64,29 @@ on:
 
 permissions: {}
 
-# Per PR, no automatic cancel: a second request for a PR waits until the first one has posted, so its gate sees that
-# review. This group is entered before the permission check: someone who may label but not start reviews can displace a
-# waiting request for the SAME PR (request it again). Labels other than ours get a unique group. The
-# one-review-at-a-time group for the whole repo is on the review job, after the gate, so such a request cannot displace
-# another PR's review.
+# Three places where runs wait. All use queue: max (up to 100 wait, oldest first) and never cancel: GitHub's default
+# keeps only ONE waiting and drops the others.
+#   1. Here, per PR, with automatic runs and requests apart: nothing an outsider does to a PR touches a request. A
+#      waiting automatic run reads the PR's head only when its turn comes: the first one reviews the newest commit and
+#      the others then find it reviewed. So a newer head supersedes an older one whatever order the events arrive in,
+#      and a run dropped from a full queue loses nothing.
+#   2. The review job: one paid review at a time (the API's rate limit), in two lanes, automatic and on request.
+#   3. The post job, per PR: an automatic run and a request must not both create "the one comment".
+# Events that ask for nothing (other labels, title edits) get a group of their own.
 concurrency:
   group: >-
     ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'ai-review' ||
-    github.event.label.name == 'ai-review-deep') && format('ai-review-pr-{0}', github.event.pull_request.number || inputs.pr)
+    github.event.label.name == 'ai-review-deep') && format('ai-review-request-{0}', github.event.pull_request.number || inputs.pr)
+    || (github.event.action != 'labeled' && (github.event.action != 'edited' || github.event.changes.base.ref.from))
+    && format('ai-review-auto-{0}', github.event.pull_request.number)
     || format('ai-review-other-{0}', github.run_id) }}
   cancel-in-progress: false
+  queue: max
 
 env:
   MARKER_PREFIX: "<!-- bnge-ai-review v2"
+  # What a diff is, for "did the new base branch change it": hashed by the gate and by the review job.
+  DIFF_ID: "add // [] | map([.filename, .previous_filename, .status, .sha, .patch]) | sort"
   MAX_DIFF_BYTES: "200000"        # patches sent to the model, all files together, UTF-8 (~65-80k tokens)
   MAX_FILE_CHARS: "40000"         # one file's patch
   MAX_INPUT_TOKENS: "90000"       # hard stop after count_tokens (required; no estimate fallback)
@@ -88,10 +98,14 @@ env:
 jobs:
   gate:
     name: gate (who, which commit, which model)
+    # A cheap first filter; the shell decides. A draft or an ineligible author costs no runner.
     if: >-
       vars.AI_REVIEW_ENABLED == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event.label.name == 'ai-review' ||
-       github.event.label.name == 'ai-review-deep')
+       github.event.label.name == 'ai-review-deep' ||
+       (github.event.action != 'labeled' && (github.event.action != 'edited' || github.event.changes.base.ref.from) &&
+        !github.event.pull_request.draft && github.event.pull_request.user.type != 'Bot' &&
+        github.event.pull_request.author_association != 'OWNER'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -104,6 +118,7 @@ jobs:
       head_sha: ${{ steps.g.outputs.head_sha }}
       base_ref: ${{ steps.g.outputs.base_ref }}
       model: ${{ steps.g.outputs.model }}
+      auto: ${{ steps.g.outputs.auto }}
     steps:
       - id: g
         shell: bash
@@ -112,6 +127,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          BASE_CHANGED_FROM: ${{ github.event.changes.base.ref.from }}
           PR_EVENT: ${{ github.event.pull_request.number }}
           EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           EVENT_BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -131,15 +148,22 @@ jobs:
           # 0. Kill switch, exact and case-sensitive.
           [[ "${ENABLED:-}" == "true" ]] || stop disabled
 
-          # 1. What was asked: which PR, which commit, which model.
+          # 1. What was asked: which PR, which commit, which model; by a person, or automatic.
+          AUTO=false
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             PR="$PR_INPUT"; AUTH_SHA="$SHA_INPUT"; FORCE="$FORCE_INPUT"; DEEP="$DEEP_INPUT"
           elif [ "$EVENT_NAME" = "pull_request_target" ]; then
             PR="$PR_EVENT"; AUTH_SHA="$EVENT_HEAD_SHA"; FORCE=false
-            case "$EVENT_LABEL" in
-              ai-review) DEEP=false ;;
-              ai-review-deep) DEEP=true ;;
-              *) stop not-our-label ;;
+            case "$EVENT_ACTION" in
+              labeled)
+                case "$EVENT_LABEL" in
+                  ai-review) DEEP=false ;;
+                  ai-review-deep) DEEP=true ;;
+                  *) stop not-our-label ;;
+                esac ;;
+              opened|reopened|synchronize|ready_for_review) AUTO=true; DEEP=false ;;
+              edited) [ -n "$BASE_CHANGED_FROM" ] || stop not-a-base-change; AUTO=true; DEEP=false ;;
+              *) stop bad-action ;;
             esac
           else
             stop bad-event
@@ -149,35 +173,71 @@ jobs:
           [[ "$AUTH_SHA" =~ ^[0-9a-f]{40}$ ]] || stop invalid-event-head
           if [ "$DEEP" = "true" ]; then MODEL=claude-opus-5-6; else MODEL=claude-sonnet-5-6; fi
           out model "$MODEL"
+          out auto "$AUTO"
 
-          # 2. Who asked: a person (no app or bot, which an outsider might be able to prompt) with write or admin on
-          # this repo (applying a label already needs triage; we want more).
-          [ "$SENDER_TYPE" = "User" ] || stop not-a-user
-          [[ "$SENDER" =~ ^[A-Za-z0-9-]+$ ]] || stop not-write
-          perm=$(gh api "repos/$REPO/collaborators/$SENDER/permission" --jq '.permission' 2>/dev/null || echo none)
-          case "$perm" in admin|write) ;; *) stop not-write ;; esac
+          # 2. On request, who asked: a person (no app or bot, which an outsider might be able to prompt) with write or
+          # admin on this repo (applying a label already needs triage; we want more).
+          if [ "$AUTO" = "false" ]; then
+            [ "$SENDER_TYPE" = "User" ] || stop not-a-user
+            [[ "$SENDER" =~ ^[A-Za-z0-9-]+$ ]] || stop not-write
+            perm=$(gh api "repos/$REPO/collaborators/$SENDER/permission" --jq '.permission' 2>/dev/null || echo none)
+            case "$perm" in admin|write) ;; *) stop not-write ;; esac
+          fi
 
-          # 3. The PR: open, not a draft, still at the authorized head, not reviewed yet at this head, base and model.
+          # 3. The PR: open, not a draft, not reviewed yet. A request is for the head it named; an automatic run takes
+          # the head as it is now. If that is not the event's, it is newer, or the API lags behind: look once more.
           gh api "repos/$REPO/pulls/$PR" > pr.json
+          if [ "$AUTO" = "true" ] && [ "$(jq -r '.head.sha' pr.json)" != "$AUTH_SHA" ]; then
+            sleep 15; gh api "repos/$REPO/pulls/$PR" > pr.json
+          fi
           [ "$(jq -r '.state' pr.json)" = "open" ] || stop closed
           [ "$(jq -r '.draft' pr.json)" = "false" ] || stop draft
           HEAD_SHA=$(jq -r '.head.sha' pr.json)
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "bad head sha"; exit 1; }
-          [ "$HEAD_SHA" = "$AUTH_SHA" ] || stop stale
+          if [ "$AUTO" = "true" ]; then
+            # Automatic: only for an author who is a person without write or admin. An unreadable permission fails the
+            # run: it must neither pay for the maintainers' own PRs nor skip an outsider without a trace.
+            [ "$(jq -r '.user.type // ""' pr.json)" = "User" ] || stop bot-author
+            AUTHOR=$(jq -r '.user.login // ""' pr.json)
+            [[ "$AUTHOR" =~ ^[A-Za-z0-9_-]+$ ]] || stop bad-author
+            perm=""
+            for wait in 5 20 0; do
+              if perm=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq '.permission' 2>/dev/null); then break; fi
+              perm=""; [ "$wait" -eq 0 ] || sleep "$wait"
+            done
+            case "$perm" in
+              admin|write) stop author-has-write ;;
+              read|none) ;;
+              *) echo "::error::could not read the PR author's permission: no automatic review"; exit 1 ;;
+            esac
+          else
+            [ "$HEAD_SHA" = "$AUTH_SHA" ] || stop stale
+          fi
           out head_sha "$HEAD_SHA"
-          # The base branch decides what the diff is: it must still be the one the label was applied on.
+          # The base branch decides what the diff is: for a label, still the one it was applied on.
           BASE_REF=$(jq -r '.base.ref' pr.json)
           [[ "$BASE_REF" =~ ^[A-Za-z0-9._/+-]{1,200}$ ]] || stop bad-base
-          if [ "$EVENT_NAME" = "pull_request_target" ] && [ "$BASE_REF" != "$EVENT_BASE_REF" ]; then stop base-changed; fi
+          if [ "$EVENT_NAME" = "pull_request_target" ] && [ "$AUTO" = "false" ] && [ "$BASE_REF" != "$EVENT_BASE_REF" ]; then stop base-changed; fi
           out base_ref "$BASE_REF"
           gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" > comments.pages
           jq -s --arg p "$MARKER_PREFIX" '[ add // [] | .[]
                   | select(.user.login == "github-actions[bot]" and .user.type == "Bot" and ((.body // "") | startswith($p))) ]' \
             comments.pages > ours.json
           [ "$(jq 'length' ours.json)" -le 1 ] || { echo "::error::more than one review comment by our bot: fail closed"; exit 1; }
-          # The first line of our comment names what was reviewed (the post job writes it).
-          if [ "$FORCE" != "true" ] && jq -e --arg id "$MARKER_PREFIX sha=$HEAD_SHA base=$BASE_REF model=$MODEL -->" \
-               '(.[0].body // "") | startswith($id)' ours.json > /dev/null; then stop already-reviewed; fi
+          # The first line of our comment names what was reviewed (the post job writes it). A request is skipped if the
+          # same model did this head and base; an automatic run if any model did (a deep review is not replaced), or if
+          # the PR moved to another base branch and its diff is still the reviewed one.
+          reviewed() { jq -e --arg id "$1" '(.[0].body // "") | startswith($id)' ours.json > /dev/null; }
+          if [ "$AUTO" = "true" ]; then
+            if reviewed "$MARKER_PREFIX sha=$HEAD_SHA base=$BASE_REF model="; then stop already-reviewed; fi
+            if reviewed "$MARKER_PREFIX sha=$HEAD_SHA base="; then
+              gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" > files.pages
+              diff_id=$(jq -s "$DIFF_ID" files.pages | sha256sum | cut -c1-64)
+              if jq -e --arg d " diff=$diff_id -->" '(.[0].body | split("\n")[0]) | endswith($d)' ours.json > /dev/null; then stop same-diff; fi
+            fi
+          elif [ "$FORCE" != "true" ] && reviewed "$MARKER_PREFIX sha=$HEAD_SHA base=$BASE_REF model=$MODEL "; then
+            stop already-reviewed
+          fi
 
           out run true; out reason ok
 
@@ -185,14 +245,14 @@ jobs:
     name: review (model; read-only token)
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    # One paid review at a time in the whole repo, no automatic cancel. GitHub keeps one waiting job per group: a third
-    # request while one runs and one waits replaces the waiting one (before any paid step; request it again).
+    # One paid review at a time per lane; the others wait (see the top). Automatic reviews never hold up a request.
     concurrency:
-      group: ai-review-paid
+      group: ${{ needs.gate.outputs.auto == 'true' && 'ai-review-paid-auto' || 'ai-review-paid-request' }}
       cancel-in-progress: false
+      queue: max
     environment: ai-review      # holds ANTHROPIC_API_KEY; limited to the default branch in the repo settings
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
     permissions:
       pull-requests: read
     outputs:
@@ -203,6 +263,7 @@ jobs:
       sent_files: ${{ steps.data.outputs.sent_files }}
       cut_files: ${{ steps.data.outputs.cut_files }}
       total_files: ${{ steps.data.outputs.total_files }}
+      diff_id: ${{ steps.data.outputs.diff_id }}
       body_b64: ${{ steps.call.outputs.body_b64 }}
       omitted_b64: ${{ steps.data.outputs.omitted_b64 }}
     env:                        # no token here: each step gets only the credential it uses
@@ -301,6 +362,7 @@ jobs:
             echo "cut_files=$cut_files"
             echo "total_files=$total_files"
             echo "omitted_b64=$omitted_b64"
+            echo "diff_id=$(jq -s "$DIFF_ID" files.pages | sha256sum | cut -c1-64)"
           } >> "$GITHUB_OUTPUT"
           # Metadata (untrusted text too): title, author, branches, a capped body, the list of files not sent or cut.
           jq -r '"title: \(.title)\nauthor: \(.user.login)\nbase: \(.base.ref)\nhead: \(.head.label) \(.head.sha)\nfiles changed: \(.changed_files) (+\(.additions) -\(.deletions))"' pr.json > meta.txt
@@ -430,8 +492,13 @@ jobs:
           [[ "$IN_EST" =~ ^[0-9]+$ ]] || { out status count-error; echo "token count not an integer: no paid call"; exit 0; }
           if [ "$IN_EST" -gt "$MAX_INPUT_TOKENS" ]; then out status too-big; echo "input ${IN_EST} tokens > cap ${MAX_INPUT_TOKENS}"; exit 0; fi
 
-          # The one paid call: no retries (a retry could pay twice).
-          rc=0; code=$(api /v1/messages response.json request.json 0) || rc=$?
+          # The one paid call: no retries (a retry could pay twice), except after HTTP 429: the rate limit refused the
+          # request before the model ran. Several PRs at once can reach it.
+          for wait in 60 90 0; do
+            rc=0; code=$(api /v1/messages response.json request.json 0) || rc=$?
+            if [ "$code" != "429" ] || [ "$wait" -eq 0 ]; then break; fi
+            echo "HTTP 429 (rate limit): waiting ${wait} s"; sleep "$wait"
+          done
           if [ "$rc" -ne 0 ] || [ "$code" != "200" ]; then
             out status api-error
             echo "API call failed: HTTP ${code:-none}, curl exit $rc, error type $(jq -r '.error.type // "?" | tostring | .[0:40]' response.json 2>/dev/null || echo '?')" \
@@ -461,6 +528,11 @@ jobs:
     name: post (write token; trusts nothing)
     needs: [gate, review]
     if: always() && needs.gate.result == 'success' && needs.gate.outputs.run == 'true'
+    # One at a time per PR: reading "is there a comment yet" and writing it must not interleave with another run.
+    concurrency:
+      group: ai-review-post-${{ needs.gate.outputs.pr }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -472,6 +544,8 @@ jobs:
       HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
       BASE_REF: ${{ needs.gate.outputs.base_ref }}
       MODEL: ${{ needs.gate.outputs.model }}
+      AUTO: ${{ needs.gate.outputs.auto }}
+      DIFF: ${{ needs.review.outputs.diff_id }}
       STATUS: ${{ needs.review.outputs.status }}
       CENTS: ${{ needs.review.outputs.cents }}
       IN_TOK: ${{ needs.review.outputs.in_tokens }}
@@ -495,8 +569,11 @@ jobs:
 
           if [ "${STATUS:-}" != "ok" ]; then
             echo "review status: ${STATUS:-none} (stale head, too big, count or API error, no usable review, no key, disabled): no comment" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::warning::no AI review posted for PR #$PR (${STATUS:-none})"
             exit 0
           fi
+
+          [[ "${DIFF:-}" =~ ^[0-9a-f]{64}$ ]] || { echo "bad diff id"; exit 1; }
 
           # The model's text is untrusted. It is shown LITERALLY: every line indented 4 spaces (an indented code
           # block: no markdown, HTML, images or links render), control, bidi, zero-width and tag characters shown as ?,
@@ -510,7 +587,7 @@ jobs:
           jq -e 'type == "array" and all(.[]; type == "string")' omitted.json > /dev/null 2>&1 || echo '[]' > omitted.json
           jq -r --arg p "$MARKER_PREFIX" --arg sha "$HEAD_SHA" --arg m "$MODEL" \
                 --argjson c "$cents" --argjson it "$in_t" --argjson ot "$out_t" \
-                --arg base "$BASE_REF" --argjson cut "$(int "$CUT")" --argjson sent "$(int "$SENT")" --argjson total "$(int "$TOTAL")" \
+                --arg base "$BASE_REF" --arg diff "$DIFF" --argjson cut "$(int "$CUT")" --argjson sent "$(int "$SENT")" --argjson total "$(int "$TOTAL")" \
                 --argjson cap "$MAX_REVIEW_CHARS" --argjson bytes "$MAX_COMMENT_BYTES" \
                 --argjson obytes "$MAX_OMITTED_BYTES" --rawfile r review.raw '
             def bytecap($n): if $n <= 0 then ""
@@ -538,10 +615,10 @@ jobs:
                | "\n\n<details><summary>Files not sent to the model (\($unsent)) or cut (\($cut))</summary>\n\n" + .t
                  + (if .k < $n then "- ... and \($n - .k) more (list cut at the size limit)\n" else "" end) + "</details>"
              else "" end) as $omitted
-            | ("\($p) sha=\($sha) base=\($base) model=\($m) -->\n"
+            | ("\($p) sha=\($sha) base=\($base) model=\($m) diff=\($diff) -->\n"
                + "> **Automated review, not a verdict.** `\($m)` read commit `\($sha[0:9])` against `\($base)` as untrusted data (\($sent) of \($total) changed files sent, \($cut) of them cut)"
                + (if $unsent + $cut > 0 then ". **Not covered in full: \($unsent) not sent, \($cut) cut; see the list at the end.** It" else "; it" end)
-               + " ran no code and can be wrong or misled. Maintainers decide; this does not replace the security read. Cost: \($c) cents (\($it) in / \($ot) out tokens). The model text below is shown as plain text. To review a newer commit, a maintainer re-applies `ai-review` (Sonnet 5.6) or `ai-review-deep` (Opus 5.6).\n\n") as $head
+               + " ran no code and can be wrong or misled. Maintainers decide; this does not replace the security read. Cost: \($c) cents (\($it) in / \($ot) out tokens). The model text below is shown as plain text. New commits from outside contributors are reviewed automatically; on any PR a maintainer can apply `ai-review` (Sonnet 5.6) or `ai-review-deep` (Opus 5.6).\n\n") as $head
             | ($r | literal | bytecap($bytes - ($head | utf8bytelength) - ($omitted | utf8bytelength) - 200)) as $body
             | $head + $body + $omitted
           ' omitted.json > comment.md
@@ -556,6 +633,11 @@ jobs:
           count=$(jq 'length' ours.json)
           [ "$count" -le 1 ] || { echo "::error::$count review comments by our bot: not editing any (paid ${cents}c)"; exit 1; }
           cid=$(jq -r '.[0].id // empty' ours.json)
+          # A request for this head and base may have posted while this automatic run worked: keep that one.
+          if [ "$AUTO" = "true" ] && jq -e --arg id "$MARKER_PREFIX sha=$HEAD_SHA base=$BASE_REF model=" \
+               '(.[0].body // "") | startswith($id)' ours.json > /dev/null; then
+            echo "not published: a review of ${HEAD_SHA:0:9} is already there (paid ${cents}c)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
           jq -n --rawfile b comment.md '{body: $b}' > payload.json
 
           # Freshness, last thing before the write: still open, not a draft, still at the authorized head and base. The
