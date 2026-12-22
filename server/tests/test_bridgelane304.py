@@ -1436,6 +1436,17 @@ class WarmFirstTest(unittest.TestCase):
         self.assertEqual(earthd.warm_first(K, 2, [(14, 1, 0)]), K, "already among the car's own: unchanged")
         self.assertEqual(earthd.warm_first(K, 2, [(14, 99, 0)]), K)
 
+    def test_lane_duplicates_preserve_order_identity_and_unmatched_list(self):
+        import earthd
+        import mapcells
+        a, b, c, d = [mapcells.CellKey(14, i, 0) for i in (2, 5, 6, 5)]
+        keys = [a, c, b, d]
+        self.assertIs(earthd.warm_first(keys, 1, [a]), keys)
+        got = earthd.warm_first(keys, 1, [a, b, d, (14, 8, 3)])
+        self.assertEqual(got, [a, b, d, c])
+        self.assertIs(got[1], b)
+        self.assertIs(got[2], d)
+
     def test_warm_roads_same_cells_lane_ones_first(self):
         """Server.warm_roads: first=None is today's list; with first the same cells, the lane's right after the car's
         own."""
