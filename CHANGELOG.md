@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+- Revamped roads: places with many bridges close together should build faster the first time you visit them (two map tiles at
+  Cincinnati's riverfront took about a quarter less time in our test builds; not timed in the game yet). The roads themselves are the same.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
