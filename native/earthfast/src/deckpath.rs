@@ -206,7 +206,7 @@ fn deck_path_curve<'py>(
     }
     let out = PyDict::new(py);
     for (k, _) in order {
-        out.set_item(k, PyArray1::from_slice(py, &path.project(k, y)))?;
+        out.set_item(k, path.project(k, y).into_pyarray(py))?;
     }
     path.query.truncate(n);
     let xy = numpy::ndarray::Array2::from_shape_vec((n, 2), path.query.into_flattened()).expect("two coordinates");

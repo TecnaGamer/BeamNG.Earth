@@ -205,6 +205,11 @@ class DeckPathTest(unittest.TestCase):
         self.assertEqual(list(parts), [1, 0])
         np.testing.assert_array_equal(parts[1], b[:, 0])
         np.testing.assert_array_equal(parts[0], a[:, 0])
+        for part in parts.values():
+            # Like dnp.interp, each part exposes its own Rust allocation.
+            self.assertFalse(part.flags.owndata)
+            self.assertTrue(part.flags.writeable)
+            self.assertFalse(np.shares_memory(part, z))
         self.assertEqual(len(queries), 1)
         np.testing.assert_array_equal(queries[0][:-2], xy)
         np.testing.assert_array_equal(queries[0][-2:], [[-12., 0.], [112., 0.]])
