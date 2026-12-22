@@ -8,6 +8,7 @@ pub mod gravity;
 pub mod winter;
 pub mod handoff;
 pub mod maintenance;
+pub mod materials;
 mod notices;
 mod pose;
 pub mod preparations;

@@ -52,6 +52,7 @@ pub struct Terrain {
     pub heightmap: String,
     pub ter: String,
     pub ground_z: Option<f64>,
+    masks: Option<super::revision::Masks>,
     source: Source,
 }
 
@@ -171,8 +172,14 @@ impl Terrain {
             heightmap,
             ter,
             ground_z,
+            masks: None,
             source,
         })
+    }
+
+    pub(super) fn with_masks(mut self, masks: Option<super::revision::Masks>) -> Self {
+        self.masks = masks;
+        self
     }
 
     fn delivery(&self, aid: u64, ticket: Option<u64>) -> Result<Delivery<'_>, Error> {
@@ -251,6 +258,10 @@ impl Delivery<'_> {
         out.serialize_entry("zBase", &t.z_base)?;
         out.serialize_entry("maxHeight", &t.max_height)?;
         out.serialize_entry("q", &t.q)?;
+        if let Some(masks) = &t.masks {
+            out.serialize_entry("layers", &masks.layers)?;
+            out.serialize_entry("materials", &masks.materials)?;
+        }
         out.serialize_entry("ter", &t.ter)?;
         if let Some(ticket) = self.1 {
             out.serialize_entry("terrainTicket", &ticket)?;

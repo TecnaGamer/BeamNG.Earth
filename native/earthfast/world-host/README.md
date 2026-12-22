@@ -91,3 +91,11 @@ The default `Roots` implementation reads only the processed directory. A release
 The `snowpack-reader` Cargo feature enables the shared v1 index, manifest, shard and snow field kernels in the host without Python or NumPy. Use `parse_index`, `parse_manifest` and `decode_shard` with the original bytes, size limits and parent references. Use `Shard::decoded_bytes` for the shard and its owned buffers. Container overhead and any copies remain the caller's responsibility. `Cell::point` returns the ground and ten road rows at one hour and site elevation. It preserves depth history and six hours of forecast lookahead. This feature does not select or fetch a pack for a server.
 
 The offline pack builder includes the observation bands and calendar source files in its kernel identity. Start a fresh build after this change. An older private carry is incompatible. Published v1 packs retain the same wire format. In a workspace that already includes world-host as a member, record the existing zstd dependency on the host in the parent Cargo.lock.
+
+## Indexed terrain revisions
+
+The worker can pass a south-first material grid to `world::revision::Session::publish`. Optional tunnel holes affect only the Torque file. The fallback masks keep the original pixels. The ticket owns the heightmap, Torque file and every advertised mask until release. Reserve up to `Session::MAX_PATHS` for arbitrary surfaces before starting a job.
+
+The writer emits only the slots used by this revision, including the replacements reserved for lawn, snow and deep winter. Filenames use stable global material IDs. Both the file and the game message use the same compact slot order with dirt last. A future texture or snow update must map global IDs to these files and skip unlisted slots. Existing Python rewriters expect a dense array and cannot be used on these revisions.
+
+The 8 by 8 regression test exercises a lawn, bush, hidden snow sample and a cancelled publication. An offline comparison against dev 8c09ea1 also checked 30 synthetic blocks, all 21 material IDs, the ordered terrain payload, exact Torque bytes, decoded heights and all 87 advertised masks. This covers publication after classification and folding. The existing raw worker still requests the single dirt material.

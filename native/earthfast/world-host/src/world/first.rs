@@ -205,6 +205,7 @@ impl First {
                     Terrain::follow(*center, &block, self.square, rev.heightmap, rev.ter)
                 }
             }
+            .map(|terrain| terrain.with_masks(rev.masks))
             .map_err(Error::Reply)
         })();
         Completion {

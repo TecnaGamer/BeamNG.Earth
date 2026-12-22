@@ -1,5 +1,6 @@
 //! Worker-side publication of a private, ungraded terrain revision.
 //! One allocator per session. No filesystem calls on the host thread.
+use super::materials::{Material, Surface, DIRT, MATERIALS};
 use earth_world::{
     staging,
     terrain::{resident::Block, Grid, Terrain},
@@ -56,7 +57,14 @@ pub struct Session {
 pub struct Revision {
     pub heightmap: String,
     pub ter: String,
-    pub paths: [PathBuf; 2],
+    pub paths: Vec<PathBuf>,
+    pub(super) masks: Option<Masks>,
+}
+
+#[derive(Debug)]
+pub(super) struct Masks {
+    pub layers: Vec<String>,
+    pub materials: Vec<Material>,
 }
 
 impl Session {
@@ -92,6 +100,20 @@ impl Session {
         block: &Block,
         cancel: impl Fn() -> bool,
     ) -> io::Result<Revision> {
+        self.publish(id, center, block, None, cancel)
+    }
+
+    /// The owner must reserve this many paths per job before enabling layers.
+    pub const MAX_PATHS: usize = 2 + MATERIALS.len();
+
+    pub fn publish(
+        &self,
+        id: u64,
+        center: (f64, f64),
+        block: &Block,
+        surface: Option<Surface<'_>>,
+        cancel: impl Fn() -> bool,
+    ) -> io::Result<Revision> {
         check(&cancel)?;
         if !center.0.is_finite() || !center.1.is_finite() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -103,17 +125,52 @@ impl Session {
         let stem = format!("hm_{id}_{}_{}_{serial}", center.0 as i64, center.1 as i64);
         let png = format!("{stem}.png");
         let ter = format!("{stem}.ter");
-        let paths = [self.dir.join(&png), self.dir.join(&ter)];
-        if paths[0].try_exists()? || paths[1].try_exists()? {
-            return Err(io::ErrorKind::AlreadyExists.into());
+        let (layers, ids) = match surface {
+            Some(surface) => {
+                let (layers, ids) = surface.prepare(block.shape().0)?;
+                (Some(layers), ids)
+            }
+            None => (None, vec![DIRT as u8]),
+        };
+        let materials: Vec<_> = ids.iter().map(|&id| MATERIALS[id as usize]).collect();
+        let names: Vec<_> = materials.iter().map(|m| m.0.to_owned()).collect();
+        let terrain = Terrain::new(block, layers, &names, Some(&ids)).map_err(io::Error::other)?;
+        let mut paths = vec![self.dir.join(&png), self.dir.join(&ter)];
+        let masks = layers.map(|_| {
+            let layers = ids
+                .iter()
+                .map(|id| {
+                    let name = format!("{stem}_m{id}.png");
+                    paths.push(self.dir.join(&name));
+                    format!("{}{name}", self.prefix)
+                })
+                .collect();
+            Masks { layers, materials }
+        });
+        for path in &paths {
+            if path.try_exists()? {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
         }
-        let materials = ["beamngEarthDirt".to_owned()];
-        let terrain = Terrain::new(block, None::<[[u8; 1]; 1]>, &materials, None)
-            .map_err(io::Error::other)?;
-        staging::publish_game(&paths[0], |file| write_png(file, block, &cancel))?;
-        if let Err(error) = check(&cancel).and_then(|_| terrain.publish(&paths[1])) {
-            let _ = fs::remove_file(&paths[0]);
-            return Err(error);
+
+        // No path reaches the ticket registry until every file is complete.
+        // Remove earlier successful publications on a late failure.
+        for (index, path) in paths.iter().enumerate() {
+            let result = check(&cancel).and_then(|_| match index {
+                0 => staging::publish_game(path, |file| write_png(file, block, &cancel)),
+                1 => terrain.publish(path),
+                _ => staging::publish_game(path, |file| {
+                    layers
+                        .expect("mask requires surface")
+                        .mask(file, ids[index - 2], &cancel)
+                }),
+            });
+            if let Err(error) = result {
+                for previous in &paths[..index] {
+                    let _ = fs::remove_file(previous);
+                }
+                return Err(error);
+            }
         }
         if let Err(error) = check(&cancel) {
             for path in &paths {
@@ -125,6 +182,134 @@ impl Session {
             heightmap: format!("{}{png}", self.prefix),
             ter: format!("{}{ter}", self.prefix),
             paths,
+            masks,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{prepare, provisional};
+    use earth_world::{geodesy::Frame, terrain::resident::Tiles};
+    use serde_json::json;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn material_masks_follow_the_same_slots_and_ticket_as_torque() {
+        let root = std::env::temp_dir().join(format!("earth-masks-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let _guard = Scratch(root.clone());
+        let dir = root.join("game/temp/beamngEarth/parity");
+        fs::create_dir_all(&dir).unwrap();
+        let session = Session::new(&dir).unwrap();
+        let pixels = vec![0.; 512 * 512];
+        let mut tiles = Tiles::new(15).unwrap();
+        tiles.insert(16383, 16383, &pixels).unwrap();
+        let center = (-16., 24.);
+        let block = tiles
+            .block(&Frame::new(0., 0., 0.), center, 1., 8, 1. / 1024., || false)
+            .unwrap();
+        let mut indices = [8; 64];
+        indices[8..16].fill(20);
+        indices[18] = 5;
+        let mut holes = [false; 64];
+        holes[18] = true;
+        let surface = Surface {
+            indices: &indices,
+            holes: Some(&holes),
+            deep_snow: false,
+        };
+        let rev = session
+            .publish(7, center, &block, Some(surface), || false)
+            .unwrap();
+        let stem = "/temp/beamngEarth/parity/hm_7_-16_24_0";
+        assert_eq!(rev.paths.len(), 5);
+        let ter = fs::read(&rev.paths[1]).unwrap();
+        let local = &ter[5 + 128..5 + 192];
+        assert_eq!(&local[..8], &[255; 8]);
+        assert_eq!(&local[8..16], &[255, 1, 1, 1, 1, 1, 1, 255]);
+        assert_eq!(&local[16..24], &[255, 0, 255, 0, 0, 0, 0, 255]);
+        for (path, id) in rev.paths[2..].iter().zip([8, 20, 15]) {
+            let mut reader = png::Decoder::new(fs::File::open(path).unwrap())
+                .read_info()
+                .unwrap();
+            let mut pixels = [0; 64];
+            let info = reader.next_frame(&mut pixels).unwrap();
+            assert_eq!(info.bit_depth, png::BitDepth::Eight);
+            assert_eq!(info.color_type, png::ColorType::Grayscale);
+            for (i, p) in pixels.into_iter().enumerate() {
+                assert_eq!(
+                    p,
+                    if indices[(7 - i / 8) * 8 + i % 8] == id {
+                        255
+                    } else {
+                        0
+                    }
+                );
+            }
+        }
+        let msg = json!({"requestId":12,"lat":0,"lon":0,"cx":-16,"cy":24,"px":-16,"py":24});
+        let plan = prepare::parse(msg.as_object().unwrap(), 1., None).unwrap();
+        let anchor = provisional::Terrain::from_block(
+            &plan,
+            &block,
+            1.,
+            rev.heightmap.clone(),
+            rev.ter.clone(),
+        )
+        .unwrap();
+        let ready = anchor
+            .with_masks(rev.masks)
+            .reply(&plan, 7, Some(71), None)
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(ready.get()).unwrap();
+        let t = &parsed["terrain"];
+        assert_eq!(
+            t["materials"],
+            json!([
+                ["bngEarthGroundLawn", "GRASS"],
+                ["bngEarthGroundBush", "DIRT"],
+                ["beamngEarthDirt", "DIRT"]
+            ])
+        );
+        assert_eq!(
+            t["layers"],
+            json!([
+                format!("{stem}_m8.png"),
+                format!("{stem}_m20.png"),
+                format!("{stem}_m15.png")
+            ])
+        );
+        assert_eq!(t["terrainTicket"], 71);
+        let next = session
+            .publish(7, center, &block, Some(surface), || false)
+            .unwrap();
+        let follow =
+            provisional::Terrain::follow(center, &block, 1., next.heightmap, next.ter).unwrap();
+        let sent = follow
+            .with_masks(next.masks)
+            .follow_reply(&json!(23), 7, 72)
+            .unwrap();
+        let msg: serde_json::Value = serde_json::from_str(sent.get()).unwrap();
+        assert_eq!(msg["materials"], t["materials"]);
+        assert_eq!(msg["terrainTicket"], 72);
+        let cancelled = session.publish(7, center, &block, Some(surface), || {
+            dir.join("hm_7_-16_24_2_m8.png").exists()
+        });
+        assert!(matches!(cancelled,Err(e) if e.kind()==io::ErrorKind::Interrupted));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 10);
+        assert_eq!(
+            fs::read_dir(root.join("beamngEarth_staging"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 }
