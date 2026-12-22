@@ -223,6 +223,7 @@ mod ggshapes;
 mod ggshade;
 mod layerfold;
 mod terrainblock;
+mod relief;
 mod blockgrid;
 mod blockphoto;
 mod farstandin;
@@ -7891,6 +7892,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::block_coordinates, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_up, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_quantize, m)?)?;
+    relief::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_mask, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_write_ter, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_carve, m)?)?;
