@@ -2,6 +2,13 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- A freeway bridge no longer drops to the foot of its own embankment where a ramp's bridge passes over its end (GitHub
+  #1599, Katy Freeway in Texas). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
