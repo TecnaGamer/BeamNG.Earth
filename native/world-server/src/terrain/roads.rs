@@ -5,6 +5,7 @@ pub mod attributes;
 pub mod flatten;
 pub mod levels;
 pub mod policy;
+pub mod widths;
 
 use crate::geodesy::{g2e_one, Frame};
 use flatten::Road;

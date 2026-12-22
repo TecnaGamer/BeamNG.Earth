@@ -21,6 +21,8 @@ pub struct Columns<'a> {
 pub struct Row {
     pub class: i32,
     pub unbuilt: bool,
+    /// Width repair considers all road subtypes, including unbuilt ones.
+    pub road: bool,
     /// Ring radii and the aerial surface pass precede cycleway filtering.
     pub eligible_pre: bool,
     pub eligible: bool,
@@ -135,8 +137,8 @@ impl Columns<'_> {
                     .highway
                     .is_some_and(|h| matches!(h[i], "construction" | "proposed"))
                     || construction(t);
-                let eligible_pre =
-                    class >= 0 && !unbuilt && self.subtype.is_none_or(|s| s[i] == "road");
+                let road = self.subtype.is_none_or(|s| s[i] == "road");
+                let eligible_pre = class >= 0 && !unbuilt && road;
                 let sides = self.sidewalk.map_or(-1, |c| sidewalk(c[i]));
                 let eligible = eligible_pre && (class_name != "cycleway" || matches!(sides, 0..=2));
                 let ring = self
@@ -150,6 +152,7 @@ impl Columns<'_> {
                 });
                 Row {
                     class,
+                    road,
                     unbuilt,
                     eligible_pre,
                     eligible,
