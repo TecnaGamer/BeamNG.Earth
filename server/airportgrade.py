@@ -105,7 +105,15 @@ MARK_PIECE_M = 50.0         # strokes cut into pieces this long, each in the til
 MARK_NODE_M = 10.0          # ... with a node this often (they follow the graded ground)
 RUNWAY_PAD_SHOULDER_M = 1.5    # m of paved shoulder painted each side of a runway (runway_pads)
 MARK_LOOK = {"white": {"m": "line_runway_white", "tl": 6.4, "p": 2},      # mod: levels/beamng_earth/art/runway
-             "yellow": {"m": "line_runway_yellow", "tl": 6.4, "p": 2}}
+             "yellow": {"m": "line_runway_yellow", "tl": 6.4, "p": 2},
+             "black": {"m": "line_runway_black", "tl": 6.4, "p": 2},      # (the stand marks' borders and lettering, taxiwaymarks)
+             "text": {"m": "line_runway_text", "tl": 6.4, "p": 2},
+             "box": {"m": "line_runway_box", "tl": 6.4, "p": 2},          # (opaque yellow: the stands' number and label boxes)        # (black too, drawn after the yellow: the taxiways' name boxes, over their centreline)
+             # (the lettering: the font sheet's opacity over a solid colour, drawn last: tools/make_font_atlas.py, standmarks.text_quads)
+             "font_black": {"m": "line_runway_font_black", "tl": 6.4, "p": 2},
+             "font_yellow": {"m": "line_runway_font_yellow", "tl": 6.4, "p": 2},
+             "font_white": {"m": "line_runway_font_white", "tl": 6.4, "p": 2},
+             "red": {"m": "line_runway_red", "tl": 6.4, "p": 2}}          # (the equipment restraint lines and the bridges' hatching)
 
 
 # GROUND_V: raise it when the same runway rows grade or smooth other ground (runwaygeom, airportsmooth): the far and
@@ -298,6 +306,16 @@ class AirportGrader:
                         "n": [[round(float(x), 3), round(float(y), 3), round(float(z), 3)]
                               for x, y, z in zip(px, py, zs[i:i + m])]})
             i += m
+        return out
+
+    def runways_in_box(self, lat0, lon0, lat1, lon1):
+        """[(le lat, le lon, he lat, he lon, width m)] of the open runways whose map-data cells the box touches (runwaysnap.set_provider:
+        the mapped runway lines and the taxiways' ends are laid onto these)."""
+        out = []
+        for g in self._groups(np.array([lat0, lat1]), np.array([lon0, lon1])):
+            for rw in g:
+                if not rw.closed and rw.surface != "water":
+                    out.append((rw.le.lat, rw.le.lon, rw.he.lat, rw.he.lon, rw.width_m))
         return out
 
     def runway_pads(self, lat, lon):

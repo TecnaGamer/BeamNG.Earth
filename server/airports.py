@@ -131,6 +131,7 @@ INFLUENCE_POLE_LAT = 89.0
 LICENCE = "Public Domain (OurAirports: \"All data is released to the Public Domain, and comes with no " \
           "guarantee of accuracy or fitness for use.\")"
 
+SCHEDULED_NEAR_M = 3000.0           # (scheduled_near) a runway of an airport with scheduled service this near a point
 REQUIRED_AIRPORT = ("id", "ident", "type", "name", "latitude_deg", "longitude_deg", "elevation_ft",
                     "iso_country", "municipality")
 REQUIRED_RUNWAY = ("id", "airport_ref", "airport_ident", "length_ft", "width_ft", "surface", "lighted",
@@ -245,6 +246,7 @@ class Runway:
     quality: str                    # QUALITIES
     length_data_m: float | None     # length_ft as given (m)
     flags: tuple = ()               # data-quality notes ("length_mismatch", "elev_from_airport", ...)
+    airport_scheduled: bool = False  # its airport has scheduled service (Airport.scheduled; kept in the lean copy)
 
     @property
     def key(self):
@@ -304,6 +306,7 @@ class Airport:
     country: str
     municipality: str
     region: str = ""                # ISO 3166-2 (OurAirports iso_region, e.g. "US-CA"): furniture.lamp_region's state
+    scheduled: bool = False         # OurAirports scheduled_service: airline flights (a military field shared with an airport)
 
 
 def _num(v):
@@ -500,7 +503,8 @@ def build_runway(row, ap, single):
                   airport_name=ap.name, country=ap.country, le=le, he=he, length_m=float(length),
                   width_m=float(width), width_source=wsrc, surface_raw=raw, surface=cls, condition=cond,
                   ground_model=gm, paved=paved, surface_known=known, lighted=lighted, closed=closed,
-                  quality=quality, length_data_m=length_data, flags=tuple(flags)), None
+                  quality=quality, length_data_m=length_data, flags=tuple(flags),
+                  airport_scheduled=bool(getattr(ap, "scheduled", False))), None
 
 
 def build_helipad(row, ap):
@@ -654,7 +658,8 @@ class AirportDB:
                                       elev_m=e * FT if e is not None else None,
                                       country=(a.get("iso_country") or "").strip(),
                                       municipality=(a.get("municipality") or "").strip(),
-                                      region=(a.get("iso_region") or "").strip())
+                                      region=(a.get("iso_region") or "").strip(),
+                                      scheduled=_flag(a.get("scheduled_service")))
         stats["airports"] = len(airports)
         bad = [r for r in rrows if _row_id(r.get("id")) is None]
         if bad:                         # (Codex r2 #9: an id past int64 aborted the parse, the refresh, the startup)
@@ -749,6 +754,14 @@ class AirportDB:
         out = [(float(dd), self.runways[i]) for dd, i in zip(d, idx) if dd <= radius_m]
         out.sort(key=lambda x: (round(x[0], 3), x[1].id))
         return out
+
+    def scheduled_near(self, lat, lon, radius_m=SCHEDULED_NEAR_M):
+        """The OurAirports type ("large_airport", "medium_airport" ...) of the airport with scheduled service whose runway comes
+        nearest the point within radius_m, else None: a field the map data calls military that airlines fly from too."""
+        for _d, rw in self.near(lat, lon, radius_m):
+            if getattr(rw, "airport_scheduled", False):
+                return rw.airport_type
+        return None
 
     def helipads_near(self, lat, lon, radius_m, include_closed=False):
         if not self.helipads:
@@ -1194,7 +1207,7 @@ class Store:
     # The parsed snapshot, pickled next to its CSV files: the server's main process and every worker parsed the
     # 86k airports themselves, ~257 MB a process for ~50 MB kept (a Steam Deck, 2026-10-20). PARSED_V: raise it when
     # the classes change.
-    PARSED_V = 5        # 5: G's parser drops rows dev's v4 kept (an id past MAX_ROW_ID, a missing id; Codex r3 #12)
+    PARSED_V = 6        # 6: Runway.airport_scheduled / Airport.scheduled; 5: G's parser drops rows dev's v4 kept (an id past MAX_ROW_ID, a missing id; Codex r3 #12)
 
     def _parsed(self, d):
         import pickle

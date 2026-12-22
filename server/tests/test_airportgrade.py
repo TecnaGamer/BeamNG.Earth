@@ -1195,12 +1195,12 @@ class GroupBoundsTest(unittest.TestCase):
 
     def test_an_older_parsed_copy_is_not_read(self):
         """#12: dev's parser (v4) kept rows G's parser drops (an id past MAX_ROW_ID; a missing id as 0): a v4 copy of a
-        snapshot holds other runways than its CSV. The parsed format is 5: the CSV is parsed again."""
+        snapshot holds other runways than its CSV. The parsed format is past 4 (6: Runway.airport_scheduled): the CSV is parsed again."""
         import json
         import pickle
         import tempfile
         import airports
-        self.assertEqual(airports.Store.PARSED_V, 5)
+        self.assertEqual(airports.Store.PARSED_V, 6)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         csv_db = one_runway(45.0, 7.0)

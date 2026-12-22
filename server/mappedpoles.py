@@ -19,6 +19,7 @@ import numpy as np
 import dmath
 import dnp
 
+import airsidekeep
 import franceroads
 import furniture
 import poleprofiles
@@ -324,6 +325,7 @@ def place(frame, box, layers, elev, props, wires, pole_profile, urban_fn=None, e
             local_wires.extend(span)
     if bands is not None:
         bands.clear_wires(local_rows, local_wires, context)
+    airsidekeep.cut_wires(getattr(clearance, "airside", None), local_wires)     # (no span across an airport's pavement)
     props.extend(local_rows)
     wires.extend(local_wires)
 

@@ -339,3 +339,68 @@ class EverywhereTest(unittest.TestCase):
         self.assertGreater(min(float(w[:, 2].min()) for w in wires), 4.5, "sagging, not on the ground")
         far = mappedpoles.EVERYWHERE_MAX_SPAN_M / 2 + 10.
         self.assertEqual(self.build([pole("n1", -far), pole("n2", far), line([[-far, 10.], [far, 10.]])])[1], [])
+
+
+class AirsideWiresTest(unittest.TestCase):
+    """A mapped span across an airport's pavement is cut there (airsidekeep.cut_wires on the tile's own spans, after the
+    content bands' clear_wires; the review of PR #1588), and a span a neighbouring tile owns is not drawn twice."""
+
+    def setUp(self):
+        m = patch.object(franceroads, "ON", False)
+        m.start()
+        self.addCleanup(m.stop)
+        self.frame = geodesy.EnuFrame(48.55, 11.50)
+        self.records = [pole("n1", -30.), pole("n2", 30.), line([[-30., 10.], [30., 10.]])]
+        ring = np.array([[-6., -50.], [6., -50.], [6., 50.], [-6., 50.]])
+        import airsidekeep
+        self.keep = airsidekeep.Keep([(ring, (-6., -50., 6., 50.))])
+
+    class Elev:
+        """The ground (flat) with the content bands' hand-over of spans (clear_wires: their context recorded)."""
+
+        def __init__(self):
+            self.context = []
+            outer = self
+
+            class Bands:
+                def clear_wires(self, rows, wires, context):
+                    outer.context.extend(context)
+            self.content_bands = Bands()
+
+        def __call__(self, la, lo):
+            return np.zeros(np.shape(la))
+
+    def build(self, box=(-100., -100., 100., 100.), keep=None, elev=None):
+        props, wires = [], []
+        clearance = SimpleNamespace(airside=keep, clear=lambda *_a, **_k: True)     # (furniture.RoadClearance's: every spot clear)
+        mappedpoles.place(self.frame, box, [infrastructure(self.frame, self.records)],
+                          elev or (lambda la, lo: np.zeros(np.shape(la))), props, wires, None, everywhere=True,
+                          clearance=clearance)
+        return props, wires
+
+    @staticmethod
+    def xs(wires):
+        return np.concatenate([np.asarray(w[0] if isinstance(w, tuple) else w)[:, 0] for w in wires])
+
+    def test_a_span_across_an_apron_is_cut_there(self):
+        _p, plain = self.build()
+        self.assertTrue(plain and (np.abs(self.xs(plain)) < 6.).any(), "without the keep-out the span crosses the apron")
+        props, wires = self.build(keep=self.keep)
+        self.assertEqual(len(props), 2, "the poles stay")
+        self.assertTrue(wires)
+        self.assertFalse((np.abs(self.xs(wires)) < 6.).any(), "no wire over the apron")
+        self.assertGreater(len(wires), len(plain), "each wire in two pieces, one each side")
+        for w in wires:
+            span = w[0] if isinstance(w, tuple) else w
+            self.assertIsNotNone(furniture.wire_ends(span), "a piece keeps its span's support rows")
+
+    def test_a_neighbours_span_is_not_drawn_twice(self):
+        _p, whole = self.build(keep=self.keep, elev=self.Elev())
+        left_elev, right_elev = self.Elev(), self.Elev()
+        _l, left = self.build(box=(-100., -100., 0., 100.), keep=self.keep, elev=left_elev)
+        _r, right = self.build(box=(0., -100., 100., 100.), keep=self.keep, elev=right_elev)
+        self.assertTrue(left, "the span's first pole is in the left tile: it draws it")
+        self.assertEqual(right, [], "the right tile has the span as context only")
+        self.assertTrue(right_elev.context, "handed to the content bands as context")
+        self.assertEqual(sorted(self.xs(left).round(6).tolist()), sorted(self.xs(whole).round(6).tolist()),
+                         "the left tile's pieces are the whole tile's")

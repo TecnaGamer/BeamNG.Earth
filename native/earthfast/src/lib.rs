@@ -247,6 +247,9 @@ mod demledger;  // tq334's session answer ledger (server/demledger.py): loopback
 mod paintlist;
 mod paintpar;
 mod nearcross;
+mod standpaths;
+mod aerofillets;
+mod pagates;
 
 use std::cell::Cell;
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, IntoPyArray};
@@ -2968,17 +2971,23 @@ fn seg_dist_min(line: PyReadonlyArray2<f64>, px: f64, py: f64) -> f64 {
 #[pyfunction]
 fn contains_points<'py>(py: Python<'py>, ring: PyReadonlyArray2<'py, f64>, pts: PyReadonlyArray2<'py, f64>)
                         -> Bound<'py, PyArray1<bool>> {
-    let r = ring.as_array();
-    let p = pts.as_array();
-    let (n, m) = (r.nrows(), p.nrows());
+    let (r, p) = (ring.as_array(), pts.as_array());
+    let rv: Vec<[f64; 2]> = (0..r.nrows()).map(|i| [r[[i, 0]], r[[i, 1]]]).collect();
+    let pv: Vec<[f64; 2]> = (0..p.nrows()).map(|i| [p[[i, 0]], p[[i, 1]]]).collect();
+    contains_points_vec(&rv, &pv).into_pyarray(py)
+}
+
+/// contains_points on plain points (standpaths.rs's paving test calls it too): the crossings in horizontal bands.
+pub(crate) fn contains_points_vec(r: &[[f64; 2]], p: &[[f64; 2]]) -> Vec<bool> {
+    let (n, m) = (r.len(), p.len());
     let mut out = vec![false; m];
     if n < 3 || m == 0 {
-        return out.into_pyarray(py);
+        return out;
     }
     let (mut ex0, mut ey0, mut elo, mut ehi, mut esl) = (vec![], vec![], vec![], vec![], vec![]);
     for i in 0..n {
-        let (x0, y0) = (r[[i, 0]], r[[i, 1]]);
-        let (x1, y1) = (r[[(i + 1) % n, 0]], r[[(i + 1) % n, 1]]);
+        let (x0, y0) = (r[i][0], r[i][1]);
+        let (x1, y1) = (r[(i + 1) % n][0], r[(i + 1) % n][1]);
         if y0 == y1 {
             continue;
         }
@@ -2990,12 +2999,12 @@ fn contains_points<'py>(py: Python<'py>, ring: PyReadonlyArray2<'py, f64>, pts: 
     }
     let ne = ex0.len();
     if ne == 0 {
-        return out.into_pyarray(py);
+        return out;
     }
     let (mut bx0, mut bx1, mut by0, mut by1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     for i in 0..n {
-        bx0 = bx0.min(r[[i, 0]]); bx1 = bx1.max(r[[i, 0]]);
-        by0 = by0.min(r[[i, 1]]); by1 = by1.max(r[[i, 1]]);
+        bx0 = bx0.min(r[i][0]); bx1 = bx1.max(r[i][0]);
+        by0 = by0.min(r[i][1]); by1 = by1.max(r[i][1]);
     }
     let nb = 512usize.min(1usize.max(ne / 4));
     let mut h = (by1 - by0) / nb as f64;
@@ -3011,7 +3020,7 @@ fn contains_points<'py>(py: Python<'py>, ring: PyReadonlyArray2<'py, f64>, pts: 
         }
     }
     for j in 0..m {
-        let (x, y) = (p[[j, 0]], p[[j, 1]]);
+        let (x, y) = (p[j][0], p[j][1]);
         if !(x >= bx0 && x <= bx1 && y >= by0 && y <= by1) {
             continue;
         }
@@ -3024,7 +3033,7 @@ fn contains_points<'py>(py: Python<'py>, ring: PyReadonlyArray2<'py, f64>, pts: 
         }
         out[j] = c & 1 == 1;
     }
-    out.into_pyarray(py)
+    out
 }
 
 fn rf_hash3(i: i64, j: i64, k: i64) -> f64 {
@@ -8087,8 +8096,14 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // The crossed-face hold (the crossed faces' edges as chain_heights' holds in SqStroke.floors) was cut (tq259 r15); a crossing's own stations only.
     // roads-worse-fix's own note: (695, tq259 Codex r238c / d259, THE CUT: SQ_FORMAT 7, the record names each run end's owner tunnel end, rule P's moved portal shelved (a portal is the mapped end), the stub rule in the record, legacy one question per tunnel range, KEEP_ARMS_MAX 16 in resolve_joint and both case readers, a mouth arm never a ramp nor a ramp's deck, floors in the square key; roadsys_tunnel_mouths 10-tuple (owner feature, owner point, inner); roads-general-rule renumbers above, 696); (694, tq257 Codex r238b #1-#4: SQ_FORMAT 6, one pairing rule at a node (resolve_joint: active mouths by the legacy flags, then a maximum matching first by rank), the keep problem stored (kcases), one legacy question per tunnel end (tq), tunnel_lines 7-tuple (tuns 9-tuples: dx per end, r238b #4), roadsys_pins_legacy (questions, flags, case blob; tuns 8-tuples); 693, tq255 Codex r238a #3: SQ_FORMAT 5, mlows apart from lows, keep_by tagged by tunnel, tunnel_lines keep groups, roadsys_pins_legacy kws / kbuilt / klegacy; 692, tq255 Codex r238a: keep_ends pairs one deck arm with one tunnel arm per joint (direction, flow), tunnel_goes_on shared by the record and the mapped fallback, loops read per end; 690 / 691 are roads-general-rule / waterfloor; 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     jobtrace::register(m)?;   // (the opt-in job trace, tq384 stage 0; JOBTRACE_ABI 1 names its interface)
+    // 705 (first 678, 682, 702, all later used on dev; 704 is the AU scenery PR's): the airports' kernels, standpaths::sp_build (the
+    // stands' lead-ins: the lanes, then each stand's lens off its lane), aerofillets::aero_fillets (the taxiways' corners
+    // where they meet other pavement) and pagates::pa_area / pa_pip / pa_seg_dist / pa_bridge (the gates' fitting)
+    standpaths::register(m)?;
+    aerofillets::register(m)?;
+    pagates::register(m)?;
     demledger::register(m)?;  // (tq334's session answer ledger; DEM_LEDGER_ABI 1 names its interface)
     species::register(m)?;   // (vegetation's species rules, species.rs, PR #1545 (ambafatima); not called by the server yet)
-    m.add("VERSION", 703)?;  // (703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    m.add("VERSION", 705)?;  // (705: the airports' kernels (#1588), above the AU PR's 704; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }
