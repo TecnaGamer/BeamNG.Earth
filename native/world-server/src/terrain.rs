@@ -6,6 +6,7 @@ pub mod lattice;
 pub mod read;
 pub mod relief;
 pub mod resident;
+pub mod surface;
 pub mod zoom;
 
 #[derive(Clone, Copy)]
