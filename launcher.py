@@ -3222,6 +3222,30 @@ def beammp_wait_seconds(value):
     return seconds
 
 
+def _cli_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "launcher command line")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_CLI_ABI", None) != 1:
+        raise RuntimeError("launcher options need LAUNCH_CLI_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
+def _launch_args(argv=None):
+    """Parse the regular launcher command line, leaving child modes to main's early dispatch."""
+    return _cli_kernel().launch_cli_parse(argparse, beammp_wait_seconds, argv)
+
+
+def _launch_file_output():
+    log = os.path.join(data_dir(), "logs", "launcher.log")
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    sys.stdout = sys.stderr = open(log, "w", encoding="utf-8")
+
+
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == "--run-addon":     # (before tee_log: its output is its own run.log)
         ensure_ca_certs()
@@ -3252,62 +3276,11 @@ def main():
     if hand_over():
         return
     prune_old_copies()
-    ap = argparse.ArgumentParser(description="Start the BeamNG.Earth world server and BeamNG.drive.")
-    ap.add_argument("--no-game", action="store_true", help="only the server (start the game yourself)")
-    ap.add_argument("--no-gcpatch", action="store_true",
-                    help="the game without the engine patches (Linux: the preload library; Windows: enginepatch.py)")
-    ap.add_argument("--keep-mod", action="store_true", help="leave the game's copy of the mod as it is")
-    ap.add_argument("--no-beammp", action="store_true",
-                    help="do not start BeamMP (multiplayer) with the game (bmplaunch.py)")
-    ap.add_argument("--beammp-wait", type=beammp_wait_seconds, default=30.0, metavar="SECONDS",
-                    help="wait up to this long for BeamMP, then continue in single player (default: 30; maximum: 600)")
-    ap.add_argument("--cache-dir", metavar="PATH",
-                    help="where the map download cache goes, e.g. another drive (kept for the next starts; "
-                         "'default' goes back to .cache/beamng-earth in your home folder)")
-    ap.add_argument("--clear-cache", action="store_true",
-                    help="delete the map download cache before starting (at once: its folders are moved aside and "
-                         "deleted in the background while you play; saved areas download again)")
-    ap.add_argument("--beammp-launcher", metavar="PATH",
-                    help="the BeamMP launcher you already have (its file or folder; kept for the next starts)")
-    ap.add_argument("--game-dir", metavar="PATH",
-                    help="where BeamNG.drive is installed, when it is not found in Steam's libraries (another "
-                         "launcher, a folder of its own; kept for the next starts, 'default' forgets it)")
-    ap.add_argument("--choose-game", action="store_true",
-                    help="ask which copy of BeamNG.drive to start (Steam, Epic Games, another folder) and how, even "
-                         "when one was chosen before (asked by itself when several copies are found)")
-    ap.add_argument("--launch", choices=["auto", "steam", "direct"],
-                    help="how the game starts, kept for the next starts: steam (through Steam: its overlay, Steam "
-                         "Input, play time), direct (the game's own program with -nosteam: no Steam client needed), "
-                         "auto (the default: a Steam copy through Steam, an Epic Games copy directly)")
-    ap.add_argument("--user-dir", help="BeamNG.drive user folder (default: found)")
-    ap.add_argument("--proton", dest="build", action="store_const", const="proton",
-                    help="Linux: the game is the Windows build under Proton")
-    ap.add_argument("--native", dest="build", action="store_const", const="native",
-                    help="Linux: the game is the native Linux build")
-    # default: BeamNG's launch options dialog (renderer, safe mode...) shows, as when started from Steam (the user,
-    # 2026-10-16); --gfx skips it
-    ap.add_argument("--gfx", default="", choices=["dx11", "dx12", "vk", ""],
-                    help="the Windows build's renderer, skipping its launch options dialog (default: the dialog)")
-    ap.add_argument("--gpu", default="auto", choices=["auto", "discrete", "off"], metavar="MODE",
-                    help="Linux: which GPU the game renders on when the machine has two (hybrid graphics): auto "
-                         "(default) puts it on the discrete one when the default would be the weaker (the "
-                         "integrated one), discrete forces that, off never steers; a GPU variable you or Steam's "
-                         "launch options already set wins")
-    ap.add_argument("--no-terminal", action="store_true", help="Linux: no terminal window (log to a file)")
-    ap.add_argument("--no-update-check", action="store_true",
-                    help="do not ask GitHub for a newer BeamNG.Earth before the game starts")
-    ap.add_argument("extra", nargs=argparse.REMAINDER, help="after --: more options for the server")
-    ap.add_argument("--language", metavar="LOCALE", help="launcher language (default: system language)")
-    args = ap.parse_args()
-    configure_locale(args.language)
-    if IS_WIN:
-        windows_console()
-    elif not (sys.stdout and sys.stdout.isatty()):
-        if not args.no_terminal and open_terminal():
-            return
-        log = os.path.join(data_dir(), "logs", "launcher.log")     # no terminal at all: a log
-        os.makedirs(os.path.dirname(log), exist_ok=True)
-        sys.stdout = sys.stderr = open(log, "w", encoding="utf-8")
+    args = _launch_args()
+    kernel = _cli_kernel()
+    if not kernel.launch_cli_configure(
+            args, configure_locale, IS_WIN, sys, windows_console, open_terminal, _launch_file_output):
+        return
     if not IS_WIN:
         # the terminal window closed (SIGHUP) or a stop request: as Ctrl+C, so the server is stopped first
         def stop(*_):
@@ -3319,15 +3292,12 @@ def main():
     except KeyboardInterrupt:
         pass
     except SystemExit as e:
-        if e.code not in (None, 0) and own_window():
-            pause(t("launcher.close"))
+        kernel.launch_cli_failure(e.code, False, own_window, pause, problem, t)
         raise
     except Exception:
         import traceback
         traceback.print_exc()
-        if own_window():
-            problem(t("launcher.fatal"))
-            pause(t("launcher.close"))
+        kernel.launch_cli_failure(None, True, own_window, pause, problem, t)
         sys.exit(1)
 
 
