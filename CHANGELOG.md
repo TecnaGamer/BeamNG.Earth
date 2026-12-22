@@ -16,6 +16,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - German road bridges (experimental, off by default; set BNE_BRIDGE_RAILINGS=on): their edges should get a raised concrete cap, a guard rail outside towns and a steel railing in place of the concrete parapet (thanks Tachy, #1587). Checked in a game on two bridges.
 
 ### Changed
+- Motorway lanes should now be drawn 3.7 m wide, as real ones are, instead of 4.0 m, so motorways are about 8% narrower. In dense city interchanges the outer lane should no longer run as far in under the bridges beside it (GitHub #1785, Chicago). Not yet seen in a game.
 - With "Adaptive traffic amount" on (off by default), the number of cars should now also follow the kind of road, its lane count and the time of day: more on motorways, fewer on residential streets and at night (thanks OmdevShastri, #1381). Not yet checked in a game; in small towns or at night it may drop to one car or none.
 - In driver and passenger views, nearby raindrops now fade out farther from the camera, which should keep rain out of the cabin while leaving it visible beyond the windshield (thanks MihneaTeodorStoica, #1764). Not yet checked in a game by us.
 - Updating the mod should now replace only the files that changed, so a game that is already running should no longer briefly lose the BeamNG.Earth level during an update (thanks Madderose, #1419).
