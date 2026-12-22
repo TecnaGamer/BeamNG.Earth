@@ -2,6 +2,12 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- Roads should no longer climb the hillside just before a tunnel and drop down again inside it: the road should now run level into the hill, and tunnels that were partly open trenches because of this should be covered (#1751). Measured offline at 75 places; not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
