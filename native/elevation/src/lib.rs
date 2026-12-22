@@ -56,7 +56,9 @@ pub fn decode(data: &[u8], size: usize) -> Option<Vec<f32>> {
         }
         let mut pixels = vec![0; bytes];
         reader.read_image(&mut pixels).ok()?;
-        return Some(heights(&pixels, channels).collect());
+        let mut out = Vec::with_capacity(size * size);
+        append(&mut out, &pixels, channels);
+        return Some(out);
     }
 
     let mut decoder = png::Decoder::new(Cursor::new(data));
@@ -78,7 +80,9 @@ pub fn decode(data: &[u8], size: usize) -> Option<Vec<f32>> {
         if (info.width as usize, info.height as usize) != (size, size) {
             return None;
         }
-        return Some(heights(&pixels, channels).collect());
+        let mut out = Vec::with_capacity(size * size);
+        append(&mut out, &pixels, channels);
+        return Some(out);
     }
     let mut out = Vec::with_capacity(size * size);
     // Ask for the end-of-frame too, so an error after the last row still
@@ -87,17 +91,31 @@ pub fn decode(data: &[u8], size: usize) -> Option<Vec<f32>> {
         if row.data().len() != size * channels || out.len() == size * size {
             return None;
         }
-        out.extend(heights(row.data(), channels));
+        append(&mut out, row.data(), channels);
     }
     (out.len() == size * size).then_some(out)
 }
 
 // Native-size tiles never resample. Skip alpha directly, even for an
 // entirely opaque image, without scanning and repacking it into RGB.
-fn heights(bytes: &[u8], channels: usize) -> impl ExactSizeIterator<Item = f32> + '_ {
-    bytes
-        .chunks_exact(channels)
-        .map(|p| terrarium_value(p[0], p[1], p[2]))
+fn append(out: &mut Vec<f32>, bytes: &[u8], channels: usize) {
+    if channels == 4 {
+        out.extend(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&[r, g, b, _]| terrarium_value(r, g, b)),
+        );
+    } else {
+        out.extend(
+            bytes
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|&[r, g, b]| terrarium_value(r, g, b)),
+        );
+    }
 }
 
 #[cfg(test)]
