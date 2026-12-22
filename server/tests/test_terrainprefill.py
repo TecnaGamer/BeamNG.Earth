@@ -316,6 +316,70 @@ class ServerWetReadyTest(unittest.TestCase):
         self.assertLess(i_loop, i_serve, "the loop registered before the server accepts connections")
 
 
+class SourceAssemblyTest(unittest.TestCase):
+    def test_release_before_next_read_and_normal_alias(self):
+        import weakref
+        p = tp.Pack("pack", ("rough", "height", "normal", "normal"), 8, False, "")
+        values = {"rough": 1, "height": 2, "normal": 3}
+        live = []
+
+        def check_released():
+            self.assertTrue(all(ref() is None for ref in live))
+
+        def decode(path, px, compact, red_only):
+            check_released()
+            self.assertTrue(compact)
+            self.assertEqual(red_only, path != "normal")
+            rgb = np.full((px, px, 3), values[path], np.uint8)
+            rgb[:, :, 1] += 1
+            live.append(weakref.ref(rgb))
+            return rgb
+
+        src = mock.Mock()
+        src.read.side_effect = lambda path: path
+        with mock.patch.object(tp, "channels", decode), mock.patch.object(tp.pacer, "pace", check_released):
+            got = tp._collect_sources(p, src)
+        self.assertEqual(src.read.call_count, 3)
+        np.testing.assert_array_equal(got, np.broadcast_to([1, 2, 3, 4], (8, 8, 4)))
+
+    def test_streamed_color_and_material_match_rgb_for_all_input_modes(self):
+        paths = ("a", "b", "n", "n")
+        for mode in ("L", "LA", "P", "RGB", "RGBA"):
+            for kind in ("pack", "color"):
+                with self.subTest(mode=mode, kind=kind):
+                    images = {}
+                    for offset, path in enumerate(dict.fromkeys(paths)):
+                        rgb = np.arange(8 * 8 * 3, dtype=np.uint8).reshape(8, 8, 3) + offset
+                        image = Image.fromarray(rgb).convert(mode)
+                        data = io.BytesIO()
+                        image.save(data, "PNG")
+                        images[path] = data.getvalue()
+                    src = mock.Mock()
+                    src.read.side_effect = images.__getitem__
+                    p = tp.Pack(kind, paths, 8, False, "")
+                    expected = tp.pack_image(kind, [tp.channels(images[path], 8) for path in paths])
+                    with mock.patch.object(tp.pacer, "pace"):
+                        np.testing.assert_array_equal(tp._collect_sources(p, src), expected)
+
+    def test_alias_and_failed_decodes(self):
+        src = mock.Mock()
+        p = tp.Pack("color", ("a",) * 4, 8, False, "")
+        rgb = np.broadcast_to(np.array([9, 8, 7], np.uint8), (8, 8, 3))
+        with mock.patch.object(tp, "channels", return_value=rgb), mock.patch.object(tp.pacer, "pace") as pace:
+            got = tp._collect_sources(p, src)
+            np.testing.assert_array_equal(got, np.broadcast_to([9, 8, 7, 9], (8, 8, 4)))
+            pace.assert_called_once_with()
+        src.read.assert_called_once_with("a")
+        p = tp.Pack("color", ("a", "a", "a", "b"), 8, False, "")
+        with mock.patch.object(tp, "channels", side_effect=[None, rgb]), mock.patch.object(tp.pacer, "pace") as pace:
+            self.assertIsNone(tp._collect_sources(p, src))
+            self.assertEqual(pace.call_count, 2)
+            src.read.side_effect = OSError("unreadable")
+            with self.assertRaisesRegex(OSError, "unreadable"):
+                tp._collect_sources(p, src)
+            self.assertEqual(pace.call_count, 2)
+
+
 class PrefillTest(unittest.TestCase):
     PX = 16
 

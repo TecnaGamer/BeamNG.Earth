@@ -223,6 +223,7 @@ mod ggshapes;
 mod ggshade;
 mod layerfold;
 mod terrainblock;
+mod terraininputs;
 mod blockgrid;
 mod blockphoto;
 mod farstandin;
@@ -7888,6 +7889,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 561: merged
     // 562: merged
     // 563: merged
+    terraininputs::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_coordinates, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_up, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_quantize, m)?)?;
