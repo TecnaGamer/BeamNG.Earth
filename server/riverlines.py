@@ -62,63 +62,38 @@ RIVER_MIN_HALF_M = 1.5
 CLEAR_GRID_M = 64.0
 
 
+def _river_index():
+    fast.require(703, "river road clearance and way chains")
+    if getattr(fast._ef, "RIVER_INDEX_ABI", None) != 1:
+        raise fast.NativeMissing(f"river index needs RIVER_INDEX_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 class RoadClearance:
     """Distance from points to the nearest road edge (anchor frame), from road segments (x0, y0, x1, y1, half)
     bucketed on a CLEAR_GRID_M grid."""
 
     def __init__(self, segs):
-        self.segs = np.asarray(segs, np.float64).reshape(-1, 5)
-        self.grid = {}
-        g = CLEAR_GRID_M
-        for k, (x0, y0, x1, y1, hw) in enumerate(self.segs):
-            for gx in range(int(math.floor((min(x0, x1) - hw) / g)), int(math.floor((max(x0, x1) + hw) / g)) + 1):
-                for gy in range(int(math.floor((min(y0, y1) - hw) / g)), int(math.floor((max(y0, y1) + hw) / g)) + 1):
-                    self.grid.setdefault((gx, gy), []).append(k)
+        self.segs = np.require(segs, np.float64, "CA").reshape(-1, 5)
+        self._index = _river_index().RiverRoadGrid(self.segs, CLEAR_GRID_M)
+
+    @property
+    def grid(self):
+        """The original bucket mapping, materialized only for inspection."""
+        return self._index.snapshot()
 
     @classmethod
     def from_features(cls, frame, feats_list):
+        import geodesy
         import roads as roadsmod
-        segs = []
-        for f in feats_list:
-            if f is None or len(f) == 0 or f.attrs.get("class") is None:
-                continue
-            classes = f.attrs["class"]
-            for i in range(len(f)):
-                hw = ROAD_HALF_M.get(str(classes[i]))
-                if hw is None:
-                    continue
-                for part in roadsmod.ground_parts(f, i):
-                    ll = np.asarray(part, np.float64)
-                    if len(ll) < 2:
-                        continue
-                    e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
-                    e, n = np.asarray(e), np.asarray(n)
-                    for a in range(len(ll) - 1):
-                        segs.append((e[a], n[a], e[a + 1], n[a + 1], hw))
+        segs = _river_index().river_road_segments(frame, feats_list, roadsmod.ground_parts, ROAD_HALF_M,
+                                                  type(frame) is geodesy.EnuFrame)
         return cls(segs)
 
     def __call__(self, pts, search_m=60.0):
-        """The distance (m) from each point (n, 2) to the nearest road edge within search_m (else inf)."""
-        pts = np.asarray(pts, np.float64).reshape(-1, 2)
-        out = np.full(len(pts), np.inf)
-        g = CLEAR_GRID_M
-        r = int(math.ceil(search_m / g))
-        for k, (px, py) in enumerate(pts):
-            gx, gy = int(math.floor(px / g)), int(math.floor(py / g))
-            cand = set()
-            for dx in range(-r, r + 1):
-                for dy in range(-r, r + 1):
-                    cand.update(self.grid.get((gx + dx, gy + dy), ()))
-            if not cand:
-                continue
-            s_ = self.segs[sorted(cand)]
-            ax, ay, bx, by, hw = s_.T
-            vx, vy = bx - ax, by - ay
-            L2 = np.maximum(vx * vx + vy * vy, 1e-9)
-            t = np.clip(((px - ax) * vx + (py - ay) * vy) / L2, 0.0, 1.0)
-            d = dnp.hypot(ax + t * vx - px, ay + t * vy - py) - hw
-            out[k] = max(0.0, float(d.min()))
-        return out
+        """The minimum edge distance among road buckets within ceil(search_m / CLEAR_GRID_M), else inf."""
+        pts = np.require(pts, np.float64, "CA").reshape(-1, 2)
+        return self._index.distances(self.segs, pts, search_m)
 
 
 @dataclass(frozen=True)
@@ -165,39 +140,7 @@ def _kind(sub, cls):
 def chains(ways):
     """Ways [(id, kind, lonlat (k, 2))] chained where one continues another (its last point is the
     next one's first and no other way starts or ends there), in flow order: [(ids, kind, lonlat)]."""
-    def key(p):
-        return (round(float(p[0]), 7), round(float(p[1]), 7))
-    starts, ends = {}, {}
-    for w in ways:
-        starts.setdefault(key(w[2][0]), []).append(w)
-        ends.setdefault(key(w[2][-1]), []).append(w)
-
-    def next_of(w):
-        k = key(w[2][-1])
-        s = starts.get(k, [])
-        if len(s) == 1 and len(ends.get(k, [])) == 1 and s[0][1] == w[1] and s[0] is not w:
-            return s[0]
-        return None
-    has_prev = set()
-    for w in ways:
-        n = next_of(w)
-        if n is not None:
-            has_prev.add(n[0])
-    out, used = [], set()
-    for w in sorted(ways, key=lambda w: w[0]):
-        if w[0] in has_prev or w[0] in used:
-            continue
-        ids, pts, cur = [], [], w
-        while cur is not None and cur[0] not in used:
-            used.add(cur[0])
-            ids.append(cur[0])
-            pts.append(cur[2] if not pts else cur[2][1:])
-            cur = next_of(cur)
-        out.append((tuple(ids), w[1], np.concatenate(pts)))
-    for w in ways:                      # loops (every way has a predecessor): each way alone
-        if w[0] not in used:
-            out.append(((w[0],), w[1], w[2]))
-    return out
+    return _river_index().river_chains(ways, np.concatenate)
 
 
 def _resample(xy, step):
