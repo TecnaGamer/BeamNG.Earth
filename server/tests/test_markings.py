@@ -58,7 +58,7 @@ class NoPassingTest(unittest.TestCase):
             with self.subTest(osm=osm):
                 got = self.centre(osm)
                 solid = [p for lk, _w, p in got if not lk.get("dash")]
-                self.assertEqual(len(solid), 4, "a double line round the curve, one side's line before and after it")
+                self.assertEqual(len(solid), 2, "a double line round the curve")
                 for p in solid:
                     self.assertLess(float(np.hypot(*(p[:, :2] - self.LINE[20, :2]).T).max()), 450.0)
                 dashes = [p for lk, _w, p in got if lk.get("dash")]
@@ -74,8 +74,8 @@ class NoPassingTest(unittest.TestCase):
                 self.assertTrue(all(lk.get("dash") for lk, _w, _p in got))
 
     def test_kinds_and_length(self):
-        got = markings.no_passing(self.LINE, "primary")
-        self.assertEqual([how for _p, how, _s in got], [None, "solid_right", "double", "solid_left", None])
+        got = markings.no_passing(self.LINE)
+        self.assertEqual([how for _p, how, _s in got], [None, "double", None])
         length = lambda p: float(np.hypot(*np.diff(p[:, :2], axis=0).T).sum())      # noqa: E731
         self.assertAlmostEqual(sum(length(p) for p, _h, _s in got), length(self.LINE), places=6)
         for (p, _h, _s), (q, _h2, _s2) in zip(got, got[1:]):

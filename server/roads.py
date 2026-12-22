@@ -7483,7 +7483,7 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
                                                 ("overtaking", "overtaking:forward", "overtaking:backward")))
 
     def centre(along, d, cpat):
-        for piece, how, before in markings.no_passing(along, cls):
+        for piece, how, before in markings.no_passing(along):
             if how is None:
                 mark("centre", st.centre, lw_, piece, cpat, dash_phase=phase + before)
                 continue

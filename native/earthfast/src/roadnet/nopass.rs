@@ -18,6 +18,10 @@ const JOIN_M: f64 = 122.0;
 /// Our least length of a zone: 500 ft, a longer one than the curve it is for looks calmer than dabs of solid line.
 const LEAST_M: f64 = 152.0;
 
+/// A stretch closed to one side only is shown when it is this long: beside another zone a shorter one is closed to both,
+/// as the double yellow lines of 97 Kentucky state roads are (read from KyFromAbove's 3 in photos, 2022-2024).
+const ONE_SIDED_M: f64 = 250.0;
+
 /// Which side may not pass: bit 1 traffic along the line, bit 2 against it.
 pub const ALONG: u8 = 1;
 pub const AGAINST: u8 = 2;
@@ -106,6 +110,24 @@ fn zones(b: &[bool], step: f64) -> Vec<bool> {
     out
 }
 
+/// The bits per interval (step m each) with the one-sided runs under ONE_SIDED_M that touch another zone closed to both.
+fn joined(bits: &[u8], step: f64) -> Vec<u8> {
+    let mut out = bits.to_vec();
+    let mut i = 0;
+    while i < bits.len() {
+        let mut j = i;
+        while j < bits.len() && bits[j] == bits[i] {
+            j += 1;
+        }
+        let beside = (i > 0 && bits[i - 1] != 0) || (j < bits.len() && bits[j] != 0);
+        if (bits[i] == ALONG || bits[i] == AGAINST) && beside && ((j - i) as f64) * step < ONE_SIDED_M {
+            out[i..j].fill(ALONG | AGAINST);
+        }
+        i = j;
+    }
+    out
+}
+
 /// The no-passing pieces of the line p: [(from m, to m, ALONG | AGAINST bits)], end to end from 0 to its length.
 pub fn pieces(p: &[[f64; 3]], sight: f64, clear: f64) -> Vec<(f64, f64, u8)> {
     if p.len() < 2 {
@@ -126,6 +148,7 @@ pub fn pieces(p: &[[f64; 3]], sight: f64, clear: f64) -> Vec<(f64, f64, u8)> {
         let v = |z: &[bool], bit: u8| if z[i] && z[i + 1] { bit } else { 0 };
         v(&along, ALONG) | v(&against, AGAINST)
     }).collect();
+    let bits = joined(&bits, step);
     let mut out: Vec<(f64, f64, u8)> = Vec::new();
     for (i, &b) in bits.iter().enumerate() {
         let to = if i + 2 == q.len() { total } else { (i + 1) as f64 * step };
@@ -180,8 +203,8 @@ pub fn no_passing<'py>(py: Python<'py>, line: PyReadonlyArray2<'py, f64>, sight:
 mod tests {
     use super::*;
 
-    const SIGHT: f64 = 274.0;
-    const CLEAR: f64 = 12.0;
+    const SIGHT: f64 = 213.0;
+    const CLEAR: f64 = 6.0;
 
     /// A straight of `lead` m, a left curve of radius r through `turn` rad, a straight again.
     fn curve(lead: f64, r: f64, turn: f64) -> Vec<[f64; 3]> {
@@ -211,17 +234,28 @@ mod tests {
     }
 
     #[test]
-    fn a_sharp_curve_is_closed_first_for_who_comes_to_it() {
+    fn a_sharp_curve_is_closed_to_both_sides() {
         let p = curve(1000.0, 150.0, 1.2);
         let z = pieces(&p, SIGHT, CLEAR);
         let s = stations(&p);
         covers(&z, s[s.len() - 1]);
-        assert_eq!(z.iter().map(|v| v.2).collect::<Vec<_>>(), [0, ALONG, ALONG | AGAINST, AGAINST, 0], "{z:?}");
-        assert!(z[1].0 > 700.0 && z[1].0 < 1000.0, "{z:?}");
+        assert_eq!(z.iter().map(|v| v.2).collect::<Vec<_>>(), [0, ALONG | AGAINST, 0], "{z:?}");
+        assert!(z[1].0 > 750.0 && z[1].0 < 1000.0 && z[1].1 > 1180.0, "{z:?}");
         // the same road the other way round
         let q: Vec<_> = p.iter().rev().copied().collect();
         let bits: Vec<u8> = pieces(&q, SIGHT, CLEAR).iter().map(|v| v.2).collect();
-        assert_eq!(bits, [0, ALONG, ALONG | AGAINST, AGAINST, 0]);
+        assert_eq!(bits, [0, ALONG | AGAINST, 0]);
+    }
+
+    #[test]
+    fn only_a_long_stretch_is_closed_to_one_side() {
+        let (l, r, d) = (ALONG, AGAINST, ALONG | AGAINST);
+        let run = |v: &[(u8, usize)]| v.iter().flat_map(|&(b, n)| vec![b; n]).collect::<Vec<u8>>();
+        let of = |v: &[(u8, usize)]| joined(&run(v), 10.0);
+        assert_eq!(of(&[(0, 9), (l, 24), (d, 5), (r, 25), (0, 9)]), run(&[(0, 9), (d, 29), (r, 25), (0, 9)]));
+        assert_eq!(of(&[(l, 10), (r, 10)]), run(&[(d, 20)]));
+        assert_eq!(of(&[(0, 5), (l, 16), (0, 5)]), run(&[(0, 5), (l, 16), (0, 5)]));     // (alone: as it is)
+        assert!(of(&[]).is_empty());
     }
 
     #[test]
