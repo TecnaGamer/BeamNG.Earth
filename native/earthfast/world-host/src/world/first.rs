@@ -7,10 +7,16 @@ use super::{
     revision::Session,
     Backend, Description, Request, World,
 };
-use crate::{elevation::mirror::terrain::Cache, Reply, SendError, Server};
+use crate::{
+    elevation::mirror::terrain::{Cache, Reuse},
+    Reply, SendError, Server,
+};
 use earth_world::terrain::{anchor::Anchor, resident};
 use serde_json::{value::RawValue, Value};
-use std::{io, sync::Arc};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
 
 enum Target {
     Anchor(Sequence, Plan),
@@ -147,17 +153,38 @@ impl First {
         session: &Session,
         cancel: impl Fn() -> bool + Sync,
     ) -> Completion {
+        self.build_cached(cache, session, cancel, None)
+    }
+
+    pub(super) fn build_cached(
+        self,
+        cache: &Cache<'_>,
+        session: &Session,
+        cancel: impl Fn() -> bool + Sync,
+        reuse: Option<&Mutex<Reuse>>,
+    ) -> Completion {
         let mut files = vec![];
         let result = (|| {
-            let block = cache
-                .raw_block(
+            // Never queue concurrent drivers behind a cache lock. A busy
+            // window is just a miss. Release it before writing game files.
+            let block = match reuse.and_then(|slot| slot.try_lock().ok()) {
+                Some(mut window) => cache.sliding_block(
                     &self.anchor,
                     self.target.center(),
                     self.square,
                     self.size,
                     &cancel,
-                )
-                .map_err(Error::Elevation)?;
+                    &mut window,
+                ),
+                None => cache.raw_block(
+                    &self.anchor,
+                    self.target.center(),
+                    self.square,
+                    self.size,
+                    &cancel,
+                ),
+            }
+            .map_err(Error::Elevation)?;
             let rev = session
                 .publish_raw(self.aid, self.target.center(), &block, cancel)
                 .map_err(Error::Files)?;

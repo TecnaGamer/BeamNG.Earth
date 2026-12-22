@@ -63,6 +63,12 @@ use std::{fs::File, io::Read, path::Path, time::UNIX_EPOCH};
 /// file, since writers replace a previous entry by atomic rename. Do not
 /// allocate from an untrusted count or read more than the writer can emit.
 pub fn read_tile(path: &Path, side: usize, now: f64, max_age: f64) -> Option<Vec<f32>> {
+    unpack(&read_encoded_tile(path, side, now, max_age)?).ok()
+}
+
+/// Take a length- and freshness-checked snapshot before decoding. The
+/// caller must still use unpack to validate the header and compressed data.
+pub fn read_encoded_tile(path: &Path, side: usize, now: f64, max_age: f64) -> Option<Vec<u8>> {
     if !(1..=MAX_SIDE).contains(&side) {
         return None;
     }
@@ -85,7 +91,7 @@ pub fn read_tile(path: &Path, side: usize, now: f64, max_age: f64) -> Option<Vec
     if data[4..12] != (count as u64).to_le_bytes() {
         return None;
     }
-    unpack(&data).ok()
+    Some(data)
 }
 
 #[cfg(test)]

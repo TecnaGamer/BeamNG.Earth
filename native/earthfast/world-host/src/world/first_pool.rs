@@ -4,7 +4,7 @@ use super::{
     first::{Completion, First},
     revision::Session,
 };
-use crate::elevation::mirror::terrain::Cache;
+use crate::elevation::mirror::terrain::{Cache, Reuse};
 use std::{
     io,
     path::PathBuf,
@@ -33,6 +33,8 @@ pub struct Pool {
     workers: Vec<thread::JoinHandle<()>>,
     capacity: usize,
     wake: Wake,
+    reuse: Arc<OnceLock<Mutex<Reuse>>>,
+    clock: (f64, Instant),
     pending: Vec<(u64, Flag)>,
 }
 
@@ -71,10 +73,13 @@ impl Pool {
             workers: Vec::with_capacity(workers),
             capacity,
             wake: Wake::default(),
+            reuse: Arc::default(),
+            clock: (epoch, start),
             pending: Vec::with_capacity(capacity),
         };
         for i in 0..workers {
             let wake = pool.wake.clone();
+            let reuse = pool.reuse.clone();
             let (queue, done) = (queue.clone(), done.clone());
             let (session, root) = (session.clone(), root.clone());
             let worker = thread::Builder::new()
@@ -94,7 +99,7 @@ impl Pool {
                             now: epoch + start.elapsed().as_secs_f64(),
                             budget_mib,
                         };
-                        job.build(&cache, &session, stop)
+                        job.build_cached(&cache, &session, stop, reuse.get())
                     };
                     if done.send((cancelled, Box::new(result))).is_err() {
                         break;
@@ -106,6 +111,18 @@ impl Pool {
             pool.workers.push(worker);
         }
         Ok(pool)
+    }
+
+    /// Enable only when the host has budgeted WINDOW_MIB for the entire pool.
+    pub fn enable_window(&self) {
+        self.reuse.get_or_init(Mutex::default);
+    }
+
+    /// Avoid blocking the socket loop while a worker updates the window.
+    pub fn expire_window(&self) {
+        if let Some(mut window) = self.reuse.get().and_then(|w| w.try_lock().ok()) {
+            window.expire(self.clock.0 + self.clock.1.elapsed().as_secs_f64());
+        }
     }
 
     /// Attach once, before dispatch. Completion signals coalesce on the

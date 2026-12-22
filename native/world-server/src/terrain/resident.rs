@@ -1,14 +1,29 @@
 //! Sample previously decoded elevation tiles without allocating longitude,
 //! latitude, pixel or elevation arrays for every block. The owner supplies
 //! immutable tiles and keeps them resident for the duration of this job.
-use super::{lattice::Lattice, params, relief, Grid, Quantizer};
+use super::{
+    lattice::{Key, Lattice},
+    params, relief, Grid, Quantizer,
+};
 use crate::geodesy::Frame;
 use std::collections::BTreeMap;
 
+mod window;
+pub use window::Window;
+
+#[inline]
+fn column(lon: f64, width: f64) -> f64 {
+    (lon / 360. + 0.5) * width
+}
+
+#[inline]
+fn relative_x(f: f64, width: f64, first: f64) -> f64 {
+    f - width * ((f - first) / width).round_ties_even() - 0.5
+}
+
 #[inline]
 pub fn pixel_x(lon: f64, width: f64, first: f64) -> f64 {
-    let f = (lon / 360. + 0.5) * width;
-    f - width * ((f - first) / width).round_ties_even() - 0.5
+    relative_x(column(lon, width), width, first)
 }
 
 #[inline]
@@ -22,6 +37,7 @@ pub fn blend([a, b, c, d]: [f64; 4], x: f64, y: f64) -> f64 {
 }
 
 const SIDE: usize = 512;
+const CHUNKS: usize = 8;
 // Dem.sample's normal provider limits. Subgroups rebase their pixel
 // coordinates around their own first point, including at the dateline.
 const MAX_TILES: i64 = 1024;
@@ -47,6 +63,20 @@ pub enum Error {
     Polar,
     NonFinite,
     Cancelled,
+}
+
+fn block_lattice(
+    center: (f64, f64),
+    square: f64,
+    size: usize,
+    q: f64,
+) -> Result<(Lattice, Key), Error> {
+    if !(2..=2048).contains(&size) || !matches!(square, 1. | 2.) || !LADDER.contains(&q) {
+        return Err(Error::InvalidGrid);
+    }
+    let lattice = Lattice::new(square, (size / CHUNKS).max(1) as i64).ok_or(Error::InvalidGrid)?;
+    let first = |c| lattice.first(c, size).map_err(|_| Error::InvalidGrid);
+    Ok((lattice, (first(center.0)?, first(center.1)?)))
 }
 
 /// Immutable backing storage for a single provider tile. Resolve only
@@ -394,11 +424,23 @@ impl<'a> Tiles<'a> {
         xs: &[f64],
         ys: &[f64],
         cancel: &impl Fn() -> bool,
+        emit: impl FnMut(&[f64]),
+    ) -> Result<(), Error> {
+        let mut first = None;
+        self.project_rows(frame, xs, ys, cancel, |x| *first.get_or_insert(x), emit)
+    }
+
+    fn project_rows(
+        &self,
+        frame: &Frame,
+        xs: &[f64],
+        ys: &[f64],
+        cancel: &impl Fn() -> bool,
+        mut reference: impl FnMut(f64) -> f64,
         mut emit: impl FnMut(&[f64]),
     ) -> Result<(), Error> {
         let mut row = Vec::with_capacity(xs.len());
         let width = (self.count * SIDE as i64) as f64;
-        let mut first = None;
         let mut current = None;
         for &north in ys {
             if cancel() {
@@ -414,11 +456,8 @@ impl<'a> Tiles<'a> {
                 if lat.abs() >= 84.9 {
                     return Err(Error::Polar);
                 }
-                let x = pixel_x(
-                    lon,
-                    width,
-                    *first.get_or_insert_with(|| (lon / 360. + 0.5) * width),
-                );
+                let f = column(lon, width);
+                let x = relative_x(f, width, reference(f));
                 let y = pixel_y(lat, width);
                 let (ix, iy) = (x.floor() as i64, y.floor() as i64);
                 let height = self.height(&mut current, ix, iy, x - ix as f64, y - iy as f64)?;
@@ -468,17 +507,10 @@ impl<'a> Tiles<'a> {
         q: f64,
         cancel: impl Fn() -> bool,
     ) -> Result<Block, Error> {
-        if !(2..=2048).contains(&size) || !matches!(square, 1. | 2.) || !LADDER.contains(&q) {
-            return Err(Error::InvalidGrid);
-        }
-        let grid = Lattice::new(square, 1).ok_or(Error::InvalidGrid)?;
-        let axis = |c: f64| {
-            grid.first(c, size)
-                .and_then(|start| grid.axis(start, size))
-                .map_err(|_| Error::InvalidGrid)
-        };
+        let (grid, (x, y)) = block_lattice(center, square, size, q)?;
+        let axis = |start| grid.axis(start, size).map_err(|_| Error::InvalidGrid);
         let mut values = Compact::new(size * size);
-        self.rows(frame, &axis(center.0)?, &axis(center.1)?, &cancel, |row| {
+        self.rows(frame, &axis(x)?, &axis(y)?, &cancel, |row| {
             values.extend(row)
         })?;
         let (lo, hi) = (values.lo, values.hi);
@@ -507,6 +539,7 @@ impl<'a> Tiles<'a> {
 const GROUP: usize = 32;
 const SPLIT: i32 = i32::MIN; // outside the compact range
 
+#[derive(Clone)]
 struct Compact {
     lo: f64,
     hi: f64,

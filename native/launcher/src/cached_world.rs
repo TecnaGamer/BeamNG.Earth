@@ -100,7 +100,14 @@ pub(super) fn run(plan: &Plan, performance: &Performance, root: &Path) -> io::Re
         .min(available)
         .min(usize::from(performance.choices.cores.unwrap_or(64)));
     let ground = workers.min(2);
-    let tile_mib = (budget.caches.dem_tiles.max(0) as usize / (workers + ground)).min(512);
+    let mut tiles = budget.caches.dem_tiles.max(0) as usize;
+    let window_mib = mirror::terrain::WINDOW_MIB;
+    let reuse = tiles >= window_mib + 8 * (workers + ground)
+        && env::var_os("BNGE_TERRAIN_REUSE").is_none_or(|v| v != "0");
+    if reuse {
+        tiles -= window_mib;
+    }
+    let tile_mib = (tiles / (workers + ground)).min(512);
     if tile_mib < 4 {
         return Err(invalid(
             "insufficient decoded elevation budget for this worker count",
@@ -137,6 +144,9 @@ pub(super) fn run(plan: &Plan, performance: &Performance, root: &Path) -> io::Re
         workers,
         capacity,
     )?;
+    if reuse {
+        pool.enable_window();
+    }
     let service = Cached {
         info,
         pool,
@@ -192,6 +202,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, root: &Path) -> io::Re
             // refreshes its marker. No detached game is presumed dead.
             let _ = host.begin_sweep(swept, None);
             host.retire_cached_anchors();
+            host.service().backend.pool.expire_window();
         }
     }
     host.shutdown();

@@ -2,22 +2,84 @@
 //! Each grid is projected once. A miss invalidates the entire job.
 use earth_world::terrain::{
     anchor::Anchor,
-    resident::{Block, Error, TileLookup, Tiles},
+    resident::{Block, Error, TileLookup, Tiles, Window},
 };
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 /// One zoom per pass. Each slot reserves up to one MiB of decoded pixels.
 /// The sampler retains a direct slice until it crosses a tile boundary.
 struct Pass<'a> {
     root: &'a Path,
+    sources: Option<Mutex<Sources>>,
     now: f64,
     indices: Mutex<BTreeMap<(i64, i64), usize>>,
     slots: Vec<OnceLock<Option<Vec<f32>>>>,
     cancel: &'a (dyn Fn() -> bool + Sync),
+}
+
+const MIB: usize = 1 << 20;
+const MAX_INPUTS: usize = 16;
+pub const WINDOW_MIB: usize = 14;
+
+/// One retained set per pool, never one per client or per worker. Keep
+/// exact compressed bytes to detect replacements even with an unchanged
+/// timestamp and size. Revalidate before using a single cached sample.
+#[derive(Default)]
+struct Sources {
+    tiles: BTreeMap<(i64, i64), Vec<u8>>,
+    bytes: usize,
+    overflow: bool,
+}
+
+fn read(root: &Path, zoom: u32, x: i64, y: i64, now: f64) -> Option<Vec<u8>> {
+    let path = root
+        .join(zoom.to_string())
+        .join(x.to_string())
+        .join(format!("{y}.f32z"));
+    earth_float_cache::read_encoded_tile(&path, 512, now, 30. * 86400.)
+}
+
+impl Sources {
+    fn current(&self, cache: &Cache<'_>, zoom: u32, cancel: &impl Fn() -> bool) -> bool {
+        self.tiles.iter().all(|(&(x, y), data)| {
+            !cancel() && read(cache.root, zoom, x, y, cache.now).as_ref() == Some(data)
+        })
+    }
+
+    fn decode(&mut self, pass: &Pass<'_>, zoom: u32, x: i64, y: i64) -> Option<Vec<f32>> {
+        if let Some(bytes) = self.tiles.get(&(x, y)) {
+            return earth_float_cache::unpack(bytes).ok();
+        }
+        let bytes = read(pass.root, zoom, x, y, pass.now)?;
+        let pixels = earth_float_cache::unpack(&bytes).ok()?;
+        if self.tiles.len() >= MAX_INPUTS || self.bytes + bytes.capacity() > 3 * MIB {
+            self.overflow = true;
+        } else {
+            self.bytes += bytes.capacity();
+            self.tiles.insert((x, y), bytes);
+        }
+        Some(pixels)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Reuse {
+    owner: Weak<Anchor>,
+    window: Window,
+    sources: Sources,
+    saved: f64,
+}
+
+impl Reuse {
+    pub(crate) fn expire(&mut self, now: f64) {
+        if self.owner.strong_count() == 0 || now - self.saved >= 30. {
+            *self = Self::default();
+        }
+    }
 }
 
 impl TileLookup for Pass<'_> {
@@ -34,12 +96,11 @@ impl TileLookup for Pass<'_> {
             .get(index)
             .ok_or(Error::InvalidGrid)?
             .get_or_init(|| {
-                let path = self
-                    .root
-                    .join(zoom.to_string())
-                    .join(x.to_string())
-                    .join(format!("{y}.f32z"));
-                earth_float_cache::read_tile(&path, 512, self.now, 30. * 86400.)
+                if let Some(sources) = &self.sources {
+                    sources.lock().ok()?.decode(self, zoom, x, y)
+                } else {
+                    earth_float_cache::unpack(&read(self.root, zoom, x, y, self.now)?).ok()
+                }
             })
             .as_deref()
             .ok_or(Error::Missing { zoom, x, y })
@@ -64,6 +125,49 @@ impl Cache<'_> {
         size: usize,
         cancel: impl Fn() -> bool + Sync,
     ) -> Result<Block, Error> {
+        self.generate(anchor, center, square, size, cancel, None)
+    }
+
+    pub(crate) fn sliding_block(
+        &self,
+        anchor: &Arc<Anchor>,
+        center: (f64, f64),
+        square: f64,
+        size: usize,
+        cancel: impl Fn() -> bool + Sync,
+        reuse: &mut Reuse,
+    ) -> Result<Block, Error> {
+        // Never pin an anchor against retirement. Arc identity is stable
+        // across moves, unlike an anchor ID from another server instance.
+        let mut old = std::mem::take(reuse);
+        let zoom = anchor.zooms().levels[0];
+        old.expire(self.now);
+        if !old.owner.ptr_eq(&Arc::downgrade(anchor)) || !old.sources.current(self, zoom, &cancel) {
+            old = Reuse::default();
+        }
+        let block = self.generate(anchor, center, square, size, &cancel, Some(&mut old))?;
+        let bytes = old.sources.bytes + old.window.bytes();
+        if !cancel()
+            && bytes <= WINDOW_MIB * MIB
+            && !old.sources.overflow
+            && !old.sources.tiles.is_empty()
+        {
+            old.owner = Arc::downgrade(anchor);
+            old.saved = self.now;
+            *reuse = old;
+        }
+        Ok(block)
+    }
+
+    fn generate(
+        &self,
+        anchor: &Anchor,
+        center: (f64, f64),
+        square: f64,
+        size: usize,
+        cancel: impl Fn() -> bool + Sync,
+        reuse: Option<&mut Reuse>,
+    ) -> Result<Block, Error> {
         if self.budget_mib == 0
             || !self.now.is_finite()
             || !(2..=2048).contains(&size)
@@ -77,6 +181,7 @@ impl Cache<'_> {
             return Err(Error::Cancelled);
         }
         let pass = || Pass {
+            sources: None,
             root: self.root,
             now: self.now,
             indices: Mutex::default(),
@@ -92,17 +197,159 @@ impl Cache<'_> {
                 &cancel,
             )?
         };
-        let block = Tiles::with_provider(anchor.zooms().levels[0], &pass())?.block(
-            anchor.frame(),
-            center,
-            square,
-            size,
-            q,
-            &cancel,
-        )?;
+        let zoom = anchor.zooms().levels[0];
+        let fresh = || {
+            Tiles::with_provider(zoom, &pass())?.block(
+                anchor.frame(),
+                center,
+                square,
+                size,
+                q,
+                &cancel,
+            )
+        };
+        let block = if let Some(old) = reuse {
+            let mut fine = pass();
+            fine.sources = Some(Mutex::new(std::mem::take(&mut old.sources)));
+            let out = Tiles::with_provider(zoom, &fine)?.window_block(
+                anchor.frame(),
+                center,
+                square,
+                size,
+                q,
+                &mut old.window,
+                &cancel,
+            )?;
+            old.sources = fine
+                .sources
+                .take()
+                .unwrap()
+                .into_inner()
+                .unwrap_or_default();
+            // The reused and newly exposed parts may together need more
+            // tiles than a cold job is allowed. Recheck with the normal
+            // provider before accepting a result in this case.
+            if old.window.reused() != 0
+                && (old.sources.overflow || old.sources.tiles.len() > self.budget_mib as usize)
+            {
+                drop(out);
+                drop(fine);
+                *old = Reuse::default();
+                fresh()?
+            } else {
+                out
+            }
+        } else {
+            fresh()?
+        };
         if cancel() {
             return Err(Error::Cancelled);
         }
         Ok(block)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn window_revalidates_exact_dependency_bytes_age_budget_and_owner() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "earth-reuse-{}-{}",
+            std::process::id(),
+            now.as_nanos()
+        ));
+        let tile = |z: u32, x: u32, y: u32| root.join(format!("{z}/{x}/{y}.f32z"));
+        let pack = |v| earth_float_cache::pack(&vec![v; 512 * 512], 1).unwrap();
+        let original = pack(1500.);
+        for zoom in [10, 14] {
+            let mid = 1 << (zoom - 1);
+            for x in [mid - 1, mid] {
+                for y in [mid - 1, mid] {
+                    let p = tile(zoom, x, y);
+                    fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    fs::write(p, &original).unwrap();
+                }
+            }
+        }
+        let cache = Cache {
+            root: &root,
+            budget_mib: 4,
+            now: now.as_secs_f64(),
+        };
+        let anchor = Arc::new(Anchor::new(0., 0., 32, 14, 256.));
+        let mut reuse = Reuse::default();
+        let read = |cache: &Cache<'_>, anchor: &Arc<Anchor>, x, reuse: &mut Reuse| {
+            cache.sliding_block(anchor, (x, 0.), 1., 256, || false, reuse)
+        };
+        read(&cache, &anchor, 0., &mut reuse).unwrap();
+        assert_eq!(reuse.sources.tiles.len(), 4);
+        let moved = read(&cache, &anchor, 64., &mut reuse).unwrap();
+        assert_eq!(reuse.window.reused(), 48);
+        assert_eq!(reuse.sources.tiles.len(), 4);
+        let old = tile(14, 8191, 8191);
+        // The eastern strip never consulted this western dependency.
+        // Replace it in place with the same compressed length and timestamp.
+        let changed = pack(1499.);
+        assert_eq!(original.len(), changed.len());
+        let stamp = fs::metadata(&old).unwrap().modified().unwrap();
+        fs::write(&old, &changed).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        let got = read(&cache, &anchor, 64., &mut reuse).unwrap();
+        let fresh = cache
+            .raw_block(&anchor, (64., 0.), 1., 256, || false)
+            .unwrap();
+        assert_eq!(got.samples(), fresh.samples());
+        assert_ne!(got.samples(), moved.samples());
+        assert_eq!(reuse.window.reused(), 0);
+        let other = Arc::new(Anchor::new(0., 0., 32, 14, 256.));
+        read(&cache, &other, 64., &mut reuse).unwrap();
+        assert_eq!(reuse.window.reused(), 0);
+        assert_eq!(Arc::strong_count(&other), 1);
+        assert!(matches!(
+            read(
+                &Cache {
+                    budget_mib: 3,
+                    ..cache
+                },
+                &other,
+                64.,
+                &mut reuse
+            ),
+            Err(Error::InvalidGrid)
+        ));
+        assert_eq!(reuse.window.bytes(), 0);
+        read(&cache, &other, 64., &mut reuse).unwrap();
+        reuse.expire(cache.now + 31.);
+        assert_eq!(reuse.window.bytes(), 0);
+        read(&cache, &other, 64., &mut reuse).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        assert!(matches!(
+            read(&cache, &other, 64., &mut reuse),
+            Err(Error::Missing { zoom: 14, .. })
+        ));
+        assert_eq!(reuse.window.bytes(), 0);
+        fs::write(&old, &original).unwrap();
+        read(&cache, &other, 64., &mut reuse).unwrap();
+        fs::remove_file(&old).unwrap();
+        assert!(matches!(
+            read(&cache, &other, 64., &mut reuse),
+            Err(Error::Missing { zoom: 14, .. })
+        ));
+        fs::remove_dir_all(root).unwrap();
     }
 }
