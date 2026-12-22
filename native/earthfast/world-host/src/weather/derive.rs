@@ -55,13 +55,13 @@ pub fn cloud_base(t: f64, td: f64, low: f64, mid: f64, elev: f64) -> Point {
 
 // Only wind aloft, the next-hour test and UTC offsets use Python's
 // isinstance(value, int) convention, under which bool counts as an integer.
-fn numeric(value: &Value) -> Option<f64> {
+pub(super) fn numeric(value: &Value) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| value.as_bool().map(|b| u8::from(b) as f64))
 }
 
-fn integer(value: f64) -> Result<i64, String> {
+pub(super) fn integer(value: f64) -> Result<i64, String> {
     if !(-9223372036854775808.0..9223372036854775808.0).contains(&value) {
         return Err("weather integer out of range".into());
     }
