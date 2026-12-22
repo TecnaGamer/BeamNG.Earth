@@ -96,12 +96,17 @@ do
     if want then hid = hid + 1 end
   end
   T.check(ok and hid > 100, 'every tree within CLEAR_M of a sign hidden, no other (' .. hid .. ' hidden of 20,000)')
+  -- Trace compilation can grow the Lua heap during the measured loop.
+  -- Keep the randomized correctness run above under the normal JIT settings.
+  local resumeJit = jit and jit.status()
+  if resumeJit then jit.off(); jit.flush() end
   collectgarbage('collect')
   collectgarbage('stop')
   local kb = collectgarbage('count')
   for i = 1, 20000 do townsigns.hides('deciduous', (i % 200) - 100.5, (i % 170) - 85.25, A) end
   kb = collectgarbage('count') - kb
   collectgarbage('restart')
+  if resumeJit then jit.on() end
   T.check(kb < 16, ('20,000 tree rows checked: %.1f KB of garbage'):format(kb))
 end
 
