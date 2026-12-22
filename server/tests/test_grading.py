@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import geodesy  # noqa: E402
 import grading  # noqa: E402
 import mapcells  # noqa: E402
+import railways  # noqa: E402
 import roads  # noqa: E402
 from test_roads import features, rules, LAT, LON, FRAME  # noqa: E402
 
@@ -1290,6 +1291,28 @@ class UnderpassTest(unittest.TestCase):
         self.assertLessEqual(float(np.abs(grade).max()), grading.UNDER_MAX_GRADE + 0.005)
         self.assertLess(float(np.abs(np.diff(grade)).max()), 0.01, "no kink")
         self.assertAlmostEqual(float(out[2]), 10.0, delta=0.1, msg="another road untouched")
+
+    def test_no_road_dips_under_an_abandoned_railways_bridge(self):
+        """An abandoned railway has no track (railways.hidden): the road under its bridge keeps its ground, one under a
+        disused line's dips as under any deck. The bridge may still stand in the elevation: it stays among the decks
+        taken out of the ground (rail_bridges)."""
+        def under(flag, on=False):
+            f = features([[(-200, 0), (200, 0)], [(0, -120), (0, 120)]], ["residential", "standard_gauge"],
+                         subtypes=["road", "rail"], flags=[(1, "is_bridge", 0.4, 0.6), (1, flag)])
+            with unittest.mock.patch.object(railways, "ABANDONED_ON", on):
+                g = grading.Grader(FRAME, FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.0))
+                la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0]), np.array([0.0]), 0.0)
+                z = float(g.apply(la, lo, np.full(1, 10.0))[0])
+                table = grading._Planner._cell_enu_calc(
+                    types.SimpleNamespace(frame=FRAME, widths=None, md=FakeMD(f)), None, True)
+            return z, [len(table[k]) for k in ("rail_bridges", "rail_decks", "rail_ground")]
+        z, table = under("is_abandoned")
+        self.assertAlmostEqual(z, 10.0, delta=0.1)
+        self.assertEqual(table, [1, 0, 0])
+        for args in (("is_disused",), ("is_abandoned", True)):
+            z, table = under(*args)
+            self.assertLess(z, 9.0, args)
+            self.assertEqual(table, [1, 1, 2], args)
 
     def _split_dip(self, lines, n_deck):
         f = features([[(-200, 0), (200, 0)]] + lines, ["residential"] + ["motorway"] * n_deck,

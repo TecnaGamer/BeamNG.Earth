@@ -22,6 +22,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - A road over several railway tracks should now have one crossing sign, light or gate per direction, before the outermost track, instead of one per track with some standing between the tracks (GitHub #667). They should also stand beside the road at the width it is drawn, not in its outer lane (GitHub #1428, #1666), and no longer on motorways (GitHub #1777). Checked on generated tiles, not yet seen in a game.
 ### Changed
 - Railways that OpenStreetMap marks as abandoned, where the rails are gone in real life, should no longer be drawn (GitHub #837, #1652, #498). Disused lines, whose rails are still there, stay. `BNE_ABANDONED_RAILS=on` brings the abandoned ones back. Checked on generated tiles, not yet seen in a game.
+- Roads should no longer dip under the bridge of such an abandoned railway (GitHub #837, #1652, #498). Checked on generated ground, not yet seen in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
