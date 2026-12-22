@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Junctions inside tunnels: where two tunnels meet or one branches off, neither one's wall should run across the other's lanes any more, so roundabouts and side exits inside a mountain should be driveable (Tromsø, Oslo's Operatunnelen). Measured offline; not seen in a game yet (GitHub #1213).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

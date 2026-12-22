@@ -118,6 +118,35 @@ class Mesh(unittest.TestCase):
         to_axis = np.c_[np.zeros(len(cen)), -cen[:, 1], 5.0 + roadmesh.TUNNEL_H / 2 - cen[:, 2]]
         self.assertTrue(((nrm * to_axis).sum(1) > -1e-9).all())
 
+    def test_tubes_that_meet_are_one_hollow(self):
+        # a bore branching off another inside the hill: no wall of either across the other's lanes (GitHub
+        # #1213), the walls between them still there; one passing 2.5 m higher keeps its own
+        def bore(pts, **more):
+            ch = roads._chunk({**roads.TUNNEL, "deck": True, "tunnel": True}, 7.0, pts)
+            return {**ch, "fixed": True, "deck": True, "tunnel": True, "portal": [False, False], **more}
+
+        def walls(chunks):
+            """(walls 1 m over the floor, near the branch's line y = 4 .. 15, x = 20; near the main bore's line)."""
+            P, T, _uv, _mats, M = roadmesh.tunnel(chunks, (0.0, 0.0, 0.0))
+            tri = P[T]
+            at = (tri[:, :, 2].min(1) < 6.0) & (tri[:, :, 2].max(1) > 6.0)
+            self.assertEqual(len(M), len(T))
+            lo, hi = tri[:, :, :2].min(1), tri[:, :, :2].max(1)
+            mouth = at & (lo[:, 0] < 21.0) & (hi[:, 0] > 19.0) & (lo[:, 1] < 6.0) & (hi[:, 1] > 4.0)
+            own = at & (lo[:, 0] < 21.0) & (hi[:, 0] > 19.0) & (lo[:, 1] < 1.0) & (hi[:, 1] > -1.0)
+            return int(mouth.sum()), int(own.sum()), int(at.sum())
+        main = bore(np.c_[line(0, 40), np.full(11, 5.0)])
+        side = np.c_[np.full(11, 20.0), np.linspace(0.0, 40.0, 11), np.full(11, 5.0)]
+        alone = walls([main])
+        self.assertGreater(alone[0], 0)
+        got = walls([main, bore(side)])
+        self.assertEqual(got[:2], (0, 0))
+        self.assertGreater(got[2], alone[2])
+        self.assertGreater(walls([main, bore(side + [0.0, 0.0, 2.5])])[0], 0)
+        # a lane in the open going out through the wall (part of a mapped tunnel): as wide as the lane
+        out = {**roads._chunk(roads.DECK, 4.0, side), "open_lane": True}
+        self.assertEqual(walls([main, out])[0], 0)
+
     def test_no_tunnel_no_mesh(self):
         ch = roads._chunk(roads.DECK, 7.0, np.c_[line(0, 40), np.full(11, 5.0)])
         self.assertIsNone(roadmesh.tunnel([ch], (0.0, 0.0, 0.0)))
