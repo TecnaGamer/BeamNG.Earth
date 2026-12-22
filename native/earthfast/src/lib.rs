@@ -115,6 +115,7 @@ mod chaingraph;
 mod geocontent;
 mod farcontent;
 mod sidewalks;
+mod launchgeneration;
 mod townwalk;
 mod roadz;
 mod fartex;
@@ -7394,6 +7395,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // PaintPolys, PaintFields, paint_photo, pil_raster; server/paintlist.py, surface.paint_square), roadtone's coverage
     // loop shared with it
     paintlist::register(m)?;
+    launchgeneration::register(m)?;
     // 652: the ground photos' tone paint on several threads (paintpar.rs), their steps' times
     paintpar::register(m)?;
     // 296 (on 295; written as 294 on 290): the stage claims with an owner token, the process's start time and an
