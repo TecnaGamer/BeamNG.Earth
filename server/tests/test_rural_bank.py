@@ -260,7 +260,7 @@ class RoadHeightTest(unittest.TestCase):
     FRAME, EAST = TerrainLeanTest.FRAME, TerrainLeanTest.EAST
     land = TerrainLeanTest.land
 
-    def plan(self, elev, bench_z=True, kind="paved", cls="motorway"):
+    def plan(self, elev, bench_z=True, kind="paved", cls="primary"):
         la, lo, _ = self.FRAME.enu_to_geodetic(self.EAST[:, 0], self.EAST[:, 1], 0.0)
         return grading.plan_roads(self.FRAME, [(np.c_[lo, la], roads.Spec(7.0, kind, False, cls))], elev, cuts=False,
                                   bench_z=bench_z)[0]
@@ -287,6 +287,51 @@ class RoadHeightTest(unittest.TestCase):
         land = self.land(0.0, 0.40, at=-4.0)
         np.testing.assert_array_equal(self.plan(land, kind="dirt", cls="track").z,
                                       self.plan(land, bench_z=False, kind="dirt", cls="track").z)
+
+
+@unittest.skipUnless(hasattr(fast._ef, "road_lean_mix"), "the native module was built before road_lean_mix")
+class MainRoadLeanTest(unittest.TestCase):
+    """plan_roads with bench_z "plans": a motorway, a trunk and a slip road lean as the real one does where the elevation
+    shows it, by the design rule where it does not (grading.ROAD_LEAN, earthfast road_lean_mix)."""
+    FRAME, EAST = TerrainLeanTest.FRAME, TerrainLeanTest.EAST
+    land, mid = TerrainLeanTest.land, TerrainLeanTest.mid
+
+    def plan(self, elev, cls="motorway", xy=None, abut=None, width=10.0, bench_z="plans", **kw):
+        xy = self.EAST if xy is None else xy
+        la, lo, _ = self.FRAME.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        return grading.plan_roads(self.FRAME, [(np.c_[lo, la], roads.Spec(width, "paved", False, cls, **kw))], elev,
+                                  abut, cuts=False, bench_z=bench_z)[0]
+
+    def wide(self, tilt, hill=0.3, half=6.0):
+        def elev(la, lo):
+            _e, n, _u = self.FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+            return 100.0 + cross(np.asarray(n), tilt, hill, 0.0, half)
+        return elev
+
+    def test_a_straight_takes_the_real_fall(self):
+        self.assertIsNone(self.plan(self.wide(0.025), bench_z=True).bank)      # (a pin's height: no lean asked)
+        for kw in ({}, {"cls": "trunk"}, {"link": True, "width": 5.0}):
+            np.testing.assert_allclose(self.mid(self.plan(self.wide(0.025), **kw)), 0.025, atol=1e-3)
+
+    def test_a_bend_that_leans_the_other_way_does(self):
+        def elev(la, lo):               # (the whole land falls 3 % outward of a left-hand bend about (0, 400))
+            e, n, _u = self.FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+            return 100.0 - 0.03 * np.hypot(np.asarray(e), np.asarray(n) - 400.0)
+        xy = bend(400.0, 40.0)
+        self.assertLess(float(np.median(self.mid(self.plan(elev, xy=xy, bench_z=False)))), -0.02)
+        self.assertGreater(float(np.median(self.mid(self.plan(elev, xy=xy)))), 0.02)
+
+    def test_the_rule_where_no_road_shows(self):
+        def rough(la, lo):
+            e, n, _u = self.FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+            return 100.0 + 0.5 * np.abs((np.asarray(n) * 0.7) % 2.0 - 1.0)
+        xy = bend(400.0, 40.0)
+        np.testing.assert_array_equal(self.plan(rough, xy=xy).bank, self.plan(rough, xy=xy, bench_z=False).bank)
+
+    def test_level_by_the_rule_at_a_bridges_end(self):
+        p = self.plan(self.wide(0.025), abut=[(True, False)])
+        self.assertEqual(float(p.bank[0]), 0.0)
+        self.assertGreater(float(p.bank[len(p.bank) // 2]), 0.024)
 
 
 class PlanKeyTest(unittest.TestCase):

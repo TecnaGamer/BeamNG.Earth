@@ -292,10 +292,68 @@ fn rural_lean<'py>(py: Python<'py>, lean: PyReadonlyArray1<'py, f64>, step: f64,
     Ok(lt.into_pyarray(py))
 }
 
+/// grading.ROAD_LEAN_*: a motorway's, trunk's or slip road's cross slope from the real one (lean: the strips' slopes of
+/// the part's samples and ext0 / ext1 of the road going on past its ends, NaN where none shows) over the design rule's
+/// (rule, the part's samples alone). The real one is the Gaussian mean of the readings there are; it takes over from
+/// the rule as they fill more than half of the Gaussian's window (all of it at nine tenths), and gives way to it over
+/// fade_m at a bridge's end (fade0 / fade1), where the deck banks by the rule.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn road_lean_mix<'py>(py: Python<'py>, lean: PyReadonlyArray1<'py, f64>, rule: PyReadonlyArray1<'py, f64>, step: f64,
+                      fade0: bool, fade1: bool, ext0: usize, ext1: usize, p: Lean)
+                      -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let lean: Vec<f64> = lean.as_array().iter().copied().collect();
+    let rule: Vec<f64> = rule.as_array().iter().copied().collect();
+    if ext0 + ext1 > lean.len() || lean.len() - ext0 - ext1 != rule.len() || !(step > 0.0) {
+        return Err(PyValueError::new_err("road_lean_mix: a reading for every sample of the rule and past its ends"));
+    }
+    Ok(lean_mix(&lean, &rule, step, [fade0, fade1], ext0, &p).into_pyarray(py))
+}
+
+fn lean_mix(lean: &[f64], rule: &[f64], step: f64, fade: [bool; 2], ext0: usize, p: &Lean) -> Vec<f64> {
+    let seen: Vec<f64> = lean.iter().map(|v| if v.is_finite() { 1.0 } else { 0.0 }).collect();
+    // (the median over the readings there are: a gap holds the last one before it, the first ones the first)
+    let mut held: Vec<f64> = Vec::with_capacity(lean.len());
+    let mut last = lean.iter().copied().find(|v| v.is_finite()).unwrap_or(0.0);
+    for &v in lean {
+        if v.is_finite() {
+            last = v;
+        }
+        held.push(last.max(-p.max).min(p.max));
+    }
+    let half = (p.median_m / 2.0 / step).round_ties_even();
+    if half >= 1.0 {
+        held = crate::median_core(&held, half as usize);
+    }
+    let some: Vec<f64> = held.iter().zip(&seen).map(|(v, w)| v * w).collect();
+    let (num, conf) = (crate::smooth_core(&some, step, p.sigma_m), crate::smooth_core(&seen, step, p.sigma_m));
+    let end = (rule.len().max(1) - 1) as f64 * step;
+    let ease = |t: f64| {
+        let t = t.max(0.0).min(1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    rule.iter().enumerate().map(|(i, &r)| {
+        let c = conf[ext0 + i];
+        if c <= 0.5 {
+            return r;
+        }
+        let s = i as f64 * step;
+        let mut w = ease((c - 0.5) / 0.4);
+        if fade[0] {
+            w *= ease(s / p.fade_m);
+        }
+        if fade[1] {
+            w *= ease((end - s) / p.fade_m);
+        }
+        r + (num[ext0 + i] / c - r) * w
+    }).collect()
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rural_bench_points, m)?)?;
     m.add_function(wrap_pyfunction!(rural_bench_lean, m)?)?;
     m.add_function(wrap_pyfunction!(road_bench_lift, m)?)?;
+    m.add_function(wrap_pyfunction!(road_lean_mix, m)?)?;
     m.add_function(wrap_pyfunction!(rural_lean, m)?)
 }
 
@@ -337,5 +395,20 @@ mod tests {
         let want = [0.2, 0.30000000000000004, 0.4, 0.2, 0.0, 1.5, 0.8, 0.1];
         assert_eq!(got.len(), want.len());
         assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-12), "{got:?}");
+    }
+
+    #[test]
+    fn the_real_lean_takes_over_from_the_rule_where_it_shows() {
+        let p = Lean { median_m: 10.0, sigma_m: 20.0, max: 0.1, fade_m: 40.0 };
+        let mut lean = vec![0.02; 200];
+        lean[60] = 0.09; // (one stray reading: the median's)
+        for v in &mut lean[100..200] {
+            *v = f64::NAN;
+        }
+        let got = lean_mix(&lean, &vec![-0.05; 180], 2.0, [true, false], 10, &p);
+        assert_eq!(got[0], -0.05); // (a bridge's end: the deck banks by the rule)
+        assert!((got[45] - 0.02).abs() < 1e-9, "{}", got[45]);
+        assert_eq!(got[170], -0.05); // (nothing shows there)
+        assert!(got.windows(2).all(|w| (w[1] - w[0]).abs() < 0.01), "eased");
     }
 }
