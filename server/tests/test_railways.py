@@ -489,6 +489,26 @@ class RailwayTest(unittest.TestCase):
         hw = roads.road_specs(f)[1].width / 2
         self.assertFalse(((x > 120 - hw) & (x < 120 + hw)).any(), "nothing drawn on the road")
 
+    def test_an_abandoned_line_has_no_track_and_a_disused_one_does(self):
+        """The user, 2026-12-22 (GitHub #837, #1652, #498): an abandoned line's rails are gone. No track, no bridge deck, no
+        gap in the sidewalks; the road plans' parts keep it (no plan moves); BNE_ABANDONED_RAILS=on draws it."""
+        f = features([[(0.0, 60.0), (250.0, 60.0)], [(0.0, 120.0), (250.0, 120.0)]], ["standard_gauge"] * 2,
+                     subtypes=["rail"] * 2, flags=[(0, "is_abandoned"), (0, "is_bridge", 0.4, 0.6), (1, "is_disused")])
+
+        def ys(on):
+            with mock.patch.object(railways, "ABANDONED_ON", on):
+                mesh, decks = railways.tile_mesh(FRAME, 0, 0, [f], flat, return_decks=True)
+                cuts = railways.walk_cut_lines(FRAME, [f], roads.tile_bbox(0, 0))
+            y = mesh[0][np.unique(mesh[1])][:, 1]
+            return [bool((abs(y - at) < 5.0).any()) for at in (60.0, 120.0)], len(decks), len(cuts)
+        self.assertEqual(ys(False), ([False, True], 0, 1))
+        on = ys(True)
+        self.assertEqual(on[0], [True, True])
+        self.assertEqual(on[1], 1)
+        self.assertGreater(on[2], 1)
+        self.assertEqual({fid for fid, *_ in railways.parts(FRAME, [f], roads.tile_bbox(0, 0))}, {"id000", "id001"})
+
+    @mock.patch.object(railways, "ABANDONED_ON", True)
     def test_abandoned_lines_are_drawn_but_not_graded(self):
         """GitHub #706 / #837: an abandoned line's bed graded to a 2 % line cut walls into mountainsides. It gets no
         grading plan (the ground stays as it is) but is still drawn, worn, on the ground; a disused one is graded."""
