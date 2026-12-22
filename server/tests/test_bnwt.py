@@ -445,7 +445,9 @@ class ContentGuard(unittest.TestCase):
     # rows: 6 base units of 2026-11-18.0 (10_306_390, 10_288_384, 10_295_387, 10_298_397, 10_301_399, 10_305_397) built
     # with the bundle and with it off are byte for byte the old code's bundled parts (test_bnwt_stac RealBundleOffTest,
     # run on real data); base stays at 1)
-    FINGERPRINT = {("base", 1): "c03bdad4f5d28814", ("transportation", 1): "3d94e4d2261a7dd0",
+    # STAC file selection moved to Rust. Both shipped bundles, 8,392 cell and boundary
+    # queries and byte replays of the base archive agree with the previous implementation.
+    FINGERPRINT = {("base", 1): "d037362ab31e910e", ("transportation", 1): "3d94e4d2261a7dd0",
                    ("buildings", 1): "628fa00065e3eecd", ("places", 1): "21b3b00b2b99c951"}
 
     @staticmethod
@@ -457,7 +459,10 @@ class ContentGuard(unittest.TestCase):
         spec = bnwt.ARCHIVES[name]
         parts = [repr(sorted((k, overture.LAYERS[k]) for k in spec["layers"])), repr(sorted(spec.items()))]
         if spec["source"] == "parquet":
-            fns = (overture.Reader.query, overture.Reader._run, overture.Reader._plan, overture._number_rows,
+            native = Path(__file__).resolve().parents[2] / "native" / "earthfast" / "src"
+            parts += [(native / f).read_text(encoding="utf-8") for f in ("stacindex.rs", "stacindex/core.rs")]
+            fns = (overture.StacIndex.files, overture.StacIndex._indexed, overture._stac,
+                   overture.Reader.query, overture.Reader._run, overture.Reader._plan, overture._number_rows,
                    overture.tolerant, overture.empty, overture.intersects, mg.build, mg.clip_polygon_parts,
                    mg.clip_ring, mg._clip_edge, mg.parse_wkb, mg._geom, mg._coords, mg.text_column, mg.float_column,
                    mg.bool_column, bnwtunit.unit_rows, bnwtunit.cell_layer, bnwtunit.assign)

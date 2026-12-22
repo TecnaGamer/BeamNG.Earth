@@ -18,6 +18,43 @@ class NoNetwork:
 
 
 class BundleTest(unittest.TestCase):
+    def test_edge_matches_order_and_mirror_lists_survive_repeated_queries(self):
+        with tempfile.TemporaryDirectory() as raw:
+            idx = overture.StacIndex("fixture", raw, NoNetwork())
+            rows = [["a", [0, 0, 1, 1], ["first", "second"], "8"],
+                    ["b", [1, 1, 2, 2], ["third"], 15],
+                    ["a", [1, 1, 1, 1], ["fourth"], 2],
+                    ["c", [1.0000000000000002, 1, 2, 2], ["far"], 1]]
+            idx._bundled = {"test/items": {"files": rows}}
+            hits = idx.files("test", "items", (1, 1, 1, 1))
+            self.assertEqual(hits, [("a", ["first", "second"], 8), ("b", ["third"], 15),
+                                    ("a", ["fourth"], 2)])
+            hits[0][1].clear()
+            self.assertEqual(idx.files("test", "items", (0, 0, 0, 0)), [("a", ["first", "second"], 8)])
+            self.assertEqual(idx.collection("test", "items")["rows"], rows)
+            self.assertEqual(set(idx.collection("test", "items")), {"items", "bboxes", "license", "rows"})
+
+    def test_clearing_collections_replaces_the_native_boxes(self):
+        with tempfile.TemporaryDirectory() as raw:
+            idx = overture.StacIndex("fixture", raw, NoNetwork())
+            idx._bundled = {"test/items": {"files": [["a", [0, 0, 1, 1], ["url"], 3]]}}
+            self.assertEqual(idx.files("test", "items", (0, 0, 1, 1)), [("a", ["url"], 3)])
+            idx._bundled = {"test/items": {"files": [["b", [4, 4, 5, 5], ["other"], 7]]}}
+            idx._coll.clear()
+            self.assertEqual(idx.files("test", "items", (0, 0, 1, 1)), [])
+            self.assertEqual(idx.files("test", "items", (5, 5, 6, 6)), [("b", ["other"], 7)])
+
+    def test_bundle_rows_preserve_world_coverage_order_and_float_boxes(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as raw, patch.object(overture, "_stac_pairs", return_value=[("test", "items")]):
+            idx = overture.StacIndex("fixture", raw, NoNetwork())
+            idx._bundled = {"test/items": {"license": "fixture", "files": [["one", [0, -1, 1, 0], ["url"], 7]]}}
+            result = overture.bundle_rows(idx)
+            self.assertEqual(result, idx._bundled)
+            self.assertTrue(all(type(v) is float for v in result["test/items"]["files"][0][1]))
+            self.assertTrue(overture.bundle_complete(result))
+            self.assertFalse(overture.bundle_complete({"test/missing": {}}))
+
     def test_every_layer_without_a_request(self):
         self.assertTrue(os.path.exists(overture.BUNDLED.format(release=overture.RELEASE)),
                         "run tools/build_stac_index.py after a release bump")
