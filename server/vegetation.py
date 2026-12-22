@@ -1459,12 +1459,16 @@ def clumps(tree, lcls, lat, roads=None):
                                (np.asarray(cu) * 360.0).astype(np.float32), np.ones(n, np.float32)))
 
 
+@functools.cache
+def _field_kernel():
+    fast.require(703, "planted vegetation")
+    if getattr(fast._ef, "VEG_FIELDS_ABI", None) != 1:
+        raise fast.NativeMissing(f"planted vegetation needs VEG_FIELDS_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _fid_key(fid):
-    x = 1469598103934665603
-    for b in str(fid).encode():
-        x ^= b
-        x = (x * 1099511628211) & 0xFFFFFFFFFFFFFFFF
-    return x
+    return _field_kernel().veg_field_key(str(fid))
 
 
 def _lattice(xy, holes, u, along, across, phase_a, phase_b, max_steps=300):
@@ -1487,89 +1491,45 @@ def orchard_items(feats, chm, blocked, bounds=None):
     """Trees in lines on land_use class orchard: along the long side, one line every ORCHARD_ACROSS_M.
     blocked is the canopy grid's buildings, roads and water. bounds (lon0, lat0, lon1, lat1) keeps a tree
     in this cell. None of the random canopy."""
+    return _planted(feats, chm, blocked, bounds, farm=False)
+
+
+def _planted(feats, chm, blocked, bounds, farm):
     if feats is None or len(getattr(feats, "kind", ())) == 0 or feats.attrs.get("class") is None:
         return _empty()
     cls = np.asarray(feats.attrs["class"]).astype(str)
-    ids = getattr(feats, "ids", None)
-    xs, ys, hs, yaws, ranks, us = [], [], [], [], [], []
-    seen = set()
-    for i in np.flatnonzero((np.asarray(feats.kind) == 3) & (cls == "orchard")):
-        fid = ids[i] if ids is not None else i
-        if str(fid) in seen:
-            continue
-        seen.add(str(fid))
-        parts = feats.parts(int(i))
-        if not parts or not parts[0] or len(parts[0][0]) < 3:
-            continue
-        ring = np.asarray(parts[0][0], np.float64)
-        if len(ring) >= 2 and np.allclose(ring[0], ring[-1]):
-            ring = ring[:-1]
-        x, y = _to3857(ring[:, 0], ring[:, 1])
-        xy = np.column_stack([x, y])
-        area = abs(float(dnp.dot(x, np.roll(y, -1)) - dnp.dot(y, np.roll(x, -1)))) * 0.5
-        if area < ORCHARD_MIN_M2:
-            continue
-        u = _orchard_axis(xy)
-        v = np.array([-u[1], u[0]])
-        span_a = float((dnp.matmul(xy, u)).max() - (dnp.matmul(xy, u)).min())
-        span_b = float((dnp.matmul(xy, v)).max() - (dnp.matmul(xy, v)).min())
-        along, across = ORCHARD_ALONG_M, ORCHARD_ACROSS_M
-        factor = 1
-        while factor < 16 and (area / (along * across) > ORCHARD_POLY_MAX or span_a / along > 300
-                               or span_b / across > 300):
-            factor += 1
-            along, across = ORCHARD_ALONG_M * factor, ORCHARD_ACROSS_M * factor
-        phase_a = float(_hash01(np.array([_fid_key(fid)], np.uint64), np.array([1], np.uint64), 11)[0]) * along
-        phase_b = float(_hash01(np.array([_fid_key(fid)], np.uint64), np.array([2], np.uint64), 11)[0]) * across
-        pts = _lattice(xy, parts[0][1:], u, along, across, phase_a, phase_b)
-        if pts is None:
-            continue
-        if len(pts) == 0:
-            continue
-        key = np.uint64(_fid_key(fid))
-        jit_a = (_hash01(np.full(len(pts), key), np.arange(len(pts), dtype=np.uint64), 3) - 0.5) * 0.6
-        jit_b = (_hash01(np.full(len(pts), key), np.arange(len(pts), dtype=np.uint64), 4) - 0.5) * 0.3
-        pts = pts + jit_a[:, None] * u + jit_b[:, None] * v
-        if blocked is not None and np.any(blocked):
-            c = np.floor((pts[:, 0] - chm.x0) / chm.dx).astype(np.int64)
-            r = np.floor((chm.y0 - pts[:, 1]) / chm.dy).astype(np.int64)
-            n_r, n_c = blocked.shape
-            ok = (r >= 0) & (r < n_r) & (c >= 0) & (c < n_c)
-            bad = np.zeros(len(pts), bool)
-            bad[ok] = blocked[r[ok], c[ok]]
-            pts = pts[~bad]
-        if len(pts) == 0:
-            continue
-        if bounds is not None:
-            lon0, lat0, lon1, lat1 = bounds
-            ex0, ey0 = _to3857(lon0, lat0)
-            ex1, ey1 = _to3857(lon1, lat1)
-            pts = pts[(pts[:, 0] >= ex0) & (pts[:, 0] < ex1) & (pts[:, 1] > ey0) & (pts[:, 1] <= ey1)]
-        if len(pts) == 0:
-            continue
-        lon, lat = _to4326(pts[:, 0], pts[:, 1])
-        uh = _hash01(np.full(len(pts), key), np.arange(len(pts), dtype=np.uint64), 5)
-        yaw0 = math.degrees(dmath.atan2(float(u[1]), float(u[0])))
-        xs.append(lon)
-        ys.append(lat)
-        hs.append(4.2 + 2.3 * uh)
-        yaws.append(yaw0 + (uh - 0.5) * 24.0)
-        ranks.append(uh * 0.18)
-        us.append(uh)
-    if not xs:
+    ids = np.flatnonzero((np.asarray(feats.kind) == 3) & (cls == ("farmland" if farm else "orchard")))
+    if not len(ids):
         return _empty()
-    lon, lat = np.concatenate(xs), np.concatenate(ys)
-    height = np.concatenate(hs).astype(np.float32)
-    yaw = np.concatenate(yaws).astype(np.float32)
-    rank = np.concatenate(ranks).astype(np.float32)
-    u = np.concatenate(us)
-    if len(lon) > ORCHARD_CELL_MAX:
-        keep = np.sort(np.argsort(rank, kind="stable")[:ORCHARD_CELL_MAX])
-        lon, lat, height, yaw, rank, u = lon[keep], lat[keep], height[keep], yaw[keep], rank[keep], u[keep]
-    group = np.full(len(lon), G_DECIDUOUS, np.uint8)
-    group = regional(group, height, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u)
-    return Items(lon, lat, height, (0.12 * height + 1.0).astype(np.float32),
-                 np.full(len(lon), KIND_TREE, np.uint8), group, rank, yaw, np.ones(len(lon), np.float32))
+
+    def rings(i):
+        parts = feats.parts(i)
+        return [np.asarray(r, np.float64).reshape(-1, 2) for r in parts[0]] if parts else []
+
+    if farm:
+        import surface as sf
+        phase = sf._field_phase
+        spacing = (FARM_BUSH_ALONG, sf.FARM_ROW_M, sf.FARM_FURROW_M)
+        limits = (FARM_MIN_M2, FARM_BUSH_POLY, FARM_BUSH_CELL)
+    else:
+        phase = None
+        spacing = (ORCHARD_ALONG_M, ORCHARD_ACROSS_M, 0.)
+        limits = (ORCHARD_MIN_M2, ORCHARD_POLY_MAX, ORCHARD_CELL_MAX)
+    mask = None if blocked is None else np.ascontiguousarray(blocked, bool)
+    grid = None if mask is None or chm is None else (chm.x0, chm.y0, chm.dx, chm.dy)
+    rows = _field_kernel().veg_fields(ids, getattr(feats, "ids", None), rings, phase, spacing, limits,
+                                      mask, grid, bounds)
+    if rows is None:
+        return _empty()
+    lon, lat, height, radius, rank, yaw, u = rows
+    group = np.full(len(lon), G_SHRUB if farm else G_DECIDUOUS, np.uint8)
+    crop = np.full(len(lon), WC["crop"], np.uint8)
+    group = regional(group, height, lat, lon, crop, u)
+    if farm and _near_nz(lat, lon):
+        u_nz = (u * 7919.0) % 1.0
+        group = nz_groups(group, lat, lon, crop, u_nz, u_nz)
+    kind = np.full(len(lon), KIND_BUSH if farm else KIND_TREE, np.uint8)
+    return Items(lon, lat, height, radius, kind, group, rank, yaw, np.ones(len(lon), np.float32))
 
 
 # Vineyards (Overture land_use class vineyard; the asset survey's #11): Italy's grape_vine_group, three rows 2.45 m
@@ -1957,105 +1917,7 @@ def farm_foliage(feats, chm, blocked, bounds=None):
     """Shrubs in lines between the crop rows of land_use class farmland (surface.FARM_ROW_M): one line down
     the middle of each gap between the dirt furrows. Roads (blocked) are left bare, so a dirt track through a
     field is not planted. bounds (lon0, lat0, lon1, lat1) keeps a shrub in this cell."""
-    if feats is None or len(getattr(feats, "kind", ())) == 0 or feats.attrs.get("class") is None:
-        return _empty()
-    import geodesy
-    import surface as sf
-    from polygon import Path
-    cls = np.asarray(feats.attrs["class"]).astype(str)
-    ids = getattr(feats, "ids", None)
-    xs, ys, hs, yaws, ranks, us = [], [], [], [], [], []
-    seen = set()
-    row = sf.FARM_ROW_M
-    for i in np.flatnonzero((np.asarray(feats.kind) == 3) & (cls == "farmland")):
-        fid = ids[i] if ids is not None else i
-        if str(fid) in seen:
-            continue
-        seen.add(str(fid))
-        parts = feats.parts(int(i))
-        if not parts or not parts[0] or len(parts[0][0]) < 3:
-            continue
-        ring = np.asarray(parts[0][0], np.float64)
-        if len(ring) >= 2 and np.allclose(ring[0], ring[-1]):
-            ring = ring[:-1]
-        frame = geodesy.EnuFrame(float(np.mean(ring[:, 1])), float(np.mean(ring[:, 0])))
-        e, n, _ = frame.geodetic_to_enu(ring[:, 1], ring[:, 0], np.zeros(len(ring)))
-        xy = np.column_stack([np.asarray(e, np.float64), np.asarray(n, np.float64)])
-        area = abs(float(dnp.dot(xy[:, 0], np.roll(xy[:, 1], -1)) - dnp.dot(xy[:, 1], np.roll(xy[:, 0], -1)))) * 0.5
-        if area < FARM_MIN_M2:
-            continue
-        c = xy.mean(axis=0)
-        u = _orchard_axis(xy)
-        v = np.array([-float(u[1]), float(u[0])])
-        rel = xy - c
-        span_a = float((dnp.matmul(rel, u)).max() - (dnp.matmul(rel, u)).min())
-        span_b = float((dnp.matmul(rel, v)).max() - (dnp.matmul(rel, v)).min())
-        along = FARM_BUSH_ALONG
-        est = max(span_a, 1.0) / along * max(span_b, 1.0) / row
-        while est > FARM_BUSH_POLY and along < 24.0:
-            along += 4.0
-            est = max(span_a, 1.0) / along * max(span_b, 1.0) / row
-        phase = sf._field_phase(fid, xy)
-        target = (phase + 0.5 * (sf.FARM_FURROW_M + row)) % row
-        amin, amax = float((dnp.matmul(rel, u)).min()), float((dnp.matmul(rel, u)).max())
-        bmin, bmax = float((dnp.matmul(rel, v)).min()), float((dnp.matmul(rel, v)).max())
-        i0, i1 = math.floor(amin / along), math.ceil(amax / along)
-        j0, j1 = math.floor((bmin - target) / row), math.ceil((bmax - target) / row)
-        if i1 < i0 or j1 < j0 or i1 - i0 > 400 or j1 - j0 > 200:
-            continue
-        ii, jj = np.meshgrid(np.arange(i0, i1 + 1), np.arange(j0, j1 + 1), indexing="ij")
-        pts = c + (ii.ravel() * along)[:, None] * u + (target + jj.ravel() * row)[:, None] * v
-        inside = np.asarray(Path(xy).contains_points(pts), bool)
-        pts = pts[inside]
-        if len(pts) == 0:
-            continue
-        key = np.uint64(_fid_key(fid))
-        jit = (_hash01(np.full(len(pts), key), np.arange(len(pts), dtype=np.uint64), 21) - 0.5) * 0.8
-        pts = pts + jit[:, None] * u
-        la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
-        la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
-        if blocked is not None and np.any(blocked):
-            x, y = _to3857(lo, la)
-            cc = np.floor((x - chm.x0) / chm.dx).astype(np.int64)
-            rr = np.floor((chm.y0 - y) / chm.dy).astype(np.int64)
-            n_r, n_c = blocked.shape
-            ok = (rr >= 0) & (rr < n_r) & (cc >= 0) & (cc < n_c)
-            bad = np.zeros(len(pts), bool)
-            bad[ok] = blocked[rr[ok], cc[ok]]
-            la, lo = la[~bad], lo[~bad]
-        if len(la) == 0:
-            continue
-        if bounds is not None:
-            lon0, lat0, lon1, lat1 = bounds
-            keep = (lo >= lon0) & (lo < lon1) & (la > lat0) & (la <= lat1)
-            la, lo = la[keep], lo[keep]
-        if len(la) == 0:
-            continue
-        uh = _hash01(np.full(len(la), key), np.arange(len(la), dtype=np.uint64), 22)
-        yaw0 = math.degrees(dmath.atan2(float(u[1]), float(u[0])))
-        xs.append(lo)
-        ys.append(la)
-        hs.append(1.3 + 0.7 * uh)
-        yaws.append(yaw0 + (uh - 0.5) * 16.0)
-        ranks.append(uh * 0.2)
-        us.append(uh)
-    if not xs:
-        return _empty()
-    lon, lat = np.concatenate(xs), np.concatenate(ys)
-    height = np.concatenate(hs).astype(np.float32)
-    yaw = np.concatenate(yaws).astype(np.float32)
-    rank = np.concatenate(ranks).astype(np.float32)
-    u = np.concatenate(us)
-    if len(lon) > FARM_BUSH_CELL:
-        keep = np.sort(np.argsort(rank, kind="stable")[:FARM_BUSH_CELL])
-        lon, lat, height, yaw, rank, u = lon[keep], lat[keep], height[keep], yaw[keep], rank[keep], u[keep]
-    group = np.full(len(lon), G_SHRUB, np.uint8)
-    group = regional(group, height, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u)
-    if _near_nz(lat, lon):
-        u_nz = (np.asarray(u, np.float64) * 7919.0) % 1.0
-        group = nz_groups(group, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u_nz, u_nz)
-    return Items(lon, lat, height, (0.4 * height).astype(np.float32),
-                 np.full(len(lon), KIND_BUSH, np.uint8), group, rank, yaw, np.ones(len(lon), np.float32))
+    return _planted(feats, chm, blocked, bounds, farm=True)
 
 
 def _edge_axis(xy):
@@ -2068,27 +1930,7 @@ def _edge_axis(xy):
 
 def _orchard_axis(xy):
     """Unit long-side axis of a ring in metres, pointing east, or north when it runs north-south."""
-    p = np.asarray(xy, np.float64)
-    if len(p) >= 2 and np.allclose(p[0], p[-1]):
-        p = p[:-1]
-    d = p - p.mean(axis=0)
-    if len(d) < 2:
-        return np.array([1.0, 0.0])
-    cov = dnp.matmul(d.T, d)
-    tr = float(cov[0, 0] + cov[1, 1])
-    det = float(cov[0, 0] * cov[1, 1] - cov[0, 1] * cov[0, 1])
-    lam = tr / 2.0 + math.sqrt(max(tr * tr / 4.0 - det, 0.0))
-    if abs(float(cov[0, 1])) > 1e-8:
-        vx, vy = lam - float(cov[1, 1]), float(cov[0, 1])
-    elif float(cov[0, 0]) >= float(cov[1, 1]):
-        vx, vy = 1.0, 0.0
-    else:
-        vx, vy = 0.0, 1.0
-    nrm = math.hypot(vx, vy) or 1.0
-    u = np.array([vx / nrm, vy / nrm])
-    if u[0] < -1e-9 or (abs(u[0]) <= 1e-9 and u[1] < 0):
-        u = -u
-    return u
+    return np.asarray(_field_kernel().veg_orchard_axis(np.asarray(xy, np.float64)))
 
 
 def _mask_polys(f, mask, chm, grow_m, kind=3, select=None):

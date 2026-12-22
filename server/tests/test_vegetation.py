@@ -1101,6 +1101,47 @@ class WarmTest(unittest.TestCase):
                 self.assertEqual(sum(checks.values()), n + len(cells), "each cell's file checked once in 20 places")
 
 
+class PlantedRowsTest(unittest.TestCase):
+    @staticmethod
+    def ring(a, b):
+        return np.column_stack(veg._to4326(np.array([-a, a, a, -a, -a]), np.array([-b, -b, b, b, -b])))
+
+    def test_native_rows_deduplicate_before_loading_parts_and_skip_holes(self):
+        from unittest.mock import Mock, patch
+        rings = [self.ring(60., 40.), self.ring(20., 15.)]
+        parts = Mock(return_value=[rings])
+        feats = SimpleNamespace(kind=np.full(2, 3, np.uint8), attrs={"class": ["orchard"] * 2},
+                                ids=["Orchard-树", "Orchard-树"], parts=parts)
+        kernel = veg._field_kernel()
+        with patch.object(kernel, "veg_fields", wraps=kernel.veg_fields) as native:
+            tree = veg.orchard_items(feats, None, None)
+        native.assert_called_once()
+        parts.assert_called_once_with(0)
+        self.assertGreater(len(tree), 500)
+        x, y = veg._to3857(tree.lon, tree.lat)
+        self.assertFalse(((np.abs(x) < 19.5) & (np.abs(y) < 14.5)).any())
+        self.assertEqual(veg._fid_key("Orchard-树"), 15789318249473434122)
+
+    def test_farm_uses_surface_phase_and_never_plants_a_masked_pixel(self):
+        import surface
+        from unittest.mock import patch
+        ring = self.ring(60., 40.)
+        feats = SimpleNamespace(kind=[3], attrs={"class": ["farmland"]}, ids=["field"], parts=lambda i: [[ring]])
+        grid = Raster(None, -80., 60., 1.)
+        blocked = np.zeros((120, 160), bool)
+        blocked[:, :80] = True
+        with patch.object(surface, "_field_phase", wraps=surface._field_phase) as phase:
+            rows = veg.farm_foliage(feats, grid, blocked)
+        phase.assert_called_once()
+        self.assertEqual(phase.call_args.args[0], "field")
+        self.assertGreater(len(rows), 12)
+        self.assertTrue((rows.lon >= 0.).all())
+
+    def test_long_side_of_closed_ring_points_north(self):
+        xy = np.array([[0., 0.], [1., 0.], [1., 4.], [0., 4.], [0., 0.]])
+        np.testing.assert_array_equal(veg._orchard_axis(xy), [0., 1.])
+
+
 class OrchardTest(unittest.TestCase):
     def test_trees_stand_in_lines(self):
         import mapgeom
