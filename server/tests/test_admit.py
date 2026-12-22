@@ -50,8 +50,9 @@ GOLDEN_BYPASS = "01dd9e01c2243dd79a83c2159906811234de625e3f3a35b33e2d735cdce2c16
 GOLDEN_STANDIN = "9ecc3310c85609b4ee666ff2b33e30d3496ad566943d0c0222c44b93eab733c4"
 # The cellfacts key of CID (switches pinned to "s"): the code_key move does not reach it. tq557 iso-F's isolation salt
 # (revisit.ISO_TAG in format_marker) moved it from dev's 85905a4e8275de15507278fb127b108542c9736d (e65e78b81, the tree
-# before the salt, computes that; this tree with format_marker's ":iso1" left out computes it too) to:
-GOLDEN_FACTS_KEY = "5efb419d7ffc9ffc0f005d6f1d0023a7580ca322"
+# before the salt, computes that; this tree with format_marker's ":iso1" left out computes it too) to
+# 5efb419d7ffc9ffc0f005d6f1d0023a7580ca322; FACTS_FORMAT 37 (GitHub #1785, 2026-12-22) to:
+GOLDEN_FACTS_KEY = "ffef7c7e95376d32ef02492b0609a39fe254d2b2"
 
 
 def own_layer():
@@ -572,9 +573,9 @@ class Guards(Base):
                 self.assertNotEqual(hashlib.sha256(data).hexdigest(), GOLDEN_STANDIN)
 
     def test_golden_facts_key(self):
-        """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 35, the switches), the
+        """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 37, the switches), the
         same as dev's whatever the code key; the code key's closure holds admit.py."""
-        self.assertEqual(roads.FACTS_FORMAT, 35)
+        self.assertEqual(roads.FACTS_FORMAT, 37)
         old_sw, old_code = list(revisit._switches), list(revisit._code)
         try:
             revisit._switches[:] = ["s", "s"]

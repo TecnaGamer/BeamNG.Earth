@@ -21,7 +21,8 @@ import roads  # noqa: E402
 from test_admit import Base, own_layer  # noqa: E402
 
 # The clean own_layer's stored road specs (facts.json, sha256) as b3c7f4df7 makes them: the fix changes no clean byte.
-GOLDEN_SPECS = "3971cd80436a0b7a0475dd3740ecbe3b34e7a62e0cdfeec38125dc7e5ffc8dec"
+# (3971cd80436a0b7a0475dd3740ecbe3b34e7a62e0cdfeec38125dc7e5ffc8dec until the motorway lanes of 3.7 m, GitHub #1785)
+GOLDEN_SPECS = "36061b138a146e8eebca95b5a0493361b18b4f1cf7118c6829582a75379acb0b"
 
 
 def ttl(real, until_s=600.0):

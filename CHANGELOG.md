@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+
+- Motorway lanes are drawn at their real width, 3.7 m instead of 4.0 m, so motorways are about 8 % narrower. In dense
+  city interchanges the outer lane no longer runs as far in under the bridges beside it (GitHub #1785, Chicago). Not
+  seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

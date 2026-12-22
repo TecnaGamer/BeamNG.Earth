@@ -58,6 +58,7 @@ GORE_FALLBACK_M = 60.0           # the nose down the ramp when the gore search f
 DECK_R = 3.0                     # a gantry's half depth plus margin: no assembly on or under a deck
 SKIP_PAD_M = 5.0
 SNAP_M = 40.0
+LANE_M = roads.LANE_W["motorway"] # a drawn lane (native deautobahn/layout.rs LANE_M)
 CACHE = 256
 _cache, _lock = OrderedDict(), threading.Lock()
 _warned = -float('inf')
@@ -351,8 +352,8 @@ def _junction(rec, frame, context, left_hand):
     lanes = np.array([lanes_at(de.get("edges") or [], v, through=False) or 0 for v in s], float)
     through = np.array([lanes_at(de.get("edges") or [], v) or 0 for v in s], float)
     miss = ~np.isfinite(edge)
-    edge[miss] = (np.where(lanes[miss] > 0, lanes[miss], 3) * 4.0 + 6.0) / 2
-    lanes = np.where(lanes > 0, lanes, np.clip(np.round((2 * edge - 6.0) / 4.0), 1, 8))
+    edge[miss] = (np.where(lanes[miss] > 0, lanes[miss], 3) * LANE_M + 6.0) / 2
+    lanes = np.where(lanes > 0, lanes, np.clip(np.round((2 * edge - 6.0) / LANE_M), 1, 8))
     through = np.where(through > 0, through, lanes)
     opp = np.full(n, np.nan)
     blocks = [[] for _ in range(n)]
