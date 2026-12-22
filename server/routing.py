@@ -9,7 +9,8 @@ which draws it on the map and steers the stock route arrows along it on its loca
 """
 import json
 import math
-import urllib.parse
+import sys
+import fast
 import dmath
 import dnp
 
@@ -40,14 +41,16 @@ ATTRIBUTION = "Routing: OSRM (FOSSGIS), data (c) OpenStreetMap contributors (ODb
 BEARING_RANGE = 60          # degrees either side of the car's heading the start may take
 
 
+fast.require(703, "route providers")
+_provider = fast._ef
+if getattr(_provider, "ROUTE_PROVIDER_ABI", None) != 1:
+    raise fast.NativeMissing(f"route providers need ROUTE_PROVIDER_ABI 1: {fast.REBUILD}")
+
+
 def url(lat0, lon0, lat1, lon1, bearing=None, via=()):
     """bearing: the car's heading (compass degrees): the route starts on a road the car can follow that way. via:
     [(lat, lon)] the route passes through on the way, in order (at most MAX_VIA)."""
-    pts = [(lat0, lon0)] + list(via)[:MAX_VIA] + [(lat1, lon1)]
-    u = OSRM_URL.format(coords=";".join(f"{float(lo):.6f},{float(la):.6f}" for la, lo in pts))
-    if bearing is not None:         # (the start's bearing, none for the others: as many entries as coordinates)
-        u += f"&bearings={int(bearing) % 360},{BEARING_RANGE}" + ";" * (len(pts) - 1)
-    return u
+    return _provider.osrm_url(OSRM_URL, (lat0, lon0, lat1, lon1), bearing, via, MAX_VIA, BEARING_RANGE)
 
 
 def _xy(lat, lon, lat_ref):
@@ -226,9 +229,7 @@ def parse(data):
 
 
 def valhalla_url(lat0, lon0, lat1, lon1, heading=None):
-    a = {"lat": lat0, "lon": lon0} if heading is None else {"lat": lat0, "lon": lon0, "heading": int(heading) % 360}
-    q = {"locations": [a, {"lat": lat1, "lon": lon1}], "costing": "auto", "costing_options": {"auto": {"use_highways": 0}}}
-    return VALHALLA_URL + urllib.parse.quote(json.dumps(q, separators=(",", ":")))
+    return _provider.valhalla_url(VALHALLA_URL, (lat0, lon0, lat1, lon1), heading, json.dumps)
 
 
 SHAPE_MAX_CHARS = 2_000_000     # an encoded shape longer than this is refused (~200k points, a 4,000 km drive's)
@@ -363,40 +364,4 @@ def plan(lat0, lon0, lat1, lon1, net=None, bearing=None, via=(), avoid_highways=
     motorways, {..., "avoided": True}; without its answer the normal route, "avoided": False. Raises
     netfetch.FetchError or ValueError."""
     net = net if net is not None else netfetch.default_fetcher()
-    avoid_highways = avoid_highways and not via
-    avoided = None          # (None: Valhalla not reached, the normal route without a "no route" note)
-    for b in ([bearing, None] if bearing is not None else [None]) if avoid_highways else []:
-        try:
-            body = net.get(valhalla_url(lat0, lon0, lat1, lon1, b), kind="demand").body
-            try:
-                data = json.loads(body.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError) as e:
-                raise ValhallaUnavailable(f"not JSON: {e}") from None
-            try:
-                r = parse_valhalla(data)
-            except (TypeError, KeyError, AttributeError, IndexError, OverflowError) as e:
-                raise ValhallaUnavailable(f"malformed answer: {type(e).__name__}") from None
-            return dict(r, avoided=True)
-        except ValhallaUnavailable:     # (a malformed answer: the normal route, no "no route" note)
-            avoided = None
-            break
-        except ValueError:      # (no route that way: again without the heading, then the normal route)
-            avoided = False
-        except netfetch.FetchError:     # (the service down or slow: straight to the normal route, asked once)
-            avoided = None
-            break
-    r = _osrm(lat0, lon0, lat1, lon1, net, bearing, via)
-    return dict(r, avoided=avoided) if avoid_highways else r
-
-
-def _osrm(lat0, lon0, lat1, lon1, net, bearing, via=()):
-    if bearing is not None:
-        try:
-            return parse(json.loads(net.get(url(lat0, lon0, lat1, lon1, bearing, via), kind="demand",
-                                            max_bytes=OSRM_MAX_BYTES).body.decode("utf-8")))
-        except (ValueError, netfetch.FetchFailed) as e:   # no road that way near the start (OSRM: 400 NoSegment,
-            if isinstance(e, netfetch.FetchFailed) and (    # a car across a field): any direction. An answer too
-                    e.status != 400 or isinstance(e, netfetch.TooLarge)):    # large: the route fails, not asked again
-                raise
-    return parse(json.loads(net.get(url(lat0, lon0, lat1, lon1, via=via), kind="demand",
-                                    max_bytes=OSRM_MAX_BYTES).body.decode("utf-8")))
+    return _provider.route_plan(net, sys.modules[__name__], (lat0, lon0, lat1, lon1), bearing, via, bool(avoid_highways))

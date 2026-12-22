@@ -74,6 +74,7 @@ mod vegmask;
 mod roadgeom;
 mod roadsmooth;
 mod roadshape;
+mod routeprovider;
 mod shore;
 mod photofill;
 mod ambience;
@@ -7320,6 +7321,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     dm::register(m)?;
     demsample::register(m)?;
     demtiles::register(m)?;
+    routeprovider::register(m)?;
     follow::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
