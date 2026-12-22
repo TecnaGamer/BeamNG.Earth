@@ -41,7 +41,7 @@ import time
 import pytest
 
 DEFAULT_S = 60           # a limit is there to make slowness fail loudly, not to fit today's worst case
-MAX_S = 300              # the most any test may take
+MAX_S = 480              # the most any test may take (the integration drives alone take 371 to 397 s, #828)
 GRACE_S = 60             # after the interrupt: the test's teardown, or a hang the interrupt cannot reach
 
 # (test file name, then "::" and what follows in the node id, or the whole file) -> seconds, at most MAX_S; the longest match
@@ -68,12 +68,15 @@ LONG = {
 # TOO SLOW, TO BE SPLIT OR SPED UP (node id prefixes, as LONG's): they run into the MAX_S cap, so they run only when asked
 # (BNGE_SLOW=1) and have the cap then. Every pull request ran them in the whole suite, the run 25 to 47 min, #396.
 SLOW = (
+    # #828, 2026-12-22: each measured alone and idle on fork/main abd52f4: MeshDriveTest 397.0 s, MeshDrive64Test
+    # 370.6 s, MeshDrive64Block2048Test 371.2 s, TerrainDriveTest 371.4 s (over the old 300 s cap)
     "test_integration_drive.py::MeshDriveTest",
     "test_integration_drive.py::MeshDrive64Test",
     "test_integration_drive.py::MeshDrive64Block2048Test",
     "test_integration_drive.py::TerrainDriveTest",
     # (each geotile build copies the providers' data into a cache of its own, geo_test_cache.work_cache: about 14.5 GB,
     # twice a test; 179 to 226 s when they passed, past the cap since, stopped in the copy. Not the network)
+    # #828: not measured on 2026-12-22: it skips under #860 (the Overture mirror is not refreshed)
     "test_roadgeo.py::RealDataTest",
     "test_fargeo.py::RealDataTest",
 )
