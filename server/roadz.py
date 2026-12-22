@@ -159,6 +159,16 @@ DATUM_NEAR_M = 300.0        # m round a part's ends its source's ground roads gi
 DATUM_NEAR_MIN = 5
 DEM_ZOOM = 15
 MEM_CELLS = 96
+# A bridge measured under an elevated railway (RoadZ._rail_topped, earthfast raildeck.rs): the survey sees the tracks. Its
+# measured line is left out where a railway above the ground lies within RAIL_TOP_REACH_M of RAIL_TOP_SHARE of it and it
+# ends RAIL_TOP_STEP_M or more over the ground 10 to 30 m past a free end (no other bridge's end within RAIL_TOP_JOINT_M).
+# Chicago's Lake Street under the "L" stood 6 m over its own street (GitHub #1785). A bridge the trains share with the
+# cars (Manhattan's) comes down to its streets, so its heights are kept.
+RAIL_TOP_REACH_M = 6.0
+RAIL_TOP_SHARE = 0.5
+RAIL_TOP_STEP_M = 4.0
+RAIL_TOP_JOINT_M = 2.5
+RAIL_TOP_CLASSES = ("standard_gauge", "narrow_gauge", "light_rail", "subway", "tram", "monorail")
 # The elevated ground stretches (roads.lidar_gap_candidates / _lidar_gaps): measured in the decks' own lidar read, a
 # stretch is elevated from the deck's end while its surface stays LIDAR_GAP_RISE_M or more over our DTM (the first
 # station within LIDAR_GAP_END_TOL_M of the deck's measured end), LIDAR_GAP_MISS stations without passed over; kept when
@@ -2276,6 +2286,47 @@ class RoadZ:
             self._off[mk] = off
         return off
 
+    def _rail_topped(self, key, ln):
+        """(L,) bool: the measured lines of cell key that are an elevated railway's tracks over a street's bridge, not the
+        bridge (RAIL_TOP_*), or None for none. Kept on ln (the same map and DEM as its heights)."""
+        got = ln.__dict__.get("_rail_topped", False)
+        if got is not False:
+            return got
+        out = None
+        if self.md is not None and hasattr(fast._ef, "rail_deck_ends") and (ln.level > 0).any():
+            import geodesy
+            import roads
+            feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
+            rails = []
+            sub, cls = (None, None) if feats is None else (feats.attrs.get("subtype"), feats.attrs.get("class"))
+            if sub is not None and cls is not None:
+                # (by the map's class: a metro line is not among railways.drawn's)
+                on = (np.asarray(sub).astype(str) == "rail") & np.isin(np.asarray(cls).astype(str), RAIL_TOP_CLASSES)
+                for i in np.flatnonzero(on).tolist():
+                    rails += roads._parts_by_level_new(feats, i, "bridge", rngs=roads.tag_level_ranges(feats, i))
+            if rails:
+                lon0, lat0, lon1, lat1 = key.bounds()
+                frame = geodesy.EnuFrame((lat0 + lat1) / 2, (lon0 + lon1) / 2)
+
+                def xy(ll):
+                    ll = np.asarray(ll, np.float64)
+                    e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+                    return np.ascontiguousarray(np.stack([e, n], 1), np.float64)
+                tips = [p for ring, _h in self._bridges(key) for p in (ring[0], ring[-1])]
+                line, z, past = fast._ef.rail_deck_ends(
+                    xy(ln.lonlat), np.ascontiguousarray(ln.z), ln.off,
+                    [xy(r) for r in rails], xy(tips) if tips else np.zeros((0, 2)), RAIL_TOP_REACH_M, RAIL_TOP_SHARE,
+                    RAIL_TOP_JOINT_M)
+                if len(line):
+                    la, lo, _ = frame.enu_to_geodetic(past[:, 0], past[:, 1], 0.0)
+                    g = np.asarray(self._dem_raw(la, lo), np.float64).reshape(len(line), -1)
+                    bad = line[np.asarray(z) - g.max(axis=1) >= RAIL_TOP_STEP_M]     # (NaN ground: kept)
+                    if len(bad):
+                        out = np.zeros(len(ln), bool)
+                        out[bad] = True
+        ln.__dict__["_rail_topped"] = out
+        return out
+
     def _segments(self, frame, src, key, ln):
         """(seg (m, 4), segz (m, 2), line of each segment (m,), vertex xy (n, 2)) of Lines ln in frame, made once."""
         fk = (round(frame.lat0, 9), round(frame.lon0, 9), src, str(key))
@@ -2347,6 +2398,10 @@ class RoadZ:
                 else:
                     want = (lv > 0) if level > 0 else ((lv < 0) if level < 0 else (lv == 0))
                 nm_ok = self._names_ok(src, k, ln, name)
+                if src == "lidar" and level >= 0:
+                    top = self._rail_topped(k, ln)
+                    if top is not None:
+                        nm_ok = nm_ok & ~top
                 segs.append(seg)
                 segz.append(sz)
                 oks.append((want & nm_ok[line_of]).astype(np.uint8))

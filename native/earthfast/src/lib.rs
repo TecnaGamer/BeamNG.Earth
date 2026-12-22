@@ -33,6 +33,7 @@ mod demsample;
 mod demtiles;
 mod follow;
 mod followprof;
+mod raildeck;
 mod ruralbank;
 mod terrainready;
 mod provisional;
@@ -7343,6 +7344,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     follow::register(m)?;
     ruralbank::register(m)?;
     followprof::register(m)?;
+    raildeck::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
     provisional::register(m)?;

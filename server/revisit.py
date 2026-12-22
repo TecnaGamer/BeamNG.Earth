@@ -842,6 +842,8 @@ def keyed_env(k):
 #  - the decks of a chain that run side by side take their lifts onto the abutments together (native/roadsys beside.rs);
 #  - ground raised to a road takes its height over the road's whole width, not the slope it was raised from
 #    (profile_pin_field's qflat): it ended 2 to 15 cm under the deck it leads onto.
+# BNE_ROADSYS 20 (GitHub #1785): a bridge the lidar measured at the height of an elevated railway over it is not measured
+# (roadz._rail_topped, earthfast raildeck.rs).
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -905,7 +907,7 @@ ROADSYS_SURFACE_VERSION = 26
 # lidar shows them (grading.ROAD_LIDAR_ON).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 19, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 20, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 

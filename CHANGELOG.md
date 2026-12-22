@@ -27,6 +27,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - A motorway should no longer dip down, up to 4 m in places, where a farm track or service road passes under it in a short tunnel. With Revamped roads the tunnel should now stay covered under the road, and with both kinds of roads a shallow underpass should no longer pull the motorway down onto it (#1688, #1722, #1292).
 - New experimental setting **Banked country roads** (off by default), by S-moreo (GitHub #1528): country roads below trunk roads should take the sideways tilt of the real road, read from lidar elevation. Revamped roads includes it.
 - Revamped roads: where there is lidar elevation, roads should now follow the real road more closely: its height, read from the real roadway instead of a smoothed line through the land, its hills and dips as far as a road of its class bends, and its sideways tilt. Measured on a hilly main road near Morgantown, West Virginia: from 38 cm off the real road to 5 cm. Places with only the coarse worldwide elevation keep their roads as they were. Builds on the banked country roads by S-moreo (GitHub #1528).
+- Streets under an elevated railway should no longer jump up to the height of the tracks where they cross a bridge. The lidar survey sees the tracks from above, and that height was taken for the street's bridge: Lake Street in Chicago stood 6 m too high over the Kennedy Expressway and dropped off at its end (GitHub #1785).
 
 ## 1.11.6 beta (2026-12-21)
 
