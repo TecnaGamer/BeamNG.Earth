@@ -547,7 +547,6 @@ class EarthdGroundTest(unittest.TestCase):
             anchor = earthd.Anchor(id=1, lat=LAT, lon=LON, frame=geodesy.EnuFrame(LAT, LON), hm_zoom=15)
             s = types.SimpleNamespace(ui_pool=pool, anchors={1: anchor}, dem=FakeDem())
             conn = types.SimpleNamespace(s=s, send=sent.append, active=1, sent={})
-            conn._ground_heights = lambda *a: earthd.Connection._ground_heights(conn, *a)
             if conn_out is not None:
                 conn_out.append(conn)
             try:
@@ -600,6 +599,41 @@ class EarthdGroundTest(unittest.TestCase):
         self.assertEqual(sent[0]["error"], "bad request")
         sent, _ = self.run_ground({"id": 10, "anchorId": 1})
         self.assertEqual(sent[0]["error"], "bad request")
+        self.assertEqual(asked, [])
+
+    def test_mixed_zooms_keep_positions_and_group_calls(self):
+        pts = [16000, 0, 0, 0, 20000000, 0, False, 0, 16000, 0, 0, 0]
+        sent, asked = self.run_ground({"anchorId": 1, "pts": pts})
+        self.assertEqual(len(asked), 2)
+        self.assertEqual([count for count, zoom in asked], [2, 2])
+        self.assertLess(asked[0][1], asked[1][1])
+        z = sent[0]["z"]
+        self.assertIs(z[2], False)
+        self.assertIs(z[3], False)
+        self.assertLess(z[0], z[1])
+        self.assertEqual(z[0:2], z[4:6])
+        self.assertEqual(z[1], 1600.0)
+
+    def test_second_batch_failure_does_not_leak_partial_heights(self):
+        calls = []
+
+        def fail_second():
+            calls.append(None)
+            if len(calls) == 2:
+                raise OSError("offline")
+
+        sent, asked = self.run_ground({"id": 7, "anchorId": 1, "pts": [0, 0, 16000, 0]}, dem_wait=fail_second)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(sent, [{"type": "ground_result", "id": 7, "anchorId": 1, "z": [], "error": "OSError"}])
+
+    def test_maximum_batch_and_empty_points(self):
+        import earthd
+        limit = earthd.GROUND_POINTS_MAX
+        sent, asked = self.run_ground({"anchorId": 1, "pts": [0, 0] * limit})
+        self.assertEqual(sent[0]["z"], [1600.0] * limit)
+        self.assertEqual([n for n, zoom in asked], [limit])
+        sent, asked = self.run_ground({"anchorId": 1, "pts": []})
+        self.assertEqual(sent[0]["z"], [])
         self.assertEqual(asked, [])
 
     def test_tasks_capped_per_connection(self):

@@ -627,11 +627,8 @@ PLACES_FOLLOWUPS, PLACES_TRIES = 4, 24
 # the modding API's towns (Connection.towns): the radius and count when the request names none (placenames caps both)
 TOWNS_RADIUS_DEFAULT_M, TOWNS_LIMIT_DEFAULT = 20000.0, 50
 # The modding API's ground heights (api.groundHeight 1.13, the mod's ground.lua; the 2026-11-27 AWS Tornado study):
-# at most this many points a request; each read from the DEM at the zoom whose pixels are about its distance from the
-# origin / GROUND_FAR_PX_DIV (the far tiles' own scale), at least GROUND_FAR_PX_MIN m.
+# the limit mirrors earth-ground-query's MAX_POINTS. Rust selects the DEM zoom from each point's distance.
 GROUND_POINTS_MAX = 512
-GROUND_FAR_PX_DIV, GROUND_FAR_PX_MIN = 48.0, 16.0
-GROUND_COORD_MAX = 2.0e7        # m from the origin: past half the earth's circumference a coordinate is nonsense
 GROUND_TASKS = 4                # ground requests running at once per connection (the ui_pool is shared)
 
 HM_CACHE = 48               # heightmaps kept, the protected ones with them (6 before 2026-10-30: a fast player's
@@ -10440,63 +10437,30 @@ class Connection:
     async def ground(self, msg):
         """The modding API's ground heights {"id", "anchorId", "pts": [x, y, ...]} (game coordinates of that anchor's
         frame) -> ground_result {"id", "anchorId", "z": [m or false, ...], "error"?}: the land's height there in the
-        same frame (false for a point with no elevation or a bad coordinate: not finite, or GROUND_COORD_MAX or more
+        same frame (false for a point with no elevation or a bad coordinate: not finite, or 20,000,000 m or more
         from the origin), from the DEM at a zoom set by the point's distance from the origin alone, so a point's
         height does not depend on which far tiles happen to be loaded. The mod's ground.lua asks for the 16 m lattice
         corners a mod's getTerrainHeight / getSurfaceHeightBelow / api.groundHeight needs past the terrain block.
         At most GROUND_TASKS of these run at once per connection (the rest wait here, not in the shared pool)."""
-        rid, aid = msg.get("id"), msg.get("anchorId")
-        pts = msg.get("pts")
-        if not isinstance(pts, list) or len(pts) % 2 or len(pts) > 2 * GROUND_POINTS_MAX:
-            self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": [],
-                       "error": "bad request" if not isinstance(pts, list) else "bad points"})
+        fast.require(703, "ground queries")
+        if getattr(fast._ef, "GROUND_QUERY_ABI", None) != 1:
+            raise fast.NativeMissing(f"ground queries require GROUND_QUERY_ABI 1: {fast.REBUILD}")
+        out = {"type": "ground_result", "id": msg.get("id"), "anchorId": msg.get("anchorId"), "z": []}
+        job = fast._ef.ground_request(msg.get("pts"), out["anchorId"], self.s, out)
+        if job is None:
+            self.send(out)
             return
-        anchor = self.s.anchors.get(aid) if isinstance(aid, int) else None
-        if anchor is None or self.s.dem is None:
-            self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": [],
-                       "error": "no such anchor" if anchor is None else "no elevation data"})
-            return
-        vals = []
-        for v in pts:                   # (a bad coordinate spoils its own point only)
-            f = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else math.nan
-            vals.append(f if math.isfinite(f) and abs(f) < GROUND_COORD_MAX else math.nan)
         sem = getattr(self, "_ground_sem", None)
         if sem is None:
             sem = self._ground_sem = asyncio.Semaphore(GROUND_TASKS)
         async with sem:
             try:
-                z = await asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self._ground_heights, anchor,
-                                                                     vals[0::2], vals[1::2])
+                out["z"] = await asyncio.get_running_loop().run_in_executor(
+                    self.s.ui_pool, fast._ef.ground_heights, *job, self.s.dem)
             except Exception as e:      # a damaged DEM tile, offline for an uncached one: none, and why
                 log.info("ground heights: %s: %s", type(e).__name__, e)
-                self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": [], "error": type(e).__name__})
-                return
-        self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": z})
-
-    def _ground_heights(self, anchor, xs, ys):
-        """(ground) z in anchor's frame at the plane points (xs, ys; NaN: a bad one): [m or False]. The DEM zoom is
-        the one whose pixels are about the point's distance from the origin / GROUND_FAR_PX_DIV (at least
-        GROUND_FAR_PX_MIN m, no finer than the anchor's terrain zoom): the far tiles' own scale. Blocking."""
-        xs, ys = np.asarray(xs, np.float64), np.asarray(ys, np.float64)
-        good = np.isfinite(xs) & np.isfinite(ys)
-        out = [False] * len(xs)
-        if not good.any():
-            return out
-        gx, gy = xs[good], ys[good]
-        lat, lon, _ = anchor.frame.enu_to_geodetic(gx, gy, 0.0)
-        lat, lon = np.atleast_1d(np.asarray(lat, np.float64)), np.atleast_1d(np.asarray(lon, np.float64))
-        zooms = np.array([min(anchor.hm_zoom, demmod.zoom_for(
-            float(la), max(GROUND_FAR_PX_MIN, math.hypot(x, y) / GROUND_FAR_PX_DIV))) for la, x, y in zip(lat, gx, gy)],
-            np.int64)
-        h = np.full(len(gx), np.nan)
-        for zoom in sorted(set(zooms.tolist())):
-            m = zooms == zoom
-            h[m] = np.asarray(self.s.dem.sample(lat[m], lon[m], int(zoom)), np.float64)
-        _, _, z = anchor.frame.geodetic_to_enu(lat, lon, np.where(np.isfinite(h), h, 0.0))
-        z = np.atleast_1d(np.asarray(z, np.float64))
-        for k, idx in enumerate(np.flatnonzero(good)):      # (false, not null: JSON arrays keep it in place)
-            out[int(idx)] = round(float(z[k]), 2) if math.isfinite(h[k]) else False
-        return out
+                out["error"] = type(e).__name__
+        self.send(out)
 
     async def _where_place_later(self, out, lat, lon, seq):
         """where()'s place parts for a region not on disk yet: fetched as a background job (netfetch "background":
