@@ -229,19 +229,18 @@ def choose_user_dir(args):
 GENERATED = ("lua/ge/extensions/beamngEarth/skypatch_flag.lua",)
 
 
+def _install_files():
+    ef = modtextures.native()
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "mod file comparison")
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "INSTALL_FILES_ABI", None) != 1:
+        raise RuntimeError("mod comparison needs INSTALL_FILES_ABI 1: rebuild with python3 tools/build_native.py")
+    return ef
+
+
 def tree_hash(path, skip=()):
-    h = hashlib.sha256()
-    for dirpath, dirnames, filenames in os.walk(path):
-        dirnames.sort()
-        for name in sorted(filenames):
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, path).replace(os.sep, "/")
-            if rel in GENERATED or rel in skip:
-                continue
-            h.update(rel.encode())
-            with open(full, "rb") as f:
-                h.update(hashlib.sha256(f.read()).digest())
-    return h.hexdigest()
+    return _install_files().install_tree_hash(path, GENERATED + tuple(skip))
 
 
 def ensure_mod_active(user_dir):
@@ -386,20 +385,7 @@ def _clear_tree(dest, keep):
 # time of the copy it replaces; a changed one gets now, newer than any cache entry made from its old content.
 def _unchanged_times(dest, src):
     """{relative path: (atime, mtime)} of the files in dest whose content is the same in src."""
-    import filecmp
-    out = {}
-    for dirpath, _, filenames in os.walk(dest):
-        for name in filenames:
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, dest)
-            other = os.path.join(src, rel)
-            try:
-                if os.path.isfile(other) and filecmp.cmp(full, other, shallow=False):
-                    st = os.stat(full)
-                    out[rel] = (st.st_atime, st.st_mtime)
-            except OSError:
-                pass
-    return out
+    return _install_files().install_unchanged(dest, src)
 
 
 def _stamp_times(dest, old_times):

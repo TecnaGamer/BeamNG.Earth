@@ -1,5 +1,6 @@
 """Installer dependency failures: no DuckDB source build on Windows, and a usable recovery path."""
 import contextlib
+import hashlib
 import io
 import os
 import sys
@@ -218,6 +219,33 @@ class RunningGameReload(unittest.TestCase):
 class ModUpdateTimes(unittest.TestCase):
     """The game repacks a terrain texture (seconds, on its main thread) when the file is newer than its cache entry:
     an update keeps an unchanged file's time and gives a changed one the current time."""
+
+    def test_tree_hash_files_before_folders_and_generated_files_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("z", "a/Łódź", "a/x", "art/map.dds", install.GENERATED[0]):
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(name.encode())
+            expected = hashlib.sha256()
+            for name in ("z", "a/x", "a/Łódź"):
+                expected.update(name.encode())
+                expected.update(hashlib.sha256(name.encode()).digest())
+            self.assertEqual(install.tree_hash(root, {"art/map.dds"}), expected.hexdigest())
+
+    def test_recheck_when_content_changed_at_same_size_and_mtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "dest"
+            src = Path(tmp) / "src"
+            for folder in (dest, src):
+                folder.mkdir()
+                (folder / "map").write_bytes(b"x" * 131073)
+            self.assertIn("map", install._unchanged_times(dest, src))
+            changed = src / "map"
+            stamp = changed.stat()
+            changed.write_bytes(b"x" * 131072 + b"y")
+            os.utime(changed, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.assertNotIn("map", install._unchanged_times(dest, src))
 
     def test_unchanged_files_keep_their_time(self):
         with tempfile.TemporaryDirectory() as tmp:
