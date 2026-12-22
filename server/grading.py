@@ -5444,15 +5444,16 @@ class _Planner:
                 got = railways.drawn(f, i, bridges=True) if str(sub[i]) == "rail" else None
                 if got is None:
                     continue
-                # (an abandoned line has no track: no road dips under it or rises over it. Its bridge may still stand in
-                # the elevation, which is taken out of the ground as any deck's: rail_bridges, not rail_decks)
+                # (an abandoned line has no track: no road dips under its bridge. The bridge may still stand in the
+                # elevation, which is taken out of the ground as any deck's: rail_bridges, not rail_decks. A road
+                # bridge built over the line stands as high as ever, and its approaches rise to it: rail_ground)
                 gone = railways.hidden(got[1])
                 for kind, rings in railways._pieces(f, i):
                     if kind == "bridge":
                         rings = [np.asarray(r, np.float64) for r in rings if len(r) >= 2]
                         rail += rings
                         rail_track += [not gone] * len(rings)
-                    elif kind == "ground" and ground and got[0] != "tram" and not gone:
+                    elif kind == "ground" and ground and got[0] != "tram":
                         # (and the tracks on the ground: a road bridge's approaches rise over them as over a road,
                         # GitHub #324)
                         rail_g += [np.asarray(r, np.float64) for r in rings if len(r) >= 2]

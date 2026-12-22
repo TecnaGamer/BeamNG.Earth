@@ -1308,11 +1308,24 @@ class UnderpassTest(unittest.TestCase):
             return z, [len(table[k]) for k in ("rail_bridges", "rail_decks", "rail_ground")]
         z, table = under("is_abandoned")
         self.assertAlmostEqual(z, 10.0, delta=0.1)
-        self.assertEqual(table, [1, 0, 0])
+        self.assertEqual(table, [1, 0, 2])
         for args in (("is_disused",), ("is_abandoned", True)):
             z, table = under(*args)
             self.assertLess(z, 9.0, args)
             self.assertEqual(table, [1, 1, 2], args)
+
+    def test_a_road_bridge_over_an_abandoned_railway_keeps_its_approaches(self):
+        """The bridge was built over the line and still stands at its height: the road rises to it whether the rails under
+        it are there or gone (left out with the track, the road's ground lay 2.7 m lower: Kepno's old
+        line, 51.2772, 17.9784)."""
+        def by_the_deck(flag):
+            f = features([[(-200, 0), (200, 0)], [(0, -120), (0, 120)]], ["residential", "standard_gauge"],
+                         subtypes=["road", "rail"], flags=[(0, "is_bridge", 0.45, 0.55)] + [(1, flag)] * bool(flag))
+            g = grading.Grader(FRAME, FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.0))
+            la, lo, _ = FRAME.enu_to_geodetic(np.array([-24.0]), np.array([0.0]), 0.0)
+            return float(g.apply(la, lo, np.full(1, 10.0))[0])
+        self.assertGreater(by_the_deck(None), 13.0)
+        self.assertEqual(by_the_deck("is_abandoned"), by_the_deck(None))
 
     def _split_dip(self, lines, n_deck):
         f = features([[(-200, 0), (200, 0)]] + lines, ["residential"] + ["motorway"] * n_deck,
