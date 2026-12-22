@@ -239,6 +239,12 @@ LADDER_LINE_W = 0.30            # a ladder crosswalk's side lines (MUTCD 3C.04: 
 EDGE_DECAL_GAP_M = 1.5          # ... none where another carriageway's edge is this near past the decal (gores, medians)
 MEASURE_SKIP = {"service"}      # classes not measured between buildings (lots, alleys: far walls)
 MEASURE_MAX = 3.0               # a measured carriageway at most this times the class default
+# Revamped roads (lanegraph.MODE surface): the room between the buildings of a minor paved street past its class default
+# (two lanes and parking) is mostly front gardens, trees and wide sidewalks, so only this share of it is carriageway.
+# Against 810 streets of 35 places whose width OpenStreetMap has (2026-12-22) the measured widths were 2.3 m too wide on
+# a place's average, 0.5 m with it. Not a cobbled street (Thames Street at Fells Point, roadwidth.py: a square).
+MEASURE_PAST_SHARE = 0.25
+MEASURE_PAST_CLASSES = {"residential", "living_street", "unclassified", "tertiary"}
 SIDEWALK_CLASSES = {"residential", "tertiary", "secondary", "primary", "unclassified", "living_street"}
 # busway (osmtags.busway_features): edge lines in every country (paints_edge_line), a centre line only when
 # two-way, dashes only from a mapped count (lane_layout). A painted bus lane on a normal road is markings.lane_plan.
@@ -4873,7 +4879,9 @@ def _measured_widths(feats, specs, widths):
     """specs with the widths measured between the buildings (roadwidth.py: widths(id, lonlat) -> (carriageway m,
     sidewalk m) or None) where the map gives none. Pure given widths."""
     import europewalks
+    import lanegraph
 
+    past = lanegraph.MODE == "surface"
     rules = feats.rules
     tags = feats.attrs.get("osm_sidewalk")
     frontage = getattr(getattr(widths, "__self__", None), "frontage", None)
@@ -4927,15 +4935,18 @@ def _measured_widths(feats, specs, widths):
                 out[j] = got
             continue
         m = widths(str(feats.ids[j]), feats.lonlat[a:b]) if b > a else None
+        dflt = carriageway(sp.cls, sp.kind, True, None, sp.oneway, sp.lanes, link=sp.link)
+        implausible = m is not None and m[0] > MEASURE_MAX * dflt
+        if m is not None and past and not implausible and sp.kind == "paved" and sp.cls in MEASURE_PAST_CLASSES and m[0] > dflt:
+            m = (dflt + MEASURE_PAST_SHARE * (m[0] - dflt), m[1])
         import germanroads
         floor = germanroads.surveyed_width(feats, j, sp)
         if m is not None and floor is not None and m[0] < floor:
             m = (floor, m[1])       # (Germany's survey: the width driven between parked cars, a lower bound in towns)
-        dflt = carriageway(sp.cls, sp.kind, True, None, sp.oneway, sp.lanes, link=sp.link)
         # Historic streets can be one shared lane between close building fronts. Rejecting these measurements
         # kept a default carriageway wider than the street itself.
         minimum = 3.0 if sp.cls in {"residential", "living_street", "unclassified", "tertiary"} else 0.6 * dflt
-        if m is not None and minimum <= m[0] <= MEASURE_MAX * dflt:
+        if m is not None and not implausible and minimum <= m[0] <= MEASURE_MAX * dflt:
             if sp.street is None:
                 out[j] = sp._replace(width=m[0], walk=m[1])
             elif m[0] <= sp.width + 5.:

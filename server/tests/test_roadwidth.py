@@ -60,6 +60,22 @@ class UseTest(unittest.TestCase):
         svc = features([[(-300, 50), (300, 50)]], ["service"])
         self.assertEqual(roads.road_specs(svc, None, widths)[0].walk, roads.SIDEWALK["w"], "service: not measured")
 
+    def test_v3_front_gardens_are_no_carriageway(self):
+        from unittest import mock
+        import lanegraph
+        town = lambda la, lo: np.ones(np.shape(la), bool)
+
+        def width(cls, m, surface=()):
+            f = features([[(-300, 50), (300, 50)]], [cls], surfaces=surface)
+            return roads.road_specs(f, town, lambda fid, ll: (m, 3.6))[0].width
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            dflt = roads.carriageway("residential", "paved", True)
+            self.assertEqual(width("residential", 7.0), 7.0, "a narrow street: between its walls")
+            self.assertAlmostEqual(width("residential", dflt + 8.0), dflt + 2.0)
+            self.assertLessEqual(width("residential", 60.0), dflt, "implausible: the default stays")
+            self.assertEqual(width("primary", 18.0), 18.0, "a main road: as measured")
+            self.assertEqual(width("residential", 18.0, [(0, "cobblestone", 0.0, 1.0)]), 18.0, "a cobbled square")
+        self.assertEqual(width("residential", 18.0), 18.0)
 
 
 class StoreTest(unittest.TestCase):
