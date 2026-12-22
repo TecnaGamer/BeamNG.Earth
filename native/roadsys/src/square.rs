@@ -1202,7 +1202,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         }
     }
     let mut out = Square { sq, ..Default::default() };
-    let fitted = crate::fitdepth::depths(&net, &pr, g_of);
+    let fitted = crate::fitdepth::depths(&net, &pr, g_of, &|p| sq_of(p) == sq);
     let mut sis: Vec<usize> = Vec::new();       // (each kept stroke's index in net.strokes: keep_ends)
     let mut offs = Vec::new();
     for si in 0..net.strokes.len() {
@@ -1710,6 +1710,19 @@ mod tests {
         assert!(absf(floor("secondary", vec![(0.0, 0.1, 3.8)]) - (4.5 + d)) < 1e-9, "a sign elsewhere on the road");
         assert!(absf(floor("footway", vec![]) - (2.5 + d)) < 1e-9);
         assert!(absf(floor("motorway", vec![]) - (4.9 + d)) < 1e-9);
+    }
+
+    /// (SQ 8) A square fits a structure's depth to the crossings on its own ground only: the square beside, which holds
+    /// the same deck in its margin, keeps the structure's own depth (the deck builder takes the least of the two).
+    #[test]
+    fn a_crossing_fits_a_depth_in_its_own_square_only() {
+        let mut p = place(false, 200.0);     // (the bridge at x = -100: in square (-1, 0), in the margin of (0, 0))
+        p.segs[3].depth = 4.0;
+        let ob = |r: &[prof::ObsRun]| -> Vec<Vec<f64>> { r.iter().map(|x| x.pts.iter().map(|q| g(&[*q])[0] + 7.0).collect()).collect() };
+        let dp = |sq| { prof::store_clear(); solve_obs(&p, sq, &g, Some(&ob), Opts::default()).sample_depth([-100.0, 0.0], Some([0.0, 1.0]), "m").unwrap() };
+        assert!(dp((-1, 0)) < 2.6, "{}", dp((-1, 0)));
+        assert!(absf(dp((0, 0)) - 4.0) < 1e-9);
+        prof::store_clear();
     }
 
     /// (SQ 8) A deck measured lower than its floor keeps its measured road and is drawn thinner: the lower road's

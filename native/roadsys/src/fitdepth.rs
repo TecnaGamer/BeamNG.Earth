@@ -35,8 +35,9 @@ fn fit(depth: f64, room: f64) -> f64 {
 }
 
 /// Per stroke, per support interval (Stroke::sup's order): the drawn depth (0: not a structure). g_of: the ground at
-/// points (the railway lines').
-pub fn depths(net: &Net, pr: &Profiles, g_of: &dyn Fn(&[P2]) -> Vec<f64>) -> Vec<Vec<f64>> {
+/// points (the railway lines'). owns: whether a crossing at a point counts here (a square's own ground: in the margin
+/// round it the lower road may be cut off or its floor unmet, and the square beside answers for it).
+pub fn depths(net: &Net, pr: &Profiles, g_of: &dyn Fn(&[P2]) -> Vec<f64>, owns: &dyn Fn(P2) -> bool) -> Vec<Vec<f64>> {
     let mut out: Vec<Vec<f64>> = net.strokes.iter()
         .map(|st| st.sup.iter().map(|u| if u.kind == SUP_STRUCT { own(u) } else { 0.0 }).collect()).collect();
     let at = |si: usize, s: f64| net.strokes[si].sup.iter().position(|u| u.kind == SUP_STRUCT && s >= u.s0 && s <= u.s1);
@@ -46,7 +47,7 @@ pub fn depths(net: &Net, pr: &Profiles, g_of: &dyn Fn(&[P2]) -> Vec<f64>) -> Vec
     };
     for c in &net.crossings {
         let (up, us, lo, ls) = if c.upper == c.a { (c.a, c.sa, c.b, c.sb) } else { (c.b, c.sb, c.a, c.sa) };
-        if pr.z[up].is_empty() || pr.z[lo].is_empty() || net.strokes[lo].support_at(ls).kind == SUP_TUNNEL { continue; }
+        if !owns(c.p) || pr.z[up].is_empty() || pr.z[lo].is_empty() || net.strokes[lo].support_at(ls).kind == SUP_TUNNEL { continue; }
         let clear = net::clearance_at(net, lo, ls);
         take(up, us, pr.at(up, us) - pr.at(lo, ls), clear);
         if c.along { continue; }
@@ -55,7 +56,7 @@ pub fn depths(net: &Net, pr: &Profiles, g_of: &dyn Fn(&[P2]) -> Vec<f64>) -> Vec
             take(up, xu, pr.at(up, xu) - pr.at(lo, xl), clear);
         }
     }
-    let rf: Vec<&net::RailFloor> = net.rail_floors.iter().filter(|r| !pr.z[r.si].is_empty()).collect();
+    let rf: Vec<&net::RailFloor> = net.rail_floors.iter().filter(|r| owns(r.p) && !pr.z[r.si].is_empty()).collect();
     if !rf.is_empty() {
         let g = g_of(&rf.iter().map(|r| r.p).collect::<Vec<_>>());
         for (r, &gz) in rf.iter().zip(&g) {
