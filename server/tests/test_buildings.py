@@ -3699,6 +3699,30 @@ class RoundRoofTest(unittest.TestCase):
         mid = P[np.abs(P[:, 1] - 6.0) < 0.7]                           # (the crown along the middle)
         self.assertAlmostEqual(mid[:, 2].max(), 10.0, delta=0.05)
 
+    def test_a_wide_mapped_vault_keeps_its_vault(self):
+        """A mapped barrel vault wider than the box forms' 14 m half span (Chernobyl's New Safe Confinement, mapped
+        roof:shape=round, 110 m, its arch 257 m wide) was a flat box of window rows; it keeps its vault, one hall
+        with plain metal walls, its top at the mapped height."""
+        s = bld.plan(rect(0, 0, 250, 160), {"roof_shape": "round", "height": 110.0}, 0, 51.39, 30.1)
+        self.assertEqual(s.roof, "round")
+        self.assertEqual(s.floors, 1)
+        self.assertFalse(s.windows)
+        self.assertFalse(s.shop)
+        self.assertTrue(s.facade.startswith(bld.METALWALL))
+        m = bld.Mesh()
+        bld._roof(m, s, np.asarray(s.ring, np.float64), s.height, bld._Looks(s.seed))
+        P = np.asarray(m.P).reshape(-1, 3)
+        self.assertAlmostEqual(P[:, 2].max(), 110.0, delta=0.5)
+        hangar = bld.plan(rect(0, 0, 80, 40), {"class": "hangar", "roof_shape": "round", "height": 18.0}, 0, 48.1, 11.5)
+        self.assertEqual(hangar.roof, "round")                          # (a 20 m half span: was flat)
+        self.assertGreater(hangar.height, 2.5)                          # (walls under the vault)
+
+    def test_a_vault_outline_that_does_not_fill_its_box_stays_flat(self):
+        L = np.array([[0, 0], [80, 0], [80, 20], [20, 20], [20, 80], [0, 80]], float)
+        s = bld.plan(L, {"roof_shape": "round", "height": 20.0}, 0, 48.1, 11.5)
+        self.assertEqual(s.roof, "flat")
+        self.assertIsNot(s.windows, False)
+
 
 class MlHeightTest(unittest.TestCase):
     def test_mapped_floors_overrule_an_implausible_ml_height(self):
