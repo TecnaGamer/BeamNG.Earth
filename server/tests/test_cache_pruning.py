@@ -2614,6 +2614,30 @@ class GrammarTableTest(unittest.TestCase):
                 g = mapdata.child(g, n, True if i < len(parts) - 1 else is_dir)
             self.assertEqual(g, _c(rel, is_dir), rel)
 
+    def test_g1_unrepresentable_names_do_not_hide_siblings(self):
+        path = (_B + "/77").split("/")
+        parent = mapdata.classify(path, True)
+        for nt in (False, True):
+            with mock.patch.object(mapdata, "_NT", nt):
+                for value in ("\udc80", "x\udfff.npy", 1, None):
+                    self.assertIsNone(mapdata._canon(value))
+                    self.assertEqual(mapdata.child(parent, value, False).tag, "FOREIGN")
+                    self.assertEqual(mapdata.classify(path + [value, "ok"], False),
+                                     mapdata.G("FOREIGN", None, 9, None, None))
+                self.assertEqual(mapdata._ambiguous(["OK", "\udc80", "ok"]), nt)
+                self.assertEqual(mapdata.child(parent, "ok", False).tag, "MEMBER")
+
+    def test_g2_legacy_array_lines_use_canonical_listed_names(self):
+        members = {"ok": "Ok", "con.npy": "con.npy", "a.npy": "A.NPY", "b.npy": "b.npy"}
+        marker = b"1 1\rA\r\ncon\r\n../b\nb\x00\n\xff\n"
+        for nt, listed in ((True, "A.NPY"), (False, "con.npy")):
+            with mock.patch.object(mapdata, "_NT", nt):
+                ok, names = mapdata.payload("MIRROR", members, marker)
+                self.assertEqual(ok, "Ok")
+                self.assertIsInstance(names, frozenset)
+                self.assertEqual(names, {listed})
+                self.assertEqual(mapdata.payload("MIRROR", members, b"1\r#pack1\rA\ncon"), ("Ok", frozenset()))
+
     def test_g1_every_writer_path_is_an_entry(self):
         # (no writer/grammar drift: every folder MapData.path / _dec_dir / roads_product_dir can name, every layer,
         # tiles on and off, BNGE_PMT_BASE on and off, LidarBC's canopy on and off with each identity shape)
