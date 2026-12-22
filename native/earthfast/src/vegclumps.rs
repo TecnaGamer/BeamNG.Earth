@@ -409,43 +409,68 @@ pub fn field_lattice<'py>(py: Python<'py>, rings: PyReadonlyArray2<'py, f64>, ri
     let rs: Vec<Vec<[f64; 2]>> = (0..off.len() - 1).map(|q| {
         (off[q] as usize..off[q + 1] as usize).map(|k| [r[[k, 0]], r[[k, 1]]]).collect()
     }).collect();
-    let (ux, uy) = u;
-    let (vx, vy) = (-uy, ux);
-    let (mut amin, mut amax, mut bmin, mut bmax) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-    for p in &rs[0] {
-        let (a, b) = (p[0] * ux + p[1] * uy, p[0] * vx + p[1] * vy);
-        amin = amin.min(a); amax = amax.max(a);
-        bmin = bmin.min(b); bmax = bmax.max(b);
-    }
-    if rs[0].len() < 3 {
+    let lattice = Lattice { rings: &rs, u, along, across, phase_a, phase_b };
+    let mut pts = Vec::new();
+    let mut ii = Vec::new();
+    let mut jj = Vec::new();
+    if !py.detach(|| lattice.visit(max_steps, |i, j, p| {
+        pts.extend_from_slice(&p);
+        ii.push(i);
+        jj.push(j);
+    })) {
         return Ok(None);
     }
-    let (i0, i1) = (((amin - phase_a) / along).floor() as i64, ((amax - phase_a) / along).ceil() as i64);
-    let (j0, j1) = (((bmin - phase_b) / across).floor() as i64, ((bmax - phase_b) / across).ceil() as i64);
-    if i1 - i0 > max_steps || j1 - j0 > max_steps {
-        return Ok(None);
+    let m = ii.len();
+    Ok(Some((Array2::from_shape_vec((m, 2), pts).unwrap().into_pyarray(py), ii.into_pyarray(py),
+             jj.into_pyarray(py))))
+}
+
+/// Stream accepted sites to the caller in the same order as field_lattice. A bale field
+/// needs neither the full lattice nor the integer index columns in memory.
+pub(crate) struct Lattice<'a> {
+    pub rings: &'a [Vec<[f64; 2]>],
+    pub u: (f64, f64),
+    pub along: f64,
+    pub across: f64,
+    pub phase_a: f64,
+    pub phase_b: f64,
+}
+
+impl Lattice<'_> {
+    pub fn inside_outer(&self, [x, y]: [f64; 2]) -> bool {
+        inside_ring(&self.rings[0], x, y)
     }
-    let (pts, ii, jj) = py.detach(|| {
-        let (mut pts, mut ii, mut jj) = (Vec::new(), Vec::new(), Vec::new());
+
+    pub fn visit(&self, max_steps: i64, mut visit: impl FnMut(i64, i64, [f64; 2])) -> bool {
+        let Self { rings: rs, u: (ux, uy), along, across, phase_a, phase_b } = *self;
+        if rs.is_empty() || rs[0].len() < 3 || !(along > 0.0 && across > 0.0) {
+            return false;
+        }
+        let (vx, vy) = (-uy, ux);
+        let (mut amin, mut amax) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut bmin, mut bmax) = (f64::INFINITY, f64::NEG_INFINITY);
+        for p in &rs[0] {
+            let (a, b) = (p[0] * ux + p[1] * uy, p[0] * vx + p[1] * vy);
+            amin = amin.min(a); amax = amax.max(a);
+            bmin = bmin.min(b); bmax = bmax.max(b);
+        }
+        let (i0, i1) = (((amin - phase_a) / along).floor() as i64, ((amax - phase_a) / along).ceil() as i64);
+        let (j0, j1) = (((bmin - phase_b) / across).floor() as i64, ((bmax - phase_b) / across).ceil() as i64);
+        if i1.saturating_sub(i0) > max_steps || j1.saturating_sub(j0) > max_steps {
+            return false;
+        }
         for i in i0..=i1 {
             let a = i as f64 * along + phase_a;
             for j in j0..=j1 {
                 let b = j as f64 * across + phase_b;
-                let (px, py_) = (a * ux + b * vx, a * uy + b * vy);
-                if !inside_ring(&rs[0], px, py_) || rs[1..].iter().any(|h| h.len() >= 3 && inside_ring(h, px, py_)) {
-                    continue;
+                let p = [a * ux + b * vx, a * uy + b * vy];
+                if self.inside_outer(p) && !rs[1..].iter().any(|h| inside_ring(h, p[0], p[1])) {
+                    visit(i, j, p);
                 }
-                pts.push(px);
-                pts.push(py_);
-                ii.push(i);
-                jj.push(j);
             }
         }
-        (pts, ii, jj)
-    });
-    let m = ii.len();
-    Ok(Some((Array2::from_shape_vec((m, 2), pts).unwrap().into_pyarray(py), ii.into_pyarray(py),
-             jj.into_pyarray(py))))
+        true
+    }
 }
 
 /// The direction a field's rows run along (vineyards, hay windrows): its dominant edge direction, the angle (mod 180
