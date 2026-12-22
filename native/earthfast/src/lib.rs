@@ -40,6 +40,7 @@ mod lidarbc;
 mod polardem;
 mod dmmatmul;
 mod species;
+mod vegregions;
 mod pyin;   // (species.rs' validated-input layer: the only reader of its callers' objects)
 mod devctx;
 mod reach;
@@ -61,9 +62,13 @@ mod countrymap;
 mod carriageway_solver;
 mod carriageways;
 mod spaceclouds;
+mod cdaewrite;
+mod cdaeshape;
 mod cdaez;
+mod cdaereader;
 mod texdds;
 mod clearance;
+mod riverindex;
 mod f32z;
 mod blockstore;
 mod packz;
@@ -71,18 +76,25 @@ mod gpu;
 mod traffic;
 mod dsm;
 mod vegmask;
+mod vegcanopy;
 mod roadgeom;
 mod roadsmooth;
 mod roadshape;
 mod shore;
+mod shorepoints;
+mod searaster;
 mod photofill;
 mod ambience;
+mod riverlines;
+mod weather_derive;
 mod snow; // winter W1 (BNE_WINTER): the hourly integer snow kernel (server/snow.py)
 mod gradeguard;
 mod power;
 mod underpass;
+mod riverflow;
 mod coarseease;
 mod junctionsnap;
+mod vegvines;
 mod landings;
 mod embank;
 mod tunnelcover;
@@ -111,6 +123,7 @@ mod dirsigns_face;
 mod cachemap;
 mod areacover;
 mod geotiles;
+mod vegfields;
 mod chaingraph;
 mod geocontent;
 mod farcontent;
@@ -191,7 +204,10 @@ mod wallsindex;
 mod roadwalls;
 mod mappedlamps;
 mod vegclumps;
+mod vegscatter;
 mod natural;
+mod seacodec;
+mod vegtiles;
 mod roadwear;
 mod roadtone;
 mod railbeds;
@@ -201,6 +217,8 @@ mod railindex;
 mod railnode;
 mod stationzone;
 mod seawater;
+mod seatiles;
+mod seapolygons;
 mod subpoly;
 mod railunder;
 mod railcrossings;
@@ -227,10 +245,14 @@ mod blockgrid;
 mod blockphoto;
 mod farstandin;
 mod landcover;
+mod vegbales;
 mod roadsurf;
 mod levelways;
 mod meshtrim;
+mod cdaebody;
+mod cdaeshade;
 mod meshparts;
+mod cdaematerials;
 mod shelterfit;
 mod tilecuts;
 mod bldclear;
@@ -888,32 +910,9 @@ fn face_normal_sum<'py>(py: Python<'py>, positions: PyReadonlyArray2<'py, f64>, 
                         -> Bound<'py, PyArray2<f64>> {
     let (p, t) = (positions.as_array(), tris.as_array());
     let (n, m) = (p.nrows(), t.nrows());
-    let acc = py.detach(|| {
-        let mut fnrm = vec![[0.0f64; 3]; m];
-        for i in 0..m {
-            let (a, b, c) = (t[[i, 0]] as usize, t[[i, 1]] as usize, t[[i, 2]] as usize);
-            let e1 = [p[[b, 0]] - p[[a, 0]], p[[b, 1]] - p[[a, 1]], p[[b, 2]] - p[[a, 2]]];
-            let e2 = [p[[c, 0]] - p[[a, 0]], p[[c, 1]] - p[[a, 1]], p[[c, 2]] - p[[a, 2]]];
-            let f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-            let l = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
-            let d = if l > 0.0 { l } else { 1.0 };
-            fnrm[i] = [f[0] / d, f[1] / d, f[2] / d];
-        }
-        let mut acc = vec![0.0f64; n * 3];
-        for k in 0..3 {
-            for i in 0..m {
-                let v = t[[i, k]] as usize;
-                for c in 0..3 { acc[v * 3 + c] += fnrm[i][c]; }
-            }
-        }
-        for v in 0..n {
-            let (x, y, z) = (acc[v * 3], acc[v * 3 + 1], acc[v * 3 + 2]);
-            let l = (x * x + y * y + z * z).sqrt();
-            let d = if l > 0.0 { l } else { 1.0 };
-            acc[v * 3] = x / d; acc[v * 3 + 1] = y / d; acc[v * 3 + 2] = z / d;
-        }
-        acc
-    });
+    let acc = py.detach(|| cdaeshade::core::normals(n, m,
+        |i| [p[[i, 0]], p[[i, 1]], p[[i, 2]]],
+        |i| [t[[i, 0]] as usize, t[[i, 1]] as usize, t[[i, 2]] as usize]));
     numpy::ndarray::Array2::from_shape_vec((n, 3), acc).unwrap().into_pyarray(py)
 }
 
@@ -3616,63 +3615,11 @@ pub(crate) fn season_grade_core(img: numpy::ndarray::ArrayView3<u8>, nv_: numpy:
 fn tangents<'py>(py: Python<'py>, v: PyReadonlyArray2<'py, f64>, uv: PyReadonlyArray2<'py, f64>,
                  nrm: PyReadonlyArray2<'py, f64>, idx: PyReadonlyArray2<'py, i64>) -> Bound<'py, PyArray2<f64>> {
     let (v, uv, nr, ix) = (v.as_array(), uv.as_array(), nrm.as_array(), idx.as_array());
-    let out = release(py, ix.shape()[0] * 20, || {
-        let n = v.nrows();
-        let m = ix.nrows();
-        let mut sd = vec![[0f64; 3]; m];
-        let mut td = vec![[0f64; 3]; m];
-        for k in 0..m {
-            let (i0, i1, i2) = (ix[[k, 0]] as usize, ix[[k, 1]] as usize, ix[[k, 2]] as usize);
-            let e1 = [v[[i1, 0]] - v[[i0, 0]], v[[i1, 1]] - v[[i0, 1]], v[[i1, 2]] - v[[i0, 2]]];
-            let e2 = [v[[i2, 0]] - v[[i0, 0]], v[[i2, 1]] - v[[i0, 1]], v[[i2, 2]] - v[[i0, 2]]];
-            let d1 = [uv[[i1, 0]] - uv[[i0, 0]], uv[[i1, 1]] - uv[[i0, 1]]];
-            let d2 = [uv[[i2, 0]] - uv[[i0, 0]], uv[[i2, 1]] - uv[[i0, 1]]];
-            let den = d1[0] * d2[1] - d2[0] * d1[1];
-            let r = if den.abs() > 0.0 { 1.0 / den } else { 0.0 };
-            for c in 0..3 {
-                sd[k][c] = (e1[c] * d2[1] - e2[c] * d1[1]) * r;
-                td[k][c] = (e2[c] * d1[0] - e1[c] * d2[0]) * r;
-            }
-        }
-        let mut t1 = vec![[0f64; 3]; n];
-        let mut t2 = vec![[0f64; 3]; n];
-        for corner in 0..3 {
-            for k in 0..m {
-                let i = ix[[k, corner]] as usize;
-                for c in 0..3 {
-                    t1[i][c] += sd[k][c];
-                    t2[i][c] += td[k][c];
-                }
-            }
-        }
-        let mut out = numpy::ndarray::Array2::<f64>::zeros((n, 4));
-        for i in 0..n {
-            let nn = [nr[[i, 0]], nr[[i, 1]], nr[[i, 2]]];
-            let d = nn[0] * t1[i][0] + nn[1] * t1[i][1] + nn[2] * t1[i][2];
-            let mut t = [t1[i][0] - nn[0] * d, t1[i][1] - nn[1] * d, t1[i][2] - nn[2] * d];
-            let mut tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-            for axis in 0..2 {
-                if !(tl < 1e-12) {
-                    break;
-                }
-                let mut e = [0f64; 3];
-                e[axis] = 1.0;
-                t = [e[0] - nn[0] * nn[axis], e[1] - nn[1] * nn[axis], e[2] - nn[2] * nn[axis]];
-                tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-            }
-            let dv = if tl > 0.0 { tl } else { 1.0 };
-            for c in 0..3 {
-                t[c] /= dv;
-            }
-            let cr = [nn[1] * t[2] - nn[2] * t[1], nn[2] * t[0] - nn[0] * t[2], nn[0] * t[1] - nn[1] * t[0]];
-            let s = cr[0] * t2[i][0] + cr[1] * t2[i][1] + cr[2] * t2[i][2];
-            out[[i, 0]] = t[0];
-            out[[i, 1]] = t[1];
-            out[[i, 2]] = t[2];
-            out[[i, 3]] = if s < 0.0 { -1.0 } else { 1.0 };
-        }
-        out
-    });
+    let out = release(py, ix.shape()[0] * 20, || cdaeshade::core::tangents(
+        v.nrows(), ix.nrows(), |i| [v[[i, 0]], v[[i, 1]], v[[i, 2]]], |i| [uv[[i, 0]], uv[[i, 1]]],
+        |i| [nr[[i, 0]], nr[[i, 1]], nr[[i, 2]]],
+        |i| [ix[[i, 0]] as usize, ix[[i, 1]] as usize, ix[[i, 2]] as usize], |x| x));
+    let out = numpy::ndarray::Array2::from_shape_vec((v.nrows(), 4), out).unwrap();
     out.into_pyarray(py)
 }
 
@@ -5341,17 +5288,6 @@ fn deck_edges_covered<'py>(py: Python<'py>, p: PyReadonlyArray2<'py, f64>, op: P
     numpy::ndarray::Array1::from(out).into_pyarray(py)
 }
 
-/// Python's repr(round(x, nd)) for a finite float in fixed range (|x| < 1e16, nonzero |x| >= 1e-4): round correctly
-/// (ties to even on the exact value, as float.__round__), then the shortest round-trip digits, ".0" for a whole number.
-fn py_round_repr(x: f64, nd: usize, out: &mut String) {
-    let v: f64 = format!("{:.*}", nd, x).parse().unwrap_or(x);
-    let s = format!("{}", v);
-    out.push_str(&s);
-    if !s.contains('.') && !s.contains('e') && !s.contains("inf") && !s.contains("NaN") {
-        out.push_str(".0");
-    }
-}
-
 /// vegetation.tile_items' rows as json.dumps(rows, separators=(",", ":")) writes them: [[group, round(e, 2), round(n, 2),
 /// round(z, 2), round(yaw, 1), round(scale, 3), round(height, 1), round(rank, 4)], ...], byte for byte.
 #[pyfunction]
@@ -5369,13 +5305,7 @@ fn veg_rows_json<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, i64>, e: PyR
             if i > 0 {
                 out.push(',');
             }
-            out.push('[');
-            out.push_str(&g[i].to_string());
-            for (x, nd) in [(e[i], 2), (n[i], 2), (z[i], 2), (yaw[i], 1), (sc[i], 3), (h[i], 1), (r[i], 4)] {
-                out.push(',');
-                py_round_repr(x, nd, &mut out);
-            }
-            out.push(']');
+            vegtiles::core::append_row(&mut out, g[i], &[e[i], n[i], z[i], yaw[i], sc[i], h[i], r[i]]);
         }
         out.push(']');
         out
@@ -6200,7 +6130,7 @@ fn regional_groups<'py>(py: Python<'py>, group: PyReadonlyArray1<'py, u8>, heigh
     const ZONE_RIPARIAN: u8 = 2;
     const ZONE_HOT_DESERT: u8 = 3;
     let [g_med, g_euc, g_poplar, g_creosote] = ext;
-    let zone = zone.map(|m| m.as_array().to_vec());
+    let zone = zone.as_ref().map(|m| m.as_array());
     let (group, height, lat, lon, lcls, u) = (group.as_array(), height.as_array(), lat.as_array(), lon.as_array(),
                                                lcls.as_array(), u.as_array());
     let [g_dec, g_con, g_shrub, g_rock, g_pine_w, g_palm, g_juniper, g_dshrub, g_drock, g_oak_w, g_trop] = ids;
@@ -6763,10 +6693,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck_radii, m)?)?;      // (390: BNE_DECK_K_SPEED)
     m.add_function(wrap_pyfunction!(roadgeom::deck_crest_radii, m)?)?;
+    riverflow::register(m)?;
     m.add_function(wrap_pyfunction!(underpass::underpass_offsets, m)?)?;
     m.add_function(wrap_pyfunction!(coarseease::ease_coarse, m)?)?;
     m.add_function(wrap_pyfunction!(junctionsnap::snap_junctions, m)?)?;
     m.add_function(wrap_pyfunction!(junctionsnap::hold_junction_corridors, m)?)?;
+    vegvines::register(m)?;
     m.add_function(wrap_pyfunction!(bc7_encode_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
@@ -6782,9 +6714,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gradesep::gradesep_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::lines_covered, m)?)?;
+    shorepoints::register(m)?;
     m.add_function(wrap_pyfunction!(shore::shore_steps, m)?)?;
     m.add_function(wrap_pyfunction!(shore::carve_segments, m)?)?;
+    searaster::register(m)?;
     m.add_function(wrap_pyfunction!(vegmask::mask_polys, m)?)?;
+    riverlines::register(m)?;
     m.add_function(wrap_pyfunction!(ambience::audio_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(ambience::audio_biome, m)?)?;
     m.add_function(wrap_pyfunction!(ambience::sound_boxes, m)?)?;
@@ -6824,6 +6759,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vegmask::road_segments, m)?)?;
     m.add_function(wrap_pyfunction!(vegmask::disc_max, m)?)?;
     m.add_function(wrap_pyfunction!(vegmask::thin_tops, m)?)?;
+    vegcanopy::register(m)?;
     m.add_function(wrap_pyfunction!(points_inside, m)?)?;
     m.add_function(wrap_pyfunction!(polyline_dist, m)?)?;
     m.add_function(wrap_pyfunction!(clear_of, m)?)?;
@@ -6892,9 +6828,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(road_through, m)?)?;
     m.add_function(wrap_pyfunction!(face_normal_sum, m)?)?;
     m.add_function(wrap_pyfunction!(first_use, m)?)?;
+    cdaebody::register(m)?;
+    cdaeshade::register(m)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_parts, m)?)?;
+    cdaeshape::register(m)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_slots, m)?)?;
     m.add("MESH_VERTICES_MAX", meshparts::MAX_VERTICES)?;
+    cdaematerials::register(m)?;
     m.add_function(wrap_pyfunction!(mesh_part_ends, m)?)?;
     m.add_function(wrap_pyfunction!(near_crossers, m)?)?;
     m.add_function(wrap_pyfunction!(clip_polyline, m)?)?;
@@ -6931,12 +6871,14 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(points_near_segments, m)?)?;
     m.add_function(wrap_pyfunction!(over_tunnel, m)?)?;
     m.add_function(wrap_pyfunction!(veg_rows_json, m)?)?;
+    vegtiles::register(m)?;
     m.add_function(wrap_pyfunction!(follow_tris, m)?)?;
     m.add_function(wrap_pyfunction!(sharp_probes, m)?)?;
     m.add_function(wrap_pyfunction!(sharp_cuts, m)?)?;
     m.add_function(wrap_pyfunction!(tight_bends, m)?)?;
     m.add_function(wrap_pyfunction!(fold_clearance, m)?)?;
     m.add_function(wrap_pyfunction!(regional_groups, m)?)?;
+    vegregions::register(m)?;
     m.add_function(wrap_pyfunction!(clip_segments, m)?)?;
     m.add_function(wrap_pyfunction!(first_probe_near_lines, m)?)?;
     m.add_function(wrap_pyfunction!(grid_mesh, m)?)?;
@@ -7001,6 +6943,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(f32z::f32_unpack, m)?)?;
     m.add_function(wrap_pyfunction!(packz::zstd_pack, m)?)?;
     m.add_function(wrap_pyfunction!(packz::zstd_unpack, m)?)?;
+    cdaereader::register(m)?;
     m.add_function(wrap_pyfunction!(cdaez::cdae_pack, m)?)?;
     m.add_function(wrap_pyfunction!(cdaez::cdae_unpack, m)?)?;
     m.add_function(wrap_pyfunction!(geocontent::cdae_zstats, m)?)?;
@@ -7035,6 +6978,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(photojpeg::photo_jpeg, m)?)?;
     m.add_function(wrap_pyfunction!(fartex::jpeg_rgb, m)?)?;
     m.add_class::<traffic::Routes>()?;
+    riverindex::register(m)?;
     m.add_class::<clearance::Clearance>()?;
     m.add_class::<clearance::DeckLevels>()?;
     m.add_function(wrap_pyfunction!(dirtsteps::dirt_step_clamp, m)?)?;
@@ -7138,6 +7082,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vegclumps::veg_clumps, m)?)?;
     m.add_function(wrap_pyfunction!(vegclumps::field_lattice, m)?)?;
     m.add_function(wrap_pyfunction!(vegclumps::edge_axis, m)?)?;
+    vegscatter::register(m)?;
+    vegfields::register(m)?;
     // 201: vegclumps (vegetation: the stock clump trees in a forest's far rings, GitHub #1074; field_lattice: the
     // orchards', vineyards' and hay bales' rows; edge_axis: the way a field's rows run); regional_groups' zone / ext
     // (Australia's eucalypts, temperate Europe's riverside poplars, North America's creosote bushes)
@@ -7745,6 +7691,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stationzone::station_zone, m)?)?;
     // 494: the full port's busstationmesh.zone loops and _clip_cell (stationzone::station_zone: a station's walkable
     // ground, kerb walls and tactile strips from walk_field's lattice in one call)
+    seatiles::register(m)?;
+    seapolygons::register(m)?;
     m.add_function(wrap_pyfunction!(seawater::sea_cell_lookup, m)?)?;
     // 495: the full port's seacarve.SeaCarver.water cell lookup (seawater::sea_cell_lookup: the bilinear floor depth,
     // the nearest pixel's level and the near-sea test straight from a cell's block-stored raster)
@@ -7902,6 +7850,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(landcover::landcover_lawns, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_sand, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::koppen_samples, m)?)?;
+    vegbales::register(m)?;
     m.add_function(wrap_pyfunction!(blockgrid::block_chunk_grid, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::build_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockphoto::block_base_photo, m)?)?;
@@ -7942,6 +7891,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 611 (608-610 kept for other branches): natural (OpenStreetMap's mapped natural features, BNE_NATURAL_*: mapped
     // trees and tree rows, forests' leaf type, natural ground, cliffs along mapped lines, depth bands; server/natural.py)
     natural::register(m)?;
+    seacodec::register(m)?;
     // 612 (608-611 kept for other branches): drivefeat (the mapped driving features: calming_apply, the speed
     // bumps / humps / tables / fords in a road plan's profile, BNE_CALMING / BNE_UNPAVED; server/calming.py)
     drivefeat::register(m)?;
@@ -7959,6 +7909,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 625: SnowLook / snow_ela / snow_perm_possible / snow_evergreen, finish_far_photo(snow=) (snowlook.rs: the winter
     // W2 snow on the ground photos, server/snowcover.py)
     snow::py::register(m)?;
+    weather_derive::register(m)?;
     // 640 (W3, see the end): snowroad.rs, server/snowroad.py
     snowroad::py::register(m)?;
     // 626: road M5 rounds 2-3 (roadsys: twins, widen_out, class / sign / rail clearance floors, mapped ranges,

@@ -162,60 +162,20 @@ def packb(*values):
     return bytes(out)
 
 
-_FIXED = {0xCC: ">B", 0xCD: ">H", 0xCE: ">I", 0xCF: ">Q", 0xD0: ">b", 0xD1: ">h", 0xD2: ">i", 0xD3: ">q",
-          0xCA: ">f", 0xCB: ">d"}
+def _reader():
+    fast.require(703, "shape reader")
+    if getattr(fast._ef, "CDAE_READER_ABI", None) != 1:
+        raise fast.NativeMissing(f"shape reader needs CDAE_READER_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def unpack_one(b, i):
-    """Decode one msgpack value at b[i]; returns (value, next index)."""
-    t = b[i]
-    if t <= 0x7F:
-        return t, i + 1
-    if t >= 0xE0:
-        return t - 256, i + 1
-    if t in _FIXED:
-        fmt = _FIXED[t]
-        n = struct.calcsize(fmt)
-        return struct.unpack_from(fmt, b, i + 1)[0], i + 1 + n
-    if 0xA0 <= t <= 0xBF or t in (0xD9, 0xDA, 0xDB):
-        if t <= 0xBF:
-            n, s = t & 31, i + 1
-        else:
-            L = {0xD9: 1, 0xDA: 2, 0xDB: 4}[t]
-            n, s = int.from_bytes(b[i + 1:i + 1 + L], "big"), i + 1 + L
-        return bytes(b[s:s + n]).decode("utf-8", "replace"), s + n
-    if t in (0xC4, 0xC5, 0xC6):
-        L = {0xC4: 1, 0xC5: 2, 0xC6: 4}[t]
-        n, s = int.from_bytes(b[i + 1:i + 1 + L], "big"), i + 1 + L
-        return bytes(b[s:s + n]), s + n
-    if 0x90 <= t <= 0x9F or t in (0xDC, 0xDD):
-        if t <= 0x9F:
-            n, i = t & 15, i + 1
-        else:
-            L = 2 if t == 0xDC else 4
-            n, i = int.from_bytes(b[i + 1:i + 1 + L], "big"), i + 1 + L
-        a = []
-        for _ in range(n):
-            v, i = unpack_one(b, i)
-            a.append(v)
-        return a, i
-    if 0x80 <= t <= 0x8F or t in (0xDE, 0xDF):
-        if t <= 0x8F:
-            n, i = t & 15, i + 1
-        else:
-            L = 2 if t == 0xDE else 4
-            n, i = int.from_bytes(b[i + 1:i + 1 + L], "big"), i + 1 + L
-        d = {}
-        for _ in range(n):
-            k, i = unpack_one(b, i)
-            v, i = unpack_one(b, i)
-            d[k] = v
-        return d, i
-    if t == 0xC0:
-        return None, i + 1
-    if t in (0xC2, 0xC3):
-        return t == 0xC3, i + 1
-    raise CdaeError(f"unsupported msgpack type 0x{t:02x} at {i}")
+    """Decode one MessagePack value and return it with the next byte offset."""
+    reader = _reader()
+    try:
+        return reader.cdae_read_one(bytes(b), i)
+    except reader.CdaeReadError as exc:
+        raise CdaeError(str(exc)) from None
 
 
 # --- reader ---------------------------------------------------------------------------
@@ -273,103 +233,23 @@ def read(path):
 
 
 def decode(b):
-    if len(b) < 8:
-        raise CdaeError("file too short")
-    version, hsize = struct.unpack_from("<II", b)
-    if version & 0xFF != SHAPE_VERSION:
-        raise CdaeError(f"unsupported shape version word 0x{version:08x}")
-    header, end = unpack_one(b, 8)
-    if end != 8 + hsize or not isinstance(header, dict):
-        raise CdaeError("bad header")
-    if header.get("compression"):
-        fast.require(PACK_NATIVE, "compressed shapes (cdae_unpack)")
-        try:
-            b = fast._ef.cdae_unpack(bytes(b))
-        except ValueError as e:
-            raise CdaeError(f"compressed body: {e}")
-        header, end = unpack_one(b, 8)
-    if header.get("bodysize") != len(b) - end:
-        raise CdaeError(f"body size {len(b) - end} != header bodysize {header.get('bodysize')}")
-    s = _Stream(b, end)
-    out = {"version": version, "header": header}
-    out["smallestVisibleSize"] = s.float()
-    out["smallestVisibleDL"] = s.int()
-    out["radius"] = s.float()
-    out["tubeRadius"] = s.float()
-    out["center"] = s.floats(3)
-    out["bounds"] = s.floats(6)
-    for name in SHAPE_VECTORS:
-        out[name] = s.vector()
-    out["names"] = [s.next() for _ in range(s.int())]
-    meshes = []
-    for _ in range(s.int()):
-        m = {"type": s.int()}
-        if m["type"] == 4:                  # null mesh
-            meshes.append(m)
-            continue
-        if m["type"] != 0:
-            raise CdaeError(f"mesh type {m['type']} not supported")
-        m["numFrames"], m["numMatFrames"], m["parentMesh"] = s.int(), s.int(), s.int()
-        m["bounds"], m["center"], m["radius"] = s.floats(6), s.floats(3), s.float()
-        for name in MESH_VECTORS:
-            m[name] = s.vector()
-        m["vertsPerFrame"], m["flags"] = s.int(), s.int()
-        meshes.append(m)
-    out["meshes"] = meshes
-    out["numSequences"] = s.int()
-    if out["numSequences"]:
-        raise CdaeError("sequences are not supported")
-    mats = []
-    for _ in range(s.int()):
-        mats.append({"name": s.next(), "flags": s.int(), "reflectanceMap": s.int(), "bumpMap": s.int(),
-                     "detailMap": s.int(), "detailScale": s.float(), "reflectionAmount": s.float()})
-    out["materials"] = mats
-    if s.i != len(b):
-        raise CdaeError(f"{len(b) - s.i} trailing bytes")
-    return out
+    reader = _reader()
+    try:
+        return reader.cdae_decode(bytes(b), SHAPE_VECTORS, MESH_VECTORS)
+    except reader.CdaeReadError as exc:
+        raise CdaeError(str(exc)) from None
 
 
 def patch_verts(b, fn):
     """A shape file's bytes with every standard mesh's vertices replaced by fn(k, verts (n, 3) float32 copy) -> (n, 3)
     (the k-th mesh; None: as it was), in place: every other byte as it was (its bounds too), compressed again when it
     was (blockworker._skin_follow). b's own bytes when fn changes nothing."""
-    packed = is_packed(b)
-    raw = bytearray(plain(b))
-    header, end = unpack_one(bytes(raw), 8)
-    s = _Stream(bytes(raw), end)
-    s.float(), s.int(), s.float(), s.float(), s.floats(3), s.floats(6)
-    for _name in SHAPE_VECTORS:
-        s.vector()
-    for _ in range(s.int()):
-        s.next()
-    changed = False
-    for k in range(s.int()):
-        t = s.int()
-        if t == 4:
-            continue
-        if t != 0:
-            raise CdaeError(f"mesh type {t} not supported")
-        s.int(), s.int(), s.int(), s.floats(6), s.floats(3), s.float()
-        for name in MESH_VECTORS:
-            n, size, data = s.vector()
-            if name != "verts" or not n:
-                continue
-            at = s.i - len(data)
-            v = np.frombuffer(data, "<f4").reshape(n, 3).copy()
-            got = fn(k, v)
-            if got is None:
-                continue
-            got = np.ascontiguousarray(np.asarray(got, "<f4").reshape(n, 3))
-            if got.tobytes() != data:
-                raw[at:at + len(data)] = got.tobytes()
-                changed = True
-        s.int(), s.int()
-    if not changed:
-        return b
-    if packed:
-        fast.require(PACK_NATIVE, "compressed shapes (cdae_pack)")
-        return fast._ef.cdae_pack(bytes(raw))
-    return bytes(raw)
+    reader = _reader()
+    try:
+        updated = reader.cdae_patch(bytes(b), fn, len(SHAPE_VECTORS), len(MESH_VECTORS))
+    except reader.CdaeReadError as exc:
+        raise CdaeError(str(exc)) from None
+    return b if updated is None else updated
 
 
 def mesh_arrays(m):
@@ -446,28 +326,19 @@ def _empty(elem):
 
 def _mesh_data(P, T, TM, nmat, normals, uvs, uvs2, tangent_uvs, colors, split_drawn=False):
     """Compute shading on the whole surface, then marshal its bounded meshes. T is sorted by TM."""
-    if T.min() < 0 or T.max() >= len(P):
-        raise CdaeError("triangle index outside positions")
-    N = face_normal_sum(P, T) if normals is None else np.asarray(normals, np.float64).reshape(-1, 3)
-    UV = np.zeros((len(P), 2)) if uvs is None else np.asarray(uvs, np.float64).reshape(-1, 2)
-    TUV = UV if tangent_uvs is None else np.asarray(tangent_uvs, np.float64).reshape(-1, 2)
+    fast.require(703, "mesh shading")
+    if getattr(fast._ef, "CDAE_SHADE_ABI", None) != 1:
+        raise fast.NativeMissing(f"mesh shading needs CDAE_SHADE_ABI 1: {fast.REBUILD}")
 
-    # The engine numbers vertices in order of first use by the triangle list and stores the
-    # triangles with the opposite winding.
-    fast.require(74, "first_use")
-    order, idx = fast._ef.first_use(np.ascontiguousarray(T, np.int64), len(P))
-    order, idx = np.asarray(order), np.asarray(idx)
+    def channel(a, width, dtype=np.float64):
+        return None if a is None else np.ascontiguousarray(a, dtype).reshape(-1, width)
 
-    V = P[order].astype(np.float32)
-    NN = N[order].astype(np.float32)
-    UV32 = UV[order].astype(np.float32)
-    TV = np.stack([UV32[:, 0], np.float32(1.0) - UV32[:, 1]], 1)     # flipped in float32, as the engine does
-    TTV = np.stack([TUV[order, 0], 1.0 - TUV[order, 1]], 1)
-    TG = tangents(V.astype(np.float64), TTV, NN.astype(np.float64), idx).astype(np.float32)
-    UV2 = None if uvs2 is None else np.asarray(uvs2, np.float64).reshape(-1, 2)[order].astype(np.float32)
-    if UV2 is not None:
-        UV2[:, 1] = np.float32(1.0) - UV2[:, 1]
-    C = None if colors is None else np.asarray(colors, np.uint8).reshape(-1, 4)[order]
+    try:
+        V, NN, TV, UV2, TG, C, idx = fast._ef.cdae_shade(
+            np.ascontiguousarray(P, np.float64), np.ascontiguousarray(T, np.int64), channel(normals, 3),
+            channel(uvs, 2), channel(uvs2, 2), channel(tangent_uvs, 2), channel(colors, 4, np.uint8))
+    except ValueError as exc:
+        raise CdaeError(str(exc)) from None
     if len(V) <= VERTS_MAX:
         return [_mesh_body(V, NN, TV, UV2, TG, C, idx, TM, nmat)]
     bodies = []
@@ -486,33 +357,21 @@ def _mesh_data(P, T, TM, nmat, normals, uvs, uvs2, tangent_uvs, colors, split_dr
 
 
 def _mesh_body(V, NN, TV, UV2, TG, colors, idx, TM, nmat):
-    nv, ntri = len(V), len(idx)
-    if nv > VERTS_MAX or idx.min() < 0 or idx.max() >= nv:
-        raise CdaeError("standard mesh exceeds the 16-bit vertex range or references a missing vertex")
-    lo, hi = V.min(0), V.max(0)
-    center = ((lo + hi) * np.float32(0.5)).astype(np.float32)
-    d = V - center
-    mesh_radius = float(np.sqrt((d * d).sum(1, dtype=np.float32).max()))
-    out = bytearray()
-    for v in (0, 1, 1, -1, [float(x) for x in lo] + [float(x) for x in hi], [float(x) for x in center],
-              mesh_radius):     # standard mesh, frames, matFrames, parent
-        _pack(out, v)
-    mesh_vecs = {
-        "verts": _vec(V.astype("<f4").tobytes(), nv, 12),
-        "tverts": _vec(TV.astype("<f4").tobytes(), nv, 8),
-        "tverts2": _empty(8) if UV2 is None else _vec(UV2.astype("<f4").tobytes(), nv, 8),
-        "colors": _empty(4) if colors is None else _vec(colors.tobytes(), nv, 4),
-        "norms": _vec(NN.astype("<f4").tobytes(), nv, 12),
-        "primitives": _primitives(TM, nmat),
-        "indices": _vec(idx.astype("<u4").tobytes(), ntri * 3, 4),
-        "tangents": _vec(TG.astype("<f4").tobytes(), nv, 16),
-    }
-    for name in MESH_VECTORS:
-        n, size, data = mesh_vecs.get(name, _empty(MESH_VECTOR_ELEM[name]))
-        _pack(out, n), _pack(out, size), _pack(out, data)
-    _pack(out, nv)                                         # vertsPerFrame
-    _pack(out, 0)                                          # mesh flags
-    return bytes(out), lo, hi, ntri
+    fast.require(703, "standard mesh encoding")
+    if getattr(fast._ef, "CDAE_BODY_ABI", None) != 1:
+        raise fast.NativeMissing(f"standard mesh encoding needs CDAE_BODY_ABI 1: {fast.REBUILD}")
+    try:
+        return fast._ef.cdae_mesh_body(V, NN, TV, TG, np.ascontiguousarray(idx, np.int64),
+                                      np.ascontiguousarray(TM, np.int64), nmat, VERTS_MAX, UV2, colors)
+    except ValueError as exc:
+        raise CdaeError(str(exc)) from None
+
+
+def _materials_kernel():
+    fast.require(703, "mesh materials")
+    if getattr(fast._ef, "CDAE_MATERIALS_ABI", None) != 1:
+        raise fast.NativeMissing(f"mesh materials need CDAE_MATERIALS_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def _sorted_tris(tris, tri_materials, nmat):
@@ -523,10 +382,11 @@ def _sorted_tris(tris, tri_materials, nmat):
         if nmat != 1:
             raise CdaeError("several materials need tri_materials")
         return T, np.zeros(len(T), np.int64)
-    TM = np.asarray(tri_materials, np.int64).reshape(-1)
-    if len(TM) != len(T) or TM.min() < 0 or TM.max() >= nmat:
-        raise CdaeError("tri_materials: one index into material per triangle")
-    return T[np.argsort(TM, kind="stable")], np.sort(TM, kind="stable")
+    try:
+        return _materials_kernel().cdae_group(np.ascontiguousarray(T),
+                                               np.ascontiguousarray(tri_materials, np.int64).reshape(-1), nmat)
+    except ValueError as exc:
+        raise CdaeError(str(exc)) from None
 
 
 # Colliders off the axis-aligned lattice (native unalign.rs, 2026-11-22): BeamNG's Windows collision build degenerates on
@@ -603,30 +463,13 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
         raise CdaeError("parts: not with collision_only, lods or collisions")
     materials = [material] if isinstance(material, str) else list(material)
     if tri_materials is not None and len(materials) > 1:
-        # only the materials a level uses: the engine makes a material instance for every material a shape lists
-        # when it loads it (MatInstance::init / processMaterial were most of a new shape's load, ~0.4 ms each here;
-        # the buildings listed all 15 of theirs, a far tile used a few)
-        used = np.zeros(len(materials), bool)
-        used[np.unique(np.asarray(tri_materials, np.int64))] = True
-        for _size, d in (lods or []):
-            if d.get("tri_materials") is not None:
-                used[np.unique(np.asarray(d["tri_materials"], np.int64))] = True
-        for _Pc, _Tc, TMc in (collisions or []):
-            if TMc is not None:
-                used[np.unique(np.asarray(TMc, np.int64))] = True
-        for d in parts:
-            if d.get("tri_materials") is not None:
-                used[np.unique(np.asarray(d["tri_materials"], np.int64))] = True
-        if not used.all():
-            new = np.cumsum(used) - 1
-            materials = [m for m, u in zip(materials, used) if u]
-            tri_materials = new[np.asarray(tri_materials, np.int64)]
-            lods = [(size, dict(d, tri_materials=new[np.asarray(d["tri_materials"], np.int64)])
-                     if d.get("tri_materials") is not None else d) for size, d in (lods or [])] or None
-            collisions = [(Pc, Tc, None if TMc is None else new[np.asarray(TMc, np.int64)])
-                          for Pc, Tc, TMc in (collisions or [])] or None
-            parts = [dict(d, tri_materials=new[np.asarray(d["tri_materials"], np.int64)])
-                     if d.get("tri_materials") is not None else d for d in parts]
+        # Keep only material instances used by at least one draw or collider.
+        def channel(ids):
+            return np.ascontiguousarray(ids, np.int64).reshape(-1)
+
+        pruned = _materials_kernel().cdae_prune(materials, tri_materials, lods or [], collisions or [], parts, channel)
+        if pruned is not None:
+            materials, tri_materials, lods, collisions, parts = pruned
     nmat = len(materials)
     if close:                   # every mesh a closed solid (shells.py; the user, 2026-11-07)
         positions, tris, tri_materials, normals, uvs, uvs2, tangent_uvs, colors = _closed(
@@ -658,77 +501,15 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
     for Pc, Tc, TMc in (collisions or []):
         cols.extend(detail(dict(positions=Pc, tris=Tc, tri_materials=TMc)))
 
+    fast.require(703, "shape encoding")
+    if getattr(fast._ef, "CDAE_SHAPE_ABI", None) != 1:
+        raise fast.NativeMissing(f"shape encoding needs CDAE_SHAPE_ABI 1: {fast.REBUILD}")
     sizes = [float(size) for size, _ in (lods or [])] + [LOD_TOP_SIZE]
-    smallest_visible = len(sizes) - 1
-    fast.require(572, "mesh_slots")
-    names, slots = fast._ef.mesh_slots(object_name, [len(level) for level in levels], len(cols), collision_only)
-    nobj = len(names)
-    names.extend(f"detail{int(sz)}" for sz in sizes)
-    bodies = [m for level in levels for m in level] + cols
-    counts = [sum(m[3] for m in level) for level in levels]
-    if collision_only or cols:
-        names.append("Collision-1")
-        sizes.append(-1.0)
-        if collision_only:
-            counts.insert(0, 0)
-        else:
-            counts.append(sum(m[3] for m in cols))
-    lo = np.minimum.reduce([m[1] for m in bodies])
-    hi = np.maximum.reduce([m[2] for m in bodies])
-    center = ((lo + hi) * np.float32(0.5)).astype(np.float32)
-    half = ((hi - lo) * np.float32(0.5)).astype(np.float32)
-    radius = float(np.sqrt(np.float32((half * half).sum(dtype=np.float32))))
-    bounds = [float(x) for x in lo] + [float(x) for x in hi]
-    centre = [float(x) for x in center]
-
-    # detail: name, subShape, objectDetail, size, avgError, maxError, polyCount, billboard fields
-    nmesh = len(sizes)
-    details = _vec(b"".join(struct.pack("<3i3fi2i2IfI", nobj + k, 0, k, sz, -1.0, -1.0, counts[k],
-                                        0, 0, 0, 0, 0.0, 0) for k, sz in enumerate(sizes)), nmesh, 52)
-    # object: name, numMeshes, startMeshIndex, node, nextSibling, firstDecal (each object a mesh per detail)
-    objects = b"".join(struct.pack("<6i", k, nmesh, k * nmesh, 0, k + 1 if k + 1 < nobj else -1, -1) for k in range(nobj))
-    shape_vecs = {
-        # node: name, parent, firstObject, firstChild, nextSibling
-        "nodes": _vec(struct.pack("<5i", 0, -1, 0, -1, -1), 1, 20),
-        "objects": _vec(objects, nobj, 24),
-        "subShapeFirstNode": _vec(struct.pack("<i", 0), 1, 4),
-        "subShapeFirstObject": _vec(struct.pack("<i", 0), 1, 4),
-        "subShapeNumNodes": _vec(struct.pack("<i", 1), 1, 4),
-        "subShapeNumObjects": _vec(struct.pack("<i", nobj), 1, 4),
-        "defaultRotations": _vec(struct.pack("<4h", 0, 0, 0, 0x7FFF), 1, 8),     # identity Quat16
-        "defaultTranslations": _vec(struct.pack("<3f", 0, 0, 0), 1, 12),
-        # object state: visibility, frame, matFrame
-        "objectStates": _vec(struct.pack("<fii", 1.0, 0, 0) * nobj, nobj, 12),
-        "details": details,
-    }
-    out = bytearray()
-    for v in (LOD_TOP_SIZE, smallest_visible, radius, radius, centre, bounds):
-        _pack(out, v)       # smallestVisibleSize/DL, radius, tubeRadius
-    for name in SHAPE_VECTORS:
-        n, size, data = shape_vecs.get(name, _empty(SHAPE_VECTOR_ELEM[name]))
-        _pack(out, n), _pack(out, size), _pack(out, data)
-    _pack(out, len(names))
-    for s_ in names:
-        _pack(out, s_)
-    _pack(out, len(slots))
-    for slot in slots:
-        if slot is None:
-            _pack(out, 4)                                  # null mesh in this detail
-        else:
-            out += bodies[slot][0]
-    _pack(out, 0)                                          # sequences
-    _pack(out, len(materials))                             # materials
-    for name in materials:
-        for v in (name, MAT_S_WRAP | MAT_T_WRAP, 0, 0xFFFFFFFF, 0xFFFFFFFF, 1.0, 1.0):
-            _pack(out, v)
-
-    header = packb({"info": INFO, "compression": False, "bodysize": len(out),
-                    "objectNames": names[:nobj]})
-    data = struct.pack("<II", VERSION_WORD, len(header)) + header + bytes(out)
-    if PACKED if packed is None else packed:
-        fast.require(PACK_NATIVE, "compressed shapes (cdae_pack)")
-        data = fast._ef.cdae_pack(data)
-    return data
+    try:
+        return fast._ef.cdae_shape(levels, cols, sizes, object_name, bool(collision_only), materials,
+                                   VERSION_WORD, INFO, PACKED if packed is None else bool(packed))
+    except ValueError as exc:
+        raise CdaeError(str(exc)) from None
 
 
 # Shapes written with their body as one zstd frame (earthfast cdaez.rs: the game reads them as its own compressed
@@ -761,17 +542,6 @@ def plain(data):
         return data
     fast.require(PACK_NATIVE, "compressed shapes (cdae_unpack)")
     return fast._ef.cdae_unpack(bytes(data))
-
-
-def _primitives(TM, nmat):
-    """One indexed-triangle primitive per material present (start, count in indices, matIndex)."""
-    out, n = b"", 0
-    for k in range(nmat):
-        idx = np.nonzero(TM == k)[0]
-        if len(idx):
-            out += struct.pack("<3i", int(idx[0]) * 3, len(idx) * 3, PRIM_TRIANGLES | PRIM_INDEXED | k)
-            n += 1
-    return _vec(out, n, 12)
 
 
 def _closed(P, T, TM, normals, uvs, uvs2, tangent_uvs, colors, how, open_tris=None):
