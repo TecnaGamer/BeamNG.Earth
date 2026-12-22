@@ -651,6 +651,8 @@
   "settings.intro.weather": "현재 위치의 실제 날씨를 사용하거나 원하는 날씨를 선택하거나 날씨를 끕니다. 원형 메뉴의 날씨에서도 설정할 수 있습니다. 멀티플레이에서는 서버가 모든 플레이어의 날씨를 설정할 수 있습니다. 비와 눈 표시, 비의 가시성은 각자 조절할 수 있습니다.",
   "settings.item.adaptiveTraffic.desc": "실험 기능. 주변 도로망과 가장 가까운 마을에 따라 도심에서는 설정한 최대치까지, 교외와 시골에서는 더 적은 교통량을 적용합니다. 주행 중에는 몇 초마다 한 대씩, 순간 이동 후에는 즉시 조절합니다. 끄면 설정한 수를 유지합니다.",
   "settings.item.adaptiveTraffic.name": "교통량 자동 조절",
+  "settings.item.trafficStyles.desc": "실험적 기능. 교통의 모든 운전자에게 스타일이 주어집니다: 차분함(제한 속도 또는 약간 아래), 보통(몇 km/h 초과), 난폭함(차가 낼 수 있는 만큼). 자기 스타일의 차선을 지키고, 다차선 도로와 비어 있는 반대 차선에서 추월하며, 방향 지시등을 켜고, 경적이나 상향등을 보내면 비켜 주며, 다시 나타난 차는 적절한 속도로 출발합니다. 켜져 있는 동안 BeamNG.Earth 자체의 과속과 추월을 대신합니다.",
+  "settings.item.trafficStyles.name": "교통 운전 스타일",
   "settings.item.airTraffic.desc": "월드에 있는 동안 주변의 실제 항공기를 표시합니다. 항공기 검색을 위해 BeamNG.Earth는 약 15초마다 대략적인 지역 정보(폭 약 28km 또는 17마일인 격자의 한 점이며, 정확한 위치는 전송하지 않음)를 adsb.lol에 보냅니다. 혼잡하면 airplanes.live 또는 adsb.fi를 사용합니다. 끄면 아무것도 전송하지 않습니다. Ctrl+Alt+A는 켜기와 끄기, Ctrl+Alt+K는 라벨, Ctrl+Alt+C는 비행운, Ctrl+Alt+I는 기체 확인, Ctrl+Alt+S는 소리, Ctrl+Alt+F는 따라가기입니다.",
   "settings.item.airTraffic.name": "실시간 항공 교통",
   "settings.item.airTrafficContrails.desc": "제트기 배기가스의 수증기가 얼기 시작하는 고도 이상에서 비행운을 표시합니다. 고도는 실제 기온과 기압에 따라 계산합니다. 높은 곳의 공기가 습하면 오래 남고 구름 뒤에서는 가려집니다. 표시 개수는 그래픽 프리셋에 따릅니다.",

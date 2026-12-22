@@ -19,6 +19,8 @@
   "beamngEarth.controls.nearestStation.desc": "Setzt das GPS-Ziel auf die nächste Tankstelle oder bei Elektroautos auf die nächste Ladesäule (Ctrl+Shift+Q). Die Kraftstoffwarnung zeigt die Taste an.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: Weltkarte",
   "beamngEarth.controls.mapToggle.desc": "Öffnet oder schließt die Weltkarte mit deinem Standort, gespeicherten Orten und Teleport per Klick. Im BeamNG.Earth-Level öffnen auch M und die Karte im Pausenmenü die Weltkarte. Hier ist standardmäßig keine Taste belegt.",
+  "beamngEarth.controls.trafficStylesWindow.title": "BeamNG.Earth: Fenster für Fahrstile im Verkehr",
+  "beamngEarth.controls.trafficStylesWindow.desc": "Anteile ruhiger, normaler und rücksichtsloser Verkehrsfahrer, Fahrspuren, Blitzer, Beschriftungen über den Autos (Strg+Alt+D). Solange die Fahrstile aus sind, zeigt es nur, wo man sie einschaltet.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth: 3D-Karte",
   "beamngEarth.controls.map3dToggle.desc": "Wechselt vom Fahrzeug zur 3D-Karte und zurück. Bewege die Kamera mit WASD oder dem linken Stick, drehe und neige sie mit der Maus oder dem rechten Stick und zoome mit dem Mausrad. Standardmäßig nicht belegt. Ist der Kartenstil unter Einstellungen > Benutzeroberfläche auf 3D gestellt, öffnet die Kartentaste die 3D-Karte.",
   "beamngEarth.controls.airTrafficToggle.title": "Live-Flugverkehr ein-/ausschalten",

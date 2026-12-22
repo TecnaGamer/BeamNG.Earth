@@ -651,6 +651,8 @@
   "settings.intro.weather": "使用所在地的真實天氣、自選天氣，或關閉天氣。也可在環狀選單的「天氣」中調整。多人遊戲中，伺服器可以統一指定天氣。是否顯示雨雪和雨水可見度仍由各玩家自行設定。",
   "settings.item.adaptiveTraffic.desc": "實驗功能。依附近路網與最近城鎮調整交通量：市區最高為設定值，郊區和鄉村車輛較少。駕駛時每隔幾秒增減一輛，傳送後立即調整。關閉時一律採用設定值。",
   "settings.item.adaptiveTraffic.name": "自適應交通流量",
+  "settings.item.trafficStyles.desc": "實驗性功能。每位交通駕駛都有一種風格：平穩（按速限或略低）、普通（超出幾 km/h）或魯莽（車能開多快就多快）。他們保持各自風格的車道，在多車道道路和空出的對向車道上超車，打方向燈，在你按喇叭或閃燈時讓行，重新出現的車輛以合理的速度起步。開啟期間取代 BeamNG.Earth 本身的超速和超車。",
+  "settings.item.trafficStyles.name": "交通駕駛風格",
   "settings.item.airTraffic.desc": "在世界中顯示你附近的真實飛機。為了搜尋飛機，BeamNG.Earth 約每 15 秒將所在區域的大致位置（約 28 公里或 17 英里寬的網格上的一點，不含精確座標）傳給 adsb.lol。該服務忙碌時會改用 airplanes.live 或 adsb.fi。關閉時不會傳送資料。Ctrl+Alt+A 切換開關，Ctrl+Alt+K 切換標籤，Ctrl+Alt+C 切換尾跡，Ctrl+Alt+I 辨識飛機，Ctrl+Alt+S 切換音效，Ctrl+Alt+F 跟隨飛機。",
   "settings.item.airTraffic.name": "即時空中交通",
   "settings.item.airTrafficContrails.desc": "噴射機廢氣中的水氣在一定高度以上會凍結，形成凝結尾跡。高度取決於實際氣溫和氣壓。高空空氣潮濕時尾跡會留得更久，也可能被雲層遮住。繪製數量由畫質預設決定。",

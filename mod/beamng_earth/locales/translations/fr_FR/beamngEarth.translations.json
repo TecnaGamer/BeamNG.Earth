@@ -19,6 +19,8 @@
   "beamngEarth.controls.nearestStation.desc": "Programme le GPS vers la station-service la plus proche, ou vers une borne de recharge pour un véhicule électrique (Ctrl+Shift+Q). L’alerte de carburant indique ce raccourci.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth : Carte du monde",
   "beamngEarth.controls.mapToggle.desc": "Ouvre ou ferme la carte du monde de BeamNG.Earth. Elle affiche votre emplacement et vos lieux enregistrés et permet de vous téléporter en cliquant. Dans le niveau, M et l’option Carte du menu de pause l’ouvrent aussi. Ce raccourci n’est pas attribué par défaut.",
+  "beamngEarth.controls.trafficStylesWindow.title": "BeamNG.Earth : fenêtre des styles de conduite du trafic",
+  "beamngEarth.controls.trafficStylesWindow.desc": "Parts de conducteurs calmes, normaux et imprudents, voies, radars, étiquettes au-dessus des voitures (Ctrl+Alt+D). Tant que les styles sont désactivés, elle indique seulement où les activer.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth : Carte 3D",
   "beamngEarth.controls.map3dToggle.desc": "Fait monter la caméra du véhicule vers la carte 3D ou revenir au véhicule. Déplacez-la avec WASD ou le stick gauche, orientez-la avec la souris ou le stick droit et zoomez avec la molette. Aucune touche attribuée par défaut. La touche de carte ouvre cette vue si le style 3D est choisi dans Paramètres > Interface.",
   "beamngEarth.controls.airTrafficToggle.title": "Trafic aérien en direct : activer ou désactiver",
