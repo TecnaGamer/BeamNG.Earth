@@ -4321,9 +4321,9 @@ class _Planner:
                     del self.enu_making[key]
             ev.set()
 
-    def _cell_enu_calc(self, k, ground):
+    def _cell_enu_calc(self, k, ground, feats=None):
         parts = {}
-        f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+        f = feats if feats is not None else self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
         span_ll = []
         mouth_ll = []                   # (the ends of the tunnels' pieces, lon / lat, placed as the roads' are)
         if f is not None and len(f):
@@ -4576,9 +4576,9 @@ class _Planner:
             try:
                 if urgent:
                     with dem.urgent():
-                        self._cell_enu(k, ground=False)
+                        self._deck_enu(k)
                 else:
-                    self._cell_enu(k, ground=False)
+                    self._deck_enu(k)
             except Exception as e:      # (the caller makes it again and handles it)
                 log.debug("grading: bridges of %s ahead: %s: %s", k, type(e).__name__, e)
             return (revisit.thread_faults() - f0, revisit.thread_lidar_faults() - l0,
@@ -4612,6 +4612,33 @@ class _Planner:
                 seen[key] = (read.n, read.lidar)
         return out, short
 
+    def _deck_enu(self, k):
+        """_cell_enu(k, ground=False) for deck rows: the map's own cell, and where a ground road crosses a tube its
+        map layer with the solve's solved decks (no planned_roads: #876)."""
+        if roadsmod.in_map_only():
+            return self._cell_enu(k, ground=False)
+        key = str(k)
+        with self.lock:
+            got = self.__dict__.get("_deck_solved_c", {}).get(key)
+        if got is not None:
+            import revisit
+            revisit.replay(got[1])
+            return got[0]
+        with roadsmod.map_only():
+            f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+            if f is None or not len(f) or not _tubes_crossed(f):
+                return self._cell_enu(k, ground=False)
+        import neighbours
+        import revisit
+        with revisit.scope() as made, neighbours.map_neighbours():
+            c = self._cell_enu_calc(k, ground=False, feats=f)
+        marks = revisit.marks_of(made)
+        with self.lock:
+            d = self.__dict__.setdefault("_deck_solved_c", {})
+            c, marks = d.setdefault(key, (c, marks))
+        revisit.replay(marks)
+        return c
+
     def _deck_rows_of(self, k):
         """_deck_rows of cell k (made once per cell's parts), or None when its road data could not be read (asked
         again after RETRY_S, as its plans are). None is short to its reader, also in the retry time (tq428: a deck's
@@ -4623,7 +4650,7 @@ class _Planner:
             revisit.fault(here=True)
             return None
         try:
-            c = self._cell_enu(k, ground=False)
+            c = self._deck_enu(k)
         except Exception as e:      # (that cell's decks left out; nothing kept)
             _caught(e)
             log.debug("grading: deck ground of %s: %s: %s", k, type(e).__name__, e)
@@ -7434,6 +7461,28 @@ def _solved_decks_hook(feats, i):
         return got
     got = memo[i] = _solved_decks(store, feats, i)
     return got
+
+
+def _tubes_crossed(feats):
+    """Whether a road on the ground of feats crosses a tube piece of the layer (the blocks _solved_decks asks)."""
+    tubes = _tubes(feats)
+    if not tubes:
+        return False
+    for i in range(len(feats)):
+        rings = [np.asarray(r, np.float64) for part in feats.parts(i) for r in part if len(r) >= 2]
+        pieces = roadsmod.ground_ranges(roadsmod.tag_level_ranges(feats, i), 0.0)
+        if len(rings) != 1 or not pieces:
+            continue
+        for g in roadsmod.sub_polylines(rings, pieces, whole=True):
+            g = np.asarray(g, np.float64)
+            if len(g) < 2:
+                continue
+            lo, hi = g.min(axis=0), g.max(axis=0)
+            for t, box in tubes:
+                if (box[2:] < lo).any() or (box[:2] > hi).any() or not roadsmod._crosses(g, t):
+                    continue
+                return True
+    return False
 
 
 def _solved_decks(store, feats, i):
