@@ -1,0 +1,14 @@
+[package]
+name = "earth-texdds"
+version = "0.1.0"
+edition = "2021"
+description = "BeamNG.Earth standalone installer texture encoder"
+license = "MIT"
+publish = false
+
+# Same audited codecs and deterministic math as the earthfast kernel.
+[dependencies]
+image-webp = "=0.2.4"
+libm = "=0.2.16"
+png = "=0.17.16"
+texture-compressor = "=0.2.4"
