@@ -1,4 +1,4 @@
-//! Server-only session for a host-supplied executable. The owner of the
+//! Server session for a host-supplied executable. The owner of the
 //! installation supplies the server command, verified settings and stop
 //! channel. No program path is taken from forwarded command-line tokens.
 use crate::{
@@ -74,6 +74,14 @@ pub trait Host {
         self.notify(Event::Ready)
     }
     fn cancelled(&self) -> bool;
+    /// Only a game-aware host can opt in to supervising a direct session.
+    fn direct_session(&self) -> bool {
+        false
+    }
+    /// Check the game without waiting for it. An error still drains the server.
+    fn game_finished(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
     /// Return true when a graceful request was sent. Only the supervisor
     /// waits on the child, including after a failed graceful request.
     fn request_stop(&mut self, child: &mut Child) -> io::Result<bool>;
@@ -276,11 +284,20 @@ fn observe(
             if let Some(status) = child.poll()? {
                 return early_exit(&mut tail, status);
             }
-            host.ready(&tail.bytes)?;
+            if let Err(error) = host.ready(&tail.bytes) {
+                child.stop(host, cfg.stop_timeout)?;
+                return Err(error);
+            }
             drop(tail);
             loop {
-                if host.cancelled() {
+                let done = if host.cancelled() {
+                    Ok(true)
+                } else {
+                    host.game_finished()
+                };
+                if !matches!(done, Ok(false)) {
                     child.stop(host, cfg.stop_timeout)?;
+                    done?;
                     return Ok(Outcome::Cancelled);
                 }
                 if let Some(status) = child.poll()? {
@@ -300,10 +317,10 @@ fn observe(
     )))
 }
 
-/// Drive the manual session without any game startup or BeamMP operations.
+/// A direct session delegates game startup to the host after readiness.
 /// An installation host must explicitly supply the executable and log path.
 pub fn run(options: &Options, cfg: &Config, host: &mut impl Host) -> io::Result<Outcome> {
-    if !options.no_game {
+    if !options.no_game && !(options.launch == Some("direct") && host.direct_session()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "server-only mode requires --no-game",

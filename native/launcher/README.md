@@ -11,6 +11,22 @@ cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --hel
 cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --server --help
 ```
 
+## Direct offline game session
+
+Build with `--features bundled-mod`. For a trusted desktop installation, an existing profile with the mod installed and a local elevation pack, run
+
+```sh
+earth-launcher --launch direct --game-dir "/absolute/path/to/BeamNG.drive" \
+  --user-dir "/absolute/path/to/profile/current" --keep-mod \
+  --no-update-check --no-beammp --no-gcpatch -- \
+  --offline --near-visual terrain --imagery off --surface off --airports off \
+  --cache-dir "/absolute/path/to/cache"
+```
+
+This experimental path uses the effective server profile and the selected game copy for this session only. Omit `--keep-mod` to prepare the adjacent mod bundle before starting the server. The launcher checks for a running game before installation and again after the server has bound its port. Only then does it start the game. Windows runs the Bin64 game with the selected renderer. Linux runs BinLinux in a new session, using the adjacent sniper runtime when installed under steamapps/common. The game must remain open for at least 20 seconds. A later exit allows time for process replacement. Closing the supervisor stops the server and leaves the game running.
+
+The default game port is 47613. A different nonzero `--port` after the separator is passed through the game's `-bngeport` argument. Keep this port stable across server restarts. This mode does not import Steam options, change saved preferences, check for updates, start BeamMP or load engine patches. Use the manual server for a separately started game. Direct startup from Proton, Gamescope, sandboxed Steam or custom wrappers is outside this mode.
+
 ## Offline first terrain
 
 The optional `cached-world` feature connects the source launcher's `--server` route to a native loopback server. It supports a ticketed initial join, unpainted provisional terrain, commits, ground queries, explicit teleports, adjacent raw terrain and file release. With an active car, a map request creates just a frame. A map request before the initial join needs terrain. Returning to the car with `carback` restores a full raw block at its saved position. Only the latest successfully delivered preparation on the same connection can be committed. A failed jump leaves the current frame in place. Its on-disk source is a single pinned, processed elevation mirror. There is no network fallback. Startup does not install a mod or start the game.

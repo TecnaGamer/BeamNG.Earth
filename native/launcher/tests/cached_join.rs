@@ -860,3 +860,98 @@ fn missing_or_invalid_sources_and_unusable_mirror_never_replace_the_mod() {
     .unwrap();
     refuses(bundled_command(root), "missing.png");
 }
+
+#[cfg(all(feature = "bundled-mod", target_os = "linux"))]
+#[test]
+fn direct_launch_uses_the_served_profile_and_reaps_on_early_exit() {
+    use std::{net::TcpListener, os::unix::fs::PermissionsExt};
+    let scratch = fixture();
+    let root = &scratch.0;
+    let bin = root.join("copy with spaces/BinLinux");
+    let exe = bin.join("BeamNG.drive.x64");
+    fs::create_dir_all(&bin).unwrap();
+    let current = root.join("user data/current");
+    fs::create_dir_all(current.join("temp")).unwrap();
+    let stale = current.join("temp/beamngearth_gcpatch_on");
+    fs::write(&stale, b"old").unwrap();
+    let guard = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = guard.local_addr().unwrap().port();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_earth-launcher"))
+            .current_dir(root)
+            .env_clear()
+            .env("HOME", root)
+            .env("SteamAppId", "should-be-removed")
+            .env("APPIMAGE", "old")
+            .env("LD_LIBRARY_PATH_ORIG", "original")
+            .env("BNGE_PINNED_DEM", root.join("dem"))
+            .args([
+                "--keep-mod",
+                "--no-gcpatch",
+                "--no-beammp",
+                "--no-update-check",
+                "--launch",
+                "direct",
+                "--game-dir",
+            ])
+            .arg(bin.parent().unwrap())
+            .args([
+                "--user-dir",
+                "game",
+                "--",
+                "--offline",
+                "--port",
+                &port.to_string(),
+                "--user-dir",
+            ])
+            .arg(&current)
+            .args([
+                "--near-visual",
+                "terrain",
+                "--imagery",
+                "off",
+                "--airports",
+                "off",
+                "--surface",
+                "off",
+                "--cache-dir",
+                "cache",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let missing = run();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("missing or not executable"));
+    fs::write(
+        &exe,
+        br#"#!/bin/sh
+printf '%s\n' "$PWD" "$@" "$SteamAppId" "$APPIMAGE" "$LD_LIBRARY_PATH" > "$HOME/observed"
+exit 0
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    // The server cannot bind yet. No game or profile action is allowed.
+    let blocked = run();
+    assert!(!blocked.status.success());
+    assert!(!root.join("observed").exists() && stale.exists());
+    drop(guard);
+    let closed = run();
+    let error = String::from_utf8_lossy(&closed.stderr);
+    assert!(
+        !closed.status.success() && error.contains("closed during startup"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("observed")).unwrap(),
+        format!(
+            "{}\n-noLoadShaderCache\n-nosteam\n-userpath\n{}\n-bngeport\n{port}\n\n\noriginal\n",
+            bin.parent().unwrap().display(),
+            current.parent().unwrap().display()
+        )
+    );
+    assert!(!stale.exists());
+    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+}

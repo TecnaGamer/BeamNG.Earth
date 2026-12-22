@@ -1,6 +1,8 @@
 //! Explicit offline path for terrain revisions from a pinned,
 //! processed DEM. No implicit choice of release, filters or fallback tiles.
 mod backend;
+#[cfg(feature = "bundled-mod")]
+mod direct;
 mod files;
 mod layout;
 pub(super) mod manual;

@@ -13,6 +13,7 @@ pub mod console;
 pub mod crash;
 pub mod entry;
 pub mod experiment;
+pub mod game_install;
 pub mod game_lifecycle;
 pub mod game_log;
 pub mod generation;

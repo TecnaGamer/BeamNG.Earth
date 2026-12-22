@@ -1,4 +1,4 @@
-//! Manual offline sessions. With bundled-mod the launcher prepares the
+//! Offline sessions. With bundled-mod the launcher prepares the
 //! installed copy from its own bundle unless --keep-mod was selected.
 use super::{invalid, platform::Shutdown};
 use earth_launcher::{
@@ -24,6 +24,8 @@ struct Manual<'a> {
     app: &'a Path,
     shutdown: Shutdown,
     port: u16,
+    #[cfg(feature = "bundled-mod")]
+    game: Option<super::direct::Game>,
 }
 
 fn invalid_option(err: Error) -> io::Error {
@@ -36,7 +38,9 @@ fn invalid_option(err: Error) -> io::Error {
 impl Host for Manual<'_> {
     fn prepare(&mut self, generation: Generation<'_>) -> io::Result<Command> {
         #[cfg(feature = "bundled-mod")]
-        let install = generation.first && !generation.options.keep_mod;
+        let first = generation.first;
+        #[cfg(feature = "bundled-mod")]
+        let install = first && !generation.options.keep_mod;
         let (plan, saved) = if let Some(initial) = self.first.take() {
             initial
         } else {
@@ -52,13 +56,21 @@ impl Host for Manual<'_> {
         let cache = saved.cache_dir();
         let snapshot = plan.snapshot();
         #[cfg(feature = "bundled-mod")]
-        let running = install.then(super::presence::running).flatten();
+        let running = (install || self.game.is_some())
+            .then(super::presence::running)
+            .flatten();
+        #[cfg(feature = "bundled-mod")]
+        if self.game.is_some() && first && running != Some(false) {
+            return Err(invalid("cannot confirm that BeamNG.drive is closed"));
+        }
         let mut command = plan.into_command(
             env::vars_os(),
             Inputs {
                 settings: snapshot.settings(),
                 #[cfg(feature = "bundled-mod")]
                 running,
+                #[cfg(feature = "bundled-mod")]
+                game: self.game.as_ref().map(|g| g.root()),
                 ..Default::default()
             },
             |selected| Ok(selected.or(cache).unwrap_or(self.app).into()),
@@ -101,7 +113,26 @@ impl Host for Manual<'_> {
         let mut out = io::stdout().lock();
         out.write_all(line)?;
         out.write_all(b"\n")?;
-        out.flush()
+        out.flush()?;
+        drop(out);
+        #[cfg(feature = "bundled-mod")]
+        if let Some(game) = &mut self.game {
+            if !self.shutdown.requested() {
+                game.start()?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(feature = "bundled-mod")]
+    fn direct_session(&self) -> bool {
+        self.game.is_some()
+    }
+    #[cfg(feature = "bundled-mod")]
+    fn game_finished(&mut self) -> io::Result<bool> {
+        match &mut self.game {
+            Some(game) => game.finished(),
+            None => Ok(false),
+        }
     }
     fn cancelled(&self) -> bool {
         self.shutdown.requested()
@@ -270,9 +301,9 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
     if options.clear_cache
         || options.cache_dir.is_some()
         || options.choose_game
-        || options.game_dir.is_some()
+        || (options.no_game && options.game_dir.is_some())
         || options.beammp_launcher.is_some()
-        || options.launch.is_some()
+        || (options.no_game && options.launch.is_some())
         || options.language.is_some()
     {
         return Err(invalid("offline manual mode cannot change launch preferences or clear the cache. Pass --cache-dir after -- for this session"));
@@ -318,6 +349,17 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
     }
     let port = first.port;
     let mut host = Manual {
+        #[cfg(feature = "bundled-mod")]
+        game: if options.no_game {
+            None
+        } else {
+            Some(super::direct::Game::prepare(
+                options,
+                &home,
+                &first.profile,
+                port,
+            )?)
+        },
         first: Some((first, saved)),
         install,
         home: &home,
