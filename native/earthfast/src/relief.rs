@@ -1,5 +1,5 @@
 //! Compute the survey statistic outside the interpreter lock.
-mod core;
+use earth_world::terrain::relief as core;
 use numpy::PyReadonlyArray2;
 use pyo3::{exceptions::PyValueError, prelude::*};
 

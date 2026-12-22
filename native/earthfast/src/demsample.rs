@@ -13,7 +13,7 @@
 //! Every value is numpy's: the same operations in the same order (radians as x * (pi / 180), tan and asinh from the
 //! libm crate as dnp's, round half to even as np.round), no fused multiply-add.
 
-use crate::dm::Dm;
+use earth_world::terrain::resident::{blend, pixel_x, pixel_y};
 use numpy::ndarray::{Array1, ArrayView1, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRecursionError, PyValueError};
@@ -54,7 +54,7 @@ pub(crate) fn bilinear_mosaic(ts: &[Option<ArrayView2<'_, f32>>], nx: usize, til
         if bad {
             bad_at.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        (v00 * (1.0 - wx) + v10 * wx) * (1.0 - wy) + (v01 * (1.0 - wx) + v11 * wx) * wy
+        blend([v00, v10, v01, v11], wx, wy)
     });
     if bad_at.load(std::sync::atomic::Ordering::Relaxed) { Err(()) } else { Ok(Array1::from_vec(v)) }
 }
@@ -248,14 +248,9 @@ fn plan(cfg: &Cfg, lat: &[f64], lon: &[f64]) -> Result<Plan, PlanErr> {
     let w = (n * t) as f64;
     // Global pixel coordinates; pixel centres sit at +0.5. Unwrapped across the antimeridian by the first point.
     let fx0 = (lon[0] / 360.0 + 0.5) * w;
-    let deg = std::f64::consts::PI / 180.0;
-    let tau = 2.0 * std::f64::consts::PI;
     // (each point's pixel from its own coordinates, over par's threads for a block's million: the same on any number)
-    let mut fx: Vec<f64> = crate::par::map(lon.len(), |i| {
-        let f = (lon[i] / 360.0 + 0.5) * w;
-        f - w * ((f - fx0) / w).round_ties_even() - 0.5
-    });
-    let mut fy: Vec<f64> = crate::par::map(lat.len(), |i| (0.5 - (lat[i] * deg).dtan().dasinh() / tau) * w - 0.5);
+    let mut fx: Vec<f64> = crate::par::map(lon.len(), |i| pixel_x(lon[i], w, fx0));
+    let mut fy: Vec<f64> = crate::par::map(lat.len(), |i| pixel_y(lat[i], w));
     let (mut xmin, mut xmax, mut ymin, mut ymax) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     for (&x, &y) in fx.iter().zip(&fy) {
         if !(x.is_finite() && y.is_finite()) {

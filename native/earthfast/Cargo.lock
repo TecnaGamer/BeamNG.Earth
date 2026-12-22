@@ -417,12 +417,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "earth-world"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "earthfast"
 version = "0.1.0"
 dependencies = [
  "blake2",
  "bytemuck",
  "clarabel",
+ "earth-world",
  "ed25519-dalek",
  "flate2",
  "fontdue",

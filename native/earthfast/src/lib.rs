@@ -1262,62 +1262,7 @@ fn inside_view(p: &numpy::ndarray::ArrayView2<f64>, x: f64, y: f64) -> bool {
     c
 }
 
-/// geodesy.EnuFrame.geodetic_to_enu's maths for one point (lat, lon degrees, h m): WGS84 to ECEF, then into the frame
-/// (origin (3,) ECEF, rot (3, 3) rows E, N, U). The one copy every entry below uses (their numbers the same).
-#[inline]
-fn g2e_one(lat: f64, lon: f64, hv: f64, o: &[f64; 3], r: &[[f64; 3]; 3]) -> (f64, f64, f64) {
-    const A: f64 = 6378137.0;
-    const F: f64 = 1.0 / 298.257223563;
-    const E2: f64 = F * (2.0 - F);
-    let (phi, lam) = (lat.to_radians(), lon.to_radians());
-    let (sl, cl) = (phi.dsin(), phi.dcos());
-    let nr = A / (1.0 - E2 * sl * sl).sqrt();
-    let rr = (nr + hv) * cl;
-    let x = rr * lam.dcos() - o[0];
-    let y = rr * lam.dsin() - o[1];
-    let z = (nr * (1.0 - E2) + hv) * sl - o[2];
-    (r[0][0] * x + r[0][1] * y + r[0][2] * z, r[1][0] * x + r[1][1] * y + r[1][2] * z,
-     r[2][0] * x + r[2][1] * y + r[2][2] * z)
-}
-
-/// geodesy.EnuFrame.enu_to_geodetic's maths for one point: ENU (e, n, u) -> ECEF through the frame -> (lat, lon, h)
-/// by Heikkinen's closed form (the polar axis included).
-#[inline]
-fn e2g_one(ev: f64, nv: f64, uv: f64, o: &[f64; 3], r: &[[f64; 3]; 3]) -> (f64, f64, f64) {
-    const A: f64 = 6378137.0;
-    const F: f64 = 1.0 / 298.257223563;
-    const B: f64 = A * (1.0 - F);
-    const E2: f64 = F * (2.0 - F);
-    const EP2: f64 = E2 / (1.0 - E2);
-    let x = o[0] + r[0][0] * ev + r[1][0] * nv + r[2][0] * uv;
-    let y = o[1] + r[0][1] * ev + r[1][1] * nv + r[2][1] * uv;
-    let z = o[2] + r[0][2] * ev + r[1][2] * nv + r[2][2] * uv;
-    let p2 = x * x + y * y;
-    let p = p2.sqrt();
-    let z2 = z * z;
-    let (la, h);
-    if p < 1e-6 {
-        la = if z >= 0.0 { 90.0 } else { -90.0 };
-        h = z.abs() - B;
-    } else {
-        let f_ = 54.0 * B * B * z2;
-        let g = p2 + (1.0 - E2) * z2 - E2 * (A * A - B * B);
-        let c = E2 * E2 * f_ * p2 / (g * g * g);
-        let s = (1.0 + c + (c * c + 2.0 * c).sqrt()).dcbrt();
-        let k = s + 1.0 + 1.0 / s;
-        let pp = f_ / (3.0 * k * k * g * g);
-        let q = (1.0 + 2.0 * E2 * E2 * pp).sqrt();
-        let r0 = -pp * E2 * p / (1.0 + q)
-            + (0.5 * A * A * (1.0 + 1.0 / q) - pp * (1.0 - E2) * z2 / (q * (1.0 + q)) - 0.5 * pp * p2).max(0.0).sqrt();
-        let t = (p - E2 * r0) * (p - E2 * r0);
-        let uu = (t + z2).sqrt();
-        let vv = (t + (1.0 - E2) * z2).sqrt();
-        let z0 = B * B * z / (A * vv);
-        h = uu * (1.0 - B * B / (A * vv));
-        la = (z + EP2 * z0).datan2(p).to_degrees();
-    }
-    (la, y.datan2(x).to_degrees(), h)
-}
+use earth_world::geodesy::{e2g_one, g2e_one};
 
 fn frame_of(origin: &PyReadonlyArray1<'_, f64>, rot: &PyReadonlyArray2<'_, f64>) -> PyResult<([f64; 3], [[f64; 3]; 3])> {
     let (o, r) = (origin.as_array(), rot.as_array());
