@@ -89,8 +89,10 @@ MEDIAN_M = float(os.environ.get("BNE_GRADE_MEDIAN", "24"))
 # at least half that long stays (profile_median; motorways, trunks and the major corridor keep MEDIAN_M, which takes the
 # tree and bridge spikes out of coarse elevation, #271). One switch for every caller (the chains', the pins', l0roads' profile_sigma): pieces of one
 # road planned in other calls still smooth alike. On the coarse global model the roads ride more of its noise: a
-# switch for lidar places. BNE_ROAD_FOLLOW=on (the settings page's "Roads follow the land").
-FOLLOW_ON = os.environ.get("BNE_ROAD_FOLLOW", "off") == "on"
+# switch for lidar places. BNE_ROAD_FOLLOW=on (the settings page's "Roads follow the land"); =lidar (Revamped roads):
+# only where the elevation is finer than the global model (dem.coarse_at: _follows), as before elsewhere.
+FOLLOW_ON = os.environ.get("BNE_ROAD_FOLLOW", "off") in ("on", "lidar")
+FOLLOW_LIDAR = os.environ.get("BNE_ROAD_FOLLOW", "off") == "lidar"
 # (first cut 14 / 11 / 9 / 8 / 7 / 6 m and a 12 m median; the user on Bakers Ridge Road, Morgantown, a rough residential
 # street: "roads still feel a little flattened", 2026-11-21. The plan's 4 m vertices and the physics block's 2 m lattice
 # take nothing much shorter than ~8 m to the tyres either way.)
@@ -1064,7 +1066,7 @@ def older_than_ground(o, z):
 
 def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, coarse=False, obs=None, decks=None,
                rings=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None, elev_decks=None,
-               benches=False):
+               benches=False, bench_z=False):
     """plan_road for many (lonlat, spec) parts with one elev call (its cost is per call); abut: per part (start, end)
     flags, the ends leading onto a bridge (fill_abutment); ext: per part (before, after), the lines (k, 2) in the frame
     from its start / end outward along the part the road goes on in (Grader._extensions), or None: their ground is in
@@ -1082,8 +1084,8 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
     with it (a simple structure's, roadshape) keeps its curve's context and is not faded level there; elev_decks: the
     elevation with the bridges it holds, where elev has them taken out (_slope_ends: the next bridge's height is the
     road's); benches: the elevation shows the real roads (lidar, not the coarse global model): the country roads' cross
-    slopes are read off it (BNE_RURAL_BANK, bench_lean; False: RURAL_CURVE_SHARE of the design rule's lean stands in).
-    Pure given elev, obs and bank_through."""
+    slopes are read off it (BNE_RURAL_BANK, bench_lean; False: RURAL_CURVE_SHARE of the design rule's lean stands in);
+    bench_z: the paved roads' heights are read on the real carriageway in it (ROAD_BENCH_ON, _bench_lift). Pure given elev, obs and bank_through."""
     if not parts:
         return []
     ll = np.concatenate([lonlat for lonlat, _ in parts])
@@ -1159,6 +1161,9 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
     else:
         la, lo, _ = frame.enu_to_geodetic(allxy[:, 0], allxy[:, 1], 0.0)
         zall = np.asarray(elev(la, lo), np.float64)
+        if bench_z:
+            zall = zall + _bench_lift(frame, elev, [p for p in prof if p is not None],
+                                      [parts[j][1] for j, p in enumerate(prof) if p is not None], pts)
     leans = {}                          # (RURAL_BENCH_*: part j -> (bench_lean of its samples and of the road going on
     if benches and RURAL_BANK_ON:       # past its ends, how many samples before, after))
         offs = bench_offsets()
@@ -1387,12 +1392,17 @@ def _point_along(line, d):
     return np.array([float(line[-1][0]), float(line[-1][1])])
 
 
-def profile_median(spec):
+def _follows(spec, coarse=False):
+    """Does a paved road of this spec keep the land's own crests and dips (FOLLOW_ON), its elevation coarse or not?"""
+    return FOLLOW_ON and not (coarse and FOLLOW_LIDAR) and spec.cls not in ("motorway", "trunk")
+
+
+def profile_median(spec, coarse=False):
     """m: the median window of a road's profile before profile_sigma's smoothing: MEDIAN_M (a dirt road's DIRT_MEDIAN_M);
     with FOLLOW_ON FOLLOW_MEDIAN_M below trunk roads, the roads profile_sigma follows the land on."""
     if spec.kind not in roadsmod.BUILT:
         return DIRT_MEDIAN_M
-    if FOLLOW_ON and spec.cls not in ("motorway", "trunk"):
+    if _follows(spec, coarse):
         return min(MEDIAN_M, FOLLOW_MEDIAN_M)
     return MEDIAN_M
 
@@ -1410,7 +1420,7 @@ def profile_sigma(spec, coarse=False):
             return max(SIGMA_M, CLASS_SIGMA_M.get(spec.cls, SIGMA_M))
         return DIRT_SIGMA_MINOR_M        # a track keeps more of the ground's own shape
     link = getattr(spec, "link", False)
-    if FOLLOW_ON and spec.cls not in ("motorway", "trunk"):
+    if _follows(spec, coarse):
         return FOLLOW_LINK_SIGMA_M if link else FOLLOW_CLASS_SIGMA_M.get(spec.cls, FOLLOW_CLASS_SIGMA_M["service"])
     if spec.cls in MAJOR_CLASSES and not link:
         return max(SIGMA_M, SIGMA_MAJOR_M)
@@ -1568,7 +1578,7 @@ def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_
     False: level across (a roundabout's ring). lean: (bench_lean of the samples and of the road going on past the
     part's ends, samples before, after) of a country road where the elevation shows the roads, else None."""
     built = spec.kind in roadsmod.BUILT
-    zs = smooth_profile(median_profile(z, step, profile_median(spec)), step,
+    zs = smooth_profile(median_profile(z, step, profile_median(spec, coarse)), step,
                         profile_sigma(spec, coarse))[ext[0]:len(z) - ext[1]]
     bumps = dirt_bumps(xy, spec, len(z), ext, step, rough)
     if bumps is not None:                       # (not smoothed again: a pothole's edge is sharp, that is the point)
@@ -1736,6 +1746,11 @@ RURAL_BENCH_ROUGH = 2.0
 RURAL_BENCH_OFF = 0.01
 RURAL_BENCH_FLAT = 0.03
 RURAL_BENCH_APART = 0.02
+# The road's height from the same strip (BNE_ROAD_BENCH=on): a paved road's profile is read on the real carriageway's
+# plane where it meets the map's line, not off the elevation under that line, which lies on the bank or in the ditch
+# where the map is a metre or three out. Every class (a slip road, a motorway's carriageway); lidar only.
+ROAD_BENCH_ON = os.environ.get("BNE_ROAD_BENCH", "off") == "on"
+ROAD_BENCH_MAX_M = 1.5      # m, either way
 
 
 def _rural_kernel(what):
@@ -1745,6 +1760,34 @@ def _rural_kernel(what):
     if not hasattr(fast._ef, "rural_bench_points"):
         raise fast.NativeMissing(f"{what} needs a server native module (earthfast) with ruralbank.rs: {fast.REBUILD}")
     return fast._ef
+
+
+def bench_lift(zc, step=None):
+    """(n,) m from the elevation on a road's line to the real carriageway's height there, of the elevation zc (n, k) read
+    at bench_offsets(step) across n points of it (0 where none shows). Pure (earthfast road_bench_lift)."""
+    zc = np.ascontiguousarray(zc, np.float64)
+    return _rural_kernel("road_bench_lift").road_bench_lift(zc, bench_offsets(step), np.array([0, len(zc)], np.int64), 1,
+                                                            _bench_params(), float(ROAD_BENCH_MAX_M))
+
+
+def _bench_lift(frame, elev, prof, specs, pts):
+    """(n,) m to add to the elevation on the lines pts (one (k, 2) per part of prof / specs, end to end) for the height
+    of the real carriageway beside or under each line (ROAD_BENCH_ON; earthfast road_bench_lift); 0 on dirt roads."""
+    ef = _rural_kernel("road_bench_lift")
+    out = np.zeros(sum(len(q) for q in pts))
+    at = np.r_[0, np.cumsum([len(q) for q in pts])]
+    who = [i for i, sp in enumerate(specs) if sp.kind in roadsmod.BUILT]
+    if not who:
+        return out
+    offs = bench_offsets()
+    q = np.ascontiguousarray(np.concatenate([np.asarray(pts[i], np.float64)[:, :2] for i in who]))
+    st = np.r_[0, np.cumsum([len(pts[i]) for i in who])].astype(np.int64)
+    la, lo = ef.rural_bench_points(q, st, RURAL_BENCH_EVERY, offs, frame.origin, frame.rot)
+    z = np.asarray(elev(la, lo), np.float64).reshape(-1, len(offs))
+    got = ef.road_bench_lift(z, offs, st, RURAL_BENCH_EVERY, _bench_params(), float(ROAD_BENCH_MAX_M))
+    for n, i in enumerate(who):
+        out[at[i]:at[i + 1]] = got[st[n]:st[n + 1]]
+    return out
 
 
 def rural_banked(spec):
@@ -3259,6 +3302,8 @@ class _Planner:
                                                                          rough=rough,
                                                                          elev_decks=getattr(self, "elev_raw", None),
                                                                          benches=RURAL_BANK_ON
+                                                                         and not self._coarse(key),
+                                                                         bench_z=ROAD_BENCH_ON
                                                                          and not self._coarse(key))):
                 if p is not None:
                     p.rid = road_id(fid)
@@ -3562,7 +3607,9 @@ class _Planner:
                 q_dir.append(line[0] - p)                    # the way the road goes on out of this end
                 q_class.append(int(round(sg * 1000)))
                 q_road.append(road_id(fid))
-                reach = 3.0 * sg + PROFILE_STEP
+                # (sg names the road's class for chain_extensions, the same in every cell; the line reaches as far as
+                # the longer smoothing coarse elevation may ask for: plan_roads cuts it to its own)
+                reach = 3.0 * max(sg, profile_sigma(spec, FOLLOW_LIDAR)) + PROFILE_STEP
                 bd = bank_design(spec) if spec.kind in roadsmod.BUILT else None
                 if bd is not None:
                     # Runoff averages curvature beyond the join, and that
@@ -3722,15 +3769,15 @@ class _Planner:
         plans' (_make_cell_roads), or without a cell the part's own (its middle's cell)."""
         if hasattr(cell, "bounds"):
             return {"coarse": COARSE_EASE_ON and self._coarse(cell), "obs": self._obs(cell),
-                    "decks": self._decks_near(cell)}
+                    "decks": self._decks_near(cell), "bench_z": ROAD_BENCH_ON and not self._coarse(cell)}
         return {"coarse": COARSE_EASE_ON and self._coarse_ll(part), "obs": self._obs(None, part),
-                "decks": self._decks_ll(part)}
+                "decks": self._decks_ll(part), "bench_z": ROAD_BENCH_ON and not self._coarse_ll(part)}
 
     def _strong_ctx(self, part):
         """_strong_args' context of a part without a cell: its coarse elevation (and so its measured heights, _obs) and
         its middle's cell (its decks, _decks_ll). Parts of one context are planned in one call."""
         mid = np.asarray(part, np.float64)[len(part) // 2] if len(part) else None
-        return (bool(COARSE_EASE_ON and self._coarse_ll(part)),
+        return (bool((COARSE_EASE_ON or ROAD_BENCH_ON) and self._coarse_ll(part)),
                 None if mid is None else str(mapcells.cell_of(float(mid[1]), float(mid[0]))))
 
     @staticmethod
@@ -5686,7 +5733,8 @@ class _Planner:
                 bcls.append(cls + "_link" if cls is not None and _is_link(sp) else cls)
             else:
                 ground_l.append((line, sp.width / 2 + shoulder(sp), sp.cls))
-                ground_ids.append((fid, j, profile_sigma(sp), profile_median(sp)))
+                far = FOLLOW_LIDAR and self._coarse_ll(ring)
+                ground_ids.append((fid, j, profile_sigma(sp, far), profile_median(sp, far)))
                 ground_link.append(_is_link(sp))
         rail_xy, rail_gxy = [], []
         if rail or rail_g:

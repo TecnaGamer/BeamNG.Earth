@@ -253,8 +253,40 @@ class TerrainLeanTest(unittest.TestCase):
         self.assertIsNone(self.plan(self.land(0.0, 0.0), benches=False, on=False).bank)
 
 
-if __name__ == "__main__":
-    unittest.main()
+@unittest.skipUnless(hasattr(fast._ef, "road_bench_lift"), "the native module was built before road_bench_lift")
+class RoadHeightTest(unittest.TestCase):
+    """plan_roads with bench_z: a paved road is as high as the real carriageway where it meets the map's line, not as
+    the bank or the ditch the line lies on (grading.ROAD_BENCH_*, earthfast road_bench_lift)."""
+    FRAME, EAST = TerrainLeanTest.FRAME, TerrainLeanTest.EAST
+    land = TerrainLeanTest.land
+
+    def plan(self, elev, bench_z=True, kind="paved", cls="motorway"):
+        la, lo, _ = self.FRAME.enu_to_geodetic(self.EAST[:, 0], self.EAST[:, 1], 0.0)
+        return grading.plan_roads(self.FRAME, [(np.c_[lo, la], roads.Spec(7.0, kind, False, cls))], elev, cuts=False,
+                                  bench_z=bench_z)[0]
+
+    def mid(self, p):
+        return p.z[len(p.z) // 3: 2 * len(p.z) // 3]
+
+    def test_line_on_the_bank_gets_the_roads_height(self):
+        # (the real road, 5 m wide and level at 100 m, lies 4 m right of the line, which is on the bank over it)
+        land = self.land(0.0, 0.40, at=-4.0)
+        self.assertGreater(float(self.mid(self.plan(land, bench_z=False)).min()), 100.4)
+        np.testing.assert_allclose(self.mid(self.plan(land)), 100.0, atol=0.02)
+
+    def test_line_on_the_road_keeps_its_height(self):
+        for tilt in (0.0, 0.03):
+            land = self.land(tilt, 0.30)
+            np.testing.assert_allclose(self.plan(land).z, self.plan(land, bench_z=False).z, atol=1e-3)
+
+    def test_nothing_shows_on_an_open_slope(self):
+        land = self.land(0.08, 0.08)
+        np.testing.assert_array_equal(self.plan(land).z, self.plan(land, bench_z=False).z)
+
+    def test_dirt_road_keeps_the_line(self):
+        land = self.land(0.0, 0.40, at=-4.0)
+        np.testing.assert_array_equal(self.plan(land, kind="dirt", cls="track").z,
+                                      self.plan(land, bench_z=False, kind="dirt", cls="track").z)
 
 
 class PlanKeyTest(unittest.TestCase):
@@ -322,3 +354,7 @@ class KernelBitsTest(unittest.TestCase):
         for a in (la, lo, lean, out):
             h.update(np.ascontiguousarray(a, np.float64).tobytes())
         self.assertEqual(h.hexdigest()[:16], "eb4dd45489de91a8")
+
+
+if __name__ == "__main__":
+    unittest.main()

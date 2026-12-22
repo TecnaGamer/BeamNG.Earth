@@ -8,12 +8,14 @@ the place, every STEP_M,
           RURAL_BENCH_EVERY), smoothed along as the plans smooth it (grading.rural_lean); meaningful on lidar only,
   mid     the bare elevation's over +-MID_OFF_M of the map line itself (what a reading that trusts the line gets),
   rule    the design rule's lean into the bend (grading.bank, all of it),
+  height  the built road's over the real carriageway's in the same strip (grading.bench_lift), and the map line's own,
   bend    the centreline's signed curvature over +-BEND_M (in a bend: tighter than BEND_R_M; straight: gentler than
           STRAIGHT_R_M).
 The first and last END_M of a part are left out (a junction's mouth: the other road's ground).
 In the bends a lean is "in" when it falls toward the inside by more than LEVEL, "out" when it falls away, else level.
 share: the least-squares share of the rule's lean the real roads take in their bends (grading.RURAL_CURVE_SHARE).
-Per road, and over all the roads the rural banking takes (length-weighted). Set the switches (BNE_RURAL_BANK ...) in
+Per road, and over all the roads the rural banking takes (length-weighted), and per class of the motorways and
+trunks (banked by the design rule). Set the switches (BNE_RURAL_BANK ...) in
 the environment to compare builds; a scratch cache only (probe.py's rule)."""
 import argparse
 import json
@@ -30,6 +32,7 @@ BEND_M = 15.0
 BEND_R_M = 150.0
 STRAIGHT_R_M = 500.0
 LEVEL = 0.01
+RIDE_MPS = 22.35        # 50 mph
 SWITCHES = ("BNE_ROAD_FOLLOW", "BNE_BUMPS", "BNE_RURAL_BANK")
 
 
@@ -126,6 +129,16 @@ def main():
                 built, mid = lean(graded, MID_OFF_M), lean(bare, MID_OFF_M)
                 zc = np.stack([bare(p + nrm * o) for o in offs], 1)
                 raw = grading.bench_lean(zc, FINE_STEP_M)
+                line = bare(p)
+                real = line + grading.bench_lift(zc, FINE_STEP_M)       # (the real carriageway's height at the line)
+                high = graded(p) - grading.ROAD_LIFT - real             # (the built road over it)
+
+                def ride(z):                    # (g felt over the profile z at RIDE_MPS, its curvature over 2 STEP_M)
+                    g_ = np.zeros(len(z))
+                    g_[2:-2] = (z[4:] - 2.0 * z[2:-2] + z[:-4]) / (2.0 * STEP_M) ** 2 * RIDE_MPS ** 2 / 9.81
+                    return np.abs(g_[m_in])
+
+                m_in = inside
                 road = grading.rural_lean(raw, STEP_M, (False, False))
                 rule = grading.bank(p, sp, (False, False), (1, 1))
                 rule = np.zeros(len(p)) if rule is None else np.asarray(rule, np.float64)
@@ -158,13 +171,20 @@ def main():
                        "straight_abs_pct_p50_p90": {k_: [pct(v[straight], 50), pct(v[straight], 90)]
                                                     for k_, v in (("built", built), ("road", road), ("mid", mid))},
                        "built_minus_road_pct_rms": round(100.0 * float(np.sqrt(np.mean((built[m] - road[m]) ** 2))), 2),
+                       "height_err_m_p50_p90_rms": [round(float(v), 3) for v in (*np.percentile(np.abs(high[m]), (50, 90)),
+                                                                                 np.sqrt(np.mean(high[m] ** 2)))],
+                       "ride_g_p90_p99_max": {k_: [round(float(np.percentile(ride(v), q)), 3) for q in (90, 99, 100)]
+                                              for k_, v in (("built", high + real), ("road", real), ("line", line))},
+                       "line_err_m_p90": round(float(np.percentile(np.abs((line - real)[m]), 90)), 3),
                        "at": [round(float(v), 5) for v in (lambda ll: (ll[0][len(p) // 2], ll[1][len(p) // 2]))(to_ll(p))]}
                 rows.append(row)
-                for tk in (("all", cls) if rural else ()):
+                for tk in (("all", cls) if rural else (cls,) if sp.cls in grading.BANK_DESIGN else ()):
                     t_ = tot.setdefault(tk, {"len": 0, "bend": 0, "straight": 0, "built": [0, 0, 0], "road": [0, 0, 0],
                                              "mid": [0, 0, 0], "rr": 0.0, "r2": 0.0, "err2": 0.0, "seen": 0,
                                              "abs": {"built": [], "road": [], "mid": []},
-                                             "sabs": {"built": [], "road": [], "mid": []}})
+                                             "sabs": {"built": [], "road": [], "mid": []}, "high": [], "line": []})
+                    t_["high"].append(np.abs(high[m]))
+                    t_["line"].append(np.abs((line - real)[m]))
                     t_["len"] += int(m.sum())
                     t_["bend"] += int(bend.sum())
                     t_["straight"] += int(straight.sum())
@@ -178,7 +198,7 @@ def main():
                     t_["err2"] += float(((built[m] - road[m]) ** 2).sum())
                 if a.samples:
                     keep[f"{fid}:{part}"] = np.stack([t, p[:, 0], p[:, 1], curv, built, road, mid, rule, raw,
-                                                      m.astype(np.float64)], 1)
+                                                      m.astype(np.float64), high + real, real], 1)
     def q3(xs):
         x = np.concatenate(xs) if xs else np.zeros(0)
         return [round(100.0 * float(np.percentile(x, q)), 2) for q in (50, 90, 100)] if len(x) else None
@@ -193,6 +213,7 @@ def main():
                        "abs_pct_p50_p90_max": {k_: q3(t_["abs"][k_]) for k_ in ("built", "road", "mid")},
                        "straight_abs_pct_p50_p90_max": {k_: q3(t_["sabs"][k_]) for k_ in ("built", "road", "mid")},
                        "built_minus_road_pct_rms": round(100.0 * float(np.sqrt(t_["err2"] / nn)), 2),
+                       "height_err_cm_p50_p90_max": q3(t_["high"]), "line_err_cm_p50_p90_max": q3(t_["line"]),
                        "share": round(t_["rr"] / t_["r2"], 3) if t_["r2"] > 0 else None}
     out = {"place": [a.lat, a.lon, a.r], "zoom": grading.PROFILE_ZOOM,
            "switches": {k_: v for k_, v in sorted(os.environ.items()) if k_ in SWITCHES},

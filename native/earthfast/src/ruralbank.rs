@@ -116,8 +116,10 @@ fn rural_bench_points<'py>(py: Python<'py>, q: PyReadonlyArray2<'py, f64>, start
     Ok((lat.into_pyarray(py), lon.into_pyarray(py)))
 }
 
-/// grading.bench_lean of one row zc (the elevation at offs across a point: the hill's two reads at its ends).
-fn bench_row(zc: &[f64], x: &[f64], at: &[f64], nb: usize, den: f64, b: &Bench, run: &mut [Vec<f64>; 3]) -> f64 {
+/// grading.bench_lean of one row zc (the elevation at offs across a point: the hill's two reads at its ends): the
+/// slope of the most level strip a carriageway could be and that strip's height at the row's own middle (the road's
+/// line, x = 0: the strip's plane carried on to it), NaN both where none shows.
+fn bench_row(zc: &[f64], x: &[f64], at: &[f64], nb: usize, den: f64, b: &Bench, run: &mut [Vec<f64>; 3]) -> (f64, f64) {
     let nx = x.len();
     let nw = nx - nb + 1;
     let mid = zc[nx / 2 + 1];
@@ -135,7 +137,7 @@ fn bench_row(zc: &[f64], x: &[f64], at: &[f64], nb: usize, den: f64, b: &Bench, 
     }
     let strip = |r: &[f64], j: usize| if j == 0 { r[nb - 1] } else { r[j + nb - 1] - r[j - 1] };
     let nbf = nb as f64;
-    let (mut best, mut bj, mut bsl) = (f64::INFINITY, 0usize, f64::NAN);
+    let (mut best, mut bj, mut bsl, mut bz) = (f64::INFINITY, 0usize, f64::NAN, f64::NAN);
     for j in 0..nw {
         let (sz, sxz, szz) = (strip(&run[0], j), strip(&run[1], j), strip(&run[2], j));
         let sl = (sxz - at[j] * sz) / den;
@@ -147,44 +149,45 @@ fn bench_row(zc: &[f64], x: &[f64], at: &[f64], nb: usize, den: f64, b: &Bench, 
                 best = cost;
                 bj = j;
                 bsl = sl;
+                bz = mid + (sz / nbf - sl * at[j]);
             }
         }
     }
     if !best.is_finite() {
-        return f64::NAN;
+        return (f64::NAN, f64::NAN);
     }
     let hill = (zc[nx + 1] - zc[0]) / (2.0 * b.hill_m);
     // not believed: a steep strip leaning as the land round it does, or at the reach's end (an unreadable land either
     // side, NaN: the strip stands on its own)
     if bsl.abs() > b.flat && ((bsl - hill).abs() < b.apart || at[bj].abs() > b.reach_m - 1e-9) {
-        return f64::NAN;
+        return (f64::NAN, f64::NAN);
     }
-    bsl
+    (bsl, bz)
 }
 
-/// The strips' slopes: z (m, k) the elevation at offs (k) across each of m readings, the parts' readings in order
-/// (rural_bench_points); returned per sample (n = starts[-1]): each reading for the `every` samples from it.
-#[pyfunction]
-fn rural_bench_lean<'py>(py: Python<'py>, z: PyReadonlyArray2<'py, f64>, offs: PyReadonlyArray1<'py, f64>,
-                         starts: PyReadonlyArray1<'py, i64>, every: usize, bench: Bench)
-                         -> PyResult<Bound<'py, PyArray1<f64>>> {
+/// Every reading's strip (bench_row): z (m, k) the elevation at offs (k) across each of m readings, the parts' readings
+/// in order (rural_bench_points); the parts' sample bounds with them.
+#[allow(clippy::type_complexity)]
+fn bench_rows(py: Python<'_>, z: &PyReadonlyArray2<'_, f64>, offs: &PyReadonlyArray1<'_, f64>,
+              starts: &PyReadonlyArray1<'_, i64>, every: usize, bench: Bench)
+              -> PyResult<(Vec<(f64, f64)>, Vec<(usize, usize)>)> {
     let z = z.as_array();
     let offs = offs.as_array().to_vec();
     let k = offs.len();
     if every == 0 || k < 4 || z.ncols() != k {
-        return Err(PyValueError::new_err("rural_bench_lean: every >= 1, z (m, len(offs)), 4 offsets or more"));
+        return Err(PyValueError::new_err("ruralbank: every >= 1, z (m, len(offs)), 4 offsets or more"));
     }
     let st = starts.as_array().to_vec();
     let n = *st.last().unwrap_or(&0);
     let parts = part_bounds(&st, n.max(0) as usize)?;
     let m: usize = parts.iter().map(|&(a, b)| readings(b - a, every)).sum();
     if z.nrows() != m {
-        return Err(PyValueError::new_err("rural_bench_lean: one row of z a reading"));
+        return Err(PyValueError::new_err("ruralbank: one row of z a reading"));
     }
     let x: Vec<f64> = offs[1..k - 1].to_vec();
     let nb = (bench.band_m / (x[1] - x[0])).round_ties_even() as usize + 1;
     if nb < 2 || nb > x.len() {
-        return Err(PyValueError::new_err("rural_bench_lean: the band must hold 2 to len(offs) - 2 samples"));
+        return Err(PyValueError::new_err("ruralbank: the band must hold 2 to len(offs) - 2 samples"));
     }
     let nw = x.len() - nb + 1;
     let half = (x[nb - 1] - x[0]) / 2.0;
@@ -194,21 +197,57 @@ fn rural_bench_lean<'py>(py: Python<'py>, z: PyReadonlyArray2<'py, f64>, offs: P
         den += (xv - at[0]) * (xv - at[0]);
     }
     let rows: Vec<f64> = z.iter().copied().collect();
-    let out = crate::release(py, m * k * 8, move || {
+    let got = crate::release(py, m * k * 8, move || {
         let mut run = [vec![0.0f64; x.len()], vec![0.0f64; x.len()], vec![0.0f64; x.len()]];
-        let got: Vec<f64> = rows.chunks_exact(k).map(|zc| bench_row(zc, &x, &at, nb, den, &bench, &mut run)).collect();
-        let mut out = Vec::with_capacity(n as usize);
-        let mut o = 0usize;
-        for &(a, b) in &parts {
-            let len = b - a;
-            for i in 0..len {
-                out.push(got[o + i / every]);
-            }
-            o += readings(len, every);
-        }
-        out
+        rows.chunks_exact(k).map(|zc| bench_row(zc, &x, &at, nb, den, &bench, &mut run)).collect::<Vec<_>>()
     });
+    Ok((got, parts))
+}
+
+/// The strips' slopes, per sample (n = starts[-1]): each reading for the `every` samples from it.
+#[pyfunction]
+fn rural_bench_lean<'py>(py: Python<'py>, z: PyReadonlyArray2<'py, f64>, offs: PyReadonlyArray1<'py, f64>,
+                         starts: PyReadonlyArray1<'py, i64>, every: usize, bench: Bench)
+                         -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let (got, parts) = bench_rows(py, &z, &offs, &starts, every, bench)?;
+    let mut out = Vec::new();
+    let mut o = 0usize;
+    for &(a, b) in &parts {
+        out.extend((0..b - a).map(|i| got[o + i / every].0));
+        o += readings(b - a, every);
+    }
     Ok(out.into_pyarray(py))
+}
+
+/// The real carriageway's height over the elevation on the road's own line, per sample (m; grading.ROAD_BENCH_*): the
+/// strip's plane at the line less the elevation there (z's middle column). The map's line lies a metre or three beside
+/// the road often enough, on its bank or in its ditch, and the road built there was as high as those. Between the
+/// readings straight; 0 where no carriageway shows; held within max_m either way.
+#[pyfunction]
+fn road_bench_lift<'py>(py: Python<'py>, z: PyReadonlyArray2<'py, f64>, offs: PyReadonlyArray1<'py, f64>,
+                        starts: PyReadonlyArray1<'py, i64>, every: usize, bench: Bench, max_m: f64)
+                        -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let (got, parts) = bench_rows(py, &z, &offs, &starts, every, bench)?;
+    let za = z.as_array();
+    let mid = (za.ncols() - 2) / 2 + 1;
+    Ok(lifts(&got.iter().enumerate().map(|(r, &(_, h))| h - za[[r, mid]]).collect::<Vec<_>>(), &parts, every, max_m)
+        .into_pyarray(py))
+}
+
+fn lifts(d: &[f64], parts: &[(usize, usize)], every: usize, max_m: f64) -> Vec<f64> {
+    let d: Vec<f64> = d.iter().map(|&v| if v.is_finite() { v.max(-max_m).min(max_m) } else { 0.0 }).collect();
+    let mut out = Vec::new();
+    let mut o = 0usize;
+    for &(a, b) in parts {
+        let m = readings(b - a, every);
+        for i in 0..b - a {
+            let (r, f) = (i / every, (i % every) as f64 / every as f64);
+            let (v, w) = (d[o + r], d[o + (r + 1).min(m - 1)]);
+            out.push(v + (w - v) * f);
+        }
+        o += m;
+    }
+    out
 }
 
 /// grading.rural_lean: the cross slope a rural road takes from the land (lean: the strips' slopes of the part's
@@ -256,5 +295,47 @@ fn rural_lean<'py>(py: Python<'py>, lean: PyReadonlyArray1<'py, f64>, step: f64,
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rural_bench_points, m)?)?;
     m.add_function(wrap_pyfunction!(rural_bench_lean, m)?)?;
+    m.add_function(wrap_pyfunction!(road_bench_lift, m)?)?;
     m.add_function(wrap_pyfunction!(rural_lean, m)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const B: Bench = Bench { band_m: 3.0, reach_m: 3.0, hill_m: 12.0, rms_m: 0.03, slope_max: 0.14, rough: 2.0,
+                             off: 0.01, flat: 0.03, apart: 0.02 };
+
+    fn row(f: impl Fn(f64) -> f64) -> (f64, f64) {
+        let x: Vec<f64> = (0..19).map(|i| -4.5 + 0.5 * i as f64).collect();
+        let at: Vec<f64> = (0..13).map(|j| x[j] + 1.5).collect();
+        let den: f64 = x[..7].iter().map(|v| (v - at[0]) * (v - at[0])).sum();
+        let mut zc = vec![f(-12.0)];
+        zc.extend(x.iter().map(|&v| f(v)));
+        zc.push(f(12.0));
+        let mut run = [vec![0.0; 19], vec![0.0; 19], vec![0.0; 19]];
+        bench_row(&zc, &x, &at, 7, den, &B, &mut run)
+    }
+
+    /// A carriageway 6 m wide whose middle lies 2.5 m left of the map's line, its bank rising 1 in 2 on the right: the
+    /// line lies half on the bank, and the strip gives the road's own height.
+    #[test]
+    fn the_strip_gives_the_roads_height_beside_the_line() {
+        let (sl, z) = row(|x| 200.0 + if x < 0.0 { 0.02 * (x + 0.5) } else { 0.5 * x + 0.01 });
+        assert!((sl - 0.02).abs() < 1e-6 && (z - 200.01).abs() < 1e-6, "{sl} {z}");
+    }
+
+    #[test]
+    fn an_open_slope_gives_nothing() {
+        let (sl, z) = row(|x| 200.0 + 0.1 * x);
+        assert!(sl.is_nan() && z.is_nan());
+    }
+
+    #[test]
+    fn lifts_run_straight_between_readings_within_the_limit() {
+        let got = lifts(&[0.2, 0.4, f64::NAN, 9.0, 0.1], &[(0, 5), (5, 8)], 2, 1.5);
+        let want = [0.2, 0.30000000000000004, 0.4, 0.2, 0.0, 1.5, 0.8, 0.1];
+        assert_eq!(got.len(), want.len());
+        assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-12), "{got:?}");
+    }
 }
