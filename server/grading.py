@@ -1217,6 +1217,8 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
         for i, lean in main.items():
             if rings is None or not RING_LEVEL_ON or not rings[js[i]]:
                 leans[js[i]] = (lean, len(prof[js[i]][1]), len(prof[js[i]][2]))
+    tubes = None if coarse else _tubes_near([np.concatenate([pr[1], pr[0], pr[2]]) for pr in prof if pr is not None],
+                                            getattr(decks, "tubes", ()), elev, frame)
     lines_ = []                         # (FAST_GAP: each landing's line, gap_line, the plain elevation on its approach)
     if len(rays):
         rla, rlo, _ = frame.enu_to_geodetic(rays[:, 0], rays[:, 1], 0.0)
@@ -1238,6 +1240,8 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             on = abut[j] if abut is not None and ABUT_FILL_ON else (False, False)
             zx = deck_capped(np.concatenate([before, xy, after]), zx, decks,
                              (ABUT_NEAR_M if on[0] and not nb else 0.0, ABUT_NEAR_M if on[1] and not na else 0.0))
+        if tubes is not None:           # (over a mapped underpass the elevation shows open, over_tubes; #1356)
+            zx = over_tubes(np.concatenate([before, xy, after]), zx, tubes)
         if obs is not None:
             o = obs(xy, spec)
             # (an interchange newer than its lidar survey: the ramps dug 6 m into their own embankments down to the old
@@ -2174,7 +2178,7 @@ def couple_neighbours(plans, specs, trend):
         p.z = np.asarray(p.z, np.float64) + dnp.matmul(kern, delta)
 
 
-def snap_junctions(plans, specs):
+def snap_junctions(plans, specs, tubes=()):
     """A side road's end at a junction takes the height of the road it joins, eased in over
     JUNCTION_TAPER_M along the side road (each road is smoothed on its own: a side road met the main road up to a metre
     off, blended over BLEND_R only: a bump at every turn-off). Plans are changed in place, the higher ranks first, so
@@ -2182,11 +2186,12 @@ def snap_junctions(plans, specs):
     (BNE_COARSE_EASE=1) also the crossings (GitHub #414, Perm: service roads crossing a primary at a shared node stood
     as 4-5 m walls across it): where a road runs over a higher-ranked road's carriageway away from its own ends, it takes
     that road's height there. plans: [Plan], specs: their Specs. In Rust (earthfast.snap_junctions: 15 CPU-s of a
-    teleport's road plans in Python, 2026-10-30)."""
+    teleport's road plans in Python, 2026-10-30). tubes: the mapped tunnels near (_Decks.tubes): a road that goes on into
+    one joins no road beside its mouth (earthfast tubenotch.rs, GitHub #1356)."""
     if not plans:
         return
     rank = np.array([road_rank(sp) for sp in specs], np.int64)
-    js = _Junctions(plans)
+    js = _Junctions(plans, tubes)
     changed = js.snap(rank)
     # (a road joining one that the hold changed meets it at its new height: snapped again)
     if _hold_junction_corridors(js, rank, changed):
@@ -2199,7 +2204,7 @@ class _Junctions:
     0.2-0.4 CPU-s per 16 road tiles), their heights kept here between the passes; store() puts them back on the plans
     changed."""
 
-    def __init__(self, plans):
+    def __init__(self, plans, tubes=()):
         import fast
         fast.require(144, "the junctions' heights")
         self.plans = plans
@@ -2210,6 +2215,9 @@ class _Junctions:
         self.z = np.ascontiguousarray(np.concatenate([np.asarray(p.z, np.float64) for p in plans]))
         self.half = np.array([p.road_half for p in plans], np.float64)
         self.abut = np.array([[bool(p.abut[0]), bool(p.abut[1])] for p in plans], np.uint8).reshape(-1, 2)
+        if len(tubes) and hasattr(fast._ef, "tube_ends"):   # (left as a bridge's abutment is)
+            ends = np.array([t[k] for t in tubes for k in (0, -1)], np.float64)
+            self.abut |= fast._ef.tube_ends(self.xy, self.off, ends)
         self.boxes = np.ascontiguousarray(np.array([q.bbox for q in plans], np.float64).reshape(-1, 4))
         self.touched = np.zeros(len(plans), bool)
 
@@ -3422,9 +3430,10 @@ class _Planner:
                     _caught(e)
                     log.debug("grading: neighbours of %s: %s: %s", key, type(e).__name__, e)
             pad_nodes = None
+            tubes = getattr(self._decks_near(key), "tubes", ()) if JUNCTION_SNAP_ON and plans else ()
             if JUNCTION_SNAP_ON and plans:
                 try:
-                    snap_junctions([p for _f, p in plans], pspecs)
+                    snap_junctions([p for _f, p in plans], pspecs, tubes)
                     pad_nodes = junction_pads([p for _f, p in plans], pspecs)
                 except Exception as e:      # blended as before rather than no grading
                     _caught(e)
@@ -3459,7 +3468,7 @@ class _Planner:
                 # (snapped before them, every alley along Baltimore's Haven Street stood up to 3.5 m over the street
                 # the dip had lowered: a hump at each, the user 2026-10-28)
                 try:
-                    snap_junctions([p for _f, p in plans], pspecs)
+                    snap_junctions([p for _f, p in plans], pspecs, tubes)
                     junction_pads([p for _f, p in plans], pspecs, pad_nodes)
                 except Exception as e:
                     _caught(e)
@@ -3467,7 +3476,7 @@ class _Planner:
             if SEAMS_ON and CW_ON and plans:
                 try:            # the deck's height at each carriageway road's abutment end, whatever the passes did to it
                     if self._pin_cw_ends(plans, pspecs) and JUNCTION_SNAP_ON:
-                        snap_junctions([p for _f, p in plans], pspecs)      # (the side roads meet it again)
+                        snap_junctions([p for _f, p in plans], pspecs, tubes)      # (the side roads meet it again)
                 except Exception as e:      # the plans as the passes left them rather than no grading
                     _caught(e)
                     log.debug("grading: carriageway ends of %s: %s: %s", key, type(e).__name__, e)
@@ -3509,14 +3518,14 @@ class _Planner:
                     log.debug("grading: welded continuations of %s: %s: %s", key, type(e).__name__, e)
             if JUNCTION_SNAP_ON and plans:
                 try:            # the side roads meet the welded main again, at its new height (no step at the mouth)
-                    snap_junctions([p for _f, p in plans], pspecs)
+                    snap_junctions([p for _f, p in plans], pspecs, tubes)
                 except Exception as e:      # the welded heights alone rather than no grading
                     _caught(e)
                     log.debug("grading: junctions after welding of %s: %s: %s", key, type(e).__name__, e)
             if _st.ABUT and APPROACH_ON and plans:
                 try:            # one abutment height per structure end (BNE_DECK_STRUCT=abut), after every pass that moves ends
                     if self._pin_struct_ends(plans, pspecs) and JUNCTION_SNAP_ON:
-                        snap_junctions([p for _f, p in plans], pspecs)      # (the side roads meet it again)
+                        snap_junctions([p for _f, p in plans], pspecs, tubes)      # (the side roads meet it again)
                 except Exception as e:      # the plans as the passes left them rather than no grading
                     _caught(e)
                     log.debug("grading: structure ends of %s: %s: %s", key, type(e).__name__, e)
@@ -5752,8 +5761,16 @@ class _Planner:
     def _cell_enu_calc(self, k, ground):
         parts = {}
         f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
-        span_ll = []
+        span_ll, tube_ll = [], []
         if f is not None and len(f):
+            sub_ = f.attrs.get("subtype")
+            for i in range(len(f)):     # (the mapped tunnels of its roads and paths: a road over one, over_tubes)
+                if sub_ is not None and str(sub_[i]) != "road":
+                    continue
+                rg = roadsmod.tag_level_ranges(f, i)
+                if any(k_ == "tunnel" for _a, _b, k_ in rg):
+                    tube_ll += [np.asarray(r, np.float64) for r in roadsmod._parts_by_level_new(f, i, "tunnel", rngs=rg)
+                                if len(r) >= 2]
             bs = roadsmod.bridge_specs(f)
             rs = roadsmod.road_specs(f, None, self.widths) if ground else [None] * len(f)
             placement = roadsmod.placement_context([f], None, self.widths)     # (as the road tiles draw them)
@@ -5857,7 +5874,13 @@ class _Planner:
             for ring in span_ll:
                 span_xy.append(sxy[k0:k0 + len(ring)])
                 k0 += len(ring)
-        return {"bridges": bridges, "bridge_cls": bcls, "bridge_ids": bids, "bridge_parts": bparts,
+        tube_xy = []
+        if tube_ll:
+            allt = np.concatenate(tube_ll)
+            te, tn, _ = self.frame.geodetic_to_enu(allt[:, 1], allt[:, 0], 0.0)
+            txy = np.stack([np.asarray(te, np.float64), np.asarray(tn, np.float64)], axis=1)
+            tube_xy = np.split(txy, np.cumsum([len(r) for r in tube_ll])[:-1])
+        return {"tubes": tube_xy, "bridges": bridges, "bridge_cls": bcls, "bridge_ids": bids, "bridge_parts": bparts,
                 "bridge_levels": blevels,
                 "bridge_half": bhalf, "ground": ground_l, "ground_ids": ground_ids, "ground_link": ground_link,
                 "end_of": end_of, "span_bridges": span_xy,
@@ -5891,6 +5914,7 @@ class _Planner:
         plo = pla / max(0.05, dmath.cos(math.radians((lat0 + lat1) / 2)))
         keys = sorted(set(mapcells.cells_for_bbox(lat0 - pla, lon0 - plo, lat1 + pla, lon1 + plo)) | {key}, key=str)
         out, seen, short = [], set(), False
+        tubes, tseen = [], set()        # (the mapped tunnels, over_tubes')
         for k in keys:
             try:
                 # (its bridges only: the decks and their widths are in both tables; the ground roads of every cell
@@ -5901,6 +5925,11 @@ class _Planner:
                 log.debug("grading: decks of %s: %s: %s", k, type(e).__name__, e)
                 short = True
                 continue
+            for line in c.get("tubes", ()):
+                k2 = (round(float(line[0, 0]), 1), round(float(line[0, 1]), 1), round(float(line[-1, 0]), 1), len(line))
+                if k2 not in tseen:
+                    tseen.add(k2)
+                    tubes.append(line)
             halves = c.get("bridge_half") or [0.0] * len(c["bridges"])
             for line, half in (list(zip(c["bridges"], halves))
                                + [(r, railwaysmod.DECK_HALF_M) for r in c.get("rail_bridges", ())]
@@ -5912,6 +5941,7 @@ class _Planner:
                     seen.add(k2)
                     out.append((line, half))
         out = _Decks(out)
+        out.tubes = tubes
         if not short:
             with self.lock:
                 memo[str(key)] = out
@@ -9888,6 +9918,40 @@ class _Decks(list):
                 q, s, lb = np.zeros((0, 2)), np.zeros((0, 2)), np.zeros(0)
             got = self._flat = (off, q, s, lb, np.array([float(h) for _ln, h in self], np.float64))
         return got
+
+
+TUBE_LEVEL_M = (0.0, 10.0, 20.0)    # m out from a tunnel's end its road's level is read, the lowest
+
+
+def _tubes_near(roads, tubes, elev, frame):
+    """over_tubes' tubes: (points (m, 2), offsets, levels (t, 2)) of the mapped tunnels [line (k, 2) in the frame] near
+    any of the roads' samples, the road's level at each end read off the elevation just past it; None: none near."""
+    import fast
+    if not tubes or not roads or not hasattr(fast._ef, "over_tubes"):
+        return None
+    lo, hi = np.array([r.min(0) for r in roads]), np.array([r.max(0) for r in roads])
+    use = [t for t in tubes if ((lo <= t.max(0)) & (hi >= t.min(0))).all(1).any()]
+    if not use:
+        return None
+    q = []
+    for t in use:
+        for p, d in ((t[0], t[0] - t[1]), (t[-1], t[-1] - t[-2])):
+            d = d / max(float(dnp.hypot(d[0], d[1])), 1e-9)
+            q += [p + d * m for m in TUBE_LEVEL_M]
+    q = np.array(q, np.float64)
+    la, lo_, _ = frame.enu_to_geodetic(q[:, 0], q[:, 1], 0.0)
+    lev = np.asarray(elev(la, lo_), np.float64).reshape(-1, 2, len(TUBE_LEVEL_M)).min(2)
+    return (np.ascontiguousarray(np.concatenate(use), np.float64),
+            np.r_[0, np.cumsum([len(t) for t in use])].astype(np.int64), np.ascontiguousarray(lev))
+
+
+def over_tubes(pts, z, tubes):
+    """z (n,), the ground at points pts (n, 2) along a road in order, carried straight over the mapped underpasses
+    (_tubes_near) the elevation shows as open cuts (earthfast tubenotch.rs). Returns z itself where nothing changes."""
+    import fast
+    out = fast._ef.over_tubes(np.ascontiguousarray(np.asarray(pts, np.float64)[:, :2]),
+                              np.ascontiguousarray(z, np.float64), *tubes)
+    return z if out is None else out
 
 
 def deck_capped(pts, z, decks, near=(0.0, 0.0)):
