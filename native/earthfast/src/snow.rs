@@ -508,6 +508,58 @@ pub const SUN_EVAP_DIV: i64 = 40;
 pub fn air_evap(tp: i64, td: i64, wind: i64) -> i64 {
     (tp - td).max(0) * (1000 + 54 * wind.max(0)) * 65 / 10_000_000
 }
+
+/// Saturation vapour pressure (Pa) over ice and over liquid water, -40 to 0 degC every 2 degC (Murphy and Koop 2005,
+/// QJRMS 131, eqs. 7 and 10).
+const E_SAT: [(i64, i64); 21] = [
+    (13, 19), (16, 23), (20, 28), (25, 35), (31, 42), (38, 51), (47, 61), (57, 74), (70, 88), (85, 105), (103, 126),
+    (125, 149), (151, 176), (181, 208), (217, 244), (260, 286), (310, 335), (369, 391), (437, 455), (518, 528),
+    (611, 611),
+];
+
+/// Saturation vapour pressure (Pa) over liquid water, 0 to 10 degC every 2 degC (Murphy and Koop 2005, eq. 10): a dew
+/// point above 0 degC over a pavement still below it (a warm, moist air mass arriving on a cold deck).
+const E_WATER_ABOVE_0: [i64; 6] = [611, 706, 813, 935, 1073, 1228];
+
+/// The air's vapour pressure (Pa) at a dew point td (0.01 degC, over water; held to -40..10 degC).
+fn e_air(td: i64) -> i64 {
+    if td <= 0 {
+        return e_sat(td, false).0;
+    }
+    let t = td.min(1000);
+    let i = ((t / 200) as usize).min(E_WATER_ABOVE_0.len() - 2);
+    let (a, b) = (E_WATER_ABOVE_0[i], E_WATER_ABOVE_0[i + 1]);
+    a + (b - a) * (t - 200 * i as i64) / 200
+}
+
+/// The saturation vapour pressure (Pa) at t (0.01 degC, held to -40..0 degC) over ice or water, and its slope over
+/// the 2 degC step (Pa per 2 degC).
+fn e_sat(t: i64, over_ice: bool) -> (i64, i64) {
+    let t = t.clamp(-4000, 0) + 4000;
+    let i = ((t / 200) as usize).min(E_SAT.len() - 2);
+    let pick = |k: usize| if over_ice { E_SAT[k].0 } else { E_SAT[k].1 };
+    let (a, b) = (pick(i), pick(i + 1));
+    (a + (b - a) * (t - 200 * i as i64) / 200, b - a)
+}
+
+/// Sublimation from frost and a glaze on a pavement below 0 degC, 0.01 mm an hour: Penman's two terms as air_evap's and
+/// SUN_EVAP_DIV's evaporation take them, over ice. The air: the same Dalton wind function on the real vapour deficit,
+/// ice's saturation pressure at the pavement less the air's (td a dew point, over water; at -3 degC under a -14 degC dew
+/// point 2.7 hPa, ~0.25 hPa per degC of the gap where air_evap's would take 0.6), and negative below the frost point (deposition, which offsets the sun's share). The sun:
+/// SUN_EVAP_DIV's Delta / (Delta + gamma) of ~0.55 taken at ice's slope, with gamma at sublimation's latent heat
+/// (58 Pa/degC: ~0.41 at -3 degC), at the latent heat of vaporisation it was calibrated on over sublimation's
+/// (2.45 / 2.83 MJ/kg). Both terms are summed in 0.0001 mm before the one rounding, so neither is truncated alone. The net,
+/// never below 0 (frost forms in Road::step's own term).
+pub fn ice_sublimation(tp: i64, td: i64, wind: i64, sw: i64) -> i64 {
+    if tp >= 0 {
+        return 0;
+    }
+    let (ei, d2) = e_sat(tp, true);
+    let ea = e_air(td);
+    let air = (ei - ea) * (1000 + 54 * wind.max(0)) * 65 / 60_000;
+    let sun = sw.max(0) * d2 * 2_450_000 / ((d2 + 116) * 55 * SUN_EVAP_DIV * 283);
+    (air + sun).max(0) / 100
+}
 /// The water film rain keeps over the texture (0.01 mm) at a rain rate (0.01 mm an hour): Gallaway et al. 1979
 /// (FHWA-RD-79-31), WD = 3.38e-3 T^-0.11 L^0.43 I^0.59 S^-0.42 - T in inches, texture T 0.02 in, drainage path L 24 ft
 /// (two lanes from the crown), cross slope S 2 % (as aquaplane.lua's filmMm): 2 mm/h 0.09 mm, 5 mm/h 0.52 mm, 10 mm/h
@@ -664,10 +716,26 @@ impl Road {
         // ice; the old 0.02 mm/h floor dried a road under a humid night that stays wet: grip pass 2, 2026-11-27.)
         water = water.min(FILM_HOLD + rain_film(h.rain));
         let evap = h.sw / SUN_EVAP_DIV + air_evap(tp, h.td, h.wind) + if water > 50 { water / 10 } else { 0 };
-        water -= evap.min(water);
+        let dried = evap.min(water);
+        water -= dried;
         if tp < 0 && water > 0 && !brine(salt) {
             ice += water;
             water = 0;
+        }
+        // sublimation below 0 degC by day (#1641): the sun and the dry air take frost and a glaze as they take a water
+        // film (ice_sublimation), frost first, less what this hour's evaporation already took from the film. Only in
+        // daylight (pavement()'s day): a night's refrozen film stays black ice till the morning. Only on a bare surface
+        // (out()'s snow depth under 1 mm) and while nothing falls: a glaze under a cover keeps, and freezing rain or drizzle
+        // glazes the deck as it falls (freezing_rain_glazes). Without it ice left a
+        // deck only above 0 degC, so in a dry, sunny cold spell an overpass stayed iced for days after one freezing
+        // night.
+        if tp < 0 && h.sw > 20 && h.snow + h.rain == 0 && loose + packed / 4 < 10 {
+            let mut sub = (ice_sublimation(tp, h.td, h.wind, h.sw) - dried).max(0);
+            for v in [&mut frost, &mut ice] {
+                let x = (*v).min(sub);
+                *v -= x;
+                sub -= x;
+            }
         }
         // frost: pavement below 0 degC and below the dew point, calm (< 3 m/s), no precipitation [R1]
         if h.snow + h.rain == 0 && tp < 0 && tp < h.td && h.wind < 30 {
@@ -1510,6 +1578,95 @@ mod tests {
         let out = run_roads(&recs, 21, &FLAT, 2);
         assert_eq!(out[3].cond, BLACK_ICE, "P3 {:?}", out[3]);
         assert_eq!(out[CLASSES + 3].cond, BLACK_ICE, "P3 deck {:?}", out[CLASSES + 3]);
+    }
+
+    #[test]
+    fn deck_ice_goes_in_a_dry_cold_spell() {
+        // (#1641) a calm humid night freezes the wet road as black ice, decks first; then three dry, sunny days that
+        // stay below 0 degC (air -6 to -2, the dew point -14, 400 W/m2 at midday): the sun and the dry air sublimate
+        // the thin glaze and the night's frost, as they dry a wet road, so the deck is not iced for the whole spell.
+        // Decks still freeze first (bridges_freeze_first).
+        let mut spec = vec![(6usize, 500, 450, 200, 100, 500, 12)];
+        for k in 0..16 {
+            let ts = 500 - k * 60;
+            spec.push((1, ts, ts - 100, 0, 0, ts, (18 + k) % 24));
+        }
+        for _day in 0..3 {
+            for hr in 10..34 {
+                let h = hr % 24;
+                let sun = (8..16).contains(&h);
+                let sw = if sun { 400 - 50 * (h as i32 - 12).abs() } else { 0 };
+                let t = if sun { -200 } else { -600 };
+                spec.push((1, t, -1400, 0, sw, t, h));
+            }
+        }
+        let f = wx(&spec);
+        let recs = rows(&f);
+        let n = recs.len();
+        let iced = run_roads(&recs, 21, &FLAT, 2);
+        assert_eq!(iced[CLASSES + 3].cond, BLACK_ICE, "the night's deck {:?}", iced[CLASSES + 3]);
+        // the evening of the spell's first day (its sun 10-15 h over, 18:00): bare
+        let out = run_roads(&recs, 22 + 8, &FLAT, 2);
+        assert!(matches!(out[CLASSES + 3].cond, DRY | FROST), "deck after a sunny day {:?}", out[CLASSES + 3]);
+        // and by the spell's end, at night, still -8 degC on the deck: no ice left to read
+        let out = run_roads(&recs, n - 1, &FLAT, 2);
+        assert!(!matches!(out[CLASSES + 3].cond, BLACK_ICE | ICE | WET_ICE), "deck at the end {:?}", out[CLASSES + 3]);
+        assert!(!matches!(out[3].cond, BLACK_ICE | ICE | WET_ICE), "road at the end {:?}", out[3]);
+    }
+
+    #[test]
+    fn ice_sublimation_follows_the_vapour_deficit() {
+        // (#1641) the table at its own points (Murphy and Koop 2005): -10 degC over ice 260 Pa, over water 286 Pa
+        assert_eq!(e_sat(-1000, true).0, 260);
+        assert_eq!(e_sat(-1000, false).0, 286);
+        // a calm, dry -3 degC pavement under a -14 degC dew point: 2.7 hPa of deficit over ice, 0.029 mm an hour (the
+        // 0.6 hPa per degC of air_evap's would give 0.07)
+        assert_eq!(ice_sublimation(-300, -1400, 0, 0), 2);
+        assert_eq!(air_evap(-300, -1400, 0), 7);
+        // 400 W/m2 of sun adds 0.065 mm an hour: 0.094 in all, summed before the rounding
+        assert_eq!(ice_sublimation(-300, -1400, 0, 400), 9);
+        // the wind's share: 5 m/s, x 3.7
+        assert_eq!(ice_sublimation(-300, -1400, 50, 0), 10);
+        // below the frost point (-15 degC over ice under a -14 degC dew point): the net is deposition, so none, in the
+        // dark at 2 and 8 m/s, and in the sun in an 8 m/s wind, where the
+        // deposition nearly cancels the sun's share (Penman's net; the rest rounds to 0); calm, the sun still wins a little
+        assert_eq!(ice_sublimation(-1500, -1400, 20, 0), 0);
+        assert_eq!(ice_sublimation(-1500, -1400, 80, 0), 0);
+        assert_eq!(ice_sublimation(-1500, -1400, 80, 400), 0);
+        assert_eq!(ice_sublimation(-1500, -1400, 0, 400), 2);
+        // at 0 degC: none (melt's)
+        assert_eq!(ice_sublimation(0, -1400, 20, 400), 0);
+        // a dew point above 0 degC over a -1 degC deck: the air's 7.6 hPa (+3 degC) over ice's 5.6 deposits, none in
+        // the dark; in 400 W/m2 the sun's share still nets 0.02 mm an hour
+        assert_eq!(e_air(300), 759);
+        assert_eq!(ice_sublimation(-100, 200, 20, 0), 0);
+        assert_eq!(ice_sublimation(-100, 300, 20, 400), 2);
+    }
+
+    #[test]
+    fn a_glaze_under_snow_keeps() {
+        // (#1641) sublimation takes a bare glaze only: under a 5 cm cover (an unplowed track, P4's deck, regime 4) the
+        // same 3 mm of ice keeps through 8 sunny, dry hours at -3 degC; bare, it goes down
+        let sunny = |hour: i64| Hour { t: -300, td: -1400, tsurf: -300, wind: 15, sw: 400 - 50 * (hour - 12).abs(),
+                                       hour, month: 1, ..Hour::default() };
+        let mut covered = Road { ice: 300, loose: 500, ..Road::default() };
+        let mut bare = Road { ice: 300, ..Road::default() };
+        for hour in 8..16 {
+            covered.step(&sunny(hour), 4, true, 4, false);
+            bare.step(&sunny(hour), 4, true, 4, false);
+        }
+        assert_eq!(covered.ice, 300, "under snow {:?}", covered);
+        assert!(bare.ice < 300 - 50, "bare {:?}", bare);
+    }
+
+    #[test]
+    fn sunlit_freezing_drizzle_keeps_its_glaze() {
+        // (#1641) sublimation waits for the precipitation to stop: freezing drizzle on a -2 degC deck at noon glazes it
+        let drizzle = Hour { t: -200, td: -250, tsurf: -200, wind: 10, sw: 300, rain: 5, hour: 12, month: 1,
+                             ..Hour::default() };
+        let mut deck = Road::default();
+        deck.step(&drizzle, 4, true, 4, false);
+        assert!(deck.ice > 0, "{:?}", deck);
     }
 
     #[test]
