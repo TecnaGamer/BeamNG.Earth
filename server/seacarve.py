@@ -147,57 +147,69 @@ def _raw_path(p):
     return p[:-4] + ".rawb.npy" if p else None
 
 
+def _codec():
+    import fast
+    fast.require(703, "sea raster blocks")
+    if getattr(fast._ef, "SEA_CODEC_ABI", None) != 1:
+        raise fast.NativeMissing(f"sea rasters need SEA_CODEC_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 class _Blocks:
     """One plane of a block-stored raster (_open_raw) read as the 2-D array it was: a[j, i] for integer (arrays of)
     indices, .shape, np.asarray(a) for all of it (cell_shores); .raw, the slots' RAW_DTYPE records as bytes, one
     object for a raster's three planes (SeaCarver.water's lookup: earthfast.sea_cell_lookup)."""
-    __slots__ = ("idx", "data", "shape", "dtype", "raw")
+    __slots__ = ("idx", "data", "shape", "dtype", "raw", "_offset")
 
-    def __init__(self, idx, data, shape, raw):
+    def __init__(self, idx, data, shape, raw, offset):
         self.idx, self.data, self.shape, self.dtype, self.raw = idx, data, shape, data.dtype, raw
+        self._offset = offset
+
+    def _read(self, coords=None):
+        return _codec().sea_field(self.idx, self.raw, RAW_BLOCK_PX, self.shape[0], self._offset, coords).view(self.dtype)
 
     def __getitem__(self, key):
-        j, i = key
-        j, i = np.asarray(j), np.asarray(i)
-        b = RAW_BLOCK_PX
-        return self.data[self.idx[j // b, i // b], j % b, i % b]
+        j, i = (np.asarray(a) for a in key)
+        if j.dtype.kind not in "iub" or i.dtype.kind not in "iub":
+            raise IndexError("arrays used as indices must be of integer (or boolean) type")
+        if j.shape != i.shape:
+            j, i = np.broadcast_arrays(j, i)
+        coords = (np.require(j, np.int64, "A"), np.require(i, np.int64, "A"))
+        return self._read(coords).reshape(j.shape)[()]
 
     def __array__(self, dtype=None, copy=None):
-        m, b = self.idx.shape[0], RAW_BLOCK_PX
-        a = self.data[self.idx].transpose(0, 2, 1, 3).reshape(m * b, m * b)[:self.shape[0], :self.shape[1]]
+        a = self._read().reshape(self.shape)
         return a if dtype is None else a.astype(dtype)
 
 
 _NAN_BITS = int(np.array(np.nan, np.float32).view(np.uint32))
 
 
-def _pack(r):
+def _encode(r):
+    depth = np.require(r[0], np.float32, "CA").view(np.uint32)
+    level = np.require(r[1], np.float32, "CA").view(np.uint32)
+    outline = np.require(r[2], bool, "CA").view(np.uint8)
+    return _codec().sea_pack(depth, level, outline, (RAW_MAGIC, RAW_BLOCK_PX, _NAN_BITS))
+
+
+def _pack(r, encoded=None):
     """(index, slots, raster px) of a raster (depth, level, outline) stored by RAW_BLOCK_PX blocks: the blocks holding
     anything but land (depth +0.0, level NaN, outline False: slot 0) each in a slot of their own. Bit for bit: a block
     with a -0.0 depth or another NaN is kept in a slot of its own, so the blocks read back exactly what r held."""
-    n = r[0].shape[0]
-    b = RAW_BLOCK_PX
-    m = -(-n // b)
-    full = np.zeros((m * b, m * b), RAW_DTYPE)
-    full["level"] = np.nan
-    full["depth"][:n, :n], full["level"][:n, :n], full["outline"][:n, :n] = r[0], r[1], r[2]
-    blocks = full.reshape(m, b, m, b).transpose(0, 2, 1, 3)        # (m, m, b, b)
-    used = ((blocks["depth"].view(np.uint32) != 0) | (blocks["level"].view(np.uint32) != _NAN_BITS)
-            | blocks["outline"]).any(axis=(2, 3))
-    idx = np.zeros((m, m), "<i4")
-    idx[used] = np.arange(1, int(used.sum()) + 1)
-    land = np.zeros((1, b, b), RAW_DTYPE)                          # (slot 0: land)
-    land["level"] = np.nan
-    return idx, np.ascontiguousarray(np.concatenate([land, blocks[used]])), n
+    buf, m = _encode(r) if encoded is None else encoded
+    off = 4 * (RAW_HEAD + m * m)
+    idx = buf[4 * RAW_HEAD:off].view("<i4").reshape(m, m)
+    data = buf[off:].view(RAW_DTYPE).reshape(-1, RAW_BLOCK_PX, RAW_BLOCK_PX)
+    return idx, data, r[0].shape[0]
 
 
 def _planes(idx, data, n):
     """The (depth, level, outline) _Blocks of a raster's slots data ((slots, RAW_BLOCK_PX, RAW_BLOCK_PX) RAW_DTYPE)."""
     raw = data.reshape(-1).view(np.uint8)
-    return tuple(_Blocks(idx, data[f], (n, n), raw) for f in ("depth", "level", "outline"))
+    return tuple(_Blocks(idx, data[f], (n, n), raw, RAW_DTYPE.fields[f][1]) for f in RAW_DTYPE.names)
 
 
-def _in_blocks(r):
+def _in_blocks(r, encoded=None):
     """A raster kept in a process's memory (SeaCarver._mem) as its blocks (_Blocks, as the memory-mapped copy reads):
     a decoded cell was ~9.4 MB of full planes in every process that read it, ~3-10 % of its blocks holding any water
     (a road process round the A7 kept ~108 MB of them after 25 tiles, 2026-11-16). r as it is when it is not a
@@ -205,19 +217,15 @@ def _in_blocks(r):
     if (r is None or not all(isinstance(a, np.ndarray) and a.shape == r[0].shape for a in r) or r[0].ndim != 2
             or r[0].shape[0] != r[0].shape[1]):
         return r
-    idx, data, n = _pack(r)
+    idx, data, n = _pack(r, encoded)
     return _planes(idx, data, n)
 
 
 def _write_raw(raw, r):
     if not raw:
         return
-    idx, data, n = _pack(r)
-    b = RAW_BLOCK_PX
-    m = idx.shape[0]
-    head = np.array([RAW_MAGIC, b, m, len(data), n], "<i4")
-    buf = np.concatenate([head.view(np.uint8), idx.view(np.uint8).ravel(),
-                          data.view(np.uint8).ravel()])
+    encoded = _encode(r)
+    buf, _ = encoded
     tmp = f"{raw}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         os.makedirs(os.path.dirname(raw), exist_ok=True)
@@ -230,6 +238,7 @@ def _write_raw(raw, r):
             os.remove(tmp)
         except OSError:
             pass
+    return encoded     # reuse these slots in memory even if publication failed
 
 
 def _npz_raster(f):
@@ -247,14 +256,8 @@ def _open_raw(raw):
     buf = np.asarray(np.load(raw, mmap_mode="r", allow_pickle=False))   # (a plain view: np.memmap's per-slice hooks)
     if buf.dtype != np.uint8 or buf.ndim != 1 or len(buf) < 4 * RAW_HEAD:
         raise ValueError(f"not a raster: {buf.dtype} {buf.shape}")
-    magic, b, m, k, n = (int(v) for v in buf[:4 * RAW_HEAD].view("<i4"))
-    off = 4 * (RAW_HEAD + m * m)
-    if magic != RAW_MAGIC or b != RAW_BLOCK_PX or len(buf) != off + k * b * b * RAW_DTYPE.itemsize or not 2 <= n <= m * b:
-        raise ValueError(f"not a raster: {magic:#x} {b} {m} {k} {n}")
-    idx = np.array(buf[4 * RAW_HEAD:off].view("<i4").reshape(m, m))     # (small: read in, not mapped)
-    if idx.min() < 0 or idx.max() >= k:
-        raise ValueError("raster index out of range")
-    data = buf[off:].view(RAW_DTYPE).reshape(k, b, b)
+    idx, off, n = _codec().sea_header(buf, RAW_MAGIC, RAW_BLOCK_PX)
+    data = buf[off:].view(RAW_DTYPE).reshape(-1, RAW_BLOCK_PX, RAW_BLOCK_PX)
     return _planes(idx, data, n)
 
 
@@ -638,13 +641,14 @@ class SeaCarver:
             got = staging.read_npz(p, lambda f: (_npz_raster(f),), "sea cell")
             if got is not None:
                 r = got[0]
-                if r is not None:       # (outside the read: its raw copy failing to write is no damaged cell file)
-                    self._second_use(x, y, raw, r)
-                return _in_blocks(r), True, False
+                # Outside the read: its raw copy failing to write is no damaged cell file.
+                encoded = self._second_use(x, y, raw, r) if r is not None else None
+                return _in_blocks(r, encoded), True, False
         r, short = self._build(x, y, with_bathy)
         complete = (r is None or r[3]) and not short     # (heights read short: used, not kept, tq187 review #2)
         if r is not None:
             r = (np.round(r[0] * 100.0).astype(np.float32) / 100.0, r[1], r[2])   # as the file gives back
+        encoded = None
         if p and complete:              # an incomplete raster (no bathymetry yet) is built again later
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
@@ -656,8 +660,8 @@ class SeaCarver:
                                         outline=r[2])
             staging.replace_cached(tmp, p)
             if r is not None:
-                self._second_use(x, y, raw, r)
-        return _in_blocks(r), complete, short
+                encoded = self._second_use(x, y, raw, r)
+        return _in_blocks(r, encoded), complete, short
 
     def _second_use(self, x, y, raw, r):
         """The uncompressed raster (memory-mapped, shared) written only once this process needs the cell a second time
@@ -666,9 +670,8 @@ class SeaCarver:
         in a 13 km first visit in Iceland, most cells never read again (2026-11-04)."""
         seen = self.__dict__.setdefault("_loaded_once", set())
         if (x, y) in seen:
-            _write_raw(raw, r)
-        else:
-            seen.add((x, y))
+            return _write_raw(raw, r)
+        seen.add((x, y))
 
     def _build(self, x, y, with_bathy=True):
         """((depth, level, outline, complete) or None, short): short when its heights read anything short (a stand-in
