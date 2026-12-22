@@ -481,7 +481,7 @@ M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'serverCores', 'serverCoreClass
   'serverBorrowCores',
   'maxRamGb', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'roadSigns', 'expNlRoadSigns',
   'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares',
-  'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
+  'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expRuralBank', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
   'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide',
   'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight', 'expCanadaLidar',
   'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2', 'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
