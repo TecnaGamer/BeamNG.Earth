@@ -1888,6 +1888,28 @@ class MedianTest(unittest.TestCase):
         self.assertTrue(all(s.width > 3 * 2.76 for s in got), [s.width for s in got])
         self.assertTrue(all(s.median is None for s in got), "no town median between them")
 
+    def test_v3_a_carriageway_is_paired_where_its_cell_knows_the_other(self):
+        # the M62 at Milnrow: three of four parts of the road lie past the cell, whose layer has the other side's piece in
+        # it alone
+        import lanegraph
+        import mapcells
+        f = features([[(0, 0), (800, 0)], [(220, 14), (-40, 14)]], ["motorway"] * 2)
+        f.attrs["name"] = np.array(["M"] * 2, dtype=object)
+        self.assertEqual(roads._cell_box(f), {})
+        lon, lat = f.lonlat[:, 0], f.lonlat[:, 1]
+        x = lon[0] + (lon[1] - lon[0]) / 4
+        box = {"CELL_LON0": lon.min() - .01, "CELL_LAT0": lat.min() - .01, "CELL_LON1": x, "CELL_LAT1": lat.max() + .01}
+        sp = roads.Spec(18., "paved", False, "motorway", True, 2.5, 1, 110., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            alone = roads.dual_carriageways(f, [sp] * 2)
+            with mock.patch.object(roads, "_cell_box", return_value=box):
+                got = roads.dual_carriageways(f, [sp] * 2)
+        self.assertEqual(alone[0].width, 18.)
+        self.assertLess(got[0].width, 14.)
+        self.assertAlmostEqual(got[0].width, got[1].width, places=6)
+        f.__dict__["_bnge_cell"] = ("14/8096/5291", "roads", "{}")
+        self.assertEqual(tuple(roads._cell_box(f).values()), mapcells.parse("14/8096/5291").bounds())
+
     def test_divided_road_has_a_median(self):
         # report #48 (Boston Street): the carriageways' inner sides a curbed band and lawn, not two sidewalks
         sp = roads.Spec(7.0, "paved", True, "secondary", True, 2.5, 1, None, None, 19.0)

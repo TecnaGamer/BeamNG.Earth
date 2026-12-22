@@ -83,10 +83,18 @@ fn alongside(l: &[[f64; 2]], p: [f64; 2]) -> Option<(f64, [f64; 2], [f64; 2])> {
 
 /// Line i's other carriageway among lines (one road name and class, metres): on one side of it, over at least `share` of
 /// its samples, some line runs alongside gap.0 to gap.1 m away and parallel within `cos`; the nearer side where both have
-/// one. use_line(j) false: line j is no candidate.
+/// one. use_line(j) false: line j is no candidate. inside: the box (the map cell's) every line near is known in: a road
+/// that runs on out of it is read there alone, where its other side cannot be missing (all of it where none of it is in):
+/// the M62 at Milnrow was 12.3 m wide in one cell and 18 m in the next, its other side known beside half of it there.
 pub fn pair(lines: &[Vec<[f64; 2]>], boxes: &[Box4], i: usize, gap: (f64, f64), cos: f64, share: f64,
-            use_line: impl Fn(usize) -> bool) -> Option<Pair> {
-    let at = samples(&lines[i]);
+            inside: Option<Box4>, use_line: impl Fn(usize) -> bool) -> Option<Pair> {
+    let mut at = samples(&lines[i]);
+    if let Some(c) = inside {
+        let within = |p: &[f64; 2]| p[0] >= c[0] && p[0] <= c[2] && p[1] >= c[1] && p[1] <= c[3];
+        if at.iter().any(|(p, _)| within(p)) {
+            at.retain(|(p, _)| within(p));
+        }
+    }
     if at.is_empty() {
         return None;
     }
@@ -199,7 +207,7 @@ mod tests {
     const COS: f64 = 0.9063;
 
     fn run(lines: &[Vec<[f64; 2]>], i: usize) -> Option<Pair> {
-        pair(lines, &boxes(lines), i, (4.0, 45.0), COS, 0.6, |_| true)
+        pair(lines, &boxes(lines), i, (4.0, 45.0), COS, 0.6, None, |_| true)
     }
 
     #[test]
@@ -230,6 +238,18 @@ mod tests {
         let l = vec![vec![[0.0, 0.0], [100.0, 0.0]], vec![[0.0, 20.0], [100.0, 20.0]], vec![[0.0, -9.0], [100.0, -9.0]],
                      vec![[0.0, 6.0], [30.0, 6.0]]];
         assert_eq!(run(&l, 0).unwrap(), Pair { side: -1.0, gap: 9.0, other: 2 });
+    }
+
+    #[test]
+    fn a_road_is_read_where_the_lines_beside_it_are_known() {
+        // (the other carriageway's pieces past x = 100 are in the next cell's layer alone)
+        let l = vec![vec![[0.0, 0.0], [400.0, 0.0]], vec![[0.0, 14.0], [120.0, 14.0]]];
+        let b = boxes(&l);
+        let at = |c| pair(&l, &b, 0, (4.0, 45.0), COS, 0.6, c, |_| true).map(|p| (p.side, p.gap, p.other));
+        assert_eq!(at(None), None);
+        assert_eq!(at(Some([-50.0, -50.0, 100.0, 50.0])), Some((1.0, 14.0, 1)));
+        assert_eq!(at(Some([200.0, -50.0, 500.0, 50.0])), None);
+        assert_eq!(at(Some([-50.0, 100.0, 100.0, 200.0])), None);        // (none of it in the cell: all of it)
     }
 
     #[test]
