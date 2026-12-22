@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- With **Revamped roads** switched on (Experimental settings), the asphalt of a motorway ramp or trunk road that ends at a roundabout should now stop at the roundabout's edge, instead of lying over its lanes up to the middle of the ring (GitHub #1562: Portici and Malaga). Checked on drawings of the built road surface, not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

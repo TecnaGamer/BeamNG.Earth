@@ -306,10 +306,11 @@ def _tile_events(frame, box, cell_fn, memo):
     return out
 
 
-def tile_roads(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False):
+def tile_roads(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False, rings=None):
     """The v3-class roads round box: ({base fid: spec}, ground parts [(fid, spec, xy (k, 2))], structures [(fid, spec,
     xy (k, 2))]) in frame, every segment id from one copy (the most points, then the least cell), sorted by fid. A
-    ground part's line as the road tile draws it (roads.ground_parts, the placement's shift)."""
+    ground part's line as the road tile draws it (roads.ground_parts, the placement's shift). rings: a list that gets the
+    paved roundabout rings of any class near box, [(fid, half width, xy (k, 2))]."""
     import lanesections
     import roads as roadsmod
     import mapcells
@@ -398,17 +399,49 @@ def tile_roads(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False)
                 xy = xy_of(ring)
                 if near(xy):
                     structs.append((fid, sp, xy))
+    if rings is not None:
+        seen = set()
+        for ks in sorted(by_cell):
+            feats = by_cell[ks][1]
+            if feats is None or feats.attrs.get("osm_junction") is None:
+                continue
+            specs = roadsmod.road_specs(feats, urban_fn, widths, left_hand)
+            for i, sp in enumerate(specs):
+                fid = str(feats.ids[i])
+                if sp is None or sp.kind != "paved" or fid in seen or not roadsmod.is_ring(feats, i):
+                    continue
+                seen.add(fid)
+                for ring in roadsmod.ground_parts(feats, i):
+                    xy = xy_of(np.asarray(ring, np.float64))
+                    if len(xy) >= 2 and near(xy):
+                        rings.append((fid, float(sp.width) / 2.0, xy))
     return specs_of, ground, structs
+
+
+def _at_ring_edges(ground, rings):
+    """tile_roads' ground parts, each cut back to the edge of the roundabout it ends on (GitHub #1562: a motorway
+    ramp's mesh covered the ring's lanes up to their middle; earthfast roadshape::ringends). The rings themselves stay."""
+    if not rings:
+        return ground
+    import fast
+    own = {fid for fid, _hw, _xy in rings}
+    rxy = np.ascontiguousarray(np.concatenate([r[2] for r in rings]), np.float64)
+    off = np.r_[0, np.cumsum([len(r[2]) for r in rings])].tolist()
+    half = np.array([r[1] for r in rings], np.float64)
+    return [(fid, sp, xy if fid in own else fast._ef.ring_ends(
+        np.ascontiguousarray(xy, np.float64), float(sp.width) / 2.0, rxy, off, half)) for fid, sp, xy in ground]
 
 
 def _base(fid):
     return str(fid).split("|", 1)[0].split("~", 1)[0]
 
 
-def tile_surface(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False, country=None, memo=None, build_memo=None, outlines_only=False):
+def tile_surface(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False, country=None, memo=None, build_memo=None, outlines_only=False,
+                 ring_ends=False):
     """The kernel's result for the tile box: a dict (mesh: v (n, 2), uv, tri (m, 3), owner, kind; lines: list of
     (kind name, xy (k, 2), phase m, piece); outlines, cut / cut_wide polygons per kept piece; pieces: [(event, main
-    spec)]; roads: [(fid, spec)]; status), or None (no v3 road near)."""
+    spec)]; roads: [(fid, spec)]; status), or None (no v3 road near). ring_ends: the roads end at the edge of a
+    roundabout, not on its centre line (the drawn mesh; the terrain's paint and grading keep the whole roads)."""
     import fast
     import roads as roadsmod
     fast.require(SURF_VERSION, "lane_surface")
@@ -421,7 +454,10 @@ def tile_surface(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=Fals
         roi = [min(roi[0], float(r[:, 1].min())), min(roi[1], float(r[:, 2].min())),
                max(roi[2], float(r[:, 1].max())), max(roi[3], float(r[:, 2].max()))]
     roi = (roi[0] - REACH_M, roi[1] - REACH_M, roi[2] + REACH_M, roi[3] + REACH_M)
-    specs_of, ground, structs = tile_roads(frame, roi, cell_fn, urban_fn, widths, left_hand)
+    rings = [] if ring_ends else None
+    specs_of, ground, structs = tile_roads(frame, roi, cell_fn, urban_fn, widths, left_hand, rings)
+    if ring_ends:
+        ground = _at_ring_edges(ground, rings)
     if not ground and not evs:
         return None
     return _mesh_surface(box, country, evs, specs_of, ground, structs, outlines_only)
@@ -726,7 +762,8 @@ def apply(frame, box, chunks, cell_fn, urban_fn=None, widths=None, left_hand=Fal
     surface added (its mesh as "tri" chunks, its markings and overlays as chunks) and the tile's own lines and overlays
     inside its pieces cut out. box: the tile's own box. Never raises: on a fault the chunks as they were (logged)."""
     try:
-        got = tile_surface(frame, box, cell_fn, urban_fn, widths, left_hand, country, build_memo=build_memo)
+        got = tile_surface(frame, box, cell_fn, urban_fn, widths, left_hand, country, build_memo=build_memo,
+                           ring_ends=True)
         if got is not None:
             links = _signalled_link_owners(frame, got, signal_fn) if terrain_pavement and signal_fn else ()
             draw = [c for c in chunks if "_v3_fallback" not in c]
