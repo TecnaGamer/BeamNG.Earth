@@ -248,7 +248,8 @@ class ForestMapTest(unittest.TestCase):
         import revisit
         with tempfile.TemporaryDirectory() as d, mock.patch.object(staticmaps, "CACHE_DIR", None), \
                 mock.patch.object(revisit, "CACHE_DIR", None):
-            blockworker._State(d, offline=True, roads=False, grading=False, road_widths=False, surface=False)
+            blockworker._State(d, offline=True, roads=False, grading=False, road_widths=False, surface=False,
+                               airports=False)
             self.assertEqual(staticmaps.folder(), os.path.join(d, staticmaps.SUB))
 
 

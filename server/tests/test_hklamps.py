@@ -25,6 +25,7 @@ from test_roads import features  # noqa: E402
 
 HK = geodesy.EnuFrame(22.3000, 114.1700)      # (Kowloon: a made-up frame)
 PRAGUE = geodesy.EnuFrame(50.0870, 14.4208)
+CELLS = mapcells.cells_for_bbox
 UA = {"BNE_HK_LAMPS": "on"}
 
 
@@ -342,6 +343,36 @@ class RevisionTest(unittest.TestCase):
         self.write(self.pts[:1])
         self.assertNotEqual(self.road_parts(), after)
 
+    def test_the_key_names_the_cells_a_tile_reads(self):
+        import geotiles
+        import roads
+        g = geotiles.geobox(*geotiles.tile_of(22.30, 114.17))
+        for frame, tile, box in ((g.frame, (g, None), g.box), (HK, (0, 0), roads.tile_bbox(0, 0))):
+            asked = []
+            with mock.patch.object(hklamps.mapcells, "cells_for_bbox", side_effect=lambda *a, **k: asked.append(
+                    CELLS(*a, **k)) or asked[-1]):
+                self.bw._lamps_key(frame, box, self.dir)
+            self.assertEqual(asked, [roads.cells_of_tile(frame, *tile, margin=wp.LAMP_NEAR_M)])
+
+    def test_a_road_tile_whose_records_came_during_its_build_is_not_kept(self):
+        with tempfile.TemporaryDirectory() as out:
+            def build(*a, **k):
+                built.append(1)
+                if not os.path.exists(hklamps.Source(self.dir, None).path(self.key)):
+                    self.write(self.pts)
+                with open(os.path.join(out, "roads_1_0_0.json"), "w", encoding="utf-8") as f:
+                    f.write("{}")
+                return "/temp/x/roads_1_0_0.json", 0, []
+            built, kept = [], []
+            with mock.patch.object(self.bw, "_roads_tile", build), mock.patch.object(revisit, "ON", True), \
+                    mock.patch.object(self.bw, "_md_versions", lambda *a: None), \
+                    mock.patch.object(self.bw, "_tile_seat", lambda *a: None), \
+                    mock.patch.object(revisit, "store", side_effect=lambda *a, **k: kept.append(a[2])):
+                for _ in range(2):
+                    self.bw._roads_tile_cached(1, 22.30, 114.17, 15, 0, 0, out, "/temp/x", True, 0.05, False, False,
+                                               True, None, False, 0.0, None, "HK", None)
+        self.assertEqual((len(built), len(kept)), (2, 1), "kept once its key names the records it was built with")
+
     def test_far_from_hong_kong_or_with_the_lamps_off_the_key_is_as_before(self):
         import geotiles
         prague = geotiles.key(*geotiles.tile_of(50.0870, 14.4208))
@@ -355,6 +386,35 @@ class RevisionTest(unittest.TestCase):
             self.assertEqual(self.bw._lamps_key(HK, (-500, -500, 500, 500), self.dir), ())
         self.assertEqual(self.bw._lamps_key(HK, (-500, -500, 500, 500), None), self.bw._lamps_key(
             HK, (-500, -500, 500, 500), self.dir))
+
+
+class GeotileKeptTest(unittest.TestCase):
+    """A geotile's content whose lamp records came during its build is not kept under the key made before them."""
+
+    def setUp(self):
+        import blockworker
+        import test_regional_geotiles as rg
+        rg.RegionalGeoTest.setUp(self)
+        self.bw = blockworker
+
+    def test_kept_only_under_the_records_it_was_built_with(self):
+        now = [("hklamps", "absent")]
+        parts = self.bw._tile_parts
+
+        def build(*a, **k):
+            now[0] = ("hklamps", "here")
+            return parts(*a, **k)
+        kept = []
+        for what in ("first", "second"):
+            folder = self.root / what
+            folder.mkdir()
+            with mock.patch.object(self.bw, "_lamps_key", lambda *a: now[0]), \
+                    mock.patch.object(self.bw, "_tile_parts", build), \
+                    mock.patch.object(revisit, "store", side_effect=lambda *a, **k: kept.append(what)):
+                res = self.bw._geo_content(self.gx, self.gy, 15, str(folder), "/test", True, False, False, False, 0.,
+                                           None, "FR", self.profile)
+            self.assertIsNot(res[2].get("complete"), False, "whole for the game: no live rebuild")
+        self.assertEqual(kept, ["second"])
 
 
 def net_of(*pieces):

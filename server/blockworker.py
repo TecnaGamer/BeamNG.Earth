@@ -1690,6 +1690,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
     if de_junctions:
         de = designs.cache_parts(True, geodesy.EnuFrame(lat, lon), designs.tile_reach(roadsmod_tile_bbox(tx, ty)))
     seat = _tile_seat(aid, lat, lon, zoom, (tx, ty), q)
+    lamps = _lamps_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty))
     k = revisit.key("roads", *(() if seat is None else (seat.key,)), *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(sidewalks), float(lift),
                     bool(buildings), bool(left_hand), bool(mph), None if q is None else float(q), bool(gas_stations),
                     _md_versions(bool(buildings)), float(buried), lamp_region, country, *cliff_settings.cache_parts,
@@ -1699,7 +1700,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
                     _nyc_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else None,
                     ("rules", _ground_rules()),     # (policy R: its bridge chains read airport ground anywhere)
-                    *_lamps_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)),
+                    *lamps,
                     bool(de_junctions), *de, *nvdb_markings.cache_parts(country))
     wh = _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty),
                     sidewalks=bool(sidewalks), lift=float(lift), buildings=bool(buildings),
@@ -1716,7 +1717,8 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                          lambda path, extra: (path, int(extra.get("n", 0)),
                                               [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs])
                                                for sid, rs in extra.get("pads", [])]), wh,
-                         cacheable=seat is None or seat.cacheable)
+                         cacheable=seat is None or seat.cacheable,
+                         same=lambda: _lamps_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) == lamps)
 
 
 def _md_versions(buildings=False):
@@ -1753,8 +1755,9 @@ def _nyc_key(frame, box, cache_dir=None):
 def _lamps_key(frame, box, cache_dir=None):
     """() or ("hklamps", digest): Hong Kong's street lamp records (hklamps.revision) the tile over ENU box (x0, y0, x1,
     y1) in frame reads, in its key: nothing far from Hong Kong, with the lamps off or without a cache folder (the key as
-    before). cache_dir: the folder, when it is not the map data's (the server's own guess of a worker's key,
-    earthd.Server.geo_content_key)."""
+    before). The records as they are on disk now: a build that waited for absent ones is not kept under the key made
+    before them (_geo_content, _roads_tile_cached: the part asked again after the build). cache_dir: the folder,
+    when it is not the map data's (the server's own guess of a worker's key, earthd.Server.geo_content_key)."""
     import worldprops
     cd = cache_dir or getattr(_s.md, "cache_dir", None) if _s is not None else cache_dir
     if not cd or not worldprops.MAPPED_LAMPS:
@@ -1848,11 +1851,12 @@ def _where_enu(lat, lon, x0, y0, x1, y1, **settings):
 
 
 def _revisit_tile(kind, k, aid, tx, ty, out_dir, vfs_dir, name, build, extra_of, result_of, where=None, files_of=None,
-                  cacheable=True):
+                  cacheable=True, same=None):
     """A tile written to out_dir as name (a JSON pointing to its shapes in vfs_dir) from the revisit cache (key k), or
     built (build() -> its result) and kept there when complete (its revisit.scope clean). extra_of(result): JSON data
     kept with it; result_of(vfs path of name, that data): the result again on a hit. The session's names (vfs_dir, the
-    anchor id) are taken out of the kept files and put back."""
+    anchor id) are taken out of the kept files and put back. same(): asked after the build, False when k no longer names
+    what the build read (Hong Kong's lamp records came during it, _lamps_key): not kept."""
     import revisit
     mine = [(f"{vfs_dir}/", "@V@/"), (f"_{aid}_{tx}_{ty}", f"_@A@_{tx}_{ty}")]
     got = revisit.load(_s.cache_dir, kind, k)
@@ -1867,7 +1871,7 @@ def _revisit_tile(kind, k, aid, tx, ty, out_dir, vfs_dir, name, build, extra_of,
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         res = build()
     keep, until = f0.kept_until()      # (keep: nothing it read failed or was missing; until: an answer it read expires)
-    if res is not None and revisit.ON and keep and cacheable:
+    if res is not None and revisit.ON and keep and cacheable and (same is None or same()):
         try:
             with open(os.path.join(out_dir, name), encoding="utf-8") as f:
                 text = f.read()
@@ -3049,6 +3053,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
     import revisit
     tile = geotiles.geobox(gx, gy)
     names = geo_names(tile.key)
+    lamps = _lamps_key(tile.frame, tile.box)        # (before the key: records that come after it are seen below)
     k = _geo_content_key(tile.key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                          pole_profile=pole_profile, models_dir=os.path.dirname(out_dir), de_junctions=de_junctions, towns_on=towns_on, wear=wear)
     got = revisit.load(_s.cache_dir, "roadsg", k)
@@ -3099,7 +3104,9 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                 keep = False
                 info["complete"] = False
         blobs[names["json"]] = document
-        if revisit.ON and keep and not P.surface_short:
+        # (Hong Kong's lamp records came during the build, _lamps_key: k says they were absent, the content has them.
+        # Whole for the game, not kept: under k it would be served for whatever records come after an absence)
+        if revisit.ON and keep and not P.surface_short and _lamps_key(tile.frame, tile.box) == lamps:
             try:
                 packed = dict(blobs)
                 packed[names["json"]] = blobs[names["json"]].replace(f"{vfs_dir}/".encode(), b"@V@/")
