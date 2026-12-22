@@ -117,6 +117,15 @@ class NoPlatformMathsTest(unittest.TestCase):
         self.assertFalse(bad, "platform maths in the server (use dnp / dmath, GitHub #1169; '# det-ok: why' on a "
                          "line where the bits cannot reach any output):\n  " + "\n  ".join(bad[:60]))
 
+    def test_storefront_runtime_modules(self):
+        """The live storefront generator imports these from tools/storefronts (tools/package.py STOREFRONT_RUNTIME):
+        their maths reaches tile bytes, so the same rules apply as to server/*.py."""
+        folder = os.path.join(ROOT, "tools", "storefronts")
+        modules = ("build_stores.py", "pack_model.py", "entrance_designs.py", "store_match.py", "whole_store.py")
+        bad = [f"tools/storefronts/{name}:{ln}: {what}" for name in modules
+               for ln, what in platform_maths(os.path.join(folder, name))]
+        self.assertFalse(bad, "platform maths in the storefront generator (use dnp / dmath):\n  " + "\n  ".join(bad))
+
     def test_scan_sorts(self):
         import tempfile
         src = ("a = np.argsort(x)\nb = x.argsort()\nc = np.argsort(x, kind='stable')\nd = np.argpartition(x, 3)\n"

@@ -680,6 +680,77 @@ class OvertureTest(Sources, SmallBlocks, unittest.TestCase):
                           p.attrs["src_dataset"][0]),
                          ("convenience_store", "convenience_store", "Q7492551", "Sheetz", "Sheetz", "open", "meta"))
         self.assertAlmostEqual(float(p.attrs["confidence"][0]), 0.92, places=5)
+        self.assertEqual(p.attrs["street_address"][0], "101 Oak Dr Suite A")
+
+    def test_places_fall_back_to_parquet_only_with_an_older_native_image(self):
+        from types import SimpleNamespace
+        md, _ = self.mapdata()
+        md.pmtiles = mock.Mock()
+        old_kernel = SimpleNamespace(_ef=SimpleNamespace())
+        with mock.patch.object(mapdata.pmtiles, "fast", old_kernel), mock.patch.dict(os.environ, {"BNE_STOREFRONTS": "0"}):
+            self.assertTrue(md._pmt("places"))      # without storefronts the address is not read: tiles as before
+        with mock.patch.object(mapdata.pmtiles, "fast", old_kernel), mock.patch.dict(os.environ, {"BNE_STOREFRONTS": "1"}):
+            self.assertFalse(md._pmt("places"))
+            self.assertTrue(md._pmt("buildings"))
+            self.assertEqual(md.path(mf.CELL, "places"), md.path(mf.CELL, "places", parquet=True))
+            self.assertNotEqual(md.path(mf.CELL, "buildings"), md.path(mf.CELL, "buildings", parquet=True))
+            arrays, _hit = md.layer_arrays(mf.CELL, "places")
+            self.assertEqual(arrays["attr.street_address"].tolist(), ["101 Oak Dr Suite A"])
+            md.pmtiles.query.assert_not_called()
+        with mock.patch.object(mapdata.pmtiles, "fast", SimpleNamespace(_ef=SimpleNamespace(PMT_PLACES_STREET_ADDRESS=True))), \
+                mock.patch.dict(os.environ, {"BNE_STOREFRONTS": "1"}):
+            self.assertTrue(md._pmt("places"))
+            self.assertNotEqual(md.path(mf.CELL, "places"), md.path(mf.CELL, "places", parquet=True))
+
+    def test_storefront_places_version_is_storefront_only(self):
+        """places.1 (the address) is laid over the shared layer versions only with storefronts on: the shared places
+        cache, the CIP build inputs and every other layer's name stay as they are for everyone else."""
+        import cip
+        self.assertNotIn("places", mapdata.LAYER_VERSIONS)
+        with mock.patch.dict(os.environ, {"BNE_STOREFRONTS": "0"}):
+            off = (mapdata.layer_versions(), mapdata.MapData.layer_name("places"), cip.code_inputs("r"))
+        with mock.patch.dict(os.environ, {"BNE_STOREFRONTS": "1"}):
+            on = (mapdata.layer_versions(), mapdata.MapData.layer_name("places"), cip.code_inputs("r"))
+        self.assertEqual(off[0], mapdata.LAYER_VERSIONS)
+        self.assertEqual(off[1], "places")
+        self.assertEqual(on[0], dict(mapdata.LAYER_VERSIONS, places=mapdata.STOREFRONT_LAYER_VERSIONS["places"]))
+        self.assertEqual(on[1], f"places.{mapdata.STOREFRONT_LAYER_VERSIONS['places']}")
+        self.assertEqual(on[2], off[2])            # the pinned CIP build stays valid either way
+        for layer in ("roads", "water", "buildings"):
+            with mock.patch.dict(os.environ, {"BNE_STOREFRONTS": "1"}):
+                name = mapdata.MapData.layer_name(layer)
+            with mock.patch.dict(os.environ, {"BNE_STOREFRONTS": "0"}):
+                self.assertEqual(name, mapdata.MapData.layer_name(layer))
+
+    def test_places_address_schema_refreshes_only_old_places_npz_and_mirror(self):
+        with mock.patch.object(mapdata, "MIRROR_MB", 100):
+            md, _ = self.mapdata()
+            key = mf.CELL
+            with mock.patch.dict(os.environ, {"BNE_STOREFRONTS": "0"}):
+                old = md.path(key, "places")
+                water = md.path(key, "water")
+                legacy, _ = md.layer_arrays(key, "places")
+                legacy.pop("attr.street_address")
+                md._store(old, legacy)
+                self.assertTrue(md.layer_arrays(key, "places")[1])
+                self.assertNotIn("attr.street_address", md._mirror_load(old))
+                md.layer_arrays(key, "water")
+            with mock.patch.dict(os.environ, {"BNE_STOREFRONTS": "1"}):
+                self.assertNotEqual(old, md.path(key, "places"))
+                self.assertEqual(water, md.path(key, "water"))
+                self.assertNotEqual(md._mirror_dir(old), md._mirror_dir(md.path(key, "places")))
+                self.assertFalse(md.has(key, "places"))
+                self.assertTrue(md.has(key, "water"))
+                fresh, hit = md.layer_arrays(key, "places")
+                self.assertFalse(hit)
+                self.assertEqual(fresh["attr.street_address"].tolist(), ["101 Oak Dr Suite A"])
+                with mock.patch.object(mapdata.MapData, "_build", side_effect=AssertionError("warm read rebuilt a layer")):
+                    self.assertEqual(md.layer_arrays(key, "places")[0]["attr.street_address"].tolist(),
+                                     ["101 Oak Dr Suite A"])
+                    self.assertTrue(md.layer_arrays(key, "water")[1])
+            with mock.patch.dict(os.environ, {"BNE_STOREFRONTS": "0"}):
+                self.assertEqual(old, md.path(key, "places"))     # the shared places cache is left as it was
+                self.assertTrue(md.layer_arrays(key, "places")[1])
 
     def test_town_areas_layer_reads_the_communes_and_counties(self):
         """Overture divisions' areas (an optional layer: the town entry signs, 2026-10-28): the land communes, whole

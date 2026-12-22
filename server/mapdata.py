@@ -142,6 +142,23 @@ VERSION = 2                     # pipeline version: bump when what a cell's laye
 # roads (plans, cell facts, road tiles, the decoded roads' cache); the old files, with their own week's tags, are
 # fetched again once.
 LAYER_VERSIONS = {"roads": 10}
+# Layer versions only a server with storefronts on (BNE_STOREFRONTS, a restart key) reads and writes, laid over
+# LAYER_VERSIONS by layer_versions(). places.1: the places carry Overture's first freeform address (street_address,
+# for the storefront suite directories). The shared places cache, the CIP archive's places sections and the build
+# inputs it is pinned to (cip.code_inputs) are those of LAYER_VERSIONS, so a player without storefronts keeps them;
+# with storefronts on, places alone are read from their own folder and fetched from the source once.
+STOREFRONT_LAYER_VERSIONS = {"places": 1}
+
+
+def storefronts_on():
+    """Are the opt-in storefronts on in this server (BNE_STOREFRONTS == "1", as threedmr and streamedstores read it)?"""
+    return os.environ.get("BNE_STOREFRONTS") == "1"
+
+
+def layer_versions():
+    """Each versioned layer's version in this server: LAYER_VERSIONS, with STOREFRONT_LAYER_VERSIONS over them when
+    storefronts are on."""
+    return dict(LAYER_VERSIONS, **STOREFRONT_LAYER_VERSIONS) if storefronts_on() else dict(LAYER_VERSIONS)
 # The decoded layers that carry the stamp of the file they were read from (MapData.layer_stamp_of): what genground's sun
 # fits kept on disk are made from (the stamp of the layer read, not of the file now: a layer kept in memory may be older)
 STAMPED_LAYERS = ("buildings", "canopy")
@@ -1228,12 +1245,16 @@ class MapData:
 
     def _pmt(self, layer):
         """Does this layer come from Overture's tiles (pmtiles.py; BNGE_MAP_SOURCE)?"""
+        if layer == "places" and storefronts_on() and not getattr(pmtiles.fast._ef, "PMT_PLACES_STREET_ADDRESS", False):
+            # Old native builds silently emit an empty address column. With storefronts on, use Parquet for places
+            # only; never populate the storefront places.1 namespace from such a build.
+            return False
         return getattr(self, "pmtiles", None) is not None and layer in pmtiles.LAYERS
 
     @staticmethod
     def layer_name(layer):
-        """A layer's name with its own version (LAYER_VERSIONS: "roads.9"), as its cache folder and CIP section."""
-        lv = LAYER_VERSIONS.get(layer)
+        """A layer's name with its own version (layer_versions(): "roads.9"), as its cache folder and CIP section."""
+        lv = layer_versions().get(layer)
         return layer if lv is None else f"{layer}.{lv}"
 
     def path(self, key, layer, parquet=False):
@@ -1242,8 +1263,7 @@ class MapData:
         source, release = _source(layer, self.release)
         if not parquet and MapData._pmt(self, layer):
             source = f"overture-pmt{pmtiles.FORMAT}"
-        lv = LAYER_VERSIONS.get(layer)
-        name = layer if lv is None else f"{layer}.{lv}"
+        name = MapData.layer_name(layer)
         return os.path.join(self.cache_dir, "mapdata", f"v{VERSION}", source, release, name,
                             str(key.z), str(key.x), f"{key.y}.npz")
 

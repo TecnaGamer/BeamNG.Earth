@@ -25,6 +25,7 @@ SETTINGS_FILE = ("settings", "beamngEarth.json")    # (cpupin.MOD_SETTINGS; the 
 
 # (setting id, {variable: value when on}, the setting it needs on as well or None). The order is the page's.
 FEATURES = (
+    ("expStorefronts", {"BNE_STOREFRONTS": "1", "BNE_LOCAL_BUSINESS_SIGNS": "1"}, None),
     ("roadSigns", {"BNE_ROADSIGNS": "on"}, None),                         # roadsigns.ON
     ("expNlRoadSigns", {"BNE_NL_ROADSIGNS": "on"}, "roadSigns"),           # roadsigns.NL_ON (only with ON)
     # The road revamp's switches as one (the user, 2026-11-17: "if revamped roads arent enabled by default in the dev
@@ -278,6 +279,7 @@ def env_rules():
     """ENV_ON: {variable: its reader's test} (a function, not a module value: test_plan_neutral's static guard reads
     a module-level mention of a plan-neutral switch as an import-time effect)."""
     return {
+        "BNE_STOREFRONTS": _is("1"), "BNE_LOCAL_BUSINESS_SIGNS": _is("1"),      # storefronts (== "1" everywhere)
         "BNE_ROADSIGNS": _ON, "BNE_NL_ROADSIGNS": _ON,                          # roadsigns.ON / NL_ON
         "BNE_SPEED_TAPERS": _ON, "BNE_DECK_K_SPEED": _ON, "BNE_FOOT_CLEAR": _ON, "BNE_RAIL_LIFECYCLE": _ON,
         "BNE_RACEWAY_DIG": _ON, "BNE_TUNNEL_ROAD_OVER": _ON, "BNE_FAST_DECK_ENDS": _ON, "BNE_FAST_GAP": _ON,
