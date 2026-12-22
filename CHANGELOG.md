@@ -20,6 +20,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Guard rails and median barriers should no longer go missing along a whole road when Revamped roads is on and the road has a bridge anywhere on it (GitHub #1650). Only the few rail pieces right at the bridge's end are still left out. Checked on generated tiles, not yet seen in a game.
 - Street lamps, level crossing signs and gates should no longer stand in the road: any that ended up inside the road as it is drawn is moved beside it, or left out where there is no room (GitHub #1428, #1300, #1655, #667). Guard rail pieces that crossed or ran inside the lanes are left out too. Checked on generated tiles, not yet seen in a game.
 - A road over several railway tracks should now have one crossing sign, light or gate per direction, before the outermost track, instead of one per track with some standing between the tracks (GitHub #667). They should also stand beside the road at the width it is drawn, not in its outer lane (GitHub #1428, #1666), and no longer on motorways (GitHub #1777). Checked on generated tiles, not yet seen in a game.
+### Changed
+- Railways that OpenStreetMap marks as abandoned, where the rails are gone in real life, should no longer be drawn (GitHub #837, #1652, #498). Disused lines, whose rails are still there, stay. `BNE_ABANDONED_RAILS=on` brings the abandoned ones back. Checked on generated tiles, not yet seen in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
