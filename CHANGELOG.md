@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Added
+- In the United States and Canada, two-lane roads out of town should now have a double yellow line, or a solid one on one side, where a curve or a hill hides the road ahead, instead of a broken line all the way (GitHub #1152). The game works these zones out from the road's own shape, so they will not match every real road; where OpenStreetMap maps where passing is allowed, that still counts. Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

@@ -22,6 +22,7 @@ pub mod eustreets;
 pub mod laneflow;
 pub mod levelkinds;
 pub mod lanesplit;
+pub mod nopass;
 pub mod pyfloat;
 pub mod pyobj;
 pub mod regions;
