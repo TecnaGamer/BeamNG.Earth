@@ -88,6 +88,55 @@ class FakeMapData:
         return empty
 
 
+class CanopyTest(unittest.TestCase):
+    def test_cell_uses_native_window_and_candidates(self):
+        from unittest.mock import patch
+        md = FakeMapData()
+        kernel = veg._canopy_kernel()
+        with patch.object(kernel, "veg_canopy_window", wraps=kernel.veg_canopy_window) as window, \
+                patch.object(kernel, "veg_canopy", wraps=kernel.veg_canopy) as peaks:
+            items = veg.Vegetation(md).cell(KEY)
+        window.assert_called_once()
+        peaks.assert_called_once()
+        self.assertIs(peaks.call_args.args[0], md.cd.layers["canopy"].data)
+        self.assertEqual(np.count_nonzero(items.kind == veg.KIND_TREE), 2)
+
+    def test_high_latitude_ties_match_disc_max(self):
+        rng = np.random.default_rng(117)
+        data = rng.integers(0, 26, size=(37, 53), dtype=np.uint8)
+        data[:10] %= 4
+        data[10:20] %= 12
+        data[20:, :18] = 19
+        data[30, 37] = 255
+        rows, cols = (np.ones(n, bool) for n in data.shape)
+        cols[:2] = False
+        rows[-3:] = False
+        blocked = np.zeros_like(data, bool)
+        blocked[::4, ::2] = True
+        empty = np.zeros_like(blocked)
+        push = np.zeros((3,) + data.shape, np.float32)
+        k = veg._merc_k(69.)
+        hs, jj, ii = veg._canopy_kernel().veg_canopy(
+            data, None, cols, rows, blocked, empty, empty, empty, push, k, veg.BUSH_MIN_M, veg.TREE_MIN_M)
+        self.assertEqual(hs.dtype, np.float32)
+        self.assertEqual(jj.dtype, np.int64)
+        self.assertEqual(ii.dtype, np.int64)
+        self.assertEqual(hs[30, 37], np.float32((int(data[29:32, 36:39].sum()) - 255) / 9))
+        expected = np.zeros_like(blocked)
+        for lo, hi, r in ((1, 3, 1), (3, 8, 2), (8, 15, 3), (15, 255, 4)):
+            expected |= (hs >= lo) & (hs < hi) & (hs >= veg._shift_max(hs, round(r * k)))
+        actual = np.nonzero(expected & ~blocked & rows[:, None] & cols)
+        np.testing.assert_array_equal((jj, ii), actual)
+
+    def test_dimension_mismatch_rejected(self):
+        rows, cols = np.ones(2, bool), np.ones(4, bool)
+        h = np.zeros((2, 4), np.uint8)
+        empty = np.zeros_like(h, bool)
+        push = np.zeros((3, 4, 2), np.float32)
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            veg._canopy_kernel().veg_canopy(h, None, cols, rows, empty, empty, empty, empty, push, 1., 1., 3.)
+
+
 class VegetationTest(unittest.TestCase):
     def test_one_tree_per_free_crown(self):
         md = FakeMapData()

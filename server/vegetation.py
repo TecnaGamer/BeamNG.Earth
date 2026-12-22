@@ -430,6 +430,14 @@ def rs_tag(cells):
     return t[0] if t else ""
 
 
+@functools.cache
+def _canopy_kernel():
+    fast.require(703, "vegetation canopy")
+    if getattr(fast._ef, "VEG_CANOPY_ABI", None) != 1:
+        raise fast.NativeMissing(f"vegetation canopy needs VEG_CANOPY_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 class Vegetation:
     _AUTO = object()                    # (a folder argument not given: _folder's now)
 
@@ -748,18 +756,16 @@ class Vegetation:
         lc = cd.layers.get("landcover")
         if chm is None:
             return _empty()
-        h = np.where(chm.data == (chm.nodata if chm.nodata is not None else 255), 0, chm.data).astype(np.float32)
-        # pixel centres (EPSG:3857) of the CHM window, cut to the cell (the window may be larger)
-        n_r, n_c = h.shape
-        mx = chm.x0 + (np.arange(n_c) + 0.5) * chm.dx
-        my = chm.y0 - (np.arange(n_r) + 0.5) * chm.dy
+        # Pixel centres in EPSG:3857, clipped to the cell (the CHM window may be larger).
+        kernel = _canopy_kernel()
+        h = chm.data
         lon0, lat0, lon1, lat1 = cd.bounds
         ex0, ey0 = _to3857(lon0, lat0)
         ex1, ey1 = _to3857(lon1, lat1)
-        ci = (mx >= ex0) & (mx < ex1)
-        rj = (my > ey0) & (my <= ey1)
-        if not ci.any() or not rj.any():
+        window = kernel.veg_canopy_window(h, (chm.x0, chm.y0, chm.dx, chm.dy), (ex0, ey0, ex1, ey1))
+        if window is None:
             return _empty()
+        mx, my, ci, rj = window
         # the blocked pixels: buildings, roads, water (on the CHM grid, with the neighbours' features)
         blocked = np.zeros(h.shape, bool)
         road = np.zeros(h.shape, bool)
@@ -807,40 +813,14 @@ class Vegetation:
             self._short()
         # the rounded corners of curbless junctions (roadcorners.py): no tree, bush or rock on their asphalt
         _mask_corners(road_cells, (road, curb), chm, cd.bounds, getattr(self.surface, "urban", None), self.widths)
-        # smoothed heights (3 x 3 mean), then the local maxima by height band
-        p = np.pad(h, 1, mode="edge")
-        hs = sum(p[a:a + n_r, b:b + n_c] for a in range(3) for b in range(3)) / 9.0
-        tops = np.zeros(h.shape, bool)
-        k = _merc_k((lat0 + lat1) / 2)     # (the radii below in pixels at MERC_REF_LAT: scaled to the ground's)
-        for lo_m, hi_m, r in ((BUSH_MIN_M, TREE_MIN_M, 1), (TREE_MIN_M, 8.0, 2), (8.0, 15.0, 3), (15.0, 1e9, 4)):
-            band = (hs >= lo_m) & (hs < hi_m)
-            if band.any():
-                tops |= band & (hs >= _shift_max(hs, max(1, int(round(r * k)))))
-        tops &= ~blocked
-        tops[~rj, :] = False
-        tops[:, ~ci] = False
-        # street trees: a top over a road corridor (its crown overhangs the street) moves just out of it,
-        # onto the verge / sidewalk by the curb, unless that lands on a building, water or another road
-        tops &= ~deck                       # (over a deck: the crown of a tree below it, or none; not moved off it
-        blocked |= deck                     # onto the river or the bank under the deck, East Pratt Street 2026-10-31)
-        on_road = tops & road
-        tops &= ~road
-        rj_, ri_ = np.nonzero(on_road)
-        if len(rj_):
-            nc = np.rint(ri_ + push[0, rj_, ri_]).astype(np.int64)
-            nr = np.rint(rj_ + push[1, rj_, ri_]).astype(np.int64)
-            ok = (nc >= 0) & (nc < n_c) & (nr >= 0) & (nr < n_r)
-            ok[ok] &= ~blocked[nr[ok], nc[ok]] & ~curb[nr[ok], nc[ok]]
-            moved = np.zeros(h.shape, bool)
-            moved[nr[ok], nc[ok]] = True
-            moved[~rj, :] = False
-            moved[:, ~ci] = False
-            hs = hs.copy()
-            hs[nr[ok], nc[ok]] = np.maximum(hs[nr[ok], nc[ok]], hs[rj_[ok], ri_[ok]])     # keep its height
-            tops |= moved
+        # Edge-padded mean, height-band maxima and moves from the street onto its verge.
+        k = _merc_k((lat0 + lat1) / 2)
+        grid = np.ascontiguousarray(h, np.uint8 if h.dtype == np.uint8 else np.float32)
+        hs, jj, ii = kernel.veg_canopy(grid, chm.nodata, ci, rj, blocked, deck, road, curb, push,
+                                       k, BUSH_MIN_M, TREE_MIN_M)
+        blocked |= deck
         solid = blocked.copy()              # (buildings, water, decks: no mapped tree there, natural_trees)
         blocked |= road
-        jj, ii = np.nonzero(tops)
         # one top per crown (flat crowns had several); a crown's radius in pixels as at MERC_REF_LAT (chm.dx / k), and
         # equal heights (a canopy raster upsampled into flat plateaus) ranked by a hash of the global pixel, not by
         # position: the position order left the tops of a plateau on a regular lattice, rows seen from afar
