@@ -144,5 +144,53 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(seatiles.plan(f, 0.0, 0.0, lambda la, lo, s: np.zeros(np.shape(la), bool)), [])
 
 
+class LakePlanTest(unittest.TestCase):
+    class Frame:
+        """Simple planar probes, scalar-only reverse conversion for placement."""
+
+        def enu_to_geodetic(self, east, north, z):
+            return north, east, z
+
+        def geodetic_to_enu(self, lat, lon, level):
+            return lon, lat, float(level)
+
+    def test_sloped_water_and_negative_keys(self):
+        frame = self.Frame()
+
+        def sloped(n, e):
+            return 10. + (e + 256.) * 0.003 - (n - 256.) * 0.001
+
+        tiles = seatiles.plan_lakes(frame, -1., 1., sloped, lambda n, e: n * 0., radius=1.)
+        self.assertEqual([t.key for t in tiles], ["L512_-1_0_100"])
+        tile = tiles[0]
+        self.assertAlmostEqual(tile.z, 10.)
+        self.assertAlmostEqual(tile.nx, tile.x / seatiles.EARTH_R - 0.003)
+        self.assertAlmostEqual(tile.ny, tile.y / seatiles.EARTH_R + 0.001)
+
+    def test_empty_water_never_probes_ground(self):
+        def dry(n, e):
+            return np.full_like(n, np.nan)
+
+        tiles = seatiles.plan_lakes(self.Frame(), 0., 0., dry, lambda n, e: self.fail("dry"), radius=1.)
+        self.assertEqual(tiles, [])
+
+    def test_ground_projection_is_independent_of_water_probe(self):
+        def lake(lat, lon):
+            lat.fill(0.)
+            return np.full_like(lon, 2.)
+
+        def ground(lat, lon):
+            self.assertTrue((lat > 0.).all())
+            return np.full_like(lon, 4.)
+
+        tiles = seatiles.plan_lakes(geodesy.EnuFrame(50., 0.), 0., 0., lake, ground, radius=1.)
+        self.assertEqual(len(tiles), 1)
+
+    def test_bad_sample_count_is_rejected(self):
+        with self.assertRaises(ValueError):
+            seatiles.plan_lakes(self.Frame(), 0., 0., lambda n, e: np.ones(3),
+                                lambda n, e: np.zeros_like(e), radius=1.)
+
+
 if __name__ == "__main__":
     unittest.main()
