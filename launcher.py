@@ -3611,6 +3611,19 @@ def beammp_up(user_dir, build, args, launch=None):
     return proc
 
 
+def _sequence_kernel():
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "launcher session sequencing")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_SEQUENCE_ABI", None) != 1:
+        raise RuntimeError("launcher sessions need LAUNCH_SEQUENCE_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def run(args):
     import install
     title(f"BeamNG.Earth {install.version()}")
@@ -3693,73 +3706,34 @@ def run(args):
         except Exception as e:      # (never in the way of a start)
             row(t("launcher.label.sky"), f"not patched ({type(e).__name__}: {e})")
     extra =args.extra[1:] if args.extra[:1] == ["--"] else args.extra
-    port = served.args.port     # (earthd's parse: "--po 1" is its --port too, round 7 F5)
-    own_extra = list(extra)             # (the player's own server options; the cache folder below, again at a restart)
-    cache_given = served.args.cache_dir     # (the folder --clear-cache clears: earthd's parse, round 7 own pass)
-    if served.args.cache_dir is None:      # (the player gave none, in any form earthd takes)
-        try:
-            cache = cache_dir_arg(args.cache_dir)
-        except OSError as e:
-            problem(f"the download cache folder {args.cache_dir} cannot be made ({e}).",
-                    "Pick another folder (--cache-dir PATH), or --cache-dir default.")
-            sys.exit(1)
-        if cache:
-            extra = ["--cache-dir", cache] + extra
-            cache_given = cache
-            row(t("launcher.label.downloadCache"), cache)
-    if server_port_busy(port):
-        problem(f"another BeamNG.Earth world server is already running (port {port} is in use), maybe "
-                "left over from an earlier start.",
-                "Close its window (or end 'BeamNG.Earth' in the task manager), then start again.")
-        sys.exit(1)
+    kernel = _sequence_kernel()
+    port, own_extra, extra, cache_given = kernel.launch_session_options(
+        served.args, extra, args, cache_dir_arg, server_port_busy, problem, sys.exit, row, t)
     if getattr(args, "clear_cache", False):
         clear_cache(cache_given)
     log_path = os.path.join(data_dir(), "logs", "server.log")
-    starts = []
-    limiter = _srvrestart().Limiter()   # (its restarts so far go to each server: it refuses one past the limit)
+    sequence = kernel.LaunchSequence()
+    limiter = _srvrestart().Limiter()
 
-    def start():                # (again for the settings page's "Restart world server": the game runs then)
-        starts.append(True)
-        rel = pick.release() if pick is not None else None      # (decided at the first start; the same after it)
-        if len(starts) == 1:
-            if rel:
-                row(t("launcher.label.mapData"), f"Overture {rel} ({pick.why})")
-            return start_server(user_dir, extra, log_path, game_running=bool(running), restart_times=limiter.times,
-                                overture_release=rel, read=first_read)
-        return start_server(user_dir, restart_extra(own_extra, extra), log_path, game_running=True,
-                            restart_times=limiter.times, overture_release=rel)
+    def start():
+        # Restarts use the current saved cache and the same Overture release, with a fresh settings read.
+        return sequence.start(pick, user_dir, own_extra, extra, log_path, running, limiter, first_read,
+                              refresh=restart_extra, start=start_server, row=row, translate=t)
+
     server = RestartingServer(start, port, log_path, limiter=limiter)
     beammp = None
     patch_stop = threading.Event()
     patch_thread = None
     try:
-        row(t("launcher.label.worldServer"), t("launcher.server.starting"))
-        row(t("launcher.label.serverLog"), log_path)
-        row(t("launcher.label.telemetry"), "anonymous, no location: as chosen on the game's welcome page, nothing before that "
-            "(BNE_TELEMETRY=off turns it off)" if reports_on(served.args) else "off")
-        # The game starts as early as it can (GAME_FIRST): the world server starts beside it, while BeamMP and the game
-        # start (the mod connects to it when it listens, and retries until then; the game takes far longer to reach its
-        # menu). Waited for in turn, the server's start, BeamMP's and the game's added up to ten seconds of a start on a
-        # Windows PC (a player: "a week ago ... within 2 seconds it was asking what render ... now its closer to 10
-        # seconds", Discord 2026-11-12). BeamMP still before the game: its launcher puts BeamMP's mod in place before
-        # the game reads its mods. A server that cannot start is said as before; the game is then already open.
-        early = GAME_FIRST and not args.no_game and not running
-        followed = []
+        # When starting a game, let it load alongside the server. BeamMP goes first so its mod is present.
+        early, beammp = sequence.begin(
+            server, log_path, port, served.args, GAME_FIRST, args, running, user_dir, build, launch,
+            reports=reports_on, wait=server_up, multiplayer=beammp_up, row=row, translate=t)
 
-        def follow_server():            # (once: while start_game watches the start, or after it)
-            if not followed:
-                followed.append(True)
-                server_up(server, log_path, port, game_started=True)
-        if not early:
-            server_up(server, log_path, port, game_started=False)
-        try:
-            beammp = None if args.no_game else beammp_up(user_dir, build, args, launch)
-        except OSError as e:
-            # (multiplayer is optional: a damaged BeamMP launcher folder, WinError 1392 "the file or directory is
-            # corrupted and unreadable", stopped the app before the game started, GitHub #282)
-            row(t("launcher.label.multiplayer"), f"BeamMP not started ({e}); if this repeats, delete the BeamMP-Launcher folder in "
-                               "%LOCALAPPDATA% (BeamNG.Earth downloads it again)")
-            beammp = None
+        def follow_server():
+            # Wait once, during the game launch watch or as soon as it returns.
+            sequence.follow(server, log_path, port, server_up)
+
         if args.no_game:
             say()
             say(t("launcher.game.manualStart"))

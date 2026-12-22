@@ -1673,7 +1673,8 @@ class StartOrderTest(unittest.TestCase):
             def start_game(*a, meanwhile=None, **k):
                 order.append("game")
                 if watched and meanwhile:       # (the start watched: the server followed meanwhile, once)
-                    meanwhile()
+                    for _ in range(int(watched)):
+                        meanwhile()
                     order.append("watching")
             p("start_game", side_effect=start_game)
             p("wait_for_game", side_effect=lambda *a, **k: order.append("follow") or True)
@@ -1729,6 +1730,10 @@ class StartOrderTest(unittest.TestCase):
     def test_server_followed_while_the_start_is_watched(self):
         self.assertEqual(self.run_launcher(watched=True),
                          ["server spawned", "beammp", "game", "server waited", "watching", "follow"])
+
+    def test_repeated_game_watch_callbacks_wait_only_once(self):
+        order = self.run_launcher(watched=4)
+        self.assertEqual(order, ["server spawned", "beammp", "game", "server waited", "watching", "follow"])
 
     def test_off_waits_for_the_server_first(self):
         self.assertEqual(self.run_launcher(game_first=False),

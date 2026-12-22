@@ -152,6 +152,7 @@ mod gridinterp;
 mod dejunction;
 mod streetlabels;
 mod host;
+mod launchsequence;
 mod perfclean;
 mod membudget;
 mod mdhtml;
@@ -7429,6 +7430,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 306: genground::gg_fill_polys / gg_regions / gen_ground (the generated ground, BNE_GEN_GROUND: a block's 1 m base
     // colour from Sentinel-2 and the map's regions instead of a 1 m aerial photo; server/genground.py)
     genground::register(m)?;
+    launchsequence::register(m)?;
     host::register(m)?;
     netfetch::register(m)?;
     // 307: gen_ground(..., gr, gc): its sampling lattices on the global texel grid, the caller's square with a halo
