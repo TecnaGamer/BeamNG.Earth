@@ -88,6 +88,7 @@ ENTRANCES = {   # the entrance survey's extra places (2026-11-12, the user: "foc
 PLACES.update(ENTRANCES)
 TH_FULL = 6.8
 DUMP = False
+MOUTHS = False      # --mouths: every blocked mouth with what stands before it (_blocked_by)
 PROFILE = None      # --profile M: every built tunnel section within M m of the place printed sample by sample
 STEEP = 0.08
 UNTAGGED_CLASSES = {"motorway", "trunk", "primary", "secondary", "tertiary", "motorway_link", "trunk_link",
@@ -115,6 +116,10 @@ def main():
         global ENTRANCE
         ENTRANCE = False
         args.remove("--no-entrance")
+    if "--mouths" in args:
+        global MOUTHS
+        MOUTHS = True
+        args.remove("--mouths")
     if "--dump" in args:
         DUMP = True
         args.remove("--dump")
@@ -168,6 +173,41 @@ def _pits(roads, pid, cls, sxy, sz, ground_lines, raw_xy, ll):
             if deep > PIT_M:
                 out.append((round(deep, 1), pid[:14], cls, "road:" + gcls, ll(pt)))
     return out
+
+
+def _blocked_by(fid, spec_, p, ll, over, pts, zf, dd, graded_xy, raw_xy, subs, ground_lines):
+    """Print what stands before a blocked mouth (--mouths): the graded ground over the floor's line 3-15 m out, left,
+    middle and right; at its highest point the ground as graded and bare, and the roads and tunnel sections nearest."""
+    import numpy as np
+    rows = np.round(over.reshape(3, len(dd)), 1)
+    k = int(np.nanargmax(over))
+    q = np.asarray(pts, np.float64).reshape(-1, 2)[k]
+    print(f"MOUTH {fid} {spec_.cls} {ll(p)} floor {zf:.2f} half {spec_.width / 2:.1f}")
+    for name, r in zip(("left", "mid", "right"), rows):
+        print(f"   {name:5s} " + " ".join(f"{v:5.1f}" for v in r))
+    print(f"   highest at {ll(q)}: graded {float(graded_xy(q[None])[0]):.2f} bare {float(raw_xy(q[None])[0]):.2f}")
+    near = []
+    for gfid, gcls, hw, gl in ground_lines:
+        d = _line_dist(q, gl)
+        if d < 25.0:
+            near.append((d, f"ground {gcls} half {hw:.1f} {gfid[:16]}"))
+    for secs in subs.values():
+        for _n, f, sp, xy, z, is_open in secs:
+            d = _line_dist(q, xy)
+            if d < 25.0:
+                j = int(np.argmin(np.hypot(*(xy - q).T)))
+                near.append((d, f"{'open' if is_open else 'closed'} {sp.cls} half {sp.width / 2:.1f} floor "
+                                f"{float(z[j]):.2f} {f}"))
+    for d, what in sorted(near)[:8]:
+        print(f"     {d:5.1f} m  {what}")
+
+
+def _line_dist(q, xy):
+    """The distance (m) of point q from the line xy."""
+    import numpy as np
+    a, d = xy[:-1], np.diff(xy, axis=0)
+    t = np.clip(((q - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-9), 0.0, 1.0)
+    return float(np.hypot(*(a + t[:, None] * d - q).T).min())
 
 
 def scan(cache, lat, lon, R):
@@ -420,8 +460,17 @@ def scan(cache, lat, lon, R):
                 pts = np.concatenate([p - tin * d + nrm * o for o in (-hw * 0.7, 0.0, hw * 0.7) for d in dd[:, None]])
                 lines_z = np.concatenate([zf - slope * dd for _o in range(3)])
                 over = graded_xy(pts) - lines_z
+                # (not past the next covered section of the road: the ground over that one is no block)
+                ahead = [d for d in dd for q in subs[pid] if not q[5] and q[1] != fid
+                         and _line_dist(p - tin * d, q[3]) < 2.0]
+                if ahead:
+                    over = np.where(np.tile(dd, 3) >= min(ahead) - 1.0, np.nan, over)
+                    if np.isnan(over).all():
+                        continue
                 if float(np.nanmax(over)) > 1.0:
                     res["blocked"].append((round(float(np.nanmax(over)), 1), fid[:16], spec_.cls, ll(p)))
+                    if MOUTHS:
+                        _blocked_by(fid, spec_, p, ll, over, pts, zf, dd, graded_xy, raw_xy, subs, ground_lines)
                 zo = float(graded_xy((p - tin * 2.0)[None])[0])
                 step = zo - (zf - slope * 2.0)
                 if abs(step) > 0.5:

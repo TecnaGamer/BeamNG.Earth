@@ -83,10 +83,10 @@ event policy under [One-time setup](#one-time-setup), neither workflow runs on a
 ## Cost and limits
 
 - Estimates come from recent PR sizes, not measurements (prices read 2026-12-21). Per review: 90,000 input tokens at most
-  (counted first, or no paid call), 6,000 output tokens, one paid call. Only HTTP 429 (rate limit: refused before
+  (counted first, or no paid call), 16,000 output tokens (thinking and text together), one paid call. Only HTTP 429 (rate limit: refused before
   the model runs) is tried again, twice. Cost goes to the run's job summary.
 - **The only cap on the total is a $25 monthly spend limit on a dedicated Claude Console workspace** that owns the API
-  key: about 275 Sonnet reviews at the estimate, 100 at the caps. One contributor who pushes often, or opens many PRs,
+  key: about 70 Sonnet reviews at the caps (34¢ each), more for typical PRs. One contributor who pushes often, or opens many PRs,
   can use it up; then nobody gets a review, labels included, until it resets or is raised. To stop someone, block the
   account or use the switch below.
 - Nothing is cancelled to make room. Runs wait in line, up to
@@ -142,11 +142,12 @@ may still be billed. The sensitive-path flag has no switch: disable its workflow
 
 ## Not yet verified
 
-Neither workflow has run on GitHub; the gate, the posting step and the waiting rules were replayed locally with made-up
-events. To check: the event policy, and whether GitHub's default block still covers the other workflow files next to it;
+First live runs (2026-12-21): `sensitive-paths` labelled and commented on a PR. The first AI review (25,772 input tokens)
+used all of the old 6,000-token output cap on thinking and published nothing; the cap was raised to 16,000. The waiting
+rules were replayed locally with made-up events only. Still to check: the event policy, and whether GitHub's default block still covers the other workflow files next to it;
 that the token can read a user's permission (if not, no request runs and automatic runs fail), whether the job permissions
 are right, that the `ai-review` environment gives the key to a run started by an outsider's PR, how `queue: max` behaves,
-how the spend limit behaves when reached, when a running job sees a changed variable, and whether 6,000 output tokens are
+how the spend limit behaves when reached, when a running job sees a changed variable, and whether 16,000 output tokens are
 enough.
 
 ## Data sent to Anthropic

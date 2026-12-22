@@ -1169,6 +1169,22 @@ class OverTunnels(unittest.TestCase):
         np.testing.assert_array_equal(got, [True, True, False, False, False, True, False])
         self.assertIsNone(grading.Grader._over_tunnels(g, np.array([50.0]), np.array([30.0])))
 
+    def test_a_road_in_a_cut_beside_a_roofed_bore_keeps_its_lanes_clear(self):
+        """The strip kept over a roofed bore stops at the lanes of the road in a cut beside it (GitHub #1744), and
+        reaches as far as before where there is none, past its end and under a street over the tunnel."""
+        import threading
+        import types
+        roofed = np.array([[0.0, 0.0], [100.0, 0.0]])
+        g = types.SimpleNamespace(lock=threading.Lock(), covers={"a": [(roofed, 8.0)]})
+        cut = grading.Plan(np.array([[0.0, 9.0], [60.0, 9.0]]), np.array([4.0, 4.0]), 4.0, road_half=3.0)
+        street = grading.Plan(np.array([[45.0, -50.0], [45.0, 50.0]]), np.array([10.0, 10.0]), 4.0, road_half=3.0)
+        e = np.array([30.0, 30.0, 30.0, 80.0, 30.0, 45.0])
+        n = np.array([7.0, 6.0, 2.0, 7.0, -7.0, 7.0])
+        keep = grading.Grader._over_tunnels(g, e, n)
+        np.testing.assert_array_equal(keep, [True] * 6)
+        grading.Grader._clear_opens(g, keep, e, n, np.full(6, 10.0), grading.PlanPack([cut, street]))
+        np.testing.assert_array_equal(keep, [False, False, True, True, True, True])
+
 
 class OpenTunnelsOrderTest(unittest.TestCase):
     """_Planner.open_tunnels: one open section is in every cell its tunnel part reaches, each with its own copy's Spec
