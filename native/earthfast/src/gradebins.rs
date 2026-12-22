@@ -49,6 +49,9 @@ pub const OPEN_TUNNEL: u8 = 2;
 /// edge a road running beside it keeps its own ground, whatever the rank gap: a street along the top of a trench is
 /// on the ground beside it, not on the trench's floor. A road crossing it still eases onto it (the cross fade below)
 pub const TUNNEL: u8 = 4;
+/// m: two surfaces this far apart where one road crosses another are two levels (grading.LANE_UNDER_M): a tunnel's
+/// open section or trench below a crossing road does not take the crossing road's carriageway/shoulder core
+pub const LANE_UNDER_M: f64 = 2.45;
 /// the steepest a segment's line is carried on past its end (extrap): steeper than any road's grade; a steeper
 /// segment (a step held in a plan over a few cm) is carried on at this
 pub const EXTRAP_MAX_GRADE: f64 = 0.35;
@@ -155,6 +158,10 @@ pub struct Pt {
     hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hcar: bool, hdx: f64, hdy: f64,
     // (rank) that road is a tunnel's open section (OPEN_TUNNEL), a tunnel's section in the open, covered or not (TUNNEL)
     hopen: bool, htun: bool,
+    // (level) the highest surface of a road core (carriageway or shoulder, not a tunnel's open section or trench) holding
+    // the point, and the lowest surface of a tunnel's open section or trench holding it: a tunnel floor at another
+    // level below a road core gives way to that core (pair1, LANE_UNDER_M). hunder: the held road gave way there.
+    level: f64, tunz: f64, hunder: bool,
     // the highest rank of a plan leading onto a bridge (abut) whose carriageway holds the point within ARANK_NEAR_M of
     // its abutment, and that plan's height there: a road of no higher rank standing more than ARANK_DZ_M off it does
     // not hold its carriageway whole over it (finish)
@@ -170,6 +177,7 @@ impl Pt {
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
             hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, htun: false, arank: i64::MIN, az: f64::NAN,
+            level: f64::NEG_INFINITY, tunz: f64::INFINITY, hunder: false,
         }
     }
 
@@ -191,7 +199,7 @@ impl Pt {
         // the gyratory's pieces count as one road (GitHub #1374))
         let cut_off = self.arank >= self.hrank && (self.hid & LEG_ROAD_MASK) >= PIECES_RID
             && self.az - self.hz > ARANK_DZ_M && self.az - self.hz < ARANK_LEVEL_M;
-        if self.hcar && self.hrank > self.hrank2 && !cut_off && self.hrank <= RANK_HOLD_MAX {
+        if self.hcar && self.hrank > self.hrank2 && !cut_off && self.hrank <= RANK_HOLD_MAX && !self.hunder {
             self.hz + lift
         } else if self.den > 0.0 {
             self.beff + self.wmax * (self.num / self.den - self.beff + lift)
@@ -435,6 +443,17 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     // (hrank2, the highest rank of another road there, whatever order the plans come in: a road of the held one's
     // rank that is not the deeper one counts too, else two equal-ranked roads blended in one order and the first
     // held its carriageway whole over the other in the other, a seam between cells listing them apart; #776)
+    // (level) the surfaces a tunnel's open section or trench may not cut through: a road core (not a tunnel/trench)
+    // holding the point, and the lowest tunnel/trench surface reaching it (pair0's reach: its influence there)
+    if g.rk >= 0 && !g.abut && !past_wall0 {
+        if g.open || g.tun {
+            if target < st.tunz {
+                st.tunz = target;
+            }
+        } else if d <= hs0 && target > st.level {
+            st.level = target;
+        }
+    }
     let ranked = g.rk >= 0 && !g.abut && !past_wall0 && d - hs0 < p.rank_fade;
     if ranked && st.hid != g.rid && g.rk <= st.hrank && g.rk > st.hrank2 {
         st.hrank2 = g.rk;
@@ -508,6 +527,14 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     // (on a cutting's side the core ends at its wall; where the ground falls away there the road ends)
     let hs = if cwall.is_finite() { q.h.min(cwall) } else { q.h };
     let drop = cwall.is_finite() && !ctop.is_finite() && d > cwall;
+    // (level) a tunnel's open section or trench at another level below a road whose core holds the point gives way to
+    // that road's own ground: its floor or band does not cut through a crossing road's carriageway/shoulder core
+    if (g.open || g.tun) && st.level - target > LANE_UNDER_M {
+        if st.hid == g.rid {
+            st.hunder = true;
+        }
+        return;
+    }
     // a cutting's wall: the plan's weight on the segment's side (q.fill < 0: grading.fill_walls) where the ground stands over the
     // road there, beside the core, whatever the point's place along the segment or past its end: every pair of the run says the
     // same (a pair that stopped at wall_ahead past its end left the next segment's slope in front of the step, a sawtooth a
@@ -574,6 +601,12 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     };
     let rhe = if cwall.is_finite() && !g.steep { q.rh.min(cwall) } else { q.rh };
     yf *= smooth((d - rhe + over) / ramp);
+    // (level) a road's core (carriageway and shoulder) holds its own ground over a tunnel's open section or trench at
+    // another level below it: it neither gives way to it nor eases onto it there
+    let over_tunnel = g.rk >= 0 && !g.abut && !g.open && !g.tun && d <= hs && st.tunz < target - LANE_UNDER_M;
+    if over_tunnel {
+        yf = 0.0;
+    }
     // (a lower-ranked road gives way over a higher-ranked one's ground (grading.grade_rank): a built (paved / cobble)
     // road keeps its own ground where an unpaved dirt road or track runs beside it, and a built side road eases onto
     // a higher built one the same way. On the higher road's carriageway the lower one gives way whole; past its
@@ -584,7 +617,7 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     let mut tgt = target;
     let ranked = g.rk < RANK_BUILT || st.hrank - g.rk <= RANK_SIDE_MAX_DIFF;
     let side_ease = ranked || st.hopen;
-    if g.rk >= 0 && st.hrank > g.rk && side_ease && !g.abut && st.hid != g.rid {
+    if g.rk >= 0 && st.hrank > g.rk && side_ease && !g.abut && st.hid != g.rid && !over_tunnel {
         // (on the higher road's own carriageway its ground is held whole, whatever the height difference: a dirt path
         // 1-2 m lower beside the asphalt still left a dip in it. Past the painted edge the height fade decides: a road
         // far above or below is not on its ground)

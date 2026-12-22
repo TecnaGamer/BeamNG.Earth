@@ -166,7 +166,7 @@ def test_a_trench_s_floor_holds_its_surface_where_a_ramp_forks_from_it():
     assert np.isclose(z[3], 9.0, atol=0.01)         # (on the ramp's line: the ramp's)
 
 
-def test_a_trench_s_floor_gives_way_to_a_street_on_its_cover_however_deep_in_its_core():
+def test_a_tunnel_s_floor_gives_way_to_a_street_on_its_cover_however_deep_in_its_core():
     # (#229: held as any road, the trench's floor 6 m under a street beside it on its cover, their cores overlapping,
     # took the street's lanes where they lay deeper in the trench's wide core: a 7 to 14 m step at the Porte Maillot)
     trench = _plan(0.0, 4.0, 4.0, road_half=9.0, tunnel_section=True)
@@ -174,6 +174,24 @@ def test_a_trench_s_floor_gives_way_to_a_street_on_its_cover_however_deep_in_its
     z, share = _at([trench, street], [(50, 5.0), (50, 7.0), (50, -5.0)])
     assert np.allclose(z[:2], 10.0) and np.allclose(share[:2], 1.0)     # (the street's, over the trench's core)
     assert np.isclose(z[2], 4.0)                    # (the floor where no other road is)
+
+
+def test_an_open_tunnel_s_floor_gives_way_to_a_road_at_another_level():
+    # (Porte Maillot's f222a, Voie BF/17: a primary crossing the Peripherique's open section 2.65 m above its floor.
+    # The open section (PLAN_OPEN_TUNNEL) is a trench too: at another level (LANE_UNDER_M) its floor may not take a
+    # crossing road's carriageway. Its floor took the road's outer lane at 32.45, a 2.665 m pit: step_m 3.8)
+    x = np.linspace(0.0, 100.0, 21)
+    y = np.linspace(0.0, 100.0, 21)
+    for flag in ("open_tunnel", "tunnel_section"):
+        tun = grading.Plan(np.c_[x, np.zeros_like(x)], np.full(len(x), 32.45), 11.0, road_half=9.0)
+        tun.rank = 116
+        setattr(tun, flag, True)
+        road = grading.Plan(np.c_[np.full_like(y, 50.0), y], np.full(len(y), 35.1), 9.6, road_half=7.6)
+        road.rank = 112
+        # (the road's carriageway over the tunnel, its outer lane 6.6 m off its line; and the tunnel's floor beside it)
+        z, share = _at([tun, road], [(56.6, 10.0), (56.6, 20.0), (75.0, 2.0)])
+        assert np.allclose(z[:2], 35.1) and np.allclose(share[:2], 1.0)
+        assert np.isclose(z[2], 32.45) and np.isclose(share[2], 1.0)
 
 
 def test_a_trench_s_floor_holds_beside_its_line_not_round_past_its_ends():
