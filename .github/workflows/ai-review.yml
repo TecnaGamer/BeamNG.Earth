@@ -1,5 +1,6 @@
 # The copy that runs is the one on the repository's DEFAULT branch (main), also for PRs that target dev: since
-# 2025-12-08 pull_request_target always reads the workflow from there, and workflow_dispatch needs the file there.
+# 2025-12-08 pull_request_target always reads the workflow from there. workflow_dispatch needs the file there too, but
+# runs the copy on the branch chosen in the form; the environment's branch limit keeps the key from other branches.
 # Maintainer doc: docs/PR_REVIEW_AUTOMATION.md.
 #
 # A user with write or admin permission applies a label to a PR -> one Claude review of the PR head commit
@@ -56,15 +57,17 @@ on:
         type: boolean
         default: false
       force:
-        description: "Review even if this head commit was already reviewed with this model"
+        description: "Review even if this head commit was already reviewed against this base with this model"
         type: boolean
         default: false
 
 permissions: {}
 
 # Per PR, no automatic cancel: a second request for a PR waits until the first one has posted, so its gate sees that
-# review. Labels other than ours get a unique group. The one-review-at-a-time group for the whole repo is on the review
-# job, after the gate: a request from someone who may label but not start reviews cannot displace another PR's review.
+# review. This group is entered before the permission check: someone who may label but not start reviews can displace a
+# waiting request for the SAME PR (request it again). Labels other than ours get a unique group. The
+# one-review-at-a-time group for the whole repo is on the review job, after the gate, so such a request cannot displace
+# another PR's review.
 concurrency:
   group: >-
     ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'ai-review' ||
@@ -154,7 +157,7 @@ jobs:
           perm=$(gh api "repos/$REPO/collaborators/$SENDER/permission" --jq '.permission' 2>/dev/null || echo none)
           case "$perm" in admin|write) ;; *) stop not-write ;; esac
 
-          # 3. The PR: open, not a draft, still at the authorized head, not reviewed yet at this head and model.
+          # 3. The PR: open, not a draft, still at the authorized head, not reviewed yet at this head, base and model.
           gh api "repos/$REPO/pulls/$PR" > pr.json
           [ "$(jq -r '.state' pr.json)" = "open" ] || stop closed
           [ "$(jq -r '.draft' pr.json)" = "false" ] || stop draft
@@ -172,8 +175,9 @@ jobs:
                   | select(.user.login == "github-actions[bot]" and .user.type == "Bot" and ((.body // "") | startswith($p))) ]' \
             comments.pages > ours.json
           [ "$(jq 'length' ours.json)" -le 1 ] || { echo "::error::more than one review comment by our bot: fail closed"; exit 1; }
-          last=$(jq -r '((.[0].body // "") | split("\n") | .[0] // "") | (capture("sha=(?<s>[0-9a-f]{40}) model=(?<m>[a-z0-9-]+)")? // {}) | "\(.s // "") \(.m // "")"' ours.json)
-          if [ "$last" = "$HEAD_SHA $MODEL" ] && [ "$FORCE" != "true" ]; then stop already-reviewed; fi
+          # The first line of our comment names what was reviewed (the post job writes it).
+          if [ "$FORCE" != "true" ] && jq -e --arg id "$MARKER_PREFIX sha=$HEAD_SHA base=$BASE_REF model=$MODEL -->" \
+               '(.[0].body // "") | startswith($id)' ours.json > /dev/null; then stop already-reviewed; fi
 
           out run true; out reason ok
 
@@ -235,19 +239,17 @@ jobs:
           # and the list has a byte budget, so names a PR author chose cannot outgrow a job output or the prompt.
           jq --argjson perfile "$MAX_FILE_CHARS" --argjson total "$MAX_DIFF_BYTES" --argjson obytes "$MAX_OMITTED_BYTES" '
             def clean: tostring | gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u115f\u1160\u2800\u3164\uffa0\ufe00-\ufe0f\udb40\udd00-\udb40\uddef]"; "?") | if length > 200 then .[0:200] + "..." else . end;
-            # The path patterns of sensitive-paths.yml (its rules, minus new files, native/, vendored, binary, archive).
+            # The path patterns of sensitive-paths.yml (its rules, minus native/, vendored, binary, archive).
             def sensitive: [
               "^\\.github/workflows/",
               "(^|/)(\\.(claude|agents|codex|cursor|gemini|windsurf|clinerules|continue|roo|kiro|junie)(/|$)|(AGENTS|CLAUDE|GEMINI)[^/]*\\.md$|SKILL\\.md$|\\.mcp\\.json$|\\.(cursorrules|windsurfrules)$)",
-              "^\\.github/(copilot-instructions\\.md$|(instructions|prompts|agents|chatmodes|skills|hooks)/)",
+              "(^|/)\\.github/(copilot-instructions\\.md$|(instructions|prompts|agents|chatmodes|skills|hooks)/)",
               "^\\.github/(actions/|scripts/|dependabot\\.ya?ml$)|(^|/)CODEOWNERS$",
               "(^|/)(\\.(vscode|idea|devcontainer|githooks|husky)(/|$)|\\.envrc$|\\.pre-commit-config\\.yaml$)",
               "(^|/)\\.git(modules|attributes)$",
-              "^tools/gcpatch/",
-              "^tools/(build_(app|bootloader|native|host|weathersynth)|npyfirst|package|release_notes|mirror_mt_release)\\.py$",
+              "^tools/",
               "^server/(npyguard|revisit|revisitpack|jobtrace|cliffsettings|fast)\\.py$",
-              "^tools/(quality_gate|run_tests|run_lua_tests|check_locales|build_taginfo|snowground_build)\\.py$",
-              "^[^/]+\\.(py|sh|bat|cmd|ps1)$",
+              "^([^/]+|[^/]+/__init__)\\.(py|sh|bat|cmd|ps1)$",
               "^server/(selfupdate|updates|srvrestart|childenv)\\.py$",
               "^server/(addons|addonrun)\\.py$|^server/data/addons\\.json$",
               "(^|/)cdn\\.json$",
@@ -259,7 +261,7 @@ jobs:
               "(^|/)(requirements[^/]*\\.txt|constraints[^/]*\\.txt|pyproject\\.toml|setup\\.(py|cfg)|uv\\.lock|poetry\\.lock|Pipfile(\\.lock)?)$",
               "(^|/)(package(-lock)?\\.json|npm-shrinkwrap\\.json|yarn\\.lock|pnpm-lock\\.yaml|\\.npmrc)$",
               "(^|/)go\\.(mod|sum)$",
-              "^(tools/appimage/|docker/|hosting/|\\.dockerignore$)",
+              "^(docker/|hosting/|\\.dockerignore$)",
               "^(server/telemetry\\.py|native/serverlist/src/telemetry\\.rs)$"
             ];
             def prio: . as $n | if any(sensitive[]; . as $re | $n | test($re; "i")) then 0
@@ -289,7 +291,7 @@ jobs:
                 ($x | utf8bytelength + 1) as $size
                 | if .full or .b + $size > $obytes then .full = true else .l += [$x] | .b += $size end) | .l)
           ' files.json > packed.json
-          jq -r '.out' packed.json > diff.txt
+          jq -j '.out' packed.json > diff.txt
           total_files=$(jq '.changed_files' pr.json); sent_files=$(jq '.sent' packed.json); cut_files=$(jq '.cut' packed.json)
           # One environment string holds at most 128 KiB in the post job: never hand it more.
           omitted_b64=$(jq -c '.listed' packed.json | base64 -w0)
@@ -536,7 +538,7 @@ jobs:
                | "\n\n<details><summary>Files not sent to the model (\($unsent)) or cut (\($cut))</summary>\n\n" + .t
                  + (if .k < $n then "- ... and \($n - .k) more (list cut at the size limit)\n" else "" end) + "</details>"
              else "" end) as $omitted
-            | ("\($p) sha=\($sha) model=\($m) -->\n"
+            | ("\($p) sha=\($sha) base=\($base) model=\($m) -->\n"
                + "> **Automated review, not a verdict.** `\($m)` read commit `\($sha[0:9])` against `\($base)` as untrusted data (\($sent) of \($total) changed files sent, \($cut) of them cut)"
                + (if $unsent + $cut > 0 then ". **Not covered in full: \($unsent) not sent, \($cut) cut; see the list at the end.** It" else "; it" end)
                + " ran no code and can be wrong or misled. Maintainers decide; this does not replace the security read. Cost: \($c) cents (\($it) in / \($ot) out tokens). The model text below is shown as plain text. To review a newer commit, a maintainer re-applies `ai-review` (Sonnet 5.6) or `ai-review-deep` (Opus 5.6).\n\n") as $head

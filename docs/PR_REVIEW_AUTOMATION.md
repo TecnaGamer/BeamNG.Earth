@@ -2,24 +2,30 @@
 
 Two workflows help maintainers review pull requests. Neither approves, blocks or merges. The copy that runs is the one on
 the default branch (`main`), also for PRs that target `dev`: since 2025-12-08
-[`pull_request_target` reads it from there](https://github.blog/changelog/2025-11-07-actions-pull_request_target-and-environment-branch-protections-changes/),
-and `workflow_dispatch` needs the file there too. So a change to either file takes effect once it is on `main`.
+[`pull_request_target` reads it from there](https://github.blog/changelog/2025-11-07-actions-pull_request_target-and-environment-branch-protections-changes/).
+So a change to either file takes effect once it is on `main`. **Run workflow** also needs the file on `main`, but runs the
+copy on the branch chosen in its form: choose `main` (the environment below, once limited to `main`, refuses the key to
+any other branch).
 
 ## Sensitive paths (`sensitive-paths.yml`)
 
 - Runs when a PR (draft or not) is opened, reopened, pushed to, marked ready or moved to another base branch. No AI, no
   secrets.
 - Matches CI config, AI agent and editor files (in any folder), native code, binaries, archives, dependency lists, version
-  numbers, the CDN switch, self-update, add-ons, telemetry, install, launch and hosting files, and the scripts that
-  `release.yml` and `quality.yml` run. Upper and lower case count as the same. The list is fixed: new such scripts need a
-  rule here, and in the AI review's copy of the list.
+  numbers, the CDN switch, self-update, add-ons, telemetry, install, launch and hosting files, everything in `tools/`
+  (releases and their test gate run code from there) and the server modules the build scripts load. Upper and lower case
+  count as the same. The AI review has a copy of the list: change both.
 - Not matched: the rest of the server, the mod and the tests, though the release's test gate and smoke tests run them too.
 - On a match: the `sensitive-paths` label and one comment, edited in place. Otherwise silent. If a later push no longer
   matches, the label goes and the comment becomes a one-line note. A PR with more than 1,000 files is flagged as not
   checked, without reading its file list: the request quota is shared by the whole repository.
-- **No label is not proof of a clean PR.** It means "nothing found" only if the `sensitive paths` run for the PR's current
-  commit succeeded. When the check fails (API error, rate limit), it retries, then tries to add the label and a "did not
-  finish" comment, but those can fail too. Re-run a failed run from the Actions tab; nothing re-runs it by itself.
+- **No label is not proof of a clean PR.** It means "nothing found" only if the newest `sensitive paths` run, for the PR's
+  current commit and base branch, finished its scan. A run that finds the PR closed or changed also ends green, without a
+  result; a cancelled run or one out of time reports nothing.
+- When the check fails (API error, rate limit), it retries, then tries to add the label and a "did not finish" comment
+  (which replaces an earlier warning). Those can fail too, as they use the same request quota; if the PR cannot be read,
+  only the label is tried. Nothing re-runs it by itself: re-run the newest run from the Actions tab. Re-running an older
+  one cancels a newer check under way and checks nothing.
 
 ## AI review (`ai-review.yml`)
 
@@ -31,11 +37,12 @@ and `workflow_dispatch` needs the file there too. So a change to either file tak
 - Only a person (no app or bot) with write or admin permission can start it: apply a label (triage is not
   enough), or use **Run workflow** with the PR number, the full head commit SHA and, optionally, `deep` (Opus) or `force`.
 - The PR must be open, not a draft and still at that commit and base branch. A run is skipped, unless forced, only when
-  the comment now on the PR is for that commit and model: Sonnet, then Opus, then Sonnet again on one commit is three paid reviews. The label is then removed. One comment per PR, edited in place: "Automated review, not a verdict".
+  the comment now on the PR is for that commit, base branch and model: Sonnet, then Opus, then Sonnet again on one commit
+  is three paid reviews. The label is then removed. One comment per PR, edited in place: "Automated review, not a verdict".
 - Sent: title, author, branches, commit, the description (first 4,000 characters), file names and patches (40,000
   characters a file, 200,000 bytes in all, file headers included). Vendored crates, `server/data/`, files without a patch
-  and patches over budget are only named. The same prompt and PR content first go to the token-count endpoint. The model
-  sees nothing else of the repo and has no tools.
+  and patches over budget are only named (at most 12,000 bytes of names). The same
+  prompt and PR content first go to the token-count endpoint. The model sees nothing else of the repo and has no tools.
 - The comment's header counts the files not sent and the files cut at the per-file limit; the list at the end names them
   (up to 12,000 bytes, then a count). These numbers come from the workflow, not from the model.
 - A diff over the token limit gets no review and no comment: the reason is in the run's job summary.
@@ -52,8 +59,9 @@ and `workflow_dispatch` needs the file there too. So a change to either file tak
 
 - Estimates come from recent PR sizes, not measurements (prices read 2026-12-21). Per review: 90,000 input tokens at most
   (counted first, or no paid call), 6,000 output tokens, one paid call, no retry. Cost goes to the run's job summary.
-- One review runs at a time and one can wait; a third replaces the waiting one (request it again). Requests count only after
-  the permission check. Two requests for the same PR run one after the other.
+- One review runs at a time and one can wait; a third replaces the waiting one (request it again). This queue is
+  entered only after the permission check. Requests for the same PR also wait for each other, before that check: anyone who
+  can label can displace a waiting request for that PR.
 - The only monthly cap is a **$25 spend limit on a dedicated Claude Console workspace** that owns the API key.
 
 ## One-time setup

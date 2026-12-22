@@ -3,8 +3,8 @@
 # docs/PR_REVIEW_AUTOMATION.md.
 #
 # What it does: flags a PR that touches a sensitive path (workflows, native code, binaries, dependency
-# manifests and lockfiles, version gates, CDN switch, self-update, add-ons, installer/launcher scripts, the scripts
-# release.yml and quality.yml run, agent rules/hooks). It adds the label 'sensitive-paths' and keeps ONE comment,
+# manifests and lockfiles, version gates, CDN switch, self-update, add-ons, installer/launcher scripts, all of tools/,
+# agent rules/hooks). It adds the label 'sensitive-paths' and keeps ONE comment,
 # found by bot author AND a hidden marker, edited in place. No AI, no secrets.
 #
 # Silent when nothing matches: no comment and no note. Only when an EARLIER push matched (our comment
@@ -12,8 +12,8 @@
 # sensitive paths in the current head"), so a stale warning does not mislead, and the label is removed.
 #
 # When the check itself fails (API error, rate limit), the last step still tries to add the label and a "check did
-# not finish" comment, and the run is red. Both writes can fail too: no label means "nothing found" ONLY when this
-# workflow's run for the PR's current head succeeded. Re-run a failed one from the Actions tab.
+# not finish" comment, and the run is red. Both writes can fail too: no label means "nothing found" ONLY when the
+# newest run, for the PR's current head and base, finished its scan (a superseded run also ends green, without one).
 #
 # Why pull_request_target: a fork PR's pull_request token is read-only, so it cannot label or comment.
 # pull_request_target has a write token, so this workflow follows strict rules:
@@ -61,10 +61,12 @@ jobs:
       REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      # What this run is about: jq, on a fresh read of the PR. Another head or base has its own, newer run.
+      FRESH: '.state == "open" and .head.sha == env.HEAD_SHA and .base.ref == env.BASE_REF'
       LABEL: sensitive-paths
       MARKER: "<!-- bnge-sensitive-paths v1 -->"
       MAX_LISTED: "1000"     # PRs with more files are flagged as not checked (GitHub lists 3000 at most)
-      MAX_ROWS: "150"
       MAX_COMMENT_BYTES: "60000"
     steps:
       - name: List the PR's files (data only)
@@ -92,11 +94,10 @@ jobs:
             get files.pages --paginate "repos/$REPO/pulls/$PR/files?per_page=100"
             jq -s 'add // []' files.pages > files.json
           fi
-          # The list must belong to the event's head, before AND after the paginated read; a newer push has its
-          # own run (this one gets cancelled).
+          # The list must belong to the event's head and base, before AND after the paginated read.
           get now.json "repos/$REPO/pulls/$PR"
-          if [ "$(jq -r '.head.sha' now.json)" != "$HEAD_SHA" ] || [ "$(jq -r '.head.sha' pr.json)" != "$HEAD_SHA" ]; then
-            echo "stale=true" >> "$GITHUB_ENV"; echo "head moved since the event: the newer run decides"; exit 0
+          if ! jq -e "$FRESH" pr.json > /dev/null || ! jq -e "$FRESH" now.json > /dev/null; then
+            echo "stale=true" >> "$GITHUB_ENV"; echo "PR closed, or head or base changed since the event: the newer run decides"; exit 0
           fi
           echo "changed_files=$total listed=$(jq 'length' files.json)"
 
@@ -108,21 +109,18 @@ jobs:
           cd "$RUNNER_TEMP"
           cat > rules.jq <<'JQ'
           # Every path rule ignores case (.Claude/ is .claude/ on Windows and macOS). Most important first: the comment
-          # lists matches in this order. 'added': only a file new at that path. ai-review.yml ('sensitive') has the same
-          # patterns, except 'added', ^native/, vendored, binary and archive files: keep the two alike.
+          # lists matches in this order. ai-review.yml ('sensitive') has the same patterns, except ^native/, vendored,
+          # binary and archive files: keep the two alike.
           def rules: [
             {re: "^\\.github/workflows/", why: "CI workflow: runs on GitHub's runners with the repo token and secrets (release.yml signs and publishes releases)"},
             {re: "(^|/)(\\.(claude|agents|codex|cursor|gemini|windsurf|clinerules|continue|roo|kiro|junie)(/|$)|(AGENTS|CLAUDE|GEMINI)[^/]*\\.md$|SKILL\\.md$|\\.mcp\\.json$|\\.(cursorrules|windsurfrules)$)", why: "AI agent rules, hooks or skills: hooks run commands on maintainers' machines and rules steer the agents (prompt-injection surface)"},
-            {re: "^\\.github/(copilot-instructions\\.md$|(instructions|prompts|agents|chatmodes|skills|hooks)/)", why: "AI agent rules read from .github (prompt-injection surface)"},
+            {re: "(^|/)\\.github/(copilot-instructions\\.md$|(instructions|prompts|agents|chatmodes|skills|hooks)/)", why: "AI agent rules read from .github (prompt-injection surface)"},
             {re: "^\\.github/(actions/|scripts/|dependabot\\.ya?ml$)|(^|/)CODEOWNERS$", why: "CI or repository automation config"},
             {re: "(^|/)(\\.(vscode|idea|devcontainer|githooks|husky)(/|$)|\\.envrc$|\\.pre-commit-config\\.yaml$)", why: "editor, dev container or git hook config: can run commands on maintainers' machines"},
             {re: "(^|/)\\.git(modules|attributes)$", why: "git config: submodules pull in other repositories, attributes can hide a file's diff"},
-            {re: "^tools/gcpatch/", why: "game patch library: release.yml builds and runs it, and it is loaded into the game process"},
-            {re: "^tools/(build_(app|bootloader|native|host|weathersynth)|npyfirst|package|release_notes|mirror_mt_release)\\.py$", why: "build, packaging or release script: release.yml runs it or it makes shipped files"},
+            {re: "^tools/", why: "build, test, packaging and release tools, game patch library: release.yml and quality.yml run code from here, and it makes shipped files"},
             {re: "^server/(npyguard|revisit|revisitpack|jobtrace|cliffsettings|fast)\\.py$", why: "server module that the build scripts load: its code runs on the release runner"},
-            {re: "^tools/(quality_gate|run_tests|run_lua_tests|check_locales|build_taginfo|snowground_build)\\.py$", why: "test gate script: quality.yml runs it, also inside every release"},
-            {re: "^(tools/)?([^/]+|[^/]+/__init__)\\.py$", added: true, why: "new Python module beside the build scripts: one named like a library is imported in its place"},
-            {re: "^[^/]+\\.(py|sh|bat|cmd|ps1)$", why: "installer, launcher, game patcher or start script: runs on players' machines and can write into the game folder; package builds load some of them"},
+            {re: "^([^/]+|[^/]+/__init__)\\.(py|sh|bat|cmd|ps1)$", why: "installer, launcher, game patcher or start script, or a top-level Python package: runs on players' machines and can write into the game folder; package builds load some of them"},
             {re: "^server/(selfupdate|updates|srvrestart|childenv)\\.py$", why: "self-update, download or restart code: fetches, installs or starts code on players' machines"},
             {re: "^server/(addons|addonrun)\\.py$|^server/data/addons\\.json$", why: "add-ons: the list and the code that download, install and run third-party code on players' machines"},
             {re: "(^|/)cdn\\.json$", why: "CDN switch file: decides which hosts players download from"},
@@ -137,7 +135,7 @@ jobs:
             {re: "\\.(so(\\.[0-9.]+)?|pyd|py[coz]|exe|dll|dylib|node|whl|jar|msi|appimage|bin|a|lib|o|obj|wasm|com|scr|pkl|pickle)$", why: "binary file: opaque bytes that cannot be reviewed from the diff; native modules are loaded and run"},
             {re: "\\.(gz|zip|7z|tar|tgz|xz|zst|bz2)$", why: "compressed file: contents hidden from the diff and parsed at runtime"},
             {re: "^native/[^/]+/vendor/", why: "vendored third-party source (supply chain): compiled into shipped binaries"},
-            {re: "^(tools/appimage/|docker/|hosting/|\\.dockerignore$)", why: "packaging, container or hosting config (deploys, servers)"},
+            {re: "^(docker/|hosting/|\\.dockerignore$)", why: "container or hosting config (deploys, servers)"},
             {re: "^(server/telemetry\\.py|native/serverlist/src/telemetry\\.rs)$", why: "telemetry: what leaves players' machines (privacy)"},
             {re: "^native/", why: "native Rust code: compiled into the shipped modules that a maintainer rebuilds; read in full (memory safety, determinism)"}
           ];
@@ -150,9 +148,8 @@ jobs:
           (rules | to_entries) as $rules
           | [ .[] as $f
             | [$f.filename, ($f.previous_filename // empty)] as $names
-            | ($f.status | IN("added", "renamed", "copied")) as $new
             | [ $rules[] | .key as $k | .value as $r
-                | select(if $r.added then $new and ($f.filename | test($r.re; "i")) else any($names[]; test($r.re; "i")) end)
+                | select(any($names[]; test($r.re; "i")))
                 | {k: $k, why: $r.why} ] as $hits
             | ( [ $hits[].why ]
               + [ patch_rules[] as $p | select(any($names[]; test($p.file; "i"))) | select(($f.patch // "") | test($p.re)) | $p.why ]
@@ -184,45 +181,43 @@ jobs:
           flag=0; { [ "$n" -gt 0 ] || [ "$total" -gt "$listed" ]; } && flag=1
           echo "flag=$flag" >> "$GITHUB_ENV"
           # File names are untrusted text: no control, format (bidi, zero-width, tag) or blank-looking characters, no
-          # backticks (they would end the code span), at most 300 characters each; the whole body at most
-          # MAX_COMMENT_BYTES. What was NOT checked and the count per reason come before the list, so that many
-          # matches cannot push them out.
-          jq -r --arg marker "$MARKER" --arg sha "$HEAD_SHA" --argjson total "$total" --argjson listed "$listed" \
-                --argjson max "$MAX_ROWS" --argjson bytes "$MAX_COMMENT_BYTES" --argjson flag "$flag" '
+          # backticks (they would end the code span), at most 300 characters each. What was NOT checked and the count
+          # per reason come first, then whole rows until MAX_COMMENT_BYTES: finished Markdown is never cut.
+          jq -r --arg marker "$MARKER" --argjson total "$total" --argjson listed "$listed" \
+                --argjson bytes "$MAX_COMMENT_BYTES" --argjson flag "$flag" '
             def clean: tostring | gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u115f\u1160\u2800\u3164\uffa0\ufe00-\ufe0f\udb40\udd00-\udb40\uddef]"; "?")
                        | gsub("`"; "'"'"'")
                        | if length > 300 then .[0:300] + "..." else . end;
-            def bytecap($n): if utf8bytelength <= $n then .
-                             else until(utf8bytelength <= ($n - 100); .[0:((length * 9 / 10) | floor)])
-                                  + "\n\n[... comment cut at the size limit ...]" end;
             . as $m
             | ($m | length) as $n
+            | "`\(env.HEAD_SHA[0:9])` against `\(env.BASE_REF | clean)`" as $at
             | if $flag == 0 then
                 # Only used to replace an earlier warning of ours; never posted as a new comment.
-                "\($marker)\nNo sensitive paths in the current head `\($sha[0:9])` (an earlier check of this PR warned; the label was removed)."
+                "\($marker)\nNo sensitive paths in the current head \($at) (an earlier check of this PR warned; the label was removed)."
               else
-                [ $marker,
+                ([ $marker,
                   (if $total > $listed then
                      "**\($total) files changed, \($listed) of them read: the other \($total - $listed) were NOT checked.** Read the full diff by hand.\n"
                    else empty end),
                   (if $n == 0 then
-                     "### Sensitive paths: not fully checked\n\nNo sensitive path among the files that were read, but not all were (below). Head `\($sha[0:9])`."
+                     "### Sensitive paths: not fully checked\n\nNo sensitive path among the files that were read, but not all were (above). Head \($at)."
                    else
-                     "### Sensitive paths touched (\($n) file\(if $n == 1 then "" else "s" end))\n\nAutomated path check, no AI. These files need the maintainers'"'"' full security read before anything from this PR is run, built or merged. Checked at head `\($sha[0:9])`.\n\n"
+                     "### Sensitive paths touched (\($n) file\(if $n == 1 then "" else "s" end))\n\nAutomated path check, no AI. These files need the maintainers'"'"' full security read before anything from this PR is run, built or merged. Checked at head \($at).\n\n"
                      + (if $n > 20 then
                           "Matches per reason (a file can have several):\n"
                           + ([ $m[].why[] ] | group_by(.) | sort_by(-length) | map("- \(length): \(.[0])") | join("\n")) + "\n\nFiles, most important first:\n"
                         else "" end)
-                     + ([ $m[0:$max][]
-                          | "- `\(.file | clean)`"
-                            + (if .prev then " (renamed from `\(.prev | clean)`)" else "" end)
-                            + (if .status == "removed" then " (deleted)" else "" end)
-                            + ": " + (.why | join("; ")) ] | join("\n"))
-                     + (if $n > $max then "\n- ... and \($n - $max) more matched files (list cut at \($max))." else "" end)
                    end)
-                ] | join("\n")
+                ] | join("\n")) as $head
+                | reduce ($m[] | "- `\(.file | clean)`"
+                                 + (if .prev then " (renamed from `\(.prev | clean)`)" else "" end)
+                                 + (if .status == "removed" then " (deleted)" else "" end)
+                                 + ": " + (.why | join("; ")) + "\n") as $row
+                    ({t: $head, b: ($head | utf8bytelength + 200), k: 0, full: false};   # 200: the last line
+                     ($row | utf8bytelength) as $size
+                     | if .full or .b + $size > $bytes then .full = true else .t += $row | .b += $size | .k += 1 end)
+                | .t + (if .k < $n then "- ... and \($n - .k) more matched files (list cut at the size limit)." else "" end)
               end
-            | bytecap($bytes)
           ' matches.json > body.md
           size=$(wc -c < body.md)
           [ "$size" -le "$MAX_COMMENT_BYTES" ] || { echo "comment is $size bytes, over the limit: not posting"; exit 1; }
@@ -265,11 +260,11 @@ jobs:
             echo "::error::could not remove the label"; head -c 500 del.err; return 1
           }
 
-          # Fresh read right before the writes: still open, still at the event's head; labels as they are now.
+          # Fresh read right before the writes: still open, still at the event's head and base; labels as they are now.
           # (Check and write are separate requests: this narrows the window, it does not close it.)
           get current.json "repos/$REPO/pulls/$PR"
-          if ! jq -e --arg sha "$HEAD_SHA" '.state == "open" and .head.sha == $sha' current.json > /dev/null; then
-            echo "stale=true" >> "$GITHUB_ENV"; echo "PR closed or at a newer head: no updates"; exit 0
+          if ! jq -e "$FRESH" current.json > /dev/null; then
+            echo "stale=true" >> "$GITHUB_ENV"; echo "PR closed, or at a newer head or base: no updates"; exit 0
           fi
           has_label=$(jq --arg l "$LABEL" '[.labels[]?.name] | index($l) != null' current.json)
           if [ "$flag" -eq 1 ]; then
@@ -314,14 +309,16 @@ jobs:
             done
             return 1
           }
-          # A closed PR or a newer head needs no warning from this run; when even that read fails, warn.
-          if try state.json "repos/$REPO/pulls/$PR" \
-             && ! jq -e --arg sha "$HEAD_SHA" '.state == "open" and .head.sha == $sha' state.json > /dev/null; then
-            echo "PR closed or at a newer head: nothing to flag"; exit 0
+          # A closed PR or a newer head or base needs no warning from this run. When that read fails too, only the label
+          # is tried (too many labels are harmless); the comment is for a PR known to be at this head and base.
+          known=0; if try state.json "repos/$REPO/pulls/$PR"; then known=1; fi
+          if [ "$known" -eq 1 ] && ! jq -e "$FRESH" state.json > /dev/null; then
+            echo "PR closed, or at a newer head or base: nothing to flag"; exit 0
           fi
           jq -n --arg l "$LABEL" '{labels: [$l]}' > label.json
           if try /dev/null -X POST "repos/$REPO/issues/$PR/labels" --input label.json; then echo "labelled as not checked"
           else echo "::error::could not add the label: this PR is NOT checked and NOT flagged"; fi
+          [ "$known" -eq 1 ] || { echo "could not read the PR: no comment"; exit 0; }
           jq -n --arg m "$MARKER" --arg s "${HEAD_SHA:0:9}" \
             '{body: "\($m)\n### Sensitive paths: the check did not finish\n\nHead `\($s)` was not checked (an error in the workflow run). Treat this PR as touching sensitive paths until a re-run of the failed job succeeds."}' > failed.json
           if try c.pages --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
