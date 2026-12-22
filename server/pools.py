@@ -36,6 +36,15 @@ GATE_SLOT_S = 120.0
 DRAIN_BLOCK_S = 600.0
 
 
+@functools.cache
+def _queue_kernel():
+    import fast
+    fast.require(703, "worker queue coordination")
+    if getattr(fast._ef, "POOL_QUEUE_ABI", None) != 1:
+        raise fast.NativeMissing(f"worker queue coordination needs POOL_QUEUE_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def tasks_per_child_kw(n):
     """RespawningPool's tasks_per_child=n (its processes replaced by fresh ones after n jobs each, the queue kept; the
     lean memory tiers' road process, budget.tasks_per_child) as keyword arguments; {} for 0.
@@ -179,32 +188,8 @@ def result_running(fut, timeout, waited=None, abandon=None, pool=None, what=None
     says why it was given up on. what: the job in the one warning that says it is waited for on ("road tile 3_4")."""
     if v2host.active() is not None:
         return _result_running_v2(fut, timeout, waited, abandon, pool, what)
-    t0 = time.perf_counter()
-    while not fut.running() and not fut.done():
-        if abandon is not None and abandon() and fut.cancel():
-            raise Abandoned()
-        try:
-            return fut.result(timeout=QUEUED_POLL_S)
-        except concurrent.futures.TimeoutError:
-            continue
-    if waited is not None:          # (the caller's log: its time in the queue)
-        waited.append(time.perf_counter() - t0)
-    if timeout is None or pool is None or not hasattr(pool, "overdue"):
-        return fut.result(timeout=timeout)
-    t_run = time.monotonic()
-    while True:                     # (woken every CPU_SAMPLE_S at most: the pool's CPU sampled, rate-limited per pool)
-        ran = time.monotonic() - t_run
-        try:
-            return fut.result(timeout=max(0.01, min(pool.cpu.every, timeout - ran) if ran < timeout
-                                          else pool.cpu.every))
-        except concurrent.futures.TimeoutError:
-            if fut.done():          # (done since: its own value or exception, the job's TimeoutError raised in its
-                return fut.result()     # worker too; a wait that ran out just as it finished is not a hung job)
-        now = time.monotonic()
-        pool.cpu_sample(now)
-        why = pool.overdue(now - t_run, timeout, now, fut, what)
-        if why:
-            raise concurrent.futures.TimeoutError(why)
+    return _queue_kernel().queue_wait(sys.modules[__name__], fut, timeout, waited, abandon, pool, what,
+                                      time.perf_counter(), False)
 
 
 V2_POLL_S = 0.05        # s between the looks of result_running under BNE_V2_HOST (abandon, the job's cancel flag)
@@ -218,36 +203,8 @@ def _result_running_v2(fut, timeout, waited, abandon, pool, what):
     the teleport to Fells Point, whose first graded block waited 61 s for one of them). abandon() as before: while fut
     is queued (a running job of a place left ends by itself: SlotPool preempts it, its future raises Abandoned)."""
     t0 = time.perf_counter()
-    t_run = None
     with v2host.blocked():
-        while True:
-            if v2host.cancelled():
-                fut.cancel()
-                raise Abandoned()
-            if t_run is None and abandon is not None and not fut.running() and abandon() and fut.cancel():
-                raise Abandoned()
-            try:
-                return fut.result(timeout=V2_POLL_S)
-            except concurrent.futures.TimeoutError:
-                pass
-            if t_run is None and (fut.running() or fut.done()):
-                t_run = time.monotonic()
-                if waited is not None:
-                    waited.append(time.perf_counter() - t0)
-            if timeout is None or t_run is None:
-                continue
-            ran = time.monotonic() - t_run
-            if pool is None or not hasattr(pool, "overdue"):
-                if ran >= timeout:
-                    raise concurrent.futures.TimeoutError()
-                continue
-            if ran < timeout:
-                continue
-            now = time.monotonic()
-            pool.cpu_sample(now)
-            why = pool.overdue(ran, timeout, now, fut, what)
-            if why:
-                raise concurrent.futures.TimeoutError(why)
+        return _queue_kernel().queue_wait(sys.modules[__name__], fut, timeout, waited, abandon, pool, what, t0, True)
 
 
 def proc_name(name):
@@ -727,6 +684,7 @@ class RespawningPool:
         self._state = RUNNING       # RUNNING; DRAINING (shutdown asked: no new job, its waiting ones still handed
         #                             over); SHUT (nothing waits or is on its way: the last executor shut down)
         self._burst = bool(burst)
+        _queue_kernel()             # validate completion delivery before any jobs can be admitted
         ex = self._make()
         self._cell = _Cell(ex)      # the executor in use (rule 8)
         self._old = []              # replaced executors (_Cell) not settled yet
@@ -1215,14 +1173,8 @@ class RespawningPool:
             if job.gen:
                 self._gen_active -= 1
             self._cv.notify_all()
-        outer = job.outer
-        if inner.cancelled():               # (a recycle / a broken pool's shutdown cancelled it in the executor)
-            outer.set_exception(BrokenProcessPool(f"{self.name} job cancelled with its pool") if job.gen
-                                else concurrent.futures.CancelledError())
-        elif inner.exception() is not None:
-            outer.set_exception(inner.exception())
-        else:
-            outer.set_result(inner.result())
+        # Completing the future may run its caller's callbacks. Always outside _L.
+        _queue_kernel().queue_complete(sys.modules[__name__], inner, job.outer, self.name if job.gen else None)
 
     def submit_low(self, fn, *args, **kwargs):
         """submit for work that may wait for the rest (the road processes' trees beside their road tiles: first come
@@ -1285,12 +1237,7 @@ class RespawningPool:
         with self._low_cv:
             self._low_active -= 1
             self._low_cv.notify()
-        if inner.cancelled():
-            outer.set_exception(concurrent.futures.CancelledError())
-        elif inner.exception() is not None:
-            outer.set_exception(inner.exception())
-        else:
-            outer.set_result(inner.result())
+        _queue_kernel().queue_complete(sys.modules[__name__], inner, outer, None)
 
     def _renew(self, cell, now, after):
         """(under _L) cell's executor is broken (or poisoned): a new one in use unless one was made meanwhile; the cell
@@ -1992,28 +1939,7 @@ class SlotPool:
             fut = slot.submit(fn, *args, **kwargs)
             if jt is not None:
                 jobtrace.dispatched(jt, slot)   # (BNGE_JOBTRACE: the slot's worker pid, read only)
-            if self.sched is None:          # (no place to leave: the job's own result, waited for)
-                return fut.result()
-            while True:
-                try:
-                    return fut.result(timeout=SLOT_POLL_S)
-                except concurrent.futures.TimeoutError:
-                    pass
-                if not v2host.cancelled():
-                    continue
-                try:                        # (its place left: its own cancel checks first)
-                    return fut.result(timeout=PREEMPT_GRACE_S)
-                except concurrent.futures.TimeoutError:
-                    pass
-                self.preempts += 1
-                log.info("%s: a job of a place left (%s) still running %.1f s after: its process restarted (%d so far)",
-                         self.name, getattr(fn, "__name__", "job"), PREEMPT_GRACE_S, self.preempts)
-                slot.recycle("preempted: a job of a place left", force=True)
-                try:                        # (its new process started now, not by the next job)
-                    slot.submit(os.getpid)
-                except Exception:
-                    pass
-                raise Abandoned()
+            return _queue_kernel().queue_slot(sys.modules[__name__], self, slot, fut, fn)
         except BaseException as e:          # (the job's own exception, as raised: jex for its trace's finish)
             jex = type(e)
             raise
@@ -2029,27 +1955,18 @@ class SlotPool:
         return self.slots[w[0]] if w else None
 
     def cpu_sample(self, now=None):
-        return any([p.cpu_sample(now) for p in self.slots])
+        return _queue_kernel().queue_sample(self.slots, now)
 
     def overdue(self, ran_s, limit_s, now=None, fut=None, what=None):
         """RespawningPool.overdue of the process fut runs in (all of them when not known)."""
-        slot = self._slot_of(fut)
-        if slot is not None:
-            return slot.overdue(ran_s, limit_s, now, None, what)
-        for p in self.slots:
-            why = p.overdue(ran_s, limit_s, now, None, what)
-            if not why:
-                return ""
-        return why if self.slots else ""
+        return _queue_kernel().queue_overdue(self, ran_s, limit_s, now, fut, what)
 
     def recycle(self, why, force=False, fut=None):
-        return any([p.recycle(why, force, fut) for p in self.slots])
+        return _queue_kernel().queue_recycle(self.slots, why, force, fut)
 
     def rotate(self, why, now=None, cell=None, no_backlog=False):
         """Every slot rotated (cell: a slot's executor sampled, memwatch's members: that slot alone)."""
-        if cell is not None:
-            return any([p.rotate(why, now, cell=cell, no_backlog=no_backlog) for p in self.slots if p._cell is cell])
-        return any([p.rotate(why, now, no_backlog=no_backlog) for p in self.slots])
+        return _queue_kernel().queue_rotate(self.slots, why, now, cell, no_backlog)
 
     def worker_mb(self):
         out = {}
