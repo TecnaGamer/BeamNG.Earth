@@ -183,6 +183,55 @@ class HorizonMathTest(unittest.TestCase):
 
 
 class HorizonGridTest(unittest.TestCase):
+    def test_wrapped_mosaic_retains_both_columns_and_reads_one_cached_tile(self):
+        from types import SimpleNamespace
+        calls, cache = [], {}
+        tile = np.arange(64 * 64, dtype=np.float32).reshape(64, 64)[::-1].T
+
+        def block_max(*key):
+            calls.append(key)
+            return tile
+
+        dem = SimpleNamespace(tiles=calls.append, block_max=block_max)
+        frame = g.EnuFrame(0., 179.95)
+        first = ff.horizon_grid(frame, dem, ff.level_size(10), zoom=0, cache=cache)
+        again = ff.horizon_grid(frame, dem, ff.level_size(10), zoom=0, cache=cache)
+        self.assertEqual(calls, [[(0, 0, 0), (0, 0, 0)], (0, 0, 0, 8)])
+        self.assertIs(cache[(0, 0, 0, 8)], tile)
+        self.assertEqual(first.merc[:3], (6, 0, 0))
+        np.testing.assert_array_equal(first.merc[3], np.hstack([tile, tile]))
+        np.testing.assert_array_equal(first.base, again.base)
+
+    def test_partial_dem_failure_keeps_completed_blocks(self):
+        from types import SimpleNamespace
+        calls, cache = [], {}
+
+        def block_max(*key):
+            calls.append(key)
+            if len(calls) == 2:
+                raise OSError("fixture")
+            return np.zeros((64, 64), np.float32)
+
+        with self.assertRaisesRegex(OSError, "fixture"):
+            ff.horizon_grid(FRAME, SimpleNamespace(block_max=block_max), ff.level_size(10), cache=cache)
+        self.assertEqual(list(cache), calls[:1])
+        self.assertEqual(len(calls), 2)
+
+    def test_pyramid_borrows_strided_base_and_keeps_nan(self):
+        a = np.arange(32 * 32, dtype=np.float64).reshape(32, 32)[::-1].T
+        a[2, 0] = np.nan
+        grid = ff.HorizonGrid(ff.level_size(10), a)
+        self.assertIs(grid.base, a)
+        self.assertTrue(math.isnan(grid.levels[7][1, 0]))
+        self.assertEqual(grid.levels[7][0, 0], float(a[:2, :2].max()))
+
+    def test_stale_horizon_binding_is_rejected(self):
+        import fast
+        from unittest.mock import patch
+        with patch.object(fast._ef, "FAR_HORIZON_ABI", 0):
+            with self.assertRaisesRegex(fast.NativeMissing, "FAR_HORIZON_ABI"):
+                ff.HorizonGrid(ff.level_size(10), np.zeros((32, 32)))
+
     def test_pyramid_lookup(self):
         n = 32                                          # one L10 node per side: half = 262 km / 2 ... 2 nodes
         half = n * ff.level_size(ff.HORIZON_GRID_LEVEL) / 2
