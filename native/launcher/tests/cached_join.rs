@@ -65,13 +65,18 @@ impl Drop for Server {
 }
 
 fn launch(root: &Path) -> (Server, u16, String) {
+    configured(root, |cmd| {
+        cmd.env("BNGE_PINNED_DEM", root.join("dem"));
+    })
+}
+
+fn configured(root: &Path, configure: impl FnOnce(&mut Command)) -> (Server, u16, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_earth-launcher"));
     cmd.current_dir(root)
         .env_clear()
         .env("HOME", root)
         .env("USERPROFILE", root)
         .env("LOCALAPPDATA", root)
-        .env("BNGE_PINNED_DEM", root.join("dem"))
         .env("BNE_DEM_ZOOM", "14")
         .env("BNE_TELEMETRY", "off")
         .args([
@@ -100,6 +105,7 @@ fn launch(root: &Path) -> (Server, u16, String) {
         .stdout(Stdio::piped());
     #[cfg(windows)]
     cmd.env("SystemRoot", env::var_os("SystemRoot").unwrap());
+    configure(&mut cmd);
     let mut server = Server(cmd.spawn().unwrap());
     let stdout = server.0.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
@@ -603,5 +609,54 @@ fn pose_and_terrain_commit_adopt_only_the_drivers_pending_frames() {
         assert!(paths.iter().all(|p| p.is_file()));
         release(&mut driver, ticket, &paths);
     }
+    stop(&mut server);
+}
+
+#[test]
+fn offline_switch_uses_the_installed_pack_and_freezes_the_filter() {
+    let scratch = fixture();
+    let cache = scratch.0.join("cache");
+    let selected = cache.join("dem/decoded/v5m3/f858b3afb604ec39/g1bn");
+    fs::create_dir_all(selected.parent().unwrap()).unwrap();
+    fs::rename(scratch.0.join("dem"), &selected).unwrap();
+    let switch = cache.join("cdn/cdn.json");
+    fs::create_dir_all(switch.parent().unwrap()).unwrap();
+    fs::write(
+        &switch,
+        br#"{"dem":{"bngmt":{"enabled":true,"release":" 0.0.13 "}}}"#,
+    )
+    .unwrap();
+    let (mut server, port, sid) = configured(&scratch.0, |cmd| {
+        cmd.env("BNE_LIDARBC", "1").env("BNE_HRDEM_NEAR", "1");
+    });
+    // Changing the offline switch during play cannot change the identity
+    // of the terrain or ground workers that already own this session.
+    fs::write(
+        &switch,
+        br#"{"dem":{"bngmt":{"enabled":true,"release":"0.0.14"}}}"#,
+    )
+    .unwrap();
+    let mut player = connect(port);
+    hello(&mut player, &sid);
+    let ready = prepare(&mut player, 7, "", 0., "anchor_ready");
+    assert_eq!(ready["groundZ"], 1500.);
+    let file = scratch.0.join("game").join(
+        ready["terrain"]["ter"]
+            .as_str()
+            .unwrap()
+            .trim_start_matches('/'),
+    );
+    let mut digest = Sha256::new();
+    std::io::copy(&mut fs::File::open(file).unwrap(), &mut digest).unwrap();
+    assert_eq!(
+        format!("{:x}", digest.finalize()),
+        "6077ccafc6c43d3fa4fdfea363ec1f19fbbc1e7e8908f147784cffb67b0cde6a"
+    );
+    commit(&mut player, 1);
+    send(
+        &mut player,
+        json!({"type":"ground","id":8,"anchorId":1,"pts":[0,0]}),
+    );
+    assert_eq!(receive(&mut player, "ground_result")["z"], json!([1500.]));
     stop(&mut server);
 }

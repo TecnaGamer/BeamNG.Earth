@@ -100,8 +100,8 @@ fn main() -> ExitCode {
             };
             let _performance = player::prepare(&plan, &mut vars);
             #[cfg(feature = "cached-world")]
-            if let Some(root) = env::var_os("BNGE_PINNED_DEM") {
-                return match cached_world::run(&plan, &_performance, &PathBuf::from(root)) {
+            if env::var_os("BNGE_PINNED_DEM").is_some() || cached_world::validate(&plan).is_ok() {
+                return match cached_world::run(&plan, &_performance) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {
                         eprintln!("{program}: cached world: {e}");

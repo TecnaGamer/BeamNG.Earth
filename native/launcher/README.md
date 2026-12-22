@@ -21,7 +21,20 @@ Run the process test from the repository root. It creates synthetic cache files,
 cargo test --locked --manifest-path native/launcher/Cargo.toml --features cached-world --test cached_join
 ```
 
-To exercise a local mirror, select the directory immediately above the zoom folders for one release and filter combination. Keep sessions that require the endpoint answer ledger on the regular backend. For example, on Linux with Bash and a separate profile run
+To use an existing offline cache, set `--cache-dir` to the game server cache. The launcher reads up to 256 KiB from `cdn/cdn.json`, including a stale copy when offline. It takes the enabled `dem.bngmt.release` once at startup. An explicit `BNGE_DEM_CDN` overrides that switch. It must name a pack release. A disabled switch or an invalid release cannot select an endpoint directory. Endpoint sessions require the regular answer ledger.
+
+For example, use an existing pinned cache in a separate Linux profile.
+
+```sh
+cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
+  --features cached-world -- --server --offline --port 0 \
+  --cache-dir "$HOME/earth-cache" --user-dir "$HOME/earth-cached-test" \
+  --near-visual terrain --cells 32 --block 2048 --surface off --airports off --imagery off
+```
+
+The selected path under the cache is `dem/decoded/v5m3/<source>/g1<filters>`. The source identifier includes the pack release, class map digest for 0.0.13 and ground filter parameters. Update the Rust constants with changes to `dem._source_cache_id`, the class map or the cache generation. The optional suffixes are h for Hong Kong tiles at zoom 15 or 16, b for British Columbia lidar and n for near HRDEM. The regional switches follow `BNE_HKDTM`, `BNE_HRDEM`, `BNE_LIDARBC` and `BNE_HRDEM_NEAR`. A missing regional tile fails the job. The resolver never searches a different pack or filter directory. Automatic selection only supports compressed, ground-filtered mirrors.
+
+For a manually prepared mirror, `BNGE_PINNED_DEM` selects the directory immediately above the zoom folders. This explicit override uses a single directory for all tiles. The caller is responsible for the release and regional filter identity. For example, on Linux with Bash and a separate profile run
 
 ```sh
 BNGE_PINNED_DEM=/absolute/path/to/processed-mirror \
@@ -89,3 +102,7 @@ The host reports cancellation and requests a graceful stop. If the child does no
 For the offline server, the worker pool can keep one sliding window of raw heights across requests on the same anchor. A 512 m step across a 2048 m block at one metre per sample can reuse three quarters of the samples. Both game files are still written in full. This saves projection work on movement. It does not accelerate the initial survey.
 
 The launcher reserves 14 MiB from the decoded elevation budget for retained data only when at least eight one-MiB tiles remain per terrain and ground worker. The smaller tile allowance can matter for large or high-latitude jobs. Set `BNGE_TERRAIN_REUSE=0` before launching to return all of it to the tile pool and recompute every block. Temporary output, decoder and worker allocations are separate. Retention can increase idle memory after a single request. The worker checks for 30 seconds of inactivity on access and during periodic cleanup.
+
+### Cache identifier dependencies
+
+The cached-world feature now uses the existing locked sha2 0.10.9 at runtime for the first 16 hexadecimal characters of the SHA-256 digest of the source settings. This identifies a cache namespace. It does not authenticate tile content. digest, crypto-common, block-buffer, generic-array and typenum supply the digest API and buffers. cpufeatures selects available CPU acceleration. version_check is a build dependency. The eight source archives matched the Cargo lockfile checksums and declared MIT or MIT/Apache-2.0 licenses. No optional assembly package is enabled. Final distribution license and binary audits are separate.

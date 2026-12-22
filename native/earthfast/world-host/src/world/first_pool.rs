@@ -7,7 +7,6 @@ use super::{
 use crate::elevation::mirror::terrain::{Cache, Reuse};
 use std::{
     io,
-    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex, OnceLock,
@@ -44,7 +43,7 @@ impl Pool {
     /// includes queued, running and completed jobs awaiting collection.
     pub fn new(
         session: Arc<Session>,
-        root: PathBuf,
+        root: impl crate::elevation::mirror::Roots + Clone + Send + 'static,
         budget_mib: u16,
         workers: usize,
         capacity: usize,
@@ -226,6 +225,7 @@ impl Drop for Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn session() -> Arc<Session> {
         let dir = std::env::temp_dir().join("temp/beamngEarth/test");

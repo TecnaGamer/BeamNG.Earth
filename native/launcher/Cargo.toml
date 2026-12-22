@@ -10,6 +10,7 @@ publish = false
 earth-world = { path = "../world-server" }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
 serde = { version = "1", default-features = false, features = ["std"] }
+sha2 = { version = "0.10", optional = true }
 earth-world-host = { path = "../earthfast/world-host", optional = true }
 earth-transport = { path = "../earthfast/transport", optional = true }
 getrandom = { version = "0.4", features = ["std"], optional = true }
@@ -18,7 +19,7 @@ getrandom = { version = "0.4", features = ["std"], optional = true }
 libc = { version = "0.2", optional = true }
 
 [features]
-cached-world = ["dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]
+cached-world = ["dep:sha2", "dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]
 
 [dev-dependencies]
 sha2 = "0.10"

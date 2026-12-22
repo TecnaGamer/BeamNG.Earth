@@ -10,6 +10,25 @@ use std::{
     sync::OnceLock,
 };
 
+/// Select the filter-specific directory for one validated tile. Freeze the
+/// mapping when opening the session. Terrain, reuse validation and ground
+/// sampling must all use this same mapping.
+pub trait Roots: Sync {
+    fn directory(&self, zoom: u32, x: i64, y: i64) -> &Path;
+}
+
+impl Roots for Path {
+    fn directory(&self, _: u32, _: i64, _: i64) -> &Path {
+        self
+    }
+}
+
+impl Roots for PathBuf {
+    fn directory(&self, _: u32, _: i64, _: i64) -> &Path {
+        self
+    }
+}
+
 struct Cached {
     path: PathBuf,
     now: f64,
@@ -29,7 +48,7 @@ impl TileSource for Cached {
 /// Validate coverage before opening files and drop all tiles on return.
 /// The caller can retry a missing or polar batch with its live provider.
 pub fn points(
-    root: &Path,
+    root: &(impl Roots + ?Sized),
     zoom: u32,
     lat: &[f64],
     lon: &[f64],
@@ -56,7 +75,7 @@ impl Window {
     /// Each distinct cell can reserve up to 1 MiB of decoded pixels.
     /// Admission and key validation complete before the first disk read.
     pub fn pinned(
-        root: &Path,
+        root: &(impl Roots + ?Sized),
         zoom: u32,
         cells: impl IntoIterator<Item = (i64, i64)>,
         budget_mib: usize,
@@ -66,7 +85,7 @@ impl Window {
             return Err(Error::InvalidTile);
         }
         let n = 1i64 << zoom;
-        let dir = root.join(zoom.to_string());
+        let zoom_dir = zoom.to_string();
         let mut entries = BTreeMap::new();
         for (x, y) in cells {
             if !(0..n).contains(&x) || !(0..n).contains(&y) {
@@ -78,7 +97,11 @@ impl Window {
                     return Err(Error::InvalidGrid);
                 }
                 e.insert(Cached {
-                    path: dir.join(x.to_string()).join(format!("{y}.f32z")),
+                    path: root
+                        .directory(zoom, x, y)
+                        .join(&zoom_dir)
+                        .join(x.to_string())
+                        .join(format!("{y}.f32z")),
                     now,
                     pixels: OnceLock::new(),
                 });

@@ -6,14 +6,13 @@ use earth_world::terrain::{
 };
 use std::{
     collections::BTreeMap,
-    path::Path,
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 /// One zoom per pass. Each slot reserves up to one MiB of decoded pixels.
 /// The sampler retains a direct slice until it crosses a tile boundary.
 struct Pass<'a> {
-    root: &'a Path,
+    root: &'a dyn super::Roots,
     sources: Option<Mutex<Sources>>,
     now: f64,
     indices: Mutex<BTreeMap<(i64, i64), usize>>,
@@ -35,8 +34,9 @@ struct Sources {
     overflow: bool,
 }
 
-fn read(root: &Path, zoom: u32, x: i64, y: i64, now: f64) -> Option<Vec<u8>> {
+fn read(root: &dyn super::Roots, zoom: u32, x: i64, y: i64, now: f64) -> Option<Vec<u8>> {
     let path = root
+        .directory(zoom, x, y)
         .join(zoom.to_string())
         .join(x.to_string())
         .join(format!("{y}.f32z"));
@@ -111,7 +111,7 @@ impl TileLookup for Pass<'_> {
 /// A tokened session must instead use its answer ledger. The budget covers
 /// decoded tiles only. The output, scratch grid and decoder are separate.
 pub struct Cache<'a> {
-    pub root: &'a Path,
+    pub root: &'a dyn super::Roots,
     pub now: f64,
     pub budget_mib: u16,
 }

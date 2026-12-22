@@ -2,6 +2,7 @@
 //! processed DEM. No implicit choice of release, filters or fallback tiles.
 mod backend;
 mod files;
+mod layout;
 mod platform;
 use backend::{Cached, Host};
 use earth_launcher::player::Performance;
@@ -51,7 +52,7 @@ fn reserve(profile: &Path) -> io::Result<(String, PathBuf, fs::File)> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-fn validate(plan: &Plan, root: &Path) -> io::Result<()> {
+pub(super) fn validate(plan: &Plan) -> io::Result<()> {
     if !matches!(plan.get("--offline"), Some(Value::Boolean(true)))
         || !matches!(plan.get("--imagery"), Some(Value::Imagery(None)))
         || text(plan, "--surface")? != "off"
@@ -59,9 +60,6 @@ fn validate(plan: &Plan, root: &Path) -> io::Result<()> {
         || text(plan, "--near-visual")? != "terrain"
     {
         return Err(invalid("use --offline --imagery off --surface off --airports off --near-visual terrain with a pinned DEM"));
-    }
-    if !root.is_absolute() || !root.is_dir() || !root.join("10").is_dir() {
-        return Err(invalid("BNGE_PINNED_DEM must be an absolute processed cache directory containing the zoom 10 survey"));
     }
     Ok(())
 }
@@ -72,8 +70,12 @@ fn start_error(e: StartError) -> io::Error {
     }
 }
 
-pub(super) fn run(plan: &Plan, performance: &Performance, root: &Path) -> io::Result<()> {
-    validate(plan, root)?;
+pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
+    validate(plan)?;
+    let Some(Value::Path(cache)) = plan.get("--cache-dir") else {
+        return Err(invalid("--cache-dir"));
+    };
+    let root = layout::Layout::resolve(cache, |key| env::var_os(key))?;
     let Some(Value::Path(profile)) = plan.get("--user-dir") else {
         return Err(invalid("--user-dir"));
     };
@@ -163,7 +165,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, root: &Path) -> io::Re
     )
     .map_err(start_error)?;
     host.service().backend.pool.attach(&host)?;
-    let root = root.to_owned();
+
     let epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
