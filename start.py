@@ -230,17 +230,9 @@ def overture_pick(extra):
     first start takes it (waiting overturepick.PICK_S from now at most), every restart the same. None: the server's
     own default."""
     try:
-        here = os.path.join(ROOT, "server")
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import overturepick
-        from launcher import options_cache, server_profile     # (earthd's parse, not their text: round 7 own pass)
-        if server_profile("", list(extra)).refused is not None:
-            return None     # (a command earthd refuses never serves: no Pick; main exits first, round 8 #3)
-        import apppaths         # (earthd's rules: the last --cache-dir, relative to its folder ROOT, else the saved one)
-        saved = apppaths.app_settings().get("cacheDir")
-        default = saved if isinstance(saved, str) and saved else apppaths.default_cache_dir()
-        return overturepick.Pick(*options_cache(extra, default))
+        import apppaths
+        from launcher import session_pick
+        return session_pick(list(extra), None, apppaths.app_settings)
     except Exception:
         return None
 

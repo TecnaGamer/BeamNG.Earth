@@ -1,0 +1,179 @@
+//! Python edge of the launcher path and file chooser policy.
+use earth_launcher::app_paths as core;
+
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyString};
+use std::path::PathBuf;
+
+#[pyfunction]
+fn app_path_typed(path: &str) -> &str {
+    core::typed(path)
+}
+
+#[pyfunction]
+fn app_path_reset(path: &str, cache: bool) -> bool {
+    core::reset(path, cache)
+}
+
+#[pyfunction]
+fn app_path_problem(py: Python<'_>, path: &str) -> PyResult<Option<String>> {
+    // CPython's isalpha uses Unicode letter classes, a smaller set than
+    // Rust's Alphabetic property. This also keeps the runtime's Unicode version.
+    let mut error = None;
+    let relative = core::drive_relative(path, |letter| {
+        if letter.is_ascii() {
+            return letter.is_ascii_alphabetic();
+        }
+        match PyString::new(py, &letter.to_string())
+            .call_method0("isalpha")
+            .and_then(|v| v.is_truthy())
+        {
+            Ok(yes) => yes,
+            Err(e) => {
+                error = Some(e);
+                false
+            }
+        }
+    });
+    if let Some(e) = error {
+        return Err(e);
+    }
+    Ok(relative.then(|| core::drive_message(path)))
+}
+
+#[pyfunction]
+fn app_game_folder(py: Python<'_>, path: PathBuf, windows: bool) -> Option<std::ffi::OsString> {
+    py.detach(|| core::game_folder(&path, windows))
+        .map(PathBuf::into_os_string)
+}
+
+#[pyfunction]
+fn app_steam_library(path: PathBuf) -> bool {
+    core::steam_library(&path)
+}
+
+#[pyfunction]
+fn app_launch_mode(raw: &str) -> Option<&'static str> {
+    core::launch_mode(raw)
+}
+
+#[pyfunction]
+fn app_dialog_tool(
+    display: bool,
+    gamescope: bool,
+    desktop: &str,
+    which: &Bound<'_, PyAny>,
+) -> PyResult<Option<&'static str>> {
+    for &name in core::tools(display, gamescope, desktop) {
+        if which.call1((name,))?.is_truthy()? {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+#[pyfunction]
+fn app_dialog_command<'py>(
+    py: Python<'py>,
+    windows: bool,
+    want: &str,
+    title: &str,
+    start: &str,
+    name: &str,
+    tool: &str,
+    which: &Bound<'py, PyAny>,
+    script: &Bound<'py, PyAny>,
+) -> PyResult<Option<(Vec<String>, Bound<'py, PyDict>)>> {
+    let folder = want == "folder";
+    let cmd = if windows {
+        let mut ps = which.call1(("powershell",))?;
+        if !ps.is_truthy()? {
+            ps = which.call1(("powershell.exe",))?;
+        }
+        if !ps.is_truthy()? {
+            return Ok(None);
+        }
+        core::windows_command(
+            ps.extract()?,
+            title,
+            start,
+            name,
+            script.call1((folder,))?.extract()?,
+        )
+    } else {
+        let Some(c) = core::linux_command(tool, folder, title, start) else {
+            return Ok(None);
+        };
+        c
+    };
+    let env = PyDict::new(py);
+    for (k, v) in cmd.env {
+        env.set_item(k, v)?;
+    }
+    Ok(Some((cmd.argv, env)))
+}
+
+#[pyfunction]
+fn app_dialog_result(code: i64, output: &str) -> (&'static str, Option<&str>) {
+    core::result(code, output)
+}
+
+struct Console<'a, 'py> {
+    read: &'a Bound<'py, PyAny>,
+    browse: &'a Bound<'py, PyAny>,
+    notice: &'a Bound<'py, PyAny>,
+    accept: &'a Bound<'py, PyAny>,
+}
+
+impl<'py> core::Console for Console<'_, 'py> {
+    type Error = PyErr;
+    type Value = Bound<'py, PyAny>;
+    fn read(&mut self, window: bool) -> PyResult<Option<String>> {
+        self.read.call1((window,))?.extract()
+    }
+    fn browse(&mut self) -> PyResult<(String, Option<String>)> {
+        self.browse.call0()?.extract()
+    }
+    fn notice(&mut self, index: usize, path: Option<&str>) -> PyResult<()> {
+        self.notice.call1((index, path))?;
+        Ok(())
+    }
+    fn accept(&mut self, path: &str) -> PyResult<Option<Self::Value>> {
+        let answer = self.accept.call1((path,))?;
+        Ok(answer.is_truthy()?.then_some(answer))
+    }
+}
+
+#[pyfunction]
+fn app_path_prompt<'py>(
+    tries: i64,
+    read: &Bound<'py, PyAny>,
+    browse: &Bound<'py, PyAny>,
+    notice: &Bound<'py, PyAny>,
+    accept: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    core::prompt(
+        &mut Console {
+            read,
+            browse,
+            notice,
+            accept,
+        },
+        tries,
+    )
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("APP_PATHS_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(app_path_typed, m)?)?;
+    m.add_function(wrap_pyfunction!(app_path_reset, m)?)?;
+    m.add_function(wrap_pyfunction!(app_path_problem, m)?)?;
+    m.add_function(wrap_pyfunction!(app_game_folder, m)?)?;
+    m.add_function(wrap_pyfunction!(app_steam_library, m)?)?;
+    m.add_function(wrap_pyfunction!(app_launch_mode, m)?)?;
+    m.add_function(wrap_pyfunction!(app_dialog_tool, m)?)?;
+    m.add_function(wrap_pyfunction!(app_dialog_command, m)?)?;
+    m.add_function(wrap_pyfunction!(app_dialog_result, m)?)?;
+    m.add_function(wrap_pyfunction!(app_path_prompt, m)?)?;
+    Ok(())
+}
