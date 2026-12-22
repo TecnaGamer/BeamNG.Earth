@@ -266,3 +266,9 @@ Use a trusted local directory. Checksums ensure internal consistency but do not 
 The road appearance and cover settings above apply. The current forecast remains available only with separate live-weather opt-in. Pack-driven texture and road rendering, the network provider, and cross-process pin sharing remain separate work.
 
 For the offline CDN cache, use `BNGE_SNOWPACK=v1` instead of a directory. Leaving it unset selects that cache only if `cdn/cdn.json` contains `"snowpack": {"enabled": true, "version": "v1"}`. The cached switch may be stale. The existing `BNGE_CDN_BASE` chooses a cache namespace and defaults to `https://tiles.tgforever.net`. This lookup never contacts the host. It verifies the index candidates against digest-named manifests and reads digest-named shards on demand. An invalid manifest can fall back to an older eligible build. Once a session selects a build, a missing shard in that build gives a temporary clear reading and cannot switch builds. Set `BNGE_SNOWPACK=off` to skip both pack sources.
+
+### Reusing a run's snow pack decision
+
+A server or helper with `BNGE_PAGES_SESSION` pointing to an existing session directory under `<cache>/pagesdata/session/` can reuse a snow pack decision. Use a distinct, trusted directory for each run. The first verified choice for each directory or CDN namespace wins, including a decision to use no pack. A helper reopens the same manifest and checks its digest. A missing or changed manifest disables the pack for that helper. A later index cannot replace the decision. Replay hours still expire normally.
+
+Without a shared session the cached launcher keeps its original process-local choice. This preview does not create or prune pagesdata sessions or publish unrelated datasets.

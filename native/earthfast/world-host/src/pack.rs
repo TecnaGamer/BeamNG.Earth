@@ -2,6 +2,8 @@
 //! to the weather worker. All drivers share the same decoded shard cache.
 pub mod cache;
 mod disk;
+mod shared;
+pub use shared::Session;
 #[cfg(feature = "snowpack-field")]
 pub mod field;
 pub mod selection;
@@ -43,9 +45,7 @@ fn cell_of(lat: f64, lon: f64) -> (u16, u16) {
 
 impl Pack {
     pub fn local(root: &Path, now: f64) -> Option<Self> {
-        let root = root.canonicalize().ok()?;
-        let pin = Pin::local(&root, now)?;
-        Some(Self::from_pin(root, pin))
+        Self::local_session(root, now, None)
     }
 
     pub fn from_pin(root: PathBuf, pin: Pin) -> Self {

@@ -139,22 +139,24 @@ fn open_pack(
     cache: &Path,
     raw: &std::ffi::OsStr,
 ) -> Option<earth_world_host::pack::Pack> {
-    use earth_world_host::pack::Pack;
+    use earth_world_host::pack::{Pack, Session};
     if !matches!(winter, "on" | "1" | "true" | "real" | "yes") {
         return None;
     }
     let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64();
+    let session =
+        env::var_os("BNGE_PAGES_SESSION").and_then(|dir| Session::open(cache, Path::new(&dir)));
     match raw.to_str().map(str::trim) {
         Some("") if !layout::cached_snow(&cache.join("cdn/cdn.json")) => None,
         Some("" | "v1") => {
             let base = env::var_os("BNGE_CDN_BASE")
                 .unwrap_or_else(|| "https://tiles.tgforever.net".into());
-            Pack::cached(cache, base.to_str()?, now)
+            Pack::cached_session(cache, base.to_str()?, now, session.as_ref())
         }
         _ => {
             let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
             let path = pack_path(winter, raw, home.as_deref())?;
-            let pack = Pack::local(&path, now);
+            let pack = Pack::local_session(&path, now, session.as_ref());
             if pack.is_none() {
                 eprintln!("No usable local snow pack in BNGE_SNOWPACK");
             }
