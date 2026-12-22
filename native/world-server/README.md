@@ -41,3 +41,11 @@ The offline launcher uses WGS84 normal gravity from the player's pose when `--gr
 ## EGM2008 tables
 
 The field evaluator accepts fully normalised coefficients through the Tables trait. Derived reads the NumPy v1 files in a trusted local egm2008_model_v1 folder. Raw uses the four converted row-major arrays in egm2008_rowmajor.npy directly. Both readers operate on one degree at a time. The latter builds recurrence terms while streaming and reproduces float32 table rounding before the double-precision sums. No NumPy or Python runtime is needed. The cache formats come from server/gravity.py. Keep the original coefficient source and attribution with any distributed data.
+
+## Provisional road heights
+
+`terrain::roads` accepts resolved feature specifications, each feature's full geographic bounds and the on-ground polylines in longitude and latitude order. The native caller must split out bridges and tunnels first. Supply the footprint of the sampled block to `corridors`. It applies a 160 m margin, takes the first nearby specification for each ID and projects only retained parts at zero geodetic height. It preserves input order across map cells.
+
+`policy::Policy` supplies the smoothing, shoulder width, junction priority and profile settings for each road. An absent street context and an explicit street with no attached sidewalk have different effects. Set the typed fields from startup configuration and skip the call when provisional roads are disabled. `flatten_grid` operates on the original south-first heights before surface classification and quantization. Use regular axes with equal positive spacing. No Python object crosses this API. The kernel is shared with the development extension via its Rust source file.
+
+This library does not load map cells, infer road widths or levels, schedule replacement blocks, or enable road rendering in the offline launcher. The provisional treatment does not replace the later graded road plans.
