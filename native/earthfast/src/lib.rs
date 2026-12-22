@@ -61,6 +61,8 @@ mod countrymap;
 mod carriageway_solver;
 mod carriageways;
 mod spaceclouds;
+mod cdaeshape;
+mod cdaewrite;
 mod cdaez;
 mod texdds;
 mod clearance;
@@ -6893,6 +6895,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(face_normal_sum, m)?)?;
     m.add_function(wrap_pyfunction!(first_use, m)?)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_parts, m)?)?;
+    cdaeshape::register(m)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_slots, m)?)?;
     m.add("MESH_VERTICES_MAX", meshparts::MAX_VERTICES)?;
     m.add_function(wrap_pyfunction!(mesh_part_ends, m)?)?;

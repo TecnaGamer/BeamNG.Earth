@@ -658,77 +658,15 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
     for Pc, Tc, TMc in (collisions or []):
         cols.extend(detail(dict(positions=Pc, tris=Tc, tri_materials=TMc)))
 
+    fast.require(703, "shape encoding")
+    if getattr(fast._ef, "CDAE_SHAPE_ABI", None) != 1:
+        raise fast.NativeMissing(f"shape encoding needs CDAE_SHAPE_ABI 1: {fast.REBUILD}")
     sizes = [float(size) for size, _ in (lods or [])] + [LOD_TOP_SIZE]
-    smallest_visible = len(sizes) - 1
-    fast.require(572, "mesh_slots")
-    names, slots = fast._ef.mesh_slots(object_name, [len(level) for level in levels], len(cols), collision_only)
-    nobj = len(names)
-    names.extend(f"detail{int(sz)}" for sz in sizes)
-    bodies = [m for level in levels for m in level] + cols
-    counts = [sum(m[3] for m in level) for level in levels]
-    if collision_only or cols:
-        names.append("Collision-1")
-        sizes.append(-1.0)
-        if collision_only:
-            counts.insert(0, 0)
-        else:
-            counts.append(sum(m[3] for m in cols))
-    lo = np.minimum.reduce([m[1] for m in bodies])
-    hi = np.maximum.reduce([m[2] for m in bodies])
-    center = ((lo + hi) * np.float32(0.5)).astype(np.float32)
-    half = ((hi - lo) * np.float32(0.5)).astype(np.float32)
-    radius = float(np.sqrt(np.float32((half * half).sum(dtype=np.float32))))
-    bounds = [float(x) for x in lo] + [float(x) for x in hi]
-    centre = [float(x) for x in center]
-
-    # detail: name, subShape, objectDetail, size, avgError, maxError, polyCount, billboard fields
-    nmesh = len(sizes)
-    details = _vec(b"".join(struct.pack("<3i3fi2i2IfI", nobj + k, 0, k, sz, -1.0, -1.0, counts[k],
-                                        0, 0, 0, 0, 0.0, 0) for k, sz in enumerate(sizes)), nmesh, 52)
-    # object: name, numMeshes, startMeshIndex, node, nextSibling, firstDecal (each object a mesh per detail)
-    objects = b"".join(struct.pack("<6i", k, nmesh, k * nmesh, 0, k + 1 if k + 1 < nobj else -1, -1) for k in range(nobj))
-    shape_vecs = {
-        # node: name, parent, firstObject, firstChild, nextSibling
-        "nodes": _vec(struct.pack("<5i", 0, -1, 0, -1, -1), 1, 20),
-        "objects": _vec(objects, nobj, 24),
-        "subShapeFirstNode": _vec(struct.pack("<i", 0), 1, 4),
-        "subShapeFirstObject": _vec(struct.pack("<i", 0), 1, 4),
-        "subShapeNumNodes": _vec(struct.pack("<i", 1), 1, 4),
-        "subShapeNumObjects": _vec(struct.pack("<i", nobj), 1, 4),
-        "defaultRotations": _vec(struct.pack("<4h", 0, 0, 0, 0x7FFF), 1, 8),     # identity Quat16
-        "defaultTranslations": _vec(struct.pack("<3f", 0, 0, 0), 1, 12),
-        # object state: visibility, frame, matFrame
-        "objectStates": _vec(struct.pack("<fii", 1.0, 0, 0) * nobj, nobj, 12),
-        "details": details,
-    }
-    out = bytearray()
-    for v in (LOD_TOP_SIZE, smallest_visible, radius, radius, centre, bounds):
-        _pack(out, v)       # smallestVisibleSize/DL, radius, tubeRadius
-    for name in SHAPE_VECTORS:
-        n, size, data = shape_vecs.get(name, _empty(SHAPE_VECTOR_ELEM[name]))
-        _pack(out, n), _pack(out, size), _pack(out, data)
-    _pack(out, len(names))
-    for s_ in names:
-        _pack(out, s_)
-    _pack(out, len(slots))
-    for slot in slots:
-        if slot is None:
-            _pack(out, 4)                                  # null mesh in this detail
-        else:
-            out += bodies[slot][0]
-    _pack(out, 0)                                          # sequences
-    _pack(out, len(materials))                             # materials
-    for name in materials:
-        for v in (name, MAT_S_WRAP | MAT_T_WRAP, 0, 0xFFFFFFFF, 0xFFFFFFFF, 1.0, 1.0):
-            _pack(out, v)
-
-    header = packb({"info": INFO, "compression": False, "bodysize": len(out),
-                    "objectNames": names[:nobj]})
-    data = struct.pack("<II", VERSION_WORD, len(header)) + header + bytes(out)
-    if PACKED if packed is None else packed:
-        fast.require(PACK_NATIVE, "compressed shapes (cdae_pack)")
-        data = fast._ef.cdae_pack(data)
-    return data
+    try:
+        return fast._ef.cdae_shape(levels, cols, sizes, object_name, bool(collision_only), materials,
+                                   VERSION_WORD, INFO, PACKED if packed is None else bool(packed))
+    except ValueError as exc:
+        raise CdaeError(str(exc)) from None
 
 
 # Shapes written with their body as one zstd frame (earthfast cdaez.rs: the game reads them as its own compressed
