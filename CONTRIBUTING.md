@@ -204,6 +204,12 @@ promise one; small, well-tested PRs with a clear description are usually quickes
 PR together with others, merge it and fix small things on top, or take a big change in parts. If a PR goes quiet for
 a long time, a polite ping on the PR or in the Discord is fine.
 
+A PR that touches sensitive paths (workflows, native code, binaries, dependency lists, install or release scripts and
+the like) gets a label and a comment automatically, with no AI involved; it is not a rejection. A maintainer may also
+add a label that sends the PR's public diff, title and description (with basic details such as your user name and
+branch names) to Anthropic's API for an automated comment. Anthropic deletes API inputs and outputs from its backend within 30 days,
+with exceptions; the review comment itself stays public on GitHub. Details: [docs/PR_REVIEW_AUTOMATION.md](docs/PR_REVIEW_AUTOMATION.md#data-sent-to-anthropic).
+
 ## Credit
 
 Contributions are under the project's MIT licence ([LICENSE](LICENSE)). Authors of merged PRs are listed on the

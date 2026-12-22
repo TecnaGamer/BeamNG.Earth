@@ -1,0 +1,242 @@
+# The copy that runs is the one on the repository's DEFAULT branch (main), also for PRs that target dev: since
+# 2025-12-08 pull_request_target always reads the workflow from there. Maintainer doc:
+# docs/PR_REVIEW_AUTOMATION.md.
+#
+# What it does: flags a PR that touches a sensitive path (workflows, native code, binaries, dependency
+# manifests and lockfiles, version gates, CDN switch, self-update, installer/launcher/build scripts, agent
+# rules/hooks). It adds the label 'sensitive-paths' and keeps ONE comment, found by bot author AND a hidden
+# marker, edited in place. No AI, no secrets.
+#
+# Silent when nothing matches: no comment and no note. Only when an EARLIER push matched (our comment
+# exists) and the current head no longer does is that comment edited in place to one short line ("no
+# sensitive paths in the current head"), so a stale warning does not mislead, and the label is removed.
+#
+# Why pull_request_target: a fork PR's pull_request token is read-only, so it cannot label or comment.
+# pull_request_target has a write token, so this workflow follows strict rules:
+#   - no checkout, no PR code run, no PR content used as code: only `gh api` reads of the file list and patches
+#     (data, matched with jq regexes), then label/comment writes;
+#   - no third-party actions at all (gh, jq and bash ship on the GitHub-hosted runner image);
+#   - no ${{ github.event.* }} inside run: (all event values reach the shell through env:);
+#   - file names are data: matched in jq, rendered in code spans with backticks and control characters
+#     replaced, capped in length, and written to a file sent with --input (never through a shell command line);
+#   - the whole comment is capped at 60000 bytes (checked in the shell before posting);
+#   - more than one comment with our marker by our bot: fail closed (edit nothing, the run fails);
+#   - permissions: workflow level {}; the job gets pull-requests: write only;
+#   - set +x and umask 077 in every step; no verbose tracing.
+name: sensitive paths
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+# One run per PR; a newer push replaces the run under way (the result only depends on the newest head).
+concurrency:
+  group: sensitive-paths-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  flag:
+    name: flag sensitive paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write   # read the PR and its files; the label and the one marker comment on the PR
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      LABEL: sensitive-paths
+      MARKER: "<!-- bnge-sensitive-paths v1 -->"
+      MAX_ROWS: "150"
+      MAX_COMMENT_BYTES: "60000"
+    steps:
+      - name: List the PR's files (data only)
+        shell: bash
+        run: |
+          set +x; set -euo pipefail; umask 077
+          [[ "$PR" =~ ^[0-9]+$ ]] || { echo "bad PR number"; exit 1; }
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "bad head sha"; exit 1; }
+          cd "$RUNNER_TEMP"
+          gh api "repos/$REPO/pulls/$PR" > pr.json
+          # The files endpoint pages 100 at a time and stops at 3000 files (GitHub's cap).
+          gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" > files.pages
+          jq -s 'add // []' files.pages > files.json
+          # The list must belong to the event's head, before AND after the paginated read; a newer push has its
+          # own run (this one gets cancelled).
+          now=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')
+          if [ "$now" != "$HEAD_SHA" ] || [ "$(jq -r '.head.sha' pr.json)" != "$HEAD_SHA" ]; then
+            echo "stale=true" >> "$GITHUB_ENV"; echo "head moved since the event: the newer run decides"; exit 0
+          fi
+          echo "changed_files=$(jq '.changed_files' pr.json) listed=$(jq 'length' files.json)"
+
+      - name: Match sensitive paths
+        if: env.stale != 'true'
+        shell: bash
+        run: |
+          set +x; set -euo pipefail; umask 077
+          cd "$RUNNER_TEMP"
+          cat > rules.jq <<'JQ'
+          def rules: [
+            {re: "^\\.github/workflows/", why: "CI workflow: runs on GitHub's runners with the repo token and secrets (release.yml signs and publishes releases)"},
+            {re: "^\\.github/(actions/|dependabot\\.ya?ml$|CODEOWNERS$)", why: "CI or repository automation config"},
+            {re: "^(\\.claude/|\\.agents/|AGENTS\\.md$|CLAUDE\\.md$|\\.mcp\\.json$)", why: "AI agent rules, hooks or skills: hooks run commands on maintainers' machines and rules steer the agents (prompt-injection surface)"},
+            {re: "^native/[^/]+/vendor/", why: "vendored third-party source (supply chain): compiled into shipped binaries"},
+            {re: "(^|/)build\\.rs$", why: "Rust build script: runs arbitrary code at compile time on the builder"},
+            {re: "^native/", why: "native Rust code: compiled into the shipped modules that a maintainer rebuilds; read in full (memory safety, determinism)"},
+            {re: "\\.(so|pyd|exe|dll|dylib|node|whl|jar|msi|appimage|bin)$", ci: true, why: "binary file: opaque bytes that cannot be reviewed from the diff; native modules are loaded and run"},
+            {re: "\\.(gz|zip|7z|tar|xz|zst|bz2)$", ci: true, why: "compressed file: contents hidden from the diff and parsed at runtime"},
+            {re: "(^|/)(Cargo\\.(toml|lock)|rust-toolchain(\\.toml)?|deny\\.toml)$", why: "Rust dependency manifest or lockfile: new or changed crates (supply chain)"},
+            {re: "(^|/)\\.cargo/config(\\.toml)?$", why: "Cargo config: can redirect registries or add build flags"},
+            {re: "(^|/)(requirements[^/]*\\.txt|constraints[^/]*\\.txt|pyproject\\.toml|setup\\.(py|cfg)|uv\\.lock|poetry\\.lock|Pipfile(\\.lock)?)$", why: "Python dependency manifest or lockfile (supply chain; setup.py runs at install)"},
+            {re: "(^|/)(package(-lock)?\\.json|npm-shrinkwrap\\.json|yarn\\.lock|pnpm-lock\\.yaml|\\.npmrc)$", why: "Node dependency manifest or lockfile (install hooks run code)"},
+            {re: "(^|/)go\\.(mod|sum)$", why: "Go dependency manifest"},
+            {re: "^VERSION$", why: "release version: a push to main or dev runs release.yml, which builds and publishes"},
+            {re: "(^|/)cdn\\.json$", why: "CDN switch file: decides which hosts players download from"},
+            {re: "^server/cdn\\.py$", why: "CDN switch logic: decides which hosts players download from"},
+            {re: "^server/(selfupdate|updates)\\.py$", why: "self-update and download code: fetches and installs code on players' machines"},
+            {re: "^(server/telemetry\\.py|native/serverlist/src/telemetry\\.rs)$", why: "telemetry: what leaves players' machines (privacy)"},
+            {re: "^(install|launcher|start|gameinstall|apppaths|bmplaunch|skypatch|enginepatch[^/]*)\\.py$", why: "installer, launcher or game patcher: runs on players' machines and writes into the game folder"},
+            {re: "^run_[^/]*\\.(sh|bat)$", why: "launch script run on players' machines"},
+            {re: "^tools/(build_(app|bootloader|native|host)|package|mirror_mt_release)\\.py$", why: "build or packaging script: produces the shipped release"},
+            {re: "^(tools/appimage/|docker/|hosting/)", why: "packaging, container or hosting config (deploys, servers)"}
+          ];
+          # Version numbers maintainers set at merge (CONTRIBUTING.md): matched on the changed lines of the patch.
+          def patch_rules: [
+            {file: "^server/fast\\.py$", re: "(^|\n)[+-][ \t]*MIN_VERSION[ \t]*=", why: "changes fast.MIN_VERSION (the kernel version gate; maintainers set it at merge)"},
+            {file: "^native/earthfast/src/lib\\.rs$", re: "(^|\n)[+-][^\n]*m\\.add\\(\"VERSION\"", why: "changes the earthfast module VERSION (maintainers set it at merge)"},
+            {file: "\\.py$", re: "(^|\n)[+-][^\n]*fast\\.(require|native)\\([ \t]*[0-9]", why: "changes a fast.require / fast.native kernel number (maintainers set them at merge)"}
+          ];
+          def flags($r): if $r.ci then "i" else "" end;
+          [ .[] as $f
+            | [$f.filename, ($f.previous_filename // empty)] as $names
+            | ( [ rules[] as $r | select(any($names[]; test($r.re; flags($r)))) | $r.why ]
+              + [ patch_rules[] as $p | select($f.filename | test($p.file)) | select(($f.patch // "") | test($p.re)) | $p.why ]
+              + (if ($f.filename | test("^(server/fast\\.py|native/earthfast/src/lib\\.rs)$")) and ($f.patch == null)
+                 then ["version-gate file touched, but GitHub shows no patch (too large): check MIN_VERSION / VERSION by hand"]
+                 else [] end)
+              ) as $why
+            | select($why | length > 0)
+            | {file: $f.filename, prev: ($f.previous_filename // null), status: $f.status, why: ($why | unique)}
+          ]
+          JQ
+          jq -f rules.jq files.json > matches.json
+          echo "matched=$(jq 'length' matches.json)"
+
+      - name: Write the comment body
+        if: env.stale != 'true'
+        shell: bash
+        run: |
+          set +x; set -euo pipefail; umask 077
+          cd "$RUNNER_TEMP"
+          n=$(jq 'length' matches.json)
+          total=$(jq '.changed_files' pr.json)
+          listed=$(jq 'length' files.json)
+          [[ "$n" =~ ^[0-9]+$ && "$total" =~ ^[0-9]+$ && "$listed" =~ ^[0-9]+$ ]] || { echo "bad counts"; exit 1; }
+          flag=0; { [ "$n" -gt 0 ] || [ "$total" -gt "$listed" ]; } && flag=1
+          echo "flag=$flag" >> "$GITHUB_ENV"
+          # File names are untrusted text: no control characters, no backticks (they would end the code span),
+          # at most 300 characters each; the whole body at most MAX_COMMENT_BYTES.
+          jq -r --arg marker "$MARKER" --arg sha "$HEAD_SHA" --argjson total "$total" --argjson listed "$listed" \
+                --argjson max "$MAX_ROWS" --argjson bytes "$MAX_COMMENT_BYTES" --argjson flag "$flag" '
+            def clean: tostring | gsub("[[:cntrl:]]"; "?") | gsub("`"; "'"'"'")
+                       | if length > 300 then .[0:300] + "..." else . end;
+            def bytecap($n): if utf8bytelength <= $n then .
+                             else until(utf8bytelength <= ($n - 100); .[0:((length * 9 / 10) | floor)])
+                                  + "\n\n[... comment cut at the size limit ...]" end;
+            . as $m
+            | ($m | length) as $n
+            | if $flag == 0 then
+                # Only used to replace an earlier warning of ours; never posted as a new comment.
+                "\($marker)\nNo sensitive paths in the current head `\($sha[0:9])` (an earlier push of this PR matched; the label was removed)."
+              else
+                [ $marker,
+                  (if $n == 0 then
+                     "### Sensitive paths: not fully checked\n\nNo sensitive path among the files GitHub lists, but the list is cut (below). Checked at head `\($sha[0:9])`."
+                   else
+                     "### Sensitive paths touched (\($n) file\(if $n == 1 then "" else "s" end))\n\nAutomated path check, no AI. These files need the maintainers'"'"' full security read before anything from this PR is run, built or merged. Checked at head `\($sha[0:9])`.\n\n"
+                     + ([ $m[0:$max][]
+                          | "- `\(.file | clean)`"
+                            + (if .prev then " (renamed from `\(.prev | clean)`)" else "" end)
+                            + (if .status == "removed" then " (deleted)" else "" end)
+                            + ": " + (.why | join("; ")) ] | join("\n"))
+                     + (if $n > $max then "\n- ... and \($n - $max) more matched files (list cut at \($max))." else "" end)
+                   end),
+                  (if $total > $listed then
+                     "\n**More than \($listed) files changed (\($total) in all): GitHub lists only the first \($listed), so files past that were NOT checked.**"
+                   else empty end)
+                ] | join("\n")
+              end
+            | bytecap($bytes)
+          ' matches.json > body.md
+          size=$(wc -c < body.md)
+          [ "$size" -le "$MAX_COMMENT_BYTES" ] || { echo "comment is $size bytes, over the limit: not posting"; exit 1; }
+          # Counts only: the text itself goes to the comment and the job summary, not to the log.
+          printf 'flag=%s matched=%s bytes=%s\n' "$flag" "$n" "$size"
+
+      - name: Update the label and the one comment
+        if: env.stale != 'true'
+        shell: bash
+        run: |
+          set +x; set -euo pipefail; umask 077
+          cd "$RUNNER_TEMP"
+          [[ "${flag:-}" =~ ^[01]$ ]] || { echo "bad flag"; exit 1; }
+
+          # Our comment: written by this workflow's bot AND starting with the marker (anyone can paste a
+          # marker). More than one such comment: fail closed, edit nothing.
+          gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" > comments.pages
+          jq -s --arg m "$MARKER" '[ add // [] | .[]
+                  | select(.user.login == "github-actions[bot]" and .user.type == "Bot" and ((.body // "") | startswith($m))) ]' \
+            comments.pages > ours.json
+          count=$(jq 'length' ours.json)
+          [ "$count" -le 1 ] || { echo "::error::$count comments by our bot carry the marker: not editing any"; exit 1; }
+          cid=$(jq -r '.[0].id // empty' ours.json)
+          [ -z "$cid" ] || [[ "$cid" =~ ^[0-9]+$ ]] || { echo "bad comment id"; exit 1; }
+
+          remove_label() {  # an absent label is success; any other failure is reported and fails the step
+            if gh api -X DELETE "repos/$REPO/issues/$PR/labels/$LABEL" > /dev/null 2> del.err; then echo "removed the label"; return 0; fi
+            if gh api --paginate "repos/$REPO/issues/$PR/labels?per_page=100" > labels.pages 2>> del.err \
+               && jq -es --arg l "$LABEL" 'length > 0 and all(.[]; type == "array" and all(.[]; .name != $l))' \
+                    labels.pages > /dev/null 2>> del.err; then echo "label already absent"; return 0; fi
+            echo "::error::could not remove the label"; head -c 500 del.err; return 1
+          }
+
+          # Fresh read right before the writes: still open, still at the event's head; labels as they are now.
+          # (Check and write are separate requests: this narrows the window, it does not close it.)
+          gh api "repos/$REPO/pulls/$PR" > current.json
+          if ! jq -e --arg sha "$HEAD_SHA" '.state == "open" and .head.sha == $sha' current.json > /dev/null; then
+            echo "stale=true" >> "$GITHUB_ENV"; echo "PR closed or at a newer head: no updates"; exit 0
+          fi
+          has_label=$(jq --arg l "$LABEL" '[.labels[]?.name] | index($l) != null' current.json)
+          if [ "$flag" -eq 1 ]; then
+            if [ "$has_label" != "true" ]; then
+              jq -n --arg l "$LABEL" '{labels: [$l]}' | gh api -X POST "repos/$REPO/issues/$PR/labels" --input - > /dev/null
+            fi
+          elif [ "$has_label" = "true" ]; then
+            remove_label
+          fi
+
+          if [ "$flag" -eq 0 ] && [ -z "$cid" ]; then
+            echo "nothing sensitive and no earlier comment: say nothing"; exit 0
+          fi
+          old_body=$(jq -r '.[0].body // ""' ours.json)
+          if [ "$(cat body.md)" = "$old_body" ]; then
+            echo "comment already up to date"; exit 0
+          fi
+          jq -n --rawfile b body.md '{body: $b}' > payload.json
+          if [ -n "$cid" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$cid" --input payload.json > /dev/null
+            echo "edited comment $cid"
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" --input payload.json > /dev/null
+            echo "posted the comment"
+          fi
+
+      - name: Job summary
+        if: always()
+        shell: bash
+        run: |
+          set +x; umask 077
+          cd "$RUNNER_TEMP" && [ "${stale:-}" != "true" ] && [ "${flag:-0}" = "1" ] && [ -f body.md ] && cat body.md >> "$GITHUB_STEP_SUMMARY" || true
