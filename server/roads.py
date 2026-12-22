@@ -829,10 +829,52 @@ def _skewed_ranges(feats):
     finds the reach over the roads it holds (_skew_found), so the copies of one road in the cells it crosses found
     other decks: a motorway at the A61 had its deck from 0.6411 in the two cells holding the tertiary under it, from
     the map's 0.6426 in the four others, and its plan and its track ended at two deck starts, 6 m steps between them
-    (2026-11-30). Every copy takes each deck as long as the copies in its own cell and the eight round it found it (the
-    cell holding the road under it among them: mapdata's _bnge_neighbours), a road being one whole line in every cell
-    (mapdata: the same fractions). Kept on feats."""
+    (2026-11-30). Each road's ranges are decided once on its owner copy (the copy in the cell holding its first point,
+    _home_cells), from that cell and the eight round it (mapdata's _bnge_neighbours), a road being one whole line in
+    every cell; a copy elsewhere reads the owner's answer. Kept on feats."""
     got = feats.__dict__.get("_skewed_ranges")
+    if got is not None:
+        return got
+    out = dict(_skewed_ranges_local(feats))
+    cell = feats.__dict__.get("_bnge_cell")
+    hook = feats.__dict__.get("_bnge_neighbours")
+    if cell is not None and hook is not None:
+        here = str(cell[0])
+        homes = _home_cells(feats)
+        want = sorted({h for h in homes if h != here})
+        if want:
+            try:
+                near = _near_layers(hook, set(want))
+            except Exception as e:          # (this cell's own: not kept)
+                log.debug("skew: owner copies: %s: %s", type(e).__name__, e)
+                near = []
+            owners = {str(f.__dict__["_bnge_cell"][0]): f for f in near
+                      if f is not None and f.__dict__.get("_bnge_cell")}
+            ids = feats.ids.tolist()
+            for i, home in enumerate(homes):
+                if home == here:
+                    continue
+                owner = owners.get(home)
+                if owner is None:
+                    continue
+                pos = owner.__dict__.get("_id_pos")
+                if pos is None:
+                    pos = owner.__dict__["_id_pos"] = {fid: j for j, fid in enumerate(owner.ids.tolist())}
+                j = pos.get(ids[i])
+                if j is None:
+                    continue
+                ranges = _skewed_ranges_local(owner)
+                if j in ranges:
+                    out[int(i)] = ranges[j]
+                else:
+                    out.pop(int(i), None)
+    return feats.__dict__.setdefault("_skewed_ranges", out)
+
+
+def _skewed_ranges_local(feats):
+    """_skewed_ranges of feats' own cell and the eight round it: the copy in the cell of its features' first points
+    takes it as its answer. Kept on feats."""
+    got = feats.__dict__.get("_skewed_local")
     if got is not None:
         return got
     found = [(_skew_found(feats), None)]
@@ -863,7 +905,7 @@ def _skewed_ranges(feats):
         out.sort()
         if out != list(raw[i]):
             got[i] = out
-    return feats.__dict__.setdefault("_skewed_ranges", got)
+    return feats.__dict__.setdefault("_skewed_local", got)
 
 
 def _new_level_layer(feats, off, rng, kinds):
