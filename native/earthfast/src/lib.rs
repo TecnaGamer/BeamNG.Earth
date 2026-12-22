@@ -154,6 +154,7 @@ mod streetlabels;
 mod host;
 mod perfclean;
 mod membudget;
+mod addon_registry;
 mod mdhtml;
 mod reportpack;
 mod farrestore;
@@ -7047,6 +7048,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(classgrid::class_grid_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(s3_dualstack_url, m)?)?;
     m.add_function(wrap_pyfunction!(carriageways::carriageway_profiles, m)?)?;
+    addon_registry::register(m)?;
     m.add_function(wrap_pyfunction!(mdhtml::md_html, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_clean, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_step, m)?)?;
