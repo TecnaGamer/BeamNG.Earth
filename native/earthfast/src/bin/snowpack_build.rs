@@ -1835,6 +1835,7 @@ pub fn kernel_sha256() -> [u8; 32] {
     *K.get_or_init(|| {
         let mut code = Sha256::new();
         for source in [include_str!("../snow.rs"), include_str!("../snowfield.rs"), include_str!("../snowobs.rs"),
+                       include_str!("../snowobs/bands.rs"), include_str!("../snowpack/calendar.rs"),
                        include_str!("../snowpack.rs"), include_str!("snowpack_build.rs")] {
             code.update(source.replace("\r\n", "\n").as_bytes());
             code.update([0]);
