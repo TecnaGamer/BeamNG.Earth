@@ -454,6 +454,8 @@ APPROACH_CELL_M = 450.0     # m: a plan's end this far from a cell cannot raise 
 # Mill Road, approachlidar.py, 2026-10-31)
 MEASURED_SIDE_RUN = 0.5
 APPROACH_LIDAR_ON = os.environ.get("BNE_APPROACH_LIDAR", "on") != "off"   # (roadz APPROACH_*: Grader._obs)
+OBS_OLD_UNDER_M = 2.0       # m: a measured approach lying this far under our elevation (the middle of its stations) was
+#                             surveyed before its embankment was built (older_than_ground)
 TWIN_ON = os.environ.get("BNE_APPROACH_TWINS", "on") != "off"
 # Nothing lifts the ground under a fast road's deck (ski ramps, 2026-11-17): a motorway's or trunk's abutment is never
 # raised (APPROACH_SKIP) though its clearance asks a lift, so a ramp beside its road is no twin of it: its fill keeps
@@ -1051,6 +1053,15 @@ def field_heights(frame, elev, xy, r, sigma):
     return (wts[:, None] * z).sum(axis=0)
 
 
+def older_than_ground(o, z):
+    """Is a measured approach o (m, NaN where not measured) older than the ground z at the same samples? The survey is
+    asked for the embankment our elevation smooths away, so it stands over that ground or on it; one lying
+    OBS_OLD_UNDER_M or more under it (its median station) was flown before the ramp was built. A few low stations (the
+    abutment's slope, a dropout) leave it standing."""
+    ok = np.isfinite(o) & np.isfinite(z)
+    return bool(ok.any()) and float(np.median(z[ok] - o[ok])) >= OBS_OLD_UNDER_M
+
+
 def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, coarse=False, obs=None, decks=None,
                rings=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None):
     """plan_road for many (lonlat, spec) parts with one elev call (its cost is per call); abut: per part (start, end)
@@ -1158,6 +1169,11 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             zx = deck_capped(np.concatenate([before, xy, after]), zx, decks)
         if obs is not None:
             o = obs(xy, spec)
+            # (an interchange newer than its lidar survey: the ramps dug 6 m into their own embankments down to the old
+            # field, and the flyover between them pulled down with its ends, Illinois I-74, GitHub #1731)
+            if getattr(obs, "approach", False) and o is not None and len(o) == len(xy) \
+                    and older_than_ground(np.asarray(o, np.float64), zx[nb:nb + len(xy)]):
+                o = None
             if o is not None and len(o) == len(xy) and np.isfinite(o).any():
                 zx = zx.copy()
                 zx[nb:nb + len(xy)] = np.where(np.isfinite(o), o, zx[nb:nb + len(xy)])
@@ -3676,6 +3692,7 @@ class _Planner:
                     _caught(e)
                     log.debug("grading: bridge ends at once: %s: %s", type(e).__name__, e)
             approach_obs.prepare = prepare
+            approach_obs.approach = True        # (plan_roads: not where it is older than the ground)
             return approach_obs
 
         def obs(xy, spec):

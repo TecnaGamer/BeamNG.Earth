@@ -26,6 +26,9 @@ What changed in each release of BeamNG.Earth, newest first.
   crosses (#1789, Interstate 95 at Philadelphia airport), and a track over a deep cutting keeps its level instead of
   dipping into it (#1761, Interstate 71 in Columbus). Not seen in a game yet.
 
+- Flyovers and their ramps at interchanges built after the area's lidar survey are no longer pulled down to the height
+  of the roads they cross (GitHub #1731, Morton, Illinois). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
