@@ -13,6 +13,7 @@ embankment on the flat and a tall one on a ramp. Short mapped road tunnels also 
 Where a road crosses at grade, the track stops either side of the
 carriageway (a level crossing: the road's own surface across it). Tunnels are left out. Pure given its inputs."""
 import heapq
+import logging
 import math
 import re
 
@@ -30,6 +31,8 @@ import gradelaw
 import mapgeom
 import railxing
 import roads
+
+log = logging.getLogger("earthd.railways")
 
 # the ballasted classes drawn (Overture's rail classes); ground trams stay in rails.py,
 # their mapped bridges alone are meshed here. Subways, monorails and funiculars are not.
