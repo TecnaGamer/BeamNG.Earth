@@ -51,6 +51,9 @@ const TWIN_PAR_COS: f64 = 0.9063077870366499;
 pub const TWIN_DZ_M: f64 = 1.5;
 /// m at most a strip widens to the map's paved half width
 pub const WIDEN_MAX_M: f64 = 8.0;
+/// m a strip's width changes at most per m along the edge (#1749: the map's paved width stepping by metres at a joint
+/// put a jog in the parapet; the wider side now tapers off over the narrower one)
+pub const WIDEN_RATE: f64 = 0.1;
 const CELL_M: f64 = 8.0;
 /// m past a ground end the ground it is brought onto is read (roadsys.END_PAST_M)
 pub const END_PAST_M: f64 = 0.5;
@@ -671,10 +674,28 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             }
             w
         };
-        let ew: Vec<f64> = (0..nseg).map(|e| if gaps[e] > 0.0 { gaps[e] * 0.5 } else {
+        let mut ew: Vec<f64> = (0..nseg).map(|e| if gaps[e] > 0.0 { gaps[e] * 0.5 } else {
             let w = STRIP_W + reach(e, e).max(reach((e + 1) % k, e));
             if w > STRIP_W { clear(e, w) } else { w }
         }).collect();
+        // (a widened strip tapers off: the narrower edges beside it widened too, as far as nothing is in their way)
+        if ew.iter().any(|&w| w > STRIP_W) {
+            let el: Vec<f64> = (0..nseg).map(|e| norm(sub(p[(e + 1) % k], p[e]))).collect();
+            let mut want = ew.clone();
+            let laps = if *closed { 2 } else { 1 };
+            let mut pass = |fwd: bool| {
+                let mut last: Option<usize> = None;
+                for i in 0..nseg * laps {
+                    let e = if fwd { i % nseg } else { nseg - 1 - i % nseg };
+                    if gaps[e] > 0.0 { last = None; continue; }     // (a twin's median: its width is the gap's)
+                    if let Some(q) = last { want[e] = want[e].max(want[q] - WIDEN_RATE * 0.5 * (el[q] + el[e])); }
+                    last = Some(e);
+                }
+            };
+            pass(true);
+            pass(false);
+            for e in 0..nseg { if gaps[e] <= 0.0 && want[e] > ew[e] + 1e-9 { ew[e] = ew[e].max(clear(e, want[e])); } }
+        }
         let mut nrm: Vec<P2> = Vec::with_capacity(k);
         let mut wv: Vec<f64> = Vec::with_capacity(k);
         for i in 0..k {
@@ -920,6 +941,30 @@ mod tests {
             let len: f64 = r.p.windows(2).map(|w| norm(sub([w[1][0], w[1][1]], [w[0][0], w[0][1]]))).sum();
             assert!(len > 70.0 && len < 90.0, "{len}");
             assert!(r.p.iter().all(|q| absf(q[1]) > 3.0));
+        }
+    }
+
+    /// (#1749) The map's paved width steps from 7 to 15 m at a joint on a bridge: the parapet tapers across it.
+    #[test]
+    fn a_wider_mapped_road_tapers_in_no_jog() {
+        let mut segs = vec![
+            seg("a", &[[-400.0, 0.0], [-100.0, 0.0]], &[("n1", 1)], None),
+            seg("b", &[[-100.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+            seg("c", &[[0.0, 0.0], [100.0, 0.0]], &[("n2", 0), ("n3", 1)], Some((0.0, 1.0))),
+            seg("d", &[[100.0, 0.0], [400.0, 0.0]], &[("n3", 0)], None),
+        ];
+        segs[2].pave = 15.0;
+        let ln = |f: &str, x0: f64, x1: f64| DeckLine { feat: f.into(), p: vec![[x0, 0.0, 16.0], [x1, 0.0, 16.0]] };
+        let o = build(&Place { segs, ..Default::default() }, Q, &g, &[ln("b", -100.0, 0.0), ln("c", 0.0, 100.0)], Opts::default());
+        assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+        assert_eq!(o.runs.len(), 2, "{}", o.json);
+        for r in &o.runs {
+            for w in r.p.windows(2) {
+                let (dx, dy) = (absf(w[1][0] - w[0][0]), absf(w[1][1] - w[0][1]));
+                assert!(dy <= 0.25 * dx + 0.02, "a jog: {:?} -> {:?}", w[0], w[1]);
+            }
+            let y = |x: f64| r.p.iter().filter(|q| absf(q[0] - x) < 3.0).map(|q| absf(q[1])).fold(0.0f64, f64::max);
+            assert!(y(50.0) > 7.4 && y(-60.0) < 5.5, "{} {}", y(50.0), y(-60.0));
         }
     }
 

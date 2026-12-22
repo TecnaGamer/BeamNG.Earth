@@ -272,13 +272,15 @@ impl Stroke {
         }
         let right = self.right_windows.iter().any(|&(a, b)| s >= a && s <= b);
         if !right {
-            let first_lane = (0..n).find(|&k| self.slots[k].kind == K_LANE).unwrap_or(0);
+            // (the first lane there is at s: past an exit on the left its lanes are gone and the new shoulder comes after
+            // them; anchored on them, the whole carriageway jumped that shoulder's width to the right)
+            let first_lane = (0..n).find(|&k| self.slots[k].kind == K_LANE && ws[k] > 0.0).or_else(|| (0..n).find(|&k| self.slots[k].kind == K_LANE)).unwrap_or(0);
             let mut t0 = self.anchor_l.at(s);
             for k in 0..first_lane { t0 += ws[k]; }
             out.push(t0);
             for k in 0..n { let v = out[k] - ws[k]; out.push(v); }
         } else {
-            let last_lane = (0..n).rev().find(|&k| self.slots[k].kind == K_LANE).unwrap_or(n - 1);
+            let last_lane = (0..n).rev().find(|&k| self.slots[k].kind == K_LANE && ws[k] > 0.0).or_else(|| (0..n).rev().find(|&k| self.slots[k].kind == K_LANE)).unwrap_or(n - 1);
             let mut tr = self.anchor_r.at(s);
             for k in (last_lane + 1)..n { tr -= ws[k]; }
             out.resize(n + 1, 0.0);
@@ -409,7 +411,7 @@ fn lanes_eff(s: &Seg, fwd: bool) -> i64 {
     if n >= 2 { if fwd { n / 2 + n % 2 } else { n / 2 } } else { 1 }
 }
 
-fn turn_dir(s: &Seg, fwd: bool) -> &str { if s.dir != 0 || fwd { &s.turn } else { &s.turn_bw } }
+pub fn turn_dir(s: &Seg, fwd: bool) -> &str { if s.dir != 0 || fwd { &s.turn } else { &s.turn_bw } }
 
 fn flow_of(s: &Seg, fwd: bool) -> i64 {
     match (s.dir, fwd) { (1, true) | (-1, false) => 1, (1, false) | (-1, true) => -1, _ => 0 }
@@ -464,7 +466,7 @@ impl Path {
 impl Net {
     pub fn t(&self, region: usize, f: usize) -> f64 { TAPER[region][f] }
 
-    fn seg_of_edge(&self, e: usize) -> &Seg { &self.segs[self.edges[e].seg] }
+    pub fn seg_of_edge(&self, e: usize) -> &Seg { &self.segs[self.edges[e].seg] }
 
     /// Lane width on edge e: the region's for motorway / trunk, else the road's own (v3 Ctx::lane_w), sane bounds;
     /// (BNE_ROADSYS_XSEC) its cross-section's where a mapped width gives them.
@@ -1091,7 +1093,13 @@ fn strokes(net: &mut Net) {
             let (rs, lv) = seg_ranges(s);
             let l = Line::new(s.pts.clone());
             let (aa, ab) = (l.s[ed.va], l.s[ed.vb]);
-            let to_st = |x: f64| if p.fwd { p.s0 + (x - aa) } else { p.s0 + (ab - x) };
+            // (#1749: the step to this part from the one before, where the map's pieces do not meet: the stretches of a
+            // bridge on it were laid short by it, and a deck across the joint had a hole that long)
+            let gap = part_gap(p, ab - aa);
+            let to_st = |x: f64| {
+                let u = if p.fwd { x - aa } else { ab - x };
+                if gap > 0.0 && u > 1e-6 { p.s0 + gap + u } else { p.s0 + u }
+            };
             let level_at = |x: f64| lv.iter().find(|r| x >= r.0 && x <= r.1).map(|r| r.2).unwrap_or(0.0);
             for &(a, b, k) in &rs {
                 let (a2, b2) = (a.max(aa), b.min(ab));
@@ -1238,8 +1246,27 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
         let (la, lb_) = (place_l(net, &pa), place_l(net, &pb));
         let (wa, wb) = (net.lane_w(pa.edge), net.lane_w(pb.edge));
         let (ra, rb) = (la - lanes_of_part(net, &pa, true) as f64 * wa, lb_ - lanes_of_part(net, &pb, true) as f64 * wb);
-        if lb_ != la { al.steps.push((sigma - SHIFT_M / 2.0, sigma + SHIFT_M / 2.0, lb_ - la)); }
-        if rb != ra { ar.steps.push((sigma - SHIFT_M / 2.0, sigma + SHIFT_M / 2.0, rb - ra)); }
+        // (#1749: lanes the through road gains or loses at a fork besides the branch's: over their own taper, and both
+        // edges with them, so the lanes between stay where they are)
+        let (extra, own) = net.fork_at[node].filter(|_| oneway).map(|fi| fork_extra(&net.forks[fi], groups[0].1.cur.len(), lanes_of_part(net, &pb, true).max(1) as usize)).unwrap_or((0, 0));
+        let (sh0, sh1) = if extra == 0 { (sigma - SHIFT_M / 2.0, sigma + SHIFT_M / 2.0) } else {
+            let region = net.region[net.edges[pb.edge].seg];
+            let (dl, kmh) = (extra.unsigned_abs() as f64, net.seg_of_edge(pa.edge).kmh.max(net.seg_of_edge(pb.edge).kmh));
+            let kk = net.t(region, T_DROP_K);
+            let len_t = if kk > 0.0 { kk * wa.max(wb) * dl } else { mutcd_m(wa.max(wb) * dl, kmh) };
+            let pl = if extra > 0 { net.t(region, T_ADD_PLACE) } else { 0.0 };
+            ((sigma - pl * len_t).max(-1.0), (sigma + (1.0 - pl) * len_t).min(len + 1.0))
+        };
+        let (mut da, mut dr) = (lb_ - la, rb - ra);
+        if extra != 0 && own != 0 {
+            // (the lanes the branch takes or brings leave or join their side's edge at the node, as without extra lanes)
+            let f = &net.forks[net.fork_at[node].unwrap()];
+            let v = own as f64 * if f.diverge { -wa } else { wb };
+            let at = (sigma - SHIFT_M / 2.0, sigma + SHIFT_M / 2.0);
+            if f.right { ar.steps.push((at.0, at.1, -v)); dr += v; } else { al.steps.push((at.0, at.1, v)); da -= v; }
+        }
+        if da != 0.0 { al.steps.push((sh0, sh1, da)); }
+        if dr != 0.0 { ar.steps.push((sh0, sh1, dr)); }
         // shoulders follow the class
         let shb = net.shoulder_w(pb.edge);
         if shb.0 != cur_sh.0 {
@@ -1250,7 +1277,7 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
         cur_sh = shb;
         // lane width change of kept lanes
         if wb != cur_w {
-            for (_t, g) in groups.iter() { for &id in &g.cur { slots[id].prog.steps.push((sigma - SHIFT_M / 2.0, sigma + SHIFT_M / 2.0, wb - cur_w)); } }
+            for (_t, g) in groups.iter() { for &id in &g.cur { slots[id].prog.steps.push((sh0, sh1, wb - cur_w)); } }
             cur_w = wb;
         }
         if let Some(fi) = net.fork_at[node] {
@@ -1348,6 +1375,26 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
                 }
                 if right { g.cur.extend(kept); } else { let mut v = kept; v.extend(g.cur.iter().copied()); g.cur = v; }
             }
+            if extra != 0 {
+                // which side: the edge the mapped placement moves; nothing mapped: the side away from the branch
+                let (dl_m, dr_m) = (absf(da), absf(dr));
+                let on_right = if absf(dl_m - dr_m) < 0.1 { !right } else { dr_m > dl_m };
+                stations.extend([sh0.max(0.0), sh1.min(len)]);
+                dense.push((sh0 - MARGIN_M, sh1 + MARGIN_M));
+                if extra > 0 { net.stats.adds += 1; } else { net.stats.drops += 1; }
+                for _ in 0..extra.unsigned_abs() {
+                    if extra > 0 {
+                        let id = slots.len();
+                        slots.push(Slot { kind: K_LANE, group: 0, prog: Prog { w0: 0.0, steps: vec![(sh0, sh1, wb)] }, alive: (sh0, inf), cap: vec![] });
+                        if on_right { insert_after(&mut order, Some(*g.cur.last().unwrap()), 0, id); g.cur.push(id); }
+                        else { insert_after(&mut order, None, *g.cur.first().unwrap(), id); g.cur.insert(0, id); }
+                    } else if g.cur.len() > 1 {
+                        let id = if on_right { g.cur.pop().unwrap() } else { g.cur.remove(0) };
+                        slots[id].prog.steps.push((sh0, sh1, -wb));
+                        slots[id].alive.1 = slots[id].alive.1.min(sh1);
+                    }
+                }
+            }
             continue;
         }
         // a plain joint: lane count changes per direction group
@@ -1426,6 +1473,18 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
     let over = over.into_iter().map(|(k, a, b, w)| (remap[k], a, b, w)).collect();
     stations.retain(|&s| s >= 0.0 && s <= len);
     (out_slots, al, ar, rwin, stations, dense, snaps_out, over)
+}
+
+/// (#1749) the lanes a one-way's through road gains (+) or loses (-) at fork f besides the branch's own: cur lanes run
+/// up to its node, want are mapped after it. (They were left out: a motorway mapped with two lanes before an exit and
+/// three after it went on with two, its edge jumping by a lane at the exit and the lane missing from there on.)
+/// And the lanes the branch takes along (a diverge) or brings (a merge).
+fn fork_extra(f: &Fork, cur: usize, want: usize) -> (i64, usize) {
+    let (lb, lm) = (f.lb as usize, f.lm as usize);
+    let wide = if f.diverge { cur } else { want };
+    let own = if wide > lm { (wide - lm).min(lb) } else { 0 };
+    let after = if f.diverge { cur - own } else { cur + own };
+    (if after == 0 { 0 } else { want as i64 - after as i64 }, own)
 }
 
 /// The TAPER row of segment s (build_opts' rule).
@@ -1568,6 +1627,10 @@ pub fn clearance_of(seg: &Seg, x: f64) -> f64 {
     }
 }
 
+/// m between part p's own first point and the end of the part before it (the stroke's line runs straight across), its
+/// edge len m long; none under a millimetre.
+fn part_gap(p: &Part, len: f64) -> f64 { let g = p.s1 - p.s0 - len; if g > 1e-3 { g } else { 0.0 } }
+
 /// The lower seg and its arc fraction at station s of stroke si (clearance_of's input).
 fn seg_at(net: &Net, si: usize, s: f64) -> (&Seg, f64) {
     let st = &net.strokes[si];
@@ -1576,7 +1639,8 @@ fn seg_at(net: &Net, si: usize, s: f64) -> (&Seg, f64) {
     let seg = &net.segs[ed.seg];
     let l = Line::new(seg.pts.clone());
     let (aa, ab) = (l.s[ed.va], l.s[ed.vb]);
-    let x = if p.fwd { aa + (s - p.s0) } else { ab - (s - p.s0) };
+    let u = (s - p.s0 - part_gap(p, ab - aa)).max(0.0);
+    let x = if p.fwd { aa + u } else { ab - u };
     let len = l.len();
     (seg, if len > 0.0 { clampf(x / len, 0.0, 1.0) } else { 0.0 })
 }
@@ -1780,4 +1844,89 @@ fn crossings(net: &mut Net) {
     net.stats.unbridged = unbridged;
     net.stats.along = along;
     net.crossings = out;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn road(fid: &str, pts: &[P2], cons: &[(&str, usize)], lanes: i64, place: &str, link: bool) -> Seg {
+        Seg { fid: fid.into(), code: "US".into(), cls_s: "motorway".into(), pave: 12.0, drive: 10.0, inferred: 2, cls: 1, link, dir: 1,
+              lanes, lfw: -1, lbw: -1, kmh: 100.0, lane_w: 3.65, place: place.into(), pts: pts.to_vec(),
+              cons: cons.iter().map(|(c, v)| (c.to_string(), *v)).collect(), ..Default::default() }
+    }
+
+    /// (live lanes, left edge, right edge) of the stroke's carriageway at s, shoulders included.
+    fn row(st: &Stroke, s: f64) -> (usize, f64, f64) {
+        let mut o = Vec::new();
+        st.offsets(s, &mut o);
+        (st.slots.iter().filter(|k| k.kind == K_LANE && k.w(s) > 0.5).count(), o[0], *o.last().unwrap())
+    }
+
+    /// (#1749) A motorway of a lanes forks (an exit leaves it, or an entrance joins it, on the right or the left) and
+    /// has b lanes on its other side: it has a up to the fork and b after it, and neither edge jumps where they change.
+    #[test]
+    fn a_through_road_keeps_its_mapped_lanes_past_a_fork() {
+        for (a, b) in [(2i64, 3i64), (3, 3), (4, 3), (2, 4), (5, 3), (3, 2)] {
+            for diverge in [true, false] {
+                for right in [true, false] {
+                    for place in ["", "right_of:2"] {
+                        let y = |right: bool| if right { -1.0 } else { 1.0 };
+                        let (sa, sb) = (road("a", &[[-1500.0, 0.0], [0.0, 0.0]], &[("n", 1)], a, "", false),
+                                        road("b", &[[0.0, 0.0], [1500.0, 0.0]], &[("n", 0)], b, place, false));
+                        let ramp = if diverge { road("r", &[[0.0, 0.0], [200.0, 20.0 * y(right)], [600.0, 120.0 * y(right)]], &[("n", 0)], 1, "", true) }
+                                   else { road("r", &[[-600.0, 120.0 * y(right)], [-200.0, 20.0 * y(right)], [0.0, 0.0]], &[("n", 2)], 1, "", true) };
+                        let p = Place { segs: vec![sa, sb, ramp], ..Default::default() };
+                        let mut n = build_opts(&p, &[0, 1, 2], Opts::default());
+                        let _ = crate::part::layout(&mut n);        // (its lanes never squeezed beside its own branch)
+                        let what = format!("{a} -> {b} lanes, diverge {diverge}, right {right}, '{place}'");
+                        assert_eq!(n.forks.len(), 1, "{what}");
+                        let st = n.strokes.iter().find(|s| s.parts.len() == 2).expect("through stroke");
+                        assert!(st.lane_scale.iter().all(|x| x.1 > 0.999), "{what}: lanes squeezed {:?}", st.lane_scale);
+                        assert_eq!(row(st, 5.0).0, a as usize, "{what}: before");
+                        assert_eq!(row(st, 2995.0).0, b as usize, "{what}: after");
+                        // the edges the mapped lanes give: about the line, or two lanes left of it
+                        let (_, l, r) = row(st, 2995.0);
+                        let left = if place.is_empty() { b as f64 / 2.0 } else { 2.0 } * n.forks[0].w;
+                        assert!(absf(l - 1.0 - left) < 0.01 && absf(r + 3.0 - (left - b as f64 * n.forks[0].w)) < 0.01, "{what}: edges {l} {r}");
+                        // no edge moves sideways by more than 0.3 m a metre away from the branch's own nose
+                        let s_n = 1500.0 + n.forks[0].s_n;
+                        let mut q = row(st, 1.0);
+                        for s in 2..2999 {
+                            let s = s as f64;
+                            let c = row(st, s);
+                            if absf(s - s_n) > 2.0 { assert!(absf(c.1 - q.1) < 0.3 && absf(c.2 - q.2) < 0.3, "{what}: {s} (nose {s_n}): {q:?} -> {c:?}"); }
+                            q = c;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// (#1749) Two pieces of a bridge whose ends lie 2 m apart in the map, either way along: one bridge over both.
+    #[test]
+    fn a_bridge_mapped_in_pieces_that_do_not_meet_has_no_hole() {
+        for rev in [false, true] {
+            let mut segs = vec![road("a", &[[-300.0, 0.0], [-102.0, 0.0]], &[("m", 1)], 2, "", false),
+                                road("b", &[[-100.0, 0.0], [0.0, 0.0]], &[("m", 0), ("n", 1)], 2, "", false),
+                                road("c", &[[0.0, 0.0], [300.0, 0.0]], &[("n", 0)], 2, "", false)];
+            segs[1].bridge = vec![(0.0, 1.0)];
+            segs[2].bridge = vec![(0.0, 0.5)];
+            if rev {
+                for g in segs.iter_mut() {
+                    let n = g.pts.len() - 1;
+                    g.pts.reverse();
+                    g.dir = -1;
+                    for c in g.cons.iter_mut() { c.1 = n - c.1; }
+                    g.bridge = g.bridge.iter().map(|b| (1.0 - b.1, 1.0 - b.0)).collect();
+                }
+            }
+            let n = build_opts(&Place { segs, ..Default::default() }, &[0, 1, 2], Opts::default());
+            assert_eq!(n.strokes.len(), 1);
+            let sup = &n.strokes[0].sup;
+            assert_eq!(sup.len(), 1, "rev {rev}: {sup:?}");
+            assert!(absf(sup[0].s0 - 198.0) < 1e-6 && absf(sup[0].s1 - 450.0) < 1e-6, "rev {rev}: {sup:?}");
+        }
+    }
 }

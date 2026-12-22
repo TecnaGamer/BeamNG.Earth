@@ -845,6 +845,14 @@ def keyed_env(k):
 # BNE_ROADSYS 20 (GitHub #1785): a bridge the lidar measured at the height of an elevated railway over it is not measured
 # (roadz._rail_topped, earthfast raildeck.rs). GitHub #1700: a road dug out under a bridge no longer takes the ground of
 # the road on top with it past the bridge's ends (pins_near's hold lines, profile_pin_field's qhold).
+# BNE_ROADSYS 21 (SQ_FORMAT 10; GitHub #1749), the road network of native/roadsys:
+#  - lanes a one-way's through road gains or loses at a fork besides the branch's are laid (net.rs fork_extra), and the
+#    carriageway no longer shifts by a shoulder's width past an exit on the left;
+#  - a branch still in its trunk's lanes is no road beside it: the lanes there were squeezed and the shoulder left out
+#    (part.rs in_trunk);
+#  - a bridge's stretches placed right where the map's pieces of a road do not meet (net.rs part_gap): a deck had a hole
+#    as long as the step between them;
+#  - a deck's widening to the map's paved width tapers off (deck.rs WIDEN_RATE).
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -908,7 +916,7 @@ ROADSYS_SURFACE_VERSION = 26
 # lidar shows them (grading.ROAD_LIDAR_ON).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 20, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 21, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 
