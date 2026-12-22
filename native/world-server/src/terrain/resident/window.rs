@@ -16,7 +16,71 @@ struct Layout {
     size: usize,
 }
 
+/// Keep exact differences from the group minimum. A single fixed width
+/// per chunk preserves constant-time row lookup, even in reverse order.
+enum Packed {
+    Original,
+    Bytes(Vec<u8>),
+    Nibbles(Vec<u8>),
+}
+
+impl Packed {
+    fn compress(values: &mut Compact, side: usize) -> Self {
+        if side < 32 || !values.wide.is_empty() || !values.upper.is_empty() {
+            return Self::Original;
+        }
+        let largest = values.codes.iter().copied().max().unwrap_or_default();
+        if largest > 255 {
+            return Self::Original;
+        }
+        let codes = take(&mut values.codes);
+        if largest <= 15 && side.is_multiple_of(2) {
+            Self::Nibbles(
+                codes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| (p[0] | (p[1] << 4)) as u8)
+                    .collect(),
+            )
+        } else {
+            Self::Bytes(codes.iter().map(|&v| v as u8).collect())
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Original => 0,
+            Self::Bytes(b) | Self::Nibbles(b) => b.capacity(),
+        }
+    }
+
+    fn unpack(&self, start: usize, out: &mut [u16], original: &[u16]) {
+        let n = out.len();
+        match self {
+            Self::Original => out.copy_from_slice(&original[start..start + n]),
+            Self::Bytes(bytes) => {
+                for (dest, &src) in out.iter_mut().zip(&bytes[start..start + n]) {
+                    *dest = u16::from(src);
+                }
+            }
+            Self::Nibbles(bytes) => {
+                for (pair, &src) in out
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(&bytes[start / 2..(start + n) / 2])
+                {
+                    pair[0] = u16::from(src & 15);
+                    pair[1] = u16::from(src >> 4);
+                }
+            }
+        }
+    }
+}
+
 pub(super) struct Chunk {
+    packed: Packed,
     key: Key,
     first: f64,
     left: f64,
@@ -30,7 +94,7 @@ impl Chunk {
         let n = out.len();
         let start = y * n;
         let data = &self.values;
-        if start >= data.codes.len() {
+        if !data.wide.is_empty() && start >= data.codes.len() {
             let offset = start - data.codes.len();
             let quantizer = super::Quantizer::new(q, base);
             for (v, z) in out.iter_mut().zip(&data.wide[offset..offset + n]) {
@@ -40,7 +104,7 @@ impl Chunk {
         }
         let groups = n.div_ceil(super::GROUP);
         let highs = &data.upper[self.upper_rows[y]..self.upper_rows[y + 1]];
-        out.copy_from_slice(&data.codes[start..start + n]);
+        self.packed.unpack(start, out, &data.codes);
         Compact::quantize_slice(
             out,
             highs,
@@ -85,6 +149,7 @@ impl Window {
                     size_of::<Chunk>()
                         + 2 * size_of::<usize>()
                         + allocation(&c.upper_rows)
+                        + c.packed.bytes()
                         + allocation(&v.codes)
                         + allocation(&v.groups)
                         + allocation(&v.upper)
@@ -181,6 +246,7 @@ impl Tiles<'_> {
                     },
                 )?;
                 Arc::new(Chunk {
+                    packed: Packed::compress(&mut values, side),
                     upper_rows,
                     key,
                     first,
@@ -224,6 +290,46 @@ impl Tiles<'_> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn narrow_codes_round_trip_at_width_boundaries_in_reverse_row_order() {
+        for side in [16, 32, 33, 256] {
+            for limit in [0_u16, 1, 15, 16, 255, 256, 65535] {
+                let mut source = Compact::new(side * side);
+                source.codes = (0..side * side)
+                    .map(|i| (i % (usize::from(limit) + 1)) as u16)
+                    .collect();
+                source.codes[0] = limit;
+                let original = source.codes.clone();
+                let packed = Packed::compress(&mut source, side);
+                if side < 32 || limit > 255 {
+                    assert!(matches!(packed, Packed::Original));
+                    assert_eq!(packed.bytes(), 0);
+                } else {
+                    assert_eq!(source.codes.capacity(), 0);
+                    let divisor = if limit <= 15 && side % 2 == 0 { 2 } else { 1 };
+                    assert_eq!(packed.bytes(), side * side / divisor);
+                }
+                let mut row = vec![0; side];
+                for y in (0..side).rev() {
+                    packed.unpack(y * side, &mut row, &source.codes);
+                    assert_eq!(row, &original[y * side..(y + 1) * side]);
+                }
+            }
+        }
+        let mut source = Compact::new(1024);
+        source.extend(&[600000.; 32]);
+        assert!(matches!(
+            Packed::compress(&mut source, 32),
+            Packed::Original
+        ));
+        let mut source = Compact::new(1024);
+        source.extend(&[0., 16.]);
+        assert!(matches!(
+            Packed::compress(&mut source, 32),
+            Packed::Original
+        ));
+    }
 
     fn fixture<'a>(west: &'a [f32], east: &'a [f32], zoom: u32, dateline: bool) -> Tiles<'a> {
         let mut tiles = Tiles::new(zoom).unwrap();
