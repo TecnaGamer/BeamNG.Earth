@@ -11,11 +11,11 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads (experimental): two one-way roads that share one tunnel should now lie at the same height inside it. Each followed its own entrances before, so one road could stand up to about 3 m over the other with a step between them (2.8 m in Zurich's Milchbucktunnel). Not seen in a game yet. ([#1535](https://github.com/TecnaGamer/BeamNG.Earth/issues/1535))
 - Side tunnels that branch off the middle of another tunnel (an exit from a gallery, a road into a cavern) should now leave it at its road's height, instead of climbing up through the hill to the ground above. This should help at the way out above Göschenen and in Tromsø's tunnels. Measured offline; not seen in a game yet (GitHub #1461, #1160).
 - Road tunnels longer than about 10 km should no longer climb out of the mountain. The far end of such a tunnel was missing from the map data it was built from, and the cut was taken for an entrance: the Gotthard road tunnel rose 1,300 m to a mountain top. It should now run level from Göschenen to Airolo, and Norway's 24 km Lærdal tunnel should be whole. Measured offline; not seen in a game yet (GitHub #1649).
+- Roads should no longer climb the hillside just before a tunnel and drop down again inside it: the road should now run level into the hill, and tunnels that were partly open trenches because of this should be covered (part of #1751). Measured offline at 75 places; not seen in a game yet.
 
-- **Traffic through tunnels** (experimental, off by default): one-lane tunnels of motorways and trunk roads (slip roads, single bores such as most of Zurich's Milchbucktunnel) should now be open to AI traffic and Autodrive too. Measured offline; not seen in a game yet (GitHub #1390, #1042).
 ### Changed
-
 - **More undersea tunnels** is no longer a setting: these tunnels should now always be built. It should bring back tunnels that were missing, such as all four tubes of Baltimore's Fort McHenry Tunnel, one of London's Blackwall Tunnel and part of the Tokyo Bay Aqua-Line. Measured offline at 25 undersea tunnels; not seen in a game yet.
+- **Traffic through tunnels** (experimental, off by default): one-lane tunnels of motorways and trunk roads (slip roads, single bores such as most of Zurich's Milchbucktunnel) should now be open to AI traffic and Autodrive too. Measured offline; not seen in a game yet (GitHub #1390, #1042).
 
 ## 1.11.6 beta (2026-12-21)
 

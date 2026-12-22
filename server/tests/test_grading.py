@@ -1860,6 +1860,46 @@ class BumpsOffRoadSidesTest(unittest.TestCase):
                                        np.asarray(grading.terrain_bumps(la, lo))))
 
 
+class MouthCutTest(unittest.TestCase):
+    """(grading.MOUTH_CUT, GitHub #1751) a motorway is cut into the hill its tunnel starts in, not laid up its side."""
+
+    @staticmethod
+    def _ground(la, lo):
+        # (level at 10 m, the hill's face from 25 m before the portal at x = 0 up to 20 m, level on it)
+        e, _n, _u = FRAME.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
+        return 10.0 + 10.0 * np.clip((np.asarray(e) + 25.0) / 25.0, 0.0, 1.0)
+
+    def _plan(self, cls, cut=True, tunnel=True, street=False):
+        """(x, z) of the road before the portal, west to east."""
+        f = features([[(-400, 0), (0, 0)], [(0, 0), (300, 0)]] + ([[(6, -200), (6, 200)]] if street else []),
+                     [cls, cls] + (["motorway"] if street else []),
+                     flags=[(1, "is_tunnel", 0.0, 1.0)] if tunnel else [])
+        with unittest.mock.patch.object(grading, "MOUTH_CUT", cut):
+            g = grading._Planner(FRAME, FakeMD(f), self._ground)
+            _f, plans, _k = g._make_cell_roads(mapcells.cell_of(LAT, LON))
+        p = next(p for _fid, p in plans if np.asarray(p.xy)[:, 0].max() < 1.0)
+        x = np.asarray(p.xy, np.float64)[:, 0]
+        o = np.argsort(x)
+        return x[o], np.asarray(p.z, np.float64)[o]
+
+    def test_the_road_runs_into_the_hill(self):
+        x, z = self._plan("motorway", cut=False)
+        self.assertGreater(float(z[-1]), 17.0)                               # (up the hill's face, as it was)
+        x, z = self._plan("motorway")
+        self.assertLess(float(z[-1]), 12.5)
+        self.assertLess(float((np.abs(np.diff(z)) / np.diff(x)).max()), 0.08)
+
+    def test_a_street_over_the_mouth_does_not_draw_the_road_up(self):
+        """The road before the portal ends 6 m from a street that crosses over its tunnel: no side road of it."""
+        x, z = self._plan("motorway", street=True)
+        self.assertLess(float(z[-1]), 12.5)
+
+    def test_a_small_road_and_a_road_with_no_tunnel_stay(self):
+        for kw in ({"cls": "residential"}, {"cls": "motorway", "tunnel": False}):
+            a, b = self._plan(cut=False, **kw), self._plan(**kw)
+            self.assertEqual(a[1].tobytes(), b[1].tobytes(), kw)
+
+
 class ApproachPlansTest(unittest.TestCase):
     """(t1j, roads.UNDERWATER_BOX) the road plans along an underwater portal's solved approach take its heights."""
 
