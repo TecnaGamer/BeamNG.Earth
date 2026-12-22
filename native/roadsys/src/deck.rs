@@ -945,8 +945,7 @@ mod tests {
     }
 
     /// A one-lane ramp's deck (b, 8.3 m) 4 m over a two-lane road beside it, their lines 9 m apart: its shoulder on that
-    /// side is drawn in, its lane and its other edge stay, and so does its whole width at both ends; 8 m over it, or
-    /// with that road 20 m off, nothing moves.
+    /// side is drawn in up to both its ends, its lane and its other edge stay; 8 m over it, or with that road 20 m off, nothing moves.
     #[test]
     fn a_ramps_shoulder_gives_way_over_the_road_beside_it() {
         let run = |dy: f64, up: f64| {
@@ -968,7 +967,7 @@ mod tests {
         let (cut, cut_end) = run(9.0, 4.0);
         assert!(far.1 - cut.1 > 0.5, "{far:?} {cut:?}");
         assert!(cut.1 > 1.5 && absf(cut.0 - far.0) < 0.05, "{far:?} {cut:?}");
-        assert!(absf(cut_end.1 - far_end.1) < 0.05, "{far_end:?} {cut_end:?}");
+        assert!(far_end.1 - cut_end.1 > 0.5 && cut_end.1 > 1.5 && absf(cut_end.0 - far_end.0) < 0.05, "{far_end:?} {cut_end:?}");
         assert!(absf(run(9.0, 8.0).0.1 - far.1) < 0.05);
     }
 

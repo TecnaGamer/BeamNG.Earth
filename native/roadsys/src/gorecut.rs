@@ -1,8 +1,8 @@
 //! (BNE_ROADSYS=surface) A structure's outer shoulder drawn in where it would hang over the lanes of a road running
 //! along beside it, too low for that road's traffic: a ramp's deck climbing away from its motorway, whose mapped lines
 //! lie closer than the two roads are wide (GitHub #1785: 2 m of a ramp's deck and its parapet, 2.7 m over the
-//! motorway's right lane). Only the shoulder gives way, never a lane, and never near the structure's own ends, where
-//! the hand-over and the approach have the road's whole width.
+//! motorway's right lane). Only the shoulder gives way, never a lane, and near the structure's own ends only where
+//! the road beside is well under it (END_DZ_M): else the hand-over and the approach have the road's whole width.
 //!
 //! Set on the net of the deck builder alone (Stroke.area's outer shoulder extras, the stations its knots need), after
 //! its heights are known; the strips the deck builder widens to the map's paved width end at the same edge (Cuts). IEEE + - * / only, strokes and stations in order.
@@ -26,6 +26,9 @@ const PAR_COS: f64 = 0.9063077870366499;
 const SLOPE: f64 = 0.1;
 const END_M: f64 = 4.0;
 const END_SLOPE: f64 = 0.25;
+/// m over the road beside from which a structure's end is drawn in too: the approach has no shoulder there to meet
+/// either, its ground falls to that road (GitHub #1752: 4 m, the deck's first 12 m over the lane beside)
+const END_DZ_M: f64 = 1.5;
 
 /// Per stroke drawn in, the outermost its slab's top may reach left and right of its line at each station (every STEP_M).
 #[derive(Default)]
@@ -109,9 +112,10 @@ pub fn draw_in(net: &mut Net, pr: &prof::Profiles, need: &[bool], near: [f64; 4]
         let st = &net.strokes[si];
         let n = (st.len() / STEP_M).floor() as usize;
         let mut pulls = vec![[0.0f64; 2]; n + 1];
+        let mut over = vec![[false; 2]; n + 1];                            // (drawn in, and END_DZ_M over that road)
         for (a, g) in asks[at..end].iter().zip(&gz[at..end]) {
             let dz = a.z - g;
-            if dz > DZ_M.0 && dz < DZ_M.1 { let p = &mut pulls[a.i][a.side]; *p = p.max(a.pull); }
+            if dz > DZ_M.0 && dz < DZ_M.1 { let p = &mut pulls[a.i][a.side]; *p = p.max(a.pull); over[a.i][a.side] |= dz >= END_DZ_M; }
         }
         at = end;
         if pulls.iter().all(|p| p[0] == 0.0 && p[1] == 0.0) { continue; }
@@ -125,11 +129,20 @@ pub fn draw_in(net: &mut Net, pr: &prof::Profiles, need: &[bool], near: [f64; 4]
             st.offsets(s, &mut off);
             let w: Vec<f64> = off.windows(2).map(|w| w[0] - w[1]).collect();
             let half = off[0].max(-off[off.len() - 1]);
-            let mut lim = if let Some(u) = st.sup.iter().find(|u| u.kind == SUP_STRUCT && s >= u.s0 && s <= u.s1) {
-                (s - u.s0).min(u.s1 - s) - END_M
-            } else { 0.0 };
-            for &(b, k) in &st.skews { lim = lim.min(absf(s - b) - absf(k) * half - END_M); }
-            let lim = (lim * END_SLOPE).max(0.0);
+            // per side: m from the nearest end that keeps its whole width (one drawn in at its first station does not)
+            let mut lim = [0.0f64; 2];
+            if let Some(u) = st.sup.iter().find(|u| u.kind == SUP_STRUCT && s >= u.s0 && s <= u.s1) {
+                let ends = [(u.s0, (u.s0 / STEP_M).ceil() as usize), (u.s1, (u.s1 / STEP_M).floor() as usize)];
+                for (side, l) in lim.iter_mut().enumerate() {
+                    *l = f64::INFINITY;
+                    for &(e, k) in &ends {
+                        if over[k.min(n)][side] { continue; }
+                        *l = l.min(absf(s - e) - END_M);
+                        for &(b, sk) in &st.skews { if absf(b - e) < 1.0 { *l = l.min(absf(s - b) - absf(sk) * half - END_M); } }
+                    }
+                }
+            }
+            let lim = [(lim[0] * END_SLOPE).max(0.0), (lim[1] * END_SLOPE).max(0.0)];
             let edges = outer(net, si, s, &off);
             let first = (0..w.len()).find(|&k| w[k] > 1e-6);
             let last = (0..w.len()).rev().find(|&k| w[k] > 1e-6);
@@ -137,7 +150,7 @@ pub fn draw_in(net: &mut Net, pr: &prof::Profiles, need: &[bool], near: [f64; 4]
                 // (what lies outside the outer lane: its shoulder's row, and the map's width past the rows)
                 let past = edges[side] - if side == 0 { off[0] } else { -off[off.len() - 1] };
                 let sh = k.filter(|&k| st.slots[k].kind == K_SHOULDER).map(|k| w[k]).unwrap_or(0.0);
-                p[side] = p[side].min((sh + past - KEEP_M).max(0.0)).min(lim);
+                p[side] = p[side].min((sh + past - KEEP_M).max(0.0)).min(lim[side]);
             }
         }
         if pulls.iter().all(|p| p[0] <= 0.05 && p[1] <= 0.05) { continue; }
