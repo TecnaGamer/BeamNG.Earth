@@ -3,6 +3,7 @@
 pub mod anchors;
 pub mod first;
 pub mod first_pool;
+mod follow;
 pub mod handoff;
 pub mod maintenance;
 mod notices;
@@ -63,6 +64,7 @@ pub struct Client {
     pub network_note: String,
     pub last_status: String,
     pub active: Option<u64>,
+    blocks: follow::Blocks,
     pub view: handoff::View,
     pub preparations: preparations::Preparations,
     sessions: BTreeSet<String>,
@@ -252,6 +254,7 @@ impl<B: Backend> Service for World<B> {
                         let paths = self.resources.terrain.close(token);
                         c.unloaded = true;
                         c.active = None;
+                        c.blocks.reset(None);
                         c.preparations.close();
                         self.backend.unloaded(id);
                         paths

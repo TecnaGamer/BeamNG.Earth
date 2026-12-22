@@ -350,38 +350,38 @@ fn ridge_and_slopes_match_the_development_server_across_four_tiles() {
     stop(&mut server);
 }
 
+fn prepare(s: &mut TcpStream, request: u64, purpose: &str, lat: f64, reply: &str) -> Value {
+    let mut msg = json!({"type":"prepare_anchor","requestId":request,"lat":lat,"lon":0.0});
+    if !purpose.is_empty() {
+        msg["purpose"] = json!(purpose);
+    }
+    send(s, msg);
+    let progress = receive(s, "anchor_progress");
+    assert_eq!(progress["requestId"], request);
+    assert_eq!(progress["stage"], "preparing");
+    let result = receive(s, reply);
+    assert_eq!(result["requestId"], request);
+    result
+}
+
+fn commit(s: &mut TcpStream, aid: u64) {
+    send(s, json!({"type":"commit_anchor","anchorId":aid}));
+}
+
+fn release(s: &mut TcpStream, ticket: u64, paths: &[PathBuf; 2]) {
+    send(s, json!({"type":"terrain_release","tickets":[ticket]}));
+    let start = Instant::now();
+    while paths.iter().any(|p| p.try_exists().unwrap()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "ticket {ticket} retained"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn map_return_and_teleports_keep_each_terrain_ticket_until_release() {
-    fn prepare(s: &mut TcpStream, request: u64, purpose: &str, lat: f64, reply: &str) -> Value {
-        let mut msg = json!({"type":"prepare_anchor","requestId":request,"lat":lat,"lon":0.0});
-        if !purpose.is_empty() {
-            msg["purpose"] = json!(purpose);
-        }
-        send(s, msg);
-        let progress = receive(s, "anchor_progress");
-        assert_eq!(progress["requestId"], request);
-        assert_eq!(progress["stage"], "preparing");
-        let result = receive(s, reply);
-        assert_eq!(result["requestId"], request);
-        result
-    }
-
-    fn commit(s: &mut TcpStream, aid: u64) {
-        send(s, json!({"type":"commit_anchor","anchorId":aid}));
-    }
-
-    fn release(s: &mut TcpStream, ticket: u64, paths: &[PathBuf; 2]) {
-        send(s, json!({"type":"terrain_release","tickets":[ticket]}));
-        let start = Instant::now();
-        while paths.iter().any(|p| p.try_exists().unwrap()) {
-            assert!(
-                start.elapsed() < Duration::from_secs(2),
-                "ticket {ticket} retained"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
     let root = fixture();
     let (mut server, port, sid) = launch(&root.0);
     let dir = root.0.join("game/temp/beamngEarth").join(&sid);
@@ -468,6 +468,77 @@ fn map_return_and_teleports_keep_each_terrain_ticket_until_release() {
     assert!(recovered.iter().all(|p| p.is_file()));
     release(&mut player, 4, &recovered);
     assert!(dir.join(".earthd-session").is_file());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    stop(&mut server);
+}
+
+#[test]
+fn adjacent_terrain_is_ticketed_only_for_the_active_driver() {
+    fn request(s: &mut TcpStream, id: u64, cx: Value, expected: &str) -> Value {
+        send(
+            s,
+            json!({"type":"prepare_terrain","requestId":id,"anchorId":1,"cx":cx,"cy":-128}),
+        );
+        // prepare_terrain sends its result directly.
+        let reply = receive(s, expected);
+        assert_eq!(reply["requestId"], id);
+        assert_eq!(reply["anchorId"], 1);
+        if expected == "terrain_error" {
+            assert!(reply["error"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(reply.get("terrainTicket").is_none());
+        }
+        reply
+    }
+
+    let root = fixture();
+    let (mut server, port, sid) = launch(&root.0);
+    let dir = root.0.join("game/temp/beamngEarth").join(&sid);
+    let mut driver = connect(port);
+    let lease = hello(&mut driver, &sid);
+    let ready = prepare(&mut driver, 7, "", 0., "anchor_ready");
+    assert_eq!(ready["anchorId"], 1);
+    assert_eq!(ready["terrain"]["terrainTicket"], 1);
+    let first = ["png", "ter"].map(|ext| dir.join(format!("hm_1_0_0_0.{ext}")));
+    commit(&mut driver, 1);
+    assert_eq!(hello(&mut driver, &sid), lease);
+
+    let mut other = connect(port);
+    assert_ne!(hello(&mut other, &sid), lease);
+    commit(&mut other, 1);
+    request(&mut other, 21, json!(385), "terrain_error");
+    request(&mut driver, 22, json!("bad"), "terrain_error");
+    request(&mut driver, 23, json!(8192), "terrain_error");
+    assert!(first.iter().all(|p| p.is_file()));
+
+    // Dev's terrain_ready and full Torque file for the second block on this
+    // anchor. On the 256 m grid the negative half-step rounds toward +infinity.
+    let next = request(&mut driver, 8, json!(385), "terrain_ready");
+    let stem = format!("/temp/beamngEarth/{sid}/hm_1_512_0_1");
+    assert_eq!(
+        next,
+        json!({
+            "type":"terrain_ready", "requestId":8, "anchorId":1, "cx":512.0, "cy":0.0,
+            "heightmap":format!("{stem}.png"), "size":2048, "squareSize":1.0, "zBase":1488.0,
+            "maxHeight":64.0, "q":0.0009765625, "ter":format!("{stem}.ter"), "terrainTicket":2
+        })
+    );
+    let adjacent = ["png", "ter"].map(|ext| dir.join(format!("hm_1_512_0_1.{ext}")));
+    let mut digest = Sha256::new();
+    std::io::copy(&mut fs::File::open(&adjacent[1]).unwrap(), &mut digest).unwrap();
+    assert_eq!(
+        format!("{:x}", digest.finalize()),
+        "ca514ba25001bc20f61339a4dd6909dd1e0611697610533a631d1204701a8594"
+    );
+
+    send(
+        &mut driver,
+        json!({"type":"commit_terrain","anchorId":1,"cx":512,"cy":0}),
+    );
+    assert_eq!(hello(&mut driver, &sid), lease);
+    assert!(first.iter().chain(&adjacent).all(|p| p.is_file()));
+    release(&mut driver, 1, &first);
+    assert!(adjacent.iter().all(|p| p.is_file()));
+    release(&mut driver, 2, &adjacent);
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     stop(&mut server);
 }

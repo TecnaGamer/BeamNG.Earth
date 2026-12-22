@@ -1,10 +1,13 @@
-//! A teleport's private first revision. Only for unpainted ground without
+//! Private anchor and follow revisions. Only for unpainted ground without
 //! imagery, far cover, leaf calendars or fuel shapes. The caller owns the
 //! files, ticket and refinement, and must check provisional mode is enabled.
 use super::prepare::Plan;
 use earth_world::terrain::{resident::Block, Contact, Grid};
 use serde::{ser::SerializeMap, Serialize, Serializer};
-use serde_json::value::{to_raw_value, RawValue};
+use serde_json::{
+    value::{to_raw_value, RawValue},
+    Value,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -16,6 +19,24 @@ pub enum Error {
     InvalidRevision,
     InvalidId,
     Encoding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Source {
+    Anchor {
+        origin: (f64, f64),
+        place: Option<(f64, f64)>,
+    },
+    Follow,
+}
+
+impl Source {
+    fn anchor(plan: &Plan) -> Self {
+        Self::Anchor {
+            origin: (plan.lat, plan.lon),
+            place: plan.place,
+        }
+    }
 }
 
 /// The only data that needs to leave the terrain worker after publication.
@@ -31,11 +52,23 @@ pub struct Terrain {
     pub heightmap: String,
     pub ter: String,
     pub ground_z: Option<f64>,
-    origin: (f64, f64),
-    place: Option<(f64, f64)>,
+    source: Source,
 }
 
 impl Terrain {
+    fn validate(block: &Block, center: (f64, f64), square: f64) -> Result<(), Error> {
+        if !matches!(square, 1. | 2.)
+            || ![center.0, center.1, block.base, block.max_height]
+                .into_iter()
+                .all(f64::is_finite)
+            || block.max_height <= 0.
+            || block.max_height != block.q * 65536.
+        {
+            return Err(Error::InvalidBlock);
+        }
+        Ok(())
+    }
+
     /// Coordinates refer to the south-first quantized grid, never the
     /// north-first PNG or the original DEM. The final NE strip is outside.
     pub fn height_at(
@@ -44,20 +77,8 @@ impl Terrain {
         square: f64,
         point: (f64, f64),
     ) -> Result<Option<f64>, Error> {
-        if !matches!(square, 1. | 2.)
-            || ![
-                center.0,
-                center.1,
-                point.0,
-                point.1,
-                block.base,
-                block.max_height,
-            ]
-            .into_iter()
-            .all(f64::is_finite)
-            || block.max_height <= 0.
-            || block.max_height != block.q * 65536.
-        {
+        Self::validate(block, center, square)?;
+        if !point.0.is_finite() || !point.1.is_finite() {
             return Err(Error::InvalidBlock);
         }
         let Some(contact) = Contact::locate(block.shape().0, center, point, square)
@@ -88,6 +109,34 @@ impl Terrain {
         if plan.view || !(plan.teleport || plan.carback) {
             return Err(Error::UnsupportedRequest);
         }
+        Self::revision(
+            Source::anchor(plan),
+            plan.center,
+            block,
+            square,
+            heightmap,
+            ter,
+        )
+    }
+
+    pub(super) fn follow(
+        center: (f64, f64),
+        block: &Block,
+        square: f64,
+        heightmap: String,
+        ter: String,
+    ) -> Result<Self, Error> {
+        Self::revision(Source::Follow, center, block, square, heightmap, ter)
+    }
+
+    fn revision(
+        source: Source,
+        center: (f64, f64),
+        block: &Block,
+        square: f64,
+        heightmap: String,
+        ter: String,
+    ) -> Result<Self, Error> {
         let stem = heightmap
             .strip_suffix(".png")
             .ok_or(Error::InvalidRevision)?;
@@ -98,13 +147,22 @@ impl Terrain {
         {
             return Err(Error::InvalidRevision);
         }
-        let ground_z = Self::height_at(block, plan.center, square, plan.place.unwrap_or_default())?;
-        if plan.place.is_some() && ground_z.is_none() {
-            return Err(Error::NeedsGroundLookup);
-        }
+        let ground_z = match source {
+            Source::Follow => {
+                Self::validate(block, center, square)?;
+                None
+            }
+            Source::Anchor { place, .. } => {
+                let z = Self::height_at(block, center, square, place.unwrap_or_default())?;
+                if place.is_some() && z.is_none() {
+                    return Err(Error::NeedsGroundLookup);
+                }
+                z
+            }
+        };
         Ok(Self {
-            cx: plan.center.0,
-            cy: plan.center.1,
+            cx: center.0,
+            cy: center.1,
             size: block.shape().0,
             square,
             z_base: block.base,
@@ -113,9 +171,16 @@ impl Terrain {
             heightmap,
             ter,
             ground_z,
-            origin: (plan.lat, plan.lon),
-            place: plan.place,
+            source,
         })
+    }
+
+    fn delivery(&self, aid: u64, ticket: Option<u64>) -> Result<Delivery<'_>, Error> {
+        let invalid = |id: u64| !(1..1 << 53).contains(&id);
+        if invalid(aid) || ticket.is_some_and(invalid) {
+            return Err(Error::InvalidId);
+        }
+        Ok(Delivery(self, ticket))
     }
 
     /// A legacy hold has no ticket on the wire. An unavailable climate
@@ -130,20 +195,32 @@ impl Terrain {
         if plan.view
             || !(plan.teleport || plan.carback)
             || plan.center != (self.cx, self.cy)
-            || self.origin != (plan.lat, plan.lon)
-            || self.place != plan.place
+            || self.source != Source::anchor(plan)
         {
             return Err(Error::UnsupportedRequest);
-        }
-        let invalid = |id: u64| !(1..1 << 53).contains(&id);
-        if invalid(aid) || ticket.is_some_and(invalid) {
-            return Err(Error::InvalidId);
         }
         to_raw_value(&Ready {
             plan,
             aid,
-            terrain: Delivery(self, ticket),
+            terrain: self.delivery(aid, ticket)?,
             koppen,
+        })
+        .map_err(|_| Error::Encoding)
+    }
+
+    pub(super) fn follow_reply(
+        &self,
+        request: &Value,
+        aid: u64,
+        ticket: u64,
+    ) -> Result<Box<RawValue>, Error> {
+        if self.source != Source::Follow {
+            return Err(Error::UnsupportedRequest);
+        }
+        to_raw_value(&FollowReady {
+            request,
+            aid,
+            terrain: self.delivery(aid, Some(ticket))?,
         })
         .map_err(|_| Error::Encoding)
     }
@@ -157,10 +234,15 @@ struct Ready<'a> {
     koppen: Option<u8>,
 }
 
-impl Serialize for Delivery<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+struct FollowReady<'a> {
+    request: &'a Value,
+    aid: u64,
+    terrain: Delivery<'a>,
+}
+
+impl Delivery<'_> {
+    fn entries<M: SerializeMap>(&self, out: &mut M) -> Result<(), M::Error> {
         let t = self.0;
-        let mut out = serializer.serialize_map(None)?;
         out.serialize_entry("cx", &t.cx)?;
         out.serialize_entry("cy", &t.cy)?;
         out.serialize_entry("heightmap", &t.heightmap)?;
@@ -173,6 +255,25 @@ impl Serialize for Delivery<'_> {
         if let Some(ticket) = self.1 {
             out.serialize_entry("terrainTicket", &ticket)?;
         }
+        Ok(())
+    }
+}
+
+impl Serialize for Delivery<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_map(None)?;
+        self.entries(&mut out)?;
+        out.end()
+    }
+}
+
+impl Serialize for FollowReady<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_map(None)?;
+        out.serialize_entry("type", "terrain_ready")?;
+        out.serialize_entry("requestId", self.request)?;
+        out.serialize_entry("anchorId", &self.aid)?;
+        self.terrain.entries(&mut out)?;
         out.end()
     }
 }
@@ -259,6 +360,68 @@ mod tests {
                 r#""zBase":-8.0,"maxHeight":64.0,"q":0.0009765625,"ter":"/temp/beamngEarth/test/hm_1_0_0_0.ter","terrainTicket":9},"#,
                 r#""provisional":true,"px":0.5,"py":0.5,"koppen":0}"#
             )
+        );
+    }
+
+    #[test]
+    fn follow_uses_flat_ticketed_delivery_without_ground_or_anchor_fields() {
+        let plan = plan();
+        let block = seam();
+        let join = build(&plan, &block).unwrap();
+        let follow = Terrain::follow(
+            plan.center,
+            &block,
+            1.,
+            join.heightmap.clone(),
+            join.ter.clone(),
+        )
+        .unwrap();
+        assert!(follow.ground_z.is_none());
+        assert_eq!(
+            follow.follow_reply(&json!("next"), 1, 17).unwrap().get(),
+            concat!(
+                r#"{"type":"terrain_ready","requestId":"next","anchorId":1,"#,
+                r#""cx":0.0,"cy":0.0,"heightmap":"/temp/beamngEarth/test/hm_1_0_0_0.png","size":4,"squareSize":1.0,"#,
+                r#""zBase":-8.0,"maxHeight":64.0,"q":0.0009765625,"ter":"/temp/beamngEarth/test/hm_1_0_0_0.ter","terrainTicket":17}"#
+            )
+        );
+        assert_eq!(
+            join.follow_reply(&json!(2), 1, 17).unwrap_err(),
+            Error::UnsupportedRequest
+        );
+        assert_eq!(
+            follow.reply(&plan, 1, Some(17), None).unwrap_err(),
+            Error::UnsupportedRequest
+        );
+        for (aid, ticket) in [(0, 1), (1, 0), (1 << 53, 1), (1, 1 << 53)] {
+            assert_eq!(
+                follow.follow_reply(&json!(2), aid, ticket).unwrap_err(),
+                Error::InvalidId
+            );
+        }
+    }
+
+    #[test]
+    fn follow_checks_grid_and_revision_even_without_contact_lookup() {
+        let block = seam();
+        let build = |center, square, ter: &str| {
+            Terrain::follow(
+                center,
+                &block,
+                square,
+                "/temp/beamngEarth/test/hm.png".into(),
+                ter.into(),
+            )
+        };
+        let ter = "/temp/beamngEarth/test/hm.ter";
+        assert_eq!(
+            build((f64::NAN, 0.), 1., ter).unwrap_err(),
+            Error::InvalidBlock
+        );
+        assert_eq!(build((0., 0.), 3., ter).unwrap_err(), Error::InvalidBlock);
+        assert_eq!(
+            build((0., 0.), 1., "other.ter").unwrap_err(),
+            Error::InvalidRevision
         );
     }
 

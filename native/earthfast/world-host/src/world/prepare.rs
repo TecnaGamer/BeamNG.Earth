@@ -29,7 +29,7 @@ pub struct Plan {
 }
 
 // Match float() for numeric fields, including older clients that send text.
-fn number(value: &Value) -> Option<f64> {
+pub(super) fn number(value: &Value) -> Option<f64> {
     match value {
         Value::String(s) => numeric(s)?.parse().ok(),
         Value::Bool(v) => Some(u8::from(*v).into()),

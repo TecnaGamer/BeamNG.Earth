@@ -1,4 +1,4 @@
-//! Opt-in path for a ticketed first join or declared teleport using only processed elevation.
+//! Opt-in anchor and follow jobs using only processed elevation.
 //! The backend decides whether any requested layers require another worker.
 use super::{
     preparations::Sequence,
@@ -9,16 +9,28 @@ use super::{
 };
 use crate::{elevation::mirror::terrain::Cache, Reply, SendError, Server};
 use earth_world::terrain::{anchor::Anchor, resident};
-use serde_json::value::RawValue;
+use serde_json::{value::RawValue, Value};
 use std::{io, sync::Arc};
+
+enum Target {
+    Anchor(Sequence, Plan),
+    Follow { request: Value, center: (f64, f64) },
+}
+impl Target {
+    fn center(&self) -> (f64, f64) {
+        match self {
+            Self::Anchor(_, plan) => plan.center,
+            Self::Follow { center, .. } => *center,
+        }
+    }
+}
 
 #[must_use = "run or cancel the reservation and return its completion to the host"]
 pub struct First {
     connection: u64,
-    seq: Sequence,
+    target: Target,
     aid: u64,
     anchor: Arc<Anchor>,
-    plan: Plan,
     square: f64,
     size: usize,
 }
@@ -39,6 +51,24 @@ pub struct Completion {
 }
 
 impl Request<'_> {
+    /// Reuse the current frame. No new anchor ID or preparation pin.
+    pub fn begin_follow(&self, world: &Description) -> Option<First> {
+        if self.kind != "prepare_terrain" {
+            return None;
+        }
+        let (aid, center) = self.follow_target(f64::from(world.block) * world.square / 8.)?;
+        let anchor = self.resources.anchors.get(aid)?.clone();
+        let request = self.msg.get("requestId").cloned().unwrap_or(Value::Null);
+        Some(First {
+            connection: self.id,
+            target: Target::Follow { request, center },
+            aid,
+            anchor,
+            square: world.square,
+            size: world.block as usize,
+        })
+    }
+
     /// Call only when the backend accepts an unpainted, ungraded first
     /// revision. None leaves the request to the normal validation and
     /// provider path, including legacy clients and nearby graded rebases.
@@ -88,10 +118,9 @@ impl Request<'_> {
         }
         Ok(Some(First {
             connection: self.id,
-            seq,
+            target: Target::Anchor(seq, plan),
             aid,
             anchor,
-            plan,
             square: world.square,
             size: world.block as usize,
         }))
@@ -99,6 +128,9 @@ impl Request<'_> {
 }
 
 impl First {
+    pub(super) fn is_follow(&self) -> bool {
+        matches!(self.target, Target::Follow { .. })
+    }
     pub fn connection(&self) -> u64 {
         self.connection
     }
@@ -122,14 +154,14 @@ impl First {
             let block = cache
                 .raw_block(
                     &self.anchor,
-                    self.plan.center,
+                    self.target.center(),
                     self.square,
                     self.size,
                     &cancel,
                 )
                 .map_err(Error::Elevation)?;
             let rev = session
-                .publish_raw(self.aid, self.plan.center, &block, cancel)
+                .publish_raw(self.aid, self.target.center(), &block, cancel)
                 .map_err(Error::Files)?;
             files = rev
                 .paths
@@ -140,8 +172,15 @@ impl First {
                         .expect("session validated UTF-8 path")
                 })
                 .collect();
-            Terrain::from_block(&self.plan, &block, self.square, rev.heightmap, rev.ter)
-                .map_err(Error::Reply)
+            match &self.target {
+                Target::Anchor(_, plan) => {
+                    Terrain::from_block(plan, &block, self.square, rev.heightmap, rev.ter)
+                }
+                Target::Follow { center, .. } => {
+                    Terrain::follow(*center, &block, self.square, rev.heightmap, rev.ter)
+                }
+            }
+            .map_err(Error::Reply)
         })();
         Completion {
             job: self,
@@ -168,7 +207,8 @@ pub struct Published {
 
 impl<B: Backend> Server<World<B>> {
     /// Return a blocked completion unchanged for retry on the next drain.
-    /// Ok(None) means the job was retired without a ready reply. On success
+    /// Ok(None) covers stale jobs, failures and follow deliveries. A new
+    /// anchor is returned only after a successful anchor reply. Then
     /// queue refinement for the returned anchor and retain its first centre.
     pub fn finish_raw_first(
         &mut self,
@@ -180,7 +220,10 @@ impl<B: Backend> Server<World<B>> {
         let valid = client.filter(|c| {
             !c.wire.is_closing()
                 && !c.session.unloaded
-                && c.session.preparations.is_latest(done.job.seq)
+                && match &done.job.target {
+                    Target::Anchor(seq, _) => c.session.preparations.is_latest(*seq),
+                    Target::Follow { .. } => c.session.active == Some(done.job.aid),
+                }
         });
         if valid.as_ref().is_some_and(|c| c.blocked) {
             return Err(done);
@@ -188,10 +231,12 @@ impl<B: Backend> Server<World<B>> {
         let Completion { job, result, files } = *done;
         let resources = &mut self.service.resources;
         let Some(c) = valid else {
-            if let Some(c) = self.clients.get_mut(&id) {
-                c.session.preparations.end(job.seq, false);
+            if let Target::Anchor(seq, _) = job.target {
+                if let Some(c) = self.clients.get_mut(&id) {
+                    c.session.preparations.end(seq, false);
+                }
+                resources.anchors.abandon(job.aid);
             }
-            resources.anchors.abandon(job.aid);
             self.service.backend.released(vec![], files);
             return Ok(None);
         };
@@ -201,10 +246,14 @@ impl<B: Backend> Server<World<B>> {
         if let Ok(terrain) = result {
             let ticket = resources.terrain.hold(token.to_owned(), dispose.clone());
             dispose = resources.terrain.retire(dispose);
-            if let Ok(payload) = terrain.reply(&job.plan, job.aid, Some(ticket), koppen) {
+            let payload = match &job.target {
+                Target::Anchor(_, plan) => terrain.reply(plan, job.aid, Some(ticket), koppen),
+                Target::Follow { request, .. } => terrain.follow_reply(request, job.aid, ticket),
+            };
+            if let Ok(payload) = payload {
                 // Publication and delivery happen on this one event loop.
                 if payload.get().len() <= earth_transport::frame::MAX_FRAME
-                    && resources.anchors.publish(job.aid)
+                    && (job.is_follow() || resources.anchors.publish(job.aid))
                 {
                     ready = Reply(&c.wire).send(&payload).is_ok();
                 }
@@ -213,18 +262,40 @@ impl<B: Backend> Server<World<B>> {
                 dispose.extend(resources.terrain.release(token, vec![ticket]));
             }
         }
-        c.session.preparations.end(job.seq, ready);
-        if !ready {
-            // Publication may have succeeded before a send failed. No
-            // client can own this ID. Retire that live frame on the next sweep.
-            if !resources.anchors.abandon(job.aid) {
-                resources.anchors.due(job.aid + 1);
+        let mut published = None;
+        let failure = match job.target {
+            Target::Follow { request, center } => {
+                if ready {
+                    c.session.blocks.offer(center);
+                    None
+                } else {
+                    Some(super::follow::failure(
+                        &request,
+                        &Value::from(job.aid),
+                        "terrain unavailable",
+                    ))
+                }
             }
-            let request = &job.plan.request_id;
-            let failure = RawValue::from_string(format!(
-                r#"{{"type":"anchor_error","requestId":{request},"stage":"preparing","error":"first terrain unavailable"}}"#
-            ))
-            .expect("validated request id");
+            Target::Anchor(seq, plan) => {
+                c.session.preparations.end(seq, ready);
+                if ready {
+                    published = Some(Published {
+                        aid: job.aid,
+                        center: plan.center,
+                    });
+                    None
+                } else {
+                    if !resources.anchors.abandon(job.aid) {
+                        resources.anchors.due(job.aid + 1);
+                    }
+                    let request = &plan.request_id;
+                    Some(RawValue::from_string(format!(
+                        r#"{{"type":"anchor_error","requestId":{request},"stage":"preparing","error":"first terrain unavailable"}}"#
+                    )).expect("validated request id"))
+                }
+            }
+        };
+        if let Some(failure) = failure {
             if Reply(&c.wire).send(&failure).is_err() {
                 c.wire.abort();
             }
@@ -233,9 +304,6 @@ impl<B: Backend> Server<World<B>> {
         if !dispose.is_empty() {
             self.service.backend.released(vec![], dispose);
         }
-        Ok(ready.then_some(Published {
-            aid: job.aid,
-            center: job.plan.center,
-        }))
+        Ok(published)
     }
 }

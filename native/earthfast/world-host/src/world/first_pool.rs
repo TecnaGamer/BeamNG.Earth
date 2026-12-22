@@ -1,4 +1,4 @@
-//! Bounded first-join jobs. The host owns the reservation until it processes
+//! Bounded anchor and follow terrain jobs. The host owns the reservation until it processes
 //! the completion, even if a disconnect cancels a queued build.
 use super::{
     first::{Completion, First},
@@ -128,7 +128,7 @@ impl Pool {
             && self.pending.iter().filter(|(c, _)| *c == id).count() < PER_CONNECTION
     }
 
-    /// Submit in request order. A newer accepted prepare supersedes older
+    /// Submit in request order. A newer anchor preparation supersedes older
     /// builds from this client. Finish a rejected reservation on the host.
     pub fn try_submit(&mut self, job: First) -> Result<(), Box<Completion>> {
         let id = job.connection();
@@ -136,6 +136,7 @@ impl Pool {
             return Err(Box::new(job.cancel()));
         }
         let cancelled = Arc::new(AtomicBool::new(false));
+        let follow = job.is_follow();
         let work = Work {
             job,
             cancelled: cancelled.clone(),
@@ -146,7 +147,13 @@ impl Pool {
             };
             return Err(Box::new(work.job.cancel()));
         }
-        self.admit(id, cancelled);
+        if follow {
+            // A follow request must not cancel a pending teleport or another
+            // block still being loaded for the current drive.
+            self.pending.push((id, cancelled));
+        } else {
+            self.admit(id, cancelled);
+        }
         Ok(())
     }
 

@@ -32,6 +32,15 @@ fn refuse(r: &Request<'_>, reason: &str) {
     let _ = r.reply.send(&payload);
 }
 
+impl Cached {
+    fn has_room(&self, r: &Request<'_>) -> bool {
+        let jobs = self.pool.pending() + self.blocked.len();
+        jobs < self.capacity
+            && self.pool.can_submit(r.id)
+            && self.files.can_build(r.resources.terrain.held_paths(), jobs)
+    }
+}
+
 impl Backend for Cached {
     fn description(&self) -> &Description {
         &self.info
@@ -60,6 +69,18 @@ impl Backend for Cached {
             return;
         }
         match r.kind {
+            "prepare_terrain" => {
+                if !self.has_room(&r) {
+                    r.refuse_follow("terrain workers or file capacity busy");
+                } else if let Some(job) = r.begin_follow(&self.info) {
+                    if let Err(done) = self.pool.try_submit(job) {
+                        self.blocked.push_back(done);
+                    }
+                } else {
+                    r.refuse_follow("invalid request or inactive terrain anchor");
+                }
+            }
+            "commit_terrain" => r.commit_follow(&self.info),
             "prepare_anchor" => {
                 // New requests supersede the previous uncommitted result,
                 // including when the replacement is malformed or refused.
@@ -81,11 +102,7 @@ impl Backend for Cached {
                         return;
                     }
                 }
-                let jobs = self.pool.pending() + self.blocked.len();
-                if jobs < self.capacity
-                    && self.pool.can_submit(r.id)
-                    && self.files.can_build(r.resources.terrain.held_paths(), jobs)
-                {
+                if self.has_room(&r) {
                     match r.begin_raw_first(&self.info, self.fine) {
                         Ok(Some(job)) => {
                             if let Err(done) = self.pool.try_submit(job) {
