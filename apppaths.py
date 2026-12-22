@@ -36,7 +36,7 @@ def default_cache_dir():
     return os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth")
 
 
-def _profile_native(abi):
+def _profile_native(abi, *required):
     """Check the rebuilt kernel only when an installer or preference call needs it."""
     root = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
     server = os.path.join(root, "server")
@@ -44,8 +44,9 @@ def _profile_native(abi):
         sys.path.insert(0, server)
     import fast
     fast.require(703, "installer and profile settings")
-    if getattr(fast._ef, abi, None) != 1:
-        raise fast.NativeMissing(f"installer and profile settings need {abi} 1: {fast.REBUILD}")
+    for marker in (abi, *required):
+        if getattr(fast._ef, marker, None) != 1:
+            raise fast.NativeMissing(f"installer and profile settings need {marker} 1: {fast.REBUILD}")
     return fast._ef
 
 

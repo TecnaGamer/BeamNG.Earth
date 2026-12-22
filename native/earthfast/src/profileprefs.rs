@@ -11,7 +11,7 @@ type FileApis<'py> = (Object<'py>, Object<'py>, Object<'py>);
 
 // The writer also closes on a codec or probe failure. A failed close must
 // take precedence over a failed write, just as it does in a with block.
-fn with_file<'py>(
+pub(super) fn with_file<'py>(
     file: Object<'py>,
     body: impl FnOnce(&Object<'py>) -> PyResult<Object<'py>>,
 ) -> PyResult<Object<'py>> {
@@ -23,14 +23,22 @@ fn with_file<'py>(
             Ok(value)
         }
         Err(err) => {
-            let suppressed = file.call_method1(
-                "__exit__",
-                (err.get_type(py), err.value(py), err.traceback(py)),
-            )?;
-            if suppressed.is_truthy()? {
-                Ok(py.None().into_bound(py))
-            } else {
-                Err(err)
+            let closed = file
+                .call_method1(
+                    "__exit__",
+                    (err.get_type(py), err.value(py), err.traceback(py)),
+                )
+                .and_then(|value| value.is_truthy());
+            match closed {
+                Ok(true) => Ok(py.None().into_bound(py)),
+                Ok(false) => Err(err),
+                Err(close) => {
+                    // The active write exception is the context of a failing close.
+                    if !close.value(py).is(err.value(py)) {
+                        close.set_context(py, Some(err));
+                    }
+                    Err(close)
+                }
             }
         }
     }
@@ -195,7 +203,7 @@ fn profile_saved_cache_dir<'py>(
     saved_path(dd, read, CACHE)
 }
 
-fn mkdir<'py>(os: &Object<'py>, path: &Object<'py>) -> PyResult<()> {
+pub(super) fn mkdir<'py>(os: &Object<'py>, path: &Object<'py>) -> PyResult<()> {
     let kw = PyDict::new(path.py());
     kw.set_item("exist_ok", true)?;
     os.call_method("makedirs", (path,), Some(&kw))?;
