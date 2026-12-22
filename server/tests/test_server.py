@@ -1597,6 +1597,29 @@ class GeoFilesTest(unittest.TestCase):
 
 
 class WarmPlaceTest(unittest.TestCase):
+    def test_pick_reuses_cells_and_skips_later_building_layers(self):
+        import gradesep
+        from roads import cells_of_tile, tile_needs, tiles_near
+        from earthd import Server
+        for separate in (True, False):
+            with self.subTest(separate=separate), mock.patch.object(gradesep, "ON", separate):
+                frame = geodesy.EnuFrame(LAT, LON)
+                need = {pair for tx, ty in tiles_near(0., 0., 300.)
+                        for pair in tile_needs(frame, tx, ty, True, True, 1)
+                        if pair[1] in Server.WARM_PLACE_LAYERS}
+                need.update((k, "town_areas") for tx, ty in tiles_near(0., 0., 1.)
+                            for k in cells_of_tile(frame, tx, ty))
+                seen = []
+                def warm(order, kind):
+                    self.assertEqual(kind, "prefetch")
+                    seen.extend(order)
+                    return len(order)
+                server = SimpleNamespace(mapdata=SimpleNamespace(warm=warm))
+                with mock.patch.object(earthd.roadsmod, "tile_needs", side_effect=AssertionError("unneeded layers")):
+                    n = Server.warm_place(server, SimpleNamespace(frame=frame), 0., 0., 300., "prefetch")
+                self.assertEqual(n, len(need))
+                self.assertEqual(set(seen), need)
+
     def test_roads_first_nearest_first(self):
         # an anchor request fetches the map data of the road tiles around it at once, roads before buildings and water
         got = []
