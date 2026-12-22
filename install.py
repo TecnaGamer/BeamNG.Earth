@@ -18,7 +18,6 @@ Run it again at any time: it only changes what is out of date.
 """
 
 import argparse
-import glob
 import hashlib
 import json
 import os
@@ -61,29 +60,21 @@ def version():
 
 # --- finding the BeamNG.drive user folder -------------------------------------------------------
 
+def _installer_plan():
+    # Loading install.py and printing --help work before a kernel is installed.
+    ef = modtextures.native()
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "installer user folder")
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "INSTALLER_PLAN_ABI", None) != 1:
+        raise RuntimeError("user folder discovery needs INSTALLER_PLAN_ABI 1: rebuild with python3 tools/build_native.py")
+    return ef
+
+
 def homes():
-    """This user's home folders, ~ first. In a container with a home of its own inside the real one (distrobox
-    --home, Bazzite: ~ was /home/<user>/distrobox/ubuntu, GitHub #709) Steam and the game use the real one, which the
-    container still sees: the folders above ~ that hold a Steam or BeamNG folder come too."""
+    """The user's home followed by possible enclosing Steam or BeamNG homes (GitHub #709)."""
     home = os.path.expanduser("~")
-    out = [home]
-    marks = (os.path.join(".local", "share", "BeamNG"), os.path.join(".local", "share", "Steam"), ".steam",
-             os.path.join(".var", "app", "com.valvesoftware.Steam"))
-    p = os.path.abspath(home)
-    while True:
-        up = os.path.dirname(p)
-        if up == p:
-            break
-        p = up
-        if any(os.path.isdir(os.path.join(p, m)) for m in marks):
-            out.append(p)
-    seen, uniq = set(), []
-    for h in out:
-        key = os.path.realpath(h)
-        if key not in seen:
-            seen.add(key)
-            uniq.append(h)
-    return uniq
+    return _installer_plan().installer_homes(home, os.path.abspath(home))
 
 
 def _steam_roots():
@@ -117,59 +108,22 @@ def _steam_roots():
     return out
 
 
-FLATPAK_STEAM = "com.valvesoftware.Steam"
-
-
 def native_user_dirs():
-    """Where the native Linux game keeps its user folder: ~/.local/share, or inside the Steam Flatpak's own home
-    (~/.var/app/com.valvesoftware.Steam: the game there never sees ~/.local/share, a player's report 2026-10-17)
-    or the Steam snap's. Default first; not checked for existence."""
-    tail = ("BeamNG", "BeamNG.drive", "current")
-    out = []
-    for home in homes():
-        out += [os.path.join(home, ".local", "share", *tail),
-                os.path.join(home, ".var", "app", FLATPAK_STEAM, ".local", "share", *tail),
-                os.path.join(home, ".var", "app", FLATPAK_STEAM, "data", *tail),
-                os.path.join(home, "snap", "steam", "common", ".local", "share", *tail)]
-    return out
+    """Native Linux, Flatpak and Snap user folders in preference order, including missing ones."""
+    return _installer_plan().installer_native_dirs(homes())
 
 
 def flatpak_steam():
-    """Steam is the Flatpak (its data folder exists)."""
-    return any(os.path.isdir(os.path.join(h, ".var", "app", FLATPAK_STEAM, ".local", "share", "Steam")) for h in homes())
+    return _installer_plan().installer_flatpak(homes())
 
 
 def candidate_user_dirs():
-    """Every BeamNG.drive user folder that exists on this machine, best first."""
-    cands = []
+    """Existing user folders. On Linux, prefer the most recent game log."""
+    ef = _installer_plan()
     if IS_WIN:
         local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-        cands.append(os.path.join(local, "BeamNG", "BeamNG.drive", "current"))     # 0.32 and later
-        old = sorted(glob.glob(os.path.join(local, "BeamNG.drive", "[0-9]*")), reverse=True)
-        cands += [d for d in old if os.path.isdir(d)]                               # before 0.32: one per version
-    else:
-        cands += native_user_dirs()
-        for lib in _steam_roots():                                                  # Windows build under Proton
-            pfx = os.path.join(lib, "steamapps", "compatdata", STEAM_APP_ID, "pfx", "drive_c", "users", "steamuser",
-                               "AppData", "Local")
-            cands.append(os.path.join(pfx, "BeamNG", "BeamNG.drive", "current"))
-            cands += sorted(glob.glob(os.path.join(pfx, "BeamNG.drive", "[0-9]*")), reverse=True)
-    out, seen = [], set()
-    for c in cands:
-        key = os.path.realpath(c)
-        if os.path.isdir(c) and key not in seen:
-            seen.add(key)
-            out.append(c)
-    if not IS_WIN and len(out) > 1:
-        # (the folder the game ran from last first: its beamng.log is the newest. A folder only this app made, in a
-        # container's own home the game never sees, has none: GitHub #709. Same age: the order above)
-        def ran(d):
-            try:
-                return os.path.getmtime(os.path.join(d, "beamng.log"))
-            except OSError:
-                return -1.0
-        out.sort(key=ran, reverse=True)
-    return out
+        return ef.installer_candidates([], [], STEAM_APP_ID, local)
+    return ef.installer_candidates(native_user_dirs(), _steam_roots(), STEAM_APP_ID, None)
 
 
 def ask(prompt, assume_yes):
@@ -183,43 +137,10 @@ def ask(prompt, assume_yes):
 
 
 def choose_user_dir(args):
-    if args.user_dir:
-        d = os.path.abspath(os.path.expanduser(args.user_dir))
-        if not os.path.isdir(d):
-            if args.dry_run:
-                say(f"(dry run) the folder {d} does not exist yet; it would be created.")
-            elif ask(f"The folder {d} does not exist. Create it?", args.yes):
-                os.makedirs(d, exist_ok=True)
-            else:
-                fail("no BeamNG.drive user folder.")
-        return d
-    found = candidate_user_dirs()
-    if not found:
-        where = (r"%LOCALAPPDATA%\BeamNG\BeamNG.drive\current" if IS_WIN else
-                 "~/.local/share/BeamNG/BeamNG.drive/current (native) or Steam's "
-                 f"compatdata/{STEAM_APP_ID}/pfx/.../AppData/Local/BeamNG/BeamNG.drive/current (Proton)")
-        fail("could not find your BeamNG.drive user folder.\n"
-             "  Start BeamNG.drive once (it creates the folder), then run this again.\n"
-             f"  It is usually {where}.\n"
-             "  In the game: Options > Other > 'User folder' shows where it is; or pass it with\n"
-             '  python install.py --user-dir "<that folder>"')
-    if len(found) == 1:
-        say(f"BeamNG.drive user folder: {found[0]}")
-        return found[0]
-    say("Found more than one BeamNG.drive user folder:")
-    for i, d in enumerate(found, 1):
-        say(f"  {i}. {d}")
-    if args.yes:
-        say(f"Using the first one (--yes): {found[0]}")
-        return found[0]
-    while True:
-        try:
-            pick = input(f"Which one does your game use? [1-{len(found)}, Enter = 1] ").strip() or "1"
-        except EOFError:
-            pick = "1"
-        if pick.isdigit() and 1 <= int(pick) <= len(found):
-            return found[int(pick) - 1]
-        say("Please type one of the numbers.")
+    given = os.path.abspath(os.path.expanduser(args.user_dir)) if args.user_dir else None
+    found = [] if given else candidate_user_dirs()
+    return _installer_plan().installer_choose(found, IS_WIN, STEAM_APP_ID, args.yes, args.dry_run,
+                                               say, fail, ask, input, os.makedirs, given)
 
 
 # --- the mod ------------------------------------------------------------------------------------
@@ -229,19 +150,18 @@ def choose_user_dir(args):
 GENERATED = ("lua/ge/extensions/beamngEarth/skypatch_flag.lua",)
 
 
+def _install_files():
+    ef = modtextures.native()
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "mod file comparison")
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "INSTALL_FILES_ABI", None) != 2:
+        raise RuntimeError("mod comparison needs INSTALL_FILES_ABI 2: rebuild with python3 tools/build_native.py")
+    return ef
+
+
 def tree_hash(path, skip=()):
-    h = hashlib.sha256()
-    for dirpath, dirnames, filenames in os.walk(path):
-        dirnames.sort()
-        for name in sorted(filenames):
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, path).replace(os.sep, "/")
-            if rel in GENERATED or rel in skip:
-                continue
-            h.update(rel.encode())
-            with open(full, "rb") as f:
-                h.update(hashlib.sha256(f.read()).digest())
-    return h.hexdigest()
+    return _install_files().install_tree_hash(path, GENERATED, skip)
 
 
 def ensure_mod_active(user_dir):
@@ -386,20 +306,7 @@ def _clear_tree(dest, keep):
 # time of the copy it replaces; a changed one gets now, newer than any cache entry made from its old content.
 def _unchanged_times(dest, src):
     """{relative path: (atime, mtime)} of the files in dest whose content is the same in src."""
-    import filecmp
-    out = {}
-    for dirpath, _, filenames in os.walk(dest):
-        for name in filenames:
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, dest)
-            other = os.path.join(src, rel)
-            try:
-                if os.path.isfile(other) and filecmp.cmp(full, other, shallow=False):
-                    st = os.stat(full)
-                    out[rel] = (st.st_atime, st.st_mtime)
-            except OSError:
-                pass
-    return out
+    return _install_files().install_unchanged(dest, src)
 
 
 def _stamp_times(dest, old_times):

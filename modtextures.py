@@ -15,7 +15,6 @@ The installed copy keeps STAMP (<mod>/.bne_textures.json): each DDS's key (its s
 derive and the encoder's TEXDDS_ID) and its own SHA-256, so an update encodes only the textures whose key changed
 (tools/mod_textures_dds.py makes the sources from the build tools' PNGs; tools/package.py encodes them for the BeamMP
 server's client zip)."""
-import hashlib
 import json
 import os
 import sys
@@ -34,6 +33,11 @@ class TexturesError(RuntimeError):
 
 
 def native():
+    """DDS codec used by the installer and caller-provided encoder callbacks."""
+    return _module()
+
+
+def _module():
     """The earthfast module (bundled in the app, else server/earthfast.abi3.so / .pyd beside this file) at NATIVE or newer."""
     try:
         import earthfast
@@ -60,12 +64,27 @@ def manifest(path=MANIFEST):
         return {}
 
 
-def _sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+def _installer():
+    # The installer can run before server dependencies (including NumPy)
+    # are installed. The running server additionally checks its own ABI.
+    ef = _module()
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "texture installation")
+    for feature in ("TEXTURE_PLAN_ABI", "TEXTURE_INSTALL_ABI", "TEXTURE_STAMP_ABI"):
+        if getattr(ef, "VERSION", 0) < 703 or getattr(ef, feature, None) != 1:
+            raise TexturesError(f"texture installation needs {feature} 1: rebuild with python3 tools/build_native.py")
+    return ef
+
+
+def _sha256_file(path, fallback, read):
+    """Keep missing primary and missing bundled-source errors distinct."""
+    try:
+        return read(path)
+    except OSError as err:
+        if fallback:
+            raise
+        raise TexturesError(f"texture source missing: {err}") from None
 
 
 def plan(sources=SOURCES, entries=None, *, env=None):
@@ -81,7 +100,7 @@ def plan(sources=SOURCES, entries=None, *, env=None):
         env.get(flag, "off").strip().lower() in {"1", "on", "true"} for flag in e["requires_any"])}
     if not entries:
         return {}
-    texdds = native().TEXDDS_ID
+    encoder = native().TEXDDS_ID
     overrides = {}
     if any("/cliff/" in rel for rel in entries):
         import clifftextures
@@ -91,24 +110,7 @@ def plan(sources=SOURCES, entries=None, *, env=None):
         if not CliffSettings.from_env(env).enabled:
             entries = {rel: e for rel, e in entries.items() if "/cliff/" not in rel}
         overrides = clifftextures.source_overrides(entries, env)
-    hashes = {}
-    out = {}
-    for rel, e in sorted(entries.items()):
-        src = overrides.get(e["source"]) or os.path.join(sources, *e["source"].split("/"))
-        if src not in hashes:
-            try:
-                hashes[src] = _sha256_file(src)
-            except OSError as err:
-                raise TexturesError(f"texture source missing: {err}") from None
-        key = hashlib.sha256("\0".join((texdds, e["format"], e["role"], e.get("derive", ""), hashes[src]))
-                             .encode()).hexdigest()
-        out[rel] = dict(e, path=src, key=key)
-        if e["source"] in overrides:
-            fallback = os.path.join(sources, *e["source"].split("/"))
-            fallback_key = hashlib.sha256("\0".join((texdds, e["format"], e["role"], e.get("derive", ""),
-                                                    _sha256_file(fallback))).encode()).hexdigest()
-            out[rel]["fallback"] = dict(path=fallback, key=fallback_key)
-    return out
+    return _installer().texture_plan(sources, entries, overrides, encoder, _sha256_file)
 
 
 def read_stamp(mod_dir):
@@ -121,82 +123,32 @@ def read_stamp(mod_dir):
 
 
 def reusable(mod_dir, todo):
-    """The DDS of `todo` already in mod_dir as they would be made now: the stamp's key the same and the file's own
-    SHA-256 as the stamp recorded it."""
-    stamp = read_stamp(mod_dir)
-    keep = set()
-    for rel, e in todo.items():
-        s = stamp.get(rel)
-        path = os.path.join(mod_dir, *rel.split("/"))
-        if not isinstance(s, dict) or s.get("key") != e["key"] or not os.path.isfile(path):
-            continue
-        try:
-            if os.path.getsize(path) == s.get("size") and _sha256_file(path) == s.get("sha256"):
-                keep.add(rel)
-        except OSError:
-            pass
-    return keep
+    """The Rust installer checks each matching key, file size and digest."""
+    return _installer().texture_reusable(mod_dir, todo, read_stamp(mod_dir)) if todo else set()
 
 
 def current(mod_dir, todo):
-    """Every DDS of `todo` in mod_dir as it would be made now (and no other in the stamp)."""
-    return set(read_stamp(mod_dir)) == set(todo) and reusable(mod_dir, todo) == set(todo)
+    """Check the same stamp snapshot for both the installed set and its file digests."""
+    stamp = read_stamp(mod_dir)
+    if stamp.keys() != todo.keys():
+        return False
+    return not todo or len(_installer().texture_reusable(mod_dir, todo, stamp)) == len(todo)
 
 
 def build(mod_dir, todo, keep=(), threads=0, cache_dir=None):
-    """Encode every DDS of `todo` not in `keep` into mod_dir (a copy of mod/beamng_earth), then write the stamp.
-    cache_dir: a folder of <key>.dds kept between builds (tools/package.py). Returns (encoded, reused, seconds)."""
+    """Encode missing DDS in bounded batches, then publish the completed stamp."""
     t0 = time.time()
-    jobs, names, cached = [], [], 0
-    for rel, e in sorted(todo.items()):
-        if rel in keep:
-            continue
-        dst = os.path.join(mod_dir, *rel.split("/"))
-        hit = cache_dir and os.path.join(cache_dir, e["key"] + ".dds")
-        if hit and os.path.isfile(hit):
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with open(hit, "rb") as f, open(dst + ".tmp", "wb") as g:
-                g.write(f.read())
-            os.replace(dst + ".tmp", dst)
-            cached += 1
-            continue
-        jobs.append((e["path"], dst, e["format"], e["role"], e.get("derive", "")))
-        names.append(rel)
-    bad = []
-    for first in range(0, len(jobs), DDS_BATCH_SIZE):
-        batch = jobs[first:first + DDS_BATCH_SIZE]
-        batch_names = names[first:first + DDS_BATCH_SIZE]
-        encode = native().texture_dds_files
-        errs = encode(batch, int(threads or os.cpu_count() or 4))
-        # Optional sources must not make an otherwise valid bundled install fail.
-        # Retry only failed optional cliff maps, and stamp the actual fallback.
-        for i, (name, err) in enumerate(zip(batch_names, errs)):
-            fallback = todo[name].get("fallback")
-            if err and fallback:
-                _, dst, fmt, role, derive = batch[i]
-                print(f"Cliffs: optional {name} could not be encoded; using bundled texture.")
-                errs[i] = encode([(fallback["path"], dst, fmt, role, derive)], 1)[0]
-                if not errs[i]:
-                    todo[name].update(fallback)
-        bad.extend(f"{name}: {err}" for name, err in zip(batch_names, errs) if err)
+    ef = _installer()
+    if not todo:
+        ef.texture_stamp(os.path.join(mod_dir, STAMP), {})
+        return 0, len(keep), time.time() - t0
+    encoded, cached, bad, stamp = ef.texture_install(
+        mod_dir, todo, keep, cache_dir or None, DDS_BATCH_SIZE, int(threads or os.cpu_count() or 4),
+        native().texture_dds_files)
     if bad:
-        raise TexturesError("could not make the textures:\n  " + "\n  ".join(bad[:10]))
-    stamp = {}
-    for rel, e in sorted(todo.items()):
-        path = os.path.join(mod_dir, *rel.split("/"))
-        stamp[rel] = {"key": e["key"], "size": os.path.getsize(path), "sha256": _sha256_file(path)}
-        if cache_dir and rel in names:
-            os.makedirs(cache_dir, exist_ok=True)
-            hit = os.path.join(cache_dir, e["key"] + ".dds")
-            if not os.path.isfile(hit):
-                with open(path, "rb") as f, open(hit + ".tmp", "wb") as g:
-                    g.write(f.read())
-                os.replace(hit + ".tmp", hit)
-    tmp = os.path.join(mod_dir, STAMP + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(stamp, f, indent=0, sort_keys=True)
-    os.replace(tmp, os.path.join(mod_dir, STAMP))
-    return len(jobs), len(keep) + cached, time.time() - t0
+        raise TexturesError("could not make the textures:\n  " + "\n  ".join(bad))
+    ef.texture_stamp(os.path.join(mod_dir, STAMP), stamp)
+    return encoded, len(keep) + cached, time.time() - t0
 
 
 def generated(todo):
