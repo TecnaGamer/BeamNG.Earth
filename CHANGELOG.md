@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Bridges: a map tile with bridge piers should now come out the same whatever was built before it. The piers and truss beams were drawn in the order their bridges happened to be worked out, so the same tile could be saved as slightly different files. Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

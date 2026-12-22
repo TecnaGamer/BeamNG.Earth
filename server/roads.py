@@ -8056,6 +8056,17 @@ def tile_bbox(tx, ty):
     return tx * TILE, ty * TILE, (tx + 1) * TILE, (ty + 1) * TILE
 
 
+def _pier_order(q):
+    """A pier's place in a tile's list by the pier itself: the stores keep the piers of every chain solved so far, in the
+    order they were solved, and a tile's deck files came out different by what was built before it."""
+    return tuple(float(v) for v in q[:6]), repr(q[6:])
+
+
+def _beam_order(b):
+    """_pier_order for a truss beam (p, q, w, h, ...)."""
+    return tuple(float(v) for e in b[:2] for v in e[:3]), repr(b[2:])
+
+
 def box_owns(box, x, y):
     """geotiles.box_owns: the tile's own points (a geotile's exactly, an anchor tile's half-open box)."""
     import geotiles
@@ -10334,7 +10345,8 @@ class BridgeProfiles:
         x0, y0, x1, y1 = box
         with self.lock:
             allb = [b for v in self.trusses.values() for b in v]
-        return [b for b in allb if box_owns(box, (b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2)]
+        return sorted((b for b in allb if box_owns(box, (b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2)),
+                      key=_beam_order)
 
     def piers_in(self, box):
         """The piers (pier_sites) of the parts solved so far standing in box (x0, y0, x1, y1): x0 <= x < x1, y0 <= y
@@ -10342,7 +10354,7 @@ class BridgeProfiles:
         x0, y0, x1, y1 = box
         with self.lock:
             allp = [p for v in self.piers.values() for p in v]
-        return [p for p in allp if box_owns(box, p[0], p[1])]
+        return sorted((p for p in allp if box_owns(box, p[0], p[1])), key=_pier_order)
 
     @staticmethod
     def _part_id(key):
@@ -12107,9 +12119,9 @@ class ChainView:
         return self._parts(cells_feats, box, open_=True)
 
     def _stores(self):
-        out = list(self.cs.stores.values())
+        out = [st for _r, st in sorted(self.cs.stores.items())]     # (by region, not by which was asked for first)
         if self.prefer is not None:
-            out += list(self.prefer.stores.values())
+            out += [st for _r, st in sorted(self.prefer.stores.items())]
         return out
 
     def _mapped_piers(self, st):
@@ -12123,7 +12135,8 @@ class ChainView:
             hit = self._piers.get(key)
         if hit is None or hit[0] != ver:
             mp = _Mapper(st.frame, self.frame)
-            hit = (ver, [mp.pier(q) for q in piers], [mp.beam(b) for b in beams])
+            hit = (ver, [mp.pier(q) for q in sorted(piers, key=_pier_order)],
+                   [mp.beam(b) for b in sorted(beams, key=_beam_order)])
             with self.lock:
                 self._piers[key] = hit
         return hit[1], hit[2]
