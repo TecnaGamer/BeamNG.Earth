@@ -27,6 +27,11 @@ pub struct BlockFiles {
 }
 
 impl BlockFiles {
+    /// Distinct paths still covered by at least one delivery ticket.
+    pub fn held_paths(&self) -> usize {
+        self.paths.len()
+    }
+
     pub fn holds(&self, lease: &str) -> bool {
         self.leases.contains_key(lease)
     }

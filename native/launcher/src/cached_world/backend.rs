@@ -81,8 +81,10 @@ impl Backend for Cached {
                         return;
                     }
                 }
-                if self.pool.pending() + self.blocked.len() < self.capacity
+                let jobs = self.pool.pending() + self.blocked.len();
+                if jobs < self.capacity
                     && self.pool.can_submit(r.id)
+                    && self.files.can_build(r.resources.terrain.held_paths(), jobs)
                 {
                     match r.begin_raw_first(&self.info, self.fine) {
                         Ok(Some(job)) => {
@@ -101,7 +103,7 @@ impl Backend for Cached {
                 }
                 refuse(
                     &r,
-                    "cached terrain needs a ticketed first join, map view or explicit teleport and an available worker",
+                    "cached terrain requires a supported ticketed request, an available worker and free terrain file capacity",
                 );
             }
             "commit_anchor" => {
