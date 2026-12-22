@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- A road over several railway tracks should now have one crossing sign, light or gate per direction, before the outermost track, instead of one per track with some standing between the tracks (GitHub #667). They should also stand beside the road at the width it is drawn, not in its outer lane (GitHub #1428, #1666), and no longer on motorways (GitHub #1777). Checked on generated tiles, not yet seen in a game.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
