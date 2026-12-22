@@ -6586,6 +6586,9 @@ TUNNEL_WET_RUN_M = 20.0 # ... and a tunnel chain passing under water this far aw
 # shorter than UNDERWATER_FULL_MIN_M a box too. Off (the default mode): open below TUNNEL_COVER as before (Fort
 # McHenry's 1,100-1,250 ft open trenches from both portals, 2026-11-26)
 UNDERWATER_BOX = roadsys.SURFACE
+# (BNE_ROADSYS=surface) Through roads side by side in one dry tunnel lie at one height (TunnelProfiles._level_bores, GitHub
+# #1535): the second exception, after the box above, to one tunnel floor in every road system mode.
+LEVEL_BORES = roadsys.SURFACE
 UNDERWATER_FULL_MIN_M = 30.0
 # (BNE_ROADSYS=surface, earthfast 654) A tunnel network read as a fixpoint of its own cells, every piece once
 # (TunnelProfiles._resolve_canon): the same network, parts and keys from whichever part and cell. Off: as before.
@@ -11059,33 +11062,21 @@ class TunnelProfiles(BridgeProfiles):
         # (UNDERWATER_BOX: the box only where the network was solved as one profile, subsea._one_profile)
         uw_box = UNDERWATER_BOX and olds is not None and not getattr(self._tls, "no_box", False)
         uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if uw_box else {}
+        laid = {k: self._dry_floor(k, pool, ground, gfn, pins) for k in dry if len(pool[k][1]) >= 2}
+        if LEVEL_BORES:
+            self._level_bores(laid, pool)
         for k in comp:
             xy = np.asarray(pool[k][1], np.float64)
             if len(xy) < 2:
                 out.append(np.full(len(xy), np.nan))
                 continue
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-            g = uw_pre[k][0] if k in uw_pre else np.asarray(gfn(xy), np.float64)
-            g_raw = g
             underwater = k in underwater_floors
-            # (the graded ground only at the ends that are portals: a joint inside the hill takes the network's floor,
-            # and asking for its ground planned the roads of its cell for nothing)
-            at = [e for e in (0, 1) if underwater or not np.isfinite(pins.get(k, (np.nan, np.nan))[e])]
-            ge = g[[0, -1]].copy()
-            if at and not underwater:
-                ge[at] = np.asarray(self._ends_ground(xy[[0, -1]][at]), np.float64)
-            g = g.copy()
-            g[0], g[-1] = ge[0], ge[-1]
             pinned = [False, False]
             race_cap = None             # (racedig: the height the vault's soil keeps under a racetrack over it)
             gc = None                   # (the ground the cover is read on, where g's ends are pinned)
-            for e, pz in enumerate(pins.get(k, ())):
-                if np.isfinite(pz):     # (a joint inside the hill: the network's floor there, no portal)
-                    if gc is None:
-                        gc = g.copy()
-                    g[0 if e == 0 else -1] = pz
-                    pinned[e] = True
             if underwater:
+                g = np.array(uw_pre[k][0] if k in uw_pre else gfn(xy), np.float64)
                 floor = underwater_floors[k]
                 la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
                 d, level = self.water(la, lo)[:2]
@@ -11109,13 +11100,8 @@ class TunnelProfiles(BridgeProfiles):
                     kinds = np.where(np.asarray(olds[k], bool),
                                      np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0), np.asarray(kinds))
             else:
-                sides = tunnel_side_ground(xy, s, g_raw, pool[k][0], gfn, ground)
-                fl = {}
-                floor, kinds = tunnel_sections(s, g, cover_g=gc, sides=sides, flags=fl,
-                                               portals=(not pinned[0], not pinned[1]),
-                                               net_buried=self._part_id(k) in self.__dict__.get("_net_buried", ()),
-                                               street=self._streets(k, xy, s, ground) if sides is not None else None)
-                if not fl.get("buried"):
+                g, gc, pinned, floor, kinds, buried = laid[k]
+                if not buried:
                     kinds = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
                 kinds = self._cover_roads(xy, s, kinds, ground, (g if gc is None else gc) - floor)
                 if racedig.ON:          # (under a racetrack: dug under its band, the track's surface kept)
@@ -11221,6 +11207,62 @@ class TunnelProfiles(BridgeProfiles):
             finally:
                 self._tls.no_box = False
         return out
+
+    def _dry_floor(self, k, pool, ground, gfn, pins):
+        """[ground over part k's line with its ends at their heights, the ground its cover is read on (None: the same),
+        (is each end pinned: a joint inside the hill), its floor, its kinds, buried?] of a part of a dry network
+        (_solve): its own floor, whatever runs beside it (_level_bores)."""
+        xy = np.asarray(pool[k][1], np.float64)
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        g_raw = np.asarray(gfn(xy), np.float64)
+        # (the graded ground only at the ends that are portals: a joint inside the hill takes the network's floor,
+        # and asking for its ground planned the roads of its cell for nothing)
+        at = [e for e in (0, 1) if not np.isfinite(pins.get(k, (np.nan, np.nan))[e])]
+        g = g_raw.copy()
+        if at:
+            ends = np.asarray([0, len(g) - 1])[at]
+            g[ends] = np.asarray(self._ends_ground(xy[[0, -1]][at]), np.float64)
+        pinned, gc = [False, False], None
+        for e, pz in enumerate(pins.get(k, ())):
+            if np.isfinite(pz):         # (a joint inside the hill: the network's floor there, no portal)
+                if gc is None:
+                    gc = g.copy()
+                g[0 if e == 0 else -1] = pz
+                pinned[e] = True
+        sides = tunnel_side_ground(xy, s, g_raw, pool[k][0], gfn, ground)
+        fl = {}
+        floor, kinds = tunnel_sections(s, g, cover_g=gc, sides=sides, flags=fl, portals=(not pinned[0], not pinned[1]),
+                                       net_buried=self._part_id(k) in self.__dict__.get("_net_buried", ()),
+                                       street=self._streets(k, xy, s, ground) if sides is not None else None)
+        return [g, gc, pinned, np.asarray(floor, np.float64), kinds, bool(fl.get("buried"))]
+
+    LEVEL_EASE_M = 120.0        # m from a portal a dry bore takes at most to come down to its neighbour's floor (3 m: 4 %)
+    LEVEL_WORSE_M = 0.3         # m further apart than before two bores may end up (else one of them keeps its own floor)
+    LEVEL_GRADE = 0.03          # the steepest a levelled floor goes back to its own where two bores part
+
+    def _level_bores(self, laid, pool):
+        """(BNE_ROADSYS=surface) The floors of laid ({part: _dry_floor's}) of parts whose carriageways run side by side
+        in one tube at one height, the lower's, eased to each one's own ends (earthfast tunnellevel.rs, on the
+        underwater bores' tunnel_twin_hold): the Milchbucktunnel's two one-way roads, one bore in Zurich, lay up to
+        2.8 m apart (GitHub #1535). Two levels (HOLD_DZ_OFF_M apart) stay two. Through roads only (BURY_CLASSES):
+        service roads side by side are ramps and bays, each at a level of its own (Vienna, Suedtiroler Platz)."""
+        import fast
+        import subsea
+        keys = sorted((k for k in laid if pool[k][0].cls in BURY_CLASSES), key=str)
+        if len(keys) < 2:
+            return
+        xys = [np.asarray(pool[k][1], np.float64)[:, :2] for k in keys]
+        pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)        # noqa: E731
+        offs = np.r_[0, np.cumsum([len(v) for v in xys])].astype(np.int64)
+        z = np.asarray(fast._ef.tunnel_level_bores(
+            pack([v.reshape(-1) for v in xys]), pack([laid[k][3] for k in keys]),
+            pack([np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(v, axis=0).T))] for v in xys]), offs,
+            np.asarray([pool[k][0].width / 2 for k in keys], np.float64),
+            [float(v) for v in (subsea.TWIN_GAP_M, subsea.TWIN_COS, subsea.HOLD_DZ_FULL_M, subsea.HOLD_DZ_OFF_M,
+                                self.LEVEL_EASE_M,
+                                self.LEVEL_WORSE_M, self.LEVEL_GRADE)]), np.float64)
+        for n, k in enumerate(keys):
+            laid[k][3] = z[offs[n]:offs[n + 1]].copy()
 
     LANE_FLOOR_CLEAR_M = 0.5    # m over a box's floor a lane rides above it (on its floor it is in the box)
     LANE_ROOF_TOL_M = 0.01      # m under the roof's underside a lane counts as under it (float noise only)
