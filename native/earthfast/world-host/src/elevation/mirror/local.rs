@@ -19,6 +19,7 @@ pub(super) struct Files {
     rounds: Option<u8>,
     probe: Option<Box<Probe>>,
     lineage: Option<(i64, i64)>,
+    model: Option<(i64, i64, Option<bool>)>,
 }
 
 struct Probe {
@@ -30,26 +31,30 @@ struct Probe {
 
 impl Probe {
     fn find(&self) -> Option<u8> {
-        // dem_lidar looks at two diagonal children of the centre z12
-        // tile. A local miss cannot establish absence from the release.
-        let mut absent = true;
-        for offset in [4, 5] {
-            let path = self
-                .root
-                .join("13")
-                .join((8 * self.x + offset).to_string())
-                .join(format!("{}.webp", 8 * self.y + offset));
-            if let Some(bytes) = raw_file(&path) {
-                if earth_elevation::decode(&bytes, SIDE).is_some() {
-                    return Some(self.radius);
-                }
-                absent = false;
-            } else {
-                absent &= super::miss::offline(&self.root, &path, 8 * self.y + offset);
-            }
-        }
-        absent.then_some(0)
+        lidar(&self.root, 4 * self.x + 2, 4 * self.y + 2)
+            .map(|fill| if fill { self.radius } else { 0 })
     }
+}
+
+fn lidar(root: &std::path::Path, x: i64, y: i64) -> Option<bool> {
+    // dem_lidar looks at two diagonal children of the centre z12
+    // tile. A local miss cannot establish absence from the release.
+    let mut absent = true;
+    for offset in [0, 1] {
+        let path = root
+            .join("13")
+            .join((2 * x + offset).to_string())
+            .join(format!("{}.webp", 2 * y + offset));
+        if let Some(bytes) = raw_file(&path) {
+            if earth_elevation::decode(&bytes, SIDE).is_some() {
+                return Some(true);
+            }
+            absent = false;
+        } else {
+            absent &= super::miss::offline(root, &path, 2 * y + offset);
+        }
+    }
+    absent.then_some(false)
 }
 
 #[derive(PartialEq)]
@@ -57,6 +62,7 @@ pub(super) enum Body {
     Processed(Vec<u8>),
     Original(Vec<u8>, Option<u8>),
     Ancestor(Box<Body>, Plan),
+    Ground(Box<super::surface::Surface>),
 }
 
 impl Files {
@@ -94,8 +100,15 @@ impl Files {
                     && (z == 12 || root.raw_directory(z, px, py) == raw)
             }))
         .then_some((x, y));
+        let model = if raw.is_some() && (12..=16).contains(&zoom) {
+            let (mx, my) = (x >> (zoom - 12), y >> (zoom - 12));
+            (root.raw_directory(12, mx, my) == raw).then(|| (mx, my, root.lidar12(mx, my)))
+        } else {
+            None
+        };
         Self {
             lineage,
+            model,
             processed: processed.join(&folder).join(format!("{y}.f32z")),
             original: raw.map(|p| p.join(&folder).join(format!("{y}.webp"))),
             zoom,
@@ -112,17 +125,32 @@ impl Files {
         let path = self.original.as_ref()?;
         if !now.is_finite()
             || self.processed.try_exists().ok()?
-            || !matches!(self.zoom, 10 | 13..=16)
+            || !matches!(self.zoom, 10 | 12..=16)
         {
             return None;
         }
         let Some(raw) = raw_file(path) else {
             return self.read_parent(now);
         };
+        if self.zoom == 12 {
+            return self.ground(path.ancestors().nth(3)?, raw);
+        }
         // Recheck the probe outcome alongside source bytes when validating
         // overlap. It is the decision, not the child's heights, that matters.
         let rounds = self.rounds.or_else(|| self.probe.as_ref()?.find());
         Some(Body::Original(raw, rounds))
+    }
+
+    fn ground(&self, root: &std::path::Path, bytes: Vec<u8>) -> Option<Body> {
+        let (x, y, kind) = self.model?;
+        if kind.or_else(|| lidar(root, x, y))? {
+            // At z12 even an equatorial pixel is under 20 m wide.
+            Some(Body::Original(bytes, Some(24)))
+        } else {
+            Some(Body::Ground(super::surface::Surface::read(
+                root, x, y, bytes,
+            )?))
+        }
     }
 
     fn read_parent(&self, now: f64) -> Option<Body> {
@@ -151,7 +179,7 @@ impl Files {
             };
 
             // z16 always loads z15, even when the latter is itself
-            // derived. z12 needs the processed ground model. At other
+            // derived. z12 needs a complete ground model. At other
             // depths dev probes original coverage before loading the
             // deepest available provider tile through the mirror.
             let direct = source == 15 || source == 12;
@@ -159,8 +187,11 @@ impl Files {
                 if let Some(bytes) = earth_float_cache::read_encoded_tile(&mirror, SIDE, now, AGE) {
                     return derived(Body::Processed(bytes));
                 }
-                if source == 12 || mirror.try_exists().ok()? {
+                if mirror.try_exists().ok()? {
                     return None;
+                }
+                if source == 12 {
+                    return derived(self.ground(raw, raw_file(&original)?)?);
                 }
                 if let Some(bytes) = raw_file(&original) {
                     return derived(Body::Original(bytes, Some(24)));
@@ -174,7 +205,7 @@ impl Files {
     }
 }
 
-fn raw_file(path: &std::path::Path) -> Option<Vec<u8>> {
+pub(super) fn raw_file(path: &std::path::Path) -> Option<Vec<u8>> {
     if !fs::metadata(path).ok()?.is_file() {
         return None;
     }
@@ -192,12 +223,14 @@ impl Body {
     pub(super) fn capacity(&self) -> usize {
         match self {
             Self::Processed(b) | Self::Original(b, _) => b.capacity(),
+            Self::Ground(surface) => surface.capacity(),
             Self::Ancestor(body, _) => std::mem::size_of::<Self>() + body.capacity(),
         }
     }
     pub(super) fn decode(&self) -> Option<Vec<f32>> {
         match self {
             Self::Processed(b) => earth_float_cache::unpack(b).ok(),
+            Self::Ground(surface) => surface.decode(),
             Self::Ancestor(body, plan) => {
                 let mut tile = body.decode()?;
                 plan.apply(&mut tile);
@@ -415,8 +448,18 @@ mod tests {
             rounds: Some(24),
             probe: None,
             lineage: None,
+            model: None,
         };
         let original = files.read(0.).unwrap();
+        files.zoom = 12;
+        files.model = Some((5, 3, None));
+        assert!(files.ground(&dir, fs::read(&path).unwrap()).is_none());
+        fs::create_dir_all(dir.join("13/11")).unwrap();
+        fs::copy(&path, dir.join("13/11/7.webp")).unwrap();
+        assert!(files.ground(&dir, fs::read(&path).unwrap()).unwrap() == original);
+        files.model = Some((5, 3, Some(false)));
+        assert!(files.ground(&dir, fs::read(&path).unwrap()).is_none());
+        files.model = None;
         files.zoom = 10;
         files.rounds = None;
         assert!(files.read(0.).unwrap().decode().is_none());

@@ -4,6 +4,7 @@
 mod ancestor;
 mod local;
 mod miss;
+mod surface;
 pub mod terrain;
 
 use earth_world::terrain::resident::{Error, TileSource, Tiles};
@@ -21,6 +22,11 @@ pub trait Roots: Sync {
     /// z10 source classification. Zero keeps raw heights, a positive
     /// value fills lidar holes, and None needs an independent probe.
     fn survey_rounds(&self, _x: i64, _y: i64) -> Option<u8> {
+        None
+    }
+    /// Release-specific ground model classification. None requires
+    /// checking local evidence at the diagonal child positions.
+    fn lidar12(&self, _x: i64, _y: i64) -> Option<bool> {
         None
     }
     /// Row radius when a local z13 child can prove a lidar source.

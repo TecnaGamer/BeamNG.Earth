@@ -190,6 +190,16 @@ fn release_dir(pin: &str) -> String {
 }
 
 impl Roots for Layout {
+    fn lidar12(&self, x: i64, y: i64) -> Option<bool> {
+        if !self.classified {
+            return None;
+        }
+        match super::survey::class12(x, y)? {
+            1 => Some(false),
+            2 | 3 => Some(true),
+            _ => None,
+        }
+    }
     fn probe_radius(&self, y: i64) -> Option<u8> {
         super::survey::radius(y)
     }
@@ -206,7 +216,7 @@ impl Roots for Layout {
         if z == 10 {
             return Some(raw);
         }
-        if !(13..=16).contains(&z) || self.directory(z, x, y) != self.base {
+        if !(12..=16).contains(&z) || self.directory(z, x, y) != self.base {
             return None;
         }
         // Conservative coverage enclosing Canadian HRDEM and BC lidar.
@@ -299,7 +309,8 @@ mod tests {
         assert!(roots.raw_directory(15, 26769, 14300).is_none());
         assert!(roots.raw_directory(13, 1310, 2803).is_none());
         assert!(roots.raw_directory(16, 10480, 22424).is_none());
-        assert!(roots.raw_directory(12, 2048, 2048).is_none());
+        assert!(roots.raw_directory(12, 2048, 2048).is_some());
+        assert!(roots.raw_directory(12, 655, 1401).is_none());
         assert_eq!(
             roots.raw_directory(16, 32768, 32768),
             Some(Path::new("raw"))
