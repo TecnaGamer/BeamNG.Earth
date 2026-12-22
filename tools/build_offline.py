@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import tempfile
 
@@ -14,6 +15,12 @@ NAME = "BeamNG.Earth-Offline"
 RUNTIME = "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46"
 TOOL = "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03"
 ALLOWED = set("dae webp lua ogg json js png cdae vue md txt dds wav jpg html hlsl css".split())
+ENCODER = "texdds-1 texture-compressor-0.2.4 quality"
+MAX_FILE = 64 * 1024**2
+MAX_DATA = 300 * 1024**2
+# farcliffs samples these lossless sources in linear light.
+DETAIL = {"levels/beamng_earth/art/shapes/beamngEarth/cliff/" + name + ".color.webp"
+          for name in ("natural_base", "canyon_far_base", "arid_far_base")}
 
 
 def digest(path):
@@ -44,6 +51,108 @@ def inputs():
         yield key, data
 
 
+def unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate texture manifest or stamp field")
+    return obj
+
+
+def baked_files(root):
+    """Accept a private earth-textures output tree containing only regular files."""
+    if root.resolve(strict=True) != Path(os.path.abspath(root)) or not root.is_dir():
+        raise ValueError(f"Expected a real texture staging directory: {root}")
+    root = root.resolve(strict=True)
+    files = {}
+    folders = [root]
+    while folders:
+        for path in folders.pop().iterdir():
+            info = path.lstat()
+            if path.resolve(strict=True) != path:
+                raise ValueError(f"Linked texture entry {path}")
+            if stat.S_ISDIR(info.st_mode):
+                folders.append(path)
+            elif stat.S_ISREG(info.st_mode) and info.st_size <= MAX_FILE:
+                files[path.relative_to(root).as_posix()] = path
+            else:
+                raise ValueError(f"Unexpected texture entry {path}")
+    return files
+
+
+def check_dds(data, fmt, name):
+    # Match texdds.rs's full DX10 header and every mip down to 1x1.
+    if len(data) < 148:
+        raise ValueError(f"Truncated DDS {name}")
+    h, w = struct.unpack_from("<II", data, 12)
+    if not w or not h or w & (w - 1) or h & (h - 1):
+        raise ValueError(f"Invalid texture dimensions {name}")
+    dxgi = {"BC4": 80, "BC5": 83, "BC7": 98, "BC7_SRGB": 99}[fmt]
+    block = 8 if dxgi == 80 else 16
+    levels = max(w, h).bit_length()
+    sizes = [max(1, w >> (i + 2)) * max(1, h >> (i + 2)) * block for i in range(levels)]
+    if len(data) != 148 + sum(sizes):
+        raise ValueError(f"Invalid DDS mip chain {name}")
+    caps = 0x401008 if levels > 1 else 0x1000
+    header = struct.pack("<4s7I44xII4s20xI16x5I", b"DDS ", 124, 0xA1007, h, w,
+                         sizes[0], 1, levels, 32, 4, b"DX10", caps, dxgi, 3, 0, 1, 0)
+    if data[:148] != header:
+        raise ValueError(f"Unexpected DDS header {name}")
+
+
+def package_inputs(prebuilt):
+    """Validate all tracked sources even when only their derived DDS ships."""
+    if prebuilt is None:
+        yield from inputs()
+        return
+    sources = {}
+    manifest = None
+    for name, data in inputs():
+        if name.startswith("texture_sources/"):
+            rel = name.removeprefix("texture_sources/")
+            if rel == "prebuilt.json" or rel.startswith("ready/"):
+                raise ValueError(f"Reserved texture path {name}")
+            if rel == "textures.json":
+                manifest = data
+            sources[rel] = hashlib.sha256(data).hexdigest()
+            if rel.lower().endswith(".webp") and rel not in DETAIL:
+                continue
+        yield name, data
+    if not manifest or not DETAIL.issubset(sources):
+        raise ValueError("Missing texture manifest or cliff detail source")
+    entries = json.loads(manifest, object_pairs_hook=unique_fields)["textures"]
+    omitted = {name for name in sources if name.lower().endswith(".webp")} - DETAIL
+    if omitted - {entry["source"] for entry in entries.values()}:
+        raise ValueError("Cannot discard a WebP outside the texture manifest")
+    files = baked_files(prebuilt)
+    stamp = files.pop(".bne_textures.json", None)
+    if not stamp or stamp.stat().st_size > 4 * 1024**2:
+        raise ValueError("Missing or oversized earth-textures stamp")
+    records = json.loads(stamp.read_bytes(), object_pairs_hook=unique_fields)
+    if entries.keys() != records.keys() or entries.keys() != files.keys():
+        raise ValueError("Expected exactly the texture manifest outputs, including cliffs")
+    ready = {}
+    index = {}
+    for name, entry in sorted(entries.items()):
+        source_hash = sources[entry["source"]]
+        fields = [ENCODER, entry["format"], entry["role"], entry.get("derive", ""), source_hash]
+        key = hashlib.sha256("\0".join(fields).encode()).hexdigest()
+        data = files[name].read_bytes()
+        check_dds(data, entry["format"], name)
+        sha = hashlib.sha256(data).hexdigest()
+        if records[name] != dict(key=key, size=len(data), sha256=sha) or type(records[name]["size"]) is not int:
+            raise ValueError(f"Texture stamp mismatch for {name}")
+        index[name] = dict(records[name], source_sha256=source_hash)
+        if key in ready:
+            if ready[key] != sha:
+                raise ValueError(f"Conflicting DDS outputs for {key}")
+        else:
+            ready[key] = sha
+            yield f"texture_sources/ready/{key}.dds", data
+    info = dict(version=1, encoder=ENCODER, manifest_sha256=hashlib.sha256(manifest).hexdigest(),
+                textures=index)
+    yield "texture_sources/prebuilt.json", json.dumps(info, sort_keys=True, separators=(",", ":")).encode()
+
+
 def linux(args, work, output):
     # Same level preview as the regular package. Nothing in build_app ships.
     from build_app import make_icons
@@ -58,7 +167,7 @@ def linux(args, work, output):
     shutil.copyfile(args.launcher, home / NAME)
     (home / NAME).chmod(0o755)
     (image / "AppRun").symlink_to((home / NAME).relative_to(image))
-    for name, data in inputs():
+    for name, data in package_inputs(args.prebuilt_textures):
         dest = home / "mod" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
@@ -90,7 +199,6 @@ def linux(args, work, output):
 
 def windows(args, work, output):
     """Attach assets as read-only data in an unsigned PE32+ test build."""
-    import struct
     with args.launcher.open("rb") as file:
         if file.read(2) != b"MZ":
             raise ValueError("Expected a PE file")
@@ -111,15 +219,20 @@ def windows(args, work, output):
     files = {}
     with raw.open("xb") as file:
         checksum = hashlib.sha256()
+        remaining = MAX_DATA
 
         def emit(data):
             checksum.update(data)
             file.write(data)
 
         def put(name, data):
+            nonlocal remaining
             encoded = name.encode("utf-8")
-            if name in files or len(encoded) > 4096 or len(data) > 64 * 1024**2:
+            if name in files or len(encoded) > 4096 or len(data) > MAX_FILE:
                 raise ValueError(name)
+            if len(data) > remaining:
+                raise ValueError("Embedded mod exceeds the 300 MiB data limit")
+            remaining -= len(data)
             emit(struct.pack("<H", len(encoded)))
             emit(encoded)
             emit(struct.pack("<Q", len(data)))
@@ -127,7 +240,7 @@ def windows(args, work, output):
             files[name] = hashlib.sha256(data).hexdigest()
 
         emit(b"BNGEMOD1")
-        for name, data in inputs():
+        for name, data in package_inputs(args.prebuilt_textures):
             put(name, data)
         # Keep licenses separate from the tree installed in the game.
         for notice in ["LICENSE", "CREDITS.md", "SOURCES.md"]:
@@ -149,6 +262,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--tool", type=Path)
     parser.add_argument("--runtime", type=Path)
+    parser.add_argument("--prebuilt-textures", type=Path, metavar="DIR",
+                        help="Use a clean earth-textures output directory with all cliffs enabled")
     args = parser.parse_args()
     output = args.output.absolute()
     manifest = output.with_suffix(output.suffix + ".json")

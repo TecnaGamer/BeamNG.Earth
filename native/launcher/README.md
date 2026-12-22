@@ -296,3 +296,19 @@ For this WorldCover preview, the terrain thread limit includes projection helper
 In either offline surface preview you can replace `BNE_WINTER=off` with `light`, `heavy` or `ice`. The greeting reports the snow look from `BNE_SNOW`, defaulting to `real`. The fixed winter supplies the driving conditions. These choices are independent. Even `BNE_SNOW=none` leaves the winter material reservation in place.
 
 The worker lists a snow slot when the original terrain could receive deep snow. The slope preview reserves five file paths per job, including the snow mask. WorldCover already budgets for snow. Existing snow retains its own mask and loose-ground fallback. A reserved slot alone has an empty mask and does not add loose ground. No imagery is rendered and the server does not repaint the terrain or switch winter modes during play.
+
+## Optional prebuilt textures for offline previews
+
+To trade a larger download and more extraction I/O for a faster first install, build all settings variants once in a clean directory. Run from a full checkout with default cliff choices.
+
+```sh
+stage=$(mktemp -d)
+env -u BNGEARTH_CLIFF_CHOICES -u BNGEARTH_START_SETTINGS BNE_CLIFFS=on \
+  cargo run --release --locked --manifest-path native/texdds/Cargo.toml \
+  --bin earth-textures -- mod/texture_sources "$stage"
+python3 -B -m unittest tools.test_build_offline
+```
+
+Add `--prebuilt-textures "$stage"` to either offline packaging command above. Use a trusted local encoder and keep its output private until packaging finishes. The builder checks the exact manifest, keys, DDS headers, mip lengths and stamp digests. Five duplicate outputs in the current set share storage. The three cliff detail images used by the far-cliff sampler remain available. The other manifest WebPs are replaced with DDS files. Game assets and notices are unchanged.
+
+This option requires a launcher with prebuilt texture support. Skip the flag for the default source bundle, source overrides or smaller downloads. The Windows preview still extracts the whole payload into private temporary storage at each installation check. The build script and its tests run only on the build machine.

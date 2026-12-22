@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod prebuilt;
+
 const STAMP: &str = ".bne_textures.json";
 // Publish one small group at a time. All workers can encode independent
 // strips even when one texture dominates the group.
@@ -123,6 +125,7 @@ pub fn prepare(
 pub(crate) struct Plan {
     jobs: Vec<install::Texture>,
     kept: usize,
+    ready: Option<prebuilt::Index>,
     pub current: bool,
 }
 
@@ -156,17 +159,25 @@ pub(crate) fn inspect(
             derive: e.derive.clone(),
         });
     }
-    let items = plan::plan(sources, input, overrides, TEXDDS_ID).map_err(|m| {
-        Error::new(
-            m.error.kind(),
-            format!(
-                "{} texture {} could not be read ({})",
-                if m.fallback { "Fallback" } else { "Selected" },
-                m.path.display(),
-                m.error
-            ),
-        )
-    })?;
+    let ready = prebuilt::load(sources, &data)?;
+    let items = if let Some(index) = &ready {
+        if !overrides.is_empty() {
+            return Err(invalid("Prebuilt textures do not support source overrides"));
+        }
+        index.plan(sources, input)?
+    } else {
+        plan::plan(sources, input, overrides, TEXDDS_ID).map_err(|m| {
+            Error::new(
+                m.error.kind(),
+                format!(
+                    "{} texture {} could not be read ({})",
+                    if m.fallback { "Fallback" } else { "Selected" },
+                    m.path.display(),
+                    m.error
+                ),
+            )
+        })?
+    };
     let prior = json(&stamp_file).ok().and_then(|b| {
         serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&b).ok()
     });
@@ -185,11 +196,18 @@ pub(crate) fn inspect(
                 if v.get("key")?.as_str()? != key {
                     return None;
                 }
-                Some(files.matches(&dest, v.get("size")?.as_u64()?, v.get("sha256")?.as_str()?))
+                let size = v.get("size")?.as_u64()?;
+                let digest = v.get("sha256")?.as_str()?;
+                if let Some(index) = &ready {
+                    if !index.matches(&name, size, digest) {
+                        return None;
+                    }
+                }
+                Some(files.matches(&dest, size, digest))
             })
             .unwrap_or(false);
         kept += usize::from(keep);
-        if !keep {
+        if !keep && ready.is_none() {
             if let Some(dir) = cache {
                 checked(dir, &format!("{key}.dds"))?;
             }
@@ -222,6 +240,7 @@ pub(crate) fn inspect(
     Ok(Plan {
         jobs,
         kept,
+        ready,
         current,
     })
 }
@@ -271,6 +290,9 @@ impl Plan {
     ) -> io::Result<Summary> {
         let Self { jobs, kept, .. } = self;
         let stamp_file = checked(stage, STAMP)?;
+        if let Some(index) = self.ready {
+            return index.finish(jobs, &stamp_file, check);
+        }
         let mut local = Local(vec![], check);
         let result = install::build(jobs, cache, BATCH, threads, &mut local)?;
         if !result.errors.is_empty() {

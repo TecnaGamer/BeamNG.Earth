@@ -44,6 +44,16 @@ fn digest(path: &Path, buffer: &mut [u8]) -> io::Result<String> {
     }
 }
 
+pub(crate) fn content_key(encoder: &str, entry: &Entry, digest: &str) -> String {
+    let mut key = Sha256::new();
+    key.update(encoder.as_bytes());
+    for field in [&entry.format[..], &entry.role, &entry.derive, digest] {
+        key.update([0]);
+        key.update(field.as_bytes());
+    }
+    format!("{:x}", key.finalize())
+}
+
 pub fn plan(
     root: &Path,
     entries: Vec<Entry>,
@@ -79,15 +89,9 @@ fn build(
                     item.insert(value)
                 }
             };
-            let mut key = Sha256::new();
-            key.update(encoder.as_bytes());
-            for field in [&e.format, &e.role, &e.derive, digest] {
-                key.update([0]);
-                key.update(field.as_bytes());
-            }
             Ok(FileKey {
                 path,
-                key: format!("{:x}", key.finalize()),
+                key: content_key(encoder, &e, digest),
             })
         };
         let bundled = root.join(e.source.split('/').collect::<PathBuf>());
