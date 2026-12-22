@@ -25,7 +25,7 @@ use crate::prof;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub const SQ_FORMAT: u64 = 7;    // 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
+pub const SQ_FORMAT: u64 = 8;    // 8: structures drawn no deeper than the room under them (fitdepth.rs), the depths in the key; 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
 pub const SQUARE_M: f64 = 2000.0;
 pub const BAND_M: f64 = 250.0;
 pub const MARGIN_M: f64 = 850.0;
@@ -1202,6 +1202,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         }
     }
     let mut out = Square { sq, ..Default::default() };
+    let fitted = crate::fitdepth::depths(&net, &pr, g_of);
     let mut sis: Vec<usize> = Vec::new();       // (each kept stroke's index in net.strokes: keep_ends)
     let mut offs = Vec::new();
     for si in 0..net.strokes.len() {
@@ -1226,7 +1227,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
             let fid = &net.segs[net.edges[p.edge].seg].fid;
             ss.feats.push((p.s0, p.s1, feature_of(fid).to_string()));
         }
-        for u in &st.sup { if u.kind != SUP_GROUND { ss.sup.push((u.s0, u.s1, u.kind, if u.kind == SUP_STRUCT { net::deck_under(*u) - net::LEVEL_MARGIN_M } else { 0.0 })); } }
+        for (u, &dp) in st.sup.iter().zip(&fitted[si]) { if u.kind != SUP_GROUND { ss.sup.push((u.s0, u.s1, u.kind, dp)); } }
         let reach = prof::reach_m(&net, si);
         let fade = clampf(0.5 * reach, 30.0, 150.0);
         for &(s0, s1, cid) in &pr.sections[si] {
@@ -1342,6 +1343,9 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
     for st in &out.strokes { if !st.keep.is_empty() { h = net::uid_of("keep", &[h, st.uid]); for &x in &st.keep { h = net::uid_of("k", &[h, x.to_bits()]); } } }
     // (695, tq259, Codex d259: and the floors (chain_heights' holds): in the bytes since M3, never in the key)
     h = floors_key(h, &out.strokes);
+    // (SQ 8: and the structures' drawn depths, fitted to the roads under them: a lower road's height is in no kept
+    // stroke's own key)
+    for st in &out.strokes { for u in &st.sup { if u.2 == SUP_STRUCT { h = net::uid_of("depth", &[h, st.uid, u.0.to_bits(), u.3.to_bits()]); } } }
     // (694, tq257: and the keep cases and the tunnel ends' questions, legacy_weights' inputs)
     for st in &out.strokes {
         if st.kcases.is_empty() && st.tq.is_empty() { continue; }
@@ -1706,6 +1710,30 @@ mod tests {
         assert!(absf(floor("secondary", vec![(0.0, 0.1, 3.8)]) - (4.5 + d)) < 1e-9, "a sign elsewhere on the road");
         assert!(absf(floor("footway", vec![]) - (2.5 + d)) < 1e-9);
         assert!(absf(floor("motorway", vec![]) - (4.9 + d)) < 1e-9);
+    }
+
+    /// (SQ 8) A deck measured lower than its floor keeps its measured road and is drawn thinner: the lower road's
+    /// clearance stays open under it. A deck with room keeps its structure's depth.
+    #[test]
+    fn a_measured_low_deck_is_drawn_no_deeper_than_the_room_under_it() {
+        let mut p = place(false, 0.0);
+        p.segs[3].depth = 4.0;
+        let q = [-300.0, 0.0];
+        let at = |sq: &Square, f: &str, t: P2| sq.sample(q, Some(t), f, f == "m").unwrap();
+        prof::store_clear();
+        let free = solve(&p, (-1, 0), &g, Opts::default());
+        let dp = |sq: &Square| sq.sample_depth(q, Some([0.0, 1.0]), "m").unwrap();
+        assert!(absf(dp(&free) - 4.0) < 1e-9, "{}", dp(&free));
+        // measured 7 m over the street's ground, 4.5 m of clearance: 2.4 m of structure
+        let ob = |r: &[prof::ObsRun]| -> Vec<Vec<f64>> { r.iter().map(|x| x.pts.iter().map(|q| g(&[*q])[0] + 7.0).collect()).collect() };
+        prof::store_clear();
+        let low = solve_obs(&p, (-1, 0), &g, Some(&ob), Opts::default());
+        let apart = at(&low, "m", [0.0, 1.0]) - at(&low, "a", [1.0, 0.0]);
+        assert!(apart < 4.5 + 4.0, "the deck follows its measurement: {}", apart);
+        assert!(dp(&low) < 4.0 && dp(&low) >= crate::fitdepth::MIN_M, "{}", dp(&low));
+        assert!(apart - dp(&low) >= 4.5, "{} m open under {} m of deck", apart - dp(&low), dp(&low));
+        assert_ne!(free.key, low.key);
+        prof::store_clear();
     }
 
     #[test]

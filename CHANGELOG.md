@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Revamped roads: bridges should no longer hang as low over the road under them. A bridge's girders are now drawn no thicker than the room between its road and the clearance the road below needs, instead of always at the full thickness for its span. Measured on built tiles at two reported places (Cincinnati I-75/I-71, GitHub #1744, and GitHub #1772), the lanes with too little headroom under a bridge went down by more than 90 %. Not seen in a game yet; needs the new server module.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

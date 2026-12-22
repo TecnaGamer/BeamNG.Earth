@@ -823,6 +823,8 @@ def keyed_env(k):
 # BNE_ROADSYS 17 (tq265 friday merge of roads-general-rule's 15 and roads-worse-fix's 16, earthfast 697): both change
 # the heights output; 17 was never keyed by a build of either branch. BNE_ROADSYS_TUNNELS dropped (the record-built
 # tunnels removed in roads-worse-fix round 14: NOT_SWITCHES there). No tunnel plan key.
+# BNE_ROADSYS 18 (SQ_FORMAT 8): a structure drawn no deeper than the room between its road and the clearance of what it
+# crosses (native/roadsys fitdepth.rs; roadsys.chain_heights' depth): the decks' undersides, not the roads' heights.
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -878,7 +880,7 @@ ROADSYS_SURFACE_VERSION = 25
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 18, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1}
 
 
