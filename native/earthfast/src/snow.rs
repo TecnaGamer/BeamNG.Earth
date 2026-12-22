@@ -766,7 +766,7 @@ pub(crate) fn ground_out(g: &Ground, h: &Hour, prev_bin: i64) -> [i64; GROUND_OU
 
 /// Records [n x NF] as rows.
 pub fn rows(f: &[i32]) -> Vec<&[i32]> {
-    f.chunks_exact(NF).collect()
+    f.as_chunks::<NF>().0.iter().map(|r| r.as_slice()).collect()
 }
 
 /// The ground pack of a site through the records up to `upto` (inclusive), seeded from the first record's depth.
@@ -793,22 +793,47 @@ pub fn snow_ahead(recs: &[&[i32]], i: usize, s: &Site) -> bool {
 /// The road classes P0..P4, then their bridge variants, through the records up to `upto` (inclusive) from clean
 /// pavement (roads keep under 10 days of memory: the window replays them, plan 2.10).
 pub fn run_roads(recs: &[&[i32]], upto: usize, s: &Site, regime: i64) -> [RoadOut; 2 * CLASSES] {
+    roads_through(recs, upto, s, regime).0
+}
+
+/// Downscale each record once. The current hour and six possible future
+/// hours fit on the stack, even for a ten-day winter replay. Keep the
+/// future records after the requested hour for road pre-treatment.
+pub(crate) fn roads_through<R: AsRef<[i32]>>(
+    recs: &[R], upto: usize, s: &Site, regime: i64,
+) -> ([RoadOut; 2 * CLASSES], Hour) {
+    const WIDTH: usize = SNOW_LOOKAHEAD + 1;
     let mut roads = [Road::default(); 2 * CLASSES];
     let mut last = Hour::default();
-    for (i, r) in recs.iter().enumerate().take(upto + 1) {
-        let h = downscale(r, s);
-        let ahead = snow_ahead(recs, i, s);
+    let mut window = [Hour::default(); WIDTH];
+    let mut snow_count = 0;
+    for (dst, row) in window.iter_mut().zip(recs) {
+        *dst = downscale(row.as_ref(), s);
+        snow_count += usize::from(dst.snow > 0);
+    }
+    let count = recs.len().min(upto.saturating_add(1));
+    for i in 0..count {
+        let slot = i % WIDTH;
+        let h = window[slot];
+        snow_count -= usize::from(h.snow > 0);
+        let ahead = snow_count > 0;
         for (k, road) in roads.iter_mut().enumerate() {
             road.step(&h, k % CLASSES, k >= CLASSES, regime, ahead);
         }
         last = h;
+        if i + 1 < count {
+            if let Some(next) = recs.get(i + WIDTH) {
+                window[slot] = downscale(next.as_ref(), s);
+                snow_count += usize::from(window[slot].snow > 0);
+            }
+        }
     }
     let mut out = [RoadOut::default(); 2 * CLASSES];
     for (k, road) in roads.iter().enumerate() {
         let veh = AADT[k % CLASSES] * DAY_CURVE[last.hour as usize] / 1000;
         out[k] = road.out(pavement(&last, veh, k >= CLASSES));
     }
-    out
+    (out, last)
 }
 
 /// The pack's band table of a cell: for each of BAND_DZ, the open ground's depth (0.1 mm) facing the pole and facing
@@ -1019,7 +1044,8 @@ pub fn state(f: &[i32], upto: usize, s: &Site, regime: i64, prev_bin: i64) -> St
 /// freezing drizzle (glaze) in an M0 climate (no fleet: an ice storm where nobody salts).
 pub fn preset(name: &str) -> Option<(Vec<i32>, i64, i32, i32)> {
     // (hours, t, td, precip / h, snow share permille, wind, cloud, tsurf offset)
-    let plan: &[(usize, i32, i32, i32, i32, i32, i32, i32)] = match name {
+    type Period = (usize, i32, i32, i32, i32, i32, i32, i32);
+    let plan: &[Period] = match name {
         "light" => &[(48, -400, -700, 0, 0, 30, 60, -100), (6, -300, -400, 50, 1000, 30, 100, -100),
                      (12, -400, -600, 0, 0, 20, 90, -100)],
         // (W3's look: two cold days, a 14 h storm of ~28 cm at -5 degC, a cold dry day and a half after it in an M3
@@ -1106,7 +1132,7 @@ pub fn random_records(seed: u64, n: usize) -> Vec<i32> {
         rec[F_SW] = r(0, 800) as i32;
         rec[F_TSURF] = if r(0, 9) == 0 { MISSING } else { (t + r(-500, 500)) as i32 };
         rec[F_ZFREEZE] = if r(0, 3) == 0 { MISSING } else { r(-200, 4000) as i32 };
-        rec[F_DEPTH] = if i == 0 { r(0, 900) as i32 } else { r(0, 900) as i32 };
+        rec[F_DEPTH] = r(0, 900) as i32;
         rec[F_RH] = r(20, 100) as i32;
         rec[F_HOUR] = (i % 24) as i32;
         rec[F_MONTH] = r(1, 12) as i32;
@@ -1643,6 +1669,30 @@ mod tests {
         assert_eq!(regime_of_koppen(26), 3);
         assert_eq!(regime_of_koppen(27), 4);
         assert_eq!(regime_of_koppen(0), 0);
+    }
+
+    #[test]
+    fn rolling_forecast_matches_scanning_the_following_six_hours() {
+        for n in [1, 6, 7, 8, 30, 246] {
+            let f = random_records(517, n);
+            let recs = rows(&f);
+            let site = Site { z: 427, z_cell: 160, lat_e2: 5400, ..Site::default() };
+            for regime in 0..=4 {
+                let mut roads = [Road::default(); 2 * CLASSES];
+                for (i, r) in recs.iter().enumerate() {
+                    let h = downscale(r, &site);
+                    let ahead = snow_ahead(&recs, i, &site);
+                    let actual = run_roads(&recs, i, &site, regime);
+                    for (k, road) in roads.iter_mut().enumerate() {
+                        let bridge = k >= CLASSES;
+                        let class = k % CLASSES;
+                        road.step(&h, class, bridge, regime, ahead);
+                        let veh = AADT[class] * DAY_CURVE[h.hour as usize] / 1000;
+                        assert_eq!(actual[k], road.out(pavement(&h, veh, bridge)));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
