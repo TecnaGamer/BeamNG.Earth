@@ -3197,38 +3197,37 @@ class Server:
         priority (netfetch; a hover's preload: "prefetch"). Returns how many were queued."""
         if self.mapdata is None:
             return 0
-        water = 1 + seacarvemod.LINE_CELLS if self.sea is not None else 0
-        needs = set()
-        for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M if radius is None else radius):
-            needs.update(roadsmod.tile_needs(anchor.frame, tx, ty, self.buildings, self.road_widths is not None, water))
+        import gradesep
+        fast.require(703, "map destination requests")
+        if getattr(fast._ef, "PLACE_REQUEST_ABI", None) != 2:
+            raise fast.NativeMissing(f"map preloading needs PLACE_REQUEST_ABI 2: {fast.REBUILD}")
 
         def where(k):
             la, lo = k.center()
             e, n, _ = anchor.frame.geodetic_to_enu(la, lo, 0.0)
             return math.hypot(float(e) - x, float(n) - y)
-        # (only what the first block's grading and the bridges wait for: each road tile asks for its own buildings and
-        # water when it starts; all of it at once kept a Steam Deck's 4 cores from the road tiles themselves)
-        # (and the town signs' communes of the cells under the car: the first road tile waited ~2-5 s for their
-        # division areas after the block, ~40 MB of a French place's row groups that its neighbours' cells share;
-        # fetched now they come beside the block's heights. The same cells the tile asks for, no more)
-        towns = {(k, "town_areas") for tx, ty in roadsmod.tiles_near(x, y, 1.0)
-                 for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
-        order = sorted([kl for kl in needs if kl[1] in self.WARM_PLACE_LAYERS] + sorted(towns, key=str),
-                       key=lambda kl: (self.WARM_ORDER.get(kl[1], 9), where(kl[0]), str(kl[0]), kl[1]))
+        # Request only the road and bridge layers needed for grading,
+        # plus town areas directly under the player for the first signs.
+        same_coast = kind == "demand" and (radius is None or radius == roadsmod.SEND_M)
+        order, coast = fast._ef.place_layers(roadsmod.cells_of_tile, anchor.frame,
+                                      roadsmod.tiles_near(x, y, roadsmod.SEND_M if radius is None else radius),
+                                      roadsmod.tiles_near(x, y, 1.0), gradesep.ON, mapcells.CellKey, where,
+                                      same_coast and getattr(self.sea, "prefetch_full", None) is not None)
         n = self.mapdata.warm(order, kind)
         if kind != "demand":            # (a hover's preload: the cells alone)
             return n
         if getattr(self.sea, "prefetch_full", None) is not None:   # (the coast's sea floors: NOAA's slow requests
                                                                    # from now, not when a deck asks)
-            own = {(k.x, k.y): where(k) for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M)
-                   for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
-            self.sea.prefetch_full(sorted(own, key=lambda k: (own[k], k)))
+            if not same_coast:
+                own = {(k.x, k.y): where(k) for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M)
+                       for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
+                coast = sorted(own, key=lambda k: (own[k], k))
+            self.sea.prefetch_full(coast)
         import roadz        # (the measured road heights of the same cells, kept on disk for the road processes)
         if roadz.PROVIDER is not None:
             # (nearest the player first from now on: the prefetch, roadz.PREFETCH_ON; a preload's spot is no anchor)
             near = Server.late_focus(self, anchor, x, y) if hasattr(anchor, "id") else None
-            roadz.PROVIDER.warm(sorted({kl[0] for kl in order if kl[1] == "roads"}, key=lambda k: (where(k), str(k))),
-                                near)
+            roadz.PROVIDER.warm([k for k, layer in order if layer == "roads"], near)
         return n
 
     def preloader(self):
@@ -11787,73 +11786,52 @@ class Connection:
         """A destination picked or pointed at on the world map (mod core.preloadPlace): loaded before the teleport is
         asked for (preload.Preloader, on this event loop). hover: a search result, saved or recent place the pointer
         rests on (the light part only)."""
-        try:
-            lat, lon = float(msg["lat"]), float(msg["lon"])
-        except (KeyError, TypeError, ValueError):
-            return
-        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0):
-            return
-        if not PRELOAD:                 # (off: a pick as before, a hover nothing)
-            if msg.get("hover") is not True:
-                Connection.preload_place_dev(self, msg)
-            return
-        self.s.preloader().request(lat, (lon + 180.0) % 360.0 - 180.0, "hover" if msg.get("hover") is True else "pick")
+        fast.require(703, "map destination requests")
+        if getattr(fast._ef, "PLACE_REQUEST_ABI", None) != 2:
+            raise fast.NativeMissing(f"map preloading needs PLACE_REQUEST_ABI 2: {fast.REBUILD}")
+        pick = fast._ef.place_request(msg, PRELOAD, False)
+        if pick is not None:
+            if PRELOAD:
+                self.s.preloader().request(*pick)
+            else:
+                Connection.preload_place_dev(self, msg, pick)
 
-    def preload_place_dev(self, msg):
-        """(BNE_PRELOAD off: as before the preload redesign.) A destination picked on the world map (its "Teleport
-        here?" box, a search result; mod core.preloadPlace): its first block's elevation tiles and the road tiles' map cells (Server.warm_place's, in a frame at the place)
-        fetched in the background before the teleport is asked for (the fastest world generators load the destination
-        ahead; the user, 2026-11-11: "sub second world gen, even with clear cashe"). One at a time; a newer pick
-        replaces a waiting one. Never waits, never builds."""
-        try:
-            lat, lon = float(msg["lat"]), float(msg["lon"])
-        except (KeyError, TypeError, ValueError):
-            return
-        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0):
-            return
-        lon = (lon + 180.0) % 360.0 - 180.0
+    def preload_place_dev(self, msg, pick=None):
+        """Legacy picks run one at a time. Keep only the latest waiting destination."""
+        if pick is None:
+            pick = fast._ef.place_request(msg, False, True)
+            if pick is None:
+                return
+        lat, lon, _ = pick
         st = self.__dict__.setdefault("_preload", {"next": None, "busy": False, "last": None})
-        st["next"] = (lat, lon)
-        if st["busy"]:
-            return
-        st["busy"] = True
+        lock = self.__dict__.setdefault("_preload_lock", threading.Lock())
+        with lock:
+            st["next"] = (lat, lon)
+            if st["busy"]:
+                return
+            st["busy"] = True
         s = self.s
 
         def run():
-            try:
-                while st["next"] is not None:
-                    la, lo = st["next"]
-                    st["next"] = None
-                    last = st["last"]
-                    if last is not None and abs(last[0] - la) < 1e-3 and abs(last[1] - lo) < 1e-3:
-                        continue
-                    st["last"] = (la, lo)
-                    t0 = time.monotonic()
-                    dem_n = cells_n = 0
-                    if s.dem is not None:
-                        zoom = demmod.zoom_for(la, 1.25, demmod.FINE_ZOOM)
-                        reach = s.layout.block * heightmap.SQUARE / 2 + AHEAD_MARGIN_M
-                        dem_n, _ = s.dem.prefetch(s.dem.keys_around(la, lo, reach, zoom))
-                    spot = SimpleNamespace(frame=geodesy.EnuFrame(la, lo))
-                    if s.mapdata is not None:
-                        cells_n = s.warm_place(spot, 0.0, 0.0)
-                    photo = 0
-                    if s.imagery is not None and s.near_visual == "detail":
-                        # (the first block's photos: the stand-in's, then its own, so their aerial tiles are on disk
-                        # when the teleport asks: a cold Paducah block waited 2.7 s for its stand-in, 2026-11-11)
-                        size = s.layout.block * heightmap.SQUARE
-                        for px in (QUICK_BASE_PX, BASE_PX):
-                            if st["next"] is not None:
-                                break           # (a newer pick: that one now)
-                            s.imagery.render(spot.frame, -size / 2, -size / 2, size, px, set())
-                            photo += 1
-                    log.info("preload %.5f, %.5f: %d elevation tiles, %d map cells queued, %d photos (%.1f s)", la,
-                             lo, dem_n, cells_n, photo, time.monotonic() - t0)
-            except Exception as e:          # (only the head start is lost)
-                log.info("preload: %s: %s", type(e).__name__, e)
-            finally:
+            while True:
+                try:
+                    fast._ef.place_worker(s, st, (heightmap.SQUARE, AHEAD_MARGIN_M, QUICK_BASE_PX, BASE_PX),
+                                          demmod, geodesy.EnuFrame, SimpleNamespace, (time.monotonic, log))
+                except Exception as e:
+                    log.info("preload: %s: %s", type(e).__name__, e)
+                # A replacement may arrive as the worker finishes or a provider fails.
+                # Submit and return-to-idle share this lock, never held over work.
+                with lock:
+                    if st["next"] is None:
+                        st["busy"] = False
+                        return
+
+        try:
+            threading.Thread(target=run, name="preload-place", daemon=True).start()
+        except Exception:
+            with lock:
                 st["busy"] = False
-        threading.Thread(target=run, name="preload-place", daemon=True).start()
+            raise
 
     def abandon_old(self, aid, seq=None):
         """A teleport leaves anchor aid: its queued work is dropped (Server.abandoned), unless another connection is
