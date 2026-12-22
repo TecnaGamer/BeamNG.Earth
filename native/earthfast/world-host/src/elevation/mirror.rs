@@ -21,6 +21,10 @@ pub trait Roots: Sync {
     fn survey_rounds(&self, _x: i64, _y: i64) -> Option<u8> {
         None
     }
+    /// Row radius when a local z13 child can prove a lidar source.
+    fn probe_radius(&self, _y: i64) -> Option<u8> {
+        None
+    }
     /// Only a release-aware implementation may provide original rasters.
     fn raw_directory(&self, _zoom: u32, _x: i64, _y: i64) -> Option<&Path> {
         None

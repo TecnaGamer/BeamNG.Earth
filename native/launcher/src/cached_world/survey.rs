@@ -4,6 +4,10 @@ const INDICES: &[u8; 32768] = include_bytes!(concat!(env!("OUT_DIR"), "/survey-i
 const BLOCKS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/survey-blocks.bin"));
 const ROUNDS: &[u8; 1024] = include_bytes!(concat!(env!("OUT_DIR"), "/survey-rounds.bin"));
 
+pub(super) fn radius(y: i64) -> Option<u8> {
+    ROUNDS.get(usize::try_from(y).ok()?).copied()
+}
+
 pub(super) fn rounds(x: i64, y: i64) -> Option<u8> {
     if !(0..1024).contains(&x) || !(0..1024).contains(&y) {
         return None;

@@ -190,6 +190,9 @@ fn release_dir(pin: &str) -> String {
 }
 
 impl Roots for Layout {
+    fn probe_radius(&self, y: i64) -> Option<u8> {
+        super::survey::radius(y)
+    }
     fn survey_rounds(&self, x: i64, y: i64) -> Option<u8> {
         if self.classified {
             super::survey::rounds(x, y)

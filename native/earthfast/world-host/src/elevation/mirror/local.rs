@@ -17,6 +17,34 @@ pub(super) struct Files {
     original: Option<PathBuf>,
     zoom: u32,
     rounds: Option<u8>,
+    probe: Option<Box<Probe>>,
+}
+
+struct Probe {
+    root: PathBuf,
+    x: i64,
+    y: i64,
+    radius: u8,
+}
+
+impl Probe {
+    fn find(&self) -> Option<u8> {
+        // dem_lidar looks at two diagonal children of the centre z12
+        // tile. A local miss cannot establish absence from the release.
+        for offset in [4, 5] {
+            let path = self
+                .root
+                .join("13")
+                .join((8 * self.x + offset).to_string())
+                .join(format!("{}.webp", 8 * self.y + offset));
+            if let Some(bytes) = raw_file(&path) {
+                if earth_elevation::decode(&bytes, SIDE).is_some() {
+                    return Some(self.radius);
+                }
+            }
+        }
+        None
+    }
 }
 
 #[derive(PartialEq)]
@@ -28,22 +56,36 @@ pub(super) enum Body {
 impl Files {
     pub(super) fn new(root: &(impl Roots + ?Sized), zoom: u32, x: i64, y: i64) -> Self {
         let folder = PathBuf::from(zoom.to_string()).join(x.to_string());
+        let raw = root.raw_directory(zoom, x, y);
+        // At z13 and above even equatorial pixels are under 9.56 m
+        // wide, so the 600 m radius always hits its 24 round cap.
+        let rounds = if zoom == 10 {
+            root.survey_rounds(x, y).filter(|&r| r <= 24)
+        } else {
+            Some(24)
+        };
+        let probe = if rounds.is_none() && (0..1024).contains(&x) && (0..1024).contains(&y) {
+            raw.zip(root.probe_radius(y).filter(|r| (1..=24).contains(r)))
+                .map(|(dir, radius)| {
+                    Box::new(Probe {
+                        root: dir.to_owned(),
+                        x,
+                        y,
+                        radius,
+                    })
+                })
+        } else {
+            None
+        };
         Self {
             processed: root
                 .directory(zoom, x, y)
                 .join(&folder)
                 .join(format!("{y}.f32z")),
-            original: root
-                .raw_directory(zoom, x, y)
-                .map(|p| p.join(&folder).join(format!("{y}.webp"))),
+            original: raw.map(|p| p.join(&folder).join(format!("{y}.webp"))),
             zoom,
-            // At z13 and above even equatorial pixels are under 9.56 m
-            // wide, so the 600 m radius always hits its 24 round cap.
-            rounds: if zoom == 10 {
-                root.survey_rounds(x, y).filter(|&r| r <= 24)
-            } else {
-                Some(24)
-            },
+            rounds,
+            probe,
         }
     }
 
@@ -59,18 +101,26 @@ impl Files {
         {
             return None;
         }
-        if !fs::metadata(path).ok()?.is_file() {
-            return None;
-        }
-        let file = File::open(path).ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file() || !(25..=MAX_BODY).contains(&meta.len()) {
-            return None;
-        }
-        let mut raw = vec![0; meta.len() as usize];
-        file.take(MAX_BODY).read_exact(&mut raw).ok()?;
-        Some(Body::Original(raw, self.rounds))
+        let raw = raw_file(path)?;
+        // Recheck the probe outcome alongside source bytes when validating
+        // overlap. It is the decision, not the child's heights, that matters.
+        let rounds = self.rounds.or_else(|| self.probe.as_ref()?.find());
+        Some(Body::Original(raw, rounds))
     }
+}
+
+fn raw_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || !(25..=MAX_BODY).contains(&meta.len()) {
+        return None;
+    }
+    let mut raw = vec![0; meta.len() as usize];
+    file.take(MAX_BODY).read_exact(&mut raw).ok()?;
+    Some(raw)
 }
 
 impl Body {
@@ -236,11 +286,32 @@ mod tests {
             original: Some(path.clone()),
             zoom: 13,
             rounds: Some(24),
+            probe: None,
         };
         let original = files.read(0.).unwrap();
         files.zoom = 10;
         files.rounds = None;
         assert!(files.read(0.).unwrap().decode().is_none());
+        files.probe = Some(Box::new(Probe {
+            root: dir.clone(),
+            x: 7,
+            y: 8,
+            radius: 9,
+        }));
+        let child = dir.join("13/61/69.webp");
+        let other = dir.join("13/60/68.webp");
+        fs::create_dir_all(child.parent().unwrap()).unwrap();
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, [0; 40]).unwrap();
+        fs::copy(&path, dir.join("13/60/69.webp")).unwrap();
+        assert!(files.read(0.).unwrap().decode().is_none());
+        fs::copy(&path, &child).unwrap();
+        let proven = files.read(0.).unwrap();
+        assert_eq!(proven.decode().unwrap()[0], 100.);
+        fs::remove_file(&child).unwrap();
+        assert!(files.read(0.).unwrap() != proven);
+        fs::copy(&path, &other).unwrap();
+        assert!(files.read(0.).unwrap() == proven);
         files.rounds = Some(0);
         assert_eq!(files.read(0.).unwrap().decode().unwrap()[0], 0.);
         files.rounds = Some(8);
