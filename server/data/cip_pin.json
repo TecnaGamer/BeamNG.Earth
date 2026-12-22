@@ -178,5 +178,11 @@
   "scope": "content",
   "zstd": 17
  },
- "bump": null
+ "bump": {
+  "sha": "1fa00b02f",
+  "why": "AU (1fa00b02f, PR #1177): mapdata.OSM_POI_VERSION 3, the OSM POI cells also keep telephone and post_box (streetamenities.py); build 4bfd5eeae3886d66 holds 2 until the next rebuild picks it up",
+  "code": {
+   "osm_poi": 3
+  }
+ }
 }

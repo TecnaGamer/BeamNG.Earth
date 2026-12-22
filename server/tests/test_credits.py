@@ -134,6 +134,15 @@ class WordingTest(unittest.TestCase):
         self.assertEqual(server.attribution_rest(), expected)
         self.assertEqual(server.attribution(), expected)
 
+    def test_nvis_credit(self):
+        """the NVIS vegetation credit (Australia's palettes): in the overlay's Vegetation group, worded as CREDITS.md lists it."""
+        self.assertIn("veg:nvis", credits.ORDER)
+        self.assertEqual(credits.line({"veg:nvis"}), "Vegetation: NVIS 7.0 (DCCEEW, CC BY 4.0)")
+        full = credits.full_label("veg:nvis")
+        self.assertIn("resampled", full)
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
+        self.assertIn(f'"Vegetation: {full}"', text)
+
     # Every imagery provider credited before the credit pass (2026-12-14): the pass changes wordings, never the list
     PROVIDERS = {"au_nsw", "au_tas", "austria", "bcortho", "bngaer", "bngs2", "ct2023", "czechia", "dc2025", "de_bayern",
                  "de_berlin", "de_bw", "de_hessen", "de_nds", "de_nrw", "delaware", "eox2016", "estonia", "flanders",

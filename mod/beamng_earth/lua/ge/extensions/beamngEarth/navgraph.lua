@@ -452,6 +452,13 @@ M.SIGNAL_TYPE = 'lightsBasic'
 -- the switchable head (the stock boom, instanced_trafficlight material): one TSStatic per approach where the
 -- road tile's static boom stands (trees.lua's signal group is hidden while these exist)
 M.SIGNAL_SHAPE = '/art/shapes/objects/s_trafficlight_boom_sn.dae'
+-- Australia's heads (server navgraph._signals appends the group as an approach's 12th item): the same shapes as
+-- trees.lua's au_signal / au_signal_mast, with the stock lens material (tools/build_au_traffic.py)
+M.SIGNAL_SHAPES = {
+  au_signal = '/levels/beamng_earth/art/shapes/beamngEarth/bne_au_signal_sw.dae',
+  au_signal_mast = '/levels/beamng_earth/art/shapes/beamngEarth/bne_au_signal_mast_sw.dae',
+}
+M.SIGNAL_GROUPS = { 'signal', 'signal_left', 'au_signal', 'au_signal_mast' }      -- the trees.lua groups the switchable heads stand in for
 local heads = {}        -- instance name -> {id, x, y}: the heads in the scene (kept across applies)
 local seenHeads = {}
 
@@ -474,6 +481,8 @@ local function makeHead(inst, a)
     local left = require('beamngEarth/signalshape').ensureLeft()
     if not left then return end
     shape = left .. '.dae'
+  elseif type(a[12]) == 'string' and M.SIGNAL_SHAPES[a[12]] then
+    shape = M.SIGNAL_SHAPES[a[12]]      -- Australia's head shapes
   end
   seenHeads[inst.name] = true
   local h = heads[inst.name]
@@ -765,8 +774,7 @@ local function applySignals(nodes)
     local trees = require('beamngEarth/trees')
     trees.suppress, trees.suppressGroups = M.signalSuppress(heads)
     local t5 = wall()
-    trees.refresh('signal')            -- (only the tiles with signal items: suppress hides nothing else)
-    trees.refresh('signal_left')
+    for _, g in ipairs(M.SIGNAL_GROUPS) do trees.refresh(g) end    -- (only the tiles with signal items: suppress hides nothing else; AU groups too)
     stats.sigTreesMs = wall() - t5
   end)
   stats.signalsMs = wall() - t1
@@ -779,7 +787,8 @@ end
 -- it only for those). Its cells are keyed by one number (cx * 2^26 + cy), not the string 'cx,cy': it runs for every
 -- signal row a tree pass looks at, nine string keys a row of garbage before (tq549).
 local SIG_K = 67108864
-local SIG_GROUPS = { signal = true, signal_left = true }
+local SIG_GROUPS = {}          -- M.SIGNAL_GROUPS as a set (Australia's heads too)
+for _, g in ipairs(M.SIGNAL_GROUPS) do SIG_GROUPS[g] = true end
 function M.signalSuppress(heads)
   local grid = {}
   for _, h in pairs(heads) do
@@ -787,7 +796,7 @@ function M.signalSuppress(heads)
     if k == k then grid[k] = true end         -- (an infinite place: no NaN table key)
   end
   return function(g, x, y)
-    if g ~= 'signal' and g ~= 'signal_left' then return false end
+    if not SIG_GROUPS[g] then return false end
     local cx, cy = math.floor(x / 4), math.floor(y / 4)
     for dx = -1, 1 do for dy = -1, 1 do if grid[(cx + dx) * SIG_K + (cy + dy)] then return true end end end
     return false

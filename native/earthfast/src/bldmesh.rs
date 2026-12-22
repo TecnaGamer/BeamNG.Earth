@@ -453,11 +453,13 @@ pub fn bld_box_tiled(m: &Bound<'_, BldMesh>, cx: f64, cy: f64, ux: f64, uy: f64,
 }
 
 /// A flat lid over ring (n, 2) at z (the flat roof: uvs p / uv_m; uv_m None: every uv (0.002, 0.995), a part's
-/// underside), its ring reversed first when rev (the underside's clockwise ring: build's ring[::-1]).
+/// underside), its ring reversed first when rev (the underside's clockwise ring: build's ring[::-1]). uv_v: the v
+/// repeat when it differs from u's (a roof material's own repeat, buildings.ROOF_UV_M_OF; None: uv_m).
 #[pyfunction]
-#[pyo3(signature = (m, ring, z, uv_m, rev, mat))]
+#[pyo3(signature = (m, ring, z, uv_m, rev, mat, uv_v=None))]
+#[allow(clippy::too_many_arguments)]
 pub fn bld_lid(m: &Bound<'_, BldMesh>, ring: PyReadonlyArray2<'_, f64>, z: f64, uv_m: Option<f64>, rev: bool,
-               mat: &Bound<'_, PyAny>) -> PyResult<()> {
+               mat: &Bound<'_, PyAny>, uv_v: Option<f64>) -> PyResult<()> {
     let mat = mat_of(mat)?;
     let mut r = ring2(&ring)?;
     if rev {
@@ -465,7 +467,10 @@ pub fn bld_lid(m: &Bound<'_, BldMesh>, ring: PyReadonlyArray2<'_, f64>, z: f64, 
     }
     let pts: Vec<[f64; 3]> = r.iter().map(|p| [p[0], p[1], z]).collect();
     let uv: Vec<[f64; 2]> = match uv_m {
-        Some(s) => r.iter().map(|p| [p[0] / s, p[1] / s]).collect(),
+        Some(s) => {
+            let sv = uv_v.unwrap_or(s);
+            r.iter().map(|p| [p[0] / s, p[1] / sv]).collect()
+        }
         None => vec![[0.002, 0.995]; r.len()],
     };
     m.borrow_mut().put_poly(&pts, &uv, mat, None);
@@ -627,7 +632,8 @@ struct Frame {
     hl: f64,
     hw2: f64,
     slope: f64,
-    uvm: f64,
+    uvu: f64,       // m per repeat along the ridge
+    uvv: f64,       // m per repeat up the slope
 }
 
 impl Frame {
@@ -637,7 +643,7 @@ impl Frame {
     }
     #[inline]
     fn uv(&self, s: f64, t: f64) -> [f64; 2] {
-        [s / self.uvm, (self.hw2 - t.abs()) / self.hw2 * self.slope / self.uvm]
+        [s / self.uvu, (self.hw2 - t.abs()) / self.hw2 * self.slope / self.uvv]
     }
     /// end_wall: the wall up to the roof at an end of the house, outline (t, z) fanned, the facade's token.
     fn end_wall(&self, m: &mut BldMesh, sgn: f64, outline: &[(f64, f64)], fac: Mat) {
@@ -654,15 +660,19 @@ impl Frame {
 /// (c, u, hl, hw; across: the ridge across it). roof_h: spec.roof_h (None / 0: none); hi: a skillion's high side;
 /// chimney_cls: not a shed / barn; floors: spec.floors or 1. k: EAVE_M, ROOF_UV_M, SKILLION_PITCH, ROUND_RISE,
 /// ROUND_SEGS, GAMBREL_PITCHES (2), GAMBREL_BREAK, MANSARD_PITCHES (2), MANSARD_INSET_M, HALF_HIP, CHIMNEY_SHARE,
-/// CHIMNEY_HALF_M (2), CHIMNEY_OVER_M, CHIMNEY_MAX_M2.
+/// CHIMNEY_HALF_M (2), CHIMNEY_OVER_M, CHIMNEY_MAX_M2. au (Australia's houses, buildings._eaves / ROOF_UV_M_OF):
+/// (overhang at the eaves, at the rakes, m per repeat along the ridge, up the slope) in place of EAVE_M and ROOF_UV_M
+/// for the eave line and the slopes' uvs; gable: (token, m per repeat) the gable ends drawn in the wall's own look at
+/// the wall's scale (u along the wall, v its height) instead of the facade's plain texel. None: every other place.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature = (m, roof, cx, cy, ux, uy, hl, hw, across, z_eave, pitch, roof_h, hi, lite, rm, fac, seed_repr,
-                    chimney_cls, floors, k))]
+                    chimney_cls, floors, k, au=None, gable=None))]
 pub fn bld_roof(m: &Bound<'_, BldMesh>, roof: &str, cx: f64, cy: f64, ux: f64, uy: f64, hl: f64, hw: f64,
                 across: bool, z_eave: f64, pitch: f64, roof_h: Option<f64>, hi: f64, lite: bool,
                 rm: &Bound<'_, PyAny>, fac: &Bound<'_, PyAny>, seed_repr: &str, chimney_cls: bool, floors: f64,
-                k: Vec<f64>) -> PyResult<()> {
+                k: Vec<f64>, au: Option<(f64, f64, f64, f64)>, gable: Option<(Bound<'_, PyAny>, f64)>)
+                -> PyResult<()> {
     if k.len() != 18 {
         return Err(PyValueError::new_err("bld_roof: 18 constants"));
     }
@@ -671,6 +681,8 @@ pub fn bld_roof(m: &Bound<'_, BldMesh>, roof: &str, cx: f64, cy: f64, ux: f64, u
     let (gam_lo, gam_up, gam_break, man_lo, man_up, man_inset, half_hip) = (k[5], k[6], k[7], k[8], k[9], k[10], k[11]);
     let (ch_share, ch_h0, ch_h1, ch_over, ch_max) = (k[12], k[13], k[14], k[15], k[16]);
     let _ = k[17];
+    let (ex, rk, uvu, uvv) = au.unwrap_or((eave, eave, uvm, uvm));
+    let gable = match gable { Some((g, gu)) => Some((mat_of(&g)?, gu)), None => None };
     let rad = |deg: f64| deg * (std::f64::consts::PI / 180.0);       // math.radians
     let tan = |deg: f64| libm::tan(rad(deg));                          // dmath.tan(math.radians(deg))
     let rh = roof_h.filter(|&v| v != 0.0);                            // (`spec.roof_h or ...`: 0 counts as none)
@@ -680,11 +692,11 @@ pub fn bld_roof(m: &Bound<'_, BldMesh>, roof: &str, cx: f64, cy: f64, ux: f64, u
         std::mem::swap(&mut hl, &mut hw);
     }
     let v = [-u[1], u[0]];
-    let (hl2, hw2) = (hl + eave, hw + eave);
+    let (hl2, hw2) = (hl + rk, hw + ex);
     let rise = hw2 * tan(pitch);
-    let ze = z_eave - eave * tan(pitch);
+    let ze = z_eave - ex * tan(pitch);
     let zr = ze + rise;
-    let f = Frame { c: [cx, cy], u, v, hl, hw2, slope: py_hypot(hw2, rise), uvm };
+    let f = Frame { c: [cx, cy], u, v, hl, hw2, slope: py_hypot(hw2, rise), uvu, uvv };
     let slope = f.slope;
     let mut mm = m.borrow_mut();
     let mm = &mut *mm;
@@ -823,7 +835,13 @@ pub fn bld_roof(m: &Bound<'_, BldMesh>, roof: &str, cx: f64, cy: f64, ux: f64, u
                     let s = sgn * hl;
                     let (a, b, top) = (f.at(s, -sgn * hw, z_eave), f.at(s, sgn * hw, z_eave),
                                        f.at(s, 0.0, zr - eave * 0.2));
-                    mm.put_tri([a, b, top], UV_WALL, fac);
+                    match gable {
+                        // u along the wall (a to b, as the walls' own), v the height: the walls' z / scale, so
+                        // weatherboards and brick courses run on across the corner
+                        Some((gm, gu)) => mm.put_tri([a, b, top], [[0.0, z_eave / gu], [2.0 * hw / gu, z_eave / gu],
+                                                                  [hw / gu, top[2] / gu]], gm),
+                        None => mm.put_tri([a, b, top], UV_WALL, fac),
+                    }
                 }
             } else {
                 let r = pmax(hl2 - hw2, 0.0);
@@ -832,9 +850,9 @@ pub fn bld_roof(m: &Bound<'_, BldMesh>, roof: &str, cx: f64, cy: f64, ux: f64, u
                 mm.put_quad([f.at(hl2, hw2, ze), f.at(-hl2, hw2, ze), f.at(-r, 0.0, zr), f.at(r, 0.0, zr)],
                             [f.uv(hl2, hw2), f.uv(-hl2, hw2), f.uv(-r, 0.0), f.uv(r, 0.0)], rm);
                 mm.put_tri([f.at(hl2, -hw2, ze), f.at(hl2, hw2, ze), f.at(r, 0.0, zr)],
-                           [[-hw2 / uvm, 0.0], [hw2 / uvm, 0.0], [0.0, slope / uvm]], rm);
+                           [[-hw2 / uvu, 0.0], [hw2 / uvu, 0.0], [0.0, slope / uvv]], rm);
                 mm.put_tri([f.at(-hl2, hw2, ze), f.at(-hl2, -hw2, ze), f.at(-r, 0.0, zr)],
-                           [[-hw2 / uvm, 0.0], [hw2 / uvm, 0.0], [0.0, slope / uvm]], rm);
+                           [[-hw2 / uvu, 0.0], [hw2 / uvu, 0.0], [0.0, slope / uvv]], rm);
             }
         }
     }

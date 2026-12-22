@@ -32,11 +32,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
+import climate     # in_australia, koppen_grid (australian_trees)
 import beaches
 import fast
 import natural
 import dmath
 import dnp
+import vegclass     # the palettes (apply_palette)
 
 import mapcells
 import pacer
@@ -45,7 +47,9 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 35          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 36          # (36: dev's 35 with the AU groups (australian_trees, the NVIS palettes, _crown_clear); the AU branch
+                      # used 24-26, 31 and 34 for them before)
+                      # (the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -78,7 +82,8 @@ GROUPS = ("deciduous", "conifer", "shrub", "rock", "pine_west", "palm", "juniper
           "oak_west", "tropical", "mediterranean", "conifer_clump", "deciduous_clump", "oak_west_clump",
           "mediterranean_clump", "vine", "straw_n", "straw_s", "silage_n", "silage_s", "eucalyptus",
           "eucalyptus_clump", "poplar", "creosote", "vine_row", "nz_broadleaf", "nz_evergreen", "nz_pine", "nz_palm",
-          "nz_shrub_north", "nz_shrub_south", "nz_broadleaf_clump")
+          "nz_shrub_north", "nz_shrub_south", "nz_broadleaf_clump",
+          "eucalypt", "dry_rainforest", "mallee", "scrub", "mangrove")      # Australia's groups after New Zealand's
 # the mapped natural features' groups (natural.py, BNE_NATURAL_*: in the tiles' group lists only while a switch is on,
 # groups_list): species of mapped trees, the rock faces along mapped cliffs, the bare winter broadleaves
 BASE_GROUPS = GROUPS
@@ -91,7 +96,8 @@ GROUPS = BASE_GROUPS + NATURAL_GROUPS
  G_OAK_WEST, G_TROPICAL, G_MEDITERRANEAN, G_CONIFER_CLUMP, G_DECIDUOUS_CLUMP, G_OAK_WEST_CLUMP,
  G_MEDITERRANEAN_CLUMP, G_VINE, G_STRAW_N, G_STRAW_S, G_SILAGE_N, G_SILAGE_S, G_EUCALYPTUS, G_EUCALYPTUS_CLUMP,
  G_POPLAR, G_CREOSOTE, G_VINE_ROW, G_NZ_BROADLEAF, G_NZ_EVERGREEN, G_NZ_PINE, G_NZ_PALM, G_NZ_SHRUB_NORTH,
- G_NZ_SHRUB_SOUTH, G_NZ_BROADLEAF_CLUMP) = range(33)
+ G_NZ_SHRUB_SOUTH, G_NZ_BROADLEAF_CLUMP, G_EUCALYPT, G_DRY_RAINFOREST,
+ G_MALLEE, G_SCRUB, G_MANGROVE) = range(38)
 # Far clumps (GitHub #1074, "trees cost too much"; the asset survey 2026-11-10): a forest's canopy trees gathered on a
 # world-fixed grid of about CLUMP_CELL_M squares (a whole number of them a geotile: none straddles two); a square with
 # CLUMP_MIN of them gets one item of a stock clump shape (trees.lua's *_clump groups: East Coast USA's
@@ -394,6 +400,137 @@ def _conifer_share(lat, lon):
     return np.where(_north_america(lat, lon), share, other)
 
 
+# Australia's trees (regional()'s rules are North America's: Douglas firs and East Coast oaks in Brisbane)
+AU_EUCALYPT_P = {G_DECIDUOUS: 0.85, G_CONIFER: 0.85, G_OAK_WEST: 0.70}   # the rest: exotic street / park trees, pines
+AU_TROPICAL_P = 0.60        # rainforest (Koppen Af, Am) trees at least AU_TROPICAL_MIN_M tall
+AU_TROPICAL_MIN_M = 12.0
+AU_PALM_P = 0.15            # of a town's trees north of AU_PALM_LAT (Queensland's coast: Cairns to the Gold Coast)
+AU_PALM_LAT = -29.0
+AU_WET_TROPICS = (1, 2)     # Koppen Af, Am
+
+
+def australian_trees(generic, regional_group, height, lat, lon, lcls, u):
+    """the groups of the trees inside Australia (climate.in_australia): eucalypts for most deciduous / conifer
+    items (the rest stay as exotic street trees and pines), rainforest trees in the wet tropics, palms in
+    Queensland's towns. generic: the group before regional() (deciduous / conifer / shrub / rock);
+    regional_group: after it (shrubs and rocks keep its desert variants); u: (n, 3) hashed [0, 1) per item (the
+    eucalypt, tropical and palm draws). Items outside Australia keep regional_group. Deterministic, pure."""
+    generic, out = np.asarray(generic, np.uint8), np.array(regional_group, np.uint8)
+    lat, lon, height = (np.asarray(a, np.float64) for a in (lat, lon, height))
+    u, lcls = np.asarray(u, np.float64), np.asarray(lcls)
+    au = climate.in_australia(lat, lon) & np.isin(generic, (G_DECIDUOUS, G_CONIFER, G_OAK_WEST))
+    if not au.any():
+        return out
+    ix = np.flatnonzero(au)
+    g = generic[ix].copy()              # (regional()'s American rules, its palms and tropical trees included, undone)
+    wet = np.isin(climate.koppen_grid(lat[ix], lon[ix]), AU_WET_TROPICS)
+    palm = (lcls[ix] == WC["built"]) & (lat[ix] > AU_PALM_LAT) & (u[ix, 2] < AU_PALM_P)
+    trop = ~palm & wet & (height[ix] >= AU_TROPICAL_MIN_M) & (u[ix, 1] < AU_TROPICAL_P)
+    share = np.zeros(len(GROUPS))
+    for k, p in AU_EUCALYPT_P.items():
+        share[k] = p
+    euc = ~palm & ~trop & (u[ix, 0] < share[g])
+    g[euc] = G_EUCALYPT
+    g[trop] = G_TROPICAL
+    g[palm] = G_PALM
+    out[ix] = g
+    return out
+
+
+# the vegetation palettes (vegclass.py, data/veg_palettes.json): where a map class covers the point (Australia:
+# NVIS), its palette sets the trees' and bushes' groups, their size and their density. Towns and farmland keep
+# australian_trees' mix.
+PALETTE_TREES = (G_DECIDUOUS, G_CONIFER, G_PINE_WEST, G_JUNIPER, G_OAK_WEST, G_TROPICAL, G_EUCALYPT)
+PALETTE_SHRUBS = (G_SHRUB, G_DESERT_SHRUB)
+PALETTE_VEG = PALETTE_TREES + PALETTE_SHRUBS + (G_DRY_RAINFOREST, G_MALLEE, G_SCRUB, G_MANGROVE)
+PALETTE_KEEP = (WC["built"], WC["crop"])
+
+
+def apply_palette(group, lat, lon, cls, u):
+    """the groups of items (1-D arrays: group before, position, land cover class cls, hashed [0, 1) draw u) under
+    their palettes: a tree group becomes one of the palette's trees (its shares, normalised) and a bush group one of
+    its shrubs (the shares' sum, the rest keep their group); rocks, palms and every item on built-up land or cropland
+    or without a palette stay. A pure function of its inputs (the Rust port's reference)."""
+    group = np.asarray(group, np.uint8)
+    out = group.copy()
+    ids = vegclass.palette_ids(lat, lon)
+    sel = (ids > 0) & ~np.isin(cls, PALETTE_KEEP)
+    if not sel.any():
+        return out
+    u = np.asarray(u, np.float64)
+    names = vegclass.palette_names()
+    for pid in np.unique(ids[sel]):
+        p = vegclass.palette(names[pid])
+        for key, kinds in (("trees", PALETTE_TREES), ("shrubs", PALETTE_SHRUBS)):
+            mix = p.get(key) or []
+            k = sel & (ids == pid) & np.isin(group, kinds)
+            if not mix or not k.any():
+                continue
+            edges = np.cumsum([share for _, share in mix])
+            edges = edges / edges[-1] if key == "trees" else edges
+            pick = np.searchsorted(edges, u[k], side="right")       # the first share whose edge is past the draw
+            hit = pick < len(mix)
+            new = out[k]
+            new[hit] = np.array([GROUPS.index(g) for g, _ in mix], np.uint8)[pick[hit]]
+            out[k] = new
+    return out
+
+
+def palette_items(it, cls):
+    """Items it (land cover class cls per item) under the palettes: apply_palette's groups, the trees' and bushes'
+    height (and crown) times their palette's scale draw, and the palette's density (the share of them kept, by their
+    ranks: the others are dropped). Items without a palette are unchanged; it itself when none has one."""
+    ids = vegclass.palette_ids(it.lat, it.lon)
+    sel = (ids > 0) & ~np.isin(cls, PALETTE_KEEP)
+    if not sel.any():
+        return it
+    qa, qo = np.round(it.lat * 1e6).astype(np.int64), np.round(it.lon * 1e6).astype(np.int64)     # (the position's hash)
+    group = apply_palette(it.group, it.lat, it.lon, cls, _hash01(qa, qo, 31))
+    veg = sel & np.isin(group, PALETTE_VEG)
+    lo, hi, density = vegclass.looks()[ids].T
+    size = np.where(veg, lo + (hi - lo) * _hash01(qa, qo, 32), 1.0)
+    rank = (it.rank / np.where(veg, density, 1.0)).astype(np.float32)
+    out = Items(it.lon, it.lat, (it.height * size).astype(np.float32), (it.radius * size).astype(np.float32), it.kind,
+                group, rank, it.yaw, it.scale)
+    return out if (rank < 1.0).all() else out.take(rank < 1.0)
+
+
+# a palette tree's crown (radius times CROWN_K, wider for the rainforest's spreading figs and the tropical trees) may
+# hang OVERHANG_M over a road's edge; a tree whose crown would reach further in is dropped (Kuranda's Kennedy Highway,
+# 2026-11-07: figs over both lanes). Only palette (Australian) trees: elsewhere nothing changes.
+OVERHANG_M = 1.0
+CROWN_K = {G_TROPICAL: 2.0, G_DRY_RAINFOREST: 2.0, G_MANGROVE: 1.5}
+CLEAR_MAX_M = 14.0
+
+
+def _crown_clear(it, road, mx, my, chm):
+    if not len(it.lat) or not road.any():
+        return it
+    pal = vegclass.palette_ids(it.lat, it.lon) > 0
+    if not pal.any():
+        return it
+    k = np.ones(len(it.lat), np.float32)
+    for g, f in CROWN_K.items():
+        k[it.group == g] = f
+    need = it.radius * k - OVERHANG_M                   # m from the road's edge the trunk must stand
+    chk = pal & (it.kind == KIND_TREE) & (need > 0)
+    if not chk.any():
+        return it
+    step = float(abs(chm.dx))
+    dist = np.full(road.shape, np.inf, np.float32)      # m to the nearest road pixel (square steps)
+    cur = road
+    dist[cur] = 0.0
+    for n in range(1, int(CLEAR_MAX_M / step) + 1):
+        cur = _dilate(cur, 1)
+        dist[cur & np.isinf(dist)] = n * step
+    x = np.radians(it.lon.astype(np.float64)) * 6378137.0
+    y = dnp.log(dnp.tan(np.pi / 4 + np.radians(it.lat.astype(np.float64)) / 2)) * 6378137.0
+    col = np.clip(np.round((x - mx[0]) / (mx[1] - mx[0])).astype(np.int64), 0, road.shape[1] - 1)
+    row = np.clip(np.round((y - my[0]) / (my[1] - my[0])).astype(np.int64), 0, road.shape[0] - 1)
+    drop = chk & (dist[row, col] < need)
+    return it.take(~drop) if drop.any() else it
+
+
 def _plain(o):
     """json.dumps's default for the cell key (Vegetation._folder): a set as its sorted list; anything else not plain
     raises (no key rather than one that differs from run to run, such as an object's repr)."""
@@ -437,7 +574,10 @@ class Vegetation:
         self.md = md
         self.dem = None                 # (set by the server: rocks on bare ground by slope, ROCK_SLOPE)
         self.surface = self.widths = None   # (set by the server: the roads' drawn widths, roads.road_specs)
-        self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
+        # the cells' folder: the format and the palettes' / maps' digest (vegclass.digest) both in its name, so a
+        # palette or map edit reads a folder of its own and no process ever deletes one another may be writing
+        # (an obsolete folder goes with prune(), the server's start alone)
+        self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}-{vegclass.digest()}") if cache_dir else None
         self._mem = OrderedDict()       # (folder, x, y) -> Items (_folder: the inputs' key)
         self._short_at = {}             # the _mem keys built short (_short): time.monotonic() when built
         self._lock = threading.Lock()
@@ -448,6 +588,29 @@ class Vegetation:
         self._warm_cv = threading.Condition()
         self._on_disk = set()           # the cell files ready() found (the warm thread's: each file checked once)
         self._soon = OrderedDict()      # build_soon's cells (x, y), oldest first, at most BUILD_SOON_MAX
+
+    @staticmethod
+    def prune(cache_dir, keep_days=7.0):
+        """Remove the vegetation cell folders of other formats or palettes (Vegetation.dir's siblings) untouched for
+        keep_days: the server's start (earthd) calls it, once, before any worker; never a Vegetation's own __init__."""
+        if not cache_dir:
+            return
+        import shutil
+        import time
+        root = os.path.join(cache_dir, "vegetation")
+        mine = f"v{VERSION}-{vegclass.digest()}"
+        try:
+            names = os.listdir(root)
+        except OSError:
+            return
+        for n in names:
+            p = os.path.join(root, n)
+            try:
+                if n != mine and n.startswith("v") and os.path.isdir(p) \
+                        and time.time() - os.path.getmtime(p) > keep_days * 86400:
+                    shutil.rmtree(p, ignore_errors=True)
+            except OSError as e:
+                log.debug("vegetation: prune %s: %s", n, e)
 
     def cell(self, key):
         """The Items of map-data cell key ((z, x, y) or CellKey). A cell built short of an input (_short) serves this
@@ -624,7 +787,8 @@ class Vegetation:
                  "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION],
                  "widths": widths,
                  "urban": self.surface is not None, "dem": dem_id,
-                 "canopy": mapdata._source("canopy", "")[1]}       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
+                 "canopy": mapdata._source("canopy", "")[1],       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
+                 "palettes": vegclass.digest()}      # (the palettes' / maps' digest, as in dir: the geotiles' trees key, cell_ident)
         # (the revisit namespace, the decision archive's state: a cell masked with an archive-on run's road answers
         # never read by an archive-off run, nor the other way; namespace (): the identity of before. tq557 iso-A,
         # Codex r4 P1-2)
@@ -891,8 +1055,11 @@ class Vegetation:
             share = _leaf_share(code, share)
         conifer = u1 < share
         group = np.where(is_tree, np.where(conifer, G_CONIFER, G_DECIDUOUS), G_SHRUB).astype(np.uint8)
+        generic = group
         group = regional(group, th, tlat, tlon, lcls, _hash01(gx, gy, 7),
                          riparian=None if near_water is None else near_water[jj, ii])
+        group = australian_trees(generic, group, th, tlat, tlon, lcls,       # Australia's own mix
+                                 np.stack([_hash01(gx, gy, 8), _hash01(gx, gy, 9), _hash01(gx, gy, 10)], axis=1))
         if code is not None:
             group = _leaf_groups(group, code, tlat)
         if _near_nz(tlat, tlon):            # (a forest's leaf type kept: its prior chose conifer or broadleaf, _leaf_typed)
@@ -904,6 +1071,10 @@ class Vegetation:
         tree = Items(tlon2, tlat2, th.astype(np.float32), (0.12 * th + 1.0).astype(np.float32), kind, group,
                      _hash01(gx, gy, 5).astype(np.float32), (u2 * 360.0).astype(np.float32),
                      (0.85 + 0.3 * _hash01(gx, gy, 6)).astype(np.float32))
+        tree = palette_items(tree, lcls)       # the NVIS palette's trees, size and density
+        tree = _crown_clear(tree, curb, mx, my, chm)     # palette crowns overhang a road by OVERHANG_M at most
+        if len(lcls) != len(tree):              # the palette thinned / cleared some: their land cover read again
+            lcls = lc.sample(tree.lon, tree.lat) if lc is not None else np.zeros(len(tree), np.uint8)
         # squares, pedestrian areas and parking lots: no scattered bushes or rocks (a real tree there stays).
         # An orchard keeps its planted rows and loses the canopy's trees inside it.
         paved = np.zeros(h.shape, bool)
@@ -1153,10 +1324,10 @@ class Vegetation:
         if _near_nz(lat, lon):
             u_nz = _hash01(GI, GJ, 41)
             group = nz_groups(group, lat, lon, cls, u_nz, u_nz)
-        return Items(lon, lat, size.astype(np.float32), (size * 0.6).astype(np.float32),
+        return palette_items(Items(lon, lat, size.astype(np.float32), (size * 0.6).astype(np.float32),
                      np.full(n, KIND_BUSH, np.uint8), group,
                      _hash01(GI, GJ, 26).astype(np.float32), (_hash01(GI, GJ, 27) * 360.0).astype(np.float32),
-                     (0.8 + 0.4 * _hash01(GI, GJ, 28)).astype(np.float32))
+                     (0.8 + 0.4 * _hash01(GI, GJ, 28)).astype(np.float32)), cls)
 
     def _nz(self, group, lat, lon, lcls, u, town_u, leaf=None):
         """nz_groups, with its palms on high ground (NZ_PALM_MAX_M, from the DEM) made dark evergreens. A DEM that
@@ -1280,11 +1451,11 @@ class Vegetation:
         if n and _near_nz(lat[sel], lon[sel]):
             u_nz = _hash01(GI[sel], GJ[sel], 41)
             group = nz_groups(group, lat[sel], lon[sel], cls[sel], u_nz, u_nz)
-        return Items(lon[sel], lat[sel], size.astype(np.float32), (size * 0.6).astype(np.float32),
+        return palette_items(Items(lon[sel], lat[sel], size.astype(np.float32), (size * 0.6).astype(np.float32),
                      np.where(rock[sel], KIND_ROCK, KIND_BUSH).astype(np.uint8), group,
                      _hash01(GI[sel], GJ[sel], 15).astype(np.float32),
                      (_hash01(GI[sel], GJ[sel], 16) * 360.0).astype(np.float32),
-                     (0.8 + 0.4 * _hash01(GI[sel], GJ[sel], 17)).astype(np.float32)) if n else _empty()
+                     (0.8 + 0.4 * _hash01(GI[sel], GJ[sel], 17)).astype(np.float32)), cls[sel]) if n else _empty()
 
 
 def _thin(jj, ii, h, px, k=1.0):
@@ -2258,7 +2429,7 @@ TRACK_MAX_S = 2.0           # ... or this long after its last pass, or something
 
 class JsonRows(str):
     """tile_items' rows already as their JSON text (as_json; write_tile writes it as is); n: how many; audio, biome:
-    the tile's forest ambience (_ambience); stride: its rows' length (8, or 10 with vines: _tile_rows); nz: the NZ_IDS
+    the tile's forest ambience (_ambience); stride: its rows' length (8, or 10 with vines: _tile_rows); nz: the SPARSE_IDS
     its items use (tile_groups; None: not known, every name listed)."""
     n = 0
     stride = 8
@@ -2552,25 +2723,27 @@ def groups_list():
 
 
 NZ_IDS = tuple(range(G_NZ_BROADLEAF, G_NZ_BROADLEAF_CLUMP + 1))     # New Zealand's groups (nz_groups, CLUMP_OF)
+AU_IDS = tuple(range(G_EUCALYPT, G_MANGROVE + 1))     # Australia's (australian_trees, the palettes), numbered right after
+SPARSE_IDS = NZ_IDS + AU_IDS                            # named in a tile's header only where it has an item of one
 NZ_SPARSE = 1       # a tile header's "nzp": its NZ group names only where it has an item of one (write_tile, trees.lua)
 
 
 def _nz_used(group):
-    """The NZ_IDS among a tile's item groups, ascending."""
+    """The SPARSE_IDS (New Zealand's and Australia's groups) among a tile's item groups, ascending."""
     g = np.asarray(group)
-    if not len(g) or int(g.max()) < NZ_IDS[0]:
+    if not len(g) or int(g.max()) < SPARSE_IDS[0]:
         return ()
-    return tuple(int(v) for v in np.unique(g) if NZ_IDS[0] <= v <= NZ_IDS[-1])
+    return tuple(int(v) for v in np.unique(g) if SPARSE_IDS[0] <= v <= SPARSE_IDS[-1])
 
 
 def tile_groups(used):
-    """A tile file's group names (groups_list) with New Zealand's (NZ_IDS) named only when the tile has an item of
-    one (used: its item groups, or those of NZ_IDS): "" in the others' places, the list cut after its last name. The
+    """A tile file's group names (groups_list) with New Zealand's and Australia's (SPARSE_IDS) named only when the
+    tile has an item of one (used: its item groups, or those of SPARSE_IDS): "" in the others' places, the list cut after its last name. The
     numbers stay; a tile elsewhere names the groups as before S2 of #1574 (its file byte for byte), and the mod
     registers the NZ shrub caps from the header alone, no row read (trees.lua, Codex r1 P2-2)."""
     names = groups_list()
     have = {int(g) for g in used}
-    for g in NZ_IDS:
+    for g in SPARSE_IDS:
         if g not in have:
             names[g] = ""
     while names and names[-1] == "":
