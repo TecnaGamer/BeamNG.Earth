@@ -85,6 +85,7 @@ mod coarseease;
 mod junctionsnap;
 mod landings;
 mod embank;
+mod openclear;
 mod tunnelcover;
 mod tunnelapproach;
 mod tunnelchain;
@@ -6776,6 +6777,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_copy_groups, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_hold, m)?)?;
+    m.add_function(wrap_pyfunction!(openclear::tunnel_clear_lanes, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_bore_rows, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_shoulders, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_row_kinds, m)?)?;

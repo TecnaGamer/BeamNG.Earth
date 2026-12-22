@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Tunnel entrances half blocked by a wall of ground: where two tunnels run side by side and one is in the open beside the other's roof, the ground kept over the roof should no longer stand in the open one's lanes. Measured offline; not seen in a game yet (GitHub #1744, #534).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

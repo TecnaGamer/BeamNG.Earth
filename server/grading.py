@@ -244,6 +244,8 @@ APPROACH_REACH_M = 150.0
 APPROACH_COS = 0.866        # ... the plan within this of the approach's direction there
 PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields to the ramped approach (the ramp's reach)
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
+OPEN_CLEAR_M = 0.5          # m past the carriageway of a road in a cut where no neighbour's cover stands (_clear_opens) ...
+OPEN_DROP_M = 2.0           # ... a road this far under the ground there; one higher is a street over the tunnel
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
 TUNNEL_OWN_MARGIN_M = 30.0  # m round a cell's box: the tunnel parts reaching into it are its plans' (_tunnel_sections)
@@ -8053,6 +8055,7 @@ class _Planner:
             # a street's smoothed profile 1 m over a dip in the ground over Vienna's A23 tunnel fell back to that dip
             # in the strip over the tube, a ledge at each edge of it, 2026-11-12)
             keep &= base.ravel() - out >= OVER_TUNNEL_SMALL_M
+            self._clear_opens(keep, e, n, base.ravel(), pack, keys)
             if race is not None and racedig.ON:
                 keep &= ~race       # (a racetrack over the tunnel: its surface, the tube dug under it, racedig)
             out[keep] = base.ravel()[keep]
@@ -8360,6 +8363,25 @@ class _Planner:
         return mask if mask.any() else None
 
 
+    def _clear_opens(self, keep, e, n, base, pack, keys=None):
+        """keep (_over_tunnels' mask, in place) without the lanes of a road in a cut (pack's plans) beside a roofed bore:
+        the strip of ground kept past that bore's road (TUNNEL_KEEP_M) stood in them as a wall before their own mouth
+        (Freiburg's Schuetzenalleetunnel, 4-6 m high; GitHub #1744, #534). The streets over a tunnel and the ground
+        over the roofed road itself keep theirs (earthfast openclear.rs)."""
+        if not pack.n or not keep.any():
+            return
+        with self.lock:
+            covers = _Planner._zones_of(self, self.covers, keys)
+        import fast
+        ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
+        roof = np.zeros(len(ee), bool)
+        for xy, hw in covers:
+            fast._ef.over_tunnel(roof, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64),
+                                 float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M), float(TUNNEL_KEEP_IN_M))
+        fast._ef.tunnel_clear_lanes(keep, ee, nn, np.asarray(base, np.float64), roof, pack.a, pack.b, pack.za, pack.zb,
+                                    pack.rh, float(OPEN_CLEAR_M), float(OPEN_DROP_M))
+
+
 def mapped_plan(p, fn):
     """Plan p with its vertices through fn (xy (n, 2) -> (n, 2): geotiles.world_xy_map); heights, widths, cuttings and
     banking as they are (geodetic, or along / across the road)."""
@@ -8565,6 +8587,7 @@ class Grader:
     _clip_box = _Planner._clip_box          # (in this frame: self.frame only)
     _keys = staticmethod(_Planner._keys)
     _over_tunnels = _Planner._over_tunnels  # (a namespace with covers and lock: tests)
+    _clear_opens = _Planner._clear_opens
     _on_kept = _Planner._on_kept
     _raceway_ground = _Planner._raceway_ground
     _raceway_zones = _Planner._raceway_zones
