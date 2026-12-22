@@ -12,6 +12,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fast  # noqa: E402
 import railways  # noqa: E402
 import roads  # noqa: E402
 from test_roads import FRAME, features  # noqa: E402
@@ -804,6 +805,50 @@ class RailwayTest(unittest.TestCase):
             x = xy[:, 0]
             return np.where(x < 100, 10.0 + 0.08 * (100 - x), np.where(x > 150, 10.0 + 0.08 * (x - 150), 7.0))
         self.assertEqual(railways.approach_levels(np.array([[100.0, 100.0], [150.0, 100.0]]), valley), (None, None))
+
+    @unittest.skipUnless(hasattr(fast._ef, "rail_deck_room"), "needs earthfast rail_deck_room")
+    def test_a_track_keeps_its_level_over_a_deep_cutting(self):
+        """8.4 m from the track down to a motorway's cutting under a bridge mapped down in it (GitHub #1761): the track
+        lies as high past both ends, so the deck runs on at that level; as high past one end alone, it does not."""
+        def cutting(xy):
+            return np.where((xy[:, 0] > 98.0) & (xy[:, 0] < 152.0), 1.6, 10.0)
+
+        def cliff(xy):
+            return np.where(xy[:, 0] > 98.0, 1.6, 10.0)
+        _f, x, z = self._line(cutting)
+        deck = (x >= 100) & (x <= 150)
+        self.assertGreater(float(z[deck].min()), 10.0 - railways.GRADE * railways.APPROACH_REACH_M)
+        self.assertLess(float(z.max()), 10.05)
+        bridge = np.array([[100.0, 100.0], [150.0, 100.0]])
+        (a, _ra), (b, _rb) = railways.approach_levels(bridge, cutting)
+        self.assertEqual((a, b), (10.0, 10.0), "the dip under it reads the same deck")
+        self.assertEqual(railways.approach_levels(bridge, cliff), (None, None))
+        _f, x, z = self._line(cliff)
+        self.assertLess(float(z[x > 140].max()), 10.0 - 5.0, "no raise from one end alone")
+
+    @unittest.skipUnless(hasattr(fast._ef, "rail_deck_room"), "needs earthfast rail_deck_room")
+    def test_a_long_viaduct_clears_the_road_under_it(self):
+        """A 700 m viaduct on flat ground over a road half way (GitHub #1789, 1.5 m over Interstate 95): up over it at the
+        track's grade, its ends where they were; a 40 m bridge there rises no more than its grade allows."""
+        for x0, x1 in ((-250.0, 450.0), (80.0, 120.0)):
+            f = features([[(-700.0, 100.0), (x0, 100.0)], [(x0, 100.0), (x1, 100.0)], [(x1, 100.0), (900.0, 100.0)],
+                          [(100.0, -300.0), (100.0, 500.0)]], ["standard_gauge"] * 3 + ["motorway"],
+                         subtypes=["rail"] * 3 + ["road"], flags=[(1, "is_bridge")])
+            box = (-300.0, -300.0, 500.0, 500.0)
+            rails = railways.parts(FRAME, [f], box)
+            was = np.concatenate([zb for zb, _zg in railways.profile(rails, flat)])
+            z = railways.clear_roads(FRAME, [f], box, rails, flat, was)
+            xy = np.concatenate([r[3] for r in rails])
+            deck = np.concatenate([np.full(len(r[3]), r[2] == "bridge") for r in rails])
+            np.testing.assert_array_equal(z[~deck], was[~deck])
+            top = float(z[deck & (np.abs(xy[:, 0] - 100.0) <= 5.0)].min())
+            need = 10.0 + railways.OVER_ROAD_CLEAR_M + railways.DECK_D - railways.BALLAST_H
+            self.assertAlmostEqual(top, min(need, 10.0 + railways.GRADE * (100.0 - x0)), delta=0.11)
+            order = np.argsort(xy[deck][:, 0])
+            on = z[deck][order]
+            run = np.maximum(np.diff(xy[deck][order][:, 0]), 1e-9)
+            self.assertLessEqual(float((np.abs(np.diff(on)) - railways.GRADE * run).max()), 1e-6)
+            self.assertAlmostEqual(float(on[0]), 10.0, delta=0.01)
 
     def test_piers_stand_beside_a_road_under_the_bridge_on_the_ground(self):
         """A rail bridge over a road in a 5 m dip: no pier in the road's lanes, every pier's foot under the ground at
