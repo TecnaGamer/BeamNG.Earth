@@ -570,12 +570,25 @@ def run_addon(argv):
     runpy.run_path(script, run_name="__main__")
 
 
+def _profile_kernel():
+    # Parse in the supervisor before the server imports NumPy or pins its workers.
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthfast
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "supervisor profile")
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "LAUNCH_PROFILE_ABI", None) != 1:
+        raise RuntimeError("supervisor profiles need LAUNCH_PROFILE_ABI 1: rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def telemetry_on():
-    """Anonymous usage reports (server/telemetry.py): on for players unless BNE_TELEMETRY=off; never under CI or a test
-    run (the first night's 'players' were mostly the release workflow's Windows test servers: each a new install)."""
-    if os.environ.get("CI") or "unittest" in sys.modules:
-        return False
-    return os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no")
+    """The launcher's default switch. CI, tests and the environment opt-out always suppress it."""
+    kernel = _profile_kernel()
+    import earthargs
+    return kernel.launch_profile_default("unittest" in sys.modules, os.environ, earthargs.reports_allowed)
 
 
 SNAPSHOT_ENV = "BNGEARTH_SETTINGS_SNAPSHOT"     # (cpupin.SNAPSHOT_ENV, for when cpupin cannot load: a test keeps them one)
@@ -583,18 +596,19 @@ class _Refused(Exception):
     """earthd's parser refusing a command, or answering its --help: (text, exit status) as earthd would print them."""
 
 
-def _probe_class():
-    """earthargs.build_parser's parser class for a supervisor: what earthd would print and exit with is raised."""
-    class Probe(argparse.ArgumentParser):
-        def error(self, message):
-            raise _Refused(f"{self.format_usage()}{self.prog}: error: {message}\n", 2)
+class _Probe(argparse.ArgumentParser):
+    """Supervisors need the server's help or error text without printing or exiting."""
+    def __init__(self, **kwargs):
+        super().__init__(prog="earthd", **kwargs)
 
-        def exit(self, status=0, message=None):
-            raise _Refused(message or "", status)
+    def error(self, message):
+        raise _Refused(f"{self.format_usage()}{self.prog}: error: {message}\n", 2)
 
-        def print_help(self, file=None):
-            raise _Refused(self.format_help(), 0)
-    return Probe
+    def exit(self, status=0, message=None):
+        raise _Refused(message or "", status)
+
+    def print_help(self, file=None):
+        raise _Refused(self.format_help(), 0)
 
 
 class ServerArgs(tuple):
@@ -612,76 +626,29 @@ class ServerArgs(tuple):
 
 
 def server_profile(user_dir, options, root=None):
-    """ServerArgs of the command ["--user-dir", <user_dir>] + options (RECOMMENDED, the player's forwarded options and
-    the appended ones: the final argv after the supervisor's folder), parsed with earthd's own option table
-    (earthargs.build_parser; tq259 round 7, design review r259g F5): the player's options are never rewritten, the
-    folder served is the one earthd's argparse takes (the last --user-dir in any form it accepts, none after a "--"),
-    and a command earthd refuses or answers with --help is refused here, so no supervisor reads or prepares a folder
-    for a server that never serves it. A relative folder among the player's options is the child's (it runs in ROOT;
-    before round 7 it was the supervisor's cwd's, rewritten); the supervisor's own folder is joined to its cwd. No
-    abspath/normpath: "/bin/.." is the folder the kernel opens through the link (/usr), not "/". On Windows a folder
-    relative to a drive's own current folder ("D:profile") is refused (the supervisor and the server could resolve it
-    differently); UNC and "\\\\?\\" paths are kept as given."""
-    server = os.path.join(ROOT, "server")
-    if server not in sys.path:
-        sys.path.insert(0, server)
+    """Use earthd's option table and refusal messages. Preserve literal folder components through symlinks.
+    The supervisor's own path is relative to its cwd. Forwarded paths are relative to the child's root."""
+    kernel = _profile_kernel()
     import earthargs
-    import functools
-    own = os.path.join(os.getcwd(), user_dir) if user_dir else user_dir
-    ap = earthargs.build_parser(earthargs.LIGHT, parser_class=functools.partial(_probe_class(), prog="earthd"))
-    ap.set_defaults(cache_dir=None, telemetry=None)     # (given or not: the supervisors' decisions on them)
-    try:
-        args = ap.parse_args(["--user-dir", own] + [str(x) for x in options])
-        try:                    # (earthd.run's own refusals, before it fetches anything: the same text and status)
-            bad = apppaths.drive_relative_problem(args.cache_dir) if args.cache_dir is not None else None
-        except Exception:
-            bad = None
-        if bad:
-            ap.error(f"--cache-dir: {bad}")
-        lay = earthargs.layout_problem(args, earthargs.LIGHT)
-        if lay:
-            ap.error(lay)
-    except _Refused as e:
-        return ServerArgs((own, None, None, e.args[0], e.args[1]))
-    except Exception as e:      # (a converter failing otherwise: earthd's start would end in the same exception)
-        return ServerArgs((own, None, None, f"earthd: error: {type(e).__name__}: {e}\n", 1))
-    served = args.user_dir
-    if IS_WIN:      # (the raw tokens, before any join, on any drive: tq259 round 8, Codex r259j #5: the old check of
-        import ntpath   # the joined folder passed "C:profile" when ROOT was on C:, the join having made it absolute)
-        for raw in (user_dir, served):
-            if raw and ntpath.splitdrive(raw)[0] and not ntpath.isabs(raw):
-                return ServerArgs((own, None, None, f"earthd: error: --user-dir {raw}: a folder relative to "
-                                   "a drive's current folder; give the full path\n", 2))
-    if served:
-        served = os.path.join(ROOT if root is None else root, served)
-    return ServerArgs((own, served, args, None, None))
+    import ntpath
+    parser = earthargs.build_parser(earthargs.LIGHT, parser_class=_Probe)
+    parser.set_defaults(cache_dir=None, telemetry=None)
+    return ServerArgs(kernel.launch_profile(
+        user_dir, options, ROOT if root is None else root, IS_WIN, os.getcwd, os.path.join, ntpath,
+        parser, _Refused, apppaths.drive_relative_problem, earthargs))
 
 
 def reports_on(parsed, env=None):
-    """Whether a server started with these parsed options (ServerArgs.args) in env (default server_base_env(): the
-    child's base) sends usage reports at all: earthd's own rule, earthargs.reports_allowed (--telemetry on, not
-    --offline, no CI, BNE_TELEMETRY not off; tq259 round 8, Codex r259j #8: CI and BNE_TELEMETRY were left out); the
-    welcome page's choice still gates every report (telemetry.choices). The startup lines say this (tq259 round 7 own
-    pass: a player's "--telemetry off" was shown as on)."""
-    if parsed is None:
-        return False
-    import earthargs        # (server/ is on the path: parsed came from server_profile)
-    return earthargs.reports_allowed(getattr(parsed, "telemetry", None), getattr(parsed, "offline", False),
-                                     server_base_env() if env is None else env)
+    """Use earthd's reporting rule with the child's environment. The welcome page still gates every report."""
+    kernel = _profile_kernel()
+    import earthargs
+    return kernel.launch_profile_reports(parsed, env, server_base_env, earthargs.reports_allowed)
 
 
 def server_options(user_dir, extra, telemetry=None):
-    """(ServerArgs, options): the server's options after its --user-dir for this start (RECOMMENDED, then the
-    player's extra, then "--telemetry on" when telemetry (default telemetry_on()) and the parsed options neither
-    say --offline nor give --telemetry), and the ServerArgs of that final argv."""
-    options = RECOMMENDED + list(extra)
-    first = server_profile(user_dir, options)
-    if first.refused is not None:
-        return first, options
-    if (telemetry_on() if telemetry is None else telemetry) and not first.args.offline and first.args.telemetry is None:
-        options = options + ["--telemetry", "on"]
-        return server_profile(user_dir, options), options
-    return first, options
+    """The final (ServerArgs, options), keeping the player's tokens and respecting explicit and offline choices."""
+    return _profile_kernel().launch_profile_options(
+        user_dir, RECOMMENDED, extra, telemetry, telemetry_on, server_profile)
 
 
 def served_folder(user_dir, extra):
