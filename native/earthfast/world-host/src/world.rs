@@ -2,6 +2,7 @@
 //! changes immediately on the host thread, prior to the next service call.
 pub mod anchors;
 pub mod first;
+pub mod first_pool;
 pub mod handoff;
 pub mod maintenance;
 mod notices;
@@ -85,6 +86,10 @@ pub struct Resources {
 /// Callbacks run on the event loop; schedule expensive jobs on workers.
 pub trait Backend {
     fn description(&self) -> &Description;
+    /// Announce only the API handlers present in the running backend.
+    fn api_caps(&self) -> &[&str] {
+        &["placeDetails"]
+    }
     fn released(&mut self, slots: Vec<usize>, paths: Vec<String>);
     fn negotiated(
         &mut self,
@@ -212,6 +217,7 @@ impl<B: Backend> Service for World<B> {
                 self.backend.negotiated(id, c, msg, changes, reply);
                 let welcome = welcome::Welcome {
                     world: self.backend.description(),
+                    caps: self.backend.api_caps(),
                     client: c,
                     lease: c.lease().unwrap(),
                     waterguard,

@@ -1,6 +1,6 @@
 # Native launcher
 
-The `earth-launcher` crate contains reusable Rust launch policies and a source-only command-line executable. It uses this repository’s standard-library-only `earth-world` crate and the same locked `serde_json` release as `earthfast`. The existing launcher still starts the packaged application and calls the policies through `earthfast`.
+The `earth-launcher` crate contains reusable Rust launch policies and a source-only command-line executable. It uses this repository’s `earth-world` crate and the same locked `serde_json` release as `earthfast`. The existing launcher still starts the packaged application and calls the policies through `earthfast`.
 
 From the repository root, build the native command-line tool and run its tests with
 
@@ -11,7 +11,33 @@ cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --hel
 cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --server --help
 ```
 
-## Current behavior
+## Offline first terrain
+
+The optional `cached-world` feature connects the source launcher's `--server` route to a native loopback server. It supports a ticketed initial join, an unpainted provisional terrain block, commit, ground queries and explicit release. Its on-disk source is a single pinned, processed elevation mirror. There is no network fallback. Startup does not install a mod or start the game.
+
+Run the process test from the repository root. It creates synthetic cache files, starts the launcher with a private profile, connects two clients and verifies every byte of the Torque terrain against dev. It also checks a missing tile, a ground sample after commit, ticket ownership and graceful shutdown.
+
+```sh
+cargo test --locked --manifest-path native/launcher/Cargo.toml --features cached-world --test cached_join
+```
+
+To exercise a local mirror, select the directory immediately above the zoom folders for one release and filter combination. Keep sessions that require the endpoint answer ledger on the regular backend. For example, on Linux with Bash and a separate profile run
+
+```sh
+BNGE_PINNED_DEM=/absolute/path/to/processed-mirror \
+cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
+  --features cached-world -- --server --offline --port 0 \
+  --user-dir "$HOME/.local/share/beamng-earth-cached-test" \
+  --near-visual terrain --cells 32 --block 2048 --surface off --airports off --imagery off
+```
+
+For a one-metre grid the 2048 metre terrain uses 2048 samples per side. The survey reads z10. Fine tiles use the latitude-dependent zoom with a default cap of 16, adjustable through `BNE_DEM_ZOOM`. Each processed 512² float tile is stored at `zoom/x/y.f32z`. Missing, corrupt and expired tiles fail the job. The local mirror must correspond to the configured source. The worker cannot infer the release from a bare folder path.
+
+The server prints the actual bound port and unique session directory after startup. Send SIGINT or SIGTERM on Linux or signal the supervisor's named stop event on Windows. The listener wakes when a worker finishes. Capacity covers queued, active and completed requests. Disconnected jobs cancel and late results cannot reach a replacement connection. The output worker maintains the session marker and retires only files the host releases.
+
+This mode uses the first-block protocol only. It does not provide refinement, later driveable blocks, map streaming, live providers, settings restarts, full multiplayer or distribution packaging. It does not claim the other services enabled by the general-purpose CLI defaults. Without the feature and an explicit pinned mirror the launcher retains its original behavior.
+
+## Default behavior
 
 The executable reads OS arguments, recognizes the existing child modes, and parses interactive options using the same option table as the packaged launcher. It does not install files, start processes, or load Python.
 

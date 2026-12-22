@@ -142,6 +142,9 @@ impl First {
 }
 
 impl Completion {
+    pub fn connection(&self) -> u64 {
+        self.job.connection()
+    }
     pub fn error(&self) -> Option<&Error> {
         self.result.as_ref().err()
     }

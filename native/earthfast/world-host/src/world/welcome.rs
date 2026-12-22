@@ -23,6 +23,7 @@ impl Write for Buffer {
 
 pub(super) struct Welcome<'a> {
     pub world: &'a Description,
+    pub caps: &'a [&'a str],
     pub client: &'a Client,
     pub lease: &'a str,
     pub waterguard: bool,
@@ -60,7 +61,7 @@ impl Serialize for Welcome<'_> {
         m.serialize_entry("material", "bngEarthFar_v3")?;
         m.serialize_entry("nearVisual", &w.near_visual)?;
         m.serialize_entry("attribution", &w.attribution)?;
-        m.serialize_entry("apiCaps", &["placeDetails"])?;
+        m.serialize_entry("apiCaps", self.caps)?;
         if self.client.cloud_control {
             m.serialize_entry("clouds", &w.clouds)?;
         }

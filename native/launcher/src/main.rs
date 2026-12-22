@@ -1,5 +1,8 @@
 //! Source-only native entry point. Package wiring stays with the existing
 //! launcher until the process, server and installation hosts are ready.
+#[cfg(feature = "cached-world")]
+mod cached_world;
+
 use earth_launcher::{
     app_settings::{self, AppSettings},
     entry::{self, Request},
@@ -96,6 +99,16 @@ fn main() -> ExitCode {
                 Err(error) => return server_message(error, columns, settings.square(), false),
             };
             let _performance = player::prepare(&plan, &mut vars);
+            #[cfg(feature = "cached-world")]
+            if let Some(root) = env::var_os("BNGE_PINNED_DEM") {
+                return match cached_world::run(&plan, &_performance, &PathBuf::from(root)) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("{program}: cached world: {e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             "the world server"
         }
         Ok(Request::Worker(_)) => "worker processes",

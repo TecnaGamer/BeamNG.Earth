@@ -10,3 +10,16 @@ publish = false
 earth-world = { path = "../world-server" }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
 serde = { version = "1", default-features = false, features = ["std"] }
+earth-world-host = { path = "../earthfast/world-host", optional = true }
+earth-transport = { path = "../earthfast/transport", optional = true }
+getrandom = { version = "0.4", features = ["std"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[features]
+cached-world = ["dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]
+
+[dev-dependencies]
+sha2 = "0.10"
+earth-float-cache = { path = "../earthfast/float-cache" }
