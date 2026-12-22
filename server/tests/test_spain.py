@@ -171,11 +171,14 @@ class HouseTest(On):
         run = lambda env: subprocess.check_output([sys.executable, "-c", code], cwd=ROOT / "server", text=True,
                                                   env={**os.environ, "BNE_ES_HOUSES": env}).strip()
         self.assertNotEqual(run("on"), run("off"))
+        es.data_bytes.cache_clear()
+        self.addCleanup(es.data_bytes.cache_clear)
         a = es.signature.__wrapped__()
         with tempfile.TemporaryDirectory() as d:
             for p in ("es_styles.json", "es_provinces.bin"):
                 (Path(d) / p).write_bytes((es.DATA / p).read_bytes() + (b" " if "styles" in p else b""))
             with patch.object(es, "DATA", Path(d)):
+                es.data_bytes.cache_clear()
                 self.assertNotEqual(es.signature.__wrapped__(), a)
 
 
@@ -352,10 +355,15 @@ class TraditionalTest(On):
     def index(self, sites):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
-        path = Path(d.name) / "t.npz"
+        path = Path(d.name) / "traditional_es.npz"
         places.write(places.join(sites), path, ["test"])
         p = patch.object(traditional, "PATH", path)
         p.start()
+        q = patch.object(es, "DATA", Path(d.name))     # (the look reads its files from DATA, once: spainhouses.data_bytes)
+        q.start()
+        self.addCleanup(q.stop)
+        es.data_bytes.cache_clear()
+        self.addCleanup(es.data_bytes.cache_clear)
         traditional.index.cache_clear()
         self.addCleanup(traditional.index.cache_clear)
         self.addCleanup(p.stop)
@@ -518,6 +526,70 @@ class DeterminismTest(unittest.TestCase):
             self.assertNotRegex(code, r"[^*]\*\*[^*]", name)
 
 
+
+class DataCacheTest(unittest.TestCase):
+    """The look's tables: one read a process, bounded, and in every key that can hand out an older build (#1633's
+    review: a stale revisit under the same switches served buildings of older tables; a link read past the key)."""
+
+    def setUp(self):
+        import spainhouses
+        self.sh = spainhouses
+        spainhouses.data_bytes.cache_clear()
+        spainhouses.signature.cache_clear()
+        self.addCleanup(spainhouses.data_bytes.cache_clear)
+        self.addCleanup(spainhouses.signature.cache_clear)
+
+    def test_switches_key_follows_the_tables(self):
+        import revisit
+        from unittest import mock
+        keys = []
+        for sig in ("tables-a", "tables-b"):
+            with mock.patch.object(self.sh, "ON", True), mock.patch.object(self.sh, "signature", lambda s=sig: s), \
+                    mock.patch.object(revisit, "_switches", []):
+                keys.append((revisit.switches_key(), revisit.plans_switches_key()))
+        self.assertNotEqual(keys[0][0], keys[1][0])     # an older generation of other tables is no stand-in
+        self.assertEqual(keys[0][1], keys[1][1])        # the road plans do not depend on them
+        with mock.patch.object(self.sh, "ON", False), mock.patch.object(revisit, "_switches", []):
+            off = revisit.switches_key()
+        with mock.patch.object(self.sh, "ON", False), mock.patch.object(self.sh, "signature", lambda: "x"), \
+                mock.patch.object(revisit, "_switches", []):
+            self.assertEqual(revisit.switches_key(), off)   # off: the key as without the look
+
+    def test_files_are_bounded_and_read_once(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "es_styles.json").write_bytes(b"{}")
+            (d / "es_typology.json").write_bytes(b"x" * 200)
+            with mock.patch.object(self.sh, "DATA", d), mock.patch.object(self.sh, "MAX_FILE_BYTES", 100):
+                self.assertEqual(self.sh.data_bytes("es_styles.json"), b"{}")
+                self.assertIsNone(self.sh.data_bytes("es_barrios.json"))            # absent
+                with self.assertRaises(ValueError):
+                    self.sh.data_bytes("es_typology.json")                          # too big
+                with self.assertRaises(ValueError):
+                    self.sh.data_bytes("../secrets.json")                           # not one of its files
+                (d / "es_styles.json").write_bytes(b"{\"changed\": 1}")
+                self.assertEqual(self.sh.data_bytes("es_styles.json"), b"{}")       # the bytes first read stay
+                with self.assertRaises(ValueError):
+                    self.sh.data_path("es_styles.json")                             # and a reader by path is stopped
+
+    def test_a_link_is_not_read(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "real.json").write_bytes(b"{}")
+            try:
+                os.symlink(d / "real.json", d / "es_styles.json")
+            except (OSError, NotImplementedError):
+                self.skipTest("no symbolic links here")
+            with mock.patch.object(self.sh, "DATA", d), self.assertRaises(ValueError):
+                self.sh.data_bytes("es_styles.json")
+
 class UtmTest(unittest.TestCase):
     def test_round_trip_and_a_known_point(self):
         x, y = utm.from_lonlat([-3.7038], [40.4168], 30)    # (PROJ's EPSG:25830)
@@ -526,6 +598,32 @@ class UtmTest(unittest.TestCase):
         lon, lat = utm.to_lonlat(x, y, 30)
         self.assertAlmostEqual(float(lon[0]), -3.7038, places=10)
         self.assertAlmostEqual(float(lat[0]), 40.4168, places=10)
+
+
+class CreditsTest(unittest.TestCase):
+    """The overlay's credits (credits.FEATURES, through the native host's credited_near calls): the Spanish look and
+    the Catastro join named in Spain only, and only with their switch on."""
+
+    def test_the_look_is_credited_in_spain_only(self):
+        with patch.object(es, "ON", True):
+            self.assertTrue(es.credited_near(None, 41.4553, 2.2090, 1000))      # Santa Coloma de Gramenet
+            self.assertFalse(es.credited_near(None, 48.8566, 2.3522, 1000))     # Paris
+        with patch.object(es, "ON", False):
+            self.assertFalse(es.credited_near(None, 41.4553, 2.2090, 1000))
+
+    def test_the_catastro_is_credited_with_its_switch_alone(self):
+        with patch.object(es, "ON", False):
+            with patch.object(catastro, "ON", True):
+                self.assertTrue(catastro.credited_near(None, 40.4168, -3.7038, 1000))   # Madrid
+                self.assertFalse(catastro.credited_near(None, 38.7223, -9.1393, 1000))  # Lisbon
+            with patch.object(catastro, "ON", False):
+                self.assertFalse(catastro.credited_near(None, 40.4168, -3.7038, 1000))
+
+    def test_the_ids_have_their_credit(self):
+        import credits
+        for k in ("bld:spain-es", "bld:catastro-es"):
+            self.assertIn(k, credits.FEATURES)
+            self.assertIn(k, credits.LONG)
 
 
 if __name__ == "__main__":

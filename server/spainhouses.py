@@ -18,6 +18,7 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 
 import numpy as np
 
@@ -54,23 +55,67 @@ def rgb(text):
 
 @lru_cache(maxsize=1)
 def table():
-    return json.loads((DATA / "es_styles.json").read_text(encoding="utf-8"))
+    return json.loads(data_bytes("es_styles.json").decode("utf-8"))
+
+
+DATA_FILES = ("es_styles.json", "es_provinces.bin", "traditional_es.npz", "es_typology.json", "es_barrios.json",
+              "es_barrios.bin", "es_towns.bin")
+MAX_FILE_BYTES = 16 << 20       # a data file at most this big (the largest bundled one is under 2 MB): a damaged or
+                                # swapped file stops the look with its name instead of filling the memory
+
+
+def _reparse(st):
+    return bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+@lru_cache(maxsize=None)
+def data_bytes(name):
+    """A data file's bytes, read once a process: the bytes signature() hashes are the bytes the look loads. Only a
+    regular file straight in server/data (no link, no junction, no other reparse point), at most MAX_FILE_BYTES;
+    None when it is absent. Anything else raises ValueError naming the file."""
+    if name not in DATA_FILES:
+        raise ValueError(f"{name}: not one of the Spanish look's data files")
+    p = DATA / name
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or _reparse(st):
+        raise ValueError(f"{p}: not a regular file (a link or a junction is not read)")
+    if st.st_size > MAX_FILE_BYTES:
+        raise ValueError(f"{p}: {st.st_size} bytes, more than {MAX_FILE_BYTES}")
+    with open(p, "rb") as f:
+        b = f.read(MAX_FILE_BYTES + 1)
+    if len(b) > MAX_FILE_BYTES:
+        raise ValueError(f"{p}: more than {MAX_FILE_BYTES} bytes")
+    return b
+
+
+def data_path(name):
+    """The path of a data file for a reader that takes a path (the band files, read by the Rust module), once its
+    bytes now are the ones signature() hashed (data_bytes): ValueError if the file changed in between."""
+    b = data_bytes(name)
+    if b is None:
+        raise FileNotFoundError(str(DATA / name))
+    with open(DATA / name, "rb") as f:
+        if hashlib.sha1(f.read(MAX_FILE_BYTES + 1)).digest() != hashlib.sha1(b).digest():
+            raise ValueError(f"{DATA / name}: changed since the server read it; restart the server")
+    return DATA / name
 
 
 @lru_cache(maxsize=1)
 def signature():
-    """The data this look is built from (the cached tiles' keys, revisit.code_key)."""
+    """The data this look is built from (the cached tiles' keys: revisit.code_key and switches_key)."""
     h = hashlib.sha1(VERSION.encode())
-    for name in ("es_styles.json", "es_provinces.bin", "traditional_es.npz", "es_typology.json", "es_barrios.json",
-                 "es_barrios.bin", "es_towns.bin"):
-        p = DATA / name
-        h.update(p.read_bytes() if p.exists() else b"-")
+    for name in DATA_FILES:
+        b = data_bytes(name)
+        h.update(b"-" if b is None else b)
     return h.hexdigest()
 
 
 @lru_cache(maxsize=1)
 def _provinces():
-    return countrybounds.BandIndex(DATA / "es_provinces.bin")
+    return countrybounds.BandIndex(data_path("es_provinces.bin"))
 
 
 @lru_cache(maxsize=65536)
@@ -149,12 +194,13 @@ URBAN_LAWN_SHARE = 0.12
 URBAN_GRID_DEG = 0.002          # the provinces' outlines are on a ~200 m grid: a point's own lookup on this one
 
 
-def in_spain(lat, lon):
+def in_spain(lat, lon, any_switch=False):
     """Bool array: the points (arrays of the same shape) in Spain, by its provinces (province()); all False when this
-    is off or no point is in the boxes. Looked up once per URBAN_GRID_DEG square."""
+    is off (unless any_switch: another Spanish switch asks, catastro.credited_near) or no point is in the boxes. Looked
+    up once per URBAN_GRID_DEG square."""
     lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
     out = np.zeros(lat.shape, bool)
-    if not ON or not lat.size:
+    if not (ON or any_switch) or not lat.size:
         return out
     box = np.zeros(lat.shape, bool)
     for lo0, la0, lo1, la1 in BOXES:
@@ -373,3 +419,15 @@ def _adapt(spec, attrs, lat, lon):
     spec.band, spec.plain, spec.porch, spec.stoop, spec.shop = None, False, False, None, False
     spec.hf = spec.skel = False
     return spec
+
+
+def credited_near(cache_dir, lat, lon, near_m):
+    """Is the Spanish look on and a point within near_m of lat, lon in Spain (credits.feature_ids: "bld:spain-es")?
+    Its tables are bundled: no disk to look at. cache_dir is the credits' common argument, unused."""
+    if not ON:
+        return False
+    d = near_m / 110540.0
+    dl = near_m / (111320.0 * max(0.05, float(np.cos(np.radians(lat)))))
+    la = np.array([lat, lat - d, lat + d, lat, lat], np.float64)
+    lo = np.array([lon, lon, lon, lon - dl, lon + dl], np.float64)
+    return bool(in_spain(la, lo).any())

@@ -40,17 +40,18 @@ STOREY_M = (2.55, 4.8)          # the storeys a mapped height may give: outside,
 
 @lru_cache(maxsize=1)
 def typology():
-    return json.loads((DATA / "es_typology.json").read_text(encoding="utf-8"))
+    return json.loads(spainhouses.data_bytes("es_typology.json").decode("utf-8"))
 
 
 @lru_cache(maxsize=1)
 def barrios():
-    return json.loads((DATA / "es_barrios.json").read_text(encoding="utf-8"))
+    return json.loads(spainhouses.data_bytes("es_barrios.json").decode("utf-8"))
 
 
 @lru_cache(maxsize=1)
 def _indexes():
-    return countrybounds.BandIndex(DATA / "es_barrios.bin"), countrybounds.BandIndex(DATA / "es_towns.bin")
+    return (countrybounds.BandIndex(spainhouses.data_path("es_barrios.bin")),
+            countrybounds.BandIndex(spainhouses.data_path("es_towns.bin")))
 
 
 @lru_cache(maxsize=1)

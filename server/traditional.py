@@ -15,6 +15,8 @@ import math
 import os
 from pathlib import Path
 
+import io
+
 import numpy as np
 
 import dmath
@@ -51,10 +53,14 @@ def _b():
 @lru_cache(maxsize=1)
 def index():
     """The index's columns (lat ascending), or None without the file."""
-    if not ON or not PATH.exists():
+    if not ON:
         return None
     try:
-        with np.load(PATH, allow_pickle=False) as z:
+        import spainhouses
+        raw = spainhouses.data_bytes(PATH.name)     # (the bytes the cache key hashed: spainhouses.signature)
+        if raw is None:
+            return None
+        with np.load(io.BytesIO(raw), allow_pickle=False) as z:
             return {k: z[k] for k in ("kind", "lat", "lon", "length", "width", "yaw")}
     except Exception as e:
         log.warning("%s: %s: %s", PATH.name, type(e).__name__, e)

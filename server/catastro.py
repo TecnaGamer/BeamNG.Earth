@@ -244,3 +244,17 @@ def _quarters(box):
     x0, y0, x1, y1 = box
     x, y = (x0 + x1) / 2, (y0 + y1) / 2
     return (x0, y0, x, y), (x, y0, x1, y), (x0, y, x, y1), (x, y, x1, y1)
+
+
+
+def credited_near(cache_dir, lat, lon, near_m):
+    """Is the Catastro join on (BNE_CATASTRO) and lat, lon within near_m of Spain (credits.feature_ids:
+    "bld:catastro-es")? Its records stay on this computer: in Spain, what the tiles there were built with."""
+    if not ON:
+        return False
+    import spainhouses
+    d = near_m / 110540.0
+    dl = near_m / (111320.0 * max(0.05, float(np.cos(np.radians(lat)))))
+    la = np.array([lat, lat - d, lat + d, lat, lat], np.float64)
+    lo = np.array([lon, lon, lon, lon - dl, lon + dl], np.float64)
+    return bool(spainhouses.in_spain(la, lo, any_switch=True).any())

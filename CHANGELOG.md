@@ -33,6 +33,8 @@ What changed in each release of BeamNG.Earth, newest first.
   town: 479 of 721 down to 175). Old towns without a city profile have their own storeys.
 
 ### Fixed
+- The credits overlay names the Spanish look's and the cadastre's sources where they were used (`bld:spain-es`,
+  `bld:catastro-es`; needs the native module rebuilt).
 - Spain: the Spanish town roofs failed with 1.11.5's roof skeleton (`_Roof` had no `eave`).
 - Spain: rail ballast and paths no longer cross the ground over their tunnels and under their bridges (Plaça de
   Catalunya: a dark ballast band over the square from the FGC tunnel under it).

@@ -1064,6 +1064,9 @@ def _switch_keys():
                     full.update(keyed_value(k, os.environ[k]).encode())
                     if k not in PLAN_NEUTRAL:
                         plans.update(keyed_value(k, os.environ[k]).encode())
+            import spainhouses      # (the Spanish look's tables, as in code_key: an older generation built from other tables
+            if spainhouses.ON:      # under the same switches is no stand-in; they change buildings and ground, no plan)
+                full.update(("es=" + spainhouses.signature()).encode())
             _switches.extend((full.hexdigest()[:16], plans.hexdigest()[:16]))
         return _switches[0], _switches[-1]
 
