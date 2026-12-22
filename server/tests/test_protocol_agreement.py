@@ -185,7 +185,8 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
 MOD_INTERNAL = {"_connected": set(), "_disconnected": {"error"}}
 # fields the mod sets on its OWN copy of a server message (not on the wire): weather.lua scaleMsg marks a copy scaled
 # below THUNDER_MIN_K with noThunder (the thunder class reads it)
-MOD_MARKS = {"noThunder"}
+# core.lua adds the local restart instructions to user_dir_mismatch after receiving the paths.
+MOD_MARKS = {"noThunder", "relaunch"}
 
 LUA = modsim.MOD_DIR
 GRAVITY_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "egm2008_n36.npz"     # degree 36 (test_gravity)
@@ -323,6 +324,17 @@ class AgreementTableTest(unittest.TestCase):
                 self.assertLessEqual(set(message), {"doc", "fields", "include"}, (side, kind))
                 self.assertLessEqual(set(message.get("include", ())), set(SHAPES), (side, kind))
         self.assertTrue({"pose.cam", "weather.cover", "weather.wind", "weather.aloft"} <= set(NESTED))
+
+    def test_profile_mismatch_fields(self):
+        # Native sessions leave settings untouched. The existing server sends just the two paths.
+        fields = SERVER_TO_MOD["user_dir_mismatch"]
+        self.assertEqual(fields["game"], F(str))
+        self.assertEqual(fields["server"], F(str))
+        self.assertEqual(fields["saved"], F(bool, OPT))
+        self.assertNotIn("relaunch", fields)
+        core = code_only((LUA / "core.lua").read_text(encoding="utf-8"), "--")
+        self.assertIn("msg.relaunch = notice", core)
+        self.assertIn("msg.relaunch = M.RELAUNCH_TEXT", core)
 
     def test_hello_api_caps(self):
         """(ours, Codex F12 on #1566) the server's hello lists the modding API calls it answers (apiCaps: an optional
