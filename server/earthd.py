@@ -3994,9 +3994,10 @@ class Server:
             except Exception as ex:
                 log.warning("deck pads: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
         pads = [p for p in pads_near if roadsmod.box_owns(box, float(p[1][0]), float(p[1][1]))]
-        parapets = roadmeshmod.parapet_runs(chunks, ctx, ground=cover, pads=pads_near)
         import guardrails as guardrailsmod
         import bridgerailings
+        parapets = roadmeshmod.parapet_runs(chunks, ctx, ground=cover, pads=pads_near,
+                                            per_bridge=bridgerailings.applies(anchor.frame, designsmod.tile_reach(box)))
         infra_fn = lambda key: self.mapdata.cell(key, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
         low_parapet_decks = set()
         deck_parts = []                 # the bridges' parts near the tile (the median barriers' on joined decks too)

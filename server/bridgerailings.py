@@ -28,8 +28,9 @@ log = logging.getLogger("bridgerailings")
 _warned = False             # the town classification's failure is logged once per process (tile_towns)
 
 # 4: one edge for a whole bridge, the border data keyed; 5: town only when every approach is (chain_town); 6: the road
-# system's runs name their bridge (all were rural under BNE_ROADSYS=surface); 7: the country at each run's own middle
-VERSION = "bridge-railings-7"
+# system's runs name their bridge (all were rural under BNE_ROADSYS=surface); 7: the country at each run's own middle;
+# 8: a ramp that leaves a bridge's middle is a bridge of its own (_joined)
+VERSION = "bridge-railings-8"
 COUNTRIES = {"DE"}          # ISO codes whose road bridges get this edge (each added with its own evidence; _country_at
                             # looks up Germany alone, a country added needs a lookup that faults alike)
 
@@ -79,6 +80,16 @@ def enabled():
     return os.environ.get("BNE_BRIDGE_RAILINGS", "off").strip().lower() in {"1", "on", "true"}
 
 
+def applies(frame, box):
+    """Whether a tile whose reach is the frame-local box can take this edge: the switch on and the box meeting
+    germany.BOX. Its key() names the edge exactly then, so only then may its parapet runs differ from the stock ones
+    (roadmesh.parapet_runs' per_bridge; the automated review of PR #1587, 2026-12-22)."""
+    if not enabled():
+        return False
+    import designs
+    return designs.near(frame, box)
+
+
 def key(frame, box):
     """The road tiles' revisit key part for the frame-local box (x0, y0, x1, y1) of the tile's reach (designs.tile_reach):
     VERSION and the border data the edge's country is read from (germany.signature: countrybounds' algorithm and the
@@ -87,12 +98,9 @@ def key(frame, box):
     does). The mesh depends on the border index: keyed by the code version alone, a tile built with the stock parapet
     while the borders were missing was kept under the same key as one built with them (the maintainer's review of PR
     #1587, 2026-12-01)."""
-    if not enabled():
+    if not applies(frame, box):
         return ()
-    import designs
     import germany
-    if not designs.near(frame, box):
-        return ()
     return (VERSION, germany.signature())
 
 
@@ -203,6 +211,21 @@ def _goes_on(p, out, line):
     return bool((((line - p) * out).sum(axis=1) > JOIN_M).any())
 
 
+def _joined(p, line, other):
+    """Whether two bridge lines are one bridge at line's end p: an end of `other` within JOIN_M of p, and `line` going on
+    from there as `other` does from p (_goes_on, asked by the caller). The same answer from either line: a ramp that
+    leaves another bridge's middle found that bridge from its own end, but was not found from it, so the bridge's
+    edge depended on which of the two a tile held (the automated review of PR #1587, 2026-12-22)."""
+    other = np.asarray(other, np.float64)[:, :2]
+    for e, q in ((other[0], other[1]), (other[-1], other[-2])):
+        if float(dnp.hypot(e[0] - p[0], e[1] - p[1])) > JOIN_M:
+            continue
+        out = e - q
+        if _goes_on(e, out / max(float(dnp.hypot(out[0], out[1])), 1e-9), line):
+            return True
+    return False
+
+
 def chain_town(start, near):
     """Whether a whole bridge is in town, the same answer whichever of its parts asks (the maintainer's review of PR
     #1587, 2026-12-01: classified per tile from the tile's own roads, a long bridge took the town edge in the tile
@@ -210,7 +233,9 @@ def chain_town(start, near):
 
     start: [(fid, line (k, 2))] the asking part's lines; near(p) -> (bridge lines [(fid, line)], ground roads
     [(spec, line)]) round the point p (2,) (_MapNear: the map's cells within TOWN_REACH_M). The bridge's parts are
-    followed from end to end (an end where another bridge line goes on: _goes_on) to its free ends; the approach of
+    followed from end to end (an end where another bridge line goes on: _goes_on, _joined) to its free ends. An end on
+    another bridge's middle (a ramp) is neither: the two are bridges of their own, and it has no approach; a bridge with
+    no approach at all takes the approaches of those it ends on (short service ramps in Freiburg). The approach of
     each free end is the ground road nearest it and near parallel to the bridge there (_approach). In town only when
     EVERY free end that has an approach is in town (in_town); one rural end makes the bridge rural, with the guard rail
     (the user's ruling, 2026-12-02: the guard rail follows the faster road on the bridge, so a bridge from a village
@@ -218,8 +243,27 @@ def chain_town(start, near):
     no approach found counts for nothing; a bridge with no approach at any end keeps the previous default (rural).
     Returns (in town, the fids of the whole bridge). Rural also past CHAIN_MAX_PARTS bridge lines (every part of so
     large a structure reaches that cap alike)."""
+    fids, ends, onto = _whole(start, near)
+    seen, todo = {frozenset(fids)}, [] if ends else onto
+    while todo and ends is not None:
+        more, got, further = _whole([todo.pop()], near)
+        if frozenset(more) in seen:
+            continue
+        seen.add(frozenset(more))
+        if got is None or len(seen) > CHAIN_MAX_PARTS:
+            ends = None
+            break
+        ends = ends + got
+        if not got:
+            todo.extend(further)
+    return bool(ends) and all(ends), fids
+
+
+def _whole(start, near):
+    """One bridge followed from its lines `start` (chain_town): (the fids of its parts, in_town of each free end's
+    approach or None past CHAIN_MAX_PARTS, the bridge lines [(fid, line)] whose middle an end of it is on)."""
     seen, fids, todo, done_ends = set(), set(), list(start), set()
-    ends = []                   # in_town of each free end's approach
+    ends, onto = [], []
     while todo:
         fid, line = todo.pop()
         line = np.asarray(line, np.float64)[:, :2]
@@ -231,7 +275,7 @@ def chain_town(start, near):
         seen.add(k)
         fids.add(str(fid))
         if len(seen) > CHAIN_MAX_PARTS:
-            return False, fids
+            return fids, None, []
         for p, q in ((line[0], line[1]), (line[-1], line[-2])):
             ek = (k, tuple(np.round(p, 2).tolist()))
             if ek in done_ends:
@@ -241,13 +285,14 @@ def chain_town(start, near):
             out = out / max(float(dnp.hypot(out[0], out[1])), 1e-9)
             bridges, ground = near(p)
             on = [(f, ln) for f, ln in bridges if _key(f, ln) != k and _goes_on(p, out, ln)]
-            if on:
-                todo.extend(on)
+            if on:              # (a way's own copies overlap: they end in each other's middle)
+                for f, ln in on:
+                    (todo if _osm_id(f) == _osm_id(fid) or _joined(p, line, ln) else onto).append((f, ln))
                 continue
             got = _approach(p, out, ground)
             if got is not None:
                 ends.append(in_town(got[1]))
-    return bool(ends) and all(ends), fids
+    return fids, ends, onto
 
 
 class _MapNear:
