@@ -120,6 +120,29 @@ class EuropeanSidewalksTest(unittest.TestCase):
         self.assertGreater(len(faces), 0)
         self.assertGreater(len(builder.col.arrays()[1]), 0)
 
+    def test_mapped_slab_clears_a_cross_slope_across_its_width(self):
+        pts = np.array([[0., 0., 0.], [20., 0., 0.]])
+        for bank in (-.18, .18):
+            def ground(x, y):
+                return bank * y
+
+            walk = {"pts": pts, "side": 1, "w": 2., "height": .035, "surface": "slabs",
+                    "mapped": True, "europe": True, "caps": (False, False)}
+            roads.drape_walks(None, None, [walk], ground)
+            builder = sidewalks.Builder((0., 0., 0.), collision=True)
+            builder.add_walk(walk, roads.SIDEWALK["w"])
+            vertices, faces, _, materials = builder.arrays()
+            slab = sidewalks.TOWN_PAVERS if sidewalks.V2 else sidewalks.EU_SLAB["slabs"]
+            if sidewalks.V2:
+                slab = int(sidewalks._ef.town_slab("slabs", "", False))
+            top = vertices[np.unique(faces[materials == slab])]
+            self.assertGreater(len(top), 0)
+            self.assertTrue(np.all(top[:, 2] > ground(top[:, 0], top[:, 1])))
+            collision_vertices = builder.col.arrays()[0]
+            boxes = np.asarray([b[:6] for b in roads.collider_boxes([walk], [])["walk"]])
+            self.assertLessEqual(boxes[:, 2].min(), collision_vertices[:, 2].min())
+            self.assertGreaterEqual(boxes[:, 5].max(), collision_vertices[:, 2].max())
+
     def test_village_layout_and_backward_compatible_spec_encoding(self):
         spec = roads.Spec(10.8, "paved", True, "tertiary", False, lanes=2)
         with mock.patch.object(europewalks, "_locality", return_value=("Șerbănești", "village")):
