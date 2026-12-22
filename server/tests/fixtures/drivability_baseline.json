@@ -230,7 +230,7 @@
   }
  },
  "boston_storrow_massave": {
-  "steps": 44,
+  "steps": 36,
   "parts": {
    "bridge:31b77920-8d8b-4e94-9469-577977c43038": {
     "step_m": 0.2057,
@@ -263,7 +263,7 @@
     "lift_g": 0.2976
    },
    "ground:69f58d8e-65ee-4dbd-9c06-4c3d76f3eeb1": {
-    "step_m": 0.5644,
+    "step_m": 0.2436,
     "grade": 0.0391,
     "lift_g": 0.4105
    },
@@ -495,7 +495,7 @@
   }
  },
  "dc_capitol_crossing_1083": {
-  "steps": 134,
+  "steps": 132,
   "parts": {
    "bridge:07c9b0e6-db11-491b-a91d-955981528c9f": {
     "step_m": 0.0367,
@@ -523,7 +523,7 @@
     "lift_g": 0.0
    },
    "ground:22ac75d0-7ab8-483f-811d-57e68d09e323": {
-    "step_m": 2.2724,
+    "step_m": 2.8773,
     "grade": 0.1167,
     "lift_g": 0.4831
    },
@@ -558,7 +558,7 @@
     "lift_g": 4.2656
    },
    "ground:8de3d046-3ac9-4dac-a4a0-d791c5cf566b": {
-    "step_m": 1.0393,
+    "step_m": 1.0011,
     "grade": 0.0,
     "lift_g": 0.0
    },
@@ -795,7 +795,7 @@
   }
  },
  "paris_maillot_1083": {
-  "steps": 648,
+  "steps": 643,
   "parts": {
    "bridge:03416596-4287-47ca-a11f-def3e0e3acfc": {
     "step_m": 0.062,
@@ -933,7 +933,7 @@
     "lift_g": 0.0704
    },
    "ground:4f2616d4-069f-4eb2-8cbf-9e5a4004a138": {
-    "step_m": 0.1958,
+    "step_m": 0.1722,
     "grade": 0.0072,
     "lift_g": 0.0085
    },

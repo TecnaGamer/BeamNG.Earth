@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Bridges: the earth under a bridge's end should no longer spill onto the paved shoulder of the road below. It stood up to 3 m high at the edge of I-70/71 in Columbus (GitHub #1753). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
