@@ -1873,6 +1873,21 @@ class MedianTest(unittest.TestCase):
         self.assertEqual([roads.lane_layout(s)[1] for s in got], [3, 2])
         self.assertLess(sum(s.width for s in got) / 2, 7.2)
 
+    def test_v3_a_motorway_with_a_number_and_no_name_fits_its_other_side(self):
+        # the E6 at Vestby (GitHub #1252): 18 m wide each way with 12.9 m between the centre lines, its inner edge lines
+        # under the other side; its next piece, joined at its end, is no other side
+        import lanegraph
+        f = features([[(-200, 0), (100, 0)], [(100, 0), (104, 1), (300, 1)], [(300, 12.9), (-200, 12.9)]], ["motorway"] * 3)
+        f.attrs["name"] = np.array([""] * 3, dtype=object)
+        sp = roads.Spec(18., "paved", False, "motorway", True, 2.5, 1, 110., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "off"):
+            self.assertEqual(roads.dual_carriageways(f, [sp] * 3), [sp] * 3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp] * 3)
+        self.assertLess((got[0].width + got[2].width) / 2, 12.9)
+        self.assertTrue(all(s.width > 3 * 2.76 for s in got), [s.width for s in got])
+        self.assertTrue(all(s.median is None for s in got), "no town median between them")
+
     def test_divided_road_has_a_median(self):
         # report #48 (Boston Street): the carriageways' inner sides a curbed band and lawn, not two sidewalks
         sp = roads.Spec(7.0, "paved", True, "secondary", True, 2.5, 1, None, None, 19.0)

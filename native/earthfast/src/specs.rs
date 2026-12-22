@@ -819,7 +819,9 @@ fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], europ
         }
         let key = if names[i] >= 0 {
             (names[i], sp.cls)
-        } else if sp.oneway && !sp.link && !rules.has(sp.cls, F_MOTORWAY) {
+        } else if sp.oneway && !sp.link && (prm.street_dual_overlap || !rules.has(sp.cls, F_MOTORWAY)) {
+            // (a motorway with a number and no name too, where the pairing tells its next piece from its other side:
+            // the E6 at Vestby, GitHub #1252, 18 m wide each with 13 m between the centre lines)
             (-1, sp.cls)
         } else {
             continue;
@@ -901,6 +903,17 @@ fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], europ
             };
             if key.0 < 0 {
                 let other = input[bj].as_ref().unwrap();
+                if prm.street_dual_overlap && rules.has(sp.cls, F_MOTORWAY) {
+                    let (w, keep) = sized(sp.width);
+                    if !keep {
+                        let s = specs[i].as_mut().unwrap();
+                        s.width = w;
+                        s.w32 = false;
+                        changed[i] = 1;
+                    }
+                    pairs.push((i, bj, gap));
+                    continue;
+                }
                 if (sp.width + other.width) / 2.0 + rules.dual_min_median > gap {
                     let s = specs[i].as_mut().unwrap();
                     s.width = rules.cap(gap, sp.width, sp.lanes.map(|v| v as f64), other.lanes.map(|v| v as f64));
