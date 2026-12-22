@@ -6,6 +6,16 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Changed
 - With "Adaptive traffic amount" on (off by default), the number of cars should now also follow the kind of road, its lane count and the time of day: more on motorways, fewer on residential streets and at night (thanks OmdevShastri, #1381). Not yet checked in a game; in small towns or at night it may drop to one car or none.
+- In driver and passenger views, nearby raindrops now fade out farther from the camera, which should keep rain out of the cabin while leaving it visible beyond the windshield (thanks MihneaTeodorStoica, #1764). Not yet checked in a game by us.
+- Updating the mod should now replace only the files that changed, so a game that is already running should no longer briefly lose the BeamNG.Earth level during an update (thanks Madderose, #1419).
+
+### Fixed
+- Reduced the chance of a road tile failing to build on very narrow paved roads (1.6 to 2.0 m wide, as on some Philadelphia streets): they now get no dip (sag) puddles, while their gutter and wheel-path puddles stay (thanks focalfury, #1795). Not yet checked in a game.
+- Ghost Traffic 1.7 should keep spawning cars as you drive into newly loaded areas, without restarting traffic (thanks MihneaTeodorStoica, #1769). Not yet checked in a game.
+- Traffic should no longer drive both ways round a roundabout that has a bridge or viaduct passing over it (GitHub #1703, thanks Nukeys, #1724). Checked with new tests; not yet seen in a game.
+- Parked cars should no longer appear along the median of a divided road that has no sidewalk profile (GitHub #1704, thanks Nukeys, #1723). Checked with a new test; not yet seen in a game.
+- A town roundabout's outer curb should no longer cut across the ring's lanes where a road joins it almost along the ring (GitHub #1702, thanks Nukeys, #1725). Checked with a new test; not yet seen in a game.
+- Bridge decks iced over one night should now clear during a dry, sunny cold spell instead of staying icy for days: by day, frost and thin bare ice slowly turn to vapour below freezing (GitHub #1641, thanks Iliyarne, #1671). Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
