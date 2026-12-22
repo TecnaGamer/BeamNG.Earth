@@ -3,7 +3,7 @@
 use super::{
     derive, present,
     service::{Action, Job, Service},
-    snow_tracker,
+    shared, snow_tracker,
 };
 use crate::{
     world::{winter, Backend, Request, World},
@@ -14,7 +14,7 @@ use serde_json::{
     Value,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io,
     sync::{mpsc, Arc, Weak},
     thread,
@@ -22,12 +22,74 @@ use std::{
 };
 
 type Forecast = Arc<RawValue>;
-type RoadProvider = Box<dyn FnMut(&snow_tracker::Job) -> Result<present::State, f64> + Send>;
-type RoadResult = Result<snow_tracker::State<Box<RawValue>>, f64>;
+type RoadProvider =
+    Box<dyn FnMut(&snow_tracker::Job, Option<&[i64; 5]>) -> Result<present::State, f64> + Send>;
+type RoadResult = Result<
+    (
+        snow_tracker::State<Box<RawValue>>,
+        Option<Box<shared::Commit>>,
+    ),
+    f64,
+>;
+
+/// Owned exclusively by the poll thread. Pose handling and accepted
+/// completions share this table without locking the provider.
+pub(crate) struct Winter {
+    state: shared::Shared,
+    cleared: bool,
+    delayed: BTreeMap<u64, Forecast>,
+}
+
+impl Winter {
+    fn send(
+        &mut self,
+        clients: &mut BTreeMap<u64, crate::Client<crate::world::Client>>,
+        view: shared::View,
+    ) {
+        let Ok(data) = to_raw_value(&view.message()) else {
+            return;
+        };
+        let data: Forecast = data.into();
+        for (&id, c) in clients.iter_mut() {
+            if c.session.unloaded || c.session.lease().is_none() || c.wire.is_closing() {
+                continue;
+            }
+            if c.blocked {
+                // Each message replaces the complete view. Keep only the
+                // latest state for a slow client without delaying peers.
+                self.delayed.insert(id, data.clone());
+            } else if Reply(&c.wire).send(&data).is_ok() {
+                self.delayed.remove(&id);
+                c.blocked = c.wire.drain_wait();
+            }
+        }
+    }
+    fn flush(&mut self, clients: &mut BTreeMap<u64, crate::Client<crate::world::Client>>) {
+        if std::mem::take(&mut self.cleared) {
+            self.send(clients, shared::View::default());
+        }
+        self.delayed.retain(|id, data| {
+            let Some(c) = clients.get_mut(id) else {
+                return false;
+            };
+            if c.session.unloaded || c.wire.is_closing() {
+                return false;
+            }
+            if c.blocked {
+                return true;
+            }
+            if Reply(&c.wire).send(data).is_ok() {
+                c.blocked = c.wire.drain_wait();
+            }
+            false
+        });
+    }
+}
 
 struct Driver {
     id: u64,
     job: snow_tracker::Job,
+    banks: Option<[i64; 5]>,
     owner: Weak<()>,
     queued: Instant,
 }
@@ -48,11 +110,20 @@ impl Roads {
     /// Call only after accepting the motion on this anchor.
     pub fn pose(&self, r: &mut Request<'_>) {
         let Some(tx) = self.0.upgrade() else { return };
-        let Some(job) = winter::begin(r) else { return };
+        let Some((job, check_site)) = winter::begin(r) else {
+            return;
+        };
+        let banks = r.winter.as_mut().map(|winter| {
+            if check_site && winter.state.leave(job.pose.point).broadcast.is_some() {
+                winter.cleared = true;
+            }
+            winter.state.banks()
+        });
         let owner = Arc::new(());
         let request = Driver {
             id: r.id,
             job,
+            banks,
             owner: Arc::downgrade(&owner),
             queued: Instant::now(),
         };
@@ -76,7 +147,8 @@ impl Roads {
 pub(crate) struct Worker {
     service: Service,
     tx: Option<Arc<mpsc::SyncSender<Work>>>,
-    road_ready: Vec<(Driver, RoadResult)>,
+    pub(crate) winter: Option<Box<Winter>>,
+    road_ready: VecDeque<(Driver, RoadResult)>,
     rx: mpsc::Receiver<ResultRow>,
     thread: Option<thread::JoinHandle<()>>,
     active: Vec<(Job, Arc<()>)>,
@@ -163,21 +235,48 @@ impl<B: Backend> Server<World<B>> {
         &mut self,
         fetch: impl FnMut(f64, f64) -> Result<Value, f64> + Send + 'static,
     ) -> io::Result<()> {
-        self.start_weather(fetch, None).map(drop)
+        self.start_weather(fetch, None, None).map(drop)
     }
 
     pub fn enable_weather_and_roads(
         &mut self,
         fetch: impl FnMut(f64, f64) -> Result<Value, f64> + Send + 'static,
-        roads: impl FnMut(&snow_tracker::Job) -> Result<present::State, f64> + Send + 'static,
+        mut roads: impl FnMut(&snow_tracker::Job) -> Result<present::State, f64> + Send + 'static,
     ) -> io::Result<Roads> {
-        self.start_weather(fetch, Some(Box::new(roads)))
+        self.start_weather(fetch, Some(Box::new(move |job, _| roads(job))), None)
+    }
+
+    /// Accept full winter point results only for explicit no-pack sessions.
+    /// A cover-disabled session still keeps shared road bank history.
+    pub fn enable_weather_and_winter(
+        &mut self,
+        fetch: impl FnMut(f64, f64) -> Result<Value, f64> + Send + 'static,
+        mut provider: impl FnMut(&snow_tracker::Job, &[i64; 5]) -> Result<present::State, f64>
+            + Send
+            + 'static,
+        cover: bool,
+    ) -> io::Result<Roads> {
+        self.start_weather(
+            fetch,
+            Some(Box::new(move |job, banks| provider(job, banks.ok_or(0.)?))),
+            Some(cover),
+        )
+    }
+
+    pub fn winter_state(&self) -> Option<&shared::Shared> {
+        self.service
+            .weather
+            .as_ref()?
+            .winter
+            .as_ref()
+            .map(|w| &w.state)
     }
 
     fn start_weather(
         &mut self,
         mut fetch: impl FnMut(f64, f64) -> Result<Value, f64> + Send + 'static,
         mut roads: Option<RoadProvider>,
+        cover: Option<bool>,
     ) -> io::Result<Roads> {
         if self.service.weather.is_some() {
             return Err(io::Error::new(
@@ -221,13 +320,26 @@ impl<B: Backend> Server<World<B>> {
                             } else {
                                 roads.as_mut().expect("road sender requires a provider")(
                                     &driver.job,
+                                    driver.banks.as_ref(),
                                 )
                                 .and_then(|state| {
-                                    Ok(snow_tracker::State {
-                                        message: to_raw_value(&state.message).map_err(|_| 0.)?,
-                                        depth_bin: *state.parts.ground.get(8).ok_or(0.)?,
-                                        pack_pending: false,
-                                    })
+                                    let commit = driver
+                                        .banks
+                                        .map(|_| {
+                                            shared::Commit::new(&state, driver.job.pose.point, None)
+                                                .map(Box::new)
+                                        })
+                                        .transpose()
+                                        .map_err(|_| 0.)?;
+                                    Ok((
+                                        snow_tracker::State {
+                                            message: to_raw_value(&state.message)
+                                                .map_err(|_| 0.)?,
+                                            depth_bin: *state.parts.ground.get(8).ok_or(0.)?,
+                                            pack_pending: false,
+                                        },
+                                        commit,
+                                    ))
                                 })
                             };
                             ResultRow::Road(driver, result)
@@ -245,7 +357,14 @@ impl<B: Backend> Server<World<B>> {
             rx,
             thread: Some(thread),
             active: Vec::new(),
-            road_ready: Vec::new(),
+            winter: cover.map(|on| {
+                Box::new(Winter {
+                    state: shared::Shared::new(on),
+                    cleared: false,
+                    delayed: Default::default(),
+                })
+            }),
+            road_ready: VecDeque::new(),
             blocked: BTreeMap::new(),
         });
         Ok(handle)
@@ -263,7 +382,7 @@ impl<B: Backend> Server<World<B>> {
                         .blocked
                         .extend(worker.service.complete(job, now(), result))
                 }
-                ResultRow::Road(driver, result) => worker.road_ready.push((driver, result)),
+                ResultRow::Road(driver, result) => worker.road_ready.push_back((driver, result)),
             }
         }
         if !worker.active.is_empty() {
@@ -285,31 +404,44 @@ impl<B: Backend> Server<World<B>> {
             }
             false
         });
-        let mut i = 0;
-        while i < worker.road_ready.len() {
-            let driver = &worker.road_ready[i].0;
+        if let Some(winter) = worker.winter.as_mut() {
+            winter.flush(&mut self.clients);
+        }
+        // Preserve completion order for the shared hysteresis. A blocked
+        // driver's state can wait while other drivers continue to play.
+        for _ in 0..worker.road_ready.len() {
+            let (driver, result) = worker.road_ready.pop_front().unwrap();
             let Some(client) = self.clients.get_mut(&driver.id).filter(|c| {
                 driver.owner.strong_count() > 0 && !c.session.unloaded && !c.wire.is_closing()
             }) else {
-                let _ = worker.road_ready.swap_remove(i);
                 continue;
             };
             if client.blocked {
-                i += 1;
+                worker.road_ready.push_back((driver, result));
                 continue;
             }
-            let (driver, result) = worker.road_ready.swap_remove(i);
             client.session.wet_job = None;
-            if let Some(payload) =
+            let (state, commit) = match result {
+                Ok((state, commit)) => (Ok(state), commit),
+                Err(wait) => (Err(wait), None),
+            };
+            let Some(payload) =
                 client
                     .session
                     .snow
                     .as_mut()
                     .unwrap()
-                    .complete(driver.job, now(), result)
-            {
-                if Reply(&client.wire).send(payload).is_ok() {
-                    client.blocked = client.wire.drain_wait();
+                    .complete(driver.job, now(), state)
+            else {
+                continue;
+            };
+            if Reply(&client.wire).send(payload).is_err() {
+                continue;
+            }
+            client.blocked = client.wire.drain_wait();
+            if let (Some(winter), Some(record)) = (&mut worker.winter, commit) {
+                if let Some(view) = winter.state.commit(*record).broadcast {
+                    winter.send(&mut self.clients, view);
                 }
             }
         }

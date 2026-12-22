@@ -95,6 +95,33 @@ fn wet_roads(live: bool, wet: &str, winter: &str) -> bool {
     live && enabled(wet) && !enabled(winter) && !matches!(winter, "light" | "heavy" | "ice")
 }
 
+fn live_winter(live: bool, winter: &str, pack: &str) -> bool {
+    live && matches!(winter, "on" | "1" | "true" | "real" | "yes") && pack == "off"
+}
+
+fn snow_greeting(winter: &str, snow: &str) -> Option<serde_json::Value> {
+    // The legacy "real" alias enables point physics and roads only.
+    if winter == "real" {
+        return None;
+    }
+    let mode = if snow.is_empty() { "real" } else { snow };
+    let mut info = serde_json::json!({"mode":mode});
+    let top = match mode {
+        "dusting" => Some((4, 1)),
+        "light" => Some((7, 2)),
+        "heavy" => Some((8, 4)),
+        "deep" => Some((8, 6)),
+        "alpine" => Some((8, 5)),
+        "spring" => Some((8, 4)),
+        _ => None,
+    };
+    if let Some((cover, depth)) = top {
+        info["cover"] = cover.into();
+        info["depth"] = depth.into();
+    }
+    Some(info)
+}
+
 pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     let live = validate_mode(
         plan,
@@ -155,13 +182,30 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     };
     let winter = mode("BNE_WINTER");
     let wet = wet_roads(live, &mode("BNE_WET_ROADS"), &winter);
+    let hourly = live_winter(live, &winter, &mode("BNGE_SNOWPACK"));
+    let appearance = !matches!(
+        mode("BNE_WINTER_ROADS").as_str(),
+        "off" | "0" | "no" | "false"
+    );
+    let mut extra = std::collections::BTreeMap::new();
+    #[cfg(feature = "weather-http")]
+    let mut cover = false;
+    if hourly {
+        if let Some(value) = snow_greeting(&winter, &mode("BNE_SNOW")) {
+            #[cfg(feature = "weather-http")]
+            {
+                cover = value["mode"] == "real";
+            }
+            extra.insert("snow", serde_json::value::to_raw_value(&value)?);
+        }
+    }
     let mut attribution = String::from(
         "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen",
     );
     if live {
         attribution.push_str(" | ");
         attribution.push_str(earth_world_host::weather::derive::CREDIT);
-        if wet {
+        if wet || hourly {
             attribution.push_str(
                 " | Climate: Beck et al. (2023), Köppen-Geiger, CC BY 4.0 (coastal votes)",
             );
@@ -183,7 +227,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         available: Default::default(),
         clouds: false,
         sea: false,
-        extra: Default::default(),
+        extra,
     };
     let capacity = workers * 2;
     let pool = Pool::new(
@@ -197,13 +241,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         pool.enable_window();
     }
     let service = Cached {
-        winter: earth_world_host::world::winter::Preset::new(
-            &winter,
-            !matches!(
-                mode("BNE_WINTER_ROADS").as_str(),
-                "off" | "0" | "no" | "false"
-            ),
-        ),
+        winter: earth_world_host::world::winter::Preset::new(&winter, appearance),
         wet: None,
         gravity: None,
         profile: std::path::absolute(profile)?,
@@ -225,7 +263,14 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     #[cfg(feature = "weather-http")]
     if live {
         let current = forecast::provider(cache)?;
-        if wet {
+        if hourly {
+            let sender = host.enable_weather_and_winter(
+                current,
+                forecast::winter(cache, appearance)?,
+                cover,
+            )?;
+            host.service_mut().backend.wet = Some(sender);
+        } else if wet {
             let sender = host.enable_weather_and_roads(current, forecast::roads(cache)?)?;
             host.service_mut().backend.wet = Some(sender);
         } else {
@@ -304,6 +349,32 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
 mod weather_mode_tests {
     use super::*;
     use earth_world::startup::Settings;
+    #[test]
+    fn winter_requires_an_explicit_pack_opt_out() {
+        for name in ["1", "on", "true", "yes", "real"] {
+            assert!(live_winter(true, name, "off"));
+            for pin in ["", "v1", "on", "/mirror"] {
+                assert!(!live_winter(true, name, pin));
+            }
+            assert!(!live_winter(false, name, "off"));
+        }
+        for name in ["", "off", "light", "heavy", "ice"] {
+            assert!(!live_winter(true, name, "off"));
+        }
+        assert_eq!(snow_greeting("real", ""), None);
+        assert_eq!(
+            snow_greeting("on", ""),
+            Some(serde_json::json!({"mode":"real"}))
+        );
+        assert_eq!(
+            snow_greeting("1", "none"),
+            Some(serde_json::json!({"mode":"none"}))
+        );
+        assert_eq!(
+            snow_greeting("true", "alpine"),
+            Some(serde_json::json!({"mode":"alpine","depth":5,"cover":8}))
+        );
+    }
     #[test]
     fn wet_only_needs_live_and_defers_to_winter() {
         for wet in ["1", "on", "true", "real", "yes"] {

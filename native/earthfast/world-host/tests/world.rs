@@ -981,3 +981,61 @@ fn wet_roads_drop_the_old_anchor_even_during_a_slow_request() {
     hello(&mut host, &mut a, full());
     assert_eq!(read_weather(&mut host, &mut a), msg);
 }
+
+#[test]
+fn private_winter_precedes_shared_cover_and_teleport_clears_both_peers() {
+    use earth_world_host::weather::present;
+    let mut host = server();
+    let roads = host
+        .enable_weather_and_winter(
+            |_, _| panic!("no current weather coordinates"),
+            |job, banks| {
+                let (lat, lon) = job.pose.point;
+                if lat > 0.5 {
+                    return Err(300.);
+                }
+                present::preset_message("heavy", lat, lon, job.previous_bin, Some(banks), true)
+                    .map_err(|_| 0.)
+            },
+            true,
+        )
+        .unwrap();
+    host.service_mut().backend.wet = Some(roads);
+    let anchors = &mut host.service_mut().resources.anchors;
+    for lat in [0., 1.] {
+        let (id, _) = anchors
+            .begin(earth_world::terrain::anchor::Anchor::new(
+                lat, 0., 32, 16, 1024.,
+            ))
+            .unwrap();
+        assert!(anchors.publish(id));
+    }
+    let mut a = connect(&host);
+    let mut b = connect(&host);
+    hello(&mut host, &mut a, full());
+    hello(&mut host, &mut b, full());
+    send(&mut a, &json!({"type":"commit_anchor","anchorId":1}));
+    send(&mut a, &json!({"type":"pose","anchorId":1,"z":125}));
+    let state = read_weather(&mut host, &mut a);
+    assert_eq!(state["type"], "snowstate");
+    let view = read_weather(&mut host, &mut a);
+    assert_eq!(view["type"], "snow");
+    assert!(view["snow"]["cover"].as_u64().unwrap() > 0);
+    assert_eq!(read_weather(&mut host, &mut b), view);
+    // Another private state with unchanged shared bands.
+    send(&mut a, &json!({"type":"pose","anchorId":1,"z":175}));
+    assert_eq!(read_weather(&mut host, &mut a), state);
+    assert_eq!(hello(&mut host, &mut b, full()).0["type"], "hello");
+    assert_eq!(hello(&mut host, &mut a, full()).0["type"], "hello");
+    assert_eq!(read_weather(&mut host, &mut a), state);
+    send(&mut a, &json!({"type":"commit_anchor","anchorId":2}));
+    send(&mut a, &json!({"type":"pose","anchorId":2,"z":175}));
+    let clear = json!({"type":"snow","snow":{"mode":"real","cover":0,"depth":0}});
+    assert_eq!(read_weather(&mut host, &mut a), clear);
+    assert_eq!(read_weather(&mut host, &mut b), clear);
+    assert_eq!(host.winter_state().unwrap().banks(), [-1; 5]);
+    assert!(host.winter_state().unwrap().view().is_none());
+    for _ in 0..2 {
+        assert_eq!(hello(&mut host, &mut a, full()).0["type"], "hello");
+    }
+}

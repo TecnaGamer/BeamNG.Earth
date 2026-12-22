@@ -14,7 +14,7 @@ pub struct Preset {
     bin: i64,
 }
 
-pub(crate) fn begin(r: &mut Request<'_>) -> Option<crate::weather::snow_tracker::Job> {
+pub(crate) fn begin(r: &mut Request<'_>) -> Option<(crate::weather::snow_tracker::Job, bool)> {
     if r.client.unloaded {
         return None;
     }
@@ -34,16 +34,15 @@ pub(crate) fn begin(r: &mut Request<'_>) -> Option<crate::weather::snow_tracker:
         .unwrap_or_default()
         .as_secs_f64();
     let tracker = r.client.snow.get_or_insert_with(Default::default);
-    tracker
-        .begin(
-            Pose {
-                point: (lat, lon),
-                altitude,
-                anchor,
-            },
-            at,
-        )
-        .job
+    let update = tracker.begin(
+        Pose {
+            point: (lat, lon),
+            altitude,
+            anchor,
+        },
+        at,
+    );
+    update.job.map(|job| (job, update.check_table))
 }
 impl Preset {
     pub fn new(name: &str, roads: bool) -> Option<Self> {
@@ -55,7 +54,7 @@ impl Preset {
     }
 
     pub fn pose(&mut self, r: &mut Request<'_>) {
-        let Some(job) = begin(r) else { return };
+        let Some((job, _)) = begin(r) else { return };
         let (lat, lon) = job.pose.point;
         let tracker = r.client.snow.as_mut().unwrap();
         let at = SystemTime::UNIX_EPOCH

@@ -124,6 +124,7 @@ pub trait Backend {
 }
 
 pub struct Request<'a> {
+    pub(crate) winter: Option<&'a mut crate::weather::worker::Winter>,
     pub id: u64,
     pub client: &'a mut Client,
     pub resources: &'a mut Resources,
@@ -340,6 +341,7 @@ impl<B: Backend> Service for World<B> {
                     }
                 }
                 self.backend.request(Request {
+                    winter: self.weather.as_mut().and_then(|w| w.winter.as_deref_mut()),
                     id,
                     client: c,
                     resources: &mut self.resources,

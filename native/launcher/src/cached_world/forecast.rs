@@ -101,32 +101,51 @@ pub(super) fn provider(
     })
 }
 
-pub(super) fn roads(
+use earth_world_host::weather::{
+    present::State,
+    snow_tracker::Job,
+    wet::{Wet, Winter},
+};
+
+fn hourly(
     cache: &Path,
-) -> io::Result<
-    impl FnMut(
-            &earth_world_host::weather::snow_tracker::Job,
-        ) -> Result<earth_world_host::weather::present::State, f64>
-        + Send
-        + 'static,
-> {
+) -> io::Result<impl FnMut(f64, f64, i64, i64) -> Result<Value, f64> + Send + 'static> {
     let mut rate = Rate::new(cache)?;
     let agent = agent();
-    let mut wet = earth_world_host::weather::wet::Wet::default();
-    Ok(move |job: &earth_world_host::weather::snow_tracker::Job| {
-        wet.get(
+    Ok(move |lat, lon, past, ahead| {
+        let url = derive::hourly_url(lat, lon, past, ahead);
+        fetch(&mut rate, &url, "hourly", |url| agent.get(url).call().ok())
+    })
+}
+
+fn now() -> f64 {
+    std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+pub(super) fn roads(
+    cache: &Path,
+) -> io::Result<impl FnMut(&Job) -> Result<State, f64> + Send + 'static> {
+    let mut fetch = hourly(cache)?;
+    let mut wet = Wet::default();
+    Ok(move |job: &Job| wet.get(job, now, earth_world_host::climate::regime, &mut fetch))
+}
+
+pub(super) fn winter(
+    cache: &Path,
+    appearance: bool,
+) -> io::Result<impl FnMut(&Job, &[i64; 5]) -> Result<State, f64> + Send + 'static> {
+    let mut fetch = hourly(cache)?;
+    let mut winter = Winter::default();
+    Ok(move |job: &Job, banks: &[i64; 5]| {
+        winter.get(
             job,
-            || {
-                std::time::SystemTime::UNIX_EPOCH
-                    .elapsed()
-                    .unwrap_or_default()
-                    .as_secs_f64()
-            },
+            appearance.then_some(banks),
+            now,
             earth_world_host::climate::regime,
-            |lat, lon, past, ahead| {
-                let url = derive::hourly_url(lat, lon, past, ahead);
-                fetch(&mut rate, &url, "hourly", |url| agent.get(url).call().ok())
-            },
+            &mut fetch,
         )
     })
 }

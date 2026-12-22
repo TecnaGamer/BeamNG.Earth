@@ -237,12 +237,20 @@ The HTTPS client uses ureq, rustls, ring and Mozilla roots compiled into the bin
 
 Set `BNE_WINTER` to `light`, `heavy` or `ice` before starting the cached server. Each selects the same fixed hourly records and simulation site as dev. The server computes this state once at startup. It derives each player's position from the accepted pose and terrain anchor and sends the corresponding `snowstate` message. The server replays only that connection’s last result on another greeting. Use `BNE_WINTER_ROADS=off` to omit the optional appearance fields.
 
-These presets need no external service. They exercise the road grip and winter message path. Live winter forecasts, shared snow cover on terrain imagery, local road patches, the global snow pack and in-game rendering remain separate work. The optional current-weather HTTPS client does not turn on these features.
+These presets need no external service. They exercise the road grip and winter message path. Shared snow cover on terrain imagery, local road patches, the global snow pack and in-game rendering remain separate work. The optional current-weather HTTPS client does not turn on these features.
 
 ### Hourly wet roads in the pinned preview
 
-Set `BNE_WET_ROADS=on` with the optional live weather settings above and leave `BNE_WINTER` unset. This enables a second type of request to Open-Meteo for 24 past hours and six forecast hours. Both types share the worker, daily allowance and server backoff. The server uses the accepted anchor and pose to calculate the site position. It sends only the rounded cell coordinates and the forecast parameters. `--offline` always disables these requests. A winter preset takes priority. Live winter remains unavailable.
+Set `BNE_WET_ROADS=on` with the optional live weather settings above and leave `BNE_WINTER` unset. This enables a second type of request to Open-Meteo for 24 past hours and six forecast hours. Both types share the worker, daily allowance and server backoff. The server uses the accepted anchor and pose to calculate the site position. It sends only the rounded cell coordinates and the forecast parameters. `--offline` always disables these requests. A winter preset takes priority. For the full point simulation see the no-pack mode below.
 
 The cache shares hourly readings across drivers in the same cell and UTC hour. It retains at most 64 cells and 1,920 hourly records (120 KiB of readings and timestamps, plus indexing). Each driver has a separate state. A new anchor, hour, move over 5 km or elevation change of at least 25 m triggers an update on the next accepted pose. Failed attempts back off for 15 seconds to five minutes or longer if the provider requests it. Late results from replaced anchors are discarded.
 
 Site climate comes from [Beck et al. (2023), Köppen-Geiger 1991–2020](https://doi.org/10.1038/s41597-023-02549-6) at 0.1°, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The build fills coastal cells by neighborhood vote and compresses the class map into read-only runs. See the repository’s CREDITS.md for data provenance.
+
+### Hourly winter without a snow pack
+
+Use the same direct server and live-weather opt-in with `BNE_WINTER=on` and `BNGE_SNOWPACK=off`. The explicit opt-out is required in this preview. Unset or pinned pack settings leave hourly winter disabled. The `--offline` switch prevents all weather traffic. The fixed light, heavy and ice scenarios remain available offline.
+
+The worker requests 240 past hours and six forecast hours from Open-Meteo for the rounded cell. This replaces the short wet-road request and shares the current forecast’s daily budget. Up to 64 cell windows and 15,744 records are retained (984 KiB for readings and timestamps, plus indexing). A driver receives the private snowstate before any shared snow update. The host keeps individual depth history, shared elevation bands, lake ice and road bank history. Slow readers retain only the most recent unsent shared view.
+
+Use `BNE_WINTER_ROADS=off` to omit road appearance. With the default snow mode the server announces real snow in the greeting and broadcasts shared changes to attached players. The legacy `BNE_WINTER=real` alias enables point conditions without the shared cover greeting or broadcasts. The preview uses the complete elevation band range. DEM relief sampling, imagery and road skin updates, local road patches, snow packs and in-game validation remain separate work.
