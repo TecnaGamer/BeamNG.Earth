@@ -829,6 +829,8 @@ def keyed_env(k):
 # survey: not measured, its floor held, its approaches raised to the profile (RoadsysSquare.fills / fill_at, pins_near,
 # chain_heights); two measured decks a little closer than their floor keep their distance; a road under a measured deck
 # gives way to its least clearance.
+# BNE_ROADSYS 20 (SQ_FORMAT 10): the ground at the end of a structure solved at its measured height is raised to the
+# profile too, within 30 m: a hole in the elevation beside an abutment pulled the deck's end down to it.
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -884,7 +886,7 @@ ROADSYS_SURFACE_VERSION = 25
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 19, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 20, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1}
 
 

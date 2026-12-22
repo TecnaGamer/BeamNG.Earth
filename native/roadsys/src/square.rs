@@ -25,7 +25,7 @@ use crate::prof;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub const SQ_FORMAT: u64 = 9;    // 9: fill (the approaches of a bridge newer than its survey); 8: structures drawn no deeper than the room under them (fitdepth.rs), the depths in the key; 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
+pub const SQ_FORMAT: u64 = 10;    // 10: fill round measured deck ends too; 9: fill (the approaches of a bridge newer than its survey); 8: structures drawn no deeper than the room under them (fitdepth.rs), the depths in the key; 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
 pub const SQUARE_M: f64 = 2000.0;
 pub const BAND_M: f64 = 250.0;
 pub const MARGIN_M: f64 = 850.0;
@@ -33,6 +33,16 @@ pub const MARGIN_M: f64 = 850.0;
 /// that ends, and the raise (m) it begins at and is whole after so many more (less is the ground's own roughness).
 const FILL_REACH_M: f64 = 400.0;
 const FILL_FADE_M: f64 = 100.0;
+/// (SQ 10) The same round a structure's end that is measured (within FILL_OB_M in from it) and solved there within
+/// FILL_OB_DZ_M of that; its approaches further on are the survey's.
+const FILL_NEAR_M: f64 = 30.0;
+const FILL_NEAR_FADE_M: f64 = 20.0;
+const FILL_OB_M: f64 = 20.0;
+const FILL_OB_DZ_M: f64 = 0.5;
+/// (SQ 10) And only of a road that can be that end's approach: no further from its height than this grade makes over
+/// the distance and a step, or a road passing under or beside the deck would be raised too.
+const FILL_NEAR_GRADE: f64 = 0.1;
+const FILL_NEAR_DZ_M: f64 = 0.5;
 const FILL_FROM_M: f64 = 0.1;
 const FILL_FULL_M: f64 = 0.4;
 const KEEP_M: f64 = BAND_M + 15.0;      // knots kept round the square (its weight reaches BAND_M past it)
@@ -1239,7 +1249,30 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         }
     }
     let mut out = Square { sq, ..Default::default() };
-    let stale_ends: Vec<P2> = pr.stale.iter().flat_map(|&(si, a, b)| [net.strokes[si].line.at(a).0, net.strokes[si].line.at(b).0]).collect();
+    // (SQ 9 / 10) the structure ends whose approaches are raised to the profile: a bridge newer than its survey's,
+    // and (near_ends) an end measured near it and solved at its measurement (the deck is the better known of the two: a hole
+    // in the elevation beside an abutment brought Chicago's Kennedy ramps' decks 3 m down onto the lanes under them,
+    // GitHub #1785)
+    let fill_ends: Vec<P2> = pr.stale.iter().flat_map(|&(si, a, b)| [net.strokes[si].line.at(a).0, net.strokes[si].line.at(b).0]).collect();
+    let mut near_ends: Vec<(P2, f64)> = Vec::new();     // (a measured end and its height)
+    let mut fill_own: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
+    for &(si, a, b) in &pr.stale { fill_own.entry(si).or_default().push((a, b)); }
+    for (si, st) in net.strokes.iter().enumerate() {
+        if pr.z[si].is_empty() || pr.ob[si].is_empty() { continue; }
+        for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
+            for (e, dir) in [(u.s0, 1.0), (u.s1, -1.0)] {
+                let known = (0..pr.ob[si].len()).any(|i| {
+                    let (s, o) = (i as f64 * pr.h[si], pr.ob[si][i]);
+                    let d = (s - e) * dir;
+                    d >= 0.0 && d <= FILL_OB_M && s >= u.s0 && s <= u.s1 && o.is_finite() && absf(o - pr.z[si][i]) <= FILL_OB_DZ_M
+                });
+                if !known { continue; }
+                near_ends.push((st.line.at(e).0, pr.at(si, e)));
+                let (a, b) = (e, e + dir * FILL_OB_M);
+                fill_own.entry(si).or_default().push((a.min(b).max(u.s0), a.max(b).min(u.s1)));
+            }
+        }
+    }
     let fitted = crate::fitdepth::depths(&net, &pr, g_of, &|p| sq_of(p) == sq);
     let mut sis: Vec<usize> = Vec::new();       // (each kept stroke's index in net.strokes: keep_ends)
     let mut offs = Vec::new();
@@ -1266,15 +1299,23 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
             ss.feats.push((p.s0, p.s1, feature_of(fid).to_string()));
         }
         for (u, &dp) in st.sup.iter().zip(&fitted[si]) { if u.kind != SUP_GROUND { ss.sup.push((u.s0, u.s1, u.kind, dp)); } }
-        if !stale_ends.is_empty() {
-            let own: Vec<(f64, f64)> = pr.stale.iter().filter(|x| x.0 == si).map(|x| (x.1, x.2)).collect();
+        if !(fill_ends.is_empty() && near_ends.is_empty()) {
+            let own = fill_own.get(&si).cloned().unwrap_or_default();
             let w: Vec<f64> = (k0..=k1).map(|i| {
                 let s = (i as f64 * h).min(len);
                 if own.iter().any(|&(a, b)| s >= a - SUP_TOL_M && s <= b + SUP_TOL_M) { return 1.0; }
                 if st.support_at(s).kind != SUP_GROUND { return 0.0; }
                 let p = st.line.at(s).0;
-                let d = stale_ends.iter().fold(f64::INFINITY, |m, &e| m.min(norm(sub(p, e))));
-                smooth((pr.z[si][i] - pr.g[si][i] - FILL_FROM_M) / FILL_FULL_M) * smooth((FILL_REACH_M - d) / FILL_FADE_M)
+                let up = pr.z[si][i] - pr.g[si][i] - FILL_FROM_M;
+                if up <= 0.0 { return 0.0; }
+                let far = fill_ends.iter().fold(f64::INFINITY, |m, &e| m.min(norm(sub(p, e))));
+                let near = near_ends.iter().fold(0.0f64, |m, &(e, ze)| {
+                    let d = norm(sub(p, e));
+                    if d >= FILL_NEAR_M { return m; }
+                    let off = absf(pr.z[si][i] - ze) - FILL_NEAR_GRADE * d;
+                    m.max(smooth((FILL_NEAR_M - d) / FILL_NEAR_FADE_M) * smooth((2.0 * FILL_NEAR_DZ_M - off) / FILL_NEAR_DZ_M))
+                });
+                smooth(up / FILL_FULL_M) * smooth((FILL_REACH_M - far) / FILL_FADE_M).max(near)
             }).collect();
             if w.iter().any(|&x| x > 0.0) { ss.fill = w; }
         }
@@ -1822,7 +1863,11 @@ mod tests {
         assert!(pins(&old).iter().any(|l| l.feat == "m" && l.fill.iter().any(|&w| w > 0.9)));
         assert_eq!(Square::from_bytes(&old.to_bytes()).unwrap().to_bytes(), old.to_bytes());
         let new = run(7.0);
-        assert!(new.strokes.iter().all(|s| s.fill.is_empty()));
+        // (measured there, 7 m up over flat ground: raised only close to its ends, not as far as an unmeasured one's)
+        assert!(new.fill_at([-300.0, 40.0], Some([0.0, 1.0])) > 0.9);
+        assert_eq!(new.fill_at([-300.0, 36.0 + FILL_NEAR_M + 5.0], Some([0.0, 1.0])), 0.0);
+        assert!(old.fill_at([-300.0, 36.0 + 60.0], Some([0.0, 1.0])) > new.fill_at([-300.0, 36.0 + 60.0], Some([0.0, 1.0])));
+        assert_eq!(new.fill_at([-250.0, 0.0], Some([1.0, 0.0])), 0.0, "the street under it");
         assert!(absf(apart(&new) - 7.0) < 0.3, "{}", apart(&new));
         assert_ne!(old.key, new.key);
         prof::store_clear();
