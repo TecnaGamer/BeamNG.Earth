@@ -147,6 +147,21 @@ def build(mod_dir, todo, keep=(), threads=0, cache_dir=None):
     """Encode every DDS of `todo` not in `keep` into mod_dir (a copy of mod/beamng_earth), then write the stamp.
     cache_dir: a folder of <key>.dds kept between builds (tools/package.py). Returns (encoded, reused, seconds)."""
     t0 = time.time()
+    if not todo:
+        # Installation tools with no enabled textures run before loading a kernel.
+        import tempfile
+        f = tempfile.NamedTemporaryFile(dir=mod_dir, delete=False)
+        try:
+            with f:
+                f.write(b"{}")
+            os.replace(f.name, os.path.join(mod_dir, STAMP))
+        except OSError:
+            os.unlink(f.name)
+            raise
+        return 0, len(keep), time.time() - t0
+    writer = native()
+    if getattr(writer, "VERSION", 0) < 703 or getattr(writer, "TEXTURE_STAMP_ABI", None) != 1:
+        raise TexturesError("texture stamps need TEXTURE_STAMP_ABI 1: rebuild with python3 tools/build_native.py")
     jobs, names, cached = [], [], 0
     for rel, e in sorted(todo.items()):
         if rel in keep:
@@ -192,10 +207,7 @@ def build(mod_dir, todo, keep=(), threads=0, cache_dir=None):
                 with open(path, "rb") as f, open(hit + ".tmp", "wb") as g:
                     g.write(f.read())
                 os.replace(hit + ".tmp", hit)
-    tmp = os.path.join(mod_dir, STAMP + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(stamp, f, indent=0, sort_keys=True)
-    os.replace(tmp, os.path.join(mod_dir, STAMP))
+    writer.texture_stamp(os.path.join(mod_dir, STAMP), stamp)
     return len(jobs), len(keep) + cached, time.time() - t0
 
 
