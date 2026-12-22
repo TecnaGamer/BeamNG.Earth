@@ -441,11 +441,15 @@ class NewZealandStyleTest(unittest.TestCase):
 
     def test_attached_school_elsewhere_keeps_its_big_box(self):
         """Codex r1 P2-1 on S1 of #1574: the attached-roof branch's own `low` overwrote the one-storey flag, so a
-        Sydney school with one mapped storey and a shared wall got windows (the NZ schools' exemption)."""
+        Sydney school with one mapped storey and a shared wall got windows (the NZ schools' exemption). Since schools
+        are institutions (INSTITUTION_CLASSES: never a big box, windows everywhere) the check is that it takes the
+        institutions' rules, not New Zealand's: their storey height, no NZ low-building floor."""
         s = bld.plan(rect(0, 0, 30, 50), {"class": "school", "num_floors": 1, "seed_id": "s1"}, 1, -33.87, 151.21)
         self.assertEqual(s.roof, "flat")
-        self.assertIs(s.windows, False, "dev's windowless panel walls")
-        self.assertTrue(str(s.wall).startswith(bld.PANEL + "|"), s.wall)
+        self.assertIsNot(s.windows, False, "an institution's windows")
+        self.assertIsNone(s.wall, "no big box's panel walls")
+        self.assertAlmostEqual(s.floor_h, bld.INSTITUTION_FLOOR_M + 0.6, delta=0.01)      # (and a flat roof's parapet)
+        self.assertNotIn(round(s.floor_h, 2), {round(m, 2) for _, m in bld.NZ_LOW_FLOOR_M} | {bld.NZ_LOW_UPPER_FLOOR_M})
 
     def test_a_long_building_is_one_height_across_a_tile_seam(self):
         """Codex r1 P2-3: a level 440 x 20 m Wellington warehouse, no mapped height, across two 256 m tiles, one of
@@ -643,7 +647,12 @@ class ElsewhereParityTest(unittest.TestCase):
 
     def run_cases(self):
         n = 0
+        # (a base from before the institutions' own rules, INSTITUTION_CLASSES: its schools were houses or big boxes by
+        # size, changed on purpose everywhere; compared again once the base has them)
+        skip = set() if hasattr(self.dev, "INSTITUTION_CLASSES") else set(bld.INSTITUTION_CLASSES)
         for ring, at, neighbours, where, kw in self.cases():
+            if at.get("class") in skip:
+                continue
             msg = (at, neighbours, where, kw, ring.tolist())
             got = bld.plan(ring, dict(at), neighbours, *where, cover=0.6 if kw["dense"] else 0.3, **kw)
             want = self.dev.plan(ring, dict(at), neighbours, *where, **kw)
@@ -651,7 +660,7 @@ class ElsewhereParityTest(unittest.TestCase):
             if n % 4 == 0:      # (a quarter of them drawn: the meshes cost the time)
                 self.assert_same_mesh(got, want, msg)
             n += 1
-        self.assertGreater(n, 1000)
+        self.assertGreater(n, 900 if skip else 1000)
 
     def test_plans_and_meshes_match_dev(self):
         self.run_cases()
@@ -841,6 +850,87 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(s.front, 0, "the south wall faces the road")
         P, UV, T, M, mats, C = bld.build([(s, 0.0, 0.0)])
         self.assertIn(bld.MATERIALS.index(bld.SHOP), set(M.tolist()))
+
+    def test_big_school_or_hospital_has_windows_not_a_big_box(self):
+        # (a 1,500 m2 school or a 3,200 m2 hospital of one or two storeys came out a blank precast box with a store's
+        # sign, the same as a retail big box)
+        road = [(np.array([(-50.0, -10.0), (9000.0, -10.0)]), 6.0, "primary", True)]
+        for cls, w, d in (("school", 60, 25), ("hospital", 80, 40), ("university", 70, 30), ("government", 50, 30)):
+            for town in (False, True):
+                for k in range(20):
+                    s = bld.plan(rect(k * 200, 0, w, d), {"class": cls, "seed_id": f"{cls}{k}"}, 0, 39.3, -76.6,
+                                 town=town)
+                    self.assertIsNot(s.windows, False, (cls, town, k))
+                    self.assertFalse(str(s.wall or "").startswith(bld.PANEL), (cls, town, k))
+                    rows = bld.doors([(s, 0.0, 0.0)], road, 0.0, 0.0)
+                    self.assertFalse([r for r in rows if str(r[0]).startswith("wallsign")], (cls, town, k))
+                    self.assertIsNone(s.sign, (cls, town, k))
+        # (a plain building of that size keeps the big box)
+        blank = [bld.plan(rect(k * 200, 0, 60, 25), {"class": "", "seed_id": f"b{k}"}, 0, 39.3, -76.6, town=True)
+                 for k in range(10)]
+        self.assertTrue(all(s.windows is False for s in blank))
+
+    def test_small_institution_not_a_house(self):
+        # (a kindergarten, a small school, a mosque or a fire station under 260 m2 got siding, a porch and a driveway)
+        road = (np.array([(-50.0, -10.0), (9000.0, -10.0)]), 6.0, "residential", True)
+        for cls in ("kindergarten", "school", "mosque", "fire_station", "civic"):
+            for k in range(30):
+                s = bld.plan(rect(k * 200, 0, 16, 14), {"class": cls, "seed_id": f"{cls}{k}"}, 0, 39.3, -76.6)
+                self.assertFalse(s.porch, (cls, k))
+                self.assertFalse(str(s.facade or "").startswith(bld.SIDING), (cls, k))
+                self.assertIsNone(s.wall, (cls, k))
+                drives = []
+                bld.doors([(s, 0.0, 0.0)], [road], 0.0, 0.0, drives=drives)
+                self.assertEqual(drives, [], (cls, k))
+        # (a house of that size still is one)
+        houses = [bld.plan(rect(k * 200, 0, 16, 14), {"class": "house", "seed_id": f"h{k}"}, 0, 39.3, -76.6)
+                  for k in range(30)]
+        self.assertTrue(any(s.porch for s in houses))
+        self.assertTrue(any(str(s.facade or "").startswith(bld.SIDING) for s in houses))
+
+    def test_civic_building_no_shopfront(self):
+        # (a town hall, OSM building=civic, had shop windows and sign bands as a store's; nor a hospital in a dense
+        # core, nor an institution on a main street)
+        main = [(np.array([(-50.0, -6.0), (9000.0, -6.0)]), 6.0, "primary", True)]
+        for k in range(30):
+            c = bld.plan(rect(k * 200, 0, 30, 20), {"class": "civic", "seed_id": f"c{k}"}, 0, 39.3, -76.6)
+            self.assertFalse(c.shop, k)
+            h = bld.plan(rect(k * 200, 0, 40, 30), {"class": "hospital", "num_floors": 8, "seed_id": f"h{k}"}, 0,
+                         40.75, -73.99, dense=True)
+            self.assertFalse(h.shop, k)
+            for s in (c, h):
+                bld.doors([(s, 0.0, 0.0)], main, 0.0, 0.0)
+                self.assertFalse(s.shop, k)
+                self.assertIsNone(s.sign, k)
+        # (a retail building there still has its shopfront)
+        self.assertTrue(bld.plan(rect(0, 0, 30, 20), {"class": "retail"}, 0, 39.3, -76.6).shop)
+
+    def test_institution_storeys_by_class(self):
+        # (a 3,200 m2 hospital with no height mapped came out two storeys in a city, one in a small town)
+        def floors(cls, w, d, town=False, n=40):
+            return [bld.plan(rect(k * 300, 0, w, d), {"class": cls, "seed_id": f"{cls}{k}"}, 0, 39.3, -76.6,
+                             town=town).floors for k in range(n)]
+        city, small = floors("hospital", 80, 40), floors("hospital", 80, 40, town=True)
+        self.assertTrue(all(3 <= f <= 6 for f in city), city)
+        self.assertGreater(len(set(city)), 2, "hashed per building")
+        self.assertTrue(all(2 <= f <= 3 for f in small), small)
+        self.assertTrue(all(2 <= f <= 3 for f in floors("school", 60, 25)))
+        self.assertTrue(all(1 <= f <= 2 for f in floors("school", 60, 25, town=True)))
+        self.assertTrue(all(f == 1 for f in floors("kindergarten", 30, 20, town=True)))
+        # (a small footprint: at most two, a huge campus building with no height: the class's range)
+        self.assertTrue(all(f <= bld.INSTITUTION_SMALL_FLOORS for f in floors("hospital", 18, 15)))
+        self.assertTrue(all(3 <= f <= 6 for f in floors("hospital", 300, 120, n=10)))
+        # (a mapped height: storeys of the class's height; mapped floors win)
+        s = bld.plan(rect(0, 0, 60, 25), {"class": "school", "height": 12.0}, 0, 39.3, -76.6)
+        self.assertEqual(s.floors, 3)
+        h = bld.plan(rect(0, 0, 80, 40), {"class": "hospital", "num_floors": 5}, 0, 39.3, -76.6)
+        self.assertEqual(h.floors, 5)
+        self.assertAlmostEqual(h.floor_h * 5, 5 * bld.HOSPITAL_FLOOR_M + 0.6, places=6)
+        self.assertEqual(bld.plan(rect(0, 0, 60, 25), {"class": "school", "height": 12.0, "num_floors": 4}, 0, 39.3,
+                                  -76.6).floors, 4)
+        # (homes, offices and places of worship keep theirs)
+        self.assertEqual(bld.plan(rect(0, 0, 60, 25), {"class": "office", "height": 12.0}, 0, 39.3, -76.6).floors, 4)
+        self.assertEqual(bld.plan(rect(0, 0, 20, 20), {"class": "mosque", "height": 12.0}, 0, 39.3, -76.6).floors, 4)
 
     def test_named_kinds(self):
         big = rect(0, 0, 200, 60)
