@@ -314,6 +314,59 @@ class RevisionTest(Base):
         with mock.patch.object(lr, "SOURCES", bumped):
             self.assertNotEqual(lr.identity(md), got)
 
+    def test_a_tiles_key_names_the_countries_it_lies_in(self):
+        """A new build of one country's shards builds that country's building tiles again, not the world's (the
+        automated review of PR #1577, 2026-12-22): the tile's key names the countries its roofs are asked in."""
+        def key(lat, lon, versions):
+            return lr.tile_versions(versions, geodesy.EnuFrame(lat, lon), (0.0, 0.0, 256.0, 256.0))
+        ns = {c.key: lr.namespace(c) for c in lr.SOURCES}
+
+        def versions(ee):
+            return {"pipeline": 1, "lod2": ",".join(f"{v}@{ee if k == 'ee' else BUILT}" for k, v in ns.items())}
+        old, new = versions("none"), versions("2026-12-08")
+        tallinn, stuttgart, basel, baltimore = (59.43, 24.75), (48.78, 9.18), (47.56, 7.59), (39.29, -76.61)
+        self.assertEqual(key(*tallinn, new), {"pipeline": 1, "lod2": f"{ns['ee']}@2026-12-08"})
+        self.assertNotEqual(key(*tallinn, new), key(*tallinn, old))
+        self.assertEqual(key(*stuttgart, new), {"pipeline": 1, "lod2": f"{ns['de']}@{BUILT}"})
+        self.assertEqual(key(*stuttgart, new), key(*stuttgart, old))
+        self.assertEqual(key(*basel, new)["lod2"], f"{ns['de']}@{BUILT},{ns['ch']}@{BUILT}")
+        self.assertEqual(key(*baltimore, new), {"pipeline": 1})
+        self.assertEqual(key(*stuttgart, {"lod2": "off"}), {"lod2": "off"})
+        self.assertEqual(key(*stuttgart, {"lod2": "local:" + ",".join(ns.values())}), {"lod2": "local:" + ns["de"]})
+        for v in (None, "v", (), {"pipeline": 1}):          # (no map data, or a tile without buildings)
+            self.assertEqual(key(*stuttgart, v), v)
+
+    def test_every_building_tile_key_goes_through_tile_versions(self):
+        """The near, far and skyline tiles alike: a key made of the building versions without it is the world's."""
+        import re
+        import blockworker
+        with open(blockworker.__file__, encoding="utf-8") as fh:
+            src = fh.read()
+        asked = re.findall(r"(.{0,60})_md_versions\((?!\)|buildings)", src)
+        self.assertEqual(len(asked), 5)
+        for before in asked:
+            self.assertTrue(before.endswith("lod2roofs.tile_versions("), before)
+
+    def test_a_key_names_every_country_its_tile_reads(self):
+        """No tile reads a country's shards that its key leaves out: tiles across each box's edges."""
+        got = []
+        src = lr.Source(None, None)
+        src.shard = lambda x, y, ns: got.append(ns) or {}
+        v = {"lod2": ",".join(f"{lr.namespace(c)}@{BUILT}" for c in lr.SOURCES)}
+        box = (0.0, 0.0, 256.0, 256.0)
+        read = 0
+        for c in lr.SOURCES:
+            s, w, n, e = c.box
+            for lat, lon in ((s, (w + e) / 2), (n, (w + e) / 2), ((s + n) / 2, w), ((s + n) / 2, e)):
+                for d in (-0.004, -0.0024, -0.001, 0.0, 0.001):
+                    got.clear()
+                    frame = geodesy.EnuFrame(lat + d, lon + d)
+                    src.tile(frame, *box)
+                    named = {p.split("@")[0] for p in lr.tile_versions(v, frame, box).get("lod2", "").split(",")}
+                    self.assertLessEqual(set(got), named)
+                    read += bool(got)
+        self.assertGreater(read, 20)
+
     def test_a_revision_not_published_yet_builds_no_roofs_under_the_final_key(self):
         """A server started before its revision is on the site: its manifest is a 404, so the run reads no shards of
         it (none asked, none kept) and the building tiles are keyed "@none"; the first run after the publication keys

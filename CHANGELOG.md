@@ -5,7 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Changed
-- Measured roofs in Germany and Vienna: the ridge of a pitched roof should now run the way the survey measured it, instead of always along the building's long side, so houses whose gable faces the street should no longer have their roof turned by 90 degrees. A roof direction set in OpenStreetMap still wins, and a building whose measured parts disagree keeps the old rule. This needs the new roof data to be published; after that, buildings in places you visited before should be rebuilt once. Looked at in a game with locally built data for one small area in Baden-Württemberg only (GitHub #1577).
+- Measured roofs in Germany, Switzerland, Liechtenstein, Estonia and Vienna: the ridge of a pitched roof should now run the way the survey measured it, instead of always along the building's long side, so houses whose gable faces the street should no longer have their roof turned by 90 degrees. A roof direction set in OpenStreetMap still wins, and a building whose measured parts disagree keeps the old rule. This needs the new roof data to be published; after that, buildings there in places you visited before should be rebuilt once. Looked at in a game with locally built data for one small area in Baden-Württemberg only (GitHub #1577).
 
 ## 1.11.6 beta (2026-12-21)
 

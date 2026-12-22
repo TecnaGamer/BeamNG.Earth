@@ -79,6 +79,10 @@ SHAPES = {1000: "flat", 2100: "skillion", 2200: "skillion", 3100: "gabled", 3200
           4000: "pyramidal"}
 
 
+TILE_MARGIN_M = 100.0       # m round a tile's box its measured roofs are read from (Source.tile)
+KEY_MARGIN_M = 50.0         # m more for its key (tile_versions): a geotile's content reaches a little past its box
+
+
 def namespace(c):
     """A country's shards of the revision this code reads: its folder on the site, in the cache and in a local folder
     ("lod2/r2")."""
@@ -97,6 +101,32 @@ def identity(md):
     if getattr(src, "local", None):
         return "local:" + ",".join(namespace(c) for c in SOURCES)
     return ",".join(f"{namespace(c)}@{src.build(namespace(c)) or 'none'}" for c in SOURCES)
+
+
+def tile_versions(versions, frame, box):
+    """The map data's versions (MapData.versions(buildings=True)) as a building tile with the frame-local box (x0, y0,
+    x1, y1) is keyed: its "lod2" (identity) with the countries whose box the tile's roofs are asked in (Source.tile)
+    alone, none of it away from all of them. A new build of Estonia's shards built the building tiles of the whole
+    world again (the automated review of PR #1577, 2026-12-22). Both sides of the geotile key go through here
+    (blockworker._geo_content_key: a road process's and the server's). Versions without "lod2", or none: as they are."""
+    if not isinstance(versions, dict) or "lod2" not in versions:
+        return versions
+    s, w, n, e = _reach(frame, *box[:4], TILE_MARGIN_M + KEY_MARGIN_M)
+    near = [c for c in SOURCES if tiles_over(s, w, n, e, c.box)]
+    out = {k: v for k, v in versions.items() if k != "lod2"}
+    if near:
+        ident = versions["lod2"]
+        head, names = ("local:", ident[len("local:"):]) if ident.startswith("local:") else ("", ident)
+        mine = {namespace(c) for c in near}
+        out["lod2"] = ident if ident == "off" else head + ",".join(p for p in names.split(",") if p.split("@")[0] in mine)
+    return out
+
+
+def _reach(frame, x0, y0, x1, y1, m):
+    """(south, west, north, east) of a frame-local box grown by m metres."""
+    lats, lons, _ = frame.enu_to_geodetic(np.array([x0 - m, x1 + m, x0 - m, x1 + m]),
+                                          np.array([y0 - m, y0 - m, y1 + m, y1 + m]), 0.0)
+    return float(np.min(lats)), float(np.min(lons)), float(np.max(lats)), float(np.max(lons))
 
 
 def tile_of(lat, lon, zoom=ZOOM):
@@ -274,10 +304,8 @@ class Source:
         nothing."""
         if not ON:
             return None
-        m = 100.0
-        lats, lons, _ = frame.enu_to_geodetic(np.array([x0 - m, x1 + m, x0 - m, x1 + m]),
-                                              np.array([y0 - m, y0 - m, y1 + m, y1 + m]), 0.0)
-        s, w, n, e = float(np.min(lats)), float(np.min(lons)), float(np.max(lats)), float(np.max(lons))
+        m = TILE_MARGIN_M
+        s, w, n, e = _reach(frame, x0, y0, x1, y1, m)
         shards = [self.shard(x, y, namespace(c)) for c in SOURCES for x, y in tiles_over(s, w, n, e, c.box)]
         shards = [sh for sh in shards if sh]
         if not shards:
