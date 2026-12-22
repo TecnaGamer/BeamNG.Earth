@@ -512,6 +512,34 @@ do
   local okR, whyR = core.restartServer()
   T.check(okR == false and whyR:find('not started by the BeamNG.Earth app', 1, true), 'a server without a supervisor: no restart')
   T.check(core.restartState(mine, order).restartable == false, '... and no button')
+  -- A server without a supervisor can also report a profile mismatch. Its instructions take priority.
+  local original, notice = rawget(_G, 'guihooks'), nil
+  guihooks = { trigger = function(event, data)
+    if event == 'Message' and data.category == 'bngEarthUserDir' then notice = data.msg end
+  end }
+  local profile = '/games/BeamNG drive/current'
+  local function mismatch(saved)
+    notice = nil
+    serverSend({ type = 'user_dir_mismatch', server = '/elsewhere', game = profile, saved = saved })
+    frames(3)
+    return core.restartState(mine, order)
+  end
+  local count = #received('server_restart')
+  local panel = mismatch(false)
+  local allowed, reason = core.restartServer()
+  T.check(notice and notice:find('--user-dir', 1, true) and notice:find(profile, 1, true)
+    and not notice:find("it will use", 1, true), 'unsaved folder: show the profile and the required launcher argument')
+  T.check(not panel.restartable and panel.relaunch == notice and not allowed and reason == notice,
+    'unsaved folder: the restart panel and refusal give the same instruction')
+  local function checkAutomatic(saved)
+    panel = mismatch(saved)
+    T.check(panel.relaunch == core.RELAUNCH_TEXT and notice and notice:find("it will use", 1, true)
+      and not notice:find('--user-dir', 1, true), 'saved or legacy folder: retain the automatic correction notice')
+  end
+  checkAutomatic(true)
+  checkAutomatic(nil)
+  T.check(#received('server_restart') == count, 'folder mismatch: no restart sent')
+  guihooks = original
   roadsM.readyAround = readyAround0
   readFile = readFile0
 end
