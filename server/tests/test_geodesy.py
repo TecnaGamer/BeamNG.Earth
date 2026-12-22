@@ -9,6 +9,18 @@ import geodesy as g  # noqa: E402
 
 
 class GeodesyTest(unittest.TestCase):
+    def test_single_points_match_broadcast_views_bit_for_bit(self):
+        frame = g.EnuFrame(45.25, 179.9, 3.25)
+        x = np.array([90., 0., -0., -30.5])[::-1, None]
+        y = np.array([-180., 180., 0.])[None, :]
+        for fn in (frame.enu_to_ecef, frame.ecef_to_enu, frame.geodetic_to_enu, frame.enu_to_geodetic):
+            arrays = fn(x, y, 0.)
+            for i, j in np.ndindex(4, 3):
+                point = fn(float(x[i, 0]), float(y[0, j]), 0.)
+                for coord, values in zip(point, arrays):
+                    self.assertIs(type(coord), np.float64)
+                    self.assertEqual(coord.tobytes(), values[i, j].tobytes())
+
     def test_wgs84_segment_lengths_for_linear_references(self):
         ring = np.array([[0., 0.], [1., 0.], [1., 1.]])
         lengths = g.segment_lengths(ring)
