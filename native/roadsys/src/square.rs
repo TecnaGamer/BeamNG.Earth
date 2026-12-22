@@ -25,7 +25,8 @@ use crate::prof;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub const SQ_FORMAT: u64 = 7;    // 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
+pub const SQ_FORMAT: u64 = 9;    // 9: QP 13, endpoints on mapped vertices; 8: crossing face holds
+// 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
 pub const SQUARE_M: f64 = 2000.0;
 pub const BAND_M: f64 = 250.0;
 pub const MARGIN_M: f64 = 850.0;
@@ -387,7 +388,7 @@ pub struct SqStroke {
     pub tq: Vec<[TunEnd; 2]>,               // (694, tq257) with the record: per tunnel range (sup order) its two ends' questions
     pub tpts: Vec<[P2; 2]>,                 // (695, tq259) with the record: per tunnel range its two mapped end points, exact (the net line's, not the knots' chord): tunnel_mouths' owner point
     pub hand_m: f64,                        // (M3) m from those over which the ground goes back to the plans' own
-    pub floors: Vec<f64>,                   // (M3) stations of the floors it is the upper road of (chain_heights' holds)
+    pub floors: Vec<f64>,                   // deck stations to hold during end matching (both decks at a stacked crossing)
     pub tun: Vec<crate::tunnel::Run>,       // (T1, BNE_ROADSYS_TUNNELS) its tunnel record: covered runs (tunnel.rs)
 }
 
@@ -696,8 +697,8 @@ impl Square {
         best
     }
 
-    /// (M3) The floors it holds over other roads inside a box: (point, its map feature) of every station where a stroke
-    /// of it is the upper road of a crossing, in stroke order.
+    /// Crossing holds inside a box, on the owning map feature. At a shared part boundary both sides
+    /// must keep the station: each is sampled and matched independently by the deck builder.
     pub fn floor_points(&self, b: [f64; 4]) -> Vec<(P2, String)> {
         let mut out = Vec::new();
         for st in &self.strokes {
@@ -711,7 +712,9 @@ impl Square {
                 let u = if l > 0.0 { clampf((x - st.s[k]) / l, 0.0, 1.0) } else { 0.0 };
                 let p = lerp(st.pts[k], st.pts[k + 1], u);
                 if p[0] < b[0] || p[0] > b[2] || p[1] < b[1] || p[1] > b[3] { continue; }
-                if let Some(f) = st.feature_at(x) { out.push((p, f.to_string())); }
+                for (a, b, f) in &st.feats {
+                    if x >= *a - 1e-6 && x <= *b + 1e-6 { out.push((p, f.clone())); }
+                }
             }
         }
         out
@@ -1252,12 +1255,22 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
             if deck_there { ss.hand.push(if start { 0.0 } else { len }); }
         }
         for c in &net.crossings {
-            let (sa_, sb_) = (if c.a == si { Some(c.sa) } else { None }, if c.b == si { Some(c.sb) } else { None });
-            for x in [sa_, sb_].into_iter().flatten() { if c.upper == si { ss.hand.push(x); ss.floors.push(x); } else { ss.lows.push(x); } }
+            let (up, us, lo, ls) = if c.upper == c.a { (c.a, c.sa, c.b, c.sb) } else { (c.b, c.sb, c.a, c.sa) };
+            if lo == si { ss.lows.push(ls); }
+            if up == si { ss.hand.push(us); }
+            let Some(range) = prof::held_face(&net, c, si) else { continue };
+            ss.floors.push(if up == si { us } else { ls });
+            if c.along { continue; }
+            // A skewed face can extend onto another part of the same stroke.
+            for p in &st.parts {
+                let (a, b) = (p.s0.max(range.0), p.s1.min(range.1));
+                if a <= b { ss.floors.extend([a, b]); }
+            }
         }
         // (M5) its floors over railway lines: held too (a deck end dropped onto its approach stops there)
         for r in net.rail_floors.iter().filter(|r| r.si == si) { ss.hand.push(r.s); ss.floors.push(r.s); }
         ss.floors.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        ss.floors.dedup();
         ss.hand.sort_by(|a, b| a.partial_cmp(b).unwrap());
         ss.lows.sort_by(|a, b| a.partial_cmp(b).unwrap());
         ss.hand_m = clampf(0.5 * reach, HAND_MIN_M, HAND_MAX_M);
@@ -1687,8 +1700,7 @@ mod tests {
     /// (M3) A floor takes the structure's drawn depth (+ LEVEL_MARGIN_M) and today's headroom.
     #[test]
     fn a_floor_is_the_lower_roads_clearance_and_the_decks_depth() {
-        // (M5) by the lower road's class (a US secondary: 4.5 m), its maxheight sign where it has one (3.8 m + 0.25 m),
-        // a footway's 2.5 m
+        // A sign changes only the part of the road it applies to.
         let floor = |cls: &str, maxh: Vec<(f64, f64, f64)>| {
             let mut m = seg("m|0", &[[-300.0, 0.0], [300.0, 0.0]], 1, 1, 100.0, &[], Some((1.0 / 3.0, 2.0 / 3.0)));
             m.depth = 1.2;
@@ -1701,11 +1713,14 @@ mod tests {
             n.crossings.iter().find(|c| !c.along).expect("a crossing").floor
         };
         let d = 1.2 + net::LEVEL_MARGIN_M;
-        assert!(absf(floor("secondary", vec![]) - (4.5 + d)) < 1e-9);
+        for cls in ["motorway", "trunk_link", "secondary", "residential"] {
+            assert!(absf(floor(cls, vec![]) - (6.15 + d)) < 1e-9);
+        }
         assert!(absf(floor("secondary", vec![(0.45, 0.55, 3.8)]) - (3.8 + net::SIGN_MARGIN_M + d)) < 1e-9);
-        assert!(absf(floor("secondary", vec![(0.0, 0.1, 3.8)]) - (4.5 + d)) < 1e-9, "a sign elsewhere on the road");
+        assert!(absf(floor("secondary", vec![(0.0, 0.1, 3.8)]) - (6.15 + d)) < 1e-9, "a sign elsewhere on the road");
         assert!(absf(floor("footway", vec![]) - (2.5 + d)) < 1e-9);
-        assert!(absf(floor("motorway", vec![]) - (4.9 + d)) < 1e-9);
+        assert!(absf(floor("track", vec![]) - (4.0 + d)) < 1e-9);
+        assert!(absf(floor("service", vec![]) - (4.0 + d)) < 1e-9);
     }
 
     #[test]

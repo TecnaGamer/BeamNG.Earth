@@ -84,6 +84,72 @@ class GradeGuardTest(unittest.TestCase):
             bend = np.abs(p.z[20:] - 2 * p.z[10:-10] + p.z[:-20]) / 20.0
             self.assertLessEqual(float(bend.max()), 0.042)
 
+    def test_posted_speed_eases_the_same_joint_over_a_longer_run(self):
+        def approach(kmh):
+            x = np.arange(0., 501., 2.)
+            main = grading.Plan(np.stack([-x, 0 * x], 1), 6. + 0 * x, 5, abut=(True, False))
+            road = grading.Plan(np.stack([x, 0 * x], 1), 0 * x, 5)
+            sp = spec("secondary")._replace(kmh=kmh)
+            grading.grade_guard([main, road], [sp, sp], [0 * x, 0 * x])
+            self.assertAlmostEqual(main.z[0], 6.)
+            self.assertAlmostEqual(road.z[0], main.z[0])
+            self.assertAlmostEqual(road.z[-1], 0.)
+            return road
+
+        slow, fast, unsigned = approach(40.), approach(120.), approach(None)
+        self.assertGreater(grade(slow), 0.07)
+        self.assertAlmostEqual(grade(unsigned), grade(slow))
+        self.assertLessEqual(grade(fast), 0.04)
+        self.assertLessEqual(np.max(np.abs(np.diff(fast.z, 2))) / 4. * (120. / 3.6) ** 2, 0.301)
+
+    def test_fast_ordinary_road_spreads_a_local_rise(self):
+        x = np.arange(0., 201., 2.)
+        rise = 0.08 * np.clip(x - 96., 0., 8.)
+        def road(kmh):
+            p = grading.Plan(np.stack([x, 0 * x], 1), rise.copy(), 5)
+            grading.grade_guard([p], [spec("primary")._replace(kmh=kmh)], [rise])
+            np.testing.assert_array_equal(p.z[[0, -1]], rise[[0, -1]])
+            return p
+        self.assertAlmostEqual(grade(road(None)), 0.08)
+        self.assertAlmostEqual(grade(road(50.)), 0.08)
+        fast = road(120.)
+        self.assertLessEqual(grade(fast), 0.041)
+        self.assertTrue(np.all(np.diff(fast.z) >= -1e-8))
+        self.assertLessEqual(np.max(np.abs(np.diff(fast.z, 2))) / 4. * (120. / 3.6) ** 2, 0.301)
+
+    def test_short_uphill_approach_to_a_portal_is_not_a_natural_pass(self):
+        x = np.arange(0., 21., 4.)
+        for reverse in (False, True):
+            for kmh, limit in ((None, .06), (100., .05), (120., .04)):
+                with self.subTest(reverse=reverse, kmh=kmh):
+                    z = 60. + .3 * (x[::-1] if reverse else x)
+                    p = grading.Plan(np.c_[x, x * 0.], z.copy(), 7, abut=(not reverse, reverse))
+                    grading.grade_guard([p], [spec("motorway")._replace(kmh=kmh)], [z])
+                    self.assertAlmostEqual(p.z[-1 if reverse else 0], 60.)
+                    self.assertAlmostEqual(p.z[0 if reverse else -1], 60. + 20. * limit)
+                    self.assertLessEqual(grade(p), limit + 1e-8)
+
+    def test_short_pinned_piece_reports_the_excess_without_moving_either_deck(self):
+        z = np.array([0., 1.2])
+        p = grading.Plan(np.array([[0., 0.], [5., 0.]]), z.copy(), 5, abut=(True, True))
+        stats = grading.grade_guard([p], [spec("trunk")._replace(kmh=120.)], [np.zeros(2)])
+        np.testing.assert_array_equal(p.z, z)
+        self.assertEqual(stats[4], 1)
+        self.assertAlmostEqual(stats[5], 1.)
+
+    def test_high_speed_does_not_flatten_a_pass_or_raise_an_underpass(self):
+        x = np.arange(0., 501., 2.)
+        sp = spec("trunk")._replace(kmh=120.)
+        climb = 0.12 * x
+        z = grading.Plan(np.stack([x, 0 * x], 1), climb.copy(), 5)
+        grading.grade_guard([z], [sp], [climb])
+        np.testing.assert_allclose(z.z, climb)
+        dip = -6. * np.maximum(0., 1. - np.abs(x - 250.) / 80.)
+        z = grading.Plan(np.stack([x, 0 * x], 1), dip.copy(), 5)
+        stats = grading.grade_guard([z], [sp], [0 * x])
+        self.assertAlmostEqual(z.z[125], -6.)
+        self.assertGreater(stats[4], 0, "protected ramp still exceeds the speed target")
+
     def test_the_datas_own_step_at_a_node_stays(self):
         """Perm, #414: 8 m apart in the natural heights: bad data, not a step the passes made."""
         x = np.arange(0, 200, 2.0)

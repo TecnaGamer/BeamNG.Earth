@@ -361,6 +361,15 @@ impl<'a> Layer<'a> {
         }
     }
 
+    /// The mapped limit, not a class's design speed. A whole bridge or bore need not have a ground spec.
+    fn speed_kmh(&self, i: usize) -> Option<f64> {
+        if self.has_k[i] && self.kv[i].is_finite() && self.kv[i] > 0.0 {
+            Some(self.kv[i])
+        } else {
+            self.osm_ms[i].is_finite().then_some(self.osm_ms[i])
+        }
+    }
+
     fn dir(&self, i: usize) -> i64 {
         if !self.has_ow[i] { 0 } else if self.owv[i] < 0.0 { -1 } else { 1 }
     }
@@ -1107,15 +1116,12 @@ impl RoadRules {
                 rule_w = Some(self.link_width(ln.filter(|&v| v != 0).unwrap_or(if ow { 1 } else { 2 })));
             }
             let dir = l.dir(i);
-            let mut kmh = if l.has_k[i] && l.kv[i] > 0.0 { Some(l.kv[i]) } else { None };
+            let kmh = l.speed_kmh(i);
             let mut gap = None;
             if let Some(nc) = l.ncon.as_ref() {
                 if nc[i] >= 2 && !l.lens[i].is_nan() {
                     gap = Some(l.lens[i] / ((nc[i] - 1) as f64));
                 }
-            }
-            if kmh.is_none() && l.osm_ms[i].is_finite() {
-                kmh = Some(l.osm_ms[i]);
             }
             if urban_fn.is_some() && l.built(kind) {
                 let (a, b) = l.all_pts(i);
@@ -1349,6 +1355,7 @@ impl RoadRules {
         swedish(&l, self, &prm, &mut out, true);
         for i in 0..n {
             let Some(sp) = out[i].as_mut() else { continue };
+            sp.kmh = l.speed_kmh(i);
             let gm = gmed[i];
             if gm.is_nan() {
                 continue;

@@ -124,133 +124,190 @@ impl Plans {
     }
 }
 
-/// grading.weld_continuations: one road planned in pieces meets itself at the higher end's height at each shared end,
-/// eased over taper m along the lower piece. Plans (xy, off, z); abut (plans, 2): an end that is a bridge abutment
-/// (left alone); rank (plans,): grade_rank (below 0: none). Returns (z, changed per plan).
+/// grading.weld_continuations: common heights at shared ends, common grades only on through pairs.
+/// Use the same road identity, rank, flags and continuation angle as the batched merge.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn plan_weld<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
                       z: PyReadonlyArray1<'py, f64>, abut: PyReadonlyArray2<'py, bool>, rank: PyReadonlyArray1<'py, i64>,
-                      join_m: f64, max_step: f64, taper: f64)
+                      rid: PyReadonlyArray1<'py, i64>, flags: PyReadonlyArray1<'py, u8>,
+                      join_m: f64, max_step: f64, taper: f64, cont_cos_min: f64)
                       -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>)> {
     let p = Plans::read(&xy, &off, &z, "plan_weld")?;
     let n = p.n();
     let (abut, rank) = (abut.as_array(), rank.as_array());
-    if abut.nrows() != n || abut.ncols() != 2 || rank.len() != n {
+    let (rid, flags) = (rid.as_array(), flags.as_array());
+    if abut.nrows() != n || abut.ncols() != 2 || rank.len() != n || rid.len() != n || flags.len() != n {
         return Err(PyValueError::new_err("plan_weld: mismatched plan arrays"));
     }
     let abut: Vec<[bool; 2]> = (0..n).map(|j| [abut[[j, 0]], abut[[j, 1]]]).collect();
     let rank: Vec<i64> = rank.iter().copied().collect();
-    let got = py.detach(|| weld_core(&p, &abut, &rank, join_m, max_step, taper)).map_err(PyValueError::new_err)?;
+    let (rid, flags) = (rid.to_vec(), flags.to_vec());
+    let got = py.detach(|| weld_core(&p, &abut, &rank, &rid, &flags, join_m, max_step, taper, cont_cos_min))
+        .map_err(PyValueError::new_err)?;
     Ok((got.0.into_pyarray(py), got.1.into_pyarray(py)))
 }
 
-/// plan_weld's work: (z, changed per plan).
-fn weld_core(p: &Plans, abut: &[[bool; 2]], rank: &[i64], join_m: f64, max_step: f64, taper: f64)
+struct WeldEnd {
+    plan: usize,
+    end: usize,
+    xy: [f64; 2],
+    z: f64,
+    cell: (i64, i64),
+    next: usize,
+    dir: [f64; 2],
+}
+
+#[derive(Clone, Copy, Default)]
+struct Ease {
+    step: f64,
+    slope: f64,
+    first: f64,
+    reach: f64,
+}
+
+impl Ease {
+    fn height(self, d: f64, taper: f64) -> f64 {
+        if self.step == 0.0 || d >= taper { return 0.0; }
+        let u = d / taper;
+        self.step * (1.0 - u * u * (3.0 - 2.0 * u))
+    }
+
+    fn bend(self, d: f64) -> f64 {
+        if self.slope == 0.0 || d >= self.reach { return 0.0; }
+        // Exactly the common secant at the first distinct vertex. Zero value and
+        // derivative where the adjustment runs out, even with irregular sampling.
+        let w = (self.reach - d) / (self.reach - self.first);
+        self.slope * d * w * w
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn weld_core(p: &Plans, abut: &[[bool; 2]], rank: &[i64], rid: &[i64], flags: &[u8],
+             join_m: f64, max_step: f64, taper: f64, cont_cos_min: f64)
              -> Result<(Vec<f64>, Vec<bool>), String> {
     let n = p.n();
-    {
-        // (i, e, end point, end height) of every plan end that is no abutment
-        let mut ends: Vec<(usize, usize, [f64; 2], f64)> = Vec::new();
-        for i in 0..n {
-            let (q, zz) = (p.xy(i), p.z(i));
-            if q.len() < 2 {
-                continue;
-            }
-            for e in 0..2 {
-                if abut[i][e] {
-                    continue;
-                }
-                let k = if e == 0 { 0 } else { q.len() - 1 };
-                ends.push((i, e, q[k], zz[k]));
-            }
-        }
-        let cell = |q: [f64; 2]| -> Result<(i64, i64), String> {
-            let (fx, fy) = ((q[0] / join_m).floor(), (q[1] / join_m).floor());
+    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let mut ends = Vec::new();
+    for i in 0..n {
+        let q = p.xy(i);
+        if q.len() < 2 || rank[i] < 0 || flags[i] & crate::gradebins::OPEN_TUNNEL != 0 { continue; }
+        for e in 0..2 {
+            if abut[i][e] { continue; }
+            let at = |j| if e == 0 { j } else { q.len() - 1 - j };
+            let x = q[at(0)];
+            let (fx, fy) = ((x[0] / join_m).floor(), (x[1] / join_m).floor());
             if !fx.is_finite() || !fy.is_finite() {
                 return Err("plan_weld: a plan end off the grid (math.floor)".into());
             }
-            Ok((fx as i64, fy as i64))
-        };
-        let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-        for (a, end) in ends.iter().enumerate() {
-            grid.entry(cell(end.2)?).or_default().push(a);
+            let Some((j, dir)) = (1..q.len()).find_map(|k| {
+                let v = q[at(k)];
+                let (dx, dy) = (v[0] - x[0], v[1] - x[1]);
+                let d = dx.dhypot(dy);
+                (d > 1e-6).then(|| (at(k), [dx / d, dy / d]))
+            }) else { continue };
+            let cell = (fx as i64, fy as i64);
+            grid.entry(cell).or_default().push(ends.len());
+            ends.push(WeldEnd { plan: i, end: e, xy: x, z: p.z(i)[at(0)], cell, next: j, dir });
         }
-        let mut target: Vec<(usize, usize, f64)> = Vec::new();
-        for &(i, e, q, ze) in &ends {
-            if rank[i] < 0 {
-                continue;
-            }
-            let mut hi = ze;
-            let (gx, gy) = cell(q)?;
-            for cx in [gx - 1, gx, gx + 1] {
-                for cy in [gy - 1, gy, gy + 1] {
-                    if let Some(bs) = grid.get(&(cx, cy)) {
-                        for &b in bs {
-                            let (j, _f, q2, z2) = ends[b];
-                            if i == j || rank[j] != rank[i] {
-                                continue;
-                            }
-                            if (q[0] - q2[0]).dhypot(q[1] - q2[1]) > join_m || (z2 - ze).abs() > max_step {
-                                continue;
-                            }
-                            if z2 > hi {
-                                hi = z2;
-                            }
-                        }
-                    }
-                }
-            }
-            if hi > ze + 1e-6 {
-                target.push((i, e, hi));
-            }
-        }
-        let mut zout = p.z.clone();
-        let mut changed = vec![false; n];
-        if target.is_empty() {
-            return Ok((zout, changed));
-        }
-        // plan -> its vertices' added heights (summed in the targets' order) and which were touched
-        let mut add: HashMap<usize, (Vec<f64>, Vec<bool>)> = HashMap::new();
-        let mut arcs: HashMap<usize, Vec<f64>> = HashMap::new();
-        let mut delta: Vec<f64> = Vec::new();
-        for &(i, e, hi) in &target {
-            let zz = p.z(i);
-            let z_end = if e == 0 { zz[0] } else { zz[zz.len() - 1] };
-            let s = arcs.entry(i).or_insert_with(|| arc(p.xy(i)));
-            let last = s[s.len() - 1];
-            delta.clear();
-            let mut any = false;
-            for &sk in s.iter() {
-                let d = if e == 0 { sk } else { last - sk };
-                let u = clip(d / taper, 0.0, 1.0);
-                let w = 1.0 - u * u * (3.0 - 2.0 * u);
-                let dl = (hi - z_end) * w;
-                any |= dl.abs() > 1e-6;
-                delta.push(dl);
-            }
-            if !any {
-                continue;
-            }
-            let acc = add.entry(i).or_insert_with(|| (vec![0.0; zz.len()], vec![false; zz.len()]));
-            for (k, &dl) in delta.iter().enumerate() {
-                let big = dl.abs() > 1e-6;
-                acc.0[k] += if big { dl } else { 0.0 };
-                acc.1[k] |= big;
-            }
-        }
-        #[allow(clippy::iter_over_hash_type)] // hash order: each plan adds into its own vertices only (disjoint ranges)
-        for (i, (acc, hit)) in add {
-            let o = p.off[i];
-            for k in 0..acc.len() {
-                if hit[k] {
-                    zout[o + k] += acc[k];
-                }
-            }
-            changed[i] = true;
-        }
-        Ok((zout, changed))
     }
+
+    // Same node as PlanPack, or two pieces of the same feature split at a cell edge.
+    // At a fork require reciprocal best alignment. Do not select a branch by input order.
+    let mut near = vec![Vec::new(); ends.len()];
+    let mut best = vec![None; ends.len()];
+    for (a, end) in ends.iter().enumerate() {
+        let (i, x, (gx, gy)) = (end.plan, end.xy, end.cell);
+        let mut score = (false, f64::NEG_INFINITY);
+        for cx in [gx - 1, gx, gx + 1] {
+            for cy in [gy - 1, gy, gy + 1] {
+                let Some(bs) = grid.get(&(cx, cy)) else { continue };
+                for &b in bs {
+                    let (j, y, other) = (ends[b].plan, ends[b].xy, ends[b].dir);
+                    if i == j || rank[i] != rank[j] || (end.z - ends[b].z).abs() > max_step
+                        || (x[0] - y[0]).dhypot(x[1] - y[1]) > join_m { continue; }
+                    let same = rid[i] >= 0 && rid[i] == rid[j];
+                    let dot = end.dir[0] * other[0] + end.dir[1] * other[1];
+                    if !(same && dot <= cont_cos_min)
+                        && (round1_key(x[0]) != round1_key(y[0]) || round1_key(x[1]) != round1_key(y[1])) { continue; }
+                    near[a].push(b);
+                    if dot > cont_cos_min { continue; }
+                    let next = (same, -dot);
+                    if next > score { score = next; best[a] = Some(b); }
+                    else if next == score { best[a] = None; }
+                }
+            }
+        }
+    }
+    let through = |a: usize| best[a].filter(|&b| best[b] == Some(a));
+    let mut ease = vec![[Ease::default(); 2]; n];
+    let mut arcs = vec![Vec::new(); n];
+    let mut first = vec![[None; 2]; n];
+    for (a, end) in ends.iter().enumerate() {
+        let (i, e, z) = (end.plan, end.end, end.z);
+        if near[a].is_empty() { continue; }
+        // A high branch must not raise both pieces of the main road. If no pair
+        // continues through, keep the existing higher-end rule for the junction.
+        let mut high = z;
+        let mut main = if through(a).is_some() { z } else { f64::NEG_INFINITY };
+        for &b in &near[a] {
+            high = high.max(ends[b].z);
+            if through(b).is_some() { main = main.max(ends[b].z); }
+        }
+        let target = if main.is_finite() { main } else { high };
+        ease[i][e].step = target - z;
+        if through(a).is_some() { first[i][e] = Some(end.next); }
+        if (target != z || first[i][e].is_some()) && arcs[i].is_empty() { arcs[i] = arc(p.xy(i)); }
+    }
+
+    // Evaluate the neighbouring samples with BOTH end heights applied, without
+    // modifying the input. A two-point arm has no free sample; the other adapts.
+    let base = |i: usize, k: usize, ends: &[Ease; 2]| {
+        let s = &arcs[i];
+        let len = s[s.len() - 1];
+        let l = taper.min(len);
+        p.z(i)[k] + ends[0].height(s[k], l) + ends[1].height(len - s[k], l)
+    };
+    let side = |a: usize, ease: &[[Ease; 2]]| {
+        let end = &ends[a];
+        let (i, e, j) = (end.plan, end.end, end.next);
+        let s = &arcs[i];
+        let len = s[s.len() - 1];
+        let dist = |k: usize| if e == 0 { s[k] } else { len - s[k] };
+        let d = dist(j);
+        let mut reach = taper.min(len);
+        if let Some(far) = first[i][1 - e] {
+            // Do not change the first sample of a different through join.
+            reach = reach.min(dist(far));
+        }
+        let h = end.z + ease[i][e].step;
+        let dz = base(i, j, &ease[i]) - h;
+        (i, e, d, reach, dz)
+    };
+    for a in 0..ends.len() {
+        let Some(b) = through(a) else { continue };
+        if a >= b { continue; }
+        let (i, e, u, ru, du) = side(a, &ease);
+        let (j, f, v, rv, dv) = side(b, &ease);
+        if u <= 1e-6 || v <= 1e-6 { continue; }
+        let (gu, gv) = (du / u, dv / v);
+        if (gu + gv).abs() <= 1e-10 { continue; }
+        let g = if u >= ru { gu } else if v >= rv { -gv } else { (du - dv) / (u + v) };
+        if u < ru { ease[i][e] = Ease { slope: g - gu, first: u, reach: ru, ..ease[i][e] }; }
+        if v < rv { ease[j][f] = Ease { slope: -g - gv, first: v, reach: rv, ..ease[j][f] }; }
+    }
+    let mut zout = p.z.clone();
+    let mut changed = vec![false; n];
+    for i in 0..n {
+        let s = &arcs[i];
+        if s.is_empty() || ease[i].iter().all(|c| c.step == 0.0 && c.slope == 0.0) { continue; }
+        let len = s[s.len() - 1];
+        for (k, &d) in s.iter().enumerate() {
+            zout[p.off[i] + k] = base(i, k, &ease[i]) + ease[i][0].bend(d) + ease[i][1].bend(len - d);
+        }
+        changed[i] = true;
+    }
+    Ok((zout, changed))
 }
 
 /// A box grid over the plans' boxes for the point-in-box candidate queries (each box in every cell it covers, a box
@@ -1153,7 +1210,7 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
         let mut weld_err = None;
         let mut welded = vec![false; n];
         if weld {
-            match weld_core(&p, &inp.abut, &inp.rank, join_m, max_step, taper) {
+            match weld_core(&p, &inp.abut, &inp.rank, &inp.rid, &inp.steep, join_m, max_step, taper, cont_cos_min) {
                 Ok((zout, changed)) => {
                     p.z = zout;
                     for j in 0..n {

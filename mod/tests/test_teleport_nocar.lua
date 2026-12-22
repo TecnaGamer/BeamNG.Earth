@@ -7,6 +7,16 @@
 local dir = (arg[0]:match('^(.*)[/\\]') or '.')
 local T = dofile(dir .. '/testlib.lua')
 local S = dofile(dir .. '/stubs.lua')
+-- Let the collision rebuild timer see the same 50 ms frames as the teleport timeout.
+local frameNo = 0
+function hptimer()
+  local last = frameNo
+  return {stopAndReset = function()
+    local elapsed = (frameNo - last) * 50
+    last = frameNo
+    return elapsed
+  end}
+end
 require('beamngEarth/farfield').SPARE_MAX = 0
 local framing = require('beamngEarth/framing')
 local calls = S.calls
@@ -27,7 +37,6 @@ local freeCam = true
 commands = { isFreeCamera = function() return freeCam end }
 core_celestial = { setLocation = function() end }
 local cam = { pos = vec3(40, -30, 1500), fx = 1, fy = 0, fz = 0, lag = 0, queue = {}, puts = {} }
-local frameNo = 0
 core_camera = {
   getPositionXYZ = function() return cam.pos.x, cam.pos.y, cam.pos.z end,
   getForwardXYZ = function() return cam.fx, cam.fy, cam.fz end,
@@ -442,21 +451,62 @@ end
 freeCam = false
 puts0 = #cam.puts
 core.teleport(41.0, -106.0)
-answer(1500)
+answer(1500, { provisional = true, px = 100, py = 100 })
 commits = #received('commit_anchor')
 T.check(pumpUntil(function() return #received('commit_anchor') == commits + 1 end), 'commit (car camera)')
 T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed')
 T.check(#cam.puts == puts0, 'the car\'s own camera: not moved')
 
+-- The graded terrain has a gap below the bridge. Do not import it before the late deck can carry the car.
+do
+  local function refresh(name)
+    local m = terrainMsg(st.block.cx, st.block.cy, '/temp/beamngEarth/s1/' .. name .. '.png')
+    m.type, m.anchorId = 'terrain_refresh', st.anchorId
+    serverSend(m)
+    return m.heightmap
+  end
+  local temp, placements = st.blockMsg.heightmap, calls.safeTeleport
+  refresh('first')
+  frames(12)
+  T.check(st.blockMsg.heightmap == temp and st.deferredRefresh, 'bridge gap waits for the road tile under the car')
+  local latest = refresh('graded')
+  frames(12)
+  T.check(st.blockMsg.heightmap == temp, 'a newer refresh must not bypass the missing deck')
+  roadsMod.onTile({anchorId = st.anchorId, key = '0_0', n = 0, data = {chunks = {},
+    deck = {shape = '/temp/beamngEarth/s1/bridge.cdae', pos = {100, 100, 1500}},
+    colliders = {deck = {{95, 95, 1497.8, 105, 105, 1502}}}}}, st.anchorId)
+  T.check(pumpUntil(function() return st.blockMsg.heightmap == latest end, 150),
+    'the solid bridge releases the newest terrain without waiting for the timeout')
+  T.check(calls.safeTeleport == placements, 'switching to the bridge does not reset the car')
+
+  core.teleport(41.1, -106.1)
+  answer(1500, {provisional = true, px = 100, py = 100})
+  commits = #received('commit_anchor')
+  T.check(pumpUntil(function() return #received('commit_anchor') == commits + 1 and not st.placeFrames end),
+    'placed at an uncached location')
+  local offline = refresh('offline')
+  frames(12)
+  T.check(st.blockMsg.heightmap ~= offline, 'a previous anchor cannot release a new bridge gap')
+  T.check(pumpUntil(function() return st.blockMsg.heightmap == offline end, 450),
+    'a missing road tile cannot block a terrain update indefinitely')
+end
+
 -- 7. the car gone again (free camera): a teleport with no car moves the camera as in 1
 veh, freeCam = nil, true
 puts0 = #cam.puts
 core.teleport(42.0, -107.0)
-answer(1300)
+answer(1300, {provisional = true})
 commits = #received('commit_anchor')
 T.check(pumpUntil(function() return #received('commit_anchor') == commits + 1 end), 'commit (no car again)')
 T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed')
 T.check(#cam.puts == puts0 + 2, 'no car again: the camera moved at the commit and the placement')
+do
+  local m = terrainMsg(st.block.cx, st.block.cy, '/temp/beamngEarth/s1/camera.png')
+  m.type, m.anchorId = 'terrain_refresh', st.anchorId
+  serverSend(m)
+  T.check(pumpUntil(function() return st.blockMsg.heightmap == m.heightmap end, 20),
+    'no car: terrain refresh does not wait for collision')
+end
 
 -- 8. the level start's terrain fails to import (commitTeleport: no terrain in the answer): nothing is on its way and
 -- there is no ground, so Go must not stay greyed (another place may be asked)

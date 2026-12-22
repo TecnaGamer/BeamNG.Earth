@@ -4027,33 +4027,49 @@ function M.setHold(on) holdActive = on and true or false end
 -- Are the road tiles of anchor aid within r of (x, y) all in, their colliders (decks, tunnels, sidewalks, buildings)
 -- made and solid (made before the last collision rebuild)? Only what collides counts: the drawn road surface, building
 -- facades and wires come when they come (in Manhattan they kept a drop hold 20 s). Roads off: yes.
-function M.readyAround(aid, x, y, r)
+-- decksOnly: before cutting the ground under a teleport, wait for the deck or its collision pieces,
+-- not the skin or other colliders. A tile with no deck is ready as soon as its content arrives.
+function M.readyAround(aid, x, y, r, decksOnly)
   if not M.enabled then return true end
-  if anchorId ~= aid then return false end
-  local busy = {}
-  for _, q in ipairs(walkQ) do
-    if not q.renderOnly and q.what ~= 'road' and q.what ~= 'wire' then busy[q.key] = true end
+  if anchorId ~= aid or (M.geo and not anchorObj) then return false end
+  local busy
+  if not decksOnly then
+    busy = {}
+    for _, q in ipairs(walkQ) do
+      if not q.renderOnly and q.what ~= 'road' and q.what ~= 'wire' then busy[q.key] = true end
+    end
   end
-  local n = M.TILE_M
-  if M.geo then           -- (geotiles: those whose quads come within r, their skins this anchor's)
-    for _, k in ipairs(M.geoKeysNear(x, y, r)) do
-      local key = geoKey(k)
-      local t = tiles[key]
-      if not t or busy[key] or not t.skin or t.skin.anchor ~= aid then return false end
-      for what in pairs(t.colWant or {}) do
-        if not t[what] or ((t.colAt and t.colAt[what]) or math.huge) >= lastReloadAt then return false end
+  local function ready(key)
+    local t = tiles[key]
+    if not t or t.ghost then return false end
+    if decksOnly then
+      if t.orphan then return false end
+      for what in pairs(t.colWant) do
+        if (what == 'deck' or M.DECK_PIECE_SET[what]) and not t[what] then return false end
       end
+      -- The import and rebuild can share a clock tick. The pending list distinguishes them.
+      for _, c in ipairs(newColliders) do
+        local q = c[2]
+        if q.tile == t and (q.what == 'deck' or M.DECK_PIECE_SET[q.what]) then return false end
+      end
+      return true
+    end
+    if busy[key] or (M.geo and (not t.skin or t.skin.anchor ~= aid)) then return false end
+    for what in pairs(t.colWant or {}) do
+      if not t[what] or ((t.colAt and t.colAt[what]) or math.huge) >= lastReloadAt then return false end
     end
     return true
   end
+  if M.geo then
+    for _, k in ipairs(M.geoKeysNear(x, y, r)) do
+      if not ready(geoKey(k)) then return false end
+    end
+    return true
+  end
+  local n = M.TILE_M
   for gx = math.floor((x - r) / n), math.floor((x + r) / n) do
     for gy = math.floor((y - r) / n), math.floor((y + r) / n) do
-      local key = tileKey(aid, gx .. '_' .. gy)
-      local t = tiles[key]
-      if not t or t.ghost or busy[key] then return false end
-      for what in pairs(t.colWant or {}) do
-        if not t[what] or ((t.colAt and t.colAt[what]) or math.huge) >= lastReloadAt then return false end
-      end
+      if not ready(tileKey(aid, gx .. '_' .. gy)) then return false end
     end
   end
   return true

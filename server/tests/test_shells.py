@@ -219,6 +219,13 @@ class Close(unittest.TestCase):
         P3, T3, _, _ = shells.close(P2, T2, open_tris=mask)
         self.assertEqual(len(T3), len(T2))
 
+    def test_tunnel_bottom_on_a_grade_is_still_sunk(self):
+        P, T = box_without(("bottom",))
+        P[:, 2] += 0.08 * P[:, 0]
+        P2, T2, _, _ = shells.close(P, T, mouths=False)
+        self.assertEqual(shells.open_loops(P2, T2), [])
+        self.assertAlmostEqual(P2[:, 2].min(), -shells.SINK_M)
+
     def test_tunnel_mouths_left_open(self):
         P, T = box_without(("e", "w"))
         P2, T2, _, _ = shells.close(P, T, mouths=False)

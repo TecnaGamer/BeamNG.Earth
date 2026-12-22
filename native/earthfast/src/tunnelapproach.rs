@@ -245,6 +245,90 @@ pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, 
     Some((t, w, lo, up, old))
 }
 
+type RoadEnds = ([bool; 2], f64); // abutments and the carriageway half-width
+type Runout = (Vec<[f64; 2]>, Vec<RoadEnds>);
+
+/// At a short dry underpass the first junction can be closer than the normal hand-back
+/// blend. Restoring the old junction level there undoes the solve (metres in one road
+/// sample). Carry the cut along the actual arms instead, ending at their original grade.
+/// An intersection in plan is not a link: only common ground ends at the same level join.
+#[allow(clippy::too_many_arguments)]
+fn carry_cut(xy: &[f64], old: &[f64], starts: &[usize], roads: &[RoadEnds],
+             z: &mut [f64], moved: &mut [bool], origin: [f64; 2], next: [f64; 2],
+             level: f64, next_z: f64, limits: [f64; 2]) {
+    const JOIN: f64 = 0.5;
+    let [class, kmh] = limits;
+    let grade = roadsys::prof::grade_for_speed(class, kmh);
+    let span = dist(origin, next);
+    if grade <= 0. || span < 1e-6 { return; }
+    let initial = ((next_z - level) / span).clamp(-grade, grade);
+    let curve = roadsys::prof::comfort_curvature(kmh).min(0.008);
+    let run = (grade - initial) / curve;
+    let at = |i: usize| [xy[2 * i], xy[2 * i + 1]];
+    let vertex = |p: usize, side: usize| if side == 0 { starts[p] } else { starts[p + 1] - 1 };
+    let mut queue = std::collections::VecDeque::new();
+    for p in 0..moved.len() {
+        if starts[p + 1] < starts[p] + 2 { continue; }
+        for side in 0..2 {
+            let i = vertex(p, side);
+            let a = at(i);
+            if dist(a, origin) > JOIN || old[i] <= level { continue; }
+            let b = at(if side == 0 { i + 1 } else { i - 1 });
+            let dot = (b[0] - a[0]) * (next[0] - origin[0]) + (b[1] - a[1]) * (next[1] - origin[1]);
+            if !roads[p].0[side] && dot > 0.85 * span * dist(a, b) { queue.push_back((p, side, 0., 0., false)); }
+        }
+    }
+    if queue.is_empty() { return; }
+    let mut visited = vec![[f64::INFINITY; 2]; moved.len()];
+    let mut arms = Vec::new();
+    while let Some((p, side, base, flat, crossed)) = queue.pop_front() {
+        if base >= visited[p][side] { continue; }
+        visited[p][side] = base;
+        let mut i = vertex(p, side);
+        let last = vertex(p, 1 - side);
+        arms.clear();
+        if !roads[p].0[1 - side] {
+            for q in 0..moved.len() {
+                if q == p || starts[q + 1] < starts[q] + 2 { continue; }
+                for end in 0..2 {
+                    let j = vertex(q, end);
+                    if !roads[q].0[end] && (old[j] - old[last]).abs() <= 0.3 && dist(at(last), at(j)) <= JOIN {
+                        arms.push((q, end));
+                    }
+                }
+            }
+        }
+        // At the first fork the main road holds its height across its full width.
+        // Climbing right to the node left half a metre to climb at the painted
+        // edge. Give every arm the same short level table. A tile cut has just
+        // one continuation and consumes none of the available run.
+        let table = if !crossed && arms.len() > 1 {
+            arms.iter().map(|&(q, _)| roads[q].1).fold(roads[p].1, f64::max)
+        } else { 0. };
+        let mut travelled = 0.;
+        loop {
+            if i == last && roads[p].0[1 - side] { break; }
+            let remaining = if table > 0. { (table - dist(at(i), at(last))).max(0.) } else { 0. };
+            let s = base + (travelled - flat - remaining).max(0.);
+            let u = s.min(run);
+            let cap = level + (initial + 0.5 * curve * u) * u + grade * (s - u);
+            if s > 0. && cap >= old[i] { break; }
+            if cap < z[i] { z[i] = cap; moved[p] = true; }
+            if i == last {
+                for &(q, end) in &arms {
+                    if s < visited[q][end] {
+                        queue.push_back((q, end, s, table.max(flat - travelled), crossed || table > 0.));
+                    }
+                }
+                break;
+            }
+            let j = if side == 0 { i + 1 } else { i - 1 };
+            travelled += dist(at(i), at(j));
+            i = j;
+        }
+    }
+}
+
 /// The grading plans handed the solved approaches: each approach a line from its portal outward (axy flat [x0, y0,
 /// ...], az its solved heights in the plans' datum, ad the solved height less the road's own there (the cut, <= 0),
 /// astarts m + 1 offsets). A plan's vertex within join_m of an approach's line, the plan running within cos_par of it
@@ -261,7 +345,8 @@ pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, 
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], az: &[f64], ad: &[f64],
-                      astarts: &[usize], join_m: f64, cos_par: f64, blend_m: f64, wide_m: f64)
+                      astarts: &[usize], join_m: f64, cos_par: f64, blend_m: f64, wide_m: f64,
+                      runout: Option<&Runout>)
                       -> (Vec<f64>, Vec<bool>, Vec<f64>) {
     let np_ = pz.len();
     let nplan = pstarts.len().saturating_sub(1);
@@ -353,6 +438,13 @@ pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], a
                     out[j] = nz;
                     *mv = true;
                 }
+            }
+        }
+    }
+    if let Some((limits, protected)) = runout {
+        for (ap, &lim) in aps.iter().zip(limits) {
+            if lim[0] > 0. && ap.l.len() >= 2 && ap.d[0] < 0. {
+                carry_cut(pxy, pz, pstarts, protected, &mut out, &mut moved, ap.l[0], ap.l[1], ap.z[0], ap.z[1], lim);
             }
         }
     }
@@ -460,17 +552,23 @@ pub fn tunnel_profile_bounds<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>
 
 /// approach_apply for Python: (the plans' new heights, per plan whether it moved, per vertex how near a mouth).
 #[pyfunction]
+#[pyo3(signature = (pxy, pz, pstarts, axy, az, ad, astarts, join_m, cos_par, blend_m, wide_m, runout=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_approach_apply<'py>(py: Python<'py>, pxy: PyReadonlyArray1<'py, f64>, pz: PyReadonlyArray1<'py, f64>,
                                   pstarts: PyReadonlyArray1<'py, i64>, axy: PyReadonlyArray1<'py, f64>,
                                   az: PyReadonlyArray1<'py, f64>, ad: PyReadonlyArray1<'py, f64>,
                                   astarts: PyReadonlyArray1<'py, i64>, join_m: f64, cos_par: f64, blend_m: f64,
-                                  wide_m: f64)
-                                  -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>, Bound<'py, PyArray1<f64>>) {
+                                  wide_m: f64, runout: Option<Runout>)
+                                  -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>, Bound<'py, PyArray1<f64>>)> {
     let ps: Vec<usize> = pstarts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
     let as_: Vec<usize> = astarts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    if let Some((limits, protected)) = &runout {
+        if limits.len() + 1 != as_.len() || protected.len() + 1 != ps.len() {
+            return Err(pyo3::exceptions::PyValueError::new_err("one limit per approach and one pair of ends per road"));
+        }
+    }
     let (z, m, n) = approach_apply(pxy.as_slice().unwrap(), pz.as_slice().unwrap(), &ps, axy.as_slice().unwrap(),
                                    az.as_slice().unwrap(), ad.as_slice().unwrap(), &as_, join_m, cos_par, blend_m,
-                                   wide_m);
-    (z.into_pyarray(py), m.into_pyarray(py), n.into_pyarray(py))
+                                   wide_m, runout.as_ref());
+    Ok((z.into_pyarray(py), m.into_pyarray(py), n.into_pyarray(py)))
 }

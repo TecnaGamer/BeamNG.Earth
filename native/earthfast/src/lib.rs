@@ -2584,19 +2584,20 @@ fn sections_of(s: &[f64], g: &[f64], gc: &[f64], open_cover: f64, full_cover: f6
 /// has a tunnel under (side_l / side_r: the ground beside it) to `need` under it, ramps of `grade` from its ends; the
 /// kinds read on cover_g, short open gaps under no cutting closed (tunnelchain::close_gaps). prm: [open_cover,
 /// full_cover, need, grade, flat_m, min_run, gap_m, trench_m, open_cover of a buried line, start is a portal, end is a
-/// portal (1 / 0), a part of a buried network (1 / 0)]. (floor, kinds, buried)
+/// portal (1 / 0), a part of a buried network (1 / 0)]. kmh: posted speed, zero if absent. (floor, kinds, buried)
 #[pyfunction]
+#[pyo3(signature = (s, g, cover_g, side_l, side_r, prm, min_n, kmh=0.0))]
 #[allow(clippy::too_many_arguments)]
 fn tunnel_sections_buried<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, g: PyReadonlyArray1<'py, f64>,
                                cover_g: PyReadonlyArray1<'py, f64>, side_l: PyReadonlyArray1<'py, f64>,
-                               side_r: PyReadonlyArray1<'py, f64>, prm: PyReadonlyArray1<'py, f64>, min_n: usize)
+                               side_r: PyReadonlyArray1<'py, f64>, prm: PyReadonlyArray1<'py, f64>, min_n: usize, kmh: f64)
                                -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>, bool) {
     let (s, g, gc) = (s.as_slice().unwrap(), g.as_slice().unwrap(), cover_g.as_slice().unwrap());
     let prm = prm.as_slice().unwrap();
     let ends = if prm.len() >= 11 { (prm[9] > 0.5, prm[10] > 0.5) } else { (true, true) };
     let (floor, buried) = tunnelchain::buried_floor_flag(s, g, gc, side_l.as_slice().unwrap(),
                                                          side_r.as_slice().unwrap(), prm[0], prm[2], prm[3], prm[4],
-                                                         prm[5], ends);
+                                                         prm[5], ends, kmh);
     // (a part of a buried network, prm[11]: joined inside to a floor the burial lowered, it is the ramp up from it:
     // I-395's 106 m piece from the tunnel under Washington's Mall up to D Street was a tube to its last metre)
     // (a buried line covered only where its box fits under the ground: prm[8], its portals where the ramps reach that;
@@ -5079,8 +5080,8 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
             let ix1 = (((hix + g - x0) / square).ceil() as i64).min(n - 2);
             let iy1 = (((hiy + g - y0) / square).ceil() as i64).min(n - 2);
             // a point: 0 off the arch (beside it, or past a portal), 1 in a mouth band, 2 over the vault
-            let class = |x: f64, y: f64| -> u8 {
-                let (mut bd, mut bs, mut bt) = (f64::INFINITY, 0.0, 0.5);
+            let class = |x: f64, y: f64, ground: f64| -> u8 {
+                let (mut bd, mut bs, mut bt, mut floor) = (f64::INFINITY, 0.0, 0.5, 0.);
                 for j in 0..k - 1 {
                     let (ax, ay) = (xv[[j, 0]], xv[[j, 1]]);
                     let (abx, aby) = (xv[[j + 1, 0]] - ax, xv[[j + 1, 1]] - ay);
@@ -5091,12 +5092,20 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
                     if d < bd {
                         bd = d;
                         bs = sj[j] + t * (sj[j + 1] - sj[j]);
+                        floor = zv[j] + t * (zv[j + 1] - zv[j]);
                         bt = if (j == 0 && t0 < 0.0) || (j == k - 2 && t0 > 1.0) { -1.0 } else { t };
                     }
                 }
                 // (within the tube's own width: a square past it had no floor under it, a void beside the road)
                 if bd > hw || bt < 0.0 { return 0; }
-                if (bs <= end_m && m0) || (bs >= total - end_m && m1) { 1 } else { 2 }
+                // The raised grid and the hole grid project at different elevations. At a
+                // skew threshold, a few mm can put a floor vertex on the roof side of the
+                // test. Use the actual sampled side of that discontinuity there.
+                let end = (if m0 { bs } else { f64::INFINITY }).min(if m1 { total - bs } else { f64::INFINITY });
+                let mouth = if (end - end_m).abs() <= 0.1 * square && ground.is_finite() {
+                    ground < floor + 0.5 * th
+                } else { end <= end_m };
+                if mouth { 1 } else { 2 }
             };
             if ix0 > ix1 || iy0 > iy1 { return; }
             let cols = (ix1 - ix0 + 2) as usize;
@@ -5104,7 +5113,7 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
             for iy in iy0..=iy1 + 1 {
                 for ix in ix0..=ix1 + 1 {
                     cls[(iy - iy0) as usize * cols + (ix - ix0) as usize] =
-                        class(x0 + ix as f64 * square, y0 + iy as f64 * square);
+                        class(x0 + ix as f64 * square, y0 + iy as f64 * square, uv[[iy as usize, ix as usize]]);
                 }
             }
             for iy in iy0..=iy1 {
@@ -5139,14 +5148,24 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
                     // opening (a wedge from the road up the cliff beside the mouth; the road in front stays)
                     let ext = if low { 0.0 } else { std::f64::consts::FRAC_1_SQRT_2 * square / l2.sqrt() };
                     let (lo_t, hi_t) = (if j == 0 { -ext } else { 0.0 }, if j == k - 2 { 1.0 + ext } else { 1.0 });
-                    if t0 < lo_t || t0 > hi_t { continue; }
-                    let beyond = !(0.0..=1.0).contains(&t0);
+                    // Outside a bend the centre can project past the incoming segment
+                    // and short of the outgoing one. Test this wedge at their shared
+                    // station, not as ground beyond a portal. Keep the end cuts flat.
+                    let bend = !low && j > 0 && t0 < 0.0
+                        && (xx - ax) * (ax - xv[[j - 1, 0]]) + (yy - ay) * (ay - xv[[j - 1, 1]]) > 0.0;
+                    if (t0 < lo_t && !bend) || t0 > hi_t { continue; }
+                    let beyond = !bend && !(0.0..=1.0).contains(&t0);
                     let t = t0.clamp(0.0, 1.0);
                     let d = (xx - (ax + t * abx)).dhypot(yy - (ay + t * aby));
+                    // A diagonal square can start on the approach even with its centre *inside* the
+                    // tube. Keep the flat threshold until the whole square is over the slab. Still
+                    // cut a real wedge here; portal_ground gives the front row a level apron.
+                    let s = sj[j] + t * (sj[j + 1] - sj[j]);
+                    let radius = std::f64::consts::FRAC_1_SQRT_2 * square;
+                    let threshold = (m0 && s < radius) || (m1 && total - s < radius);
                     let hit = if low {
-                        let s = sj[j] + t * (sj[j + 1] - sj[j]);
-                        let over = if squares { std::f64::consts::FRAC_1_SQRT_2 * square } else { 0.0 };
-                        d <= reach + over && ((s <= end_m && m0) || (s >= total - end_m && m1))
+                        let over = if squares { radius } else { 0.0 };
+                        !threshold && d <= reach + over && ((s <= end_m && m0) || (s >= total - end_m && m1))
                     } else {
                         // the square's ground (its four corners) reaching between the floor and the vault: a cut
                         // into a cliff (the road at its foot, the next sample over the vault: Malibu Canyon Road's
@@ -5159,8 +5178,8 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
                                           g.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
                         // (any of the square within hw: its centre within hw + half its diagonal; a square astride
                         // the tube's wall stood a wedge in the opening's side)
-                        let rise = if beyond { TUNNEL_WEDGE_M } else { 0.0 };
-                        d <= hw + std::f64::consts::FRAC_1_SQRT_2 * square && ghi > floor - margin + rise
+                        let rise = if beyond || threshold { TUNNEL_WEDGE_M } else { 0.0 };
+                        d <= hw + radius && ghi > floor - margin + rise
                             && glo < floor + th + margin
                     };
                     if hit { mv[[iy as usize, ix as usize]] = true; }
@@ -5205,18 +5224,29 @@ fn arch_raise_part(py: Python<'_>, mut z: numpy::PyReadwriteArray1<'_, f64>, px:
             .filter(|(_, (&x, &y))| (x >= lox) & (x <= hix) & (y >= loy) & (y <= hiy)).map(|(i, _)| i).collect();
         for i in near {
             let (x, y) = (pxs[i], pys[i]);
-            let zi = &mut zs[i];
+            // Use the nearest station, including the wedge outside a bend, just
+            // as tunnel_holes does. A gap between projections leaves a single
+            // low grid vertex and all its incident triangles inside the arch.
+            let mut best = f64::INFINITY;
+            let mut seat = None;
             for (j, g) in seg.iter().enumerate() {
                 let (ax, ay, abx, aby, l2) = (g[0], g[1], g[2], g[3], g[4]);
-                let t = ((x - ax) * abx + (y - ay) * aby) / l2;
-                if !(0.0..=1.0).contains(&t) { continue; }
-                let d = ((x - ax) * aby - (y - ay) * abx).abs() / l2.sqrt();
-                if d > hw { continue; }
+                let raw = ((x - ax) * abx + (y - ay) * aby) / l2;
+                let t = raw.clamp(0., 1.);
+                let (dx, dy) = (x - (ax + t * abx), y - (ay + t * aby));
+                let d2 = dx * dx + dy * dy;
+                if d2 > hw * hw || d2 >= best { continue; }
+                best = d2;
+                if (j == 0 && raw < 0.) || (j + 1 == seg.len() && raw > 1.) {
+                    seat = None;
+                    continue;
+                }
                 let send = if j + 1 < seg.len() { seg[j + 1][5] } else { total };
-                let s = g[5] + t * (send - g[5]);
-                let floor = g[6] + t * (g[7] - g[6]);
+                seat = Some((g[5] + t * (send - g[5]), g[6] + t * (g[7] - g[6])));
+            }
+            if let Some((s, floor)) = seat {
                 let mouth = (s <= mouth_m && m0) || (s >= total - mouth_m && m1);
-                if mouth { *zi = zi.min(floor - mouth_gap); } else { *zi = zi.max(floor + th + soil); }
+                zs[i] = if mouth { zs[i].min(floor - mouth_gap) } else { zs[i].max(floor + th + soil) };
             }
         }
     });
@@ -7303,6 +7333,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mapcells::mapcells_xy, m)?)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_cell, m)?)?;
         // 259: tunnel entrances (portal: portal_mesh, tunnel_cover_mesh, portal_style)
+    m.add_function(wrap_pyfunction!(portal::portal_ground, m)?)?;
     m.add_function(wrap_pyfunction!(portal::portal_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(portal::tunnel_cover_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(portal::portal_style, m)?)?;
@@ -8051,6 +8082,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_shell_plan, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_roofs_cover, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_mouth_aprons, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underpass_span, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underpass_floor, m)?)?;
     // 669 (668 is dev's Earth Radio): shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal
     // hoods and t1k round 4's shared shell cuts at diverging lanes (tunnelchain.rs), on dev's 668
     // 670: deck seat kernels: seat_plan / zone_tops, wire_assembly_cull, the roadsys_reads feature selector,

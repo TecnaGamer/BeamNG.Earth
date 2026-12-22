@@ -104,6 +104,23 @@ class LaneGraphTest(unittest.TestCase):
         segs[-1]["pts"][:, 0] = 90
         self.assertEqual(event()["flags"], ["at_grade"])
 
+    def test_offset_connector_does_not_step_across_the_through_lanes(self):
+        for merge in (False, True):
+            with self.subTest(merge=merge):
+                segs, cons = scene(merge=merge)
+                segs[2]["pts"][:, 1] += 2.
+                _, out = run(segs, cons)
+                ev, = out["events"]
+                check_rows(self, ev)
+                rows = np.asarray(ev["rows"], np.float64)
+                r = rows[np.abs(rows[:, 0]) < 30000]
+                # Both the centreline and the physical boundaries must pass continuously
+                # through the connector. Width differences alone miss a rigid side step.
+                self.assertGreater(np.ptp(r[:, 2]), 1900.)
+                self.assertLess(np.abs(np.diff(r[:, 2])).max(), 200.)
+                edges = r[:, 2:3] + r[:, 4:5] * 1e-6 * r[:, 5:]
+                self.assertLess(np.abs(np.diff(edges, axis=0)).max(), 500.)
+
     def test_gore_from_geometry_design(self):
         _, out = run(*scene())
         (ev,) = out["events"]

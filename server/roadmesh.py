@@ -3415,8 +3415,11 @@ def tunnel(chunks, origin, walls=()):
                 # the mouth's structure from the ground round it (portals.structure: collar, headwall, wing walls);
                 # in concrete (a park's low arch: stone)
                 tt = mid[1] - mid[0] if at == 0 else mid[-1] - mid[-2]
-                tt = tt / max(float(dnp.hypot(*tt)), 1e-9)
+                step = max(float(dnp.hypot(*tt)), 1e-9)
+                tt = tt / step
                 ul, outv = np.array([-tt[1], tt[0]]), (-tt if at == 0 else tt)
+                brow = None if low or c.get("uw_cover") else (
+                    (z[1 if at == 0 else -2] - z[at]) / step, c.get("tunnel_len", float("inf")), SOIL_UV_M)
                 near = [False, False]
                 for si, sg in enumerate((1.0, -1.0)):
                     q = mid[at] + ul * sg * (hw + 3.0) + outv * 4.0
@@ -3426,7 +3429,7 @@ def tunnel(chunks, origin, walls=()):
                                                       # on a park's low arch)
                 nv = _add_blocks(P, T, UV, M, nv, portals.structure(
                     fitd, np.r_[mid[at], z[at]] - origin, ul, outv, sec, th, hw, STONE_UV_M if stone_p else CONCRETE_UV_M,
-                    near, low), 2 if stone_p else 0, 2 if (low and stone_p) else 7)
+                    near, low, brow=brow), 2 if stone_p else 0, 2 if (low and stone_p) else 7)
                 if low and (cap_m is None or cap_m >= LOW_CAP_MIN):
                     # a low arch's top over its mouth (the terrain is cut away there): at the ground behind the
                     # headwall, as wide as the headwall
@@ -3575,8 +3578,11 @@ def write(path, mesh, close=True, collider=False, materials=None):
     P, T, UV, mats, M = mesh[:5]
     uvs2 = mesh[5] if len(mesh) > 5 else None
     colors = None if uvs2 is None else np.full((len(P), 4), 255, np.uint8)
-    over = np.array([overlay_material(m) for m in mats], bool) if len(mats) else np.zeros(0, bool)
-    open_tris = over[np.asarray(M, np.int64)] if over.any() and M is not None else None
+    open_tris = None
+    if close and M is not None:
+        over = np.array([overlay_material(m) for m in mats], bool)
+        if over.any():
+            open_tris = over[np.asarray(M, np.int64)]
     import roadsurf3
     return cdae.write(path, P, T, uvs=UV, uvs2=uvs2, material=mats if materials is None else materials, tri_materials=M, object_name="road", open_tris=open_tris,
                       colors=colors, close=close, split_drawn=SURFACE_V2 or roadsurf3.ON, unaligned=bool(collider))

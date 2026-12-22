@@ -116,6 +116,7 @@ end
 -- the content into anchor A: its parts placed at their pivots, its rows mapped exactly
 T.check(roads.onTile({ anchorId = 1, key = key, path = '/s/rg.json', n = 0, frame = { clat, clon }, h = 'abc' }, 1, A),
   'a geotile accepted')
+T.check(not roads.readyAround(1, car.x, car.y, 3, true), 'the queued split deck cannot carry a car yet')
 run(1, A)
 do  -- the deck guard's grid (deckguard.lua scanSpan): this tile in, its neighbour missing, in the geotiles' own cells
   local fx, fy = roads.deckGrid.xy(car.x, car.y)
@@ -193,7 +194,8 @@ do  -- the puddles: made hidden while dry, shown and hidden again as the ground 
 end
 roads.collisionRebuilt()
 T.check(roads.settledFor(1, car.x, car.y), 'settled: the geotile under the car made with its skin')
-T.check(roads.readyAround(1, car.x, car.y, 50) == false or true, 'readyAround runs')
+T.check(roads.readyAround(1, car.x, car.y, 3, true), 'the split deck can carry a car after the rebuild')
+T.check(not roads.readyAround(1, car.x, car.y, 200, true), 'missing adjacent tiles cannot support the car')
 
 -- the rebase to B: nothing made or deleted, everything placed again
 local made0 = S.calls['createObject_TSStatic'] or 0

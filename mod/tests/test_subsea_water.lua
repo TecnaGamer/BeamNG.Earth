@@ -195,4 +195,120 @@ for _ = 1, 10 do sea.update(1, player) end
 sea.release('land-car')
 for _ = 1, 10 do sea.update(1, player) end
 T.check(#water() > 0 and car.nudges == before, 'a stopped car above the water is not re-placed when the water is rebuilt')
+sea.clear(); sea.reset()
+
+-- The same indexed top record covers both a fitted bridge and a ground carriageway. The drawn
+-- River and its physical fluid both come from these controls. Sample the spline, not just its nodes.
+local function strip(id, x, skew, half, y0, y1, z)
+  return { id = id, top = { 1, 2, 3, 2, 4, 3 }, nodes = {
+    { x + skew * y0 - half, y0, z }, { x + skew * y0 + half, y0, z },
+    { x + skew * y1 - half, y1, z }, { x + skew * y1 + half, y1, z } } }
+end
+local function cubic(nodes, i, k, t)
+  local a, b = nodes[i - 1][k], nodes[i][k]
+  local p, q = (nodes[i - 2] or nodes[i - 1])[k], (nodes[i + 1] or nodes[i])[k]
+  return a + t * .5 * (b - p + t * (2 * p - 5 * a + 4 * b - q + t * (3 * a - 3 * b + q - p)))
+end
+local function clears(nodes, x, skew, half, y0, y1, z)
+  local samples = 0
+  for i = 2, #nodes do
+    for j = 0, 100 do
+      local px, pz = cubic(nodes, i, 1, j / 100), cubic(nodes, i, 3, j / 100)
+      for _, y in ipairs({ y0, (y0 + y1) / 2, y1 }) do
+        if math.abs(px - x - y * skew) <= half then
+          samples = samples + 1
+          if pz > z - G.CLEARANCE + 1e-6 then return false end
+        end
+      end
+    end
+  end
+  return samples > 0
+end
+jsonEncode = function(t) return t end
+Sim = { deserializeObjectFromText = function(def)
+  local o = S.newObject('River')
+  function o:getId() return self.id end
+  o.def = def
+  o:registerObject(def.name)
+  return o.id
+end }
+local function stream(key, y, width)
+  return { key, 'stream', 1.2, { { -90, y, 9.18, width, 3 }, { 90, y, 9.18, width, 3 } } }
+end
+local function drawnRiver(key) return scenetree.findObject(sea.RIVER_PREFIX .. key) end
+local aSide = strip('deck:left', -7, .6, 3, -20, 20, 9)
+local bSide = strip('deck:right', 7, .6, 3, -20, 20, 8.5)
+local pavement = strip('ground:shore', 45, 0, 2, 7, 12, 9)
+sea.onMessage({ anchorId = 20, rivers = { stream('wide', 0, 15.2), stream('bank', 30, 8), stream('ford_mapped', 0, 5) } })
+sea.update(20)
+local original, bank = drawnRiver('wide'), drawnRiver('bank')
+sea.protect('left', { aSide }, anchor)
+T.check(original and not S.objects[original.id], 'a late bridge removes the old high fluid before publishing collision')
+sea.protect('right', { bSide, pavement }, anchor)
+sea.update(20)
+local lowered = drawnRiver('wide').def
+T.check(clears(lowered.nodes, -7, .6, 3, -7.6, 7.6, 9) and clears(lowered.nodes, 7, .6, 3, -7.6, 7.6, 8.5),
+  'the whole oblique crossing, both divided decks and both river edges clear between widely spaced controls')
+T.check(clears(lowered.nodes, 45, 0, 2, 7, 7.6, 9), 'a ground road touching only the far bank is protected')
+T.check(lowered.nodes[1][3] == 9.18 and lowered.nodes[#lowered.nodes][3] == 9.18
+  and lowered.flowMagnitudePhysics == 1.2 and lowered.nodes[1][5] == 3, 'open ends, depth and flow survive')
+T.check(bank == drawnRiver('bank') and drawnRiver('ford_mapped').def.nodes[1][3] == 9.18,
+  'a neighbouring channel stays live and a mapped ford remains wet')
+sea.retain('left'); sea.release('left'); sea.release('right')
+sea.update(20)
+T.check(clears(drawnRiver('wide').def.nodes, -7, .6, 3, -7.6, 7.6, 9), 'only the dropped crossing is restored')
+sea.transform({ apply = function(_, x, y, z) return x + 120, y, z end }, 21)
+sea.update(21)
+T.check(clears(drawnRiver('wide').def.nodes, 113, .6, 3, -7.6, 7.6, 9), 'the deck index and river move together')
+sea.release('left'); sea.update(21)
+local restored = drawnRiver('wide').def.nodes
+T.check(#restored == 2 and restored[1][1] == 30 and restored[1][3] == 9.18, 'last release restores the rebased source')
+sea.clear(); sea.reset()
+
+local crossing = strip('ground:lake', 0, 0, 4, -24, 24, 9)
+local under = { id = 'lake-bore', r = 6, h = 6.8, nodes = { { 0, -40, -12 }, { 0, 40, -12 } } }
+sea.protect('causeway', { crossing, under }, anchor)
+sea.onMessage({ anchorId = 22, tiles = { { 'Lbay', 0, 0, 9.18, 256, 0, 0 } } })
+player.x, player.y, player.z = 40, 0, 15
+for _ = 1, 70 do sea.update(22, player) end
+local crossingWet, open, proxy, clear = false, false, false, true
+for _, o in ipairs(water()) do
+  local h = o.scale.x / 2
+  if math.abs(o.pos.x) <= h + 4 and math.abs(o.pos.y) <= h + 24 then
+    crossingWet = true
+    clear = clear and o.pos.z <= 8 and o.pos.z - o.scale.z / 2 >= -4.2 - 1e-7
+  end
+  if math.abs(o.pos.x - 40) <= h and math.abs(o.pos.y) <= h and o.pos.z == 9.18 then
+    open = true
+    if o.name == sea.PHYS_NAME then proxy = true end
+  end
+end
+T.check(crossingWet and clear, 'each water column fits between the ground road and the bore')
+T.check(open and proxy, 'open water and the neighbouring high physics proxy remain at their original level')
+sea.clear(); sea.reset()
+
+local grid = {}
+G.deck(grid, crossing, true)
+local slopingLake = { x = 0, y = 0, size = 128, z = 9.18, nx = .02, ny = -.01 }
+local tiltOK, touched = true, false
+for _, t in pairs(G.blocks({ L = slopingLake }, {}, 100, grid)) do
+  local h = t.size / 2 + .5
+  for _, x in ipairs({ -4, 0, 4 }) do for _, y in ipairs({ -24, 0, 24 }) do
+    if math.abs(t.x - x) <= h and math.abs(t.y - y) <= h then
+      local nz = math.sqrt(1 - t.nx * t.nx - t.ny * t.ny)
+      local z = t.z - (t.nx * (x - t.x) + t.ny * (y - t.y)) / nz
+      tiltOK, touched = tiltOK and z <= 8 + 1e-6, true
+    end
+  end end
+end
+T.check(touched and tiltOK, 'tilted water and the half-metre overlap also stay below the pavement')
+local hill = strip('deck:grade', 0, 1, 3, -100, 100, 0)
+hill.nodes[3][3], hill.nodes[4][3] = 20, 20
+local high = {}
+G.deck(high, hill, true)
+local channel = { kind = 'stream', flow = 1, nodes = { { 60, 80, 10, 4, 5 }, { 90, 80, 10, 4, 5 } } }
+local parallel = { kind = 'stream', flow = 1, nodes = { { -70, -55, 25, 6, 6 }, { 70, 85, 25, 6, 6 } } }
+local unaffected = G.rivers({ open = channel, beside = parallel }, {}, high)
+T.check(unaffected.open == channel and unaffected.beside == parallel,
+  'a low end far upstream and an adjacent oblique road do not lower open channels')
 T.done('test_subsea_water')
