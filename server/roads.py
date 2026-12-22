@@ -7802,6 +7802,9 @@ def _mapped_walk_half(line, width):
     return width / 2 * float(np.max(dnp.norm(sidewalks.normals_2d(np.asarray(line, np.float64)[:, :2]), axis=1)))
 
 
+MAPPED_SLAB_MIN_M = .05     # retain drawable short sections between crossings and at tile edges
+
+
 def walk_drive_ranges(walks, drives, mapped_only=False):
     """Sidewalks v2: the drives of build_tile's walks (in place) gain where the road tile's house and garage driveways
     (buildings.doors / garage_drives chunks: centreline n, width w) cross them, merged with the mapped ones."""
@@ -7819,7 +7822,7 @@ def walk_drive_ranges(walks, drives, mapped_only=False):
             hw = _mapped_walk_half(pts, walk["w"])
             cols = [k for k in ("hv", "drop") if k in walk]
             data = np.column_stack([pts, *(walk[k] for k in cols)])
-            for run in cut_outside(data, [(line, half + hw) for line, half in lines], .25, min_piece=1.):
+            for run in cut_outside(data, [(line, half + hw) for line, half in lines], .25, min_piece=MAPPED_SLAB_MIN_M):
                 caps = tuple(cap if np.allclose(end[:2], edge[:2], rtol=0, atol=1e-5) else True
                              for cap, end, edge in zip(walk["caps"], (run[0], run[-1]), (pts[0], pts[-1])))
                 pieces.append({**walk, "pts": run[:, :3], "caps": caps,
@@ -16062,6 +16065,14 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                        else sp),
                       pts, lon) for fid, sp, pts, lon in roads]
     european_walks = walks is not None and europewalks.enabled()
+    mapped_slabs = walks is not None and europewalks.mapped_slabs_enabled()
+    mapped_walks = []
+    if european_walks and not mapped_slabs:
+        # Use only the drawable parts to replace inferred paths.
+        for fid, line, style in europewalks.mapped_walks(frame, cells, near):
+            clear = [(p[:, :2], sp.width / 2 + style.width / 2) for _, sp, p, _ in roads]
+            for run in cut_outside(line, clear + list(walk_cuts), .5, min_piece=1.):
+                mapped_walks.append((fid, run, style))
     chunks = []
     if roads_out is not None:
         roads_out.extend(roads)
@@ -16251,21 +16262,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     crosswalk_look = junctions.CROSSWALK
     trams = []                                  # ... and what no raised sidewalk or median runs over (rails.tram_lines)
     rail_cuts = []                              # ... nor over a railway crossing the road at grade (GitHub #579)
-    tr = _TileRoads(roads) if roads else None
-    mapped_walks = []
-    mapped_slabs = walks is not None and europewalks.mapped_slabs_enabled()
     if walks is not None:
         import railways
-        rail_cuts = railways.walk_cut_lines(frame, cells, near if mapped_slabs else own_box)
-    if mapped_slabs or european_walks:
-        for fid, line, style in europewalks.mapped_walks(frame, cells, near, country=line_country):
-            half = _mapped_walk_half(line, style.width) if mapped_slabs else style.width / 2
-            openings = ([(part, width + half) for part, width in (*walk_cuts, *rail_cuts)]
-                        if mapped_slabs else list(walk_cuts))
-            clear = (_RoadCuts(tr, np.ones(len(roads), bool), tr.half + half, openings)
-                     if tr is not None else openings)
-            for run in cut_outside(line, clear, .25 if mapped_slabs else .5, min_piece=1.):
-                mapped_walks.append((fid, run, style))
+        rail_cuts = railways.walk_cut_lines(frame, cells, own_box)
     if str(country or "").upper() == "SE":
         import furniture
         import markings as _gw
@@ -16482,6 +16481,16 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     paint_joins = rampmerges.through_joins(roads, going_on)
     # (the cut lists below as masks of the tile's roads packed once, _RoadCuts: a list of every other road per cut kind
     # and road was O(roads^2) a tile, each packed again for the kernel)
+    tr = _TileRoads(roads) if roads else None
+    if mapped_slabs:
+        slab_rail_cuts = railways.walk_cut_lines(frame, cells, near)
+        slab_roads = np.ones(len(roads), bool)
+        for fid, line, style in europewalks.mapped_walks(frame, cells, near, country=line_country):
+            half = _mapped_walk_half(line, style.width)
+            openings = [(part, width + half) for part, width in (*walk_cuts, *slab_rail_cuts)]
+            clear = _RoadCuts(tr, slab_roads, tr.half + half, openings) if tr is not None else openings
+            for run in cut_outside(line, clear, .25, min_piece=MAPPED_SLAB_MIN_M):
+                mapped_walks.append((fid, run, style))
     if roads:
         fids_l = tr.fids.tolist()
         straight_of, stems_of, going_of = _pairs_of(straight), _pairs_of(stems), _pairs_of(going_on)

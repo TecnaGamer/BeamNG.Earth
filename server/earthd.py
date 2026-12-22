@@ -14984,6 +14984,9 @@ def main():
     home = os.path.expanduser("~")
     ap = earthargs.build_parser(parser_spec(), home)     # (the option table the supervisors parse with too)
     args = ap.parse_args()
+    if args.sidewalks == "off" and revisitmod.switch_on("BNE_MAPPED_FOOTPATHS"):
+        # Ground paint and the slab workers must use the same effective switch.
+        os.environ["BNE_MAPPED_FOOTPATHS"] = "off"
     start_cores(args)       # (before the first thread: the log listener next, the packaged launcher's parent watch)
     START_GUARD()
     serverlog.configure(logging.DEBUG if args.verbose else logging.INFO)

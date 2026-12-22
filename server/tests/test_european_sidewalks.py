@@ -192,6 +192,16 @@ class EuropeanSidewalksTest(unittest.TestCase):
             self.assertTrue(all(roads._seg_dist_min(np.array([[38., 92.], [46., 109.]]), p) >= 3.
                                 for p in walk["pts"][:, :2]))
 
+    def test_short_mapped_slab_survives_unrelated_driveway(self):
+        feats = self.features([[(40, 100), (40.7, 100)]], ["footway"],
+                              surfaces=[(0, "concrete")], widths=[(0, 1.5)])
+        with mock.patch.dict(os.environ, {"BNE_MAPPED_FOOTPATHS": "on"}):
+            walks, _, _ = self.build(feats)
+        self.assertEqual(len(walks), 1)
+        roads.walk_drive_ranges(walks, [{"n": [[60., 90., 0.], [60., 110., 0.]], "w": 3.}])
+        self.assertEqual(len(walks), 1)
+        self.assertGreater(roads._length(walks[0]["pts"]), .5)
+
     def test_wide_mapped_slab_reaches_adjacent_geo_tile_with_v2_off(self):
         from blockworker import _clip_mesh
 

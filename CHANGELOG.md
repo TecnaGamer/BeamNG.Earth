@@ -4,8 +4,8 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
-### Changed
-- Separately mapped footpaths use a continuous slab top. Australian sidewalks use a lower edge, with grey concrete and 1.5 m width as defaults where mapping is incomplete.
+### Added
+- **Mapped footpath slabs** (experimental, off by default). Separately mapped sidewalks and explicitly paved footways can use low, textured slabs with openings at driveways and crossings. Australian sidewalks default to grey concrete and 1.5 m width when the map gives no details. Enable sidewalks and set `BNE_MAPPED_FOOTPATHS=on` to try it.
 
 ## 1.11.6 beta (2026-12-21)
 
@@ -56,9 +56,6 @@ Checked on BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and to
 - The first visit to each place after updating should be slower than usual, once (see the re-plan entry above): in the US it may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate. Places you visit again afterwards should load as before.
 - Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
 - Three of our automated checks (the Lua tree-drawing garbage count, a 5 s far-tile timeout and a late far-ground terrain_ready in a long test drive) failed once each on a fully loaded test machine and passed on every rerun alone. We believe they are timing flakes in the checks, not game bugs; we have not seen either in a game.
-
-### Added
-- **Mapped footpath slabs** (experimental, off by default). Mapped sidewalks and explicitly paved footpaths can appear as low, textured slabs with openings at driveways and crossings. Set `BNE_MAPPED_FOOTPATHS=on` before starting the world server to try it.
 
 ## 1.11.4 beta (2026-12-16)
 
