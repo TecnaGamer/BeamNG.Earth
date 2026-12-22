@@ -38,7 +38,7 @@ pub struct Layer {
     pub connectors: Option<Vec<i64>>,
 }
 
-fn strip(text: &str) -> &str {
+pub(super) fn strip(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
