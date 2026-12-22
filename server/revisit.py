@@ -876,9 +876,10 @@ ROADSYS_STRUCTURES_VERSION = 2
 ROADSYS_SURFACE_VERSION = 25
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
+# BNE_ROADSYS 18: no road dug under the sea for a crossing's floor (prof.rs off_sea, QP_FORMAT 12).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 18, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1}
 
 
