@@ -7196,6 +7196,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // without the GIL; grade_points itself on the same pair arithmetic, without the GIL too; that branch's 211)
     // 217: planset::plan_merge trims the trimmed plans' banks / widens with their lines (tbank / twiden; a bank left
     // as long as the untrimmed line read the next plans' values in the pack); plan_trim_mouths gone (unused)
+    farpvs::prepare::register(m)?;
     m.add_function(wrap_pyfunction!(farpvs::far_pvs, m)?)?;
     m.add_function(wrap_pyfunction!(farpvs::far_pvs_tex_px, m)?)?;
     // 218: farpvs::far_pvs (the far field's potentially visible set: far tiles hidden behind terrain keep a small

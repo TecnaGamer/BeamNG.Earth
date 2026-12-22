@@ -42,7 +42,6 @@ import numpy as np
 import dem as demmod
 import fast
 import dmath
-import dnp
 
 NEED = 218                  # earthfast farpvs.rs (far_pvs)
 TEX_NEED = 304              # ... far_pvs_tex_px (Set.tex_px / hidden)
@@ -108,15 +107,11 @@ SLOPE_NEAR_M = 1000.0
 PPR_MIN = 1080 / (2 * dmath.tan(math.radians(30.0)))     # pixels per radian at least (1080 lines, 60 deg fov)
 
 
-def _spread(a, f):
-    """a with each cell the f (np.maximum / np.minimum) of its 3 x 3 neighbourhood (edges: their own), separably."""
-    b = a.copy()
-    f(b[1:], a[:-1], out=b[1:])
-    f(b[:-1], a[1:], out=b[:-1])
-    c = b.copy()
-    f(c[:, 1:], b[:, :-1], out=c[:, 1:])
-    f(c[:, :-1], b[:, 1:], out=c[:, :-1])
-    return c
+def _visibility():
+    fast.require(703, "far terrain visibility")
+    if getattr(fast._ef, "FAR_VISIBILITY_ABI", None) != 1:
+        raise fast.NativeMissing(f"far terrain needs FAR_VISIBILITY_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 class Rings:
@@ -136,25 +131,11 @@ class Rings:
             E, N = np.meshgrid(k, k)                      # [j north, i east], row 0 south
             lat, lon, _ = frame.enu_to_geodetic(E, N, 0.0)
             z = demmod.zoom_for(lat0, cell, 14)    # (pixels at most a cell: z10 / z8 / z6 at 46 N, the far field's own)
-            a = np.asarray(dem.sample(lat, lon, z), np.float32).reshape(n, n)
-            # (each cell's centre sampled, then its 3 x 3 neighbourhood's least / most: the ground between samples
-            # within a cell of one; the pad for summits finer than the samples)
-            lo = _spread(a, np.minimum)
-            hi = _spread(a, np.maximum)
-            hi += np.float32(pad)
-            self.rings.append((np.ascontiguousarray(lo), np.ascontiguousarray(hi), -half, -half, float(cell)))
-            # the steepest ground near each cell (tan): the central differences' gradient and the 3 x 3 relief over
-            # its width, the larger, its neighbourhood's most, times SLOPE_SAFETY (a coarse sample smooths a slope)
-            g = np.zeros_like(a)
-            gx = np.abs(a[:, 2:] - a[:, :-2]) / (2 * cell)
-            gy = np.abs(a[2:, :] - a[:-2, :]) / (2 * cell)
-            g[:, 1:-1] = gx
-            g[1:-1, :] = dnp.hypot(g[1:-1, :], gy)
-            if SLOPE_RELIEF:
-                g = np.maximum(g, (hi - lo - np.float32(pad)) / np.float32(3 * cell))
-            sl = np.minimum(_spread(g, np.maximum) * np.float32(SLOPE_SAFETY) + np.float32(SLOPE_FLOOR),
-                            np.float32(SLOPE_CAP))
-            self.slopes.append(np.ascontiguousarray(sl))
+            a = np.ascontiguousarray(dem.sample(lat, lon, z), np.float32).reshape(n, n)
+            lo, hi, slope = _visibility().far_pvs_raster(
+                a, cell, pad, (SLOPE_RELIEF, SLOPE_SAFETY, SLOPE_FLOOR, SLOPE_CAP))
+            self.rings.append((lo, hi, -half, -half, float(cell)))
+            self.slopes.append(slope)
             self.reach = half
         self.radius = float(radius)
 
@@ -177,22 +158,10 @@ class Rings:
         return None
 
     def ground_hi_many(self, xs, ys):
-        out = np.full(len(xs), np.nan)
-        for lo, hi, x0, y0, cell in reversed(self.rings):       # (finest last: it wins)
-            i = np.floor((np.asarray(xs) - x0) / cell).astype(np.int64)
-            j = np.floor((np.asarray(ys) - y0) / cell).astype(np.int64)
-            ok = (i >= 0) & (j >= 0) & (i < hi.shape[1]) & (j < hi.shape[0])
-            out[ok] = hi[j[ok], i[ok]]
-        return out
+        return _visibility().far_pvs_ground(self.rings, xs, ys, True)
 
     def ground_lo_many(self, xs, ys):
-        out = np.full(len(xs), np.nan)
-        for lo, hi, x0, y0, cell in reversed(self.rings):
-            i = np.floor((np.asarray(xs) - x0) / cell).astype(np.int64)
-            j = np.floor((np.asarray(ys) - y0) / cell).astype(np.int64)
-            ok = (i >= 0) & (j >= 0) & (i < lo.shape[1]) & (j < lo.shape[0])
-            out[ok] = lo[j[ok], i[ok]]
-        return out
+        return _visibility().far_pvs_ground(self.rings, xs, ys, False)
 
 
 class Field:
@@ -226,12 +195,13 @@ class Field:
                 views.append((x, y, g + EYE_CLASSES[eye_class]))
                 at.append(q)
         if views:
-            fast.require(NEED, "far PVS")
-            vis = fast._ef.far_pvs(self.rings.rings, np.array(views, np.float64), AZIMUTHS, GRAN, D0,
-                                   self.rings.reach * 3.0, R_OCC, R_TGT)
+            vis = _visibility().far_pvs(self.rings.rings, np.array(views, np.float64), AZIMUTHS, GRAN, D0,
+                                        self.rings.reach * 3.0, R_OCC, R_TGT, packed=True)
             with self.lock:
                 for k, q in enumerate(at):
-                    got = [np.packbits(np.asarray(v[k], np.uint8).ravel()) for v in vis]
+                    # Give each LRU entry independent storage. A single surviving
+                    # view must not retain the entire miss batch.
+                    got = [v[k, 0].copy() for v in vis]
                     out[q] = got
                     self.cache[(keys[q][0], keys[q][1], eye_class)] = got
                     self.computed += 1
@@ -265,36 +235,14 @@ class Set:
         self.cx, self.cy, self.half, self.eye_class, self.ground = cx, cy, half, eye_class, ground
         self.eye_m = EYE_CLASSES[eye_class]
         rings = field.rings
-        n = int(round(half / VP_STEP))
-        ii, jj = np.meshgrid(np.arange(-n, n + 1), np.arange(-n, n + 1))
-        ix = (ii.ravel() + int(round(cx / VP_STEP)))
-        iy = (jj.ravel() + int(round(cy / VP_STEP)))
-        xs, ys = ix * VP_STEP, iy * VP_STEP
-        # reachable on the ground: within GRADE x distance from the player (+ SLACK_M) of the player's ground, judged on
-        # the lowest and the highest ground near each viewpoint (any part of its cell in reach counts); the viewpoint
-        # nearest the player always
-        lo = rings.ground_lo_many(xs, ys)
-        hi = rings.ground_hi_many(xs, ys)
-        d = dnp.hypot(xs - px, ys - py)
-        reach = (GRADE if grade is None else grade) * d + (SLACK_M if slack is None else slack)
-        ok = np.isfinite(lo) & (lo - reach <= ground) & (hi + reach >= ground)
-        ok[int(np.argmin(d))] = True
-        acc, used = None, 0
-        for got in field.viewpoints([(int(a), int(b)) for a, b in zip(ix[ok], iy[ok])], eye_class):
-            if got is None:
-                continue
-            used += 1
-            acc = list(got) if acc is None else [np.bitwise_or(p, q) for p, q in zip(acc, got)]
-        self.viewpoints = used
-        self.sats = []
-        for r, (shape, (lo_r, _, x0, y0, cell)) in enumerate(zip(field.shapes, rings.rings)):
-            if acc is None:
-                break
-            v = np.unpackbits(acc[r])[:shape[0] * shape[1]].reshape(shape).astype(np.int32)
-            sat = np.zeros((shape[0] + 1, shape[1] + 1), np.int32)
-            sat[1:, 1:] = v.cumsum(0).cumsum(1)
-            self.sats.append((sat, x0, y0, cell * GRAN, shape[0]))
-        self.empty = acc is None            # (no viewpoint in the rings: nothing is hidden)
+        native = _visibility()
+        keys = native.far_pvs_reachable(rings.rings, (cx, cy, half), (px, py, ground),
+                                        (VP_STEP, GRADE if grade is None else grade,
+                                         SLACK_M if slack is None else slack))
+        self.viewpoints, tables = native.far_pvs_tables(field.viewpoints(keys, eye_class), field.shapes)
+        self.sats = [(sat, x0, y0, cell * GRAN, shape[0])
+                     for sat, shape, (_, _, x0, y0, cell) in zip(tables, field.shapes, rings.rings)]
+        self.empty = not self.viewpoints    # (no viewpoint in the rings: nothing is hidden)
         self.reach = rings.reach
         self.cache = {}
         top = rings.region_top(cx, cy, half)
