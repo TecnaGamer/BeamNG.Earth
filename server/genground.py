@@ -1795,18 +1795,6 @@ def fade_weights(t, levels):
     return fast._ef.fade_weights(t, levels, FADE_NEAR_M, FADE_FAR_M)
 
 
-def fade_mix(a, c, s):
-    """One mip of the fade: lerp(c, a, s) of two uint8 arrays (a the floor version's mip, c the canopy's), in
-    integers (s in 1/256ths): a itself at s 1, c itself at s 0 (both exact: (x * 256 + 128) >> 8 is x)."""
-    q = int(round(s * 256))
-    if q >= 256:
-        return a
-    if q <= 0:
-        return c
-    fast.require(559, "photo_mix")
-    return fast._ef.photo_mix(a, c, q)
-
-
 def keep_painted(before, after, canopy):
     """The canopy version after a step that turned the floor version before into after (roofs filled, roads and rock
     painted): the texels it changed as it painted them, the rest the canopy's. None stays None."""

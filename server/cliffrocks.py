@@ -434,12 +434,7 @@ def build(frame, box, elev, surface, road_cells=(), widths=None, color_at=None, 
         return None
     # Sample each climate cell once. Both sides of a tile boundary use the same
     # biome for a straddling rock, even at a climate boundary.
-    kr = np.floor((90-lat)/climate.RES).astype(int)
-    kc = np.floor((lon+180)/climate.RES).astype(int)
-    keys, inverse = np.unique(kr*3600+kc, return_inverse=True)
-    climate_values = np.array([climate.koppen_at(90-(k//3600+.5)*climate.RES,
-                                               (k%3600+.5)*climate.RES-180) for k in keys])
-    koppen = climate_values[inverse].reshape(cx.shape)
+    koppen = climate.cliff_cells(lat, lon).reshape(cx.shape)
     b = np.zeros(cx.shape, np.int32)
     for k in np.unique(koppen):
         selected = koppen == k

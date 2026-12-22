@@ -14,15 +14,24 @@ two-colour edges blur a little within a block). ~0.14 s for a 2048² image.
 encode(rgb) -> bytes (blocks, row-major), decode(blocks, w, h) -> rgb (tests); dds(rgb) -> a DDS file's bytes
 (DX10 header, BC7_UNORM_SRGB, full mip chain, box-filtered mips).
 """
-import struct
-
 import numpy as np
 
 import fast
 
-WEIGHTS = np.array([0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64], np.int32)
 DXGI_BC7_UNORM = 98         # (the game's packed data arrays and detail / macro colour: linear)
 DXGI_BC7_UNORM_SRGB = 99
+
+
+def _codec():
+    fast.require(703, "terrain BC7 codec")
+    if getattr(fast._ef, "BC7_CODEC_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain BC7 needs BC7_CODEC_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def encode_chain(levels, dds=None, after_band=None):
+    """Encode into one buffer. Optional DDS parameters are (width, height, DXGI format)."""
+    return _codec().bc7_encode_chain(levels, dds, after_band)
 
 
 def encode(img):
@@ -30,42 +39,12 @@ def encode(img):
     img = np.asarray(img, np.uint8)
     if img.ndim != 3 or img.shape[2] not in (3, 4):
         raise ValueError("bc7.encode needs an (h, w, 3|4) image, got %r" % (img.shape,))
-    fast.require(0, "bc7_encode")
-    return bytes(fast._ef.bc7_encode(np.ascontiguousarray(img)))
+    return _codec().bc7_encode(img)
 
 
 def decode(data, w, h):
     """RGBA uint8 (h, w, 4) of BC7 mode-6 blocks (the encoder's output; other modes are not decoded)."""
-    nbx, nby = (w + 3) // 4, (h + 3) // 4
-    a = np.frombuffer(data, "<u8").reshape(-1, 2)[: nbx * nby]
-    lo64, hi64 = a[:, 0], a[:, 1]
-
-    def bits(pos, nb):
-        v = np.zeros(len(a), np.int64)
-        for b in range(nb):
-            p = pos + b
-            src = lo64 if p < 64 else hi64
-            v |= (((src >> np.uint64(p % 64)) & np.uint64(1)).astype(np.int64)) << b
-        return v
-    pos = 7
-    q = []
-    for _ in range(8):
-        q.append(bits(pos, 7))
-        pos += 7
-    p0, p1 = bits(pos, 1), bits(pos + 1, 1)
-    pos += 2
-    e0 = np.stack([(q[2 * c] << 1) | p0 for c in range(4)], 1)
-    e1 = np.stack([(q[2 * c + 1] << 1) | p1 for c in range(4)], 1)
-    idx = [bits(pos, 3)]
-    pos += 3
-    for _ in range(15):
-        idx.append(bits(pos, 4))
-        pos += 4
-    idx = np.stack(idx, 1)
-    wgt = WEIGHTS[idx]
-    col = (e0[:, None, :] * (64 - wgt[..., None]) + e1[:, None, :] * wgt[..., None] + 32) >> 6
-    img = col.reshape(nby, nbx, 4, 4, 4).transpose(0, 2, 1, 3, 4).reshape(nby * 4, nbx * 4, 4)
-    return img[:h, :w].astype(np.uint8)
+    return _codec().bc7_decode(data if isinstance(data, bytes) else memoryview(data).tobytes(), w, h)
 
 
 def mips(img):
@@ -115,14 +94,7 @@ def _encode_gpu(chain):
 def header(w, h, levels, dxgi=None):
     """The 148-byte DDS header of a BC7 texture (DX10 header, `levels` mips; dxgi: DXGI_BC7_UNORM_SRGB by default, or
     DXGI_BC7_UNORM, the game's for its data arrays). Byte for byte the game's own terrain cache files' (2026-11-14)."""
-    flags = 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | 0x80000      # CAPS HEIGHT WIDTH PIXELFORMAT MIPMAPCOUNT LINEARSIZE
-    head = struct.pack("<4s7I", b"DDS ", 124, flags, h, w, max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * 16, 1, levels)
-    head += b"\0" * 44                                                 # reserved
-    head += struct.pack("<2I4s5I", 32, 0x4, b"DX10", 0, 0, 0, 0, 0)   # pixel format: FOURCC DX10
-    head += struct.pack("<4I", 0x401008, 0, 0, 0)                     # caps: COMPLEX TEXTURE MIPMAP
-    head += struct.pack("<I", 0)                                       # reserved2
-    head += struct.pack("<5I", DXGI_BC7_UNORM_SRGB if dxgi is None else dxgi, 3, 0, 1, 0)  # format, TEXTURE2D, -, 1, -
-    return head
+    return _codec().bc7_header(w, h, levels, DXGI_BC7_UNORM_SRGB if dxgi is None else dxgi)
 
 
 def dds(rgb, fade=None):
@@ -133,24 +105,21 @@ def dds(rgb, fade=None):
     the canopy version equal to rgb."""
     img = np.asarray(rgb, np.uint8)
     h, w = img.shape[:2]
-    chain = mips(img)
-    if fade is not None:
+    if fade is None:
+        chain = mips(img)
+    else:
         import genground
+        import imagery
         can = np.asarray(fade[0], np.uint8)
         if can.shape[:2] != img.shape[:2]:
             raise ValueError(f"bc7.dds: a {can.shape} canopy version for a {img.shape} image")
-        if img.shape[2] == 4 and can.shape[2] == 3:
-            can = np.concatenate([can, img[:, :, 3:]], 2)
-        cchain = mips(can)
-        out = []
-        for a, c, s in zip(chain, cchain, genground.fade_weights(float(fade[1]), len(chain))):
-            m = genground.fade_mix(a, c, s)
-            if m is not a and a.shape[2] == 4:      # (the alpha as rgb's own chain)
-                m = np.array(m, np.uint8, copy=True)
-                m[:, :, 3] = a[:, :, 3]
-            out.append(m)
-        chain = out
+        fast.require(703, "terrain canopy mips")
+        if getattr(fast._ef, "BC7_FADE_ABI", None) != 1:
+            raise fast.NativeMissing(f"terrain canopy mips need BC7_FADE_ABI 1: {fast.REBUILD}")
+        chain = fast._ef.bc7_fade_mips(np.ascontiguousarray(img), np.ascontiguousarray(can), imagery._TO_LIN,
+                                       float(imagery.MIP_SHARPEN), float(fade[1]), genground.FADE_NEAR_M,
+                                       genground.FADE_FAR_M)
     body = _encode_gpu(chain)
     if body is None:
-        body = b"".join(encode(m) for m in chain)
+        return encode_chain(chain, (w, h, DXGI_BC7_UNORM_SRGB))
     return header(w, h, len(chain)) + body
