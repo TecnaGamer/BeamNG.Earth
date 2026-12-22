@@ -69,13 +69,21 @@ local function rebindOne(old, roads, g, xf)
   return true
 end
 
+local warned = false
+local function warn(msg)
+  if not warned and type(log) == 'function' then log('W', 'beamngEarth', 'ghostroads: ' .. msg) end
+  warned = true
+end
+
 function M.rebind(old, roads, brain, xf)
   brain.nearCache, brain.edgeLists = nil, nil
   for i = #brain.ghosts, 1, -1 do
     local ok, keep = pcall(rebindOne, old, roads, brain.ghosts[i], xf)
     -- Return the visual car to its pool; never touch a promoted vehicle. A ghost whose
     -- rebind threw still points at the old graph, so it retires too.
-    if not ok or not keep then pcall(brain.removeGhost, i) end
+    if (not ok or not keep) and not pcall(brain.removeGhost, i) then
+      warn('Ghost Traffic could not remove a ghost from the old road graph')
+    end
   end
 end
 
@@ -96,13 +104,7 @@ local function validGhost(g)
   return true
 end
 
-local warned = false
-local function skip(why)
-  if not warned and type(log) == 'function' then
-    log('W', 'beamngEarth', 'ghostroads: Ghost Traffic left as is: ' .. why)
-  end
-  warned = true
-end
+local function skip(why) warn('Ghost Traffic left as is: ' .. why) end
 
 function M.refresh(xf)
   local gt = rawget(_G, 'ghostTraffic')

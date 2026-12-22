@@ -68,4 +68,14 @@ odd.plan = {}
 G.refresh()
 T.check(builds == 1 and #gtBrain.ghosts == 2 and kept.e == b and odd.e == b, 'a valid ghost schema rebuilds and rebinds')
 _G.ghostTraffic, package.loaded['ghosttraffic/roads'], package.loaded['ghosttraffic/brain'] = nil, nil, nil
+
+-- A removal that throws is reported once; the other ghosts still rebind.
+local G2 = dofile(package.searchpath('beamngEarth/ghostroads', package.path))
+local warnings, oldLog = 0, _G.log
+_G.log = function(level) if level == 'W' then warnings = warnings + 1 end end
+local stay = ghost(bc)
+local stuck = { ghosts = { ghost(zero), ghost(zero), stay }, removeGhost = function() error('no') end }
+G2.rebind(old, roads, stuck)
+_G.log = oldLog
+T.check(warnings == 1 and #stuck.ghosts == 3 and stay.e == b, 'a failed removal warns once and the rest rebind')
 T.done('test_ghostroads')
