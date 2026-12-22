@@ -272,3 +272,11 @@ For the offline CDN cache, use `BNGE_SNOWPACK=v1` instead of a directory. Leavin
 A server or helper with `BNGE_PAGES_SESSION` pointing to an existing session directory under `<cache>/pagesdata/session/` can reuse a snow pack decision. Use a distinct, trusted directory for each run. The first verified choice for each directory or CDN namespace wins, including a decision to use no pack. A helper reopens the same manifest and checks its digest. A missing or changed manifest disables the pack for that helper. A later index cannot replace the decision. Replay hours still expire normally.
 
 Without a shared session the cached launcher keeps its original process-local choice. This preview does not create or prune pagesdata sessions or publish unrelated datasets.
+
+## Offline slope preview
+
+Use the direct `--server` example with an explicit `BNGE_PINNED_DEM`. Set `BNGE_SLOPE_ONLY=1` and `BNE_WINTER=off`. Change `--surface off` to `--surface on` and keep `--offline --imagery off --airports off --near-visual terrain`. Only the direct server accepts this combination. Manual mode still requires surfaces off.
+
+This exercises the missing WorldCover case on purpose, even where raster files exist. The worker samples the DEM once per block and classifies steep rock against dirt before quantization. It keeps two rows of elevation scratch and one byte per material sample. It folds rare rock patches unless `BNE_LAYER_FOLD=off`. It bypasses the sliding window because the cached height codes discard precision needed for the slope threshold. With surfaces off, the existing sliding window remains available.
+
+The game gets a heightmap, a Torque file and one or two north-first masks per ticket. Pending work reserves four paths per job out of 256. Files still awaiting deletion count toward the limit. This preview does not read land cover, roads, imagery, sea or winter layers.

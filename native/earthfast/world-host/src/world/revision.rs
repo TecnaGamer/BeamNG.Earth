@@ -49,6 +49,7 @@ pub struct Session {
     dir: PathBuf,
     prefix: String,
     next: AtomicU64,
+    pub(super) slope_fold: Option<bool>,
 }
 
 /// Keep private until the ready reply is accepted. Hand the absolute
@@ -88,7 +89,25 @@ impl Session {
             dir: dir.to_owned(),
             prefix: format!("/temp/beamngEarth/{sid}/"),
             next: AtomicU64::new(0),
+            slope_fold: None,
         })
+    }
+
+    /// Limit this session to the no-WorldCover path, without imagery,
+    /// tunnel holes or deep winter. An explicit false disables folding.
+    pub fn with_slopes(mut self, fold: bool) -> Self {
+        self.slope_fold = Some(fold);
+        self
+    }
+
+    /// Maximum names per worker job, including fallback masks. The slope
+    /// path can only emit dirt and rock. Check that bound before any write.
+    pub fn job_paths(&self) -> usize {
+        if self.slope_fold.is_some() {
+            4
+        } else {
+            2
+        }
     }
 
     /// Only for the no-mask, single dirt material mode. Never reuse the
@@ -113,6 +132,18 @@ impl Session {
         block: &Block,
         surface: Option<Surface<'_>>,
         cancel: impl Fn() -> bool,
+    ) -> io::Result<Revision> {
+        self.publish_tracked(id, center, block, surface, cancel, &mut Vec::new())
+    }
+
+    pub(super) fn publish_tracked(
+        &self,
+        id: u64,
+        center: (f64, f64),
+        block: &Block,
+        surface: Option<Surface<'_>>,
+        cancel: impl Fn() -> bool,
+        retry: &mut Vec<String>,
     ) -> io::Result<Revision> {
         check(&cancel)?;
         if !center.0.is_finite() || !center.1.is_finite() {
@@ -147,6 +178,9 @@ impl Session {
                 .collect();
             Masks { layers, materials }
         });
+        if self.slope_fold.is_some() && paths.len() > self.job_paths() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         for path in &paths {
             if path.try_exists()? {
                 return Err(io::ErrorKind::AlreadyExists.into());
@@ -166,16 +200,12 @@ impl Session {
                 }),
             });
             if let Err(error) = result {
-                for previous in &paths[..index] {
-                    let _ = fs::remove_file(previous);
-                }
+                rollback(&paths[..index], retry);
                 return Err(error);
             }
         }
         if let Err(error) = check(&cancel) {
-            for path in &paths {
-                let _ = fs::remove_file(path);
-            }
+            rollback(&paths, retry);
             return Err(error);
         }
         Ok(Revision {
@@ -184,6 +214,22 @@ impl Session {
             paths,
             masks,
         })
+    }
+}
+
+// A Windows scanner can hold a newly published file. Keep every
+// failed removal charged until the launcher's file worker can retry it.
+fn rollback(paths: &[PathBuf], retry: &mut Vec<String>) {
+    for path in paths {
+        if let Err(error) = fs::remove_file(path) {
+            if error.kind() != io::ErrorKind::NotFound {
+                retry.push(
+                    path.to_str()
+                        .expect("session validated UTF-8 path")
+                        .to_owned(),
+                );
+            }
+        }
     }
 }
 
@@ -199,6 +245,23 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn rollback_preserves_unremoved_names_for_the_cleanup_worker() {
+        let root = std::env::temp_dir().join(format!("earth-retry-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let _guard = Scratch(root.clone());
+        let ordinary = root.join("hm_1.png");
+        fs::write(&ordinary, b"test").unwrap();
+        let mut retry = Vec::new();
+        // A directory stands in for a file refusing deletion on either OS.
+        rollback(
+            &[root.join("missing.ter"), ordinary.clone(), root.clone()],
+            &mut retry,
+        );
+        assert!(!ordinary.exists());
+        assert_eq!(retry, [root.to_str().unwrap()]);
     }
 
     #[test]

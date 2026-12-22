@@ -1,6 +1,7 @@
 //! Opt-in anchor and follow jobs using only processed elevation.
 //! The backend decides whether any requested layers require another worker.
 use super::{
+    materials::Surface,
     preparations::Sequence,
     prepare::{self, Plan},
     provisional::{self, Terrain},
@@ -167,26 +168,53 @@ impl First {
         let result = (|| {
             // Never queue concurrent drivers behind a cache lock. A busy
             // window is just a miss. Release it before writing game files.
-            let block = match reuse.and_then(|slot| slot.try_lock().ok()) {
-                Some(mut window) => cache.sliding_block(
-                    &self.anchor,
-                    self.target.center(),
-                    self.square,
-                    self.size,
-                    &cancel,
-                    &mut window,
-                ),
-                None => cache.raw_block(
-                    &self.anchor,
-                    self.target.center(),
-                    self.square,
-                    self.size,
-                    &cancel,
-                ),
-            }
-            .map_err(Error::Elevation)?;
+            let (block, indices) = if let Some(fold) = session.slope_fold {
+                let (block, indices) = cache
+                    .slope_block(
+                        &self.anchor,
+                        self.target.center(),
+                        self.square,
+                        self.size,
+                        &cancel,
+                        fold,
+                    )
+                    .map_err(Error::Elevation)?;
+                (block, Some(indices))
+            } else {
+                let block = match reuse.and_then(|slot| slot.try_lock().ok()) {
+                    Some(mut window) => cache.sliding_block(
+                        &self.anchor,
+                        self.target.center(),
+                        self.square,
+                        self.size,
+                        &cancel,
+                        &mut window,
+                    ),
+                    None => cache.raw_block(
+                        &self.anchor,
+                        self.target.center(),
+                        self.square,
+                        self.size,
+                        &cancel,
+                    ),
+                }
+                .map_err(Error::Elevation)?;
+                (block, None)
+            };
+            let surface = indices.as_deref().map(|indices| Surface {
+                indices,
+                holes: None,
+                deep_snow: false,
+            });
             let rev = session
-                .publish_raw(self.aid, self.target.center(), &block, cancel)
+                .publish_tracked(
+                    self.aid,
+                    self.target.center(),
+                    &block,
+                    surface,
+                    cancel,
+                    &mut files,
+                )
                 .map_err(Error::Files)?;
             files = rev
                 .paths

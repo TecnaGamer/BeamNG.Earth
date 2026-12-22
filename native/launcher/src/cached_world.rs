@@ -64,18 +64,19 @@ fn reserve(profile: &Path) -> io::Result<(String, PathBuf, fs::File)> {
 }
 
 pub(super) fn validate(plan: &Plan) -> io::Result<()> {
-    validate_mode(plan, false).map(|_| ())
+    validate_mode(plan, false, false).map(|_| ())
 }
 
 // Manual sessions always use validate() above. Only a direct --server
 // start can opt in. An explicit --offline always takes priority.
-fn validate_mode(plan: &Plan, opt_in: bool) -> io::Result<bool> {
+fn validate_mode(plan: &Plan, opt_in: bool, slopes: bool) -> io::Result<bool> {
     let offline = matches!(plan.get("--offline"), Some(Value::Boolean(true)));
     let live =
         cfg!(feature = "weather-http") && opt_in && !offline && text(plan, "--weather")? == "on";
     if (!offline && !live)
         || !matches!(plan.get("--imagery"), Some(Value::Imagery(None)))
-        || text(plan, "--surface")? != "off"
+        || !(text(plan, "--surface")? == "off"
+            || (offline && slopes && text(plan, "--surface")? == "on"))
         || text(plan, "--airports")? != "off"
         || text(plan, "--near-visual")? != "terrain"
     {
@@ -193,10 +194,14 @@ fn snow_greeting(winter: &str, snow: &str) -> Option<serde_json::Value> {
 }
 
 pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
+    let slopes = text(plan, "--surface")? == "on"
+        && env::var_os("BNGE_PINNED_DEM").is_some()
+        && env::var("BNGE_SLOPE_ONLY").as_deref() == Ok("1");
     let live = validate_mode(
         plan,
         env::var_os("BNGE_PINNED_DEM").is_some()
             && env::var("BNGE_LIVE_WEATHER").as_deref() == Ok("1"),
+        slopes,
     )?;
     let Some(Value::Path(cache)) = plan.get("--cache-dir") else {
         return Err(invalid("--cache-dir"));
@@ -235,6 +240,9 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
             .to_ascii_lowercase()
     };
     let winter = mode("BNE_WINTER");
+    if slopes && !matches!(winter.as_str(), "" | "off" | "0" | "false" | "no") {
+        return Err(invalid("slope-only terrain needs BNE_WINTER=off"));
+    }
     let wet = wet_roads(live, &mode("BNE_WET_ROADS"), &winter);
     let hourly = live_winter(live, &winter, &mode("BNGE_SNOWPACK"));
     #[cfg(feature = "snowpack-reader")]
@@ -265,7 +273,8 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     }
     let mut tiles = budget.caches.dem_tiles.max(0) as usize;
     let window_mib = mirror::terrain::WINDOW_MIB;
-    let reuse = tiles >= window_mib + 8 * (workers + ground)
+    let reuse = !slopes
+        && tiles >= window_mib + 8 * (workers + ground)
         && env::var_os("BNGE_TERRAIN_REUSE").is_none_or(|v| v != "0");
     if reuse {
         tiles -= window_mib;
@@ -322,8 +331,20 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         extra,
     };
     let capacity = workers * 2;
+    let mut session = Session::new(&dir)?;
+    if slopes {
+        let fold = !matches!(
+            env::var("BNE_LAYER_FOLD")
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str(),
+            "off" | "0" | "false" | "no"
+        );
+        session = session.with_slopes(fold);
+    }
+    let per_job = session.job_paths();
     let pool = Pool::new(
-        Arc::new(Session::new(&dir)?),
+        Arc::new(session),
         root.to_owned(),
         tile_mib as u16,
         workers,
@@ -339,7 +360,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         profile: std::path::absolute(profile)?,
         info,
         pool,
-        files: files::Files::start(dir.clone(), marker)?,
+        files: files::Files::start(dir.clone(), marker, per_job)?,
         capacity,
         fine,
         blocked: Default::default(),
@@ -527,6 +548,21 @@ mod weather_mode_tests {
     }
 
     #[test]
+    fn slope_preview_requires_both_offline_and_explicit_opt_in() {
+        let settings = Settings::read(Path::new("."), None, |_| None);
+        let plan = |extra: &str| {
+            let args =
+                format!("--imagery off --surface on --airports off --near-visual terrain {extra}");
+            settings
+                .resolve(&args.split_whitespace().map(Into::into).collect::<Vec<_>>())
+                .unwrap()
+        };
+        assert!(validate(&plan("--offline")).is_err());
+        assert!(!validate_mode(&plan("--offline"), false, true).unwrap());
+        assert!(validate_mode(&plan("--weather on"), true, true).is_err());
+    }
+
+    #[test]
     fn offline_wins_and_manual_mode_stays_offline() {
         let settings = Settings::read(Path::new("."), None, |_| None);
         let plan = |extra: &str| {
@@ -537,12 +573,12 @@ mod weather_mode_tests {
                 .unwrap()
         };
         for opt in [true, false] {
-            assert!(!validate_mode(&plan("--offline --weather on"), opt).unwrap());
-            assert!(validate_mode(&plan("--weather off"), opt).is_err());
+            assert!(!validate_mode(&plan("--offline --weather on"), opt, false).unwrap());
+            assert!(validate_mode(&plan("--weather off"), opt, false).is_err());
         }
         assert!(validate(&plan("--weather on")).is_err());
         assert_eq!(
-            validate_mode(&plan("--weather on"), true).ok(),
+            validate_mode(&plan("--weather on"), true, false).ok(),
             cfg!(feature = "weather-http").then_some(true)
         );
     }

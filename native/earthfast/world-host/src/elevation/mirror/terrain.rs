@@ -4,6 +4,7 @@ use super::local::{Body, Files};
 use earth_world::terrain::{
     anchor::Anchor,
     resident::{Block, Error, TileLookup, Tiles, Window},
+    slope::Slope,
 };
 use std::{
     collections::BTreeMap,
@@ -112,6 +113,12 @@ pub struct Cache<'a> {
     pub budget_mib: u16,
 }
 
+enum Projection<'a> {
+    Fresh,
+    Sliding(&'a mut Reuse),
+    Slopes(&'a mut Slope),
+}
+
 impl Cache<'_> {
     pub fn raw_block(
         &self,
@@ -121,7 +128,33 @@ impl Cache<'_> {
         size: usize,
         cancel: impl Fn() -> bool + Sync,
     ) -> Result<Block, Error> {
-        self.generate(anchor, center, square, size, cancel, None)
+        self.generate(anchor, center, square, size, cancel, Projection::Fresh)
+    }
+
+    /// The offline class-zero case needs exact elevations for gradients.
+    /// Observe the fresh pass without retaining another full height grid.
+    pub(crate) fn slope_block(
+        &self,
+        anchor: &Anchor,
+        center: (f64, f64),
+        square: f64,
+        size: usize,
+        cancel: impl Fn() -> bool + Sync,
+        fold: bool,
+    ) -> Result<(Block, Vec<u8>), Error> {
+        if !(2..=2048).contains(&size) || !matches!(square, 1. | 2.) {
+            return Err(Error::InvalidGrid);
+        }
+        let mut slope = Slope::new(size, square);
+        let block = self.generate(
+            anchor,
+            center,
+            square,
+            size,
+            cancel,
+            Projection::Slopes(&mut slope),
+        )?;
+        Ok((block, slope.finish(fold)))
     }
 
     pub(crate) fn sliding_block(
@@ -141,7 +174,14 @@ impl Cache<'_> {
         if !old.owner.ptr_eq(&Arc::downgrade(anchor)) || !old.sources.current(self, zoom, &cancel) {
             old = Reuse::default();
         }
-        let block = self.generate(anchor, center, square, size, &cancel, Some(&mut old))?;
+        let block = self.generate(
+            anchor,
+            center,
+            square,
+            size,
+            &cancel,
+            Projection::Sliding(&mut old),
+        )?;
         let bytes = old.sources.bytes + old.window.bytes();
         if !cancel()
             && bytes <= WINDOW_MIB * MIB
@@ -162,7 +202,7 @@ impl Cache<'_> {
         square: f64,
         size: usize,
         cancel: impl Fn() -> bool + Sync,
-        reuse: Option<&mut Reuse>,
+        projection: Projection<'_>,
     ) -> Result<Block, Error> {
         if self.budget_mib == 0
             || !self.now.is_finite()
@@ -204,7 +244,17 @@ impl Cache<'_> {
                 &cancel,
             )
         };
-        let block = if let Some(old) = reuse {
+        let block = if let Projection::Slopes(slope) = projection {
+            Tiles::with_provider(zoom, &pass())?.block_rows(
+                anchor.frame(),
+                center,
+                square,
+                size,
+                q,
+                &cancel,
+                |row| slope.row(row),
+            )?
+        } else if let Projection::Sliding(old) = projection {
             let mut fine = pass();
             fine.sources = Some(Mutex::new(std::mem::take(&mut old.sources)));
             let out = Tiles::with_provider(zoom, &fine)?.window_block(

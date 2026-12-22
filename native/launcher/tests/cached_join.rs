@@ -71,6 +71,14 @@ fn launch(root: &Path) -> (Server, u16, String) {
 }
 
 fn configured(root: &Path, configure: impl FnOnce(&mut Command)) -> (Server, u16, String) {
+    configured_surface(root, "off", configure)
+}
+
+fn configured_surface(
+    root: &Path,
+    surface: &str,
+    configure: impl FnOnce(&mut Command),
+) -> (Server, u16, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_earth-launcher"));
     cmd.current_dir(root)
         .env_clear()
@@ -87,7 +95,7 @@ fn configured(root: &Path, configure: impl FnOnce(&mut Command)) -> (Server, u16
             "--imagery",
             "off",
             "--surface",
-            "off",
+            surface,
             "--airports",
             "off",
             "--near-visual",
@@ -378,7 +386,7 @@ fn commit(s: &mut TcpStream, aid: u64) {
     send(s, json!({"type":"commit_anchor","anchorId":aid}));
 }
 
-fn release(s: &mut TcpStream, ticket: u64, paths: &[PathBuf; 2]) {
+fn release(s: &mut TcpStream, ticket: u64, paths: &[PathBuf]) {
     send(s, json!({"type":"terrain_release","tickets":[ticket]}));
     let start = Instant::now();
     while paths.iter().any(|p| p.try_exists().unwrap()) {
@@ -388,6 +396,66 @@ fn release(s: &mut TcpStream, ticket: u64, paths: &[PathBuf; 2]) {
         );
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn slope_preview_publishes_dev_terrain_and_releases_all_four_paths() {
+    let root = fixture();
+    // A ridge, an asymmetric escarpment and a ramp near 35 degrees.
+    // Quantizing before classification changes 144,038 pixels here.
+    for z in [10, 14] {
+        let mid = 1 << (z - 1);
+        for x in [mid - 1, mid] {
+            for y in [mid - 1, mid] {
+                let mut heights = vec![300.; 512 * 512];
+                if z == 14 {
+                    for (n, h) in heights.iter_mut().enumerate() {
+                        let i: i32 = (x - mid) * 512 + (n % 512) as i32;
+                        let j: i32 = (y - mid) * 512 + (n / 512) as i32;
+                        let mut value = 550. + 0.125 * f64::from(i) + 0.0625 * f64::from(j);
+                        if (i + 15).abs() < 9 {
+                            value += 60.;
+                        }
+                        if j > 48 && j < 67 && i > 40 {
+                            value += 43.;
+                        }
+                        *h = (value + 3.220 * f64::from((i - 65).clamp(0, 28))) as f32;
+                    }
+                }
+                let tile = earth_float_cache::pack(&heights, 1).unwrap();
+                fs::write(root.0.join(format!("dem/{z}/{x}/{y}.f32z")), tile).unwrap();
+            }
+        }
+    }
+    let (mut server, port, sid) = configured_surface(&root.0, "on", |cmd| {
+        cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+            .env("BNGE_SLOPE_ONLY", "1");
+    });
+    let mut player = connect(port);
+    hello(&mut player, &sid);
+    let ready = prepare(&mut player, 1, "", 0., "anchor_ready");
+    let t = &ready["terrain"];
+    assert_eq!(
+        t["materials"],
+        json!([["bngEarthGroundRock", "ROCK"], ["beamngEarthDirt", "DIRT"]])
+    );
+    let stem = format!("/temp/beamngEarth/{sid}/hm_1_0_0_0");
+    assert_eq!(
+        t["layers"],
+        json!([format!("{stem}_m4.png"), format!("{stem}_m15.png")])
+    );
+    let paths = [".ter", ".png", "_m4.png", "_m15.png"]
+        .map(|suffix| root.0.join("game").join(format!("{}{suffix}", &stem[1..])));
+    assert!(paths.iter().all(|p| p.is_file()));
+    let mut digest = Sha256::new();
+    std::io::copy(&mut fs::File::open(&paths[0]).unwrap(), &mut digest).unwrap();
+    // dev 8c09ea1 with no WorldCover or overlays
+    assert_eq!(
+        format!("{:x}", digest.finalize()),
+        "85922449ec73ed3be61ba7c5d44c861d50ac7bc30080178d8b679bdb3cef2747"
+    );
+    release(&mut player, t["terrainTicket"].as_u64().unwrap(), &paths);
+    stop(&mut server);
 }
 
 #[test]

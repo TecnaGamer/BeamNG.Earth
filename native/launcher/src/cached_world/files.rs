@@ -13,18 +13,18 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-// The host owns admission. A job always produces at most two unique
-// names. Count them until the final release AND successful file removal.
-// Even with 64 workers, the full two-jobs-per-worker queue fits this limit.
+// Each job reserves all names until its result is delivered. Keep
+// released names charged until deletion succeeds, even after a rollback.
 const PATH_LIMIT: usize = 256;
 
-fn available(held: usize, jobs: usize, removing: usize) -> bool {
+fn available(held: usize, jobs: usize, removing: usize, per_job: usize) -> bool {
     held.saturating_add(removing)
-        .saturating_add(jobs.saturating_mul(2))
-        <= PATH_LIMIT - 2
+        .saturating_add(jobs.saturating_add(1).saturating_mul(per_job))
+        <= PATH_LIMIT
 }
 
 pub(super) struct Files {
+    per_job: usize,
     tx: Option<Sender<Vec<String>>>,
     removing: Arc<AtomicUsize>,
     worker: Option<JoinHandle<()>>,
@@ -59,7 +59,7 @@ fn remove(dir: &Path, name: &str) -> bool {
 }
 
 impl Files {
-    pub(super) fn start(dir: PathBuf, marker: File) -> io::Result<Self> {
+    pub(super) fn start(dir: PathBuf, marker: File, per_job: usize) -> io::Result<Self> {
         // Admission bounds the number of outstanding paths. Never discard
         // ownership of a released filename when a slow disk delays this worker.
         let (tx, rx) = mpsc::channel::<Vec<String>>();
@@ -91,6 +91,7 @@ impl Files {
                 }
             })?;
         Ok(Self {
+            per_job,
             tx: Some(tx),
             removing,
             worker: Some(worker),
@@ -99,7 +100,12 @@ impl Files {
 
     pub(super) fn can_build(&self, held: usize, jobs: usize) -> bool {
         !self.worker.as_ref().unwrap().is_finished()
-            && available(held, jobs, self.removing.load(Ordering::Relaxed))
+            && available(
+                held,
+                jobs,
+                self.removing.load(Ordering::Relaxed),
+                self.per_job,
+            )
     }
 
     pub(super) fn release(&self, paths: Vec<String>) {
@@ -127,6 +133,11 @@ mod tests {
 
     #[test]
     fn job_delivery_release_and_removal_transfer_the_same_budget() {
+        assert!(available(0, 63, 0, 4));
+        assert!(!available(0, 64, 0, 4));
+        assert!(!available(0, 63, 1, 4));
+        assert!(!available(3, 62, 2, 4));
+        let available = |a, b, c| available(a, b, c, 2);
         assert!(available(0, 127, 0));
         assert!(!available(0, 128, 0));
         assert!(!available(2, 127, 0));
@@ -143,7 +154,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("earth-file-burst-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let marker = dir.join(".earthd-session");
-        let files = Files::start(dir.clone(), File::create_new(&marker).unwrap()).unwrap();
+        let files = Files::start(dir.clone(), File::create_new(&marker).unwrap(), 2).unwrap();
         let removing = files.removing.clone();
         let paths: Vec<_> = (0..PATH_LIMIT)
             .map(|i| {

@@ -509,10 +509,28 @@ impl<'a> Tiles<'a> {
         q: f64,
         cancel: impl Fn() -> bool,
     ) -> Result<Block, Error> {
+        self.block_rows(frame, center, square, size, q, cancel, |_| {})
+    }
+
+    /// Observe each projected south-first row before compact encoding.
+    /// A slope computed from quantized or cached codes can cross a threshold.
+    /// Discard partial observations if the provider fails or is cancelled.
+    #[allow(clippy::too_many_arguments)]
+    pub fn block_rows(
+        &self,
+        frame: &Frame,
+        center: (f64, f64),
+        square: f64,
+        size: usize,
+        q: f64,
+        cancel: impl Fn() -> bool,
+        mut observe: impl FnMut(&[f64]),
+    ) -> Result<Block, Error> {
         let (grid, (x, y)) = block_lattice(center, square, size, q)?;
         let axis = |start| grid.axis(start, size).map_err(|_| Error::InvalidGrid);
         let mut values = Compact::new(size * size);
         self.rows(frame, &axis(x)?, &axis(y)?, &cancel, |row| {
+            observe(row);
             values.extend(row)
         })?;
         let (lo, hi) = (values.lo, values.hi);
