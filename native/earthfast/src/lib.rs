@@ -6841,6 +6841,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (500: enu_rings / enu_bounds, mapgeom's many-ring conversions)
     m.add_function(wrap_pyfunction!(subpoly::sub_polyline, m)?)?;
     m.add_function(wrap_pyfunction!(subpoly::sub_polylines, m)?)?;
+    subpoly::ranges::register(m)?;
     // 695 (tq259, Codex r259-roadfix #1): pool_stations (subpoly::pool_station, where a mapped range fraction lies on a
     // projected line, the pool's metric: roadsys._run_lines' stops; RoadsysSegments(ll=) remaps its ranges by it)
     m.add_function(wrap_pyfunction!(subpoly::pool_stations, m)?)?;
