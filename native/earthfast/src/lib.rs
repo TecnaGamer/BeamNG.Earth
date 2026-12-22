@@ -8,6 +8,7 @@
 mod cliffcuts;
 mod powerplants;
 mod mapcells;
+mod climate;
 mod cliffsurface;
 mod cliffappearance;
 mod cliffphoto;
@@ -7902,6 +7903,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(landcover::landcover_lawns, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_sand, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::koppen_samples, m)?)?;
+    climate::register(m)?;
     m.add_function(wrap_pyfunction!(blockgrid::block_chunk_grid, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::build_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockphoto::block_base_photo, m)?)?;
