@@ -2256,7 +2256,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         rail_early = railways.tile_mesh(frame, tx, ty, rcells, _rground, far_ground=_rfar, return_decks=True,
                                         load=road_cell, bed_elev=_rbed, furniture=rail_early_props,
                                         under=((lambda xy: buildingsmod._under_bridges(_bridge_fps, xy))
-                                               if _bridge_fps else None), records=rail_rec)
+                                               if _bridge_fps else None), records=rail_rec,
+                                        streets=railways.drawn_streets(near_roads))
     chunks += railsmod.tile_chunks(frame, tx, ty, rail_cells, country, urban,      # railway and tram tracks on the ground
                                    records=rail_rec)
     mark("rails")
@@ -2452,7 +2453,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
                                    return_decks=True, load=road_cell,
                                    bed_elev=getattr(getattr(_s, "plan_store", None), "elev", None), furniture=rail_props,
                                    under=((lambda xy: buildingsmod._under_bridges(_bridge_fps, xy))
-                                          if _bridge_fps else None), records=rail_rec)
+                                          if _bridge_fps else None), records=rail_rec,
+                                   streets=railways.drawn_streets(near_roads))
     if rail_props:
         props = (props or []) + rail_props
     mark("railways")

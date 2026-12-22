@@ -24,6 +24,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Railways that OpenStreetMap marks as abandoned, where the rails are gone in real life, should no longer be drawn (GitHub #837, #1652, #498). Disused lines, whose rails are still there, stay. `BNE_ABANDONED_RAILS=on` brings the abandoned ones back. Checked on generated tiles, not yet seen in a game.
 - Roads should no longer dip under the bridge of such an abandoned railway (GitHub #837, #1652, #498). Checked on generated ground, not yet seen in a game.
 - A building should no longer stand up through the road where a bridge begins or ends close to the ground (GitHub #1437, the block on Route 1 at Selfoss's bridge). Checked on generated tiles, not yet seen in a game.
+- Railway ballast should no longer lie over the outer lane of a road that runs beside the track (measured at the places of GitHub #479, #1300 and #1655). The ballast now ends at the road's edge, and where the map puts the track inside the road's edge its rails lie level with the ground, as at a crossing. Checked on generated tiles, not yet seen in a game. Needs the rebuilt native module.
 
 ## 1.11.6 beta (2026-12-21)
 

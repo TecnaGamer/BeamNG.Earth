@@ -9,12 +9,13 @@ mod sections;
 use crate::busstation::{array, points, rows, Point};
 use mesh::{at, RailMesh};
 use numpy::IntoPyArray;
+use profile::Street;
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
     types::{PyDict, PyFrozenSet, PyList, PySlice, PyTuple},
 };
-use sections::Run;
+use sections::{Run, Side};
 use std::collections::BTreeSet;
 type Obj<'p> = Bound<'p, PyAny>;
 type List<'p> = Bound<'p, PyList>;
@@ -147,6 +148,16 @@ fn cross_heights<'p>(py: Python<'p>, cr: &Obj<'p>, ground: &Obj<'p>) -> PyResult
 struct Foot {
     width: Vec<f64>,
     z: Vec<f64>,
+    top: Vec<f64>,
+}
+impl Foot {
+    fn part(&self, k: std::ops::RangeInclusive<usize>) -> Side<'_> {
+        Side {
+            foot: &self.width[k.clone()],
+            z: &self.z[k.clone()],
+            top: &self.top[k],
+        }
+    }
 }
 fn feet<'p>(
     py: Python<'p>,
@@ -156,6 +167,7 @@ fn feet<'p>(
     top: &[f64],
     others: &Obj<'p>,
     crossers: &Obj<'p>,
+    streets: &[Street],
     ground: &Obj<'p>,
 ) -> PyResult<Vec<Foot>> {
     let near = 1.8 + 1.5 * (0.3 + 0.4);
@@ -175,7 +187,11 @@ fn feet<'p>(
                 z[i] = value;
             }
         }
-        feet.push(Foot { width, z });
+        feet.push(Foot {
+            width,
+            z,
+            top: vec![profile::BALLAST_TOP; p.len()],
+        });
     }
     let xy = array(py, p);
     for (foot, sg) in feet.iter_mut().zip([1., -1.]) {
@@ -197,8 +213,53 @@ fn feet<'p>(
             foot.z = heights(py, ground, &pts)?;
             foot.width = lim;
         }
+        beside_streets(py, p, &sd, top, streets, ground, foot)?;
     }
     Ok(feet)
+}
+/// The ballast beside a street the track does not cross: its top and its foot end at the carriageway's edge.
+/// (`crossers` holds the roads the track crosses alone: a street along it had ballast over its outer lane.)
+fn beside_streets<'p>(
+    py: Python<'p>,
+    p: &[Point],
+    side: &[Point],
+    top: &[f64],
+    streets: &[Street],
+    ground: &Obj<'p>,
+    foot: &mut Foot,
+) -> PyResult<()> {
+    let room = profile::street_room(p, side, streets, 6.5);
+    let near: Vec<_> = (0..p.len())
+        .filter(|&i| room[i] < foot.width[i] + profile::STREET_CLEAR)
+        .collect();
+    if near.is_empty() {
+        return Ok(());
+    }
+    // (the street's own height: the ground just inside its edge)
+    let pts: Vec<_> = near
+        .iter()
+        .map(|&i| p[i] + side[i] * (room[i].max(0.) + 0.3))
+        .collect();
+    let level = heights(py, ground, &pts)?;
+    let mut moved = vec![];
+    for (i, z) in near.into_iter().zip(level) {
+        let (t, w) = profile::street_section(room[i], top[i] - 0.3 - z, foot.width[i]);
+        foot.top[i] = t;
+        if w < foot.width[i] {
+            foot.width[i] = w;
+            moved.push(i);
+        }
+    }
+    if !moved.is_empty() {
+        let pts: Vec<_> = moved
+            .iter()
+            .map(|&i| p[i] + side[i] * foot.width[i])
+            .collect();
+        for (i, z) in moved.into_iter().zip(heights(py, ground, &pts)?) {
+            foot.z[i] = z;
+        }
+    }
+    Ok(())
 }
 struct Tile<'p> {
     rw: Bound<'p, PyModule>,
@@ -213,6 +274,7 @@ struct Tile<'p> {
     worn: Obj<'p>,
     gauges: Obj<'p>,
     crossers: Obj<'p>,
+    streets: Vec<Street>,
     style: Obj<'p>,
     small: List<'p>,
     obstacles: Option<Obj<'p>>,
@@ -230,6 +292,31 @@ impl<'p> Tile<'p> {
             );
         }
         Ok(self.obstacles.as_ref().unwrap().clone())
+    }
+    /// Per point of a ground track: whether its sleepers reach into a street on its own level.
+    fn in_street(&self, p: &[Point], u: &[Point], top: &[f64]) -> PyResult<Vec<bool>> {
+        let mut inside = vec![false; p.len()];
+        for sg in [1., -1.] {
+            let side: Vec<_> = u.iter().map(|u| *u * sg).collect();
+            let room = profile::street_room(p, &side, &self.streets, 6.5);
+            let near: Vec<_> = (0..p.len())
+                .filter(|&i| room[i] < profile::TOP_MIN && top[i].is_finite())
+                .collect();
+            if near.is_empty() {
+                continue;
+            }
+            let pts: Vec<_> = near
+                .iter()
+                .map(|&i| p[i] + side[i] * (room[i] + 0.3))
+                .collect();
+            for (i, z) in near
+                .into_iter()
+                .zip(heights(self.rw.py(), &self.ground, &pts)?)
+            {
+                inside[i] |= (top[i] - 0.3 - z).abs() < profile::LEVEL;
+            }
+        }
+        Ok(inside)
     }
     fn draw(&mut self, n: usize, mut sw: Vec<bool>, gone: bool) -> PyResult<()> {
         let py = self.rw.py();
@@ -279,20 +366,23 @@ impl<'p> Tile<'p> {
                     "crossing mask length differs from rail",
                 ));
             }
-            if blk.contains(&true) {
-                let q = xy.get_item(blk.clone().into_pyarray(py))?;
+            // (where the sleepers would lie in a street the track runs beside, it lies as low as in one it crosses:
+            // the rails' top at the ground, not 0.6 m over the street's edge)
+            let mut low = blk.clone();
+            if class != "tram" {
+                for (l, i) in low.iter_mut().zip(self.in_street(&p, &u, &top)?) {
+                    *l |= i;
+                }
+            }
+            if low.contains(&true) {
+                let q = xy.get_item(low.clone().into_pyarray(py))?;
                 let z = self.ground.call1((q,))?;
                 let z = py
                     .import("numpy")?
                     .call_method1("asarray", (z, "float64"))?;
                 zb = self.rw.call_method1(
                     "_flush",
-                    (
-                        s.clone().into_pyarray(py),
-                        &zb,
-                        blk.clone().into_pyarray(py),
-                        z,
-                    ),
+                    (s.clone().into_pyarray(py), &zb, low.into_pyarray(py), z),
                 )?;
                 self.finals.set_item(n, &zb)?;
                 top = zb.extract::<Vec<f64>>()?.iter().map(|z| z + 0.3).collect();
@@ -343,6 +433,7 @@ impl<'p> Tile<'p> {
                 &top,
                 &others,
                 &self.crossers,
+                &self.streets,
                 &self.ground,
             )?;
         }
@@ -368,10 +459,7 @@ impl<'p> Tile<'p> {
                 };
                 run.ballast(
                     &mut mesh,
-                    [
-                        (&slopes[0].width[k.clone()], &slopes[0].z[k.clone()]),
-                        (&slopes[1].width[k.clone()], &slopes[1].z[k]),
-                    ],
+                    [slopes[0].part(k.clone()), slopes[1].part(k)],
                     mat,
                     if stone { 0.8 } else { 3. },
                 );
@@ -464,6 +552,7 @@ fn pack<'p>(mesh: Obj<'p>, decks: List<'p>, both: bool) -> PyResult<Obj<'p>> {
     }
 }
 #[pyfunction]
+#[pyo3(signature = (frame, tx, ty, cells, ground, style, far, both, load, elev, drop, furniture, under, records, streets=None))]
 #[allow(clippy::too_many_arguments)]
 fn rail_tile_mesh<'p>(
     py: Python<'p>,
@@ -481,6 +570,7 @@ fn rail_tile_mesh<'p>(
     furniture: Obj<'p>,
     under: Obj<'p>,
     records: Obj<'p>,
+    streets: Option<Obj<'p>>,
 ) -> PyResult<Obj<'p>> {
     let rw = py.import("railways")?;
     let roads = py.import("roads")?;
@@ -654,6 +744,15 @@ fn rail_tile_mesh<'p>(
                 .map(|p| p.get_item(0))
                 .collect::<PyResult<Vec<_>>>()?,
         )?;
+        // (the carriageways as they are drawn; without them the crossing roads, some drawn wider than those say)
+        let mut beside = vec![];
+        for c in streets.as_ref().unwrap_or(&all_cr).try_iter()? {
+            let c = c?;
+            beside.push((
+                points(c.get_item(0)?.extract()?)?,
+                c.get_item(1)?.extract::<f64>()?,
+            ));
+        }
         let mut tile = Tile {
             rw: rw.clone(),
             frame: frame.clone(),
@@ -667,6 +766,7 @@ fn rail_tile_mesh<'p>(
             worn: worn.clone(),
             gauges: gauges.clone(),
             crossers: crossers.clone(),
+            streets: beside,
             style: style.clone(),
             small: PyList::empty(py),
             obstacles: None,
