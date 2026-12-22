@@ -68,6 +68,37 @@ class KeysTest(unittest.TestCase):
         self.assertTrue(all(p.dxgi == bc7.DXGI_BC7_UNORM for p in w.values() if " base " not in p.what),
                         "detail / macro colour is linear in the game's cache")
 
+    def test_prefill_and_photo_ledger_use_the_same_checked_size(self):
+        import terrainpacks
+        for px in (1, 3, 4, 7, 1024, 2048, 4096):
+            self.assertEqual(tp.expected_size(px), terrainpacks.ours_size(px))
+        for px in (0, 2**32 - 1):
+            with self.assertRaises(ValueError):
+                terrainpacks.ours_size(px)
+
+    def test_fresh_checks_both_dimensions_size_and_exact_timestamp(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "test.dds"
+            data = bytearray(tp.expected_size(7))
+            self.assertEqual(len(data), 244)
+            data[:4] = b"DDS "
+            data[12:20] = (7).to_bytes(4, "little") * 2
+            path.write_bytes(data)
+            os.utime(path, ns=(1700000000123456789,) * 2)
+            timestamp = path.stat().st_mtime
+            self.assertTrue(tp.fresh(path, 7, timestamp))
+            self.assertFalse(tp.fresh(path, 7, timestamp + 0.000001))
+            for offset in (0, 12, 16):
+                bad = data.copy()
+                bad[offset] ^= 1
+                path.write_bytes(bad)
+                self.assertFalse(tp.fresh(path, 7, 0))
+            path.write_bytes(data[:-1])
+            self.assertFalse(tp.fresh(path, 7, 0))
+            with self.assertRaises(ValueError):
+                tp.expected_size(0)
+            self.assertFalse(tp.fresh(path, 0, 0))
+
     def test_header_is_the_games(self):
         self.assertEqual(bc7.header(1024, 1024, 11, bc7.DXGI_BC7_UNORM), GAME_HEADER)
         self.assertEqual(tp.expected_size(1024), 1398276, "the game's file size")
