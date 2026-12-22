@@ -1223,6 +1223,25 @@ def _ends_on_decks(pts, owner, decks):
     return out
 
 
+def _floor_gives(store, frame, sqs, box):
+    """[(x, y, map feature, give)] of the floors the squares sqs hold inside box: give, the m the plans' ground lies
+    lower than the solve's on the ground roads crossed there, at least over the deck's width (0: a structure or a tunnel
+    under it, no such road at hand, or its ground not read)."""
+    import fast
+    got = fast._ef.roadsys_floor_grounds(sqs, box)
+    p = np.array([q for _x, _y, _f, low in got for q in low], np.float64).reshape(-1, 3)
+    if not len(p):
+        return [(x, y, f, 0.0) for x, y, f, _low in got]
+    la, lo, _ = frame.enu_to_geodetic(p[:, 0], p[:, 1], 0.0)
+    g = np.asarray(store.elev(np.asarray(la, np.float64), np.asarray(lo, np.float64)), np.float64).reshape(-1)
+    room, out, i = p[:, 2] - g, [], 0
+    for x, y, f, low in got:
+        r = room[i:i + len(low)]
+        i += len(low)
+        out.append((x, y, f, max(0.0, float(r.min())) if len(r) and np.isfinite(r).all() else 0.0))
+    return out
+
+
 def chain_heights(store, comp, parts, ground_ll=None):
     """BNE_ROADSYS=heights: a whole bridge chain's deck heights from the one profile per carriageway (the blended
     profile squares round its decks), as roadshape._built's record: {"deck_z": {part key: heights per vertex of its
@@ -1319,14 +1338,21 @@ def chain_heights(store, comp, parts, ground_ll=None):
         # ((695, tq259 own pass, Codex r259-roadfix #1) floor_points lie on the knots' chord, matched to the deck part's
         # pool line within HOLD_M: a hold matches a deck part of its own feature, so its stroke is a structure stroke,
         # knotted every deck.rs KNOT_M 1 m: the chord is at most 0.5 m off the line (square.rs chord_slack), under HOLD_M)
-        fp = fast._ef.roadsys_floor_points(sqs, [box[0] - 5.0, box[1] - 5.0, box[2] + 5.0, box[3] + 5.0])
-        holds = []
+        # (and where the plans dug the road under a floor out, the deck comes down by that room: held up over a road no
+        # longer there it climbed 6 m in 15 m, GitHub #1707. A build without roadsys_floor_grounds: held as before)
+        fbox = [box[0] - 5.0, box[1] - 5.0, box[2] + 5.0, box[3] + 5.0]
+        fp = _floor_gives(store, frame, sqs, fbox) if hasattr(fast._ef, "roadsys_floor_grounds") else \
+            [(x, y, f, 0.0) for x, y, f in fast._ef.roadsys_floor_points(sqs, fbox)]
+        holds, gives = [], []
         for k in ks:
             d = decks[keys.index(k)]
             feat = feature(k[0] if isinstance(k, tuple) else k)
-            holds.append(_stations_near(d, [(x, y) for x, y, f in fp if f == feat], HOLD_M))
-        lifts = fast._ef.roadsys_end_lifts(plist, [(float(gu[2 * i]), float(gu[2 * i + 1])) for i in range(len(ks))],
-                                           float("inf"), float("inf"), holds)
+            at = [(s, give) for x, y, f, give in fp if f == feat for s in _stations_near(d, [(x, y)], HOLD_M)]
+            holds.append([s for s, _g in at])
+            gives.append([g_ for _s, g_ in at])
+        lift_args = [plist, [(float(gu[2 * i]), float(gu[2 * i + 1])) for i in range(len(ks))], float("inf"),
+                     float("inf"), holds]
+        lifts = fast._ef.roadsys_end_lifts(*lift_args, *([gives] if any(map(any, gives)) else []))
         for k, lf in zip(ks, lifts):
             out[k] = np.asarray(out[k], np.float64) + np.round(np.asarray(lf, np.float64), 4)
     if bad:

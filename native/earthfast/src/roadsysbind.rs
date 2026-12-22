@@ -510,10 +510,12 @@ pub fn roadsys_deck_depth<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysS
 
 /// (M3) A bridge chain's lifts onto its abutments' ground (native/roadsys endmatch.rs): parts [(points (n, 2), heights
 /// (n,))], ends [(ground just past its first end, past its last end)] (NaN: not read) -> the lift per part vertex.
+/// holds: per part the stations of its floors over other roads, where a drop ends; gives: m it may go on there.
 #[pyfunction]
-#[pyo3(signature = (parts, ends, lift_max, drop_max = None, holds = None))]
+#[pyo3(signature = (parts, ends, lift_max, drop_max = None, holds = None, gives = None))]
 pub fn roadsys_end_lifts<'py>(py: Python<'py>, parts: Vec<(PyReadonlyArray2<'py, f64>, PyReadonlyArray1<'py, f64>)>,
-                              ends: Vec<(f64, f64)>, lift_max: f64, drop_max: Option<f64>, holds: Option<Vec<Vec<f64>>>) -> PyResult<Vec<Bound<'py, PyArray1<f64>>>> {
+                              ends: Vec<(f64, f64)>, lift_max: f64, drop_max: Option<f64>, holds: Option<Vec<Vec<f64>>>,
+                              gives: Option<Vec<Vec<f64>>>) -> PyResult<Vec<Bound<'py, PyArray1<f64>>>> {
     if ends.len() != parts.len() { return Err(PyValueError::new_err("roadsys_end_lifts: one ends pair per part")); }
     let mut pp = Vec::with_capacity(parts.len());
     for (p, z) in &parts {
@@ -521,7 +523,8 @@ pub fn roadsys_end_lifts<'py>(py: Python<'py>, parts: Vec<(PyReadonlyArray2<'py,
         if p.ncols() != 2 || p.nrows() != z.len() { return Err(PyValueError::new_err("roadsys_end_lifts: inconsistent part")); }
         pp.push(((0..p.nrows()).map(|i| [p[[i, 0]], p[[i, 1]]]).collect::<Vec<_>>(), z.to_vec()));
     }
-    let got = roadsys::endmatch::lifts_held(&pp, &ends, lift_max, drop_max.unwrap_or(0.0), &holds.unwrap_or_else(|| vec![Vec::new(); pp.len()]));
+    let got = roadsys::endmatch::lifts_held(&pp, &ends, lift_max, drop_max.unwrap_or(0.0), &holds.unwrap_or_else(|| vec![Vec::new(); pp.len()]),
+                                               &gives.unwrap_or_default());
     Ok(got.into_iter().map(|v| PyArray1::from_vec(py, v)).collect())
 }
 
@@ -574,6 +577,17 @@ pub fn roadsys_ramp_dz<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, dz0:
 pub fn roadsys_floor_points(squares: Vec<PyRef<'_, RoadsysSquare>>, bbox: [f64; 4]) -> Vec<(f64, f64, String)> {
     let mut out = Vec::new();
     for s in &squares { for (p, f) in s.sq.floor_points(bbox) { out.push((p[0], p[1], f)); } }
+    out
+}
+
+/// Those floors with the ground roads under them: [(x, y, map feature, [(x, y, height in the solve)])] (square.rs
+/// floor_grounds): chain_heights reads the plans' ground at those points for the room each hold gives.
+#[pyfunction]
+pub fn roadsys_floor_grounds(squares: Vec<PyRef<'_, RoadsysSquare>>, bbox: [f64; 4]) -> Vec<(f64, f64, String, Vec<(f64, f64, f64)>)> {
+    let mut out = Vec::new();
+    for s in &squares {
+        for (p, f, l) in s.sq.floor_grounds(bbox) { out.push((p[0], p[1], f, l.into_iter().map(|(q, z)| (q[0], q[1], z)).collect())); }
+    }
     out
 }
 
@@ -967,6 +981,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadsys_approach_run, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_ramp_dz, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_floor_points, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_floor_grounds, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_xsec_half_extent, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_ceil_covered_box, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_clear, m)?)?;

@@ -368,6 +368,9 @@ pub fn legacy_unblob(data: &[u8]) -> Result<(Vec<TunEnd>, Vec<KeepCase>), String
     Ok((qs, cases))
 }
 
+const FLOOR_LOW_M: f64 = 12.0;      // m from a floor's point its lower road's line is looked for (floor_grounds)
+const FLOOR_UNDER_M: f64 = 2.0;     // m under the deck a road there is the crossed one, not the deck's twin
+
 #[derive(Clone, Debug, Default)]
 pub struct SqStroke {
     pub uid: u64,
@@ -715,6 +718,40 @@ impl Square {
             }
         }
         out
+    }
+
+    /// The floors of floor_points with, for each, where the ground roads crossed there lie: (point, its map feature,
+    /// [(point on the road under, its height in the solve)]): the crossing and the road's points a deck's half width to
+    /// either side of it. No points where a structure or a tunnel is among the roads crossed, or none is at hand: what
+    /// lies under the deck there is not the ground.
+    pub fn floor_grounds(&self, b: [f64; 4]) -> Vec<(P2, String, Vec<(P2, f64)>)> {
+        let up_at = |p: P2, f: &str| self.near(p, 1.0).into_iter().find(|&k| {
+            let (s, d, _t) = self.strokes[k].project(p);
+            d <= 1e-6 && self.strokes[k].feature_at(s) == Some(f)
+        });
+        self.floor_points(b).into_iter().map(|(p, f)| {
+            let mut lows = Vec::new();
+            let Some(up) = up_at(p, &f) else { return (p, f, lows) };
+            let u = &self.strokes[up];
+            let zu = u.at(u.project(p).0);
+            let hu = u.half.iter().fold(0.0f64, |m, &h| m.max(h));
+            for k in self.near(p, FLOOR_LOW_M) {
+                let lo = &self.strokes[k];
+                if k == up || lo.s.len() < 2 { continue; }
+                let (s, d, _t) = lo.project(p);
+                if d > lo.half.iter().fold(1.0f64, |m, &h| m.max(h)).min(FLOOR_LOW_M) || lo.at(s) > zu - FLOOR_UNDER_M { continue; }
+                if lo.sup.iter().any(|x| s + hu >= x.0 && s - hu <= x.1) { return (p, f, Vec::new()); }
+                let (s0, s1) = (lo.s[0], lo.s[lo.s.len() - 1]);
+                for x in [s - hu, s, s + hu] {
+                    if x < s0 || x > s1 { continue; }
+                    let j = lo.s.partition_point(|&v| v <= x).saturating_sub(1).min(lo.s.len() - 2);
+                    let l = lo.s[j + 1] - lo.s[j];
+                    let w = if l > 0.0 { clampf((x - lo.s[j]) / l, 0.0, 1.0) } else { 0.0 };
+                    lows.push((lerp(lo.pts[j], lo.pts[j + 1], w), lo.at(x)));
+                }
+            }
+            (p, f, lows)
+        }).collect()
     }
 
     // ------------------------------------------------------------------------------- (de)serialisation, own format
