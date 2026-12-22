@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- With **Revamped roads** switched on, small paved streets whose houses stand far apart should no longer be built much too wide: most of the extra room between the houses is now left as ground instead of road. Streets with a mapped width or lane count, main roads and cobbled streets are unchanged. Areas built before with Revamped roads on are built again once. Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
