@@ -95,7 +95,7 @@ env:
   MAX_DIFF_BYTES: "200000"        # patches sent to the model, all files together, UTF-8 (~65-80k tokens)
   MAX_FILE_CHARS: "40000"         # one file's patch
   MAX_INPUT_TOKENS: "90000"       # hard stop after count_tokens (required; no estimate fallback)
-  MAX_OUTPUT_TOKENS: "6000"
+  MAX_OUTPUT_TOKENS: "16000"      # thinking and text together: at 6000, thinking alone used it all (PR #1992)
   MAX_REVIEW_CHARS: "20000"       # model text shown in the comment
   MAX_OMITTED_BYTES: "12000"      # the "files not sent or cut" list (job output, prompt and comment)
   MAX_COMMENT_BYTES: "60000"      # the whole comment
