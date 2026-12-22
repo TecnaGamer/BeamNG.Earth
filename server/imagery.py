@@ -707,7 +707,8 @@ class Imagery:
         self._warm_want = []                # warm(): lazy tiles ahead of the player, nearest first
         self._warm_cv = threading.Condition()
         self._warm_thread = None
-        self._closed = False                # close(wait=True): the warm thread returns
+        self._closed = False                # close(): the warm thread returns
+        self._fetch_closed = False          # under _lock, before any queued fetch is cancelled
         self._far_warm = {}                 # far_warm(): tag -> (priority, frame, x0, y0, size, px, done callback)
         self._far_keys = {}                 # ... tag -> (its item, its lazy keys, [any fetched]) (the warm thread's)
         self._inflight = {}
@@ -1239,6 +1240,8 @@ class Imagery:
         fetch queued as another kind: it fetches on the urgent threads."""
         fut = self._inflight.get(key)
         if fut is None or fut is stale or (kind == "urgent" and not getattr(fut, "urgent", False)):
+            if self._fetch_closed:
+                raise RuntimeError("cannot schedule new futures after shutdown")
             pool = self.urgent_pool if kind == "urgent" else self.pool
             if isinstance(pool, HostPools):
                 pool = pool.of(netfetch.host_of(key[0].url))
@@ -1476,6 +1479,8 @@ class Imagery:
         if not missing:
             return []
         with self._lock:
+            if self._closed:
+                return []
             self._later_seq += 1
             bid = self._later_seq
             self._later[bid] = None
@@ -1497,7 +1502,11 @@ class Imagery:
                     fn(token, True)
                 except Exception:
                     log.exception("fetch_later listener")
-        self._later_pool.submit(run)
+        with self._lock:
+            if self._closed:
+                self._later.pop(bid, None)
+                return []
+            self._later_pool.submit(run)
         return [token]
 
     def fetch_needed(self, frame, x0, y0, size, px, last_only=False, gutter=False):
@@ -2355,20 +2364,30 @@ class Imagery:
         """Stop fetching: the fetches queued are dropped. wait: instead the warm thread stops and every fetch already
         queued (urgent and fetch_later's too) is done before this returns: nothing writes in cache_dir after (a
         test's folder removed right after, gate 293: "Directory not empty" with a prefetch still writing)."""
+        with self._warm_cv:
+            self._closed = True
+            self._warm_cv.notify_all()
         if wait:
-            with self._warm_cv:
-                self._closed = True
-                self._warm_cv.notify_all()
             if self._warm_thread is not None:
                 self._warm_thread.join()
-            for pool in (self._later_pool, self.urgent_pool, self.pool):     # (fetch_later's batches use the pool)
-                if pool is not None:
-                    pool.shutdown(wait=True)
+            with self._lock:
+                later = self._later_pool
+            if later is not None:
+                later.shutdown(wait=True)
         if self.deshadow is not None:
             self.deshadow.close()
         if self.colormatch is not None:
             self.colormatch.close()
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        # _future holds _lock while submitting. shutdown(cancel_futures=True)
+        # holds the executor lock while calling _finish, which takes _lock.
+        # Finish any submit and bar new ones before entering the executor.
+        # Keep this after the optional drain: queued batches can submit tiles.
+        with self._lock:
+            self._fetch_closed = True
+        if not wait and self._later_pool is not None:
+            self._later_pool.shutdown(wait=False, cancel_futures=True)
+        for pool in (self.urgent_pool, self.pool):
+            pool.shutdown(wait=wait, cancel_futures=not wait)
 
 
 _FAR_RENDERERS = (Imagery.render, Imagery.render_merc)
