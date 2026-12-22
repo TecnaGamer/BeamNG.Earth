@@ -155,13 +155,13 @@ def _install_files():
     if "fast" in sys.modules:
         import fast
         fast.require(703, "mod file comparison")
-    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "INSTALL_FILES_ABI", None) != 1:
-        raise RuntimeError("mod comparison needs INSTALL_FILES_ABI 1: rebuild with python3 tools/build_native.py")
+    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "INSTALL_FILES_ABI", None) != 2:
+        raise RuntimeError("mod comparison needs INSTALL_FILES_ABI 2: rebuild with python3 tools/build_native.py")
     return ef
 
 
 def tree_hash(path, skip=()):
-    return _install_files().install_tree_hash(path, GENERATED + tuple(skip))
+    return _install_files().install_tree_hash(path, GENERATED, skip)
 
 
 def ensure_mod_active(user_dir):

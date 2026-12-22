@@ -75,9 +75,34 @@ pub enum Error {
     Read(PathBuf, io::Error),
 }
 
+/// The native walk and the PathLike adapter feed the same bounded reader.
+pub struct Tree {
+    buffer: Vec<u8>,
+    hash: Sha256,
+}
+
+impl Tree {
+    pub fn new() -> Self {
+        Self {
+            buffer: vec![0; BUFFER],
+            hash: Sha256::new(),
+        }
+    }
+
+    pub fn file(&mut self, full: PathBuf, name: &[u8]) -> Result<(), Error> {
+        let body = digest(&full, &mut self.buffer).map_err(|e| Error::Read(full, e))?;
+        self.hash.update(name);
+        self.hash.update(body);
+        Ok(())
+    }
+
+    pub fn finish(self) -> String {
+        format!("{:x}", self.hash.finalize())
+    }
+}
+
 pub fn tree_hash(root: &Path, skip: &HashSet<String>) -> Result<String, Error> {
-    let mut buffer = vec![0; BUFFER];
-    let mut tree = Sha256::new();
+    let mut tree = Tree::new();
     walk(root, true, |rel| {
         let Some(name) = rel.to_str() else {
             return Err(Error::Encoding(rel.into_os_string()));
@@ -87,13 +112,11 @@ pub fn tree_hash(root: &Path, skip: &HashSet<String>) -> Result<String, Error> {
         #[cfg(windows)]
         let name = normalized.as_str();
         if !skip.contains(name) {
-            tree.update(name.as_bytes());
-            let full = root.join(&rel);
-            tree.update(digest(&full, &mut buffer).map_err(|e| Error::Read(full, e))?);
+            tree.file(root.join(&rel), name.as_bytes())?;
         }
         Ok(())
     })?;
-    Ok(format!("{:x}", tree.finalize()))
+    Ok(tree.finish())
 }
 
 // Python's stat floats are formed from floor(seconds) and positive nanoseconds,
