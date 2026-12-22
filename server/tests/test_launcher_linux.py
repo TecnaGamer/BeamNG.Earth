@@ -209,6 +209,29 @@ class GpuPlan(unittest.TestCase):
     """gpu_plan: the hybrid-graphics steering (the user's report, 2026-10-26: the game started directly rendered on
     the integrated GPU where Steam's start used the dedicated one)."""
 
+    def test_scan_order_and_vram_fallback(self):
+        with tempfile.TemporaryDirectory() as drm:
+            for card, vendor in (("card2", "0x1002"), ("card10", "0x8086"), ("card0", "0x10de")):
+                device = os.path.join(drm, card, "device")
+                os.makedirs(device)
+                fields = {"class": "0x0000" if card == "card0" else "0x030000",
+                          "vendor": vendor, "mem_info_vram_size": "unavailable",
+                          "mem_info_vram_total": str(1 << 30)}
+                for name, value in fields.items():
+                    with open(os.path.join(device, name), "w") as f:
+                        f.write(value)
+            with mock.patch.object(launcher, "_DRM_DIRECTORY", drm):
+                self.assertEqual([row[:3] for row in launcher.gpu_scan()],
+                                 [("intel", False, 1 << 30), ("amd", False, 1 << 30)])
+
+    def test_first_override_precedes_off_and_skips_the_probe(self):
+        with mock.patch.object(launcher, "gpu_scan") as scan:
+            env, note = launcher.gpu_plan("off", environ={"VK_DRIVER_FILES": "x", "DRI_PRIME": "0"})
+            self.assertIsNone(env)
+            self.assertIn("DRI_PRIME", note)
+            self.assertEqual(launcher.gpu_plan("off", environ={}), (None, ""))
+            scan.assert_not_called()
+
     def test_nvidia_offload(self):
         env, note = launcher.gpu_plan("auto", scan=[("intel", True, 0), ("nvidia", False, 0, "nvidia")])
         self.assertEqual(env, {"__NV_PRIME_RENDER_OFFLOAD": "1", "__GLX_VENDOR_LIBRARY_NAME": "nvidia"})

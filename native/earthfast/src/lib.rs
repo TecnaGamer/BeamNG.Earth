@@ -68,6 +68,7 @@ mod f32z;
 mod blockstore;
 mod packz;
 mod gpu;
+mod launchgpu;
 mod traffic;
 mod dsm;
 mod vegmask;
@@ -7402,6 +7403,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 297: domes::dome_roof (a dome over any outline from its centroid or pole of inaccessibility: Streets GL's
     // CurvedRoofBuilder, MIT; server/buildings.py _dome)
     domes::register(m)?;
+    launchgpu::register(m)?;
     // 298: buildyears::oby_decode (a tile of the OSM building construction years, tools/build_osm_building_years.py,
     // server/osmyears.py: the towers' facades by era, buildings.plan)
     buildyears::register(m)?;
