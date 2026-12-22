@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Roads should no longer dip several metres down the side of a cutting at the end of a bridge, or between two bridges close together, where the map ends the bridge part way down that slope. The road should now stay level with the top of the slope, with both kinds of roads (#1670). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

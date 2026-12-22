@@ -9,6 +9,14 @@
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
+/// How many samples from a bridge's end on lie below the top of the slope it ends on (roadsys banks::top; 0: no such
+/// slope): z every h m outward from the end; ends: the last of them is the road's own ground.
+#[pyfunction]
+pub fn bank_top(z: PyReadonlyArray1<'_, f64>, h: f64, ends: bool) -> usize {
+    let z: Vec<f64> = z.as_array().iter().copied().collect();
+    roadsys::banks::top(&z, h, ends).unwrap_or(0)
+}
+
 /// numpy's binary_search_with_guess (numpy/_core/src/multiarray/compiled_base.c), as np.interp calls it.
 fn search_with_guess(key: f64, arr: &[f64], guess: isize) -> isize {
     const LIKELY_IN_CACHE_SIZE: isize = 8;

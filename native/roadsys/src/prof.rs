@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 11;           // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 14;           // 14: the slope a structure ends on (banks.rs; 12, 13: other open branches); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -473,6 +473,30 @@ fn chord(st: &crate::net::Stroke, sup: crate::net::Sup, h: f64, gs: &[f64], s: f
     }
     if b - a <= 1e-6 { return Some(za); }
     Some(za + (zb - za) * clampf((s - a) / (b - a), 0.0, 1.0))
+}
+
+/// (QP 14) Past each structure's end that lies on the side of what it crosses (banks.rs), the ground samples gs (h m
+/// apart along st) up to the slope's top are set to the top's height.
+fn level_banks(st: &crate::net::Stroke, h: f64, gs: &mut [f64]) {
+    let kind = |i: i64| st.support_at((i as f64 * h).min(st.len())).kind;
+    for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
+        for (e, dir) in [(u.s0, -1i64), (u.s1, 1i64)] {
+            // the ground stations past this end, up to the next structure and one onto it (its abutment stands on the
+            // slope's top where two bridges are a slope apart)
+            let mut i = if dir > 0 { (e / h).floor() as i64 + 1 } else { (e / h).ceil() as i64 - 1 };
+            let mut run: Vec<usize> = Vec::new();
+            let mut ends = false;
+            while i >= 0 && i < gs.len() as i64 && absf(i as f64 * h - e) <= crate::banks::REACH_M && !ends {
+                ends = kind(i) == SUP_STRUCT && !run.is_empty();
+                if kind(i) != SUP_GROUND && !ends { break; }
+                run.push(i as usize);
+                i += dir;
+            }
+            let z: Vec<f64> = run.iter().map(|&i| gs[i]).collect();
+            let Some(top) = crate::banks::top(&z, h, ends) else { continue };
+            for &i in &run[..top] { gs[i] = z[top]; }
+        }
+    }
 }
 
 /// (M5) Per stroke, whether a structure goes on past each of its ends: another stroke's structure ends at that node
@@ -1125,6 +1149,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
             }
         }
     }
+    for si in 0..ns { if want(si) { level_banks(&net.strokes[si], h[si], &mut g[si]); } }
     let mut ob: Vec<Vec<f64>> = vec![Vec::new(); ns];
     if let Some(f) = obs_of {
         let mut runs: Vec<ObsRun> = Vec::new();
@@ -1668,6 +1693,25 @@ mod tests {
         let (z1, n1) = solve_with(vec![(vec![[0.0, -50.0], [0.0, 50.0]], 7.0)]);
         assert_eq!(n1, 1);
         assert!(z1 >= 4.0 + 7.0 + crate::net::DECK_FULL_M - 0.1, "{z1}");
+    }
+
+    /// (QP 14) A bridge mapped to end down the side of the cutting it crosses (GitHub #1670): the road at its end is
+    /// level with the slope's top, up to 8 m over the ground there; on level ground nothing moves.
+    #[test]
+    fn a_deck_ends_level_with_the_cuttings_top() {
+        let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, 0.0], [600.0, 0.0]], Some((0.48, 0.52)))], ..Default::default() };
+        let net = crate::net::build(&place, &[0]);
+        store_clear();
+        // (the bridge ends at +-24 m, the slopes run from there to +-40 m)
+        let g = |p: &[P2]| -> Vec<f64> { p.iter().map(|q| 115.5 + 8.0 * clampf((absf(q[0]) - 24.0) / 16.0, 0.0, 1.0)).collect() };
+        let pr = solve(&net, &g, None);
+        for x in [-30.0, -24.0, 0.0, 24.0, 30.0] {
+            let (s, _) = net.strokes[0].line.project([x, 0.0], 0.0, net.strokes[0].len());
+            assert!(absf(pr.at(0, s) - 123.5) < 0.6, "{x}: {}", pr.at(0, s));
+        }
+        let mut flat = vec![100.0; pr.g[0].len()];
+        level_banks(&net.strokes[0], pr.h[0], &mut flat);
+        assert!(flat.iter().all(|&z| z == 100.0));
     }
 
     /// (M5) Twin decks side by side take one height: two one-way viaducts 9 m apart over ground that differs by 3 m
