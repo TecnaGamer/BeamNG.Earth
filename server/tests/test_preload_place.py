@@ -494,6 +494,72 @@ class AnchorIdTest(unittest.TestCase):
 
 
 class StartPlaceTest(unittest.TestCase):
+    def test_start_file_limit_and_case_fallback(self):
+        import startplace
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            places = root.joinpath(*startplace.PLACES)
+            places.parent.mkdir()
+            places.write_text('{"recent":[{"lat":3,"lon":5}]}', encoding="utf-8")
+            last = root.joinpath(*startplace.LASTPOS)
+            lower = last.with_name(last.name.lower())
+            lower.write_text('{"lat":1,"lon":2}', encoding="utf-8")
+            self.assertEqual(startplace.start_point(root), (1., 2., "where the car was last"))
+            data = b'{"lat":40.71234567890321,"lon":-0.0}'
+            last.write_bytes(data.ljust(startplace.MAX_BYTES))
+            got = startplace.start_point(root)
+            self.assertEqual(got[0].hex(), float("40.71234567890321").hex())
+            self.assertEqual(got[1].hex(), (-0.0).hex())
+            # A readable but oversized or corrupt exact-case file must not
+            # load an older lowercase copy on a case-sensitive filesystem.
+            for broken in (data.ljust(startplace.MAX_BYTES + 1), b"{", bytes([255])):
+                last.write_bytes(broken)
+                self.assertEqual(startplace.start_point(root), (3., 5., "the newest recent place"))
+
+    def test_selected_place_uses_first_valid_exact_id(self):
+        import startplace
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state = root.joinpath(*startplace.GAME_STATE)
+            state.parent.mkdir(parents=True)
+            pid = 2 ** 53 + 1
+            level = {"defaultSpawnPointName": f"bne_place_{pid}"}
+            state.write_text(json.dumps({"levels": {startplace.LEVEL: level}}), encoding="utf-8")
+            places = [{"id": pid - 1, "lat": 1, "lon": 1}, {"id": pid, "lat": 92, "lon": 3},
+                      {"id": pid, "lat": "-90", "lon": 180}, {"id": pid, "lat": 0, "lon": 0}]
+            root.joinpath(*startplace.PLACES).write_text(json.dumps({"places": places}), encoding="utf-8")
+            self.assertEqual(startplace.start_point(root), (-90., 180., "the level select's place"))
+
+    def test_nonfinite_siblings_do_not_hide_a_valid_start(self):
+        import startplace
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state = root.joinpath(*startplace.GAME_STATE)
+            state.parent.mkdir(parents=True)
+            place = root.joinpath(*startplace.PLACES)
+            last = root.joinpath(*startplace.LASTPOS)
+            for n in (float("nan"), float("inf"), -float("inf")):
+                level = {"defaultSpawnPointName": "bne_place_7"}
+                state.write_text(json.dumps({"levels": {startplace.LEVEL: level}, "other": n}), encoding="utf-8")
+                places = [{"id": 7, "lat": n, "lon": 1}, {"id": 7, "lat": 2, "lon": 3}]
+                place.write_text(json.dumps({"places": places}), encoding="utf-8")
+                last.write_text(json.dumps({"lat": 4, "lon": 5, "alt": n}), encoding="utf-8")
+                self.assertEqual(startplace.start_point(root), (2., 3., "the level select's place"))
+                state.unlink()
+                self.assertEqual(startplace.start_point(root), (4., 5., "where the car was last"))
+
+    def test_stale_start_binding_is_rejected(self):
+        from unittest.mock import patch
+        import startplace
+        import fast
+        with patch.object(fast._ef, "START_PLACE_ABI", 0):
+            self.assertIsNone(startplace.start_point(None))
+            with self.assertRaisesRegex(fast.NativeMissing, "START_PLACE_ABI"):
+                startplace.start_point("unused")
+
     def test_the_level_starts_place(self):
         import startplace
         with tempfile.TemporaryDirectory() as d:
