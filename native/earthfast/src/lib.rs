@@ -42,6 +42,7 @@ mod dmmatmul;
 mod species;
 mod pyin;   // (species.rs' validated-input layer: the only reader of its callers' objects)
 mod devctx;
+mod placecandidates;
 mod reach;
 mod devraster;
 mod roofs;
@@ -7095,6 +7096,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(devctx::dev_building_bits, m)?)?;
     m.add_function(wrap_pyfunction!(devctx::dev_land_bits, m)?)?;
     m.add_function(wrap_pyfunction!(devctx::dev_pois, m)?)?;
+    placecandidates::register(m)?;
     m.add_class::<devctx::DevContext>()?;
     m.add_function(wrap_pyfunction!(furnstations::furniture_stations, m)?)?;
     m.add_function(wrap_pyfunction!(delineators::delineator_rows, m)?)?;

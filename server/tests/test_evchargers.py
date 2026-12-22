@@ -32,6 +32,50 @@ def osm_row(oid, x, y, name="", brand=""):
             "bbox": (float(lo), float(la), float(lo), float(la))}
 
 
+class PlaceCandidatesTest(unittest.TestCase):
+    def test_candidate_rows_from_fixed_width_and_object_columns(self):
+        columns = {
+            "basic_category": ["gas_station", "gas_station", "shop", "shop", "cafe", "ev_charging_station"],
+            "taxonomy": ["", "", "fueling_station", "", "", ""],
+            "operating_status": ["open", "closed", "open", "", "open", ""],
+            "brand_wikidata": ["Q458363", "", "", "", "unknown", ""],
+            "brand_name": ["", "", "BP Pulse", "\x1cWawa\u00a0", "Shell", ""],
+            "name": ["充電", "Closed", "Station", "Store", "Cafe", "EV"],
+        }
+        for dtype in (str, object, ">U32"):
+            with self.subTest(dtype=dtype):
+                f = places([(str(i), (i, 1), {}) for i in range(6)])
+                f.attrs = {k: np.array(v, dtype=dtype) for k, v in columns.items()}
+                f.attrs["confidence"] = np.asarray([.8, 1, .2, 0, 0, 1], np.float32)
+                self.assertEqual(gs._candidates(f), [
+                    (0, (True, True, False), .8, "充電", "", "Q458363", ""),
+                    (2, (True, False, False), .2, "Station", "BP Pulse", "", ""),
+                    (3, (False, False, True), 0., "Store", "\x1cWawa\u00a0", "", "")])
+                self.assertEqual(ev._ev_candidates(f), [(0, "充電", ""), (2, "Station", "BP Pulse"), (5, "EV", "")])
+
+    def test_unaligned_unicode_still_uses_the_place_values(self):
+        f = places([("a", (0, 1), {}), ("b", (1, 1), {})])
+        dtype = np.dtype("U20")
+        category = np.ndarray(2, dtype, buffer=bytearray(1 + 2 * dtype.itemsize), offset=1)
+        category[:] = ["gas_station", "ev_charging_station"]
+        f.attrs = {"basic_category": category}
+        self.assertEqual(gs._candidates(f), [(0, (True, False, False), 1., "", "", "", "")])
+        self.assertEqual(ev._ev_candidates(f), [(1, "", "")])
+
+    def test_internal_nul_is_not_padding_and_short_columns_fail(self):
+        f = places([(str(i), (i, 1), {}) for i in range(3)])
+        f.attrs = {"basic_category": np.array(["gas_station\0other", "gas_station", "shop"]),
+                   "name": np.array(["", "Shell\0Recharge", "Other"]),
+                   "confidence": np.array(["", "invalid", ""])}
+        self.assertEqual(gs._candidates(f), [(1, (True, False, False), 1., "Shell\0Recharge", "", "", "")])
+        self.assertEqual(ev._ev_candidates(f), [(1, "Shell\0Recharge", "")])
+        short = places([("a", (0, 1), {}), ("b", (1, 1), {})])
+        short.attrs["basic_category"] = np.array(["gas_station"])
+        with self.assertRaises(IndexError):
+            gs._candidates(short)
+        self.assertNotIn("_fuel_candidates", short.__dict__)
+
+
 class ChargerSitesTest(unittest.TestCase):
     def test_overture_charger_pins(self):
         L = places([("pla-ev", (100.0, 100.0), {"basic_category": "ev_charging_station", "name": "ChargePoint"}),
