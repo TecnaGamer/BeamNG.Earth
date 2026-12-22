@@ -295,7 +295,7 @@
   }
  },
  "casagranda_bridge": {
-  "steps": 129,
+  "steps": 120,
   "parts": {
    "bridge:24180283-706a-4193-a9d6-18dbee4df38d": {
     "step_m": 0.4731,
@@ -338,14 +338,14 @@
     "lift_g": 0.217
    },
    "tunnel:d30bf5dc-2bfc-4148-8c72-3f0273b1cc7d.0#0": {
-    "step_m": 3.9955,
+    "step_m": 0.7218,
     "grade": 0.0,
     "lift_g": 0.0
    }
   }
  },
  "casagranda_portal": {
-  "steps": 63,
+  "steps": 61,
   "parts": {
    "bridge:24180283-706a-4193-a9d6-18dbee4df38d": {
     "step_m": 0.4609,
@@ -388,7 +388,7 @@
     "lift_g": 0.2137
    },
    "tunnel:d30bf5dc-2bfc-4148-8c72-3f0273b1cc7d.0#0": {
-    "step_m": 3.9966,
+    "step_m": 0.7922,
     "grade": 0.0,
     "lift_g": 0.0
    }
