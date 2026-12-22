@@ -55,6 +55,22 @@ pub fn road(points: Ring<'_>) -> Location {
     classify(points, at)
 }
 
+/// European road details use the later midpoint. Ask the provider again
+/// on each eligible request so a newly available border file is visible.
+/// A damaged band is unknown, while errors opening the index propagate.
+#[cfg(feature = "country-bands")]
+pub fn road_with_borders<'a>(
+    points: Ring<'_>,
+    class: &str,
+    enabled: bool,
+    mut borders: impl FnMut() -> Result<Option<&'a crate::borders::Map>, &'static str>,
+) -> Result<(Location, bool), &'static str> {
+    let eu = earth_world::terrain::roads::europe::tertiary(enabled, class, points, |p| {
+        Ok(borders()?.and_then(|map| map.country(p).ok().flatten()))
+    })?;
+    Ok((road(points), eu))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

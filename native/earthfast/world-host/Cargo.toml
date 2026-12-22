@@ -27,6 +27,7 @@ getrandom = { version = "0.4", features = ["std"] }
 sha2 = "0.10"
 
 [features]
+country-bands = ["dep:zstd"]
 snowpack-reader = ["dep:sha2", "dep:zstd"]
 snowpack-field = ["snowpack-reader", "dep:sha1"]
 worldcover = ["dep:png", "dep:flate2", "dep:crc32fast"]

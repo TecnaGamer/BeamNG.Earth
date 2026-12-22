@@ -18,6 +18,9 @@ use std::{
 pub mod climate;
 #[cfg(feature = "worldcover")]
 pub mod cover;
+#[cfg(feature = "country-bands")]
+#[path = "../../src/countrymap/bands.rs"]
+pub mod borders;
 pub mod elevation;
 pub mod ground;
 pub mod leases;
