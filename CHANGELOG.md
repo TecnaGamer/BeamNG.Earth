@@ -6,7 +6,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Changed
 
-- **More undersea tunnels** is no longer a setting: these tunnels should now always be built. It should bring back tunnels that were missing, such as all four tubes of Baltimore's Fort McHenry Tunnel, one of London's Blackwall Tunnel and part of the Tokyo Bay Aqua-Line. Short ones whose water is deep right at the bank should be there too: Cork's Jack Lynch Tunnel (#1204), the Limerick Tunnel and Vancouver's George Massey Tunnel. Measured offline at 28 undersea places; not seen in a game yet.
+- **More undersea tunnels** is no longer a setting: these tunnels should now always be built. It should bring back tunnels that were missing, such as all four tubes of Baltimore's Fort McHenry Tunnel, one of London's Blackwall Tunnel and part of the Tokyo Bay Aqua-Line. Short ones whose water is deep right at the bank should be there too: Cork's Jack Lynch Tunnel (#1204), the Limerick Tunnel, Vancouver's George Massey Tunnel and the Detroit-Windsor Tunnel. Measured offline at 28 undersea places; not seen in a game yet.
 
 ## 1.11.6 beta (2026-12-21)
 
