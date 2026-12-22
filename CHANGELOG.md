@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- With **New sidewalks** switched on (Experimental settings), mapped paved squares should now meet the sidewalks beside them, and each other, without the small steps of up to about 5 cm (found at Place de la Concorde in Paris). Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
