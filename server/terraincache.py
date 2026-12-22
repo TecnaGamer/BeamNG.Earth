@@ -95,18 +95,11 @@ def stored_png(rgb):
     """PNG bytes of an RGB image (uint8 [h, w, 3]): rows unfiltered, deflate level 0 (stored). The base photo's file,
     which the game reads only when its packed cache entry is stale: Pillow at level 0 still filtered every row (0.43 s
     for a 4096² photo, this 0.10 s; 2026-10-28)."""
-    import struct
     import zlib
-    rgb = np.ascontiguousarray(rgb, np.uint8)
-    h, w = rgb.shape[:2]
-    raw = np.empty((h, w * 3 + 1), np.uint8)
-    raw[:, 0] = 0
-    raw[:, 1:] = rgb.reshape(h, -1)
-
-    def chunk(t, d):
-        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw.tobytes(), 0)) + chunk(b"IEND", b""))
+    fast.require(703, "terrain photo PNG")
+    if getattr(fast._ef, "PHOTO_PNG_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain photo PNG needs PHOTO_PNG_ABI 1: {fast.REBUILD}")
+    return fast._ef.terrain_png(np.ascontiguousarray(rgb, np.uint8), zlib.compress)
 
 
 # The base photo's own file: a JPEG (4:4:4, PHOTO_QUALITY), the game's packed cache entry made from the exact pixels
