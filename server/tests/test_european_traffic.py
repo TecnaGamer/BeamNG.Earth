@@ -176,6 +176,22 @@ class RoundaboutTraffic(unittest.TestCase):
                 self.assertTrue(edges)
                 self.assertEqual({e[2] for e in edges}, {0})
 
+    def test_ground_pieces_meet_the_ring_ends_in_their_source_order(self):
+        """Piece 10 sorted before piece 2 joined the two ends of an open loop (Codex review of PR #1724)."""
+        def multipart(lines, fid, flags=()):
+            f = features(lines, ["primary"] * len(lines), flags=flags)
+            f.ids, f.kind, f.part_off = np.array([fid]), f.kind[:1], np.array([0, len(lines)], np.int64)
+            f.attrs = {k: v[:1] for k, v in f.attrs.items()}
+            return f
+        far = multipart([[(218.0, y), (268.0, y)] for y in (200.0, -1.0, 250.0, 300.0, 350.0, 1.0)], "far",
+                        [(0, "is_bridge", 0.2, 0.8)])
+        multi = multipart([arc(18, 0, -2 * math.pi + 1 / 9, 73, cx=200)[:, :2], [(60.0, 0.0), (100.0, 0.0)]], "multi")
+        for order in ([far, multi], [multi, far]):
+            g = navgraph.build(FRAME, order, flat, (0, 0), mph=False)
+            edges = [e for e in g["edges"] if any("smulti_" in str(n) for n in e[:2])]
+            self.assertTrue(edges)
+            self.assertEqual({e[2] for e in edges}, {0})
+
     def test_loop_crossed_by_a_road_keeps_its_two_way_connections(self):
         spec = roads.Spec(5.0, "paved", False, "residential", False)
         ring = [(f"r{k}", spec, arc(18, k * math.pi / 3, (k + 1) * math.pi / 3, 9), None) for k in range(6)]

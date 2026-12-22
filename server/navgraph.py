@@ -587,8 +587,9 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     half = rspecs[i].width / 2 if ws is None else (ws[:-1] + ws[1:]) / 4
                     carriage.append((half, np.column_stack([ge, gn])))
                     # (a piece that is not the whole line gets an id of its own: a loop it closes says nothing of the
-                    # direction of the feature's other pieces, nor of its first part, the only one with edges)
-                    ring_ground.append((fid if whole and k == 0 else f"{fid}\n{k}", rspecs[i],
+                    # direction of the feature's other pieces, nor of its first part, the only one with edges;
+                    # zero-padded: ring_directions sorts by id, and the pieces keep their order)
+                    ring_ground.append((fid if whole and k == 0 else f"{fid}\n{k:06d}", rspecs[i],
                                         np.column_stack([ge, gn, np.zeros(len(ge))]), None))
                     carriage_ll.append(ring_ll)
                     pieces.setdefault(fid, []).append(carriage[-1][1])
