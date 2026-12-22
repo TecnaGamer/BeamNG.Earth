@@ -206,6 +206,7 @@ mod railunder;
 mod railcrossings;
 mod railspans;
 mod osmml;
+mod buildingfilter;
 mod railxing;
 mod roadnet;
 mod structures;
@@ -7726,6 +7727,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(structures::heights::structure_heights, m)?)?;
     // 488: road revamp RS step S2b part 1 (structures::heights::structure_heights: one joint height solve per
     // structure, BNE_DECK_STRUCT=shadow's JSON alone; given 485-489, past 487 so that a 487 module fails the start check)
+    buildingfilter::register(m)?;
     m.add_function(wrap_pyfunction!(osmml::osm_over_ml, m)?)?;
     // 489: OpenStreetMap over machine-learned building outlines (osmml::osm_over_ml: an ML outline where OSM maps a
     // cell's buildings, or overlapping an OSM one, left out; the user, 2026-11-18). 488 is another branch's
