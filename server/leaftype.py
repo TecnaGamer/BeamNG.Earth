@@ -2,8 +2,9 @@
 the Copernicus Global Land Service's Land Cover 100 m, collection 3, epoch 2019, Forest Type layer (Buchhorn et al.
 2020, CC BY 4.0), counted per 0.05 degree pixel by tools/build_leaftype.py (leaftype_2019.png beside the modules: an
 LA PNG from 180 W, 90 N, band 0 the conifers' share 0-250, band 1 the evergreen broadleaves', 255 too little forest to
-say). Nothing reads it yet (PR #1545's maps land first, unused): the species rules are to take the first over their
-coarse conifer rule wherever the map has a say, and the second for the subtropics' evergreen (laurel) forests."""
+say). Vegetation uses the two bands together to recognise predominantly deciduous woods."""
+import functools
+import hashlib
 import os
 import threading
 
@@ -44,8 +45,8 @@ def _bilinear(lat, lon, band):
     """Per point: band's share (0-1), the mean of the maps (PATHS) that have a say there; NaN where none has."""
     import staticmaps
     lat, lon = staticmaps.points(lat, lon)
-    if band not in (0, 1):
-        raise ValueError(f"leaftype: band {band!r}, not 0 or 1")
+    if band not in (0, 1, "evergreen"):
+        raise ValueError(f"leaftype: unknown band {band!r}")
     num, n = 0.0, 0
     for path in PATHS:
         v = _bilinear1(lat, lon, band, path)
@@ -71,13 +72,35 @@ def _bilinear1(lat, lon, band, path):
     for dy, wy in ((0, 1.0 - ty), (1, ty)):
         j = np.clip(y0 + dy, 0, h - 1)
         for dx, wx in ((0, 1.0 - tx), (1, tx)):
-            v = g[j, (x0 + dx) % w, band]
-            ok = v != NONE
+            i = (x0 + dx) % w
+            if band == "evergreen":
+                # Both bands in one lookup. Check no-data before adding, and never add as uint8.
+                a, b = g[j, i, 0], g[j, i, 1]
+                ok = (a != NONE) & (b != NONE)
+                v = a.astype(np.float64) + b
+            else:
+                v = g[j, i, band]
+                ok = v != NONE
             wt = np.where(ok, wy * wx, 0.0)
             num += wt * np.where(ok, v, 0) / 250.0
             den += wt
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(den > 1e-9, num / np.maximum(den, 1e-9), np.nan)
+
+
+def evergreen_share(lat, lon):
+    """Conifers plus evergreen broadleaves in the global forest type maps. NaN where no map has forest."""
+    return np.minimum(1.0, _bilinear(lat, lon, "evergreen"))
+
+
+@functools.lru_cache(maxsize=1)
+def forest_id(paths):
+    """The bundled forest maps are immutable for this run. Key vegetation cells by their contents."""
+    ids = []
+    for path in paths:
+        with open(path, "rb") as f:
+            ids.append(hashlib.sha256(f.read()).hexdigest())
+    return tuple(ids)
 
 
 TREEGENUS_WEIGHT = 0.5     # (39) Europe: ForestPaths' genus map's share against the two maps' mean

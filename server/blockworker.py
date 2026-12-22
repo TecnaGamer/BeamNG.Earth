@@ -143,7 +143,9 @@ class _State:
                  gas_stations=False):
         self.cache_dir = cache_dir
         import revisit
+        import staticmaps
         revisit.CACHE_DIR = cache_dir
+        staticmaps.CACHE_DIR = cache_dir
         self.image_sources = {}     # imagery settings -> worker's photo cache, usually from disk alone
         net = netfetch.Fetcher(offline=offline)
         self.dem = demmod.Dem(os.path.join(cache_dir, "dem"), fetcher=net)

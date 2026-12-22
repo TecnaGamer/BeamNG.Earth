@@ -216,8 +216,12 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   rained (the same for everyone in multiplayer with the host's weather), with no water film in tunnels.
   An experimental "Weather sounds: Live" setting has the app make the thunder live (the rain stays the pre-recorded
   loops for now), through your default audio device at the game's volume, with the pre-recorded sounds as the fallback.
-- **Seasons**: the photos' colours and the trees' leaves follow the time of year (autumn colours, bare
-  trees in winter where the photos were taken leaf-off).
+- **Seasons** follow the real date by default. In **Settings > World > Season date**, choose **Manual** and
+  pick a month and day to see how the trees, grass and ground colours change. Choose **Real time** to follow
+  today's date again. Select **Restart world server** to apply either change while the game stays open.
+  The global forest type map helps keep conifers sparse in deciduous woodland. Winter reveals more of the
+  branches on trees that shed their leaves. Try July, late October and January in a temperate northern forest.
+  The date leaves the time of day, weather and snow alone, so real snow can still cover the grass.
 - **Real gravity**: the WGS84 gravity for your latitude and altitude plus the EGM2008 local anomalies, so
   gravity really is weaker on a mountain or at the equator.
 

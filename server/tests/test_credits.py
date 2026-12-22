@@ -134,6 +134,14 @@ class WordingTest(unittest.TestCase):
         self.assertEqual(server.attribution_rest(), expected)
         self.assertEqual(server.attribution(), expected)
 
+    def test_forest_type_credit(self):
+        server = earthd.Server.__new__(earthd.Server)
+        server.weather = server.snow = server.veg = None
+        citation = credits.full_label("leaf:lc100")
+        self.assertNotIn(citation, server.attribution_rest())
+        server.veg = object()
+        self.assertIn(citation, server.attribution_rest())
+
     # Every imagery provider credited before the credit pass (2026-12-14): the pass changes wordings, never the list
     # (and the ten German states of #1542)
     PROVIDERS = {"au_nsw", "au_tas", "austria", "bcortho", "bngaer", "bngs2", "ct2023", "czechia", "dc2025",
@@ -776,6 +784,7 @@ class FeatureSourcesTest(unittest.TestCase):
         self.assertTrue({"map:Overture", "map:OpenStreetMap", "map:Microsoft ML Buildings", "land:esa-worldcover",
                          "canopy:meta-wri-chm", "sea:noaa", "grav:egm2008"} <= ids, ids)
         self.assertNotIn("map:TomTom", ids)                 # (no features of it here)
+        self.assertIn("Forest type: Copernicus Land Cover 100 m", credits.line(ids))
         # no road tiles shown yet: no map data credited; no trees shown: no canopy
         conn.roads.sent, conn.veg.sent = set(), set()
         ids = credits.feature_ids(conn)
