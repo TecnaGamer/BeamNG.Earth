@@ -5,7 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Fixed
-- Parked cars should no longer stand in the service roads through a car park (GitHub #576). Checked on generated tiles, not yet seen in a game. Needs the rebuilt native module.
+- Parked cars should no longer stand in the service roads through a car park (GitHub #576). Nor should cars parked along the curb stand near the middle of a street where it gets narrower. Checked on generated tiles, not yet seen in a game. Needs the rebuilt native module.
 
 ## 1.11.6 beta (2026-12-21)
 

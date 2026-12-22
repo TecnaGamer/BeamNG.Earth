@@ -109,28 +109,31 @@ def clear_of(spots, props, drives):
 
 
 CAR_HALF_M = (2.4, 0.95)    # m: half a parked car's length and width
-WAY_HALF_M = 1.3            # m either side of a road's centre line no car park's car stands in: a 2.6 m path
+WAY_HALF_M = (1.2, 1.3)     # m either side of a road's centre line no car stands in, kerbside and in a car park: a path
+                            # of some 2.5 m (a 7 m street with cars along one side has 1.3 m)
 WAY_LEVEL_M = 1.5           # m a road over or under a car leaves it be
 
 
 def clear_ways(spots, near_roads):
-    """spots without the car parks' (kind 1) whose car would stand in the path along the middle of a road as it is drawn
-    (near_roads: roads.build_tile's roads_out): a mapped lot's rows are laid over its whole outline, and stood across the
-    service roads through it (GitHub #576). The kerbside ones stay: a street is drawn wide enough for its own. As they
-    are with a kernel from before the check."""
+    """spots without those whose car would stand in the path along the middle of a road as it is drawn (near_roads:
+    roads.build_tile's roads_out): a mapped lot's rows are laid over its whole outline, and stood across the service
+    roads through it (GitHub #576); the kerbside ones follow the sidewalk, and where the pavement narrows it brought
+    both sides' cars to the middle (a one-way street in New Britain, 0.6 m from its centre line). As they are with a
+    kernel from before the check."""
     import fast
     import roads
-    at = [i for i, r in enumerate(spots or ()) if len(r) > 4 and r[4] == 1]
     lines = [np.asarray(r[2], np.float64)[:, :3] for r in near_roads or ()
              if r[1].kind is not None and r[1].cls not in roads.FOOT_CLASSES and len(r[2]) >= 2]
-    if not at or not lines or not hasattr(fast._ef, "parked_in_way"):
+    if not spots or not lines or not hasattr(fast._ef, "parked_in_way"):
         return spots
-    cars = np.array([(*spots[i][:3], dmath.cos(math.radians(spots[i][3])), dmath.sin(math.radians(spots[i][3])))
-                     for i in at], np.float64)
-    hit = fast._ef.parked_in_way(cars, np.ascontiguousarray(np.concatenate(lines)),
-                                 np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), *CAR_HALF_M,
-                                 WAY_HALF_M, WAY_LEVEL_M)
-    drop = {i for i, h in zip(at, hit) if h}
+    ways = np.ascontiguousarray(np.concatenate(lines)), np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64)
+    drop = set()
+    for lot, path in enumerate(WAY_HALF_M):
+        at = [i for i, r in enumerate(spots) if (len(r) > 4 and r[4] == 1) == bool(lot)]
+        if at:
+            cars = np.array([(*spots[i][:3], dmath.cos(math.radians(spots[i][3])), dmath.sin(math.radians(spots[i][3])))
+                             for i in at], np.float64)
+            drop.update(i for i, h in zip(at, fast._ef.parked_in_way(cars, *ways, *CAR_HALF_M, path, WAY_LEVEL_M)) if h)
     return [r for i, r in enumerate(spots) if i not in drop] if drop else spots
 
 

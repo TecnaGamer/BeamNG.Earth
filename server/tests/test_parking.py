@@ -154,10 +154,14 @@ class WayTest(unittest.TestCase):
         self.assertEqual(parking.clear_ways(rows, road(40.0, 9.0)), rows, "a road over the lot")
         self.assertEqual(parking.clear_ways(rows, road(40.0, cls="footway")), rows, "a footpath")
 
-    def test_the_kerbside_cars_stay(self):
-        spots = [[0.0, 1.0, 5.0, 0.0], [0.0, 1.0, 5.0, 0.0, 1]]
-        line = [(*street("r", "residential", 7.0)[:2], np.array([[-20.0, 0.0, 5.0], [20.0, 0.0, 5.0]]), 0.0)]
-        self.assertEqual(parking.clear_ways(spots, line), spots[:1])
+    def test_the_kerbside_cars_stay_where_the_street_has_room_for_them(self):
+        """At the curb of the narrowest street with parking a car leaves the way free; where the pavement narrows and the
+        sidewalk brings it to the middle, it goes."""
+        line = [(*street("r", "residential", parking.MIN_WIDTH_M)[:2], np.array([[-20.0, 0.0, 5.0], [20.0, 0.0, 5.0]]), 0.0)]
+        at = parking.MIN_WIDTH_M / 2 - parking.CURB_OFF_M
+        curb = [[0.0, side * at, 5.0, 0.0] for side in (1, -1)]
+        middle = [[8.0, 0.6, 5.0, 0.0], [8.0, 1.9, 5.0, 0.0]]
+        self.assertEqual(parking.clear_ways(curb + middle, line), curb)
 
 
 class AisleTest(unittest.TestCase):
