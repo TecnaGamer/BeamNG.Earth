@@ -48,10 +48,10 @@ impl Sources {
 
     fn decode(&mut self, pass: &Pass<'_>, zoom: u32, x: i64, y: i64) -> Option<Vec<f32>> {
         if let Some(bytes) = self.tiles.get(&(x, y)) {
-            return bytes.decode(zoom);
+            return bytes.decode();
         }
         let bytes = read(pass.root, zoom, x, y, pass.now)?;
-        let pixels = bytes.decode(zoom)?;
+        let pixels = bytes.decode()?;
         if self.tiles.len() >= MAX_INPUTS || self.bytes + bytes.capacity() > 3 * MIB {
             self.overflow = true;
         } else {
@@ -95,7 +95,7 @@ impl TileLookup for Pass<'_> {
                 if let Some(sources) = &self.sources {
                     sources.lock().ok()?.decode(self, zoom, x, y)
                 } else {
-                    read(self.root, zoom, x, y, self.now)?.decode(zoom)
+                    read(self.root, zoom, x, y, self.now)?.decode()
                 }
             })
             .as_deref()

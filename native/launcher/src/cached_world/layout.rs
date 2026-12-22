@@ -12,7 +12,8 @@ use std::{
 };
 
 const MAX_SWITCH: u64 = 256 * 1024;
-const CLASS12: &str = "13d9af370da8bbb0fa800ef391134166e7c4c110f22cdfce0b975c1360c498a1";
+const CLASS12: &str = env!("EARTH_CLASS12_SHA");
+const CLASS_RELEASE: &str = "0.0.13";
 
 fn release_ok(rel: &str) -> bool {
     let bytes = rel.as_bytes();
@@ -28,7 +29,7 @@ fn release_ok(rel: &str) -> bool {
 // Keep dem._source_cache_id's compact JSON, including float spelling and
 // the digest of server/data/class12.bin only for the matching release.
 fn namespace(release: &str) -> String {
-    let class = (release == "0.0.13").then_some(CLASS12);
+    let class = (release == CLASS_RELEASE).then_some(CLASS12);
     let inputs = (
         "mt-packs",
         release,
@@ -79,6 +80,7 @@ pub(super) struct Layout {
     original: Option<PathBuf>,
     canada_bias: bool,
     canada_fine: bool,
+    classified: bool,
 }
 
 impl Layout {
@@ -107,6 +109,7 @@ impl Layout {
                 original: None,
                 canada_bias: false,
                 canada_fine: false,
+                classified: false,
             }
         } else {
             if text("BNGE_DEM_MIRROR_ZSTD")?.as_deref() == Some("0")
@@ -151,6 +154,7 @@ impl Layout {
                 ),
                 canada_bias: hr,
                 canada_fine: !suffix.is_empty(),
+                classified: release == CLASS_RELEASE,
                 hk: (text("BNE_HKDTM")?.as_deref() != Some("off"))
                     .then(|| dir.join(format!("g1h{suffix}"))),
             }
@@ -186,6 +190,14 @@ fn release_dir(pin: &str) -> String {
 }
 
 impl Roots for Layout {
+    fn survey_rounds(&self, x: i64, y: i64) -> Option<u8> {
+        if self.classified {
+            super::survey::rounds(x, y)
+        } else {
+            None
+        }
+    }
+
     fn raw_directory(&self, z: u32, x: i64, y: i64) -> Option<&Path> {
         let raw = self.original.as_deref()?;
         if z == 10 {
@@ -260,6 +272,7 @@ mod tests {
             original: Some("raw".into()),
             canada_bias: true,
             canada_fine: true,
+            classified: true,
         };
         for (z, w, e, n, s) in [
             (15, 26744, 26801, 14274, 14317),
@@ -277,6 +290,7 @@ mod tests {
             }
         }
         assert_eq!(roots.directory(14, 13385, 7150), Path::new("normal"));
+        assert_eq!(roots.survey_rounds(302, 384), Some(10));
         assert_eq!(release_dir("12A."), "12%41%2E");
         assert_eq!(release_dir("1A.b-C"), "1%41.b-%43");
         assert!(roots.raw_directory(15, 26769, 14300).is_none());
@@ -327,6 +341,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(result.directory(15, 26769, 14300), root);
+        assert_eq!(result.survey_rounds(302, 384), None);
         assert!(select(&[pin, ("BNE_MT_ENDPOINT", "s0000000000000000")]).is_err());
         assert!(select(&[pin, ("BNGE_DEM_MIRROR_MB", "0")]).is_err());
         assert!(select(&[pin, ("BNGE_DEM_MIRROR_ZSTD", "0")]).is_err());

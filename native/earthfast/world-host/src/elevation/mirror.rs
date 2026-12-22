@@ -16,6 +16,11 @@ use std::{
 /// sampling must all use this same mapping.
 pub trait Roots: Sync {
     fn directory(&self, zoom: u32, x: i64, y: i64) -> &Path;
+    /// z10 source classification. Zero keeps raw heights, a positive
+    /// value fills lidar holes, and None needs an independent probe.
+    fn survey_rounds(&self, _x: i64, _y: i64) -> Option<u8> {
+        None
+    }
     /// Only a release-aware implementation may provide original rasters.
     fn raw_directory(&self, _zoom: u32, _x: i64, _y: i64) -> Option<&Path> {
         None
@@ -36,7 +41,6 @@ impl Roots for PathBuf {
 
 struct Cached {
     files: local::Files,
-    zoom: u32,
     now: f64,
     pixels: OnceLock<Option<Vec<f32>>>,
 }
@@ -44,7 +48,7 @@ struct Cached {
 impl TileSource for Cached {
     fn heights(&self) -> Option<&[f32]> {
         self.pixels
-            .get_or_init(|| self.files.read(self.now)?.decode(self.zoom))
+            .get_or_init(|| self.files.read(self.now)?.decode())
             .as_deref()
     }
 }
@@ -103,7 +107,6 @@ impl Window {
                 }
                 e.insert(Cached {
                     files: local::Files::new(root, zoom, x, y),
-                    zoom,
                     now,
                     pixels: OnceLock::new(),
                 });

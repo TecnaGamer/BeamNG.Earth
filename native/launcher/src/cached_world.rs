@@ -4,6 +4,7 @@ mod backend;
 mod files;
 mod layout;
 mod platform;
+mod survey;
 use backend::{Cached, Host};
 use earth_launcher::player::Performance;
 use earth_transport::{Options, StartError};

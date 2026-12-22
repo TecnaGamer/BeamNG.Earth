@@ -16,12 +16,13 @@ pub(super) struct Files {
     processed: PathBuf,
     original: Option<PathBuf>,
     zoom: u32,
+    rounds: Option<u8>,
 }
 
 #[derive(PartialEq)]
 pub(super) enum Body {
     Processed(Vec<u8>),
-    Original(Vec<u8>),
+    Original(Vec<u8>, Option<u8>),
 }
 
 impl Files {
@@ -36,6 +37,13 @@ impl Files {
                 .raw_directory(zoom, x, y)
                 .map(|p| p.join(&folder).join(format!("{y}.webp"))),
             zoom,
+            // At z13 and above even equatorial pixels are under 9.56 m
+            // wide, so the 600 m radius always hits its 24 round cap.
+            rounds: if zoom == 10 {
+                root.survey_rounds(x, y).filter(|&r| r <= 24)
+            } else {
+                Some(24)
+            },
         }
     }
 
@@ -61,31 +69,28 @@ impl Files {
         }
         let mut raw = vec![0; meta.len() as usize];
         file.take(MAX_BODY).read_exact(&mut raw).ok()?;
-        Some(Body::Original(raw))
+        Some(Body::Original(raw, self.rounds))
     }
 }
 
 impl Body {
     pub(super) fn capacity(&self) -> usize {
         match self {
-            Self::Processed(b) | Self::Original(b) => b.capacity(),
+            Self::Processed(b) | Self::Original(b, _) => b.capacity(),
         }
     }
-    pub(super) fn decode(&self, zoom: u32) -> Option<Vec<f32>> {
+    pub(super) fn decode(&self) -> Option<Vec<f32>> {
         match self {
             Self::Processed(b) => earth_float_cache::unpack(b).ok(),
-            Self::Original(b) => {
+            Self::Original(b, rounds) => {
                 let mut pixels = earth_elevation::decode(b, SIDE)?;
                 if pixels.contains(&0.) && !pixels.iter().all(|&z| z == 0.) {
-                    // Survey tiles depend on a z12 source-class lookup when
-                    // holes exist. No holes (or all sea) gives the same
-                    // answer for both paths. Never assume the class.
-                    if zoom <= 12 {
-                        return None;
+                    // Uniform sea or a fully populated tile gives the
+                    // same result for either source class.
+                    let rounds = (*rounds)?;
+                    if rounds != 0 {
+                        fill(&mut pixels, SIDE, rounds);
                     }
-                    // dem.hole_px always saturates at 24 rounds at z13+
-                    // (at most 9.56 metres per pixel at the equator).
-                    fill(&mut pixels, SIDE, 24);
                 }
                 Some(pixels)
             }
@@ -230,10 +235,17 @@ mod tests {
             processed: dir.join("new.f32z"),
             original: Some(path.clone()),
             zoom: 13,
+            rounds: Some(24),
         };
         let original = files.read(0.).unwrap();
-        assert!(original.decode(10).is_none());
-        assert!(original.decode(13).unwrap().iter().all(|&z| z == 100.));
+        files.zoom = 10;
+        files.rounds = None;
+        assert!(files.read(0.).unwrap().decode().is_none());
+        files.rounds = Some(0);
+        assert_eq!(files.read(0.).unwrap().decode().unwrap()[0], 0.);
+        files.rounds = Some(8);
+        assert_eq!(files.read(0.).unwrap().decode().unwrap()[0], 100.);
+        assert!(original.decode().unwrap().iter().all(|&z| z == 100.));
         files.zoom = 12;
         assert!(files.read(0.).is_none());
         files.zoom = 13;
@@ -247,7 +259,7 @@ mod tests {
         assert!(files.read(1e12).is_none());
         let processed = files.read(0.).unwrap();
         assert!(processed != original);
-        assert_eq!(processed.decode(13).unwrap()[0], 42.);
+        assert_eq!(processed.decode().unwrap()[0], 42.);
         fs::remove_file(&files.processed).unwrap();
         File::create(&path).unwrap().set_len(MAX_BODY + 1).unwrap();
         assert!(files.read(0.).is_none());
