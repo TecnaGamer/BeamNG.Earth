@@ -14,6 +14,7 @@ mod cliffphoto;
 mod cliffplacement;
 mod clifffar;
 mod cliffstock;
+mod stockassets;
 mod cliffground;
 mod cliffselect;
 mod clifflod;
@@ -7497,6 +7498,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_rough_faces, m)?)?;
     m.add_function(wrap_pyfunction!(cliffstock::cliff_contact_maps, m)?)?;
     m.add_function(wrap_pyfunction!(cliffstock::cliff_contact_color_factor, m)?)?;
+    stockassets::register(m)?;
     m.add_function(wrap_pyfunction!(cliffground::cliff_ground_maps, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_outcrop_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_surface_normals, m)?)?;
