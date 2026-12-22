@@ -26,6 +26,7 @@ use crate::dm::Dm;
 mod dm;
 mod roadsysbind;
 mod roadareas;
+mod roadneeds;
 mod unalign;
 mod island_kerb;
 mod deckreach;
@@ -7936,6 +7937,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // generated surface against them in every product built with areas; BNE_ROADSYS_AREAS=on: the carriageway edges'
     // soft targets), roadsys_areas_audit (tools/widecorpus/checks.py: today's road surface against them)
     roadareas::register(m)?;
+    roadneeds::register(m)?;
     // 614: quality (the per-cell data-quality record, the adaptive plan's J2: quality_counts, quality_record,
     // quality_meta, quality_fields; server/quality.py, tools/build_cip.py's "q" section)
     quality::register(m)?;

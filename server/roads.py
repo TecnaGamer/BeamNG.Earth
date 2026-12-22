@@ -8119,13 +8119,11 @@ def view_key(conn, aid, x, y):
 
 
 def cells_of_tile(frame, tx, ty, margin=OVERLAP):
-    x0, y0, x1, y1 = tile_bbox(tx, ty)
-    lat, lon, _ = frame.enu_to_geodetic(np.array([x0 - margin, x1 + margin, x0 - margin, x1 + margin]),
-                                        np.array([y0 - margin, y0 - margin, y1 + margin, y1 + margin]), 0.0)
-    return mapcells.cells_for_bbox(float(np.min(lat)), float(np.min(lon)), float(np.max(lat)), float(np.max(lon)))
-
-
-TILE_BUILDING_LAYERS = ("buildings", "building_parts", "water")   # a road tile's own cells, with its buildings
+    fast.require(703, "road tile coverage")
+    if getattr(fast._ef, "ROAD_NEEDS_ABI", None) != 1:
+        raise fast.NativeMissing(f"road tile coverage needs ROAD_NEEDS_ABI 1: {fast.REBUILD}")
+    bounds = fast._ef.road_tile_bounds(frame.origin, frame.rot, tile_bbox(tx, ty), margin)
+    return mapcells.cells_for_bbox(*bounds)
 
 
 def tile_needs(frame, tx, ty, buildings=True, widths=True, water_ring=0):
@@ -8135,35 +8133,8 @@ def tile_needs(frame, tx, ty, buildings=True, widths=True, water_ring=0):
     water_ring cells around (seacarve's rasters and river lines), and the roads of the second ring (gradesep's
     neighbours of the first)."""
     keys = cells_of_tile(frame, tx, ty)
-    if not keys:
-        return []
-    z = keys[0].z
-    n = 1 << z
-    x0, x1 = min(k.x for k in keys), max(k.x for k in keys)
-    y0, y1 = min(k.y for k in keys), max(k.y for k in keys)
-    cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
-
-    def ring(r):
-        out = [mapcells.CellKey(z, x % n, y) for x in range(x0 - r, x1 + r + 1) for y in range(y0 - r, y1 + r + 1)
-               if 0 <= y < n]
-        return sorted(out, key=lambda k: (abs((k.x - cx + n / 2) % n - n / 2) + abs(k.y - cy), k))
-    own = set(keys)
-    # land use with every tile: parks, yards and billboards (worldprops), and industry._named_plants. Asked for
-    # alone after the rest it was ~5 s of a first visit's Manhattan road tile, 2026-11-02.
-    tile = ("roads", "infrastructure", "land_use") + (TILE_BUILDING_LAYERS if buildings else ())
-    needs = [(k, ly) for k in sorted(keys) for ly in tile]
-    needs += [(k, "roads") for k in ring(1) if k not in own]
-    # (and the ring past that: gradesep reads the neighbours of every cell whose level ranges are asked, the ring's too)
     import gradesep
-    if gradesep.ON:
-        r1 = set(ring(1))
-        needs += [(k, "roads") for k in ring(2) if k not in r1]
-    if widths:      # the walls of the cells the ring's roads cross, each with its neighbours' buildings
-        needs += [(k, "buildings") for k in ring(2) if k not in own]
-    if water_ring:
-        done = {k for k, ly in needs if ly == "water"}
-        needs += [(k, "water") for k in ring(water_ring) if k not in done]
-    return needs
+    return fast._ef.road_tile_layers(keys, bool(buildings), bool(widths), gradesep.ON, water_ring, mapcells.CellKey)
 
 
 COVER_MARGIN_M = 30.0   # m past the tile: the ground carriageways a deck's parapet is tested against (build_tile cover_out)

@@ -1625,6 +1625,19 @@ class UrbanBesideTest(unittest.TestCase):
 
 
 class TileNeedsTest(unittest.TestCase):
+    def test_water_without_buildings_and_polar_coverage(self):
+        import mapcells
+        frame = geodesy.EnuFrame(43.2965, 5.3698)
+        own = roads.cells_of_tile(frame, 0, 0)
+        needs = roads.tile_needs(frame, 0, 0, buildings=False, widths=False, water_ring=1)
+        water = [key for key, layer in needs if layer == "water"]
+        self.assertTrue(own)
+        self.assertTrue(set(own).issubset(water))
+        self.assertEqual(needs[-len(water):], [(key, "water") for key in water])
+        self.assertEqual(roads.tile_needs(geodesy.EnuFrame(89., 0.), 0, 0), [])
+        with self.assertRaises(mapcells.CellBudgetExceeded):
+            roads.cells_of_tile(geodesy.EnuFrame(0., 179.999), 0, 0)
+
     def test_the_cells_a_tile_asks_for(self):
         frame = geodesy.EnuFrame(43.2965, 5.3698)
         own = set(roads.cells_of_tile(frame, 0, 0))
