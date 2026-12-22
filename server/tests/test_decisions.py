@@ -729,7 +729,7 @@ class SliceRuleKeyTest(unittest.TestCase):
         self.assertNotEqual(hashlib.sha256(decisions.canonical(old)).hexdigest()[:32], decisions.vkey(VERSIONS)[0],
                             "a rule-2 archive never mixes with a rule-1 one")
 
-    VKEY_RULE2 = "4995f695367da7ed098dc346553be8db"      # (the frozen 1.11.4 doc + slice_rule 2 and the fork formats; tq557)
+    VKEY_RULE2 = "66ecbe4c61ed17b4914052e70576be75"      # (the frozen 1.11.4 doc + slice_rule 2 and the fork formats 45/168; tq557)
 
     def test_vkey_doc_live_default_env(self):
         """PLAN-v6 8 / 9: in a fresh interpreter with a default player's environment (build_decisions.player_env,
