@@ -1,0 +1,293 @@
+//! Manual offline sessions. With bundled-mod the launcher prepares the
+//! installed copy from its own bundle unless --keep-mod was selected.
+use super::{invalid, platform::Shutdown};
+use earth_launcher::{
+    app_settings::{self, AppSettings},
+    command::{Installation, Plan, Program},
+    entry::Options,
+    monitor,
+    server_env::Inputs,
+    service::{self, Config, Event, Generation, Host, Outcome},
+};
+use earth_world::{server_flags::Error, startup::Settings};
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+};
+
+struct Manual<'a> {
+    install: Installation<'a>,
+    first: Option<(Plan, AppSettings)>,
+    home: &'a Path,
+    app: &'a Path,
+    shutdown: Shutdown,
+    port: u16,
+}
+
+fn invalid_option(err: Error) -> io::Error {
+    match err {
+        Error::Help => invalid("request server help with --server --help"),
+        Error::Invalid(message) => invalid(&message),
+    }
+}
+
+impl Host for Manual<'_> {
+    fn prepare(&mut self, generation: Generation<'_>) -> io::Result<Command> {
+        #[cfg(feature = "bundled-mod")]
+        let install = generation.first && !generation.options.keep_mod;
+        let (plan, saved) = if let Some(initial) = self.first.take() {
+            initial
+        } else {
+            let saved = AppSettings::read(self.app);
+            let plan = self
+                .install
+                .prepare(generation, false, |_| {
+                    Ok(saved.cache_dir().map(Path::to_owned))
+                })
+                .map_err(invalid_option)?;
+            (plan, saved)
+        };
+        let cache = saved.cache_dir();
+        let snapshot = plan.snapshot();
+        #[cfg(feature = "bundled-mod")]
+        let running = install.then(super::presence::running).flatten();
+        let mut command = plan.into_command(
+            env::vars_os(),
+            Inputs {
+                settings: snapshot.settings(),
+                #[cfg(feature = "bundled-mod")]
+                running,
+                ..Default::default()
+            },
+            |selected| Ok(selected.or(cache).unwrap_or(self.app).into()),
+            // Validate the effective child settings before changing the game profile.
+            |_| Ok(()),
+        )?;
+        // Resolve the child's actual grid and filters before rotating logs.
+        let args = command
+            .get_args()
+            .skip(1)
+            .map(|arg| arg.to_owned())
+            .collect::<Vec<_>>();
+        let settings = Settings::read(self.home, cache, |key| {
+            command
+                .get_envs()
+                .find(|(name, _)| *name == key)
+                .and_then(|(_, v)| v.map(|s| s.to_owned()))
+        });
+        let resolved = settings.resolve(&args).map_err(invalid_option)?;
+        super::validate(&resolved)?;
+        #[cfg(feature = "bundled-mod")]
+        if install && !self.cancelled() {
+            prepare_mod(&command, &resolved, running)?;
+        }
+        command.stdin(Stdio::null());
+        Ok(command)
+    }
+
+    fn notify(&mut self, event: Event<'_>) -> io::Result<()> {
+        if let Event::Phase(text) = event {
+            writeln!(io::stderr().lock(), "{text}")?;
+        }
+        Ok(())
+    }
+    fn ready(&mut self, tail: &[u8]) -> io::Result<()> {
+        let line = tail
+            .split(|&b| matches!(b, b'\r' | b'\n'))
+            .find(|line| monitor::listening(line, i64::from(self.port)))
+            .ok_or_else(|| invalid("missing ready line"))?;
+        let mut out = io::stdout().lock();
+        out.write_all(line)?;
+        out.write_all(b"\n")?;
+        out.flush()
+    }
+    fn cancelled(&self) -> bool {
+        self.shutdown.requested()
+    }
+    fn request_stop(&mut self, child: &mut Child) -> io::Result<bool> {
+        request_stop(child)
+    }
+}
+
+#[cfg(feature = "bundled-mod")]
+fn prepare_mod(
+    command: &Command,
+    resolved: &earth_world::startup::Plan,
+    running: Option<bool>,
+) -> io::Result<()> {
+    use earth_world::server_flags::Value;
+    let Some(Value::Path(profile)) = resolved.get("--user-dir") else {
+        return Err(invalid("--user-dir"));
+    };
+    let Some(Value::Path(cache)) = resolved.get("--cache-dir") else {
+        return Err(invalid("--cache-dir"));
+    };
+    if !profile.is_dir() {
+        return Err(invalid("--user-dir must name the existing game profile"));
+    }
+    let vars = command
+        .get_envs()
+        .filter_map(|(k, v)| Some((k, v?)))
+        .collect::<std::collections::HashMap<_, _>>();
+    super::layout::Layout::resolve(cache, |key| {
+        vars.get(std::ffi::OsStr::new(key))
+            .map(|v| v.to_os_string())
+    })?;
+    // Neither the working directory nor server environment overrides choose
+    // the package. Use the resolved executable that will run the child.
+    let bundle = Path::new(command.get_program())
+        .parent()
+        .ok_or_else(|| invalid("missing launcher directory"))?
+        .join("mod");
+    for name in [
+        "beamng_earth/scripts/beamng_earth/modScript.lua",
+        "beamng_earth/levels/beamng_earth/info.json",
+        "texture_sources/textures.json",
+    ] {
+        if !bundle
+            .join(name)
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Err(invalid(&format!(
+                "missing bundled mod file {}. Use --keep-mod for a preinstalled adapter",
+                bundle.join(name).display()
+            )));
+        }
+    }
+    let frozen = vars
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
+        .collect();
+    let status = earth_texdds::install_mod(
+        &bundle,
+        profile,
+        running.unwrap_or(true),
+        &frozen,
+        Default::default(),
+    )?;
+    eprintln!("Mod: {}", status.status);
+    if status.packed_copy {
+        eprintln!("A packed copy of BeamNG.Earth is also installed.");
+    }
+    if status.settings_changed {
+        eprintln!("Re-enabled mods after a game update.");
+    }
+    if running != Some(false) && earth_launcher::session::changed(status.status) {
+        eprintln!("Restart BeamNG.drive to load the updated mod if the game is already running.");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn request_stop(child: &Child) -> io::Result<bool> {
+    let pid = i32::try_from(child.id()).map_err(|_| invalid("invalid child PID"))?;
+    // SAFETY: The supervisor owns the unreaped child. Never signal a group.
+    Ok(pid > 0 && unsafe { libc::kill(pid, libc::SIGTERM) } == 0)
+}
+
+#[cfg(windows)]
+fn request_stop(child: &Child) -> io::Result<bool> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> RawHandle;
+        fn SetEvent(event: RawHandle) -> i32;
+    }
+    let name: Vec<_> = format!(r"Local\BeamNGEarth-stop-{}", child.id())
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: Borrow a terminated UTF-16 name. Own the event handle for
+    // the SetEvent call and automatically close it on all return paths.
+    unsafe {
+        let handle = OpenEventW(0x0002, 0, name.as_ptr());
+        if handle.is_null() {
+            return Ok(false);
+        }
+        let event = OwnedHandle::from_raw_handle(handle);
+        Ok(SetEvent(event.as_raw_handle()) != 0)
+    }
+}
+
+pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed) -> io::Result<()> {
+    if options.clear_cache
+        || options.cache_dir.is_some()
+        || options.choose_game
+        || options.game_dir.is_some()
+        || options.beammp_launcher.is_some()
+        || options.launch.is_some()
+        || options.language.is_some()
+    {
+        return Err(invalid("offline manual mode cannot change launch preferences or clear the cache. Pass --cache-dir after -- for this session"));
+    }
+    let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let app = app_settings::data_dir(&home, env::var_os("LOCALAPPDATA").as_deref(), cfg!(windows))
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| invalid("missing app data directory"))?;
+    let saved = AppSettings::read(&app);
+    let cwd = env::current_dir()?;
+    let exe = env::current_exe()?;
+    let user = parsed
+        .path("--user-dir")
+        .or(options.user_dir.as_deref())
+        .or_else(|| saved.user_dir())
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| invalid("choose a game profile with --user-dir"))?
+        .to_owned();
+    let install = Installation {
+        program: Program::Launcher(&exe),
+        root: &cwd,
+        cwd: &cwd,
+        user_dir: &user,
+    };
+    let first = install
+        .prepare(
+            Generation {
+                options,
+                first: true,
+                forwarded: options.forwarded(),
+            },
+            false,
+            |_| Ok(saved.cache_dir().map(Path::to_owned)),
+        )
+        .map_err(invalid_option)?;
+    if !first.profile.is_dir() {
+        return Err(invalid("--user-dir must name the existing game profile"));
+    }
+    if first.parsed.boolean("--offline") != Some(true) {
+        return Err(invalid("manual cached terrain requires --offline"));
+    }
+    let port = first.port;
+    let mut host = Manual {
+        first: Some((first, saved)),
+        install,
+        home: &home,
+        app: &app,
+        shutdown: Shutdown::install()?,
+        port,
+    };
+    let logs = app.join("logs");
+    fs::create_dir_all(&logs)?;
+    // Two manual launches must not rotate the same live server log.
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(logs.join("cached-server.lock"))?;
+    lock.try_lock()
+        .map_err(|e| io::Error::other(format!("cannot lock cached server log: {e}")))?;
+    let config = Config::new(logs.join("cached-server.log"), port);
+    match service::run(options, &config, &mut host)? {
+        Outcome::Cancelled => Ok(()),
+        Outcome::Exited(status) if status.success() => Ok(()),
+        Outcome::Exited(status) => Err(io::Error::other(format!("server exited with {status}"))),
+        Outcome::StartupFailed(message) => Err(io::Error::other(message)),
+        Outcome::RestartLimit => Err(io::Error::other("server restart limit reached")),
+    }
+}
