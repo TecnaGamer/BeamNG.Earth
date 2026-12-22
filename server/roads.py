@@ -16439,7 +16439,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             # one band
             _la, _lo, _ = frame.enu_to_geodetic(*np.asarray(f["poly"], np.float64).mean(0), 0.0)
             for d_in, w_in, h_in, mat_in in roundabouts.island_layers(
-                    f, (islands.ISLAND_BAND_M / 2, islands.ISLAND_BAND_M), (float(_la), float(_lo))):
+                    f, (f["band"] / 2, f["band"]), (float(_la), float(_lo))):
                 band = offset_polyline(np.vstack([ring[-1:], ring, ring[:2]]), d_in)[1:-1]
                 # tight simplify + denser nodes: the default 0.25 m / 12 m spacing faceted the curb into a hexagon (PR
                 # #468). The whole ring simplified before it is clipped, so neighbouring tiles' pieces (each to its box and
@@ -16451,7 +16451,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                         walks.append({"pts": run, "side": 1, "caps": (False, False), "ramps": [],
                                       "w": w_in, "fid": "island", "h": h_in, "brick": bool(mat_in), "mat": mat_in})
             # the planting inside the curb band: a fan to the island's middle (roundabouts.planting_fill)
-            fill = roundabouts.planting_fill(f, (islands.ISLAND_BAND_M / 2, islands.ISLAND_BAND_M), (float(_la), float(_lo)),
+            fill = roundabouts.planting_fill(f, (f["band"] / 2, f["band"]), (float(_la), float(_lo)),
                                              offset_polyline)
             if fill is not None and _box_meets(fill[0], wexact):
                 walks.append({"disc": {"ring": fill[0], "apex": fill[1], "mat": fill[2], "h": fill[3], "dome": fill[4]},
@@ -16946,7 +16946,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             if f["ring"] is None:
                 continue
             _la, _lo, _ = frame.enu_to_geodetic(*np.asarray(f["poly"], np.float64).mean(0), 0.0)
-            fill = roundabouts.planting_fill(f, (islands.ISLAND_BAND_M / 2, islands.ISLAND_BAND_M), (float(_la), float(_lo)),
+            fill = roundabouts.planting_fill(f, (f["band"] / 2, f["band"]), (float(_la), float(_lo)),
                                              offset_polyline)
             if fill is not None:
                 props.extend(roundabouts.plant_rows(fill, _island_ground, lambda x, y: furniture._owns(own_box, x, y)))

@@ -354,6 +354,31 @@ fn island_band_ring<'py>(py: Python<'py>, poly: PyReadonlyArray2<'py, f64>, segs
     Ok(numpy::ndarray::Array2::from_shape_vec((out.len(), 2), out.into_iter().flatten().collect()).unwrap().into_pyarray(py))
 }
 
+/// As island_band_ring, with a narrower band where the island has no room for one of radius: (ring, the band's width) or
+/// None for less than narrowest.
+#[pyfunction]
+fn island_band_fit<'py>(py: Python<'py>, poly: PyReadonlyArray2<'py, f64>, segs: PyReadonlyArray2<'py, f64>,
+                        hw: PyReadonlyArray1<'py, f64>, cx: f64, cy: f64, rays: usize, step: f64,
+                        rmax: f64, radius: f64, narrowest: f64)
+                        -> PyResult<Option<(Bound<'py, PyArray2<f64>>, f64)>> {
+    let p = poly.as_array();
+    if p.ncols() != 2 || p.nrows() < 3 || segs.as_array().ncols() != 4
+        || segs.as_array().nrows() != hw.as_array().len() || hw.as_array().is_empty() || rays < 3
+        || !(step.is_finite() && step > 0.0 && rmax.is_finite() && rmax > 0.0
+             && radius.is_finite() && narrowest > 0.0 && radius >= narrowest) {
+        return Err(pyo3::exceptions::PyValueError::new_err("invalid island polygon, carriageways or band dimensions"));
+    }
+    let (x, y) = (p.column(0).to_vec(), p.column(1).to_vec());
+    let s = to_segs(&segs);
+    let h = hw.as_array().to_vec();
+    let out = py.detach(|| island_kerb::Boundary { x: &x, y: &y, segments: &s, half: &h }
+                        .band_fit([cx, cy], rays, step, rmax, radius, narrowest));
+    Ok(out.map(|(ring, width)| {
+        let ring = numpy::ndarray::Array2::from_shape_vec((ring.len(), 2), ring.into_iter().flatten().collect()).unwrap();
+        (ring.into_pyarray(py), width)
+    }))
+}
+
 /// Indices of later kerbs that follow an earlier outline within the tolerance.
 #[pyfunction]
 fn duplicate_island_bands(py: Python<'_>, rings: Vec<PyReadonlyArray2<'_, f64>>, tolerance: f64) -> PyResult<Vec<usize>> {
@@ -6754,6 +6779,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_town_face, m)?)?;
     m.add_function(wrap_pyfunction!(island_ring_rays, m)?)?;
     m.add_function(wrap_pyfunction!(island_band_ring, m)?)?;
+    m.add_function(wrap_pyfunction!(island_band_fit, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_island_bands, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::dsm_ground, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::dem_ground, m)?)?;
