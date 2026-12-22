@@ -262,6 +262,44 @@ class WarmBoardTest(unittest.TestCase):
     """The block lanes' plans-ahead list as a file of the latest list: no lock shared with the processes (a
     multiprocessing queue's reader lock stays held for good by a process killed in its get())."""
 
+    def test_one_submission_preserves_latest_bytes_and_ignores_bad_replacements(self):
+        import tempfile
+        from pathlib import Path
+        import mapcells
+
+        pending = []
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.object(v2host, "_warm_executor", return_value=SimpleNamespace(submit=pending.append)):
+            path = Path(root) / "warm.json"
+            board = v2host.WarmBoard(path)
+            board.put_nowait((1, 1.0, 2.0, []))
+            board.put_nowait((None, 1e-5, -0.0, [mapcells.CellKey(14, 99, 1)], True))
+            self.assertEqual(len(pending), 1)
+            pending.pop()()
+            self.assertEqual(path.read_bytes(), b'{"seq": 1, "aid": null, "lat": 1e-05, "lon": -0.0, '
+                             b'"keys": [[14, 99, 1]], "readOnly": true}')
+            got, seen = v2host.read_warm(path, None)
+            self.assertEqual(got, (None, 1e-5, -0.0, [(14, 99, 1)], [True]))
+            self.assertEqual(seen, (path.stat().st_mtime_ns, path.stat().st_size))
+            path.write_bytes(b'{"keys": [[]]}')
+            self.assertEqual(v2host.read_warm(path, seen), (None, seen))
+            board.put_nowait((2, 3.5, 4.5, []))
+            pending.pop()()
+            self.assertEqual(v2host.read_warm(path, seen)[0], (2, 3.5, 4.5, [], [False]))
+
+    def test_thread_cap_and_scheduler_rounding(self):
+        with mock.patch.object(v2host.os, "cpu_count", return_value=11), \
+                mock.patch.dict(os.environ, BNE_V2_THREADS=" 1 "):
+            self.assertEqual(v2host.thread_range(), (1, 1))
+        record = dict(done=2, failed=0, refused=0, dropped=1, lateP50=-0.125, lateP95=0.125, lateMax=1.0,
+                      waitP95=0.25, missed=1)
+        stats = mock.Mock(return_value=dict(target=3, baseMs=16.75, psi=2.5, classes={"P0": record}))
+        with mock.patch.object(v2host, "_sched", SimpleNamespace(stats=stats)):
+            self.assertEqual(v2host.summary(), "v2 sched: target 3 (frame base 16.8 ms, cpu pressure 2 %); "
+                             "P0 2 done, late p50 -0.12 / p95 0.12 / max 1.00 s (1 past), wait p95 0.25 s, "
+                             "0 failed, 1 dropped, 0 refused")
+        stats.assert_called_once_with(True)
+
     def test_the_latest_list_and_nothing_twice(self):
         import tempfile
         import mapcells
