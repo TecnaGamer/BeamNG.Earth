@@ -1,6 +1,13 @@
 # Changelog
 
 What changed in each release of BeamNG.Earth, newest first.
+## Unreleased
+
+### Added
+- In the United States, junction signs now honor OpenStreetMap's mapped stop and give-way signs, so each sign stands on the approach the map marks. A stop mapped on a junction signs every arm that comes in (an all-way stop), and a mapped sign no longer lands on the short link between the two carriageways of a divided road. Where the map marks no sign, the usual road-class rule stands as before.
+
+### Fixed
+- Two stop signs no longer stand one behind another where a side street meets a divided main road (GitHub #1756).
 
 ## 1.11.6 beta (2026-12-21)
 

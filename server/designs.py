@@ -114,7 +114,7 @@ def mapped_rows(frame, priority, sign_nodes):
     number (DE:205,1002-12: the plate after it). A 301, 306 or 307 shows the road with the right of way, not the one
     that yields: no row. Their direction keys are not used (they say forward / backward along the OSM way, which
     the arms do not carry). A node in two cells, or with the same sign both ways (two records), is one row."""
-    out = [np.asarray(priority, np.float64).reshape(-1, 3)] if priority is not None else []
+    out = [np.asarray(priority, np.float64)[:, :3]] if priority is not None else []
     found = []
     for lon, lat, tags in sign_nodes or ():
         codes = {m.group(1) for m in (_YIELDS.match(c.strip()) for c in str(tags.get("traffic_sign", "")).split(","))

@@ -848,13 +848,16 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                                             cy + window + 200)):
             de_ctx = _de_context(frame, feats_list, urban_fn, left_hand, de_routes, priority)
     yields, priorities = [], []
+    mapped_yields = []
     signals = _signals(prop_arms, approaches, nodes, left_hand, set(ring), carriage, signals, country, priority,
                        decks=signal_decks, ground=signal_ground, de_ctx=de_ctx, pieces=pieces, yields=yields,
-                       priorities=priorities)
+                       priorities=priorities, mapped_yields=mapped_yields)
     if yields:
         _give_way(edges, approaches, yields)
     if priorities:
         _priority_way(edges, approaches, priorities)
+    if mapped_yields:
+        _mapped_give_way(edges, approaches, mapped_yields)
     # one edge per node pair (two segments joining the same connectors: keep the first)
     uniq, pairs = [], set()
     for e in edges:
@@ -1164,8 +1167,37 @@ def _priority_way(edges, approaches, priorities):
                     e[5] = round(min(e[5], max(PRIORITY_SLOW_FLOOR_MS, e[5] - PRIORITY_SLOW_MS)), 2)
 
 
+def _mapped_give_way(edges, approaches, mapped_yields):
+    """In place (the US, furniture.MAPPED_PRIORITY_COUNTRIES): the approach edge of each incoming arm a mapped give-way
+    sign stands on (mapped_yields: _signals' [(junction node, its arms, the giving-way arms)]) takes drivability
+    min(its own, the lowest of the junction's other incoming arms - DE_YIELD_STEP): the stock AI gives way on an
+    incoming edge of lower drivability than another at the node (_give_way's method), so the mapped arm's traffic
+    yields to the junction's other arms without a stop controller (a visible give-way prop and its AI behavior agree).
+    None where the arm's edge or the junction's other approaches are not in the graph; one pass only (a mapped
+    give-way has no priority pair to chain from, unlike the German 205)."""
+    by = {}
+    for e in edges:
+        by.setdefault((e[0], e[1]) if e[0] <= e[1] else (e[1], e[0]), []).append(e)
+
+    def incoming(name, a):
+        nb, inc = approaches.get((name, a[0], 0 if a[4] else -1), (None, False))
+        if nb is None or not inc:
+            return []
+        return by.get((nb, name) if nb <= name else (name, nb), [])
+
+    for name, arms, give in mapped_yields:
+        give_ids = {id(a) for a in give}
+        ref = [es for a in arms if id(a) not in give_ids for es in (incoming(name, a),) if es]
+        if not ref:
+            continue            # nothing else comes in: no arm to yield to
+        to = round(min(e[6] for es in ref for e in es) - DE_YIELD_STEP, 4)
+        for a in give:
+            for e in incoming(name, a):
+                e[6] = min(e[6], to)
+
+
 def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), signals=None, country=None, priority=None,
-             decks=(), ground=None, de_ctx=None, pieces=None, yields=None, priorities=None):
+             decks=(), ground=None, de_ctx=None, pieces=None, yields=None, priorities=None, mapped_yields=None):
     """[{"j": junction node, "kind": "signal" | "stop", "app": [[approach node, x, y, z, dir x, dir y, phase, prop x,
     prop y, prop z, prop yaw, left shape?]]}] of the urban junctions furniture.junction_controls controls, decided on the arms
     the road tiles' props see (arms) and built for the graph's approaches into them (approaches): per incoming
@@ -1179,13 +1211,19 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
     its 205 and exit arms appended with the junction to yields for _give_way (their drivability step); nothing else
     there (a 306 / 301; a node the kernel does not decide: no US stop either, as the road tiles').
     Its roundabouts and signalised junctions as everywhere. priorities: the junctions road-class right of way decides
-    (furniture.priority_controls) appended as (junction node, its arms), for _priority_way."""
+    (furniture.priority_controls) appended as (junction node, its arms), for _priority_way. mapped_yields: the
+    junctions a mapped US give-way node signs, appended as (junction node, its arms, the giving-way arms), for
+    _mapped_give_way (their approach edges come in below the junction's other arms; no stop controller). The road
+    tiles' short-link guard (furniture._stop_link_check, GitHub #1756) is passed to furniture.junction_controls, so a
+    mapped or class sign the props leave off a short link is left out of the AI's controllers too; a separate
+    SHORT_APPROACH_M skip below still drops a stop point whose approach comes from another connector under 15 m away."""
     import furniture
     out = []
     # furniture's arm tuples (fid, spec, u, point, at its start, length): the same decision as the road tiles' props
     farms = {name: [(x[0], x[1], x[2], x[3], x[4] == 0, x[5] if len(x) > 5 else math.inf) for x in a]
              for name, a in arms.items()}
     link_ok = furniture._link_check(farms, signals)
+    stop_link = furniture._stop_link_check(farms)
     # Restrict index construction to this graph's nodes (some source ways extend many kilometres beyond it).
     xy = np.asarray([v[:2] for v in nodes.values()], np.float64).reshape(-1, 2)
     bounds = (*xy.min(0), *xy.max(0)) if len(xy) else (0.0, 0.0, 0.0, 0.0)
@@ -1195,7 +1233,12 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
         import designs
         german = _de_decide(farms, nodes, de_ctx, pieces or {}, link_ok, ring, signals, country, priority)
     for name, a in arms.items():
-        if name not in nodes or len(a) < 3:
+        if name not in nodes:
+            continue
+        # (a mapped stop or give-way sign is reason enough for the AI too, in town or not and on a two-arm junction, as
+        # the road tiles' props; the same list both outputs read)
+        mapped = furniture.mapped_priority_arms(farms[name], priority, country, stop_link)
+        if len(a) < 3 and not mapped:
             continue
         prop = True             # (the head's prop transform: today's signals and stops)
         if name in german:
@@ -1207,14 +1250,22 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
         else:
             # (road-class right of way, furniture.PRIORITY_STOPS: in the country too, as the road tiles' props)
             prio = furniture.priority_controls(farms[name], ring, signals, country)
-            if not prio and not furniture._controlled_here(farms[name], signals):
+            if not prio and not mapped and not furniture._controlled_here(farms[name], signals):
                 continue
+            # (a junction node's own picks and the class rule's signs must not stand on a short link: the road tiles'
+            # #1756 guard, passed to junction_controls so the AI reads the same guard as the props. The separate
+            # SHORT_APPROACH_M skip below still drops a stop point whose approach comes from another connector)
+            # (give-way uses edge priority; a stop controller would force a stop)
             put = [(arm, what) for arm, what in furniture.junction_controls(farms[name], None, link_ok, ring=ring,
                                                                              signals=signals, country=country,
-                                                                             priority=priority)
-                   if what != furniture.G_YIELD]    # give-way uses edge priority; a stop controller would force a stop
+                                                                             priority=priority, stop_link=stop_link)
+                   if what != furniture.G_YIELD]
             if prio and priorities is not None:
                 priorities.append((name, farms[name]))
+            # (a mapped give-way yields by edge priority too, the German 205's method, so no stop controller)
+            give = [arm for arm, what in mapped if what == furniture.G_YIELD]
+            if give and mapped_yields is not None:
+                mapped_yields.append((name, farms[name], give))
         if not put:
             continue
         kind = "signal" if put[0][1] == furniture.G_SIGNAL else "stop"

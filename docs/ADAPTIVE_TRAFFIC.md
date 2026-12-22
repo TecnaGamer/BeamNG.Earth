@@ -40,6 +40,53 @@ motorway (ramps and merges), and arms of service roads, driveways and tracks, ar
 
 One fix from the PR is on for everyone: no stop sign stands on a one-way arm that only leaves a junction.
 
+## Mapped stop and give-way nodes, the United States (on for everyone)
+
+In the US the junction signs are the map's. OpenStreetMap's `highway=stop` and `highway=give_way` nodes
+(Overture's `base/infrastructure` transportation layer, read as `secrossings.nodes`) decide the junction, in the road
+tiles' props and in the AI, through the shared `furniture.junction_controls` / `furniture.mapped_priority_arms`. A
+mapped stop is the AI's stop controller (`navgraph._signals`); a mapped give-way is an edge-priority step instead (the
+AI's `navgraph._mapped_give_way`): the giving-way approach's incoming edge comes in `DE_YIELD_STEP` below the
+junction's other arms, so the stock AI yields there without a stop, as the German 205 does. Which arms a node stands on
+comes from the node's own tags and the arms' geometry: a node within `MAPPED_JUNCTION_M` of the junction stops every
+incoming arm on `stop=all` or with no `stop` tag, the minor-class arms on `stop=minor` and the major-class ones on
+`stop=major`, and a `highway=give_way` node there yields on every incoming arm; none of the arms such a node picks is
+a short link (`furniture._stop_link_check`: the median of a divided road, whose sign belongs at the junction the link
+runs to), though a stop node mapped on the link itself, away from the junction, keeps its sign; a node farther out
+belongs to the one arm it is closest to sideways and stands there alone. The `direction` tag picks the travel
+direction it governs, using Overture's own node order (an arm the junction ends comes in with its way's forward, one
+from the junction's start with the backward): `forward` / `backward` keep only that approach, `both` each approach of
+the way the node names - the arm it lies on and its collinear opposite - and no tag keeps the position rule. At a node
+within `MAPPED_JUNCTION_M` of the junction, `direction=both` is ignored and the `stop` tag alone picks the arms (a node
+at the junction lies on too little of any way for `both` to name one). The class rule's own signs stand only where it
+admits the junction by itself (three or more arms and in
+town, a mapped signal, a ring, or the road-class right of way), so no sign OpenStreetMap does not have appears at a
+junction a mapped sign alone lets through. One sign stands an approach (a mapped sign on an arm the class rule also
+signs does not duplicate it, cf. PR #1760), a mapped traffic signal still wins, and a mapped junction is not dropped
+for being rural or small (the road tiles' gate and the AI's arm-count gate let a mapped sign through, down to a
+two-arm junction - a split / divided approach or a mapped vertex with no cross street). The United States is the only
+country this applies to (`MAPPED_PRIORITY_COUNTRIES`): the Nordics' and Germany's junctions keep their own rules, and
+elsewhere the class guesses stand as before.
+
+A roundabout is decided by its ring rule, not the class rule: its entries (the incoming arms off the ring) give way,
+and none of the ring's own arms carries a sign. In the US a mapped `highway=stop` node on an incoming arm that is not
+part of the ring stops there instead of giving way (the map's own sign); a mapped sign never stands on a ring's own arm.
+
+The AI and the visible signs read the same list, with one existing difference kept: the AI places no stop controller
+where the approach comes from another graph connector under `SHORT_APPROACH_M` (15 m) away (`navgraph._signals`:
+offset streets split one intersection into connectors metres apart, and a car that had stopped at the first node met
+the next stop line behind it). So the AI does not stop at every visible sign. That is existing behavior and is not
+changed here; elsewhere the two agree, both reading the same short-link guard (`furniture._stop_link_check`).
+
+`tools/mapped_stops_scale.py` is the programmatic check: it samples US map cells
+(urban and rural), decides every junction with `furniture.junction_controls`, and compares the result against an
+expected answer derived from the map's own tags and the arms' geometry (not from the implementation's own mapped-node
+helper, so a defect the two would share cannot hide), two-arm junctions included. It reports distinct mapped
+approaches, matched (true positives), missing mapped approaches (false negatives), extra controls (a sign the map does
+not map and the class rule would not stand), of those wrong-approach placements (a node's geometry holds the arm but
+its direction tag does not name it), signal overrides, precision and recall. It exits non-zero on a missing mapped
+approach or an extra control. Run it from the clone root: `../.venv/bin/python tools/mapped_stops_scale.py`.
+
 ## Left out, and why
 
 - **Per-driver speed deck** (15 slightly over the limit, 4 near it, 1 faster): dev's `speeding.lua` (2026-11-09) gives
@@ -56,7 +103,10 @@ One fix from the PR is on for everyone: no stop sign stands on a one-way arm tha
 
 ## Validation
 
-`server/tests`: test_traffic, test_settlements, test_navgraph (the profile, priority stops in the graph),
-test_european_traffic (PriorityStops), test_furniture. `mod/tests/test_navgraph.lua`: the amount's steps against a
-stubbed `gameplay_traffic` (cap, toggled off, changed by the player, back off). Not yet in game: the stock pool's
-response to `setActiveAmount` while driving, and how the priority stops look and drive.
+`server/tests`: test_traffic, test_settlements, test_navgraph (the profile, priority stops in the graph, and the
+mapped give-way's edge step through the graph), test_european_traffic (PriorityStops), test_furniture,
+test_mapped_stops_us (the US mapped stop/give-way nodes, real Overture fixtures of the reported junctions, props and
+AI, and a two-arm junction's prop and AI admission). `mod/tests/test_navgraph.lua`: the amount's steps
+against a stubbed `gameplay_traffic` (cap, toggled off, changed by the player, back off). The scale check is
+`tools/mapped_stops_scale.py`. Not yet in game: the stock pool's response to `setActiveAmount` while driving, and
+how the priority stops look and drive.
