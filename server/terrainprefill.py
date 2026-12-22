@@ -53,6 +53,7 @@ import zipfile
 import numpy as np
 
 import bc7
+import fast
 import pacer
 import staging
 import terraincache
@@ -443,19 +444,24 @@ def channels(data, px):
         return None
 
 
+def _prefill_kernel():
+    fast.require(703, "terrain prefill")
+    if getattr(fast._ef, "TERRAIN_PREFILL_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain prefill needs TERRAIN_PREFILL_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def pack_image(kind, imgs):
     """The RGBA uint8 image of a pack from its four sources' RGB arrays (R G B A order, Pack.sources)."""
-    if kind == "color":
-        return np.ascontiguousarray(np.concatenate([imgs[0], imgs[3][..., :1]], 2))
-    return np.ascontiguousarray(np.stack([imgs[0][..., 0], imgs[1][..., 0], imgs[2][..., 0], imgs[3][..., 1]], 2))
+    return _prefill_kernel().terrain_pack_rgba(kind == "color", imgs)
 
 
 def box_mips(img):
     """The mip chain of a square power-of-two RGBA image down to 1x1: 2x2 means of the stored values, rounded."""
     chain = [np.asarray(img, np.uint8)]
+    kernel = _prefill_kernel()
     while chain[-1].shape[0] > 1:
-        a = chain[-1].astype(np.uint16)
-        chain.append(((a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2] + 2) >> 2).astype(np.uint8))
+        chain.append(kernel.terrain_box_mip(chain[-1]))
         pacer.pace()
         pacer.hold()            # (a teleport's first block meanwhile: it waits, not the block)
     return chain
@@ -610,9 +616,13 @@ def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, 
                 out["skipped"].append((k, "source not %d px 8-bit" % p.px))
                 wet_done(k, False)
                 continue
-            data = dds_bytes(p, pack_image(p.kind, [imgs[v] for v in p.sources]))
+            rgba = pack_image(p.kind, [imgs[v] for v in p.sources])
+            del imgs    # up to three decoded 4096² RGB sources, no longer needed during the paced encode
+            data = dds_bytes(p, rgba)
+            del rgba
             os.makedirs(d, exist_ok=True)
             write(path, data, max(times))
+            del data
             out["written"].append(k)
             wet_done(k, True)
             pacer.idle()

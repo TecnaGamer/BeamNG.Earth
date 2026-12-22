@@ -25,6 +25,8 @@
 //! is_ours rejects it (Python measured and read the link's target, then unlinked the link). The folder itself may be
 //! a link (the game follows it too). Sizes and times are integers throughout; no hash-map order reaches any output.
 
+mod prefill;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -573,6 +575,7 @@ fn tpacks_wipe_v2(py: Python<'_>, pdir: PathBuf, keep: Vec<String>, mark: PathBu
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    prefill::register(m)?;
     m.add_function(wrap_pyfunction!(tpacks_record, m)?)?;
     m.add_function(wrap_pyfunction!(tpacks_entries, m)?)?;
     m.add_function(wrap_pyfunction!(tpacks_keys_of, m)?)?;
