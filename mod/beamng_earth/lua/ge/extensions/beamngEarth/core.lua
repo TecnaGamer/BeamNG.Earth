@@ -1723,12 +1723,23 @@ local function onMessage(msg)
     if msg.radius ~= nil then M.setFarRadius(msg.radius) end
   elseif t == 'user_dir_mismatch' then  -- the server writes its files where this game does not look (GitHub #770)
     st.userDirMismatch = msg
-    log('E', 'beamngEarth', 'the world server writes to ' .. tostring(msg.server) .. ' but the game uses '
-      .. tostring(msg.game) .. ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)')
-    guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning',
-      msg = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
+    local detail = 'the world server writes to ' .. tostring(msg.server) .. ' but the game uses ' .. tostring(msg.game)
+    local notice
+    if msg.saved == false then
+      -- A session-only launcher leaves preferences untouched. Restarting with the same arguments cannot fix this.
+      notice = 'The map cannot load because the server and game use different BeamNG user folders. '
+        .. 'Close the game and BeamNG.Earth. Relaunch BeamNG.Earth with --user-dir set to '
+        .. tostring(msg.game)
+      log('E', 'beamngEarth', detail .. '. ' .. notice)
+      msg.relaunch = notice
+    else
+      log('E', 'beamngEarth', detail .. ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)')
+      notice = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
         .. 'cannot load. Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
-        .. '(' .. tostring(msg.game) .. ').' })
+        .. '(' .. tostring(msg.game) .. ').'
+      msg.relaunch = M.RELAUNCH_TEXT
+    end
+    guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning', msg = notice })
   elseif t == 'load_progress' then      -- the loading line's counts (server Connection.send_progress)
     st.loadProgress = msg
   elseif t == 'share_info' then        -- BeamMP shared generation v2: our share code and weight (mpsession poses)
@@ -4544,6 +4555,7 @@ function M.restartServer()
   local r, sr = M._restart, M._srvrestart
   if sr.BUSY[r.phase] then return false, 'a restart is under way' end
   if not (net.isConnected() and st.sessionId) then return false, 'the world server is not connected' end
+  if st.userDirMismatch and st.userDirMismatch.saved == false then return false, st.userDirMismatch.relaunch end
   if not st.restartable then
     return false, 'this world server was not started by the BeamNG.Earth app: restart it by hand'
   end
@@ -4582,7 +4594,7 @@ function M.restartState(values, order, needs)
   return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed, needs),
     fixedParents = fp,
     restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil and not st.userDirMismatch,
-    relaunch = st.userDirMismatch and M.RELAUNCH_TEXT or nil,
+    relaunch = st.userDirMismatch and st.userDirMismatch.relaunch or nil,
     phase = r.phase, busy = sr.BUSY[r.phase] == true, text = sr.text(r, r.ours),
     mp = require('beamngEarth/simhold').mpSession() }
 end

@@ -137,17 +137,9 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + (m <= 2) as i64, m, d)
-}
+#[path = "snowpack/calendar.rs"]
+mod calendar;
+pub(crate) use calendar::civil_from_days;
 
 fn ymd_valid(y: i64, m: i64, d: i64) -> bool {
     (2000..=2199).contains(&y) && (1..=12).contains(&m) && d >= 1 && civil_from_days(days_from_civil(y, m, d)) == (y, m, d)
@@ -752,7 +744,7 @@ pub fn decode_shard_unhashed(data: &[u8], x: u16, y: u16, h0: u32, hours: u16) -
         return err("shard window not its build's");
     }
     let raw_len = le32(16) as usize;
-    if raw_len < 2 || raw_len > INFLATE_MAX {
+    if !(2..=INFLATE_MAX).contains(&raw_len) {
         return err("declared body size out of range");
     }
     let frame = &data[HEADER..];
@@ -1022,6 +1014,19 @@ pub fn pick(entries: &[IndexEntry], now: u32) -> Option<&IndexEntry> {
 // Replay
 
 impl Shard {
+    /// Heap capacities of all decoded arrays plus the shard itself.
+    pub fn decoded_bytes(&self) -> usize {
+        use std::mem::size_of;
+
+        size_of::<Self>() + self.cells.capacity() * size_of::<Cell>() +
+            self.cells.iter().map(|c| {
+                c.state.capacity() * size_of::<RowState>() +
+                    c.forcing.capacity() * size_of::<[i32; NF]>() +
+                    c.rows.capacity() * size_of::<Vec<[u8; ROW_VALS]>>() +
+                    c.rows.iter().map(|r| r.capacity() * size_of::<[u8; ROW_VALS]>()).sum::<usize>()
+            }).sum::<usize>()
+    }
+
     /// The cell (ci, cj), or None (absent: no snow there).
     pub fn cell(&self, ci: u16, cj: u16) -> Option<&Cell> {
         self.cells.binary_search_by_key(&(cj, ci), |c| (c.cj, c.ci)).ok().map(|i| &self.cells[i])
@@ -1084,10 +1089,35 @@ impl Cell {
         Some(road_outputs(&roads, &last))
     }
 
+    /// A flat site at the requested elevation. Keep each intermediate
+    /// ground bin for hysteresis, but render only the last hour's roads.
+    /// Borrow the forcing rows, including the six-hour snow forecast.
+    pub fn point(&self, h: usize, z: i32) -> Option<([i64; snow::GROUND_OUT], [RoadOut; ROADS])> {
+        if self.state.is_empty() || h >= self.rows.len() || h >= MAX_HOURS as usize {
+            return None;
+        }
+        let count = h + 1 + SNOW_LOOKAHEAD;
+        let mut recs = [&[] as &[i32]; MAX_HOURS as usize + SNOW_LOOKAHEAD];
+        for (row, values) in recs.iter_mut().zip(self.forcing.get(..count)?) {
+            *row = values;
+        }
+        let site = band_site(z.clamp(Z_MIN as i32, Z_MAX as i32), self.z_cell as i32, self.lat_e2());
+        let mut g = [0; snow::GROUND_OUT];
+        g[8] = -1;
+        let mut roads = [RoadOut::default(); ROADS];
+        self.replay_site(&recs[..count], h, &site, |i, ground, hour, road| {
+            g = snow::ground_out(ground, hour, g[8]);
+            if i == h {
+                roads = road_outputs(road, hour);
+            }
+        });
+        Some((g, roads))
+    }
+
     /// The closest saved elevation band supplies the initial state. From H0 on, replay at the site's
     /// elevation, aspect and built fraction, with the forcing's six-hour forecast tail.
     fn replay_site(&self, recs: &[&[i32]], h: usize, site: &snow::Site,
-                   mut output: impl FnMut(&Ground, &snow::Hour, &[RoadOut; ROADS])) {
+                   mut output: impl FnMut(usize, &Ground, &snow::Hour, &[Road; ROADS])) {
         let row = ((site.z + BAND_M / 2).div_euclid(BAND_M) - self.k_lo as i32)
             .clamp(0, self.n_rows() as i32 - 1) as usize;
         let st = &self.state[row];
@@ -1111,7 +1141,7 @@ impl Cell {
             let hour = snow::downscale(recs[i], site);
             ground.step(&hour, false, snow::radiation_index(site.aspect, site.lat_e2, hour.month));
             step_roads_at(&mut roads, recs, i, site, self.regime as i64, &hour);
-            output(&ground, &hour, &road_outputs(&roads, &hour));
+            output(i, &ground, &hour, &roads);
         }
     }
 }
@@ -1230,7 +1260,7 @@ pub fn sample_cell(recs_flat: &[i32], hours: usize, ci: u16, cj: u16, inp: &Samp
 /// snow.rs random_records with the pack's ranges (its random dew point can fall below F_RANGE; clamped).
 pub fn sample_records(seed: u64, n: usize) -> Vec<i32> {
     let mut f = snow::random_records(seed, n);
-    for r in f.chunks_exact_mut(NF) {
+    for r in f.as_chunks_mut::<NF>().0 {
         for (i, v) in r.iter_mut().enumerate() {
             if *v != MISSING {
                 *v = (*v).clamp(F_RANGE[i].0, F_RANGE[i].1);
@@ -1270,12 +1300,14 @@ pub fn sample_shard(seed: u64, cells: usize) -> Shard {
     Shard { x: sx, y: sy, h0: SAMPLE_H0, hours: hours as u16, cells: out }
 }
 
+pub type SampleBuild = (Shard, Vec<u8>, ShardRef, Vec<u8>, Vec<u8>);
+
 /// A sample build with a one-entry shard inventory.
-pub fn sample_build(seed: u64, cells: usize) -> Result<(Shard, Vec<u8>, ShardRef, Vec<u8>, Vec<u8>), String> {
+pub fn sample_build(seed: u64, cells: usize) -> Result<SampleBuild, String> {
     sample_build_at(seed, cells, SAMPLE_H0)
 }
 
-fn sample_build_at(seed: u64, cells: usize, h0: u32) -> Result<(Shard, Vec<u8>, ShardRef, Vec<u8>, Vec<u8>), String> {
+fn sample_build_at(seed: u64, cells: usize, h0: u32) -> Result<SampleBuild, String> {
     let mut s = sample_shard(seed, cells);
     s.h0 = h0;
     let file = encode_shard(&s, ZSTD_LEVEL)?;
@@ -1419,15 +1451,7 @@ pub mod py {
         /// Memory retained by this decoded shard, including the expanded hourly tables.
         #[getter]
         fn decoded_bytes(&self) -> usize {
-            use std::mem::size_of;
-
-            size_of::<Self>() + self.s.cells.capacity() * size_of::<Cell>() +
-                self.s.cells.iter().map(|c| {
-                    c.state.capacity() * size_of::<RowState>() +
-                        c.forcing.capacity() * size_of::<[i32; NF]>() +
-                        c.rows.capacity() * size_of::<Vec<[u8; ROW_VALS]>>() +
-                        c.rows.iter().map(|r| r.capacity() * size_of::<[u8; ROW_VALS]>()).sum::<usize>()
-                }).sum::<usize>()
+            self.s.decoded_bytes()
         }
 
         /// The cells present, sorted by (cj, ci): [(ci, cj)].
@@ -1463,20 +1487,8 @@ pub mod py {
         /// Point snow and road grip at a flat site.
         fn point(&self, py: Python<'_>, ci: u16, cj: u16, h: usize, z: i32) -> Option<PointOut> {
             let c = self.s.cell(ci, cj)?;
-            if h >= self.s.hours as usize {
-                return None;
-            }
-            Some(py.detach(|| {
-                let site = band_site(z.clamp(Z_MIN as i32, Z_MAX as i32), c.z_cell as i32, c.lat_e2());
-                let mut g = [0; snow::GROUND_OUT];
-                g[8] = -1;
-                let mut roads = [RoadOut::default(); ROADS];
-                c.replay_site(&c.records(), h, &site, |ground, hour, road| {
-                    g = snow::ground_out(ground, hour, g[8]);
-                    roads = *road;
-                });
-                (g, roads.iter().map(road_row).collect())
-            }))
+            let (g, roads) = py.detach(|| c.point(h, z))?;
+            Some((g, roads.iter().map(road_row).collect()))
         }
 
         /// L1's previous and current hourly skin levels and wetness for each 25 m site key.
@@ -1498,7 +1510,8 @@ pub mod py {
                     let mut current = previous;
                     let mut wet = 0;
                     let mut first = true;
-                    c.replay_site(&recs, h, &site, |ground, hour, roads| {
+                    c.replay_site(&recs, h, &site, |_, ground, hour, roads| {
+                        let roads = &road_outputs(roads, hour);
                         previous = current;
                         let prev = if first { &[][..] } else { &previous[..] };
                         let depth = ground.depth();
@@ -1964,7 +1977,7 @@ mod tests {
 
         let site = band_site(c.k_lo as i32 * BAND_M, c.z_cell as i32, c.lat_e2());
         let mut steps = 0;
-        c.replay_site(&c.records(), 41, &site, |g, _, _| {
+        c.replay_site(&c.records(), 41, &site, |_, g, _, _| {
             steps += 1;
             assert!(g.swe > STATE_MASS_MAX);
         });
@@ -2046,6 +2059,23 @@ mod tests {
 
     /// Shared with the Python binding test on both CI platforms.
     const SELFTEST_1_6: u64 = 5_819_819_621_169_965_330;
+
+    #[test]
+    fn point_requires_the_whole_window_and_clamps_the_site() {
+        let shard = sample_shard(123, 2);
+        let mut cell = shard.cells[0].clone();
+        let h = cell.rows.len() - 1;
+        let low = cell.point(h, Z_MIN.into()).unwrap();
+        let high = cell.point(0, Z_MAX.into()).unwrap();
+        assert_eq!(cell.point(h, i32::MIN).unwrap(), low);
+        assert_eq!(cell.point(0, i32::MAX).unwrap(), high);
+        assert!(cell.point(h + 1, 0).is_none());
+        cell.forcing.pop();
+        assert!(cell.point(h, 0).is_none());
+        cell.state.clear();
+        assert!(cell.point(0, 0).is_none());
+        assert!(shard.decoded_bytes() > std::mem::size_of::<Shard>());
+    }
 
     #[test]
     fn selftest_golden() {
