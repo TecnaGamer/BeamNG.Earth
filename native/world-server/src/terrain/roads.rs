@@ -1,7 +1,8 @@
 //! Provisional road corridors for a terrain block. The caller resolves
-//! feature specs and splits out bridges and tunnels before flattening.
+//! feature specs. Map tags or resolved ground parts determine where to flatten.
 #[path = "../../../earthfast/src/l0roads/flatten.rs"]
 pub mod flatten;
+pub mod levels;
 pub mod policy;
 
 use crate::geodesy::{g2e_one, Frame};
@@ -71,15 +72,54 @@ pub fn corridors<'a>(
         }
         let params = policy.params(spec);
         for part in parts {
-            let points = part
-                .iter()
-                .map(|&[lon, lat]| {
-                    let (east, north, _) = g2e_one(lat, lon, 0., &frame.origin, &frame.rotation);
-                    [east, north]
-                })
-                .collect();
-            roads.push(params.road(points));
+            roads.push(project(frame, params, part));
         }
+    }
+    roads
+}
+
+fn project(frame: &Frame, params: policy::Params, part: levels::Ring<'_>) -> Road {
+    let points = part
+        .iter()
+        .map(|&[lon, lat]| {
+            let (east, north, _) = g2e_one(lat, lon, 0., &frame.origin, &frame.rotation);
+            [east, north]
+        })
+        .collect();
+    params.road(points)
+}
+
+#[derive(Clone, Copy)]
+pub struct TaggedFeature<'a> {
+    pub id: &'a str,
+    pub bounds: Bounds,
+    pub spec: Option<&'a Spec<'a>>,
+    pub rings: &'a [levels::Ring<'a>],
+    pub tags: levels::Tags<'a>,
+}
+
+/// A map-only preview. Match quick_ground_parts without waiting for
+/// elevation-based grade separation. Use corridors for refined inputs.
+pub fn tagged_corridors<'a>(
+    frame: &Frame,
+    block: Bounds,
+    policy: &Policy,
+    features: impl IntoIterator<Item = TaggedFeature<'a>>,
+) -> Vec<Road> {
+    let mut roads = Vec::new();
+    let mut seen = HashSet::new();
+    let area = block.padded();
+    for f in features {
+        let Some(spec) = f.spec else { continue };
+        if !area.meets(f.bounds) || !seen.insert(f.id) {
+            continue;
+        }
+        let spans = f.tags.classify(f.rings);
+        let mut params = None;
+        levels::for_ground(f.rings, &spans, |part| {
+            let settings = *params.get_or_insert_with(|| policy.params(spec));
+            roads.push(project(frame, settings, part));
+        });
     }
     roads
 }
@@ -189,5 +229,61 @@ mod tests {
             flatten_grid(&mut u, &axis, &axis, &roads, &p),
             Ok((8898, 0.5524881239156647, 1))
         );
+    }
+}
+
+#[cfg(test)]
+mod tagged_tests {
+    use super::*;
+    #[test]
+    fn raised_center_leaves_the_grid_untouched_between_approaches() {
+        let frame = Frame::new(0., 0., 0.);
+        let policy = Policy::default();
+        let bounds = Bounds {
+            west: -0.001,
+            east: 0.001,
+            south: 0.,
+            north: 0.,
+        };
+        let spec = Spec::new("primary", "paved", 8., false);
+        let f = TaggedFeature {
+            id: "road",
+            bounds,
+            spec: Some(&spec),
+            rings: &[&[[-0.001, 0.], [0.001, 0.]]],
+            tags: levels::Tags {
+                flags: &[(0.25, 0.75, "is_bridge")],
+                ..Default::default()
+            },
+        };
+        let roads = tagged_corridors(&frame, bounds, &policy, [f, f]);
+        assert_eq!(roads.len(), 2);
+        assert!(roads[0].points.last().unwrap()[0] < -55.);
+        assert!(roads[1].points[0][0] > 55.);
+        let axis: Vec<_> = (-128..128).map(f64::from).collect();
+        let mut heights: Vec<_> = (0..256 * 256).map(|i| f64::from(i % 13)).collect();
+        let before = heights.clone();
+        assert!(
+            flatten_grid(&mut heights, &axis, &axis, &roads, &policy)
+                .unwrap()
+                .0
+                > 0
+        );
+        for (a, b) in before
+            .as_chunks::<256>()
+            .0
+            .iter()
+            .zip(heights.as_chunks::<256>().0)
+        {
+            assert_eq!(&a[100..156], &b[100..156]);
+        }
+        let deck = TaggedFeature {
+            tags: levels::Tags {
+                flags: &[(0., 1., "is_bridge")],
+                ..Default::default()
+            },
+            ..f
+        };
+        assert!(tagged_corridors(&frame, bounds, &policy, [deck, f]).is_empty());
     }
 }

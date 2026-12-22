@@ -49,3 +49,9 @@ The field evaluator accepts fully normalised coefficients through the Tables tra
 `policy::Policy` supplies the smoothing, shoulder width, junction priority and profile settings for each road. An absent street context and an explicit street with no attached sidewalk have different effects. Set the typed fields from startup configuration and skip the call when provisional roads are disabled. `flatten_grid` operates on the original south-first heights before surface classification and quantization. Use regular axes with equal positive spacing. No Python object crosses this API. The kernel is shared with the development extension via its Rust source file.
 
 This library does not load map cells, infer road widths or levels, schedule replacement blocks, or enable road rendering in the offline launcher. The provisional treatment does not replace the later graded road plans.
+
+### Bridge and tunnel tags
+
+For a map-only preview, supply `TaggedFeature` values to `tagged_corridors`. The server filters duplicate and distant features before classifying the retained tags. It cuts out bridges and tunnels before flattening. Features without active tag ranges use the original coordinate slices. Keep the full source bounds even when the ground pieces are short. This path mirrors the quick map-only split. It does not perform lidar or grade inference.
+
+Use `levels::Tags::classify` for ordered off-ground spans. The input fractions refer to each ring separately. Pass source-way intervals in `ways`, and preserve the original level text, including the decimal precision of float32 values. Exact local level boundaries can split a bridge into separate decks. Use `levels::parts` with original and refined span lists to derive the same per-piece identifiers across cells. The returned keys fall back to ordinal indices on collisions or out-of-range integer identifiers. Only the first two coordinate columns are used. Inputs should be finite longitude and latitude pairs.
