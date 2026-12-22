@@ -1288,7 +1288,11 @@ fn g2e_one(lat: f64, lon: f64, hv: f64, o: &[f64; 3], r: &[[f64; 3]; 3]) -> (f64
     let (sl, cl) = (phi.dsin(), phi.dcos());
     let nr = A / (1.0 - E2 * sl * sl).sqrt();
     let rr = (nr + hv) * cl;
-    geopoint::core::to_enu(rr * lam.dcos(), rr * lam.dsin(), (nr * (1.0 - E2) + hv) * sl, o, r)
+    let x = rr * lam.dcos() - o[0];
+    let y = rr * lam.dsin() - o[1];
+    let z = (nr * (1.0 - E2) + hv) * sl - o[2];
+    (r[0][0] * x + r[0][1] * y + r[0][2] * z, r[1][0] * x + r[1][1] * y + r[1][2] * z,
+     r[2][0] * x + r[2][1] * y + r[2][2] * z)
 }
 
 /// geodesy.EnuFrame.enu_to_geodetic's maths for one point: ENU (e, n, u) -> ECEF through the frame -> (lat, lon, h)
@@ -1300,7 +1304,9 @@ fn e2g_one(ev: f64, nv: f64, uv: f64, o: &[f64; 3], r: &[[f64; 3]; 3]) -> (f64, 
     const B: f64 = A * (1.0 - F);
     const E2: f64 = F * (2.0 - F);
     const EP2: f64 = E2 / (1.0 - E2);
-    let (x, y, z) = geopoint::core::to_ecef(ev, nv, uv, o, r);
+    let x = o[0] + r[0][0] * ev + r[1][0] * nv + r[2][0] * uv;
+    let y = o[1] + r[0][1] * ev + r[1][1] * nv + r[2][1] * uv;
+    let z = o[2] + r[0][2] * ev + r[1][2] * nv + r[2][2] * uv;
     let p2 = x * x + y * y;
     let p = p2.sqrt();
     let z2 = z * z;

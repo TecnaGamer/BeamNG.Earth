@@ -24,6 +24,11 @@ pub fn distance(lat1: f64, lat2: f64, delta_lon: f64) -> f64 {
     let y = ((p2 - p1) / 2.).dsin();
     let x = (delta_lon.to_radians() / 2.).dsin();
     let a = y * y + p1.dcos() * p2.dcos() * (x * x);
+    // min(1, sqrt(NaN)) in Python returns 1. A negative argument instead
+    // raises at sqrt, so reserve a NaN result for that domain error.
+    if a < 0. {
+        return f64::NAN;
+    }
     2. * 6371008.8 * a.sqrt().min(1.).dasin()
 }
 #[cfg(test)]

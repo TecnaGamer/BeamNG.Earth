@@ -3,6 +3,8 @@
 All functions take scalars or numpy arrays (degrees for lat/lon, metres for the
 rest) and broadcast like numpy ufuncs.
 """
+import math
+
 import numpy as np
 
 import fast     # the conversions are Rust kernels (earthfast): ~2x numpy, without the interpreter lock
@@ -22,6 +24,8 @@ _EYE = np.eye(3)
 fast.require(703, "coordinate transforms")
 if getattr(fast._ef, "GEO_POINT_ABI", None) != 1:
     raise fast.NativeMissing(f"coordinate transforms need GEO_POINT_ABI 1: {fast.REBUILD}")
+if getattr(fast._ef, "GEO_LINEAR_ABI", None) != 1:
+    raise fast.NativeMissing(f"frame arithmetic needs GEO_LINEAR_ABI 1: {fast.REBUILD}")
 _geo = fast._ef
 _SCALAR = (float, int, np.float64, np.float32)
 
@@ -29,21 +33,20 @@ _SCALAR = (float, int, np.float64, np.float32)
 def _rust3(kernel, a, b, c, origin, rot):
     """Preserve float64 scalar results and NumPy broadcasting at the native boundary."""
     f64 = np.float64
-    if type(a) in _SCALAR and type(b) in _SCALAR and type(c) in _SCALAR:
+    # Keep nonfinite coordinates on the original Rust vector entry point.
+    # The scalar ABI may propagate a different NaN payload or sign.
+    if (type(a) in _SCALAR and type(b) in _SCALAR and type(c) in _SCALAR
+            and math.isfinite(a) and math.isfinite(b) and math.isfinite(c)):
         x, y, z = _geo.geo_point(kernel, a, b, c, origin, rot)
         return f64(x), f64(y), f64(z)
-    linear = kernel in ("enu_to_ecef", "ecef_to_enu")
-    if (not linear and type(a) is np.ndarray and type(b) is np.ndarray and a.ndim == 1 and a.dtype == f64 and b.dtype == f64
+    if (type(a) is np.ndarray and type(b) is np.ndarray and a.ndim == 1 and a.dtype == f64 and b.dtype == f64
             and a.shape == b.shape and type(c) is float):
         # (the usual call: two point arrays and one height for all: the kernel takes the one value, no broadcast and
         # no array of it; the same numbers. Most calls are a few points, their cost the wrapping: 2026-11-10)
         return getattr(_geo, kernel + "_c")(a, b, c, origin, rot)
     A_, B_, C_ = np.broadcast_arrays(np.asarray(a, f64), np.asarray(b, f64), np.asarray(c, f64))
     shape = A_.shape
-    if linear:
-        got = _geo.geo_linear(kernel == "enu_to_ecef", A_, B_, C_, origin, rot)
-    else:
-        got = getattr(_geo, kernel)(A_.ravel(), B_.ravel(), C_.ravel(), origin, rot)
+    got = getattr(_geo, kernel)(A_.ravel(), B_.ravel(), C_.ravel(), origin, rot)
     if shape == ():
         return tuple(f64(v[0]) for v in got)
     return tuple(v.reshape(shape) for v in got)
@@ -86,10 +89,10 @@ class EnuFrame:
         ])
 
     def enu_to_ecef(self, e, n, u=0.0):
-        return _rust3("enu_to_ecef", e, n, u, self.origin, self.rot)
+        return _geo.geo_linear(True, EnuFrame, self, e, n, u)
 
     def ecef_to_enu(self, x, y, z):
-        return _rust3("ecef_to_enu", x, y, z, self.origin, self.rot)
+        return _geo.geo_linear(False, EnuFrame, self, x, y, z)
 
     def enu_to_geodetic(self, e, n, u=0.0):
         return _rust3("enu_to_geodetic", e, n, u, self.origin, self.rot)
@@ -110,4 +113,4 @@ class EnuFrame:
 
 def haversine_m(lat1, lon1, lat2, lon2):
     """Great-circle distance (m) on the WGS84 mean sphere between two points in degrees."""
-    return _geo.geo_distance(lat1, lat2, lon2 - lon1)
+    return _geo.geo_distance(lat1, lon1, lat2, lon2)
