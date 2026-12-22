@@ -5049,7 +5049,11 @@ def _bridge_specs(feats, want="bridge", ground_fallback=None):
     import fast
     fast.require(381, "ground_med_dir")
     gmed, gdir = fast._ef.ground_med_dir(list(ground))
-    d = _road_rules().bridge_specs(inp["geo"], inp["cols"], inp["built"], has, gmed, gdir, _flow_fn(feats, inp),
+    cols = inp["cols"]
+    import lanegraph
+    if lanegraph.MODE == "surface":     # (a divided road's deck as wide as its road: earthfast roadnet::dualpair)
+        cols = dict(cols, ground_w=np.array([np.nan if s is None else float(s.width) for s in ground], np.float64))
+    d = _road_rules().bridge_specs(inp["geo"], cols, inp["built"], has, gmed, gdir, _flow_fn(feats, inp),
                                    _spec_prm())
     out = _specs_of(d, inp, _marking_states(feats))
     import germanroads          # (Germany's surveyed widths on decks and in tunnels too: a 6.5 m Kreisstraße's

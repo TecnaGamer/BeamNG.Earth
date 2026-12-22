@@ -419,12 +419,12 @@ fn clear_of(segs: PyReadonlyArray2<f64>, half: PyReadonlyArray1<f64>, owner: PyR
 #[pyfunction]
 fn dual_side(a: PyReadonlyArray2<f64>, b: PyReadonlyArray2<f64>, gap_min: f64, gap_max: f64, cos_par: f64)
              -> (f64, f64) {
-    dual_side_core(a.as_array(), b.as_array(), gap_min, gap_max, cos_par, false)
+    dual_side_core(a.as_array(), b.as_array(), gap_min, gap_max, cos_par)
 }
 
 /// dual_side on views (roads' spec kernels call it in Rust).
 pub(crate) fn dual_side_core(a: numpy::ndarray::ArrayView2<f64>, b: numpy::ndarray::ArrayView2<f64>, gap_min: f64,
-                             gap_max: f64, cos_par: f64, require_overlap: bool) -> (f64, f64) {
+                             gap_max: f64, cos_par: f64) -> (f64, f64) {
     let ka = a.nrows();
     let kb = b.nrows();
     if ka < 2 || kb < 2 {
@@ -474,10 +474,8 @@ pub(crate) fn dual_side_core(a: numpy::ndarray::ArrayView2<f64>, b: numpy::ndarr
         let lk = len[k].max(1e-9);
         let (tax, tay) = (seg[k][0] / lk, seg[k][1] / lk);
         let (mut best, mut bj, mut nx, mut ny) = (f64::INFINITY, 0usize, 0.0, 0.0);
-        let mut beyond_end = false;
         for j in 0..mb {
-            let projection = ((qx - b[[j, 0]]) * bs[j][0] + (qy - b[[j, 1]]) * bs[j][1]) / bl2[j];
-            let f = projection.clamp(0.0, 1.0);
+            let f = (((qx - b[[j, 0]]) * bs[j][0] + (qy - b[[j, 1]]) * bs[j][1]) / bl2[j]).clamp(0.0, 1.0);
             let (px, py) = (b[[j, 0]] + bs[j][0] * f, b[[j, 1]] + bs[j][1] * f);
             let d = (px - qx).dhypot(py - qy);    // (as np.hypot: ties at a shared vertex pick the same segment)
             if d < best {
@@ -485,15 +483,12 @@ pub(crate) fn dual_side_core(a: numpy::ndarray::ArrayView2<f64>, b: numpy::ndarr
                 bj = j;
                 nx = px;
                 ny = py;
-                beyond_end = (j == 0 && projection < 0.0) || (j + 1 == mb && projection > 1.0);
             }
         }
         let bn = bl2[bj].sqrt();
         let (tbx, tby) = (bs[bj][0] / bn, bs[bj][1] / bn);
         let par = (tax * tbx + tay * tby).abs() >= cos_par;
-        // The continuation of a street can be parallel and within gap_max of its end.
-        // A sample beyond that endpoint has no carriageway alongside it.
-        if best >= gap_min && best <= gap_max && par && !(require_overlap && beyond_end) {
+        if best >= gap_min && best <= gap_max && par {
             ok_n += 1;
             let (vx, vy) = (nx - qx, ny - qy);
             let c = tax * vy - tay * vx;

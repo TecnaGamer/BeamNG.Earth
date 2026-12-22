@@ -1839,6 +1839,40 @@ class MedianTest(unittest.TestCase):
             self.assertEqual(result.width, sp.width)
             self.assertGreater(result.median, 25.)
 
+    def test_v3_the_next_piece_of_a_carriageway_is_not_the_other_one(self):
+        # Frankston-Dandenong Road (GitHub #1206): a three-lane piece, the next one a few metres aside at a bend and the
+        # opposite carriageway 18 m away in two pieces
+        import lanegraph
+        f = features([[(0, 0), (40, 0), (44, 4)], [(44, 4), (48, 5), (90, 5)],
+                      [(100, 18), (30, 18)], [(30, 18), (-20, 18)]], ["trunk"] * 4)
+        f.attrs["name"] = np.array(["Road"] * 4, dtype=object)
+        sp = roads.Spec(10.5, "paved", True, "trunk", True, 2.5, 1, 80., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp] * 4)
+        self.assertTrue(all(10.5 <= s.width <= roads.URBAN_DUAL_MAX_W for s in got), [s.width for s in got])
+        self.assertTrue(all(12. < s.median < 19. for s in got), [s.median for s in got])
+
+    def test_v3_a_wide_town_carriageway_keeps_its_lanes(self):
+        import lanegraph
+        f = features([[(-200, 0), (200, 0)], [(200, 22), (-200, 22)]], ["motorway"] * 2)
+        f.attrs["name"] = np.array(["Freeway"] * 2, dtype=object)
+        sp = roads.Spec(24.5, "paved", True, "motorway", True, 2.5, 1, 100., lanes=7)
+        other = sp._replace(width=14., lanes=4, dir=1)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp, other])
+        self.assertEqual([s.width for s in got], [24.5, 14.])
+
+    def test_v3_a_narrow_pair_shares_its_room_by_lanes(self):
+        # three lanes beside two, 7.2 m between their centre lines: 2.76 m a lane, the median the rest
+        import lanegraph
+        f = features([[(-200, 0), (200, 0)], [(200, 7.2), (-200, 7.2)]], ["secondary"] * 2)
+        f.attrs["name"] = np.array(["Street"] * 2, dtype=object)
+        sp = roads.Spec(10.5, "paved", True, "secondary", False, 0., 1, 60., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp, sp._replace(width=7., lanes=2)])
+        self.assertEqual([roads.lane_layout(s)[1] for s in got], [3, 2])
+        self.assertLess(sum(s.width for s in got) / 2, 7.2)
+
     def test_divided_road_has_a_median(self):
         # report #48 (Boston Street): the carriageways' inner sides a curbed band and lawn, not two sidewalks
         sp = roads.Spec(7.0, "paved", True, "secondary", True, 2.5, 1, None, None, 19.0)
