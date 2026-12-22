@@ -2458,7 +2458,7 @@ class AirportTagTest(unittest.TestCase):
     earthd's tunnel_raw and the tunnel chain stores' raw: ground(..., airports=False), as tq410 left the bus yards out),
     so no road plan depends on the airports: every cell keeps dev's plans key with airports on or off, near a runway
     too, takes baked, decided and shared plans and shares its own as on dev (the per-cell tag of Codex r1 F2,
-    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 114 and FACTS_FORMAT 35 stay."""
+    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 123 and FACTS_FORMAT 35 stay."""
 
     def setUp(self):
         import airportgrade

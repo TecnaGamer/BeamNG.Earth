@@ -34,6 +34,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Bridge supports should no longer stand in the lanes below: a bridge's piers now keep clear of each road's own width
   and of lower bridges, and a steel truss under a deck is drawn shallower, or left out, where a road passes under it
   (#1744, #1743). Not seen in a game yet.
+- Roads should no longer dip several metres down the side of a cutting at the end of a bridge, or between two bridges close together, where the map ends the bridge part way down that slope. The road should now stay level with the top of the slope, with both kinds of roads (#1670). Not seen in a game yet.
 
 ## 1.11.6 beta (2026-12-21)
 
