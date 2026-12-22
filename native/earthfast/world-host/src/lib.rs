@@ -17,6 +17,10 @@ use std::{
 pub mod elevation;
 pub mod ground;
 pub mod leases;
+#[path = "../../src/snow.rs"]
+pub mod snow;
+#[path = "../../src/snowpack/calendar.rs"]
+mod snowpack;
 pub mod streams;
 mod workers;
 pub mod weather;
