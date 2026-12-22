@@ -327,6 +327,51 @@ class GoreNoseScenarios(unittest.TestCase):
         np.testing.assert_allclose(ext[:30], 4.5 / 2 + 0.05)
 
 
+class ChainSolveScenarios(unittest.TestCase):
+    def test_pinned_branch_sample_order_and_disconnected_loop(self):
+        a = np.array([[0., 0.], [10., 0.]])
+        b = a + [10., 0.]
+        loop = a + [0., 50.]
+        calls = []
+
+        def ground(xy):
+            calls.append(xy.copy())
+            return 7. + xy[:, 0] / 10.
+
+        z = roads.deck_heights([a, b, loop, loop[::-1]], ground, pins=[[10., .5]])
+        self.assertEqual(len(calls), 1)
+        np.testing.assert_array_equal(calls[0], [[0., 0.], [10., 0.], [20., 0.]])
+        self.assertEqual(z[0][-1], z[1][0])
+        self.assertTrue(np.isnan(z[2]).all() and np.isnan(z[3]).all())
+        self.assertTrue(np.isnan(roads.deck_heights([loop, loop[::-1]], self.fail)).all())
+
+    def test_pin_boundary_and_multiple_sources(self):
+        nodes = [[0., 0.], [1., 0.], [2., 0.]]
+        deg = np.array([1, 3, 2], dtype=np.int32)
+        self.assertIs(roads._pin(nodes, deg, []), deg)
+        got = roads._pin(nodes, deg, [[1., 0.]])
+        self.assertEqual(got.dtype, deg.dtype)
+        np.testing.assert_array_equal(got, [1, 1, 2])
+        np.testing.assert_array_equal(deg, [1, 3, 2])
+        adj = [[(1, 2.)], [(0, 2.), (2, .5)], [(1, .5)], []]
+        np.testing.assert_array_equal(roads._dijkstra(adj, {0: 0., 2: .25}), [0., .75, .25, np.inf])
+
+    def test_float32_station_and_distance_rounding(self):
+        x = np.array([0., 2., 3., 9.], np.float32)
+        line = np.c_[x, x * .2]
+        edges, ground, dist = roads._end_dists([line, line + line[-1]], lambda xy: xy[:, 0])
+        self.assertEqual(edges[0][2].dtype, np.float32)
+        self.assertEqual(ground.dtype, np.float64)
+        self.assertEqual(dist[0].dtype, np.float64)
+        self.assertEqual(dist[0][-1], float(edges[0][2][-1] + edges[1][2][-1]))
+
+    def test_ground_error_propagates(self):
+        def fail(xy):
+            raise RuntimeError("elevation unavailable")
+        with self.assertRaisesRegex(RuntimeError, "elevation unavailable"):
+            roads.deck_heights([np.array([[0., 0.], [5., 0.]])], fail)
+
+
 class RampTieScenarios(unittest.TestCase):
     """A ramp leaving its road's deck stays at that deck's height while their slabs are joined, then eases into its own
     profile (an I-95 exit by the Middle Branch: a lip down the joined slab a car hung on)."""
