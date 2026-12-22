@@ -26,6 +26,18 @@ def rough(lat, lon):
 
 
 class GeometryTest(unittest.TestCase):
+    def test_png_reads_north_first_and_retains_the_original_grid(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "block.png")
+            source = (np.arange(60, dtype=np.float64) - 30).reshape(6, 10)
+            for u in (source, source.T, source[::-1, ::2]):
+                q, base, height, grid, low, high = heightmap.write_png_with_range(path, u, 1 / 512)
+                self.assertEqual((low, high), (float(u.min()), float(u.max())))
+                self.assertEqual(height, 65536 * q)
+                np.testing.assert_array_equal(grid * q + base, u)
+                with Image.open(path) as png:
+                    np.testing.assert_array_equal(np.asarray(png), grid[::-1])
+
     def test_constants(self):
         self.assertEqual(heightmap.SIZE, 1024)
         self.assertEqual(heightmap.SQUARE, 1.0)
