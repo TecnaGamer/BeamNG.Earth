@@ -29,7 +29,6 @@ import re
 import threading
 import time
 import unicodedata
-import urllib.parse
 
 import netfetch
 import superlatives_data
@@ -57,45 +56,7 @@ def lang_for(country):
 
 def url(q, lat=None, lon=None, limit=LIMIT, lang="en"):
     """The Photon request for text q, biased toward (lat, lon) when given. Pure."""
-    params = [("q", q.strip()), ("limit", str(int(limit))), ("lang", lang)]
-    if lat is not None and lon is not None:
-        params += [("lat", f"{float(lat):.4f}"), ("lon", f"{float(lon):.4f}")]
-    return PHOTON_URL + "?" + urllib.parse.urlencode(params)
-
-
-def label(props):
-    """(name, detail) of one Photon feature's properties: the place or the street address, then the town,
-    state and country. Pure."""
-    p = props or {}
-    street = " ".join(v for v in (p.get("housenumber"), p.get("street")) if v)
-    name = p.get("name") or street or p.get("city") or p.get("state") or p.get("country") or "?"
-    parts = []
-    if street and street != name:
-        parts.append(street)
-    for k in ("city", "district", "county", "state", "country"):
-        v = p.get(k)
-        if v and v != name and v not in parts:
-            parts.append(v)
-        if len(parts) >= 3:
-            break
-    kind = p.get("osm_value") or p.get("type") or ""
-    return name, ", ".join(parts), kind
-
-
-def parse(data):
-    """[{name, detail, kind, lat, lon}] of a Photon GeoJSON response. Pure."""
-    out = []
-    for f in (data or {}).get("features") or []:
-        try:
-            lon, lat = f["geometry"]["coordinates"][:2]
-            lat, lon = float(lat), float(lon)
-        except (KeyError, TypeError, ValueError, IndexError):
-            continue
-        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            continue
-        name, detail, kind = label(f.get("properties"))
-        out.append({"name": name, "detail": detail, "kind": kind, "lat": round(lat, 6), "lon": round(lon, 6), "country": (f.get("properties") or {}).get("country") or ""})
-    return out
+    return _providers.url(q, lat, lon, str(int(limit)), lang)
 
 
 # What the map's search box says when the search has no answer (the user's "Address search unavailable (offline?)" for
@@ -160,115 +121,54 @@ WIKI_LANG_OF_COUNTRY = {
     "UA": "uk", "JP": "ja", "KR": "ko", "CN": "zh", "TW": "zh", "HR": "hr", "SI": "sl", "BG": "bg", "RS": "sr"}
 
 
+CATEGORY_RADIUS_M = 15000
+OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+SPARQL_URL = "https://query.wikidata.org/sparql"
+
+
+def _search_providers():
+    import fast
+    fast.require(703, "geocoder providers")
+    if getattr(fast._ef, "GEOCODE_PROVIDERS_ABI", None) != 1:
+        raise fast.NativeMissing("geocoder providers need GEOCODE_PROVIDERS_ABI 1: " + fast.REBUILD)
+    return fast._ef.GeocodeProviders(netfetch.WIKIPEDIA_LANGS, PHOTON_URL, NOMINATIM_URL, WIKIDATA_URL,
+                                     OVERPASS_URL, SPARQL_URL, NEAR_DEG, CATEGORY_RADIUS_M)
+
+
+_providers = _search_providers()
+label = _providers.label
+parse = _providers.parse
+
+
 def user_lang():
     """The two letters of the computer's language, or ''."""
     try:
         name = locale.getlocale()[0] or ""
     except (ValueError, TypeError):
         return ""
-    if name[:2].isalpha() and name[2:3] in ("", "_", "-"):
-        return name[:2].lower()
-    return {"german": "de", "french": "fr", "italian": "it", "spanish": "es", "dutch": "nl", "polish": "pl",
-            "portuguese": "pt", "swedish": "sv", "czech": "cs", "japanese": "ja"}.get(name.split("_")[0].lower(), "")
+    return _providers.user_lang(name)
 
 
 def wiki_langs(country, user=None):
     """The Wikipedias to ask for a player in country: its language, the computer's, English. Pure given user."""
-    user = user_lang() if user is None else user
-    out = []
-    for lang in (WIKI_LANG_OF_COUNTRY.get(str(country or "").upper()), user, "en"):
-        if lang in netfetch.WIKIPEDIA_LANGS and lang not in out:
-            out.append(lang)
-    return out
+    lang = WIKI_LANG_OF_COUNTRY.get(str(country or "").upper(), "")
+    return _providers.wiki_langs(lang, user_lang() if user is None else user)
 
 
 def wikipedia_url(q, lang, limit=LIMIT):
-    return f"https://{lang}.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
-        "action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": limit, "gsrnamespace": 0,
-        "prop": "coordinates|description", "coprimary": "primary", "colimit": "max", "format": "json",
-        "formatversion": 2})
-
-
-def parse_wikipedia(data):
-    """The articles of a Wikipedia answer that have a place on Earth, the best first. Pure."""
-    out = []
-    pages = ((data or {}).get("query") or {}).get("pages") or []
-    for p in sorted(pages, key=lambda p: p.get("index", 99)):
-        c = (p.get("coordinates") or [None])[0]
-        if not c or c.get("globe", "earth") != "earth":
-            continue
-        try:
-            lat, lon = float(c["lat"]), float(c["lon"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        out.append({"name": p.get("title") or "?", "detail": p.get("description") or "", "kind": "wikipedia",
-                    "lat": round(lat, 6), "lon": round(lon, 6), "rank": p.get("index", 9)})
-    return out
-
-
-def wikidata_search_url(q, lang):
-    return WIKIDATA_URL + "?" + urllib.parse.urlencode({
-        "action": "wbsearchentities", "search": q, "language": lang, "uselang": lang, "type": "item", "limit": 6,
-        "format": "json"})
-
-
-def wikidata_items_url(ids, lang):
-    return WIKIDATA_URL + "?" + urllib.parse.urlencode({
-        "action": "wbgetentities", "ids": "|".join(ids), "props": "claims|labels|descriptions",
-        "languages": lang if lang == "en" else lang + "|en", "format": "json"})
-
-
-def parse_wikidata(data, ids, lang):
-    """The items of a wbgetentities answer that have a place on Earth, in the order of ids. Pure."""
-    out = []
-    entities = (data or {}).get("entities") or {}
-    for rank, qid in enumerate(ids, 1):
-        e = entities.get(qid) or {}
-        try:
-            v = e["claims"]["P625"][0]["mainsnak"]["datavalue"]["value"]
-            if not str(v.get("globe", "")).endswith("/Q2"):
-                continue
-            lat, lon = float(v["latitude"]), float(v["longitude"])
-        except (KeyError, IndexError, TypeError, ValueError):
-            continue
-
-        def text(field):
-            values = e.get(field) or {}
-            return (values.get(lang) or values.get("en") or {}).get("value") or ""
-        if text("labels"):
-            out.append({"name": text("labels"), "detail": text("descriptions"), "kind": "wikidata",
-                        "lat": round(lat, 6), "lon": round(lon, 6), "rank": rank})
-    return out
+    return _providers.wikipedia_url(q, lang, str(limit))
 
 
 def nominatim_url(q, lat=None, lon=None, limit=LIMIT, lang="en", near=False):
     """near: only around (lat, lon); else that area is a bias, not a limit."""
-    params = [("q", q), ("format", "jsonv2"), ("limit", int(limit)), ("addressdetails", 1), ("accept-language", lang)]
-    if lat is not None and lon is not None:
-        la, lo, half = float(lat), float(lon), NEAR_DEG if near else 2.0
-        params.append(("viewbox", f"{lo - half:.3f},{la + half:.3f},{lo + half:.3f},{la - half:.3f}"))
-        if near:
-            params.append(("bounded", 1))
-    return NOMINATIM_URL + "?" + urllib.parse.urlencode(params)
+    return _providers.nominatim_url(q, lat, lon, str(int(limit)), lang, near)
 
 
-def parse_nominatim(data):
-    """[{name, detail, kind, lat, lon, rank}] of a Nominatim jsonv2 answer. Pure."""
-    out = []
-    for rank, r in enumerate(data if isinstance(data, list) else [], 1):
-        try:
-            lat, lon = float(r["lat"]), float(r["lon"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        a = r.get("address") or {}
-        street = " ".join(v for v in (a.get("road"), a.get("house_number")) if v)
-        name = r.get("name") or street or str(r.get("display_name") or "?").split(",")[0]
-        town = a.get("city") or a.get("town") or a.get("village") or a.get("hamlet") or a.get("municipality")
-        parts = [v for v in (street, town, a.get("state"), a.get("country")) if v and v != name]
-        out.append({"name": name, "detail": ", ".join(parts[:3]), "kind": r.get("type") or r.get("category") or "",
-                    "lat": round(lat, 6), "lon": round(lon, 6), "rank": rank, "importance": r.get("importance"),
-                    "country": a.get("country") or "", "where": r.get("display_name") or ""})     # the whole address, for matching: town and district
-    return out
+wikidata_search_url = _providers.wikidata_search_url
+wikidata_items_url = _providers.wikidata_items_url
+parse_wikidata = _providers.parse_wikidata
+parse_wikipedia = _providers.parse_wikipedia
+parse_nominatim = _providers.parse_nominatim
 
 
 def _json(net, url):
@@ -287,7 +187,7 @@ def _json(net, url):
 
 
 def _photon(net, q, lat, lon, lang):
-    return [{**r, "rank": i} for i, r in enumerate(parse(_json(net, url(q, lat, lon, lang=lang))), 1)]
+    return _providers.parse(_json(net, url(q, lat, lon, lang=lang)), ranked=True)
 
 
 def _wikipedia(net, q, lang):
@@ -295,8 +195,7 @@ def _wikipedia(net, q, lang):
 
 
 def _wikidata(net, q, lang):
-    found = (_json(net, wikidata_search_url(q, lang)) or {}).get("search") or []
-    ids = [str(x["id"]) for x in found if x.get("id")]
+    ids = _providers.wikidata_ids(_json(net, wikidata_search_url(q, lang)))
     return parse_wikidata(_json(net, wikidata_items_url(ids, lang)), ids, lang) if ids else []
 
 
@@ -504,9 +403,6 @@ def superlative_results(kind, cc, player_cc, lang):
 # ------------------------------------------------------------------------------------------- categories
 # Data lives beside this module so synonyms and source mappings can be reviewed without changing the search logic.
 CATEGORIES = json.loads(Path(__file__).with_name("search_categories.json").read_text(encoding="utf-8"))
-CATEGORY_RADIUS_M = 15000
-OVERPASS_URL = "https://overpass-api.de/api/interpreter"
-SPARQL_URL = "https://query.wikidata.org/sparql"
 
 
 def _category_words(text):
@@ -534,43 +430,8 @@ def category_query(q):
     return cat, bits[1].lower() if len(bits) > 1 else None, bits[2].strip() if len(bits) > 1 else None
 
 
-def category_overpass_url(cat, lat, lon, bbox=None):
-    """One bounded union, centers only, no geometry download. No user text enters Overpass QL."""
-    scope = f"(around:{cat.get('radius_m', CATEGORY_RADIUS_M)},{lat:.2f},{lon:.2f})"
-    if bbox:
-        south, north, west, east = bbox
-        scope += f"({south},{west},{north},{east})"
-    selectors = "".join("nwr" + tags + scope + ";" for tags in cat["osm"])
-    query = "[out:json][timeout:5][maxsize:8388608];(" + selectors + ");out center tags 200;"
-    return OVERPASS_URL + "?" + urllib.parse.urlencode({"data": query})
-
-
-def category_wikidata_url(cat, bbox=None):
-    """Reviewed class families, notable first; small Enter-only query, cached independently of position."""
-    classes = " ".join("wd:" + c for c in cat["classes"])
-    excluded = " ".join("wd:" + c for c in cat.get("exclude_classes", []))
-    exclusion = ("FILTER NOT EXISTS { VALUES ?excludedClass { " + excluded +
-                 " } ?item wdt:P31/wdt:P279* ?excludedClass. }") if excluded else ""
-    region = ""
-    if bbox:
-        south, north, west, east = bbox
-        region = (f"FILTER(geof:latitude(?coord) >= {south} && geof:latitude(?coord) <= {north} && "
-                  f"geof:longitude(?coord) >= {west} && geof:longitude(?coord) <= {east})")
-    query = '''PREFIX wd: <http://www.wikidata.org/entity/>
-PREFIX wdt: <http://www.wikidata.org/prop/direct/>
-PREFIX wikibase: <http://wikiba.se/ontology#>
-PREFIX bd: <http://www.bigdata.com/rdf#>
-PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
-SELECT ?item ?itemLabel ?coord ?countryLabel ?links WHERE {
- { SELECT DISTINCT ?item ?coord ?links WHERE {
- VALUES ?class { %s }
- ?item wdt:P31/wdt:P279* ?class; wdt:P625 ?coord; wikibase:sitelinks ?links.
- FILTER(?links >= 20) %s %s
- } ORDER BY DESC(?links) ?item LIMIT 24 }
- OPTIONAL { ?item wdt:P17 ?country. }
- SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-} ORDER BY DESC(?links) ?item LIMIT 24''' % (classes, region, exclusion)
-    return SPARQL_URL + "?" + urllib.parse.urlencode({"query": query, "format": "json"})
+category_overpass_url = _providers.category_overpass_url
+category_wikidata_url = _providers.category_wikidata_url
 
 
 def category_km(lat1, lon1, lat2, lon2):
@@ -583,52 +444,11 @@ def category_km(lat1, lon1, lat2, lon2):
 
 
 def _category_result(name, cat, lat, lon, country="", **extra):
-    if not isinstance(name, str) or not name.strip():
-        return None
-    name = name.strip()
-    try:
-        lat, lon = float(lat), float(lon)
-    except (ValueError, TypeError):
-        return None
-    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-        return None
-    return dict(name=name, detail=country, kind=cat["name"], lat=round(lat, 6),
-                lon=round(lon, 6), country=country, category=True, unnamed=not bool(name), **extra)
+    return _providers.category_result(name, cat, lat, lon, country, extra)
 
 
-def parse_category_overpass(data, cat):
-    # A timeout can carry partial elements: don't cache those as a successful complete answer.
-    if data.get("remark"):
-        raise ValueError("Overpass did not complete the category search")
-    out = []
-    for e in data.get("elements", []):
-        tags = e.get("tags") or {}
-        center = e.get("center") or e
-        r = _category_result(tags.get("name:en") or tags.get("name"), cat, center.get("lat"), center.get("lon"),
-                             tags.get("addr:country") or tags.get("is_in:country") or "", source="overpass")
-        if r:
-            out.append(r)
-    return out
-
-
-def parse_category_wikidata(data, cat):
-    out = []
-    for b in data.get("results", {}).get("bindings", []):
-        point = re.fullmatch(r"Point\(([-+\d.eE]+) ([-+\d.eE]+)\)", b.get("coord", {}).get("value", ""))
-        if not point:
-            continue
-        try:
-            links = int(b.get("links", {}).get("value", 0))
-        except (ValueError, TypeError):
-            continue
-        name = b.get("itemLabel", {}).get("value", "")
-        if not name or re.fullmatch(r"Q\d+", name):
-            continue
-        r = _category_result(name, cat, point[2], point[1], b.get("countryLabel", {}).get("value", ""),
-                             source="wikidata", links=links)
-        if r:
-            out.append(r)
-    return out
+parse_category_overpass = _providers.parse_category_overpass
+parse_category_wikidata = _providers.parse_category_wikidata
 
 
 _category_lock = threading.Lock()
