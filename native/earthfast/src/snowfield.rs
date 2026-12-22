@@ -490,7 +490,7 @@ pub fn selftest(seed: u64, cells: usize) -> u64 {
 
 /// Records [n x NF] from a flat slice, for the bindings' checks.
 pub fn check_records(f: &[i32]) -> Result<(), String> {
-    if f.len() % NF != 0 {
+    if !f.len().is_multiple_of(NF) {
         return Err(format!("snowfield: forcing needs {NF} columns"));
     }
     Ok(())
