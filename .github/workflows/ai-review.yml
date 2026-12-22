@@ -18,8 +18,9 @@
 #     whose id is a fresh random nonce; the model gets NO tools (plain Messages API call), so its only output
 #     is text;
 #   - the review is bound to one head sha: the event's (label), the input (dispatch), or the PR's head when the gate of
-#     an automatic run reads it. A different head during the fetch or just before publishing stops the run (a paid
-#     call already made is still logged with its cost in the job summary);
+#     an automatic run reads it. A different head during the fetch, before a paid attempt or just before publishing stops
+#     the run, and so does, before publishing, a diff that is not the reviewed one (a paid call already made is still
+#     logged with its cost in the job summary);
 #   - the job that holds ANTHROPIC_API_KEY has a read-only GitHub token; the jobs that write (comment, label)
 #     never see the API key and treat the model's text as untrusted: it is rendered literally (indented code
 #     block, control and invisible characters replaced, @ and <!-- defused), and the whole comment is capped at
@@ -58,7 +59,7 @@ on:
         type: boolean
         default: false
       force:
-        description: "Review even if this head commit was already reviewed against this base with this model"
+        description: "Review even if this diff was already reviewed at this head commit and base with this model"
         type: boolean
         default: false
 
@@ -70,7 +71,8 @@ permissions: {}
 #      waiting automatic run reads the PR's head only when its turn comes: the first one reviews the newest commit and
 #      the others then find it reviewed. So a newer head supersedes an older one whatever order the events arrive in,
 #      and a run dropped from a full queue loses nothing.
-#   2. The review job: one paid review at a time (the API's rate limit), in two lanes, automatic and on request.
+#   2. The review job: one paid review at a time (the API's rate limit), in two lanes, automatic and on request. With
+#      100 waiting in a lane GitHub cancels the next one and nothing starts it again: accepted, see the maintainer doc.
 #   3. The post job, per PR: an automatic run and a request must not both create "the one comment".
 # Events that ask for nothing (other labels, title edits) get a group of their own.
 concurrency:
@@ -85,7 +87,8 @@ concurrency:
 
 env:
   MARKER_PREFIX: "<!-- bnge-ai-review v2"
-  # What a diff is, for "did the new base branch change it": hashed by the gate and by the review job.
+  # What a diff is. Its hash says which diff a review read: the same head can have another diff (a new base branch, or
+  # one that took in part of the PR). The review job hashes what it sends; the gate and the post job compare.
   DIFF_ID: "add // [] | map([.filename, .previous_filename, .status, .sha, .patch]) | sort"
   MAX_DIFF_BYTES: "200000"        # patches sent to the model, all files together, UTF-8 (~65-80k tokens)
   MAX_FILE_CHARS: "40000"         # one file's patch
@@ -224,19 +227,15 @@ jobs:
                   | select(.user.login == "github-actions[bot]" and .user.type == "Bot" and ((.body // "") | startswith($p))) ]' \
             comments.pages > ours.json
           [ "$(jq 'length' ours.json)" -le 1 ] || { echo "::error::more than one review comment by our bot: fail closed"; exit 1; }
-          # The first line of our comment names what was reviewed (the post job writes it). A request is skipped if the
-          # same model did this head and base; an automatic run if any model did (a deep review is not replaced), or if
-          # the PR moved to another base branch and its diff is still the reviewed one.
-          reviewed() { jq -e --arg id "$1" '(.[0].body // "") | startswith($id)' ours.json > /dev/null; }
-          if [ "$AUTO" = "true" ]; then
-            if reviewed "$MARKER_PREFIX sha=$HEAD_SHA base=$BASE_REF model="; then stop already-reviewed; fi
-            if reviewed "$MARKER_PREFIX sha=$HEAD_SHA base="; then
-              gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" > files.pages
-              diff_id=$(jq -s "$DIFF_ID" files.pages | sha256sum | cut -c1-64)
-              if jq -e --arg d " diff=$diff_id -->" '(.[0].body | split("\n")[0]) | endswith($d)' ours.json > /dev/null; then stop same-diff; fi
-            fi
-          elif [ "$FORCE" != "true" ] && reviewed "$MARKER_PREFIX sha=$HEAD_SHA base=$BASE_REF model=$MODEL "; then
-            stop already-reviewed
+          # The first line of our comment names what was reviewed (the post job writes it). A run is skipped if that is
+          # this head AND the diff it has now. For an automatic run any model and base branch will do (a deep review is
+          # not replaced); a request also needs the same base and model.
+          id="$MARKER_PREFIX sha=$HEAD_SHA base="
+          [ "$AUTO" = "true" ] || id+="$BASE_REF model=$MODEL "
+          if [ "$FORCE" != "true" ] && jq -e --arg id "$id" '(.[0].body // "") | startswith($id)' ours.json > /dev/null; then
+            gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" > files.pages
+            diff_id=$(jq -s "$DIFF_ID" files.pages | sha256sum | cut -c1-64)
+            if jq -e --arg d " diff=$diff_id -->" '.[0].body | split("\n")[0] | endswith($d)' ours.json > /dev/null; then stop already-reviewed; fi
           fi
 
           out run true; out reason ok
@@ -382,6 +381,7 @@ jobs:
         env:
           ENABLED: ${{ vars.AI_REVIEW_ENABLED }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ github.token }}   # read-only: is the PR still to be reviewed, before each paid attempt
         run: |
           set +x; set -euo pipefail; umask 077
           cd "$RUNNER_TEMP"
@@ -493,8 +493,13 @@ jobs:
           if [ "$IN_EST" -gt "$MAX_INPUT_TOKENS" ]; then out status too-big; echo "input ${IN_EST} tokens > cap ${MAX_INPUT_TOKENS}"; exit 0; fi
 
           # The one paid call: no retries (a retry could pay twice), except after HTTP 429: the rate limit refused the
-          # request before the model ran. Several PRs at once can reach it.
+          # request before the model ran. Several PRs at once can reach it. Before each attempt: the PR must still be
+          # open, not a draft, at this head and base; if it cannot be read, nothing is paid.
           for wait in 60 90 0; do
+            if ! gh api "repos/$REPO/pulls/$PR" > now.json || ! jq -e --arg sha "$HEAD_SHA" --arg base "$BASE_REF" \
+                 '.state == "open" and .draft == false and .head.sha == $sha and .base.ref == $base' now.json > /dev/null; then
+              out status pr-changed; echo "the PR changed (head, base, draft or closed) or could not be read: no paid call"; exit 0
+            fi
             rc=0; code=$(api /v1/messages response.json request.json 0) || rc=$?
             if [ "$code" != "429" ] || [ "$wait" -eq 0 ]; then break; fi
             echo "HTTP 429 (rate limit): waiting ${wait} s"; sleep "$wait"
@@ -568,7 +573,7 @@ jobs:
           cents=$(int "$CENTS"); in_t=$(int "$IN_TOK"); out_t=$(int "$OUT_TOK")
 
           if [ "${STATUS:-}" != "ok" ]; then
-            echo "review status: ${STATUS:-none} (stale head, too big, count or API error, no usable review, no key, disabled): no comment" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "review status: ${STATUS:-none} (PR changed, too big, count or API error, no usable review, no key, disabled): no comment" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "::warning::no AI review posted for PR #$PR (${STATUS:-none})"
             exit 0
           fi
@@ -633,16 +638,24 @@ jobs:
           count=$(jq 'length' ours.json)
           [ "$count" -le 1 ] || { echo "::error::$count review comments by our bot: not editing any (paid ${cents}c)"; exit 1; }
           cid=$(jq -r '.[0].id // empty' ours.json)
-          # A request for this head and base may have posted while this automatic run worked: keep that one.
-          if [ "$AUTO" = "true" ] && jq -e --arg id "$MARKER_PREFIX sha=$HEAD_SHA base=$BASE_REF model=" \
-               '(.[0].body // "") | startswith($id)' ours.json > /dev/null; then
+          # A request may have posted a review of this head and diff while this automatic run worked: keep that one.
+          if [ "$AUTO" = "true" ] && jq -e --arg id "$MARKER_PREFIX sha=$HEAD_SHA base=" --arg d " diff=$DIFF -->" \
+               '(.[0].body // "") | startswith($id) and (split("\n")[0] | endswith($d))' ours.json > /dev/null; then
             echo "not published: a review of ${HEAD_SHA:0:9} is already there (paid ${cents}c)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
           fi
           jq -n --rawfile b comment.md '{body: $b}' > payload.json
 
-          # Freshness, last thing before the write: still open, not a draft, still at the authorized head and base. The
-          # paid call is already logged by the review job; a stale review is only not published. (Check and
-          # write are two requests: a push in between can still slip through; the comment names its commit.)
+          # Freshness, last thing before the write: the diff is the one the model read (a head that changed and came back
+          # while it was fetched, or a base branch that took in part of the PR, shows only here), and the PR is still
+          # open, not a draft, at the authorized head and base. The paid call is already logged by the review job; a
+          # stale review is only not published. (Checks and write are separate requests: a push in between can still
+          # slip through; the comment names its commit.)
+          gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" > files.pages
+          if [ "$(jq -s "$DIFF_ID" files.pages | sha256sum | cut -c1-64)" != "$DIFF" ]; then
+            echo "review of ${HEAD_SHA:0:9} not published: the PR's diff is not the one reviewed (paid ${cents}c)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::warning::no AI review posted for PR #$PR (the diff changed); if no new run follows, apply a label"
+            exit 0
+          fi
           gh api "repos/$REPO/pulls/$PR" > current.json
           if ! jq -e --arg sha "$HEAD_SHA" --arg base "$BASE_REF" \
                '.state == "open" and .draft == false and .head.sha == $sha and .base.ref == $base' current.json > /dev/null; then

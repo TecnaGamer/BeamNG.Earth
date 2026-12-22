@@ -42,17 +42,22 @@ event policy under [One-time setup](#one-time-setup), neither workflow runs on a
 - **Automatic**: skipped when the PR's author has write or admin permission (the owner's account and the agents that use
   it), for drafts, and for bot authors (apps such as Dependabot: nobody waits for that feedback, they can push often, and
   strangers can prompt some of them). A maintainer can still label such PRs, except drafts. What counts is the PR's
-  author, not who pushed. If the author's permission cannot be read, the run fails (red) and nothing is sent.
+  author, not who pushed. If the author's permission cannot be read, the run fails (red) and nothing is sent. It is read
+  once, at the start: an author who gets write access while the review waits in line still gets that one review.
 - Every new head commit is reviewed again. A new base branch is too, unless the diff is still the one reviewed. There is
   **no limit per PR or per day** (the owner's decision, 2026-12-21).
 - **On request**: only a person (no app or bot) with write or admin permission can start it: apply a label (triage is not
   enough), or use **Run workflow** with the PR number, the full head commit SHA and, optionally, `deep` or `force`.
 - The PR must be open and not a draft. A request is for the commit and base branch it was made on; an automatic run takes
-  the newest commit when its turn comes. If either changes before publishing, nothing is posted.
-- Already reviewed: an automatic run is skipped when the comment now on the PR is for that commit and base branch, by
-  either model (it never replaces a deep review of the same diff). A request is skipped, unless forced, only when the
-  model is the same too: Sonnet, then Opus, then Sonnet again on one commit is three paid reviews. The label is then
-  removed. One comment per PR, edited in place: "Automated review, not a verdict".
+  the newest commit when its turn comes. This is read again before each paid attempt (nothing is sent if the PR was closed,
+  made a draft or changed) and before publishing (nothing is posted).
+- The comment's hidden first line holds a hash of the diff the model read. If the PR's diff is another one at publishing
+  time, nothing is posted, even at the same commit: the base branch may have taken in part of the PR. That starts no new
+  run by itself (a push does): the run has a warning; apply a label.
+- Already reviewed: an automatic run is skipped when the comment now on the PR is for that commit and the diff it has now,
+  by either model (it never replaces a deep review of the same diff). A request is skipped, unless forced, only when the
+  base branch and the model are the same too: Sonnet, then Opus, then Sonnet again on one commit is three paid reviews.
+  The label is then removed. One comment per PR, edited in place: "Automated review, not a verdict".
 - Sent: title, author, branches, commit, the description (first 4,000 characters), file names and patches (40,000
   characters a file, 200,000 bytes in all, file headers included). Vendored crates, `server/data/`, files without a patch
   and patches over budget are only named (at most 12,000 bytes of names). The same
@@ -85,8 +90,9 @@ event policy under [One-time setup](#one-time-setup), neither workflow runs on a
   - per PR, with automatic runs and requests in separate lines. Automatic runs that waited review the newest commit once;
     the others find it reviewed and stop;
   - for the paid step, one automatic and one requested review at a time in the whole repo. Outsiders cannot
-    displace a request or put it behind their own; they share only the API's rate limit and the spend limit. With 100 PRs
-    already waiting, GitHub cancels the next automatic run (it shows as cancelled);
+    displace a request or put it behind their own; they share only the API's rate limit and the spend limit. **Known
+    limit:** with 100 reviews already waiting in one of these two lines, GitHub cancels the next one (it shows as
+    cancelled) and nothing starts it again: re-run it, or apply a label, when the line is shorter;
   - for posting, one at a time per PR, so there is one comment.
 - A push while the model is working: that review is paid but not posted, and the new commit is reviewed next. An automatic
   run and a request for the same commit at the same time can both be paid.
