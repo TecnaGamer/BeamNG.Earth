@@ -224,6 +224,7 @@ mod ggshade;
 mod layerfold;
 mod terrainblock;
 mod blockgrid;
+mod terrainpatch;
 mod blockphoto;
 mod farstandin;
 mod landcover;
@@ -6392,7 +6393,13 @@ fn first_probe_near_lines(pts: PyReadonlyArray2<f64>, starts: PyReadonlyArray1<i
 fn grid_mesh<'py>(py: Python<'py>, xs: PyReadonlyArray1<'py, f64>, ys: PyReadonlyArray1<'py, f64>,
                   z: PyReadonlyArray2<'py, f64>, ox: f64, oy: f64)
                   -> PyResult<(Bound<'py, PyArray2<f32>>, Bound<'py, PyArray2<i32>>)> {
-    let (xv, yv, zv) = (xs.as_array(), ys.as_array(), z.as_array());
+    grid_mesh_views(py, xs.as_array(), ys.as_array(), z.as_array(), ox, oy)
+}
+
+fn grid_mesh_views<'py>(py: Python<'py>, xv: numpy::ndarray::ArrayView1<'_, f64>,
+                        yv: numpy::ndarray::ArrayView1<'_, f64>, zv: numpy::ndarray::ArrayView2<'_, f64>,
+                        ox: f64, oy: f64)
+                        -> PyResult<(Bound<'py, PyArray2<f32>>, Bound<'py, PyArray2<i32>>)> {
     let (nx, ny) = (xv.len(), yv.len());
     if zv.shape() != [ny, nx] {
         return Err(pyo3::exceptions::PyValueError::new_err("grid_mesh: z must be (len(ys), len(xs))"));
@@ -6939,6 +6946,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(regional_groups, m)?)?;
     m.add_function(wrap_pyfunction!(clip_segments, m)?)?;
     m.add_function(wrap_pyfunction!(first_probe_near_lines, m)?)?;
+    terrainpatch::register(m)?;
     m.add_function(wrap_pyfunction!(grid_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(points_on_tris, m)?)?;
     m.add_function(wrap_pyfunction!(wet_run_inside, m)?)?;
