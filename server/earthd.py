@@ -111,7 +111,6 @@ import genground  # noqa: E402
 import roads as roadsmod  # noqa: E402
 import roadsurf as roadsurfmod  # noqa: E402
 import reach as reachmod  # noqa: E402
-import privacyregion as privacyregionmod
 import perfstats  # noqa: E402
 import rails as railsmod  # noqa: E402
 import randomplace as randomplacemod  # noqa: E402
@@ -207,6 +206,13 @@ SEND_BUFFER_MAX = 32 * 1024 * 1024  # pending JSON control bytes per transport; 
 WATERGUARD_VERSION = 1
 TELEMETRY_CONSENT = 3           # telemetry.CONSENT_VERSION (the hello tells the welcome page; kept equal by a test)
 _NO_PERF = perfstats.Collector()    # (a server object without one: tests' stand-ins)
+
+
+def privacy_region():
+    fast.require(703, "local privacy region")
+    if getattr(fast._ef, "PRIVACY_REGION_ABI", None) != 1:
+        raise fast.NativeMissing(f"local privacy region needs PRIVACY_REGION_ABI 1: {fast.REBUILD}")
+    return fast._ef.privacy_region()
 
 
 def _borders(server):
@@ -11104,9 +11110,9 @@ class Connection:
                 # the mod's format is the newest it reads (a FORMAT 4 mod reads 3 too)
                 self.status(f"format mismatch: mod {msg.get('format')}, server {lay.format}")
             m = {"type": "hello", "protocol": PROTOCOL, "format": lay.format, "serverVersion": SERVER_VERSION,
-                 # the welcome page's telemetry defaults for this computer's region (privacyregion.py: its own time
+                 # the welcome page's telemetry defaults for this computer's region (privacyregion/core.rs: its own time
                  # zone, nothing asked of a server) and the consent version it asks for (telemetry.CONSENT_VERSION)
-                 "privacyRegion": privacyregionmod.region()[0], "telemetryConsent": TELEMETRY_CONSENT,
+                 "privacyRegion": privacy_region()[0], "telemetryConsent": TELEMETRY_CONSENT,
                  "runtimeProfiler": 2, "appVersion": updatesmod.local_version() or "",     # the release (VERSION): the players' reports
                  "sessionId": self.s.sid, "streamLease": 1, "leaseId": lease_id,
                  # the map data's release this server reads (its supervisor's pick for the app session, frozen: the
@@ -14487,7 +14493,7 @@ async def main_async(args, restart=None):
             proc_dir=os.environ.get("BNE_NETSTATS_PROC"),
             # (the welcome page's choice and the settings page's switches: nothing before the choice; TELEMETRY.md)
             allowed=lambda: telemetry.choices(cpupin.player_settings(args.user_dir)),
-            keep_id=not privacyregionmod.region()[1], perf=server.perf.take).start()
+            keep_id=not privacy_region()[1], perf=server.perf.take).start()
         serverlog.add_sink(server.perf.errors)    # (error fingerprints: perfstats.ErrorPrints)
         log.info("telemetry: on, as the player chose on the welcome page (TELEMETRY.md; nothing before the choice; "
                  "BNE_TELEMETRY=off turns it off)")
@@ -14497,7 +14503,7 @@ async def main_async(args, restart=None):
         import reportsend
         server.reports = reportsend.Sender(
             args.user_dir, args.cache_dir, updatesmod.local_version() or SERVER_VERSION,
-            reportsend.install_id(args.cache_dir, keep=not privacyregionmod.region()[1]),
+            reportsend.install_id(args.cache_dir, keep=not privacy_region()[1]),
             lambda m: [c.send(m) for c in list(server.connections)], offline=bool(args.offline))
         asyncio.create_task(server.reports.resume())
     except Exception as e:

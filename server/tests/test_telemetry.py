@@ -320,26 +320,28 @@ class ChoiceTest(unittest.TestCase):
 class RegionTest(unittest.TestCase):
     def test_windows_country(self):
         # Windows names the US's and Canada's zones alike: the region setting's country, the stricter group wins
-        import privacyregion
-        self.assertEqual(privacyregion.decide("Eastern Standard Time", "CA"), ("perf_off", False))
-        self.assertEqual(privacyregion.decide("Pacific Standard Time", "US"), ("all", False))
-        self.assertEqual(privacyregion.decide("Eastern Standard Time", "DE"), ("neutral", False))
-        self.assertEqual(privacyregion.decide("W. Europe Standard Time", "US"), ("neutral", False))
-        self.assertEqual(privacyregion.decide("Eastern Standard Time", ""), ("all", False))
-        self.assertEqual(privacyregion.decide("Eastern Standard Time", "??x"), ("all", False))
-        self.assertEqual(privacyregion.decide("Russian Standard Time", "RU"), ("neutral", True))
-        self.assertEqual(privacyregion.decide("America/New_York", "ru"), ("neutral", True))
+        import fast
+        decide = fast._ef.privacy_decide
+        self.assertEqual(decide("Eastern Standard Time", "CA"), ("perf_off", False))
+        self.assertEqual(decide("Pacific Standard Time", "US"), ("all", False))
+        self.assertEqual(decide("Eastern Standard Time", "DE"), ("neutral", False))
+        self.assertEqual(decide("W. Europe Standard Time", "US"), ("neutral", False))
+        self.assertEqual(decide("Eastern Standard Time", ""), ("all", False))
+        self.assertEqual(decide("Eastern Standard Time", "??x"), ("all", False))
+        self.assertEqual(decide("Russian Standard Time", "RU"), ("neutral", True))
+        self.assertEqual(decide("America/New_York", "ru"), ("neutral", True))
 
     def test_groups(self):
-        import privacyregion as p
-        cases = {"Europe/Berlin": p.NEUTRAL, "Europe/Moscow": p.NEUTRAL, "Asia/Shanghai": p.NEUTRAL,
-                 "Asia/Kolkata": p.NEUTRAL, "Europe/London": p.PERF_OFF, "America/Toronto": p.PERF_OFF,
-                 "America/Sao_Paulo": p.PERF_OFF, "Asia/Seoul": p.PERF_OFF, "Europe/Istanbul": p.PERF_OFF,
-                 "America/New_York": p.ALL, "Asia/Tokyo": p.ALL, "Australia/Sydney": p.ALL, "Europe/Zurich": p.ALL,
-                 "W. Europe Standard Time": p.NEUTRAL, "Eastern Standard Time": p.ALL, "": p.NEUTRAL, "UTC": p.NEUTRAL}
+        import fast
+        decide = fast._ef.privacy_decide
+        cases = {"Europe/Berlin": "neutral", "Europe/Moscow": "neutral", "Asia/Shanghai": "neutral",
+                 "Asia/Kolkata": "neutral", "Europe/London": "perf_off", "America/Toronto": "perf_off",
+                 "America/Sao_Paulo": "perf_off", "Asia/Seoul": "perf_off", "Europe/Istanbul": "perf_off",
+                 "America/New_York": "all", "Asia/Tokyo": "all", "Australia/Sydney": "all", "Europe/Zurich": "all",
+                 "W. Europe Standard Time": "neutral", "Eastern Standard Time": "all", "": "neutral", "UTC": "neutral"}
         for z, want in cases.items():
-            self.assertEqual(p.for_zone(z), want, z)
-        self.assertTrue(p.is_russia("Asia/Novosibirsk") and not p.is_russia("Europe/Berlin"))
+            self.assertEqual(decide(z)[0], want, z)
+        self.assertTrue(decide("Asia/Novosibirsk")[1] and not decide("Europe/Berlin")[1])
 
     def test_the_hello_asks_for_the_reporters_consent_version(self):
         import earthd
