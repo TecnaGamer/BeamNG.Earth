@@ -363,6 +363,22 @@ impl Prepared<'_> {
         Ok(out)
     }
 
+    /// Apply indexed building walls without retaining per-road scratch
+    /// after this layer. An incomplete cell set is a retryable error.
+    pub fn measured_walls<'g>(
+        &self,
+        ground: &[Option<specs::Ground<'g>>],
+        cells: &std::collections::HashMap<(i64, i64), super::walls::Cell<'_>>,
+        width_model: bool,
+    ) -> Result<Vec<Option<measured::Section<'g>>>, &'static str> {
+        let lines: Vec<_> = self.input.rows.iter().map(|r| r.points).collect();
+        self.measured(
+            ground,
+            &mut super::walls::Provider::new(&lines, cells),
+            width_model,
+        )
+    }
+
     /// Isolated layer, e.g. a local map without a cell provider.
     pub fn ground(
         &self,

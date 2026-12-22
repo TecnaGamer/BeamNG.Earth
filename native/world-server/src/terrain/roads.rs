@@ -24,7 +24,10 @@ pub mod specs;
 pub mod surfaces;
 pub mod urban;
 pub mod wall_cells;
+pub mod wall_index;
+pub mod wall_polygons;
 pub mod wall_profile;
+pub mod walls;
 pub mod widths;
 
 use crate::geodesy::{g2e_one, Frame};

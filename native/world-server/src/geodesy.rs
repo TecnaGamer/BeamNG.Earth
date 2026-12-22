@@ -30,9 +30,16 @@ pub fn distance(lat1: f64, lat2: f64, delta_lon: f64) -> f64 {
 /// (origin (3,) ECEF, rot (3, 3) rows E, N, U). The one copy every entry below uses (their numbers the same).
 #[inline]
 pub fn g2e_one(lat: f64, lon: f64, hv: f64, o: &[f64; 3], r: &[[f64; 3]; 3]) -> (f64, f64, f64) {
-    let (phi, lam) = (lat.to_radians(), lon.to_radians());
-    let (x, y, z) = ecef(sin(phi), cos(phi), sin(lam), cos(lam), hv);
+    let (x, y, z) = geodetic_ecef(lat, lon, hv);
     to_enu(x, y, z, o, r)
+}
+
+/// Compute the common Earth-centred point once when projecting into
+/// several neighbouring local frames.
+#[inline]
+pub(crate) fn geodetic_ecef(lat: f64, lon: f64, hv: f64) -> Point {
+    let (phi, lam) = (lat.to_radians(), lon.to_radians());
+    ecef(sin(phi), cos(phi), sin(lam), cos(lam), hv)
 }
 
 #[inline]
