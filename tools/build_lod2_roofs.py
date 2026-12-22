@@ -62,8 +62,8 @@ ZOOM = 10
 CHUNK = 1 << 20
 # ridge: the azimuth of the roof's ridge in whole degrees 0..179 from true north (true_ridge()), NO_RIDGE none (a flat
 # roof, a pyramid). It was in the rows from the start but left out of the shards, so every roof's ridge followed its
-# footprint's long axis (server/lod2roofs.py, buildings.ridge_frame). The rows already fetched have it: `shards` again
-# is enough, no new download.
+# footprint's long axis (server/lod2roofs.py, buildings.ridge_frame). The rows of IMPORTER 1 have it too, but
+# `shards` takes only complete imports of the current IMPORTER: a new `fetch` first.
 RECORD = np.dtype([("lat", "<i4"), ("lon", "<i4"), ("code", "<i2"), ("height", "<u2"), ("roof", "<u2"),
                    ("ridge", "u1")])
 NO_RIDGE = 255
