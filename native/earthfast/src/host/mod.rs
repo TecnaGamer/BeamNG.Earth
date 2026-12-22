@@ -18,6 +18,7 @@ mod matslots;
 mod leases;
 mod blockfiles;
 mod credits;
+mod profiler_rows;
 mod shapes;
 mod staging;
 mod restore;
@@ -692,6 +693,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     leases::register(m)?;
     m.add_class::<blockfiles::BlockFiles>()?;
     credits::register(m)?;
+    profiler_rows::register(m)?;
     m.add_function(wrap_pyfunction!(shapes::prepare_shapes, m)?)?;
     m.add_function(wrap_pyfunction!(shapes::prepare_shape_files, m)?)?;
     staging::register(m)?;

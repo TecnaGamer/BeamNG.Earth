@@ -140,6 +140,23 @@ class ProfilerTest(unittest.TestCase):
             self.c.snapshot()
         self.assertEqual(len(self.c.snapshot()["recent"]), profiler.MAX_RECENT)
 
+    def test_failed_root_order_and_expiry(self):
+        self.c.enabled = True
+        self.c.started = 10.0
+        self.c.channel = queue.Queue()
+        for key in ("oldest", "newest"):
+            self.c.active[key] = dict(id=key, rootId=key, submitted=10., doneAt=11., outcome="error")
+        self.c.active["child"] = dict(id="child", rootId="newest", submitted=10.)
+        with patch.object(profiler, "MAX_ACTIVE", 1), patch.object(profiler.time, "perf_counter", return_value=12.):
+            rows = self.c.snapshot()["active"]
+            self.assertEqual(list(self.c.failed_roots), ["newest"])
+            self.assertEqual(rows[-1]["outcome"], "error")
+            self.assertNotIn("ageMs", self.c.active["child"])
+        with patch.object(profiler.time, "perf_counter", return_value=12.5):
+            rows = self.c.snapshot()
+            self.assertEqual(rows["active"], [])
+            self.assertEqual([r["id"] for r in rows["recent"]], ["oldest", "newest", "child"])
+
     def test_submission_failure_leaves_no_active_job(self):
         self.c.set_enabled(True)
         pool = profiler.ThreadPoolExecutor(1)
