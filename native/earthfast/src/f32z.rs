@@ -14,11 +14,13 @@ const MAGIC: &[u8; 4] = b"F32Z";
 pub fn pack(v: &[f32], level: i32) -> Result<Vec<u8>, String> {
     let n = v.len();
     let mut planes = vec![0u8; 4 * n];
+    // Expose four equal-length slices to the vectorizer instead of computing
+    // n, 2*n and 3*n offsets and checking their bounds for every pixel.
+    let (a, rest) = planes.split_at_mut(n);
+    let (b, rest) = rest.split_at_mut(n);
+    let (c, d) = rest.split_at_mut(n);
     for (i, x) in v.iter().enumerate() {
-        let b = x.to_le_bytes();
-        for k in 0..4 {
-            planes[k * n + i] = b[k];
-        }
+        [a[i], b[i], c[i], d[i]] = x.to_le_bytes();
     }
     let body = zstd::bulk::compress(&planes, level).map_err(|e| format!("zstd: {e}"))?;
     let mut out = Vec::with_capacity(12 + body.len());
@@ -32,12 +34,17 @@ pub fn unpack(data: &[u8]) -> Result<Vec<f32>, String> {
     if data.len() < 12 || &data[..4] != MAGIC {
         return Err("not an F32Z raster".into());
     }
-    let n = u64::from_le_bytes(data[4..12].try_into().unwrap()) as usize;
-    let planes = zstd::bulk::decompress(&data[12..], 4 * n).map_err(|e| format!("zstd: {e}"))?;
-    if planes.len() != 4 * n {
+    let n = usize::try_from(u64::from_le_bytes(data[4..12].try_into().unwrap()))
+        .map_err(|_| "oversized F32Z raster")?;
+    let size = n.checked_mul(4).filter(|&s| s <= isize::MAX as usize).ok_or("oversized F32Z raster")?;
+    let planes = zstd::bulk::decompress(&data[12..], size).map_err(|e| format!("zstd: {e}"))?;
+    if planes.len() != size {
         return Err("truncated F32Z raster".into());
     }
-    Ok((0..n).map(|i| f32::from_le_bytes([planes[i], planes[n + i], planes[2 * n + i], planes[3 * n + i]])).collect())
+    let (a, rest) = planes.split_at(n);
+    let (b, rest) = rest.split_at(n);
+    let (c, d) = rest.split_at(n);
+    Ok(a.iter().zip(b).zip(c).zip(d).map(|(((&a, &b), &c), &d)| f32::from_le_bytes([a, b, c, d])).collect())
 }
 
 /// dem.py: a float32 raster (flattened) packed (level: zstd's).
