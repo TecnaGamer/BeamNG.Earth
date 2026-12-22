@@ -1,4 +1,4 @@
-//! Explicit offline path for terrain revisions from a pinned,
+//! Cached terrain path for terrain revisions from a pinned,
 //! processed DEM. No implicit choice of release, filters or fallback tiles.
 mod backend;
 #[cfg(feature = "bundled-mod")]
@@ -6,12 +6,14 @@ mod direct;
 #[cfg(all(feature = "embedded-mod", any(windows, test)))]
 mod embedded;
 mod files;
+#[cfg(feature = "weather-http")]
+mod forecast;
 mod layout;
 pub(super) mod manual;
 mod platform;
-mod profile;
 #[cfg(feature = "bundled-mod")]
 mod presence;
+mod profile;
 mod survey;
 use backend::{Cached, Host};
 use earth_launcher::player::Performance;
@@ -62,7 +64,16 @@ fn reserve(profile: &Path) -> io::Result<(String, PathBuf, fs::File)> {
 }
 
 pub(super) fn validate(plan: &Plan) -> io::Result<()> {
-    if !matches!(plan.get("--offline"), Some(Value::Boolean(true)))
+    validate_mode(plan, false).map(|_| ())
+}
+
+// Manual sessions always use validate() above. Only a direct --server
+// start can opt in. An explicit --offline always takes priority.
+fn validate_mode(plan: &Plan, opt_in: bool) -> io::Result<bool> {
+    let offline = matches!(plan.get("--offline"), Some(Value::Boolean(true)));
+    let live =
+        cfg!(feature = "weather-http") && opt_in && !offline && text(plan, "--weather")? == "on";
+    if (!offline && !live)
         || !matches!(plan.get("--imagery"), Some(Value::Imagery(None)))
         || text(plan, "--surface")? != "off"
         || text(plan, "--airports")? != "off"
@@ -70,7 +81,7 @@ pub(super) fn validate(plan: &Plan) -> io::Result<()> {
     {
         return Err(invalid("use --offline --imagery off --surface off --airports off --near-visual terrain with a pinned DEM"));
     }
-    Ok(())
+    Ok(live)
 }
 
 fn start_error(e: StartError) -> io::Error {
@@ -80,7 +91,11 @@ fn start_error(e: StartError) -> io::Error {
 }
 
 pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
-    validate(plan)?;
+    let live = validate_mode(
+        plan,
+        env::var_os("BNGE_PINNED_DEM").is_some()
+            && env::var("BNGE_LIVE_WEATHER").as_deref() == Ok("1"),
+    )?;
     let Some(Value::Path(cache)) = plan.get("--cache-dir") else {
         return Err(invalid("--cache-dir"));
     };
@@ -127,6 +142,13 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     let shutdown = platform::Shutdown::install()?;
     let (sid, dir, marker) = reserve(profile)?;
     let version = include_str!("../../../VERSION").trim();
+    let mut attribution = String::from(
+        "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen",
+    );
+    if live {
+        attribution.push_str(" | ");
+        attribution.push_str(earth_world_host::weather::derive::CREDIT);
+    }
     let info = Description {
         session: sid.clone(),
         version: version.to_owned(),
@@ -135,9 +157,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         release: String::new(),
         far_format: text(plan, "--far-format")?.to_owned(),
         near_visual: "terrain".into(),
-        attribution:
-            "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen"
-                .into(),
+        attribution,
         format: if cells == 64 { 4 } else { 3 },
         cells,
         block,
@@ -176,6 +196,10 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     )
     .map_err(start_error)?;
     host.service().backend.pool.attach(&host)?;
+    #[cfg(feature = "weather-http")]
+    if live {
+        host.enable_weather(forecast::provider(cache)?)?;
+    }
     if text(plan, "--gravity")? == "on" {
         let nmax = env::var("BNGE_GRAVITY_NMAX")
             .unwrap_or_else(|_| "2190".into())
@@ -212,7 +236,12 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     )?;
     {
         let mut out = io::stdout().lock();
-        writeln!(out,"earthd listening on 127.0.0.1:{} session {sid} -> {} (cached terrain only, cells: {cells}, block: {block}, OFFLINE)",host.port(),dir.display())?;
+        let mode = if live {
+            "LIVE WEATHER via Open-Meteo (0.1 degree cells)"
+        } else {
+            "OFFLINE"
+        };
+        writeln!(out,"earthd listening on 127.0.0.1:{} session {sid} -> {} (cached terrain only, cells: {cells}, block: {block}, {mode})",host.port(),dir.display())?;
         out.flush()?;
     }
     let mut swept = Instant::now();
@@ -220,6 +249,9 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         // Socket reads, drained writes and completed terrain wake this
         // wait. The timeout bounds stop latency on an otherwise idle server.
         host.poll(Duration::from_millis(200));
+        if live {
+            host.finish_weather();
+        }
         backend::finish(&mut host);
         if swept.elapsed() >= Duration::from_secs(30) {
             swept = Instant::now();
@@ -234,4 +266,30 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     host.service_mut().backend.pool.shutdown();
     backend::finish(&mut host);
     Ok(())
+}
+
+#[cfg(test)]
+mod weather_mode_tests {
+    use super::*;
+    use earth_world::startup::Settings;
+    #[test]
+    fn offline_wins_and_manual_mode_stays_offline() {
+        let settings = Settings::read(Path::new("."), None, |_| None);
+        let plan = |extra: &str| {
+            let args =
+                format!("--imagery off --surface off --airports off --near-visual terrain {extra}");
+            settings
+                .resolve(&args.split_whitespace().map(Into::into).collect::<Vec<_>>())
+                .unwrap()
+        };
+        for opt in [true, false] {
+            assert!(!validate_mode(&plan("--offline --weather on"), opt).unwrap());
+            assert!(validate_mode(&plan("--weather off"), opt).is_err());
+        }
+        assert!(validate(&plan("--weather on")).is_err());
+        assert_eq!(
+            validate_mode(&plan("--weather on"), true).ok(),
+            cfg!(feature = "weather-http").then_some(true)
+        );
+    }
 }
