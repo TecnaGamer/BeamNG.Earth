@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Revamped roads: the bridge of a ramp should no longer hang as far into the lane of the road beside it. Where a ramp climbs away close to its motorway, the bridge's shoulder on that side is now narrower, never its lane (up to 2 m at Chicago's Kennedy Expressway, #1785), also at the very end of a bridge that starts well above the road beside it (Columbus, #1752). Measured on built tiles. Not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
