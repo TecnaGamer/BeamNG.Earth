@@ -19,6 +19,9 @@ use crate::tunnelapproach::{approach_walks, dist, lines_of, nearest};
 const READ_M: f64 = 2.0;
 /// m past another road's carriageway a ramp may begin
 const CLEAR_M: f64 = 1.0;
+/// m the two carriageways of roads running side by side may overlap: the widths are mostly the class's, not the map's, and
+/// a frontage road drawn that much into an underpass's ramp (Bucharest's Obor, Dubai) is beside it on the ground
+const SIDE_M: f64 = 2.0;
 /// m of a mapped level road past a ramp's foot, over which the grading eases back to the road's own height
 const TAIL_M: f64 = 48.0;
 /// m a ramp's grade is read over
@@ -110,6 +113,9 @@ pub fn clear_runs(portals: &[[f64; 6]], ways: &[(Vec<[f64; 2]>, Vec<usize>)], li
                         if !pairs.contains(&(q, o)) {
                             pairs.push((q, o));
                         }
+                        continue;
+                    }
+                    if cs.abs() >= cos_par && d >= tol - SIDE_M {
                         continue;
                     }
                     let at = arc[k] + tc * dist(c, e);
@@ -297,11 +303,15 @@ mod tests {
         let over = vec![[-6.0, -50.0], [-6.0, 50.0]];
         let (r, _) = way(&[own.clone(), over], &[4.0, 3.0], &[p]);
         assert!(r[0] >= 128.0, "{r:?}");
-        // the other carriageway, its edge on this one's: a street, then a tunnel's way out as well
-        let other = vec![[0.0, 7.0], [200.0, 7.0]];
+        // a frontage road, its edge a little over this one's
+        let side = vec![[0.0, 6.5], [200.0, 6.5]];
+        let (r, _) = way(&[own.clone(), side], &[4.0, 4.0], &[p]);
+        assert!(r[0] >= 128.0, "{r:?}");
+        // the other carriageway, half in this one: a street, then a tunnel's way out as well
+        let other = vec![[0.0, 5.0], [200.0, 5.0]];
         let (r, pairs) = way(&[own.clone(), other.clone()], &[4.0, 4.0], &[p]);
         assert!(r[0] == 0.0 && pairs.is_empty(), "{r:?}");
-        let (r, pairs) = way(&[own, other], &[4.0, 4.0], &[p, [0.0, 7.0, 1.0, 0.0, 4.0, 4.0]]);
+        let (r, pairs) = way(&[own, other], &[4.0, 4.0], &[p, [0.0, 5.0, 1.0, 0.0, 4.0, 4.0]]);
         assert!(r[0] >= 128.0 && r[1] >= 128.0 && pairs == [(0, 1), (1, 0)], "{r:?} {pairs:?}");
         let mut got = vec![Some(vec![6.5]), None];
         together(&mut got, &pairs);
