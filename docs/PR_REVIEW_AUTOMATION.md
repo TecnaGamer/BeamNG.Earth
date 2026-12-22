@@ -53,7 +53,12 @@ event policy under [One-time setup](#one-time-setup), neither workflow runs on a
   made a draft or changed) and before publishing (nothing is posted).
 - The comment's hidden first line holds a hash of the diff the model read. If the PR's diff is another one at publishing
   time, nothing is posted, even at the same commit: the base branch may have taken in part of the PR. That starts no new
-  run by itself (a push does): the run has a warning; apply a label.
+  run by itself (a push does): the run has a warning; apply a label. **Accepted limit:** this includes a base branch that
+  takes in a commit of the PR while a review waits to retry after HTTP 429 (the retry is still paid). If that happens
+  just after the last read of the diff, the review of the older diff is posted, without a warning; a label re-runs it.
+- GitHub lists at most 3,000 files of a PR. When the list is shorter than the PR's file count, the hash proves nothing:
+  such a PR never counts as already reviewed (every event or label is a paid review), and before publishing only the
+  listed files are compared. The comment counts the files not sent.
 - Already reviewed: an automatic run is skipped when the comment now on the PR is for that commit and the diff it has now,
   by either model (it never replaces a deep review of the same diff). A request is skipped, unless forced, only when the
   base branch and the model are the same too: Sonnet, then Opus, then Sonnet again on one commit is three paid reviews.

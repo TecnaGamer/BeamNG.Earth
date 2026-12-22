@@ -89,6 +89,8 @@ env:
   MARKER_PREFIX: "<!-- bnge-ai-review v2"
   # What a diff is. Its hash says which diff a review read: the same head can have another diff (a new base branch, or
   # one that took in part of the PR). The review job hashes what it sends; the gate and the post job compare.
+  # GitHub lists 3,000 files at most: with fewer listed than the PR has, an equal hash proves nothing. Such a review is
+  # stored as "partial-<hash>", which no run takes for "already reviewed"; publishing compares the listed part.
   DIFF_ID: "add // [] | map([.filename, .previous_filename, .status, .sha, .patch]) | sort"
   MAX_DIFF_BYTES: "200000"        # patches sent to the model, all files together, UTF-8 (~65-80k tokens)
   MAX_FILE_CHARS: "40000"         # one file's patch
@@ -235,7 +237,9 @@ jobs:
           if [ "$FORCE" != "true" ] && jq -e --arg id "$id" '(.[0].body // "") | startswith($id)' ours.json > /dev/null; then
             gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" > files.pages
             diff_id=$(jq -s "$DIFF_ID" files.pages | sha256sum | cut -c1-64)
-            if jq -e --arg d " diff=$diff_id -->" '.[0].body | split("\n")[0] | endswith($d)' ours.json > /dev/null; then stop already-reviewed; fi
+            listed=$(jq -s 'add // [] | length' files.pages)
+            if [ "$listed" -ge "$(jq '.changed_files' pr.json)" ] \
+               && jq -e --arg d " diff=$diff_id -->" '.[0].body | split("\n")[0] | endswith($d)' ours.json > /dev/null; then stop already-reviewed; fi
           fi
 
           out run true; out reason ok
@@ -353,6 +357,8 @@ jobs:
           ' files.json > packed.json
           jq -j '.out' packed.json > diff.txt
           total_files=$(jq '.changed_files' pr.json); sent_files=$(jq '.sent' packed.json); cut_files=$(jq '.cut' packed.json)
+          diff_id=$(jq -s "$DIFF_ID" files.pages | sha256sum | cut -c1-64)
+          [ "$(jq 'length' files.json)" -ge "$total_files" ] || diff_id="partial-$diff_id"
           # One environment string holds at most 128 KiB in the post job: never hand it more.
           omitted_b64=$(jq -c '.listed' packed.json | base64 -w0)
           if [ "${#omitted_b64}" -gt 100000 ]; then omitted_b64=$(printf '[]' | base64 -w0); fi
@@ -361,7 +367,7 @@ jobs:
             echo "cut_files=$cut_files"
             echo "total_files=$total_files"
             echo "omitted_b64=$omitted_b64"
-            echo "diff_id=$(jq -s "$DIFF_ID" files.pages | sha256sum | cut -c1-64)"
+            echo "diff_id=$diff_id"
           } >> "$GITHUB_OUTPUT"
           # Metadata (untrusted text too): title, author, branches, a capped body, the list of files not sent or cut.
           jq -r '"title: \(.title)\nauthor: \(.user.login)\nbase: \(.base.ref)\nhead: \(.head.label) \(.head.sha)\nfiles changed: \(.changed_files) (+\(.additions) -\(.deletions))"' pr.json > meta.txt
@@ -578,7 +584,7 @@ jobs:
             exit 0
           fi
 
-          [[ "${DIFF:-}" =~ ^[0-9a-f]{64}$ ]] || { echo "bad diff id"; exit 1; }
+          [[ "${DIFF:-}" =~ ^(partial-)?[0-9a-f]{64}$ ]] || { echo "bad diff id"; exit 1; }
 
           # The model's text is untrusted. It is shown LITERALLY: every line indented 4 spaces (an indented code
           # block: no markdown, HTML, images or links render), control, bidi, zero-width and tag characters shown as ?,
@@ -639,7 +645,7 @@ jobs:
           [ "$count" -le 1 ] || { echo "::error::$count review comments by our bot: not editing any (paid ${cents}c)"; exit 1; }
           cid=$(jq -r '.[0].id // empty' ours.json)
           # A request may have posted a review of this head and diff while this automatic run worked: keep that one.
-          if [ "$AUTO" = "true" ] && jq -e --arg id "$MARKER_PREFIX sha=$HEAD_SHA base=" --arg d " diff=$DIFF -->" \
+          if [ "$AUTO" = "true" ] && [[ "$DIFF" != partial-* ]] && jq -e --arg id "$MARKER_PREFIX sha=$HEAD_SHA base=" --arg d " diff=$DIFF -->" \
                '(.[0].body // "") | startswith($id) and (split("\n")[0] | endswith($d))' ours.json > /dev/null; then
             echo "not published: a review of ${HEAD_SHA:0:9} is already there (paid ${cents}c)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
           fi
@@ -651,7 +657,8 @@ jobs:
           # stale review is only not published. (Checks and write are separate requests: a push in between can still
           # slip through; the comment names its commit.)
           gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" > files.pages
-          if [ "$(jq -s "$DIFF_ID" files.pages | sha256sum | cut -c1-64)" != "$DIFF" ]; then
+          now_id=$(jq -s "$DIFF_ID" files.pages | sha256sum | cut -c1-64)   # on its own: a jq failure must fail the job
+          if [ "$now_id" != "${DIFF#partial-}" ]; then
             echo "review of ${HEAD_SHA:0:9} not published: the PR's diff is not the one reviewed (paid ${cents}c)" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "::warning::no AI review posted for PR #$PR (the diff changed); if no new run follows, apply a label"
             exit 0
