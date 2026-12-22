@@ -1580,60 +1580,36 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     where the photo is not snow-white turns LOOSE scree (the Stelvio Pass's summit in late summer: the snow layer's
     white blur where the orthophoto has grey-brown gravel, the user's reports #40 / #44, 2026-10-17)."""
     path = os.path.join(out_dir, ter_name)
-    with open(path, "rb") as f:
-        data = bytearray(f.read())
-    n = struct.unpack_from("<I", data, 1)[0]
-    off = 5 + 2 * n * n
-    lay = np.frombuffer(bytes(data[off:off + n * n]), np.uint8).reshape(n, n)       # row 0 = south
-    # the .ter's layer indices are into its own material list (write_ter: only the used ones): back to MATERIALS
-    o = off + n * n + 4
-    names = []
-    for _ in range(struct.unpack_from("<I", data, off + n * n)[0]):
-        names.append(bytes(data[o + 1:o + 1 + data[o]]).decode())
-        o += 1 + data[o]
-    order = [m for m, _ in MATERIALS]
-    glob = [order.index(m) if m in order else DIRT for m in names]
-    to_glob = np.full(256, heightmap.TER_HOLE, np.uint8)
-    to_glob[:len(glob)] = glob
-    to_local = np.full(256, heightmap.TER_HOLE, np.uint8)
-    for li, gi in enumerate(glob):
-        to_local[gi] = li
-    lay = to_glob[lay]
-    lawn = lay == LAWN
-    snow = lay == SNOW
-    if not lawn.any() and not snow.any():
+    data, _, off, lay, to_local = _read_ter(path)
+    changes = _surface_kernel().surface_photo(lay, to_local, rgb, (LAWN, DIRT, SNOW, LOOSE), heightmap.TER_HOLE,
+                                              (LAWN_GREEN, SNOW_BRIGHT, SNOW_GREY))
+    return _write_changes(out_dir, path, mask_names_, data, off, lay, changes)
+
+
+def _surface_kernel():
+    fast.require(703, "terrain photo and snow layers")
+    if getattr(fast._ef, "SURFACE_PHOTO_ABI", None) != 1:
+        raise fast.NativeMissing("Terrain photos need SURFACE_PHOTO_ABI 1, rebuild with python3 tools/build_native.py")
+    return fast._ef
+
+
+def _write_changes(out_dir, path, mask_names_, data, off, lay, changes):
+    """Publish the terrain first, then only the requested masks in the kernel's order."""
+    if changes is None:
         return 0
-    px = rgb.shape[0]
-    rows = np.clip(((n - 1 - np.arange(n)) + 0.5) * px / n, 0, px - 1).astype(np.int64)
-    cols = np.clip((np.arange(n) + 0.5) * px / n, 0, px - 1).astype(np.int64)
-    c = rgb.astype(np.int32)[rows[:, None], cols[None, :]]
-    exg = 2 * c[:, :, 1] - c[:, :, 0] - c[:, :, 2]
-    green = exg > LAWN_GREEN
-    white = (c.mean(2) >= SNOW_BRIGHT) & (c.max(2) - c.min(2) <= SNOW_GREY)
-    bare = lawn & ~green
-    scree = snow & ~white
-    if to_local[DIRT] == heightmap.TER_HOLE:
-        bare[:] = False
-    if to_local[LOOSE] == heightmap.TER_HOLE:
-        scree[:] = False
-    k = int(bare.sum() + scree.sum())
-    if not k:
-        return 0
-    lay = lay.copy()
-    lay[bare] = DIRT
-    lay[scree] = LOOSE
-    data[off:off + n * n] = to_local[lay].tobytes()
+    count, local, masks = changes
+    data[off:off + lay.size] = local
     tmp = staging.tmp_for(path)
     with open(tmp, "wb") as f:
         f.write(data)
     staging.replace(tmp, path)
     north = lay[::-1]
-    for i in (LAWN, DIRT, SNOW, LOOSE):
+    for i in masks:
         p = os.path.join(out_dir, mask_names_[i])
         tmp = staging.tmp_for(p)
-        Image.fromarray(np.where(north == i, 255, 0).astype(np.uint8), "L").save(tmp, format="PNG", compress_level=1)
+        Image.fromarray(fast._ef.block_mask(north, i), "L").save(tmp, format="PNG", compress_level=1)
         staging.replace(tmp, p)
-    return k
+    return count
 
 
 # Winter (snowcover.py, BNE_WINTER): a block's samples under deep snow (depth bin D3, 5 cm, and up; full cover) take
@@ -1652,7 +1628,7 @@ def _read_ter(path):
         data = bytearray(f.read())
     n = struct.unpack_from("<I", data, 1)[0]
     off = 5 + 2 * n * n
-    lay = np.frombuffer(bytes(data[off:off + n * n]), np.uint8).reshape(n, n)
+    lay = np.frombuffer(memoryview(data)[off:off + n * n], np.uint8).reshape(n, n)
     o = off + n * n + 4
     names = []
     for _ in range(struct.unpack_from("<I", data, off + n * n)[0]):
@@ -1685,38 +1661,10 @@ def snow_layers(out_dir, ter_name, mask_names_, look, x0, y0, square):
     it (write_ter's winter listing). Patches the .ter and the masks in place, atomically, as photo_lawns. Returns the
     number of samples changed."""
     path = os.path.join(out_dir, ter_name)
-    data, n, off, lay, to_local = _read_ter(path)
-    if to_local[SNOW] == heightmap.TER_HOLE:
-        return 0
-    land = np.isin(lay, SNOW_FROM)
-    if not land.any():
-        return 0
-    k = np.arange(0, n, SNOW_STEP)
-    cx, cy = np.meshgrid(x0 + (k + 0.5) * square, y0 + (k + 0.5) * square)
-    cov, dep = look.sample(np.ascontiguousarray(cx.ravel()), np.ascontiguousarray(cy.ravel()))
-    deep = ((np.asarray(dep) >= SNOW_DEPTH_BIN) & (np.asarray(cov) >= SNOW_COVER)).reshape(len(k), len(k))
-    if not deep.any():
-        return 0
-    deep = np.repeat(np.repeat(deep, SNOW_STEP, 0), SNOW_STEP, 1)[:n, :n]
-    change = deep & land
-    m = int(change.sum())
-    if not m:
-        return 0
-    before = set(np.unique(lay[change]).tolist())
-    lay = lay.copy()
-    lay[change] = SNOW
-    data[off:off + n * n] = to_local[lay].tobytes()
-    tmp = staging.tmp_for(path)
-    with open(tmp, "wb") as f:
-        f.write(data)
-    staging.replace(tmp, path)
-    north = lay[::-1]
-    for i in sorted(before | {SNOW}):
-        p = os.path.join(out_dir, mask_names_[i])
-        tmp = staging.tmp_for(p)
-        Image.fromarray(np.where(north == i, 255, 0).astype(np.uint8), "L").save(tmp, format="PNG", compress_level=1)
-        staging.replace(tmp, p)
-    return m
+    data, _, off, lay, to_local = _read_ter(path)
+    changes = _surface_kernel().surface_snow(lay, to_local, look, (x0, y0, square), SNOW_STEP,
+                                             (SNOW, heightmap.TER_HOLE), SNOW_FROM, (SNOW_COVER, SNOW_DEPTH_BIN))
+    return _write_changes(out_dir, path, mask_names_, data, off, lay, changes)
 
 
 def used_materials(idx):
