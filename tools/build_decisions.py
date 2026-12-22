@@ -1060,11 +1060,12 @@ def write_atomic(path, body):
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, path)
-    fd = os.open(d, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    if os.name == "posix":         # (Windows refuses to open a folder for fsync)
+        fd = os.open(d, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def _commit():
@@ -1287,6 +1288,8 @@ def _cs(c):
 
 
 def _fsync_dir(d):
+    if os.name == "nt":         # (Windows refuses to open a folder for fsync)
+        return
     fd = os.open(d, os.O_RDONLY)
     try:
         os.fsync(fd)

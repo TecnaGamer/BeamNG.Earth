@@ -844,7 +844,7 @@ class ArchiveNamespaceTest(unittest.TestCase):
     def test_default_path_unchanged(self):
         with self.ns(()):
             rz = roadz.RoadZ(self.tmp, None)
-            src = "lidar" if roads.LIDAR_GAPS_ON else "lidar-nogaps"
+            src = "lidar"
             self.assertEqual(rz._path("lidar", self.key),
                              os.path.join(rz.lidar_root(), "iso1", src, "14", "1", "2.npz"),
                              "namespace (): as before under the salt's folder (tq557 iso-F)")
@@ -863,7 +863,7 @@ class ArchiveNamespaceTest(unittest.TestCase):
     def test_files_of_before_the_salt_not_read(self):
         """tq557 iso-F (Codex r7 P1-2): a cell's lidar answer where e65e78b81 kept it (namespace (): <dem>/<src>/...,
         no salt folder) is never read: measured again; the file stays."""
-        src = "lidar" if roads.LIDAR_GAPS_ON else "lidar-nogaps"
+        src = "lidar"
         with self.ns(()):
             rz = self.provider("old")
             rz.lines("lidar", self.key)
@@ -906,7 +906,7 @@ class ArchiveNamespaceTest(unittest.TestCase):
         archive-on run, nor the other way."""
         import dedom
         m = self.mock
-        tail = "" if roads.LIDAR_GAPS_ON else "-nogaps"
+        tail = ""
         src = "dedecks-b7" + tail
         seen, on = ("decseen", self.revisit.DEC_EPOCH), ("dec", self.revisit.DEC_EPOCH)
         with m.patch.object(roadz, "DE_ON", True), m.patch.object(dedom, "service_at", lambda la, lo: "nrw"), \

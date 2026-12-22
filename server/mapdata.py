@@ -1737,8 +1737,16 @@ class MapData:
             # decoded again after STAND_IN_S; the file is there, the read is not refused for want of its tags)
             tags, ways, geometry, src = {}, [], (lambda need: {}), "none"
             deferred = True
-        if joinwit.ON:          # (the builder's witness, tq557: what this join reads, before osmtags.join changes it)
-            self._osm_witness(key, tags, ways, geometry, src, ident, deferred)
+        if joinwit.ON:          # (the builder's witness, tq557: the cell's slice digest, before osmtags.join changes it)
+            # (the fork reads past the bounds for the join (_osm_extent): the witness is the cell's own-bounds slice
+            # that decisions.slice_digest and the client check hash; the neighbours' tags are their cells' slices)
+            try:
+                wt, ww, wg, ws = self._osm_read(key, "demand")
+            except DEFERRED:
+                wt, ww, wg, ws, wdeferred = {}, [], (lambda need: {}), "none", True
+            else:
+                wdeferred = False
+            self._osm_witness(key, wt, ww, wg, ws, ident, deferred or wdeferred)
         n0 = len(f)
         # (as _build joined them before roads 10: busways first, "osm-busway-..." sorting before "osm-raceway-...", as
         # mapgeom.concat requires; a way with no highway tag a raceway; then the tags, then the one-way ends)

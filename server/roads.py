@@ -1180,7 +1180,7 @@ def _tag_flat(feats):
     if got is None:
         import fast
         fast.require(169, "tag_level_ranges")
-        ll = np.asarray(feats.lonlat, np.float64)
+        ll = np.asarray(feats.lonlat, np.float64).reshape(-1, 2)     # (an empty layer: (0,) as the other kernels)
         got = feats.__dict__["_tag_flat"] = fast._ef.tag_level_ranges(
             len(feats), *_tag_rule_rows(feats.rules.get("flags"), "flags"),
             *_tag_rule_rows(feats.rules.get("level"), "level"), *_src_way_rows(feats.rules.get("src_ways")),
