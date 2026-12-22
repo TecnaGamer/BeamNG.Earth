@@ -21,6 +21,7 @@ use earth_transport::{Options, StartError};
 use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
     elevation::mirror,
+    map_store::Store,
     world::{first_pool::Pool, revision::Session, Description, World},
 };
 use std::{
@@ -193,6 +194,32 @@ fn snow_greeting(winter: &str, snow: &str) -> Option<serde_json::Value> {
     Some(info)
 }
 
+fn roads(
+    cache: &Path,
+    live: bool,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> io::Result<Option<(String, Store)>> {
+    let Some(release) = get("BNGE_ROAD_RELEASE") else {
+        return Ok(None);
+    };
+    if release.is_empty()
+        || get("BNGE_L0_ROADS").is_some_and(|v| v == "0")
+        || get("BNGE_PROVISIONAL").is_some_and(|v| v == "0")
+    {
+        return Ok(None);
+    }
+    if live || get("BNGE_PINNED_DEM").is_none() {
+        return Err(invalid(
+            "BNGE_ROAD_RELEASE requires --offline with BNGE_PINNED_DEM",
+        ));
+    }
+    let release = release
+        .into_string()
+        .map_err(|_| invalid("BNGE_ROAD_RELEASE"))?;
+    let store = Store::open(&cache.join("mapdata/raw"), &release).map_err(|e| invalid(&e))?;
+    Ok(Some((release, store)))
+}
+
 pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     let surface = text(plan, "--surface")? == "on" && env::var_os("BNGE_PINNED_DEM").is_some();
     let slopes = surface && env::var("BNGE_SLOPE_ONLY").as_deref() == Ok("1");
@@ -211,6 +238,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         return Err(invalid("--cache-dir"));
     };
     let root = layout::Layout::resolve(cache, |key| env::var_os(key))?;
+    let roads = roads(cache, live, |k| env::var_os(k))?;
     let Some(Value::Path(profile)) = plan.get("--user-dir") else {
         return Err(invalid("--user-dir"));
     };
@@ -253,6 +281,16 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
             (budget.caches.map_mb.max(8) as usize / 8)
                 .min(files::PATH_LIMIT / Session::COVER_PATHS),
         )
+    } else {
+        workers
+    };
+    // Each active provisional grading job can retain one 8 MiB map
+    // batch and (when enabled) one 8 MiB cover sampler. Limit concurrency
+    // further by the exact double-precision height grid per worker.
+    let workers = if roads.is_some() {
+        let grid_mib = (u64::from(block).pow(2)).div_ceil(131072) as usize;
+        let mib = 8 + 8 * usize::from(cover_enabled) + grid_mib;
+        workers.min((budget.caches.map_mb.max(0) as usize / mib).max(1))
     } else {
         workers
     };
@@ -301,7 +339,8 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     }
     let mut tiles = budget.caches.dem_tiles.max(0) as usize;
     let window_mib = mirror::terrain::WINDOW_MIB;
-    let reuse = !painted
+    let reuse = roads.is_none()
+        && !painted
         && tiles >= window_mib + 8 * (workers + ground)
         && env::var_os("BNGE_TERRAIN_REUSE").is_none_or(|v| v != "0");
     if reuse {
@@ -345,12 +384,18 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
             );
         }
     }
+    if roads.is_some() {
+        attribution.push_str(" | © OpenStreetMap contributors, Overture Maps Foundation. ODbL. © OpenStreetMap contributors. Available under the Open Database License. Data from TomTom. https://docs.overturemaps.org/attribution/");
+    }
     let info = Description {
         session: sid.clone(),
         version: version.to_owned(),
         app_version: version.to_owned(),
         privacy_region: "neutral".into(),
-        release: String::new(),
+        release: roads
+            .as_ref()
+            .map(|(release, _)| release.clone())
+            .unwrap_or_default(),
         far_format: text(plan, "--far-format")?.to_owned(),
         near_visual: "terrain".into(),
         attribution,
@@ -364,6 +409,9 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         extra,
     };
     let mut session = Session::new(&dir)?;
+    if let Some((_, store)) = roads {
+        session = session.with_roads(store);
+    }
     if painted {
         let fold = !matches!(
             env::var("BNE_LAYER_FOLD")
@@ -527,6 +575,33 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
 mod weather_mode_tests {
     use super::*;
     use earth_world::startup::Settings;
+    #[test]
+    fn road_release_is_explicit_pinned_and_local() {
+        let root = std::env::temp_dir().join(format!("earth-launch-roads-{}", std::process::id()));
+        let options = |live, release: Option<&str>, pinned: bool, enabled: bool| {
+            roads(&root, live, |key| match key {
+                "BNGE_ROAD_RELEASE" => release.map(Into::into),
+                "BNGE_PINNED_DEM" => pinned.then(|| "dem".into()),
+                "BNGE_L0_ROADS" if !enabled => Some("0".into()),
+                _ => None,
+            })
+        };
+        assert!(options(false, None, true, true).unwrap().is_none());
+        assert!(options(false, Some("test"), false, false)
+            .unwrap()
+            .is_none());
+        assert!(options(false, Some("test"), true, true).is_err());
+        fs::create_dir_all(root.join("mapdata/raw/overture-pmtiles/test")).unwrap();
+        assert!(options(true, Some("test"), true, true).is_err());
+        assert!(options(false, Some("test"), false, true).is_err());
+        assert!(options(false, Some("../test"), true, true).is_err());
+        assert_eq!(
+            options(false, Some("test"), true, true).unwrap().unwrap().0,
+            "test"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     #[cfg(feature = "snowpack-reader")]
     fn local_pack_names_preserve_case_and_reject_remote_versions() {

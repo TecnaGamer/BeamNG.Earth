@@ -168,39 +168,60 @@ impl First {
         let result = (|| {
             // Never queue concurrent drivers behind a cache lock. A busy
             // window is just a miss. Release it before writing game files.
-            let (block, indices) = if let Some(paint) = &session.paint {
-                let (block, indices) = cache
-                    .surface_block(
-                        &self.anchor,
-                        self.target.center(),
-                        self.square,
-                        self.size,
-                        &cancel,
-                        paint,
-                    )
+            let base = || -> Result<_, Error> {
+                let (block, indices) = if let Some(paint) = &session.paint {
+                    let (block, indices) = cache
+                        .surface_block(
+                            &self.anchor,
+                            self.target.center(),
+                            self.square,
+                            self.size,
+                            &cancel,
+                            paint,
+                        )
+                        .map_err(Error::Elevation)?;
+                    (block, Some(indices))
+                } else {
+                    let block = match reuse.and_then(|slot| slot.try_lock().ok()) {
+                        Some(mut window) => cache.sliding_block(
+                            &self.anchor,
+                            self.target.center(),
+                            self.square,
+                            self.size,
+                            &cancel,
+                            &mut window,
+                        ),
+                        None => cache.raw_block(
+                            &self.anchor,
+                            self.target.center(),
+                            self.square,
+                            self.size,
+                            &cancel,
+                        ),
+                    }
                     .map_err(Error::Elevation)?;
-                (block, Some(indices))
-            } else {
-                let block = match reuse.and_then(|slot| slot.try_lock().ok()) {
-                    Some(mut window) => cache.sliding_block(
-                        &self.anchor,
-                        self.target.center(),
-                        self.square,
-                        self.size,
-                        &cancel,
-                        &mut window,
-                    ),
-                    None => cache.raw_block(
-                        &self.anchor,
-                        self.target.center(),
-                        self.square,
-                        self.size,
-                        &cancel,
-                    ),
-                }
-                .map_err(Error::Elevation)?;
-                (block, None)
+                    (block, None)
+                };
+                Ok((block, indices))
             };
+            #[cfg(feature = "map-tiles")]
+            let (block, indices) = if let Some(store) = &session.roads {
+                cache
+                    .road_block(
+                        &self.anchor,
+                        self.target.center(),
+                        self.square,
+                        self.size,
+                        &cancel,
+                        session.paint.as_ref(),
+                        store,
+                    )
+                    .map_err(Error::Elevation)?
+            } else {
+                base()?
+            };
+            #[cfg(not(feature = "map-tiles"))]
+            let (block, indices) = base()?;
             let surface = indices.as_deref().map(|indices| Surface {
                 indices,
                 holes: None,

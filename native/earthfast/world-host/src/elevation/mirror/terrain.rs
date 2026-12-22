@@ -1,5 +1,7 @@
 //! Stream the survey and a raw physics block from a pinned processed cache.
 //! Each grid is projected once. A miss invalidates the entire job.
+#[cfg(feature = "map-tiles")]
+mod roads;
 use super::local::{Body, Files};
 use crate::world::revision::Paint;
 use earth_world::terrain::{
@@ -223,15 +225,25 @@ impl Cache<'_> {
         Ok(block)
     }
 
-    fn generate(
+    fn pass<'a>(&'a self, cancel: &'a (dyn Fn() -> bool + Sync)) -> Pass<'a> {
+        Pass {
+            sources: None,
+            root: self.root,
+            now: self.now,
+            indices: Mutex::default(),
+            slots: (0..self.budget_mib).map(|_| OnceLock::new()).collect(),
+            cancel,
+        }
+    }
+
+    fn prepare(
         &self,
         anchor: &Anchor,
         center: (f64, f64),
         square: f64,
         size: usize,
-        cancel: impl Fn() -> bool + Sync,
-        projection: Projection<'_>,
-    ) -> Result<Block, Error> {
+        cancel: &(impl Fn() -> bool + Sync),
+    ) -> Result<f64, Error> {
         if self.budget_mib == 0
             || !self.now.is_finite()
             || !(2..=2048).contains(&size)
@@ -244,23 +256,26 @@ impl Cache<'_> {
         if cancel() {
             return Err(Error::Cancelled);
         }
-        let pass = || Pass {
-            sources: None,
-            root: self.root,
-            now: self.now,
-            indices: Mutex::default(),
-            slots: (0..self.budget_mib).map(|_| OnceLock::new()).collect(),
-            cancel: &cancel,
-        };
-        let q = {
-            // Only the winning worker allocates survey slots. Drop all
-            // survey pixels before admitting the first fine-resolution tile.
-            let survey = OnceLock::new();
-            anchor.quantum(
-                || Tiles::with_provider(10, survey.get_or_init(pass)),
-                &cancel,
-            )?
-        };
+        // Only the winning worker allocates survey slots. Drop all
+        // survey pixels before admitting the first fine-resolution tile.
+        let survey = OnceLock::new();
+        anchor.quantum(
+            || Tiles::with_provider(10, survey.get_or_init(|| self.pass(cancel))),
+            cancel,
+        )
+    }
+
+    fn generate(
+        &self,
+        anchor: &Anchor,
+        center: (f64, f64),
+        square: f64,
+        size: usize,
+        cancel: impl Fn() -> bool + Sync,
+        projection: Projection<'_>,
+    ) -> Result<Block, Error> {
+        let q = self.prepare(anchor, center, square, size, &cancel)?;
+        let pass = || self.pass(&cancel);
         let zoom = anchor.zooms().levels[0];
         let fresh = || {
             Tiles::with_provider(zoom, &pass())?.block(

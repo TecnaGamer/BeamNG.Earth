@@ -60,6 +60,8 @@ pub struct Session {
     prefix: String,
     next: AtomicU64,
     pub(super) paint: Option<Paint>,
+    #[cfg(feature = "map-tiles")]
+    pub(super) roads: Option<crate::map_store::Store>,
     pub(super) deep_snow: bool,
 }
 
@@ -101,8 +103,18 @@ impl Session {
             prefix: format!("/temp/beamngEarth/{sid}/"),
             next: AtomicU64::new(0),
             paint: None,
+            #[cfg(feature = "map-tiles")]
+            roads: None,
             deep_snow: false,
         })
+    }
+
+    /// Read cached transportation tiles for provisional blocks only.
+    /// The caller pins the release and supplies Overture credits in hello.
+    #[cfg(feature = "map-tiles")]
+    pub fn with_roads(mut self, store: crate::map_store::Store) -> Self {
+        self.roads = Some(store);
+        self
     }
 
     /// Limit this session to the no-WorldCover path, without imagery,
