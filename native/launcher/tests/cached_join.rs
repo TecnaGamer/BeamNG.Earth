@@ -1,0 +1,351 @@
+//! Exercise the opt-in native process over loopback, with a prepared elevation
+//! mirror and no game or remote providers.
+#![cfg(feature = "cached-world")]
+#![cfg(any(target_os = "linux", windows))]
+
+use earth_transport::frame;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    env, fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture() -> Scratch {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = env::temp_dir().join(format!("earth-join-{}-{nonce}-{id}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let scratch = Scratch(root);
+    fs::create_dir(scratch.0.join("game")).unwrap();
+    fs::create_dir(scratch.0.join("cache")).unwrap();
+    let tile = earth_float_cache::pack(&vec![1500.; 512 * 512], 1).unwrap();
+    for zoom in [10, 13, 14] {
+        let mid = 1 << (zoom - 1);
+        for x in [mid - 1, mid] {
+            let dir = scratch.0.join(format!("dem/{zoom}/{x}"));
+            fs::create_dir_all(&dir).unwrap();
+            for y in [mid - 1, mid] {
+                fs::write(dir.join(format!("{y}.f32z")), &tile).unwrap();
+            }
+        }
+    }
+    scratch
+}
+
+struct Server(Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        // Reap the process even if a handshake or a file assertion panics.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn launch(root: &Path) -> (Server, u16, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_earth-launcher"));
+    cmd.current_dir(root)
+        .env_clear()
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .env("LOCALAPPDATA", root)
+        .env("BNGE_PINNED_DEM", root.join("dem"))
+        .env("BNE_DEM_ZOOM", "14")
+        .env("BNE_TELEMETRY", "off")
+        .args([
+            "--server",
+            "--port",
+            "0",
+            "--offline",
+            "--imagery",
+            "off",
+            "--surface",
+            "off",
+            "--airports",
+            "off",
+            "--near-visual",
+            "terrain",
+            "--cells",
+            "32",
+            "--block",
+            "2048",
+            "--user-dir",
+        ])
+        .arg(root.join("game"))
+        .arg("--cache-dir")
+        .arg(root.join("cache"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    #[cfg(windows)]
+    cmd.env("SystemRoot", env::var_os("SystemRoot").unwrap());
+    let mut server = Server(cmd.spawn().unwrap());
+    let stdout = server.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    // Continue draining the pipe after readiness so logging cannot block exit.
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some((_, rest)) = line.split_once("earthd listening on 127.0.0.1:") {
+                let _ = tx.send(rest.to_owned());
+            }
+        }
+    });
+    let ready = rx
+        .recv_timeout(TIMEOUT)
+        .expect("no loopback readiness line");
+    let (port, rest) = ready.split_once(" session ").unwrap();
+    let (sid, _) = rest.split_once(" -> ").unwrap();
+    assert!(!sid.is_empty() && sid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    (server, port.parse().unwrap(), sid.to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn request_stop(child: &Child) {
+    let pid = i32::try_from(child.id()).unwrap();
+    // SAFETY: the unreaped child retains this positive PID until wait.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+}
+
+#[cfg(windows)]
+fn request_stop(child: &Child) {
+    type Handle = *mut std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> Handle;
+        fn SetEvent(event: Handle) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+    let name: Vec<_> = format!(r"Local\BeamNGEarth-stop-{}", child.id())
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: name is a live, NUL-terminated UTF-16 buffer. Signal only the
+    // checked EVENT_MODIFY_STATE handle and close it exactly once.
+    unsafe {
+        let event = OpenEventW(0x0002, 0, name.as_ptr());
+        assert!(!event.is_null());
+        let sent = SetEvent(event);
+        assert_ne!(CloseHandle(event), 0);
+        assert_ne!(sent, 0);
+    }
+}
+
+fn connect(port: u16) -> TcpStream {
+    let s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), TIMEOUT).unwrap();
+    s.set_read_timeout(Some(TIMEOUT)).unwrap();
+    s.set_write_timeout(Some(TIMEOUT)).unwrap();
+    s
+}
+
+fn send(s: &mut TcpStream, msg: Value) {
+    s.write_all(&frame::frame(&serde_json::to_vec(&msg).unwrap()))
+        .unwrap();
+}
+
+fn receive(s: &mut TcpStream, kind: &str) -> Value {
+    let msg: Value = serde_json::from_slice(&frame::read_frame(s).unwrap().unwrap()).unwrap();
+    assert_eq!(msg["type"], kind, "{msg}");
+    msg
+}
+
+fn hello(s: &mut TcpStream, sid: &str) -> String {
+    send(
+        s,
+        json!({"type":"hello","protocol":4,"format":3,"streamLease":1,"terrainFiles":1,
+            "geoTiles":17,"roadGeo":1,"turbineGeo":1}),
+    );
+    let msg = receive(s, "hello");
+    assert_eq!(msg["sessionId"], sid);
+    assert_eq!(msg["streamLease"], 1);
+    assert_eq!(msg["terrainFiles"], 1);
+    assert_eq!(msg["format"], 3);
+    assert_eq!(msg["nearVisual"], "terrain");
+    assert_eq!(msg["apiCaps"], json!([]));
+    assert!(msg.get("turbineGeo").is_none());
+    assert_eq!(msg["blockSize"], 2048);
+    let token = msg["leaseId"].as_str().unwrap();
+    assert_eq!(token.len(), 32);
+    token.to_owned()
+}
+
+#[test]
+fn offline_first_join_publishes_and_releases_a_ticketed_revision() {
+    let root = fixture();
+    let (mut server, port, sid) = launch(&root.0);
+    let dir = root.0.join("game/temp/beamngEarth").join(&sid);
+    let marker = dir.join(".earthd-session");
+    assert!(marker.is_file());
+    let mut player = connect(port);
+    let lease = hello(&mut player, &sid);
+    send(
+        &mut player,
+        json!({"type":"prepare_anchor","requestId":7,"lat":0.0,"lon":0.0}),
+    );
+    let progress = receive(&mut player, "anchor_progress");
+    assert_eq!(progress["requestId"], 7);
+    assert_eq!(progress["stage"], "preparing");
+
+    let mut other = connect(port);
+    let second_lease = hello(&mut other, &sid);
+    assert_ne!(second_lease, lease);
+    let ready = receive(&mut player, "anchor_ready");
+    assert_eq!(ready["requestId"], 7);
+    assert_eq!(ready["anchorId"], 1);
+    assert_eq!(ready["provisional"], true);
+    assert_eq!(ready["groundZ"], 1500.);
+    let terrain = &ready["terrain"];
+    assert_eq!(terrain["terrainTicket"], 1);
+    assert_eq!(terrain["size"], 2048);
+    assert_eq!(terrain["squareSize"], 1.);
+    assert_eq!(terrain["zBase"], 1488.);
+    assert_eq!(terrain["q"], 1. / 1024.);
+    let stem = format!("/temp/beamngEarth/{sid}/hm_1_0_0_0");
+    assert_eq!(terrain["heightmap"], format!("{stem}.png"));
+    assert_eq!(terrain["ter"], format!("{stem}.ter"));
+    let png = dir.join("hm_1_0_0_0.png");
+    let ter = dir.join("hm_1_0_0_0.ter");
+    assert!(fs::read(&png).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    {
+        let mut file = fs::File::open(&ter).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), 12_582_937);
+        let mut header = [0; 5];
+        file.read_exact(&mut header).unwrap();
+        assert_eq!(header, [9, 0, 8, 0, 0]);
+        // Dev 8c09ea1 on the same flat z10/z14 tiles. Curvature of
+        // the Earth lowers the corners by 16.5 cm in the local plane.
+        // Check all heights, holes and materials without a second grid.
+        let mut digest = Sha256::new();
+        digest.update(header);
+        std::io::copy(&mut file, &mut digest).unwrap();
+        assert_eq!(
+            format!("{:x}", digest.finalize()),
+            "6077ccafc6c43d3fa4fdfea363ec1f19fbbc1e7e8908f147784cffb67b0cde6a"
+        );
+    }
+
+    send(&mut player, json!({"type":"commit_anchor","anchorId":1}));
+    // Neither commit nor release has an acknowledgement. A subsequent hello
+    // on each connection establishes that its preceding requests ran.
+    assert_eq!(hello(&mut player, &sid), lease);
+    send(
+        &mut player,
+        json!({"type":"ground","id":15,"anchorId":1,"pts":[0,0,false,0]}),
+    );
+    let ground = receive(&mut player, "ground_result");
+    assert_eq!(ground["z"], json!([1500.0, false]));
+    // A missing tile must never produce a false, flat world. The
+    // original client's installed revision must survive the other failure.
+    send(
+        &mut other,
+        json!({"type":"prepare_anchor","requestId":12,"lat":49.,"lon":4.}),
+    );
+    assert_eq!(receive(&mut other, "anchor_progress")["requestId"], 12);
+    assert_eq!(receive(&mut other, "anchor_error")["requestId"], 12);
+    send(&mut other, json!({"type":"terrain_release","tickets":[1]}));
+    assert_eq!(hello(&mut other, &sid), second_lease);
+    assert!(png.is_file() && ter.is_file());
+    send(&mut player, json!({"type":"terrain_release","tickets":[1]}));
+    let start = Instant::now();
+    while png.try_exists().unwrap() || ter.try_exists().unwrap() {
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "ticket files retained"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(marker.is_file());
+    stop(&mut server);
+}
+
+fn stop(server: &mut Server) {
+    request_stop(&server.0);
+    let start = Instant::now();
+    while server.0.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < TIMEOUT, "server failed to drain");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(server.0.wait().unwrap().success());
+}
+
+#[test]
+fn refuse_incompatible_modes_before_opening_the_profile() {
+    let scratch = fixture();
+    let profile = scratch.0.join("unexpected");
+    let result = Command::new(env!("CARGO_BIN_EXE_earth-launcher"))
+        .env("BNGE_PINNED_DEM", scratch.0.join("dem"))
+        .args(["--server", "--port", "0", "--user-dir"])
+        .arg(&profile)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--offline"));
+    assert!(result.stdout.is_empty());
+    assert!(!profile.exists());
+}
+
+#[test]
+fn ridge_and_slopes_match_the_development_server_across_four_tiles() {
+    let root = fixture();
+    // Dev 8c09ea1, processed float mirror at z10 (survey) and z14 (block).
+    // Two slopes meet a 110 m ridge. Its edges exceed the local delta range.
+    for z in [10, 14] {
+        let mid = 1 << (z - 1);
+        for x in [mid - 1, mid] {
+            for y in [mid - 1, mid] {
+                let heights: Vec<f32> = (0..512 * 512)
+                    .map(|n: i32| {
+                        let i = (x - mid) * 512 + n % 512;
+                        let j = (y - mid) * 512 + n / 512;
+                        let ridge = if i.abs() < 10 { 110. } else { 0. };
+                        300. + 0.125 * i as f32 + 0.5 * j as f32 + ridge
+                    })
+                    .collect();
+                let tile = earth_float_cache::pack(&heights, 1).unwrap();
+                fs::write(root.0.join(format!("dem/{z}/{x}/{y}.f32z")), tile).unwrap();
+            }
+        }
+    }
+    let (mut server, port, sid) = launch(&root.0);
+    let mut player = connect(port);
+    hello(&mut player, &sid);
+    send(
+        &mut player,
+        json!({"type":"prepare_anchor","requestId":1,"lat":0.,"lon":0.}),
+    );
+    receive(&mut player, "anchor_progress");
+    let ready = receive(&mut player, "anchor_ready");
+    assert_eq!(ready["groundZ"], 409.688);
+    assert_eq!(ready["terrain"]["zBase"], 152.);
+    assert_eq!(ready["terrain"]["q"], 1. / 128.);
+    let path = root
+        .0
+        .join(format!("game/temp/beamngEarth/{sid}/hm_1_0_0_0.ter"));
+    let mut digest = Sha256::new();
+    std::io::copy(&mut fs::File::open(path).unwrap(), &mut digest).unwrap();
+    assert_eq!(
+        format!("{:x}", digest.finalize()),
+        "6511e33225e69373421962a1a782642298ed5bfe08bdb0f7df070a15975b46dd"
+    );
+    stop(&mut server);
+}
