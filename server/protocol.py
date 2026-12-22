@@ -133,6 +133,13 @@ class Decoder:
         return out
 
 
+def _stream_kernel():
+    fast.require(703, "host stream state")
+    if getattr(ef, "HOST_STREAM_ABI", None) != 1:
+        raise fast.NativeMissing(f"host stream state needs HOST_STREAM_ABI 1: {fast.REBUILD}")
+    return ef
+
+
 class _HostTransport:
     """The part of asyncio's transport earthd uses (get_write_buffer_size, abort), over a HostStream's wire."""
 
@@ -170,28 +177,24 @@ class HostStream:
     def __init__(self, wire, loop):
         self._wire = wire
         self._loop = loop
-        self._frames = collections.deque()
-        self._ended = False
-        self._end_exc = None            # raised once the frames before it are read (a protocol error)
-        self._os_exc = None             # raised at once, by reads and drain (asyncio's reader.set_exception)
+        self._state = _stream_kernel().HostStreamState()
         self._read_waiter = None
         self._drain_waiters = []
         self._peer = tuple(wire.peer())
         self.transport = _HostTransport(self)
 
+    @property
+    def _frames(self):
+        """Diagnostic snapshot of the frames still waiting for the handler."""
+        return collections.deque(self._state.frames())
+
     # -- fed by HostServer (on the loop)
     def _feed_frame(self, data):
-        self._frames.append(data)
+        self._state.frame(data)
         self._wake_reader()
 
     def _feed_end(self, end):
-        self._ended = True
-        if end is not None:
-            errno_, text, is_protocol = end
-            if is_protocol:
-                self._end_exc = ProtocolError(text)
-            else:
-                self._os_exc = OSError(errno_, text) if errno_ is not None else ConnectionResetError(text)
+        self._state.finish(end, ProtocolError)
         self._wake_reader()
         self._wake_drain()
 
@@ -209,20 +212,9 @@ class HostStream:
     async def next_message(self):
         """The next message (decode_payload), or None at EOF; ProtocolError / OSError as read_message raises them."""
         while True:
-            if self._os_exc is not None:
-                raise self._os_exc
-            if self._frames:
-                data = self._frames.popleft()
-                # (consumed: the host's reader goes on once at most 64 KiB is left unconsumed, as asyncio's
-                # StreamReader resumes reading; it stops past 128 KiB)
-                self._wire.consumed(len(data) + HEADER.size)
-                return decode_payload(data)
-            if self._ended:
-                if self._end_exc is not None:
-                    raise self._end_exc
-                return None
-            if self._read_waiter is not None:
-                raise RuntimeError("next_message() called while another coroutine is already waiting for a message")
+            data = self._state.read(self._wire, self._read_waiter is not None)
+            if data is not NotImplemented:
+                return None if data is None else decode_payload(data)
             self._read_waiter = self._loop.create_future()
             try:
                 await self._read_waiter
@@ -234,14 +226,11 @@ class HostStream:
         self._wire.write(data if type(data) is bytes else bytes(data))
 
     async def drain(self):
-        if self._os_exc is not None:
-            raise self._os_exc
-        if self._wire.is_closing():
+        if self._state.start_drain(self._wire):
             await asyncio.sleep(0)
-        if self._wire.lost():
-            raise ConnectionResetError("Connection lost")
-        # (as asyncio's: once waiting, the queue drained or the connection gone both end the wait without an error)
-        while self._wire.drain_wait():
+        first = True
+        while self._state.drain_wait(self._wire, first):
+            first = False
             fut = self._loop.create_future()
             self._drain_waiters.append(fut)
             try:
@@ -260,7 +249,7 @@ class HostStream:
         self._wake_drain()
 
     async def wait_closed(self):
-        while not (self._ended and self._wire.lost()):
+        while not self._state.closed(self._wire):
             await asyncio.sleep(0.01)
 
     def get_extra_info(self, name, default=None):
@@ -279,6 +268,7 @@ class HostServer:
 
         import fast
         fast.require(HOST_VERSION, "the game connection in Rust (BNGE_HOST=on)")
+        _stream_kernel()
         import earthfast
         self._handler, self._loop = handler, loop
         self._streams = {}
@@ -308,26 +298,7 @@ class HostServer:
         self._wake_tr, _ = await self._loop.connect_accepted_socket(_Wake, self._wake)
 
     def _on_wake(self):
-        items = self._host.take()
-        if not items:
-            return
-        self.batches += 1
-        streams = self._streams
-        for cid, kind, value in items:
-            if kind == 1:
-                s = streams.get(cid)
-                if s is not None:
-                    s._feed_frame(value)
-            elif kind == 0:
-                self._accept(cid, value)
-            elif kind == 2:
-                s = streams.get(cid)
-                if s is not None:
-                    s._feed_end(value)
-            else:
-                s = streams.get(cid)
-                if s is not None:
-                    s._wake_drain()
+        ef.host_dispatch(self, self._host.take())
 
     def _accept(self, cid, wire):
         s = HostStream(wire, self._loop)
@@ -403,15 +374,7 @@ class HostServer:
     def summary(self):
         """The host line since the last one (earthd's net_log, once a minute), or None without traffic:
         "host: 1,204 frames in (0.3 MB), 3,880 out (412.0 MB); loop wait p50 1 ms, p99 38 ms, max 7,512 ms"."""
-        st = self._host.stats(True)
-        if not st["frames_in"] and not st["frames_out"]:
-            return None
-        line = (f"host: {st['frames_in']:,} frames in ({st['bytes_in'] / 1e6:.1f} MB), {st['frames_out']:,} out "
-                f"({st['bytes_out'] / 1e6:.1f} MB); loop wait p50 {st['wait_p50_ms']:,.0f} ms, "
-                f"p99 {st['wait_p99_ms']:,.0f} ms, max {st['wait_max_ms']:,.0f} ms")
-        if st.get("merged"):
-            line += f"; {st['merged']:,} poses merged"
-        return line
+        return ef.host_summary(self._host.stats(True))
 
     def shutdown(self):
         """Every thread of the host ended (connections aborted): before the interpreter finalizes."""

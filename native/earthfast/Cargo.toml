@@ -9,7 +9,13 @@ license = "MIT"
 name = "earthfast"
 crate-type = ["cdylib"]
 
+[workspace]
+members = ["transport"]
+default-members = [".", "transport"]
+exclude = ["vendor"]
+
 [dependencies]
+earth-transport = { path = "transport" }
 # The road surface + bridge rewrite (BNE_ROADSYS): the lane graph, profiles, partition, product and M0 audit kernels, a
 # crate of this repo (no dependencies of its own)
 roadsys = { path = "../roadsys" }
@@ -46,7 +52,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Overture's PMTiles (pmtiles.rs): gzip directories and tiles (flate2's pure-Rust miniz_oxide backend, MIT / Apache-2.0)
 # and the tiles' JSON-string properties (serde_json, MIT / Apache-2.0); both were in the lock file already (png, clarabel)
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-# raw_value (host/merge.rs, the pose merge: a pose's values kept as their raw text): adds the RawValue type only, no
+# raw_value (transport/src/merge.rs, the pose merge: a pose's values kept as their raw text): adds the RawValue type only, no
 # dependency, no change to how anything else parses; serde itself (already in the lock file through serde_json and
 # clarabel, 1.0.229) named directly for its Deserializer / MapAccess traits. 2026-11-16.
 serde_json = { version = "1", features = ["raw_value"] }

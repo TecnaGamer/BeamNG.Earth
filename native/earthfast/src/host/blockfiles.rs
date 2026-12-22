@@ -1,20 +1,13 @@
-//! Ownership of immutable terrain revision paths. A ticket covers one delivery, including repeat
-//! deliveries of the same revision. Eviction drops the cache's ownership; the last game to release
-//! a retired path hands it back to the file remover. All mutations happen on the server loop.
-use pyo3::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+//! Terrain revision ownership and the connection event adapters.
+mod core;
 
-type Centre = (i64, i64, i64);
-type Revisions = BTreeMap<Vec<String>, u64>;
+use self::core::Centre;
+use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList};
 
 #[pyclass(module = "earthfast")]
 #[derive(Default)]
-pub(super) struct BlockFiles {
-    next: u64,
-    legacy: BTreeMap<String, BTreeMap<Centre, Revisions>>,
-    leases: BTreeMap<String, BTreeMap<u64, Vec<String>>>,
-    paths: BTreeMap<String, (usize, bool)>, // outstanding deliveries, retired by server
-}
+struct BlockFiles(core::BlockFiles);
 
 #[pymethods]
 impl BlockFiles {
@@ -24,129 +17,139 @@ impl BlockFiles {
     }
 
     fn holds(&self, lease: &str) -> bool {
-        self.leases.contains_key(lease)
+        self.0.holds(lease)
     }
 
     fn hold(&mut self, lease: String, paths: Vec<String>) -> u64 {
-        self.next += 1;
-        for path in &paths {
-            self.paths.entry(path.clone()).or_default().0 += 1;
-        }
-        self.leases
-            .entry(lease)
-            .or_default()
-            .insert(self.next, paths);
-        self.next
+        self.0.hold(lease, paths)
     }
 
-    // Older games identify the centre they installed, but never confirm which repaint succeeded.
-    // Replays of the same delivery add no ownership. Retain every candidate at that centre.
     fn hold_legacy(&mut self, lease: String, centre: Centre, paths: Vec<String>) -> u64 {
-        if let Some(ticket) = self
-            .legacy
-            .get(&lease)
-            .and_then(|c| c.get(&centre))
-            .and_then(|r| r.get(&paths))
-        {
-            return *ticket;
-        }
-        let ticket = self.hold(lease.clone(), paths.clone());
-        self.legacy
-            .entry(lease)
-            .or_default()
-            .entry(centre)
-            .or_default()
-            .insert(paths, ticket);
-        ticket
+        self.0.hold_legacy(lease, centre, paths)
     }
 
-    // The game has moved on. Its pending follow and the first block of a future anchor can
-    // still be installed. During a staged swap the caller holds the rollback set until commit.
-    fn leave_legacy(
-        &mut self,
-        lease: &str,
-        current: Option<Centre>,
-        pending: Option<Centre>,
-    ) -> Vec<String> {
-        let Some(centres) = self.legacy.get_mut(lease) else {
-            return Vec::new();
-        };
-        let mut gone = Vec::new();
-        centres.retain(|centre, revisions| {
-            let keep =
-                current.is_some_and(|k| *centre == k || centre.0 > k.0 || Some(*centre) == pending);
-            if !keep {
-                gone.extend(revisions.values().copied());
-            }
-            keep
-        });
-        if centres.is_empty() {
-            self.legacy.remove(lease);
-        }
-        self.release(lease, gone)
+    fn leave_legacy(&mut self, lease: &str, current: Option<Centre>, pending: Option<Centre>) -> Vec<String> {
+        self.0.leave_legacy(lease, current, pending)
     }
 
     fn retire(&mut self, paths: Vec<String>) -> Vec<String> {
-        paths
-            .into_iter()
-            .filter(|path| {
-                if let Some(state) = self.paths.get_mut(path) {
-                    state.1 = true;
-                    false
-                } else {
-                    true
-                }
-            })
-            .collect()
+        self.0.retire(paths)
     }
 
     fn release(&mut self, lease: &str, tickets: Vec<u64>) -> Vec<String> {
-        let Some(deliveries) = self.leases.get_mut(lease) else {
-            return Vec::new();
-        };
-        let mut ready = Vec::new();
-        for ticket in tickets {
-            if let Some(paths) = deliveries.remove(&ticket) {
-                for path in paths {
-                    let state = self.paths.get_mut(&path).unwrap();
-                    state.0 -= 1;
-                    if state.0 == 0 {
-                        let retired = state.1;
-                        self.paths.remove(&path);
-                        if retired {
-                            ready.push(path);
-                        }
-                    }
-                }
-            }
-        }
-        if deliveries.is_empty() {
-            self.leases.remove(lease);
-        }
-        ready
+        self.0.release(lease, tickets)
     }
 
-    // The old transport has closed. Only the deliveries in the game's snapshot survived it.
     fn resume(&mut self, lease: &str, held: Vec<u64>) -> Vec<String> {
-        let mut keep: BTreeSet<_> = held.into_iter().collect();
-        if let Some(centres) = self.legacy.get(lease) {
-            for revisions in centres.values() {
-                keep.extend(revisions.values().copied());
-            }
-        }
-        let expired = self
-            .leases
-            .get(lease)
-            .into_iter()
-            .flat_map(|m| m.keys())
-            .filter(|ticket| !keep.contains(ticket))
-            .copied()
-            .collect();
-        self.release(lease, expired)
+        self.0.resume(lease, held)
     }
 
     fn close(&mut self, lease: &str) -> Vec<String> {
-        self.legacy.remove(lease);
-        self.resume(lease, Vec::new())
+        self.0.close(lease)
     }
+}
+
+type Obj<'py> = Bound<'py, PyAny>;
+
+/// Lua encodes an empty array as either [] or {}. Validate the whole array
+/// before changing ownership. In particular, true must never release ticket 1.
+fn snapshot(value: Option<Obj<'_>>) -> Option<Vec<u64>> {
+    let value = value?;
+    if value.cast::<PyDict>().is_ok_and(|d| d.is_empty()) {
+        return Some(Vec::new());
+    }
+    let list = value.cast::<PyList>().ok()?;
+    let mut tickets = Vec::new();
+    for v in list {
+        if v.is_instance_of::<PyBool>() || !(v.is_instance_of::<PyInt>() || v.is_instance_of::<PyFloat>()) {
+            return None;
+        }
+        tickets.push(core::ticket(v.extract::<f64>().ok()?)?);
+    }
+    Some(tickets)
+}
+
+enum Action {
+    Resume(Vec<u64>),
+    Release(Vec<u64>),
+    Unload,
+    RefreshPin,
+}
+
+fn apply(conn: &Obj<'_>, lease: &Obj<'_>, action: Action) -> PyResult<()> {
+    let server = conn.getattr("s")?;
+    let files = server.getattr("block_files")?.cast_into::<BlockFiles>()?;
+    let token = lease.getattr("token")?.extract::<String>()?;
+    let ready = match action {
+        Action::Resume(held) => Some(files.try_borrow_mut()?.resume(&token, held)),
+        Action::Release(tickets) => Some(files.try_borrow_mut()?.release(&token, tickets)),
+        Action::Unload => {
+            conn.setattr("terrain_unloaded", true)?;
+            Some(files.try_borrow_mut()?.close(&token))
+        }
+        Action::RefreshPin => None,
+    };
+    // The remover calls BlockFiles.retire again. Never hold a borrow across it.
+    if let Some(paths) = ready {
+        server.call_method1("remove_revision_files", (paths,))?;
+    }
+    let pinned = files.try_borrow()?.holds(&token);
+    lease.setattr("terrain_pinned", pinned)
+}
+
+/// Only the first hello on a transport carries a complete surviving set.
+/// A fresh lease must not release deliveries belonging to a previous one.
+#[pyfunction]
+fn terrain_lease_hello(conn: &Obj<'_>, msg: &Bound<'_, PyDict>, lease_id: &Obj<'_>) -> PyResult<()> {
+    let enabled = msg
+        .get_item("terrainFiles")?
+        .map(|v| v.eq(1))
+        .transpose()?
+        .unwrap_or(false)
+        && conn.getattr("lease")?.getattr("resumable")?.is_truthy()?;
+    conn.setattr("terrain_files", enabled)?;
+    if enabled
+        && msg
+            .get_item("leaseId")?
+            .map(|v| v.eq(lease_id))
+            .transpose()?
+            .unwrap_or(false)
+    {
+        if let Some(held) = snapshot(msg.get_item("terrainHeld")?) {
+            apply(conn, &conn.getattr("lease")?, Action::Resume(held))?;
+        }
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn terrain_lease_release(conn: &Obj<'_>, msg: &Bound<'_, PyDict>) -> PyResult<()> {
+    if !conn
+        .getattr("terrain_files")
+        .is_ok_and(|v| v.is_truthy().unwrap_or(false))
+    {
+        return Ok(());
+    }
+    let lease = conn.getattr("lease")?;
+    if !lease.getattr("connection")?.is(conn) {
+        return Ok(());
+    }
+    let action = if msg
+        .get_item("unloaded")?
+        .is_some_and(|v| v.is(&PyBool::new(conn.py(), true)))
+    {
+        Action::Unload
+    } else if let Some(tickets) = snapshot(msg.get_item("tickets")?) {
+        Action::Release(tickets)
+    } else {
+        Action::RefreshPin
+    };
+    apply(conn, &lease, action)
+}
+
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<BlockFiles>()?;
+    m.add("TERRAIN_LEASE_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(terrain_lease_hello, m)?)?;
+    m.add_function(wrap_pyfunction!(terrain_lease_release, m)?)
 }
