@@ -488,7 +488,7 @@ pub fn roadsys_blend<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysSquare
 }
 
 /// (M3) The drawn depth (m) of the structure of map feature feats[i] under each point (square.rs sample_depth: the
-/// first square in the weights' order that holds it): NaN where none does; the full depth (2.2 m) where its segments
+/// least of the squares' weighing it, each fitted to the crossings on its own ground, fitdepth.rs): NaN where none does; the full depth (2.2 m) where its segments
 /// gave none.
 #[pyfunction]
 pub fn roadsys_deck_depth<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysSquare>>, pts: PyReadonlyArray2<'py, f64>,
@@ -503,7 +503,8 @@ pub fn roadsys_deck_depth<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysS
         let q = [p[[i, 0]], p[[i, 1]]];
         let tv = [t[[i, 0]], t[[i, 1]]];
         let tt = if tv[0] == 0.0 && tv[1] == 0.0 { None } else { Some(tv) };
-        roadsys::square::weights(q).iter().find_map(|(k, _w)| m.get(k).and_then(|s| s.sample_depth(q, tt, &feats[i]))).unwrap_or(f64::NAN)
+        roadsys::square::weights(q).iter().filter_map(|(k, _w)| m.get(k).and_then(|s| s.sample_depth(q, tt, &feats[i])))
+            .fold(f64::NAN, |a, v| if v < a || a.is_nan() { v } else { a })
     }).collect();
     Ok(PyArray1::from_vec(py, out))
 }

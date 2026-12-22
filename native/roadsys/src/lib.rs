@@ -15,6 +15,7 @@ pub mod check;
 pub mod deck;
 pub mod derive;
 pub mod endmatch;
+pub mod fitdepth;
 pub mod geom;
 pub mod handover;
 pub mod io;
