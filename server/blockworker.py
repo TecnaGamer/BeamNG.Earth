@@ -3601,14 +3601,17 @@ def _seat_tops(gx, gy, frame, end_box, features):
     la, lo = geotiles.centre(gx, gy)
     country = navgraph.country_at(getattr(st.airports, "db", None), la, lo,
                                   getattr(st, "regional_poles", "off") != "off")
-    zoom = demmod.zoom_for(la, 1.25, demmod.FINE_ZOOM)
-    elev = deckseat.tile_elev(tile.frame, st.dem.sample, zoom, _frame_grader(tile.frame), ground)
-    bridges = _bridges(None, tile.frame, elev)
     x0, y0, x1, y1 = end_box
-    la, lo, h = frame.enu_to_geodetic(np.array([x0, x1, x1, x0]), np.array([y0, y0, y1, y1]), 0.)
-    x, y, _ = tile.frame.geodetic_to_enu(la, lo, h)
+    lat, lon, h = frame.enu_to_geodetic(np.array([x0, x1, x1, x0]), np.array([y0, y0, y1, y1]), 0.)
+    x, y, _ = tile.frame.geodetic_to_enu(lat, lon, h)
     local = (float(x.min()), float(y.min()), float(x.max()), float(y.max()))
-    return roadsys.deck_tops(tile.frame, tile.box, bridges, country, local, features)
+
+    def make(layers):
+        zoom = demmod.zoom_for(la, 1.25, demmod.FINE_ZOOM)
+        elev = deckseat.tile_elev(tile.frame, st.dem.sample, zoom, _frame_grader(tile.frame), ground)
+        return roadsys.deck_tops(tile.frame, tile.box, _bridges(None, tile.frame, elev), country, local, features, layers)
+
+    return roadsys.deck_tops_kept((int(gx), int(gy), local, tuple(features), country), _roads_cell, make)
 
 
 def _seat_for(frame, cell_fn, tunnels, elev, box, q):
