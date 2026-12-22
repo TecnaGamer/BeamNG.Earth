@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fast
@@ -172,6 +173,32 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertIsInstance(got[-1], protocol.ProtocolError, data)
                 self.assertTrue(str(got[-1]).startswith(want), (str(got[-1]), want))
+
+    async def test_interleaved_host_batch_keeps_credits_and_terminal_order(self):
+        credits = []
+        wire = SimpleNamespace(peer=lambda: ("loopback", 0), consumed=credits.append)
+        a, b = (protocol.HostStream(wire, self.loop) for _ in range(2))
+        pending = asyncio.create_task(a.next_message())
+        await asyncio.sleep(0)
+        with self.assertRaisesRegex(RuntimeError, "another coroutine"):
+            await a.next_message()
+        data = [protocol.encode({"type": "test", "index": i})[4:] for i in range(5)]
+        events = [(1, 1, data[0]), (1, 1, data[1]), (2, 1, data[2]), (1, 1, data[3]), (1, 1, data[4]),
+                  (3, 1, b"unknown"), (1, 2, (None, "short", True)), (2, 2, (None, "reset", False))]
+        server = protocol.HostServer.__new__(protocol.HostServer)
+        server._host = SimpleNamespace(take=lambda: events)
+        server._streams = {1: a, 2: b}
+        server.batches = 0
+        server._on_wake()
+        self.assertEqual((await asyncio.wait_for(pending, 2))["index"], 0)
+        self.assertEqual([(await a.next_message())["index"] for _ in range(3)], [1, 3, 4])
+        with self.assertRaisesRegex(protocol.ProtocolError, "short"):
+            await a.next_message()
+        with self.assertRaisesRegex(ConnectionResetError, "reset"):
+            await b.next_message()
+        with self.assertRaisesRegex(ConnectionResetError, "reset"):
+            await b.drain()
+        self.assertEqual(credits, [len(data[i]) + 4 for i in (0, 1, 3, 4)])
 
     async def test_peer_reset_raises_connection_reset(self):
         got = []

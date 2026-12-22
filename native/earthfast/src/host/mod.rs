@@ -20,6 +20,7 @@ mod blockfiles;
 mod credits;
 mod shapes;
 mod staging;
+mod stream;
 mod restore;
 mod restore_tiles;
 mod renewal;
@@ -675,6 +676,7 @@ fn host_read_recording<'py>(py: Python<'py>, path: std::path::PathBuf) -> PyResu
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Host>()?;
     m.add_class::<Wire>()?;
+    stream::register(m)?;
     m.add_function(wrap_pyfunction!(host_hold_gil, m)?)?;
     m.add_function(wrap_pyfunction!(host_read_recording, m)?)?;
     // phase 2a: pyjson, the PyJob executor, the messages made in Rust
