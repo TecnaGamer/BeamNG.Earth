@@ -1475,6 +1475,34 @@ class SwitchTest(unittest.TestCase):
             return seen
         return asyncio.run(go())
 
+    def test_non_string_types_are_not_road_settings(self):
+        import earthd
+        c = earthd.Connection.__new__(earthd.Connection)
+        c.lease = object()
+        for name in (None, [], {}, 1, False):
+            c.dispatch({"type": name})
+
+    def test_junctions_invalidate_roads_signs_and_navigation_once(self):
+        import asyncio
+        from unittest.mock import Mock, patch
+        import earthd
+        s, _ = self.server()
+        s.dej_on = False
+
+        async def go():
+            c = earthd.Connection(s, None, _Writer())
+            c.roads, c.nav, c.signs = Mock(), Mock(), Mock()
+            previous = c.roads
+            with patch.object(earthd, "road_tracker") as tracker:
+                for on in (False, True, True):
+                    c.dispatch({"type": "german_junctions", "on": on})
+                previous.close.assert_called_once_with()
+                tracker.assert_called_once_with(c)
+                self.assertIs(c.roads, tracker.return_value)
+                c.signs.refresh.assert_called_once_with()
+                c.nav.refresh.assert_called_once_with()
+        asyncio.run(go())
+
     def test_off_and_on(self):
         s, sur = self.server(gas_stations=True)
         ring = (np.array([40.0, 40.0, 40.001]), np.array([-80.0, -79.999, -80.0]))
