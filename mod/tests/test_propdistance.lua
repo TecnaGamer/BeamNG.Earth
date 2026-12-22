@@ -210,4 +210,46 @@ T.check(trees.GROUP_MAX_M.nz_shrub_north == nil and trees.capsNow.nz_shrub_north
   and trees.capsNow.shrub == 300, 'clear under far: the NZ caps gone from the registry and the scaled table')
 trees.setPropDistance('normal')
 
+do -- The band key still sums every cap, including duplicates, on or above each draw distance.
+  local function upvalue(fn, wanted)
+    for i = 1, 60 do
+      local name, value = debug.getupvalue(fn, i)
+      if not name then break end
+      if name == wanted then return value end
+    end
+  end
+  -- The hedge update wraps the original tree pass in updateRows.
+  local update = upvalue(trees.update, 'updateRows') or trees.update
+  local band = assert(upvalue(update, 'groupBand'), 'groupBand missing from the tree pass')
+  local function equivalent()
+    local caps = trees.bandCapsNow()
+    local _, edges = distinct(caps)
+    edges[trees.CLUMP_M] = true
+    for edge in pairs(edges) do
+      for _, d in ipairs({edge - .0001, edge, edge + .0001}) do
+        local expected = d > trees.CLUMP_M and .5 or 0
+        for _, cap in ipairs(caps) do
+          if d > cap then break end
+          expected = expected + cap
+        end
+        if band(nil, d) ~= expected then return false end
+      end
+    end
+    return true
+  end
+  for i = 1, 311 do trees.GROUP_MAX_M['test_' .. i] = 450 end
+  T.check(equivalent(), 'duplicate caps: same band at, below and above every boundary')
+  trees.setPropDistance('far')
+  trees.GROUP_MAX_M.test_1 = 451
+  T.check(equivalent(), 'updated and scaled caps: unchanged band semantics')
+  trees.setPropDistance('normal')
+  for i = 1, 311 do trees.GROUP_MAX_M['test_' .. i] = nil end
+  T.check(equivalent(), 'fewer distinct caps: old sums discarded')
+  local registry = trees.GROUP_MAX_M
+  trees.GROUP_MAX_M = {}
+  T.check(equivalent(), 'no caps: only the clump boundary')
+  trees.GROUP_MAX_M = registry
+  T.check(equivalent(), 'restored caps')
+end
+
 T.done('test_propdistance')

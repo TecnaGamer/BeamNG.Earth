@@ -256,12 +256,17 @@ def living_ids(feats, frame, urban, widths, left_hand):
     return got
 
 
+# Ring directions keep only a few feature IDs. Retain more geotile frames than the full sign geometry.
+_RING_CELL_FRAMES = 16
+
+
 def cell_rings(feats, frame, urban, widths, left_hand, mph, rows):
     """{fid: way round} of the roundabout rings made of the roads of one map cell (islands.ring_directions: the same loops the
     road tiles and the graph see), kept on the cell. A ring whose roads are in two cells is not seen: every road is whole in
     each cell it crosses, so it is lost only when no cell holds all of it. (Asked per tile for the roads round it, it was 60 %
     of a tile's time, 2026-11-07.)"""
-    key = (frame.lat0, frame.lon0, urban, widths, bool(left_hand), bool(mph))
+    key = (frame.lat0, frame.lon0, getattr(frame, "h0", 0.), urban, widths, bool(left_hand), bool(mph),
+           feats.__dict__.get("_lanes_built"), getattr(feats, "_road_revision", 0))
     with _lock:
         memo = feats.__dict__.setdefault('_rsign_rings', {})
         got = memo.get(key)
@@ -269,7 +274,7 @@ def cell_rings(feats, frame, urban, widths, left_hand, mph, rows):
         roads_list = [(fid, types.SimpleNamespace(oneway=bool(r[2][1]), dir=int(r[2][1])), r[1], 0.0) for fid, r in rows.items()]
         got = dict(islands.ring_directions(roads_list, left_hand)) if roads_list else {}
         with _lock:
-            if len(memo) >= speedsigns.CELL_FRAMES:
+            if len(memo) >= _RING_CELL_FRAMES:
                 memo.pop(next(iter(memo)))
             memo[key] = got
     return got
@@ -399,7 +404,7 @@ def place(md, frame, box, context, left_hand, mph, sys_row):
     return roundabouts.drop_on_islands(got, list(rows.values()))      # (none on a roundabout's island, plan 038)
 
 
-def table(signs, z_ground, z_road, sys_row):
+def table(signs, z_ground, z_road, sys_row, *, plate_heights=None):
     """road_sign_mesh's rows of road_sign_place's, heights given: the signs of one pole stacked from the lowest up, the top one
     first in slot order, `gap_m` between them."""
     roles, systems, by_id = tables()
@@ -414,9 +419,11 @@ def table(signs, z_ground, z_road, sys_row):
         cell, role = by_id[sys_row.get("roles", {}).get(rule, rule)]
         cells.append((variants.get(role["id"], cell), role))
         width[k] = sizes[role["shape"]][int(row[5])]
+    # A localised panel can be taller than the corresponding atlas symbol.
+    heights = width if plate_heights is None else [width[k] if h is None else h for k, h in enumerate(plate_heights)]
     out = np.zeros((len(signs), 10))
     for k, row in enumerate(signs):
-        below = [width[j] + gap for j in range(len(signs)) if signs[j, 9] == row[9] and signs[j, 10] > row[10]]
+        below = [heights[j] + gap for j in range(len(signs)) if signs[j, 9] == row[9] and signs[j, 10] > row[10]]
         cell, role = cells[k]
         urban = row[8] != 0.0
         out[k] = (row[0], row[1], z_ground[k], z_road[k], row[2], row[3], cell, SHAPES[role["shape"]], width[k],
@@ -424,7 +431,7 @@ def table(signs, z_ground, z_road, sys_row):
     return np.ascontiguousarray(out)
 
 
-def build_tile(md, frame, tx, ty, elev, context, decks=(), left_hand=False, mph=True, country=None):
+def build_tile(md, frame, tx, ty, elev, context, decks=(), left_hand=False, mph=True, country=None, pl=None):
     """The mesh (signstream.write_tile's) of road tile (tx, ty)'s road signs, or None (none)."""
     sys_row = system(country)
     if sys_row is None:
@@ -442,8 +449,25 @@ def build_tile(md, frame, tx, ty, elev, context, decks=(), left_hand=False, mph=
     z = np.asarray(frame.geodetic_to_enu(la, lo, h)[2], np.float64).ravel()
     n = len(signs)
     roles = tables()[0]
-    p, t, uv, mi = fast._ef.road_sign_mesh(table(signs, z[:n], z[n:], sys_row), roles["cols"], roles["rows"],
+    localized = None
+    heights = None
+    if pl is not None:
+        import plstock
+        rules = tables()[1]["rules"]
+        codes = plstock.local_codes((plstock.ROLES.get(rules[int(row[4])]) for row in signs), la[:n], lo[:n])
+        heights = [plstock.plate_height(code, int(row[5])) if code else None
+                   for code, row in zip(codes, signs)]
+    native = table(signs, z[:n], z[n:], sys_row, plate_heights=heights)
+    if pl is not None:
+        native, localized = plstock.split(signs, native, codes, pl, box, stacked=True)
+        if not len(native):
+            return localized
+    p, t, uv, mi = fast._ef.road_sign_mesh(native, roles["cols"], roles["rows"],
                                            [float(box[0]), float(box[1]), 0.0])
     if not len(t):
         return None
-    return p, t, uv, ["bne_signs_" + sys_row["atlas"], METAL], mi
+    mesh = (p, t, uv, ["bne_signs_" + sys_row["atlas"], METAL], mi)
+    if localized is not None:
+        import dezones
+        return dezones._merged(mesh, localized)
+    return mesh

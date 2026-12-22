@@ -170,6 +170,7 @@ class ChoiceTest(unittest.TestCase):
         self.assertNotIn("BNE_ROADSIGNS", experimental.env_for({"version": 5, "roadSigns": False}))
         self.assertEqual(experimental.env_for({"version": 2, "expRoadBumps": True}), {**DEFAULT_ENV, "BNE_BUMPS": "1"},
                          "the new switches count in any version")
+        self.assertIn("roadSigns", experimental.chosen({"version": 5, "roadSigns": False, "expPlRoadSigns": True}))
         self.assertIn("BNE_NL_ROADSIGNS", experimental.env_for({"version": 4, "expNlRoadSigns": True}),
                       "Dutch road signs: road signs on by default now")
         self.assertNotIn("BNE_NL_ROADSIGNS",

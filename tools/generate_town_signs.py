@@ -31,7 +31,7 @@ POST_GAP = 0.02                                 # clear space between the plate'
 PLATES = {'be': (1.0, 0.33), 'lu': (1.74, 0.6), 'de': (0.9, 0.3), 'ch': (0.84, 0.28), 'it': (2.0, 0.7),
           'at': (0.9, 0.3), 'nl': (2.0, 0.7), 'es': (1.8, 0.6), 'pt': (1.6, 0.55), 'cz': (1.2, 0.4), 'sk': (1.0, 0.33),
           'hu': (1.6, 0.55), 'si': (1.0, 0.33), 'dk': (1.2, 0.4), 'se': (1.2, 0.4), 'fi': (1.0, 0.33),
-          'pl': (1.0, 0.33), 'ee': (1.0, 0.33), 'lv': (1.6, 0.55), 'lt': (1.6, 0.55), 'ro': (1.4, 0.48),
+          'pl': (2.4, 0.8), 'ee': (1.0, 0.33), 'lv': (1.6, 0.55), 'lt': (1.6, 0.55), 'ro': (1.4, 0.48),
           'bg': (1.2, 0.4), 'mk': (1.0, 0.33), 'rs': (1.4, 0.48), 'gr': (1.4, 0.48), 'hr': (1.2, 0.4), 'ba': (1.2, 0.4),
           'no': (1.4, 0.48), 'is': (1.0, 0.33), 'me': (1.2, 0.4), 'al': (1.4, 0.48), 'xk': (1.2, 0.4), 'md': (1.2, 0.4),
           'ad': (1.8, 0.6), 'li': (0.84, 0.28), 'sm': (2.0, 0.7), 'ua': (1.6, 0.55), 'by': (1.2, 0.4),
@@ -85,21 +85,32 @@ def drop_back_facing(m: kmh.Mesh, kind: str, start: int) -> None:
     m.tri[kind] = kept
 
 
-def build_town_body(lod: kmh.SignLod, plate_w: float = PLATE_W, post_x: float = POST_X) -> kmh.Mesh:
-    """The body, Z up, the face's side toward -Y: the plate's edges (neither its front nor its back: the entry face is
-    in front of it, the exit face behind it) and two capped posts behind that."""
+def build_town_body(lod: kmh.SignLod, plate_w: float = PLATE_W, post_x: float = POST_X,
+                    *, bottom_mount: bool = False) -> kmh.Mesh:
+    """Plate edges and two posts, Z up. The entry and exit faces are separate meshes."""
     m = kmh.Mesh(lod.segments)
     x, z0, z1 = plate_w / 2, PLATE_Z0, PLATE_Z0 + PLATE_H
+    # Close the edge between both name panels at +/- townentry.FACE_Y.
+    front, back = (-0.012, 0.012) if bottom_mount else (PLATE_Y_FRONT, PLATE_Y_BACK)
     start = len(m.tri['metal'])
-    m.box('metal', -x, x, PLATE_Y_FRONT, PLATE_Y_BACK, z0, z1)
+    m.box('metal', -x, x, front, back, z0, z1)
     kmh.drop_front_facing(m, 'metal', start)
     drop_back_facing(m, 'metal', start)
-    post_y = PLATE_Y_BACK + POST_GAP + POST_R
+    # E-17a/E-18a share a board. Rear posts would stand in front of the exit name.
+    post_y = 0.0 if bottom_mount else PLATE_Y_BACK + POST_GAP + POST_R
+    saddle = bottom_mount and lod.brackets
+    top = z0 if bottom_mount else SIGN_H
+    if saddle:
+        top -= 0.024
     for px in (-post_x, post_x):
-        m.cylinder('metal', (px, post_y), POST_R, 0.0, SIGN_H, 'z')
-        m.disc('metal', (px, post_y, SIGN_H), POST_R, (0, 0, 1), 'xy')
+        if saddle:
+            # A short steel saddle joins each post to the underside of the board.
+            m.box('metal', px - 0.08, px + 0.08, -0.036, 0.036, top, z0)
+        m.cylinder('metal', (px, post_y), POST_R, 0.0, top, 'z')
+        if not saddle:
+            m.disc('metal', (px, post_y, top), POST_R, (0, 0, 1), 'xy')
         m.disc('metal', (px, post_y, 0.0), POST_R, (0, 0, -1), 'xy')
-        if lod.brackets:            # a clamp across each post at the plate's top and foot
+        if lod.brackets and not bottom_mount:
             for zc in (z0 + 0.08, z1 - 0.08):
                 start = len(m.tri['metal'])
                 m.box('metal', px - POST_R - 0.004, px + POST_R + 0.004, CLAMP_Y0, post_y + POST_R + 0.006,
@@ -111,7 +122,7 @@ def build_town_body(lod: kmh.SignLod, plate_w: float = PLATE_W, post_x: float = 
 def write_body(suffix: str = '', plate_w: float = PLATE_W, post_x: float = POST_X) -> Path:
     name = BODY_NAME + (f'_{suffix}' if suffix else '')
     path = kmh.OUT / f'{name}.dae'
-    lods = [(lod, build_town_body(lod, plate_w, post_x)) for lod in kmh.SIGN_LODS]
+    lods = [(lod, build_town_body(lod, plate_w, post_x, bottom_mount=suffix == 'pl')) for lod in kmh.SIGN_LODS]
     path.write_text(kmh.dae_xml(name, None, lods), encoding='utf-8')
     return path
 

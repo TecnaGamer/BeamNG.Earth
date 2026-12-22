@@ -47,7 +47,7 @@
     <template v-for="item in rows" :key="item.id">
     <BngRow
       class="earth-row"
-      :vertical="item.type === 'text' || item.type === 'path' || item.type === 'contributors'"
+      :vertical="item.type === 'text' || item.type === 'path' || item.type === 'contributors' || item.type === 'mapillary'"
       @mouseenter="setHelp(item)"
       @focusin="setHelp(item)"
     >
@@ -69,6 +69,7 @@
         />
         <span v-if="item.consent && airPending" class="earth-value">{{ criticalText("settings.airTraffic.starting", "Starting...") }}</span>
       </div>
+      <MapillaryToken v-else-if="item.type === 'mapillary'" />
       <BngSlider
         v-else-if="item.type === 'float'"
         :min="item.min"
@@ -192,6 +193,7 @@ import {
   consentAsk, acceptConsent as acceptAirTraffic, cancelConsent, airPending,
 } from "./earthSettingsStore.js"
 import { CONTRIBUTORS } from "./contributors.js"
+import MapillaryToken from "./MapillaryToken.vue"
 import EarthAddons from "./EarthAddons.vue"
 
 const props = defineProps({

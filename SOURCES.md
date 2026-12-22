@@ -191,6 +191,12 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
   The file retains the source credits, snapshot hashes and calibrated 0.2-mile stations. It identifies
   the custom median treatments; placement uses the currently generated pavement.
 
+## Experimental Polish road signs
+
+The optional preparer expands the 53 bundled models to 364 using the [Commons artwork manifest](server/data/pl_signs/commons.json). The server uses a local [Mapillary class table](server/data/pl_signs/mapillary-classes.json) and can read verified labels from the player's profile. The SDK and sprite catalogues linked in [Credits](CREDITS.md#polish-road-signs) are developer references only.
+
+OpenStreetMap supplies bundled sign positions without a token. Mapillary downloads are off by default and require both a profile token and explicit consent. Recent observations from `graph.mapillary.com` supported by at least three distinct images can then fill gaps in OpenStreetMap. The four bundled Mapillary records serve only as an importer example. The server checks positions against the Polish national boundary from Geoportal. The optional sign preparer checks licence metadata at `commons.wikimedia.org` and retrieves the individually credited SVG originals from `upload.wikimedia.org`. [Sources and licences](server/data/pl_signs/NOTICE.md) · [Coverage and import](docs/POLISH_ROAD_SIGNS.md).
+
 ## Never contacted
 
 The server never asks OSM's vector tiles or Protomaps at runtime. Overpass is used only for category searches,

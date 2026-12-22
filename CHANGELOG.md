@@ -18,6 +18,9 @@ Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the 
 
 Not re-run for this release: the game itself is unchanged from 1.11.5 beta apart from one internal check tool, so the 1.11.5 beta checks (BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and tools/compat_check.py passed all 21 of its checks; driving not tested there yet; 0.40.6 last driven and tested with 1.11.4) are the latest we have.
 
+### Added
+- In Poland, **Experimental → Road signs** uses Polish designs and OpenStreetMap positions without a token. The game skips mapped signs whose road or direction is unclear and estimates missing signs from road data. [Plate sizes](docs/POLISH_ROAD_SIGNS.md#plate-sizes) share a single 256 px texture per design. Distant roadside models use simpler geometry with the same texture. Run `BeamNG.Earth.exe --prepare-pl-models` to expand the library from 53 to 364 designs or update earlier models. Mapillary is off by default, even with a previously saved token. To fill gaps with recent observations, enter a token, choose **Enable downloads** and restart the world server. You can [supply a verified sign code](docs/POLISH_ROAD_SIGNS.md#which-designs-can-appear) for an ambiguous detection. **World → Town signs** keeps the posts below both name panels and crosses out the name on exit. Not tested in game yet.
+
 ### Changed
 - Only an internal check tool changed (the one that plans a set of test places before a data update is switched on): it should now give the same answers on a first run as on a repeat run, so a fresh start should no longer report plans cut short. The game, your cached places and the data archive should be unaffected, so there should be no extra re-plan for this release; not tested in a game.
 

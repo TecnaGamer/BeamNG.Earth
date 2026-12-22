@@ -574,6 +574,74 @@ M.CATALOG.kantstolpe = { { '/levels/beamng_earth/art/shapes/beamngEarth/bne_kant
 M.GROUP_MAX_M.kantstolpe = 800
 M.CATALOG.giveway_b1 = { { '/levels/beamng_earth/art/shapes/beamngEarth/bne_giveway_b1', 2.30 } }   -- (Sweden's yellow give-way)
 M.GROUP_MAX_M.giveway_b1 = 300
+local PL_SIGNS = {
+  'pl_a_11', 'pl_a_11a', 'pl_a_12b', 'pl_a_12c', 'pl_a_14', 'pl_a_16', 'pl_a_17', 'pl_a_18b', 'pl_a_2', 'pl_a_24',
+  'pl_a_29', 'pl_a_3', 'pl_a_30', 'pl_a_4', 'pl_a_5', 'pl_a_6a', 'pl_a_7', 'pl_a_8', 'pl_b_1', 'pl_b_16_3_5m',
+  'pl_b_18_3_5t', 'pl_b_2', 'pl_b_20', 'pl_b_21', 'pl_b_22', 'pl_b_23', 'pl_b_25', 'pl_b_33_20', 'pl_b_33_30',
+  'pl_b_35', 'pl_b_42', 'pl_c_12', 'pl_c_16', 'pl_c_2', 'pl_c_9', 'pl_d_1', 'pl_d_15', 'pl_d_2', 'pl_d_3',
+  'pl_d_40', 'pl_d_41', 'pl_d_6', 'pl_d_6a', 'pl_d_6b', 'pl_b_33_50', 'pl_d_42', 'pl_d_43', 'pl_b_9', 'pl_f_12a',
+  'pl_a_1', 'pl_a_12a', 'pl_a_6b', 'pl_a_6c'
+}
+local pl = { enabled = true, cap = 450, inactive = 0 }
+for _, g in ipairs(PL_SIGNS) do
+  local folder = g == 'pl_c_9' and 'cc-by-sa-2.5/' or ''
+  M.CATALOG[g] = { { '/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/' .. folder .. g .. '_plate', 2.75 } }
+  M.GROUP_MAX_M[g] = pl.cap
+  M.ONE_SPELLING[g] = true
+end
+local roundaboutPost = 'pl_a_7_c_12'
+M.CATALOG[roundaboutPost] = { { '/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/' .. roundaboutPost .. '_plate', 3.6 } }
+M.GROUP_MAX_M[roundaboutPost] = pl.cap
+M.ONE_SPELLING[roundaboutPost] = true
+PL_SIGNS[#PL_SIGNS + 1] = roundaboutPost
+local plExtraDir = '/levels/beamng_earth/art/shapes/beamngEarth/pl_signs_extra/'
+-- An installed pack can contain hundreds of shapes. Read its names once when enabled, and
+-- check the two files for a shape only when a row (or the previous session) actually uses it.
+function pl.register()
+  if pl.pending or not (jsonReadFile and FS and FS.fileExists) then return end
+  pl.pending = {}
+  if not FS:fileExists(plExtraDir .. 'ready.json') then return end
+  local ok, ready = pcall(jsonReadFile, plExtraDir .. 'ready.json')
+  local groups = {}
+  if ok and type(ready) == 'table' then
+    for code, entry in pairs(ready) do
+      local g = type(entry) == 'table' and entry.group
+      if type(code) == 'string' and type(g) == 'string' and g:match('^pl_[a-z0-9_]+$')
+          and g == 'pl_' .. code:lower():gsub('[%.%-]', '_') and not M.CATALOG[g] and not pl.pending[g] then
+        groups[#groups + 1] = g
+        pl.pending[g] = true
+      end
+    end
+  end
+  table.sort(groups)
+  for _, g in ipairs(groups) do
+    PL_SIGNS[#PL_SIGNS + 1] = g
+    M.GROUP_MAX_M[g] = pl.cap
+    M.ONE_SPELLING[g] = true
+    -- If the previous setting was off, setGroupEnabled must also refresh tiles naming a new group.
+    if not pl.enabled then M.groupOff[g] = true end
+  end
+end
+local function catalogueEntry(g)
+  local list = M.CATALOG[g]
+  if list then return list end
+  if not (pl.enabled and pl.pending and pl.pending[g] and FS and FS.fileExists) then return end
+  pl.pending[g] = nil
+  if FS:fileExists(plExtraDir .. g .. '_plate.dae') and FS:fileExists(plExtraDir .. g .. '_face_256.dds') then
+    M.CATALOG[g] = { { plExtraDir .. g .. '_plate', 2.75 } }
+    return M.CATALOG[g]
+  end
+end
+-- Generated sign meshes also use these materials, even on tiles with no Forest sign rows.
+function pl.materials()
+  if pl.loaded or not (FS and FS.fileExists) then return end
+  pl.loaded = true
+  local base = '/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_signs.materials.json'
+  if FS:fileExists(base) then pcall(loadJsonMaterialsFile, base) end
+  if FS:fileExists(plExtraDir .. 'extra.materials.json') then
+    pcall(loadJsonMaterialsFile, plExtraDir .. 'extra.materials.json')
+  end
+end
 -- Sweden's signs (server sesigns.py, tools/build_median_props.py's SE_SIGNS): their shapes, heights and how far out they show.
 local SE_SIGNS = { se_f17 = 2.70, se_f17_400 = 2.78, se_f17_300 = 2.78, se_f17_200 = 2.78, se_f18_11 = 2.70, se_f18_12 = 2.70,
   se_f18_21 = 2.70, se_f2 = 3.50, se_c1 = 2.10, se_b3 = 2.60, se_e1 = 2.70, se_e2 = 2.70,
@@ -745,7 +813,7 @@ M.SEASON = { straw_n = { 7, 8, 9 }, straw_s = { 1, 2, 3 }, silage_n = { 5, 6, 7,
 -- below the tile cap.
 function M.isBarrier(g)
   return g ~= nil and (g:sub(1, 9) == 'guardrail' or g:sub(1, 6) == 'jersey' or g == 'cable' or g == 'kantstolpe'
-    or g:sub(1, 3) == 'se_' or g:sub(1, 3) == 'de_')      -- (a sign thinned away is a rule gone, not a tree fewer)
+    or g:sub(1, 3) == 'se_' or g:sub(1, 3) == 'de_' or g:sub(1, 3) == 'pl_')      -- (a sign thinned away is a rule gone, not a tree fewer)
 end
 
 -- the Vienna Convention's round km/h signs: their shapes and how far out they show (CATALOG, GROUP_MAX_M)
@@ -1018,6 +1086,21 @@ function M.setGroupEnabled(groups, on)
   return changed ~= nil
 end
 
+function M.setPolishSignsEnabled(on)
+  on = on == true
+  if on then
+    pl.register()
+    if ready then pl.materials() end
+  end
+  if pl.enabled ~= on then
+    -- Keep inactive groups out of the per-pass registry walk. bandSort retains their
+    -- contribution to the keys so the switch does not rescan unrelated nearby tiles.
+    pl.enabled, pl.inactive = on, on and 0 or #PL_SIGNS
+    for _, g in ipairs(PL_SIGNS) do M.GROUP_MAX_M[g] = on and pl.cap or nil end
+  end
+  return M.setGroupEnabled(PL_SIGNS, on)
+end
+
 -- Pure: the n-th pool Forest's name.
 -- (tests: .claude/devtools/floattrees.py reads the tiles' made items and their Forests' transforms)
 function M.debugTiles() return tiles end
@@ -1123,6 +1206,7 @@ local function setup()
     if not FS or FS:fileExists(p) then pcall(loadJsonMaterialsFile, p) end
   end
   pcall(loadJsonMaterialsFile, '/levels/beamng_earth/art/shapes/beamngEarth/golf_flag.materials.json')
+  if pl.enabled then pl.register(); pl.materials() end
   if FS and readFile and writeFile then
     local ok, made = pcall(staticSignal)
     if ok and made then M.CATALOG.signal[1][1] = M.STATIC_SIGNAL
@@ -1166,7 +1250,7 @@ end
 -- The variant of a group for an item of height h: those within 0.8 .. 1.25 of it (else 0.6 .. 1.6), picked by the
 -- item's rank; else the nearest. Returns shape, scale, the shape's height in the catalogue (m; M.isSapling).
 function M.pick(group, h, rank)
-  local list = M.CATALOG[group] or M.CATALOG.deciduous
+  local list = catalogueEntry(group) or M.CATALOG.deciduous
   if (clifftalus.enabled and clifftalus.isGroup(group)) then return clifftalus.pick(group, list, h, rank) end
   local cands = {}
   for _, range in ipairs({ { 0.8, 1.25 }, { 0.6, 1.6 } }) do      -- near its size first, then wider
@@ -1446,6 +1530,10 @@ function M.tileMaxCap(t)
   local names = t.groups or GROUPS
   for i = 1, #names do
     local c = caps[names[i]]
+    -- A tile can arrive before setup or while the optional catalogue is disabled.
+    if not c and (not pl.enabled or not pl.pending) and type(names[i]) == 'string' and names[i]:sub(1, 3) == 'pl_' then
+      c = pl.cap
+    end
     if c and c > mc then mc = c end
   end
   return mc
@@ -1694,7 +1782,7 @@ function M.tileHasGroup(t, g)
   return has
 end
 -- No row reads: true when tile t certainly holds no item of group g (its cached answer, or g is not among the tile's
--- group names: cached then). setGroupEnabled's refresh asks only this. Asking tileHasGroup there read every row of
+-- group names: cached then). Used for single-group switches. Asking tileHasGroup there read every row of
 -- every tile for each changed group inside the settings callback, in one frame: the server's name lists carry rock
 -- and desert_rock for tiles with neither (Rocks toggle: 1,000 tiles of 1,000 rows, two million reads). A tile it
 -- cannot rule out is flagged as dev flagged every tile, its rows left to the budgeted pass (Codex, tq506 S4 P2).
@@ -1711,12 +1799,23 @@ function M.tileLacksGroup(t, g)
 end
 function M.refresh(group)
   local multiple = type(group) == 'table'
+  -- A setting may change hundreds of sign groups. Scan each tile's names once, without
+  -- adding every absent group to every tile's cache or touching rows in this callback.
+  local changed
+  if multiple and #group > 1 then
+    changed = {}
+    for _, name in ipairs(group) do changed[name] = true end
+  end
   for _, t in pairs(tiles) do
     local matches = group == nil
-    if multiple then
-      for _, name in ipairs(group) do
-        if not M.tileLacksGroup(t, name) then matches = true; break end
+    if changed then
+      local names, known = t.groups or GROUPS, t.hasGroup
+      for i = 1, #names do
+        local name = names[i]
+        if changed[name] and (not known or known[name] ~= false) then matches = true; break end
       end
+    elseif multiple then
+      matches = group[1] and not M.tileLacksGroup(t, group[1])
     elseif group then
       matches = M.tileHasGroup(t, group)
     end
@@ -1737,17 +1836,31 @@ end
 -- (GROUP_MAX_M's caps, largest first, in bandCaps: made again at each pass, as the speed signs add their groups; a
 -- pairs() over its ~50 entries for each of 5,500 tiles was a third of a pass, 2026-11-02)
 local bandCaps = {}
+local bandEdges, bandSums = {}, { [0] = 0 }
 -- (the caps as pairs() gave them last time, unsorted: the same values in the same order make the same sorted list, so
 -- a pass whose caps did not change skips the sort: tq549, a sort with a comparator every pass for nothing)
 local bandSeen, bandSeenN = {}, -1
 local function capDesc(a, b) return a > b end
 local function bandSort(n, same)
-  if same and n == bandSeenN then return end
+  local total = n + pl.inactive
+  if same and n == bandSeenN and total == #bandCaps then return end
   for i = n + 1, #bandSeen do bandSeen[i] = nil end
   bandSeenN = n
   for i = 1, n do bandCaps[i] = bandSeen[i] end
-  for i = n + 1, #bandCaps do bandCaps[i] = nil end
+  for i = n + 1, total do bandCaps[i] = pl.cap end
+  for i = total + 1, #bandCaps do bandCaps[i] = nil end
   table.sort(bandCaps, capDesc)
+  -- A cap is a whole number of metres. Keep every contribution to the band value in
+  -- the original order, but only one lookup boundary per distinct draw distance.
+  local sum, count = 0, 0
+  for i = 1, total do
+    sum = sum + bandCaps[i]
+    if bandCaps[i] ~= bandCaps[i + 1] then
+      count = count + 1
+      bandEdges[count], bandSums[count] = bandCaps[i], sum
+    end
+  end
+  for i = count + 1, #bandEdges do bandEdges[i], bandSums[i] = nil, nil end
 end
 bandCapsUpdate = function()
   local n, same = 0, true
@@ -1804,13 +1917,12 @@ function M.setPropDistance(level)
 end
 groupBand = function(t, d)
   if bandCaps[1] == nil then bandCapsUpdate() end
-  local k = d > M.CLUMP_M and 0.5 or 0      -- (the far clumps' side: caps are whole metres)
-  for i = 1, #bandCaps do
-    local cap = bandCaps[i]
-    if d > cap then break end
-    k = k + cap
+  local lo, hi = 0, #bandEdges
+  while lo < hi do
+    local mid = math.floor((lo + hi + 1) / 2)
+    if d > bandEdges[mid] then hi = mid - 1 else lo = mid end
   end
-  return k
+  return bandSums[lo] + (d > M.CLUMP_M and 0.5 or 0)
 end
 
 -- Origin rebase (core.lua finishRebase): each shown tile's Forest takes the rebase's transform (p_new = R*p + t), so
@@ -1994,7 +2106,7 @@ local function warmShapes(player, limit, elapsed)
       for i = t.warmFrom or 1, t.n do
         if i % CHECK_ROWS == 0 and elapsed() > limit then t.warmFrom = i; return false end
         local g = names[f[(i - 1) * s + F_GROUP] + 1]
-        if g and M.CATALOG[g] and not M.groupOff[g] then
+        if g and not M.groupOff[g] and catalogueEntry(g) then
           local sh = shapeOf(t, i)
           if not everMade[sh] then
             if n >= M.WARM_PER_PASS or not warmItem(sh, player) then t.warmFrom = i; return false end
@@ -2029,11 +2141,17 @@ function M.saveShapes(force)
 end
 local catalogued = nil      -- shape (any spelling, unspelled) -> true for the CATALOG's
 local function inCatalog(sh)
+  local base = (sh:gsub('/%./', '/'):gsub('/%./', '/'):gsub('/%./', '/'))
+  local g = base:match('/(pl_[a-z0-9_]+)_plate$')
+  if g then
+    if not pl.enabled then return false end
+    local list = catalogueEntry(g)
+    return list and list[1][1] == base
+  end
   if not catalogued then
     catalogued = {}
     for _, list in pairs(M.CATALOG) do for _, e in ipairs(list) do catalogued[e[1]] = true end end
   end
-  local base = (sh:gsub('/%./', '/'):gsub('/%./', '/'):gsub('/%./', '/'))
   if catalogued[base] then return true end
   -- winter's bare copies while winter is on (baretrees.lua), the ones still there (the folder is the game build's)
   return M.bareMap ~= nil and base:sub(1, 31) == '/temp/beamngEarth/shapes/bare_v' and FS ~= nil
@@ -2465,7 +2583,7 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
               scanRules[g], scanRulePool[ruleCount] = rules, rules
               rules.cliff = clifftalus.enabled and clifftalus.isGroup(g)
               rules.cap = M.capsNow[g] or (rules.cliff and clifftalus.MAX_DISTANCE_M)
-              rules.barrier, rules.farOnly, rules.known = M.isBarrier(g), M.FAR_ONLY[g], M.CATALOG[g] ~= nil
+              rules.barrier, rules.farOnly, rules.known = M.isBarrier(g), M.FAR_ONLY[g], catalogueEntry(g) ~= nil
               rules.noCollide, rules.tree = M.NO_COLLIDE[g], M.TREE_GROUPS[g]
             end
             capped, isGuardrail, farOnly, isCliff, known, noCollide, isTree = rules.cap and capDist > rules.cap,
@@ -2654,6 +2772,7 @@ end
 
 -- Level end: the level deletes its objects itself.
 function M.reset()
+  pl.loaded = false
   tiles, tileList, tileAt, types, ready, pool, forestCount, pop = {}, {}, {}, {}, false, {}, 0, {}
   basePop, warmForestId = {}, nil
   everMade, everN, savedN = {}, 0, 0
@@ -2709,7 +2828,7 @@ function M.keepupMissing(px, py, r)
           if g and M.FAR_ONLY[g] then
             if dist <= M.CLUMP_M then rk = 2 end
           elseif f[b + F_SCALE] < 0 and dist > M.CLUMP_M then rk = 2 end
-          if g and (M.groupOff[g] or not M.CATALOG[g]) then rk = 2 end
+          if g and (M.groupOff[g] or not catalogueEntry(g)) then rk = 2 end
           if rk < want and g and (M.suppress or next(M.hiders)) and hidden(g, x, y, t.anchor, t, f[b + F_Z]) then rk = 2 end
           if rk < want then
             local wx, wy = x, y
