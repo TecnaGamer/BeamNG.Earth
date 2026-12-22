@@ -16,6 +16,7 @@ pub mod assembly;
 pub mod cachecols;
 pub mod columns;
 pub mod copies;
+pub mod dualpair;
 pub mod flowhome;
 pub mod countries;
 pub mod eustreets;
