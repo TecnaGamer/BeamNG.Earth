@@ -290,17 +290,26 @@ def block_params(u_min, u_max, q):
 def write_png(path, u, q=Q_DEFAULT):
     """Quantise on the global Q lattice and write the PNG atomically.
     Returns (Q, zBase, maxHeight, qgrid)."""
-    q, z_base, max_height = block_params(float(u.min()), float(u.max()), q)
+    return write_png_with_range(path, u, q)[:4]
+
+
+def write_png_with_range(path, u, q):
+    """Also return the sampled range for the block metadata without scanning the grid again."""
+    lo, hi = float(u.min()), float(u.max())
+    q, z_base, max_height = block_params(lo, hi, q)
     fast.require(564, "terrain height quantization")
     qgrid = fast._ef.block_quantize(np.asarray(u, np.float64), q, z_base)
-    img = Image.fromarray(np.ascontiguousarray(qgrid[::-1]))   # flip: row 0 = north (max gy)
+    # The native grid starts in the south. Pillow can read its rows from
+    # the end without a second, flipped 16-bit image in each worker.
+    h, w = qgrid.shape
+    img = Image.frombuffer("I;16", (w, h), np.ascontiguousarray(qgrid), "raw", "I;16", 0, -1)
     # Deflate level 1: 1.2 MB in 29 ms here, level 0 2.1 MB in 55 ms (1024², 2026-11-04). The game decodes it only
     # when it imports a block (an anchor's first, or when the .ter swap cannot be used: terrain.lua swap); level 0
     # imported ~7 ms faster (43 vs 50 ms) when every commit imported, now a few per session. The rest of the time it
     # was ~0.3 GB of SSD writes in a warm 8 min drive at 150 mph.
     with staging.staged_write(path) as tmp:
         img.save(tmp, format="PNG", compress_level=1)
-    return q, z_base, max_height, qgrid
+    return q, z_base, max_height, qgrid, lo, hi
 
 
 TER_VERSION = 9
@@ -350,11 +359,11 @@ def generate(frame, elev_fn, path, cx=0.0, cy=0.0, ground_at=(0.0, 0.0), q=Q_DEF
             keep["new_share"] = share       # (the share of samples computed: the rest from earlier blocks' chunks)
     if post is not None and keep is not None:
         u = post(u if chunks is None else u.copy(), keep)
-    q, z_base, max_height, qgrid = write_png(path, u, q)
+    q, z_base, max_height, qgrid, lo, hi = write_png_with_range(path, u, q)
     if keep is not None:
         keep["u"] = u
         keep["qgrid"] = qgrid
     gz = height_at(qgrid, z_base, max_height, cx, cy, *ground_at) if ground_at else None
     return {"heightmap": os.path.basename(path), "cx": cx, "cy": cy, "zBase": z_base, "maxHeight": max_height, "q": q,
             "groundZ": None if gz is None else round(gz, 3),
-            "minU": float(u.min()), "maxU": float(u.max())}
+            "minU": lo, "maxU": hi}
