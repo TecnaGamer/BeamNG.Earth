@@ -421,9 +421,9 @@ def tile_roads(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False,
 def _at_ring_edges(ground, rings):
     """tile_roads' ground parts, each cut back to the edge of the roundabout it ends on (GitHub #1562: a motorway
     ramp's mesh covered the ring's lanes up to their middle; earthfast roadshape::ringends). The rings themselves stay."""
-    if not rings:
-        return ground
     import fast
+    if not rings or not hasattr(fast._ef, "ring_ends"):     # (a kernel before it: the whole roads, as before)
+        return ground
     own = {fid for fid, _hw, _xy in rings}
     rxy = np.ascontiguousarray(np.concatenate([r[2] for r in rings]), np.float64)
     off = np.r_[0, np.cumsum([len(r[2]) for r in rings])].tolist()
