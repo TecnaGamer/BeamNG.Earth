@@ -10,6 +10,7 @@ name = "earthfast"
 crate-type = ["cdylib"]
 
 [dependencies]
+earth-ground-query = { path = "ground-query" }
 # The road surface + bridge rewrite (BNE_ROADSYS): the lane graph, profiles, partition, product and M0 audit kernels, a
 # crate of this repo (no dependencies of its own)
 roadsys = { path = "../roadsys" }
