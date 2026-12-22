@@ -53,6 +53,7 @@ import zipfile
 import numpy as np
 
 import bc7
+import fast
 import pacer
 import staging
 import terraincache
@@ -93,24 +94,26 @@ def key(sources):
     return f"{terraincache.xxh64(''.join(sources).encode()):016x}"
 
 
+def _plan_kernel():
+    fast.require(703, "terrain material planning")
+    if getattr(fast._ef, "TERRAIN_PLAN_ABI", None) != 1:
+        raise fast.NativeMissing("terrain material planning needs a rebuilt earthfast")
+    return fast._ef
+
+
+def _textures(fields):
+    return {k: v for k, v in fields.items() if k.endswith("Tex") and v}
+
+
 def slot_packs(fields, slot, px, what=""):
     """The colour and pack textures of one slot ('Detail', 'Macro', 'Base') of a material's fields, or [] when a
     texture field is missing (the game makes a default texture then, not a cache file)."""
-    b, ao, r, h, nm = (fields.get(f"{f}{slot}Tex") for f in ("baseColor", "ao", "roughness", "height", "normal"))
-    out = []
-    if b and ao:
-        out.append(Pack("color", (b, b, b, ao), px, slot == "Base", f"{what} {slot.lower()} colour"))
-    if r and h and nm:
-        out.append(Pack("pack", (r, h, nm, nm), px, False, f"{what} {slot.lower()} pack"))
-    return out
+    return [Pack(*args) for args in _plan_kernel().terrain_slot(_textures(fields), slot, px, what)]
 
 
 def base_map_for(path, n):
     """terrain.lua M.baseMapFor: a level flat base map's file at ground photo size n."""
-    m = re.match(r"^(.*/bngEarth_base_[A-Za-z]+)(?:_\d+)?\.png$", path or "")
-    if not m:
-        return path
-    return f"{m.group(1)}.png" if n == BASE_DEFAULT else f"{m.group(1)}_{n}.png"
+    return _plan_kernel().terrain_base_map(path, n, BASE_DEFAULT) if path else path
 
 
 def colour_tex(stem):
@@ -175,11 +178,6 @@ def lua_wet(text):
     return layers, steps
 
 
-def _lua_pattern_match(pat, name):
-    """A Lua pattern of terrain.lua's WET_LAYERS ('^' and plain characters) against a name."""
-    return name.startswith(pat[1:]) if pat.startswith("^") else pat in name
-
-
 def level_slot_px(materials):
     """{slot: px} of the level's TerrainMaterialTextureSet (detail / macro; the base slot follows the photo size)."""
     px = {"Detail": 1024, "Macro": 1024}
@@ -190,72 +188,39 @@ def level_slot_px(materials):
     return px
 
 
-def wanted(materials, lua_text=None, base_sizes=BASE_SIZES):
-    """{key: Pack} of every packed texture our ground materials can list: materials = the level's
-    main.materials.json (dict), lua_text = terrain.lua's source (its fallback and runtime-made looks), the base slot
-    at each of base_sizes."""
+def _plan(materials, lua_text, base_sizes, active_px, wet_only=False):
+    """Visit the Lua tables once and share pack keys between dry and wet looks."""
     px = level_slot_px(materials)
-    out = {}
-
-    def add(packs):
-        for p in packs:
-            out.setdefault(p.key, p)
-    level = {n: v for n, v in materials.items() if isinstance(v, dict) and v.get("class") == "TerrainMaterial"}
-    for name, f in sorted(level.items()):
-        for slot in ("Detail", "Macro"):
-            add(slot_packs(f, slot, px[slot], name))
-            stock = with_stock_colour(f)
-            if stock is not None:
-                add(slot_packs(stock, slot, px[slot], name + " stock colour"))
-        for n in base_sizes:
-            add(slot_packs({k: base_map_for(v, n) if k.endswith("BaseTex") else v for k, v in f.items()}, "Base", n,
-                           f"{name} {n}"))
+    level = {n: _textures(v) for n, v in materials.items()
+             if isinstance(v, dict) and v.get("class") == "TerrainMaterial"}
+    stock = {}
+    if not wet_only:
+        for name, fields in level.items():
+            fallback = with_stock_colour(fields)
+            if fallback is not None:
+                stock[name] = fallback
     looks = lua_looks(lua_text) if lua_text else {}
-    for name, f in sorted(looks.get("TILE_FALLBACK", {}).items()):
-        for slot in ("Detail", "Macro"):
-            add(slot_packs(f, slot, px[slot], name + " fallback"))
-    for name, f in sorted(looks.get("LOOKS", {}).items()):
-        if name not in level:
-            for slot in ("Detail", "Macro"):
-                add(slot_packs(f, slot, px[slot], name + " runtime"))
-    for _name, _n, packs in _wet_packs(materials, lua_text, base_sizes, looks):
-        add(packs)
-    return out
-
-
-def _wet_packs(materials, lua_text, base_sizes, looks=None):
-    """(paved layer, photo size or None, [Pack]) of the wet look's steps on the paved layers (terrain.lua applyWet: a
-    '.png' value is the level's map, the base slot's at the photo size, M.baseMapFor): each layer of the level and each
-    fallback or runtime look of one (on top of the level's fields, as uncovered() reads them); the macro packs with
-    size None."""
-    px = level_slot_px(materials)
-    level = {n: v for n, v in materials.items() if isinstance(v, dict) and v.get("class") == "TerrainMaterial"}
-    if looks is None:
-        looks = lua_looks(lua_text) if lua_text else {}
     layers, steps = lua_wet(lua_text) if lua_text else ([], {})
-    paved = [(name, f) for name, f in sorted(level.items())]
-    for table in ("TILE_FALLBACK", "LOOKS"):
-        paved += [(name, {**level.get(name, {}), **f}) for name, f in sorted(looks.get(table, {}).items())]
-    for name, f in paved:
-        if not any(_lua_pattern_match(p, name) for p in layers):
-            continue
-        for step, fields in sorted(steps.items()):
-            g = dict(f)
-            g.update({k: LEVEL_TERRAINS + v for k, v in fields.items()})
-            yield name, None, slot_packs(g, "Macro", px["Macro"], f"{name} wet {step}")
-            for n in base_sizes:
-                yield name, n, slot_packs({k: base_map_for(v, n) if k.endswith("BaseTex") else v for k, v in g.items()},
-                                          "Base", n, f"{name} wet {step} {n}")
+    rows, bindings = _plan_kernel().terrain_plan(
+        level, stock, looks.get("TILE_FALLBACK", {}), looks.get("LOOKS", {}), layers, steps,
+        list(base_sizes), (px["Detail"], px["Macro"], BASE_DEFAULT), LEVEL_TERRAINS, wet_only, active_px)
+    packs = [Pack(*row) for row in rows]
+    want = {}
+    if not wet_only:
+        for pack in packs:
+            want.setdefault(pack.key, pack)
+    wet = {name: {packs[i].key for i in indices} for name, indices in bindings}
+    return want, wet
+
+
+def wanted(materials, lua_text=None, base_sizes=BASE_SIZES):
+    """The first pack for each key across level, fallback, runtime and wet looks."""
+    return _plan(materials, lua_text, base_sizes, None)[0]
 
 
 def wet_layer_keys(materials, lua_text, px, base_sizes=BASE_SIZES):
-    """{paved layer: the keys its wet steps bind at ground photo size px} (a key shared with another pack counts for
-    every layer that binds it)."""
-    out = {}
-    for name, n, packs in _wet_packs(materials, lua_text, base_sizes):
-        if n is None or n == px:
-            out.setdefault(name, set()).update(p.key for p in packs)
-    return out
+    """Map every paved layer to its shared macro and active photo keys."""
+    return _plan(materials, lua_text, base_sizes, px, wet_only=True)[1]
 
 
 # --- the sources -------------------------------------------------------------------------------------------------
@@ -523,14 +488,8 @@ def order(want, active_px=None, wet=()):
     within each."""
     wet = set(wet)
 
-    def rank(k):
-        p = want[k]
-        if k in wet:
-            return 0
-        if " base " in f" {p.what} " and active_px and p.px != active_px:
-            return 2
-        return 1
-    return sorted(want, key=lambda k: (rank(k), k))
+    rows = [(k, p.what, p.px, k in wet) for k, p in want.items()]
+    return _plan_kernel().terrain_order(rows, active_px)
 
 
 def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, duty=None, base_sizes=BASE_SIZES,
@@ -568,8 +527,9 @@ def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, 
             except OSError:
                 lua_text = ""
         d = terraincache.cache_dir(user_dir)
-        want = wanted(materials, lua_text, base_sizes)
-        layer_keys = wet_layer_keys(materials, lua_text, active_px, base_sizes) if active_px else {}
+        want, layer_keys = _plan(materials, lua_text, base_sizes, active_px)
+        if not active_px:
+            layer_keys = {}
         wet = set().union(*layer_keys.values()) if layer_keys else set()
         keys = order(want, active_px, wet)
         if only_wet:

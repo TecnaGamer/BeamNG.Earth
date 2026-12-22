@@ -210,6 +210,14 @@ class WetOrderTest(unittest.TestCase):
         p = self.want[k]
         return " base " in f" {p.what} " and p.px != px
 
+    def test_one_key_per_unique_source_tuple(self):
+        with mock.patch.object(tp, "key", wraps=tp.key) as hashed:
+            want, layers = tp._plan(self.materials, self.text, tp.BASE_SIZES, 2048)
+        self.assertEqual(list(want), list(self.want))
+        self.assertEqual(hashed.call_count, len(want))
+        self.assertEqual(layers, tp.wet_layer_keys(self.materials, self.text, 2048))
+        self.assertTrue(set().union(*layers.values()).issubset(want))
+
     def test_order(self):
         for px in tp.BASE_SIZES:
             wet = set().union(*tp.wet_layer_keys(self.materials, self.text, px).values())
