@@ -108,13 +108,13 @@ fn resample(s: &[f64], s2: &[f64], v: &[f64]) -> Vec<f64> {
 impl Mesh {
     #[allow(clippy::too_many_arguments)]
     fn sections_v2(curb: &[[f64; 3]], out: &[[f64; 2]], widths: &[f64], base_width: f64, hv: &[f64], hr: &[f64], roll: &[f64], drop: &[f64],
-                   origin: [f64; 3]) -> (Vec<Vec<[f64; 3]>>, Vec<Vec<[f64; 2]>>) {
+                   origin: [f64; 3], vertical_back: bool) -> (Vec<Vec<[f64; 3]>>, Vec<Vec<[f64; 2]>>) {
         let mut ring = Vec::with_capacity(curb.len());
         let mut prof = Vec::with_capacity(curb.len());
         for (i, c) in curb.iter().enumerate() {
             let w = widths[i];
             let mut pr = profile_v2(hv[i], w, hr[i], roll[i], drop[i]);
-            if (w - base_width).abs() > 1e-5 {
+            if vertical_back || (w - base_width).abs() > 1e-5 {
                 // At a facade the toe sits directly under the slab edge.
                 pr[7][0] = w;
             }
@@ -128,7 +128,8 @@ impl Mesh {
     /// A v2 run: per-vertex reveal hv, back drop, rolled share; ramps (s0, s1, kind).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_v2(&mut self, curb0: &[[f64; 3]], out0: &[[f64; 2]], w: f64, hv0: &[f64], drop0: &[f64], roll0: &[f64],
-              caps: (bool, bool), ramps: &[(f64, f64, i64)], slab: i64, lean: bool, origin: [f64; 3], frontage: &[(f64,f64)], marks: &[[f64;5]]) {
+              caps: (bool, bool), ramps: &[(f64, f64, i64)], slab: i64, lean: bool, origin: [f64; 3], frontage: &[(f64,f64)], marks: &[[f64;5]],
+              vertical_back: bool) {
         if curb0.len() < 2 {
             return;
         }
@@ -162,7 +163,7 @@ impl Mesh {
             s = s2;
         }
         let (mut hr, mut tac_low) = curb_heights_v2(&s, ramps, &hv);
-        if lean {
+        if lean && !vertical_back {
             let pts: Vec<Vec<f64>> = (0..curb.len()).map(|i| vec![curb[i][0], curb[i][1], curb[i][2], hr[i], hv[i],
                 if drop[i].is_finite() { drop[i] } else { 0.0 }, 0.1 * roll[i], widths[i],
                 curb[i][0] + widths[i] * out[i][0], curb[i][1] + widths[i] * out[i][1]]).collect();
@@ -178,7 +179,7 @@ impl Mesh {
             tac_low = keep.iter().map(|&i| tac_low[i]).collect();
         }
         let k = curb.len();
-        let (mut ring, mut prof) = Mesh::sections_v2(&curb, &out, &widths, w, &hv, &hr, &roll, &drop, origin);
+        let (mut ring, mut prof) = Mesh::sections_v2(&curb, &out, &widths, w, &hv, &hr, &roll, &drop, origin, vertical_back);
         if lean {
             ring = ring.iter().map(|r| LEAN.iter().map(|&j| r[j]).collect()).collect();
             prof = prof.iter().map(|r| LEAN.iter().map(|&j| r[j]).collect()).collect();
@@ -281,7 +282,7 @@ impl Mesh {
         }
         let k = arc.len();
         let nan = vec![f64::NAN; k];
-        let (ring, prof) = Mesh::sections_v2(&arc, &inward, &vec![2.5; k], 2.5, &hv, &hr, &roll, &nan, origin);
+        let (ring, prof) = Mesh::sections_v2(&arc, &inward, &vec![2.5; k], 2.5, &hv, &hr, &roll, &nan, origin, false);
         if lean {
             self.strips(&ring, &prof, &inward, &s, &[(0, 2, 0, 0.0, 0.0)], None, 1);
         } else {
@@ -434,14 +435,16 @@ pub fn sidewalk_mesh2<'py>(py: Python<'py>, kind: PyReadonlyArray1<'py, i64>, pt
             .map(|j| (ramps[[j, 0]], ramps[[j, 1]], ramps[[j, 2]] as i64)).collect();
         let hv_i: Vec<f64> = (a..b).map(|j| hv[j]).collect();
         let roll_i: Vec<f64> = (a..b).map(|j| roll[j]).collect();
-        if kind[i] == 0 {
+        if kind[i] == 0 || kind[i] == 2 {
             let drop_i: Vec<f64> = (a..b).map(|j| drop[j]).collect();
             let c = (caps[[i, 0]], caps[[i, 1]]);
             let widths = frontages.as_ref().map_or(&[][..], |rows| rows[i].as_slice());
+            let vertical_back = kind[i] == 2;
             if collision {
-                lean.run_v2(&p, &d, w[i], &hv_i, &drop_i, &roll_i, c, &rr, 1, true, o, widths, &[]);
+                lean.run_v2(&p, &d, w[i], &hv_i, &drop_i, &roll_i, c, &rr, 1, true, o, widths, &[], vertical_back);
             }
-            full.run_v2(&p, &d, w[i], &hv_i, &drop_i, &roll_i, c, &rr, slab[i], false, o, widths, marks.as_ref().map_or(&[][..], |rows| rows[i].as_slice()));
+            full.run_v2(&p, &d, w[i], &hv_i, &drop_i, &roll_i, c, &rr, slab[i], false, o, widths,
+                        marks.as_ref().map_or(&[][..], |rows| rows[i].as_slice()), vertical_back);
         } else {
             let (oa, ob) = (ooff[i] as usize, ooff[i + 1] as usize);
             let ou = pts3(&outer, oa..ob);
@@ -655,7 +658,7 @@ mod tests {
         let mut m = Mesh::default();
         let curb: Vec<[f64; 3]> = (0..5).map(|i| [i as f64 * 2.0, 0.0, 1.0]).collect();
         let out = vec![[0.0, 1.0]; 5];
-        m.run_v2(&curb, &out, 2.5, &[0.15; 5], &[f64::NAN; 5], &[0.0; 5], (true, true), &[], 1, false, [0.0; 3], &[], &[]);
+        m.run_v2(&curb, &out, 2.5, &[0.15; 5], &[f64::NAN; 5], &[0.0; 5], (true, true), &[], 1, false, [0.0; 3], &[], &[], false);
         assert_eq!(m.p.len(), 7 * 2 * 5 + 2 * 8);
         assert_eq!(m.t.len(), 7 * 2 * 4 + 2 * 6);
     }

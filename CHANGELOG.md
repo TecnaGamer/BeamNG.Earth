@@ -52,6 +52,9 @@ Checked on BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and to
 - Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
 - Three of our automated checks (the Lua tree-drawing garbage count, a 5 s far-tile timeout and a late far-ground terrain_ready in a long test drive) failed once each on a fully loaded test machine and passed on every rerun alone. We believe they are timing flakes in the checks, not game bugs; we have not seen either in a game.
 
+### Added
+- **Mapped footpath slabs** (experimental, off by default). Mapped sidewalks and explicitly paved footpaths can appear as low, textured slabs with openings at driveways and crossings. Set `BNE_MAPPED_FOOTPATHS=on` before starting the world server to try it.
+
 ## 1.11.4 beta (2026-12-16)
 
 **TLDR: which file do I need?**
@@ -277,7 +280,6 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 - **Dynamic cliffs** (by Austint30) are included but hidden and off unless the world server is started with `BNE_CLIFFS=on`.
 
 ### Added
-- Mapped sidewalks and paved footpaths can now be raised, textured slabs that follow the ground and leave gaps at driveways and crossings.
 - **Stops on a GPS route** (GitHub #935, #886): on the 2D and 3D maps, right-click **Add stop here** (once a destination is set;
   or **+ Stop** on a search result on the 2D map) to add up to 10 stops on the way, such as a charging stop. The GPS box lists them in
   order, and you can reorder, remove or clear them. The GPS takes you to each stop in turn, the same way it takes you

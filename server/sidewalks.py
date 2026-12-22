@@ -309,10 +309,10 @@ class Builder:
         h = walk.get("height", walk.get("h", CURB_H))
         surface = walk.get("surface")
         european = walk.get("europe", False)
-        roadside_concrete = walk.get("mapped") and surface in {"concrete", "slabs"}
+        roadside_concrete = walk.get("mapped_slab") and surface in {"concrete", "slabs"}
         style = {"h": h, "europe": european and not roadside_concrete,
                  "surface": None if roadside_concrete else surface}
-        town_mat = walk.get("town_mat", 1) if V2 else 1
+        town_mat = walk.get("town_mat", 1) if V2 and not roadside_concrete else 1
         if V2 and style["surface"]:
             town_mat = TOWN_FOOTWAY.get(style["surface"]) or _ef.town_slab(style["surface"], "", False)
         if "corner" in walk:
@@ -327,19 +327,20 @@ class Builder:
             return
         width = walk.get("w", default_width)
         curb, out = run_geometry(walk["pts"], walk["side"], width, walk.get("end_n") if V2 else None)
-        slab = BRICK if town_mat != 1 or (walk.get("brick") and style["surface"] is None and "town_mat" not in walk) else 1
+        slab = BRICK if not roadside_concrete and (town_mat != 1 or (
+            walk.get("brick") and style["surface"] is None and "town_mat" not in walk)) else 1
         ramps = walk.get("ramps", ()) if h > LOW_EDGE_HEIGHT else ()
         self.add_run(curb, out, width, caps=walk["caps"], ramps=ramps, slab=slab, taper=european,
                      mat=int(walk.get("mat", 0)) or (town_mat if town_mat != 1 else 0), **style)
         # Independently mapped pavements need the sampled profile in either material palette.
-        profiled = walk.get("mapped") and "hv" in walk
+        profiled = walk.get("mapped_slab") and "hv" in walk
         if (V2 or profiled) and len(curb) >= 2:
             k = len(curb)
             roll = walk.get("roll", 0.0)
             # (a rolled kerb is mountable: driveways cross it as it is, vanilla's suburbs; a vertical one is lowered)
             lowered = h > LOW_EDGE_HEIGHT and float(np.max(roll)) < 0.5
             drives = sorted(walk.get("drives", ())) if lowered else []
-            self._v2_last({"hv": walk.get("hv"), "drop": walk.get("drop"),
+            self._v2_last({"hv": walk.get("hv"), "drop": walk.get("drop"), "vertical_back": bool(profiled),
                            "roll": np.broadcast_to(np.asarray(roll, np.float64), (k,)) if np.ndim(roll) == 0 else roll,
                            "drives": drives, "marks": walk.get("marks", ()), "front_widths": walk.get("front_widths", ())})
 
@@ -448,6 +449,10 @@ class Builder:
                     return np.full(n, default, np.float64)
                 v = np.asarray(v, np.float64).reshape(-1)
                 return v if len(v) == n else np.full(n, default, np.float64)
+            if v2.get("vertical_back"):
+                if getattr(fast._ef, "MAPPED_FOOTPATH_PROFILE", 0) != 1:
+                    raise fast.NativeMissing("Mapped footpaths need the updated sidewalk_mesh2 kernel. " + fast.REBUILD)
+                kind = 2
             kinds.append(kind)
             pts.append(np.asarray(P, np.float64)[:, :3])
             dirs.append(np.asarray(D, np.float64)[:, :2])

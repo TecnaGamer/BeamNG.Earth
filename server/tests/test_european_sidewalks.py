@@ -33,7 +33,7 @@ def town(lat, lon):
 
 class EuropeanSidewalksTest(unittest.TestCase):
     def setUp(self):
-        flags = mock.patch.dict(os.environ, {"BNE_EU_ROAD_DETAILS": "on"})
+        flags = mock.patch.dict(os.environ, {"BNE_EU_ROAD_DETAILS": "on", "BNE_MAPPED_FOOTPATHS": "off"})
         flags.start()
         self.addCleanup(flags.stop)
         # (York: the country without the border data, which the tests' regional fixture has only round Alsace)
@@ -96,20 +96,20 @@ class EuropeanSidewalksTest(unittest.TestCase):
                               subclasses=[(0, "sidewalk"), (2, "sidewalk"), (3, "crosswalk")])
         with (mock.patch.dict(os.environ, {"BNE_EU_ROAD_DETAILS": "off"}),
               mock.patch.object(europewalks, "country_for", return_value=None)):
-            walks, _, carriageways = self.build(feats)
-            xs, ys = np.meshgrid(60 + .25 * np.arange(16), 99 + .25 * np.arange(80))
-            painted = surface.paint_roads(np.full(xs.shape, surface.LAWN), LAT + ys / M_LAT,
-                                          LON + xs / M_LON, [feats], .25, town)
+            self.assertEqual(self.build(feats)[0], [])
+            before = {fid for _, fid, _, _, _, _ in genground.line_items([feats], [], [])}
+            with mock.patch.dict(os.environ, {"BNE_MAPPED_FOOTPATHS": "on"}):
+                walks, _, carriageways = self.build(feats)
+                xs, ys = np.meshgrid(60 + .25 * np.arange(16), 99 + .25 * np.arange(80))
+                painted = surface.paint_roads(np.full(xs.shape, surface.LAWN), LAT + ys / M_LAT,
+                                              LON + xs / M_LON, [feats], .25, town)
+                after = {fid for _, fid, _, _, _, _ in genground.line_items([feats], [], [])}
         self.assertFalse(carriageways)
         self.assertEqual({w["fid"]: w["surface"] for w in walks}, {"id000": "slabs", "id001": "pavers"})
         self.assertTrue(all(w["mapped"] and w["detached"] and w["height"] < .05 for w in walks))
         self.assertAlmostEqual(next(w["w"] for w in walks if w["fid"] == "id001"), 2.2)
-        self.assertEqual(painted[4, 8], surface.ROAD_MATERIAL["paved"])
-        self.assertEqual(painted[24, 8], surface.LAWN)
-        widths = {fid: half for _, fid, _, half, _, _ in genground.line_items([feats], [], [])}
-        self.assertAlmostEqual(widths["id000"], .7)
-        self.assertAlmostEqual(widths["id001"], 1.1)
-        self.assertAlmostEqual(widths["id002"], .9)
+        self.assertTrue(np.all(painted == surface.LAWN))
+        self.assertEqual(before - after, {"id000", "id001"})
 
         builder = sidewalks.Builder((0., 0., 0.), collision=True)
         for walk in walks:
@@ -124,12 +124,13 @@ class EuropeanSidewalksTest(unittest.TestCase):
 
     def test_mapped_slab_clears_a_cross_slope_across_its_width(self):
         pts = np.array([[0., 0., 0.], [20., 0., 0.]])
-        for bank in (-.18, .18):
+        for bank, ridge in ((-.18, False), (.18, False), (0., True)):
+            width = 4. if ridge else 2.
             def ground(x, y):
-                return bank * y
+                return bank * y + (.25 * np.maximum(0., 1. - np.abs(y + 1.)) if ridge else 0.)
 
-            walk = {"pts": pts, "side": 1, "w": 2., "height": .035, "surface": "slabs",
-                    "mapped": True, "europe": True, "caps": (False, False)}
+            walk = {"pts": pts, "side": 1, "w": width, "height": .035, "surface": "slabs", "brick": True,
+                    "mapped": True, "mapped_slab": True, "europe": True, "caps": (False, False)}
             roads.drape_walks(None, None, [walk], ground)
             builder = sidewalks.Builder((0., 0., 0.), collision=True)
             builder.add_walk(walk, roads.SIDEWALK["w"])
@@ -139,9 +140,52 @@ class EuropeanSidewalksTest(unittest.TestCase):
             self.assertGreater(len(top), 0)
             self.assertTrue(np.all(top[:, 2] > ground(top[:, 0], top[:, 1])))
             collision_vertices = builder.col.arrays()[0]
+            self.assertNotIn(sidewalks.BRICK, materials)
+            for mesh in (vertices, collision_vertices):
+                back = mesh[np.isclose(mesh[:, 1], width / 2)]
+                self.assertTrue(len(back))
+                error = back[:, 2] - ground(back[:, 0], back[:, 1])
+                self.assertAlmostEqual(float(error.min()), -sidewalks.SINK)
+                self.assertLessEqual(float(mesh[:, 1].max()), width / 2 + 1e-9)
             boxes = np.asarray([b[:6] for b in roads.collider_boxes([walk], [])["walk"]])
             self.assertLessEqual(boxes[:, 2].min(), collision_vertices[:, 2].min())
             self.assertGreaterEqual(boxes[:, 5].max(), collision_vertices[:, 2].max())
+
+    def test_rail_and_generated_driveway_clear_the_slab_footprint(self):
+        feats = self.features([[(20, 100), (175, 100)]], ["footway"],
+                              surfaces=[(0, "concrete")], widths=[(0, 2.)])
+        rail = np.array([[20., 96.], [105., 98.5], [180., 98.5]])
+        with mock.patch.dict(os.environ, {"BNE_MAPPED_FOOTPATHS": "on"}), \
+                mock.patch("railways.walk_cut_lines", return_value=[(rail, 2.25)]):
+            walks, _, _ = self.build(feats)
+        self.assertTrue(walks)
+        self.assertLess(max(walk["pts"][:, 0].max() for walk in walks), 70.)
+        with mock.patch.dict(os.environ, {"BNE_MAPPED_FOOTPATHS": "on"}):
+            walks, _, _ = self.build(feats)
+        roads.walk_drive_ranges(walks, [{"n": [[38., 92., 0.], [46., 109., 0.]], "w": 4.}])
+        self.assertEqual(len(walks), 2)
+        for walk in walks:
+            self.assertTrue(all(roads._seg_dist_min(np.array([[38., 92.], [46., 109.]]), p) >= 3.
+                                for p in walk["pts"][:, :2]))
+
+    def test_wide_mapped_slab_reaches_adjacent_geo_tile_with_v2_off(self):
+        from blockworker import _clip_mesh
+
+        feats = self.features([[(260, 20), (260, 100)]], ["footway"],
+                              surfaces=[(0, "concrete")], widths=[(0, 12.)])
+        with mock.patch.dict(os.environ, {"BNE_MAPPED_FOOTPATHS": "on"}), mock.patch.object(sidewalks, "V2", False):
+            walks = []
+            roads.build_tile(geodesy.EnuFrame(LAT, LON), 0, 0, [feats], test_roads.flat, walks=walks, skin_margin=3.)
+            self.assertTrue(walks)
+            builder = sidewalks.Builder((0., 0., 0.), collision=True)
+            for walk in walks:
+                builder.add_walk(walk, roads.SIDEWALK["w"])
+            for mesh in (builder, builder.col):
+                p, t, uv, m = mesh.arrays()
+                clipped = _clip_mesh((p, t, uv, [], m), (0., 0., 0.), [(0, 0), (256, 0), (256, 256), (0, 256)])
+                self.assertIsNotNone(clipped)
+                self.assertAlmostEqual(float(clipped[0][:, 0].max()), 256.)
+                self.assertLess(float(clipped[0][:, 0].min()), 255.)
 
     def test_village_layout_and_backward_compatible_spec_encoding(self):
         spec = roads.Spec(10.8, "paved", True, "tertiary", False, lanes=2)
