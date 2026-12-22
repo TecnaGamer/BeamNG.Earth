@@ -486,33 +486,14 @@ def _mesh_data(P, T, TM, nmat, normals, uvs, uvs2, tangent_uvs, colors, split_dr
 
 
 def _mesh_body(V, NN, TV, UV2, TG, colors, idx, TM, nmat):
-    nv, ntri = len(V), len(idx)
-    if nv > VERTS_MAX or idx.min() < 0 or idx.max() >= nv:
-        raise CdaeError("standard mesh exceeds the 16-bit vertex range or references a missing vertex")
-    lo, hi = V.min(0), V.max(0)
-    center = ((lo + hi) * np.float32(0.5)).astype(np.float32)
-    d = V - center
-    mesh_radius = float(np.sqrt((d * d).sum(1, dtype=np.float32).max()))
-    out = bytearray()
-    for v in (0, 1, 1, -1, [float(x) for x in lo] + [float(x) for x in hi], [float(x) for x in center],
-              mesh_radius):     # standard mesh, frames, matFrames, parent
-        _pack(out, v)
-    mesh_vecs = {
-        "verts": _vec(V.astype("<f4").tobytes(), nv, 12),
-        "tverts": _vec(TV.astype("<f4").tobytes(), nv, 8),
-        "tverts2": _empty(8) if UV2 is None else _vec(UV2.astype("<f4").tobytes(), nv, 8),
-        "colors": _empty(4) if colors is None else _vec(colors.tobytes(), nv, 4),
-        "norms": _vec(NN.astype("<f4").tobytes(), nv, 12),
-        "primitives": _primitives(TM, nmat),
-        "indices": _vec(idx.astype("<u4").tobytes(), ntri * 3, 4),
-        "tangents": _vec(TG.astype("<f4").tobytes(), nv, 16),
-    }
-    for name in MESH_VECTORS:
-        n, size, data = mesh_vecs.get(name, _empty(MESH_VECTOR_ELEM[name]))
-        _pack(out, n), _pack(out, size), _pack(out, data)
-    _pack(out, nv)                                         # vertsPerFrame
-    _pack(out, 0)                                          # mesh flags
-    return bytes(out), lo, hi, ntri
+    fast.require(703, "standard mesh encoding")
+    if getattr(fast._ef, "CDAE_BODY_ABI", None) != 1:
+        raise fast.NativeMissing(f"standard mesh encoding needs CDAE_BODY_ABI 1: {fast.REBUILD}")
+    try:
+        return fast._ef.cdae_mesh_body(V, NN, TV, TG, np.ascontiguousarray(idx, np.int64),
+                                      np.ascontiguousarray(TM, np.int64), nmat, VERTS_MAX, UV2, colors)
+    except ValueError as exc:
+        raise CdaeError(str(exc)) from None
 
 
 def _sorted_tris(tris, tri_materials, nmat):
@@ -761,17 +742,6 @@ def plain(data):
         return data
     fast.require(PACK_NATIVE, "compressed shapes (cdae_unpack)")
     return fast._ef.cdae_unpack(bytes(data))
-
-
-def _primitives(TM, nmat):
-    """One indexed-triangle primitive per material present (start, count in indices, matIndex)."""
-    out, n = b"", 0
-    for k in range(nmat):
-        idx = np.nonzero(TM == k)[0]
-        if len(idx):
-            out += struct.pack("<3i", int(idx[0]) * 3, len(idx) * 3, PRIM_TRIANGLES | PRIM_INDEXED | k)
-            n += 1
-    return _vec(out, n, 12)
 
 
 def _closed(P, T, TM, normals, uvs, uvs2, tangent_uvs, colors, how, open_tris=None):
