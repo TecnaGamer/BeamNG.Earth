@@ -289,7 +289,7 @@ fn mf_known<'py>(ctx: &Obj<'py>, m: &Obj<'py>, recheck_s: &Obj<'py>) -> PyResult
 }
 
 #[pyfunction]
-fn mf_current<'py>(ctx: &Obj<'py>, m: &Obj<'py>) -> PyResult<Obj<'py>> {
+fn mf_current<'py>(ctx: &Obj<'py>, m: &Obj<'py>) -> PyResult<Plan<'py>> {
     let py = ctx.py();
     let source = m.getattr(intern!(py, "local"))?;
     if !source.is_none() {
@@ -297,7 +297,7 @@ fn mf_current<'py>(ctx: &Obj<'py>, m: &Obj<'py>) -> PyResult<Obj<'py>> {
         if !dir.is_none() {
             let existing = locked(m, || m.getattr(intern!(py, "manifest")))?;
             if !existing.is_none() {
-                return Ok(existing);
+                return ready(existing);
             }
             let load = || {
                 let path = ctx
@@ -320,15 +320,27 @@ fn mf_current<'py>(ctx: &Obj<'py>, m: &Obj<'py>) -> PyResult<Obj<'py>> {
                 }
                 Err(e) => return Err(e),
             };
-            return m.call_method1(intern!(py, "_take"), (got,));
+            return ready(m.call_method1(intern!(py, "_take"), (got,))?);
         }
     }
     if !m.getattr(intern!(py, "decided"))?.is_truthy()? {
         if m.getattr(intern!(py, "fetcher"))?.is_none() {
-            return Ok(py.None().into_bound(py));
+            return ready(py.None().into_bound(py));
         }
-        m.call_method(intern!(py, "_decide"), (), Some(&kw(py, "network", true)?))?;
+        return Ok((
+            Some((
+                m.getattr("_decide")?,
+                PyTuple::empty(py),
+                Some(kw(py, "network", true)?),
+            )),
+            "current".into_pyobject(py)?.into_any(),
+        ));
     }
+    ready(selected_manifest(m)?)
+}
+
+fn selected_manifest<'py>(m: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let py = m.py();
     if !m.getattr(intern!(py, "refresh_at"))?.is_none() {
         m.call_method0(intern!(py, "_maybe_refresh"))?;
     }
@@ -469,10 +481,12 @@ fn mf_changed<'py>(_ctx: &Obj<'py>, m: &Obj<'py>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn mf_build<'py>(_ctx: &Obj<'py>, m: &Obj<'py>) -> PyResult<Obj<'py>> {
+fn mf_build<'py>(_ctx: &Obj<'py>, m: &Obj<'py>) -> PyResult<Plan<'py>> {
     let py = m.py();
-    m.call_method0(intern!(py, "current"))?;
-    m.getattr(intern!(py, "built"))
+    Ok((
+        Some((m.getattr("current")?, PyTuple::empty(py), None)),
+        "build".into_pyobject(py)?.into_any(),
+    ))
 }
 
 fn manifest_thread<'py>(ctx: &Obj<'py>, m: &Obj<'py>, target: &Obj<'py>) -> PyResult<Obj<'py>> {
@@ -557,12 +571,41 @@ fn no_manifest<'py>(ctx: &Obj<'py>, m: &Obj<'py>, error: &Obj<'py>) -> PyResult<
     Ok(())
 }
 
-fn fetch_manifest<'py>(ctx: &Obj<'py>, m: &Obj<'py>, ident: &Obj<'py>) -> PyResult<Obj<'py>> {
+// Return through every Rust frame before a daemon blocks in Python. A
+// caller may wait up to 90 seconds while the exit guard allows only three.
+type Call<'py> = (Obj<'py>, Bound<'py, PyTuple>, Option<Bound<'py, PyDict>>);
+type Plan<'py> = (Option<Call<'py>>, Obj<'py>);
+
+fn ready(value: Obj<'_>) -> PyResult<Plan<'_>> {
+    Ok((None, value))
+}
+
+fn wait_plan<'py>(
+    m: &Obj<'py>,
+    action: Obj<'py>,
+    ident: Obj<'py>,
+    out: Option<Obj<'py>>,
+) -> PyResult<Plan<'py>> {
+    let py = m.py();
+    let args = (m.getattr("wait_s")?,).into_pyobject(py)?;
+    let state = (ident, out).into_pyobject(py)?.into_any();
+    Ok((Some((action, args, None)), state))
+}
+
+fn start_fetch<'py>(ctx: &Obj<'py>, m: &Obj<'py>, ident: Obj<'py>) -> PyResult<Plan<'py>> {
     let out = PyDict::new(ctx.py()).into_any();
     let target = ctx.call_method1("_mf_first_request", (m, &out))?;
     let thread = manifest_thread(ctx, m, &target)?;
     thread.call_method0("start")?;
-    thread.call_method1("join", (m.getattr("wait_s")?,))?;
+    wait_plan(m, thread.getattr("join")?, ident, Some(out))
+}
+
+fn accept_reply<'py>(
+    ctx: &Obj<'py>,
+    m: &Obj<'py>,
+    ident: &Obj<'py>,
+    out: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     let text = out.call_method1("get", ("text",))?;
     let error = out.call_method1("get", ("error",))?;
     if text.is_none() {
@@ -588,12 +631,12 @@ fn fetch_manifest<'py>(ctx: &Obj<'py>, m: &Obj<'py>, ident: &Obj<'py>) -> PyResu
 }
 
 #[pyfunction]
-fn mf_decide<'py>(ctx: &Obj<'py>, m: &Obj<'py>, network: &Obj<'py>) -> PyResult<Obj<'py>> {
+fn mf_decide<'py>(ctx: &Obj<'py>, m: &Obj<'py>, network: &Obj<'py>) -> PyResult<Plan<'py>> {
     let py = ctx.py();
     let ident = m.call_method0("ident")?;
     let session = ctx.call_method1("session_get", (m.getattr("cache_dir")?, &ident))?;
     if session.get_item(0)?.is_truthy()? {
-        return m.call_method1("_adopt", (session.get_item(1)?, false));
+        return ready(m.call_method1("_adopt", (session.get_item(1)?, false))?);
     }
     let dir = m.getattr("dir")?;
     if dir.is_truthy()? {
@@ -601,14 +644,14 @@ fn mf_decide<'py>(ctx: &Obj<'py>, m: &Obj<'py>, network: &Obj<'py>) -> PyResult<
         let text = disk.get_item(0)?;
         if !text.is_none() {
             let pin = publish_manifest(ctx, m, &ident, &text)?;
-            return m.call_method1(
+            return ready(m.call_method1(
                 "_adopt",
                 (pin.get_item(0)?, pin.get_item(1)?, disk.get_item(1)?),
-            );
+            )?);
         }
     }
     if !network.is_truthy()? {
-        return Ok(py.None().into_bound(py));
+        return ready(py.None().into_bound(py));
     }
     let request = locked(m, || {
         let decided = if m.getattr("decided")?.is_truthy()? {
@@ -626,23 +669,58 @@ fn mf_decide<'py>(ctx: &Obj<'py>, m: &Obj<'py>, network: &Obj<'py>) -> PyResult<
         )
     })?;
     match request {
-        core::FirstRequest::Decided(doc) => Ok(doc),
-        core::FirstRequest::Wait(event) => {
-            event.call_method1("wait", (m.getattr("wait_s")?,))?;
-            let doc = locked(m, || {
-                if m.getattr("decided")?.is_truthy()? {
-                    return Ok(Some(m.getattr("manifest")?));
-                }
-                Ok(None)
-            })?;
-            if let Some(doc) = doc {
-                return Ok(doc);
-            }
-            let winner = publish_manifest(ctx, m, &ident, &py.None().into_bound(py))?;
-            m.call_method1("_adopt", (winner.get_item(0)?, false))
-        }
-        core::FirstRequest::Fetch => finish_manifest(m, fetch_manifest(ctx, m, &ident)),
+        core::FirstRequest::Decided(doc) => ready(doc),
+        core::FirstRequest::Wait(event) => wait_plan(m, event.getattr("wait")?, ident, None),
+        core::FirstRequest::Fetch => match start_fetch(ctx, m, ident) {
+            Ok(plan) => Ok(plan),
+            Err(e) => finish_manifest(m, Err(e)),
+        },
     }
+}
+
+#[pyfunction]
+fn mf_resume<'py>(
+    ctx: &Obj<'py>,
+    m: &Obj<'py>,
+    state: &Obj<'py>,
+    error: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    let py = ctx.py();
+    let completed = || {
+        if error.is_none() {
+            Ok(())
+        } else {
+            Err(PyErr::from_value(error.clone()))
+        }
+    };
+    if let Ok(step) = state.cast_exact::<PyString>() {
+        completed()?;
+        return match step.to_str()? {
+            "current" => selected_manifest(m),
+            "build" => m.getattr(intern!(py, "built")),
+            _ => Err(PyValueError::new_err("invalid manifest continuation")),
+        };
+    }
+    let (ident, out): (Obj<'py>, Option<Obj<'py>>) = state.extract()?;
+    if let Some(reply) = out {
+        // Only the leader owns the event, even if its join just failed.
+        return finish_manifest(
+            m,
+            completed().and_then(|_| accept_reply(ctx, m, &ident, &reply)),
+        );
+    }
+    completed()?;
+    let doc = locked(m, || {
+        if m.getattr("decided")?.is_truthy()? {
+            return Ok(Some(m.getattr("manifest")?));
+        }
+        Ok(None)
+    })?;
+    if let Some(doc) = doc {
+        return Ok(doc);
+    }
+    let winner = publish_manifest(ctx, m, &ident, &py.None().into_bound(py))?;
+    m.call_method1("_adopt", (winner.get_item(0)?, false))
 }
 
 #[pyfunction]
@@ -739,6 +817,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mf_build, m)?)?;
     m.add_function(wrap_pyfunction!(mf_first_reply, m)?)?;
     m.add_function(wrap_pyfunction!(mf_decide, m)?)?;
+    m.add_function(wrap_pyfunction!(mf_resume, m)?)?;
     m.add_function(wrap_pyfunction!(mf_maybe_refresh, m)?)?;
     m.add_function(wrap_pyfunction!(mf_refresh, m)?)?;
     Ok(())

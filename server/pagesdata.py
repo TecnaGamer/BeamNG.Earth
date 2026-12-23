@@ -417,6 +417,20 @@ def _mf_refresh_io(m):
     return _mf_native().mf_refresh(sys.modules[__name__], m, now, got, None)
 
 
+def _mf_execute(m, plan):
+    # Let every native caller unwind before joining or waiting on a daemon.
+    request, state = plan
+    if request is None:
+        return state
+    fn, args, kwargs = request
+    native, ctx = _mf_native(), sys.modules[__name__]
+    try:
+        fn(*args, **(kwargs or {}))
+    except BaseException as error:
+        return native.mf_resume(ctx, m, state, error)
+    return native.mf_resume(ctx, m, state, None)
+
+
 class Manifest:
     """The manifest in use of one BeamNG.Earth-data Pages dataset (name: its folder under PAGES), pinned in
     <cache_dir>/pagesdata/<name>, decided once for the server run (the session: see the module docstring) and never
@@ -455,7 +469,7 @@ class Manifest:
         fetched now by one thread while the others wait, wait_s at most, else none for the run. A pin older than ttl
         is fetched again in the background by the process that decided it, for the next start (stale-if-error).
         A local folder's manifest is read once, before Pages, and kept."""
-        return _mf_native().mf_current(sys.modules[__name__], self)
+        return _mf_execute(self, _mf_native().mf_current(sys.modules[__name__], self))
 
     def _adopt(self, text, mine, age=None):
         """Take the run's decision (text: the manifest's, None: no data this run) unless one is taken already; mine:
@@ -466,7 +480,7 @@ class Manifest:
     def _decide(self, network):
         """The run's manifest taken (and decided, when no process has): the session's, the pin's, else (network) a
         fetched one. network false: nothing taken when neither the session nor the disk has one."""
-        return _mf_native().mf_decide(sys.modules[__name__], self, network)
+        return _mf_execute(self, _mf_native().mf_decide(sys.modules[__name__], self, network))
 
     def _take(self, got):
         """Take a manifest read without the network (None: not available): the one in use."""
@@ -532,7 +546,7 @@ class Manifest:
 
     def build(self):
         """The build in use ("built" of its manifest), or None (no data this run)."""
-        return _mf_native().mf_build(sys.modules[__name__], self)
+        return _mf_execute(self, _mf_native().mf_build(sys.modules[__name__], self))
 
     def _changed(self):
         """The build in use was taken (called under self.lock): drop what was decoded before it."""
