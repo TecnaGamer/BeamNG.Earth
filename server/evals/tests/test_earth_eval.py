@@ -658,19 +658,43 @@ def test_a_result_worse_than_main_is_named_by_the_checks_drivability_or_gate():
 
 
 def test_the_iteration_deadline_bounds_both_sides_together(tmp_path, monkeypatch):
-    import time as _time
     import types
-    _fake_earth_view(tmp_path, monkeypatch, "import time\ntime.sleep(30)\n")
+    tests_dir = os.path.join(ee.REPO, "server", "tests")
+    if tests_dir not in sys.path:
+        sys.path.append(tests_dir)
+    import heavylock
+
+    class Clock:
+        now = 1000.0
+
+        def monotonic(self):
+            return self.now
+
+        def time(self):
+            return self.now
+
+    clock = Clock()
+    monkeypatch.setattr(ee, "time", clock)
+    monkeypatch.setattr(heavylock, "room", lambda *a, **k: 0.0)
+    limits = []
+
+    def fake_run(cmd, log_path, env, cwd, watch=None, limit=None, profile=None):
+        limits.append(limit)
+        clock.now += limit
+        return None, None, True, None
+
+    monkeypatch.setattr(ee, "run_watched", fake_run)
     a = types.SimpleNamespace(out=str(tmp_path / "out"), image="10x10", views="top", reuse=False, no_buildings=False,
                               cache=None, before_from=None, side_limit=60.0, profile=False, fail_fast=False,
-                              deadline=_time.monotonic() + 0.35, labels=["before", "after"])
+                              search_conflict=False, deadline=1000.5, labels=["before", "after"])
     res = {"seconds": {}, "timed_out": []}
-    t = _time.time()
-    err1 = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "before", "tree", a, lambda m: None, res)
-    err2 = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, lambda m: None, res)
+    logs = []
+    err1 = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "before", "tree", a, logs.append, res)
+    err2 = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, logs.append, res)
     assert "timed out" in err1 and "timed out" in err2
-    assert _time.time() - t < 2.0, "the second side did not get another full limit"
-    assert res["timed_out"] == ["before", "after"]
+    assert limits == [0.5], "the first side got the deadline's time left, not its own full side limit; none was left for the second"
+    assert any("no time left" in m for m in logs)
+    assert res["timed_out"] == ["before", "after"] and res["seconds"]["after"] == 0.0
 
 
 def test_the_conflict_search_is_bounded_by_the_iteration_deadline(tmp_path):
