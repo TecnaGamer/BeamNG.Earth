@@ -845,7 +845,7 @@ def keyed_env(k):
 # BNE_ROADSYS 20 (GitHub #1785): a bridge the lidar measured at the height of an elevated railway over it is not measured
 # (roadz._rail_topped, earthfast raildeck.rs). GitHub #1700: a road dug out under a bridge no longer takes the ground of
 # the road on top with it past the bridge's ends (pins_near's hold lines, profile_pin_field's qhold).
-# BNE_ROADSYS 21 (SQ_FORMAT 10; GitHub #1749), the road network of native/roadsys:
+# BNE_ROADSYS 21 (SQ_FORMAT 10, QP_FORMAT 13; GitHub #1749), the road network of native/roadsys:
 #  - lanes a one-way's through road gains or loses at a fork besides the branch's are laid (net.rs fork_extra), and the
 #    carriageway no longer shifts by a shoulder's width past an exit on the left;
 #  - a branch still in its trunk's lanes is no road beside it: the lanes there were squeezed and the shoulder left out
@@ -855,7 +855,10 @@ def keyed_env(k):
 #  - a deck's widening to the map's paved width tapers off (deck.rs WIDEN_RATE).
 #  - an edge strip is its own bridge piece's (name, thickness), not its chain's first (deck.rs);
 #  - GitHub #1748: a junction where more roads come in on a bridge than off it is the bridge's (deck.rs zone_struct),
-#    the side road's mouth at the ground there: nobody drew the road across it.
+#    the side road's mouth at the ground there: nobody drew the road across it;
+#  - GitHub #1763: that side road comes up to the bridge (square.rs near_ends);
+#  - GitHub #896 (QP_FORMAT 13): a ramp off a deck is over what its trunk is over, whatever level it is mapped at (net.rs
+#    joint_order).
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
