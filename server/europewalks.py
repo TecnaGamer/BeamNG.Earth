@@ -18,6 +18,9 @@ LOW_EDGE_HEIGHT = .045
 # Defaults for unknown surfaces, weighted by repetition. Reference photos
 # inform the palette; these weights are scenery choices, not survey statistics.
 PALETTES = {
+    # Belgium: of the 25130 OpenStreetMap sidewalks with a surface (Taginfo, 2026-12-22) 82 % are paving stones, 12 %
+    # sett, 3 % asphalt and 1 % concrete. Slabs against pavers is a scenery choice: OSM has one value for both.
+    "BE": ("slabs", "slabs", "slabs", "slabs", "pavers", "pavers", "pavers", "stone"),
     "ES": ("slabs", "pavers", "pavers", "concrete", "light_asphalt"),
     "FR": ("asphalt", "asphalt", "asphalt", "light_asphalt", "concrete", "slabs"),
     "GB": ("asphalt", "asphalt", "asphalt", "light_asphalt", "slabs"),
@@ -199,7 +202,7 @@ def village_walks(spec, country, sidewalk, frontage=(0., 0.), infer=False, build
         else:
             infer_path = infer and main and (spec.urban or max(frontage) >= .15)
         sides = (1 if frontage[0] > frontage[1] + .05 else -1,) if sidewalk == "yes" or infer_path else ()
-    walk = Walk(1.12, .9, LOW_EDGE_HEIGHT, "pavers" if country in {"RO", "PL", "NL"} else "concrete")
+    walk = Walk(1.12, .9, LOW_EDGE_HEIGHT, "pavers" if country in {"RO", "PL", "NL", "BE"} else "concrete")
     return tuple(walk if side in sides else None for side in (1, -1))
 
 
