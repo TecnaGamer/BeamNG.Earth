@@ -1120,17 +1120,18 @@ def test_full_mode_runs_every_junction_with_no_limit_and_posts_one_table(tmp_pat
 
     monkeypatch.setattr(ee, "run_junction", fake_run)
     monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
-    monkeypatch.setattr(ee, "post_pr_comment", lambda pr, body, log: posts.append((pr, body)))
+    monkeypatch.setattr(ee, "post_pr_comment", lambda pr, body, commit, log: posts.append((pr, body, commit)))
+    monkeypatch.setattr(ee, "tree_commit", lambda path: "abc1234")
     monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b", "c")])
     monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
     out = tmp_path / "out"
     rc = ee.main(["--mode", "full", "--pr", "12", "--out", str(out), "--baseline", str(base), "--before", str(tmp_path)])
     text = capsys.readouterr().out
     assert rc == 1 and ran == ["a", "b", "c"], "one failure did not stop the next junction"
-    assert seen[0] == (None, None, True, False), "full mode: no side limit, no run limit, unprofiled"
-    assert len(posts) == 1 and posts[0][0] == 12
+    assert seen[0] == (None, None, True, True), "full mode: no side limit, no run limit, profiled by default"
+    assert len(posts) == 1 and posts[0][0] == 12 and posts[0][2] == "abc1234"
     body = posts[0][1]
-    assert ee.PR_MARKER in body and "artifact" not in body and "http" not in body
+    assert "artifact" not in body and "http" not in body and "profile" not in body
     assert "| junction | result | build s | over 120 s | drivability main -> this tree | label |" in body
     assert "| a | failed: failed early: block (1, 2) has no answer | 3 | no | 0.00 -> - | failed (worse than main):" in body
     assert "| b | built | 5 | no | 1.00 -> 0.00 | ok |" in body
@@ -1141,28 +1142,72 @@ def test_full_mode_runs_every_junction_with_no_limit_and_posts_one_table(tmp_pat
     assert h["b"]["label"] == "ok"
 
 
-def test_full_mode_rerun_updates_the_same_pr_comment(tmp_path, monkeypatch):
+def test_post_pr_comment_uses_cafe_gh_and_names_its_commit(tmp_path, monkeypatch):
+    import shutil as _shutil
     calls = []
 
-    def fake_gh(args, payload=None):
-        calls.append((list(args), payload))
-        if "--paginate" in args:
-            return '[{"id": 1, "body": "hello"}][{"id": 99, "body": "old\\n' + ee.PR_MARKER + '"}]'
-        return "{}"
+    class P:
+        returncode = 0
+        stdout = ""
+        stderr = ""
 
-    monkeypatch.setattr(ee, "_gh", fake_gh)
-    ee.post_pr_comment(7, "new table", lambda m: None)
-    assert calls[-1][0] == ["api", "-X", "PATCH", "repos/{owner}/{repo}/issues/comments/99"]
-    assert calls[-1][1] == {"body": "new table"}
-    calls.clear()
+    def fake_run(cmd, **kw):
+        path = cmd[cmd.index("--body-file") + 1]
+        calls.append((list(cmd), open(path, encoding="utf-8").read()))
+        return P()
 
-    def fake_gh_new(args, payload=None):
-        calls.append((list(args), payload))
-        return "[]" if "--paginate" in args else "{}"
+    monkeypatch.setattr(_shutil, "which", lambda name: r"C:\cafe\shims\gh.cmd" if name == "gh" else None)
+    monkeypatch.setattr(ee.subprocess, "run", fake_run)
+    ee.post_pr_comment(7, "table one", "abc1234", lambda m: None)
+    ee.post_pr_comment(7, "table two", "def5678", lambda m: None)
+    assert len(calls) == 2, "a new comment per run"
+    assert calls[0][0][:2] == [r"C:\cafe\shims\gh.cmd", "issue"]
+    assert calls[0][0][2:4] == ["comment", "7"] and "--body-file" in calls[0][0]
+    assert calls[0][1].splitlines()[0] == "Earth eval, full run for commit abc1234"
+    assert calls[0][1].splitlines()[2:4] == ["table one"] or "table one" in calls[0][1]
+    assert calls[1][1].splitlines()[0] == "Earth eval, full run for commit def5678"
+    monkeypatch.setattr(_shutil, "which", lambda name: None)
+    with __import__("pytest").raises(RuntimeError, match="gh"):
+        ee.post_pr_comment(7, "x", "abc1234", lambda m: None)
 
-    monkeypatch.setattr(ee, "_gh", fake_gh_new)
-    ee.post_pr_comment(7, "first table", lambda m: None)
-    assert calls[-1][0] == ["api", "-X", "POST", "repos/{owner}/{repo}/issues/7/comments"]
+
+def test_full_mode_a_failed_or_missing_before_side_is_not_our_failure(tmp_path, monkeypatch):
+    import types
+    monkeypatch.setattr(ee, "build_side", lambda j, side, tree, a, log, res=None: (
+        "no before side in cap" if side == "before" else (res["seconds"].update({"after": 4.0}) or None)))
+    monkeypatch.setattr(ee, "measure_drivability", lambda *a, **k: {"score": 0.0, "steps": 0, "bad": 0})
+    monkeypatch.setattr(ee, "eval_picture", lambda j, a, res, log: "p.png")
+    a = types.SimpleNamespace(iteration=False, sides=["before", "after"], before="/b", after="/a", before_tree="/b",
+                              out=str(tmp_path), before_from="/cap", image="10x10", views="top", labels=["up", "after"],
+                              side_limit=None, cache=None, profile=False, deadline=None)
+    res = ee.run_junction({"name": "j", "at": [1.0, 2.0]}, a, lambda m: None)
+    assert "no before side" in res["no_before"] and "error" not in res
+    assert ee.judge_junction(res, None)[:2] == ("ok", "no result on main")
+    body = ee.pr_results_body([res], {})
+    assert "| j | built (no upstream capture) |" in body
+    ee.write_report([res], a)
+    md = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "| j | built (no upstream capture) |" in md
+
+
+def test_full_mode_a_junction_exception_is_its_row_and_the_table_is_posted(tmp_path, monkeypatch, capsys):
+    posts = []
+
+    def fake_run(j, a, log):
+        if j["name"] == "a":
+            raise ValueError("bad junction")
+        return _ok_result(j["name"])
+
+    monkeypatch.setattr(ee, "run_junction", fake_run)
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "post_pr_comment", lambda pr, body, commit, log: posts.append((pr, body, commit)))
+    monkeypatch.setattr(ee, "tree_commit", lambda path: "abc1234")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")])
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    rc = ee.main(["--mode", "full", "--pr", "12", "--out", str(tmp_path / "o"), "--before", str(tmp_path)])
+    assert rc == 1 and len(posts) == 1
+    assert "| a | failed: ValueError: bad junction |" in posts[0][1]
+    assert "| b | built |" in posts[0][1]
 
 
 def test_the_short_commands_resolve_defaults_and_name_a_missing_default(tmp_path, monkeypatch, capsys):

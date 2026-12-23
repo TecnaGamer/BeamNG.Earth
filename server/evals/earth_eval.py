@@ -37,8 +37,9 @@ server/evals/eval_page.py makes one page of a run. --reuse draws from the data a
 with its processes and the junction is timed out: an error row "timeout after N s", the run exits 1, and
 junction_page.py lists it under Timed out (invariant 13). A build fetches the map data the cache lacks, as the game
 does. An after side that stopped at a 3D block with no answer has what contradicts there searched
-(<out>/<name>/after/conflict.log, server/evals/block_conflict.py): Earth names only where. No run profiles its sides:
-iteration records none and full mode is unprofiled so its build seconds are true (#900).
+(<out>/<name>/after/conflict.log, server/evals/block_conflict.py): Earth names only where. Both modes record the
+py-spy profile of each built after side by default (#814): the report row links `<name>/after/profile.txt`, and a
+missing or failed py-spy is noted in that row (`no profile: ...`) without failing the junction.
 
 --mode iteration (#900) is the run while working on a change, bounded by --iteration-limit (10 minutes for the whole
 run, counted from when it has the heavy-run lock). It runs the junctions the change is about (--expect, or --only;
@@ -57,13 +58,16 @@ deadline makes the run a cut: it says what it was waiting on, exits 1 and is nev
 failed outcome is written to --history, the solve stage's included. A failed block's conflict search is not run (its
 command is printed to run by hand). At the end the stage reached and the junctions not run are printed. An iteration
 run takes the machine's heavy-run lock in the queue like any other heavy run (server/tests/heavylock.py; a full eval
-build gives a queued run its turn between junctions, not inside one yet). No py-spy profile is recorded.
+build gives a queued run its turn between junctions, not inside one yet).
 
 --mode full (#900) is the run that posts results for a change's pull request: no side limit and no run limit, every
-junction built and measured to completion or its own error, one failure never stopping the others; unprofiled, one
-junction at a time. With --pr N it ends by posting one results table to that pull request (the same comment updated on
-a rerun, no artifact link): junction, built or failed with the reason, build seconds, whether the after side ran over
-120 s (invariant 13), drivability main -> this tree, and the label from the same rule as iteration mode.
+junction built and measured to completion or its own error, one failure never stopping the others; one junction at a
+time. An exception in one junction is that row's failure; the others go on and the table is always posted. A missing
+or failed before side is not our failure: this tree is built and judged on its own and the row says there is no
+upstream capture. With --pr N it ends by posting the results table through the gh on PATH (cafe's gh; a new comment
+per run whose first line names the commit it is for, no artifact link): junction, built or failed with the reason,
+build seconds, whether the after side ran over 120 s (invariant 13), drivability main -> this tree, and the label from
+the same rule as iteration mode.
 
 --baseline, --before-from and --history have defaults so the two short commands are enough:
     python server/evals/earth_eval.py --mode iteration --expect NAME --out DIR
@@ -124,7 +128,6 @@ SOLVE_ANSWERS = os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth-so
 EVALS_HOME = os.path.join(os.path.expanduser("~"), "earth-evals")          # (the short commands' defaults, below)
 DEFAULT_BEFORE_FROM = os.path.join(EVALS_HOME, "upstream-f70b321-capture")  # (the upstream before sides)
 DEFAULT_BASELINE = os.path.join(EVALS_HOME, "main-report.json")            # (main's last report.json)
-PR_MARKER = "<!-- earth_eval:full-results -->"                             # (finds the comment to update)
 
 
 def load_set(path):
@@ -239,7 +242,7 @@ def build_side(j, side, tree, a, log, res=None):
             res["timed_out"].append(side)
             if deadline_limited:
                 res["cut"] = f"{side} build stopped by the iteration limit"
-    if raw and spy_err:
+    if spy_err:
         log(f"  {side}: NO PROFILE: {spy_err}")
         if res is not None:
             res["profile_error"] = spy_err
@@ -325,9 +328,16 @@ def run_watched(cmd, log_path, env, cwd, watch=None, limit=None, profile=None):
     with open(log_path, "w", encoding="utf-8") as f:
         p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd,
                              start_new_session=sys.platform != "win32")
-        spy = earth_profile.start(p.pid, profile) if profile else None
+        spy, spy_err = None, None
+        if profile:
+            try:
+                spy = earth_profile.start(p.pid, profile)
+            except SystemExit as ex:
+                spy_err = str(ex)
         got = _watch(p, log_path, watch, limit)
-        return got + ((earth_profile.finish(spy, profile) if spy is not None else None),)
+        if spy is not None:
+            return got + (earth_profile.finish(spy, profile) or spy_err,)
+        return got + (spy_err,)
 
 
 def _watch(p, log_path, watch, limit):
@@ -648,9 +658,13 @@ def run_junction(j, a, log):
             continue
         e = build_side(j, side, tree, a, log, res)
         if e:
-            if side == "before" and main_before and not res.get("cut"):
-                res["main_error"] = e            # (main's build failed: not this tree's outcome)
-                log(f"  before: main failed: {e}")
+            if side == "before" and not res.get("cut"):
+                if main_before:
+                    res["main_error"] = e        # (main's build failed: not this tree's outcome)
+                    log(f"  before: main failed: {e}")
+                else:
+                    res["no_before"] = e         # (missing or failed upstream side: not this tree's outcome)
+                    log(f"  before: no upstream capture: {e}")
                 continue
             errs.append(e)
             if iteration:
@@ -660,8 +674,8 @@ def run_junction(j, a, log):
             res["error"] = "; ".join(errs)
         return res
     paths = [os.path.join(side_dir(a, j["name"], side), "view_surface.npz") for side in SIDES]
-    if res.get("main_error") and not errs:
-        pass                                     # (main failed; this tree built on its own, no comparison)
+    if (res.get("main_error") or res.get("no_before")) and not errs:
+        pass                                     # (main failed or no upstream capture: this tree built on its own)
     elif errs or not all(os.path.isfile(p) for p in paths):
         res["error"] = "; ".join(errs) or "no surface grid written"
     else:
@@ -680,8 +694,8 @@ def run_junction(j, a, log):
         for side, tree in (("before", getattr(a, "before_tree", a.before)), ("after", a.after)):
             if side not in getattr(a, "sides", SIDES):
                 continue
-            if side == "before" and res.get("main_error"):
-                continue                         # (main's build failed: no drivability read of it)
+            if side == "before" and (res.get("main_error") or res.get("no_before")):
+                continue                         # (main's build failed or no upstream capture: no read of it)
             sp = side_dir(a, j["name"], side)
             if not os.path.isdir(os.path.join(sp, "data")):
                 continue
@@ -694,7 +708,7 @@ def run_junction(j, a, log):
         da = drv.get("after")
         if isinstance(da, dict) and da.get("cut"):
             res["cut"] = da["cut"]
-    if not (res.get("main_error") and not res.get("error")):
+    if not ((res.get("main_error") or res.get("no_before")) and not res.get("error")):
         res["picture"] = eval_picture(j, a, res, log)
     return {k: v for k, v in res.items() if not k.startswith("_")}
 
@@ -842,6 +856,18 @@ def _md_cell(v):
     return str(v).replace("|", "\\|").replace("\n", " ").strip()
 
 
+def tree_commit(path):
+    """The short commit of the Earth tree at path (its folder name if git cannot tell)."""
+    try:
+        p = subprocess.run(["git", "-C", path, "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                           timeout=30)
+        if p.returncode == 0 and p.stdout.strip():
+            return p.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return os.path.basename(os.path.abspath(path)) or str(path)
+
+
 def _pr_score(entry):
     """The drivability score of one side's result in the PR table: a number, 'failed', 'cut' or '-'."""
     if not isinstance(entry, dict) or not entry:
@@ -855,17 +881,19 @@ def _pr_score(entry):
 
 
 def pr_results_body(results, baseline):
-    """The full run's results table for the pull request (--pr): one marker line and a row per junction: built or
-    failed with the reason, build seconds, over the 120 s gate or not, drivability main -> this tree, and the label
-    from the iteration rule against main's last result (baseline)."""
-    rows = [PR_MARKER, "**Earth eval, full run**", "",
-            f"| junction | result | build s | over {GATE_S:g} s | drivability main -> this tree | label |",
+    """The full run's results table for the pull request (--pr): a row per junction: built or failed with the reason
+    (and no upstream capture where the before side is missing or failed), build seconds, over the 120 s gate or not,
+    drivability main -> this tree, and the label from the iteration rule against main's last result (baseline). No
+    profile path here."""
+    rows = [f"| junction | result | build s | over {GATE_S:g} s | drivability main -> this tree | label |",
             "|---|---|---|---|---|---|"]
     for r in results:
         name = r.get("name", "?")
         base = baseline_junction(baseline, name) if baseline else None
         _outcome, label, _worse = judge_junction(r, base)
         result = f"failed: {r['error']}" if r.get("error") else "built"
+        if r.get("no_before"):
+            result += " (no upstream capture)"
         secs = (r.get("seconds") or {}).get("after")
         secs_txt = f"{secs:.0f}" if isinstance(secs, (int, float)) else "-"
         over = "-" if secs is None else ("yes" if over_gate(r) else "no")
@@ -876,49 +904,30 @@ def pr_results_body(results, baseline):
     return "\n".join(rows) + "\n"
 
 
-def _gh(args, payload=None):
-    """Run gh with args (cwd REPO); with payload, a JSON object written to a temp file and passed with --input.
-    Returns stdout; raises RuntimeError on a non-zero exit."""
+def post_pr_comment(pr, body, commit, log):
+    """Post body to pull request pr through the gh on PATH (cafe's, never gh.exe directly): a new comment per run whose
+    first line names the commit it is for. cafe's gh offers no comment edit."""
+    import shutil
     import tempfile
-    cmd = ["gh", *args]
-    path = None
-    if payload is not None:
-        fd, path = tempfile.mkstemp(suffix=".json")
-        os.close(fd)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(payload, f)
-        cmd += ["--input", path]
+    gh = shutil.which("gh")
+    if not gh:
+        raise RuntimeError("gh is not on PATH")
+    fd, path = tempfile.mkstemp(prefix="earth-eval-pr-", suffix=".md")
+    os.close(fd)
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, cwd=REPO)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"Earth eval, full run for commit {commit}\n\n{body}")
+        p = subprocess.run([gh, "issue", "comment", str(pr), "--body-file", path], capture_output=True, text=True,
+                           cwd=REPO)
     finally:
-        if path:
+        try:
             os.remove(path)
+        except OSError:
+            pass
     if p.returncode != 0:
         raise RuntimeError((p.stderr or p.stdout or "").strip() or f"gh exited {p.returncode}")
+    log(f"pr: commented on #{pr} for commit {commit}")
     return p.stdout
-
-
-def post_pr_comment(pr, body, log):
-    """Post body to pull request pr as one comment: the comment already holding PR_MARKER is updated, otherwise a new
-    one is made (a rerun updates the same comment). Through gh api: repos/{owner}/{repo} of this checkout."""
-    text = _gh(["api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments?per_page=100"])
-    dec = json.JSONDecoder()
-    comments, i = [], 0
-    while True:
-        while i < len(text) and text[i].isspace():
-            i += 1
-        if i >= len(text):
-            break
-        page, i = dec.raw_decode(text, i)
-        comments.extend(page if isinstance(page, list) else [page])
-    found = next((c for c in comments if PR_MARKER in (c.get("body") or "")), None)
-    if found:
-        out = _gh(["api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/issues/comments/{found['id']}"], {"body": body})
-        log(f"pr: updated comment {found['id']} on #{pr}")
-    else:
-        out = _gh(["api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments"], {"body": body})
-        log(f"pr: commented on #{pr}")
-    return out
 
 
 def flagged_junctions(results):
@@ -966,13 +975,28 @@ def timing_rows(results):
 
 def write_report(results, a):
     rows = ["| junction | result | class changed | ground max / p99 (m) | road max | deck max | rail max | vehicles hitting "
-            "| crossings cutting | cutting in 1 km |", "|---|---|---|---|---|---|---|---|---|---|"]
+            "| crossings cutting | cutting in 1 km | profile |",
+            "|---|---|---|---|---|---|---|---|---|---|---|"]
+
+    def profile_cell(r):
+        if r.get("profile_error"):
+            return "no profile: " + r["profile_error"]
+        rel = f"{r['name']}/after/{earth_profile.TXT}"
+        if os.path.isfile(os.path.join(a.out, rel)):
+            return f"[{rel}]({rel})"
+        return "-"
+
     for r in results:
+        pc = profile_cell(r)
         if r.get("error"):
-            rows.append(f"| {r['name']} | error: {r['error']} | | | | | | | | |")
+            extra = " (no upstream capture)" if r.get("no_before") else ""
+            rows.append(f"| {r['name']} | error: {r['error']}{extra} | | | | | | | | | {pc} |")
+            continue
+        if r.get("no_before") and "ground" not in r:
+            rows.append(f"| {r['name']} | built (no upstream capture) | | | | | | | | | {pc} |")
             continue
         if r.get("main_error") and "ground" not in r:
-            rows.append(f"| {r['name']} | ok (main failed: {r['main_error']}) | | | | | | | | |")
+            rows.append(f"| {r['name']} | ok (main failed: {r['main_error']}) | | | | | | | | | {pc} |")
             continue
         g = r["ground"]
         ck = r.get("checks", {})
@@ -984,7 +1008,8 @@ def write_report(results, a):
         result = ("**worse**, " if r.get("worse") else "") + ("**changed**" if r["changed"] else r["verdict"])
         rows.append(f"| {r['name']} | {result} | {100 * r['kind_changed']:.2f} % | "
                     f"{g['max']:.2f} / {g['p99']:.2f} | " + " | ".join(
-                        f"{r[k]['max']:.2f}" if r[k]["n"] else "-" for k in ("road", "deck", "rail")) + " | " + " | ".join(cells) + " |")
+                        f"{r[k]['max']:.2f}" if r[k]["n"] else "-" for k in ("road", "deck", "rail")) + " | " +
+                    " | ".join(cells) + f" | {pc} |")
     flagged = flagged_junctions(results)
     look = (["## Look at these: yellow or red after the change", ""] +
             [f"- **{n}** (`{n}.png`): " + ", ".join(f"{name} {v}" for name, v in what) for n, what in flagged] +
@@ -1182,8 +1207,8 @@ def main(argv=None):
     ap.add_argument("--baseline", help="a report.json of a run on main: main's last result for the outcome labels "
                     f"(default for --mode iteration and --mode full --pr: {DEFAULT_BASELINE}; a missing default fails "
                     "naming it)")
-    ap.add_argument("--pr", type=int, metavar="N", help="--mode full: post the results table to pull request N, "
-                    "updating the same comment on a rerun")
+    ap.add_argument("--pr", type=int, metavar="N", help="--mode full: post the results table to pull request N "
+                    "through gh (a new comment per run naming its commit)")
     ap.add_argument("--solve-baseline", help="a solve_check --out json of main: the solve stage's main's last result "
                     "(optional; without it a failed block reads no result on main, never new)")
     ap.add_argument("--solve-answers", default=SOLVE_ANSWERS,
@@ -1201,7 +1226,7 @@ def main(argv=None):
         elif not os.path.isfile(a.baseline):
             sys.exit(f"--baseline file is missing: {a.baseline}")
         a.fail_fast = True
-        a.profile = False
+        a.profile = True
         a.search_conflict = False
         a.iteration = True
         a.unbounded = False
@@ -1214,7 +1239,7 @@ def main(argv=None):
             if not os.path.isfile(DEFAULT_BASELINE):
                 sys.exit(f"--baseline not given and the default is missing: {DEFAULT_BASELINE}")
             a.baseline = DEFAULT_BASELINE
-        a.profile = False
+        a.profile = True
         a.search_conflict = True
         a.iteration = False
         a.unbounded = True
@@ -1233,8 +1258,6 @@ def main(argv=None):
         sys.exit("--sides: before, or before,after")
     if len(a.labels) != 2 or not all(a.labels):
         sys.exit("--labels: two names, before,after")
-    if not a.reuse and "after" in a.sides and a.profile:
-        earth_profile.pyspy()           # (stops here without py-spy: no run without its profiles, #814)
     os.makedirs(a.out, exist_ok=True)
     turn = (lambda: None)
     if not a.reuse:             # (a build: one heavy run at a time on the machine, drivability and the suite too, #326)
@@ -1277,6 +1300,17 @@ def main(argv=None):
     if a.fail_fast:
         junctions = fail_first(junctions, history)
     results = []
+
+    def post_table():
+        if not a.pr:
+            return True
+        try:
+            post_pr_comment(a.pr, pr_results_body(results, baseline), tree_commit(a.after), log)
+            return True
+        except Exception as ex:                 # noqa: BLE001 (gh's failure is reported, the run still exits 1)
+            log(f"pr: could not post to #{a.pr}: {ex}")
+            return False
+
     if a.jobs > 1 and not a.fail_fast:     # (each side is its own earth_view process: junctions side by side)
         from concurrent.futures import ThreadPoolExecutor
         for b in range(0, len(junctions), a.jobs):  # (a.jobs at a time, the lock's turn given between them)
@@ -1289,7 +1323,12 @@ def main(argv=None):
             if i:
                 turn()
             t = time.time()
-            res = run_junction(j, a, named(j["name"]))
+            try:
+                res = run_junction(j, a, named(j["name"]))
+            except Exception as ex:             # noqa: BLE001 (one junction's failure is its row; the others go on)
+                res = {"name": j["name"], "what": j.get("what", ""), "error": f"{type(ex).__name__}: {ex}",
+                       "seconds": {"before": None, "after": None}, "timed_out": []}
+                log(f"{j['name']}: failed with exception: {res['error']}")
             results.append(res)
             base = baseline_junction(baseline, j["name"]) if baseline else None
             outcome, label, worse = judge_junction(res, base) if a.sides != ["before"] else ("ok", None, False)
@@ -1309,20 +1348,17 @@ def main(argv=None):
                 break
     if a.fail_fast and results and (red(results[-1]) if a.sides != ["before"] else results[-1].get("error")):
         if a.sides != ["before"]:
+            post_table()
             log(write_report(results, a))
         return 1
     if a.sides == ["before"]:
         bad = [r["name"] for r in results if r.get("error")]
         log(f"captured {len(results) - len(bad)} of {len(results)} before sides" + (f"; failed: {', '.join(bad)}" if bad else ""))
         return 1 if bad else 0
+    posted = post_table()
     log(write_report(results, a))
-    if a.pr:
-        body = pr_results_body(results, baseline)
-        try:
-            post_pr_comment(a.pr, body, log)
-        except Exception as ex:                 # noqa: BLE001 (gh's failure is reported, the run still exits 1)
-            log(f"pr: could not post to #{a.pr}: {ex}")
-            return 1
+    if not posted:
+        return 1
     timed = [r["name"] for r in results if r.get("timed_out")]
     if timed:
         lim = f"{a.side_limit:g} s" if a.side_limit is not None else "their own limit"

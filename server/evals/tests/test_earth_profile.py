@@ -51,10 +51,25 @@ def test_the_summary_and_the_rollup_name_the_time_and_the_junctions_over_the_gat
     assert "| 4 | 88.9 | `main (server/evals/earth_view.py)` | slow 4 |" in md
 
 
-def test_an_eval_stops_without_py_spy(tmp_path, monkeypatch):
+def test_a_missing_py_spy_is_noted_not_fatal(tmp_path, monkeypatch):
+    import subprocess
     monkeypatch.setattr(ep.shutil, "which", lambda name: None)
-    with pytest.raises(SystemExit, match="py-spy"):
-        ee.main(["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o")])
+    rc, _line, timed, spy_err = ee.run_watched(
+        [sys.executable, "-c", "print('ok')"], str(tmp_path / "view.log"), dict(os.environ), str(tmp_path),
+        None, None, str(tmp_path / "profile.raw"))
+    assert rc == 0 and not timed and spy_err and "py-spy" in spy_err
+
+
+def test_the_report_row_links_the_profile_or_notes_its_failure(tmp_path):
+    import types
+    (tmp_path / "x" / "after").mkdir(parents=True)
+    (tmp_path / "x" / "after" / ep.TXT).write_text("profile\n", encoding="utf-8")
+    a = types.SimpleNamespace(out=str(tmp_path), before="b", after="a", side_limit=None)
+    ee.write_report([{"name": "x", "error": "boom"},
+                     {"name": "y", "error": "boom2", "profile_error": "py-spy missing"}], a)
+    md = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "[x/after/profile.txt](x/after/profile.txt)" in md
+    assert "no profile: py-spy missing" in md
 
 
 def test_an_after_side_built_leaves_its_profile_and_summary(tmp_path, monkeypatch):
