@@ -323,6 +323,7 @@ pub struct Fork {
 /// A grade separation: strokes a and b at stations sa / sb, the upper one and its floor (clearance + deck depth over the
 /// lower road); along: a structure running above a lower road (a floor every 10 m), stacked: the lower one is a
 /// structure too (a double deck).
+#[derive(Clone, Copy, Debug)]
 pub struct Crossing { pub a: usize, pub sa: f64, pub b: usize, pub sb: f64, pub p: P2, pub upper: usize, pub floor: f64, pub along: bool, pub stacked: bool }
 
 /// (M5) A structure of stroke si over a railway line at station s, point p: the deck's road at least floor (the line's
@@ -1691,6 +1692,40 @@ fn rail_floors(net: &mut Net) {
 /// not known (M3; M2 took DECK_FULL_M everywhere).
 pub fn deck_under(u: Sup) -> f64 { if u.kind == SUP_STRUCT && u.depth > 0.0 { u.depth + LEVEL_MARGIN_M } else { DECK_FULL_M } }
 
+const JOINT_DROP: f64 = 0.12;        // m per m: no ramp comes down (or climbs) from the deck it leaves faster than this
+const JOINT_DECKS_M: f64 = 150.0;    // m from a crossing a ramp's trunk has to cross the same deck within
+
+/// (#896) A ramp's deck starts at its trunk's deck, whatever levels the map gives the two: where the trunk runs over
+/// another deck and the ramp crosses that same deck before it could have come down past it, the ramp is over it too;
+/// likewise a ramp that leaves a trunk under a deck is still under it there. Fort Pitt Bridge, Pittsburgh: upper deck
+/// level 3, lower deck level 2, the ramp off the upper deck level 1: held under the lower deck it leaves above, the ramp
+/// pushed the two decks through each other, 12 m up and down within 40 m.
+fn joint_order(net: &Net, out: &mut [Crossing]) {
+    let decks: Vec<Crossing> = out.iter().filter(|c| c.stacked).copied().collect();
+    // the floor deck t holds over deck x near p (over), or x over t
+    let held = |t: usize, x: usize, over: bool, p: P2| decks.iter()
+        .find(|c| ((c.a == t && c.b == x) || (c.a == x && c.b == t)) && (c.upper == t) == over && norm(sub(c.p, p)) <= JOINT_DECKS_M)
+        .map(|c| c.floor);
+    for c in out.iter_mut().filter(|c| c.stacked) {
+        let (ua, ub) = (net.strokes[c.a].support_at(c.sa), net.strokes[c.b].support_at(c.sb));
+        if ua.kind != SUP_STRUCT || ub.kind != SUP_STRUCT { continue; }
+        let wrong = [(c.a, c.sa, c.b), (c.b, c.sb, c.a)].into_iter().any(|(r, s, x)| {
+            let st = &net.strokes[r];
+            [(st.snap0, st.cut0), (st.snap1, st.len() - st.cut1)].into_iter().any(|(sn, nose)| {
+                let Some(sn) = sn else { return false };
+                if sn.trunk == x || net.strokes[sn.trunk].support_at(sn.s).kind != SUP_STRUCT { return false; }
+                let (lo, hi) = (s.min(nose), s.max(nose));
+                if !st.sup.iter().filter(|u| u.s1 > lo && u.s0 < hi).all(|u| u.kind == SUP_STRUCT) { return false; }
+                match held(sn.trunk, x, c.upper == x, c.p) { Some(f) => (hi - lo) * JOINT_DROP < f + c.floor, None => false }
+            })
+        });
+        if !wrong { continue; }
+        c.upper = if c.upper == c.a { c.b } else { c.a };
+        let (over, lo, ls) = if c.upper == c.a { (ua, c.b, c.sb) } else { (ub, c.a, c.sa) };
+        c.floor = clearance_at(net, lo, ls) + deck_under(over);
+    }
+}
+
 /// The crossing graph: every pair of strokes crossing in plan without a shared node, with which is above and its
 /// floor (clearance of the lower by country and class + deck depth).
 fn crossings(net: &mut Net) {
@@ -1840,6 +1875,7 @@ fn crossings(net: &mut Net) {
             }
         }
     }
+    joint_order(net, &mut out);
     net.stats.crossings = out.len();
     net.stats.unbridged = unbridged;
     net.stats.along = along;
@@ -1927,6 +1963,34 @@ mod tests {
             let sup = &n.strokes[0].sup;
             assert_eq!(sup.len(), 1, "rev {rev}: {sup:?}");
             assert!(absf(sup[0].s0 - 198.0) < 1e-6 && absf(sup[0].s1 - 450.0) < 1e-6, "rev {rev}: {sup:?}");
+        }
+    }
+
+    /// (#896) A double deck, and a ramp off its upper deck over the lower one, mapped at the lowest level of the three:
+    /// the ramp is over the lower deck where it leaves, and under it where it has had the length to come down.
+    #[test]
+    fn a_ramp_off_the_upper_deck_is_over_the_lower_deck_whatever_its_level() {
+        for (far, over) in [(false, true), (true, false)] {
+            // the lower deck runs under the upper one, then swings off to the right, across the ramp's way
+            let x = if far { 420.0 } else { 40.0 };
+            let ramp = if far { vec![[0.0, 0.0], [40.0, -7.0], [120.0, -30.0], [x, -60.0], [560.0, -80.0]] }
+                       else { vec![[0.0, 0.0], [40.0, -6.0], [120.0, -40.0], [220.0, -90.0]] };
+            let low = if far { vec![[-300.0, -1.0], [300.0, -1.0], [420.0, -40.0], [480.0, -120.0]] }
+                      else { vec![[-300.0, 1.0], [0.0, 1.0], [90.0, -40.0], [160.0, -120.0]] };
+            let mut segs = vec![road("a", &[[-300.0, 0.0], [0.0, 0.0]], &[("m", 1)], 3, "", false),
+                                road("b", &[[0.0, 0.0], [600.0, 0.0]], &[("m", 0)], 2, "", false),
+                                road("r", &ramp, &[("m", 0)], 1, "", true),
+                                road("l", &low, &[], 2, "", false)];
+            for (g, v) in segs.iter_mut().zip([3.0, 3.0, 1.0, 2.0]) { g.bridge = vec![(0.0, 1.0)]; g.level = vec![(0.0, 1.0, v)]; }
+            let n = build_opts(&Place { segs, ..Default::default() }, &[0, 1, 2, 3], Opts::default());
+            let of = |fid: &str| n.strokes.iter().position(|s| s.parts.iter().any(|p| n.segs[n.edges[p.edge].seg].fid == fid)).unwrap();
+            let (r, l) = (of("r"), of("l"));
+            assert!(n.strokes[r].snap0.is_some(), "far {far}: the ramp joins the upper deck");
+            let c: Vec<&Crossing> = n.crossings.iter().filter(|c| !c.along && (c.a == r || c.b == r) && (c.a == l || c.b == l)).collect();
+            // (both lie at the joint too, where the ramp is the upper one's either way: the last crossing along the ramp)
+            let last = c.iter().max_by(|x, y| x.p[0].partial_cmp(&y.p[0]).unwrap()).expect("the ramp crosses the lower deck");
+            assert_eq!(last.upper == r, over, "far {far}: {c:?}");
+            assert!(c.iter().all(|c| c.p[0] > 200.0 || c.upper == r), "far {far}: {c:?}");
         }
     }
 }
