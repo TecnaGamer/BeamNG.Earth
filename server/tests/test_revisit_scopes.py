@@ -6,7 +6,9 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from concurrent.futures import ThreadPoolExecutor as StdPool
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import revisit  # noqa: E402
@@ -348,6 +350,64 @@ class ShortCellMemoTest(unittest.TestCase):
         self.assertFalse(roads._marked(f.__dict__), "the memo itself marks no layer")
         self.assertTrue(self.read(f, made, fault=False).complete)
         self.assertEqual(len(made), 2)
+
+    def specs(self, f, made, fault=True):
+        """road_specs(f) in a build of its own, its makes counted in made, each short of an input where fault."""
+        import roads
+        real = roads._road_specs
+
+        def make(*a, **k):
+            made.append(1)
+            if fault:
+                revisit.fault(here=True)
+            return real(*a, **k)
+        with unittest.mock.patch.object(roads, "_road_specs", make), revisit.scope() as b:
+            got = roads.road_specs(f)
+        return got, b
+
+    def test_road_specs_made_once_and_every_reader_faulted(self):
+        # (each rail node's window asks the specs of every cell round it: railways._road_crossings)
+        import roads
+        f, made = self.layer(), []
+        roads._mark(f.__dict__)
+        whole, _b = self.specs(self.layer(), [], fault=False)
+        for _ in range(3):
+            got, b = self.specs(f, made)
+            self.assertEqual(got, whole)
+            self.assertFalse(b.complete, "short specs read as whole ones")
+        self.assertEqual(len(made), 1)
+        self.assertFalse(f.__dict__["_road_specs"], "short specs kept as clean ones")
+        self.assertTrue(self.specs(self.layer(), made, fault=False)[1].complete)    # (the layer decoded again)
+        self.assertEqual(len(made), 2)
+
+    def test_road_specs_of_an_unmarked_layer_ask_again(self):
+        f, made = self.layer(), []
+        self.assertFalse(self.specs(f, made)[1].complete)
+        self.assertTrue(self.specs(f, made, fault=False)[1].complete)
+        self.assertEqual(len(made), 2)
+
+    def test_tags_joined_later_drop_the_short_specs(self):
+        import drivefeat
+        import drivetags
+        import mapcells
+        import roadlanes
+        import roads
+        tags = SimpleNamespace(version=lambda: 1, way_values=lambda _k, ids, _la, _lo: [None] * len(ids))
+
+        def join(f):
+            with unittest.mock.patch.object(drivefeat, "UNPAVED", True):
+                self.assertTrue(drivetags.join(tags, f, mapcells.CellKey(14, 0, 0)))
+        for drop in (roadlanes.invalidate, join):
+            f, made = self.layer(), []
+            roads._mark(f.__dict__)
+            self.specs(f, made)
+            roads._short_put(f.__dict__, "_tunnel_specs", [None], "ordinary")
+            roads._short_put(f.__dict__, "_lane_flow", [None], "ordinary")
+            drop(f)
+            self.assertIs(roads._short_get(f.__dict__, "_tunnel_specs"), roads._MISS)
+            roads._mark(f.__dict__)
+            self.specs(f, made)
+            self.assertEqual(len(made), 2, "specs of before the join handed back")
 
 
 if __name__ == "__main__":

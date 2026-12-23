@@ -703,6 +703,14 @@ def _short_get(st, name, key=None):
     return ent[0]
 
 
+def _short_drop(st, *names):
+    """The short values of the layer's memos names (every key of theirs) let go: an input of them was joined after."""
+    fa = st.get("_faulty") or {}
+    for k in list(fa):
+        if (k[0] if type(k) is tuple else k) in names:
+            fa.pop(k, None)
+
+
 def _short_rows_entry(st, reason):
     """The layer's short rows (a Rows of three dicts, grown in place), made on first use; the layer marked (not for
     its own lidar rule: _short_put). An entry made on the rule takes a later other reason (replayed as that)."""
@@ -2975,6 +2983,11 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
                 got, towns = mem
         if got is None and urban_fn is None:    # (the land cover's are the server's own: not shared, cell_facts)
             got = _specs_from(_facts_load(feats, "specs", extra), len(feats))
+        plain = urban_fn is None and widths is None     # (made of the layer alone: its short side can keep them)
+        if got is None and plain:
+            short = _short_get(feats.__dict__, "_road_specs", k)
+            if short is not _MISS:
+                return short
         if got is None:
             import revisit
             f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
@@ -2990,6 +3003,10 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
                 # (their stored form only where it is kept)
                 _facts_store(feats, "specs", extra, _specs_json(got))
             keep = clean
+            if plain and revisit.thread_faults() != f0 and _marked(feats.__dict__):
+                # (as _cell_memo: kept short until the layer is decoded again. Each rail node's window asked the specs
+                # of every cell round it, and each ask made them anew: railways._road_crossings)
+                return _short_put(feats.__dict__, "_road_specs", got, "ordinary", k)
             if clean:
                 if mk is not None:
                     with _FACTS_LOCK:
