@@ -1101,6 +1101,7 @@ class RulesTest(unittest.TestCase):
         self.assertTrue(navgraph.road_rules("gb")["rightHandDrive"], "the game's name: true = driving on the left")
         self.assertTrue(navgraph.road_rules("GB")["redYellow"])
         self.assertFalse(navgraph.road_rules("NL")["redYellow"], "Dutch signals: red straight to green")
+        self.assertFalse(navgraph.road_rules("BE")["redYellow"], "Belgium: green comes after red (highway code 61.3.1)")
         self.assertFalse(navgraph.road_rules("DE")["rightHandDrive"])
         self.assertTrue(navgraph.road_rules("JP")["rightHandDrive"])
         self.assertFalse(navgraph.road_rules(None)["rightHandDrive"], "unknown: US rules")
