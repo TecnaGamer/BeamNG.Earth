@@ -53,6 +53,7 @@ const MAX_PIECES: usize = 64;
 const CLS_TRUNK: i64 = 2;
 const CROSS_COS: f64 = 0.7071067811865476;
 const ALONG_NEAR_M: f64 = 60.0;   // (M3) m from a lower road's own structure at the upper's level within which no along floor holds
+const PASS_REACH: f64 = 2.0;         // reaches either side of a shallow crossing at which two roads that pass are clear of each other
 const SHALLOW_SIN: f64 = 0.5735764363510461;   // (M3) sin 35 deg: a crossing this shallow may be two decks side by side
 /// m a floor adds under the clearance (M2: the deck today's builder draws: its slab and girders, roads.DECK_FULL_DEPTH
 /// 2.2 m, + roads.LEVEL_MARGIN_M; M3's kits will bring each deck's own depth)
@@ -1719,11 +1720,120 @@ fn joint_order(net: &Net, out: &mut [Crossing]) {
                 match held(sn.trunk, x, c.upper == x, c.p) { Some(f) => (hi - lo) * JOINT_DROP < f + c.floor, None => false }
             })
         });
-        if !wrong { continue; }
-        c.upper = if c.upper == c.a { c.b } else { c.a };
-        let (over, lo, ls) = if c.upper == c.a { (ua, c.b, c.sb) } else { (ub, c.a, c.sa) };
-        c.floor = clearance_at(net, lo, ls) + deck_under(over);
+        if wrong { turn_over(net, c); }
     }
+}
+
+/// The crossing's other road above, with its own floor.
+fn turn_over(net: &Net, c: &mut Crossing) {
+    let (up, us, lo, ls) = if c.upper == c.a { (c.b, c.sb, c.a, c.sa) } else { (c.a, c.sa, c.b, c.sb) };
+    c.upper = up;
+    c.floor = clearance_at(net, lo, ls) + deck_under(net.strokes[up].support_at(us));
+}
+
+const ORDER_SHORT_M: f64 = 2.0;      // m the upper deck has to be short of its clearance before the map's order is doubted
+const ORDER_END_M: f64 = 3.0;        // m past a structure's end its ground is read
+
+/// (#1551) A deck that leaves the ground just before it crosses another cannot be above it, whatever levels the map
+/// gives the two, when the other deck is far enough from the ground to be above instead: Gravelly Hill, Birmingham: a
+/// ramp's level 4 deck begins 24 m before a level 2 viaduct that runs 500 m further on its piers; held over it, the ramp
+/// stood 35 m up beside its own abutment and pushed the decks between them apart. A deck's height at the crossing is at
+/// most its nearest end's ground + JOINT_DROP along the deck, the lower one's at least the ground there, or what it
+/// needs over the roads on the ground it crosses close by. Where neither
+/// has the room (two decks that land side by side) the map's order stays. A pair's crossings close together turn over
+/// as one, and with them those of a third deck between the two, which would close a ring otherwise.
+/// g_of: ground heights at points; asked only where two structures cross.
+pub fn ground_order(net: &mut Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>) {
+    let decks: Vec<usize> = (0..net.crossings.len()).filter(|&i| net.crossings[i].stacked).collect();
+    // a deck's ends on the ground either side of station s: (metres along it, the point)
+    let ends = |r: usize, s: f64| -> Vec<(f64, P2)> {
+        let st = &net.strokes[r];
+        let (mut a, mut b) = (s, s);
+        loop {
+            let (a0, b0) = (a, b);
+            for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
+                if u.s0 < a && u.s1 >= a - 1.0 { a = u.s0; }
+                if u.s1 > b && u.s0 <= b + 1.0 { b = u.s1; }
+            }
+            if a == a0 && b == b0 { break; }
+        }
+        let mut out = Vec::new();
+        if a > ORDER_END_M { out.push((s - a, st.line.at(a - ORDER_END_M).0)); }
+        if b < st.len() - ORDER_END_M { out.push((b - s, st.line.at(b + ORDER_END_M).0)); }
+        out
+    };
+    let mut pts = Vec::new();
+    let mut at: Vec<(usize, [Vec<f64>; 2])> = Vec::new();       // (a crossing, its two decks' ends: metres along)
+    for &i in &decks {
+        let c = net.crossings[i];
+        if net.strokes[c.a].support_at(c.sa).kind != SUP_STRUCT || net.strokes[c.b].support_at(c.sb).kind != SUP_STRUCT { continue; }
+        let e = [ends(c.a, c.sa), ends(c.b, c.sb)];
+        pts.push(c.p);
+        for x in &e { pts.extend(x.iter().map(|v| v.1)); }
+        at.push((i, e.map(|x| x.iter().map(|v| v.0).collect())));
+    }
+    if pts.is_empty() { return; }
+    // each deck's crossings over roads on the ground: (its station, the floor there), their ground read after the ends'
+    let mut over: std::collections::BTreeMap<usize, Vec<(f64, f64, usize)>> = std::collections::BTreeMap::new();
+    for &(i, _) in &at { let c = net.crossings[i]; over.entry(c.a).or_default(); over.entry(c.b).or_default(); }
+    for c in net.crossings.iter().filter(|c| !c.stacked && !c.along) {
+        let s = if c.upper == c.a { c.sa } else { c.sb };
+        if let Some(v) = over.get_mut(&c.upper) { v.push((s, c.floor, pts.len())); pts.push(c.p); }
+    }
+    let g = g_of(&pts);
+    // the least height of deck r at station s, over ground gx
+    let least = |r: usize, s: f64, gx: f64| {
+        let mut z = gx;
+        for &(t, f, n) in &over[&r] { let v = g[n] + f - JOINT_DROP * absf(s - t); if v > z { z = v; } }
+        z
+    };
+    // m each deck is short of the clearance over the other (a's, b's); none known: not short
+    let mut short: std::collections::BTreeMap<usize, [f64; 2]> = std::collections::BTreeMap::new();
+    let mut k = 0;
+    for (i, e) in &at {
+        let c = &net.crossings[*i];
+        let under = [least(c.b, c.sb, g[k]), least(c.a, c.sa, g[k])];     // (the other deck's, for a's and for b's)
+        k += 1;
+        let mut w = [f64::NEG_INFINITY; 2];
+        for (j, x) in e.iter().enumerate() {
+            for &d in x {
+                let v = under[j] + c.floor - g[k] - JOINT_DROP * d;
+                if v.is_finite() { w[j] = w[j].max(v); }
+                k += 1;
+            }
+        }
+        short.insert(*i, w);
+    }
+    let of = |c: &Crossing, i: usize| { let w = short.get(&i).copied().unwrap_or([f64::INFINITY; 2]); if c.upper == c.a { (w[0], w[1]) } else { (w[1], w[0]) } };
+    let lower = |c: &Crossing| if c.upper == c.a { c.b } else { c.a };
+    let mut turned = vec![false; net.crossings.len()];
+    let mut todo: Vec<usize> = decks.iter().copied().filter(|&i| {
+        let c = &net.crossings[i];
+        let (up, lo) = of(c, i);
+        !c.along && up > ORDER_SHORT_M && lo <= 0.0
+    }).collect();
+    while let Some(i) = todo.pop() {
+        if turned[i] { continue; }
+        let c = net.crossings[i];
+        let (u, l) = (c.upper, lower(&c));
+        for &j in &decks {
+            let d = net.crossings[j];
+            if turned[j] || norm(sub(d.p, c.p)) > JOINT_DECKS_M { continue; }
+            if j == i || (d.upper == u && lower(&d) == l) {
+                turn_over_at(net, j);
+                turned[j] = true;
+            } else if d.upper == u && of(&d, j).1 <= 0.0
+                && decks.iter().any(|&m| { let x = &net.crossings[m]; x.upper == lower(&d) && lower(x) == l && norm(sub(x.p, c.p)) <= JOINT_DECKS_M }) {
+                todo.push(j);
+            }
+        }
+    }
+}
+
+fn turn_over_at(net: &mut Net, i: usize) {
+    let mut c = net.crossings[i];
+    turn_over(net, &mut c);
+    net.crossings[i] = c;
 }
 
 /// The crossing graph: every pair of strokes crossing in plan without a shared node, with which is above and its
@@ -1786,7 +1896,21 @@ fn crossings(net: &mut Net) {
                         let up_lvl = net.strokes[up].support_at(s_up).level;
                         let beside = net.strokes[lo].sup.iter().any(|u| u.kind == SUP_STRUCT && u.level >= up_lvl
                             && s_lo >= u.s0 - reach && s_lo <= u.s1 + reach);
-                        if beside { unbridged += 1; continue; }
+                        // (#1551: unless the lower road goes on past the other side of the upper one and clear of its
+                        // pavement both ways: two roads that pass, not two decks that meet. Gravelly Hill's slip road,
+                        // whose bridge begins 5 m past the crossing, had the ramp over it 3 m up)
+                        let passes = {
+                            let (lu, ll) = (&net.strokes[up].line, &net.strokes[lo].line);
+                            let side = |s: f64| {
+                                if s < 0.0 || s > ll.len() { return 0.0; }
+                                let q = ll.at(s).0;
+                                let t = lu.project(q, (s_up - 4.0 * reach).max(0.0), (s_up + 4.0 * reach).min(lu.len())).0;
+                                let (p, d) = lu.at(t);
+                                if t < 0.5 || t > lu.len() - 0.5 || norm(sub(q, p)) <= hu + hl { 0.0 } else { cross(d, sub(q, p)) }
+                            };
+                            side(s_lo - PASS_REACH * reach) * side(s_lo + PASS_REACH * reach) < 0.0
+                        };
+                        if beside && !passes { unbridged += 1; continue; }
                     }
                 }
                 let clear = clearance_at(net, lo, if up == sa { s_b } else { s_a });
@@ -1991,6 +2115,54 @@ mod tests {
             let last = c.iter().max_by(|x, y| x.p[0].partial_cmp(&y.p[0]).unwrap()).expect("the ramp crosses the lower deck");
             assert_eq!(last.upper == r, over, "far {far}: {c:?}");
             assert!(c.iter().all(|c| c.p[0] > 200.0 || c.upper == r), "far {far}: {c:?}");
+        }
+    }
+
+    /// A ramp r that leaves the ground `free` m before it crosses a viaduct v at right angles, mapped two levels above it.
+    fn over_a_viaduct(free: f64, v_free: f64, z_r: f64) -> (Net, usize) {
+        let mut segs = vec![road("r", &[[-500.0, 0.0], [500.0, 0.0]], &[], 2, "", true),
+                            road("v", &[[0.0, -500.0], [0.0, 500.0]], &[], 3, "", false)];
+        for (g, f, l) in [(0, free, 4.0), (1, v_free, 2.0)] {
+            g_struct(&mut segs[g], 0.5 - f / 1000.0, 0.95, l);
+        }
+        let mut n = build_opts(&Place { segs, ..Default::default() }, &[0, 1], Opts::default());
+        ground_order(&mut n, &|p: &[P2]| p.iter().map(|q| if q[0] < -10.0 { z_r } else { 0.0 }).collect());
+        let r = n.strokes.iter().position(|s| s.parts.iter().any(|p| n.segs[n.edges[p.edge].seg].fid == "r")).unwrap();
+        (n, r)
+    }
+
+    fn g_struct(g: &mut Seg, a: f64, b: f64, level: f64) { g.bridge = vec![(a, b)]; g.level = vec![(0.0, 1.0, level)]; }
+
+    /// (#1551) A deck cannot be above another it reaches 24 m after leaving the ground: the viaduct is over it. With the
+    /// length to climb, or an embankment to start from, or where the viaduct has no more room, the map's order stays.
+    #[test]
+    fn a_ramp_just_off_the_ground_is_not_over_a_viaduct() {
+        for (free, v_free, z_r, over) in [(24.0, 400.0, 0.0, false), (150.0, 400.0, 0.0, true), (24.0, 400.0, 6.0, true), (24.0, 20.0, 0.0, true)] {
+            let (n, r) = over_a_viaduct(free, v_free, z_r);
+            let c: Vec<&Crossing> = n.crossings.iter().filter(|c| c.stacked && !c.along).collect();
+            assert_eq!(c.len(), 1);
+            assert_eq!(c[0].upper == r, over, "{free} {v_free} {z_r}");
+            assert!(c[0].floor > 4.0);
+        }
+    }
+
+    /// (#1551) A slip road passing under a ramp at 30 degrees, its own bridge at the ramp's level 5 m past the crossing,
+    /// keeps the ramp's clearance; one whose line only comes onto the ramp's deck there and goes on beside it (Ottawa's
+    /// 417, M3) does not.
+    #[test]
+    fn a_shallow_crossing_of_two_roads_that_pass_holds_its_clearance() {
+        for passes in [true, false] {
+            let line = if passes { vec![[-259.8, -150.0], [259.8, 150.0]] } else { vec![[-259.8, -150.0], [-20.0, -11.55], [12.0, 3.0], [259.8, 3.0]] };
+            // (its bridge begins 5 m past the crossing)
+            let len: f64 = line.windows(2).map(|w: &[P2]| norm(sub(w[1], w[0]))).sum();
+            let x = if passes { 305.0 } else { 276.9 + 27.9 + 5.0 } / len;
+            let mut segs = vec![road("r", &[[-300.0, 0.0], [300.0, 0.0]], &[], 1, "", true), road("s", &line, &[], 2, "", false)];
+            segs[0].bridge = vec![(0.0, 1.0)];
+            segs[0].level = vec![(0.0, 1.0, 2.0)];
+            segs[1].bridge = vec![(x, 1.0)];
+            segs[1].level = vec![(0.0, x, 0.0), (x, 1.0, 3.0)];
+            let n = build_opts(&Place { segs, ..Default::default() }, &[0, 1], Opts::default());
+            assert_eq!(n.crossings.iter().any(|c| !c.along), passes, "{:?}", n.crossings);
         }
     }
 }

@@ -43,10 +43,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 13;           // 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 14;           // 14: the solve goes on to its end where limits it has met stay in it (Qp::finish), decks just off the ground under those that are not, roads that pass at a shallow angle apart (net.rs ground_order, GitHub #866, #1551); 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
+const FINISH_ROUNDS: usize = 200;      // (QP 14) Qp::finish: at most this many rounds,
+const FINISH_HALVINGS: usize = 40;     // its line search's,
+const FINISH_M: f64 = 1e-4;            // and m the largest step below which it is done
 const W_PIN: f64 = 1e7;
 const W_COUPLE: f64 = 1e9;          // (M2) couplings over every other term: a nose, joint or deck node never parts
 const W_FLOOR: f64 = 1e6;
@@ -449,6 +452,13 @@ impl Qp {
             }
             if changed == 0 { break; }
         }
+        // (a limit in the set that does not bind, or, the rounds spent, one short outside it)
+        let unfinished = self.cons.iter().enumerate().any(|(k, c)| {
+            let v = c.f.val(&zz);
+            let slack = if c.ge { v - c.bound } else { c.bound - v };
+            if active[k] { 2.0 * c.w * slack > RELEASE_MULT } else { slack < -1e-3 }
+        });
+        if unfinished { rounds += self.finish(&pos, &mut zz, stats); }
         if rounds > stats.rounds_max { stats.rounds_max = rounds; }
         for v in zz.iter_mut() { *v = (*v * 1000.0).round() / 1000.0; }
         let mut s = store().lock().unwrap();
@@ -458,6 +468,44 @@ impl Qp {
             while s.1.len() > STORE_MAX { if let Some(k) = s.1.pop_front() { s.0.remove(&k); } }
         }
         (zz, key)
+    }
+
+    /// (QP 14) The solve where the rounds above end with limits in the active set that no longer bind, each released
+    /// RELEASES times and met again: held as equalities they pulled a street under five motorway decks 5 m up to them
+    /// (#866), and stood in 52 of the 654 problems of that interchange. The same penalty objective (every limit short of
+    /// its bound costs w short^2) is convex and piecewise quadratic: from zz, each round goes to the solution of the
+    /// limits short there, as far as the objective falls on the way (Newton with an exact line search: no limit can
+    /// cycle), until that set is the solution's own. Returns the rounds.
+    fn finish(&self, pos: &[usize], zz: &mut Vec<f64>, stats: &mut ProfStats) -> usize {
+        let short = |c: &Ineq, v: f64| if c.ge { c.bound - v } else { v - c.bound };
+        for r in 0..FINISH_ROUNDS {
+            let (mut trip, mut rhs) = (self.trip.clone(), self.rhs.clone());
+            for c in &self.cons { if short(c, c.f.val(zz)) > 0.0 { add_sq(&mut trip, &mut rhs, &c.f, c.bound, c.w); } }
+            let Some(to) = solve_sym(self.n, pos, &trip, &rhs) else { stats.factor_fail += 1; return r; };
+            let d: Vec<f64> = to.iter().zip(zz.iter()).map(|(a, b)| a - b).collect();
+            // half the objective's slope along d at zz + t d: a + t b from the terms, and each limit's own
+            let (mut a, mut b) = (0.0, 0.0);
+            for &(i, j, v) in &self.trip { a += v * d[i] * zz[j]; b += v * d[i] * d[j]; }
+            for i in 0..self.n { a -= self.rhs[i] * d[i]; }
+            let along: Vec<(f64, f64, f64)> = self.cons.iter().map(|c| (short(c, c.f.val(zz)), if c.ge { -c.f.val(&d) } else { c.f.val(&d) }, c.w))
+                .filter(|x| x.1 != 0.0).collect();
+            let slope = |t: f64| {
+                let mut v = a + t * b;
+                for &(s0, ds, w) in &along { let s = s0 + t * ds; if s > 0.0 { v += w * s * ds; } }
+                v
+            };
+            let mut t = 1.0;
+            if slope(1.0) > 0.0 {
+                let (mut lo, mut hi) = (0.0, 1.0);
+                for _ in 0..FINISH_HALVINGS { t = 0.5 * (lo + hi); if slope(t) > 0.0 { hi = t; } else { lo = t; } }
+                t = hi;
+            }
+            // (done by the whole step, not by the part taken: a limit met at once cuts that to nothing far from the end)
+            let mut most = 0.0f64;
+            for i in 0..self.n { zz[i] += t * d[i]; most = most.max(absf(d[i])); }
+            if most < FINISH_M { return r + 1; }
+        }
+        FINISH_ROUNDS
     }
 
     fn check(&self, z: &[f64], stats: &mut ProfStats) {
@@ -1791,6 +1839,35 @@ mod tests {
         assert!((seen_share(&ob, &[187.0, 186.9, 180.0, 179.0, 179.0, 179.0], 5.0, 0.0, 25.0) - 0.6).abs() < 1e-12);
         assert_eq!(seen_share(&ob, &[186.9, 187.1, 186.5, 186.8, 186.0, 179.0], 5.0, 0.0, 25.0), 0.0);
         assert_eq!(seen_share(&ob, &[179.0; 6], 5.0, 24.0, 30.0), 0.0, "not measured there");
+    }
+
+    /// (QP 14, #866) finish() ends at the least of the objective from wherever the rounds leave it: every limit that pulls
+    /// is short of its bound there and the slopes balance. A chain of 60 heights with limits across it in both ways,
+    /// started where they were all held; no other point near by costs less.
+    #[test]
+    fn the_solver_ends_at_the_least_of_the_objective() {
+        let n = 60;
+        let mut seed = 7u64;
+        let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) % 2001) as f64 / 1000.0 - 1.0 };
+        for _ in 0..20 {
+            let mut qp = Qp { n, trip: Vec::new(), rhs: vec![0.0; n], cons: Vec::new(), guess: vec![0.0; n] };
+            let mut own = Vec::new();
+            for i in 0..n { let (f, r) = (mklin(&[(i, 1.0)]), 3.0 * rnd()); own.push((f.clone(), r, 1.0)); add_sq(&mut qp.trip, &mut qp.rhs, &f, r, 1.0); }
+            for i in 1..n - 1 { let f = mklin(&[(i - 1, 1.0), (i, -2.0), (i + 1, 1.0)]); own.push((f.clone(), 0.0, 5.0)); add_sq(&mut qp.trip, &mut qp.rhs, &f, 0.0, 5.0); }
+            for i in 0..n - 1 { for ge in [true, false] { qp.cons.push(Ineq { f: mklin(&[(i + 1, 1.0), (i, -1.0)]), bound: if ge { -0.2 } else { 0.2 }, ge, w: 1e5, kind: 1, orig: f64::NAN }); } }
+            for i in 0..n / 2 { qp.cons.push(Ineq { f: mklin(&[(i, 1.0), (n - 1 - i, -1.0)]), bound: 2.0 * rnd(), ge: i % 2 == 0, w: 1e6, kind: 4, orig: f64::NAN }); }
+            let cost = |z: &[f64]| own.iter().map(|(f, r, w)| { let d = f.val(z) - r; w * d * d }).sum::<f64>()
+                + qp.cons.iter().map(|c| { let v = c.f.val(z); let s = if c.ge { c.bound - v } else { v - c.bound }; if s > 0.0 { c.w * s * s } else { 0.0 } }).sum::<f64>();
+            let pos: Vec<usize> = (0..n).collect();
+            let mut z: Vec<f64> = (0..n).map(|_| 5.0 * rnd()).collect();
+            let rounds = qp.finish(&pos, &mut z, &mut ProfStats::default());
+            assert!(rounds < FINISH_ROUNDS, "{rounds}");
+            let least = cost(&z);
+            for i in 0..n { for d in [-1e-3, 1e-3] { let mut y = z.clone(); y[i] += d; assert!(cost(&y) > least, "{i}"); } }
+            store_clear();
+            let (y, _) = qp.solve(&mut ProfStats::default());
+            assert!(cost(&y) < least + 0.05 * least.max(1.0), "solve(): {} against {least}", cost(&y));
+        }
     }
 
     /// (QP 12) A bridge mapped to end down the side of the cutting it crosses (GitHub #1670): the road at its end is

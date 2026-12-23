@@ -859,6 +859,12 @@ def keyed_env(k):
 #  - GitHub #1763: that side road comes up to the bridge (square.rs near_ends);
 #  - GitHub #896 (QP_FORMAT 13): a ramp off a deck is over what its trunk is over, whatever level it is mapped at (net.rs
 #    joint_order).
+# BNE_ROADSYS 22 (SQ_FORMAT 11, QP_FORMAT 14), the heights of native/roadsys:
+#  - GitHub #866: the solve goes on to its end where it stopped with limits that no longer bind (prof.rs Qp::finish): in
+#    a big interchange streets and ramps stayed held to decks metres above them;
+#  - GitHub #1551: a deck that leaves the ground too close to another to be above it is under it, whatever level the map
+#    gives the two (net.rs ground_order), and two roads that pass at a shallow angle keep the upper one's clearance where
+#    the lower one's own bridge begins close by (net.rs crossings).
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -922,7 +928,7 @@ ROADSYS_SURFACE_VERSION = 26
 # lidar shows them (grading.ROAD_LIDAR_ON).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 21, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 22, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 
