@@ -57,7 +57,7 @@ def source_lines(frame, features, quad, urban_fn=None, widths=None, left_hand=Fa
             seen.add(fid)
             for level in ("ground", "bridge", "tunnel"):
                 spec = built[level][i] or ground
-                for ring in roads._parts_by_level_new(featureset, i, level, rngs=roads.tag_level_ranges(featureset, i)):
+                for ring in roads._parts_by_level_new(featureset, i, level, rngs=roads.structure_ranges(featureset, i)):
                     x, y, _ = frame.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.)
                     xy = np.column_stack((x, y))
                     if len(xy) < 2 or (xy.max(0) < low).any() or (xy.min(0) > high).any():
@@ -90,7 +90,7 @@ def spec_lines(frame, features, quad, urban_fn, widths, left_hand):
             seen.add(fid)
             drive, lanes = roads.lane_layout(spec)
             for level in ("ground", "bridge", "tunnel"):
-                for ring in roads._parts_by_level_new(featureset, i, level, rngs=roads.tag_level_ranges(featureset, i)):
+                for ring in roads._parts_by_level_new(featureset, i, level, rngs=roads.structure_ranges(featureset, i)):
                     x, y, _ = frame.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.)
                     xy = np.column_stack((x, y))
                     if len(xy) < 2 or (xy.max(0) < low).any() or (xy.min(0) > high).any():

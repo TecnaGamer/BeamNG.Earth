@@ -38,6 +38,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: a bridge should keep its headroom over a road that crosses under it at a flat angle and goes onto a bridge of its own right after (#1551).
 - Revamped roads: a motorway should no longer rise to meet a ramp that comes down to it steeply. The ramp should now get a little steeper instead (Kennedy Expressway in Chicago, #1785, where the motorway stood 1.5 m too high).
 - Revamped roads: a ramp's bridge should no longer bend up or down in its last metres, right where it joins the main road (#1762).
+- Revamped roads: a bridge that the map ends right over another road should now go on until that road is clear of it. The road below was cut through the ground the upper road ran on over, a 2.6 m step in the lanes of Interstate 90 in the south of Chicago (#1782). All other bridges still end where the map ends them.
+- Revamped roads: the end of a bridge should no longer have pits in its lanes where a cutting for another road reaches under it (Cincinnati, #1744).
 - A long bridge on a slope should no longer have a step at both ends. Its ends were moved up to 1.8 m to make the bridge almost level (#1374).
 - A small road beside a highway that is dug out to pass under the highway's bridge should no longer take the highway's outer lane down with it at the end of the bridge (NH34 near Aligarh, India, #1707).
 

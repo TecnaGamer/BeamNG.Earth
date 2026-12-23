@@ -50,7 +50,7 @@ product declares and hands them over.
       short read) keeps today's deck, recorded (STATS["deck_fallback"]).
 
   M5 (the user's decisions 2026-11-24, every mode from heights up): the mapped bridge end is the truth (the structure
-      and tunnel ranges and the hand-over ends from the map's tags, roads.tag_level_ranges; a deck of the deck builder
+      and tunnel ranges and the hand-over ends from the map's tags, roads.structure_ranges; a deck of the deck builder
       lengthened past them takes the profile there; under surface the deck builder and the grading take the map's
       ranges too, roads.MAPPED_RANGES: a bridge stops at its mapped end, the road goes on onto its graded approach); a
       railway line under a structure holds a floor (rail_clearance), as a road does; a floor is the lower road's clearance (its maxheight sign, else its class's: main roads by
@@ -334,7 +334,7 @@ def _rails(feats):
 
 def _table(cell, feats, rows):
     """One cell's segment columns (lon / lat points), PT3's exporter's fields; the structure and tunnel ranges as the
-    map tags them (roads.tag_level_ranges, M5), the levels the map's."""
+    map tags them (roads.structure_ranges, M5), the levels the map's."""
     import countrybounds
     import roads
     ground = roads.road_specs(feats)
@@ -376,11 +376,11 @@ def _table(cell, feats, rows):
         rg = []
         if idx is not None:
             # (M5, the user 2026-11-24: "the mapped bridge end is the truth": the structure and tunnel ranges as the
-            # map tags them, roads.tag_level_ranges, never the deck builder's lengthened or inferred ones; a deck of the
+            # map tags them, roads.structure_ranges, never the deck builder's lengthened or inferred ones; a deck of the
             # deck builder reaching past them takes the profile there, square.rs DECK_PAST_M. Also the cheap read: the
             # deck builder's level ranges were 5.5 s of a place's 6.4 s of cell conversion, Seal Beach)
             depth = 0.0
-            for a, b, v in roads.tag_level_ranges(feats, idx):
+            for a, b, v in roads.structure_ranges(feats, idx, alone=True):
                 if v in ("bridge", "tunnel"):
                     rg.append((float(a), float(b), 0.0 if v == "bridge" else 1.0, 0.0))
                 if v == "bridge":
@@ -472,12 +472,40 @@ def _areas(md, cells, frame):
 AREAS_MD_FN = None          # () -> MapData for the decks' areas (blockworker: its process's own), or None
 
 
+def _joined_bridges(tables):
+    """{segment id: its ranges} of the segments whose copies in several tables have other bridges: each copy's end goes on
+    past the roads its own cell has under it (roads.mapped_ranges), so together the longest of each, the deepest deck
+    drawn (kind 3); the rest the first copy's (the one the kernel keeps). Copies cut to another line stay their own."""
+    first, out = {}, {}
+    for tab in sorted((t for t in tables if t is not None), key=lambda t: str(t["cell"])):
+        for j, k in enumerate(tab["ids"]):
+            ll, rg = tab["ll"][j], tab["rng"][j]
+            had = first.setdefault(k, (ll, rg))
+            if had[1] is rg or not any(x[2] == 0.0 for x in rg):
+                continue
+            cur = out.get(k, had[1])
+            mine = [x for x in rg if x[2] in (0.0, 3.0)]
+            if [x for x in cur if x[2] in (0.0, 3.0)] == mine or not np.array_equal(had[0], ll):
+                continue
+            spans = []
+            for a, b in sorted((x[0], x[1]) for x in cur + mine if x[2] == 0.0):
+                if spans and a <= spans[-1][1]:
+                    spans[-1][1] = max(spans[-1][1], b)
+                else:
+                    spans.append([a, b])
+            depth = max((x[3] for x in cur + mine if x[2] == 3.0), default=0.0)
+            out[k] = ([(a, b, 0.0, 0.0) for a, b in spans] + [x for x in cur if x[2] not in (0.0, 3.0)]
+                      + ([(0.0, 1.0, 3.0, depth)] if depth > 0.0 else []))
+    return out
+
+
 def _segments(tables, frame, style, areas=None, fit=False, row_ids=None):
     """earthfast.RoadsysSegments of the tables' segments in frame (every copy: the kernel keeps one); areas
     (RoadsysAreas) and fit: the mapped road areas round them (_areas)."""
     import fast
     ids, cells, texts, nums, ints, lls, off, xs = [], [], [], [], [], [], [0], []
     con_seg, con_id, con_v, rng_seg, rng = [], [], [], [], []
+    joined = _joined_bridges(tables)
     for tab in tables:
         if tab is None:
             continue
@@ -497,7 +525,7 @@ def _segments(tables, frame, style, areas=None, fit=False, row_ids=None):
                 con_seg.append(g)
                 con_id.append(c)
                 con_v.append(v)
-            for x in tab["rng"][j]:
+            for x in joined.get(k) or tab["rng"][j]:
                 rng_seg.append(g)
                 rng.append(x)
     ll = np.concatenate(lls) if lls else np.zeros((0, 2))
@@ -1084,7 +1112,7 @@ def _run_lines(cell_fn, home, frame):
                     for r, v in zip(rows.tolist(), vs):
                         nodes.append((float(arc[v]), _node_id(table.value[r])))
             # (695, tq259, Codex r259-roadfix #1: a range end where the pool cuts it, subpoly::pool_station; was u * L)
-            us = sorted({float(u) for u0, u1, _kind in roads.tag_level_ranges(feats, i) for u in (u0, u1)})
+            us = sorted({float(u) for u0, u1, _kind in roads.structure_ranges(feats, i) for u in (u0, u1)})
             stops = sorted(set(fast._ef.pool_stations(np.ascontiguousarray(ll[:, :2], np.float64), xy, us))) if us else []
             index[fid] = len(lines)
             lines.append((xy, sorted(nodes), stops))
@@ -1690,7 +1718,7 @@ HANDOVER_STATS = {"ends_built": 0, "ends_hits": 0, "points": 0, "dropped": 0, "z
 
 def _end_rows(feats):
     """One cell's road parts for the hand-over (memoised on the cell's features): [(kind, fid, part no., lon / lat
-    (n, 2), half width)] by the map's own tags (roads.tag_level_ranges: the structure ends as mapped, never the deck
+    (n, 2), half width)] by the map's own tags (roads.structure_ranges: the structure ends as mapped, never the deck
     builder's lengthened or inferred ranges, which the map calls ground): kind "b" a tagged bridge part that a deck of
     the deck builder's covers (roads.bridge_parts; its half width roads.bridge_specs': the deck builder's), "g" a
     tagged ground part (its half width road_specs' plain one: no urban or measured widths, the same in every process),
@@ -1720,7 +1748,7 @@ def _make_end_rows(feats):
             if sp is None:
                 continue
             # (M5: the mapped ends in every mode: the decks' faces end there too, _table)
-            tags = roads.tag_level_ranges(feats, i)
+            tags = roads.structure_ranges(feats, i)
             if bs[i] is not None:
                 decks = [np.asarray(r, np.float64)[:, :2] for r in roads.bridge_parts(feats, i)]
                 for j, ring in enumerate(roads._parts_by_level_new(feats, i, "bridge", rngs=tags)):

@@ -48,6 +48,7 @@ pub const APPROACH_BAND_M: f64 = 1.2;
 pub const NEAR_END_M: f64 = 3.0;     // ... (farther back only along the end's mapped approach)
 pub const TOP_ON_GROUND_M: f64 = END_TOL_M; // a top there goes only where it lies this near its square's ground (a deck
                                      // bridging a dip there stays)
+pub const TOP_NEAR_M: f64 = 3.0;      // m: a deck's top this near a node's ground, over or under it, is the node's
 pub const REACH_M: f64 = FULL_M + TAPER_M + 2.0;
 pub const MIN_PART_M: f64 = 2.0;
 /// (630) an approach shorter than this is a stub into a junction: the roads meeting at its far end are the end's own
@@ -698,7 +699,7 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
         if let Some(v) = top_grid.get(&((x / 4.0).floor() as i64, (y / 4.0).floor() as i64)) {
             for &k in v {
                 if let Some(z) = ray_tri(&tops[k], x, y) {
-                    if absf(z - near) <= 3.0 && best.map_or(true, |b| absf(z - near) < absf(b - near)) { best = Some(z); }
+                    if absf(z - near) <= TOP_NEAR_M && best.map_or(true, |b| absf(z - near) < absf(b - near)) { best = Some(z); }
                 }
             }
         }
@@ -785,12 +786,13 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
                     // sides too, so the zone does not meet the kept deck beside its hand-over)
                     let want = side || dmin <= d0 + BLEND_M;
                     let mut zs: Vec<f64> = Vec::new();
+                    let mut bare: Vec<(i64, i64)> = Vec::new();         // (undropped corners with no top near their ground)
                     let mut ok = want;
                     for &(a, b) in &cs {
                         if !ok { break; }
                         let (_z, dr) = g.node(a, b).unwrap();
                         match dk[&(a, b)] {
-                            None => { if dr > 0.0 { ok = false; } }
+                            None => { if dr > 0.0 { ok = false; } else { bare.push((a, b)); } }
                             Some(dz) => { if dr > 0.0 { zs.push(dz); } else if absf(g.pre(a, b).unwrap() - dz) > END_TOL_M { ok = false; } }
                         }
                     }
@@ -798,6 +800,12 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
                         let lo = zs.iter().cloned().fold(f64::INFINITY, f64::min);
                         let hi = zs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
                         ok = hi - lo <= ZRANGE_M;
+                    }
+                    // (GitHub #1744: a corner with its ground far below this deck, in a cutting for the road beside, is no
+                    // ground the deck meets: its polygons ran down to it, pits 6 m deep in the lanes. By the heights
+                    // alone: the top over it may be the next tile's)
+                    if ok && !zs.is_empty() {
+                        ok = bare.iter().all(|&(a, b)| zs[0] - g.pre(a, b).unwrap() <= TOP_NEAR_M);
                     }
                     if ok && !zs.is_empty() { c = Cls::Z; if r == Raw::H { hand.insert((i, j)); } }
                 }
@@ -1460,6 +1468,33 @@ mod tests {
             let local = flat_grid(x0.floor() as i64, y0.floor() as i64, side, 1.0, 10.0, &ends);
             assert_eq!(expected, seat_plan(&soup, 1, &ends, &local));
         }
+    }
+
+    /// (GitHub #1744) A lattice node under the deck's first metres that lies in a deep cutting of the road beside: the
+    /// deck goes on over it, it does not run down to it.
+    #[test]
+    fn a_node_in_a_cutting_under_the_deck_is_not_its_ground() {
+        let e = road_ends();
+        let mut g = flat_grid(-20, -10, 60, 1.0, 100.0, &e);
+        for (x, y) in [(4i64, 1i64), (5, 1)] {
+            let at = ((y + 10) * 60 + x + 20) as usize;
+            assert!(g.drop[at] > 0.0);
+            g.drop[at] = 0.0;
+            g.z[at] = 94.0;
+        }
+        let deck = deck_soup(0.3, 60.0, 4.0, 100.0);
+        let (o, st) = zone(&deck, 1, &e, &g, 3.0);
+        assert!(st.squares_h > 0);
+        // (one as the deck's own tile: its top cut off at the tile's border, x = 4.5)
+        let (t, _) = zone(&deck_soup(0.3, 4.5, 4.0, 100.0), 1, &e, &g, 3.0);
+        assert!(t.p.iter().all(|p| p[2] > 99.0));
+        let low = o.p.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+        assert!(low > 99.0, "{low}");
+        // (and nothing of the deck is missing round them)
+        let area: f64 = o.t.iter().map(|t| { let q = t.map(|v| o.p[v as usize]); 0.5 * absf((q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1])) }).sum();
+        let (o0, _) = zone(&deck, 1, &e, &flat_grid(-20, -10, 60, 1.0, 100.0, &e), 3.0);
+        let area0: f64 = o0.t.iter().map(|t| { let q = t.map(|v| o0.p[v as usize]); 0.5 * absf((q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1])) }).sum();
+        assert!(absf(area - area0) < 0.01, "{area} {area0}");
     }
 
     #[test]

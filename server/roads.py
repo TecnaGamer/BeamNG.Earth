@@ -382,11 +382,17 @@ def home_copy(feats, i):
     cell: mapdata's _bnge_neighbours), None where that is this cell or not at hand. A road's copies in the cells it
     crosses each see other roads round them: what depends on those (its lanes, its bridge ranges) is taken from one."""
     me = feats.__dict__.get("_bnge_cell")
-    hook = feats.__dict__.get("_bnge_neighbours")
-    if me is None or hook is None:
+    if me is None or feats.__dict__.get("_bnge_neighbours") is None:
         return None
-    home = _home_cells(feats)[i]        # (every feature's at once: _home_cell one by one was 0.5 CPU-s of a cold tile)
-    if home == me[0]:
+    # (every feature's at once: _home_cell one by one was 0.5 CPU-s of a cold tile)
+    return _copy_in(feats, i, _home_cells(feats)[i])
+
+
+def _copy_in(feats, i, home):
+    """home_copy, of the cell named home."""
+    me = feats.__dict__.get("_bnge_cell")
+    hook = feats.__dict__.get("_bnge_neighbours")
+    if me is None or hook is None or home == me[0]:
         return None
     import mapdata
     import revisit
@@ -528,7 +534,7 @@ def level_ranges(feats, i, _home=True):
     elevated stretches, the copy in each cell saw other roads (a ramp by I-395 in Baltimore: one deck from 9.5 % in
     one cell, two with a ground gap at 14-16 % in the next, both drawn, one 8 m under the other)."""
     if MAPPED_RANGES():
-        return tag_level_ranges(feats, i)
+        return mapped_ranges(feats, i)
     if _home and HOME_RANGES_ON:
         h = home_copy(feats, i)
         if h is not None:
@@ -555,8 +561,8 @@ def level_ranges(feats, i, _home=True):
 
 def MAPPED_RANGES():
     """BNE_ROADSYS=surface (the road system's M5, the user 2026-11-25: "the map's tag strictly"): every off-ground range
-    is the map's own (tag_level_ranges): no range lengthened over the roads under it, joined over lidar stretches or
-    inferred from a grade separation, for the deck builder, its bents and caps, the ground roads and the grading alike,
+    is the map's own (mapped_ranges: tag_level_ranges, but a bridge that ends over a road goes on past it): no other
+    range lengthened over the roads under it, joined over lidar stretches or inferred from a grade separation, for the deck builder, its bents and caps, the ground roads and the grading alike,
     so a bridge stops at its mapped end and the road goes on onto its graded approach. The facts made from them are
     keyed apart (_facts_key) and the plans too (plancache.plans_format)."""
     return roadsys.SURFACE
@@ -566,7 +572,7 @@ def _level_lists(feats, idx):
     """{i: level_ranges(feats, i)} of features idx (the memos' lists themselves: callers must not change them): the
     home copies' (home_copy) and this layer's each made at once, the neighbours asked once."""
     if MAPPED_RANGES():
-        return {i: tag_level_ranges(feats, i) for i in idx}
+        return {i: mapped_ranges(feats, i) for i in idx}
     import mapdata
     import revisit
     out, own, by = {}, [], {}
@@ -1018,7 +1024,7 @@ def _facts_key(feats, kind, extra):
     # (by FACTS_FORMAT, not the code: kept across updates, the user, 2026-11-02; cid carries the map data's versions)
     # (MAPPED_RANGES: the facts of the mapped ranges, apart from everyone else's)
     if MAPPED_RANGES():
-        kind = f"{kind}.mapped2"        # (2, t1j: the tunnels' specs by the mapped ranges, _bridge_specs)
+        kind = f"{kind}.mapped3"        # (2, t1j: the tunnels' specs by the mapped ranges, _bridge_specs; 3: mapped_ranges)
     return revisit.format_key("cellfacts", FACTS_FORMAT, kind, cid, extra)
 
 
@@ -2113,6 +2119,138 @@ def tag_level_ranges(feats, i):
     if got is None:
         got = feats.__dict__["_tag_ranges"] = _tag_ranges_all(feats)
     return list(got[i])
+
+
+# A bridge the map ends over a road that passes under it (GitHub #1782: Interstate 90 above the ramp that leaves from under
+# it) goes on until that road's carriageway and END_REACH_MARGIN_M are clear of it, across the bridge's whole width, at
+# most SKEW_MAX_M: the road under it was cut through the ground the upper road goes on over, a 2.6 m step in its lanes.
+# Only that far: the abutment's slope (SKEW_SLOPE_M) is the graded approach's, as at any mapped end.
+END_REACH_MARGIN_M = 2.5    # (the cutting's slope: at 1.5 m a notch of 1.2 m stayed behind the deck at #1782)
+END_NEAR_M = 60.0           # m: a bridge's end in another cell this near is as that cell finds it (twice SKEW_MAX_M: what is
+# built in this cell reads no copy's end farther off). Every end asked for loads that cell: at 500 m a 20 km viaduct
+# was followed from cell to cell (#1371: 421 cell loads for 203, 408 s for 129)
+
+
+def mapped_ranges(feats, i):
+    """tag_level_ranges with each bridge range going on past a road it ends over (END_REACH_MARGIN_M), as far as its own
+    road goes: not on into the roads joined there (_skew_decks does; GitHub #896: Fort Pitt Bridge's end is where two
+    ramps part, and the road beside them came under both). A road's copies in the cells it crosses each see other roads under it, so a range's end
+    is as the cell it lies in finds it (_copy_in), the same whichever copy is asked; one more than END_NEAR_M from this
+    cell is as this one finds it (nothing is built there from this copy)."""
+    rows = _mapped_layer(feats)
+    cells = rows[1].get(i)
+    if cells is None:
+        return list(rows[0][i])
+    me = feats.__dict__["_bnge_cell"][0]
+    out = list(_tag_ranges_list(feats)[i])
+    for c in cells:
+        if c == me:
+            out += rows[0][i]
+            continue
+        h = _copy_in(feats, i, c)
+        if h is not None:
+            other = _mapped_layer(h[0])[0][h[1]]
+            out += map_ranges(_single_ring(h[0], h[1]), _single_ring(feats, i), list(other))
+    return _as_mapped(feats, i, _union_ranges(out))
+
+
+def structure_ranges(feats, i, alone=False):
+    """The bridge and tunnel ranges the road system builds feature i with: mapped_ranges under MAPPED_RANGES, else the
+    map's tags (the deck builder's own ranges are not its: M5). alone: by this cell's roads, no other cell asked
+    (roadsys._table: the network has the copies of all the cells it reads and joins theirs, roadsys._joined_bridges)."""
+    if not MAPPED_RANGES():
+        return tag_level_ranges(feats, i)
+    return list(_mapped_layer(feats)[0][i]) if alone else mapped_ranges(feats, i)
+
+
+def _mapped_layer(feats):
+    return _layer_memo(feats, "_mapped_rows", lambda: _mapped_rows(feats))
+
+
+def _union_ranges(rngs):
+    """Sorted ranges, those of one kind that overlap or touch joined (a tunnel's are the same in every copy). Pure."""
+    out = []
+    for a, b, kind in sorted(rngs):
+        if out and out[-1][2] == kind and a <= out[-1][1] + 1e-9:
+            out[-1] = (out[-1][0], max(out[-1][1], b), kind)
+        else:
+            out.append((a, b, kind))
+    return out
+
+
+def _mapped_rows(feats):
+    """([range list] of every feature by this cell's roads alone, _end_cells): mapped_ranges' input. The native rule is
+    _skew_decks' (earthfast.LevelLayer.rules) on the map's own ranges; widths without level ranges (_structure_width),
+    which read no neighbour's (the specs' would: gradesep asks this layer's tags)."""
+    off, rng, kinds = _tag_flat(feats)
+    lists = _ranges_lists(off, rng, kinds)
+    has = np.repeat(np.arange(len(off) - 1, dtype=np.int64), np.diff(off))
+    br = np.unique(has[kinds == _KIND_CODES["bridge"]])
+    if SKEW_ON and len(br):
+        # (a road with a tunnel keeps its own: the rule moves portals too, _tunnel_reach)
+        idx = np.setdiff1d(np.arange(len(feats)), has[kinds == _KIND_CODES["tunnel"]]).tolist()
+        sk, sw = _structure_widths(feats, np.arange(len(feats)))
+        drawn = sk == 2
+        prm = _level_prm()
+        prm[1], prm[2] = END_REACH_MARGIN_M, 0.0
+        layer = _new_level_layer(feats, np.ascontiguousarray(off, np.int64), np.ascontiguousarray(rng, np.float64),
+                                 np.ascontiguousarray(kinds, np.int8))
+        for i, r in zip(idx, _ranges_lists(*layer.rules(
+                drawn.astype(np.uint8), np.where(drawn, sw, np.nan), sk, sw, np.asarray(idx, np.int64),
+                *_ranges_flat([lists[i] for i in idx]), np.zeros(0, np.int64), np.zeros((0, 4)), _STEP_SKEW, prm))):
+            lists[i] = _as_mapped(feats, i, r)
+    return lists, _end_cells(feats, br.tolist())
+
+
+def _as_mapped(feats, i, rngs):
+    """A road's ranges rngs less what the map (_tag_ranges_list) gives no reason for: a range that is none of its bridges
+    made longer (one going on from the road joined there), and any end moved less than END_REACH_MARGIN_M: it is clear
+    of the road under it as the map has it, only the margin was short (#1785: ends moved 0.1 to 1.1 m, 41 more spots
+    with too little room), or it only took the rounding of another cell's copy (map_ranges; #1371)."""
+    tags = _tag_ranges_list(feats)[i]
+    ring = _single_ring(feats, i) if rngs != tags else None
+    if ring is None:
+        return list(rngs)
+    near = END_REACH_MARGIN_M / max(float(_ring_metric(ring)[5][-1]), 1e-9)
+
+    def end(v, mapped):
+        w = min(mapped, key=lambda e: abs(e - v))
+        return w if abs(w - v) < near else v
+
+    return [(end(a, [t[0] for t in tags]), end(b, [t[1] for t in tags]), kind) for a, b, kind in rngs
+            if any(k == kind and u < b and v > a for u, v, k in tags)]
+
+
+def _end_cells(feats, bridges):
+    """{feature: sorted cell names} of the features mapped_ranges asks other cells for: the bridges with an end in
+    another cell, END_NEAR_M from this one at most."""
+    me = feats.__dict__.get("_bnge_cell")
+    if me is None or feats.__dict__.get("_bnge_neighbours") is None or not bridges:
+        return {}
+    import mapcells
+    who, pts = [], []
+    for i in bridges:
+        ring = _single_ring(feats, i)
+        if ring is None or len(ring) < 2:
+            continue
+        m = _ring_metric(ring)
+        for a, b, kind in _tag_ranges_list(feats)[i]:
+            if kind == "bridge":
+                who += [i, i]
+                pts += [_metric_point(ring, m, a), _metric_point(ring, m, b)]
+    if not pts:
+        return {}
+    p = np.asarray(pts, np.float64)
+    names = [str(c) for c in mapcells.cells_of(p[:, 1], p[:, 0])]
+    w, s, e, n = mapcells.parse(me[0]).bounds()
+    kx = 111320.0 * dmath.cos(math.radians((s + n) / 2))
+    dx = np.maximum(np.maximum(w - p[:, 0], p[:, 0] - e), 0.0) * kx
+    dy = np.maximum(np.maximum(s - p[:, 1], p[:, 1] - n), 0.0) * 111320.0
+    far = [k for k, c in enumerate(names) if c != me[0] and dx[k] <= END_NEAR_M and dy[k] <= END_NEAR_M]
+    out = {}
+    for k in far:
+        out.setdefault(who[k], set()).add(names[k])
+    return {i: sorted(c | {me[0]}) for i, c in out.items()}
 
 
 def _tag_rule_rows(t, name):

@@ -7252,7 +7252,7 @@ class _Planner:
             # (a layer made short stays short until the map data decodes it again: a new layer, its ranges and every
             # input they are made of (the cell's grade separation hooks, its lidar answers, its raw and rule ranges)
             # made afresh. Its ranges are never made again in place: those inputs, kept on it, may be short too)
-            # (BNE_ROADSYS=surface, roads.MAPPED_RANGES: the pieces are the map's own tags, tag_level_ranges, read from
+            # (BNE_ROADSYS=surface, roads.MAPPED_RANGES: the pieces are the map's own, mapped_ranges, read from
             # the layer alone: no layer's made ranges are read, so none is waited for. A layer another thread was making
             # its ranges for made this read short and empty: the fast roads' landings, the pins planned with them and
             # the plans of the cell differed by which thread had touched the layer first, and the bridge chains' end
@@ -7283,7 +7283,7 @@ class _Planner:
                 h = homes[i]
                 src, j = (h[0], h[1]) if h is not None else (f, i)
                 if roadsmod.MAPPED_RANGES():      # (BNE_ROADSYS=surface: the map's own ranges, roads.MAPPED_RANGES)
-                    rngs = roadsmod.tag_level_ranges(f, i)
+                    rngs = roadsmod.mapped_ranges(f, i)
                 else:
                     snap = snaps.get(id(src))
                     row = snap.lvl.get(j) if snap is not None else None
