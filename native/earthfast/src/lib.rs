@@ -23,6 +23,7 @@ mod deckpieces;
 mod cliffstrips;
 mod clifftransition;
 use crate::dm::Dm;
+mod companion;
 mod dm;
 mod roadsysbind;
 mod roadareas;
@@ -7318,6 +7319,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
         // 262: deterministic maths (dm: the libm crate in every kernel instead of the platform's C library; dm_vec and
         // the dm_<fn> scalars for server/dnp.py / dmath.py: Windows and Linux plan the same roads, GitHub #1169)
     dm::register(m)?;
+    companion::register(m)?;
     demsample::register(m)?;
     demtiles::register(m)?;
     follow::register(m)?;
