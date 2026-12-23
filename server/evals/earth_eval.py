@@ -223,6 +223,8 @@ def build_side(j, side, tree, a, log, res=None):
               "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
               "except SystemExit as ex:\n"
               "    code = ex.code if isinstance(ex.code, int) else (1 if ex.code else 0)\n"
+              "    if isinstance(ex.code, str):\n"
+              "        sys.stderr.write(ex.code + '\\n')\n"
               "finally:\n"
               f"    open({marker!r}, 'w', encoding='utf-8').write('ended')\n"
               "sys.exit(code)\n")
@@ -302,15 +304,16 @@ def build_side(j, side, tree, a, log, res=None):
 
 def build_crashed(rc):
     """Whether exit code rc of a build that ended without its marker is a hard crash of the build itself (an access
-    violation, stack overflow, abort, illegal instruction: a fault exception), not a kill from outside. On Windows an
-    exception code is an NTSTATUS in 0xC0000000..0xC0001000 (or 3, the C runtime's abort), while TerminateProcess
-    gives 1 and PowerShell's Stop-Process 0xFFFFFFFF; on POSIX a fault signal is negative (SIGSEGV, SIGABRT, SIGBUS,
-    SIGILL, SIGFPE), while an outside kill is SIGKILL, SIGTERM, SIGINT or SIGHUP."""
+    violation, stack overflow, abort, illegal instruction: a fault exception), not a kill from outside. On Windows
+    runguard.crash_name names a fault exit code (its NTSTATUS exceptions and the C runtime's abort 3), while
+    TerminateProcess gives 1 and PowerShell's Stop-Process 0xFFFFFFFF; on POSIX a fault signal is negative (SIGSEGV,
+    SIGABRT, SIGBUS, SIGILL, SIGFPE, SIGSYS), while an outside kill is SIGKILL, SIGTERM, SIGINT or SIGHUP."""
     if rc is None:
         return False
     if sys.platform == "win32":
-        u = rc & 0xFFFFFFFF
-        return u == 3 or 0xC0000000 <= u <= 0xC0001000
+        sys.path.append(os.path.join(REPO, "server", "tests"))
+        import runguard
+        return runguard.crash_name(rc) is not None
     import signal
     faults = {signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGILL, signal.SIGSEGV}
     if hasattr(signal, "SIGSYS"):

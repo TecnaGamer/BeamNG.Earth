@@ -7,7 +7,8 @@ outlives the one that started it (#568).
                         runner going down). Called by conftest.py (every pytest process), tools/run_tests.py,
                         drivability.py and solve_check.py. Nothing elsewhere: POSIX shows no dialog, and the runner kills
                         a module's process group there.
-    crash_name(code)    the NTSTATUS a crashed process exited with, named ("access violation (0xc0000005)"), else None
+    crash_name(code)    the NTSTATUS a crashed process exited with, named ("access violation (0xc0000005)"), or 3 (the
+                        C runtime's abort), else None
 
 2026-12-14: test runs crashed natively (earthfast.pyd 0xc0000409, python313.dll 0xc0000005, the machine out of commit
 memory) and each crash put a "Python has stopped working" dialog on the user's desktop. cafe's processes run with error
@@ -23,18 +24,19 @@ JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 
 CRASHES = {0xC0000005: "access violation", 0xC0000409: "fail fast (abort, stack buffer overrun)",
            0xC00000FD: "stack overflow", 0xC0000374: "heap corruption", 0xC0000602: "fail fast",
-           0xC000001D: "illegal instruction", 0xC0000094: "integer divide by zero"}
+           0xC000001D: "illegal instruction", 0xC0000094: "integer divide by zero", 3: "abort"}
 
 _job = None                     # the job's handle: kept open until the process ends, when its processes are killed
 
 
 def crash_name(code):
     """The crash a process's exit code names on Windows (a system NTSTATUS error, 0xC0000000-0xCFFFFFFF: error severity,
-    neither the customer nor the reserved bit), else None (an exit, a POSIX signal's negative code)."""
+    neither the customer nor the reserved bit, or 3, the C runtime's abort), else None (an exit, a POSIX signal's
+    negative code)."""
     if code is None:
         return None
     c = int(code) & 0xFFFFFFFF
-    if not 0xC0000000 <= c <= 0xCFFFFFFF:
+    if c != 3 and not 0xC0000000 <= c <= 0xCFFFFFFF:
         return None
     return "%s (%#010x)" % (CRASHES.get(c, "crash"), c)
 

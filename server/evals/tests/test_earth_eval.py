@@ -1517,6 +1517,18 @@ def test_a_build_that_crashes_hard_is_a_failed_junction_with_its_exit_code(tmp_p
     assert code != 0 and ee.build_crashed(code), "the crash's own exit code is reported and seen as a crash"
 
 
+def test_a_build_exiting_with_a_message_keeps_the_message_in_its_log(tmp_path, monkeypatch):
+    _fake_earth_view(tmp_path, monkeypatch, "import sys\nsys.exit('missing map data')\n")
+    a = _side_args(tmp_path, 60.0)
+    a.profile = False
+    a.search_conflict = False
+    logs, res = [], {"seconds": {}, "timed_out": []}
+    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, logs.append, res)
+    assert err == "earth_view exited 1 (see after/view.log)"
+    log = (tmp_path / "out" / "j" / "after" / "view.log").read_text(encoding="utf-8")
+    assert "missing map data" in log, "sys.exit('message') text is kept in view.log"
+
+
 def test_a_build_that_fails_by_itself_is_still_a_failed_junction(tmp_path, monkeypatch):
     _fake_earth_view(tmp_path, monkeypatch, "import sys\nprint('boom', flush=True)\nsys.exit(1)\n")
     a = _side_args(tmp_path, 60.0)

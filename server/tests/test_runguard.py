@@ -33,7 +33,8 @@ class CrashNameTest(unittest.TestCase):
         self.assertEqual(runguard.crash_name(0xC0000005), "access violation (0xc0000005)")
         self.assertEqual(runguard.crash_name(-1073740791), "fail fast (abort, stack buffer overrun) (0xc0000409)")
         self.assertEqual(runguard.crash_name(0xC0001234), "crash (0xc0001234)")
-        for code in (None, 0, 1, 3, 130, -9):
+        self.assertEqual(runguard.crash_name(3), "abort (0x00000003)")
+        for code in (None, 0, 1, 130, -9):
             self.assertIsNone(runguard.crash_name(code), code)
 
 
