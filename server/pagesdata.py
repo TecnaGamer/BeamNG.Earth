@@ -38,6 +38,8 @@ their manifests and fetch their files through the one state machine here.
 import json
 import logging
 import os
+import functools
+import sys
 import threading
 import time
 
@@ -176,27 +178,35 @@ _PROC = {}                      # (session folder or cache folder, ident) -> man
 _PROC_LOCK = threading.Lock()
 
 
+@functools.cache
+def _pin_native():
+    import fast
+    fast.require(703, "dataset sessions")
+    if getattr(fast._ef, "SESSION_PINS_ABI", None) != 1:
+        raise fast.NativeMissing("dataset sessions need SESSION_PINS_ABI 1. Rebuild the native module.")
+    return fast._ef
+
+
+# Keep the existing text codec and file context managers at the Python boundary.
+def _pin_load(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _pin_dump(path, record):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(record, fh)
+
+
+def _pin_fd_dump(fd, record):
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(record, fh)
+
+
 def start_session(cache_dir):
     """earthd's main process, before its worker processes start: a session folder of this run's own in the environment
     they inherit (SESSION_ENV); other runs' folders untouched for SESSION_KEEP_S removed. The folder."""
-    import shutil
-    root = os.path.join(cache_dir, "pagesdata", "session")
-    now = time.time()
-    try:
-        for n in os.listdir(root):
-            p = os.path.join(root, n)
-            try:
-                if now - os.path.getmtime(p) > SESSION_KEEP_S:
-                    shutil.rmtree(p, ignore_errors=True)
-            except OSError:
-                pass
-    except OSError:
-        pass
-    d = os.path.join(root, f"{os.getpid()}_{time.time_ns()}")
-    os.makedirs(d, exist_ok=True)
-    os.environ[SESSION_ENV] = d
-    _OWNER[:] = [d, os.getpid()]
-    return d
+    return _pin_native().pin_start_session(sys.modules[__name__], cache_dir)
 
 
 _OWNER = []                     # [session folder, pid] of the process that started the session (start_session)
@@ -205,70 +215,33 @@ _OWNER = []                     # [session folder, pid] of the process that star
 def session_owner(cache_dir):
     """Is this process the one that started cache_dir's session (the server's main process: it fetches the stale pins
     again for the next start, whoever decided them)?"""
-    d = session_dir(cache_dir)
-    return d is not None and _OWNER == [d, os.getpid()]
+    return _pin_native().pin_session_owner(sys.modules[__name__], cache_dir)
 
 
 def ensure_session(cache_dir):
     """A tool or helper that starts worker processes (build_decisions, bake_area, the BeamMP share helper): the session
     it inherited when it is cache_dir's (a server's helper: the server's builds), else one of its own. The folder."""
-    return session_dir(cache_dir) or start_session(cache_dir)
+    return _pin_native().pin_ensure_session(sys.modules[__name__], cache_dir)
 
 
 def session_dir(cache_dir):
     """The run's session folder when it is cache_dir's (SESSION_ENV), else None (decided per process)."""
-    d = os.environ.get(SESSION_ENV)
-    if not d or not cache_dir:
-        return None
-    try:
-        if os.path.normcase(os.path.abspath(os.path.dirname(os.path.dirname(d)))) != \
-                os.path.normcase(os.path.abspath(os.path.join(cache_dir, "pagesdata"))):
-            return None
-    except (TypeError, ValueError):
-        return None
-    return d
+    return _pin_native().pin_session_dir(sys.modules[__name__], cache_dir)
 
 
 def _entry(sdir, ident):
-    import hashlib
-    import re
-    name = re.sub(r"[^0-9A-Za-z_.-]+", "_", ident.split("|", 1)[0])[:40]
-    return os.path.join(sdir, f"{name}-{hashlib.sha256(ident.encode('utf-8')).hexdigest()[:16]}.json")
+    return _pin_native().pin_entry(sys.modules[__name__], sdir, ident)
 
 
 def _read_entry(path, ident):
     """(True, body) of a decision file for ident, (False, None) none (or not whole yet)."""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            got = json.load(fh)
-    except (OSError, ValueError):
-        return False, None
-    if not isinstance(got, dict) or got.get("ident") != ident:
-        return False, None
-    body = got.get("body")
-    return True, body if isinstance(body, str) else None
+    return _pin_native().pin_read_entry(sys.modules[__name__], path, ident)
 
 
 def session_get(cache_dir, ident):
     """(True, body) when dataset ident's manifest is decided for this run (body: its text, None: no data this run), else
     (False, None). ident: the dataset's name and base URL ("<name>|<base>")."""
-    sdir = session_dir(cache_dir)
-    k = (sdir or cache_dir, ident)
-    with _PROC_LOCK:
-        if k in _PROC:
-            return True, _PROC[k]
-    if sdir is None:
-        return False, None
-    found, body = _read_entry(_entry(sdir, ident), ident)
-    if not found and session_pinned(cache_dir) is not None:
-        # (a pinned run: what the pin set does not name is no data, in every process, never this run's own decision)
-        log.warning("pagesdata %s: not in the run's pin set: no data this run", ident)
-        body, _ = session_put(cache_dir, ident, None, "unpinned")
-        return True, body
-    if found:
-        with _PROC_LOCK:
-            body = _PROC.setdefault(k, body)
-    return found, body
+    return _pin_native().pin_session_get(sys.modules[__name__], cache_dir, ident)
 
 
 PINS_NAME = "_pins.json"        # in a session folder: the run is pinned (seed_session); its idents
@@ -278,19 +251,7 @@ _PINNED = {}                    # session folder -> frozenset of the pinned iden
 def session_pinned(cache_dir):
     """The idents a pinned session (seed_session) was seeded with (a frozenset), or None: not a pinned session (or
     no session)."""
-    sdir = session_dir(cache_dir)
-    if sdir is None:
-        return None
-    with _PROC_LOCK:
-        if sdir in _PINNED:
-            return _PINNED[sdir]
-    try:
-        with open(os.path.join(sdir, PINS_NAME), encoding="utf-8") as fh:
-            got = frozenset(str(i) for i in json.load(fh)["idents"])
-    except (OSError, ValueError, KeyError, TypeError):
-        got = None
-    with _PROC_LOCK:
-        return _PINNED.setdefault(sdir, got)
+    return _pin_native().pin_session_pinned(sys.modules[__name__], cache_dir)
 
 
 def seed_session(cache_dir, datasets):
@@ -298,94 +259,20 @@ def seed_session(cache_dir, datasets):
     worker processes inherit) holding exactly the decisions datasets gives ({ident: manifest text, or None: no data}),
     marked pinned: every process of the run reads those builds, a dataset not named is none for the run (session_get),
     and no pin is fetched again (Manifest._adopt). Raises when a decision could not be recorded as given. The folder."""
-    d = start_session(cache_dir)
-    for ident in sorted(datasets):
-        body = datasets[ident]
-        if body is not None and not isinstance(body, str):
-            raise ValueError(f"pin {ident}: not a manifest's text")
-        got, _won = session_put(cache_dir, ident, body, "pins")
-        if got != body or _read_entry(_entry(d, ident), ident) != (True, body):
-            raise RuntimeError(f"pin {ident}: the session holds another decision")
-    write_atomic(os.path.join(d, PINS_NAME), json.dumps({"idents": sorted(datasets)}).encode("utf-8"))
-    with _PROC_LOCK:
-        _PINNED.pop(d, None)
-    return d
+    return _pin_native().pin_seed_session(sys.modules[__name__], cache_dir, datasets)
 
 
 def session_entries(cache_dir):
     """{ident: manifest text or None} of every decision in the run's session folder (the pin set a plan records:
     tools/build_cip.py), {} without a session."""
-    sdir = session_dir(cache_dir)
-    out = {}
-    if sdir is None:
-        return out
-    try:
-        names = sorted(os.listdir(sdir))
-    except OSError:
-        return out
-    for n in names:
-        if not n.endswith(".json") or n == PINS_NAME:
-            continue
-        try:
-            with open(os.path.join(sdir, n), encoding="utf-8") as fh:
-                got = json.load(fh)
-        except (OSError, ValueError):
-            continue
-        if isinstance(got, dict) and isinstance(got.get("ident"), str) and _entry(sdir, got["ident"]) == \
-                os.path.join(sdir, n):
-            body = got.get("body")
-            out[got["ident"]] = body if isinstance(body, str) else None
-    return out
+    return _pin_native().pin_session_entries(sys.modules[__name__], cache_dir)
 
 
 def session_put(cache_dir, ident, body, who=""):
     """Decide dataset ident's manifest for this run (body: its text, or None: no data this run) unless another thread
     or process decided it first. (the decision in use, whether it is this call's): the first one wins, in every process
     of the run."""
-    sdir = session_dir(cache_dir)
-    k = (sdir or cache_dir, ident)
-    won = True
-    if sdir is not None:
-        path = _entry(sdir, ident)
-        rec = {"ident": ident, "body": body, "pid": os.getpid(), "by": who, "at": time.time()}
-        tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.part"
-        try:
-            os.makedirs(sdir, exist_ok=True)
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(rec, fh)
-            try:
-                if os.name == "nt":
-                    os.rename(tmp, path)        # (Windows: refused when the file is there, the first one wins)
-                else:
-                    os.link(tmp, path)          # (likewise: a link never replaces a file)
-            except FileExistsError:
-                won = False
-            except OSError:                     # (no hard links on this file system: created exclusively, written)
-                try:
-                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                        json.dump(rec, fh)
-                except FileExistsError:
-                    won = False
-        except OSError as e:                    # (the folder unwritable: this process's own decision)
-            log.warning("pagesdata session %s: %s: %s", ident, type(e).__name__, e)
-        finally:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-        if not won:
-            for _ in range(100):                # (the winner's file; one written in place may be a moment from whole)
-                found, got = _read_entry(path, ident)
-                if found:
-                    body = got
-                    break
-                time.sleep(0.02)
-    with _PROC_LOCK:
-        if k in _PROC:
-            return _PROC[k], False
-        _PROC[k] = body
-        return body, won
+    return _pin_native().pin_session_put(sys.modules[__name__], cache_dir, ident, body, who)
 
 
 def session_reset():
@@ -399,10 +286,7 @@ def session_take(cache_dir, ident, decide, who=""):
     """Dataset ident's manifest text for this run (None: no data this run): the run's decision, else decide() -> text or
     None, recorded (session_put: the first decision in any process of the run wins). (body, mine): mine when this call
     decided it."""
-    found, body = session_get(cache_dir, ident)
-    if found:
-        return body, False
-    return session_put(cache_dir, ident, decide(), who)
+    return _pin_native().pin_session_take(sys.modules[__name__], cache_dir, ident, decide, who)
 
 
 class Manifest:
