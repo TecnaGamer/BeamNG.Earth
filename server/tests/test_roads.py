@@ -369,6 +369,18 @@ class BuildTileTest(unittest.TestCase):
             roads.build_tile(FRAME, 0, 0, [f], flat, urban, walks=walks, country="AU", left_hand=True)
             self.assertEqual({w["side"] for w in walks if w.get("kerb_only")}, sides)
 
+    def test_joined_kerbs_keep_the_profile_height(self):
+        def run(start, end, height):
+            return dict(pts=np.array([[start, 0., 0.], [end, 0., 0.]]), side=1, fid=start,
+                        w=roads.SEPARATE_KERB_W, j=(False, False), open=(True, True),
+                        kerb_only=True, h=height)
+
+        first = run(0., 10., 0.10)
+        joined = roads.join_walk_ends([first, run(11., 20., 0.10)], [])
+        self.assertEqual(len(joined), 1)
+        self.assertEqual(joined[0]["h"], 0.10)
+        self.assertEqual(len(roads.join_walk_ends([first, run(11., 20., 0.13)], [])), 2)
+
     def test_australian_kerb_returns_match_the_pavement_corner(self):
         import roadcorners
 

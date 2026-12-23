@@ -7658,7 +7658,8 @@ def join_walk_ends(runs, carriageways):
             continue
         ri, rj = runs[ki], runs[kj]
         if (ri.get("footway") != rj.get("footway") or bool(ri.get("median")) != bool(rj.get("median"))
-                or bool(ri.get("kerb_only")) != bool(rj.get("kerb_only"))):
+                or bool(ri.get("kerb_only")) != bool(rj.get("kerb_only"))
+                or ri.get("h") != rj.get("h")):
             continue                            # a change of kerb, width or surface ends the run
         # the pieces in travel order: ri toward its joined end, then rj away from its joined end
         pi_ = ri["pts"] if ei else ri["pts"][::-1]
@@ -7685,6 +7686,8 @@ def join_walk_ends(runs, carriageways):
             runs[ki]["footway"] = ri["footway"]
         if ri.get("kerb_only"):
             runs[ki]["kerb_only"] = True
+        if "h" in ri:
+            runs[ki]["h"] = ri["h"]
         runs[kj] = None
         alias[kj] = ki
     return [r for r in runs if r is not None]

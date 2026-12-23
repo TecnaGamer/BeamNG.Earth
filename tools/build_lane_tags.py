@@ -158,10 +158,10 @@ def _codes(value):
 
 
 def lane_way(tags):
-    """A highway way's entry in the shards' "ways": lane tags, roundabout rings, or a sidewalk side assignment."""
+    """A highway way's entry in the shards' "ways": lane tags, roundabout rings, sidewalk sides or kerbs."""
     if "highway" not in tags:
         return None
-    if tags.get("junction") not in RINGS and not any(k in tags for k in LANE_KEYS + SIDEWALK_KEYS):
+    if tags.get("junction") not in RINGS and not any(k in tags for k in LANE_KEYS + SIDEWALK_KEYS + KERB_KEYS):
         return None
     return {t: tags[t] for t in TAGS if t in tags}
 
