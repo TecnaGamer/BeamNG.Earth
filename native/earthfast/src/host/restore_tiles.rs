@@ -45,7 +45,13 @@ impl<'py> Restore<'_, 'py> {
         let cache = s.getattr("cache_dir")?;
         let out_dir: PathBuf = s.getattr("out_dir")?.extract()?;
         let max_px: usize = g.get_item("farpvsmod")?.getattr("UP_PX_MAX")?.extract()?;
-        let min_px: usize = g.get_item("farrestoremod")?.getattr("MIN_PX")?.extract()?;
+        let farrestore = g.get_item("farrestoremod")?;
+        let min_px: usize = farrestore.getattr("MIN_PX")?.extract()?;
+        let natural = py
+            .import("cliffsettings")?
+            .getattr("SETTINGS")?
+            .getattr("natural")?
+            .is_truthy()?;
         let specs = PyList::empty(py);
         let mut prep = vec![];
         let why = PyDict::new(py);
@@ -83,17 +89,27 @@ impl<'py> Restore<'_, 'py> {
                     count(&why, "global texture")?;
                     continue;
                 };
-                specs.append((
-                    "global",
-                    z,
-                    tile.getattr("x")?,
-                    tile.getattr("y")?,
-                    &zoom,
-                    reference,
-                    &layout,
-                    vec![p],
-                    self.name_len,
-                ))?;
+                let spec = PyList::empty(py);
+                spec.append("global")?;
+                spec.append(z)?;
+                spec.append(tile.getattr("x")?)?;
+                spec.append(tile.getattr("y")?)?;
+                spec.append(&zoom)?;
+                spec.append(reference)?;
+                spec.append(&layout)?;
+                spec.append(vec![p])?;
+                spec.append(self.name_len)?;
+                if natural {
+                    // (with natural cliffs on, a global shape is tinted from its photo and kept under that photo's
+                    // digest, farrestore.key; asked for without it, none was ever found)
+                    let kept = v.get_item(0)?.get_item("tex.dds")?.getattr("path")?;
+                    let Ok(photo) = farrestore.call_method1("photo_identity", (kept,)) else {
+                        count(&why, "global texture")?;     // (gone since the lookup: built the usual way)
+                        continue;
+                    };
+                    spec.append(photo)?;
+                }
+                specs.append(spec.to_tuple())?;
                 (zoom, Some(v))
             } else {
                 let level: i64 = tile.getattr("level")?.extract()?;
