@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- **Belgium: the legal speed limit where the map has none.** Streets without a mapped limit should now be 50 km/h in towns
+  and 30 all over Brussels, and main roads in Flanders 70 outside towns, on the speed-limit signs and for AI traffic.
+  Limits that OpenStreetMap has stay as they are.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

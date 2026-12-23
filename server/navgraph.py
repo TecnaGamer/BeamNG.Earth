@@ -50,6 +50,13 @@ KMH_STEP = 10
 # Sweden's limits by law where no sign says otherwise, whatever the class: 50 km/h in a built-up area, 70 outside it
 # (bashastighet, Trafikförordningen 1998:1276 3 kap. 17 §), 110 on a motorway (9 kap. 1 §). Slower classes as above.
 SE_ROADS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
+# Belgium's limits by law where no sign says otherwise (belgium.py: they differ by region). In a built-up area on every
+# ordinary road (BE_ROADS); outside one on the through roads only (BE_THROUGH): a narrow lane keeps its class's default,
+# as does a trunk road. One carriageway of a dual road takes the same limit as the others (120 by law where the two are
+# separated by more than paint, but usually signed lower; and a junction's short one-way pieces would otherwise post
+# another limit than the road they belong to)
+BE_ROADS = {"primary", "secondary", "tertiary", "unclassified", "residential"}
+BE_THROUGH = {"primary", "secondary", "tertiary"}
 MPH = 0.44704
 LANE_W_M = 3.3
 SIMPLIFY_M = 0.6            # a shape point is kept where the chord would be off by more than this
@@ -161,6 +168,38 @@ def _us_place(feats, i):
     return got
 
 
+_be_memo = {}
+
+
+def _be_kmh(feats, i, spec):
+    """Belgium's limit by law (km/h) of road feature i without a mapped one, or None (not a road of BE_ROADS,
+    belgium.limit_kmh has none, or its middle lies across the border). Memoized by place."""
+    if getattr(spec, "link", False) or spec.cls not in BE_ROADS:
+        return None
+    cx, cy = feats.attrs.get("cx"), feats.attrs.get("cy")
+    if cx is None or cy is None:
+        return None
+    try:
+        lon, lat = float(cx[i]), float(cy[i])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lon) and math.isfinite(lat)):
+        return None
+    through = spec.cls in BE_THROUGH
+    key = (round(lon, 3), round(lat, 3), bool(spec.urban), through)
+    if key not in _be_memo:
+        import belgium
+        import countrybounds
+        code = countrybounds.bundled().at(lat, lon)
+        got = belgium.limit_kmh(lat, lon, spec.urban, through) if code in (None, "BE") else None
+        if code is None:            # (no border data yet, or the sea: asked again)
+            return got
+        if len(_be_memo) > 50000:
+            _be_memo.clear()
+        _be_memo[key] = got
+    return _be_memo[key]
+
+
 def mapped_limit(feats, i, at=0.5):
     """Is road feature i's speed limit at fraction at the map's own (max_speed_kmh), not its class's default?"""
     speed = feats.rules.get("max_speed_kmh")
@@ -250,6 +289,10 @@ def road_mph(feats, i, spec, mph=True, at=0.5, country=None, de_on=False):
         return 110.0 / 1.609344
     if country == "SE" and spec.cls in SE_ROADS:
         return (50.0 if spec.urban else 70.0) / 1.609344
+    if country == "BE":
+        law = _be_kmh(feats, i, spec)
+        if law is not None:
+            return law / 1.609344
     if not mph:
         return kmh_default(spec.cls, spec.urban) / 1.609344
     v = DRIVE[spec.cls][1]

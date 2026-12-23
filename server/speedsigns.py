@@ -48,6 +48,7 @@ C31_POLE_X = -0.05
 C31_D = (0.60, 0.60, 0.90, 0.90)
 # m from the road to the lower edge: the Vienna mesh's mount(), within 1.0-2.0 m (TSFS 2019:74 1 kap. 13 §)
 C31_MOUNT_RURAL, C31_MOUNT_TOWN, C31_MIN_GROUND = 1.52, 2.0, 1.2
+LAWS = {"BE"}       # the countries whose limits by law the signs post where none is mapped (navgraph.road_mph; as SE's)
 _lock = threading.Lock()
 
 
@@ -71,8 +72,9 @@ def style(country, us):
     return {"CA": STYLE_CANADA, "SE": STYLE_SWEDEN}.get((country or "").upper(), STYLE_VIENNA)
 
 
-def _limits(feats, i, spec, mph, face):
-    """[(fraction, posted value)] of feature i from 0 on: road_mph (the AI's) on each piece of its speed rules."""
+def _limits(feats, i, spec, mph, face, law=None):
+    """[(fraction, posted value)] of feature i from 0 on: road_mph (the AI's) on each piece of its speed rules. law: the
+    country whose limits by law hold where none is mapped (LAWS; Sweden's come with its face)."""
     cuts = {0.0}
     table = feats.rules.get("max_speed_kmh")
     if table is not None:
@@ -82,7 +84,7 @@ def _limits(feats, i, spec, mph, face):
                     cuts.add(round(f, 6))
     cuts = sorted(cuts) + [1.0]
     out = []
-    country = "SE" if face == STYLE_SWEDEN else None
+    country = "SE" if face == STYLE_SWEDEN else law
     for a, b in zip(cuts[:-1], cuts[1:]):
         v = posted(navgraph.road_mph(feats, i, spec, mph, at=(a + b) / 2, country=country), mph, face)
         if not out or out[-1][1] != v:
@@ -90,14 +92,14 @@ def _limits(feats, i, spec, mph, face):
     return out
 
 
-def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA):
+def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA, law=None):
     """{fid: (lon/lat line, xy line, meta [half width, dir, rank, urban, link], [(fraction, connector)],
     [(fraction, value)], [(start, end)] off the ground, (zone km/h or 0, class without _link))} of a decoded map cell in
     frame (kept on the cell, made again when the lane shards join it later: their zones, mapdata._lanes). Rows made
     short of something (a level_ranges fault: a stand-in home copy, the lidar rule; a stand-in layer itself) are kept on
     the layer's short side instead (roads._short_put: their fault replayed to every reader), CELL_FRAMES of them at
     most."""
-    key = (frame.lat0, frame.lon0, frame.h0, bool(left_hand), urban, widths, bool(mph), face,
+    key = (frame.lat0, frame.lon0, frame.h0, bool(left_hand), urban, widths, bool(mph), face, law,
            feats.__dict__.get("_lanes_built"))
     st = feats.__dict__
     with _lock:
@@ -109,7 +111,7 @@ def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA):
     if got is not roads._MISS:
         return got
     with roads._making(st) as mk:
-        got = _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face)
+        got = _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face, law)
     reason = mk.reason
     if reason is None and "_bnge_fallback" in st:
         # (a stand-in layer: mapdata faulted its taker before this making began, so the making itself may end clean;
@@ -132,7 +134,7 @@ def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA):
     return got
 
 
-def _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face):
+def _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face, law=None):
     """_cell_rows' rows, made now."""
     specs = signroads.cell_specs(feats, urban, widths, left_hand)
     bspecs = roads.bridge_specs(feats)
@@ -167,7 +169,7 @@ def _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face):
             meta = (sp.width / 2, (int(sp.dir) or 1) if sp.oneway else 0, RANK.get(sp.cls, 0),
                     1.0 if sp.urban else 0.0, 1.0 if getattr(sp, "link", False) else 0.0)
             z = zone_kmh.get(zone[i]) if zone is not None and isinstance(zone[i], str) else None
-            got[str(feats.ids[i])] = (line, pts, meta, cons, _limits(feats, i, sp, mph, face), skips,
+            got[str(feats.ids[i])] = (line, pts, meta, cons, _limits(feats, i, sp, mph, face, law), skips,
                                       (z or 0, str(sp.cls).removesuffix("_link")))
     return got
 
@@ -218,7 +220,7 @@ def _outlines(pavements):
     return got
 
 
-def _tile_rows(frame, box, context, left_hand, mph, face, margin=MARGIN_M):
+def _tile_rows(frame, box, context, left_hand, mph, face, margin=MARGIN_M, law=None):
     """The rows (_cell_rows') of the map cells within margin (m) of box, each feature once."""
     x0, y0, x1, y1 = box
     m = margin
@@ -228,20 +230,21 @@ def _tile_rows(frame, box, context, left_hand, mph, face, margin=MARGIN_M):
         feats = context.cell(key)
         if feats is None or not len(feats):
             continue
-        for fid, row in _cell_rows(feats, frame, context.urban, context.widths, left_hand, mph, face).items():
+        for fid, row in _cell_rows(feats, frame, context.urban, context.widths, left_hand, mph, face,
+                                   law).items():
             if fid not in seen:         # (a line is whole in every cell it crosses)
                 seen.add(fid)
                 rows.append(row)
     return rows
 
 
-def place(frame, box, context, left_hand=False, mph=True, face=STYLE_VIENNA):
+def place(frame, box, context, left_hand=False, mph=True, face=STYLE_VIENNA, law=None):
     """The speed-limit signs of box (x0, y0, x1, y1): (k, 12) [x, y, travel x, travel y, value, size class, road x,
     road y, urban, kind (0 a change, 1 a merge, 2 past a junction, 3 a reminder), a change's limit before it (0 not
     known), the road's rank] (speed_sign_place's)."""
     fast.require(KERNEL, "speed-limit signs")
     x0, y0, x1, y1 = box
-    rows = _tile_rows(frame, box, context, left_hand, mph, face)
+    rows = _tile_rows(frame, box, context, left_hand, mph, face, law=law)
     arrays = _arrays(rows, box)
     if arrays is None:
         return np.zeros((0, 12))
@@ -344,13 +347,13 @@ def general(signs, towns):
 
 
 def build_tile(frame, tx, ty, elev, context, decks=(), left_hand=False, mph=True, face=STYLE_VIENNA, de_on=False,
-               towns=None):
+               towns=None, country=None):
     """The mesh (signstream.write_tile's) of road tile (tx, ty)'s speed-limit signs, or None (none). de_on (the German
     junction signs, designs.enabled's): near Germany its zone signs too, in one mesh, and not the 274s they replace
     (dezones.tile); otherwise today's. towns: the town signs' towns (townentry.Towns.town_state) when they are on:
-    Germany's general limits are then not posted (general)."""
+    Germany's general limits are then not posted (general). country: the tile's (LAWS)."""
     box = roads.tile_bbox(tx, ty)
-    signs = place(frame, box, context, left_hand, mph, face)
+    signs = place(frame, box, context, left_hand, mph, face, country if country in LAWS else None)
     if towns is not None and len(signs) and not mph:
         signs = signs[general(signs, towns)]
     extra = None
