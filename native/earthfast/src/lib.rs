@@ -182,6 +182,22 @@ mod bldmesh;
 mod specs;
 mod gsrows;
 mod places;
+// Routing, place lookup and directions.
+mod directions;
+mod geocode_providers;
+mod geocode_ranking;
+mod geopoint;
+mod groundahead;
+mod map_labels;
+mod place_names;
+mod placecandidates;
+mod places_api;
+mod routeahead;
+mod routegeometry;
+mod routeposts;
+mod routeprovider;
+mod routeresponse;
+
 mod planends;
 mod planset;
 mod corridor;
@@ -2853,29 +2869,8 @@ fn route_samples<'py>(py: Python<'py>, lat: PyReadonlyArray1<'py, f64>, lon: PyR
                       step: f64) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
     let (lat, lon) = (lat.as_array(), lon.as_array());
     let n = lat.len().min(lon.len());
-    let (mut ola, mut olo) = (Vec::new(), Vec::new());
-    if n > 0 {
-        ola.push(lat[0]);
-        olo.push(lon[0]);
-    }
-    let m = 111320.0;
-    let c = lat.get(0).copied().unwrap_or(0.0).to_radians().dcos();
-    let xy = |i: usize| (lon[i] * m * c, lat[i] * m);
-    let (mut next, mut cum) = (step, 0.0);
-    for i in 1..n {
-        let ((ax, ay), (bx, by)) = (xy(i - 1), xy(i));
-        let seg = (bx - ax).dhypot(by - ay);
-        while step > 0.0 && next <= cum + seg && next <= max_m {
-            let t = if seg > 0.0 { (next - cum) / seg } else { 0.0 };
-            ola.push(lat[i - 1] + (lat[i] - lat[i - 1]) * t);
-            olo.push(lon[i - 1] + (lon[i] - lon[i - 1]) * t);
-            next += step;
-        }
-        cum += seg;
-        if cum >= max_m {
-            break;
-        }
-    }
+    let (ola, olo): (Vec<_>, Vec<_>) = routeahead::samples(n, |i| (lat[i], lon[i]), max_m, step)
+        .into_iter().unzip();
     (ola.into_pyarray(py), olo.into_pyarray(py))
 }
 
@@ -7151,6 +7146,20 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_function(wrap_pyfunction!(places::roof_corners, m)?)?;
     m.add_function(wrap_pyfunction!(places::grid_marks, m)?)?;
+    directions::register(m)?;
+    geocode_providers::register(m)?;
+    geocode_ranking::register(m)?;
+    geopoint::register(m)?;
+    groundahead::register(m)?;
+    map_labels::register(m)?;
+    place_names::register(m)?;
+    placecandidates::register(m)?;
+    places_api::register(m)?;
+    routeahead::register(m)?;
+    routegeometry::register(m)?;
+    routeposts::register(m)?;
+    routeprovider::register(m)?;
+    routeresponse::register(m)?;
     m.add_function(wrap_pyfunction!(roadwear::wear_plan, m)?)?;
     // 202: roadwear (wear_plan: tyre polish, concrete joints, cracks, patches, manholes, oil spots along a tile's roads)
     m.add_function(wrap_pyfunction!(roadtone::paint_lines_toned, m)?)?;

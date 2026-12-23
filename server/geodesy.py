@@ -8,7 +8,6 @@ import math
 import numpy as np
 
 import fast     # the conversions are Rust kernels (earthfast): ~2x numpy, without the interpreter lock
-import dmath
 import dnp
 
 A = 6378137.0                    # semi-major axis
@@ -22,19 +21,32 @@ _ZERO = np.zeros(3)
 _EYE = np.eye(3)
 
 
+fast.require(703, "coordinate transforms")
+if getattr(fast._ef, "GEO_POINT_ABI", None) != 1:
+    raise fast.NativeMissing(f"coordinate transforms need GEO_POINT_ABI 1: {fast.REBUILD}")
+if getattr(fast._ef, "GEO_LINEAR_ABI", None) != 1:
+    raise fast.NativeMissing(f"frame arithmetic needs GEO_LINEAR_ABI 1: {fast.REBUILD}")
+_geo = fast._ef
+_SCALAR = (float, int, np.float64, np.float32)
+
+
 def _rust3(kernel, a, b, c, origin, rot):
-    """kernel (earthfast's geodetic_to_enu / enu_to_geodetic) on broadcast scalars or arrays, shapes kept."""
-    fast.require(194, "geodesy")
+    """Preserve float64 scalar results and NumPy broadcasting at the native boundary."""
     f64 = np.float64
+    # Keep nonfinite coordinates on the original Rust vector entry point.
+    # The scalar ABI may propagate a different NaN payload or sign.
+    if (type(a) in _SCALAR and type(b) in _SCALAR and type(c) in _SCALAR
+            and math.isfinite(a) and math.isfinite(b) and math.isfinite(c)):
+        x, y, z = _geo.geo_point(kernel, a, b, c, origin, rot)
+        return f64(x), f64(y), f64(z)
     if (type(a) is np.ndarray and type(b) is np.ndarray and a.ndim == 1 and a.dtype == f64 and b.dtype == f64
             and a.shape == b.shape and type(c) is float):
         # (the usual call: two point arrays and one height for all: the kernel takes the one value, no broadcast and
         # no array of it; the same numbers. Most calls are a few points, their cost the wrapping: 2026-11-10)
-        return getattr(fast._ef, kernel + "_c")(a, b, c, origin, rot)
+        return getattr(_geo, kernel + "_c")(a, b, c, origin, rot)
     A_, B_, C_ = np.broadcast_arrays(np.asarray(a, f64), np.asarray(b, f64), np.asarray(c, f64))
     shape = A_.shape
-    got = getattr(fast._ef, kernel)(np.ascontiguousarray(A_.ravel()), np.ascontiguousarray(B_.ravel()),
-                                    np.ascontiguousarray(C_.ravel()), origin, rot)
+    got = getattr(_geo, kernel)(A_.ravel(), B_.ravel(), C_.ravel(), origin, rot)
     if shape == ():
         return tuple(f64(v[0]) for v in got)
     return tuple(v.reshape(shape) for v in got)
@@ -77,18 +89,10 @@ class EnuFrame:
         ])
 
     def enu_to_ecef(self, e, n, u=0.0):
-        r = self.rot
-        o = self.origin
-        return (o[0] + r[0, 0] * e + r[1, 0] * n + r[2, 0] * u,
-                o[1] + r[0, 1] * e + r[1, 1] * n + r[2, 1] * u,
-                o[2] + r[0, 2] * e + r[1, 2] * n + r[2, 2] * u)
+        return _geo.geo_linear(True, EnuFrame, self, e, n, u)
 
     def ecef_to_enu(self, x, y, z):
-        dx, dy, dz = x - self.origin[0], y - self.origin[1], z - self.origin[2]
-        r = self.rot
-        return (r[0, 0] * dx + r[0, 1] * dy + r[0, 2] * dz,
-                r[1, 0] * dx + r[1, 1] * dy + r[1, 2] * dz,
-                r[2, 0] * dx + r[2, 1] * dy + r[2, 2] * dz)
+        return _geo.geo_linear(False, EnuFrame, self, x, y, z)
 
     def enu_to_geodetic(self, e, n, u=0.0):
         return _rust3("enu_to_geodetic", e, n, u, self.origin, self.rot)
@@ -109,7 +113,4 @@ class EnuFrame:
 
 def haversine_m(lat1, lon1, lat2, lon2):
     """Great-circle distance (m) on the WGS84 mean sphere between two points in degrees."""
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp, dl = p2 - p1, math.radians(lon2 - lon1)
-    a = dnp.sq(dmath.sin(dp / 2)) + dmath.cos(p1) * dmath.cos(p2) * dnp.sq(dmath.sin(dl / 2))
-    return 2 * 6371008.8 * dmath.asin(min(1.0, math.sqrt(a)))
+    return _geo.geo_distance(lat1, lon1, lat2, lon2)
