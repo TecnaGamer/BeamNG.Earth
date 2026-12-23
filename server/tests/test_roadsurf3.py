@@ -130,6 +130,9 @@ class Kernel(unittest.TestCase):
         self.assertGreater(len(be), 3 * names.count("stripe") // 2)
         arms = roadsurf3._gore_arms(be, 1.0)
         self.assertEqual(len(arms), len(be))
+        short = roadsurf3._gore_arms(be[1:], 1.0)       # (an arm without its other one: the others still in pairs)
+        self.assertEqual(len(short), len(be) - 2)
+        self.assertTrue(np.allclose(short, arms[2:]))
         for one, two in zip(arms[::2], arms[1::2]):
             both = np.concatenate([one, two])[:, :2]
             line = [xy for name, xy, *_ in got_be["lines"] if name == "channel"]

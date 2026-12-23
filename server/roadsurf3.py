@@ -851,10 +851,15 @@ def surface_chunks(got, box, country=None, lon=None, surface_v2=False, terrain_p
 
 def _gore_arms(stripes, w):
     """The kernel's chevron arms ((2, 2) lines from the middle, a chevron's two one after the other) as filled quads w
-    wide (markings.gore_chevron)."""
+    wide (markings.gore_chevron). A short gore gets the long one's stripes here: the kernel has one spacing a tile."""
     import markings
-    out = []
-    for one, two in zip(stripes[::2], stripes[1::2]):
+    out, k = [], 0
+    while k + 1 < len(stripes):
+        one, two = stripes[k], stripes[k + 1]
+        if float(dnp.hypot(*(np.asarray(one[0])[:2] - np.asarray(two[0])[:2]))) > 0.01:
+            k += 1              # (an arm without its other one: left out, the ones after it still in pairs)
+            continue
+        k += 2
         apex, a, b = np.asarray(one[0]), np.asarray(one[-1]), np.asarray(two[-1])
         ahead = 0.5 * (a + b) - apex
         long_ = float(dnp.hypot(*ahead))
