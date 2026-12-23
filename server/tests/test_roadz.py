@@ -657,6 +657,37 @@ class TunnelOverrideTest(unittest.TestCase):
         finally:
             roadz.PROVIDER = old
 
+    def test_ends_at_a_joint_come_to_one_measured_height(self):
+        # (Tromsø: the car park's arms end 2 m short of the roundabout in the map and kept their solved height, 1.4 m
+        # over the ring's measured one. The ring here is measured at 4 m, the arms are not)
+        tp = object.__new__(roads.TunnelProfiles)
+        tp.frame = FRAME
+        x = np.arange(0.0, 201.0, 4.0)
+        lines = {("back", 0): np.c_[-x, x * 0], ("ring", 0): np.c_[x, x * 0], ("on", 0): np.c_[200.0 + x, x * 0], ("arm", 0): np.c_[x * 0, x + 2.0]}
+        spec = roads.road_specs(overpass())[0]
+        pool = {k: (spec, xy, 0.0, -1.0, len(xy), "") for k, xy in lines.items()}
+        floor = np.full(len(x), 10.0)
+        secs = [(0, len(x) - 1, 2)]
+        laid = {k: (None, None, (True, k[0] == "ring"), floor, secs) for k in lines}
+        # (joints: 0 the ring's two pieces, the arm 2 m beside it; 1 the ring's and the next part's)
+        jends = {("back", 0): (0, 5), ("ring", 0): (0, 1), ("on", 0): (1, 2), ("arm", 0): (3, 4)}
+        old = roadz.PROVIDER
+        try:
+            roadz.PROVIDER = StubProvider(lambda xy_, s_: np.where(np.abs(xy_[:, 1]) < 0.1, 4.0, np.nan), level=-1)
+            measured, meet = tp._measured_joints(laid, pool, jends, {0: 2, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1})
+            self.assertAlmostEqual(meet["ring", 0][0], 4.0, places=3)
+            self.assertAlmostEqual(meet["arm", 0][0], 4.0, places=3, msg="over the gap")
+            self.assertTrue(np.isnan(meet["arm", 0][1]), "a portal: its own height")
+            out = {k: tp._observed_floor(k, pool, xy, x.copy(), floor, secs, laid[k][2],
+                                         False if measured[k] is None else measured[k], meet[k]) for k, xy in lines.items()}
+        finally:
+            roadz.PROVIDER = old
+        for a_, b_ in ((out["ring", 0][0], out["arm", 0][0]), (out["ring", 0][-1], out["on", 0][0])):
+            self.assertAlmostEqual(float(a_), float(b_), delta=0.02)
+            self.assertAlmostEqual(float(a_), 4.0, delta=0.05)
+        self.assertAlmostEqual(float(out["arm", 0][-1]), 10.0, places=6)
+        self.assertLess(float(np.abs(np.diff(out["arm", 0])).max()), 0.6, "eased down, no step")
+
 
 @unittest.skipUnless(NATIVE, "earthfast roadz kernels")
 class FloorAsDevTest(unittest.TestCase):

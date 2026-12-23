@@ -3331,6 +3331,7 @@ def tunnel(chunks, origin, walls=()):
     P, T, UV, M = [], [], [], []           # M: per T entry its material index (0 concrete, 1 lamps, 2 stone, 3 dark stone,
                                             # 4 soil)
     nv = _retaining_walls(walls, np.asarray(origin, np.float64), P, T, UV, M, 0) if walls else 0
+    closed = []                            # (tube, its start 0 or its end 1, its material: _end_walls)
     owner, rooms = [-1] * len(T), []       # (per T entry the tube it is of, -1 none; per tube its room: _open_joins)
     for (left, right, v, _, _, z), c in rb:
         owner += [len(rooms) - 1] * (len(T) - len(owner))
@@ -3360,6 +3361,7 @@ def tunnel(chunks, origin, walls=()):
                                                             # tube's inside: 5, TUNNEL_INNER)
         sec = _tunnel_section(hw, th, low, box=low and not stone and portals.ON)    # (a major road's low tube: a box)
         upright = _tube_upright(th, c.get("concrete"))
+        closed += [(len(rooms), e, mat) for e, on in enumerate(c.get("tube_end") or ()) if on]
         rooms.append((np.c_[mid, z] - np.asarray(origin, np.float64), hw, th, upright, not c.get("uw_cover")))
         if c.get("row"):
             # (a kerb TUBE_KERB_M high along each wall. t1g, BNE_ROADSYS=surface: the one tube round a row of underwater bores, roads.bore_rows: its shoulders
@@ -3505,6 +3507,7 @@ def tunnel(chunks, origin, walls=()):
     if M:
         Pall, Tall, UVall, Mall = _open_joins(Pall, Tall, UVall, Mall, np.concatenate(
             [np.full(len(t), o, np.int64) for t, o in zip(T, owner)]), rooms, lanes)
+        Pall, Tall, UVall, Mall = _end_walls(Pall, Tall, UVall, Mall, rooms, lanes, closed)
     used = sorted(set(int(v) for v in np.unique(Mall)) | {0, 1})     # (concrete and lamps first, as before)
     remap = np.zeros(len(allm), np.int64)
     remap[used] = np.arange(len(used))
@@ -3534,6 +3537,26 @@ def _open_joins(P, T, UV, M, owner, rooms, lanes):
         np.array([[r[1], r[2], r[3], 0.0, 0.0] for r in every], np.float64), len(dry),
         [JOIN_MARGIN_M, JOIN_LEVEL_M, JOIN_PIECE_M])
     return (P, T, UV, M) if got is None else got
+
+
+def _end_walls(P, T, UV, M, rooms, lanes, closed):
+    """tunnel()'s mesh with a wall across what is left open of a tube's end inside a hill (closed: (its number in rooms,
+    0 its start or 1 its end, its material)) beside the tubes it meets there (earthfast tunnelopen.rs, end_wall): an arm
+    that comes in beside a roundabout's ring, two bores' one tube that ends before their own go on. Tromsø's upper
+    roundabout was open to the sky between its arms."""
+    if not closed or len(rooms) + len(lanes) < 2:
+        return P, T, UV, M
+    every = [q[:4] for q in rooms] + lanes
+    import fast
+    got = fast._ef.tunnel_end_walls(
+        np.concatenate([q[0] for q in every]), np.r_[0, np.cumsum([len(q[0]) for q in every])].astype(np.int64),
+        np.array([[q[1], q[2], q[3]] for q in every], np.float64), np.array([q[:2] for q in closed], np.int64), JOIN_LEVEL_M)
+    if got is None:
+        return P, T, UV, M
+    mat = np.zeros(len(rooms), np.int64)
+    mat[[q[0] for q in closed]] = [q[2] for q in closed]
+    return (np.concatenate([P, got[0]]), np.concatenate([T, np.asarray(got[1]) + len(P)]), np.concatenate([UV, got[2]]),
+            np.concatenate([M, mat[got[3]]]))
 
 
 def _add_blocks(P, T, UV, M, nv, mesh, face_mat, collar_mat=7):

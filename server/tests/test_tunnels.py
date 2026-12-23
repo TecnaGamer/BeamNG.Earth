@@ -646,6 +646,49 @@ class MeetingTubes(unittest.TestCase):
         with mock.patch.object(roads, "_tunnel_next", lambda *a: []):
             self.assertGreater(len(self._in_lanes(self._mesh(parts, boxes), parts)), 0, "the test sees the wall")
 
+    def _roundabout(self):
+        """A ring of 12 m radius in four pieces and two arms that end 2 m short of it, each beside the ring's next piece
+        (Tromsø's upper roundabout), and the road each arm leads to."""
+        at = lambda r, d: (r * np.cos(np.radians(d)), r * np.sin(np.radians(d)))        # noqa: E731
+        ring = [self._part(f"ring{n}", *[at(12.0, d) for d in range(a, b + 1, 10)])
+                for n, (a, b) in enumerate(((0, 60), (60, 180), (180, 240), (240, 360)))]
+        arms = [self._part(f"arm{n}", at(14.0, d), at(17.0, d + 40), at(40.0, d + 60)) for n, d in enumerate((0, 180))]
+        return ring + arms + [self._part(f"road{n}", at(40.0, d + 60), at(90.0, d + 60)) for n, d in enumerate((0, 180))]
+
+    def _open_rays(self, tri, parts):
+        """How many of the level rays from the ring's road, 1.5 m over it, meet no wall (but out along the two roads)."""
+        d = tri[:, :, 2] - 1.5
+        walls = []
+        for t, h in zip(tri[(d.min(1) < 0) & (d.max(1) > 0)], d[(d.min(1) < 0) & (d.max(1) > 0)]):
+            walls.append([t[a, :2] + (t[b, :2] - t[a, :2]) * h[a] / (h[a] - h[b])
+                          for a, b in ((0, 1), (1, 2), (2, 0)) if h[a] * h[b] < 0][:2])
+        walls = np.array(walls)
+        a, v = walls[:, 0], walls[:, 1] - walls[:, 0]
+        ends = np.array([p[2][-1] for p in parts if p[0].startswith("road")])
+        n = 0
+        for p in np.concatenate([p[2][::2] for p in parts if p[0].startswith("ring")]):
+            for g in np.radians(np.arange(0.5, 360.0, 3.0)):
+                u = np.array([np.cos(g), np.sin(g)])
+                det = u[0] * -v[:, 1] + u[1] * v[:, 0]
+                w = a - p
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    far = (w[:, 0] * -v[:, 1] + w[:, 1] * v[:, 0]) / det
+                    on = (u[0] * w[:, 1] - u[1] * w[:, 0]) / det
+                if not ((far > 0) & (on >= -1e-6) & (on <= 1 + 1e-6)).any():
+                    n += not any(np.dot(e - p, u) > 0 and abs(u[0] * (e - p)[1] - u[1] * (e - p)[0]) < 6.0 for e in ends)
+        return n
+
+    def test_a_roundabout_in_a_hill_is_closed_all_round(self):
+        parts = self._roundabout()
+        self.assertEqual(roads.twin_tunnels(parts), [], "a ring's piece and its arm: no two bores")
+        tri = self._mesh(parts)
+        self.assertEqual(self._open_rays(tri, parts), 0)
+        self.assertEqual(len(self._in_lanes(tri, parts, 3.0)), 0, "and nothing in the lanes")
+        with mock.patch.object(roadmesh, "_end_walls", lambda P, T, UV, M, *_: (P, T, UV, M)):
+            self.assertGreater(self._open_rays(self._mesh(parts), parts), 0, "the test sees the gaps beside the arms")
+        with mock.patch.object(roads, "_is_fork", lambda *_: False):
+            self.assertGreater(self._open_rays(self._mesh(parts), parts), 0, "and those of one straight tube round both")
+
     def test_twins_that_part_keep_a_tube_each(self):
         # (20 m side by side, then one turns away and goes on: its rest had no tube, and the shared one's end stood in it)
         a = self._part("a", (0.0, 0.0), (22.0, 0.0))

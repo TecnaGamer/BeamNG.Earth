@@ -4,7 +4,7 @@
 //! is there, so the end looked like a portal and its floor climbed out of the hill to the ground over it (4.4 m over
 //! the road it joins above Goeschenen, GitHub #1461 #1160). Comparisons, IEEE products, sums and sqrt only, no hash
 //! order: the same on every machine.
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
 /// Per part its two ends (start, end): the part whose line it lies on within tol, the segment and the share of it, or
@@ -157,6 +157,44 @@ fn parts_of(xy: PyReadonlyArray1<f64>, starts: PyReadonlyArray1<i64>, road: PyRe
     Ok((xy, st.into_iter().map(|v| v as usize).collect(), road))
 }
 
+/// Per tunnel end inside the hill the height it is brought to where a road survey measured one of the ends it meets:
+/// ends that carry the same node (< 0: no joint) at the mean of their measured heights, an end on another tunnel's
+/// middle at that one's (on, NaN: none), never over the lowest floor `own` solved for them (its cover stays). NaN: left
+/// at its own floor (nothing measured there).
+pub fn joint_heights(node: &[i64], measured: &[f64], own: &[f64], on: &[f64]) -> Vec<f64> {
+    let mut at = std::collections::BTreeMap::<i64, (f64, f64, f64)>::new();
+    for ((&k, &m), &h) in node.iter().zip(measured).zip(own).filter(|((&k, _), _)| k >= 0) {
+        let e = at.entry(k).or_insert((0.0, 0.0, f64::INFINITY));
+        if m.is_finite() {
+            *e = (e.0 + m, e.1 + 1.0, e.2);
+        }
+        if h.is_finite() {
+            e.2 = e.2.min(h);
+        }
+    }
+    (0..node.len()).map(|i| {
+        if on[i].is_finite() {
+            return if own[i].is_finite() { on[i].min(own[i]) } else { on[i] };
+        }
+        match at.get(&node[i]) {
+            Some(&(sum, n, low)) if n > 0.0 => (sum / n).min(low),
+            _ => f64::NAN,
+        }
+    }).collect()
+}
+
+/// joint_heights: 2 n ends in, 2 n heights out.
+#[pyfunction]
+pub fn tunnel_joint_heights<'py>(py: Python<'py>, node: PyReadonlyArray1<'py, i64>, measured: PyReadonlyArray1<'py, f64>,
+                                 own: PyReadonlyArray1<'py, f64>, on: PyReadonlyArray1<'py, f64>)
+                                 -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let (k, m, h, o) = (node.as_array().to_vec(), measured.as_array().to_vec(), own.as_array().to_vec(), on.as_array().to_vec());
+    if m.len() != k.len() || h.len() != k.len() || o.len() != k.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_joint_heights: the ends' arrays do not fit"));
+    }
+    Ok(joint_heights(&k, &m, &h, &o).into_pyarray(py))
+}
+
 /// gap_joins as (2 n,): the end 2 * part + (0 its start, 1 its end) each end belongs to, -1 none.
 #[pyfunction]
 pub fn tunnel_gap_joins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
@@ -177,9 +215,58 @@ pub fn tunnel_side_joins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, s
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?.into_pyarray(py))
 }
 
+/// Is a pair of tunnel parts "side by side" only a fork at a junction inside a hill (a roundabout's ring and the arm that
+/// leaves it)? Their lines come within `touch` of each other (gap: how far apart they lie at each step), they run together
+/// for no more than twice the width of a tube round both, and each of their ends (own) lies within `reach` of another
+/// part's (others): neither has a portal here that one shared face would be built round.
+pub fn is_fork(gap: &[f64], shared: f64, width: f64, own: &[[f64; 2]], others: &[[f64; 2]], touch: f64, reach: f64) -> bool {
+    shared <= 2.0 * width && gap.iter().any(|&d| d <= touch)
+        && own.iter().all(|p| others.iter().any(|q| {
+            let (dx, dy) = (p[0] - q[0], p[1] - q[1]);
+            dx * dx + dy * dy <= reach * reach
+        }))
+}
+
+/// is_fork for own (k, 2) and others (n, 2).
+#[pyfunction]
+pub fn tunnel_is_fork(gap: PyReadonlyArray1<f64>, shared: f64, width: f64, own: PyReadonlyArray2<f64>,
+                      others: PyReadonlyArray2<f64>, touch: f64, reach: f64) -> PyResult<bool> {
+    let pts = |a: &PyReadonlyArray2<f64>| -> PyResult<Vec<[f64; 2]>> {
+        let a = a.as_array();
+        if a.ncols() != 2 {
+            return Err(pyo3::exceptions::PyValueError::new_err("tunnel_is_fork: points of two coordinates"));
+        }
+        Ok(a.rows().into_iter().map(|r| [r[0], r[1]]).collect())
+    };
+    Ok(is_fork(&gap.as_array().to_vec(), shared, width, &pts(&own)?, &pts(&others)?, touch, reach))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fork_inside_a_hill_is_no_pair_of_bores() {
+        let own = [[0.0, 0.0], [20.0, 0.0], [0.0, 2.0], [20.0, 11.0]];
+        let others = [[-1.0, 0.0], [20.0, 0.5], [21.0, 11.0]];
+        assert!(is_fork(&[2.0, 6.0, 11.0], 20.0, 13.0, &own, &others, 3.0, 2.5));
+        // (apart all along; long; a portal at one end: one tube round both)
+        assert!(!is_fork(&[5.0, 6.0, 11.0], 20.0, 13.0, &own, &others, 3.0, 2.5));
+        assert!(!is_fork(&[2.0, 6.0, 11.0], 60.0, 13.0, &own, &others, 3.0, 2.5));
+        assert!(!is_fork(&[2.0, 6.0, 11.0], 20.0, 13.0, &own, &others[..2], 3.0, 2.5));
+    }
+
+    #[test]
+    fn ends_that_meet_come_to_one_measured_height() {
+        let no = f64::NAN;
+        // (a ring's joint, two ends measured and an arm's none; an arm on the ring's middle; a portal; a joint nobody measured)
+        let got = joint_heights(&[4, 4, 4, -1, -1, 7, 7], &[6.0, 6.2, no, 6.5, 5.0, no, no],
+                                &[7.7, 7.7, 7.7, 7.7, 9.0, 3.0, 3.0], &[no, no, no, 6.3, no, no, no]);
+        assert!(got[..3].iter().all(|&v| (v - 6.1).abs() < 1e-12));
+        assert_eq!(got[3], 6.3);
+        assert!(got[4..].iter().all(|v| v.is_nan()));
+        assert_eq!(joint_heights(&[1, 1], &[8.0, no], &[7.0, 7.5], &[no, no]), vec![7.0, 7.0]);    // (the cover stays)
+    }
 
     #[test]
     fn a_branch_from_the_middle_is_a_join_and_a_shared_end_is_not() {
