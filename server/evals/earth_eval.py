@@ -591,18 +591,24 @@ def drivability_rows(results):
     for r in results:
         d = r.get("drivability") or {}
         b, a_ = d.get("before") or {}, d.get("after") or {}
-        if "score" not in b and "score" not in a_:
+        if not b and not a_:
             continue
         seen = True
         def cell(e, key):  # noqa: E306
+            if e.get("cut"):
+                return "cut"
+            if e.get("error"):
+                return "failed"
             v = e.get(key)
             return f"{v:g}" if isinstance(v, (int, float)) else "-"
         both = isinstance(b.get("score"), (int, float)) and isinstance(a_.get("score"), (int, float))
         if both:
             tb, ta = tb + b["score"], ta + a_["score"]
         change = f"{a_['score'] - b['score']:+.2f}" if both else "-"
-        bad_b = b.get("bad", len(b.get("parts", {}))) if b else "-"
-        bad_a = a_.get("bad", len(a_.get("parts", {}))) if a_ else "-"
+        ok_b = bool(b) and not (b.get("error") or b.get("cut"))
+        ok_a = bool(a_) and not (a_.get("error") or a_.get("cut"))
+        bad_b = b.get("bad", len(b.get("parts", {}))) if ok_b else "-"
+        bad_a = a_.get("bad", len(a_.get("parts", {}))) if ok_a else "-"
         rows.append(f"| {r['name']} | {cell(b, 'score')} | {cell(a_, 'score')} | {change} | {cell(b, 'steps')} | "
                     f"{cell(a_, 'steps')} | {bad_b} → {bad_a} |")
     if not seen:
@@ -663,13 +669,13 @@ def run_junction(j, a, log):
                 continue
             d = measure_drivability(j, side, tree, a, sp, log)
             drv[side] = d
-            if iteration and (d.get("cut") or d.get("error")):
-                break                              # (the first failed or cut read decides the junction)
+            if iteration and side == "after" and (d.get("cut") or d.get("error")):
+                break                              # (this tree's failed or cut read decides the junction)
     if drv:
         res["drivability"] = drv
-        for d in drv.values():
-            if isinstance(d, dict) and d.get("cut"):
-                res["cut"] = d["cut"]
+        da = drv.get("after")
+        if isinstance(da, dict) and da.get("cut"):
+            res["cut"] = da["cut"]
     if not (res.get("main_error") and not res.get("error")):
         res["picture"] = eval_picture(j, a, res, log)
     return {k: v for k, v in res.items() if not k.startswith("_")}
@@ -728,23 +734,20 @@ def baseline_junction(report, name):
 
 
 def junction_outcome(res):
-    """("ok", None), ("failed", reason) or ("cut", reason) of a junction result for this tree: a cut is the run's
-    deadline stopping that very step (res["cut"]); an error, a side timed out at its own limit or a failed drivability
-    read is a failure with its reason."""
+    """("ok", None), ("failed", reason) or ("cut", reason) of a junction result for this tree (its after side): a cut is
+    the run's deadline stopping that very step (res["cut"]); an error, a side timed out at its own limit or a failed
+    after drivability read is a failure with its reason. The before side's drivability read is only the comparison: its
+    failure or cut does not decide the junction."""
     if res.get("cut"):
         return "cut", res["cut"]
     if res.get("error"):
         return "failed", res["error"]
-    bad = []
-    for side in SIDES:
-        d = (res.get("drivability") or {}).get(side)
-        if isinstance(d, dict):
-            if d.get("cut"):
-                return "cut", d["cut"]
-            if d.get("error"):
-                bad.append(f"drivability read failed ({side}): {d['error']}")
-    if bad:
-        return "failed", "; ".join(bad)
+    d = (res.get("drivability") or {}).get("after")
+    if isinstance(d, dict):
+        if d.get("cut"):
+            return "cut", d["cut"]
+        if d.get("error"):
+            return "failed", f"drivability read failed (after): {d['error']}"
     if "after" in (res.get("timed_out") or []):
         return "failed", f"after timed out at its side limit ({(res.get('seconds') or {}).get('after')} s)"
     return "ok", None

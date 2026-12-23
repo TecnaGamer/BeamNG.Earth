@@ -824,12 +824,18 @@ def test_iteration_build_outcome_table_against_main(tmp_path, monkeypatch):
         "bf_failed": {"name": "a", "main_error": "failed early: block (5, 6) has no answer",
                       "error": "failed early: block (1, 2) has no answer",
                       "seconds": {"before": 1.0, "after": 2.0}, "timed_out": []},
+        "ok9": {"name": "a", "checks": {"vehicles_hit": [0, 0], "crossings_cut": [0, 0], "overview_crossings_cut": [0, 0]},
+                "drivability": {"after": {"score": 9.0, "steps": 1, "bad": 1}},
+                "seconds": {"after": 5.0}, "timed_out": []},
     }
     mains = {
         "ok": {"junctions": [_base_entry("a")]},
         "failed": {"junctions": [_base_entry("a", error="earth_view exited 1")]},
         "none": {"junctions": []},
         "drvf": {"junctions": [_base_entry("a", drivability={"after": {"error": "drivability exited 1: main boom"}})]},
+        "bfread": {"junctions": [_base_entry("a", drivability={
+            "before": {"error": "drivability exited 1: upstream capture failed"},
+            "after": {"score": 1.0, "steps": 0, "bad": 0}})]},
     }
     table = {
         ("ok", "ok"): ("a: ok", 0, False, False),
@@ -856,6 +862,8 @@ def test_iteration_build_outcome_table_against_main(tmp_path, monkeypatch):
         ("bf_failed", "failed"): ("a: failed (fails on main too)", 1, False, False),
         ("bf_failed", "none"): ("a: failed (fails on main too)", 1, False, False),
         ("bf_failed", "drvf"): ("a: failed (fails on main too)", 1, False, False),
+        ("ok", "bfread"): ("a: ok", 0, False, False),
+        ("ok9", "bfread"): ("a: worse than main: drivability 1.00 -> 9.00", 1, True, True),
     }
     monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
     for (tree, main), (label, rc, worse, stopped) in table.items():
@@ -1026,6 +1034,40 @@ def test_iteration_a_failed_before_build_and_this_tree_failed_is_fails_on_main_t
     outcome, label, worse = ee.judge_junction(res, _base_entry("a"))
     assert (outcome, label, worse) == ("failed", "failed (fails on main too): failed early: block (3, 4) has no answer",
                                        False)
+
+
+def test_a_failed_before_drivability_read_is_noted_and_does_not_decide_the_junction(tmp_path, monkeypatch):
+    import types
+    import numpy as np
+    for side in ("before", "after"):
+        p = tmp_path / "j" / side
+        (p / "data").mkdir(parents=True)
+        np.savez(p / "view_surface.npz", cls=np.zeros((2, 2), dtype=np.uint8), z=np.zeros((2, 2), dtype=np.float32),
+                 used=np.array([0], dtype=np.uint8))
+
+    def build(j, side, tree, a, log, res=None):
+        if res is not None:
+            res["seconds"][side] = 1.0
+        return None
+
+    monkeypatch.setattr(ee, "build_side", build)
+    monkeypatch.setattr(ee, "measure_drivability", lambda j, side, tree, a, sp, log: (
+        {"error": "drivability exited 1: capture failed"} if side == "before"
+        else {"score": 9.0, "steps": 1, "bad": 1}))
+    monkeypatch.setattr(ee, "diff_image", lambda sb, sa, W, H: np.zeros((2, 2, 3)))
+    monkeypatch.setattr(ee, "eval_picture", lambda j, a, res, log: str(tmp_path / "p.png"))
+    a = types.SimpleNamespace(iteration=True, sides=["before", "after"], before="/b", after="/a", out=str(tmp_path),
+                              before_tree="/b", image="10x10", views="top", labels=["before", "after"],
+                              side_limit=60.0, cache=None, before_from=None)
+    res = ee.run_junction({"name": "j", "at": [1.0, 2.0]}, a, lambda m: None)
+    assert "error" in res["drivability"]["before"] and res["drivability"]["after"]["score"] == 9.0
+    assert res.get("error") is None
+    assert ee.junction_outcome(res) == ("ok", None), "the before read failure does not decide the junction"
+    base = _base_entry("a", drivability={"before": {"error": "upstream capture failed"},
+                                         "after": {"score": 1.0, "steps": 0, "bad": 0}})
+    assert ee.judge_junction(res, base) == ("ok", "worse than main: drivability 1.00 -> 9.00", True)
+    row = [r for r in ee.drivability_rows([res]) if r.startswith("| j |")][0]
+    assert "| failed |" in row and "| 9 |" in row
 
 
 def test_iteration_a_before_cut_by_the_deadline_is_a_cut(tmp_path, monkeypatch):
