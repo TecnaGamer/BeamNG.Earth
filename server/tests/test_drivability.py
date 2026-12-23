@@ -48,10 +48,14 @@ compare = dv.compare
 
 
 def drivability_failures(measured, baseline, sites=dv.SITES):
-    """Every site's failure against the baseline, for all sites measured: missing baseline, worse, or improved.
-    One line per bad site, with its value against the baseline; empty when every site is as the baseline has it."""
+    """Every site's failure against the baseline, for all sites measured: an error or timeout, a missing baseline,
+    worse, or improved. measured: [(name, result, error)]. One line per bad site, with its value against the baseline;
+    empty when every site is as the baseline has it."""
     failures = []
-    for name, result in measured:
+    for name, result, error in measured:
+        if error is not None:
+            failures.append(f"{name} failed ({sites[name][1]}): {error}")
+            continue
         if name not in baseline:
             failures.append(f"{name} has no baseline: {UPDATE.format(name)}")
             continue
@@ -66,12 +70,16 @@ def drivability_failures(measured, baseline, sites=dv.SITES):
 
 
 def independence_failures(runs, pinned):
-    """Every case whose result differs from its site's pinned measurement. runs: [(name, variant, result)]; pinned:
-    {name: result}. One line per bad site and variant, with its value against the pinned one."""
+    """Every case that failed or differs from its site's pinned measurement. runs: [(name, variant, result, error)];
+    pinned: {name: (result, error)}. One line per bad site and variant, with its value against the pinned one."""
     failures = []
-    for name, variant, result in runs:
-        want = pinned[name]
-        if result != want:
+    for name, variant, result, error in runs:
+        want, pinned_error = pinned[name]
+        if error is not None:
+            failures.append(f"{name} {variant} failed: {error}")
+        elif pinned_error is not None:
+            failures.append(f"{name} {variant}: pinned measurement failed: {pinned_error}")
+        elif result != want:
             failures.append(f"{name} {variant}: {result!r} != pinned {want!r}")
     return failures
 
@@ -84,7 +92,8 @@ class DrivabilityTest(unittest.TestCase):
 
     def test_no_site_gets_worse(self):
         baseline = dv.load_baseline()
-        measured = list(zip(dv.SITES, dv.measure_all(dv.SITES), strict=True))
+        order = {name: i for i, name in enumerate(dv.SITES)}
+        measured = sorted(dv.measure_guarded(dv.SITES), key=lambda row: order[row[0]])
         failures = drivability_failures(measured, baseline)
         self.assertFalse(failures, "\n".join(failures))
 
@@ -108,8 +117,18 @@ class IndependenceTest(unittest.TestCase):
         with dv.site_pool("test_drivability: threads and approach") as pool:
             pinned = {name: pool.submit(dv.measure, name) for name in self.SITES}
             runs = [(name, v, pool.submit(dv.measure, name, **v)) for name, v in cases]
-            pinned_results = {name: run.result() for name, run in pinned.items()}
-            results = [(name, variant, run.result()) for name, variant, run in runs]
+            pinned_results = {}
+            for name, run in pinned.items():
+                try:
+                    pinned_results[name] = (run.result(), None)
+                except Exception as e:
+                    pinned_results[name] = (None, f"{type(e).__name__}: {e}")
+            results = []
+            for name, variant, run in runs:
+                try:
+                    results.append((name, variant, run.result(), None))
+                except Exception as e:
+                    results.append((name, variant, None, f"{type(e).__name__}: {e}"))
         failures = independence_failures(results, pinned_results)
         self.assertFalse(failures, "\n".join(failures))
 
@@ -237,11 +256,26 @@ class DrivabilityFailuresTest(unittest.TestCase):
     def result(steps=0, **parts):
         return {"steps": steps, "parts": {k: {"class": "primary", "step_m_at": [0, 0], **v} for k, v in parts.items()}}
 
+    def test_raise_timeout_and_worse_sites_are_all_listed(self):
+        measured = [
+            ("first", None, "RuntimeError: boom"),
+            ("middle", None, "timed out: still measuring after 600 s"),
+            ("last", self.result(steps=3), None),
+        ]
+        baseline = {**self.BASELINE, "last": {"steps": 0, "parts": {}}}
+        failures = drivability_failures(measured, baseline, self.SITES)
+        self.assertEqual(len(failures), 3, failures)
+        for name, line in zip(("first", "middle", "last"), failures):
+            self.assertTrue(line.startswith(name), line)
+        self.assertIn("RuntimeError: boom", failures[0])
+        self.assertIn("timed out: still measuring after 600 s", failures[1])
+        self.assertIn("steps 0 -> 3", failures[2])
+
     def test_bad_sites_at_the_start_middle_and_end_are_all_listed(self):
         measured = [
-            ("first", self.result(steps=3)),
-            ("middle", self.result(**{"ground:a": {"step_m": 0.5}})),
-            ("last", self.result(steps=0)),
+            ("first", self.result(steps=3), None),
+            ("middle", self.result(**{"ground:a": {"step_m": 0.5}}), None),
+            ("last", self.result(steps=0), None),
         ]
         failures = drivability_failures(measured, self.BASELINE, self.SITES)
         self.assertEqual(len(failures), 3, failures)
@@ -252,27 +286,32 @@ class DrivabilityFailuresTest(unittest.TestCase):
         self.assertIn("steps 10 -> 0", failures[2])
 
     def test_no_bad_site_passes(self):
-        measured = [("first", self.result()), ("middle", self.result()), ("last", self.result(steps=10))]
+        measured = [("first", self.result(), None), ("middle", self.result(), None),
+                    ("last", self.result(steps=10), None)]
         self.assertEqual(drivability_failures(measured, self.BASELINE, self.SITES), [])
 
 
 class IndependenceFailuresTest(unittest.TestCase):
-    def test_bad_variants_at_the_start_middle_and_end_are_all_listed(self):
-        pinned = {name: {"site": name, "steps": 0, "parts": {}, "tracks": "a"}
+    def test_raise_timeout_and_differing_variants_are_all_listed(self):
+        pinned = {name: ({"site": name, "steps": 0, "parts": {}, "tracks": "a"}, None)
                   for name in ("first", "middle", "last")}
         runs = [
-            ("first", {"threads": 16}, {**pinned["first"], "steps": 1}),
-            ("middle", {"approach": (0.0, 600.0)}, {**pinned["middle"], "tracks": "b"}),
-            ("last", {"approach": (600.0, 0.0)}, {**pinned["last"], "parts": {"ground:a": {"step_m": 0.2}}}),
+            ("first", {"threads": 16}, None, "RuntimeError: boom"),
+            ("middle", {"approach": (0.0, 600.0)}, None, "timed out: still measuring after 60 s"),
+            ("last", {"approach": (600.0, 0.0)}, {**pinned["last"][0], "parts": {"ground:a": {"step_m": 0.2}}}, None),
         ]
         failures = independence_failures(runs, pinned)
         self.assertEqual(len(failures), 3, failures)
         for name, line in zip(("first", "middle", "last"), failures):
             self.assertTrue(line.startswith(name), line)
+        self.assertIn("RuntimeError: boom", failures[0])
+        self.assertIn("timed out: still measuring after 60 s", failures[1])
+        self.assertIn("ground:a", failures[2])
 
     def test_matching_variants_pass(self):
-        pinned = {"first": {"site": "first", "steps": 0, "parts": {}, "tracks": "a"}}
-        self.assertEqual(independence_failures([("first", {"threads": 16}, dict(pinned["first"]))], pinned), [])
+        pinned = {"first": ({"site": "first", "steps": 0, "parts": {}, "tracks": "a"}, None)}
+        self.assertEqual(independence_failures(
+            [("first", {"threads": 16}, dict(pinned["first"][0]), None)], pinned), [])
 
 
 class LeadTest(unittest.TestCase):
