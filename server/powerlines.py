@@ -77,6 +77,7 @@ TOWER_ROAD_CLEAR_M = 6.0    # m off a public road's carriageway edge a tower's c
 CLEAR_SEARCH_M = 60.0       # m round a tower's mapped spot a clear one is looked for when moving it straight off the
 CLEAR_STEP_M = 2.0          # nearest road puts it on another (GitHub #550: a tower 0.8 m off one of the D1's
 CLEAR_DIRS = 24             # carriageways and 12 m off the other, pushed from one onto the other and back)
+LOOK_M = 30.0 + CLEAR_SEARCH_M  # m from a vertex a road's centreline is looked at for it (_off_roads)
 WIRE_R = 0.022              # the conductors' half width (West Coast USA's read about twice a street wire's)
 # The yards: West Coast USA's substation yard (-238, 20) as a kit, in its parts' own frame (its forest4 files'
 # rotationMatrix rows are the parts' axes; read across, every part sat turned 90 degrees and the busbars ended in the
@@ -182,37 +183,60 @@ def _ranges(hit):
     return out
 
 
+def _roads_near(frame, md, home, x, y, mapped):
+    """[roads layer] of map cell home and the 8 round it as the build has them near the line vertex (x, y) (frame m):
+    the 3D solve asked only for the roads in reach, never for whole cells (which solved every block kilometres round a
+    vertex: half of a5_underpass's build, #938). In reach: a public road with its carriageway mapped within LOOK_M +
+    grade3d.plan.REACH_M of the vertex. A road is mapped in one place and the solve may push it to another; REACH_M is
+    the margin for that, not a proven bound: the solve has none on how far a road moves (nor were the nine whole cells
+    one). mapped: {cell: its map layer}, filled."""
+    import gasstations
+    import roads
+    from grade3d import plan
+    out = []
+    reach = LOOK_M + plan.REACH_M
+    for k in [home] + home.neighbours():
+        try:
+            if k not in mapped:
+                with roads.map_only():
+                    mapped[k] = md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+            f = mapped[k]
+            if f is not None and len(f):
+                widest = max((s.width for s in roads.road_specs(f) if s is not None), default=0.0) / 2.0
+                at = []
+                for line, hw in gasstations.drive_lines(frame, [f], x, y, reach + widest):
+                    p = roads.densify(line, roads.LINE_STEP_M)
+                    at.append(p[dnp.hypot(p[:, 0] - x, p[:, 1] - y) <= reach + hw])
+                if at:
+                    at = np.concatenate(at)
+                    la, lo, _ = frame.enu_to_geodetic(at[:, 0], at[:, 1], np.zeros(len(at)))
+                    f = md.roads_at(k, f, np.c_[np.asarray(lo, np.float64), np.asarray(la, np.float64)])
+            out.append(f)
+        except Exception:       # (a cell not at hand: the vertex stays where it is mapped)
+            out.append(None)
+    return out
+
+
 def _off_roads(frame, md, e, n, ll, clear_m=None):
     """The line vertices (e, n: frame m; ll: their lon/lat) moved off the public roads' carriageways: one closer than
     half the carriageway + TOWER_ROAD_CLEAR_M to a road's centreline goes straight away from the nearest to that
     distance; where that is too close to another road (between a dual carriageway's two, in a junction's corner), to
     the nearest spot within CLEAR_SEARCH_M clear of them all (rings CLEAR_STEP_M apart, CLEAR_DIRS spots each), else
-    to the one farthest off them. Each vertex reads the roads of its own map cell and the 8 around it, so every road
-    tile (and every process) moves it alike: the same towers and wires on both sides of a tile edge."""
+    to the one farthest off them. Each vertex reads the roads near it alone (_roads_near), so every road tile (and
+    every process) moves it alike: the same towers and wires on both sides of a tile edge."""
     import gasstations
     import mapcells
     fast.require(168, "power-line road avoidance")
     clear_m = TOWER_ROAD_CLEAR_M if clear_m is None else clear_m
     e, n = e.copy(), n.copy()
-    layers = {}
-
-    def roads_of(key):
-        got = layers.get(key)
-        if got is None:
-            got = []
-            for k in [key] + key.neighbours():
-                try:
-                    got.append(md.cell(k, layers=("roads",), kind="demand").layers.get("roads"))
-                except Exception:       # (a cell not at hand: the vertex stays where it is mapped)
-                    got.append(None)
-            layers[key] = got
-        return got
+    mapped = {}                 # (each map cell's own roads, read once: _roads_near)
     ang = 2.0 * np.pi * np.arange(CLEAR_DIRS) / CLEAR_DIRS
     rings = np.arange(CLEAR_STEP_M, CLEAR_SEARCH_M + 1e-6, CLEAR_STEP_M)
     around = (rings[:, None, None] * np.stack([dnp.cos(ang), dnp.sin(ang)], -1)[None]).reshape(-1, 2)
     for i in range(len(e)):
-        lines = gasstations.drive_lines(frame, roads_of(mapcells.cell_of(float(ll[i, 1]), float(ll[i, 0]))),
-                                        float(e[i]), float(n[i]), 30.0 + CLEAR_SEARCH_M)
+        home = mapcells.cell_of(float(ll[i, 1]), float(ll[i, 0]))
+        lines = gasstations.drive_lines(frame, _roads_near(frame, md, home, float(e[i]), float(n[i]), mapped),
+                                        float(e[i]), float(n[i]), LOOK_M)
         if not lines:
             continue
         # One native call per tower: pack its nearby segments once, then test the ordered search without

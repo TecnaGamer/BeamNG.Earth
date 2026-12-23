@@ -404,7 +404,7 @@ def decks_at(planner, fid, pts):
     pts = np.asarray(pts, np.float64).reshape(-1, 2)
     if not len(pts):
         return []
-    need = sorted({b for q in pts for b in blocks_over(q, q)})
+    need = blocks_round(pts)
     out = []
     for bx, by in need:
         for f, a, b in block(planner, bx, by).decks:
@@ -448,6 +448,14 @@ def blocks_over(lo, hi):
     a = np.floor((np.asarray(lo) - RAMP_M) / BLOCK_M).astype(int)
     b = np.floor((np.asarray(hi) + RAMP_M) / BLOCK_M).astype(int)
     return [(x, y) for x in range(a[0], b[0] + 1) for y in range(a[1], b[1] + 1)]
+
+
+def blocks_round(pts):
+    """[(bx, by)] of the blocks whose core is within RAMP_M of any of the points pts (n, 2): every block a height or a
+    move there is blended from."""
+    pts = np.unique(np.floor(np.concatenate([np.asarray(pts, np.float64).reshape(-1, 2) + (sx * RAMP_M, sy * RAMP_M)
+                                             for sx in (-1, 1) for sy in (-1, 1)]) / BLOCK_M).astype(int), axis=0)
+    return [(int(x), int(y)) for x, y in pts]
 
 
 def cell_box(planner, home):

@@ -2312,6 +2312,16 @@ class MapData:
         import grading
         return grading.planned_roads(fn(), self, key, feats)
 
+    def roads_at(self, key, feats, at):
+        """Cell key's roads layer as cell() hands it to the build, for a reader of a few places on its roads: feats, the
+        map's own layer (read under roads.map_only), with the roads where the 3D solve put them at the points at (lon /
+        lat (n, 2)) alone (grading.planned_roads' at: only the blocks round them are solved)."""
+        fn = self.plan_store_fn
+        if fn is None or not len(at):
+            return feats
+        import grading
+        return grading.planned_roads(fn(), self, key, feats, at=at)
+
     def layer_unkept(self, key, layer, kind="background"):
         """One cell's decoded layer (as cell(key, (layer,)).layers[layer]) for a caller that reads many cells once:
         from memory when it is there, else decoded for this call alone and not kept in the MEM_MB cache. The modding
