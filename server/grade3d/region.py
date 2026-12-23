@@ -533,26 +533,37 @@ def deck_lines(xy, z, spans):
     return on
 
 
-def cell_profiles(planner, home):
-    """{fid: [(xy, z, mode, narrow[, deck, on])]} of map cell home: its members' pieces, their heights the blocks'
-    blended, and what the band on its left and right is narrowed by there (shoulders.narrowing); a road on the ground the
-    blocks make a deck of also what that deck's is (deck (k, 2): its deck's points', each other point its nearest's along
-    the piece), its narrow then the road's on the ground all along, and which of its points are on the deck (on (k,)
-    bool, _on_decks of the blocks' decks: the one answer to where the solve made a deck of it). The members as the solve has them, the
-    map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck heights read it there)."""
+def cell_prepare(planner, home):
+    """(net, pcs, need) of map cell home: its members' network, its pieces and the blocks their lines need; None where
+    it has no members or no pieces. Does not solve any block (the solve stage orders its blocks before solving)."""
     import roads as _roads
     lo, hi = cell_box(planner, home)
     with _roads.map_only():
         ms = members_in(planner, lo - CELL_PAD_M, hi + CELL_PAD_M)
     if not ms:
-        return {}
+        return None
     net = network.build(ms, _linenet.Network())
     sm = samples.sample(net)
     pcs = outputs.pieces_on_paths(net, sm, np.zeros(len(sm)))
     if not pcs:
-        return {}
+        return None
     allxy = np.concatenate([xy for _i, xy, _z, _p, _s in pcs])
-    need = blocks_over(allxy.min(0), allxy.max(0))
+    return net, pcs, blocks_over(allxy.min(0), allxy.max(0))
+
+
+def cell_profiles(planner, home, prepared=None):
+    """{fid: [(xy, z, mode, narrow[, deck, on])]} of map cell home: its members' pieces, their heights the blocks'
+    blended, and what the band on its left and right is narrowed by there (shoulders.narrowing); a road on the ground the
+    blocks make a deck of also what that deck's is (deck (k, 2): its deck's points', each other point its nearest's along
+    the piece), its narrow then the road's on the ground all along, and which of its points are on the deck (on (k,)
+    bool, _on_decks of the blocks' decks: the one answer to where the solve made a deck of it). The members as the solve has them, the
+    map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck heights read it there).
+    prepared: cell_prepare(planner, home) already made, not made again."""
+    if prepared is None:
+        prepared = cell_prepare(planner, home)
+    if prepared is None:
+        return {}
+    net, pcs, need = prepared
     if len(need) > 1:           # (the blocks no cell has asked for yet, side by side: the kernel releases the GIL)
         from concurrent.futures import ThreadPoolExecutor
         import xproc
