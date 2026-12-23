@@ -8,7 +8,7 @@ and ~1 s for central Amsterdam's 900 faces), through netfetch (its host policy) 
 <cache>/3dbag/v1/; a road tile asks for its squares on a thread as it starts (Fetch), so the buildings wait for it
 only where it is still coming. A failed square is asked again on a later build (not kept as empty).
 
-Each building's faces give its measured roof: the ground (b3_h_maaiveld), the ridge (b3_h_nok, else the highest
+Each building's faces give its measured roof: the ground (b3_z_maaiveld), the ridge (b3_z_nok, else the highest
 face), the eaves (the sloped faces' lowest point), the pitch (the sloped faces' area-weighted slope) and the shape:
 no sloped face flat, one facing skillion, two facing opposite ways gabled, three or more facing apart hipped (the
 direction the main face faces is roof_direction, OSM's convention). A record joins the map's footprint whose
@@ -33,7 +33,10 @@ log = logging.getLogger("earthd.threedbag")
 
 ON = os.environ.get("BNE_3DBAG", "on") != "off"
 CREDIT = "© 3DBAG by tudelft3d and 3DGI"
-WFS = "https://data.3dbag.nl/api/BAG3D/wfs"
+# (3DBAG's newest edition. Since the one of 2026-12-15 every service has a new address and b3_h_* are b3_z_*; the old
+# address redirects, which netfetch does not follow, until 31 January 2027 and then answers 410. An edition's own address
+# (/v20261215/) stops about a month after the next edition, so not that one)
+WFS = "https://api.3dbag.nl/latest/wfs"
 NL = (50.75, 3.2, 53.7, 7.3)            # south, west, north, east (no request outside)
 SQUARE_M = 250.0                        # RD New squares fetched and kept whole
 PAD_M = 30.0                            # each square's request reaches this far past it (a building on its edge)
@@ -44,7 +47,7 @@ OPPOSITE_DEG = 35.0                     # two faces within this of facing opposi
 SKILLION_MAX_M2 = 600.0                 # a single-slope roof larger than this is a complex roof's part
 WAIT_S = 10.0                           # s the buildings wait for a tile's squares at most
 VERSION = "v1"
-PROPS = ("identificatie", "b3_pand_deel_id", "b3_dak_type", "b3_h_maaiveld", "b3_h_min", "b3_h_max", "b3_h_nok",
+PROPS = ("identificatie", "b3_dak_type", "b3_z_maaiveld", "b3_z_dak_min", "b3_z_max", "b3_z_nok",
          "b3_azimut", "b3_hellingshoek", "b3_opp_grond", "oorspronkelijkbouwjaar", "geom")
 
 # RD New <-> WGS84 (the polynomial approximation of Schreutelkamp and Strang van Hees, ~1 m)
@@ -131,7 +134,7 @@ def records_from_faces(features):
     for bag, faces in by.items():
         p0 = faces[0][0]
         try:
-            ground = float(p0.get("b3_h_maaiveld"))
+            ground = float(p0.get("b3_z_maaiveld"))
         except (TypeError, ValueError):
             continue
         if not math.isfinite(ground):
@@ -139,8 +142,8 @@ def records_from_faces(features):
         tot = sum(a for _p, a, _x, _y in faces) or 1.0
         cx = sum(a * x for _p, a, x, _y in faces) / tot
         cy = sum(a * y for _p, a, _x, y in faces) / tot
-        tops = [float(p.get("b3_h_max")) for p, *_ in faces if p.get("b3_h_max") is not None]
-        nok = p0.get("b3_h_nok")
+        tops = [float(p.get("b3_z_max")) for p, *_ in faces if p.get("b3_z_max") is not None]
+        nok = p0.get("b3_z_nok")
         ridge = float(nok) if nok is not None else (max(tops) if tops else None)
         if ridge is None or not math.isfinite(ridge):
             continue
@@ -171,11 +174,11 @@ def records_from_faces(features):
             # (each face's own rise, eave to top: the area-weighted median over the sloped faces, the main face's
             # alone for a skillion; the lowest eave of all over the ridge stood a 4,100 m2 Amsterdam block's roof
             # 15 m tall, its courtyard's eaves 4 m up)
-            rises = sorted((float(p["b3_h_max"]) - float(p["b3_h_min"]), a) for p, a in sloped
-                           if p.get("b3_h_max") is not None and p.get("b3_h_min") is not None)
-            if shape == "skillion" and sloped[0][0].get("b3_h_max") is not None \
-                    and sloped[0][0].get("b3_h_min") is not None:
-                roof_h = float(sloped[0][0]["b3_h_max"]) - float(sloped[0][0]["b3_h_min"])
+            rises = sorted((float(p["b3_z_max"]) - float(p["b3_z_dak_min"]), a) for p, a in sloped
+                           if p.get("b3_z_max") is not None and p.get("b3_z_dak_min") is not None)
+            if shape == "skillion" and sloped[0][0].get("b3_z_max") is not None \
+                    and sloped[0][0].get("b3_z_dak_min") is not None:
+                roof_h = float(sloped[0][0]["b3_z_max"]) - float(sloped[0][0]["b3_z_dak_min"])
             elif rises:
                 half, acc = sum(a for _r, a in rises) / 2.0, 0.0
                 for r_, a in rises:
