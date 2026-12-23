@@ -411,7 +411,40 @@ class GoreTest(unittest.TestCase):
         a, apex = stripes[0]
         self.assertLess(apex[0], a[0], "the point toward the traffic coming from the split")
         for l in stripes:
-            self.assertTrue(np.all(l[:, 1] <= -roads.lane_layout(main)[0] / 2 + 1e-6), "in the wedge, off the driving lanes")
+            self.assertTrue(np.all(l[:, 1] <= -(main.width / 2 - roads.edge_inset(main, -1)) + 1e-6),
+                            "in the wedge, off the driving lanes")
+
+    def test_stripes_end_on_the_painted_edge_lines(self):
+        # a one-way highway's shoulders differ (1 / 3 left / right), so its edge lines are not half the driving width
+        # off the centre line: the stripes hung loose beside the carriageway's and the ramp had two lines side by side
+        x = np.arange(0.0, 401.0, 10.0)
+        main = roads.Spec(16.8, "paved", False, "motorway", True, 2.5, 1, lanes=3)
+        ramp = roads.Spec(6.0, "paved", False, "motorway", True, 2.5, 1, lanes=1, link=True)
+
+        def edges(spec, pts):
+            return [np.asarray(ln)[:, :2] for lk, _w, ln in roads.extras(spec, pts, 4.8, country="BE")
+                    if lk.get("kind") == "edge"]
+
+        def off(line, p):
+            return markings._nearest(np.c_[line, np.zeros(len(line))], np.asarray(p, float))[1]
+        for hand in (1, -1):            # (the ramp on the right, and on the left)
+            for turned in (False, True):        # (a line mapped against its direction of travel)
+                mpts = np.c_[x, np.zeros((len(x), 2))]
+                rpts = np.c_[x + 100, -hand * x / 10.0, np.zeros(len(x))]
+                ms, rs = main, ramp
+                if turned:
+                    mpts, rpts, ms, rs = mpts[::-1], rpts[::-1], main._replace(dir=-1), ramp._replace(dir=-1)
+                g = markings.gores([("m", ms, mpts, 0.0), ("r", rs, rpts, 0.0)])
+                arms = [l for k, _, l in g if k == "stripe"]
+                channel = next(l for k, _, l in g if k == "channel")
+                self.assertGreater(len(arms), 4)
+                with self.subTest(hand=hand, turned=turned):
+                    for a, b in zip(arms[::2], arms[1::2]):
+                        self.assertLess(min(off(e, a[0]) for e in edges(rs, rpts)), 0.05, "on the ramp's edge line")
+                        if b[-1][0] < 400:
+                            self.assertLess(min(off(e, b[-1]) for e in edges(ms, mpts)), 0.05, "on the carriageway's")
+                    self.assertLess(max(min(off(e, p) for e in edges(rs, rpts)) for p in channel[1:-1]), 0.05,
+                                    "one line along the ramp, not two")
 
 
 class ArrowTest(unittest.TestCase):

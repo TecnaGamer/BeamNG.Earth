@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- **Motorway exits: the striped wedge now ends on the lines beside it.** Between a motorway and its ramp the stripes
+  should no longer hang loose beside the motorway's edge line, and the ramp should have one line there, not two side by
+  side.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

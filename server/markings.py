@@ -258,6 +258,25 @@ def _resample(pts, step):
     return np.stack([dnp.interp(t, s, pts[:, c]) for c in range(3)], 1), t
 
 
+def _paint_edge(spec, side):
+    """m from a road's centreline to its edge line on side (+1 left / -1 right of its geometry), as roads.extras and
+    franceroads.paint draw it: a one-way highway's shoulders differ, so it is not half the driving width."""
+    import franceroads
+    import roads
+    if franceroads.enabled(spec):
+        return roads.lane_layout(spec)[0] / 2
+    return spec.width / 2 - roads.edge_inset(spec, side)
+
+
+def _side_of(line, p, to):
+    """+1 where the vector to points left of polyline line at its point nearest p, else -1."""
+    a, b = line[:-1, :2], line[1:, :2]
+    ab = b - a
+    t = np.clip(((p[:2] - a) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-12), 0, 1)
+    k = int(np.argmin(dnp.hypot(*(a + t[:, None] * ab - p[:2]).T)))
+    return 1 if ab[k][0] * to[1] - ab[k][1] * to[0] > 0 else -1
+
+
 def gores(roads_):
     """The painted gores where a one-way ramp (spec.link) leaves or joins a motorway / trunk carriageway at a shared
     end: [(kind, width, line (2+, 3))] with kind "stripe" (an arm of a chevron across the wedge between the two edges,
@@ -292,18 +311,18 @@ def gores(roads_):
             if hit is None:
                 continue
             ms, mp, _ = hit
-            import roads
             # Gores meet the painted driving edges; shoulders remain outside
             # the channelizing lines and must not swallow the painted wedge.
-            mw = roads.lane_layout(ms)[0]
-            rw = roads.lane_layout(sp)[0]
             q, s = _resample(p if end == 0 else p[::-1], 1.0)
             q = q[s <= GORE_REACH_M]
-            gaps, sides = [], []
+            gaps, sides, mh, rh = [], [], [], []        # (mh, rh: the carriageway's and the ramp's edge lines)
             for x in q:
                 m, d = _nearest(mp, x)
-                gaps.append(d - mw / 2 - rw / 2)
-                sides.append((x[:2] - m) / max(d, 1e-9))
+                to = (x[:2] - m) / max(d, 1e-9)
+                mh.append(_paint_edge(ms, _side_of(mp, x, to)))
+                rh.append(_paint_edge(sp, _side_of(p, x, -to)))
+                gaps.append(d - mh[-1] - rh[-1])
+                sides.append(to)
             gaps = np.asarray(gaps)
             inside = np.flatnonzero((gaps >= GORE_MIN_M) & (gaps <= GORE_MAX_M))
             if len(inside) < 3:
@@ -312,10 +331,10 @@ def gores(roads_):
             k1 = k0
             while k1 + 1 < len(q) and GORE_MIN_M <= gaps[k1 + 1] <= GORE_MAX_M:
                 k1 += 1
-            eL = np.array([np.r_[q[k][:2] - sides[k] * rw / 2, q[k][2]] for k in range(k0, k1 + 1)])
+            eL = np.array([np.r_[q[k][:2] - sides[k] * rh[k], q[k][2]] for k in range(k0, k1 + 1)])
             out.append(("channel", GORE_CHANNEL_W, eL))
             # the wedge itself, paved (surface.photo_roads / paint_roads): its middle line and half width per point
-            mids = np.array([np.r_[q[k][:2] - sides[k] * (rw / 2 + gaps[k] / 2), q[k][2]]
+            mids = np.array([np.r_[q[k][:2] - sides[k] * (rh[k] + gaps[k] / 2), q[k][2]]
                              for k in range(max(k0 - 3, 0), k1 + 1)])
             out.append(("fill", np.array([gaps[k] / 2 + 0.5 for k in range(max(k0 - 3, 0), k1 + 1)]), mids))
             # chevrons (MUTCD 3B.25): a V across the wedge, its point toward the traffic coming at it: at an exit
@@ -323,9 +342,9 @@ def gores(roads_):
             exit_ = (end == 0) == (getattr(sp, "dir", 0) >= 0)
             up = -1.0 if exit_ else 1.0
             for k in range(k0, k1 + 1, int(GORE_STEP_M)):
-                a = np.r_[q[k][:2] - sides[k] * rw / 2, q[k][2]]
+                a = np.r_[q[k][:2] - sides[k] * rh[k], q[k][2]]
                 m, _ = _nearest(mp, q[k])
-                b = np.r_[m + sides[k] * mw / 2, q[k][2]]
+                b = np.r_[m + sides[k] * mh[k], q[k][2]]
                 kk = min(k + 1, len(q) - 1)
                 t = q[kk][:2] - q[max(kk - 1, 0)][:2]
                 t = t / max(float(dnp.hypot(*t)), 1e-9)
