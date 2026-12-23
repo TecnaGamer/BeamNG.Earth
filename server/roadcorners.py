@@ -331,13 +331,17 @@ def curb_corners(entry):
     if rows:
         corners = junctions.find(rows, roads.has_sidewalks, None)[0]
         isl = islands.find(rows) if corners else []
+        # (each round one's middle and reach once, not at every corner)
+        rounds = []
+        for f in isl:
+            if f.get("round"):
+                mid = f["poly"].mean(0)
+                rounds.append((mid, float(np.max(dnp.hypot(*(f["poly"] - mid).T))) + islands.ENTRY_CLEAR_M))
         for c in corners:
             p = np.asarray(c["arc"], np.float64)[len(c["arc"]) // 2]
             if isl and islands.in_island(isl, p[:2]):
                 continue
-            if any(float(dnp.hypot(*(p[:2] - f["poly"].mean(0))))
-                   < float(np.max(dnp.hypot(*(f["poly"] - f["poly"].mean(0)).T))) + islands.ENTRY_CLEAR_M
-                   for f in isl if f.get("round")):
+            if any(float(dnp.hypot(*(p[:2] - mid))) < reach for mid, reach in rounds):
                 continue
             out.append(c)
     with _LOCK:

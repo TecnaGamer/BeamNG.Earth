@@ -7143,7 +7143,8 @@ class _Planner:
             # (and under the decks beside it: a dual carriageway's other deck over the same road. The street passing
             # under Wezep's other A28 deck, 10 m off, capped this one's ramp at its abutment: the deck's end 1 m under
             # its ramp, a dip where it met the ground, the user 2026-11-01)
-            spans = spans + [b for b in bridges if b is not bridge and len(b) >= 2
+            # (measured only where a deck's box comes that near: every deck of a rail city's cells was, at every end)
+            spans = spans + [b for c in cs for b in _reaching(c, xy, TWIN_M) if b is not bridge and len(b) >= 2
                              and float(np.min(dnp.hypot(*(b[:, :2] - xy).T))) <= TWIN_M]
         blo = np.min([b.min(0) for b in spans], axis=0)
         bhi = np.max([b.max(0) for b in spans], axis=0)
@@ -8366,11 +8367,7 @@ class _Planner:
             return None
         import fast
         fast.require(0, "over_tunnel")
-        mask = np.zeros(len(e), bool)
-        ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
-        for xy, hw in zones:
-            fast._ef.over_tunnel(mask, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64), float(hw), 0.0)
-        return mask if mask.any() else None
+        return _over_lines(e, n, zones, 0.0)
 
     def _over_tunnels(self, e, n, keys=None):
         """Which points lie over a covered tunnel (its half width + TUNNEL_KEEP_M), or None: the tunnels of the cells
@@ -8381,12 +8378,40 @@ class _Planner:
             return None
         import fast
         fast.require(0, "over_tunnel")      # (Rust: per segment near the points, without the GIL)
-        mask = np.zeros(len(e), bool)
-        ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
-        for xy, hw in zones:
-            fast._ef.over_tunnel(mask, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64), float(hw),
-                                 float(TUNNEL_KEEP_IN_M))
-        return mask if mask.any() else None
+        return _over_lines(e, n, zones, float(TUNNEL_KEEP_IN_M))
+
+
+def _reaching(cell, xy, reach):
+    """Those of a cell's bridges (_cell_enu's, in order) whose box comes within reach of point xy. Their boxes are kept
+    with the cell."""
+    bridges = cell["bridges"]
+    got = cell.get("_bridge_boxes")
+    if got is None or len(got) != len(bridges):
+        none = np.r_[np.full(2, np.inf), np.full(2, -np.inf)]
+        got = np.array([np.r_[b[:, :2].min(0), b[:, :2].max(0)] if len(b) else none for b in bridges],
+                       np.float64).reshape(-1, 4)
+        cell["_bridge_boxes"] = got
+    r = reach + 1e-3
+    at = np.flatnonzero((got[:, :2] <= np.asarray(xy, np.float64)[:2] + r).all(1)
+                        & (got[:, 2:] >= np.asarray(xy, np.float64)[:2] - r).all(1))
+    return [bridges[i] for i in at.tolist()]
+
+
+def _over_lines(e, n, zones, keep_in):
+    """(k,) bool: the points (e, n) over one of zones [(xy (k, 2+), half width)], from keep_in m inside its ends
+    (earthfast.over_tunnel), or None when none is."""
+    import fast
+    mask = np.zeros(len(e), bool)
+    ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
+    lines = [np.asarray(xy, np.float64)[:, :2] for xy, _hw in zones]
+    if hasattr(fast._ef, "over_tunnels"):       # (all of them on one reading of the points)
+        fast._ef.over_tunnels(mask, ee, nn, np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64),
+                              np.ascontiguousarray(np.concatenate(lines)), np.array([hw for _xy, hw in zones], np.float64),
+                              keep_in)
+    else:
+        for ln, (_xy, hw) in zip(lines, zones):
+            fast._ef.over_tunnel(mask, ee, nn, np.ascontiguousarray(ln), float(hw), keep_in)
+    return mask if mask.any() else None
 
 
 def mapped_plan(p, fn):

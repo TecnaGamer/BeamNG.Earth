@@ -269,6 +269,11 @@ def gores(roads_):
     out = []
     if not majors:
         return out
+    # (each major's box out to where an end still lies on it: only those are measured, a city's every link end was
+    # measured against every motorway of its cells)
+    room = np.array([ms.width / 2 + 1.5 + 1e-3 for _f, ms, _p in majors], np.float64)[:, None]
+    lows = np.array([mp[:, :2].min(0) for _f, _s, mp in majors], np.float64) - room
+    highs = np.array([mp[:, :2].max(0) for _f, _s, mp in majors], np.float64) + room
     for fid, sp, p, _ in roads_:
         if not getattr(sp, "link", False) or not sp.oneway or len(p) < 2:
             continue
@@ -276,9 +281,12 @@ def gores(roads_):
         for end in (0, -1):
             e = p[end]
             hit = None
+            near = np.flatnonzero(~((e[:2] < lows) | (e[:2] > highs)).any(1)).tolist()
+            if not near:
+                continue
             sample, _station = _resample(p if end == 0 else p[::-1], 1.0)
             look = sample[min(30, len(sample) - 1)]
-            for mf, ms, mp in majors:
+            for mf, ms, mp in (majors[i] for i in near):
                 if mf == fid:
                     continue
                 _, d = _nearest(mp, e)
