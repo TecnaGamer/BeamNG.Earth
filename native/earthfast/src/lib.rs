@@ -106,6 +106,7 @@ mod deautobahn;
 mod speedsigns;
 mod roadsigns;
 mod townsigns_de;
+mod cacheindex;
 mod dirsigns;
 mod dirsigns_face;
 mod cachemap;
@@ -6953,6 +6954,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(deautobahn::autobahn_columns, m)?)?;
     m.add_function(wrap_pyfunction!(roadsigns::road_sign_place, m)?)?;
     m.add_function(wrap_pyfunction!(roadsigns::road_sign_mesh, m)?)?;
+    cacheindex::register(m)?;
     m.add_function(wrap_pyfunction!(dejunction::de_stretch, m)?)?;
     m.add_function(wrap_pyfunction!(dejunction::de_junction, m)?)?;
     m.add_function(wrap_pyfunction!(speedsigns::speed_sign_general, m)?)?;
