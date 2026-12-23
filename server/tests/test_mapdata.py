@@ -5,6 +5,7 @@ order, file order and row order), cache hits, netfetch request kinds, licences i
 
 No network: synthetic sources from mapfixtures.py behind a fake netfetch transport. The Overture
 tests need duckdb and fsspec (server/requirements.txt) and are skipped without them."""
+import gc
 import io
 import json
 import os
@@ -888,6 +889,34 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertEqual(md3.cell(mf.CELL).digest(), cd.digest())
         with self.assertRaises(netfetch.Offline):
             md3.cell(mapcells.cell_of(10.0, 10.0), ("landcover",))
+
+    def test_an_emptied_mirror_is_made_again(self):
+        # a power cut: the mirror's pack at its full size with only zeros in it, its "ok" whole; the layer file then
+        # serves, or where that is zeros too the cell is built again
+        cache = os.path.join(self.tmp, "cache")
+        md, _ = self.mapdata(cache=cache)
+        want = md.cell(mf.CELL, ("water",)).digest()
+        path = md.path(mf.CELL, "water")
+        pack = os.path.join(md._mirror_dir(path), mapdata.PACK_FILE)
+        del md
+        gc.collect()                    # (its mapping of the pack)
+
+        def empty(p):
+            st = os.stat(p)
+            with open(p, "r+b") as f:
+                f.write(bytes(st.st_size))
+            os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+        empty(pack)
+        md, t = self.mapdata(cache=cache)
+        self.assertEqual(md.cell(mf.CELL, ("water",)).digest(), want)
+        self.assertEqual(t.count(), 0, "from the layer file")
+        self.assertIsNotNone(md._mirror_load(path), "mirrored again")
+        del md
+        gc.collect()
+        empty(pack)
+        empty(path)
+        md, _ = self.mapdata(cache=cache)
+        self.assertEqual(md.cell(mf.CELL, ("water",)).digest(), want)
 
     def test_warm_builds_ahead(self):
         # warm() builds the asked (cell, layer)s into the cache in the background; the cell() after it reads them back

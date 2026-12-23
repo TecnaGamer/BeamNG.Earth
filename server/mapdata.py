@@ -1966,6 +1966,11 @@ class MapData:
                 return None
             if names and names[0] == PACK_MARK:
                 out = _unpack(os.path.join(d, PACK_FILE), json.loads(names[1]))
+                if not str(out.get("provenance", "")):
+                    # (a pack of the right size with only zeros in it, beside a whole "ok": a power cut before the data
+                    # reached the disk. Every build of the cell failed on its empty provenance record)
+                    log.warning("mapdata mirror: %s is empty: made again", d)
+                    return None
             else:                   # (a mirror written before the pack: one .npy per array)
                 out = {}
                 for n in names:

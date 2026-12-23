@@ -262,6 +262,10 @@ class RemoteFile:
         # short or empty): refetched. Without the file's size only a full block can be checked.
         if len(b) != (self._block_len(i) if self.size is not None else self.block):
             return None
+        # (or at its full length with only zeros in it, NTFS after a power cut. A block that is all zeros at its source
+        # is fetched again by each process: the files read here are compressed, so there is hardly one)
+        if b and not any(b[:64]) and b.count(0) == len(b):
+            return None
         with self._lock:
             self.stats["disk_blocks"] += 1
         self._remember(i, b)
