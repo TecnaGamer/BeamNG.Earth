@@ -114,6 +114,7 @@ mod geotiles;
 mod chaingraph;
 mod geocontent;
 mod farcontent;
+mod parkplan;
 mod sidewalks;
 mod townwalk;
 mod roadz;
@@ -7922,6 +7923,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (RoadsysEnds, roadsys_handover_zone: the deck ends' hand-over on the anchor's lattice, BNE_ROADSYS=structures;
     // road_exact's always-exact parts, "ho"); 606: M4's surface decks (roadsys_decks: decks from the road system's own
     // structure faces, BNE_ROADSYS=surface)
+    parkplan::register(m)?;
     roadsysbind::register(m)?;
     tunnelrec::register(m)?;
     // 599: unalign::collider_unalign (colliders off the axis-aligned lattice, cdae.COLLIDER_UNALIGN_M)
