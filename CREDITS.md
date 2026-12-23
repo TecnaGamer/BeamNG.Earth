@@ -225,7 +225,7 @@ work used AI assistance. The Polish in-game check covered the interface and key 
 
 ## References and inspiration (consulted, nothing redistributed)
 
-- [Western Power, Distribution Construction Standards Handbook, Part 8, drawing S08](https://www.westernpower.com.au/49cc92/siteassets/documents/documents-and-policies/distribution-construction-standards-handbook/distribution-construction-standards-handbook-part-8-streetlighting.pdf#page=12) informed the original Australian streetlight mesh in `tools/build_city_lamps.py`.
+- [Western Power, Distribution Construction Standards Handbook, Part 8, drawings S08 and S09](https://www.westernpower.com.au/49cc92/siteassets/documents/documents-and-policies/distribution-construction-standards-handbook/distribution-construction-standards-handbook-part-8-streetlighting.pdf#page=12) and the [Main Roads WA Lighting Design Guideline](https://www.mainroads.wa.gov.au/technical-commercial/technical-library/road-traffic-engineering/roadside-items/lighting-design-guideline/) informed the silhouettes and heights of the original Australian streetlight meshes in `tools/build_city_lamps.py`.
 
 - Mapillary street-level photos (© Mapillary contributors, CC BY-SA 4.0), through the Mapillary API with
   the user's own token, as references for street-level comparison (tools/streetview.py; kept local, not

@@ -1,11 +1,10 @@
-"""Build the regional street lamp posts: a tapered galvanised steel tube and a concrete post, each with an up-swept
-bracket arm and a cobra-head luminaire (the user, 2026-11-07: "the lamps are not the local ones": the American
-eca_lamppost stood on every street). No Blender, no outside assets.
+"""Build the regional street lamp posts: European steel and concrete posts with up-swept brackets, and
+Australian local-road, main-road and freeway poles with LED heads. No Blender or outside assets.
 
     python tools/build_city_lamps.py
 
 Metres, Z up, ground origin, the arm reaching out along local +X (toward the road: furniture.py rows' yaw turns +X to
-the carriageway, as for the stock lamp post). Catalog height 9.0 m. The luminaire's lens is the separate lamplens /
+the carriageway, as for the stock lamp post). The luminaire's lens is the separate lamplens /
 lampglow rows (furniture.lamp_lenses at LAMP_HEADS' point), lit at night.
 """
 import json
@@ -24,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "tools"))
 from build_rail_crossing_props import Mesh, write_dae  # noqa: E402
-from citylamps import AU_HEAD, AU_HEIGHT  # noqa: E402
+from citylamps import AU_HEAD, AU_HEIGHT, AU_LAMP_H, AU_LAMP_HEADS, G_AU_MAIN, G_AU_HIGHWAY  # noqa: E402
 
 OUT = ROOT / "mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/city_lamps"
 VFS = "/levels/beamng_earth/art/shapes/beamngEarth/city_lamps"
@@ -128,6 +127,36 @@ def australian(detail):
     return m
 
 
+ROADWAY_POSTS = {G_AU_MAIN: (9.28, .145, .055), G_AU_HIGHWAY: (12.48, .185, .065)}
+
+
+def roadway(detail, group, reach, arm_radius, head_width, head_depth):
+    m = Mesh()
+    top, base_radius, tip_radius = ROADWAY_POSTS[group]
+    frustum(m, STEEL, -.15, top, base_radius, tip_radius, (12, 8, 6)[detail])
+    arm(m, STEEL, arm_radius, reach if detail < 2 else reach[::2])
+    x, _, bottom = AU_LAMP_HEADS[group]
+    thickness = (AU_LAMP_H[group] - bottom) / 2
+    m.box(HEAD, (x, 0., bottom + thickness), (head_width, head_depth, thickness))
+    if detail < 2 and group == G_AU_HIGHWAY:
+        m.box(BRACKET, (0., 0., .06), (.23, .23, .06))
+    if detail == 0:
+        m.box(BRACKET, (base_radius - .015, 0., 1.0), (.012, .068, .20))
+    return m
+
+
+def australian_main(detail):
+    reach = ((0., 9.24), (.07, 9.66), (.31, 10.03), (.68, 10.27), (1.16, 10.39),
+             (1.64, 10.41), (2.14, 10.41))
+    return roadway(detail, G_AU_MAIN, reach, .044, .37, .14)
+
+
+def australian_highway(detail):
+    reach = ((0., 12.44), (.08, 12.81), (.33, 13.12), (.76, 13.35), (1.38, 13.52),
+             (2.26, 13.57), (3.12, 13.58))
+    return roadway(detail, G_AU_HIGHWAY, reach, .053, .45, .17)
+
+
 def collision(kind):
     """One convex hull of the post (what a car hits: the arm is overhead)."""
     m = Mesh(6)
@@ -135,13 +164,17 @@ def collision(kind):
         frustum(m, STEEL, -0.2, 8.30, 0.14, 0.062, 8)
     elif kind == "au":
         frustum(m, STEEL, -.2, 5.86, .115, .045, 8)
+    elif kind in ROADWAY_POSTS:
+        top, base_radius, tip_radius = ROADWAY_POSTS[kind]
+        frustum(m, STEEL, -.2, top, base_radius, tip_radius, 8)
     else:
         rect_frustum(m, CONCRETE, -0.2, 8.35, 0.17, 0.12, 0.10, 0.075)
     return m
 
 
 MODELS = {"bne_lamp_eu_steel": (steel, "steel"), "bne_lamp_eu_concrete": (concrete, "concrete"),
-          "bne_lamp_au_swept": (australian, "au")}
+          "bne_lamp_au_swept": (australian, "au"), "bne_lamp_au_main": (australian_main, G_AU_MAIN),
+          "bne_lamp_au_highway": (australian_highway, G_AU_HIGHWAY)}
 
 
 def materials(out):

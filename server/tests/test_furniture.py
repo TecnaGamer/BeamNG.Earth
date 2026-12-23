@@ -72,23 +72,36 @@ class LampTest(unittest.TestCase):
         xs = sorted(x[1] for x in a + b if x[0] == furniture.G_LAMP)
         self.assertTrue(np.allclose(np.diff(xs), furniture.LAMP_SPACING["residential"][0], atol=0.5))
 
-    def test_australian_suburban_lamps_with_and_without_sidewalks(self):
-        r = road("a", "residential", True)
+    def test_australian_lamp_profiles_with_and_without_sidewalks(self):
         side = 1 if furniture._h01("a", "side") < 0.5 else -1
-        for walks in (self.walks(r, side), []):
-            with self.subTest(has_walks=bool(walks)):
-                options = dict(town=True, buried=1.0, lighting={"a": "yes"})
-                box = (0, 0, 256, 256)
-                stock = [r for r in furniture.place([r], walks, box, **options) if r[0] == furniture.G_LAMP]
-                local = furniture.place([r], walks, box, country="AU", **options)
-                lamps = [r for r in local if r[0] == citylamps.G_AU]
-                self.assertTrue(lamps)
-                self.assertEqual([r[1:6] for r in lamps], [r[1:6] for r in stock])
-                self.assertTrue(all(r[6] == citylamps.AU_HEIGHT for r in lamps))
-                heads = [r for r in furniture.lamp_lenses(lamps) if r[0] == furniture.G_LENS]
-                self.assertEqual(len(heads), len(lamps))
-                for head, lamp in zip(heads, lamps):
-                    self.assertAlmostEqual(head[3], lamp[3] + citylamps.AU_HEAD[2] - furniture.LENS_DROP_M, places=2)
+        for road_class, link, group, height in (
+            ("residential", False, citylamps.G_AU, 6.5),
+            ("tertiary", False, citylamps.G_AU_MAIN, 10.5),
+            ("secondary", False, citylamps.G_AU_MAIN, 10.5),
+            ("primary", False, citylamps.G_AU_MAIN, 10.5),
+            ("motorway", False, citylamps.G_AU_HIGHWAY, 13.7),
+            ("trunk", False, citylamps.G_AU_HIGHWAY, 13.7),
+            ("motorway", True, citylamps.G_AU_MAIN, 10.5),
+        ):
+            fid, spec, pts, lon = road("a", road_class, True)
+            r = (fid, spec._replace(link=link), pts, lon)
+            for walks in (self.walks(r, side), []):
+                with self.subTest(road=road_class, link=link, has_walks=bool(walks)):
+                    options = dict(town=True, buried=1.0, lighting={fid: "yes"})
+                    box = (0, 0, 256, 256)
+                    stock = [row for row in furniture.place([r], walks, box, **options) if row[0] == furniture.G_LAMP]
+                    local = furniture.place([r], walks, box, country="AU", **options)
+                    lamps = [row for row in local if row[0] in citylamps.AU_LAMP_HEADS]
+                    self.assertTrue(lamps)
+                    self.assertEqual({row[0] for row in lamps}, {group})
+                    self.assertEqual({row[6] for row in lamps}, {height})
+                    self.assertEqual([row[1:6] for row in lamps], [row[1:6] for row in stock])
+                    heads = [row for row in furniture.lamp_lenses(lamps) if row[0] == furniture.G_LENS]
+                    self.assertEqual(len(heads), len(lamps))
+                    x, _, z = citylamps.AU_LAMP_HEADS[group]
+                    for head, lamp in zip(heads, lamps):
+                        self.assertAlmostEqual(head[3], lamp[3] + z - furniture.LENS_DROP_M, places=2)
+                        self.assertAlmostEqual(math.dist(head[1:3], lamp[1:3]), x, places=2)
 
     def test_town_streets_get_wired_poles(self):
         r = road("t", "residential", True)
