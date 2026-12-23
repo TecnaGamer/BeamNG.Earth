@@ -1208,6 +1208,7 @@ class TileInfo:
     grid_faults: tuple | None = None    # grid's fault record (revisit.record; None: none): a retexture takes it (rule K)
     # (the bulk restore's tiles, native restore_tiles.rs, have none: their grids are kept whole, but a retexture of one
     # is not kept, rendered once more next visit: speed only)
+    grid_size: float | None = None      # a global tile's grid's own edge (m, farfield.Built.size), with grid (_retexture)
     tex_faults: tuple | None = None     # its texture's fault record (revisit.record) when a retexture made it (_retexture):
     # retexture keeps the cliff shape tinted from that texture only with it, whole (rule K; None: none, not kept)
 
@@ -7544,7 +7545,10 @@ class Server:
             ok = False
         built, got = fut.result()
         if got is None and ok:
-            built, got = self.far_pool.submit(*args).result()
+            if built.grid is not None and getattr(built, "revisit_faults", None) == (0, 0, None):
+                got = self.far_pool.submit(*args, (built.grid, built.size)).result()[1]     # (its shape is here, whole)
+            else:
+                built, got = self.far_pool.submit(*args).result()
         if got is None:
             return None
         done = revisitmod.Stamped((texture, got[0], got[1]))
@@ -7881,6 +7885,7 @@ class Server:
         info.coarse = coarse is not None
         if is_global:
             info.frame = farfield.global_frame_ll(tile.z, tile.x, tile.y)
+            info.grid_size = built.size
         if material is not None and self.far_format == "cdae":    # the pooled shape path (matslots.py)
             info.shape = matslotsmod.MatSlots.file(material)
             matslotsmod.place(path, os.path.join(self.out_dir, info.shape))
@@ -8322,6 +8327,10 @@ class Server:
             args = (blockworker.far_global_tile, tile.z, tile.x, tile.y,
                     farfield.global_dem_zoom(tile.z, self.layout.cells),
                     farfield.global_dem_zoom(tile.z + 1, self.layout.cells), self.layout, tex)
+            if prev.grid is not None and prev.grid_size is not None and prev.grid_faults == (0, 0, None):
+                # (its shape stays as it is: the texture alone, on the grid the server has. A shape built short of its
+                # elevation is made again there as before; a restored one's record is not known)
+                args += ((prev.grid, prev.grid_size),)
             got = self.far_pool.submit(*args).result()[1]
             if got is None and upgrade and not self.worker_retex():
                 # (its photos not on disk yet: fetched here, rendered there, as its first build: _make_tile)

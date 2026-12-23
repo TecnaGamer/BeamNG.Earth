@@ -4975,27 +4975,30 @@ def _far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
 WORKER_IMAGERY_TILES = 96      # decoded imagery tiles a far-tile worker keeps (imagery.MEM_TILES: 512, the server's)
 
 
-def far_global_tile(z, x, y, zoom, ref_zoom, layout, tex):
+def far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, shape=None):
     """far_global_geometry and its texture here (the 3D map's quick render of a global far tile: the Mercator square's
     photo from the imagery tiles on disk, raw, rock faces drawn), written to tex["path"]: (Built, (texture bytes,
     sources used)), or (Built, None) when a photo tile it needs is not on disk. In the server's own interpreter these
     waited 26 s each at a fresh city, one at a time (2026-11-07). Run in a scope of its own: the Built carries its
     fault record (revisit.stamp): the Built its geometry's (far_global_geometry: a texture the server renders on its
-    grid), the texture the whole call's, read back by the server (revisit.received) before it keeps either (rule K)."""
+    grid), the texture the whole call's, read back by the server (revisit.received) before it keeps either (rule K).
+    shape: (grid, size) of its Built when the server has the shape already (earthd._retexture: 34 to 63 a drive) and it
+    was built whole: only the texture is made, on that grid, and None comes back for the Built."""
     import revisit
     with revisit.scope() as b:
-        built, got = _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b)
+        built, got = _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b, shape)
     return built, (None if got is None else revisit.stamp(got, b))
 
 
-def _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b):
+def _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b, shape=None):
     import geotiles
     import imagery as imagerymod
     import rockface as rockfacemod
     if _TRACE:
         t0, c0 = time.perf_counter(), time.process_time()
         _dem_t.v = 0.0
-    built = far_global_geometry(z, x, y, zoom, ref_zoom, layout)
+    built = far_global_geometry(z, x, y, zoom, ref_zoom, layout) if shape is None else None
+    grid, s = shape if shape is not None else (built.grid, built.size)
     if _TRACE:
         log.info("fartrace worker global %s: geometry %.0f ms (cpu %.0f, dem %.0f)", (z, x, y),
                  1000 * (time.perf_counter() - t0), 1000 * (time.process_time() - c0), 1000 * _dem_t.v)
@@ -5009,14 +5012,13 @@ def _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b):
             im.quick_all = False
     except imagerymod.ImageryError:
         return built, None
-    s = built.size
-    rock = rockfacemod.tile_inputs(geotiles.frame(x, y, z), -s / 2, -s / 2, s, px, built.grid)
+    rock = rockfacemod.tile_inputs(geotiles.frame(x, y, z), -s / 2, -s / 2, s, px, grid)
     if not isinstance(photo, imagerymod.FarPhoto):
         photo = imagerymod.FarPhoto(np.asarray(photo, np.uint8), None)  # provider RGB already has its seasonal grade
     import snowcover
     n = photo.write(tex["path"], rock, imagerymod.FAR_SRGB,
                     snow=snowcover.look_from_rock(tex.get("snow"), geotiles.frame(x, y, z), rock))
-    if b.complete:      # (its shape tinted from this photo: kept only from a whole one, rule K)
+    if b.complete and built is not None:    # (its shape tinted from this photo: kept only from a whole one, rule K)
         _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, tex.get("keep_fin"), tex["path"], b)
     return built, (n, used)
 
