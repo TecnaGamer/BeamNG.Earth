@@ -262,6 +262,10 @@ MOUTH_RADIUS_M = 600.0      # ... which that line curves up on, from the cut's e
 # one is no smeared hillside), MOUTH_PAST_M, MOUTH_RADIUS_M, m of cut under which another road may cross it, m from it
 # another road lies on it and m beside the tunnel that road may not go on past the portal]
 MOUTH_RULES = [20.0, 45.0, 0.8, 20.0, MOUTH_PAST_M, MOUTH_RADIUS_M, 1.5, APPROACH_JOIN_M / 2.0, APPROACH_WIDE_M]
+MOUTH_IN_M = 5.0            # m behind an underwater tunnel's portal (standard roads) where the wall it stands on is read ...
+MOUTH_WALL_M = 2.0          # ... if the ground there stands this far over the portal's own (a point halfway up the wall)
+MOUTH_WET_HIGH_M = 0.1      # as MOUTH_HIGH_M before such a portal: its floor is held to that line (subsea._road_portals)
+MOUTH_BESIDE_M = 12.0       # m beside a dry tunnel's portal in which a road that goes on past it holds its approach up
 MOUTH_HIGH_M = 0.8          # m a road's plan stands over that line at the portal, at least, for it to be lowered to it
 MOUTH_ROUND_M = 15.0        # m either side over which what a road is lowered by is meaned (no crest where it ends)
 PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields to the ramped approach (the ramp's reach)
@@ -7670,40 +7674,52 @@ class _Planner:
         la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
         ground = np.asarray(self.elev(np.asarray(la), np.asarray(lo)), np.float64).reshape(-1)
         starts = np.r_[0, np.cumsum([len(w) for w in ways])].astype(np.int64)
+        # (Revamped: an underwater network's approaches are its own solve's, _approach_profiles; with standard roads its
+        # portals are held to these very lines on the raw ground, subsea._road_portals)
+        cs = self._tunnel_chains()
+        wet = [cs.store_at(float(tubes[p[0]][1][0][1]), float(tubes[p[0]][1][0][0])).drowned(p[0], tubes[p[0]][1])
+               for p in portals]
+        face = ground.copy()
+        if any(wet) and not roadsmod.UNDERWATER_BOX:    # (an underwater tunnel's: the wall its point stands halfway up)
+            u = np.array([p[2][2:4] for p in portals], np.float64)
+            q = np.array([p[2][:2] for p in portals], np.float64) - MOUTH_IN_M * u / np.maximum(
+                dnp.hypot(u[:, 0], u[:, 1]), 1e-9)[:, None]
+            la, lo, _ = self.frame.enu_to_geodetic(q[:, 0], q[:, 1], 0.0)
+            top = np.asarray(self.elev(np.asarray(la), np.asarray(lo)), np.float64).reshape(-1)
+            for n in np.flatnonzero(wet & (top > ground[starts[:-1]] + MOUTH_WALL_M)):
+                face[starts[n]] = top[n]
         at = {p[3]: n for n, p in enumerate(portals)}       # (an end of a part -> its portal: ends come in pairs)
         z, zs = fast._ef.tunnel_mouth_ramps(
             np.ascontiguousarray(xy.reshape(-1)), np.concatenate([MOUTH_STEP_M * np.arange(len(w)) for w in ways]),
-            ground, starts, np.array([[p[1], p[1] + MOUTH_STEEPER] for p in portals], np.float64).reshape(-1),
+            face, starts, np.array([[p[1], p[1] + MOUTH_STEEPER, 0.0 if w else MOUTH_BESIDE_M]
+                                    for p, w in zip(portals, wet)], np.float64).reshape(-1),
             np.array([at.get(p[3] ^ 1, -1) for p in portals], np.int64),
             np.array([dnp.hypot(*np.diff(tubes[p[0]][2], axis=0).T).sum() for p in portals], np.float64), lxy, lst,
             [float(v) for v in MOUTH_RULES])
         z, zs = np.asarray(z, np.float64), np.asarray(zs, np.int64)
-        out, cs = [], None
-        for n, (k, _g, _row, _end) in enumerate(portals):
+        out = []
+        for n, w in enumerate(wet):
             m = int(zs[n + 1] - zs[n])
-            if not m:
-                continue
-            ring = tubes[k][1]
-            cs = self._tunnel_chains() if cs is None else cs
-            # (an underwater network's portals are its own solve's, on the bare ground: subsea, _approach_profiles)
-            if cs.store_at(float(ring[0][1]), float(ring[0][0])).drowned(k, ring):
+            if not m or w and roadsmod.UNDERWATER_BOX:
                 continue
             h = z[zs[n]:zs[n + 1]]
-            out.append((ways[n][:m], h, np.minimum(h - ground[starts[n]:starts[n] + m], 0.0)))
+            out.append((ways[n][:m], h, np.minimum(h - ground[starts[n]:starts[n] + m], 0.0), bool(w)))
         return out
 
     @staticmethod
     def _mouth_high(plans, appr):
-        """The approaches (_mouth_ramps) whose road stands MOUTH_HIGH_M or more over them at the portal."""
+        """The approaches (_mouth_ramps) whose road stands MOUTH_HIGH_M or more over them at the portal (an underwater
+        tunnel's: MOUTH_WET_HIGH_M)."""
         road = [p for fid, p in plans if TUNNEL_TAG not in str(fid) and len(p.xy) >= 2]
         if not appr or not road:
             return []
         import fast
-        keep = fast._ef.tunnel_mouth_high(
+        dry, wet = (np.asarray(fast._ef.tunnel_mouth_high(
             np.concatenate([a[0][0] for a in appr]), np.array([a[1][0] for a in appr], np.float64),
             np.ascontiguousarray(np.concatenate([np.asarray(p.xy, np.float64)[:, :2] for p in road]).reshape(-1)),
-            np.concatenate([np.asarray(p.z, np.float64) for p in road]), MOUTH_HIGH_M)
-        return [a for a, k in zip(appr, keep) if k]
+            np.concatenate([np.asarray(p.z, np.float64) for p in road]), least))
+            for least in (MOUTH_HIGH_M, MOUTH_WET_HIGH_M))
+        return [a for a, d, w in zip(appr, dry, wet) if (w if a[3] else d)]
 
     def _feature_near(self, feats, i, box):
         """Does feature i's line reach the frame box (x0, y0, x1, y1)? By its points' bounds: cheap, no specs."""

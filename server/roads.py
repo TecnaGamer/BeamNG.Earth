@@ -12924,7 +12924,7 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
         mask = tunnel_hole_mask(parts, u, cx, cy, square, getattr(tunnels, "heights", None),
                                 getattr(tunnels, "mouths", None), _subsea_of(tunnels))
         if mask is not None and mask.any():
-            mask = spare_carriageways(mask, parts, cells, frame, cx, cy, square, _open_ends(tunnels, cells, box))
+            mask = spare_carriageways(mask, parts, cells, frame, cx, cy, square, _open_ends(tunnels, cells, box), u)
     if rail:
         import railways
         rm = railways.tunnel_hole_mask(rail, u, cx, cy, square)
@@ -12951,10 +12951,12 @@ def _open_ends(tunnels, cells, box):
     return out
 
 
-def spare_carriageways(mask, parts, cells, frame, cx, cy, square, open_ends=()):
+def spare_carriageways(mask, parts, cells, frame, cx, cy, square, open_ends=(), u=None):
     """mask with the hole samples inside the carriageway of a ground road that is not the tunnel's (another feature, not
     an approach joined at a mouth or at one of open_ends, _open_ends) filled again: a portal's opening reaching into a road beside or over it left a hole in
-    its lanes (GitHub #450, the A-7 near Málaga, a 2 m drop at the edge of a carriageway beside an underpass's mouth)."""
+    its lanes (GitHub #450, the A-7 near Málaga, a 2 m drop at the edge of a carriageway beside an underpass's mouth).
+    Not a square whose ground (u, the block's heights) stands up across the tunnel's own lanes: the drop from a street
+    over the tunnel to its floor was a wall in the opening (Tromsø's Hansjordnes mouth, a street 4 m behind it)."""
     import fast
     own = {str(p[0]).split("#")[0] for p in parts}
     ends = np.array([np.asarray(p[2], np.float64)[k, :2] for p in parts for k in (0, -1) if len(p[2])] +
@@ -12986,6 +12988,15 @@ def spare_carriageways(mask, parts, cells, frame, cx, cy, square, open_ends=()):
     for iy, ix in zip(*np.nonzero(mask)):
         if not oth.clear((x0 + ix * square, y0 + iy * square), None, HOLE_ROAD_MARGIN):
             out[iy, ix] = False
+    gone = np.argwhere(mask & ~out)
+    if u is not None and len(gone):
+        for _fid, spec, xy, z, _lon in parts:
+            line = np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)]
+            if len(line) >= 2 and np.isfinite(line).all():
+                at = gone[np.asarray(fast._ef.tunnel_squares_across(
+                    np.ascontiguousarray(gone, np.int64), np.ascontiguousarray(u, np.float64), float(x0), float(y0),
+                    float(square), line, float(spec.width / 2 + roadmesh.TUNNEL_SHOULDER)))]
+                out[at[:, 0], at[:, 1]] = True
     return out
 
 

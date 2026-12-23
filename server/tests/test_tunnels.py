@@ -694,6 +694,32 @@ class MouthsKeptOpen(unittest.TestCase):
             self.assertEqual(bool((got == mask).all()), kept)
         self.assertEqual(roads._open_ends(types.SimpleNamespace(), [], None), [])
 
+    def test_a_street_over_the_tunnel_behind_its_mouth_leaves_no_wall_in_the_opening(self):
+        # (Tromso's Hansjordnes mouth, seen in the game: a street crosses 4 m behind it; the ground fell 6.4 m from the
+        # street's edge to the tunnel's floor, across all lanes, where the hole was filled for the street)
+        sp = Spec(10.0, "paved", False, "primary")
+        tube = ("t.0#0", sp, line(-40.0, 0.0), np.zeros(len(line(-40.0, 0.0))), 0.0)
+        street = np.array([[-8.0, -30.0], [-8.0, 30.0]])
+
+        class Feats:
+            ids = ["street"]
+
+            def __len__(self):
+                return 1
+        x = np.arange(40) - 20.0
+        u = np.tile(np.where(x < -4.0, 6.4, 0.0), (40, 1))
+        mask = np.zeros((40, 40), bool)
+        mask[15:25, 8:20] = True                    # (x -12 ... -1, y -5 ... 4)
+        with mock.patch.object(roads, "road_specs", return_value=[Spec(7.4, "paved", False, "residential")]), \
+                mock.patch.object(roads, "ground_parts", return_value=[street]), \
+                mock.patch.object(roads.mapgeom, "enu_xy", lambda feats, frame, ring: (ring[:, 0], ring[:, 1])):
+            got = roads.spare_carriageways(mask, [tube], [Feats()], None, 0.0, 0.0, 1.0, (), u)
+            old = roads.spare_carriageways(mask, [tube], [Feats()], None, 0.0, 0.0, 1.0)
+        self.assertFalse(old[20, 15], "the test sees the wall")
+        self.assertTrue(got[15:25, 15].all(), "open where the ground falls across the lanes")
+        self.assertFalse(got[15:25, 9:15].any(), "closed under the street")
+        self.assertTrue(got[15:25, 16:20].all())
+
 
 class SectionFloors(unittest.TestCase):
     def test_a_floor_is_not_cut_by_the_section_before_it(self):

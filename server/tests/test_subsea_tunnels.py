@@ -127,6 +127,39 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertLess(less, trench - 40.0, "the trench is that much shorter")
         self.assertTrue(5.5 <= rows[0][3][0] <= 6.6, rows)      # (its mouth: a box and a metre of ground)
 
+    def test_a_portal_on_top_of_its_wall_is_as_low_as_the_road_before_it(self):
+        # Fort McHenry (standard roads): the approach comes in 7 m under the ground beside it, and the elevation at the
+        # portal's own point is the top of the wall over it. A street over the tunnel turns round 8 m beside the portal.
+        f = features([[(-900., 0.), (900., 0.)], [(-1200., 0.), (-900., 0.)], [(900., 0.), (1200., 0.)],
+                      [(-700., 40.), (-880., 40.), (-893., 25.), (-893., 8.), (-880., 8.), (-700., 9.)]],
+                     ["motorway"] * 3 + ["service"], widths=[(i, 14.0) for i in range(3)], flags=[(0, "is_tunnel")])
+
+        def ground(lat, lon):
+            x = np.abs((np.asarray(lon) - LON) * M_LON)
+            return np.where(x < 300., -20., np.where(x < 901., 3., np.minimum(-4. + .03 * (x - 900.), 3.)))
+
+        def water(lat, lon):
+            d = np.where(np.abs((np.asarray(lon) - LON) * M_LON) < 300., 20., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+
+        def run():
+            with patch.object(roads, "UNDERWATER_BOX", False):
+                tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+                tp.raw, tp.wet, tp.water = ground, (lambda la, lo: water(la, lo)[0]), water
+                box = (-1000., -100., 1000., 100.)
+                closed, opened = tp.parts([f], box), tp.open_parts([f], box)
+            _sp, xy, z, _lo = tp.done[(str(f.ids[0]), 0)]
+            return z, sum(float(p[2][-1, 0] - p[2][0, 0]) for p in opened)
+
+        z, trench = run()
+        self.assertLess(abs(z[0] + 4.), .5, "the road comes to it level")
+        self.assertLess(abs(z[-1] + 4.), .5)
+        self.assertLess(trench, 10., "roofed to its portals")
+        with patch("subsea._road_portals", lambda *a: {}):
+            z, trench = run()
+        self.assertGreater(z[0], 2., "(the wall's top)")
+        self.assertGreater(trench, 100.)
+
     def test_side_by_side_bores_share_one_floor_eased_to_their_own_portals(self):
         # (BNE_ROADSYS=surface, subsea TWIN_*, earthfast 640) two 14 m bores 13 m apart under a bay, the ground over the
         # second 0.3 m higher on land: each floor solved under its own ground line came apart at their meeting floors

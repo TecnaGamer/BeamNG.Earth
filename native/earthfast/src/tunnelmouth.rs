@@ -5,7 +5,7 @@
 //! of 259 portals at 76 places). No motorway does: where the ground climbs to the portal steeper than its class of
 //! road ever would, the road takes the highest line under that ground that is no steeper than its class's grade.
 //! Comparisons, IEEE products, sums and sqrt only, no hash order: the same on every machine.
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
 /// The rules of one portal: the grade its road keeps, the climb toward the portal that no such road has.
@@ -108,10 +108,10 @@ pub fn crossed(p: &[[f64; 2]], cut: &[f64], lines: &[Vec<[f64; 2]>], deep: f64) 
 /// a fork at the mouth or before it, a carriageway drawn next to a lid? It is lowered with the approach and cannot be
 /// past the portal: it stepped 5.4 m there (Vienna's A23). On it: within `on` m of a sample, running along it; past the
 /// portal: still within `wide` m of the way in PAST_IN_M behind it (its own road's last metres are none). One within
-/// BESIDE_M there lies in the mouth's own width, on the approach or not.
-pub fn goes_on(q: &[[f64; 2]], lines: &[Vec<[f64; 2]>], on: f64, wide: f64) -> bool {
+/// `beside` m there lies in the mouth's own width, on the approach or not (0: such a road is no matter, the ground
+/// already drops to the mouth over a wall).
+pub fn goes_on(q: &[[f64; 2]], lines: &[Vec<[f64; 2]>], on: f64, wide: f64, beside: f64) -> bool {
     const PAST_IN_M: f64 = 10.0;
-    const BESIDE_M: f64 = 12.0;
     if q.len() < 2 {
         return false;
     }
@@ -133,7 +133,7 @@ pub fn goes_on(q: &[[f64; 2]], lines: &[Vec<[f64; 2]>], on: f64, wide: f64) -> b
             let along = (b - a).abs() >= 0.866 * ((b - a) * (b - a) + (v - u) * (v - u)).sqrt();
             ((a - PAST_IN_M) * (b - PAST_IN_M) <= 0.0 && a != b && along).then(|| (u + (v - u) * (PAST_IN_M - a) / (b - a)).abs())
         }).fold(f64::INFINITY, f64::min);
-        past < BESIDE_M || past < wide && q.windows(2).any(|w| {
+        past < beside || past < wide && q.windows(2).any(|w| {
             let e = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
             l.windows(2).any(|s| {
                 let f = [s[1][0] - s[0][0], s[1][1] - s[0][1]];
@@ -212,7 +212,7 @@ pub fn lowered(p: &[[f64; 2]], z: &[f64], to: &[f64], half: f64) -> Vec<f64> {
 }
 
 /// Per approach its ramp: xy flat, d and g per sample of all approaches (each from its portal outward, the portal
-/// first), starts n + 1 offsets, classes flat (grade, climb) per approach, other per approach the one at its tunnel's
+/// first), starts n + 1 offsets, classes flat (grade, climb, beside) per approach, other per approach the one at its tunnel's
 /// other portal (-1: none known) and long that tunnel's length, the ground roads' lines (lxy, lstarts), rules
 /// [window, near, least, most, past, radius, deep, on, wide]. (the lines' heights one after another, their n + 1 offsets).
 #[pyfunction]
@@ -232,7 +232,8 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
         let v: Vec<usize> = a.as_array().iter().map(|&v| usize::try_from(v).ok()).collect::<Option<_>>()?;
         (v.first() == Some(&0) && v.last() == Some(&n) && v.windows(2).all(|w| w[0] <= w[1])).then_some(v)
     };
-    let (xy, lxy, cls) = (pairs(xy), pairs(lxy), pairs(classes));
+    let (xy, lxy) = (pairs(xy), pairs(lxy));
+    let cls: Vec<[f64; 3]> = classes.as_array().to_vec().chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
     let (d, g) = (d.as_array().to_vec(), g.as_array().to_vec());
     let st = offs(starts, xy.len()).ok_or_else(|| bad("the approaches' offsets do not fit"))?;
     let ls = offs(lstarts, lxy.len()).ok_or_else(|| bad("the lines' offsets do not fit"))?;
@@ -257,7 +258,7 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
             }
             Ok((line, m)) => {
                 let cut: Vec<f64> = line[..m].iter().zip(h).map(|(a, b)| b - a).collect();
-                if crossed(&q[..m], &cut, &lines, rules[6]) || goes_on(&q[..line.len()], &lines, rules[7], rules[8]) {
+                if crossed(&q[..m], &cut, &lines, rules[6]) || goes_on(&q[..line.len()], &lines, rules[7], rules[8], c[2]) {
                     if m > 1 {
                         held.push(n);
                     }
@@ -317,6 +318,56 @@ pub fn tunnel_mouth_high<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z
         return Err(pyo3::exceptions::PyValueError::new_err("tunnel_mouth_high: the arrays do not fit"));
     }
     Ok(high(&p, &z, &q, &h, least).into_iter().map(i64::from).collect::<Vec<_>>().into_pyarray(py))
+}
+
+/// m over a tunnel's floor that its lanes need clear, and that the ground in front may stand over it.
+const LANE_CLEAR_M: f64 = 4.0;
+const LANE_LEVEL_M: f64 = 1.0;
+
+/// Does the terrain square with corners q (x, y) and heights h stand up across the lanes (half m either side of the
+/// floor line (x, y, z) per point), from under LANE_CLEAR_M over the floor to over LANE_LEVEL_M?
+pub fn across(line: &[[f64; 3]], half: f64, q: &[[f64; 2]; 4], h: &[f64; 4]) -> bool {
+    let c = [(q[0][0] + q[3][0]) / 2.0, (q[0][1] + q[3][1]) / 2.0];
+    let mut best = (f64::INFINITY, 0.0);
+    for (k, w) in line.windows(2).enumerate() {
+        let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+        let t0 = ((c[0] - w[0][0]) * d[0] + (c[1] - w[0][1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-12);
+        if (k == 0 && t0 < 0.0) || (k + 2 == line.len() && t0 > 1.0) {
+            continue;       // (past the portal: the road in front)
+        }
+        let t = t0.clamp(0.0, 1.0);
+        let off = [c[0] - w[0][0] - t * d[0], c[1] - w[0][1] - t * d[1]];
+        let far = off[0] * off[0] + off[1] * off[1];
+        if far < best.0 {
+            best = (far, w[0][2] + t * (w[1][2] - w[0][2]));
+        }
+    }
+    let (lo, hi) = h.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+    best.0 <= half * half && lo < best.1 + LANE_CLEAR_M && hi > best.1 + LANE_LEVEL_M
+}
+
+/// roads.spare_carriageways: which terrain squares (iy, ix) of the heights u (sample (0, 0) at (x0, y0)) stand up across
+/// the lanes of a tunnel (line (k, 3), half its road's width): a hole there is never filled for a road over the tunnel.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_squares_across<'py>(py: Python<'py>, squares: PyReadonlyArray2<'py, i64>, u: PyReadonlyArray2<'py, f64>, x0: f64,
+                                  y0: f64, square: f64, line: PyReadonlyArray2<'py, f64>, half: f64)
+                                  -> PyResult<Bound<'py, PyArray1<bool>>> {
+    let (sq, u, l) = (squares.as_array(), u.as_array(), line.as_array());
+    if sq.ncols() != 2 || l.ncols() != 3 || l.nrows() < 2 {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_squares_across: squares (k, 2), line (n, 3)"));
+    }
+    let line: Vec<[f64; 3]> = l.outer_iter().map(|r| [r[0], r[1], r[2]]).collect();
+    let got: Vec<bool> = sq.outer_iter().map(|r| {
+        let (iy, ix) = (r[0], r[1]);
+        if iy < 0 || ix < 0 || iy as usize + 1 >= u.nrows() || ix as usize + 1 >= u.ncols() {
+            return false;
+        }
+        let at = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dy, dx)| (iy + dy, ix + dx));
+        across(&line, half, &at.map(|(y, x)| [x0 + x as f64 * square, y0 + y as f64 * square]),
+               &at.map(|(y, x)| u[[y as usize, x as usize]]))
+    }).collect();
+    Ok(got.into_pyarray(py))
 }
 
 #[cfg(test)]
@@ -384,11 +435,12 @@ mod tests {
     fn a_road_that_goes_on_beside_the_tunnel() {
         let q: Vec<[f64; 2]> = (0..8).map(|i| [-5.0 * i as f64, 0.0]).collect();
         let road = vec![[-50.0, 0.0], [0.4, 0.0]];                      // (its own road, 0.4 m past the portal)
-        let on = |l: Vec<[f64; 2]>| goes_on(&q, &[road.clone(), l], 1.75, 20.0);
-        assert!(!goes_on(&q, &[road.clone()], 1.75, 20.0));
+        let on = |l: Vec<[f64; 2]>| goes_on(&q, &[road.clone(), l], 1.75, 20.0, 12.0);
+        assert!(!goes_on(&q, &[road.clone()], 1.75, 20.0, 12.0));
         assert!(on(vec![[0.0, 0.0], [30.0, 8.0]]));                     // (a branch from the portal on the lid)
         assert!(on(vec![[-30.0, 1.0], [40.0, 15.0]]));                  // (a carriageway that draws away from it)
         assert!(on(vec![[-50.0, 6.0], [50.0, 6.0]]));                   // (one drawn in the mouth's width)
+        assert!(!goes_on(&q, &[vec![[-50.0, 6.0], [50.0, 6.0]]], 1.75, 20.0, 0.0));     // (over an underwater mouth's wall)
         assert!(!on(vec![[-50.0, 12.5], [50.0, 12.5]]));                  // (a street beside it all along)
         assert!(!on(vec![[9.0, -40.0], [12.0, 40.0]]));                 // (a street over the tunnel)
         assert!(!on(vec![[-10.0, -40.0], [-10.0, 0.0]]));               // (a side road)
@@ -421,5 +473,16 @@ mod tests {
         let mut kept = vec![None, Some(vec![0.0; 8]), Some(vec![0.0; 8]), Some(vec![0.0; 8])];
         hold_beside(&[&a, &b, &c, &e], &mut kept, vec![0], 20.0);
         assert!(kept[1].is_none() && kept[2].is_none() && kept[3].is_some());
+    }
+
+    #[test]
+    fn a_slope_across_the_lanes_is_told_from_a_road_over_them_and_one_beside() {
+        let line = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]];
+        let q = |x: f64, y: f64| [[x, y], [x + 1.0, y], [x, y + 1.0], [x + 1.0, y + 1.0]];
+        assert!(across(&line, 5.0, &q(3.0, 0.0), &[0.1, 6.4, 0.1, 6.4]), "from the floor up to a street over the tunnel");
+        assert!(!across(&line, 5.0, &q(6.0, 0.0), &[6.4; 4]), "the street");
+        assert!(!across(&line, 5.0, &q(3.0, 0.0), &[0.1; 4]), "the road at the mouth");
+        assert!(!across(&line, 5.0, &q(3.0, 6.0), &[0.1, 6.4, 0.1, 6.4]), "beside the lanes");
+        assert!(!across(&line, 5.0, &q(-3.0, 0.0), &[0.1, 6.4, 0.1, 6.4]), "in front of the portal");
     }
 }
