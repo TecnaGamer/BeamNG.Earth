@@ -308,6 +308,33 @@ class NodeMemoFaultTest(RailProfileTest):
         gap = max(float(np.nanmax(z1 - z0)) for z0, z1 in zip(first, again))
         self.assertAlmostEqual(gap, 5.0, places=3, msg="the rebuild has the full ground's beds")
 
+    def test_a_short_node_is_made_once_a_call(self):
+        """Every line through a node asks for it: read short, it was made again for each of them (4 or more a line)."""
+        import revisit
+
+        def ground(xy):
+            revisit.fault()
+            return hill_xy(xy)
+        rails = railways.parts(FRAME, [self.f], roads.tile_bbox(0, 0), clip=True)
+        rails = [(f"{fid}/{n}", cls, kind, xy) for n in range(3) for fid, cls, kind, xy in rails] + rails
+        made, make = [], railprofile._make_node
+
+        def counted(frame, load, g, ix, iy):
+            made.append((ix, iy))
+            return make(frame, load, g, ix, iy)
+        with unittest.mock.patch.object(railprofile, "_make_node", counted):
+            got = railprofile.beds(FRAME, "f", self.load, ground, rails)
+            self.assertEqual(len(made), len(set(made)))
+            n = len(made)
+            with revisit.scope() as b:
+                again = railprofile.beds(FRAME, "f", self.load, ground, rails)
+        self.assertEqual(len(made), 2 * n, "the next call makes them again")
+        self.assertFalse(b.complete)
+        alone = [railprofile.beds(FRAME, "f", self.load, ground, [r])[0] for r in rails]
+        for a, b_, c in zip(got, again, alone):
+            np.testing.assert_array_equal(a, b_)
+            np.testing.assert_array_equal(a, c)
+
     def test_a_pool_tasks_fault_counts_too(self):
         import revisit
         from runtimeprofiler import ThreadPoolExecutor
