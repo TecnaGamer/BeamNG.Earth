@@ -2108,6 +2108,51 @@ class SquarePinsTest(unittest.TestCase):
         self.assertAlmostEqual(float(got[1][0]), 0.0, places=6)
         np.testing.assert_allclose([got[0][1], got[1][1]], -5.0, atol=0.05)
 
+    @unittest.skipUnless(hasattr(fast._ef, "PIN_HOLD"), "the compiled module predates it")
+    def test_raised_ground_ends_at_the_road_beside_it(self):
+        """(BNE_ROADSYS 22, GitHub #1785) A ramp's ground raised 3 m, its side slope 12 m wide, and a motorway 11 m beside
+        it that stays where it is: pins_near hands the motorway's line over too (no change, no weight), its lanes keep
+        their height up to their edge; a street across the ramp is as without a line; with nothing raised no line comes."""
+        import grading
+        import roadsys
+        lat0, lon0 = 40.0, -75.0
+        fid, frame = roadsys.region(lat0, lon0)
+        x0, y0, _ = (float(np.ravel(v)[0]) for v in frame.geodetic_to_enu(np.array([lat0]), np.array([lon0]), 0.0))
+
+        def line(x, y, z, fill):
+            xy = np.array([x, y], np.float64).T + [x0, y0]
+            la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+            one = np.ones(len(xy))
+            return (xy, np.asarray(la), np.asarray(lo), z * one, 4.0, one, one, 0.0 * one, 0.0 * one, fill * one)
+        ramp = line([0.0, 50.0, 100.0], [0.0, 0.0, 0.0], 13.0, 1.0)
+        beside = line([-50.0, 50.0, 150.0], [11.0, 11.0, 11.0], 10.0, 0.0)
+        across = line([50.0, 50.0], [4.0, 60.0], 10.0, 0.0)
+        e, n = np.array([50.0, 50.0, 50.0]) + x0, np.array([0.0, 8.0, 11.0]) + y0
+        pla, plo, _ = (np.asarray(v) for v in frame.enu_to_geodetic(e, n, 0.0))
+
+        def moved(*lines):
+            one = [True]        # (each line from one square of the region)
+
+            def squares(*_a):
+                return list(lines) if one and one.pop() else []
+            with mock.patch.object(roadsys, "_square_pins", squares), mock.patch.object(roadsys, "KEEP_ON", False):
+                pins = roadsys.pins_near(float(pla.min()), float(plo.min()), float(pla.max()), float(plo.max()), 28.0,
+                                         None, lambda a, b: np.full(np.shape(a), 10.0))
+            if not pins:
+                return pins
+            g = grading._Planner.__new__(grading._Planner)
+            g.frame = frame
+            with mock.patch.object(grading, "PROFILE_PINS", lambda *_a: pins):
+                return g._pin_field(pla, plo, e, n, np.full(3, 10.0))
+        alone = moved(ramp)
+        self.assertGreater(alone[1], 1.0)
+        both = moved(ramp, beside)
+        self.assertAlmostEqual(float(both[0]), 3.0, places=3)
+        self.assertLess(abs(float(both[1])), 0.1)
+        self.assertLess(abs(float(both[2])), 0.01)
+        np.testing.assert_allclose(moved(ramp, across), alone, atol=1e-9)
+        self.assertEqual(moved(beside), [])
+
     def test_pin_field_swallows_no_roadsys_pins_error(self):
         """grading._pin_field catches every PROFILE_PINS exception (the player gets a world), logs it at ERROR once per
         type and records it in grading._PIN_FAILED: the hook a test reads. Over roadsys.pins_near on the real square

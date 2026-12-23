@@ -37,6 +37,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: a ramp should no longer be lifted over a viaduct it cannot reach. Where the map puts a ramp above a bridge that it crosses a few metres after leaving the ground, the bridge should now pass over the ramp instead (Gravelly Hill Interchange in Birmingham, #1551).
 - Revamped roads: a bridge should keep its headroom over a road that crosses under it at a flat angle and goes onto a bridge of its own right after (#1551).
 - Revamped roads: a motorway should no longer rise to meet a ramp that comes down to it steeply. The ramp should now get a little steeper instead (Kennedy Expressway in Chicago, #1785, where the motorway stood 1.5 m too high).
+- Revamped roads: the earth under a raised ramp should no longer spill into the lanes of the road beside it. It should now end at that road's edge, with a wall (the Randolph Street ramp at Chicago's Kennedy Expressway, #1785). Not checked in game.
 - Revamped roads: a ramp's bridge should no longer bend up or down in its last metres, right where it joins the main road (#1762).
 - Revamped roads: a bridge that the map ends right over another road should now go on until that road is clear of it. The road below was cut through the ground the upper road ran on over, a 2.6 m step in the lanes of Interstate 90 in the south of Chicago (#1782). All other bridges still end where the map ends them.
 - Revamped roads: the end of a bridge should no longer have pits in its lanes where a cutting for another road reaches under it (Cincinnati, #1744).

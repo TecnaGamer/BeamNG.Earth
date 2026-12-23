@@ -1580,7 +1580,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                             lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run], fill[run]))
     pins = _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll) if KEEP_ON else []
     digs, holding = False, hasattr(fast._ef, "PIN_HOLD")
-    holds = []
+    holds, still, raises = [], [], False
     if not lines:
         return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m) if pins else []
     alla = np.concatenate([x[0] for x in lines])
@@ -1610,11 +1610,18 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
         if holding and hold.any() and np.isfinite(d0).all():
             no = np.zeros(len(pla))
             holds.append((pla, plo, np.round(d0, 4), np.round(t, 4), half, no, no, no, hold))
-        if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:
+        if not np.isfinite(dz).all():
             continue
+        if float(np.abs(dz * w).max()) < 0.001:
+            # (a road that stays where it is keeps its ground beside one that is raised (pins.rs kept_beside): it takes
+            # part there alone, with no change and no weight of its own)
+            no = np.zeros(len(pla))
+            still.append((pla, plo, no, np.round(t, 4), half, no, share, no))
+            continue
+        raises = raises or bool(fill.any())
         digs = digs or float((dz * w).min()) < 0.0
         pins.append((pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share) + ((fill,) if fill.any() else ()))
-    return roadshape.pins_near([{"pins": pins + (holds if digs else [])}], la0, lo0, la1, lo1, pad_m)
+    return roadshape.pins_near([{"pins": pins + (holds if digs else []) + (still if raises else [])}], la0, lo0, la1, lo1, pad_m)
 
 
 _kept_memo = {}

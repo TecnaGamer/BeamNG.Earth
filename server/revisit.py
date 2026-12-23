@@ -870,7 +870,9 @@ def keyed_env(k):
 #  - GitHub #1762: a ramp's deck ends at its own height at its nose on a road that is on the ground (deck.rs NOSE_LEVEL_M);
 #  - GitHub #1782 (the owner, 2026-12-23): a bridge the map ends over a road goes on past that road (roads.mapped_ranges;
 #    the cell facts of the mapped ranges "mapped3"), nothing else about its mapped ends changes;
-#  - GitHub #1744: a deck's hand-over leaves out the ground nodes in a cutting far under it (handover.rs TOP_NEAR_M).
+#  - GitHub #1744: a deck's hand-over leaves out the ground nodes in a cutting far under it (handover.rs TOP_NEAR_M;
+#  - GitHub #1785: ground raised to a road ends at the edge of a road running beside it, also where that one's own change
+#    has faded out or is none (roadshape/pins.rs kept_beside; the height targets of roads that stay: pins_near's still).
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
