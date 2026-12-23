@@ -2,6 +2,10 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+- Australia uses swept steel streetlights with compact LED heads for standalone roadside lamps, with shorter poles on local streets.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

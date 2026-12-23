@@ -13,6 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import furniture  # noqa: E402
+import citylamps  # noqa: E402
 import poleprofiles  # noqa: E402
 import roads  # noqa: E402
 
@@ -70,6 +71,24 @@ class LampTest(unittest.TestCase):
         b = furniture.place([r], self.walks(r, side), (256, 0, 512, 256))
         xs = sorted(x[1] for x in a + b if x[0] == furniture.G_LAMP)
         self.assertTrue(np.allclose(np.diff(xs), furniture.LAMP_SPACING["residential"][0], atol=0.5))
+
+    def test_australian_suburban_lamps_with_and_without_sidewalks(self):
+        r = road("a", "residential", True)
+        side = 1 if furniture._h01("a", "side") < 0.5 else -1
+        for walks in (self.walks(r, side), []):
+            with self.subTest(has_walks=bool(walks)):
+                options = dict(town=True, buried=1.0, lighting={"a": "yes"})
+                box = (0, 0, 256, 256)
+                stock = [r for r in furniture.place([r], walks, box, **options) if r[0] == furniture.G_LAMP]
+                local = furniture.place([r], walks, box, country="AU", **options)
+                lamps = [r for r in local if r[0] == citylamps.G_AU]
+                self.assertTrue(lamps)
+                self.assertEqual([r[1:6] for r in lamps], [r[1:6] for r in stock])
+                self.assertTrue(all(r[6] == citylamps.AU_HEIGHT for r in lamps))
+                heads = [r for r in furniture.lamp_lenses(lamps) if r[0] == furniture.G_LENS]
+                self.assertEqual(len(heads), len(lamps))
+                for head, lamp in zip(heads, lamps):
+                    self.assertAlmostEqual(head[3], lamp[3] + citylamps.AU_HEAD[2] - furniture.LENS_DROP_M, places=2)
 
     def test_town_streets_get_wired_poles(self):
         r = road("t", "residential", True)

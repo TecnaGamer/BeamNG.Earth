@@ -62,6 +62,8 @@ class ModTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(shapes, name + ".dae")), name)
         self.assertIn("beamngEarth/city_lamps'", lua, "its materials directory is loaded")
         self.assertTrue(os.path.exists(os.path.join(shapes, "main.materials.json")))
+        self.assertRegex(lua, r"au_lamp_swept = \{ \{ '[^']*city_lamps/bne_lamp_au_swept', 6\.5 \} \}")
+        self.assertTrue(os.path.exists(os.path.join(shapes, "bne_lamp_au_swept.dae")))
 
     def test_the_model_is_9_m_tall_with_its_luminaire_where_the_lens_is(self):
         for name in ("bne_lamp_eu_steel", "bne_lamp_eu_concrete"):

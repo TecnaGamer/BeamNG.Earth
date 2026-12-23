@@ -1,4 +1,4 @@
-"""Build the European street lamp posts: a tapered galvanised steel tube and a concrete post, each with an up-swept
+"""Build the regional street lamp posts: a tapered galvanised steel tube and a concrete post, each with an up-swept
 bracket arm and a cobra-head luminaire (the user, 2026-11-07: "the lamps are not the local ones": the American
 eca_lamppost stood on every street). No Blender, no outside assets.
 
@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "tools"))
 from build_rail_crossing_props import Mesh, write_dae  # noqa: E402
+from citylamps import AU_HEAD, AU_HEIGHT  # noqa: E402
 
 OUT = ROOT / "mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/city_lamps"
 VFS = "/levels/beamng_earth/art/shapes/beamngEarth/city_lamps"
@@ -114,17 +115,33 @@ def concrete(detail):
     return m
 
 
+def australian(detail):
+    m = Mesh()
+    frustum(m, STEEL, -.15, 5.86, .11, .045, (12, 8, 6)[detail])
+    swept = ((0., 5.82), (.04, 6.06), (.18, 6.27), (.39, 6.39), (.68, 6.42), (1.29, 6.42))
+    arm(m, STEEL, .031, swept if detail < 2 else swept[::2] + (swept[-1],))
+    x, _, bottom = AU_HEAD
+    thickness = (AU_HEIGHT - bottom) / 2
+    m.box(HEAD, (x, 0., bottom + thickness), (.28, .102, thickness))
+    if detail == 0:
+        m.box(BRACKET, (.10, 0., .95), (.008, .048, .17))
+    return m
+
+
 def collision(kind):
     """One convex hull of the post (what a car hits: the arm is overhead)."""
     m = Mesh(6)
     if kind == "steel":
         frustum(m, STEEL, -0.2, 8.30, 0.14, 0.062, 8)
+    elif kind == "au":
+        frustum(m, STEEL, -.2, 5.86, .115, .045, 8)
     else:
         rect_frustum(m, CONCRETE, -0.2, 8.35, 0.17, 0.12, 0.10, 0.075)
     return m
 
 
-MODELS = {"bne_lamp_eu_steel": (steel, "steel"), "bne_lamp_eu_concrete": (concrete, "concrete")}
+MODELS = {"bne_lamp_eu_steel": (steel, "steel"), "bne_lamp_eu_concrete": (concrete, "concrete"),
+          "bne_lamp_au_swept": (australian, "au")}
 
 
 def materials(out):
@@ -133,7 +150,7 @@ def materials(out):
         stage = {"baseColorFactor": [*colour, 1.0], "metallicFactor": 0.7 if name in (STEEL, BRACKET) else 0.0,
                  "roughnessFactor": 0.85 if name == CONCRETE else 0.55}
         if name == CONCRETE:
-            stage["baseColorMap"] = "/levels/beamng_earth/art/shapes/beamngEarth/regional_poles/concrete_grain.png"
+            stage["baseColorMap"] = "/levels/beamng_earth/art/shapes/beamngEarth/regional_poles/concrete_grain.dds"
         data[name] = {"name": name, "mapTo": name, "class": "Material", "version": 1.5,
                       "persistentId": str(uuid.uuid5(uuid.NAMESPACE_URL, "beamng-earth:city-lamps:" + name)),
                       "Stages": [stage], "doubleSided": False}
