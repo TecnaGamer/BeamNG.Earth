@@ -165,6 +165,15 @@ class RoadSurfTest(unittest.TestCase):
             self.assertEqual(roadsurf.area_tags(LAT + 1.0, LON, LAT + 1.0001, LON + 1e-4), (), "far away: none")
             self.assertIsNone(roadsurf.measure_cell(key, layer(), []), "judged once: nothing left")
 
+    def test_a_road_moved_by_the_solve_is_judged_where_the_map_has_it(self):
+        """The photo shows a road where the map has it: a layer whose roads the 3D solve moved is read on the map's layer
+        it was made from (roads.map_layer, #914). Moved onto the grey road, the tan one would be judged paved."""
+        moved = layer([(200, *r[1:]) if r[0] == 230 else r for r in ROADS])
+        key = mapcells.cell_of(LAT, moved.lonlat[0, 0])
+        moved.__dict__["_bnge_map"] = layer()
+        got = roadsurf.measure_cell(key, moved, [])
+        self.assertEqual((got["paved"], got["unpaved"]), (2, 1))
+
     def test_off(self):
         f = layer()
         key = mapcells.cell_of(LAT, f.lonlat[0, 0])
