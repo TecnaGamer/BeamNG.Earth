@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- Station platforms should no longer lie over a track where a railway line is mapped as one long piece or runs in a
+  gentle S: the station now sees each track by its stretch there. More platforms with such a track beside them should
+  also appear (Aalter, Bruges, Mechelen, Namur, Leuven).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

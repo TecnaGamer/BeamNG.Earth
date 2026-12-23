@@ -79,6 +79,65 @@ class RailStationsTest(unittest.TestCase):
                     checked += 1
             self.assertGreater(checked, 20, name)
 
+    def test_a_long_lines_far_bridge_does_not_take_it_from_the_station(self):
+        # one feature 13 km long with a bridge 5 km from the station, no vertex near it: here it is a track on the ground
+        line = np.array([[-9000.0, 3000.0], [-3000.0, 10.0], [4000.0, 10.0]])
+        L = float(np.hypot(6000.0, 2990.0)) + 7000.0
+        far = [(0.2, 0.203, 1.0)]
+        (xy, lv, _mid), = rs.track_parts(line, far, (0.0, 0.0), 470.0)
+        self.assertEqual(lv, 0.0)
+        self.assertAlmostEqual(xy[0][0], -469.89, places=1)
+        self.assertAlmostEqual(xy[-1][0], 469.89, places=1)
+        self.assertTrue(np.allclose(xy[:, 1], 10.0))
+        at = float(np.hypot(6000.0, 2990.0)) + 3000.0           # (the station's own place along the line)
+        short = [((at - 10.0) / L, (at + 10.0) / L, 1.0)]       # a street under it: still a track on the ground
+        self.assertEqual(rs.track_parts(line, short, (0.0, 0.0), 470.0)[0][1], 0.0)
+        viaduct = [((at - 400.0) / L, (at + 400.0) / L, 1.0)]   # most of it here on a viaduct: at that level
+        self.assertEqual(rs.track_parts(line, viaduct, (0.0, 0.0), 470.0)[0][1], 1.0)
+        two = [((at - 400.0) / L, at / L, 1.0), (at / L, (at + 400.0) / L, 2.0)]        # ... or at two levels, half each
+        self.assertIn(rs.track_parts(line, two, (0.0, 0.0), 470.0)[0][1], (1.0, 2.0))
+        self.assertEqual(rs.track_parts(line, far, (0.0, 900.0), 470.0), [])
+        bunched = np.vstack([[[-900.0, 10.0]], np.column_stack([np.arange(300.0, 460.0, 5.0), np.full(32, 10.0)]),
+                             [[900.0, 10.0]]])          # points close together at one end: the middle is still the middle
+        self.assertTrue(np.allclose(rs.track_parts(bunched, [], (0.0, 0.0), 470.0)[0][2], (0.0, 10.0)))
+        whole = np.array([[-50.0, 0.0], [0.0, 3.0], [60.0, 5.0]])
+        self.assertTrue(np.allclose(rs.track_parts(whole, [], (0.0, 0.0), 470.0)[0][0], whole))
+        loop = np.array([[-900.0, 0.0], [900.0, 0.0], [900.0, 2000.0], [-900.0, -1700.0]])       # twice through
+        self.assertEqual(len(rs.track_parts(loop, [], (0.0, 0.0), 470.0)), 2)
+
+    def test_an_s_curved_track_is_the_stations(self):
+        # Leuven's: the centroid of a gentle S as if it were a polygon lies far off the line
+        class Frame:
+            def geodetic_to_enu(self, lat, lon, h):
+                return np.asarray(lon), np.asarray(lat), h
+
+        class Rule:
+            start, end, value = np.zeros(0), np.zeros(0), np.zeros(0)
+
+            def rows(self, _i):
+                return ()
+
+        s = np.array([[-300.0, 0.0], [-100.0, 6.0], [100.0, -6.0], [300.0, 0.1]])
+
+        class Feats:
+            attrs = {"subtype": np.array(["rail"]), "class": np.array(["standard_gauge"])}
+            rules = {"level": Rule()}
+            ids = np.array(["s"])
+
+            def __len__(self):
+                return 1
+
+            def boxes(self, _frame):
+                return np.array([[-300.0, -6.0, 300.0, 6.0]])
+
+            def parts(self, _i):
+                return [[s]]
+
+        self.assertGreater(float(np.hypot(*rs.bs.centroid(s))), 460.0)
+        (it,) = rs._station_tracks([], Frame(), [Feats(), None], (0.0, 0.0), 470.0)
+        self.assertLess(float(np.hypot(*rs.bs.item_centroid(it))), 1.0)
+        self.assertTrue(np.allclose(it["xy"], s))
+
     def test_links_across_the_tracks(self):
         kinds = {n: sorted(l.kind for l in stations_of(n)[0].links) for n in COUNTRY}
         # Vinnytsia: an underpass with stairs at both ends; Kozyatyn: a footbridge with stairs
