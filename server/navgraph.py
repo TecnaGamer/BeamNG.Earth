@@ -187,9 +187,8 @@ def _be_kmh(feats, i, spec):
         return None
     through = spec.cls in BE_THROUGH
     key = (lon, lat, bool(spec.urban), through)     # (the place itself, not rounded: a border may run by)
-    if key in _be_memo:
-        got = _be_memo[key]
-    else:
+    got = _be_memo.get(key, _be_memo)       # (_be_memo itself: not there. One lookup: another thread may clear it)
+    if got is _be_memo:
         import belgium
         import countrybounds
         code = countrybounds.bundled().at(lat, lon)

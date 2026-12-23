@@ -12,8 +12,8 @@ for where the country is Belgium already.
 import numpy as np
 
 FLANDERS, WALLONIA, BRUSSELS = "VLG", "WAL", "BRU"      # (ISO 3166-2:BE)
-# (Wallonia's 90 left out: many of its villages read as open land (navgraph's urban flag), and of 76 main roads around
-# Jodoigne that did and have a mapped limit 90 was more than 20 km/h too fast on 68 %, the class's default on 18 %)
+# (Wallonia's 90 is left out: many of its villages read as open land, not as built-up. Of 76 main roads around Jodoigne
+# that read so and have a mapped limit, 90 was more than 20 km/h too fast on 68 %, the class's default on 18 %)
 RURAL_KMH = {FLANDERS: 70.0, WALLONIA: None, BRUSSELS: 30.0}
 TOWN_KMH = {FLANDERS: 50.0, WALLONIA: 50.0, BRUSSELS: 30.0}
 _WALLONIA = (          # the language border from the Meuse to Mouscron, closed round the south
