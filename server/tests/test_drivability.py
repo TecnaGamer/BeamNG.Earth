@@ -1,6 +1,8 @@
 """The roads round reported places (tests/drivability.py) are never less drivable than the baseline, and an improvement
 is written to the baseline (python server/tests/drivability.py --update) so that it holds from then on."""
+from concurrent.futures import TimeoutError as FutureTimeoutError
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -47,22 +49,74 @@ UPDATE = "python server/tests/drivability.py --update {}"
 compare = dv.compare
 
 
+def drivability_failures(measured, baseline, sites=dv.SITES):
+    """Every site's failure against the baseline, for all sites measured: an error or timeout, a missing baseline,
+    worse, or improved. measured: [(name, result, error)]. One line per bad site, with its value against the baseline;
+    empty when every site is as the baseline has it."""
+    failures = []
+    for name, result, error in measured:
+        if error is not None:
+            failures.append(f"{name} failed ({sites[name][1]}): {error}")
+            continue
+        if name not in baseline:
+            failures.append(f"{name} has no baseline: {UPDATE.format(name)}")
+            continue
+        worse, better = compare(result, baseline[name])
+        scores = f"score {dv.score(baseline[name]):.1f} -> {dv.score(result):.1f}"
+        if worse:
+            failures.append(f"{name} got worse ({sites[name][1]}), {scores}:\n  " + "\n  ".join(worse))
+        if better:
+            failures.append(f"{name} improved, {scores}: lock it in with {UPDATE.format(name)}\n  "
+                            + "\n  ".join(better))
+    return failures
+
+
+def independence_failures(runs, pinned):
+    """Every case that failed or differs from its site's pinned measurement. runs: [(name, variant, result, error)];
+    pinned: {name: (result, error)}. One line per bad site and variant, with its value against the pinned one."""
+    failures = []
+    for name, variant, result, error in runs:
+        want, pinned_error = pinned[name]
+        if error is not None:
+            failures.append(f"{name} {variant} failed: {error}")
+        elif pinned_error is not None:
+            failures.append(f"{name} {variant}: pinned measurement failed: {pinned_error}")
+        elif result != want:
+            failures.append(f"{name} {variant}: {result!r} != pinned {want!r}")
+    return failures
+
+
+def future_result(future, deadline, budget):
+    """A future's (result, error) by the deadline: a timeout or other error becomes an error line, not an exception."""
+    try:
+        return future.result(timeout=max(0.0, deadline - time.monotonic())), None
+    except FutureTimeoutError:
+        return None, f"timed out: still measuring after {budget:g} s"
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+
+
+def stop_pool(pool):
+    """Kill a pool's running workers and shut it down without waiting for a hung site."""
+    for proc in list((getattr(pool, "_processes", None) or {}).values()):
+        proc.kill()
+    pool.shutdown(wait=False, cancel_futures=True)
+
+
 @pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
 class DrivabilityTest(unittest.TestCase):
     """On every platform: Windows built other roads at 2 of the sites until the maths was made deterministic (GitHub
     #1169: dm.rs / dnp.py / dmath.py, tests/test_determinism.py); the 27 sites now measure the same on Linux (glibc 2.35
     and 2.44) and Windows."""
 
+    TIMEOUT_S = 165        # (a little under the test's 180 s limit: a hung site is listed)
+
     def test_no_site_gets_worse(self):
         baseline = dv.load_baseline()
-        for name, result in zip(dv.SITES, dv.measure_all(dv.SITES), strict=True):
-            with self.subTest(name):
-                self.assertIn(name, baseline, f"{name} has no baseline: {UPDATE.format(name)}")
-                worse, better = compare(result, baseline[name])
-                scores = f"score {dv.score(baseline[name]):.1f} -> {dv.score(result):.1f}"
-                self.assertFalse(worse, f"{name} got worse ({dv.SITES[name][1]}), {scores}:\n  " + "\n  ".join(worse))
-                self.assertFalse(better, f"{name} improved, {scores}: lock it in with {UPDATE.format(name)}\n  "
-                                 + "\n  ".join(better))
+        order = {name: i for i, name in enumerate(dv.SITES)}
+        measured = sorted(dv.measure_guarded(dv.SITES, timeout=self.TIMEOUT_S), key=lambda row: order[row[0]])
+        failures = drivability_failures(measured, baseline)
+        self.assertFalse(failures, "\n".join(failures))
 
 
 @pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
@@ -77,16 +131,23 @@ class IndependenceTest(unittest.TestCase):
     SITES = ("silistra_936", "vienna_s1_breitenleer_1083", "perth_915", "compiegne_roundabout")
     VARIANTS = ({"threads": 16}, {"approach": (0.0, 600.0)}, {"approach": (600.0, 0.0)})
     RACE_SITE, RACE_RUNS = "silistra_936", 8
+    TIMEOUT_S = 105        # (a little under the test's 120 s limit: a hung run is listed)
 
     def test_threads_and_approach_change_nothing(self):
         cases = [(name, v) for name in self.SITES for v in self.VARIANTS]
         cases += [(self.RACE_SITE, {"threads": 16})] * (self.RACE_RUNS - 1)
+        deadline = time.monotonic() + self.TIMEOUT_S
         with dv.site_pool("test_drivability: threads and approach") as pool:
             pinned = {name: pool.submit(dv.measure, name) for name in self.SITES}
             runs = [(name, v, pool.submit(dv.measure, name, **v)) for name, v in cases]
-            for name, variant, run in runs:
-                with self.subTest(name, **{k: str(x) for k, x in variant.items()}):
-                    self.assertEqual(run.result(), pinned[name].result())
+            pinned_results = {name: future_result(run, deadline, self.TIMEOUT_S) for name, run in pinned.items()}
+            results = [(name, variant, *future_result(run, deadline, self.TIMEOUT_S))
+                       for name, variant, run in runs]
+            if any(error and error.startswith("timed out") for _, error in pinned_results.values()) or \
+                    any(error and error.startswith("timed out") for _, _, _, error in results):
+                stop_pool(pool)
+        failures = independence_failures(results, pinned_results)
+        self.assertFalse(failures, "\n".join(failures))
 
 
 @pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
@@ -197,6 +258,96 @@ class CompareTest(unittest.TestCase):
         worse, better = compare(self.result(steps=0), self.base)
         self.assertEqual(worse, [])
         self.assertEqual(len(better), 2)
+
+
+class DrivabilityFailuresTest(unittest.TestCase):
+    """The test reports every bad site at once, not only the first: pytest's unittest runner stops at the first failed
+    subTest (compiegne_roundabout, 7th of 33, hid the other 26)."""
+
+    SITES = {name: ("drive", name) for name in ("first", "middle", "last")}
+    BASELINE = {"first": {"steps": 0, "parts": {}},
+                "middle": {"steps": 0, "parts": {}},
+                "last": {"steps": 10, "parts": {}}}
+
+    @staticmethod
+    def result(steps=0, **parts):
+        return {"steps": steps, "parts": {k: {"class": "primary", "step_m_at": [0, 0], **v} for k, v in parts.items()}}
+
+    def test_raise_timeout_and_worse_sites_are_all_listed(self):
+        measured = [
+            ("first", None, "RuntimeError: boom"),
+            ("middle", None, "timed out: still measuring after 165 s"),
+            ("last", self.result(steps=3), None),
+        ]
+        baseline = {**self.BASELINE, "last": {"steps": 0, "parts": {}}}
+        failures = drivability_failures(measured, baseline, self.SITES)
+        self.assertEqual(len(failures), 3, failures)
+        for name, line in zip(("first", "middle", "last"), failures):
+            self.assertTrue(line.startswith(name), line)
+        self.assertIn("RuntimeError: boom", failures[0])
+        self.assertIn("timed out: still measuring after 165 s", failures[1])
+        self.assertIn("steps 0 -> 3", failures[2])
+
+    def test_bad_sites_at_the_start_middle_and_end_are_all_listed(self):
+        measured = [
+            ("first", self.result(steps=3), None),
+            ("middle", self.result(**{"ground:a": {"step_m": 0.5}}), None),
+            ("last", self.result(steps=0), None),
+        ]
+        failures = drivability_failures(measured, self.BASELINE, self.SITES)
+        self.assertEqual(len(failures), 3, failures)
+        for name, line in zip(("first", "middle", "last"), failures):
+            self.assertTrue(line.startswith(name), line)
+        self.assertIn("steps 0 -> 3", failures[0])
+        self.assertIn("step_m ok -> 0.5", failures[1])
+        self.assertIn("steps 10 -> 0", failures[2])
+
+    def test_no_bad_site_passes(self):
+        measured = [("first", self.result(), None), ("middle", self.result(), None),
+                    ("last", self.result(steps=10), None)]
+        self.assertEqual(drivability_failures(measured, self.BASELINE, self.SITES), [])
+
+
+class FakeFuture:
+    def __init__(self, value=None, error=None):
+        self.value, self.error = value, error
+
+    def result(self, timeout=None):
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+
+class IndependenceFailuresTest(unittest.TestCase):
+    def test_raise_timeout_and_differing_variants_are_all_listed(self):
+        pinned = {name: ({"site": name, "steps": 0, "parts": {}, "tracks": "a"}, None)
+                  for name in ("first", "middle", "last")}
+        runs = [
+            ("first", {"threads": 16}, None, "RuntimeError: boom"),
+            ("middle", {"approach": (0.0, 600.0)}, None, "timed out: still measuring after 105 s"),
+            ("last", {"approach": (600.0, 0.0)}, {**pinned["last"][0], "parts": {"ground:a": {"step_m": 0.2}}}, None),
+        ]
+        failures = independence_failures(runs, pinned)
+        self.assertEqual(len(failures), 3, failures)
+        for name, line in zip(("first", "middle", "last"), failures):
+            self.assertTrue(line.startswith(name), line)
+        self.assertIn("RuntimeError: boom", failures[0])
+        self.assertIn("timed out: still measuring after 105 s", failures[1])
+        self.assertIn("ground:a", failures[2])
+
+    def test_a_hung_future_becomes_a_timeout_line(self):
+        result, error = future_result(FakeFuture(error=FutureTimeoutError()), time.monotonic() + 100, 105)
+        self.assertIsNone(result)
+        self.assertEqual(error, "timed out: still measuring after 105 s")
+
+    def test_a_future_that_finishes_gives_its_result(self):
+        result, error = future_result(FakeFuture(value={"steps": 0}), time.monotonic() + 100, 105)
+        self.assertEqual((result, error), ({"steps": 0}, None))
+
+    def test_matching_variants_pass(self):
+        pinned = {"first": ({"site": "first", "steps": 0, "parts": {}, "tracks": "a"}, None)}
+        self.assertEqual(independence_failures(
+            [("first", {"threads": 16}, dict(pinned["first"][0]), None)], pinned), [])
 
 
 class LeadTest(unittest.TestCase):

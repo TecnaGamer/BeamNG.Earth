@@ -60,7 +60,8 @@ LONG = {
     # #827, 2026-12-19: each measured alone on main (limit lifted to 300 s); the limit is 1.5 x that. They take this long by
     # themselves: the heavy-run lock is taken before a heavy_run class's first test, so the limit never counted a queue
     "test_plan_order.py::PlanOrderTest": 210,                                        # 140 s alone
-    "test_drivability.py::DrivabilityTest": 180,                                     # 117 s (96 s in another run)
+    "test_drivability.py::DrivabilityTest": 180,                                     # 140 s measured with all sites (2026-12-23)
+    "test_drivability.py::IndependenceTest": 120,                                    # 71 and 66 s measured with all cases (2026-12-23)
     "test_interchanges.py::JunctionGapTest": 180,                                    # 112 s
     "test_drivability.py::PlansFormatTest": 105,                                     # 69 s
     "test_retex.py::SchedulerTest::test_region_report_orderings_against_an_oracle": 100,   # 65 s

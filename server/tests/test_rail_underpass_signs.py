@@ -143,6 +143,14 @@ class CarParkTest(unittest.TestCase):
                                                        (roads.CAR_PARK_HEADROOM_M, 50, 60),
                                                        (roads.CAR_PARK_HEADROOM_M, 70, 90)])
 
+    def test_a_sign_too_low_for_a_road_leaves_the_car_park_its_storey(self):
+        # (Vienna's City Stephansplatz garage, #803: maxheight=1.5 on its tunnel aisle and its ramps. Under SIGN_MIN_M no
+        # road honours it, and the aisle, counted as signed, was left with no limit at all: a truck's 4 m under its ramp)
+        f = features([[(0, 0), (100, 0)]], ["service"], subclasses=[(0, "parking_aisle", 0.0, 1.0)])
+        f.rules["max_height_m"] = rules([(0, 1.5, 0.0, 1.0)], "float")
+        lims = [(np.stack(FRAME.geodetic_to_enu(r[:, 1], r[:, 0], 0.0)[:2], axis=1), h) for r, h in roads.height_limit_lines(f)]
+        self.assertEqual(roads.road_sign_at(lims, (50.0, 0.0)), roads.CAR_PARK_HEADROOM_M)
+
     def test_a_layered_service_road_drawn_beside_the_car_park_is_in_it(self):
         # (Heidelberg's A5: a service=driveway, layer=1, along a multi-storey car park's side, 1-6 m outside its outline)
         box = lonlat_box(0, 0, 100, 60)
@@ -232,6 +240,14 @@ class CarParkRampTest(unittest.TestCase):
         (landing,) = roads.car_park_ramp(xy, [(xy, h)])
         self.assertLess(float(np.hypot(landing[0] - 100.0, landing[1] - (-60.0 + self.reach(2.1)))), 0.6)
         self.assertIsNone(roads.car_park_ramp(np.array([[100.0, 0.0], [100.0, -30.0]]), [(xy, h)]), "(the road beyond)")
+
+    def test_an_entrances_sign_too_low_for_a_road_is_none(self):
+        f = self.scene()        # (Vienna's two entrances, maxheight=1.5, #803: the ramp has a storey's headroom)
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([100.0]), np.array([-60.0]), 0.0)
+        f.__dict__["_car_park_entrances"] = [(float(lo[0]), float(la[0]), 1.5)]
+        f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -60.5)]
+        _xy, h = self.ramp(roads.height_limit_lines(f))
+        self.assertEqual(float(h), roads.CAR_PARK_HEADROOM_M)
 
     def test_a_tunnel_into_a_car_park_with_no_entrance_mapped_is_one_too(self):
         f = self.scene(flags=[(1, "is_tunnel", 0.6, 1.0)])
