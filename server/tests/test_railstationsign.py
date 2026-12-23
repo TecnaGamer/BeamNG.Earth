@@ -40,6 +40,17 @@ class SignSpotTest(unittest.TestCase):
         for s in plates:
             self.assertEqual(s[5], s[6].ref.replace(";", "/"))
 
+    def test_the_subtitle_is_in_the_countrys_language(self):
+        rsg.dirsigns._set_fonts()
+        for country, word in (("FR", "Gare"), ("NL", "Station"), ("BE", "Station - Gare"), ("IT", "Stazione ferroviaria"),
+                              ("DE", "Bahnhof"), ("US", "Railway station"), (None, "Railway station")):
+            self.assertEqual(rsg._subtitle(country), word)
+        with tempfile.TemporaryDirectory() as d:        # (every word drawn, its board no wider than the widest allowed)
+            for country in rsg.SUBTITLE:
+                name, _tex, w, h = rsg._face(d, "/x", "Leuven", country)
+                self.assertTrue(os.path.exists(os.path.join(d, name + ".color.dds")), country)
+                self.assertLessEqual(w, rsg.bsg.MAX_W_M + 1e-6, country)
+
     def test_short_platforms_have_no_board(self):
         ring = np.array([[0.0, 0.0], [20.0, 0.0], [20.0, 4.0], [0.0, 4.0]])
         track = [("t", np.array([[-10.0, -1.7], [40.0, -1.7]]))]
