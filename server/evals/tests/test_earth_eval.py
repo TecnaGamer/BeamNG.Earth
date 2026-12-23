@@ -1378,7 +1378,8 @@ def test_full_mode_writes_each_result_and_resumes_same_out_and_commit(tmp_path, 
     posts, ran = [], []
     monkeypatch.setattr(ee, "post_pr_comment", lambda pr, body, commit, log: posts.append((pr, body, commit)))
     monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
-    args = ["--mode", "full", "--pr", "12", "--out", str(out), "--before", str(tmp_path), "--baseline", str(base)]
+    args = ["--mode", "full", "--pr", "12", "--out", str(out), "--before", str(tmp_path), "--after", str(tmp_path),
+            "--baseline", str(base)]
 
     def first(j, a, log):
         ran.append(j["name"])
@@ -1402,11 +1403,114 @@ def test_full_mode_writes_each_result_and_resumes_same_out_and_commit(tmp_path, 
     assert (out / "results" / "b.json").is_file()
 
     ran.clear()
+    rc = ee.main(args + ["--reuse"])
+    assert rc == 0 and ran == ["a", "b"], "--reuse redraws done junctions from their built sides instead of skipping them"
+    assert len(posts) == 2 and "| a |" in posts[1][1] and "| b |" in posts[1][1]
+
+    ran.clear()
     monkeypatch.setattr(ee, "tree_commit", lambda path: "commitB")
     with pytest.raises(SystemExit) as ex:
         ee.main(args)
     msg = str(ex.value)
     assert "commitA" in msg and "commitB" in msg and str(out) in msg and ran == []
+
+
+def test_tree_state_covers_uncommitted_changes_made_to_the_tree(tmp_path):
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), *args], capture_output=True, text=True)
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git("config", "user.email", "eval@test")
+    git("config", "user.name", "eval")
+    (tmp_path / "file.txt").write_text("one", encoding="utf-8")
+    (tmp_path / "server").mkdir()
+    (tmp_path / "server" / "a.py").write_text("a", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    clean_commit = git("rev-parse", "--short", "HEAD").stdout.strip()
+    clean = ee.tree_state(str(tmp_path))
+    assert clean == clean_commit, "a clean tree's key is HEAD alone"
+    (tmp_path / "file.txt").write_text("two", encoding="utf-8")
+    modified = ee.tree_state(str(tmp_path))
+    assert modified != clean and modified.startswith(clean_commit)
+    (tmp_path / "file.txt").write_text("one", encoding="utf-8")
+    assert ee.tree_state(str(tmp_path)) == clean
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "x.md").write_text("x", encoding="utf-8")
+    assert ee.tree_state(str(tmp_path)) == clean, "untracked outside server/ and native/ does not change the key"
+    (tmp_path / "server" / "new.py").write_text("new", encoding="utf-8")
+    untracked = ee.tree_state(str(tmp_path))
+    assert untracked != clean
+    (tmp_path / "server" / "new.py").write_text("changed", encoding="utf-8")
+    assert ee.tree_state(str(tmp_path)) != untracked, "the untracked file's content is in the key"
+
+
+def test_fail_fast_exit_uses_all_results_whatever_their_order(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    (out / "results").mkdir(parents=True)
+    (out / "full-state.json").write_text(json.dumps({"commit": "c"}), encoding="utf-8")
+    red_a = _ok_result("a")
+    red_a["checks"]["vehicles_hit"] = [0, 1]
+    (out / "results" / "a.json").write_text(json.dumps(red_a), encoding="utf-8")
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [
+        _base_entry("a", checks={"vehicles_hit": [0, 1], "crossings_cut": [0, 0], "overview_crossings_cut": [0, 0]})]}),
+        encoding="utf-8")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")])
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "tree_commit", lambda path: "c")
+    monkeypatch.setattr(ee.earth_profile, "pyspy", lambda: "py-spy")
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    ran = []
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: ran.append(j["name"]) or _ok_result(j["name"]))
+    rc = ee.main(["--mode", "full", "--fail-fast", "--out", str(out), "--before", str(tmp_path),
+                  "--after", str(tmp_path), "--baseline", str(base), "--history", str(tmp_path / "h.json")])
+    assert ran == ["b"] and rc == 1, "a red junction anywhere in the results still exits 1"
+
+
+def test_a_build_process_killed_from_outside_is_an_interruption(tmp_path, monkeypatch):
+    import threading
+    import time
+    pidfile = tmp_path / "fake.pid"
+    _fake_earth_view(tmp_path, monkeypatch, (
+        "import os, time\n"
+        f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+        "time.sleep(60)\n"))
+    a = _side_args(tmp_path, 60.0)
+    a.profile = False
+    a.search_conflict = False
+    got = []
+
+    def run():
+        try:
+            got.append(ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, lambda m: None,
+                                     {"seconds": {}, "timed_out": []}))
+        except BaseException as ex:  # noqa: BLE001
+            got.append(ex)
+
+    t = threading.Thread(target=run)
+    t.start()
+    limit = time.time() + 30
+    while not pidfile.exists() and time.time() < limit:
+        time.sleep(0.05)
+    assert pidfile.exists(), "the fake build started"
+    pid = int(pidfile.read_text())
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        os.kill(pid, 9)
+    t.join(timeout=60)
+    assert len(got) == 1 and isinstance(got[0], KeyboardInterrupt), got
+
+
+def test_a_build_that_fails_by_itself_is_still_a_failed_junction(tmp_path, monkeypatch):
+    _fake_earth_view(tmp_path, monkeypatch, "import sys\nprint('boom', flush=True)\nsys.exit(1)\n")
+    a = _side_args(tmp_path, 60.0)
+    a.profile = False
+    a.search_conflict = False
+    logs, res = [], {"seconds": {}, "timed_out": []}
+    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, logs.append, res)
+    assert err and "earth_view exited 1" in err
 
 
 def test_iteration_a_before_cut_by_the_deadline_is_a_cut(tmp_path, monkeypatch):
