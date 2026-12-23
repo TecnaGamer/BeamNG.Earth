@@ -188,6 +188,7 @@ mod corridor;
 mod approach;
 mod junctions;
 mod wallsindex;
+mod mpshare;
 mod roadwalls;
 mod mappedlamps;
 mod vegclumps;
@@ -7130,6 +7131,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // conversions without a broadcast array); lonlat_to_ecef / ecef_to_frame (a layer's ECEF kept, Features.xy_in in
     // another frame by the rotation alone); wallsindex (roadwidth.Walls' bucket index)
     // 197: building_walls' shop_band (an office tower's lobby sheet)
+    mpshare::register(m)?;
     m.add_function(wrap_pyfunction!(mappedlamps::lamp_road_yaw, m)?)?;
     m.add_function(wrap_pyfunction!(mappedlamps::points_along, m)?)?;
     // 199: mappedlamps (the mapped street lamps' arms toward their road, the mapped points along each road; 198 is
