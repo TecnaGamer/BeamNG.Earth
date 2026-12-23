@@ -329,6 +329,8 @@ def one(name, anchor, at, aid, cache, answers=None, first=""):
                 msg = "%s: %s" % (type(ex).__name__, msg)
                 if msg not in failures:
                     failures.append(msg)
+    if not failed_keys:
+        failed_keys = parse_block_keys("\n".join(failures))
     print("SOLVE_CHECK " + json.dumps(dict(status="failed" if failures else "ok", failures=failures, cells=len(cells),
                                            seconds=round(time.perf_counter() - t0, 1), programs=stats["programs"],
                                            kept=stats["kept"], highs_s=round(stats["highs_s"], 1), blocks=blocks,
