@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- **Reduced the chance of map data staying broken after a power cut.** If the computer lost power just after map data
+  was saved, some of it could be left empty on disk, and the places it covers then kept missing roads, buildings, trees
+  or town signs. Three more kinds of such files are now noticed and made again.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
