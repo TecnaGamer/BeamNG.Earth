@@ -66,6 +66,7 @@ pub const BLEND_A: f64 = 0.0025;
 pub const BLEND_MIN_M: f64 = 8.0;
 pub const BLEND_LEN_MAX_M: f64 = 45.0;
 /// m between a structure stroke's knots (at most)
+pub const NOSE_LEVEL_M: f64 = 15.0;   // m of a ground road either side of a ramp deck's nose on it, held at the deck's height
 pub const KNOT_M: f64 = 1.0;
 
 pub struct DeckLine { pub feat: String, pub p: Vec<[f64; 3]> }
@@ -478,6 +479,21 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             let want = match gz.get(k) { Some(&g) if g.is_finite() => clampf(g, zd - SIDE_STEP_M, zd + SIDE_STEP_M), _ => zd };
             let (h, dz) = (pr.h[si], want - pr.at(si, s));
             for i in 0..pr.z[si].len() { if absf(i as f64 * h - s) <= h + 1.0 { pr.z[si][i] += dz; } }
+        }
+    }
+    // a ramp's deck whose nose lies on a road on the ground: that road's surface there at the deck's height, which its
+    // last row takes (a road off the decks has only this read's solve, far from its graded ground: the row stood 1 to
+    // 5 m off, a hump in the ramp's last metres at a tile's edge, #1762)
+    for si in 0..ns {
+        if !need[si] || pr.z[si].is_empty() { continue; }
+        let st = &net.strokes[si];
+        for (sn, s) in [(st.snap0, st.cut0), (st.snap1, st.len() - st.cut1)] {
+            let Some(sn) = sn else { continue };
+            let i = ((s / pr.h[si]).round() as usize).min(pr.z[si].len() - 1);
+            let t = sn.trunk;
+            if !fixed[si][i] || st.support_at(s).kind != SUP_STRUCT || pr.z[t].is_empty() { continue; }
+            let (h, dz) = (pr.h[t], pr.at(si, s) - pr.at(t, sn.s));
+            for k in 0..pr.z[t].len() { if !fixed[t][k] && absf(k as f64 * h - sn.s) <= h + NOSE_LEVEL_M { pr.z[t][k] += dz; } }
         }
     }
     // a deck's shoulder drawn in where it hangs low over the lanes of a road beside it (gorecut.rs)
@@ -1001,6 +1017,25 @@ mod tests {
             assert!(len > 70.0 && len < 90.0, "{len}");
             assert!(r.p.iter().all(|q| absf(q[1]) > 3.0));
         }
+    }
+
+    /// (#1762) A ramp on a bridge up to its nose on a road that is on the ground: the deck ends at its own height there, not
+    /// at the road's in this read's solve (4 m lower here; the last row alone hung 1 to 5 m off the deck).
+    #[test]
+    fn a_ramp_deck_s_last_row_at_its_nose_is_level_with_the_deck() {
+        let line = [[-400.0, 70.0], [-160.0, 28.0], [-60.0, 7.0], [0.0, 0.0]];
+        let mut segs = vec![seg("a", &[[-600.0, 0.0], [0.0, 0.0]], &[("m", 1)], None), seg("b", &[[0.0, 0.0], [600.0, 0.0]], &[("m", 0)], None),
+                            seg("r", &line, &[("m", 3)], Some((0.3, 1.0)))];
+        for (s, lanes) in segs.iter_mut().zip([3i64, 4, 1]) {
+            s.cls_s = "motorway".into(); s.cls = 1; s.dir = 1; s.lanes = lanes; s.kmh = 100.0;
+            s.pave = 4.0 * lanes as f64 + 2.0; s.drive = 3.6 * lanes as f64;
+        }
+        segs[2].link = true;
+        let l = DeckLine { feat: "r".into(), p: line.iter().map(|q| [q[0], q[1], 14.0]).collect() };
+        let o = build(&Place { segs, ..Default::default() }, Q, &|p: &[P2]| vec![10.0; p.len()], &[l], Opts::default());
+        let z: Vec<f64> = o.t.iter().zip(o.kind.iter()).filter(|(_, &k)| k < K_STRIP).flat_map(|(t, _)| t.iter().map(|&i| o.v[i as usize][2])).collect();
+        assert!(z.len() > 30, "{}", o.json);
+        assert!(z.iter().all(|&z| absf(z - 14.0) < 0.3), "{:?}", z.iter().fold((99.0f64, 0.0f64), |m, &z| (m.0.min(z), m.1.max(z))));
     }
 
     /// (#1749) The map's paved width steps from 7 to 15 m at a joint on a bridge: the parapet tapers across it.

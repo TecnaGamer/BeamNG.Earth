@@ -36,6 +36,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: large interchanges should have far fewer ramps and streets at the wrong height. The calculation of the heights stopped before it was finished there, which left roads stuck metres above or below where they belong, with too little room under the bridges (#866, near Changhua in Taiwan, and others).
 - Revamped roads: a ramp should no longer be lifted over a viaduct it cannot reach. Where the map puts a ramp above a bridge that it crosses a few metres after leaving the ground, the bridge should now pass over the ramp instead (Gravelly Hill Interchange in Birmingham, #1551).
 - Revamped roads: a bridge should keep its headroom over a road that crosses under it at a flat angle and goes onto a bridge of its own right after (#1551).
+- Revamped roads: a motorway should no longer rise to meet a ramp that comes down to it steeply. The ramp should now get a little steeper instead (Kennedy Expressway in Chicago, #1785, where the motorway stood 1.5 m too high).
+- Revamped roads: a ramp's bridge should no longer bend up or down in its last metres, right where it joins the main road (#1762).
 - A long bridge on a slope should no longer have a step at both ends. Its ends were moved up to 1.8 m to make the bridge almost level (#1374).
 - A small road beside a highway that is dug out to pass under the highway's bridge should no longer take the highway's outer lane down with it at the end of the bridge (NH34 near Aligarh, India, #1707).
 

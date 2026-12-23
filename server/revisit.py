@@ -864,7 +864,10 @@ def keyed_env(k):
 #    a big interchange streets and ramps stayed held to decks metres above them;
 #  - GitHub #1551: a deck that leaves the ground too close to another to be above it is under it, whatever level the map
 #    gives the two (net.rs ground_order), and two roads that pass at a shallow angle keep the upper one's clearance where
-#    the lower one's own bridge begins close by (net.rs crossings).
+#    the lower one's own bridge begins close by (net.rs crossings);
+#  - GitHub #1785: a ramp solved with the road it joins gives way before that road does (prof.rs add_spans W_RAMP,
+#    RAMP_OVER, NOSE_SHARE);
+#  - GitHub #1762: a ramp's deck ends at its own height at its nose on a road that is on the ground (deck.rs NOSE_LEVEL_M).
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want

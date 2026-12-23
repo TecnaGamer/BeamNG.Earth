@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 14;           // 14: the solve goes on to its end where limits it has met stay in it (Qp::finish), decks just off the ground under those that are not, roads that pass at a shallow angle apart (net.rs ground_order, GitHub #866, #1551); 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 14;           // 14: the solve goes on to its end where limits it has met stay in it (Qp::finish), decks just off the ground under those that are not, roads that pass at a shallow angle apart (net.rs ground_order, GitHub #866, #1551), a ramp gives way before the road it joins (add_spans, GitHub #1785); 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -56,6 +56,9 @@ const W_FLOOR: f64 = 1e6;
 const W_GRADE: f64 = 1e5;
 const W_COMFORT: f64 = 1e5;
 const W_SIDE: f64 = 1e5;
+const NOSE_SHARE: f64 = 0.1;        // of a branch's smoothing and comfort weights where they span its nose (add_spans)
+const W_RAMP: f64 = 1e3;            // W_GRADE and W_COMFORT of a ramp solved with the roads it joins (add_spans)
+const RAMP_OVER: f64 = 0.04;        // such a ramp's grade past its limit before the full W_GRADE holds it (add_spans)
 const W_TWIN: f64 = 1e6;            // (M5) a twin deck's knot to its neighbour's height (per knot)
 const TWIN_OBS_DZ_M: f64 = 0.5;     // (M5) m two twins' measured heights may differ before they are not held together
 const A_MAX: f64 = 0.3;
@@ -660,7 +663,12 @@ fn landing_dig(net: &Net, g: &[Vec<f64>], h: &[f64], cont: &[(bool, bool)], up: 
 }
 
 /// The objective and limits of stroke spans: DEM following, smoothing, grade, comfort, deck over ground, tunnel cover.
-fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64>], cont: &[(bool, bool)], qp: &mut Qp) {
+/// tied: the strokes of one component, solved together, where a ramp gives way before the road it joins does. Its grade and
+/// comfort limits weigh W_RAMP, so it gets some 2 % steeper than its limit before the other road's ground is left (RAMP_OVER at the most); and
+/// past its nose its knots are its trunk's surface (cut_knots), so the trunk's own smoothing, grade and comfort hold
+/// there, not the ramp's as well (across the nose they count NOSE_SHARE). In full they lifted Chicago's Kennedy
+/// Expressway by 1.5 m to meet a ramp whose bridge ends 40 m before its nose (GitHub #1785).
+fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64>], cont: &[(bool, bool)], tied: bool, qp: &mut Qp) {
     for sp in spans {
         let st = &net.strokes[sp.si];
         let (hh, gs) = (h[sp.si], &g[sp.si]);
@@ -708,13 +716,27 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
                 qp.cons.push(Ineq { f: mklin(&[(var(i), 1.0)]), bound: gs[i] - TUNNEL_COVER, ge: false, w: W_SIDE, kind: 3, orig: f64::NAN });
             }
         }
-        let c = cw * lam / (hh * hh * hh);
+        let mut on = vec![false; m];
+        if tied {
+            for (start, sn) in [(true, st.snap0), (false, st.snap1)] {
+                let Some(sn) = sn else { continue };
+                for (i, _) in cut_knots(net, sp.si, start, &sn, hh, m, h[sn.trunk]) { on[i] = true; }
+            }
+        }
+        let ramp = tied && !st.parts.is_empty() && st.parts.iter().all(|p| net.segs[net.edges[p.edge].seg].link);
+        let (w_grade, w_comfort) = if ramp { (W_RAMP, W_RAMP) } else { (W_GRADE, W_COMFORT) };
+        let share = |i: usize| -> f64 {
+            match on[i - 1] as u8 + on[i] as u8 + on[i + 1] as u8 { 0 => 1.0, 3 => 0.0, _ => NOSE_SHARE }
+        };
         for i in (sp.i0 + 1)..sp.i1 {
+            if share(i) == 0.0 { continue; }
+            let c = cw * lam / (hh * hh * hh) * share(i);
             let f = mklin(&[(var(i - 1), 1.0), (var(i), -2.0), (var(i + 1), 1.0)]);
             add_sq(&mut qp.trip, &mut qp.rhs, &f, 0.0, c);
         }
         let measured = |i: usize| -> bool { ob[sp.si].get(i).map(|v| v.is_finite()).unwrap_or(false) };
         for i in sp.i0..sp.i1 {
+            if on[i] && on[i + 1] { continue; }
             if measured(i) && measured(i + 1) { continue; }     // (M2: a measured deck's own grade)
             // the DEM's own grade over +-4 knots where steeper than the class limit (+10 %)
             let (a, b) = (i.saturating_sub(4), (i + 5).min(m - 1));
@@ -722,15 +744,21 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
             let sup = st.support_at(i as f64 * hh);
             let lim = if sup.kind == SUP_GROUND && dg * 1.1 > gl { dg * 1.1 } else { gl };
             let f = mklin(&[(var(i + 1), 1.0), (var(i), -1.0)]);
-            qp.cons.push(Ineq { f: f.clone(), bound: lim * hh, ge: false, w: W_GRADE, kind: 1, orig: f64::NAN });
-            qp.cons.push(Ineq { f, bound: -lim * hh, ge: true, w: W_GRADE, kind: 1, orig: f64::NAN });
+            qp.cons.push(Ineq { f: f.clone(), bound: lim * hh, ge: false, w: w_grade, kind: 1, orig: f64::NAN });
+            qp.cons.push(Ineq { f, bound: -lim * hh, ge: true, w: w_grade, kind: 1, orig: f64::NAN });
+            if ramp {
+                let f = mklin(&[(var(i + 1), 1.0), (var(i), -1.0)]);
+                qp.cons.push(Ineq { f: f.clone(), bound: (lim + RAMP_OVER) * hh, ge: false, w: W_GRADE, kind: 1, orig: f64::NAN });
+                qp.cons.push(Ineq { f, bound: -(lim + RAMP_OVER) * hh, ge: true, w: W_GRADE, kind: 1, orig: f64::NAN });
+            }
         }
         for i in (sp.i0 + 1)..sp.i1 {
             if measured(i - 1) && measured(i) && measured(i + 1) { continue; }   // (M2: a measured deck's own curves)
             let f = mklin(&[(var(i - 1), 1.0), (var(i), -2.0), (var(i + 1), 1.0)]);
+            if share(i) == 0.0 { continue; }
             let b = kappa * hh * hh;
-            qp.cons.push(Ineq { f: f.clone(), bound: b, ge: false, w: W_COMFORT, kind: 2, orig: f64::NAN });
-            qp.cons.push(Ineq { f, bound: -b, ge: true, w: W_COMFORT, kind: 2, orig: f64::NAN });
+            qp.cons.push(Ineq { f: f.clone(), bound: b, ge: false, w: w_comfort * share(i), kind: 2, orig: f64::NAN });
+            qp.cons.push(Ineq { f, bound: -b, ge: true, w: w_comfort * share(i), kind: 2, orig: f64::NAN });
         }
     }
 }
@@ -1342,7 +1370,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         let st = &net.strokes[si];
         let m = nk[si];
         let mut qp = Qp { n: m, trip: Vec::new(), rhs: vec![0.0; m], cons: Vec::new(), guess: g[si].clone() };
-        add_spans(net, &[Span { si, i0: 0, i1: m - 1, base: 0 }], &h, &g, &ob, &cont, &mut qp);
+        add_spans(net, &[Span { si, i0: 0, i1: m - 1, base: 0 }], &h, &g, &ob, &cont, false, &mut qp);
         for (start, node) in [(true, st.n0), (false, st.n1)] {
             let kv = if start { 0 } else { m - 1 };
             let snap = if start { st.snap0 } else { st.snap1 };
@@ -1403,7 +1431,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         let mut guess = vec![0.0; n];
         for sp in &spans { for i in sp.i0..=sp.i1 { guess[sp.base + i - sp.i0] = tier_a[sp.si][i]; } }
         let mut qp = Qp { n, trip: Vec::new(), rhs: vec![0.0; n], cons: Vec::new(), guess };
-        add_spans(net, &spans, &h, &g, &ob, &cont, &mut qp);
+        add_spans(net, &spans, &h, &g, &ob, &cont, true, &mut qp);
         // stations where a coupling of this component holds a span (no Tier A pin within 3 knots of them)
         let mut held: Vec<(usize, f64)> = Vec::new();
         for (k, c) in cpl.iter().enumerate() {
@@ -1913,6 +1941,32 @@ mod tests {
         let (a, b, n) = solve_pair(20.0);
         assert_eq!(n, 0);
         assert!(absf(a - b) > 1.0, "{a} {b}");
+    }
+
+    /// (#1785) A motorway on level ground keeps its height where a ramp comes down to it from a bridge just before its
+    /// nose, with hardly the length to: past the nose the ramp's own curves do not count (Chicago's Kennedy Expressway).
+    #[test]
+    fn a_ramp_coming_down_to_its_nose_does_not_lift_the_motorway() {
+        let mut a = seg("a", &[[-600.0, 0.0], [0.0, 0.0]], None);
+        let mut b = seg("b", &[[0.0, 0.0], [600.0, 0.0]], None);
+        // (its bridge over the street q ends 40 m before its edge meets the motorway's)
+        let mut r = seg("r", &[[-420.0, 90.0], [-160.0, 28.0], [-60.0, 7.0], [0.0, 0.0]], Some((0.55, 0.72)));
+        for (s, lanes) in [(&mut a, 3), (&mut b, 4), (&mut r, 1)] {
+            s.cls_s = "motorway".into(); s.cls = 1; s.lanes = lanes; s.kmh = 100.0; s.dir = 1;
+            s.pave = 4.0 * lanes as f64 + 2.0; s.drive = 3.6 * lanes as f64;
+        }
+        r.link = true;
+        a.cons = vec![("m".into(), 1)]; b.cons = vec![("m".into(), 0)]; r.cons = vec![("m".into(), 3)];
+        let q = seg("q", &[[-150.0, 15.0], [-150.0, 400.0]], None);
+        let mut net = crate::net::build(&crate::io::Place { segs: vec![a, b, r, q], ..Default::default() }, &[0, 1, 2, 3]);
+        crate::part::layout(&mut net);       // (the ramp's nose)
+        store_clear();
+        let pr = solve(&net, &|p: &[P2]| vec![10.0; p.len()], None);
+        let ramp = net.strokes.iter().position(|s| s.snap0.is_some() || s.snap1.is_some()).expect("the ramp has its nose on the motorway");
+        let up = |si: usize| pr.z[si].iter().fold(f64::NEG_INFINITY, |m, &z| m.max(z));
+        assert!(up(ramp) > 15.0, "{}", up(ramp));
+        let main: Vec<f64> = (0..net.strokes.len()).filter(|&si| si != ramp && net.strokes[si].cls == 1).map(up).collect();
+        assert!(!main.is_empty() && main.iter().all(|&z| z < 10.7), "{main:?}");      // (12.7 with the ramp's limits in full)
     }
 
     /// (QP 8) A short deck over a wide road holds its floor over the whole crossed face, not only over the lower
