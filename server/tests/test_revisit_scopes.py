@@ -309,5 +309,46 @@ class LidarRuleMemoTest(unittest.TestCase):
         self.assertTrue(b.complete)
 
 
+class ShortCellMemoTest(unittest.TestCase):
+    """A cell product made short on a layer already marked short is made once until the layer is decoded again, its
+    fault handed to every reader (each rail node of a cell made the whole cell's tunnel specs anew while the OSM road
+    tags could not be reached)."""
+
+    def layer(self):
+        from test_roads import features
+        return features([[(0, 0), (100, 0)]], ["residential"])
+
+    def read(self, f, made, fault=True):
+        import roads
+
+        def make():
+            made.append(1)
+            if fault:
+                revisit.fault(here=True)
+            return ["made"]
+        with revisit.scope() as b:
+            self.assertEqual(roads._cell_memo(f, "_x", make), ["made"])
+        return b
+
+    def test_made_once_and_every_reader_faulted(self):
+        import roads
+        f, made = self.layer(), []
+        roads._mark(f.__dict__)
+        for _ in range(3):
+            self.assertFalse(self.read(f, made).complete, "a short product read as a whole one")
+        self.assertEqual(len(made), 1)
+        self.assertNotIn("_x", f.__dict__, "a short product kept as a clean one")
+        self.assertTrue(self.read(self.layer(), made, fault=False).complete)    # (the layer decoded again)
+        self.assertEqual(len(made), 2)
+
+    def test_an_unmarked_layer_asks_again(self):
+        import roads
+        f, made = self.layer(), []
+        self.assertFalse(self.read(f, made).complete)
+        self.assertFalse(roads._marked(f.__dict__), "the memo itself marks no layer")
+        self.assertTrue(self.read(f, made, fault=False).complete)
+        self.assertEqual(len(made), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

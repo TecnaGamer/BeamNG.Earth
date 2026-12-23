@@ -4995,10 +4995,18 @@ def _cell_memo(feats, name, make):
         if got is not None and len(got) == len(feats):
             st[name] = (got, False)
             return got
+    got = _short_get(st, name)          # (made short before: handed back with its fault, below)
+    if got is not _MISS:
+        return got
     import revisit
     f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
     with revisit.scope(local=True) as rd:   # (its own scope: a TTL answer read in the making sets only the scopes'
         got = make()                        # until, never the thread's count: tq427 S5, as _making)
+    if revisit.thread_faults() != f0 and _marked(st):
+        # A layer already marked short is decoded again after STAND_IN_S and nothing made on it ends clean: its value
+        # is kept as short as _layer_memo's. Made again for every reader, a source that could not be reached (the OSM
+        # road tags) had each rail node of a cell make the whole cell's tunnel specs anew.
+        return _short_put(st, name, got, "ordinary")
     if revisit.thread_faults() != f0 or rd.until is not None:
         return got
     rule = revisit.thread_lidar_faults() != l0
