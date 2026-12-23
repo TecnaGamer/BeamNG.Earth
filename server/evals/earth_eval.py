@@ -968,7 +968,7 @@ def run_iteration(a, junctions, log):
             first = solve_check.failed_blocks(history.get(name))
             if not first:
                 first = solve_check.failed_blocks(solve_base.get(name, {})) if solve_base else []
-            run_spec = spec + (first,) if first else spec
+            run_spec = spec + (first, True) if first else spec + ((), True)
             got = solve_check.run([run_spec], a.cache or SOLVE_CACHE, timeout,
                                   None if a.solve_answers == "off" else a.solve_answers, log)
             r = got[name]

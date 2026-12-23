@@ -54,6 +54,16 @@ def test_blocks_are_ordered_failed_first_then_site_then_the_rest_stably():
     assert {k for k, _ in got} == {k for k, _ in tasks} and len(got) == len(tasks)
 
 
+def test_a_stale_failed_block_is_ignored_and_only_the_order_changes():
+    needed = ["a", "b", "c", "d"]
+    first = ["stale", "c"]
+    site = ["b", "stale2"]
+    got = sc.schedule_keys(needed, first, site, True)
+    assert got == ["c", "b", "a", "d"], "stale keys ignored; failed then site then rest"
+    assert set(got) == set(needed), "the set of blocks is only the needed one"
+    assert sc.schedule_keys(needed, first, site, False) == needed, "standalone solve_check keeps its order"
+
+
 def test_run_passes_the_failed_blocks_first_to_the_child(tmp_path, monkeypatch):
     calls = []
 
@@ -70,9 +80,14 @@ def test_run_passes_the_failed_blocks_first_to_the_child(tmp_path, monkeypatch):
         return P()
 
     monkeypatch.setattr(sc.subprocess, "run", fake_run)
-    got = sc.run([("j", (1.0, 2.0), (1.0, 2.0), 9, ["block 2,-6 of region 519,349"])], str(tmp_path), 60.0, None)
+    got = sc.run([("j", (1.0, 2.0), (1.0, 2.0), 9, ["block 2,-6 of region 519,349"], True)],
+                 str(tmp_path), 60.0, None)
     assert "--first" in calls[0] and calls[0][calls[0].index("--first") + 1] == "block 2,-6 of region 519,349"
+    assert "--stop-first" in calls[0]
     assert got["j"]["failed_blocks"] == ["block 2,-6 of region 519,349"]
+    calls.clear()
+    sc.run([("j", (1.0, 2.0), (1.0, 2.0), 9)], str(tmp_path), 60.0, None)
+    assert "--stop-first" not in calls[0] and "--first" not in calls[0], "standalone solves every block"
 
 
 def test_only_a_failure_the_former_run_did_not_have_is_new():

@@ -16,10 +16,12 @@ Each HiGHS program's answer is kept (--answers, keep_answers, #548): a program a
 the same solver code, gets its answer back without solving, so a change that leaves a block's programs as they were
 checks it in the time its programs take to build. A program changed in any entry is solved.
 
-The blocks are solved in one order: the blocks that failed last time for the junction (passed first, from the caller's
-history else its baseline) first, then the blocks under the site point, then the rest (cells nearest first), stopping
-at the first block with no answer. Each block's time is printed (`SOLVE_BLOCK`) and kept in the result ("blocks"), and
-a failed block's key in "failed_blocks".
+Blocks solve side by side (up to region.WORKERS), each once, from the set of blocks the junction's cells need. In
+iteration mode (`--stop-first`, with the blocks that failed last time passed first from the caller's history else its
+baseline): the remembered blocks in that set first, then the blocks under the site point, then the rest (cells nearest
+first); at the first block with no answer no more start and the running ones end with the process. solve_check by
+itself solves every block and reports every failure, as before. Each block's time is printed (`SOLVE_BLOCK`) and kept
+in the result ("blocks"), and a failed block's key in "failed_blocks".
 
 The run takes the machine's heavy-run lock (server/tests/heavylock.py) for its whole length. --out writes
 {junction: {"status": ok | failed | timeout | error, "failures": [message], "cells": n, "seconds": s,
@@ -217,11 +219,27 @@ def keep_answers(solve, folder, stats):
     solve.highs = highs
 
 
-def one(name, anchor, at, aid, cache, answers=None, first=""):
-    """The child: solve every planning cell of the junction's area, print one JSON line of the result. Its blocks are
-    solved in one order: those whose keys are in first (failed last time) first, then the blocks under the site point,
-    then the rest (first-seen, nearest cell first); it stops at the first block with no answer. Each block's time is
-    logged and kept in the result."""
+def schedule_keys(needed, first, site, stop):
+    """The order the needed block keys are solved in: without stop, needed order; with stop, the keys in first that are
+    in needed, then the keys in site that are in needed, then the rest in needed order. A key outside needed is
+    ignored: it can change only the order, never the set or the outcome."""
+    if not stop:
+        return list(needed)
+    have = set(needed)
+    out, seen = [], set()
+    for k in list(first) + list(site) + list(needed):
+        if k in have and k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out
+
+
+def one(name, anchor, at, aid, cache, answers=None, first="", stop=False):
+    """The child: solve every unique block the junction's cells need. With stop (iteration mode): the remembered
+    blocks that are in that set first, then the blocks under the site point, then the rest; blocks solve side by side
+    (up to region.WORKERS), no more start after the first failure and the running ones end with this process (daemon
+    threads). Without stop (solve_check on its own): every block is solved and every failure is reported. Each block's
+    time is logged and kept in the result."""
     os.environ.update(BNE_SHAPES="1", BNGE_PLANCACHE="off", BNGE_BLOCKCACHE="off")
     sys.path.insert(0, SERVER)
     stats = dict(programs=0, kept=0, highs_s=0.0)
@@ -231,6 +249,7 @@ def one(name, anchor, at, aid, cache, answers=None, first=""):
     import blockworker
     import geodesy
     import mapcells
+    import threading
     from grade3d import region
     t0 = time.perf_counter()
     state = blockworker._State(cache, False, True, True, True, True, airports=False, sea=False)
@@ -239,9 +258,9 @@ def one(name, anchor, at, aid, cache, answers=None, first=""):
     ev = geodesy.EnuFrame(*anchor)
     e, n, _ = ev.geodetic_to_enu(at[0], at[1], 0.0)
     box = (float(e) - AREA_M, float(n) - AREA_M, float(e) + AREA_M, float(n) + AREA_M)
-    # (each cell as the build asks for it, nearest the point first as the build reaches out: its profiles
-    # (region.cell_profiles), whose blocks are the ones its planned roads read too (grading._planned_roads: the blocks over
-    # the cell and CELL_PAD_M round it))
+    # (each cell as the build asks for it, nearest the point first: its profiles (region.cell_prepare), whose blocks are
+    # the ones its planned roads read too (grading._planned_roads: the blocks over the cell and CELL_PAD_M round it))
+
     def dist(cell):
         pl = state.plan_store.planner_of_cell(cell)
         lo, hi = region.cell_box(pl, cell)
@@ -249,88 +268,95 @@ def one(name, anchor, at, aid, cache, answers=None, first=""):
         cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
         return float((cx - float(x)) ** 2 + (cy - float(y)) ** 2), str(cell)
     cells = sorted(mapcells.cells_for_frame_box(ev, box), key=dist)
-    planners, site_pl, site_pt, best = {}, None, None, None
+    failures, task_map, order_all = [], {}, []
+    site_pl, site_pt, best = None, None, None
     for cell in cells:
-        pl = state.plan_store.planner_of_cell(cell)
-        reg = tuple(int(v) for v in pl.region)
-        planners.setdefault(reg, pl)
-        pe, pn, _ = pl.frame.geodetic_to_enu(at[0], at[1], 0.0)
-        lo, hi = region.cell_box(pl, cell)
-        dx = max(float(lo[0]) - pe, 0.0, pe - float(hi[0]))
-        dy = max(float(lo[1]) - pn, 0.0, pn - float(hi[1]))
-        d = dx * dx + dy * dy
-        if best is None or d < best:
-            best, site_pl, site_pt = d, pl, (pe, pn)
-    blocks, failed_keys, failures, solved = [], [], [], set()
-
-    def run_block(key, planner, bx, by):
-        """Solve one block, log its time, stop on the first failure; True when it failed."""
-        if key in solved:
-            return False
-        t = time.perf_counter()
         try:
-            region.block(planner, bx, by)
-            status = "ok"
-        except Exception as ex:     # noqa: BLE001 (the first block with no answer stops the solve stage)
+            planner = state.plan_store.planner_of_cell(cell)
+            pe, pn, _ = planner.frame.geodetic_to_enu(at[0], at[1], 0.0)
+            lo, hi = region.cell_box(planner, cell)
+            dx = max(float(lo[0]) - pe, 0.0, pe - float(hi[0]))
+            dy = max(float(lo[1]) - pn, 0.0, pn - float(hi[1]))
+            d = dx * dx + dy * dy
+            if best is None or d < best:
+                best, site_pl, site_pt = d, planner, (pe, pn)
+            prep = region.cell_prepare(planner, cell)
+        except Exception as ex:     # noqa: BLE001 (each cell's failure is the check's result, named)
             msg = str(ex).splitlines()[0] if str(ex) else ""
-            failures.append("%s: %s" % (type(ex).__name__, msg))
-            status = "failed"
-        secs = time.perf_counter() - t
-        solved.add(key)
-        blocks.append({"block": key, "seconds": round(secs, 2), "status": status})
-        print("SOLVE_BLOCK %s %s %.2f s" % (key, status, secs), flush=True)
-        if status == "failed":
-            failed_keys.append(key)
-            return True
-        return False
+            msg = "%s: %s" % (type(ex).__name__, msg)
+            if msg not in failures:
+                failures.append(msg)
+            continue
+        if prep is None:
+            continue
+        reg = tuple(int(v) for v in planner.region)
+        for bx, by in prep[2]:
+            key = block_key(bx, by, reg)
+            if key not in task_map:
+                task_map[key] = (key, planner, bx, by)
+                order_all.append(key)
+        del prep
+    under_site = []
+    if stop and site_pl is not None:
+        reg = tuple(int(v) for v in site_pl.region)
+        under_site = [block_key(bx, by, reg) for bx, by in region.blocks_over(site_pt, site_pt)]
+    keys = schedule_keys(order_all, parse_block_keys(first), under_site, stop)
+    tasks = [task_map[k] for k in keys]
+    results = [None] * len(tasks)
+    failures_by_idx = {}
+    lock = threading.Lock()
+    state_run = {"next": 0, "active": 0, "stop": False}
+    done = threading.Event()
+    if not tasks:
+        done.set()
 
-    stopped = False
-    for bx, by, rx, ry in parse_block_ids(first):          # (failed last time: first, before any cell is prepared)
-        pl = planners.get((rx, ry))
-        if pl is not None and run_block(block_key(bx, by, (rx, ry)), pl, bx, by):
-            stopped = True
-            break
-    if not stopped and site_pl is not None:               # (the blocks under the site point: next)
-        for bx, by in region.blocks_over(site_pt, site_pt):
-            if run_block(block_key(bx, by, site_pl.region), site_pl, bx, by):
-                stopped = True
-                break
-    prepared = {}
-    if not stopped:                                       # (then the rest: cells nearest first, their blocks)
-        for cell in cells:
+    def worker():
+        while True:
+            with lock:
+                if state_run["stop"] or state_run["next"] >= len(tasks):
+                    return
+                i = state_run["next"]
+                state_run["next"] += 1
+                state_run["active"] += 1
+            key, planner, bx, by = tasks[i]
+            t = time.perf_counter()
             try:
-                planner = state.plan_store.planner_of_cell(cell)
-                prep = region.cell_prepare(planner, cell)
-            except Exception as ex:     # noqa: BLE001 (each cell's failure is the check's result, named)
+                region.block(planner, bx, by)
+                status = "ok"
+                err = None
+            except Exception as ex:     # noqa: BLE001 (a block with no answer: reported, stops in iteration mode)
                 msg = str(ex).splitlines()[0] if str(ex) else ""
-                msg = "%s: %s" % (type(ex).__name__, msg)
-                if msg not in failures:
-                    failures.append(msg)
-                continue
-            prepared[cell] = (planner, prep)
-            if prep is None:
-                continue
-            reg = tuple(int(v) for v in planner.region)
-            for bx, by in prep[2]:
-                if run_block(block_key(bx, by, reg), planner, bx, by):
-                    stopped = True
-                    break
-            if stopped:
-                break
-    if not stopped:
-        for cell in cells:
-            planner, prep = prepared.get(cell, (None, None))
-            if prep is None:
-                continue
-            try:
-                region.cell_profiles(planner, cell, prepared=prep)
-            except Exception as ex:     # noqa: BLE001 (each cell's failure is the check's result, named)
-                msg = str(ex).splitlines()[0] if str(ex) else ""
-                msg = "%s: %s" % (type(ex).__name__, msg)
-                if msg not in failures:
-                    failures.append(msg)
+                status, err = "failed", "%s: %s" % (type(ex).__name__, msg)
+            secs = time.perf_counter() - t
+            with lock:
+                state_run["active"] -= 1
+                results[i] = {"block": key, "seconds": round(secs, 2), "status": status}
+                if status == "failed":
+                    failures_by_idx[i] = err
+                    if stop and not state_run["stop"]:
+                        state_run["stop"] = True
+                        done.set()
+                if state_run["active"] == 0 and (state_run["next"] >= len(tasks) or state_run["stop"]):
+                    done.set()
+                print("SOLVE_BLOCK %s %s %.2f s" % (key, status, secs), flush=True)
+
+    n = min(region.WORKERS, len(tasks))
+    threads = [threading.Thread(target=worker, name="solve-block-%d" % j, daemon=True) for j in range(n)]
+    for th in threads:
+        th.start()
+    if tasks:
+        done.wait()
+    if not stop:
+        for th in threads:
+            th.join()
+    failed_keys = [tasks[i][0] for i in sorted(failures_by_idx)]
+    for i in sorted(failures_by_idx):
+        msg = failures_by_idx[i]
+        if msg not in failures:
+            failures.append(msg)
     if not failed_keys:
         failed_keys = parse_block_keys("\n".join(failures))
+    blocks = [r for r in results if r is not None]
     print("SOLVE_CHECK " + json.dumps(dict(status="failed" if failures else "ok", failures=failures, cells=len(cells),
                                            seconds=round(time.perf_counter() - t0, 1), programs=stats["programs"],
                                            kept=stats["kept"], highs_s=round(stats["highs_s"], 1), blocks=blocks,
@@ -345,11 +371,14 @@ def run(js, cache, timeout, answers=None, log=print):
     for item in js:
         name, anchor, at, aid = item[:4]
         first = item[4] if len(item) > 4 else ()
+        stop = bool(item[5]) if len(item) > 5 else False
         t0 = time.time()
         cmd = [sys.executable, os.path.abspath(__file__), "--one", name, "--anchor=%r,%r" % anchor,
                "--at=%r,%r" % at, "--aid", str(aid), "--cache", cache] + (["--answers", answers] if answers else [])
         if first:
             cmd += ["--first", "|".join(first)]
+        if stop:
+            cmd += ["--stop-first"]
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=SERVER)
             line = [ln for ln in p.stdout.splitlines() if ln.startswith("SOLVE_CHECK ")]
@@ -382,11 +411,12 @@ def main(argv=None):
     ap.add_argument("--at", help=argparse.SUPPRESS)
     ap.add_argument("--aid", type=int, default=9, help=argparse.SUPPRESS)
     ap.add_argument("--first", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--stop-first", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if a.one:
         pair = lambda s: tuple(float(v) for v in s.split(","))
         one(a.one, pair(a.anchor), pair(a.at), a.aid, a.cache,
-            None if a.answers == "off" else a.answers, a.first)
+            None if a.answers == "off" else a.answers, a.first, a.stop_first)
         return 0
     js = junctions(a.junctions, set(a.only.split(",")) if a.only else None)
     sys.path.insert(0, os.path.join(SERVER, "tests"))
