@@ -143,7 +143,9 @@ SIDEWALK_MARGIN_M = 0.5     # m of flat ground beyond a sidewalk (roads.SIDEWALK
 LONG_PART_M = 3000.0        # a road part longer than this is planned per cell, only within CLIP_MARGIN_M of the cell
 CLIP_MARGIN_M = 400.0
 PLAN_THREADS = 4            # cells planned at once (_plan_missing)
-PLAN_SETS_MAX = 16          # cell sets whose merged plans are kept (Grader._plan_set; ~1 MB each in a town)
+PLAN_SETS_MAX = 48          # cell sets whose merged plans are kept, the last read ones (_Planner._plan_set; the ones not
+                            # read lately in a short form, plansetmem). With 16, the first made dropped first, one
+                            # Yokohama tile's viaduct reads 39 sets in turn and merged them 108 times (2026-12-23)
 # BNE_ROADSHAPE=profile (road revamp v2 P3b): the graded ground's pinned second stage (_Planner._pin_field).
 # PROFILE_PINS(planner, lat0, lon0, lat1, lon1, pad_m) -> the joint profile's approach pins [(lat (n,), lon (n,),
 # dz (n,), height today (n,), half width, fade (n,), share (n,))] coming within pad_m of that box, sorted by content (blockworker
@@ -7771,8 +7773,8 @@ class _Planner:
             self._plan_missing(keys)
         mk = (tuple(sorted(str(k) for k in keys)), bool(roads_only))
         memo = self.__dict__.setdefault("_plan_sets", {})
-        with self.lock:
-            hit = memo.get(mk)
+        import plansetmem
+        hit = plansetmem.read(memo, mk, self.lock)
         if hit is not None:
             self._short_read(keys)
             return hit
@@ -7807,6 +7809,7 @@ class _Planner:
                 if len(memo) >= PLAN_SETS_MAX:
                     memo.pop(next(iter(memo)))
                 memo[mk] = out
+        plansetmem.shorten(memo, self.lock)
         return out
 
     def _pin_field(self, lat, lon, e, n, z, lift=ROAD_LIFT):

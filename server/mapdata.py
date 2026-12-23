@@ -1014,6 +1014,7 @@ class MapData:
                             joinwit.end(wc, ok and rd.inputs_complete and _lane_context_whole(other))
                             wc = None
                         if ok and rd.inputs_complete and _lane_context_whole(other):
+                            mapgeom.share_nones(other.attrs)
                             with self._lock:
                                 kept[ck] = other
                                 while len(kept) > LANE_CONTEXT_CELLS:
@@ -2171,6 +2172,7 @@ class MapData:
             nb = _nbytes(arrays)
             if layer == "roads" and f is not None:     # (the joined tags' columns: not in the file since roads 10)
                 nb += sum(getattr(v, "nbytes", 0) for c, v in f.attrs.items() if f"attr.{c}" not in arrays)
+                mapgeom.share_nones(f.attrs)
             entry = (f, prov, nb)
             if remember:
                 self._remember(k, entry)

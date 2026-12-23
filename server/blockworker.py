@@ -240,7 +240,9 @@ class _State:
         on its plans, the anchors' and the geotile frames' graders with their mapped copies. The next job starts
         from the disk alone."""
         with self.lock:
-            self.__dict__.pop("plan_store", None)
+            store = self.__dict__.pop("plan_store", None)
+            if store is not None and gradingmod._ACTIVE_STORE is store:
+                gradingmod._ACTIVE_STORE = None     # (it held the store and every plan in it until the next was made)
             self.__dict__.get("chain_stores", {}).clear()
             self.graders.clear()
             self.chunks.clear()
