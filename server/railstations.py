@@ -366,8 +366,8 @@ def _reach_spans(xy, centre, reach):
 
 
 def track_parts(xy, levels, centre, reach):
-    """[(xy, level)] the stretches of a railway line within reach of a station's centre, each at the level most of that
-    stretch has. levels: [(start, end, level)] in shares of the whole line (the map's level rule). A line is often one feature
+    """[(xy, level, middle)] the stretches of a railway line within reach of a station's centre: each on the ground (0)
+    unless more than half of it is off it, then at the level most of that has, and the point halfway along it. levels: [(start, end, level)] in shares of the whole line (the map's level rule). A line is often one feature
     for many km: as a whole it was "on a bridge" for any bridge along it, and its middle far from the station (Aalter,
     2026-12-23: both main tracks, 13 km long with three bridges, were not the station's, and a platform was moved over
     one of them). Pure."""
@@ -378,11 +378,13 @@ def track_parts(xy, levels, centre, reach):
     for a, b in _reach_spans(xy, centre, reach):
         inner = (s > a + 1e-6) & (s < b - 1e-6)
         ends = [[float(np.interp(v, s, xy[:, k])) for k in (0, 1)] for v in (a, b)]
-        share = {}
+        off = {}
         for t0, t1, lv in levels:
-            share[lv] = share.get(lv, 0.0) + max(min(b, t1 * s[-1]) - max(a, t0 * s[-1]), 0.0) / (b - a)
-        lv = max(sorted(share), key=share.get) if share else 0.0
-        out.append((np.vstack([ends[:1], xy[inner], ends[1:]]), lv if share and share[lv] > 0.5 else 0.0))
+            if lv != 0.0:
+                off[lv] = off.get(lv, 0.0) + max(min(b, t1 * s[-1]) - max(a, t0 * s[-1]), 0.0) / (b - a)
+        lv = max(sorted(off), key=off.get) if sum(off.values()) > 0.5 else 0.0
+        mid = np.array([float(np.interp((a + b) / 2.0, s, xy[:, k])) for k in (0, 1)])
+        out.append((np.vstack([ends[:1], xy[inner], ends[1:]]), lv, mid))
     return out
 
 
@@ -428,8 +430,8 @@ def _station_tracks(items, frame, cells, centre, reach):
         _ln, cls, xy, levels = lines[fid]
         row = known.get(fid) or {"layer": "roads", "id": fid, "cls": cls, "sub": "rail", "name": "", "tags": {},
                                  "kind": "line", "oneway": 0.0}
-        out += [{**row, "xy": part, "level": lv, "_c": part.mean(axis=0)}
-                for part, lv in track_parts(xy, levels, centre, reach)]
+        out += [{**row, "xy": part, "level": lv, "_c": mid}
+                for part, lv, mid in track_parts(xy, levels, centre, reach)]
     return out
 
 

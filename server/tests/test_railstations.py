@@ -84,7 +84,7 @@ class RailStationsTest(unittest.TestCase):
         line = np.array([[-9000.0, 3000.0], [-3000.0, 10.0], [4000.0, 10.0]])
         L = float(np.hypot(6000.0, 2990.0)) + 7000.0
         far = [(0.2, 0.203, 1.0)]
-        (xy, lv), = rs.track_parts(line, far, (0.0, 0.0), 470.0)
+        (xy, lv, _mid), = rs.track_parts(line, far, (0.0, 0.0), 470.0)
         self.assertEqual(lv, 0.0)
         self.assertAlmostEqual(xy[0][0], -469.89, places=1)
         self.assertAlmostEqual(xy[-1][0], 469.89, places=1)
@@ -94,7 +94,12 @@ class RailStationsTest(unittest.TestCase):
         self.assertEqual(rs.track_parts(line, short, (0.0, 0.0), 470.0)[0][1], 0.0)
         viaduct = [((at - 400.0) / L, (at + 400.0) / L, 1.0)]   # most of it here on a viaduct: at that level
         self.assertEqual(rs.track_parts(line, viaduct, (0.0, 0.0), 470.0)[0][1], 1.0)
+        two = [((at - 400.0) / L, at / L, 1.0), (at / L, (at + 400.0) / L, 2.0)]        # ... or at two levels, half each
+        self.assertIn(rs.track_parts(line, two, (0.0, 0.0), 470.0)[0][1], (1.0, 2.0))
         self.assertEqual(rs.track_parts(line, far, (0.0, 900.0), 470.0), [])
+        bunched = np.vstack([[[-900.0, 10.0]], np.column_stack([np.arange(300.0, 460.0, 5.0), np.full(32, 10.0)]),
+                             [[900.0, 10.0]]])          # points close together at one end: the middle is still the middle
+        self.assertTrue(np.allclose(rs.track_parts(bunched, [], (0.0, 0.0), 470.0)[0][2], (0.0, 10.0)))
         whole = np.array([[-50.0, 0.0], [0.0, 3.0], [60.0, 5.0]])
         self.assertTrue(np.allclose(rs.track_parts(whole, [], (0.0, 0.0), 470.0)[0][0], whole))
         loop = np.array([[-900.0, 0.0], [900.0, 0.0], [900.0, 2000.0], [-900.0, -1700.0]])       # twice through
