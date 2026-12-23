@@ -144,6 +144,47 @@ class JoinAtDecodeTest(unittest.TestCase):
         i = list(f.attrs["src_record"]).index(f"w{wid}@1")
         return float(f.attrs["osm_lanes"][i])
 
+    def test_join_reads_only_the_ways_it_can_use(self):
+        """The ways osmtags._join_ways picks of a tile give the same columns as every way of the extent (#721): the
+        records' own ways, a segment without one by its name, the motorways' geometry match; and a way none of them
+        can reach is not made into tags."""
+        import osmtags
+        md = self.run_on(self.w1)
+        made = []
+        real = osmtags._tags_of
+
+        def tags_of(rows):
+            made.append({r[0] for r in rows})
+            return real(rows)
+        got = {}
+        for name, pick in (("all", lambda t, f, extra: np.ones(len(t["id"]), bool)), ("join", osmtags._join_ways)):
+            for key in (CELL_A, CELL_B):
+                arrays = {k: v for k, v in copy.deepcopy(self.files_by_cell[key]).items() if k != "provenance"}
+                recs = arrays["attr.src_record"].tolist()
+                for i in range(0, len(recs), 2):        # (every other road a relation's: its tags by its name)
+                    recs[i] = "r%d@1" % (i + 1)
+                gone = len(recs) - 1                    # (and one road neither its record nor its name knows)
+                arrays["attr.src_record"] = mg.text_column(recs)
+                names = arrays["attr.name"].tolist()
+                names[gone] = "no such street"
+                arrays["attr.name"] = mg.text_column(names)
+                f = mg.Features.from_arrays("roads", arrays, "")
+                made.clear()
+                with mock.patch.object(osmtags, "_join_ways", pick), mock.patch.object(osmtags, "_tags_of", tags_of):
+                    f, ok, _moved = md._osm_join(key, f, "demand")
+                self.assertTrue(ok)
+                got[name, str(key)] = (f, set().union(*made))
+        fewer = 0
+        for key in (CELL_A, CELL_B):
+            (a, every), (b, few) = got["all", str(key)], got["join", str(key)]
+            self.assertEqual(list(a.attrs), list(b.attrs))
+            for c in a.attrs:
+                np.testing.assert_array_equal(np.asarray(a.attrs[c]), np.asarray(b.attrs[c]), err_msg=c)
+            np.testing.assert_array_equal(a.lonlat, b.lonlat)
+            self.assertLessEqual(few, every)
+            fewer += len(every) - len(few)
+        self.assertGreater(fewer, 0, "every way of the tiles was made into tags")
+
     def test_cells_of_different_weeks_join_the_runs_build(self):
         """The cell files hold no tags: whenever a cell was fetched, a run joins its own week's tags into every cell,
         so the copies of one way in two cells agree; a newer week re-keys every cell of the next run."""

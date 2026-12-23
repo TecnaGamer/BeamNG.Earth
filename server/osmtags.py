@@ -475,10 +475,10 @@ def _tags_of(rows):
     return fast._ef.osm_tags(rows if type(rows) is list else list(rows), list(COLUMNS))
 
 
-def cell_rows(t, bounds):
+def cell_rows(t, bounds, only=None):
     """The rows (_rows tuples) of decoded table t (a Layercake row group's, or a tag shard tile's) whose bbox touches
     bounds (lon0, lat0, lon1, lat1): in float32, as the file's bbox and DuckDB's comparison with it (a way whose box
-    ends on the cell's edge)."""
+    ends on the cell's edge). only ((n,) bool): of these rows of t alone (_lane_ways, _join_ways)."""
     if t is None or not len(t["id"]):
         return []
     gone = [c for c in OPTIONAL_TEXT if c + "_ok" not in t]
@@ -489,9 +489,49 @@ def cell_rows(t, bounds):
             t[c + "_ok"], t[c + "_off"], t[c] = np.zeros(n, bool), np.zeros(n + 1, np.int32), np.zeros(0, np.uint8)
     lon0, lat0, lon1, lat1 = bounds
     b = np.float32
-    m = np.flatnonzero((t["bx0"].astype(b) <= b(lon1)) & (t["bx1"].astype(b) >= b(lon0))
-                       & (t["by0"].astype(b) <= b(lat1)) & (t["by1"].astype(b) >= b(lat0)))
-    return _rows(t, m)
+    hit = ((t["bx0"].astype(b) <= b(lon1)) & (t["bx1"].astype(b) >= b(lon0))
+           & (t["by0"].astype(b) <= b(lat1)) & (t["by1"].astype(b) >= b(lat0)))
+    return _rows(t, np.flatnonzero(hit if only is None else hit & only))
+
+
+def _lane_ways(t):
+    """(n,) bool: the rows of decoded table t with a motorway / trunk class (lane_hw): _lane_rows' and roadlanes.join's."""
+    return np.asarray(t["lane_hw_ok"], bool)
+
+
+def _named_rows(t):
+    """{name (UTF-8 bytes): its rows (k,)} of decoded tile t, made once and kept on it."""
+    got = t.get("_named_rows")
+    if got is None:
+        raw, off = np.asarray(t["name"], np.uint8).tobytes(), np.asarray(t["name_off"]).tolist()
+        rows = {}
+        for i in np.flatnonzero(t["name_ok"]).tolist():
+            rows.setdefault(raw[off[i]:off[i + 1]], []).append(i)
+        got = t["_named_rows"] = {k: np.array(v, np.int64) for k, v in rows.items()}
+    return got
+
+
+def _join_ways(t, feats, extra):
+    """(n,) bool: the rows of decoded tile t a join of the roads layer feats can read, with the raceways and busways
+    extra (from_tile's) appended to it: the ways its source records name, those named as one of its roads (join's same-named way), and the motorways and trunks (roadlanes.join's match along
+    a line). A long road's layer reads kilometres
+    of a city's tiles (MapData._osm_extent): five cells round Porte Maillot made 465 000 ways into tags for the
+    20 000 these are (#721)."""
+    out = _lane_ways(t).copy()
+    recs, names = feats.attrs.get("src_record"), feats.attrs.get("name")
+    ids = {int(w["id"]) for w in extra}
+    if recs is not None:
+        ids |= {way_id(str(r)) for r in np.unique(np.asarray(recs))} - {None}
+    out |= np.isin(t["id"], np.array(sorted(ids), np.int64))
+    called = {str(w.get("name") or "") for w in extra}
+    if names is not None:
+        called |= {str(v) for v in np.unique(np.asarray(names))}
+    at = _named_rows(t)
+    for v in called:
+        rows = at.get(v.encode("utf-8", "surrogatepass"))
+        if rows is not None:
+            out[rows] = True
+    return out
 
 
 def tags_and_ways(rows, extra, inside, lines):
@@ -543,15 +583,21 @@ def from_tile(t, bounds):
     return tags_and_ways(rows, extra, inside, lines)
 
 
-def tags_from_tile(t, bounds):
-    """from_tile's tags alone ({way id: tags} of the rows whose box touches bounds), without its raceways."""
-    return _tags_of(cell_rows(t, bounds))
+def tags_from_tile(t, bounds, feats=None, extra=()):
+    """from_tile's tags alone ({way id: tags} of the rows whose box touches bounds), without its raceways; feats: the
+    roads layer they are joined into (extra: the raceways and busways appended to it first), the ways its join can read
+    alone (_join_ways)."""
+    if t is None or not len(t["id"]):
+        return {}
+    return _tags_of(cell_rows(t, bounds, None if feats is None else _join_ways(t, feats, extra)))
 
 
 def geometry_from_tile(t, bounds, need=None):
     """OsmTags.highway_geometry's answer for bounds from a decoded tag shard tile: {way id: (k, 2) lon/lat}."""
-    geom = t["geom"] if t is not None else {}
-    return {int(w): geom[f] for f, w in _lane_rows(cell_rows(t, bounds), need) if f in geom}
+    if t is None or not len(t["id"]):
+        return {}
+    geom = t["geom"]
+    return {int(w): geom[f] for f, w in _lane_rows(cell_rows(t, bounds, _lane_ways(t)), need) if f in geom}
 
 
 RACEWAY_PAVED = {"", "asphalt", "concrete", "paved", "chipseal"}

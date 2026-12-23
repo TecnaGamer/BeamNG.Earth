@@ -1671,10 +1671,11 @@ class MapData:
             return None
         return got or "layercake"
 
-    def _osm_read(self, key, kind, extent=None):
-        """(tags, extra ways, geometry(need), source) of cell key's OpenStreetMap highways for its join: the tags and
-        lane geometry of every highway whose box touches extent (the cell's bounds when None), the raceways and
-        busways of the cell's own bounds; from the run's tag shards (source: their build), else the Layercake file
+    def _osm_read(self, key, kind, feats=None):
+        """(tags, extra ways, geometry(need), source) of cell key's OpenStreetMap highways: the tags and lane geometry
+        of those a join of its roads layer feats can read (as far as its roads reach: _osm_extent; of a shard tile the
+        ways osmtags._join_ways picks), or without feats every highway whose box touches the cell's bounds; the
+        raceways and busways of the cell's own bounds; from the run's tag shards (source: their build), else the Layercake file
         ("layercake"; _osm_cell), else none ("none": both failed). The same tiles for the tags and the geometry: never
         two builds in one join. Raises as _osm_tile (a busy prefetch: DEFERRED; a closed pool)."""
         import osmtags
@@ -1682,21 +1683,22 @@ class MapData:
             return {}, [], (lambda need: {}), "none"
         key = _key(key)
         bounds = key.bounds()
-        extent = bounds if extent is None else extent
+        extent = bounds if feats is None else self._osm_extent(key, feats)
         tiles = self._osm_tiles(key, kind, extent)
         if tiles is not False:
             sh = self._osm_shards()
             built = sh.pages.built if sh is not None else None
+            ways = osmtags.from_tile(tiles[0], bounds)[1]
             tags = {}
             for t in tiles:
-                tags.update(osmtags.tags_from_tile(t, extent))
+                tags.update(osmtags.tags_from_tile(t, extent, feats, ways))
 
             def geometry(need):
                 out = {}
                 for t in tiles:
                     out.update(osmtags.geometry_from_tile(t, extent, need))
                 return out
-            return tags, osmtags.from_tile(tiles[0], bounds)[1], geometry, built
+            return tags, ways, geometry, built
         got = self._osm_cell(key, kind, extent)
         return got[0], got[1], (lambda need: self._osm_geometry(key, kind, need, extent)), \
             "none" if isinstance(got, _NoTags) else "layercake"
@@ -1731,7 +1733,7 @@ class MapData:
             ident = self.osm_tags_build()
         deferred = False
         try:
-            tags, ways, geometry, src = self._osm_read(key, kind, self._osm_extent(_key(key), f))
+            tags, ways, geometry, src = self._osm_read(key, kind, f)
         except DEFERRED:
             # (a prefetch's / background read's tile the host had no room for: the layer without tags, a stand-in,
             # decoded again after STAND_IN_S; the file is there, the read is not refused for want of its tags)
