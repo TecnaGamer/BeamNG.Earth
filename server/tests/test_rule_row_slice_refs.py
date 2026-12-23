@@ -7,6 +7,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fast  # noqa: E402
+import mapgeom  # noqa: E402
 
 
 @unittest.skipUnless(sys.implementation.name == "cpython", "checks CPython reference counts")
@@ -44,3 +45,15 @@ class RuleRowSliceTest(unittest.TestCase):
             return [sys.getrefcount(items[i]) for i in range(len(items))]
 
         self.assertEqual(counts(bounds), counts(control), "native slice bounds still retained")
+
+
+class RuleSliceTest(unittest.TestCase):
+    def test_many_groups_share_a_writable_stable_order(self):
+        feature = np.tile(np.arange(700, dtype=np.int32)[::-1], 2)
+        table = mapgeom.RuleTable(feature, None, None, None)
+        self.assertEqual(table.rows(560).tolist(), [139, 839])
+        self.assertIs(table.rows(0).base, table.rows(560).base)
+        self.assertTrue(table.rows(560).flags.writeable)
+        table.rows(560)[0] = 17
+        self.assertEqual(int(table.rows(560).base[1120]), 17)
+        self.assertEqual(table.rows(699).tolist(), [0, 700])
