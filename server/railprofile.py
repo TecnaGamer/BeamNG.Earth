@@ -181,11 +181,15 @@ def _points(node):
     return 0 if node[1] is None else len(node[1])
 
 
-def _node(frame, akey, load, ground, ix, iy):
+def _node(frame, akey, load, ground, ix, iy, short=None):
     """({(fid, kind): group}, earthfast.RailNode of the groups' beds by centimetre key, or None) of node (ix, iy): the
     lines of a window NODE_M + MARGIN_M round it, laid by railways.profile on ground's heights (the underpasses read in
-    the same window). A point two parts of a feature share has the later part's height."""
+    the same window). A point two parts of a feature share has the later part's height. short: a dict of the asking
+    beds call, which gets the nodes read short: that call asks for a node once per line through it, and made it again
+    each time with the same inputs (its faults are in the call's scopes from the first)."""
     ck = (akey, ix, iy)
+    if short and ck in short:
+        return short[ck]
     with _NODES_LOCK:
         got = _NODES.get(ck)
         if got is not None:
@@ -194,6 +198,8 @@ def _node(frame, akey, load, ground, ix, iy):
     with revisit.scope() as b:      # (its own reads' faults: this thread's, its pool tasks', the process's)
         out = _make_node(frame, load, ground, ix, iy)
     if not b.complete:              # read short (a lidar sheet not there yet, the lidar rule): not kept, so the build
+        if short is not None:
+            short[ck] = out
         return out                  # made again on the full DEM makes the node again too, and reads (and faults) anew
     with _NODES_LOCK:
         if ck in _NODES:            # (made meanwhile on another thread: the same node)
@@ -235,7 +241,7 @@ def _make_node(frame, load, ground, ix, iy):
 def beds(frame, akey, load, ground, rails):
     """Per part of rails ([(fid, class, kind, xy)]): its bed heights (n,) from the nodes round each point, NaN where no node
     has the point (a part the node's window dropped, a tram: the caller lays those by railways.profile)."""
-    out = []
+    out, short = [], {}
     for fid, cls, kind, xy in rails:
         xy = np.asarray(xy, np.float64)
         z = np.full(len(xy), np.nan)
@@ -251,7 +257,7 @@ def beds(frame, akey, load, ground, rails):
                     m = (ix + dx == cell[0]) & (iy + dy == cell[1]) & (w > 1e-9)
                     if not m.any():
                         continue
-                    node = _node(frame, akey, load, ground, cell[0], cell[1])
+                    node = _node(frame, akey, load, ground, cell[0], cell[1], short)
                     idx = np.flatnonzero(m)
                     zz = _find(node, fid, kind, cm[idx])
                     ok = np.isfinite(zz)
