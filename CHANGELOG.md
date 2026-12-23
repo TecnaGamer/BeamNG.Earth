@@ -31,6 +31,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: where a motorway splits on a bridge, both roads should keep their full number of lanes and their full width through the split, without a sideways jog in the edge and without an open gap where the map's pieces do not quite meet (#1749).
 - Revamped roads: a bridge should no longer have a hole or a ditch across it where a small side road on the ground joins it (#1748).
 - A road over a short underpass should no longer sag into it where the elevation shows the underpass as an open cut, and the street going under it should stay down instead of climbing to the road above right before the tunnel (S7 near Nowa Wies, Poland, #1356).
+- A street's bridge over a motorway should no longer lie on the lanes where an elevated highway passes over its ramp: the ramp should now rise to the full height under it, and the elevated highway stays clear above (Skyway in Metro Manila, #1371).
 - Revamped roads: the road at the end of a bridge should no longer fall away into the cut of the road below. Where a road is dug out under a bridge, its side slope ran on into the road on top and left a gap up to 5 m deep between the bridge and its approach (GitHub #1700). The road on top now keeps its ground up to the edge of the road below.
 
 ## 1.11.6 beta (2026-12-21)

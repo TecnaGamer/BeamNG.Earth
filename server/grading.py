@@ -490,6 +490,7 @@ TWIN_ON = os.environ.get("BNE_APPROACH_TWINS", "on") != "off"
 FAST_DECK_GROUND = os.environ.get("BNE_FAST_DECK_GROUND", "off") == "on"
 TWIN_M = 60.0               # m: another abutment this near whose approach runs beside a ramp ...
 TWIN_TOP_TOL_M = 1.0        # m: ... or stands within this of its top already (its fill at the same level)
+OVERHEAD_END_M = 60.0       # m: a bridge mapped a level higher over an overpass's ramp, its ends this far off, caps no ramp
 TWIN_SHARE = 0.5            # ... and is raised at least this share as much rises with it (no cap between them)
 APPROACH_CAP_GRADE = 0.10   # steepest grade a ramp falls at where a road beside it caps it (a cap alone dropped 3 m
                             # in 8 m by a side road north of the I-20 bridge near Temple, GA, 2026-10-20)
@@ -7522,6 +7523,8 @@ class _Planner:
             if not touches and not under:
                 others.append((line, half))
 
+        above = self._decks_above(cs, float((hc.get("bridge_levels") or [1.0] * len(hc["bridges"]))[
+            hc["end_of"][int(hit[0])]]), xy, bridge, [ln for ln, _h in approaches])
         if FAST_DECK_GROUND:
             # (and a motorway's or trunk's own deck beside it, of its chain or not, unless this is one: nothing lifts
             # the ground under a fast deck. A link leaving the A7's deck at the B 286 (Schweinfurt) had its abutment
@@ -7533,7 +7536,7 @@ class _Planner:
                     for b, bc, bh in zip(c["bridges"], c.get("bridge_cls") or [None] * len(c["bridges"]),
                                          c.get("bridge_half") or [4.0] * len(c["bridges"])):
                         kb = (round(float(b[0, 0]), 1), round(float(b[0, 1]), 1), len(b))
-                        if bc not in APPROACH_SKIP or len(b) < 2 or b is bridge or kb in seen_b:
+                        if bc not in APPROACH_SKIP or len(b) < 2 or b is bridge or kb in seen_b or id(b) in above:
                             continue
                         if (b[:, :2].max(0) < lo_b).any() or (b[:, :2].min(0) > hi_b).any():
                             continue
@@ -7620,7 +7623,7 @@ class _Planner:
             chain_ids = {id(b) for b in spans}
             bcls_of = {id(b): bc for c in cs for b, bc in zip(c["bridges"], c.get("bridge_cls") or [None] * len(c["bridges"]))}
             for b in bridges:
-                if id(b) in chain_ids or len(b) < 2:
+                if id(b) in chain_ids or len(b) < 2 or id(b) in above:
                     continue
                 freeway = bcls_of.get(id(b)) in APPROACH_SKIP        # (a freeway's own deck, not its link's: never rises)
                 if not freeway and min(dnp.hypot(*(b[0, :2] - xy)), dnp.hypot(*(b[-1, :2] - xy))) <= TWIN_M:
@@ -7672,6 +7675,24 @@ class _Planner:
         if best is None:
             return None
         return best, (others if best >= JUNCTION_MIN_LIFT else others_all), approaches, False
+
+    @staticmethod
+    def _decks_above(cs, level, xy, bridge, approaches):
+        """The ids of the cells' bridges mapped a level or more over `level` that cross over the bridge, its approaches
+        or the APPROACH_MAX_RUN straight on past its abutment at xy (a ramp goes on over the roads joined to its
+        approach) with no end of theirs within OVERHEAD_END_M of xy: overhead, so no cap for the ramp under them.
+        Manila's Skyway passes two storeys over the ramp of the street bridge under it: taken for a motorway's deck
+        beside the ramp it left the street's bridge 1 m over the expressway's lanes (GitHub #1371)."""
+        high = [b for c in cs for b, lv in zip(c["bridges"], c.get("bridge_levels") or [1.0] * len(c["bridges"]))
+                if float(lv) >= level + 1.0 and len(b) >= 2
+                and min(dnp.hypot(*(b[0, :2] - xy)), dnp.hypot(*(b[-1, :2] - xy))) > OVERHEAD_END_M]
+        if not high:
+            return set()
+        end = 0 if dnp.hypot(*(bridge[0, :2] - xy)) <= dnp.hypot(*(bridge[-1, :2] - xy)) else -1
+        d = bridge[end, :2] - bridge[1 if end == 0 else -2, :2]
+        past = np.array([xy, xy + d * (APPROACH_MAX_RUN / max(float(dnp.hypot(*d)), 1e-9))])
+        got = roadsmod._crossings_by([bridge, past] + list(approaches), high)
+        return {id(b) for b, cr in zip(high, got) if cr}
 
     def _water_lift(self, bridge, chain, xy, z_at):
         """m the abutment at xy of a bridge over water must be raised for its deck to reach the water's clearance
