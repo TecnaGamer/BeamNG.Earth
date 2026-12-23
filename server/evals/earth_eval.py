@@ -75,7 +75,9 @@ records the after tree's state: its HEAD commit, plus a digest of its changes to
 under server/ and native/ when there are any (a clean tree is HEAD alone). Running the same command with the same --out
 and state goes on with the junctions not done yet; a different state in that --out stops with a message naming both
 (--reuse redraws done junctions from their built sides instead of skipping them). A build process killed from outside
-(its marker was never written) is an interruption: the run stops and saves nothing for that junction. With --pr N the
+(its marker was never written and its exit code is not a fault exception) is an interruption: the run stops and saves
+nothing for that junction; a hard crash (access violation, abort: no marker, a fault exit code) is a failed junction
+with its exit code and the others go on. With --pr N the
 results table is posted once, at the end, through the gh on PATH (cafe's gh; a new comment per run whose first line
 names the commit it is for, no artifact link): junction, built or failed with the reason, build seconds, whether the
 after side ran over 120 s (invariant 13), drivability main -> this tree, and the label from the same rule as iteration
@@ -267,7 +269,7 @@ def build_side(j, side, tree, a, log, res=None):
     timing = []
     rc, line, timed, spy_err = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit, raw,
                                            timing=timing)
-    if rc != 0 and not timed and line is None and not os.path.isfile(marker):
+    if rc != 0 and not timed and line is None and not os.path.isfile(marker) and not build_crashed(rc):
         raise KeyboardInterrupt(f"{side}: build was killed from outside (exit {rc}): {out}/view.log")
     secs = timing[0] if timing else 0.0                                    # (before py-spy's finish wait)
     if res is not None:
@@ -296,6 +298,24 @@ def build_side(j, side, tree, a, log, res=None):
         return f"failed early: {line[:300]}"
     log(f"  {side}: {secs:.0f} s{'' if rc == 0 else f', failed ({rc}): see {out}/view.log'}")
     return None if rc == 0 else f"earth_view exited {rc} (see {side}/view.log)"
+
+
+def build_crashed(rc):
+    """Whether exit code rc of a build that ended without its marker is a hard crash of the build itself (an access
+    violation, stack overflow, abort, illegal instruction: a fault exception), not a kill from outside. On Windows an
+    exception code is an NTSTATUS in 0xC0000000..0xC0001000 (or 3, the C runtime's abort), while TerminateProcess
+    gives 1 and PowerShell's Stop-Process 0xFFFFFFFF; on POSIX a fault signal is negative (SIGSEGV, SIGABRT, SIGBUS,
+    SIGILL, SIGFPE), while an outside kill is SIGKILL, SIGTERM, SIGINT or SIGHUP."""
+    if rc is None:
+        return False
+    if sys.platform == "win32":
+        u = rc & 0xFFFFFFFF
+        return u == 3 or 0xC0000000 <= u <= 0xC0001000
+    import signal
+    faults = {signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGILL, signal.SIGSEGV}
+    if hasattr(signal, "SIGSYS"):
+        faults.add(signal.SIGSYS)
+    return rc < 0 and -rc in faults
 
 
 def conflict_cmd(out, tree, a):

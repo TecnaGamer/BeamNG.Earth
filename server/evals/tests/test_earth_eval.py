@@ -1503,6 +1503,20 @@ def test_a_build_process_killed_from_outside_is_an_interruption(tmp_path, monkey
     assert len(got) == 1 and isinstance(got[0], KeyboardInterrupt), got
 
 
+def test_a_build_that_crashes_hard_is_a_failed_junction_with_its_exit_code(tmp_path, monkeypatch):
+    body = ("import faulthandler\nfaulthandler._read_null()\n" if sys.platform == "win32"
+            else "import faulthandler\nfaulthandler._sigsegv()\n")
+    _fake_earth_view(tmp_path, monkeypatch, body)
+    a = _side_args(tmp_path, 60.0)
+    a.profile = False
+    a.search_conflict = False
+    logs, res = [], {"seconds": {}, "timed_out": []}
+    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, logs.append, res)
+    assert err and err.startswith("earth_view exited "), err
+    code = int(err.split()[2])
+    assert code != 0 and ee.build_crashed(code), "the crash's own exit code is reported and seen as a crash"
+
+
 def test_a_build_that_fails_by_itself_is_still_a_failed_junction(tmp_path, monkeypatch):
     _fake_earth_view(tmp_path, monkeypatch, "import sys\nprint('boom', flush=True)\nsys.exit(1)\n")
     a = _side_args(tmp_path, 60.0)
