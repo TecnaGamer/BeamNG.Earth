@@ -33,7 +33,8 @@ class CliffOffNamesTest(unittest.TestCase):
     def test_geotile_names(self):
         with mock.patch.object(cliffsettings, "SETTINGS", OFF):
             self.assertEqual(_cliffy(blockworker.geo_names("g17_1_2")), [])
-            self.assertEqual(sorted(blockworker.geo_names("g17_1_2", 5)), ["json", "puddle", "road", "walk", "walkcol"])
+            self.assertEqual(sorted(blockworker.geo_names("g17_1_2", 5)),
+                             ["json", "modelRamp", "modelRampCol", "puddle", "road", "walk", "walkcol"])
         with mock.patch.object(cliffsettings, "SETTINGS", ON):
             self.assertIn("cliff", blockworker.geo_names("g17_1_2"))
             self.assertIn("cliffStrip1", blockworker.geo_names("g17_1_2", 5))
@@ -46,7 +47,7 @@ class CliffOffNamesTest(unittest.TestCase):
         self.assertEqual([f for f in files if f.endswith(".cdae") and "_r" in os.path.basename(f)], [])
         with mock.patch.object(cliffsettings, "SETTINGS", ON):
             files = earthd.Server.tile_files(s, "far_1_k.cdae", "far_1_k_r2.dds", 2)
-        self.assertIn("/o/far_1_k_r2.cdae", files)
+        self.assertIn(os.path.join(s.out_dir, "far_1_k_r2.cdae"), files)
 
 
 if __name__ == "__main__":
