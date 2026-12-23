@@ -24,6 +24,7 @@ process records, clears or migrates.
 """
 import logging
 import os
+import sys
 import threading
 import time
 
@@ -47,22 +48,41 @@ _colflag = {}                       # column folder -> True: its source is flagg
 _EMPTY = {}
 
 
+_mi_api = _mi_ctx = None
+
+
+def _mi_native():
+    global _mi_api, _mi_ctx
+    import fast
+    fast.require(703, "tile miss index")
+    if getattr(fast._ef, "MISS_INDEX_ABI", None) != 1:
+        raise fast.NativeMissing("tile miss index requires MISS_INDEX_ABI 1. Rebuild the native module.")
+    _mi_ctx = sys.modules[__name__]
+    _mi_api = fast._ef
+    return _mi_api
+
+
+def _mi_read(path):
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def _mi_call_listener(fn, path, added):
+    # Keep Python's active exception and traceback when logging a failed callback.
+    try:
+        fn(path, added)
+    except Exception:
+        log.debug("missindex listener failed", exc_info=True)
+
+
 # --- names ----------------------------------------------------------------------------------------
 def split(path):
     """(column folder, y) of a marker path "<dir>/<y>.404"; (None, None) for anything else (rangeread's "<dir>/404")."""
-    d, _, name = path.rpartition(os.sep)
-    if os.altsep and os.altsep in name:
-        d, name = os.path.split(path)
-    if not name.endswith(SUFFIX):
-        return None, None
-    stem = name[:-len(SUFFIX)]
-    if not stem.isdigit():
-        return None, None
-    return d, int(stem)
+    return (_mi_api or _mi_native()).mi_split(_mi_ctx, path)
 
 
 def marker(d, y):
-    return os.path.join(d, f"{y}{SUFFIX}")
+    return (_mi_api or _mi_native()).mi_marker(_mi_ctx, d, y)
 
 
 def index_path(d):
@@ -73,288 +93,84 @@ def index_path(d):
 def parse(data):
     """{y: t} of an index file's bytes: whole lines only, the last line of a y wins, a "y 0" clears it; damaged lines
     (a cut-short write, noise) skipped."""
-    out = {}
-    end = data.rfind(b"\n")
-    if end < 0:
-        return out
-    for line in data[:end].split(b"\n"):
-        parts = line.split()
-        if len(parts) != 2:
-            continue
-        try:
-            y = int(parts[0])
-            t = float(parts[1])
-        except ValueError:
-            continue
-        if y < 0 or not 0.0 <= t < MAX_T:       # (also NaN)
-            continue
-        if t:
-            out[y] = t
-        else:
-            out.pop(y, None)
-    return out
+    return (_mi_api or _mi_native()).mi_parse(_mi_ctx, data)
 
 
 def column(d):
     """{y: t} of the misses remembered in column folder d (the index file only; a copy is not made: don't change it).
     The hot path takes no lock (a dict read); the memo drops its oldest columns past MEMO_COLUMNS."""
-    p = d + os.sep + NAME
-    try:
-        st = os.stat(p)
-    except OSError:
-        if p in _memo:
-            with _lock:
-                _memo.pop(p, None)
-        return _EMPTY
-    key = (st.st_ino, st.st_size, st.st_mtime_ns)
-    m = _memo.get(p)
-    if m is not None and m[0] == key:
-        return m[1]
-    try:
-        with open(p, "rb") as f:
-            data = f.read()
-    except OSError:                 # (Windows: held for a moment by a clear) the lines as last read, if any
-        return m[1] if m is not None else _EMPTY
-    ys = parse(data)
-    with _lock:
-        _memo.pop(p, None)
-        _memo[p] = (key, ys)        # (newest last)
-        while len(_memo) > MEMO_COLUMNS:
-            del _memo[next(iter(_memo))]
-    return ys
+    return (_mi_api or _mi_native()).mi_column(_mi_ctx, d)
 
 
 def _source_of(d):
     """The source folder of column folder d (<src>/<z>/<x> -> <src>)."""
-    return os.path.dirname(os.path.dirname(d))
+    return (_mi_api or _mi_native()).mi_source_of(_mi_ctx, d)
 
 
 def migrated(d):
     """Is the source of column d flagged as having no old markers left (MIGRATED)? (A yes is kept per column.)"""
-    if d in _colflag:
-        return True
-    src = _source_of(d)
-    f = _flags.get(src)
-    if f is not None and f[0]:
-        _yes(d)
-        return True
-    now = time.monotonic()
-    if f is not None and now - f[1] < FLAG_RECHECK_S:
-        return False
-    ok = os.path.exists(os.path.join(src, MIGRATED))
-    _flags[src] = (ok, now)
-    if ok:
-        _yes(d)
-    return ok
+    return (_mi_api or _mi_native()).mi_migrated(_mi_ctx, d)
 
 
 def _yes(d):
-    if len(_colflag) > 4 * MEMO_COLUMNS:
-        _colflag.clear()
-    _colflag[d] = True
+    return (_mi_api or _mi_native()).mi_yes(_mi_ctx, d)
 
 
 def when(path):
     """The time (unix s) of the 404 remembered for marker path, or None. A path that names no tile (rangeread's
     "<dir>/404") is a marker file of its own: its mtime."""
-    d, y = split(path)
-    if d is None:
-        try:
-            return os.path.getmtime(path)
-        except OSError:
-            return None
-    t = column(d).get(y)
-    if t is not None:
-        return t
-    if migrated(d):
-        return None
-    try:
-        return os.path.getmtime(path)      # an old marker not migrated yet
-    except OSError:
-        return None
+    return (_mi_api or _mi_native()).mi_when(_mi_ctx, path)
 
 
 def known(path):
     """A 404 is remembered for marker path (whatever its age)."""
-    return when(path) is not None
+    return (_mi_api or _mi_native()).mi_known(_mi_ctx, path)
 
 
 # --- writing --------------------------------------------------------------------------------------
 def _append(p, data):
     """data appended to file p in one write (made with its folder if missing); a line cut short before it is ended
     first. Windows: under a byte-range lock (LOCK_AT) so two processes' appends never land on the same offset."""
-    try:
-        fd = os.open(p, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
-    except FileNotFoundError:
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        fd = os.open(p, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
-    locked = False
-    try:
-        if IS_WIN:
-            import msvcrt
-            try:
-                os.lseek(fd, LOCK_AT, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)      # (retries ~10 s, then OSError: written unlocked)
-                locked = True
-            except OSError:
-                pass
-        size = os.fstat(fd).st_size
-        if size:
-            os.lseek(fd, size - 1, os.SEEK_SET)
-            if os.read(fd, 1) != b"\n":
-                data = b"\n" + data
-        os.write(fd, data)
-    finally:
-        if locked:
-            try:
-                import msvcrt
-                os.lseek(fd, LOCK_AT, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            except OSError:
-                pass
-        os.close(fd)
+    return (_mi_api or _mi_native()).mi_append(_mi_ctx, p, data)
 
 
 def _notify(path, added):
-    for fn in list(listeners):
-        try:
-            fn(path, added)
-        except Exception:           # (a view's bookkeeping never fails a download)
-            log.debug("missindex listener failed", exc_info=True)
+    return (_mi_api or _mi_native()).mi_notify(_mi_ctx, path, added)
 
 
 def _group(paths):
-    cols = {}
-    for p in paths:
-        d, y = split(p)
-        if d is None:
-            raise ValueError(f"not a tile marker path: {p}")
-        cols.setdefault(d, []).append(y)
-    return cols
+    return (_mi_api or _mi_native()).mi_group(_mi_ctx, paths)
 
 
 def record(paths, disk=None, t=None):
     """Remember 404s at marker paths (one path or a list; one append per column), at time t (default: now: the miss
     TTL starts). disk: the cache's bookkeeping (cache.Cache / NoCache: wrote() of the index file)."""
-    if isinstance(paths, str):
-        paths = [paths]
-    t = time.time() if t is None else float(t)
-    for d, ys in _group(paths).items():
-        p = os.path.join(d, NAME)
-        _append(p, "".join(f"{y} {t:.0f}\n" for y in ys).encode())
-        if disk is not None:
-            disk.wrote(p)
-        for y in ys:
-            _notify(marker(d, y), True)
+    return (_mi_api or _mi_native()).mi_record(_mi_ctx, paths, disk, t)
 
 
 def clear(path, disk=None):
     """Data arrived for marker path's tile: its remembered 404 (index line, or an old marker file) is cleared. True when
     there was one."""
-    d, y = split(path)
-    if d is None:
-        try:
-            os.remove(path)
-        except OSError:
-            return False
-        if disk is not None:
-            disk.forget(path)
-        return True
-    had = False
-    if y in column(d):
-        p = os.path.join(d, NAME)
-        _append(p, f"{y} 0\n".encode())
-        if disk is not None:
-            disk.wrote(p)
-        had = True
-    if not migrated(d):
-        try:
-            os.remove(path)
-            had = True
-            if disk is not None:
-                disk.forget(path)
-        except OSError:
-            pass
-    if had:
-        _notify(path, False)
-    return had
+    return (_mi_api or _mi_native()).mi_clear(_mi_ctx, path, disk)
 
 
 # --- old markers ----------------------------------------------------------------------------------
 def legacy(d):
     """[(y, mtime)] of the old <y>.404 marker files in column folder d."""
-    out = []
-    try:
-        it = os.scandir(d)
-    except OSError:
-        return out
-    with it:
-        for de in it:
-            name = de.name
-            if not name.endswith(SUFFIX) or not name[:-len(SUFFIX)].isdigit():
-                continue
-            try:
-                out.append((int(name[:-len(SUFFIX)]), de.stat(follow_symlinks=False).st_mtime))
-            except OSError:
-                continue
-    return out
+    return (_mi_api or _mi_native()).mi_legacy(_mi_ctx, d)
 
 
 def migrate(d, disk=None, found=None):
     """Column folder d's old marker files into its index (their mtimes as the times; a y the index already has keeps
     its line), then deleted. found: [(y, mtime)] already listed (else listed now). -> markers migrated, or None when
     they could not be (an append that failed: the files stay)."""
-    found = legacy(d) if found is None else found
-    if not found:
-        return 0
-    have = column(d)
-    lines = "".join(f"{y} {t:.0f}\n" for y, t in sorted(found) if y not in have)
-    p = os.path.join(d, NAME)
-    if lines:
-        try:
-            _append(p, lines.encode())
-        except OSError as e:
-            log.debug("missindex: %s not migrated: %s", d, e)
-            return None
-        if disk is not None:
-            disk.wrote(p)
-    n = 0
-    for y, _ in found:
-        m = marker(d, y)
-        try:
-            os.remove(m)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            continue                # (held on Windows: its line is in; removed next time)
-        n += 1
-        if disk is not None:
-            disk.forget(m)
-        _notify(m, True)            # (after the forget: the view keeps it as a miss)
-    return n
+    return (_mi_api or _mi_native()).mi_migrate(_mi_ctx, d, disk, found)
 
 
 def flag_sources(base, skip=()):
     """MIGRATED written in every source folder under base (<root>/imagery, <root>/dem: a folder with zoom folders) that
     lacks it, but the ones in skip (old markers left there). -> flags written."""
-    n = 0
-    try:
-        names = os.listdir(base)
-    except OSError:
-        return 0
-    for name in names:
-        src = os.path.join(base, name)
-        flag = os.path.join(src, MIGRATED)
-        try:
-            if src in skip or os.path.exists(flag) or not os.path.isdir(src) or os.path.islink(src):
-                continue
-            if not any(z.isdigit() for z in os.listdir(src)):
-                continue
-            open(flag, "wb").close()        # (empty: a marker the cache never evicts)
-            n += 1
-        except OSError:
-            continue
-    return n
+    return (_mi_api or _mi_native()).mi_flag_sources(_mi_ctx, base, skip)
 
 
 def reset_memo():
