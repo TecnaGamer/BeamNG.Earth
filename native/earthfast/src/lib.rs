@@ -179,6 +179,7 @@ mod bdtopo;
 mod nycmassing;
 mod rooftop;
 mod bldmesh;
+mod placedetails;
 mod specs;
 mod gsrows;
 mod places;
@@ -7143,6 +7144,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (Australia's eucalypts, temperate Europe's riverside poplars, North America's creosote bushes)
     // 200: places (solar farms, container stacks, trailer parks: area_grid; port cranes: edge_spots; marina boats:
     // berths; mapped street furniture off the carriageways: street_points)
+    placedetails::register(m)?;
     m.add_function(wrap_pyfunction!(places::area_grid, m)?)?;
     m.add_function(wrap_pyfunction!(places::edge_spots, m)?)?;
     m.add_function(wrap_pyfunction!(places::berths, m)?)?;
