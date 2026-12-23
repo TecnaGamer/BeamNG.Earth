@@ -19,10 +19,12 @@ import dnp
 # double_centre_urban: a town's two-way road gets a double solid centre line (the US practice on arterials) instead of
 # a broken one; double_gap: the space between the two lines of a double line; edge_pattern: a broken edge line (dash,
 # gap) off the main roads; warning: the broken line in place of a double solid one on a narrow road; w_urban: a line's
-# width in town (else w).
+# width in town (else w); bus: the broken line beside a bus lane (width, dash, gap), None: a solid line of the lanes'
+# width; bar: a zebra crossing's bars and the gaps between them (m), None: the texture's own 0.60 (crosswalk_look).
 Style = namedtuple("Style", "centre w w_motorway edge edge_motorway centre_rural centre_urban lane_rural lane_urban "
                             "lane_motorway left_edge double_centre_urban double_gap min_centre_m edge_classes ladder "
-                            "edge_pattern warning w_urban", defaults=(None, False, None, None, None))
+                            "edge_pattern warning w_urban bus bar",
+                   defaults=(None, False, None, None, None, None, None))
 
 _US = Style(centre="line_yellow", w=0.12, w_motorway=0.15, edge=0.12, edge_motorway=0.15,
             centre_rural=(3.05, 9.14), centre_urban=(3.05, 9.14), lane_rural=(3.05, 9.14), lane_urban=(3.05, 9.14),
@@ -49,6 +51,17 @@ _DE = Style(centre="line_white", w=0.12, w_motorway=0.15, edge=0.12, edge_motorw
 _FR = Style(centre="line_white", w=0.12, w_motorway=0.15, edge=0.15, edge_motorway=0.225,
             centre_rural=(3.0, 10.0), centre_urban=(1.5, 5.0), lane_rural=(3.0, 10.0), lane_urban=(1.5, 5.0),
             lane_motorway=(3.0, 10.0), left_edge=None, double_centre_urban=False, double_gap=0.12, min_centre_m=5.5)
+# Belgium. Ministerieel besluit van 11 oktober 1976 (minimum dimensions and placement of road signs), consolidated on
+# codex.vlaanderen.be: art. 14.2-14.3 solid and broken lines 0.20 m on motorways, 0.15 m elsewhere, the dashes 2.50 m
+# and 10 m apart on every road, in town too; art. 14.1 no lane under 2.75 m (so no centre line under 5.5 m); art. 14.4
+# a solid line beside a broken one 0.10 m apart (0.20 m on motorways, not told apart here); art. 14.5 a bus lane's
+# line 0.30 m, 2.50 / 1.00 m; art. 17.1 the line on the carriageway's real edge 0.15 m, 0.30 m on motorways (17.2's
+# 0.25 m line, with parking beyond it, is not either); art. 18.3 a zebra's bars about 0.50 m wide and apart. The same figures in the Flemish circular "Deel III
+# Wegmarkeringen" (MOW/AWV/2022/8) 1.1, 2.2-2.7.
+_BE = Style(centre="line_white", w=0.15, w_motorway=0.20, edge=0.15, edge_motorway=0.30,
+            centre_rural=(2.5, 10.0), centre_urban=(2.5, 10.0), lane_rural=(2.5, 10.0), lane_urban=(2.5, 10.0),
+            lane_motorway=(2.5, 10.0), left_edge=None, double_centre_urban=False, double_gap=0.10, min_centre_m=5.5,
+            bus=(0.30, 2.5, 1.0), bar=0.50)
 # Sweden. Lengths: TSFS 2010:171 2 kap. 3, 6, 8 §§ (M1 3 m, M2 1 m, M3 9 m); gaps: Vägmärkesförordningen 2007:90 4 kap.
 # (M1 1:3, in town 1:1; M2 1:2; M3 3:1); double lines: their gap the line's width (18, 21 §§). Widths and where: VGU 2024
 # 12.2.1, tables 12.4-12.9 (TRVINFRA-00396, remiss version 0.9, 2024-07-01): rural 0.15, town 0.10, motorway edge solid
@@ -60,6 +73,14 @@ _SE = Style(centre="line_white", w=0.15, w_motorway=0.15, edge=0.15, edge_motorw
 # M6, the line between a bus lane and the others (TSFS 2010:171 2 kap. 11 §: 3.0 m dashes, 0.20, 0.30 or 0.40 m wide and
 # at least the width of the stretch's M1; its gaps 3.0 m, VGU 2024 figure 12.2.1.3.6-1)
 M6_W, M6_PATTERN = 0.20, (3.0, 3.0)
+ZEBRA_BARS = 4              # bars in one repeat of the stock crossing's texture (junctions.CROSSWALK)
+
+
+def crosswalk_look(look, st):
+    """The zebra crossings' look (junctions.CROSSWALK's form) with style st's bars (Style.bar), or look itself."""
+    return look if st.bar is None else dict(look, tl=2 * ZEBRA_BARS * st.bar)
+
+
 MIN_LANE_M = 2.75           # no line leaving a lane narrower than the least VGU 2024 allows (K233046; K233040: under 5.5 m none)
 WARNING_BELOW_M = 6.5       # a narrower road has a warning line, not a double solid one (TSFS 2010:171 2 kap. 7 §)
 # a 2+1 road (VGU 2024 table 12.5, K237686): no centre line, a solid left edge line each side of the barrier, its outer
@@ -92,7 +113,7 @@ _YELLOW = _WHITE._replace(centre="line_yellow")
 _NO = _YELLOW._replace(left_edge="line_yellow")
 
 STYLES = {"US": _US, "CA": _CA, "GB": _GB, "IE": _GB, "IM": _GB, "JE": _GB, "GG": _GB, "DE": _DE, "AT": _DE,
-          "CH": _DE, "LI": _DE, "LU": _DE, "FR": _FR, "MC": _FR, "BE": _FR, "NL": _NL, "JP": _JP, "AU": _AU, "NZ": _AU,
+          "CH": _DE, "LI": _DE, "LU": _DE, "FR": _FR, "MC": _FR, "BE": _BE, "NL": _NL, "JP": _JP, "AU": _AU, "NZ": _AU,
           "SE": _SE, "NO": _NO, "HK": _HK, "PL": _PL}
 # where centre lines are yellow (outside the US and Canada): the Americas, Norway, Finland, South Korea, China, Taiwan,
 # Thailand (research table 4.4)
@@ -154,7 +175,8 @@ def _bus_flags(osm, n, *keys):
 
 
 def _bus_boundary(flags, a, b):
-    """"bus" (a solid line, but Sweden's M6) where a bus lane meets a general lane (the two flags differ), else False."""
+    """"bus" (a solid line, but Sweden's M6 and a Style's bus) where a bus lane meets a general lane (the two flags
+    differ), else False."""
     return "bus" if flags is not None and bool(flags[a]) != bool(flags[b]) else False
 
 

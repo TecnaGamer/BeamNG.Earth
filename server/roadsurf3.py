@@ -52,10 +52,13 @@ ROAD_CLEAR = 0.9                # a road strip is cut where it comes this share 
 REACH_M = 60.0                  # m round the pieces the roads are read
 CHEVRON = {"US", "CA"}          # chevrons in the gores; elsewhere hatching
 # exit / auxiliary lane lines (dash, gap) m: the real-world study's measured values (US: the state profile's ramp
-# pattern, roadmarkings); a country without a measured one: 3 / 3
-EXIT_DASH = {"DE": (6.0, 6.0), "AT": (6.0, 6.0), "CH": (6.0, 6.0), "NL": (1.15, 2.8), "CA": (3.0, 3.0)}
+# pattern, roadmarkings); a country without a measured one: 3 / 3. Belgium: the Flemish circular "Deel III
+# Wegmarkeringen" (MOW/AWV/2022/8) 2.4 and 9.1.5, 1.00 / 1.50 m and 0.30 m wide between a motorway and its slip lanes
+EXIT_DASH = {"DE": (6.0, 6.0), "AT": (6.0, 6.0), "CH": (6.0, 6.0), "NL": (1.15, 2.8), "BE": (1.0, 1.5),
+             "CA": (3.0, 3.0)}
 EXIT_DASH_DEFAULT = (3.0, 3.0)
 EXIT_W = 0.20                   # m: the wide dotted lane line (MUTCD 3B.04: 8 in)
+EXIT_W_BY = {"BE": 0.30}        # ... where a country's is another (its source: EXIT_DASH)
 CHANNEL_W = 0.20                # m: the gore's channelizing lines (markings.GORE_CHANNEL_W)
 STRIPE_W = 0.30                 # m: the gore stripes (markings.GORE_W)
 VAR_LOOK = {"m": "bne_wear_var_01", "p": 5, "layer": "var", "tl": 12.0}
@@ -801,7 +804,7 @@ def surface_chunks(got, box, country=None, lon=None, surface_v2=False, terrain_p
             "edge": (el, st.edge_motorway),
             "edge_left": ({**el, "m": st.left_edge or "line_white"}, st.edge_motorway),
             "lane": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(lane_dash)}, st.w_motorway),
-            "exit": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(exit_dash)}, EXIT_W),
+            "exit": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(exit_dash)}, EXIT_W_BY.get(cc, EXIT_W)),
             "channel": (el, CHANNEL_W),
             "stripe": (el, STRIPE_W),
         }

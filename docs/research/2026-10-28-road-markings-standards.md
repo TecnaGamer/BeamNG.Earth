@@ -201,6 +201,24 @@ Under the EHK (essential recognisability) scheme, 80 km/h distributor roads have
 green in between) and broken edge lines; 60 km/h access roads have no centre line and broken edge lines.
 *(Secondary: project drawings on officiele-overheidspublicaties.nl; verify against CROW.)*
 
+### 3.4 Belgium (ministerieel besluit van 11 oktober 1976; Flemish circular MOW/AWV/2022/8, "Deel III Wegmarkeringen")
+| Line | Mark / gap | Width: motorway / other roads | Ref |
+|---|---|---|---|
+| Broken centre and lane line, in and out of towns | **2.5 m / 10 m** | 0.20 / 0.15 m | MB art. 14.3; circular 2.3 |
+| Solid line | solid | 0.20 / 0.15 m | MB art. 14.2; circular 2.2 |
+| Approach to a solid line | 1 m / 1.5 m | 0.20 / 0.15 m | MB art. 14.3; circular 2.4 |
+| Between a motorway and its entry / exit lane | **1 m / 1.5 m** | **0.30 m** | circular 2.4, 9.1.5 |
+| Solid beside broken | - | 0.20 m, 0.20 apart / 0.15 m, 0.10 apart | MB art. 14.4; circular 2.5 |
+| Bus lane | **2.5 m / 1 m** | 0.30 m | MB art. 14.5; circular 2.7 |
+| Peak-hour lane | 10 m / 2.5 m | 0.20 m (motorways) | MB art. 14.7; circular 2.6 |
+| Real edge of the carriageway | solid | 0.30 / 0.15 m | MB art. 17.1; circular 1.1 |
+| Virtual edge (parking beyond it) | solid | 0.30 / 0.25 m (0.20 without lanes) | MB art. 17.2; circular 1.2 |
+| Stop line | solid | 0.50 m | MB art. 18.1 |
+| Give-way triangles | - | base 0.50 m, 0.70 m high, 0.70 m between centres | MB art. 18.2 |
+| Zebra | 0.50 m bars, 0.50 m gaps | at least 3 m long (4 m over 70 km/h) | MB art. 18.3 |
+
+Lane lines only where each lane is at least 2.75 m wide (MB art. 14.1). Text: codex.vlaanderen.be, document 1035575.
+
 ---
 
 ## 4. Japan, Australia, Canada, others

@@ -7378,6 +7378,13 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
                 if sweden and how == "bus":      # (M6: broken, wider than the lane lines)
                     mark("lane", "line_white", max(lw_, markings.M6_W), along, markings.M6_PATTERN)
                     continue
+                if st.bus is not None and how == "bus":
+                    # (where lanes open or close: only beside a lane that is there, as the lane lines below)
+                    runs = [(along, 0.0)] if lane_growth is None else \
+                        _lane_runs(along, drive / 2 - lane_growth[0] * off - lane_growth[2])
+                    for piece, before in runs:
+                        mark("lane", "line_white", st.bus[0], piece, st.bus[1:], dash_phase=phase + before)
+                    continue
                 if lane_growth is None:
                     mark("lane", "line_white", lw_, along, None if how else pat)
                     continue
@@ -16334,7 +16341,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                     chunks.append({"m": fill_look["m"], "w": 0.0, "tl": fill_look["tl"], "p": fill_look["p"],
                                    "poly": [[round(float(v), 3) for v in q] for q in fill], "n": []})
         import markings as _mk
-        ladder = _mk.style(line_country, float(np.mean([r[3] for r in roads])) if roads else None).ladder
+        line_style = _mk.style(line_country, float(np.mean([r[3] for r in roads])) if roads else None)
+        ladder, crosswalk_look = line_style.ladder, _mk.crosswalk_look(crosswalk_look, line_style)
         for cw in crosswalks:                   # crosswalks and stop lines
             mid = 0.5 * (cw["a"] + cw["b"])
             if skin_own(mid[0], mid[1]) and cw.get("paint", True):

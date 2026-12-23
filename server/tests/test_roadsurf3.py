@@ -200,6 +200,17 @@ class BuildFaults(unittest.TestCase):
         self.assertEqual(len(base(False)), 2)
         np.testing.assert_array_equal(base(True), base(False)[1:])
 
+    def test_slip_lane_lines_take_the_countrys_dash_and_width(self):
+        import roads
+        got = {"pieces": [(None, roads.Spec(11., "paved", False, "motorway", True, lanes=2))], "roads": [],
+               "lines": [("exit", np.array([[0., 0.], [50., 0.]]), 0., 0)], "kept": [], "outlines": [],
+               "mesh": {"v": np.zeros((0, 2)), "tri": np.zeros((0, 3), np.int64), "uv": np.zeros((0, 2)),
+                        "owner": np.zeros(0, np.int64), "kind": np.zeros(0)}}
+        for country, dash, width in (("BE", (1., 1.5), .30), ("DE", (6., 6.), .20), ("FR", (3., 3.), .20)):
+            with self.subTest(country=country):
+                chunks = roadsurf3.surface_chunks(got, (-10, -10, 60, 10), country, 4.5)
+                self.assertEqual({(tuple(c["dash"]), c["w"]) for c in chunks}, {(dash, width)})
+
     def test_kerbed_street_beyond_urban_land_cover_uses_terrain(self):
         import roads
         divided = roads.Spec(10., "paved", False, "trunk", True)._replace(kmh=70., median=20.)
