@@ -818,5 +818,153 @@ class UndergroundLinesTest(unittest.TestCase):
         self.assertTrue(riverlines.underground(Lines(), 1))
 
 
+ALP_LAT, ALP_LON = 34.094, 75.491
+AD = 500 / 111320.0
+
+
+class MountainWater:
+    """An alpine lake with a river line running through it, plus a generic water pool with a river."""
+
+    def __init__(self):
+        sq = lambda la, lo, d: [(lo, la), (lo + d, la), (lo + d, la + d), (lo, la + d), (lo, la)]   # noqa: E731
+        self.geoms = [
+            ("lake", sq(ALP_LAT, ALP_LON, AD), 3, ""),
+            ("water", sq(ALP_LAT + 2 * AD, ALP_LON, AD), 3, ""),
+            ("river", [(ALP_LON - 0.5 * AD, ALP_LAT + 0.5 * AD), (ALP_LON + 1.5 * AD, ALP_LAT + 0.5 * AD)], 2, "river"),
+            ("river", [(ALP_LON - 0.5 * AD, ALP_LAT + 2.5 * AD), (ALP_LON + 1.5 * AD, ALP_LAT + 2.5 * AD)], 2, "river"),
+        ]
+        n = len(self.geoms)
+        self.ids = np.array(["alp_lake", "riv_pool", "r1", "r2"])
+        self.kind = np.array([g[2] for g in self.geoms], np.uint8)
+        self.attrs = {
+            "subtype": np.array([g[0] for g in self.geoms]),
+            "class": np.array([g[3] for g in self.geoms], object),
+            "is_intermittent": np.zeros(n, bool),
+        }
+
+    def parts(self, i):
+        return [[np.asarray(self.geoms[i][1], np.float64)]]
+
+
+class MountainMapData(FakeMapData):
+    def cell(self, key, layers=None, kind="demand"):
+        self.calls += 1
+        return Cell(MountainWater())
+
+
+class MountainDem:
+    """Unflattened ~3590 m glacial basin with shoreline wall bleed (2.5 m), basin ripple (2.2 m),
+    a steep +7 m islet, and an unflattened river pool south/north."""
+
+    def sample(self, lat, lon, zoom, progress=None):
+        lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+        e = np.full(lat.shape, 3602.0)
+        in1 = (lat > ALP_LAT) & (lat < ALP_LAT + AD) & (lon > ALP_LON) & (lon < ALP_LON + AD)
+        u = np.clip((lon - ALP_LON) / AD, 0.0, 1.0)
+        v = np.clip((lat - ALP_LAT) / AD, 0.0, 1.0)
+        edge_dist = np.minimum(np.minimum(u, 1.0 - u), np.minimum(v, 1.0 - v))
+        # Unflattened basin: ~3590.0..3592.2 m ripple in the basin plus +2.8 m wall bleed right along edges
+        basin = 3590.0 + 1.1 * (1.0 - np.cos(u * math.pi * 4)) + np.where(edge_dist < 0.06, 2.8, 0.0)
+        e = np.where(in1, basin, e)
+        island = (np.abs(lat - ALP_LAT - 0.72 * AD) < 0.06 * AD) & (np.abs(lon - ALP_LON - 0.72 * AD) < 0.06 * AD)
+        e[island] = 3597.5
+        in2 = (lat > ALP_LAT + 2 * AD) & (lat < ALP_LAT + 3 * AD) & (lon > ALP_LON) & (lon < ALP_LON + AD)
+        e[in2] = 3590.0 + ((lon[in2] - ALP_LON) / AD) * 20.0
+        return e
+
+
+class MountainLakeTest(unittest.TestCase):
+    def setUp(self):
+        self.sc = seacarve.SeaCarver(MountainMapData(), None, dem=MountainDem())
+
+    def test_unflattened_lake_with_river_through_stays_lake_and_tiles(self):
+        import seatiles
+        mid = (np.array([ALP_LAT + 0.5 * AD]), np.array([ALP_LON + 0.5 * AD]))
+        lv = float(self.sc.lake_at(*mid)[0])
+        self.assertTrue(np.isfinite(lv), f"mountain lake dropped: {lv}")
+        self.assertGreaterEqual(lv, 3589.5)
+        self.assertLessEqual(lv, 3591.5)
+        carved = float(self.sc.carve(*mid, np.array([lv]))[0])
+        self.assertLess(carved, lv - 2.0, "lakebed carved beneath level")
+
+        island = (np.array([ALP_LAT + 0.72 * AD]), np.array([ALP_LON + 0.72 * AD]))
+        self.assertTrue(np.isnan(self.sc.lake_at(*island)[0]), "rocky islet remains dry")
+        self.assertEqual(float(self.sc.carve(*island, np.array([3597.5]))[0]), 3597.5)
+
+        pool = (np.array([ALP_LAT + 2.5 * AD]), np.array([ALP_LON + 0.5 * AD]))
+        self.assertTrue(np.isnan(self.sc.lake_at(*pool)[0]), "generic water crossed by river stays non-lake")
+
+        f = geodesy.EnuFrame(ALP_LAT + 0.5 * AD, ALP_LON + 0.5 * AD)
+        dem = MountainDem()
+        tiles = seatiles.plan_lakes(f, 0.0, 0.0, self.sc.lake_at, lambda la, lo: dem.sample(la, lo, 15))
+        self.assertTrue(tiles, "WaterBlock tiles planned for alpine lake")
+
+    def test_smooth_shore_and_river_mouth_bridge(self):
+        import riverlines
+        # Lake on E in [0, 300], N in [0, 300] with narrow canyon-bleed arm on E in [-90, 0], N in [140, 160]
+        # where DEM climbs to 3596 m before descending below 3590 m farther west.
+        f = geodesy.EnuFrame(ALP_LAT, ALP_LON)
+        arm = [(-90.0, 140.0), (0.0, 140.0), (0.0, 0.0), (300.0, 0.0), (300.0, 300.0), (0.0, 300.0),
+               (0.0, 160.0), (-90.0, 160.0), (-90.0, 140.0)]
+        arm_ll = [tuple(reversed(f.enu_to_geodetic(ex, ny, 0.0)[:2])) for ex, ny in arm]
+        riv_ll = [tuple(reversed(f.enu_to_geodetic(ex, 150.0, 0.0)[:2])) for ex in (-90.0, -140.0, -240.0)]
+
+        class BridgeFeatures:
+            def __init__(self):
+                self.ids = np.array(["alp_lake_b", "out_riv"])
+                self.kind = np.array([3, 2], np.uint8)
+                self.attrs = {
+                    "subtype": np.array(["lake", "river"]),
+                    "class": np.array(["", "river"], object),
+                    "is_intermittent": np.zeros(2, bool),
+                }
+
+            def parts(self, i):
+                return [[np.asarray(arm_ll if i == 0 else riv_ll, np.float64)]]
+
+        class BridgeMap(FakeMapData):
+            def cell(self, key, layers=None, kind="demand"):
+                return Cell(BridgeFeatures())
+
+        class BridgeDem:
+            def sample(self, lat, lon, zoom, progress=None):
+                e, n, _ = f.geodetic_to_enu(np.asarray(lat, np.float64), np.asarray(lon, np.float64), 0.0)
+                e, n = np.asarray(e, np.float64), np.asarray(n, np.float64)
+                # Sloped NW diagonal peninsula edge so smooth interpolation avoids 4x4 step quantization,
+                # plus +6 m canyon-bleed sill around E in [-140, 25] descending below 3590 m west of -140 m.
+                diag = (e < 80.0) & (n > 200.0) & ((80.0 - e) + (n - 200.0) > 40.0)
+                sill = np.where(e > 25.0, 3590.0, np.where(e >= -140.0, 3596.0, 3585.0))
+                return np.where(diag, 3596.0, sill)
+
+        sc = seacarve.SeaCarver(BridgeMap(), None, dem=BridgeDem())
+        # Probe through the previously dry western arm E in [-90..30], N=150
+        pxs = np.linspace(-100.0, 40.0, 29)
+        la, lo, _ = f.enu_to_geodetic(pxs, np.full_like(pxs, 150.0), 0.0)
+        dp, lv = sc.water(la, lo)
+        self.assertTrue(bool((dp > 0.1).all()), f"river-to-lake arm should stay wet continuously: {dp}")
+        self.assertTrue(bool(np.allclose(lv, 3590.0, atol=0.5)), f"canyon bleed sill clamped to lake level: {lv}")
+        # Verify bilinear _lake_dry gives sub-4x4-block resolution along a sloped diagonal peninsula.
+        gx_l = np.linspace(30.0, 95.0, 66)
+        la220, lo220, _ = f.enu_to_geodetic(gx_l, np.full_like(gx_l, 220.0), 0.0)
+        la236, lo236, _ = f.enu_to_geodetic(gx_l, np.full_like(gx_l, 236.0), 0.0)
+        w220 = np.isfinite(sc.lake_at(la220, lo220))
+        w236 = np.isfinite(sc.lake_at(la236, lo236))
+        self.assertTrue(not w220[:5].any() and w220[-5:].all())
+        e_edge_220 = float(gx_l[np.argmax(w220)])
+        e_edge_236 = float(gx_l[np.argmax(w236)])
+        self.assertGreater(e_edge_236, e_edge_220, "diagonal shore advances smoothly per row")
+        def tiled(la_, lo_):
+            d_, l_, _ = sc.water(la_, lo_, wait=False)
+            return np.where(np.isfinite(l_) & ~sc.outline_at(la_, lo_), d_, 0.0)
+        def carved(la_, lo_):
+            d_, l_, _ = sc.water(la_, lo_, wait=False)
+            return np.where((d_ > 0) | sc.outline_at(la_, lo_), l_, np.nan)
+        rvs = riverlines.plan(f, -40.0, 150.0, lambda k: BridgeFeatures(), tiled,
+                              lambda la_, lo_: BridgeDem().sample(la_, lo_, 15), sc.outline_at, level_at=carved)
+        self.assertTrue(rvs, "River pieces extend across carved dry-rim bridge into lake")
+        xs = [nd[0] for r in rvs for nd in r.nodes]
+        self.assertGreater(max(xs), 0.0, "outflow river reaches wet lake core")
+
+
 if __name__ == "__main__":
     unittest.main()

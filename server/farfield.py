@@ -135,6 +135,7 @@ LATTICE = int(BASE / heightmap.FAR_SQUARE) + 1  # 129 far-lattice samples per L0
 PALETTE_W, PALETTE_H = 256, 32
 WATER_U = 0.02
 MATERIAL = "bngEarthFar_v3"     # static material shipped with the mod (§6.2)
+LAKE_ICE_MATERIAL = "bngEarthLakeIce"   # solid colliding winter lake-ice sheet material (lakeice.py, sea.lua)
 # Terrain material's macro colour (mean of levels/beamng_earth/art/terrains/bngEarth_base_b.png).
 DIRT = (0.39, 0.35, 0.27)
 DIRT_UNTIL, DIRT_BLEND_TO = 1500.0, 2500.0      # m of elevation
@@ -887,14 +888,32 @@ def elev_from_u(u):
 
 
 def material_json(palette_vfs):
-    """The static far-tile material (§6.2): a v1.5 Material whose mapTo is the material name
-    the tiles carry, so it applies to .cdae and .dae tiles alike (probe P2)."""
-    return {MATERIAL: {
-        "name": MATERIAL, "mapTo": MATERIAL, "class": "Material", "version": 1.5,
-        "persistentId": "6f1c2a3e-4b5d-4e6f-8a9b-0c1d2e3f4a5b",
-        "Stages": [{"baseColorMap": palette_vfs, "metallicFactor": 0, "roughnessFactor": 1}, {}, {}, {}],
-        "castShadows": False,       # (PR #41; the far tiles lie beyond the shadow distance: no change measured)
-    }}
+    """The static materials shipped in art/shapes/beamngEarth/main.materials.json: the far-tile
+    material (§6.2, v1.5 Material whose mapTo is the material name so it applies to .cdae and .dae
+    tiles alike, probe P2) and the frozen lake-ice material (lakeice.py, sea.lua)."""
+    return {
+        MATERIAL: {
+            "name": MATERIAL, "mapTo": MATERIAL, "class": "Material", "version": 1.5,
+            "persistentId": "6f1c2a3e-4b5d-4e6f-8a9b-0c1d2e3f4a5b",
+            "Stages": [{"baseColorMap": palette_vfs, "metallicFactor": 0, "roughnessFactor": 1}, {}, {}, {}],
+            "castShadows": False,       # (PR #41; the far tiles lie beyond the shadow distance: no change measured)
+        },
+        LAKE_ICE_MATERIAL: {
+            "name": LAKE_ICE_MATERIAL, "mapTo": LAKE_ICE_MATERIAL, "class": "Material", "version": 1.5,
+            "persistentId": "b9d4c1f2-7e3a-4c8b-9f12-5a6e7c8d9b01",
+            "Stages": [{
+                "baseColorFactor": [0.95, 0.98, 1, 1],
+                "baseColorMap": "/assets/materials/tileable/soil/m_gm_ice/t_gm_ice_b.color.dds",
+                "normalMap": "/assets/materials/tileable/soil/m_gm_ice/t_gm_ice_nm.normal.dds",
+                "normalMapStrength": 0.45,
+                "metallicFactor": 0,
+                "roughnessFactor": 0.45,
+                "roughnessMap": "/assets/materials/tileable/soil/m_gm_ice/t_gm_ice_r.data.dds",
+            }, {}, {}, {}],
+            "groundType": "ICE",
+            "castShadows": False,
+        },
+    }
 
 
 def palette_fallback_rgb(grid, px=64):

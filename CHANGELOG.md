@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Mountain lakes on unflattened global DEMs or with a river centerline flowing through (`lake`, `reservoir`, `pond`) should stay carved with `WaterBlock` tiles, smooth interpolated shorelines, and bridged river/stream mouths instead of being dropped or blocked by dry rim banks (existing water cells rebuild once on update); frozen winter and high-altitude lakes (`heavy`/`deep` presets and sub-zero pack/field sites) now swap liquid water physics for solid colliding `bngEarthLakeIce` ice sheets. Checked in game on a steep alpine lake in both winter-off and frozen modes (prior to updating onto 1.11.6 beta / BeamNG.drive 0.41.0), plus offline Lua/Python suites.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
