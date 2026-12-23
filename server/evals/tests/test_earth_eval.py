@@ -731,7 +731,7 @@ def test_the_iteration_deadline_bounds_both_sides_together(tmp_path, monkeypatch
     monkeypatch.setattr(heavylock, "room", lambda *a, **k: 0.0)
     limits = []
 
-    def fake_run(cmd, log_path, env, cwd, watch=None, limit=None, profile=None):
+    def fake_run(cmd, log_path, env, cwd, watch=None, limit=None, profile=None, timing=None):
         limits.append(limit)
         clock.now += limit
         return None, None, True, None
@@ -1145,6 +1145,179 @@ def test_a_failed_before_drivability_read_is_noted_and_does_not_decide_the_junct
     assert ee.judge_junction(res, base) == ("ok", "worse than main: drivability 1.00 -> 9.00", True)
     row = [r for r in ee.drivability_rows([res]) if r.startswith("| j |")][0]
     assert "| failed |" in row and "| 9 |" in row
+
+
+def test_full_mode_runs_every_junction_with_no_limit_and_posts_one_table(tmp_path, monkeypatch, capsys):
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [
+        _base_entry("a"), _base_entry("b", drivability={"after": {"score": 1.0, "steps": 0, "bad": 0}}),
+        _base_entry("c", seconds={"after": 130.0}, drivability={"after": {"score": 0.0, "steps": 0, "bad": 0}})]}),
+        encoding="utf-8")
+    ran, seen, posts = [], [], []
+
+    def fake_run(j, a, log):
+        ran.append(j["name"])
+        seen.append((a.side_limit, a.deadline, a.unbounded, a.profile))
+        if j["name"] == "a":
+            return {"name": "a", "error": "failed early: block (1, 2) has no answer",
+                    "seconds": {"after": 3.0}, "timed_out": []}
+        if j["name"] == "b":
+            return {"name": "b", "checks": {"vehicles_hit": [0, 0], "crossings_cut": [0, 0],
+                                            "overview_crossings_cut": [0, 0]},
+                    "drivability": {"after": {"score": 0.0, "steps": 0, "bad": 0}},
+                    "seconds": {"after": 5.0}, "timed_out": []}
+        return {"name": "c", "checks": {"vehicles_hit": [0, 0], "crossings_cut": [0, 0],
+                                        "overview_crossings_cut": [0, 0]},
+                "drivability": {"after": {"score": 0.0, "steps": 0, "bad": 0}},
+                "seconds": {"after": 130.0}, "timed_out": []}
+
+    monkeypatch.setattr(ee, "run_junction", fake_run)
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "post_pr_comment", lambda pr, body, commit, log: posts.append((pr, body, commit)))
+    monkeypatch.setattr(ee, "tree_commit", lambda path: "abc1234")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b", "c")])
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    out = tmp_path / "out"
+    rc = ee.main(["--mode", "full", "--pr", "12", "--out", str(out), "--baseline", str(base), "--before", str(tmp_path)])
+    text = capsys.readouterr().out
+    assert rc == 1 and ran == ["a", "b", "c"], "one failure did not stop the next junction"
+    assert seen[0] == (None, None, True, True), "full mode: no side limit, no run limit, profiled by default"
+    assert len(posts) == 1 and posts[0][0] == 12 and posts[0][2] == "abc1234"
+    body = posts[0][1]
+    assert "artifact" not in body and "http" not in body and "profile" not in body
+    assert "| junction | result | build s | over 120 s | drivability main -> this tree | label |" in body
+    assert "| a | failed: failed early: block (1, 2) has no answer | 3 | no | 0.00 -> - | failed (worse than main):" in body
+    assert "| b | built | 5 | no | 1.00 -> 0.00 | ok |" in body
+    assert "| c | built | 130 | yes | 0.00 -> 0.00 | ok |" in body
+    assert "a: failed (worse than main)" in text
+    h = json.loads((out / "history.json").read_text(encoding="utf-8"))
+    assert h["a"]["red"] and h["a"]["worse"] and h["a"]["label"].startswith("failed (worse than main)")
+    assert h["b"]["label"] == "ok"
+
+
+def test_post_pr_comment_uses_cafe_gh_and_names_its_commit(tmp_path, monkeypatch):
+    import shutil as _shutil
+    calls = []
+
+    class P:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        path = cmd[cmd.index("--body-file") + 1]
+        calls.append((list(cmd), open(path, encoding="utf-8").read()))
+        return P()
+
+    monkeypatch.setattr(_shutil, "which", lambda name: r"C:\cafe\shims\gh.cmd" if name == "gh" else None)
+    monkeypatch.setattr(ee.subprocess, "run", fake_run)
+    ee.post_pr_comment(7, "table one", "abc1234", lambda m: None)
+    ee.post_pr_comment(7, "table two", "def5678", lambda m: None)
+    assert len(calls) == 2, "a new comment per run"
+    assert calls[0][0][:2] == [r"C:\cafe\shims\gh.cmd", "issue"]
+    assert calls[0][0][2:4] == ["comment", "7"] and "--body-file" in calls[0][0]
+    assert calls[0][1].splitlines()[0] == "Earth eval, full run for commit abc1234"
+    assert calls[0][1].splitlines()[2:4] == ["table one"] or "table one" in calls[0][1]
+    assert calls[1][1].splitlines()[0] == "Earth eval, full run for commit def5678"
+    monkeypatch.setattr(_shutil, "which", lambda name: None)
+    with __import__("pytest").raises(RuntimeError, match="gh"):
+        ee.post_pr_comment(7, "x", "abc1234", lambda m: None)
+
+
+def test_full_mode_a_failed_or_missing_before_side_is_not_our_failure(tmp_path, monkeypatch):
+    import types
+    monkeypatch.setattr(ee, "build_side", lambda j, side, tree, a, log, res=None: (
+        "no before side in cap" if side == "before" else (res["seconds"].update({"after": 4.0}) or None)))
+    monkeypatch.setattr(ee, "measure_drivability", lambda *a, **k: {"score": 0.0, "steps": 0, "bad": 0})
+    monkeypatch.setattr(ee, "eval_picture", lambda j, a, res, log: "p.png")
+    a = types.SimpleNamespace(iteration=False, sides=["before", "after"], before="/b", after="/a", before_tree="/b",
+                              out=str(tmp_path), before_from="/cap", image="10x10", views="top", labels=["up", "after"],
+                              side_limit=None, cache=None, profile=False, deadline=None)
+    res = ee.run_junction({"name": "j", "at": [1.0, 2.0]}, a, lambda m: None)
+    assert "no before side" in res["no_before"] and "error" not in res
+    assert ee.judge_junction(res, None)[:2] == ("ok", "no result on main")
+    body = ee.pr_results_body([res], {})
+    assert "| j | built (no upstream capture) |" in body
+    ee.write_report([res], a)
+    md = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "| j | built (no upstream capture) |" in md
+
+
+def test_full_mode_a_junction_exception_is_its_row_and_the_table_is_posted(tmp_path, monkeypatch, capsys):
+    posts = []
+
+    def fake_run(j, a, log):
+        if j["name"] == "a":
+            raise ValueError("bad junction")
+        return _ok_result(j["name"])
+
+    monkeypatch.setattr(ee, "run_junction", fake_run)
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "post_pr_comment", lambda pr, body, commit, log: posts.append((pr, body, commit)))
+    monkeypatch.setattr(ee, "tree_commit", lambda path: "abc1234")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")])
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    rc = ee.main(["--mode", "full", "--pr", "12", "--out", str(tmp_path / "o"), "--before", str(tmp_path)])
+    assert rc == 1 and len(posts) == 1
+    assert "| a | failed: ValueError: bad junction |" in posts[0][1]
+    assert "| b | built |" in posts[0][1]
+
+
+def test_the_short_commands_resolve_defaults_and_name_a_missing_default(tmp_path, monkeypatch, capsys):
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    base = tmp_path / "main-report.json"
+    base.write_text(json.dumps({"junctions": [_base_entry("a")]}), encoding="utf-8")
+    monkeypatch.setattr(ee, "DEFAULT_BEFORE_FROM", str(capture))
+    monkeypatch.setattr(ee, "DEFAULT_BASELINE", str(base))
+    seen = {}
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: (
+        seen.update(before_from=a.before_from, baseline=a.baseline, history=a.history) or _ok_result(j["name"])))
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": "a", "at": [1.0, 2.0]}])
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    out = tmp_path / "o"
+    rc = ee.main(["--mode", "iteration", "--expect", "a", "--out", str(out), "--reuse"])
+    assert rc == 0
+    assert seen["before_from"] == str(capture) and seen["baseline"] == str(base)
+    assert seen["history"] == str(out / "history.json") and (out / "history.json").is_file()
+
+    missing_base = tmp_path / "missing-base.json"
+    monkeypatch.setattr(ee, "DEFAULT_BASELINE", str(missing_base))
+    with __import__("pytest").raises(SystemExit) as ex:
+        ee.main(["--mode", "iteration", "--expect", "a", "--out", str(tmp_path / "o2"), "--reuse"])
+    assert str(missing_base) in str(ex.value)
+
+    monkeypatch.setattr(ee, "DEFAULT_BASELINE", str(base))
+    missing_capture = tmp_path / "missing-capture"
+    monkeypatch.setattr(ee, "DEFAULT_BEFORE_FROM", str(missing_capture))
+    with __import__("pytest").raises(SystemExit) as ex:
+        ee.main(["--mode", "iteration", "--expect", "a", "--out", str(tmp_path / "o3"), "--reuse"])
+    assert str(missing_capture) in str(ex.value)
+
+
+def test_full_mode_has_no_side_limit_and_no_drivability_timeout(tmp_path, monkeypatch):
+    import types
+    seen = []
+
+    def fake_run(cmd, log_path, env, cwd, watch=None, limit=None, profile=None, timing=None):
+        seen.append(limit)
+        return 0, None, False, None
+
+    monkeypatch.setattr(ee, "run_watched", fake_run)
+    tree = tmp_path / "tree"
+    (tree / "server").mkdir(parents=True)
+    (tree / "server" / "blockworker.py").write_text("", encoding="utf-8")
+    side = tmp_path / "side"
+    (side / "data").mkdir(parents=True)
+    a = types.SimpleNamespace(out=str(tmp_path / "out"), image="10x10", views="top", reuse=False, no_buildings=False,
+                              cache=None, before_from=None, side_limit=None, profile=False, fail_fast=False,
+                              search_conflict=False, deadline=None, unbounded=True, labels=["before", "after"])
+    logs, res = [], {"seconds": {}, "timed_out": []}
+    assert ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", str(tree), a, logs.append, res) is None
+    assert seen[-1] is None, "the full-mode build has no side limit"
+    ee.measure_drivability({"name": "j", "at": [1.0, 2.0]}, "after", str(tree), a, str(side), logs.append)
+    assert seen[-1] is None, "the full-mode drivability read has no timeout"
 
 
 def test_iteration_a_before_cut_by_the_deadline_is_a_cut(tmp_path, monkeypatch):
