@@ -816,22 +816,46 @@ def test_iteration_build_outcome_table_against_main(tmp_path, monkeypatch):
         "failed": {"name": "a", "error": "failed early: block (1, 2) has no answer",
                    "seconds": {"after": 3.0}, "timed_out": []},
         "cut": {"name": "a", "cut": "after build stopped by the iteration limit"},
+        "drvf": {"name": "a", "seconds": {"after": 3.0}, "timed_out": [],
+                 "drivability": {"after": {"error": "drivability exited 1: boom"}}},
+        "bf_ok": {"name": "a", "main_error": "failed early: block (5, 6) has no answer",
+                  "seconds": {"before": 1.0, "after": 2.0}, "timed_out": [],
+                  "drivability": {"after": {"score": 0.0, "steps": 0, "bad": 0}}},
+        "bf_failed": {"name": "a", "main_error": "failed early: block (5, 6) has no answer",
+                      "error": "failed early: block (1, 2) has no answer",
+                      "seconds": {"before": 1.0, "after": 2.0}, "timed_out": []},
     }
     mains = {
         "ok": {"junctions": [_base_entry("a")]},
         "failed": {"junctions": [_base_entry("a", error="earth_view exited 1")]},
         "none": {"junctions": []},
+        "drvf": {"junctions": [_base_entry("a", drivability={"after": {"error": "drivability exited 1: main boom"}})]},
     }
     table = {
         ("ok", "ok"): ("a: ok", 0, False, False),
         ("ok", "failed"): ("a: ok (main failed)", 0, False, False),
         ("ok", "none"): ("a: no result on main", 0, False, False),
+        ("ok", "drvf"): ("a: ok (main failed)", 0, False, False),
         ("failed", "ok"): ("a: failed (worse than main)", 1, True, True),
         ("failed", "failed"): ("a: failed (fails on main too)", 1, False, False),
         ("failed", "none"): ("a: failed (no result on main)", 1, False, False),
+        ("failed", "drvf"): ("a: failed (fails on main too)", 1, False, False),
         ("cut", "ok"): ("a: cut: after build stopped", 1, None, True),
         ("cut", "failed"): ("a: cut: after build stopped", 1, None, True),
         ("cut", "none"): ("a: cut: after build stopped", 1, None, True),
+        ("cut", "drvf"): ("a: cut: after build stopped", 1, None, True),
+        ("drvf", "ok"): ("a: failed (worse than main)", 1, True, True),
+        ("drvf", "failed"): ("a: failed (fails on main too)", 1, False, False),
+        ("drvf", "none"): ("a: failed (no result on main)", 1, False, False),
+        ("drvf", "drvf"): ("a: failed (fails on main too)", 1, False, False),
+        ("bf_ok", "ok"): ("a: ok (main failed)", 0, False, False),
+        ("bf_ok", "failed"): ("a: ok (main failed)", 0, False, False),
+        ("bf_ok", "none"): ("a: ok (main failed)", 0, False, False),
+        ("bf_ok", "drvf"): ("a: ok (main failed)", 0, False, False),
+        ("bf_failed", "ok"): ("a: failed (fails on main too)", 1, False, False),
+        ("bf_failed", "failed"): ("a: failed (fails on main too)", 1, False, False),
+        ("bf_failed", "none"): ("a: failed (fails on main too)", 1, False, False),
+        ("bf_failed", "drvf"): ("a: failed (fails on main too)", 1, False, False),
     }
     monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
     for (tree, main), (label, rc, worse, stopped) in table.items():
@@ -853,6 +877,7 @@ def test_iteration_build_outcome_table_against_main(tmp_path, monkeypatch):
         else:
             h = json.loads(hist.read_text(encoding="utf-8"))
             assert h["a"]["worse"] is worse and h["a"]["label"].startswith(label[len("a: "):]), (tree, main, h)
+            assert h["a"]["red"] is (tree in ("failed", "drvf", "bf_failed")), (tree, main, h)
 
 
 def test_iteration_solve_outcome_table_against_main(tmp_path, monkeypatch):
@@ -932,7 +957,78 @@ def test_iteration_a_failed_build_at_the_deadline_is_the_failure_not_a_cut(tmp_p
     assert h["a"]["worse"] and h["a"]["red"]
 
 
-def test_iteration_a_failed_build_skips_later_sides_and_the_drivability_read(tmp_path, monkeypatch):
+def test_iteration_a_failed_after_build_skips_the_drivability_read(tmp_path, monkeypatch):
+    import types
+    calls = []
+
+    def build(j, side, tree, a, log, res=None):
+        calls.append(side)
+        if res is not None:
+            res["seconds"][side] = 1.0
+        return "failed early: block (1, 2) has no answer" if side == "after" else None
+
+    monkeypatch.setattr(ee, "build_side", build)
+    monkeypatch.setattr(ee, "measure_drivability", lambda *a, **k: calls.append("drivability") or {"score": 0.0})
+    monkeypatch.setattr(ee, "eval_picture", lambda j, a, res, log: str(tmp_path / "p.png"))
+    for side in ("before", "after"):
+        (tmp_path / "j" / side / "data").mkdir(parents=True)
+    a = types.SimpleNamespace(iteration=True, sides=["before", "after"], before="/b", after="/a", out=str(tmp_path),
+                              before_tree="/b", image="10x10", views="top", labels=["before", "after"],
+                              side_limit=60.0, cache=None)
+    res = ee.run_junction({"name": "j", "at": [1.0, 2.0]}, a, lambda m: None)
+    assert calls == ["before", "after"], "no drivability read after the failed after build"
+    assert "failed early" in res["error"]
+
+
+def _before_failed_run(tmp_path, monkeypatch, after_err):
+    import types
+    calls = []
+
+    def build(j, side, tree, a, log, res=None):
+        calls.append(side)
+        if res is not None:
+            res["seconds"][side] = 1.0
+        if side == "before":
+            return "failed early: block (1, 2) has no answer"
+        return after_err
+
+    def driv(*args, **kw):
+        calls.append("drivability")
+        return {"score": 0.0, "steps": 0, "bad": 0}
+
+    monkeypatch.setattr(ee, "build_side", build)
+    monkeypatch.setattr(ee, "measure_drivability", driv)
+    monkeypatch.setattr(ee, "eval_picture", lambda j, a, res, log: str(tmp_path / "p.png"))
+    for side in ("before", "after"):
+        (tmp_path / "j" / side / "data").mkdir(parents=True)
+    a = types.SimpleNamespace(iteration=True, sides=["before", "after"], before="/b", after="/a", out=str(tmp_path),
+                              before_tree="/b", image="10x10", views="top", labels=["before", "after"],
+                              side_limit=60.0, cache=None)
+    return a, calls, ee.run_junction({"name": "j", "at": [1.0, 2.0]}, a, lambda m: None)
+
+
+def test_iteration_a_failed_before_build_is_mains_outcome_and_this_tree_ok_is_ok(tmp_path, monkeypatch):
+    a, calls, res = _before_failed_run(tmp_path, monkeypatch, None)
+    assert calls == ["before", "after", "drivability"], "this tree still built and measured; main's before not measured"
+    assert "before" not in res.get("drivability", {})
+    assert "failed early" in res["main_error"] and res.get("error") is None
+    outcome, label, worse = ee.judge_junction(res, _base_entry("a"))
+    assert (outcome, label, worse) == ("ok", "ok (main failed)", False)
+    ee.write_report([res], a)
+    report = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "ok (main failed: failed early: block (1, 2) has no answer)" in report
+
+
+def test_iteration_a_failed_before_build_and_this_tree_failed_is_fails_on_main_too(tmp_path, monkeypatch):
+    a, calls, res = _before_failed_run(tmp_path, monkeypatch, "failed early: block (3, 4) has no answer")
+    assert calls == ["before", "after"], "this tree still built after main's before build failed"
+    assert "failed early: block (3, 4)" in res["error"] and "failed early: block (1, 2)" in res["main_error"]
+    outcome, label, worse = ee.judge_junction(res, _base_entry("a"))
+    assert (outcome, label, worse) == ("failed", "failed (fails on main too): failed early: block (3, 4) has no answer",
+                                       False)
+
+
+def test_iteration_a_before_cut_by_the_deadline_is_a_cut(tmp_path, monkeypatch):
     import types
     calls = []
 
@@ -940,16 +1036,15 @@ def test_iteration_a_failed_build_skips_later_sides_and_the_drivability_read(tmp
         calls.append(side)
         if side == "before":
             if res is not None:
-                res["seconds"][side] = 1.0
-            return "failed early: block (1, 2) has no answer"
+                res["cut"] = "before build stopped by the iteration limit"
+            return "timed out at 60 s (a critical zone)"
         return None
 
     monkeypatch.setattr(ee, "build_side", build)
-    monkeypatch.setattr(ee, "measure_drivability", lambda *a, **k: calls.append("drivability") or {"score": 0.0})
     monkeypatch.setattr(ee, "eval_picture", lambda j, a, res, log: str(tmp_path / "p.png"))
     a = types.SimpleNamespace(iteration=True, sides=["before", "after"], before="/b", after="/a", out=str(tmp_path),
                               before_tree="/b", image="10x10", views="top", labels=["before", "after"],
                               side_limit=60.0, cache=None)
     res = ee.run_junction({"name": "j", "at": [1.0, 2.0]}, a, lambda m: None)
-    assert calls == ["before"], "after side and drivability read skipped after a failed build"
-    assert "failed early" in res["error"]
+    assert calls == ["before"], "a cut before side stops the junction; this tree is not built"
+    assert ee.junction_outcome(res)[0] == "cut"

@@ -617,12 +617,17 @@ def run_junction(j, a, log):
     log(f"{j['name']}: {j.get('what', '')}")
     res = {"name": j["name"], "what": j.get("what", ""), "seconds": {s: None for s in SIDES}, "timed_out": []}
     iteration = bool(getattr(a, "iteration", False))
+    main_before = iteration and "before" in getattr(a, "sides", SIDES) and not getattr(a, "before_from", None)
     errs = []
     for side, tree in zip(SIDES, (a.before, a.after)):
         if side not in getattr(a, "sides", SIDES):
             continue
         e = build_side(j, side, tree, a, log, res)
         if e:
+            if side == "before" and main_before and not res.get("cut"):
+                res["main_error"] = e            # (main's build failed: not this tree's outcome)
+                log(f"  before: main failed: {e}")
+                continue
             errs.append(e)
             if iteration:
                 break                            # (the first failed or cut step decides the junction)
@@ -631,7 +636,9 @@ def run_junction(j, a, log):
             res["error"] = "; ".join(errs)
         return res
     paths = [os.path.join(side_dir(a, j["name"], side), "view_surface.npz") for side in SIDES]
-    if errs or not all(os.path.isfile(p) for p in paths):
+    if res.get("main_error") and not errs:
+        pass                                     # (main failed; this tree built on its own, no comparison)
+    elif errs or not all(os.path.isfile(p) for p in paths):
         res["error"] = "; ".join(errs) or "no surface grid written"
     else:
         (sb, ub), (sa, ua) = load_surface(paths[0]), load_surface(paths[1])
@@ -649,6 +656,8 @@ def run_junction(j, a, log):
         for side, tree in (("before", getattr(a, "before_tree", a.before)), ("after", a.after)):
             if side not in getattr(a, "sides", SIDES):
                 continue
+            if side == "before" and res.get("main_error"):
+                continue                         # (main's build failed: no drivability read of it)
             sp = side_dir(a, j["name"], side)
             if not os.path.isdir(os.path.join(sp, "data")):
                 continue
@@ -661,7 +670,8 @@ def run_junction(j, a, log):
         for d in drv.values():
             if isinstance(d, dict) and d.get("cut"):
                 res["cut"] = d["cut"]
-    res["picture"] = eval_picture(j, a, res, log)
+    if not (res.get("main_error") and not res.get("error")):
+        res["picture"] = eval_picture(j, a, res, log)
     return {k: v for k, v in res.items() if not k.startswith("_")}
 
 
@@ -772,14 +782,12 @@ def against_main(outcome, reason, res, base, main_state=None):
     """(label, worse) of a junction outcome against main's last result: worse only when main has an ok result for the
     junction and this tree failed or measured worse. If main failed, for whatever reason, a failure is "fails on main
     too"; with no result on main it is "no result on main"; neither is worse. main_state ("ok"/"failed"/"none") overrides
-    the report entry base (the solve stage compares main's solve_check result)."""
+    the report entry base (the solve stage compares main's solve_check result); main's state from base is the same
+    junction_outcome this tree's result uses (a failed drivability read on main is main failing too)."""
     if outcome == "cut":
         return f"cut: {reason}", False
     if main_state is None:
-        if base is None:
-            main_state = "none"
-        else:
-            main_state = "failed" if base.get("error") else "ok"
+        main_state = "none" if base is None else ("ok" if junction_outcome(base)[0] == "ok" else "failed")
     if outcome == "failed":
         if main_state == "ok":
             return f"failed (worse than main): {reason}", True
@@ -799,8 +807,11 @@ def against_main(outcome, reason, res, base, main_state=None):
 def judge_junction(res, base=None, main_state=None):
     """(outcome, label, worse) of a junction result res against main's last result base (a report entry or None):
     junction_outcome then against_main. worse only when main has an ok result for the junction and this tree failed or
-    measured worse; a cut is never worse."""
+    measured worse; a cut is never worse. A failed build of the before side (--before <tree>: main's tree) is main's
+    outcome (res["main_error"]), not this tree's: main_state is "failed" for the comparison."""
     outcome, reason = junction_outcome(res)
+    if main_state is None and res.get("main_error"):
+        main_state = "failed"
     label, worse = against_main(outcome, reason, res, base, main_state)
     return outcome, label, worse
 
@@ -855,6 +866,9 @@ def write_report(results, a):
         if r.get("error"):
             rows.append(f"| {r['name']} | error: {r['error']} | | | | | | | | |")
             continue
+        if r.get("main_error") and "ground" not in r:
+            rows.append(f"| {r['name']} | ok (main failed: {r['main_error']}) | | | | | | | | |")
+            continue
         g = r["ground"]
         ck = r.get("checks", {})
         cells = []
@@ -892,10 +906,13 @@ def run_iteration(a, junctions, log):
     junction has one outcome for this tree: ok, failed (with reason) or cut (the run's deadline stopped that very step);
     the first failed or cut step decides it and later steps for it are skipped. The 3D blocks are solved alone first
     (solve_check), then built, and each outcome is judged by one rule against main's last result (--baseline report.json;
-    --solve-baseline for the solve stage, optional: without it a failed block has "no result on main"). Only a junction
-    where main is ok and this tree failed or measured worse (worse) stops the run early; "fails on main too" and "no
-    result on main" continue and still exit 1 when this tree failed. A cut stops the run, exits 1 and is never written to
-    --history; every ok or failed outcome is, solve stage included. Bounded by --iteration-limit for the whole run."""
+    --solve-baseline for the solve stage, optional: without it a failed block has "no result on main"). With
+    --before <tree> the before side is main's tree: a failed before build is main's outcome (res["main_error"]), this
+    tree is still built in the time left and judged on its own (ok reads "ok (main failed)", failed reads "fails on main
+    too"); if the deadline cuts the before side the run is a cut. Only a junction where main is ok and this tree failed
+    or measured worse (worse) stops the run early; "fails on main too" and "no result on main" continue and still exit 1
+    when this tree failed. A cut stops the run, exits 1 and is never written to --history; every ok or failed outcome
+    is, solve stage included. Bounded by --iteration-limit for the whole run."""
     import solve_check
     t0 = time.monotonic()
     a.deadline = t0 + float(a.iteration_limit)
@@ -907,8 +924,8 @@ def run_iteration(a, junctions, log):
     def note(name, res, label, worse, seconds, timed_out=False):
         if not a.history:
             return
-        history[name] = {"red": bool(red(res)), "worse": bool(worse), "s": round(seconds, 1),
-                         "timed_out": bool(timed_out), "label": label}
+        history[name] = {"red": bool(red(res)) or junction_outcome(res)[0] == "failed", "worse": bool(worse),
+                         "s": round(seconds, 1), "timed_out": bool(timed_out), "label": label}
         with open(a.history, "w", encoding="utf-8") as f:
             json.dump(history, f, indent=1, sort_keys=True)
 
@@ -991,7 +1008,7 @@ def run_iteration(a, junctions, log):
                     why = f"the {a.iteration_limit:g} s limit reached: {res.get('cut') or label}"
                     stop = True
                     break
-                note(name, res, label, worse, secs, bool(res.get("timed_out")))
+                note(name, res, label, worse, secs, "after" in (res.get("timed_out") or []))
                 if worse:
                     why = f"{name}: {label}"
                     stop = True
