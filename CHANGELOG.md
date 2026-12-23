@@ -2,6 +2,13 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- Name boards at railway stations and departure boards at bus stations should now be in the country's own language in
+  many more European countries (Belgium, France, Italy, Spain, Sweden and others), instead of in English only.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
