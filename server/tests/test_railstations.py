@@ -133,6 +133,7 @@ class RailStationsTest(unittest.TestCase):
         self.assertAlmostEqual(rs.norm("UA", 5)[1], 1.10)
         self.assertAlmostEqual(rs.norm("UA", 1)[1], 0.20)
         self.assertAlmostEqual(rs.norm("CZ", 5)[0], 1.67)
+        self.assertEqual((rs.norm("BE", 5)[1], rs.norm("BE", 2)[1]), (0.76, 0.55))
         self.assertEqual(rs.norm(None, 5), (rs.EDGE_M["default"], rs.HEIGHT_M["default"]["high"]))
 
     def test_height_tag(self):

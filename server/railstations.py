@@ -93,10 +93,13 @@ def canopy_look(colour=None, material=None):
 
 # Standard distances (m) of a platform's edge from the track's axis and its height over the rail head, by country
 # (typical values of the national rules: UA PTE, CZ SŽ, DE EBO / TSI PRM). "high" is a main station, "low" a halt.
+# Belgium: the heights nearest on average to Infrabel's own list (nominal heights 0.28, 0.55 and 0.76 m of all 1564
+# platform tracks, open data "perronhoogten-in-stations", CC0, 2026-12-03), in stations of 3 platforms or more and in
+# smaller ones: 0.13 and 0.17 m off, where the default's were 0.20 and 0.27.
 EDGE_M = {"UA": 1.92, "CZ": 1.67, "SK": 1.67, "DE": 1.675, "AT": 1.725, "PL": 1.67, "default": 1.7}
 HEIGHT_M = {"UA": {"high": 1.10, "low": 0.20}, "CZ": {"high": 0.55, "low": 0.30}, "SK": {"high": 0.55, "low": 0.30},
             "DE": {"high": 0.76, "low": 0.55}, "AT": {"high": 0.55, "low": 0.30}, "PL": {"high": 0.76, "low": 0.55},
-            "default": {"high": 0.55, "low": 0.30}}
+            "BE": {"high": 0.76, "low": 0.55}, "default": {"high": 0.55, "low": 0.30}}
 HEIGHT_RANGE_M = (0.05, 1.3)
 
 
