@@ -354,6 +354,61 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
         self.pose({(0, 0)}, version='built')
         self.assertEqual(len(self.pending), 2)
 
+    async def test_worker_prepares_shapes_and_waits_for_warm_off_loop(self):
+        """PR #1328 review #1: signstream prepares pooled shapes and awaits warm read in worker executor
+        without blocking the event loop before sending roads_tile."""
+        import staging
+        import threading
+        with tempfile.TemporaryDirectory() as root:
+            game = Path(root) / 'BeamNG.drive' / 'current' / 'temp' / 'beamngEarth' / 's'
+            game.mkdir(parents=True)
+            srv = earthd.Server(str(game), root)
+            try:
+                tracker = signstream.Tracker()
+                conn = SimpleNamespace(s=srv, sent=[], slot_holds={}, closing=False)
+                conn.send = conn.sent.append
+                entered, release = threading.Event(), threading.Event()
+                warm_threads, warm_paths = [], []
+
+                def held_warm(p):
+                    warm_paths.append(p)
+                    warm_threads.append(threading.current_thread().ident)
+                    entered.set()
+                    if not release.wait(5):
+                        raise AssertionError('warm not released')
+
+                def build_real(aid, tx, ty):
+                    pts = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], dtype=np.float32)
+                    tris = np.array([[0, 1, 2]], dtype=np.int32)
+                    uvs = np.zeros((3, 2), dtype=np.float32)
+                    mesh = (pts, tris, uvs, ['line_white'], np.array([0], dtype=np.int32))
+                    return signstream.write_tile(srv.out_dir, srv.vfs_dir, aid, tx, ty, (mesh, None, None))
+
+                loop = asyncio.get_running_loop()
+                loop_tid = threading.get_ident()
+                try:
+                    with mock.patch.object(staging, 'WARM_READ', True), mock.patch.object(staging, 'warm', held_warm):
+                        tracker.on_pose(conn, 1, 0., 0., loop, build_real, {(0, 0)}, version='v1')
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                        for _ in range(3):
+                            await asyncio.sleep(0.01)
+                            self.assertFalse(conn.sent)
+                        release.set()
+                        deadline = asyncio.get_running_loop().time() + 5.0
+                        while not conn.sent and asyncio.get_running_loop().time() < deadline:
+                            await asyncio.sleep(0.01)
+                finally:
+                    tracker.close()
+
+                self.assertEqual(len(conn.sent), 1)
+                self.assertIn('slots', conn.sent[0])
+                self.assertTrue(any(tid != loop_tid for tid in warm_threads))
+                slot_vfs, _serial = conn.sent[0]['slots']['exits']
+                self.assertTrue(any(Path(p).name == Path(slot_vfs).name for p in warm_paths))
+            finally:
+                srv.tile_pool.shutdown(wait=True)
+                srv.hm_pool.shutdown(wait=True)
+
 
 if __name__ == '__main__':
     unittest.main()

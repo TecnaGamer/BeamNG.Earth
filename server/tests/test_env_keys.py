@@ -288,6 +288,7 @@ ENV_INVENTORY = {
     "BNGE_LOCKS_LOCAL": (ROUTE, "xproc.local_locks: the switch for where the lock and claim files go (auto/on/off); which file a lock is, never what is made; stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_XPROC_LOCAL": (ROUTE, "xproc: the run's folder for lock and claim files, set by earthd (where, not what); stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_XPROC_ROOT": (ROUTE, "xproc: the cache folder whose locks go to that folder, set by earthd (where, not what); stripped from BNGE_SERVER_ENV's key too"),
+    "BNGE_XPROC_WAITS": (ROUTE, "xproc.py / pools.py: per-run external lock wait folder; watchdog scheduling only, changes no kept byte"),
     # --- keyed ---
     "BNGE_ROAD_ORDER": (KEYED, "earthd (tq528 D6, set by no start, default off): the default tier's road pool order (roads first, trees after a grace); not shown to change no kept byte (trees batch composition, who plans), and ROUTE would need blockcache._ENV_IGNORED, inside the closure"),
     "BNGE_3DMR_KEEP_WEDGES": (KEYED, "threedmr: skips the wedge clean-up (model geometry)"),
@@ -421,7 +422,8 @@ IGNORED_UNREAD = {
 # session, whose keys are the start's own anyway; none of the others.
 NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
-                       "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS"})
+                       "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_XPROC_WAITS",
+                       "BNGE_DEC_STATS"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
