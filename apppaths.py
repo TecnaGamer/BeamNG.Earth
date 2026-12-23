@@ -10,6 +10,7 @@ the system's own file or folder window: PowerShell's dialogs on Windows, kdialog
 there is none (Wine, Steam's Game Mode, no desktop), and the caller asks for the path as text (ask_path in a console,
 the settings page's text box in the game). Beside launcher.py (the server imports it from one folder up)."""
 import base64
+import functools
 import json
 import os
 import shutil
@@ -21,6 +22,20 @@ APP_SETTINGS = "app.json"       # in data_dir(): the launcher's own remembered c
 PICK_S = 900                    # a file window left open this long: given up (the caller asks for text)
 GAME_WIN = "BeamNG.drive.exe"
 GAME_LINUX = os.path.join("BinLinux", "BeamNG.drive.x64")
+
+
+@functools.cache
+def launcher_kernel(abi, what):
+    """Check the requested launcher interface on first use. Help and settings reads stay lazy."""
+    root = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
+    server = os.path.join(root, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import fast
+    fast.require(703, what)
+    if getattr(fast._ef, abi, None) != 1:
+        raise fast.NativeMissing(f"{what} needs {abi} 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def data_dir():

@@ -563,20 +563,9 @@ def taskkill_tree(pid, timeout=10):
     Returns taskkill's exit code only when it finished on its own within the deadline; None when it was not started
     or timed out, whatever the cleanup then did (round 17, Codex r259w P3-1: the killed taskkill's own code read as
     completion and the caller waited 15 s / 10 s more for a target taskkill never stopped)."""
-    try:
-        p = subprocess.Popen(["taskkill", "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, ValueError):
-        return None
-    try:
-        return p.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        try:
-            p.kill()
-            p.wait(timeout=1)               # (reap it; its code is not taskkill's verdict on the target)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        return None
+    import apppaths
+    native = apppaths.launcher_kernel("LIFETIME_ABI", "launcher process lifetime")
+    return native.life_taskkill_tree(subprocess, subprocess.Popen, pid, timeout)
 
 
 def stop(proc):
