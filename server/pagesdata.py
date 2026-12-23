@@ -38,7 +38,6 @@ their manifests and fetch their files through the one state machine here.
 import json
 import logging
 import os
-import functools
 import sys
 import threading
 import time
@@ -370,13 +369,22 @@ def session_take(cache_dir, ident, decide, who=""):
     return session_put(cache_dir, ident, decide(), who)
 
 
-@functools.cache
+# Resolve the extension and its callback module lazily. Only these module
+# references are stable across calls. Build and decision values can change.
+_mf_api = _mf_ctx = None
+
+
 def _mf_native():
+    global _mf_api, _mf_ctx
+    if _mf_api is not None:
+        return _mf_api
     import fast
     fast.require(703, "dataset manifests")
     if getattr(fast._ef, "MANIFEST_ABI", None) != 1:
         raise fast.NativeMissing("dataset manifests need MANIFEST_ABI 1. Rebuild the native module.")
-    return fast._ef
+    _mf_ctx = sys.modules[__name__]
+    _mf_api = fast._ef
+    return _mf_api
 
 
 def _mf_load(path):
@@ -459,7 +467,7 @@ class Manifest:
         than the same tiles built later, in the revisit cache: a warm drive rebuilt and stored again ~1.5 GB of far
         tiles, 2026-11-04.) recheck_s: with none pinned yet, the folder is looked at again at most this often (None:
         once; another process pins it a few seconds into a first run, 2026-11-13)."""
-        return _mf_native().mf_known(sys.modules[__name__], self, recheck_s)
+        return (_mf_api or _mf_native()).mf_known(_mf_ctx, self, recheck_s)
 
     def current(self):
         """The manifest in use (a dict), or None (no data this run).

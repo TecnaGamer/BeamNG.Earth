@@ -251,10 +251,10 @@ fn mf_seconds(v: &Obj<'_>) -> Option<f64> {
 #[pyfunction]
 fn mf_known<'py>(ctx: &Obj<'py>, m: &Obj<'py>, recheck_s: &Obj<'py>) -> PyResult<Obj<'py>> {
     let py = ctx.py();
-    let decided = m.getattr(intern!(py, "decided"))?.is_truthy()?;
-    let built = m.getattr(intern!(py, "built"))?;
-    if decided || !built.is_none() {
-        return Ok(built);
+    let built = intern!(py, "built");
+    // An undecided manifest can change between the condition and the return.
+    if m.getattr(intern!(py, "decided"))?.is_truthy()? || !m.getattr(built)?.is_none() {
+        return m.getattr(built);
     }
 
     let now = ctx
