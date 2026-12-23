@@ -269,13 +269,13 @@ def own_gb():
         return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2 ** 30
 
 
-def room(gb, what, out=sys.stderr, held=None):
+def room(gb, what, out=sys.stderr, held=None, deadline=None):
     """Wait while the machine can't commit what a site still needs: gb at its peak, less held, what the process that
     builds it already holds (by default this one, own_gb: a pool's worker keeps its last site's memory, which the next
     reuses; 0 for a process yet to start). Then returns the seconds it waited. A pool is sized once, by the memory free when it starts (drivability.site_jobs); this check covers what
     others take after that (an eval build's sides, a test run beside it, another program). 047b2919's sites and a
     drivability run died of std::bad_alloc with 56-68 GB of RAM free and 5.7 GB of commit (#572). Bounded by the run's
-    own time limit."""
+    own time limit: with deadline (monotonic), raises RoomTimeout when it runs out instead of waiting past it."""
     t0 = time.monotonic()
     said = None
     while True:
@@ -286,11 +286,24 @@ def room(gb, what, out=sys.stderr, held=None):
                 print("memory: %s goes on after %.0f s (%.1f GB free)" % (what, time.monotonic() - t0, free),
                       file=out, flush=True)
             return time.monotonic() - t0
+        if deadline is not None and time.monotonic() >= deadline:
+            raise RoomTimeout(need, free, time.monotonic() - t0)
         if said is None or time.monotonic() - said >= SAY_S:
             print("memory: %s waits: %.1f GB free to commit, it needs %.1f GB more" % (what, free, need),
                   file=out, flush=True)
             said = time.monotonic()
-        time.sleep(WAIT_S)
+        wait = WAIT_S
+        if deadline is not None:
+            wait = min(wait, max(0.0, deadline - time.monotonic()))
+        time.sleep(wait)
+
+
+class RoomTimeout(Exception):
+    """Room's wait ran out at its deadline: needed GB more, GB free, waited s."""
+
+    def __init__(self, need, free, waited):
+        super().__init__("waiting for memory: needed %.1f GB more, %.1f GB free (waited %.0f s)" % (need, free, waited))
+        self.need, self.free, self.waited = need, free, waited
 
 
 def turn(what, out=sys.stderr):

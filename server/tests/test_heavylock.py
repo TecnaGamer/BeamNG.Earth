@@ -262,6 +262,21 @@ class RoomTest(unittest.TestCase):
                     heavylock.room(2.6, "a side", out, held=0.0)    # (a process yet to start holds nothing)
         self.assertIn("a side waits", out.getvalue())
 
+    def test_the_memory_wait_stops_at_its_deadline_with_what_it_needed_and_had_free(self):
+        import io
+        out = io.StringIO()
+        with mock.patch.object(heavylock, "free_gb", lambda: 1.0), mock.patch.object(heavylock, "own_gb", lambda: 0.0), \
+                mock.patch.object(heavylock, "WAIT_S", 0.01):
+            with self.assertRaises(heavylock.RoomTimeout) as caught:
+                heavylock.room(3.5, "a side", out, deadline=time.monotonic() + 0.05)
+        err = caught.exception
+        msg = str(err)
+        self.assertAlmostEqual(err.need, 3.5)
+        self.assertAlmostEqual(err.free, 1.0)
+        self.assertIn("waiting for memory", msg)
+        self.assertIn("needed 3.5 GB more", msg)
+        self.assertIn("1.0 GB free", msg)
+
     def test_this_process_holds_some_of_what_the_machine_commits(self):
         self.assertGreater(heavylock.own_gb(), 0.0)
         self.assertGreater(heavylock.free_gb(), 0.0)

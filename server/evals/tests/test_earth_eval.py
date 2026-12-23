@@ -524,7 +524,9 @@ def test_iteration_stops_at_its_time_limit_and_prints_the_stage_reached(tmp_path
     def slow(j, a, log):
         built.append(j["name"])
         _time.sleep(0.15)
-        return _ok_result(j["name"])
+        r = _ok_result(j["name"])
+        r["cut"] = "after build stopped by the iteration limit"
+        return r
 
     monkeypatch.setattr(ee, "run_junction", slow)
     monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
@@ -550,7 +552,9 @@ def test_iteration_limit_cut_during_the_last_junctions_drivability_read_is_not_c
     def cut_in_read(j, a, log):
         _time.sleep(0.15)
         r = _ok_result(j["name"])
-        r["drivability"] = {"after": {"error": "drivability exited None: cut"}}
+        r["drivability"] = {"after": {"error": "drivability exited None: cut",
+                                      "cut": "drivability after read stopped by the iteration limit"}}
+        r["cut"] = "drivability after read stopped by the iteration limit"
         return r
 
     monkeypatch.setattr(ee, "run_junction", cut_in_read)
@@ -670,3 +674,87 @@ def test_the_conflict_search_is_bounded_by_the_iteration_deadline(tmp_path):
     logs.clear()
     ee.name_conflict(str(out), str(tree), a, dict(os.environ), logs.append)
     assert any("no time left" in m for m in logs), logs
+
+
+def test_iteration_does_not_run_the_conflict_search_and_prints_the_command(tmp_path, monkeypatch):
+    import types
+    _fake_earth_view(tmp_path, monkeypatch, (
+        "import sys\nprint('Traceback (most recent call last):', flush=True)\n"
+        "print('grade3d.solve.NotSolved: block has no answer', flush=True)\nsys.exit(1)\n"))
+    tree = tmp_path / "tree"
+    tool = tree / "server" / "evals" / "block_conflict.py"
+    tool.parent.mkdir(parents=True)
+    marker = tmp_path / "ran"
+    tool.write_text(f"open(r'{marker}', 'w').write('ran')\n", encoding="utf-8")
+    a = types.SimpleNamespace(out=str(tmp_path / "out"), image="10x10", views="top", reuse=False, no_buildings=False,
+                              cache=None, before_from=None, side_limit=60.0, profile=False, fail_fast=True,
+                              search_conflict=False, deadline=None, labels=["before", "after"])
+    res = {"seconds": {}, "timed_out": []}
+    logs = []
+    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", str(tree), a, logs.append, res)
+    assert err and "failed early" in err and "Traceback" in err
+    assert not marker.exists(), "the conflict search did not run"
+    assert any("run by hand:" in m and "block_conflict.py" in m for m in logs), logs
+
+
+def test_iteration_writes_a_failed_block_to_history_and_exits_1(tmp_path, monkeypatch, capsys):
+    import solve_check
+    monkeypatch.setattr(solve_check, "run", _ok_solve)
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [_base_entry("a")]}), encoding="utf-8")
+
+    def failed(j, a, log):
+        return {"name": "a", "error": "failed early: grade3d.solve.NotSolved: block (1, 2) has no answer",
+                "seconds": {"after": 3.0}, "timed_out": []}
+
+    monkeypatch.setattr(ee, "run_junction", failed)
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": "a", "at": [1.0, 2.0]}])
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    hist = tmp_path / "hist.json"
+    rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "60", "--history", str(hist)]))
+    out = capsys.readouterr().out
+    assert rc == 1 and "block (1, 2) has no answer" in out and "limit reached" not in out
+    h = json.loads(hist.read_text(encoding="utf-8"))
+    assert h["a"]["worse"] and h["a"]["red"], "a failed block is a failure in history, not a cut"
+
+
+def test_the_memory_wait_is_a_cut_naming_what_was_needed_and_free(tmp_path, monkeypatch):
+    import types
+    import heavylock
+    _fake_earth_view(tmp_path, monkeypatch, "import time\ntime.sleep(30)\n")
+
+    def room(gb, what, out=None, held=None, deadline=None):
+        assert deadline is not None, "the iteration deadline reaches the memory wait"
+        raise heavylock.RoomTimeout(2.5, 0.5, 12.0)
+
+    monkeypatch.setattr(heavylock, "room", room)
+    a = types.SimpleNamespace(out=str(tmp_path / "out"), image="10x10", views="top", reuse=False, no_buildings=False,
+                              cache=None, before_from=None, side_limit=60.0, profile=False, fail_fast=False,
+                              search_conflict=False, deadline=__import__("time").monotonic() + 5.0,
+                              labels=["before", "after"])
+    res = {"seconds": {}, "timed_out": []}
+    logs = []
+    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, logs.append, res)
+    assert err and "waiting for memory" in err
+    assert "waiting for memory" in res["cut"]
+    assert "needed 2.5 GB more" in res["cut"] and "0.5 GB free" in res["cut"]
+    assert any("waiting for memory" in m for m in logs)
+
+
+def test_an_iteration_cut_waiting_for_memory_says_so_and_writes_no_history(tmp_path, monkeypatch, capsys):
+    import solve_check
+    monkeypatch.setattr(solve_check, "run", _ok_solve)
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [_base_entry("a")]}), encoding="utf-8")
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: {
+        "name": "a", "cut": "after build: waiting for memory: needed 2.5 GB more, 0.5 GB free (waited 12 s)"})
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": "a", "at": [1.0, 2.0]}])
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    hist = tmp_path / "hist.json"
+    rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "60", "--history", str(hist)]))
+    out = capsys.readouterr().out
+    assert rc == 1 and "limit reached: after build: waiting for memory" in out
+    assert "needed 2.5 GB more" in out and "0.5 GB free" in out
+    assert not hist.exists()
