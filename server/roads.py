@@ -7378,6 +7378,9 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
                 if sweden and how == "bus":      # (M6: broken, wider than the lane lines)
                     mark("lane", "line_white", max(lw_, markings.M6_W), along, markings.M6_PATTERN)
                     continue
+                if st.bus is not None and how == "bus":
+                    mark("lane", "line_white", st.bus[0], along, st.bus[1:])
+                    continue
                 if lane_growth is None:
                     mark("lane", "line_white", lw_, along, None if how else pat)
                     continue

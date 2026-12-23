@@ -2,6 +2,15 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+
+- **Belgium: its own road markings instead of France's.** Broken centre and lane lines should now have Belgium's 2.5 m
+  dashes 10 m apart, in towns too, lines should be a little wider (0.15 m, 0.20 m on motorways, motorway edge lines
+  0.30 m), motorway entry and exit lanes should have the short, wide dashes, and mapped bus lanes a wide broken line.
+  The entry and exit lane dashes are not seen in a game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
