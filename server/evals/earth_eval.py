@@ -41,6 +41,9 @@ does. An after side that stopped at a 3D block with no answer has what contradic
 py-spy profile of each built after side by default (#814): the report row links `<name>/after/profile.txt`. A missing
 py-spy stops the run at the start, before the lock (`pip install py-spy`); if its recording fails during a build, the
 row notes it (`no profile: ...`) without failing the junction. The build seconds are read before py-spy's finish wait.
+--history defaults to one shared file `~/earth-evals/history.json` (not `<out>/history.json`) so a fresh --out keeps
+the failed-last-time ordering; writes merge under a lock beside the file and replace it atomically (two runs ending
+together keep both entries).
 
 --mode iteration (#900) is the run while working on a change, bounded by --iteration-limit (10 minutes for the whole
 run, counted from when it has the heavy-run lock). It runs the junctions the change is about (--expect, or --only;
@@ -67,19 +70,28 @@ build gives a queued run its turn between junctions, not inside one yet).
 junction built and measured to completion or its own error, one failure never stopping the others; one junction at a
 time. An exception in one junction is that row's failure; the others go on and the table is always posted. A missing
 or failed before side is not our failure: this tree is built and judged on its own and the row says there is no
-upstream capture. With --pr N it ends by posting the results table through the gh on PATH (cafe's gh; a new comment
-per run whose first line names the commit it is for, no artifact link): junction, built or failed with the reason,
-build seconds, whether the after side ran over 120 s (invariant 13), drivability main -> this tree, and the label from
-the same rule as iteration mode.
+upstream capture. Each junction's result is written to `<out>/results/<name>.json` as it ends, and `<out>/full-state.json`
+records the after tree's state: its HEAD commit, plus a digest of its changes to tracked files and of untracked files
+under server/ and native/ when there are any (a clean tree is HEAD alone). Running the same command with the same --out
+and state goes on with the junctions not done yet; a different state in that --out stops with a message naming both
+(--reuse redraws done junctions from their built sides instead of skipping them). A build process killed from outside
+(its marker was never written and its exit code is not a fault exception) is an interruption: the run stops and saves
+nothing for that junction; a hard crash (access violation, abort: no marker, a fault exit code) is a failed junction
+with its exit code and the others go on. With --pr N the
+results table is posted once, at the end, through the gh on PATH (cafe's gh; a new comment per run whose first line
+names the commit it is for, no artifact link): junction, built or failed with the reason, build seconds, whether the
+after side ran over 120 s (invariant 13), drivability main -> this tree, and the label from the same rule as iteration
+mode.
 
 --baseline, --before-from and --history have defaults so the two short commands are enough:
     python server/evals/earth_eval.py --mode iteration --expect NAME --out DIR
     python server/evals/earth_eval.py --mode full --pr N --out DIR
 --before-from defaults to ~/earth-evals/upstream-f70b321-capture, --baseline to ~/earth-evals/main-report.json
 (required when the mode needs it: a missing default file fails with a message naming it, no fallback), and --history
-to <out>/history.json.
+to ~/earth-evals/history.json (one shared file across --out folders).
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -131,6 +143,9 @@ SOLVE_ANSWERS = os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth-so
 EVALS_HOME = os.path.join(os.path.expanduser("~"), "earth-evals")          # (the short commands' defaults, below)
 DEFAULT_BEFORE_FROM = os.path.join(EVALS_HOME, "upstream-f70b321-capture")  # (the upstream before sides)
 DEFAULT_BASELINE = os.path.join(EVALS_HOME, "main-report.json")            # (main's last report.json)
+DEFAULT_HISTORY = os.path.join(EVALS_HOME, "history.json")                 # (one shared history, every --out)
+FULL_STATE = "full-state.json"                                             # (<out>/full-state.json: {commit})
+FULL_RESULTS = "results"                                                   # (<out>/results/<name>.json: each result)
 
 
 def load_set(path):
@@ -188,6 +203,9 @@ def build_side(j, side, tree, a, log, res=None):
             res["cut"] = f"{side} build: no time left"
         return f"timed out at {limit:g} s (a critical zone)"
     os.makedirs(out, exist_ok=True)
+    marker = os.path.join(out, ".earth-eval-ended")
+    if os.path.isfile(marker):
+        os.remove(marker)
     cmd = [sys.executable, os.path.join(HERE, "earth_view.py"), "--earth", tree, "--out", out, "--name", "view", "--dump",
            "--label-prefix", f"{getattr(a, 'labels', SIDES)[SIDES.index(side)]}: ", "--image", a.image, "--views", a.views] + junction_args(j)
     if side == "after":         # (the overview marks the ground that moved since before)
@@ -197,6 +215,20 @@ def build_side(j, side, tree, a, log, res=None):
             cmd.append("--" + flag.replace("_", "-"))
     if a.cache:
         cmd += ["--cache", a.cache]
+    script, rest = cmd[1], cmd[2:]
+    launch = ("import runpy, sys\n"
+              "sys.argv = sys.argv[1:]\n"
+              "code = 0\n"
+              "try:\n"
+              "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
+              "except SystemExit as ex:\n"
+              "    code = ex.code if isinstance(ex.code, int) else (1 if ex.code else 0)\n"
+              "    if isinstance(ex.code, str):\n"
+              "        sys.stderr.write(ex.code + '\\n')\n"
+              "finally:\n"
+              f"    open({marker!r}, 'w', encoding='utf-8').write('ended')\n"
+              "sys.exit(code)\n")
+    cmd = [sys.executable, "-c", launch, script] + rest
     # (both sides built under the same conditions: Earth plans a place without its lidar when the lidar's read takes
     # longer than BNE_LIDAR_GAPS_WAIT (8 s), and the first side to build a cold place fetched it while the second found it
     # cached: Boston's Bowker "fell" 4-6 m between two identical trees. The wait pre-cache uses, so neither side gives up)
@@ -239,6 +271,8 @@ def build_side(j, side, tree, a, log, res=None):
     timing = []
     rc, line, timed, spy_err = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit, raw,
                                            timing=timing)
+    if rc != 0 and not timed and line is None and not os.path.isfile(marker) and not build_crashed(rc):
+        raise KeyboardInterrupt(f"{side}: build was killed from outside (exit {rc}): {out}/view.log")
     secs = timing[0] if timing else 0.0                                    # (before py-spy's finish wait)
     if res is not None:
         res["seconds"][side] = round(secs, 1)
@@ -266,6 +300,25 @@ def build_side(j, side, tree, a, log, res=None):
         return f"failed early: {line[:300]}"
     log(f"  {side}: {secs:.0f} s{'' if rc == 0 else f', failed ({rc}): see {out}/view.log'}")
     return None if rc == 0 else f"earth_view exited {rc} (see {side}/view.log)"
+
+
+def build_crashed(rc):
+    """Whether exit code rc of a build that ended without its marker is a hard crash of the build itself (an access
+    violation, stack overflow, abort, illegal instruction: a fault exception), not a kill from outside. On Windows
+    runguard.crash_name names a fault exit code (its NTSTATUS exceptions and the C runtime's abort 3), while
+    TerminateProcess gives 1 and PowerShell's Stop-Process 0xFFFFFFFF; on POSIX a fault signal is negative (SIGSEGV,
+    SIGABRT, SIGBUS, SIGILL, SIGFPE, SIGSYS), while an outside kill is SIGKILL, SIGTERM, SIGINT or SIGHUP."""
+    if rc is None:
+        return False
+    if sys.platform == "win32":
+        sys.path.append(os.path.join(REPO, "server", "tests"))
+        import runguard
+        return runguard.crash_name(rc) is not None
+    import signal
+    faults = {signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGILL, signal.SIGSEGV}
+    if hasattr(signal, "SIGSYS"):
+        faults.add(signal.SIGSYS)
+    return rc < 0 and -rc in faults
 
 
 def conflict_cmd(out, tree, a):
@@ -744,6 +797,75 @@ def load_history(path):
         return json.load(f)
 
 
+def write_json_atomic(path, obj):
+    """Write obj as JSON at path through a temporary file in the same folder and os.replace: a reader never sees a
+    partial file."""
+    import tempfile
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".earth-eval-", suffix=".json", dir=d)
+    os.close(fd)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, indent=1, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _lock_file(f):
+    """Lock f exclusively (POSIX flock; Windows msvcrt byte lock, waiting); returns the unlock function."""
+    try:
+        import msvcrt
+    except ImportError:
+        import fcntl
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        return lambda: fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    f.seek(0, os.SEEK_END)
+    if f.tell() == 0:
+        f.write(b"0")
+        f.flush()
+    f.seek(0)
+    while True:
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            break
+        except OSError:
+            time.sleep(0.05)
+
+    def unlock():
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    return unlock
+
+
+def save_history(path, name, entry, history=None):
+    """Put one junction's entry in the history file at path: a lock beside it serializes the read-modify-write, and
+    the new file replaces the old atomically. An entry another run wrote since this one started is kept. history (the
+    in-memory dict, when given) also takes the entry."""
+    if history is not None:
+        history[name] = entry
+    lock_path = os.path.abspath(path) + ".lock"
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(lock_path, "a+b") as lf:
+        unlock = _lock_file(lf)
+        try:
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as f:
+                    got = json.load(f)
+            else:
+                got = {}
+            got[name] = entry
+            write_json_atomic(path, got)
+        finally:
+            unlock()
+
+
 def fail_first(junctions, history):
     """junctions in the order that fails soonest: those that failed last time first (worse in iteration mode, else
     red), then those never run, then the rest; the quickest first within each (a heavy junction never queued in front of
@@ -873,6 +995,32 @@ def tree_commit(path):
     except (OSError, subprocess.SubprocessError):
         pass
     return os.path.basename(os.path.abspath(path)) or str(path)
+
+
+def tree_state(path):
+    """The state a tree's full-run results belong to: its HEAD commit, plus a digest of its changes to tracked files
+    and of untracked files under server/ and native/ when there are any (a clean tree is HEAD alone)."""
+    commit = tree_commit(path)
+    try:
+        diff = subprocess.run(["git", "-C", path, "diff", "HEAD", "--binary"], capture_output=True, timeout=120)
+        others = subprocess.run(["git", "-C", path, "ls-files", "--others", "--exclude-standard", "--", "server",
+                                 "native"], capture_output=True, text=True, timeout=60)
+        if diff.returncode != 0 or others.returncode != 0:
+            return commit
+        h = hashlib.sha256()
+        dirty = bool(diff.stdout)
+        h.update(diff.stdout)
+        for rel in sorted(others.stdout.splitlines()):
+            dirty = True
+            h.update(rel.encode("utf-8", "replace"))
+            try:
+                with open(os.path.join(path, rel), "rb") as f:
+                    h.update(f.read())
+            except OSError:
+                pass
+        return f"{commit}+{h.hexdigest()[:12]}" if dirty else commit
+    except (OSError, subprocess.SubprocessError):
+        return commit
 
 
 def _pr_score(entry):
@@ -1069,9 +1217,7 @@ def run_iteration(a, junctions, log):
                  "s": round(seconds, 1), "timed_out": bool(timed_out), "label": label}
         if blocks:
             entry["failed_blocks"] = list(blocks)
-        history[name] = entry
-        with open(a.history, "w", encoding="utf-8") as f:
-            json.dump(history, f, indent=1, sort_keys=True)
+        save_history(a.history, name, entry, history)
 
     def solve_main(name):
         if not solve_base or name not in solve_base:
@@ -1209,7 +1355,8 @@ def main(argv=None):
                     "time, and stop an after side's build at its first infeasible system / network, Python error or "
                     "failed allocation (FAIL_LINES); with --history, the junctions red last time first")
     ap.add_argument("--history", help="a json of each junction's last result (red, worse, seconds, label), read for the "
-                    "order and written after each junction (default: <out>/history.json)")
+                    f"order and written after each junction (default: {DEFAULT_HISTORY}, shared by every --out; safe "
+                    "for two runs ending together)")
     ap.add_argument("--fail-on-change", action="store_true", help="exit 1 if a junction not in --expect changed")
     ap.add_argument("--expect", default="", help="comma list of the junctions the change is about")
     ap.add_argument("--mode", choices=("full", "iteration"), default="full",
@@ -1267,7 +1414,7 @@ def main(argv=None):
     a.before = a.before or a.before_from     # (what the report and the pictures name as before)
     a.before, a.after, a.out = os.path.abspath(a.before), os.path.abspath(a.after), os.path.abspath(a.out)
     a.before_from = os.path.abspath(a.before_from) if a.before_from else None
-    a.history = os.path.abspath(a.history) if a.history else os.path.join(a.out, "history.json")
+    a.history = os.path.abspath(a.history) if a.history else DEFAULT_HISTORY
     a.labels = [s.strip() for s in a.labels.split(",")]
     a.sides = [s.strip() for s in a.sides.split(",") if s.strip()]
     if a.sides not in (["before"], ["before", "after"]):
@@ -1315,6 +1462,36 @@ def main(argv=None):
     if a.mode == "iteration":
         return run_iteration(a, fail_first(junctions, history), log)
     baseline = load_report(a.baseline) if a.baseline else {}
+    all_junctions = list(junctions)
+    full = a.mode == "full" and a.sides != ["before"]
+    resume = full and not a.reuse
+    results_by_name = {}
+    if full:
+        state = tree_state(a.after)
+        state_path = os.path.join(a.out, FULL_STATE)
+        if os.path.isfile(state_path):
+            try:
+                with open(state_path, encoding="utf-8") as f:
+                    old = json.load(f).get("commit")
+            except (OSError, ValueError):
+                old = None
+            if old != state:
+                sys.exit(f"--out {a.out} holds full results for tree {old}, not {state}: use another --out")
+        else:
+            write_json_atomic(state_path, {"commit": state})
+        if resume:
+            for j in all_junctions:
+                p = os.path.join(a.out, FULL_RESULTS, j["name"] + ".json")
+                if os.path.isfile(p):
+                    try:
+                        with open(p, encoding="utf-8") as f:
+                            results_by_name[j["name"]] = json.load(f)
+                    except (OSError, ValueError) as ex:     # noqa: BLE001 (an unreadable saved result runs again)
+                        log(f"full: ignoring unreadable {p}: {ex}")
+            done_here = sum(j["name"] in results_by_name for j in junctions)
+            if done_here:
+                log(f"full: resuming in {a.out} for tree {state}: {done_here} junctions already done")
+            junctions = [j for j in junctions if j["name"] not in results_by_name]
     if a.fail_fast:
         junctions = fail_first(junctions, history)
     results = []
@@ -1334,8 +1511,16 @@ def main(argv=None):
         for b in range(0, len(junctions), a.jobs):  # (a.jobs at a time, the lock's turn given between them)
             if b:
                 turn()
+            def one(j):
+                res = run_junction(j, a, named(j["name"]))
+                if full:
+                    if resume:
+                        results_by_name[j["name"]] = res
+                    write_json_atomic(os.path.join(a.out, FULL_RESULTS, j["name"] + ".json"), res)
+                return res
+
             with ThreadPoolExecutor(a.jobs) as ex:
-                results += list(ex.map(lambda j: run_junction(j, a, named(j["name"])), junctions[b:b + a.jobs]))
+                results += list(ex.map(one, junctions[b:b + a.jobs]))
     else:
         for i, j in enumerate(junctions):
             if i:
@@ -1348,6 +1533,10 @@ def main(argv=None):
                        "seconds": {"before": None, "after": None}, "timed_out": []}
                 log(f"{j['name']}: failed with exception: {res['error']}")
             results.append(res)
+            if full:
+                if resume:
+                    results_by_name[j["name"]] = res
+                write_json_atomic(os.path.join(a.out, FULL_RESULTS, j["name"] + ".json"), res)
             base = baseline_junction(baseline, j["name"]) if baseline else None
             outcome, label, worse = judge_junction(res, base) if a.sides != ["before"] else ("ok", None, False)
             why = red(res) if a.sides != ["before"] else res.get("error")
@@ -1355,20 +1544,15 @@ def main(argv=None):
                 entry = {"red": bool(why), "s": round(time.time() - t, 1), "timed_out": bool(res.get("timed_out"))}
                 if baseline:
                     entry.update({"worse": bool(worse), "label": label})
-                history[j["name"]] = entry
-                with open(a.history, "w", encoding="utf-8") as f:
-                    json.dump(history, f, indent=1, sort_keys=True)
+                save_history(a.history, j["name"], entry, history)
             if a.pr and label is not None:
                 log(f"{j['name']}: {label}")
             if a.fail_fast and why:
                 left = [x["name"] for x in junctions[i + 1:]]
                 log(f"fail-fast: {j['name']} is red ({why}); stopped" + (f", not run: {', '.join(left)}" if left else ""))
                 break
-    if a.fail_fast and results and (red(results[-1]) if a.sides != ["before"] else results[-1].get("error")):
-        if a.sides != ["before"]:
-            post_table()
-            log(write_report(results, a))
-        return 1
+    if resume:
+        results = [results_by_name[j["name"]] for j in all_junctions if j["name"] in results_by_name]
     if a.sides == ["before"]:
         bad = [r["name"] for r in results if r.get("error")]
         log(f"captured {len(results) - len(bad)} of {len(results)} before sides" + (f"; failed: {', '.join(bad)}" if bad else ""))
@@ -1376,6 +1560,8 @@ def main(argv=None):
     posted = post_table()
     log(write_report(results, a))
     if not posted:
+        return 1
+    if a.fail_fast and any(red(r) for r in results):
         return 1
     timed = [r["name"] for r in results if r.get("timed_out")]
     if timed:

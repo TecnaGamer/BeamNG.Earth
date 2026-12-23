@@ -5,13 +5,20 @@ no Earth tree needed.
 """
 import json
 import os
+import subprocess
 import sys
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import earth_eval as ee  # noqa: E402
 import earth_view as ev  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolated_default_history(tmp_path, monkeypatch):
+    monkeypatch.setattr(ee, "DEFAULT_HISTORY", str(tmp_path / "history-default.json"))
 
 
 def quad(x0, y0, x1, y1, z):
@@ -378,7 +385,7 @@ def test_fail_fast_stops_at_the_first_red_junction_and_writes_the_history(tmp_pa
     h = json.loads(hist.read_text())
     assert h["b"]["red"] and not h["a"]["red"] and "c" not in h
     ran.clear()
-    ee.main(["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o"), "--fail-fast",
+    ee.main(["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o2"), "--fail-fast",
              "--history", str(hist)])
     assert ran == ["b"], "the red one first next time, and stopped there"
 
@@ -411,8 +418,11 @@ def _iteration_args(tmp_path, extra=()):
     base = tmp_path / "base.json"
     if not base.exists():
         base.write_text(json.dumps({"junctions": []}), encoding="utf-8")
-    return ["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o"), "--mode", "iteration",
+    args = ["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o"), "--mode", "iteration",
             "--baseline", str(base), *extra]
+    if "--history" not in args:
+        args += ["--history", str(tmp_path / "history.json")]
+    return args
 
 
 def _ok_solve(js, cache, timeout, answers, log):
@@ -1190,7 +1200,7 @@ def test_full_mode_runs_every_junction_with_no_limit_and_posts_one_table(tmp_pat
     assert "| b | built | 5 | no | 1.00 -> 0.00 | ok |" in body
     assert "| c | built | 130 | yes | 0.00 -> 0.00 | ok |" in body
     assert "a: failed (worse than main)" in text
-    h = json.loads((out / "history.json").read_text(encoding="utf-8"))
+    h = json.loads((tmp_path / "history-default.json").read_text(encoding="utf-8"))
     assert h["a"]["red"] and h["a"]["worse"] and h["a"]["label"].startswith("failed (worse than main)")
     assert h["b"]["label"] == "ok"
 
@@ -1270,6 +1280,8 @@ def test_the_short_commands_resolve_defaults_and_name_a_missing_default(tmp_path
     base.write_text(json.dumps({"junctions": [_base_entry("a")]}), encoding="utf-8")
     monkeypatch.setattr(ee, "DEFAULT_BEFORE_FROM", str(capture))
     monkeypatch.setattr(ee, "DEFAULT_BASELINE", str(base))
+    shared_history = tmp_path / "shared-history.json"
+    monkeypatch.setattr(ee, "DEFAULT_HISTORY", str(shared_history))
     seen = {}
     monkeypatch.setattr(ee, "run_junction", lambda j, a, log: (
         seen.update(before_from=a.before_from, baseline=a.baseline, history=a.history) or _ok_result(j["name"])))
@@ -1280,7 +1292,8 @@ def test_the_short_commands_resolve_defaults_and_name_a_missing_default(tmp_path
     rc = ee.main(["--mode", "iteration", "--expect", "a", "--out", str(out), "--reuse"])
     assert rc == 0
     assert seen["before_from"] == str(capture) and seen["baseline"] == str(base)
-    assert seen["history"] == str(out / "history.json") and (out / "history.json").is_file()
+    assert seen["history"] == str(shared_history) and shared_history.is_file()
+    assert not (out / "history.json").exists(), "the default history is one shared file, not inside --out"
 
     missing_base = tmp_path / "missing-base.json"
     monkeypatch.setattr(ee, "DEFAULT_BASELINE", str(missing_base))
@@ -1318,6 +1331,212 @@ def test_full_mode_has_no_side_limit_and_no_drivability_timeout(tmp_path, monkey
     assert seen[-1] is None, "the full-mode build has no side limit"
     ee.measure_drivability({"name": "j", "at": [1.0, 2.0]}, "after", str(tree), a, str(side), logs.append)
     assert seen[-1] is None, "the full-mode drivability read has no timeout"
+
+
+def test_history_default_is_one_shared_file_across_fresh_outs(tmp_path, monkeypatch):
+    shared = tmp_path / "shared.json"
+    monkeypatch.setattr(ee, "DEFAULT_HISTORY", str(shared))
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [_base_entry("a")]}), encoding="utf-8")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": "a", "at": [1.0, 2.0]}])
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: _ok_result(j["name"]))
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    for name in ("o1", "o2"):
+        out = tmp_path / name
+        rc = ee.main(["--mode", "iteration", "--expect", "a", "--out", str(out), "--before", str(tmp_path),
+                      "--baseline", str(base), "--reuse"])
+        assert rc == 0 and not (out / "history.json").exists()
+        h = json.loads(shared.read_text(encoding="utf-8"))
+        assert h["a"]["label"] == "ok" and h["a"]["worse"] is False
+
+
+def test_save_history_keeps_both_entries_when_two_runs_end_together(tmp_path):
+    path = tmp_path / "shared.json"
+    code = (
+        f"import sys\n"
+        f"sys.path.insert(0, {os.path.join(ee.REPO, 'server', 'evals')!r})\n"
+        f"import earth_eval as ee\n"
+        f"n = sys.argv[1]\n"
+        f"for i in range(15):\n"
+        f"    ee.save_history({str(path)!r}, 'j' + n + '_' + str(i), {{'red': False, 's': i}})\n"
+    )
+    ps = [subprocess.Popen([sys.executable, "-c", code, n], cwd=ee.REPO) for n in ("one", "two")]
+    assert [p.wait(timeout=120) for p in ps] == [0, 0]
+    h = json.loads(path.read_text(encoding="utf-8"))
+    assert len(h) == 30 and all(f"j{n}_{i}" in h for n in ("one", "two") for i in range(15))
+
+
+def test_full_mode_writes_each_result_and_resumes_same_out_and_commit(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [_base_entry("a"), _base_entry("b")]}), encoding="utf-8")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")])
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "tree_commit", lambda path: "commitA")
+    monkeypatch.setattr(ee.earth_profile, "pyspy", lambda: "py-spy")
+    posts, ran = [], []
+    monkeypatch.setattr(ee, "post_pr_comment", lambda pr, body, commit, log: posts.append((pr, body, commit)))
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    args = ["--mode", "full", "--pr", "12", "--out", str(out), "--before", str(tmp_path), "--after", str(tmp_path),
+            "--baseline", str(base)]
+
+    def first(j, a, log):
+        ran.append(j["name"])
+        if j["name"] == "b":
+            raise KeyboardInterrupt("stopped after a")
+        return _ok_result("a")
+
+    monkeypatch.setattr(ee, "run_junction", first)
+    with pytest.raises(KeyboardInterrupt):
+        ee.main(args)
+    assert ran == ["a", "b"] and posts == [], "result written as each junction ends; table only at the end"
+    assert (out / "results" / "a.json").is_file() and not (out / "results" / "b.json").exists()
+    assert json.loads((out / "full-state.json").read_text(encoding="utf-8"))["commit"] == "commitA"
+
+    ran.clear()
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: ran.append(j["name"]) or _ok_result(j["name"]))
+    rc = ee.main(args)
+    assert rc == 0 and ran == ["b"] and len(posts) == 1
+    body = posts[0][1]
+    assert "| a |" in body and "| b |" in body and posts[0][2] == "commitA"
+    assert (out / "results" / "b.json").is_file()
+
+    ran.clear()
+    rc = ee.main(args + ["--reuse"])
+    assert rc == 0 and ran == ["a", "b"], "--reuse redraws done junctions from their built sides instead of skipping them"
+    assert len(posts) == 2 and "| a |" in posts[1][1] and "| b |" in posts[1][1]
+
+    ran.clear()
+    monkeypatch.setattr(ee, "tree_commit", lambda path: "commitB")
+    with pytest.raises(SystemExit) as ex:
+        ee.main(args)
+    msg = str(ex.value)
+    assert "commitA" in msg and "commitB" in msg and str(out) in msg and ran == []
+
+
+def test_tree_state_covers_uncommitted_changes_made_to_the_tree(tmp_path):
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), *args], capture_output=True, text=True)
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git("config", "user.email", "eval@test")
+    git("config", "user.name", "eval")
+    (tmp_path / "file.txt").write_text("one", encoding="utf-8")
+    (tmp_path / "server").mkdir()
+    (tmp_path / "server" / "a.py").write_text("a", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    clean_commit = git("rev-parse", "--short", "HEAD").stdout.strip()
+    clean = ee.tree_state(str(tmp_path))
+    assert clean == clean_commit, "a clean tree's key is HEAD alone"
+    (tmp_path / "file.txt").write_text("two", encoding="utf-8")
+    modified = ee.tree_state(str(tmp_path))
+    assert modified != clean and modified.startswith(clean_commit)
+    (tmp_path / "file.txt").write_text("one", encoding="utf-8")
+    assert ee.tree_state(str(tmp_path)) == clean
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "x.md").write_text("x", encoding="utf-8")
+    assert ee.tree_state(str(tmp_path)) == clean, "untracked outside server/ and native/ does not change the key"
+    (tmp_path / "server" / "new.py").write_text("new", encoding="utf-8")
+    untracked = ee.tree_state(str(tmp_path))
+    assert untracked != clean
+    (tmp_path / "server" / "new.py").write_text("changed", encoding="utf-8")
+    assert ee.tree_state(str(tmp_path)) != untracked, "the untracked file's content is in the key"
+
+
+def test_fail_fast_exit_uses_all_results_whatever_their_order(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    (out / "results").mkdir(parents=True)
+    (out / "full-state.json").write_text(json.dumps({"commit": "c"}), encoding="utf-8")
+    red_a = _ok_result("a")
+    red_a["checks"]["vehicles_hit"] = [0, 1]
+    (out / "results" / "a.json").write_text(json.dumps(red_a), encoding="utf-8")
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [
+        _base_entry("a", checks={"vehicles_hit": [0, 1], "crossings_cut": [0, 0], "overview_crossings_cut": [0, 0]})]}),
+        encoding="utf-8")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")])
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "tree_commit", lambda path: "c")
+    monkeypatch.setattr(ee.earth_profile, "pyspy", lambda: "py-spy")
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    ran = []
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: ran.append(j["name"]) or _ok_result(j["name"]))
+    rc = ee.main(["--mode", "full", "--fail-fast", "--out", str(out), "--before", str(tmp_path),
+                  "--after", str(tmp_path), "--baseline", str(base), "--history", str(tmp_path / "h.json")])
+    assert ran == ["b"] and rc == 1, "a red junction anywhere in the results still exits 1"
+
+
+def test_a_build_process_killed_from_outside_is_an_interruption(tmp_path, monkeypatch):
+    import threading
+    import time
+    pidfile = tmp_path / "fake.pid"
+    _fake_earth_view(tmp_path, monkeypatch, (
+        "import os, time\n"
+        f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+        "time.sleep(60)\n"))
+    a = _side_args(tmp_path, 60.0)
+    a.profile = False
+    a.search_conflict = False
+    got = []
+
+    def run():
+        try:
+            got.append(ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, lambda m: None,
+                                     {"seconds": {}, "timed_out": []}))
+        except BaseException as ex:  # noqa: BLE001
+            got.append(ex)
+
+    t = threading.Thread(target=run)
+    t.start()
+    limit = time.time() + 30
+    while not pidfile.exists() and time.time() < limit:
+        time.sleep(0.05)
+    assert pidfile.exists(), "the fake build started"
+    pid = int(pidfile.read_text())
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        os.kill(pid, 9)
+    t.join(timeout=60)
+    assert len(got) == 1 and isinstance(got[0], KeyboardInterrupt), got
+
+
+def test_a_build_that_crashes_hard_is_a_failed_junction_with_its_exit_code(tmp_path, monkeypatch):
+    body = ("import faulthandler\nfaulthandler._read_null()\n" if sys.platform == "win32"
+            else "import faulthandler\nfaulthandler._sigsegv()\n")
+    _fake_earth_view(tmp_path, monkeypatch, body)
+    a = _side_args(tmp_path, 60.0)
+    a.profile = False
+    a.search_conflict = False
+    logs, res = [], {"seconds": {}, "timed_out": []}
+    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, logs.append, res)
+    assert err and err.startswith("earth_view exited "), err
+    code = int(err.split()[2])
+    assert code != 0 and ee.build_crashed(code), "the crash's own exit code is reported and seen as a crash"
+
+
+def test_a_build_exiting_with_a_message_keeps_the_message_in_its_log(tmp_path, monkeypatch):
+    _fake_earth_view(tmp_path, monkeypatch, "import sys\nsys.exit('missing map data')\n")
+    a = _side_args(tmp_path, 60.0)
+    a.profile = False
+    a.search_conflict = False
+    logs, res = [], {"seconds": {}, "timed_out": []}
+    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, logs.append, res)
+    assert err == "earth_view exited 1 (see after/view.log)"
+    log = (tmp_path / "out" / "j" / "after" / "view.log").read_text(encoding="utf-8")
+    assert "missing map data" in log, "sys.exit('message') text is kept in view.log"
+
+
+def test_a_build_that_fails_by_itself_is_still_a_failed_junction(tmp_path, monkeypatch):
+    _fake_earth_view(tmp_path, monkeypatch, "import sys\nprint('boom', flush=True)\nsys.exit(1)\n")
+    a = _side_args(tmp_path, 60.0)
+    a.profile = False
+    a.search_conflict = False
+    logs, res = [], {"seconds": {}, "timed_out": []}
+    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, logs.append, res)
+    assert err and "earth_view exited 1" in err
 
 
 def test_iteration_a_before_cut_by_the_deadline_is_a_cut(tmp_path, monkeypatch):
