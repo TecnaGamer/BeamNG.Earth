@@ -16,8 +16,14 @@ Each HiGHS program's answer is kept (--answers, keep_answers, #548): a program a
 the same solver code, gets its answer back without solving, so a change that leaves a block's programs as they were
 checks it in the time its programs take to build. A program changed in any entry is solved.
 
+The blocks are solved in one order: the blocks that failed last time for the junction (passed first, from the caller's
+history else its baseline) first, then the blocks under the site point, then the rest (cells nearest first), stopping
+at the first block with no answer. Each block's time is printed (`SOLVE_BLOCK`) and kept in the result ("blocks"), and
+a failed block's key in "failed_blocks".
+
 The run takes the machine's heavy-run lock (server/tests/heavylock.py) for its whole length. --out writes
-{junction: {"status": ok | failed | timeout | error, "failures": [message], "cells": n, "seconds": s}}; --against
+{junction: {"status": ok | failed | timeout | error, "failures": [message], "cells": n, "seconds": s,
+"failed_blocks": [key], "blocks": [{"block", "seconds", "status"}]}}; --against
 compares with a former run's file: a failure whose key (failure_key) the former run did not have is new, and a new one
 exits 1. Without --against it exits 1 on any failure."""
 import argparse
@@ -56,6 +62,59 @@ def junctions(path, only=None):
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     return specs(data if isinstance(data, list) else data["junctions"], only)
+
+
+_BLOCK_RE = re.compile(r"block \(?(-?\d+),\s*(-?\d+)\)? of region \(?(-?\d+),\s*(-?\d+)\)?")
+
+
+def parse_block_ids(text):
+    """[(bx, by, rx, ry)] the block ids a text names, each once, in order."""
+    out = []
+    for m in _BLOCK_RE.finditer(text or ""):
+        t = (int(m[1]), int(m[2]), int(m[3]), int(m[4]))
+        if t not in out:
+            out.append(t)
+    return out
+
+
+def parse_block_keys(text):
+    """The block keys ('block bx,by of region rx,ry') a text names, each once, in order."""
+    return ["block %d,%d of region %d,%d" % (bx, by, rx, ry) for bx, by, rx, ry in parse_block_ids(text)]
+
+
+def block_key(bx, by, region):
+    """The id of block (bx, by) of planner region (rx, ry), as a failure names it."""
+    return "block %d,%d of region %d,%d" % (int(bx), int(by), int(region[0]), int(region[1]))
+
+
+def failed_blocks(entry):
+    """The block keys a junction's history entry or solve_check result says failed: its failed_blocks field first, then
+    the blocks its failures (or label/error) name, each once in order."""
+    if not isinstance(entry, dict):
+        return []
+    out = []
+    for k in entry.get("failed_blocks") or []:
+        keys = parse_block_keys(k) if isinstance(k, str) else []
+        for key in keys or ([k] if isinstance(k, str) else []):
+            if key not in out:
+                out.append(key)
+    for field in ("failures", "label", "error", "cut"):
+        v = entry.get(field)
+        texts = [v] if isinstance(v, str) else (v if isinstance(v, list) else [])
+        for text in texts:
+            for key in parse_block_keys(str(text)):
+                if key not in out:
+                    out.append(key)
+    return out
+
+
+def order_blocks(tasks, failed, site):
+    """tasks [(key, payload)] in first-seen order, ordered: keys in failed first, then keys in site, then the rest,
+    stable within each group. Only the order changes: the same blocks are solved."""
+    def rank(item):
+        k = item[0]
+        return 0 if k in failed else 1 if k in site else 2
+    return sorted(tasks, key=rank)
 
 
 def failure_key(message):
@@ -158,8 +217,11 @@ def keep_answers(solve, folder, stats):
     solve.highs = highs
 
 
-def one(name, anchor, at, aid, cache, answers=None):
-    """The child: solve every planning cell of the junction's area, print one JSON line of the result."""
+def one(name, anchor, at, aid, cache, answers=None, first=""):
+    """The child: solve every planning cell of the junction's area, print one JSON line of the result. Its blocks are
+    solved in one order: those whose keys are in first (failed last time) first, then the blocks under the site point,
+    then the rest (first-seen, nearest cell first); it stops at the first block with no answer. Each block's time is
+    logged and kept in the result."""
     os.environ.update(BNE_SHAPES="1", BNGE_PLANCACHE="off", BNGE_BLOCKCACHE="off")
     sys.path.insert(0, SERVER)
     stats = dict(programs=0, kept=0, highs_s=0.0)
@@ -179,8 +241,7 @@ def one(name, anchor, at, aid, cache, answers=None):
     box = (float(e) - AREA_M, float(n) - AREA_M, float(e) + AREA_M, float(n) + AREA_M)
     # (each cell as the build asks for it, nearest the point first as the build reaches out: its profiles
     # (region.cell_profiles), whose blocks are the ones its planned roads read too (grading._planned_roads: the blocks over
-    # the cell and CELL_PAD_M round it). A block's answer depends on the order its neighbours were solved in: solved in
-    # another order than the build's, Compiegne's block (2, -6) of region (519, 349) had an answer the eval's had not)
+    # the cell and CELL_PAD_M round it))
     def dist(cell):
         pl = state.plan_store.planner_of_cell(cell)
         lo, hi = region.cell_box(pl, cell)
@@ -188,19 +249,90 @@ def one(name, anchor, at, aid, cache, answers=None):
         cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
         return float((cx - float(x)) ** 2 + (cy - float(y)) ** 2), str(cell)
     cells = sorted(mapcells.cells_for_frame_box(ev, box), key=dist)
-    failures, seen = [], set()
+    planners, site_pl, site_pt, best = {}, None, None, None
     for cell in cells:
+        pl = state.plan_store.planner_of_cell(cell)
+        reg = tuple(int(v) for v in pl.region)
+        planners.setdefault(reg, pl)
+        pe, pn, _ = pl.frame.geodetic_to_enu(at[0], at[1], 0.0)
+        lo, hi = region.cell_box(pl, cell)
+        dx = max(float(lo[0]) - pe, 0.0, pe - float(hi[0]))
+        dy = max(float(lo[1]) - pn, 0.0, pn - float(hi[1]))
+        d = dx * dx + dy * dy
+        if best is None or d < best:
+            best, site_pl, site_pt = d, pl, (pe, pn)
+    blocks, failed_keys, failures, solved = [], [], [], set()
+
+    def run_block(key, planner, bx, by):
+        """Solve one block, log its time, stop on the first failure; True when it failed."""
+        if key in solved:
+            return False
+        t = time.perf_counter()
         try:
-            planner = state.plan_store.planner_of_cell(cell)
-            region.cell_profiles(planner, cell)
-        except Exception as ex:     # noqa: BLE001 (each cell's failure is the check's result, named)
+            region.block(planner, bx, by)
+            status = "ok"
+        except Exception as ex:     # noqa: BLE001 (the first block with no answer stops the solve stage)
             msg = str(ex).splitlines()[0] if str(ex) else ""
-            if msg not in seen:
-                seen.add(msg)
-                failures.append("%s: %s" % (type(ex).__name__, msg))
+            failures.append("%s: %s" % (type(ex).__name__, msg))
+            status = "failed"
+        secs = time.perf_counter() - t
+        solved.add(key)
+        blocks.append({"block": key, "seconds": round(secs, 2), "status": status})
+        print("SOLVE_BLOCK %s %s %.2f s" % (key, status, secs), flush=True)
+        if status == "failed":
+            failed_keys.append(key)
+            return True
+        return False
+
+    stopped = False
+    for bx, by, rx, ry in parse_block_ids(first):          # (failed last time: first, before any cell is prepared)
+        pl = planners.get((rx, ry))
+        if pl is not None and run_block(block_key(bx, by, (rx, ry)), pl, bx, by):
+            stopped = True
+            break
+    if not stopped and site_pl is not None:               # (the blocks under the site point: next)
+        for bx, by in region.blocks_over(site_pt, site_pt):
+            if run_block(block_key(bx, by, site_pl.region), site_pl, bx, by):
+                stopped = True
+                break
+    prepared = {}
+    if not stopped:                                       # (then the rest: cells nearest first, their blocks)
+        for cell in cells:
+            try:
+                planner = state.plan_store.planner_of_cell(cell)
+                prep = region.cell_prepare(planner, cell)
+            except Exception as ex:     # noqa: BLE001 (each cell's failure is the check's result, named)
+                msg = str(ex).splitlines()[0] if str(ex) else ""
+                msg = "%s: %s" % (type(ex).__name__, msg)
+                if msg not in failures:
+                    failures.append(msg)
+                continue
+            prepared[cell] = (planner, prep)
+            if prep is None:
+                continue
+            reg = tuple(int(v) for v in planner.region)
+            for bx, by in prep[2]:
+                if run_block(block_key(bx, by, reg), planner, bx, by):
+                    stopped = True
+                    break
+            if stopped:
+                break
+    if not stopped:
+        for cell in cells:
+            planner, prep = prepared.get(cell, (None, None))
+            if prep is None:
+                continue
+            try:
+                region.cell_profiles(planner, cell, prepared=prep)
+            except Exception as ex:     # noqa: BLE001 (each cell's failure is the check's result, named)
+                msg = str(ex).splitlines()[0] if str(ex) else ""
+                msg = "%s: %s" % (type(ex).__name__, msg)
+                if msg not in failures:
+                    failures.append(msg)
     print("SOLVE_CHECK " + json.dumps(dict(status="failed" if failures else "ok", failures=failures, cells=len(cells),
                                            seconds=round(time.perf_counter() - t0, 1), programs=stats["programs"],
-                                           kept=stats["kept"], highs_s=round(stats["highs_s"], 1))), flush=True)
+                                           kept=stats["kept"], highs_s=round(stats["highs_s"], 1), blocks=blocks,
+                                           failed_blocks=failed_keys)), flush=True)
 
 
 def run(js, cache, timeout, answers=None, log=print):
@@ -208,10 +340,14 @@ def run(js, cache, timeout, answers=None, log=print):
         sys.path.insert(0, os.path.join(SERVER, "tests"))
     import runguard
     out = {}
-    for name, anchor, at, aid in js:
+    for item in js:
+        name, anchor, at, aid = item[:4]
+        first = item[4] if len(item) > 4 else ()
         t0 = time.time()
         cmd = [sys.executable, os.path.abspath(__file__), "--one", name, "--anchor=%r,%r" % anchor,
                "--at=%r,%r" % at, "--aid", str(aid), "--cache", cache] + (["--answers", answers] if answers else [])
+        if first:
+            cmd += ["--first", "|".join(first)]
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=SERVER)
             line = [ln for ln in p.stdout.splitlines() if ln.startswith("SOLVE_CHECK ")]
@@ -243,10 +379,12 @@ def main(argv=None):
     ap.add_argument("--anchor", help=argparse.SUPPRESS)
     ap.add_argument("--at", help=argparse.SUPPRESS)
     ap.add_argument("--aid", type=int, default=9, help=argparse.SUPPRESS)
+    ap.add_argument("--first", default="", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if a.one:
         pair = lambda s: tuple(float(v) for v in s.split(","))
-        one(a.one, pair(a.anchor), pair(a.at), a.aid, a.cache, None if a.answers == "off" else a.answers)
+        one(a.one, pair(a.anchor), pair(a.at), a.aid, a.cache,
+            None if a.answers == "off" else a.answers, a.first)
         return 0
     js = junctions(a.junctions, set(a.only.split(",")) if a.only else None)
     sys.path.insert(0, os.path.join(SERVER, "tests"))

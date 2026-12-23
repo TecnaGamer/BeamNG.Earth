@@ -39,6 +39,42 @@ def test_a_failure_s_place_is_its_block_or_its_kind():
     assert sc.failure_key(ROOM) != sc.failure_key(BLOCK)
 
 
+def test_failed_blocks_are_read_from_the_field_or_the_failure_text():
+    assert sc.failed_blocks({"failed_blocks": ["block 8,-7 of region 519,349"]}) == ["block 8,-7 of region 519,349"]
+    assert sc.failed_blocks({"failures": [BLOCK]}) == ["block 2,-6 of region 519,349"]
+    assert sc.failed_blocks({"label": "failed (fails on main too): " + BLOCK}) == ["block 2,-6 of region 519,349"]
+    assert sc.failed_blocks({"label": "failed early: no block here"}) == []
+    assert sc.failed_blocks(None) == []
+
+
+def test_blocks_are_ordered_failed_first_then_site_then_the_rest_stably():
+    tasks = [("q", 0), ("site", 1), ("failed", 2), ("site2", 3), ("r", 4)]
+    got = sc.order_blocks(tasks, {"failed"}, {"site", "site2"})
+    assert [k for k, _ in got] == ["failed", "site", "site2", "q", "r"]
+    assert {k for k, _ in got} == {k for k, _ in tasks} and len(got) == len(tasks)
+
+
+def test_run_passes_the_failed_blocks_first_to_the_child(tmp_path, monkeypatch):
+    calls = []
+
+    class P:
+        returncode = 0
+        stdout = "SOLVE_CHECK " + json.dumps({"status": "failed", "failures": [BLOCK], "seconds": 1.0,
+                                              "failed_blocks": ["block 2,-6 of region 519,349"],
+                                              "blocks": [{"block": "block 2,-6 of region 519,349", "seconds": 0.5,
+                                                          "status": "failed"}]}) + "\n"
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return P()
+
+    monkeypatch.setattr(sc.subprocess, "run", fake_run)
+    got = sc.run([("j", (1.0, 2.0), (1.0, 2.0), 9, ["block 2,-6 of region 519,349"])], str(tmp_path), 60.0, None)
+    assert "--first" in calls[0] and calls[0][calls[0].index("--first") + 1] == "block 2,-6 of region 519,349"
+    assert got["j"]["failed_blocks"] == ["block 2,-6 of region 519,349"]
+
+
 def test_only_a_failure_the_former_run_did_not_have_is_new():
     before = {"a5": {"status": "failed", "failures": [ROOM]}, "comp": {"status": "ok", "failures": []},
               "slow": {"status": "ok", "failures": []}}
