@@ -191,7 +191,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         # caller's build already has the faults)
         rows, rings = _rows(cells, specs, frame, bounds, anchor)
         return _with_ends([frame, rows, find(rows, bounds, rings)], rows, frame)
-    memos = tuple(f.__dict__.get("_road_specs") for f in cells)
+    memos = tuple(roads.map_layer(f).__dict__.get("_road_specs") for f in cells)
     key = (tuple((id(f), id(m)) for f, m in zip(cells, memos)), frame.lat0, frame.lon0, frame.h0, urban, widths,
            bool(left_hand), bounds)
     with _LOCK:

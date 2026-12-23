@@ -1031,6 +1031,7 @@ def tunnel_run_m(feats, i, a, b):
     own short tunnel dug 7 m under two of them, 8 m on from the deck that cleared four: its shapes infeasible. A node
     outside the cell is read with the neighbouring cells' lines (mapdata's _bnge_neighbours): a copy reads the answer
     of the line's owner copy (the cell of its first point), so every copy of a line finds the same run."""
+    feats = roads.map_layer(feats)
     owner = _owner_line(feats, i)
     if owner is not None:
         return tunnel_run_m(owner[0], owner[1], a, b)

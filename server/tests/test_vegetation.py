@@ -694,17 +694,18 @@ class CellKeyTest(unittest.TestCase):
     # db446ba51's Vegetation._ident() / _folder() / _path() for CellKeyTest.md() with no BNE_* / BNGE_* variable set
     # (run in a scratch worktree of db446ba51, tq557 iso-C, Codex r5 P3): an independent baseline, not computed by
     # the code under test. A change here is a change of every archive-off player's vegetation cells: on purpose only.
-    # (facts 45: the fork main's 44 merged with upstream dev a025bbd; dev's baseline had 35.)
-    BASE_446_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[45,"measured2","de-roads-v4"],"layers":{"roads":10},'
+    # (facts 46: what a road is, decided on the map's roads, #914; 45: the fork main's 44 merged with upstream dev
+    # a025bbd; dev's baseline had 35.)
+    BASE_446_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[46,"measured2","de-roads-v4"],"layers":{"roads":10},'
                       '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
                       '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
-    BASE_446_FOLDER = "d738e8acdd9188d1131506c5"
+    BASE_446_FOLDER = "ac5d960c77a8a50aacf55354"
     # tq557 iso-F (Codex r7 P1-2, "RE-PLAN ONCE"): the identity of before plus "iso": revisit.ISO_EPOCH (a release
     # before may have masked a cell with the decision archive's road answers under the identity above).
-    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[45,"measured2","de-roads-v4"],"iso":1,"layers":{"roads":10},'
+    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[46,"measured2","de-roads-v4"],"iso":1,"layers":{"roads":10},'
                   '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
                   '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
-    ISO1_FOLDER = "083fc956e06842c63a9267da"
+    ISO1_FOLDER = "8c04248339bf4df426151b41"
 
     def test_default_identity_is_db446ba51s_salted(self):
         """tq557 iso-C (Codex r5 P3): namespace () (archive off, a cache that never had it on): the cells' identity

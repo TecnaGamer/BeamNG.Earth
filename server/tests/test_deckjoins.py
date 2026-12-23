@@ -250,6 +250,37 @@ class SkewTest(unittest.TestCase):
         r = roads.level_ranges(owner, 0)[0]
         self.assertLess((r[1] - 0.5) * 400.0, 24.0, "the owner's deck does not grow over the copy's other road")
 
+    def test_a_road_moved_by_the_solve_is_what_the_map_has_it(self):
+        """A layer whose roads the 3D solve moved (grading._planned_roads) reads what its roads are on the map's layer it
+        was made from (roads.map_layer, #914): here the track no longer crosses under the moved motorway."""
+        track = [(-25.0, -25.0), (25.0, 25.0)]
+        flags = [(0, "is_bridge", 0.49, 0.51)]
+        cls, ids = ["motorway", "track"], ["m", "t"]
+        on_map = features([[(-200.0, 0.0), (200.0, 0.0)], track], cls, ids=ids, flags=flags)
+        moved = features([[(-200.0, 60.0), (200.0, 60.0)], track], cls, ids=ids, flags=flags)
+        self.assertEqual(roads._skewed_ranges(moved), {}, "(read on its own lines it finds no crossing)")
+        moved = features([[(-200.0, 60.0), (200.0, 60.0)], track], cls, ids=ids, flags=flags)
+        moved.__dict__["_bnge_map"] = on_map
+        self.assertTrue(roads._skewed_ranges(on_map))
+        self.assertEqual(roads.level_ranges(moved, 0), roads.level_ranges(on_map, 0))
+        self.assertIs(roads._road_specs_kept(moved), roads._road_specs_kept(on_map))
+
+    def test_the_cells_round_a_cell_are_read_as_the_map_has_them(self):
+        """Whoever asks: no 3D block under a neighbour is solved to say what its roads are (#914)."""
+        import mapcells
+        import neighbours
+
+        class Cells:
+            seen = []
+
+            def cell(self, k, layers, kind):
+                self.seen.append(roads.in_map_only())
+                return type("Cell", (), {"layers": {"roads": None}})()
+
+        neighbours.neighbours_hook(Cells(), mapcells.CellKey(14, 8000, 5000))()
+        self.assertEqual(Cells.seen, [True] * 8)
+        self.assertFalse(roads.in_map_only())
+
     def test_no_bridge_grows_over_a_road_joined_at_its_end(self):
         """The roads joined at a bridge's end node are not roads crossing under it (earthfast levelrules END_EPS_M)."""
         import random
