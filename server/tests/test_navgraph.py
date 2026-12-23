@@ -1034,6 +1034,74 @@ class RulesTest(unittest.TestCase):
         self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", True, "residential", False)), 50.0)
         self.assertLess(kmh(roads.Spec(4.0, "paved", True, "service", False)), 25.0)
 
+    def test_belgian_defaults_are_the_law_of_the_region(self):
+        import belgium
+        import countrybounds
+
+        def kmh(at, cls="secondary", urban=False, border="BE", **spec):
+            class F:
+                rules = {}
+                attrs = {"cx": [at[1]], "cy": [at[0]]}
+            navgraph._be_memo.clear()
+            sp = roads.Spec(7.0, "paved", urban, cls, False)._replace(**spec)
+            index = mock.Mock(at=lambda lat, lon: border)
+            with mock.patch.object(countrybounds, "bundled", lambda: index):
+                return round(navgraph.road_mph(F, 0, sp, mph=False, country="BE") * 1.609344, 6)
+        boutersem, jodoigne, brussels = (50.835, 4.835), (50.723, 4.869), (50.846, 4.352)
+        self.addCleanup(navgraph._be_memo.clear)
+        for cls in navgraph.BE_THROUGH:
+            self.assertEqual(kmh(boutersem, cls), 70.0, cls)
+        for cls in navgraph.BE_ROADS:
+            self.assertEqual(kmh(brussels, cls), 30.0, "the whole region, " + cls)
+            self.assertEqual([kmh(p, cls, True) for p in (boutersem, jodoigne, brussels)], [50.0, 50.0, 30.0], cls)
+        self.assertEqual(kmh(boutersem, "primary", border=None), 70.0, "no border data yet")
+        self.assertEqual(kmh(boutersem, "primary", oneway=True), 70.0, "a junction's one-way piece: as the road it belongs to")
+        for name, got, cls, urban in (
+                ("across the border", kmh(boutersem, "primary", border="NL"), "primary", False),
+                ("outside a town in Wallonia: villages read as open land", kmh(jodoigne, "tertiary"), "tertiary", False),
+                ("a narrow lane", kmh(boutersem, "unclassified"), "unclassified", False),
+                ("a slip road", kmh(boutersem, "primary", link=True), "primary", False),
+                ("a motorway", kmh(boutersem, "motorway", oneway=True), "motorway", False),
+                ("a service road", kmh(boutersem, "service", True), "service", True)):
+            self.assertEqual(got, navgraph.kmh_default(cls, urban), name)
+        for name, at, region in (("Comines", (50.77, 2.99), belgium.WALLONIA), ("Mouscron", (50.744, 3.214), belgium.WALLONIA),
+                                 ("Eupen", (50.63, 6.03), belgium.WALLONIA), ("Arlon", (49.683, 5.816), belgium.WALLONIA),
+                                 ("Waterloo", (50.716, 4.398), belgium.WALLONIA), ("Halle", (50.734, 4.237), belgium.FLANDERS),
+                                 ("Kortrijk", (50.827, 3.265), belgium.FLANDERS), ("Voeren", (50.752, 5.79), belgium.FLANDERS),
+                                 ("Ypres", (50.85, 2.885), belgium.FLANDERS), ("Riemst", (50.81, 5.60), belgium.FLANDERS)):
+            self.assertEqual(belgium.region(*at), region, name)
+
+    def test_belgian_roads_on_both_sides_of_a_border(self):
+        """A road's limit is its own place's, whichever road beside it was asked first."""
+        import countrybounds
+        sp = roads.Spec(7.0, "paved", False, "primary", False)
+
+        def kmh(lat):
+            class F:
+                rules = {}
+                attrs = {"cx": [4.823], "cy": [lat]}
+            return round(navgraph.road_mph(F, 0, sp, mph=False, country="BE") * 1.609344, 6)
+        want = {50.7757: 80.0, 50.7763: 70.0}       # (Wallonia: the class's default; Flanders)
+        self.addCleanup(navgraph._be_memo.clear)
+        with mock.patch.object(countrybounds, "bundled", lambda: mock.Mock(at=lambda lat, lon: "BE")):
+            for order in (sorted(want), sorted(want, reverse=True)):
+                navgraph._be_memo.clear()
+                self.assertEqual({lat: kmh(lat) for lat in order}, want)
+
+    def test_belgian_signs_post_the_law(self):
+        """The speed-limit signs show what the traffic drives."""
+        import speedsigns
+
+        class F:
+            rules = {}
+            attrs = {"cx": [4.835], "cy": [50.835]}
+        sp = roads.Spec(7.0, "paved", False, "primary", False)
+        self.addCleanup(navgraph._be_memo.clear)
+        import countrybounds
+        with mock.patch.object(countrybounds, "bundled", lambda: mock.Mock(at=lambda lat, lon: "BE")):
+            self.assertEqual(speedsigns._limits(F, 0, sp, False, speedsigns.STYLE_VIENNA, "BE"), [(0.0, 70.0)])
+            self.assertEqual(speedsigns._limits(F, 0, sp, False, speedsigns.STYLE_VIENNA), [(0.0, 80.0)])
+
     def test_german_zone_roads_drive_the_zones_limit(self):
         """A road of a German zone without a mapped limit drives the zone's (its 274.1's) with the German junction
         signs on; off, or with a mapped limit, as before."""
