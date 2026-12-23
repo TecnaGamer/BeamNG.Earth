@@ -1606,6 +1606,7 @@ local function onMessage(msg)
     st.colormatch = msg.colormatch -- server-side imagery colour-seam removal ('s2'; nil = off), likewise
     seasonlook.setMode(msg.season) -- the imagery's season (server --season): the leaves follow it
     seasonlook.setSnow(msg.snow) -- winter's snow (server BNE_WINTER; nil: off): the snow layer's look, the grass
+    sea.setSnow(msg.snow)
     st.mapPort = msg.mapPort -- the world map's tile endpoint on 127.0.0.1 (server/maptiles.py; nil = an older server)
     -- the download cache: the new server's usage follows its hello; it gets the page's size cap (the
     -- server keeps it for its next start too)
@@ -1899,6 +1900,7 @@ local function onMessage(msg)
     M._winter = M._winter or require('beamngEarth/winter')
     M._winter.onState(msg)
     seasonlook.setSnowState(msg) -- (the bare trees' frost, baretrees.lua)
+    sea.setSnowState(msg) -- (frozen alpine/winter lakes swap WaterBlocks for solid ice meshes)
   elseif t == 'gravity' then
     -- real gravity at the player (server gravity.py): applied by beamngEarth_weather's setGravity path
     local w = rawget(_G, 'beamngEarth_weather')
@@ -1909,6 +1911,7 @@ local function onMessage(msg)
     if sl and sl.onList then sl.onList(msg) end
   elseif t == 'snow' then
     seasonlook.setSnow(msg.snow) -- another snow state live (server snow_mode)
+    sea.setSnow(msg.snow)
   elseif t == 'block_base' then
     -- detail mode: a block's base photo rendered again with its NAIP tiles (server base_refresh): the block
     -- in use takes it now, a ready one not committed yet takes it at its commit
@@ -4078,6 +4081,7 @@ teleportTo = function(lat, lon, name, kind, heading)
     do local w = rawget(_G, 'beamngEarth_weather') if w and w.onTeleport then pcall(w.onTeleport) end end   -- (wet roads stay behind)
     do local wm = package.loaded['beamngEarth/winter'] if wm and wm.onTeleport then pcall(wm.onTeleport) end end   -- (the origin's road state too)
     do local rsm = package.loaded['beamngEarth/roadstate'] if rsm then pcall(rsm.onTeleport) end end
+    if sea.onTeleport then pcall(sea.onTeleport) end
     if kind ~= 'tool' then
       statusbar.reset()
       local ok, err = pcall(places.noteTeleport, lat, lon, name, kind)

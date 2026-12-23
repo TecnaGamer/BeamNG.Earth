@@ -391,5 +391,44 @@ class OffTest(unittest.TestCase):
             self.assertFalse(revisit.keyed_env(k))
 
 
+@unittest.skipUnless(NATIVE, "needs earthfast 624 (the snow kernel)")
+class LakeIceFreezeTest(unittest.TestCase):
+    def test_lake_ice_mm_matches_native_kernel_and_freeze_line(self):
+        for name in ("minneapolis", "tromso", "davos"):
+            recs, times, z_cell, _ = snow.records(RESPONSES[name])
+            upto = len(times) - 1
+            for z_site in (z_cell, z_cell + 1500, max(0, z_cell - 500)):
+                msg = snow.message(recs, upto, times[upto], 60.0, 10.0, z_site, z_cell, 2)
+                depth_01 = int(round(msg["ground"][0] * 10))
+                self.assertEqual(snow.lake_ice_mm(recs, upto, z_site, z_cell, snow_depth=depth_01), msg["lake"][1],
+                                 (name, z_site))
+        # Cold synthetic forcing: lakes freeze above a clear alpine freezing line and stay warm below it
+        cold = np.full((240, snow.NF), snow.MISSING, np.int32)
+        cold[:, snow.F["F_T2M"]] = 300       # +3.0 degC at z_cell = 1000 m
+        cold[:, snow.F["F_ZFREEZE"]] = 1600  # ~500 m/km lapse -> 0 degC near 1600 m, -10 degC near 3600 m
+        fz = snow.lake_freeze_z(cold, 239, 1000)
+        self.assertIsNotNone(fz)
+        self.assertGreater(fz, 2000)
+        self.assertLess(fz, 3800)
+        msg_hi = snow.message(cold, 239, 0, 34.1, 75.5, 4200, 1000, 3)
+        self.assertEqual(msg_hi["lakeFreezeZ"], fz)
+        self.assertGreaterEqual(msg_hi["lake"][1], snow.LAKE_SOLID_MM)
+        # Warm everywhere (too warm even at 6,500 m) -> no freeze line
+        hot = cold.copy()
+        hot[:, snow.F["F_T2M"]] = 3500
+        hot[:, snow.F["F_ZFREEZE"]] = snow.MISSING
+        self.assertIsNone(snow.lake_freeze_z(hot, 239, 0))
+        self.assertNotIn("lakeFreezeZ", snow.message(hot, 239, 0, 20.0, 75.0, 500, 0, 0))
+        # Heavy preset freezes lakes everywhere and marks raw["lake"] solid for snowcover
+        raw_heavy = {}
+        heavy = snow.preset_message("heavy", 34.1, 75.5, raw=raw_heavy)
+        self.assertEqual(heavy.get("lakeShare"), 8)
+        self.assertLessEqual(heavy.get("lakeFreezeZ"), 0)
+        self.assertGreaterEqual(heavy["lake"][1], snow.LAKE_SOLID_MM)
+        self.assertGreaterEqual(raw_heavy["lake"][1], snow.LAKE_SOLID_MM)
+        self.assertEqual(int(snow.fast._ef.snow_lake_share(int(raw_heavy["lake"][1]), -1)), 8)
+        self.assertNotIn("lakeFreezeZ", snow.message(cold, 239, 0, 34.1, 75.5, 4200, 1000, 3, winter=False))
+
+
 if __name__ == "__main__":
     unittest.main()

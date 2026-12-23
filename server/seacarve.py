@@ -39,10 +39,8 @@ import staging
 
 log = logging.getLogger("earthd.seacarve")
 
-VERSION = 21                # (20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
-                            # a v20 raster can hold a neighbour's failed water read as complete (its pool thread's
-                            # fault was lost before _waters): every raster built again. Only the folder's name reads
-                            # VERSION: no other key, digest or plan input changes)
+VERSION = 23                # (21: rule K complete-raster retry; 22: alpine lakes with mountain-wall DEM bleed and
+                            # river lines running through named lakes/reservoirs/ponds stay carved)
 SEA_E = 0.0                 # m: the sea surface (the DEMs' heights are above mean sea level)
 DEPTH_SLOPE = 0.15          # floor depth per metre from the shoreline (1 : 6.7)
 DEPTH_CAP = 6.0             # m: the floor's depth away from the shore without bathymetry (Chesapeake mean
@@ -85,6 +83,7 @@ CARVE_MAX_LEVEL = 2         # far tiles up to this level are carved (their map d
                             # L2 reaches ~3 km, past the lakes' water tiles, seatiles.LAKE_RADIUS_M);
                             # coarser ones have the DEM's sea sunk (sink)
 LAKE_SUBTYPES = ("lake", "reservoir", "pond", "water")
+LAKE_STANDING_SUBTYPES = ("lake", "reservoir", "pond")  # named standing bodies: a river running through stays a lake
 RIVER_SUBTYPES = ("river", "stream")  # polygons whose level follows the DEM, pixel by pixel (canals with
                                       # locks break into many tiny tiles: later, as River objects)
 RIVER_SKIP_CLASSES = ("drain", "ditch")
@@ -108,8 +107,18 @@ WATER_BANK_M = 1.0          # m: a lake / river pixel whose DEM is higher than i
                             # (outlines that include banks, islands, a floodplain)
 LAKE_SKIP_CLASSES = ("fountain", "swimming_pool", "wastewater", "basin", "drain", "fish_pass")
 LAKE_DEPTH_CAP = 4.0        # m: lakes and ponds (no bathymetry); the slope is DEPTH_SLOPE
+LAKE_ISLAND_MIN_M2 = 400.0  # m^2: interior dry DEM noise specks smaller than this stay wet; real islands remain dry
+LAKE_MOUTH_JOIN_M = 16.0    # m: snap radius from a standing lake polygon to a terminating waterway endpoint
+LAKE_BRIDGE_MAX_M = 250.0   # m: max dry-rim channel bridged inside a lake polygon to its wet basin
+SILL_SCAN_M = 450.0         # m: downstream scan distance for canyon-bleed sill clamping at a water outlet
+SILL_MAX_M = 15.0           # m: max canyon-bleed ridge height clamped to lake level when flowing downstream below it
 LAKE_MIN_PX = 100           # a lake smaller than this in the 3 x 3 cells' raster (~350 m^2) is left out
-LAKE_FLAT_M = 1.5           # a "lake" whose DEM inside spans more (p10..p90) is not flat (a river): out
+LAKE_FLAT_M = 1.5           # a "lake" whose DEM inside spans more (p10..p90) uses the tighter core check
+LAKE_UNFLAT_M = 5.0         # max p10..p90 span for an unflattened global DEM alpine lake before rejecting
+LAKE_CORE_SPAN_M = 2.5      # max p10..p75 core span when unflattened (rejects sloping rivers, keeps wall bleed)
+LAKE_BANK_MAX_M = 3.0       # bank tolerance cap (m) when carving an unflattened alpine lake basin
+LAKE_CORE_PX = 10           # deep inner core (~18-20 m from shore) sampled first to dodge mountain wall bleed
+LAKE_CORE_MIN_PX = 40
 LAKE_DEM_ZOOM = 15          # its level: the median DEM inside, at this zoom (US DEMs flatten lakes)
 JOIN_SEA_PX = 8             # a lake at sea level (SEA_LO..SEA_HI) this close to the sea's pixels joins it
 LAKE_NOT_SEA_M = 0.02       # ... else its level is kept this far off SEA_E (sea_at tells the sea by its level)
@@ -701,6 +710,7 @@ class SeaCarver:
         river = np.zeros((n, n), bool)
         lake = np.full((n, n), -1, np.int32)
         lake_ids = []
+        lake_sub = []
         around = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
         got = dict(zip(around, self._waters([(mapcells.ZOOM, x + dx, y + dy) for dx, dy in around])))    # (side by side)
         got[(0, 0)] = own
@@ -721,10 +731,12 @@ class SeaCarver:
                 if self.dem is not None:
                     for i in self._river_rows(f):
                         self._rasterise(f, i, river, ox, oy)
+                    sub_col = f.attrs["subtype"]
                     for i in self._lake_rows(f):
                         gid = str(f.ids[i])
                         if gid not in lake_ids:
                             lake_ids.append(gid)
+                            lake_sub.append(str(sub_col[i]))
                         m = np.zeros((n, n), bool)
                         self._rasterise(f, i, m, ox, oy)
                         lake[m] = lake_ids.index(gid)
@@ -736,20 +748,26 @@ class SeaCarver:
         river &= ~sea & (lake < 0)
         outline = river.copy()          # every river outline (riverlines.py measures widths across it)
         through = self._river_line_px(x, y, ox, oy, n) if (self.dem is not None and lake_ids) else None
+        lake_arms = []
         for k in range(len(lake_ids)):
             m = lake == k
-            if through is not None and (m & through).any():
-                river |= m              # a river runs through it (a pool behind a dam, water=river): it
+            if through is not None and lake_sub[k] not in LAKE_STANDING_SUBTYPES and (m & through).any():
+                river |= m              # a river runs through generic water (a pool behind a dam, water=river): it
                 continue                # flows, as the river (River objects), not a still lake tile
-            lv = self._lake_level(m, ox, oy, px, wet=sea | river | (lake >= 0))
-            if lv is None:
+            fit = self._lake_fit(m, ox, oy, px, wet=sea | river | (lake >= 0))
+            if fit is None:
                 continue
+            lv, bank = fit
             if SEA_LO <= lv <= SEA_HI and _touches(m, sea, JOIN_SEA_PX):
                 sea |= m                # a lagoon, a tidal pond: part of the sea
                 continue
             if abs(lv - SEA_E) < 0.01:  # a lake at sea level away from the sea (the Netherlands'): not the sea's
                 lv = SEA_E + LAKE_NOT_SEA_M     # tiles (sea_at), which flooded every town round it (GitHub #8)
-            m &= ~self._lake_dry(m, lv, ox, oy)
+            dry, coarse_c = self._lake_dry_with_coarse(m, lv, ox, oy, bank=bank, px=px)
+            wet_m = m & ~dry
+            if dry.any() and wet_m.any():
+                lake_arms.append((m.copy(), wet_m, lv, coarse_c))
+            m = wet_m
             kmax = int(math.ceil(LAKE_DEPTH_CAP / DEPTH_SLOPE / px)) + 2
             st = shore_steps(m, kmax).astype(np.float32)
             depth[m] = np.minimum(LAKE_DEPTH_CAP, DEPTH_SLOPE * (st[m] - 0.5) * px)
@@ -784,7 +802,7 @@ class SeaCarver:
                     wide = (q[1:-1, 1:-1] | q[:-2, 1:-1] | q[2:, 1:-1] | q[1:-1, :-2] | q[1:-1, 2:]) & river
                 outline &= ~wide
         if self.dem is not None:        # streams and the rivers the DEM does not flatten: their lines
-            self._carve_lines(x, y, ox, oy, n, px, depth, level, outline)
+            self._carve_lines(x, y, ox, oy, n, px, depth, level, outline, lake_arms=lake_arms)
         pre = None
         if not with_bathy and sea.any():
             # (kept for the build with the bathymetry, land_raster's in the background: only the sea's floor is left to
@@ -960,7 +978,201 @@ class SeaCarver:
         ok = np.isin(sub, RIVER_SUBTYPES) & ~np.isin(cls, RIVER_SKIP_CLASSES) & (f.kind == 3)
         return np.flatnonzero(ok & ~np.asarray(inter, bool))
 
-    def _carve_lines(self, x, y, ox, oy, n, px, depth, level, outline):
+    def _water_lines(self, x, y, only_kind=None, skip_intermittent=True):
+        """Non-underground waterway polylines in neighbouring cells (LINE_CELLS), sorted by feature id."""
+        import riverlines
+        seen, lines = set(), []
+        for dy in range(-LINE_CELLS, LINE_CELLS + 1):
+            for dx in range(-LINE_CELLS, LINE_CELLS + 1):
+                f = self._water((mapcells.ZOOM, x + dx, y + dy))
+                if f is None:
+                    continue
+                cls = f.attrs.get("class", np.full(len(f.kind), "", object))
+                inter = f.attrs.get("is_intermittent", np.zeros(len(f.kind), bool))
+                for i in np.flatnonzero(f.kind == 2):
+                    kind = riverlines._kind(str(f.attrs["subtype"][i]), str(cls[i]))
+                    gid = str(f.ids[i])
+                    if kind is None or gid in seen or riverlines.underground(f, i):
+                        continue
+                    if only_kind is not None and kind != only_kind:
+                        continue
+                    if skip_intermittent and bool(inter[i]):
+                        continue
+                    seen.add(gid)
+                    lines.append((gid, kind, [ring for part in f.parts(i) for ring in part]))
+        lines.sort(key=lambda r: r[0])      # (in id order: the same whichever cell met a line first)
+        return lines
+
+    @staticmethod
+    def _bridge_channel_path(full_m, wet_m, lv, coarse_c, sj, si, max_px):
+        """Minimum elevation-weighted path inside `full_m` from dry rim pixel `(sj, si)` to any pixel of `wet_m`,
+        or None if unreachable within `max_px`."""
+        import heapq
+        n_y, n_x = full_m.shape
+        r = int(math.ceil(max_px)) + 4
+        j_lo, j_hi = max(0, sj - r), min(n_y, sj + r + 1)
+        i_lo, i_hi = max(0, si - r), min(n_x, si + r + 1)
+        sub_m = full_m[j_lo:j_hi, i_lo:i_hi]
+        sub_w = wet_m[j_lo:j_hi, i_lo:i_hi]
+        if not sub_w.any():
+            return None
+        s_y, s_x = sj - j_lo, si - i_lo
+        if coarse_c is not None:
+            pj, pi = np.nonzero(sub_m)
+            eb_flat = SeaCarver._coarse_eval(coarse_c, pj + j_lo, pi + i_lo)
+            eb = np.zeros(sub_m.shape, np.float64)
+            eb[pj, pi] = np.maximum(0.0, eb_flat - lv)
+        else:
+            eb = np.zeros(sub_m.shape, np.float64)
+        h, w = sub_m.shape
+        dist = np.full((h, w), np.inf, np.float64)
+        step_d = np.full((h, w), np.inf, np.float64)
+        prev = np.full((h, w, 2), -1, np.int32)
+        dist[s_y, s_x] = 0.0
+        step_d[s_y, s_x] = 0.0
+        pq = [(0.0, s_y, s_x)]
+        nbrs = ((-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
+                (-1, -1, 1.41421356), (-1, 1, 1.41421356), (1, -1, 1.41421356), (1, 1, 1.41421356))
+        goal = None
+        while pq:
+            cost, cy, cx = heapq.heappop(pq)
+            if cost > dist[cy, cx]:
+                continue
+            if sub_w[cy, cx]:
+                goal = (cy, cx)
+                break
+            cd = step_d[cy, cx]
+            for dy, dx, ds in nbrs:
+                ny_, nx_ = cy + dy, cx + dx
+                if 0 <= ny_ < h and 0 <= nx_ < w and sub_m[ny_, nx_]:
+                    nd_len = cd + ds
+                    if nd_len > max_px:
+                        continue
+                    nc = cost + ds * (1.0 + 0.5 * eb[ny_, nx_])
+                    if nc < dist[ny_, nx_]:
+                        dist[ny_, nx_] = nc
+                        step_d[ny_, nx_] = nd_len
+                        prev[ny_, nx_, 0] = cy
+                        prev[ny_, nx_, 1] = cx
+                        heapq.heappush(pq, (nc, ny_, nx_))
+        if goal is None:
+            return None
+        path = []
+        cy, cx = goal
+        while cy >= 0 and cx >= 0:
+            path.append((float(cx + i_lo), float(cy + j_lo)))
+            py_, px_ = int(prev[cy, cx, 0]), int(prev[cy, cx, 1])
+            cy, cx = py_, px_
+        path.reverse()
+        # Step 1 LINE_STEP_PX deeper into wet_m along entry heading so _carve_run cleanly anchors onto held.
+        if len(path) >= 2:
+            vx = path[-1][0] - path[-2][0]
+            vy = path[-1][1] - path[-2][1]
+            norm = math.hypot(vx, vy)
+            if norm > 1e-6:
+                ex = int(round(path[-1][0] + vx / norm * LINE_STEP_PX))
+                ey = int(round(path[-1][1] + vy / norm * LINE_STEP_PX))
+                if 0 <= ey < n_y and 0 <= ex < n_x and full_m[ey, ex]:
+                    path.append((float(ex), float(ey)))
+        return path
+
+    @staticmethod
+    def _bridge_lake_arms(lines, lake_arms, ox, oy, n, px):
+        """Extend waterway endpoints terminating in a standing lake's dry outer rim into its wet basin."""
+        if not lake_arms:
+            return lines
+        r_join = max(2, int(round(LAKE_MOUTH_JOIN_M / px)))
+        max_px = LAKE_BRIDGE_MAX_M / px
+        bounds = []
+        for full_m, wet_m, lv, coarse_c in lake_arms:
+            jj, ii = np.nonzero(full_m)
+            bounds.append((int(jj.min()), int(jj.max()), int(ii.min()), int(ii.max()), full_m, wet_m, lv, coarse_c))
+        out = []
+        for gid, kind, rings in lines:
+            new_rings = []
+            for ring in rings:
+                r_arr = np.asarray(ring, np.float64)
+                if len(r_arr) < 2:
+                    new_rings.append(ring)
+                    continue
+                mx, my = _merc(r_arr[:, 1], r_arr[:, 0])
+                qx, qy = mx - ox, my - oy
+                pref, suff = None, None
+                for end_idx in (0, -1):
+                    px0, py0 = float(qx[end_idx]), float(qy[end_idx])
+                    if not (-r_join <= px0 < n + r_join and -r_join <= py0 < n + r_join):
+                        continue
+                    ci0, cj0 = int(round(px0)), int(round(py0))
+                    best_path = None
+                    for jmin, jmax, imin, imax, full_m, wet_m, lv, coarse_c in bounds:
+                        if cj0 < jmin - r_join or cj0 > jmax + r_join or ci0 < imin - r_join or ci0 > imax + r_join:
+                            continue
+                        j_a, j_b = max(0, cj0 - r_join), min(n, cj0 + r_join + 1)
+                        i_a, i_b = max(0, ci0 - r_join), min(n, ci0 + r_join + 1)
+                        sub = full_m[j_a:j_b, i_a:i_b]
+                        if not sub.any():
+                            continue
+                        sj_s, si_s = np.nonzero(sub)
+                        sj_s, si_s = sj_s + j_a, si_s + i_a
+                        dy_s, dx_s = sj_s - py0, si_s - px0
+                        d2 = dy_s * dy_s + dx_s * dx_s
+                        k_best = int(np.argmin(d2))
+                        if d2[k_best] > r_join * r_join:
+                            continue
+                        sj, si = int(sj_s[k_best]), int(si_s[k_best])
+                        if wet_m[sj, si]:
+                            continue
+                        path = SeaCarver._bridge_channel_path(full_m, wet_m, lv, coarse_c, sj, si, max_px)
+                        if path is not None and (best_path is None or len(path) < len(best_path)):
+                            best_path = path
+                    if best_path is not None and len(best_path) >= 2:
+                        step = max(1, int(LINE_STEP_PX))
+                        sub_p = best_path[::step]
+                        if sub_p[-1] != best_path[-1]:
+                            sub_p.append(best_path[-1])
+                        parr = np.asarray(sub_p, np.float64)
+                        bla, blo = _lonlat(ox + parr[:, 0] + 0.5, oy + parr[:, 1] + 0.5)
+                        ext_ll = np.column_stack([blo, bla])
+                        close_end = float(dnp.hypot(parr[0, 0] - px0, parr[0, 1] - py0)) < 1.5
+                        if end_idx == 0:
+                            pref = ext_ll[::-1][:-1] if close_end else ext_ll[::-1]
+                        else:
+                            suff = ext_ll[1:] if close_end else ext_ll
+                parts = [p for p in (pref, r_arr, suff) if p is not None and len(p)]
+                new_rings.append(np.concatenate(parts, axis=0) if len(parts) > 1 else ring)
+            out.append((gid, kind, new_rings))
+        return out
+
+    @staticmethod
+    def _clamp_sills(q, e_run, level, held, px):
+        """Anchor probes touching existing lakes/seas and clamp downstream canyon-bleed sill humps."""
+        qi = np.floor(q[:, 0]).astype(np.int64)
+        qj = np.floor(q[:, 1]).astype(np.int64)
+        n = level.shape[0]
+        in_r = (qi >= 0) & (qi < n) & (qj >= 0) & (qj < n)
+        on_h = np.zeros(len(q), bool)
+        on_h[in_r] = held[qj[in_r], qi[in_r]]
+        if not on_h.any():
+            return e_run
+        out = e_run.copy()
+        h_idx = np.flatnonzero(on_h)
+        hlv = level[qj[h_idx], qi[h_idx]].astype(np.float64)
+        out[h_idx] = np.minimum(out[h_idx], hlv)
+        max_steps = max(2, int(round(SILL_SCAN_M / (max(1, LINE_STEP_PX) * px))))
+        # Outflow leaving held water forward along q cannot climb a DEM-smear sill above lake level before descending.
+        seg_jumps = np.flatnonzero(np.diff(on_h.astype(np.int8)) == -1)
+        for k0 in seg_jumps:
+            h0 = float(level[qj[k0], qi[k0]])
+            end_s = min(len(out), k0 + max_steps + 1)
+            below = np.flatnonzero(out[k0 + 1:end_s] <= h0)
+            if len(below):
+                k_end = k0 + 1 + int(below[0])
+                span = out[k0 + 1:k_end]
+                if len(span) and float(span.max()) <= h0 + SILL_MAX_M:
+                    out[k0 + 1:k_end] = np.minimum(span, h0)
+        return out
+
+    def _carve_lines(self, x, y, ox, oy, n, px, depth, level, outline, lake_arms=()):
         """Streams and rivers along their lines (riverlines.py draws them): every LINE_STEP_PX, the level is
         the lowest DEM within half the width (the channel), the width the river's outline's where it has
         one (twice the distance to its edge) else riverlines.WIDTH_M; the bed is carved to
@@ -972,23 +1184,8 @@ class SeaCarver:
         held = np.isfinite(level)
         kmax = int(math.ceil(riverlines.WIDTH_MAX_M / 2 / px))
         o_dist = shore_steps(outline, min(kmax, 256)).astype(np.float32) * px if outline.any() else None
-        seen, lines = set(), []
         drawn = np.zeros((n, n), bool)
-        for dy in range(-LINE_CELLS, LINE_CELLS + 1):
-            for dx in range(-LINE_CELLS, LINE_CELLS + 1):
-                f = self._water((mapcells.ZOOM, x + dx, y + dy))
-                if f is None:
-                    continue
-                cls = f.attrs.get("class", np.full(len(f.kind), "", object))
-                inter = f.attrs.get("is_intermittent", np.zeros(len(f.kind), bool))
-                for i in np.flatnonzero(f.kind == 2):
-                    kind = riverlines._kind(str(f.attrs["subtype"][i]), str(cls[i]))
-                    gid = str(f.ids[i])
-                    if kind is None or bool(inter[i]) or gid in seen or riverlines.underground(f, i):
-                        continue
-                    seen.add(gid)
-                    lines.append((gid, kind, [ring for part in f.parts(i) for ring in part]))
-        lines.sort(key=lambda r: r[0])      # (in id order: the same whichever cell met a line first)
+        lines = self._bridge_lake_arms(self._water_lines(x, y), lake_arms, ox, oy, n, px)
         runs = []
         for _gid, kind, rings in lines:
             for ring in rings:
@@ -1009,41 +1206,27 @@ class SeaCarver:
             for (q, _kind), (w, pla, _plo) in zip(runs, probes):
                 m = len(pla)
                 if e_all is not None:
-                    self._carve_run(q, w, e_all[k:k + m].reshape(9, -1).min(axis=0), n, px, depth, level, held,
-                                    drawn)
+                    e_run = self._clamp_sills(q, e_all[k:k + m].reshape(9, -1).min(axis=0), level, held, px)
+                    self._carve_run(q, w, e_run, n, px, depth, level, held, drawn)
                 k += m
         outline |= drawn
 
     def _river_line_px(self, x, y, ox, oy, n):
         """The pixels the centrelines of class river (not streams) of the cells around (LINE_CELLS) cross."""
-        import riverlines
         out = np.zeros((n, n), bool)
-        seen = set()
-        for dy in range(-LINE_CELLS, LINE_CELLS + 1):
-            for dx in range(-LINE_CELLS, LINE_CELLS + 1):
-                f = self._water((mapcells.ZOOM, x + dx, y + dy))
-                if f is None:
+        for _gid, _kind, rings in self._water_lines(x, y, only_kind="river", skip_intermittent=False):
+            for ring in rings:
+                mx, my = _merc(ring[:, 1], ring[:, 0])
+                q = np.stack([mx - ox, my - oy], -1)
+                seg = dnp.hypot(*np.diff(q, axis=0).T)
+                t = np.r_[0.0, np.cumsum(seg)]
+                if t[-1] <= 0:
                     continue
-                cls = f.attrs.get("class", np.full(len(f.kind), "", object))
-                for i in np.flatnonzero(f.kind == 2):
-                    gid = str(f.ids[i])
-                    if gid in seen or riverlines._kind(str(f.attrs["subtype"][i]), str(cls[i])) != "river" \
-                            or riverlines.underground(f, i):
-                        continue
-                    seen.add(gid)
-                    for part in f.parts(i):
-                        for ring in part:
-                            mx, my = _merc(ring[:, 1], ring[:, 0])
-                            q = np.stack([mx - ox, my - oy], -1)
-                            seg = dnp.hypot(*np.diff(q, axis=0).T)
-                            t = np.r_[0.0, np.cumsum(seg)]
-                            if t[-1] <= 0:
-                                continue
-                            u = np.arange(0.0, t[-1], 0.5)
-                            ii = np.floor(dnp.interp(u, t, q[:, 0])).astype(np.int64)
-                            jj = np.floor(dnp.interp(u, t, q[:, 1])).astype(np.int64)
-                            ok = (ii >= 0) & (ii < n) & (jj >= 0) & (jj < n)
-                            out[jj[ok], ii[ok]] = True
+                u = np.arange(0.0, t[-1], 0.5)
+                ii = np.floor(dnp.interp(u, t, q[:, 0])).astype(np.int64)
+                jj = np.floor(dnp.interp(u, t, q[:, 1])).astype(np.int64)
+                ok = (ii >= 0) & (ii < n) & (jj >= 0) & (jj < n)
+                out[jj[ok], ii[ok]] = True
         return out
 
     def _line_runs(self, pts, n, px):
@@ -1159,18 +1342,44 @@ class SeaCarver:
         out[jj, ii] = np.where(ok, lvl, np.nan)
         return out
 
-    def _lake_dry(self, m, level, ox, oy):
-        """The pixels of a lake (m) whose DEM stands more than WATER_BANK_M above its level: banks and
-        islands its outline includes, left dry."""
+    @staticmethod
+    def _coarse_eval(c, jj, ii):
+        """Bilinearly interpolate a coarse DEM grid (e, j0, i0) at pixel centers `(jj + 0.5, ii + 0.5)`."""
+        e, j0, i0 = c
+        k = RIVER_DEM_STEP
+        fj = np.clip((jj + 0.5 - k / 2.0) / k - j0, 0.0, e.shape[0] - 1.0)
+        fi = np.clip((ii + 0.5 - k / 2.0) / k - i0, 0.0, e.shape[1] - 1.0)
+        ja = np.floor(fj).astype(np.intp)
+        ia = np.floor(fi).astype(np.intp)
+        jb = np.minimum(ja + 1, e.shape[0] - 1)
+        ib = np.minimum(ia + 1, e.shape[1] - 1)
+        wj = fj - ja
+        wi = fi - ia
+        return ((1.0 - wj) * ((1.0 - wi) * e[ja, ia] + wi * e[ja, ib])
+                + wj * ((1.0 - wi) * e[jb, ia] + wi * e[jb, ib]))
+
+    def _lake_dry_with_coarse(self, m, level, ox, oy, bank=WATER_BANK_M, px=None):
+        """The dry mask of a lake polygon and its coarse DEM grid: bilinear over the coarse grid to avoid
+        blocky 4x4 staircases, with sub-threshold isolated interior DEM specks ignored when px is given."""
         c = self._coarse_dem(m, ox, oy)
         dry = np.zeros(m.shape, bool)
         if c is None:
-            return dry
-        e, j0, i0 = c
-        k = RIVER_DEM_STEP
+            return dry, None
         jj, ii = np.nonzero(m)
-        dry[jj, ii] = e[jj // k - j0, ii // k - i0] > level + WATER_BANK_M
-        return dry
+        dry[jj, ii] = self._coarse_eval(c, jj, ii) > level + bank
+        if px is not None and dry.any():
+            q = np.pad(m, 1)
+            edge = m & ~(q[:-2, 1:-1] & q[2:, 1:-1] & q[1:-1, :-2] & q[1:-1, 2:])
+            min_px = max(1, int(round(LAKE_ISLAND_MIN_M2 / (px * px))))
+            for comp in _components(dry):
+                if len(comp[0]) < min_px and not edge[comp].any():
+                    dry[comp] = False
+        return dry, c
+
+    def _lake_dry(self, m, level, ox, oy, bank=WATER_BANK_M, px=None):
+        """The pixels of a lake (m) whose DEM stands more than bank (default WATER_BANK_M) above its level: banks and
+        islands its outline includes, left dry."""
+        return self._lake_dry_with_coarse(m, level, ox, oy, bank=bank, px=px)[0]
 
     @staticmethod
     def _sea_rows(f):
@@ -1211,15 +1420,20 @@ class SeaCarver:
         ok = np.isin(sub, LAKE_SUBTYPES) & ~np.isin(cls, LAKE_SKIP_CLASSES) & (f.kind == 3) & ~fountain
         return np.flatnonzero(ok & ~np.asarray(inter, bool))
 
-    def _lake_level(self, m, ox, oy, px, wet=None):
-        """The water level of a lake (its pixels m): the median DEM height inside, away from the banks,
-        quantised to LEVEL_Q, no higher than the ground round its shore
-        (_shore_ground, away from the other water wet); None if it is too small or not flat (a river, bad data)."""
+    def _lake_fit(self, m, ox, oy, px, wet=None):
+        """(level, bank) for a lake (its pixels m): uses the deep inner core when available so unflattened alpine
+        lakes with mountain-wall DEM bleed still keep their basin level (p25 clamped by shore ground) and modest
+        bank tolerance, while sloping rivers (> LAKE_UNFLAT_M or core span > LAKE_CORE_SPAN_M) stay rejected."""
         cnt = int(m.sum())
         if cnt < LAKE_MIN_PX:
             return None
-        inner = shore_steps(m, 3) >= 3
-        jj, ii = np.nonzero(inner if inner.sum() >= 20 else m)
+        deep = shore_steps(m, LAKE_CORE_PX) >= LAKE_CORE_PX
+        if deep.sum() >= LAKE_CORE_MIN_PX:
+            samp = deep
+        else:
+            inner = shore_steps(m, 3) >= 3
+            samp = inner if inner.sum() >= 20 else m
+        jj, ii = np.nonzero(samp)
         if len(jj) > LEVEL_SAMPLES:
             sel = np.linspace(0, len(jj) - 1, LEVEL_SAMPLES).astype(np.int64)   # deterministic subsample
             jj, ii = jj[sel], ii[sel]
@@ -1229,14 +1443,26 @@ class SeaCarver:
         except Exception as ex:         # no DEM there yet: no lake for now
             log.debug("lake level: %s", ex)
             return None
-        p10, p50, p90 = np.percentile(e, [10, 50, 90])
-        if p90 - p10 > LAKE_FLAT_M:
+        e = e[np.isfinite(e)]
+        if len(e) < 20:
             return None
-        lv = p50
+        p10, p25, p50, p75, p90 = np.percentile(e, [10, 25, 50, 75, 90])
+        span = float(p90 - p10)
+        if span > LAKE_UNFLAT_M:
+            return None
+        if span > LAKE_FLAT_M and float(p75 - p10) > LAKE_CORE_SPAN_M:
+            return None
+        lv = float(p25) if span > LAKE_FLAT_M else float(p50)
+        bank = WATER_BANK_M if span <= LAKE_FLAT_M else max(WATER_BANK_M, min(LAKE_BANK_MAX_M, span))
         shore = self._shore_ground(m, ox, oy, wet)
         if shore is not None:
             lv = min(lv, shore - SHORE_DROP_M)
-        return float(round(lv / LEVEL_Q) * LEVEL_Q)     # (one at sea level and touching it joins the sea: raster)
+        return float(round(lv / LEVEL_Q) * LEVEL_Q), float(bank)
+
+    def _lake_level(self, m, ox, oy, px, wet=None):
+        """The water level of a lake (its pixels m), quantised to LEVEL_Q, or None if rejected."""
+        fit = self._lake_fit(m, ox, oy, px, wet=wet)
+        return None if fit is None else fit[0]
 
     def _shore_ground(self, m, ox, oy, wet=None):
         """The SHORE_PCT percentile of the ground in a ring SHORE_RING_PX outside the lake's pixels m, but on the
