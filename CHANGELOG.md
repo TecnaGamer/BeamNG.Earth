@@ -2,6 +2,13 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- Belgium: traffic lights should now go from red straight to green, without the red and amber phase before it that
+  Germany and others have.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

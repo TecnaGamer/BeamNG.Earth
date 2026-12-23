@@ -1271,8 +1271,9 @@ TURN_ON_RED = {"US", "CA"}
 MPH_COUNTRIES = {"US", "PR", "VI", "GU", "AS", "MP", "UM", "GB", "IM", "JE", "GG", "LR", "MM",
                  "AG", "BS", "BZ", "DM", "GD", "KN", "LC", "VC", "MH", "FM", "PW"}
 # (the red + amber phase before green; not the Netherlands, whose signals go from red straight to green: from
-# svenegaming-glitch's PR #1214)
-RED_YELLOW = {"GB", "IE", "DE", "AT", "CH", "LI", "BE", "LU", "DK", "NO", "SE", "FI", "IS", "PL", "CZ", "SK",
+# svenegaming-glitch's PR #1214; nor Belgium: KB 1 December 1975 art. 61.3.1, amber after green, red after amber, green
+# after red)
+RED_YELLOW = {"GB", "IE", "DE", "AT", "CH", "LI", "LU", "DK", "NO", "SE", "FI", "IS", "PL", "CZ", "SK",
               "HU", "SI", "HR", "BA", "RS", "ME", "MK", "AL", "RO", "BG", "LT", "LV", "EE", "UA", "BY", "RU", "IL"}
 
 
