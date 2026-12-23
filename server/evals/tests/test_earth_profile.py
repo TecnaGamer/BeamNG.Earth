@@ -51,13 +51,50 @@ def test_the_summary_and_the_rollup_name_the_time_and_the_junctions_over_the_gat
     assert "| 4 | 88.9 | `main (server/evals/earth_view.py)` | slow 4 |" in md
 
 
-def test_a_missing_py_spy_is_noted_not_fatal(tmp_path, monkeypatch):
-    import subprocess
+def test_an_eval_stops_without_py_spy(tmp_path, monkeypatch):
     monkeypatch.setattr(ep.shutil, "which", lambda name: None)
-    rc, _line, timed, spy_err = ee.run_watched(
-        [sys.executable, "-c", "print('ok')"], str(tmp_path / "view.log"), dict(os.environ), str(tmp_path),
-        None, None, str(tmp_path / "profile.raw"))
-    assert rc == 0 and not timed and spy_err and "py-spy" in spy_err
+    with pytest.raises(SystemExit, match="py-spy"):
+        ee.main(["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o")])
+
+
+def _profile_namespace(tmp_path):
+    import types
+    return types.SimpleNamespace(out=str(tmp_path / "out"), image="10x10", views="top", reuse=False,
+                                 no_buildings=False, cache=None, before_from=None, side_limit=60.0,
+                                 before="b", after="a", profile=True, fail_fast=False, search_conflict=False,
+                                 deadline=None, labels=["b", "a"])
+
+
+def _fake_view(tmp_path, monkeypatch, body="import time\ntime.sleep(0.1)\n"):
+    here = tmp_path / "here"
+    here.mkdir()
+    (here / "earth_view.py").write_text(body, encoding="utf-8")
+    monkeypatch.setattr(ee, "HERE", str(here))
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+
+
+def test_build_seconds_are_read_before_py_spy_finish(tmp_path, monkeypatch):
+    import time
+    _fake_view(tmp_path, monkeypatch)
+    monkeypatch.setattr(ep, "start", lambda pid, raw: object())
+    monkeypatch.setattr(ep, "finish", lambda spy, raw: (time.sleep(0.4) or None))
+    monkeypatch.setattr(ep, "write_summary", lambda *a, **k: "profile")
+    logs, res = [], {"seconds": {}, "timed_out": []}
+    t = time.time()
+    assert ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", str(tmp_path), _profile_namespace(tmp_path),
+                         logs.append, res) is None
+    assert time.time() - t >= 0.4, "the test waited for the profile finish"
+    assert res["seconds"]["after"] < 0.35, res
+
+
+def test_a_py_spy_failure_during_build_is_noted_not_fatal(tmp_path, monkeypatch):
+    _fake_view(tmp_path, monkeypatch)
+    monkeypatch.setattr(ep, "start", lambda pid, raw: (_ for _ in ()).throw(SystemExit("py-spy broke")))
+    logs, res = [], {"seconds": {}, "timed_out": []}
+    assert ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", str(tmp_path), _profile_namespace(tmp_path),
+                         logs.append, res) is None
+    assert "py-spy broke" in res["profile_error"], res
+    assert any("NO PROFILE" in m for m in logs)
 
 
 def test_the_report_row_links_the_profile_or_notes_its_failure(tmp_path):

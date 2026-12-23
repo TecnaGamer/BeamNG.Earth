@@ -678,7 +678,7 @@ def test_the_iteration_deadline_bounds_both_sides_together(tmp_path, monkeypatch
     monkeypatch.setattr(heavylock, "room", lambda *a, **k: 0.0)
     limits = []
 
-    def fake_run(cmd, log_path, env, cwd, watch=None, limit=None, profile=None):
+    def fake_run(cmd, log_path, env, cwd, watch=None, limit=None, profile=None, timing=None):
         limits.append(limit)
         clock.now += limit
         return None, None, True, None
@@ -1247,7 +1247,7 @@ def test_full_mode_has_no_side_limit_and_no_drivability_timeout(tmp_path, monkey
     import types
     seen = []
 
-    def fake_run(cmd, log_path, env, cwd, watch=None, limit=None, profile=None):
+    def fake_run(cmd, log_path, env, cwd, watch=None, limit=None, profile=None, timing=None):
         seen.append(limit)
         return 0, None, False, None
 

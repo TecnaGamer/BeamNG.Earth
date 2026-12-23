@@ -38,8 +38,9 @@ with its processes and the junction is timed out: an error row "timeout after N 
 junction_page.py lists it under Timed out (invariant 13). A build fetches the map data the cache lacks, as the game
 does. An after side that stopped at a 3D block with no answer has what contradicts there searched
 (<out>/<name>/after/conflict.log, server/evals/block_conflict.py): Earth names only where. Both modes record the
-py-spy profile of each built after side by default (#814): the report row links `<name>/after/profile.txt`, and a
-missing or failed py-spy is noted in that row (`no profile: ...`) without failing the junction.
+py-spy profile of each built after side by default (#814): the report row links `<name>/after/profile.txt`. A missing
+py-spy stops the run at the start, before the lock (`pip install py-spy`); if its recording fails during a build, the
+row notes it (`no profile: ...`) without failing the junction. The build seconds are read before py-spy's finish wait.
 
 --mode iteration (#900) is the run while working on a change, bounded by --iteration-limit (10 minutes for the whole
 run, counted from when it has the heavy-run lock). It runs the junctions the change is about (--expect, or --only;
@@ -226,7 +227,6 @@ def build_side(j, side, tree, a, log, res=None):
         if limit is None or left <= limit:
             deadline_limited = True
         limit = left if limit is None else min(limit, left)
-    t = time.time()
     watch = FAIL_LINES if side == "after" and getattr(a, "fail_fast", False) else None
     raw = None
     if side == "after" and not a.reuse and getattr(a, "profile", True):     # (our side's build is profiled, every run, #814)
@@ -234,8 +234,10 @@ def build_side(j, side, tree, a, log, res=None):
         for p in (raw, os.path.join(out, earth_profile.TXT)):
             if os.path.isfile(p):
                 os.remove(p)
-    rc, line, timed, spy_err = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit, raw)
-    secs = time.time() - t
+    timing = []
+    rc, line, timed, spy_err = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit, raw,
+                                           timing=timing)
+    secs = timing[0] if timing else 0.0                                    # (before py-spy's finish wait)
     if res is not None:
         res["seconds"][side] = round(secs, 1)
         if timed:
@@ -319,12 +321,13 @@ def kill_tree(p):
     p.wait()
 
 
-def run_watched(cmd, log_path, env, cwd, watch=None, limit=None, profile=None):
+def run_watched(cmd, log_path, env, cwd, watch=None, limit=None, profile=None, timing=None):
     """(returncode, the first log line watch matched or None, timed out, the profile's error or None): cmd run with its
     output in log_path, polled every WATCH_S; with watch (a regex), its log read as it is written and the process tree
     stopped at the first line watch matches. A run still going after limit seconds (None: no limit) has its process tree
     stopped (kill_tree: earth_view, its server, its workers) and is timed out (True). With profile (a path), py-spy records
     the process and the ones it starts there until it ends or is stopped (earth_profile)."""
+    start = time.time()
     with open(log_path, "w", encoding="utf-8") as f:
         p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd,
                              start_new_session=sys.platform != "win32")
@@ -335,6 +338,8 @@ def run_watched(cmd, log_path, env, cwd, watch=None, limit=None, profile=None):
             except SystemExit as ex:
                 spy_err = str(ex)
         got = _watch(p, log_path, watch, limit)
+        if timing is not None:
+            timing.append(time.time() - start)     # (the build's own time, before py-spy's finish wait)
         if spy is not None:
             return got + (earth_profile.finish(spy, profile) or spy_err,)
         return got + (spy_err,)
@@ -1258,6 +1263,8 @@ def main(argv=None):
         sys.exit("--sides: before, or before,after")
     if len(a.labels) != 2 or not all(a.labels):
         sys.exit("--labels: two names, before,after")
+    if not a.reuse and "after" in a.sides and a.profile:
+        earth_profile.pyspy()           # (stops here without py-spy: no run without its profiles, #814)
     os.makedirs(a.out, exist_ok=True)
     turn = (lambda: None)
     if not a.reuse:             # (a build: one heavy run at a time on the machine, drivability and the suite too, #326)
