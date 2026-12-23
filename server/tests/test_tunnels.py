@@ -620,6 +620,18 @@ class MeetingTubes(unittest.TestCase):
             out.append(bool(((u > -1e-6) & (v > -1e-6) & (u + v < 1 + 1e-6)).any()))
         return np.array(out)
 
+    def test_two_bores_ending_a_few_metres_apart_at_an_entrance_have_one_portal(self):
+        # (Norway's E6 and 5 more places: a second portal 2 m past the shared one, over the ground beside it)
+        mid = np.array([(0.0, 0.0, 0.0), (0.0, 50.0, 0.0)])
+        pts = lambda y: np.array([(-6.0, 0.0, 0.0), (-6.0, y, 0.0)])        # noqa: E731
+        runs = lambda y, *m: roads._outside_shared(pts(y), mid, 24.0, 10.0, *m)      # noqa: E731
+        self.assertEqual(runs(54.0, (False, True)), [], "the shared tube's portal")
+        self.assertEqual(len(runs(54.0)), 1, "inside the hill: a roof to its end")
+        self.assertEqual(len(runs(54.0, (True, False))), 1, "(the other end's entrance)")
+        far = runs(70.0, (False, True))
+        self.assertEqual(len(far), 1, "20 m on without the other: a tube of its own")
+        self.assertAlmostEqual(float(far[0][-1, 1]), 70.0)
+
     def test_nothing_stands_in_the_lanes_down_to_the_floor(self):
         parts = [self._part("main", (-60.0, 0.0), (60.0, 0.0)), self._part("arm", (0.0, 0.0), (0.0, 60.0))]
         self.assertEqual(len(self._in_lanes(self._mesh(parts), parts)), 0)

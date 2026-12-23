@@ -13896,6 +13896,7 @@ TWIN_DZ_M = 2.0         # ... with its floor within this of the other's: twin tu
                         # tube, the tubes through each other's walls and portals)
 TWIN_STEP_M = 10.0
 TWIN_OUT_STEP_M = 2.0   # m: a twin's lanes tested against the shared tube every so far (_outside_shared) ...
+TWIN_MOUTH_M = 8.0      # m: ... at an entrance only where one goes on this far without the other (one portal for both)
 TWIN_OUT_M = 0.6        # ... past its road by more than this: in its wall (roadmesh.TUNNEL_SHOULDER off)
 TWIN_JOIN_M = 1.0       # m: parts with ends this near, heading away from there opposite ways, are one tube going on
 # (BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) side-by-side underwater floors held at one floor ("twin_floor") and their
@@ -14017,12 +14018,13 @@ def bore_rows(parts, subsea):
             for members, line, width in rows]
 
 
-def _outside_shared(pts, mid, width, w):
+def _outside_shared(pts, mid, width, w, mouths=(False, False)):
     """The stretches (k, 3) of a twin's floor line pts (its road w wide) whose lanes the pair's shared tube does not hold
     (twin_tunnels' midline mid, for a road `width` wide): past the tube's ends, or where the two part. Each reaches
     two TWIN_OUT_STEP_M back into the shared tube. twin_tunnels asks only that one of the two lies beside the other: the
     longer one's rest had no tube at all (Tromsø's roundabout in the mountain: an arm and the ring's piece beside its
-    end). Pure."""
+    end). mouths: which of the line's ends are an entrance; there only from TWIN_MOUTH_M on (two bores that come out of
+    the hill a few metres apart have one portal; a second one 2 m on stood beside it over the ground). Pure."""
     s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pts[:, :2], axis=0).T))]
     if s[-1] < TWIN_OUT_STEP_M:
         return []
@@ -14036,6 +14038,8 @@ def _outside_shared(pts, mid, width, w):
     out = np.r_[False, out, False]
     runs = []
     for i, j in zip(np.flatnonzero(out[1:] & ~out[:-1]), np.flatnonzero(~out[1:] & out[:-1])):
+        if (i == 0 and mouths[0] or j == n and mouths[1]) and at[int(j) - 1] - at[int(i)] < TWIN_MOUTH_M:
+            continue
         a, b = at[max(int(i) - 2, 0)], at[min(int(j) + 1, n - 1)]
         on = (s > a + 1e-6) & (s < b - 1e-6)
         q = np.r_[a, s[on], b]
@@ -14178,8 +14182,9 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                     continue
                 pts = np.c_[xy, z]
                 look = {**TUNNEL, "tunnel": True, "tube_only": True}
+                at_mouth = tunnels.mouth(fid) if getattr(tunnels, "mouth", None) is not None else (True, True)
                 jobs.extend((fid, (pts[0, :2], pts[-1, :2]), [(look, spec.width, run)], spec)
-                            for run in _outside_shared(pts, mid, width, spec.width))
+                            for run in _outside_shared(pts, mid, width, spec.width, at_mouth))
     for n, (fid, spec, xy, z, lon) in enumerate(parts):
         pts = np.c_[xy, z]
         # A covered road needs its own colliding floor even when its mapped surface normally belongs to the

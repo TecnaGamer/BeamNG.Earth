@@ -221,6 +221,20 @@ class UnderpassTest(unittest.TestCase):
                    lambda e, n: np.zeros_like(e))
         self.assertEqual(roads.level_ranges(f, 0), [])
 
+    def test_a_roundabout_inside_a_hill_stays_a_tunnel(self):
+        # Tromsø's upper roundabout: a ring of tunnel pieces, 72 m round, with no road going on from it on the ground (its
+        # arms end 2 m off it in the map) and a road over it on the hill's top. No portal: no underpass, whatever the
+        # hill's height over it. The same two pieces between two roads on the ground: an underpass, as before
+        ring = [[(-18.0, 6.0), (18.0, 6.0)], [(18.0, 6.0), (18.0, 4.0), (-18.0, 4.0), (-18.0, 6.0)]]
+        flags = [(1, "is_tunnel"), (2, "is_tunnel")]
+        flat = lambda e, n: np.zeros_like(e)       # noqa: E731
+        over = [(0.0, -200.0), (0.0, 200.0)]
+        f = hooked(features([over] + ring, ["residential", "primary", "primary"], flags=flags), flat)
+        self.assertEqual([[k for _, _, k in roads.level_ranges(f, i)] for i in range(3)], [[], ["tunnel"], ["tunnel"]])
+        f = hooked(features([over] + ring + [[(-200.0, 6.0), (-18.0, 6.0)], [(18.0, 6.0), (200.0, 6.0)]],
+                            ["residential"] + ["primary"] * 4, flags=flags), flat)
+        self.assertEqual([[k for _, _, k in roads.level_ranges(f, i)] for i in range(3)], [["bridge"], [], []])
+
     def test_a_short_tunnel_through_a_hill_stays_a_tunnel(self):
         # 20 m of ground over the road crossing it above the portals' approaches
         _, n0, _ = FRAME.geodetic_to_enu(np.array([LAT]), np.array([LON]), 0.0)
