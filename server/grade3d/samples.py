@@ -73,6 +73,14 @@ def _along(net, path, s):
         local = np.clip(local, 0.0, float(net.L[i]))
         if len(line) < 2:
             xy[sel] = line[0]
+        elif len(local) <= 4 and len(cum) > 8:
+            a = int(np.searchsorted(cum, local.min())) - 2
+            b = int(np.searchsorted(cum, local.max())) + 2
+            a, b = max(0, a), min(len(cum), b)
+            if b - a < 2:
+                a, b = 0, len(cum)
+            xy[sel, 0] = np.interp(local, cum[a:b], line[a:b, 0])
+            xy[sel, 1] = np.interp(local, cum[a:b], line[a:b, 1])
         else:
             xy[sel, 0] = np.interp(local, cum, line[:, 0])
             xy[sel, 1] = np.interp(local, cum, line[:, 1])
