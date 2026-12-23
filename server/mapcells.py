@@ -257,10 +257,6 @@ def cells_near_points(lat, lon, pad_lat, pad_lon, z=ZOOM):
     point, in row-major order like cells_for_bbox (a subset of the points' bbox cells, perhaps a cell more on an
     exact edge). For points spread far apart: a straight 27 km track has two vertices, and their bbox ~240 cells."""
     import routeahead
-    lat = np.ascontiguousarray(np.asarray(lat, np.float64).ravel())
-    lon = np.ascontiguousarray(np.asarray(lon, np.float64).ravel())
-    if not lat.size:
-        return []
     return [CellKey(*k) for k in routeahead.cells_near_points(lat, lon, pad_lat, pad_lon, z)]
 
 

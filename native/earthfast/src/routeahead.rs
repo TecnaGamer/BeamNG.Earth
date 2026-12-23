@@ -1,8 +1,8 @@
 //! Bridge the existing DEM, map cache and CellKey objects to Rust planning.
 //! The caller owns network access, cancellation and progress reporting.
 mod core;
+mod sparse;
 
-use numpy::PyReadonlyArray1;
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -34,23 +34,6 @@ fn keys_around(
         ));
     }
     Ok(core::dem_keys(lat, lon, radius_m, zoom, parent))
-}
-
-#[pyfunction]
-fn cells_near_points(
-    py: Python<'_>,
-    lat: PyReadonlyArray1<'_, f64>,
-    lon: PyReadonlyArray1<'_, f64>,
-    dy: f64,
-    dx: f64,
-    z: u32,
-) -> PyResult<Vec<(u32, i64, i64)>> {
-    zoom_ok(z)?;
-    let (la, lo) = (lat.as_slice()?, lon.as_slice()?);
-    if la.len() != lo.len() {
-        return Err(PyValueError::new_err("lat and lon differ in length"));
-    }
-    Ok(py.detach(|| core::cells(la.iter().copied().zip(lo.iter().copied()), dy, dx, z)))
 }
 
 pub fn samples(
@@ -138,7 +121,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     a.add_function(wrap_pyfunction!(need, &a)?)?;
     a.add_function(wrap_pyfunction!(done_count, &a)?)?;
     a.add_function(wrap_pyfunction!(keys_around, &a)?)?;
-    a.add_function(wrap_pyfunction!(cells_near_points, &a)?)?;
+    a.add_function(wrap_pyfunction!(sparse::cells_near_points, &a)?)?;
     m.add_submodule(&a)?;
-    m.add("ROUTE_AHEAD_ABI", 1)
+    m.add("ROUTE_AHEAD_ABI", 2)
 }

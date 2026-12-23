@@ -2,8 +2,8 @@
 import fast
 
 fast.require(703, "route and terrain prefetch")
-if getattr(fast._ef, "ROUTE_AHEAD_ABI", None) != 1:
-    raise fast.NativeMissing(f"route and terrain prefetch needs ROUTE_AHEAD_ABI 1: {fast.REBUILD}")
+if getattr(fast._ef, "ROUTE_AHEAD_ABI", None) != 2:
+    raise fast.NativeMissing(f"route and terrain prefetch needs ROUTE_AHEAD_ABI 2: {fast.REBUILD}")
 
 _native = fast._ef.routeahead
 arc_length_points = _native.arc_length_points
