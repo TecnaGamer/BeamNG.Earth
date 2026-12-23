@@ -47,6 +47,35 @@ UPDATE = "python server/tests/drivability.py --update {}"
 compare = dv.compare
 
 
+def drivability_failures(measured, baseline, sites=dv.SITES):
+    """Every site's failure against the baseline, for all sites measured: missing baseline, worse, or improved.
+    One line per bad site, with its value against the baseline; empty when every site is as the baseline has it."""
+    failures = []
+    for name, result in measured:
+        if name not in baseline:
+            failures.append(f"{name} has no baseline: {UPDATE.format(name)}")
+            continue
+        worse, better = compare(result, baseline[name])
+        scores = f"score {dv.score(baseline[name]):.1f} -> {dv.score(result):.1f}"
+        if worse:
+            failures.append(f"{name} got worse ({sites[name][1]}), {scores}:\n  " + "\n  ".join(worse))
+        if better:
+            failures.append(f"{name} improved, {scores}: lock it in with {UPDATE.format(name)}\n  "
+                            + "\n  ".join(better))
+    return failures
+
+
+def independence_failures(runs, pinned):
+    """Every case whose result differs from its site's pinned measurement. runs: [(name, variant, result)]; pinned:
+    {name: result}. One line per bad site and variant, with its value against the pinned one."""
+    failures = []
+    for name, variant, result in runs:
+        want = pinned[name]
+        if result != want:
+            failures.append(f"{name} {variant}: {result!r} != pinned {want!r}")
+    return failures
+
+
 @pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
 class DrivabilityTest(unittest.TestCase):
     """On every platform: Windows built other roads at 2 of the sites until the maths was made deterministic (GitHub
@@ -55,14 +84,9 @@ class DrivabilityTest(unittest.TestCase):
 
     def test_no_site_gets_worse(self):
         baseline = dv.load_baseline()
-        for name, result in zip(dv.SITES, dv.measure_all(dv.SITES), strict=True):
-            with self.subTest(name):
-                self.assertIn(name, baseline, f"{name} has no baseline: {UPDATE.format(name)}")
-                worse, better = compare(result, baseline[name])
-                scores = f"score {dv.score(baseline[name]):.1f} -> {dv.score(result):.1f}"
-                self.assertFalse(worse, f"{name} got worse ({dv.SITES[name][1]}), {scores}:\n  " + "\n  ".join(worse))
-                self.assertFalse(better, f"{name} improved, {scores}: lock it in with {UPDATE.format(name)}\n  "
-                                 + "\n  ".join(better))
+        measured = list(zip(dv.SITES, dv.measure_all(dv.SITES), strict=True))
+        failures = drivability_failures(measured, baseline)
+        self.assertFalse(failures, "\n".join(failures))
 
 
 @pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
@@ -84,9 +108,10 @@ class IndependenceTest(unittest.TestCase):
         with dv.site_pool("test_drivability: threads and approach") as pool:
             pinned = {name: pool.submit(dv.measure, name) for name in self.SITES}
             runs = [(name, v, pool.submit(dv.measure, name, **v)) for name, v in cases]
-            for name, variant, run in runs:
-                with self.subTest(name, **{k: str(x) for k, x in variant.items()}):
-                    self.assertEqual(run.result(), pinned[name].result())
+            pinned_results = {name: run.result() for name, run in pinned.items()}
+            results = [(name, variant, run.result()) for name, variant, run in runs]
+        failures = independence_failures(results, pinned_results)
+        self.assertFalse(failures, "\n".join(failures))
 
 
 @pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
@@ -197,6 +222,57 @@ class CompareTest(unittest.TestCase):
         worse, better = compare(self.result(steps=0), self.base)
         self.assertEqual(worse, [])
         self.assertEqual(len(better), 2)
+
+
+class DrivabilityFailuresTest(unittest.TestCase):
+    """The test reports every bad site at once, not only the first: pytest's unittest runner stops at the first failed
+    subTest (compiegne_roundabout, 7th of 33, hid the other 26)."""
+
+    SITES = {name: ("drive", name) for name in ("first", "middle", "last")}
+    BASELINE = {"first": {"steps": 0, "parts": {}},
+                "middle": {"steps": 0, "parts": {}},
+                "last": {"steps": 10, "parts": {}}}
+
+    @staticmethod
+    def result(steps=0, **parts):
+        return {"steps": steps, "parts": {k: {"class": "primary", "step_m_at": [0, 0], **v} for k, v in parts.items()}}
+
+    def test_bad_sites_at_the_start_middle_and_end_are_all_listed(self):
+        measured = [
+            ("first", self.result(steps=3)),
+            ("middle", self.result(**{"ground:a": {"step_m": 0.5}})),
+            ("last", self.result(steps=0)),
+        ]
+        failures = drivability_failures(measured, self.BASELINE, self.SITES)
+        self.assertEqual(len(failures), 3, failures)
+        for name, line in zip(("first", "middle", "last"), failures):
+            self.assertTrue(line.startswith(name), line)
+        self.assertIn("steps 0 -> 3", failures[0])
+        self.assertIn("step_m ok -> 0.5", failures[1])
+        self.assertIn("steps 10 -> 0", failures[2])
+
+    def test_no_bad_site_passes(self):
+        measured = [("first", self.result()), ("middle", self.result()), ("last", self.result(steps=10))]
+        self.assertEqual(drivability_failures(measured, self.BASELINE, self.SITES), [])
+
+
+class IndependenceFailuresTest(unittest.TestCase):
+    def test_bad_variants_at_the_start_middle_and_end_are_all_listed(self):
+        pinned = {name: {"site": name, "steps": 0, "parts": {}, "tracks": "a"}
+                  for name in ("first", "middle", "last")}
+        runs = [
+            ("first", {"threads": 16}, {**pinned["first"], "steps": 1}),
+            ("middle", {"approach": (0.0, 600.0)}, {**pinned["middle"], "tracks": "b"}),
+            ("last", {"approach": (600.0, 0.0)}, {**pinned["last"], "parts": {"ground:a": {"step_m": 0.2}}}),
+        ]
+        failures = independence_failures(runs, pinned)
+        self.assertEqual(len(failures), 3, failures)
+        for name, line in zip(("first", "middle", "last"), failures):
+            self.assertTrue(line.startswith(name), line)
+
+    def test_matching_variants_pass(self):
+        pinned = {"first": {"site": "first", "steps": 0, "parts": {}, "tracks": "a"}}
+        self.assertEqual(independence_failures([("first", {"threads": 16}, dict(pinned["first"]))], pinned), [])
 
 
 class LeadTest(unittest.TestCase):
