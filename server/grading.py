@@ -5625,24 +5625,40 @@ class _Planner:
         missing). seen, a dict: where the read was short of anything (a cell faulted, missing or short), filled with
         {key: (faults, lidar rule faults)} of the whole read for EVERY deck found (for _deck_patches(decks, seen)): which
         cell's copy of a deck is found, and so its home and its line, depends on every cell read (a short cell may have
-        left out the copy a clean read takes first), tq428."""
+        left out the copy a clean read takes first), tq428. The dict is kept with the cells' rows it was made from, and
+        handed out again while every cell still gives those very rows (read, and short, anew each time): callers must
+        not change it."""
         import revisit
-        out, short = {}, False
+        got, short = [], False
         with revisit.scope() as read:       # (the outer scopes count it too)
             if ENU_AHEAD_ON:
                 self._enu_ahead(keys)
             for k in keys:
                 rows = self._deck_rows_of(k)
-                if rows is None:
-                    short = True
-                    continue
-                for key, line, half in rows:
-                    out.setdefault(key, (line, half))
+                short = short or rows is None
+                got.append(rows)
             if short:       # (a cell's decks left out, also one that failed a moment ago and is not asked again yet:
                 revisit.fault(here=True)    # who reads these, with or without any deck in them, is short of that cell)
+        mk = tuple(str(k) for k in keys)
+        memo = self.__dict__.setdefault("_dg_in", OrderedDict())
+        with self.lock:
+            kept = memo.get(mk)
+            if kept is not None:
+                memo.move_to_end(mk)
+        if kept is not None and all(a is b for a, b in zip(kept[0], got)):
+            out = kept[1]
+        else:
+            out = {}
+            for rows in got:
+                for key, line, half in rows or ():
+                    out.setdefault(key, (line, half))
+            with self.lock:
+                memo[mk] = (got, out)
+                memo.move_to_end(mk)
+                while len(memo) > DECK_GROUND_PACKS_KEPT:
+                    memo.popitem(last=False)
         if seen is not None and (read.n or read.lidar):
-            for key in out:
-                seen[key] = (read.n, read.lidar)
+            seen.update(dict.fromkeys(out, (read.n, read.lidar)))
         return out, short
 
     def _deck_rows_of(self, k):
@@ -5794,7 +5810,7 @@ class _Planner:
         read_faults = []
         # each deck's neighbours (the decks of the cells it lies in: no cells read past them): their footprints are
         # left out of its side samples
-        masks, mask_of, mindex, keep, by_cells = [], [], {}, [], {}
+        masks, mask_of, mbox, keep, by_cells = [], [], [], [], {}
         for (line, half), hf in zip(lines, home_faults):
             la, lo, _ = self.frame.enu_to_geodetic(line[:, 0], line[:, 1], 0.0)
             cells = tuple(self._cells_round(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0))
@@ -5803,16 +5819,13 @@ class _Planner:
                 # (the set's read faults kept with it: every deck made from it is short of them, not only the first)
                 with revisit.scope() as read:
                     near, short = self._decks_in(cells)
-                items = sorted(near.items())
-                for mk, (ml, mh) in items:
-                    # (per cell set: another set's copy of a neighbour deck is another cell's, and a deck's patch then
-                    # depended on the decks patched with it)
-                    if (cells, mk) not in mindex:
-                        mindex[(cells, mk)] = len(masks)
-                        masks.append((ml, mh))
-                idx = np.array([mindex[(cells, mk)] for mk, _v in items], np.int64)
-                bx = np.array([(*ml.min(0) - mh, *ml.max(0) + mh) for _mk, (ml, mh) in items],
-                              np.float64).reshape(-1, 4)
+                # (per cell set: another set's copy of a neighbour deck is another cell's, and a deck's patch then
+                # depended on the decks patched with it)
+                idx = np.arange(len(masks), len(masks) + len(near))
+                masks += [v for _k, v in sorted(near.items())]
+                mbox.append(_line_boxes([ml for ml, _mh in masks[len(masks) - len(near):]]))
+                mh = np.array([h for _ml, h in masks[len(masks) - len(near):]], np.float64).reshape(-1, 1)
+                bx = np.concatenate([mbox[-1][:, :2] - mh, mbox[-1][:, 2:] + mh], axis=1)
                 got = by_cells[cells] = (idx, bx, short, (read.n, read.lidar))
             idx, bx, short, sf = got
             keep.append(not short)
@@ -5836,11 +5849,13 @@ class _Planner:
                                                   DECK_GROUND_T0_M, DECK_GROUND_T1_M, DECK_GROUND_MASK_M)
         a = 0
         got = {}
+        mboxes = np.concatenate(mbox) if mbox else np.zeros((0, 4))
         for k, (line, half), on, mo in zip(todo, lines, active, mask_of):
             if on:
                 r = np.array(rows[soff[a]:soff[a + 1]], np.float64)
                 if DECK_GROUND_ABUT_M > 0 and len(r):
-                    r[:, 5] *= deck_ground_abut_taper(line, r[:, 0], [masks[j][0] for j in mo])
+                    r[:, 5] *= deck_ground_abut_taper(line, r[:, 0], [masks[j][0] for j in mo],
+                                                      boxes=mboxes[np.array(mo, np.int64)])
                 got[k] = (line, half, r)
                 a += 1
             else:
@@ -5866,7 +5881,7 @@ class _Planner:
         g = 2.0 * r / 111320.0
         gl = g / max(0.05, dmath.cos(math.radians(min(89.0, float(np.abs(bla).max()) + g))))
         box = np.array([bla.min() - g, blo.min() - gl, bla.max() + g, blo.max() + gl])
-        return (box, off, xy, half, soff, rows)
+        return _DeckPack((box, off, xy, half, soff, rows))
 
     def _cell_deck_patches(self, key):
         """[(deck key, line (k, 2), half width, rows (m, 6))] of the corrected decks within reach of cell key's box,
@@ -6020,7 +6035,10 @@ class _Planner:
         else:
             ei, ni = e[inside], n[inside]
         import fast
-        got = fast.deck_ground_apply(ei, ni, np.asarray(z, np.float64)[inside], *pack[1:], DECK_GROUND_BLEND_M,
+        parts = _decks_reaching(pack, ei, ni)
+        if parts is None:
+            return z
+        got = fast.deck_ground_apply(ei, ni, np.asarray(z, np.float64)[inside], *parts, DECK_GROUND_BLEND_M,
                                      DECK_GROUND_END_M)
         if got is None:
             return z
@@ -6046,10 +6064,7 @@ class _Planner:
         hit = np.flatnonzero((boxes[:, 2] >= e.min() - r) & (boxes[:, 3] >= n.min() - r) & (boxes[:, 0] <= e.max() + r)
                              & (boxes[:, 1] <= n.max() + r))
         if len(hit) and len(e) > 1:     # (a deck within r of one of the points, not only of their box)
-            b = boxes[hit]
-            near = ((e[None, :] >= b[:, :1] - r) & (e[None, :] <= b[:, 2:3] + r) & (n[None, :] >= b[:, 1:2] - r)
-                    & (n[None, :] <= b[:, 3:4] + r)).any(axis=1)
-            hit = hit[near]
+            hit = hit[_boxes_hold(boxes[hit], e, n, r)]
         if not len(hit):
             return None
         mk = tuple(sorted(keys[i] for i in hit))
@@ -6089,7 +6104,9 @@ class _Planner:
     def _near_decks(self, keys, seen=None):
         """(deck keys, [(line, half width)], boxes (n, 4): min e, min n, max e, max n) of the decks of cells keys
         (_decks_in), kept per cell set while every cell was read and none of them short of something (_near_pack asks
-        for the same few sets all along). seen: as _decks_in's (nothing on a kept set's read: kept only clean)."""
+        for the same few sets all along). seen: as _decks_in's (nothing on a kept set's read: kept only clean).
+        A set read short is read again at every ask, but its boxes are made again only when its decks are other ones
+        (while the lidar's answers were missing, a Berlin cell made them at every elevation read)."""
         import revisit
         mk = tuple(str(k) for k in keys)
         memo = self.__dict__.setdefault("_dg_near_cells", OrderedDict())
@@ -6102,9 +6119,18 @@ class _Planner:
         # no longer holding it, was made with nothing short and kept whole, tq428)
         with revisit.scope() as read:
             decks, short = self._decks_in(keys, seen)
-        ks = list(decks)
-        got = (ks, [decks[k] for k in ks],
-               np.array([(*decks[k][0].min(0), *decks[k][0].max(0)) for k in ks], np.float64).reshape(-1, 4))
+        boxed = self.__dict__.setdefault("_dg_near_boxes", OrderedDict())
+        with self.lock:
+            had = boxed.get(mk)
+        if had is not None and had[0] is decks:
+            got = had[1]
+        else:
+            got = (list(decks), list(decks.values()), _line_boxes([ln for ln, _h in decks.values()]))
+            with self.lock:
+                boxed[mk] = (decks, got)
+                boxed.move_to_end(mk)
+                while len(boxed) > DECK_GROUND_PACKS_KEPT:
+                    boxed.popitem(last=False)
         if not (short or read.n or read.lidar):
             with self.lock:
                 memo[mk] = got
@@ -8754,11 +8780,12 @@ def rail_plan(fid, xy, z):
     return p
 
 
-def deck_ground_abut_taper(line, s, others, fade=None, joint=None):
+def deck_ground_abut_taper(line, s, others, fade=None, joint=None, boxes=None):
     """(m,) factors of a deck's ground correction at its stations' arcs s (DECK_GROUND_*): 0 at an end no other deck
     goes on from (others: their lines (k, 2+); an abutment: no line within DECK_GROUND_JOINT_M of the point
     DECK_GROUND_JOINT_M + 2 m on past the end), rising smoothly to 1 over DECK_GROUND_ABUT_M into the deck; 1 all along
-    between two joints. (Another copy of the same deck, or a twin carriageway's beside it, does not go on.) Pure."""
+    between two joints. (Another copy of the same deck, or a twin carriageway's beside it, does not go on.) boxes: the
+    others' (_line_boxes) when the caller has them: only those that near the point are measured. Pure."""
     fade = DECK_GROUND_ABUT_M if fade is None else fade
     joint = DECK_GROUND_JOINT_M if joint is None else joint
     s = np.asarray(s, np.float64)
@@ -8773,7 +8800,9 @@ def deck_ground_abut_taper(line, s, others, fade=None, joint=None):
                             (line[-1], (line[-1] - line[k1]) / seg[k1], length - s)):
         probe = end + out_dir * (joint + 2.0)
         free = True
-        for o in others:
+        # (SLACK 1 mm: past any rounding of a distance)
+        for o in others if boxes is None else [others[i] for i in np.flatnonzero(
+                _boxes_meet(boxes, probe - joint - 1e-3, probe + joint + 1e-3)).tolist()]:
             o = np.asarray(o, np.float64)[:, :2]
             if len(o) < 2:
                 continue
@@ -9262,6 +9291,82 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
                                  np.ascontiguousarray(ABD, f64), delta)
 
 
+class _DeckPack(tuple):
+    """_Planner._pack_of's arrays; reach: each deck's box out to where it changes nothing (made at its first use)."""
+    reach = None
+
+
+def _deck_reach(ln, half, r):
+    """[min e, min n, max e, max n] past which a corrected deck (line ln (k, 2), stations r (m, 6)) changes nothing: the box
+    of its line from the station before the first with a weight to the one after the last (a viaduct of 2 km corrected
+    over one pier stretch was measured at every point under all of it), out to its feet, the
+    blend and the end. A point whose nearest place on the line is a bend of turn t lies up to 1 / cos t times as far off
+    as its distance across it says (deckground.rs' project), so the feet are taken that much further out, and a line
+    with a sharp bend (60 degrees) keeps its whole box. Pure."""
+    if not len(ln):
+        return np.inf, np.inf, -np.inf, -np.inf
+    o = float(half) + max(0.0, float(r[:, 3:5].max()) if len(r) else 0.0) + DECK_GROUND_BLEND_M
+    end = DECK_GROUND_END_M + 1.0
+    lo, hi = ln.min(0) - (o + end), ln.max(0) + (o + end)
+    on = np.flatnonzero(r[:, 5] > 0.0)
+    if len(r) < 2 or len(ln) < 2:
+        return *lo, *hi
+    if not len(on):
+        return np.inf, np.inf, -np.inf, -np.inf
+    d = np.diff(ln, axis=0)
+    sl = np.sqrt((d * d).sum(1))
+    if not float(sl.min()) > 1e-6:      # (a repeated point: at an end, project takes no point as past that end)
+        return *lo, *hi
+    u = d / sl[:, None]
+    c = float((u[1:] * u[:-1]).sum(1).min()) if len(u) > 1 else 1.0
+    if not c > 0.5:
+        return *lo, *hi
+    s = np.r_[0.0, np.cumsum(sl)]
+    # (the first and last stations' own weights hold on to the line's ends)
+    s0 = float(r[on[0] - 1, 0]) - 0.01 if on[0] > 0 else 0.0
+    s1 = float(r[on[-1] + 1, 0]) + 0.01 if on[-1] < len(r) - 1 else float(s[-1])
+    a = min(max(int(np.searchsorted(s, s0, "right")) - 1, 0), len(s) - 2)
+    b = min(int(np.searchsorted(s, s1, "left")), len(s) - 1)
+    # (the ends' points on the line, the whole vertices between them)
+    q = np.concatenate([[_at_arc(ln, s, a, s0)], ln[a + 1:b], [_at_arc(ln, s, max(b - 1, 0), s1)]])
+    o = o / c + end
+    return *np.maximum(lo, q.min(0) - o), *np.minimum(hi, q.max(0) + o)
+
+
+def _at_arc(ln, s, k, at):
+    """The point at arc at of line ln's segment k (s: its vertices' arcs), held to the segment."""
+    w = s[k + 1] - s[k]
+    t = min(max((at - s[k]) / w, 0.0), 1.0) if w > 0.0 else 0.0
+    return ln[k] + t * (ln[k + 1] - ln[k])
+
+
+def _decks_reaching(pack, e, n):
+    """pack's (off, xy, half, soff, rows) of only the decks whose box meets the points' (e, n), in their order, or None
+    without any: earthfast's deck_ground_apply passes over the others anyway, but it builds each deck's table first,
+    and a tunnel's portals ask point by point (each point rebuilt every deck of central Yokohama, 2026-12-23)."""
+    _box, off, xy, half, soff, rows = pack
+    if len(half) < 2 or not len(e):
+        return pack[1:]
+    e0, e1, n0, n1 = float(np.min(e)), float(np.max(e)), float(np.min(n)), float(np.max(n))
+    if not (math.isfinite(e0 + e1) and math.isfinite(n0 + n1)):
+        return pack[1:]
+    bx = getattr(pack, "reach", None)
+    if bx is None:
+        bx = np.array([_deck_reach(xy[off[i]:off[i + 1]], float(half[i]), rows[soff[i]:soff[i + 1]])
+                       for i in range(len(half))], np.float64).reshape(-1, 4)
+        if isinstance(pack, _DeckPack):
+            pack.reach = bx
+    at = np.flatnonzero((bx[:, 0] <= e1) & (bx[:, 2] >= e0) & (bx[:, 1] <= n1) & (bx[:, 3] >= n0)).tolist()
+    if not at:
+        return None
+    if len(at) == len(half):
+        return pack[1:]
+    return (np.r_[0, np.cumsum([off[i + 1] - off[i] for i in at])].astype(np.int64),
+            np.ascontiguousarray(np.concatenate([xy[off[i]:off[i + 1]] for i in at]), np.float64), half[at],
+            np.r_[0, np.cumsum([soff[i + 1] - soff[i] for i in at])].astype(np.int64),
+            np.ascontiguousarray(np.concatenate([rows[soff[i]:soff[i + 1]] for i in at]), np.float64))
+
+
 def _line_boxes(lines):
     """(n, 4): each line's (k >= 1, 2+) [min e, min n, max e, max n]."""
     if not lines:
@@ -9269,6 +9374,24 @@ def _line_boxes(lines):
     pts = np.concatenate([np.asarray(ln, np.float64)[:, :2] for ln in lines])
     st = np.r_[0, np.cumsum([len(ln) for ln in lines])[:-1]]
     return np.concatenate([np.minimum.reduceat(pts, st, axis=0), np.maximum.reduceat(pts, st, axis=0)], axis=1)
+
+
+HOLD_STRIDE = 16        # _boxes_hold: every so many points asked first
+
+
+def _boxes_hold(boxes, e, n, r):
+    """(k,) bool: which boxes (k, 4), r m wider all round, hold at least one of the points (e, n) (m,). A few of the
+    points first: most boxes hold one of those (not every point against every box). Pure."""
+    def holds(b, e, n):
+        return ((e[None, :] >= b[:, :1] - r) & (e[None, :] <= b[:, 2:3] + r) & (n[None, :] >= b[:, 1:2] - r)
+                & (n[None, :] <= b[:, 3:4] + r)).any(axis=1)
+    if len(e) < 4 * HOLD_STRIDE:
+        return holds(boxes, e, n)
+    out = holds(boxes, e[::HOLD_STRIDE], n[::HOLD_STRIDE])
+    left = np.flatnonzero(~out)
+    if len(left):
+        out[left] = holds(boxes[left], e, n)
+    return out
 
 
 def _boxes_meet(boxes, lo, hi):
