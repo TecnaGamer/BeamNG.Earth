@@ -219,6 +219,7 @@ mod bc1fast;
 mod l0roads;
 mod groundphoto;
 mod genground;
+mod bakepack;
 mod ggshapes;
 mod ggshade;
 mod layerfold;
@@ -6770,6 +6771,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bc7_encode_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
+    bakepack::register(m)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_chain_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_portal_cover, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
