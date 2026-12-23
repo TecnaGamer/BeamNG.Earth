@@ -8282,7 +8282,7 @@ def _built_segments(roads):
             continue
         a.append(xy[:-1])
         b.append(xy[1:])
-        hw.append(np.full(len(xy) - 1, spec.width / 2 + STRIP_PAVED_MARGIN_M))
+        hw.append(np.full(len(xy) - 1, float(spec.width) / 2 + STRIP_PAVED_MARGIN_M))  # (a width can be np.float32)
     if not a:
         return None
     return np.ascontiguousarray(np.vstack(a)), np.ascontiguousarray(np.vstack(b)), np.ascontiguousarray(np.concatenate(hw))
