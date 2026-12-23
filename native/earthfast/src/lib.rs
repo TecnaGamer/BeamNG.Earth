@@ -142,6 +142,7 @@ mod farsel;
 mod dirtsteps;
 mod drivefeat;
 mod dirtnoise;
+mod driveinputs;
 mod racedig;
 mod racejoin;
 mod railmesh;
@@ -7925,6 +7926,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     roadsysbind::register(m)?;
     tunnelrec::register(m)?;
     // 599: unalign::collider_unalign (colliders off the axis-aligned lattice, cdae.COLLIDER_UNALIGN_M)
+    driveinputs::register(m)?;
     unalign::register(m)?;
     // 604 (603 and 605 kept for other branches): cip (architecture v2's compact per-cell inputs: the lossless cell
     // codec of named arrays and blobs; cip_encode_cell, cip_cell_info, cip_decode; server/cip.py, tools/build_cip.py)
