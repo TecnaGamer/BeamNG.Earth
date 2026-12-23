@@ -74,17 +74,21 @@ def _fake_view(tmp_path, monkeypatch, body="import time\ntime.sleep(0.1)\n"):
 
 
 def test_build_seconds_are_read_before_py_spy_finish(tmp_path, monkeypatch):
-    import time
-    _fake_view(tmp_path, monkeypatch)
+    calls = []
+
+    class Timing(list):
+        def append(self, v):
+            calls.append("time")
+            super().append(v)
+
     monkeypatch.setattr(ep, "start", lambda pid, raw: object())
-    monkeypatch.setattr(ep, "finish", lambda spy, raw: (time.sleep(0.4) or None))
-    monkeypatch.setattr(ep, "write_summary", lambda *a, **k: "profile")
-    logs, res = [], {"seconds": {}, "timed_out": []}
-    t = time.time()
-    assert ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", str(tmp_path), _profile_namespace(tmp_path),
-                         logs.append, res) is None
-    assert time.time() - t >= 0.4, "the test waited for the profile finish"
-    assert res["seconds"]["after"] < 0.35, res
+    monkeypatch.setattr(ep, "finish", lambda spy, raw: calls.append("finish") or None)
+    timing = Timing()
+    rc, _line, timed, spy_err = ee.run_watched(
+        [sys.executable, "-c", "print('ok')"], str(tmp_path / "view.log"), dict(os.environ), str(tmp_path),
+        None, None, str(tmp_path / "profile.raw"), timing=timing)
+    assert rc == 0 and not timed and spy_err is None and timing
+    assert calls == ["time", "finish"], "the build time is taken before py-spy's finish is called"
 
 
 def test_a_py_spy_failure_during_build_is_noted_not_fatal(tmp_path, monkeypatch):
