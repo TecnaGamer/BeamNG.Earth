@@ -133,6 +133,8 @@ class Kernel(unittest.TestCase):
         short = roadsurf3._gore_arms(be[1:], 1.0)       # (an arm without its other one: the others still in pairs)
         self.assertEqual(len(short), len(be) - 2)
         self.assertTrue(np.allclose(short, arms[2:]))
+        tip = [np.array([[5.0, 0.0], [4.6, y]]) for y in (0.45, -0.45)]
+        self.assertEqual(len(roadsurf3._gore_arms(tip + be, 1.0)), len(be), "narrower than the stripe: left out")
         for one, two in zip(arms[::2], arms[1::2]):
             both = np.concatenate([one, two])[:, :2]
             line = [xy for name, xy, *_ in got_be["lines"] if name == "channel"]

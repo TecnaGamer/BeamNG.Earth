@@ -863,8 +863,8 @@ def _gore_arms(stripes, w):
         apex, a, b = np.asarray(one[0]), np.asarray(one[-1]), np.asarray(two[-1])
         ahead = 0.5 * (a + b) - apex
         long_ = float(dnp.hypot(*ahead))
-        if long_ < 1e-6:
-            continue
+        if long_ < 1e-6 or float(dnp.hypot(*(a - b)[:2])) < w:
+            continue            # (the tip, narrower than the stripe: a blot, as in markings.gores)
         out += markings.gore_chevron(*(np.r_[p[:2], 0.0] for p in (a, apex, b)), ahead / long_, w)
     return out
 
