@@ -33,7 +33,7 @@ OUTER_BEZIER_N = 8      # points of a corner radius
 OUTER_REACH_M = 16.0    # m a corner radius's control point is at most from the curb's end
 OUTER_MIN_RUN_M = 4.0   # a curb run shorter than this is dropped
 OUTER_NEAR_M = 60.0     # m round the ring the entry roads are looked for
-TEETH_COUNTRIES = ("US", "CA")          # where the yield line is a row of triangles
+TEETH_COUNTRIES = ("US", "CA", "BE")          # where the yield line is a row of triangles
 DOUBLE_COUNTRIES = ("GB", "IE")         # where it is two dashed lines (UK TSRGD diagram 1003: 0.45 m apart, 150 mm)
 DOUBLE_GAP_M = 0.45
 
@@ -239,7 +239,7 @@ def entry_marks(roads_list, signals, country, priority, crosswalks, left_hand=Fa
         return [], {}
     import markings
     if str(country or "").upper() in TEETH_COUNTRIES:
-        teeth, _gone = markings.give_way_lines(arms, crosswalks, left_hand)
+        teeth, _gone = markings.give_way_lines(arms, crosswalks, left_hand, markings.teeth_gap(country))
         return list(teeth), {}
     dashes, cuts = markings.wait_lines(arms, crosswalks, left_hand)
     if str(country or "").upper() in DOUBLE_COUNTRIES:

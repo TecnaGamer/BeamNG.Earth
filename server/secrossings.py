@@ -45,8 +45,9 @@ def wanted(country, de=False):
     """Whether a place's road tiles and road graph read the map's crossing, stop and give-way nodes (read): Sweden's
     always (its paint and signs are the map's), Germany's when its junction signs are on (de: the setting on and the
     junctions the tile decides, or the graph's window, reaching into Germany: designs.reads_here; the country code
-    alone is the nearest airport's). Nowhere else: no read, the guesses as before."""
-    return str(country or "").upper() == "SE" or bool(de)
+    alone is the nearest airport's). Belgium's always, for its priority signs: a stop sign is only ever the map's there
+    (furniture.GIVE_WAY_COUNTRIES). Nowhere else: no read, the guesses as before."""
+    return str(country or "").upper() in ("SE", "BE") or bool(de)
 
 
 def _marks(tags):

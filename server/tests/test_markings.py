@@ -307,6 +307,14 @@ class GiveWayLineTest(unittest.TestCase):
         self.assertTrue(np.allclose(np.diff(sorted(t[:, 0].mean() for t in teeth)), 1.0), "0.50 m apart")
         self.assertTrue((pts[:, 2] == 3.0).all())
 
+    def test_belgiums_points_are_070_apart(self):
+        # (ministerieel besluit of 11 October 1976, art. 18.2: 0.70 m high, a 0.50 m base, the points 0.70 m apart)
+        self.assertEqual(markings.teeth_gap("SE"), markings.M14_GAP)
+        teeth, _ = markings.give_way_lines([self.arm()], [], gap=markings.teeth_gap("BE"))
+        self.assertEqual(len(teeth), 5)
+        self.assertTrue(np.allclose(np.diff(sorted(t[2, 0] for t in teeth)), 0.70))
+        self.assertAlmostEqual(np.ptp(teeth[0][:2, 0]), 0.5, 6)
+
     def test_left_hand_and_one_way(self):
         self.assertTrue((np.concatenate(markings.give_way_lines([self.arm()], [], True)[0])[:, 0] > 0).all())
         self.assertEqual(len(markings.give_way_lines([self.arm(oneway=True)], [])[0]), 7, "the whole width")

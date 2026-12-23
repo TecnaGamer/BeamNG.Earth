@@ -16229,6 +16229,14 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                                               country, left_hand)
             teeth = teeth + mteeth
             zebras = zebras + [(np.array([cw["a"], cw["b"]])[:, :2], cw["w"] / 2) for cw in mz]
+        if str(country or "").upper() == "BE":
+            # Belgium: triangles where a road gives way (a roundabout's entries below), in place of a drawn stop line
+            import furniture
+            import markings as _gw
+            m14, gone = _gw.give_way_lines(furniture.give_way_arms(roads, signals, country, priority, rings=False),
+                                           crosswalks, left_hand, _gw.teeth_gap(country))
+            teeth = teeth + m14
+            crosswalks = [cw for j, cw in enumerate(crosswalks) if j not in gone]
         # every other country: a give-way line across each roundabout entry (roundabouts.entry_marks)
         import roundabouts as _rb
         rb_marks, rb_cuts = _rb.entry_marks(roads, signals, country, priority, crosswalks, left_hand)

@@ -260,7 +260,10 @@ _SE_RANK = {"trunk": 4, "primary": 3, "secondary": 2, "tertiary": 1, "unclassifi
 # where the map has one. Norway: trafikkreglene §7 (vikeplikt for kjørende fra høyre; skilt 202 where a road joins a
 # main road), a stop sign (206) only where the view is poor (GitHub #1064: Harstad's minor junctions had STOP signs,
 # two back to back on one island); Finland's, Denmark's and Iceland's road traffic acts the same.
-GIVE_WAY_COUNTRIES = {"SE", "NO", "FI", "DK", "IS", "AX", "FO"}
+# Belgium the same: priority to the right (koninklijk besluit of 1 December 1975, art. 12.3.1), B1 where drivers must
+# give way, and B5 (stop) "may only be placed" where the view is so limited that they could not without stopping
+# (ministerieel besluit of 11 October 1976, art. 8.1 and 8.3)
+GIVE_WAY_COUNTRIES = {"SE", "NO", "FI", "DK", "IS", "AX", "FO", "BE"}
 YELLOW_B1_COUNTRIES = {"SE", "FI", "AX"}       # (their give-way triangle is yellow inside: G_B1; Norway's white)
 JUNCTION_SNAP_M = 1.0       # road ends this close are one junction
 ARM_JOIN_M = 3.0            # m: a road end alone this close to a junction of others belongs to it (_arms)
@@ -568,16 +571,16 @@ def signal_spot(c, u, right, wide, half, lines, group=G_SIGNAL, base_z=0.0, grou
     return _off_carriageways(c, u, right, wide + 2.5, half + 1.0, lines, group, base_z, ground, clearance, yaw)
 
 
-def give_way_arms(roads, signals=None, country=None, priority=None, stops=False):
+def give_way_arms(roads, signals=None, country=None, priority=None, stops=False, rings=True):
     """[(fid, spec, centreline from the junction, half the widest arm's width)] of the paved arms that give way
     (junction_controls), for their line on the road (markings.give_way_lines); stops: instead the arms that stop,
-    with what there as a fifth item (markings.stop_lines)."""
+    with what there as a fifth item (markings.stop_lines); rings: a roundabout's entries too."""
     import islands
     ring, lines, out = islands.ring_fids(roads), {fid: pts for fid, _, pts, _ in roads}, []
     junctions = _arms(roads)
     link_ok = _link_check(junctions, signals)
     for k, arms in junctions.items():
-        if len(arms) >= 3:
+        if len(arms) >= 3 and (rings or sum(1 for a in arms if a[0] in ring) < 2):
             wide = max(a[1].width for a in arms) / 2
             for a, what in junction_controls(arms, k, link_ok if stops else None, ring, signals, country, priority):
                 if a[1].kind != "paved" or (what != G_YIELD) != stops:
@@ -613,7 +616,7 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
     designs.decide's decisions of the tile's junctions (made once for the signs and the paint, roads.build_tile); a
     junction of three arms or more it has not is decided here."""
     x0, y0, x1, y1 = box
-    sweden = str(country or "").upper() in GIVE_WAY_COUNTRIES      # (the Nordic rules: GIVE_WAY_COUNTRIES)
+    sweden = str(country or "").upper() in GIVE_WAY_COUNTRIES      # (the rules of Sweden and the others there)
     yellow_b1 = str(country or "").upper() in YELLOW_B1_COUNTRIES   # (Sweden's and Finland's yellow give-way sign)
     rows = []
     junctions = _arms(roads)
