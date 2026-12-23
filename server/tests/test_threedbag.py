@@ -115,6 +115,7 @@ class PlacesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             rec, = T.Source(d, Up()).square((484, 1948))
         self.assertEqual((rec["roof_shape"], rec["height"], rec["year"]), ("gabled", 11.5, 1890))
+        self.assertAlmostEqual(rec["roof_height"], 4.5)
         self.assertEqual((asked[0].netloc, asked[0].path), ("api.3dbag.nl", "/latest/wfs"))
         self.assertIn(asked[0].netloc, netfetch.POLICIES)
         self.assertFalse([c for c in T.PROPS if c.startswith("b3_h_")])
