@@ -16372,9 +16372,13 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         if skin_own(*tri[:2].mean(0)[:2]):
             chunks.append(mark_poly(tri))
     gore_look = {"m": "line_white", "tl": EDGE_LINE["tl"], "p": CENTRE["p"]}
-    for kind_, gw, gl in markings.gores(roads):     # ramp gores: channelizing lines and stripes (MUTCD 3B.08 / 3B.25)
+    for kind_, gw, gl in markings.gores(roads, line_country):     # ramp gores: channelizing lines and stripes (MUTCD 3B.08 / 3B.25)
         if kind_ == "fill":
             continue                                # (painted into the ground: surface.photo_roads)
+        if kind_ == "arm":
+            if skin_own(*gl[:, :2].mean(0)):
+                chunks.append(mark_poly(gl[:, :2]))
+            continue
         if kind_ == "stripe":
             mid = 0.5 * (gl[0] + gl[-1])
             if skin_own(mid[0], mid[1]):
