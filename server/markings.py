@@ -474,6 +474,18 @@ def give_way_lines(arms, crosswalks, left_hand=False, gap=M14_GAP):
     return teeth, gone
 
 
+def belgian_lines(giving, stopping, crosswalks, left_hand=False):
+    """(triangles, crosswalks) of Belgium's junctions: giving, the arms that give way (furniture.give_way_arms), get the
+    triangles; crosswalks without the stop lines on any arm but stopping's (its stops: a mapped B5, traffic lights; None:
+    not known, only giving's go). A stop line is where drivers must stop (MB 11 October 1976 art. 18.1), and the
+    crosswalks' own (junctions.find) stand before every one, also where nobody has a sign."""
+    teeth, gone = give_way_lines(giving, crosswalks, left_hand, teeth_gap("BE"))
+    if stopping is not None:
+        stays = give_way_lines([a[:4] for a in stopping], crosswalks, left_hand)[1]
+        gone |= {j for j, cw in enumerate(crosswalks) if cw.get("stop") and j not in stays}
+    return teeth, [cw for j, cw in enumerate(crosswalks) if j not in gone]
+
+
 # M20 at 7.5 m long, a road above 60 km/h (TSFS 2010:171 5 kap. 4 §; VGU 2024 figure 12.2.1.5.3-2, whose dimensions give
 # its tail 2.4 m straight, 0.30 m wide and 1.05 m off the tip's line, and a head 1.5 m wide, 2.0 m long; its arc, R 7.5,
 # as three straights): m along from the tail, m to the left, the tip at (7.5, 0)
