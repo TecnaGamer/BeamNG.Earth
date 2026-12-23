@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- **Reduced the chance that buildings in Belgium and western Germany wait for Dutch roof data.** Between about Bruges,
+  Liège and the Ruhr every new area asked the Dutch roof source (3DBAG) for buildings it does not have, and could wait up to
+  10 seconds for the answer. Only places in or right beside the Netherlands ask now.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

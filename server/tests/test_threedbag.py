@@ -82,6 +82,18 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(T.squares_over(52.37, 4.88, 52.375, 4.89))
         self.assertEqual(T.squares_over(48.15, 11.46, 48.16, 11.47), [], "Munich: no request")
 
+    def test_the_neighbours_in_the_box_are_not_asked(self):
+        for name, lat, lon in (("Brussels", 50.85, 4.35), ("Boutersem", 50.828, 4.821), ("Ghent", 51.05, 3.72),
+                               ("Antwerp", 51.18, 4.40), ("Liege", 50.75, 5.57), ("Dusseldorf", 51.23, 6.78),
+                               ("Essen", 51.45, 7.01)):
+            self.assertEqual(T.squares_over(lat, lon, lat + 0.003, lon + 0.004), [], name)
+        for name, lat, lon in (("Vaals", 50.771, 6.018), ("Maastricht", 50.85, 5.69), ("Sluis", 51.308, 3.386),
+                               ("Terneuzen", 51.335, 3.828), ("Baarle-Nassau", 51.446, 4.929), ("Venlo", 51.37, 6.17),
+                               ("Enschede", 52.22, 6.90), ("Bad Nieuweschans", 53.18, 7.21), ("Den Burg", 53.055, 4.80),
+                               ("Schiermonnikoog", 53.48, 6.16), ("The Hague", 52.08, 4.31), ("Eijsden", 50.775, 5.71)):
+            self.assertTrue(T.squares_over(lat, lon, lat + 0.003, lon + 0.004), name)
+        self.assertTrue(T.squares_over(50.79, 5.55, 50.80, 5.72), "a tile over a cell's edge")
+
     def test_rd_round_trip(self):
         lat, lon = T.rd_to_wgs(X0, Y0)
         x, y = T.wgs_to_rd(lat, lon)
