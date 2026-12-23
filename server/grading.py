@@ -8402,8 +8402,9 @@ def _lane_segments(pack, px, py):
 def _mitres(a, b, za, zb, rid, links, trench):
     """(links, mitre (k, 4), goes_on (k, 2)) of the segments. mitre: the unit direction the road runs at each one's start,
     then at its end: across it, where the road bends into the next segment, lies the line that parts the two (half way
-    between their directions); at a road's end the segment's own. A plan whose end one other plan's end meets, no third,
-    goes on as that one, whatever the turn: goes_on is that plan's segment at the start and at the end (-1: none), and
+    between their directions); at a road's end the segment's own. A plan whose end one other plan's end meets, no third
+    road's line there, goes on as that one where it leads on from it, turning less than a right angle (two that leave a deck's end side by
+    side fork there): goes_on is that plan's segment at the start and at the end (-1: none), and
     links counts it as a segment before or after."""
     d = b - a
     d = d / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
@@ -8420,8 +8421,16 @@ def _mitres(a, b, za, zb, rid, links, trench):
         k = np.flatnonzero(n == 2)
         first = (np.cumsum(n) - n)[k]
         p, q = order[first], order[first + 1]
-        meet = (np.abs(z[p] - z[q]) <= CONT_JOIN_M) & (seg[p] != seg[q])
+        way = np.where(end[p] == end[q], -1.0, 1.0) * (d[seg[p]] * d[seg[q]]).sum(1)
+        meet = (np.abs(z[p] - z[q]) <= CONT_JOIN_M) & (seg[p] != seg[q]) & (way > 0.0)
         p, q = p[meet], q[meet]
+        if len(p):                          # (a road running through the point: a crossroads, not one road)
+            at, g = _lane_pairs(xy[p, 0], xy[p, 1], a, b, np.full(len(a), LANE_LINE_M))
+            u, w = b[g] - a[g], xy[p[at]] - a[g]
+            f = np.clip((w * u).sum(1) / np.maximum((u * u).sum(1), 1e-12), 0.0, 1.0)
+            on_it = (dnp.hypot(*(w - f[:, None] * u).T) <= LANE_LINE_M) & (g != seg[p[at]]) & (g != seg[q[at]])
+            alone = np.bincount(at[on_it], minlength=len(p)) == 0
+            p, q = p[alone], q[alone]
         goes_on[seg[p], end[p]], goes_on[seg[q], end[q]] = seg[q], seg[p]
         np.bitwise_or.at(links, seg[p], 1 << end[p])
         np.bitwise_or.at(links, seg[q], 1 << end[q])
