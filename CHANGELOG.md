@@ -2,6 +2,10 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+- Mapped paved driveways no longer get road-lane wear or dirt-edge overlays that can extend onto the street.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

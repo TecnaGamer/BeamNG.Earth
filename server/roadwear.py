@@ -245,12 +245,13 @@ def tile_chunks(roads, seen, box, tier, exclude=None, aisles=(), skip=(), leaves
         pts.append(p[:, :3])
         off.append(off[-1] + len(p))
         hw = float(spec.width) / 2
-        wear = spec.kind == "paved" and fid not in skip and len(p) >= 2
+        feats, i = (seen[fid][0], seen[fid][1]) if fid in seen else (None, 0)
+        driveway = feats is not None and roadsmod.is_driveway(feats, i, spec)
+        wear = spec.kind == "paved" and fid not in skip and not driveway and len(p) >= 2
         drive, lanes, doff = 2 * hw, 1, 0.0
         if wear:
             drive, lanes = roadsmod.lane_layout(spec)
             doff = roadsmod.driving_offset(spec)
-        feats, i = (seen[fid][0], seen[fid][1]) if fid in seen else (None, 0)
         rows.append((hw, float(drive), float(doff), float(lanes), float(bool(spec.oneway)),
                      float(CLASS_CODE.get(spec.cls, 7)), float(spec.surf == "concrete"), float(bool(spec.urban)),
                      _condition(feats, i), float(_seed(fid)), float(wear), float(fid in aisles), hw + CUT_MARGIN,

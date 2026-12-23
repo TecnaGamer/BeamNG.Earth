@@ -3,6 +3,7 @@ other carriageways, the same pieces in two tiles that share a road, and the road
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -60,6 +61,13 @@ class RoadWearTest(unittest.TestCase):
         self.assertEqual(plan(rd, tier=0), [])
         dirt = [("a", spec()._replace(kind="dirt"), line(-500, 128, 800, 128), 0.0)]
         self.assertEqual(plan(dirt), [])
+
+    def test_mapped_driveway_has_no_lane_wear(self):
+        driveway = [("drive", spec(cls="service", width=3.2, lanes=1, urban=True), line(128, -100, 128, 356), 0.0)]
+        tagged = SimpleNamespace(attrs={"osm_service": ["driveway"]}, rules={})
+        ordinary = SimpleNamespace(attrs={"osm_service": ["alley"]}, rules={})
+        self.assertEqual(roadwear.tile_chunks(driveway, {"drive": (tagged, 0)}, BOX, 2), [])
+        self.assertTrue(roadwear.tile_chunks(driveway, {"drive": (ordinary, 0)}, BOX, 2))
 
     def test_basic_tier_is_polish_and_joints_only(self):
         rd = [("a", spec(lanes=2), line(-500, 128, 800, 128), 0.0),
