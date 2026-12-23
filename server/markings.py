@@ -8,10 +8,10 @@ style(country, lon) -> a Style; roads.extras draws the lines with it. Pure.
 """
 from collections import namedtuple
 
-import numpy as np
+import numpy as np  # noqa: F401  (used by markrules.rs)
 
 import fast
-import dnp
+import dnp  # noqa: F401  (used by markrules.rs)
 
 # colour: the centre line's material; widths in m; patterns (dash, gap) in m. centre_rural / centre_urban: the centre
 # line of a two-way road (None: solid); lane_* the lines between lanes of one direction; edge: the edge line's width;
@@ -100,44 +100,44 @@ YELLOW_CENTRE = {"MX", "GT", "BZ", "HN", "SV", "NI", "CR", "PA", "CU", "DO", "HT
                  "EC", "PE", "BO", "CL", "AR", "UY", "PY", "BR", "GY", "SR", "NO", "FI", "KR", "CN", "TW", "TH"}
 
 
+_mk_api = None
+_mk_ctx = None
+
+
+def _mk_native():
+    global _mk_api, _mk_ctx
+    import sys
+    fast.require(703, "road marking rules")
+    if getattr(fast._ef, "MARK_RULES_ABI", None) != 1:
+        raise RuntimeError("Rebuild earthfast for road marking rules")
+    _mk_ctx = sys.modules[__name__]
+    _mk_api = fast._ef
+    return _mk_api
+
+
 def style(country=None, lon=None):
     """The marking Style of a country (ISO 3166-1 alpha-2); unknown: by longitude (the Americas yellow, else white)."""
-    c = str(country or "").upper()
-    if c in STYLES:
-        return STYLES[c]
-    if c in YELLOW_CENTRE:
-        return _YELLOW
-    if not c and lon is not None and -170.0 <= float(lon) <= -30.0:
-        return _US
-    return _WHITE
+    return (_mk_api or _mk_native()).mk_style(_mk_ctx, country, lon)
 
 
 def dashes(pts, pattern, phase=0.0):
     """The dashes of a broken line along pts (k, 3): [(m, 3) arrays], pattern (dash, gap) m, its cycle starting phase
     m before pts[0] (earthfast.dash_pieces)."""
-    pts = np.ascontiguousarray(np.asarray(pts, np.float64)[:, :3] if np.shape(pts)[1] >= 3 else
-                               np.c_[np.asarray(pts, np.float64)[:, :2], np.zeros(len(pts))])
-    if len(pts) < 2:
-        return []
-    fast.require(93, "dash_pieces")
-    P, starts = fast._ef.dash_pieces(pts, float(pattern[0]), float(pattern[1]), float(phase))
-    return [P[a:b] for a, b in zip(starts[:-1], starts[1:]) if b - a >= 2]
+    return (_mk_api or _mk_native()).mk_dashes(_mk_ctx, pts, pattern, phase)
 
 
 def _count(v):
-    import roadlanes
-    return roadlanes.count(v, 0)
+    return (_mk_api or _mk_native()).mk_count(_mk_ctx, v)
 
 
 def _vals(v):
-    return [p.strip() for p in str(v).split("|")] if v not in (None, "") else None
+    return (_mk_api or _mk_native()).mk_vals(_mk_ctx, v)
 
 
 def _no_change(a, b):
     """change:lanes values of two neighbouring lanes (a left of b, in their travel direction): is crossing between
     them not allowed? (only_left / not_right on a, only_right / not_left on b, or no)"""
-    a, b = (a or "yes"), (b or "yes")
-    return a in ("no", "not_right", "only_left") or b in ("no", "not_left", "only_right")
+    return (_mk_api or _mk_native()).mk_no_change(_mk_ctx, a, b)
 
 
 _BUS_LANE = {"designated", "yes"}
@@ -146,16 +146,12 @@ _BUS_LANE = {"designated", "yes"}
 def _bus_flags(osm, n, *keys):
     """Which of n lanes (left to right in their travel direction) are bus lanes, from the first of keys whose value
     has n entries (bus:lanes / psv:lanes, designated or yes), else None."""
-    for key in keys:
-        vals = _vals(osm.get(key))
-        if vals is not None and len(vals) == n:
-            return [v.lower() in _BUS_LANE for v in vals]
-    return None
+    return (_mk_api or _mk_native()).mk_bus_flags(_mk_ctx, osm, n, keys)
 
 
 def _bus_boundary(flags, a, b):
     """"bus" (a solid line, but Sweden's M6) where a bus lane meets a general lane (the two flags differ), else False."""
-    return "bus" if flags is not None and bool(flags[a]) != bool(flags[b]) else False
+    return (_mk_api or _mk_native()).mk_bus_boundary(_mk_ctx, flags, a, b)
 
 
 def lane_plan(osm, two_way, drive, lanes, left_hand=False):
@@ -165,69 +161,7 @@ def lane_plan(osm, two_way, drive, lanes, left_hand=False):
     direction). solid: for "lane" True / False; for "centre" None (broken), "double", "solid_right" / "solid_left" (the
     side that may not pass); for "twltl" the through lanes' side (+1 left, -1 right). Without lane tags: None
     (roads.extras' own count). Pure."""
-    osm = {k: v for k, v in (osm or {}).items() if v not in (None, "")}
-    if not osm:
-        return None
-    if not two_way:
-        n = lanes
-        ch = _vals(osm.get("change:lanes"))
-        bus = _bus_flags(osm, n, "bus:lanes", "psv:lanes")
-        lw = drive / max(n, 1)
-        out = []
-        for k in range(1, n):
-            solid = (ch is not None and len(ch) == n and _no_change(ch[k - 1], ch[k])
-                     or _bus_boundary(bus, k - 1, k))
-            # lanes left to right in travel: lane k's left edge at -drive/2 + k * lw from the right? (offsets are left
-            # positive: the leftmost lane starts at +drive/2)
-            out.append((drive / 2 - k * lw, "lane", solid))
-        return out
-    import roadlanes
-    # the mapped total first (OpenStreetMap's lanes), then the road's count, then lanes:forward + backward + both_ways
-    # where the road's is under two (a narrow road's 1 + 1: its width alone gives one lane; a 2 + 1 road's "lanes" 3)
-    f, b = roadlanes.count(osm.get("lanes:forward")), roadlanes.count(osm.get("lanes:backward"))
-    total = roadlanes.count(osm.get("lanes")) or (lanes if (lanes or 0) >= 2 else None) or \
-        (f + b + (roadlanes.count(osm.get("lanes:both_ways"), 0) or 0) if f and b else None)
-    if not total or total < 2:
-        return None
-    fwd, bwd, both = roadlanes.directions(total, osm)
-    n = fwd + bwd + both
-    lw = drive / max(n, 1)
-    # right-hand traffic: the backward lanes on the left of the way's direction (offsets positive), then the turn lane,
-    # then the forward lanes; left-hand traffic the other way round
-    left_n, right_n = (bwd, fwd) if not left_hand else (fwd, bwd)
-    out = []
-    edge = drive / 2
-    back, fore = ("backward", "forward") if not left_hand else ("forward", "backward")
-    ch_l = _vals(osm.get("change:lanes:" + back))
-    ch_r = _vals(osm.get("change:lanes:" + fore))
-    bus_l = _bus_flags(osm, left_n, "bus:lanes:" + back, "psv:lanes:" + back, "bus:lanes", "psv:lanes")
-    bus_r = _bus_flags(osm, right_n, "bus:lanes:" + fore, "psv:lanes:" + fore, "bus:lanes", "psv:lanes")
-    # the left-side lanes (travel against the way in right-hand traffic: their left to right is the way's right to left)
-    for k in range(1, left_n):
-        off = edge - k * lw
-        solid = (ch_l is not None and len(ch_l) == left_n and _no_change(ch_l[left_n - k - 1], ch_l[left_n - k])
-                 or _bus_boundary(bus_l, left_n - k - 1, left_n - k))
-        out.append((off, "lane", solid))
-    c_left = edge - left_n * lw
-    no_pass = osm.get("overtaking") == "no"
-    pass_f = osm.get("overtaking:forward", osm.get("overtaking"))
-    pass_b = osm.get("overtaking:backward", osm.get("overtaking"))
-    if both:
-        out.append((c_left, "twltl", 1))                # (how: the through lanes' side, +1 left)
-        out.append((c_left - both * lw, "twltl", -1))
-    else:
-        # the centre: solid where nobody may pass, solid on one side where one direction may not (the forward side is
-        # the right of the line in right-hand traffic)
-        out.append((c_left, "centre", ("double" if no_pass or (pass_f == "no" and pass_b == "no") else
-                                       "solid_right" if pass_f == "no" else "solid_left" if pass_b == "no" else
-                                       None)))
-    c_right = c_left - both * lw
-    for k in range(1, right_n):
-        off = c_right - k * lw
-        solid = (ch_r is not None and len(ch_r) == right_n and _no_change(ch_r[k - 1], ch_r[k])
-                 or _bus_boundary(bus_r, k - 1, k))
-        out.append((off, "lane", solid))
-    return out
+    return (_mk_api or _mk_native()).mk_lane_plan(_mk_ctx, osm, two_way, drive, lanes, left_hand)
 
 
 GORE_MAJOR = {"motorway", "trunk"}
@@ -239,23 +173,11 @@ GORE_CHANNEL_W = 0.20                   # the channelizing line (wide: 8 in)
 
 
 def _nearest(poly, p):
-    a, b = poly[:-1, :2], poly[1:, :2]
-    ab = b - a
-    L2 = np.maximum((ab * ab).sum(1), 1e-12)
-    t = np.clip(((p[:2] - a) * ab).sum(1) / L2, 0, 1)
-    q = a + t[:, None] * ab
-    d = dnp.hypot(*(q - p[:2]).T)
-    k = int(np.argmin(d))
-    return q[k], float(d[k])
+    return (_mk_api or _mk_native()).mk_nearest(_mk_ctx, poly, p)
 
 
 def _resample(pts, step):
-    seg = dnp.hypot(*np.diff(pts[:, :2], axis=0).T)
-    s = np.r_[0.0, np.cumsum(seg)]
-    if s[-1] < step:
-        return pts.copy(), s
-    t = np.arange(0.0, s[-1], step)
-    return np.stack([dnp.interp(t, s, pts[:, c]) for c in range(3)], 1), t
+    return (_mk_api or _mk_native()).mk_resample(_mk_ctx, pts, step)
 
 
 def gores(roads_):
@@ -264,76 +186,7 @@ def gores(roads_):
     every GORE_STEP_M where the gap is GORE_MIN_M .. GORE_MAX_M), "channel" (the ramp's edge along it, wide) and "fill"
     (width: half widths per point of the wedge's middle line: it is paved) and "channel" (the ramp's edge along it, wide). roads_:
     build_tile's (fid, spec, centreline (k, 3), lon). Pure."""
-    majors = [(fid, sp, np.asarray(p, np.float64)) for fid, sp, p, _ in roads_
-              if sp.cls in GORE_MAJOR and sp.oneway and not getattr(sp, "link", False) and len(p) >= 2]
-    out = []
-    if not majors:
-        return out
-    for fid, sp, p, _ in roads_:
-        if not getattr(sp, "link", False) or not sp.oneway or len(p) < 2:
-            continue
-        p = np.asarray(p, np.float64)
-        for end in (0, -1):
-            e = p[end]
-            hit = None
-            sample, _station = _resample(p if end == 0 else p[::-1], 1.0)
-            look = sample[min(30, len(sample) - 1)]
-            for mf, ms, mp in majors:
-                if mf == fid:
-                    continue
-                _, d = _nearest(mp, e)
-                # A placement-aware slip lane starts outside the reference
-                # line. Choose the through continuation, not a section ending
-                # at the fork or the opposite carriageway across the median.
-                dz = abs(float(mp[np.argmin(dnp.norm(mp[:, :2] - e[:2], axis=1)), 2] - e[2]))
-                score = d + _nearest(mp, look)[1]
-                if d <= ms.width / 2 + 1.5 and dz < 2. and (hit is None or score < hit[2]):
-                    hit = (ms, mp, score)
-            if hit is None:
-                continue
-            ms, mp, _ = hit
-            import roads
-            # Gores meet the painted driving edges; shoulders remain outside
-            # the channelizing lines and must not swallow the painted wedge.
-            mw = roads.lane_layout(ms)[0]
-            rw = roads.lane_layout(sp)[0]
-            q, s = _resample(p if end == 0 else p[::-1], 1.0)
-            q = q[s <= GORE_REACH_M]
-            gaps, sides = [], []
-            for x in q:
-                m, d = _nearest(mp, x)
-                gaps.append(d - mw / 2 - rw / 2)
-                sides.append((x[:2] - m) / max(d, 1e-9))
-            gaps = np.asarray(gaps)
-            inside = np.flatnonzero((gaps >= GORE_MIN_M) & (gaps <= GORE_MAX_M))
-            if len(inside) < 3:
-                continue
-            k0 = int(inside[0])
-            k1 = k0
-            while k1 + 1 < len(q) and GORE_MIN_M <= gaps[k1 + 1] <= GORE_MAX_M:
-                k1 += 1
-            eL = np.array([np.r_[q[k][:2] - sides[k] * rw / 2, q[k][2]] for k in range(k0, k1 + 1)])
-            out.append(("channel", GORE_CHANNEL_W, eL))
-            # the wedge itself, paved (surface.photo_roads / paint_roads): its middle line and half width per point
-            mids = np.array([np.r_[q[k][:2] - sides[k] * (rw / 2 + gaps[k] / 2), q[k][2]]
-                             for k in range(max(k0 - 3, 0), k1 + 1)])
-            out.append(("fill", np.array([gaps[k] / 2 + 0.5 for k in range(max(k0 - 3, 0), k1 + 1)]), mids))
-            # chevrons (MUTCD 3B.25): a V across the wedge, its point toward the traffic coming at it: at an exit
-            # (the ramp starts at the shared end) toward that end, at an entrance away from it
-            exit_ = (end == 0) == (getattr(sp, "dir", 0) >= 0)
-            up = -1.0 if exit_ else 1.0
-            for k in range(k0, k1 + 1, int(GORE_STEP_M)):
-                a = np.r_[q[k][:2] - sides[k] * rw / 2, q[k][2]]
-                m, _ = _nearest(mp, q[k])
-                b = np.r_[m + sides[k] * mw / 2, q[k][2]]
-                kk = min(k + 1, len(q) - 1)
-                t = q[kk][:2] - q[max(kk - 1, 0)][:2]
-                t = t / max(float(dnp.hypot(*t)), 1e-9)
-                apex = 0.5 * (a + b)
-                apex[:2] += up * t * float(dnp.hypot(*(a - b)[:2])) / 2      # (45 degrees each arm)
-                out.append(("stripe", GORE_W, np.stack([a, apex])))
-                out.append(("stripe", GORE_W, np.stack([apex, b])))
-    return out
+    return (_mk_api or _mk_native()).mk_gores(_mk_ctx, roads_)
 
 
 # Sweden's give-way line M14: "ska utföras där märke B1, väjningsplikt, är uppsatt", triangles 0.70 m high on a base of
@@ -355,26 +208,13 @@ Z341_W, Z341_DASH, Z341_GAP = 0.50, 0.50, 0.25
 def _way_in(line, s, at, spec, left_hand):
     """(point on the centreline, unit vector of the way in, unit vector to its kerb, (lo, hi) m along that from the
     centreline of the half of the road coming in) at m along an arm's centreline line (s: its stations)."""
-    c = np.array([dnp.interp(at, s, line[:, k]) for k in range(3)])
-    q = np.array([dnp.interp(at + 1.0, s, line[:, k]) for k in range(2)])
-    t = (c[:2] - q) / max(float(dnp.hypot(*(c[:2] - q))), 1e-6)
-    n = np.array([t[1], -t[0]]) * (-1.0 if left_hand else 1.0)
-    half = spec.width / 2
-    return c, t, n, ((0.3 - half, half - 0.3) if spec.oneway else (0.2, half - 0.3))
+    return (_mk_api or _mk_native()).mk_way_in(_mk_ctx, line, s, at, spec, left_hand)
 
 
 def _past_crossing(along, st, crosswalks, spec, at, gap, room):
     """at moved past the crosswalks on an arm (along, st: its points and stations up to M14_LOOK_M) that have less than
     room m between them and the line, to gap m past them."""
-    start = at
-    for cw in crosswalks:
-        if cw.get("stop"):
-            continue
-        d = dnp.hypot(*(along[:, :2] - 0.5 * (cw["a"][:2] + cw["b"][:2])).T)
-        i = int(np.argmin(d))
-        if d[i] < spec.width / 2 + 1.0 and float(st[i]) - cw["w"] / 2 - start < room:
-            at = max(at, float(st[i]) + cw["w"] / 2 + gap)
-    return at
+    return (_mk_api or _mk_native()).mk_past_crossing(_mk_ctx, along, st, crosswalks, spec, at, gap, room)
 
 
 def stop_lines(arms, crosswalks, mapped=None, left_hand=False, w=M13_W):
@@ -383,32 +223,7 @@ def stop_lines(arms, crosswalks, mapped=None, left_hand=False, w=M13_W):
     coming in, where the map has it (mapped: (n, 2), secrossings.nodes) or else at least 1.0 m from the crossing road's
     edge (VGU 2024 12.2.1.4.1), and at signals before any crossing. The road's lines end at it. w: the line's width
     (Germany's Haltlinie: Z294_W)."""
-    import furniture
-    out, cuts = [], {}
-    for fid, spec, line, wide, what in arms:
-        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line[:, :2], axis=0).T))]
-        if s[-1] < 1.0:
-            continue
-        st = np.arange(0.0, min(s[-1], M14_LOOK_M), 1.0)
-        along = np.stack([dnp.interp(st, s, line[:, k]) for k in range(3)], 1)
-        at = wide + M14_KERB_M
-        if mapped is not None and len(mapped):      # (within half the arm: further up it is the next junction's)
-            d = dnp.hypot(along[:, None, 0] - mapped[:, 0], along[:, None, 1] - mapped[:, 1])
-            on = d.min(0) < spec.width / 2
-            near = st[d[:, on].argmin(0)] if on.any() else st[:0]
-            near = near[near <= min(s[-1] / 2, wide + furniture.SIGNAL_NEAR_M)]
-            if len(near):
-                at = max(at, float(near.min()))
-        signal = what == furniture.G_SIGNAL
-        at = _past_crossing(along, st, crosswalks, spec, at, M13_SIGNAL_CROSSWALK_M if signal else M14_CROSSWALK_M,
-                            float("inf") if signal else CAR_ROOM_M)
-        if at + 2.0 > s[-1]:
-            continue                        # (a stub: nowhere to stop)
-        c, _, n, (lo, hi) = _way_in(line, s, at, spec, left_hand)
-        out.append({"a": np.r_[c[:2] + n * lo, c[2]], "b": np.r_[c[:2] + n * hi, c[2]], "w": w, "stop": True})
-        u = (along[1, :2] - along[0, :2]) if len(along) > 1 else line[1, :2] - line[0, :2]
-        cuts.setdefault(fid, []).append((line[0, :2].copy(), u / max(float(dnp.hypot(*u)), 1e-6), at))
-    return out, cuts
+    return (_mk_api or _mk_native()).mk_stop_lines(_mk_ctx, arms, crosswalks, mapped, left_hand, w)
 
 
 def wait_lines(arms, crosswalks, left_hand=False):
@@ -417,55 +232,14 @@ def wait_lines(arms, crosswalks, left_hand=False):
     roundabout's entries): where stop_lines stands a line (at least 1.0 m from the crossing road's edge, past a
     crosswalk with no room for a car before it; a stub none), across the half coming in, whole 0.50 m dashes 0.25 m
     apart (markings.dashes) in the middle of it, each Z341_W wide. The road's lines end at it, as at a stop line."""
-    import furniture
-    lines, cuts = stop_lines([(fid, spec, line, wide, furniture.G_STOP) for fid, spec, line, wide in arms], crosswalks,
-                             None, left_hand, Z341_W)
-    pitch = Z341_DASH + Z341_GAP
-    out = []
-    for ln in lines:
-        a, b = np.asarray(ln["a"], np.float64), np.asarray(ln["b"], np.float64)
-        d = b - a
-        span = float(dnp.hypot(*d[:2]))
-        count = int((span + Z341_GAP) // pitch)
-        if count < 1:
-            continue
-        n = d / span                                        # (across the lane: d's z is 0)
-        t = np.array([-n[1], n[0], 0.0]) * Z341_W / 2      # (along the road: the Breitstrich's half width)
-        spare = (span - (count * pitch - Z341_GAP)) / 2
-        for p in dashes(np.stack([a + n * spare, b - n * spare]), (Z341_DASH, Z341_GAP)):
-            out.append(np.stack([p[0] + t, p[-1] + t, p[-1] - t, p[0] - t]))
-    return out, cuts
+    return (_mk_api or _mk_native()).mk_wait_lines(_mk_ctx, arms, crosswalks, left_hand)
 
 
 def give_way_lines(arms, crosswalks, left_hand=False):
     """(triangles [(3, 3) array], indices of the crosswalks rows that go) of arms [(fid, spec, centreline from the
     junction, half the crossing road's width)] (furniture.give_way_arms): across the lanes coming in, points to the
     drivers; past a crosswalk on the arm, and in place of its stop line (M13 is for B2 and signals: 4 kap. 1, 3 §§)."""
-    teeth, gone = [], set()
-    pitch = M14_BASE + M14_GAP
-    for _, spec, line, wide in arms:
-        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line[:, :2], axis=0).T))]
-        if s[-1] < 1.0:
-            continue
-        st = np.arange(0.0, min(s[-1], M14_LOOK_M), 1.0)
-        along = np.stack([dnp.interp(st, s, line[:, k]) for k in range(3)], 1)
-        at = wide + M14_KERB_M
-        for j, cw in enumerate(crosswalks):
-            d = dnp.hypot(*(along[:, :2] - 0.5 * (cw["a"][:2] + cw["b"][:2])).T)
-            i = int(np.argmin(d))
-            if cw.get("stop") and d[i] < spec.width / 2 + 1.0:
-                gone.add(j)
-                at = max(at, float(st[i]))
-        at = _past_crossing(along, st, crosswalks, spec, at, M14_CROSSWALK_M, CAR_ROOM_M)
-        if at + M14_H + 2.0 > s[-1]:
-            continue                        # (a stub: nowhere to stop)
-        c, t, n, (lo, hi) = _way_in(line, s, at, spec, left_hand)
-        count = int((hi - lo + M14_GAP) // pitch)
-        for k in range(count):
-            mid = c[:2] + n * ((lo + hi) / 2 + (k - (count - 1) / 2) * pitch)
-            tri = [mid + n * M14_BASE / 2, mid - n * M14_BASE / 2, mid - t * M14_H]
-            teeth.append(np.c_[np.array(tri), np.full(3, c[2])])
-    return teeth, gone
+    return (_mk_api or _mk_native()).mk_give_way_lines(_mk_ctx, arms, crosswalks, left_hand)
 
 
 # M20 at 7.5 m long, a road above 60 km/h (TSFS 2010:171 5 kap. 4 §; VGU 2024 figure 12.2.1.5.3-2, whose dimensions give
@@ -479,13 +253,7 @@ M20_LANE_M = 0.6            # m to the left of the tip's line the arrow's middle
 def m20(tip, t):
     """Polygons [(k, 3)] of an M20 arrow with its tip at tip (x, y) on the lane's middle, travel direction t, turning
     right (the lane on the right goes on: VGU's figure 12.2.1.5.3-1)."""
-    tip, t = np.asarray(tip, np.float64)[:2], np.asarray(t, np.float64)[:2]
-    n = np.array([-t[1], t[0]])
-    place = lambda pts: np.c_[np.array([tip + t * (x - 7.5) + n * (y - M20_LANE_M) for x, y in pts]), np.zeros(len(pts))]   # noqa: E731
-    w = 0.15
-    quads = [((a[0], a[1] + w), (b[0], b[1] + w), (b[0], b[1] - w), (a[0], a[1] - w))
-             for a, b in zip(M20_SHAFT, M20_SHAFT[1:])]
-    return [place(q) for q in quads] + [place(M20_HEAD)]
+    return (_mk_api or _mk_native()).mk_m20(_mk_ctx, tip, t)
 
 
 # Turn arrows (MUTCD 3B.20: two per turn lane, near the start of the full lane and before the stop line) from
@@ -498,90 +266,20 @@ ARROW_AT_M = (12.0, 45.0)           # m before the lane's end (the stop line, th
 
 
 def _arrow_kind(token):
-    vals = set(str(token).split(";"))
-    if "through" in vals:
-        return "through"
-    if vals & {"left", "slight_left", "sharp_left"}:
-        return "left"
-    if vals & {"right", "slight_right", "sharp_right"}:
-        return "right"
-    return None
+    return (_mk_api or _mk_native()).mk_arrow_kind(_mk_ctx, token)
 
 
 def _point_back(line, d):
     """(point (3,), unit direction (2,) of travel) d m before the end of line (k, 3), or None (shorter)."""
-    seg = dnp.hypot(*np.diff(line[:, :2], axis=0).T)
-    s = np.r_[0.0, np.cumsum(seg)]
-    at = s[-1] - d
-    if at < 2.0:
-        return None
-    j = int(np.clip(np.searchsorted(s, at) - 1, 0, len(seg) - 1))
-    f = (at - s[j]) / max(seg[j], 1e-9)
-    p = line[j] + f * (line[j + 1] - line[j])
-    t = (line[j + 1, :2] - line[j, :2]) / max(seg[j], 1e-9)
-    return p, t
+    return (_mk_api or _mk_native()).mk_point_back(_mk_ctx, line, d)
 
 
 def arrows(osm, pts, two_way, drive, lanes, left_hand=False):
     """[(centre (3,), travel direction (2,), "left" | "right" | "through")] of the turn arrows of a road (pts its
     centreline (k, 3)) from its turn:lanes tags (osm); none without a turn lane. Pure."""
-    osm = osm or {}
-    import roads as roadsmod
-    out = []
-    plan = []          # (turn:lanes value, the lanes' offsets left to right in their travel, travel along the way?)
-    if not two_way:
-        v = osm.get("turn:lanes")
-        if v:
-            n = len(str(v).split("|"))
-            lw = drive / max(n, 1)
-            plan.append((v, [drive / 2 - (k + 0.5) * lw for k in range(n)], True))
-    else:
-        fw, bw = osm.get("turn:lanes:forward"), osm.get("turn:lanes:backward")
-        nf = len(str(fw).split("|")) if fw else None
-        nb = len(str(bw).split("|")) if bw else None
-        f_ = nf or _count(osm.get("lanes:forward")) or max(1, lanes // 2)
-        b_ = nb or _count(osm.get("lanes:backward")) or max(1, lanes - f_)
-        both = _count(osm.get("lanes:both_ways")) or 0
-        lw = drive / max(f_ + b_ + both, 1)
-        if not left_hand:
-            c_left = drive / 2 - b_ * lw
-            c_right = c_left - both * lw
-            if fw:
-                plan.append((fw, [c_right - (k + 0.5) * lw for k in range(f_)], True))
-            if bw:
-                plan.append((bw, [c_left + (k + 0.5) * lw for k in range(b_)], False))
-        else:
-            if fw:
-                plan.append((fw, [drive / 2 - (k + 0.5) * lw for k in range(f_)], True))
-            if bw:
-                plan.append((bw, [-drive / 2 + (k + 0.5) * lw for k in range(b_)], False))
-    for value, offs, along in plan:
-        toks = str(value).split("|")
-        kinds = [_arrow_kind(t) for t in toks]
-        if len(toks) != len(offs) or not any(k in ("left", "right") for k in kinds):
-            continue
-        for kind_, off in zip(kinds, offs):
-            if kind_ is None:
-                continue
-            line = roadsmod.offset_polyline(pts, off) if along else roadsmod.offset_polyline(pts, off)[::-1].copy()
-            for d in ARROW_AT_M:
-                got = _point_back(line, d)
-                if got is not None:
-                    out.append((got[0], got[1], kind_))
-    return out
+    return (_mk_api or _mk_native()).mk_arrows(_mk_ctx, osm, pts, two_way, drive, lanes, left_hand)
 
 
 def arrow_quad(centre, t, kind_):
     """(corners (4, 3), uvs (4, 2)) of an arrow's quad: tip ahead (travel direction t)."""
-    L, W = ARROW_CELL_M
-    n = np.array([-t[1], t[0]])
-    c = np.asarray(centre, np.float64)
-    fwd, side = np.r_[t * L / 2, 0.0], np.r_[n * W / 2, 0.0]
-    corners = np.stack([c + fwd + side, c + fwd - side, c - fwd - side, c - fwd + side])
-    u0, v0 = ARROW_CELLS[kind_]
-    # (the shape's V runs up from the sheet's bottom: the cell's top (1 - v0) at the arrow's tip. Read from the top
-    # down, every arrow showed the bottom row upside down: blank in the old sheet, game 0.40's "EXIT" for the
-    # straight ones, Baltimore 2026-10-29)
-    top, bottom = 1.0 - v0, 1.0 - v0 - 0.25
-    uv = np.array([[u0, top], [u0 + 0.25, top], [u0 + 0.25, bottom], [u0, bottom]])
-    return corners, uv
+    return (_mk_api or _mk_native()).mk_arrow_quad(_mk_ctx, centre, t, kind_)
