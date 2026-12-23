@@ -5,7 +5,7 @@ import weakref
 
 import mapcells
 
-_POOLS = {}                 # map_only -> the pool its reads run on (_neighbours)
+_POOL = None                # the pool the neighbours' reads run on (_neighbours)
 _POOL_LOCK = threading.Lock()
 
 
@@ -27,16 +27,13 @@ def neighbours_hook(md, key, joins=None):
     layer is of another (one held from before the run's builds changed) faults the reader."""
     keys = _neighbour_keys(key)
     names = [str(k) for k in keys]
-    # per mode (the build's roads, where the 3D solve put them in plan, or the map's own to the solve: roads.map_only,
-    # MapData._planned): its lock and, per key, a weak reference to its roads layer, None (none there) or _UNREAD. A
-    # lock each: the build's read of a neighbour waits for the 3D blocks under it, whose solve reads the map's own
-    by_mode = {False: (threading.Lock(), [_UNREAD] * len(keys)), True: (threading.Lock(), [_UNREAD] * len(keys))}
+    # per key: a weak reference to its roads layer as the map has it (_neighbours), None (none there) or _UNREAD
+    lock, refs = threading.Lock(), [_UNREAD] * len(keys)
 
     def run(want=None):
         """The eight layers (None where a cell has none); want: only the cells with these names are read (the others
         None unless at hand already): a caller that needs a few of them (a road's home cell, the cells a road
         crosses) does not have the rest decoded, and theirs (2026-11-11: most of a cold first block's halo)."""
-        lock, refs = by_mode[_map_only()]
         with lock:
             got = [r() if r is not None and r is not _UNREAD else None for r in refs]
             # (a held stand-in past its time, or a layer marked short since STAND_IN_S, asked for, is read again:
@@ -61,30 +58,6 @@ def neighbours_hook(md, key, joins=None):
 
 
 _UNREAD = object()
-_NEAR = threading.local()
-
-
-class map_neighbours:
-    """In its with block this thread reads the cells round a cell (run, _neighbours) as the map has them (roads.map_only),
-    whatever it reads its own cell as: a reader of a cell's decks asks the neighbours only for the lines its pairing and
-    flow read, which the 3D solve's plan moves by a metre or two at most, and not for the blocks under them."""
-
-    def __enter__(self):
-        self.was = getattr(_NEAR, "on", False)
-        _NEAR.on = True
-
-    def __exit__(self, *exc):
-        _NEAR.on = self.was
-
-
-def _map_only():
-    import roads
-    return bool(roads.in_map_only() or getattr(_NEAR, "on", False))
-
-
-def in_map_neighbours():
-    """Whether this thread is in map_neighbours (#804: the decks reader's own layer planned, its neighbours the map's own)."""
-    return getattr(_NEAR, "on", False)
 
 
 def _layer_stale(f):
@@ -99,24 +72,22 @@ def _neighbour_keys(key):
 
 
 def _neighbours(md, key, keys=None):
-    """The roads layers of the eight cells round key (or of keys), asked at once (one after another, cold, they held a
-    fresh place's first road tile ~7 s: 2026-10-27 A/B)."""
+    """The roads layers of the eight cells round key (or of keys) as the map has them (roads.map_only), whoever asks: what
+    is read of them is what the roads are (roads.map_layer), never where the 3D solve moved them, so no block under
+    them is solved for it (#819). Asked at once (one after another, cold, they held a fresh place's first road tile
+    ~7 s: 2026-10-27 A/B)."""
     import roads
     keys = _neighbour_keys(key) if keys is None else keys
-    # (the caller's view on the pool's threads: the solve reads the map's own, map_only. A pool each: the build's read
-    # of a cell waits for the 3D blocks under it, whose solve reads its cells' neighbours on the map's pool)
-    mine = _map_only()
+    global _POOL
     with _POOL_LOCK:
-        pool = _POOLS.get(mine)
-        if pool is None:
+        if _POOL is None:
             from runtimeprofiler import ThreadPoolExecutor
-            pool = _POOLS[mine] = ThreadPoolExecutor(8, thread_name_prefix="neighbour-cells" + ("-map" if mine else ""))
+            _POOL = ThreadPoolExecutor(8, thread_name_prefix="neighbour-cells")
+        pool = _POOL
 
     def read(k):
-        if mine:
-            with roads.map_only():
-                return md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
-        return md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+        with roads.map_only():
+            return md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
     futs = [pool.submit(read, k) for k in keys]
     import jobtrace
     if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: a plan window's wait for them named, not the bound future's f_read)

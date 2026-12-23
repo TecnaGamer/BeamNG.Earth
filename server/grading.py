@@ -4300,8 +4300,7 @@ class _Planner:
             revisit.replay(short)
             return got
         try:
-            import neighbours
-            with revisit.scope() as made, neighbours.map_neighbours():
+            with revisit.scope() as made:
                 out = self._cell_enu_calc(k, ground)
             with self.lock:
                 self.enu_cache[key] = out
@@ -4628,9 +4627,8 @@ class _Planner:
             f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
             if f is None or not len(f) or not _tubes_crossed(f):
                 return self._cell_enu(k, ground=False)
-        import neighbours
         import revisit
-        with revisit.scope() as made, neighbours.map_neighbours():
+        with revisit.scope() as made:
             c = self._cell_enu_calc(k, ground=False, feats=f)
         marks = revisit.marks_of(made)
         with self.lock:
@@ -7631,6 +7629,7 @@ def _planned_roads(store, md, key, feats):
         dig = hashlib.sha1(np.ascontiguousarray(out.lonlat).tobytes()).hexdigest()[:16]
         out.__dict__["_bnge_cell"] = (cell[0], cell[1], "%s plan:%s" % (cell[2], dig))
     out.__dict__["_bnge_neighbours"] = neighbours.neighbours_hook(md, key)
+    out.__dict__["_bnge_map"] = feats      # (what its roads are is read there: roads.map_layer)
     return out
 
 
