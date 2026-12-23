@@ -2,6 +2,13 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Mapped turning circles can use their mapped position and diameter, with kerbs on residential streets. Residential road edges can keep their kerb beside separately mapped footpaths when the lane data includes the per-side tags.
+- Australian suburban road kerbs follow rounded junctions and can appear on both sides even where a footpath is mapped on only one side.
+- A street can flare smoothly into a mapped turning circle. Driveways use crossings in the perimeter kerb and no longer create inferred junction signs.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

@@ -94,6 +94,17 @@ class SignNodeTest(unittest.TestCase):
 
 
 class LaneWayTest(unittest.TestCase):
+    def test_kerb_only_ways_are_retained_for_the_rebuilt_dataset(self):
+        for key in lt.KERB_KEYS:
+            with self.subTest(key=key):
+                tags = {"highway": "residential", key: "flush", "name": "Example Street"}
+                self.assertEqual(lt.lane_way(tags), {"highway": "residential", key: "flush"})
+
+    def test_sidewalk_only_ways_are_retained_for_the_rebuilt_dataset(self):
+        for key in lt.SIDEWALK_KEYS:
+            tags = {"highway": "residential", key: "separate", "name": "Example Street"}
+            self.assertEqual(lt.lane_way(tags), {"highway": "residential", key: "separate"})
+
     def test_lane_way_is_its_tags(self):
         t = {"highway": "primary", "turn:lanes": "left|through", "lanes": "2", "name": "X"}
         self.assertEqual(lt.lane_way(t), {"turn:lanes": "left|through", "highway": "primary", "lanes": "2"})
