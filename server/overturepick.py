@@ -18,10 +18,12 @@ No state is shared between processes except LAST_FILE, a hint replaced whole (os
 value in it is a release a game session ran with its whole index kept, and it is read only when the network gives no
 answer. Stdlib only at import (the launcher imports it; netfetch is imported in the pick's own thread).
 """
+from functools import cache
 import gzip
 import json
 import os
 import re
+import sys
 import threading
 import time
 
@@ -96,26 +98,27 @@ def read_bundle(path, release):
     return got if isinstance(got, dict) else {}
 
 
+@cache
+def _native():
+    # Keep import, the shared release grammar and worker environment reads stdlib-only.
+    if "fast" in sys.modules:
+        import fast
+        fast.require(703, "Overture session selection")
+    import earthfast
+    if getattr(earthfast, "VERSION", 0) < 703 or getattr(earthfast, "OVERTURE_SESSION_ABI", None) != 1:
+        raise RuntimeError("Overture session selection needs OVERTURE_SESSION_ABI 1, rebuild with python3 tools/build_native.py")
+    return earthfast
+
+
 def parse_switch(body):
     """The switch file's dict from its bytes, or None (past SWITCH_MAX_BYTES, not JSON, not an object)."""
-    if not isinstance(body, (bytes, bytearray, str)) or len(body) > SWITCH_MAX_BYTES:
-        return None
-    try:
-        doc = json.loads(body)
-    except (ValueError, RecursionError):
-        return None
-    return doc if isinstance(doc, dict) else None
+    return _native().overture_switch_parse(body, SWITCH_MAX_BYTES)
 
 
 def read_switch_file(path):
     """The switch file's copy on disk as a dict, or None (missing, past SWITCH_MAX_BYTES, unreadable): no more than
     one byte past the limit is read."""
-    try:
-        with open(path, "rb") as fh:
-            body = fh.read(SWITCH_MAX_BYTES + 1)
-    except OSError:
-        return None
-    return parse_switch(body)
+    return _native().overture_switch_read(path, SWITCH_MAX_BYTES)
 
 
 def radar_clouds(doc):
@@ -135,46 +138,14 @@ def keep_switch(path, doc):
     """The switch file's copy on disk (cdn.switch reads it while fresh), written whole under a writer-unique name; not
     written (the copy before kept) when its form here is past SWITCH_MAX_BYTES (read_switch_file would refuse it: a
     number or an escape can grow when written again)."""
-    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-    try:
-        body = json.dumps(doc).encode("utf-8")
-    except (TypeError, ValueError, RecursionError):
-        return
-    if len(body) > SWITCH_MAX_BYTES:
-        return
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(tmp, "wb") as fh:
-            fh.write(body)
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+    _native().overture_publish(path, doc, SWITCH_MAX_BYTES)
 
 
 def _switch_doc(get, cache_dir):
     """The switch file: the copy on disk when fresh (cdn.switch keeps it), else from the net (and kept on disk), else
     the copy whatever its age; None when unknown."""
     path = os.path.join(cache_dir, "cdn", "cdn.json") if cache_dir else None
-    if path:
-        try:
-            fresh = time.time() - os.path.getmtime(path) < SWITCH_TTL_S
-        except OSError:
-            fresh = False
-        doc = read_switch_file(path) if fresh else None
-        if doc is not None:
-            return doc
-    try:
-        doc = get_switch(get)       # (past SWITCH_MAX_BYTES: None, neither parsed nor kept)
-        if doc is not None:
-            if path:            # (kept for the server's own cdn.switch: no second fetch at its start)
-                keep_switch(path, doc)
-            return doc
-    except Exception:
-        pass
-    return read_switch_file(path) if path else None
+    return _native().overture_switch(sys.modules[__name__], get, path, time.time() if path else 0, SWITCH_TTL_S)
 
 
 class Unreachable(Exception):
@@ -187,23 +158,13 @@ def check_stac(release, get):
     Raises Unreachable when there is no answer. get(url) -> body bytes, raising the netfetch errors."""
     import netfetch
     try:
-        root = json.loads(get(f"{STAC_ROOT}/catalog.json"))
-        listed = {str(ln.get("href")) for ln in root.get("links", ()) if isinstance(ln, dict) and ln.get("rel") == "child"}
-        if f"{STAC_ROOT}/{release}/catalog.json" not in listed and f"./{release}/catalog.json" not in listed:
-            return False, "not listed in Overture's STAC catalogue"
-        cat = json.loads(get(f"{STAC_ROOT}/{release}/catalog.json"))
-        if not isinstance(cat, dict) or cat.get("release:version") != release:
-            return False, "its STAC catalogue names another release"
-        schema = str(cat.get("schema:version"))
+        return _native().overture_check(release, get, STAC_ROOT, SUPPORTED_SCHEMAS)
     except netfetch.NotFound as e:
         return False, f"not found ({e})"
     except (netfetch.FetchError, OSError) as e:
         raise Unreachable(f"{type(e).__name__}: {e}") from e
     except (ValueError, AttributeError, TypeError) as e:     # (a captive portal's page: no answer, not a no)
         raise Unreachable(f"STAC catalogue unreadable ({type(e).__name__})") from e
-    if schema not in SUPPORTED_SCHEMAS:
-        return False, f"schema {schema} (this build reads {', '.join(SUPPORTED_SCHEMAS)})"
-    return True, schema
 
 
 def decide_online(get, cache_dir):
@@ -211,41 +172,14 @@ def decide_online(get, cache_dir):
     doc = _switch_doc(get, cache_dir)
     if doc is None:
         raise Unreachable("no switch file")
-    on = doc.get("overture")
-    rel = on.get("release") if isinstance(on, dict) else None
-    if rel is None:
-        return RELEASE, "the switch names none"
-    if not valid(rel):
-        return RELEASE, f"the switch's {rel!r} is not a release id"
-    if rel == RELEASE:
-        return RELEASE, "the switch names the build's own"
-    ok, why = check_stac(rel, get)
-    if not ok:
-        forget(cache_dir, rel)
-        return RELEASE, f"the switch's {rel} not taken: {why}"
-    return rel, f"the switch's, schema {why}"
+    return _native().overture_online(sys.modules[__name__], doc, get, cache_dir)
 
 
 def fallback(cache_dir):
     """(release, why) without the network: the last session's release (LAST_FILE) when newer than RELEASE, of a
     supported schema and with its whole STAC index kept here; else RELEASE."""
-    if not cache_dir:
-        return RELEASE, "no answer in time; the build's own"
-    try:
-        with open(os.path.join(cache_dir, "cdn", LAST_FILE), encoding="utf-8") as fh:
-            last = json.load(fh)
-    except (OSError, ValueError):
-        return RELEASE, "no answer in time and no earlier session's release; the build's own"
-    rel = last.get("release") if isinstance(last, dict) else None
-    if not valid(rel) or rel == RELEASE or order(rel) < order(RELEASE):
-        return RELEASE, "no answer in time; the build's own"
-    if os.path.exists(_rejected_path(cache_dir, rel)):
-        return RELEASE, f"no answer in time; the last session's {rel} was said no to"
-    if str(last.get("schema")) not in SUPPORTED_SCHEMAS:
-        return RELEASE, f"no answer in time; the last session's {rel} is of another schema"
-    if not read_bundle(local_bundle_path(cache_dir, rel), rel):
-        return RELEASE, f"no answer in time; the last session's {rel} has no STAC index here"
-    return rel, "no answer in time; the last session's (its STAC index kept here)"
+    last = os.path.join(cache_dir, "cdn", LAST_FILE) if cache_dir else None
+    return _native().overture_fallback(sys.modules[__name__], cache_dir, last)
 
 
 REJECTED = "overture_rejected"      # <cache>/cdn/<this>/<release>: an answer said no to it (forget)
@@ -262,13 +196,7 @@ def forget(cache_dir, release):
     server's session note, another start's acceptance) can bring the release back as a fallback."""
     if not cache_dir or not valid(release):
         return
-    path = _rejected_path(cache_dir, release)
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8"):
-            pass
-    except OSError:
-        pass
+    _native().overture_reject(_rejected_path(cache_dir, release))
 
 
 def _net_get(offline):
@@ -324,24 +252,12 @@ class Pick:
         self._disk_thread.start()
 
     def _ready(self, thread, out):
-        if thread is not None:
-            thread.join(max(0.0, self.deadline - self.clock()))
-        if out and out[0][0] is not None and out[0][1] <= self.deadline:
-            return out[0][0]
-        return None
+        return _native().overture_ready(thread, out, self.clock, self.deadline)
 
     def release(self):
         with self._lock:
             if self._chosen is None:
-                if self._given:
-                    self._chosen, self.why = self._given, f"{RELEASE_ENV} set"
-                else:
-                    got = self._ready(self._thread, self._online)
-                    if got is None:
-                        got = self._ready(self._disk_thread, self._disk)
-                        if got is not None:
-                            got = (got[0], got[1] + (f" ({self._error})" if self._error else ""))
-                    self._chosen, self.why = got or (RELEASE, "nothing ready in time; the build's own")
+                self._chosen, self.why = _native().overture_select(self, RELEASE, RELEASE_ENV)
             return self._chosen
 
 
@@ -361,16 +277,5 @@ def write_last(cache_dir, release, schema):
     if not valid(release):
         return False
     path = os.path.join(cache_dir, "cdn", LAST_FILE)
-    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"release": release, "schema": schema, "time": time.time()}, fh)
-        os.replace(tmp, path)
-        return True
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        return False
+    doc = {"release": release, "schema": schema, "time": time.time()}
+    return _native().overture_publish(path, doc, None)

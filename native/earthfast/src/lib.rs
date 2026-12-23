@@ -44,6 +44,7 @@ mod pyin;   // (species.rs' validated-input layer: the only reader of its caller
 mod devctx;
 mod reach;
 mod devraster;
+mod cog;
 mod roofs;
 mod onewayjoin;
 mod osmrows;
@@ -58,6 +59,7 @@ mod lanesections;
 mod s3url;
 mod netfetch;
 mod countrymap;
+mod mirrorpaths;
 mod carriageway_solver;
 mod carriageways;
 mod spaceclouds;
@@ -137,8 +139,10 @@ mod colormatch;
 mod finished_tile;
 mod farglobal;
 mod farlocal;
+mod farcover;
 mod farpvs;
 mod farsel;
+mod farhorizon;
 mod dirtsteps;
 mod drivefeat;
 mod dirtnoise;
@@ -161,6 +165,8 @@ mod roadlanes;
 mod propassembly;
 mod waytags;
 mod pmtiles;
+mod pmtiles_fetch;
+mod overturesession;
 mod airtraffic;
 mod radio;
 mod underdeck;
@@ -204,8 +210,10 @@ mod seawater;
 mod subpoly;
 mod railunder;
 mod railcrossings;
+mod featurebounds;
 mod railspans;
 mod osmml;
+mod buildingfilter;
 mod railxing;
 mod roadnet;
 mod structures;
@@ -6747,6 +6755,7 @@ fn exit_guard_counts() -> (isize, isize, isize) {
 fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(countrymap::country_codes, m)?)?;
     m.add_function(wrap_pyfunction!(countrymap::country_index, m)?)?;
+    mirrorpaths::register(m)?;
     m.add_function(wrap_pyfunction!(dirsigns::dirsign_place, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns::dirsign_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_set_fonts, m)?)?;
@@ -6887,6 +6896,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(chaingraph::deck_constraints, m)?)?;
     m.add_function(wrap_pyfunction!(building_walls, m)?)?;
     m.add_function(wrap_pyfunction!(float_predictor_f32, m)?)?;
+    cog::register(m)?;
     m.add_function(wrap_pyfunction!(segment_crossings, m)?)?;
     m.add_function(wrap_pyfunction!(under_decks, m)?)?;
     m.add_function(wrap_pyfunction!(road_through, m)?)?;
@@ -7161,9 +7171,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // railway stations' signs; PR #1106 / #1023, their 188)
     // 205: the night's 204s at once (roadtone::paint_cover_toned and dirsigns_face::dirsign_town_face, two branches)
     m.add_function(wrap_pyfunction!(pmtiles::pmt_tile_id, m)?)?;
+    pmtiles_fetch::register(m)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_header, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_find, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_layer, m)?)?;
+    overturesession::register(m)?;
     // 206: pmtiles (Overture's own PMTiles archives: header, directories, MVT decode, a cell's layer whole from its
     // tiles, server/pmtiles.py; 205 left to another branch)
     // 207: farglobal::far_normal_err and far_global_mesh's 11th value err_n (the far terrain's pixel-error LOD, the
@@ -7196,6 +7208,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // without the GIL; grade_points itself on the same pair arithmetic, without the GIL too; that branch's 211)
     // 217: planset::plan_merge trims the trimmed plans' banks / widens with their lines (tbank / twiden; a bank left
     // as long as the untrimmed line read the next plans' values in the pack); plan_trim_mouths gone (unused)
+    farpvs::prepare::register(m)?;
     m.add_function(wrap_pyfunction!(farpvs::far_pvs, m)?)?;
     m.add_function(wrap_pyfunction!(farpvs::far_pvs_tex_px, m)?)?;
     // 218: farpvs::far_pvs (the far field's potentially visible set: far tiles hidden behind terrain keep a small
@@ -7301,6 +7314,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(membudget::ram_burst_room_mb, m)?)?;
     // 637: the map cells of arrays of points (mapcells.cells_of / cell_of)
     m.add_function(wrap_pyfunction!(mapcells::mapcells_xy, m)?)?;
+    mapcells::register(m)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_cell, m)?)?;
         // 259: tunnel entrances (portal: portal_mesh, tunnel_cover_mesh, portal_style)
     m.add_function(wrap_pyfunction!(portal::portal_mesh, m)?)?;
@@ -7322,6 +7336,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     demtiles::register(m)?;
     follow::register(m)?;
     farlocal::register(m)?;
+    farcover::register(m)?;
     terrainready::register(m)?;
     provisional::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;
@@ -7420,6 +7435,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (HorizonGrid.radius), farpvs::far_pvs_tex_px (farpvs.Set.tex_px / hidden for many tiles, without the GIL);
     // far_global_select's view errors looked up in the caller's dict (not copied whole at every pose)
     farsel::register(m)?;
+    farhorizon::register(m)?;
     // (304 also) far_select_nodes and far_global_select return the selection's slack (the move under which it stays the
     // same: earthd's selection gate skips only selections that could not change)
     // 305: pmt_find_many / pmt_ranges (Mapterhorn's regional elevation archives read by range reads instead of its
@@ -7721,11 +7737,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railspans::rail_span_clip, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_hits, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_distance, m)?)?;
+    featurebounds::register(m)?;
     // 487: the full port's railways._span_underpasses / _clip / _underpass_masks / _underpass_distance (railspans: a
     // node window's parts over the road tunnels and cut to the window in one call)
     m.add_function(wrap_pyfunction!(structures::heights::structure_heights, m)?)?;
     // 488: road revamp RS step S2b part 1 (structures::heights::structure_heights: one joint height solve per
     // structure, BNE_DECK_STRUCT=shadow's JSON alone; given 485-489, past 487 so that a 487 module fails the start check)
+    buildingfilter::register(m)?;
     m.add_function(wrap_pyfunction!(osmml::osm_over_ml, m)?)?;
     // 489: OpenStreetMap over machine-learned building outlines (osmml::osm_over_ml: an ML outline where OSM maps a
     // cell's buildings, or overlapping an OSM one, left out; the user, 2026-11-18). 488 is another branch's
