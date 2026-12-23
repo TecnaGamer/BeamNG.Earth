@@ -11,6 +11,7 @@ mod mapcells;
 mod cliffsurface;
 mod cliffappearance;
 mod cliffphoto;
+mod lifetime;
 mod cliffplacement;
 mod clifffar;
 mod cliffstock;
@@ -6756,6 +6757,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(island_band_ring, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_island_bands, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::dsm_ground, m)?)?;
+    lifetime::register(m)?;
     m.add_function(wrap_pyfunction!(dsm::dem_ground, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::fill_holes, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::dedupe_polyline, m)?)?;
