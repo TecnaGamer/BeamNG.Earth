@@ -7557,33 +7557,47 @@ PLAN_KEPT_KEYS = ("_bnge_stamp", "_bnge_fallback", "_osm_built", "_rails_built",
                   "_lidar_rule")    # (what the decode set on a layer, kept on its moved copy: not memos made from it)
 
 
-def planned_roads(store, md, key, feats):
+def planned_roads(store, md, key, feats, at=None):
     """feats (cell key's roads layer, as the decode made it) as the build reads it: each road the 3D solve moves in
     plan (the blocks over the layer: grade3d.region.blended's moves of its "set" pieces) moved there, its line read
-    every roads.LINE_STEP_M where it moves (as its lines are where they taper, shift or move); feats itself where none moves. Kept on feats (one copy per layer object)."""
+    every roads.LINE_STEP_M where it moves (as its lines are where they taper, shift or move); feats itself where none moves. Kept on feats (one copy per layer object).
+    at (lon / lat (n, 2) points of its roads): the roads right at those points alone, for a reader of a few places
+    (MapData.roads_at): of the cell's blocks only those round the points are solved, so elsewhere a road may lie where
+    the map has it. Kept by the blocks read, never as the whole cell's."""
     memo = feats.__dict__.get("_bnge_planned")
-    if memo is not None and memo[0] is store:
-        return memo[1]
-    got = _planned_roads(store, md, key, feats)
-    feats.__dict__["_bnge_planned"] = (store, got)
-    return got
+    if memo is None or memo[0] is not store:
+        memo = feats.__dict__["_bnge_planned"] = (store, {})
+    if at is None and None in memo[1]:
+        return memo[1][None]
+    if not len(feats) or not len(feats.lonlat):
+        return feats
+    from grade3d import region as _region
+    key = mapcells.parse(str(key)) if not isinstance(key, mapcells.CellKey) else key
+    pl = store.planner_of_cell(key)
+    # (the blocks over the cell and CELL_PAD_M round it, as its heights' (region.cell_profiles): a long road's copy is
+    # moved where its cell's are, not along its whole length kilometres off)
+    lo, hi = _region.cell_box(pl, key)
+    need = _region.blocks_over(lo - _region.CELL_PAD_M, hi + _region.CELL_PAD_M)
+    if at is not None:
+        at = np.asarray(at, np.float64).reshape(-1, 2)
+        e, n, _ = pl.frame.geodetic_to_enu(at[:, 1], at[:, 0], 0.0)
+        near = set(_region.blocks_round(np.c_[np.asarray(e, np.float64), np.asarray(n, np.float64)]))
+        need = [b for b in need if b in near]
+    kept = None if at is None else tuple(need)
+    if kept not in memo[1]:
+        memo[1][kept] = _planned_roads(pl, md, key, feats, need)
+    return memo[1][kept]
 
 
-def _planned_roads(store, md, key, feats):
+def _planned_roads(pl, md, key, feats, need):
+    """planned_roads' layer: feats with its roads moved as the blocks need [(bx, by)] of planner pl move them."""
     import geodesy
     import hashlib
     import mapgeom
     import neighbours
     from grade3d import region as _region
-    if feats is None or not len(feats) or not len(feats.lonlat):
-        return feats
-    key = mapcells.parse(str(key)) if not isinstance(key, mapcells.CellKey) else key
-    pl = store.planner_of_cell(key)
     xy = feats.xy_in(pl.frame)
-    # (the blocks over the cell and CELL_PAD_M round it, as its heights' (region.cell_profiles): a long road's copy is
-    # moved where its cell's are, not along its whole length kilometres off)
-    lo, hi = _region.cell_box(pl, key)
-    got = {k: _region.block(pl, *k) for k in _region.blocks_over(lo - _region.CELL_PAD_M, hi + _region.CELL_PAD_M)}
+    got = {k: _region.block(pl, *k) for k in need}
     fids = {f for blk in got.values() for f, mode in blk.moves if mode == "set"}
     if not fids:
         return feats
