@@ -58,15 +58,15 @@ on disk at any age (stale-if-error), refreshed through switch() in the backgroun
 the packs were built from; the server's BNGE_DEM_CDN (a release, or "off") overrides it.
 """
 import logging
-import os
+import os  # noqa: F401  (host API for tilepacks.rs)
 import threading
-import time
+import time  # noqa: F401  (host API for tilepacks.rs)
 
-import aerialpacks as aerialpacksmod
-import imagery as imagerymod
-import netfetch
-from mtrelease import release_ok
-import overturepick
+import aerialpacks as aerialpacksmod  # noqa: F401  (host API for tilepacks.rs)
+import imagery as imagerymod  # noqa: F401  (host API for tilepacks.rs)
+import netfetch  # noqa: F401  (host API for tilepacks.rs)
+from mtrelease import release_ok  # noqa: F401  (host API for tilepacks.rs)
+import overturepick  # noqa: F401  (host API for tilepacks.rs)
 
 log = logging.getLogger("earthd.cdn")
 
@@ -83,41 +83,35 @@ BEFORE = "usgs"             # the chain position: ahead of this source (after th
 _refresh = {"lock": threading.Lock(), "backoff": netfetch.Backoff(SWITCH_TTL_S / 6, SWITCH_TTL_S)}
 
 
+_tp_api = None
+_tp_ctx = None
+
+
+def _tp_native():
+    global _tp_api, _tp_ctx
+    import fast
+    import sys
+    fast.require(703, "tile packs and dataset selection")
+    if getattr(fast._ef, "TILE_PACKS_ABI", None) != 1:
+        raise fast.NativeMissing("Rebuild earthfast for tile packs. " + fast.REBUILD)
+    _tp_ctx = sys.modules[__name__]
+    _tp_api = fast._ef
+    return _tp_api
+
+
+def _tp_switch_except(error, callback, *args):
+    # Host callbacks and context managers must see the active exception.
+    try:
+        raise error
+    except BaseException:
+        return callback(*args)
+
+
 def switch(fetcher, cache_dir):
     """The switch file's dict (from the net at most every SWITCH_TTL_S, else the copy on disk), {} when unknown.
     An older copy on disk is used when the net fails (stale-if-error: no build faulted, netfetch.stale_ok), and the net
     is asked again only after a backoff (the server's start reads the switch four times: one try, not four)."""
-    path = os.path.join(cache_dir, "cdn", "cdn.json")
-    try:
-        fresh = time.time() - os.path.getmtime(path) < SWITCH_TTL_S
-    except OSError:
-        fresh = False
-    doc = overturepick.read_switch_file(path) if fresh else None    # (past SWITCH_MAX_BYTES: not read)
-    if doc is not None:
-        return doc
-    old = overturepick.read_switch_file(path)
-    with netfetch.request_lock(_refresh["lock"]):
-        backoff = _refresh["backoff"]
-        if old is not None and not backoff.due(time.monotonic()):
-            return old
-        try:
-            # (no more than SWITCH_MAX_BYTES read, on the wire and decoded: netfetch.TooLarge)
-            with netfetch.stale_ok(old is not None):
-                doc = overturepick.get_switch(
-                    lambda url: fetcher.get(url, kind="demand", max_bytes=overturepick.SWITCH_MAX_BYTES).body)
-            if doc is None:
-                raise ValueError(f"not an object of at most {overturepick.SWITCH_MAX_BYTES} bytes")
-            overturepick.keep_switch(path, doc)     # (whole, a writer-unique name: the app's pick writes it too)
-            backoff.ok()
-            return doc
-        except netfetch.RequestCancelled:
-            raise
-        except Exception as e:          # (offline, not there yet: the copy on disk, else the original sources)
-            if old is not None:
-                netfetch.refresh_failed(log, backoff, time.monotonic(), "cdn: the switch file", e)
-                return old
-            log.info("cdn: no switch file (%s: %s): off", type(e).__name__, e)
-            return {}
+    return (_tp_api or _tp_native()).tp_switch(_tp_ctx, fetcher, cache_dir)
 
 
 _clouds = {"lock": threading.Lock(), "thread": None, "next": 0.0}
@@ -131,34 +125,13 @@ def clouds_on(cache_dir, fetcher=None):
     session, when the server's start had been the only refresh). With a fetcher, a copy past SWITCH_TTL_S (or none)
     is refreshed through switch() itself, so through its backoff and lock, in a thread of its own: this caller never
     waits for the net, and the next check reads what the refresh kept. Missing or malformed: off."""
-    if not cache_dir:
-        return False
-    path = os.path.join(cache_dir, "cdn", "cdn.json")
-    try:
-        stale = time.time() - os.path.getmtime(path) >= SWITCH_TTL_S
-    except OSError:
-        stale = True
-    if stale and fetcher is not None:
-        _refresh_clouds(fetcher, cache_dir)
-    return overturepick.radar_clouds(overturepick.read_switch_file(path))
+    return (_tp_api or _tp_native()).tp_clouds_on(_tp_ctx, cache_dir, fetcher)
 
 
 def _refresh_clouds(fetcher, cache_dir):
     """switch() in a daemon thread, one at a time and at most every CLOUDS_RETRY_S (its backoff then decides whether
     the net is asked at all)."""
-    def run():
-        try:
-            switch(fetcher, cache_dir)
-        except Exception as e:          # (switch() keeps the copy on disk; the next check tries again)
-            log.info("cdn: the cloud switch's refresh: %s: %s", type(e).__name__, e)
-    with _clouds["lock"]:
-        t, now = _clouds["thread"], time.monotonic()
-        if (t is not None and t.is_alive()) or now < _clouds["next"]:
-            return None
-        _clouds["next"] = now + CLOUDS_RETRY_S
-        t = _clouds["thread"] = threading.Thread(target=run, name="cdn-clouds-switch", daemon=True)
-        t.start()
-        return t
+    return (_tp_api or _tp_native()).tp_refresh_clouds(_tp_ctx, fetcher, cache_dir)
 
 
 AER = "bngaer"
@@ -166,120 +139,45 @@ AER = "bngaer"
 
 def _max_lat(on, max_zoom):
     """The switch's "max_lat" as {zoom: degrees}; None when absent or unreadable."""
-    v = on.get("max_lat")
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return {int(max_zoom): float(v)}
-    if isinstance(v, dict):
-        try:
-            return {int(k): float(x) for k, x in v.items()}
-        except (TypeError, ValueError):
-            return None
-    return None
+    return (_tp_api or _tp_native()).tp_max_lat(_tp_ctx, on, max_zoom)
 
 
 def chain(names, fetcher, cache_dir):
     """The imagery chain (source names) with the CDN's sources the switch turns on, each where it belongs."""
-    names = [n for n in names if n not in (S2.name, S2_FINE, AER)]
-    imagery = switch(fetcher, cache_dir).get("imagery") or {}
-    aer = imagery.get(AER) or {}
-    env = os.environ.get("BNGE_AERIAL", "").strip().lower()
-    if env == "on" or (env != "off" and isinstance(aer, dict) and aer.get("enabled")):
-        if not aerialpacksmod.avif_ok():
-            log.info("cdn: %s left out (this build's Pillow does not decode AVIF)", AER)
-        else:
-            if isinstance(aer, dict) and aer.get("request") is False:
-                os.environ["BNGE_AERIAL_REQUEST_URL"] = "off"      # (this process and the block workers it spawns)
-                aerialpacksmod.REQUEST_URL = "off"
-            log.info("cdn: %s on (%s)", AER, imagerymod.AERIAL_BASE)
-            names = [AER] + names
-    on = imagery.get(S2.name) or {}
-    if not isinstance(on, dict) or not on.get("enabled") or BEFORE not in names:
-        return tuple(names)
-    i = names.index(BEFORE)
-    # (no "max_zoom": as the environment says, BNGE_S2_MAX_ZOOM, else 12: a test of the next zoom before the switch)
-    src = (imagerymod.set_s2_max_zoom(on["max_zoom"], _max_lat(on, on["max_zoom"])) if "max_zoom" in on
-           else imagerymod.SOURCES[S2.name])
-    log.info("cdn: %s on (%s, to zoom %d%s)", S2.name, CDN_BASE, src.max_zoom,
-             "".join(f", z{z} to {lim:g} deg" for z, lim in src.zoom_max_lat))
-    env = os.environ.get("BNGE_S2_FINE", "").strip()
-    fine = env != "0" if env in ("0", "1") else on.get("fine", True) is not False
-    return tuple(names[:i] + [S2.name, names[i]] + ([S2_FINE] if fine else []) + names[i + 1:])
+    return (_tp_api or _tp_native()).tp_chain(_tp_ctx, names, fetcher, cache_dir)
 
 
 def dem_release(fetcher, cache_dir):
     """The Mapterhorn pack release the switch turns on ("dem" -> "bngmt"), or None."""
-    on = (switch(fetcher, cache_dir).get("dem") or {}).get("bngmt") or {}
-    if not isinstance(on, dict) or not on.get("enabled"):
-        return None
-    rel = on.get("release")
-    if isinstance(rel, str):
-        rel = rel.strip()
-    if not release_ok(rel):
-        log.warning("cdn: invalid Mapterhorn release %r", rel)
-        return None
-    log.info("cdn: Mapterhorn packs %s on (%s)", rel, CDN_BASE)
-    return rel
+    return (_tp_api or _tp_native()).tp_dem_release(_tp_ctx, fetcher, cache_dir)
 
 
 def decisions_on(fetcher, cache_dir):
     """Does the switch turn the shared decision archives on ({"decisions": {"enabled": true}}: decisions.py)?"""
-    on = switch(fetcher, cache_dir).get("decisions") or {}
-    got = isinstance(on, dict) and bool(on.get("enabled"))
-    if got:
-        log.info("cdn: shared decision archives on")
-        if on.get("request") is True and "BNGE_DECISIONS_REQUEST" not in os.environ:
-            os.environ["BNGE_DECISIONS_REQUEST"] = "on"     # (the builder asked for unbuilt blocks: decisions.ask_build)
-    return got
+    return (_tp_api or _tp_native()).tp_decisions_on(_tp_ctx, fetcher, cache_dir)
 
 
 def lidarz_on(fetcher, cache_dir):
     """Does the switch turn the lidar road heights product on ({"lidarz": {"enabled": true}}: lidarz.py)?"""
-    on = switch(fetcher, cache_dir).get("lidarz") or {}
-    got = isinstance(on, dict) and bool(on.get("enabled"))
-    if got:
-        log.info("cdn: lidar road heights on")
-    return got
+    return (_tp_api or _tp_native()).tp_lidarz_on(_tp_ctx, fetcher, cache_dir)
 
 
 def snowpack_version(fetcher, cache_dir):
     """The snow pack version enabled by the shared CDN switch."""
-    on = switch(fetcher, cache_dir).get("snowpack")
-    if not isinstance(on, dict) or on.get("enabled") is not True:
-        return None
-    version = on.get("version")
-    return version if isinstance(version, str) else ""
+    return (_tp_api or _tp_native()).tp_snowpack_version(_tp_ctx, fetcher, cache_dir)
 
 
 def _word_ok(v):
-    return isinstance(v, str) and bool(v) and "/" not in v and ".." not in v and v == v.strip()
+    return (_tp_api or _tp_native()).tp_word_ok(_tp_ctx, v)
 
 
 def bnwt_base(fetcher, cache_dir, release):
     """The tile host's base URL when the switch turns the BNWT archives of this process's Overture release on
     ({"bnwt": {"enabled": true, "release": ...}}), else None (the sources as before)."""
-    on = switch(fetcher, cache_dir).get("bnwt") or {}
-    if not isinstance(on, dict) or not on.get("enabled"):
-        return None
-    rel = on.get("release")
-    if not _word_ok(rel) or rel != release:
-        log.info("cdn: BNWT archives of %r not used (this process reads Overture %s)", rel, release)
-        return None
-    log.info("cdn: BNWT archives %s on (%s)", rel, CDN_BASE)
-    return CDN_BASE
+    return (_tp_api or _tp_native()).tp_bnwt_base(_tp_ctx, fetcher, cache_dir, release)
 
 
 def cip_build(fetcher, cache_dir, release):
     """(base URL, build or None) when the switch turns the CIP cells of this process's Overture release on
     ({"cip": {"enabled": true, "release": ..., "build": ...}}), else None. No "build": the release's latest.json."""
-    on = switch(fetcher, cache_dir).get("cip") or {}
-    if not isinstance(on, dict) or not on.get("enabled"):
-        return None
-    rel, build = on.get("release"), on.get("build")
-    if not _word_ok(rel) or rel != release:
-        log.info("cdn: CIP cells of %r not used (this process reads Overture %s)", rel, release)
-        return None
-    if build is not None and not (_word_ok(build) and build.isalnum()):
-        log.info("cdn: CIP build %r not used", build)
-        return None
-    log.info("cdn: CIP cells %s on (%s%s)", rel, CDN_BASE, f", build {build}" if build else "")
-    return CDN_BASE, build
+    return (_tp_api or _tp_native()).tp_cip_build(_tp_ctx, fetcher, cache_dir, release)

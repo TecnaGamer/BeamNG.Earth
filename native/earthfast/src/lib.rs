@@ -234,6 +234,7 @@ mod meshparts;
 mod shelterfit;
 mod tilecuts;
 mod bldclear;
+mod tilepacks;
 mod bnwt;
 mod cip;
 mod quality;
@@ -8058,6 +8059,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 671: roadsys_end_groups for the deck seat hand-over.
     // 672 (670-671 are the deck seat's): roadstate.rs (roadstate_eval / site / smooth / ease / delay_s / synth /
     // edge_wet: the road state per road geotile, server/roadstate.py; the local road state L1, first claimed as 665)
+    tilepacks::register(m)?;
     roadstate::py::register(m)?;
     // 675: the finished road deck partitioned into bounded collision-only pieces.
     m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;
