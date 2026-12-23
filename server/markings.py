@@ -339,6 +339,7 @@ def gores(roads_):
 # Sweden's give-way line M14: "ska utföras där märke B1, väjningsplikt, är uppsatt", triangles 0.70 m high on a base of
 # 0.50 m, 0.50 m apart (TSFS 2010:171 4 kap. 5, 7 §§), at least 1.0 m from the crossing road's edge (VGU 2024 12.2.1.4.2)
 M14_H, M14_BASE, M14_GAP, M14_KERB_M = 0.70, 0.50, 0.50, 1.0
+BE_TEETH_GAP = 0.20     # Belgium's: the same triangle, the points 0.70 m apart (ministerieel besluit 11 October 1976, 18.2)
 M14_LOOK_M = 40.0       # m along an arm a crosswalk moves the line
 M14_CROSSWALK_M = 1.0   # m it stands before a crosswalk (junctions.STOP_GAP, the stop line's)
 CAR_ROOM_M = 5.0        # m from the line to a crossing behind it, for a car between them: with less the line goes before
@@ -437,12 +438,17 @@ def wait_lines(arms, crosswalks, left_hand=False):
     return out, cuts
 
 
-def give_way_lines(arms, crosswalks, left_hand=False):
+def teeth_gap(country):
+    """m between two triangles of a country's give-way line."""
+    return BE_TEETH_GAP if str(country or "").upper() == "BE" else M14_GAP
+
+
+def give_way_lines(arms, crosswalks, left_hand=False, gap=M14_GAP):
     """(triangles [(3, 3) array], indices of the crosswalks rows that go) of arms [(fid, spec, centreline from the
     junction, half the crossing road's width)] (furniture.give_way_arms): across the lanes coming in, points to the
     drivers; past a crosswalk on the arm, and in place of its stop line (M13 is for B2 and signals: 4 kap. 1, 3 §§)."""
     teeth, gone = [], set()
-    pitch = M14_BASE + M14_GAP
+    pitch = M14_BASE + gap
     for _, spec, line, wide in arms:
         s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line[:, :2], axis=0).T))]
         if s[-1] < 1.0:
@@ -460,12 +466,24 @@ def give_way_lines(arms, crosswalks, left_hand=False):
         if at + M14_H + 2.0 > s[-1]:
             continue                        # (a stub: nowhere to stop)
         c, t, n, (lo, hi) = _way_in(line, s, at, spec, left_hand)
-        count = int((hi - lo + M14_GAP) // pitch)
+        count = int((hi - lo + gap) // pitch)
         for k in range(count):
             mid = c[:2] + n * ((lo + hi) / 2 + (k - (count - 1) / 2) * pitch)
             tri = [mid + n * M14_BASE / 2, mid - n * M14_BASE / 2, mid - t * M14_H]
             teeth.append(np.c_[np.array(tri), np.full(3, c[2])])
     return teeth, gone
+
+
+def belgian_lines(giving, stopping, crosswalks, left_hand=False):
+    """(triangles, crosswalks) of Belgium's junctions: giving, the arms that give way (furniture.give_way_arms), get the
+    triangles; crosswalks without the stop lines on any arm but stopping's (its stops: a mapped B5, traffic lights; None:
+    not known, only giving's go). A stop line is where drivers must stop (MB 11 October 1976 art. 18.1), and the
+    crosswalks' own (junctions.find) stand before every one, also where nobody has a sign."""
+    teeth, gone = give_way_lines(giving, crosswalks, left_hand, teeth_gap("BE"))
+    if stopping is not None:
+        stays = give_way_lines([a[:4] for a in stopping], crosswalks, left_hand)[1]
+        gone |= {j for j, cw in enumerate(crosswalks) if cw.get("stop") and j not in stays}
+    return teeth, [cw for j, cw in enumerate(crosswalks) if j not in gone]
 
 
 # M20 at 7.5 m long, a road above 60 km/h (TSFS 2010:171 5 kap. 4 §; VGU 2024 figure 12.2.1.5.3-2, whose dimensions give

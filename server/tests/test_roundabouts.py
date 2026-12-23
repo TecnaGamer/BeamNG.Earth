@@ -163,6 +163,8 @@ class EntryMarkTest(unittest.TestCase):
         self.assertEqual(len(two), 2 * len(one), "each entry's dashes twice, a gap out")
 
     def test_triangles_in_the_us(self):
+        be, _cuts = roundabouts.entry_marks(ring_with_entries(), None, "BE", None, [])
+        self.assertTrue(be and all(np.asarray(m).shape == (3, 3) for m in be), "Belgium's are triangles too")
         marks, _cuts = roundabouts.entry_marks(ring_with_entries(), None, "US", None, [])
         self.assertTrue(marks)
         self.assertTrue(all(np.asarray(m).shape == (3, 3) for m in marks))

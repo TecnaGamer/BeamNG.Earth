@@ -794,6 +794,39 @@ class NordicJunctionTest(unittest.TestCase):
         self.assertEqual(furniture.junction_controls(minors, 0, country="NO"), [])     # (the right-hand rule)
 
 
+class BelgianJunctionTest(unittest.TestCase):
+    """Belgium: B1 or the right-hand rule, a B5 (stop) only where the map has one (MB 11 October 1976, art. 8.3)."""
+
+    def arms(self, *classes):
+        ways = ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0))
+        return [(f"a{k}", roads.Spec(7.0, "paved", True, c, False), np.array(u), (0.0, 0.0), True, 80.0)
+                for k, (c, u) in enumerate(zip(classes, ways))]
+
+    def test_side_road_gives_way_and_equal_roads_have_no_sign(self):
+        self.assertEqual([(a[0], w) for a, w in furniture.junction_controls(
+            self.arms("tertiary", "tertiary", "residential"), 0, country="BE")], [("a2", furniture.G_YIELD)])
+        self.assertEqual(furniture.junction_controls(self.arms(*["residential"] * 3), 0, country="BE"), [])
+
+    def test_a_stop_sign_is_the_maps(self):
+        at = lambda stop: np.array([[0.0, 8.0, stop]])      # noqa: E731  (on the third arm)
+        for classes in (("tertiary", "tertiary", "residential"), ("residential",) * 3):
+            for stop, what in ((1.0, furniture.G_STOP), (0.0, furniture.G_YIELD)):
+                got = furniture.junction_controls(self.arms(*classes), 0, country="BE", priority=at(stop))
+                self.assertEqual([(a[0], w) for a, w in got], [("a2", what)])
+
+    def test_roundabout_entries_can_be_left_out(self):
+        two = roads.Spec(7.0, "paved", True, "tertiary", False)
+        side = roads.Spec(6.0, "paved", True, "residential", False)
+        rs = [("e", two, np.array([[0.0, 0.0, 0.0], [80.0, 0.0, 0.0]]), 0.0), ("w", two, np.array([[0.0, 0.0, 0.0], [-80.0, 0.0, 0.0]]), 0.0),
+              ("s", side, np.array([[0.0, 0.0, 0.0], [0.0, -80.0, 0.0]]), 0.0)]
+        for rings in (True, False):
+            self.assertEqual([a[0] for a in furniture.give_way_arms(rs, None, "BE", None, rings=rings)], ["s"])
+        import islands
+        with mock.patch.object(islands, "ring_fids", lambda _r: {"e", "w"}):
+            self.assertEqual([a[0] for a in furniture.give_way_arms(rs, None, "BE", None)], ["s"])
+            self.assertEqual(furniture.give_way_arms(rs, None, "BE", None, rings=False), [])
+
+
 class ArmJoinTest(unittest.TestCase):
     """GitHub #1062: a roundabout's entries ended 1-2.5 m off the ring's nodes: each a junction of one, no sign."""
 

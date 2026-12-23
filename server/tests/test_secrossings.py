@@ -57,6 +57,9 @@ class WantedTest(unittest.TestCase):
         self.assertFalse(secrossings.wanted("DE"))
         self.assertFalse(secrossings.wanted("DE", de=False))
 
+    def test_belgium(self):
+        self.assertTrue(secrossings.wanted("BE"), "a stop sign is only ever the map's (furniture.GIVE_WAY_COUNTRIES)")
+
     def test_elsewhere(self):
         self.assertFalse(secrossings.wanted("FR"))
         self.assertFalse(secrossings.wanted(None))

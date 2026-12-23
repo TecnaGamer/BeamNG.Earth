@@ -307,6 +307,26 @@ class GiveWayLineTest(unittest.TestCase):
         self.assertTrue(np.allclose(np.diff(sorted(t[:, 0].mean() for t in teeth)), 1.0), "0.50 m apart")
         self.assertTrue((pts[:, 2] == 3.0).all())
 
+    def test_belgiums_points_are_070_apart(self):
+        # (ministerieel besluit of 11 October 1976, art. 18.2: 0.70 m high, a 0.50 m base, the points 0.70 m apart)
+        self.assertEqual(markings.teeth_gap("SE"), markings.M14_GAP)
+        teeth, _ = markings.give_way_lines([self.arm()], [], gap=markings.teeth_gap("BE"))
+        self.assertEqual(len(teeth), 5)
+        self.assertTrue(np.allclose(np.diff(sorted(t[2, 0] for t in teeth)), 0.70))
+        self.assertAlmostEqual(np.ptp(teeth[0][:2, 0]), 0.5, 6)
+
+    def test_belgiums_stop_lines_are_where_drivers_must_stop(self):
+        # (art. 18.1; a crosswalk's own stop line stands before every one: junctions.find)
+        at = lambda y, w, **kw: {"a": np.array([-4.0, y, 3.0]), "b": np.array([4.0, y, 3.0]), "w": w, **kw}   # noqa: E731
+        zebra, line = at(9.0, 3.0), at(12.0, 0.45, stop=True)
+        teeth, cws = markings.belgian_lines([], [], [zebra, line])
+        self.assertEqual((teeth, [cw is zebra for cw in cws]), ([], [True]), "priority to the right: no line")
+        teeth, cws = markings.belgian_lines([], [self.arm() + ("stop",)], [zebra, line])
+        self.assertEqual((teeth, len(cws)), ([], 2), "a STOP sign or traffic lights: the line stays")
+        teeth, cws = markings.belgian_lines([self.arm()], [], [zebra, line])
+        self.assertEqual((len(teeth), [cw is zebra for cw in cws]), (5, [True]), "giving way: triangles instead")
+        self.assertEqual(len(markings.belgian_lines([], None, [zebra, line])[1]), 2, "signals not known: as it was")
+
     def test_left_hand_and_one_way(self):
         self.assertTrue((np.concatenate(markings.give_way_lines([self.arm()], [], True)[0])[:, 0] > 0).all())
         self.assertEqual(len(markings.give_way_lines([self.arm(oneway=True)], [])[0]), 7, "the whole width")

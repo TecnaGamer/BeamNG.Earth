@@ -2,6 +2,15 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+
+- **Belgium: give-way signs and priority to the right instead of STOP signs everywhere.** A side road should now have a
+  give-way sign and a line of white triangles where it meets a bigger road, streets of the same kind should have no
+  sign (priority to the right), and a STOP sign should stand only where OpenStreetMap has one. A stop line before a
+  crossing should be there only with a STOP sign or traffic lights. AI traffic follows the same signs.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
