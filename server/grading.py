@@ -8377,7 +8377,7 @@ def _lane_segments(pack, px, py):
     """The road segments of the pack near the points, as lane_surface reads them: (a, b, za, zb, h, rh, rid, ba, bb,
     ends (k, 2): where the grading ends the road's own ground on its left, then its right (Plan.cut's line; NaN: none),
     links (k,): bit 1 a segment of the plan before it, bit 2 one after it (the pack's lk), trench (k,): a tunnel's
-    section in the open, covered or not (PLAN_TUNNEL, PLAN_OPEN_TUNNEL)), or None."""
+    section in the open, covered or not (PLAN_TUNNEL, PLAN_OPEN_TUNNEL), mitre, goes_on: _mitres), or None."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
     if not len(px) or not pack.n or not (np.isfinite(px) & np.isfinite(py)).any():
@@ -8390,11 +8390,60 @@ def _lane_segments(pack, px, py):
     use = (rk >= 0) & np.isfinite(za) & np.isfinite(zb) & (rh > 0)
     if not use.any():
         return None
-    return (np.asarray(a, np.float64)[use], np.asarray(b, np.float64)[use], np.asarray(za, np.float64)[use],
+    pa, pb, trench = np.asarray(a, np.float64)[use], np.asarray(b, np.float64)[use], (st[use] & (PLAN_TUNNEL | PLAN_OPEN_TUNNEL)) != 0
+    links, mitre, goes_on = _mitres(pa, pb, np.asarray(za, np.float64)[use], np.asarray(zb, np.float64)[use],
+                                    np.asarray(rid)[use], np.asarray(lk).astype(np.int64)[use], trench)
+    return (pa, pb, np.asarray(za, np.float64)[use],
             np.asarray(zb, np.float64)[use], np.maximum(h[use], rh[use]), rh[use], np.asarray(rid)[use],
             np.nan_to_num(np.asarray(ba, np.float64)[use]), np.nan_to_num(np.asarray(bb, np.float64)[use]),
-            np.asarray(cut, np.float64)[use][:, [0, 3]], np.asarray(lk).astype(np.int64)[use],
-            (st[use] & (PLAN_TUNNEL | PLAN_OPEN_TUNNEL)) != 0)
+            np.asarray(cut, np.float64)[use][:, [0, 3]], links, trench, mitre, goes_on)
+
+
+def _mitres(a, b, za, zb, rid, links, trench):
+    """(links, mitre (k, 4), goes_on (k, 2)) of the segments. mitre: the unit direction the road runs at each one's start,
+    then at its end: across it, where the road bends into the next segment, lies the line that parts the two (half way
+    between their directions); at a road's end the segment's own. A plan whose end one other plan's end meets, no third
+    road's line there, goes on as that one where it leads on from it, turning less than a right angle (two that leave a deck's end side by
+    side fork there): goes_on is that plan's segment at the start and at the end (-1: none), and
+    links counts it as a segment before or after."""
+    d = b - a
+    d = d / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
+    mitre, links, goes_on = np.hstack([d, d]), links.copy(), np.full((len(a), 2), -1, np.int64)
+    on = np.flatnonzero((rid[1:] == rid[:-1]) & ((links[1:] & 1) > 0) & (a[1:] == b[:-1]).all(1))    # (segment i and i + 1)
+    # (i, its end: 0 its start, 1 its end; j, its end)
+    pairs = [np.c_[on, np.ones_like(on), on + 1, np.zeros_like(on)]]
+    seg = np.r_[np.flatnonzero(((links & 1) == 0) & ~trench), np.flatnonzero(((links & 2) == 0) & ~trench)]
+    end = np.r_[np.zeros(int((((links & 1) == 0) & ~trench).sum()), np.int64), np.ones(int((((links & 2) == 0) & ~trench).sum()), np.int64)]
+    if len(seg):
+        xy, z = np.where(end[:, None] > 0, b[seg], a[seg]), np.where(end > 0, zb[seg], za[seg])
+        _u, at, n = np.unique(np.round(xy / LANE_LINE_M).astype(np.int64), axis=0, return_inverse=True, return_counts=True)
+        order = np.argsort(np.ravel(at), kind="stable")
+        k = np.flatnonzero(n == 2)
+        first = (np.cumsum(n) - n)[k]
+        p, q = order[first], order[first + 1]
+        way = np.where(end[p] == end[q], -1.0, 1.0) * (d[seg[p]] * d[seg[q]]).sum(1)
+        meet = (np.abs(z[p] - z[q]) <= CONT_JOIN_M) & (seg[p] != seg[q]) & (way > 0.0)
+        p, q = p[meet], q[meet]
+        if len(p):                          # (a road running through the point: a crossroads, not one road)
+            at, g = _lane_pairs(xy[p, 0], xy[p, 1], a, b, np.full(len(a), LANE_LINE_M))
+            u, w = b[g] - a[g], xy[p[at]] - a[g]
+            f = np.clip((w * u).sum(1) / np.maximum((u * u).sum(1), 1e-12), 0.0, 1.0)
+            on_it = (dnp.hypot(*(w - f[:, None] * u).T) <= LANE_LINE_M) & (g != seg[p[at]]) & (g != seg[q[at]])
+            alone = np.bincount(at[on_it], minlength=len(p)) == 0
+            p, q = p[alone], q[alone]
+        goes_on[seg[p], end[p]], goes_on[seg[q], end[q]] = seg[q], seg[p]
+        np.bitwise_or.at(links, seg[p], 1 << end[p])
+        np.bitwise_or.at(links, seg[q], 1 << end[q])
+        pairs.append(np.c_[seg[p], end[p], seg[q], end[q]])
+    i, ie, j, je = np.vstack(pairs).T
+    # (each one's direction through the joint, from i to j)
+    m = d[i] * np.where(ie > 0, 1.0, -1.0)[:, None] + d[j] * np.where(je > 0, -1.0, 1.0)[:, None]
+    n = dnp.hypot(m[:, 0], m[:, 1])
+    ok = n > 1e-6                           # (a line that turns back on itself has no such line)
+    i, ie, j, je, m = i[ok], ie[ok], j[ok], je[ok], m[ok] / n[ok, None]
+    for s, e, way in ((i, ie, np.where(ie > 0, 1.0, -1.0)), (j, je, np.where(je > 0, -1.0, 1.0))):
+        mitre[s, 2 * e], mitre[s, 2 * e + 1] = m[:, 0] * way, m[:, 1] * way
+    return links, mitre, goes_on
 
 
 def _lane_index(a, b, reach):
@@ -8429,7 +8478,7 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     with the tunnels' entrances (points (k, 2), inward (k, 2): tunnel_entrances) or None."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
-    a, b, za, zb, h, rh, rid, ba, bb, ends, links, trench = segs
+    a, b, za, zb, h, rh, rid, ba, bb, ends, links, trench, mitre, goes_on = segs
     P, S = _lane_pairs(px, py, a, b, h)
     if not len(P):
         return None
@@ -8489,7 +8538,13 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
             over = (wx[:, None] - ex) * ix + (wy[:, None] - ey) * iy > roadsmod.PORTAL_JOIN_M
             portal[away] = (near & ahead & over).any(axis=1)
     off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
-    z = za[S] + tc * (zb[S] - za[S])
+    # (how far along its segment the point's height is read: from the line that parts it from the segment before to the one
+    # that parts it from the next. By its nearest place on the line, the inside edge of a bend jumped along the road at
+    # every vertex: a 0.13 m drop each 4 m round a hairpin at Popoli climbing 10.7 %, #945)
+    da = qx * mitre[S, 0] + qy * mitre[S, 1]
+    db = (abx - qx) * mitre[S, 2] + (aby - qy) * mitre[S, 3]
+    along = np.where((da + db > 1e-9) & beside, np.clip(da / np.maximum(da + db, 1e-9), 0.0, 1.0), tc)
+    z = za[S] + along * (zb[S] - za[S])
     past = np.flatnonzero(ended) if decks is not None else ()
     decked = np.zeros(len(P), bool)
     if len(past):               # (round past its end: its line's last height, no higher than the top of the deck it
@@ -8498,10 +8553,11 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
         tops = joined_tops(px[P[past]], py[P[past]], end, decks)   # less the lift, #778)
         z[past] = np.minimum(z[past], tops - lift)
         decked[past] = np.isfinite(tops)
-    z = z + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
+    z = z + (ba[S] + along * (bb[S] - ba[S])) * off + lift
     # (each road once per point: its nearest segment; a road's pieces share its rid)
+    # (outside a bend the vertex is nearest to both its segments: the one on whose side of their parting line it lies)
     r = rid[S]
-    order = np.lexsort((d, r, P))
+    order = np.lexsort((np.maximum(-da, -db), np.round(d, 6), r, P))
     P, z, d, S, r, hs, rs, held, beside, decked, portal, inside = (
         P[order], z[order], d[order], S[order], r[order], hs[order], rs[order], held[order], beside[order],
         decked[order], portal[order], inside[order])
@@ -8516,6 +8572,15 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # end, its segment before the last (a segment after it, so "beside" on a bend's outside) held the points 6 m on:
     # the floor's height there stood the ground 0.6 m over Casagranda's deck, #229)
     first &= beside | ~trench[S]
+    # (over the line that parts its plan from the one it goes on as, on that one's carriageway, the point is that one's)
+    for e, over in ((0, da[order] < 0.0), (1, db[order] < 0.0)):
+        k = np.flatnonzero(first & over & (goes_on[S, e] >= 0))
+        if len(k):
+            g = goes_on[S[k], e]
+            u = b[g] - a[g]
+            at = np.array([px[P[k]], py[P[k]]]).T - a[g]
+            f = np.clip((at * u).sum(1) / np.maximum((u * u).sum(1), 1e-12), 0.0, 1.0)
+            first[k] = dnp.hypot(*(at - f[:, None] * u).T) > rh[g]
     first &= ~portal                # (past a road's end at a portal: the mouth plan holds the ground there, #368)
     P, z, S, deep, hs, rs, held, decked = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
                                            held[first], decked[first])
