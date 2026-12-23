@@ -405,3 +405,190 @@ def test_both_pages_list_what_timed_out_first_with_the_after_wall_column(tmp_pat
     doc = open(page, encoding="utf-8").read()
     assert doc.index("<h2>Timed out</h2>") < doc.index("Build time") and "after side stopped at 600 s" in doc
     assert "after wall (s)" in doc
+
+
+def _iteration_args(tmp_path, extra=()):
+    base = tmp_path / "base.json"
+    if not base.exists():
+        base.write_text(json.dumps({"junctions": []}), encoding="utf-8")
+    return ["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o"), "--mode", "iteration",
+            "--baseline", str(base), *extra]
+
+
+def _ok_solve(js, cache, timeout, answers, log):
+    return {js[0][0]: {"status": "ok", "failures": [], "seconds": 0.1}}
+
+
+def test_iteration_solves_blocks_first_and_stops_at_a_new_no_answer(tmp_path, monkeypatch, capsys):
+    import solve_check
+    solved, built = [], []
+
+    def fake_solve(js, cache, timeout, answers, log):
+        name = js[0][0]
+        solved.append(name)
+        if name == "b":
+            return {name: {"status": "failed", "failures": ["NotSolved: block (1, 2) of region (3, 4): no answer"],
+                           "seconds": 0.1}}
+        return _ok_solve(js, cache, timeout, answers, log)
+
+    monkeypatch.setattr(solve_check, "run", fake_solve)
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: built.append(j["name"]) or {"name": j["name"]})
+    js = [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b", "c")]
+    monkeypatch.setattr(ee, "load_set", lambda p: js)
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "60"]))
+    out = capsys.readouterr().out
+    assert rc == 1 and solved == ["a", "b"] and built == [], "stopped solving before any mesh was built"
+    assert "stage solve" in out and "b has a block with no answer (new)" in out
+    assert "not run: a, c" in out
+
+
+def test_iteration_builds_only_when_all_solve_ignores_main_red_and_stops_when_worse(tmp_path, monkeypatch, capsys):
+    import solve_check
+    monkeypatch.setattr(solve_check, "run", _ok_solve)
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [
+        {"name": "a", "checks": {"vehicles_hit": [0, 3], "crossings_cut": [0, 0]}},
+        {"name": "b", "checks": {"vehicles_hit": [0, 0], "crossings_cut": [0, 0]},
+         "drivability": {"after": {"score": 1.0, "steps": 0, "bad": 0}}}]}), encoding="utf-8")
+    built = []
+
+    def fake_run(j, a, log):
+        built.append(j["name"])
+        if j["name"] == "a":     # (already red on main: the same 3 hits, not worse)
+            return {"name": "a", "checks": {"vehicles_hit": [0, 3], "crossings_cut": [0, 0],
+                                            "overview_crossings_cut": [0, 0]},
+                    "seconds": {"after": 10.0}, "timed_out": []}
+        return {"name": "b", "checks": {"vehicles_hit": [0, 0], "crossings_cut": [0, 0],
+                                        "overview_crossings_cut": [0, 0]},
+                "drivability": {"after": {"score": 2.0, "steps": 1, "bad": 1}},
+                "seconds": {"after": 10.0}, "timed_out": []}
+
+    monkeypatch.setattr(ee, "run_junction", fake_run)
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    js = [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b", "c")]
+    monkeypatch.setattr(ee, "load_set", lambda p: js)
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "60"]))
+    out = capsys.readouterr().out
+    assert built == ["a", "b"], "all solved, then built in order and stopped at b"
+    assert rc == 1 and "b is worse than main" in out and "drivability 1.00 -> 2.00" in out
+    assert "stage reached: build" in out and "not run: c" in out
+
+
+def test_iteration_skips_a_junction_already_failing_its_blocks_on_main(tmp_path, monkeypatch, capsys):
+    import solve_check
+    fail = {"status": "failed", "failures": ["NotSolved: block (1, 2) of region (3, 4): no answer"], "seconds": 0.1}
+
+    def fake_solve(js, cache, timeout, answers, log):
+        return {js[0][0]: dict(fail) if js[0][0] == "a" else {"status": "ok", "failures": [], "seconds": 0.1}}
+
+    monkeypatch.setattr(solve_check, "run", fake_solve)
+    base_solve = tmp_path / "solve.json"
+    base_solve.write_text(json.dumps({"a": fail}), encoding="utf-8")
+    built = []
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: built.append(j["name"]) or {"name": j["name"]})
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    js = [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")]
+    monkeypatch.setattr(ee, "load_set", lambda p: js)
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "60", "--solve-baseline", str(base_solve)]))
+    out = capsys.readouterr().out
+    assert rc == 0 and built == ["b"], "the block already had no answer on main: not new, and its mesh not built"
+    assert "a already fails on main" in out and "not built" in out
+    assert "not run: none" in out
+
+
+def test_iteration_stops_at_its_time_limit_and_prints_the_stage_reached(tmp_path, monkeypatch, capsys):
+    import solve_check
+    import time as _time
+    monkeypatch.setattr(solve_check, "run", _ok_solve)
+    built = []
+
+    def slow(j, a, log):
+        built.append(j["name"])
+        _time.sleep(0.15)
+        return {"name": j["name"], "seconds": {"after": 0.1}, "timed_out": []}
+
+    monkeypatch.setattr(ee, "run_junction", slow)
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    js = [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")]
+    monkeypatch.setattr(ee, "load_set", lambda p: js)
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "0.1"]))
+    out = capsys.readouterr().out
+    assert rc == 1 and built == ["a"]
+    assert "stage build" in out and "0.1 s limit reached" in out and "not run: b" in out
+
+
+def test_iteration_selects_the_changes_junctions_with_expect(tmp_path, monkeypatch, capsys):
+    import solve_check
+    monkeypatch.setattr(solve_check, "run", _ok_solve)
+    built = []
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: built.append(j["name"]) or {"name": j["name"]})
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    js = [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b", "c")]
+    monkeypatch.setattr(ee, "load_set", lambda p: js)
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "60", "--expect", "c"]))
+    out = capsys.readouterr().out
+    assert rc == 0 and built == ["c"] and "not run: none" in out
+
+
+def test_a_result_worse_than_main_is_named_by_the_checks_drivability_or_gate():
+    base = {"checks": {"vehicles_hit": [0, 1], "crossings_cut": [0, 0], "overview_crossings_cut": [0, 0]},
+            "drivability": {"after": {"score": 2.0, "steps": 4}}, "seconds": {"after": 50.0}, "timed_out": []}
+    same = {"checks": {"vehicles_hit": [0, 1]}, "drivability": {"after": {"score": 2.0, "steps": 4}},
+            "seconds": {"after": 60.0}, "timed_out": []}
+    assert ee.worse_than(same, base) == []
+    assert ee.worse_than({"error": "failed early: x"}, {"error": "earth_view exited 1"}) == []
+    assert any("vehicles_hit 1 -> 2" in r for r in ee.worse_than(
+        {"checks": {"vehicles_hit": [0, 2]}, "seconds": {"after": 50.0}}, base))
+    assert any("drivability 2.00 -> 3.00" in r for r in ee.worse_than(
+        {"drivability": {"after": {"score": 3.0, "steps": 4}}, "seconds": {"after": 50.0}}, base))
+    assert any("over the 120 s gate" in r for r in ee.worse_than(
+        {"drivability": {"after": {"score": 2.0, "steps": 4}}, "seconds": {"after": 130.0}}, base))
+
+
+def test_paused_time_is_left_out_of_the_build_limit(tmp_path):
+    script = "import time\ntime.sleep(1.2)\n"
+    paused = [0.0]
+    calls = []
+    pause = lambda p: calls.append(p.pid) or 2.0      # noqa: E731
+    rc, _line, timed, _spy = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"),
+                                            dict(os.environ), str(tmp_path), None, 1.0, None, pause, paused)
+    assert rc == 0 and not timed and paused[0] == 2.0 and calls, "1.2 s run with 2 s paused is inside a 1 s limit"
+
+
+def test_suspend_tree_stops_a_process_and_its_child_and_resume_continues_both(tmp_path):
+    import subprocess
+    import time as _time
+    child = tmp_path / "child.py"
+    child.write_text("import sys, time\nwhile True:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.02)\n",
+                     encoding="utf-8")
+    parent = tmp_path / "parent.py"
+    parent.write_text("import subprocess, sys, time\n"
+                      "subprocess.Popen([sys.executable, sys.argv[2], sys.argv[3]])\n"
+                      "while True:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.02)\n", encoding="utf-8")
+    f1, f2 = tmp_path / "one", tmp_path / "two"
+    p = subprocess.Popen([sys.executable, str(parent), str(f1), str(child), str(f2)],
+                         start_new_session=sys.platform != "win32")
+    try:
+        for _ in range(200):
+            if f1.is_file() and f2.is_file() and f1.stat().st_size > 5 and f2.stat().st_size > 5:
+                break
+            _time.sleep(0.02)
+        else:
+            raise AssertionError("the script and its child did not start ticking")
+        token = ee.suspend_tree(p.pid)
+        try:
+            _time.sleep(0.2)
+            a1, a2 = f1.stat().st_size, f2.stat().st_size
+            _time.sleep(0.4)
+            assert (f1.stat().st_size, f2.stat().st_size) == (a1, a2), "both stopped"
+        finally:
+            ee.resume_tree(p.pid, token)
+        _time.sleep(0.4)
+        assert f1.stat().st_size > a1 and f2.stat().st_size > a2, "both resumed"
+    finally:
+        ee.kill_tree(p)

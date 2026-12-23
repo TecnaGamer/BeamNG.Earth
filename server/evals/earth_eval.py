@@ -39,6 +39,17 @@ junction is timed out: an error row "timeout after N s", the run exits 1, and ju
 contradicts there searched (<out>/<name>/after/conflict.log, server/evals/block_conflict.py): Earth names only where.
 Every after side built is profiled by py-spy (server/evals/earth_profile.py: <out>/<name>/after/profile.raw and
 profile.txt, the run's roll-up <out>/profile.md); without py-spy the run does not start (#814).
+
+--mode iteration (#900) is the run while working on a change, bounded by --iteration-limit (10 minutes for the whole
+run). It runs the junctions the change is about (--expect, or --only; all when neither), likeliest to fail first
+(--history), solves their 3D blocks alone first (server/evals/solve_check.py) and builds the meshes only when they
+solve, then stops at the first real failure: a block with no answer main did not have (--solve-baseline, main's
+solve_check --out), an error, or a result worse than main's last (--baseline, a report.json of a run on main: a higher
+geometry check count, a higher drivability score or more steps, a new timeout or over the build gate). A junction
+already red on main is not a failure; one that got worse is. At the end the stage reached and the junctions not run
+are printed. An iteration run is urgent in the heavy-run lock (server/tests/heavylock.py): it goes ahead of every
+waiter, and a full eval build pauses inside a junction for it (its process tree suspended, the paused seconds left out
+of the build's time and its side limit; a paused build keeps its memory). No py-spy profile is recorded.
 """
 import argparse
 import json
@@ -85,6 +96,10 @@ GATE_S = 120.0                  # s the after side may take for the merge (invar
                                 # in under 2 minutes). Its wall time for now: whether it counts the whole build or only the solve
                                 # and the earth is open with the coordinator (#583): the decision changes this one line
 CONFLICT_S = 3600              # s a stopped side's search for what contradicts may take (name_conflict)
+ITERATION_S = 600.0             # s an iteration run may take for the whole run (--mode iteration, #900): the stage reached
+                                # and what was not run are printed at the end
+SOLVE_CACHE = os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth")
+SOLVE_ANSWERS = os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth-solve-check")  # (solve_check's own)
 
 
 def load_set(path):
@@ -156,13 +171,22 @@ def build_side(j, side, tree, a, log, res=None):
     t = time.time()
     watch = FAIL_LINES if side == "after" and getattr(a, "fail_fast", False) else None
     raw = None
-    if side == "after" and not a.reuse:     # (our side's build is profiled, every run, #814)
+    if side == "after" and not a.reuse and getattr(a, "profile", True):     # (our side's build is profiled, every run, #814)
         raw = os.path.join(out, earth_profile.RAW)
         for p in (raw, os.path.join(out, earth_profile.TXT)):
             if os.path.isfile(p):
                 os.remove(p)
-    rc, line, timed, spy_err = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit, raw)
-    secs = time.time() - t
+    pause = None
+    if getattr(a, "preemptible", False):
+        what = f"earth_eval {j['name']} {side}"
+        pause = lambda child, what=what: _preempt_pause(child.pid, what, log)   # noqa: E731
+    paused = [0.0]
+    if pause is not None:
+        rc, line, timed, spy_err = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit, raw,
+                                               pause=pause, paused=paused)
+    else:
+        rc, line, timed, spy_err = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit, raw)
+    secs = time.time() - t - paused[0]
     if res is not None:
         res["seconds"][side] = round(secs, 1)
         if timed:
@@ -181,7 +205,8 @@ def build_side(j, side, tree, a, log, res=None):
     if line is not None:
         log(f"  {side}: stopped after {secs:.0f} s at: {line[:200]}")
         return f"failed early: {line[:300]}"
-    log(f"  {side}: {secs:.0f} s{'' if rc == 0 else f', failed ({rc}): see {out}/view.log'}")
+    log(f"  {side}: {secs:.0f} s{'' if rc == 0 else f', failed ({rc}): see {out}/view.log'}"
+        + (f" ({paused[0]:.0f} s paused for an iteration run)" if paused[0] else ""))
     return None if rc == 0 else f"earth_view exited {rc} (see {side}/view.log)"
 
 
@@ -225,26 +250,136 @@ def kill_tree(p):
     p.wait()
 
 
-def run_watched(cmd, log_path, env, cwd, watch=None, limit=None, profile=None):
+def _descendants(pid):
+    """The pids of the processes started by pid, transitively (Windows process snapshot)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class PE32(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PE32)]
+    k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PE32)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    h = k32.CreateToolhelp32Snapshot(0x2, 0)             # TH32CS_SNAPPROCESS
+    if not h or h == ctypes.c_void_p(-1).value:
+        return []
+    kids = {}
+    try:
+        e = PE32()
+        e.dwSize = ctypes.sizeof(PE32)
+        ok = k32.Process32FirstW(h, ctypes.byref(e))
+        while ok:
+            kids.setdefault(int(e.th32ParentProcessID), []).append(int(e.th32ProcessID))
+            ok = k32.Process32NextW(h, ctypes.byref(e))
+    finally:
+        k32.CloseHandle(h)
+    out, stack, seen = [], [int(pid)], {int(pid)}
+    while stack:
+        for c in kids.get(stack.pop(), ()):
+            if c not in seen:
+                seen.add(c)
+                out.append(c)
+                stack.append(c)
+    return out
+
+
+def _nt_suspend(pid, on):
+    """Suspend (on=True) or resume process pid (Windows NtSuspendProcess / NtResumeProcess); False when it is gone."""
+    import ctypes
+    from ctypes import wintypes
+    ntdll = ctypes.WinDLL("ntdll")
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    fn = ntdll.NtSuspendProcess if on else ntdll.NtResumeProcess
+    fn.argtypes = [wintypes.HANDLE]
+    fn.restype = ctypes.c_long
+    h = k32.OpenProcess(0x0800, False, int(pid))         # PROCESS_SUSPEND_RESUME
+    if not h:
+        return False
+    try:
+        return fn(h) == 0
+    finally:
+        k32.CloseHandle(h)
+
+
+def suspend_tree(pid):
+    """Suspend process pid and every process it started (Windows: NtSuspendProcess on each, the parent first so it cannot
+    start more; elsewhere: SIGSTOP to its process group). Returns the token resume_tree takes."""
+    if sys.platform == "win32":
+        done, tried = [], set()
+        for _ in range(4):                              # (a parent suspended can have started another just before)
+            more = [x for x in [int(pid)] + _descendants(pid) if x not in tried]
+            if not more:
+                break
+            for x in more:
+                tried.add(x)
+                if _nt_suspend(x, True):
+                    done.append(x)
+        return done
+    import signal
+    os.killpg(pid, signal.SIGSTOP)
+    return [int(pid)]
+
+
+def resume_tree(pid, token):
+    """Resume what suspend_tree(pid) suspended (Windows: NtResumeProcess each, the children first; elsewhere SIGCONT)."""
+    if sys.platform == "win32":
+        for x in reversed(token or ()):
+            _nt_suspend(x, False)
+        return
+    import signal
+    os.killpg(pid, signal.SIGCONT)
+
+
+def _preempt_pause(pid, what, log):
+    """A full build yielding the heavy-run lock to an urgent iteration run queued behind it (#900): suspend pid's
+    process tree, give the lock back, retake it after the urgent runs, resume the tree. Returns the seconds paused (0
+    when nothing urgent waits). A paused build keeps its RAM, and those seconds are left out of its build time."""
+    sys.path.append(os.path.join(REPO, "server", "tests"))
+    import heavylock
+    return heavylock.yield_to_urgent(lambda: suspend_tree(pid), lambda token: resume_tree(pid, token), what, sys.stdout)
+
+
+def run_watched(cmd, log_path, env, cwd, watch=None, limit=None, profile=None, pause=None, paused=None):
     """(returncode, the first log line watch matched or None, timed out, the profile's error or None): cmd run with its
     output in log_path, polled every WATCH_S; with watch (a regex), its log read as it is written and the process tree
     stopped at the first line watch matches. A run still going after limit seconds (None: no limit) has its process tree
     stopped (kill_tree: earth_view, its server, its workers) and is timed out (True). With profile (a path), py-spy records
-    the process and the ones it starts there until it ends or is stopped (earth_profile)."""
+    the process and the ones it starts there until it ends or is stopped (earth_profile). With pause (a callable: the
+    child process, returning seconds paused), it is called each poll while the child runs: pause(p) suspends the child
+    for an urgent run and returns how long it was suspended; paused (a one-element list) receives the total paused
+    seconds, which are left out of limit's clock."""
     with open(log_path, "w", encoding="utf-8") as f:
         p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd,
                              start_new_session=sys.platform != "win32")
         spy = earth_profile.start(p.pid, profile) if profile else None
-        got = _watch(p, log_path, watch, limit)
+        got = _watch(p, log_path, watch, limit, pause, paused)
         return got + ((earth_profile.finish(spy, profile) if spy is not None else None),)
 
 
-def _watch(p, log_path, watch, limit):
+def _watch(p, log_path, watch, limit, pause=None, paused=None):
     """run_watched's wait for process p: (returncode, the line watch matched or None, timed out)."""
     start = time.monotonic()
+    paused_total = 0.0
     pos, rest = 0, ""
     while True:
         done = p.poll() is not None
+        if not done and pause is not None:
+            dt = pause(p)
+            if dt:
+                paused_total += dt
+                if paused is not None:
+                    paused[0] = paused_total
+                done = p.poll() is not None
         if watch is not None:
             with open(log_path, encoding="utf-8", errors="replace") as r:
                 r.seek(pos)
@@ -260,7 +395,7 @@ def _watch(p, log_path, watch, limit):
                     return p.returncode, ln.strip(), False
         if done:
             return p.returncode, None, False
-        left = None if limit is None else limit - (time.monotonic() - start)
+        left = None if limit is None else limit - ((time.monotonic() - start) - paused_total)
         if left is not None and left <= 0:
             kill_tree(p)
             return p.returncode, None, True
@@ -472,12 +607,24 @@ def measure_drivability(j, side, tree, a, side_path, log):
     if a.cache:
         cmd += ["--cache", a.cache]
     log_path = os.path.join(side_path, "view_drivability.log")
+    timeout = DRIVABILITY_S
+    deadline = getattr(a, "deadline", None)
+    if deadline is not None:
+        timeout = max(0.05, min(DRIVABILITY_S, deadline - time.monotonic()))
+    pause = None
+    if getattr(a, "preemptible", False):
+        what = f"earth_eval {j['name']} drivability {side}"
+        pause = lambda child, what=what: _preempt_pause(child.pid, what, log)   # noqa: E731
+    paused = [0.0]
     t = time.time()
-    with open(log_path, "w", encoding="utf-8") as f:
-        try:
-            rc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, timeout=DRIVABILITY_S).returncode
-        except subprocess.TimeoutExpired:
-            rc = None
+    if pause is not None:
+        rc, _line, timed, _spy = run_watched(cmd, log_path, dict(os.environ), REPO, None, timeout, None,
+                                             pause=pause, paused=paused)
+    else:
+        rc, _line, timed, _spy = run_watched(cmd, log_path, dict(os.environ), REPO, None, timeout, None)
+    if timed:
+        rc = None
+    secs = time.time() - t - paused[0]
     if rc != 0 or not os.path.isfile(out):
         tail = ""
         try:
@@ -495,7 +642,7 @@ def measure_drivability(j, side, tree, a, side_path, log):
         log(f"  drivability {side}: unreadable {out}: {e}")
         return {"error": f"unreadable drivability: {e}"}
     log(f"  drivability {side}: score {d.get('score')} steps {d.get('steps')} bad {d.get('bad')} "
-        f"({time.time() - t:.1f} s)")
+        f"({secs:.1f} s)")
     return d
 
 
@@ -593,12 +740,68 @@ def load_history(path):
 
 
 def fail_first(junctions, history):
-    """junctions in the order that fails soonest: those red last time first, then those never run, then the rest; the
-    quickest first within each (a heavy junction never queued in front of a quick one known to fail)."""
+    """junctions in the order that fails soonest: those that failed last time first (worse in iteration mode, else
+    red), then those never run, then the rest; the quickest first within each (a heavy junction never queued in front of
+    a quick one known to fail)."""
     def key(j):
         h = history.get(j["name"])
-        return (1, 0.0) if h is None else (0 if h.get("red") else 2, float(h.get("s") or 0.0))
+        if h is None:
+            return (1, 0.0)
+        return (0 if h.get("worse", h.get("red")) else 2, float(h.get("s") or 0.0))
     return sorted(junctions, key=key)
+
+
+def load_report(path):
+    """A former run's report.json ({"junctions": [...]}), {} without one."""
+    if not path or not os.path.isfile(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def baseline_junction(report, name):
+    """The junction entry for name in a former run's report (load_report), or None."""
+    for r in report.get("junctions", []):
+        if r.get("name") == name:
+            return r
+    return None
+
+
+def worse_than(res, base):
+    """The reasons junction result res is worse than base (main's last result, a junction of its report.json; None when
+    main has none), [] when it is not: a newly red error, a geometry check count that grew, a drivability score higher
+    or more steps, a new timeout or an after side over the build gate. A junction already red on main (both error) is
+    not worse (#900: red on main is not a failure in iteration mode; one that got worse is)."""
+    out = []
+    err = res.get("error")
+    if base is None:
+        return [f"error: {err}"] if err else []
+    berr = base.get("error")
+    new_timeout = "after" in (res.get("timed_out") or []) and "after" not in (base.get("timed_out") or [])
+    if err and not berr:
+        out.append(f"error: {err}")
+    elif err and new_timeout:
+        out.append(f"timed out (main: {berr})")
+    elif not err and new_timeout:
+        out.append("timed out")
+    if err:
+        return out
+    for k, _n in CHECKS:
+        a_ = (res.get("checks", {}).get(k) or [None, None])[1]
+        b_ = (base.get("checks", {}).get(k) or [None, None])[1]
+        if a_ is not None and b_ is not None and a_ > b_:
+            out.append(f"{k} {b_} -> {a_}")
+    da = (res.get("drivability") or {}).get("after")
+    db = (base.get("drivability") or {}).get("after")
+    if isinstance(da, dict) and isinstance(db, dict) and isinstance(da.get("score"), (int, float)) \
+            and isinstance(db.get("score"), (int, float)):
+        if da["score"] > db["score"] + 1e-6:
+            out.append(f"drivability {db['score']:.2f} -> {da['score']:.2f}")
+        elif isinstance(da.get("steps"), int) and isinstance(db.get("steps"), int) and da["steps"] > db["steps"]:
+            out.append(f"drivability steps {db['steps']} -> {da['steps']}")
+    if over_gate(res) and not over_gate(base):
+        out.append(f"after {(res.get('seconds') or {}).get('after')} s over the {GATE_S:g} s gate")
+    return out
 
 
 def flagged_junctions(results):
@@ -683,6 +886,102 @@ def write_report(results, a):
     return "\n".join(rows)
 
 
+def run_iteration(a, junctions, log):
+    """--mode iteration (#900): the junctions (already chosen: the change's, ordered likeliest to fail first) solved
+    alone first (solve_check), then built, stopping at the first real failure: a block with no answer main did not have
+    (--solve-baseline), an error, or a result worse than main's last (--baseline). A junction already red on main is
+    not a failure; a new failure stops the run. Bounded by --iteration-limit for the whole run: the stage reached and
+    the junctions not run are printed at the end. Returns 1 on a failure or when the limit is reached, else 0."""
+    import solve_check
+    t0 = time.monotonic()
+    a.deadline = t0 + float(a.iteration_limit)
+    left = lambda: max(0.0, a.deadline - time.monotonic())     # noqa: E731
+    baseline = load_report(a.baseline)
+    solve_base = load_report(a.solve_baseline) if a.solve_baseline else {}
+    history = load_history(a.history)
+    names = [j["name"] for j in junctions]
+    by_name = {j["name"]: j for j in junctions}
+    not_run = list(names)
+    results = []
+    skipped = set()
+    stage = "solve"
+    why = None
+    stop = False
+    if not a.reuse:
+        specs = solve_check.specs([by_name[n] for n in names])
+        for spec in specs:
+            name = spec[0]
+            if left() <= 0:
+                why = f"the {a.iteration_limit:g} s limit reached"
+                stop = True
+                break
+            timeout = min(solve_check.TIMEOUT_S, left())
+            got = solve_check.run([spec], a.cache or SOLVE_CACHE, timeout,
+                                  None if a.solve_answers == "off" else a.solve_answers, log)
+            r = got[name]
+            if r.get("status") == "ok":
+                continue
+            if name in not_run:
+                not_run.remove(name)
+            fresh = solve_check.new_failures({name: r}, solve_base).get(name, [])
+            if fresh and not (r.get("status") == "timeout" and timeout < solve_check.TIMEOUT_S and left() <= 0):
+                why = f"{name} has a block with no answer (new): " + "; ".join(r.get("failures", []))[:300]
+                stop = True
+                break
+            if r.get("status") == "timeout" and (left() <= 0 or timeout < solve_check.TIMEOUT_S):
+                why = f"the {a.iteration_limit:g} s limit reached (solving {name})"
+                stop = True
+                break
+            skipped.add(name)
+            msg = "; ".join(r.get("failures", []))[:300]
+            log(f"iteration: solve: {name} already fails on main ({r.get('status')}): {msg}; not built")
+            results.append({"name": name, "error": f"block has no answer (also on main): {msg}",
+                            "seconds": {"before": None, "after": None}, "timed_out": []})
+    if not stop:
+        stage = "build"
+        base_limit = float(a.side_limit)
+        try:
+            for name in names:
+                if name in skipped:
+                    continue
+                if left() <= 0:
+                    why = f"the {a.iteration_limit:g} s limit reached"
+                    stop = True
+                    break
+                j = by_name[name]
+                a.side_limit = min(base_limit, max(0.05, left()))
+                t = time.time()
+                res = run_junction(j, a, lambda m, n=name: log(f"[{n}] {m.strip()}"))
+                results.append(res)
+                if name in not_run:
+                    not_run.remove(name)
+                reasons = worse_than(res, baseline_junction(baseline, name))
+                if a.history:
+                    history[name] = {"red": bool(red(res)), "worse": bool(reasons), "s": round(time.time() - t, 1),
+                                     "timed_out": bool(res.get("timed_out"))}
+                    with open(a.history, "w", encoding="utf-8") as f:
+                        json.dump(history, f, indent=1, sort_keys=True)
+                if reasons:
+                    why = f"{name} is worse than main: " + "; ".join(reasons)
+                    stop = True
+                    break
+                if "after" in (res.get("timed_out") or []) and left() <= 0:
+                    why = f"the {a.iteration_limit:g} s limit reached (stopped {name})"
+                    stop = True
+                    break
+        finally:
+            a.side_limit = base_limit
+    elapsed = time.monotonic() - t0
+    if stop:
+        log(f"iteration: stopped at stage {stage} after {elapsed:.0f} s: {why}")
+    else:
+        log(f"iteration: completed solve and build in {elapsed:.0f} s")
+    log(f"iteration: stage reached: {stage}; not run: {', '.join(n for n in names if n in not_run) or 'none'}")
+    if results and a.sides != ["before"]:
+        log(write_report(results, a))
+    return 1 if stop else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--before", help="the Earth tree before the change (its server/); not needed with --before-from")
@@ -716,9 +1015,33 @@ def main(argv=None):
                     "order and written after each junction")
     ap.add_argument("--fail-on-change", action="store_true", help="exit 1 if a junction not in --expect changed")
     ap.add_argument("--expect", default="", help="comma list of the junctions the change is about")
+    ap.add_argument("--mode", choices=("full", "iteration"), default="full",
+                    help="iteration: the work loop's bounded mode (#900): the change's junctions (--expect or --only), "
+                         "their 3D blocks solved alone first, builds stopped at the first failure worse than main's "
+                         "last (--baseline), --iteration-limit for the whole run; urgent in the heavy-run lock")
+    ap.add_argument("--iteration-limit", type=float, default=ITERATION_S, metavar="SECONDS",
+                    help="s --mode iteration may take for the whole run (default %(default)g)")
+    ap.add_argument("--baseline", help="a report.json of a run on main: --mode iteration's main's last result (a "
+                    "junction already red on main is not a failure; one that got worse is)")
+    ap.add_argument("--solve-baseline", help="a solve_check --out json of main: a block main already had no answer "
+                    "for is not a new failure (--mode iteration)")
+    ap.add_argument("--solve-answers", default=SOLVE_ANSWERS,
+                    help="the folder solve_check keeps each program's answer in ('off': none; --mode iteration)")
     a = ap.parse_args(ev.joined_pairs(sys.argv[1:] if argv is None else argv, ("--at",)))
     if not (a.before or a.before_from):
         ap.error("the before side: --before <tree> or --before-from <capture>")
+    if a.mode == "iteration":
+        if not a.baseline:
+            ap.error("--mode iteration needs --baseline <main's report.json>")
+        a.fail_fast = True
+        a.profile = False
+        a.preemptible = False
+        if a.jobs != 1:
+            ap.error("--mode iteration runs one junction at a time")
+    else:
+        a.profile = True
+        a.preemptible = not a.reuse and a.jobs == 1
+    a.deadline = None
     a.before_tree = a.before
     a.before = a.before or a.before_from     # (what the report and the pictures name as before)
     a.before, a.after, a.out = os.path.abspath(a.before), os.path.abspath(a.after), os.path.abspath(a.out)
@@ -729,17 +1052,18 @@ def main(argv=None):
         sys.exit("--sides: before, or before,after")
     if len(a.labels) != 2 or not all(a.labels):
         sys.exit("--labels: two names, before,after")
-    if not a.reuse and "after" in a.sides:
+    if not a.reuse and "after" in a.sides and a.profile:
         earth_profile.pyspy()           # (stops here without py-spy: no run without its profiles, #814)
     os.makedirs(a.out, exist_ok=True)
     turn = (lambda: None)
     if not a.reuse:             # (a build: one heavy run at a time on the machine, drivability and the suite too, #326)
         sys.path.append(os.path.join(REPO, "server", "tests"))
         import heavylock
-        heavylock.take("earth_eval " + a.out)
-        # (between its junctions a build lets a run queued behind it go first, and goes on after it, #419: a
-        # drivability run waited hours behind a whole set's build)
-        turn = (lambda: heavylock.turn("earth_eval " + a.out, sys.stdout))
+        urgent = a.mode == "iteration"
+        heavylock.take("earth_eval " + a.out, urgent=urgent)     # (iteration never waits behind a full run, #900)
+        if not urgent:          # (between its junctions a build lets a run queued behind it go first, and goes on after
+                                #  it, #419: a drivability run waited hours behind a whole set's build)
+            turn = (lambda: heavylock.turn("earth_eval " + a.out, sys.stdout))
 
     if hasattr(sys.stdout, "reconfigure"):      # (the report's arrows on a redirected Windows console: cp1252 could not)
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -760,7 +1084,15 @@ def main(argv=None):
             if unknown:
                 sys.exit(f"not in {a.set}: {', '.join(sorted(unknown))}")
             junctions = [j for j in junctions if j["name"] in want]
+    if a.mode == "iteration" and a.expect:
+        want = {s.strip() for s in a.expect.split(",") if s.strip()}
+        unknown = want - {j["name"] for j in junctions}
+        if unknown:
+            sys.exit(f"not in {a.set}: {', '.join(sorted(unknown))}")
+        junctions = [j for j in junctions if j["name"] in want]
     history = load_history(a.history)
+    if a.mode == "iteration":
+        return run_iteration(a, fail_first(junctions, history), log)
     if a.fail_fast:
         junctions = fail_first(junctions, history)
     if a.jobs > 1 and not a.fail_fast:     # (each side is its own earth_view process: junctions side by side)

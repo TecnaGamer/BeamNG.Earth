@@ -36,12 +36,11 @@ AREA_M = 3000.0             # m each side of the point: the map cells the eval's
 TIMEOUT_S = 1800.0          # s a junction's solve may take
 
 
-def junctions(path, only=None):
-    """[(name, anchor (lat, lon), at (lat, lon), aid)] of the eval's junction set, as earth_eval gives them to earth_view."""
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+def specs(entries, only=None):
+    """[(name, anchor (lat, lon), at (lat, lon), aid)] of junction entries (junctions.json's list), as earth_eval gives
+    them to earth_view."""
     out = []
-    for j in (data if isinstance(data, list) else data["junctions"]):
+    for j in entries:
         if only and j["name"] not in only:
             continue
         if not j.get("at"):
@@ -50,6 +49,13 @@ def junctions(path, only=None):
         anchor = tuple(j["anchor"]) if "anchor" in j else (round(at[0], 2), round(at[1], 2))
         out.append((j["name"], anchor, at, int(j.get("aid", 9))))
     return out
+
+
+def junctions(path, only=None):
+    """[(name, anchor (lat, lon), at (lat, lon), aid)] of the eval's junction set, as earth_eval gives them to earth_view."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    return specs(data if isinstance(data, list) else data["junctions"], only)
 
 
 def failure_key(message):
