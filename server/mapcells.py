@@ -170,7 +170,7 @@ class CellBudgetExceeded(ValueError):
 def _coverage():
     import fast
     fast.require(703, "map cell coverage")
-    if getattr(fast._ef, "MAP_COVERAGE_ABI", None) != 1:
+    if getattr(fast._ef, "MAP_COVERAGE_ABI", None) != 2:
         raise fast.NativeMissing("map cell coverage needs a rebuilt earthfast")
     return fast._ef
 
@@ -213,9 +213,7 @@ def bbox_ranges(lat0, lon0, lat1, lon1, z=ZOOM):
     """cells_for_bbox of many boxes at once (arrays): per box its columns ix0..ix1 (wrapped mod 2**z) and rows
     iy0..iy1, the same cells (an empty row range where it has none). For small boxes only: a box of more than 4096
     cells raises ValueError, as cells_for_bbox does."""
-    arrays = np.broadcast_arrays(*(np.asarray(v, np.float64) for v in (lat0, lon0, lat1, lon1)))
-    values = _coverage().mapcells_ranges(*(v.ravel() for v in arrays), z)
-    return tuple(v.reshape(arrays[0].shape) for v in values)
+    return _coverage().mapcells_ranges(lat0, lon0, lat1, lon1, z)
 
 
 def cells_for_points(lat, lon, pad_lat=0.0, pad_lon=0.0, z=ZOOM, max_cells=4096):
@@ -262,9 +260,7 @@ def owner(lon_c, lat_c, z=ZOOM):
     generator that builds only the owned features of each cell builds every feature once). Edges
     as cell_of(), except that a centre at exactly 180 E belongs to the last column: only that cell
     lists such a feature (its box ends at 180; the first column's starts at -180)."""
-    lon, lat = np.asarray(lon_c, np.float64), np.asarray(lat_c, np.float64)
-    x, y = _coverage().mapcells_owner(lon.ravel(), lat.ravel(), z)
-    return x.reshape(lon.shape), y.reshape(lat.shape)
+    return _coverage().mapcells_owner(lon_c, lat_c, z)
 
 
 def load_cells(md, keys, layers, kind="demand"):
