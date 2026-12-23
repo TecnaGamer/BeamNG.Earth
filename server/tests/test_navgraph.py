@@ -1071,6 +1071,23 @@ class RulesTest(unittest.TestCase):
                                  ("Ypres", (50.85, 2.885), belgium.FLANDERS), ("Riemst", (50.81, 5.60), belgium.FLANDERS)):
             self.assertEqual(belgium.region(*at), region, name)
 
+    def test_belgian_roads_on_both_sides_of_a_border(self):
+        """A road's limit is its own place's, whichever road beside it was asked first."""
+        import countrybounds
+        sp = roads.Spec(7.0, "paved", False, "primary", False)
+
+        def kmh(lat):
+            class F:
+                rules = {}
+                attrs = {"cx": [4.823], "cy": [lat]}
+            return round(navgraph.road_mph(F, 0, sp, mph=False, country="BE") * 1.609344, 6)
+        want = {50.7757: 80.0, 50.7763: 70.0}       # (Wallonia: the class's default; Flanders)
+        self.addCleanup(navgraph._be_memo.clear)
+        with mock.patch.object(countrybounds, "bundled", lambda: mock.Mock(at=lambda lat, lon: "BE")):
+            for order in (sorted(want), sorted(want, reverse=True)):
+                navgraph._be_memo.clear()
+                self.assertEqual({lat: kmh(lat) for lat in order}, want)
+
     def test_belgian_signs_post_the_law(self):
         """The speed-limit signs show what the traffic drives."""
         import speedsigns

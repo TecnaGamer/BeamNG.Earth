@@ -78,7 +78,7 @@ _BRUSSELS = (          # the Brussels-Capital Region
 
 
 def _inside(x, y, ring):
-    """Is (x, y) inside the ring (even-odd)? Whole numbers and products only: the same on every machine."""
+    """Is (x, y) inside the ring (even-odd)? Sums, products and comparisons only: the same on every machine."""
     p = np.asarray(ring, np.float64)
     q = np.roll(p, -1, axis=0)
     dy = q[:, 1] - p[:, 1]

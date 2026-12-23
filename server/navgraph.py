@@ -186,8 +186,10 @@ def _be_kmh(feats, i, spec):
     if not (math.isfinite(lon) and math.isfinite(lat)):
         return None
     through = spec.cls in BE_THROUGH
-    key = (round(lon, 3), round(lat, 3), bool(spec.urban), through)
-    if key not in _be_memo:
+    key = (lon, lat, bool(spec.urban), through)     # (the place itself, not rounded: a border may run by)
+    if key in _be_memo:
+        got = _be_memo[key]
+    else:
         import belgium
         import countrybounds
         code = countrybounds.bundled().at(lat, lon)
@@ -197,7 +199,7 @@ def _be_kmh(feats, i, spec):
         if len(_be_memo) > 50000:
             _be_memo.clear()
         _be_memo[key] = got
-    return _be_memo[key]
+    return got
 
 
 def mapped_limit(feats, i, at=0.5):

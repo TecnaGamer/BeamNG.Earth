@@ -72,6 +72,12 @@ def style(country, us):
     return {"CA": STYLE_CANADA, "SE": STYLE_SWEDEN}.get((country or "").upper(), STYLE_VIENNA)
 
 
+def _law(country):
+    """The country whose limits by law the signs post where none is mapped, or None (LAWS)."""
+    code = str(country or "").upper()
+    return code if code in LAWS else None
+
+
 def _limits(feats, i, spec, mph, face, law=None):
     """[(fraction, posted value)] of feature i from 0 on: road_mph (the AI's) on each piece of its speed rules. law: the
     country whose limits by law hold where none is mapped (LAWS; Sweden's come with its face)."""
@@ -353,7 +359,7 @@ def build_tile(frame, tx, ty, elev, context, decks=(), left_hand=False, mph=True
     (dezones.tile); otherwise today's. towns: the town signs' towns (townentry.Towns.town_state) when they are on:
     Germany's general limits are then not posted (general). country: the tile's (LAWS)."""
     box = roads.tile_bbox(tx, ty)
-    signs = place(frame, box, context, left_hand, mph, face, country if country in LAWS else None)
+    signs = place(frame, box, context, left_hand, mph, face, _law(country))
     if towns is not None and len(signs) and not mph:
         signs = signs[general(signs, towns)]
     extra = None
