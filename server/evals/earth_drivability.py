@@ -6,9 +6,9 @@ The same measures as server/tests/drivability.py (step_m, grade, lift_g, three w
 carriageway edges, centre only for grade and lift_g on the major classes, 1 m samples, the Report's parts by
 surface:feature and box score): a road on the ground on the built terrain heightmap, a bridge stretch on its deck
 (max(deck level, ground)), a tunnel stretch on its floor (the lowest road/deck level), chosen by the map's bridge /
-tunnel ranges (roads.level_ranges) and kept on one level along the line (earth_view._choose). A ground stretch crossing
-a tunnel piece takes the deck the solve built over it (the built deck mesh, where the tree's level_ranges with its plan
-store makes that deck): reading a built side plans and grades nothing.
+tunnel ranges (roads.level_ranges) and kept on one level along the line (earth_view._choose). On a tree whose
+level_ranges adds the decks the solve makes (roads.SOLVED_DECKS_HOOK), a ground stretch crossing a tunnel piece takes
+the deck the side built over it (the deck mesh): reading a built side plans and grades nothing.
 
   python server/evals/earth_drivability.py --tree . --side <side> --junction <name> [--out view_drivability.json]
   python server/evals/earth_drivability.py --tree . --side <side> --anchor 45.86,10.83 --at 45.86134,10.83268 \\
@@ -160,14 +160,16 @@ def _tunnel_crossers(ml, px, py, radius, dv):
     return out
 
 
-def measure_lines(ml, z, x0, y0, decks, floors, px, py, radius):
+def measure_lines(ml, z, x0, y0, decks, floors, px, py, radius, crossers=None):
     """Measure the map's road lines (earth_view.map_lines' out) in box radius m round (px, py): the Report's result,
-    the road features sampled and the track profiles added."""
+    the road features sampled and the track profiles added. crossers: {feature id} of ground pieces crossing tunnels
+    (None: computed from the lines)."""
     dv = _dv()
     report = dv.Report()
     measured_roads = set()
     tracks = 0
-    crossers = _tunnel_crossers(ml, px, py, radius, dv)
+    if crossers is None:
+        crossers = _tunnel_crossers(ml, px, py, radius, dv)
     for k, (xy, ranges) in enumerate(ml.get("road", [])):
         xy = np.asarray(xy, np.float64)
         if len(xy) < 2:
@@ -312,7 +314,9 @@ def measure_side(side, tree, j, cache=None, server_log=None, log=None):
     tris = np.concatenate(T) if T else np.zeros((0, 3, 3))
     cls = np.concatenate(C) if C else np.zeros(0, np.int8)
     decks, floors = _surfaces(tris, cls)
-    res = measure_lines(ml, z, x0, y0, decks, floors, px, py, radius)
+    roads = sys.modules["roads"]
+    crossers = _tunnel_crossers(ml, px, py, radius, _dv()) if hasattr(roads, "SOLVED_DECKS_HOOK") else set()
+    res = measure_lines(ml, z, x0, y0, decks, floors, px, py, radius, crossers=crossers)
     return {"junction": j.get("name"), "side": side, "tree": tree, "point": [round(px, 3), round(py, 3)],
             "radius": radius, **res}
 
