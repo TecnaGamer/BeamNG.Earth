@@ -42,18 +42,22 @@ profile.txt, the run's roll-up <out>/profile.md); without py-spy the run does no
 
 --mode iteration (#900) is the run while working on a change, bounded by --iteration-limit (10 minutes for the whole
 run, counted from when it has the heavy-run lock). It runs the junctions the change is about (--expect, or --only;
-all when neither), likeliest to fail first (--history), solves their 3D blocks alone first
-(server/evals/solve_check.py) and builds the meshes only when they solve, then stops at the first real failure: a
-block with no answer main did not have (--solve-baseline, main's solve_check --out), an error, or a result worse than
-main's last (--baseline, a report.json of a run on main: a higher geometry check count, a higher drivability score or
-more steps, a missing or failed drivability read, a new timeout or over the build gate; a junction main has no result
-for does not pass). A junction already red on main is not a failure; one that got worse is. Every step (each side's
-build, the wait for memory, the drivability read) takes its limit from the time left; a step stopped by the deadline
-makes the run a cut: it says what was waiting on, exits 1 and is not written to --history. A failed block's conflict
-search is not run (a failure stays a failure, not a cut, written to --history): its command is printed to run by
-hand. At the end the stage reached and the junctions not run are printed. An iteration run takes the machine's
-heavy-run lock in the queue like any other heavy run (server/tests/heavylock.py; a full eval build gives a queued run
-its turn between junctions, not inside one yet). No py-spy profile is recorded.
+all when neither), likeliest to fail first (--history). Each junction gets one outcome for this tree: ok, failed (with
+its reason) or cut (the deadline stopped that very step); the first failed or cut step decides it and later steps for
+it are skipped (no drivability read after a failed build). The 3D blocks are solved alone first
+(server/evals/solve_check.py) and meshes are built only when they solve. Against main's last result (--baseline, a
+report.json of a run on main; --solve-baseline, a solve_check --out json, optional: without it a failed block has "no
+result on main"): worse only when main has an ok result for the junction and this tree failed or measured worse (a
+higher check count, a missing or failed drivability read, a higher drivability score or more steps, an after side over
+the build gate); a failure where main failed too is "fails on main too", a junction main has no result for is "no
+result on main"; neither is worse and neither stops the run early, but the run still exits 1 when this tree failed.
+Only a worse junction stops the run early. A side timed out at its own limit is a failure. Every step (each side's
+build, the wait for free memory, the drivability read) takes its limit from the time left; a step stopped by the
+deadline makes the run a cut: it says what it was waiting on, exits 1 and is never written to --history. Every ok or
+failed outcome is written to --history, the solve stage's included. A failed block's conflict search is not run (its
+command is printed to run by hand). At the end the stage reached and the junctions not run are printed. An iteration
+run takes the machine's heavy-run lock in the queue like any other heavy run (server/tests/heavylock.py; a full eval
+build gives a queued run its turn between junctions, not inside one yet). No py-spy profile is recorded.
 """
 import argparse
 import json
@@ -612,8 +616,16 @@ def drivability_rows(results):
 def run_junction(j, a, log):
     log(f"{j['name']}: {j.get('what', '')}")
     res = {"name": j["name"], "what": j.get("what", ""), "seconds": {s: None for s in SIDES}, "timed_out": []}
-    errs = [e for e in (build_side(j, side, tree, a, log, res) for side, tree in zip(SIDES, (a.before, a.after))
-                        if side in getattr(a, "sides", SIDES)) if e]
+    iteration = bool(getattr(a, "iteration", False))
+    errs = []
+    for side, tree in zip(SIDES, (a.before, a.after)):
+        if side not in getattr(a, "sides", SIDES):
+            continue
+        e = build_side(j, side, tree, a, log, res)
+        if e:
+            errs.append(e)
+            if iteration:
+                break                            # (the first failed or cut step decides the junction)
     if tuple(getattr(a, "sides", SIDES)) == ("before",):      # (a capture of the before side only: no comparison)
         if errs:
             res["error"] = "; ".join(errs)
@@ -633,13 +645,17 @@ def run_junction(j, a, log):
     res.update(compare_checks(*(load_checks(os.path.join(side_dir(a, j["name"], side), "view_checks.json")) for side in SIDES)))
     res["timing"] = {side: load_timing(side_dir(a, j["name"], side)) for side in SIDES}
     drv = {}
-    for side, tree in (("before", getattr(a, "before_tree", a.before)), ("after", a.after)):
-        if side not in getattr(a, "sides", SIDES):
-            continue
-        sp = side_dir(a, j["name"], side)
-        if not os.path.isdir(os.path.join(sp, "data")):
-            continue
-        drv[side] = measure_drivability(j, side, tree, a, sp, log)
+    if not (iteration and (res.get("error") or res.get("cut"))):     # (no drivability read after a failed build)
+        for side, tree in (("before", getattr(a, "before_tree", a.before)), ("after", a.after)):
+            if side not in getattr(a, "sides", SIDES):
+                continue
+            sp = side_dir(a, j["name"], side)
+            if not os.path.isdir(os.path.join(sp, "data")):
+                continue
+            d = measure_drivability(j, side, tree, a, sp, log)
+            drv[side] = d
+            if iteration and (d.get("cut") or d.get("error")):
+                break                              # (the first failed or cut read decides the junction)
     if drv:
         res["drivability"] = drv
         for d in drv.values():
@@ -701,26 +717,34 @@ def baseline_junction(report, name):
     return None
 
 
-def worse_than(res, base):
-    """The reasons junction result res is worse than base (main's last result, a junction of its report.json; None when
-    main has none), [] when it is not: no result on main (does not pass), a newly red error, a geometry check count
-    that grew, a missing or failed drivability read, a drivability score higher or more steps, a new timeout or an
-    after side over the build gate. A junction already red on main (both error) is not worse (#900: red on main is
-    not a failure in iteration mode; one that got worse is)."""
+def junction_outcome(res):
+    """("ok", None), ("failed", reason) or ("cut", reason) of a junction result for this tree: a cut is the run's
+    deadline stopping that very step (res["cut"]); an error, a side timed out at its own limit or a failed drivability
+    read is a failure with its reason."""
+    if res.get("cut"):
+        return "cut", res["cut"]
+    if res.get("error"):
+        return "failed", res["error"]
+    bad = []
+    for side in SIDES:
+        d = (res.get("drivability") or {}).get(side)
+        if isinstance(d, dict):
+            if d.get("cut"):
+                return "cut", d["cut"]
+            if d.get("error"):
+                bad.append(f"drivability read failed ({side}): {d['error']}")
+    if bad:
+        return "failed", "; ".join(bad)
+    if "after" in (res.get("timed_out") or []):
+        return "failed", f"after timed out at its side limit ({(res.get('seconds') or {}).get('after')} s)"
+    return "ok", None
+
+
+def worse_than_ok(res, base):
+    """The reasons an ok junction result res measured worse than an ok main result base (report entry), [] when not: a
+    geometry check count that grew, a missing or failed drivability read, a higher drivability score or more steps, an
+    after side over the build gate."""
     out = []
-    err = res.get("error")
-    if base is None:
-        return ["no result on main" + (f" ({err})" if err else "")]
-    berr = base.get("error")
-    new_timeout = "after" in (res.get("timed_out") or []) and "after" not in (base.get("timed_out") or [])
-    if err and not berr:
-        out.append(f"error: {err}")
-    elif err and new_timeout:
-        out.append(f"timed out (main: {berr})")
-    elif not err and new_timeout:
-        out.append("timed out")
-    if err:
-        return out
     for k, _n in CHECKS:
         a_ = (res.get("checks", {}).get(k) or [None, None])[1]
         b_ = (base.get("checks", {}).get(k) or [None, None])[1]
@@ -742,6 +766,43 @@ def worse_than(res, base):
     if over_gate(res) and not over_gate(base):
         out.append(f"after {(res.get('seconds') or {}).get('after')} s over the {GATE_S:g} s gate")
     return out
+
+
+def against_main(outcome, reason, res, base, main_state=None):
+    """(label, worse) of a junction outcome against main's last result: worse only when main has an ok result for the
+    junction and this tree failed or measured worse. If main failed, for whatever reason, a failure is "fails on main
+    too"; with no result on main it is "no result on main"; neither is worse. main_state ("ok"/"failed"/"none") overrides
+    the report entry base (the solve stage compares main's solve_check result)."""
+    if outcome == "cut":
+        return f"cut: {reason}", False
+    if main_state is None:
+        if base is None:
+            main_state = "none"
+        else:
+            main_state = "failed" if base.get("error") else "ok"
+    if outcome == "failed":
+        if main_state == "ok":
+            return f"failed (worse than main): {reason}", True
+        if main_state == "failed":
+            return f"failed (fails on main too): {reason}", False
+        return f"failed (no result on main): {reason}", False
+    if main_state == "none":
+        return "no result on main", False
+    if main_state == "failed":
+        return "ok (main failed)", False
+    reasons = worse_than_ok(res, base)
+    if reasons:
+        return "worse than main: " + "; ".join(reasons), True
+    return "ok", False
+
+
+def judge_junction(res, base=None, main_state=None):
+    """(outcome, label, worse) of a junction result res against main's last result base (a report entry or None):
+    junction_outcome then against_main. worse only when main has an ok result for the junction and this tree failed or
+    measured worse; a cut is never worse."""
+    outcome, reason = junction_outcome(res)
+    label, worse = against_main(outcome, reason, res, base, main_state)
+    return outcome, label, worse
 
 
 def flagged_junctions(results):
@@ -827,11 +888,14 @@ def write_report(results, a):
 
 
 def run_iteration(a, junctions, log):
-    """--mode iteration (#900): the junctions (already chosen: the change's, ordered likeliest to fail first) solved
-    alone first (solve_check), then built, stopping at the first real failure: a block with no answer main did not have
-    (--solve-baseline), an error, or a result worse than main's last (--baseline). A junction already red on main is
-    not a failure; a new failure stops the run. Bounded by --iteration-limit for the whole run: the stage reached and
-    the junctions not run are printed at the end. Returns 1 on a failure or when the limit is reached, else 0."""
+    """--mode iteration (#900): the junctions (already chosen: the change's, ordered likeliest to fail first). Each
+    junction has one outcome for this tree: ok, failed (with reason) or cut (the run's deadline stopped that very step);
+    the first failed or cut step decides it and later steps for it are skipped. The 3D blocks are solved alone first
+    (solve_check), then built, and each outcome is judged by one rule against main's last result (--baseline report.json;
+    --solve-baseline for the solve stage, optional: without it a failed block has "no result on main"). Only a junction
+    where main is ok and this tree failed or measured worse (worse) stops the run early; "fails on main too" and "no
+    result on main" continue and still exit 1 when this tree failed. A cut stops the run, exits 1 and is never written to
+    --history; every ok or failed outcome is, solve stage included. Bounded by --iteration-limit for the whole run."""
     import solve_check
     t0 = time.monotonic()
     a.deadline = t0 + float(a.iteration_limit)
@@ -839,11 +903,26 @@ def run_iteration(a, junctions, log):
     baseline = load_report(a.baseline)
     solve_base = load_report(a.solve_baseline) if a.solve_baseline else {}
     history = load_history(a.history)
+
+    def note(name, res, label, worse, seconds, timed_out=False):
+        if not a.history:
+            return
+        history[name] = {"red": bool(red(res)), "worse": bool(worse), "s": round(seconds, 1),
+                         "timed_out": bool(timed_out), "label": label}
+        with open(a.history, "w", encoding="utf-8") as f:
+            json.dump(history, f, indent=1, sort_keys=True)
+
+    def solve_main(name):
+        if not solve_base or name not in solve_base:
+            return "none"
+        return "ok" if solve_base[name].get("status") == "ok" else "failed"
+
     names = [j["name"] for j in junctions]
     by_name = {j["name"]: j for j in junctions}
     not_run = list(names)
     results = []
     skipped = set()
+    failed_names = []
     stage = "solve"
     why = None
     stop = False
@@ -855,7 +934,10 @@ def run_iteration(a, junctions, log):
                 why = f"the {a.iteration_limit:g} s limit reached"
                 stop = True
                 break
-            timeout = min(solve_check.TIMEOUT_S, left())
+            rem = left()
+            timeout = min(solve_check.TIMEOUT_S, rem)
+            deadline_limited = rem <= solve_check.TIMEOUT_S
+            t = time.time()
             got = solve_check.run([spec], a.cache or SOLVE_CACHE, timeout,
                                   None if a.solve_answers == "off" else a.solve_answers, log)
             r = got[name]
@@ -863,20 +945,27 @@ def run_iteration(a, junctions, log):
                 continue
             if name in not_run:
                 not_run.remove(name)
-            fresh = solve_check.new_failures({name: r}, solve_base).get(name, [])
-            if fresh and not (r.get("status") == "timeout" and timeout < solve_check.TIMEOUT_S and left() <= 0):
-                why = f"{name} has a block with no answer (new): " + "; ".join(r.get("failures", []))[:300]
+            secs = time.time() - t
+            if r.get("status") == "timeout" and deadline_limited:
+                label = f"cut: solve stopped by the iteration limit ({timeout:.0f} s)"
+                log(f"iteration: {name}: {label}")
+                why = f"the {a.iteration_limit:g} s limit reached: {label}"
                 stop = True
                 break
-            if r.get("status") == "timeout" and (left() <= 0 or timeout < solve_check.TIMEOUT_S):
-                why = f"the {a.iteration_limit:g} s limit reached (solving {name})"
-                stop = True
-                break
+            reason = "; ".join(r.get("failures", [])) or ("solve timed out at its own limit" if r.get("status") == "timeout"
+                                                          else f"solve {r.get('status')}")
+            reason = reason[:300]
+            res_s = {"name": name, "error": reason, "seconds": {"before": None, "after": None}, "timed_out": []}
+            label, worse = against_main("failed", reason, res_s, None, solve_main(name))
+            note(name, res_s, label, worse, secs, r.get("status") == "timeout")
+            results.append({"name": name, "error": label, "seconds": {"before": None, "after": None}, "timed_out": []})
             skipped.add(name)
-            msg = "; ".join(r.get("failures", []))[:300]
-            log(f"iteration: solve: {name} already fails on main ({r.get('status')}): {msg}; not built")
-            results.append({"name": name, "error": f"block has no answer (also on main): {msg}",
-                            "seconds": {"before": None, "after": None}, "timed_out": []})
+            log(f"iteration: {name}: {label}")
+            if worse:
+                why = f"{name}: {label}"
+                stop = True
+                break
+            failed_names.append(name)
     if not stop:
         stage = "build"
         base_limit = float(a.side_limit)
@@ -895,32 +984,33 @@ def run_iteration(a, junctions, log):
                 results.append(res)
                 if name in not_run:
                     not_run.remove(name)
-                if res.get("cut"):
-                    why = f"the {a.iteration_limit:g} s limit reached: {res['cut']}"
+                outcome, label, worse = judge_junction(res, baseline_junction(baseline, name))
+                secs = time.time() - t
+                log(f"iteration: {name}: {label}")
+                if outcome == "cut":
+                    why = f"the {a.iteration_limit:g} s limit reached: {res.get('cut') or label}"
                     stop = True
                     break
-                reasons = worse_than(res, baseline_junction(baseline, name))
-                if a.history:
-                    history[name] = {"red": bool(red(res)), "worse": bool(reasons), "s": round(time.time() - t, 1),
-                                     "timed_out": bool(res.get("timed_out"))}
-                    with open(a.history, "w", encoding="utf-8") as f:
-                        json.dump(history, f, indent=1, sort_keys=True)
-                if reasons:
-                    why = (f"{name} has {reasons[0]}" if reasons[0].startswith("no result on main")
-                           else f"{name} is worse than main: " + "; ".join(reasons))
+                note(name, res, label, worse, secs, bool(res.get("timed_out")))
+                if worse:
+                    why = f"{name}: {label}"
                     stop = True
                     break
+                if outcome == "failed":
+                    failed_names.append(name)
         finally:
             a.side_limit = base_limit
     elapsed = time.monotonic() - t0
     if stop:
         log(f"iteration: stopped at stage {stage} after {elapsed:.0f} s: {why}")
+    elif failed_names:
+        log(f"iteration: failed in {elapsed:.0f} s: {', '.join(failed_names)}")
     else:
         log(f"iteration: completed solve and build in {elapsed:.0f} s")
     log(f"iteration: stage reached: {stage}; not run: {', '.join(n for n in names if n in not_run) or 'none'}")
     if results and a.sides != ["before"]:
         log(write_report(results, a))
-    return 1 if stop else 0
+    return 1 if stop or failed_names else 0
 
 
 def main(argv=None):
@@ -965,8 +1055,8 @@ def main(argv=None):
                          "(default %(default)g)")
     ap.add_argument("--baseline", help="a report.json of a run on main: --mode iteration's main's last result (a "
                     "junction already red on main is not a failure; one that got worse is; one missing does not pass)")
-    ap.add_argument("--solve-baseline", help="a solve_check --out json of main: a block main already had no answer "
-                    "for is not a new failure (--mode iteration)")
+    ap.add_argument("--solve-baseline", help="a solve_check --out json of main: the solve stage's main's last result "
+                    "(optional; without it a failed block reads no result on main, never new)")
     ap.add_argument("--solve-answers", default=SOLVE_ANSWERS,
                     help="the folder solve_check keeps each program's answer in ('off': none; --mode iteration)")
     a = ap.parse_args(ev.joined_pairs(sys.argv[1:] if argv is None else argv, ("--at",)))
@@ -978,11 +1068,13 @@ def main(argv=None):
         a.fail_fast = True
         a.profile = False
         a.search_conflict = False
+        a.iteration = True
         if a.jobs != 1:
             ap.error("--mode iteration runs one junction at a time")
     else:
         a.profile = True
         a.search_conflict = True
+        a.iteration = False
     a.deadline = None
     a.before_tree = a.before
     a.before = a.before or a.before_from     # (what the report and the pictures name as before)
