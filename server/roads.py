@@ -1314,7 +1314,8 @@ def height_limit_lines(feats, on_bridges=True):
     if t is not None and len(t):
         for i in sorted({int(x) for x in np.asarray(t.feature).tolist()}):
             rows = t.for_feature(i)
-            signed[i] = [(a, b) for _h, a, b in rows]
+            signed[i] = [(a, b) for h, a, b in rows if _honoured(h)]
+            # (a sign no road honours is none here too: its car park road has a storey's headroom, not a truck's, #803)
             if not on_bridges:
                 decks = [(ra, rb) for ra, rb, kind in tag_level_ranges(feats, i) if kind == "bridge"]
                 rows = [(h, a, b) for h, a, b in rows
@@ -1673,7 +1674,7 @@ def car_park_ramps(feats, entrances, areas, aisles):
                 starts.extend((j, v, None, (1 if v <= 1e-6 else -1,)) for j, v in ends)
     out, done = [], set()
     for i, u, h, ways in starts:
-        head = CAR_PARK_HEADROOM_M if h is None else h
+        head = h if h is not None and _honoured(h) else CAR_PARK_HEADROOM_M
         for d in ways:
             got = walk(i, u, d)
             if got is None:
@@ -9173,11 +9174,19 @@ def limit_at(limits, pt, near=LIMIT_NEAR_M):
 
 
 def road_sign_at(limits, pt):
-    """m: the height limit a road deck honours at pt (limit_at within [SIGN_MIN_M, SIGN_MAX_M]), or None. Pure."""
+    """m: the height limit a road deck honours at pt (limit_at of the limits a road honours, _honoured), or None. A sign
+    out of that range is no sign: it hides no other limit there. Vienna's City Stephansplatz garage (OSM 343313759,
+    maxheight 1.5 on its aisle and both ramps) had its storey's limit hidden by the 1.5, read as a road with none: a
+    truck's 4 m under its own ramp, and its blocks had no answer (#803). Pure."""
     if not ROAD_SIGNED_ON or not limits:
         return None
-    h = limit_at(limits, pt)
-    return h if h is not None and SIGN_MIN_M <= h <= SIGN_MAX_M else None
+    return limit_at([(xy, h) for xy, h in limits if _honoured(h)], pt)
+
+
+def _honoured(h):
+    """Is a height limit (m) one a road is built to: within [SIGN_MIN_M, SIGN_MAX_M] (outside it, a mapping error or a
+    limit no truck road has)?"""
+    return SIGN_MIN_M <= h <= SIGN_MAX_M
 
 
 class RoadClear(float):
