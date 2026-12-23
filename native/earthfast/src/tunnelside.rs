@@ -57,6 +57,37 @@ pub fn side_joins(xy: &[f64], starts: &[usize], road: &[i64], tol: f64, ends: f6
     out
 }
 
+/// Per part its two ends (start, end): the part's end 2 * j + f it belongs to across a gap in the map, or None. A loose
+/// end (none other within `tol`) goes to the nearest end within `gap` that is a joint already (another end within tol
+/// of it), of another road; the first of equals. xy, starts, road: as side_joins.
+pub fn gap_joins(xy: &[f64], starts: &[usize], road: &[i64], tol: f64, gap: f64) -> Vec<Option<usize>> {
+    let n = starts.len().saturating_sub(1);
+    let ends: Vec<Option<[f64; 2]>> = (0..2 * n).map(|q| {
+        let (a, b) = (starts[q / 2], starts[q / 2 + 1]);
+        let i = if q % 2 == 0 { a } else { b.wrapping_sub(1) };
+        (b >= a + 2).then(|| [xy[2 * i], xy[2 * i + 1]])
+    }).collect();
+    // (sorted by x: a chain can hold a thousand parts)
+    let mut by_x: Vec<(f64, usize)> = ends.iter().enumerate().filter_map(|(q, p)| p.map(|p| (p[0], q))).collect();
+    by_x.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let near = |q: usize, r: f64| -> Vec<(f64, usize)> {
+        let Some(p) = ends[q] else { return Vec::new() };
+        let from = by_x.partition_point(|v| v.0 < p[0] - r);
+        by_x[from..].iter().take_while(|v| v.0 <= p[0] + r).filter(|v| v.1 != q).filter_map(|v| {
+            let o = ends[v.1]?;
+            let d2 = (o[0] - p[0]) * (o[0] - p[0]) + (o[1] - p[1]) * (o[1] - p[1]);
+            (d2 <= r * r).then_some((d2, v.1))
+        }).collect()
+    };
+    (0..2 * n).map(|q| {
+        if !near(q, tol).is_empty() {
+            return None;
+        }
+        near(q, gap).into_iter().filter(|o| road[o.1 / 2] != road[q / 2] && !near(o.1, tol).is_empty())
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))).map(|o| o.1)
+    }).collect()
+}
+
 /// Per node of a network (edges ea[e]-eb[e]): does it lie between two portals, so that the network's own floor is known
 /// there without its branches? What is left once every end that is no portal is taken off, end after end, where two
 /// portals or more hold it.
@@ -113,17 +144,33 @@ pub fn tunnel_nodes_between<'py>(py: Python<'py>, ea: PyReadonlyArray1<'py, i64>
     }
 }
 
-/// side_joins as (2 n, 3): (the part, the segment of its line, the share of it), -1 where the end lies on none.
-#[pyfunction]
-pub fn tunnel_side_joins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
-                              road: PyReadonlyArray1<'py, i64>, tol: f64, ends: f64) -> PyResult<Bound<'py, PyArray2<f64>>> {
+type Parts = (Vec<f64>, Vec<usize>, Vec<i64>);
+
+/// The parts' points, offsets and roads, checked.
+fn parts_of(xy: PyReadonlyArray1<f64>, starts: PyReadonlyArray1<i64>, road: PyReadonlyArray1<i64>) -> PyResult<Parts> {
     let (xy, st, road) = (xy.as_array().to_vec(), starts.as_array().to_vec(), road.as_array().to_vec());
     let bad = st.is_empty() || st[0] < 0 || st.windows(2).any(|w| w[1] < w[0]) || 2 * st[st.len() - 1] as usize > xy.len()
         || road.len() + 1 != st.len();
     if bad {
-        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_side_joins: the parts' offsets do not fit"));
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel joins: the parts' offsets do not fit"));
     }
-    let st: Vec<usize> = st.into_iter().map(|v| v as usize).collect();
+    Ok((xy, st.into_iter().map(|v| v as usize).collect(), road))
+}
+
+/// gap_joins as (2 n,): the end 2 * part + (0 its start, 1 its end) each end belongs to, -1 none.
+#[pyfunction]
+pub fn tunnel_gap_joins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
+                             road: PyReadonlyArray1<'py, i64>, tol: f64, gap: f64) -> PyResult<Bound<'py, PyArray1<i64>>> {
+    let (xy, st, road) = parts_of(xy, starts, road)?;
+    let got: Vec<i64> = gap_joins(&xy, &st, &road, tol, gap).into_iter().map(|q| q.map_or(-1, |v| v as i64)).collect();
+    Ok(got.into_pyarray(py))
+}
+
+/// side_joins as (2 n, 3): (the part, the segment of its line, the share of it), -1 where the end lies on none.
+#[pyfunction]
+pub fn tunnel_side_joins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
+                              road: PyReadonlyArray1<'py, i64>, tol: f64, ends: f64) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let (xy, st, road) = parts_of(xy, starts, road)?;
     let got = side_joins(&xy, &st, &road, tol, ends);
     let flat = got.iter().flat_map(|q| q.map_or([-1.0, -1.0, -1.0], |(j, s, t)| [j as f64, s as f64, t])).collect();
     Ok(numpy::ndarray::Array2::from_shape_vec((got.len(), 3), flat)
@@ -148,6 +195,24 @@ mod tests {
     fn two_that_end_on_each_other_are_no_branches() {
         let xy = [0.0, 0.0, 100.0, 0.0,   96.0, 0.2, 200.0, 0.0];
         assert!(side_joins(&xy, &[0, 2, 4], &[0, 1], 0.5, 2.0).iter().all(|q| q.is_none()));
+    }
+
+    #[test]
+    fn a_loose_end_short_of_a_joint_belongs_to_it() {
+        // a ring of two halves (roads 0, 1) and an arm 2 m short of one of their joints; another arm 4 m short
+        let ring = [0.0, 0.0, 10.0, 10.0, 20.0, 0.0,   20.0, 0.0, 10.0, -10.0, 0.0, 0.0];
+        let xy = [&ring[..], &[22.0, 0.0, 60.0, 0.0, -4.0, 0.0, -60.0, 0.0]].concat();
+        let got = gap_joins(&xy, &[0, 3, 6, 8, 10], &[0, 1, 2, 3], 1.5, 2.5);
+        assert_eq!(got, [None, None, None, None, Some(1), None, None, None]);
+    }
+
+    #[test]
+    fn two_loose_ends_side_by_side_are_two_tunnels() {
+        // twin bores 2 m apart, and a road's own joint
+        let xy = [0.0, 0.0, 50.0, 0.0,   0.0, 2.0, 50.0, 2.0];
+        assert!(gap_joins(&xy, &[0, 2, 4], &[0, 1], 1.5, 2.5).iter().all(|q| q.is_none()));
+        let xy = [0.0, 0.0, 50.0, 0.0,   50.0, 0.0, 90.0, 0.0,   50.0, 2.0, 50.0, 40.0];
+        assert!(gap_joins(&xy, &[0, 2, 4, 6], &[5, 5, 5], 1.5, 2.5).iter().all(|q| q.is_none()));
     }
 
     #[test]

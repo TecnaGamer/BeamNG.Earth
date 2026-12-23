@@ -583,6 +583,120 @@ class FloorPadTest(unittest.TestCase):
         self.assertTrue(np.allclose(l1[:, 1] - r1[:, 1], 7.0 + 2 * roads.BOX_FLOOR_PAD_M))
 
 
+class MeetingTubes(unittest.TestCase):
+    """Tromso's roundabouts in the mountain, seen in the game: walls and their feet across the lanes where tubes meet."""
+    SP = Spec(8.0, "paved", False, "primary")
+
+    def _mesh(self, parts, boxes=((-100.0, -100.0, 100.0, 100.0),)):
+        tunnels = types.SimpleNamespace(parts=lambda cells, box: parts, height=lambda fid: roadmesh.TUNNEL_H,
+                                        mouth=lambda fid: (False, False))
+        got = []
+        for box in boxes:
+            mesh = roadmesh.tunnel(roads._tunnel_chunks(tunnels, [], box), (0.0, 0.0, 0.0))
+            if mesh is not None:
+                got.append(np.asarray(mesh[0])[np.asarray(mesh[1])])
+        return np.concatenate(got)
+
+    def _part(self, fid, *pts):
+        xy = np.array(pts, np.float64)
+        return fid, self.SP, xy, np.full(len(xy), 0.0), 0.0
+
+    def _in_lanes(self, tri, parts, side=3.5):
+        """The mesh's points (its triangles sampled) from 0.05 to 4 m over a part's lanes."""
+        w = np.array([(i, j, 12 - i - j) for i in range(13) for j in range(13 - i)]) / 12.0
+        P = np.einsum("kc,tcd->tkd", w, tri).reshape(-1, 3)
+        P = P[(P[:, 2] > 0.05) & (P[:, 2] < 4.0)]
+        return P[np.any([roads._line_near(P[:, :2], p[2])[0] < side for p in parts], axis=0)]
+
+    def _roofed(self, tri, xy):
+        a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
+        d = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (b[:, 1] - a[:, 1])
+        on = (np.abs(d) > 1e-9) & (tri[:, :, 2].min(1) > 3.0)
+        a, b, c, d = a[on], b[on], c[on], d[on]
+        out = []
+        for x, y in xy:
+            u = ((x - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (y - a[:, 1])) / d
+            v = ((b[:, 0] - a[:, 0]) * (y - a[:, 1]) - (x - a[:, 0]) * (b[:, 1] - a[:, 1])) / d
+            out.append(bool(((u > -1e-6) & (v > -1e-6) & (u + v < 1 + 1e-6)).any()))
+        return np.array(out)
+
+    def test_nothing_stands_in_the_lanes_down_to_the_floor(self):
+        parts = [self._part("main", (-60.0, 0.0), (60.0, 0.0)), self._part("arm", (0.0, 0.0), (0.0, 60.0))]
+        self.assertEqual(len(self._in_lanes(self._mesh(parts), parts)), 0)
+        with mock.patch.object(roadmesh, "_open_joins", lambda P, T, UV, M, *_: (P, T, UV, M)):
+            self.assertGreater(len(self._in_lanes(self._mesh(parts), parts)), 0, "the test sees the walls")
+
+    def test_nor_where_a_tile_s_edge_runs_through(self):
+        # (the edge 3 m beside the main tunnel's line: its wall over the edge, the arm in the next tile)
+        parts = [self._part("main", (-60.0, 0.0), (60.0, 0.0)), self._part("arm", (0.0, 4.0), (0.0, 60.0))]
+        boxes = ((-100.0, -100.0, 100.0, 3.0), (-100.0, 3.0, 100.0, 100.0))
+        self.assertEqual(len(self._in_lanes(self._mesh(parts, boxes), parts)), 0)
+        with mock.patch.object(roads, "_tunnel_next", lambda *a: []):
+            self.assertGreater(len(self._in_lanes(self._mesh(parts, boxes), parts)), 0, "the test sees the wall")
+
+    def test_twins_that_part_keep_a_tube_each(self):
+        # (20 m side by side, then one turns away and goes on: its rest had no tube, and the shared one's end stood in it)
+        a = self._part("a", (0.0, 0.0), (22.0, 0.0))
+        b = self._part("b", (0.0, 9.0), (18.0, 9.0), (40.0, 26.0), (60.0, 60.0))
+        self.assertEqual(len(roads.twin_tunnels([a, b])), 1)
+        tri = self._mesh([a, b])
+        self.assertEqual(len(self._in_lanes(tri, [a, b])), 0)
+        line_ = np.array([(18.0 + 22.0 * k, 9.0 + 17.0 * k) for k in np.linspace(0.0, 1.0, 12)] + [(50.0, 43.0), (58.0, 56.6)])
+        self.assertTrue(self._roofed(tri, line_).all())
+
+    def test_tubes_at_an_angle_close_at_their_joint(self):
+        a = self._part("a", (-40.0, 0.0), (0.0, 0.0))
+        b = self._part("b", (0.0, 0.0), (28.0, -28.0))
+        turn = roads._joint_turns([a, b])
+        half = 4.0 + roadmesh.TUNNEL_SHOULDER
+        self.assertAlmostEqual(turn["a", 1], half * np.tan(np.pi / 8), places=6)
+        self.assertEqual(set(turn), {("a", 1), ("b", 0)})
+        self.assertEqual(roads._joint_turns([a, self._part("c", (0.0, 0.0), (40.0, 1.0))]), {}, "straight on")
+        # the outer corner of the lanes, between the two tubes' square ends
+        self.assertTrue(self._roofed(self._mesh([a, b]), [(0.6, 3.4), (1.2, 3.0)]).all())
+
+
+class MouthsKeptOpen(unittest.TestCase):
+    def test_a_mouth_whose_last_metres_are_a_cutting_stays_open(self):
+        # (Tromso's Breivik mouth, seen in the game: the tunnel's last 3.3 m in the open, its road from there on: that
+        # road taken for one beside the tunnel, 52 of the mouth's 53 holes filled with terrain again)
+        sp = Spec(10.0, "paved", False, "primary")
+        tube = ("t.0#0", sp, line(-100.0, 0.0), None, 0.0)
+
+        class Feats:
+            ids = ["road"]
+
+            def __len__(self):
+                return 1
+        road = line(3.3, 80.0)
+        mask = np.zeros((40, 40), bool)
+        mask[15:25, 17:24] = True                    # (x -3 ... 3, y -5 ... 4)
+        for length, kept in ((3.3, True), (40.0, False)):
+            open_xy = np.array([[0.0, 0.0], [length, 0.0]])
+            tunnels = types.SimpleNamespace(open_parts=lambda cells, box: [("t.0#1", sp, open_xy, None, 0.0)])
+            ends = roads._open_ends(tunnels, [], None)
+            with mock.patch.object(roads, "road_specs", return_value=[sp]), \
+                    mock.patch.object(roads, "ground_parts", return_value=[road]), \
+                    mock.patch.object(roads.mapgeom, "enu_xy", lambda feats, frame, ring: (ring[:, 0], ring[:, 1])):
+                got = roads.spare_carriageways(mask, [tube], [Feats()], None, 0.0, 0.0, 1.0, ends)
+            self.assertEqual(bool((got == mask).all()), kept)
+        self.assertEqual(roads._open_ends(types.SimpleNamespace(), [], None), [])
+
+
+class SectionFloors(unittest.TestCase):
+    def test_a_floor_is_not_cut_by_the_section_before_it(self):
+        # (Fort McHenry, seen in the game: 14 m bores 14 m apart on a 5 % slope, each in two sections that meet end on:
+        # 8 m past the joint the first one's end lies 0.4 m lower, and both edges were cut off there)
+        ch = {"m": "asphalt", "w": 14.6, "tl": 10.0, "p": 0, "deck": True, "fixed": True, "tunnel": True, "twin_floor": True}
+        x = np.arange(0.0, 60.1, 4.0)
+        chunks = [{**ch, "n": np.c_[x + x0, np.full(len(x), y), 0.05 * (x + x0)].tolist()}
+                  for y in (0.0, 14.0) for x0 in (-60.0, 0.0)]
+        for r, c in roadmesh.trim_overlaps(roadmesh.ribbon_pairs(chunks)):
+            self.assertAlmostEqual(float(np.min(np.hypot(*(r[0] - r[1]).T))), 14.6, places=6)
+        got = roadmesh.trim_overlaps(roadmesh.ribbon_pairs([{**c, "tunnel": False} for c in chunks]))
+        self.assertLess(min(float(np.min(np.hypot(*(r[0] - r[1]).T))) for r, c in got), 12.0, "the test sees the cut")
+
+
 class KeepEdgesTest(unittest.TestCase):
     def test_a_floor_in_its_own_tube_keeps_its_width_under_a_deck_over_it(self):
         """(t1k) roadmesh.trim_overlaps: a tunnel floor in its own tube ("keep_edges") is not pulled in under another
@@ -1221,6 +1335,32 @@ class ChainPins(unittest.TestCase):
         self.assertTrue(np.isnan(pins[("C", 0)][1]), "a portal keeps its own ground")
         nk, _, crossing = t._chain_edges(pool, ground)
         self.assertEqual({k for k in crossing if crossing[k]}, set(pool), "solved as one network")
+
+    def test_a_roundabout_the_map_leaves_loose_belongs_to_its_tunnels(self):
+        # (Tromso's upper roundabout: its four arms end 2 m short of its ring, which had no portal and no joint with
+        # them: laid on the top of the mountain, 55 m over its tunnels)
+        t = self._profiles()
+        t.ends = t.raw
+        trunk = Spec(8.0, "paved", False, "trunk")
+        a = np.linspace(0.0, np.pi, 13)
+        ring = [np.c_[500.0 + 14.0 * np.cos(q), 14.0 * np.sin(q)] for q in (np.pi + a, a)]     # (486 ... 514 and back)
+        for gap, joined in ((2.0, True), (6.0, False)):
+            pool = {(k, 0): (trunk, xy, 8.6, -1.0, len(xy), "") for k, xy in (
+                ("W", line(0.0, 486.0 - gap)), ("N", ring[0]), ("S", ring[1]), ("E", line(514.0 + gap, 1000.0)))}
+            ground = {("R1", "g"): [line(-60.0, 0.0)], ("R2", "g"): [line(1000.0, 1060.0)]}
+            crossing = t._chain_edges(pool, ground)[2]
+            self.assertEqual(bool(crossing.get(("W", 0), set()) & {("N", 0), ("S", 0)}), joined, "solved together")
+            if joined:
+                pins = t._chain_pins(sorted(pool), pool, ground)
+                self.assertTrue(np.isnan([pins[("W", 0)][0], pins[("E", 0)][1]]).all(), "the portals' own ground")
+                for z in (*pins[("N", 0)], *pins[("S", 0)], pins[("W", 0)][1], pins[("E", 0)][0]):
+                    self.assertAlmostEqual(z, 105.0, delta=0.3)
+        # (a loose end by a joint at a portal, a road outside going on from it: two portals)
+        pool = {("A", 0): (trunk, line(0.0, 500.0), 8.6, -1.0, 0, ""), ("B", 0): (trunk, line(500.0, 1000.0), 8.6, -1.0, 0, ""),
+                ("C", 0): (trunk, line(500.0, 900.0) + [0.0, 2.0], 8.6, -1.0, 0, "")}
+        ground = {("R1", "g"): [line(-60.0, 0.0)], ("R2", "g"): [line(1000.0, 1060.0)],
+                  ("R3", "g"): [line(900.0, 960.0) + [0.0, 2.0]], ("R4", "g"): [line(440.0, 500.0) + [0.0, 2.0]]}
+        self.assertTrue(np.isnan(t._chain_pins(sorted(pool), pool, ground)[("C", 0)][0]))
 
     def test_a_branch_too_short_for_its_drop_is_not_joined(self):
         # (Tromso: a service tunnel 37 m long, its portal 27 m over the tunnel it ends on, was a 74 % ramp down to it)

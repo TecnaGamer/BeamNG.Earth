@@ -6661,6 +6661,7 @@ TUNNEL_FULL_H = 6.8     # m: roadmesh.TUNNEL_H (a full tube's height: the shorte
 CHAIN_PORTAL_M = 3.0    # m: a tunnel part's end this near its own road's ground part is a portal (_chain_pins) ...
 CHAIN_END_M = 1.0       # ... or this near another ground road's end, or on one running on in line with it
 CHAIN_JOIN_M = 1.5      # m: tunnel parts' ends this near one another are one joint of the network
+CHAIN_GAP_M = 2.5       # m: ... and a loose end inside the hill this near a joint of other tunnels (a gap in the map)
 SIDE_JOIN_M = 0.5       # m: a tunnel part's end this near another tunnel's line, away from its ends, joins it there ...
 SIDE_JOIN_PORTAL_M = 20.0       # ... nor this near that one's portal (its headwall and wings), and lies there ...
 SIDE_JOIN_PASSES = 6    # ... at that one's floor: solved this often at most (a branch's own branch waits for its floor)
@@ -10488,6 +10489,15 @@ def _shallow_full_low(s, g, floor, kinds):
     return floor, kinds
 
 
+def _joined_args(keys, lines):
+    """The parts keys ((road, part)) along their lines (k, 2) as earthfast tunnelside.rs takes them: the points flat, each
+    part's offset, each part's road's number."""
+    number = {f: i for i, f in enumerate(sorted({str(k[0]) for k in keys}))}
+    return (np.ascontiguousarray(np.concatenate(lines).reshape(-1)),
+            np.r_[0, np.cumsum([len(v) for v in lines])].astype(np.int64),
+            np.asarray([number[str(k[0])] for k in keys], np.int64))
+
+
 class TunnelProfiles(BridgeProfiles):
     """Floor heights per tunnel part for one anchor frame, each chain (joined parts: a tunnel split over several
     segments) resolved once, as BridgeProfiles; each part cut into its sections (tunnel_sections): open roads
@@ -10959,6 +10969,15 @@ class TunnelProfiles(BridgeProfiles):
         approach |= deg == 1
         # (a connected network with no road mapped on from any of its ends: every single end of it a portal, as before;
         # a chain also holds parts crossing it, not joined)
+        # a loose end that the map leaves short of a joint of other tunnels: part of the joint (Tromsø's upper roundabout,
+        # its arms' ends 2 m off it, had no portal of its own: it was laid on the mountain's top, 55 m over them)
+        for i, e, j, f in self._gap_joins(keys, pool):
+            q, to = (ea, eb)[e][i], (ea, eb)[f][j]
+            if q == to or deg[q] != 1 or road_on[q] or road_on[to]:
+                continue
+            (ea, eb)[e][i] = to
+            deg[to] += 1
+            deg[q], approach[q] = 0, False
         root = list(range(n))
 
         def find(q):
@@ -11057,20 +11076,28 @@ class TunnelProfiles(BridgeProfiles):
         lines = [np.asarray(pool[k][1], np.float64)[:, :2] for k in keys]
         if len(lines) < 2:
             return []
-        number = {f: i for i, f in enumerate(sorted({str(k[0]) for k in keys}))}
-        got = np.asarray(fast._ef.tunnel_side_joins(
-            np.ascontiguousarray(np.concatenate(lines).reshape(-1)),
-            np.r_[0, np.cumsum([len(v) for v in lines])].astype(np.int64),
-            np.asarray([number[str(k[0])] for k in keys], np.int64), float(SIDE_JOIN_M), float(CHAIN_JOIN_M)), np.float64)
+        got = np.asarray(fast._ef.tunnel_side_joins(*_joined_args(keys, lines), float(SIDE_JOIN_M), float(CHAIN_JOIN_M)),
+                         np.float64)
         return [(int(i) // 2, int(i) % 2, int(got[i, 0]), int(got[i, 1]), float(got[i, 2]))
                 for i in np.flatnonzero(got[:, 0] >= 0)]
+
+    @staticmethod
+    def _gap_joins(keys, pool):
+        """[(part, 0 its start or 1 its end, the part whose end it belongs to, that end: 0 or 1)], parts by index in keys:
+        the loose ends the map leaves up to CHAIN_GAP_M short of a joint of other tunnels (earthfast tunnelside.rs)."""
+        import fast
+        lines = [np.asarray(pool[k][1], np.float64)[:, :2] for k in keys]
+        if len(lines) < 3:
+            return []
+        got = np.asarray(fast._ef.tunnel_gap_joins(*_joined_args(keys, lines), float(CHAIN_JOIN_M), float(CHAIN_GAP_M)))
+        return [(int(i) // 2, int(i) % 2, int(got[i]) // 2, int(got[i]) % 2) for i in np.flatnonzero(got >= 0)]
 
     def _chain_edges(self, pool, ground):
         """BridgeProfiles._chain_edges, and a branch solved with the tunnel whose middle it joins."""
         nk, by_node, crossing = super()._chain_edges(pool, ground)
         if CHAIN_PINS:
             keys = sorted(pool)
-            for i, _e, j, _s, _u in self._joined_sides(keys, pool):
+            for i, j in [(q[0], q[2]) for q in self._joined_sides(keys, pool) + self._gap_joins(keys, pool)]:
                 crossing.setdefault(keys[i], set()).add(keys[j])
                 crossing.setdefault(keys[j], set()).add(keys[i])
         return nk, by_node, crossing
@@ -12897,7 +12924,7 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
         mask = tunnel_hole_mask(parts, u, cx, cy, square, getattr(tunnels, "heights", None),
                                 getattr(tunnels, "mouths", None), _subsea_of(tunnels))
         if mask is not None and mask.any():
-            mask = spare_carriageways(mask, parts, cells, frame, cx, cy, square)
+            mask = spare_carriageways(mask, parts, cells, frame, cx, cy, square, _open_ends(tunnels, cells, box))
     if rail:
         import railways
         rm = railways.tunnel_hole_mask(rail, u, cx, cy, square)
@@ -12906,16 +12933,32 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
 
 
 HOLE_ROAD_MARGIN = 0.3      # m past another road's carriageway no tunnel hole is cut (spare_carriageways)
-HOLE_JOIN_M = 3.0           # m: a road with an end this near a tunnel part's end is its approach (its mouth cut)
+HOLE_JOIN_M = 3.0           # m: a road with an end this near a tunnel part's end is its approach (its mouth cut) ...
+HOLE_OPEN_M = 12.0          # ... or past an open section this short of the same tunnel (its last metres in a cutting)
 
 
-def spare_carriageways(mask, parts, cells, frame, cx, cy, square):
+def _open_ends(tunnels, cells, box):
+    """The ends [(x, y)] of the tunnels' open sections shorter than HOLE_OPEN_M in box: a tunnel's last metres in a
+    cutting, its road outside joined past them. Tromsø's Breivik mouth ends 3.3 m short of it: its approach was taken for
+    a road beside it and the mouth filled with terrain again."""
+    if getattr(tunnels, "open_parts", None) is None:
+        return []
+    out = []
+    for _fid, _spec, xy, _z, _lon in tunnels.open_parts(cells, box):
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if len(xy) >= 2 and float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) < HOLE_OPEN_M:
+            out += [xy[0], xy[-1]]
+    return out
+
+
+def spare_carriageways(mask, parts, cells, frame, cx, cy, square, open_ends=()):
     """mask with the hole samples inside the carriageway of a ground road that is not the tunnel's (another feature, not
-    an approach joined at a mouth) filled again: a portal's opening reaching into a road beside or over it left a hole in
+    an approach joined at a mouth or at one of open_ends, _open_ends) filled again: a portal's opening reaching into a road beside or over it left a hole in
     its lanes (GitHub #450, the A-7 near Málaga, a 2 m drop at the edge of a carriageway beside an underpass's mouth)."""
     import fast
     own = {str(p[0]).split("#")[0] for p in parts}
-    ends = np.array([np.asarray(p[2], np.float64)[k, :2] for p in parts for k in (0, -1) if len(p[2])], np.float64)
+    ends = np.array([np.asarray(p[2], np.float64)[k, :2] for p in parts for k in (0, -1) if len(p[2])] +
+                    list(open_ends), np.float64)
     others = []
     for feats in cells:
         if feats is None or len(feats) == 0:
@@ -13852,6 +13895,8 @@ TWIN_DZ_M = 2.0         # ... with its floor within this of the other's: twin tu
                         # the Route des Tamarins' two carriageways 9.5 m apart on Réunion, each an 11 m road in its own
                         # tube, the tubes through each other's walls and portals)
 TWIN_STEP_M = 10.0
+TWIN_OUT_STEP_M = 2.0   # m: a twin's lanes tested against the shared tube every so far (_outside_shared) ...
+TWIN_OUT_M = 0.6        # ... past its road by more than this: in its wall (roadmesh.TUNNEL_SHOULDER off)
 TWIN_JOIN_M = 1.0       # m: parts with ends this near, heading away from there opposite ways, are one tube going on
 # (BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) side-by-side underwater floors held at one floor ("twin_floor") and their
 # row's tube simplified to this vertically (_tunnel_chunks), not SIMPLIFY_Z_M: each floor simplified on its own came
@@ -13970,6 +14015,32 @@ def bore_rows(parts, subsea):
         float(ROW_LINE_STEP_M), float(TWIN_JOIN_M))
     return [([idx[int(m)] for m in members], np.asarray(line, np.float64).reshape(-1, 3), float(width))
             for members, line, width in rows]
+
+
+def _outside_shared(pts, mid, width, w):
+    """The stretches (k, 3) of a twin's floor line pts (its road w wide) whose lanes the pair's shared tube does not hold
+    (twin_tunnels' midline mid, for a road `width` wide): past the tube's ends, or where the two part. Each reaches
+    two TWIN_OUT_STEP_M back into the shared tube. twin_tunnels asks only that one of the two lies beside the other: the
+    longer one's rest had no tube at all (Tromsø's roundabout in the mountain: an arm and the ring's piece beside its
+    end). Pure."""
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pts[:, :2], axis=0).T))]
+    if s[-1] < TWIN_OUT_STEP_M:
+        return []
+    n = int(math.ceil(s[-1] / TWIN_OUT_STEP_M)) + 1
+    at = np.linspace(0.0, s[-1], n)
+    p, mid = np.c_[dnp.interp(at, s, pts[:, 0]), dnp.interp(at, s, pts[:, 1])], np.asarray(mid)[:, :2]
+    out = _line_near(p, mid)[0] + w / 2 > width / 2 + TWIN_OUT_M
+    for end, nb in ((mid[0], mid[1]), (mid[-1], mid[-2])):      # (past an end: beside it still within the width of it)
+        u = (end - nb) / max(float(dnp.hypot(*(end - nb))), 1e-9)
+        out |= (dnp.matmul(p - end, u) > 0.0) & (dnp.hypot(*(p - end).T) < width)
+    out = np.r_[False, out, False]
+    runs = []
+    for i, j in zip(np.flatnonzero(out[1:] & ~out[:-1]), np.flatnonzero(~out[1:] & out[:-1])):
+        a, b = at[max(int(i) - 2, 0)], at[min(int(j) + 1, n - 1)]
+        on = (s > a + 1e-6) & (s < b - 1e-6)
+        q = np.r_[a, s[on], b]
+        runs.append(np.c_[[dnp.interp(q, s, pts[:, c]) for c in range(3)]].T)
+    return runs
 
 
 def tube_groups(parts, subsea):
@@ -14101,6 +14172,14 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
             if str(parts[i][0]).split("#")[0] in subsea and str(parts[j][0]).split("#")[0] in subsea:
                 twin_floors[parts[i][0]] = tuple(np.ascontiguousarray(np.c_[parts[q][2], parts[q][3]]) for q in (i, j))
             shared_job((i, j), i, mid, width, False)
+            for q in (i, j):        # (where one goes on without the other, or parts from it: a tube of its own there)
+                fid, spec, xy, z, _lon = parts[q]
+                if len(xy) < 2 or str(fid).split("#")[0] in subsea:
+                    continue
+                pts = np.c_[xy, z]
+                look = {**TUNNEL, "tunnel": True, "tube_only": True}
+                jobs.extend((fid, (pts[0, :2], pts[-1, :2]), [(look, spec.width, run)], spec)
+                            for run in _outside_shared(pts, mid, width, spec.width))
     for n, (fid, spec, xy, z, lon) in enumerate(parts):
         pts = np.c_[xy, z]
         # A covered road needs its own colliding floor even when its mapped surface normally belongs to the
@@ -14115,6 +14194,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                 lines.append((look, w, line))
         jobs.append((fid, (pts[0, :2], pts[-1, :2]), lines, spec))
     joints = _floor_joints(parts) if UNDERWATER_BOX else {}
+    turns = _joint_turns(parts, subsea)
     for fid, ends, lines, spec in jobs:
         length = max((float(dnp.hypot(*np.diff(np.asarray(ln)[:, :2], axis=0).T).sum()) for _, _, ln in lines
                       if len(ln) >= 2), default=0.0)
@@ -14173,6 +14253,10 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             if guard is not None:
                                 ch["waterguard"] = guard
                             ch["tunnel"] = True
+                            on = [turns.get((fid, e), 0.0) if dnp.hypot(*(c[at, :2] - ends[e])) <= 1e-3 else 0.0
+                                  for e, at in ((0, 0), (1, -1))]
+                            if any(on) and not look.get("no_tube") and not look.get("uw_cover"):
+                                ch["turn_m"] = on
                             ch["deck"] = not look.get("tube_only")      # (a twin's tube: no floor, no road surface)
                             ch["tunnel_len"] = round(length, 1)             # (the whole sub-part's: sound_boxes)
                             if spec.cls in CONCRETE_WALL_CLASSES:
@@ -14200,10 +14284,61 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                                             in zip((0, -1), ch.get("shell_stop", (False, False)))]
                         out.append(ch)
     out.extend(rampmerges.chunks(layouts, exact, fixed=True))
+    first = next((ch for ch in out if ch.get("tunnel") and not ch.get("no_tube")), None)
+    if first is not None:
+        first["tunnel_next"] = _tunnel_next(tunnels, jobs, opened, exact)
     import portals                  # (the ground round each mouth: its headwall, wing walls and the tube's cover)
     import sys
     out = portals.fit(sys.modules[__name__], tunnels, cells, out, parts)
     return roadmarkings.paint(out)
+
+
+TURN_JOIN_M = 0.5           # m: tunnel parts' ends this near are one joint (_joint_turns) ...
+TURN_COS = 0.99             # ... whose tubes meet at an angle (more than 8 degrees)
+TURN_MAX_M = 3.0            # m a tube goes on past such a joint at most
+
+
+def _joint_turns(parts, subsea=()):
+    """{(fid, 0 its start | 1 its end): m} that a tube of the tunnel sub-parts `parts` ([(fid, spec, xy, z, lon)]) runs on
+    past a joint inside the hill where the next one leaves at an angle: both ended square at the joint and left a wedge
+    of nothing between their outer walls and roofs (Tromsø's roundabouts). What reaches into another tube is cut off
+    again (roadmesh._open_joins). By the one that goes on straightest: the others' own tubes close theirs. Pure."""
+    ends = []
+    for fid, spec, xy, _z, _lon in parts:
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if len(xy) >= 2 and np.isfinite(xy).all() and str(fid).split("#")[0] not in subsea:
+            for e, p, q in ((0, xy[0], xy[1]), (1, xy[-1], xy[-2])):
+                d = p - q                                        # (its way out of the part)
+                ends.append((fid, e, p, d / max(float(dnp.hypot(*d)), 1e-9), spec.width / 2 + roadmesh.TUNNEL_SHOULDER))
+    out = {}
+    for fid, e, p, u, half in ends:
+        on = [-float(dnp.matmul(u, v)) for g, f, q, v, _h in ends
+              if (g, f) != (fid, e) and float(dnp.hypot(*(p - q))) <= TURN_JOIN_M]
+        if on and max(on) < TURN_COS:
+            c = max(max(on), -0.9)
+            out[fid, e] = min(half * math.sqrt((1.0 - c) / (1.0 + c)), TURN_MAX_M)       # (half * tan(angle / 2))
+    return out
+
+
+TUNNEL_NEXT_M = 16.0        # m past a tile's edge whose tunnels open the tile's tubes too (_tunnel_next)
+
+
+def _tunnel_next(tunnels, jobs, opened, exact):
+    """[(line (k, 3), width, height or None (a lane in the open), in concrete)] of the tunnels within TUNNEL_NEXT_M past
+    the tile box `exact` (jobs, opened: _tunnel_chunks'): a tube's wall stands up to half its width past the tile's edge,
+    and the lanes that leave through it can begin in the next tile (roadmesh._open_joins)."""
+    x0, y0, x1, y1 = exact
+    g = TUNNEL_NEXT_M
+    round_ = ((x0 - g, y0 - g, x1 + g, y0), (x0 - g, y1, x1 + g, y1 + g), (x0 - g, y0, x0, y1), (x1, y0, x1 + g, y1))
+    height = getattr(tunnels, "height", None)
+    tubes = [(line, w, height(fid) if height else roadmesh.TUNNEL_H, spec.cls in CONCRETE_WALL_CLASSES)
+             for fid, _ends, lines, spec in jobs for look, w, line in lines
+             if look.get("tunnel") and not look.get("no_tube") and not look.get("uw_cover")]
+    lanes = [(line, w, None, False) for _fid, _ends, lines, _spec in jobs for look, w, line in lines
+             if look.get("no_tube") and not look.get("uw_cover")]
+    lanes += [(np.c_[xy, z], spec.width, None, False) for _fid, spec, xy, z, _lon in opened if np.isfinite(z).all()]
+    return [(simplify(piece, ztol=SIMPLIFY_Z_M).tolist(), float(w), h, conc) for line, w, h, conc in tubes + lanes
+            for box in round_ for piece in clip_polyline(line, *box) if len(piece) >= 2]
 
 
 FLOOR_JOINT_M = 1e-3        # m: two tunnel floors' ends this near are one joint (_floor_joints)
@@ -18561,7 +18696,7 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
     # (from PR #41, Madderose) with a road mesh the mod makes no DecalRoads: their chunks were ~36 % of the file it
     # parses on its main thread
     data = {"v": VERSION, "chunks": [] if road_mesh is not None or not decals else
-            [{k: v for k, v in c.items() if k != "waterguard"} for c in chunks
+            [{k: v for k, v in c.items() if k not in ("waterguard", "tunnel_next")} for c in chunks
              if not c.get("tube_only") and not c.get("wear")]}     # (road wear: a mesh's only, roadwear.py)
     if cliff_mesh is not None:
         import cliffscene
