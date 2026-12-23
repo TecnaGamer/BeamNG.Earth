@@ -425,6 +425,21 @@ class GradePointsTest(unittest.TestCase):
             surf2, share2 = grading.lane_surface(np.array([20.0]), np.array([0.0]), pack)
             self.assertTrue(np.allclose(surf2, 32.45, atol=0.02) and np.allclose(share2, 1.0))
 
+    def test_a_climbing_hairpins_edges_climb_evenly(self):
+        # A hairpin of 10 m radius climbing 11 %, its line a point each 4 m: 23 degrees a point.
+        turn = np.arange(0.0, np.pi + 1e-9, np.pi / 8.0)
+        line = np.vstack([[[-20.0, -10.0]], np.c_[10.0 * np.sin(turn), -10.0 * np.cos(turn)], [[-20.0, 10.0]]])
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
+        road = grading.Plan(line, 100.0 + 0.11 * s, 8.0, road_half=5.0)
+        road.rank = grading.grade_rank(roads.Spec(10.0, "paved", False, "tertiary"))
+        th = np.linspace(0.2, np.pi - 0.2, 200)
+        for r in (6.0, 8.0, 10.0, 12.0, 14.0):              # (inside edge, line, outside edge)
+            surf, share = grading.lane_surface(r * np.sin(th), -r * np.cos(th), grading.PlanPack([road]))
+            climb = np.diff(surf)
+            self.assertTrue(np.allclose(share, 1.0))
+            self.assertGreater(climb.min(), 0.0, r)
+            self.assertLess(climb.max(), 1.6 * climb.mean(), r)
+
     def test_a_deeper_dirt_road_still_leaves_the_paved_carriageway_whole(self):
         # A dirt path 1.8 m under the asphalt's level beside it (the height rule's fade starts at 1.5 m): the paved
         # carriageway is still held whole, and only the shoulder starts to fall toward the dirt.
