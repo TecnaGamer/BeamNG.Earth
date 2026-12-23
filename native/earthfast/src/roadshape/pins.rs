@@ -115,7 +115,9 @@ struct Near { pin: usize, dz: f64, w: f64, share: f64, along: f64, fade: f64, fo
 /// own change, not of its road: faded out beside a ramp's embankment, that one's side slope (12 m) ran on over the
 /// motorway's lanes, 1.3 m high (GitHub #1785). Up to the raised road's edge it is that road's ground, as before. Past
 /// the raised road's end (under its deck) a road that runs on beside its line keeps its ground there too; the raised
-/// road's own next piece does not, the slope down from the end is on it.
+/// road's own next piece does not, the slope down from the end is on it. Nor does a line that lies on a raised road,
+/// whichever it is: one road between two bridges has a line of each, and the one that does not raise it, kept beside the
+/// next carriageway, took 3 m off the approach the other one raises (GitHub #514).
 fn kept_beside(i: usize, near: &[Near], p: &[f64; 2], pins: &[Pin]) -> f64 {
     let mut keep = 0.0f64;
     for r in near.iter().enumerate().filter(|(k, r)| *k != i && r.up > 0.0).map(|(_, r)| r) {
@@ -125,9 +127,13 @@ fn kept_beside(i: usize, near: &[Near], p: &[f64; 2], pins: &[Pin]) -> f64 {
         let off = ((near[i].foot[0] - r.foot[0]) * r.dir[1] - (near[i].foot[1] - r.foot[1]) * r.dir[0]).abs();
         let k = smooth((r.side - r.half) / HOLD_EDGE_M)
             .max(smooth((r.d - r.half) / HOLD_EDGE_M) * smooth(off / r.half.max(1.0)));
-        if r.up * k > keep {
-            keep = keep.max(r.up * k * (1.0 - joined(p, &pins[near[i].pin], &pins[r.pin])));
+        keep = keep.max(r.up * k);
+    }
+    for r in near.iter().enumerate().filter(|(k, r)| *k != i && r.up > 0.0).map(|(_, r)| r) {
+        if !(keep > 0.0) {
+            break;
         }
+        keep *= 1.0 - joined(p, &pins[near[i].pin], &pins[r.pin]);
     }
     keep
 }
@@ -397,6 +403,12 @@ mod tests {
             let (x, y) = (50.0 + x as f64, 4.0 + 0.4 * x as f64);
             assert_eq!(at(x, y, &[fine(), leaves.clone()]), at(x, y, &[fine()]));
         }
+        // (two raised carriageways side by side, one with a second line that leaves it as it is: raised all the same, #514)
+        let twin = || Pin { flat: vec![1.0; 51], ..pin((0..51).map(|k| [2.0 * k as f64, 11.0]).collect(), vec![3.0; 51],
+                                                       vec![10.0; 51], vec![1.0; 51], vec![1.0; 51], 4.0) };
+        let second = line(11.0, [0.0, 100.0], 0.0, 0.0, 0.0);
+        assert_eq!(at(50.0, 11.0, &[fine(), twin(), second.clone()]), at(50.0, 11.0, &[fine(), twin()]));
+        assert!(at(50.0, 11.0, &[fine(), second]).abs() < 0.01);
         // (one that takes little share along it keeps its ground all the same)
         let small = Pin { sh: vec![0.1; 2], ..full.clone() };
         assert!((at(50.0, 11.0, &[ramp(), small]) + 0.2).abs() < 0.01);
