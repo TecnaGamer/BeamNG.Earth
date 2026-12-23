@@ -39,6 +39,13 @@ class StyleTest(unittest.TestCase):
         self.assertEqual(markings.style("FR").centre_rural, (3.0, 10.0), "France keeps its T1")
         self.assertIs(markings.style("MC"), markings.style("FR"))
 
+    def test_belgian_zebras_have_half_metre_bars(self):
+        import junctions
+        got = markings.crosswalk_look(junctions.CROSSWALK, markings.style("BE"))
+        self.assertEqual((got["tl"], got["w"], got["m"]), (4.0, junctions.CROSSWALK["w"], junctions.CROSSWALK["m"]))
+        for country in ("FR", "NL", "DE", "SE", "US", "GB"):
+            self.assertIs(markings.crosswalk_look(junctions.CROSSWALK, markings.style(country)), junctions.CROSSWALK)
+
     def test_belgian_roads_are_drawn_with_them(self):
         line = np.array([[0.0, 0, 0], [99.0, 0, 0]])
 

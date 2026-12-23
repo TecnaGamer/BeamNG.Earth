@@ -16341,7 +16341,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                     chunks.append({"m": fill_look["m"], "w": 0.0, "tl": fill_look["tl"], "p": fill_look["p"],
                                    "poly": [[round(float(v), 3) for v in q] for q in fill], "n": []})
         import markings as _mk
-        ladder = _mk.style(line_country, float(np.mean([r[3] for r in roads])) if roads else None).ladder
+        line_style = _mk.style(line_country, float(np.mean([r[3] for r in roads])) if roads else None)
+        ladder, crosswalk_look = line_style.ladder, _mk.crosswalk_look(crosswalk_look, line_style)
         for cw in crosswalks:                   # crosswalks and stop lines
             mid = 0.5 * (cw["a"] + cw["b"])
             if skin_own(mid[0], mid[1]) and cw.get("paint", True):
