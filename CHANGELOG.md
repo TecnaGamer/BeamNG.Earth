@@ -7,6 +7,9 @@ What changed in each release of BeamNG.Earth, newest first.
 ### Added
 - **Mapped footpath slabs** (experimental, off by default). Separately mapped sidewalks and explicitly paved footways can use low, textured slabs with openings at driveways and crossings. Australian sidewalks default to grey concrete and 1.5 m width when the map gives no details. Enable sidewalks and set `BNE_MAPPED_FOOTPATHS=on` to try it.
 
+### Fixed
+- Sidewalk and kerb meshes keep their swept shape when exported, preventing stretched faces across crossings.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

@@ -3,11 +3,13 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import cdae  # noqa: E402
+import shells  # noqa: E402
 import sidewalks  # noqa: E402
 
 
@@ -88,6 +90,25 @@ class LeanMeshTest(unittest.TestCase):
             b.write_collision(p)
             shape = cdae.read(p)
         self.assertEqual(shape["names"], ["Colmesh", "detail2", "Collision-1"])   # (detail2: a null mesh, cdae.encode)
+
+    def test_tile_clipped_kerb_exports_without_added_shell_faces(self):
+        b = sidewalks.Builder((0., 0., 0.), collision=True)
+        curb, out = run()
+        b.add_run(curb, out, .3, caps=(False, False), ramps=[(40.0, 42.0)])
+
+        def triangle_count(shape):
+            return sum(m["indices"][0] // 3 for m in shape["meshes"] if m["type"] == 0)
+
+        points, triangles, uv, material_ids = b.arrays()
+        closed = cdae.decode(cdae.encode(points, triangles, uvs=uv, material=list(b.materials),
+                                         tri_materials=material_ids, close=True))
+        self.assertGreater(triangle_count(closed), len(triangles))
+        with tempfile.TemporaryDirectory() as d, patch.object(shells, "ON", True):
+            visible, collision = (os.path.join(d, name) for name in ("walk.cdae", "walkcol.cdae"))
+            b.write(visible)
+            b.write_collision(collision)
+            self.assertEqual(triangle_count(cdae.read(visible)), len(triangles))
+            self.assertEqual(triangle_count(cdae.read(collision)), len(b.col.arrays()[1]))
 
     def test_without_collision_no_lean_builder(self):
         self.assertIsNone(sidewalks.Builder((0.0, 0.0, 0.0)).col)

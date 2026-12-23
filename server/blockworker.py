@@ -3502,16 +3502,16 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
             if wm is not None and snow is not None:
                 wm = snowroad.remap_walks(wm, snow_lines, origin, snow)
             if wm is not None:
-                cdae.write(os.path.join(out_dir, names["walk"]), wm[0], wm[1], uvs=wm[2], material=local_names(wm[3]) if local else wm[3],
-                           tri_materials=wm[4], object_name="walk")
+                sidewalksmod.write_mesh(os.path.join(out_dir, names["walk"]), *wm[:3],
+                                        local_names(wm[3]) if local else wm[3], wm[4])
                 data["walk"] = {"shape": f"{vfs_dir}/{names['walk']}", "pos": list(origin)}
                 if sidewalksmod.V2 and np.any(wm[4] == sidewalksmod.BRICK):
                     data["walk"]["townBrick"] = True
                 P_, T_, UV_, M_ = b.col.arrays()
                 cm = _clip_mesh((P_, T_, UV_, [sidewalksmod.MATERIALS[0]], M_), origin, quad)
                 if cm is not None:
-                    cdae.write(os.path.join(out_dir, names["walkcol"]), cm[0], cm[1], uvs=cm[2],
-                               material=sidewalksmod.MATERIALS[0], collision_only=True)
+                    sidewalksmod.write_mesh(os.path.join(out_dir, names["walkcol"]), *cm[:3],
+                                            sidewalksmod.MATERIALS[0], collision=True)
                     data["walkcol"] = {"shape": f"{vfs_dir}/{names['walkcol']}", "pos": list(origin)}
                 boxes = roadsmod.collider_boxes(walks, None)
                 if boxes.get("walk"):

@@ -588,12 +588,18 @@ class Builder:
 
     def write(self, path):
         P, T, UV, M = self.arrays()
-        return cdae.write(path, P, T, uvs=UV, material=list(self.materials), tri_materials=M, object_name="walk")
+        return write_mesh(path, P, T, UV, list(self.materials), M)
 
     def write_collision(self, path):
         """The lean collision mesh (Builder(collision=True)) as a never-drawn collision shape."""
         P, T, UV, M = self.col.arrays()
-        return cdae.write(path, P, T, uvs=UV, material=MATERIALS[0], collision_only=True)
+        return write_mesh(path, P, T, UV, MATERIALS[0], collision=True)
+
+
+def write_mesh(path, points, triangles, uv, materials, tri_materials=None, *, collision=False):
+    """Export the swept profiles. General mesh closure can span long kerb and tile-edge loops with planar faces."""
+    return cdae.write(path, points, triangles, uvs=uv, material=materials, tri_materials=tri_materials,
+                      object_name="walk", collision_only=collision, close=False)
 
 
 class _Lean:
