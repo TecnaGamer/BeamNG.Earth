@@ -6,6 +6,7 @@ the stock dashed decal (3 m of paint and 9 m of a grey smear, its cycle restarti
 
 style(country, lon) -> a Style; roads.extras draws the lines with it. Pure.
 """
+import math
 from collections import namedtuple
 
 import numpy as np
@@ -236,6 +237,11 @@ GORE_STEP_M = 12.0                      # m between stripes (MUTCD practice on f
 GORE_REACH_M = 300.0                    # m of the ramp looked along from the shared end
 GORE_W = 0.30                           # stripe width (MUTCD 3B.25: at least 12 in at 45 mph and over)
 GORE_CHANNEL_W = 0.20                   # the channelizing line (wide: 8 in)
+# A country's own gore: (channelizing line, stripes of a short gore, of a long one, long over m), stripes (width, gap)
+# across them. Belgium: the Flemish circular "Deel III Wegmarkeringen" (MOW/AWV/2022/8) 8.4, on motorways a 0.30 m line
+# round 0.40 / 0.60 m stripes at 45 degrees, 1.00 / 2.00 m in one over 50 m; 9.1.2 and 9.1.5 draw them as chevrons
+# pointing at the traffic, at entries and exits alike
+GORE_STYLES = {"BE": (0.30, (0.40, 0.60), (1.00, 2.00), 50.0)}
 
 
 def _nearest(poly, p):
@@ -277,12 +283,42 @@ def _side_of(line, p, to):
     return 1 if ab[k][0] * to[1] - ab[k][1] * to[0] > 0 else -1
 
 
-def gores(roads_):
+def gore_style(country):
+    """GORE_STYLES' row of a country code, or None (the MUTCD's stripes)."""
+    return GORE_STYLES.get(str(country or "").upper())
+
+
+def gore_chevron(a, apex, b, ahead, w, edges=None):
+    """A gore stripe w wide as its two arms, filled quads (4, 3), from its feet a and b (on the edge lines) to apex:
+    cut along the road at the apex (ahead: a unit vector) and along the edge lines at the feet (edges: their two unit
+    vectors; None: ahead). A wide ribbon's square ends would stand out over the edge line into the lane."""
+    a, apex, b = (np.asarray(p, np.float64) for p in (a, apex, b))
+
+    def half(foot, t):          # (the cut's half: as long along t as makes the arm w wide)
+        run = (apex - foot)[:2]
+        run = run / max(float(dnp.hypot(*run)), 1e-9)
+        return w / 2 / max(abs(float(run[0] * t[1] - run[1] * t[0])), 0.2)
+    top = np.zeros(3)           # (one cut for both arms: they meet without a step)
+    top[:2] = np.asarray(ahead, np.float64)[:2] * (half(a, ahead) + half(b, ahead)) / 2
+    out = []
+    for foot, t in zip((a, b), edges if edges is not None else (ahead, ahead)):
+        f = np.zeros(3)
+        f[:2] = np.asarray(t, np.float64)[:2] * half(foot, t)
+        quad = np.stack([foot - f, apex - top, apex + top, foot + f])
+        x, y = quad[:, 0], quad[:, 1]
+        turn = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0])
+        out.append(quad if turn > 0 else quad[::-1].copy())             # (counterclockwise)
+    return out
+
+
+def gores(roads_, country=None):
     """The painted gores where a one-way ramp (spec.link) leaves or joins a motorway / trunk carriageway at a shared
     end: [(kind, width, line (2+, 3))] with kind "stripe" (an arm of a chevron across the wedge between the two edges,
     every GORE_STEP_M where the gap is GORE_MIN_M .. GORE_MAX_M), "channel" (the ramp's edge along it, wide) and "fill"
     (width: half widths per point of the wedge's middle line: it is paved) and "channel" (the ramp's edge along it, wide). roads_:
-    build_tile's (fid, spec, centreline (k, 3), lon). Pure."""
+    build_tile's (fid, spec, centreline (k, 3), lon). In a country with a gore_style the stripes are "arm"s: (width,
+    filled quad (4, 3)). Pure."""
+    own = gore_style(country)
     majors = [(fid, sp, np.asarray(p, np.float64)) for fid, sp, p, _ in roads_
               if sp.cls in GORE_MAJOR and sp.oneway and not getattr(sp, "link", False) and len(p) >= 2]
     out = []
@@ -332,7 +368,7 @@ def gores(roads_):
             while k1 + 1 < len(q) and GORE_MIN_M <= gaps[k1 + 1] <= GORE_MAX_M:
                 k1 += 1
             eL = np.array([np.r_[q[k][:2] - sides[k] * rh[k], q[k][2]] for k in range(k0, k1 + 1)])
-            out.append(("channel", GORE_CHANNEL_W, eL))
+            out.append(("channel", own[0] if own else GORE_CHANNEL_W, eL))
             # the wedge itself, paved (surface.photo_roads / paint_roads): its middle line and half width per point
             mids = np.array([np.r_[q[k][:2] - sides[k] * (rh[k] + gaps[k] / 2), q[k][2]]
                              for k in range(max(k0 - 3, 0), k1 + 1)])
@@ -341,6 +377,24 @@ def gores(roads_):
             # (the ramp starts at the shared end) toward that end, at an entrance away from it
             exit_ = (end == 0) == (getattr(sp, "dir", 0) >= 0)
             up = -1.0 if exit_ else 1.0
+            if own:
+                sw, gap = own[2] if k1 - k0 > own[3] else own[1]
+                step = (sw + gap) * math.sqrt(2.0)      # (across 45 degree stripes: m along the road)
+                span = np.arange(k0, k1 + 1, dtype=np.float64)
+                feet = np.array([np.r_[q[k][:2] - sides[k] * rh[k], q[k][2]] for k in range(k0, k1 + 1)])
+                far = np.array([np.r_[q[k][:2] - sides[k] * (rh[k] + gaps[k]), q[k][2]] for k in range(k0, k1 + 1)])
+                for u in np.arange(k0 + step / 2, k1, step):
+                    a, b = (np.array([dnp.interp(u, span, e[:, c]) for c in range(3)]) for e in (feet, far))
+                    i = min(int(u) - k0, len(span) - 2)
+                    if float(dnp.hypot(*(a - b)[:2])) < sw:
+                        continue                        # (the tip, narrower than the stripe: a blot)
+                    ta, tb = (e[i + 1][:2] - e[i][:2] for e in (feet, far))
+                    ta, tb = (d / max(float(dnp.hypot(*d)), 1e-9) for d in (ta, tb))
+                    t = (ta + tb) / max(float(dnp.hypot(*(ta + tb))), 1e-9)
+                    apex = 0.5 * (a + b)
+                    apex[:2] += up * t * float(dnp.hypot(*(a - b)[:2])) / 2
+                    out += [("arm", sw, quad) for quad in gore_chevron(a, apex, b, t, sw, (ta, tb))]
+                continue
             for k in range(k0, k1 + 1, int(GORE_STEP_M)):
                 a = np.r_[q[k][:2] - sides[k] * rh[k], q[k][2]]
                 m, _ = _nearest(mp, q[k])

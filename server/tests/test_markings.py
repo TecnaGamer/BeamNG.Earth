@@ -414,6 +414,35 @@ class GoreTest(unittest.TestCase):
             self.assertTrue(np.all(l[:, 1] <= -(main.width / 2 - roads.edge_inset(main, -1)) + 1e-6),
                             "in the wedge, off the driving lanes")
 
+    def test_a_belgian_gore_has_wide_close_chevrons_between_its_lines(self):
+        x = np.arange(0.0, 601.0, 10.0)
+        main = roads.Spec(16.8, "paved", False, "motorway", True, 2.5, 1, lanes=3)
+        ramp = roads.Spec(6.0, "paved", False, "motorway", True, 2.5, 1, lanes=1, link=True)
+        area = lambda p: 0.5 * float(np.sum(p[:, 0] * np.roll(p[:, 1], -1) - np.roll(p[:, 0], -1) * p[:, 1]))  # noqa: E731
+        for slope, (w, gap) in ((0.1, (1.0, 2.0)), (0.3, (0.4, 0.6))):         # (a long gore, and one under 50 m)
+            rows = [("m", main, np.c_[x, np.zeros((len(x), 2))], 0.0),
+                    ("r", ramp, np.c_[x + 100, -slope * x, np.zeros(len(x))], 0.0)]
+            g = markings.gores(rows, "BE")
+            self.assertEqual({k for k, _, _ in g}, {"channel", "fill", "arm"})
+            self.assertEqual([cw for k, cw, _ in g if k == "channel"], [0.30])
+            arms = [p for k, _, p in g if k == "arm"]
+            edge = -markings._paint_edge(main, -1)
+            with self.subTest(slope=slope):
+                self.assertGreater(len(arms), 20)
+                for p in arms:
+                    self.assertGreater(area(p), 0.0, "counterclockwise")
+                    self.assertLessEqual(p[:, 1].max(), edge + 1e-6, "none over the carriageway's edge line")
+                far = arms[1::2]        # (the arms from the carriageway's edge line)
+                feet = np.array([p[p[:, 1] > p[:, 1].max() - 0.2][:, 0].mean() for p in far])
+                np.testing.assert_allclose(np.diff(feet), (w + gap) * np.sqrt(2.0), rtol=0.06)
+                p = far[len(far) // 2]
+                long_ = max(np.hypot(*(p[i] - p[i - 1])[:2]) for i in range(4))
+                self.assertAlmostEqual(area(p) / long_, w, delta=0.08 * w, msg="as wide as the circular says")
+                apex, foot = p[:, 1].min(), p[:, 1].max()
+                self.assertLess(p[p[:, 1] < apex + 0.2][:, 0].mean(), p[p[:, 1] > foot - 0.2][:, 0].mean(),
+                                "the point toward the traffic")
+        self.assertEqual([k for k, *_ in markings.gores(rows, "DE")], [k for k, *_ in markings.gores(rows)])
+
     def test_stripes_end_on_the_painted_edge_lines(self):
         # a one-way highway's shoulders differ (1 / 3 left / right), so its edge lines are not half the driving width
         # off the centre line: the stripes hung loose beside the carriageway's and the ramp had two lines side by side

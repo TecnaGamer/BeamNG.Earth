@@ -4,6 +4,12 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Changed
+
+- **Belgium: wide, close stripes at motorway exits and entries.** The wedge between a motorway and its ramp should now
+  have the V-shaped stripes of the Flemish road markings guide, 1 m wide and 2 m apart (narrower and closer in a short
+  wedge) between 30 cm lines, instead of the thin American ones 12 m apart.
+
 ### Fixed
 
 - **Motorway exits: the striped wedge now ends on the lines beside it.** Between a motorway and its ramp the stripes

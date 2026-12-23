@@ -124,6 +124,18 @@ class Kernel(unittest.TestCase):
         self.assertGreater(names.count("stripe"), 4)
         got_eu = roadsurf3.run_kernel(inputs([(rows, t, (1, 2, 3))], country="DE"))
         self.assertGreater([n for n, *_ in got_eu["lines"]].count("stripe"), 0)
+        # Belgium: the circular's chevrons, 1.00 m wide and 2.00 m apart, as quads between the two channelizing lines
+        got_be = roadsurf3.run_kernel(inputs([(rows, t, (1, 2, 3))], country="BE"))
+        be = [xy for name, xy, *_ in got_be["lines"] if name == "stripe"]
+        self.assertGreater(len(be), 3 * names.count("stripe") // 2)
+        arms = roadsurf3._gore_arms(be, 1.0)
+        self.assertEqual(len(arms), len(be))
+        for one, two in zip(arms[::2], arms[1::2]):
+            both = np.concatenate([one, two])[:, :2]
+            line = [xy for name, xy, *_ in got_be["lines"] if name == "channel"]
+            top, low = (np.interp(both[:, 0], c[np.argsort(c[:, 0]), 0], c[np.argsort(c[:, 0]), 1]) for c in
+                        sorted(line, key=lambda c: -c[:, 1].mean())[:2])
+            self.assertTrue(np.all(both[:, 1] <= top + 0.08) and np.all(both[:, 1] >= low - 0.08), "inside the gore")
         # before the gore opens the through / branch boundary is one exit line, not two channel lines
         ex = [xy for name, xy, *_ in got["lines"] if name == "exit"]
         self.assertTrue(ex and min(float(xy[0, 0]) for xy in ex) < 30.0)
