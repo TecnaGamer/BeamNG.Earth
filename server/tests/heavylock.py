@@ -5,19 +5,7 @@ whole suite. Each starts a worker per core at ~1.5 GB apiece, and two agents' ru
     take(what)      held from then until the process ends (or release()); a process started under a holder (the suite
                     running test_drivability, a run's own workers) takes nothing (BNGE_HEAVY_LOCK, inherited)
     turn(what)      a holder with a run queued behind it lets it go first, and queues again (an eval build between
-                    its junctions): True when it did. Only between work: a junction can take hours, so an urgent run
-                    (an iteration eval) is let in inside one instead:
-    take(what, urgent=True)
-                    an urgent run (an iteration run, #900) goes ahead of every other waiter in the queue. A patient
-                    holder that yields inside its work (yield_to_urgent, below) gives it the lock within a poll:
-                    iteration never waits behind a full run
-    preempt_requested()
-                    whether an urgent run is waiting in the queue: a patient holder polls it while its build runs
-    yield_to_urgent(suspend, resume, what)
-                    a patient holder gives way to an urgent run queued behind it: suspend() its running process tree,
-                    release the lock, queue for it again (behind the urgent runs), resume() the tree when it holds the
-                    lock again; returns the seconds paused (0 when nobody urgent waits, nothing touched). A paused
-                    build keeps its RAM: memory, not the lock, is what a paused build holds meanwhile
+                    its junctions): True when it did
     release()       the lock given back before the process ends
     pytest_collection_finish  conftest's hook: a session that will run a test marked heavy_run (MARK: it builds sites in
                     worker processes) takes it before its first test, so the wait in the queue is no test's time
@@ -96,19 +84,18 @@ def _alive(pid):
     return xproc.alive(pid)
 
 
-def _ticket(what, urgent=False):
+def _ticket(what):
     """This process's ticket in the queue: its file name."""
     os.makedirs(_qdir(), exist_ok=True)
     name = "%020d-%d.json" % (time.time_ns(), os.getpid())
     with open(os.path.join(_qdir(), name), "w", encoding="utf-8") as t:
-        json.dump({"pid": os.getpid(), "what": what, "urgent": bool(urgent),
-                   "since": time.strftime("%Y-%m-%d %H:%M:%S")}, t)
+        json.dump({"pid": os.getpid(), "what": what, "since": time.strftime("%Y-%m-%d %H:%M:%S")}, t)
     return name
 
 
 def queue():
-    """[(ticket, {pid, what, urgent, since})] of the runs waiting, urgent first and the first come first within each; a
-    ticket whose process is gone is removed."""
+    """[(ticket, {pid, what, since})] of the runs waiting, the first come first; a ticket whose process is gone is
+    removed."""
     out = []
     try:
         names = sorted(n for n in os.listdir(_qdir()) if n.endswith(".json"))
@@ -132,7 +119,6 @@ def queue():
         except (OSError, ValueError):
             info = {"pid": pid}
         out.append((n, info))
-    out.sort(key=lambda t: (0 if t[1].get("urgent") else 1, t[0]))
     return out
 
 
@@ -143,22 +129,21 @@ def _drop(name):
         pass
 
 
-def take(what, out=sys.stderr, urgent=False):
+def take(what, out=sys.stderr):
     """Hold the machine's heavy-run lock until this process ends (or release()), waiting in the queue for its turn as
     long as it takes (the caller's own time limit, counted from here, bounds its run). Nothing when this process or one
-    it was started by holds it. urgent (an iteration run, #900) tickets go ahead of every other waiter; a patient
-    holder yields to it inside its work (yield_to_urgent)."""
+    it was started by holds it."""
     global _held
     if _held is not None or os.environ.get(ENV):
         return
     f = open(path(), "a+b")
-    mine = _ticket(what, urgent)
+    mine = _ticket(what)
     said = None
     try:
         while True:
             q = queue()
             if mine not in [n for n, _i in q]:      # (removed under it: queued again, at the back)
-                mine = _ticket(what, urgent)
+                mine = _ticket(what)
                 continue
             if q[0][0] == mine and _try(f):
                 break
@@ -306,32 +291,6 @@ def room(gb, what, out=sys.stderr, held=None):
                   file=out, flush=True)
             said = time.monotonic()
         time.sleep(WAIT_S)
-
-
-def preempt_requested():
-    """Whether an urgent run (an iteration run) is queued for the lock: a patient holder yields to it within a poll."""
-    return any(i.get("urgent") for _n, i in queue())
-
-
-def yield_to_urgent(suspend, resume, what, out=sys.stderr):
-    """A patient holder (a full eval build) gives way to an urgent iteration run queued behind it (#900): suspend()
-    what it is building (returns a token for resume), give the lock back, queue for it again (behind the urgent runs)
-    and resume() the work when it holds the lock again. Returns the seconds paused, or 0.0 when no urgent run is waiting
-    (nothing is touched then). A paused build keeps its RAM: free_gb still counts it while an iteration run works, and
-    the caller leaves the paused seconds out of its build's time."""
-    if _held is None or not preempt_requested():
-        return 0.0
-    print("heavy-run lock: an urgent run (iteration) is waiting, %s pauses its build" % what, file=out, flush=True)
-    token = suspend()
-    t0 = time.monotonic()
-    try:
-        release()
-        take(what, out)
-    finally:
-        resume(token)
-    dt = time.monotonic() - t0
-    print("heavy-run lock: %s resumes after %.1f s paused" % (what, dt), file=out, flush=True)
-    return dt
 
 
 def turn(what, out=sys.stderr):

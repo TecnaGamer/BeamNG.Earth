@@ -134,26 +134,9 @@ class HeavyLockTest(unittest.TestCase):
 
 QUEUED = ("import heavylock, sys, time; heavylock.take(sys.argv[1]); print('held', sys.argv[1], time.time(), flush=True); "
           "time.sleep(float(sys.argv[2]))")
-URGENT = ("import heavylock, sys, time; heavylock.take(sys.argv[1], urgent=True); print('held', sys.argv[1], time.time(), "
-          "flush=True); time.sleep(float(sys.argv[2]))")
 TURNS = ("import heavylock, sys, time; heavylock.take('build'); print('held build', flush=True); t = time.time(); "
          "[time.sleep(0.05) for _ in iter(lambda: bool(heavylock.queue()) or time.time() - t > 30, True)]; "
          "print('gave', heavylock.turn('build'), time.time(), flush=True); print('again', time.time(), flush=True)")
-YIELDS = ("import heavylock, sys, time\n"
-          "heavylock.take('build')\n"
-          "print('held build', flush=True)\n"
-          "def suspend():\n"
-          "    print('suspend', flush=True)\n"
-          "    return 'tok'\n"
-          "def resume(tok):\n"
-          "    print('resume %s held %s' % (tok, heavylock._held is not None), flush=True)\n"
-          "t = time.time()\n"
-          "while time.time() - t < 30:\n"
-          "    dt = heavylock.yield_to_urgent(suspend, resume, 'build')\n"
-          "    if dt:\n"
-          "        print('paused %.2f' % dt, flush=True)\n"
-          "        break\n"
-          "    time.sleep(0.05)\n")
 
 
 class QueueTest(unittest.TestCase):
@@ -239,44 +222,6 @@ class QueueTest(unittest.TestCase):
         lines = dict(line.split(" ", 1) for line in b_out.strip().splitlines())
         self.assertTrue(lines["gave"].startswith("True"), b_out + b_err)
         self.assertGreater(float(lines["again"]), held_at, "the build again after the drivability run")
-
-    def test_an_urgent_run_goes_ahead_of_the_queue(self):
-        f = self.mine()
-        first = self.run_child(QUEUED, "first", 0.2)
-        self.wait_queued(1)
-        urgent = self.run_child(URGENT, "iter", 0.2)
-        self.wait_queued(2)
-        self.assertEqual([i["what"] for _n, i in heavylock.queue()], ["iter", "first"], "urgent first")
-        self.assertTrue(heavylock.preempt_requested())
-        f.close()
-        out_u, err_u = urgent.communicate(timeout=60)
-        out_f, err_f = first.communicate(timeout=60)
-        self.assertEqual(urgent.returncode, 0, err_u)
-        self.assertEqual(first.returncode, 0, err_f)
-        self.assertLess(float(out_u.split()[2]), float(out_f.split()[2]), "the urgent run held it first")
-
-    def test_a_patient_holder_suspends_releases_and_resumes_for_an_urgent_run(self):
-        build = self.run_child(YIELDS)
-        self.assertEqual(build.stdout.readline().strip(), "held build")
-        urgent = self.run_child(URGENT, "iter", 0.3)
-        out_u, err_u = urgent.communicate(timeout=60)
-        self.assertEqual(urgent.returncode, 0, err_u)
-        b_out, b_err = build.communicate(timeout=60)
-        self.assertEqual(build.returncode, 0, b_err)
-        lines = b_out.strip().splitlines()
-        self.assertIn("suspend", lines)
-        self.assertTrue(any(line.startswith("resume tok held True") for line in lines), b_out + b_err)
-        paused = float(next(line for line in lines if line.startswith("paused ")).split()[1])
-        self.assertGreaterEqual(paused, 0.25, "waited for the urgent run while suspended and released")
-
-    def test_no_urgent_run_no_pause(self):
-        heavylock.take("me")
-        self.addCleanup(heavylock.release)
-        tok = []
-        self.assertEqual(heavylock.yield_to_urgent(lambda: tok.append("s") or "t",
-                                                   lambda t: tok.append("r"), "me"), 0.0)
-        self.assertEqual(tok, [])
-        self.assertIsNotNone(heavylock._held)
 
     def test_no_turn_given_with_nobody_queued(self):
         heavylock.take("me")

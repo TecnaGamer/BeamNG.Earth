@@ -419,6 +419,20 @@ def _ok_solve(js, cache, timeout, answers, log):
     return {js[0][0]: {"status": "ok", "failures": [], "seconds": 0.1}}
 
 
+def _ok_result(name):
+    return {"name": name, "checks": {"vehicles_hit": [0, 0], "crossings_cut": [0, 0], "overview_crossings_cut": [0, 0]},
+            "drivability": {"after": {"score": 0.0, "steps": 0, "bad": 0}},
+            "seconds": {"after": 5.0}, "timed_out": []}
+
+
+def _base_entry(name, **kw):
+    d = {"name": name, "checks": {"vehicles_hit": [0, 0], "crossings_cut": [0, 0], "overview_crossings_cut": [0, 0]},
+         "drivability": {"after": {"score": 0.0, "steps": 0, "bad": 0}},
+         "seconds": {"after": 5.0}, "timed_out": []}
+    d.update(kw)
+    return d
+
+
 def test_iteration_solves_blocks_first_and_stops_at_a_new_no_answer(tmp_path, monkeypatch, capsys):
     import solve_check
     solved, built = [], []
@@ -486,8 +500,10 @@ def test_iteration_skips_a_junction_already_failing_its_blocks_on_main(tmp_path,
     monkeypatch.setattr(solve_check, "run", fake_solve)
     base_solve = tmp_path / "solve.json"
     base_solve.write_text(json.dumps({"a": fail}), encoding="utf-8")
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [_base_entry("b")]}), encoding="utf-8")
     built = []
-    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: built.append(j["name"]) or {"name": j["name"]})
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: built.append(j["name"]) or _ok_result(j["name"]))
     monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
     js = [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")]
     monkeypatch.setattr(ee, "load_set", lambda p: js)
@@ -508,24 +524,84 @@ def test_iteration_stops_at_its_time_limit_and_prints_the_stage_reached(tmp_path
     def slow(j, a, log):
         built.append(j["name"])
         _time.sleep(0.15)
-        return {"name": j["name"], "seconds": {"after": 0.1}, "timed_out": []}
+        return _ok_result(j["name"])
 
     monkeypatch.setattr(ee, "run_junction", slow)
     monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
     js = [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")]
     monkeypatch.setattr(ee, "load_set", lambda p: js)
     monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
-    rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "0.1"]))
+    hist = tmp_path / "hist.json"
+    rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "0.1", "--history", str(hist)]))
     out = capsys.readouterr().out
     assert rc == 1 and built == ["a"]
     assert "stage build" in out and "0.1 s limit reached" in out and "not run: b" in out
+    assert "worse than main" not in out, "a cut run is unfinished, never worse"
+    assert not hist.exists() or "a" not in json.loads(hist.read_text(encoding="utf-8")), "a cut junction is not history"
+
+
+def test_iteration_limit_cut_during_the_last_junctions_drivability_read_is_not_complete(tmp_path, monkeypatch, capsys):
+    import solve_check
+    import time as _time
+    monkeypatch.setattr(solve_check, "run", _ok_solve)
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [_base_entry("a")]}), encoding="utf-8")
+
+    def cut_in_read(j, a, log):
+        _time.sleep(0.15)
+        r = _ok_result(j["name"])
+        r["drivability"] = {"after": {"error": "drivability exited None: cut"}}
+        return r
+
+    monkeypatch.setattr(ee, "run_junction", cut_in_read)
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": "a", "at": [1.0, 2.0]}])
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    hist = tmp_path / "hist.json"
+    rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "0.1", "--history", str(hist)]))
+    out = capsys.readouterr().out
+    assert rc == 1 and "limit reached" in out and "completed" not in out
+    assert "not run: none" in out and not hist.exists()
+
+
+def test_iteration_fails_when_main_has_a_drivability_score_and_ours_failed_or_is_missing(tmp_path, monkeypatch, capsys):
+    import solve_check
+    monkeypatch.setattr(solve_check, "run", _ok_solve)
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [_base_entry("a")]}), encoding="utf-8")
+    for drv, needle in (({"after": {"error": "drivability exited 1: boom"}}, "drivability read failed"),
+                        ({"after": {}}, "no drivability read")):
+        r = _ok_result("a")
+        r["drivability"] = drv
+        monkeypatch.setattr(ee, "run_junction", lambda j, a, log, r=r: r)
+        monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+        monkeypatch.setattr(ee, "load_set", lambda p: [{"name": "a", "at": [1.0, 2.0]}])
+        monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+        rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "60"]))
+        out = capsys.readouterr().out
+        assert rc == 1 and needle in out, out
+
+
+def test_iteration_does_not_pass_a_junction_main_has_no_result_for(tmp_path, monkeypatch, capsys):
+    import solve_check
+    monkeypatch.setattr(solve_check, "run", _ok_solve)
+    built = []
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: built.append(j["name"]) or _ok_result(j["name"]))
+    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": "a", "at": [1.0, 2.0]}])
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
+    rc = ee.main(_iteration_args(tmp_path, ["--iteration-limit", "60"]))
+    out = capsys.readouterr().out
+    assert rc == 1 and built == ["a"] and "no result on main" in out
 
 
 def test_iteration_selects_the_changes_junctions_with_expect(tmp_path, monkeypatch, capsys):
     import solve_check
     monkeypatch.setattr(solve_check, "run", _ok_solve)
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"junctions": [_base_entry("c")]}), encoding="utf-8")
     built = []
-    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: built.append(j["name"]) or {"name": j["name"]})
+    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: built.append(j["name"]) or _ok_result(j["name"]))
     monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
     js = [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b", "c")]
     monkeypatch.setattr(ee, "load_set", lambda p: js)
@@ -542,53 +618,55 @@ def test_a_result_worse_than_main_is_named_by_the_checks_drivability_or_gate():
             "seconds": {"after": 60.0}, "timed_out": []}
     assert ee.worse_than(same, base) == []
     assert ee.worse_than({"error": "failed early: x"}, {"error": "earth_view exited 1"}) == []
+    assert ee.worse_than(_ok_result("a"), None) == ["no result on main"]
+    failed = _ok_result("a")
+    failed["drivability"] = {"after": {"error": "drivability exited None: cut"}}
+    assert any("drivability read failed" in r for r in ee.worse_than(failed, base))
+    missing = _ok_result("a")
+    missing["drivability"] = {"after": {}}
+    assert any("no drivability read" in r for r in ee.worse_than(missing, base))
     assert any("vehicles_hit 1 -> 2" in r for r in ee.worse_than(
-        {"checks": {"vehicles_hit": [0, 2]}, "seconds": {"after": 50.0}}, base))
+        {"checks": {"vehicles_hit": [0, 2]}, "drivability": {"after": {"score": 2.0, "steps": 4}},
+         "seconds": {"after": 50.0}}, base))
     assert any("drivability 2.00 -> 3.00" in r for r in ee.worse_than(
         {"drivability": {"after": {"score": 3.0, "steps": 4}}, "seconds": {"after": 50.0}}, base))
     assert any("over the 120 s gate" in r for r in ee.worse_than(
         {"drivability": {"after": {"score": 2.0, "steps": 4}}, "seconds": {"after": 130.0}}, base))
 
 
-def test_paused_time_is_left_out_of_the_build_limit(tmp_path):
-    script = "import time\ntime.sleep(1.2)\n"
-    paused = [0.0]
-    calls = []
-    pause = lambda p: calls.append(p.pid) or 2.0      # noqa: E731
-    rc, _line, timed, _spy = ee.run_watched([sys.executable, "-c", script], str(tmp_path / "view.log"),
-                                            dict(os.environ), str(tmp_path), None, 1.0, None, pause, paused)
-    assert rc == 0 and not timed and paused[0] == 2.0 and calls, "1.2 s run with 2 s paused is inside a 1 s limit"
-
-
-def test_suspend_tree_stops_a_process_and_its_child_and_resume_continues_both(tmp_path):
-    import subprocess
+def test_the_iteration_deadline_bounds_both_sides_together(tmp_path, monkeypatch):
     import time as _time
-    child = tmp_path / "child.py"
-    child.write_text("import sys, time\nwhile True:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.02)\n",
-                     encoding="utf-8")
-    parent = tmp_path / "parent.py"
-    parent.write_text("import subprocess, sys, time\n"
-                      "subprocess.Popen([sys.executable, sys.argv[2], sys.argv[3]])\n"
-                      "while True:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.02)\n", encoding="utf-8")
-    f1, f2 = tmp_path / "one", tmp_path / "two"
-    p = subprocess.Popen([sys.executable, str(parent), str(f1), str(child), str(f2)],
-                         start_new_session=sys.platform != "win32")
-    try:
-        for _ in range(200):
-            if f1.is_file() and f2.is_file() and f1.stat().st_size > 5 and f2.stat().st_size > 5:
-                break
-            _time.sleep(0.02)
-        else:
-            raise AssertionError("the script and its child did not start ticking")
-        token = ee.suspend_tree(p.pid)
-        try:
-            _time.sleep(0.2)
-            a1, a2 = f1.stat().st_size, f2.stat().st_size
-            _time.sleep(0.4)
-            assert (f1.stat().st_size, f2.stat().st_size) == (a1, a2), "both stopped"
-        finally:
-            ee.resume_tree(p.pid, token)
-        _time.sleep(0.4)
-        assert f1.stat().st_size > a1 and f2.stat().st_size > a2, "both resumed"
-    finally:
-        ee.kill_tree(p)
+    import types
+    _fake_earth_view(tmp_path, monkeypatch, "import time\ntime.sleep(30)\n")
+    a = types.SimpleNamespace(out=str(tmp_path / "out"), image="10x10", views="top", reuse=False, no_buildings=False,
+                              cache=None, before_from=None, side_limit=60.0, profile=False, fail_fast=False,
+                              deadline=_time.monotonic() + 0.35, labels=["before", "after"])
+    res = {"seconds": {}, "timed_out": []}
+    t = _time.time()
+    err1 = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "before", "tree", a, lambda m: None, res)
+    err2 = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, lambda m: None, res)
+    assert "timed out" in err1 and "timed out" in err2
+    assert _time.time() - t < 2.0, "the second side did not get another full limit"
+    assert res["timed_out"] == ["before", "after"]
+
+
+def test_the_conflict_search_is_bounded_by_the_iteration_deadline(tmp_path):
+    import time as _time
+    import types
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "view.log").write_text("grade3d: block has no answer\n", encoding="utf-8")
+    tree = tmp_path / "tree"
+    tool = tree / "server" / "evals" / "block_conflict.py"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    a = types.SimpleNamespace(cache=None, deadline=_time.monotonic() + 0.25)
+    logs = []
+    t = _time.time()
+    ee.name_conflict(str(out), str(tree), a, dict(os.environ), logs.append)
+    assert _time.time() - t < 2.0, "the search stopped at the deadline"
+    assert any("stopped at its" in m and "limit" in m for m in logs), logs
+    a.deadline = _time.monotonic() - 1.0
+    logs.clear()
+    ee.name_conflict(str(out), str(tree), a, dict(os.environ), logs.append)
+    assert any("no time left" in m for m in logs), logs

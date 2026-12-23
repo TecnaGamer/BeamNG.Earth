@@ -41,15 +41,18 @@ Every after side built is profiled by py-spy (server/evals/earth_profile.py: <ou
 profile.txt, the run's roll-up <out>/profile.md); without py-spy the run does not start (#814).
 
 --mode iteration (#900) is the run while working on a change, bounded by --iteration-limit (10 minutes for the whole
-run). It runs the junctions the change is about (--expect, or --only; all when neither), likeliest to fail first
-(--history), solves their 3D blocks alone first (server/evals/solve_check.py) and builds the meshes only when they
-solve, then stops at the first real failure: a block with no answer main did not have (--solve-baseline, main's
-solve_check --out), an error, or a result worse than main's last (--baseline, a report.json of a run on main: a higher
-geometry check count, a higher drivability score or more steps, a new timeout or over the build gate). A junction
-already red on main is not a failure; one that got worse is. At the end the stage reached and the junctions not run
-are printed. An iteration run is urgent in the heavy-run lock (server/tests/heavylock.py): it goes ahead of every
-waiter, and a full eval build pauses inside a junction for it (its process tree suspended, the paused seconds left out
-of the build's time and its side limit; a paused build keeps its memory). No py-spy profile is recorded.
+run, counted from when it has the heavy-run lock). It runs the junctions the change is about (--expect, or --only;
+all when neither), likeliest to fail first (--history), solves their 3D blocks alone first
+(server/evals/solve_check.py) and builds the meshes only when they solve, then stops at the first real failure: a
+block with no answer main did not have (--solve-baseline, main's solve_check --out), an error, or a result worse than
+main's last (--baseline, a report.json of a run on main: a higher geometry check count, a higher drivability score or
+more steps, a missing or failed drivability read, a new timeout or over the build gate; a junction main has no result
+for does not pass). A junction already red on main is not a failure; one that got worse is. Every step (each side's
+build, the drivability read, the search for what contradicts) takes its limit from the time left; a run cut by the
+limit is unfinished: it says so, exits 1 and is not written to --history. At the end the stage reached and the
+junctions not run are printed. An iteration run takes the machine's heavy-run lock in the queue like any other heavy
+run (server/tests/heavylock.py; a full eval build gives a queued run its turn between junctions, not inside one yet).
+No py-spy profile is recorded.
 """
 import argparse
 import json
@@ -146,6 +149,14 @@ def build_side(j, side, tree, a, log, res=None):
         ok = os.path.isfile(os.path.join(out, "view_surface.npz"))
         log(f"  {side}: from {out}" + ("" if ok else ", missing"))
         return None if ok else f"no before side in {out} (capture it: earth_eval.py --out {a.before_from} ...)"
+    deadline = getattr(a, "deadline", None)
+    limit = float(getattr(a, "side_limit", SIDE_LIMIT_S))
+    if deadline is not None and deadline - time.monotonic() <= 0:
+        log(f"  {side}: no time left")
+        if res is not None:
+            res["seconds"][side] = 0.0
+            res["timed_out"].append(side)
+        return f"timed out at {limit:g} s (a critical zone)"
     os.makedirs(out, exist_ok=True)
     cmd = [sys.executable, os.path.join(HERE, "earth_view.py"), "--earth", tree, "--out", out, "--name", "view", "--dump",
            "--label-prefix", f"{getattr(a, 'labels', SIDES)[SIDES.index(side)]}: ", "--image", a.image, "--views", a.views] + junction_args(j)
@@ -167,7 +178,15 @@ def build_side(j, side, tree, a, log, res=None):
     waited = heavylock.room(VIEW_COMMIT_GB, f"earth_eval {j['name']} {side}", sys.stdout)
     if waited >= 1.0:
         log(f"  {side}: waited {waited:.0f} s for memory")
-    limit = float(getattr(a, "side_limit", SIDE_LIMIT_S))
+    if deadline is not None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            log(f"  {side}: no time left")
+            if res is not None:
+                res["seconds"][side] = 0.0
+                res["timed_out"].append(side)
+            return f"timed out at {limit:g} s (a critical zone)"
+        limit = min(limit, left)
     t = time.time()
     watch = FAIL_LINES if side == "after" and getattr(a, "fail_fast", False) else None
     raw = None
@@ -176,17 +195,8 @@ def build_side(j, side, tree, a, log, res=None):
         for p in (raw, os.path.join(out, earth_profile.TXT)):
             if os.path.isfile(p):
                 os.remove(p)
-    pause = None
-    if getattr(a, "preemptible", False):
-        what = f"earth_eval {j['name']} {side}"
-        pause = lambda child, what=what: _preempt_pause(child.pid, what, log)   # noqa: E731
-    paused = [0.0]
-    if pause is not None:
-        rc, line, timed, spy_err = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit, raw,
-                                               pause=pause, paused=paused)
-    else:
-        rc, line, timed, spy_err = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit, raw)
-    secs = time.time() - t - paused[0]
+    rc, line, timed, spy_err = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch, limit, raw)
+    secs = time.time() - t
     if res is not None:
         res["seconds"][side] = round(secs, 1)
         if timed:
@@ -205,8 +215,7 @@ def build_side(j, side, tree, a, log, res=None):
     if line is not None:
         log(f"  {side}: stopped after {secs:.0f} s at: {line[:200]}")
         return f"failed early: {line[:300]}"
-    log(f"  {side}: {secs:.0f} s{'' if rc == 0 else f', failed ({rc}): see {out}/view.log'}"
-        + (f" ({paused[0]:.0f} s paused for an iteration run)" if paused[0] else ""))
+    log(f"  {side}: {secs:.0f} s{'' if rc == 0 else f', failed ({rc}): see {out}/view.log'}")
     return None if rc == 0 else f"earth_view exited {rc} (see {side}/view.log)"
 
 
@@ -227,11 +236,19 @@ def name_conflict(out, tree, a, env, log):
     if a.cache:
         cmd += ["--cache", a.cache]
     t = time.time()
+    timeout = CONFLICT_S
+    deadline = getattr(a, "deadline", None)
+    if deadline is not None:
+        timeout = deadline - time.monotonic()
+        if timeout <= 0:
+            log("  after: no time left in the iteration limit: what contradicts not searched")
+            return
+        timeout = min(CONFLICT_S, timeout)
     try:
-        rc = subprocess.run(cmd, env=env, cwd=tree, timeout=CONFLICT_S, stdout=subprocess.DEVNULL,
+        rc = subprocess.run(cmd, env=env, cwd=tree, timeout=timeout, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL).returncode
     except subprocess.TimeoutExpired:
-        rc = f"stopped at its {CONFLICT_S} s limit"
+        rc = f"stopped at its {timeout:g} s limit"
     log(f"  after: what contradicts searched in {time.time() - t:.0f} s ({'ok' if rc == 0 else rc}): {out}/conflict.log")
 
 
@@ -250,136 +267,26 @@ def kill_tree(p):
     p.wait()
 
 
-def _descendants(pid):
-    """The pids of the processes started by pid, transitively (Windows process snapshot)."""
-    import ctypes
-    from ctypes import wintypes
-
-    class PE32(ctypes.Structure):
-        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
-                    ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", wintypes.DWORD),
-                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
-                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
-                    ("szExeFile", wintypes.WCHAR * 260)]
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PE32)]
-    k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PE32)]
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    h = k32.CreateToolhelp32Snapshot(0x2, 0)             # TH32CS_SNAPPROCESS
-    if not h or h == ctypes.c_void_p(-1).value:
-        return []
-    kids = {}
-    try:
-        e = PE32()
-        e.dwSize = ctypes.sizeof(PE32)
-        ok = k32.Process32FirstW(h, ctypes.byref(e))
-        while ok:
-            kids.setdefault(int(e.th32ParentProcessID), []).append(int(e.th32ProcessID))
-            ok = k32.Process32NextW(h, ctypes.byref(e))
-    finally:
-        k32.CloseHandle(h)
-    out, stack, seen = [], [int(pid)], {int(pid)}
-    while stack:
-        for c in kids.get(stack.pop(), ()):
-            if c not in seen:
-                seen.add(c)
-                out.append(c)
-                stack.append(c)
-    return out
-
-
-def _nt_suspend(pid, on):
-    """Suspend (on=True) or resume process pid (Windows NtSuspendProcess / NtResumeProcess); False when it is gone."""
-    import ctypes
-    from ctypes import wintypes
-    ntdll = ctypes.WinDLL("ntdll")
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.OpenProcess.restype = wintypes.HANDLE
-    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    fn = ntdll.NtSuspendProcess if on else ntdll.NtResumeProcess
-    fn.argtypes = [wintypes.HANDLE]
-    fn.restype = ctypes.c_long
-    h = k32.OpenProcess(0x0800, False, int(pid))         # PROCESS_SUSPEND_RESUME
-    if not h:
-        return False
-    try:
-        return fn(h) == 0
-    finally:
-        k32.CloseHandle(h)
-
-
-def suspend_tree(pid):
-    """Suspend process pid and every process it started (Windows: NtSuspendProcess on each, the parent first so it cannot
-    start more; elsewhere: SIGSTOP to its process group). Returns the token resume_tree takes."""
-    if sys.platform == "win32":
-        done, tried = [], set()
-        for _ in range(4):                              # (a parent suspended can have started another just before)
-            more = [x for x in [int(pid)] + _descendants(pid) if x not in tried]
-            if not more:
-                break
-            for x in more:
-                tried.add(x)
-                if _nt_suspend(x, True):
-                    done.append(x)
-        return done
-    import signal
-    os.killpg(pid, signal.SIGSTOP)
-    return [int(pid)]
-
-
-def resume_tree(pid, token):
-    """Resume what suspend_tree(pid) suspended (Windows: NtResumeProcess each, the children first; elsewhere SIGCONT)."""
-    if sys.platform == "win32":
-        for x in reversed(token or ()):
-            _nt_suspend(x, False)
-        return
-    import signal
-    os.killpg(pid, signal.SIGCONT)
-
-
-def _preempt_pause(pid, what, log):
-    """A full build yielding the heavy-run lock to an urgent iteration run queued behind it (#900): suspend pid's
-    process tree, give the lock back, retake it after the urgent runs, resume the tree. Returns the seconds paused (0
-    when nothing urgent waits). A paused build keeps its RAM, and those seconds are left out of its build time."""
-    sys.path.append(os.path.join(REPO, "server", "tests"))
-    import heavylock
-    return heavylock.yield_to_urgent(lambda: suspend_tree(pid), lambda token: resume_tree(pid, token), what, sys.stdout)
-
-
-def run_watched(cmd, log_path, env, cwd, watch=None, limit=None, profile=None, pause=None, paused=None):
+def run_watched(cmd, log_path, env, cwd, watch=None, limit=None, profile=None):
     """(returncode, the first log line watch matched or None, timed out, the profile's error or None): cmd run with its
     output in log_path, polled every WATCH_S; with watch (a regex), its log read as it is written and the process tree
     stopped at the first line watch matches. A run still going after limit seconds (None: no limit) has its process tree
     stopped (kill_tree: earth_view, its server, its workers) and is timed out (True). With profile (a path), py-spy records
-    the process and the ones it starts there until it ends or is stopped (earth_profile). With pause (a callable: the
-    child process, returning seconds paused), it is called each poll while the child runs: pause(p) suspends the child
-    for an urgent run and returns how long it was suspended; paused (a one-element list) receives the total paused
-    seconds, which are left out of limit's clock."""
+    the process and the ones it starts there until it ends or is stopped (earth_profile)."""
     with open(log_path, "w", encoding="utf-8") as f:
         p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd,
                              start_new_session=sys.platform != "win32")
         spy = earth_profile.start(p.pid, profile) if profile else None
-        got = _watch(p, log_path, watch, limit, pause, paused)
+        got = _watch(p, log_path, watch, limit)
         return got + ((earth_profile.finish(spy, profile) if spy is not None else None),)
 
 
-def _watch(p, log_path, watch, limit, pause=None, paused=None):
+def _watch(p, log_path, watch, limit):
     """run_watched's wait for process p: (returncode, the line watch matched or None, timed out)."""
     start = time.monotonic()
-    paused_total = 0.0
     pos, rest = 0, ""
     while True:
         done = p.poll() is not None
-        if not done and pause is not None:
-            dt = pause(p)
-            if dt:
-                paused_total += dt
-                if paused is not None:
-                    paused[0] = paused_total
-                done = p.poll() is not None
         if watch is not None:
             with open(log_path, encoding="utf-8", errors="replace") as r:
                 r.seek(pos)
@@ -395,7 +302,7 @@ def _watch(p, log_path, watch, limit, pause=None, paused=None):
                     return p.returncode, ln.strip(), False
         if done:
             return p.returncode, None, False
-        left = None if limit is None else limit - ((time.monotonic() - start) - paused_total)
+        left = None if limit is None else limit - (time.monotonic() - start)
         if left is not None and left <= 0:
             kill_tree(p)
             return p.returncode, None, True
@@ -611,20 +518,11 @@ def measure_drivability(j, side, tree, a, side_path, log):
     deadline = getattr(a, "deadline", None)
     if deadline is not None:
         timeout = max(0.05, min(DRIVABILITY_S, deadline - time.monotonic()))
-    pause = None
-    if getattr(a, "preemptible", False):
-        what = f"earth_eval {j['name']} drivability {side}"
-        pause = lambda child, what=what: _preempt_pause(child.pid, what, log)   # noqa: E731
-    paused = [0.0]
     t = time.time()
-    if pause is not None:
-        rc, _line, timed, _spy = run_watched(cmd, log_path, dict(os.environ), REPO, None, timeout, None,
-                                             pause=pause, paused=paused)
-    else:
-        rc, _line, timed, _spy = run_watched(cmd, log_path, dict(os.environ), REPO, None, timeout, None)
+    rc, _line, timed, _spy = run_watched(cmd, log_path, dict(os.environ), REPO, None, timeout, None)
     if timed:
         rc = None
-    secs = time.time() - t - paused[0]
+    secs = time.time() - t
     if rc != 0 or not os.path.isfile(out):
         tail = ""
         try:
@@ -769,13 +667,14 @@ def baseline_junction(report, name):
 
 def worse_than(res, base):
     """The reasons junction result res is worse than base (main's last result, a junction of its report.json; None when
-    main has none), [] when it is not: a newly red error, a geometry check count that grew, a drivability score higher
-    or more steps, a new timeout or an after side over the build gate. A junction already red on main (both error) is
-    not worse (#900: red on main is not a failure in iteration mode; one that got worse is)."""
+    main has none), [] when it is not: no result on main (does not pass), a newly red error, a geometry check count
+    that grew, a missing or failed drivability read, a drivability score higher or more steps, a new timeout or an
+    after side over the build gate. A junction already red on main (both error) is not worse (#900: red on main is
+    not a failure in iteration mode; one that got worse is)."""
     out = []
     err = res.get("error")
     if base is None:
-        return [f"error: {err}"] if err else []
+        return ["no result on main" + (f" ({err})" if err else "")]
     berr = base.get("error")
     new_timeout = "after" in (res.get("timed_out") or []) and "after" not in (base.get("timed_out") or [])
     if err and not berr:
@@ -793,9 +692,14 @@ def worse_than(res, base):
             out.append(f"{k} {b_} -> {a_}")
     da = (res.get("drivability") or {}).get("after")
     db = (base.get("drivability") or {}).get("after")
-    if isinstance(da, dict) and isinstance(db, dict) and isinstance(da.get("score"), (int, float)) \
-            and isinstance(db.get("score"), (int, float)):
-        if da["score"] > db["score"] + 1e-6:
+    da = da if isinstance(da, dict) else {}
+    db = db if isinstance(db, dict) else {}
+    if da.get("error"):
+        out.append(f"drivability read failed: {da['error']}")
+    elif isinstance(db.get("score"), (int, float)):
+        if not isinstance(da.get("score"), (int, float)):
+            out.append(f"no drivability read (main {db['score']:.2f})")
+        elif da["score"] > db["score"] + 1e-6:
             out.append(f"drivability {db['score']:.2f} -> {da['score']:.2f}")
         elif isinstance(da.get("steps"), int) and isinstance(db.get("steps"), int) and da["steps"] > db["steps"]:
             out.append(f"drivability steps {db['steps']} -> {da['steps']}")
@@ -955,6 +859,10 @@ def run_iteration(a, junctions, log):
                 results.append(res)
                 if name in not_run:
                     not_run.remove(name)
+                if left() <= 0:
+                    why = f"the {a.iteration_limit:g} s limit reached (cut at {name})"
+                    stop = True
+                    break
                 reasons = worse_than(res, baseline_junction(baseline, name))
                 if a.history:
                     history[name] = {"red": bool(red(res)), "worse": bool(reasons), "s": round(time.time() - t, 1),
@@ -962,11 +870,8 @@ def run_iteration(a, junctions, log):
                     with open(a.history, "w", encoding="utf-8") as f:
                         json.dump(history, f, indent=1, sort_keys=True)
                 if reasons:
-                    why = f"{name} is worse than main: " + "; ".join(reasons)
-                    stop = True
-                    break
-                if "after" in (res.get("timed_out") or []) and left() <= 0:
-                    why = f"the {a.iteration_limit:g} s limit reached (stopped {name})"
+                    why = (f"{name} has {reasons[0]}" if reasons[0].startswith("no result on main")
+                           else f"{name} is worse than main: " + "; ".join(reasons))
                     stop = True
                     break
         finally:
@@ -1016,13 +921,14 @@ def main(argv=None):
     ap.add_argument("--fail-on-change", action="store_true", help="exit 1 if a junction not in --expect changed")
     ap.add_argument("--expect", default="", help="comma list of the junctions the change is about")
     ap.add_argument("--mode", choices=("full", "iteration"), default="full",
-                    help="iteration: the work loop's bounded mode (#900): the change's junctions (--expect or --only), "
-                         "their 3D blocks solved alone first, builds stopped at the first failure worse than main's "
-                         "last (--baseline), --iteration-limit for the whole run; urgent in the heavy-run lock")
+                    help="iteration: the work loop's bounded mode: the change's junctions (--expect or --only), their 3D "
+                         "blocks solved alone first, builds stopped at the first failure worse than main's last "
+                         "(--baseline), --iteration-limit for the whole run")
     ap.add_argument("--iteration-limit", type=float, default=ITERATION_S, metavar="SECONDS",
-                    help="s --mode iteration may take for the whole run (default %(default)g)")
+                    help="s --mode iteration may take for the whole run, from when it has the heavy-run lock "
+                         "(default %(default)g)")
     ap.add_argument("--baseline", help="a report.json of a run on main: --mode iteration's main's last result (a "
-                    "junction already red on main is not a failure; one that got worse is)")
+                    "junction already red on main is not a failure; one that got worse is; one missing does not pass)")
     ap.add_argument("--solve-baseline", help="a solve_check --out json of main: a block main already had no answer "
                     "for is not a new failure (--mode iteration)")
     ap.add_argument("--solve-answers", default=SOLVE_ANSWERS,
@@ -1035,12 +941,10 @@ def main(argv=None):
             ap.error("--mode iteration needs --baseline <main's report.json>")
         a.fail_fast = True
         a.profile = False
-        a.preemptible = False
         if a.jobs != 1:
             ap.error("--mode iteration runs one junction at a time")
     else:
         a.profile = True
-        a.preemptible = not a.reuse and a.jobs == 1
     a.deadline = None
     a.before_tree = a.before
     a.before = a.before or a.before_from     # (what the report and the pictures name as before)
@@ -1059,11 +963,10 @@ def main(argv=None):
     if not a.reuse:             # (a build: one heavy run at a time on the machine, drivability and the suite too, #326)
         sys.path.append(os.path.join(REPO, "server", "tests"))
         import heavylock
-        urgent = a.mode == "iteration"
-        heavylock.take("earth_eval " + a.out, urgent=urgent)     # (iteration never waits behind a full run, #900)
-        if not urgent:          # (between its junctions a build lets a run queued behind it go first, and goes on after
-                                #  it, #419: a drivability run waited hours behind a whole set's build)
-            turn = (lambda: heavylock.turn("earth_eval " + a.out, sys.stdout))
+        heavylock.take("earth_eval " + a.out)
+        # (between its junctions a build lets a run queued behind it go first, and goes on after it, #419: a
+        # drivability run waited hours behind a whole set's build)
+        turn = (lambda: heavylock.turn("earth_eval " + a.out, sys.stdout))
 
     if hasattr(sys.stdout, "reconfigure"):      # (the report's arrows on a redirected Windows console: cp1252 could not)
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
