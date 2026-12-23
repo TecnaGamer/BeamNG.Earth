@@ -388,6 +388,81 @@ pub fn drive_pads<'py>(py: Python<'py>, lines: Vec<PyReadonlyArray2<'py, f64>>, 
     Ok(out)
 }
 
+type FlareCut = (i8, [f64; 2], [f64; 2], f64);
+
+/// Open kerb outline from one approach edge around the bulb to the other edge, and cuts at the two tangents.
+#[pyfunction]
+fn drive_circle_flare(line: PyReadonlyArray2<'_, f64>, centre: [f64; 2], radius: f64,
+                      half: f64, reach: f64, sides: usize) -> Option<(Vec<[f64; 2]>, [FlareCut; 2])> {
+    let xy = line.as_array();
+    if xy.nrows() < 2 || xy.ncols() != 2 || sides < 8 || radius <= 0.0 || half <= 0.0 {
+        return None;
+    }
+    let relative = |i: usize| [xy[[i, 0]] - centre[0], xy[[i, 1]] - centre[1]];
+    let last = xy.nrows() - 1;
+    let dist = |p: [f64; 2]| p[0].dhypot(p[1]);
+    let forward = dist(relative(0)) <= dist(relative(last));
+    let point = |i| relative(if forward { i } else { last - i });
+    let end = point(0);
+    if dist(end) > reach.min(radius / 2.0) {
+        return None;
+    }
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+    let tau = std::f64::consts::TAU;
+    for i in 0..last {
+        let (a, b) = (point(i), point(i + 1));
+        if dist(a) > 2.0 * radius {
+            break;
+        }
+        let delta = [b[0] - a[0], b[1] - a[1]];
+        let length = dist(delta);
+        if length < 1e-6 {
+            continue;
+        }
+        let along = [delta[0] / length, delta[1] / length];
+        let left = [-along[1], along[0]];
+        let offset = dot(a, left);
+        let edges = [half + offset, half - offset];
+        if edges.iter().any(|&y| y <= 0.0 || y >= radius - 0.5) {
+            continue;
+        }
+        // The fillet's centre is one radius beyond the approach edge and two radii from the bulb centre.
+        let tangent = edges.map(|y| libm::sqrt(4.0 * radius * radius - (y + radius) * (y + radius)));
+        let at = dot(a, along);
+        if tangent.iter().any(|&x| x < at || x > at + length) {
+            continue;
+        }
+        let local_to_world = |x: f64, y: f64| {
+            [centre[0] + x * along[0] + y * left[0], centre[1] + x * along[1] + y * left[1]]
+        };
+        let angles = [tangent[0].datan2(edges[0] + radius), tangent[1].datan2(edges[1] + radius)];
+        let shoulder = |side: usize, j: usize, count: usize| {
+            let (sin, cos) = (angles[side] * (j as f64 / count as f64)).dsin_cos();
+            let y = edges[side] + radius * (1.0 - cos);
+            local_to_world(tangent[side] - radius * sin, if side == 0 { y } else { -y })
+        };
+        let counts = angles.map(|a| ((radius * a / 0.4) as usize).max(2));
+        let mut outline: Vec<_> = (0..counts[0]).map(|j| shoulder(0, j, counts[0])).collect();
+        let start = tau / 4.0 - angles[0];
+        let finish = 3.0 * tau / 4.0 + angles[1];
+        let bearing = along[1].datan2(along[0]);
+        let mut angles_on_bulb: Vec<_> = (0..sides).map(|j| (j as f64 * tau / sides as f64 - bearing).rem_euclid(tau))
+            .filter(|&a| a > start + 1e-6 && a < finish - 1e-6).collect();
+        angles_on_bulb.sort_by(f64::total_cmp);
+        for angle in std::iter::once(start).chain(angles_on_bulb).chain(std::iter::once(finish)) {
+            let (sin, cos) = angle.dsin_cos();
+            outline.push(local_to_world(radius * cos, radius * sin));
+        }
+        outline.extend((0..counts[1]).rev().map(|j| shoulder(1, j, counts[1])));
+        let approach_end = [centre[0] + end[0], centre[1] + end[1]];
+        let side = if forward { 1 } else { -1 };
+        let along_end = dot(end, along);
+        return Some((outline, [(side, approach_end, along, tangent[0] - along_end),
+                              (-side, approach_end, along, tangent[1] - along_end)]));
+    }
+    None
+}
+
 /// The paint of mapped nodes on roads (server/drivefeat.tile_teeth): convex white polygons. nodes (m, 6): x, y, kind,
 /// a, b, c. kind 1: a hump / table's triangles (a = ramp m, b = flat top m; TSRGD diagram 1062, MUTCD 3B-29's shark's
 /// teeth option): on each lane coming in, on its up-ramp, apex toward the crest, TRI_BASE_M across and TRI_LEN_M along,
@@ -572,6 +647,7 @@ pub fn line_feet<'py>(py: Python<'py>, lines: Vec<PyReadonlyArray2<'py, f64>>, p
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(calming_apply, m)?)?;
     m.add_function(wrap_pyfunction!(drive_pads, m)?)?;
+    m.add_function(wrap_pyfunction!(drive_circle_flare, m)?)?;
     m.add_function(wrap_pyfunction!(drive_marks, m)?)?;
     m.add_function(wrap_pyfunction!(line_feet, m)?)?;
     Ok(())

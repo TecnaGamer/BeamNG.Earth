@@ -325,10 +325,8 @@ class TileShapesTest(unittest.TestCase):
             with mock.patch.object(US, "at", return_value="NL"):
                 dutch = roadends.corner_pads(roads, frame)
         self.assertEqual(len(pads), 1)
-        r = float(np.max(np.hypot(*(pads[0]["fills"][0][:, :2] - pads[0]["centre"]).T)))
-        self.assertAlmostEqual(r, roadends.R_BIG, places=3)
-        r_nl = np.linalg.norm(dutch[0]["fills"][0][0, :2] - dutch[0]["centre"])
-        self.assertAlmostEqual(r_nl, roadends.R_SMALL, places=3)
+        self.assertAlmostEqual(pads[0]["radius"], roadends.R_BIG, places=3)
+        self.assertAlmostEqual(dutch[0]["radius"], roadends.R_SMALL, places=3)
         import grading
         p = grading.Plan(np.asarray(roads[0][2])[:, :2], np.full(9, 5.0), 3.5)
         got = roadends.grade(pads, [("r1", p)])

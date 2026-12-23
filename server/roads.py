@@ -16509,7 +16509,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             corner = {"arc": arc.copy(), "inward": normals, "outer": back[::-1].tolist(), "road_sides": sides}
             walks.append({"corner": corner, "kerb_only": True, "h": AU_SUBURBAN_KERB_H, "w": SEPARATE_KERB_W})
     import drivefeat
+    driveway_ids = {fid for fid, (f, i, spec) in seen.items() if is_driveway(f, i, spec)}
     circle_cuts = []
+    flare_cuts = {}
     if drivefeat.ENDS:
         import roadends
         # Use the same pads as the ground paint and mask, including their shard-read completeness.
@@ -16517,8 +16519,11 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         circle_ids = {row[0] for row in roads}
         circles = [pad for pad in pads if pad.get("drive_pad") == 1 and pad["fid"] in circle_ids]
         circle_cuts = roadends.circle_cuts(circles)
+        for pad in circles:
+            for side, cut in pad.get("flare_cuts", {}).items():
+                flare_cuts.setdefault((pad["fid"], side), []).append(cut)
         if walks is not None:
-            walks.extend(roadends.circle_edges(circles, roads, wexact))
+            walks.extend(roadends.circle_edges(circles, roads, wexact, driveway_ids, lowered=_sw_v2()))
         if not ROADS_IN_GROUND:
             chunks.extend(roadends.circle_meshes(circles, roads, exact, chunks))
     import rampmerges, roadmarkings
@@ -16669,7 +16674,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 wb = wb + path_cuts
                 # whole runs near the tile first (joined across tile borders below), clipped to the tile after
                 for piece in clip_polyline(line, *near):
-                    cuts = [] if detached else jcuts.get((fid, side), [])
+                    cuts = [] if detached else jcuts.get((fid, side), []) + flare_cuts.get((fid, side), [])
                     if look.get("kerb_only"):
                         cuts = cuts + kerb_cuts.get((fid, side), [])
                     for cpiece, (j0, j1) in junctions.apply_cuts(piece, cuts):
@@ -16686,19 +16691,24 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                               **{k: look[k] for k in ("kerb_only", "h") if k in look}})
                 continue
             if walks is not None and gutter:     # gutters end where their curb turns
-                gcuts = jcuts.get((fid, side), [])
+                gcuts = jcuts.get((fid, side), []) + flare_cuts.get((fid, side), [])
                 pieces = [cp for p in clip_polyline(line, *box) for cp, _ in junctions.apply_cuts(p, gcuts)]
             elif walks is not None and jlines.get(fid):             # markings stop at the crosswalks
                 pieces = [cp for p in clip_polyline(line, *box) for cp, _ in junctions.apply_cuts(p, jlines[fid])]
             else:
                 pieces = clip_polyline(line, *box)
-            if (look.get("kind") == "edge" or look["m"] == EDGE_DECAL["m"]) and (fid, side) in corner_cuts:
-                pieces = [cp for p in pieces for cp, _ in junctions.apply_cuts(p, corner_cuts[(fid, side)])]
+            if look.get("kind") == "edge" or look["m"] == EDGE_DECAL["m"]:
+                cuts = corner_cuts.get((fid, side), []) + flare_cuts.get((fid, side), [])
+                if cuts:
+                    pieces = [cp for p in pieces for cp, _ in junctions.apply_cuts(p, cuts)]
             if look["m"] == EDGE_DECAL["m"]:
                 if fid in lot_aisles or (fid, side) in au_kerb_sides:
                     continue
                 # no gravel edge where another carriageway is near: a ramp's gore and a narrow median are paved
-                pieces = [r for pc in pieces for r in cut_outside(pc, decal_blockers, 0.5)]
+                occupied = decal_blockers
+                if fid in driveway_ids and circle_cuts:
+                    occupied = occupied + [(xy, radius + w / 2) for xy, radius in circle_cuts]
+                pieces = [r for pc in pieces for r in cut_outside(pc, occupied, 0.5)]
             if look["m"] == EDGE_DECAL["m"] and (fid, side) in grassy:
                 look = {**look, "m": GRASS_EDGE_DECAL["m"]}
             elif SURFACE_V2 and look["m"] == EDGE_DECAL["m"] and spec.cls in GRAVEL_EDGE_ROADS and not spec.urban:
@@ -16887,6 +16897,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                      bands=getattr(elev, "content_bands", None), defer_gore=detailed_signs, mapped_poles=mapped_poles, mapped_lamps=mapped_lamps,
                                      obstacles=rail_beds,
                                      de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl,
+                                     driveways=driveway_ids,
+                                     turning_circles=tuple((line[0], radius) for line, radius in circle_cuts),
                                      lighting={fid: str(f.attrs["osm_lit"][i]).strip().lower()
                                                for fid, (f, i, _sp) in seen.items() if "osm_lit" in f.attrs}))
     if props is not None and walks is not None and isl and roundabouts.enabled():     # what grows on an island's planting

@@ -404,7 +404,8 @@ class BuildTileTest(unittest.TestCase):
                     xy = np.vstack(fills)[:, :2]
                     self.assertAlmostEqual(float(xy[:, 0].max()), 55, delta=0.002)
                     self.assertAlmostEqual(float(xy[:, 1].min()), 75, delta=0.002)
-                    self.assertTrue(np.all(np.linalg.norm(xy - (50, 80), axis=1) <= 5.002))
+                    back = xy[xy[:, 0] >= 50]
+                    self.assertTrue(np.all(np.linalg.norm(back - (50, 80), axis=1) <= 5.002))
                 self.assertTrue(walks)
                 for walk in walks:
                     xy = walk["pts"][:, :2]
@@ -423,11 +424,39 @@ class BuildTileTest(unittest.TestCase):
         with mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=nodes):
             pads = roadends.corner_pads(rows, FRAME)
         self.assertEqual(len(pads), 1)
+        self.assertNotIn("flare_cuts", pads[0])
         np.testing.assert_allclose(pads[0]["centre"], (50, 80), atol=0.002)
         np.testing.assert_allclose(np.linalg.norm(pads[0]["fills"][0][:, :2] - pads[0]["centre"], axis=1), 6.096)
         nonresidential = [(fid, spec._replace(cls="tertiary"), pts, lon) for fid, spec, pts, lon in rows]
         self.assertFalse(roadends.circle_edges(pads, nonresidential, (0, 0, 100, 100)))
         self.assertEqual(len(roadends.circle_meshes(pads, nonresidential, (0, 0, 100, 100))), 1)
+
+    def test_turning_circle_flare_with_driveways_at_its_centre(self):
+        import drivefeat
+        import fast
+        import roadcorners
+        import roadends
+
+        if not hasattr(fast._ef, "drive_circle_flare"):
+            self.skipTest("requires rebuilt turning-circle kernel")
+        f = features([[(35, 80), (78, 80)], [(80, 80), (110, 80)], [(80, 80), (80, 110)]],
+                     ["residential", "service", "service"], ids=["street", "east", "north"],
+                     widths=[(0, 6.5)], subclasses=[(1, "driveway"), (2, "driveway")])
+        lat, lon, _ = FRAME.enu_to_geodetic(80., 80., 0.)
+        node = (123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20.14 m"})
+        with mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=[node]):
+            _, rows, pads = roadcorners.source([f], frame=FRAME, bounds=(0, 0, 128, 128))
+        circles = [pad for pad in pads if pad.get("drive_pad") == 1]
+        self.assertEqual([pad["fid"] for pad in circles], ["street"])
+        pad = circles[0]
+        ring = pad["fills"][0]
+        self.assertAlmostEqual(pad["radius"], 10.07)
+        self.assertEqual(set(pad["flare_cuts"]), {-1, 1})
+        self.assertAlmostEqual(float(ring[:, 0].max()), 90.07, delta=0.002)
+        self.assertLess(float(ring[:, 0].min()), 65)
+        kerbs = roadends.circle_edges(circles, rows, (0, 0, 128, 128), {"east", "north"}, lowered=True)
+        self.assertEqual(len(kerbs), 1)
+        self.assertEqual(len(kerbs[0]["drives"]), 2)
 
     def test_turning_circle_mesh_is_clipped_to_adjacent_tiles_without_overlap(self):
         import drivefeat

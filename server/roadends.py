@@ -87,7 +87,7 @@ def _pad(poly, kind, fid, centre):
     return {"fills": [np.c_[poly, np.zeros(len(poly))]], "drive_pad": kind, "fid": fid, "centre": np.asarray(centre)}
 
 
-def corner_pads(rows, frame):
+def corner_pads(rows, frame, driveways=()):
     """roadcorners' pseudo-corners [{"fills": [outline (k, 3)], "drive_pad": kind, "fid", "centre"}] of the road-end
     and passing-place nodes on rows [(fid, spec, pts (k, 3), lon)] (roadcorners._rows, in frame); [] when off, none or
     the shards cannot be had."""
@@ -114,41 +114,65 @@ def corner_pads(rows, frame):
     fast.require(NATIVE, "drive_pads")
     lines = [np.ascontiguousarray(np.asarray(r[2], np.float64)[:, :2]) for r in paved]
     half = [float(r[1].width) / 2 for r in paved]
-    circle_allowed = [r[1].cls not in roads.NON_PUBLIC_UNDER and r[1].cls != "motorway" for r in paved]
+    circle_allowed = [fid not in driveways and spec.cls not in roads.NON_PUBLIC_UNDER and spec.cls != "motorway"
+                      for fid, spec, _, _ in paved]
+    nodes_of_circles = {(x, y) for x, y, tags, *_ in nodes if tags.get("highway") == "turning_circle"}
+    flare_for = getattr(fast._ef, "drive_circle_flare", None)
     out = []
     for poly, li, c in fast._ef.drive_pads(lines, half, node_rows(nodes), REACH_M, SEGS, circle_allowed):
         p = np.asarray(poly, np.float64)
-        out.append(_pad(p, 1 if len(p) == SEGS else 2, paved[li][0], c))
+        fid = paved[li][0]
+        kind = 1 if len(p) == SEGS else 2
+        pad = _pad(p, kind, fid, c)
+        if kind == 1:
+            pad["radius"] = float(dnp.norm(p[0] - c))
+            if flare_for is not None and tuple(c) in nodes_of_circles and not any(
+                    other != fid and ok and roads._seg_dist_min(line, c) <= REACH_M
+                    for (other, *_), ok, line in zip(paved, circle_allowed, lines)):
+                flare = flare_for(lines[li], c, pad["radius"], half[li], REACH_M, SEGS)
+                if flare is not None:
+                    outline, cuts = flare
+                    pad["fills"] = [np.c_[outline, np.zeros(len(outline))]]
+                    pad["flare_cuts"] = {side: (np.asarray(start), np.asarray(tangent), station)
+                                         for side, start, tangent, station in cuts}
+        out.append(pad)
     return out
 
 
 def circle_cuts(pads):
     """Point buffers covering the turning circles, for clipping kerbs along the approaching roads."""
     return [(np.repeat(p["centre"][None, :], 2, axis=0),
-             float(dnp.norm(p["fills"][0][0, :2] - p["centre"]))) for p in pads]
+             p["radius"]) for p in pads]
 
 
-def circle_edges(pads, rows, box):
-    """Raised kerbs on residential turning circles, open where driveable approaches meet them."""
+def circle_edges(pads, rows, box, driveways=(), lowered=False):
+    """Raised kerbs on residential turning circles with openings for roads and crossings for driveways."""
     import roads
     if not pads:
         return []
     kerbed = {fid for fid, spec, _, _ in rows if spec.cls in roads.RESIDENTIAL_KERB_CLASSES}
-    clearance = [(pts[:, :2], spec.width / 2 + CIRCLE_KERB_W / 2)
-                 for _, spec, pts, _ in rows if spec.kind in roads.BUILT or spec.cls in ("service", "track")]
+    clearance = [(fid, pts[:, :2], spec.width / 2 + CIRCLE_KERB_W / 2)
+                 for fid, spec, pts, _ in rows if (not lowered or fid not in driveways)
+                 and (spec.kind in roads.BUILT or spec.cls in ("service", "track"))]
+    crossovers = [(pts[:, :2], spec.width / 2) for fid, spec, pts, _ in rows if lowered and fid in driveways]
     walks = []
     for pad in pads:
         if pad["fid"] not in kerbed:
             continue
         ring = pad["fills"][0]
-        closed = np.vstack((ring[-1:], ring, ring[:2]))
-        line = roads.offset_polyline(closed, -CIRCLE_KERB_W / 2)[1:-1]
+        flared = "flare_cuts" in pad
+        line = (roads.offset_polyline(ring, -CIRCLE_KERB_W / 2) if flared else
+                roads.offset_polyline(np.vstack((ring[-1:], ring, ring[:2])), -CIRCLE_KERB_W / 2)[1:-1])
         if not roads._box_meets(line, box):
             continue
-        for arc in roads.cut_outside(line, clearance, spacing=0.15, min_piece=0.5):
+        blockers = [(xy, half) for fid, xy, half in clearance if not flared or fid != pad["fid"]]
+        for arc in roads.cut_outside(line, blockers, spacing=0.15, min_piece=0.5):
             for run in roads.clip_polyline(arc, *box):
-                walks.append({"pts": run, "side": -1, "w": CIRCLE_KERB_W, "fid": pad["fid"],
-                              "ramps": [], "caps": (False, False), "kerb_only": True})
+                edge = {"pts": run, "side": -1, "w": CIRCLE_KERB_W, "fid": pad["fid"],
+                        "ramps": [], "caps": (False, False), "kerb_only": True}
+                if lowered:
+                    edge.update(roll=0.0, minor=True, drives=roads.walk_drives(run, crossovers))
+                walks.append(edge)
     return walks
 
 
@@ -209,7 +233,7 @@ def grade(pads, plans, frame=None):
         closest = min(ps, key=lambda plan: roads._seg_dist_min(plan.xy[:, :2], c))
         poly = np.asarray(pd["fills"][0], np.float64)[:, :2]
         if pd["drive_pad"] == 1:
-            r = float(np.max(dnp.hypot(*(poly - c).T)))
+            r = pd["radius"]
             t = np.linspace(0.0, 2 * np.pi, 25)
             ring = np.c_[c[0] + 0.5 * r * dnp.cos(t), c[1] + 0.5 * r * dnp.sin(t)]
             q = grading.Plan(ring, _profile_at(closest.xy[:, :2], closest.z, ring), 0.5 * r + 0.3, road_half=0.0)

@@ -521,6 +521,15 @@ class JunctionTest(unittest.TestCase):
         self.assertLess(rows[0][2], 100.0, "on the southern stem")
         self.assertGreater(rows[0][1], 100.0, "on its right for northbound drivers (east side)")
 
+    def test_driveways_and_turning_circle_do_not_get_inferred_junction_signs(self):
+        roads = [self.arm("e", "residential", 1, 0), self.arm("w", "residential", -1, 0),
+                 self.arm("s", "residential", 0, -1)]
+        box = (0, 0, 256, 256)
+        sign, = furniture.junction_props(roads, box)
+        self.assertEqual(furniture.junction_props(roads, box, driveways={"s"}), [])
+        self.assertEqual(furniture.junction_props(roads, box, turning_circles=[(sign[1:3], 3.0)]), [])
+        self.assertEqual(furniture.junction_props(roads, box, turning_circles=[((120., 120.), 3.0)]), [sign])
+
     def test_sweden_has_give_way_where_a_street_meets_a_main_road(self):
         rs = [self.arm("e", "primary", 1, 0), self.arm("w", "primary", -1, 0), self.arm("s", "residential", 0, -1)]
         self.assertEqual([r[0] for r in furniture.junction_props(rs, (0, 0, 256, 256))], [furniture.G_STOP])

@@ -190,7 +190,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         # cache, whose key (the specs memo's identity) stays the same when whole specs fill that memo later; the
         # caller's build already has the faults)
         rows, rings = _rows(cells, specs, frame, bounds, anchor)
-        return _with_ends([frame, rows, find(rows, bounds, rings)], rows, frame)
+        return _with_ends([frame, rows, find(rows, bounds, rings)], rows, frame, cells)
     memos = tuple(f.__dict__.get("_road_specs") for f in cells)
     key = (tuple((id(f), id(m)) for f, m in zip(cells, memos)), frame.lat0, frame.lon0, frame.h0, urban, widths,
            bool(left_hand), bounds)
@@ -213,7 +213,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
     try:
         with revisit.scope() as b:
             rows, rings = _rows(cells, specs, frame, bounds, anchor)
-            entry = _with_ends([frame, rows, find(rows, bounds, rings)], rows, frame)
+            entry = _with_ends([frame, rows, find(rows, bounds, rings)], rows, frame, cells)
         short = not b.complete
         with _LOCK:
             if not short:           # (only a whole build is kept)
@@ -240,13 +240,17 @@ def clear_memory():
         _CACHE.clear()
 
 
-def _with_ends(entry, rows, frame):
+def _with_ends(entry, rows, frame, cells):
     """entry ([frame, rows, corners]) with the road ends' fills (BNE_ROAD_ENDS: the turning circles' bulbs and passing
     places, roadends.py)."""
     import drivefeat
     if drivefeat.ENDS:
         import roadends
-        entry[2] = entry[2] + roadends.corner_pads(rows, frame)
+        import roads
+        services = {fid: spec for fid, spec, _, _ in rows if spec.cls == "service"}
+        driveways = {fid for feats in cells for fid, spec in services.items() for i in roads._id_rows(feats).get(fid, ())
+                     if roads.is_driveway(feats, i, spec)}
+        entry[2] = entry[2] + roadends.corner_pads(rows, frame, driveways)
     return entry
 
 
