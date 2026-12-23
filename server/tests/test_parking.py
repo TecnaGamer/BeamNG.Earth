@@ -277,5 +277,13 @@ class HitsTest(unittest.TestCase):
         self.assertEqual(len(parking._hits([], [])), 0)
 
 
+class CurbCountriesTest(unittest.TestCase):
+    def test_no_curbside_spots_in_japan_by_default(self):
+        self.assertFalse(parking.curb_parking("JP"))
+        self.assertFalse(parking.curb_parking("jp"))
+        self.assertTrue(parking.curb_parking("US"))
+        self.assertTrue(parking.curb_parking(None))
+
+
 if __name__ == "__main__":
     unittest.main()
