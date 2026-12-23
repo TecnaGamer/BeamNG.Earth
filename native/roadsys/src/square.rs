@@ -25,7 +25,7 @@ use crate::prof;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub const SQ_FORMAT: u64 = 10;    // 10: a through road keeps its mapped lanes past a fork (net.rs fork_extra); 9: approaches on a smeared slope raised too (on_slope); 8: fitted depths, raised approaches (fill), a fork's side from a lane's width (geom.rs branch_side); 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
+pub const SQ_FORMAT: u64 = 10;    // 10: a ground road comes up to the bridge it joins between its ends; a through road keeps its mapped lanes past a fork (net.rs fork_extra); 9: approaches on a smeared slope raised too (on_slope); 8: fitted depths, raised approaches (fill), a fork's side from a lane's width (geom.rs branch_side); 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
 pub const SQUARE_M: f64 = 2000.0;
 pub const BAND_M: f64 = 250.0;
 pub const MARGIN_M: f64 = 850.0;
@@ -1270,7 +1270,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
     let t0 = crate::cpu_now();
     let order: Vec<usize> = (0..place.segs.len()).collect();
     let mut net = net::build_opts(place, &order, opts);
-    let _lay = part::layout(&mut net);
+    let lay = part::layout(&mut net);
     let t1 = crate::cpu_now();
     let nd = need(&net);
     let win = window(sq);
@@ -1344,6 +1344,17 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
                 fill_own.entry(si).or_default().push((a.min(b).max(u.s0), a.max(b).min(u.s1)));
             }
         }
+    }
+    // (#1763) a ground road that joins a bridge between its ends (deck.rs zone_struct) comes up to it: its own junction is
+    // as much the bridge's end to it as an abutment (a turnaround stood 1.3 m under the edge of the motorway it leaves)
+    for (cl, arms) in lay.arms.iter().enumerate() {
+        if arms.is_empty() || !crate::deck::zone_struct(&net, &lay, cl) { continue; }
+        let at = |a: &part::ArmInfo| { let st = &net.strokes[a.stroke]; if a.start { st.cut0 } else { st.len() - st.cut1 } };
+        let on = |a: &part::ArmInfo| net.strokes[a.stroke].support_at(at(a)).kind == SUP_STRUCT;
+        let decks: Vec<f64> = arms.iter().filter(|&a| on(a) && !pr.z[a.stroke].is_empty()).map(|a| pr.at(a.stroke, at(a))).collect();
+        if decks.is_empty() { continue; }
+        let zd = decks.iter().sum::<f64>() / decks.len() as f64;
+        for a in arms.iter().filter(|&a| !on(a)) { near_ends.push((net.strokes[a.stroke].line.at(at(a)).0, zd, FILL_NEAR_M)); }
     }
     let fitted = crate::fitdepth::depths(&net, &pr, g_of, &|p| sq_of(p) == sq);
     let mut sis: Vec<usize> = Vec::new();       // (each kept stroke's index in net.strokes: keep_ends)
@@ -1837,6 +1848,28 @@ mod tests {
         assert_eq!(past(&run(7.0)), 0.0);
         assert!(past(&run(0.0)) > 0.9);
         prof::store_clear();
+    }
+
+    /// (#1763) A side road on the ground, 2 m under the middle of the bridge it joins, is raised to it; where the junction
+    /// is the ground's (one of the two carriageway pieces is no bridge) nothing is.
+    #[test]
+    fn a_side_road_comes_up_to_the_bridge_it_joins() {
+        let dip = |p: &[P2]| -> Vec<f64> { p.iter().map(|q| if absf(q[0] + 300.0) < 50.0 { 98.0 } else { 100.0 }).collect() };
+        let past = |both: bool| {
+            let p = Place { segs: vec![
+                seg("a|0", &[[-600.0, 0.0], [-360.0, 0.0]], 1, 1, 100.0, &[("n1", 1)], None),
+                seg("b|0", &[[-360.0, 0.0], [-300.0, 0.0]], 1, 1, 100.0, &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+                seg("c|0", &[[-300.0, 0.0], [-240.0, 0.0]], 1, 1, 100.0, &[("n2", 0), ("n3", 1)], if both { Some((0.0, 1.0)) } else { None }),
+                seg("d|0", &[[-240.0, 0.0], [0.0, 0.0]], 1, 1, 100.0, &[("n3", 0)], None),
+                seg("t|0", &[[-300.0, 0.0], [-300.0, -150.0]], 6, 0, 30.0, &[("n2", 0)], None),
+            ], ..Default::default() };
+            prof::store_clear();
+            let s = solve(&p, (-1, -1), &dip, Opts::default());
+            (s.fill_at([-300.0, -12.0], Some([0.0, 1.0])), s.fill_at([-300.0, -100.0], Some([0.0, 1.0])))
+        };
+        let (near, far) = past(true);
+        assert!(near > 0.5 && far == 0.0, "{near} {far}");
+        assert_eq!(past(false).0, 0.0);
     }
 
     fn crossings_between(p: &Place, a: &str, b: &str) -> usize {

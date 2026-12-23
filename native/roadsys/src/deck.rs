@@ -244,7 +244,7 @@ fn cut_room(net: &Net, sts: &[(usize, [f64; 4])], cuts: &gorecut::Cuts, q: P2, o
 /// and a structure ending at it ends on the ground.
 /// So is one where more roads come in on a bridge than off it (#1748: a turnaround's ground road meets a motorway mapped
 /// as bridge right across it: the ground draws no road the map calls a bridge, and nobody drew the 17 m between).
-fn zone_struct(net: &Net, lay: &part::Layout, cl: usize) -> bool {
+pub(crate) fn zone_struct(net: &Net, lay: &part::Layout, cl: usize) -> bool {
     let arms = &lay.arms[cl];
     let on = arms.iter().filter(|a| {
         let st = &net.strokes[a.stroke];
