@@ -1,5 +1,5 @@
 """Concrete across the lanes inside tunnels: drives every tunnel lane round a place through the tubes as built and lists
-where a wall, a vault or a floor of another tube stands in the way 1.2 m over the road.
+where a wall, its foot, a vault or a floor of another tube stands in the way, 0.3 to 3.5 m over the road.
 
     python tools/tunnelwalls.py LAT,LON RADIUS_M [--cache DIR]
 
@@ -15,9 +15,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
-EYE_M = 1.2         # m over the road
+UP_M = (0.3, 1.2, 3.5)      # m over the road (at 1.2 alone, a wall's foot 0.3 m high across the lanes went unseen)
 STEP_M = 1.0        # m driven between two looks
-ACROSS = (-0.6, 0.0, 0.6)       # of the half carriageway
+ACROSS = (-0.9, 0.0, 0.9)       # of the half carriageway
 BIN_M = 8.0         # the triangles' grid
 
 
@@ -77,7 +77,7 @@ def scan(cache, lat, lon, radius):
         at = np.arange(0.3, d[-1] - 0.3, STEP_M)
         if len(at) < 2:
             continue
-        way = np.c_[np.interp(at, d, xy[:, 0]), np.interp(at, d, xy[:, 1]), np.interp(at, d, z) + EYE_M]
+        way = np.c_[np.interp(at, d, xy[:, 0]), np.interp(at, d, xy[:, 1]), np.interp(at, d, z)]
         t = np.gradient(way[:, :2], axis=0)
         t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
         left = np.c_[-t[:, 1], t[:, 0], np.zeros(len(t))]
@@ -88,7 +88,7 @@ def scan(cache, lat, lon, radius):
                     continue
                 steps += 1
                 near = grid.get((int(p[0] // BIN_M), int(p[1] // BIN_M)))
-                if near and crossed(tris[near], p, q - p):
+                if near and any(crossed(tris[near], p + [0.0, 0.0, up], q - p) for up in UP_M):
                     la, lo_, _ = frame.enu_to_geodetic(p[0], p[1], 0.0)
                     row = out.setdefault(str(fid), [0, str(fid), spec.cls, is_open, round(float(la), 6), round(float(lo_), 6)])
                     row[0] += 1
