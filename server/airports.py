@@ -52,6 +52,7 @@ import io
 import json
 import logging
 import math
+import operator
 import os
 import re
 import secrets
@@ -61,6 +62,7 @@ import threading
 import time
 import unicodedata
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -304,6 +306,88 @@ class Airport:
     country: str
     municipality: str
     region: str = ""                # ISO 3166-2 (OurAirports iso_region, e.g. "US-CA"): furniture.lamp_region's state
+
+
+def _pack_column(values):
+    """values (a list, one per runway) in a form that pickles and loads as a whole: (kind, data...). _unpack_value gives
+    each one back as it was, its type too (the ground keys hash the rows' repr: airportgrade._digest)."""
+    kinds = {type(v) for v in values}
+    if kinds == {bool}:
+        return ("b", np.array(values, bool))
+    if kinds == {float}:
+        return ("f", np.array(values, np.float64))
+    if kinds == {float, type(None)}:
+        there = np.array([v is not None for v in values], bool)
+        return ("n", np.array([0.0 if v is None else v for v in values], np.float64), there)
+    if kinds == {int} and max(map(abs, values)) < 2 ** 63:
+        return ("i", np.array(values, np.int64))
+    if kinds <= {str, type(None)} or (kinds == {tuple} and all(type(x) is str for v in values for x in v)):
+        at = {}                         # (each distinct value once, and which one each row has)
+        rows = [at.setdefault(v, len(at)) for v in values]
+        return ("s", list(at), np.array(rows, np.int32))
+    return ("o", list(values))
+
+
+def _unpack_value(col, i):
+    kind, data = col[0], col[1]
+    if kind == "s":
+        return data[col[2][i]]
+    if kind == "n":
+        return data[i].item() if col[2][i] else None
+    return data[i] if kind == "o" else data[i].item()
+
+
+_END_FIELDS = tuple(RunwayEnd.__dataclass_fields__)
+_ROW_FIELDS = tuple(f for f in Runway.__dataclass_fields__ if f not in ("le", "he"))
+
+
+class RunwayTable(Sequence):
+    """AirportDB.runways as columns: a Runway is made when its row is first asked for, then kept (the same object each
+    time, as in a list). For the run file (write_run): each worker process read 19,635 Runway and 39,270 RunwayEnd
+    objects back (about 0.23 s and 30 MB a process, now 0.01 s) and graded by a few of them."""
+
+    def __init__(self, n, rows, le, he):
+        self.n, self._rows, self._le, self._he = n, rows, le, he
+        self._made = {}
+
+    @classmethod
+    def of(cls, runways):
+        return cls(len(runways), [_pack_column([getattr(r, f) for r in runways]) for f in _ROW_FIELDS],
+                   *([_pack_column([getattr(getattr(r, e), f) for r in runways]) for f in _END_FIELDS]
+                     for e in ("le", "he")))
+
+    def ids(self):
+        """(n,) int64: every runway's id, without making one."""
+        col = self._rows[_ROW_FIELDS.index("id")]
+        return col[1].copy() if col[0] == "i" else np.array([_unpack_value(col, i) for i in range(self.n)], np.int64)
+
+    def __reduce__(self):
+        return RunwayTable, (self.n, self._rows, self._le, self._he)
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return [self[k] for k in range(*i.indices(self.n))]
+        i = operator.index(i)
+        if i < 0:
+            i += self.n
+        if not 0 <= i < self.n:
+            raise IndexError("runway index out of range")
+        got = self._made.get(i)
+        if got is None:
+            le, he = (RunwayEnd(*[_unpack_value(c, i) for c in cols]) for cols in (self._le, self._he))
+            rw = Runway(le=le, he=he, **{f: _unpack_value(c, i) for f, c in zip(_ROW_FIELDS, self._rows)})
+            got = self._made.setdefault(i, rw)      # (two threads at once: the first one's, for both)
+        return got
+
+    def __eq__(self, other):
+        if not isinstance(other, (list, RunwayTable)):
+            return NotImplemented
+        return len(self) == len(other) and all(a == b for a, b in zip(self, other))
+
+    __hash__ = None
 
 
 def _num(v):
@@ -583,7 +667,7 @@ class AirportDB:
 
     def __init__(self, airports, runways, helipads, stats, snapshot):
         self.airports = airports                        # ident -> Airport
-        self.runways = runways                          # list, sorted by id
+        self.runways = runways                          # list (a run file's: RunwayTable), sorted by id
         self.helipads = helipads                        # list, sorted by id
         self.stats = stats                              # Counter: parsed / skipped by reason / flags
         self.snapshot = snapshot                        # "oa-<12 hex>" (content hash of both files)
@@ -617,7 +701,8 @@ class AirportDB:
         self._group_of = {}                             # group memo: (quality, closed) -> {runway id: its group}
         self._infl = {}                                 # influence_box memo: frozenset of runway ids -> box
         self._sel = {}                                  # _select memo: (quality, closed) -> read-only mask
-        self._ids = np.array([r.id for r in self.runways], np.int64)                # ascending (runways sorted by id)
+        self._ids = (self.runways.ids() if isinstance(self.runways, RunwayTable)
+                     else np.array([r.id for r in self.runways], np.int64))         # ascending (runways sorted by id)
         if len(self._ids) > 1 and not (np.diff(self._ids) > 0).all():
             # (an older parsed copy kept every row of a repeated id: Store._parsed refuses it, Codex r2 #10)
             raise ValueError("airports: runway ids not unique and ascending")
@@ -1313,15 +1398,19 @@ def release_run(path):
 
 
 def write_run(cache_dir, db):
-    """db (the lean AirportDB the workers grade on) pickled to <cache>/airports/run/<pid>-<start>-<token>.pickle: a new
-    file (O_EXCL), locked by this process from before its first byte until release_run (at exit). Its path is handed
-    out only once it is whole. Returns (path, sha256 hex); raises OSError when it cannot be made, locked or written
-    (nothing of it left then)."""
+    """db (the lean AirportDB the workers grade on, its runways as columns: RunwayTable) pickled to
+    <cache>/airports/run/<pid>-<start>-<token>.pickle: a new file (O_EXCL), locked by this process from before its
+    first byte until release_run (at exit). Its path is handed out only once it is whole. Returns (path, sha256 hex);
+    raises OSError when it cannot be made, locked or written (nothing of it left then)."""
     import atexit
     import pickle
     d = run_dir(cache_dir)
     os.makedirs(d, exist_ok=True)
-    body = pickle.dumps(db, protocol=pickle.HIGHEST_PROTOCOL)
+    run = AirportDB.__new__(AirportDB)
+    run.__dict__.update(db.__dict__)
+    if not isinstance(db.runways, RunwayTable):
+        run.runways = RunwayTable.of(db.runways)
+    body = pickle.dumps(run, protocol=pickle.HIGHEST_PROTOCOL)
     path = os.path.join(d, f"{os.getpid()}-{int(time.time())}-{secrets.token_hex(8)}.pickle")
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o644)
     _RUN_FDS[path] = fd             # (ours from here: release_run removes it on any failure below)
