@@ -101,3 +101,41 @@ def test_a_road_the_map_joins_to_a_bridge_s_span_is_on_its_approach_and_no_pavem
     assert app[sl][np.hypot(*(sm.xy[sl] - [0.0, 0.0]).T) > 1.0].all()     # (all but the join's own sample)
     q = net.at[4][0]
     assert not any((a == p and b == q) or (a == q and b == p) for a, _i, b, _j, _t, _d, _c in sm.shared)
+
+
+def test_the_along_window_matches_the_whole_line_bit_for_bit():
+    # (#721: _along reads a bracketing window for a few arc lengths; it must give the same bits as np.interp on the
+    # whole line, also at its ends and with the two points a tangent reads)
+    line = np.stack([np.linspace(0.0, 3000.0, 3001), 40.0 * np.sin(np.linspace(0.0, 12.0, 3001))], axis=1)
+    cum = np.r_[0.0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
+
+    class _Net:
+        lines = [line]
+        s = [cum]
+        L = [float(cum[-1])]
+
+    class _Path:
+        start = np.array([0.0])
+        parts = [(0, True)]
+
+    for q in (np.array([0.0, 10.0]), np.array([1499.5, 1500.5]), np.array([cum[-1] - 1.0, cum[-1]]),
+              np.array([-5.0, 0.0]), np.array([cum[-1], cum[-1] + 5.0]),
+              np.array([0.0, 1234.5, 2000.0, cum[-1]]), np.array([777.7, 777.7, 777.7, 777.7, 777.7])):
+        xy, mem = samples._along(_Net(), _Path(), q)
+        ref = np.stack([np.interp(q, cum, line[:, 0]), np.interp(q, cum, line[:, 1])], axis=1)
+        assert np.array_equal(xy, ref)
+        assert (mem == 0).all()
+
+    short = line[:5]
+    scum = cum[:5]
+
+    class _Short:
+        lines = [short]
+        s = [scum]
+        L = [float(scum[-1])]
+
+    for q in (np.array([0.0, scum[-1]]), np.array([scum[1], scum[3], scum[3]])):
+        xy, mem = samples._along(_Short(), _Path(), q)
+        ref = np.stack([np.interp(q, scum, short[:, 0]), np.interp(q, scum, short[:, 1])], axis=1)
+        assert np.array_equal(xy, ref)
+        assert (mem == 0).all()
