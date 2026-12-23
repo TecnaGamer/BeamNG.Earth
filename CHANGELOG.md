@@ -2,6 +2,13 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- Belgium: station platforms the map gives no height for should now be 0.76 m over the rails at larger stations and
+  0.55 m at smaller ones (0.55 and 0.30 m before), after Infrabel's own list of platform heights.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
