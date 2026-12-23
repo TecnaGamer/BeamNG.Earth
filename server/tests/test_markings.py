@@ -70,6 +70,30 @@ class StyleTest(unittest.TestCase):
         solid = lanes("BE", {**osm, "change:lanes": "no|no"})
         self.assertEqual([m for _, m in solid], [34.5], "a mapped no-change line stays solid")
 
+    def test_a_belgian_bus_lane_line_starts_where_its_lane_opens(self):
+        x = np.arange(0.0, 101.0, 1.0)
+        line = np.c_[x, np.zeros(len(x)), np.zeros(len(x))]
+        sp = roads.Spec(10.5, "paved", True, "primary", True, lanes=3)
+        drive, lanes = roads.lane_layout(sp)
+        missing = np.clip(2.0 - x / 25.0, 0.0, 2.0) * drive / lanes     # (two outside lanes open over 50 m: the
+        #                                                                  second one, the bus lane, from 25 m)
+
+        def drawn(tags, side, width, growth=True):
+            got = [(w, np.asarray(ln)) for lk, w, ln in
+                   roads.extras(sp, line, 4.5, country="BE", osm={"lanes": "3", **tags},
+                                lane_growth=(side, 0, missing) if growth else None) if lk.get("kind") == "lane"]
+            return sorted((round(float(ln[:, 0].min()), 2), round(float(np.ptp(ln[:, 0])), 2)) for w, ln in got
+                          if abs(w - width) < 1e-6)
+        for side, tag in ((-1, "no|no|designated"), (1, "designated|no|no")):
+            with self.subTest(tag):
+                bus = drawn({"bus:lanes": tag}, side, 0.30)
+                self.assertTrue(bus)
+                self.assertGreaterEqual(bus[0][0], 24.9, "no line before the bus lane is there")
+                self.assertTrue(all(m <= 2.5 + 1e-6 for _, m in bus), "still 2.5 m dashes")
+                whole = drawn({"bus:lanes": tag}, side, 0.30, growth=False)
+                self.assertLess(whole[0][0], 1.0)
+                self.assertTrue({s for s, m in bus if m == 2.5} <= {s for s, _ in whole}, "the dashes stay in phase")
+
 
 class DashTest(unittest.TestCase):
     def test_dashes_follow_the_line_and_its_phase(self):

@@ -51,11 +51,12 @@ _FR = Style(centre="line_white", w=0.12, w_motorway=0.15, edge=0.15, edge_motorw
             centre_rural=(3.0, 10.0), centre_urban=(1.5, 5.0), lane_rural=(3.0, 10.0), lane_urban=(1.5, 5.0),
             lane_motorway=(3.0, 10.0), left_edge=None, double_centre_urban=False, double_gap=0.12, min_centre_m=5.5)
 # Belgium. Ministerieel besluit van 11 oktober 1976 (minimum dimensions and placement of road signs), consolidated on
-# codex.vlaanderen.be: art. 14.2-14.3 solid and broken lines 0.20 m on motorways, 0.15 m elsewhere, the dashes 2.50 m and
-# 10 m apart on every road, in town too; art. 14.1 no lane under 2.75 m (so no centre line under 5.5 m); art. 14.4 a
-# solid line beside a broken one 0.10 m apart; art. 14.5 a bus lane's line 0.30 m, 2.50 / 1.00 m; art. 17.1 the line on
-# the carriageway's real edge 0.15 m, 0.30 m on motorways (17.2's 0.25 m line, with parking beyond it, is not told
-# apart here). The same figures in the Flemish circular "Deel III Wegmarkeringen" (MOW/AWV/2022/8) 1.1, 2.2-2.7.
+# codex.vlaanderen.be: art. 14.2-14.3 solid and broken lines 0.20 m on motorways, 0.15 m elsewhere, the dashes 2.50 m
+# and 10 m apart on every road, in town too; art. 14.1 no lane under 2.75 m (so no centre line under 5.5 m); art. 14.4
+# a solid line beside a broken one 0.10 m apart (0.20 m on motorways, not told apart here); art. 14.5 a bus lane's
+# line 0.30 m, 2.50 / 1.00 m; art. 17.1 the line on the carriageway's real edge 0.15 m, 0.30 m on motorways (17.2's
+# 0.25 m line, with parking beyond it, is not either). The same figures in the Flemish circular "Deel III
+# Wegmarkeringen" (MOW/AWV/2022/8) 1.1, 2.2-2.7.
 _BE = Style(centre="line_white", w=0.15, w_motorway=0.20, edge=0.15, edge_motorway=0.30,
             centre_rural=(2.5, 10.0), centre_urban=(2.5, 10.0), lane_rural=(2.5, 10.0), lane_urban=(2.5, 10.0),
             lane_motorway=(2.5, 10.0), left_edge=None, double_centre_urban=False, double_gap=0.10, min_centre_m=5.5,

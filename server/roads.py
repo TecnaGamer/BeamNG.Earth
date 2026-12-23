@@ -7379,7 +7379,11 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
                     mark("lane", "line_white", max(lw_, markings.M6_W), along, markings.M6_PATTERN)
                     continue
                 if st.bus is not None and how == "bus":
-                    mark("lane", "line_white", st.bus[0], along, st.bus[1:])
+                    # (where lanes open or close: only beside a lane that is there, as the lane lines below)
+                    runs = [(along, 0.0)] if lane_growth is None else \
+                        _lane_runs(along, drive / 2 - lane_growth[0] * off - lane_growth[2])
+                    for piece, before in runs:
+                        mark("lane", "line_white", st.bus[0], piece, st.bus[1:], dash_phase=phase + before)
                     continue
                 if lane_growth is None:
                     mark("lane", "line_white", lw_, along, None if how else pat)
