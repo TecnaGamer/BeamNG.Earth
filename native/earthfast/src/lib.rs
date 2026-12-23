@@ -100,6 +100,7 @@ mod levelrules;
 mod tapers;
 mod islands;
 mod ribbons;
+mod markrules;
 mod groundpaint;
 mod medians;
 mod deautobahn;
@@ -7906,6 +7907,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::build_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockphoto::block_base_photo, m)?)?;
     m.add_function(wrap_pyfunction!(blockphoto::block_rgba, m)?)?;
+    markrules::register(m)?;
     m.add_class::<blockphoto::BlockPhotoOverlap>()?;
     m.add_function(wrap_pyfunction!(farstandin::far_standin, m)?)?;   // 597
     m.add_function(wrap_pyfunction!(landcover::landcover_samples, m)?)?;
