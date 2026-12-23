@@ -39,6 +39,185 @@ def test_a_failure_s_place_is_its_block_or_its_kind():
     assert sc.failure_key(ROOM) != sc.failure_key(BLOCK)
 
 
+def test_failed_blocks_are_read_from_the_field_or_the_failure_text():
+    assert sc.failed_blocks({"failed_blocks": ["block 8,-7 of region 519,349"]}) == ["block 8,-7 of region 519,349"]
+    assert sc.failed_blocks({"failures": [BLOCK]}) == ["block 2,-6 of region 519,349"]
+    assert sc.failed_blocks({"label": "failed (fails on main too): " + BLOCK}) == ["block 2,-6 of region 519,349"]
+    assert sc.failed_blocks({"label": "failed early: no block here"}) == []
+    assert sc.failed_blocks(None) == []
+
+
+def test_blocks_are_ordered_failed_first_then_site_then_the_rest_stably():
+    tasks = [("q", 0), ("site", 1), ("failed", 2), ("site2", 3), ("r", 4)]
+    got = sc.order_blocks(tasks, {"failed"}, {"site", "site2"})
+    assert [k for k, _ in got] == ["failed", "site", "site2", "q", "r"]
+    assert {k for k, _ in got} == {k for k, _ in tasks} and len(got) == len(tasks)
+
+
+def _stub_tree(tmp_path, blocks, site=(), block_cfg=None):
+    """A temp Earth tree holding a copy of solve_check.py and stub blockworker/geodesy/mapcells/grade3d.region
+    (stub blocks from stub.json; calls recorded in calls.txt), to run the real child process with no Earth build."""
+    import shutil as _shutil
+    root = tmp_path / "tree"
+    server = root / "server"
+    (server / "evals").mkdir(parents=True)
+    (server / "grade3d").mkdir()
+    (server / "tests").mkdir()
+    here = os.path.join(os.path.dirname(__file__), "..", "solve_check.py")
+    _shutil.copy(here, server / "evals" / "solve_check.py")
+    (server / "grade3d" / "__init__.py").write_text("", encoding="utf-8")
+    (server / "blockworker.py").write_text('''
+class _Frame:
+    def geodetic_to_enu(self, la, lo, h):
+        return 0.0, 0.0, 0.0
+class _Planner:
+    def __init__(self):
+        self.region = (519, 349)
+        self.frame = _Frame()
+class _Store:
+    def planner_of_cell(self, cell):
+        return _Planner()
+class _State:
+    def __init__(self, *a, **k):
+        self.plan_store = _Store()
+    def anchor(self, *a):
+        pass
+def _state(*a, **k):
+    return _State()
+_s = None
+''', encoding="utf-8")
+    (server / "geodesy.py").write_text('''
+class EnuFrame:
+    def __init__(self, *a):
+        pass
+    def geodetic_to_enu(self, la, lo, h):
+        return 0.0, 0.0, 0.0
+''', encoding="utf-8")
+    (server / "mapcells.py").write_text("def cells_for_frame_box(ev, box):\n    return ['cell1']\n", encoding="utf-8")
+    (server / "tests" / "runguard.py").write_text("def crash_name(rc):\n    return None\n", encoding="utf-8")
+    (server / "stub.json").write_text(json.dumps({"blocks": list(blocks), "site_blocks": list(site),
+                                                  "block": block_cfg or {}}), encoding="utf-8")
+    (server / "grade3d" / "region.py").write_text('''
+import json, os, threading, time
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WORKERS = 6
+_LOCK = threading.Lock()
+class _Panic(BaseException):
+    pass
+def _cfg():
+    with open(os.path.join(_ROOT, "stub.json"), encoding="utf-8") as f:
+        return json.load(f)
+def cell_box(pl, home):
+    return (0.0, 0.0), (1500.0, 1500.0)
+def blocks_over(lo, hi):
+    return [tuple(b) for b in _cfg().get("site_blocks", [])]
+def cell_prepare(pl, cell):
+    return (None, None, [tuple(b) for b in _cfg()["blocks"]])
+def block(pl, bx, by):
+    key = "%d,%d" % (bx, by)
+    with _LOCK:
+        with open(os.path.join(_ROOT, "calls.txt"), "a", encoding="utf-8") as f:
+            f.write(key + "\\n")
+    info = _cfg().get("block", {}).get(key, {})
+    if info.get("print"):
+        print(info["print"], flush=True)
+    if info.get("sleep"):
+        time.sleep(info["sleep"])
+    if info.get("panic"):
+        raise _Panic(info["panic"])
+    if info.get("fail"):
+        raise RuntimeError(info["fail"])
+''', encoding="utf-8")
+    return server
+
+
+def _load_stub(server, tag):
+    import importlib.util
+    path = server / "evals" / "solve_check.py"
+    spec = importlib.util.spec_from_file_location("stub_solve_check_" + tag, str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_real_child_ignores_a_stale_failed_block(tmp_path):
+    server = _stub_tree(tmp_path, [(1, 1), (2, 2), (3, 3)], site=[(2, 2)])
+    stub = _load_stub(server, "stale")
+    got = stub.run([("j", (0.0, 0.0), (0.0, 0.0), 9, ["block 99,99 of region 519,349"], True)],
+                   str(tmp_path), 30.0, None, lambda m: None)
+    assert got["j"]["status"] == "ok", got
+    calls = (server / "calls.txt").read_text(encoding="utf-8").split()
+    assert calls[0] == "2,2" and sorted(calls) == ["1,1", "2,2", "3,3"], \
+        "only the needed blocks, site first; the stale id ignored"
+    assert "99,99" not in calls
+
+
+def test_real_child_a_panic_is_a_failed_block_in_both_modes(tmp_path):
+    for tag, stop in (("standalone", False), ("stop", True)):
+        d = tmp_path / tag
+        server = _stub_tree(d, [(1, 1), (2, 2)], block_cfg={"1,1": {"panic": "rust panic detail"}})
+        stub = _load_stub(server, tag)
+        spec = ["block 1,1 of region 519,349"] if stop else None
+        item = (("j", (0.0, 0.0), (0.0, 0.0), 9, spec, True) if stop else ("j", (0.0, 0.0), (0.0, 0.0), 9))
+        t = __import__("time").time()
+        got = stub.run([item], str(d), 30.0, None, lambda m: None)
+        assert __import__("time").time() - t < 10.0, "a panic did not hang to the timeout"
+        r = got["j"]
+        assert r["status"] == "failed" and any("rust panic detail" in f for f in r["failures"]), r
+        calls = (server / "calls.txt").read_text(encoding="utf-8").split()
+        if stop:
+            assert calls == ["1,1"], "iteration mode stops at the panic"
+        else:
+            assert sorted(calls) == ["1,1", "2,2"], "standalone goes on to the other block"
+
+
+def test_real_child_result_channel_never_mixes_with_worker_prints(tmp_path):
+    server = _stub_tree(tmp_path, [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)],
+                        block_cfg={"1,1": {"fail": "boom"},
+                                   "2,2": {"print": "WORKER PRINT " * 20},
+                                   "3,3": {"print": "WORKER PRINT " * 20},
+                                   "4,4": {"print": "WORKER PRINT " * 20},
+                                   "5,5": {"print": "WORKER PRINT " * 20},
+                                   "6,6": {"print": "WORKER PRINT " * 20}})
+    stub = _load_stub(server, "race")
+    for _ in range(10):
+        got = stub.run([("j", (0.0, 0.0), (0.0, 0.0), 9, ["block 1,1 of region 519,349"], True)],
+                       str(tmp_path), 30.0, None, lambda m: None)
+        assert got["j"]["status"] == "failed" and "boom" in " ".join(got["j"]["failures"]), got
+
+
+def test_run_passes_the_failed_blocks_first_to_the_child(tmp_path, monkeypatch):
+    calls = []
+
+    class P:
+        returncode = 0
+        stdout = "SOLVE_CHECK " + json.dumps({"status": "failed", "failures": [BLOCK], "seconds": 1.0,
+                                              "failed_blocks": ["block 2,-6 of region 519,349"],
+                                              "blocks": [{"block": "block 2,-6 of region 519,349", "seconds": 0.5,
+                                                          "status": "failed"}]}) + "\n"
+        stderr = ""
+
+    result = {"status": "failed", "failures": [BLOCK], "seconds": 1.0,
+              "failed_blocks": ["block 2,-6 of region 519,349"],
+              "blocks": [{"block": "block 2,-6 of region 519,349", "seconds": 0.5, "status": "failed"}]}
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        with open(cmd[cmd.index("--result") + 1], "w", encoding="utf-8") as f:
+            json.dump(result, f)
+        return P()
+
+    monkeypatch.setattr(sc.subprocess, "run", fake_run)
+    got = sc.run([("j", (1.0, 2.0), (1.0, 2.0), 9, ["block 2,-6 of region 519,349"], True)],
+                 str(tmp_path), 60.0, None)
+    assert "--first" in calls[0] and calls[0][calls[0].index("--first") + 1] == "block 2,-6 of region 519,349"
+    assert "--stop-first" in calls[0]
+    assert got["j"]["failed_blocks"] == ["block 2,-6 of region 519,349"]
+    calls.clear()
+    sc.run([("j", (1.0, 2.0), (1.0, 2.0), 9)], str(tmp_path), 60.0, None)
+    assert "--stop-first" not in calls[0] and "--first" not in calls[0], "standalone solves every block"
+
+
 def test_only_a_failure_the_former_run_did_not_have_is_new():
     before = {"a5": {"status": "failed", "failures": [ROOM]}, "comp": {"status": "ok", "failures": []},
               "slow": {"status": "ok", "failures": []}}

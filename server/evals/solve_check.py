@@ -16,8 +16,18 @@ Each HiGHS program's answer is kept (--answers, keep_answers, #548): a program a
 the same solver code, gets its answer back without solving, so a change that leaves a block's programs as they were
 checks it in the time its programs take to build. A program changed in any entry is solved.
 
+Blocks solve side by side (up to region.WORKERS), each once, from the set of blocks the junction's cells need. In
+iteration mode (`--stop-first`, with the blocks that failed last time passed first from the caller's history else its
+baseline): the remembered blocks in that set first, then the blocks under the site point, then the rest (cells nearest
+first); at the first block with no answer no more start and the running ones end with the process. solve_check by
+itself solves every block and reports every failure, as before. A Rust panic is a failed block with its message.
+Each block's time is printed (`SOLVE_BLOCK`) and kept in the result ("blocks"), and a failed block's key in
+"failed_blocks". The child writes its result JSON to its own `--result` file when given (`run` gives every child one,
+one writer, never shared stdout).
+
 The run takes the machine's heavy-run lock (server/tests/heavylock.py) for its whole length. --out writes
-{junction: {"status": ok | failed | timeout | error, "failures": [message], "cells": n, "seconds": s}}; --against
+{junction: {"status": ok | failed | timeout | error, "failures": [message], "cells": n, "seconds": s,
+"failed_blocks": [key], "blocks": [{"block", "seconds", "status"}]}}; --against
 compares with a former run's file: a failure whose key (failure_key) the former run did not have is new, and a new one
 exits 1. Without --against it exits 1 on any failure."""
 import argparse
@@ -56,6 +66,59 @@ def junctions(path, only=None):
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     return specs(data if isinstance(data, list) else data["junctions"], only)
+
+
+_BLOCK_RE = re.compile(r"block \(?(-?\d+),\s*(-?\d+)\)? of region \(?(-?\d+),\s*(-?\d+)\)?")
+
+
+def parse_block_ids(text):
+    """[(bx, by, rx, ry)] the block ids a text names, each once, in order."""
+    out = []
+    for m in _BLOCK_RE.finditer(text or ""):
+        t = (int(m[1]), int(m[2]), int(m[3]), int(m[4]))
+        if t not in out:
+            out.append(t)
+    return out
+
+
+def parse_block_keys(text):
+    """The block keys ('block bx,by of region rx,ry') a text names, each once, in order."""
+    return ["block %d,%d of region %d,%d" % (bx, by, rx, ry) for bx, by, rx, ry in parse_block_ids(text)]
+
+
+def block_key(bx, by, region):
+    """The id of block (bx, by) of planner region (rx, ry), as a failure names it."""
+    return "block %d,%d of region %d,%d" % (int(bx), int(by), int(region[0]), int(region[1]))
+
+
+def failed_blocks(entry):
+    """The block keys a junction's history entry or solve_check result says failed: its failed_blocks field first, then
+    the blocks its failures (or label/error) name, each once in order."""
+    if not isinstance(entry, dict):
+        return []
+    out = []
+    for k in entry.get("failed_blocks") or []:
+        keys = parse_block_keys(k) if isinstance(k, str) else []
+        for key in keys or ([k] if isinstance(k, str) else []):
+            if key not in out:
+                out.append(key)
+    for field in ("failures", "label", "error", "cut"):
+        v = entry.get(field)
+        texts = [v] if isinstance(v, str) else (v if isinstance(v, list) else [])
+        for text in texts:
+            for key in parse_block_keys(str(text)):
+                if key not in out:
+                    out.append(key)
+    return out
+
+
+def order_blocks(tasks, failed, site):
+    """tasks [(key, payload)] in first-seen order, ordered: keys in failed first, then keys in site, then the rest,
+    stable within each group. Only the order changes: the same blocks are solved."""
+    def rank(item):
+        k = item[0]
+        return 0 if k in failed else 1 if k in site else 2
+    return sorted(tasks, key=rank)
 
 
 def failure_key(message):
@@ -158,8 +221,19 @@ def keep_answers(solve, folder, stats):
     solve.highs = highs
 
 
-def one(name, anchor, at, aid, cache, answers=None):
-    """The child: solve every planning cell of the junction's area, print one JSON line of the result."""
+def error_line(ex):
+    """A block or cell failure's one line: its type and first message line (a Rust panic included: it derives from
+    BaseException, not Exception)."""
+    text = str(ex).strip()
+    return "%s: %s" % (type(ex).__name__, text.splitlines()[0] if text else repr(ex))
+
+
+def one(name, anchor, at, aid, cache, answers=None, first="", stop=False, result_path=None):
+    """The child: solve every unique block the junction's cells need. With stop (iteration mode): the remembered
+    blocks in that set first, then the blocks under the site point, then the rest; blocks solve side by side (up to
+    region.WORKERS), no more start after the first failure and the running ones end with this process (daemon threads).
+    Without stop (solve_check on its own): every block is solved and every failure is reported. A remembered block
+    outside the needed set is ignored. Each block's time is logged and kept in the result."""
     os.environ.update(BNE_SHAPES="1", BNGE_PLANCACHE="off", BNGE_BLOCKCACHE="off")
     sys.path.insert(0, SERVER)
     stats = dict(programs=0, kept=0, highs_s=0.0)
@@ -169,6 +243,7 @@ def one(name, anchor, at, aid, cache, answers=None):
     import blockworker
     import geodesy
     import mapcells
+    import threading
     from grade3d import region
     t0 = time.perf_counter()
     state = blockworker._State(cache, False, True, True, True, True, airports=False, sea=False)
@@ -177,10 +252,7 @@ def one(name, anchor, at, aid, cache, answers=None):
     ev = geodesy.EnuFrame(*anchor)
     e, n, _ = ev.geodetic_to_enu(at[0], at[1], 0.0)
     box = (float(e) - AREA_M, float(n) - AREA_M, float(e) + AREA_M, float(n) + AREA_M)
-    # (each cell as the build asks for it, nearest the point first as the build reaches out: its profiles
-    # (region.cell_profiles), whose blocks are the ones its planned roads read too (grading._planned_roads: the blocks over
-    # the cell and CELL_PAD_M round it). A block's answer depends on the order its neighbours were solved in: solved in
-    # another order than the build's, Compiegne's block (2, -6) of region (519, 349) had an answer the eval's had not)
+
     def dist(cell):
         pl = state.plan_store.planner_of_cell(cell)
         lo, hi = region.cell_box(pl, cell)
@@ -188,39 +260,193 @@ def one(name, anchor, at, aid, cache, answers=None):
         cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
         return float((cx - float(x)) ** 2 + (cy - float(y)) ** 2), str(cell)
     cells = sorted(mapcells.cells_for_frame_box(ev, box), key=dist)
-    failures, seen = [], set()
+    failures, task_map, order_all = [], {}, []
+    prepared_idx = 0
+    site_pl, site_pt, best = None, None, None
     for cell in cells:
+        planner = state.plan_store.planner_of_cell(cell)
+        pe, pn, _ = planner.frame.geodetic_to_enu(at[0], at[1], 0.0)
+        lo, hi = region.cell_box(planner, cell)
+        dx = max(float(lo[0]) - pe, 0.0, pe - float(hi[0]))
+        dy = max(float(lo[1]) - pn, 0.0, pn - float(hi[1]))
+        d = dx * dx + dy * dy
+        if best is None or d < best:
+            best, site_pl, site_pt = d, planner, (pe, pn)
+
+    def prepare_cell(cell):
         try:
             planner = state.plan_store.planner_of_cell(cell)
-            region.cell_profiles(planner, cell)
-        except Exception as ex:     # noqa: BLE001 (each cell's failure is the check's result, named)
-            msg = str(ex).splitlines()[0] if str(ex) else ""
-            if msg not in seen:
-                seen.add(msg)
-                failures.append("%s: %s" % (type(ex).__name__, msg))
-    print("SOLVE_CHECK " + json.dumps(dict(status="failed" if failures else "ok", failures=failures, cells=len(cells),
-                                           seconds=round(time.perf_counter() - t0, 1), programs=stats["programs"],
-                                           kept=stats["kept"], highs_s=round(stats["highs_s"], 1))), flush=True)
+            prep = region.cell_prepare(planner, cell)
+        except BaseException as ex:     # noqa: BLE001 (a cell or a Rust panic: named)
+            if isinstance(ex, (KeyboardInterrupt, SystemExit)):
+                raise
+            msg = error_line(ex)
+            if msg not in failures:
+                failures.append(msg)
+            return
+        if prep is None:
+            return
+        reg = tuple(int(v) for v in planner.region)
+        for bx, by in prep[2]:
+            key = block_key(bx, by, reg)
+            if key not in task_map:
+                task_map[key] = (key, planner, bx, by)
+                order_all.append(key)
+
+    def prepare_next():
+        nonlocal prepared_idx
+        if prepared_idx >= len(cells):
+            return False
+        cell = cells[prepared_idx]
+        prepared_idx += 1
+        prepare_cell(cell)
+        return True
+
+    def prepare_all():
+        while prepare_next():
+            pass
+
+    def prepare_until(keys):
+        missing = [k for k in keys if k not in task_map]
+        while missing and prepare_next():
+            missing = [k for k in missing if k not in task_map]
+
+    blocks, failed_by_key = [], {}
+
+    def solve_group(keys, stop_group):
+        """Solve keys side by side (up to region.WORKERS). True when none failed; with stop_group no more start after
+        the first failure and the running daemon threads end with the process."""
+        tasks = [task_map[k] for k in keys if k in task_map]
+        if not tasks:
+            return True
+        lock = threading.Lock()
+        flags = {"next": 0, "active": 0, "stop": False}
+        done = threading.Event()
+        group_failed = set()
+
+        def worker():
+            while True:
+                with lock:
+                    if flags["stop"] or flags["next"] >= len(tasks):
+                        return
+                    i = flags["next"]
+                    flags["next"] += 1
+                    flags["active"] += 1
+                key, planner, bx, by = tasks[i]
+                t = time.perf_counter()
+                try:
+                    region.block(planner, bx, by)
+                    status = "ok"
+                    err = None
+                except BaseException as ex:     # noqa: BLE001 (a block with no answer or a Rust panic)
+                    if isinstance(ex, (KeyboardInterrupt, SystemExit)):
+                        raise
+                    status, err = "failed", error_line(ex)
+                secs = time.perf_counter() - t
+                with lock:
+                    flags["active"] -= 1
+                    blocks.append({"block": key, "seconds": round(secs, 2), "status": status})
+                    if status == "failed":
+                        failed_by_key[key] = err
+                        group_failed.add(key)
+                        if stop_group and not flags["stop"]:
+                            flags["stop"] = True
+                            done.set()
+                    if flags["active"] == 0 and (flags["next"] >= len(tasks) or flags["stop"]):
+                        done.set()
+                    print("SOLVE_BLOCK %s %s %.2f s" % (key, status, secs), flush=True)
+
+        n = min(region.WORKERS, len(tasks))
+        threads = [threading.Thread(target=worker, name="solve-block-%d" % j, daemon=True) for j in range(n)]
+        for th in threads:
+            th.start()
+        done.wait()
+        if not (stop_group and flags["stop"]):
+            for th in threads:
+                th.join()
+        return not group_failed
+
+    attempted = set()
+    if not stop:
+        prepare_all()
+        solve_group(order_all, False)
+    else:
+        remembered = parse_block_keys(first)
+        prepare_until(remembered)
+        keys = [k for k in remembered if k in task_map]
+        if keys:
+            attempted.update(keys)
+            solve_group(keys, True)
+        if not failed_by_key:
+            site_keys = []
+            if site_pl is not None:
+                reg = tuple(int(v) for v in site_pl.region)
+                site_keys = [block_key(bx, by, reg) for bx, by in region.blocks_over(site_pt, site_pt)]
+            prepare_until(site_keys)
+            keys = [k for k in site_keys if k in task_map and k not in attempted]
+            if keys:
+                attempted.update(keys)
+                solve_group(keys, True)
+        if not failed_by_key:
+            prepare_all()
+            keys = [k for k in order_all if k not in attempted]
+            if keys:
+                attempted.update(keys)
+                solve_group(keys, True)
+    failed_keys = [k for k in order_all if k in failed_by_key]
+    for k in failed_keys:
+        msg = failed_by_key[k]
+        if msg not in failures:
+            failures.append(msg)
+    if not failed_keys:
+        failed_keys = parse_block_keys("\n".join(failures))
+    result = json.dumps(dict(status="failed" if failures else "ok", failures=failures, cells=len(cells),
+                              seconds=round(time.perf_counter() - t0, 1), programs=stats["programs"],
+                              kept=stats["kept"], highs_s=round(stats["highs_s"], 1), blocks=blocks,
+                              failed_blocks=failed_keys))
+    if result_path:
+        with open(result_path, "w", encoding="utf-8") as f:
+            f.write(result + "\n")
+    else:
+        print("SOLVE_CHECK " + result, flush=True)
 
 
 def run(js, cache, timeout, answers=None, log=print):
     if os.path.join(SERVER, "tests") not in sys.path:
         sys.path.insert(0, os.path.join(SERVER, "tests"))
+    import tempfile
     import runguard
     out = {}
-    for name, anchor, at, aid in js:
+    for item in js:
+        name, anchor, at, aid = item[:4]
+        first = item[4] if len(item) > 4 else ()
+        stop = bool(item[5]) if len(item) > 5 else False
         t0 = time.time()
+        fd, result_path = tempfile.mkstemp(prefix="solve_check-", suffix=".json")
+        os.close(fd)
         cmd = [sys.executable, os.path.abspath(__file__), "--one", name, "--anchor=%r,%r" % anchor,
-               "--at=%r,%r" % at, "--aid", str(aid), "--cache", cache] + (["--answers", answers] if answers else [])
+               "--at=%r,%r" % at, "--aid", str(aid), "--cache", cache, "--result", result_path,
+               "--answers", answers or "off"]
+        if first:
+            cmd += ["--first", "|".join(first)]
+        if stop:
+            cmd += ["--stop-first"]
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=SERVER)
-            line = [ln for ln in p.stdout.splitlines() if ln.startswith("SOLVE_CHECK ")]
-            crash = runguard.crash_name(p.returncode)
-            r = json.loads(line[-1][len("SOLVE_CHECK "):]) if line else dict(
-                status="error", failures=["crashed: %s" % crash] if crash else
-                [(p.stderr.strip().splitlines() or ["exit %d" % p.returncode])[-1]])
+            try:
+                with open(result_path, encoding="utf-8") as f:
+                    r = json.load(f)
+            except (OSError, ValueError):
+                crash = runguard.crash_name(p.returncode)
+                r = dict(status="error", failures=["crashed: %s" % crash] if crash else
+                         [(p.stderr.strip().splitlines() or ["exit %d" % p.returncode])[-1]])
         except subprocess.TimeoutExpired:
             r = dict(status="timeout", failures=["no result in %.0f s" % timeout])
+        finally:
+            try:
+                os.remove(result_path)
+            except OSError:
+                pass
         r.setdefault("seconds", round(time.time() - t0, 1))
         out[name] = r
         log("%-28s %-8s %5.0f s  %s/%s programs kept, HiGHS %s s  %s" % (
@@ -243,10 +469,14 @@ def main(argv=None):
     ap.add_argument("--anchor", help=argparse.SUPPRESS)
     ap.add_argument("--at", help=argparse.SUPPRESS)
     ap.add_argument("--aid", type=int, default=9, help=argparse.SUPPRESS)
+    ap.add_argument("--first", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--stop-first", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--result", default="", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if a.one:
         pair = lambda s: tuple(float(v) for v in s.split(","))
-        one(a.one, pair(a.anchor), pair(a.at), a.aid, a.cache, None if a.answers == "off" else a.answers)
+        one(a.one, pair(a.anchor), pair(a.at), a.aid, a.cache,
+            None if a.answers == "off" else a.answers, a.first, a.stop_first, a.result or None)
         return 0
     js = junctions(a.junctions, set(a.only.split(",")) if a.only else None)
     sys.path.insert(0, os.path.join(SERVER, "tests"))

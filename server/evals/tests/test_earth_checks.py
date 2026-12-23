@@ -166,8 +166,8 @@ def test_both_eval_sides_wait_for_the_lidar(tmp_path, monkeypatch):
     import earth_eval as ee
     seen = []
 
-    monkeypatch.setattr(ee, "run_watched", lambda cmd, log_path, env, cwd, watch=None, limit=None, profile=None:
-                        seen.append(env) or (0, None, False, "no profile here"))
+    monkeypatch.setattr(ee, "run_watched", lambda cmd, log_path, env, cwd, watch=None, limit=None, profile=None,
+                        timing=None: seen.append(env) or (0, None, False, "no profile here"))
 
     class A:
         out, image, views, reuse, no_buildings, cache = str(tmp_path), "10x10", "top", False, False, None
