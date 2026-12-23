@@ -2,6 +2,10 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+- Australia uses distinct standalone LED streetlights for local streets, main roads and freeways, with taller poles and longer arms on larger roads.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

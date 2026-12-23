@@ -356,6 +356,9 @@ M.CATALOG = {
   -- the local lamp posts of Europe and its neighbours (server citylamps.py; tools/build_city_lamps.py)
   eu_lamp_steel = { { '/levels/beamng_earth/art/shapes/beamngEarth/city_lamps/bne_lamp_eu_steel', 9.0 } },
   eu_lamp_concrete = { { '/levels/beamng_earth/art/shapes/beamngEarth/city_lamps/bne_lamp_eu_concrete', 9.0 } },
+  au_lamp_swept = { { '/levels/beamng_earth/art/shapes/beamngEarth/city_lamps/bne_lamp_au_swept', 6.5 } },
+  au_lamp_main = { { '/levels/beamng_earth/art/shapes/beamngEarth/city_lamps/bne_lamp_au_main', 10.5 } },
+  au_lamp_highway = { { '/levels/beamng_earth/art/shapes/beamngEarth/city_lamps/bne_lamp_au_highway', 13.7 } },
   pole = { { '/levels/automation_test_track/art/shapes/objects/s_powerpole_3wire', 9.2 } },
   -- optional French demo (server poleprofiles.py): original mesh, three LODs, one lean collision hull
   pole_concrete_recessed = { { '/levels/beamng_earth/art/shapes/beamngEarth/regional_poles/bne_pole_concrete_recessed', 8.5 } },
