@@ -16,7 +16,7 @@ def face(bag, x, y, w, h, azimuth, slope, hmin, hmax, ground=0.5, nok=None, area
     return {"type": "Feature",
             "geometry": {"type": "Polygon", "coordinates": [[[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]]},
             "properties": {"identificatie": f"NL.IMBAG.Pand.{bag}", "b3_azimut": azimuth, "b3_hellingshoek": slope,
-                           "b3_h_min": hmin, "b3_h_max": hmax, "b3_h_maaiveld": ground, "b3_h_nok": nok,
+                           "b3_z_dak_min": hmin, "b3_z_max": hmax, "b3_z_maaiveld": ground, "b3_z_nok": nok,
                            "b3_opp_grond": area, "oorspronkelijkbouwjaar": 1890}}
 
 
@@ -96,6 +96,28 @@ class PlacesTest(unittest.TestCase):
             with gzip.open(os.path.join(d, "3dbag", T.VERSION, f"{ix}_{iy}.json.gz"), "wt") as fh:
                 json.dump(T.records_from_faces(gabled()), fh)
             self.assertTrue(T.credited_near(d, lat, lon, 500))
+
+    def test_the_request_asks_for_what_is_read(self):
+        """The address (its host has a policy) and the columns of 3DBAG's editions since 2026-12-15 (b3_h_* before)."""
+        import netfetch
+        from types import SimpleNamespace
+        from urllib.parse import parse_qs, urlsplit
+        asked = []
+
+        class Up:
+            def get(self, url, kind="demand"):
+                asked.append(urlsplit(url))
+                cols = parse_qs(asked[-1].query)["propertyName"][0].split(",")
+                out = gabled()
+                for f in out:           # (as the service: only the columns asked for)
+                    f["properties"] = {k: v for k, v in f["properties"].items() if k in cols}
+                return SimpleNamespace(body=json.dumps({"features": out}).encode())
+        with tempfile.TemporaryDirectory() as d:
+            rec, = T.Source(d, Up()).square((484, 1948))
+        self.assertEqual((rec["roof_shape"], rec["height"], rec["year"]), ("gabled", 11.5, 1890))
+        self.assertEqual((asked[0].netloc, asked[0].path), ("api.3dbag.nl", "/latest/wfs"))
+        self.assertIn(asked[0].netloc, netfetch.POLICIES)
+        self.assertFalse([c for c in T.PROPS if c.startswith("b3_h_")])
 
     def test_a_failed_square_is_not_kept(self):
         class Down:

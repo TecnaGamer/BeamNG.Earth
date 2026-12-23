@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+
+- **Netherlands: measured roofs again.** 3DBAG, the source of the Dutch roofs' shapes and heights, moved to a new
+  address on 23 December 2026, and places not visited before got predicted roofs. They are fetched from the new address
+  now.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
