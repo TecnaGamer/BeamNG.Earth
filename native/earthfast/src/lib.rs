@@ -212,6 +212,7 @@ mod structures;
 mod osmtagshards;
 mod buildyears;
 mod buildcolours;
+mod wearplan;
 mod gradebins;
 mod batter;
 mod par;
@@ -7753,6 +7754,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 18 km gabled roof, report W545TFKJ); street_points finds a spot clear of every carriageway (report 5T7V9FNQ).
     // 500: enu_rings and enu_bounds (mapgeom.enu_rings / enu_bounds: many rings' frame conversion in one call, the
     // per-ring enu_xy calls of railways.crossings, ChainView._todo and the like)
+    wearplan::register(m)?;
     m.add_function(wrap_pyfunction!(roadwear::surface_plan, m)?)?;
     m.add_function(wrap_pyfunction!(roadwear::puddle_plan, m)?)?;
     m.add_function(wrap_pyfunction!(roadwear::puddle_atlas_px, m)?)?;

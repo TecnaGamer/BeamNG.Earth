@@ -36,10 +36,10 @@ Tiers (the settings' road detail, BNE_ROAD_WEAR overrides): 0 none, 1 tyre polis
 (three materials at most: low-end machines), 2 everything. The road tiles' wear argument is {"tier", "season"}
 (earthd.Server.wear_arg) or a tier alone.
 """
-import hashlib
+import hashlib  # noqa: F401  (used by wearplan.rs)
 import os
 
-import numpy as np
+import numpy as np  # noqa: F401  (used by wearplan.rs)
 
 TIERS = {"off": 0, "basic": 1, "full": 2}
 ENV_TIER = TIERS.get(os.environ.get("BNE_ROAD_WEAR", "").strip().lower())   # (None: the setting's)
@@ -95,19 +95,30 @@ STRIP_KINDS = (K_TREAD, K_SEALED, K_CRACKS, K_MANHOLE)   # (the manhole covers t
 V2_REPLACES = (K_TREAD, K_SEALED, K_CRACKS)
 
 
+_rw_api = None
+_rw_ctx = None
+
+
+def _rw_native():
+    global _rw_api, _rw_ctx
+    import sys
+    import fast
+    fast.require(703, "roadwear plans")
+    if getattr(fast._ef, "ROAD_WEAR_ABI", None) != 1:
+        raise RuntimeError("Rebuild earthfast for roadwear plans")
+    _rw_ctx = sys.modules[__name__]
+    _rw_api = fast._ef
+    return _rw_api
+
+
 def _grid(cols, rows):
     """Atlas cells (u0, v0, u1, v1), row 0 at the top (the shape's v runs up from the sheet's bottom:
     markings.arrow_quad)."""
-    out = []
-    for r in range(rows):
-        for c in range(cols):
-            v1 = 1.0 - r / rows
-            out.append((c / cols, v1 - 1.0 / rows, (c + 1) / cols, v1))
-    return tuple(out)
+    return (_rw_api or _rw_native()).rw_grid(_rw_ctx, cols, rows)
 
 
 # the manhole sheet: square cover, round cover, plate (three quarters), and the bottom right quarter's four lids
-_SMALL = tuple((0.5 + u0 / 2, v0 / 2, 0.5 + u1 / 2, v1 / 2) for u0, v0, u1, v1 in _grid(2, 2))
+_SMALL = _rw_native().rw_small(_grid(2, 2))
 CELLS = {
     K_PATCH: _grid(4, 2),
     K_POTHOLE: _grid(2, 2),
@@ -125,18 +136,7 @@ SMOOTHNESS = {"excellent": 0.95, "good": 0.75, "intermediate": 0.45, "bad": 0.2,
 def tier_of(setting):
     """The tier for a setting value ('off' / 'basic' / 'full', a number, a wear argument {"tier", "season"}, None:
     DEFAULT_TIER); BNE_ROAD_WEAR wins."""
-    if ENV_TIER is not None:
-        return ENV_TIER
-    if isinstance(setting, dict):
-        setting = setting.get("tier")
-    if setting is None:
-        return DEFAULT_TIER
-    if isinstance(setting, str):
-        return TIERS.get(setting.strip().lower(), DEFAULT_TIER)
-    try:
-        return int(np.clip(int(setting), 0, 2))
-    except (TypeError, ValueError):
-        return DEFAULT_TIER
+    return (_rw_api or _rw_native()).rw_tier_of(_rw_ctx, setting)
 
 
 FALL_STEP = 0.25            # the fall amount's quantum (the revisit keys change at most four times a season)
@@ -146,31 +146,20 @@ WINTER_LEAVES = 0.5         # the fallen leaves in a bare winter, of a full fall
 def fall_of(wear, lat):
     """The season's fall amount (0..1, FALL_STEP steps) for a wear argument at latitude lat: its "season" mode
     (season.amounts_for; "off" without one)."""
-    mode = wear.get("season", "off") if isinstance(wear, dict) else "off"
-    if mode in (None, "off", "summer"):
-        return 0.0
-    import season
-    a = season.amounts_for(mode, float(lat))
-    # (the fallen leaves lie on into the bare winter, fewer: the canopy turned bare by late November at 40 N)
-    f = max(float(a["fall"]), WINTER_LEAVES * float(a["winter"]))
-    return round(f / FALL_STEP) * FALL_STEP
+    return (_rw_api or _rw_native()).rw_fall_of(_rw_ctx, wear, lat)
 
 
 def wear_key(wear, lat):
     """The wear's part of a road tile's revisit key: (tier, fall amount at lat)."""
-    t = tier_of(wear)
-    return (t, fall_of(wear, lat) if t >= 2 else 0.0)
+    return (_rw_api or _rw_native()).rw_wear_key(_rw_ctx, wear, lat)
 
 
 def _seed(fid):
-    return int.from_bytes(hashlib.blake2s(str(fid).encode(), digest_size=4).digest(), "little")
+    return (_rw_api or _rw_native()).rw_seed(_rw_ctx, fid)
 
 
 def _condition(feats, i):
-    col = feats.attrs.get("osm_smoothness") if feats is not None else None
-    if col is None:
-        return -1.0
-    return SMOOTHNESS.get(str(col[i]).strip().lower(), -1.0)
+    return (_rw_api or _rw_native()).rw_condition(_rw_ctx, feats, i)
 
 
 # A curbless rural road's asphalt edge (roads.EDGE_DECAL, gravel and dirt) is the grassy one (roads.GRASS_EDGE_DECAL)
@@ -192,39 +181,7 @@ def verges(frame, roads, cover_fn, has_sidewalks, fall=0.0):
     """({(fid, side)} of build_tile's roads whose asphalt edge on that side (+1 left / -1 right of the geometry, as
     roads.extras' edge decals) is grass, {(fid, side): fallen leaves 0..1} (fall x the share of tree cover beside it)).
     cover_fn(lat, lon) -> (WorldCover classes, complete): one call for all."""
-    import roads as roadsmod
-    xs, ys, owner = [], [], []
-    for fid, spec, pts, _lon in roads:
-        if spec.kind != "paved" or len(pts) < 2:
-            continue
-        grassy = not spec.urban and spec.cls in GRASS_ROADS and not has_sidewalks(spec)
-        if not grassy and fall <= 0.0:
-            continue
-        line = roadsmod.densify(np.asarray(pts, np.float64)[:, :3], GRASS_STEP_M)
-        for side in (1, -1):
-            q = roadsmod.offset_polyline(line, side * (float(spec.width) / 2 + GRASS_SIDE_M))
-            xs.append(q[:, 0])
-            ys.append(q[:, 1])
-            owner.extend([(fid, side, grassy)] * len(q))
-    if not owner:
-        return set(), {}
-    lat, lon, _ = frame.enu_to_geodetic(np.concatenate(xs), np.concatenate(ys), 0.0)
-    try:
-        cls = np.asarray(cover_fn(lat, lon)[0])
-    except Exception:           # (no land cover: the dirt edge, no leaves)
-        return set(), {}
-    veg = np.isin(cls, GRASS_CLASSES).tolist()
-    tree = (cls == TREE_CLASS).tolist()
-    got, trees, n, can = {}, {}, {}, {}
-    for (fid, side, grassy), v, t in zip(owner, veg, tree):
-        key = (fid, side)
-        got[key] = got.get(key, 0) + v
-        trees[key] = trees.get(key, 0) + t
-        n[key] = n.get(key, 0) + 1
-        can[key] = grassy
-    grass = {k for k in got if can[k] and got[k] >= GRASS_SHARE * n[k]}
-    leaves = {k: fall * trees[k] / n[k] for k in trees if fall > 0.0 and trees[k]}
-    return grass, leaves
+    return (_rw_api or _rw_native()).rw_verges(_rw_ctx, frame, roads, cover_fn, has_sidewalks, fall)
 
 
 def tile_chunks(roads, seen, box, tier, exclude=None, aisles=(), skip=(), leaves=None):
@@ -234,73 +191,7 @@ def tile_chunks(roads, seen, box, tier, exclude=None, aisles=(), skip=(), leaves
     merge); aisles: a parking lot's aisles (their stalls' oil); skip: roads without wear of their own (a piece inside a
     junction); leaves: {(fid, side): fallen leaves 0..1} (verges). Chunks carry "wear": 1 (no DecalRoad fallback
     draws them)."""
-    if tier <= 0 or not roads:
-        return []
-    import fast
-    import roads as roadsmod
-    fast.require(202, "wear_plan")
-    pts, off, rows = [], [0], []
-    for fid, spec, p, _lon in roads:
-        p = np.asarray(p, np.float64)
-        pts.append(p[:, :3])
-        off.append(off[-1] + len(p))
-        hw = float(spec.width) / 2
-        wear = spec.kind == "paved" and fid not in skip and len(p) >= 2
-        drive, lanes, doff = 2 * hw, 1, 0.0
-        if wear:
-            drive, lanes = roadsmod.lane_layout(spec)
-            doff = roadsmod.driving_offset(spec)
-        feats, i = (seen[fid][0], seen[fid][1]) if fid in seen else (None, 0)
-        rows.append((hw, float(drive), float(doff), float(lanes), float(bool(spec.oneway)),
-                     float(CLASS_CODE.get(spec.cls, 7)), float(spec.surf == "concrete"), float(bool(spec.urban)),
-                     _condition(feats, i), float(_seed(fid)), float(wear), float(fid in aisles), hw + CUT_MARGIN,
-                     float((leaves or {}).get((fid, 1), 0.0)), float((leaves or {}).get((fid, -1), 0.0))))
-    if not any(r[10] for r in rows):
-        return []
-    excl = []
-    if exclude is not None:
-        bxs = [(q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()) for q in pts]
-        ids = [r[0] for r in roads]
-        for a, ba in enumerate(bxs):
-            if not rows[a][10]:
-                continue
-            for b, bb in enumerate(bxs):
-                if a != b and ba[0] <= bb[2] + 20 and bb[0] <= ba[2] + 20 and ba[1] <= bb[3] + 20 \
-                        and bb[1] <= ba[3] + 20 and exclude(ids[a], ids[b]):
-                    excl.append((a, b))
-    P, O, A = fast._ef.wear_plan(np.ascontiguousarray(np.concatenate(pts)), np.asarray(off, np.int64),
-                                 np.ascontiguousarray(np.asarray(rows, np.float64).reshape(-1, NA)),
-                                 np.asarray(excl, np.int64).reshape(-1, 2),
-                                 np.asarray(box, np.float64)[:4], int(tier))
-    out, spots = [], {}
-    for k in range(len(A)):
-        kind, width, tl, slen, cell = A[k]
-        kind = int(kind)
-        if kind in STRIP_KINDS and not STRIPS_ON or SURFACE_V2 and kind in V2_REPLACES:
-            continue
-        look = LOOKS[kind]
-        q = P[O[k]:O[k + 1]]
-        if kind in CELLS:                   # (the spots: one chunk of quads a material, roadmesh's "quads": a polygon
-            u0, v0, u1, v1 = CELLS[kind][max(0, int(cell)) % len(CELLS[kind])]     # each cost a loop step there)
-            corners, uvs = spots.setdefault(kind, ([], []))
-            corners.extend(np.round(q[:, :3], 3).tolist())
-            uvs.extend([[u0, v1], [u1, v1], [u1, v0], [u0, v0]])
-            continue
-        ch = {"m": look["m"], "p": look["p"], "layer": look["layer"], "wear": 1,
-              "w": round(float(width), 2), "tl": round(float(tl), 2), "n": np.round(q[:, :3], 3).tolist()}
-        if look.get("fade") and slen > 0:
-            ch.update(s0=round(float(q[0, 3]), 3), s1=round(float(q[-1, 3]), 3), slen=round(float(slen), 3),
-                      fends=[1, 1])
-            if "feather" in look:
-                ch["feather"] = look["feather"]
-        out.append(ch)
-    if SURFACE_V2:
-        out.extend(surface_chunks(pts, off, rows, excl, box, tier))
-    for kind in sorted(spots):
-        look = LOOKS[kind]
-        out.append({"m": look["m"], "p": look["p"], "layer": look["layer"], "wear": 1, "w": 0.0, "tl": 1.0, "n": [],
-                    "poly": spots[kind][0], "uvq": spots[kind][1], "quads": 1})
-    return out
+    return (_rw_api or _rw_native()).rw_tile_chunks(_rw_ctx, roads, seen, box, tier, exclude, aisles, skip, leaves)
 
 
 # Puddles (the 2026-11-26 playtest: "theres no puddles either. remember this game has physicly based textures"): where
@@ -322,53 +213,7 @@ PUDDLE_KINDS = (20, 21, 22)      # roadwear.rs K_PUDDLE_SAG / GUTTER / RUT
 def puddle_chunks(roads, seen, box, has_sidewalks, exclude=None, skip=()):
     """The puddle chunks of a tile's roads (tile_chunks's arguments; has_sidewalks(spec): kerbs along its edges, the
     gutters). One chunk of quads ("quads": 1, "puddle": 1, "wear": 1: no DecalRoad fallback draws it), or none."""
-    if not PUDDLES or not roads:
-        return []
-    import fast
-    import roads as roadsmod
-    fast.require(639, "puddle_plan")
-    pts, off, rows, gut = [], [0], [], []
-    for fid, spec, p, _lon in roads:
-        p = np.asarray(p, np.float64)
-        pts.append(p[:, :3])
-        off.append(off[-1] + len(p))
-        hw = float(spec.width) / 2
-        paved = spec.kind in roadsmod.BUILT and fid not in skip and len(p) >= 2     # (asphalt and setts: Fells Point's brick streets)
-        drive, lanes, doff = 2 * hw, 1, 0.0
-        if paved:
-            drive, lanes = roadsmod.lane_layout(spec)
-            doff = roadsmod.driving_offset(spec)
-        feats, i = (seen[fid][0], seen[fid][1]) if fid in seen else (None, 0)
-        rows.append((hw, float(drive), float(doff), float(lanes), float(bool(spec.oneway)),
-                     float(CLASS_CODE.get(spec.cls, 7)), float(spec.surf == "concrete"), float(bool(spec.urban)),
-                     _condition(feats, i), float(_seed(fid)), float(paved), 0.0, hw + CUT_MARGIN, 0.0, 0.0))
-        gut.append(1 if paved and has_sidewalks(spec) else 0)
-    if not any(r[10] for r in rows):
-        return []
-    excl = []
-    if exclude is not None:
-        bxs = [(q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()) for q in pts]
-        ids = [r[0] for r in roads]
-        for a, ba in enumerate(bxs):
-            if not rows[a][10]:
-                continue
-            for b, bb in enumerate(bxs):
-                if a != b and ba[0] <= bb[2] + 20 and bb[0] <= ba[2] + 20 and ba[1] <= bb[3] + 20 \
-                        and bb[1] <= ba[3] + 20 and exclude(ids[a], ids[b]):
-                    excl.append((a, b))
-    P, O, A = fast._ef.puddle_plan(np.ascontiguousarray(np.concatenate(pts)), np.asarray(off, np.int64),
-                                   np.ascontiguousarray(np.asarray(rows, np.float64).reshape(-1, NA)),
-                                   np.asarray(excl, np.int64).reshape(-1, 2), np.asarray(box, np.float64)[:4],
-                                   np.asarray(gut, np.uint8))
-    corners, uvs = [], []
-    for k in range(len(A)):
-        u0, v0, u1, v1 = PUDDLE_CELLS[int(A[k][4]) % len(PUDDLE_CELLS)]
-        corners.extend(np.round(P[O[k]:O[k + 1], :3], 3).tolist())
-        uvs.extend([[u0, v1], [u1, v1], [u1, v0], [u0, v0]])
-    if not corners:
-        return []
-    return [{"m": PUDDLE_MATERIAL, "p": 8, "layer": "puddle", "wear": 1, "puddle": 1, "w": 0.0, "tl": 1.0, "n": [],
-             "poly": corners, "uvq": uvs, "quads": 1}]
+    return (_rw_api or _rw_native()).rw_puddle_chunks(_rw_ctx, roads, seen, box, has_sidewalks, exclude, skip)
 
 
 def puddle_spots(chunks, mesh, origin):
@@ -376,39 +221,10 @@ def puddle_spots(chunks, mesh, origin):
     marked "puddle" its centre, along axis, half sizes and atlas cell, its height the mean of the puddle mesh's
     vertices inside it; quads the tile's clip left without any are not there): one flat list, 8 numbers a spot
     (x, y, z relative to origin, ux, uy, a, b, cell), for the skin's "puddle" part (blockworker _geo_skin_build)."""
-    import fast
-    polys = [c for c in chunks if c.get("puddle") and c.get("quads") and c.get("poly") and c.get("uvq")]
-    if not polys or mesh is None or not len(mesh[0]):
-        return []
-    fast.require(641, "puddle_spots")
-    poly = np.ascontiguousarray(np.concatenate([np.asarray(c["poly"], np.float64)[:, :2] for c in polys]))
-    uvq = np.ascontiguousarray(np.concatenate([np.asarray(c["uvq"], np.float64)[:, :2] for c in polys]))
-    S = fast._ef.puddle_spots(poly, uvq, np.ascontiguousarray(np.asarray(mesh[0], np.float64)[:, :3]),
-                              np.asarray(origin, np.float64)[:3])
-    return [int(x) if k % 8 == 7 else float(x) for k, x in enumerate(np.asarray(S, np.float64).ravel().tolist())]
+    return (_rw_api or _rw_native()).rw_puddle_spots(_rw_ctx, chunks, mesh, origin)
 
 
 def surface_chunks(pts, off, rows, excl, box, tier):
     """The v2 surface pieces (SURFACE_V2: earthfast.surface_plan) as road mesh chunks; tile_chunks's arrays (the roads'
     centre lines, offsets, attrs rows, excluded pairs), box and tier. Each strip carries its end fade ("fend_m")."""
-    import fast
-    fast.require(570, "surface_plan")
-    P, O, A = fast._ef.surface_plan(np.ascontiguousarray(np.concatenate(pts)), np.asarray(off, np.int64),
-                                    np.ascontiguousarray(np.asarray(rows, np.float64).reshape(-1, NA)),
-                                    np.asarray(excl, np.int64).reshape(-1, 2),
-                                    np.asarray(box, np.float64)[:4], int(tier), fit_to_road=True)
-    out = []
-    for k in range(len(A)):
-        kind, width, tl, slen, _cell, fend = A[k]
-        kind = int(kind)
-        look = LOOKS_V2.get(kind) or LOOKS[kind]
-        q = P[O[k]:O[k + 1]]
-        ch = {"m": look["m"], "p": look["p"], "layer": look["layer"], "wear": 1,
-              "w": round(float(width), 2), "tl": round(float(tl), 2), "n": np.round(q[:, :3], 3).tolist()}
-        if look.get("fade") and slen > 0:
-            ch.update(s0=round(float(q[0, 3]), 3), s1=round(float(q[-1, 3]), 3), slen=round(float(slen), 3),
-                      fends=[1, 1], fend_m=round(float(fend), 2))
-            if "feather" in look:
-                ch["feather"] = look["feather"]
-        out.append(ch)
-    return out
+    return (_rw_api or _rw_native()).rw_surface_chunks(_rw_ctx, pts, off, rows, excl, box, tier)
