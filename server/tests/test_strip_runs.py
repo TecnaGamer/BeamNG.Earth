@@ -30,6 +30,14 @@ class StripRunsTest(unittest.TestCase):
         self.assertEqual((sa, la), (0.0, 100.0))
         self.assertAlmostEqual(sb, float(b[0, 0]) + 50.0, places=6, msg="the ruts' distance runs on past the cut")
 
+    def test_a_measured_width_kept_as_float32(self):
+        # (roads.carriageway keeps a np.float32 rule width: with no other paved road near, the kernel refused the array
+        # and the whole road tile failed, near Jodoigne, 50.7408 N 4.8711 E, 2026-12-23)
+        paved = roads._built_segments([("p", roads.Spec(np.float32(8.0), "paved", False, "tertiary"),
+                                        line(0, -40, 0, 40, 3), 0.0)])
+        self.assertEqual(paved[2].dtype, np.float64)
+        self.assertEqual(len(roads.strip_runs(line(-50, 0, 50, 0), paved)), 2)
+
     def test_no_paved_road_or_none_near_leaves_the_track_whole(self):
         whole = line(-50, 60, 50, 60)
         for paved in (None, self.paved):
