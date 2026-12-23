@@ -194,6 +194,28 @@ def test_a_sides_timing_is_its_build_and_the_solver_passes_it_logged(tmp_path):
     assert ee.load_timing(str(tmp_path / "none")) == {}
 
 
+def test_the_report_shows_each_side_drivability_when_measured(tmp_path):
+    import types
+    a = types.SimpleNamespace(before="b", after="a", out=str(tmp_path), side_limit=600.0)
+    r1 = {"name": "x", **ee.compare(grids(), grids()),
+          "drivability": {"before": {"score": 4.0, "steps": 2, "bad": 1},
+                          "after": {"score": 1.0, "steps": 0, "bad": 0}}}
+    r2 = {"name": "y", "error": "earth_view exited 1"}
+    ee.write_report([r1, r2], a)
+    md = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "## Drivability" in md and "| x | 4 | 1 | -3.00 | 2 | 0 | 1 → 0 |" in md
+    assert "| **total** | 4.00 | 1.00 | -3.00 | | | |" in md
+    data = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert data["junctions"][0]["drivability"]["after"]["score"] == 1.0
+
+
+def test_drivability_without_a_tree_is_an_error_not_a_crash(tmp_path):
+    import types
+    a = types.SimpleNamespace(cache=None)
+    r = ee.measure_drivability({"name": "x"}, "before", None, a, str(tmp_path), lambda m: None)
+    assert "error" in r
+
+
 def test_the_build_time_table_has_the_change_and_the_total():
     rows = ee.timing_rows([{"name": "j", "timing": {"before": {"build_s": 100.0}, "after": {"build_s": 130.0, "solver_s": 20.0}}},
                            {"name": "k", "timing": {"before": {}, "after": {"build_s": 50.0}}}])

@@ -21,6 +21,8 @@ per tree, Earth's plan cache off), then:
                         checks' counts before -> after (earth_checks: vehicles hitting a road or rail not their own, crossings
                         at different levels whose meshes cut each other, in the close-up and in the 1 km overview); a
                         junction where one grows is "worse" whatever else
+  <out>/<name>/<side>/view_drivability.json  each built side's roads measured in its own process by earth_drivability.py
+                        (score, steps, parts, tracks signature; the report's Drivability table compares the sides)
   <out>/report.json     the same numbers
 
 A junction is "same" when nothing moved more than SAME_M, "minor" when no more than MINOR_KIND of it changed what it is and nothing
@@ -54,6 +56,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))     # the Earth tree these evals l
 sys.path.insert(0, HERE)
 import earth_view as ev  # noqa: E402
 import earth_profile  # noqa: E402
+DRIVABILITY = os.path.join(HERE, "earth_drivability.py")
+DRIVABILITY_S = 600.0            # s one side's drivability read may take (its own process, no build)
 
 SAME_M = 0.02                   # m a surface may move and still be the same (the height lattice's rounding)
 MINOR_M = 0.25                  # m ... and still be a minor change (a rebuild's noise, a smoothing pass)
@@ -449,6 +453,84 @@ def load_timing(side):
     return t
 
 
+def measure_drivability(j, side, tree, a, side_path, log):
+    """Measure side_path (a built side's data/) with earth_drivability.py in its own process (the side's tree loaders,
+    no build); writes side_path/view_drivability.json. Returns its JSON or {"error": ...}."""
+    out = os.path.join(side_path, "view_drivability.json")
+    if not tree or not os.path.isfile(os.path.join(tree, "server", "blockworker.py")):
+        log(f"  drivability {side}: no Earth tree at {tree}")
+        return {"error": f"no Earth tree at {tree}"}
+    cmd = [sys.executable, DRIVABILITY, "--tree", tree, "--side", side_path, "--out", out, "--name", j["name"]]
+    ja = junction_args(j)
+    i = 0
+    while i < len(ja):
+        if ja[i] == "--geometry":
+            i += 2
+            continue
+        cmd.append(ja[i])
+        i += 1
+    if a.cache:
+        cmd += ["--cache", a.cache]
+    log_path = os.path.join(side_path, "view_drivability.log")
+    t = time.time()
+    with open(log_path, "w", encoding="utf-8") as f:
+        try:
+            rc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, timeout=DRIVABILITY_S).returncode
+        except subprocess.TimeoutExpired:
+            rc = None
+    if rc != 0 or not os.path.isfile(out):
+        tail = ""
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                lines = [ln.strip() for ln in f if ln.strip()]
+            tail = lines[-1] if lines else ""
+        except OSError:
+            pass
+        log(f"  drivability {side}: failed ({rc}): {tail[:200]}")
+        return {"error": f"drivability exited {rc}: {tail[:300]}"}
+    try:
+        with open(out, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        log(f"  drivability {side}: unreadable {out}: {e}")
+        return {"error": f"unreadable drivability: {e}"}
+    log(f"  drivability {side}: score {d.get('score')} steps {d.get('steps')} bad {d.get('bad')} "
+        f"({time.time() - t:.1f} s)")
+    return d
+
+
+def drivability_rows(results):
+    """The report's drivability table (the built sides' road measures, when measured), [] without any."""
+    rows = ["## Drivability", "",
+            "| junction | before score | after score | change | before steps | after steps | bad before → after |",
+            "|---|---|---|---|---|---|---|"]
+    tb = ta = 0.0
+    seen = False
+    for r in results:
+        d = r.get("drivability") or {}
+        b, a_ = d.get("before") or {}, d.get("after") or {}
+        if "score" not in b and "score" not in a_:
+            continue
+        seen = True
+        def cell(e, key):  # noqa: E306
+            v = e.get(key)
+            return f"{v:g}" if isinstance(v, (int, float)) else "-"
+        both = isinstance(b.get("score"), (int, float)) and isinstance(a_.get("score"), (int, float))
+        if both:
+            tb, ta = tb + b["score"], ta + a_["score"]
+        change = f"{a_['score'] - b['score']:+.2f}" if both else "-"
+        bad_b = b.get("bad", len(b.get("parts", {}))) if b else "-"
+        bad_a = a_.get("bad", len(a_.get("parts", {}))) if a_ else "-"
+        rows.append(f"| {r['name']} | {cell(b, 'score')} | {cell(a_, 'score')} | {change} | {cell(b, 'steps')} | "
+                    f"{cell(a_, 'steps')} | {bad_b} → {bad_a} |")
+    if not seen:
+        return []
+    if tb or ta:
+        rows.append(f"| **total** | {tb:.2f} | {ta:.2f} | {ta - tb:+.2f} | | | |")
+    rows.append("")
+    return rows
+
+
 def run_junction(j, a, log):
     log(f"{j['name']}: {j.get('what', '')}")
     res = {"name": j["name"], "what": j.get("what", ""), "seconds": {s: None for s in SIDES}, "timed_out": []}
@@ -472,6 +554,16 @@ def run_junction(j, a, log):
             res["_used"] = sorted(set(ub) | set(ua))
     res.update(compare_checks(*(load_checks(os.path.join(side_dir(a, j["name"], side), "view_checks.json")) for side in SIDES)))
     res["timing"] = {side: load_timing(side_dir(a, j["name"], side)) for side in SIDES}
+    drv = {}
+    for side, tree in (("before", getattr(a, "before_tree", a.before)), ("after", a.after)):
+        if side not in getattr(a, "sides", SIDES):
+            continue
+        sp = side_dir(a, j["name"], side)
+        if not os.path.isdir(os.path.join(sp, "data")):
+            continue
+        drv[side] = measure_drivability(j, side, tree, a, sp, log)
+    if drv:
+        res["drivability"] = drv
     res["picture"] = eval_picture(j, a, res, log)
     return {k: v for k, v in res.items() if not k.startswith("_")}
 
@@ -580,7 +672,7 @@ def write_report(results, a):
     stopped = (["## Timed out", ""] + [f"- **{t['junction']}**: {', '.join(t['sides'])} side stopped at {limit:g} s (a critical zone)"
                                        for t in timed] + [""] if timed else ["## Timed out", "", "None.", ""])
     md = [f"# Earth before / after: {len(results)} junctions", "", f"- before: `{a.before}`", f"- after: `{a.after}`", "",
-          *stopped, *look, *rows, "", *timing_rows(results), "", "Each junction's picture is `<name>.png` (before over after), its close-up's change `<name>_diff.png`; "
+          *stopped, *look, *rows, "", *drivability_rows(results), *timing_rows(results), "", "Each junction's picture is `<name>.png` (before over after), its close-up's change `<name>_diff.png`; "
           f"where its build's time went `<name>/after/{earth_profile.TXT}`, the run's `{earth_profile.ROLLUP}`.", ""]
     with open(os.path.join(a.out, "report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(md))
@@ -627,6 +719,7 @@ def main(argv=None):
     a = ap.parse_args(ev.joined_pairs(sys.argv[1:] if argv is None else argv, ("--at",)))
     if not (a.before or a.before_from):
         ap.error("the before side: --before <tree> or --before-from <capture>")
+    a.before_tree = a.before
     a.before = a.before or a.before_from     # (what the report and the pictures name as before)
     a.before, a.after, a.out = os.path.abspath(a.before), os.path.abspath(a.after), os.path.abspath(a.out)
     a.before_from = os.path.abspath(a.before_from) if a.before_from else None

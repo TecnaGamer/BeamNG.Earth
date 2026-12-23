@@ -1608,15 +1608,15 @@ def earth_state(a, log):
     """Earth's worker state (what blockworker builds from: the disk cache, the map data), set up once; the quantum a.q is read from
     the server log when not given."""
     import blockworker
-    import earth_writers
     if a.q is None:
+        import earth_writers
         a.q = earth_writers.log_quantum(a.server_log, a.aid) or 1 / 32
         log(f"height quantum {a.q:g} m (the server log's)")
     if getattr(blockworker, "_s", None) is None:
         # (online: what the cache lacks is fetched, as the game does. Offline, a terrain tile a change newly read
         # failed the build: Compiegne's DEM 15/16643/11199, 2026-11-28)
         blockworker._s = blockworker._State(a.cache, False, True, True, True, True,
-                                            airports=False if a.no_airports else blockworker.AIRPORTS_POINTER,
+                                            airports=False if a.no_airports else getattr(blockworker, "AIRPORTS_POINTER", False),
                                             sea=not a.no_sea)
         blockworker._s.anchor(a.aid, *a.anchor)
     return blockworker
