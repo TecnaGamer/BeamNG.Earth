@@ -377,7 +377,7 @@ def one(name, anchor, at, aid, cache, answers=None, first="", stop=False):
     else:
         remembered = parse_block_keys(first)
         prepare_until(remembered)
-        keys = [k for k in remembered if k in task_map]
+        keys = schedule_keys([k for k in remembered if k in task_map], remembered, [], True)
         if keys:
             attempted.update(keys)
             solve_group(keys, True)
@@ -387,13 +387,13 @@ def one(name, anchor, at, aid, cache, answers=None, first="", stop=False):
                 reg = tuple(int(v) for v in site_pl.region)
                 site_keys = [block_key(bx, by, reg) for bx, by in region.blocks_over(site_pt, site_pt)]
             prepare_until(site_keys)
-            keys = [k for k in site_keys if k in task_map and k not in attempted]
+            keys = schedule_keys([k for k in site_keys if k in task_map and k not in attempted], site_keys, [], True)
             if keys:
                 attempted.update(keys)
                 solve_group(keys, True)
         if not failed_by_key:
             prepare_all()
-            keys = [k for k in order_all if k not in attempted]
+            keys = schedule_keys([k for k in order_all if k not in attempted], [], [], False)
             if keys:
                 attempted.update(keys)
                 solve_group(keys, True)
