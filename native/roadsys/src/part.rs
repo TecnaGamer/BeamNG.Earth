@@ -118,6 +118,9 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
             for gx in x0..=x1 { for gy in y0..=y1 { grid.entry((gx, gy)).or_default().push((si, k)); } }
         }
     }
+    // (a branch between its fork's node and its nose lies in its trunk's own lanes, which carry it: no road beside it there.
+    // Read as one, a motorway's lanes were squeezed to three quarters and its shoulder left out all along an exit, #1749)
+    let in_trunk = |st: &Stroke, s: f64| st.snap0.is_some_and(|x| !x.joint && s < x.tb) || st.snap1.is_some_and(|x| !x.joint && s > st.len() - x.tb);
     let lane_ext = |st: &Stroke, off: &[f64], left: bool| -> f64 {
         let n = st.slots.len();
         if left { let k = (0..n).find(|&k| st.slots[k].kind != K_SHOULDER).unwrap_or(0); off[k] }
@@ -166,6 +169,7 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
                     let tb = scale(ab, 1.0 / l2.sqrt());
                     if absf(dot(tb, t)) < 0.85 { continue; }
                     let sb = b.line.s[kj] + (b.line.s[kj + 1] - b.line.s[kj]) * u;
+                    if in_trunk(b, sb) || in_trunk(a, s) { continue; }
                     if b.support_at(sb).kind != sup_a && stacked.contains(&(si.min(sj), si.max(sj))) { continue; }
                     let side = if dot(v, nrm) > 0.0 { 0 } else { 1 };
                     if best[side].map(|x| dd < x.0).unwrap_or(true) { best[side] = Some((dd, sj, sb)); }

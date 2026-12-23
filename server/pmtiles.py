@@ -68,6 +68,10 @@ BASE = os.environ.get("BNGE_PMT_BASE", "0") == "1"
 LAYERS = ("roads", "connectors", "road_routes", "buildings", "building_parts", "places") + (BASE_LAYERS if BASE else ())
 CAP = {14: 6, 13: 3}        # rings of tiles round the cell's a feature is followed into (beyond: as far as it got; a line
                             # is still owned by the cell holding its first vertex, so every cell agrees)
+FAR = {14: 40}              # rings a road or railway cut at the cap is followed into while too few of its junctions are in
+                            # the tiles read to say where its bridges and lanes lie along it (a motorway of 13 km
+                            # between two exits, GitHub #1767); beyond: placed as if what is there were all of it
+FOLLOW = 1                  # the rule above, in MapData.versions() and a followed cell's provenance ("follow")
 POINT_LAYERS = ("connectors", "places")    # (their cell's tile alone; the others ask its 8 neighbours with it: most
                                            # features that cross its edges end in them, one round instead of two)
 MAX_ROUNDS = 8              # fetch rounds per layer (each the tiles the features still need)
@@ -82,6 +86,25 @@ FETCH_THREADS = 8
 def source_key():
     """MapData.versions()' "mapsrc": the tiles' format and which layers come from them."""
     return f"pmtiles{FORMAT}" + ("+base" if BASE else "")
+
+
+def follows():
+    """Does this server's kernel follow such a line (pmt_layer's far, pmt_unplaced)?"""
+    return hasattr(fast._ef, "pmt_unplaced")
+
+
+def unplaced(cell, arrays):
+    """Does a stored roads cell (mapdata's arrays) hold a road or railway cut short with its ranges still as fractions
+    of the whole segment (earthfast pmt_unplaced)? Its bridges, tunnels and lane changes stand in the wrong place."""
+    if cell.z != THEME_ZOOM["transportation"] or not len(arrays["ids"]):
+        return False
+    part, ring, coord = arrays["part_off"], arrays["ring_off"], arrays["coord_off"]
+    first, last = coord[ring[part[:-1]]], coord[ring[part[1:]]]
+    line = (arrays["kind"] == 2) & (arrays["attr.subtype"] != "water")
+    return bool(fast._ef.pmt_unplaced(
+        first.tolist(), np.where(line, last, first).tolist(), np.ascontiguousarray(arrays["lonlat"], np.float64),
+        np.ascontiguousarray(arrays["rule.connectors.feature"], np.int32),
+        np.ascontiguousarray(arrays["rule.connectors.start"], np.float32), (cell.x, cell.y), cell.z, CAP[cell.z]))
 
 
 class PmtilesError(IOError):
@@ -478,7 +501,8 @@ class Reader:
                                float=list(spec.get("float", ())), boolean=list(spec.get("bool", ())),
                                clip=bool(spec["clip"]), road_rules=layer == "roads",
                                src_own=layer in ("roads", "road_routes"), cap=CAP[tz], fetch=fetch,
-                               max_rounds=MAX_ROUNDS, cache_key=f"{self.release}/{theme}/{arch.head(kind)[2] or ''}")
+                               max_rounds=MAX_ROUNDS, cache_key=f"{self.release}/{theme}/{arch.head(kind)[2] or ''}",
+                               **({"far": FAR[tz]} if layer == "roads" and follows() else {}))
         log.debug("pmtiles %s %s: %d tiles in %d rounds, %.2f s, %d partial", layer, cell, len(r["tiles"]),
                   r["rounds"], time.perf_counter() - t0, len(r["partial_ids"]))
         return self._features(layer, spec, r)

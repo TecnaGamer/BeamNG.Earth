@@ -303,17 +303,16 @@ fn one_fork(segs: &[Seg], node_rows: &[Vec<(usize, usize)>], n: usize, prm: &[f6
     let phys_off = painted_off + prm[P_NOSE_GAP];
     // the branch's mapped line on the through arm: (s on the branch, s on the main, offset toward the branch)
     let mut samples: Vec<(f64, f64, f64)> = Vec::new();
-    let mut side = 0.0;
     let mut t = prm[P_STEP];
     while t <= ba.len() {
         let (p, _) = ba.at(t);
         let (s, d) = ma.project(p);
         if s >= ma.len() - 1e-6 { break; }
-        if side == 0.0 && (if d < 0.0 { -d } else { d }) >= 1.0 { side = if d < 0.0 { -1.0 } else { 1.0 }; }
         samples.push((t, s, d));
         t += prm[P_STEP];
     }
     let mut flags: Vec<&str> = Vec::new();
+    let mut side = roadsys::geom::branch_side(&samples, prm[P_LANE_W]);
     if side == 0.0 {
         let c = cross(dir(ma)?, dir(ba)?);
         side = if c < 0.0 { -1.0 } else { 1.0 };

@@ -22,7 +22,7 @@
 use crate::geom::*;
 use crate::io::Place;
 use crate::net::{self, Net, Opts, K_ZONE, SUP_STRUCT};
-use crate::{mark, part, prof, product};
+use crate::{gorecut, mark, part, prof, product};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const K_STRIP: u8 = 9;
@@ -51,6 +51,11 @@ const TWIN_PAR_COS: f64 = 0.9063077870366499;
 pub const TWIN_DZ_M: f64 = 1.5;
 /// m at most a strip widens to the map's paved half width
 pub const WIDEN_MAX_M: f64 = 8.0;
+/// m a strip's width changes at most per m along the edge (#1749: the map's paved width stepping by metres at a joint
+/// put a jog in the parapet; the wider side now tapers off over the narrower one)
+pub const WIDEN_RATE: f64 = 0.1;
+/// m a side road's mouth lies above or below the bridge it joins at most (the lanes of the bridge stay near even)
+pub const SIDE_STEP_M: f64 = 0.3;
 const CELL_M: f64 = 8.0;
 /// m past a ground end the ground it is brought onto is read (roadsys.END_PAST_M)
 pub const END_PAST_M: f64 = 0.5;
@@ -173,8 +178,6 @@ impl Grid {
     }
 }
 
-/// Is cluster cl's junction on a structure (every arm on one at its end there)? Else it is the ground's: no deck face,
-/// and a structure ending at it ends on the ground.
 /// The structure strokes and their boxes grown by their widest mapped half width (widen_out's candidates).
 fn struct_boxes(net: &Net) -> Vec<(usize, [f64; 4])> {
     let mut out = Vec::new();
@@ -190,7 +193,7 @@ fn struct_boxes(net: &Net) -> Vec<(usize, [f64; 4])> {
 /// half width) of any structure stroke whose mapped band holds q, across it (within 60 deg of its normal), past q
 /// outward; at most WIDEN_MAX_M. own: the edge's stroke (its map level), usize::MAX for a zone's edge. (M5: any stroke's, not only the edge's own: a ramp mapped beside the main deck
 /// before its nose, its line 1.5 m past the main deck's faces, had the parapet across its mapped lanes, I-95)
-fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], q: P2, out: P2, own: usize) -> f64 {
+fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], cuts: &gorecut::Cuts, q: P2, out: P2, own: usize) -> f64 {
     let lvl = if own == usize::MAX { None } else { let st = &net.strokes[own]; Some(st.support_at(st.line.project(q, 0.0, st.len()).0).level) };
     let mut best = 0.0f64;
     for &(sj, b) in sts {
@@ -200,6 +203,7 @@ fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], q: P2, out: P2, own: usize) -
         if st.support_at(s_).kind != SUP_STRUCT { continue; }
         let part = st.parts.iter().find(|p| s_ >= p.s0 - 1e-6 && s_ <= p.s1 + 1e-6).unwrap_or(&st.parts[0]);
         let half = net.segs[net.edges[part.edge].seg].pave * 0.5;
+        let half = half.min(cuts.half(sj, s_, if off >= 0.0 { 0 } else { 1 }));
         if !(half > 0.0) || absf(off) >= half { continue; }
         // (a stroke running along the edge (within 25 deg) at its own map level: never one crossing it or one over it,
         // whose mapped band filled the gap between two carriageways round a ramp crossing them, I-95)
@@ -207,19 +211,47 @@ fn widen_out(net: &Net, sts: &[(usize, [f64; 4])], q: P2, out: P2, own: usize) -
         let t = st.line.at(s_).1;
         let c = dot(out, [-t[1], t[0]]);
         if absf(c) < TWIN_PAR_COS { continue; }
-        let ext = if c > 0.0 { half - off } else { half + off };
+        let ext = if c > 0.0 { half.min(cuts.half(sj, s_, 0)) - off } else { half.min(cuts.half(sj, s_, 1)) + off };
         if ext > best { best = ext; }
     }
     best.min(WIDEN_MAX_M)
 }
 
-fn zone_struct(net: &Net, lay: &part::Layout, cl: usize) -> bool {
+/// m a free edge's strip may widen at point q, facing out, before it passes a shoulder drawn in (gorecut.rs) of a
+/// structure stroke whose mapped band holds q: a tapering strip stops there too (Lake Street's ramp in Chicago, #1785:
+/// tapered back out over the Kennedy Expressway's lane). Infinite where none is drawn in.
+fn cut_room(net: &Net, sts: &[(usize, [f64; 4])], cuts: &gorecut::Cuts, q: P2, out: P2) -> f64 {
+    let mut room = f64::INFINITY;
+    if cuts.is_empty() { return room; }
+    for &(sj, b) in sts {
+        if !inside(b, q) { continue; }
+        let st = &net.strokes[sj];
+        let (s, off) = st.line.project(q, 0.0, st.len());
+        if st.support_at(s).kind != SUP_STRUCT { continue; }
+        let part = st.parts.iter().find(|p| s >= p.s0 - 1e-6 && s <= p.s1 + 1e-6).unwrap_or(&st.parts[0]);
+        let half = net.segs[net.edges[part.edge].seg].pave * 0.5;
+        if absf(off) >= half { continue; }
+        let t = st.line.at(s).1;
+        let c = dot(out, [-t[1], t[0]]);
+        if absf(c) < TWIN_PAR_COS { continue; }
+        let cut = cuts.half(sj, s, if c > 0.0 { 0 } else { 1 });
+        if cut < half { room = room.min((if c > 0.0 { cut - off } else { cut + off }).max(0.0)); }
+    }
+    room
+}
+
+/// Is cluster cl's junction on a structure (every arm on one at its end there)? Else it is the ground's: no deck face,
+/// and a structure ending at it ends on the ground.
+/// So is one where more roads come in on a bridge than off it (#1748: a turnaround's ground road meets a motorway mapped
+/// as bridge right across it: the ground draws no road the map calls a bridge, and nobody drew the 17 m between).
+pub(crate) fn zone_struct(net: &Net, lay: &part::Layout, cl: usize) -> bool {
     let arms = &lay.arms[cl];
-    !arms.is_empty() && arms.iter().all(|a| {
+    let on = arms.iter().filter(|a| {
         let st = &net.strokes[a.stroke];
         let s = if a.start { st.cut0 } else { st.len() - st.cut1 };
         st.support_at(s).kind == SUP_STRUCT
-    })
+    }).count();
+    on > 0 && (on == arms.len() || (on >= 2 && on > arms.len() - on))
 }
 
 /// Station s brought inside structure interval u (its feature's, not a neighbour's at a shared end).
@@ -423,6 +455,33 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             blend_max_mm = blend_max_mm.max(absf(mis) * 1000.0);
         }
     }
+    // a ground road coming into a junction on a bridge (zone_struct): its mouth at the ground really there, the deck's
+    // height SIDE_STEP_M either way at most (its own profile knows nothing of the graded ground: the junction's faces
+    // dipped 0.7 m towards it across the bridge's lanes, #1748)
+    let mut side: Vec<(usize, f64, P2, f64)> = Vec::new();      // (stroke, station, point, the deck's height)
+    for (cl, arms) in lay.arms.iter().enumerate() {
+        if arms.is_empty() || !zone_struct(&net, &lay, cl) { continue; }
+        let at = |a: &part::ArmInfo| { let st = &net.strokes[a.stroke]; if a.start { st.cut0 } else { st.len() - st.cut1 } };
+        let on = |a: &part::ArmInfo| net.strokes[a.stroke].support_at(at(a)).kind == SUP_STRUCT;
+        let (mut z, mut n) = (0.0, 0.0);
+        for a in arms { if on(a) && !pr.z[a.stroke].is_empty() { z += pr.at(a.stroke, at(a)); n += 1.0; } }
+        if !(n > 0.0) { continue; }
+        for a in arms {
+            if on(a) || pr.z[a.stroke].is_empty() { continue; }
+            let p = net.strokes[a.stroke].line.at(at(a)).0;
+            if inside(near, p) { side.push((a.stroke, at(a), p, z / n)); }
+        }
+    }
+    if !side.is_empty() {
+        let gz = g_of(&side.iter().map(|x| x.2).collect::<Vec<_>>());
+        for (k, &(si, s, _p, zd)) in side.iter().enumerate() {
+            let want = match gz.get(k) { Some(&g) if g.is_finite() => clampf(g, zd - SIDE_STEP_M, zd + SIDE_STEP_M), _ => zd };
+            let (h, dz) = (pr.h[si], want - pr.at(si, s));
+            for i in 0..pr.z[si].len() { if absf(i as f64 * h - s) <= h + 1.0 { pr.z[si][i] += dz; } }
+        }
+    }
+    // a deck's shoulder drawn in where it hangs low over the lanes of a road beside it (gorecut.rs)
+    let gore_cuts = gorecut::draw_in(&mut net, &pr, &need, near, g_of);
     // a structure interval near the tile with a knot no deck line holds: a fallback (today's deck for its feature)
     let mut matched: BTreeMap<(usize, u32), bool> = BTreeMap::new();
     let mut fallback: BTreeSet<String> = BTreeSet::new();
@@ -548,7 +607,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             // (M5: a twin is a kept face across a gap of at most TWIN_M once both decks are widened to their map's
             // paved half widths (the strips below): two 14 m carriageways 12 m apart are twins, the gap filled, not
             // two parapets each 2.5 m into the other's mapped lanes)
-            let r_self = widen_out(&net, &sboxes, mid, out, si_of);
+            let r_self = widen_out(&net, &sboxes, &gore_cuts, mid, out, si_of);
             let mut gap = 0.0;
             let mut dd = COVER_OUT_M + TWIN_STEP_M;
             while dd <= TWIN_M + r_self + WIDEN_MAX_M + 1e-9 {
@@ -565,7 +624,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
                     let st2 = &net.strokes[sj];
                     let (s2, _o) = st2.line.project(q, 0.0, st2.len());
                     absf(dot(dir, st2.line.at(s2).1)) >= TWIN_PAR_COS
-                        && dd <= TWIN_M + r_self + widen_out(&net, &sboxes, q, [-out[0], -out[1]], sj) + 1e-9
+                        && dd <= TWIN_M + r_self + widen_out(&net, &sboxes, &gore_cuts, q, [-out[0], -out[1]], sj) + 1e-9
                 });
                 if hit { gap = dd; break; }
                 dd += TWIN_STEP_M;
@@ -583,7 +642,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     }
     for v in free.values_mut() { v.sort_by(|x, y| x.0.cmp(&y.0)); }
     // chains: open ones from their starts first, then the loops; per edge its twin gap (0: none)
-    let mut chains: Vec<(Vec<u32>, Vec<f64>, Vec<usize>, bool, i32, f64)> = Vec::new();
+    type Chain = (Vec<u32>, Vec<f64>, Vec<usize>, bool, Vec<(i32, f64)>);     // (.., per edge its face's feature and depth)
+    let mut chains: Vec<Chain> = Vec::new();
     let starts: Vec<u32> = free.keys().copied().filter(|v| incoming.get(v).copied().unwrap_or(0) == 0).collect();
     let take = |v: u32, free: &mut BTreeMap<u32, Vec<FreeE>>| -> Option<FreeE> {
         let list = free.get_mut(&v)?;
@@ -602,11 +662,10 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             let mut ch = vec![st];
             let mut gaps = Vec::new();
             let mut sis = Vec::new();
-            let (mut fi, mut dep) = (-1, 0.0f64);
+            let mut own: Vec<(i32, f64)> = Vec::new();
             let mut at = st;
             while let Some((b, f, dd, gp, sj)) = take(at, &mut free) {
-                if fi < 0 { fi = f; }
-                if dd > dep { dep = dd; }
+                own.push((f, dd));
                 ch.push(b);
                 gaps.push(gp);
                 sis.push(sj);
@@ -615,7 +674,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             }
             let closed = ch.len() > 2 && ch[0] == *ch.last().unwrap();
             if closed { ch.pop(); }
-            if ch.len() >= 2 { chains.push((ch, gaps, sis, closed, fi, dep)); }
+            if ch.len() >= 2 { chains.push((ch, gaps, sis, closed, own)); }
         }
     }
     // output: the kept faces (their vertices remapped), the strips and runs
@@ -639,7 +698,10 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     }
     let mut strip_tris = 0usize;
     let mut twin_m = 0.0f64;
-    for (ch, gaps, _sis, closed, fi, dep) in &chains {
+    for (ch, gaps, _sis, closed, own) in &chains {
+        // (each edge's strip is its own face's structure, #1749: a chain running on over several bridges took the first
+        // one's name and the thickest depth, a girder hung into the road under the next; none of its own: the chain's first)
+        let first = own.iter().map(|o| o.0).find(|&f| f >= 0).unwrap_or(-1);
         let k = ch.len();
         let p: Vec<P2> = ch.iter().map(|&i| pv(i)).collect();
         let nseg = if *closed { k } else { k - 1 };
@@ -651,7 +713,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
         // (a strip's width per edge: half the gap to a twin deck; else STRIP_W past the map's paved half width from its
         // line where the faces end short of it (a carriageway's lanes on its line, its shoulders apart): the slab and
         // parapet as wide as the map's road, as today's decks)
-        let reach = |i: usize, e: usize| -> f64 { widen_out(&net, &sboxes, p[i], rn[e], _sis[e]) };
+        let reach = |i: usize, e: usize| -> f64 { widen_out(&net, &sboxes, &gore_cuts, p[i], rn[e], _sis[e]) };
         // (M5: a widened strip stops short of any kept face it would reach (another deck at its height, a zone): one
         // owner per drivable point, never a strip lying on a neighbour's face)
         let clear = |e: usize, w: f64| -> f64 {
@@ -668,10 +730,30 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             }
             w
         };
-        let ew: Vec<f64> = (0..nseg).map(|e| if gaps[e] > 0.0 { gaps[e] * 0.5 } else {
+        let mut ew: Vec<f64> = (0..nseg).map(|e| if gaps[e] > 0.0 { gaps[e] * 0.5 } else {
             let w = STRIP_W + reach(e, e).max(reach((e + 1) % k, e));
             if w > STRIP_W { clear(e, w) } else { w }
         }).collect();
+        // (a widened strip tapers off: the narrower edges beside it widened too, as far as nothing is in their way)
+        if ew.iter().any(|&w| w > STRIP_W) {
+            let el: Vec<f64> = (0..nseg).map(|e| norm(sub(p[(e + 1) % k], p[e]))).collect();
+            let most: Vec<f64> = (0..nseg).map(|e| STRIP_W + cut_room(&net, &sboxes, &gore_cuts, p[e], rn[e])
+                .min(cut_room(&net, &sboxes, &gore_cuts, p[(e + 1) % k], rn[e]))).collect();
+            let mut want = ew.clone();
+            let laps = if *closed { 2 } else { 1 };
+            let mut pass = |fwd: bool| {
+                let mut last: Option<usize> = None;
+                for i in 0..nseg * laps {
+                    let e = if fwd { i % nseg } else { nseg - 1 - i % nseg };
+                    if gaps[e] > 0.0 { last = None; continue; }     // (a twin's median: its width is the gap's)
+                    if let Some(q) = last { want[e] = want[e].max((want[q] - WIDEN_RATE * 0.5 * (el[q] + el[e])).min(most[e])); }
+                    last = Some(e);
+                }
+            };
+            pass(true);
+            pass(false);
+            for e in 0..nseg { if gaps[e] <= 0.0 && want[e] > ew[e] + 1e-9 { ew[e] = ew[e].max(clear(e, want[e])); } }
+        }
         let mut nrm: Vec<P2> = Vec::with_capacity(k);
         let mut wv: Vec<f64> = Vec::with_capacity(k);
         for i in 0..k {
@@ -733,8 +815,9 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             for t in [[inner[a], outer[a], outer[b]], [inner[a], outer[b], inner[b]]] {
                 out.t.push(t);
                 out.kind.push(if gaps[s] > 0.0 { K_MEDIAN } else { K_STRIP });
-                out.feat.push(*fi);
-                out.depth.push(*dep);
+                let (f, d) = own[s];
+                out.feat.push(if f >= 0 { f } else { first });
+                out.depth.push(d);
                 strip_tris += 1;
             }
             if gaps[s] > 0.0 { twin_m += norm(sub(p[b], p[a])); }
@@ -747,7 +830,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             while s < nseg && gaps[s] == 0.0 { s += 1; }
             let whole = *closed && s0 == 0 && s == nseg;
             let idx: Vec<usize> = if whole { (0..k).collect() } else { (s0..=s).map(|i| i % k).collect() };
-            out.runs.push(Run { p: idx.iter().map(|&i| pts3[i]).collect(), out: idx.iter().map(|&i| nrm[i]).collect(), closed: whole, feat: *fi });
+            out.runs.push(Run { p: idx.iter().map(|&i| pts3[i]).collect(), out: idx.iter().map(|&i| nrm[i]).collect(), closed: whole, feat: first });
         }
     }
     // markings on the kept faces
@@ -773,8 +856,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     out.fallback = fallback.into_iter().collect();
     let t4 = crate::cpu_now();
     out.json = format!(
-        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
-        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, out.mt.len(),
+        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"gore_cuts\":{},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
+        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, gore_cuts.len(), kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, out.mt.len(),
         (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t3 - t2) * 1e3, (t4 - t3) * 1e3, (t4 - t0) * 1e3);
     Ok(out)
 }
@@ -920,6 +1003,82 @@ mod tests {
         }
     }
 
+    /// (#1749) The map's paved width steps from 7 to 15 m at a joint on a bridge: the parapet tapers across it.
+    #[test]
+    fn a_wider_mapped_road_tapers_in_no_jog() {
+        let mut segs = vec![
+            seg("a", &[[-400.0, 0.0], [-100.0, 0.0]], &[("n1", 1)], None),
+            seg("b", &[[-100.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+            seg("c", &[[0.0, 0.0], [100.0, 0.0]], &[("n2", 0), ("n3", 1)], Some((0.0, 1.0))),
+            seg("d", &[[100.0, 0.0], [400.0, 0.0]], &[("n3", 0)], None),
+        ];
+        segs[2].pave = 15.0;
+        let ln = |f: &str, x0: f64, x1: f64| DeckLine { feat: f.into(), p: vec![[x0, 0.0, 16.0], [x1, 0.0, 16.0]] };
+        let o = build(&Place { segs, ..Default::default() }, Q, &g, &[ln("b", -100.0, 0.0), ln("c", 0.0, 100.0)], Opts::default());
+        assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+        assert_eq!(o.runs.len(), 2, "{}", o.json);
+        for r in &o.runs {
+            for w in r.p.windows(2) {
+                let (dx, dy) = (absf(w[1][0] - w[0][0]), absf(w[1][1] - w[0][1]));
+                assert!(dy <= 0.25 * dx + 0.02, "a jog: {:?} -> {:?}", w[0], w[1]);
+            }
+            let y = |x: f64| r.p.iter().filter(|q| absf(q[0] - x) < 3.0).map(|q| absf(q[1])).fold(0.0f64, f64::max);
+            assert!(y(50.0) > 7.4 && y(-60.0) < 5.5, "{} {}", y(50.0), y(-60.0));
+        }
+    }
+
+    /// (#1749) The edge strips of a deck over two bridges mapped end to end are each their own bridge's: name and depth.
+    #[test]
+    fn an_edge_strip_is_its_own_bridges() {
+        let mut segs = vec![
+            seg("a", &[[-400.0, 0.0], [-100.0, 0.0]], &[("n1", 1)], None),
+            seg("b", &[[-100.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+            seg("c", &[[0.0, 0.0], [100.0, 0.0]], &[("n2", 0), ("n3", 1)], Some((0.0, 1.0))),
+            seg("d", &[[100.0, 0.0], [400.0, 0.0]], &[("n3", 0)], None),
+        ];
+        segs[1].depth = 3.0;
+        segs[2].depth = 0.6;
+        let ln = |f: &str, x0: f64, x1: f64| DeckLine { feat: f.into(), p: vec![[x0, 0.0, 16.0], [x1, 0.0, 16.0]] };
+        let o = build(&Place { segs, ..Default::default() }, Q, &g, &[ln("b", -100.0, 0.0), ln("c", 0.0, 100.0)], Opts::default());
+        assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+        let mut seen = BTreeSet::new();
+        for (i, t) in o.t.iter().enumerate().filter(|(i, _)| o.kind[*i] == K_STRIP) {
+            let x = t.iter().map(|&v| o.v[v as usize][0]).sum::<f64>() / 3.0;
+            let want = if x < 0.0 { "b" } else { "c" };
+            assert_eq!(o.feats[o.feat[i] as usize], want, "at x = {x}");
+            seen.insert(want);
+        }
+        assert_eq!(seen.len(), 2);
+    }
+
+    /// (#1748) A ground road meets a road mapped as one bridge right across it: the deck goes on through the junction,
+    /// open to the side road. Where only one road comes in on a bridge, the junction stays the ground's.
+    #[test]
+    fn a_side_road_leaves_no_gap_in_a_bridge() {
+        let area = |both: bool| {
+            let segs = vec![
+                seg("a", &[[-400.0, 0.0], [-60.0, 0.0]], &[("n1", 1)], None),
+                seg("b", &[[-60.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+                seg("c", &[[0.0, 0.0], [60.0, 0.0]], &[("n2", 0), ("n3", 1)], if both { Some((0.0, 1.0)) } else { None }),
+                seg("d", &[[60.0, 0.0], [400.0, 0.0]], &[("n3", 0)], None),
+                seg("t", &[[0.0, 0.0], [0.0, 100.0]], &[("n2", 0)], None),
+            ];
+            let ln = |f: &str, x0: f64, x1: f64| DeckLine { feat: f.into(), p: vec![[x0, 0.0, 16.0], [x1, 0.0, 16.0]] };
+            let mut l = vec![ln("b", -60.0, 0.0)];
+            if both { l.push(ln("c", 0.0, 60.0)); }
+            let o = build(&Place { segs, ..Default::default() }, Q, &g, &l, Opts::default());
+            assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+            // no parapet across the side road
+            assert!(o.runs.iter().all(|r| r.p.windows(2).all(|w| !(w[0][1].min(w[1][1]) > 2.0 && w[0][0].min(w[1][0]) < -0.5 && w[0][0].max(w[1][0]) > 0.5))), "{both}");
+            // m2 of deck within 5 m of the node, on the road
+            o.t.iter().zip(&o.kind).filter(|(_, &k)| k < K_STRIP).map(|(t, _)| t.map(|i| o.v[i as usize]))
+                .filter(|t| absf((t[0][0] + t[1][0] + t[2][0]) / 3.0) < 5.0)
+                .map(|t| absf((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])) / 2.0).sum::<f64>()
+        };
+        assert!(area(true) > 55.0, "{}", area(true));
+        assert!(area(false) < 20.0, "{}", area(false));
+    }
+
     /// (627) A skewed end (the hand-over's decision at x = -40, its end line at 60 degrees): the deck's end edge runs
     /// along it, the top's corners at -40 -/+ (half width) * cot 60 deg; the square end stays square; the input file
     /// (RSDECK02) builds it again.
@@ -939,6 +1098,61 @@ mod tests {
         assert!(absf(xmax_at(yl) - xmax_at(yr)) < 0.02);
         let file = encode_input_skewed(&place(false), Q, (4000.0, 2000.0), &[], &lines(), false, &sk);
         assert_eq!(&file[..8], b"RSDECK02");
+    }
+
+    /// A one-lane ramp's deck (b, 8.3 m) 4 m over a two-lane road beside it, their lines 9 m apart: its shoulder on that
+    /// side is drawn in up to both its ends, its lane and its other edge stay; 8 m over it, or with that road 20 m off, nothing moves.
+    #[test]
+    fn a_ramps_shoulder_gives_way_over_the_road_beside_it() {
+        let run = |dy: f64, up: f64| {
+            let mut segs = place(false).segs;
+            segs.truncate(3);
+            for s in &mut segs { s.pave = 8.3; s.drive = 4.8; s.lanes = 1; s.dir = 1; s.cls_s = "motorway".into(); s.cls = 1; }
+            let mut y = seg("y", &[[-400.0, dy], [400.0, dy]], &[], None);
+            y.pave = 13.0; y.drive = 7.2; y.dir = 1; y.cls_s = "motorway".into(); y.cls = 1;
+            segs.push(y);
+            let ls = vec![DeckLine { feat: "b".into(), p: vec![[-40.0, 0.0, 10.0 + up], [40.0, 0.0, 10.0 + up]] }];
+            let o = build(&Place { segs, ..Default::default() }, Q, &g, &ls, Opts::default());
+            let top: Vec<[f64; 3]> = o.t.iter().zip(o.kind.iter()).filter(|(_, &k)| k <= K_STRIP)
+                .flat_map(|(t, _)| t.iter().map(|&i| o.v[i as usize])).collect();
+            let at = |x: f64| top.iter().filter(|p| absf(p[0] - x) < 1.0)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |m, p| (m.0.min(p[1]), m.1.max(p[1])));
+            (at(0.0), at(-39.5))
+        };
+        let (far, far_end) = run(20.0, 4.0);
+        let (cut, cut_end) = run(9.0, 4.0);
+        assert!(far.1 - cut.1 > 0.5, "{far:?} {cut:?}");
+        assert!(cut.1 > 1.5 && absf(cut.0 - far.0) < 0.05, "{far:?} {cut:?}");
+        assert!(far_end.1 - cut_end.1 > 0.5 && cut_end.1 > 1.5 && absf(cut_end.0 - far_end.0) < 0.05, "{far_end:?} {cut_end:?}");
+        assert!(absf(run(9.0, 8.0).0.1 - far.1) < 0.05);
+    }
+
+    /// (#1785) The drawn in shoulder stays so where the bridge goes on wider past it: the wider part's edge tapers off
+    /// only as far as the road beside leaves room.
+    #[test]
+    fn a_wider_bridge_does_not_taper_over_the_road_beside_it() {
+        let edge = |wide: f64| {
+            let mut segs = vec![
+                seg("a", &[[-400.0, 0.0], [-100.0, 0.0]], &[("n1", 1)], None),
+                seg("b", &[[-100.0, 0.0], [0.0, 0.0]], &[("n1", 0), ("n2", 1)], Some((0.0, 1.0))),
+                seg("c", &[[0.0, 0.0], [100.0, 0.0]], &[("n2", 0), ("n3", 1)], Some((0.0, 1.0))),
+                seg("d", &[[100.0, 0.0], [400.0, 0.0]], &[("n3", 0)], None),
+            ];
+            for s in &mut segs { s.pave = 8.3; s.drive = 4.8; s.lanes = 1; s.dir = 1; s.cls_s = "motorway".into(); s.cls = 1; }
+            segs[2].pave = wide;
+            let mut y = seg("y", &[[-400.0, 9.0], [-4.0, 9.0]], &[], None);
+            y.pave = 13.0; y.drive = 7.2; y.dir = 1; y.cls_s = "motorway".into(); y.cls = 1;
+            segs.push(y);
+            let ln = |f: &str, x0: f64, x1: f64| DeckLine { feat: f.into(), p: vec![[x0, 0.0, 14.0], [x1, 0.0, 14.0]] };
+            let o = build(&Place { segs, ..Default::default() }, Q, &g, &[ln("b", -100.0, 0.0), ln("c", 0.0, 100.0)], Opts::default());
+            assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+            let out = |x: f64| o.runs.iter().flat_map(|r| r.p.windows(2)).filter(|w| (w[0][0] - x) * (w[1][0] - x) <= 0.0 && w[0][0] != w[1][0])
+                .map(|w| w[0][1] + (w[1][1] - w[0][1]) * (x - w[0][0]) / (w[1][0] - w[0][0])).fold(f64::NEG_INFINITY, f64::max);
+            (out(-20.0), out(50.0))
+        };
+        let ((narrow, _), (tapered, wide)) = (edge(8.3), edge(15.0));
+        assert!(wide > 7.0 && narrow < 4.0, "{narrow} {wide}");
+        assert!(tapered < narrow + 0.1, "{narrow} {tapered}");
     }
 
     #[test]
