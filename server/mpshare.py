@@ -21,9 +21,7 @@ process:
 The transport is BeamMP itself: app -> mod -> TriggerServerEvent('bngeShare', "S|<json>") -> the plugin, and back as
 "S|<json>"; items as base64 chunks of CHUNK bytes, paced by a token bucket (OUT_BPS).
 """
-import base64
 import collections
-import hashlib
 import io
 import json
 import logging
@@ -53,29 +51,38 @@ _KEY = re.compile(r"plans/(w[01]s[01])/(\d{1,2})_(\d{1,7})_(\d{1,7})")
 # BeamMP's launcher (2.8.1, Network/GlobalHandler.cpp ServerSend) aborts on any message from the game over 500 bytes
 # with "Zp" in it (found 2026-11-02: the first upload took the launcher down, "Connection Terminated"). Our base64
 # has "-" for "Z": never "Zp". The plugin's G.b64 is the same.
+_mw_api = None
+_mw_ctx = None
+
+
+def _mw_native():
+    global _mw_api, _mw_ctx
+    import sys
+    import fast
+    fast.require(703, "mpshare plans")
+    if getattr(fast._ef, "MP_WIRE_ABI", None) != 1:
+        raise RuntimeError("Rebuild earthfast for mpshare plans")
+    _mw_ctx = sys.modules[__name__]
+    _mw_api = fast._ef
+    return _mw_api
+
+
 def b64e(data):
-    return base64.b64encode(data).replace(b"Z", b"-").decode("ascii")
+    return (_mw_api or _mw_native()).mw_b64e(_mw_ctx, data)
 
 
 def b64d(text):
-    if not isinstance(text, str) or "Z" in text:
-        raise ValueError("not our base64")
-    return base64.b64decode(text.replace("-", "Z"), validate=True)
+    return (_mw_api or _mw_native()).mw_b64d(_mw_ctx, text)
 
 
 def _inflate(data):
     """zlib-inflated data, ITEM_MAX at most (a small item that inflates to gigabytes is refused)."""
-    import zlib
-    d = zlib.decompressobj()
-    out = d.decompress(data, ITEM_MAX + 1)
-    if len(out) > ITEM_MAX or d.unconsumed_tail or not d.eof:
-        raise ValueError("over the cap or truncated")
-    return out
+    return (_mw_api or _mw_native()).mw_inflate(_mw_ctx, data)
 
 
 def expect_code(expect):
     """The code of an expect (16 hex): what a pack's meta and the plugin's store are matched by."""
-    return hashlib.sha1(json.dumps(expect, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return (_mw_api or _mw_native()).mw_expect_code(_mw_ctx, expect)
 
 
 def plans_code(expect):
@@ -86,11 +93,7 @@ def plans_code(expect):
     never asked for nor kept here, and a later epoch leaves this one's behind. The expect itself is unchanged (the
     plugin matches its packs' meta by it): the plugin needs no change. Players of a release before this one have
     another code: their plans and ours are never mixed (as with any expect change)."""
-    import revisit
-    # (tq557 iso-F: and the salt's: a release before uploaded plans made under the ordinary keys from the archive's
-    # answers (v1.11.4-beta on); sharing restarts with this release, a helper of a release before shares with none)
-    return hashlib.sha1(json.dumps({"expect": expect, "share_epoch": revisit.DEC_EPOCH, "iso": revisit.ISO_EPOCH},
-                                   sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return (_mw_api or _mw_native()).mw_plans_code(_mw_ctx, expect)
 
 
 def out_dir(cache_dir, ns):
@@ -110,7 +113,7 @@ def out_dir(cache_dir, ns):
 
 def item_id(code, key):
     """An item's id: its file name in the plugin's store."""
-    return hashlib.sha1(f"{code}|{key}".encode()).hexdigest()
+    return (_mw_api or _mw_native()).mw_item_id(_mw_ctx, code, key)
 
 
 def share_weight():
@@ -122,22 +125,14 @@ def share_weight():
 
 def share_code(parts):
     """A hash of an app's sharing parts (formats, map data versions, settings): its share code (the log, the relay)."""
-    return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return (_mw_api or _mw_native()).mw_share_code(_mw_ctx, parts)
 
 
 def owner(members, key):
     """The member id (of members [{id, w}]) owning item key: weighted rendezvous hashing (each item's owner stays when
     others join or leave; a member with twice the weight owns about twice the items). None for no members. (Splitting
     the planning ahead among players near each other: step 5 of the plan.)"""
-    best, best_s = None, -math.inf
-    for m in members or ():
-        w = float(m.get("w") or 1.0)
-        h = hashlib.sha1(f"{key}|{m['id']}".encode()).digest()
-        u = (int.from_bytes(h[:8], "big") + 0.5) / 2.0 ** 64
-        s = -w / dmath.log(u)
-        if s > best_s or (s == best_s and str(m["id"]) < str(best)):
-            best, best_s = m["id"], s
-    return best
+    return (_mw_api or _mw_native()).mw_owner(_mw_ctx, members, key)
 
 
 # --- the road processes' side -------------------------------------------------------------------------------------
