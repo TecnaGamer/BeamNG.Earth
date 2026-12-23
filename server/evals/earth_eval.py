@@ -32,13 +32,13 @@ hitting, meshes cutting) and an after side's build at its first infeasible syste
 junction at a time; with --history <json> the junctions red last time run first, the quickest first. --before-from <a former run's out> takes the before sides from
 that run as they are (an upstream capture made once: python server/evals/earth_eval.py --before <upstream tree> --after <tree>
 --out <capture> --labels upstream,latest; then each run --before-from <capture>, only the after tree built), and
-server/evals/eval_page.py makes one page of a run. --reuse draws from the data a former run left (no build). A side
-that builds longer than SIDE_LIMIT_S (10 minutes, counted from its process's start) is stopped with its processes and the
-junction is timed out: an error row "timeout after N s", the run exits 1, and junction_page.py lists it under Timed out
-(invariant 13). A build fetches the map data the cache lacks, as the game does. An after side that stopped at a 3D block with no answer has what
-contradicts there searched (<out>/<name>/after/conflict.log, server/evals/block_conflict.py): Earth names only where.
-Every after side built is profiled by py-spy (server/evals/earth_profile.py: <out>/<name>/after/profile.raw and
-profile.txt, the run's roll-up <out>/profile.md); without py-spy the run does not start (#814).
+server/evals/eval_page.py makes one page of a run. --reuse draws from the data a former run left (no build). In
+--mode iteration a side that builds longer than SIDE_LIMIT_S (10 minutes, counted from its process's start) is stopped
+with its processes and the junction is timed out: an error row "timeout after N s", the run exits 1, and
+junction_page.py lists it under Timed out (invariant 13). A build fetches the map data the cache lacks, as the game
+does. An after side that stopped at a 3D block with no answer has what contradicts there searched
+(<out>/<name>/after/conflict.log, server/evals/block_conflict.py): Earth names only where. No run profiles its sides:
+iteration records none and full mode is unprofiled so its build seconds are true (#900).
 
 --mode iteration (#900) is the run while working on a change, bounded by --iteration-limit (10 minutes for the whole
 run, counted from when it has the heavy-run lock). It runs the junctions the change is about (--expect, or --only;
@@ -58,6 +58,19 @@ failed outcome is written to --history, the solve stage's included. A failed blo
 command is printed to run by hand). At the end the stage reached and the junctions not run are printed. An iteration
 run takes the machine's heavy-run lock in the queue like any other heavy run (server/tests/heavylock.py; a full eval
 build gives a queued run its turn between junctions, not inside one yet). No py-spy profile is recorded.
+
+--mode full (#900) is the run that posts results for a change's pull request: no side limit and no run limit, every
+junction built and measured to completion or its own error, one failure never stopping the others; unprofiled, one
+junction at a time. With --pr N it ends by posting one results table to that pull request (the same comment updated on
+a rerun, no artifact link): junction, built or failed with the reason, build seconds, whether the after side ran over
+120 s (invariant 13), drivability main -> this tree, and the label from the same rule as iteration mode.
+
+--baseline, --before-from and --history have defaults so the two short commands are enough:
+    python server/evals/earth_eval.py --mode iteration --expect NAME --out DIR
+    python server/evals/earth_eval.py --mode full --pr N --out DIR
+--before-from defaults to ~/earth-evals/upstream-f70b321-capture, --baseline to ~/earth-evals/main-report.json
+(required when the mode needs it: a missing default file fails with a message naming it, no fallback), and --history
+to <out>/history.json.
 """
 import argparse
 import json
@@ -108,6 +121,10 @@ ITERATION_S = 600.0             # s an iteration run may take for the whole run 
                                 # and what was not run are printed at the end
 SOLVE_CACHE = os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth")
 SOLVE_ANSWERS = os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth-solve-check")  # (solve_check's own)
+EVALS_HOME = os.path.join(os.path.expanduser("~"), "earth-evals")          # (the short commands' defaults, below)
+DEFAULT_BEFORE_FROM = os.path.join(EVALS_HOME, "upstream-f70b321-capture")  # (the upstream before sides)
+DEFAULT_BASELINE = os.path.join(EVALS_HOME, "main-report.json")            # (main's last report.json)
+PR_MARKER = "<!-- earth_eval:full-results -->"                             # (finds the comment to update)
 
 
 def load_set(path):
@@ -155,7 +172,8 @@ def build_side(j, side, tree, a, log, res=None):
         log(f"  {side}: from {out}" + ("" if ok else ", missing"))
         return None if ok else f"no before side in {out} (capture it: earth_eval.py --out {a.before_from} ...)"
     deadline = getattr(a, "deadline", None)
-    limit = float(getattr(a, "side_limit", SIDE_LIMIT_S))
+    limit = getattr(a, "side_limit", SIDE_LIMIT_S)
+    limit = None if limit is None else float(limit)
     if deadline is not None and deadline - time.monotonic() <= 0:
         log(f"  {side}: no time left")
         if res is not None:
@@ -202,9 +220,9 @@ def build_side(j, side, tree, a, log, res=None):
                 res["timed_out"].append(side)
                 res["cut"] = f"{side} build: no time left after waiting for memory"
             return f"timed out at {limit:g} s (a critical zone)"
-        if left <= base_limit:
+        if limit is None or left <= limit:
             deadline_limited = True
-        limit = min(limit, left)
+        limit = left if limit is None else min(limit, left)
     t = time.time()
     watch = FAIL_LINES if side == "after" and getattr(a, "fail_fast", False) else None
     raw = None
@@ -545,7 +563,7 @@ def measure_drivability(j, side, tree, a, side_path, log):
     if a.cache:
         cmd += ["--cache", a.cache]
     log_path = os.path.join(side_path, "view_drivability.log")
-    timeout = DRIVABILITY_S
+    timeout = None if getattr(a, "unbounded", False) else DRIVABILITY_S
     deadline = getattr(a, "deadline", None)
     deadline_limited = False
     if deadline is not None:
@@ -819,6 +837,90 @@ def judge_junction(res, base=None, main_state=None):
     return outcome, label, worse
 
 
+def _md_cell(v):
+    """A markdown table cell: pipes escaped, one line."""
+    return str(v).replace("|", "\\|").replace("\n", " ").strip()
+
+
+def _pr_score(entry):
+    """The drivability score of one side's result in the PR table: a number, 'failed', 'cut' or '-'."""
+    if not isinstance(entry, dict) or not entry:
+        return "-"
+    if entry.get("cut"):
+        return "cut"
+    if entry.get("error"):
+        return "failed"
+    s = entry.get("score")
+    return f"{s:.2f}" if isinstance(s, (int, float)) else "-"
+
+
+def pr_results_body(results, baseline):
+    """The full run's results table for the pull request (--pr): one marker line and a row per junction: built or
+    failed with the reason, build seconds, over the 120 s gate or not, drivability main -> this tree, and the label
+    from the iteration rule against main's last result (baseline)."""
+    rows = [PR_MARKER, "**Earth eval, full run**", "",
+            f"| junction | result | build s | over {GATE_S:g} s | drivability main -> this tree | label |",
+            "|---|---|---|---|---|---|"]
+    for r in results:
+        name = r.get("name", "?")
+        base = baseline_junction(baseline, name) if baseline else None
+        _outcome, label, _worse = judge_junction(r, base)
+        result = f"failed: {r['error']}" if r.get("error") else "built"
+        secs = (r.get("seconds") or {}).get("after")
+        secs_txt = f"{secs:.0f}" if isinstance(secs, (int, float)) else "-"
+        over = "-" if secs is None else ("yes" if over_gate(r) else "no")
+        main_d = ((base or {}).get("drivability") or {}).get("after")
+        ours_d = (r.get("drivability") or {}).get("after")
+        drv = f"{_pr_score(main_d)} -> {_pr_score(ours_d)}"
+        rows.append("| " + " | ".join(_md_cell(v) for v in (name, result, secs_txt, over, drv, label)) + " |")
+    return "\n".join(rows) + "\n"
+
+
+def _gh(args, payload=None):
+    """Run gh with args (cwd REPO); with payload, a JSON object written to a temp file and passed with --input.
+    Returns stdout; raises RuntimeError on a non-zero exit."""
+    import tempfile
+    cmd = ["gh", *args]
+    path = None
+    if payload is not None:
+        fd, path = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        cmd += ["--input", path]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, cwd=REPO)
+    finally:
+        if path:
+            os.remove(path)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or p.stdout or "").strip() or f"gh exited {p.returncode}")
+    return p.stdout
+
+
+def post_pr_comment(pr, body, log):
+    """Post body to pull request pr as one comment: the comment already holding PR_MARKER is updated, otherwise a new
+    one is made (a rerun updates the same comment). Through gh api: repos/{owner}/{repo} of this checkout."""
+    text = _gh(["api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments?per_page=100"])
+    dec = json.JSONDecoder()
+    comments, i = [], 0
+    while True:
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i >= len(text):
+            break
+        page, i = dec.raw_decode(text, i)
+        comments.extend(page if isinstance(page, list) else [page])
+    found = next((c for c in comments if PR_MARKER in (c.get("body") or "")), None)
+    if found:
+        out = _gh(["api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/issues/comments/{found['id']}"], {"body": body})
+        log(f"pr: updated comment {found['id']} on #{pr}")
+    else:
+        out = _gh(["api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments"], {"body": body})
+        log(f"pr: commented on #{pr}")
+    return out
+
+
 def flagged_junctions(results):
     """[(name, [(what, count)])] of the junctions whose after side has a vehicle hitting (yellow) or meshes cutting (red), most
     first: the pictures to look at; the others need no look unless they changed."""
@@ -887,10 +989,12 @@ def write_report(results, a):
     look = (["## Look at these: yellow or red after the change", ""] +
             [f"- **{n}** (`{n}.png`): " + ", ".join(f"{name} {v}" for name, v in what) for n, what in flagged] +
             [""] if flagged else ["No junction has yellow or red after the change.", ""])
-    limit = float(getattr(a, "side_limit", SIDE_LIMIT_S))
+    limit = getattr(a, "side_limit", SIDE_LIMIT_S)
+    limit = None if limit is None else float(limit)
     timed = [{"junction": r["name"], "sides": list(r["timed_out"]), "limit_s": limit} for r in results if r.get("timed_out")]
     over = [r["name"] for r in results if over_gate(r)]
-    stopped = (["## Timed out", ""] + [f"- **{t['junction']}**: {', '.join(t['sides'])} side stopped at {limit:g} s (a critical zone)"
+    lim_txt = f"{limit:g} s" if limit is not None else "its side limit"
+    stopped = (["## Timed out", ""] + [f"- **{t['junction']}**: {', '.join(t['sides'])} side stopped at {lim_txt} (a critical zone)"
                                        for t in timed] + [""] if timed else ["## Timed out", "", "None.", ""])
     md = [f"# Earth before / after: {len(results)} junctions", "", f"- before: `{a.before}`", f"- after: `{a.after}`", "",
           *stopped, *look, *rows, "", *drivability_rows(results), *timing_rows(results), "", "Each junction's picture is `<name>.png` (before over after), its close-up's change `<name>_diff.png`; "
@@ -1048,58 +1152,81 @@ def main(argv=None):
     ap.add_argument("--image", default=PANEL, help="one view's pixels, WxH")
     ap.add_argument("--reuse", action="store_true", help="draw from the data a former run left (no build)")
     ap.add_argument("--before-from", help="a former run's --out whose before sides are taken as they are (the upstream "
-                    "capture): only the after tree is built")
+                    "capture): only the after tree is built (default when neither --before nor --before-from is given: "
+                    f"{DEFAULT_BEFORE_FROM}; a missing default fails naming it)")
     ap.add_argument("--sides", default="before,after", help="the sides built: before (a capture for --before-from: no "
                     "comparison), or before,after")
     ap.add_argument("--jobs", type=int, default=1, help="junctions built at once (each side its own process)")
     ap.add_argument("--labels", default="before,after", help="the two sides' names on the views, e.g. upstream,latest")
     ap.add_argument("--side-limit", type=float, default=SIDE_LIMIT_S, metavar="SECONDS",
-                    help="s a side's build may take from its process's start (the wait for the machine's memory not "
-                    "counted): then its process tree is stopped and the junction is timed out, a failure and a critical "
-                    "zone (default %(default)g)")
+                    help="--mode iteration: s a side's build may take from its process's start (the wait for the "
+                    "machine's memory not counted): then its process tree is stopped and the junction is timed out, a "
+                    "failure and a critical zone (default %(default)g); full mode has no side limit")
     ap.add_argument("--no-buildings", action="store_true")
     ap.add_argument("--cache", help="Earth's map data cache (earth_view's default otherwise)")
     ap.add_argument("--fail-fast", action="store_true", help="stop at the first red junction (exit 1), one junction at a "
                     "time, and stop an after side's build at its first infeasible system / network, Python error or "
                     "failed allocation (FAIL_LINES); with --history, the junctions red last time first")
-    ap.add_argument("--history", help="a json of each junction's last result (red, seconds), read for --fail-fast's "
-                    "order and written after each junction")
+    ap.add_argument("--history", help="a json of each junction's last result (red, worse, seconds, label), read for the "
+                    "order and written after each junction (default: <out>/history.json)")
     ap.add_argument("--fail-on-change", action="store_true", help="exit 1 if a junction not in --expect changed")
     ap.add_argument("--expect", default="", help="comma list of the junctions the change is about")
     ap.add_argument("--mode", choices=("full", "iteration"), default="full",
                     help="iteration: the work loop's bounded mode: the change's junctions (--expect or --only), their 3D "
                          "blocks solved alone first, builds stopped at the first failure worse than main's last "
-                         "(--baseline), --iteration-limit for the whole run")
+                         "(--baseline), --iteration-limit for the whole run. full: no side limit and no run limit, "
+                         "every junction to completion or its own error, with --pr N the results table posted to the PR")
     ap.add_argument("--iteration-limit", type=float, default=ITERATION_S, metavar="SECONDS",
                     help="s --mode iteration may take for the whole run, from when it has the heavy-run lock "
                          "(default %(default)g)")
-    ap.add_argument("--baseline", help="a report.json of a run on main: --mode iteration's main's last result (a "
-                    "junction already red on main is not a failure; one that got worse is; one missing does not pass)")
+    ap.add_argument("--baseline", help="a report.json of a run on main: main's last result for the outcome labels "
+                    f"(default for --mode iteration and --mode full --pr: {DEFAULT_BASELINE}; a missing default fails "
+                    "naming it)")
+    ap.add_argument("--pr", type=int, metavar="N", help="--mode full: post the results table to pull request N, "
+                    "updating the same comment on a rerun")
     ap.add_argument("--solve-baseline", help="a solve_check --out json of main: the solve stage's main's last result "
                     "(optional; without it a failed block reads no result on main, never new)")
     ap.add_argument("--solve-answers", default=SOLVE_ANSWERS,
                     help="the folder solve_check keeps each program's answer in ('off': none; --mode iteration)")
     a = ap.parse_args(ev.joined_pairs(sys.argv[1:] if argv is None else argv, ("--at",)))
     if not (a.before or a.before_from):
-        ap.error("the before side: --before <tree> or --before-from <capture>")
+        if not os.path.isdir(DEFAULT_BEFORE_FROM):
+            sys.exit(f"--before / --before-from not given and the default capture is missing: {DEFAULT_BEFORE_FROM}")
+        a.before_from = DEFAULT_BEFORE_FROM
     if a.mode == "iteration":
         if not a.baseline:
-            ap.error("--mode iteration needs --baseline <main's report.json>")
+            if not os.path.isfile(DEFAULT_BASELINE):
+                sys.exit(f"--baseline not given and the default is missing: {DEFAULT_BASELINE}")
+            a.baseline = DEFAULT_BASELINE
+        elif not os.path.isfile(a.baseline):
+            sys.exit(f"--baseline file is missing: {a.baseline}")
         a.fail_fast = True
         a.profile = False
         a.search_conflict = False
         a.iteration = True
+        a.unbounded = False
         if a.jobs != 1:
             ap.error("--mode iteration runs one junction at a time")
     else:
-        a.profile = True
+        if a.baseline and not os.path.isfile(a.baseline):
+            sys.exit(f"--baseline file is missing: {a.baseline}")
+        if a.pr and not a.baseline:
+            if not os.path.isfile(DEFAULT_BASELINE):
+                sys.exit(f"--baseline not given and the default is missing: {DEFAULT_BASELINE}")
+            a.baseline = DEFAULT_BASELINE
+        a.profile = False
         a.search_conflict = True
         a.iteration = False
+        a.unbounded = True
+        a.side_limit = None
+        if a.jobs != 1:
+            ap.error("--mode full runs one junction at a time")
     a.deadline = None
     a.before_tree = a.before
     a.before = a.before or a.before_from     # (what the report and the pictures name as before)
     a.before, a.after, a.out = os.path.abspath(a.before), os.path.abspath(a.after), os.path.abspath(a.out)
     a.before_from = os.path.abspath(a.before_from) if a.before_from else None
+    a.history = os.path.abspath(a.history) if a.history else os.path.join(a.out, "history.json")
     a.labels = [s.strip() for s in a.labels.split(",")]
     a.sides = [s.strip() for s in a.sides.split(",") if s.strip()]
     if a.sides not in (["before"], ["before", "after"]):
@@ -1146,29 +1273,36 @@ def main(argv=None):
     history = load_history(a.history)
     if a.mode == "iteration":
         return run_iteration(a, fail_first(junctions, history), log)
+    baseline = load_report(a.baseline) if a.baseline else {}
     if a.fail_fast:
         junctions = fail_first(junctions, history)
+    results = []
     if a.jobs > 1 and not a.fail_fast:     # (each side is its own earth_view process: junctions side by side)
         from concurrent.futures import ThreadPoolExecutor
-        results = []
         for b in range(0, len(junctions), a.jobs):  # (a.jobs at a time, the lock's turn given between them)
             if b:
                 turn()
             with ThreadPoolExecutor(a.jobs) as ex:
                 results += list(ex.map(lambda j: run_junction(j, a, named(j["name"])), junctions[b:b + a.jobs]))
     else:
-        results = []
         for i, j in enumerate(junctions):
             if i:
                 turn()
             t = time.time()
-            results.append(run_junction(j, a, named(j["name"])))
-            why = red(results[-1]) if a.sides != ["before"] else results[-1].get("error")
+            res = run_junction(j, a, named(j["name"]))
+            results.append(res)
+            base = baseline_junction(baseline, j["name"]) if baseline else None
+            outcome, label, worse = judge_junction(res, base) if a.sides != ["before"] else ("ok", None, False)
+            why = red(res) if a.sides != ["before"] else res.get("error")
             if a.history:
-                history[j["name"]] = {"red": bool(why), "s": round(time.time() - t, 1),
-                                      "timed_out": bool(results[-1].get("timed_out"))}
+                entry = {"red": bool(why), "s": round(time.time() - t, 1), "timed_out": bool(res.get("timed_out"))}
+                if baseline:
+                    entry.update({"worse": bool(worse), "label": label})
+                history[j["name"]] = entry
                 with open(a.history, "w", encoding="utf-8") as f:
                     json.dump(history, f, indent=1, sort_keys=True)
+            if a.pr and label is not None:
+                log(f"{j['name']}: {label}")
             if a.fail_fast and why:
                 left = [x["name"] for x in junctions[i + 1:]]
                 log(f"fail-fast: {j['name']} is red ({why}); stopped" + (f", not run: {', '.join(left)}" if left else ""))
@@ -1182,14 +1316,25 @@ def main(argv=None):
         log(f"captured {len(results) - len(bad)} of {len(results)} before sides" + (f"; failed: {', '.join(bad)}" if bad else ""))
         return 1 if bad else 0
     log(write_report(results, a))
+    if a.pr:
+        body = pr_results_body(results, baseline)
+        try:
+            post_pr_comment(a.pr, body, log)
+        except Exception as ex:                 # noqa: BLE001 (gh's failure is reported, the run still exits 1)
+            log(f"pr: could not post to #{a.pr}: {ex}")
+            return 1
     timed = [r["name"] for r in results if r.get("timed_out")]
     if timed:
-        log(f"timed out at {a.side_limit:g} s: {', '.join(timed)}")
+        lim = f"{a.side_limit:g} s" if a.side_limit is not None else "their own limit"
+        log(f"timed out at {lim}: {', '.join(timed)}")
         return 1
     expect = {s.strip() for s in a.expect.split(",") if s.strip()}
     bad = [r["name"] for r in results if (r.get("changed") or r.get("worse")) and r["name"] not in expect]
     if a.fail_on_change and bad:
         log(f"changed and not expected: {', '.join(bad)}")
+        return 1
+    judged = [judge_junction(r, baseline_junction(baseline, r["name"]) if baseline else None) for r in results]
+    if any(outcome in ("failed", "cut") or worse for outcome, _label, worse in judged):
         return 1
     return 0
 
