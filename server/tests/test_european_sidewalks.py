@@ -152,6 +152,17 @@ class EuropeanSidewalksTest(unittest.TestCase):
         paired = roads.dual_carriageways(feats, [spec._replace(oneway=True, dir=1) for spec in specs])
         self.assertTrue(all(sp.median is not None for sp in paired))
 
+    def test_belgian_sidewalks_are_paved_with_slabs_pavers_or_sett(self):
+        got = [europewalks.street_surface("BE", f"Straat {n}", "residential", 4.35, 50.85, "Brussel")
+               for n in range(400)]
+        self.assertEqual(set(got), {"slabs", "pavers", "stone"}, "never the fallback's asphalt")
+        self.assertLess(got.count("stone"), 100, "sett is the exception")
+        self.assertEqual(got, [europewalks.street_surface("BE", f"Straat {n}", "residential", 4.35, 50.85, "Brussel")
+                               for n in range(400)], "stable per street")
+        spec = roads.Spec(5.8, "paved", False, "secondary", False)
+        walks = europewalks.village_walks(spec, "BE", "both")
+        self.assertEqual({w.surface for w in walks}, {"pavers"})
+
     def test_divided_street_keeps_its_curbs_and_receives_the_surface_palette(self):
         feats = self.features([[(20, 100), (180, 100)], [(180, 130), (20, 130)]], ["secondary"] * 2)
         feats.attrs["name"] = np.array(["Divided street"] * 2)

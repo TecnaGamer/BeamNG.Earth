@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+
+- **Belgium: sidewalks of slabs, pavers and some sett.** With **French and European road scenery** (Experimental) on,
+  Belgian sidewalks without a mapped surface should no longer be asphalt or plain concrete. Seen in a game on
+  one Brussels street only.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
