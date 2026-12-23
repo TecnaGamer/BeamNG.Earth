@@ -4028,13 +4028,16 @@ class _Planner:
         (crossings.trusted_under: past half + its gap, either way along the road); z_at elsewhere (a track). An
         elevation model that holds the deck, or lidar's fill under it, reads the deck's height over the road under."""
         lines = [np.asarray(ln, np.float64)[:, :2] for ln in ground if len(ln) >= 2]
+        boxes = _line_boxes(lines)
 
         def under_z(p):
             p = np.asarray(p, np.float64).reshape(-1, 2)
             z = np.asarray(z_at(p), np.float64).reshape(-1).copy()
             for k, q in enumerate(p):
                 best, bl = JR_UNDER_ON_M, None
-                for ln in lines:
+                # (the lines whose box is that near, all at once; in their order, as best comes down)
+                for i in np.flatnonzero(_boxes_meet(boxes, q - best, q + best)).tolist():
+                    ln = lines[i]
                     if (ln.min(0) > q + best).any() or (ln.max(0) < q - best).any():
                         continue
                     d = _seg_dist(ln, q)
@@ -9456,8 +9459,9 @@ def ground_under_deck(deck, half, crossings, z_at):
     pts = np.concatenate(rows)
     z = np.asarray(z_at(pts), np.float64).reshape(len(crossings), len(offs))
     out = np.empty(len(crossings))
+    decks = _Decks([(deck, half)])      # (its segments made once, not at each crossing)
     for i, r in enumerate(rows):
-        out[i] = float(np.asarray(deck_capped(r, z[i], [(deck, half)]), np.float64)[mid])
+        out[i] = float(np.asarray(deck_capped(r, z[i], decks), np.float64)[mid])
     return np.minimum(out, z[:, mid])
 
 
@@ -9481,10 +9485,23 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
     def cls_of(g):
         return classes[g] if per and g < len(classes) else None
 
-    def tagged(lns, gls):
-        """roads._crossings(lns, gls), each with its ground line's index after it when per (fast_crossing_ground)."""
-        got = roadsmod._crossings(lns, gls)
-        return [c + (g,) for c, g in zip(got, roadsmod.fast_crossing_ground(lns, gls))] if per and got else got
+    def tagged(ln, gls, boxes):
+        """roads._crossings([ln], gls), each with its ground line's index after it when per (fast_crossing_ground).
+        boxes: gls' (_line_boxes)."""
+        at = met(ln, boxes)
+        sub = [gls[i] for i in at]
+        got = roadsmod._crossings([ln], sub)
+        return [c + (at[g],) for c, g in zip(got, roadsmod.fast_crossing_ground([ln], sub))] if per and got else got
+
+    def met(ln, boxes):
+        """The lines (their boxes) whose box meets ln's, in order: the crossing kernel's own first test, made here so
+        that it is not handed every road round a long chain of decks once a part."""
+        return np.flatnonzero(_boxes_meet(boxes, ln.min(0), ln.max(0))).tolist() if len(ln) else []
+
+    def by_line(ln, gls, boxes):
+        """[(index, crossings)] of the lines gls that cross under ln (roads._crossings_by), in order."""
+        at = met(ln, boxes)
+        return [(i, cs) for i, cs in zip(at, roadsmod._crossings_by([ln], [gls[i] for i in at])) if cs]
     zu_at = z_at if under_z is None else under_z
     line = np.asarray(line, np.float64)[:, :2]
     if len(line) < 2:
@@ -9498,28 +9515,30 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
     ground_lines = list(ground_lines)
     gends = np.array([[g[0][:2], g[-1][:2]] for g in ground_lines], np.float64).reshape(-1, 2) if ground_lines \
         else np.zeros((0, 2))
+    rail_lines = [ln for ln in rail_lines if len(ln)]
+    gbox, rbox = _line_boxes(ground_lines), _line_boxes(rail_lines)
 
     def off_joint(cs, sp):
         if not JOINT_ROADS_ON or not len(gends):
             return cs
         return [c for c in cs if min(float(c[1]), sp - float(c[1])) > JOINT_TOL_M
                 or float(dnp.hypot(*(gends - c[2]).T).min()) > JOINT_TOL_M]
-    by = roadsmod._crossings_by([line], ground_lines) if half is not None and under_z is None else None
+    by = by_line(line, ground_lines, gbox) if half is not None and under_z is None else None
     if by is not None:
-        by = [off_joint(g, s[-1]) for g in by]
-    cr = [c for g in by for c in g] if by is not None else off_joint(tagged([line], ground_lines), s[-1])
+        by = [(g, off_joint(cs, s[-1])) for g, cs in by]
+    cr = [c for _g, cs in by for c in cs] if by is not None else off_joint(tagged(line, ground_lines, gbox), s[-1])
     # (per: each road crossing's class, by its ground line)
-    ccls = ([cls_of(g) for g, cs in enumerate(by) for _c in cs] if by is not None else [cls_of(c[3]) for c in cr]) \
+    ccls = ([cls_of(g) for g, cs in by for _c in cs] if by is not None else [cls_of(c[3]) for c in cr]) \
         if per else []
     nr = len(cr)
     if rail_lines:
-        cr = cr + roadsmod._crossings([line], list(rail_lines))
+        cr = cr + roadsmod._crossings([line], [rail_lines[i] for i in met(line, rbox)])
     if not cr and not chain:
         return []
     zu = zu_at(np.array([c[2] for c in cr], np.float64).reshape(-1, 2)) if cr else np.zeros(0)
     if by is not None and nr:
         zu = np.asarray(zu, np.float64).copy()
-        zu[:nr] = ground_under_deck(line, half, [(c[2], ground_lines[g]) for g, cs in enumerate(by) for c in cs], z_at)
+        zu[:nr] = ground_under_deck(line, half, [(c[2], ground_lines[g]) for g, cs in by for c in cs], z_at)
     arcs = np.array([c[1] for c in cr], np.float64)
     import fast
     fast.require(194, "plan_bridges_joined")
@@ -9561,10 +9580,9 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
         sp = float(dnp.hypot(*np.diff(part, axis=0).T).sum())
         pj = joined_ends(part)
         if by is not None:
-            got = [(c, ground_lines[g], g) for g, cs in enumerate(roadsmod._crossings_by([part], ground_lines))
-                   for c in off_joint(cs, sp)]
+            got = [(c, ground_lines[g], g) for g, cs in by_line(part, ground_lines, gbox) for c in off_joint(cs, sp)]
         else:
-            got = [(c, None, c[3] if per else None) for c in off_joint(tagged([part], ground_lines), sp)]
+            got = [(c, None, c[3] if per else None) for c in off_joint(tagged(part, ground_lines, gbox), sp)]
         got = [(c, gl, g) for c, gl, g in got if (float(c[1]) >= APPROACH_MIN_CROSS_M or pj[0])
                and (float(c[1]) <= sp - APPROACH_MIN_CROSS_M or pj[1])]
         if per:
@@ -9576,7 +9594,7 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
         more += [np.asarray(c[2], np.float64) for c, _gl, _g in got]
         more_z += [float(v) for v in np.asarray(zg, np.float64).reshape(-1)]
         more_rail += [False] * len(got)
-        rl = roadsmod._crossings([part], list(rail_lines)) if rail_lines else ()
+        rl = roadsmod._crossings([part], [rail_lines[i] for i in met(part, rbox)]) if rail_lines else ()
         if rl:
             more += [np.asarray(c[2], np.float64) for c in rl]
             more_z += [float(v) for v in np.asarray(zu_at(np.array([c[2] for c in rl], np.float64)), np.float64).reshape(-1)]

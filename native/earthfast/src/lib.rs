@@ -725,7 +725,9 @@ fn segment_crossings_lists(py: Python<'_>, parts: Vec<PyReadonlyArray2<'_, f64>>
 pub(crate) fn segment_crossings_core(pa: numpy::ndarray::ArrayView2<f64>, ps: numpy::ndarray::ArrayView1<i64>,
                                      ga: numpy::ndarray::ArrayView2<f64>, gs: numpy::ndarray::ArrayView1<i64>)
                                      -> Vec<(usize, usize, f64, f64, f64)> {
-    segment_crossings_scan::<false>(pa, ps, ga, gs)
+    // (a part's runs of segments the ground segment cannot cross passed over, as for the railways: the same arithmetic
+    // bounded, so the same crossings; a viaduct's 600 segments were each tried against every street round it)
+    segment_crossings_scan::<true>(pa, ps, ga, gs)
 }
 
 fn segment_crossings_scan<const RAIL_RUNS: bool>(pa: numpy::ndarray::ArrayView2<f64>, ps: numpy::ndarray::ArrayView1<i64>,
