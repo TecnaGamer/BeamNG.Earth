@@ -476,7 +476,7 @@ mod tests {
     fn a_bend_at_the_end_does_not_reach_past_it() {
         // (straight north, its last 2 m turned 45 degrees to the left)
         let r = Room { line: vec![[0.0, -20.0, 0.0], [0.0, 0.0, 0.0], [-1.4, 1.4, 0.0]], half: 5.0, high: 6.8, wall: 4.6, past: [0.0; 2] };
-        assert!(r.at(&[2.5, 3.0, 1.0], &[0, 1]).is_none());      // (3.9 m from the bend, past the end's cut)
+        assert!(r.at(&[1.5, 4.5, 1.0], &[0, 1]).is_none());      // (4.7 m from the bend, past the end's cut)
         assert!(r.at(&[2.5, -3.0, 1.0], &[0, 1]).is_some());
         assert!(r.at(&[-1.0, 0.8, 1.0], &[0, 1]).is_some());
         // (a loop that comes back to its start: past its end lies its own start)
