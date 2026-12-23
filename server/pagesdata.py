@@ -38,6 +38,8 @@ their manifests and fetch their files through the one state machine here.
 import json
 import logging
 import os
+import functools
+import sys
 import threading
 import time
 
@@ -102,63 +104,26 @@ def write_atomic(path, body):
     temporary name had one's rename fail and another read a part of it. A rename refused with path there (Windows:
     another process holds it open) keeps that copy, another fetch's of the same bytes; a write that fails (a full disk)
     leaves no temporary file behind."""
-    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.part"
-    try:
-        with open(tmp, "wb") as fh:
-            fh.write(body)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-    try:
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        if not os.path.exists(path):
-            raise
+    return _mf_native().mf_write_atomic(sys.modules[__name__], path, body)
 
 
 def fetch_pin(fetcher, base, d, raw=False):
     """The manifest of base (a dict; raw: (dict, its text, its Last-Modified or None)), fetched and pinned in folder d
     (None: not kept); raises when it cannot be had."""
-    r = fetcher.get(f"{base}/manifest.json", kind="demand")
-    body = r.body
-    text = body.decode("utf-8")
-    got = json.loads(text)
-    if not isinstance(got, dict):
-        raise ValueError("the manifest is not an object")
-    if d:
-        os.makedirs(d, exist_ok=True)
-        write_atomic(os.path.join(d, "manifest.json"), body)
-    return (got, text, _last_modified(r)) if raw else got
+    native = _mf_native()
+    ctx = sys.modules[__name__]
+    url, kind = native.mf_fetch_pin(ctx, base)
+    response = fetcher.get(url, kind=kind)
+    return native.mf_parse_pin(ctx, response, d, raw)
 
 
 def read_pin_text(d):
     """(the text of the manifest pinned in folder d, its age s), or (None, None) (none, or not a JSON object)."""
-    try:
-        path = os.path.join(d, "manifest.json")
-        age = time.time() - os.path.getmtime(path)
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
-        if not isinstance(json.loads(text), dict):
-            return None, None
-        return text, age
-    except (OSError, TypeError, ValueError):
-        return None, None
+    return _mf_native().mf_read_pin_text(sys.modules[__name__], d)
 
 
 def _last_modified(resp):
-    import email.utils
-    try:
-        v = (getattr(resp, "headers", None) or {}).get("last-modified")
-        return email.utils.parsedate_to_datetime(v).timestamp() if v else None
-    except (TypeError, ValueError, IndexError, AttributeError):
-        return None
+    return _mf_native().mf_last_modified(sys.modules[__name__], resp)
 
 
 def build_of(manifest):
@@ -405,6 +370,53 @@ def session_take(cache_dir, ident, decide, who=""):
     return session_put(cache_dir, ident, decide(), who)
 
 
+@functools.cache
+def _mf_native():
+    import fast
+    fast.require(703, "dataset manifests")
+    if getattr(fast._ef, "MANIFEST_ABI", None) != 1:
+        raise fast.NativeMissing("dataset manifests need MANIFEST_ABI 1. Rebuild the native module.")
+    return fast._ef
+
+
+def _mf_load(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _mf_read_text(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _mf_write(path, body):
+    with open(path, "wb") as fh:
+        fh.write(body)
+
+
+def _mf_first_request(m, out):
+    # Daemon threads may outlive their caller. Never wait for remote I/O with
+    # a Rust frame on the thread that Python will stop at interpreter exit.
+    def fetch():
+        try:
+            with netfetch.stale_ok(True):
+                reply = fetch_pin(m.fetcher, m.base, m.dir, raw=True)
+                _mf_native().mf_first_reply(sys.modules[__name__], m, out, reply)
+        except Exception as error:
+            out["error"] = error
+    return fetch
+
+
+def _mf_refresh_io(m):
+    now = time.time()
+    try:
+        with netfetch.stale_ok(True):
+            got = fetch_pin(m.fetcher, m.base, m.dir)
+    except BaseException as error:
+        return _mf_native().mf_refresh(sys.modules[__name__], m, now, None, error)
+    return _mf_native().mf_refresh(sys.modules[__name__], m, now, got, None)
+
+
 class Manifest:
     """The manifest in use of one BeamNG.Earth-data Pages dataset (name: its folder under PAGES), pinned in
     <cache_dir>/pagesdata/<name>, decided once for the server run (the session: see the module docstring) and never
@@ -420,38 +432,12 @@ class Manifest:
 
     def __init__(self, cache_dir, fetcher, name, *, base=None, ttl=MANIFEST_TTL_S, retry_s=RETRY_S,
                  wait_s=FETCH_WAIT_S, key=build_of, on_change=None, local=None, recheck=True):
-        self.name = name
-        self.cache_dir = cache_dir
-        self.base = base or f"{PAGES}/{name}"
-        self.dir = os.path.join(cache_dir, "pagesdata", name) if cache_dir else None
-        self.fetcher = fetcher
-        self.ttl, self.retry_s, self.wait_s = ttl, retry_s, wait_s
-        self.key = key
-        self.on_change = on_change
-        self.local = local          # () -> local folder whose manifest.json is read instead of Pages (None: Pages)
-        self.recheck = recheck      # (not used: every manifest is the run's once in use)
-        self.lock = threading.Lock()
-        self.manifest = None        # the manifest in use
-        self.built = None           # its key (the build), what cache keys are made from
-        self.data = None            # its "data" host (data_url), None: the files beside the manifest on Pages
-        self.decided = False        # the run's manifest is taken (for the rest of the process)
-        self.mine = False           # this process decided it: it fetches the pin again for the next start
-        self.refresh_at = None      # (mine) wall time the pin is fetched again, None: not due
-        self.down_at = 0.0          # the last failed first fetch
-        self.backoff = netfetch.Backoff(retry_s, max(retry_s, ttl))   # the pin's refresh failing: asked again
-        self.fetching = None        # threading.Event while a manifest fetch runs (the others wait for its answer)
-        self.missing = False        # the first fetch was a 404 (not published), not a failure
-        # a first fetch that failed (none for the run) faults the asking thread's build: what is built without the data
-        # is not kept under keys that do not name it; False for a dataset whose "none" is in the keys (osmyears)
-        self.fault_none = True
-        # Pages read whatever build it serves (Manifest.fetch): a dataset whose files are kept without a build and in no
-        # key (lod2roofs' static roofs), where the build check would only drop data
-        self.any_build = False
-        self._pages_seen = (-1e18, None, None)      # (monotonic s, Pages' build, its Last-Modified): Manifest.fetch
+        _mf_native().mf_init(sys.modules[__name__], self, cache_dir, fetcher, name,
+                              base, ttl, retry_s, wait_s, key, on_change, local, recheck)
 
     def ident(self):
         """The dataset's name in the session: its name and folder URL."""
-        return f"{self.name}|{self.base}"
+        return _mf_native().mf_ident(sys.modules[__name__], self)
 
     def known(self, recheck_s=None):
         """The build in use as far as known without asking the network: the run's decision, else the one pinned on
@@ -459,15 +445,7 @@ class Manifest:
         than the same tiles built later, in the revisit cache: a warm drive rebuilt and stored again ~1.5 GB of far
         tiles, 2026-11-04.) recheck_s: with none pinned yet, the folder is looked at again at most this often (None:
         once; another process pins it a few seconds into a first run, 2026-11-13)."""
-        if self.decided or self.built is not None:
-            return self.built
-        now = time.monotonic()
-        last = getattr(self, "_pin_at", None)
-        if last is not None and (recheck_s is None or now - last <= recheck_s):
-            return None
-        self._pin_at = now
-        self._decide(network=False)
-        return self.built
+        return _mf_native().mf_known(sys.modules[__name__], self, recheck_s)
 
     def current(self):
         """The manifest in use (a dict), or None (no data this run).
@@ -477,133 +455,22 @@ class Manifest:
         fetched now by one thread while the others wait, wait_s at most, else none for the run. A pin older than ttl
         is fetched again in the background by the process that decided it, for the next start (stale-if-error).
         A local folder's manifest is read once, before Pages, and kept."""
-        local = self.local() if self.local is not None else None
-        if local is not None:
-            with self.lock:
-                if self.manifest is not None:
-                    return self.manifest
-            try:
-                with open(os.path.join(local, "manifest.json"), encoding="utf-8") as fh:
-                    got = json.load(fh)
-            except (OSError, ValueError) as e:
-                log.warning("%s: %s: %s", self.name, local, e)
-                got = None
-            return self._take(got)
-        if not self.decided:
-            if self.fetcher is None:
-                return None
-            self._decide(network=True)
-        if self.refresh_at is not None:
-            self._maybe_refresh()
-        return self.manifest
+        return _mf_native().mf_current(sys.modules[__name__], self)
 
     def _adopt(self, text, mine, age=None):
         """Take the run's decision (text: the manifest's, None: no data this run) unless one is taken already; mine:
         this process decided it, from a pin age s old (None: fetched now or no pin): it fetches the pin again once
         it is older than ttl."""
-        m = None
-        if text is not None:
-            try:
-                m = json.loads(text)
-            except ValueError:
-                m = None
-            if not isinstance(m, dict):
-                m = None
-        if session_pinned(self.cache_dir) is not None:
-            mine = False                # (a pinned run's builds were decided elsewhere: no pin fetched again here)
-        elif not mine and m is not None and self.dir and session_owner(self.cache_dir):
-            mine = True                 # (the session's main process refreshes every stale pin, whoever decided it)
-            try:
-                age = time.time() - os.path.getmtime(os.path.join(self.dir, "manifest.json"))
-            except OSError:
-                age = None
-        with self.lock:
-            if self.decided:
-                return self.manifest
-            key = self.key(m) if m is not None else None
-            changed = key != self.built
-            self.manifest, self.built, self.data = m, key, data_url(m)
-            self.decided, self.mine = True, bool(mine)
-            if mine and m is not None and self.dir and self.fetcher is not None:
-                self.refresh_at = time.time() + max(0.0, self.ttl - (age or 0.0))
-            if changed:
-                self._changed()
-            return self.manifest
+        return _mf_native().mf_adopt(sys.modules[__name__], self, text, mine, age)
 
     def _decide(self, network):
         """The run's manifest taken (and decided, when no process has): the session's, the pin's, else (network) a
         fetched one. network false: nothing taken when neither the session nor the disk has one."""
-        ident = self.ident()
-        found, text = session_get(self.cache_dir, ident)
-        if found:
-            return self._adopt(text, False)
-        text, age = read_pin_text(self.dir) if self.dir else (None, None)
-        if text is not None:
-            got, mine = session_put(self.cache_dir, ident, text, self.name)
-            return self._adopt(got, mine, age)
-        if not network:
-            return None
-        with self.lock:
-            if self.decided:
-                return self.manifest
-            ev = self.fetching
-            mine = ev is None
-            if mine:
-                ev = self.fetching = threading.Event()
-        if not mine:                # (another thread's fetch: its answer, else none for the run)
-            ev.wait(self.wait_s)
-            with self.lock:
-                if self.decided:
-                    return self.manifest
-            got, _ = session_put(self.cache_dir, ident, None, self.name)
-            return self._adopt(got, False)
-        out = {}
-
-        def fetch():
-            try:
-                with netfetch.stale_ok(True):   # (the caller's thread faults when nothing came: below)
-                    got, out["text"], out["lm"] = fetch_pin(self.fetcher, self.base, self.dir, raw=True)
-                    out["at"], out["built"] = time.monotonic(), self.key(got)
-            except Exception as e:
-                out["error"] = e
-        try:
-            t = threading.Thread(target=fetch, name=f"{self.name}-manifest", daemon=True)
-            t.start()
-            t.join(self.wait_s)     # (a slow answer: none for the run; it is still pinned for the next start)
-            text, e = out.get("text"), out.get("error")
-            if text is None:
-                with self.lock:
-                    self.down_at = time.time()
-                    self.missing = isinstance(e, netfetch.NotFound)
-                if not self.missing and self.fault_none:    # (not published is no fault; a failure is a missing
-                    # input, as before)
-                    import revisit
-                    revisit.fault()
-                log.info("%s manifest: none for this run (%s)", self.name,
-                         f"{type(e).__name__}: {e}" if e is not None else f"no answer in {self.wait_s:.0f} s")
-            got, won = session_put(self.cache_dir, ident, text, self.name)
-            if text is not None:            # (what Pages serves, as just seen: Manifest.fetch's look)
-                with self.lock:
-                    self._pages_seen = (out["at"], out["built"], out["lm"])
-            return self._adopt(got, won and text is not None and got == text, 0.0)
-        finally:
-            with self.lock:
-                ev, self.fetching = self.fetching, None
-            if ev is not None:
-                ev.set()
+        return _mf_native().mf_decide(sys.modules[__name__], self, network)
 
     def _take(self, got):
         """Take a manifest read without the network (None: not available): the one in use."""
-        with self.lock:
-            if got is None:
-                self.down_at = time.time()
-            else:
-                key = self.key(got)
-                changed = key != self.built
-                self.manifest, self.built, self.data = got, key, data_url(got)
-                if changed:
-                    self._changed()
-            return self.manifest
+        return _mf_native().mf_take(sys.modules[__name__], self, got)
 
     def fetch(self, rel, kind="demand"):
         """The bytes of the build's file rel (path in the dataset's folder): from the manifest's "data" host, else (or
@@ -665,49 +532,20 @@ class Manifest:
 
     def build(self):
         """The build in use ("built" of its manifest), or None (no data this run)."""
-        self.current()
-        return self.built
+        return _mf_native().mf_build(sys.modules[__name__], self)
 
     def _changed(self):
         """The build in use was taken (called under self.lock): drop what was decoded before it."""
-        if self.on_change is not None:
-            self.on_change()
+        return _mf_native().mf_changed(sys.modules[__name__], self)
 
     def _maybe_refresh(self):
         """This process decided the run's manifest from a pin older than ttl: fetch it again in the background, one
         fetch at a time, after the backoff when one failed. The answer is pinned for the next start; this run keeps
         its manifest."""
-        now = time.time()
-        with self.lock:
-            if self.refresh_at is None or now < self.refresh_at or self.fetching is not None \
-                    or not self.backoff.due(now):
-                return
-            self.fetching = threading.Event()
-            self.refresh_at = None
-        threading.Thread(target=self._refresh, name=f"{self.name}-manifest", daemon=True).start()
+        return _mf_native().mf_maybe_refresh(sys.modules[__name__], self)
 
     def _refresh(self):
         """Fetch the manifest and pin it for the next start (this thread holds self.fetching). A failure is
         stale-if-error: it faults no build (netfetch.stale_ok), is logged once, and is asked again after
         self.backoff."""
-        now = time.time()
-        try:
-            try:
-                with netfetch.stale_ok(True):
-                    got = fetch_pin(self.fetcher, self.base, self.dir)
-            except Exception as e:      # (offline, not published any more: the pin stays)
-                with self.lock:
-                    netfetch.refresh_failed(log, self.backoff, now, f"{self.name} manifest", e)
-                    self.refresh_at = self.backoff.until
-                return
-            with self.lock:
-                self.backoff.ok()
-                self.refresh_at = now + self.ttl
-                b = self.key(got)
-            if b != self.built:
-                log.info("%s: build %s pinned for the next start (this run keeps %s)", self.name, b, self.built)
-        finally:
-            with self.lock:
-                ev, self.fetching = self.fetching, None
-            if ev is not None:
-                ev.set()
+        return _mf_refresh_io(self)
