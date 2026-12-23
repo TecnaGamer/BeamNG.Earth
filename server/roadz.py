@@ -2292,6 +2292,8 @@ class RoadZ:
         got = ln.__dict__.get("_rail_topped", False)
         if got is not False:
             return got
+        import revisit
+        f0 = (revisit.thread_faults(), revisit.thread_lidar_faults())
         out = None
         if self.md is not None and hasattr(fast._ef, "rail_deck_ends") and (ln.level > 0).any():
             import geodesy
@@ -2324,6 +2326,8 @@ class RoadZ:
                     if len(bad):
                         out = np.zeros(len(ln), bool)
                         out[bad] = True
+        if getattr(ln, "short", False) or (revisit.thread_faults(), revisit.thread_lidar_faults()) != f0:
+            return out      # (read on short heights or a short ground: this call's alone, as _cell_offset's)
         ln.__dict__["_rail_topped"] = out
         return out
 

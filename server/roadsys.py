@@ -746,7 +746,7 @@ _cells_of = {}              # (one _Cells per cell function: a store's roads lay
 _STYLE = ("white", "", 0.12, 0.15, 0.15, 0.2, (3.0, 9.0), (3.0, 9.0), (3.0, 9.0), False)
 SQUARE_M = 2000.0           # native/roadsys square.rs SQUARE_M
 FIELD_REACH_M = 300.0       # m round a shadow tile its knots take the squares' heights (product.rs FIELD_REACH_M)
-CLIP_PAD_M = 5.0            # m past a query's reach its targets' lines are kept (pins_near)
+CLIP_PAD_M = 20.0           # m past a query's reach its targets' lines are kept (pins_near; pins.rs joined reads 47 m round)
 
 
 GROUND_STATE = ()           # (tq255, Codex r238a #4) the plan ground's optional inputs (blockworker._ground_state: tunnel
@@ -1231,13 +1231,14 @@ def _half_width(part):
     return max(DECK_HALF_MIN_M, 0.5 * w)
 
 
-FILLED_W = 0.5              # an approach raised at least this far to the profile meets the deck's end there
+FILLED_FULL_W = 0.999       # an approach raised this far to the profile meets the deck's end there; one raised part of
+#                             the way is met by the deck: its end comes down to where that ground stands
 
 
 def _filled_ends(sqs, fast, ep_ll, frame, parts, sf):
-    """(2 n,) bool per part end (first, last): its approach's ground is raised to the profile there (RoadsysSquare.fill_at:
-    the approaches of a bridge newer than its survey), read just past the end."""
-    out = np.zeros(2 * len(parts), bool)
+    """(2 n,) 0 - 1 per part end (first, last): how far its approach's ground is raised to the profile there
+    (RoadsysSquare.fill_at: the approaches of a bridge newer than its survey), read just past the end."""
+    out = np.zeros(2 * len(parts))
     if not all(hasattr(q, "fill_at") for q in sqs):
         return out
     e, n, _u = frame.geodetic_to_enu(ep_ll[0], ep_ll[1], 0.0)
@@ -1252,7 +1253,7 @@ def _filled_ends(sqs, fast, ep_ll, frame, parts, sf):
     t = np.ascontiguousarray(p - np.column_stack((e, n)), np.float64)
     t = t / np.maximum(np.sqrt(t[:, :1] * t[:, :1] + t[:, 1:] * t[:, 1:]), 1e-9)
     for q in sqs:
-        out |= np.asarray(q.fill_at(p, np.ascontiguousarray(t)), np.float64) >= FILLED_W
+        out = np.maximum(out, np.asarray(q.fill_at(p, np.ascontiguousarray(t)), np.float64))
     return out
 
 
@@ -1385,7 +1386,9 @@ def chain_heights(store, comp, parts, ground_ll=None):
         # approach the plans have higher than that: the deck comes up to it, GitHub #1717)
         zend = np.array([v for _xy, z in plist for v in (float(z[0]), float(z[-1]))], np.float64)
         filled = _filled_ends(sqs, fast, ep_ll=(la, lo), frame=frame, parts=plist, sf=sf)
-        gu = np.where(filled & ~(gu > zend), np.nan, gu)
+        # (raised part of the way, the ground stands between the two: counted as met from half way on, the rest of it was
+        # left under the deck's end, 0.3 m at Cincinnati, or, counted as not raised, stood over it: the review of PR 2161)
+        gu = np.where(gu > zend, gu, np.where(filled >= FILLED_FULL_W, np.nan, gu + np.clip(filled, 0.0, 1.0) * (zend - gu)))
         # (688, tq240: a free end's abutment ground is the plans', undug. 687 took off it the dig the profile gives a
         # floor's lower road there (square.rs dig_at; the binding roadsys_end_digs, removed in 689); a partial dig brought whole decks 0.4-0.6 m
         # down onto the lanes of other decks under them (seal: envelope 82 -> 227 m2). The end's dug ground waits for a

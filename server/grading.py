@@ -4759,7 +4759,7 @@ class _Planner:
                     clear = roadsmod.deck_road_clear(depth) + ROAD_LIFT
                     headroom = roadsmod.MIN_BRIDGE_HEADROOM_M
                 else:
-                    cls_i = ground[gids[i]][3]
+                    cls_i = ground[gids[i]][2]
                     clear = float(roadsmod.crossing_clear(depth, cls_i)) + ROAD_LIFT
                     headroom = roadsmod.lower_clear([cls_i])
                 if measured:                    # (its real headroom, not the one a guessed deck is given)
@@ -4784,7 +4784,7 @@ class _Planner:
         floor = seatiles.SEA_E + UNDER_SEA_M
         for n_c, ((i, sc, top), (deck, fixed), z, (bi, pt), top_cw) in enumerate(zip(cands, decks, zc, cand_xs,
                                                                                          cand_cw)):
-            if top_cw is not None and _cw.family(ground[gids[i]][3]) is not None:
+            if top_cw is not None and _cw.family(ground[gids[i]][2]) is not None:
                 continue                        # (a carriageway under a carriageway's deck: solved together)
             if top_cw is not None:
                 # (a carriageway's deck, its height solved: the road under at its trusted height (beside the deck's
@@ -4864,7 +4864,8 @@ class _Planner:
         if coarse and UNDER_RUN_ON:
             net, runs = street_runs(lines, [ground[g][2] for g in gids], requirements)
         if UNDER_SPEED:         # (a fast road's own dips on speed-based curves: under_speed_grade)
-            net = [(i, sc, d, under_speed_grade(ground[gids[int(i)]][3], ground[gids[int(i)]][1], d))
+            net = [(i, sc, d, under_speed_grade(ground[gids[int(i)]][2],
+                                                 smoothing_reach(ground[gids[int(i)]][1]), d))
                    for i, sc, d in net]
         offsets = underpass_offsets(lines, net, queries)
         for rxy, members, reqs in runs:

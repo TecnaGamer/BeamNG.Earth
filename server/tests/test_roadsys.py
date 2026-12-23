@@ -526,6 +526,24 @@ class EndGroundTest(unittest.TestCase):
                 self.assertIsNotNone(roadsys.chain_heights(store, [("m", 0)], {("m", 0): (None, deck, np.zeros(7), None)},
                                                            g_ll))
                 self.assertEqual([bool(np.isnan(g)) for g in seen[0][0]], [own, own], ground_z)
+            # raised part of the way: the deck's end comes to where that ground stands, none of it left under the end nor
+            # standing over it (counted as wholly raised from half way on, 0.3 m was: the review of PR 2161)
+            store.elev = lambda la, lo: np.full(np.shape(la), 1.0)
+            bare = None
+            for share in (0.0, 0.3, 0.6):
+                ends = []
+
+                def part_way(sqs, fast, ep_ll, frame, parts, sf, w=share):
+                    ends.extend((float(parts[0][1][0]), float(parts[0][1][-1])))
+                    return np.full(2, w)
+                seen.clear()
+                with mock.patch.object(roadsys, "_filled_ends", part_way):
+                    self.assertIsNotNone(roadsys.chain_heights(store, [("m", 0)],
+                                                               {("m", 0): (None, deck, np.zeros(7), None)}, g_ll))
+                bare = bare or list(seen[0][0])         # (the plans' own ground)
+                for gu, g0, z_end in zip(seen[0][0], bare, ends):
+                    self.assertGreater(z_end - g0, 0.5)
+                    self.assertAlmostEqual(gu, g0 + share * (z_end - g0), places=6)
 
 
 class KeptEndsTest(unittest.TestCase):
