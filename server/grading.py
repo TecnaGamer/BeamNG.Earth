@@ -845,8 +845,9 @@ SEAM_SIDE_RUN_M = (12.0, 40.0)
 SEAM_MOUTH_M = 12.0         # m a street off a deck's abutment keeps the abutment's height: the junction's wedge of the deck's
                             # level (a wider mouth than the carriageway's own) stands over the street's road no lower than this
 SEAM_MOUTH_GRADE = 0.08     # ... and goes back to its own profile at this grade
-SEAM_DECK_GRADE = 0.01      # a single span between two abutments is not tilted more than this by the ground at its ends: the
-                            # rest of their difference is shared between the two approaches (_grade_match) ...
+SEAM_DECK_GRADE = 0.05      # a single span between two abutments is not tilted more than this by the ground at its ends: the
+                            # rest of their difference is shared between the two approaches (_grade_match; at 1 % a long
+                            # bridge on a real slope had its ends moved 1.8 m off the road's, GitHub #1374) ...
 SEAM_MATCH_MAX_M = 4.0      # ... at most this each (bad data: rather a steep deck)
 SEAM_FILLED_ON = os.environ.get("BNE_SEAM_FILLED", "on") != "off"   # (_grade_match reads each end as filled: fill_abutment)
 # BNE_DECK_STRUCT=abut (road revamp RS S2b part 2a, structures.ABUT): the decks of one structure side by side share one
@@ -2030,6 +2031,15 @@ def road_rank(spec):
 # one's ground: its carriageway held whole, easing over the shoulder from the painted edge out).
 GRADE_RANK_BUILT = 100      # added to a built (paved / cobble) road's class rank: above every unpaved road's
 GRADE_RANK_NONE = -1        # a plan that is no road (a railway's bed): gives way to none, holds none
+
+
+def dug_rank(rank):
+    """The rank of a road dug out under a deck (_lower_underpasses): below 0, as GRADE_RANK_NONE's (it gives way to none
+    and holds none), with its own rank kept in it: gradebins reads it back (-2 - rank) where a road it runs along
+    outranks it (GitHub #1707). Pure."""
+    return rank if rank < 0 else -2 - rank
+
+
 
 
 def roads_ground_points(g, la, lo, base):
@@ -4901,7 +4911,7 @@ class _Planner:
             # (grade_rank's side ease pulled Perth's Tonkin Highway out of its dip toward the road over it, a 3.4 m step
             # in 4 m where it met the dipped roads, test_interchanges, PR #1050))
             dipped = float(np.max(z0 - z1)) > UNDER_RANK_DIP_M if len(z0) else False
-            np_.rank = GRADE_RANK_NONE if dipped else getattr(p, "rank", GRADE_RANK_NONE)
+            np_.rank = dug_rank(getattr(p, "rank", GRADE_RANK_NONE)) if dipped else getattr(p, "rank", GRADE_RANK_NONE)
             np_.steep = getattr(p, "steep", False)
             set_widen(np_, getattr(p, "widen", None))
             plans[n] = (fid, np_)
@@ -7907,7 +7917,7 @@ class _Planner:
         if not appr:
             return plans
         idx = [i for i, (fid, p) in enumerate(plans) if TUNNEL_TAG not in str(fid) and len(p.xy) >= 2
-               and getattr(p, "rank", GRADE_RANK_NONE) != GRADE_RANK_NONE]
+               and getattr(p, "rank", GRADE_RANK_NONE) >= 0]
         if not idx:
             return plans
         import fast
@@ -10543,7 +10553,7 @@ def _corridor_key(p, spec, fid):
     Wesley Chapel's and Findlay's dips, which it was made for, ride the same without it.)"""
     if spec is None or len(p.xy) < 2 or p.road_half < CORRIDOR_MIN_RH or TUNNEL_TAG in str(fid):
         return -1
-    if DIP_HOLDS and getattr(p, "rank", GRADE_RANK_NONE) == GRADE_RANK_NONE:
+    if DIP_HOLDS and getattr(p, "rank", GRADE_RANK_NONE) < 0:
         return 10 ** 6
     link = bool(getattr(spec, "link", False)) or (spec.cls or "").endswith("_link")
     return int(grade_rank(spec)) + (0 if link else CORRIDOR_THROUGH)

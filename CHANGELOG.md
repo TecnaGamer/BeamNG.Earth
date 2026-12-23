@@ -33,6 +33,11 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: the two decks of a double-deck bridge should no longer push through each other near a ramp that leaves the upper one. The map can give the ramp a lower level than both decks, and the lower deck was then lifted over the ramp and the upper deck over that (Fort Pitt Bridge in Pittsburgh, #896).
 - A street's bridge over a motorway should no longer lie on the lanes where an elevated highway passes over its ramp: the ramp should now rise to the full height under it, and the elevated highway stays clear above (Skyway in Metro Manila, #1371).
 - Revamped roads: the road at the end of a bridge should no longer fall away into the cut of the road below. Where a road is dug out under a bridge, its side slope ran on into the road on top and left a gap up to 5 m deep between the bridge and its approach (GitHub #1700). The road on top now keeps its ground up to the edge of the road below.
+- Revamped roads: large interchanges should have far fewer ramps and streets at the wrong height. The calculation of the heights stopped before it was finished there, which left roads stuck metres above or below where they belong, with too little room under the bridges (#866, near Changhua in Taiwan, and others).
+- Revamped roads: a ramp should no longer be lifted over a viaduct it cannot reach. Where the map puts a ramp above a bridge that it crosses a few metres after leaving the ground, the bridge should now pass over the ramp instead (Gravelly Hill Interchange in Birmingham, #1551).
+- Revamped roads: a bridge should keep its headroom over a road that crosses under it at a flat angle and goes onto a bridge of its own right after (#1551).
+- A long bridge on a slope should no longer have a step at both ends. Its ends were moved up to 1.8 m to make the bridge almost level (#1374).
+- A small road beside a highway that is dug out to pass under the highway's bridge should no longer take the highway's outer lane down with it at the end of the bridge (NH34 near Aligarh, India, #1707).
 
 ## 1.11.6 beta (2026-12-21)
 

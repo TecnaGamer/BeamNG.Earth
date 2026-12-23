@@ -152,6 +152,9 @@ pub struct Pt {
     // not hold its carriageway whole over it (finish)
     arank: i64,
     az: f64,
+    // the approach leading onto a bridge whose carriageway or shoulder the point is deepest in (d - rh), its road, rank,
+    // height there and direction (pass 1: no trench of a dug-out road beside it)
+    adeep: f64, aid: i64, ark: i64, ahz: f64, adx: f64, ady: f64,
 }
 
 impl Pt {
@@ -162,6 +165,7 @@ impl Pt {
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
             hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hlat: 0.0, hrh: 0.0, hopen: false, arank: i64::MIN, az: f64::NAN,
+            adeep: f64::INFINITY, aid: -1, ark: i64::MIN, ahz: f64::NAN, adx: 0.0, ady: 0.0,
         }
     }
 
@@ -373,6 +377,15 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     // (and none past its abutment end, over the deck, from yield_ramp on: the round end of an approach's carriageway
     // reached over the railway under a short bridge, and the track's bed gave way to it there; GitHub #909)
     let car = past <= p.yield_ramp.max(1e-6);
+    if car && g.abut && g.rk >= 0 && d <= q.h && d - q.rh < st.adeep {
+        // (its shoulder too: the wall down to the street beside it stands past it, not in its outer lane)
+        st.adeep = d - q.rh;
+        st.aid = g.rid;
+        st.ark = g.rk;
+        st.ahz = target;
+        st.adx = g.abx / g.len.max(1e-9);
+        st.ady = g.aby / g.len.max(1e-9);
+    }
     if g.abut && g.rk >= 0 && car && d <= cr && g.rk > st.arank && g.l2 > 1e-12 {
         // (how far along the approach the point lies from its abutment end: only there, at the deck's end)
         let along = (qx * g.abx + qy * g.aby) / g.len;
@@ -584,6 +597,21 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     if g.open && !st.hopen && st.hid != g.rid && st.hrank > g.rk && st.hrank > RANK_HOLD_MAX {
         let c = ((g.abx * st.hdx + g.aby * st.hdy) / g.len.max(1e-9)).abs();
         yf = yf.max(st.hyield * (1.0 - smooth((c - 0.5) / (0.866 - 0.5))));
+    }
+    // (a road dug out under a bridge, its rank kept below 0 as grading.dug_rank's -2 - rank, keeps out of the carriageway of the higher-ranked road it runs
+    // along: a frontage road beside a trunk road, dipped with the street under the trunk's bridge, took the ground 2-7 m
+    // down in the trunk's outer lane right behind the deck's end. Within 15 degrees of that road, fading out by 30: one
+    // that crosses under it has its own lanes there; GitHub #1707)
+    if !g.open && !st.hopen && g.rk <= -2 {
+        let own = -2 - g.rk;
+        let len = g.len.max(1e-9);
+        let along = |dx: f64, dy: f64| smooth((((g.abx * dx + g.aby * dy) / len).abs() - 0.866) / (0.966 - 0.866));
+        if st.hcar && st.hid != g.rid && st.hrank > own && st.carid == st.hid && target < st.hz {
+            yf = yf.max(apart(target - st.hz) * along(st.hdx, st.hdy));
+        }
+        if st.aid >= 0 && st.aid != g.rid && st.ark > own && (st.carid == st.aid || st.cdeep >= 0.0) && target < st.ahz {
+            yf = yf.max(apart(target - st.ahz) * along(st.adx, st.ady));
+        }
     }
     if w > 0.0 && !drop && yf < 1.0 && !(d > hs && ahead < side && target < st.top - p.wall_cut) {
         let w = w * (1.0 - yf);
@@ -1147,5 +1175,44 @@ mod tests {
             assert!(low(&over_track(true, off)) > -0.01, "the lanes keep their height {off} m from the middle");
         }
         assert!(low(&over_track(true, 25.0)) < -1.9, "the track keeps its own beside the motorway");
+    }
+
+    /// (#1707) A trunk road (0 m) up to its bridge's end at y = 0 and a road dug out 6 m under it, its line at the
+    /// angle whose tangent is slant to the trunk road's, x0 m beside its end: the ground at (x, y). rank: the dug
+    /// road's own (grading.dug_rank), None: no such road.
+    fn beside_a_dug_road(rank: Option<i64>, slant: f64, x0: f64, x: f64, y: f64) -> f64 {
+        use numpy::ndarray::s as sl;
+        let nan = f64::NAN;
+        let n = if rank.is_some() { 2 } else { 1 };
+        let (a, b) = (arr2(&[[0.0, -100.0], [x0 - 90.0 * slant, -90.0]]), arr2(&[[0.0, 0.0], [x0 + 90.0 * slant, 90.0]]));
+        let z = arr1(&[0.0, -6.0]);
+        let (h, rh) = (arr1(&[10.4, 3.5]), arr1(&[7.4, 2.5]));
+        let (rid, rk) = (arr1(&[0i64, 1]), arr1(&[RANK_BUILT + 13, -2 - rank.unwrap_or(0)]));
+        let (zero, flat) = (arr1(&[0u8, 0]), arr1(&[0.0, 0.0]));
+        let abut = arr1(&[1u8, 0]);
+        let (cut, abut_d) = (arr2(&[[nan; 6], [nan; 6]]), arr2(&[[nan, 0.0], [nan, nan]]));
+        let s = Segs { a: a.slice(sl![..n, ..]), b: b.slice(sl![..n, ..]), za: z.slice(sl![..n]), zb: z.slice(sl![..n]), width_delta: None,
+                       h: h.slice(sl![..n]), rh: rh.slice(sl![..n]), rid: rid.slice(sl![..n]), rk: rk.slice(sl![..n]), abut: abut.slice(sl![..n]),
+                       cut: cut.slice(sl![..n, ..]), ba: flat.slice(sl![..n]), bb: flat.slice(sl![..n]), steep: zero.slice(sl![..n]),
+                       link: zero.slice(sl![..n]), abut_d: abut_d.slice(sl![..n, ..]) };
+        let (px, py, base) = (arr1(&[x]), arr1(&[y]), arr1(&[0.0]));
+        let got = bucketed(px.view(), py.view(), base.view(), &s, &prm(), None);
+        assert!(got.iter().zip(&binned(px.view(), py.view(), base.view(), &s, &prm(), None, 8.0)).all(|(u, v)| u.to_bits() == v.to_bits()));
+        got[0]
+    }
+
+    #[test]
+    fn a_dug_out_frontage_road_keeps_out_of_the_trunk_road_it_runs_along() {
+        let (low, same) = (RANK_BUILT + 3, RANK_BUILT + 13);
+        for (x, y) in [(5.5, -8.0), (4.5, -8.0), (5.5, -4.0), (5.2, -14.0)] {
+            assert!(beside_a_dug_road(None, 0.05, 7.5, x, y).abs() < 0.35);
+            let z = beside_a_dug_road(Some(low), 0.05, 7.5, x, y);
+            assert!(z > -0.35, "the outer lane keeps its ground at {x}, {y}: {z}");
+            // (a road of the trunk's own class beside it, and one that crosses under its bridge: as before)
+            assert!(beside_a_dug_road(Some(same), 0.05, 7.5, x, y) < z - 0.3, "{x}, {y}");
+        }
+        assert!(beside_a_dug_road(Some(low), 0.05, 7.5, 8.0, -10.0) < -4.0, "the frontage road keeps its own lanes");
+        let (cross, was) = (beside_a_dug_road(Some(low), 2.0, 7.5, 5.5, -4.0), beside_a_dug_road(Some(same), 2.0, 7.5, 5.5, -4.0));
+        assert!(cross == was && cross < -1.0, "a crossing road keeps its ground: {cross} {was}");
     }
 }
