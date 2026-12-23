@@ -2276,8 +2276,12 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
         drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
         chunks += drives
-        if drives and roadsmod._sw_v2():    # (sidewalks v2: a lowered kerb and apron where a house's drive crosses)
+        if drives and walks is not None and (roadsmod._sw_v2() or any(w.get("mapped_slab") for w in walks)):
             roadsmod.walk_drive_ranges(walks, drives)
+            slabs = [walk for walk in walks if walk.get("mapped_slab")]
+            if slabs and walks_raw is None:
+                roadsmod.drape_walks(frame, elev, slabs,
+                                     lambda x, y: roadmeshmod.drawn_ground(frame, drawn, np.c_[x, y], q))
             if walks_raw is not None:
                 roadsmod.walk_drive_ranges(walks_raw, drives)
         park = parkingmod.clear_of(park, props, drives)
@@ -3498,16 +3502,16 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
             if wm is not None and snow is not None:
                 wm = snowroad.remap_walks(wm, snow_lines, origin, snow)
             if wm is not None:
-                cdae.write(os.path.join(out_dir, names["walk"]), wm[0], wm[1], uvs=wm[2], material=local_names(wm[3]) if local else wm[3],
-                           tri_materials=wm[4], object_name="walk")
+                sidewalksmod.write_mesh(os.path.join(out_dir, names["walk"]), *wm[:3],
+                                        local_names(wm[3]) if local else wm[3], wm[4])
                 data["walk"] = {"shape": f"{vfs_dir}/{names['walk']}", "pos": list(origin)}
                 if sidewalksmod.V2 and np.any(wm[4] == sidewalksmod.BRICK):
                     data["walk"]["townBrick"] = True
                 P_, T_, UV_, M_ = b.col.arrays()
                 cm = _clip_mesh((P_, T_, UV_, [sidewalksmod.MATERIALS[0]], M_), origin, quad)
                 if cm is not None:
-                    cdae.write(os.path.join(out_dir, names["walkcol"]), cm[0], cm[1], uvs=cm[2],
-                               material=sidewalksmod.MATERIALS[0], collision_only=True)
+                    sidewalksmod.write_mesh(os.path.join(out_dir, names["walkcol"]), *cm[:3],
+                                            sidewalksmod.MATERIALS[0], collision=True)
                     data["walkcol"] = {"shape": f"{vfs_dir}/{names['walkcol']}", "pos": list(origin)}
                 boxes = roadsmod.collider_boxes(walks, None)
                 if boxes.get("walk"):
