@@ -1376,6 +1376,20 @@ def _refine_frontage(P, T, UV, M, RI, material, mask, repeat):
     if not len(candidates):
         return P, T, UV, M, RI
     keep = np.ones(len(T), bool)
+    import fast
+    kernel = getattr(fast._ef, "frontage_refine", None)
+    if kernel is not None:              # (the loop below in one call: thousands of triangles a town's road tile)
+        pts = np.asarray(P[T[candidates], :3], np.float64)
+        weights = _frontage_edges(pts[:, :, :2], mask)
+        size = np.array([0 if w is None else len(w) for w in weights], np.int64)
+        off = np.concatenate((np.zeros(1, np.int64), np.cumsum(size)))
+        flat = np.concatenate([w for w in weights if w is not None]) if off[-1] else np.empty(0)
+        done, new_xyz, new_uv, added = kernel(pts, flat, off, FRONTAGE_STEP_M, float(repeat), len(P))
+        if not len(added):
+            return P, T, UV, M, RI
+        keep[candidates[np.array(done, bool)]] = False
+        return (np.concatenate((P, new_xyz)), np.concatenate((T[keep], added)), np.concatenate((UV, new_uv)),
+                np.r_[M[keep], np.full(len(added), material)], np.r_[RI[keep], np.full(len(added), -1)])
     xyz, tris, uvs = [P], [], [UV]
     n = len(P)
     fan = np.array([[0, 1, 2]])
