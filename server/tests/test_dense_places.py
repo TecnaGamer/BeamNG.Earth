@@ -22,6 +22,7 @@ import picnic
 import roadmesh
 import roads
 import sidewalks
+import signplacement
 
 
 def without(name):
@@ -197,6 +198,52 @@ class LocalityTest(unittest.TestCase):
                 self.assertEqual(got, self.reference(country, lon + dlon, lat + dlat))
                 named += got[1] != ""
         self.assertGreater(named, 100)
+
+
+class SignRingTest(unittest.TestCase):
+    def test_the_same_rings_and_distances(self):
+        def ring_of(points):
+            p = np.asarray(points, np.float64)[:, :2]
+            if not np.isfinite(p).all():
+                return None
+            if len(p) > 1:
+                p = p[dnp.norm(p - np.roll(p, 1, axis=0), axis=1) > 1e-6]
+            if len(p) < 3:
+                return None
+            area = float(np.sum(p[:, 0] * np.roll(p[:, 1], -1) - p[:, 1] * np.roll(p[:, 0], -1)))
+            if abs(area) < 1e-5:
+                return None
+            return p if area > 0 else p[::-1]
+
+        def inside(p, a):
+            b = np.roll(a, -1, axis=0)
+            dy = b[:, 1] - a[:, 1]
+            crossings = (a[:, 1] > p[1]) != (b[:, 1] > p[1])
+            x = a[:, 0] + (p[1] - a[:, 1]) * (b[:, 0] - a[:, 0]) / np.where(abs(dy) > 1e-12, dy, 1.0)
+            return bool(np.count_nonzero(crossings & (p[0] < x)) & 1)
+
+        def distance(p, a):
+            d = np.roll(a, -1, axis=0) - a
+            t = np.clip(((p - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0, 1)
+            return float(dnp.norm(p - a - t[:, None] * d, axis=1).min())
+        rng, seen = np.random.default_rng(8), [0, 0, 0]
+        for n in range(3000):
+            p = rng.normal(0, 10, (int(rng.integers(1, 14)), 2 + n % 2))
+            if n % 4 == 0:
+                p = np.concatenate((p, p[:1]))
+            if n % 7 == 0:
+                p = np.repeat(p, 2, axis=0)
+            got, want = signplacement.ring_of(p), ring_of(p)
+            self.assertEqual(got is None, want is None)
+            if want is None:
+                seen[2] += 1
+                continue
+            self.assertEqual((got.shape, got.tobytes()), (want.shape, want.tobytes()))
+            q = rng.normal(0, 8, 2)
+            self.assertEqual(signplacement.inside(q, got), inside(q, want))
+            self.assertEqual(signplacement.distance(q, got), distance(q, want))
+            seen[inside(q, want)] += 1
+        self.assertGreater(min(seen), 100)
 
 
 if __name__ == "__main__":
