@@ -69,9 +69,14 @@ class BesideAStreetTest(unittest.TestCase):
         self.assertLess(float(every[:, 1].max()) - self.y, 1.62, "nothing over the street")
         self.assertAlmostEqual(float(top[:, 1].min()) - self.y, -1.8, delta=0.01, msg="the far side stays")
 
-    def test_the_sleepers_keep_their_bed_beside_a_street_over_the_track(self):
+    def test_no_gravel_in_the_lane_where_the_sleepers_reach_into_it(self):
+        top, every = self.ballast(self.street(3.6))          # the street's edge 0.6 m from the track
+        self.assertGreater(float(top[:, 2].max()), 10.0, "the bed stays on the ground")
+        self.assertLess(float(every[:, 1].max()) - self.y, 0.62, "nothing over the street")
+
+    def test_the_ballast_of_a_track_in_a_street_is_under_it(self):
         top, _ = self.ballast(self.street(2.0))
-        self.assertAlmostEqual(float(top[:, 1].max()) - self.y, 1.35, delta=0.01)
+        self.assertAlmostEqual(float(top[:, 1].max()) - self.y, 0.35, delta=0.01)
         self.assertLess(float(top[:, 2].max()), 10.0, "the ballast under the street's surface")
 
     def test_a_track_beside_a_street_with_room_keeps_its_height(self):

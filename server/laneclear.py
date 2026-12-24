@@ -59,6 +59,13 @@ def street_tunnels(parts, ground):
     return out
 
 
+def crossing_median(under, country=None):
+    """street_tunnels' rows a median barrier opens for: all but a divided road's own carriageways (medians.flags_of's
+    candidates), which would make a barrier along the underpass, where a road's own underpass has none."""
+    import medians
+    return [r for r in under if not medians.flags_of(r[1], country=country) & 1]
+
+
 def _margin(group):
     """m beside the road a post of this group is moved to, None for a row this check leaves alone (a utility pole and
     the lamp on it carry wires: mappedpoles and furniture place them)."""

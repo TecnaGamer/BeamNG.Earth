@@ -2377,17 +2377,20 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     mark("guardrails")
     import laneclear
     barrier_roads = near_roads          # (with the underpasses drawn at street level: the barriers open where one crosses)
+    median_roads = near_roads           # (of those, not a divided road's own: no barrier is made along an underpass)
     if guardrail_rows or any(r[1].cls in ("motorway", "trunk") for r in near_roads):
         try:
-            barrier_roads = near_roads + laneclear.street_tunnels(
+            under = laneclear.street_tunnels(
                 tunnels.open_parts(cells, (box[0] - 60, box[1] - 60, box[2] + 60, box[3] + 60)),
                 lambda xy: _ground_at(frame, elev, xy))
+            median_roads = near_roads + laneclear.crossing_median(under, country)
+            barrier_roads = near_roads + under
         except Exception as ex:
             log.warning("street tunnels: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
     import medianbarriers
     barrier_mesh, barrier_chunks = medianbarriers.tile(_s.md, frame, tx, ty, elev, urban, _s.widths, left_hand)
     guardrail_rows = medianbarriers.mapped_rows(guardrail_rows, barrier_chunks)
-    guardrail_rows = guardrail_rows + _median_rows(frame, barrier_roads, box, elev, left_hand, country, guardrail_rows,
+    guardrail_rows = guardrail_rows + _median_rows(frame, median_roads, box, elev, left_hand, country, guardrail_rows,
                                                    tx, ty, deck_parts, barrier_chunks)
     guardrail_rows = guardrail_rows + _drop_rows(frame, near_roads, box, elev, guardrail_rows, tx, ty, guardrail_decks)
     wide = {}                           # (the wider cells' ways, both of these want the same)

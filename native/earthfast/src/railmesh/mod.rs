@@ -303,7 +303,7 @@ impl<'p> Tile<'p> {
             let side: Vec<_> = u.iter().map(|u| *u * sg).collect();
             let room = profile::street_room(p, &side, &self.streets, 6.5);
             let near: Vec<_> = (0..p.len())
-                .filter(|&i| room[i] < profile::TOP_MIN && top[i].is_finite())
+                .filter(|&i| room[i] < profile::SLEEPER_END && top[i].is_finite())
                 .collect();
             if near.is_empty() {
                 continue;

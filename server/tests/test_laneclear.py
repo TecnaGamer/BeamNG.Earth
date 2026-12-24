@@ -94,6 +94,24 @@ class LaneClearTest(unittest.TestCase):
         self.assertEqual(near(opened), 0)
         self.assertGreater(len(opened), len(whole) / 3)
 
+    @unittest.skipUnless(hasattr(laneclear.fast._ef, "tunnel_street_runs"), "the loaded earthfast has no street runs")
+    def test_a_motorways_own_shallow_underpass_gets_no_median(self):
+        import medians
+        sides, own = [], []
+        for y, way in ((-7.0, 1), (7.0, -1)):
+            spec = roads.Spec(12.0, "paved", False, "motorway", True, 2.5, 1)
+            for name, x0, x1, out in (("a", -400, -40, sides), ("t", -40, 40, own), ("b", 40, 400, sides)):
+                x = np.linspace(x0, x1, 21)
+                out.append((f"{name}{y}", spec, np.c_[x, np.full(21, y), np.zeros(21)][::way], 0.0))
+        flat = lambda p: np.zeros(len(p))       # noqa: E731
+        under = laneclear.street_tunnels([(f, s, ln[:, :2], ln[:, 2] - 0.5, lon) for f, s, ln, lon in own], flat)
+        self.assertEqual(len(under), 2)
+        box = (-128.0, -128.0, 128.0, 128.0)
+        before, along = (medians.modules(r, box, country="IT") for r in (sides, sides + under))
+        now = medians.modules(sides + laneclear.crossing_median(under, "IT"), box, country="IT")
+        self.assertGreater(len(along), len(before))             # (what it would get)
+        np.testing.assert_array_equal(now, before)              # (the approaches keep theirs)
+
     def test_other_rows_and_utility_poles_stay(self):
         rows = [["bench", 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0], lamp(0.0, 1.0, group=furniture.G_POLELAMP),
                 ["pole", 0.0, 1.0, 0.0, 0.0, 1.0, 9.0, 0.0]]

@@ -249,7 +249,7 @@ fn rail_switch_masks<'p>(
     Ok(out)
 }
 pub(super) const BALLAST_TOP: f64 = 1.8; // m: half the ballast's top width (railways.BALLAST_TOP_M)
-pub(super) const TOP_MIN: f64 = 1.35; // m: what the top keeps beside a street, the sleepers' ends (1.3) still on it
+pub(super) const SLEEPER_END: f64 = 1.35; // m from the track's middle to just past the sleepers' ends (1.3)
 pub(super) const STREET_CLEAR: f64 = 0.5; // m the foot stays off a carriageway's edge, as at a crossed road
 pub(super) const LEVEL: f64 = 1.5; // m: a street this far over or under the bed is on another level (railways.CROSSING_DZ)
 const IN_STREET: f64 = 0.35; // m: with the track's middle nearer a street's edge than this, a rail lies in the lane
@@ -344,7 +344,8 @@ pub(super) fn street_section(room: f64, over: f64, foot: f64) -> (f64, f64) {
         };
         return (BALLAST_TOP, w);
     }
-    let top = room.clamp(TOP_MIN, BALLAST_TOP);
+    // (never in the lane: the sleepers' ends lie on the street there. In a street the rails lie in, it is under the ground)
+    let top = room.clamp(IN_STREET, BALLAST_TOP);
     (top, foot.min((room - STREET_CLEAR).max(top + 0.01)))
 }
 #[pyfunction]
@@ -450,11 +451,12 @@ mod tests {
         }
     }
     #[test]
-    fn the_top_ends_at_the_edge_and_the_sleepers_keep_their_bed() {
+    fn the_ballast_never_reaches_into_the_street() {
         assert_eq!(street_section(5., 0., 2.85), (1.8, 2.85));
         assert_eq!(street_section(2.5, 0., 2.85), (1.8, 2.));
         assert_eq!(street_section(1.6, 0., 2.85), (1.6, 1.6 + 0.01));
-        assert_eq!(street_section(0., 0., 2.85), (1.35, 1.35 + 0.01));
+        assert_eq!(street_section(0.5, 0., 2.85), (0.5, 0.5 + 0.01));
+        assert_eq!(street_section(0., 0., 2.85), (0.35, 0.35 + 0.01));
     }
     #[test]
     fn a_track_along_a_street_stays_on_the_ground_unless_a_rail_lies_in_it() {
