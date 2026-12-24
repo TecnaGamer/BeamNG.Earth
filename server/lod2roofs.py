@@ -8,8 +8,9 @@ model has none), the measured height and the height of the roof itself. The reco
 BeamNG.Earth-data (railtags.py). Nothing is parsed while playing.
 
 A record joins the footprint it stands in, so the footprints stay the map's. What the map says itself wins: a mapped
-roof:shape or height is kept. Outside the countries' boxes, where a shard is missing, or offline: no records, today's
-predicted roofs. The sources and their licences are in CREDITS.md; each country's credit shows near its shards.
+roof:shape or height is kept; a machine-learned height is not a mapped one and gives way to the survey's (OVER_GUESS).
+Outside the countries' boxes, where a shard is missing, or offline: no records, today's predicted roofs. The sources and
+their licences are in CREDITS.md; each country's credit shows near its shards.
 
   BNE_LOD2_ROOFS=off   no measured roofs
   BNE_LOD2_DIR         a local folder with <dir>/<folder>/<x>/<y>.npz instead of the site (testing a build before it
@@ -49,6 +50,9 @@ SOURCES = (
     Country("ee", "lod2-ee", (57.45, 21.6, 59.85, 28.25), "roof:lod2-ee"),    # Estonia
     Country("wien", "lod2-wien", (48.11, 16.17, 48.33, 16.58), "roof:lod2-wien"),   # Vienna (the city's roof model)
 )
+# The countries whose surveyed height replaces a machine-learned one (_guessed). Not Switzerland's: its records' walls come
+# out at 5.2 m a storey on two-storey houses (Winterthur; Freising 3.1, Vienna 3.0), about 4 m too tall a house.
+OVER_GUESS = {"de", "ee", "wien"}
 BOX = SOURCES[0].box            # (Germany's: kept for callers that ask for it)
 # AdV roofType -> roof:shape. 5000 (mixed), 9999 (other) and an empty code say nothing about the shape: predicted.
 SHAPES = {1000: "flat", 2100: "skillion", 2200: "skillion", 3100: "gabled", 3200: "hipped", 3300: "half-hipped",
@@ -193,8 +197,9 @@ class Source:
         lats, lons, _ = frame.enu_to_geodetic(np.array([x0 - m, x1 + m, x0 - m, x1 + m]),
                                               np.array([y0 - m, y0 - m, y1 + m, y1 + m]), 0.0)
         s, w, n, e = float(np.min(lats)), float(np.min(lons)), float(np.max(lats)), float(np.max(lons))
-        shards = [self.shard(x, y, c.folder) for c in SOURCES for x, y in tiles_over(s, w, n, e, c.box)]
-        shards = [sh for sh in shards if sh]
+        shards = [(self.shard(x, y, c.folder), c.key in OVER_GUESS)
+                  for c in SOURCES for x, y in tiles_over(s, w, n, e, c.box)]
+        shards = [dict(sh, over_guess=over) for sh, over in shards if sh]
         if not shards:
             return None
         return Records(frame, shards, x0 - m, y0 - m, x1 + m, y1 + m)
@@ -218,7 +223,7 @@ class Records:
     """A tile's records in its frame, found by the footprint they stand in."""
 
     def __init__(self, frame, shards, x0, y0, x1, y1):
-        e, n, code, height, roof = [], [], [], [], []
+        e, n, code, height, roof, over = [], [], [], [], [], []
         for s in shards:
             k = (s["lat"] > -90.0)
             ee, nn, _ = frame.geodetic_to_enu(s["lat"][k], s["lon"][k], 0.0)
@@ -228,8 +233,10 @@ class Records:
             code.append(s["code"][k][keep])
             height.append(s["height"][k][keep])
             roof.append(s["roof"][k][keep])
+            over.append(np.full(int(keep.sum()), bool(s.get("over_guess"))))
         self.e, self.n = np.concatenate(e), np.concatenate(n)
         self.code, self.height, self.roof = np.concatenate(code), np.concatenate(height), np.concatenate(roof)
+        self.over_guess = np.concatenate(over)
         self.grid = {}
         for i, key in enumerate(zip((self.e // CELL_M).astype(np.int64).tolist(),
                                     (self.n // CELL_M).astype(np.int64).tolist())):
@@ -257,7 +264,8 @@ class Records:
         return int(ii[np.argmax(self.height[ii])])
 
     def fill(self, at, e, n):
-        """at (a building's attributes) with what the measured record adds; the map's own values stay."""
+        """at (a building's attributes) with what the measured record adds; the map's own values stay, but for a
+        machine-learned height (_guessed)."""
         i = self.find(e, n)
         if i is None:
             return at
@@ -266,9 +274,18 @@ class Records:
             at["roof_shape"] = shape
             if self.roof[i] > 0 and not _known(at.get("roof_height")):
                 at["roof_height"] = float(self.roof[i])
-        if self.height[i] > 0 and not _known(at.get("height")):
+        if self.height[i] > 0 and (not _known(at.get("height")) or (self.over_guess[i] and _guessed(at))):
             at["height"] = float(self.height[i])
+            if at.get("height_src"):
+                at["height_src"] = "lod2"       # (no longer the guess: plan's floors check and twins' rank read it)
         return at
+
+
+def _guessed(at):
+    """Whether a building's height on the map is a machine-learned one (Overture merges Microsoft's and Google's onto OSM
+    footprints): the surveyed height replaces it, as France's BD TOPO does (bdtopo.py)."""
+    import buildings
+    return str(at.get("height_src") or "") in buildings.ML_HEIGHT_SOURCES
 
 
 def _known(v):

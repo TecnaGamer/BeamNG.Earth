@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- **Germany, Estonia and Vienna: fewer houses should be drawn too low.** Where the map only has a machine-learned guess of a
+  building's height, the surveyed height is now used instead. The guess was typically 3 to 6 m too low, so many two-storey
+  houses were drawn as bungalows. Buildings there are built once more on your next visit. Seen in the game in one German
+  village only.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
