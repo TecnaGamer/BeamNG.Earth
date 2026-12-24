@@ -42,6 +42,23 @@ def ways(roads, decks=()):
             np.array(spec, np.float64))
 
 
+def street_tunnels(parts, ground):
+    """The stretches of the tunnels' open parts ((fid, spec, xy, z, lon): TunnelProfiles.open_parts) drawn as a street on the
+    ground, as road rows ((fid, spec, line (k, 3), lon)): a short underpass in ground that shows no cutting crosses the
+    road over it at its level, and that road's median barrier stood across it (Portici's A3, GitHub #2141). ground:
+    (xy (n, 2)) -> z."""
+    if not hasattr(fast._ef, "tunnel_street_runs"):     # (a kernel before it: as before)
+        return []
+    out = []
+    for fid, spec, xy, z, lon in parts:
+        xy, z = np.asarray(xy, np.float64)[:, :2], np.ascontiguousarray(np.asarray(z, np.float64))
+        if len(xy) < 2 or len(z) != len(xy):
+            continue
+        over = np.ascontiguousarray(np.asarray(ground(xy), np.float64).ravel())
+        out += [(fid, spec, np.column_stack((xy, z))[a:b + 1], lon) for a, b in fast._ef.tunnel_street_runs(z, over)]
+    return out
+
+
 def _margin(group):
     """m beside the road a post of this group is moved to, None for a row this check leaves alone (a utility pole and
     the lamp on it carry wires: mappedpoles and furniture place them)."""
@@ -50,9 +67,21 @@ def _margin(group):
     return DEVICE_OFF_M if str(group).startswith(DEVICES) else None
 
 
-def clear_posts(props, ways_, ground):
+def corners(walks):
+    """(points (m, 3), offsets) for the kernel of the paved corners among a tile's walks (roads.py: the junction's
+    middle, then the kerb round the corner), None without any."""
+    rings = [np.asarray(w["corner"]["fill"], np.float64)[:, :3] for w in walks or ()
+             if "corner" in w and w["corner"].get("fill") is not None]
+    rings = [r for r in rings if len(r) >= 4 and np.isfinite(r).all()]
+    if not rings:
+        return None
+    return np.ascontiguousarray(np.concatenate(rings)), np.r_[0, np.cumsum([len(r) for r in rings])].astype(np.int64)
+
+
+def clear_posts(props, ways_, ground, corners_=None):
     """props with the lamps and crossing devices inside a carriageway moved beside it (at the ground's height there:
-    ground(xy (n, 2)) -> z) or left out, a lamp's lenses and glows with it: (rows, moved, dropped)."""
+    ground(xy (n, 2)) -> z) or left out, those on a junction's paved corner (corners') moved behind its kerb, a lamp's
+    lenses and glows with it: (rows, moved, dropped)."""
     if not props or ways_ is None:
         return props, 0, 0
     at = [(i, m) for i, m in ((i, _margin(r[0])) for i, r in enumerate(props)) if m is not None]
@@ -60,6 +89,9 @@ def clear_posts(props, ways_, ground):
         return props, 0, 0
     posts = np.array([(props[i][1], props[i][2], props[i][3], m) for i, m in at], np.float64)
     x, y, verdict = fast._ef.lane_posts(posts, *ways_)
+    if corners_ is not None and hasattr(fast._ef, "corner_posts"):      # (a kernel before it: as before)
+        x, y, behind = fast._ef.corner_posts(np.column_stack((x, y, posts[:, 2:])), *corners_, *ways_)
+        verdict = np.where(behind & (verdict != 2), 1, verdict)
     hit = np.flatnonzero(verdict)
     if not len(hit):
         return props, 0, 0

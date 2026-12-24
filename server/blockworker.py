@@ -2375,18 +2375,27 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         low_parapet_decks.clear()
         guardrail_rows = []
     mark("guardrails")
+    import laneclear
+    barrier_roads = near_roads          # (with the underpasses drawn at street level: the barriers open where one crosses)
+    if guardrail_rows or any(r[1].cls in ("motorway", "trunk") for r in near_roads):
+        try:
+            barrier_roads = near_roads + laneclear.street_tunnels(
+                tunnels.open_parts(cells, (box[0] - 60, box[1] - 60, box[2] + 60, box[3] + 60)),
+                lambda xy: _ground_at(frame, elev, xy))
+        except Exception as ex:
+            log.warning("street tunnels: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
     import medianbarriers
     barrier_mesh, barrier_chunks = medianbarriers.tile(_s.md, frame, tx, ty, elev, urban, _s.widths, left_hand)
     guardrail_rows = medianbarriers.mapped_rows(guardrail_rows, barrier_chunks)
-    guardrail_rows = guardrail_rows + _median_rows(frame, near_roads, box, elev, left_hand, country, guardrail_rows,
+    guardrail_rows = guardrail_rows + _median_rows(frame, barrier_roads, box, elev, left_hand, country, guardrail_rows,
                                                    tx, ty, deck_parts, barrier_chunks)
     guardrail_rows = guardrail_rows + _drop_rows(frame, near_roads, box, elev, guardrail_rows, tx, ty, guardrail_decks)
     wide = {}                           # (the wider cells' ways, both of these want the same)
     guardrail_rows = guardrail_rows + _motesfri_rows(frame, cell_fn, near_roads, box, elev, urban, _s.widths, left_hand,
                                                      country, guardrail_rows, tx, ty, chunks, wide)
     guardrail_rows = guardrail_rows + _kantstolpe_rows(frame, near_roads, box, elev, country, guardrail_rows, tx, ty)
-    import laneclear                    # (nothing solid in a lane: every barrier here, the lamps and gates below)
-    lane_ways = laneclear.ways(near_roads, deck_parts) if laneclear.available() else None
+    # (nothing solid in a lane: every barrier here, the lamps and gates below)
+    lane_ways = laneclear.ways(barrier_roads, deck_parts) if laneclear.available() else None
     guardrail_rows, _in_lanes = laneclear.clear_barriers(guardrail_rows, lane_ways)
     guardrail_rows = guardrail_rows + _sign_rows(frame, cell_fn, near_roads, nodes, box, elev, urban, _s.widths, left_hand,
                                                  country, tx, ty, wide)
@@ -2587,7 +2596,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         props = (props or []) + radar_props
     import racedig                  # (BNE_RACEWAY_DIG: no prop, pole or wire end on a racetrack's band)
     racedig.tile_clear(frame, cells, props, wires, elev, _s.md)
-    props, _moved, _dropped = laneclear.clear_posts(props, lane_ways, rground)
+    props, _moved, _dropped = laneclear.clear_posts(props, lane_ways, rground, laneclear.corners(walks))
     P.signs = signs
     P.chunks, P.ctx, P.walks, P.box, P.origin = chunks, ctx, walks, box, (x0, y0, 0.0)
     P.custom, P.custom_entries = _custom, _entries
@@ -4119,6 +4128,12 @@ def town_signs(frame, tx, ty, out_dir, vfs_dir, faces):
         _s.towns = townsignsmod.Towns(_s.md, _s.surface)
     import roads as roadsmod
     return _s.towns.maker(frame, roadsmod.cells_of_tile(frame, tx, ty, TOWNS_MARGIN_M), out_dir, vfs_dir, faces)
+
+
+def _ground_at(frame, elev, xy):
+    """The ground's heights (frame z) at the points xy (n, 2) under elev(lat, lon)."""
+    la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], np.zeros(len(xy)))
+    return np.asarray(frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2], np.float64)
 
 
 def _median_rows(frame, near_roads, box, elev, left_hand, country, mapped, tx, ty, decks=(), custom=()):

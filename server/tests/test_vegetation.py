@@ -742,7 +742,8 @@ class CellKeyTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BNE_", "BNGE_"))}
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()), \
-                mock.patch.object(roads, "FACTS_FORMAT", 35):      # (the baseline's road facts)
+                mock.patch.object(veg, "VERSION", 35), \
+                mock.patch.object(roads, "FACTS_FORMAT", 35):      # (the baseline's tree cells and road facts)
             revisit._switches.clear()
             v = veg.Vegetation(self.md(), self.tmp.name)
             text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)

@@ -3275,8 +3275,10 @@ def taper_widths(width, tapers, lon, lat):
     all along). Deterministic from absolute positions: every tile draws a road alike."""
     if not tapers:
         return None
+    # (of tapers that overlap, a short bridge's two ends on one road, the one that changes it most each way: added up, a
+    # 10.7 m street ran down to 1.9 m at its 4 m deck, its sidewalks a metre from its middle: New Britain, GitHub #2141)
     lon, lat = np.asarray(lon, np.float64), np.asarray(lat, np.float64)
-    out, hit = np.full(lon.shape, float(width)), False
+    less, more, hit = np.zeros(lon.shape), np.zeros(lon.shape), False
     along = [t for t in tapers if len(t) > 4]   # (speed tapers: SPEED_TAPERS, along the road, quintic: in Rust)
     if along:
         import fast
@@ -3290,7 +3292,8 @@ def taper_widths(width, tapers, lon, lat):
                                                  *flat)
         if any_hit:
             hit = True
-            out = out + (np.asarray(w).reshape(lon.shape) - float(width))
+            change = np.asarray(w).reshape(lon.shape) - float(width)
+            less, more = np.minimum(change, 0.0), np.maximum(change, 0.0)
     for t in tapers:
         if len(t) > 4:
             continue
@@ -3300,8 +3303,9 @@ def taper_widths(width, tapers, lon, lat):
         if span > 0 and near.any():
             hit = True
             t = np.clip(d / span, 0.0, 1.0)
-            out += np.where(near, (target - width) * (1.0 - t * t * (3.0 - 2.0 * t)), 0.0)
-    return out if hit else None
+            change = np.where(near, (target - width) * (1.0 - t * t * (3.0 - 2.0 * t)), 0.0)
+            less, more = np.minimum(less, change), np.maximum(more, change)
+    return float(width) + less + more if hit else None
 
 
 # Lane counts through merges and splits (the user, 2026-10-31, I-95's viaduct by the Middle Branch: "the generator

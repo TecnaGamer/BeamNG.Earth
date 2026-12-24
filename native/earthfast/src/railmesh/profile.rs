@@ -252,6 +252,17 @@ pub(super) const BALLAST_TOP: f64 = 1.8; // m: half the ballast's top width (rai
 pub(super) const TOP_MIN: f64 = 1.35; // m: what the top keeps beside a street, the sleepers' ends (1.3) still on it
 pub(super) const STREET_CLEAR: f64 = 0.5; // m the foot stays off a carriageway's edge, as at a crossed road
 pub(super) const LEVEL: f64 = 1.5; // m: a street this far over or under the bed is on another level (railways.CROSSING_DZ)
+const IN_STREET: f64 = 0.35; // m: with the track's middle nearer a street's edge than this, a rail lies in the lane
+const ON_GROUND: f64 = 0.2 - 0.08 + 0.16 + 0.05; // m: the rails' top over the ground, the ballast's top 5 cm over it
+/// The rails' top beside a street whose edge is `room` m from the track's middle, `ground` the heights in the middle
+/// and at the sleepers' ends.
+pub(super) fn street_rail_top(room: f64, ground: [f64; 3]) -> f64 {
+    if room < IN_STREET {
+        ground[0]
+    } else {
+        ground[0].max(ground[1]).max(ground[2]) + ON_GROUND
+    }
+}
 pub(super) type Street = (Vec<Point>, f64);
 /// Per track vertex: the metres to the nearest street's edge on that side, 0 inside a street, infinite past `reach`.
 pub(super) fn street_room(p: &[Point], side: &[Point], streets: &[Street], reach: f64) -> Vec<f64> {
@@ -444,6 +455,11 @@ mod tests {
         assert_eq!(street_section(2.5, 0., 2.85), (1.8, 2.));
         assert_eq!(street_section(1.6, 0., 2.85), (1.6, 1.6 + 0.01));
         assert_eq!(street_section(0., 0., 2.85), (1.35, 1.35 + 0.01));
+    }
+    #[test]
+    fn a_track_along_a_street_stays_on_the_ground_unless_a_rail_lies_in_it() {
+        assert_eq!(street_rail_top(0.2, [10., 10.1, 9.9]), 10.);
+        assert!((street_rail_top(0.5, [10., 10.1, 9.9]) - 10.43).abs() < 1e-9);
     }
     #[test]
     fn a_bank_over_a_street_keeps_its_top() {

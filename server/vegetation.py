@@ -45,7 +45,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 35          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -63,7 +63,7 @@ VERSION = 35          #(the cached cells hold their groups: 14 for the regional 
                       # 33: a bus station's drive lanes cleared at the map's width, not by which station tile this
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
-                      # _leaf_typed)
+                      # _leaf_typed; 36: no tree on the asphalt between a small island's kerb and its roads, _mask_corners)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -2119,16 +2119,23 @@ def _mask_corners(road_cells, masks, chm, bounds, urban=None, widths=None, grow=
         return
     try:
         pads = roadcorners.pads(cells, urban, widths, lonlat_bounds=tuple(bounds), grow=grow)
+        noses = roadcorners.island_noses(cells, urban, widths, lonlat_bounds=tuple(bounds))
     except Exception as e:      # (the roads' masks alone; the cell not kept: the build's scope, Vegetation._load)
         log.debug("vegetation: road corners: %s: %s", type(e).__name__, e)
         revisit.fault(here=True)
         return
-    if not pads:
-        return
-    feats = mapgeom.build("roadcorners", np.array([str(i) for i in range(len(pads))]),
-                          [(mapgeom.POLYGON, [[np.c_[lo, la]]]) for la, lo in pads])
-    for m in masks:
-        _mask_polys(feats, m, chm, 0.0)
+
+    def polygons(rings):
+        return mapgeom.build("roadcorners", np.array([str(i) for i in range(len(rings))]),
+                             [(mapgeom.POLYGON, [[np.c_[lo, la]]]) for la, lo in rings])
+    for m in masks if pads else ():
+        _mask_polys(polygons(pads), m, chm, 0.0)
+    if noses:       # (between a small island's kerb and the roads round it: a palm stood there, Irvine, GitHub #2141)
+        loops, kerbs = np.zeros(masks[0].shape, bool), np.zeros(masks[0].shape, bool)
+        _mask_polys(polygons([loop for loop, _ in noses]), loops, chm, 0.0)
+        _mask_polys(polygons([kerb for _, kerb in noses]), kerbs, chm, 0.0)
+        for m in masks:
+            m |= loops & ~kerbs
 
 
 DECK_CLEAR_M = 2.0          # m past a bridge deck's edge (its sidewalks and parapets) no tree stands

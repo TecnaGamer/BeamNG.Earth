@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import furniture  # noqa: E402
 import guardrails  # noqa: E402
 import laneclear  # noqa: E402
+import roads  # noqa: E402
 
 
 def road(width=10.0, cls="residential", y=0.0, z=0.0, **k):
@@ -56,6 +57,42 @@ class LaneClearTest(unittest.TestCase):
     def test_crossing_devices_stand_beside_the_drawn_road(self):
         rows, moved, _ = laneclear.clear_posts([["rrgate_eu", 0.0, 4.0, 0.4, 90.0, 1.0, 8.25, 0.0]], self.ways(road()), slope)
         self.assertEqual((moved, rows[0][2]), (1, 6.2))
+
+    @unittest.skipUnless(hasattr(laneclear.fast._ef, "corner_posts"), "the loaded earthfast has no corner check")
+    def test_a_gate_on_a_paved_corner_goes_behind_its_kerb(self):
+        """New Britain, 41.666058,-72.775499: beside the road, but on the asphalt of the junction's rounded corner."""
+        a = np.radians(180.0 + 7.5 * np.arange(13))
+        arc = np.c_[8.0 + 8.0 * np.cos(a), 13.0 + 8.0 * np.sin(a), np.zeros(13)]      # (kerb lines y = 5 and x = 0)
+        fill = np.vstack([[-5.0, 0.0, 0.0], arc])
+        at = laneclear.corners([{"pts": arc}, {"corner": {"arc": arc, "fill": fill}}, {"corner": {"fill": None}}])
+        gate = ["rrgate", 1.5, 6.2, 0.0, 90.0, 1.0]
+        rows, moved, dropped = laneclear.clear_posts([gate], self.ways(road()), slope, at)
+        self.assertEqual((moved, dropped), (1, 0))
+        self.assertAlmostEqual(float(np.hypot(rows[0][1] - 8.0, rows[0][2] - 13.0)), 6.8, delta=0.05)
+        self.assertEqual(laneclear.clear_posts([gate], self.ways(road()), slope)[1:], (0, 0))
+        self.assertIsNone(laneclear.corners([{"pts": arc}]))
+
+    @unittest.skipUnless(hasattr(laneclear.fast._ef, "tunnel_street_runs"), "the loaded earthfast has no street runs")
+    def test_an_underpass_drawn_at_street_level_opens_the_median(self):
+        """Portici, 40.819374,14.352919: the A3's median barrier stood across the street drawn over it."""
+        import medians
+        sides = []
+        for y, way in ((-7.0, 1), (7.0, -1)):
+            spec = roads.Spec(12.0, "paved", False, "motorway", True, 2.5, 1)
+            line = np.c_[np.linspace(-400, 400, 41), np.full(41, y), np.zeros(41)]
+            sides.append((f"a{y}", spec, line[::way], 0.0))
+        street = roads.Spec(7.0, "paved", False, "residential", False, 2.5, None)
+        xy, z = np.array([[0.0, -16.0], [0.0, 0.0], [0.0, 16.0]]), np.zeros(3)
+        flat = lambda p: np.zeros(len(p))       # noqa: E731
+        under = laneclear.street_tunnels([("t", street, xy, z - 0.3, 0.0)], flat)
+        self.assertEqual([len(r[2]) for r in under], [3])
+        self.assertEqual(laneclear.street_tunnels([("t", street, xy, z - 6.0, 0.0)], flat), [])
+        box = (-128.0, -128.0, 128.0, 128.0)
+        whole, opened = (medians.modules(r, box, country="IT") for r in (sides, sides + under))
+        near = lambda m: (np.abs((m[:, 2] + m[:, 4]) / 2) < 4.0).sum()      # noqa: E731
+        self.assertGreater(near(whole), 0)
+        self.assertEqual(near(opened), 0)
+        self.assertGreater(len(opened), len(whole) / 3)
 
     def test_other_rows_and_utility_poles_stay(self):
         rows = [["bench", 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0], lamp(0.0, 1.0, group=furniture.G_POLELAMP),

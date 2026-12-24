@@ -11,6 +11,9 @@
 //! - lane_barriers: a barrier module that stands across driving lanes at its own level goes, and one that runs along
 //!   a one-way road well inside its lanes. A module along a road's edge, its median or a two-way road's centre stays.
 //!
+//! - corner_posts: a post left on the pavement a junction's rounded corner adds beside its roads (a level crossing's
+//!   gate at a junction, New Britain) moves behind the corner's kerb.
+//!
 //! A carriageway is its centre line's polyline (x, y, z) with a half width: flat at its two ends, round at its bends.
 //! Each row is judged alone, in the tile's own order: no answer depends on another row's.
 use crate::dm::Dm;
@@ -26,6 +29,8 @@ pub const MOVE_M: f64 = 6.0;
 pub const LEVEL_M: f64 = 2.5;
 /// m a moved post keeps from every carriageway other than the one it moved off
 pub const CLEAR_M: f64 = 0.25;
+/// m between a tunnel's floor and the ground within which it is a street on the ground (a tube needs 4 m and more)
+pub const STREET_M: f64 = 1.5;
 /// |cos| of the angle between a module and a road from which the module runs along it (14 degrees)
 pub const ALONG_COS: f64 = 0.97;
 /// m inside the driving lanes' edge a module along a one-way road is in them
@@ -179,6 +184,73 @@ pub fn post(ways: &[Way], p: P2, z: f64, margin: f64) -> Post {
     }
 }
 
+/// The paved ground between two roads of a junction and the rounded kerb between them: the kerb's points after the
+/// roads' crossing (roads.py's corner "fill").
+pub struct Corner<'a> {
+    pub ring: &'a [[f64; 3]],
+}
+
+impl Corner<'_> {
+    fn holds(&self, p: P2, z: f64) -> bool {
+        let r = self.ring;
+        if r.len() < 4 || (r[0][2] - z).abs() > LEVEL_M {
+            return false;
+        }
+        let mut inside = false;
+        let mut j = r.len() - 1;
+        for i in 0..r.len() {
+            if (r[i][1] > p[1]) != (r[j][1] > p[1])
+                && p[0] < (r[j][0] - r[i][0]) * (p[1] - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0] {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    }
+
+    /// The kerb's nearest point to p and how far it is.
+    fn kerb(&self, p: P2) -> (P2, f64) {
+        self.ring[1..].windows(2).map(|w| {
+            let (a, d) = (w[0], [w[1][0] - w[0][0], w[1][1] - w[0][1]]);
+            let l2 = (d[0] * d[0] + d[1] * d[1]).max(1e-12);
+            let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2).clamp(0.0, 1.0);
+            let q = [a[0] + d[0] * t, a[1] + d[1] * t];
+            (q, (q[0] - p[0]).dhypot(q[1] - p[1]))
+        }).fold((p, f64::INFINITY), |best, c| if c.1 < best.1 { c } else { best })
+    }
+}
+
+/// Where a post at p, z goes that stands on a corner's pavement: `margin` m behind its kerb, clear of every road and
+/// corner and at most MOVE_M away; None where it stays.
+pub fn corner_post(ways: &[Way], corners: &[Corner], p: P2, z: f64, margin: f64) -> Option<P2> {
+    let c = corners.iter().find(|c| c.holds(p, z))?;
+    let (q, d) = c.kerb(p);
+    if d <= IN_M || d + margin > MOVE_M {
+        return None;
+    }
+    let to = [q[0] + (q[0] - p[0]) / d * margin, q[1] + (q[1] - p[1]) / d * margin];
+    (paved_depth(ways, to, z, 0.0) <= 0.0 && !corners.iter().any(|c| c.holds(to, z))).then_some(to)
+}
+
+/// The ranges (first, last point) of a tunnel's line, `gap` m of floor under the ground per point, that lie at street
+/// level: an underpass the ground shows no cutting for is drawn as a street across the road over it. The points either
+/// side go with them, so that a run reaches as far as the street is drawn.
+pub fn street_runs(gap: &[f64]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (i, g) in gap.iter().enumerate() {
+        if g.abs() > STREET_M || g.is_nan() {
+            continue;
+        }
+        let (a, b) = (i.saturating_sub(1), (i + 1).min(gap.len() - 1));
+        match out.last_mut() {
+            Some(r) if a <= r.1 => r.1 = b,
+            _ => out.push((a, b)),
+        }
+    }
+    out.retain(|r| r.1 > r.0);
+    out
+}
+
 /// Is a module from a to b (x, y, z) in the lanes of one of ways?
 pub fn module(ways: &[Way], a: [f64; 3], b: [f64; 3]) -> bool {
     let d = [b[0] - a[0], b[1] - a[1]];
@@ -250,6 +322,44 @@ pub fn lane_posts<'py>(py: Python<'py>, posts: PyReadonlyArray2<'py, f64>, pts: 
     Ok((x.into_pyarray(py), y.into_pyarray(py), v.into_pyarray(py)))
 }
 
+/// (x, y, moved) per post (n, 4) [x, y, z, margin m] (corner_post): corners (m, 3) with corner_off (corners + 1,), the
+/// roads as lane_posts'.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn corner_posts<'py>(py: Python<'py>, posts: PyReadonlyArray2<'py, f64>, corners: PyReadonlyArray2<'py, f64>,
+                         corner_off: PyReadonlyArray1<'py, i64>, pts: PyReadonlyArray2<'py, f64>,
+                         off: PyReadonlyArray1<'py, i64>, spec: PyReadonlyArray2<'py, f64>)
+                         -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>)> {
+    let w = ways(&pts, &off, &spec)?;
+    let (posts, corners, co) = (posts.as_array(), corners.as_array(), corner_off.as_array());
+    let fits = co.windows(2).into_iter().all(|k| 0 <= k[0] && k[0] <= k[1] && k[1] as usize <= corners.nrows());
+    if posts.ncols() != 4 || corners.ncols() != 3 || !fits {
+        return Err(pyo3::exceptions::PyValueError::new_err("laneclear: the corners' arrays do not fit together"));
+    }
+    let points: Vec<[f64; 3]> = corners.rows().into_iter().map(|r| [r[0], r[1], r[2]]).collect();
+    let rings: Vec<Corner> = co.windows(2).into_iter()
+        .map(|k| Corner { ring: &points[k[0] as usize..k[1] as usize] }).collect();
+    let (mut x, mut y, mut v) = (vec![], vec![], vec![]);
+    for r in posts.rows() {
+        let to = corner_post(&w, &rings, [r[0], r[1]], r[2], r[3]);
+        let q = to.unwrap_or([r[0], r[1]]);
+        x.push(q[0]);
+        y.push(q[1]);
+        v.push(to.is_some());
+    }
+    Ok((x.into_pyarray(py), y.into_pyarray(py), v.into_pyarray(py)))
+}
+
+/// (runs, 2) of street_runs for one line: its floor and the ground at each point.
+#[pyfunction]
+pub fn tunnel_street_runs(floor: PyReadonlyArray1<f64>, ground: PyReadonlyArray1<f64>) -> PyResult<Vec<(usize, usize)>> {
+    let (f, g) = (floor.as_array(), ground.as_array());
+    if f.len() != g.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("laneclear: a floor and its ground of different lengths"));
+    }
+    Ok(street_runs(&g.iter().zip(f).map(|(g, f)| g - f).collect::<Vec<_>>()))
+}
+
 /// (n,) bool: the modules (n, 6) [x, y, z of one end, of the other] that stand in the lanes.
 #[pyfunction]
 pub fn lane_barriers<'py>(py: Python<'py>, modules: PyReadonlyArray2<'py, f64>, pts: PyReadonlyArray2<'py, f64>,
@@ -298,6 +408,30 @@ mod tests {
         let w = [Way::new(vec![[-50.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 50.0, 0.0]], 5.0, -5.0, 5.0, false)];
         let Post::Moves(q) = post(&w, [2.0, -2.0], 0.0, 0.6) else { panic!() };
         assert!((q[0].dhypot(q[1]) - 5.6).abs() < 1e-9 && q[0] > 0.0 && q[1] < 0.0);
+    }
+
+    #[test]
+    fn a_post_on_a_corners_pavement_goes_behind_its_kerb() {
+        // two streets along the axes, 4 m either side of their lines, a kerb of 6 m radius between them
+        let w = [road(0.0, 0.0, 4.0, 0.0, false),
+                 Way::new(vec![[0.0, -50.0, 0.0], [0.0, 50.0, 0.0]], 4.0, -4.0, 4.0, false)];
+        let mut ring = vec![[0.0, 0.0, 0.0]];
+        ring.extend((0..=12).map(|k| {
+            let a = (180.0 + 7.5 * k as f64).to_radians();
+            [10.0 + 6.0 * a.dcos(), 10.0 + 6.0 * a.dsin(), 0.0]
+        }));
+        let c = [Corner { ring: &ring }];
+        let q = corner_post(&w, &c, [4.6, 4.6], 0.0, 1.2).unwrap();
+        assert!(((q[0] - 10.0).dhypot(q[1] - 10.0) - 4.8).abs() < 0.02, "{q:?}");
+        assert_eq!(corner_post(&w, &c, [7.0, 7.0], 0.0, 1.2), None);     // (behind the kerb already)
+        assert_eq!(corner_post(&w, &c, [4.6, 4.6], 6.0, 1.2), None);     // (on a bridge over it)
+    }
+
+    #[test]
+    fn a_tunnel_at_street_level_is_a_street_there() {
+        assert_eq!(street_runs(&[0.2, 0.0, -0.3, 0.1]), [(0, 3)]);
+        assert_eq!(street_runs(&[0.0, 0.5, 3.0, 6.0, 6.0, 3.0, 0.5]), [(0, 2), (5, 6)]);
+        assert!(street_runs(&[5.0, 6.0, f64::NAN]).is_empty() && street_runs(&[]).is_empty());
     }
 
     #[test]

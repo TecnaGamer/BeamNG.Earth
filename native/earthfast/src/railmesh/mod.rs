@@ -293,9 +293,12 @@ impl<'p> Tile<'p> {
         }
         Ok(self.obstacles.as_ref().unwrap().clone())
     }
-    /// Per point of a ground track: whether its sleepers reach into a street on its own level.
-    fn in_street(&self, p: &[Point], u: &[Point], top: &[f64]) -> PyResult<Vec<bool>> {
-        let mut inside = vec![false; p.len()];
+    /// Per point of a ground track whose sleepers reach into a street on its own level: the height its rails' top gets
+    /// there. In a street a rail lies in: the ground, as at a level crossing. In one it only runs along: with the ballast
+    /// and the sleepers still on the ground beside the street (flush, they and a rail were under the verge).
+    fn in_street(&self, p: &[Point], u: &[Point], top: &[f64]) -> PyResult<Vec<Option<f64>>> {
+        let py = self.rw.py();
+        let mut least = vec![f64::INFINITY; p.len()];
         for sg in [1., -1.] {
             let side: Vec<_> = u.iter().map(|u| *u * sg).collect();
             let room = profile::street_room(p, &side, &self.streets, 6.5);
@@ -309,14 +312,28 @@ impl<'p> Tile<'p> {
                 .iter()
                 .map(|&i| p[i] + side[i] * (room[i] + 0.3))
                 .collect();
-            for (i, z) in near
-                .into_iter()
-                .zip(heights(self.rw.py(), &self.ground, &pts)?)
-            {
-                inside[i] |= (top[i] - 0.3 - z).abs() < profile::LEVEL;
+            for (i, z) in near.into_iter().zip(heights(py, &self.ground, &pts)?) {
+                if (top[i] - 0.3 - z).abs() < profile::LEVEL {
+                    least[i] = least[i].min(room[i]);
+                }
             }
         }
-        Ok(inside)
+        let mut out = vec![None; p.len()];
+        let low: Vec<_> = (0..p.len()).filter(|&i| least[i].is_finite()).collect();
+        if low.is_empty() {
+            return Ok(out);
+        }
+        let pts: Vec<_> = low
+            .iter()
+            .flat_map(|&i| [0., 1.3, -1.3].map(|x| p[i] + u[i] * x))
+            .collect();
+        for (i, z) in low
+            .into_iter()
+            .zip(heights(py, &self.ground, &pts)?.chunks(3))
+        {
+            out[i] = Some(profile::street_rail_top(least[i], [z[0], z[1], z[2]]));
+        }
+        Ok(out)
     }
     fn draw(&mut self, n: usize, mut sw: Vec<bool>, gone: bool) -> PyResult<()> {
         let py = self.rw.py();
@@ -366,20 +383,31 @@ impl<'p> Tile<'p> {
                     "crossing mask length differs from rail",
                 ));
             }
-            // (where the sleepers would lie in a street the track runs beside, it lies as low as in one it crosses:
-            // the rails' top at the ground, not 0.6 m over the street's edge)
-            let mut low = blk.clone();
-            if class != "tram" {
-                for (l, i) in low.iter_mut().zip(self.in_street(&p, &u, &top)?) {
-                    *l |= i;
-                }
-            }
+            // (where the sleepers would lie in a street the track runs beside, it lies lower there too, not 0.6 m over
+            // the street's edge)
+            let beside = if class == "tram" {
+                vec![None; p.len()]
+            } else {
+                self.in_street(&p, &u, &top)?
+            };
+            let low: Vec<_> = blk
+                .iter()
+                .zip(&beside)
+                .map(|(b, z)| *b || z.is_some())
+                .collect();
             if low.contains(&true) {
                 let q = xy.get_item(low.clone().into_pyarray(py))?;
                 let z = self.ground.call1((q,))?;
-                let z = py
+                let mut z: Vec<f64> = py
                     .import("numpy")?
-                    .call_method1("asarray", (z, "float64"))?;
+                    .call_method1("asarray", (z, "float64"))?
+                    .extract()?;
+                for (z, i) in z.iter_mut().zip((0..p.len()).filter(|&i| low[i])) {
+                    if let (false, Some(b)) = (blk[i], beside[i]) {
+                        *z = b;
+                    }
+                }
+                let z = z.into_pyarray(py);
                 zb = self.rw.call_method1(
                     "_flush",
                     (s.clone().into_pyarray(py), &zb, low.into_pyarray(py), z),
