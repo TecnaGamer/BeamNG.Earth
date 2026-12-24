@@ -7643,6 +7643,10 @@ def simplify(pts, tol=None, ztol=None):
         tol = roadsmooth.SIMPLIFY_M if roadsmooth.ON else SIMPLIFY_M
     if len(pts) < 3:
         return pts
+    import fast
+    kernel = getattr(fast._ef, "line_thin_xy", None)
+    if kernel is not None and type(pts) is np.ndarray and pts.ndim == 2 and pts.dtype == np.float64:
+        return pts[kernel(pts, float(tol), None if ztol is None else float(ztol))]      # (the loop below in Rust)
     keep = np.zeros(len(pts), bool)
     keep[0] = keep[-1] = True
     stack = [(0, len(pts) - 1)]

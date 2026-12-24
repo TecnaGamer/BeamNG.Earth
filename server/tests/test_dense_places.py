@@ -12,6 +12,8 @@ import geodesy
 import mapgeom
 import picnic
 import roadmesh
+import roads
+import sidewalks
 
 
 def without(name):
@@ -92,6 +94,29 @@ class FrontageTest(unittest.TestCase):
                 self.assertEqual((a.dtype, a.shape, a.tobytes()), (b.dtype, b.shape, b.tobytes()))
             grown += len(got[0]) - len(P)
         self.assertGreater(grown, 1000)
+
+
+class ThinTest(unittest.TestCase):
+    def test_the_same_points_stay(self):
+        rng, dropped = np.random.default_rng(6), 0
+        for n in range(4000):
+            k, cols = int(rng.integers(2, 60)), int(rng.integers(2, 5))
+            p = np.cumsum(rng.normal(0, rng.choice([.02, .3, 3.]), (k, cols)) + rng.normal(0, 1, cols), axis=0)
+            if n % 5 == 0:
+                p[-1] = p[0]
+            if n % 7 == 0:
+                p = np.round(p)
+            tol, ztol = float(rng.choice([.02, .1, .5])), [None, .05, .3][n % 3]
+            got = sidewalks.simplify(p, tol), roads.simplify(p, tol, ztol)
+            with without("line_thin"):
+                want = sidewalks.simplify(p, tol)
+            np.testing.assert_array_equal(got[0], want)
+            self.assertEqual(got[0].dtype, want.dtype)
+            with without("line_thin_xy"):
+                want = roads.simplify(p, tol, ztol)
+            self.assertEqual((got[1].shape, got[1].tobytes()), (want.shape, want.tobytes()))
+            dropped += k - len(want)
+        self.assertGreater(dropped, 1000)
 
 
 if __name__ == "__main__":
