@@ -6770,6 +6770,11 @@ def offset_polyline(pts, d):
 
 def _seg_dist(p, a, b):
     """Distance from points p (N, 2) to segments a-b (M, 2): (N, M)."""
+    import fast
+    kernel = getattr(fast._ef, "seg_dists", None)
+    if kernel is not None and p.dtype == a.dtype == b.dtype == np.float64 and p.ndim == a.ndim == 2 \
+            and p.shape[1] == a.shape[1] == 2 and a.shape == b.shape:
+        return kernel(p, a, b)          # (the numpy below in one call, linethin.rs)
     ab = b - a
     L2 = np.maximum(np.sum(ab * ab, axis=1), 1e-12)
     ap = p[:, None, :] - a[None, :, :]

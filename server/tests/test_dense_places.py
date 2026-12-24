@@ -119,5 +119,18 @@ class ThinTest(unittest.TestCase):
         self.assertGreater(dropped, 1000)
 
 
+class SegDistTest(unittest.TestCase):
+    def test_the_same_distances(self):
+        rng = np.random.default_rng(7)
+        for _ in range(2000):
+            p, a, b = (rng.normal(0, 40, (int(n), 2)) for n in (rng.integers(0, 6), *[rng.integers(0, 40)] * 2))
+            if len(a) > 2:
+                b[1] = a[1]
+            got = roads._seg_dist(p, a, b)
+            with without("seg_dists"):
+                want = roads._seg_dist(p, a, b)
+            self.assertEqual((got.dtype, got.shape, got.tobytes()), (want.dtype, want.shape, want.tobytes()))
+
+
 if __name__ == "__main__":
     unittest.main()

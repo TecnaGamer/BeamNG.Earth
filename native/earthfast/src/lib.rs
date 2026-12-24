@@ -7963,6 +7963,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(frontrefine::frontage_refine, m)?)?;
     m.add_function(wrap_pyfunction!(linethin::line_thin, m)?)?;
     m.add_function(wrap_pyfunction!(linethin::line_thin_xy, m)?)?;
+    m.add_function(wrap_pyfunction!(linethin::seg_dists, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_area_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_weld, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_outline, m)?)?;
