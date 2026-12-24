@@ -7,6 +7,8 @@ from unittest import mock
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import buildings
+import dnp
 import fast
 import geodesy
 import mapgeom
@@ -130,6 +132,21 @@ class SegDistTest(unittest.TestCase):
             with without("seg_dists"):
                 want = roads._seg_dist(p, a, b)
             self.assertEqual((got.dtype, got.shape, got.tobytes()), (want.dtype, want.shape, want.tobytes()))
+
+
+class AreaTest(unittest.TestCase):
+    def test_the_same_area(self):
+        def reference(p):
+            x, y = p[:, 0], p[:, 1]
+            return float(dnp.dot(x, np.concatenate((y[1:], y[:1]))) - dnp.dot(np.concatenate((x[1:], x[:1])), y))
+        rng = np.random.default_rng(3)
+        self.assertIsNotNone(buildings._ring_area2)
+        for k in range(3000):
+            p = rng.normal(0, 10.0 ** rng.integers(-3, 6), (int(rng.integers(1, 12 if k % 3 else 400)), 2 + k % 2))
+            for q in (p, p[::-1], np.asfortranarray(p), p[::2]):
+                self.assertEqual(np.float64(buildings._area2(q)).tobytes(), np.float64(reference(q)).tobytes())
+        self.assertEqual(buildings._area2(np.array([[0, 0], [2, 0], [2, 2], [0, 2]])), 8.0)
+        self.assertEqual(buildings._area2(np.empty((0, 2))), 0.0)
 
 
 if __name__ == "__main__":

@@ -828,8 +828,15 @@ def _hash01(*vals):
 
 # ------------------------------------------------------------------------------------------- polygons
 
+_ring_area2 = getattr(fast._ef, "ring_area2", None)
+_F64D = np.dtype(np.float64)
+
+
 def _area2(p):
-    """Twice the signed area of the ring p (n, 2), counter-clockwise positive."""
+    """Twice the signed area of the ring p (n, 2), counter-clockwise positive (earthfast.ring_area2: the numpy below in
+    one call, ~150k calls a drive's far buildings)."""
+    if _ring_area2 is not None and type(p) is np.ndarray and p.dtype is _F64D and p.ndim == 2:
+        return _ring_area2(p)
     x, y = p[:, 0], p[:, 1]
     # np.roll(v, -1) by hand: the same arrays without roll's axis handling (~28k calls a 9-tile set)
     return float(dnp.dot(x, np.concatenate((y[1:], y[:1]))) - dnp.dot(np.concatenate((x[1:], x[:1])), y))
