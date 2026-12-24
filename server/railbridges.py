@@ -71,13 +71,22 @@ def width_of(link):
 def deck_height(frame, elev, st, link):
     """The deck's walking surface (frame z): the highest rail head at the link's crossings plus CLEAR_M and the slab."""
     path = np.asarray(link.xy, float)
+    if len(path) < 2 or not np.isfinite(path).all():
+        return float("nan")
     s = _arc(path)
     pts = []
     for _k, arc in link.crosses:
         pts.append([dnp.interp(arc, s, path[:, 0]), dnp.interp(arc, s, path[:, 1])])
     if not pts:
         pts = [path[len(path) // 2]]
-    return float(bm.ground(frame, elev, np.asarray(pts)).max()) + RAIL_TOP_M + CLEAR_M + DECK_D
+    gs = np.asarray(bm.ground(frame, elev, np.asarray(pts)), np.float64)
+    fin = gs[np.isfinite(gs)]
+    if not len(fin):
+        gs2 = np.asarray(bm.ground(frame, elev, path), np.float64)
+        fin = gs2[np.isfinite(gs2)]
+    if not len(fin):
+        return float("nan")
+    return float(fin.max()) + RAIL_TOP_M + CLEAR_M + DECK_D
 
 
 def _strip(mesh, line, z, w, depth, mat_top, mat_side, mat_under=None):
@@ -135,10 +144,23 @@ def _stair(mesh, frame, elev, top_xy, dirs, z_top, w, collide=False, z_end=None,
     fill_to: the boxes go down to it (a pit's stair is solid to the floor), else to 0.3 m under the lower of the tread and
     the ground. Returns the flight's path or None."""
     pts = np.asarray(dirs, float)
+    if len(pts) < 2 or not np.isfinite(pts).all() or not math.isfinite(float(z_top)):
+        return None
+    if _arc(pts)[-1] < 1e-6:
+        return None
     g_end = float(bm.ground(frame, elev, pts[-1:])[0]) if z_end is None else float(z_end)
+    if not math.isfinite(g_end):
+        if z_end is None:
+            gs = np.asarray(bm.ground(frame, elev, pts), np.float64)
+            fin = gs[np.isfinite(gs)]
+            if not len(fin):
+                return None
+            g_end = float(fin[-1])
+        else:
+            return None
     for _ in range(3):
         H = abs(z_top - g_end)
-        if H < STAIR_MIN_H_M:
+        if not math.isfinite(H) or H < STAIR_MIN_H_M:
             return None
         n = min(STAIR_MAX, int(math.ceil(H / RISE_M)))
         need = n * RUN_M
@@ -151,14 +173,20 @@ def _stair(mesh, frame, elev, top_xy, dirs, z_top, w, collide=False, z_end=None,
                 if z_end is not None:
                     break
                 g_new = float(bm.ground(frame, elev, pts[-1:])[0])
+                if not math.isfinite(g_new):
+                    break
                 if abs(g_new - g_end) < 0.1:
                     break
                 g_end = g_new
                 continue
         break
     rise = g_end - z_top
+    if not math.isfinite(rise) or abs(rise) < STAIR_MIN_H_M:
+        return None
     n = min(STAIR_MAX, int(math.ceil(abs(rise) / RISE_M)))
     s = _arc(pts)
+    if n < 1 or s[-1] < 1e-6:
+        return None
     tread = s[-1] / n
     line = resample(pts, tread / 2.0)
     sl = _arc(line)
@@ -175,8 +203,13 @@ def _stair(mesh, frame, elev, top_xy, dirs, z_top, w, collide=False, z_end=None,
         u = d / dl
         nn = np.array([-u[1], u[0]])
         rect = np.array([pa - nn * w / 2, pb - nn * w / 2, pb + nn * w / 2, pa + nn * w / 2])
-        zg = float(bm.ground(frame, elev, pm[None])[0])
-        z0 = (min(zg, za) - 0.3) if fill_to is None else min(fill_to, za - 0.3)
+        if fill_to is None:
+            zgs = np.asarray(bm.ground(frame, elev, rect), np.float64)
+            zfin = zgs[np.isfinite(zgs)]
+            zg = float(zfin.min()) if len(zfin) else za
+            z0 = min(zg, za) - 0.3
+        else:
+            z0 = min(fill_to, za - 0.3)
         bm.walls(mesh, CONCRETE[0], CONCRETE[1], rect, z0, za)
         bm.top_face(mesh, CONCRETE[0], CONCRETE[1], rect, za)
     return pts
@@ -213,7 +246,13 @@ def _piers(mesh, frame, elev, st, path, z_deck, w, s_from, s_to):
         hw, hl = (w * 0.45), PIER_W_M / 2.0
         rect = np.array([p - nn * hw - u * hl, p + nn * hw - u * hl, p + nn * hw + u * hl, p - nn * hw + u * hl])
         rect = rect[::-1] if bm._signed(rect) < 0 else rect
-        zg = float(bm.ground(frame, elev, p[None])[0])
+        zgs = np.asarray(bm.ground(frame, elev, rect), np.float64)
+        zfin = zgs[np.isfinite(zgs)]
+        if not len(zfin):
+            continue
+        zg = float(zfin.min())
+        if zg - 0.5 >= z_deck - DECK_D:
+            continue
         bm.walls(mesh, CONCRETE[0], CONCRETE[1], rect, zg - 0.5, z_deck - DECK_D)
         bm.top_face(mesh, CONCRETE[0], CONCRETE[1], rect, z_deck - DECK_D, up=False)
 
@@ -243,10 +282,15 @@ def _end_flights(link, path):
 
 def add(mesh, frame, elev, st, link, collide=False):
     """The footbridge link (kind "over") into mesh: deck, handrails (not in the collider), piers and the flights."""
-    path = resample(link.xy)
-    if len(path) < 2:
+    raw_xy = np.asarray(link.xy, float)
+    if len(raw_xy) < 2 or not np.isfinite(raw_xy).all():
+        return
+    path = resample(raw_xy)
+    if len(path) < 2 or not np.isfinite(path).all():
         return
     z = deck_height(frame, elev, st, link)
+    if not math.isfinite(z):
+        return
     w = width_of(link)
     _strip(mesh, path, z, w, DECK_D, CONCRETE, KERB)
     if not collide:
@@ -260,5 +304,12 @@ def add(mesh, frame, elev, st, link, collide=False):
         got = _stair(mesh, frame, elev, pts[0], pts, z, w, collide)
         if got is not None and not collide:
             tread_line = resample(got, 1.0)
-            zz = z - (z - float(bm.ground(frame, elev, got[-1:])[0])) * _arc(tread_line) / max(1e-6, _arc(tread_line)[-1])
+            g_end = float(bm.ground(frame, elev, got[-1:])[0])
+            if not math.isfinite(g_end):
+                gs = np.asarray(bm.ground(frame, elev, got), np.float64)
+                fin = gs[np.isfinite(gs)]
+                if not len(fin):
+                    continue
+                g_end = float(fin[-1])
+            zz = z - (z - g_end) * _arc(tread_line) / max(1e-6, _arc(tread_line)[-1])
             _rail(mesh, tread_line, zz, w)
