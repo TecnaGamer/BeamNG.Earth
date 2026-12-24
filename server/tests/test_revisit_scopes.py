@@ -409,6 +409,29 @@ class ShortCellMemoTest(unittest.TestCase):
             self.specs(f, made)
             self.assertEqual(len(made), 2, "specs of before the join handed back")
 
+    def test_a_fallback_copys_short_values_stay_off_the_original(self):
+        # (a layer on the lidar rule has a short side and, by design, no mark: nothing would age the copy's value there)
+        import roads
+        import roadsys
+        f = self.layer()
+        roads._short_put(f.__dict__, "_lane_flow", ["rule"], "lidar-rule")
+
+        def cell(_key):
+            revisit.fault(lidar=True, here=True)
+            return f
+        with revisit.scope():
+            copy = roadsys._road_layer(cell, "k", {})
+            self.assertIsNot(copy, f)
+            self.assertEqual(roads._short_get(copy.__dict__, "_lane_flow"), ["rule"])
+            roads._mark(copy.__dict__)
+            made = []
+            self.specs(copy, made)
+            self.specs(copy, made)
+        self.assertEqual(len(made), 1)
+        self.assertFalse(roads._marked(f.__dict__))
+        self.assertTrue(self.specs(f, made, fault=False)[1].complete, "the original handed out its copy's short specs")
+        self.assertEqual(len(made), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

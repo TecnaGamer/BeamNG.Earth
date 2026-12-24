@@ -383,7 +383,9 @@ class ShortSideLiterals(unittest.TestCase):
                            # reader / writer of its own entry, none a second path to a clean publish)
                            ("roads.py", "_short_rows_entry"), ("roads.py", "_short_rows_get"),
                            ("roads.py", "_raw_memo"), ("roads.py", "_structure_pair"), ("roads.py", "_level_twin"),
-                           ("roadsys.py", "_rails_in"), ("speedsigns.py", "_cell_rows")},
+                           ("roadsys.py", "_rails_in"), ("speedsigns.py", "_cell_rows"),
+                           # (one lets short values go, one gives a layer's copy a short side of its own)
+                           ("roads.py", "_short_drop"), ("roadsys.py", "_road_layer")},
                "_raw_level_ranges": {("roadlanes.py", "invalidate")},
                "_rule_level_ranges": {("roadlanes.py", "invalidate")},
                "_level_ranges": {("roadlanes.py", "invalidate")}}

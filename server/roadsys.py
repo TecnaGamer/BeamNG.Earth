@@ -169,6 +169,10 @@ def _road_layer(cell_fn, key, snapshot):
             # (tq557 D3-3: a fallback copy carries no join evidence nor lane-section context: never an archive hit)
             feats.__dict__.pop("_bnge_joinev", None)
             feats.__dict__.pop("_bnge_ctx", None)
+            # (its own short side: what is made short on the copy marks the copy alone, and in a shared one the original,
+            # unmarked, would hand it out past STAND_IN_S)
+            if feats.__dict__.get("_faulty") is not None:
+                feats.__dict__["_faulty"] = dict(feats.__dict__["_faulty"])
             feats._bnge_fallback = time.monotonic()
         snapshot[key] = feats
     feats = snapshot[key]
