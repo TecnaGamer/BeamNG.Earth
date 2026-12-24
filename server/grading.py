@@ -7693,20 +7693,33 @@ class _Planner:
             for n in np.flatnonzero(wet & (top > ground[starts[:-1]] + MOUTH_WALL_M)):
                 own[n], face[starts[n]] = ground[starts[n]], top[n]
         at = {p[3]: n for n, p in enumerate(portals)}       # (an end of a part -> its portal: ends come in pairs)
-        z, zs = fast._ef.tunnel_mouth_ramps(
-            np.ascontiguousarray(xy.reshape(-1)), np.concatenate([MOUTH_STEP_M * np.arange(len(w)) for w in ways]),
-            face, starts, np.array([[p[1], p[1] + MOUTH_STEEPER, 0.0 if w else MOUTH_BESIDE_M]
-                                    for p, w in zip(portals, wet)], np.float64).reshape(-1),
-            np.array([at.get(p[3] ^ 1, -1) for p in portals], np.int64),
-            np.array([dnp.hypot(*np.diff(tubes[p[0]][2], axis=0).T).sum() for p in portals], np.float64), lxy, lst,
-            [float(v) for v in MOUTH_RULES], own)
-        z, zs = np.asarray(z, np.float64), np.asarray(zs, np.int64)
+        long = [dnp.hypot(*np.diff(tubes[p[0]][2], axis=0).T).sum() for p in portals]
+
+        def ramps(ns):
+            """{portal: its line} of the portals ns, with one another alone."""
+            if not ns:
+                return {}
+            here = {n: q for q, n in enumerate(ns)}
+            z, zs = fast._ef.tunnel_mouth_ramps(
+                np.ascontiguousarray(np.concatenate([ways[n] for n in ns]).reshape(-1)),
+                np.concatenate([MOUTH_STEP_M * np.arange(len(ways[n])) for n in ns]),
+                np.concatenate([face[starts[n]:starts[n + 1]] for n in ns]),
+                np.r_[0, np.cumsum([len(ways[n]) for n in ns])].astype(np.int64),
+                np.array([[portals[n][1], portals[n][1] + MOUTH_STEEPER, 0.0 if wet[n] else MOUTH_BESIDE_M]
+                          for n in ns], np.float64).reshape(-1),
+                np.array([here.get(at.get(portals[n][3] ^ 1, -1), -1) for n in ns], np.int64),
+                np.array([long[n] for n in ns], np.float64), lxy, lst, [float(v) for v in MOUTH_RULES], own[ns])
+            z, zs = np.asarray(z, np.float64), np.asarray(zs, np.int64)
+            return {n: z[zs[q]:zs[q + 1]] for n, q in here.items() if zs[q + 1] > zs[q]}
+
+        # (an underwater tunnel's among themselves, as its floor's portals are read: a dry tunnel's portal beside them
+        # that keeps its height held their road up in one of two cells, 5 m over the Harbor Tunnel's north entrances)
+        got = {n: h for n, h in ramps(list(range(len(portals)))).items() if not wet[n]}
+        if not roadsmod.UNDERWATER_BOX:
+            got.update(ramps([n for n, w in enumerate(wet) if w]))
         out = []
-        for n, w in enumerate(wet):
-            m = int(zs[n + 1] - zs[n])
-            if not m or w and roadsmod.UNDERWATER_BOX:
-                continue
-            h = z[zs[n]:zs[n + 1]]
+        for n, h in sorted(got.items()):
+            m, w = len(h), wet[n]
             out.append((ways[n][:m], h, np.minimum(h - ground[starts[n]:starts[n] + m], 0.0), bool(w)))
         return out
 

@@ -1750,6 +1750,36 @@ def types_none():
     return types.SimpleNamespace(parts=lambda cells, box: [], heights={}, subsea=frozenset(), mouths={})
 
 
+class WetPortalLines(unittest.TestCase):
+    """The road before an underwater tunnel's portal comes down to its floor (standard roads), whatever a dry tunnel
+    beside it does: Baltimore's Harbor Tunnel had a 5 m wall before its north entrances (measured offline)."""
+
+    def lines_(self, wet):
+        from test_roads import FRAME, features, LON, LAT, M_LON, M_LAT
+        # (two tunnels 9 m apart from x = 0 on, a road to each; the hill over the second one's mouth is no smeared
+        # hillside, 30 m: its road keeps its height)
+        f = features([[(0.0, y), (200.0, y)] for y in (0.0, 9.0)] + [[(-300.0, y), (0.0, y)] for y in (0.0, 9.0)],
+                     ["motorway"] * 4, flags=[(0, "is_tunnel"), (1, "is_tunnel")])
+
+        def elev(la, lo):
+            e, n = (np.asarray(lo) - LON) * M_LON, (np.asarray(la) - LAT) * M_LAT
+            return np.where(e > -8.0, np.where(n > 4.5, 30.0, 8.0), 0.0)
+        md = types.SimpleNamespace(cell=lambda key, layers=(), kind=None: types.SimpleNamespace(layers={"roads": f}))
+        g = grading._Planner(FRAME, md, elev)
+        ids = {str(f.ids[0])} if wet else set()
+        store = types.SimpleNamespace(drowned=lambda k, ring: k[0] in ids)
+        with mock.patch.object(roads, "UNDERWATER_BOX", False), \
+                mock.patch.object(type(g), "_tunnel_chains", lambda *_: types.SimpleNamespace(store_at=lambda la, lo: store)):
+            return [(a[0][0], a[1][0], a[3]) for a in g._mouth_ramps(roads.mapcells.cell_of(LAT, LON))]
+
+    def test_a_dry_tunnel_beside_it_holds_no_wet_one_up(self):
+        got = [q for q in self.lines_(True) if abs(q[0][0]) < 1.0]
+        self.assertEqual([(round(float(q[0][1])), q[2]) for q in got], [(0, True)])
+        self.assertLess(got[0][1], 1.0, "the road's height, not the hill's 8 m")
+        self.assertEqual([q for q in self.lines_(False) if abs(q[0][0]) < 1.0], [], "(two dry ones: one surface)")
+
+
+
 class NoRecordTunnels(unittest.TestCase):
     """(tq259 round 14, THE CUT, after Codex r259k-roadfix) The record-built tunnel is REMOVED from the server, not
     switched off: no server code asks the kernel for a tunnel record or reads one, every tunnel is TunnelProfiles' own
