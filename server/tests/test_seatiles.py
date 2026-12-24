@@ -96,6 +96,25 @@ class PlanTest(unittest.TestCase):
                                                             low_roads_xy=np.zeros((0, 2)))),
                          sorted(t.key for t in before), "no low road: as before")
 
+    def test_a_tunnel_under_low_land_keeps_the_sea_off_it(self):
+        # (Fort McHenry's bores 200 m from the shore, the road 4 m under the sea's level beneath dry land: a sea tile
+        # lay over them, and the truck's engine flooded in the tube)
+        f = geodesy.EnuFrame(40.7, -74.0)
+        lon = lambda x: -74.0 + x / (111320.0 * math.cos(math.radians(40.7)))   # noqa: E731
+        sea_east = lambda la, lo, s=64.0: np.asarray(lo) > lon(300.0)            # noqa: E731
+        pts = np.c_[np.arange(-40.0, 41.0, 8.0), np.zeros(11)]
+        land = lambda la, lo: np.full(np.shape(la), 4.0)                         # noqa: E731
+        ask = lambda raw, bore: seatiles.low_points(f, 0.0, 0.0, pts, land, sea_east, np.full(11, raw),   # noqa: E731
+                                                    tunnel=np.full(11, bore))
+        self.assertEqual(len(ask(4.0, False)), 0, "a street up there is dry")
+        self.assertEqual(len(ask(30.0, True)), 0, "a tunnel through a hill over the sea")
+        low = ask(4.0, True)
+        self.assertEqual(len(low), 5 * 11)                          # (and beside it: its line lies along a tile's edge)
+        ground = lambda la, lo, s: np.where(np.asarray(lo) > lon(300.0), -10.0, 4.0)     # noqa: E731
+        over = lambda tiles: [t for t in tiles for x, y in pts if abs(x - t.x) <= t.size / 2 and abs(y - t.y) <= t.size / 2]   # noqa: E731,E501
+        self.assertTrue(over(seatiles.plan(f, 0.0, 0.0, sea_east, ground_at=ground)), "a tile over it before")
+        self.assertFalse(over(seatiles.plan(f, 0.0, 0.0, sea_east, ground_at=ground, low_roads_xy=low)))
+
     def test_low_roads_leave_out_the_dry_far_and_shore(self):
         f = geodesy.EnuFrame(40.7, -74.0)
         lon = lambda x: -74.0 + x / (111320.0 * math.cos(math.radians(40.7)))   # noqa: E731

@@ -3176,7 +3176,7 @@ LOW_CAP_M = 7.0            # m a low arch's stone top runs back from its portal 
 # another tube, or a lane in the open that is part of a mapped tunnel, whose floor there is within JOIN_LEVEL_M of its
 # own; the cut's edge in steps of JOIN_PIECE_M; a lane in the open is kept clear this high.
 JOIN_MARGIN_M, JOIN_LEVEL_M, JOIN_PIECE_M, JOIN_OPEN_H = 0.15, 1.0, 0.3, 4.5
-TUNNEL_OVERLAP = 0.25      # m a tube piece reaches past a tile edge
+TUNNEL_OVERLAP = 0.4       # m a tube piece reaches past a tile edge (0.25: a hairline on the outside of a bend there)
 TUNNEL_LIGHT = "bne_tunnel_light"   # the lamps' emissive material (levels/beamng_earth/art/shapes/beamngEarth)
 TUNNEL_LAMP_EVERY = 6.0    # m between the lamp fixtures along each wall ...
 TUNNEL_LAMP_L = 1.2        # ... each this long, ...
@@ -3362,7 +3362,8 @@ def tunnel(chunks, origin, walls=()):
         sec = _tunnel_section(hw, th, low, box=low and not stone and portals.ON)    # (a major road's low tube: a box)
         upright = _tube_upright(th, c.get("concrete"))
         closed += [(len(rooms), e, mat) for e, on in enumerate(c.get("tube_end") or ()) if on]
-        rooms.append((np.c_[mid, z] - np.asarray(origin, np.float64), hw, th, upright, not c.get("uw_cover")))
+        rooms.append((np.c_[mid, z] - np.asarray(origin, np.float64), hw, th, upright, not c.get("uw_cover"), sec,
+                      c.get("edge_past") or (0.0, 0.0)))
         if c.get("row"):
             # (a kerb TUBE_KERB_M high along each wall. t1g, BNE_ROADSYS=surface: the one tube round a row of underwater bores, roads.bore_rows: its shoulders
             # at the floors' mean stood 1-5 cm off the outer bores' floors where they ease to their portals, a lip all
@@ -3492,13 +3493,18 @@ def tunnel(chunks, origin, walls=()):
                 nv = _arch_cap(P, T, UV, M, nv, mid, u, z, at, k, float(np.max(o[:, 0])), float(o[:, 1].max()), th, origin,
                                LOW_CAP_M if cap_m is None else min(LOW_CAP_M, float(cap_m)), 2 if stone else 0)
     owner += [len(rooms) - 1] * (len(T) - len(owner))
-    lanes = [(np.asarray(c["n"], np.float64)[:, :3] - np.asarray(origin, np.float64), c["w"] / 2, JOIN_OPEN_H, JOIN_OPEN_H)
+    # (no section: nothing over a lane in the open; one point: a floor in another road's tube)
+    sky, shared = np.zeros((0, 2)), np.zeros((1, 2))
+    lanes = [(np.asarray(c["n"], np.float64)[:, :3] - np.asarray(origin, np.float64), c["w"] / 2, JOIN_OPEN_H, JOIN_OPEN_H,
+              sky if c.get("open_lane") else shared, c.get("edge_past") or (0.0, 0.0))
              for c in chunks if c.get("open_lane") or (c.get("no_tube") and not c.get("uw_cover"))]
     # (and the tunnels just past the tile's edge, roads._tunnel_next)
-    for line, w, h, concrete in (q for c in tc for q in c.get("tunnel_next", ())):
+    for line, w, h, concrete, past in (q for c in tc for q in c.get("tunnel_next", ())):
         n = np.asarray(line, np.float64)[:, :3] - np.asarray(origin, np.float64)
-        lanes.append((n, w / 2, JOIN_OPEN_H, JOIN_OPEN_H) if h is None else
-                     (n, w / 2 + TUNNEL_SHOULDER, h, _tube_upright(h, concrete)))
+        low = bool(h) and h < TUNNEL_H - 0.05
+        lanes.append((n, w / 2, JOIN_OPEN_H, JOIN_OPEN_H, sky if h is None else shared, past) if not h else
+                     (n, w / 2 + TUNNEL_SHOULDER, h, _tube_upright(h, concrete),
+                      _tunnel_section(w / 2 + TUNNEL_SHOULDER, h, low, box=low and bool(concrete) and portals.ON), past))
     allm = [TUNNEL_SIDE, TUNNEL_LIGHT, TUNNEL_STONE, TUNNEL_STONE_IN, TUNNEL_SOIL, TUNNEL_INNER, WALL_SCREE,
             PORTAL_COLLAR]
     Tall = np.concatenate(T)
@@ -3518,7 +3524,7 @@ def _open_joins(P, T, UV, M, owner, rooms, lanes):
     """tunnel()'s mesh with its tubes open to each other where they meet at one level: each tube's walls ran on straight
     across the lanes of the one branching off it (Tromso's roundabouts in the mountain; Oslo's Operatunnelen, GitHub
     #1213). owner: per triangle its tube in rooms ([(floor line (k, 3), half width, height,
-    height of the upright wall, does it take part)], a solved underwater tube does not: its shells are cut where they are
+    height of the upright wall, does it take part, its section, how far past its two ends it reaches)], a solved underwater tube does not: its shells are cut where they are
     laid, roads._shell_lines), -1 none; lanes: the mapped tunnels' lanes in the open and the tubes past the tile, as the rooms (earthfast
     tunnelopen.rs)."""
     if len(rooms) + len(lanes) < 2 or not rooms:
@@ -3528,29 +3534,30 @@ def _open_joins(P, T, UV, M, owner, rooms, lanes):
         return P, T, UV, M
     number = np.full(len(rooms) + 1, -1, np.int64)       # (the last: owner -1)
     number[dry] = np.arange(len(dry))
-    every = [rooms[k][:4] for k in dry] + lanes
+    every = [rooms[k][:4] + rooms[k][6:] for k in dry] + [q[:4] + q[5:] for q in lanes]
     import fast
     got = fast._ef.tunnel_open_rooms(
         np.ascontiguousarray(P, np.float64), np.ascontiguousarray(T, np.int64), np.ascontiguousarray(UV, np.float64),
         np.ascontiguousarray(M, np.int64), number[owner], np.concatenate([r[0] for r in every]),
         np.r_[0, np.cumsum([len(r[0]) for r in every])].astype(np.int64),
-        np.array([[r[1], r[2], r[3], 0.0, 0.0] for r in every], np.float64), len(dry),
+        np.array([[r[1], r[2], r[3], *r[4]] for r in every], np.float64), len(dry),
         [JOIN_MARGIN_M, JOIN_LEVEL_M, JOIN_PIECE_M])
     return (P, T, UV, M) if got is None else got
 
 
 def _end_walls(P, T, UV, M, rooms, lanes, closed):
     """tunnel()'s mesh with a wall across what is left open of a tube's end inside a hill (closed: (its number in rooms,
-    0 its start or 1 its end, its material)) beside the tubes it meets there (earthfast tunnelopen.rs, end_wall): an arm
+    0 its start or 1 its end, its material)) beside and over the tubes it meets there (earthfast tunnelopen.rs, end_wall): an arm
     that comes in beside a roundabout's ring, two bores' one tube that ends before their own go on. Tromsø's upper
     roundabout was open to the sky between its arms."""
     if not closed or len(rooms) + len(lanes) < 2:
         return P, T, UV, M
-    every = [q[:4] for q in rooms] + lanes
+    every = [q[:4] + q[5:6] for q in rooms] + lanes
     import fast
     got = fast._ef.tunnel_end_walls(
         np.concatenate([q[0] for q in every]), np.r_[0, np.cumsum([len(q[0]) for q in every])].astype(np.int64),
-        np.array([[q[1], q[2], q[3]] for q in every], np.float64), np.array([q[:2] for q in closed], np.int64), JOIN_LEVEL_M)
+        np.array([[q[1], q[2], q[3]] for q in every], np.float64), np.concatenate([q[4] for q in every]),
+        np.r_[0, np.cumsum([len(q[4]) for q in every])].astype(np.int64), np.array([q[:2] for q in closed], np.int64), JOIN_LEVEL_M)
     if got is None:
         return P, T, UV, M
     mat = np.zeros(len(rooms), np.int64)

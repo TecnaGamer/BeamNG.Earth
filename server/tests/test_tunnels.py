@@ -687,11 +687,32 @@ class MeetingTubes(unittest.TestCase):
         self.assertEqual(len(roads.twin_tunnels(pair, {**inside, "arm0": (False, True)})), 1, "one portal round both")
         tri = self._mesh(parts)
         self.assertEqual(self._open_rays(tri, parts), 0)
-        self.assertEqual(len(self._in_lanes(tri, parts, 3.0)), 0, "and nothing in the lanes")
+        # (2.9 m: the ring's own wall stands 2.98 to 3 m from the arm's first point, and the wall that closes the arm's end
+        # reaches it; at 3.0 m nothing did, because a slit was left open between the two)
+        self.assertEqual(len(self._in_lanes(tri, parts, 2.9)), 0, "and nothing in the lanes")
         with mock.patch.object(roadmesh, "_end_walls", lambda P, T, UV, M, *_: (P, T, UV, M)):
-            self.assertGreater(self._open_rays(self._mesh(parts), parts), 0, "the test sees the gaps beside the arms")
-        with mock.patch.object(roads, "_is_fork", lambda *_: False):
-            self.assertGreater(self._open_rays(self._mesh(parts), parts), 0, "and those of one straight tube round both")
+            gaps = self._open_rays(self._mesh(parts), parts)
+            self.assertGreater(gaps, 0, "the test sees the gaps beside the arms")
+            # (the walls at the tubes' ends close these too since they reach the next tube's)
+            with mock.patch.object(roads, "_is_fork", lambda *_: False):
+                self.assertGreater(self._open_rays(self._mesh(parts), parts), gaps, "and those of one straight tube round both")
+
+    def test_a_tube_that_gets_lower_is_closed_over_the_lower_one(self):
+        # (Fort McHenry's bores, seen in the game: 6.8 m high, then 5.3 m, daylight between the two roofs)
+        chunk = lambda a, b, h, **k: {"n": np.array([(x, 0.0, 0.0) for x in np.linspace(a, b, 9)]), "w": 8.0, "tl": 1.0,    # noqa: E731
+                                      "m": "asphalt", "p": 0, "deck": True, "fixed": True,
+                                      "tunnel": True, "concrete": True, "tunnel_h": h, "portal": (False, False), **k}
+        high, low = chunk(-20.0, 0.0, 6.8, tube_end=[False, True]), chunk(0.0, 20.0, 5.3, tube_end=[True, False])
+        floor = {**chunk(0.0, 20.0, 5.3), "no_tube": True}       # (a second road's floor in the same tube)
+
+        def closed(chunks):
+            P, T, *_ = roadmesh.tunnel(chunks, np.zeros(3))
+            tri = np.asarray(P)[np.asarray(T)]
+            t = tri[(np.abs(tri[:, :, 0]) < 0.5).all(1) & (np.ptp(tri[:, :, 0], axis=1) < 1e-6)]    # (across the road)
+            return [any(q[:, 1].min() <= y <= q[:, 1].max() and q[:, 2].min() <= z <= q[:, 2].max() for q in t)
+                    for y, z in ((0.0, 6.0), (0.0, 5.6), (2.0, 5.6), (-2.0, 5.6), (0.0, 5.0), (0.0, 1.0), (3.0, 1.0))]
+        for chunks in ([high, low], [high, low, floor]):
+            self.assertEqual(closed(chunks), [True] * 4 + [False] * 3)
 
     def test_twins_that_part_keep_a_tube_each(self):
         # (20 m side by side, then one turns away and goes on: its rest had no tube, and the shared one's end stood in it)

@@ -2042,7 +2042,7 @@ class WorldConventionTest(unittest.TestCase):
 
 
 class RetainingWallTest(unittest.TestCase):
-    def _walls(self, ground_n):
+    def _walls(self, ground_n, bores=None):
         """retaining_walls beside a primary road along y = 0 (x 0..200) at 10 m, the ground ground_n(north m) + 10."""
         spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
         pts = np.c_[np.arange(0.0, 201.0, 5.0), np.zeros(41), np.full(41, 10.0)]
@@ -2050,8 +2050,29 @@ class RetainingWallTest(unittest.TestCase):
         def elev(la, lo):
             _e, n, _ = FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))
             return 10.0 + ground_n(np.asarray(n))
-        return [w for w in roads.retaining_walls(FRAME, [("r", spec, pts, LON)], elev, (0.0, -128.0, 256.0, 128.0))
-                if "base" in w]
+        return [w for w in roads.retaining_walls(FRAME, [("r", spec, pts, LON)], elev, (0.0, -128.0, 256.0, 128.0),
+                                                 bores=bores) if "base" in w]
+
+    def test_a_parapet_ends_on_the_tunnel_it_crosses(self):
+        """The ground beside a street over a tunnel's portal is the motorway's trench, 7 m down: the street's parapet
+        went down to it, a pillar in the motorway's lane (Fort McHenry's west mouth). It ends on the tube; over an open
+        trench there is none; without the tunnel, and beside it, it reaches the ground as before."""
+        drop = lambda n: np.where(np.abs(n) > 7.0, -7.0, 0.0)       # noqa: E731
+        bore = lambda roof: (np.array([[100.0, -60.0, 3.0], [100.0, 60.0, 3.0]]), np.array([0, 2]), np.array([8.0]),  # noqa: E731
+                             np.array([roof]))
+
+        def feet(bores):
+            ws = [w for w in self._walls(drop, bores) if w.get("parapet")]
+            self.assertTrue(ws)
+            x = np.concatenate([np.asarray(w["base"])[:, 0] for w in ws])
+            return np.abs(x - 100.0) < 8.0, np.concatenate([w["foot"] for w in ws])
+        on, before = feet(None)
+        self.assertTrue(on.any() and (before < 3.0).all(), "down to the motorway")
+        on, foot = feet(bore(6.8))
+        np.testing.assert_allclose(foot[on], 9.8)
+        self.assertTrue(on.any() and (~on).any() and (foot[~on] < 3.0).all())
+        on, foot = feet(bore(np.nan))
+        self.assertTrue(not on.any() and (foot < 3.0).all())
 
     def test_a_cut_step_gets_its_wall_a_natural_bank_none(self):
         """The grading's cut: flat to the core's edge, then 3 m up within a metre: a wall. A natural bank 3 m high over

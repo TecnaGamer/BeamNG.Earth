@@ -316,13 +316,32 @@ const STRIP_M: f64 = 0.25;
 const END_FOOT_M: f64 = 0.1;
 const END_PAST_M: f64 = 1.0;
 const END_SLACK_M: f64 = 0.05;
+/// m a closing wall reaches past the wall and past the vault it ends on: a tube on a bend is laid a little off its line's
+/// straight end, and a slit of 0.2 m from floor to roof stayed open. Well inside a tube's shoulder.
+const END_LAP_M: f64 = 0.25;
+const END_LAP_UP_M: f64 = 0.1;
+
+/// The height over the floor of a tube's section ((offset, height) from one foot over the vault to the other) at the
+/// offset o from its middle; none: open to the sky.
+fn roof(sec: &[[f64; 2]], o: f64) -> f64 {
+    if sec.is_empty() {
+        return f64::INFINITY;
+    }
+    sec.windows(2).filter(|w| w[0][0].min(w[1][0]) <= o && o <= w[0][0].max(w[1][0]))
+        .map(|w| if w[0][0] == w[1][0] { w[0][1].max(w[1][1]) }
+             else { w[0][1] + (w[1][1] - w[0][1]) * (o - w[0][0]) / (w[1][0] - w[0][0]) })
+        .fold(0.0, f64::max)
+}
 
 /// The walls (points (x, y, z, across, up), triangles, seen from both sides) that close tube `own` at an end inside a
-/// hill (at: 0 its start, 1 its end) beside the tubes it meets there. A tube ends in a straight cut, so where an arm
-/// comes in beside another tube, or two bores' one tube ends before their own go on, the strip of the cut that nothing
-/// goes on from was open to the void. None where its middle meets no other room: that end is no joint.
-pub fn end_wall(own: &Room, at: usize, rooms: &[&Room], level: f64) -> (Vec<P5>, Vec<[i64; 3]>) {
+/// hill (at: 0 its start, 1 its end) beside and over the tubes it meets there (each a room and its section). A tube ends
+/// in a straight cut, so where an arm comes in beside another tube, or two bores' one tube ends before their own go on,
+/// the part of the cut that nothing goes on from was open to the void: the strip beside the next tube, and what is
+/// over its vault where that is lower or curves in (daylight at the shoulder of Tromso's upper roundabout; where Fort
+/// McHenry's bores change their height). None where its middle meets no other room: that end is no joint.
+pub fn end_wall(own: (&Room, &[[f64; 2]]), at: usize, rooms: &[(&Room, &[[f64; 2]])], level: f64) -> (Vec<P5>, Vec<[i64; 3]>) {
     let (mut p, mut t) = (Vec::new(), Vec::new());
+    let (own, sec) = own;
     let n = own.line.len();
     if n < 2 {
         return (p, t);
@@ -335,40 +354,93 @@ pub fn end_wall(own: &Room, at: usize, rooms: &[&Room], level: f64) -> (Vec<P5>,
     }
     let u = [-dy / l, dx / l];
     let on = |o: f64| [e[0] + o * u[0], e[1] + o * u[1], e[2]];
-    let held = |o: f64| {
+    let long: Vec<(Room, Vec<usize>, &[[f64; 2]])> = rooms.iter().map(|(r, s)| (
+        Room { line: r.line.clone(), half: r.half, high: r.high, wall: r.wall, past: [END_PAST_M; 2] },
+        (0..r.line.len().saturating_sub(1)).collect(), *s)).collect();
+    // (how high over this tube's floor the others leave it open at o, `slack` past their outlines: NaN beside them all.
+    // A floor that lies in another road's tube has no roof of its own: that tube's counts)
+    let open = |o: f64, slack: f64| {
         let c = on(o);
-        rooms.iter().any(|r| {
-            let long = Room { line: r.line.clone(), half: r.half, high: r.high, wall: r.wall, past: [END_PAST_M; 2] };
-            let segs: Vec<usize> = (0..r.line.len().saturating_sub(1)).collect();
-            long.at(&c, &segs).is_some_and(|(z, d)| d <= r.half + END_SLACK_M && (z - e[2]).abs() <= level)
-        })
+        let (mut tube, mut floor) = (f64::NAN, f64::NAN);
+        for (r, segs, s) in &long {
+            let Some((z, d)) = r.at(&c, segs) else { continue };
+            if d > r.half + slack || (z - e[2]).abs() > level {
+                continue;
+            }
+            if s.len() == 1 {
+                floor = f64::INFINITY;
+            } else {
+                tube = tube.max(z - e[2] + roof(s, d.min(r.half)));
+            }
+        }
+        if tube.is_nan() { floor } else { tube }
     };
-    if !held(0.0) {
+    if open(0.0, END_SLACK_M).is_nan() {
         return (p, t);
     }
-    // (the tube's own section: upright walls, an ellipse over them)
-    let top = |o: f64| own.wall + (own.high - own.wall) * (1.0 - (o / own.half) * (o / own.half)).max(0.0).sqrt();
+    let top = |o: f64| roof(sec, o.clamp(-own.half, own.half));
+    // (the strips' edges, and between two of them where the others' outline runs)
     let k = (2.0 * own.half / STRIP_M).ceil() as usize;
+    let mut cuts: Vec<f64> = vec![-own.half];
     for i in 0..k {
-        let (a, b) = (-own.half + 2.0 * own.half * i as f64 / k as f64, -own.half + 2.0 * own.half * (i + 1) as f64 / k as f64);
-        if held((a + b) / 2.0) {
+        let (a, b) = (cuts[cuts.len() - 1], -own.half + 2.0 * own.half * (i + 1) as f64 / k as f64);
+        let (mut lo, mut hi) = (a, b);
+        let side = open(a, 0.0).is_nan();
+        if side != open(b, 0.0).is_nan() {
+            while hi - lo > 1e-4 {
+                let m = (lo + hi) / 2.0;
+                if open(m, 0.0).is_nan() == side { lo = m } else { hi = m }
+            }
+            cuts.push((lo + hi) / 2.0);
+        }
+        cuts.push(b);
+    }
+    // (per strip its ends and the heights it goes up from there; one beside the others starts under the floor and
+    // laps the wall it meets)
+    let bare: Vec<bool> = cuts.windows(2).map(|w| open((w[0] + w[1]) / 2.0, 0.0).is_nan()).collect();
+    let mut from = 0;
+    while from < bare.len() {
+        let to = (from..bare.len()).find(|&i| bare[i] != bare[from]).unwrap_or(bare.len());
+        if bare[from] && cuts[to] - cuts[from] <= END_SLACK_M {
+            from = to;              // (wall on wall)
             continue;
         }
-        let m = p.len() as i64;
-        for (o, h) in [(a, -END_FOOT_M), (b, -END_FOOT_M), (b, top(b)), (a, top(a))] {
-            let c = on(o);
-            p.push([c[0], c[1], c[2] + h, o / 4.0, h / 4.0]);
+        for i in from..to {
+            let (mut a, mut b) = (cuts[i], cuts[i + 1]);
+            let (la, lb) = if bare[from] {
+                a -= if i == from && from > 0 { END_LAP_M } else { 0.0 };
+                b += if i + 1 == to && to < bare.len() { END_LAP_M } else { 0.0 };
+                (-END_FOOT_M, -END_FOOT_M)
+            } else {
+                // (just inside the strip: at its very edge the others may end)
+                let inset = 1e-3 * (b - a);
+                (open(a + inset, END_SLACK_M), open(b - inset, END_SLACK_M))
+            };
+            let (ta, tb) = (top(a), top(b));
+            if !(la.is_finite() && lb.is_finite()) || (ta - la).max(tb - lb) <= END_SLACK_M {
+                continue;
+            }
+            let lap = if bare[from] { 0.0 } else { END_LAP_UP_M };
+            let m = p.len() as i64;
+            for (o, h) in [(a, (la - lap).min(ta)), (b, (lb - lap).min(tb)), (b, tb), (a, ta)] {
+                let c = on(o);
+                p.push([c[0], c[1], c[2] + h, o / 4.0, h / 4.0]);
+            }
+            t.extend([[m, m + 1, m + 2], [m, m + 2, m + 3], [m, m + 2, m + 1], [m, m + 3, m + 2]]);
         }
-        t.extend([[m, m + 1, m + 2], [m, m + 2, m + 3], [m, m + 2, m + 1], [m, m + 3, m + 2]]);
+        from = to;
     }
     (p, t)
 }
 
 /// end_wall for each (room, end) in ends: (points (n, 3), triangles (m, 3), uvs (n, 2), the room each triangle closes
-/// (m,)). lines, starts, dims as tunnel_open_rooms'. None: nothing to close.
+/// (m,)). lines, starts, dims as tunnel_open_rooms'; secs (k, 2) with sec_starts (rooms + 1): each room's section, an empty
+/// one is open to the sky, a single point is a floor in another road's tube. None: nothing to close.
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
 pub fn tunnel_end_walls<'py>(py: Python<'py>, lines: PyReadonlyArray2<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
-                             dims: PyReadonlyArray2<'py, f64>, ends: PyReadonlyArray2<'py, i64>, level: f64)
+                             dims: PyReadonlyArray2<'py, f64>, secs: PyReadonlyArray2<'py, f64>,
+                             sec_starts: PyReadonlyArray1<'py, i64>, ends: PyReadonlyArray2<'py, i64>, level: f64)
                              -> PyResult<Option<Mesh<'py>>> {
     let (li, di, en) = (lines.as_array(), dims.as_array(), ends.as_array());
     let st: Vec<usize> = starts.as_array().iter().map(|&v| v.max(0) as usize).collect();
@@ -381,17 +453,23 @@ pub fn tunnel_end_walls<'py>(py: Python<'py>, lines: PyReadonlyArray2<'py, f64>,
         line: (w[0]..w[1]).map(|i| [li[[i, 0]], li[[i, 1]], li[[i, 2]]]).collect(),
         half: di[[k, 0]], high: di[[k, 1]], wall: di[[k, 2]], past: [0.0, 0.0],
     }).collect();
+    let (se, ss) = (secs.as_array(), sec_starts.as_array());
+    let ss: Vec<usize> = ss.iter().map(|&v| v.max(0) as usize).collect();
+    if se.ncols() != 2 || ss.len() != st.len() || ss.windows(2).any(|w| w[0] > w[1]) || ss.last().is_some_and(|&v| v > se.nrows()) {
+        return Err(bad("the sections do not fit"));
+    }
+    let secs: Vec<Vec<[f64; 2]>> = ss.windows(2).map(|w| (w[0]..w[1]).map(|i| [se[[i, 0]], se[[i, 1]]]).collect()).collect();
     let (mut p, mut t, mut of) = (Vec::<P5>::new(), Vec::<i64>::new(), Vec::<i64>::new());
     for e in en.rows() {
         let k = usize::try_from(e[0]).ok().filter(|&k| k < rooms.len()).ok_or_else(|| bad("an end of no room"))?;
         let c = if e[1] == 0 { rooms[k].line.first() } else { rooms[k].line.last() };
         let Some(c) = c.copied() else { continue };
         // (the rooms that can reach this end)
-        let near: Vec<&Room> = rooms.iter().enumerate().filter(|(j, q)| {
+        let near: Vec<(&Room, &[[f64; 2]])> = rooms.iter().enumerate().filter(|(j, q)| {
             let (b, r) = (q.bounds(), rooms[k].half + END_PAST_M);
             *j != k && (0..2).all(|x| b[x] <= c[x] + r && b[x + 3] >= c[x] - r)
-        }).map(|(_, q)| q).collect();
-        let (q, w) = end_wall(&rooms[k], usize::from(e[1] != 0), &near, level);
+        }).map(|(j, q)| (q, secs[j].as_slice())).collect();
+        let (q, w) = end_wall((&rooms[k], &secs[k]), usize::from(e[1] != 0), &near, level);
         let m = p.len() as i64;
         of.extend(std::iter::repeat_n(k as i64, w.len()));
         p.extend(q);
@@ -485,20 +563,70 @@ mod tests {
         assert!(o.at(&[1.0, 2.0, 1.0], &[0, 1, 2, 3, 4]).is_some());
     }
 
+    /// room()'s section: 4.6 m upright, a vault of straight pieces to 6.8 m; k times as high.
+    fn section(half: f64, k: f64) -> Vec<[f64; 2]> {
+        let v = [(1.0, 0.0), (1.0, 4.6), (0.7, 6.1), (0.0, 6.8), (-0.7, 6.1), (-1.0, 4.6), (-1.0, 0.0)];
+        v.iter().map(|q| [q.0 * half, q.1 * k]).collect()
+    }
+
+    /// The span along y and the area of an end's walls (each seen from both sides).
+    fn walls(p: &[P5], t: &[[i64; 3]]) -> (f64, f64, f64) {
+        let (lo, hi) = p.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |b, q| (b.0.min(q[1]), b.1.max(q[1])));
+        let a: f64 = t.iter().map(|q| {
+            let (a, b, c) = (p[q[0] as usize], p[q[1] as usize], p[q[2] as usize]);
+            ((b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1])).abs() / 2.0
+        }).sum();
+        (lo, hi, a / 2.0)
+    }
+
     #[test]
     fn an_arm_beside_a_ring_is_closed_where_nothing_goes_on() {
-        // (a tube along x that ends at 0; a wider way across its end reaches to y = 3 only)
+        // (a tube along x that ends at 0; another across its end reaches to y = 3 only, its vault down to 4.6 m there)
+        let sec = section(5.0, 1.0);
         let own = room([-20.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
         let ring = room([-20.0, -2.0, 0.1], [20.0, -2.0, 0.1]);
-        let (p, t) = end_wall(&own, 1, &[&ring], 1.0);
-        let (lo, hi) = p.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |b, q| (b.0.min(q[1]), b.1.max(q[1])));
-        assert!((lo - 3.0).abs() < 0.3 && (hi - 5.0).abs() < 1e-9, "{lo} {hi}");
+        let (p, t) = end_wall((&own, &sec), 1, &[(&ring, &sec)], 1.0);
+        let (lo, hi, area) = walls(&p, &t);
+        // (over the ring's vault from where that is under this one's, y = -0.75; beside it from its wall to this one's)
+        assert!(lo > -1.1 && lo < -0.5 && (hi - 5.0).abs() < 1e-9, "{lo} {hi}");
         assert!(p.iter().all(|q| q[0].abs() < 1e-9 && q[2] <= 6.8));
-        assert!(!t.is_empty());
-        // (a tube going straight on: nothing; another at another level or none at all: no joint)
-        assert!(end_wall(&own, 1, &[&room([0.0, 0.0, 0.0], [20.0, 0.0, 0.0])], 1.0).1.is_empty());
-        assert!(end_wall(&own, 1, &[&room([-20.0, -2.0, 7.0], [20.0, -2.0, 7.0])], 1.0).1.is_empty());
-        assert!(end_wall(&own, 1, &[], 1.0).1.is_empty());
+        // every point of this end that the ring's section does not hold has the wall before it
+        let at = |y: f64, z: f64| t.iter().any(|q| {
+            let w = q.map(|i| p[i as usize]);
+            let s = |a: P5, b: P5| (b[1] - a[1]) * (z - a[2]) - (b[2] - a[2]) * (y - a[1]);
+            let v = [s(w[0], w[1]), s(w[1], w[2]), s(w[2], w[0])];
+            v.iter().all(|x| *x >= -1e-9) || v.iter().all(|x| *x <= 1e-9)
+        });
+        let mut open = 0;
+        for i in 0..200 {
+            for j in 0..136 {
+                let (y, z) = (-4.99 + 0.05 * i as f64, 0.02 + 0.05 * j as f64);
+                if z >= roof(&sec, y) - 1e-3 {
+                    continue;
+                }
+                let held = (y + 2.0).abs() <= 5.0 && z - 0.1 <= roof(&sec, y + 2.0);
+                let near = (y + 2.0).abs() <= 4.74 && z - 0.1 <= roof(&sec, y + 2.0) - 0.11;
+                assert!(held || at(y, z), "open at {y} {z}");
+                assert!(!near || !at(y, z), "a wall in the ring at {y} {z}");
+                open += usize::from(!held);
+            }
+        }
+        assert!(area > 0.0025 * open as f64 - 0.2 && area < 0.0025 * open as f64 + 2.5, "{area} {open}");
+        // (a tube going straight on: nothing; another at another level or none at all: no joint; into the open: nothing)
+        let on = room([0.0, 0.0, 0.0], [20.0, 0.0, 0.0]);
+        assert!(end_wall((&own, &sec), 1, &[(&on, &sec)], 1.0).1.is_empty());
+        assert!(end_wall((&own, &sec), 1, &[(&on, &[])], 1.0).1.is_empty());
+        assert!(end_wall((&own, &sec), 1, &[(&room([-20.0, -2.0, 7.0], [20.0, -2.0, 7.0]), &sec)], 1.0).1.is_empty());
+        assert!(end_wall((&own, &sec), 1, &[], 1.0).1.is_empty());
+        // (a lower one going on: closed over its vault, not under it; the lower one's own end has nothing to close)
+        let (low, small) = (Room { high: 3.4, wall: 2.3, ..room([0.0, 0.0, 0.0], [20.0, 0.0, 0.0]) }, section(5.0, 0.5));
+        let (p, t) = end_wall((&own, &sec), 1, &[(&low, &small)], 1.0);
+        assert!(!t.is_empty() && p.iter().all(|q| q[2] >= roof(&small, q[1].clamp(-5.0, 5.0)) - 0.101));
+        // (so too with the second road's floor in that tube; its floor alone: nothing known to close)
+        let floor = [[0.0, 0.0]];
+        assert_eq!(end_wall((&own, &sec), 1, &[(&low, &small), (&on, &floor)], 1.0).1.len(), t.len());
+        assert!(end_wall((&own, &sec), 1, &[(&on, &floor)], 1.0).1.is_empty());
+        assert!(end_wall((&low, &small), 0, &[(&own, &sec)], 1.0).1.is_empty());
     }
 
     #[test]

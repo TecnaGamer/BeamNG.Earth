@@ -92,6 +92,8 @@ mod tunnelmouth;
 mod tunnelchain;
 mod tunnelopen;
 mod tunnellevel;
+mod tunnelarms;
+mod tunnelbore;
 mod tunnelside;
 mod tunnelwhole;
 mod tunnelrec;
@@ -6804,6 +6806,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_street_marks, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_chain_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_portal_cover, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelarms::tunnel_arms_level, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelbore::wall_foot_over_bores, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelside::tunnel_side_joins, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelside::tunnel_gap_joins, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelside::tunnel_joint_heights, m)?)?;

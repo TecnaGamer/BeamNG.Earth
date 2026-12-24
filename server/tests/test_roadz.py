@@ -5,6 +5,7 @@ import os
 import struct
 import sys
 import time
+import types
 import unittest
 
 import numpy as np
@@ -697,6 +698,41 @@ class TunnelOverrideTest(unittest.TestCase):
         self.assertTrue(np.isnan(near["arm", 0][1]))
         self.assertAlmostEqual(float(out["arm", 0][-1]), 10.0, places=6)
         self.assertLess(float(np.abs(np.diff(out["arm", 0])).max()), 0.6, "eased down, no step")
+
+    def test_an_arm_keeps_the_rings_height_while_their_lanes_overlap(self):
+        # (Tromsø's upper roundabout: the survey lets an arm fall from the joint on, its floor 0.3 to 0.4 m under the
+        # ring's where the ring's edge still reached into its lane: a car stopped there)
+        tp = object.__new__(roads.TunnelProfiles)
+        tp.frame = FRAME
+        x = np.arange(0.0, 81.0, 4.0)
+        lines = {("back", 0): np.c_[-x, x * 0], ("ring", 0): np.c_[x, x * 0], ("arm", 0): np.c_[x * 0.92, x * 0.392]}
+        spec = roads.road_specs(overpass())[0]
+        pool = {k: (spec, xy, 0.0, -1.0, len(xy), "") for k, xy in lines.items()}
+        floor, secs = np.full(len(x), 10.0), [(0, len(x) - 1, 2)]
+        laid = {k: [None, None, (True, False), floor.copy(), secs, False] for k in lines}
+        jends = {("back", 0): (0, 1), ("ring", 0): (0, 2), ("arm", 0): (0, 3)}
+        fall = lambda xy_, s_: np.where(xy_[:, 1] > 0.1, 4.0 - 0.03 * np.minimum(xy_[:, 0], 60.0), 4.0)     # noqa: E731
+        old = roadz.PROVIDER
+        try:
+            roadz.PROVIDER = StubProvider(fall, level=-1)
+            measured, meet = tp._measured_joints(laid, pool, jends, {0: 3, 1: 1, 2: 1, 3: 1})
+            out = {k: tp._observed_floor(k, pool, xy, x.copy(), laid[k][3], secs, laid[k][2], measured[k], meet[k])
+                   for k, xy in lines.items()}
+        finally:
+            roadz.PROVIDER = old
+        beside = lines["arm", 0][:, 1] < spec.width             # (the lanes overlap: as wide as each other)
+        self.assertGreater(int(beside.sum()), 3)
+        ring = np.interp(lines["arm", 0][:, 0], x, out["ring", 0])
+        self.assertLess(float(np.abs(out["arm", 0] - ring)[beside].max()), 0.1)
+        self.assertLess(float(out["arm", 0].min()), 3.3, "down to its own height once it is clear")
+        self.assertLess(float(np.abs(np.diff(out["arm", 0][:10])).max()), 0.081 * 4.0, "no steeper than 8 % (its portal at 10 m aside)")
+        # (and nothing puts it back: bridges' ramps are tied to their road, a levelled arm is not)
+        self.assertEqual(tp._obs_tl.levelled, {("arm", 0)})
+        order = list(lines)
+        zs, xys = [out[k] for k in order], [lines[k] for k in order]
+        specs = [types.SimpleNamespace(width=w, link=False) for w in (spec.width, spec.width, spec.width - 1.0)]
+        kept = roads._tie_beside(xys, zs, specs, levelled=[k in tp._obs_tl.levelled for k in order])
+        np.testing.assert_array_equal(kept[2], zs[2])
 
 
 @unittest.skipUnless(NATIVE, "earthfast roadz kernels")

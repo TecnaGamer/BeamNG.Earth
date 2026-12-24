@@ -48,6 +48,11 @@ LOW_ROAD_RADIUS_M = 2048.0
 LOW_ROAD_SHORE_M = 32.0         # m: a point with sea this near is left out (its SEA_TILE_FLOOR tile is mostly sea and
                                 # kept: splitting on to it only made tiles; Manhattan's waterfront, 129 of 283 points)
 LOW_ROAD_RAW_M = 5.0            # m: only the points whose raw DEM (raw_at) is under the sea plus this are graded
+# A tunnel's road lies further down: one that comes ashore runs under the sea's level for hundreds of metres beneath dry
+# land (Fort McHenry's bores, their roofs over that level and their road 4 m under it). The mod cuts the water out of a
+# tunnel once its road tile is there (waterguard.lua); on land none belongs there in the first place
+LOW_TUNNEL_RAW_M = 12.0         # m: a tunnel under ground lower than this over the sea may lie under its level
+LOW_TUNNEL_HALF_M = 10.0        # m each side of a tunnel's line that belong to its tube: a tile's edge along it is over it too
 SEA_E = 0.0                     # m: the sea surface (seacarve.SEA_E)
 EARTH_R = 6371000.0
 
@@ -143,29 +148,42 @@ def road_points(frame, lines, step=LOW_ROAD_STEP_M):
     return np.c_[dnp.interp(at, g, q[:, 0]), dnp.interp(at, g, q[:, 1])]
 
 
-def low_points(frame, x, y, pts, ground_at, sea_at, raw=None, radius=LOW_ROAD_RADIUS_M):
+def low_points(frame, x, y, pts, ground_at, sea_at, raw=None, radius=LOW_ROAD_RADIUS_M, tunnel=None):
     """The road points pts ((n, 2) frame xy: road_points) within radius of (x, y) whose ground (ground_at(lat, lon): as
     graded, a cutting's road) lies more than LOW_ROAD_M under the sea and that have no sea within LOW_ROAD_SHORE_M
     (sea_at(lat, lon) -> bool; a road on a pier the DEM has as water is sea). raw ((n,): the raw DEM at pts, cheaper
-    than ground_at; optional): only the points under SEA_E + LOW_ROAD_RAW_M there are graded."""
+    than ground_at; optional): only the points under SEA_E + LOW_ROAD_RAW_M there are graded. tunnel ((n,) bool, with
+    raw): the points of a tunnel, taken where the ground over it is under SEA_E + LOW_TUNNEL_RAW_M (its road lies under
+    that, not on it), with points LOW_TUNNEL_HALF_M beside them."""
     pts = np.asarray(pts, np.float64).reshape(-1, 2)
     keep = dnp.hypot(pts[:, 0] - x, pts[:, 1] - y) <= radius
+    under = np.zeros(len(pts), bool)
     if raw is not None:
-        keep &= np.asarray(raw, np.float64).reshape(-1) < SEA_E + LOW_ROAD_RAW_M
-    q = pts[keep]
+        raw = np.asarray(raw, np.float64).reshape(-1)
+        if tunnel is not None:
+            under = keep & np.asarray(tunnel, bool).reshape(-1) & (raw < SEA_E + LOW_TUNNEL_RAW_M)
+        keep &= (raw < SEA_E + LOW_ROAD_RAW_M) | under
+    q, under = pts[keep], under[keep]
     if not len(q):
         return q
     la, lo, _ = frame.enu_to_geodetic(q[:, 0], q[:, 1], np.zeros(len(q)))
     la, lo = np.asarray(la, np.float64).reshape(-1), np.asarray(lo, np.float64).reshape(-1)
-    q = q[np.asarray(ground_at(la, lo), np.float64).reshape(-1) < SEA_E - LOW_ROAD_M]
+    low = under.copy()
+    if not under.all():
+        low[~under] = np.asarray(ground_at(la[~under], lo[~under]), np.float64).reshape(-1) < SEA_E - LOW_ROAD_M
+    q, under = q[low], under[low]
     d = LOW_ROAD_SHORE_M
     for dx, dy in ((0.0, 0.0), (d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d), (.7 * d, .7 * d), (-.7 * d, .7 * d),
                    (.7 * d, -.7 * d), (-.7 * d, -.7 * d)):
         if not len(q):
             break
         a, b, _ = frame.enu_to_geodetic(q[:, 0] + dx, q[:, 1] + dy, np.zeros(len(q)))
-        q = q[~np.asarray(sea_at(np.asarray(a, np.float64).reshape(-1), np.asarray(b, np.float64).reshape(-1)),
-                          bool).reshape(-1)]
+        dry = ~np.asarray(sea_at(np.asarray(a, np.float64).reshape(-1), np.asarray(b, np.float64).reshape(-1)),
+                          bool).reshape(-1)
+        q, under = q[dry], under[dry]
+    if under.any():
+        h = LOW_TUNNEL_HALF_M
+        q = np.concatenate([q] + [q[under] + np.array(o) for o in ((h, 0.0), (-h, 0.0), (0.0, h), (0.0, -h))])
     return q
 
 
