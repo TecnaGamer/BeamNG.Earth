@@ -2,12 +2,16 @@
 as the reference), bit for bit."""
 import os
 import sys
+import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import francehouses
 import geodesy
+import house_regions
 import mapgeom
 import picnic
 
@@ -56,6 +60,25 @@ class CoversTest(unittest.TestCase):
                 counts[want] += 1
         self.assertGreater(min(counts), 100)
         self.assertFalse(picnic._covers(self.frame, layers.get, [7]))
+
+
+class FranceTest(unittest.TestCase):
+    def test_outside_is_never_a_region(self):
+        rng = np.random.default_rng(2)
+        for lat, lon in np.c_[rng.uniform(38, 54, 400), rng.uniform(-8, 13, 400)].tolist() + [[None, 2.], [np.nan, 2.]]:
+            if house_regions.outside(lat, lon):
+                self.assertIsNone(house_regions.profile(lat, lon))
+        self.assertFalse(house_regions.outside(48.58, 7.75))
+        self.assertTrue(house_regions.outside(41.04, 28.98))
+
+    def test_the_ring_is_not_measured_outside(self):
+        spec = types.SimpleNamespace(seed=1)
+        with mock.patch.object(francehouses, "ON", True), mock.patch.object(francehouses, "eligible") as asked:
+            self.assertIs(francehouses.adapt(spec, {"_fr_location": (41.04, 28.98)}, 48.58, 7.75), spec)
+            asked.assert_not_called()
+            asked.return_value = False
+            self.assertIs(francehouses.adapt(spec, {"_fr_location": (48.58, 7.75)}, None, None), spec)
+            asked.assert_called_once()
 
 
 if __name__ == "__main__":
