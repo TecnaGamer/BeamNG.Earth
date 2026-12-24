@@ -821,8 +821,13 @@ class MapData:
         vers["osm_tags"] = self.osm_tags_build()
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
                     roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON]
+        # (the decoder's own sources and the build switches: an edit elsewhere in the server keeps the layers. Tags that are
+        # not a weekly build's, the Layercake file's or none, name no version of theirs here: the whole server's code
+        # then, as before, so they are not kept for longer than they were)
+        code = roadlayercache.decoder_id() if vers["osm_tags"] not in (None, "layercake", "none") else None
+        code = revisit.code_key() if code is None else ["dec", code, revisit.switches_key()]
         try:
-            return roadlayercache.key(revisit.code_key(), stamp, vers.get("rail_tags", "-"), vers.get("lane_tags", "-"),
+            return roadlayercache.key(code, stamp, vers.get("rail_tags", "-"), vers.get("lane_tags", "-"),
                                       switches, vers["osm_tags"]), vers
         except (TypeError, ValueError):
             return None, vers
@@ -927,16 +932,19 @@ class MapData:
         shift = key.z - railtags.SHARD_ZOOM
         return (key.x >> shift, key.y >> shift) in shards
 
-    def _dec_store(self, key, layer, dec, f, ctx, vers):
+    def _dec_store(self, key, layer, dec, f, ctx, vers, osm_built=None):
         """Keep the decoded roads f of cell key (ctx: [(neighbour cell, read)] of its lane sections; vers: the tag
-        data's versions its key was made with) when complete: the tags that are there joined, every neighbour read
-        and its file there."""
+        data's versions its key was made with; osm_built: the OSM road tags' build joined into the cell's own layer
+        before its lane sections were split, as a split's new layer has no _osm_built) when complete: the tags that are
+        there joined, every neighbour read whole (_lane_sections' ok: its OSM road tags and its lanes of the run's
+        builds too) and its file there."""
         import roadlayercache
         for name, mark in (("rail_tags", "_rails_built"), ("lane_tags", "_lanes_built")):
             if vers.get(name) is not None and (f.__dict__.get(mark) != vers[name] or not self._tags_read(name, key)):
                 return              # (its join failed or its shard could not be had: tried again at the next decode)
-        if "osm_tags" in vers and f.__dict__.get("_osm_built") != vers["osm_tags"]:
-            return                  # (its OSM road tags from elsewhere than the run's build: a stand-in)
+        if "osm_tags" in vers and not (osm_built == vers["osm_tags"] == self.osm_tags_build()):
+            return                  # (its OSM road tags from elsewhere than the run's build: a stand-in; or that build
+            #                         changed meanwhile, and the neighbours were joined with the new one)
         stamps = []
         for cell, ok in ctx:
             stamp = self._dec_stamp(layer, cell) if ok else None
@@ -2077,7 +2085,7 @@ class MapData:
                 f = self._dec_load(key, layer, dec) if dec is not None else None
                 made = f is None
                 _note_decode(key, layer, not made)
-                osm_ok = True
+                osm_ok, osm_built = True, None
                 if made:
                     f = mapgeom.Features.from_arrays(layer, arrays, "")
                     moved = False
@@ -2090,7 +2098,8 @@ class MapData:
                         # (tq557 D3-3: the OSM build joined, in the evidence lanesections' KEPT carries to a split
                         # layer, which loses _osm_built; read by the decision archive's lookup only)
                         import railtags
-                        railtags._joinev(f, "osm", ("joined", f.__dict__.get("_osm_built")))
+                        osm_built = f.__dict__.get("_osm_built")
+                        railtags._joinev(f, "osm", ("joined", osm_built))
                         if not n0 and len(f) and "lane_tags" not in vers:
                             dec = None      # (ways appended to a file without roads: its key asked for no lane tags)
                     if en is not None and len(en) == len(f.lonlat) and not moved:
@@ -2113,7 +2122,7 @@ class MapData:
                         revisit.fault(here=True)    # (another join build in use since its reader's: not stored)
                     if (dec is not None and osm_ok and revisit.thread_faults() == read_faults
                             and revisit.thread_lidar_faults() == read_lidar and rd.until is None):
-                        self._dec_store(key, layer, dec, f, ctx, vers)
+                        self._dec_store(key, layer, dec, f, ctx, vers, osm_built)
                 if layer == "roads":
                     self._drive(key, layer, f)             # (after the decode is kept: drivefeat's way tags)
                 v = self.versions()

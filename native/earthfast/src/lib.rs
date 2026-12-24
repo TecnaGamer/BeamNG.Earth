@@ -172,6 +172,7 @@ mod classgrid;
 mod frontage;
 mod frontrefine;
 mod linethin;
+mod decodesrc;
 mod furnstations;
 mod delineators;
 mod stationgeom;
@@ -7964,6 +7965,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(linethin::line_thin, m)?)?;
     m.add_function(wrap_pyfunction!(linethin::line_thin_xy, m)?)?;
     m.add_function(wrap_pyfunction!(linethin::seg_dists, m)?)?;
+    if let Some(d) = decodesrc::digest() {
+        m.add("ROADS_DECODE_SRC", d)?;    // (the roads decode's own sources: server/roadlayercache.decoder_id)
+    }
     m.add_function(wrap_pyfunction!(sidewalks::town::town_area_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_weld, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_outline, m)?)?;

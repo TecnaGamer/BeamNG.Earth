@@ -24,8 +24,9 @@ DROPPED = {
     # of the same cell, >= 1 after its joins, in the memos keyed by cell and revision: roadsys._Cells.table,
     # paintlist._cell_key)
     "_road_revision",
-    # (marks the OSM road tags' build: mapdata._dec_store keeps a decode only with it, and the neighbour cells a split
-    # reads are not checked for their joins yet)
+    # (marks the OSM road tags' build of a cell's own join, and a split's sections read their neighbours' too:
+    # mapdata._dec_store is given the cell's own from before the split, and _lane_sections says of each neighbour if its
+    # joins were made with the run's builds)
     "_osm_built",
 }
 
