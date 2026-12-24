@@ -337,6 +337,162 @@ class FootbridgeTest(unittest.TestCase):
         self.assertIsNotNone(footbridges.deck(xy, valley(xy + [110.0, 0.0]), []))
         self.assertIsNone(footbridges.deck(xy, flat(xy), []), "no room under it")
 
+    def test_parallel_footbridge_on_road_bridge_deck_is_skipped(self):
+        from test_roads import rules
+        # Road width 8 m, walk 0 -> deck edge at 4.0 m, hw = 4.5 m; footway at y=131.5 (dist 3.5 m) sits on deck.
+        cell = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(102.0, 131.5), (158.0, 131.5)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(0, "is_bridge"), (1, "is_bridge")],
+        )
+        cell.rules["width"] = rules([(0, 8.0)], "float")
+        cell.rules["level"] = rules([(0, 1.0), (1, 1.0)], "float")
+        self.assertEqual(footbridges.parts(FRAME, [cell], (0.0, 0.0, 256.0, 256.0)), [])
+
+    def test_perpendicular_footbridge_over_road_bridge_is_kept(self):
+        from test_roads import rules
+        cell = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(130.0, 100.0), (130.0, 156.0)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(0, "is_bridge"), (1, "is_bridge")],
+        )
+        cell.rules["width"] = rules([(0, 8.0)], "float")
+        cell.rules["level"] = rules([(0, 1.0), (1, 1.0)], "float")
+        got = footbridges.parts(FRAME, [cell], (0.0, 0.0, 256.0, 256.0))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], "f0")
+
+    def test_elevated_parallel_footbridge_is_kept(self):
+        from test_roads import rules
+        cell = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(102.0, 131.5), (158.0, 131.5)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(0, "is_bridge"), (1, "is_bridge")],
+        )
+        cell.rules["width"] = rules([(0, 8.0)], "float")
+        cell.rules["level"] = rules([(0, 1.0), (1, 2.0)], "float")
+        got = footbridges.parts(FRAME, [cell], (0.0, 0.0, 256.0, 256.0))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], "f0")
+
+    def test_lower_parallel_footbridge_under_road_bridge_is_kept(self):
+        # P1 witness: footbridge at level 1 under road bridge at level 2 must not be removed.
+        from test_roads import rules
+        cell = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(102.0, 131.5), (158.0, 131.5)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(0, "is_bridge"), (1, "is_bridge")],
+        )
+        cell.rules["width"] = rules([(0, 8.0)], "float")
+        cell.rules["level"] = rules([(0, 2.0), (1, 1.0)], "float")
+        got = footbridges.parts(FRAME, [cell], (0.0, 0.0, 256.0, 256.0))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], "f0")
+
+    def test_separate_parallel_footbridge_outside_deck_is_kept(self):
+        # P1 witness: road width 8 m, walk 0 -> hw = 4.5 m; footbridge at y=136.4 (dist 8.4 m) must stay.
+        from test_roads import rules
+        cell = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(102.0, 136.4), (158.0, 136.4)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(0, "is_bridge"), (1, "is_bridge")],
+        )
+        cell.rules["width"] = rules([(0, 8.0)], "float")
+        cell.rules["level"] = rules([(0, 1.0), (1, 1.0)], "float")
+        got = footbridges.parts(FRAME, [cell], (0.0, 0.0, 256.0, 256.0))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], "f0")
+
+    def test_partially_overlapping_footbridge_is_kept(self):
+        # P2 witness: footbridge x=102..200 overlaps road x=100..160 by ~59% (< 85% cutoff) -> kept.
+        from test_roads import rules
+        cell = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(102.0, 131.5), (200.0, 131.5)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(0, "is_bridge"), (1, "is_bridge")],
+        )
+        cell.rules["width"] = rules([(0, 8.0)], "float")
+        cell.rules["level"] = rules([(0, 1.0), (1, 1.0)], "float")
+        got = footbridges.parts(FRAME, [cell], (0.0, 0.0, 256.0, 256.0))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], "f0")
+
+    def test_unset_road_level_does_not_drop_elevated_footbridge(self):
+        # P2 witness: unset road level defaults to 1.0, so footbridge at level 2.0 is kept.
+        from test_roads import rules
+        cell = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(102.0, 131.5), (158.0, 131.5)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(0, "is_bridge"), (1, "is_bridge")],
+        )
+        cell.rules["width"] = rules([(0, 8.0)], "float")
+        cell.rules["level"] = rules([(1, 2.0)], "float")
+        got = footbridges.parts(FRAME, [cell], (0.0, 0.0, 256.0, 256.0))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], "f0")
+
+    def test_footbridge_parallel_to_ground_road_is_not_skipped(self):
+        from test_roads import rules
+        cell = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(102.0, 131.5), (158.0, 131.5)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(1, "is_bridge")],
+        )
+        cell.rules["width"] = rules([(0, 8.0)], "float")
+        got = footbridges.parts(FRAME, [cell], (0.0, 0.0, 256.0, 256.0))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], "f0")
+
+    def test_parallel_footbridge_with_unset_level_on_road_bridge_is_skipped(self):
+        from test_roads import rules
+        cell = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(102.0, 131.5), (158.0, 131.5)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(0, "is_bridge"), (1, "is_bridge")],
+        )
+        cell.rules["width"] = rules([(0, 8.0)], "float")
+        self.assertEqual(footbridges.parts(FRAME, [cell], (0.0, 0.0, 256.0, 256.0)), [])
+
+    def test_tile_mesh_drops_duplicate_sidewalk_bridge_and_keeps_standalone(self):
+        from test_roads import rules
+        dup = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(102.0, 131.5), (158.0, 131.5)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(0, "is_bridge"), (1, "is_bridge")],
+        )
+        dup.rules["width"] = rules([(0, 8.0)], "float")
+        self.assertIsNone(railways.tile_mesh(FRAME, 0, 0, [dup], valley))
+
+        standalone = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(102.0, 136.4), (158.0, 136.4)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(0, "is_bridge"), (1, "is_bridge")],
+        )
+        standalone.rules["width"] = rules([(0, 8.0)], "float")
+        self.assertIsNotNone(railways.tile_mesh(FRAME, 0, 0, [standalone], valley))
+
 
 if __name__ == "__main__":
     unittest.main()
