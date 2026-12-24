@@ -11454,6 +11454,7 @@ class TunnelProfiles(BridgeProfiles):
         # clear height, the roof's span, the blocks' arch_raise span over a low section (0: none), its mouths, a full
         # tube's vault span and the parts it covers)
         lines, half, bz, top, raise_, mouth, vault, mem = [], [], [], [], [], [], [], []
+        sub_mouths = {}
         subparts, sub_of = [], []            # (tube_groups' input: every closed section of the network's parts)
         for pi, (k, z) in enumerate(zip(comp, zs)):
             if len(pool[k][1]) < 2 or pool[k][0] is None:
@@ -11472,6 +11473,7 @@ class TunnelProfiles(BridgeProfiles):
                 th = float(sub[1])
                 subparts.append((f"{pid}#{n}", pool[k][0], xy_k[a:b + 1], z[a:b + 1], None))
                 ms = sub[3] if sub[3] is not None else (False, False)
+                sub_mouths[subparts[-1][0]] = tuple(map(bool, ms))
                 low = th < roadmesh.TUNNEL_H - 0.05
                 handover = MOUTH_HANDOVER and len(st) > 5 and st[5]
                 transition = LOW_HOLE_M if low and handover and k in underwater_floors else 0.
@@ -11489,7 +11491,7 @@ class TunnelProfiles(BridgeProfiles):
         if not lines:
             return False
         subsea = {self._part_id(k) for k in comp if k in underwater_floors}
-        rows, twins = tube_groups(subparts, subsea)
+        rows, twins = tube_groups(subparts, subsea, sub_mouths)
         shell_lanes = (_shell_lanes([(k, pool[k][0], pool[k][1], z, None) for k, z in zip(comp, zs)])
                        if rows or twins else None)
         grouped = set()
@@ -11756,11 +11758,15 @@ class TunnelProfiles(BridgeProfiles):
         if not any(z is not None for z in measured.values()):
             return measured, {}
         inner = lambda i, e: bool(laid[keys[i]][2][e])      # noqa: E731  (pinned to the network's height: no portal)
-        node = np.full(2 * len(keys), -1, np.int64)
+        # (the ends the network's heights are joined at, _chain_pins: up to CHAIN_JOIN_M apart. _solve's own joints are
+        # 0.5 m wide: the ends between the two were pinned to one solved height and then measured each for itself)
+        node, count, join = np.full(2 * len(keys), -1, np.int64), {}, _EndJoin(CHAIN_JOIN_M)
         for i, k in enumerate(keys):
             for e, nd in enumerate(jends[k]):
-                if jdeg.get(nd, 0) > 1:
-                    node[2 * i + e] = nd
+                if jdeg.get(nd, 0) > 1 or inner(i, e):
+                    node[2 * i + e] = nd = join(lines[k][-e, :2])
+                    count[nd] = count.get(nd, 0) + 1
+        node = np.array([v if count.get(int(v), 0) > 1 else -1 for v in node], np.int64)
         fresh = max((int(v) for v in node), default=-1) + 1
         on = np.full(len(node), np.nan)
         for i, e, j, f in self._gap_joins(keys, pool):
@@ -12566,7 +12572,7 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
     parts = list(parts)
     n_own = len(parts)
     parts += [(parts[i][0], parts[i][1]._replace(width=w), mid[:, :2], mid[:, 2], parts[i][4])
-              for i, j, mid, w in twin_tunnels([p for p in parts if np.isfinite(np.asarray(p[3])).all()]) if len(mid) >= 2]
+              for i, j, mid, w in twin_tunnels([p for p in parts if np.isfinite(np.asarray(p[3])).all()], mouths) if len(mid) >= 2]
     fast.require(88, "tunnel_holes")
     u = np.ascontiguousarray(u, np.float64)
     for k_, (_fid, spec, xy, z, _lon) in enumerate(parts):
@@ -14012,29 +14018,30 @@ def _line_near(xy, other):
     return out_d, out_q
 
 
-FORK_JOIN_M = 2.5       # m: a part's end this near another's is a joint, no portal (_is_fork; the map leaves 2 m at a ring)
-
-
-def _is_fork(parts, i, j, gap, shared, width):
+def _is_fork(parts, i, j, gap, shared, width, mouths):
     """Are tunnel parts i and j, side by side for `shared` m and `gap` m apart, no two bores but a roundabout's ring and
     an arm at a junction inside a hill (earthfast tunnelside.rs, is_fork)? Each keeps its own tube, opened to the others
     (roadmesh._open_joins): the straight tube round both crossed the ring's island and ended without meeting the next
-    ones' walls, a gap open to the void (Tromsø's upper roundabout)."""
-    import fast
-    ends = [np.asarray(p[2], np.float64)[[0, -1], :2] for p in parts if len(p[2]) >= 2 and p is not parts[i] and p is not parts[j]]
-    if not ends:
+    ones' walls, a gap open to the void (Tromsø's upper roundabout). mouths ({fid: (start is a portal, end is one)}, the
+    network's own, the same for every tile; a part not in it: both): no fork with a portal, it is one face round both."""
+    if any(any(mouths.get(parts[k][0], (True, True))) for k in (i, j)):
         return False
-    return fast._ef.tunnel_is_fork(
-        np.ascontiguousarray(gap, np.float64), shared, width,
-        np.concatenate([np.asarray(parts[k][2], np.float64)[[0, -1], :2] for k in (i, j)]), np.concatenate(ends),
-        min(parts[i][1].width, parts[j][1].width) / 2, FORK_JOIN_M)
+    import fast
+    return fast._ef.tunnel_is_fork(np.ascontiguousarray(gap, np.float64), shared, width,
+                                   min(parts[i][1].width, parts[j][1].width) / 2)
 
 
-def twin_tunnels(parts):
+def _mouths_of(tunnels, parts):
+    """{fid: (start is a portal, end is one)} of these parts, or None where the profiles do not know them."""
+    mouth = getattr(tunnels, "mouth", None)
+    return None if mouth is None else {p[0]: mouth(p[0]) for p in parts}
+
+
+def twin_tunnels(parts, mouths=None):
     """Pairs of tunnel parts ([(fid, spec, xy, z, lon)]) side by side: [(i, j, midline (k, 3), width)] with i < j their
     indices, the midline along part i (each point halfway to j's line, the floors' mean) and the width of a road
     surface covering both carriageways (the tube round both: roadmesh.tunnel). Each part in one pair at most.
-    Pure."""
+    mouths: which ends are portals (_is_fork); None: not known, no fork is told from a pair. Pure."""
     import roadmesh
     taken, out = set(), []
     for i, (fa, sa, xa, za, _) in enumerate(parts):
@@ -14073,7 +14080,7 @@ def twin_tunnels(parts):
             mid = np.c_[(P + q) / 2, (Z + zq) / 2]
             k0, k1 = int(np.flatnonzero(near)[0]), int(np.flatnonzero(near)[-1])     # (where they run side by side)
             width = float(np.median(d[near])) + (sa.width + sb.width) / 2
-            if _is_fork(parts, i, j, d[near], float(ss[k1] - ss[k0]), width):
+            if mouths is not None and _is_fork(parts, i, j, d[near], float(ss[k1] - ss[k0]), width, mouths):
                 continue
             out.append((i, j, mid[k0:k1 + 1], width))
             taken.update((i, j))
@@ -14137,7 +14144,7 @@ def _outside_shared(pts, mid, width, w, mouths=(False, False)):
     return runs
 
 
-def tube_groups(parts, subsea):
+def tube_groups(parts, subsea, mouths=None):
     """(rows, twins) of the tunnel parts ([(fid, spec, xy, z, lon)]) that one tube is built round: rows of three or more
     side-by-side solved underwater bores (bore_rows: [(members, line (k, 3), width)]) and of the rest the pairs side by
     side (twin_tunnels: [(i, j, midline (k, 3), width)], indices into parts). The meshes' (_tunnel_chunks) and the
@@ -14146,9 +14153,9 @@ def tube_groups(parts, subsea):
     in_row = {n for members, _l, _w in rows for n in members}
     if in_row:
         rest = [n for n in range(len(parts)) if n not in in_row]
-        twins = [(rest[i], rest[j], mid, w) for i, j, mid, w in twin_tunnels([parts[n] for n in rest])]
+        twins = [(rest[i], rest[j], mid, w) for i, j, mid, w in twin_tunnels([parts[n] for n in rest], mouths)]
     else:
-        twins = twin_tunnels(parts)
+        twins = twin_tunnels(parts, mouths)
     return rows, twins
 
 
@@ -14226,7 +14233,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     subsea = _subsea_of(tunnels) or ()
     # (UNDERWATER_BOX, t1g: rows of three or more side-by-side solved underwater bores, one tube round each row; the
     # rest paired as before)
-    rows, twins = tube_groups(parts, subsea)
+    rows, twins = tube_groups(parts, subsea, _mouths_of(tunnels, parts))
     in_row = {n for members, _l, _w in rows for n in members}
     twinned = {k for i, j, _, _ in twins for k in (i, j)} | in_row
     jobs = []                                   # (fid, its ends, [(look, width, line)])

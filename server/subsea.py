@@ -215,18 +215,21 @@ def _road_portals(owner, chains, active, ends, ground):
     xy = np.concatenate(ways)
     g = np.asarray((owner._raw_ground if owner.raw is not None else owner._ground)(xy), np.float64)
     at = np.r_[0, np.cumsum([len(w) for w in ways])]
-    for n, (i, e, _g, _r) in enumerate(free):       # (a portal's point halfway up the wall: the wall)
+    own = np.full(len(free), np.nan)
+    # (a portal's point halfway up the wall: the wall. Its road starts no higher than that point all the same: with a
+    # hill behind it and a road coming down to it the portal stood on the hill, 2 m or more over its road)
+    for n, (i, e, _g, _r) in enumerate(free):
         c = chains[i]
         top = float(dnp.interp(grading.MOUTH_IN_M if e == 0 else c["s"][-1] - grading.MOUTH_IN_M, c["s"], c["ground"]))
         if top > g[at[n]] + grading.MOUTH_WALL_M:
-            g[at[n]] = top
+            own[n], g[at[n]] = g[at[n]], top
     pair = {(i, e): n for n, (i, e, _g, _r) in enumerate(free)}
     z, zs = fast._ef.tunnel_mouth_ramps(
         np.ascontiguousarray(xy.reshape(-1)), np.concatenate([grading.MOUTH_STEP_M * np.arange(len(w)) for w in ways]), g,
         at.astype(np.int64),
         np.asarray([[f[2], f[2] + grading.MOUTH_STEEPER, 0.0] for f in free], np.float64).reshape(-1),
         np.asarray([pair.get((i, 1 - e), -1) for i, e, _g, _r in free], np.int64),
-        np.asarray([chains[f[0]]["s"][-1] for f in free], np.float64), lxy, lst, [float(v) for v in grading.MOUTH_RULES])
+        np.asarray([chains[f[0]]["s"][-1] for f in free], np.float64), lxy, lst, [float(v) for v in grading.MOUTH_RULES], own)
     z, zs = np.asarray(z, np.float64), np.asarray(zs, np.int64)
     return {(i, e): float(z[zs[n]]) for n, (i, e, _g, _r) in enumerate(free)
             if zs[n + 1] > zs[n]}

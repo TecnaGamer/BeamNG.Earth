@@ -685,6 +685,16 @@ class TunnelOverrideTest(unittest.TestCase):
         for a_, b_ in ((out["ring", 0][0], out["arm", 0][0]), (out["ring", 0][-1], out["on", 0][0])):
             self.assertAlmostEqual(float(a_), float(b_), delta=0.02)
             self.assertAlmostEqual(float(a_), 4.0, delta=0.05)
+        # (mapped 1 m from the ring's end: past _solve's 0.5 m, within the network's CHAIN_JOIN_M)
+        pool["arm", 0] = (spec, np.c_[x * 0, x + 1.0], 0.0, -1.0, len(x), "")
+        try:
+            roadz.PROVIDER = StubProvider(lambda xy_, s_: np.where(np.abs(xy_[:, 1]) < 0.1, 4.0, np.nan), level=-1)
+            near = tp._measured_joints(laid, pool, jends, {0: 2, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1})[1]
+        finally:
+            roadz.PROVIDER = old
+        self.assertEqual(near["arm", 0][0], near["ring", 0][0])
+        self.assertAlmostEqual(near["arm", 0][0], 4.0, places=3)
+        self.assertTrue(np.isnan(near["arm", 0][1]))
         self.assertAlmostEqual(float(out["arm", 0][-1]), 10.0, places=6)
         self.assertLess(float(np.abs(np.diff(out["arm", 0])).max()), 0.6, "eased down, no step")
 

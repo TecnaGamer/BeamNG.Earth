@@ -31,8 +31,9 @@ pub struct Rules {
 /// samples are the cut's (1: none, the ground comes to the portal as such a road may), or, where the cut is out of
 /// the rules, Err: whether a climb is left as it is by it. The cut is the one the portal lies in: another hump
 /// further out is that road's own. Past it the line holds down what is left of the hill in the road's own smoothed
-/// profile, never under the ground's own line.
-pub fn ramp(d: &[f64], g: &[f64], c: Class, r: &Rules) -> Result<(Vec<f64>, usize), bool> {
+/// profile, never under the ground's own line. own: the ground of the portal itself where g[0] is the hill behind it (the
+/// portal may stand halfway up its wall): that hill shows a climb, but the road never starts over its own ground.
+pub fn ramp(d: &[f64], g: &[f64], c: Class, r: &Rules, own: Option<f64>) -> Result<(Vec<f64>, usize), bool> {
     let n = d.len();
     if n < 3 || g.len() != n || g.iter().any(|v| !v.is_finite()) {
         return Err(false);
@@ -52,7 +53,12 @@ pub fn ramp(d: &[f64], g: &[f64], c: Class, r: &Rules) -> Result<(Vec<f64>, usiz
     }
     let mut line = under.clone();
     if foot == 0 {
-        line[0] = g[0];
+        // (the hill behind it is no ground of the road's: a road that comes down to its portal shows no climb against it,
+        // and kept the hill's height, 2 m or more over the road)
+        line[0] = if own.is_some() { under[0] } else { g[0] };
+    }
+    if let Some(o) = own {
+        line[0] = line[0].min(o);
     }
     let end = (foot..n).find(|&i| d[i] >= d[foot] + r.past).unwrap_or(n - 1);
     let bend = c.grade * r.radius;          // (m over which the curve comes to the grade)
@@ -214,15 +220,18 @@ pub fn lowered(p: &[[f64; 2]], z: &[f64], to: &[f64], half: f64) -> Vec<f64> {
 /// Per approach its ramp: xy flat, d and g per sample of all approaches (each from its portal outward, the portal
 /// first), starts n + 1 offsets, classes flat (grade, climb, beside) per approach, other per approach the one at its tunnel's
 /// other portal (-1: none known) and long that tunnel's length, the ground roads' lines (lxy, lstarts), rules
-/// [window, near, least, most, past, radius, deep, on, wide]. (the lines' heights one after another, their n + 1 offsets).
+/// [window, near, least, most, past, radius, deep, on, wide], own per approach the portal's own ground where its g is the
+/// hill behind it (NaN: it is its own). (the lines' heights one after another, their n + 1 offsets).
 #[pyfunction]
+#[pyo3(signature = (xy, d, g, starts, classes, other, long, lxy, lstarts, rules, own=None))]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, d: PyReadonlyArray1<'py, f64>,
                                g: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
                                classes: PyReadonlyArray1<'py, f64>, other: PyReadonlyArray1<'py, i64>,
                                long: PyReadonlyArray1<'py, f64>, lxy: PyReadonlyArray1<'py, f64>,
-                               lstarts: PyReadonlyArray1<'py, i64>, rules: [f64; 9])
+                               lstarts: PyReadonlyArray1<'py, i64>, rules: [f64; 9],
+                               own: Option<PyReadonlyArray1<'py, f64>>)
                                -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>)> {
     let bad = |m: &str| pyo3::exceptions::PyValueError::new_err(format!("tunnel_mouth_ramps: {m}"));
     let pairs = |a: PyReadonlyArray1<'py, f64>| -> Vec<[f64; 2]> {
@@ -238,8 +247,10 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
     let st = offs(starts, xy.len()).ok_or_else(|| bad("the approaches' offsets do not fit"))?;
     let ls = offs(lstarts, lxy.len()).ok_or_else(|| bad("the lines' offsets do not fit"))?;
     let (other, long) = (other.as_array().to_vec(), long.as_array().to_vec());
+    let own: Vec<Option<f64>> = own.map_or_else(|| vec![None; cls.len()],
+                                                |a| a.as_array().iter().map(|&v| v.is_finite().then_some(v)).collect());
     if d.len() != xy.len() || g.len() != xy.len() || cls.len() + 1 != st.len() || other.len() != cls.len()
-        || long.len() != cls.len() || other.iter().any(|&o| o >= cls.len() as i64) || st.windows(2).any(|w| w[0] == w[1]) {
+        || long.len() != cls.len() || own.len() != cls.len() || other.iter().any(|&o| o >= cls.len() as i64) || st.windows(2).any(|w| w[0] == w[1]) {
         return Err(bad("the approaches' arrays do not fit"));
     }
     let lines: Vec<Vec<[f64; 2]>> = ls.windows(2).map(|w| lxy[w[0]..w[1]].to_vec()).collect();
@@ -249,7 +260,7 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
     let mut held = Vec::new();              // (the approaches that keep their height though the ground climbs)
     for (n, (w, c)) in st.windows(2).zip(&cls).enumerate() {
         let (q, h) = (ways[n], &g[w[0]..w[1]]);
-        kept.push(match ramp(&d[w[0]..w[1]], h, Class { grade: c[0], climb: c[1] }, &r) {
+        kept.push(match ramp(&d[w[0]..w[1]], h, Class { grade: c[0], climb: c[1] }, &r, own[n]) {
             Err(climbs) => {
                 if climbs {
                     held.push(n);
@@ -271,7 +282,8 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
     }
     for n in 0..kept.len() {
         let Ok(m) = usize::try_from(other[n]) else { continue };
-        let (from, z) = ([g[st[n]], g[st[m]]], |i: usize| kept[i].as_ref().map_or(g[st[i]], |l| l[0]));
+        let at = |i: usize| own[i].unwrap_or(g[st[i]]);
+        let (from, z) = ([at(n), at(m)], |i: usize| kept[i].as_ref().map_or(at(i), |l| l[0]));
         if tilts(from, [z(n), z(m)], long[n], cls[n][1]) {
             (kept[n], kept[m]) = (None, None);
             held.extend([n, m]);
@@ -384,34 +396,52 @@ mod tests {
     }
 
     #[test]
+    fn a_portal_with_the_hill_behind_it_keeps_its_road() {
+        // (a road that comes down to its tunnel at 4 %, the hill 2.5 m up behind the portal: no climb is seen against it)
+        let d: Vec<f64> = (0..13).map(|i| 5.0 * i as f64).collect();
+        let mut g: Vec<f64> = d.iter().map(|v| 3.0 + 0.04 * v).collect();
+        g[0] = 5.5;
+        assert_eq!(ramp(&d, &g, MOTORWAY, &R, None).unwrap().0[0], 5.5);
+        let (z, m) = ramp(&d, &g, MOTORWAY, &R, Some(3.0)).unwrap();
+        assert!(m == 1 && z[0] == 3.0 && z.iter().zip(&d).all(|(z, d)| (z - 3.0 - 0.04 * d).abs() < 0.6), "{z:?}");
+        // (its point halfway up the wall: the road's height, not the wall's)
+        assert!((ramp(&d, &g, MOTORWAY, &R, Some(4.5)).unwrap().0[0] - 3.5).abs() < 1e-9);
+        // (a level road and a high wall, a climb: the same)
+        let mut h = vec![3.0; 13];
+        h[0] = 11.0;
+        let (z, m) = ramp(&d, &h, MOTORWAY, &R, Some(3.0)).unwrap();
+        assert!(m > 1 && z[0] == 3.0, "{z:?}");
+    }
+
+    #[test]
     fn a_hillside_before_the_mouth_is_cut() {
         // (level at 100 m, then 8 m up over the last 30 m)
         let (d, g) = at(|x| 100.0 + if x < 30.0 { 8.0 * (1.0 - x / 30.0) } else { 0.0 });
-        let (z, m) = ramp(&d, &g, MOTORWAY, &R).unwrap();
+        let (z, m) = ramp(&d, &g, MOTORWAY, &R, None).unwrap();
         assert!((z[0] - 101.8).abs() < 1e-9 && m == 7);
         assert!(z[..m].iter().zip(&g).all(|(a, b)| a <= b));
         assert!(z.windows(2).all(|w| (w[1] - w[0]).abs() <= 0.06 * 5.0 + 1e-9));
         assert!((z[m] - 100.0).abs() < 0.03 && d[z.len() - 1] == 120.0);
         // (another hump 80 m out is none of the cut's)
         let (d, h) = at(|x| 100.0 + if x < 30.0 { 8.0 * (1.0 - x / 30.0) } else { 0.0 } + if x == 80.0 { 5.0 } else { 0.0 });
-        assert_eq!(ramp(&d, &h, MOTORWAY, &R).unwrap(), (z, m));
+        assert_eq!(ramp(&d, &h, MOTORWAY, &R, None).unwrap(), (z, m));
     }
 
     #[test]
     fn a_climb_the_road_may_have_is_its_line() {
         for climb in [-0.08, 0.05] {                    // (up to the mouth as such a road may, down into it)
             let (d, g) = at(|x| 100.0 + climb * x);
-            let (z, m) = ramp(&d, &g, MOTORWAY, &R).unwrap();
+            let (z, m) = ramp(&d, &g, MOTORWAY, &R, None).unwrap();
             assert_eq!(m, 1);
             assert!(z[0] == g[0] && z.iter().zip(&g).all(|(a, b)| a - b > -0.6));
         }
         let (d, g) = at(|x| 100.0 - 0.6 * x.min(30.0)); // (a viaduct from the foot of the hill)
-        assert!(ramp(&d, &g, MOTORWAY, &R).is_ok() && ramp(&d[..8], &g[..8], MOTORWAY, &R) == Err(true));
+        assert!(ramp(&d, &g, MOTORWAY, &R, None).is_ok() && ramp(&d[..8], &g[..8], MOTORWAY, &R, None) == Err(true));
         let (d, g) = at(|x| 100.0 - 0.6 * x.min(60.0)); // (36 m of rock: the line is not the road's)
-        assert!(ramp(&d, &g, MOTORWAY, &R).is_err());
+        assert!(ramp(&d, &g, MOTORWAY, &R, None).is_err());
         let (d, g) = at(|x| if x < 75.0 { 110.0 } else { 90.0 - 0.6 * (x - 75.0).min(0.0) });   // (a ledge over a gorge)
         let deep = Rules { near: 100.0, ..R };
-        assert!(ramp(&d, &g, MOTORWAY, &deep).is_ok() && ramp(&d, &g, MOTORWAY, &R).map_or(true, |v| v.1 == 1));
+        assert!(ramp(&d, &g, MOTORWAY, &deep, None).is_ok() && ramp(&d, &g, MOTORWAY, &R, None).map_or(true, |v| v.1 == 1));
     }
 
     #[test]

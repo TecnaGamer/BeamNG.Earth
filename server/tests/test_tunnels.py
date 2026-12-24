@@ -680,7 +680,11 @@ class MeetingTubes(unittest.TestCase):
 
     def test_a_roundabout_in_a_hill_is_closed_all_round(self):
         parts = self._roundabout()
-        self.assertEqual(roads.twin_tunnels(parts), [], "a ring's piece and its arm: no two bores")
+        inside = {p[0]: (False, False) for p in parts}
+        self.assertEqual(roads.twin_tunnels(parts, inside), [], "a ring's piece and its arm: no two bores")
+        pair = [p for p in parts if p[0] in ("ring0", "arm0")]
+        self.assertEqual(roads.twin_tunnels(pair, inside), [], "nor in a tile that has only the two")
+        self.assertEqual(len(roads.twin_tunnels(pair, {**inside, "arm0": (False, True)})), 1, "one portal round both")
         tri = self._mesh(parts)
         self.assertEqual(self._open_rays(tri, parts), 0)
         self.assertEqual(len(self._in_lanes(tri, parts, 3.0)), 0, "and nothing in the lanes")
@@ -1860,8 +1864,8 @@ class NoRecordTunnels(unittest.TestCase):
         import inspect
         self.assertNotIn("legacy", inspect.signature(roadsys.pins_near).parameters)
         self.assertNotIn("rec", inspect.signature(portals.cover).parameters)
-        self.assertEqual(list(inspect.signature(roads.tube_groups).parameters), ["parts", "subsea"])
-        self.assertEqual(list(inspect.signature(roads.twin_tunnels).parameters), ["parts"])
+        self.assertEqual(list(inspect.signature(roads.tube_groups).parameters), ["parts", "subsea", "mouths"])
+        self.assertEqual(list(inspect.signature(roads.twin_tunnels).parameters), ["parts", "mouths"])
         del grading, plancache
 
     def test_the_square_is_asked_with_six_arguments(self):

@@ -4,7 +4,7 @@
 //! is there, so the end looked like a portal and its floor climbed out of the hill to the ground over it (4.4 m over
 //! the road it joins above Goeschenen, GitHub #1461 #1160). Comparisons, IEEE products, sums and sqrt only, no hash
 //! order: the same on every machine.
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1};
 use pyo3::prelude::*;
 
 /// Per part its two ends (start, end): the part whose line it lies on within tol, the segment and the share of it, or
@@ -216,29 +216,15 @@ pub fn tunnel_side_joins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, s
 }
 
 /// Is a pair of tunnel parts "side by side" only a fork at a junction inside a hill (a roundabout's ring and the arm that
-/// leaves it)? Their lines come within `touch` of each other (gap: how far apart they lie at each step), they run together
-/// for no more than twice the width of a tube round both, and each of their ends (own) lies within `reach` of another
-/// part's (others): neither has a portal here that one shared face would be built round.
-pub fn is_fork(gap: &[f64], shared: f64, width: f64, own: &[[f64; 2]], others: &[[f64; 2]], touch: f64, reach: f64) -> bool {
-    shared <= 2.0 * width && gap.iter().any(|&d| d <= touch)
-        && own.iter().all(|p| others.iter().any(|q| {
-            let (dx, dy) = (p[0] - q[0], p[1] - q[1]);
-            dx * dx + dy * dy <= reach * reach
-        }))
+/// leaves it; neither has a portal)? Their lines come within `touch` of each other (gap: how far apart they lie at each
+/// step), and they run together for no more than twice the width of a tube round both.
+#[pyfunction]
+pub fn tunnel_is_fork(gap: PyReadonlyArray1<f64>, shared: f64, width: f64, touch: f64) -> bool {
+    is_fork(&gap.as_array().to_vec(), shared, width, touch)
 }
 
-/// is_fork for own (k, 2) and others (n, 2).
-#[pyfunction]
-pub fn tunnel_is_fork(gap: PyReadonlyArray1<f64>, shared: f64, width: f64, own: PyReadonlyArray2<f64>,
-                      others: PyReadonlyArray2<f64>, touch: f64, reach: f64) -> PyResult<bool> {
-    let pts = |a: &PyReadonlyArray2<f64>| -> PyResult<Vec<[f64; 2]>> {
-        let a = a.as_array();
-        if a.ncols() != 2 {
-            return Err(pyo3::exceptions::PyValueError::new_err("tunnel_is_fork: points of two coordinates"));
-        }
-        Ok(a.rows().into_iter().map(|r| [r[0], r[1]]).collect())
-    };
-    Ok(is_fork(&gap.as_array().to_vec(), shared, width, &pts(&own)?, &pts(&others)?, touch, reach))
+pub fn is_fork(gap: &[f64], shared: f64, width: f64, touch: f64) -> bool {
+    shared <= 2.0 * width && gap.iter().any(|&d| d <= touch)
 }
 
 #[cfg(test)]
@@ -247,13 +233,10 @@ mod tests {
 
     #[test]
     fn a_fork_inside_a_hill_is_no_pair_of_bores() {
-        let own = [[0.0, 0.0], [20.0, 0.0], [0.0, 2.0], [20.0, 11.0]];
-        let others = [[-1.0, 0.0], [20.0, 0.5], [21.0, 11.0]];
-        assert!(is_fork(&[2.0, 6.0, 11.0], 20.0, 13.0, &own, &others, 3.0, 2.5));
-        // (apart all along; long; a portal at one end: one tube round both)
-        assert!(!is_fork(&[5.0, 6.0, 11.0], 20.0, 13.0, &own, &others, 3.0, 2.5));
-        assert!(!is_fork(&[2.0, 6.0, 11.0], 60.0, 13.0, &own, &others, 3.0, 2.5));
-        assert!(!is_fork(&[2.0, 6.0, 11.0], 20.0, 13.0, &own, &others[..2], 3.0, 2.5));
+        assert!(is_fork(&[2.0, 6.0, 11.0], 20.0, 13.0, 3.0));
+        // (apart all along; long)
+        assert!(!is_fork(&[5.0, 6.0, 11.0], 20.0, 13.0, 3.0));
+        assert!(!is_fork(&[2.0, 6.0, 11.0], 60.0, 13.0, 3.0));
     }
 
     #[test]

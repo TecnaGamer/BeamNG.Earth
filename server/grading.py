@@ -2411,7 +2411,7 @@ def shoulder(spec):
     return SHOULDER_M
 
 
-def _twin_trimmed(secs):
+def _twin_trimmed(secs, portals=None):
     """secs ([(fid, spec, xy, z, kind)]) with the covered sections of twin tunnels (roads.twin_tunnels: side by side,
     one tube round both) cut to the stretch they share: one twin's portal a few metres deeper than the other's, the
     other's ground kept as it is over it (TUNNEL_KEEP_M wide) left the deeper one's approach on the hill there, its road
@@ -2422,7 +2422,11 @@ def _twin_trimmed(secs):
     parts = [(secs[n][0], secs[n][1], np.asarray(secs[n][2], np.float64), np.asarray(secs[n][3], np.float64), 0.0)
              for n in cov]
     out = list(secs)
-    for i, j, _mid, _w in roadsmod.twin_tunnels(parts):
+    # (portals: _tunnel_sections'; no fork is a pair then, as in the tubes)
+    at = lambda xy: tuple(np.round(np.asarray(xy, np.float64), 3))      # noqa: E731
+    mouths = None if portals is None else {
+        str(secs[n][0]): tuple(portals.get((str(secs[n][0]), at(secs[n][2][e])), True) for e in (0, -1)) for n in cov}
+    for i, j, _mid, _w in roadsmod.twin_tunnels(parts, mouths):
         for a, b in ((i, j), (j, i)):
             xa, xb = parts[a][2], parts[b][2]
             ub = xb[-1] - xb[0]
@@ -2804,7 +2808,7 @@ class _Planner:
             if roadsmod.UNDERWATER_BOX:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
-            covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, _z, k in _twin_trimmed(secs) if k]
+            covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, _z, k in _twin_trimmed(secs, portals) if k]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -7679,7 +7683,7 @@ class _Planner:
         cs = self._tunnel_chains()
         wet = [cs.store_at(float(tubes[p[0]][1][0][1]), float(tubes[p[0]][1][0][0])).drowned(p[0], tubes[p[0]][1])
                for p in portals]
-        face = ground.copy()
+        face, own = ground.copy(), np.full(len(portals), np.nan)
         if any(wet) and not roadsmod.UNDERWATER_BOX:    # (an underwater tunnel's: the wall its point stands halfway up)
             u = np.array([p[2][2:4] for p in portals], np.float64)
             q = np.array([p[2][:2] for p in portals], np.float64) - MOUTH_IN_M * u / np.maximum(
@@ -7687,7 +7691,7 @@ class _Planner:
             la, lo, _ = self.frame.enu_to_geodetic(q[:, 0], q[:, 1], 0.0)
             top = np.asarray(self.elev(np.asarray(la), np.asarray(lo)), np.float64).reshape(-1)
             for n in np.flatnonzero(wet & (top > ground[starts[:-1]] + MOUTH_WALL_M)):
-                face[starts[n]] = top[n]
+                own[n], face[starts[n]] = ground[starts[n]], top[n]
         at = {p[3]: n for n, p in enumerate(portals)}       # (an end of a part -> its portal: ends come in pairs)
         z, zs = fast._ef.tunnel_mouth_ramps(
             np.ascontiguousarray(xy.reshape(-1)), np.concatenate([MOUTH_STEP_M * np.arange(len(w)) for w in ways]),
@@ -7695,7 +7699,7 @@ class _Planner:
                                     for p, w in zip(portals, wet)], np.float64).reshape(-1),
             np.array([at.get(p[3] ^ 1, -1) for p in portals], np.int64),
             np.array([dnp.hypot(*np.diff(tubes[p[0]][2], axis=0).T).sum() for p in portals], np.float64), lxy, lst,
-            [float(v) for v in MOUTH_RULES])
+            [float(v) for v in MOUTH_RULES], own)
         z, zs = np.asarray(z, np.float64), np.asarray(zs, np.int64)
         out = []
         for n, w in enumerate(wet):
