@@ -1,7 +1,7 @@
 //! roadmesh._refine_frontage's triangles in Rust: each pavement triangle that crosses the exposed edge gets an inner row
 //! of points (roadmesh._frontage_mesh) and its heights from the triangle's own plane. The Python made about 30 small
 //! numpy calls a triangle, thousands of triangles a road tile in a dense town. The same IEEE operations in the same
-//! order: tests/test_near_only_2.py compares the two bit for bit.
+//! order: tests/test_dense_places.py compares the two bit for bit.
 
 use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};

@@ -37,6 +37,40 @@ def without(name):
     return mock.patch.object(fast, "_ef", Less())
 
 
+class OddInputTest(unittest.TestCase):
+    def same(self, name, call):
+        got = call()
+        with without(name):
+            want = call()
+        self.assertEqual((got.dtype, got.shape), (want.dtype, want.shape))
+        np.testing.assert_array_equal(got, want)        # (a NaN equals a NaN)
+
+    def test_nan_infinite_empty_and_zero_length(self):
+        rng = np.random.default_rng(9)
+
+        def spoil(x, v):
+            x = x.copy()
+            if x.size:
+                x[tuple(int(rng.integers(0, n)) for n in x.shape)] = v
+            return x
+        with np.errstate(all="ignore"):
+            for _ in range(300):
+                n = int(rng.integers(0, 6))
+                p, a, b = (rng.normal(0, 9, (k, 2)) for k in (int(rng.integers(0, 5)), n, n))
+                self.same("seg_dists", lambda: roads._seg_dist(p, a[:0], b[:0]))
+                self.same("seg_dists", lambda: roads._seg_dist(p, a, a.copy()))
+                line = np.cumsum(rng.normal(0, 1, (int(rng.integers(3, 14)), 3)), axis=0)
+                lines = [np.ones_like(line), np.repeat(line, 2, axis=0)]
+                for v in (np.nan, np.inf, -np.inf):
+                    for q in ((spoil(p, v), a, b), (p, spoil(a, v), b), (p, a, spoil(b, v))):
+                        self.same("seg_dists", lambda: roads._seg_dist(*q))
+                    lines.append(spoil(line, v))
+                for pts in lines:
+                    self.same("line_thin", lambda: sidewalks.simplify(pts, .2))
+                    for ztol in (None, .1):
+                        self.same("line_thin_xy", lambda: roads.simplify(pts, .2, ztol))
+
+
 class CoversTest(unittest.TestCase):
     frame = geodesy.EnuFrame(39.2834, -76.5934, 0.0)
 
