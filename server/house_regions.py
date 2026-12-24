@@ -25,6 +25,12 @@ def _index(member):
     return countrybounds.BandIndex(DATA / f"fr_house_{member}.bin")
 
 
+def outside(lat, lon):
+    """True where profile is None by its box test alone (no border lookup)."""
+    return (lat is None or lon is None or not (math.isfinite(lat) and math.isfinite(lon))
+            or not (-5.3 < lon < 9.8 and 41.3 < lat < 51.2))
+
+
 def profile(lat, lon, altitude=None):
     if lat is None or lon is None or not (math.isfinite(lat) and math.isfinite(lon)):
         return None
