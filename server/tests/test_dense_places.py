@@ -1,4 +1,5 @@
 """The cheaper steps of dense places against the ones they replaced (kept here as the reference), bit for bit."""
+import math
 import os
 import sys
 import types
@@ -9,7 +10,9 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import buildings
+import dmath
 import dnp
+import europewalks
 import fast
 import francehouses
 import geodesy
@@ -169,6 +172,31 @@ class FranceTest(unittest.TestCase):
             asked.return_value = False
             self.assertIs(francehouses.adapt(spec, {"_fr_location": (48.58, 7.75)}, None, None), spec)
             asked.assert_called_once()
+
+
+class LocalityTest(unittest.TestCase):
+    def reference(self, country, lon, lat):
+        radius = europewalks.PLACE_RADIUS
+        scale = 111_195. * dmath.cos(math.radians(lat))
+        candidates = []
+        for place in europewalks._places(math.floor(lon * 20), math.floor(lat * 20)):
+            kind = place.get("place")
+            if kind not in radius or place.get("country") not in (None, country):
+                continue
+            dist = math.hypot((lon - place["lon"]) * scale, (lat - place["lat"]) * 111_195.)
+            if dist <= radius[kind]:
+                candidates.append((dist / radius[kind], str(place["name"]), kind))
+        return min(candidates, default=(0., "", ""))[1:]
+
+    def test_the_same_locality(self):
+        rng, named = np.random.default_rng(1), 0
+        for country, lon, lat in (("TR", 28.98, 41.04), ("DE", 13.4, 52.5), ("FR", 7.75, 48.6), ("RO", 24.1, 45.8),
+                                  ("GB", -0.1, 51.5)):
+            for dlon, dlat in rng.uniform(-.25, .25, (300, 2)):
+                got = europewalks._locality(country, lon + dlon, lat + dlat)
+                self.assertEqual(got, self.reference(country, lon + dlon, lat + dlat))
+                named += got[1] != ""
+        self.assertGreater(named, 100)
 
 
 if __name__ == "__main__":

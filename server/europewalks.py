@@ -77,17 +77,27 @@ def _places(x, y):
         (lon - pad_lon, lat - .075, lon + .05 + pad_lon, lat + .125), places=True))
 
 
+@lru_cache(maxsize=512)
+def _localities(country, x, y):
+    """(lon, lat, radius, name, kind) of _places(x, y)' rows that can name a locality of the country."""
+    return tuple((place["lon"], place["lat"], PLACE_RADIUS[place["place"]], str(place["name"]), place["place"])
+                 for place in _places(x, y)
+                 if place.get("place") in PLACE_RADIUS and place.get("country") in (None, country))
+
+
 def _locality(country, lon, lat):
     scale = 111_195. * dmath.cos(math.radians(lat))
-    candidates = []
-    for place in _places(math.floor(lon * 20), math.floor(lat * 20)):
-        kind = place.get("place")
-        if kind not in PLACE_RADIUS or place.get("country") not in (None, country):
+    best = None
+    for plon, plat, radius, name, kind in _localities(country, math.floor(lon * 20), math.floor(lat * 20)):
+        north = (lat - plat) * 111_195.
+        if abs(north) > radius * 1.000001:      # (further north or south alone: no hypot)
             continue
-        dist = math.hypot((lon - place["lon"]) * scale, (lat - place["lat"]) * 111_195.)
-        if dist <= PLACE_RADIUS[kind]:
-            candidates.append((dist / PLACE_RADIUS[kind], str(place["name"]), kind))
-    return min(candidates, default=(0., "", ""))[1:]
+        dist = math.hypot((lon - plon) * scale, north)
+        if dist <= radius:
+            row = (dist / radius, name, kind)
+            if best is None or row < best:
+                best = row
+    return best[1:] if best is not None else ("", "")
 
 
 def _border_path():
