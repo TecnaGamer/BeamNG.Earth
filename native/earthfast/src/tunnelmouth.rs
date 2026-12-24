@@ -396,6 +396,19 @@ mod tests {
     }
 
     #[test]
+    fn a_motorway_falling_to_its_portal_starts_at_its_own_ground() {
+        // (5 % down to a portal at 0 m, the ground 5 m inside at `hill`: from 2.05 to 2.75 m the portal stood on it)
+        let d: Vec<f64> = (0..13).map(|i| 5.0 * i as f64).collect();
+        for hill in [2.05, 2.5, 2.75, 3.0] {
+            let mut g: Vec<f64> = d.iter().map(|v| 0.05 * v).collect();
+            g[0] = hill;
+            let was = ramp(&d, &g, MOTORWAY, &R, None).unwrap().0[0];
+            assert!((was - if hill < 3.0 { hill } else { 0.55 }).abs() < 1e-9, "{hill} {was}");
+            assert_eq!(ramp(&d, &g, MOTORWAY, &R, Some(0.0)).unwrap().0[0], 0.0, "{hill}");
+        }
+    }
+
+    #[test]
     fn a_portal_with_the_hill_behind_it_keeps_its_road() {
         // (a road that comes down to its tunnel at 4 %, the hill 2.5 m up behind the portal: no climb is seen against it)
         let d: Vec<f64> = (0..13).map(|i| 5.0 * i as f64).collect();
