@@ -2,6 +2,14 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+
+- Roads and railways should build faster while a map source cannot be reached (a download server down or blocked): the
+  server no longer works out the same unfinished road details again and again until the source answers. Nothing changes
+  while every source answers. Not tested in the game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
