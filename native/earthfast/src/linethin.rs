@@ -1,9 +1,10 @@
 //! The Douglas-Peucker thinning of sidewalks.simplify and roads.simplify in Rust: a few points a call, thousands of calls
-//! a road tile, each split about 15 numpy calls. The same IEEE operations in the same order
+//! a road tile, each split about 15 numpy calls; and roads._seg_dist. The same IEEE operations in the same order
 //! (tests/test_dense_places.py compares them with the Python bit for bit). Which points stay does not depend on the
 //! order the pieces are done in.
 
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray2};
+use numpy::ndarray::Array2;
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -111,4 +112,25 @@ pub fn line_thin_xy<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, tol: 
         (best.v > tol).then_some(best.at)
     });
     Ok(kept.into_pyarray(py))
+}
+
+/// roads._seg_dist: the distances (n, m) from points p (n, >= 2) to the segments a - b (m, >= 2).
+#[pyfunction]
+pub fn seg_dists<'py>(py: Python<'py>, p: PyReadonlyArray2<'py, f64>, a: PyReadonlyArray2<'py, f64>,
+                      b: PyReadonlyArray2<'py, f64>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let (p, a, b) = (p.as_array(), a.as_array(), b.as_array());
+    if a.dim() != b.dim() || a.ncols() != 2 || p.ncols() != 2 {
+        return Err(PyValueError::new_err("seg_dists: points and segment ends of 2 columns"));
+    }
+    let seg: Vec<[f64; 5]> = (0..a.nrows()).map(|k| {
+        let (x, y) = (b[[k, 0]] - a[[k, 0]], b[[k, 1]] - a[[k, 1]]);
+        let l2 = x * x + y * y;
+        [a[[k, 0]], a[[k, 1]], x, y, if l2 >= 1e-12 || l2.is_nan() { l2 } else { 1e-12 }]
+    }).collect();
+    let out = Array2::from_shape_fn((p.nrows(), seg.len()), |(i, k)| {
+        let ([ax, ay, x, y, l2], px, py) = (seg[k], p[[i, 0]], p[[i, 1]]);
+        let t = (((px - ax) * x + (py - ay) * y) / l2).clamp(0.0, 1.0);
+        (px - (ax + t * x)).dhypot(py - (ay + t * y))
+    });
+    Ok(out.into_pyarray(py))
 }
