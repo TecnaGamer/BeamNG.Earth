@@ -1,6 +1,6 @@
 //! The Douglas-Peucker thinning of sidewalks.simplify and roads.simplify in Rust: a few points a call, thousands of calls
 //! a road tile, each split about 15 numpy calls; and roads._seg_dist. The same IEEE operations in the same order
-//! (tests/test_dense_places.py compares them with the Python bit for bit). Which points stay does not depend on the
+//! (tests/test_native_loops.py compares them with the Python bit for bit). Which points stay does not depend on the
 //! order the pieces are done in.
 
 use numpy::ndarray::Array2;
