@@ -26,6 +26,8 @@ pub struct Under {
 /// A road no higher than this over the tunnel's floor lies beside the tunnel, whatever the ground's height: a street over
 /// it stands on its roof. (Not a road whose line lies in the tunnel's own width: it shares the tunnel's place on the map.)
 const BESIDE_M: f64 = 2.5;
+/// (m the map's lines may be off for that)
+const LINE_M: f64 = 0.5;
 /// ... and no higher than this: its lanes are cleared over the tunnel's own roof as well (the map draws the two nearer than
 /// they are wide), WIDE_M past them (the terrain's squares slope down from the next point kept), but for CORE_M either side
 /// of the tunnel's line, and only where the road's whole half width fits beside BESIDE_CORE_M of it. Lines two half widths
@@ -34,6 +36,8 @@ const LEVEL_M: f64 = 0.3;
 /// ... nor deeper under it than this: beside a road well below the tunnel the roof's edge holds the tunnel's own side
 /// (Paris's Porte Maillot, 2.6 m: a drop of 5 m at the edge of the road).
 const LOWER_M: f64 = 1.0;
+/// ... but to here for the points nearer to the road's line than to the tunnel's.
+const LOWER_NEAR_M: f64 = 2.0;
 const WIDE_M: f64 = 1.0;
 const CORE_M: f64 = 3.0;
 const BESIDE_CORE_M: f64 = 2.0;
@@ -76,9 +80,10 @@ pub fn clear_lanes(keep: &mut [bool], pts: &[[f64; 2]], base: &[f64], roof: &[bo
             let (z, tube) = (g.za + u * (g.zb - g.za), under_[i]);
             let m = |q: [f64; 2]| ((q[0] - tube.foot[0]) * (q[0] - tube.foot[0]) + (q[1] - tube.foot[1]) * (q[1] - tube.foot[1])).sqrt();
             let apart = m([p[0] - x, p[1] - y]);
-            let beside = apart >= g.half + BESIDE_CORE_M;
-            let mapped_into = beside && apart < 2.0 * g.half + clear;
-            if z <= tube.floor + LEVEL_M && z >= tube.floor - LOWER_M && z < base[i] && m(p) >= CORE_M && mapped_into {
+            let beside = apart >= g.half - LINE_M;
+            let mapped_into = apart >= g.half + BESIDE_CORE_M && apart < 2.0 * g.half + clear;
+            let lower = if m(p) > off { LOWER_NEAR_M } else { LOWER_M };
+            if z <= tube.floor + LEVEL_M && z >= tube.floor - lower && z < base[i] && m(p) >= CORE_M && mapped_into {
                 level[i] = true;
                 continue;
             }
@@ -228,8 +233,12 @@ mod tests {
             assert_eq!(k, !(-4.5..=5.0).contains(&y), "{y}");
         }
         assert!(run_at(&[road(3.0, 4.0)], 4.0, 10.0).iter().all(|v| v.1));
-        // (the open one 2 m under the tunnel: the roof keeps its edge)
-        assert!(run_at(&[road(1.0, 4.0)], 6.0, 10.0).iter().all(|v| v.1 || v.0 < 4.0));
+        // (the open one 2.5 m under the tunnel: the roof keeps its edge)
+        assert!(run_at(&[road(1.0, 4.0)], 6.5, 10.0).iter().all(|v| v.1 || v.0 < 4.0));
+        // (1.5 m under it: only the points nearer to the open one's line)
+        for (y, k) in run_at(&[road(1.0, 4.0)], 5.5, 10.0) {
+            assert_eq!(k, !(-4.5..4.5).contains(&y), "{y}");
+        }
         // (9 m apart: each has its width, and the roof keeps its edge)
         for (y, k) in run_at(&[road(-1.0, 4.0)], 4.0, 10.0) {
             assert_eq!(k, (y + 1.0).abs() > 4.5, "{y}");
