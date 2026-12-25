@@ -159,6 +159,31 @@ class RailcrossingsEnvelopeTests(unittest.TestCase):
         rc.add(m_all, None, _dg(lambda pts: np.full(len(pts), np.nan)), _Station(), link, collide=True)
         self.assertIsNone(m_all.result(BIG, (0.0, 0.0, 0.0)))
 
+    def test_modest_v_dip_and_side_slope_lift_mid_ramp(self):
+        # P2 regression: modest side slopes (0.5 m) and narrow V-dips (0.25-0.5 m) must actually lift mid-ramp
+        # above the linear centerline baseline while keeping outer ramp ends grounded and rail span capped at z_c.
+        xy = np.array([[0.0, 0.0], [20.0, 0.0]], np.float64)
+        z_c = 10.0 + rc.RAIL_TOP_M - rc.CROSS_PROUD_M
+        lo_x = 10.0 - rc.REACH_M - rc.RAMP_M
+        # At x=7.2, up = 0.625 -> linear centerline baseline is 10.0 + (z_c - 10.0) * 0.625 (~10.3469).
+        linear_mid = 10.0 + (z_c - 10.0) * ((7.2 - lo_x) / rc.RAMP_M)
+        for label, elev_fn, width in (
+            ("modest_side_slope", lambda pts: 10.0 + 0.25 * np.abs(pts[:, 1]), 4.0),
+            ("narrow_v_dip", lambda pts: 10.0 + 0.5 * np.abs(pts[:, 1]), 2.0),
+        ):
+            link = _FakeLink(xy, crosses=[(0, 10.0)], width=width)
+            m = bm._Mesh()
+            rc.add(m, None, _dg(elev_fn), _Station(), link, collide=True)
+            got = m.result(BIG, (0.0, 0.0, 0.0))
+            self.assertIsNotNone(got, label)
+            V = got[0]
+            end_z = V[np.abs(V[:, 0] - lo_x) < 1e-6, 2]
+            self.assertAlmostEqual(float(end_z.max()), 10.02, delta=1e-6, msg=label)
+            mid_z = V[np.abs(V[:, 0] - 7.2) < 0.1, 2]
+            self.assertGreater(float(mid_z.max()), linear_mid + 0.05, msg=label)
+            span_z = V[(V[:, 0] >= 10.0 - rc.REACH_M + 1e-3) & (V[:, 0] <= 10.0 + rc.REACH_M - 1e-3), 2]
+            self.assertLessEqual(float(span_z.max()), z_c + 1e-6, msg=label)
+
 
 if __name__ == "__main__":
     unittest.main()
