@@ -70,6 +70,7 @@ pub fn pin(xy: Vec<[f64; 2]>, dz: Vec<f64>, h: Vec<f64>, w: Vec<f64>, sh: Vec<f6
     Pin { xy, dz, h, w, sh, half, flat: Vec::new(), hold: Vec::new(), lo, hi }
 }
 
+const MEET_M: [f64; 2] = [1.5, 3.0];     // m between two roads' lines where they meet in full / not
 const LARGE_M: [f64; 2] = [0.5, 1.5];   // m of another road's change that run out over a road that changes nothing / that stop at it
 const ALONG_COS: [f64; 2] = [0.87, 0.97];   // the cosine between two roads from which on one runs along the other: not at 30 degrees, in full at 14
 const BOX_SEGS: usize = 8;           // segments of a line under one box (Lines)
@@ -243,6 +244,22 @@ fn runs_along(a: &Near, b: &Near) -> f64 {
     smooth(((a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1]).abs() - ALONG_COS[0]) / (ALONG_COS[1] - ALONG_COS[0]))
 }
 
+/// How far (0 - 1) two lines meet near p: a knot of the one lies on the other (MEET_M). The ground of a road that crosses on
+/// a deck ends at its abutment and does not.
+fn meets(p: &[f64; 2], a: usize, b: usize, lines: &Lines) -> f64 {
+    let mut out = 0.0f64;
+    for (of, to) in [(a, b), (b, a)] {
+        for (j, v) in lines.pins[of].xy.iter().enumerate() {
+            let (dx, dy) = (v[0] - p[0], v[1] - p[1]);
+            let far = (dx * dx + dy * dy).sqrt();
+            if !(far < JOIN_NEAR_M[1]) { continue; }
+            let near = smooth((JOIN_NEAR_M[1] - far) / (JOIN_NEAR_M[1] - JOIN_NEAR_M[0]));
+            if near > out { out = out.max(near * smooth((MEET_M[1] - lines.off_knot(to, of, j)) / (MEET_M[1] - MEET_M[0]))); }
+        }
+    }
+    out
+}
+
 /// How far (0 - 1) line i, which changes nothing nearby, has its say all the same: where another road's change is one of
 /// metres (LARGE_M) its slope is no road to run out over, an embankment 5 m high spread up to the street beside it and a dig
 /// 3 m deep took a motorway down (GitHub #866, #511). Not on the dug road itself, nor where line i meets the raised one at an
@@ -250,27 +267,32 @@ fn runs_along(a: &Near, b: &Near) -> f64 {
 fn stands(i: usize, near: &[Near], p: &[f64; 2], lines: &Lines) -> f64 {
     let n = &near[i];
     if n.chg >= 1.0 || n.flat >= 1.0 || !(n.fade > 0.0) { return 0.0; }
-    let (mut large, mut on, mut up) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut large, mut on, mut up, mut runs) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for (k, m) in near.iter().enumerate() {
         if k == i { continue; }
         let there = m.chg * (4.0 * m.w * m.fade).min(1.0);
+        // (one that meets a dug road runs down to it, whatever else is dug beside: kept, it ended in a wall there, 2.3 m
+        // high at GitHub #1127)
+        if m.full < 0.0 && there > 0.0 && runs < 1.0 { runs = runs.max(m.chg * meets(p, n.pin, m.pin, lines)); }
         large = large.max(there * smooth((m.full.abs() - LARGE_M[0]) / (LARGE_M[1] - LARGE_M[0])));
         if m.full < 0.0 { on = on.max(there * smooth(1.0 - (m.d - m.half) / HOLD_EDGE_M)); }
         up = up.max(m.up * (4.0 * m.w).min(1.0) * (1.0 - runs_along(n, m)));
     }
-    let keep = large * (1.0 - on);
+    let keep = large * (1.0 - on) * (1.0 - runs);
     if keep > 0.0 && up > 0.0 { keep * (1.0 - up * (1.0 - apart(i, near, p, lines))) } else { keep }
 }
 
 /// How far (0 - 1) line k's change stops at a road that runs along it, changes nothing there and is the nearer of the two:
 /// that one's lanes stay as they are. (A raised road's slope is kept_beside's. Only line k's own change: that of a third
 /// road across the two goes on, GitHub #1127.)
-fn alongside(k: usize, near: &[Near]) -> f64 {
+fn alongside(k: usize, near: &[Near], p: &[f64; 2], lines: &Lines) -> f64 {
     let m = &near[k];
     let mut out = 0.0f64;
     for (i, n) in near.iter().enumerate() {
         if i == k { continue; }
-        out = out.max((1.0 - n.chg) * (1.0 - n.flat) * n.fade * n.w * runs_along(n, m) * smooth((m.d - n.d) / HOLD_EDGE_M));
+        let stop = (1.0 - n.chg) * (1.0 - n.flat) * n.fade * n.w * runs_along(n, m) * smooth((m.d - n.d) / HOLD_EDGE_M);
+        // (a slip road that meets it at a flat angle runs down to it)
+        if stop > out { out = out.max(stop * (1.0 - meets(p, n.pin, m.pin, lines))); }
     }
     out * (1.0 - m.up)
 }
@@ -440,7 +462,7 @@ fn pin_changes(pts: &[[f64; 2]], z: &[f64], lines: &Lines, prm: &[f64]) -> Vec<f
         // knots need no change, its lanes do. One that runs along the changed road keeps its lanes as they are, where it is
         // the nearer of the two (alongside). Judged at the point, not by whether the road changes somewhere in the
         // query: that gave one spot two heights, 0.7 m apart, GitHub #1785)
-        let stops: Vec<f64> = (0..near.len()).map(|k| alongside(k, &near)).collect();
+        let stops: Vec<f64> = (0..near.len()).map(|k| alongside(k, &near, p, lines)).collect();
         for (n, k) in near.iter_mut().zip(stops) { n.dz *= 1.0 - k; }
         let keeps: Vec<f64> = (0..near.len()).map(|i| stands(i, &near, p, lines)).collect();
         for (n, k) in near.iter_mut().zip(keeps).filter(|(n, _)| !(n.up > 0.0)) {
@@ -671,6 +693,18 @@ mod tests {
         let end = || Pin { half: 12.0, ..bank() };
         assert!(at(-14.0, &[end()]) > 1.0, "{}", at(-14.0, &[end()]));
         assert!(at(-14.0, &[end(), under.clone()]).abs() < 0.1, "{}", at(-14.0, &[end(), under]));
+        // (a street that joins a road dug 2 m runs down to it, also with a third road dug beside; one that crosses on a deck,
+        // its ground ending 14 m off, keeps its height, GitHub #1127, #511)
+        let deep = |x: f64| pin(vec![[x, -100.0], [x, 100.0]], vec![-2.0; 2], vec![10.0; 2], vec![1.0; 2], vec![1.0; 2], 4.0);
+        let from = |x: f64, y: f64| pin(vec![[x, 0.0], [x + 20.0, 0.5 * y], [80.0, y]], vec![0.0; 3], vec![10.0; 3], vec![1.0; 3], vec![1.0; 3], 3.0);
+        for (roads, most) in [(vec![deep(0.0), from(0.0, 0.0)], 0.15), (vec![deep(0.0), deep(-6.0), from(0.0, 0.0)], 0.15), (vec![deep(0.0), from(0.0, 12.0)], 0.15)] {
+            for k in 0..40 {
+                let x = 0.5 * k as f64;
+                assert!((at(x + 0.5, &roads) - at(x, &roads)).abs() < most, "{x}: {} {}", at(x, &roads), at(x + 0.5, &roads));
+            }
+        }
+        assert!(at(8.0, &[deep(0.0)]) < -1.0 && at(14.5, &[deep(0.0), from(14.0, 0.0)]).abs() < 1e-9);
+        assert!(at(9.0, &[deep(0.0), from(14.0, 0.0)]).abs() < 0.1);
         // (where it changes itself, and up to CHANGE_REACH_M along it, it has its say)
         assert!((at(70.0, &[dug(), street(-1.0)]) + 1.0).abs() < 1e-9);
         let c = changing(&street(-1.0));
