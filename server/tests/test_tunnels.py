@@ -608,6 +608,26 @@ class MeetingTubes(unittest.TestCase):
         P = P[(P[:, 2] > 0.05) & (P[:, 2] < 4.0)]
         return P[np.any([roads._line_near(P[:, :2], p[2])[0] < side for p in parts], axis=0)]
 
+    def test_a_tubes_wall_beside_an_open_approach_leaves_its_lanes(self):
+        """Baltimore's Harbor Tunnel, tubes mapped 9.7 m apart: one road still in the open beside the other's tube had
+        that tube's wall and portal in its right lane."""
+        parts = [self._part("a#0", (-80.0, 0.0), (0.0, 0.0)), self._part("b#0", (-80.0, 6.5), (-40.0, 6.5))]
+        from test_roads import FRAME, features
+        f = features([[(-80.0, 0.0), (90.0, 0.0)], [(-80.0, 6.5), (90.0, 6.5)]], ["primary", "primary"],
+                     flags=[(0, "is_tunnel", 0.0, 80 / 170), (1, "is_tunnel", 0.0, 40 / 170)])
+        f.ids[:] = ["a", "b"]
+        found = []
+        for z in (0.0, 9.0):            # (the approach at the tube's level; one far over it is no neighbour)
+            tunnels = types.SimpleNamespace(parts=lambda cells, box: parts, height=lambda fid: roadmesh.TUNNEL_H,
+                                            mouth=lambda fid: (False, True), frame=FRAME,
+                                            elev=lambda la, lo, z=z: np.full(np.shape(la), z))
+            mesh = roadmesh.tunnel(roads._tunnel_chunks(tunnels, [f], (-100.0, -100.0, 100.0, 100.0)), (0.0, 0.0, 0.0))
+            tri = np.asarray(mesh[0])[np.asarray(mesh[1])]
+            P = self._in_lanes(tri, [("b", None, np.array([(-38.0, 6.5), (20.0, 6.5)]))])
+            found.append(len(P))
+        self.assertEqual(found[0], 0, "in the lanes")
+        self.assertGreater(found[1], 0, "the wall is there without the approach")
+
     def _roofed(self, tri, xy):
         a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
         d = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (b[:, 1] - a[:, 1])

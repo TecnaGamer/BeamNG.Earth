@@ -342,7 +342,7 @@ def _spans(md, key, feats):
           np.ascontiguousarray(f.part_off, np.int64), r[2], r[3], ab[0], ab[1], r[1]) for f, r, ab in zip(lays, lr, fpab)],
         row_layer, row)
     oi = owner[groups]                  # (each line's row in the cell's own layer, -1: none)
-    every, tubes = (pts, starts, kinds, halves, oi, oa, ob), kinds == 4
+    every, tubes = (pts, starts, kinds, halves, groups, oi, oa, ob), kinds == 4
     if tubes.any():                     # (a lid before a longer tunnel: no underpass)
         pts, starts, (kinds, halves, groups, oi, oa, ob) = _kept(~tubes, pts, starts, kinds, halves, groups, oi, oa, ob)
     if (kinds == 3).any():
@@ -400,7 +400,7 @@ def _spans(md, key, feats):
         [SEP_M, SIDE_M, CLEAR_M, MIN_HALF_M, MIN_SIN, TOUCH_M, TURN_COS], np.float64)) if len(cand) else []
     got = []
     own = (pts, starts, oi_l, oa_l, ob_l)
-    full = every[:2] + tuple(v.tolist() for v in every[4:])
+    full = every[:2] + tuple(v.tolist() for v in every[5:])
     for (ln, s0, s1, how), (p_, st_, oi_, oa_, ob_) in [(r, own) for r in sp] + [(r, full) for r in over]:
         ln = int(ln)
         i, a, b = oi_[ln], oa_[ln], ob_[ln]
@@ -425,15 +425,16 @@ def _kept(keep, pts, starts, *cols):
 def _rails_over_portals(every, tubes):
     """The bridge spans (gradesep_spans' rows) of the drawn railways over a road's tunnel at its portals (every: _spans'
     lines before any is dropped; tubes: those that are tunnels and no underpass)."""
-    pts, starts, kinds, halves = every[:4]
+    pts, starts, kinds, halves, groups = every[:5]
     if not tubes.any() or not (kinds == 1).any():
         return []
     fast.require(0, "gradesep_rails_over_portals")
-    cand = fast._ef.gradesep_rails_over_portals(pts, starts, kinds, tubes, halves, CLEAR_M, MIN_SIN, TOUCH_M)
+    cand, along = fast._ef.gradesep_rails_over_portals(pts, starts, kinds, tubes, halves, np.ascontiguousarray(groups, np.int64),
+                                                       CLEAR_M, MIN_SIN, TOUCH_M)
     if not len(cand):
         return []
-    return fast._ef.gradesep_spans(pts, starts, kinds, halves, cand, np.full((len(cand), 8), np.nan), np.array(
-        [SEP_M, SIDE_M, CLEAR_M, MIN_HALF_M, MIN_SIN, TOUCH_M, TURN_COS], np.float64))
+    return [*along, *fast._ef.gradesep_spans(pts, starts, kinds, halves, cand, np.full((len(cand), 8), np.nan), np.array(
+        [SEP_M, SIDE_M, CLEAR_M, MIN_HALF_M, MIN_SIN, TOUCH_M, TURN_COS], np.float64))]
 
 
 def _merged(feats, out, why):

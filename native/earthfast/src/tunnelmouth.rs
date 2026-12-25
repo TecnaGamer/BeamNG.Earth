@@ -27,6 +27,20 @@ pub struct Rules {
     pub radius: f64,
 }
 
+/// m of cut at most before a tunnel in a short gap between two, and how level (m) the farther half of such a gap is.
+const GAP_MOST_M: f64 = 6.0;
+const GAP_LEVEL_M: f64 = 0.6;
+
+/// The (window, most) of an approach shorter than two windows that lies level in its farther half: the open cut between
+/// two lids (19 m at Baltimore's Harbor Tunnel, where a lid's edge at a slant was read at the portal and its floor stood
+/// 3 m over the road). None: the rules as they are; ground that goes on falling there is a gorge's edge.
+fn gap(d: &[f64], g: &[f64], r: &Rules) -> Option<(f64, f64)> {
+    let long = *d.last()?;
+    let far = d.iter().zip(g).filter(|(d, _)| **d >= 0.5 * long).map(|(_, g)| *g);
+    let (lo, hi) = far.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+    (long < 2.0 * r.window && hi - lo <= GAP_LEVEL_M).then_some((0.4 * long, r.most.min(GAP_MOST_M)))
+}
+
 /// The road's line under the ground g at the arcs d (m from the portal outward, d[0] = 0) and how many of its
 /// samples are the cut's (1: none, the ground comes to the portal as such a road may), or, where the cut is out of
 /// the rules, Err: whether a climb is left as it is by it. The cut is the one the portal lies in: another hump
@@ -38,9 +52,10 @@ pub fn ramp(d: &[f64], g: &[f64], c: Class, r: &Rules, own: Option<f64>) -> Resu
     if n < 3 || g.len() != n || g.iter().any(|v| !v.is_finite()) {
         return Err(false);
     }
+    let (window, most) = gap(d, g, r).unwrap_or((r.window, r.most));
     let steep = (0..n).any(|i| (i + 1..n).any(|j| {
         let run = d[j] - d[i];
-        d[j] <= r.near && run >= r.window && g[i] - g[j] >= c.climb * run
+        d[j] <= r.near && run >= window && g[i] - g[j] >= c.climb * run
     }));
     let under: Vec<f64> = (0..n)
         .map(|i| (0..n).fold(f64::INFINITY, |m, j| m.min(g[j] + c.grade * (d[i] - d[j]).abs())))
@@ -48,7 +63,7 @@ pub fn ramp(d: &[f64], g: &[f64], c: Class, r: &Rules, own: Option<f64>) -> Resu
     let cut = g[0] - under[0];
     let foot = if steep && cut >= r.least { (0..n).find(|&i| g[i] - under[i] <= 0.05).ok_or(true)? } else { 0 };
     // (an approach that ends at the foot of the hill runs onto a viaduct there: the ground under it is the gorge's)
-    if d[n - 1] - d[foot] < r.window || foot > 0 && (cut > r.most || d[foot] > r.near) {
+    if d[n - 1] - d[foot] < window || foot > 0 && (cut > most || d[foot] > r.near) {
         return Err(foot > 0);
     }
     let mut line = under.clone();
@@ -268,14 +283,19 @@ pub fn goes_on(q: &[[f64; 2]], lines: &[Vec<[f64; 2]>], on: f64, wide: f64, besi
 }
 
 /// The approaches within `wide` m of a held one keep their height with it, and those beside these: the carriageways of
-/// one road before its portals are one surface, and one cut alone took the other's edge down with it.
-pub fn hold_beside(ways: &[&[[f64; 2]]], kept: &mut [Option<Vec<f64>>], mut held: Vec<usize>, wide: f64) {
+/// one road before its portals are one surface, and one cut alone took the other's edge down with it. Not where the held
+/// one's ground (grounds, per sample) lies no more than LEVEL_M over the cut: both are down there already (its portal's
+/// own sample may be the lid's edge: the next one's counts there). A street beside one tube of the Harbor Tunnel held
+/// the other's portal 3 m over its road.
+pub fn hold_beside(ways: &[&[[f64; 2]]], grounds: &[&[f64]], kept: &mut [Option<Vec<f64>>], mut held: Vec<usize>, wide: f64) {
+    const LEVEL_M: f64 = 1.0;
+    let top = |h: usize, j: usize| if j == 0 && grounds[h].len() > 1 { grounds[h][0].min(grounds[h][1]) } else { grounds[h][j] };
     while let Some(h) = held.pop() {
         for n in 0..kept.len() {
             let Some(line) = &kept[n] else { continue };
-            let near = ways[n][..line.len()].iter().any(|a| ways[h].iter().any(|b| {
+            let near = ways[n].iter().zip(line).any(|(a, z)| ways[h].iter().enumerate().any(|(j, b)| {
                 let (x, y) = (a[0] - b[0], a[1] - b[1]);
-                x * x + y * y < wide * wide
+                x * x + y * y < wide * wide && top(h, j) > z + LEVEL_M
             }));
             if near {
                 kept[n] = None;
@@ -417,7 +437,8 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
             held.extend([n, m]);
         }
     }
-    hold_beside(&ways, &mut kept, held, rules[8]);
+    let grounds: Vec<&[f64]> = st.windows(2).map(|w| &g[w[0]..w[1]]).collect();
+    hold_beside(&ways, &grounds, &mut kept, held, rules[8]);
     let (mut z, mut to) = (Vec::new(), vec![0i64]);
     for line in kept {
         z.extend(line.into_iter().flatten());
@@ -639,6 +660,19 @@ mod tests {
     }
 
     #[test]
+    fn a_lids_slanting_edge_in_a_short_gap_is_cut() {
+        // (19 m of open cut between two lids, the elevation's lid at the portal: the Harbor Tunnel's north entrance)
+        let d = [0.0, 5.0, 10.0, 15.0, 19.0];
+        let g = [0.4, -2.9, -3.2, -3.2, -3.3];
+        let (z, m) = ramp(&d, &g, MOTORWAY, &R, None).unwrap();
+        assert!(m == 2 && (z[0] + 2.6).abs() < 1e-9, "{z:?} {m}");
+        // (level: its own line; falling on to a gorge, and with no level ground at all: as before)
+        assert_eq!(ramp(&d, &[-3.0; 5], MOTORWAY, &R, None).unwrap().1, 1);
+        assert_eq!(ramp(&d, &[0.4, -2.9, -3.2, -4.5, -6.0], MOTORWAY, &R, None), Err(false));
+        assert_eq!(ramp(&d, &[8.0, 0.0, 0.0, 0.0, 0.0], MOTORWAY, &R, None), Err(true));
+    }
+
+    #[test]
     fn a_road_over_its_line_at_the_portal() {
         let (p, z) = ([[0.0, 0.0], [50.0, 0.0], [99.0, 0.0]], [10.0, 10.0, 10.0]);
         let (q, h) = ([[0.5, 0.0], [0.0, 1.0], [50.0, 0.0]], [10.2, 12.0, 10.5]);
@@ -720,8 +754,15 @@ mod tests {
         let way = |y: f64| -> Vec<[f64; 2]> { (0..8).map(|i| [-5.0 * i as f64, y]).collect() };
         let (a, b, c, e) = (way(0.0), way(12.0), way(24.0), way(60.0));
         let mut kept = vec![None, Some(vec![0.0; 8]), Some(vec![0.0; 8]), Some(vec![0.0; 8])];
-        hold_beside(&[&a, &b, &c, &e], &mut kept, vec![0], 20.0);
+        let high = [3.0; 8];
+        hold_beside(&[&a, &b, &c, &e], &[&high; 4], &mut kept, vec![0], 20.0);
         assert!(kept[1].is_none() && kept[2].is_none() && kept[3].is_some());
+        // (the held one as low as the cut, but for the lid's edge at its portal: it holds nothing up)
+        let mut kept = vec![None, Some(vec![0.0; 8])];
+        let mut low = [0.5; 8];
+        low[0] = 3.0;
+        hold_beside(&[&a, &b], &[&low, &high], &mut kept, vec![0], 20.0);
+        assert!(kept[1].is_some());
     }
 
     #[test]

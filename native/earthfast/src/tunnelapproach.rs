@@ -250,7 +250,8 @@ pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, 
 /// astarts m + 1 offsets). A plan's vertex within join_m of an approach's line, the plan running within cos_par of it
 /// there, takes the approach's height at its nearest point: wholly within join_m / 2 of the line and up to blend_m
 /// short of the approach's outer end, eased back to the plan's own height over the last blend_m (where the solve was
-/// already drawn to the road's own surface: profile_bounds' w_end). A plan that lies on the approach somewhere (a
+/// already drawn to the road's own surface: profile_bounds' w_end; an approach shorter than short_m, the open cut
+/// between two tunnels, only over its last quarter: the road's own height there is the lids'). A plan that lies on the approach somewhere (a
 /// vertex within join_m / 2 of it) and draws away from it (a slip road, the other branch of a fork at the portal) is
 /// lowered beside it too: by the approach's cut at the nearest point, less and less out to wide_m from its line
 /// (a branch climbed out of the cut within join_m of the line: a 0.85 m ledge 2 m out of the Burnley Tunnel's
@@ -263,7 +264,8 @@ pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, 
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], az: &[f64], ad: &[f64],
-                      astarts: &[usize], join_m: f64, cos_par: f64, blend_m: f64, wide_m: f64, room: Option<(&[f64], &[f64])>)
+                      astarts: &[usize], join_m: f64, cos_par: f64, blend_m: f64, wide_m: f64, room: Option<(&[f64], &[f64])>,
+                      short_m: f64)
                       -> (Vec<f64>, Vec<bool>, Vec<f64>) {
     let np_ = pz.len();
     let nplan = pstarts.len().saturating_sub(1);
@@ -343,7 +345,7 @@ pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], a
                 if !mine { continue; }
                 let Some((d, za, cut, arc)) = at(ap, v, tx, ty, tl, wide) else { continue };
                 let total = *ap.arc.last().unwrap();
-                let bl = blend_m.min(total).max(1e-9);
+                let bl = blend_m.min(if total < short_m { 0.25 * total } else { total }).max(1e-9);
                 let wa = 1.0 - smooth((arc - (total - bl)) / bl);
                 let wl = 1.0 - smooth((d - half) / half);                       // (on the line: its height)
                 let ww = 1.0 - smooth((d - half) / (wide - half).max(1e-9));    // (beside it: its cut)
@@ -467,13 +469,14 @@ pub fn tunnel_profile_bounds<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>
 
 /// approach_apply for Python: (the plans' new heights, per plan whether it moved, per vertex how near a mouth).
 #[pyfunction]
-#[pyo3(signature = (pxy, pz, pstarts, axy, az, ad, astarts, join_m, cos_par, blend_m, wide_m, room=None))]
+#[pyo3(signature = (pxy, pz, pstarts, axy, az, ad, astarts, join_m, cos_par, blend_m, wide_m, room=None, short_m=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_approach_apply<'py>(py: Python<'py>, pxy: PyReadonlyArray1<'py, f64>, pz: PyReadonlyArray1<'py, f64>,
                                   pstarts: PyReadonlyArray1<'py, i64>, axy: PyReadonlyArray1<'py, f64>,
                                   az: PyReadonlyArray1<'py, f64>, ad: PyReadonlyArray1<'py, f64>,
                                   astarts: PyReadonlyArray1<'py, i64>, join_m: f64, cos_par: f64, blend_m: f64,
-                                  wide_m: f64, room: Option<(PyReadonlyArray1<'py, f64>, PyReadonlyArray1<'py, f64>)>)
+                                  wide_m: f64, room: Option<(PyReadonlyArray1<'py, f64>, PyReadonlyArray1<'py, f64>)>,
+                                  short_m: f64)
                                   -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>, Bound<'py, PyArray1<f64>>) {
     let ps: Vec<usize> = pstarts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
     let as_: Vec<usize> = astarts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
@@ -482,6 +485,23 @@ pub fn tunnel_approach_apply<'py>(py: Python<'py>, pxy: PyReadonlyArray1<'py, f6
     });
     let (z, m, n) = approach_apply(pxy.as_slice().unwrap(), pz.as_slice().unwrap(), &ps, axy.as_slice().unwrap(),
                                    az.as_slice().unwrap(), ad.as_slice().unwrap(), &as_, join_m, cos_par, blend_m,
-                                   wide_m, room.as_ref().map(|(a, b)| (&a[..], &b[..])));
+                                   wide_m, room.as_ref().map(|(a, b)| (&a[..], &b[..])), short_m);
     (z.into_pyarray(py), m.into_pyarray(py), n.into_pyarray(py))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_gap_between_two_tunnels_is_held_to_its_last_quarter() {
+        // (a road 2 m over the open cut's line, by the lids' heights at its ends, 19 m long)
+        let xy: Vec<f64> = (0..20).flat_map(|i| [i as f64, 0.0]).collect();
+        let (road, line, cut) = (vec![2.0; 20], vec![0.0; 20], vec![-2.0; 20]);
+        let run = |short: f64| approach_apply(&xy, &road, &[0, 20], &xy, &line, &cut, &[0, 20], 3.0, 0.866, 48.0, 14.0, None, short).0;
+        let (was, now) = (run(0.0), run(40.0));
+        assert!(was[10] > 0.9 && now[..14].iter().all(|z| z.abs() < 1e-9) && now[19] > 1.9, "{was:?} {now:?}");
+        // (an approach of 40 m or more: as before)
+        assert_eq!(run(19.0), was);
+    }
 }

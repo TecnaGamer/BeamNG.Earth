@@ -309,6 +309,21 @@ class RailsOverPortalsTest(unittest.TestCase):
         self.assertEqual(self.rail(-75.0), [])
         self.assertEqual([r[2] for r in self.rail(-75.0, slope=0.35)], ["bridge"])
 
+    def test_a_track_bending_along_the_lanes_is_carried_past_them(self):
+        f = features([[(-500.0, 0.0), (500.0, 0.0)], [(-160.0, -100.0), (-60.0, 0.0), (-20.0, 5.0), (40.0, 100.0)]],
+                     ["motorway", "standard_gauge"], subtypes=["road", "rail"], flags=[(0, "is_tunnel", 0.0, 0.45)])
+        hooked(f, lambda e, n: np.zeros(np.shape(e)))
+        (a, b, kind), = roads.level_ranges(f, 1)
+        self.assertEqual(kind, "bridge")
+        self.assertGreater(b * roads._feature_length_m(f, 1), 100 * 2 ** 0.5 + 40.3)    # (past the bend at e = -20)
+
+    def test_a_tunnel_mapped_twice_still_has_its_portal(self):
+        road = [(-500.0, 0.0), (500.0, 0.0)]
+        f = features([road, [(-55.0, -100.0), (-55.0, 100.0)], road], ["motorway", "standard_gauge", "motorway"],
+                     subtypes=["road", "rail", "road"], flags=[(0, "is_tunnel", 0.0, 0.45), (2, "is_tunnel", 0.0, 0.45)])
+        hooked(f, lambda e, n: np.zeros(np.shape(e)))
+        self.assertEqual([k for _a, _b, k in roads.level_ranges(f, 1)], ["bridge"])
+
     def test_no_portal_where_the_tunnel_ends_with_the_line(self):
         # (the tunnel goes on in the next segment: another line's tunnel begins there)
         lines = [[(-500.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (500.0, 0.0)], [(-5.0, -100.0), (-5.0, 100.0)]]

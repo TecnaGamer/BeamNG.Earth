@@ -2547,7 +2547,7 @@ class _Planner:
         self.failed = {}        # cell key -> monotonic time of the last failed fetch
         self.lock = threading.Lock()
         self.key_locks = {}     # cell key -> Lock: one thread plans a cell, the others wait for it
-        self.covers = {}        # cell key -> [(xy (k, 2), half width)]: the tunnels whose ground over them stays
+        self.covers = {}        # cell key -> [(xy and the floor's height (k, 3), half width)]: the tunnels whose ground over them stays
         self.keeps = {}         # cell key -> [(xy (k, 2), half width)]: the UNGRADED roads' carriageways
         self.opens = {}         # cell key -> [(xy (k, 2), Spec)]: the tunnels' open sections (roads in the open)
         self.dgcells = {}       # cell key -> the corrected decks within reach of it (_cell_deck_patches)
@@ -2604,7 +2604,7 @@ class _Planner:
         import geotiles
 
         def m(xy):
-            return geotiles.world_xy_map(src.frame, self.frame, xy)
+            return np.c_[geotiles.world_xy_map(src.frame, self.frame, xy[:, :2]), xy[:, 2:]]       # (a cover's floor too)
         got = ([(fid, mapped_plan(p, m)) for fid, p in plans], [(m(xy), hw) for xy, hw in keeps],
                [(m(xy), w) for xy, w in covers], [(m(xy), sp) for xy, sp in opens],
                [(dk, m(line), half, rows) for dk, line, half, rows in dg])
@@ -2812,7 +2812,8 @@ class _Planner:
             if roadsmod.UNDERWATER_BOX:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
-            covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, _z, k in _twin_trimmed(secs, portals) if k]
+            covers = [(np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)], spec.width / 2 + TUNNEL_KEEP_M)
+                      for _f, spec, xy, z, k in _twin_trimmed(secs, portals) if k]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -7810,7 +7811,8 @@ class _Planner:
             np.r_[0, np.cumsum([len(a[1]) for a in appr])].astype(np.int64), float(APPROACH_JOIN_M),
             float(APPROACH_COS), float(blend), float(APPROACH_WIDE_M),
             *([(np.array([a[4] for a in appr], np.float64),
-                np.array([plans[i][1].road_half for i in idx], np.float64))] if any(len(a) > 4 and a[4] for a in appr) else ()))
+                np.array([plans[i][1].road_half for i in idx], np.float64))] if any(len(a) > 4 and a[4] for a in appr) else ()),
+            short_m=2.0 * MOUTH_RULES[0] if lower else 0.0)
         z = np.asarray(z, np.float64)
         if lower:
             old = np.concatenate([np.asarray(plans[i][1].z, np.float64) for i in idx])
@@ -8636,7 +8638,7 @@ class _Planner:
         """keep (_over_tunnels' mask, in place) without the lanes of a road in a cut (pack's plans) beside a roofed bore:
         the strip of ground kept past that bore's road (TUNNEL_KEEP_M) stood in them as a wall before their own mouth
         (Freiburg's Schuetzenalleetunnel, 4-6 m high; GitHub #1744, #534). The streets over a tunnel and the ground
-        over the roofed road itself keep theirs (earthfast openclear.rs)."""
+        over the roofed road itself keep theirs (earthfast openclear.rs), told by the tunnel's floor where the cover has it."""
         if not pack.n or not keep.any():
             return
         with self.lock:
@@ -8644,10 +8646,13 @@ class _Planner:
         import fast
         ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
         roof = np.zeros(len(ee), bool)
+        floor, foot = np.full(len(ee), -np.inf), np.zeros((len(ee), 2))
         for xy, hw in covers:
             fast._ef.over_tunnel(roof, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64),
                                  float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M), float(TUNNEL_KEEP_IN_M))
-        fast._ef.tunnel_clear_lanes(keep, ee, nn, np.asarray(base, np.float64), roof, pack.a, pack.b, pack.za, pack.zb,
+            if xy.shape[1] > 2:
+                fast._ef.tunnel_floor_under(floor, foot, ee, nn, np.ascontiguousarray(xy, np.float64), float(hw))
+        fast._ef.tunnel_clear_lanes(keep, ee, nn, np.asarray(base, np.float64), roof, floor, foot, pack.a, pack.b, pack.za, pack.zb,
                                     pack.rh, float(OPEN_CLEAR_M), float(OPEN_DROP_M))
 
 

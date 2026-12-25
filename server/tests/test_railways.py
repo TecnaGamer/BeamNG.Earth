@@ -845,6 +845,21 @@ class RailwayTest(unittest.TestCase):
         self.assertFalse((np.abs(feet[:, 0] - 100.0) < clear).any(), "none on the street or its kerb")
         self.assertFalse((np.abs(feet[:, 0] - 108.0) < 1.0 + railways.PIER_ROAD_M).any(), "none on the footway")
 
+    def test_no_pier_stands_in_a_road_tunnel_near_its_portal(self):
+        """Baltimore's Harbor Tunnel: a pier of the track over its portal went down through the roof into the lanes."""
+        f = features([[(-300.0, 100.0), (0.0, 100.0)], [(0.0, 100.0), (300.0, 100.0)], [(100.0, -200.0), (100.0, 110.0)]],
+                     ["standard_gauge", "standard_gauge", "primary"], subtypes=["rail", "rail", "road"],
+                     flags=[(1, "is_bridge"), (2, "is_tunnel")])
+        oa, ob, half = railways.pier_obstacles(FRAME, [f], roads.tile_bbox(0, 0))
+        y = np.r_[oa[:, 1], ob[:, 1]]
+        self.assertTrue(((y > 69.0) | (y < -159.0)).all(), "only near the portals")
+        self.assertGreater(half.min(), roads.tunnel_specs(f)[2].width / 2)
+        P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], lambda xy: np.where(np.abs(xy[:, 0] - 150) < 149, 0.0, 10.0))
+        feet = P[np.unique(T[M == 1])]
+        feet = feet[feet[:, 2] < 1.0]
+        self.assertTrue(len(feet), "piers there")
+        self.assertFalse((np.abs(feet[:, 0] - 100.0) < roads.tunnel_specs(f)[2].width / 2).any(), "none in the tunnel")
+
     def test_ground_through_a_deck_raises_it_on_gentle_ramps(self):
         """Ground under a bridge's middle higher than its ends (bad data, or a ridge): the deck over it, the line
         climbing to it at GRADE at most and back down to the ground past the ramps."""

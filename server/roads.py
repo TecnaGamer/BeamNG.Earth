@@ -14815,7 +14815,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     out.extend(rampmerges.chunks(layouts, exact, fixed=True))
     first = next((ch for ch in out if ch.get("tunnel") and not ch.get("no_tube")), None)
     if first is not None:
-        first["tunnel_next"] = _tunnel_next(tunnels, jobs, opened, exact)
+        first["tunnel_next"] = _tunnel_next(tunnels, jobs, opened, exact) + _approach_lanes(tunnels, parts, cells, exact)
     import portals                  # (the ground round each mouth: its headwall, wing walls and the tube's cover)
     import sys
     out = portals.fit(sys.modules[__name__], tunnels, cells, out, parts)
@@ -14881,6 +14881,28 @@ def _tunnel_next(tunnels, jobs, opened, exact):
     return [(simplify(piece, ztol=SIMPLIFY_Z_M).tolist(), float(w), h, conc,
              _edge_past(piece, line)) for line, w, h, conc in tubes + lanes
             for box in round_ for piece in clip_polyline(line, *box) if len(piece) >= 2]
+
+
+def _approach_lanes(tunnels, parts, cells, exact):
+    """_tunnel_next's rows of the roads on the ground that run into the tunnels near the tile box `exact`, at the graded
+    ground's heights: lanes in the open, clear of the walls of a tube beside them (one tube of the Harbor Tunnel in
+    Baltimore stood 1.7 m in the other's lanes before its mouth: they are mapped 9.7 m apart)."""
+    elev, frame = getattr(tunnels, "elev", None), getattr(tunnels, "frame", None)
+    if elev is None or frame is None:
+        return []
+    x0, y0, x1, y1 = exact
+    box = (x0 - TUNNEL_NEXT_M, y0 - TUNNEL_NEXT_M, x1 + TUNNEL_NEXT_M, y1 + TUNNEL_NEXT_M)
+    out = []
+    for _fid, spec, xy in _ground_roads(parts, cells, frame, _open_ends(tunnels, cells, box), approaches=True):
+        for piece in clip_polyline(np.c_[xy, np.zeros(len(xy))], *box):
+            if len(piece) < 2:
+                continue
+            piece = densify(piece)
+            la, lo, _ = frame.enu_to_geodetic(piece[:, 0], piece[:, 1], 0.0)
+            line = np.c_[piece[:, :2], np.asarray(elev(la, lo), np.float64)]
+            if np.isfinite(line).all():
+                out.append((simplify(line, ztol=SIMPLIFY_Z_M).tolist(), float(spec.width), None, False, (0.0, 0.0)))
+    return out
 
 
 FLOOR_JOINT_M = 1e-3        # m: two tunnel floors' ends this near are one joint (_floor_joints)

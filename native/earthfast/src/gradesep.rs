@@ -428,7 +428,11 @@ fn median(v: &[f64]) -> Option<f64> {
 /// railways (kind 1) that run over a road's tunnel (tunnel: per line) at one of its portals: so near it that the track's
 /// bed (half its half width) or clear m beside it lies outside, in the open cut before the portal. The map has such a
 /// track over the tunnel, so with no bridge, and it went down into the cut: four at Baltimore's Harbor Tunnel, across the
-/// motorway's lanes. sine: at least min_sin; a tunnel's end within tol m of another tunnel's end is no portal.
+/// motorway's lanes. sine: at least min_sin; a tunnel's end within tol m of another tunnel's end that goes on
+/// from it is no portal (one mapped twice, both ending there, has its portal: the Harbor Tunnel's northbound tube). Then
+/// gradesep_spans' rows (line, from m, to m, 1) of the stretches of those tracks beside the crossing, WALK_M at most each
+/// way, whose middle is within the road's half width and clear m of a line of the tunnel's road (group: per line its
+/// road): one of the four bends along the lanes for 30 m past the crossing.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn gradesep_rails_over_portals<'py>(
@@ -438,22 +442,31 @@ pub fn gradesep_rails_over_portals<'py>(
     kind: PyReadonlyArray1<'py, i64>,
     tunnel: PyReadonlyArray1<'py, bool>,
     half: PyReadonlyArray1<'py, f64>,
+    group: PyReadonlyArray1<'py, i64>,
     clear: f64,
     min_sin: f64,
     tol: f64,
-) -> Bound<'py, PyArray2<f64>> {
+) -> (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>) {
+    const WALK_M: f64 = 100.0;
     let (xy, starts, kind, tunnel, half) = (xy.as_array(), starts.as_array(), kind.as_array(), tunnel.as_array(), half.as_array());
+    let group = group.as_array();
     let ln = Lines::new(xy, starts);
     let n = ln.n();
     let line = |l: usize| -> Vec<[f64; 2]> { (ln.st[l]..ln.st[l + 1]).map(|k| [xy[[k, 0]], xy[[k, 1]]]).collect() };
     let tubes: Vec<usize> = (0..n).filter(|&l| tunnel[l] && ln.st[l + 1] > ln.st[l] + 1).collect();
     let mut rows: Vec<[f64; 6]> = Vec::new();
+    let mut along: Vec<[f64; 4]> = Vec::new();
     for &t in &tubes {
+        let into = |l: usize, last: bool| {
+            let (p, q) = (ln.end(l, last), if last { ln.st[l + 1] - 2 } else { ln.st[l] + 1 });
+            [xy[[q, 0]] - p.0, xy[[q, 1]] - p.1]
+        };
         let portal = |last: bool| {
-            let p = ln.end(t, last);
+            let (p, d) = (ln.end(t, last), into(t, last));
             !tubes.iter().any(|&o| o != t && [false, true].iter().any(|&e| {
                 let q = ln.end(o, e);
-                (p.0 - q.0).dhypot(p.1 - q.1) < tol
+                let w = into(o, e);
+                (p.0 - q.0).dhypot(p.1 - q.1) < tol && d[0] * w[0] + d[1] * w[1] < 0.0
             }))
         };
         let ports = [portal(false), portal(true)];
@@ -461,6 +474,7 @@ pub fn gradesep_rails_over_portals<'py>(
             continue;
         }
         let (a, box_t) = (line(t), ln.bbox(t));
+        let road: Vec<Vec<[f64; 2]>> = (0..n).filter(|&l| group[l] == group[t]).map(line).collect();
         for r in (0..n).filter(|&r| kind[r] == 1 && ln.st[r + 1] > ln.st[r] + 1) {
             let b = ln.bbox(r);
             if !(b.0 <= box_t.2 && b.2 >= box_t.0 && b.1 <= box_t.3 && b.3 >= box_t.1) {
@@ -471,17 +485,29 @@ pub fn gradesep_rails_over_portals<'py>(
                 let reach = (half[r] + clear + half[t] * (1.0 - sn * sn).sqrt()) / sn;
                 if (ports[0] && st < reach) || (ports[1] && ln.len(t) - st < reach) {
                     rows.push([r as f64, t as f64, sr, st, sin, 1.0]);
+                    let on = |s: f64| ln.at(r, s).is_some_and(|p| {
+                        road.iter().any(|l| near_line([p.0, p.1], l) < half[t] + clear)
+                    });
+                    let walk = |dir: f64| {
+                        (1..=(WALK_M / 2.0) as usize).map(|k| sr + dir * 2.0 * k as f64).take_while(|&s| on(s)).last().unwrap_or(sr)
+                    };
+                    along.push([r as f64, walk(-1.0), walk(1.0), 1.0]);
                 }
             }
         }
     }
-    let mut out = numpy::ndarray::Array2::zeros((rows.len(), 6));
-    for (k, r) in rows.iter().enumerate() {
-        for (c, v) in r.iter().enumerate() {
-            out[[k, c]] = *v;
-        }
-    }
-    out.into_pyarray(py)
+    let cand = numpy::ndarray::Array2::from_shape_fn((rows.len(), 6), |(k, c)| rows[k][c]);
+    let along = numpy::ndarray::Array2::from_shape_fn((along.len(), 4), |(k, c)| along[k][c]);
+    (cand.into_pyarray(py), along.into_pyarray(py))
+}
+
+/// m from p to polyline l.
+fn near_line(p: [f64; 2], l: &[[f64; 2]]) -> f64 {
+    l.windows(2).map(|w| {
+        let (e, d) = ([w[1][0] - w[0][0], w[1][1] - w[0][1]], [p[0] - w[0][0], p[1] - w[0][1]]);
+        let u = ((d[0] * e[0] + d[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(1e-12)).clamp(0.0, 1.0);
+        (d[0] - u * e[0]).dhypot(d[1] - u * e[1])
+    }).fold(f64::INFINITY, f64::min)
 }
 
 /// Where polylines a and b cross: (m along a, m along b, the sine of the angle).

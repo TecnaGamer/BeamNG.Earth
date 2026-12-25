@@ -1705,7 +1705,8 @@ def pier_obstacles(frame, cells, box, reach=PIER_OBST_REACH_M):
     """(a (m, 2), b (m, 2), half (m,)): the segments of every ground road (its carriageway's half width and its drawn
     sidewalks) and footway near box, what a bridge's piers keep off. The level crossings' list (crossers: the roads the
     track's own ground parts cross) has none of the roads under a bridge: a pier stood on the kerb of Caledonian Road
-    under the North London line (the user's report, London 2026-11-12)."""
+    under the North London line (the user's report, London 2026-11-12). A road's tunnel within 40 m of its portals too:
+    the roof is thin there, and a pier's foot stood in the Harbor Tunnel's lanes in Baltimore."""
     fast.require(584, "rail_pier_obstacles")
     return fast._ef.rail_pier_obstacles(frame, cells, box, reach)
 
