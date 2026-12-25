@@ -66,6 +66,17 @@ class RailbridgesGuardTests(unittest.TestCase):
         # Lowest corner of pier (y=+/-1.8) is 96.4 -> footing reaches 95.9, not center 99.5.
         self.assertLessEqual(float(got[0][:, 2].min()), 96.0)
 
+    def test_piers_ground_to_center_on_concave_trough(self):
+        # V-shaped trough under pier centerline: corners at y=+/-1.8 read 93.6, center reads 90.0.
+        path = rb.resample(np.array([[0.0, 0.0], [30.0, 0.0]], np.float64))
+        elev = _dg(lambda pts: 90.0 + 2.0 * np.abs(pts[:, 1]))
+        m = bm._Mesh()
+        rb._piers(m, None, elev, _Station(), path, 110.0, 4.0, 0.0, 30.0)
+        got = m.result(BIG, (0.0, 0.0, 0.0))
+        self.assertIsNotNone(got)
+        # Footing must reach center ground - 0.5 = 89.5, not corner 93.1.
+        self.assertLessEqual(float(got[0][:, 2].min()), 89.6)
+
     def test_piers_skip_inverted_and_all_nan_piers(self):
         path = rb.resample(np.array([[0.0, 0.0], [30.0, 0.0]], np.float64))
         m_inv = bm._Mesh()
@@ -87,6 +98,20 @@ class RailbridgesGuardTests(unittest.TestCase):
         self.assertIsNotNone(got)
         # Edge at y=+/-2.0 is at z=6.0 -> tread bottom must reach 5.7, not center 9.7.
         self.assertLessEqual(float(got[0][:, 2].min()), 5.8)
+
+    def test_stair_grounds_tread_to_center_on_concave_trough(self):
+        # V-shaped trough under stair centerline: corners at y=+/-2.0 read 10.0, center reads 6.0.
+        pts = np.array([[0.0, 0.0], [6.0, 0.0]], np.float64)
+        elev = _dg(lambda q: 6.0 + 2.0 * np.abs(q[:, 1]))
+        m = bm._Mesh()
+        got_pts = rb._stair(m, None, elev, pts[0], pts, 13.0, 4.0)
+        self.assertIsNotNone(got_pts)
+        got = m.result(BIG, (0.0, 0.0, 0.0))
+        self.assertIsNotNone(got)
+        # First (highest) tread near x=0 has za > 12; its bottom must reach center ground - 0.3 = 5.7, not corner 9.7.
+        first_v = got[0][got[0][:, 0] < 0.5, 2]
+        self.assertGreater(len(first_v), 0)
+        self.assertLessEqual(float(first_v.min()), 5.8)
 
     def test_stair_handles_nan_end_and_nan_extension(self):
         pts = np.array([[0.0, 0.0], [6.0, 0.0]], np.float64)

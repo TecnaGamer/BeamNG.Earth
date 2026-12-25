@@ -204,7 +204,8 @@ def _stair(mesh, frame, elev, top_xy, dirs, z_top, w, collide=False, z_end=None,
         nn = np.array([-u[1], u[0]])
         rect = np.array([pa - nn * w / 2, pb - nn * w / 2, pb + nn * w / 2, pa + nn * w / 2])
         if fill_to is None:
-            zgs = np.asarray(bm.ground(frame, elev, rect), np.float64)
+            pts_g = np.vstack((rect, pm[None]))
+            zgs = np.asarray(bm.ground(frame, elev, pts_g), np.float64)
             zfin = zgs[np.isfinite(zgs)]
             zg = float(zfin.min()) if len(zfin) else za
             z0 = min(zg, za) - 0.3
@@ -246,7 +247,8 @@ def _piers(mesh, frame, elev, st, path, z_deck, w, s_from, s_to):
         hw, hl = (w * 0.45), PIER_W_M / 2.0
         rect = np.array([p - nn * hw - u * hl, p + nn * hw - u * hl, p + nn * hw + u * hl, p - nn * hw + u * hl])
         rect = rect[::-1] if bm._signed(rect) < 0 else rect
-        zgs = np.asarray(bm.ground(frame, elev, rect), np.float64)
+        pts_g = np.vstack((rect, p[None]))
+        zgs = np.asarray(bm.ground(frame, elev, pts_g), np.float64)
         zfin = zgs[np.isfinite(zgs)]
         if not len(zfin):
             continue
