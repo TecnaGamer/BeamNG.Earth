@@ -171,18 +171,53 @@ class OsmAheadOfClassTest(unittest.TestCase):
         return {"bx0": float(LON + x0 / M_LON), "by0": float(LAT + (y - 5) / M_LAT), "bx1": float(LON + x1 / M_LON),
                 "by1": float(LAT + (y + 5) / M_LAT)}        # (osm_tags' floats: the join's contract)
 
-    def test_way_without_lanes_takes_the_same_named_way_going_the_same_way(self):
-        f = features([[(0, 0), (100, 0)], [(100, 0), (200, 0)], [(0, 300), (100, 300)], [(200, 0), (300, 0)]],
-                     ["secondary"] * 4)
-        f.attrs["src_record"] = np.array(["w1@1", "w2@1", "w3@1", "w4@1"])
-        f.attrs["name"] = np.array(["Main"] * 4)
+    def test_a_lane_count_goes_on_along_its_own_road(self):
+        """#951: from piece to piece where the road goes on, never to a road of its name elsewhere, nor to one of the
+        other sense."""
+        from test_roads import rules
+        f = features([[(0, 0), (100, 0)], [(100, 0), (200, 0)], [(0, 300), (100, 300)], [(200, 0), (300, 0)],
+                      [(200, 50), (100, 0)]], ["secondary"] * 5)
+        f.rules["oneway"] = rules([(3, 1.0)], "float")
+        f.attrs["src_record"] = np.array(["w1@1", "w2@1", "w3@1", "w4@1", "w5@1"])
+        f.attrs["name"] = np.array(["Main"] * 4 + ["Side"])
         tags = {1: dict(self.box(0, 210), name="Main", lanes=4), 2: dict(self.box(100, 200), name="Main"),
                 3: dict(self.box(0, 100, 300), name="Main"),
                 4: dict(self.box(200, 300), name="Main", osm_oneway="yes")}
         osmtags.join(f, tags)
-        self.assertEqual(f.attrs["osm_lanes"][1], 4, "the untagged way of the street takes its count")
-        self.assertTrue(np.isnan(f.attrs["osm_lanes"][2]), "the same name 300 m off: none")
-        self.assertTrue(np.isnan(f.attrs["osm_lanes"][3]), "a one-way does not take a two-way's count")
+        self.assertTrue(np.isnan(f.attrs["osm_lanes"][1]), "the tag columns hold the way's own tags")
+        sp = roads.road_specs(f)
+        self.assertEqual(sp[1].lanes, 4, "the untagged way of the street takes its count")
+        self.assertIsNone(sp[2].lanes, "the same name 300 m off: none")
+        self.assertIsNone(sp[3].lanes, "a one-way does not take a two-way's count")
+        self.assertIsNone(sp[4].lanes, "another street joining it")
+
+    def test_a_named_road_with_no_count_on_it_has_none(self):
+        """A count somewhere in the cell, none along this road: it got LANE_FLOW_MAX (Via Veglia, Milan: 8 lanes, 24.8 m)."""
+        f = features([[(0, 0), (100, 0)], [(0, 300), (100, 300)], [(100, 300), (200, 300)]], ["tertiary"] * 3)
+        f.attrs["src_record"] = np.array(["w1@1", "w2@1", "w3@1"])
+        f.attrs["name"] = np.array(["Main", "Side", "Side"])
+        osmtags.join(f, {1: dict(self.box(0, 100), name="Main", lanes=4), 2: dict(self.box(0, 100, 300), name="Side"),
+                         3: dict(self.box(100, 200, 300), name="Side")})
+        self.assertEqual([s.lanes for s in roads.road_specs(f)], [4, None, None])
+
+    def test_a_carriageway_does_not_take_the_other_way_s_lanes(self):
+        """Xujiahui Road, Shanghai (#951): the two ramps of an underpass, one-way each way 19.7 m apart, one mapped with 4
+        lanes and one without: the second took the first's count, and both were stretched to 12 m over the street
+        between them. Each keeps its own width; the count goes on along its own carriageway, two pieces on."""
+        from test_roads import rules
+        f = features([[(0, 0), (300, 0)], [(300, 19.7), (200, 19.7)], [(300, 0), (400, 0)], [(400, 0), (500, 0)],
+                      [(200, 19.7), (0, 19.7)]], ["primary"] * 5)
+        f.rules["oneway"] = rules([(i, 1.0) for i in range(5)], "float")
+        f.attrs["src_record"] = np.array([f"w{i}@1" for i in range(1, 6)])
+        f.attrs["name"] = np.array(["Xujiahui Road"] * 5)
+        box = dict(self.box(0, 500, 10), name="Xujiahui Road", osm_oneway="yes")
+        osmtags.join(f, {1: dict(box, lanes=4), 2: dict(box), 3: dict(box), 4: dict(box), 5: dict(box)})
+        town = roads.road_specs(f, lambda la, lo: np.ones(np.shape(la), bool))
+        self.assertEqual([s.lanes for s in town[2:4]], [4, 4])
+        for s in (town[1], town[4]):
+            self.assertIsNone(s.lanes)
+            self.assertAlmostEqual(s.width, roads.carriageway("primary", "paved", True, None, True))
+        self.assertAlmostEqual(town[0].width, 4 * roads.LANE_W["primary"], msg="its lanes, no wider for the gap")
 
     def test_a_two_way_with_lanes_is_not_made_a_divided_carriageway(self):
         """Portland's Rosa Parks Way: two two-way ways of one name 20 m apart, lanes=3 each (1 + 1 + a turn lane),
@@ -218,8 +253,8 @@ class OsmAheadOfClassTest(unittest.TestCase):
         osmtags.join(f, {1: dict(self.box(0, 400), name="Hampera", lanes=4),
                          2: dict(self.box(0, 200, 10), name="Hampera", lanes=1, osm_oneway="yes"),
                          3: dict(self.box(50, 150), name="Hampera")})    # (the smallest around it: no count)
-        self.assertEqual(f.attrs["osm_lanes"][0], 4)
         sp = roads.road_specs(f)[0]
+        self.assertEqual(sp.lanes, 4)
         self.assertFalse(sp.oneway)
         self.assertGreaterEqual(sp.width, 4 * roads.LANE_W.get("secondary", roads.LANE_W_DEFAULT))
 

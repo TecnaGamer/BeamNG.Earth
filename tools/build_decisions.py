@@ -141,17 +141,14 @@ def release_env(cfg, modules=None, need_vkey=True):
 
 def check_env(cache):
     """The isolation the job rests on (PLAN-v6 1.4, 4.2), in the job and every worker: revisit on with plans and
-    cell facts skipped (nothing derived reused), the cross-section switch off (not hashed), the decision archives off,
+    cell facts skipped (nothing derived reused), the decision archives off,
     no bake packs in the cache. Drift otherwise."""
     import bakepack
     import decisions
-    import railtags
     import revisit
     if not revisit.ON or not {"plans", "cellfacts"} <= set(revisit.SKIP):
         raise Drift(f"revisit must be on with plans and cellfacts skipped (ON {revisit.ON}, SKIP "
                     f"{sorted(revisit.SKIP)})")
-    if railtags.XSEC_ON:
-        raise Drift("railtags.XSEC_ON: the cross sections are not in the slice digest; the release runs without them")
     if decisions.enabled():
         raise Drift("the decision archives are on in the builder")
     if bakepack.packs(cache):

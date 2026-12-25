@@ -457,7 +457,7 @@ pub fn lane_flow<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off: 
             }
         }
         let blockers = (0..n).filter(|&i| at[[i, 0]] == 0.0).filter_map(ends).flat_map(|(a, b)| [a, b]);
-        let got = lane_flow_core(&counted, blockers, max_lanes);
+        let got = lane_flow_core(&counted, blockers, max_lanes, |_| {});
         let mut out = vec![f64::NAN; n];
         for (c, &i) in road.iter().enumerate() {
             out[i] = got[c];
@@ -562,9 +562,10 @@ pub(crate) fn ramp_lane_rule(counted: &[(NodeKey, NodeKey, [f64; 4])], cand: &[b
 /// road order: (start node, end node along the geometry, attrs row: one-way sign, the map's lanes or NaN, ramp 1 / 0,
 /// the class's default lanes or NaN); blockers: both end nodes of every road of two points or more not counted (its
 /// sign 0). Returns the count found per counted road (NaN: none), at most max_lanes; a road not counted never has one
-/// (only its ends matter: a node a road not counted ends at is left alone).
+/// (only its ends matter: a node a road not counted ends at is left alone). go_on(lanes): asked once, when the map's own
+/// counts went as far as the flow takes them and before any road counts as its class's default (roadlanes::chain_counts).
 pub(crate) fn lane_flow_core(counted: &[(NodeKey, NodeKey, [f64; 4])], blockers: impl IntoIterator<Item = NodeKey>,
-                             max_lanes: f64) -> Vec<f64> {
+                             max_lanes: f64, mut go_on: impl FnMut(&mut [f64])) -> Vec<f64> {
     let n = counted.len();
     let at: Vec<[f64; 4]> = counted.iter().map(|c| c.2).collect();
     let mut node: NodeMap = HashMap::default();
@@ -613,6 +614,7 @@ pub(crate) fn lane_flow_core(counted: &[(NodeKey, NodeKey, [f64; 4])], blockers:
         // where it feeds or takes another (a merge with a ramp adds a lane, a split takes one) - after the map's own
         // counts went as far as they go
         if phase == 1 {
+            go_on(&mut lanes);
             for i in 0..n {
                 if lanes[i].is_nan() && !at[i][3].is_nan() {
                     deflt[i] = true;
