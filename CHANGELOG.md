@@ -48,6 +48,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: where two decks lie side by side at different heights, the higher one should now keep its barrier along the edge, instead of an open drop onto the other (#1457). Not checked in game.
 - Revamped roads: there should no longer be a slot in the road right before a bridge that ends above a street. The ground there now reaches under the end of the bridge (Pittsburgh, #1457). Not checked in game.
 - Revamped roads: a ramp's approach should no longer stand as a bank across the lanes beside it where its bridge is lower than first planned (Pittsburgh, #1457). Not checked in game.
+- Revamped roads: a road should no longer stand at one height in one tile and at another in the next where it runs beside one that is dug out or raised (up to 0.7 m, Chicago, #1785). Not checked in game.
+- Places with a long elevated railway or a large interchange should load faster with Revamped roads (the first tile at Chicago 140 s instead of 167 s, #1785). Not checked in game.
 - Revamped roads: there should no longer be wedge-shaped slots across the lanes where a slip road leaves or joins on a bridge (Mounts Bay Road in Perth, #514, and Cincinnati, #1743). Not checked in game.
 - Revamped roads: a bridge that ends inside a junction should now reach its end, without a gap up to 5 m deep before the ground begins (Randolph Street at Chicago's Kennedy Expressway, #1785, and Columbus, #1753). Not checked in game.
 - Revamped roads: the earth under a raised ramp should also keep out of a lane that the map draws partly under the ramp's shoulder (Kennedy Expressway, #1785). Not checked in game.

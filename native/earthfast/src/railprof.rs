@@ -946,6 +946,44 @@ pub fn rail_over_roads<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off
         pts.into_pyarray(py)))
 }
 
+/// Per point (n, 2) the lowest of vals over the lines (end to end as xy / off, 2 points or more) that pass within near
+/// m of it, inf where none does: railways.limit_near asked for every point and line at once, its distances to the bit
+/// (roads._seg_dist). A long elevated railway asked 54 s of single calls at Chicago, under a profiler.
+fn lowest(pts: &[[f64; 2]], lines: &Parts, vals: &[f64], near: f64) -> Vec<f64> {
+    let boxes: Vec<[f64; 4]> = (0..lines.n()).map(|i| lines.xy(i).iter().fold(
+        [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+        |b, v| [b[0].min(v[0]), b[1].min(v[1]), b[2].max(v[0]), b[3].max(v[1])])).collect();
+    let reach = near + 1.0;     // (well past what the distance's rounding could move)
+    pts.iter().map(|p| {
+        let mut out = f64::INFINITY;
+        for (i, b) in boxes.iter().enumerate() {
+            if !(vals[i] < out) || p[0] < b[0] - reach || p[0] > b[2] + reach || p[1] < b[1] - reach || p[1] > b[3] + reach {
+                continue;
+            }
+            let on = lines.xy(i).windows(2).any(|w| {
+                let (a, ab) = (w[0], [w[1][0] - w[0][0], w[1][1] - w[0][1]]);
+                let l2 = (ab[0] * ab[0] + ab[1] * ab[1]).max(1e-12);
+                let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2).max(0.0).min(1.0);
+                (p[0] - (a[0] + t * ab[0])).dhypot(p[1] - (a[1] + t * ab[1])) <= near
+            });
+            if on { out = vals[i]; }
+        }
+        out
+    }).collect()
+}
+
+/// lowest, for Python.
+#[pyfunction]
+pub fn rail_lowest_limits(py: Python<'_>, pts: PyReadonlyArray2<'_, f64>, xy: PyReadonlyArray2<'_, f64>,
+                          off: PyReadonlyArray1<'_, i64>, vals: Vec<f64>, near: f64) -> PyResult<Vec<f64>> {
+    let lines = Parts::of(&xy, &off, "rail_lowest_limits")?;
+    if pts.as_array().ncols() != 2 || vals.len() != lines.n() || !(near >= 0.0) {
+        return Err(PyValueError::new_err("rail_lowest_limits: the columns do not fit together"));
+    }
+    let p: Vec<[f64; 2]> = pts.as_array().rows().into_iter().map(|r| [r[0], r[1]]).collect();
+    Ok(py.detach(|| lowest(&p, &lines, &vals, near)))
+}
+
 /// The beds zb (end to end as xy / off) with each deck risen over the roads under it (room). part, arc, reach:
 /// rail_over_roads' columns; road_z: the ground at its points; need: m from each road to the bed over it.
 #[pyfunction]

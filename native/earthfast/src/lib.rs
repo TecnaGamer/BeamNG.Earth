@@ -7881,6 +7881,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railprof::rail_profile, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_over_roads, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_deck_room, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_lowest_limits, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_tunnel_bed, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_approach_rays, m)?)?;
     // 525: the full port's railways.profile (railprof: the beds, the decks' approach levels, the underpasses'

@@ -2243,6 +2243,44 @@ class SquarePinsTest(unittest.TestCase):
         np.testing.assert_allclose(moved(ramp, across), alone, atol=1e-9)
         self.assertEqual(moved(beside), [])
 
+    @unittest.skipUnless(hasattr(fast._ef, "PIN_HOLD"), "the compiled module predates it")
+    def test_a_spot_has_one_height_however_far_a_query_reads(self):
+        """(GitHub #1785) A road dug 2 m with a wide road beside it that keeps its height here and changes 120 m on: that
+        road's part in the ground is the same whether a query sees where it changes or not."""
+        import grading
+        import roadsys
+        lat0, lon0 = 40.0, -75.0
+        fid, frame = roadsys.region(lat0, lon0)
+        x0, y0, _ = (float(np.ravel(v)[0]) for v in frame.geodetic_to_enu(np.array([lat0]), np.array([lon0]), 0.0))
+        x = np.arange(-60.0, 261.0, 10.0)
+
+        def line(y, z, half, low, fill):
+            xy = np.column_stack((x + x0, np.full(len(x), y + y0)))
+            la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+            one = np.ones(len(x))
+            return (xy, np.asarray(la), np.asarray(lo), z * one, half, one, one, 0.0 * one, low * one, fill * one)
+        lines = [line(0.0, 8.0, 5.0, 1.0, 0.0), line(16.0, np.where(x > 120.0, 12.0, 10.0), 8.0, 0.0, 1.0)]
+        n = np.arange(-4.0, 24.0, 2.0) + y0
+        e = np.full(len(n), x0)
+        pla, plo, _ = (np.asarray(v) for v in frame.enu_to_geodetic(e, n, 0.0))
+
+        def ground(pad):
+            one = [True]
+
+            def squares(*_a):
+                return lines if one and one.pop() else []
+            with mock.patch.object(roadsys, "_square_pins", squares), mock.patch.object(roadsys, "KEEP_ON", False):
+                pins = roadsys.pins_near(float(pla.min()), float(plo.min()), float(pla.max()), float(plo.max()), pad,
+                                         None, lambda a, b: np.full(np.shape(a), 10.0))
+            g = grading._Planner.__new__(grading._Planner)
+            g.frame = frame
+            with mock.patch.object(grading, "PROFILE_PINS", lambda *_a: pins):
+                return g._pin_field(pla, plo, e, n, np.full(len(n), 10.0))
+        near, far = ground(28.0), ground(200.0)
+        np.testing.assert_allclose(near, far, atol=1e-9)
+        self.assertAlmostEqual(float(near[2]), -2.0, places=3)      # (the dug road)
+        self.assertLess(abs(float(near[10])), 0.01)                 # (the road beside it, on its line)
+
     def test_pin_field_swallows_no_roadsys_pins_error(self):
         """grading._pin_field catches every PROFILE_PINS exception (the player gets a world), logs it at ERROR once per
         type and records it in grading._PIN_FAILED: the hook a test reads. Over roadsys.pins_near on the real square

@@ -1588,10 +1588,11 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
     import fast
     import revisit
     import roadshape
-    reach = pad_m + CLIP_PAD_M + CLIFF_REACH_M[1]       # (and as far as a cliff is looked for: _by_cliff)
+    reach = pad_m + CLIP_PAD_M
     dla = reach / 110574.0
     dlo = reach / (111320.0 * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
     g0, g1, h0, h1 = la0 - dla, la1 + dla, lo0 - dlo, lo1 + dlo
+    c0, c1 = CLIFF_REACH_M[1] / 110574.0, CLIFF_REACH_M[1] / reach * dlo     # (a filled line: as far on as a cliff counts, _by_cliff)
     corners = [(g0, h0), (g0, h1), (g1, h0), (g1, h1)]
     regs = {}
     for a, b in corners:
@@ -1615,6 +1616,8 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
                     if not inn.any():
                         continue
+                    if fill.any():
+                        inn = (pla >= g0 - c0) & (pla <= g1 + c0) & (plo >= h0 - c1) & (plo <= h1 + c1)
                     keep = inn.copy()
                     keep[1:] |= inn[:-1]
                     keep[:-1] |= inn[1:]
@@ -1624,7 +1627,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                             lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run], fill[run]))
     pins = _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll) if KEEP_ON else []
     holding = hasattr(fast._ef, "PIN_HOLD")
-    holds, still, raises = [], [], False
+    holds, still = [], []
     if not lines:
         return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m) if pins else []
     alla = np.concatenate([x[0] for x in lines])
@@ -1668,15 +1671,23 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
             holds.append((pla, plo, np.round(d0, 4), np.round(t, 4), half, no, no, no, hold))
         if not np.isfinite(dz).all():
             continue
-        if float(np.abs(dz * w).max()) < 0.001:
-            # (a road that stays where it is keeps its ground beside one that is raised (pins.rs kept_beside): it takes
-            # part there alone, with no change and no weight of its own)
-            no = np.zeros(len(pla))
-            still.append((pla, plo, no, np.round(t, 4), half, no, share, no))
-            continue
-        raises = raises or bool(fill.any())
-        pins.append((pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share) + ((fill,) if fill.any() else ()))
-    return roadshape.pins_near([{"pins": pins + holds + (still if raises or holds else [])}], la0, lo0, la1, lo1, pad_m)
+        no = np.zeros(len(pla))
+        entry = (pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share) + ((fill,) if fill.any() else ())
+        # (a road that stays where it is keeps its ground beside one that is raised (pins.rs kept_beside): it takes part
+        # there alone, with no change and no weight of its own)
+        rest = (pla, plo, no, np.round(t, 4), half, no, share, no)
+        if not w.any():
+            still.append((rest, rest))
+        elif float(np.abs(dz * w).max()) < 0.001:
+            still.append((entry, rest))
+        else:
+            pins.append(entry)
+    # (a road that changes nothing here goes along where another one does, with its own weight: with its part in one query
+    # and not in the next, which saw it change farther on, the same spot came out 0.7 m apart, GitHub #1785. Where it
+    # counts is judged at each point, pins.rs changing)
+    if pins or holds:
+        pins = pins + holds + [a if pins else b for a, b in still]
+    return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m) if pins else []
 
 
 _kept_memo = {}

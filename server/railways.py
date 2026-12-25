@@ -536,6 +536,21 @@ def limit_near(limits, pt):
     return any(len(xy) >= 2 and float(roads._seg_dist(p, xy[:-1], xy[1:]).min()) <= LIMIT_NEAR_M for xy, _h in limits)
 
 
+def lowest_limits(limits, pts):
+    """Per point of pts (n, 2) the lowest height limit [(xy, m)] passing within LIMIT_NEAR_M of it (limit_near), inf where
+    none does (earthfast rail_lowest_limits: a call per point and limit took 54 s of a Chicago tile under a profiler)."""
+    import fast
+    limits = [(xy, h) for xy, h in limits if len(xy) >= 2]
+    if not limits or not len(pts):
+        return [float("inf")] * len(pts)
+    if not hasattr(fast._ef, "rail_lowest_limits"):
+        return [min([h for xy, h in limits if limit_near([(xy, h)], p)], default=float("inf")) for p in pts]
+    return fast._ef.rail_lowest_limits(
+        np.ascontiguousarray(np.asarray(pts, np.float64)[:, :2]),
+        np.ascontiguousarray(np.concatenate([np.asarray(xy, np.float64)[:, :2] for xy, _h in limits])),
+        np.cumsum([0] + [len(xy) for xy, _h in limits], dtype=np.int64), [float(h) for _xy, h in limits], LIMIT_NEAR_M)
+
+
 def level_bridges(frame, cells, rails, reach_box):
     """rails with each short bridge part over a road on level ground (level_bridge) made a ground part: the road then
     crosses it at grade (a level crossing) instead of being dug under it."""
@@ -1276,10 +1291,7 @@ def clear_roads(frame, cells, box, rails, ground, zb, reach=REACH_M):
     if not part:
         return zb
     limits = height_limits(frame, cells)
-    need = []
-    for p in pts[::3]:
-        low = [h for xyl, h in limits if limit_near([(xyl, h)], p)]
-        need.append(min([OVER_ROAD_CLEAR_M] + [h + OVER_LIMIT_SPARE_M for h in low]) + DECK_D - BALLAST_H)
+    need = [min(OVER_ROAD_CLEAR_M, h + OVER_LIMIT_SPARE_M) + DECK_D - BALLAST_H for h in lowest_limits(limits, pts[::3])]
     road_z = np.ascontiguousarray(np.asarray(ground(pts), np.float64).ravel())
     return fast._ef.rail_deck_room(xy, off, np.ascontiguousarray(zb, np.float64), part, arc, side, road_z, need,
                                    [LINE_GRADE.get(r[1], GRADE) for r in rails])

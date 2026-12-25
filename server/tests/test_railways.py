@@ -826,6 +826,22 @@ class RailwayTest(unittest.TestCase):
         _f, x, z = self._line(cliff)
         self.assertLess(float(z[x > 140].max()), 10.0 - 5.0, "no raise from one end alone")
 
+    @unittest.skipUnless(hasattr(fast._ef, "rail_lowest_limits"), "needs earthfast rail_lowest_limits")
+    def test_the_lowest_limit_near_each_point(self):
+        """lowest_limits: the lowest of the height limits limit_near finds at each point, asked for all at once."""
+        rng = np.random.default_rng(7)
+        limits = [(np.cumsum(rng.uniform(-30.0, 30.0, (n, 2)), axis=0) + rng.uniform(-150.0, 150.0, 2), float(h))
+                  for n, h in zip(rng.integers(1, 9, 60), rng.uniform(2.0, 5.0, 60))]
+        limits += [(np.array([[0.0, 0.0], [0.0, 0.0]]), 1.5), (np.array([[200.0, 0.0], [260.0, 0.0]]), 3.0)]
+        pts = np.concatenate([rng.uniform(-200.0, 200.0, (400, 2)), [[230.0, railways.LIMIT_NEAR_M], [230.0, 4.001], [2.0, 2.0]]])
+        want = [min([h for xy, h in limits if railways.limit_near([(xy, h)], p)], default=float("inf")) for p in pts]
+        self.assertTrue(np.isfinite(want).any() and np.isinf(want).any())
+        self.assertEqual(want[-3:-1], [3.0, float("inf")])
+        self.assertEqual(railways.lowest_limits(limits, pts), want)
+        with mock.patch.object(fast, "_ef", object()):      # (an older module: a call each)
+            self.assertEqual(railways.lowest_limits(limits, pts[-20:]), want[-20:])
+        self.assertEqual(railways.lowest_limits([], pts[:2]), [float("inf")] * 2)
+
     @unittest.skipUnless(hasattr(fast._ef, "rail_deck_room"), "needs earthfast rail_deck_room")
     def test_a_long_viaduct_clears_the_road_under_it(self):
         """A 700 m viaduct on flat ground over a road half way (GitHub #1789, 1.5 m over Interstate 95): up over it at the
