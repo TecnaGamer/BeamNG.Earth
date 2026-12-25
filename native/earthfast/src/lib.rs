@@ -7286,6 +7286,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // nearest_segments), building_walls_np (Mesh's numpy blocks), segment_crossings_lists (roads._crossings)
     m.add_function(wrap_pyfunction!(tilecuts::road_cut_boxes, m)?)?;
     m.add_function(wrap_pyfunction!(tilecuts::inside_road_cuts, m)?)?;
+    m.add_function(wrap_pyfunction!(tilecuts::road_ends_beside, m)?)?;
+    m.add_function(wrap_pyfunction!(tilecuts::inside_open_cuts, m)?)?;
     m.add_function(wrap_pyfunction!(tilecuts::deck_floor, m)?)?;
     m.add_function(wrap_pyfunction!(tilecuts::offset_polyline, m)?)?;
     m.add_class::<tilecuts::PointMemo>()?;

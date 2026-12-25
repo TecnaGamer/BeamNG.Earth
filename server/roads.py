@@ -6938,6 +6938,7 @@ def cut_outside(pts, blockers, spacing=2.0, min_piece=None, slab=None):
 
 
 WALK_IN_LANE_M = 0.3    # m a sidewalk's edge may lie over another road's carriageway
+WALK_END_ON_M = 1.0     # m: a road's end this near another's line ends on it (_TileRoads.ends_beside)
 
 
 class _TileRoads:
@@ -6964,6 +6965,28 @@ class _TileRoads:
             self.segs = np.zeros((0, 4))
         self.boxes = fast._ef.road_cut_boxes(self.segs, self.starts)
 
+    def ends_beside(self, line):
+        """(R, 2) bool: the roads' first and last ends that lie on line (k, 2+), but for the street going on from its
+        end (earthfast.road_ends_beside); None with a kernel before it. A side street's round end reached over the
+        street it meets and cut the sidewalk on its far side: 25 m of it were missing in Irvine, between the two short
+        halves of a street round an island."""
+        import fast
+        if not hasattr(fast._ef, "road_ends_beside"):
+            return None
+        return np.asarray(fast._ef.road_ends_beside(np.ascontiguousarray(np.asarray(line, np.float64)[:, :2]), self.segs,
+                                                    self.starts, WALK_END_ON_M,
+                                                    dmath.cos(math.radians(JOIN_TURN_DEG))))
+
+    def ends_beside_any(self, fids, rings=None):
+        """ends_beside of the lines of roads fids together, less the roads of rings (R,) bool."""
+        out = None
+        for j in sorted(j for f in fids for j in self.index.get(f, ())):
+            got = self.ends_beside(self.lines[j])
+            if got is None:
+                return None
+            out = got if out is None else out | got
+        return out if out is None or rings is None else out & ~rings[:, None]
+
     def mask(self, pairs_of, fid, base):
         """base (R,) bool with the roads f2 of pairs_of.get(fid) ({fid: {f2}}) off (a copy when any is)."""
         got = pairs_of.get(fid)
@@ -6989,11 +7012,11 @@ class _RoadCuts:
     keep (R,) bool and their half widths hw (R,), then the extra (line, half) of a list: the same list, in the same order,
     as the Python list of tuples it stands for (iteration, len, truth, +), and cut_outside tests it in one kernel call
     over the packed roads (earthfast.inside_road_cuts) plus the extra's (inside_blockers): a pure any, the same
-    answer."""
-    __slots__ = ("roads", "keep", "hw", "extra")
+    answer. open: the roads' ends past which they cut nothing (_TileRoads.ends_beside), or None."""
+    __slots__ = ("roads", "keep", "hw", "extra", "open")
 
-    def __init__(self, roads, keep, hw, extra=()):
-        self.roads, self.keep, self.hw, self.extra = roads, keep, hw, extra
+    def __init__(self, roads, keep, hw, extra=(), open=None):
+        self.roads, self.keep, self.hw, self.extra, self.open = roads, keep, hw, extra, open
 
     def __bool__(self):
         return bool(self.keep.any()) or bool(self.extra)
@@ -7011,13 +7034,15 @@ class _RoadCuts:
         return list(self)[k]
 
     def __add__(self, other):
-        return _RoadCuts(self.roads, self.keep, self.hw, list(self.extra) + list(other))
+        return _RoadCuts(self.roads, self.keep, self.hw, list(self.extra) + list(other), self.open)
 
     def inside(self, pts):
         """(n,) bool: the points (n, 2) within a cut's half width of its line."""
         import fast
         r = self.roads
-        out = np.asarray(fast._ef.inside_road_cuts(pts, r.segs, r.starts, r.boxes, self.keep, self.hw))
+        args = pts, r.segs, r.starts, r.boxes, self.keep, self.hw
+        out = np.asarray(fast._ef.inside_road_cuts(*args) if self.open is None else
+                         fast._ef.inside_open_cuts(*args, self.open))
         if self.extra:
             segs, starts, hws = _blocker_segments(self.extra)
             out = out | np.asarray(fast._ef.inside_blockers(pts, segs, starts, hws))
@@ -7676,13 +7701,15 @@ def _end_dir(pts, at_end):
     return d / n if n > 1e-9 else d
 
 
-def join_walk_ends(runs, carriageways):
+def join_walk_ends(runs, carriageways, roads=None, rings=None):
     """Sidewalk runs whose open ends face each other across a short gap merged into one run (the user,
     2026-10-14: sidewalks at sharp corners do not join; junctions.py makes no curb return under 35 degrees or with a
     long tangent, so each street's sidewalk stopped at the other's carriageway with bare ground between). runs: the
     runs near the tile before clipping ({pts, side, w, fid, j, open, ramp_fids}); two are merged when the straight
     gap between their ends stays off every carriageway and they are on the same side (one continuous polyline: the
-    mesh mitres it, no seam). Pairs found greedily, nearest first. Returns the new list of runs."""
+    mesh mitres it, no seam). roads (_TileRoads), rings (R,) bool: the tile's carriageways, tested apart from the list's,
+    a side street's not past its end on the runs' own roads (_TileRoads.ends_beside). Pairs found greedily, nearest
+    first. Returns the new list of runs."""
     ends = []                                   # (run index, at_end, point, leaving direction)
     for k, rn in enumerate(runs):
         p = rn["pts"]
@@ -7723,6 +7750,9 @@ def join_walk_ends(runs, carriageways):
         if ki == kj:
             continue
         ri, rj = runs[ki], runs[kj]
+        # (which end of a merged run it is now: a merge may have turned its run round)
+        ei, ej = (float(dnp.hypot(*(r["pts"][-1, :2] - q[:2]))) <= float(dnp.hypot(*(r["pts"][0, :2] - q[:2])))
+                  for r, q in ((ri, qi), (rj, qj)))
         if ri.get("footway") != rj.get("footway") or bool(ri.get("median")) != bool(rj.get("median")):
             continue                            # a change of kerb, width or surface ends the run
         # the pieces in travel order: ri toward its joined end, then rj away from its joined end
@@ -7736,6 +7766,11 @@ def join_walk_ends(runs, carriageways):
         hw = 0.25 * (ri["w"] + rj["w"])
         if any(_seg_dist_min(cl, q[:2]) < h + hw * 0.5 for cl, h in carriageways for q in gap_pts):
             continue                            # the gap would cross a road
+        if roads is not None and _RoadCuts(
+                roads, np.ones(len(roads.lines), bool), roads.half + hw * 0.5,
+                open=roads.ends_beside_any({f for rn in (ri, rj) for f, _sd in rn.get("ramp_keys", [(rn["fid"], 0)])},
+                                           rings)).inside(np.ascontiguousarray(gap_pts[:, :2])).any():
+            continue
         used.update((a, b))
         if abs(ri["w"] - rj["w"]) > WALK_JOIN_DW_M:
             # (another width: each keeps its own, up to the middle of the gap, its kerb on one line across it. One run of
@@ -16669,13 +16704,16 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         for j in np.flatnonzero(nw == -spec.width).tolist():
             runs_on[j] = fids_l[j] < fid
         stop = np.where(sw_m & runs_on, tr.half + walk_a, tr.half)
+        ends_on = tr.ends_beside(pts)           # (a ring's ends as before: its entries are kept clear all round)
+        if ends_on is not None:
+            ends_on &= ~ring_m[:, None]
         walk_blockers = _RoadCuts(tr, ne & ~drive_m, np.where(~tr.mask(cornered_of, fid, all_m) | ring_m, ring_hw, stop),
-                                  list(walk_cuts) + trams)
+                                  list(walk_cuts) + trams, ends_on)
         crossing_rails = [c for c in rail_cuts if railways.crosses(pts[:, :2], c[0])]
         walk_blockers += crossing_rails
         # (and none of a slab in the other's lanes: the centre lines of two one-way halves of a street 6 m apart let
         # one's sidewalk, its own middle just past the other's curb, lie over a metre of it: Fremantle, by #524)
-        slab_blockers = _RoadCuts(tr, walk_blockers.keep, tr.half - WALK_IN_LANE_M)
+        slab_blockers = _RoadCuts(tr, walk_blockers.keep, tr.half - WALK_IN_LANE_M, open=ends_on)
         # a median's band stops at the other carriageways' curbs only (their sidewalk is on their far side: it cut
         # one carriageway's half of Boston Street's median away)
         curb_blockers = _RoadCuts(tr, ne, tr.half, trams + crossing_rails)
@@ -16792,9 +16830,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             exclude=lambda a, b: ((a, b) in straight or rampmerges.related(a, b, merge_layouts)
                                   or rampmerges.continuation(a, spec_of[a], b, spec_of[b], paint_joins))))
     if walks is not None:
-        runs_near = join_walk_ends(runs_near, [(p2[:, :2], s2.width / 2) for _, s2, p2, _ in roads]
-                                   + list(walk_cuts) + rail_cuts    # (a cut's gap stays open: a driveway, a railway)
-                                   + [(mapped[:, :2], 2.9) for _, mapped, _ in mapped_walks])
+        runs_near = join_walk_ends(runs_near, list(walk_cuts) + rail_cuts   # (a cut's gap stays open: a driveway, a railway)
+                                   + [(mapped[:, :2], 2.9) for _, mapped, _ in mapped_walks],
+                                   *((tr, ring_m) if roads else ()))
         for fid, run, style in mapped_walks:
             runs_near.append({"fid": fid, "pts": run, "w": style.width, "side": 1,
                               "j": (False, False), "footway": style, "mapped": True})

@@ -14,6 +14,7 @@ from unittest import mock
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast  # noqa: E402
 import geodesy  # noqa: E402
 import mapgeom  # noqa: E402
 import roads  # noqa: E402
@@ -1977,6 +1978,50 @@ class WalksOffLanesTest(unittest.TestCase):
             self.assertAlmostEqual(float(got[1]["pts"][0, 0]), 41.5, places=6)
         same = roads.join_walk_ends([run(0., 40., 2.5, "a"), run(43., 80., 2.5, "b")], [])
         self.assertEqual(len(same), 1, "one width: one run, as before")
+
+    @staticmethod
+    def t_junction(end):
+        # a street 8 m wide along x, a wide side street from the south that ends at (40, end)
+        x = np.arange(0., 81., 2.)
+        main = np.c_[x, np.zeros(len(x)), np.zeros(len(x))]
+        side = np.array([[40., -60., 0.], [40., -20., 0.], [40., end, 0.]])
+        return main, roads._TileRoads([("main", SimpleNamespace(width=8.), main, 0.),
+                                       ("side", SimpleNamespace(width=13.), side, 0.)])
+
+    @unittest.skipUnless(hasattr(fast._ef, "road_ends_beside"), "needs a newer earthfast kernel")
+    def test_a_side_streets_end_leaves_the_far_sidewalk_whole(self):
+        # Irvine, 33.72062,-117.77973: a 13 m wide crossover ending at a street cut the sidewalk on its far side
+        main, tr = self.t_junction(0.)
+        ends = tr.ends_beside(main)
+        self.assertEqual(ends[1].tolist(), [False, True])
+        keep = np.array([False, True])
+        far, near = main + [0., 5.25, 0.], main - [0., 5.25, 0.]
+        before = roads._RoadCuts(tr, keep, tr.half)
+        after = roads._RoadCuts(tr, keep, tr.half, open=ends)
+        self.assertEqual(len(roads.cut_outside(far, before, 0.5)), 2, "the round end reached over the street")
+        self.assertEqual(len(roads.cut_outside(far, after, 0.5)), 1)
+        self.assertEqual(len(roads.cut_outside(near, after, 0.5)), 2, "the side street's own mouth stays open")
+        # a street that goes on across it cuts both sides
+        main, tr = self.t_junction(30.)
+        ends = tr.ends_beside(main)
+        self.assertFalse(ends[1].any())
+        after = roads._RoadCuts(tr, keep, tr.half, open=ends)
+        self.assertEqual(len(roads.cut_outside(far, after, 0.5)), 2)
+
+    @unittest.skipUnless(hasattr(fast._ef, "road_ends_beside"), "needs a newer earthfast kernel")
+    def test_sidewalk_ends_meet_past_a_side_streets_end_only(self):
+        def run(x0, x1, y, side):
+            x = np.arange(x0, x1 + .1, 2.)
+            return {"pts": np.c_[x, np.full(len(x), y), np.zeros(len(x))], "side": side, "w": 2.5, "fid": "main",
+                    "j": (False, False), "open": (True, True), "median": False}
+        _main, tr = self.t_junction(0.)
+        none = np.zeros(2, bool)
+        far = roads.join_walk_ends([run(0., 34., 5.25, 1), run(46., 80., 5.25, 1)], [], tr, none)
+        self.assertEqual(len(far), 1)
+        near = roads.join_walk_ends([run(0., 34., -5.25, -1), run(46., 80., -5.25, -1)], [], tr, none)
+        self.assertEqual(len(near), 2, "not across the side street's mouth")
+        ring = roads.join_walk_ends([run(0., 34., 5.25, 1), run(46., 80., 5.25, 1)], [], tr, np.array([False, True]))
+        self.assertEqual(len(ring), 2, "a ring's end is kept clear all round")
 
 
 class WallRunsTest(unittest.TestCase):
