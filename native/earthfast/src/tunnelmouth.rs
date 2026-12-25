@@ -755,7 +755,7 @@ mod tests {
         let (a, b, c, e) = (way(0.0), way(12.0), way(24.0), way(60.0));
         let mut kept = vec![None, Some(vec![0.0; 8]), Some(vec![0.0; 8]), Some(vec![0.0; 8])];
         let high = [3.0; 8];
-        hold_beside(&[&a, &b, &c, &e], &[&high; 4], &mut kept, vec![0], 20.0);
+        hold_beside(&[&a, &b, &c, &e], &[&high[..]; 4], &mut kept, vec![0], 20.0);
         assert!(kept[1].is_none() && kept[2].is_none() && kept[3].is_some());
         // (the held one as low as the cut, but for the lid's edge at its portal: it holds nothing up)
         let mut kept = vec![None, Some(vec![0.0; 8])];
