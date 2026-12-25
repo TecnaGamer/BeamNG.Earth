@@ -1457,6 +1457,62 @@ class PortalsUnderALid(unittest.TestCase):
         self.assertAlmostEqual(a[-1, 0], 0.0, places=2)
         self.assertAlmostEqual(b[0, 0], 0.0, places=2)
 
+    def test_a_motorways_tunnel_goes_on_past_a_railway_over_its_mouth(self):
+        # (Baltimore's I-895: four tracks cross at 19 degrees between the Harbor Tunnel and the lid behind it, their beds in
+        # the lanes)
+        from test_roads import features
+
+        def end(cls, track, subtype="rail"):
+            f = features([[(0, 0), (600, 0)], track], [cls, "standard_gauge"], subtypes=["road", subtype],
+                         flags=[(0, "is_tunnel", 0.1, 0.5)])
+            (a, b, kind), = roads.level_ranges(f, 0)
+            self.assertEqual((round(a, 3), kind), (0.1, "tunnel"))
+            return b * 600
+        askew = [(200, -30), (380, 30)]                  # over the line at 290 m, at 18 degrees
+        self.assertGreater(end("motorway", askew), 315.0)
+        self.assertLessEqual(end("motorway", askew), 300.0 + roads.TUNNEL_PORTAL_GROW_M + 0.01)
+        self.assertAlmostEqual(end("motorway", [(296, -50), (296, 50)]), 296 + 2.5 + roads.TUNNEL_PORTAL_CLEAR_M, delta=0.1)
+        self.assertAlmostEqual(end("residential", askew), 300.0, delta=0.1, msg="a street may cross on the level")
+        self.assertAlmostEqual(end("motorway", [(200, -90), (380, -30)]), 300.0, delta=0.1, msg="beside it")
+        self.assertAlmostEqual(end("motorway", askew, "water"), 300.0, delta=0.1, msg="no railway")
+
+    def test_a_road_with_a_bridge_elsewhere_keeps_its_moved_portals(self):
+        # (the bridges' own rule read the road's tunnels as mapped: I-895 has a bridge 1 km from the Harbor Tunnel)
+        from test_roads import features
+        lines = [[(0, 0), (2000, 0)], [(601, -50), (601, 50)], [(1800, -50), (1800, 50)]]
+        flags = [(0, "is_tunnel", 0.1, 0.3), (0, "is_bridge", 0.88, 0.92)]
+        want = None
+        for n in (1, 2):
+            f = features(lines, ["motorway", "residential", "residential"], flags=flags[:n])
+            got = roads.level_ranges(f, 0)
+            self.assertEqual([r[2] for r in got], ["tunnel", "bridge"][:n])
+            self.assertGreater(got[0][1] * 2000, 601.0)
+            want = want or got[0]
+            np.testing.assert_allclose(got[0][:2], want[:2])
+
+    def test_a_portal_in_another_cell_is_moved_as_there(self):
+        # (I-895's home cell is 3 km from the Harbor Tunnel's north mouths, and none of the tracks over them is in it)
+        import mapcells
+        from test_roads import LAT, LON, M_LON, features
+        near = mapcells.cell_of(LAT, LON)
+        edge = (near.bounds()[2] - LON) * M_LON                     # (the cell's east side)
+        far = mapcells.cell_of(LAT, LON + (edge + 300.0) / M_LON)
+        line = [(edge - 100.0, 0.0), (edge + 500.0, 0.0)]
+        track = [(edge + 396.0, -50.0), (edge + 396.0, 50.0)]       # 4 m before the tunnel's end
+        flags = [(0, "is_tunnel", 0.3, 5.0 / 6.0)]
+        home = features([line], ["motorway"], ids=["m"], flags=flags)
+        away = features([line, track], ["motorway", "standard_gauge"], subtypes=["road", "rail"], ids=["m", "t"], flags=flags)
+        for f, cell, other in ((home, near, away), (away, far, home)):
+            f.__dict__["_bnge_cell"] = (str(cell), "x")
+            f.__dict__["_bnge_neighbours"] = lambda other=other: [other]
+        self.assertNotEqual(near, far)
+        (a, b, kind), = roads.level_ranges(home, 0)
+        self.assertEqual(kind, "tunnel")
+        self.assertAlmostEqual(b * 600, 496 + 2.5 + roads.TUNNEL_PORTAL_CLEAR_M, delta=0.1)
+        np.testing.assert_allclose(roads.level_ranges(away, 0)[0][:2], (a, b), atol=1e-9)
+        alone = features([line], ["motorway"], ids=["m"], flags=flags)
+        self.assertAlmostEqual(roads.level_ranges(alone, 0)[0][1], 5.0 / 6.0)
+
     def test_two_carriageways_out_of_one_mouth_are_open_together(self):
         # (Perth's Graham Farmer Freeway: 1.6 m of ground over one's last metres, 1.3 m over the other's)
         x = np.arange(0.0, 61.0, 4.0)

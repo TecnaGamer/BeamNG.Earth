@@ -903,7 +903,13 @@ def _rule_many(feats, idx):
     if miss:
         with _making(st) as mk:
             raw = _raw_memo(feats)
-            rows = _level_steps(feats, miss, [raw[i] for i in miss], _STEP_SKEW | _STEP_GAPS)
+            base = [raw[i] for i in miss]
+            far = _portals_elsewhere(feats, miss, base)
+            rows = _level_steps(feats, miss, base, _STEP_SKEW | _STEP_GAPS)
+            if far:                     # (the tunnels' ends first, then what joins them)
+                at = [n for n, i in enumerate(miss) if i in far]
+                for n, row in zip(at, _level_steps(feats, [miss[n] for n in at], [far[miss[n]] for n in at], _STEP_GAPS)):
+                    rows[n] = row
         made.update(_rows_put(st, snap, "rul", miss, rows, mk.reason))
     return [made[i] if i in made else memo[i] for i in idx]
 
@@ -1677,7 +1683,22 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
         lid_pts = np.asarray([(a[0], a[1], b[0], b[1]) for g in lidar for a, b in g], np.float64).reshape(-1, 4)
     return _ranges_lists(*layer.rules(_spec_mask(feats, specs), _spec_widths(feats, specs), sk, sw,
                                       np.asarray(idx, np.int64), *_ranges_flat(inputs), lid_off, lid_pts, steps,
-                                      _level_prm()))
+                                      _level_prm(), _rails_and_fast(feats) if steps & _STEP_SKEW else None))
+
+
+def _rails_and_fast(feats):
+    """Per feature 1: a drawn railway (no tram or light rail: those do cross on the level), 2: a motorway or trunk road (no railway crosses one on the level), 0: neither
+    (earthfast.LevelLayer.rules: its tunnel goes on past the railways over its ends). Kept on feats
+    while its drawn railways are the same (railtags adds to a layer's columns)."""
+    import railways
+    plain = railways._drawn_cols(feats)[0]
+    kept = feats.__dict__.get("_rails_and_fast")
+    if kept is None or kept[0] is not plain:
+        got = (np.asarray(plain, np.int64).reshape(-1) >= 0).astype(np.uint8)
+        got[np.isin(plain, [n for n, c in enumerate(railways._DRAWN_CLASSES) if c in ("light_rail", "tram")])] = 0
+        got[np.isin(np.asarray(feats.attrs["class"]).astype(str), FAST_CLASSES)] = 2
+        kept = feats.__dict__["_rails_and_fast"] = (plain, got)
+    return kept[1]
 
 
 def _bridges_ready(done, bridges):
@@ -1722,6 +1743,7 @@ TUNNEL_PORTAL_END_M = 2.0   # m: a crossing this close to the other road's end i
 # TUNNEL_PORTAL_MIN_M left that way is none.
 TUNNEL_PORTAL_SHRINK_M = 60.0
 TUNNEL_PORTAL_MIN_M = 8.0
+FAST_CLASSES = ("motorway", "motorway_link", "trunk", "trunk_link")      # roads no railway crosses on the level
 
 
 _NO_NEAR = object()
@@ -2037,16 +2059,14 @@ def _gradesep_elsewhere(feats, i):
     return _gradesep_many(feats, [i]).get(i, [])
 
 
-def _gradesep_many(feats, idx):
-    """{i: _gradesep_elsewhere(feats, i)} of features idx with any: the box tests of all at once (numpy; one feature
-    at a time they were 0.5 of 2.2 CPU-s of 9 Baltimore cells' level ranges, 2026-11-10), the neighbours asked once."""
-    import gradesep
-    if not gradesep.TUNNELS:            # (every span hook is {} then: no neighbour read for nothing. tq440 A0)
-        return {}
+def _reached_elsewhere(feats, idx):
+    """(those of features idx whose ranges are taken from here (at home in this cell, or their home copy not at hand) and
+    that run into other cells, those of the neighbour layers they reach, the boxes of feats' features)."""
+    none = ([], [], None)
     me = feats.__dict__.get("_bnge_cell")
     near_hook = feats.__dict__.get("_bnge_neighbours")
     if me is None or near_hook is None or not len(idx):
-        return {}
+        return none
     homes = _home_cells(feats)
     boxes = _feature_boxes(feats)
     ix = np.asarray(idx, np.int64)
@@ -2058,7 +2078,7 @@ def _gradesep_many(feats, idx):
     # (its home copy at hand: level_ranges takes that one's)
     cand = [i for i in ix[keep].tolist() if homes[i] == me[0] or _home_far(feats, near_hook, homes[i])]
     if not cand:
-        return {}
+        return none
     import revisit
     want = _cells_reached(near_hook, boxes[np.asarray(cand, np.int64)])
     try:
@@ -2066,7 +2086,83 @@ def _gradesep_many(feats, idx):
     except Exception as e:              # (not kept: made again with them)
         log.debug("gradesep elsewhere: neighbours: %s: %s", type(e).__name__, e)
         revisit.fault()
+        return none
+    return cand, near, boxes
+
+
+def _portals_elsewhere(feats, idx, base):
+    """{i: feature i's ranges after the tunnel rule (_STEP_SKEW, from base: the raw ranges of idx)} of the features with a
+    tunnel's end in another cell that the rule moves there: the roads and tracks over it are in that cell
+    (earthfast.tunnel_ends_elsewhere)."""
+    todo = [i for i, r in zip(idx, base) if any(k == "tunnel" for _a, _b, k in r)]
+    if not todo:
         return {}
+    cand, near, _boxes = _reached_elsewhere(feats, todo)
+    if not cand:
+        return {}
+    import fast
+    raw = dict(zip(idx, base))
+    me = feats.__dict__["_bnge_cell"][0]
+    out = {}
+    code = lambda rows: [(float(a), float(b), _KIND_CODES[k]) for a, b, k in rows]      # noqa: E731
+    for other in near:
+        cell, ob = other.__dict__["_bnge_cell"][0], _cell_bounds(other)
+        if cell == me or ob is None:
+            continue
+        pos = other.__dict__.get("_id_pos")
+        if pos is None:
+            pos = other.__dict__["_id_pos"] = {f: j for j, f in enumerate(other.ids.tolist())}
+        pairs = [(i, pos[feats.ids[i]]) for i in cand if feats.ids[i] in pos]
+        found = []
+        for i, j in pairs:              # (a tunnel's end in that cell: the few of a city's roads)
+            ring = _single_ring(other, j)
+            if ring is None or _single_ring(feats, i) is None:
+                continue
+            tag = [r for r in tag_level_ranges(other, j) if r[2] == "tunnel"]
+            m = _ring_metric(ring) if tag else None
+            inside = [tuple(ob[0] <= p[0] <= ob[2] and ob[1] <= p[1] <= ob[3]
+                            for p in (_metric_point(ring, m, r[0]), _metric_point(ring, m, r[1]))) for r in tag]
+            if any(a or b for a, b in inside):
+                found.append((i, j, ring, m))
+        if not found:
+            continue
+        if "_bnge_fallback" in other.__dict__:
+            import revisit
+            revisit.fault(here=True)    # (a stand-in: the real layer's crossings may be missing)
+        rows = _raw_memo(other)
+        theirs = _level_steps(other, [j for _i, j, _r, _m in found], [rows[j] for _i, j, _r, _m in found], _STEP_SKEW)
+        for (i, j, ring, m), moved in zip(found, theirs):
+            was = [r for r in rows[j] if r[2] == "tunnel"]
+            moved = [r for r in moved if r[2] == "tunnel"]
+            if was == moved:
+                continue
+            mine = _single_ring(feats, i)
+            here = [[map_ranges(ring, mine, [r]) for r in rs] for rs in (was, moved)]
+            if any(len(q) != 1 for rs in here for q in rs):
+                continue                # (cut by the other extent of this copy)
+            inside = [tuple(ob[0] <= p[0] <= ob[2] and ob[1] <= p[1] <= ob[3]
+                            for p in (_metric_point(ring, m, r[0]), _metric_point(ring, m, r[1]))) for r in was]
+            length = max(float(_ring_metric(mine)[5][-1]), 1.0)
+            if i not in out:
+                out[i] = _level_steps(feats, [i], [raw[i]], _STEP_SKEW)[0]
+            fast.require(0, "tunnel_ends_elsewhere")
+            got = fast._ef.tunnel_ends_elsewhere(code(raw[i]), code(out[i]), code(q[0] for q in here[0]),
+                                                 code(q[0] for q in here[1]), inside, HOME_MAP_TOL_M / length)
+            out[i] = [(a, b, _KIND_NAMES[k]) for a, b, k in got]
+    return out
+
+
+def _gradesep_many(feats, idx):
+    """{i: _gradesep_elsewhere(feats, i)} of features idx with any: the box tests of all at once (numpy; one feature
+    at a time they were 0.5 of 2.2 CPU-s of 9 Baltimore cells' level ranges, 2026-11-10), the neighbours asked once."""
+    import gradesep
+    if not gradesep.TUNNELS:            # (every span hook is {} then: no neighbour read for nothing. tq440 A0)
+        return {}
+    cand, near, boxes = _reached_elsewhere(feats, idx)
+    if not cand:
+        return {}
+    import revisit
+    me = feats.__dict__["_bnge_cell"]
     out = {}
     standin = False
     for i in cand:

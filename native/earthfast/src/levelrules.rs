@@ -421,7 +421,76 @@ struct Layer<'a> {
     bidx: &'a [usize],
     bends: &'a [[P; 2]],
     reach: &'a mut HashMap<usize, Reach>,
+    rails: &'a [u8],        // (per feature: RAIL a drawn railway, FAST a road no railway crosses on the level; or empty)
 }
+
+/// The bridges of reach and the tunnels of rngs (both sorted) as one sorted list, the bridges cut back to the tunnels.
+fn beside_tunnels(reach: &[R], rngs: &[R]) -> Vec<R> {
+    let mut out: Vec<R> = rngs.iter().filter(|r| r.2 != BRIDGE).copied().collect();
+    let tunnels = out.len();
+    for &(mut a, mut b, k) in reach.iter().filter(|r| r.2 == BRIDGE) {
+        for t in &out[..tunnels] {
+            if t.0 <= a && t.1 > a {
+                a = t.1;
+            } else if t.0 > a && t.0 < b {
+                b = t.0;
+            }
+        }
+        if b > a {
+            out.push((a, b, k));
+        }
+    }
+    out.sort_by(|x, y| x.0.total_cmp(&y.0));
+    out
+}
+
+/// roads._portals_elsewhere: a road's ranges after the tunnel rule in its own cell (got; base: as they were before it)
+/// with the portals that lie in another cell where the rule put them there (theirs, theirs_base: that cell's copy's, as
+/// fractions of this one's length; within: per theirs_base range, do its two ends lie in that cell). A cell's rule knows
+/// the roads and tracks over a portal only where they are in the cell: I-895's, at home 3 km from the Harbor Tunnel's north
+/// mouths, saw none of the four tracks there. tol: two ends this near (a fraction) are one. A portal either cell carries
+/// out goes with the one that carries it further; one that lies in the other cell is moved into the tunnel as there.
+/// Kinds as LevelLayer.rules. Pure.
+#[pyfunction]
+pub fn tunnel_ends_elsewhere(base: Vec<R>, got: Vec<R>, theirs_base: Vec<R>, theirs: Vec<R>, within: Vec<(bool, bool)>,
+                             tol: f64) -> PyResult<Vec<R>> {
+    if within.len() != theirs_base.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_ends_elsewhere: array sizes differ"));
+    }
+    let over = |of: &R, rs: &[R]| {
+        rs.iter().filter(|r| r.2 == TUNNEL && r.0 < of.1 && r.1 > of.0).copied()
+            .max_by(|x, y| (x.1.min(of.1) - x.0.max(of.0)).total_cmp(&(y.1.min(of.1) - y.0.max(of.0))))
+    };
+    let mut out: Vec<R> = got.iter().filter(|r| r.2 != TUNNEL).copied().collect();
+    let mut tun: Vec<R> = Vec::new();
+    for b in base.iter().filter(|r| r.2 == TUNNEL) {
+        // (its piece here; none: left out here for the lanes beside it)
+        let Some(mut now) = over(b, &got) else { continue };
+        for (t, inside) in theirs_base.iter().zip(&within).filter(|(t, _)| t.2 == TUNNEL) {
+            let Some(moved) = over(t, &theirs) else { continue };
+            if inside.0 && (t.0 - b.0).abs() <= tol && (moved.0 - t.0).abs() > 1e-12 {
+                now.0 = if (now.0 - b.0).abs() <= tol * 1e-3 { moved.0 } else { now.0.min(moved.0) };
+            }
+            if inside.1 && (t.1 - b.1).abs() <= tol && (moved.1 - t.1).abs() > 1e-12 {
+                now.1 = if (now.1 - b.1).abs() <= tol * 1e-3 { moved.1 } else { now.1.max(moved.1) };
+            }
+        }
+        // (up to the tunnel before it, which goes first)
+        if let Some(prev) = tun.last() {
+            now.0 = now.0.max(prev.1);
+        }
+        if now.1 > now.0 {
+            tun.push((now.0.max(0.0), now.1.min(1.0), TUNNEL));
+        }
+    }
+    let bridges = std::mem::take(&mut out);
+    Ok(beside_tunnels(&bridges, &tun))
+}
+
+/// Layer.rails' values, and m: a track's half width (its ballast; gradesep.RAIL_HALF_M).
+const RAIL: u8 = 1;
+const FAST: u8 = 2;
+const RAIL_HALF_M: f64 = 2.5;
 
 impl<'a> Layer<'a> {
     /// roads._structure_width(feats, i), as the caller gave it (sk: 0 not given, 1 None, 2 sw[i]).
@@ -623,11 +692,24 @@ impl<'a> Layer<'a> {
                 hw.push(self.spec_w[j] / 2.0);
             }
         }
+        // (the tracks over a motorway's or trunk road's portal, which no railway crosses on the level: carried past them too.
+        // Four of them cross Baltimore's I-895 at 19 degrees between the Harbor Tunnel and the lid behind it, their beds in
+        // its lanes)
+        let roads = hw.len();
+        if self.rails.get(i) == Some(&FAST) {
+            for j in (0..near.len()).filter(|&j| near[j] && j != i && self.rails[j] == RAIL) {
+                for g in self.raw_ground(j) {
+                    gl.extend(to_m(&g, ring[0], kx, ky));
+                    gs.push(gl.len());
+                    hw.push(RAIL_HALF_M);
+                }
+            }
+        }
         if hw.is_empty() {
             return rngs;
         }
         let ranges: Vec<[f64; 2]> = tun.iter().map(|&n| [rngs[n].0 * l, rngs[n].1 * l]).collect();
-        let got = tunnel_reach_core(&m, &sm, &ranges, &gl, &gs, &hw, t);
+        let got = tunnel_reach_core(&m, &sm, &ranges, &gl, &gs, &hw, t, self.spec_w[i] / 2.0, roads);
         let mut out = rngs;
         for (q, &n) in tun.iter().enumerate() {
             let prev = if n > 0 { out[n - 1].1 } else { 0.0 };
@@ -648,7 +730,9 @@ impl<'a> Layer<'a> {
             return Ok(rngs);
         }
         if rngs.iter().any(|r| r.2 == BRIDGE) {
-            rngs = self.bridge_reach(i)?.ranges;      // (its raw ranges lengthened, over a tunnel's reach too)
+            // (its bridges lengthened, up to its tunnels as tunnel_reach left them: taken with its raw tunnels, a road
+            // with a bridge anywhere lost what its portals were moved, Baltimore's I-895 at the Harbor Tunnel)
+            rngs = beside_tunnels(&self.bridge_reach(i)?.ranges, &rngs);
         }
         if self.bidx.is_empty() {
             return Ok(rngs);
@@ -888,13 +972,16 @@ impl LevelLayer {
     /// alone, in that order) from their ranges tin (tin_off (t + 1,), tin_rng, tin_kind). spec / spec_w: road_specs (1
     /// and its width where a feature has one); sk / sw: _structure_width (0 not made, 1 None, 2 sw); lid_off (t + 1,,
     /// or empty: none) / lid_pts (k, 4): each target's lidar stretches (lon, lat from, lon, lat to); prm: the rules'
-    /// constants (roads._level_prm). Returns (off (t + 1,), ranges (m, 2), kinds (m,)).
+    /// constants (roads._level_prm); rails: per feature 1 a drawn railway, 2 a motorway or trunk road (tunnel_reach; none:
+    /// no tunnel is carried past a railway). Returns (off (t + 1,), ranges (m, 2), kinds (m,)).
     #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (spec, spec_w, sk, sw, tgt, tin_off, tin_rng, tin_kind, lid_off, lid_pts, steps, prm, rails=None))]
     fn rules<'py>(&self, py: Python<'py>, spec: PyReadonlyArray1<'py, u8>, spec_w: PyReadonlyArray1<'py, f64>,
                   sk: PyReadonlyArray1<'py, u8>, sw: PyReadonlyArray1<'py, f64>, tgt: PyReadonlyArray1<'py, i64>,
                   tin_off: PyReadonlyArray1<'py, i64>, tin_rng: PyReadonlyArray2<'py, f64>,
                   tin_kind: PyReadonlyArray1<'py, i8>, lid_off: PyReadonlyArray1<'py, i64>,
-                  lid_pts: PyReadonlyArray2<'py, f64>, steps: i64, prm: PyReadonlyArray1<'py, f64>)
+                  lid_pts: PyReadonlyArray2<'py, f64>, steps: i64, prm: PyReadonlyArray1<'py, f64>,
+                  rails: Option<PyReadonlyArray1<'py, u8>>)
                   -> PyResult<Out<'py>> {
         let n = self.geo.n();
         let tin = ranges_of(&tin_off, &tin_rng, &tin_kind);
@@ -906,7 +993,8 @@ impl LevelLayer {
         let (lo, lp) = (lid_off.as_array(), lid_pts.as_array());
         let prm: Vec<f64> = prm.as_array().to_vec();
         let prm = Prm::new(&prm)?;
-        if spec.len() != n || spec_w.len() != n || sk.len() != n || sw.len() != n || tin.len() != tgt.len()
+        let rails: Vec<u8> = rails.map(|a| a.as_array().to_vec()).unwrap_or_default();
+        if (!rails.is_empty() && rails.len() != n) || spec.len() != n || spec_w.len() != n || sk.len() != n || sw.len() != n || tin.len() != tgt.len()
             || tgt.iter().any(|&i| i >= n) || (!lo.is_empty() && lo.len() != tgt.len() + 1) {
             return Err(pyo3::exceptions::PyValueError::new_err("LevelLayer.rules: array sizes differ"));
         }
@@ -919,7 +1007,7 @@ impl LevelLayer {
             let mut layer = Layer {
                 geo: &self.geo, raw: &self.raw, near: self.near.as_deref(), spec: &spec, spec_w: &spec_w, sk: &sk,
                 sw: &sw, prm: &prm, boxes: &self.boxes, ends: &self.ends, bidx: &self.bidx, bends: &self.bends,
-                reach: &mut reach,
+                reach: &mut reach, rails: &rails,
             };
             let mut out = Vec::with_capacity(tgt.len());
             for (t, &i) in tgt.iter().enumerate() {
@@ -1113,3 +1201,33 @@ pub fn level_extras<'py>(py: Python<'py>, tag_off: PyReadonlyArray1<'py, i64>, t
     Ok(ranges_out(py, &got))
 }
 
+#[cfg(test)]
+mod elsewhere_tests {
+    use super::*;
+
+    #[test]
+    fn a_portal_is_moved_as_in_the_cell_it_lies_in() {
+        let base = vec![(0.02, 0.05, BRIDGE), (0.3, 0.8, TUNNEL), (0.82, 0.9, TUNNEL)];
+        let theirs = vec![(0.3, 0.81, TUNNEL), (0.815, 0.92, TUNNEL)];
+        let run = |got: &[R], within: &[(bool, bool)]| {
+            tunnel_ends_elsewhere(base.clone(), got.to_vec(), base[1..].to_vec(), theirs.clone(), within.to_vec(), 1e-4).unwrap()
+        };
+        let all = [(true, true), (true, true)];
+        assert_eq!(run(&base, &all), vec![base[0], theirs[0], theirs[1]]);
+        // an end outside that cell stays; one carried further here too
+        assert_eq!(run(&base, &[(true, false), (true, true)]), vec![base[0], base[1], theirs[1]]);
+        let far = [base[0], (0.3, 0.812, TUNNEL), base[2]];
+        assert_eq!(run(&far, &all)[1], far[1]);
+        // carried out over each other: they meet
+        let meet = [base[0], (0.3, 0.818, TUNNEL), base[2]];
+        assert_eq!(run(&meet, &all)[1..], [(0.3, 0.818, TUNNEL), (0.818, 0.92, TUNNEL)]);
+        // one left out here stays out
+        assert_eq!(run(&base[..2], &all), vec![base[0], theirs[0]]);
+    }
+
+    #[test]
+    fn a_bridge_ends_at_the_tunnel_beside_it() {
+        let got = beside_tunnels(&[(0.1, 0.35, BRIDGE), (0.5, 0.6, BRIDGE)], &[(0.3, 0.55, TUNNEL)]);
+        assert_eq!(got, vec![(0.1, 0.3, BRIDGE), (0.3, 0.55, TUNNEL), (0.55, 0.6, BRIDGE)]);
+    }
+}
