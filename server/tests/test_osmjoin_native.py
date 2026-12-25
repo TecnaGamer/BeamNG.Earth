@@ -22,10 +22,11 @@ import fast  # noqa: E402
 import mapgeom  # noqa: E402
 import osmtags  # noqa: E402
 import roadlanes  # noqa: E402
-from osmtags import FLOATS, NAME_MATCH_M, ONEWAY_YES, TEXTS, way_id  # noqa: E402
+from osmtags import FLOATS, NAME_MATCH_M, TEXTS, way_id  # noqa: E402
 
 
-# ---- the Python versions (before earthfast 455), verbatim; roadlanes.join left out (passed in) ----
+# ---- the Python versions (before earthfast 455); roadlanes.join left out (passed in), and since 708 (#951) the lanes
+# a way without a count took of the same-named way round it (roads._lane_chain, test_osmtags) ----
 
 def ref_named_way(feats, i, by_name):
     names = feats.attrs.get("name")
@@ -71,19 +72,6 @@ def ref_join(feats, tags, lanes_join):
         src = ids if c == "osm_oneway" else named
         feats.attrs[c if c.startswith("osm_") else "osm_" + c] = mg.text_column(
             [str(tags.get(w, {}).get(c, "")) if w is not None else "" for w in src])
-    lanes, ows = feats.attrs["osm_lanes"], feats.attrs["osm_oneway"]
-    names = feats.attrs.get("name")
-    sense = {}
-    for w, t in tags.items():
-        if "lanes" in t and t.get("name") and all(k in t for k in ("bx0", "by0", "bx1", "by1")):
-            key = (str(t["name"]), str(t.get("osm_oneway", "")) in ONEWAY_YES)
-            sense.setdefault(key, []).append((w, t["bx0"], t["by0"], t["bx1"], t["by1"]))
-    for i in range(n if sense and names is not None else 0):
-        if np.isnan(lanes[i]) and classes[i] not in roadlanes.HIGHWAYS:
-            nm = str(names[i])
-            w = _named_way(feats, i, {nm: sense.get((nm, str(ows[i]) in ONEWAY_YES), [])})
-            if w is not None:
-                lanes[i] = roadlanes.count(tags[w]["lanes"]) or np.nan
     lanes_join(feats, tags, ids, None)
     return feats
 

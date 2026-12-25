@@ -1,8 +1,8 @@
 //! osmtags.join's tag columns in Rust (the full Rust port: the OpenStreetMap tag join, after its rows: osmrows), byte
 //! for byte the Python it replaced: each road's way id (way_id of its src_record), the same-named way round a segment
-//! without one (_named_way), the float columns (lanes by roadlanes.count, from the road's own way on a motorway or trunk),
-//! the text columns (mapgeom.text_column), and a way without lanes taking the same-named way's going the same way.
-//! roadlanes.join stays the facade's (its geometry match: a later piece).
+//! without one (_named_way), the float columns (lanes by roadlanes.count, from the road's own way on a motorway or trunk)
+//! and the text columns (mapgeom.text_column). A way without lanes has none here: its road's count goes on along it in
+//! the lane flow (roadlanes::chain_counts, #951). roadlanes.join stays the facade's (its geometry match: a later piece).
 //!
 //! Input contract (R2a, roadnet::pyobj::Contract): attrs an exact dict whose src_record / name / class columns are of the
 //! contract; tags an exact dict of int way ids -> exact dicts of str keys and the contract's scalars (osm_tags'); the
@@ -63,7 +63,7 @@ fn way_id<'py>(py: Python<'py>, rec: &Bound<'py, PyString>, k: &[u8], py_way_id:
     Ok(Some(py.get_type::<PyInt>().call1((digits,))?))
 }
 
-/// One (way id, x0, y0, x1, y1) candidate of a name (by_name / sense).
+/// One (way id, x0, y0, x1, y1) candidate of a name (by_name).
 struct Cand<'py> {
     w: Bound<'py, PyAny>,
     bx: [f64; 4],
@@ -116,13 +116,13 @@ fn named_way<'py>(g: &Geo<'_>, i: usize, cands: &[Cand<'py>]) -> PyResult<Option
 /// osmtags.join(feats, tags)'s columns (attrs changed in place, in the Python's order); returns the roads' way ids (ids:
 /// int or None each) for roadlanes.join.
 #[pyfunction]
-#[pyo3(signature = (attrs, tags, n, part_off, ring_off, coord_off, lonlat, floats, texts, highways, oneway_yes,
+#[pyo3(signature = (attrs, tags, n, part_off, ring_off, coord_off, lonlat, floats, texts, highways,
                     py_way_id, text_column))]
 #[allow(clippy::too_many_arguments)]
 pub fn osm_join<'py>(py: Python<'py>, attrs: Bound<'py, PyAny>, tags: Bound<'py, PyAny>, n: usize,
                      part_off: CArr1<'py, i64>, ring_off: CArr1<'py, i64>, coord_off: CArr1<'py, i64>,
                      lonlat: CArr2<'py, f64>, floats: Vec<String>, texts: Vec<String>, highways: Vec<String>,
-                     oneway_yes: Vec<String>, py_way_id: Bound<'py, PyAny>, text_column: Bound<'py, PyAny>)
+                     py_way_id: Bound<'py, PyAny>, text_column: Bound<'py, PyAny>)
                      -> PyResult<Bound<'py, PyList>> {
     let refuse = |what: &str| pyo3::exceptions::PyTypeError::new_err(format!("osm_join: {what} (the R2a input contract)"));
     let k = Contract::new(py)?;
@@ -189,8 +189,6 @@ pub fn osm_join<'py>(py: Python<'py>, attrs: Bound<'py, PyAny>, tags: Bound<'py,
         }
     }
     let names = attrs.get_item("name")?.filter(|v| !v.is_none());
-    // str(oneway) in ONEWAY_YES
-    let yes = |ow: &[u8]| oneway_yes.iter().any(|h| h.as_bytes() == ow);
     // named = [w if w in tags else _named_way(feats, i, by_name) for i, w in enumerate(ids)]
     let mut named: Vec<Option<Bound<'py, PyAny>>> = Vec::with_capacity(n);
     for (i, w) in ids.iter().enumerate() {
@@ -270,51 +268,6 @@ pub fn osm_join<'py>(py: Python<'py>, attrs: Bound<'py, PyAny>, tags: Bound<'py,
             }
         }
         attrs.set_item(&key, text_column.call1((vals,))?)?;
-    }
-    // a way without a lane count takes the same-named way's going the same way (one-way or not)
-    let lanes = attrs.get_item("osm_lanes")?.ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("osm_lanes"))?;
-    let ows = attrs.get_item("osm_oneway")?.ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("osm_oneway"))?;
-    let mut sense: HashMap<(Vec<u8>, bool), Vec<Cand<'py>>> = HashMap::new();
-    for (w, t) in tags.iter() {
-        let t = t.cast_into::<PyDict>()?;
-        if !t.contains("lanes")? {
-            continue;
-        }
-        let name = t.get_item("name")?;
-        let truthy = match &name { Some(v) => v.is_truthy()?, None => false };
-        if !truthy {
-            continue;
-        }
-        if let Some(bx) = boxed(&t)? {
-            let ow = match t.get_item("osm_oneway")? { Some(v) => key(&text(&v)?)?, None => Vec::new() };
-            let k = (key(&text(name.as_ref().unwrap())?)?, yes(&ow));
-            sense.entry(k).or_default().push(Cand { w: w.clone(), bx });
-        }
-    }
-    if !sense.is_empty() {
-        if let Some(nm) = &names {
-            for i in 0..n {
-                let lv = lanes.get_item(i)?;
-                let isnan = np.call_method1("isnan", (&lv,))?.is_truthy()?;
-                if !(isnan && !hw(&class_at(i)?)?) {
-                    continue;
-                }
-                let name = key(&text(&nm.get_item(i)?)?)?;
-                let ow = key(&text(&ows.get_item(i)?)?)?;
-                let k = (name, yes(&ow));
-                let empty: Vec<Cand<'py>> = Vec::new();
-                let cands = sense.get(&k).unwrap_or(&empty);
-                if let Some(w) = named_way(&g, i, cands)? {
-                    let t = tags.get_item(&w)?.ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("way"))?
-                        .cast_into::<PyDict>()?;
-                    let v = t.get_item("lanes")?.ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("lanes"))?;
-                    match count(Some(&v))? {
-                        Some(x) => lanes.set_item(i, x)?,
-                        None => lanes.set_item(i, f64::NAN)?,
-                    }
-                }
-            }
-        }
     }
     PyList::new(py, ids.into_iter().map(|w| w.unwrap_or_else(|| py.None().into_bound(py))))
 }

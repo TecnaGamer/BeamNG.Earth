@@ -566,14 +566,6 @@ class EnvTest(unittest.TestCase):
         with self.assertRaises(bd.Usage):
             bd.release_env(cfg, modules={})
 
-    def test_release_env_requires_xsec_off(self):
-        import railtags
-        import revisit
-        with mock.patch.object(railtags, "XSEC_ON", True), mock.patch.object(revisit, "ON", True), \
-                mock.patch.object(revisit, "SKIP", {"plans", "cellfacts"}), self.assertRaises(bd.Drift) as e:
-            bd.check_env(tempfile.gettempdir())
-        self.assertIn("XSEC", str(e.exception))
-
     def test_worker_refuses_without_revisit_skip(self):
         import revisit
         with mock.patch.object(revisit, "SKIP", {"plans"}), self.assertRaises(bd.Drift):

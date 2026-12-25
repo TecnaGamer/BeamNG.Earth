@@ -691,18 +691,18 @@ def join(feats, tags, geometry=None):
     """The tags of each road feature (its source record's way id) as attrs columns: floats (NaN where unknown) for
     FLOATS, text ('' where unknown) for TEXTS. feats: an Overture roads Features (attrs src_record). A segment without a
     known way (from a relation) takes the tags of the same-named way around it (_named_way), but its oneway: that way may
-    be one carriageway of the road the segment draws. A way without a lane count takes the count of the same-named way
-    around it going the same way (one-way or not): OpenStreetMap's lanes ahead of the class's width (Portland's
-    arterials carry lanes on some of their ways only, the rest were drawn at the class's guess, the user 2026-10-27).
+    be one carriageway of the road the segment draws. A way without a lane count has none here: its road's count goes on
+    along it from the pieces it meets (roads._lane_chain, #951). Taken here, it was the count of any same-named way
+    round it, a carriageway beside it going the other way too (Xujiahui Road's ramps, Shanghai).
     earthfast osmjoin::osm_join; roadlanes.join after it. Input contract (R2a): feats.attrs an exact dict whose
     src_record / name / class columns are of the contract, tags osm_tags' exact dict of int way ids -> exact dicts,
     int64 offsets and a float64 (k, 2) lonlat; anything else TypeError."""
     import fast
     import mapgeom as mg
     import roadlanes
-    fast.require(455, "osm_join")
+    fast.require(708, "osm_join")
     ids = fast._ef.osm_join(feats.attrs, tags, len(feats), feats.part_off, feats.ring_off, feats.coord_off,
-                            feats.lonlat, list(FLOATS), list(TEXTS), sorted(roadlanes.HIGHWAYS), list(ONEWAY_YES),
+                            feats.lonlat, list(FLOATS), list(TEXTS), sorted(roadlanes.HIGHWAYS),
                             way_id, mg.text_column)
     roadlanes.join(feats, tags, ids, geometry)
     return feats

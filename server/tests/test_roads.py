@@ -261,6 +261,20 @@ class DualCarriagewayTest(unittest.TestCase):
         w = roads.carriageway("trunk", "paved", False, None, True)
         self.assertTrue(all(abs(s_.width - w) < 1e-9 for s_ in roads.road_specs(far)))
 
+    def test_a_wide_median_does_not_widen_the_carriageways(self):
+        """#951: a town's carriageways 12-20 m apart were each stretched to nearly fill the gap, up to 12 m."""
+        import roads as r
+        for gap in (12.0, 20.0):
+            f = self.feats([[(0, 0), (300, 0)], [(300, gap), (0, gap)]], ["Boston Street"] * 2, ["secondary"] * 2)
+            f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+            f.attrs["osm_lanes"] = np.array([2.0, 2.0])
+            alone = features([[(0, 0), (300, 0)]], ["secondary"])
+            alone.rules["oneway"] = rules([(0, 1.0)], "float")
+            alone.attrs["osm_lanes"] = np.array([2.0])
+            town = lambda la, lo: np.ones(np.shape(la), bool)       # noqa: E731
+            for s in r.road_specs(f, town):
+                self.assertEqual(s.width, r.road_specs(alone, town)[0].width)
+
     def test_other_names_and_crossing_roads_untouched(self):
         f = self.feats([[(0, 0), (300, 0)], [(300, 20), (0, 20)], [(150, -100), (150, 100)]],
                        ["Boston Street", "Elliott Street", "Boston Street"])

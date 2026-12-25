@@ -475,7 +475,7 @@ def cell_slice(sh, key, ids):
                         for v_i in sorted(by)}
         out["rules"] = rules
     xd = sh.get("xsec")
-    if isinstance(xd, dict):            # (BNE_ROADSYS_XSEC: the cross-section rows of those ways, the table's form)
+    if isinstance(xd, dict):            # (the street tags of those ways, the table's form)
         xs = xsec_table(sh, None)
         want = sorted({int(i) for i in ids if str(i).isdigit()})
         got = xs.get_many(want) if xs is not None else []
@@ -579,12 +579,11 @@ class RailTags(Shards):
 
 
 LANES_ON = os.environ.get("BNE_LANETAGS", "on") != "off"
-# (BNE_ROADSYS_XSEC=on: the road system's cross-sections, native/roadsys xsec.rs) the lane shards' "xsec" table
-# (tools/build_lane_tags.py --xsec: the street tags of every drivable highway way with any of XSEC_KEYS, by way id)
-# joined to the roads as attrs XSEC_ATTR, one {key: value} (or None) per road: the way covering most of it. Off: not
-# read. BNE_LANES_XSEC_DIR: a local --xsec build's folder whose shards' "xsec" stand in where the shards in use have
+# the lane shards' "xsec" table (tools/build_lane_tags.py --xsec: the street tags of every drivable highway way with any
+# of XSEC_KEYS, by way id) joined to the roads as attrs XSEC_ATTR, one {key: value} (or None) per road: the way covering
+# most of it. A road's width reads its parking and width:carriageway (roads._mapped_parking, #951); the road system's
+# cross-sections all of it (BNE_ROADSYS_XSEC=on, native/roadsys xsec.rs). BNE_LANES_XSEC_DIR: a local --xsec build's folder whose shards' "xsec" stand in where the shards in use have
 # none (a sample build: tests and probes; its path is keyed as every BNE_ setting is).
-XSEC_ON = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_DIR = os.environ.get("BNE_LANES_XSEC_DIR") or None
 XSEC_ATTR = "osm_xsec"
 
@@ -959,15 +958,31 @@ class LaneTags(Shards):
             found = [(lo, la, t) for _id, lo, la, t in nodes
                      if lon0 - pad <= lo <= lon1 + pad and lat0 - pad <= la <= lat1 + pad]
         feats.__dict__["_sign_nodes"] = found
-        if XSEC_ON:             # (the road system's cross-sections: the street tags of the way covering most of a road)
-            col = np.full(n, None, object)
-            xs = xsec_table(sh, key)
-            if xs is not None and rec is not None:
-                for i, t in zip(road, xs.get_many([way_id(str(rec[i])) for i in road])):
-                    col[i] = t
-            feats.attrs[XSEC_ATTR] = col
+        # (the street tags of the way covering most of a road)
+        col = np.full(n, None, object)
+        xs = xsec_table(sh, key)
+        if xs is not None and rec is not None:
+            for i, t in zip(road, xs.get_many([way_id(str(rec[i])) for i in road])):
+                col[i] = t
+        feats.attrs[XSEC_ATTR] = col
+        _carriageway_widths(feats, col)
         import roadlanes
         roadlanes.invalidate(feats)
+
+
+def _carriageway_widths(feats, street):
+    """feats' osm_width filled with OSM's width:carriageway (street: the roads' street tags) where no width is mapped:
+    every reader of a mapped width takes it as one (#951)."""
+    rows = [(i, t["width:carriageway"]) for i, t in enumerate(street) if t and "width:carriageway" in t]
+    if not rows:
+        return
+    w = feats.attrs.get("osm_width")
+    w = np.full(len(feats), np.nan) if w is None else np.array(w, np.float64)
+    fast.require(708, "roadsys_xsec_widths")
+    for i, v in rows:
+        if not np.isfinite(w[i]):
+            w[i] = fast._ef.roadsys_xsec_widths(f"width:carriageway={v}", "")[0]
+    feats.attrs["osm_width"] = w
 
 
 def sign_nodes(feats):
