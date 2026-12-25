@@ -10,6 +10,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast
 import roads  # noqa: E402
 from test_approaches import flat_elev, FLAT  # noqa: E402
 from test_roads import features, rules, FRAME  # noqa: E402
@@ -379,6 +380,30 @@ class RampTieScenarios(unittest.TestCase):
         rspec = roads.Spec(width=8.0, kind="paved", urban=False, cls="motorway", oneway=True, link=True)
         _, rz, _ = roads._tie_beside([main, ramp, nxt], [main_z, ramp_z, np.full(22, 11.6)], [mspec, rspec, rspec])
         self.assertAlmostEqual(float(rz[-1]), 11.6, places=6, msg="its joint at its own height")
+
+    @unittest.skipUnless(hasattr(fast._ef, "deck_follow_held"), "a kernel from before the rule")
+    def test_the_deck_a_held_ramp_joins_onto_starts_at_its_height(self):
+        # two ramps held at the motorway's height to their end, where a short wider deck goes on from them: it kept
+        # its own height there, a 1.1 m wall across the road (the Mitchell Freeway in Perth, GitHub #514)
+        xs = np.arange(-100.0, 0.1, 5.0)
+        main = np.c_[np.arange(-100.0, 60.1, 5.0), np.zeros(33)]
+        ramps = [np.c_[xs, np.interp(xs, [-100.0, 0.0], [far, -7.0])] for far in (-22.0, -14.0)]
+        nxt = np.c_[np.linspace(0.0, 13.0, 6), np.full(6, -7.0)]
+        main_z = np.full(33, 8.0)
+        ramp_z = np.interp(xs, [-100.0, 0.0], [8.0, 9.1])
+        nxt_z = np.linspace(9.1, 7.7, 6)
+        mspec = roads.Spec(width=13.0, kind="paved", urban=False, cls="motorway", oneway=True)
+        rspec = roads.Spec(width=8.0, kind="paved", urban=False, cls="motorway", oneway=True, link=True)
+        nspec = roads.Spec(width=13.0, kind="paved", urban=False, cls="motorway", oneway=True)
+        got = roads._tie_beside([main, *ramps, nxt], [main_z, ramp_z, ramp_z, nxt_z], [mspec, rspec, rspec, nspec])
+        ends = [float(z[-1]) for z in got[1:3]]
+        self.assertLess(max(ends), 8.9, "the ramps' ends held toward the motorway's height")
+        self.assertAlmostEqual(float(got[3][0]), float(np.mean(ends)), places=6, msg="no step onto the next deck")
+        self.assertAlmostEqual(float(got[3][-1]), 7.7, places=6, msg="its far end at its own height")
+        # (a deck starting there 10 m over them, on another level, stays: Pittsburgh)
+        got = roads._tie_beside([main, *ramps, nxt], [main_z, ramp_z, ramp_z, nxt_z + 10.0],
+                                [mspec, rspec, rspec, nspec])
+        np.testing.assert_allclose(got[3], nxt_z + 10.0)
 
     def test_measured_ramp_kept_a_level_apart(self):
         # a ramp whose heights the lidar measured: held at its road's only within TIE_MEASURED_M

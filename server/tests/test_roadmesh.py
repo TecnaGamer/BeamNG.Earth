@@ -12,6 +12,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import cdae  # noqa: E402
+import fast
 import roadmesh  # noqa: E402
 import math  # noqa: E402
 from test_roads import FRAME, LAT, LON, M_LAT, M_LON  # noqa: E402
@@ -339,6 +340,29 @@ class TrimOverlapsTest(unittest.TestCase):
         np.testing.assert_allclose(r[0][:, 1], 5.0 - roadmesh.TRIM_GAP_M)     # the ramp's left edge
         np.testing.assert_allclose(m[0][:, 1], 19.4)                            # the far edges as they were
         np.testing.assert_allclose(r[1][:, 1], -5.8)
+
+
+    @unittest.skipUnless(hasattr(fast._ef, "deck_follow_held"), "a kernel from before the rule")
+    def test_a_deck_running_on_from_another_keeps_its_width(self):
+        # two ramps' decks end where one wide deck goes on from them, falling: past the joint nothing is beside it
+        # (Perth, Cincinnati, Pittsburgh: its edges were cut toward the ramps' ends, a bite of up to 7 m)
+        def deck(x0, x1, y, half, z, fid):
+            x = np.linspace(x0, x1, 11)
+            mid = np.c_[x, np.full(11, y)]
+            return (mid + [0, half], mid - [0, half], x / 10, "m", "base", np.asarray(z, np.float64)), {"fid": fid}
+        ramps = [deck(-50.0, 0.0, y, 4.0, np.full(11, 10.0), f"ramp{y}") for y in (-2.4, 2.4)]
+        wide = deck(0.0, 50.0, 0.0, 6.5, np.linspace(10.0, 8.0, 11), "wide")
+        got = roadmesh.trim_overlaps([*ramps, wide])[2][0]
+        np.testing.assert_allclose(got[0], wide[0][0])
+        np.testing.assert_allclose(got[1], wide[0][1])
+        # the piece of it a tile holds past the joint, the joint in the context alone: the same
+        part = tuple(v[4:] if isinstance(v, np.ndarray) else v for v in wide[0]), wide[1]
+        got = roadmesh.trim_overlaps([part], [*ramps, wide])[0][0]
+        np.testing.assert_allclose(got[0], wide[0][0][4:])
+        # a ramp ending beside the middle of a deck still cuts it there
+        beside = deck(-30.0, 20.0, 8.0, 4.0, np.full(11, 10.0), "beside")
+        got = roadmesh.trim_overlaps([wide, beside])[0][0]
+        self.assertLess(float(got[0][4, 1]), 6.4)
 
 
     def test_raw_deck_extents_still_participate_in_trim(self):

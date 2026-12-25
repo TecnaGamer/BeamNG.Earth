@@ -6807,6 +6807,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gradesep::gradesep_select, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_gather_rows, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_end_on, m)?)?;
+    m.add_function(wrap_pyfunction!(decks::deck_follow_held, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_pad, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_pad_rim, m)?)?;
     m.add_function(wrap_pyfunction!(islands::road_cycles, m)?)?;
