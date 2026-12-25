@@ -424,6 +424,92 @@ fn median(v: &[f64]) -> Option<f64> {
     Some(if n % 2 == 1 { g[n / 2] } else { 0.5 * (g[n / 2 - 1] + g[n / 2]) })
 }
 
+/// Crossing rows as gradesep_candidates' (the railway, the tunnel, m along each, the sine of the angle, how 1) of the drawn
+/// railways (kind 1) that run over a road's tunnel (tunnel: per line) at one of its portals: so near it that the track's
+/// bed (half its half width) or clear m beside it lies outside, in the open cut before the portal. The map has such a
+/// track over the tunnel, so with no bridge, and it went down into the cut: four at Baltimore's Harbor Tunnel, across the
+/// motorway's lanes. sine: at least min_sin; a tunnel's end within tol m of another tunnel's end is no portal.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn gradesep_rails_over_portals<'py>(
+    py: Python<'py>,
+    xy: PyReadonlyArray2<'py, f64>,
+    starts: PyReadonlyArray1<'py, i64>,
+    kind: PyReadonlyArray1<'py, i64>,
+    tunnel: PyReadonlyArray1<'py, bool>,
+    half: PyReadonlyArray1<'py, f64>,
+    clear: f64,
+    min_sin: f64,
+    tol: f64,
+) -> Bound<'py, PyArray2<f64>> {
+    let (xy, starts, kind, tunnel, half) = (xy.as_array(), starts.as_array(), kind.as_array(), tunnel.as_array(), half.as_array());
+    let ln = Lines::new(xy, starts);
+    let n = ln.n();
+    let line = |l: usize| -> Vec<[f64; 2]> { (ln.st[l]..ln.st[l + 1]).map(|k| [xy[[k, 0]], xy[[k, 1]]]).collect() };
+    let tubes: Vec<usize> = (0..n).filter(|&l| tunnel[l] && ln.st[l + 1] > ln.st[l] + 1).collect();
+    let mut rows: Vec<[f64; 6]> = Vec::new();
+    for &t in &tubes {
+        let portal = |last: bool| {
+            let p = ln.end(t, last);
+            !tubes.iter().any(|&o| o != t && [false, true].iter().any(|&e| {
+                let q = ln.end(o, e);
+                (p.0 - q.0).dhypot(p.1 - q.1) < tol
+            }))
+        };
+        let ports = [portal(false), portal(true)];
+        if !ports[0] && !ports[1] {
+            continue;
+        }
+        let (a, box_t) = (line(t), ln.bbox(t));
+        for r in (0..n).filter(|&r| kind[r] == 1 && ln.st[r + 1] > ln.st[r] + 1) {
+            let b = ln.bbox(r);
+            if !(b.0 <= box_t.2 && b.2 >= box_t.0 && b.1 <= box_t.3 && b.3 >= box_t.1) {
+                continue;
+            }
+            for (st, sr, sin) in line_crossings(&a, &line(r)) {
+                let sn = sin.clamp(min_sin, 1.0);
+                let reach = (half[r] + clear + half[t] * (1.0 - sn * sn).sqrt()) / sn;
+                if (ports[0] && st < reach) || (ports[1] && ln.len(t) - st < reach) {
+                    rows.push([r as f64, t as f64, sr, st, sin, 1.0]);
+                }
+            }
+        }
+    }
+    let mut out = numpy::ndarray::Array2::zeros((rows.len(), 6));
+    for (k, r) in rows.iter().enumerate() {
+        for (c, v) in r.iter().enumerate() {
+            out[[k, c]] = *v;
+        }
+    }
+    out.into_pyarray(py)
+}
+
+/// Where polylines a and b cross: (m along a, m along b, the sine of the angle).
+fn line_crossings(a: &[[f64; 2]], b: &[[f64; 2]]) -> Vec<(f64, f64, f64)> {
+    let mut out = Vec::new();
+    let mut sa = 0.0;
+    for u in a.windows(2) {
+        let d = [u[1][0] - u[0][0], u[1][1] - u[0][1]];
+        let la = d[0].dhypot(d[1]);
+        let mut sb = 0.0;
+        for v in b.windows(2) {
+            let e = [v[1][0] - v[0][0], v[1][1] - v[0][1]];
+            let lb = e[0].dhypot(e[1]);
+            let c = d[0] * e[1] - d[1] * e[0];
+            if la > 0.0 && lb > 0.0 && c.abs() > 1e-12 {
+                let w = [v[0][0] - u[0][0], v[0][1] - u[0][1]];
+                let (p, q) = ((w[0] * e[1] - w[1] * e[0]) / c, (w[0] * d[1] - w[1] * d[0]) / c);
+                if (0.0..1.0).contains(&p) && (0.0..1.0).contains(&q) {
+                    out.push((sa + p * la, sb + q * lb, c.abs() / (la * lb)));
+                }
+            }
+            sb += lb;
+        }
+        sa += la;
+    }
+    out
+}
+
 /// The bridge spans (rows line, from m, to m, the crossing's how) of gradesep_candidates' crossings with the ground heights z (8 per
 /// row, NaN unknown): how 0 a bridge on the line whose ground is higher by prm[0] m (medians) and by prm[1] m on
 /// each side of each line; how 1 on i; then the other's half width + prm[2] m either side of the crossing over the

@@ -98,15 +98,18 @@ pub fn gradesep_styles<'py>(py: Python<'py>, f: &Bound<'py, PyAny>, styles: &Bou
 /// gradesep._layer_rows' pieces of every feature (gradesep._pieces): kinds (n,) a feature's crossing line kind (-1
 /// none, 0 a drawn road, 1 a drawn railway); its map ranges (roads.tag_level_ranges: tag_off (n + 1,), tag_rng (m, 2),
 /// tag_kind (m,): 1 bridge, 2 tunnel). Ground pieces of its kind, its bridges as decks (-1), a railway's short tunnels
-/// (2: shorter than short_m by its length, roads._feature_length_m), a road's tunnels (3). Returns (piece_off (n + 1,),
-/// pk, pa, pb).
+/// (2: shorter than short_m by its length, roads._feature_length_m), a road's tunnels (3), or 4 for
+/// one no longer than lid.0 with a longer tunnel of the road within lid.1 m of it: a lid before that tunnel's portal, not
+/// an underpass (a 49 m piece 28 m before the Harbor Tunnel's lid in Baltimore was made ground, the motorway climbed
+/// 4 m to the service road over it). Returns (piece_off (n + 1,), pk, pa, pb).
 #[pyfunction]
+#[pyo3(signature = (kinds, tag_off, tag_rng, tag_kind, lonlat, coord_off, ring_off, part_off, min_part, short_m, lid=(0.0, 0.0)))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn gradesep_layer_rows<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i64>, tag_off: PyReadonlyArray1<'py, i64>,
                                 tag_rng: PyReadonlyArray2<'py, f64>, tag_kind: PyReadonlyArray1<'py, i8>,
                                 lonlat: PyReadonlyArray2<'py, f64>, coord_off: PyReadonlyArray1<'py, i64>,
                                 ring_off: PyReadonlyArray1<'py, i64>, part_off: PyReadonlyArray1<'py, i64>,
-                                min_part: f64, short_m: f64)
+                                min_part: f64, short_m: f64, lid: (f64, f64))
                                 -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>,
                                              Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
     let (kinds, toff, trng, tkind) = (kinds.as_array(), tag_off.as_array(), tag_rng.as_array(), tag_kind.as_array());
@@ -148,7 +151,17 @@ pub fn gradesep_layer_rows<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i6
                                 pb.push(b);
                             }
                         } else if k == 0 {
-                            pk.push(3);
+                            let long = |u: usize| tkind[u] == tkind[t] && (trng[[u, 1]] - trng[[u, 0]]) > (b - a);
+                            let mut is_lid = false;
+                            if lid.0 > 0.0 && ((t > t0 && long(t - 1)) || (t + 1 < t1 && long(t + 1))) {
+                                let l = *length.get_or_insert_with(|| feature_length(&ll, &co, &ro, &po, i));
+                                is_lid = (b - a) * l <= lid.0
+                                    && ((t > t0 && long(t - 1) && (trng[[t - 1, 1]] - trng[[t - 1, 0]]) * l > lid.0
+                                         && (a - trng[[t - 1, 1]]) * l <= lid.1)
+                                        || (t + 1 < t1 && long(t + 1) && (trng[[t + 1, 1]] - trng[[t + 1, 0]]) * l > lid.0
+                                            && (trng[[t + 1, 0]] - b) * l <= lid.1));
+                            }
+                            pk.push(if is_lid { 4 } else { 3 });
                             pa.push(a);
                             pb.push(b);
                         }

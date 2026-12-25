@@ -284,10 +284,10 @@ fn cover_roads_core<'py>(
 /// road: / max(sin, prm[1])) reaches over a portal, within prm[2] m outside it, moves that portal past it, prm[3] m at
 /// most, never past the line's ends. OSM often ends an underpass's tunnel inside the carriageway over it: the
 /// portal's approach cut ran through the A-7's lanes near Malaga, a 2.7 m dip (GitHub #450). tube: the road's own half width
-/// (askew_reach); roads: the lines after the first `roads` are railways, which only cross. Pure (levelrules.rs).
+/// (askew_reach). Pure (levelrules.rs).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tunnel_reach_core(a: &[[f64; 2]], s: &[f64], ranges: &[[f64; 2]], p: &[[f64; 2]], st: &[usize],
-                                hw: &[f64], prm: &[f64], tube: f64, roads: usize) -> Vec<[f64; 2]> {
+                                hw: &[f64], prm: &[f64], tube: f64) -> Vec<[f64; 2]> {
     let (clear, min_sin, reach, grow, end_m) = (prm[0], prm[1], prm[2], prm[3], prm[4]);
     let (shrink, min_len) = (prm[5], prm[6]);
     let total = s.last().copied().unwrap_or(0.0);
@@ -326,15 +326,15 @@ pub(crate) fn tunnel_reach_core(a: &[[f64; 2]], s: &[f64], ranges: &[[f64; 2]], 
         // at Goeschenen stood as an arch and a mound in the A2's lanes): moved into the tunnel until clear, at most
         // shrink m; less than min_len of tunnel left: none (lo = hi)
         let (lo_start, hi_start) = (lo, hi);
-        while lo < hi - min_len && lo - lo_start < shrink && alongside(a, s, lo, p, st, &hw[..roads], clear, min_sin) {
+        while lo < hi - min_len && lo - lo_start < shrink && alongside(a, s, lo, p, st, hw, clear, min_sin) {
             lo += 1.0;
         }
-        while hi > lo + min_len && hi_start - hi < shrink && alongside(a, s, hi, p, st, &hw[..roads], clear, min_sin) {
+        while hi > lo + min_len && hi_start - hi < shrink && alongside(a, s, hi, p, st, hw, clear, min_sin) {
             hi -= 1.0;
         }
         if hi - lo <= min_len
-            && (alongside(a, s, lo, p, st, &hw[..roads], clear, min_sin)
-                || alongside(a, s, hi, p, st, &hw[..roads], clear, min_sin))
+            && (alongside(a, s, lo, p, st, hw, clear, min_sin)
+                || alongside(a, s, hi, p, st, hw, clear, min_sin))
         {
             hi = lo;
         }

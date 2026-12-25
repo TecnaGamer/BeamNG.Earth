@@ -5,7 +5,8 @@ crossing tells which is above: the upper one, higher by SEP_M (and by SIDE_M on 
 a hillside crossing one along it is no bridge), gets a bridge over the lower one's carriageway and CLEAR_M either side.
 Two more without the heights: a line over a railway's short tunnel (railways.SHORT_TUNNEL_M: OSM tags the line under a
 road bridge so; the road over it had none, 2026-10-25), and a short stretch between two decks crossing a ground line (a
-flyover's middle left untagged). A span past a line's end goes on along the line joined there.
+flyover's middle left untagged). And a railway over a road's tunnel at its portal, its bed reaching out over the open cut
+(_rails_over_portals). A span past a line's end goes on along the line joined there.
 
 A cell's are found among its roads and its neighbours' (the crossings of its lines out of the cell), with the map's own
 ranges (roads.tag_level_ranges), so every cell finds the same bridges for a line: roads.level_ranges adds them where
@@ -39,8 +40,9 @@ log = logging.getLogger("earthd.gradesep")
 MODE = os.environ.get("BNE_GRADESEP", "tunnels")
 ON = MODE == "on"
 TUNNELS = MODE in ("on", "tunnels")
-VERSION = 3             # in MapData.versions(): every cell's ranges (cell_facts) and tiles made again on a change (3: a ring of
-                        # tunnel pieces closed on itself is no underpass)
+VERSION = 4             # in MapData.versions(): every cell's ranges (cell_facts) and tiles made again on a change (3: a ring of
+                        # tunnel pieces closed on itself is no underpass; 4: LID_GAP_M, _rails_over_portals, and the
+                        # tunnels' ends of roads.level_ranges)
 DEM_ZOOM = 15
 SEP_M = 4.0             # m the upper line's ground stands above the lower one's (medians of four heights each)
 SIDE_M = 2.0            # m ... at least, on each side of each line
@@ -59,6 +61,7 @@ GAP_SHARE = 1.0         # one shorter than this times the longer deck it joins (
 TOUCH_M = 1.0           # m: ends this close are joined
 TURN_COS = 0.7          # a span goes on onto a joined line turning less than ~45 degrees
 SHORT_ROAD_TUNNEL_M = 80.0  # m: a road's tunnel this short crossed by a ground line ...
+LID_GAP_M = 40.0        # ... but one this near a longer tunnel of its road is a lid before that one's portal
 UNDERPASS_COVER_M = 12.0    # ... with less ground over it than this (over its approaches PORTAL_OUT_M past its portals)
 PORTAL_OUT_M = 10.0         # is an underpass: ground under the line over it, which gets the bridge (_underpasses)
 CUT_SIDE_M = (15.0, 25.0, 35.0, 45.0)  # m along the line over a longer one's crossing where its ground is read either
@@ -249,7 +252,7 @@ def _layer_rows(f):
     """Every feature's crossing line of a layer as arrays, once per decoded layer: (kind (-1: no crossing line; 0 a
     drawn road: its class's style, built; 1 a drawn railway), half width, piece offsets, piece kinds (-1: a deck), from,
     to, the ids as str). The pieces by its map ranges (roads.tag_level_ranges): its ground pieces (kind), a railway's
-    short tunnels (2), a road's tunnels (3: an underpass if a line crosses over it close above, _underpasses) and its
+    short tunnels (2), a road's tunnels (3: an underpass if a line crosses over it close above, _underpasses; none for a lid, LID_GAP_M) and its
     bridges (deck: their ends are deck ends); earthfast.gradesep_layer_rows (per feature in Python, 2026-11-02: 1.5 s
     of two cells' planning)."""
     got = f.__dict__.get("_gs_layer")
@@ -263,7 +266,8 @@ def _layer_rows(f):
             poff, pk, pa, pb = fast._ef.gradesep_layer_rows(
                 kinds, toff, trng, tkind, np.ascontiguousarray(f.lonlat, np.float64).reshape(-1, 2),
                 np.ascontiguousarray(f.coord_off, np.int64), np.ascontiguousarray(f.ring_off, np.int64),
-                np.ascontiguousarray(f.part_off, np.int64), roads.MIN_PART, railways.SHORT_TUNNEL_M)
+                np.ascontiguousarray(f.part_off, np.int64), roads.MIN_PART, railways.SHORT_TUNNEL_M,
+                (SHORT_ROAD_TUNNEL_M, LID_GAP_M))
         else:
             kinds, halves = np.full(n, -1, np.int64), np.zeros(n)
             poff, pk, pa, pb = np.zeros(n + 1, np.int64), np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
@@ -306,7 +310,7 @@ def _rows(frame, lays):
 def _spans(md, key, feats):
     if feats is None or not len(feats) or "subtype" not in feats.attrs:
         return {}
-    if not ON and not np.isin(_layer_rows(feats)[3], (2, 3)).any():
+    if not ON and not np.isin(_layer_rows(feats)[3], (2, 3, 4)).any():
         return {}                   # (tunnels only, and the cell has none)
     import revisit
     try:
@@ -338,6 +342,9 @@ def _spans(md, key, feats):
           np.ascontiguousarray(f.part_off, np.int64), r[2], r[3], ab[0], ab[1], r[1]) for f, r, ab in zip(lays, lr, fpab)],
         row_layer, row)
     oi = owner[groups]                  # (each line's row in the cell's own layer, -1: none)
+    every, tubes = (pts, starts, kinds, halves, oi, oa, ob), kinds == 4
+    if tubes.any():                     # (a lid before a longer tunnel: no underpass)
+        pts, starts, (kinds, halves, groups, oi, oa, ob) = _kept(~tubes, pts, starts, kinds, halves, groups, oi, oa, ob)
     if (kinds == 3).any():
         try:
             keep = _underpasses(md, frame, pts, starts, kinds, groups)
@@ -347,10 +354,10 @@ def _spans(md, key, feats):
             return {}
         if racedig.ON:
             keep &= ~_under_raceways(frame, lays, pts, starts, kinds)
+        tubes[np.flatnonzero(~tubes)[(kinds == 3) & ~keep]] = True
         if not keep.all():
-            pts = pts[np.repeat(keep, np.diff(starts))]
-            starts = np.r_[0, np.cumsum(np.diff(starts)[keep])].astype(np.int64)
-            kinds, halves, groups, oi, oa, ob = (v[keep] for v in (kinds, halves, groups, oi, oa, ob))
+            pts, starts, (kinds, halves, groups, oi, oa, ob) = _kept(keep, pts, starts, kinds, halves, groups, oi, oa, ob)
+    over = _rails_over_portals(every, tubes)
     if not len(kinds):
         return {}
     fast.require(169, "gradesep_candidates")
@@ -377,7 +384,7 @@ def _spans(md, key, feats):
         i, a, b = oi_l[ln], ab[2 * k], ab[2 * k + 1]
         out.setdefault(i, []).append((round(a, 6), round(b, 6), "ground"))
         why.append((i, round(a, 6), round(b, 6), 3))
-    if not len(cand):
+    if not len(cand) and not len(over):
         return _merged(feats, out, why)
     z = np.full(len(smp), np.nan)
     good = np.isfinite(smp).all(axis=1)
@@ -390,12 +397,14 @@ def _spans(md, key, feats):
             revisit.fault()
             return {}
     sp = fast._ef.gradesep_spans(pts, starts, kinds, halves, cand, np.ascontiguousarray(z.reshape(-1, 8)), np.array(
-        [SEP_M, SIDE_M, CLEAR_M, MIN_HALF_M, MIN_SIN, TOUCH_M, TURN_COS], np.float64))
+        [SEP_M, SIDE_M, CLEAR_M, MIN_HALF_M, MIN_SIN, TOUCH_M, TURN_COS], np.float64)) if len(cand) else []
     got = []
-    for ln, s0, s1, how in sp:
+    own = (pts, starts, oi_l, oa_l, ob_l)
+    full = every[:2] + tuple(v.tolist() for v in every[4:])
+    for (ln, s0, s1, how), (p_, st_, oi_, oa_, ob_) in [(r, own) for r in sp] + [(r, full) for r in over]:
         ln = int(ln)
-        i, a, b = oi_l[ln], oa_l[ln], ob_l[ln]
-        L = float(dnp.hypot(*np.diff(pts[starts[ln]:starts[ln + 1]], axis=0).T).sum())
+        i, a, b = oi_[ln], oa_[ln], ob_[ln]
+        L = float(dnp.hypot(*np.diff(p_[st_[ln]:st_[ln + 1]], axis=0).T).sum())
         if i < 0 or L <= 0 or s1 - s0 <= 0:
             continue
         got.append((i, a + (b - a) * float(s0) / L, a + (b - a) * float(s1) / L, int(how)))
@@ -405,6 +414,26 @@ def _spans(md, key, feats):
         out.setdefault(i, []).append((fa, fbb, "bridge"))
         why.append((i, fa, fbb, how))
     return _merged(feats, out, why)
+
+
+def _kept(keep, pts, starts, *cols):
+    """(pts, starts, the columns cols) of _spans' lines with keep."""
+    return (pts[np.repeat(keep, np.diff(starts))], np.r_[0, np.cumsum(np.diff(starts)[keep])].astype(np.int64),
+            tuple(v[keep] for v in cols))
+
+
+def _rails_over_portals(every, tubes):
+    """The bridge spans (gradesep_spans' rows) of the drawn railways over a road's tunnel at its portals (every: _spans'
+    lines before any is dropped; tubes: those that are tunnels and no underpass)."""
+    pts, starts, kinds, halves = every[:4]
+    if not tubes.any() or not (kinds == 1).any():
+        return []
+    fast.require(0, "gradesep_rails_over_portals")
+    cand = fast._ef.gradesep_rails_over_portals(pts, starts, kinds, tubes, halves, CLEAR_M, MIN_SIN, TOUCH_M)
+    if not len(cand):
+        return []
+    return fast._ef.gradesep_spans(pts, starts, kinds, halves, cand, np.full((len(cand), 8), np.nan), np.array(
+        [SEP_M, SIDE_M, CLEAR_M, MIN_HALF_M, MIN_SIN, TOUCH_M, TURN_COS], np.float64))
 
 
 def _merged(feats, out, why):

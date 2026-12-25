@@ -283,6 +283,42 @@ class JoinedTest(unittest.TestCase):
         self.assertGreater(b[0][1] * 197.0, 3.0)
 
 
+class RailsOverPortalsTest(unittest.TestCase):
+    """A railway over a road's tunnel at its portal gets a bridge over the open cut before it (Baltimore's Harbor Tunnel:
+    four tracks at 18 to 28 degrees over the mouths, down in the motorway's lanes)."""
+
+    def rail(self, x, slope=1.0, tunnel=(0.0, 0.45), cls="standard_gauge"):
+        """The track's ranges in m along the road's axis: a track over a 1000 m road (e -500..500) at e = x."""
+        f = features([[(-500.0, 0.0), (500.0, 0.0)], [(x - 100.0, -100.0 * slope), (x + 100.0, 100.0 * slope)]],
+                     ["motorway", cls], subtypes=["road", "rail"], flags=[(0, "is_tunnel", *tunnel)])
+        hooked(f, lambda e, n: np.zeros(np.shape(e)))
+        self.assertEqual([r[2] for r in roads.level_ranges(f, 0)], ["tunnel"])
+        return [(round(x - 100 + 200 * a), round(x - 100 + 200 * b), k) for a, b, k in roads.level_ranges(f, 1)]
+
+    def test_only_at_a_portal(self):
+        # (the portal at e = -50)
+        self.assertEqual(self.rail(-120.0), [], "far inside the tunnel")
+        self.assertEqual(self.rail(20.0), [], "past the portal: as the map has it")
+        (a, b, kind), = self.rail(-55.0)
+        self.assertEqual(kind, "bridge")
+        half = (roads.STYLE["motorway"][0] / 2 + gradesep.CLEAR_M + gradesep.RAIL_HALF_M * 0.5 ** 0.5) / 0.5 ** 0.5
+        self.assertAlmostEqual((b - a) / 2, half * 0.5 ** 0.5, delta=2.0)
+        self.assertAlmostEqual((a + b) / 2, -55.0, delta=1.5)
+
+    def test_a_flat_crossing_reaches_further(self):
+        self.assertEqual(self.rail(-75.0), [])
+        self.assertEqual([r[2] for r in self.rail(-75.0, slope=0.35)], ["bridge"])
+
+    def test_no_portal_where_the_tunnel_ends_with_the_line(self):
+        # (the tunnel goes on in the next segment: another line's tunnel begins there)
+        lines = [[(-500.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (500.0, 0.0)], [(-5.0, -100.0), (-5.0, 100.0)]]
+        for second, want in (("is_tunnel", []), (None, ["bridge"])):
+            f = features(lines, ["motorway", "motorway", "standard_gauge"], subtypes=["road", "road", "rail"],
+                         flags=[(0, "is_tunnel", 0.0, 1.0)] + ([(1, second, 0.0, 1.0)] if second else []))
+            hooked(f, lambda e, n: np.zeros(np.shape(e)))
+            self.assertEqual([r[2] for r in roads.level_ranges(f, 2)], want)
+
+
 class NeighboursMd:
     """MapData's cell() for neighbours_hook: each cell's roads layer a real Features, kept in `mem` (its memory cache)
     until a test evicts it; `missing` cells have none. Every cell() asked is in `asked`."""

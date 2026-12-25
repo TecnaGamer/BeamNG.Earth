@@ -1683,22 +1683,7 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
         lid_pts = np.asarray([(a[0], a[1], b[0], b[1]) for g in lidar for a, b in g], np.float64).reshape(-1, 4)
     return _ranges_lists(*layer.rules(_spec_mask(feats, specs), _spec_widths(feats, specs), sk, sw,
                                       np.asarray(idx, np.int64), *_ranges_flat(inputs), lid_off, lid_pts, steps,
-                                      _level_prm(), _rails_and_fast(feats) if steps & _STEP_SKEW else None))
-
-
-def _rails_and_fast(feats):
-    """Per feature 1: a drawn railway (no tram or light rail: those do cross on the level), 2: a motorway or trunk road (no railway crosses one on the level), 0: neither
-    (earthfast.LevelLayer.rules: its tunnel goes on past the railways over its ends). Kept on feats
-    while its drawn railways are the same (railtags adds to a layer's columns)."""
-    import railways
-    plain = railways._drawn_cols(feats)[0]
-    kept = feats.__dict__.get("_rails_and_fast")
-    if kept is None or kept[0] is not plain:
-        got = (np.asarray(plain, np.int64).reshape(-1) >= 0).astype(np.uint8)
-        got[np.isin(plain, [n for n, c in enumerate(railways._DRAWN_CLASSES) if c in ("light_rail", "tram")])] = 0
-        got[np.isin(np.asarray(feats.attrs["class"]).astype(str), FAST_CLASSES)] = 2
-        kept = feats.__dict__["_rails_and_fast"] = (plain, got)
-    return kept[1]
+                                      _level_prm()))
 
 
 def _bridges_ready(done, bridges):
@@ -1743,7 +1728,6 @@ TUNNEL_PORTAL_END_M = 2.0   # m: a crossing this close to the other road's end i
 # TUNNEL_PORTAL_MIN_M left that way is none.
 TUNNEL_PORTAL_SHRINK_M = 60.0
 TUNNEL_PORTAL_MIN_M = 8.0
-FAST_CLASSES = ("motorway", "motorway_link", "trunk", "trunk_link")      # roads no railway crosses on the level
 
 
 _NO_NEAR = object()
@@ -2092,7 +2076,7 @@ def _reached_elsewhere(feats, idx):
 
 def _portals_elsewhere(feats, idx, base):
     """{i: feature i's ranges after the tunnel rule (_STEP_SKEW, from base: the raw ranges of idx)} of the features with a
-    tunnel's end in another cell that the rule moves there: the roads and tracks over it are in that cell
+    tunnel's end in another cell that the rule moves there: the roads over it are in that cell
     (earthfast.tunnel_ends_elsewhere)."""
     todo = [i for i, r in zip(idx, base) if any(k == "tunnel" for _a, _b, k in r)]
     if not todo:

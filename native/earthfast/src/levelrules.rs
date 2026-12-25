@@ -421,7 +421,6 @@ struct Layer<'a> {
     bidx: &'a [usize],
     bends: &'a [[P; 2]],
     reach: &'a mut HashMap<usize, Reach>,
-    rails: &'a [u8],        // (per feature: RAIL a drawn railway, FAST a road no railway crosses on the level; or empty)
 }
 
 /// The bridges of reach and the tunnels of rngs (both sorted) as one sorted list, the bridges cut back to the tunnels.
@@ -448,7 +447,7 @@ fn beside_tunnels(reach: &[R], rngs: &[R]) -> Vec<R> {
 /// with the portals that lie in another cell where the rule put them there (theirs, theirs_base: that cell's copy's, as
 /// fractions of this one's length; within: per theirs_base range, do its two ends lie in that cell). A cell's rule knows
 /// the roads and tracks over a portal only where they are in the cell: I-895's, at home 3 km from the Harbor Tunnel's north
-/// mouths, saw none of the four tracks there. tol: two ends this near (a fraction) are one. A portal either cell carries
+/// mouths, did not see Keith Avenue there. tol: two ends this near (a fraction) are one. A portal either cell carries
 /// out goes with the one that carries it further; one that lies in the other cell is moved into the tunnel as there.
 /// Kinds as LevelLayer.rules. Pure.
 #[pyfunction]
@@ -486,11 +485,6 @@ pub fn tunnel_ends_elsewhere(base: Vec<R>, got: Vec<R>, theirs_base: Vec<R>, the
     let bridges = std::mem::take(&mut out);
     Ok(beside_tunnels(&bridges, &tun))
 }
-
-/// Layer.rails' values, and m: a track's half width (its ballast; gradesep.RAIL_HALF_M).
-const RAIL: u8 = 1;
-const FAST: u8 = 2;
-const RAIL_HALF_M: f64 = 2.5;
 
 impl<'a> Layer<'a> {
     /// roads._structure_width(feats, i), as the caller gave it (sk: 0 not given, 1 None, 2 sw[i]).
@@ -692,24 +686,11 @@ impl<'a> Layer<'a> {
                 hw.push(self.spec_w[j] / 2.0);
             }
         }
-        // (the tracks over a motorway's or trunk road's portal, which no railway crosses on the level: carried past them too.
-        // Four of them cross Baltimore's I-895 at 19 degrees between the Harbor Tunnel and the lid behind it, their beds in
-        // its lanes)
-        let roads = hw.len();
-        if self.rails.get(i) == Some(&FAST) {
-            for j in (0..near.len()).filter(|&j| near[j] && j != i && self.rails[j] == RAIL) {
-                for g in self.raw_ground(j) {
-                    gl.extend(to_m(&g, ring[0], kx, ky));
-                    gs.push(gl.len());
-                    hw.push(RAIL_HALF_M);
-                }
-            }
-        }
         if hw.is_empty() {
             return rngs;
         }
         let ranges: Vec<[f64; 2]> = tun.iter().map(|&n| [rngs[n].0 * l, rngs[n].1 * l]).collect();
-        let got = tunnel_reach_core(&m, &sm, &ranges, &gl, &gs, &hw, t, self.spec_w[i] / 2.0, roads);
+        let got = tunnel_reach_core(&m, &sm, &ranges, &gl, &gs, &hw, t, self.spec_w[i] / 2.0);
         let mut out = rngs;
         for (q, &n) in tun.iter().enumerate() {
             let prev = if n > 0 { out[n - 1].1 } else { 0.0 };
@@ -972,16 +953,13 @@ impl LevelLayer {
     /// alone, in that order) from their ranges tin (tin_off (t + 1,), tin_rng, tin_kind). spec / spec_w: road_specs (1
     /// and its width where a feature has one); sk / sw: _structure_width (0 not made, 1 None, 2 sw); lid_off (t + 1,,
     /// or empty: none) / lid_pts (k, 4): each target's lidar stretches (lon, lat from, lon, lat to); prm: the rules'
-    /// constants (roads._level_prm); rails: per feature 1 a drawn railway, 2 a motorway or trunk road (tunnel_reach; none:
-    /// no tunnel is carried past a railway). Returns (off (t + 1,), ranges (m, 2), kinds (m,)).
+    /// constants (roads._level_prm). Returns (off (t + 1,), ranges (m, 2), kinds (m,)).
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (spec, spec_w, sk, sw, tgt, tin_off, tin_rng, tin_kind, lid_off, lid_pts, steps, prm, rails=None))]
     fn rules<'py>(&self, py: Python<'py>, spec: PyReadonlyArray1<'py, u8>, spec_w: PyReadonlyArray1<'py, f64>,
                   sk: PyReadonlyArray1<'py, u8>, sw: PyReadonlyArray1<'py, f64>, tgt: PyReadonlyArray1<'py, i64>,
                   tin_off: PyReadonlyArray1<'py, i64>, tin_rng: PyReadonlyArray2<'py, f64>,
                   tin_kind: PyReadonlyArray1<'py, i8>, lid_off: PyReadonlyArray1<'py, i64>,
-                  lid_pts: PyReadonlyArray2<'py, f64>, steps: i64, prm: PyReadonlyArray1<'py, f64>,
-                  rails: Option<PyReadonlyArray1<'py, u8>>)
+                  lid_pts: PyReadonlyArray2<'py, f64>, steps: i64, prm: PyReadonlyArray1<'py, f64>)
                   -> PyResult<Out<'py>> {
         let n = self.geo.n();
         let tin = ranges_of(&tin_off, &tin_rng, &tin_kind);
@@ -993,8 +971,7 @@ impl LevelLayer {
         let (lo, lp) = (lid_off.as_array(), lid_pts.as_array());
         let prm: Vec<f64> = prm.as_array().to_vec();
         let prm = Prm::new(&prm)?;
-        let rails: Vec<u8> = rails.map(|a| a.as_array().to_vec()).unwrap_or_default();
-        if (!rails.is_empty() && rails.len() != n) || spec.len() != n || spec_w.len() != n || sk.len() != n || sw.len() != n || tin.len() != tgt.len()
+        if spec.len() != n || spec_w.len() != n || sk.len() != n || sw.len() != n || tin.len() != tgt.len()
             || tgt.iter().any(|&i| i >= n) || (!lo.is_empty() && lo.len() != tgt.len() + 1) {
             return Err(pyo3::exceptions::PyValueError::new_err("LevelLayer.rules: array sizes differ"));
         }
@@ -1007,7 +984,7 @@ impl LevelLayer {
             let mut layer = Layer {
                 geo: &self.geo, raw: &self.raw, near: self.near.as_deref(), spec: &spec, spec_w: &spec_w, sk: &sk,
                 sw: &sw, prm: &prm, boxes: &self.boxes, ends: &self.ends, bidx: &self.bidx, bends: &self.bends,
-                reach: &mut reach, rails: &rails,
+                reach: &mut reach,
             };
             let mut out = Vec::with_capacity(tgt.len());
             for (t, &i) in tgt.iter().enumerate() {
@@ -1221,6 +1198,9 @@ mod elsewhere_tests {
         // carried out over each other: they meet
         let meet = [base[0], (0.3, 0.818, TUNNEL), base[2]];
         assert_eq!(run(&meet, &all)[1..], [(0.3, 0.818, TUNNEL), (0.818, 0.92, TUNNEL)]);
+        // joined there: one tunnel here too
+        let one = tunnel_ends_elsewhere(base.clone(), base.clone(), base[1..].to_vec(), vec![(0.3, 0.92, TUNNEL)], all.to_vec(), 1e-4);
+        assert_eq!(one.unwrap(), vec![base[0], (0.3, 0.92, TUNNEL)]);
         // one left out here stays out
         assert_eq!(run(&base[..2], &all), vec![base[0], theirs[0]]);
     }
