@@ -85,9 +85,19 @@ mod coarseease;
 mod junctionsnap;
 mod landings;
 mod embank;
+mod openclear;
 mod tunnelcover;
 mod tunnelapproach;
+mod tunnelmouth;
 mod tunnelchain;
+mod tunnelopen;
+mod tunnellevel;
+mod tunnelarms;
+mod tunnelbore;
+mod tunnelside;
+mod tunnelbeside;
+mod tunnelstreet;
+mod tunnelwhole;
 mod tunnelrec;
 mod portal;
 mod gradesep;
@@ -2584,19 +2594,41 @@ fn sections_of(s: &[f64], g: &[f64], gc: &[f64], open_cover: f64, full_cover: f6
 /// has a tunnel under (side_l / side_r: the ground beside it) to `need` under it, ramps of `grade` from its ends; the
 /// kinds read on cover_g, short open gaps under no cutting closed (tunnelchain::close_gaps). prm: [open_cover,
 /// full_cover, need, grade, flat_m, min_run, gap_m, trench_m, open_cover of a buried line, start is a portal, end is a
-/// portal (1 / 0), a part of a buried network (1 / 0)]. (floor, kinds, buried)
-#[pyfunction]
+/// portal (1 / 0), a part of a buried network (1 / 0), the steepest its ramps may be made to be roofed
+/// (tunnelchain::Roof; without it a stretch may be dug and roofed nowhere)]; street: per sample whether a street on
+/// the ground crosses over it (tunnel_street_marks). (floor, kinds, buried)
+#[pyfunction(signature = (s, g, cover_g, side_l, side_r, prm, min_n, street=None))]
 #[allow(clippy::too_many_arguments)]
 fn tunnel_sections_buried<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, g: PyReadonlyArray1<'py, f64>,
                                cover_g: PyReadonlyArray1<'py, f64>, side_l: PyReadonlyArray1<'py, f64>,
-                               side_r: PyReadonlyArray1<'py, f64>, prm: PyReadonlyArray1<'py, f64>, min_n: usize)
+                               side_r: PyReadonlyArray1<'py, f64>, prm: PyReadonlyArray1<'py, f64>, min_n: usize,
+                               street: Option<PyReadonlyArray1<'py, f64>>)
                                -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>, bool) {
     let (s, g, gc) = (s.as_slice().unwrap(), g.as_slice().unwrap(), cover_g.as_slice().unwrap());
     let prm = prm.as_slice().unwrap();
-    let ends = if prm.len() >= 11 { (prm[9] > 0.5, prm[10] > 0.5) } else { (true, true) };
+    let mut ends = if prm.len() >= 11 { (prm[9] > 0.5, prm[10] > 0.5) } else { (true, true) };
+    let roof = (prm.len() >= 13).then(|| tunnelchain::Roof {
+        covered: prm[8],
+        max_grade: prm[12],
+        street: street.as_ref().map_or(&[][..], |v| v.as_slice().unwrap()),
+    });
+    if roof.is_some() && prm[11] <= 0.5 && !g.is_empty() {
+        // (a joint of a network the burial left alone, at the ground: the road is in the open there, so a part dug from
+        // it needs its ramp as from a portal)
+        let last = g.len() - 1;
+        ends.0 |= gc[0] - g[0] < prm[0];
+        ends.1 |= gc[last] - g[last] < prm[0];
+    }
+    // (a part of a buried network joined inside: its joints are the network's buried floor, so the hull between them has
+    // something over it all along, but not the box under the street: Perth's 1.4 km tunnel under Northbridge lay
+    // straight between its joints, 4 m under the streets over it, their road through its roof. Held to its box's cover)
+    let bare = match roof {
+        Some(r) if prm[11] > 0.5 => r.covered.max(prm[0]),
+        _ => prm[0],
+    };
     let (floor, buried) = tunnelchain::buried_floor_flag(s, g, gc, side_l.as_slice().unwrap(),
-                                                         side_r.as_slice().unwrap(), prm[0], prm[2], prm[3], prm[4],
-                                                         prm[5], ends);
+                                                         side_r.as_slice().unwrap(), bare, prm[2], prm[3], prm[4],
+                                                         prm[5], ends, roof);
     // (a part of a buried network, prm[11]: joined inside to a floor the burial lowered, it is the ramp up from it:
     // I-395's 106 m piece from the tunnel under Washington's Mall up to D Street was a tube to its last metre)
     // (a buried line covered only where its box fits under the ground: prm[8], its portals where the ramps reach that;
@@ -2607,6 +2639,10 @@ fn tunnel_sections_buried<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, g
     if prm.len() >= 8 {
         tunnelchain::close_gaps(s, gc, side_l.as_slice().unwrap(), side_r.as_slice().unwrap(), &mut kinds, prm[6],
                                 prm[7]);
+    }
+    // (and a line that lies mostly shallower than a full tube without having been dug: its portals in the real cutting)
+    if roof.is_some() && (buried || tunnelchain::mostly_shallow(s, gc, &floor, &kinds, prm[1])) {
+        tunnelchain::boxed_shallow(s, gc, &floor, &mut kinds, prm[1]);
     }
     (floor.into_pyarray(py), kinds.into_pyarray(py), buried)
 }
@@ -5037,6 +5073,9 @@ fn points_near_segments<'py>(py: Python<'py>, p: PyReadonlyArray2<'py, f64>, a: 
 /// m a square just past a tube's end rises over its floor to be cut (tunnel_holes): a wedge into the opening
 const TUNNEL_WEDGE_M: f64 = 1.5;
 
+/// m over a low arch's floor a corner of a terrain square stands at least to be cut away in it (tunnel_holes)
+const STANDS_M: f64 = 1.0;
+
 /// roads.tunnel_hole_mask for one tunnel part, into mask (n, n) in place: the samples (ix, iy) of the block (heights u,
 /// sample at (x0 + ix * square, y0 + iy * square)) over the tube's footprint (half width hw) beside a segment of xy
 /// (k, 2) whose ground lies between its floor z (k,) and the vault th (+- margin); for a low arch (low) instead its
@@ -5079,8 +5118,9 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
             let ix1 = (((hix + g - x0) / square).ceil() as i64).min(n - 2);
             let iy1 = (((hiy + g - y0) / square).ceil() as i64).min(n - 2);
             // a point: 0 off the arch (beside it, or past a portal), 1 in a mouth band, 2 over the vault
-            let class = |x: f64, y: f64| -> u8 {
-                let (mut bd, mut bs, mut bt) = (f64::INFINITY, 0.0, 0.5);
+            // with its floor there
+            let class = |x: f64, y: f64| -> (u8, f64) {
+                let (mut bd, mut bs, mut bt, mut bf) = (f64::INFINITY, 0.0, 0.5, 0.0);
                 for j in 0..k - 1 {
                     let (ax, ay) = (xv[[j, 0]], xv[[j, 1]]);
                     let (abx, aby) = (xv[[j + 1, 0]] - ax, xv[[j + 1, 1]] - ay);
@@ -5091,16 +5131,17 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
                     if d < bd {
                         bd = d;
                         bs = sj[j] + t * (sj[j + 1] - sj[j]);
+                        bf = zv[j] + t * (zv[j + 1] - zv[j]);
                         bt = if (j == 0 && t0 < 0.0) || (j == k - 2 && t0 > 1.0) { -1.0 } else { t };
                     }
                 }
                 // (within the tube's own width: a square past it had no floor under it, a void beside the road)
-                if bd > hw || bt < 0.0 { return 0; }
-                if (bs <= end_m && m0) || (bs >= total - end_m && m1) { 1 } else { 2 }
+                if bd > hw || bt < 0.0 { return (0, 0.0); }
+                (if (bs <= end_m && m0) || (bs >= total - end_m && m1) { 1 } else { 2 }, bf)
             };
             if ix0 > ix1 || iy0 > iy1 { return; }
             let cols = (ix1 - ix0 + 2) as usize;
-            let mut cls = vec![0u8; cols * (iy1 - iy0 + 2) as usize];
+            let mut cls = vec![(0u8, 0.0f64); cols * (iy1 - iy0 + 2) as usize];
             for iy in iy0..=iy1 + 1 {
                 for ix in ix0..=ix1 + 1 {
                     cls[(iy - iy0) as usize * cols + (ix - ix0) as usize] =
@@ -5110,8 +5151,13 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
             for iy in iy0..=iy1 {
                 for ix in ix0..=ix1 {
                     let at = |dx: i64, dy: i64| cls[(iy - iy0 + dy) as usize * cols + (ix - ix0 + dx) as usize];
-                    let c = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
-                    if c.contains(&1) && (c.contains(&2) || (band && !c.contains(&0))) {
+                    let q = [(0, 0), (1, 0), (0, 1), (1, 1)];
+                    let c = q.map(|(dx, dy)| at(dx, dy).0);
+                    // (tunnelbeside.rs: the ground dips from this tube's roof into another road's lanes, or rises from
+                    // its own mouth to another's roof: a square standing up in the tube)
+                    let over = q.map(|(dx, dy)| uv[[(iy + dy) as usize, (ix + dx) as usize]] - at(dx, dy).1);
+                    let stands = !c.contains(&0) && over.iter().any(|&v| v < th) && over.iter().any(|&v| v > STANDS_M);
+                    if stands || (c.contains(&1) && (c.contains(&2) || (band && !c.contains(&0)))) {
                         mv[[iy as usize, ix as usize]] = true;
                     }
                 }
@@ -6770,14 +6816,33 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bc7_encode_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelcover::tunnel_street_marks, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_chain_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_portal_cover, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelarms::tunnel_arms_level, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelbore::wall_foot_over_bores, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelbeside::arch_beside, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelstreet::street_runs_over_tubes, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelstreet::hold_streets_over_tubes, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelside::tunnel_side_joins, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelside::tunnel_gap_joins, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelside::tunnel_joint_heights, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelside::tunnel_is_fork, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_squares_across, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelside::tunnel_nodes_between, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelwhole::tunnel_whole_line, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_kinds, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_land_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_copy_groups, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_hold, m)?)?;
+    m.add_function(wrap_pyfunction!(openclear::tunnel_clear_lanes, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelopen::tunnel_open_rooms, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelopen::tunnel_end_walls, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_bores, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_bore_rows, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_shoulders, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_low_mouths, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_row_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;
@@ -8044,6 +8109,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_lines, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_profile_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_apply, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_ramps, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_sides, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_own_ends, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_lower, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_high, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_mid_joins, m)?)?;
     // 667 (665-666 are taken by other branches): the tunnel kernels above (654, then 659 on their branch) on dev's 664,
     // and t1k's tunnel_lanes_in_box (tunnelchain.rs: the safety net, a road's lane inside an underwater box's clear space)

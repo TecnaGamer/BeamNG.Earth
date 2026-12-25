@@ -2020,6 +2020,35 @@ class TunnelCoverRoadsTest(unittest.TestCase):
                                                      np.array([0, 2], np.int64), np.array([6.5]), 2.0, 0.35, 15.0, 8.0))
         np.testing.assert_array_equal(far, kinds)          # a road far from the arch: as it was
 
+    def test_a_road_crossing_askew_is_covered_over_the_whole_tube(self):
+        # (Perth's Northbridge Tunnel, 18 m wide, at 45 degrees under a street: the lid ended under its centre line, a
+        # piece of the street hung in the lanes beside it)
+        s = np.arange(0.0, 120.1, 4.0)
+        xy = np.c_[s, np.zeros_like(s)]
+        kinds = np.where(s >= 60, 2, 0)
+        road = np.array([[10.0, -50.0], [110.0, 50.0]])
+        cover = np.full(len(s), 9.0)
+        edge = 60 - (6.5 + 9.0 * np.sqrt(.5)) / np.sqrt(.5)        # where its edge leaves the tube's far side
+        got = [s[roads.cover_roads(xy, s, kinds, [road], [6.5], cover, tube) > 0].min() for tube in (0.0, 9.0)]
+        self.assertGreater(got[0], edge)
+        self.assertLessEqual(got[1], edge)
+        square = np.array([[56.0, -50.0], [56.0, 50.0]])           # square across: the same whatever the tube's width
+        a, b = (roads.cover_roads(xy, s, kinds, [square], [6.5], cover, tube) for tube in (0.0, 9.0))
+        np.testing.assert_array_equal(a, b)
+        # (not where no tube fits under it: the ramp's last metres at Porte Maillot)
+        ramp = np.interp(s, [36.0, 60.0], [2.0, 9.0])
+        low = roads.cover_roads(xy, s, kinds, [road], [6.5], ramp, 9.0)
+        self.assertTrue((ramp[(low > 0) & (s < got[0])] >= roads.TUNNEL_LOW_H).all())
+        self.assertGreater(s[low > 0].min(), got[1])
+
+    def test_a_low_arch_goes_on_past_a_street_for_as_long_as_its_mouth_is_cut_away(self):
+        s = np.arange(0.0, 60.1, 0.5)
+        xy = np.c_[s, np.zeros_like(s)]
+        road = np.array([[20.0, -50.0], [20.0, 50.0]])
+        for kind, past in ((1, roads.LOW_HOLE_M), (2, roads.TUNNEL_ROAD_CLEAR_M)):
+            got = roads.cover_roads(xy, s, np.where(s <= 22, kind, 0), [road], [5.0], np.full(len(s), 9.0), 8.0)
+            self.assertAlmostEqual(s[got > 0].max(), 25.0 + past, delta=0.6)
+
 
 class WorldConventionTest(unittest.TestCase):
     def test_a_roads_line_lies_where_the_ground_puts_it_whatever_its_height(self):
@@ -2042,7 +2071,7 @@ class WorldConventionTest(unittest.TestCase):
 
 
 class RetainingWallTest(unittest.TestCase):
-    def _walls(self, ground_n):
+    def _walls(self, ground_n, bores=None):
         """retaining_walls beside a primary road along y = 0 (x 0..200) at 10 m, the ground ground_n(north m) + 10."""
         spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
         pts = np.c_[np.arange(0.0, 201.0, 5.0), np.zeros(41), np.full(41, 10.0)]
@@ -2050,8 +2079,29 @@ class RetainingWallTest(unittest.TestCase):
         def elev(la, lo):
             _e, n, _ = FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))
             return 10.0 + ground_n(np.asarray(n))
-        return [w for w in roads.retaining_walls(FRAME, [("r", spec, pts, LON)], elev, (0.0, -128.0, 256.0, 128.0))
-                if "base" in w]
+        return [w for w in roads.retaining_walls(FRAME, [("r", spec, pts, LON)], elev, (0.0, -128.0, 256.0, 128.0),
+                                                 bores=bores) if "base" in w]
+
+    def test_a_parapet_ends_on_the_tunnel_it_crosses(self):
+        """The ground beside a street over a tunnel's portal is the motorway's trench, 7 m down: the street's parapet
+        went down to it, a pillar in the motorway's lane (Fort McHenry's west mouth). It ends on the tube; over an open
+        trench there is none; without the tunnel, and beside it, it reaches the ground as before."""
+        drop = lambda n: np.where(np.abs(n) > 7.0, -7.0, 0.0)       # noqa: E731
+        bore = lambda roof: (np.array([[100.0, -60.0, 3.0], [100.0, 60.0, 3.0]]), np.array([0, 2]), np.array([8.0]),  # noqa: E731
+                             np.array([roof]))
+
+        def feet(bores):
+            ws = [w for w in self._walls(drop, bores) if w.get("parapet")]
+            self.assertTrue(ws)
+            x = np.concatenate([np.asarray(w["base"])[:, 0] for w in ws])
+            return np.abs(x - 100.0) < 8.0, np.concatenate([w["foot"] for w in ws])
+        on, before = feet(None)
+        self.assertTrue(on.any() and (before < 3.0).all(), "down to the motorway")
+        on, foot = feet(bore(6.8))
+        np.testing.assert_allclose(foot[on], 9.8)
+        self.assertTrue(on.any() and (~on).any() and (foot[~on] < 3.0).all())
+        on, foot = feet(bore(np.nan))
+        self.assertTrue(not on.any() and (foot < 3.0).all())
 
     def test_a_cut_step_gets_its_wall_a_natural_bank_none(self):
         """The grading's cut: flat to the core's edge, then 3 m up within a metre: a wall. A natural bank 3 m high over

@@ -13538,25 +13538,30 @@ class Connection:
                         for key in keys:
                             if key in cells:
                                 continue
-                            lines = []
+                            lines, bores = [], []
                             f = md.cell(key, layers=("roads",)).layers.get("roads")
                             sub = None if f is None else f.attrs.get("subtype")
                             for i in range(0 if f is None else len(f)):
                                 if sub is not None and str(sub[i]) != "road":
                                     continue
-                                lines += roadsmod.ground_parts(f, i) + roadsmod.tunnel_parts(f, i)
+                                lines += roadsmod.ground_parts(f, i)
+                                bores += roadsmod.tunnel_parts(f, i)
                             pts = seatilesmod.road_points(frame, lines)
+                            under = seatilesmod.road_points(frame, bores)
+                            bore = np.r_[np.zeros(len(pts), bool), np.ones(len(under), bool)]
+                            pts = np.concatenate([pts, under])
                             la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
                             raw = np.asarray(dem.sample(np.asarray(la, np.float64).reshape(-1),
                                                         np.asarray(lo, np.float64).reshape(-1),
                                                         seatilesmod.LAKE_DEM_ZOOM), np.float64).reshape(-1)
                             if np.isfinite(raw).all():      # (a DEM tile missing: read again next time)
-                                cells[key] = (pts, raw)
+                                cells[key] = (pts, raw, bore)
                         for key in [k for k in cells if k not in keys][:max(0, len(cells) - LOW_ROAD_CELLS)]:
                             del cells[key]
                         got = [cells[key] for key in keys if key in cells]
-                        pts = np.concatenate([p for p, _ in got]) if got else np.zeros((0, 2))
-                        raw = np.concatenate([r for _, r in got]) if got else np.zeros(0)
+                        pts = np.concatenate([c[0] for c in got]) if got else np.zeros((0, 2))
+                        raw = np.concatenate([c[1] for c in got]) if got else np.zeros(0)
+                        bore = np.concatenate([c[2] for c in got]) if got else np.zeros(0, bool)
 
                         def sea_at(la, lo):
                             return sea.sea_at(dem, la, lo, seatilesmod.SEA_TILE_FLOOR, False)
@@ -13567,7 +13572,7 @@ class Connection:
                             # planned for it, held it 46 s on a first visit)
                             z = dem.sample(la, lo, seatilesmod.LAKE_DEM_ZOOM)
                             return grader.apply(la, lo, z, planned_only=True) if grader is not None else z
-                        return seatilesmod.low_points(frame, x, y, pts, low_ground, sea_at, raw)
+                        return seatilesmod.low_points(frame, x, y, pts, low_ground, sea_at, raw, tunnel=bore)
                     except Exception as e:      # none: the tiles as before
                         log.debug("sea tiles' low roads: %s", e)
                         return None

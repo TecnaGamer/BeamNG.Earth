@@ -45,6 +45,17 @@ pub const STEEP: u8 = 1;
 /// blend it stepped down to the section's held carriageway at its edge (Kennedybruecke in Vienna: a bus lane over the
 /// open "Unterfahrung" stepped 1.2 m, GitHub #1169).
 pub const OPEN_TUNNEL: u8 = 2;
+/// ... and any open section of a tunnel, a portal's ramp too (Plan.tunnel_ramp): on its lanes a road mapped over it a
+/// wall's height up gives way whole if it is a small street (RAMP_MINOR) and more than RANK_SIDE_MAX_DIFF under the
+/// tunnel's rank. Blended half way up to it, a ridge stood across the lanes before the mouth: 3-4 m high under the
+/// streets along the Holland Tunnel's ramps. A larger road or a railway over a ramp blends as before: it is a bridge the map leaves
+/// out, and giving way it fell 8 to 10 m into the trench (F Street over I-395 in Washington, Porte Maillot in Paris).
+/// The small street stays where such a road lies over the ramp too.
+pub const TUNNEL_RAMP: u8 = 8;
+/// m past wall_cut over a ramp's lanes where a road gives way whole.
+const RAMP_FADE_M: f64 = 0.5;
+/// The highest rank that gives way so: an unclassified road's (grading.grade_rank).
+const RAMP_MINOR: i64 = RANK_BUILT + 8;
 /// the steepest a segment's line is carried on past its end (extrap): steeper than any road's grade; a steeper
 /// segment (a step held in a plan over a few cm) is carried on at this
 pub const EXTRAP_MAX_GRADE: f64 = 0.35;
@@ -77,7 +88,7 @@ struct Seg {
     len: f64,       // l2.sqrt()
     ext: f64,       // extrap / len
     width_delta: f64, za: f64, zb: f64, h: f64, rh: f64, rid: i64, rk: i64,
-    abut: bool, steep: bool, open: bool, link: u8, banked: bool, has_cut: bool, cut_reach: f64, ba: f64, bb: f64,
+    abut: bool, steep: bool, open: bool, ramp: bool, link: u8, banked: bool, has_cut: bool, cut_reach: f64, ba: f64, bb: f64,
     cut: [f64; 6], da: f64, db: f64, far0: f64, far0_base: f64,
 }
 
@@ -106,6 +117,7 @@ fn prep(s: &Segs, i: usize, p: &Prm) -> Seg {
         width_delta: s.width_delta.as_ref().map_or(0.0, |d| d[i]),
         ax, ay, abx, aby, l2, lox: ax.min(bx), hix: ax.max(bx), loy: ay.min(by), hiy: ay.max(by), len: l2.sqrt(), ext: p.extrap / l2.sqrt(), za: s.za[i], zb: s.zb[i], h, rh, rid: s.rid[i], rk,
         abut: s.abut[i] != 0, steep: s.steep[i] & STEEP != 0, open: s.steep[i] & OPEN_TUNNEL != 0,
+        ramp: s.steep[i] & TUNNEL_RAMP != 0,
         link: s.link[i], banked: s.ba[i] != 0.0 || s.bb[i] != 0.0,
         has_cut, cut_reach, ba: s.ba[i], bb: s.bb[i], cut, da: s.abut_d[[i, 0]], db: s.abut_d[[i, 1]], far0, far0_base,
     }
@@ -147,6 +159,12 @@ pub struct Pt {
     hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hcar: bool, hdx: f64, hdy: f64,
     // (rank) that road is a tunnel's open section (OPEN_TUNNEL)
     hopen: bool,
+    // the lowest tunnel ramp (TUNNEL_RAMP) whose carriageway holds the point: its floor there (NaN: none)
+    rampz: f64,
+    // ... and its rank
+    ramprk: i64,
+    // the highest road larger than RAMP_MINOR, or railway, whose core holds the point: its height there (NaN: none)
+    largez: f64,
     // the highest rank of a plan leading onto a bridge (abut) whose carriageway holds the point within ARANK_NEAR_M of
     // its abutment, and that plan's height there: a road of no higher rank standing more than ARANK_DZ_M off it does
     // not hold its carriageway whole over it (finish)
@@ -161,7 +179,7 @@ impl Pt {
             num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
-            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, arank: i64::MIN, az: f64::NAN,
+            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, rampz: f64::NAN, ramprk: -1, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
         }
     }
 
@@ -393,6 +411,13 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
         st.carz = target;
         st.carid = g.rid;
     }
+    if g.ramp && car && d <= q.rh && !(st.rampz <= target) {
+        st.rampz = target;
+        st.ramprk = g.rk;
+    }
+    if !g.ramp && !(0..=RAMP_MINOR).contains(&g.rk) && d <= q.h && !(st.largez >= target) {
+        st.largez = target;
+    }
     // (rank) the highest-ranked road whose core holds the point (equal ranks: the deeper core); a plan leading onto a
     // bridge (abut) is taken as beside it, not over the point's ground, and a cutting's core ends at its wall (as
     // pass 1's hs / drop: the same ground reaches there)
@@ -510,6 +535,11 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         0.0
     };
     yf *= smooth((d - q.rh + over) / ramp);
+    // (over a tunnel's ramp: TUNNEL_RAMP)
+    if !g.ramp && (0..=RAMP_MINOR).contains(&g.rk) && st.ramprk - g.rk > RANK_SIDE_MAX_DIFF && target - st.rampz > p.wall_cut
+        && !(st.largez - st.rampz > p.wall_cut) {
+        yf = yf.max(smooth((target - st.rampz - p.wall_cut) / RAMP_FADE_M));
+    }
     // (a lower-ranked road gives way over a higher-ranked one's ground (grading.grade_rank): a built (paved / cobble)
     // road keeps its own ground where an unpaved dirt road or track runs beside it, and a built side road eases onto
     // a higher built one the same way. On the higher road's carriageway the lower one gives way whole; past its

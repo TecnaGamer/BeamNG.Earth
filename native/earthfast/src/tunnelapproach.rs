@@ -255,13 +255,15 @@ pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, 
 /// lowered beside it too: by the approach's cut at the nearest point, less and less out to wide_m from its line
 /// (a branch climbed out of the cut within join_m of the line: a 0.85 m ledge 2 m out of the Burnley Tunnel's
 /// west mouth). A vertex up to INSIDE_M inside the tube takes the floor's own line out of the portal. Of several
-/// approaches the one that holds the vertex most (then the first). pxy / pz / pstarts: the plans likewise. Returns
+/// approaches the one that holds the vertex most (then the first). room: per approach the metres from its line its
+/// carriageway and a gap take (0: none, out to wide_m), and per plan half its carriageway: beside such an approach a plan
+/// is lowered no further out than where the two have room beside each other. pxy / pz / pstarts: the plans likewise. Returns
 /// the new heights, per plan whether it moved, and per vertex how near the mouth it lies on an approach's own line
 /// (1 .. 0 over MOUTH_FULL_M .. MOUTH_END_M: the grading widens the plan's core there to the tunnel's floor).
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], az: &[f64], ad: &[f64],
-                      astarts: &[usize], join_m: f64, cos_par: f64, blend_m: f64, wide_m: f64)
+                      astarts: &[usize], join_m: f64, cos_par: f64, blend_m: f64, wide_m: f64, room: Option<(&[f64], &[f64])>)
                       -> (Vec<f64>, Vec<bool>, Vec<f64>) {
     let np_ = pz.len();
     let nplan = pstarts.len().saturating_sub(1);
@@ -326,13 +328,18 @@ pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], a
             v[0].is_finite() && v[1].is_finite() && tl > 0.0 && at(ap, v, tx, ty, tl, half).is_some()
         })).collect();
         if !on.iter().any(|&b| b) { continue; }
+        // (beside an approach with a room of its own: only where the two carriageways have none beside each other)
+        let wides: Vec<f64> = (0..na).map(|a| match room {
+            Some((own, plan)) if own[a] > 0.0 => (own[a] + plan[q]).clamp(join_m, wide),
+            _ => wide,
+        }).collect();
         for j in i0..i1 {
             let v = [pxy[2 * j], pxy[2 * j + 1]];
             if !v[0].is_finite() || !v[1].is_finite() || !pz[j].is_finite() { continue; }
             let (tx, ty, tl) = dir(j);
             if !(tl > 0.0) { continue; }
             let mut best: Option<(f64, f64, f64)> = None;   // (how much it holds the vertex, its height by it, mouth)
-            for (ap, &mine) in aps.iter().zip(&on) {
+            for ((ap, &mine), &wide) in aps.iter().zip(&on).zip(&wides) {
                 if !mine { continue; }
                 let Some((d, za, cut, arc)) = at(ap, v, tx, ty, tl, wide) else { continue };
                 let total = *ap.arc.last().unwrap();
@@ -460,17 +467,21 @@ pub fn tunnel_profile_bounds<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>
 
 /// approach_apply for Python: (the plans' new heights, per plan whether it moved, per vertex how near a mouth).
 #[pyfunction]
+#[pyo3(signature = (pxy, pz, pstarts, axy, az, ad, astarts, join_m, cos_par, blend_m, wide_m, room=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_approach_apply<'py>(py: Python<'py>, pxy: PyReadonlyArray1<'py, f64>, pz: PyReadonlyArray1<'py, f64>,
                                   pstarts: PyReadonlyArray1<'py, i64>, axy: PyReadonlyArray1<'py, f64>,
                                   az: PyReadonlyArray1<'py, f64>, ad: PyReadonlyArray1<'py, f64>,
                                   astarts: PyReadonlyArray1<'py, i64>, join_m: f64, cos_par: f64, blend_m: f64,
-                                  wide_m: f64)
+                                  wide_m: f64, room: Option<(PyReadonlyArray1<'py, f64>, PyReadonlyArray1<'py, f64>)>)
                                   -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>, Bound<'py, PyArray1<f64>>) {
     let ps: Vec<usize> = pstarts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
     let as_: Vec<usize> = astarts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    let room = room.map(|(a, b)| (a.as_array().to_vec(), b.as_array().to_vec())).filter(|(a, b)| {
+        a.len() + 1 == as_.len() && b.len() + 1 == ps.len()
+    });
     let (z, m, n) = approach_apply(pxy.as_slice().unwrap(), pz.as_slice().unwrap(), &ps, axy.as_slice().unwrap(),
                                    az.as_slice().unwrap(), ad.as_slice().unwrap(), &as_, join_m, cos_par, blend_m,
-                                   wide_m);
+                                   wide_m, room.as_ref().map(|(a, b)| (&a[..], &b[..])));
     (z.into_pyarray(py), m.into_pyarray(py), n.into_pyarray(py))
 }

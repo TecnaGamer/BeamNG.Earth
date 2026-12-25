@@ -537,6 +537,21 @@ impl<'a> Layer<'a> {
         Ok(Reach { ranges: out, over })
     }
 
+    /// Feature j's own ends (lon, lat) where the map has a tunnel up to them.
+    fn tunnel_ends(&self, j: usize) -> Vec<P> {
+        let rings = self.geo.rings(j);
+        let mut out = Vec::new();
+        for &(a, b, k) in &self.raw[j] {
+            if k == TUNNEL && a <= 1e-9 {
+                out.extend(rings.first().and_then(|r| r.first()).copied());
+            }
+            if k == TUNNEL && b >= 1.0 - 1e-9 {
+                out.extend(rings.last().and_then(|r| r.last()).copied());
+            }
+        }
+        out
+    }
+
     /// roads._tunnel_reach(feats, i, rngs).
     fn tunnel_reach(&self, i: usize, rngs: Vec<R>) -> Vec<R> {
         let rings = self.geo.rings(i);
@@ -572,6 +587,16 @@ impl<'a> Layer<'a> {
         let (mut gl, mut gs, mut hw) = (Vec::new(), vec![0usize], Vec::new());
         for j in 0..near.len() {
             if !near[j] || j == i || self.spec[j] == 0 {
+                continue;
+            }
+            // a road going into the same tunnel beside this one (both mapped tunnel up to one node, or up to the next
+            // tunnel's start): the two merge there, neither stands in the other's lanes. A last piece of 8 m before the
+            // Northbridge Tunnel (Perth) was dropped for the lanes beside it, and the 1.6 km tunnel behind it had its
+            // portal on the lid
+            if self.tunnel_ends(j).iter().any(|e| {
+                let e = to_m(&[*e], ring[0], kx, ky)[0];
+                ports.iter().any(|p| (p[0] - e[0]).dhypot(p[1] - e[1]) < t[4])
+            }) {
                 continue;
             }
             for g in self.raw_ground(j) {

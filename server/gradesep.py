@@ -39,7 +39,8 @@ log = logging.getLogger("earthd.gradesep")
 MODE = os.environ.get("BNE_GRADESEP", "tunnels")
 ON = MODE == "on"
 TUNNELS = MODE in ("on", "tunnels")
-VERSION = 2             # in MapData.versions(): every cell's ranges (cell_facts) and tiles made again on a change
+VERSION = 3             # in MapData.versions(): every cell's ranges (cell_facts) and tiles made again on a change (3: a ring of
+                        # tunnel pieces closed on itself is no underpass)
 DEM_ZOOM = 15
 SEP_M = 4.0             # m the upper line's ground stands above the lower one's (medians of four heights each)
 SIDE_M = 2.0            # m ... at least, on each side of each line

@@ -31,6 +31,81 @@ fn hits(a: &[[f64; 2]], sa: &[f64], b: &[[f64; 2]]) -> Vec<(f64, f64)> {
     out
 }
 
+/// Per sample of the line xy (arc lengths s) whether one of the roads (lines pts[starts[k]..starts[k + 1]], half
+/// widths halves[k]) crosses over it there: 1 within (half width + clear) / max(sin of the crossing angle, min_sin) of
+/// a crossing along the line, and at the samples either side of that, else 0. Not a road ending within end_m of the
+/// crossing (it joins the line). Pure.
+fn street_marks(xy: &[[f64; 2]], s: &[f64], pts: &[[f64; 2]], starts: &[usize], halves: &[f64], clear: f64,
+                min_sin: f64, end_m: f64) -> Vec<f64> {
+    let n = xy.len();
+    let mut out = vec![0.0; n];
+    if n < 2 || s.len() != n {
+        return out;
+    }
+    let bounds = |l: &[[f64; 2]]| {
+        l.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+                      |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
+    };
+    let bx = bounds(xy);
+    for (k, &half) in halves.iter().enumerate() {
+        let (a, b) = (starts[k], starts[k + 1].min(pts.len()));
+        if b < a + 2 {
+            continue;
+        }
+        let line = &pts[a..b];
+        let lb = bounds(line);
+        if lb[0] > bx[2] || lb[2] < bx[0] || lb[1] > bx[3] || lb[3] < bx[1] {
+            continue;
+        }
+        for (at, sin) in hits(xy, s, line) {
+            let q = s.partition_point(|&v| v < at).clamp(1, n - 1);
+            let t = ((at - s[q - 1]) / (s[q] - s[q - 1]).max(1e-9)).clamp(0.0, 1.0);
+            let c = [xy[q - 1][0] + t * (xy[q][0] - xy[q - 1][0]), xy[q - 1][1] + t * (xy[q][1] - xy[q - 1][1])];
+            let near = |p: [f64; 2]| {
+                let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
+                (dx * dx + dy * dy).sqrt() < end_m
+            };
+            if near(line[0]) || near(line[line.len() - 1]) {
+                continue;
+            }
+            let w = (half + clear) / sin.max(min_sin);
+            let lo = s.partition_point(|&v| v < at - w).saturating_sub(1);
+            let hi = s.partition_point(|&v| v <= at + w).min(n - 1);
+            out[lo..=hi].fill(1.0);
+        }
+    }
+    // (the line's own ends are its portals or its joints: they keep their heights whatever crosses there)
+    out[0] = 0.0;
+    out[n - 1] = 0.0;
+    out
+}
+
+/// street_marks, xy (n, 2) and pts (m, 2): (n,) of 1 (a street over the line there) and 0.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_street_marks<'py>(
+    py: Python<'py>,
+    xy: PyReadonlyArray2<'py, f64>,
+    s: PyReadonlyArray1<'py, f64>,
+    pts: PyReadonlyArray2<'py, f64>,
+    starts: PyReadonlyArray1<'py, i64>,
+    halves: PyReadonlyArray1<'py, f64>,
+    clear: f64,
+    min_sin: f64,
+    end_m: f64,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let rows = |a: &PyReadonlyArray2<'py, f64>| -> Vec<[f64; 2]> {
+        a.as_array().rows().into_iter().map(|r| [r[0], r[1]]).collect()
+    };
+    let (line, p) = (rows(&xy), rows(&pts));
+    let st: Vec<usize> = starts.as_array().iter().map(|&v| v.max(0) as usize).collect();
+    let (s, hw) = (s.as_array().to_vec(), halves.as_array().to_vec());
+    if s.len() != line.len() || st.len() != hw.len() + 1 {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_street_marks: array sizes differ"));
+    }
+    Ok(street_marks(&line, &s, &p, &st, &hw, clear, min_sin, end_m).into_pyarray(py))
+}
+
 /// kinds (per sample of the tunnel line xy at arc lengths s: 0 open, 1 low arch, 2 full) with each covered run grown
 /// to cover every ground road (lines pts[starts[k]..starts[k + 1]], half widths halves[k]) crossing the tunnel within
 /// reach of the run: along the tunnel (half width + clear) / max(sin of the crossing angle, min_sin) either side of
@@ -50,13 +125,23 @@ pub fn tunnel_cover_roads<'py>(
     reach: f64,
     min_gap: f64,
 ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-    cover_roads_core(py, xy, s, kinds, None, 0.0, pts, starts, halves, clear, min_sin, reach, min_gap)
+    cover_roads_core(py, xy, s, kinds, None, 0.0, pts, starts, halves, clear, min_sin, reach, min_gap, 0.0)
+}
+
+/// How far along a tunnel (half width tube) a road of half width half reaches either side of where their centre lines
+/// cross at an angle of sine sin (at least min_sin).
+fn askew_reach(half: f64, tube: f64, sin: f64, min_sin: f64) -> f64 {
+    let sin = sin.clamp(min_sin, 1.0);
+    (half + tube * (1.0 - sin * sin).sqrt()) / sin
 }
 
 /// tunnel_cover_roads leaving out the roads crossing where the ground over the tunnel's floor (cover, per sample) is
 /// under min_cover: a road there is at the tunnel road's own level (a street the ramp leaves at grade), not over a
 /// tube; carried over it, the tube's top stood metres out of the street (I-395's ramps under Washington's streets).
+/// tube: the tunnel's half width: a road crossing askew is covered over all of it, not only on its centre line (Perth's
+/// Northbridge Tunnel: a 2.5 m wide piece of the street over the west entrance hung in the lanes beside the lid's end).
 #[pyfunction]
+#[pyo3(signature = (xy, s, kinds, cover, min_cover, pts, starts, halves, clear, min_sin, reach, min_gap, tube=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_cover_roads_over<'py>(
     py: Python<'py>,
@@ -72,9 +157,10 @@ pub fn tunnel_cover_roads_over<'py>(
     min_sin: f64,
     reach: f64,
     min_gap: f64,
+    tube: f64,
 ) -> PyResult<Bound<'py, PyArray1<i64>>> {
     let c: Vec<f64> = cover.as_array().to_vec();
-    cover_roads_core(py, xy, s, kinds, Some(&c), min_cover, pts, starts, halves, clear, min_sin, reach, min_gap)
+    cover_roads_core(py, xy, s, kinds, Some(&c), min_cover, pts, starts, halves, clear, min_sin, reach, min_gap, tube)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -92,6 +178,7 @@ fn cover_roads_core<'py>(
     min_sin: f64,
     reach: f64,
     min_gap: f64,
+    tube: f64,
 ) -> PyResult<Bound<'py, PyArray1<i64>>> {
     let xa = xy.as_array();
     let a: Vec<[f64; 2]> = (0..xa.nrows()).map(|i| [xa[[i, 0]], xa[[i, 1]]]).collect();
@@ -142,22 +229,29 @@ fn cover_roads_core<'py>(
                     }
                 }
             }
-            crossings.push((sc, (hw[r] + clear) / sin.max(min_sin)));
+            crossings.push((sc, askew_reach(hw[r] + clear, 0.0, sin, min_sin), askew_reach(hw[r] + clear, tube, sin, min_sin)));
         }
     }
     for &(i0, i1, kind) in &runs {
         let (mut lo, mut hi) = (s[i0], s[i1]);
-        for &(sc, ext) in &crossings {
+        let (mut lo_all, mut hi_all) = (lo, hi);
+        for &(sc, ext, all) in &crossings {
             if sc >= s[i0] - reach && sc <= s[i1] + reach {
                 lo = lo.min(sc - ext);
                 hi = hi.max(sc + ext);
+                lo_all = lo_all.min(sc - all);
+                hi_all = hi_all.max(sc + all);
             }
         }
         // (rounded outward to the samples: the mouth at or past the road, never short of it)
+        // (for the edge of an askew road over the tube's own edge only where the tube fits under it: at Porte Maillot
+        // (Paris) it covered the ramp down to its very end, a 0.4 m step into the street)
+        let within = |q: usize, lo: f64, hi: f64| {
+            (s[q] >= lo || (q + 1 < n && s[q + 1] > lo)) && (s[q] <= hi || (q > 0 && s[q - 1] < hi))
+        };
+        let fits = |q: usize| cover.is_none_or(|c| c.get(q).is_none_or(|&v| v >= min_cover));
         for q in 0..n {
-            let past_lo = s[q] >= lo || (q + 1 < n && s[q + 1] > lo);
-            let before_hi = s[q] <= hi || (q > 0 && s[q - 1] < hi);
-            if k[q] == 0 && past_lo && before_hi {
+            if k[q] == 0 && (within(q, lo, hi) || (within(q, lo_all, hi_all) && fits(q))) {
                 k[q] = kind;
             }
         }
@@ -287,4 +381,21 @@ fn point_at(a: &[[f64; 2]], s: &[f64], t: f64) -> [f64; 2] {
         }
     }
     a.first().copied().unwrap_or([0.0, 0.0])
+}
+
+#[cfg(test)]
+mod street_tests {
+    use super::street_marks;
+
+    #[test]
+    fn a_street_over_the_line_marks_its_width_and_one_joining_it_does_not() {
+        let xy: Vec<[f64; 2]> = (0..=25).map(|i| [i as f64 * 4.0, 0.0]).collect();
+        let s: Vec<f64> = xy.iter().map(|p| p[0]).collect();
+        // a street square across at 50 m (5 m half width), one ending on the line at 80 m, one that never reaches it
+        let pts = [[50.0, -30.0], [50.0, 30.0], [80.0, 40.0], [80.0, -0.5], [20.0, 5.0], [20.0, 30.0]];
+        let m = street_marks(&xy, &s, &pts, &[0, 2, 4, 6], &[5.0, 5.0, 5.0], 2.0, 0.35, 2.0);
+        for (at, v) in s.iter().zip(&m) {
+            assert_eq!(*v > 0.5, (40.0..=60.0).contains(at), "{at}: {v}");
+        }
+    }
 }

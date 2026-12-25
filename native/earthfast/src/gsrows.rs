@@ -7,7 +7,7 @@
 //! union's distance test, Python's min (the first of equals).
 use crate::dm::Dm;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use numpy::ndarray::{ArrayView1, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
@@ -390,15 +390,21 @@ pub fn gradesep_underpasses<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64
             x
         }
         let mut grid: HashMap<(i64, i64), Vec<(usize, [f64; 2])>> = HashMap::new();
+        let mut joins: Vec<[bool; 2]> = vec![[false; 2]; cand.len()];     // (each end: another tunnel end there)
         for p in 0..cand.len() {
             let lp = line(cand[p]);
-            for e in [lp[0], lp[lp.len() - 1]] {
+            for (side, e) in [lp[0], lp[lp.len() - 1]].into_iter().enumerate() {
                 let (gx, gy) = ((e[0] / touch).floor() as i64, (e[1] / touch).floor() as i64);
                 for dx in -1..=1 {
                     for dy in -1..=1 {
                         if let Some(v) = grid.get(&(gx + dx, gy + dy)) {
                             let near: Vec<usize> = v.iter().filter(|(_, f)| py_hypot(e[0] - f[0], e[1] - f[1]) < touch)
-                                .map(|(q, _)| *q).collect();
+                                .map(|(q, f)| {
+                                    let lq = line(cand[*q]);
+                                    joins[*q][usize::from(*f != lq[0])] = true;
+                                    joins[p][side] = true;
+                                    *q
+                                }).collect();
                             for q in near {
                                 let rp = find(&mut parent, p);
                                 let rq = find(&mut parent, q);
@@ -420,6 +426,30 @@ pub fn gradesep_underpasses<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64
             let r = find(&mut parent, p);
             total[&r] >= short_tunnel
         }).collect();
+        // a group of them closed on itself, each end at another's and no ground line going on from any: a roundabout
+        // inside a hill. It has no portal, so it is no underpass, however little higher the hill is over it than 10 m
+        // on (Tromsø's upper roundabout, 79 m round and 55 m down: two of its six pieces were a street on the hill)
+        let mut portal_ends: Vec<(usize, [f64; 2])> = Vec::new();
+        let mut open: HashSet<usize> = HashSet::new();
+        for p in 0..cand.len() {
+            let r = find(&mut parent, p);
+            if joins[p] != [true, true] {
+                open.insert(r);
+            } else {
+                let lp = line(cand[p]);
+                portal_ends.extend([(r, lp[0]), (r, lp[lp.len() - 1])]);
+            }
+        }
+        portal_ends.retain(|(r, _)| !open.contains(r));
+        if !portal_ends.is_empty() {
+            for l in (0..nl).filter(|&l| kinds[l] == 0 && st[l + 1] > st[l]) {
+                for k in [st[l] as usize, st[l + 1] as usize - 1] {
+                    let g = [xy[[k, 0]], xy[[k, 1]]];
+                    open.extend(portal_ends.iter().filter(|(_, e)| (e[0] - g[0]).dhypot(e[1] - g[1]) < touch).map(|(r, _)| *r));
+                }
+            }
+        }
+        let closed: Vec<bool> = (0..cand.len()).map(|p| !open.contains(&find(&mut parent, p))).collect();
         // the ground lines crossing them: those whose box meets a tunnel's (1 m round)
         let mut over: Vec<usize> = (0..nl).filter(|&l| kinds[l] == 0 || kinds[l] == 1).collect();
         let bx = |l: usize| -> [f64; 4] {
@@ -502,7 +532,7 @@ pub fn gradesep_underpasses<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64
                     owners.push(o);
                 }
             }
-            if ptv.is_empty() {
+            if ptv.is_empty() || closed[p] {
                 drop.push(c);
                 continue;
             }
