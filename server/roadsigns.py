@@ -294,14 +294,13 @@ def with_flags(rows, living, ring):
 
 def arrays(rows, box):
     """road_sign_place's road arrays of rows [(row, meta, flags)] near box (x0, y0, x1, y1; MARGIN_M round it)."""
-    x0, y0, x1, y1 = box
-    m = speedsigns.MARGIN_M
     ll, xy, off, meta, flags = [], [], [0], [], []
     con_at, con_id, con_off = [], [], [0]
     skip, skip_off = [], [0]
     ids = {}
-    for (line, pts, _m, cons, _lims, skips, *_zone), mt, fl in rows:      # (speedsigns rows: 7 fields since the zones)
-        if (pts[:, 0].max() < x0 - m or pts[:, 0].min() > x1 + m or pts[:, 1].max() < y0 - m or pts[:, 1].min() > y1 + m):
+    here = speedsigns.near([r[0][1] for r in rows], box, speedsigns.MARGIN_M)
+    for ((line, pts, _m, cons, _lims, skips, *_zone), mt, fl), n in zip(rows, here):    # (speedsigns rows: 7 fields)
+        if not n:
             continue
         ll.append(line)
         xy.append(pts)

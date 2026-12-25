@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Changed
+- Dense cities (central Yokohama and Berlin were the places looked at): the world server should plan roads, bridges and railways with less processor time, and roads in central Berlin should arrive in time more often. Central Yokohama is still slow on a first visit. What is built should be unchanged. The first visit to each place after this update may be planned again once. Tested in simulated drives, not in the game yet.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

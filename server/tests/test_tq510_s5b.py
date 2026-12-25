@@ -89,7 +89,7 @@ class Base(_SeamBase):
         md._osm_read = osm_read
         md._dec_key = lambda key, layer, arrays: ("dec-key", {"osm_tags": OSM})
         md._dec_load = lambda key, layer, dec: None
-        md._dec_store = lambda key, layer, dec, f, ctx, vers: self.dec_stores.append((str(key), dec))
+        md._dec_store = lambda key, layer, dec, f, ctx, vers, osm_built=None: self.dec_stores.append((str(key), dec))
         return md
 
     @staticmethod

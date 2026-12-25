@@ -7,7 +7,8 @@ to York PA across its processes, 4.7 s of them in the process whose first graded
 
 One folder per cell beside the layer's mirrored arrays (<cache>/mapdata-mirror/.../<y>.dec: the arrays in one zstd
 frame and an "ok" marker; counted and cut back with the mirror, mapdata.prune_mirror). The marker's first line is the key: this
-format, the code (revisit.code_key: any change of the server's modules or its native module makes them again), the
+format, the decoder's code (decoder_id: the modules a decode runs through, DECODER, and the native sources behind them; a
+change of any other module keeps what is here) with the build switches (revisit.switches_key), the
 layer file's stamp (size and time), the tag data's versions and the modules' switches. Its JSON holds the arrays'
 table, the attribute and rule names in the layer's own order, the object columns (the joined tags: None, strings,
 numbers, lists, tuples, dicts, numpy scalars and arrays, each given back as its own type), the state kept on the layer
@@ -17,9 +18,11 @@ cells the lane sections read with their files' stamps (checked again at each rea
 Only a complete layer is kept: nothing it read failed (revisit.thread_faults unchanged), every neighbour cell was read,
 and it holds nothing this file cannot give back exactly (an unknown value type, an attribute on the layer this file
 does not know: not kept, made again as before). A read gives arrays of its own (copies, writable: as a decode's)."""
+import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 
@@ -31,7 +34,15 @@ import mapgeom
 log = logging.getLogger("earthd.roadlayercache")
 
 ON = os.environ.get("BNE_ROADS_DEC", "on") not in ("off", "0", "false")
-FORMAT = 2                  # (2: the OSM road tags' build in the key, joined at the decode: mapdata roads 10)
+FORMAT = 3                  # raise it when a decode gives something else for a reason decoder_id does not see (data beside
+#                             the code, a library). (2: the OSM road tags' build in the key, joined at the decode:
+#                             mapdata roads 10; 3: decoder_id in place of the whole server's code id)
+# The server modules a roads decode runs through (mapdata._decoded_layer's roads branch up to _dec_store, and this file's
+# encode / decode): their sources are the layer's code identity. tests/test_roads_decoder.py follows the names used from
+# there through the modules' imports and fails on one that is neither here nor in its list of those that change nothing.
+DECODER = ("dmath", "dnp", "fast", "geodesy", "lanesections", "levelways", "mapcells", "mapdata", "mapgeom", "oneway_joins",
+           "osmtags", "osmtagshards", "polygon", "railtags", "roadlanes", "roadlayercache", "roads", "roadsmooth")
+ID_FILE = "ROADS_DECODER_ID"    # a packaged app's (no sources beside it): source_digest, written by tools/build_app.py
 # kept on the layer beside its arrays (_lane_section_joints: lanesections' joints as the split made them, before
 # the bends were rounded: read from the rounded lines instead, a slip road's mouth stood elsewhere and one building of
 # an I-83 tile was cut differently, 2026-11-12)
@@ -79,6 +90,52 @@ def _array_value(spec, scalar):
     raw = bytes.fromhex(hx)
     a = np.frombuffer(raw, np.lib.format.descr_to_dtype(descr if isinstance(descr, str) else [tuple(x) for x in descr]))
     return a[0] if scalar else a.reshape(shape).copy()
+
+
+def source_digest(here):
+    """The hash of DECODER's sources in folder here (CRLF read as LF), or None when one is not there. fast.py without its
+    MIN_VERSION line: that names the newest kernel of the whole server, and the kernels a decode uses are in the native
+    module's own digest (decoder_id)."""
+    h = hashlib.sha256()
+    try:
+        for m in DECODER:
+            with open(os.path.join(here, m + ".py"), "rb") as fh:
+                src = fh.read().replace(b"\r\n", b"\n")
+            if m == "fast":
+                src = re.sub(rb"(?m)^MIN_VERSION = .*$", b"", src)
+            h.update(m.encode() + b"\0" + len(src).to_bytes(8, "little") + src)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def _decoder_id(here):
+    import fast
+    native = getattr(fast._ef, "ROADS_DECODE_SRC", None)    # (decodesrc.rs: its sources' digest, made when it was built)
+    if not native:
+        return None
+    src = source_digest(here)
+    if src is None:
+        try:
+            with open(os.path.join(here, ID_FILE), encoding="ascii") as fh:
+                src = fh.read().strip()
+        except (OSError, ValueError):
+            return None
+    return f"{src[:32]}-{native}" if len(src) >= 32 else None
+
+
+_id = []
+_id_lock = threading.Lock()
+
+
+def decoder_id():
+    """The identity of the code a decode is made with (DECODER's sources, the native module's ROADS_DECODE_SRC), once a
+    process; None when it cannot be told (a native module built before it, a package without ID_FILE): the caller keys
+    by the whole server's code then (revisit.code_key)."""
+    with _id_lock:
+        if not _id:
+            _id.append(_decoder_id(os.path.dirname(os.path.abspath(__file__))))
+        return _id[0]
 
 
 def key(code, stamp, rails, lanes, switches, osm):

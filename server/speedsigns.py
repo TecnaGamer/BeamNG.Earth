@@ -172,17 +172,30 @@ def _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face):
     return got
 
 
+def near(lines, box, margin):
+    """[bool]: does each of lines ((n, 2) arrays, n > 0) come within margin of box (x0, y0, x1, y1), by its bounds."""
+    lens = [len(p) for p in lines]
+    if not lens:
+        return []
+    if not all(lens):
+        raise ValueError("a road without points")
+    x0, y0, x1, y1 = box
+    xy = np.concatenate(lines)
+    at = np.r_[0, np.cumsum(lens[:-1], dtype=np.intp)]
+    lo, hi = np.minimum.reduceat(xy, at, axis=0), np.maximum.reduceat(xy, at, axis=0)
+    return (~((hi[:, 0] < x0 - margin) | (lo[:, 0] > x1 + margin) |
+              (hi[:, 1] < y0 - margin) | (lo[:, 1] > y1 + margin))).tolist()
+
+
 def _arrays(rows, box):
     """speed_sign_place's road arrays of rows (each feature once) near box (x0, y0, x1, y1, MARGIN_M round it)."""
-    x0, y0, x1, y1 = box
     ll, xy, off, meta = [], [], [0], []
     con_at, con_id, con_off = [], [], [0]
     lim_at, lim_val, lim_off = [], [], [0]
     skip, skip_off = [], [0]
     ids = {}
-    for line, pts, m, cons, lims, skips, *_ in rows:
-        if (pts[:, 0].max() < x0 - MARGIN_M or pts[:, 0].min() > x1 + MARGIN_M or
-                pts[:, 1].max() < y0 - MARGIN_M or pts[:, 1].min() > y1 + MARGIN_M):
+    for (line, pts, m, cons, lims, skips, *_), here in zip(rows, near([r[1] for r in rows], box, MARGIN_M)):
+        if not here:
             continue
         ll.append(line)
         xy.append(pts)

@@ -170,6 +170,9 @@ mod stageshare;
 mod terrainpacks;
 mod classgrid;
 mod frontage;
+mod frontrefine;
+mod linethin;
+mod decodesrc;
 mod furnstations;
 mod delineators;
 mod stationgeom;
@@ -725,7 +728,9 @@ fn segment_crossings_lists(py: Python<'_>, parts: Vec<PyReadonlyArray2<'_, f64>>
 pub(crate) fn segment_crossings_core(pa: numpy::ndarray::ArrayView2<f64>, ps: numpy::ndarray::ArrayView1<i64>,
                                      ga: numpy::ndarray::ArrayView2<f64>, gs: numpy::ndarray::ArrayView1<i64>)
                                      -> Vec<(usize, usize, f64, f64, f64)> {
-    segment_crossings_scan::<false>(pa, ps, ga, gs)
+    // (a part's runs of segments the ground segment cannot cross passed over, as for the railways: the same arithmetic
+    // bounded, so the same crossings; a viaduct's 600 segments were each tried against every street round it)
+    segment_crossings_scan::<true>(pa, ps, ga, gs)
 }
 
 fn segment_crossings_scan<const RAIL_RUNS: bool>(pa: numpy::ndarray::ArrayView2<f64>, ps: numpy::ndarray::ArrayView1<i64>,
@@ -3400,8 +3405,31 @@ fn polyline_min_dist(l: &numpy::ndarray::ArrayView2<f64>, px: f64, py: f64) -> f
 /// ~2 m inside the loop (even-odd) and farther than margin from the loop's closed line.
 #[pyfunction]
 fn loop_crossed(poly: PyReadonlyArray2<f64>, pts: PyReadonlyArray2<f64>, margin: f64) -> bool {
-    let pl = poly.as_array();
-    let p = pts.as_array();
+    loop_crossed_by(&poly.as_array(), &pts.as_array(), margin)
+}
+
+/// Whether one of the roads (road k: xy[off[k]..off[k + 1]], its box boxes[k] x0, y0, x1, y1) but those of skip runs
+/// through the inside of the loop poly: loop_crossed of each whose box meets the loop's. (islands.find asked road by
+/// road: the hundreds of thousands of loops of a bundle of one-way streets.)
+#[pyfunction]
+fn loop_crossed_any(poly: PyReadonlyArray2<f64>, boxes: PyReadonlyArray2<f64>, off: PyReadonlyArray1<i64>,
+                    xy: PyReadonlyArray2<f64>, skip: Vec<usize>, margin: f64) -> PyResult<bool> {
+    let (pl, b, off, xy) = (poly.as_array(), boxes.as_array(), off.as_slice()?, xy.as_array());
+    if b.ncols() != 4 || off.len() != b.nrows() + 1 || off.windows(2).any(|w| w[0] < 0 || w[0] > w[1])
+        || off[off.len() - 1] as usize > xy.nrows() {
+        return Err(pyo3::exceptions::PyValueError::new_err("loop_crossed_any: inconsistent roads"));
+    }
+    let (mut lx, mut ly, mut hx, mut hy) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for r in pl.rows() {
+        lx = lx.min(r[0]); hx = hx.max(r[0]);
+        ly = ly.min(r[1]); hy = hy.max(r[1]);
+    }
+    Ok((0..b.nrows()).any(|k| b[[k, 0]] <= hx && b[[k, 1]] <= hy && b[[k, 2]] >= lx && b[[k, 3]] >= ly
+        && !skip.contains(&k)
+        && loop_crossed_by(&pl, &xy.slice(numpy::ndarray::s![off[k] as usize..off[k + 1] as usize, ..]), margin)))
+}
+
+fn loop_crossed_by(pl: &numpy::ndarray::ArrayView2<f64>, p: &numpy::ndarray::ArrayView2<f64>, margin: f64) -> bool {
     let n = pl.nrows();
     if n == 0 || p.nrows() == 0 {
         return false;
@@ -4916,43 +4944,92 @@ fn over_tunnel(py: Python<'_>, mut mask: numpy::PyReadwriteArray1<'_, bool>, e: 
     let (ev, nv, xv) = (e.as_array(), n.as_array(), xy.as_array());
     let mut mv = mask.as_array_mut();
     release(py, ev.len() * xv.shape()[0].max(1), || {
-        let np_ = ev.len();
-        let k = xv.shape()[0];
-        if np_ == 0 || k < 2 {
+        let line: Vec<[f64; 2]> = xv.rows().into_iter().map(|r| [r[0], r[1]]).collect();
+        OverPoints::new(&ev, &nv).mark(&mut mv, &line, hw, keep_in);
+    });
+}
+
+/// over_tunnel of each of the lines xy[off[i]..off[i + 1]] with its half width hw[i], into mask in place. The points
+/// are looked over and put in order once, and only when a line comes near them: a terrain block's million points were
+/// sorted again for every tunnel of its cells.
+#[pyfunction]
+fn over_tunnels(py: Python<'_>, mut mask: numpy::PyReadwriteArray1<'_, bool>, e: PyReadonlyArray1<'_, f64>,
+                n: PyReadonlyArray1<'_, f64>, off: PyReadonlyArray1<'_, i64>, xy: PyReadonlyArray2<'_, f64>,
+                hw: PyReadonlyArray1<'_, f64>, keep_in: f64) -> PyResult<()> {
+    let (ev, nv, xv, off, hw) = (e.as_array(), n.as_array(), xy.as_array(), off.as_slice()?, hw.as_slice()?);
+    let mut mv = mask.as_array_mut();
+    if off.len() != hw.len() + 1 || off.windows(2).any(|w| w[0] < 0 || w[0] > w[1])
+        || off[off.len() - 1] as usize > xv.nrows() || xv.ncols() < 2 || ev.len() != nv.len() || mv.len() != ev.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("over_tunnels: inconsistent lines"));
+    }
+    release(py, ev.len() * xv.shape()[0].max(1), || {
+        let mut pts = OverPoints::new(&ev, &nv);
+        for (i, &h) in hw.iter().enumerate() {
+            let line: Vec<[f64; 2]> = (off[i] as usize..off[i + 1] as usize).map(|j| [xv[[j, 0]], xv[[j, 1]]]).collect();
+            pts.mark(&mut mv, &line, h, keep_in);
+        }
+    });
+    Ok(())
+}
+
+/// over_tunnel's points: their box, and (made when first needed) the finite ones by east.
+struct OverPoints<'a> {
+    e: &'a numpy::ndarray::ArrayView1<'a, f64>,
+    n: &'a numpy::ndarray::ArrayView1<'a, f64>,
+    b: [f64; 4],
+    order: Option<(Vec<usize>, Vec<f64>)>,
+}
+
+impl<'a> OverPoints<'a> {
+    fn new(e: &'a numpy::ndarray::ArrayView1<'a, f64>, n: &'a numpy::ndarray::ArrayView1<'a, f64>) -> OverPoints<'a> {
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for i in 0..e.len() {
+            x0 = x0.min(e[i]);
+            x1 = x1.max(e[i]);
+            y0 = y0.min(n[i]);
+            y1 = y1.max(n[i]);
+        }
+        OverPoints { e, n, b: [x0, y0, x1, y1], order: None }
+    }
+
+    fn mark(&mut self, mv: &mut numpy::ndarray::ArrayViewMut1<bool>, xv: &[[f64; 2]], hw: f64, keep_in: f64) {
+        let (ev, nv, [x0, y0, x1, y1]) = (self.e, self.n, self.b);
+        let k = xv.len();
+        if ev.is_empty() || k < 2 {
             return;
         }
-        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for i in 0..np_ {
-            x0 = x0.min(ev[i]);
-            x1 = x1.max(ev[i]);
-            y0 = y0.min(nv[i]);
-            y1 = y1.max(nv[i]);
+        let near = |j: usize| {
+            let ([a0, a1], [b0, b1]) = (xv[j], xv[j + 1]);
+            !(a0.min(b0) - hw > x1 || a0.max(b0) + hw < x0 || a1.min(b1) - hw > y1 || a1.max(b1) + hw < y0)
+        };
+        if !(0..k - 1).any(near) {
+            return;
         }
         let mut sj = vec![0.0f64; k];
         let mut l2 = vec![0.0f64; k - 1];
         for j in 0..k - 1 {
-            let (ab0, ab1) = (xv[[j + 1, 0]] - xv[[j, 0]], xv[[j + 1, 1]] - xv[[j, 1]]);
+            let (ab0, ab1) = (xv[j + 1][0] - xv[j][0], xv[j + 1][1] - xv[j][1]);
             l2[j] = (ab0 * ab0 + ab1 * ab1).max(1e-12);
             sj[j + 1] = sj[j] + l2[j].sqrt();
         }
         let total = sj[k - 1];
         // (the points by east: each segment visits only those within its box's east range, not every point; a
         // rounded line has 2-4x the segments, 2026-11-12. The same mask: a point is in when any segment takes it.)
-        let mut order: Vec<usize> = (0..np_).filter(|&i| ev[i].is_finite() && nv[i].is_finite()).collect();
-        order.sort_by(|&p, &q| ev[p].total_cmp(&ev[q]));
-        let sorted_e: Vec<f64> = order.iter().map(|&i| ev[i]).collect();
-        for j in 0..k - 1 {
-            let (a0, a1, b0, b1) = (xv[[j, 0]], xv[[j, 1]], xv[[j + 1, 0]], xv[[j + 1, 1]]);
-            if a0.min(b0) - hw > x1 || a0.max(b0) + hw < x0 || a1.min(b1) - hw > y1 || a1.max(b1) + hw < y0 {
-                continue;
-            }
+        let (order, sorted_e) = self.order.get_or_insert_with(|| {
+            let mut order: Vec<usize> = (0..ev.len()).filter(|&i| ev[i].is_finite() && nv[i].is_finite()).collect();
+            order.sort_by(|&p, &q| ev[p].total_cmp(&ev[q]));
+            let sorted_e = order.iter().map(|&i| ev[i]).collect();
+            (order, sorted_e)
+        });
+        for j in (0..k - 1).filter(|&j| near(j)) {
+            let ([a0, a1], [b0, b1]) = (xv[j], xv[j + 1]);
             let (ab0, ab1) = (b0 - a0, b1 - a1);
             let len = l2[j].sqrt();
             let (lo_e, hi_e) = (a0.min(b0) - hw, a0.max(b0) + hw);
             let (lo_n, hi_n) = (a1.min(b1) - hw, a1.max(b1) + hw);
             let first = sorted_e.partition_point(|&x| x < lo_e);
             let last = sorted_e.partition_point(|&x| x <= hi_e);
-            for &i in &order[first..last] {
+            for &i in &order[first..last.max(first)] {
                 if mv[i] || nv[i] < lo_n || nv[i] > hi_n {
                     continue;
                 }
@@ -4970,7 +5047,7 @@ fn over_tunnel(py: Python<'_>, mut mask: numpy::PyReadwriteArray1<'_, bool>, e: 
                 }
             }
         }
-    });
+    }
 }
 
 /// riverlines._confluences' test: for each point p (m, 2), is any segment a -> b (s, 2) nearer than its hw (s)? float64
@@ -6869,6 +6946,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mip_levels, m)?)?;
     m.add_function(wrap_pyfunction!(srgb_monotonic, m)?)?;
     m.add_function(wrap_pyfunction!(loop_crossed, m)?)?;
+    m.add_function(wrap_pyfunction!(loop_crossed_any, m)?)?;
     m.add_function(wrap_pyfunction!(any_within, m)?)?;
     m.add_function(wrap_pyfunction!(shared_walls, m)?)?;
     m.add_function(wrap_pyfunction!(tangents, m)?)?;
@@ -6930,6 +7008,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(deck_edges_covered, m)?)?;
     m.add_function(wrap_pyfunction!(points_near_segments, m)?)?;
     m.add_function(wrap_pyfunction!(over_tunnel, m)?)?;
+    m.add_function(wrap_pyfunction!(over_tunnels, m)?)?;
     m.add_function(wrap_pyfunction!(veg_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(follow_tris, m)?)?;
     m.add_function(wrap_pyfunction!(sharp_probes, m)?)?;
@@ -7882,6 +7961,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(townwalk::town_brick, m)?)?;
     m.add_function(wrap_pyfunction!(townwalk::town_slab, m)?)?;
     m.add_function(wrap_pyfunction!(frontage::town::town_paving, m)?)?;
+    m.add_function(wrap_pyfunction!(frontrefine::frontage_refine, m)?)?;
+    m.add_function(wrap_pyfunction!(linethin::line_thin, m)?)?;
+    m.add_function(wrap_pyfunction!(linethin::line_thin_xy, m)?)?;
+    m.add_function(wrap_pyfunction!(linethin::seg_dists, m)?)?;
+    if let Some(d) = decodesrc::digest() {
+        m.add("ROADS_DECODE_SRC", d)?;    // (the roads decode's own sources: server/roadlayercache.decoder_id)
+    }
     m.add_function(wrap_pyfunction!(sidewalks::town::town_area_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_weld, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_outline, m)?)?;

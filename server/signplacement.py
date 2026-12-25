@@ -17,10 +17,11 @@ def ring_of(points):
     if not np.isfinite(p).all():
         return None
     if len(p) > 1:
-        p = p[dnp.norm(p - np.roll(p, 1, axis=0), axis=1) > 1e-6]
+        p = p[dnp.norm(p - np.concatenate((p[-1:], p[:-1])), axis=1) > 1e-6]
     if len(p) < 3:
         return None
-    area = float(np.sum(p[:, 0] * np.roll(p[:, 1], -1) - p[:, 1] * np.roll(p[:, 0], -1)))
+    q = np.concatenate((p[1:], p[:1]))
+    area = float(np.sum(p[:, 0] * q[:, 1] - p[:, 1] * q[:, 0]))
     if abs(area) < 1e-5:
         return None
     return p if area > 0 else p[::-1]
@@ -28,7 +29,7 @@ def ring_of(points):
 
 def inside(p, ring):
     a = ring
-    b = np.roll(ring, -1, axis=0)
+    b = np.concatenate((ring[1:], ring[:1]))
     dy = b[:, 1] - a[:, 1]
     crossings = (a[:, 1] > p[1]) != (b[:, 1] > p[1])
     x = a[:, 0] + (p[1] - a[:, 1]) * (b[:, 0] - a[:, 0]) / np.where(abs(dy) > 1e-12, dy, 1.0)
@@ -37,7 +38,7 @@ def inside(p, ring):
 
 def distance(p, ring):
     a = ring
-    d = np.roll(ring, -1, axis=0) - a
+    d = np.concatenate((ring[1:], ring[:1])) - a
     t = np.clip(((p - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0, 1)
     return float(dnp.norm(p - a - t[:, None] * d, axis=1).min())
 

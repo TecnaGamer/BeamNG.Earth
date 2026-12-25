@@ -306,10 +306,12 @@ def drop_on_islands(signs, rows):
     import islands
     lo, hi = signs[:, :2].min(0) - SIGN_NEAR_M, signs[:, :2].max(0) + SIGN_NEAR_M
     roads_list = []
+    import speedsigns
+    here = speedsigns.near([r[1] for r in rows], (*lo, *hi), 0.0)
     for k, r in enumerate(rows):
-        xy = r[1]
-        if xy[:, 0].max() < lo[0] or xy[:, 0].min() > hi[0] or xy[:, 1].max() < lo[1] or xy[:, 1].min() > hi[1]:
+        if not here[k]:
             continue
+        xy = r[1]
         roads_list.append((k, types.SimpleNamespace(oneway=bool(r[2][1]), dir=int(r[2][1])), xy, 0.0))
     ring = islands.ring_directions(roads_list) if roads_list else {}
     if not ring:

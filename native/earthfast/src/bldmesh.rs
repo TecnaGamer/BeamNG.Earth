@@ -118,6 +118,29 @@ fn area2(xy: &[[f64; 2]]) -> f64 {
     dot1(&x, &yr) - dot1(&xr, &y)
 }
 
+/// buildings._area2 of a ring (n, >= 2), any strides (dnp.dot's order: dot1).
+#[pyfunction]
+fn ring_area2(p: PyReadonlyArray2<'_, f64>) -> PyResult<f64> {
+    let a = p.as_array();
+    if a.ncols() < 2 {
+        return Err(PyIndexError::new_err("a ring needs x and y columns"));
+    }
+    let n = a.nrows();
+    if n == 0 || n > 8 {
+        return Ok(area2(&a.rows().into_iter().map(|r| [r[0], r[1]]).collect::<Vec<_>>()));
+    }
+    let mut q = [[0.0; 2]; 8];
+    for (o, r) in q.iter_mut().zip(a.rows()) {
+        *o = [r[0], r[1]];
+    }
+    let (mut x, mut y, mut xr, mut yr) = ([0.0; 8], [0.0; 8], [0.0; 8], [0.0; 8]);
+    for i in 0..n {
+        (x[i], y[i]) = (q[i][0], q[i][1]);
+        [xr[i], yr[i]] = q[(i + 1) % n];
+    }
+    Ok(dot1(&x[..n], &yr[..n]) - dot1(&xr[..n], &y[..n]))
+}
+
 /// buildings._hash01(seed, tag) / (seed, tag, k): BLAKE2b-64 of the tuple's repr / 2^64; seed_repr is repr(seed).
 fn h01(seed_repr: &str, tag: &str, k: Option<i64>) -> f64 {
     let s = match k {
@@ -843,6 +866,7 @@ pub fn bld_roof(m: &Bound<'_, BldMesh>, roof: &str, cx: f64, cy: f64, ux: f64, u
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<BldMesh>()?;
+    m.add_function(wrap_pyfunction!(ring_area2, m)?)?;
     m.add_function(wrap_pyfunction!(bld_box, m)?)?;
     m.add_function(wrap_pyfunction!(bld_box_tiled, m)?)?;
     m.add_function(wrap_pyfunction!(bld_lid, m)?)?;

@@ -2032,10 +2032,13 @@ def true_crossers(rail_lines, cr):
         return cr
     out = []
     along = None
+    # (every road in one kernel call: one a road was 5,900 calls of a Yokohama cell's planning)
+    long = [k for k, (line, _hw) in enumerate(cr) if len(line) >= 2]
+    crossed = {k for k, hits in zip(long, roads._crossings_by(rail_lines, [cr[k][0] for k in long])) if hits}
     for k, (line, hw) in enumerate(cr):
         if len(line) < 2:
             continue
-        if roads._crossings(rail_lines, [line]):
+        if k in crossed:
             out.append((line, hw))
             continue
         if along is None:

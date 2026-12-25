@@ -230,6 +230,11 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
     with open(os.path.join(work, "REVISIT_ID"), "w", encoding="ascii") as f:
         f.write(revisit.source_id(server))
     cmd += ["--add-data", f"{os.path.join(work, 'REVISIT_ID')}{SEP}."]
+    # (the kept roads layers' own fingerprint: the modules a decode runs through, roadlayercache.source_digest)
+    import roadlayercache
+    with open(os.path.join(work, roadlayercache.ID_FILE), "w", encoding="ascii") as f:
+        f.write(roadlayercache.source_digest(server) or "")
+    cmd += ["--add-data", f"{os.path.join(work, roadlayercache.ID_FILE)}{SEP}."]
     # the AVX-512 targets of the numpy this app bundles (npyguard: held back on an AVX-512 CPU), from that numpy
     # itself; the release workflow then runs the built executable's --check-numpy (numpy imports with them, -W error)
     import json

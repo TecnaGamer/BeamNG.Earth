@@ -9,11 +9,12 @@ import gzip
 import io
 import json
 import os
+import pickle
 import random
 import sys
 import tempfile
 import unittest
-from dataclasses import replace
+from dataclasses import astuple, replace
 from pathlib import Path
 from unittest import mock
 
@@ -230,6 +231,81 @@ class QueryTest(unittest.TestCase):
                     self.assertEqual([[x.id for x in g] for g in lean.groups_in_cell(kk, include_closed=closed)],
                                      [[x.id for x in g] for g in self.db.groups_in_cell(kk, include_closed=closed)])
         self.assertTrue(self.db.helipads)               # (the full one keeps them)
+
+
+class RunwayTableTest(unittest.TestCase):
+    """The run file's runways as columns (airports.RunwayTable, write_run / read_run): every row back as it was, the
+    grading's queries with the same answers in the same order, and only the runways asked for made."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.full = af.db()
+        path, sha = airports.write_run(self.tmp.name, self.full.lean())
+        self.addCleanup(airports.release_run, path)
+        self.run_db = airports.read_run(path, sha)
+
+    def test_rows_come_back_as_they_were(self):
+        got, want = self.run_db.runways, self.full.runways
+        self.assertIsInstance(got, airports.RunwayTable)
+        self.assertEqual(len(got), len(want))
+        self.assertEqual([repr(r) for r in got], [repr(r) for r in want])
+        self.assertEqual([[type(v) for v in astuple(r)] for r in got], [[type(v) for v in astuple(r)] for r in want])
+        self.assertEqual(got, want)
+        self.assertEqual(repr(got[-1]), repr(want[-1]))
+        self.assertEqual(got[1:4], want[1:4])
+        self.assertIs(got[np.int64(2)], got[2], "one object a row")
+        for i in (len(want), -len(want) - 1):
+            with self.assertRaises(IndexError):
+                got[i]
+
+    def test_columns_keep_values_and_types(self):
+        for vals in ([1.5, -0.0, 1e-300], [None, 2.0, None], [1, 2 ** 40, -3], [1, 2 ** 63], [True, False],
+                     ["a", None, "a"], [("x", "y"), (), ("x", "y")], [1, 1.0, True], [None, None], [("x", 1)], []):
+            col = airports._pack_column(vals)
+            got = [airports._unpack_value(col, i) for i in range(len(vals))]
+            self.assertEqual([(type(v), repr(v)) for v in got], [(type(v), repr(v)) for v in vals], vals)
+
+    def test_only_the_runways_asked_for_are_made(self):
+        table = self.run_db.runways
+        self.assertEqual(table._made, {}, "none at the load")
+        self.run_db.groups_in_box(-89.0, 10.0, -88.9, 10.1)
+        self.assertEqual(table._made, {})
+        self.assertTrue(self.run_db.groups_in_cell(mapcells.cell_of(*self.full.runways[0].center)))
+        self.assertTrue(0 < len(table._made) < len(table))
+
+    def test_every_query_answers_the_same(self):
+        lean, run = self.full.lean(), self.run_db
+
+        def rows(rs):
+            return [repr(r) for r in rs]
+        for k in ("_le", "_he", "_mid", "_half", "_qual", "_closed", "_mid_order", "_mid_lat", "_ok", "_ids", "_polar"):
+            a, b = getattr(lean, k), getattr(run, k)
+            self.assertEqual((a.dtype, a.shape, a.tobytes()), (b.dtype, b.shape, b.tobytes()), k)
+        self.assertEqual((run._half_max, run.snapshot, run.summary()), (lean._half_max, lean.snapshot, lean.summary()))
+        for q in airports.QUALITIES:
+            for closed in (False, True):
+                kw = {"min_quality": q, "include_closed": closed}
+                for i, r in enumerate(self.full.runways):
+                    mine, (la, lo) = run.runways[i], r.center
+                    cell, box = mapcells.cell_of(la, lo), (la - 0.05, lo - 0.05, la + 0.05, lo + 0.05)
+                    self.assertEqual([(d, repr(x)) for d, x in run.near(la, lo, 20000.0, **kw)],
+                                     [(d, repr(x)) for d, x in lean.near(la, lo, 20000.0, **kw)])
+                    self.assertEqual(rows(run.in_cell(cell, None, **kw)), rows(lean.in_cell(cell, None, **kw)))
+                    self.assertEqual(rows(run.group(mine, **kw)), rows(lean.group(r, **kw)))
+                    self.assertEqual(run.capped(mine, **kw), lean.capped(r, **kw))
+                    self.assertEqual(run.count_near(mine, 6000.0, **kw), lean.count_near(r, 6000.0, **kw))
+                    self.assertEqual([rows(g) for g in run.groups_in_cell(cell, **kw)],
+                                     [rows(g) for g in lean.groups_in_cell(cell, **kw)])
+                    self.assertEqual([rows(g) for g in run.groups_in_box(*box, **kw)],
+                                     [rows(g) for g in lean.groups_in_box(*box, **kw)])
+                    if lean._ok[i]:
+                        self.assertEqual(run.influence_box(run.group(mine, **kw)),
+                                         lean.influence_box(lean.group(r, **kw)))
+
+    def test_an_empty_table(self):
+        t = pickle.loads(pickle.dumps(airports.RunwayTable.of([])))
+        self.assertEqual((len(t), bool(t), list(t), t.ids().tolist()), (0, False, [], []))
 
 
 class FakeTransport:

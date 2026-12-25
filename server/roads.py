@@ -511,11 +511,13 @@ def home_ranges(feats, i, other, j, rngs):
     if not HOME_MAP_ON or not rngs:
         return rngs
     memo = feats.__dict__.setdefault("_home_mapped", {})
+    # (compared by value: level_ranges hands out a copy each time, so the very list was never met again. other held weakly:
+    # an id is used again once its layer is gone)
     got = memo.get(i)
-    if got is not None and got[0] is rngs and got[1] == (id(other), j):
-        return got[2]
+    if got is not None and got[1]() is other and got[2] == j and got[0] == rngs:
+        return list(got[3])
     out = map_ranges(_single_ring(other, j), _single_ring(feats, i), rngs)
-    memo[i] = (rngs, (id(other), j), out)
+    memo[i] = (list(rngs), weakref.ref(other), j, list(out))
     return out
 
 
@@ -1149,8 +1151,9 @@ def _run_facts_store(path, data):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = _run_facts_tmp(path)
+        text = json.dumps(data)     # (the text json.dump writes, made by the C encoder)
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+            f.write(text)
         staging.replace(tmp, path)
     except OSError as e:
         log.debug("cell facts %s not kept for the run: %s", path, e)
@@ -6767,6 +6770,11 @@ def offset_polyline(pts, d):
 
 def _seg_dist(p, a, b):
     """Distance from points p (N, 2) to segments a-b (M, 2): (N, M)."""
+    import fast
+    kernel = getattr(fast._ef, "seg_dists", None)
+    if kernel is not None and p.dtype == a.dtype == b.dtype == np.float64 and p.ndim == a.ndim == 2 \
+            and p.shape[1] == a.shape[1] == 2 and a.shape == b.shape:
+        return kernel(p, a, b)          # (the numpy below in one call, linethin.rs)
     ab = b - a
     L2 = np.maximum(np.sum(ab * ab, axis=1), 1e-12)
     ap = p[:, None, :] - a[None, :, :]
@@ -7640,6 +7648,10 @@ def simplify(pts, tol=None, ztol=None):
         tol = roadsmooth.SIMPLIFY_M if roadsmooth.ON else SIMPLIFY_M
     if len(pts) < 3:
         return pts
+    import fast
+    kernel = getattr(fast._ef, "line_thin_xy", None)
+    if kernel is not None and type(pts) is np.ndarray and pts.ndim == 2 and pts.dtype == np.float64:
+        return pts[kernel(pts, float(tol), None if ztol is None else float(ztol))]      # (the loop below in Rust)
     keep = np.zeros(len(pts), bool)
     keep[0] = keep[-1] = True
     stack = [(0, len(pts) - 1)]
