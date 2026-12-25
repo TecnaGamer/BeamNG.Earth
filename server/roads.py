@@ -5239,6 +5239,7 @@ def _tie_beside(lines, zs, specs, measured=None):
         return float(d[k]), float(zs[j][k] + t[k] * (zs[j][k + 1] - zs[j][k]))
 
     own = [z.copy() for z in zs]
+    held = np.zeros(2 * n, bool)            # the ends held at another part's height (2 i, its last point 2 i + 1)
 
     def fixed(i, e, j):
         """Whether end e of part i keeps its own height when i is held at part j's: an abutment (the road going on
@@ -5304,6 +5305,8 @@ def _tie_beside(lines, zs, specs, measured=None):
                     break
                 delta = zj - zs[i][k]
                 zs[i][k] = zj
+                if k == order[0]:
+                    held[2 * i + (e != 0)] = True
             if sep is None or abs(delta) < 1e-3:
                 continue
             ss = arcs[i][sep]
@@ -5317,7 +5320,26 @@ def _tie_beside(lines, zs, specs, measured=None):
                 if along >= span:
                     break
                 zs[i][k] += delta * (1.0 - along / span)
-    return zs
+    return _follow_held(pts, zs, own, held)
+
+
+TIE_TOUCH_M = 1.0           # m: ends this near are one joint (_tie_beside's fixed) ...
+TIE_MEET_M = 0.3            # ... if their heights were this near before the tie
+TIE_STEP_M = 0.15           # m: a smaller step between them is left (_follow_held)
+
+
+def _follow_held(pts, zs, own, held):
+    """zs with each deck that goes on from a held end (held (2 n,): _tie_beside's ends at another part's height; own:
+    the heights before it) at that height there too, fading into its own profile (earthfast.deck_follow_held,
+    decks.rs). Pure."""
+    import fast
+    if not held.any() or not hasattr(fast._ef, "deck_follow_held"):     # (a kernel before it: as before)
+        return zs
+    off = np.r_[0, np.cumsum([len(p) for p in pts])].astype(np.int64)
+    z = fast._ef.deck_follow_held(np.ascontiguousarray(np.concatenate(pts)), off, np.concatenate(zs),
+                                  np.concatenate(own), held,
+                                  np.array([TIE_TOUCH_M, TIE_MEET_M, TIE_STEP_M, TIE_EASE_GRADE, TIE_EASE_MIN_M]))
+    return [z[a:b] for a, b in zip(off[:-1], off[1:])]
 
 
 def _joined_lines(lines, joins):

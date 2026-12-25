@@ -412,6 +412,9 @@ TRIM_GAP_M = 0.05                   # ... each slab ends this short of halfway b
 # fell into it at 80 km/h on two survey drives (2026-11-15/16).
 TRIM_ALONG_DEG = 30.0
 TRIM_ALONG_COS = dmath.cos(math.radians(TRIM_ALONG_DEG))
+TRIM_RUN_ON_M = 1.0                 # m along it: a deck beginning this near another's end runs on from it, and is not cut
+#                                     past that end (two slip roads' decks running onto one wide deck in Perth cut
+#                                     a 2.5 m deep bite out of its edge)
 # (BNE_ROADSHAPE=profile, P3e) two decks' surfaces meeting at their coplanar seam (trim_overlaps' coplanar cut: each
 # one's centre height and cross slope there) at most this far apart: one surface, butted; further, both kept (a step
 # made by the cut would stand in the carriageway: Codex P3d)
@@ -831,8 +834,10 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     args = (np.ascontiguousarray(np.concatenate(lefts)), np.ascontiguousarray(np.concatenate(rights)),
             np.ascontiguousarray(np.concatenate(zs)), np.r_[0, np.cumsum(lens)].astype(np.int64),
             np.array(oid, np.int64), np.array(gid, np.int64), np.array(sh, bool), np.array(targets, np.int64))
+    # (a kernel without deck_follow_held is older than the run-on rule too)
+    run_on = [0.0, TRIM_RUN_ON_M] if hasattr(fast._ef, "deck_follow_held") else []
     tl_all, tr_all = fast._ef.deck_trim_overlaps(*args, np.array(
-        [TRIM_DZ[0], TRIM_DZ[1], TRIM_GAP_M, 1.0 if shared else 0.0, TRIM_ALONG_COS], np.float64))
+        [TRIM_DZ[0], TRIM_DZ[1], TRIM_GAP_M, 1.0 if shared else 0.0, TRIM_ALONG_COS] + run_on, np.float64))
     # (keep_edges: a tunnel's floor inside its own tube, roads._tunnel_chunks, is not pulled in under another deck
     # over it: its tube is built at the floor's whole width, and the pulled-in edge stood 0.25-0.5 m off its own tube's
     # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes; t1k)

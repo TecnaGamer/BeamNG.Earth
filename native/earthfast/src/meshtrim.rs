@@ -29,6 +29,39 @@ fn amax(v: impl Iterator<Item = f64>) -> f64 {
     v.fold(f64::NEG_INFINITY, nmax)
 }
 
+/// Whether a deck (its rows' middles and half widths) goes on from another deck's end: that end within its first or last
+/// row's width and at most `reach` along it, and the deck leading on the way the other one arrives (`from` its point
+/// before that end; two decks that begin side by side do not go on from each other).
+fn runs_on(mid: &[[f64; 2]], hw: &[f64], from: [f64; 2], end: [f64; 2], reach: f64) -> bool {
+    let n = mid.len();
+    n >= 2 && [(0, 1), (n - 1, n - 2)].iter().any(|&(e, next)| {
+        let d = [mid[next][0] - mid[e][0], mid[next][1] - mid[e][1]];
+        let len = d[0].dhypot(d[1]);
+        let q = [end[0] - mid[e][0], end[1] - mid[e][1]];
+        len > 1e-9 && (end[0] - from[0]) * d[0] + (end[1] - from[1]) * d[1] > 0.0 && ((q[0] * d[0] + q[1] * d[1]) / len).abs() <= reach
+            && ((q[1] * d[0] - q[0] * d[1]) / len).abs() <= hw[e]
+    })
+}
+
+#[cfg(test)]
+mod run_on_tests {
+    use super::runs_on;
+
+    #[test]
+    fn a_deck_runs_on_from_an_end_within_its_first_or_last_row() {
+        let (mid, hw) = (vec![[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]], vec![6.5; 3]);
+        assert!(runs_on(&mid, &hw, [-5.0, 2.0], [-0.3, 2.4], 1.0));
+        assert!(runs_on(&mid, &hw, [15.0, -6.0], [10.5, -6.0], 1.0));
+        // one beginning beside it, the same way
+        assert!(!runs_on(&mid, &hw, [5.0, 6.0], [0.0, 6.0], 1.0));
+        // a ramp that ends beside it, one short of it and one off its side
+        assert!(!runs_on(&mid, &hw, [0.0, 5.0], [5.0, 5.0], 1.0));
+        assert!(!runs_on(&mid, &hw, [-7.0, 0.0], [-2.0, 0.0], 1.0));
+        assert!(!runs_on(&mid, &hw, [-5.0, 8.0], [0.0, 8.0], 1.0));
+        assert!(!runs_on(&mid[..1], &hw[..1], [-5.0, 0.0], [0.0, 0.0], 1.0));
+    }
+}
+
 type Trim<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 
 /// roadmesh.trim_overlaps' cuts: the ribbons (left, right (N, 2) and z (N,) one after another, off (R + 1)), each
@@ -37,7 +70,8 @@ type Trim<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 /// whether `shared` is given (non-empty) and optionally (310) TRIM_ALONG_COS: another deck's piece counts only where it
 /// runs within that cosine of the ribbon's own way (a ramp beside its mainline); one crossing it (a track's deck 4.1 m
 /// under the B 254 at Trutzhain) cut both edges to the centre round the crossing point, a hole across the carriageway
-/// that a car at 80 km/h fell into. Four values: every piece counts (the version before). Returns (tl, tr): each
+/// that a car at 80 km/h fell into. Four values: every piece counts (the version before). A seventh value is RUN_ON_M:
+/// a deck that runs on from another's end (runs_on) is not cut past that end (0 or missing: it is). Returns (tl, tr): each
 /// target's left and right cut per point, one after another (before the 0.9 half-width cap).
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
@@ -58,8 +92,8 @@ pub fn deck_trim_overlaps<'py>(
     let (owner, group, in_shared, targets) = (owner.as_array(), group.as_array(), in_shared.as_array(),
                                               targets.as_array());
     let pr = params.as_slice().map_err(|_| bad("params must be contiguous"))?;
-    if pr.len() != 4 && pr.len() != 5 && pr.len() != 6 {
-        return Err(bad("params needs 4, 5 or 6 values"));
+    if !(4..=7).contains(&pr.len()) {
+        return Err(bad("params needs 4 to 7 values"));
     }
     let (dz_lo, dz_hi, gap, shared) = (pr[0], pr[1], pr[2], pr[3] != 0.0);
     let along_cos = if pr.len() >= 5 { pr[4] } else { f64::NEG_INFINITY };
@@ -67,6 +101,7 @@ pub fn deck_trim_overlaps<'py>(
     // other deck is that deck's very end lies past it, not over it: no cut (a deck cut halfway toward the end of a deck
     // merging into it left a hole past that end); and the cut line at least at the other's near edge)
     let past_end = pr.len() >= 6 && pr[5] != 0.0;
+    let run_on = if pr.len() >= 7 { pr[6] } else { 0.0 };
     let nr = off.len().saturating_sub(1);
     let np_ = l.nrows();
     if r.nrows() != np_ || z.len() != np_ || l.ncols() < 2 || r.ncols() < 2 || owner.len() != nr || group.len() != nr
@@ -132,6 +167,15 @@ pub fn deck_trim_overlaps<'py>(
                         (w[0], d, nmax(d[0] * d[0] + d[1] * d[1], 1e-12))
                     })
                     .collect();
+                // (the joint is looked for on every ribbon of this owner, the context's too: a ribbon clipped to its tile
+                // beyond the joint gets the same cut as the one that holds it)
+                let joined = |from: [f64; 2], end: [f64; 2]| {
+                    run_on > 0.0 && (0..nr).any(|k| {
+                        let (a, b) = span(k);
+                        owner[k] == owner[own] && runs_on(&mid[a..b], &hw[a..b], from, end, run_on)
+                    })
+                };
+                let past = [joined(om[1], om[0]), joined(om[om.len() - 2], om[om.len() - 1])];
                 for (i, p) in m.iter().enumerate() {
                     // the nearest piece (np.argmin: the first of the smallest, a NaN at once)
                     let (mut j, mut best, mut bt, mut bq) = (0usize, f64::NAN, 0.0, [0.0, 0.0]);
@@ -148,6 +192,9 @@ pub fn deck_trim_overlaps<'py>(
                                 break;
                             }
                         }
+                    }
+                    if (past[0] && j == 0 && bt <= 0.0) || (past[1] && j + 1 == segs.len() && bt >= 1.0) {
+                        continue;
                     }
                     if past_end && ((j == 0 && bt <= 0.0) || (j + 1 == segs.len() && bt >= 1.0)) {
                         continue;
