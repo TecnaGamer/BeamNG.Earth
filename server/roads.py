@@ -2426,6 +2426,9 @@ def ground_parts(feats, i):
     return list(got)
 
 
+OPEN_BESIDE_M = 30.0        # m of a tunnel before its portal at most that stay open as the carriageway beside it is
+
+
 def _to_portals(parts, mapped, tubes):
     """The ground parts of a road (lon/lat polylines) cut back to the ends of its tunnels that were carried on (tubes:
     mapped as tunnel_parts makes them longer; earthfast own_end)."""
@@ -2582,7 +2585,7 @@ def _tunnel_part_goes_on(feats, p0, back):
     k = np.array([111320.0 * dmath.cos(math.radians(float(p0[1]))), 111320.0])
     at = dnp.hypot(*((e[:, :2] - p0) * k).T) < 1.0
     u, v = (np.asarray(back, np.float64) - p0) * k, (e[:, 2:] - e[:, :2]) * k
-    return bool((at & (v @ u < 0.0)).any())
+    return bool((at & (dnp.matmul(v, u) < 0.0)).any())
 
 
 def _clear_end(feats, i, ring, at_start, half, race_only=False):
@@ -11325,8 +11328,11 @@ class TunnelProfiles(BridgeProfiles):
                                      np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0), np.asarray(kinds))
             else:
                 g, gc, pinned, floor, kinds, buried = laid[k]
-                if not buried and k not in bare:
+                if not buried:
+                    own = kinds
                     kinds = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
+                    if k in bare:
+                        kinds = np.where((s <= bare[k][0]) | (s[-1] - s <= bare[k][1]), own, kinds)
                 kinds = self._cover_roads(xy, s, kinds, ground, (g if gc is None else gc) - floor,
                                           float(pool[k][0].width) / 2)
                 if LOW_MOUTHS and not MAPPED_RANGES():
@@ -11518,11 +11524,14 @@ class TunnelProfiles(BridgeProfiles):
 
     @staticmethod
     def _open_beside(laid, pool):
-        """The parts of a dry network whose open last metres before a portal stay open (no portal_cover), as those of
-        another part are that comes out beside it, the two carriageways one: a fork behind one mouth. With 1.6 m of
-        ground over one's last metres and 1.3 m over the other's, one was roofed to its end and the hill's bank kept over
-        it stood in the open one's lanes (Perth's Graham Farmer Freeway). Pure."""
-        ends = []           # (part, its portal, the way out there, its half width, is it open there, and with the cover)
+        """{part: [m at its first end, m at its last]} of a dry network: how far before a portal its open last metres stay
+        open (no portal_cover), as those of another part are that comes out beside it, the two carriageways one: a fork
+        behind one mouth. With 1.6 m of ground over one's last metres and 1.3 m over the other's, one was roofed to its
+        end and the hill's bank kept over it stood in the open one's lanes (Perth's Graham Farmer Freeway). No further
+        than the other is open, and OPEN_BESIDE_M at most: 120 m under a street at Porte Maillot (Paris) are no last
+        metres. Pure."""
+        # (part, which end, its portal, the way out there, its half width, m open there that the cover roofs, that stay open)
+        ends = []
         for k in sorted(laid, key=str):
             g, gc, pinned, floor, kinds, buried = laid[k]
             xy = np.asarray(pool[k][1], np.float64)[:, :2]
@@ -11532,10 +11541,18 @@ class TunnelProfiles(BridgeProfiles):
             got = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
             for e, nb in ((0, 1), (-1, -2)):
                 if not pinned[e] and not kinds[e]:
-                    ends.append((k, xy[e], xy[e] - xy[nb], pool[k][0].width / 2, not got[e]))
-        return {a[0] for a in ends if not a[4] for b in ends if b[4] and b[0] != a[0]
-                and dnp.hypot(*(a[1] - b[1])) < a[3] + b[3]
-                and dnp.matmul(a[2], b[2]) > 0.7 * dnp.hypot(*a[2]) * dnp.hypot(*b[2])}
+                    m = float(np.abs(s - s[e])[got > 0].min())
+                    was = float(np.abs(s - s[e])[np.asarray(kinds) > 0].min())
+                    ends.append((k, e, xy[e], xy[e] - xy[nb], pool[k][0].width / 2, was if got[e] else 0.0,
+                                 0.0 if got[e] else m))
+        out = {}
+        for k, e, p, way, half, was, _m in ends:
+            for k2, _e, p2, way2, half2, _was, m2 in ends:
+                if (0.0 < was <= OPEN_BESIDE_M and m2 and k2 != k and dnp.hypot(*(p - p2)) < half + half2
+                        and dnp.matmul(way, way2) > 0.7 * dnp.hypot(*way) * dnp.hypot(*way2)):
+                    row = out.setdefault(k, [-1.0, -1.0])
+                    row[e] = max(row[e], m2)
+        return out
 
     LEVEL_EASE_M = 120.0        # m from a portal a dry bore takes at most to come down to its neighbour's floor (3 m: 4 %)
     LEVEL_WORSE_M = 0.3         # m further apart than before two bores may end up (else one of them keeps its own floor)

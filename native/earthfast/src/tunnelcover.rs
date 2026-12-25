@@ -229,22 +229,29 @@ fn cover_roads_core<'py>(
                     }
                 }
             }
-            crossings.push((sc, askew_reach(hw[r] + clear, tube, sin, min_sin)));
+            crossings.push((sc, askew_reach(hw[r] + clear, 0.0, sin, min_sin), askew_reach(hw[r] + clear, tube, sin, min_sin)));
         }
     }
     for &(i0, i1, kind) in &runs {
         let (mut lo, mut hi) = (s[i0], s[i1]);
-        for &(sc, ext) in &crossings {
+        let (mut lo_all, mut hi_all) = (lo, hi);
+        for &(sc, ext, all) in &crossings {
             if sc >= s[i0] - reach && sc <= s[i1] + reach {
                 lo = lo.min(sc - ext);
                 hi = hi.max(sc + ext);
+                lo_all = lo_all.min(sc - all);
+                hi_all = hi_all.max(sc + all);
             }
         }
         // (rounded outward to the samples: the mouth at or past the road, never short of it)
+        // (for the edge of an askew road over the tube's own edge only where the tube fits under it: at Porte Maillot
+        // (Paris) it covered the ramp down to its very end, a 0.4 m step into the street)
+        let within = |q: usize, lo: f64, hi: f64| {
+            (s[q] >= lo || (q + 1 < n && s[q + 1] > lo)) && (s[q] <= hi || (q > 0 && s[q - 1] < hi))
+        };
+        let fits = |q: usize| cover.is_none_or(|c| c.get(q).is_none_or(|&v| v >= min_cover));
         for q in 0..n {
-            let past_lo = s[q] >= lo || (q + 1 < n && s[q + 1] > lo);
-            let before_hi = s[q] <= hi || (q > 0 && s[q - 1] < hi);
-            if k[q] == 0 && past_lo && before_hi {
+            if k[q] == 0 && (within(q, lo, hi) || (within(q, lo_all, hi_all) && fits(q))) {
                 k[q] = kind;
             }
         }

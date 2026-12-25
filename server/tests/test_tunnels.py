@@ -1460,20 +1460,22 @@ class PortalsUnderALid(unittest.TestCase):
     def test_two_carriageways_out_of_one_mouth_are_open_together(self):
         # (Perth's Graham Farmer Freeway: 1.6 m of ground over one's last metres, 1.3 m over the other's)
         x = np.arange(0.0, 61.0, 4.0)
-        kinds = np.where(x >= 20, 2, 0)
 
-        def part(y, over, back=False):
+        def part(y, over, back=False, mouth=20.0):
             xy = np.c_[x, np.full(len(x), float(y))]
-            ground = np.where(x >= 20, 9.0, over)
+            ground, kinds = np.where(x >= mouth, 9.0, over), np.where(x >= mouth, 2, 0)
             row = (ground, None, [False, False], np.zeros(len(x)), kinds, False)
             spec = Spec(14.0, "paved", False, "motorway")
             return (row, (spec, xy)) if not back else (tuple(
                 v[::-1] if isinstance(v, np.ndarray) else v for v in row), (spec, xy[::-1]))
         both = lambda a, b: roads.TunnelProfiles._open_beside({"a": a[0], "b": b[0]}, {"a": a[1], "b": b[1]})  # noqa: E731,E501
         for back in (False, True):
-            self.assertEqual(both(part(0, 1.6, back), part(10, 1.3)), {"a"})
-        self.assertEqual(both(part(0, 1.6), part(10, 1.6)), set(), "both roofed")
-        self.assertEqual(both(part(0, 1.6), part(40, 1.3)), set(), "a mouth of its own")
+            self.assertEqual(both(part(0, 1.6, back), part(10, 1.3)), {"a": [-1.0, 20.0] if back else [20.0, -1.0]})
+        self.assertEqual(both(part(0, 1.6), part(10, 1.6)), {}, "both roofed")
+        self.assertEqual(both(part(0, 1.6), part(40, 1.3)), {}, "a mouth of its own")
+        self.assertEqual(both(part(0, 1.6, mouth=24.0), part(10, 1.3, mouth=4.0)), {"a": [4.0, -1.0]}, "as far as beside")
+        # (Porte Maillot: 120 m under a street are no last metres)
+        self.assertEqual(both(part(0, 1.6, mouth=48.0), part(10, 1.3, mouth=4.0)), {})
 
     def test_an_undersea_tunnel_is_roofed_on_land_where_a_low_box_fits(self):
         # (the Holland Tunnel's ramp: 45 m under two streets and a railway 5 to 6 m over it, an open trench)

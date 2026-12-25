@@ -125,7 +125,8 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertEqual(len(rows), 3, rows)
         self.assertLess(rows[0][2], 6.8)
         self.assertLess(less, trench - 40.0, "the trench is that much shorter")
-        self.assertTrue(5.5 <= rows[0][3][0] <= 6.6, rows)      # (its mouth: a box and a metre of ground)
+        # (its mouth: from LAND_BOX_M of ground on, a low box and a little soil; read here 0.2 m off)
+        self.assertTrue(roads.LAND_BOX_M - 0.3 <= rows[0][3][0] <= roads.LAND_BOX_M + 0.6, rows)
 
     def test_a_portal_on_top_of_its_wall_is_as_low_as_the_road_before_it(self):
         # Fort McHenry (standard roads): the approach comes in 7 m under the ground beside it, and the elevation at the

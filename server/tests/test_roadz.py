@@ -772,8 +772,8 @@ class FloorAsDevTest(unittest.TestCase):
         fars = [w[-1] if np.hypot(*w[0]) < 1e-6 else w[0] for w in ways]
         solved = []
 
-        def cover(self_, xy, s, kinds, ground, cover=None):
-            k = np.array(orig_cover(self_, xy, s, kinds, ground, cover))
+        def cover(self_, xy, s, kinds, ground, cover=None, tube=0.0):
+            k = np.array(orig_cover(self_, xy, s, kinds, ground, cover, tube))
             if force:
                 k[np.hypot(xy[:, 0], xy[:, 1]) < 60.0] = 2
             j = 0 if np.hypot(*xy[0, :2]) < 1e-3 else len(k) - 1

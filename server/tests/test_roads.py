@@ -2035,6 +2035,11 @@ class TunnelCoverRoadsTest(unittest.TestCase):
         square = np.array([[56.0, -50.0], [56.0, 50.0]])           # square across: the same whatever the tube's width
         a, b = (roads.cover_roads(xy, s, kinds, [square], [6.5], cover, tube) for tube in (0.0, 9.0))
         np.testing.assert_array_equal(a, b)
+        # (not where no tube fits under it: the ramp's last metres at Porte Maillot)
+        ramp = np.interp(s, [36.0, 60.0], [2.0, 9.0])
+        low = roads.cover_roads(xy, s, kinds, [road], [6.5], ramp, 9.0)
+        self.assertTrue((ramp[(low > 0) & (s < got[0])] >= roads.TUNNEL_LOW_H).all())
+        self.assertGreater(s[low > 0].min(), got[1])
 
     def test_a_low_arch_goes_on_past_a_street_for_as_long_as_its_mouth_is_cut_away(self):
         s = np.arange(0.0, 60.1, 0.5)
