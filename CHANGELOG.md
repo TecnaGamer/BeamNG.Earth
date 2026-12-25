@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Rail footbridges: reduced the chance of NaN heights, inverted piers, or floating pier and stair footings on steep cross-slopes when elevation samples are missing or sloped (unit-tested only; not tested in game).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
