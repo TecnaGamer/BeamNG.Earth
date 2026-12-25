@@ -34,9 +34,9 @@ from test_tq427_ttl_specs import mem_specs, spec_stores  # noqa: E402
 OSM = "osmB"
 # The clean decode's content digest (content_digest) and its stored road specs (facts.json, sha256) as df7950ce3
 # makes them: the fix changes no clean byte. (#1605 added the roads' joined attr.osm_bridge column, '' in this fixture;
-# every other array byte-identical: without it the digest is df7950ce3's 8b5ce3c4... gradesep.VERSION 3 is in the cell's versions: with 2 the digest is
-# 387dbe86..., every array byte-identical)
-GOLDEN_CD = "2f91c07d02f906c69e1f0a6616f195bbffc37b9400b318e3d28de8e3af251d5c"
+# every other array byte-identical: without it the digest is df7950ce3's 8b5ce3c4... gradesep.VERSION 4 is in the cell's versions: with 3 the digest is
+# 2f91c07d..., every array byte-identical)
+GOLDEN_CD = "9cc5f30b41133e230ac37081f3750b5b763c9af0cdb74d7eedabc14512df3d14"
 GOLDEN_SPECS = "dcf209a73411393e260e04f6839b14c7dcff6b5765fd82ad480abf73348de3e8"
 
 
