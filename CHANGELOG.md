@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Footbridges: reduced the chance of duplicate parallel footbridges overlapping road bridge decks or sidewalks at the same level, while preserving perpendicular, elevated, lower, partial, and standalone crossings (unit-tested only; not tested in game).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
