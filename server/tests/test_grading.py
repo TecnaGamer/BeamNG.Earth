@@ -428,6 +428,66 @@ class AbutmentTest(unittest.TestCase):
         self.assertAlmostEqual(split[1].z[-1], whole.z[-1], delta=0.1, msg="the bridge end as if not split")
         self.assertAlmostEqual(split[1].z[0], split[0].z[-1], delta=0.1, msg="the pieces meet at the junction")
 
+    @staticmethod
+    def _between(x):
+        """The ground of a level road at 50 m over two cuttings 7 m deep, its bridges from -40 to 0 and from 36 to 76:
+        the map line's ends 8 m down the embankments, of 1 in 2."""
+        x = np.asarray(x, np.float64)
+        return 50.0 - np.clip(28.0 - np.minimum(np.abs(x + 20.0), np.abs(x - 56.0)), 0.0, 14.0) / 2.0
+
+    def test_a_short_road_between_two_bridges_is_level(self):
+        # Chestnut Street over CT 72 in New Britain (41.66627 N 72.77352 W): 36 m of level street between two bridges,
+        # a junction 13 m from one of them. The other's embankment read as the street's grade: one bridge end 5 m over
+        # the ground, 7 m of fall within a few metres behind it.
+        import fast
+        if not hasattr(fast._ef, "abut_between"):
+            self.skipTest("an older earthfast kernel")
+        spec = roads.Spec(4.0, "paved", True, "tertiary")
+
+        def raw(la, lo):
+            return self._between(FRAME.geodetic_to_enu(la, lo, 0.0)[0])
+
+        def line(a, b):
+            xs = np.linspace(a, b, 20)
+            return np.stack([xs, np.zeros(len(xs))], axis=1)
+
+        def lonlat(a, b):
+            xy = line(a, b)
+            la, lo, _ = FRAME.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+            return np.c_[lo, la]
+        west, east = (lonlat(0.0, 13.0), spec), (lonlat(13.0, 36.0), spec)
+        w_ext, e_ext = (None, line(13.0, 36.0)), (line(13.0, 0.0), None)
+        both = grading.plan_roads(FRAME, [west, east], raw, abut=[(True, False), (False, True)], ext=[w_ext, e_ext],
+                                  cuts=False)
+        alone = [grading.plan_roads(FRAME, [part], raw, abut=np.array([flags]), ext=[ext], cuts=False)[0]
+                 for part, flags, ext in ((west, (True, False, False, True), w_ext),
+                                          (east, (False, True, True, False), e_ext))]
+        for name, plans in (("in one cell", both), ("each in its own cell", alone)):
+            for p in plans:
+                self.assertLess(float(np.abs(np.asarray(p.z) - 50.0).max()), 0.3, name)
+
+    def test_a_road_between_two_bridges_across_a_cells_border(self):
+        """The same street, its junction on the border of two cells: neither cell's plans know the other's bridge end by
+        their own parts."""
+        import fast
+        if not hasattr(fast._ef, "abut_between"):
+            self.skipTest("an older earthfast kernel")
+        la0, lo0, _ = FRAME.enu_to_geodetic(0.0, 0.0, 0.0)
+        border = mapcells.cells_of(np.array([float(la0)]), np.array([float(lo0)]))[0].bounds()[2]
+        x0 = float(FRAME.geodetic_to_enu(float(la0), border, 0.0)[0]) - 13.0        # (the west bridge's end)
+        ends = [-300.0, -40.0, 0.0, 13.0, 36.0, 76.0, 336.0]
+        lines = [[(x0 + a, 0.0), (x0 + b, 0.0)] for a, b in zip(ends, ends[1:])]
+        feats = features(lines, ["tertiary"] * 6, flags=[(1, "is_bridge"), (4, "is_bridge")])
+
+        def elev(la, lo):
+            return self._between(np.asarray(FRAME.geodetic_to_enu(la, lo, 0.0)[0]) - x0)
+        g = grading.Grader(FRAME, FakeMD(feats), elev)
+        x = x0 + np.arange(1.0, 36.0, 2.0)
+        la, lo, _ = FRAME.enu_to_geodetic(x, np.zeros(len(x)), 0.0)
+        z = np.asarray(g.apply(la, lo, elev(la, lo)))
+        self.assertLess(float(np.abs(z - 50.0 - grading.ROAD_LIFT).max()), 0.7, np.round(z, 2).tolist())
+        self.assertLess(float(np.abs(np.diff(z)).max()), 0.3, "(no step at the junction)")
+
     def test_the_abutment_is_its_roads(self):
         # the approach (abut at its first vertex) ends 9.7 m from the centreline of a road cut 8 m under it
         xy = np.stack([np.arange(0.0, 80.1, 4.0), np.zeros(21)], axis=1)

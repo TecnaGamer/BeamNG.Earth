@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Bridges: a short road between two bridges should now stay level where the ground is level, instead of climbing several metres to one bridge and dropping steeply behind it, and a street joining it there should meet it at the same height (found in a game on Chestnut Street in New Britain, Connecticut, where the car got stuck). Places you visited before are planned again once. Checked on generated tiles, not yet in the game.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

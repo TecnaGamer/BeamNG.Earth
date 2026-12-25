@@ -1594,7 +1594,7 @@
   }
  },
  "tamar_bridge_1112": {
-  "steps": 46,
+  "steps": 45,
   "parts": {
    "bridge:4e06ec6a-61f7-41dc-ba40-30345db4afb1": {
     "step_m": 0.051,
@@ -1652,9 +1652,9 @@
     "lift_g": 0.0
    },
    "ground:b500b5d7-f195-47ac-a755-9f49e56f2871": {
-    "step_m": 0.0157,
-    "grade": 0.0594,
-    "lift_g": 0.3273
+    "step_m": 0.0149,
+    "grade": 0.0589,
+    "lift_g": 0.2921
    },
    "ground:c0fd044d-4ee3-4fc9-a3f8-fad917923d4c": {
     "step_m": 0.1428,
@@ -1672,7 +1672,7 @@
     "lift_g": 0.0
    },
    "ground:f9e46443-5a03-42d9-8320-f442e0f5dd0f": {
-    "step_m": 0.2215,
+    "step_m": 0.2087,
     "grade": 0.0,
     "lift_g": 0.0
    },
