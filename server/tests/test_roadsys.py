@@ -386,6 +386,104 @@ class CellsShortTableTest(unittest.TestCase):
             self.assertEqual(len(calls), 2)
 
 
+def _areas(x=0.0, build=1):
+    ring = np.array([[x, 0.0], [x + 10.0, 0.0], [x + 10.0, 10.0]])
+    return fast._ef.RoadsysAreas(np.array([2], np.uint64), ["secondary"], np.zeros(1, np.int64), np.zeros(1, np.int64),
+                                 np.zeros(1, np.int64), np.zeros(1, np.int64), np.array([0, 3], np.int64), ring, build)
+
+
+class DeckSegmentsTest(unittest.TestCase):
+    """roadsys._deck_segments: one RoadsysSegments (and its network) for the decks' reads over the same tables."""
+
+    def setUp(self):
+        import geodesy
+        import lanegraph
+        import roadsys
+        self.rs = roadsys
+        self.feats = {k: type("F", (), {"_road_revision": 1, "__len__": lambda self: 1})() for k in "ab"}
+        self.short = False
+        self.cc = roadsys._Cells(cell_fn=self.cell)
+        self.frame = geodesy.EnuFrame(39.0, -84.0)
+        self.made = []
+        for patch in (mock.patch.object(lanegraph, "_cell_lane_segments", return_value=({}, None)),
+                      mock.patch.object(roadsys, "_table", lambda key, f, rows: (key, f._road_revision)),
+                      mock.patch.object(roadsys, "_segments", self.segments)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def cell(self, key):
+        if self.short:
+            revisit.fault(lidar=True)
+        return self.feats[key]
+
+    def segments(self, tables, frame, style, areas=None, fit=False, row_ids=None):
+        self.made.append(tables)
+        return object()
+
+    def get(self, keys="ab", frame=None, style=("s",), areas=None, fit=False):
+        return self.rs._deck_segments(self.cc, list(keys), {}, frame or self.frame, style, areas, fit)
+
+    def test_the_same_tables_share_one(self):
+        tables, segs = self.get()
+        self.assertEqual(tables, [("a", 1), ("b", 1)])
+        again = self.get()
+        self.assertEqual(again[0], tables)
+        self.assertIs(again[1], segs)
+        self.assertEqual(len(self.made), 1)
+
+    def test_every_input_makes_its_own(self):
+        import geodesy
+        segs = [self.get()[1], self.get("a")[1], self.get(style=("t",))[1],
+                self.get(frame=geodesy.EnuFrame(39.0, -84.5))[1], self.get(frame=geodesy.EnuFrame(39.0, -84.0, 5.0))[1],
+                self.get(areas=_areas())[1], self.get(areas=_areas(), fit=True)[1], self.get(areas=_areas(1.0))[1]]
+        self.assertEqual(len(self.made), len(segs))
+        self.assertEqual(len({id(s) for s in segs}), len(segs))
+        # (the areas by what they hold: read again they are another object)
+        self.assertIs(self.get(areas=_areas())[1], segs[5])
+        self.feats["b"]._road_revision = 2              # (lane tags joined after the first read)
+        tables, fresh = self.get()
+        self.assertEqual(tables[1], ("b", 2))
+        self.assertIsNot(fresh, segs[0])
+
+    def test_a_stand_in_layer_is_not_kept(self):
+        self.short = True
+        for n in (1, 2):
+            with revisit.scope() as b:
+                self.get()
+            self.assertFalse(b.inputs_complete, "each use is faulted")
+            self.assertEqual(len(self.made), n)
+        self.assertFalse(self.cc.segs)
+        self.short = False
+        with revisit.scope() as b:
+            self.get()
+        self.assertTrue(b.inputs_complete)
+        self.assertEqual(len(self.made), 3)
+
+    def test_a_table_read_again_after_a_fault_is_another(self):
+        """The rebuilt table has the short one's stamp: the short one's segments must not answer for it."""
+        import lanegraph
+        with mock.patch.object(lanegraph, "_cell_lane_segments",
+                               side_effect=lambda *a: (revisit.fault(lidar=True), ({}, None))[1]):
+            with revisit.scope() as b:
+                short = self.get()[1]
+            self.assertFalse(b.complete)
+        with mock.patch.object(self.rs.time, "monotonic", return_value=time.monotonic() + self.rs.SHORT_TTL_S + 1):
+            with revisit.scope() as b:
+                fresh = self.get()[1]
+            self.assertTrue(b.complete)
+        self.assertIsNot(fresh, short)
+
+    def test_the_oldest_unused_goes_first(self):
+        first = self.get()[1]
+        for i in range(self.rs.DECK_SEGS_KEPT):
+            self.get(style=(i,))
+            self.assertIs(self.get()[1], first)
+        self.assertEqual(len(self.cc.segs), self.rs.DECK_SEGS_KEPT)
+        n = len(self.made)
+        self.get(style=(0,))
+        self.assertEqual(len(self.made), n + 1)
+
+
 class ChainEndsTest(unittest.TestCase):
     def test_an_end_on_another_deck_of_the_chain_is_no_abutment(self):
         """(M5) roadsys._ends_on_decks: a viaduct's two parts 1.8 m apart (past endmatch's JOIN_M): each end's
@@ -528,6 +626,105 @@ class KeptEndsTest(unittest.TestCase):
         self.assertEqual(float(t[0]), 68.0)
         self.assertEqual(half, 5.0)
         self.assertGreaterEqual(revisit.ROADSYS_SURFACE_VERSION, 12)
+
+
+class DeckTopsKeptTest(unittest.TestCase):
+    """roadsys.deck_tops_kept: a bridge end's deck tops made once for every job that seats it."""
+
+    def setUp(self):
+        import roadsys
+        self.rs = roadsys
+        old = roadsys.GROUND_STATE
+        roadsys.clear_memory()
+        self.addCleanup(roadsys.set_ground_state, old)
+        self.layers = {k: self.layer(k) for k in ("a", "b")}
+        self.made = 0
+        self.status = "ok"
+        self.short = False
+
+    @staticmethod
+    def layer(key, version="v1", revision=0):
+        f = type("F", (), {})()
+        f._bnge_cell = (key, "roads", version)
+        f._road_revision = revision
+        return f
+
+    def make(self, layers):
+        self.made += 1
+        for k in ("a", "b"):
+            self.rs._road_layer(self.layers.get, k, layers)
+        if self.short:
+            revisit.fault(lidar=True)
+        return (self.status, np.full((3, 3), float(self.made)), np.array([[0, 1, 2]]), "chains")
+
+    def get(self, key=(1, 2)):
+        with revisit.scope() as b:
+            out = self.rs.deck_tops_kept(key, self.layers.get, self.make)
+        return out, b
+
+    def test_the_same_end_is_made_once(self):
+        first, _ = self.get()
+        again, b = self.get()
+        self.assertIs(again, first)
+        self.assertTrue(b.complete)
+        self.assertEqual(self.made, 1)
+        with self.assertRaises(ValueError):
+            again[1][0, 0] = 5.0            # (one job cannot change another's)
+        self.get((1, 3))
+        self.assertEqual(self.made, 2)
+
+    def test_a_changed_map_layer_makes_it_again(self):
+        self.get()
+        for n, changed in enumerate((self.layer("b", "v2"), self.layer("b", "v2", 1)), 2):
+            self.layers["b"] = changed
+            self.get()
+            self.assertEqual(self.made, n)
+            self.get()
+            self.assertEqual(self.made, n)
+        self.layers["b"] = self.layer("b", "v2", 1)     # (decoded again: the same layer)
+        self.get()
+        self.assertEqual(self.made, 3)
+
+    def test_a_layer_gone_short_is_not_answered_for(self):
+        self.get()
+        good = self.layers.pop("b")
+        _, b = self.get()
+        self.assertEqual(self.made, 2)
+        self.assertFalse(b.complete)
+        self.layers["b"] = good
+        _, b = self.get()
+        self.assertTrue(b.complete)
+
+    def test_a_short_read_is_not_kept(self):
+        self.short = True
+        for n in (1, 2):
+            _, b = self.get()
+            self.assertEqual(self.made, n)
+            self.assertFalse(b.complete)
+        self.short = False
+        self.status = "short"
+        self.get()
+        self.get()
+        self.assertEqual(self.made, 4)
+        self.assertFalse(self.rs._tops_memo)
+
+    def test_a_layer_without_its_version_is_not_kept(self):
+        del self.layers["a"]._bnge_cell
+        self.get()
+        self.get()
+        self.assertEqual(self.made, 2)
+
+    def test_another_ground_state_makes_it_again(self):
+        self.get()
+        self.rs.set_ground_state(("lids",))
+        self.get()
+        self.assertEqual(self.made, 2)
+        self.assertTrue(all(k[-1] == ("lids",) for k in self.rs._tops_memo))
+
+    def test_only_so_many_are_kept(self):
+        for i in range(self.rs.TOPS_KEPT + 5):
+            self.get((i,))
+        self.assertEqual(len(self.rs._tops_memo), self.rs.TOPS_KEPT)
 
 
 class EmbankTest(unittest.TestCase):
@@ -851,6 +1048,21 @@ class KernelTest(unittest.TestCase):
         # a fork's walks would read 920 m)
         self.assertLessEqual(x0, -400 - 50, "the whole stroke and the arms at its nodes")
         self.assertGreater(x0, -400 - 900, "no lane-graph walk without a fork or a lane change")
+
+    def test_segments_read_again_give_a_fresh_read(self):
+        """The network kept with the segments serves any box, features and cut as a table of its own does."""
+        shared = table(network())
+        for box in ([-128.0, -128.0, 128.0, 128.0], [390.0, -10.0, 410.0, 10.0], [-310.0, -20.0, -290.0, 20.0]):
+            for cut in ((4000.0, 2000.0), (300.0, 150.0), (4000.0, 2000.0)):
+                for field in (False, True):
+                    for features in (None, ["m"], ["b"]):
+                        got = fast._ef.roadsys_reads(shared, box, cut, field, features=features)
+                        want = fast._ef.roadsys_reads(table(network()), box, cut, field, features=features)
+                        self.assertEqual(got[:3], want[:3])
+
+    def test_areas_digest_follows_what_they_hold(self):
+        self.assertEqual(_areas().digest(), _areas().digest())
+        self.assertEqual(len({_areas().digest(), _areas(1.0).digest(), _areas(build=2).digest()}), 3)
 
     def test_the_read_list_is_all_a_build_needs(self):
         rows = network() + [seg("far", [[9000, 9000], [9400, 9000]], cons=[("x", 0)]),
@@ -1798,7 +2010,7 @@ class GroundStateMemoTest(unittest.TestCase):
         import roadsys
         names = self._memos()
         for want in ("_squares", "_short_sq", "_pins", "_cells_of", "_run_memo", "_kept_memo", "_views", "_ceil_memo",
-                     "_ends_memo"):
+                     "_ends_memo", "_tops_memo"):
             self.assertIn(want, names)
         old = roadsys.GROUND_STATE
         try:

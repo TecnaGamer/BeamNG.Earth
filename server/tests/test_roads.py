@@ -8,11 +8,13 @@ import sys
 import tempfile
 import math
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast  # noqa: E402
 import geodesy  # noqa: E402
 import mapgeom  # noqa: E402
 import roads  # noqa: E402
@@ -1839,6 +1841,77 @@ class MedianTest(unittest.TestCase):
             self.assertEqual(result.width, sp.width)
             self.assertGreater(result.median, 25.)
 
+    def test_v3_the_next_piece_of_a_carriageway_is_not_the_other_one(self):
+        # Frankston-Dandenong Road (GitHub #1206): a three-lane piece, the next one a few metres aside at a bend and the
+        # opposite carriageway 18 m away in two pieces
+        import lanegraph
+        f = features([[(0, 0), (40, 0), (44, 4)], [(44, 4), (48, 5), (90, 5)],
+                      [(100, 18), (30, 18)], [(30, 18), (-20, 18)]], ["trunk"] * 4)
+        f.attrs["name"] = np.array(["Road"] * 4, dtype=object)
+        sp = roads.Spec(10.5, "paved", True, "trunk", True, 2.5, 1, 80., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp] * 4)
+        self.assertTrue(all(10.5 <= s.width <= roads.URBAN_DUAL_MAX_W for s in got), [s.width for s in got])
+        self.assertTrue(all(12. < s.median < 19. for s in got), [s.median for s in got])
+
+    def test_v3_a_wide_town_carriageway_keeps_its_lanes(self):
+        import lanegraph
+        f = features([[(-200, 0), (200, 0)], [(200, 22), (-200, 22)]], ["motorway"] * 2)
+        f.attrs["name"] = np.array(["Freeway"] * 2, dtype=object)
+        sp = roads.Spec(24.5, "paved", True, "motorway", True, 2.5, 1, 100., lanes=7)
+        other = sp._replace(width=14., lanes=4, dir=1)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp, other])
+        self.assertEqual([s.width for s in got], [24.5, 14.])
+
+    def test_v3_a_narrow_pair_shares_its_room_by_lanes(self):
+        # three lanes beside two, 7.2 m between their centre lines: 2.76 m a lane, the median the rest
+        import lanegraph
+        f = features([[(-200, 0), (200, 0)], [(200, 7.2), (-200, 7.2)]], ["secondary"] * 2)
+        f.attrs["name"] = np.array(["Street"] * 2, dtype=object)
+        sp = roads.Spec(10.5, "paved", True, "secondary", False, 0., 1, 60., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp, sp._replace(width=7., lanes=2)])
+        self.assertEqual([roads.lane_layout(s)[1] for s in got], [3, 2])
+        self.assertLess(sum(s.width for s in got) / 2, 7.2)
+
+    def test_v3_a_motorway_with_a_number_and_no_name_fits_its_other_side(self):
+        # the E6 at Vestby (GitHub #1252): 18 m wide each way with 12.9 m between the centre lines, its inner edge lines
+        # under the other side; its next piece, joined at its end, is no other side
+        import lanegraph
+        f = features([[(-200, 0), (100, 0)], [(100, 0), (104, 1), (300, 1)], [(300, 12.9), (-200, 12.9)]], ["motorway"] * 3)
+        f.attrs["name"] = np.array([""] * 3, dtype=object)
+        sp = roads.Spec(18., "paved", False, "motorway", True, 2.5, 1, 110., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "off"):
+            self.assertEqual(roads.dual_carriageways(f, [sp] * 3), [sp] * 3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            got = roads.dual_carriageways(f, [sp] * 3)
+        self.assertLess((got[0].width + got[2].width) / 2, 12.9)
+        self.assertTrue(all(s.width > 3 * 2.76 for s in got), [s.width for s in got])
+        self.assertTrue(all(s.median is None for s in got), "no town median between them")
+
+    def test_v3_a_carriageway_is_paired_where_its_cell_knows_the_other(self):
+        # the M62 at Milnrow: three of four parts of the road lie past the cell, whose layer has the other side's piece in
+        # it alone
+        import lanegraph
+        import mapcells
+        f = features([[(0, 0), (800, 0)], [(220, 14), (-40, 14)]], ["motorway"] * 2)
+        f.attrs["name"] = np.array(["M"] * 2, dtype=object)
+        self.assertEqual(roads._cell_box(f), {})
+        lon, lat = f.lonlat[:, 0], f.lonlat[:, 1]
+        x = lon[0] + (lon[1] - lon[0]) / 4
+        box = {"CELL_LON0": lon.min() - .01, "CELL_LAT0": lat.min() - .01, "CELL_LON1": x, "CELL_LAT1": lat.max() + .01}
+        sp = roads.Spec(18., "paved", False, "motorway", True, 2.5, 1, 110., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            alone = roads.dual_carriageways(f, [sp] * 2)
+            with mock.patch.object(roads, "_cell_box", return_value=box):
+                got = roads.dual_carriageways(f, [sp] * 2)
+        self.assertEqual(alone[0].width, 18.)
+        self.assertLess(got[0].width, 14.)
+        self.assertAlmostEqual(got[0].width, got[1].width, places=6)
+        f.__dict__["_bnge_cell"] = ("14/8096/5291", "roads", "{}")
+        self.assertEqual(tuple(roads._cell_box(f).values()), mapcells.parse("14/8096/5291").bounds())
+
     def test_divided_road_has_a_median(self):
         # report #48 (Boston Street): the carriageways' inner sides a curbed band and lawn, not two sidewalks
         sp = roads.Spec(7.0, "paved", True, "secondary", True, 2.5, 1, None, None, 19.0)
@@ -1868,6 +1941,108 @@ class MedianTest(unittest.TestCase):
         out = sf.paint_roads(np.full(lat.shape, sf.GRASS, np.uint8), lat, lon, [f], 2.0)
         self.assertEqual(int(out[64 - 5, 64]), sf.LAWN, "between the carriageways (a wide median): lawn")
         self.assertEqual(int(out[64, 64]), sf.ASPHALT)
+
+
+class WalksOffLanesTest(unittest.TestCase):
+    def slabs(self, run, side):
+        import sidewalks
+        curb, back = sidewalks._slab_edges({"pts": run["pts"], "side": side, "w": run["w"]})
+        return np.r_[curb, back]
+
+    def test_a_slab_ends_where_its_edge_reaches_another_roads_lanes(self):
+        # a sidewalk 2.5 m wide along x, its middle 2 m from the middle of a 3.5 m road that comes in beside it at x = 40
+        walk = np.c_[np.arange(0., 81., 2.), np.zeros(41), np.zeros(41)]
+        other = np.array([[90., 2., 0.], [44., 2., 0.], [20., 30., 0.]])
+        spec = SimpleNamespace(width=3.5)
+        tr = roads._TileRoads([("a", spec, walk + [0., -3., 0.], 0.), ("b", spec, other, 0.)])
+        cuts = roads._RoadCuts(tr, np.array([False, True]), tr.half)
+        self.assertGreater(roads.cut_outside(walk, cuts, 0.5)[0][-1, 0], 79., "its middle line stays outside")
+        slab = (1.25, roads._RoadCuts(tr, np.array([False, True]), tr.half - roads.WALK_IN_LANE_M))
+        got = roads.cut_outside(walk, cuts, 0.5, slab=slab)
+        self.assertEqual(len(got), 1)
+        self.assertTrue(38. < got[0][-1, 0] < 44., got[0][-1])
+        self.assertEqual(len(roads.cut_outside(walk + [0., -6., 0.], cuts, 0.5, slab=slab)), 1)
+
+    def test_sidewalks_of_two_widths_meet_with_their_kerbs(self):
+        # Queen Street's 4.5 m sidewalk into Cantonment Street's 2.5 m one (Fremantle), both kerbs on y = 0
+        def run(x0, x1, w, fid):
+            x = np.arange(x0, x1 + .1, 2.)
+            return {"pts": np.c_[x, np.full(len(x), w / 2), np.zeros(len(x))], "side": 1, "w": w, "fid": fid,
+                    "j": (False, False), "open": (True, True), "median": False}
+        for a, b in (((0., 40., 4.5), (43., 80., 2.5)), ((0., 40., 2.5), (43., 80., 4.5))):
+            got = roads.join_walk_ends([run(*a, "a"), run(*b, "b")], [])
+            self.assertEqual([(r["fid"], r["w"]) for r in got], [("a", a[2]), ("b", b[2])])
+            for r in got:
+                self.assertAlmostEqual(float(self.slabs(r, 1)[:, 1].min()), 0., places=6)
+            self.assertAlmostEqual(float(got[0]["pts"][-1, 0]), 41.5, places=6)
+            self.assertAlmostEqual(float(got[1]["pts"][0, 0]), 41.5, places=6)
+        same = roads.join_walk_ends([run(0., 40., 2.5, "a"), run(43., 80., 2.5, "b")], [])
+        self.assertEqual(len(same), 1, "one width: one run, as before")
+
+    @staticmethod
+    def t_junction(end):
+        # a street 8 m wide along x, a wide side street from the south that ends at (40, end)
+        x = np.arange(0., 81., 2.)
+        main = np.c_[x, np.zeros(len(x)), np.zeros(len(x))]
+        side = np.array([[40., -60., 0.], [40., -20., 0.], [40., end, 0.]])
+        return main, roads._TileRoads([("main", SimpleNamespace(width=8.), main, 0.),
+                                       ("side", SimpleNamespace(width=13.), side, 0.)])
+
+    @unittest.skipUnless(hasattr(fast._ef, "road_ends_beside"), "needs a newer earthfast kernel")
+    def test_a_side_streets_end_leaves_the_far_sidewalk_whole(self):
+        # Irvine, 33.72062,-117.77973: a 13 m wide crossover ending at a street cut the sidewalk on its far side
+        main, tr = self.t_junction(0.)
+        ends = tr.ends_beside(main)
+        self.assertEqual(ends[1].tolist(), [False, True])
+        keep = np.array([False, True])
+        far, near = main + [0., 5.25, 0.], main - [0., 5.25, 0.]
+        before = roads._RoadCuts(tr, keep, tr.half)
+        after = roads._RoadCuts(tr, keep, tr.half, open=ends)
+        self.assertEqual(len(roads.cut_outside(far, before, 0.5)), 2, "the round end reached over the street")
+        self.assertEqual(len(roads.cut_outside(far, after, 0.5)), 1)
+        self.assertEqual(len(roads.cut_outside(near, after, 0.5)), 2, "the side street's own mouth stays open")
+        # a street that goes on across it cuts both sides
+        main, tr = self.t_junction(30.)
+        ends = tr.ends_beside(main)
+        self.assertFalse(ends[1].any())
+        after = roads._RoadCuts(tr, keep, tr.half, open=ends)
+        self.assertEqual(len(roads.cut_outside(far, after, 0.5)), 2)
+
+    @unittest.skipUnless(hasattr(fast._ef, "road_ends_beside"), "needs a newer earthfast kernel")
+    def test_sidewalk_ends_meet_past_a_side_streets_end_only(self):
+        def run(x0, x1, y, side):
+            x = np.arange(x0, x1 + .1, 2.)
+            return {"pts": np.c_[x, np.full(len(x), y), np.zeros(len(x))], "side": side, "w": 2.5, "fid": "main",
+                    "j": (False, False), "open": (True, True), "median": False}
+        _main, tr = self.t_junction(0.)
+        none = np.zeros(2, bool)
+        far = roads.join_walk_ends([run(0., 34., 5.25, 1), run(46., 80., 5.25, 1)], [], tr, none)
+        self.assertEqual(len(far), 1)
+        near = roads.join_walk_ends([run(0., 34., -5.25, -1), run(46., 80., -5.25, -1)], [], tr, none)
+        self.assertEqual(len(near), 2, "not across the side street's mouth")
+        ring = roads.join_walk_ends([run(0., 34., 5.25, 1), run(46., 80., 5.25, 1)], [], tr, np.array([False, True]))
+        self.assertEqual(len(ring), 2, "a ring's end is kept clear all round")
+
+    @unittest.skipUnless(hasattr(fast._ef, "road_ends_beside"), "needs a newer earthfast kernel")
+    def test_no_sidewalk_straight_across_a_sharp_bends_asphalt(self):
+        # two streets 8 m wide that meet end to end in a bend: the outer sidewalks' straight join ran over the corner
+        x = np.arange(0., 41., 2.)
+        for turn in (75., 90., 120.):
+            c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+            along = np.c_[x - 40., np.zeros(len(x)), np.zeros(len(x))]
+            away = np.c_[x * c, -x * s, np.zeros(len(x))]
+            tr = roads._TileRoads([("a", SimpleNamespace(width=8.), along, 0.),
+                                   ("b", SimpleNamespace(width=8.), away, 0.)])
+            out = [{"pts": line + np.array([*off, 0.]) * 5.25, "side": 1, "w": 2.5, "fid": f, "j": (False, False),
+                    "open": (True, True), "median": False}
+                   for f, line, off in (("a", along, (0., 1.)), ("b", away, (s, c)))]
+            cuts = roads._RoadCuts(tr, np.ones(2, bool), tr.half - 0.05)
+            for r in roads.join_walk_ends(out, [], tr, np.zeros(2, bool)):
+                curb = np.asarray(self.slabs(r, 1))
+                s_ = np.linspace(0., 1., 21)[:, None]
+                fine = np.concatenate([a_ + s_ * (b_ - a_) for a_, b_ in zip(curb[:, :2], curb[1:, :2])
+                                       if np.hypot(*(b_ - a_)) < 12.])
+                self.assertFalse(cuts.inside(np.ascontiguousarray(fine)).any(), f"{turn:.0f} degrees")
 
 
 class WallRunsTest(unittest.TestCase):
@@ -2480,6 +2655,23 @@ class GravelTest(unittest.TestCase):
         f = self.roads(4, "gravel")
         f.attrs["name"] = np.array(["County Road 1089", "County Road 1090", "", "None", "County Road 1103"])
         self.assertEqual(roads.road_specs(f)[-1].kind, "gravel")      # (three names, two unnamed ways: 4 roads)
+
+    def test_in_the_us_the_tagged_roads_must_stand_for_the_area(self):
+        # GitHub #1321 (Georgia): 4.8 km of mapped gravel roads among 40 km without a surface decide nothing; the same
+        # share outside the US, or most of the roads tagged, does as before
+        def country(state, untagged):
+            f = features([[(-600.0, 30.0 * k), (600.0, 30.0 * k)] for k in range(4 + untagged)],
+                         ["residential"] * (4 + untagged))
+            f.attrs["osm_surface"] = np.array(["gravel"] * 4 + [""] * untagged)
+            f._marking_states = np.array([state] * len(f))
+            return f
+        self.assertEqual(roads.road_specs(country("GA", 33))[-1].kind, "paved")
+        self.assertEqual(roads.road_specs(country("GA", 33))[0].kind, "gravel", "a tagged road as it is tagged")
+        self.assertEqual(roads.road_specs(country("IA", 3))[-1].kind, "gravel")
+        self.assertEqual(roads.road_specs(country("", 33))[-1].kind, "gravel")
+        f = country("IA", 1)                    # (driveways without a surface are no evidence against the roads)
+        f.attrs["class"] = np.array(["residential"] * 4 + ["service"])
+        self.assertEqual(roads.road_specs(f)[-1].kind, "gravel")
 
     def test_a_street_with_built_up_land_beside_it_stays_paved(self):
         # a village's / subdivision's street (GitHub #824): built-up land 30 m south of the untagged road at y = -50,

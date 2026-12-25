@@ -7,10 +7,14 @@ import os
 import sys
 import unittest
 from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gradesep  # noqa: E402
+import lanegraph  # noqa: E402
 import mapcells  # noqa: E402
 import roads  # noqa: E402
 from test_roads import LAT, LON, M_LON, features, rules  # noqa: E402
@@ -112,6 +116,55 @@ class LaneFlowReadsTest(unittest.TestCase):
         f2 = hooked(features(lines, ["residential", "residential"], ids=["m", "r"]), md2)
         self.assertEqual(roads.lane_flow(f2), [None, None])
         self.assertEqual(md2.asked, [], "no counted road: neither the eight nor a home cell read")
+
+
+class HomeLanesTest(unittest.TestCase):
+    """Revamped roads: a road's copies in several cells without a lane count take the one mapped in its home cell."""
+
+    def pair(self, cls, here, home):
+        # one road from the east cell (its home) into KEY's, `here` / `home` lanes tagged on its copies
+        e = east_edge()
+        line = [[(e + 200, 10), (e - 300, 10)]]
+        md = Md()
+        f, east = features(line, [cls], ids=["a"]), features(line, [cls], ids=["a"])
+        for g, n in ((f, here), (east, home)):
+            g.rules["oneway"] = rules([(0, 1.0)], "float")
+            g.attrs["osm_lanes"] = np.array([n])
+        md.layers[EAST] = hooked(east, md, EAST)
+        self.md = md
+        return hooked(f, md), east
+
+    def test_a_copy_takes_its_home_cells_count(self):
+        for cls, here in (("motorway", np.nan), ("primary", np.nan)):
+            with self.subTest(cls=cls, here=here), mock.patch.object(lanegraph, "MODE", "surface"):
+                f, east = self.pair(cls, here, 3.0)
+                got, home = roads.road_specs(f)[0], roads.road_specs(east)[0]
+                self.assertEqual((got.lanes, got.width), (3, home.width))
+
+    def test_the_home_copy_takes_the_count_of_a_cell_the_road_runs_into(self):
+        # (its OSM way lies in the next cell alone: a two-lane ramp's bridge was one lane wide, GitHub #1744)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            f, east = self.pair("motorway", 2.0, np.nan)
+            self.md.layers[KEY] = f
+            here, home = roads.road_specs(f)[0], roads.road_specs(east)[0]
+            self.assertEqual((home.lanes, home.width), (2, here.width))
+
+    def test_a_road_in_one_cell_reads_no_other(self):
+        md = Md()
+        f = hooked(features([[(0, 0), (50, 0)]], ["motorway"]), md)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            roads._home_lanes(f, ["motorway"], np.array([np.nan]))
+        self.assertEqual(md.asked, [])
+
+    def test_others_keep_their_own(self):
+        nan = np.nan        # (no count at home: the one here stays; off, and a small road: as before)
+        for mode, cls, here, home, want in (("surface", "primary", 4.0, nan, 4), ("surface", "primary", 4.0, 3.0, 4),
+                                            ("off", "primary", nan, 3.0, None),
+                                            ("surface", "residential", nan, 3.0, None)):
+            with self.subTest(mode=mode, cls=cls), mock.patch.object(lanegraph, "MODE", mode):
+                f, _east = self.pair(cls, here, home)
+                n = roads._spec_inputs(f)["cols"]["osm_lanes"][0]
+                self.assertEqual(None if np.isnan(n) else int(n), want)
 
 
 class GradesepManyReadsTest(unittest.TestCase):

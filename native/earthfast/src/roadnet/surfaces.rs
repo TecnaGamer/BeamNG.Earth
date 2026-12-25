@@ -490,6 +490,54 @@ impl SurfaceLooks<'_, '_> {
     }
 }
 
+/// The share (0..1), by length, of the roads of `classes` that have a surface value at all; each id once, its first
+/// copy. layers: (ids, classes, surface values or None, lengths m) of a cell and those round it. None without such roads.
+#[pyfunction]
+pub fn regional_tagged_share<'py>(layers: Vec<(Vec<String>, Vec<String>, Vec<Option<String>>, CArr1<'py, f64>)>,
+                                  classes: BTreeSet<String>) -> PyResult<Option<f64>> {
+    let mut rows = Vec::with_capacity(layers.len());
+    for (ids, kinds, values, lens) in &layers {
+        let lens = lens.as_slice()?;
+        if kinds.len() != ids.len() || values.len() != ids.len() || lens.len() != ids.len() {
+            return Err(pyo3::exceptions::PyValueError::new_err("regional_tagged_share: a value per feature"));
+        }
+        for i in 0..ids.len() {
+            if classes.contains(&kinds[i]) {
+                rows.push((ids[i].as_str(), values[i].is_some(), lens[i]));
+            }
+        }
+    }
+    Ok(tagged_share(rows.into_iter()))
+}
+
+fn tagged_share<'a>(rows: impl Iterator<Item = (&'a str, bool, f64)>) -> Option<f64> {
+    let mut seen = std::collections::HashSet::new();
+    let (mut tagged, mut all) = (0.0, 0.0);
+    for (id, has, len) in rows {
+        if !len.is_finite() || !seen.insert(id) {
+            continue;
+        }
+        all += len;
+        if has {
+            tagged += len;
+        }
+    }
+    (all > 0.0).then(|| tagged / all)
+}
+
+#[cfg(test)]
+mod tagged_share_tests {
+    use super::tagged_share;
+
+    #[test]
+    fn each_road_once_by_length() {
+        let rows = [("a", true, 100.0), ("b", false, 300.0), ("a", true, 100.0), ("c", false, f64::NAN)];
+        assert_eq!(tagged_share(rows.into_iter()), Some(0.25));
+        assert_eq!(tagged_share([("a", true, 0.0)].into_iter()), None);
+        assert_eq!(tagged_share(std::iter::empty()), None);
+    }
+}
+
 /// Pool each feature's first copy. Keep both dictionaries' first-insertion order for
 /// Python's built-in sum, including its version-specific float accumulation.
 #[pyfunction]

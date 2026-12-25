@@ -42,6 +42,46 @@ class DashTest(unittest.TestCase):
         np.testing.assert_allclose(moved[0][0, :2], [1, 0], err_msg="the cycle 11 m on: 1 m into the next dash")
 
 
+class NoPassingTest(unittest.TestCase):
+    """GitHub #1152: a curve on a two-lane North American road out of town closes the centre line."""
+    T = np.linspace(0.0, 1.2, 40)
+    LINE = np.vstack([[[0.0, 0, 0]], np.c_[900 + 150 * np.sin(T), 150 * (1 - np.cos(T)), 0 * T],
+                      [[900 + 150 * np.sin(1.2) + 900 * np.cos(1.2), 150 * (1 - np.cos(1.2)) + 900 * np.sin(1.2), 0.0]]])
+
+    def centre(self, osm=None, country="CA", urban=False, line=None, **kw):
+        sp = roads.Spec(7.6, "paved", urban, "primary", False)._replace(**kw)
+        return [(lk, w, p) for lk, w, p in roads.extras(sp, self.LINE if line is None else line, -118.0,
+                                                        country=country, osm=osm) if lk.get("kind") == "centre"]
+
+    def test_a_curve_has_solid_lines_and_the_straights_do_not(self):
+        for osm in (None, {"lanes": "2"}):
+            with self.subTest(osm=osm):
+                got = self.centre(osm)
+                solid = [p for lk, _w, p in got if not lk.get("dash")]
+                self.assertEqual(len(solid), 2, "a double line round the curve")
+                for p in solid:
+                    self.assertLess(float(np.hypot(*(p[:, :2] - self.LINE[20, :2]).T).max()), 450.0)
+                dashes = [p for lk, _w, p in got if lk.get("dash")]
+                self.assertTrue(any(p[0, 0] < 300.0 for p in dashes))
+                self.assertFalse(any(np.hypot(*(p[0, :2] - self.LINE[20, :2])) < 15.0 for p in dashes))
+
+    def test_only_there(self):
+        straight = np.array([[0.0, 0, 0], [2000.0, 0, 0]])
+        for name, got in (("straight", self.centre(line=straight)), ("Germany", self.centre(country="DE")),
+                          ("mapped", self.centre({"lanes": "2", "overtaking": "yes"}))):
+            with self.subTest(name):
+                self.assertTrue(got)
+                self.assertTrue(all(lk.get("dash") for lk, _w, _p in got))
+
+    def test_kinds_and_length(self):
+        got = markings.no_passing(self.LINE)
+        self.assertEqual([how for _p, how, _s in got], [None, "double", None])
+        length = lambda p: float(np.hypot(*np.diff(p[:, :2], axis=0).T).sum())      # noqa: E731
+        self.assertAlmostEqual(sum(length(p) for p, _h, _s in got), length(self.LINE), places=6)
+        for (p, _h, _s), (q, _h2, _s2) in zip(got, got[1:]):
+            np.testing.assert_allclose(p[-1], q[0], atol=1e-9)
+
+
 class LanePlanTest(unittest.TestCase):
     def test_none_without_tags(self):
         self.assertIsNone(markings.lane_plan({}, True, 7.0, 2))

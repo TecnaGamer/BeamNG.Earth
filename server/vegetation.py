@@ -45,7 +45,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 35          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -63,7 +63,7 @@ VERSION = 35          #(the cached cells hold their groups: 14 for the regional 
                       # 33: a bus station's drive lanes cleared at the map's width, not by which station tile this
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
-                      # _leaf_typed)
+                      # _leaf_typed; 36: no tree on the asphalt between a small island's kerb and its roads, _mask_corners)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -2119,16 +2119,23 @@ def _mask_corners(road_cells, masks, chm, bounds, urban=None, widths=None, grow=
         return
     try:
         pads = roadcorners.pads(cells, urban, widths, lonlat_bounds=tuple(bounds), grow=grow)
+        noses = roadcorners.island_noses(cells, urban, widths, lonlat_bounds=tuple(bounds))
     except Exception as e:      # (the roads' masks alone; the cell not kept: the build's scope, Vegetation._load)
         log.debug("vegetation: road corners: %s: %s", type(e).__name__, e)
         revisit.fault(here=True)
         return
-    if not pads:
-        return
-    feats = mapgeom.build("roadcorners", np.array([str(i) for i in range(len(pads))]),
-                          [(mapgeom.POLYGON, [[np.c_[lo, la]]]) for la, lo in pads])
-    for m in masks:
-        _mask_polys(feats, m, chm, 0.0)
+
+    def polygons(rings):
+        return mapgeom.build("roadcorners", np.array([str(i) for i in range(len(rings))]),
+                             [(mapgeom.POLYGON, [[np.c_[lo, la]]]) for la, lo in rings])
+    for m in masks if pads else ():
+        _mask_polys(polygons(pads), m, chm, 0.0)
+    if noses:       # (between a small island's kerb and the roads round it: a palm stood there, Irvine, GitHub #2141)
+        loops, kerbs = np.zeros(masks[0].shape, bool), np.zeros(masks[0].shape, bool)
+        _mask_polys(polygons([loop for loop, _ in noses]), loops, chm, 0.0)
+        _mask_polys(polygons([kerb for _, kerb in noses]), kerbs, chm, 0.0)
+        for m in masks:
+            m |= loops & ~kerbs
 
 
 DECK_CLEAR_M = 2.0          # m past a bridge deck's edge (its sidewalks and parapets) no tree stands
@@ -2371,7 +2378,8 @@ def tile_items(frame, tx, ty, veg, cell_ready, elev, sea=None, as_json=False, ra
     if len(it) == 0:
         return _no_items(as_json, clat, clon)
     _, _, z = frame.geodetic_to_enu(it.lat, it.lon, zg)
-    z = _sink_rocks(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _seat_steep(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _sink_rocks(frame, it, e, n, z, elev)
     it, z = _fit_cliffs(frame, it, e, n, z, elev)
     return _tile_rows(it, e, n, z, _vine_tilt(frame, it, e, n, elev), as_json, clat, clon)
 
@@ -2411,7 +2419,8 @@ def geo_tile_items(gx, gy, veg, cell_ready, elev, sea=None, as_json=False, raw=N
     if len(it) == 0:
         return _no_items(as_json, clat, clon), 0.0
     _, _, z = frame.geodetic_to_enu(it.lat, it.lon, zg)
-    z = _sink_rocks(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _seat_steep(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _sink_rocks(frame, it, e, n, z, elev)
     it, z = _fit_cliffs(frame, it, e, n, z, elev)
     pivot = round(float(np.median(z)), 2)
     return _tile_rows(it, e, n, z, _vine_tilt(frame, it, e, n, elev), as_json, clat, clon), pivot
@@ -2480,6 +2489,35 @@ ROCK_SINK = 0.35            # a rock sinks this share of its height per unit of 
 ROCK_SINK_MAX = 0.6         # ... up to this share: on a steep slope its downhill side stood clear of the ground and
                             # its flat underside showed (Stelvio pass, the user's report 2026-10-17)
 SLOPE_STEP_M = 1.5
+
+
+SEAT_HALF_M = 1.0           # m: half a square the terrain is drawn in (heightmap: 2 m) ...
+SEAT_STEEP_M = 0.6          # ... whose corners differ by more than this (a slope over some 20 %): there a tree is seated
+SEATED_NOT = (G_ROCK, G_DESERT_ROCK, G_VINE, G_VINE_ROW, G_CLIFF)       # (each fitted to the ground by its own rule)
+
+
+def _seat_steep(frame, it, e, n, z, elev):
+    """z with the trees and bushes on steep ground no higher than the terrain's drawn squares can be under them
+    (earthfast vegseat.rs: at the top of a face they hung in the air). An older native module: z as it is."""
+    _ef = fast._ef
+    if not hasattr(_ef, "veg_seat"):
+        return z
+    k = np.flatnonzero(~np.isin(it.group, SEATED_NOT))
+    if not len(k):
+        return z
+
+    def heights(pts):
+        la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
+        return np.ascontiguousarray(frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2], np.float64)
+    ek, nk = np.ascontiguousarray(e[k], np.float64), np.ascontiguousarray(n[k], np.float64)
+    corners = heights(_ef.veg_seat_probes(ek, nk, SEAT_HALF_M, False))
+    s = _ef.veg_seat_steep(corners, SEAT_STEEP_M)
+    if not len(s):
+        return z
+    z = z.copy()
+    z[k] = _ef.veg_seat(np.ascontiguousarray(z[k], np.float64), s, corners,
+                        heights(_ef.veg_seat_probes(ek[s], nk[s], SEAT_HALF_M, True)))
+    return z
 
 
 def _sink_rocks(frame, it, e, n, z, elev):

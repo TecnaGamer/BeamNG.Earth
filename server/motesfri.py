@@ -329,12 +329,12 @@ def modules(ways, box, left_hand=False, mapped_rows=(), bands=None):
         if not _meets(xy, near):
             continue
         pts = _stations(xy, lambda s, length, t=p.offset, a=start, b=end: offset_along(s, length, t, a, b))
-        if bands and bands.intersects(pts, 1.0):
-            continue
         a, b = pts[:-1], pts[1:]
         mid = (a + b) / 2
         inside = (mid[:, 0] >= near[0]) & (mid[:, 0] <= near[2]) & (mid[:, 1] >= near[1]) & (mid[:, 1] <= near[3])
         ok = inside.copy()
+        if bands and inside.any():
+            ok[np.flatnonzero(inside)[bands.modules(mid[inside], 1.0)]] = False
         for w in others:
             if p.section and w.spec.cls in SECTION_KEEPS_SHUT:
                 continue

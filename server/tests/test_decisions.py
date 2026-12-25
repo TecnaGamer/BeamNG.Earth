@@ -731,10 +731,13 @@ class SliceRuleKeyTest(unittest.TestCase):
 
     VKEY_RULE2 = "f2527037db973eff93a4785778ba1603"      # (the frozen 1.11.4 doc + slice_rule 2; tq557, pinned once)
 
+    VKEY_LIVE = "b3ece4ae3bfd6462d43116aea7ea2e17"      # (the same with PLANS_FORMAT 117 and FACTS_FORMAT 36)
+
     def test_vkey_doc_live_default_env(self):
         """PLAN-v6 8 / 9: in a fresh interpreter with a default player's environment (build_decisions.player_env,
         nothing else set), the live vkey doc of 1.11.4's versions is the frozen 1.11.4 doc with only slice_rule 2
-        added, and its vkey is the pinned literal; the frozen doc without slice_rule still hashes to 981b95."""
+        added and the plans' and the facts' formats moved, and its vkey is the pinned literal; the frozen doc without
+        slice_rule still hashes to 981b95."""
         import subprocess
         from test_decslice import DOC_1114, VKEY_1114
         self.assertEqual(hashlib.sha256(decisions.canonical(DOC_1114)).hexdigest()[:32], VKEY_1114)
@@ -751,8 +754,13 @@ class SliceRuleKeyTest(unittest.TestCase):
                            capture_output=True, text=True, timeout=300)
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])
         doc, vk = json.loads(p.stdout.strip().splitlines()[-1])
-        self.assertEqual(doc, rule2, "the live doc moved from 1.11.4's by more than slice_rule (a moved golden: stop)")
-        self.assertEqual(vk, self.VKEY_RULE2)
+        # (FACTS_FORMAT 36, GitHub #1321: the regional gravel rule; PLANS_FORMAT 117: no dip under an abandoned
+        # railway's bridge; the archives made before them are not read)
+        self.assertEqual((rule2["plans"], rule2["facts"]), ("114.35", 35))
+        live = dict(rule2, plans="117.36", facts=36)
+        self.assertEqual(doc, live, "the live doc moved from 1.11.4's by more than slice_rule and the two formats "
+                                    "(a moved golden: stop)")
+        self.assertEqual(vk, self.VKEY_LIVE)
 
     def test_vkey_doc_requires_native_first(self):
         import types

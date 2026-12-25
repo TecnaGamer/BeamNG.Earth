@@ -16,6 +16,7 @@ EXTEND = 30.0       # extra metres along the highway, bounded by available shoul
 PAINT_CLEARANCE = .10
 JOIN = 1.0
 HEIGHT = .75
+OVERLAP_IN_M = .3     # m a line lies inside another carriageway's lanes before it is left out (edges side by side stay)
 _cache = roadlayoutcache.LayoutCache(max_entries=12, max_bytes=24 * 1024 * 1024)
 
 
@@ -544,6 +545,101 @@ def trim(fid, extras, layouts):
                 coloured = split
         out.extend((style, width, p) for style, p in coloured)
     return out
+
+
+def overlaps(rows, layouts, geometry, count=None):
+    """{row index: [(axis, half driving width per axis point, first)]}: the other one-way carriageways a deck's lines
+    lie in beside a ramp that plans() could not lay out as a taper. first: the other's lane lines win there. count: only the first count rows' (the rest: decks drawn
+    in another call)."""
+    import roads
+    highway = [i for i, (_, sp, p, _) in enumerate(rows) if sp.kind == 'paved' and sp.oneway and len(p) >= 2
+               and (sp.link or sp.cls in ('motorway', 'trunk'))]
+    count = len(rows) if count is None else count
+    if not any(rows[i][1].link for i in highway) or not any(i < count for i in highway):
+        return {}
+    areas, boxes = {}, {}
+    for i in highway:
+        fid, sp, pts, _ = rows[i]
+        axis, widths = geometry(fid, sp, pts)
+        half = np.broadcast_to(np.asarray(widths, np.float64) - (sp.width - roads.lane_layout(sp)[0]), len(axis)) / 2
+        areas[i] = (roads.offset_polyline(axis, roads.driving_offset(sp)) if roads.highway_shoulders(sp) else axis), half
+        boxes[i] = (pts[:, :2].min(0) - sp.width, pts[:, :2].max(0) + sp.width)
+    rank = lambda i: (rows[i][1].link, -rows[i][1].width, str(rows[i][0]))
+    out = {}
+    for i in highway:
+        if i >= count:
+            break
+        for j in highway:
+            if (rows[i][0] == rows[j][0] or not (rows[i][1].link or rows[j][1].link)
+                    or np.any(boxes[i][0] > boxes[j][1]) or np.any(boxes[j][0] > boxes[i][1])
+                    or related(rows[i][0], rows[j][0], layouts)):
+                continue
+            out.setdefault(i, []).append((*areas[j], rows[j][1].dir or 1, rank(j) < rank(i)))
+    return out
+
+
+def cut_overlaps(spec, extras, others):
+    """A deck's lines without the parts inside another carriageway's lanes at its level (overlaps): what is left of the
+    edge lines runs round the shared asphalt, and one deck's lane lines are drawn in it, not both on each other."""
+    if not others:
+        return extras
+    out = []
+    for look, width, line in extras:
+        kind = look.get('kind')
+        pieces = [line]
+        for axis, half, way, first in others if kind in ('centre', 'lane', 'edge') else ():
+            if kind != 'edge' and not first:
+                continue
+            stations = roadmarkings.arc(axis)
+
+            def metric(p):
+                s, near, tangent, _, distance = project(axis, p)
+                along = np.gradient(p[:, :2], axis=0) * (spec.dir or 1)
+                along /= np.maximum(dnp.norm(along, axis=1), 1e-9)[:, None]
+                clear = np.maximum.reduce([-s, s - stations[-1], distance - dnp.interp(s, stations, half) + OVERLAP_IN_M,
+                                           np.abs(near[:, 2] - p[:, 2]) - HEIGHT])
+                # (crossing or oncoming decks are no shared asphalt of a ramp's)
+                return np.where((tangent * along).sum(1) * way < .75, np.maximum(clear, STEP), clear)
+            pieces = [q for p in pieces for q in _outside(p, metric)]
+        out.extend((look, width, p) for p in pieces
+                   if p is line or roadmarkings.arc(p)[-1] >= _least(look))
+    return out
+
+
+def cut_surfaces(chunks, surfaces):
+    """A deck's lines without the parts in a lane surface another group of decks draws at its level (Revamped roads: a
+    ramp whose heights leave the motorway's further on is no part of its group, yet the motorway's surface draws the
+    lanes of both where they part). surfaces: [(cut polygons, those for edge blends, deck lines (k, 3), widths)]."""
+    import fast
+    import roads
+    import roadsurf3
+    for cut, wide, lines, widths in surfaces:
+        if not cut:
+            continue
+        box = np.concatenate(cut)
+        lo, hi = box.min(0), box.max(0)
+        lines = [np.ascontiguousarray(np.asarray(p, np.float64)[:, :3]) for p in lines]
+        out = []
+        for c in chunks:
+            p = None if c.get("deck") or c.get("n") is None else np.asarray(c["n"], np.float64)[:, :3]
+            if p is None or len(p) < 2 or np.any(p[:, :2].min(0) > hi) or np.any(p[:, :2].max(0) < lo):
+                out.append(c)
+                continue
+            q = roads.densify(p, STEP)
+            q = q[[roadsurf3._inside_any(x, cut) for x in q[:, :2]]]
+            if not len(q) or np.median(np.abs(
+                    np.asarray(fast._ef.deck_surface_z(np.ascontiguousarray(q[:, :2]), lines, widths)) - q[:, 2])) > HEIGHT:
+                out.append(c)
+                continue
+            out.extend(dict(d, fixed=c.get("fixed")) for d in roadsurf3.cut_chunks(
+                [dict(c, fixed=False)], cut, wide, roadsurf3._is_edge))
+        chunks = out
+    return chunks
+
+
+def _least(look):
+    import roads
+    return roads.DASH_MIN_M if look.get('dash') else roads.MIN_PIECE_M
 
 
 def related(fid, other, layouts):

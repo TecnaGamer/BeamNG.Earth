@@ -15,7 +15,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// areas (RoadsysAreas): OSM's mapped road areas round the read (the products' audit; fit: BNE_ROADSYS_AREAS=on, the
 /// carriageway edges' soft targets, native/roadsys areas.rs).
 #[pyclass(frozen)]
-pub struct RoadsysSegments { place: Place, dropped: (usize, usize, usize), fit: bool }
+pub struct RoadsysSegments {
+    place: Place, dropped: (usize, usize, usize), fit: bool,
+    /// the network its read lists are walked on (roadsys_reads), made by the first of them with the cut it was made for
+    read_net: std::sync::OnceLock<((u64, u64), roadsys::product::ReadNet)>,
+}
 
 /// OSM's mapped road areas in a frame (server/osmareas.py: the tiles of a read's cells decoded by oah_decode, their
 /// points in the frame): keys (2 x the OSM id, + 1 for a relation), values, layers, flags, the rings (each ring's
@@ -55,6 +59,31 @@ impl RoadsysAreas {
     }
 
     fn count(&self) -> usize { self.areas.len() }
+
+    /// SHA-256 of all it holds: equal for the same areas read again (the key of the segments kept with them,
+    /// server/roadsys.py _deck_segments).
+    fn digest<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(self.build.to_le_bytes());
+        h.update((self.areas.len() as u64).to_le_bytes());
+        for a in &self.areas {
+            h.update(a.key.to_le_bytes());
+            h.update((a.value.len() as u64).to_le_bytes());
+            h.update(a.value.as_bytes());
+            h.update(a.layer.to_le_bytes());
+            h.update([a.flags]);
+            h.update((a.links.len() as u64).to_le_bytes());
+            for l in &a.links { h.update(l.to_le_bytes()); }
+            h.update((a.rings.len() as u64).to_le_bytes());
+            for (role, r) in &a.rings {
+                h.update([*role as u8]);
+                h.update((r.len() as u64).to_le_bytes());
+                for p in r { h.update(p[0].to_bits().to_le_bytes()); h.update(p[1].to_bits().to_le_bytes()); }
+            }
+        }
+        PyBytes::new(py, &h.finalize())
+    }
 }
 
 /// "<road>~lanes<a>-<b>" -> (road, a, b).
@@ -208,7 +237,7 @@ impl RoadsysSegments {
             .map(|(p, c)| (p.into_iter().map(|q| [q.0, q.1]).collect(), c)).collect();
         let place = Place { name: String::new(), country: segs.first().map(|s| s.code.clone()).unwrap_or_default(), style: st, segs,
                             xsec: xsec.is_some(), areas, area_build, rails, ..Default::default() };
-        Ok(RoadsysSegments { place, dropped: (copies, parents, sections), fit })
+        Ok(RoadsysSegments { place, dropped: (copies, parents, sections), fit, read_net: std::sync::OnceLock::new() })
     }
 
     /// (segments kept, copies dropped, whole roads dropped for their sections, sections dropped for their road)
@@ -239,10 +268,16 @@ fn opts_of(segs: &RoadsysSegments, cut: (f64, f64)) -> roadsys::net::Opts { road
 pub fn roadsys_reads(py: Python<'_>, segs: PyRef<'_, RoadsysSegments>, bbox: [f64; 4], cut: (f64, f64), field: bool,
                      features: Option<Vec<String>>)
                      -> (Vec<[f64; 4]>, Vec<String>, [usize; 4], f64) {
-    let place = &segs.place;
-    let o = opts_of(&segs, cut);
+    let segs = &*segs;
+    let o = opts_of(segs, cut);
     let features = features.map(|v| v.into_iter().collect::<BTreeSet<_>>());
-    let r = py.detach(|| roadsys::product::reads_for_features(place, bbox, o, field, features.as_ref()));
+    let r = py.detach(|| {
+        // (one network for every read of these segments: only the walk from the box and the features is each read's own)
+        let bits = (cut.0.to_bits(), cut.1.to_bits());
+        let (made, net) = segs.read_net.get_or_init(|| (bits, roadsys::product::ReadNet::new(&segs.place, o)));
+        if *made == bits { net.reads(bbox, field, features.as_ref()) }
+        else { roadsys::product::reads_for_features(&segs.place, bbox, o, field, features.as_ref()) }
+    });
     (r.boxes, r.fids, r.counts, r.cpu)
 }
 

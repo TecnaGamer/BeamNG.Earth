@@ -140,6 +140,30 @@ class LotTest(unittest.TestCase):
         self.assertLess(len(spots), len(parking.lot_spots([self.LOT], (0, 0, 256, 256), z)))
 
 
+@unittest.skipUnless(hasattr(parking.dmath._ef, "parked_in_way"), "a kernel from before the check")
+class WayTest(unittest.TestCase):
+    def test_a_service_road_through_a_lot_stays_free(self):
+        lot = np.array([[0.0, 0.0], [80.0, 0.0], [80.0, 41.0], [0.0, 41.0]])
+        rows = parking.lot_spots([lot], (-10, -10, 100, 100), lambda x, y: np.full(len(x), 5.0))
+        road = lambda x, z=5.0, cls="service": [(*street("r", cls, 4.0)[:2],
+                                                 np.array([[x, -20.0, z], [x, 60.0, z]]), 0.0)]
+        got = parking.clear_ways(rows, road(40.0))
+        self.assertLess(len(got), len(rows))
+        self.assertTrue(all(abs(r[0] - 40.0) >= 1.3 + 0.95 for r in got), "a 2.6 m path along the road")
+        self.assertTrue(all(abs(r[0] - 40.0) < 1.3 + 2.6 for r in rows if r not in got), "the cars beside it stay")
+        self.assertEqual(parking.clear_ways(rows, road(40.0, 9.0)), rows, "a road over the lot")
+        self.assertEqual(parking.clear_ways(rows, road(40.0, cls="footway")), rows, "a footpath")
+
+    def test_the_kerbside_cars_stay_where_the_street_has_room_for_them(self):
+        """At the curb of the narrowest street with parking a car leaves the way free; where the pavement narrows and the
+        sidewalk brings it to the middle, it goes."""
+        line = [(*street("r", "residential", parking.MIN_WIDTH_M)[:2], np.array([[-20.0, 0.0, 5.0], [20.0, 0.0, 5.0]]), 0.0)]
+        at = parking.MIN_WIDTH_M / 2 - parking.CURB_OFF_M
+        curb = [[0.0, side * at, 5.0, 0.0] for side in (1, -1)]
+        middle = [[8.0, 0.6, 5.0, 0.0], [8.0, 1.9, 5.0, 0.0]]
+        self.assertEqual(parking.clear_ways(curb + middle, line), curb)
+
+
 class AisleTest(unittest.TestCase):
     def test_stalls_both_sides_nose_out(self):
         aisle = ("a", roads.Spec(6.0, "paved", True, "service", False), np.array([(0.0, 50.0, 0.0), (80.0, 50.0, 0.0)]), 0.0)

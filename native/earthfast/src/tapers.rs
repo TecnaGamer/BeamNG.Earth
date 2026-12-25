@@ -260,7 +260,8 @@ pub fn taper_widths_along<'py>(py: Python<'py>, width: f64, rows: PyReadonlyArra
     }
     let np = plon.len();
     let (out, hit) = py.detach(|| {
-        let mut out = vec![width; np];
+        // (of tapers that overlap the one that changes the width most each way, not their sum: a short bridge's two ends)
+        let (mut less, mut more) = (vec![0.0f64; np], vec![0.0f64; np]);
         let mut hit = false;
         for r in 0..t {
             let (target, span, sj, tlat) = (rows[[r, 0]], rows[[r, 1]], rows[[r, 2]], rows[[r, 3]]);
@@ -299,11 +300,13 @@ pub fn taper_widths_along<'py>(py: Python<'py>, width: f64, rows: PyReadonlyArra
                 let d = (st - sj).abs();
                 if d < span {
                     hit = true;
-                    out[q] += (target - width) * (1.0 - smootherstep(d / span));
+                    let change = (target - width) * (1.0 - smootherstep(d / span));
+                    less[q] = less[q].min(change);
+                    more[q] = more[q].max(change);
                 }
             }
         }
-        (out, hit)
+        (less.iter().zip(&more).map(|(l, m)| width + l + m).collect::<Vec<_>>(), hit)
     });
     Ok((out.into_pyarray(py), hit))
 }

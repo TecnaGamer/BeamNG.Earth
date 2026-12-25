@@ -489,6 +489,26 @@ class RailwayTest(unittest.TestCase):
         hw = roads.road_specs(f)[1].width / 2
         self.assertFalse(((x > 120 - hw) & (x < 120 + hw)).any(), "nothing drawn on the road")
 
+    def test_an_abandoned_line_has_no_track_and_a_disused_one_does(self):
+        """The user, 2026-12-22 (GitHub #837, #1652, #498): an abandoned line's rails are gone. No track, no bridge deck, no
+        gap in the sidewalks; the road plans' parts keep it (no plan moves); BNE_ABANDONED_RAILS=on draws it."""
+        f = features([[(0.0, 60.0), (250.0, 60.0)], [(0.0, 120.0), (250.0, 120.0)]], ["standard_gauge"] * 2,
+                     subtypes=["rail"] * 2, flags=[(0, "is_abandoned"), (0, "is_bridge", 0.4, 0.6), (1, "is_disused")])
+
+        def ys(on):
+            with mock.patch.object(railways, "ABANDONED_ON", on):
+                mesh, decks = railways.tile_mesh(FRAME, 0, 0, [f], flat, return_decks=True)
+                cuts = railways.walk_cut_lines(FRAME, [f], roads.tile_bbox(0, 0))
+            y = mesh[0][np.unique(mesh[1])][:, 1]
+            return [bool((abs(y - at) < 5.0).any()) for at in (60.0, 120.0)], len(decks), len(cuts)
+        self.assertEqual(ys(False), ([False, True], 0, 1))
+        on = ys(True)
+        self.assertEqual(on[0], [True, True])
+        self.assertEqual(on[1], 1)
+        self.assertGreater(on[2], 1)
+        self.assertEqual({fid for fid, *_ in railways.parts(FRAME, [f], roads.tile_bbox(0, 0))}, {"id000", "id001"})
+
+    @mock.patch.object(railways, "ABANDONED_ON", True)
     def test_abandoned_lines_are_drawn_but_not_graded(self):
         """GitHub #706 / #837: an abandoned line's bed graded to a 2 % line cut walls into mountainsides. It gets no
         grading plan (the ground stays as it is) but is still drawn, worn, on the ground; a disused one is graded."""
@@ -631,6 +651,26 @@ class RailwayTest(unittest.TestCase):
             self.assertEqual(z, 10.0)
         left = railways.crossing_props(FRAME, 0, 0, [f], lambda xy: np.full(len(xy), 10.0), left_hand=True)
         self.assertTrue(all(r[0].endswith("_l") for r in left if r[0].startswith("rrgate")))
+
+    def test_a_double_track_is_one_crossing_beside_the_drawn_road(self):
+        """GitHub #667, #1428: one device per approach before the outer tracks, off the road at its drawn (town) width."""
+        f = features([[(0.0, 100.0), (250.0, 100.0)], [(0.0, 104.5), (250.0, 104.5)], [(120.0, 0.0), (120.0, 250.0)]],
+                     ["standard_gauge", "standard_gauge", "secondary"], subtypes=["rail", "rail", "road"])
+        flat = lambda xy: np.zeros(len(xy))       # noqa: E731
+        town = lambda la, lo: np.ones(len(la), bool)    # noqa: E731
+        for urban in (None, town):
+            width = roads.road_specs(f, urban)[2].width
+            rows = railways.crossing_props(FRAME, 0, 0, [f], flat, urban=urban)
+            self.assertEqual(len(rows), 2, rows)
+            for r in rows:
+                self.assertFalse(97.0 < r[2] < 107.5, "never between the tracks")
+                self.assertGreater(abs(r[1] - 120.0), width / 2 + 1.0, "beside the carriageway")
+
+    def test_a_motorway_has_no_level_crossing(self):
+        """GitHub #1777: Interstate 94 over a line with no bridge in the map had gates across it."""
+        f = features([[(0.0, 100.0), (250.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]], ["standard_gauge", "motorway"],
+                     subtypes=["rail", "road"])
+        self.assertEqual(railways.crossing_props(FRAME, 0, 0, [f], lambda xy: np.zeros(len(xy))), [])
 
     def test_light_rail_crossings_only_with_data(self):
         f = features([[(0.0, 100.0), (250.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]], ["light_rail", "secondary"],

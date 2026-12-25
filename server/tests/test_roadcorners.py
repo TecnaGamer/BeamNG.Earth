@@ -212,6 +212,26 @@ class PavementCornerTest(unittest.TestCase):
         self.assertTrue(road[53, 75], "... and on the corner's")
         self.assertFalse(road[44, 84], "(10, 10) stays free")
 
+    def test_no_trees_beside_a_small_islands_kerb(self):
+        """A one-way loop's island (Irvine, 33.72056,-117.77967): its pointed noses past the rounded kerb are asphalt, a
+        palm stood on one."""
+        f = features([[(-24, 0), (0, -9), (24, 0)], [(24, 0), (0, 9), (-24, 0)]], ["tertiary"] * 2)
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+        lon, lat = FRAME.lon0, FRAME.lat0
+        around = (lon - 0.001, lat - 0.001, lon + 0.001, lat + 0.001)
+        noses = roadcorners.island_noses([f], lonlat_bounds=around)
+        self.assertEqual(len(noses), 1)
+        kerb = np.column_stack(FRAME.geodetic_to_enu(noses[0][1][0], noses[0][1][1], np.zeros(len(noses[0][1][0])))[:2])
+        mx, my = vegetation._to3857(lon, lat)
+        scale = 1 / np.cos(np.radians(lat))
+        chm = SimpleNamespace(x0=mx - 32 * scale, y0=my + 32 * scale, dx=0.5 * scale, dy=0.5 * scale)
+        mask = np.zeros((128, 128), bool)
+        vegetation._mask_corners([f], (mask,), chm, around)
+        at = int(np.ceil((32.0 + kerb[:, 0].max() + 1.0) / 0.5))
+        self.assertTrue(mask[64, at], "past the kerb's nose, inside the loop")
+        self.assertFalse(mask[64, 64], "the island itself stays free")
+        self.assertFalse(mask[10, 64], "outside the loop too")
+
 
 class PassageTest(unittest.TestCase):
     """A bus station's drive lanes are the map's roads in the corners and specs, for the road tiles and the trees alike

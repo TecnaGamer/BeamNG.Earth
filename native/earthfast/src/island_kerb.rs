@@ -64,17 +64,10 @@ impl Boundary<'_> {
             .fold(f64::INFINITY, f64::min)
     }
 
-    pub fn band(
-        &self,
-        mut centre: Point,
-        rays: usize,
-        step: f64,
-        limit: f64,
-        width: f64,
-    ) -> Vec<Point> {
+    /// The spot with the most room to the bounding carriageways, and that room.
+    fn roomiest(&self, mut centre: Point) -> (Point, f64) {
         // Maximise the shortest distance to a bounding carriageway, with a fixed
         // traversal order for ties. Start in the clear component found by islands.find.
-        let seed = centre;
         let mut room = self.clearance(centre);
         for delta in [2., 1., 0.5, 0.25, 0.125, 0.0625] {
             for _ in 0..75 {
@@ -101,32 +94,78 @@ impl Boundary<'_> {
                 }
             }
         }
+        (centre, room)
+    }
+
+    pub fn band(
+        &self,
+        seed: Point,
+        rays: usize,
+        step: f64,
+        limit: f64,
+        width: f64,
+    ) -> Vec<Point> {
+        let (centre, room) = self.roomiest(seed);
         let reach = limit + (seed[0] - centre[0]).dhypot(seed[1] - centre[1]);
-        if room > width {
-            let half: Vec<_> = self.half.iter().map(|h| h + width).collect();
-            let inner = smooth(
-                &Boundary {
-                    half: &half,
-                    ..*self
+        self.inset(centre, room, rays, step, reach, width)
+            // A sliver may hold a kerb but have no usable inner loop.
+            .unwrap_or_else(|| smooth(&self.rays(centre, rays, step, reach, true)))
+    }
+
+    /// As band, for an island too narrow for a band of `width` too: its band is as wide as the
+    /// island has room for, `narrowest` at least. With the width used, or None for less room.
+    pub fn band_fit(
+        &self,
+        seed: Point,
+        rays: usize,
+        step: f64,
+        limit: f64,
+        width: f64,
+        narrowest: f64,
+    ) -> Option<(Vec<Point>, f64)> {
+        let (centre, room) = self.roomiest(seed);
+        let reach = limit + (seed[0] - centre[0]).dhypot(seed[1] - centre[1]);
+        // (a fifth of the room left inside the band: its inner edge keeps a loop)
+        for w in [width, width.min(room * 0.8)] {
+            if w >= narrowest {
+                if let Some(ring) = self.inset(centre, room, rays, step, reach, w) {
+                    return Some((ring, w));
                 }
-                .rays(centre, rays, step, reach, true),
-            );
-            let area2: f64 = inner
-                .iter()
-                .zip(inner.iter().cycle().skip(1))
-                .map(|(a, b)| {
-                    (a[0] - centre[0]) * (b[1] - centre[1])
-                        - (a[1] - centre[1]) * (b[0] - centre[0])
-                })
-                .sum();
-            // A wide enough kerb can surround a very small core. The minimum
-            // island area applies to the finished outline, not to this inset.
-            if area2 > 1e-6 {
-                return outer_boundary(round_outside(&inner, width), centre);
             }
         }
-        // A sliver may hold a kerb but have no usable inner loop.
-        smooth(&self.rays(centre, rays, step, reach, true))
+        None
+    }
+
+    fn inset(
+        &self,
+        centre: Point,
+        room: f64,
+        rays: usize,
+        step: f64,
+        reach: f64,
+        width: f64,
+    ) -> Option<Vec<Point>> {
+        if room <= width {
+            return None;
+        }
+        let half: Vec<_> = self.half.iter().map(|h| h + width).collect();
+        let inner = smooth(
+            &Boundary {
+                half: &half,
+                ..*self
+            }
+            .rays(centre, rays, step, reach, true),
+        );
+        let area2: f64 = inner
+            .iter()
+            .zip(inner.iter().cycle().skip(1))
+            .map(|(a, b)| {
+                (a[0] - centre[0]) * (b[1] - centre[1]) - (a[1] - centre[1]) * (b[0] - centre[0])
+            })
+            .sum();
+        // A wide enough kerb can surround a very small core. The minimum
+        // island area applies to the finished outline, not to this inset.
+        (area2 > 1e-6).then(|| outer_boundary(round_outside(&inner, width), centre))
     }
 }
 
@@ -282,4 +321,43 @@ pub(super) fn duplicate_bands(rings: &[Vec<Point>], tolerance: f64) -> Vec<usize
         }
     }
     duplicates
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A strip of clear ground `wide` m across and 20 m long, streets with 2 m half width on its sides.
+    fn strip(wide: f64) -> ([f64; 4], [f64; 4], [[f64; 4]; 2]) {
+        let y = wide / 2. + 2.;
+        (
+            [-10., 10., 10., -10.],
+            [-y, -y, y, y],
+            [[-10., -y, 10., -y], [10., y, -10., y]],
+        )
+    }
+
+    fn fit(wide: f64) -> Option<(Vec<Point>, f64)> {
+        let (x, y, segments) = strip(wide);
+        let b = Boundary { x: &x, y: &y, segments: &segments, half: &[2., 2.] };
+        b.band_fit([0.5, 0.], 72, 0.2, 12., 1.45, 0.65)
+    }
+
+    #[test]
+    fn a_wide_island_keeps_the_full_band() {
+        let (x, y, segments) = strip(6.);
+        let b = Boundary { x: &x, y: &y, segments: &segments, half: &[2., 2.] };
+        let (ring, width) = fit(6.).unwrap();
+        assert_eq!(width, 1.45);
+        assert_eq!(ring, b.band([0.5, 0.], 72, 0.2, 12., 1.45));
+    }
+
+    #[test]
+    fn a_narrow_island_gets_a_narrower_band() {
+        let (ring, width) = fit(2.).unwrap();
+        assert!((0.65..=0.81).contains(&width), "{width}");
+        // (its outline stays off both streets)
+        assert!(ring.iter().all(|p| p[1].abs() < 1.02));
+        assert!(fit(1.2).is_none());
+    }
 }

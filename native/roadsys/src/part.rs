@@ -84,23 +84,26 @@ fn arm_edges(st: &Stroke, start: bool, dmax: f64, off: &mut Vec<f64>) -> (Vec<P2
 
 /// First intersection of polylines a and b: (arc on a, arc on b, point).
 fn poly_x(a: &[P2], b: &[P2]) -> Option<(f64, f64, P2)> {
-    let mut sa = 0.0;
     for i in 0..a.len().saturating_sub(1) {
-        let la = norm(sub(a[i + 1], a[i]));
-        let mut sb = 0.0;
         let mut best: Option<(f64, f64, P2)> = None;
+        // (the arcs only where they meet: most arms' edges never do, and a zone tries every pair of their pieces)
         for j in 0..b.len().saturating_sub(1) {
-            let lb = norm(sub(b[j + 1], b[j]));
             if let Some((u, v)) = seg_x(a[i], a[i + 1], b[j], b[j + 1]) {
-                let c = (sa + u * la, sb + v * lb, lerp(a[i], a[i + 1], u));
+                let c = (arc_to(a, i) + u * norm(sub(a[i + 1], a[i])), arc_to(b, j) + v * norm(sub(b[j + 1], b[j])),
+                         lerp(a[i], a[i + 1], u));
                 if best.map(|x| c.0 < x.0).unwrap_or(true) { best = Some(c); }
             }
-            sb += lb;
         }
         if best.is_some() { return best; }
-        sa += la;
     }
     None
+}
+
+/// The arc length of a polyline up to its point i.
+fn arc_to(p: &[P2], i: usize) -> f64 {
+    let mut s = 0.0;
+    for k in 0..i { s += norm(sub(p[k + 1], p[k])); }
+    s
 }
 
 /// Shoulders that face a parallel carriageway (a twin, a ramp, a frontage road) are capped by the measured gap
@@ -109,15 +112,28 @@ fn poly_x(a: &[P2], b: &[P2]) -> Option<(f64, f64, P2)> {
 fn caps(net: &mut Net, stats: &mut PartStats) {
     const CELL: f64 = 32.0;
     const DMAX: f64 = 40.0;
-    let mut grid: std::collections::BTreeMap<(i64, i64), Vec<(usize, usize)>> = std::collections::BTreeMap::new();
-    for (si, st) in net.strokes.iter().enumerate() {
-        for k in 0..st.line.p.len().saturating_sub(1) {
-            let (a, b) = (st.line.p[k], st.line.p[k + 1]);
-            let (x0, x1) = ((a[0].min(b[0]) / CELL).floor() as i64, (a[0].max(b[0]) / CELL).floor() as i64);
-            let (y0, y1) = ((a[1].min(b[1]) / CELL).floor() as i64, (a[1].max(b[1]) / CELL).floor() as i64);
-            for gx in x0..=x1 { for gy in y0..=y1 { grid.entry((gx, gy)).or_default().push((si, k)); } }
+    // the lines' segments in their order (what a station asks of each, worked out once), and the grid cells they lie in
+    struct Seg { sj: usize, kj: usize, q0: P2, q1: P2, ab: P2, l2: f64, tb: P2 }
+    let mut segs: Vec<Seg> = Vec::new();
+    let mut grid: std::collections::BTreeMap<(i64, i64), Vec<u32>> = std::collections::BTreeMap::new();
+    for (sj, st) in net.strokes.iter().enumerate() {
+        if st.absorbed { continue; }
+        for kj in 0..st.line.p.len().saturating_sub(1) {
+            let (q0, q1) = (st.line.p[kj], st.line.p[kj + 1]);
+            let ab = sub(q1, q0);
+            let l2 = dot(ab, ab);
+            if l2 <= 1e-9 { continue; }
+            let (x0, x1) = ((q0[0].min(q1[0]) / CELL).floor() as i64, (q0[0].max(q1[0]) / CELL).floor() as i64);
+            let (y0, y1) = ((q0[1].min(q1[1]) / CELL).floor() as i64, (q0[1].max(q1[1]) / CELL).floor() as i64);
+            for gx in x0..=x1 { for gy in y0..=y1 { grid.entry((gx, gy)).or_default().push(segs.len() as u32); } }
+            segs.push(Seg { sj, kj, q0, q1, ab, l2, tb: scale(ab, 1.0 / l2.sqrt()) });
         }
     }
+    // the segments round the cell last asked of, each once, in the order the nine cells list them (the first of two as
+    // near is taken); seen: the ask a segment was last listed for
+    let mut near: Vec<u32> = Vec::new();
+    let mut seen: Vec<u32> = vec![0; segs.len()];
+    let mut ask = 0u32;
     let lane_ext = |st: &Stroke, off: &[f64], left: bool| -> f64 {
         let n = st.slots.len();
         if left { let k = (0..n).find(|&k| st.slots[k].kind != K_SHOULDER).unwrap_or(0); off[k] }
@@ -138,6 +154,7 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
         let mut capr: Vec<(f64, f64)> = Vec::new();
         let mut scl: Vec<(f64, f64)> = Vec::new();
         let (mut any_l, mut any_r, mut any_s) = (false, false, false);
+        let mut at_cell: Option<(i64, i64)> = None;
         for k in 0..=n {
             let s = len * k as f64 / n as f64;
             let (p, t) = a.line.at(s);
@@ -147,30 +164,33 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
             // nearest lateral parallel neighbour on each side: (d, stroke, its station)
             let mut best: [Option<(f64, usize, f64)>; 2] = [None, None];
             let (gx, gy) = ((p[0] / CELL).floor() as i64, (p[1] / CELL).floor() as i64);
-            for dx in -1..=1 { for dy in -1..=1 {
-                let Some(list) = grid.get(&(gx + dx, gy + dy)) else { continue };
-                for &(sj, kj) in list {
-                    if sj == si { continue; }
-                    let b = &net.strokes[sj];
-                    if b.absorbed { continue; }
-                    let (q0, q1) = (b.line.p[kj], b.line.p[kj + 1]);
-                    let ab = sub(q1, q0);
-                    let l2 = dot(ab, ab);
-                    if l2 <= 1e-9 { continue; }
-                    let u = clampf(dot(sub(p, q0), ab) / l2, 0.0, 1.0);
-                    let q = lerp(q0, q1, u);
-                    let v = sub(q, p);
-                    let dd = norm(v);
-                    if dd < 0.5 || dd > DMAX { continue; }
-                    if absf(dot(v, t)) > 0.35 * dd { continue; }
-                    let tb = scale(ab, 1.0 / l2.sqrt());
-                    if absf(dot(tb, t)) < 0.85 { continue; }
-                    let sb = b.line.s[kj] + (b.line.s[kj + 1] - b.line.s[kj]) * u;
-                    if b.support_at(sb).kind != sup_a && stacked.contains(&(si.min(sj), si.max(sj))) { continue; }
-                    let side = if dot(v, nrm) > 0.0 { 0 } else { 1 };
-                    if best[side].map(|x| dd < x.0).unwrap_or(true) { best[side] = Some((dd, sj, sb)); }
-                }
-            }}
+            if at_cell != Some((gx, gy)) {
+                at_cell = Some((gx, gy));
+                ask += 1;
+                near.clear();
+                for dx in -1..=1 { for dy in -1..=1 {
+                    let Some(list) = grid.get(&(gx + dx, gy + dy)) else { continue };
+                    for &k in list {
+                        if segs[k as usize].sj != si && seen[k as usize] != ask { seen[k as usize] = ask; near.push(k); }
+                    }
+                }}
+            }
+            for &g in &near {
+                let g = &segs[g as usize];
+                if absf(dot(g.tb, t)) < 0.85 { continue; }
+                let u = clampf(dot(sub(p, g.q0), g.ab) / g.l2, 0.0, 1.0);
+                let q = lerp(g.q0, g.q1, u);
+                let v = sub(q, p);
+                let dd = norm(v);
+                if dd < 0.5 || dd > DMAX { continue; }
+                if absf(dot(v, t)) > 0.35 * dd { continue; }
+                let (sj, b) = (g.sj, &net.strokes[g.sj]);
+                let sb = b.line.s[g.kj] + (b.line.s[g.kj + 1] - b.line.s[g.kj]) * u;
+                let side = if dot(v, nrm) > 0.0 { 0 } else { 1 };
+                if best[side].map(|x| dd >= x.0).unwrap_or(false) { continue; }
+                if b.support_at(sb).kind != sup_a && stacked.contains(&(si.min(sj), si.max(sj))) { continue; }
+                best[side] = Some((dd, sj, sb));
+            }
             let mut fac: f64 = 1.0;
             for side in 0..2 {
                 let left = side == 0;
@@ -328,6 +348,8 @@ pub fn layout(net: &mut Net) -> Layout {
     let mut result_nodes: Vec<Vec<usize>> = Vec::new();
     let mut result_centre: Vec<P2> = Vec::new();
     let mut cluster_of = vec![usize::MAX; nn];
+    // each arm's edges (stroke, at its start), made once: a function of its stroke, which no pass changes
+    let mut edge_of: Vec<[Option<std::rc::Rc<(Vec<P2>, Vec<P2>)>>; 2]> = vec![[None, None]; ns];
     for pass in 0..3 {
         // clusters as they stand
         let mut groups: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
@@ -368,7 +390,9 @@ pub fn layout(net: &mut Net) -> Layout {
             if fell_back { stats.arm_order_fallback += 1; }
             arms = walked;
             let m = arms.len();
-            let edges: Vec<(Vec<P2>, Vec<P2>)> = arms.iter().map(|&(_, si, a)| arm_edges(&net.strokes[si], a, 60.0, &mut off)).collect();
+            let edges: Vec<std::rc::Rc<(Vec<P2>, Vec<P2>)>> = arms.iter().map(|&(_, si, a)| {
+                edge_of[si][a as usize].get_or_insert_with(|| std::rc::Rc::new(arm_edges(&net.strokes[si], a, 60.0, &mut off))).clone()
+            }).collect();
             let mut xs: Vec<Option<P2>> = vec![None; m];
             let mut want = vec![1.0f64; m];
             if m >= 2 {

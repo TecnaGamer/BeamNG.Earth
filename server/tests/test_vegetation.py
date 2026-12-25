@@ -477,6 +477,32 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@unittest.skipUnless(hasattr(veg.fast._ef, "veg_seat"), "needs a kernel with vegseat.rs")
+class SeatSteepTest(unittest.TestCase):
+    def seated(self, group, ground):
+        f = geodesy.EnuFrame(LAT, LON)
+        e, n = np.array([10.0, 20.0, 30.0]), np.zeros(3)
+        la, lo, _ = f.enu_to_geodetic(e, n, np.zeros(3))
+        it = veg.Items(lo, la, np.full(3, 8.0), np.ones(3), np.zeros(3, np.uint8), np.full(3, group, np.uint8),
+                       np.zeros(3), np.zeros(3), np.ones(3))
+
+        def elev(lat, lon):
+            x, _, _ = f.geodetic_to_enu(np.asarray(lat), np.asarray(lon), np.zeros(np.size(lat)))
+            return ground(np.asarray(x, np.float64))
+        return veg._seat_steep(f, it, e, n, ground(e), elev) - ground(e)
+
+    def test_a_tree_at_the_top_of_a_face_stands_on_the_drawn_ground(self):
+        """A 6 m face half a metre past the second tree: the terrain's 2 m squares cut its corner, the tree hung over
+        them. Trees on level ground or an even slope and rocks keep their height."""
+        def face(x):
+            return np.where(x > 20.5, 4.0, 10.0)
+        dz = self.seated(veg.G_CONIFER, face)
+        self.assertAlmostEqual(dz[1], -3.0, delta=0.02)
+        self.assertTrue(np.allclose(dz[[0, 2]], 0.0))
+        self.assertTrue(np.allclose(self.seated(veg.G_ROCK, face), 0.0))
+        self.assertTrue(np.allclose(self.seated(veg.G_CONIFER, lambda x: 0.8 * x), 0.0, atol=0.02))
+
+
 class RockSinkTest(unittest.TestCase):
     def test_rocks_sink_into_slopes_trees_do_not(self):
         # a 45-degree hillside rising to the east (z = e): a 2 m rock sinks ROCK_SINK of its height, a tree stays
@@ -712,9 +738,12 @@ class CellKeyTest(unittest.TestCase):
         import json
         from unittest import mock
         import revisit
+        import roads
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BNE_", "BNGE_"))}
         with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()):
+                mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()), \
+                mock.patch.object(veg, "VERSION", 35), \
+                mock.patch.object(roads, "FACTS_FORMAT", 35):      # (the baseline's tree cells and road facts)
             revisit._switches.clear()
             v = veg.Vegetation(self.md(), self.tmp.name)
             text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)

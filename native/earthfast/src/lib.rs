@@ -158,6 +158,7 @@ mod mdhtml;
 mod reportpack;
 mod farrestore;
 mod roadlanes;
+mod laneclear;
 mod propassembly;
 mod waytags;
 mod pmtiles;
@@ -201,12 +202,16 @@ mod railindex;
 mod railnode;
 mod stationzone;
 mod seawater;
+mod shellbottom;
 mod subpoly;
+mod parkclear;
+mod vegseat;
 mod railunder;
 mod railcrossings;
 mod railspans;
 mod osmml;
 mod railxing;
+mod crossingkits;
 mod roadnet;
 mod structures;
 mod osmtagshards;
@@ -349,6 +354,31 @@ fn island_band_ring<'py>(py: Python<'py>, poly: PyReadonlyArray2<'py, f64>, segs
     Ok(numpy::ndarray::Array2::from_shape_vec((out.len(), 2), out.into_iter().flatten().collect()).unwrap().into_pyarray(py))
 }
 
+/// As island_band_ring, with a narrower band where the island has no room for one of radius: (ring, the band's width) or
+/// None for less than narrowest.
+#[pyfunction]
+fn island_band_fit<'py>(py: Python<'py>, poly: PyReadonlyArray2<'py, f64>, segs: PyReadonlyArray2<'py, f64>,
+                        hw: PyReadonlyArray1<'py, f64>, cx: f64, cy: f64, rays: usize, step: f64,
+                        rmax: f64, radius: f64, narrowest: f64)
+                        -> PyResult<Option<(Bound<'py, PyArray2<f64>>, f64)>> {
+    let p = poly.as_array();
+    if p.ncols() != 2 || p.nrows() < 3 || segs.as_array().ncols() != 4
+        || segs.as_array().nrows() != hw.as_array().len() || hw.as_array().is_empty() || rays < 3
+        || !(step.is_finite() && step > 0.0 && rmax.is_finite() && rmax > 0.0
+             && radius.is_finite() && narrowest > 0.0 && radius >= narrowest) {
+        return Err(pyo3::exceptions::PyValueError::new_err("invalid island polygon, carriageways or band dimensions"));
+    }
+    let (x, y) = (p.column(0).to_vec(), p.column(1).to_vec());
+    let s = to_segs(&segs);
+    let h = hw.as_array().to_vec();
+    let out = py.detach(|| island_kerb::Boundary { x: &x, y: &y, segments: &s, half: &h }
+                        .band_fit([cx, cy], rays, step, rmax, radius, narrowest));
+    Ok(out.map(|(ring, width)| {
+        let ring = numpy::ndarray::Array2::from_shape_vec((ring.len(), 2), ring.into_iter().flatten().collect()).unwrap();
+        (ring.into_pyarray(py), width)
+    }))
+}
+
 /// Indices of later kerbs that follow an earlier outline within the tolerance.
 #[pyfunction]
 fn duplicate_island_bands(py: Python<'_>, rings: Vec<PyReadonlyArray2<'_, f64>>, tolerance: f64) -> PyResult<Vec<usize>> {
@@ -419,12 +449,12 @@ fn clear_of(segs: PyReadonlyArray2<f64>, half: PyReadonlyArray1<f64>, owner: PyR
 #[pyfunction]
 fn dual_side(a: PyReadonlyArray2<f64>, b: PyReadonlyArray2<f64>, gap_min: f64, gap_max: f64, cos_par: f64)
              -> (f64, f64) {
-    dual_side_core(a.as_array(), b.as_array(), gap_min, gap_max, cos_par, false)
+    dual_side_core(a.as_array(), b.as_array(), gap_min, gap_max, cos_par)
 }
 
 /// dual_side on views (roads' spec kernels call it in Rust).
 pub(crate) fn dual_side_core(a: numpy::ndarray::ArrayView2<f64>, b: numpy::ndarray::ArrayView2<f64>, gap_min: f64,
-                             gap_max: f64, cos_par: f64, require_overlap: bool) -> (f64, f64) {
+                             gap_max: f64, cos_par: f64) -> (f64, f64) {
     let ka = a.nrows();
     let kb = b.nrows();
     if ka < 2 || kb < 2 {
@@ -474,10 +504,8 @@ pub(crate) fn dual_side_core(a: numpy::ndarray::ArrayView2<f64>, b: numpy::ndarr
         let lk = len[k].max(1e-9);
         let (tax, tay) = (seg[k][0] / lk, seg[k][1] / lk);
         let (mut best, mut bj, mut nx, mut ny) = (f64::INFINITY, 0usize, 0.0, 0.0);
-        let mut beyond_end = false;
         for j in 0..mb {
-            let projection = ((qx - b[[j, 0]]) * bs[j][0] + (qy - b[[j, 1]]) * bs[j][1]) / bl2[j];
-            let f = projection.clamp(0.0, 1.0);
+            let f = (((qx - b[[j, 0]]) * bs[j][0] + (qy - b[[j, 1]]) * bs[j][1]) / bl2[j]).clamp(0.0, 1.0);
             let (px, py) = (b[[j, 0]] + bs[j][0] * f, b[[j, 1]] + bs[j][1] * f);
             let d = (px - qx).dhypot(py - qy);    // (as np.hypot: ties at a shared vertex pick the same segment)
             if d < best {
@@ -485,15 +513,12 @@ pub(crate) fn dual_side_core(a: numpy::ndarray::ArrayView2<f64>, b: numpy::ndarr
                 bj = j;
                 nx = px;
                 ny = py;
-                beyond_end = (j == 0 && projection < 0.0) || (j + 1 == mb && projection > 1.0);
             }
         }
         let bn = bl2[bj].sqrt();
         let (tbx, tby) = (bs[bj][0] / bn, bs[bj][1] / bn);
         let par = (tax * tbx + tay * tby).abs() >= cos_par;
-        // The continuation of a street can be parallel and within gap_max of its end.
-        // A sample beyond that endpoint has no carriageway alongside it.
-        if best >= gap_min && best <= gap_max && par && !(require_overlap && beyond_end) {
+        if best >= gap_min && best <= gap_max && par {
             ok_n += 1;
             let (vx, vy) = (nx - qx, ny - qy);
             let c = tax * vy - tay * vx;
@@ -6754,6 +6779,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_town_face, m)?)?;
     m.add_function(wrap_pyfunction!(island_ring_rays, m)?)?;
     m.add_function(wrap_pyfunction!(island_band_ring, m)?)?;
+    m.add_function(wrap_pyfunction!(island_band_fit, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_island_bands, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::dsm_ground, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::dem_ground, m)?)?;
@@ -7260,6 +7286,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // nearest_segments), building_walls_np (Mesh's numpy blocks), segment_crossings_lists (roads._crossings)
     m.add_function(wrap_pyfunction!(tilecuts::road_cut_boxes, m)?)?;
     m.add_function(wrap_pyfunction!(tilecuts::inside_road_cuts, m)?)?;
+    m.add_function(wrap_pyfunction!(tilecuts::road_ends_beside, m)?)?;
+    m.add_function(wrap_pyfunction!(tilecuts::inside_open_cuts, m)?)?;
     m.add_function(wrap_pyfunction!(tilecuts::deck_floor, m)?)?;
     m.add_function(wrap_pyfunction!(tilecuts::offset_polyline, m)?)?;
     m.add_class::<tilecuts::PointMemo>()?;
@@ -7275,6 +7303,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // footprint_clear: a footprint cut back to the asphalt's edge; GitHub #523 #543 #1184)
     m.add_function(wrap_pyfunction!(bldclear::footprint_road_overlap, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_clear, m)?)?;
+    m.add_function(wrap_pyfunction!(bldclear::footprint_deck_clear, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_pieces, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_twins, m)?)?;
     // (and roadwidth.clearance_row: the room between a street's walls its carriageway keeps clear of)
@@ -7551,6 +7580,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 362: Wire.consumed / unread: the read side's flow control (asyncio's StreamReader: reading stops past 128 KiB the
     // handler has not consumed, goes on at 64 KiB; Codex review of 28c35fc0), poses merged as they come
     // 371: phase 1 merged onto 370 (the host as 362 had it)
+    m.add_function(wrap_pyfunction!(crossingkits::crossing_posts, m)?)?;
     m.add_function(wrap_pyfunction!(railxing::corridor_ground, m)?)?;
     // 372: railxing::corridor_ground (railxing.corridor_ground, BNE_RAIL_XING: a grid over the tracks' points, not
     // numpy's distance matrix per pair of lines; the same bits)
@@ -7578,6 +7608,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadnet::levelkinds::range_todo, m)?)?;
     m.add_class::<roadnet::surfaces::SurfaceRules>()?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::regional_unpaved, m)?)?;
+    m.add_function(wrap_pyfunction!(roadnet::surfaces::regional_tagged_share, m)?)?;
+    m.add_function(wrap_pyfunction!(roadnet::nopass::no_passing, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::map_surface_values, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::aisles, m)?)?;
     // 380: R2a's surfaces (roadnet::surfaces: SurfaceRules.token / kind / spec_surfaces / sweden_surfaces,
@@ -7647,6 +7679,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // layered rule for BNE_RACEWAY_DIG: a raceway ending on another gives way to it, raceway_dominance)
     // 440: racejoin's joins with their reach (5-tuples), raceway_join_reach, through lines at a node; race_dig_floor's
     // round_up_at (the coordinator's range 440-449 for this branch)
+    m.add_function(wrap_pyfunction!(laneclear::lane_posts, m)?)?;
+    m.add_function(wrap_pyfunction!(laneclear::corner_posts, m)?)?;
+    m.add_function(wrap_pyfunction!(laneclear::tunnel_street_runs, m)?)?;
+    m.add_function(wrap_pyfunction!(laneclear::lane_barriers, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::assembly_cull, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::wire_cull, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::wire_assembly_cull, m)?)?;
@@ -7732,6 +7768,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<railindex::RailIndex>()?;
     m.add_function(wrap_pyfunction!(railindex::rail_parts_select, m)?)?;
     m.add_class::<railunder::UnderpassIndex>()?;
+    shellbottom::register(m)?;
+    parkclear::register(m)?;
+    vegseat::register(m)?;
     m.add_class::<railunder::UnderpassSeen>()?;
     m.add_function(wrap_pyfunction!(railunder::rail_underpass_select, m)?)?;
     // 491: the full port's railways.parts feature loop (railindex: a layer's rail features per frame in a RailIndex,
@@ -7817,6 +7856,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railindex::surface_rail_samples, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::surface::grade::surface_grade_sections, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::surface::lane_surface, m)?)?;
+    m.add_function(wrap_pyfunction!(roadshape::ringends::ring_ends, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::surface::deck::deck_slab_solid, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::surface::deck::deck_slab_rows, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::surface::deck::deck_ramp_offsets, m)?)?;
@@ -7885,6 +7925,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sidewalks::town::town_area_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_weld, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_outline, m)?)?;
+    m.add_function(wrap_pyfunction!(sidewalks::town::town_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(sidewalks::town::town_conform, m)?)?;
     // 561: merged
     // 562: merged
     // 563: merged

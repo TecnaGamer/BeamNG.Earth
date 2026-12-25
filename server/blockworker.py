@@ -2256,7 +2256,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         rail_early = railways.tile_mesh(frame, tx, ty, rcells, _rground, far_ground=_rfar, return_decks=True,
                                         load=road_cell, bed_elev=_rbed, furniture=rail_early_props,
                                         under=((lambda xy: buildingsmod._under_bridges(_bridge_fps, xy))
-                                               if _bridge_fps else None), records=rail_rec)
+                                               if _bridge_fps else None), records=rail_rec,
+                                        streets=railways.drawn_streets(near_roads))
     chunks += railsmod.tile_chunks(frame, tx, ty, rail_cells, country, urban,      # railway and tram tracks on the ground
                                    records=rail_rec)
     mark("rails")
@@ -2300,6 +2301,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             key = tx.key if hasattr(tx, "key") else f"{frame.lat0:.8f}:{frame.lon0:.8f}:{tx}:{ty}"
             fuel_pads.extend(streetfront.pad_items(frame, box, key, paving, front_grass))
         park += spots
+        park = parkingmod.clear_ways(park, near_roads)
         if fuel:
             import gasstations
             park = gasstations.clear_park(park, fuel)
@@ -2322,7 +2324,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             frontage_walks.append(area)
             if walks_raw is None:
                 roadsmod.drape_walks(frame, elev, [area], ground=lambda x, y: roadmeshmod.drawn_ground(
-                    frame, drawn, np.c_[x, y], q))
+                    frame, drawn, np.c_[x, y], q), beside=[w for w in walks if w is not area])
     mark("doors_park")
     chunks += parkingmod.finish_markings(frame, tx, ty, _s.md, elev, items, marks, separate_bays=bool(frontage_country))
     chunks += _bay_lines(frame, tx, ty, _s.md)
@@ -2373,16 +2375,31 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         low_parapet_decks.clear()
         guardrail_rows = []
     mark("guardrails")
+    import laneclear
+    barrier_roads = near_roads          # (with the underpasses drawn at street level: the barriers open where one crosses)
+    median_roads = near_roads           # (of those, not a divided road's own: no barrier is made along an underpass)
+    if guardrail_rows or any(r[1].cls in ("motorway", "trunk") for r in near_roads):
+        try:
+            under = laneclear.street_tunnels(
+                tunnels.open_parts(cells, (box[0] - 60, box[1] - 60, box[2] + 60, box[3] + 60)),
+                lambda xy: _ground_at(frame, elev, xy))
+            median_roads = near_roads + laneclear.crossing_median(under, country)
+            barrier_roads = near_roads + under
+        except Exception as ex:
+            log.warning("street tunnels: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
     import medianbarriers
     barrier_mesh, barrier_chunks = medianbarriers.tile(_s.md, frame, tx, ty, elev, urban, _s.widths, left_hand)
     guardrail_rows = medianbarriers.mapped_rows(guardrail_rows, barrier_chunks)
-    guardrail_rows = guardrail_rows + _median_rows(frame, near_roads, box, elev, left_hand, country, guardrail_rows,
+    guardrail_rows = guardrail_rows + _median_rows(frame, median_roads, box, elev, left_hand, country, guardrail_rows,
                                                    tx, ty, deck_parts, barrier_chunks)
     guardrail_rows = guardrail_rows + _drop_rows(frame, near_roads, box, elev, guardrail_rows, tx, ty, guardrail_decks)
     wide = {}                           # (the wider cells' ways, both of these want the same)
     guardrail_rows = guardrail_rows + _motesfri_rows(frame, cell_fn, near_roads, box, elev, urban, _s.widths, left_hand,
                                                      country, guardrail_rows, tx, ty, chunks, wide)
     guardrail_rows = guardrail_rows + _kantstolpe_rows(frame, near_roads, box, elev, country, guardrail_rows, tx, ty)
+    # (nothing solid in a lane: every barrier here, the lamps and gates below)
+    lane_ways = laneclear.ways(barrier_roads, deck_parts) if laneclear.available() else None
+    guardrail_rows, _in_lanes = laneclear.clear_barriers(guardrail_rows, lane_ways)
     guardrail_rows = guardrail_rows + _sign_rows(frame, cell_fn, near_roads, nodes, box, elev, urban, _s.widths, left_hand,
                                                  country, tx, ty, wide)
     mark("medians")
@@ -2418,7 +2435,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             fra_kits = _s.fra.kits(frame, roadsmod.cells_of_tile(frame, tx, ty))
         except Exception as e:
             log.debug("fra kits: %s: %s", type(e).__name__, e)
-    rr_kits = railways.crossing_props(frame, tx, ty, rcells, rground, left_hand, fra_kits, country)   # level crossings
+    rr_kits = railways.crossing_props(frame, tx, ty, rcells, rground, left_hand, fra_kits, country, urban,
+                                      _s.widths)   # level crossings
     if rr_kits:
         props = (props or []) + rr_kits
     import catenary
@@ -2448,7 +2466,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
                                    return_decks=True, load=road_cell,
                                    bed_elev=getattr(getattr(_s, "plan_store", None), "elev", None), furniture=rail_props,
                                    under=((lambda xy: buildingsmod._under_bridges(_bridge_fps, xy))
-                                          if _bridge_fps else None), records=rail_rec)
+                                          if _bridge_fps else None), records=rail_rec,
+                                   streets=railways.drawn_streets(near_roads))
     if rail_props:
         props = (props or []) + rail_props
     mark("railways")
@@ -2580,6 +2599,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         props = (props or []) + radar_props
     import racedig                  # (BNE_RACEWAY_DIG: no prop, pole or wire end on a racetrack's band)
     racedig.tile_clear(frame, cells, props, wires, elev, _s.md)
+    props, _moved, _dropped = laneclear.clear_posts(props, lane_ways, rground, laneclear.corners(walks))
     P.signs = signs
     P.chunks, P.ctx, P.walks, P.box, P.origin = chunks, ctx, walks, box, (x0, y0, 0.0)
     P.custom, P.custom_entries = _custom, _entries
@@ -3601,14 +3621,17 @@ def _seat_tops(gx, gy, frame, end_box, features):
     la, lo = geotiles.centre(gx, gy)
     country = navgraph.country_at(getattr(st.airports, "db", None), la, lo,
                                   getattr(st, "regional_poles", "off") != "off")
-    zoom = demmod.zoom_for(la, 1.25, demmod.FINE_ZOOM)
-    elev = deckseat.tile_elev(tile.frame, st.dem.sample, zoom, _frame_grader(tile.frame), ground)
-    bridges = _bridges(None, tile.frame, elev)
     x0, y0, x1, y1 = end_box
-    la, lo, h = frame.enu_to_geodetic(np.array([x0, x1, x1, x0]), np.array([y0, y0, y1, y1]), 0.)
-    x, y, _ = tile.frame.geodetic_to_enu(la, lo, h)
+    lat, lon, h = frame.enu_to_geodetic(np.array([x0, x1, x1, x0]), np.array([y0, y0, y1, y1]), 0.)
+    x, y, _ = tile.frame.geodetic_to_enu(lat, lon, h)
     local = (float(x.min()), float(y.min()), float(x.max()), float(y.max()))
-    return roadsys.deck_tops(tile.frame, tile.box, bridges, country, local, features)
+
+    def make(layers):
+        zoom = demmod.zoom_for(la, 1.25, demmod.FINE_ZOOM)
+        elev = deckseat.tile_elev(tile.frame, st.dem.sample, zoom, _frame_grader(tile.frame), ground)
+        return roadsys.deck_tops(tile.frame, tile.box, _bridges(None, tile.frame, elev), country, local, features, layers)
+
+    return roadsys.deck_tops_kept((int(gx), int(gy), local, tuple(features), country), _roads_cell, make)
 
 
 def _seat_for(frame, cell_fn, tunnels, elev, box, q):
@@ -4108,6 +4131,12 @@ def town_signs(frame, tx, ty, out_dir, vfs_dir, faces):
         _s.towns = townsignsmod.Towns(_s.md, _s.surface)
     import roads as roadsmod
     return _s.towns.maker(frame, roadsmod.cells_of_tile(frame, tx, ty, TOWNS_MARGIN_M), out_dir, vfs_dir, faces)
+
+
+def _ground_at(frame, elev, xy):
+    """The ground's heights (frame z) at the points xy (n, 2) under elev(lat, lon)."""
+    la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], np.zeros(len(xy)))
+    return np.asarray(frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2], np.float64)
 
 
 def _median_rows(frame, near_roads, box, elev, left_hand, country, mapped, tx, ty, decks=(), custom=()):

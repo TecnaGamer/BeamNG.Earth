@@ -248,6 +248,106 @@ fn rail_switch_masks<'p>(
     }
     Ok(out)
 }
+pub(super) const BALLAST_TOP: f64 = 1.8; // m: half the ballast's top width (railways.BALLAST_TOP_M)
+pub(super) const SLEEPER_END: f64 = 1.35; // m from the track's middle to just past the sleepers' ends (1.3)
+pub(super) const STREET_CLEAR: f64 = 0.5; // m the foot stays off a carriageway's edge, as at a crossed road
+pub(super) const LEVEL: f64 = 1.5; // m: a street this far over or under the bed is on another level (railways.CROSSING_DZ)
+const IN_STREET: f64 = 0.35; // m: with the track's middle nearer a street's edge than this, a rail lies in the lane
+const ON_GROUND: f64 = 0.2 - 0.08 + 0.16 + 0.05; // m: the rails' top over the ground, the ballast's top 5 cm over it
+/// The rails' top beside a street whose edge is `room` m from the track's middle, `ground` the heights in the middle
+/// and at the sleepers' ends.
+pub(super) fn street_rail_top(room: f64, ground: [f64; 3]) -> f64 {
+    if room < IN_STREET {
+        ground[0]
+    } else {
+        ground[0].max(ground[1]).max(ground[2]) + ON_GROUND
+    }
+}
+pub(super) type Street = (Vec<Point>, f64);
+/// Per track vertex: the metres to the nearest street's edge on that side, 0 inside a street, infinite past `reach`.
+pub(super) fn street_room(p: &[Point], side: &[Point], streets: &[Street], reach: f64) -> Vec<f64> {
+    let mut room = vec![f64::INFINITY; p.len()];
+    let Some(&first) = p.first() else {
+        return room;
+    };
+    let (lo, hi) = p.iter().fold((first, first), |(a, b), q| {
+        (
+            Point(a.0.min(q.0), a.1.min(q.1)),
+            Point(b.0.max(q.0), b.1.max(q.1)),
+        )
+    });
+    for (line, half) in streets {
+        for w in line.windows(2) {
+            let d = w[1] - w[0];
+            let far = half + reach;
+            let bounds = [
+                w[0].0.min(w[1].0) - far,
+                w[0].1.min(w[1].1) - far,
+                w[0].0.max(w[1].0) + far,
+                w[0].1.max(w[1].1) + far,
+            ];
+            if bounds[0] > hi.0 || bounds[1] > hi.1 || bounds[2] < lo.0 || bounds[3] < lo.1 {
+                continue;
+            }
+            for (i, &pt) in p.iter().enumerate() {
+                if !contains(bounds, pt) {
+                    continue;
+                }
+                // (past the street's end there is no carriageway: a square end, not a round one)
+                let t = (pt - w[0]).dot(d) / d.dot(d).max(1e-9);
+                let q = w[0] + d * t.clamp(0., 1.);
+                let off = q - pt;
+                let edge = off.norm() - half;
+                if edge > reach || (!(0. ..=1.).contains(&t) && edge <= 0.) {
+                    continue;
+                }
+                if edge <= 0. {
+                    room[i] = 0.;
+                } else if off.dot(side[i]) > 0. {
+                    room[i] = room[i].min(edge);
+                }
+            }
+        }
+    }
+    room
+}
+/// street_room for a side of a track's line: [(line (k, 2), half width)] -> the metres per vertex.
+#[pyfunction]
+fn rail_street_room<'p>(
+    py: Python<'p>,
+    xy: PyReadonlyArray2<'p, f64>,
+    side: PyReadonlyArray2<'p, f64>,
+    streets: &Obj<'p>,
+    reach: f64,
+) -> PyResult<Bound<'p, PyArray1<f64>>> {
+    let (p, side) = (points(xy)?, points(side)?);
+    check(side.len() == p.len())?;
+    let mut list = vec![];
+    for c in streets.try_iter()? {
+        let c = c?;
+        list.push((
+            points(c.get_item(0)?.extract()?)?,
+            c.get_item(1)?.extract()?,
+        ));
+    }
+    Ok(street_room(&p, &side, &list, reach).into_pyarray(py))
+}
+/// (half width of the ballast's top, its foot's width) with `room` metres to a street's edge, the bed `over` metres
+/// over the street, the foot `foot` wide without it.
+pub(super) fn street_section(room: f64, over: f64, foot: f64) -> (f64, f64) {
+    if over.abs() >= LEVEL {
+        // on a bank over the street or in a cut under it: the bank's side ends at the street, the top stays
+        let w = if room > 0. {
+            foot.min((room - STREET_CLEAR).max(BALLAST_TOP + 0.01))
+        } else {
+            foot
+        };
+        return (BALLAST_TOP, w);
+    }
+    // (never in the lane: the sleepers' ends lie on the street there. In a street the rails lie in, it is under the ground)
+    let top = room.clamp(IN_STREET, BALLAST_TOP);
+    (top, foot.min((room - STREET_CLEAR).max(top + 0.01)))
+}
 #[pyfunction]
 fn rail_foot_limits<'p>(
     py: Python<'p>,
@@ -318,5 +418,55 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rail_flush, m)?)?;
     m.add_function(wrap_pyfunction!(rail_insert_edges, m)?)?;
     m.add_function(wrap_pyfunction!(rail_switch_masks, m)?)?;
+    m.add_function(wrap_pyfunction!(rail_street_room, m)?)?;
     m.add_function(wrap_pyfunction!(rail_foot_limits, m)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn track() -> (Vec<Point>, Vec<Point>, Vec<Point>) {
+        let p: Vec<_> = (0..5).map(|i| Point(5. * f64::from(i), 0.)).collect();
+        (p, vec![Point(0., 1.); 5], vec![Point(0., -1.); 5])
+    }
+    #[test]
+    fn the_room_is_to_the_edge_on_the_streets_side() {
+        let (p, left, right) = track();
+        let street = vec![(vec![Point(-20., 5.), Point(40., 5.)], 3.)];
+        assert_eq!(street_room(&p, &left, &street, 6.5), vec![2.; 5]);
+        assert_eq!(
+            street_room(&p, &right, &street, 6.5),
+            vec![f64::INFINITY; 5]
+        );
+        let far = vec![(vec![Point(-20., 15.), Point(40., 15.)], 3.)];
+        assert_eq!(street_room(&p, &left, &far, 6.5), vec![f64::INFINITY; 5]);
+    }
+    #[test]
+    fn a_track_inside_a_street_has_no_room_on_either_side_up_to_its_end() {
+        let (p, left, right) = track();
+        let street = vec![(vec![Point(-20., 2.), Point(11., 2.)], 3.)];
+        for side in [&left, &right] {
+            assert_eq!(street_room(&p, side, &street, 6.5)[..3], [0.; 3]);
+            assert!(street_room(&p, side, &street, 6.5)[3] > 0.);
+        }
+    }
+    #[test]
+    fn the_ballast_never_reaches_into_the_street() {
+        assert_eq!(street_section(5., 0., 2.85), (1.8, 2.85));
+        assert_eq!(street_section(2.5, 0., 2.85), (1.8, 2.));
+        assert_eq!(street_section(1.6, 0., 2.85), (1.6, 1.6 + 0.01));
+        assert_eq!(street_section(0.5, 0., 2.85), (0.5, 0.5 + 0.01));
+        assert_eq!(street_section(0., 0., 2.85), (0.35, 0.35 + 0.01));
+    }
+    #[test]
+    fn a_track_along_a_street_stays_on_the_ground_unless_a_rail_lies_in_it() {
+        assert_eq!(street_rail_top(0.2, [10., 10.1, 9.9]), 10.);
+        assert!((street_rail_top(0.5, [10., 10.1, 9.9]) - 10.43).abs() < 1e-9);
+    }
+    #[test]
+    fn a_bank_over_a_street_keeps_its_top() {
+        assert_eq!(street_section(1.6, 3., 5.), (1.8, 1.8 + 0.01));
+        assert_eq!(street_section(4., 3., 5.), (1.8, 3.5));
+        assert_eq!(street_section(0., 3., 5.), (1.8, 5.));
+    }
 }
