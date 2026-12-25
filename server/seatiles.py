@@ -52,6 +52,9 @@ LOW_ROAD_RAW_M = 5.0            # m: only the points whose raw DEM (raw_at) is u
 # land (Fort McHenry's bores, their roofs over that level and their road 4 m under it). The mod cuts the water out of a
 # tunnel once its road tile is there (waterguard.lua); on land none belongs there in the first place
 LOW_TUNNEL_RAW_M = 12.0         # m: a tunnel under ground lower than this over the sea may lie under its level
+LOW_ROAD_TILE_FLOOR = 16.0      # m: a tile is split on to this round such points, at any distance, and only the squares
+                                # holding one go: at SEA_TILE_FLOOR the sea in the rest of the square went with them (Fort
+                                # McHenry's shore and its ponds: bare seabed, up to 60 m of it)
 LOW_TUNNEL_HALF_M = 10.0        # m each side of a tunnel's line that belong to its tube: a tile's edge along it is over it too
 SEA_E = 0.0                     # m: the sea surface (seacarve.SEA_E)
 EARTH_R = 6371000.0
@@ -203,12 +206,13 @@ def _holds(pts, x0, y0, s):
                                                      & (pts[:, 1] >= y0) & (pts[:, 1] < y0 + s)).any())
 
 
-def plan(frame, x, y, sea_at, radius=None, ground_at=None, low_roads_xy=None):
+def plan(frame, x, y, sea_at, radius=None, ground_at=None, low_roads_xy=None, low_floor=LOW_ROAD_TILE_FLOOR):
     """The sea tiles around (x, y) in `frame` (a geodesy.EnuFrame). sea_at(lat, lon, size) -> bool array:
     which sample points of a tile of that size are sea. ground_at(lat, lon, size) -> the ground's heights there
     (None: not checked): a tile with land under the sea in it is split (SEA_FLOOD_M); so is one holding a point of
     low_roads_xy (low_points: roads under the sea, (n, 2) frame xy, or a callable giving them, asked once and only when
-    a tile with sea in it would be kept: inland, never), when ground_at is given."""
+    a tile with sea in it would be kept: inland, never), when ground_at is given: down to low_floor, so that the sea round
+    the points stays (to SEA_TILE_FLOOR where that made more than SEA_MAX_TILES: the far sea went without)."""
     leaves = squares(x, y, radius)
     if not leaves:
         return []
@@ -220,6 +224,7 @@ def plan(frame, x, y, sea_at, radius=None, ground_at=None, low_roads_xy=None):
             low_pts[0] = np.zeros((0, 2)) if got is None else got
         return low_pts[0]
     keep = []
+    dry = set()     # tiles under SEA_TILE_FLOOR, split for a low road's points alone: their land lies over the sea
     todo = list(leaves)
     while todo:
         by_size = {}
@@ -244,13 +249,24 @@ def plan(frame, x, y, sea_at, radius=None, ground_at=None, low_roads_xy=None):
             for (x0, y0), w, lo in zip(corners, wet, low):
                 # (a share, not any: the DEM's water under the piers the map has as land, Manhattan's waterfront,
                 # split every tile on to 200)
-                if lo.mean() <= SEA_FLOOD_SHARE and not (low_roads_xy is not None and _holds(low_roads(), x0, y0, s)):
-                    keep.append((x0, y0, s))
+                if lo.mean() <= SEA_FLOOD_SHARE or (x0, y0, s) in dry:
+                    if low_roads_xy is None or not _holds(low_roads(), x0, y0, s):
+                        keep.append((x0, y0, s))
+                    elif s / 2 >= low_floor:
+                        h = s / 2
+                        parts = [(x0 + a * h, y0 + b * h, h) for a in (0, 1) for b in (0, 1)]
+                        if h < SEA_TILE_FLOOR:
+                            dry.update(parts)
+                        todo += parts
+                    elif w.mean() >= 0.5:
+                        keep.append((x0, y0, s))
                 elif s / 2 >= max(SEA_TILE_FLOOR, SEA_FLOOR_K * _dist(x, y, x0, y0, s)):
                     h = s / 2
                     todo += [(x0 + a * h, y0 + b * h, h) for a in (0, 1) for b in (0, 1)]
                 elif w.mean() >= 0.5:
                     keep.append((x0, y0, s))
+    if len(keep) > SEA_MAX_TILES and low_floor < SEA_TILE_FLOOR and low_pts[0] is not None and len(low_pts[0]):
+        return plan(frame, x, y, sea_at, radius, ground_at, low_pts[0], SEA_TILE_FLOOR)
     keep.sort(key=lambda t: _dist(x, y, t[0], t[1], t[2]))
     out = []
     for x0, y0, s in keep[:SEA_MAX_TILES]:

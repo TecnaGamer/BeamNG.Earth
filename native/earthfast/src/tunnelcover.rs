@@ -125,13 +125,23 @@ pub fn tunnel_cover_roads<'py>(
     reach: f64,
     min_gap: f64,
 ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-    cover_roads_core(py, xy, s, kinds, None, 0.0, pts, starts, halves, clear, min_sin, reach, min_gap)
+    cover_roads_core(py, xy, s, kinds, None, 0.0, pts, starts, halves, clear, min_sin, reach, min_gap, 0.0)
+}
+
+/// How far along a tunnel (half width tube) a road of half width half reaches either side of where their centre lines
+/// cross at an angle of sine sin (at least min_sin).
+fn askew_reach(half: f64, tube: f64, sin: f64, min_sin: f64) -> f64 {
+    let sin = sin.clamp(min_sin, 1.0);
+    (half + tube * (1.0 - sin * sin).sqrt()) / sin
 }
 
 /// tunnel_cover_roads leaving out the roads crossing where the ground over the tunnel's floor (cover, per sample) is
 /// under min_cover: a road there is at the tunnel road's own level (a street the ramp leaves at grade), not over a
 /// tube; carried over it, the tube's top stood metres out of the street (I-395's ramps under Washington's streets).
+/// tube: the tunnel's half width: a road crossing askew is covered over all of it, not only on its centre line (Perth's
+/// Northbridge Tunnel: a 2.5 m wide piece of the street over the west entrance hung in the lanes beside the lid's end).
 #[pyfunction]
+#[pyo3(signature = (xy, s, kinds, cover, min_cover, pts, starts, halves, clear, min_sin, reach, min_gap, tube=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_cover_roads_over<'py>(
     py: Python<'py>,
@@ -147,9 +157,10 @@ pub fn tunnel_cover_roads_over<'py>(
     min_sin: f64,
     reach: f64,
     min_gap: f64,
+    tube: f64,
 ) -> PyResult<Bound<'py, PyArray1<i64>>> {
     let c: Vec<f64> = cover.as_array().to_vec();
-    cover_roads_core(py, xy, s, kinds, Some(&c), min_cover, pts, starts, halves, clear, min_sin, reach, min_gap)
+    cover_roads_core(py, xy, s, kinds, Some(&c), min_cover, pts, starts, halves, clear, min_sin, reach, min_gap, tube)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -167,6 +178,7 @@ fn cover_roads_core<'py>(
     min_sin: f64,
     reach: f64,
     min_gap: f64,
+    tube: f64,
 ) -> PyResult<Bound<'py, PyArray1<i64>>> {
     let xa = xy.as_array();
     let a: Vec<[f64; 2]> = (0..xa.nrows()).map(|i| [xa[[i, 0]], xa[[i, 1]]]).collect();
@@ -217,7 +229,7 @@ fn cover_roads_core<'py>(
                     }
                 }
             }
-            crossings.push((sc, (hw[r] + clear) / sin.max(min_sin)));
+            crossings.push((sc, askew_reach(hw[r] + clear, tube, sin, min_sin)));
         }
     }
     for &(i0, i1, kind) in &runs {

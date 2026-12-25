@@ -879,7 +879,8 @@ class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
                  "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
-                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp")
+                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp",
+                 "foot")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -2007,6 +2008,11 @@ def _open_tunnels(frame, lines, x0, y0, elev):
         _floor, kinds = roadsmod.tunnel_sections(s, g)
         out[k] = not np.asarray(kinds).any()
     return out
+
+
+def _foot(spec, m):
+    """How far under its footprint's lowest ground a building's walls reach: m, or less over a tunnel (_passages)."""
+    return m if spec.foot is None else min(m, spec.foot)
 
 
 def base_z(spec, gmin, gmax):
@@ -3410,7 +3416,7 @@ def build(specs_and_ground, lite=False):
         mh = spec.min_h or 0.0
         if spec.deck and not lite and _parking_deck(m, spec, gmin, gmax, mat_idx):
             continue
-        z0 = gmin - (SKIRT_LITE_M if lite else SKIRT_M) if mh <= 0.5 else base_z(spec, gmin, gmax) + mh
+        z0 = gmin - _foot(spec, SKIRT_LITE_M if lite else SKIRT_M) if mh <= 0.5 else base_z(spec, gmin, gmax) + mh
         z_eave = base_z(spec, gmin, gmax) + mh + spec.height
         _walls(m, spec, ring, z0, z_eave, mat_idx, lite)
         for hole in (spec.holes or ()):               # (a courtyard's walls, facing the yard: the hole clockwise)
@@ -3514,7 +3520,7 @@ def collision_mesh(specs_and_ground):
         if _area2(ring) < 0:
             ring = ring[::-1]
         mh = spec.min_h or 0.0
-        z0 = gmin - FOUNDATION_M if mh <= 0.5 else base_z(spec, gmin, gmax) + mh
+        z0 = gmin - _foot(spec, FOUNDATION_M) if mh <= 0.5 else base_z(spec, gmin, gmax) + mh
         z1 = base_z(spec, gmin, gmax) + mh + (spec.floor_h if spec.cls == "ship" else spec.height)  # (a ship: its deck)
         for loop in [ring] + list(spec.holes or ()):  # (a courtyard's walls too: its hole clockwise, facing the yard)
             for i in range(len(loop)):
@@ -3991,6 +3997,10 @@ def on_rail_bed(ring, rails_xy, step=1.0):
 PASSAGE_W = 11.0           # m: the passage a bridge's road takes through its tower (Tower Bridge: 2 lanes + walks) ...
 PASSAGE_H = 7.0            # ... this high over the tower's mapped bottom (its deck: the part starts at the road), ...
 PASSAGE_CLEAR = 6.5        # m: the way over a deck through a building (with the decks' heights)
+PASSAGE_FOOT_M = 0.5       # m: a part starting this low stands on the ground: its walls reach its footprint's lowest
+PASSAGE_ROOF_M = 5.0       # m over a tunnel's floor: ground lower than this in a footprint over it is its mouth's
+PASSAGE_TUBE_M = 7.0       # m over its floor the walls of a building over it end (a full tube's crown) ...
+PASSAGE_SINK_M = 0.2       # ... but this far under the ground at least
 PASSAGE_STACK_M = 15.0     # m: decks through a building this far over or under the nearest one share its way (a
                             # double-deck bridge: the Bay Bridge's lower deck ran into its towers' solid foot under
                             # the upper one's way, Discord 2026-11-10)
@@ -4177,10 +4187,19 @@ def _passages(rings, attrs, looks, mins, bridges_xy, decks=None, ground_at=None)
             # over the deck, GitHub #1032)
             g_ = float(ground_at(ring, True) if at.get("portal") else ground_at(ring))
             dh_lo, dh_hi = z_lo - g_, z_hi - g_     # (a double-deck bridge: its lower deck's way too)
-            if top <= dh_lo - PASSAGE_UNDER_M or mh >= dh_hi + PASSAGE_CLEAR:
+            # (one standing on the ground has walls down to its footprint's lowest: over a tunnel's mouth they stood in
+            # the lanes, the ventilation building over the Hugh L. Carey Tunnel. Behind it they end over the tube: 3 m
+            # under the ground they hung into Perth's Northbridge Tunnel)
+            over = mh >= dh_hi + PASSAGE_CLEAR
+            if over and mh <= PASSAGE_FOOT_M:
+                room = float(ground_at(ring, True)) - g_ - dh_hi
+                over = room >= PASSAGE_ROOF_M
+                if over and room - PASSAGE_TUBE_M < SKIRT_LITE_M:
+                    at = dict(at, wall_foot=max(room - PASSAGE_TUBE_M, PASSAGE_SINK_M))
+            if top <= dh_lo - PASSAGE_UNDER_M or over:
                 R.append(ring), A.append(at), L.append(look), M.append(mh)
                 continue                            # under the decks, or over their way
-            low, cut = max(mh, dh_lo - 1.5), dh_hi + PASSAGE_CLEAR
+            low, cut = max(mh, dh_lo - 1.5), max(dh_hi + PASSAGE_CLEAR, PASSAGE_FOOT_M + 0.1)
         else:
             low, cut = mh, mh + PASSAGE_H
         cut = min(cut, top)
@@ -5915,6 +5934,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 and not spec.deck and not spec.fr_house and spec.cls != landmarks.LANDMARK:
             spec.holes = at["_holes"]
         spec.portal = bool(at.get("portal"))
+        spec.foot = at.get("wall_foot")
         spec.ml = bool(at.get("ml"))
         if not valid_ground:
             continue
@@ -7737,7 +7757,7 @@ def _sky_mesh(items, day=False):
         windows = spec.windows is not False
         wall = (ms if windows else mi, _sky_colour(spec.facade, f * SKY_DAY_GAIN if day and windows else f))
         roof = (mi, _sky_colour(spec.roof_mat or ROOF_FLAT, f))
-        z0 = gmin - SKIRT_LITE_M
+        z0 = gmin - _foot(spec, SKIRT_LITE_M)
         z1 = base_z(spec, gmin, gmax) + float(spec.min_h or 0.0) + float(spec.height or 0.0)
         if z1 <= z0 + 0.5:
             continue

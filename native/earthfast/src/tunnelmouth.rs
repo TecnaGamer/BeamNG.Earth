@@ -5,7 +5,7 @@
 //! of 259 portals at 76 places). No motorway does: where the ground climbs to the portal steeper than its class of
 //! road ever would, the road takes the highest line under that ground that is no steeper than its class's grade.
 //! Comparisons, IEEE products, sums and sqrt only, no hash order: the same on every machine.
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
 /// The rules of one portal: the grade its road keeps, the climb toward the portal that no such road has.
@@ -110,35 +110,145 @@ pub fn crossed(p: &[[f64; 2]], cut: &[f64], lines: &[Vec<[f64; 2]>], deep: f64) 
     })
 }
 
+/// m behind a portal where the roads beside its tunnel are looked for
+const PAST_IN_M: f64 = 10.0;
+
+/// The direction an approach q leaves its portal in.
+fn way_out(q: &[[f64; 2]]) -> Option<[f64; 2]> {
+    let (a, b) = (q.first()?, q.get(1)?);
+    let o = [b[0] - a[0], b[1] - a[1]];
+    let size = (o[0] * o[0] + o[1] * o[1]).sqrt();
+    (size > 0.0).then(|| [o[0] / size, o[1] / size])
+}
+
+/// Where line l runs along the tunnel PAST_IN_M behind the portal p (o: its way out): the metres beside the way in and
+/// the point, of its nearest pass. None: it does not, or crosses the tunnel there.
+pub fn past_portal(p: [f64; 2], o: [f64; 2], l: &[[f64; 2]]) -> Option<(f64, [f64; 2])> {
+    let at = |v: [f64; 2]| {
+        let (x, y) = (v[0] - p[0], v[1] - p[1]);
+        (-(x * o[0] + y * o[1]), x * o[1] - y * o[0])
+    };
+    let mut best: Option<(f64, [f64; 2])> = None;
+    for w in l.windows(2) {
+        let ((a, u), (b, v)) = (at(w[0]), at(w[1]));
+        // (a street across the tunnel is none of it)
+        let along = (b - a).abs() >= 0.866 * ((b - a) * (b - a) + (v - u) * (v - u)).sqrt();
+        if (a - PAST_IN_M) * (b - PAST_IN_M) <= 0.0 && a != b && along {
+            let t = (PAST_IN_M - a) / (b - a);
+            let side = u + (v - u) * t;
+            if best.map_or(true, |(s, _)| side.abs() < s.abs()) {
+                best = Some((side, [w[0][0] + t * (w[1][0] - w[0][0]), w[0][1] + t * (w[1][1] - w[0][1])]));
+            }
+        }
+    }
+    best
+}
+
+/// Does line l keep `room` m from the cut q of an approach (from its portal outward)? A slip road that climbs to the street
+/// beside the mouth has its own wall there, and a street behind the portal lies on the roof (Brisbane's Inner City Bypass).
+pub fn clear(q: &[[f64; 2]], l: &[[f64; 2]], room: f64) -> bool {
+    q.iter().all(|p| l.windows(2).all(|w| {
+        let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+        let t = (((p[0] - w[0][0]) * d[0] + (p[1] - w[0][1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-12)).clamp(0.0, 1.0);
+        let (x, y) = (w[0][0] + t * d[0] - p[0], w[0][1] + t * d[1] - p[1]);
+        x * x + y * y >= room * room
+    }))
+}
+
+/// Line l from its point p on, away from the portal behind the way out o: p and the points every 5 m over `m` m of it.
+fn further_in(p: [f64; 2], o: [f64; 2], l: &[[f64; 2]], m: f64) -> Vec<[f64; 2]> {
+    let on = |w: &[[f64; 2]]| {
+        let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+        let t = (((p[0] - w[0][0]) * d[0] + (p[1] - w[0][1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-12)).clamp(0.0, 1.0);
+        let (x, y) = (w[0][0] + t * d[0] - p[0], w[0][1] + t * d[1] - p[1]);
+        (x * x + y * y < 1e-6).then_some(d)
+    };
+    let mut out = vec![p];
+    let Some((k, d)) = l.windows(2).enumerate().find_map(|(k, w)| on(w).map(|d| (k, d))) else { return out };
+    let ahead: Vec<[f64; 2]> = if d[0] * o[0] + d[1] * o[1] < 0.0 {
+        l[k + 1..].to_vec()
+    } else {
+        l[..=k].iter().rev().copied().collect()
+    };
+    let (mut at, mut left, mut next) = (p, 5.0, m);
+    for q in ahead {
+        loop {
+            let v = [q[0] - at[0], q[1] - at[1]];
+            let len = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            if len < left {
+                left -= len;
+                at = q;
+                break;
+            }
+            at = [at[0] + v[0] * left / len, at[1] + v[1] * left / len];
+            out.push(at);
+            (left, next) = (5.0, next - 5.0);
+            if next <= 0.0 {
+                return out;
+            }
+        }
+    }
+    out.push(at);
+    out
+}
+
+/// Line l without its end past its own road's portals [x, y, the way out]: a tunnel carried out past its mapped end has
+/// the last metres of its own road drawn in it, which held the road up as one that goes on over the tunnel (Perth's
+/// Graham Farmer Freeway). A longer end than OWN_END_M is another road's.
+pub fn own_end(l: &[[f64; 2]], portals: &[[f64; 4]]) -> Vec<[f64; 2]> {
+    const OWN_END_M: f64 = 40.0;
+    const ON_M: f64 = 1.5;
+    let mut l = l.to_vec();
+    for p in portals {
+        for flip in [false, true] {
+            if flip {
+                l.reverse();
+            }
+            // (from the line's end on: the first pass over the portal, going out)
+            let (mut run, mut cut) = (0.0, None);
+            for (k, w) in l.windows(2).enumerate() {
+                let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+                let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                let t = (((p[0] - w[0][0]) * d[0] + (p[1] - w[0][1]) * d[1]) / (len * len).max(1e-12)).clamp(0.0, 1.0);
+                let c = [w[0][0] + t * d[0], w[0][1] + t * d[1]];
+                let (x, y) = (c[0] - p[0], c[1] - p[1]);
+                if x * x + y * y <= ON_M * ON_M && d[0] * p[2] + d[1] * p[3] > 0.0 {
+                    if run + t * len > 0.0 && run + t * len <= OWN_END_M {
+                        cut = Some((k, c));
+                    }
+                    break;
+                }
+                run += len;
+                if run > OWN_END_M {
+                    break;
+                }
+            }
+            if let Some((k, c)) = cut {
+                l.drain(..=k);
+                l.insert(0, c);
+            }
+            if flip {
+                l.reverse();
+            }
+        }
+    }
+    l
+}
+
 /// Does a road that lies on the approach q (from the portal outward) go on over the tunnel or beside it, on the ground:
 /// a fork at the mouth or before it, a carriageway drawn next to a lid? It is lowered with the approach and cannot be
 /// past the portal: it stepped 5.4 m there (Vienna's A23). On it: within `on` m of a sample, running along it; past the
 /// portal: still within `wide` m of the way in PAST_IN_M behind it (its own road's last metres are none). One within
 /// `beside` m there lies in the mouth's own width, on the approach or not (0: such a road is no matter, the ground
-/// already drops to the mouth over a wall).
-pub fn goes_on(q: &[[f64; 2]], lines: &[Vec<[f64; 2]>], on: f64, wide: f64, beside: f64) -> bool {
-    const PAST_IN_M: f64 = 10.0;
-    if q.len() < 2 {
-        return false;
-    }
-    let o = [q[1][0] - q[0][0], q[1][1] - q[0][1]];
-    let size = (o[0] * o[0] + o[1] * o[1]).sqrt();
-    if size <= 0.0 {
-        return false;
-    }
-    let o = [o[0] / size, o[1] / size];
-    // (a point's metres behind the portal and beside the way in)
-    let at = |v: [f64; 2]| {
-        let (x, y) = (v[0] - q[0][0], v[1] - q[0][1]);
-        (-(x * o[0] + y * o[1]), x * o[1] - y * o[0])
-    };
-    lines.iter().any(|l| {
-        let past = l.windows(2).filter_map(|w| {
-            let ((a, u), (b, v)) = (at(w[0]), at(w[1]));
-            // (a street across the tunnel is none of it)
-            let along = (b - a).abs() >= 0.866 * ((b - a) * (b - a) + (v - u) * (v - u)).sqrt();
-            ((a - PAST_IN_M) * (b - PAST_IN_M) <= 0.0 && a != b && along).then(|| (u + (v - u) * (PAST_IN_M - a) / (b - a)).abs())
-        }).fold(f64::INFINITY, f64::min);
+/// already drops to the mouth over a wall). `low`: is that line's ground past the portal as low as the road that is cut?
+/// Such a road lies in the cut beside the tunnel and holds nothing up; nor does one with room beside the cut (clear).
+pub fn goes_on(q: &[[f64; 2]], lines: &[Vec<[f64; 2]>], on: f64, wide: f64, beside: f64, mut low: impl FnMut(usize) -> bool) -> bool {
+    let Some(o) = way_out(q) else { return false };
+    lines.iter().enumerate().any(|(n, l)| {
+        let past = past_portal(q[0], o, l).map_or(f64::INFINITY, |(u, _)| u.abs());
+        if past >= wide.max(beside) || low(n) {
+            return false;
+        }
         past < beside || past < wide && q.windows(2).any(|w| {
             let e = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
             l.windows(2).any(|s| {
@@ -221,9 +331,11 @@ pub fn lowered(p: &[[f64; 2]], z: &[f64], to: &[f64], half: f64) -> Vec<f64> {
 /// first), starts n + 1 offsets, classes flat (grade, climb, beside) per approach, other per approach the one at its tunnel's
 /// other portal (-1: none known) and long that tunnel's length, the ground roads' lines (lxy, lstarts), rules
 /// [window, near, least, most, past, radius, deep, on, wide], own per approach the portal's own ground where its g is the
-/// hill behind it (NaN: it is its own). (the lines' heights one after another, their n + 1 offsets).
+/// hill behind it (NaN: it is its own), sides rows [approach, line, a height of that line's ground
+/// past the portal, the metres between the two roads' middles from which they have room beside each other]
+/// (tunnel_mouth_sides; the lowest counts). Also per approach whether such a road keeps its own height beside the cut. (the lines' heights one after another, their n + 1 offsets).
 #[pyfunction]
-#[pyo3(signature = (xy, d, g, starts, classes, other, long, lxy, lstarts, rules, own=None))]
+#[pyo3(signature = (xy, d, g, starts, classes, other, long, lxy, lstarts, rules, own=None, sides=None))]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, d: PyReadonlyArray1<'py, f64>,
@@ -231,8 +343,8 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
                                classes: PyReadonlyArray1<'py, f64>, other: PyReadonlyArray1<'py, i64>,
                                long: PyReadonlyArray1<'py, f64>, lxy: PyReadonlyArray1<'py, f64>,
                                lstarts: PyReadonlyArray1<'py, i64>, rules: [f64; 9],
-                               own: Option<PyReadonlyArray1<'py, f64>>)
-                               -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>)> {
+                               own: Option<PyReadonlyArray1<'py, f64>>, sides: Option<PyReadonlyArray2<'py, f64>>)
+                               -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<bool>>)> {
     let bad = |m: &str| pyo3::exceptions::PyValueError::new_err(format!("tunnel_mouth_ramps: {m}"));
     let pairs = |a: PyReadonlyArray1<'py, f64>| -> Vec<[f64; 2]> {
         a.as_array().to_vec().chunks_exact(2).map(|c| [c[0], c[1]]).collect()
@@ -256,7 +368,16 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
     let lines: Vec<Vec<[f64; 2]>> = ls.windows(2).map(|w| lxy[w[0]..w[1]].to_vec()).collect();
     let r = Rules { window: rules[0], near: rules[1], least: rules[2], most: rules[3], past: rules[4], radius: rules[5] };
     let ways: Vec<&[[f64; 2]]> = st.windows(2).map(|w| &xy[w[0]..w[1]]).collect();
+    let sides: std::collections::BTreeMap<(usize, usize), (f64, f64)> = sides.map_or_else(Default::default, |a| {
+        let mut low = std::collections::BTreeMap::new();
+        for r in a.as_array().outer_iter().filter(|r| r.len() == 4) {
+            let v = low.entry((r[0] as usize, r[1] as usize)).or_insert((f64::INFINITY, r[3]));
+            v.0 = r[2].min(v.0);
+        }
+        low
+    });
     let mut kept: Vec<Option<Vec<f64>>> = Vec::with_capacity(ways.len());
+    let mut apart = vec![false; ways.len()];
     let mut held = Vec::new();              // (the approaches that keep their height though the ground climbs)
     for (n, (w, c)) in st.windows(2).zip(&cls).enumerate() {
         let (q, h) = (ways[n], &g[w[0]..w[1]]);
@@ -269,7 +390,14 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
             }
             Ok((line, m)) => {
                 let cut: Vec<f64> = line[..m].iter().zip(h).map(|(a, b)| b - a).collect();
-                if crossed(&q[..m], &cut, &lines, rules[6]) || goes_on(&q[..line.len()], &lines, rules[7], rules[8], c[2]) {
+                if crossed(&q[..m], &cut, &lines, rules[6]) || goes_on(&q[..line.len()], &lines, rules[7], rules[8], c[2],
+                        |l| sides.get(&(n, l)).is_some_and(|&(v, room)| {
+                            // (nearer the road that is cut than the ground it is cut out of)
+                            let low = m > 1 && v - line[0] < 0.5 * (h[0] - line[0]);
+                            let beside = !low && m > 1 && clear(&q[..m], &lines[l], room);
+                            apart[n] |= beside;
+                            low || beside
+                        })) {
                     if m > 1 {
                         held.push(n);
                     }
@@ -295,7 +423,60 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
         z.extend(line.into_iter().flatten());
         to.push(z.len() as i64);
     }
-    Ok((z.into_pyarray(py), to.into_pyarray(py)))
+    Ok((z.into_pyarray(py), to.into_pyarray(py), apart.into_pyarray(py)))
+}
+
+/// The ground roads' lines (lxy flat, lstarts; lroad: each one's road) without their ends past their own roads' portals
+/// (portals flat [x, y, the way out], proad: each one's road): own_end. (lxy flat, lstarts).
+#[pyfunction]
+pub fn tunnel_own_ends<'py>(py: Python<'py>, lxy: PyReadonlyArray1<'py, f64>, lstarts: PyReadonlyArray1<'py, i64>,
+                            lroad: PyReadonlyArray1<'py, i64>, portals: PyReadonlyArray1<'py, f64>,
+                            proad: PyReadonlyArray1<'py, i64>)
+                            -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>)> {
+    let xy: Vec<[f64; 2]> = lxy.as_array().to_vec().chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+    let ports: Vec<[f64; 4]> = portals.as_array().to_vec().chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+    let (st, lr, pr) = (lstarts.as_array().to_vec(), lroad.as_array().to_vec(), proad.as_array().to_vec());
+    if st.len() != lr.len() + 1 || pr.len() != ports.len() || st[0] != 0 || st[st.len() - 1] != xy.len() as i64
+        || st.windows(2).any(|w| w[0] > w[1]) {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_own_ends: the lines' arrays do not fit"));
+    }
+    let (mut out, mut to) = (Vec::with_capacity(2 * xy.len()), vec![0i64]);
+    for (w, road) in st.windows(2).zip(&lr) {
+        let own: Vec<[f64; 4]> = ports.iter().zip(&pr).filter(|(_, r)| *r == road).map(|(p, _)| *p).collect();
+        out.extend(own_end(&xy[w[0] as usize..w[1] as usize], &own).into_iter().flatten());
+        to.push(out.len() as i64 / 2);
+    }
+    Ok((out.into_pyarray(py), to.into_pyarray(py)))
+}
+
+/// Rows [approach, line, x, y] of the lines (lxy flat, lstarts) that run within `wide` m of an approach's way in past its
+/// portal (xy flat, starts: the approaches): where they do (past_portal), and on from there over `m` m (further_in).
+#[pyfunction]
+pub fn tunnel_mouth_sides<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
+                               lxy: PyReadonlyArray1<'py, f64>, lstarts: PyReadonlyArray1<'py, i64>, wide: f64, m: f64)
+                               -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let pairs = |a: PyReadonlyArray1<'py, f64>| -> Vec<[f64; 2]> {
+        a.as_array().to_vec().chunks_exact(2).map(|c| [c[0], c[1]]).collect()
+    };
+    let (xy, lxy, st, ls) = (pairs(xy), pairs(lxy), starts.as_array().to_vec(), lstarts.as_array().to_vec());
+    let fits = |s: &[i64], n: usize| s.first() == Some(&0) && s.last() == Some(&(n as i64)) && s.windows(2).all(|w| w[0] <= w[1]);
+    if !fits(&st, xy.len()) || !fits(&ls, lxy.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_mouth_sides: the offsets do not fit"));
+    }
+    let mut out: Vec<f64> = Vec::new();
+    for (n, w) in st.windows(2).enumerate() {
+        let q = &xy[w[0] as usize..w[1] as usize];
+        let Some(o) = way_out(q) else { continue };
+        for (k, l) in ls.windows(2).enumerate() {
+            let line = &lxy[l[0] as usize..l[1] as usize];
+            let Some((side, p)) = past_portal(q[0], o, line) else { continue };
+            if side.abs() < wide {
+                out.extend(further_in(p, o, line, m).into_iter().flat_map(|p| [n as f64, k as f64, p[0], p[1]]));
+            }
+        }
+    }
+    let rows = out.len() / 4;
+    Ok(numpy::ndarray::Array2::from_shape_vec((rows, 4), out).expect("rows of 4").into_pyarray(py))
 }
 
 /// The plans (xy flat, z, starts n + 1 offsets) lowered to `to` (lowered).
@@ -478,15 +659,40 @@ mod tests {
     fn a_road_that_goes_on_beside_the_tunnel() {
         let q: Vec<[f64; 2]> = (0..8).map(|i| [-5.0 * i as f64, 0.0]).collect();
         let road = vec![[-50.0, 0.0], [0.4, 0.0]];                      // (its own road, 0.4 m past the portal)
-        let on = |l: Vec<[f64; 2]>| goes_on(&q, &[road.clone(), l], 1.75, 20.0, 12.0);
-        assert!(!goes_on(&q, &[road.clone()], 1.75, 20.0, 12.0));
+        let on = |l: Vec<[f64; 2]>| goes_on(&q, &[road.clone(), l], 1.75, 20.0, 12.0, |_| false);
+        assert!(!goes_on(&q, &[road.clone()], 1.75, 20.0, 12.0, |_| false));
         assert!(on(vec![[0.0, 0.0], [30.0, 8.0]]));                     // (a branch from the portal on the lid)
         assert!(on(vec![[-30.0, 1.0], [40.0, 15.0]]));                  // (a carriageway that draws away from it)
         assert!(on(vec![[-50.0, 6.0], [50.0, 6.0]]));                   // (one drawn in the mouth's width)
-        assert!(!goes_on(&q, &[vec![[-50.0, 6.0], [50.0, 6.0]]], 1.75, 20.0, 0.0));     // (over an underwater mouth's wall)
+        assert!(!goes_on(&q, &[vec![[-50.0, 6.0], [50.0, 6.0]]], 1.75, 20.0, 0.0, |_| false));     // (over an underwater mouth's wall)
         assert!(!on(vec![[-50.0, 12.5], [50.0, 12.5]]));                  // (a street beside it all along)
         assert!(!on(vec![[9.0, -40.0], [12.0, 40.0]]));                 // (a street over the tunnel)
         assert!(!on(vec![[-10.0, -40.0], [-10.0, 0.0]]));               // (a side road)
+    }
+
+    #[test]
+    fn a_road_in_the_cut_beside_the_tunnel_holds_nothing_up() {
+        let q: Vec<[f64; 2]> = (0..8).map(|i| [-5.0 * i as f64, 0.0]).collect();
+        let lines = [vec![[-60.0, 9.0], [15.0, 11.0]], vec![[-60.0, 1.0], [40.0, 15.0]]];
+        assert!(goes_on(&q, &lines, 1.75, 20.0, 12.0, |_| false));
+        assert!(!goes_on(&q, &lines[..1], 1.75, 20.0, 12.0, |n| n == 0));
+        assert!(goes_on(&q, &lines, 1.75, 20.0, 12.0, |n| n == 0));
+        assert!(clear(&q[..6], &lines[0], 9.0) && !clear(&q[..6], &lines[0], 11.0) && !clear(&q[..6], &lines[1], 9.0));
+        let (side, p) = past_portal(q[0], [-1.0, 0.0], &lines[0]).unwrap();
+        assert!((side.abs() - (9.0 + 2.0 * 70.0 / 75.0)).abs() < 1e-9 && (p[0] - 10.0).abs() < 1e-9);
+        assert_eq!(further_in(p, [-1.0, 0.0], &lines[0], 20.0).len(), 3);        // (its end 5 m on)
+        assert_eq!(further_in([10.0, 0.0], [-1.0, 0.0], &[[90.0, 0.0], [-9.0, 0.0]], 10.0), [[10.0, 0.0], [15.0, 0.0], [20.0, 0.0]]);
+        assert!(past_portal(q[0], [-1.0, 0.0], &[[9.0, -40.0], [12.0, 40.0]]).is_none());
+    }
+
+    #[test]
+    fn a_roads_own_last_metres_past_its_portal() {
+        let port = [[0.0, 0.0, -1.0, 0.0]];             // (its road comes from x < 0)
+        assert_eq!(own_end(&[[-90.0, 0.0], [-20.0, 0.0], [15.0, 0.0]], &port), [[-90.0, 0.0], [-20.0, 0.0], [0.0, 0.0]]);
+        assert_eq!(own_end(&[[15.0, 0.2], [-90.0, 0.2]], &port), [[0.0, 0.2], [-90.0, 0.2]]);
+        for l in [vec![[-90.0, 0.0], [60.0, 0.0]], vec![[-90.0, 0.0], [0.0, 0.0]], vec![[-90.0, 5.0], [15.0, 5.0]]] {
+            assert_eq!(own_end(&l, &port), l);
+        }
     }
 
     #[test]

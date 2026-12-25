@@ -564,6 +564,23 @@ pub fn boxed_shallow(s: &[f64], gc: &[f64], floor: &[f64], kinds: &mut [i64], fu
     }
 }
 
+/// Do a line's full tubes (kind 2) have less than full_cover of ground over the floor along more than half of them?
+/// Perth's Northbridge Tunnel, once its portals lay at the motorway's height, needed no digging, and one deep spot made
+/// 1.4 km of it a full tube, its crown in the streets 6 m over the road. A tube through a hill is shallow only at its
+/// mouths. Pure.
+pub fn mostly_shallow(s: &[f64], gc: &[f64], floor: &[f64], kinds: &[i64], full_cover: f64) -> bool {
+    let (mut shallow, mut all) = (0.0, 0.0);
+    for i in 1..kinds.len() {
+        if kinds[i] == 2 && kinds[i - 1] == 2 {
+            all += s[i] - s[i - 1];
+            if gc[i] - floor[i] < full_cover {
+                shallow += s[i] - s[i - 1];
+            }
+        }
+    }
+    2.0 * shallow > all
+}
+
 /// roads.tunnel_side_ground: the ground beside a tunnel line as the burial reads it (buried_floor's side_l / side_r,
 /// close_gaps'): per sample i of the line (ground gc), the ground at m offsets going outwards on its left
 /// (left[i * m + j]) and on its right. The nearest offset's, unless the line lies in a trench the ground shows: a wall
@@ -993,6 +1010,7 @@ pub fn underwater_kinds(s: &[f64], cover: &[f64], need: f64, full_min_m: f64) ->
 /// half way up to the street, a ridge in the lanes). A box is built only next to a full tube, at least min_m long, and
 /// an open gap shorter than min_m between two of them is not left. Pure.
 pub fn underwater_land_kinds(s: &[f64], cover: &[f64], need: f64, fits: f64, min_m: f64) -> Vec<i64> {
+    const DIP_M: f64 = 0.5;
     let n = cover.len().min(s.len());
     let mut k: Vec<i64> = (0..n).map(|i| if cover[i] >= need { 2 } else { 0 }).collect();
     let full = k.clone();
@@ -1008,14 +1026,20 @@ pub fn underwater_land_kinds(s: &[f64], cover: &[f64], need: f64, fits: f64, min
         }
         // (from each full tube beside this stretch, as far as a box fits)
         let (mut lo, mut hi) = (q, e + 1); // covered: q..lo and hi..=e
+        // (up to the last sample one fits at, over dips of less than DIP_M: under a level street the cover is 6.0 to
+        // 6.2 m for hundreds of metres, and the first 5.9 left the Hugh L. Carey Tunnel open from there on, 35 to 160 m)
         if q > 0 {
-            while lo <= e && cover[lo] >= fits {
-                lo += 1;
+            for i in (q..=e).take_while(|&i| cover[i] >= fits - DIP_M) {
+                if cover[i] >= fits {
+                    lo = i + 1;
+                }
             }
         }
         if e + 1 < n {
-            while hi > lo && cover[hi - 1] >= fits {
-                hi -= 1;
+            for i in (lo..=e).rev().take_while(|&i| cover[i] >= fits - DIP_M) {
+                if cover[i] >= fits {
+                    hi = i;
+                }
             }
         }
         if lo < hi && q > 0 && e + 1 < n && s[hi.min(n - 1)] - s[lo.max(1) - 1] < min_m && (lo..hi).all(|i| cover[i] >= fits - 1.0) {
@@ -2643,6 +2667,11 @@ mod uw_tests {
         // no full tube beside it: open as before; one sample short of a full tube is no box of its own
         assert_eq!(k(&[6.5, 7.0, 7.0, 6.5]), vec![0, 0, 0, 0]);
         assert_eq!(k(&[0.0, 3.0, 7.0, 8.0, 9.0]), vec![0, 0, 0, 2, 2]);
+        // under a level street the cover is hardly 6 m for long: a few cm less here and there end no roof, half a metre
+        // does, and it ends where a box fits
+        assert_eq!(k(&[0.0, 5.9, 6.1, 5.8, 6.2, 5.9, 7.0, 9.0]), vec![0, 0, 1, 1, 1, 1, 1, 2]);
+        assert_eq!(k(&[9.0, 7.0, 5.9, 6.2, 5.8, 6.1, 5.9, 0.0]), vec![2, 1, 1, 1, 1, 1, 0, 0]);
+        assert_eq!(k(&[0.0, 6.1, 5.4, 6.2, 7.0, 9.0]), vec![0, 0, 0, 1, 1, 2]);
         // no cover read: open
         assert_eq!(k(&[9.0, f64::NAN, f64::NAN, f64::NAN]), vec![2, 0, 0, 0]);
     }
@@ -2815,6 +2844,18 @@ mod tests {
         kinds[0] = 0;
         boxed_shallow(&s, &gc, &floor, &mut kinds, 8.0);
         assert!(kinds[0] == 0 && kinds[1..60].iter().all(|&k| k == 1) && kinds[60..].iter().all(|&k| k == 2));
+    }
+
+    #[test]
+    fn a_line_mostly_under_little_ground_is_shallow() {
+        let s: Vec<f64> = (0..100).map(|i| i as f64 * 5.0).collect();
+        let floor = vec![0.0; 100];
+        // a street 6 m over it with one deep spot; a hill over all but its mouths; no full tube at all
+        let street: Vec<f64> = (0..100).map(|i| if (40..45).contains(&i) { 9.0 } else { 6.2 }).collect();
+        let hill: Vec<f64> = (0..100).map(|i| (i.min(99 - i) as f64) * 2.0 + 4.0).collect();
+        assert!(super::mostly_shallow(&s, &street, &floor, &[2; 100], 8.0));
+        assert!(!super::mostly_shallow(&s, &hill, &floor, &[2; 100], 8.0));
+        assert!(!super::mostly_shallow(&s, &street, &floor, &[1; 100], 8.0));
     }
 
     #[test]

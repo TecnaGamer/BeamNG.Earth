@@ -2020,6 +2020,30 @@ class TunnelCoverRoadsTest(unittest.TestCase):
                                                      np.array([0, 2], np.int64), np.array([6.5]), 2.0, 0.35, 15.0, 8.0))
         np.testing.assert_array_equal(far, kinds)          # a road far from the arch: as it was
 
+    def test_a_road_crossing_askew_is_covered_over_the_whole_tube(self):
+        # (Perth's Northbridge Tunnel, 18 m wide, at 45 degrees under a street: the lid ended under its centre line, a
+        # piece of the street hung in the lanes beside it)
+        s = np.arange(0.0, 120.1, 4.0)
+        xy = np.c_[s, np.zeros_like(s)]
+        kinds = np.where(s >= 60, 2, 0)
+        road = np.array([[10.0, -50.0], [110.0, 50.0]])
+        cover = np.full(len(s), 9.0)
+        edge = 60 - (6.5 + 9.0 * np.sqrt(.5)) / np.sqrt(.5)        # where its edge leaves the tube's far side
+        got = [s[roads.cover_roads(xy, s, kinds, [road], [6.5], cover, tube) > 0].min() for tube in (0.0, 9.0)]
+        self.assertGreater(got[0], edge)
+        self.assertLessEqual(got[1], edge)
+        square = np.array([[56.0, -50.0], [56.0, 50.0]])           # square across: the same whatever the tube's width
+        a, b = (roads.cover_roads(xy, s, kinds, [square], [6.5], cover, tube) for tube in (0.0, 9.0))
+        np.testing.assert_array_equal(a, b)
+
+    def test_a_low_arch_goes_on_past_a_street_for_as_long_as_its_mouth_is_cut_away(self):
+        s = np.arange(0.0, 60.1, 0.5)
+        xy = np.c_[s, np.zeros_like(s)]
+        road = np.array([[20.0, -50.0], [20.0, 50.0]])
+        for kind, past in ((1, roads.LOW_HOLE_M), (2, roads.TUNNEL_ROAD_CLEAR_M)):
+            got = roads.cover_roads(xy, s, np.where(s <= 22, kind, 0), [road], [5.0], np.full(len(s), 9.0), 8.0)
+            self.assertAlmostEqual(s[got > 0].max(), 25.0 + past, delta=0.6)
+
 
 class WorldConventionTest(unittest.TestCase):
     def test_a_roads_line_lies_where_the_ground_puts_it_whatever_its_height(self):

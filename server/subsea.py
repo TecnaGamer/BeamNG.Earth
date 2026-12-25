@@ -224,7 +224,7 @@ def _road_portals(owner, chains, active, ends, ground):
         if top > g[at[n]] + grading.MOUTH_WALL_M:
             own[n], g[at[n]] = g[at[n]], top
     pair = {(i, e): n for n, (i, e, _g, _r) in enumerate(free)}
-    z, zs = fast._ef.tunnel_mouth_ramps(
+    z, zs, _apart = fast._ef.tunnel_mouth_ramps(
         np.ascontiguousarray(xy.reshape(-1)), np.concatenate([grading.MOUTH_STEP_M * np.arange(len(w)) for w in ways]), g,
         at.astype(np.int64),
         np.asarray([[f[2], f[2] + grading.MOUTH_STEEPER, 0.0] for f in free], np.float64).reshape(-1),

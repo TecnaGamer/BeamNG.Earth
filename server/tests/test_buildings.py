@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -2391,6 +2392,30 @@ class BridgePassageTest(unittest.TestCase):
                 self.assertGreaterEqual(np.abs(r[:, 0]).min(), 5.5 + bld.PASSAGE_MARGIN_M - 1e-6)
         R2, *_ = bld._passages([ring], [{"height": 50.0}], [None], [2.0], road, tube, ground)
         self.assertEqual(len(R2), 1)                    # (not a portal building: on its highest ground, over the tube)
+
+    def test_walls_over_a_tunnel_stay_out_of_its_lanes(self):
+        """New York's ventilation building over the Hugh L. Carey Tunnel's mouth: its footprint's lowest ground is the
+        road in the trench, and its walls stood in the lanes down to it. Behind the mouth (Perth) the walls end over
+        the tube."""
+        ring = np.array([[-20, -15], [20, -15], [20, 15], [-20, 15], [-20, -15]], float)
+        road = [np.array([[0.0, -60.0], [0.0, 60.0]])]
+        tube = [(road[0], np.array([-3.6, -3.6]), 11.0)]
+
+        def at(lowest):
+            return bld._passages([ring], [{"height": 26.0}], [None], [0.0], road, tube,
+                                 lambda c, low=False: lowest if low else 3.2)
+        R, A, L, M = at(-3.6)
+        for r, m in zip(R, M):
+            if m <= bld.PASSAGE_FOOT_M:                 # (walls down to the lowest ground: beside the lanes)
+                self.assertGreaterEqual(np.abs(r[:, 0]).min(), 5.5 + bld.PASSAGE_MARGIN_M - 1e-6)
+        self.assertGreater(max(M), bld.PASSAGE_FOOT_M, "the rest over the way")
+        R, A, L, M = at(3.0)
+        self.assertEqual((len(R), M), (1, [0.0]), "on the ground over the tube: whole")
+        spec = types.SimpleNamespace(foot=A[0]["wall_foot"])
+        self.assertLessEqual(bld._foot(spec, bld.SKIRT_LITE_M), 0.2 + 1e-9)
+        self.assertEqual(bld._foot(types.SimpleNamespace(foot=None), bld.SKIRT_M), bld.SKIRT_M)
+        tube[0] = (road[0], np.array([-30.0, -30.0]), 11.0)
+        self.assertNotIn("wall_foot", at(3.0)[1][0], "far over it: as any other")
 
     def test_ground_pieces(self):
         import geodesy

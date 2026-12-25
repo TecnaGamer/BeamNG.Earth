@@ -789,6 +789,73 @@ class MouthsKeptOpen(unittest.TestCase):
         self.assertTrue(got[15:25, 16:20].all())
 
 
+class RoadsAtTubes(unittest.TestCase):
+    """The ground round tubes that lie close together or under a street (roads._block_arch_raise)."""
+    SPEC = Spec(10.0, "paved", False, "motorway")
+
+    def _ground(self, street, x, y, z, tube_h=None):
+        """The ground z at (x, y) round one tube along x (-60 to 0, its floor at 0) and the street, whose middle is at 6 m."""
+        tube = ("t.0#0", self.SPEC, line(-60.0, 0.0), np.zeros(len(line(-60.0, 0.0))), 0.0)
+
+        class Frame:
+            def geodetic_to_enu(self, la, lo, h):
+                return lo, la, h
+
+            def enu_to_geodetic(self, e, n, u):
+                return n, e, u
+
+        class Feats:
+            ids = ["street"]
+
+            def __len__(self):
+                return 1
+        tunnels = types.SimpleNamespace(parts=lambda cells, box: [tube], elev=lambda la, lo: np.full(len(la), 6.0),
+                                        heights={"t.0#0": tube_h} if tube_h else {}, mouths={})
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        with mock.patch.object(roads, "road_specs", return_value=[Spec(8.0, "paved", False, "residential")]), \
+                mock.patch.object(roads, "ground_parts", return_value=[street]), \
+                mock.patch.object(roads.mapcells, "cells_for_frame_box", return_value=["k"]), \
+                mock.patch.object(roads.mapgeom, "enu_xy", lambda feats, frame, ring: (ring[:, 0], ring[:, 1])):
+            return roads._block_arch_raise(tunnels, lambda key: Feats(), Frame(), y, x, np.asarray(z, float),
+                                           (-80.0, -40.0, 40.0, 40.0))
+
+    def test_the_trench_before_a_mouth_does_not_reach_under_the_street_over_it(self):
+        # (Fort McHenry's west mouth, seen in the game: East McComas Street's sidewalk hung from the street down to the
+        # motorway, a wall in the lane)
+        street = np.array([[-10.0, -30.0], [-10.0, 30.0]])
+        got = self._ground(street, [-10.0, -4.5, -2.0, -4.5], [0.0, 0.0, 0.0, 20.0], [6.0, 0.0, 0.0, 0.0])
+        self.assertEqual(got.tolist(), [6.0, 6.0, 0.0, 0.0], "the street, its sidewalk, past it, beside the tube")
+        far = np.array([[60.0, -30.0], [60.0, 30.0]])
+        self.assertEqual(self._ground(far, [-4.5], [0.0], [0.0]).tolist(), [0.0])
+
+    def test_a_roof_leaves_the_mouth_beside_it_open(self):
+        # (the Harbor Tunnel's tubes are mapped 9.7 m apart: the ground over one stood in the other's right lane)
+        a = ("a#0", self.SPEC, line(0.0, 90.0), np.zeros(len(line(0.0, 90.0))), 0.0)
+        xy = line(20.0, 90.0) + [0.0, 9.7]
+        b = ("b#0", self.SPEC, xy, np.ones(len(xy)), 0.0)
+        heights, mouths = {"a#0": 5.0, "b#0": 5.0}, {"a#0": (False, False), "b#0": (True, False)}
+        n, sq = 40, 1.0
+        ax = np.arange(n) * sq
+        x, y = np.meshgrid(ax + 10.0, ax - 12.0)
+        at = lambda px, py: float(z.reshape(n, n)[int(py + 12), int(px - 10)])     # noqa: E731
+        for parts in ([a, b], [b, a]):
+            z = roads.arch_raise(parts, heights, x.ravel(), y.ravel(), np.full(n * n, 1.0), mouths)
+            self.assertAlmostEqual(at(21, 6), 0.98, msg="its lane at the mouth")
+            self.assertGreater(at(30, 3), 5.0)
+            self.assertGreater(at(30, 6), 5.0)
+        road = [(np.array([[-40.0, 9.7], [20.0, 9.7]]), 5.0)]
+        z = roads.arch_raise([a, b], heights, x.ravel(), y.ravel(), np.full(n * n, 1.0), mouths, None, road)
+        self.assertEqual(at(12, 6), 1.0, "and before it")
+        # (what is left between the two is a cliff in the tubes: cut away)
+        u = z.reshape(n, n)
+        mask = roads.tunnel_hole_mask([a, b], u, 10.0 + n / 2, -12.0 + n / 2, sq, heights, mouths)
+        for i in range(12, n - 1):                                  # (x 22 on: between b's walls, behind its mouth's line)
+            for j in range(14, 24):
+                q = u[j:j + 2, i:i + 2]
+                if q.max() > 2.5 and q.min() < 4.0:
+                    self.assertTrue(mask[j, i], (i, j, q.tolist()))
+
+
 class SectionFloors(unittest.TestCase):
     def test_a_floor_is_not_cut_by_the_section_before_it(self):
         # (Fort McHenry, seen in the game: 14 m bores 14 m apart on a 5 % slope, each in two sections that meet end on:
@@ -1347,6 +1414,99 @@ class PortalDecks(unittest.TestCase):
     def test_a_long_gap_or_a_junction_stays_ground(self):
         self.assertEqual(self.ranges(self.feats(60.0)), [(0.0, 0.5, "tunnel"), (0.56, 0.8, "bridge")])
         self.assertEqual(self.ranges(self.feats(18.0, side_road=True)), [(0.0, 0.5, "tunnel"), (0.518, 0.8, "bridge")])
+
+
+@unittest.skipIf(roads.MAPPED_RANGES(), "the map's ranges strictly")
+class PortalsUnderALid(unittest.TestCase):
+    """A tunnel whose mapped end lies under its lid in the elevation, at joints and under crossing streets (Perth's
+    Northbridge Tunnel, Brisbane's Inner City Bypass, New York's Hugh L. Carey Tunnel: open trenches on dev)."""
+
+    def _xy(self, ring):
+        from test_roads import LAT, LON, M_LAT, M_LON
+        r = np.asarray(ring, float)
+        return np.c_[(r[:, 0] - LON) * M_LON, (r[:, 1] - LAT) * M_LAT]
+
+    def test_the_last_metres_before_a_long_tunnel_stay_where_a_carriageway_joins(self):
+        from test_roads import features
+        # two carriageways, 8 m of tunnel at the end of each, meet at the long tunnel's start
+        f = features([[(300, 60), (0, 0)], [(300, 20), (0, 0)], [(0, 0), (-900, 0)]], ["motorway"] * 3,
+                     flags=[(0, "is_tunnel", 0.974, 1.0), (1, "is_tunnel", 0.988, 1.0), (2, "is_tunnel", 0.0, 1.0)])
+        for i in (0, 1):
+            self.assertEqual([k for _a, _b, k in roads.level_ranges(f, i)], ["tunnel"], i)
+        # (a service tunnel that ends in the lanes, in no tunnel with them, is still none)
+        f = features([[(300, 60), (0, 0)], [(300, 9), (-300, -3)], [(0, 0), (-900, 0)]], ["motorway"] * 3,
+                     flags=[(0, "is_tunnel", 0.974, 1.0)])
+        self.assertEqual(roads.level_ranges(f, 0), [])
+
+    def test_a_road_ends_where_its_tunnel_is_carried_on_to(self):
+        from test_roads import features
+        # an underpass of 60 m mapped to the middle of the street over its east end
+        f = features([[(-200, 0), (200, 0)], [(30, -80), (30, 80)]], ["motorway", "primary"],
+                     flags=[(0, "is_tunnel", 0.425, 0.575)])
+        tube = self._xy(roads.tunnel_parts(f, 0)[0])
+        self.assertGreater(tube[-1, 0], 34.0, "past the street")
+        starts = sorted(float(self._xy(r)[:, 0].min()) for r in roads.ground_parts(f, 0))
+        self.assertAlmostEqual(starts[-1], tube[-1, 0], delta=0.1, msg="the road goes on from the tunnel's end")
+
+    def test_two_tunnel_parts_still_meet_under_a_street(self):
+        from test_roads import features
+        lines = [[(-60, 0), (0, 0)], [(0, 0), (60, 0)], [(3, -80), (3, 80)]]
+        f = features(lines, ["motorway", "motorway", "primary"],
+                     flags=[(0, "is_tunnel", 0.0, 1.0), (1, "is_tunnel", 0.0, 1.0)])
+        a, b = (self._xy(roads.tunnel_parts(f, i)[0]) for i in (0, 1))
+        self.assertAlmostEqual(a[-1, 0], 0.0, places=2)
+        self.assertAlmostEqual(b[0, 0], 0.0, places=2)
+
+    def test_two_carriageways_out_of_one_mouth_are_open_together(self):
+        # (Perth's Graham Farmer Freeway: 1.6 m of ground over one's last metres, 1.3 m over the other's)
+        x = np.arange(0.0, 61.0, 4.0)
+        kinds = np.where(x >= 20, 2, 0)
+
+        def part(y, over, back=False):
+            xy = np.c_[x, np.full(len(x), float(y))]
+            ground = np.where(x >= 20, 9.0, over)
+            row = (ground, None, [False, False], np.zeros(len(x)), kinds, False)
+            spec = Spec(14.0, "paved", False, "motorway")
+            return (row, (spec, xy)) if not back else (tuple(
+                v[::-1] if isinstance(v, np.ndarray) else v for v in row), (spec, xy[::-1]))
+        both = lambda a, b: roads.TunnelProfiles._open_beside({"a": a[0], "b": b[0]}, {"a": a[1], "b": b[1]})  # noqa: E731,E501
+        for back in (False, True):
+            self.assertEqual(both(part(0, 1.6, back), part(10, 1.3)), {"a"})
+        self.assertEqual(both(part(0, 1.6), part(10, 1.6)), set(), "both roofed")
+        self.assertEqual(both(part(0, 1.6), part(40, 1.3)), set(), "a mouth of its own")
+
+    def test_an_undersea_tunnel_is_roofed_on_land_where_a_low_box_fits(self):
+        # (the Holland Tunnel's ramp: 45 m under two streets and a railway 5 to 6 m over it, an open trench)
+        import fast
+        s = np.arange(0.0, 201.0, 5.0)
+        cover = np.interp(s, [0.0, 60.0, 110.0, 200.0], [0.0, 5.2, 5.8, 20.0])
+        got = np.asarray(fast._ef.tunnel_underwater_land_kinds(
+            s, cover, float(roads.TUNNEL_COVER - .02), float(roads.LAND_BOX_M), float(roads.SECTION_MIN_M)))
+        self.assertTrue((got[cover >= roads.LAND_BOX_M] > 0).all())
+        self.assertFalse(got[cover < 3.0].any())
+        self.assertLess(roads.LAND_BOX_M, roads.BURY_OPEN_M)
+
+    def _cut(self, cls, ahead):
+        z = np.array([10.0])
+        roads.TunnelProfiles._mouth_cuts(
+            z, np.zeros((1, 2)), [(0, np.array([1.0, 0.0]), Spec(14.0, "paved", False, cls))],
+            {("m", "g"): [np.array([[0.0, 0.0], [400.0, 0.0]])]}, lambda xy: ahead(np.asarray(xy)[:, 0]))
+        return float(z[0])
+
+    def test_a_network_is_solved_from_the_cut_before_its_portal(self):
+        lid = lambda x: np.interp(x, [0.0, 10.0, 400.0], [10.0, 4.0, 6.0])      # noqa: E731
+        self.assertLess(self._cut("motorway", lid), 5.0, "the lid's edge smeared over the last 10 m")
+        self.assertEqual(self._cut("motorway", lambda x: 10.0 - 0.03 * x), 10.0, "a road that really climbs to it")
+        self.assertEqual(self._cut("residential", lid), 10.0, "a street may be that steep")
+
+    def test_a_short_piece_before_a_joint_is_covered(self):
+        s = np.arange(0.0, 7.6, 1.5)
+        g = np.array([4.5, 6.0, 9.0, 9.8, 10.2, 4.1])
+        cover = np.r_[g[:-1], 10.3]
+        kinds = roads.tunnel_sections(s, np.r_[4.1, g[1:]], cover_g=cover)[1]
+        self.assertTrue((kinds > 0).all(), kinds)
+        low = np.array([4.5, 5.0, 5.2, 5.4, 9.8, 10.3])
+        self.assertFalse((roads.tunnel_sections(s, np.r_[4.1, low[1:-1], 4.1], cover_g=low)[1] > 0).any())
 
 
 class SplitRanges(unittest.TestCase):

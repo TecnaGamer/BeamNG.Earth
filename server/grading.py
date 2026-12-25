@@ -266,6 +266,10 @@ MOUTH_IN_M = 5.0            # m behind an underwater tunnel's portal (standard r
 MOUTH_WALL_M = 2.0          # ... if the ground there stands this far over the portal's own (a point halfway up the wall)
 MOUTH_WET_HIGH_M = 0.1      # as MOUTH_HIGH_M before such a portal: its floor is held to that line (subsea._road_portals)
 MOUTH_BESIDE_M = 12.0       # m beside a dry tunnel's portal in which a road that goes on past it holds its approach up
+MOUTH_SIDE_M = 20.0         # ... over which, from 10 m in on, that road's lowest ground tells whether it lies in the cut too
+MOUTH_FOOT = {"footway", "path", "steps", "cycleway", "pedestrian", "bridleway"}    # ways that hold no approach up
+MOUTH_ROOM = 0.75           # of two carriageways' half widths: their middles this far apart, one may climb beside the other's cut
+                            # (the map's lines and widths are not that exact), which keeps its full width (Plan.tunnel_ramp)
 MOUTH_HIGH_M = 0.8          # m a road's plan stands over that line at the portal, at least, for it to be lowered to it
 MOUTH_ROUND_M = 15.0        # m either side over which what a road is lowered by is meaned (no crest where it ends)
 PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields to the ramped approach (the ramp's reach)
@@ -7578,7 +7582,8 @@ class _Planner:
     def _mouth_ramps(self, key):
         """(MOUTH_CUT) The roads cut into the hill before the dry tunnels' portals near cell key, as _approach_profiles'
         [(xy from the portal outward, heights in the plans' datum, the cut (<= 0))], where the plans stand over them (_mouth_high). From the map and the elevation
-        alone (no plan, no solve): the same whichever cell is planned first."""
+        alone (no plan, no solve): the same whichever cell is planned first. Then whether the tunnel is an underwater one, and
+        the approach's room (0: none), beside which a road that climbs keeps its own height."""
         import mapcells
         box, wide = self._clip_box(key, APPROACH_REACH_M), self._clip_box(key, 2.0 * APPROACH_REACH_M)
         if box is None:
@@ -7649,7 +7654,7 @@ class _Planner:
             if (at & ~same).any() or (at & same)[:n].any():
                 continue
             portals.append((k, g, [x, y, ox, oy, MOUTH_STEP_M], n))
-        lines = {}
+        lines, whose = {}, {}
         for ck in cells if portals else ():
             feats = roads_of(ck)
             if feats is None or not len(feats):
@@ -7662,9 +7667,11 @@ class _Planner:
                 for j, ring in enumerate(roadsmod.ground_parts(feats, i)):
                     if len(ring) >= 2:
                         lines.setdefault((str(feats.ids[i]), j), line(ring))
+                        whose.setdefault((str(feats.ids[i]), j), (feats, i))
         if not lines:
             return []
         import fast
+        names, roads_no = list(lines), {}
         lines = list(lines.values())
         lxy = np.ascontiguousarray(np.concatenate(lines).reshape(-1))
         lst = np.r_[0, np.cumsum([len(v) for v in lines])].astype(np.int64)
@@ -7694,13 +7701,38 @@ class _Planner:
                 own[n], face[starts[n]] = ground[starts[n]], top[n]
         at = {p[3]: n for n, p in enumerate(portals)}       # (an end of a part -> its portal: ends come in pairs)
         long = [dnp.hypot(*np.diff(tubes[p[0]][2], axis=0).T).sum() for p in portals]
+        # (the roads that may hold an approach up: without their own ends in their own tunnels, and where they run on
+        # beside a dry one their ground there)
+        gxy, gst = fast._ef.tunnel_own_ends(lxy, lst, np.array([roads_no.setdefault(k[0], len(roads_no)) for k in names],
+                                                               np.int64),
+                                            np.array([p[2][:4] for p in portals], np.float64).reshape(-1),
+                                            np.array([roads_no.get(p[0][0], -1) for p in portals], np.int64))
+        side = np.asarray(fast._ef.tunnel_mouth_sides(
+            np.ascontiguousarray(xy.reshape(-1)), starts, gxy, gst, max(MOUTH_BESIDE_M, MOUTH_RULES[8]), MOUTH_SIDE_M),
+            np.float64)
+        if len(side):
+            la, lo, _ = self.frame.enu_to_geodetic(side[:, 2], side[:, 3], 0.0)
+            z = np.asarray(self.elev(np.asarray(la), np.asarray(lo)), np.float64).reshape(-1)
+            # (a path for no cars holds no road up; nor does one with room beside the cut, by the two half widths)
+            half, foot = {}, {}
+            for k in {int(k) for k in side[:, 1]}:
+                feats, i = whose[names[k]]
+                foot[k] = str(feats.attrs["class"][i]) in MOUTH_FOOT
+                sp = None if foot[k] else roadsmod.road_specs(feats)[i]
+                half[k] = np.inf if sp is None else sp.width / 2
+            side = np.c_[side[:, :2], [-np.inf if foot[int(k)] else v for k, v in zip(side[:, 1], z)],
+                         [MOUTH_ROOM * (tubes[portals[int(n)][0]][0].width / 2 + half[int(k)]) for n, k in side[:, :2]]]
+
+        room = {}               # portal -> m from its approach's line a road beside it has its own room from
 
         def ramps(ns):
             """{portal: its line} of the portals ns, with one another alone."""
             if not ns:
                 return {}
             here = {n: q for q, n in enumerate(ns)}
-            z, zs = fast._ef.tunnel_mouth_ramps(
+            beside = np.array([(here[int(n)], k, v, w) for n, k, v, w in side[:, :4]
+                               if int(n) in here and not wet[int(n)]], np.float64).reshape(-1, 4)
+            z, zs, apart = fast._ef.tunnel_mouth_ramps(
                 np.ascontiguousarray(np.concatenate([ways[n] for n in ns]).reshape(-1)),
                 np.concatenate([MOUTH_STEP_M * np.arange(len(ways[n])) for n in ns]),
                 np.concatenate([face[starts[n]:starts[n + 1]] for n in ns]),
@@ -7708,8 +7740,9 @@ class _Planner:
                 np.array([[portals[n][1], portals[n][1] + MOUTH_STEEPER, 0.0 if wet[n] else MOUTH_BESIDE_M]
                           for n in ns], np.float64).reshape(-1),
                 np.array([here.get(at.get(portals[n][3] ^ 1, -1), -1) for n in ns], np.int64),
-                np.array([long[n] for n in ns], np.float64), lxy, lst, [float(v) for v in MOUTH_RULES], own[ns])
+                np.array([long[n] for n in ns], np.float64), gxy, gst, [float(v) for v in MOUTH_RULES], own[ns], beside)
             z, zs = np.asarray(z, np.float64), np.asarray(zs, np.int64)
+            room.update({n: tubes[portals[n][0]][0].width / 2 for n, q in here.items() if apart[q]})
             return {n: z[zs[q]:zs[q + 1]] for n, q in here.items() if zs[q + 1] > zs[q]}
 
         # (an underwater tunnel's among themselves, as its floor's portals are read: a dry tunnel's portal beside them
@@ -7720,7 +7753,7 @@ class _Planner:
         out = []
         for n, h in sorted(got.items()):
             m, w = len(h), wet[n]
-            out.append((ways[n][:m], h, np.minimum(h - ground[starts[n]:starts[n] + m], 0.0), bool(w)))
+            out.append((ways[n][:m], h, np.minimum(h - ground[starts[n]:starts[n] + m], 0.0), bool(w), room.get(n, 0.0)))
         return out
 
     @staticmethod
@@ -7775,13 +7808,21 @@ class _Planner:
             np.ascontiguousarray(np.concatenate([a[1] for a in appr]), np.float64),
             np.ascontiguousarray(np.concatenate([a[2] for a in appr]), np.float64),
             np.r_[0, np.cumsum([len(a[1]) for a in appr])].astype(np.int64), float(APPROACH_JOIN_M),
-            float(APPROACH_COS), float(blend), float(APPROACH_WIDE_M))
+            float(APPROACH_COS), float(blend), float(APPROACH_WIDE_M),
+            *([(np.array([a[4] for a in appr], np.float64),
+                np.array([plans[i][1].road_half for i in idx], np.float64))] if any(len(a) > 4 and a[4] for a in appr) else ()))
         z = np.asarray(z, np.float64)
         if lower:
             old = np.concatenate([np.asarray(plans[i][1].z, np.float64) for i in idx])
             z = np.asarray(fast._ef.tunnel_mouth_lower(
                 np.ascontiguousarray(np.concatenate(xy).reshape(-1), np.float64), old, z, starts, MOUTH_ROUND_M))
         mouth = np.asarray(mouth, np.float64)
+        # (a plan on the line of an approach that a road climbs beside: nothing of that road stands in it)
+        beside = None
+        lined = [a[0][:, :2] for a in appr if len(a) > 4 and a[4]]
+        if lined:
+            at = np.concatenate([v[:2] for v in lined])
+            beside = [bool((dnp.hypot(v[:, None, 0] - at[None, :, 0], v[:, None, 1] - at[None, :, 1]) < 1.5).any()) for v in xy]
         out = list(plans)
         ramped = []
         for n, i in enumerate(idx):
@@ -7801,6 +7842,8 @@ class _Planner:
             out[i] = (fid, q)
             if moved[n]:
                 ramped.append(q)
+                if TUNNEL_RAMP_CLEAR and beside is not None and beside[n]:
+                    q.tunnel_ramp = True
         return _Planner._ramp_yield(out, ramped, [a[0][0] for a in appr]) if ramped else out
 
     @staticmethod

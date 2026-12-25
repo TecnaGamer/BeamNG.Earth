@@ -354,8 +354,18 @@ pub fn end_wall(own: (&Room, &[[f64; 2]]), at: usize, rooms: &[(&Room, &[[f64; 2
     }
     let u = [-dy / l, dx / l];
     let on = |o: f64| [e[0] + o * u[0], e[1] + o * u[1], e[2]];
+    // (one that ends here too, the same way on, does not go on from here: two bores' tubes that ended side by side each took
+    // the other for the next one, and neither closed the step down to the low arch before them: a band of daylight across
+    // Fort McHenry's third bore)
+    let past = |r: &Room, start: bool| {
+        let m = r.line.len();
+        let at = |i: usize| if start { r.line[i] } else { r.line[m - 1 - i] };
+        let Some(i) = (1..m).find(|&i| at(i)[0] != at(0)[0] || at(i)[1] != at(0)[1]) else { return END_PAST_M };
+        let (rx, ry) = (at(0)[0] - at(i)[0], at(0)[1] - at(i)[1]);
+        if rx * dx + ry * dy > 0.5 * l * (rx * rx + ry * ry).sqrt() { -END_SLACK_M } else { END_PAST_M }
+    };
     let long: Vec<(Room, Vec<usize>, &[[f64; 2]])> = rooms.iter().map(|(r, s)| (
-        Room { line: r.line.clone(), half: r.half, high: r.high, wall: r.wall, past: [END_PAST_M; 2] },
+        Room { line: r.line.clone(), half: r.half, high: r.high, wall: r.wall, past: [past(r, true), past(r, false)] },
         (0..r.line.len().saturating_sub(1)).collect(), *s)).collect();
     // (how high over this tube's floor the others leave it open at o, `slack` past their outlines: NaN beside them all.
     // A floor that lies in another road's tube has no roof of its own: that tube's counts)
@@ -627,6 +637,14 @@ mod tests {
         assert_eq!(end_wall((&own, &sec), 1, &[(&low, &small), (&on, &floor)], 1.0).1.len(), t.len());
         assert!(end_wall((&own, &sec), 1, &[(&on, &floor)], 1.0).1.is_empty());
         assert!(end_wall((&low, &small), 0, &[(&own, &sec)], 1.0).1.is_empty());
+        // (a second bore's tube that ends beside it, the low one going on under both: the whole step is closed still; one
+        // that goes on past this end is what it was)
+        let beside = |x: f64| room([-20.0, 3.0, 0.0], [x, 3.0, 0.0]);
+        for x in [-0.4, 0.0, 0.04] {
+            let (p, w) = end_wall((&own, &sec), 1, &[(&beside(x), &sec), (&low, &small)], 1.0);
+            assert_eq!((w.len(), walls(&p, &w).2), (t.len(), walls(&end_wall((&own, &sec), 1, &[(&low, &small)], 1.0).0, &t).2), "{x}");
+        }
+        assert!(end_wall((&own, &sec), 1, &[(&beside(20.0), &sec), (&low, &small)], 1.0).1.len() < t.len());
     }
 
     #[test]

@@ -115,6 +115,33 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(over(seatiles.plan(f, 0.0, 0.0, sea_east, ground_at=ground)), "a tile over it before")
         self.assertFalse(over(seatiles.plan(f, 0.0, 0.0, sea_east, ground_at=ground, low_roads_xy=low)))
 
+    def test_the_sea_beside_a_tunnel_coming_ashore_stays(self):
+        # (Fort McHenry's shore: the 64 m squares holding a point of the bores went whole, the sea in them too)
+        f = geodesy.EnuFrame(40.7, -74.0)
+        k = 111320.0 * math.cos(math.radians(40.7))
+        shore = 300.0
+        sea_east = lambda la, lo, s=64.0: np.asarray(lo) > -74.0 + shore / k     # noqa: E731
+        ground = lambda la, lo, s: np.where(sea_east(la, lo), -10.0, 4.0)        # noqa: E731
+        pts = np.c_[np.arange(-200.0, shore + 100.0, 8.0), np.full(75, 10.0)]
+        low = seatiles.low_points(f, 0.0, 0.0, pts, lambda la, lo: np.full(np.shape(la), 4.0), sea_east,
+                                  np.full(75, 4.0), tunnel=np.ones(75, bool))
+        self.assertTrue(len(low) and low[:, 0].max() < shore - 20.0)
+        at = lambda tiles, x, y: [t for t in tiles if abs(x - t.x) < t.size / 2 and abs(y - t.y) < t.size / 2]   # noqa: E731,E501
+        tiles = seatiles.plan(f, 0.0, 0.0, sea_east, ground_at=ground, low_roads_xy=low)
+        for x in np.arange(shore + 2.0, shore + 150.0, 4.0):
+            for y in np.arange(-150.0, 150.0, 4.0):
+                self.assertTrue(at(tiles, x, y), (x, y))
+        for x, y in low:
+            self.assertFalse(at(tiles, x, y), (x, y))
+        cap = seatiles.SEA_MAX_TILES            # no room for the small ones: the 64 m squares as before
+        try:
+            seatiles.SEA_MAX_TILES = len(tiles) - 1
+            few = seatiles.plan(f, 0.0, 0.0, sea_east, ground_at=ground, low_roads_xy=low)
+        finally:
+            seatiles.SEA_MAX_TILES = cap
+        self.assertGreaterEqual(min(t.size for t in few), seatiles.SEA_TILE_FLOOR)
+        self.assertEqual(max(t.size for t in few), max(t.size for t in tiles), "the far sea stays")
+
     def test_low_roads_leave_out_the_dry_far_and_shore(self):
         f = geodesy.EnuFrame(40.7, -74.0)
         lon = lambda x: -74.0 + x / (111320.0 * math.cos(math.radians(40.7)))   # noqa: E731
