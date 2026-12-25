@@ -1076,6 +1076,8 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
     t0 = time.perf_counter()
     g, chunks = _s.anchor(aid, lat, lon)
     anchor_s = time.perf_counter() - t0
+    import roadsys
+    missed0 = roadsys.MISSED[0]
     if provisional:             # (earthd.Server.make_provisional's ground: no road plans, tunnels, arches or sea floor)
         g, chunks = None, None
     frame = geodesy.EnuFrame(lat, lon)
@@ -1217,7 +1219,24 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
                                 name, ter_name, heightmap.SQUARE, WATER_BED_M, True)
     if seat is not None and seat.key is None:
         info["seatComplete"] = False
+    if not provisional:
+        heights_whole(info, missed0, chunks, cx, cy, size)
     info["started"], info["finished"] = started, time.time()
+    return info
+
+
+def heights_whole(info, missed0, chunks, cx, cy, size):
+    """A block's info once built, missed0: roadsys.MISSED when its build began. Ground made without all of its terrain
+    targets (roadsys.missed: a read failed) is let go: its chunks leave the memory, where the next blocks at this
+    anchor took them for good, and the block is built again later as one with a short deck seat is (seatComplete:
+    earthd.Server._hm_done). Kept, a road lay at its old ground in front of its bridge, a wall of 1.2 m at Cincinnati
+    (GitHub #1744), in one visit and not in the next."""
+    import roadsys
+    if roadsys.MISSED[0] == missed0:
+        return info
+    info["seatComplete"] = False
+    if chunks is not None:
+        chunks.drop([k for _ci, _cj, k in heightmap.block_chunks(cx, cy, size) or []])
     return info
 
 
@@ -1415,6 +1434,7 @@ def _profile_pins(planner, la0, lo0, la1, lo1, pad):
         except (netfetch.FetchError, demmod.DemUnavailable):     # (short, not kept)
             import revisit
             revisit.fault()
+            roadsys.missed()
             return []
     cs = _chain_store(FREE_BRIDGES if free else "bridges", roadsmod.BridgeProfiles, stage1, _bridge_setup)
     reach = pad + roadshape.PIN_REACH_M + 10.0

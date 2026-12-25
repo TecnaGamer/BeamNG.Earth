@@ -875,6 +875,13 @@ def keyed_env(k):
 #    has faded out or is none (roadshape/pins.rs kept_beside; the height targets of roads that stay: pins_near's still);
 #  - a deck's end over ground raised part of the way to it comes down to where that ground stands (_filled_ends): from half
 #    way on it counted as met.
+#  - the in-game report on PR 2161 (GitHub #1457, #1744, #1785): a road onto its deck keeps its ground up to that deck's end
+#    and as far under it as the lattice needs, as an abutment does (roadshape/pins.rs abutment; pins_near hands its hold lines
+#    over always); an approach the plans raised well over its road comes down to it (OVER_PLAN_M); a raised road's shoulder
+#    gives way to the lane it lies on (pins.rs GIVE_SHARE); a bridge that ends inside a junction's mouth goes on to its
+#    mapped end over lower ground (deck.rs mouths_on); a ramp's nose row meets its road's own row (part.rs meet_trunk); the
+#    higher of two decks side by side keeps its parapet (deck.rs LEDGE_M); a deck past the edge of raised ground stays
+#    (handover.rs TOP_OVER_EDGE_M); a lower deck is not measured on the one above it (prof.rs drop_tops, in QP_FORMAT 14).
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want

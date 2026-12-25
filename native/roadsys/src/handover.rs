@@ -48,6 +48,8 @@ pub const APPROACH_BAND_M: f64 = 1.2;
 pub const NEAR_END_M: f64 = 3.0;     // ... (farther back only along the end's mapped approach)
 pub const TOP_ON_GROUND_M: f64 = END_TOL_M; // a top there goes only where it lies this near its square's ground (a deck
                                      // bridging a dip there stays)
+pub const TOP_OVER_EDGE_M: f64 = 1.0; // m: ... and over none of its corners by more than this (GitHub #1782: the deck past
+                                     // the raised ground's edge, that corner 7 m down, was taken: a hole in the lane)
 pub const TOP_NEAR_M: f64 = 3.0;      // m: a deck's top this near a node's ground, over or under it, is the node's
 pub const REACH_M: f64 = FULL_M + TAPER_M + 2.0;
 pub const MIN_PART_M: f64 = 2.0;
@@ -938,7 +940,8 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
                         let lv = level[&kk];
                         let (tmin, tmax) = ground_rng(a, b);
                         zmax <= lv + NEAR_UP_M && zmin >= lv - NEAR_DOWN_M && zmax <= tmax + NEAR_UP_M
-                            && (!is_top || (zmin >= tmin - TOP_ON_GROUND_M && zmax <= tmax + TOP_ON_GROUND_M))
+                            && (!is_top || (zmin >= tmin - TOP_ON_GROUND_M && zmax <= tmax + TOP_ON_GROUND_M
+                                            && zmax - tmin <= TOP_OVER_EDGE_M))
                     }
                     Some((Cls::Z, _)) => { let (lo, hi) = zone_rng(a, b); is_top && zmin <= hi + 0.5 && zmax >= lo - 0.5 }
                 };
@@ -1495,6 +1498,25 @@ mod tests {
         let (o0, _) = zone(&deck, 1, &e, &flat_grid(-20, -10, 60, 1.0, 100.0, &e), 3.0);
         let area0: f64 = o0.t.iter().map(|t| { let q = t.map(|v| o0.p[v as usize]); 0.5 * absf((q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1])) }).sum();
         assert!(absf(area - area0) < 0.01, "{area} {area0}");
+    }
+
+    #[test]
+    fn a_deck_past_the_edge_of_the_raised_ground_is_kept() {
+        // (GitHub #1782: the squares before the drop lose the deck lying on their ground; at the raised ground's edge
+        // one corner is 7 m down, and the square's highest corner said the deck lay on it)
+        let e = road_ends();
+        let mut g = flat_grid(-20, -10, 60, 1.0, 100.0, &e);
+        let at = |x: i64, y: i64| ((y + 10) * 60 + x + 20) as usize;
+        assert!(!(g.drop[at(0, 1)] > 0.0));
+        let top = |o: &Soup, x: f64, y: f64| o.t.iter().zip(&o.m).filter(|(_, &m)| m == 1)
+            .any(|(t, _)| ray_tri(&t.map(|v| o.p[v as usize]), x, y).map_or(false, |z| absf(z - 100.0) < 0.05));
+        let deck = deck_soup(-2.0, 60.0, 4.0, 100.0);
+        let (o, st) = zone(&deck, 1, &e, &g, 3.0);
+        assert!(st.squares_u > 0 && !top(&o, -0.4, 0.4) && !top(&o, 0.4, 1.4), "{st:?}");      // (on the ground: the ground's)
+        g.z[at(0, 1)] = 93.0;
+        let (o, _) = zone(&deck, 1, &e, &g, 3.0);
+        for (x, y) in [(-0.4, 0.4), (0.4, 0.4), (-0.4, 1.4), (0.4, 1.4)] { assert!(top(&o, x, y), "{x} {y}"); }
+        assert!(!top(&o, -1.4, 0.4));                                   // (the next square: whole ground again)
     }
 
     #[test]

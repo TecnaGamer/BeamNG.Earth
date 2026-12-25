@@ -8187,7 +8187,9 @@ class _Planner:
             # failed whole, and an anchor's first block with it, asked again every 6 s for ever; the server's own
             # process's missing state, a player's log 2026-11-26. Everything is caught, programming errors too: the
             # player gets a world whichever bug it is; tests see the ERROR line (assertNoLogs))
+            import roadsys
             revisit.fault()
+            roadsys.missed()
             sig = type(ex).__name__
             with _PIN_FAILED_LOCK:
                 first = sig not in _PIN_FAILED

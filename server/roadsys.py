@@ -756,6 +756,18 @@ GROUND_STATE = ()           # (tq255, Codex r238a #4) the plan ground's optional
                             # this process's effective state is made, attached or let go (init, attach_main, detach_main)
 
 
+MISSED = [0]                # terrain targets this process could not have (missed)
+
+
+def missed():
+    """A query for the terrain targets (pins_near) went without some of them: a profile square whose ground or map cells
+    could not be read, not one on the lidar rule (its targets are whole). The ground made meanwhile lies where the
+    plans have it, up to 3 m under the road that leads onto a bridge. What keeps ground in memory counts MISSED round
+    its build and lets that ground go (blockworker.heights_whole)."""
+    with _memo_lock:
+        MISSED[0] += 1
+
+
 def set_ground_state(state):
     """(tq255, Codex r238a #4) A worker state made again (blockworker.init) hands its ground's optional inputs here: the
     memos are let go and keyed by them. A state at the same place with tunnel lids on and grading toggled read the
@@ -878,6 +890,8 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
             STATS["square_memo"] += 1
         return got
     if short is not None and time.monotonic() - short[0] < SHORT_TTL_S:
+        if short[2]:
+            missed()
         # (M5: a square read short is the same square while its cells' revisions are: kept a short while for this
         # process's other askers (each of them faulted, never kept), not solved again on every grading query: 628 short
         # solves over 36 corpus places)
@@ -930,9 +944,12 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
                 revisit.fault(here=True)
                 with _memo_lock:
                     STATS["short"] += 1
-                    _short_sq[mk] = (time.monotonic(), got)
+                    # (True: for want of ground or map cells; else of lidar alone)
+                    _short_sq[mk] = (time.monotonic(), got, bool(b.n or sb.n))
                     while len(_short_sq) > SQ_MEMO_MAX:
                         _short_sq.pop(next(iter(_short_sq)))
+                if b.n or sb.n:
+                    missed()
                 return got
             rec = json.loads(got.info()[0])
             with _memo_lock:
@@ -1003,6 +1020,9 @@ def _stations_near(line, pts, reach):
     return sorted(out)
 
 
+OVER_PLAN_M = (0.3, 1.0)    # m the plans' ground stands over an approach's profile: left / lowered to it whole (pins_near)
+CLIFF_M, CLIFF_GRADE = 1.0, 0.5         # m, m per m: a step in the plans' ground along a road that is none of the road's
+CLIFF_REACH_M = (30.0, 40.0)            # m along the road from such a step: lowered whole / no more (_by_cliff)
 END_PAST_M = 0.5            # m past a deck's free end its approach's ground is read (chain_heights' lift)
 DECK_HALF_MIN_M = 2.0       # m: a deck part's half width at least, for the ends on another deck (_ends_on_decks)
 # (M5 round 8, BNE_ROADSYS=surface 12, earthfast 643; road shape first) A short chain keeps its profile's deck end where
@@ -1535,6 +1555,26 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
     return out, entry
 
 
+def _by_cliff(pla, plo, t):
+    """(n,) 0 - 1 per point of a road's line: 1 within CLIFF_REACH_M[0] along it of a cliff in the ground t under it (a
+    step of CLIFF_M or more, steeper than CLIFF_GRADE: no road runs up one), 0 from CLIFF_REACH_M[1] on."""
+    import math
+    import dmath
+    dy = np.diff(pla) * 110574.0
+    dx = np.diff(plo) * 111320.0 * dmath.cos(math.radians(round(float(pla[0]), 2)))
+    ds = np.sqrt(dx * dx + dy * dy)
+    dt = np.abs(np.diff(t))
+    at = np.flatnonzero((dt >= CLIFF_M) & (dt > CLIFF_GRADE * ds))
+    if not len(at):
+        return np.zeros(len(t))
+    s = np.concatenate(([0.0], np.cumsum(ds)))
+    d = np.full(len(t), np.inf)
+    for i in at:
+        d = np.minimum(d, np.maximum(np.maximum(s[i] - s, s - s[i + 1]), 0.0))
+    a, b = CLIFF_REACH_M
+    return np.clip((b - d) / (b - a), 0.0, 1.0)
+
+
 def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
     """grading.PROFILE_PINS under BNE_ROADSYS=heights: the terrain targets of the profile squares within pad_m of the box
     (degrees), as roadshape._built's pins [(lat, lon, dz against today_ll, height today, half width, fade, share)]:
@@ -1548,7 +1588,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
     import fast
     import revisit
     import roadshape
-    reach = pad_m + CLIP_PAD_M
+    reach = pad_m + CLIP_PAD_M + CLIFF_REACH_M[1]       # (and as far as a cliff is looked for: _by_cliff)
     dla = reach / 110574.0
     dlo = reach / (111320.0 * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
     g0, g1, h0, h1 = la0 - dla, la1 + dla, lo0 - dlo, lo1 + dlo
@@ -1569,6 +1609,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                 got = _square_pins(fid, frame, (i, j), cell_fn, ground_ll)
                 if got is None:
                     revisit.fault(here=True)
+                    missed()
                     continue
                 for xy, pla, plo, z, half, w, share, hand, low, fill in got:
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
@@ -1582,7 +1623,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                         if len(run) >= 2:
                             lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run], fill[run]))
     pins = _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll) if KEEP_ON else []
-    digs, holding = False, hasattr(fast._ef, "PIN_HOLD")
+    holding = hasattr(fast._ef, "PIN_HOLD")
     holds, still, raises = [], [], False
     if not lines:
         return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m) if pins else []
@@ -1607,8 +1648,20 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
         # (SQ_FORMAT 8: and raised to the profile on the approaches of a bridge newer than the survey, and close to a
         # measured one's ends: the plans' ground is the survey's, flat where the embankment now stands)
         dz = (1.0 - hand) * low * np.minimum(d0, 0.0) + fill * np.maximum(d0, 0.0)
+        # (GitHub #1457: and down to it, at most back to the elevation, beside a cliff in the plans' own ground across the
+        # road: they raised the approach of a deck they had higher as far as a junction, a 4 m bank across Pittsburgh's
+        # lanes there. Only beside one: an approach the plans raised evenly is what its deck comes up to, #1717)
+        over = np.where(low > 0.0, 0.0, fill) * np.clip((-d0 - OVER_PLAN_M[0]) / (OVER_PLAN_M[1] - OVER_PLAN_M[0]), 0.0, 1.0)
+        if over.any():
+            over = over * _by_cliff(pla, plo, t)
+        if over.any():
+            own = np.zeros(len(t))
+            at = np.flatnonzero(over > 0.0)
+            own[at] = np.asarray((ground_ll or GROUND)(pla[at], plo[at]), np.float64) - t[at]
+            dz += over * np.maximum(d0, np.minimum(np.where(np.isfinite(own), own, 0.0), 0.0))
         # (BNE_ROADSYS 20: the ground of a road running onto its own deck, where it is no lower road itself: another road's
-        # dig stops at its edge there (profile_pin_field's qhold). It changes nothing itself: weight and share 0)
+        # dig stops at its edge there (profile_pin_field's qhold), and it reaches under its deck's end as an abutment does
+        # (pins.rs abutment). It changes nothing itself: weight and share 0)
         hold = np.where(low > 0.0, 0.0, hand)
         if holding and hold.any() and np.isfinite(d0).all():
             no = np.zeros(len(pla))
@@ -1622,9 +1675,8 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
             still.append((pla, plo, no, np.round(t, 4), half, no, share, no))
             continue
         raises = raises or bool(fill.any())
-        digs = digs or float((dz * w).min()) < 0.0
         pins.append((pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share) + ((fill,) if fill.any() else ()))
-    return roadshape.pins_near([{"pins": pins + (holds if digs else []) + (still if raises else [])}], la0, lo0, la1, lo1, pad_m)
+    return roadshape.pins_near([{"pins": pins + holds + (still if raises or holds else [])}], la0, lo0, la1, lo1, pad_m)
 
 
 _kept_memo = {}

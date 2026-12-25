@@ -44,6 +44,15 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: the end of a bridge should no longer have pits in its lanes where a cutting for another road reaches under it (Cincinnati, #1744).
 - A long bridge on a slope should no longer have a step at both ends. Its ends were moved up to 1.8 m to make the bridge almost level (#1374).
 - A small road beside a highway that is dug out to pass under the highway's bridge should no longer take the highway's outer lane down with it at the end of the bridge (NH34 near Aligarh, India, #1707).
+- Revamped roads: the lower deck of a double-deck bridge should no longer hang 1 to 1.5 m under the upper one near a tunnel (Fort Pitt Bridge in Pittsburgh, #896, #1457). The lidar survey sees the upper deck from above, and that height was taken for the lower deck as well. Not checked in game.
+- Revamped roads: where two decks lie side by side at different heights, the higher one should now keep its barrier along the edge, instead of an open drop onto the other (#1457). Not checked in game.
+- Revamped roads: there should no longer be a slot in the road right before a bridge that ends above a street. The ground there now reaches under the end of the bridge (Pittsburgh, #1457). Not checked in game.
+- Revamped roads: a ramp's approach should no longer stand as a bank across the lanes beside it where its bridge is lower than first planned (Pittsburgh, #1457). Not checked in game.
+- Revamped roads: there should no longer be wedge-shaped slots across the lanes where a slip road leaves or joins on a bridge (Mounts Bay Road in Perth, #514, and Cincinnati, #1743). Not checked in game.
+- Revamped roads: a bridge that ends inside a junction should now reach its end, without a gap up to 5 m deep before the ground begins (Randolph Street at Chicago's Kennedy Expressway, #1785, and Columbus, #1753). Not checked in game.
+- Revamped roads: the earth under a raised ramp should also keep out of a lane that the map draws partly under the ramp's shoulder (Kennedy Expressway, #1785). Not checked in game.
+- Revamped roads: there should no longer be a hole in a bridge where the raised ground at its end stops beside the road (Interstate 90 in the south of Chicago, #1782). Not checked in game.
+- Revamped roads: a road should no longer stay at its old height beside a bridge that stands at the new one, a wall up to 2 m high across the lanes. Ground built while a part of the heights could not be read was kept for the whole visit; it should now be built again (Cincinnati, Columbus and Chicago). Not checked in game.
 
 ## 1.11.6 beta (2026-12-21)
 

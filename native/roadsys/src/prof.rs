@@ -158,6 +158,153 @@ fn seen_share(ob: &[f64], g: &[f64], h: f64, s0: f64, s1: f64) -> f64 {
     if n == 0 { 0.0 } else { up as f64 / n as f64 }
 }
 
+/// (QP 14) m the elevation at a bridge's end may lie under its road there (a portal smeared by the grid); m a
+/// measurement may stand over what a road can climb to; what a road climbs at most, over its class's limit.
+const END_SMEAR_M: f64 = 3.0;
+const OVER_CAP_M: f64 = 0.5;
+const CAP_GRADE_OVER: f64 = 0.03;
+const LEVEL_OVER_M: f64 = 1.0;     // m a lower deck may be measured over the one on top of it (the two on one surface)
+const HIDDEN_GAP_M: f64 = 120.0;    // m of a deck another one hides at most between two measurements of its own
+const PORTAL_M: f64 = 15.0;         // m between a bridge's end and the tunnel it leads into, at most
+
+/// Whether a tunnel begins within PORTAL_M past station s of a stroke (fwd: onward), on it or on the one after it.
+/// ends: per node, the strokes that end there (and whether with their start).
+fn bore(net: &Net, ends: &[Vec<(usize, bool)>], si: usize, s: f64, fwd: bool) -> bool {
+    let st = &net.strokes[si];
+    let is = |si: usize, a: f64, b: f64| net.strokes[si].sup.iter().any(|u| u.kind == SUP_TUNNEL && u.s0 <= b && u.s1 >= a);
+    if if fwd { is(si, s, s + PORTAL_M) } else { is(si, s - PORTAL_M, s) } { return true; }
+    let left = PORTAL_M - if fwd { st.len() - s } else { s };
+    left > 0.0 && ends[if fwd { st.n1 } else { st.n0 }].iter().any(|&(o, start)| (o, start) != (si, !fwd) && {
+        let l = net.strokes[o].len();
+        if start { is(o, 0.0, left) } else { is(o, l - left, l) }
+    })
+}
+
+/// (QP 14, #1457) The most a structure of stroke si can stand at at station s where it leads into a tunnel: the ground at
+/// that end (a tunnel's road is under it) and the steepest its class climbs from there. Infinity where it leads into none.
+fn portal_cap(net: &Net, ends: &[Vec<(usize, bool)>], g: &[Vec<f64>], h: &[f64], si: usize, s: f64) -> f64 {
+    let st = &net.strokes[si];
+    let mut cap = f64::INFINITY;
+    let Some(u) = st.sup.iter().find(|u| u.kind == SUP_STRUCT && s >= u.s0 && s <= u.s1) else { return cap };
+    if g[si].is_empty() { return cap; }
+    for (e, fwd) in [(u.s0, false), (u.s1, true)] {
+        let out = if fwd { (e + LANDING_STEP_M).min(st.len()) } else { (e - LANDING_STEP_M).max(0.0) };
+        if (out > e || out < e) && st.support_at(out).kind == SUP_STRUCT { continue; }
+        if !bore(net, ends, si, e, fwd) { continue; }
+        let z = at_knots(&g[si], h[si], e);
+        if z.is_finite() { cap = cap.min(z + END_SMEAR_M + (grade_limit(net, si) + CAP_GRADE_OVER) * absf(e - s)); }
+    }
+    cap
+}
+
+/// (QP 14, #1457) A survey from the air sees the topmost thing. A lower deck's line beside or past the deck over it is
+/// measured on that deck, on a sign or on a tunnel's portal building, out of reach of the widths the decks over it are
+/// looked for by: Pittsburgh's lower deck was held 1 m under the upper one and fell 10 m in its last 20 m to its tunnel.
+/// So the height a lower deck can have: under a measured deck, that deck's height less the least floor; at its own end at
+/// a tunnel, the ground there (a tunnel's road is under it); from both on at the steepest its class climbs. A run of
+/// measurements most of which stand over that is something else's: all of it is left out. Only for structures that pass under another one, or go on from one.
+fn drop_tops(net: &Net, h: &[f64], g: &[Vec<f64>], twins: &[(usize, usize, usize, f64)], ob: &mut [Vec<f64>]) {
+    let ns = net.strokes.len();
+    let grade = |si: usize| grade_limit(net, si) + CAP_GRADE_OVER;
+    let mut cap: Vec<Vec<f64>> = (0..ns).map(|si| if ob[si].is_empty() { Vec::new() } else { vec![f64::INFINITY; ob[si].len()] }).collect();
+    let knot = |si: usize, s: f64, n: usize| ((s / h[si]).round().max(0.0) as usize).min(n - 1);
+    let mut ends: Vec<Vec<(usize, bool)>> = vec![Vec::new(); net.nodes.len()];
+    for (si, st) in net.strokes.iter().enumerate() { ends[st.n0].push((si, true)); ends[st.n1].push((si, false)); }
+    let mut any = false;
+    for c in &net.crossings {
+        let (up, us, lo, ls) = if c.upper == c.a { (c.a, c.sa, c.b, c.sb) } else { (c.b, c.sb, c.a, c.sa) };
+        if c.along || cap[lo].is_empty() || ob[up].is_empty() { continue; }
+        if net.strokes[up].support_at(us).kind != SUP_STRUCT { continue; }
+        let Some(u) = net.strokes[lo].sup.iter().find(|u| u.kind == SUP_STRUCT && ls >= u.s0 && ls <= u.s1) else { continue };
+        let near = |si: usize, s: f64, reach: f64| -> Option<f64> {
+            let at = knot(si, s, ob[si].len());
+            (0..=(reach / h[si]).ceil() as usize).flat_map(|d| [at.checked_sub(d), Some(at + d)]).flatten()
+                .find_map(|i| ob[si].get(i).copied().filter(|v| v.is_finite()))
+        };
+        let Some(o) = near(up, us, STALE_NEAR_M) else { continue };
+        // (the survey saw the lower one well over the upper one: the map has the two the wrong way round, or the upper
+        // is newer than the survey; Pittsburgh's Liberty Bridge, 10 m over the ramp the map puts on top of it)
+        if near(lo, ls, MEASURED_NEAR_M).map(|v| v > o + LEVEL_OVER_M).unwrap_or(false) { continue; }
+        let n = cap[lo].len();
+        let i = knot(lo, ls, n);
+        cap[lo][i] = cap[lo][i].min(o - least_floor(net, lo, ls));
+        any = true;
+        // (its ends at a tunnel)
+        for i in 0..n {
+            let s = i as f64 * h[lo];
+            if s >= u.s0 && s <= u.s1 { cap[lo][i] = cap[lo][i].min(portal_cap(net, &ends, g, h, lo, s)); }
+        }
+    }
+    if !any { return; }
+    // along each structure, and on into the ones that go on from it (three rounds: a ramp off a ramp off the deck)
+    for e in ends.iter_mut() { e.retain(|&(si, _)| !cap[si].is_empty()); }
+    let on = |si: usize, i: usize| net.strokes[si].support_at((i as f64 * h[si]).min(net.strokes[si].len())).kind == SUP_STRUCT;
+    for _ in 0..3 {
+        for si in 0..ns {
+            let n = cap[si].len();
+            let step = grade(si) * h[si];
+            for i in 1..n { if on(si, i) && on(si, i - 1) { cap[si][i] = cap[si][i].min(cap[si][i - 1] + step); } }
+            for i in (1..n).rev() { if on(si, i) && on(si, i - 1) { cap[si][i - 1] = cap[si][i - 1].min(cap[si][i] + step); } }
+        }
+        for es in &ends {
+            let k = |&(si, start): &(usize, bool)| if start { 0 } else { cap[si].len() - 1 };
+            let least = es.iter().filter(|e| on(e.0, k(e))).map(|e| cap[e.0][k(e)]).fold(f64::INFINITY, f64::min);
+            if !least.is_finite() { continue; }
+            let to: Vec<(usize, usize)> = es.iter().map(|e| (e.0, k(e))).filter(|e| on(e.0, e.1)).collect();
+            for (si, i) in to { cap[si][i] = least; }
+        }
+        for si in 0..ns {
+            if cap[si].is_empty() { continue; }
+            let st = &net.strokes[si];
+            for (sn, s) in [(st.snap0, st.cut0), (st.snap1, st.len() - st.cut1)] {
+                let Some(sn) = sn else { continue };
+                if cap[sn.trunk].is_empty() { continue; }
+                let (i, j) = (knot(si, s, cap[si].len()), knot(sn.trunk, sn.s, cap[sn.trunk].len()));
+                if !on(si, i) || !on(sn.trunk, j) { continue; }
+                let least = cap[si][i].min(cap[sn.trunk][j]);
+                cap[si][i] = least;
+                cap[sn.trunk][j] = least;
+            }
+        }
+        // (two decks held at one height, twin_pairs: neither above what the other can reach)
+        for &(a, ia, b, sb) in twins {
+            if cap[a].is_empty() || cap[b].is_empty() { continue; }
+            let j = knot(b, sb, cap[b].len());
+            let least = cap[a][ia].min(cap[b][j]);
+            cap[a][ia] = least;
+            cap[b][j] = least;
+        }
+    }
+    for si in 0..ns {
+        let n = cap[si].len();
+        let mut i = 0;
+        while i < n {
+            if !ob[si][i].is_finite() { i += 1; continue; }
+            // (one surface goes on over a gap where another deck hides it, as far as its class's grade joins the two)
+            let i0 = i;
+            let mut n1 = 0usize;
+            let mut over = 0usize;
+            loop {
+                while i < n && ob[si][i].is_finite() {
+                    n1 += 1;
+                    if ob[si][i] > cap[si][i] + OVER_CAP_M { over += 1; }
+                    i += 1;
+                }
+                let gap = (HIDDEN_GAP_M / h[si]).ceil() as usize;
+                let Some(k) = (i..n.min(i + gap)).find(|&k| ob[si][k].is_finite()) else { break };
+                if absf(ob[si][k] - ob[si][i - 1]) > grade_limit(net, si) * (k + 1 - i) as f64 * h[si] { break; }
+                i = k;
+            }
+            if 2 * over > n1 {
+                if std::env::var("ROADSYS_DEBUG_FLOORS").is_ok() {
+                    eprintln!("tops {:x} [{:.0} {:.0}]: {} of {} over, {:.2} against {:.2}", net.strokes[si].uid, i0 as f64 * h[si], (i - 1) as f64 * h[si], over, n1, ob[si][i0], cap[si][i0]);
+                }
+                for v in &mut ob[si][i0..i] { *v = f64::NAN; }
+            }
+        }
+    }
+}
+
 /// (QP 12) The least a measured deck's road stands over the road under it: its sign's or class's clearance, at most
 /// LEAST_CLEAR_M, over the thinnest structure drawn (fitdepth::MIN_M).
 fn least_floor(net: &Net, lo: usize, s: f64) -> f64 {
@@ -1340,6 +1487,8 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         }
         stale.push((up, u.s0, u.s1));
     }
+    let pl = plan_w(net, need, window);
+    drop_tops(net, &h, &g, &pl.twins, &mut ob);
     let node_z: Vec<f64> = gz[k..].to_vec();
     let cont = struct_cont(net);
     let mut stats = ProfStats { stale: stale.len(), ..Default::default() };
@@ -1400,8 +1549,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         comp_cpu[si] = crate::cpu_now() - t0;
     }
     let tier_a = z.clone();
-    // ---- Tier B sections (the approach rule): plan(), then one solve per component
-    let pl = plan_w(net, need, window);
+    // ---- Tier B sections (the approach rule): plan() above, then one solve per component
     stats.cap_cuts = pl.cap_cuts;
     stats.sections = pl.secs.iter().filter(|x| !x.secondary).count();
     stats.secondary = pl.secs.iter().filter(|x| x.secondary).count();
@@ -1706,7 +1854,9 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
             // (a line whose ground stands at or over the deck's own ground there runs over it, on a bridge or a bank
             // the map does not tag: no floor under it)
             if ground > at_knots(&tier_a[si], h[si], s) - RAIL_UNDER_M { stats.floors_measured_out += 1; continue; }
-            let mut b = ground + floor;
+            // (QP 14, #1457: nor higher than the deck can stand that close before a tunnel: Pittsburgh's lower deck was
+            // lifted 9 m over a siding 10 m before its portal, the line's ground there the portal's own slope)
+            let mut b = (ground + floor).min(portal_cap(net, &ends, &g, &h, si, s));
             let i = ((s / h[si]).round() as usize).min(nk[si].saturating_sub(1));
             if let Some(&o) = ob[si].get(i) {
                 if o.is_finite() && o < b {
@@ -1857,6 +2007,43 @@ mod tests {
         let (z1, n1) = solve_with(vec![(vec![[0.0, -50.0], [0.0, 50.0]], 7.0)]);
         assert_eq!(n1, 1);
         assert!(z1 >= 4.0 + 7.0 + crate::net::DECK_FULL_M - 0.1, "{z1}");
+    }
+
+    /// (QP 14, #1457) A lower deck passes under another one and leads into a tunnel; past the crossing the survey saw the
+    /// upper deck, 10 m over the tunnel's portal: those heights are not its own. Measured where it can be, it keeps them.
+    /// And a railway just before the portal, its ground there the portal's slope, does not lift it over the portal.
+    #[test]
+    fn a_lower_deck_is_not_measured_on_the_one_above() {
+        let solve_with = |own: bool, rail: bool| {
+            let mut lo = seg("lo", &[[-600.0, 0.0], [600.0, 0.0]], Some((0.25, 0.75)));
+            lo.tunnel = vec![(0.755, 1.0)];
+            lo.level.push((0.755, 1.0, -1.0));
+            lo.cls_s = "motorway".into();
+            lo.cls = 1;
+            lo.kmh = 100.0;
+            let mut up = seg("up", &[[-200.0, -400.0], [200.0, 400.0]], Some((0.05, 0.95)));
+            up.level = vec![(0.05, 0.95, 2.0)];
+            let rails = if rail { vec![(vec![[290.0, -50.0], [290.0, 50.0]], 7.0)] } else { vec![] };
+            let place = crate::io::Place { segs: vec![lo, up], rails, ..Default::default() };
+            let net = crate::net::build(&place, &[0, 1]);
+            store_clear();
+            let g = |p: &[P2]| -> Vec<f64> { p.iter().map(|q| if q[1].abs() > 1.0 { 48.0 } else if q[0] > 280.0 { 40.0 } else if q[0] < -299.0 { 32.0 } else { 20.0 }).collect() };
+            let obs = |runs: &[ObsRun]| -> Vec<Vec<f64>> {
+                runs.iter().map(|r| r.pts.iter().map(|q| {
+                    if r.level > 1.5 { 50.0 } else if q[0] > 180.0 && q[0] < 285.0 { if own { 42.0 } else { 50.0 } } else { f64::NAN }
+                }).collect()).collect()
+            };
+            let pr = solve_obs(&net, &g, Some(&obs), None, None);
+            let si = net.strokes.iter().position(|st| absf(st.line.at(1.0).0[1]) < 1.0).unwrap();
+            let at = |x: f64| { let (s, _) = net.strokes[si].line.project([x, 0.0], 0.0, net.strokes[si].len()); pr.at(si, s) };
+            (at(0.0), at(220.0), at(280.0))
+        };
+        let (cross, mid, end) = solve_with(false, false);
+        assert!(cross < 45.0 && mid < 45.0 && end < 43.0, "{cross} {mid} {end}");
+        let (_, mid, _) = solve_with(true, false);
+        assert!(absf(mid - 42.0) < 0.5, "{mid}");
+        let (_, _, end) = solve_with(false, true);
+        assert!(end < 45.0, "{end}");
     }
 
     /// (QP 12) A bridge measured well over its own ground along part of it stood when the survey was flown, whatever the
