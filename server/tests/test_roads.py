@@ -2023,6 +2023,27 @@ class WalksOffLanesTest(unittest.TestCase):
         ring = roads.join_walk_ends([run(0., 34., 5.25, 1), run(46., 80., 5.25, 1)], [], tr, np.array([False, True]))
         self.assertEqual(len(ring), 2, "a ring's end is kept clear all round")
 
+    @unittest.skipUnless(hasattr(fast._ef, "road_ends_beside"), "needs a newer earthfast kernel")
+    def test_no_sidewalk_straight_across_a_sharp_bends_asphalt(self):
+        # two streets 8 m wide that meet end to end in a bend: the outer sidewalks' straight join ran over the corner
+        x = np.arange(0., 41., 2.)
+        for turn in (75., 90., 120.):
+            c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+            along = np.c_[x - 40., np.zeros(len(x)), np.zeros(len(x))]
+            away = np.c_[x * c, -x * s, np.zeros(len(x))]
+            tr = roads._TileRoads([("a", SimpleNamespace(width=8.), along, 0.),
+                                   ("b", SimpleNamespace(width=8.), away, 0.)])
+            out = [{"pts": line + np.array([*off, 0.]) * 5.25, "side": 1, "w": 2.5, "fid": f, "j": (False, False),
+                    "open": (True, True), "median": False}
+                   for f, line, off in (("a", along, (0., 1.)), ("b", away, (s, c)))]
+            cuts = roads._RoadCuts(tr, np.ones(2, bool), tr.half - 0.05)
+            for r in roads.join_walk_ends(out, [], tr, np.zeros(2, bool)):
+                curb = np.asarray(self.slabs(r, 1))
+                s_ = np.linspace(0., 1., 21)[:, None]
+                fine = np.concatenate([a_ + s_ * (b_ - a_) for a_, b_ in zip(curb[:, :2], curb[1:, :2])
+                                       if np.hypot(*(b_ - a_)) < 12.])
+                self.assertFalse(cuts.inside(np.ascontiguousarray(fine)).any(), f"{turn:.0f} degrees")
+
 
 class WallRunsTest(unittest.TestCase):
     def test_no_wall_under_a_bridge_deck(self):

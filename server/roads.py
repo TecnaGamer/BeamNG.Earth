@@ -6978,13 +6978,18 @@ class _TileRoads:
                                                     dmath.cos(math.radians(JOIN_TURN_DEG))))
 
     def ends_beside_any(self, fids, rings=None):
-        """ends_beside of the lines of roads fids together, less the roads of rings (R,) bool."""
+        """ends_beside of the lines of roads fids together, less the roads of rings (R,) bool and fids' own: where two
+        of them meet end to end in a sharp bend, each one's end lies on the other, and a sidewalk joined past both ran
+        over the corner's asphalt."""
         out = None
-        for j in sorted(j for f in fids for j in self.index.get(f, ())):
+        own = sorted(j for f in fids for j in self.index.get(f, ()))
+        for j in own:
             got = self.ends_beside(self.lines[j])
             if got is None:
                 return None
             out = got if out is None else out | got
+        if out is not None:
+            out[own] = False
         return out if out is None or rings is None else out & ~rings[:, None]
 
     def mask(self, pairs_of, fid, base):
@@ -7708,7 +7713,7 @@ def join_walk_ends(runs, carriageways, roads=None, rings=None):
     runs near the tile before clipping ({pts, side, w, fid, j, open, ramp_fids}); two are merged when the straight
     gap between their ends stays off every carriageway and they are on the same side (one continuous polyline: the
     mesh mitres it, no seam). roads (_TileRoads), rings (R,) bool: the tile's carriageways, tested apart from the list's,
-    a side street's not past its end on the runs' own roads (_TileRoads.ends_beside). Pairs found greedily, nearest
+    another street's not past its end on the runs' own (_TileRoads.ends_beside_any). Pairs found greedily, nearest
     first. Returns the new list of runs."""
     ends = []                                   # (run index, at_end, point, leaving direction)
     for k, rn in enumerate(runs):
