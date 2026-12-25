@@ -89,9 +89,13 @@ def _road_bridge_decks(frame, cells):
     for feats in cells:
         if feats is None or len(feats) == 0 or "class" not in feats.attrs:
             continue
+        cls = np.asarray(feats.attrs["class"]).astype(str)
+        walkway = np.isin(cls, WALK_CLASSES)
+        if walkway.any():
+            walkway &= ~roads.cycle_streets(feats)
         specs = roads.bridge_specs(feats)
         for i, sp in enumerate(specs):
-            if sp is None:
+            if sp is None or walkway[i]:
                 continue
             walk = max(0.0, float(getattr(sp, "walk", 0.0) or 0.0))
             hw = 0.5 * float(sp.width) + (walk + 1.0 if walk > 0.0 else 0.5)
@@ -147,7 +151,7 @@ def _on_road_bridge_deck(xy, rdecks, fb_level=None):
         proj = a[None, :, :] + t[..., None] * ab[None, :, :]
         dist = dnp.hypot(s_xy[:, None, 0] - proj[..., 0], s_xy[:, None, 1] - proj[..., 1])
         dots = np.abs(s_u[:, None, 0] * tu[None, :, 0] + s_u[:, None, 1] * tu[None, :, 1])
-        hit = ((dist <= hw) & (dots >= 0.65)).any(axis=1)
+        hit = ((dist <= hw) & (dots >= 0.85)).any(axis=1)
         on_wing |= hit
     return float(on_wing.mean()) >= 0.85
 
@@ -158,6 +162,7 @@ def parts(frame, cells, box, reach=REACH_M):
     import mapgeom
     import railways
     import roads
+    cells = list(cells)
     near = (box[0] - reach, box[1] - reach, box[2] + reach, box[3] + reach)
     rdecks = None
     seen, out = set(), []
