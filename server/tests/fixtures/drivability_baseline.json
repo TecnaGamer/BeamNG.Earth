@@ -1,5 +1,5 @@
 {
- "_measured_on": "4c1d5cf58936",
+ "_measured_on": "0f2abf98964e",
  "a20_921": {
   "steps": 0,
   "parts": {}
@@ -289,8 +289,8 @@
    },
    "bridge:cd8b30a4-3e7f-4956-b265-ba19c0ae81b7": {
     "step_m": 0.0488,
-    "grade": 0.0413,
-    "lift_g": 0.2167
+    "grade": 0.0499,
+    "lift_g": 0.3105
    },
    "ground:10ca6b31-9181-4276-9aa1-0e06cdb34ea8": {
     "step_m": 0.4752,
@@ -710,11 +710,6 @@
     "step_m": 0.0532,
     "grade": 0.0329,
     "lift_g": 0.4707
-   },
-   "bridge:916de119-89f7-4b97-b59c-6afb06a8b777": {
-    "step_m": 0.0321,
-    "grade": 0.0309,
-    "lift_g": 0.2868
    },
    "bridge:95258123-cf47-47aa-a29b-cb946c30beea": {
     "step_m": 0.1509,
