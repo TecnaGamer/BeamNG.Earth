@@ -572,8 +572,9 @@ def _across_deck_lanes(a, b, za, zb, lsegs):
 
 
 def _road_segments(roads):
-    """Ground carriageway segments (build_tile roads_out: (fid, spec, centreline (k, >= 2), ...)): start, unit,
-    length, half width."""
+    """Ground carriageway segments (build_tile roads_out: roads.near_road's): start, unit, length, half width (where
+    it is drawn, its tapers: roads.seg_halves, GitHub fork #411)."""
+    import roads as roadsmod
     cols = {"a": [], "unit": [], "len": [], "half": []}
     for item in roads or ():
         spec, line = item[1], np.asarray(item[2], np.float64)
@@ -587,7 +588,7 @@ def _road_segments(roads):
         cols["a"].append(a[keep])
         cols["unit"].append(d[keep] / length[keep, None])
         cols["len"].append(length[keep])
-        cols["half"].append(np.full(int(keep.sum()), float(spec.width) / 2.0))
+        cols["half"].append(roadsmod.seg_halves(item[4])[keep])
     if not cols["a"]:
         return None
     return {key: np.concatenate(val) for key, val in cols.items()}

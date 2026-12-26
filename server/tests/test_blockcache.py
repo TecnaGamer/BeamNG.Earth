@@ -25,6 +25,9 @@ import revisit  # noqa: E402
 import surface as surfacemod  # noqa: E402
 
 SIZE = 1024 if heightmap.SQUARE == 1.0 else 512
+# the elevation samples a computed chunk reads: its own and the ring of one round it it is despiked with
+# (heightmap.despiked, #119)
+CHUNK_READ = (heightmap.CHUNK + 2) ** 2
 
 
 def elev(lat, lon):
@@ -166,7 +169,7 @@ class BlockCacheTest(unittest.TestCase):
         self.assertIsNone(moved.hit)
         nc = SIZE // heightmap.CHUNK
         self.assertEqual(moved.bc.disk.read, nc * (nc - 1))
-        self.assertEqual(moved.calls, heightmap.CHUNK * SIZE)
+        self.assertEqual(moved.calls, nc * CHUNK_READ)
         u = heightmap.chunk_grid(step, 0.0, SIZE, None, moved.bc.disk)
         self.assertTrue(np.array_equal(u.view(np.uint64), heightmap.grid_u(self.frame, elev, step, 0.0, SIZE)
                                        .view(np.uint64)))
@@ -332,7 +335,7 @@ class BlockCacheTest(unittest.TestCase):
         again = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("b"))
         self.assertIsNone(again.hit)
         self.assertEqual(again.bc.disk.read, len(hs) - 2)
-        self.assertEqual(again.calls, 2 * heightmap.CHUNK * heightmap.CHUNK)
+        self.assertEqual(again.calls, 2 * CHUNK_READ)
         self.assertEqual(again.info, first.info)
         for n, b in _files(self.out("a"), first.info, 0, 0).items():
             self.assertEqual(_files(self.out("b"), again.info, 0, 0)[n], b, n)

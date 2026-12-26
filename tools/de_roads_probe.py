@@ -37,9 +37,9 @@ def main():
                 if feats is None or not len(feats):
                     continue
                 germanroads.ON = False
-                before = roads._road_specs(feats, None, False)
+                before = roads._road_specs(feats, None)
                 germanroads.ON = True
-                after = roads._road_specs(feats, None, False)
+                after = roads._road_specs(feats, None)
                 for i, (b, n) in enumerate(zip(before, after)):
                     if b is None or n is None:
                         continue

@@ -22,7 +22,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cip
 import drivefeat
 import drivetags
-import gradesep
+try:
+    import gradesep
+except ImportError:                 # (the fork's curve solve retired gradesep; its span tests skip below)
+    gradesep = None
+import neighbours  # noqa: E402      (the fork's neighbours_hook and keys, moved out of gradesep)
 import lanesections
 import mapcells
 import mapdata
@@ -65,7 +69,7 @@ class HeldStandIn(unittest.TestCase):
                 mem[key] = east if key == EAST else (others() if others is not None else None)
             return SimpleNamespace(layers={"roads": mem[key]})
         md = SimpleNamespace(cell=cell)
-        return gradesep.neighbours_hook(md, KEY), mem
+        return neighbours.neighbours_hook(md, KEY), mem
 
     def test_parquet_stand_in_held(self):
         east = Lay(_bnge_fallback=1e18)     # (a stand-in that does not age out in the test: held, not read again)
@@ -93,7 +97,7 @@ class HeldStandIn(unittest.TestCase):
 
         def boom(want=None):
             raise RuntimeError("neighbour read raised")
-        boom.names = [str(k) for k in gradesep._neighbour_keys(KEY)]
+        boom.names = [str(k) for k in neighbours._neighbour_keys(KEY)]
         f.__dict__["_bnge_neighbours"] = boom
         f.__dict__["_bnge_cell"] = (str(KEY), "roads", "{}")
         return f
@@ -312,6 +316,7 @@ class JoinRaised(Base):
         self.first_then_recovered(md, md.lane_tags, "l", [5, 5])
         self.assertEqual(md.lane_tags.joins, 2)
 
+    @unittest.skipIf(gradesep is None, "fork's curve solve retired gradesep")
     def test_spans_of_the_old_generation_missed(self):
         md = self.md()
         old = self.roads(md)
@@ -338,7 +343,7 @@ class JoinRaised(Base):
 
     def test_clean_path_unchanged(self):
         md = self.md()
-        with mock.patch.object(gradesep, "neighbours_hook", wraps=gradesep.neighbours_hook) as nh:
+        with mock.patch.object(neighbours, "neighbours_hook", wraps=neighbours.neighbours_hook) as nh:
             f = self.roads(md)
         jv = ("A", "A", ("dv", "A"))
         self.assertEqual(f.__dict__["_bnge_joins"], jv)
@@ -418,7 +423,7 @@ class HookGeneration(unittest.TestCase):
     def hook(self, east_joins, joins=None):
         md = SimpleNamespace(cell=lambda key, layers=(), kind="demand": SimpleNamespace(
             layers={"roads": Lay(_bnge_joins=east_joins if key == EAST else self.A)}))
-        hook = gradesep.neighbours_hook(md, KEY, joins) if joins is not None else gradesep.neighbours_hook(md, KEY)
+        hook = neighbours.neighbours_hook(md, KEY, joins) if joins is not None else neighbours.neighbours_hook(md, KEY)
         return hook
 
     def test_mismatch_faults_on_each_call(self):
@@ -689,7 +694,7 @@ class HeldTransition(Base):
             with revisit.scope():
                 f = md.cell(KEY, ROADS).layers["roads"]
                 f._bnge_neighbours(set(f._bnge_neighbours.names) - {str(EAST)})
-            mk = roads._ranges_mem_key(f.__dict__, "_lane_flow_home")
+            mk = (roads._fact_cell(f.__dict__), "_lane_flow_home")
             roads._FACTS_MEM.pop(mk, None)
             self.addCleanup(roads._FACTS_MEM.pop, mk, None)
             with revisit.scope():
@@ -711,6 +716,7 @@ class HeldTransition(Base):
         self.assertIn(mk, roads._FACTS_MEM)
 
 
+@unittest.skipIf(gradesep is None, "fork's curve solve retired gradesep")
 class SpansGeneration(unittest.TestCase):
     """T10: _spans' own neighbours of another join generation: the spans are not kept under the owner's id."""
 

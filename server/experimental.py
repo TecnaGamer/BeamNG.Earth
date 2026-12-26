@@ -29,8 +29,10 @@ FEATURES = (
     ("expNlRoadSigns", {"BNE_NL_ROADSIGNS": "on"}, "roadSigns"),           # roadsigns.NL_ON (only with ON)
     # The road revamp's switches as one (the user, 2026-11-17: "if revamped roads arent enabled by default in the dev
     # builds yet make it a single experemental toggle"); each later revamp switch joins this set, not the page
-    # (BNE_LEVEL_SPACING left out: on the 33-place ride corpus it made perth_915 and a5_underpass worse, 2026-11-17)
-    ("expRoadRevamp", {"BNE_SPEED_TAPERS": "on", "BNE_DECK_K_SPEED": "on",
+    # (BNE_LEVEL_SPACING left out: on the 33-place ride corpus it made perth_915 and a5_underpass worse, 2026-11-17;
+    # BNE_SPEED_TAPERS left it on 2026-12-03: every road's tapers are as long as its speed asks, roads.road_tapers'
+    # rule, GitHub fork #274)
+    ("expRoadRevamp", {"BNE_DECK_K_SPEED": "on",
                        "BNE_FOOT_CLEAR": "on", "BNE_RAIL_LIFECYCLE": "on", "BNE_RACEWAY_DIG": "on",
                        "BNE_TUNNEL_ROAD_OVER": "on",
                        # the ski-ramp fixes (the clearance study's causes 1-3; BNE_UNDER_SPEED left out: no gain)
@@ -39,7 +41,7 @@ FEATURES = (
                        # classified differently by the span and yard tiles)
                        "BNE_RACEWAY_PROPS": "on",
                        # railways at roads (the user's reports r61-r64, r80, r92)
-                       "BNE_RAIL_ROAD_FIT": "on", "BNE_RAIL_SEAM_NATURAL": "on",
+                       "BNE_RAIL_ROAD_FIT": "on",
                        # road revamp v2, "road shape first" (the user, 2026-11-19: "put them under revamped roads. Have
                        # that toggle include the latest and what would be the final roads"): vanilla-style cut and fill
                        # slopes with rocks and wall-foot skirts (P1a), decks that follow the road's curve and bank
@@ -70,13 +72,13 @@ FEATURES = (
     ("expRoadBumps", {"BNE_BUMPS": "1"}, None),                           # bumps.SCALE
     ("expRoughDirt", {"BNE_DIRT_BUMP": "1", "BNE_DIRT_BANK": "0.015"}, None),   # grading.DIRT_ROUGH / DIRT_BANK_M
     ("expWearStrips", {"BNE_WEAR_STRIPS": "on"}, None),                   # roadwear.STRIPS_ON
-    ("expGradeGuard", {"BNE_GRADE_GUARD": "on"}, None),                   # grading.GUARD_ON
     ("expTerrainBumps", {"BNE_TERRAIN_BUMPS": "on"}, None),               # grading.TERRAIN_BUMPS_ON
     ("expRoadFollow", {"BNE_ROAD_FOLLOW": "on"}, None),                   # grading.FOLLOW_ON
     ("expCliffWalls", {"BNE_CLIFF_WALLS": "on"}, None),                   # roads.CLIFF_WALLS_ON
     ("expTunnelLids", {"BNE_TUNNEL_LIDS": "on"}, None),                   # tunnellids.ON
     ("expSubseaTunnels", {"BNE_SUBSEA_RELAX": "on"}, None),               # subsea.RELAX
-    ("expAiTunnels", {"BNE_AI_TUNNELS": "on"}, None),                     # navgraph.AI_TUNNELS
+    # (expAiTunnels, "Traffic through tunnels", left the page on 2026-12-03: the AI drives through every tunnel built,
+    # navgraph's rule, GitHub fork #242; an old file's value is ignored, settings.lua RETIRED)
     ("expRailCollide", {"BNE_RAIL_COLLIDE": "on"}, None),                 # railways.RAIL_COLLIDE
     ("expCatenary", {"BNE_CATENARY": "1"}, None),                         # catenary.ENABLED
     ("expRailCrossings", {"BNE_RAIL_XING": "1"}, None),                   # railxing.ENABLED
@@ -279,9 +281,9 @@ def env_rules():
     a module-level mention of a plan-neutral switch as an import-time effect)."""
     return {
         "BNE_ROADSIGNS": _ON, "BNE_NL_ROADSIGNS": _ON,                          # roadsigns.ON / NL_ON
-        "BNE_SPEED_TAPERS": _ON, "BNE_DECK_K_SPEED": _ON, "BNE_FOOT_CLEAR": _ON, "BNE_RAIL_LIFECYCLE": _ON,
+        "BNE_DECK_K_SPEED": _ON, "BNE_FOOT_CLEAR": _ON, "BNE_RAIL_LIFECYCLE": _ON,
         "BNE_RACEWAY_DIG": _ON, "BNE_TUNNEL_ROAD_OVER": _ON, "BNE_FAST_DECK_ENDS": _ON, "BNE_FAST_GAP": _ON,
-        "BNE_FAST_DECK_GROUND": _ON, "BNE_RACEWAY_PROPS": _ON, "BNE_RAIL_ROAD_FIT": _ON, "BNE_RAIL_SEAM_NATURAL": _ON,
+        "BNE_FAST_DECK_GROUND": _ON, "BNE_RACEWAY_PROPS": _ON, "BNE_RAIL_ROAD_FIT": _ON,
         "BNE_BATTER": _is("vanilla"), "BNE_ROADSHAPE": _is("sheet"), "BNE_ROADSURF_V3": _is("surface"),
         "BNE_ROADSYS": _is("surface", how="strip"), "BNE_ROADSYS_AREAS": _is("on", how="strip"),
         "BNE_ROADSYS_XSEC": _is("on", how="strip"),
@@ -291,8 +293,8 @@ def env_rules():
         "BNE_PRIORITY_STOPS": _ON,
         "BNE_BUMPS": _number, "BNE_DIRT_BUMP": _number, "BNE_DIRT_BANK": _number,
         "BNE_WEAR_STRIPS": _is("on", how="strip"),
-        "BNE_GRADE_GUARD": _ON, "BNE_TERRAIN_BUMPS": _ON, "BNE_ROAD_FOLLOW": _ON, "BNE_CLIFF_WALLS": _ON,
-        "BNE_TUNNEL_LIDS": _YES3L, "BNE_SUBSEA_RELAX": _YES4S, "BNE_AI_TUNNELS": _ON, "BNE_RAIL_COLLIDE": _ON,
+        "BNE_TERRAIN_BUMPS": _ON, "BNE_ROAD_FOLLOW": _ON, "BNE_CLIFF_WALLS": _ON,
+        "BNE_TUNNEL_LIDS": _YES3L, "BNE_SUBSEA_RELAX": _YES4S, "BNE_RAIL_COLLIDE": _ON,
         "BNE_CATENARY": _NOTOFF, "BNE_RAIL_XING": _NOTOFF, "BNE_RAIL_TUNNELS": _NOTOFF,
         "BNE_RAIL_CURVES": _is("on", "1", "true"),                              # roadsmooth.RAIL_ON (no folding)
         "BNE_WATERTIGHT": _YES3L,

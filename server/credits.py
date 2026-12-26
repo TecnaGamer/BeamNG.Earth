@@ -26,8 +26,7 @@ weather alone would replace the mod's full attribution line with one name):
 at most one check per INTERVAL_S (pokes from poses and swaps), and again on a hello.
 
 Off unless the server has a Credits object (earthd --credits on, the command line's default;
-Server() has none, so the golden message streams of test_cli_default / test_v131_default are
-unchanged).
+Server() has none, so test_cli_default's golden message stream is unchanged).
 """
 import logging
 import math

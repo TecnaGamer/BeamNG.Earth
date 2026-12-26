@@ -148,7 +148,7 @@ class CornerShedTest(_Shedding):
         self.assertIn("mapdata.clear_memory", main, "(the block found)")
         self.assertIn("roadcorners.clear_memory", main, "the server's own shed list")
         _, workers = calls("blockworker.py")
-        self.assertIn("railprofile.clear_memory", workers, "(the list found)")
+        self.assertIn("md.clear_memory", workers, "(the list found)")      # (railprofile is deleted in the fork, #118)
         self.assertIn("roadcorners.clear_memory", workers, "the workers' shed list")
 
     def test_no_clear_without_a_shed(self):
@@ -184,27 +184,48 @@ class CornerShedTest(_Shedding):
             self.assertEqual(outputs(f), before, make.__name__)
 
 
-_FDS = []
+_FDS = []           # what to close at the end of a test: a pipe's fds (POSIX) or an event's handle (Windows)
 
 
 def _close_fds():
     while _FDS:
         try:
-            os.close(_FDS.pop())
+            _FDS.pop()()
         except OSError:
             pass
 
 
+def _kernel32():
+    """Windows' kernel32 with the event calls typed (64-bit handles)."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateEventW.restype = wintypes.HANDLE
+    k32.CreateEventW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR)
+    k32.SetEvent.argtypes = (wintypes.HANDLE,)
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    return k32
+
+
 class _Proc:
-    """A pool process: its pid and its sentinel (a pipe's read end, ready once the process has ended: end())."""
+    """A pool process: its pid and its sentinel, ready once the process has ended: end(). The sentinel is what
+    multiprocessing.connection.wait takes on the platform: a pipe's read end (POSIX), a signalled event (Windows,
+    where an os.pipe fd is no waitable handle)."""
 
     def __init__(self, pid):
         self.pid = pid
-        self.sentinel, self._w = os.pipe()
-        _FDS.extend((self.sentinel, self._w))
+        if sys.platform == "win32":
+            k32 = _kernel32()
+            self.sentinel = k32.CreateEventW(None, True, False, None)       # (manual reset, not signalled)
+            self._end = lambda: k32.SetEvent(self.sentinel)
+            _FDS.append(lambda: k32.CloseHandle(self.sentinel))
+        else:
+            self.sentinel, w = os.pipe()
+            self._end = lambda: os.close(w)
+            _FDS.extend((lambda: os.close(self.sentinel), lambda: os.close(w)))
 
     def end(self):
-        os.close(self._w)
+        self._end()
 
 
 class _Cell:

@@ -729,17 +729,18 @@ class SliceRuleKeyTest(unittest.TestCase):
         self.assertNotEqual(hashlib.sha256(decisions.canonical(old)).hexdigest()[:32], decisions.vkey(VERSIONS)[0],
                             "a rule-2 archive never mixes with a rule-1 one")
 
-    VKEY_RULE2 = "f2527037db973eff93a4785778ba1603"      # (the frozen 1.11.4 doc + slice_rule 2; tq557, pinned once)
+    VKEY_RULE2 = "66ecbe4c61ed17b4914052e70576be75"      # (the frozen 1.11.4 doc + slice_rule 2 and the fork formats 45/168; tq557)
 
     def test_vkey_doc_live_default_env(self):
         """PLAN-v6 8 / 9: in a fresh interpreter with a default player's environment (build_decisions.player_env,
         nothing else set), the live vkey doc of 1.11.4's versions is the frozen 1.11.4 doc with only slice_rule 2
-        added, and its vkey is the pinned literal; the frozen doc without slice_rule still hashes to 981b95."""
+        and the fork's formats added, and its vkey is the pinned literal; the frozen doc without slice_rule still
+        hashes to 981b95."""
         import subprocess
         from test_decslice import DOC_1114, VKEY_1114
         self.assertEqual(hashlib.sha256(decisions.canonical(DOC_1114)).hexdigest()[:32], VKEY_1114)
         self.assertEqual(VKEY_1114, "981b95b5dc851af80bcc21b5b4fdb8d1")
-        rule2 = dict(DOC_1114, slice_rule=2)
+        rule2 = dict(DOC_1114, slice_rule=2, facts=roads.FACTS_FORMAT, plans=plancache.plans_format())
         self.assertEqual(hashlib.sha256(decisions.canonical(rule2)).hexdigest()[:32], self.VKEY_RULE2)
         here = Path(__file__).resolve()
         code = ("import json, sys\nsys.path[:0] = [%r, %r]\nimport build_decisions as bd\nbd.player_env()\n"
@@ -1577,11 +1578,9 @@ class IslandLookupTest(unittest.TestCase):
 @unittest.skipUnless(HAVE_RULE2, f"earthfast {decisions.SLICE_NATIVE} (slice rule 2) not built")
 class IslandClosureTest(unittest.TestCase):
     """T16 (guard for DESIGN-D3 section 0): an island cell's facts read nothing outside ring(C, 1): made twice with the
-    cells at distance 2 changed between (roads, rails, lane tags), they are equal, with the tunnels' grade separation
-    off and on; no layer outside ring(C, 1) is asked."""
+    cells at distance 2 changed between (roads, rails, lane tags), they are equal; no layer outside ring(C, 1) is asked."""
 
     def test_island_closure(self):
-        import gradesep
         import mapcells
         from test_halo_reads import KEY, Md, east_edge, hooked
         from test_roads import rules
@@ -1612,22 +1611,19 @@ class IslandClosureTest(unittest.TestCase):
                 f = features(lines, ["residential", "residential"], ids=["m", "x"])
             return f
 
-        def run(variant, tunnels):
+        def run(variant):
             md = Md()
             for c in far:
                 k = mapcells.CellKey(*c)
                 md.layers[k] = hooked(far_layer(variant), md, k)
             f = hooked(layer(), md)
-            with mock.patch.object(gradesep, "TUNNELS", tunnels):
-                out = ([roads.level_ranges(f, i) for i in range(len(f))], roads.road_specs(f), roads.lane_flow(f))
+            out = ([roads.level_ranges(f, i) for i in range(len(f))], roads.road_specs(f), roads.lane_flow(f))
             return repr(out), {tuple(k) for k in md.asked}
-        for tunnels in (False, True):
-            with self.subTest(tunnels=tunnels):
-                a, asked_a = run(False, tunnels)
-                b, asked_b = run(True, tunnels)
-                self.assertEqual(a, b, "C's facts the same whatever the cells at distance 2 hold")
-                self.assertTrue(asked_a | asked_b, "the counted road read its neighbours")
-                self.assertLessEqual(asked_a | asked_b, near, "no layer asked outside ring(C, 1)")
+        a, asked_a = run(False)
+        b, asked_b = run(True)
+        self.assertEqual(a, b, "C's facts the same whatever the cells at distance 2 hold")
+        self.assertTrue(asked_a | asked_b, "the counted road read its neighbours")
+        self.assertLessEqual(asked_a | asked_b, near, "no layer asked outside ring(C, 1)")
 
 
 @unittest.skipUnless(HAVE_RULE2, f"earthfast {decisions.SLICE_NATIVE} (slice rule 2) not built")

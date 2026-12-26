@@ -59,6 +59,8 @@ def bare_surface(pad=None):
     surf._lock = threading.RLock()
     surf._fuel_pads, surf._frontage_pads = {}, {}
     surf.gas_pads, surf.bus_pads = False, True
+    # (no landcover here: rural everywhere; the fork's deck rows read the roads' specs with the urban test too)
+    surf.urban = lambda lat, lon: np.zeros(np.shape(lat), bool)
     if pad is not None:
         surf.add_fuel_pads(pad_items(pad))
     return surf
@@ -139,6 +141,7 @@ class GradedTunnelPlansTest(_Base):
         def run(order, pad):
             surf = bare_surface(pad if order == "before" else None)
             bw._s = st = self.worker_state(surf)
+            st.store = lambda: bw._State.store(st)     # (the fork's anchors share the process's one PlanStore)
             grader, _chunks = bw._State.anchor(st, 1, LAT, LON)
             return self.plan(grader, surf, order, pad)
         self.assert_order_free(run)

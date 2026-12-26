@@ -238,7 +238,7 @@ SERVER_LIST_URL = os.environ.get("BNGE_SERVER_LIST_URL", "https://earth.tgforeve
 # 32-cell tiles), 4 = 64-cell tiles down to L-1 (farfield.CONTENT_FORMAT). A mod's hello.format is
 # the newest format it reads (it reads every older one from 3: core.lua FORMATS), so a mod older
 # than the server's format gets the mismatch status.
-# Server(cells=...) default: the v1.3.1 layout (library and tests; test_v131_default pins it).
+# Server(cells=...) default: the v1.3.1 layout (library and tests; test_server's test_default_is_v131 pins it).
 # The command line defaults to 64 cells in mesh mode since the in-game gate P8 passed
 # (2026-10-10: 64-cell textured imports 4.0 ms at 256 px, 4.2 ms at 512 px; at 90 m/s the exact
 # level was under the car 100 % of frames, queue max 35, vs 26 % / 2442 with 32 cells;
@@ -285,7 +285,7 @@ def map_imagery(server, args):
 
 def resolve_horizon(horizon, near_visual):
     """--horizon / --no-horizon, else on in mesh mode (the owner's choice, 2026-10-11) and off in
-    terrain mode. Server() keeps horizon=False (test_v131_default / test_cli_default)."""
+    terrain mode. Server() keeps horizon=False (test_cli_default)."""
     if horizon is not None:
         return horizon
     return near_visual in MESH_LAYOUT
@@ -626,6 +626,8 @@ WHERE_PLACE_RETRY_S, WHERE_PLACE_TRIES = 5.0, 60
 PLACES_FOLLOWUPS, PLACES_TRIES = 4, 24
 # the modding API's towns (Connection.towns): the radius and count when the request names none (placenames caps both)
 TOWNS_RADIUS_DEFAULT_M, TOWNS_LIMIT_DEFAULT = 20000.0, 50
+# the junction tour's set (Connection.junctions, the mod's tour.lua): the eval junctions (server/evals/, #224)
+JUNCTIONS_SET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evals", "junctions.json")
 # The modding API's ground heights (api.groundHeight 1.13, the mod's ground.lua; the 2026-11-27 AWS Tornado study):
 # at most this many points a request; each read from the DEM at the zoom whose pixels are about its distance from the
 # origin / GROUND_FAR_PX_DIV (the far tiles' own scale), at least GROUND_FAR_PX_MIN m.
@@ -1016,7 +1018,7 @@ FOLLOW_RULES = {
 }
 BLOCK_SIZES = tuple(int(m / heightmap.SQUARE) for m in sorted(FOLLOW_RULES))    # samples per edge (1024, 2048)
 TERRAIN_BLOCK = farfield.TERRAIN_BLOCK     # terrain mode's frozen 2 km block
-BLOCK_DEFAULT = heightmap.SIZE  # Server()'s block (1 km) (test_v131_default.py pins the library default)
+BLOCK_DEFAULT = heightmap.SIZE  # Server()'s block (1 km)
 # The command line's block in mesh mode: 1 km (M4: in-game 2026-10-10, the 512² block at 2 m; since 2026-11-01 the
 # same kilometre at 1 m, 1024² samples: the stock maps' resolution, a .ter swap of ~29 ms on the Stelvio)
 CLI_BLOCK_MESH = heightmap.SIZE     # (512² at 2 m: BNGE_GROUND_SQUARE, the lighter ground)
@@ -1421,6 +1423,9 @@ class _SentLog(deque):
         super().append(key)
 
 
+_STORE_LOCK = threading.RLock()     # (the process's plan store made once: store())
+
+
 class Server:
     FAR_LEASE_ABI = farowner.FAR_LEASE_ABI      # (native restore / renewal check it: the far lease interface)
     host = None                 # the game connection's protocol.HostServer (BNGE_HOST=on, main_async), else None
@@ -1514,14 +1519,12 @@ class Server:
             import winterpacks
             snowcovermod.set_packs(winterpacks.packs(cache_dir, self.net))
         self.dem = demmod.Dem(os.path.join(cache_dir, "dem"), fetcher=self.net)
-        import railways as _railways    # (coarse elevation: rail decks raised over the roads under them)
-        _railways.COARSE_AT = self.dem.coarse_at
-        # (and no separation in the ground under a rail bridge: railways.flat_rail_crossing)
-        _railways.RAW_ELEV = lambda la, lo, _d=self.dem: _d.sample(la, lo, gradingmod.PROFILE_ZOOM)
         # runways graded in (--airports on: main() loads the OurAirports copy before the worker processes)
         self.airports = airportgrademod.AirportGrader(airports_db, self.dem) if airports_db is not None else None
         self.airports_db = airports_db  # (also the road rules' country where no border says: navgraph.country_at)
         self.regional_poles = regional_poles
+        # (the roads' driving side where they are, the block workers' the same: navgraph.driving_left, GitHub fork #341)
+        navgraphmod.install_driving_side(lambda: self.airports_db, lambda: _borders(self))
         if regional_poles != "off":
             import countrybounds
             if isinstance(countrybounds.bundled(), countrybounds.Absent):    # (fetched from BeamNG.Earth-data once)
@@ -1814,6 +1817,9 @@ class Server:
         if mapdata is not None and getattr(mapdata, "dem", 0) is None:
             mapdata.dem = self.dem  # (gradesep's ground)
         self.grading = bool(grading) and mapdata is not None   # ground graded under roads (grading.py)
+        if self.grading:
+            # (the roads layer the build reads is the 3D solve's, each road where it put it in plan: #319)
+            mapdata.plan_store_fn = self.store
         # the lids a bare-earth DEM leaves out over a tunnel under a ground road (tunnellids.py, GitHub #1083)
         import tunnellids
         self.lids = (tunnellids.Lids(mapdata, lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
@@ -2859,7 +2865,7 @@ class Server:
         """Whether traffic drives on the left at the anchor (its country's road rules, navgraph.road_rules)."""
         lh = getattr(anchor, "_left_hand", None)
         if lh is None:
-            lh = navgraphmod.road_rules(navgraphmod.country_at(self.airports_db, anchor.lat, anchor.lon, _borders(self)))["rightHandDrive"]
+            lh = navgraphmod.driving_left(self.airports_db, anchor.lat, anchor.lon, _borders(self))
             anchor._left_hand = lh
         return lh
 
@@ -3094,7 +3100,7 @@ class Server:
                                      lambda la, lo: self.ground(anchor.frame, la, lo, self.dem.sample(la, lo, zoom)),
                                      self.out_dir, self.vfs_dir, aid, self.lamp_region(anchor),
                                      urban_fn=self.surface.urban if getattr(self.surface, "urban", None) else None,
-                                     widths=self.road_widths, left_hand=self.left_hand(anchor))
+                                     widths=self.road_widths)
 
     def build_signs_tile(self, aid, tx, ty):
         """signstream.build_tile: the highway signs of road tile (tx, ty) of anchor aid (its roads are with the mod
@@ -3833,7 +3839,7 @@ class Server:
                                                  decks=blockworker._tile_decks(anchor.bridges, cells, tx, ty)
                                                  + blockworker._tile_decks(anchor.tunnels, cells, tx, ty), skip=skip,
                                                  cache_dir=os.path.dirname(self.out_dir), urban_fn=urban,
-                                                 widths=self.road_widths, left_hand=self.left_hand(anchor))
+                                                 widths=self.road_widths)
             _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
                 anchor.frame, tx, ty, os.path.dirname(self.out_dir),
                 cell_fn=lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
@@ -3866,6 +3872,9 @@ class Server:
         def drawn(la, lo):      # the block's ground: raised over the low arches as the terrain is (_make_heightmap_here)
             return roadsmod.block_arch_raise(anchor.tunnels, cell_fn, anchor.frame, la, lo, elev(la, lo),
                                              (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8), elev)
+
+        def drawn_in(la, lo, b):    # ... over the box b (the railways', railways.drawn_near)
+            return roadsmod.block_arch_raise(anchor.tunnels, cell_fn, anchor.frame, la, lo, elev(la, lo), b, elev)
         elev.seat = self.seat_for(anchor, cell_fn, anchor.tunnels, elev, (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8),
                                   self.anchor_q(anchor))     # (666: the abutment's seat, as the terrain has it)
         cover = []                      # the ground carriageways for the decks' parapets (roadmesh.deck ground=)
@@ -3894,9 +3903,21 @@ class Server:
             towns = self.towns.maker(anchor.frame, roadsmod.cells_of_tile(anchor.frame, tx, ty,
                                                                           blockworker.TOWNS_MARGIN_M),
                                      self.out_dir, self.vfs_dir, town_faces)
+        import railways
+        rcells = [cell_fn(k) for k in roadsmod.cells_of_tile(anchor.frame, tx, ty, railways.REACH_M)]
+        rground = railways.point_ground(anchor.frame, railways.drawn_near(drawn_in, box),
+                                        ("drawn", aid, anchor.lat, anchor.lon))
+        rfar = railways.point_ground(
+            anchor.frame, lambda la, lo: self.ground(anchor.frame, la, lo, self.dem.sample(la, lo, zoom)),
+            ("raw", aid, anchor.lat, anchor.lon))
+        rbed = getattr(getattr(self, "plan_store", None), "elev", None)
+        runder = ((lambda xy: buildingsmod._under_bridges(_bridge_fps, xy)) if _bridge_fps else None)
         sheet_marks = []        # (BNE_ROADSHAPE=sheet: the forks' nodes, deck_pads' skip: roads._sheet_marks)
         import roadsurf3
+        # (the railways' bridge decks before the road tile's retaining walls: they stand under them as under a road's deck)
         chunks = roadsmod.build_tile(anchor.frame, tx, ty, cells, elev, urban, walks=walks, deck_context=ctx, bridges=anchor.bridges,
+                                     rail_decks=railways.tile_decks(anchor.frame, tx, ty, rcells, rground, far_ground=rfar,
+                                                                    load=cell_fn, bed_elev=rbed, under=runder),
                                      sign_obstacles=sign_obstacles, sheet_marks=sheet_marks,
                                      v3=({"cell_fn": lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand")
                                           .layers.get("roads")} if roadsurf3.ON and self.mapdata is not None else None),
@@ -3922,7 +3943,8 @@ class Server:
         rail_rec = rail_early = None    # (the track made first from the records, the decks for the parts it drew)
         if railways.RAIL_ROAD_FIT:
             _rcells = [cell_fn(k) for k in roadsmod.cells_of_tile(anchor.frame, tx, ty, railways.REACH_M)]
-            _rground = railways.point_ground(anchor.frame, elev, (aid, anchor.lat, anchor.lon))
+            _rground = railways.point_ground(anchor.frame, railways.drawn_near(drawn_in, box),
+                                             ("drawn", aid, anchor.lat, anchor.lon))
             _rfar = railways.point_ground(
                 anchor.frame, lambda la, lo: self.ground(anchor.frame, la, lo, self.dem.sample(la, lo, zoom)),
                 ("raw", aid, anchor.lat, anchor.lon))
@@ -3986,7 +4008,7 @@ class Server:
             try:
                 pad_parts = list(anchor.bridges.parts(cells, (box[0] - 40, box[1] - 40, box[2] + 40, box[3] + 40)))
                 pad_parts = roadsmod.shifted_parts(pad_parts, roadsmod.deck_shift_fn(
-                    anchor.frame, cells, urban, self.road_widths, self.left_hand(anchor)))
+                    anchor.frame, cells, urban, self.road_widths))
                 pad_parts = buildingsmod.bridge_stub_parts(_bridge_fps, pad_parts)
                 pads_near = roadsmod.deck_pads([(f, sp, xy, z) for f, sp, xy, z, _lon in pad_parts], near_roads, box,
                                                anchor.bridges._ground, own=False,
@@ -4031,7 +4053,7 @@ class Server:
         guardrail_rows = guardrail_rows + blockworker._kantstolpe_rows(
             anchor.frame, near_roads, box, elev, self.country(anchor), guardrail_rows, tx, ty)
         guardrail_rows = guardrail_rows + blockworker._sign_rows(
-            anchor.frame, cell_fn, near_roads, sign_nodes, box, elev, urban, self.road_widths, self.left_hand(anchor),
+            anchor.frame, cell_fn, near_roads, sign_nodes, box, elev, urban, self.road_widths,
             self.country(anchor), tx, ty, wide)
         for finish in roadside_jobs:
             finish(guardrail_rows, [(np.asarray(ch['n']), ch['w'] / 2) for ch in drives if 'n' in ch and 'w' in ch])
@@ -4056,22 +4078,13 @@ class Server:
         except Exception as ex:
             log.warning("stone walls: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
         tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls)
-        import railways
         rail_props = []                 # (buffer stops and the walk signs at footway crossings: railways.tile_mesh's furniture)
         if rail_early is not None:      # (made above, before the decks: BNE_RAIL_ROAD_FIT)
             (rmesh, rail_decks), rail_props = rail_early, rail_early_props
         else:
-            rmesh, rail_decks = railways.tile_mesh(anchor.frame, tx, ty,
-                                     [cell_fn(k) for k in roadsmod.cells_of_tile(anchor.frame, tx, ty, railways.REACH_M)],
-                                     railways.point_ground(anchor.frame, elev, (aid, anchor.lat, anchor.lon)),
-                                     far_ground=railways.point_ground(
-                                         anchor.frame,
-                                         lambda la, lo: self.ground(anchor.frame, la, lo, self.dem.sample(la, lo, zoom)),
-                                         ("raw", aid, anchor.lat, anchor.lon)),
-                                     return_decks=True, load=cell_fn,
-                                     bed_elev=getattr(getattr(self, "plan_store", None), "elev", None), furniture=rail_props,
-                                     under=((lambda xy: buildingsmod._under_bridges(_bridge_fps, xy))
-                                            if _bridge_fps else None), records=rail_rec)
+            rmesh, rail_decks = railways.tile_mesh(anchor.frame, tx, ty, rcells, rground, far_ground=rfar,
+                                     return_decks=True, load=cell_fn, bed_elev=rbed, furniture=rail_props,
+                                     under=runder, records=rail_rec)
         if rail_props:
             props = (props or []) + rail_props
         bld = None
@@ -4560,19 +4573,28 @@ class Server:
             z = self.sea.carve(la, lo, z)
         return z
 
+    def store(self):
+        """The process's grading.PlanStore (--grading on), made on first use: every anchor's view of one store, the
+        plans being the planning regions', whatever the anchor; the build's roads layer reads the 3D solve through it
+        (MapData.plan_store_fn)."""
+        with _STORE_LOCK:
+            got = self.__dict__.get("plan_store")
+            if got is None:
+                got = self.plan_store = gradingmod.PlanStore(
+                    self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
+                    else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths,
+                    self.surface.urban if getattr(getattr(self, "surface", None), "urban", None) else None)
+                if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
+                    got.delegate = self.plan_elsewhere
+            return got
+
     def grader_for(self, anchor):
         """The anchor's grading.Grader (--grading on), else None."""
         if not self.grading:
             return None
         with self.grader_lock:
             if anchor.grader is None:
-                # (every anchor's view of one store: the plans are the planning regions', whatever the anchor)
-                if getattr(self, "plan_store", None) is None:
-                    self.plan_store = gradingmod.PlanStore(
-                        self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
-                        else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths)
-                    if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
-                        self.plan_store.delegate = self.plan_elsewhere
+                self.store()
                 # (plan_elsewhere: an anchor for the worker's store settings)
                 self._plan_anchor = tuple(getattr(anchor, n, None) for n in ("id", "lat", "lon"))
                 grader = gradingmod.Grader(anchor.frame, self.mapdata, self.plan_store.elev, self.road_widths,
@@ -4704,7 +4726,7 @@ class Server:
         split = WARM_SPLIT and len(bp) > LANE_PREFETCH and bp[LANE_PREFETCH][0] is not bp[LANE_REQUEST][0]
         for lane, (_, q) in {id(q_): (n_, (p_, q_)) for n_, (p_, q_) in enumerate(self.block_pools)}.values():
             try:
-                q.put_nowait((anchor.id, anchor.lat, anchor.lon, keys, split and lane == LANE_REQUEST))
+                q.put_nowait((anchor.id, anchor.lat, anchor.lon, keys, split and lane == LANE_REQUEST, self.out_dir))
             except Exception as e:      # a full / closed queue only costs the lookahead
                 log.debug("road plans ahead: %s", e)
         if self.road_pool is not None:      # road tiles plan in their processes: this one needs none ahead
@@ -5325,6 +5347,9 @@ class Server:
             def gen(la, lo):        # the ground over the low arches raised over their vaults (roads.arch_raise)
                 return roadsmod.block_arch_raise(tun, cell_fn, anchor.frame, la, lo, elev(la, lo),
                                                  (cx - half, cy - half, cx + half, cy + half), elev)
+            # (heightmap.generate despikes elev, then raises it: the structures' shapes are never despiked, #363)
+            gen.shaped = (elev, lambda la, lo, z: roadsmod.block_arch_raise(
+                tun, cell_fn, anchor.frame, la, lo, z, (cx - half, cy - half, cx + half, cy + half), elev))
         l0_st = {}              # (a provisional block's L0 roads: its painted roads' corridors flattened, l0roads.py)
 
         def seat_post(u, keep_):
@@ -5334,6 +5359,27 @@ class Server:
                                 heightmap.lattice_index(cy, self.layout.block), (cx - half_, cy - half_, cx + half_, cy + half_))
             part_s["seat"] += time.perf_counter() - t1
             return u
+        cut_post = None
+        if self.mapdata is not None and not provisional:
+            def cut_post(u, keep_):
+                """The deck seats' heights (seat_post), then the edges of the block's tunnel holes brought down onto
+                the tubes (roads.block_cut_edges; blockworker._build's cut_post): the holes _tunnel_holes cuts in the
+                heights written are the same."""
+                if seat is not None:
+                    u = seat_post(u, keep_)
+                t1 = time.perf_counter()
+                try:
+                    import railways
+                    u = roadsmod.block_cut_edges(
+                        tun, cell_fn, anchor.frame, {"lat": keep_["lat"], "lon": keep_["lon"], "u": u}, cx, cy,
+                        heightmap.SQUARE,
+                        rail_parts=((lambda box: railways.tunnel_hole_parts(anchor.frame, cell_fn, self.plan_store.elev, box))
+                                    if railways.TUNNELS_ON and getattr(self, "plan_store", None) is not None else None))
+                except Exception:       # (as the holes themselves: the heights as they were rather than no block)
+                    log.exception("tunnel holes' edges of block (%s, %s)", cx, cy)
+                    revisitmod.fault()  # (one without them is not kept: blockcache.py)
+                part_s["cutEdges"] = time.perf_counter() - t1
+                return u
 
         def heights():
             info = heightmap.generate(anchor.frame, gen,
@@ -5341,7 +5387,7 @@ class Server:
                                       size=self.layout.block, keep=keep, chunks=chunks,
                                       ground_at=ground_at,
                                       post=(l0roads.post_for(anchor.frame, self.surface, cx, cy, self.layout.block, l0_st)
-                                            if provisional else seat_post if seat is not None else None),
+                                            if provisional else cut_post or (seat_post if seat is not None else None)),
                                       disk=bc.disk if bc is not None else None)
             stages = {"heights": time.perf_counter() - t0, "grading": grade_s[0], "gradingCpu": grade_s[1],
                       "heightsCpu": time.thread_time() - c0, **part_s, **l0_st}
@@ -5376,7 +5422,7 @@ class Server:
                                     self.surface, None if provisional else self.sea, bc, g, keep, self.out_dir,
                                     name, ter_name, heightmap.SQUARE, blockworker.WATER_BED_M,
                                     False)
-        if seat is not None and seat.key is None:
+        if seat is not None and seat.inputs_short:
             info["seatComplete"] = False
         return self._finish_heightmap(anchor, cx, cy, info, t0, base, urgent=True,       # (a teleport's, a first block:
                                       ground=ground)                                    # waited for)
@@ -5442,11 +5488,15 @@ class Server:
                     t.wet = self.sea.depth if self.sea is not None else None
                     t.water = self.sea.water if self.sea is not None else None
                     t.raw = lambda la, lo: self.ground(None, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),
-                                                       yards=False, airports=False)
+                                                       yards=False, airports=False)    # noqa: E731
+                    raw = t.raw
                     if g is not None:
-                        t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)
+                        # (the cover as the plans read it: Grader.tunnel_ground, blockworker.tunnel_profiles)
+                        t.raw = g.tunnel_ground
+                        t.ends = lambda la, lo, base=None: g.apply(la, lo, raw(la, lo) if base is None else base,
+                                                       gradingmod.ROAD_LIFT, roads_only=True)
                         t.stage = lambda la, lo: gradingmod.roads_ground_points(  # noqa: E731
-                            g, la, lo, t.raw(la, lo))   # (the safety net's road stage, as the grading's store reads it)
+                            g, la, lo, raw(la, lo))     # (the safety net's road stage, as the grading's store reads it)
                 cls = roadsmod.TunnelProfiles
             cs = stores[kind] = roadsmod.ChainStore(cls, cell_fn, elev, setup)
         return roadsmod.ChainView(cs, anchor.frame)
@@ -10082,6 +10132,17 @@ class Connection:
             return
         self.send({"type": "place_previews_ready", "keys": keys})
 
+    def junctions(self):
+        """{} -> junctions_result {"set": the eval junctions (JUNCTIONS_SET)} or {"error"}: the mod's junction tour
+        (tour.lua) drives them (#224)."""
+        try:
+            with open(JUNCTIONS_SET, encoding="utf-8") as fh:
+                got = json.load(fh)
+        except (OSError, ValueError) as e:
+            self.send({"type": "junctions_result", "error": f"{JUNCTIONS_SET}: {type(e).__name__}: {e}"})
+            return
+        self.send({"type": "junctions_result", "set": got})
+
     async def random_place(self, msg):
         """{"id"} -> random_place_result {"id", "lat", "lon", "name"} on a road near a random town (randomplace.pick),
         or without lat / lon when none was found (the mod then starts where it would have)."""
@@ -11381,6 +11442,8 @@ class Connection:
             self.spawn(self.places(msg))
         elif kind == "towns":                   # the modding API's towns round a point (placenames.py; api.towns)
             self.spawn(self.towns(msg))
+        elif kind == "junctions":               # the junction tour's set (the mod's tour.lua, #224)
+            self.junctions()
         elif kind == "place_details":           # the modding API's place details (placedetails.py; api.placeDetails)
             self.spawn(self.place_details(msg))
         elif kind == "ground":                  # the modding API's ground heights past the block (ground.lua)

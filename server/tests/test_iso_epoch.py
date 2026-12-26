@@ -40,11 +40,12 @@ ISO1_LATEST = "18022f2fd615b30621436625d24be36cf30e89ed41db881ec983cc8da27911ef.
 # e65e78b81's mpshare.plans_code({"plans_format": 1, "versions": {"lanes": "l1"}}), and this epoch's.
 PRE_ISO_SHARE_CODE = "5ae290d9af110f1e"
 ISO1_SHARE_CODE = "f9e757b72d29c2af"
-# The products' bytes for PayloadTest's fixed input, taken at e65e78b81 (sha256): unchanged by the salt.
-PAYLOAD = {"z": "e59a2c127e04995e604be25566a2f454c9b81b0471a5dfe6d4edf2548b8e36d9",
+# The products' bytes for PayloadTest's fixed input (sha256): unchanged by the salt; the plans are the fork's 3D solve's
+# (e65e78b81's were z e59a2c12..., plans 32cb316c... / d83f0049...).
+PAYLOAD = {"z": "77e886af1c24c579a3f5e3082431e6f0b128e38d70c725e173faab9fbc2d6dcd",
            "stores": [["cellfacts", "facts.json", "8cccc3b57cbbaa53f5ab25c2000adbcd782da82edbee0e6cc0d31748187faa62"],
-                      ["plans", "plans.npz", "32cb316c8a41fd5ebcc4b9e63826ead9cc3e395d0bdaa83fb20182ca43124e61"],
-                      ["plans", "plans.npz", "d83f00498284ce2346848fbb1059f869e10571a988d511009840ba06260381a9"]],
+                      ["plans", "plans.npz", "0a90844a4080e09873471f4bfe5a52043f6749f27a8dbecb302de52fe1d72bbc"],
+                      ["plans", "plans.npz", "594aa70e49e882200bc6bb440782c28abd3c6ef23bfda7b2eae7f85199ab55f5"]],
            "specs": "1972a8dd37efb62647718b00803d3303659957bb869113d78ee480484cb3902a"}
 
 

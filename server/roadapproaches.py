@@ -28,7 +28,7 @@ class Context:
             if index in seen:
                 return None
             seen.add(index)
-            fid, spec, line, _ = self.rows[index]
+            fid, spec, line, *_ = self.rows[index]
             length = self.lengths[index]
             if 0 <= station <= length:
                 p, d = f._at(np.asarray(line), np.array([station]))

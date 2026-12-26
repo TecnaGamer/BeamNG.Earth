@@ -940,6 +940,18 @@ pub fn roadsys_xsec_half_extent(texts: (String, String, String, String, String),
     roadsys::net::xsec_half_extent(&s)
 }
 
+/// (708) What a road's street tags say of its paved width, from its cross-section text (server/roadsys.py _xsec_text's
+/// form): (width:carriageway m, m of parking on the carriageway, both sides together), NaN where not mapped. A side
+/// whose parking is mapped beside the carriageway, on the kerb or as none has 0 m. code: its country, whose standard
+/// parking widths stand where none is mapped.
+#[pyfunction]
+pub fn roadsys_xsec_widths(xsec: &str, code: &str) -> (f64, f64) {
+    let c = roadsys::xsec::Ctx { code, cls: "", urban: true, oneway: false };
+    let Some(x) = roadsys::xsec::parse(xsec, &c, 0, false) else { return (f64::NAN, f64::NAN) };
+    let mapped = [&x.left, &x.right].iter().any(|s| s.park_known || s.park > 0.0);
+    (if x.cw > 0.0 { x.cw } else { f64::NAN }, if mapped { x.left.park + x.right.park } else { f64::NAN })
+}
+
 /// (608) The mapped road areas' audit of a surface (native/roadsys areas.rs run_input: the "RSAREA01" input
 /// tools/widecorpus/checks.py writes): its JSON.
 #[pyfunction]
@@ -968,6 +980,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadsys_ramp_dz, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_floor_points, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_xsec_half_extent, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_xsec_widths, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_ceil_covered_box, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_clear, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_audit, m)?)?;

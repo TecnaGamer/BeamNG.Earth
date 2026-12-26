@@ -56,7 +56,7 @@ def cell_specs(feats, urban=None, widths=None, left_hand=False):
         memo = feats.__dict__.setdefault('_sign_specs', {})
         got = memo.get(key)
     if got is None:
-        got = roads.road_specs(feats, urban, widths, left_hand)
+        got = roads.road_specs(feats, urban, widths)
         with _specs_lock:
             if len(memo) >= CELL_FRAMES:
                 memo.pop(next(iter(memo)))
@@ -118,7 +118,7 @@ class Context(signcontext.Context):
             return got
         rows, polys = [], []
         specs = cell_specs(feats, self.urban, self.widths, left_hand)
-        placement = roads.placement_context([feats], self.urban, self.widths, left_hand)  # (as the road tiles draw)
+        placement = roads.placement_context([feats], self.urban, self.widths)  # (as the road tiles draw)
         for i, value in enumerate(specs):
             if value is None:
                 continue

@@ -117,7 +117,7 @@ def _row(group, p, a, b, za, zb, z, rank):
 
 def tile_rows(frame, near_roads, box, elev, mapped=(), decks=()):
     """Forest rows (guardrails.forest_rows' layout and GROUPS) of road tile box: near_roads build_tile's roads_out
-    (fid, spec, centreline (k, 3), ...), elev(lat, lon) the ground, mapped the tile's barrier rows so far, decks
+    (roads.near_road's: each where it is drawn), elev(lat, lon) the ground, mapped the tile's barrier rows so far, decks
     guardrails' deck dicts. [] when off."""
     if not enabled():
         return []
@@ -128,21 +128,22 @@ def tile_rows(frame, near_roads, box, elev, mapped=(), decks=()):
     ra, rb = euguardrails._rail_segments(mapped)
     deck_segs = guardrails._deck_segments(decks)
     out, seen = [], set()
-    for fid, spec, line, *_ in near_roads:
+    import roads
+    for fid, spec, line, _lon, half in near_roads:
         if not wanted(spec):
             continue
-        line = np.asarray(line, np.float64)
+        line, half = np.asarray(line, np.float64), np.asarray(half, np.float64)
         if line.ndim != 2 or len(line) < 2 or line.shape[1] < 3:
             continue
         bands = getattr(elev, "content_bands", None)
-        if bands and bands.intersects(line, spec.width / 2 + 6.0):
+        if bands and bands.intersects(line, float(half.max()) + 6.0):
             continue
         ident = (str(fid), tuple(np.round(line[0, :2], 2)), tuple(np.round(line[-1, :2], 2)))
         if ident in seen:
             continue
         seen.add(ident)
         seg = dnp.hypot(*np.diff(line[:, :2], axis=0).T)
-        line = line[np.r_[True, seg > 1e-6]]
+        line, half = line[np.r_[True, seg > 1e-6]], half[np.r_[True, seg > 1e-6]]
         if len(line) < 2:
             continue
         arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line[:, :2], axis=0).T))]
@@ -162,10 +163,11 @@ def tile_rows(frame, near_roads, box, elev, mapped=(), decks=()):
         t = cb - ca
         t /= np.maximum(dnp.hypot(*t.T), 1e-9)[:, None]
         left = np.c_[-t[:, 1], t[:, 0]]
-        off = float(spec.width) / 2.0 + OUT_M
+        # (OUT_M past its edge where it is drawn: its tapers, roads.near_road's, GitHub fork #411)
+        off, off_a, off_b = (roads.half_at(line, half, v)[:, None] + OUT_M for v in (s, sa, sb))
         for side in (1.0, -1.0):        # (+1: the left of the line's direction)
             n = left * side
-            q, a, b = p[:, :2] + n * off, ca + n * off, cb + n * off
+            q, a, b = p[:, :2] + n * off, ca + n * off_a, cb + n * off_b
             ground = np.stack([_ground(frame, elev, q + n * d) for d in DROP_REACH_M], 1)
             drop = (p[:, 2:3] - ground).max(1)
             ok = _clear(q, rsegs, CLEAR_M) & ~_near(q, ra, rb, MAPPED_M)

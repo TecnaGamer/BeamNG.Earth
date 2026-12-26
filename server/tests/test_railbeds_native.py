@@ -15,6 +15,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import fast  # noqa: E402
 import railways  # noqa: E402
+from numpybuild import same  # noqa: E402  (a NaN's payload is numpy's build's off the fitted one)
 
 
 # ---- the Python versions (before earthfast 483), verbatim but for r passed in ----
@@ -38,11 +39,6 @@ def ref_bed_heights(z, r=None):
         r = max(1, int(round(railways.SMOOTH_M / railways.STEP_M)))
     with np.errstate(all="ignore"):
         return ref_avg(ref_avg(z, r), r // 2)
-
-
-def same(a, b):
-    return (type(a) is type(b) and a.dtype == b.dtype and a.shape == b.shape
-            and a.tobytes() == b.tobytes())
 
 
 SPECIAL = [np.nan, np.inf, -np.inf, -0.0, 0.0, 5e-324, -5e-324, 1e308, -1e308, 2.2250738585072014e-308, 1e-300]

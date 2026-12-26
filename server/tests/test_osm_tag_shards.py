@@ -298,6 +298,36 @@ class ShardsMatchLayercakeTest(unittest.TestCase):
         if self.PARTS:
             self.assertGreater(len({s[0] for s in reads}), 1, "tiles read from more than one part")
 
+    def test_a_join_past_the_cell_reads_every_tile_it_reaches(self):
+        # (#794: a cell's join reads the tags of every highway whose box touches its roads' extent, not its own bounds
+        # alone, so a road's copies in every cell get the same tags; across a shard tile's edge, the next tile too:
+        # the same tags as the Layercake reader gives for the extent, the raceways and busways still the cell's own)
+        import mapdata
+        store, _ = layercake_store(os.path.join(self.tmp, "lc3"), self.parquet)
+        md = mapdata.MapData.__new__(mapdata.MapData)
+        md._lock = threading.Lock()
+        md.fetcher = object()
+        md.cache_dir = md.raw_dir = os.path.join(self.tmp, "md3")
+        md.osm_shards = self.shards(os.path.join(self.tmp, "c3"), FakeFetcher(self.files()))
+        lc = SimpleNamespace(cache_dir=os.path.join(self.tmp, "lc3", "rg"))
+        crossed = wider = 0
+        for k in self.cells()[::4]:
+            lon0, lat0, lon1, lat1 = k.bounds()
+            ext = (lon0 - 0.03, lat0 - 0.02, lon1 + 0.03, lat1 + 0.02)
+            tags, ways = md._osm_cell(k, "demand", ext)
+            self.assertEqual(tags, store._cell(lc, ext, "demand")[0], k)
+            own = osmtags.from_tile(md.osm_shards.tile(k), k.bounds())
+            self.assertEqual([w["id"] for w in ways], [w["id"] for w in own[1]], k)
+            self.assertTrue(set(own[0]) <= set(tags))
+            wider += len(set(tags) - set(own[0]))
+            geom = md._osm_geometry(k, "demand", None, ext)
+            self.assertEqual(sorted(geom), sorted(store.highway_geometry(ext, "demand", None)), k)
+            tiles = {self.tile_of(c) for c in mapcells.cells_for_bbox(ext[1], ext[0], ext[3], ext[2])}
+            crossed += len(tiles) > 1
+            self.assertEqual(canon(md._osm_cell(k, "demand")), canon(own), "no extent: the cell's own bounds")
+        self.assertGreater(wider, 0)
+        self.assertGreater(crossed, 0)
+
     def test_tile_ranges_are_osmtags_cell_test(self):
         rng = np.random.default_rng(3)
         z = 9
@@ -550,10 +580,26 @@ class MapDataUseTest(unittest.TestCase):
         with mock.patch.object(osmtags.OsmTags, "cell", side_effect=OSError("down")):
             self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({}, []))
 
+    def test_the_join_reads_as_far_as_the_cells_roads_reach(self):
+        # (#794: a merged highway reaching 1 km past the cell: its join reads the tags that far, and NAME_MATCH_M on)
+        import mapdata
+        k = mapcells.cell_of(LAT0, LON0)
+        lon0, lat0, lon1, lat1 = k.bounds()
+        f = SimpleNamespace(lonlat=np.array([[lon0 + 1e-3, lat0 + 1e-3], [lon1 + 0.012, lat0 - 0.009]]))
+        e = mapdata.MapData._osm_extent(k, f)
+        my = osmtags.NAME_MATCH_M / 111320.0
+        self.assertAlmostEqual(e[1], lat0 - 0.009 - my)
+        self.assertAlmostEqual(e[3], lat1 + my)
+        self.assertGreater(e[2], lon1 + 0.012 + my)
+        self.assertLess(e[0], lon0 - my)
+        none = mapdata.MapData._osm_extent(k, SimpleNamespace(lonlat=np.zeros((0, 2))))
+        self.assertAlmostEqual(none[3] - none[1], lat1 - lat0 + 2 * my)
+
     def test_the_shards_answer(self):
         md = self.md()
         sh = mock.Mock()
         sh.tile.return_value = None            # (a tile without rows)
+        sh.manifest.return_value = ("b1", {"zoom": 12})     # (the build whose tile answered)
         md.osm_shards = sh
         with mock.patch.object(osmtags.OsmTags, "cell") as lc:
             self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({}, []))

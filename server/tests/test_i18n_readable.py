@@ -187,13 +187,13 @@ class Generated(unittest.TestCase):
                          "a file without its Unicode version is out of date, not unchecked")
 
     def test_both_files_are_checked_out_with_lf(self):
-        git = shutil.which("git")
-        if not git or not (ROOT / ".git").exists():
-            self.skipTest("not a git checkout")
+        # (the files as checked out: no CR in them. .gitattributes pins eol=lf, so a checkout that turns them to CRLF
+        # is what this catches, without asking git: cafe's git on the agents' host has no check-attr, #836)
         for path in (TABLES_JS, TABLES_LUA):
-            run = subprocess.run([git, "check-attr", "eol", "--", str(path.relative_to(ROOT))], cwd=ROOT,
-                                 capture_output=True, text=True, timeout=60)
-            self.assertTrue(run.stdout.strip().endswith("eol: lf"), run.stdout + run.stderr)
+            self.assertNotIn(b"\r", path.read_bytes(), f"{path.relative_to(ROOT)} is checked out with CRLF")
+        self.assertEqual(sum(1 for line in (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+                             if line.split()[:1] and line.split()[0].endswith(("i18nReadable.lua", "i18nReadable.js"))
+                             and "eol=lf" in line.split()), 2, ".gitattributes pins both files to LF")
 
 
 if __name__ == "__main__":

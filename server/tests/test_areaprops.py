@@ -12,6 +12,7 @@ import fast
 import geodesy
 import mapgeom
 import areaprops as places
+import roads as roadsmod
 
 FRAME = geodesy.EnuFrame(40.0, -100.0, 0.0)
 
@@ -119,7 +120,7 @@ class PlacesTest(unittest.TestCase):
             ("g1", mapgeom.POLYGON, [rect(-100, -100, 100, 100)], "generator",
              {"power": "generator", "generator:source": "solar"})]))
         spec = type("S", (), {"width": 6.0})()
-        road = [("r", spec, np.array([[0.0, -150.0, 0.0], [0.0, 150.0, 0.0]]), 0.0)]
+        road = [roadsmod.near_road("r", spec, np.array([[0.0, -150.0, 0.0], [0.0, 150.0, 0.0]]), 0.0)]
         got = self.rows(md, roads=road)
         for r in got:       # a table (16 m long along x) stays clear of the road's edge
             self.assertGreater(abs(r[1]) - 8.0, 3.0 - 1e-6 + places.SOLAR_ROAD_M - 1.6)
@@ -244,7 +245,7 @@ class PlacesTest(unittest.TestCase):
             ("w1", pt, [[[90.0, 6.0]]], "waste_basket", {"amenity": "waste_basket", "level": "-1"})])
         md = FakeMD(infrastructure=infra)
         spec = type("S", (), {"width": 8.0})()
-        road = [("r", spec, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0)]
+        road = [roadsmod.near_road("r", spec, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0)]
         mapped = {}
         us = places.street_rows(FRAME, BOX, md, flat, road, "US", keys=KEYS, mapped_out=mapped)
         groups = sorted(r[0] for r in us)
@@ -265,15 +266,15 @@ class PlacesTest(unittest.TestCase):
             ("h1", pt, [[[2.0, 2.5]]], "fire_hydrant", {"emergency": "fire_hydrant", "fire_hydrant:type": "pillar"})])
         md = FakeMD(infrastructure=infra)
         spec = type("S", (), {"width": 8.0})()
-        cross = [("a", spec, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0),
-                 ("b", spec, np.array([[0.0, -100.0, 0.0], [0.0, 100.0, 0.0]]), 0.0)]
+        cross = [roadsmod.near_road("a", spec, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0),
+                 roadsmod.near_road("b", spec, np.array([[0.0, -100.0, 0.0], [0.0, 100.0, 0.0]]), 0.0)]
         got = places.street_rows(FRAME, BOX, md, flat, cross, "DE", keys=KEYS)
         self.assertEqual(len(got), 1)
         x, y = got[0][1], got[0][2]
         self.assertGreaterEqual(min(abs(x), abs(y)), 4.0 + 0.4 - 0.02, (x, y))     # off both carriageways
         wide = type("S", (), {"width": 60.0})()
-        paved = [("a", wide, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0),
-                 ("b", wide, np.array([[0.0, -100.0, 0.0], [0.0, 100.0, 0.0]]), 0.0)]
+        paved = [roadsmod.near_road("a", wide, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0),
+                 roadsmod.near_road("b", wide, np.array([[0.0, -100.0, 0.0], [0.0, 100.0, 0.0]]), 0.0)]
         self.assertEqual(places.street_rows(FRAME, BOX, md, flat, paved, "DE", keys=KEYS), [])
 
     def test_guessed_furniture_gives_way(self):

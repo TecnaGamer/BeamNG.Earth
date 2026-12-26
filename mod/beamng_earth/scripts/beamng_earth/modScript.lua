@@ -16,6 +16,8 @@ setExtensionUnloadMode('beamngEarth_dashboard', 'manual')
 -- until the player turns something on; its hooks return at their first line meanwhile).
 setExtensionUnloadMode('beamngEarth_settings', 'manual')
 setExtensionUnloadMode('beamngEarth_dev', 'manual')
+-- The junction tour (tour.lua: a console script, beamngEarth_tour.start(); its hooks return at their first line meanwhile).
+setExtensionUnloadMode('beamngEarth_tour', 'manual')
 -- The in-game reports (report.lua: Ctrl+Shift+E a report / GitHub issue, Ctrl+Shift+Y the 30 s performance profiler).
 setExtensionUnloadMode('beamngEarth_report', 'manual')
 -- The BeamNG.Earth servers list for the tab in BeamMP's server browser (serverlist.lua; fetches only when asked).

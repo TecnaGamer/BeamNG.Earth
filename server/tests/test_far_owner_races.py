@@ -2554,8 +2554,9 @@ class CallerSignatures(unittest.TestCase):
             except (SyntaxError, UnicodeDecodeError):
                 continue
             # (farfail.tile_done itself makes a dev tree's two-argument call when the server has no lease table)
+            # (the path tested first: the fork's tree is large, and walking every file's tree for it ran past 60 s)
             exempt = {n for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == "tile_done"
-                      and p.endswith(os.path.join("portcheck", "farfail.py")) for n in ast.walk(f)}
+                      for n in ast.walk(f)} if p.endswith(os.path.join("portcheck", "farfail.py")) else set()
             for node in ast.walk(tree):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node not in exempt and \
                         node.func.attr == "_tile_done" and not any(isinstance(a, ast.Starred) for a in node.args):

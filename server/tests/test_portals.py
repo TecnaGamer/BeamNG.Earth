@@ -141,6 +141,27 @@ class Entrance(unittest.TestCase):
         self.assertEqual(tmin, portals.LINTEL_MIN)
         self.assertTrue(short)
 
+    def test_a_deck_over_the_mouth_is_the_headwall_s_top(self):
+        # (the A25's a5c3a6d2 at the Bussi exit: 43017a86's deck over its mouth, 4.5 m over the floor; the headwall at
+        # the look's least over the crown stood 1.1 m through the deck, #363. The deck is the box's lid, #269)
+        from test_roads import features, FRAME
+        f = features([[(-100, 0), (100, 0)]], ["motorway"], flags=[(0, "is_tunnel")])
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, _ridge())
+        box = (-128.0, -128.0, 128.0, 128.0)
+        tubes = [c for c in roads._tunnel_chunks(tp, [f], box) if c.get("tunnel") and c.get("fit")]
+        self.assertTrue(tubes)
+        c = tubes[0]
+        e = 0 if c["fit"][0] is not None else 1
+        th = float(c.get("tunnel_h") or roadmesh.TUNNEL_H)
+        free = portals.crown_top(c["fit"][e], th)
+        lid = th + 0.4
+        self.assertGreater(free, lid, "(under the ridge the headwall stands higher than the deck would be)")
+        c2 = {k: v for k, v in c.items() if k != "fit"}
+        c2["portal_lid"] = [lid, None] if e == 0 else [None, lid]
+        got = portals.fit(roads, tp, [f], [c2], tp.parts([f], box))[0]["fit"][e]
+        self.assertLessEqual(portals.crown_top(got, th), lid + portals.LINTEL_MIN + 1e-6)
+        self.assertTrue(all(v is not None and v <= lid + 1e-6 for v in got["cap"]), "capped across the whole face")
+
     def test_flat_ground_beside_the_mouth_brings_the_headwall_down(self):
         # the headwall's top: the parapet over the ground where it is high, sloping down to end_min where it is low
         fitd = {"st": 1, "fx": [-8.0, -5.0, 0.0, 5.0, 8.0], "fg": [0.0, 0.0, 9.0, 0.0, 0.0], "ws": [2.0, 4.0],

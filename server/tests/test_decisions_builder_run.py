@@ -463,7 +463,7 @@ class RunTest(RunBase):
         with mock.patch.object(bd, "_write_synced", ws), mock.patch.object(bd, "_fsync_dir", fd), \
                 mock.patch.object(bd.os, "rename", rn):
             self.assertEqual(self.scratch("build", "--config", self.cfg), 0, self.out)
-        (i,) = [n for n, e in enumerate(ev) if e[0] == "rename" and "/.tmp-" in e[1]]
+        (i,) = [n for n, e in enumerate(ev) if e[0] == "rename" and f"{os.sep}.tmp-" in e[1]]
         tmp = ev[i][1]
         self.assertTrue([e for e in ev[:i] if e[0] == "file" and e[1].endswith("gen.json") and e[1].startswith(tmp)])
         self.assertIn(("dir", tmp), ev[:i], "the generation folder fsynced before its rename")
@@ -578,6 +578,8 @@ class RunTest(RunBase):
         self.assertFalse(os.path.exists(os.path.join(self.home, "runs")))
 
     def test_lock_held_exits_2(self):
+        if os.name == "nt":
+            self.skipTest("flock: POSIX only")
         import fcntl
         fd = os.open(os.path.join(self.scr, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)

@@ -21,6 +21,16 @@ zoom 16 in the point's ENU frame: every 2 m within 500 m, every 16 m within 3200
 centimetres, each row stored as steps). These are inputs, before any road grading; the grading,
 the carriageway solver and the bridge profiles run afresh on them (`server/tests/interchanges.py`).
 
+They also hold the `water` layer (prefix `water<i>.`, the cells in `water_cells`) of those cells and the
+eight round each, at the capture's own release: the sea as the server reads it (`seacarve.SeaCarver`,
+whose raster of a cell reads its neighbours' water too). The replays read the sea from it as the game
+does (the grading, the decks' clearance, the tunnels). Give an older capture its water, its roads and
+elevation kept as they are:
+
+```text
+python tools/capture_interchange_fixture.py --add-water FILE.npz CACHE_DIR
+```
+
 Road geometry: © OpenStreetMap contributors, Overture Maps Foundation, ODbL-1.0 (data from TomTom).
 Elevation: Mapterhorn (see mapterhorn.com/attribution). See the project's CREDITS.md.
 

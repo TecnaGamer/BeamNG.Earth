@@ -281,7 +281,7 @@ T.check(has(last('hello').sessions, 's1'), 'hello.sessions names the old session
 local nA = #received('prepare_anchor')
 serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, serverVersion = '0.4.0', sessionId = 's2', farFormat = 'cdae',
   material = 'bngEarthFar_v3', nearVisual = 'mesh', restartable = true,     -- (6b: the settings page's restart)
-  startSettings = { groundGrid = '1', expAiTunnels = false, serverCores = 'auto' } })
+  startSettings = { groundGrid = '1', expRailCollide = false, serverCores = 'auto' } })
 T.check(pumpUntil(function() return #received('prepare_anchor') == nA + 1 end, 10), 'resync requested')
 local rs = last('prepare_anchor')
 T.check(rs.lat == req.lat and rs.lon == req.lon, 'resync at the same origin')
@@ -438,12 +438,12 @@ T.check(core.banner().id ~= 'offline', 'the note gone: the offline line goes')
 
 do
   local sr = require('beamngEarth/srvrestart')
-  local order = { 'groundGrid', 'expAiTunnels', 'serverCores' }
-  local mine = { groundGrid = '1', expAiTunnels = true, serverCores = 'auto' }
+  local order = { 'groundGrid', 'expRailCollide', 'serverCores' }
+  local mine = { groundGrid = '1', expRailCollide = true, serverCores = 'auto' }
   local rs0 = core.restartState(mine, order)
-  T.check(rs0.restartable == true and #rs0.pending == 1 and rs0.pending[1] == 'expAiTunnels' and not rs0.busy,
+  T.check(rs0.restartable == true and #rs0.pending == 1 and rs0.pending[1] == 'expRailCollide' and not rs0.busy,
     'a switch changed since the server started: pending, and the server can restart')
-  T.check(#core.restartState({ groundGrid = '1', expAiTunnels = false }, order).pending == 0, 'as started: nothing pending')
+  T.check(#core.restartState({ groundGrid = '1', expRailCollide = false }, order).pending == 0, 'as started: nothing pending')
   veh.pos, veh.vel = vec3(b.cx, b.cy, 0.5), vec3(0, 0, 0)
   simTimeAuthority.paused = false       -- (the player resumed the game section 5's terrain error paused)
   frames(5)
@@ -484,7 +484,7 @@ do
   T.check(pumpUntil(function() return #received('hello') == nHello + 1 end, 80), 'reconnected after the restart: hello')
   serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, serverVersion = '0.4.0', sessionId = 's3', farFormat = 'cdae',
     material = 'bngEarthFar_v3', nearVisual = 'mesh', restartable = true,
-    startSettings = { groundGrid = '1', expAiTunnels = true, serverCores = 'auto' } })
+    startSettings = { groundGrid = '1', expRailCollide = true, serverCores = 'auto' } })
   T.check(pumpUntil(function() return #received('prepare_anchor') == nA6 + 1 end, 10), 'the new server: resync requested')
   T.check(core._restart.phase == 'loading' and simTimeAuthority.paused, 'the new session: still held while the world loads')
   local rs6 = last('prepare_anchor')

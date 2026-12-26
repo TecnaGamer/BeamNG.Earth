@@ -270,7 +270,7 @@ def _arms(roads):
     """Junctions: {(x, y) rounded: [(fid, spec, unit vector away from the junction, point, at its start, road
     length), ...]} of road ends that meet (Overture splits segments at their connectors)."""
     ends = {}
-    for fid, spec, pts, _ in roads:
+    for fid, spec, pts, *_ in roads:
         if len(pts) < 2:
             continue
         length = float(np.sum(dnp.hypot(*np.diff(pts[:, :2], axis=0).T)))

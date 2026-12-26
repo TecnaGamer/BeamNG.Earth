@@ -484,12 +484,12 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   **Local road state** are on by default as well, from the same update (New puddles (server) stays off: it is in the
   shared world data's key), and so is the Weather page's **New puddle look**. With a switch away from its default, the server may build some places itself (the
   shared prebuilt world data is made for the defaults) and rebuilds places you visited. **Road signs** and **Dutch road
-  signs**; **Revamped roads** (an experimental Preview, off by default; the road revamp is still in progress and some places may look worse than with it off. One switch for all its parts: lane and width changes that aim to follow what the road's speed needs, deck curves by speed, footbridges that should not block the road, abandoned railways that should not cross roads, racetracks that aim to keep their surface and get no street poles along them); **French and European road scenery** (each European country's guardrails, sign faces, bus stops and street
+  signs**; **Revamped roads** (an experimental Preview, off by default; the road revamp is still in progress and some places may look worse than with it off. One switch for all its parts: deck curves by speed, footbridges that should not block the road, abandoned railways that should not cross roads, racetracks that aim to keep their surface and get no street poles along them); **French and European road scenery** (each European country's guardrails, sign faces, bus stops and street
   edges; in France also its markings, bend and traffic signs, speed cameras, utility poles and regional houses);
   **Guard rails at drops**; **Widened entrances**; **Right of way by road class** (stop signs and stopping AI at
   unsignalised junctions); **Bumpy road surfaces**; **Rough dirt roads**; **Tyre polish, crack networks and
   manholes**; **Road steepness limit**; **Rougher land off the roads**; **Rock
-  faces in deep road cuts**; **Ground over shallow tunnels**; **More undersea tunnels**; **Traffic through tunnels**;
+  faces in deep road cuts**; **Ground over shallow tunnels**; **More undersea tunnels**;
   **Solid railway rails**; **Overhead railway wires**; **Grouped level crossings**; **Railway tunnels**; **Rounded
   railway curves**; **Closed 3D models**; **Detailed Canadian lidar** (Generated ground left this page: it is the
   default now, the Graphics page's **Ground**);

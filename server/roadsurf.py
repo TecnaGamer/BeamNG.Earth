@@ -325,6 +325,7 @@ def measure_cell(key, layer, neighbours=()):
     import roads as roadsmod
     if not ON or layer is None or not len(layer):
         return None
+    layer = roadsmod.map_layer(layer)     # (on the photo a road lies where the map has it, not where the 3D solve moved it, #914)
     t_start = time.perf_counter()
     cell = str(key)
     stored = _read(cell)

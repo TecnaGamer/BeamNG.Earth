@@ -148,7 +148,7 @@ class BldhzTest(unittest.TestCase):
         """The published layout (build_tall_index.write_pages: PMTiles parts in the build's folder, a manifest) read
         through a fake host as osmyears is: pieces as from the local index; the frozen build in the cache key."""
         import build_tall_index as T
-        from tests.test_osm_building_years import FakeFetcher
+        from test_osm_building_years import FakeFetcher
         from types import SimpleNamespace
         gx, gy = geotiles.tile_of(LAT, LON, bldhz.Z)
         out = os.path.join(self.d.name, "pages")

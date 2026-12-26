@@ -79,6 +79,9 @@ class Seat:
             self._raise_extent = ((indices.min(axis=0) - 1) * self.s, (indices.max(axis=0) + 1) * self.s)
         self.cacheable = reads.complete
         self.key = ("deckseat", FORMAT, inputs.hexdigest()) if reads.inputs_complete else None
+        # (short of something a build again in this run may read whole, or of an answer that expires: what is built on
+        # it is not complete, built again. A stand-in's seat has no key (not kept) and is not short, #222)
+        self.inputs_short = reads.short or reads.until is not None
 
     def _end_boxes(self, box):
         """The canonical boxes of the hand-over ends round the frame box (their own, snapped out to the lattice)."""
@@ -244,7 +247,7 @@ class ContentBands:
                 if layer is None:
                     revisit.fault()
                 layers[key] = layer
-        self.short = not reads.inputs_complete
+        self.short = reads.short or reads.until is not None     # (a stand-in's: not kept, not short, #222)
         return layers
 
     @functools.cached_property
@@ -300,7 +303,7 @@ class ContentBands:
             region = (*np.min(np.asarray(regions)[:, :2], axis=0), *np.max(np.asarray(regions)[:, 2:], axis=0))
             with revisit.scope() as reads:
                 ends = roadsys._ends_from(frame, self.cell_fn, keys, region, snapshot=dict(self.layers))
-            self.short |= not reads.inputs_complete
+            self.short |= reads.short or reads.until is not None
             if len(self._windows) >= 64:
                 self._windows.pop(next(iter(self._windows)))
             self._windows[cache_key] = ends.boxes(2.0 * heightmap.SQUARE) if ends is not None else ()

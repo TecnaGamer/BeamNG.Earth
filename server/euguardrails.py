@@ -190,7 +190,8 @@ def extend(frame,roads,box,elev,mapped,decks=(),*,context=None):
     evidence=_verge_evidence(mapped if context is None else context)
     deck_segments=g._deck_segments(decks)
     result=list(mapped);seen=set()
-    for fid,spec,line,*_ in roads:
+    import roads as roadsmod
+    for fid,spec,line,_lon,half in roads:
         if not is_motorway_mainline(spec):continue
         line=np.asarray(line,float)
         if len(line)<2 or line.shape[1]<3:continue
@@ -198,7 +199,7 @@ def extend(frame,roads,box,elev,mapped,decks=(),*,context=None):
         if identity in seen:continue
         seen.add(identity)
         bands = getattr(elev, "content_bands", None)
-        if bands and bands.intersects(line, spec.width / 2 + 3.0):
+        if bands and bands.intersects(line, float(np.max(half)) + 3.0):
             continue
         length=f._arclen(line)[-1]
         if length<4:continue
@@ -206,10 +207,11 @@ def extend(frame,roads,box,elev,mapped,decks=(),*,context=None):
         stations=(np.arange(count)+.5)*(length/count)
         # Existing source direction is preserved; dir chooses the driving side.
         pts,tans=f._at(line,stations);before,_=f._at(line,stations-1.5);after,_=f._at(line,stations+1.5)
+        halves=roadsmod.half_at(line,half,stations)     # (where it is drawn, its tapers: GitHub fork #411)
         side=(1 if country_at(frame,pts[len(pts)//2]) in LEFT_HAND else -1)*(spec.dir or 1)
-        for p,t,a,b in zip(pts,tans,before,after):
+        for p,t,a,b,h in zip(pts,tans,before,after,halves):
             n=np.array([-t[1],t[0]])*side
-            q=p.copy();q[:2]+=n*(spec.width/2+1.0)
+            q=p.copy();q[:2]+=n*(h+1.0)
             if not geotiles.box_owns(box,*q[:2]):continue
             country=country_at(frame,q)
             if country not in PROFILES:continue

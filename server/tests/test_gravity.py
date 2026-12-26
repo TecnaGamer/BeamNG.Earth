@@ -524,6 +524,7 @@ class DerivedTablesTest(unittest.TestCase):
                                               np.array(sorted(a.items()), dtype=object),
                                               np.asarray(b, float) if not isinstance(b, dict) else
                                               np.array(sorted(b.items()), dtype=object))
+            del mapped, a, b        # (its tables unmapped before their folder goes: Windows removes no mapped file)
 
     def test_bad_folder(self):
         import tempfile

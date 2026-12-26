@@ -25,6 +25,7 @@ import earthd  # noqa: E402
 import imagery as imagerymod  # noqa: E402
 import missindex  # noqa: E402
 import netfetch  # noqa: E402
+import symlinks  # noqa: E402  (#427: whether this machine lets a test make a link)
 
 DAY = 86400.0
 T0 = 1_760_000_000.0        # the fake wall clock's start (2025-10)
@@ -993,6 +994,7 @@ class LinkedCacheTest(unittest.TestCase):
     """A scratch cache of links into a real one must never delete the real one's files (2026-10-29: ~7 GB evicted
     through the links of a benchmark's scratch cache)."""
 
+    @symlinks.needed
     def test_a_cache_whose_folders_are_links_is_left_alone(self):
         with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as scratch:
             d = os.path.join(real, "dem", "z")
@@ -1008,6 +1010,7 @@ class LinkedCacheTest(unittest.TestCase):
             c.clear(wait=0.1)
             self.assertTrue(os.path.exists(f), "the real file stays")
 
+    @symlinks.needed
     def test_remove_never_follows_a_link_out_of_the_cache(self):
         with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, "dem", "z"))

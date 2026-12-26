@@ -150,10 +150,11 @@ class HashTest(unittest.TestCase):
         # (a --merge that keeps an entry still writes it, nothing new asked: exit 0)
         merged = json.dumps({"format": 1, "archives": {"6-1-2.pmtiles": {
             "md5": ok["md5sum"], "size": ok["size"], "mirrors": {SRC: '"a"'}}}}).encode()
-        with tempfile.NamedTemporaryFile(suffix=".json") as m:
-            m.write(merged)
-            m.flush()
-            code, doc, f = self._run(copies, [ok], ["--merge", m.name, "--names", "6-1-2.pmtiles"])
+        with tempfile.TemporaryDirectory() as d:     # (a closed file the tool opens by name: Windows opens no open temp file)
+            m = os.path.join(d, "merge.json")
+            with open(m, "wb") as fh:
+                fh.write(merged)
+            code, doc, f = self._run(copies, [ok], ["--merge", m, "--names", "6-1-2.pmtiles"])
         self.assertEqual((code, list(doc["archives"]), f.calls), (0, ["6-1-2.pmtiles"], []))
         self.assertEqual(mtarchive.bindings_of(json.dumps({"format": 1, "archives": {}})), {}, "the withdrawal")
 

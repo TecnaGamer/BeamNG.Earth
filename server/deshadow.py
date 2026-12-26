@@ -57,7 +57,6 @@ import contextlib
 import logging
 import math
 import os
-import zipfile
 import threading
 import time
 from collections import OrderedDict
@@ -830,15 +829,10 @@ class Deshadow:
                 self._grids.move_to_end(rk)
                 return Region(P, g)
         npz = self._paths(rk)[1]
-        try:
-            with np.load(npz) as f:
-                g = f["grids"]
-        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:
-            if isinstance(e, (EOFError, zipfile.BadZipFile)):     # (damaged: removed, computed again; colormatch's)
-                try:
-                    os.remove(npz)
-                except OSError:
-                    pass
+        # (damaged: removed, computed again, colormatch's; staging.read_npz closes its own handle before the removal,
+        # where numpy's stays open on a file cut short and Windows removes no open file)
+        g = staging.read_npz(npz, lambda f: f["grids"], "deshadow region file")
+        if g is None:
             with self._lock:            # evicted from the disk cache (cache.py): computed again
                 self._params.pop(rk, None)
             return None

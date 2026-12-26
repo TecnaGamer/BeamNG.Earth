@@ -589,24 +589,25 @@ def zebra_signs(near_roads, zebras):
     the right just before the crossing for its own direction; on a one-way road both for its one direction. The sign
     faces both ways, so the two read for both directions on a two-way road."""
     out, taken = [], []
-    lines = [(fid, s, np.asarray(pts, np.float64)[:, :2]) for fid, s, pts, *_ in near_roads
+    import roads
+    lines = [(fid, s, np.asarray(pts, np.float64)[:, :2], half) for fid, s, pts, _lon, half in near_roads
              if s.kind in ("paved", "cobble") and s.cls != "motorway" and len(pts) >= 2 and _limit(s) <= ZEBRA_KMH]
     for x, y in zebras:
         q = np.array([[x, y]], np.float64)
         best = None
-        for fid, s, xy in lines:
+        for fid, s, xy, half in lines:
             d = float(motesfri._distance(q, xy)[0])
             if d <= NEAR_NODE_M and (best is None or d < best[0]):
-                best = (d, fid, s, xy)
+                best = (d, fid, s, xy, half)
         if best is None:
             continue
-        _, fid, s, xy = best
+        _, fid, s, xy, half = best
         at, _, _ = motesfri._project(q, xy)
         c, t = _point(xy, float(at[0]))
         if any(f == fid and float(dnp.hypot(*(c - e))) < ONE_ZEBRA_M for f, e in taken):
             continue
         taken.append((fid, c))
-        reach = s.width / 2 + PLAIN_SIDE_M
+        reach = float(roads.half_at(xy, half, float(at[0]))) + PLAIN_SIDE_M     # (where it is drawn: its tapers)
         if s.oneway:
             go = t if _sense(s) > 0 else -t
             out.append(Sign("se_b3", c - go * ZEBRA_M + _right(go) * reach, go))
@@ -790,20 +791,26 @@ def _chance(fid):
 
 
 def moose_signs(near_roads):
-    """A19 on near_roads (build_tile's roads_out: whole ground pieces, the same in every tile), see the header."""
-    lines = [motesfri.Way(fid, s, {}, np.asarray(pts, np.float64)[:, :2], fid) for fid, s, pts, *_ in near_roads
-             if len(pts) >= 2]
+    """A19 on near_roads (build_tile's roads_out: whole ground pieces, the same in every tile), see the header. Each
+    road where it is drawn (roads.near_road's: its tapers, GitHub fork #411)."""
+    import roads
+    rows = [r for r in near_roads if len(r[2]) >= 2]
+    lines = [motesfri.Way(fid, s, {}, np.asarray(pts, np.float64)[:, :2], fid) for fid, s, pts, *_ in rows]
+    runs = [(k, line, h) for k, r in enumerate(rows) for line, h in roads.near_blockers([r])]
+
+    def free(q, own):
+        return all(float(motesfri._distance(q[None], line)[0]) > h + CLEAR_M for k, line, h in runs if k != own)
     out = []
-    for w in lines:
+    for k, w in enumerate(lines):
         if not _moose_road(w.spec):
             continue
         length = _length(w.xy)
         if length < MOOSE_MIN_M or _chance(w.fid) >= length / MOOSE_SPACING_M:
             continue
-        for xy in (w.xy, w.xy[::-1]):
+        for xy, half in ((w.xy, rows[k][4]), (w.xy[::-1], np.asarray(rows[k][4])[::-1])):
             p, t = _point(xy, MOOSE_FROM_M)
-            q = p + _right(t) * (float(w.spec.width) / 2 + MOOSE_SIDE_M)
-            if _free(q, lines, {id(w)}):
+            q = p + _right(t) * (float(roads.half_at(xy, half, MOOSE_FROM_M)) + MOOSE_SIDE_M)
+            if free(q, k):
                 out.append(Sign("se_a19", q, t))
     return out
 

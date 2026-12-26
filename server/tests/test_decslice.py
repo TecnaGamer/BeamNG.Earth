@@ -689,7 +689,7 @@ RING_GOLD = {((14, 0, 16383), 2): ([(14, 16382, 16381),
                                (2, 1, 3),
                                (2, 2, 3)],
                               '5b92a58387f8dd15')}
-LKEY_CASES = {'default': (True, None), 'nogaps': (False, None), 'cdn': (True, '0.0.14')}
+LKEY_CASES = {'default': (True, None), 'cdn': (True, '0.0.14')}     # (the fork reads the lidar gaps always: no gaps-off case)
 LKEY_GOLD = {
     'default': ('{"cell":2,"dem":[5,15,"mt:0.0.13","3e33e9db32df24e0"],"gaps":true,"lz":2,"native":[102,107],"params":{'
          '"APPROACH_END_TOL_M":1.0,"APPROACH_MIN_DEV_M":0.5,"APPROACH_REJOIN_M":0.3,"BOX_STEP_M":40.0,"CLIP_PAD_'
@@ -775,12 +775,10 @@ class LidarzKeyParityTest(unittest.TestCase):
         inputs must change these literals on purpose, every lidarz record is then missed)."""
         import lidarz
         import mtrelease
-        import roads
         self.assertEqual(LKEY_GOLD["default"][1][:32], LKEY)
-        for name, (gaps, cdn) in LKEY_CASES.items():
+        for name, (_gaps, cdn) in LKEY_CASES.items():
             doc, full = LKEY_GOLD[name]
-            with self.subTest(case=name), mock.patch.object(roads, "LIDAR_GAPS_ON", gaps), \
-                    mock.patch.object(mtrelease, "MT_CDN_RELEASE", cdn):
+            with self.subTest(case=name), mock.patch.object(mtrelease, "MT_CDN_RELEASE", cdn):
                 self.assertEqual(decisions.canonical(lidarz.lkey_doc()), doc.encode("ascii"))
                 h, d = lidarz.lkey()
                 self.assertEqual((h, d.hex()), (full[:32], full))

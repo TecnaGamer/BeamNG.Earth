@@ -270,13 +270,18 @@ class ServerHarness(unittest.TestCase):
         """The shown tiles tile the radius square exactly once (checked on 64 m cells), with all
         L0 under the blocks (4 x 4 L0 tiles under a 1 km block on the 256 m grid, 5 x 5 off it)."""
         tiles = {k: ff.tile_of(k) for k in far.keys(aid)}
-        c = cells(tiles, 64.0)
-        n = sum(int(t.size // 64) ** 2 for t in tiles.values())
-        self.assertEqual(n, len(c), "overlapping tiles")
+        # (each 64 m cell's count of the tiles over it, a raster: the cells as Python sets were 6.25 M of them for the
+        # 80 km radius square at every step, most of a session test's time, #430)
+        rects = [(t.i * m, t.j * m, m) for t in tiles.values() for m in (int(t.size // 64),)]
         x0, x1 = math.floor((px - radius) / 64), math.ceil((px + radius) / 64)
         y0, y1 = math.floor((py - radius) / 64), math.ceil((py + radius) / 64)
-        want = {(i, j) for i in range(x0, x1) for j in range(y0, y1)}
-        self.assertFalse(want - c, "uncovered cells")
+        lx, ly = min([x0] + [a for a, _b, _m in rects]), min([y0] + [b for _a, b, _m in rects])
+        hx, hy = max([x1] + [a + m for a, _b, m in rects]), max([y1] + [b + m for _a, b, m in rects])
+        count = np.zeros((hx - lx, hy - ly), np.int32)
+        for a, b, m in rects:
+            count[a - lx:a - lx + m, b - ly:b - ly + m] += 1
+        self.assertLessEqual(int(count.max(initial=0)), 1, "overlapping tiles")
+        self.assertTrue(count[x0 - lx:x1 - lx, y0 - ly:y1 - ly].all(), "uncovered cells")
         for b in blocks:
             bb = ff.Block(*b, self.block).bbox
             under = [t for t in tiles.values() if overlaps(t.bbox, bb)]

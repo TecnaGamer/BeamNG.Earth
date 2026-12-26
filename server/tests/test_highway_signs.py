@@ -82,6 +82,8 @@ def server(md, out):
 
 def init_sign_worker(raw_dir):
     """Spawn-safe fixture: exercise the actual worker entry point in another process."""
+    import roads
+    roads.DRIVING_SIDE_HOOK = lambda _lat, _lon: False      # (the suite's side, conftest's: #341)
     blockworker._s = SimpleNamespace(md=fixture(raw_dir), dem=FakeDem(), widths=None, surface=None,
         airports=None, sea=None, anchor=lambda *a: (None, None))
 

@@ -1002,17 +1002,23 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
         step = (n - 1) // cells
         if step < 1 or (n - 1) % cells:
             raise ValueError(f"level {tile.level} is finer than the {cells}-cell layout's lattice level")
-        # (the far field's own 2 m lattice, FAR_SQUARE: every second sample of the 1 m block, the same values)
-        k0x, k0y = int(x0 // heightmap.FAR_SQUARE), int(y0 // heightmap.FAR_SQUARE)
-        lxs = (k0x + np.arange(n, dtype=np.int64)).astype(np.float64) * heightmap.FAR_SQUARE
-        lys = (k0y + np.arange(n, dtype=np.int64)).astype(np.float64) * heightmap.FAR_SQUARE
-        lelev, lu = heightmap.surface(frame, elev_fn, lxs, lys)
+        # (the far field's own 2 m lattice, FAR_SQUARE: every second sample of the 1 m block, the same values: the
+        # block's lattice over the tile read as the terrain block reads it, despiked (heightmap.despiked, #119: a
+        # sample from its block neighbours), then every st-th sample of it)
+        st = int(heightmap.FAR_SQUARE / heightmap.SQUARE)
+        k0x, k0y = int(x0 // heightmap.SQUARE), int(y0 // heightmap.SQUARE)
+        bxs, bys = heightmap.lattice_coords(k0x, (n - 1) * st + 1), heightmap.lattice_coords(k0y, (n - 1) * st + 1)
+        belev, bu = heightmap.surface(frame, heightmap.despiked(frame, elev_fn), bxs, bys)
+        lxs, lys = bxs[::st], bys[::st]
+        lelev, lu = belev[::st, ::st], bu[::st, ::st]
         lq = lu if q is None else heightmap.quantise(lu, q) * q
         xs, ys = lxs[::step], lys[::step]
         elev, U = lelev[::step, ::step], lq[::step, ::step]
         if step >= 2:
             ref = lu[::step // 2, ::step // 2]
-        else:                           # the exact level: the vertices are the lattice; reference at 1 m
+        elif st == 2:                   # the exact level: the vertices are the lattice; reference at 1 m, the 1 m
+            ref = bu                    # block's own samples (despiked, as it draws them)
+        else:                           # (a 2 m block: the DEM between its samples)
             r = x0 + np.arange(2 * cells + 1) * (sp / 2), y0 + np.arange(2 * cells + 1) * (sp / 2)
             ref = heightmap.surface_u(frame, elev_fn, *r)
         if with_sink:                   # L0 (terrain mode) or any near level (detail mode)

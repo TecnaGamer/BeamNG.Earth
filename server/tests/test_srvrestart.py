@@ -92,10 +92,10 @@ class ViewTest(unittest.TestCase):
 
     def test_values_as_the_server_takes_them(self):
         v = srvrestart.view({"version": 3, "groundGrid": "2", "serverCores": "3", "serverPriority": "normal",
-                             "models3dmr": False, "expAiTunnels": True, "roadSigns": True})
+                             "models3dmr": False, "expRailCollide": True, "roadSigns": True})
         self.assertEqual((v["groundGrid"], v["serverCores"], v["serverPriority"], v["models3dmr"]),
                          ("2", "3", "normal", False))
-        self.assertTrue(v["expAiTunnels"] and v["roadSigns"])
+        self.assertTrue(v["expRailCollide"] and v["roadSigns"])
         self.assertEqual(srvrestart.view({"serverCores": "7"})["serverCores"], "auto", "not a choice: Auto, as cpupin")
         self.assertEqual(srvrestart.view({"quality": "low"})["groundGrid"], "2", "a file without it: its preset's")
         self.assertEqual(srvrestart.view({"quality": "low", "groundGrid": "1"})["groundGrid"], "1")
@@ -157,27 +157,27 @@ class ViewTest(unittest.TestCase):
 
     def test_supervisor_part_and_start_view(self):
         with tempfile.TemporaryDirectory() as folder:
-            d = {"version": 3, "expAiTunnels": True, "serverCores": "2"}
+            d = {"version": 3, "expSubseaTunnels": True, "serverCores": "2"}
             write_settings(folder, d)
             env = self.applied(d)
             self.assertEqual(env[srvrestart.ENV], "1")
             self.assertEqual(env[srvrestart.TIMES_ENV], "100.000,200.500")
             part = json.loads(env[srvrestart.START_ENV])
             self.assertEqual(set(part["values"]), set(experimental.IDS), "only what the supervisor applies")
-            self.assertTrue(part["values"]["expAiTunnels"])
+            self.assertTrue(part["values"]["expSubseaTunnels"])
             self.assertEqual(part["fixed"], [], "nothing set by hand")
             self.assertTrue(srvrestart.restartable(env))
             self.assertFalse(srvrestart.restartable({}))
             # the player changes the file while the server starts: the switches are what the supervisor applied, the
             # server's own settings what it read itself
-            write_settings(folder, {"version": 3, "expAiTunnels": False, "serverCores": "4"})
+            write_settings(folder, {"version": 3, "expSubseaTunnels": False, "serverCores": "4"})
             v, fixed = srvrestart.start_view(folder, env, square=1.0)
-            self.assertTrue(v["expAiTunnels"])
+            self.assertTrue(v["expSubseaTunnels"])
             self.assertEqual((v["serverCores"], fixed), ("4", []))
             # a broken or odd hand-over changes nothing it should not
-            for bad in ("{broken", json.dumps({"values": {"serverCores": "8", "expAiTunnels": "yes"}, "fixed": [3, "x"]})):
+            for bad in ("{broken", json.dumps({"values": {"serverCores": "8", "expSubseaTunnels": "yes"}, "fixed": [3, "x"]})):
                 v, fixed = srvrestart.start_view(folder, {srvrestart.START_ENV: bad})
-                self.assertEqual((v["serverCores"], v["expAiTunnels"], fixed), ("4", False, []), bad)
+                self.assertEqual((v["serverCores"], v["expSubseaTunnels"], fixed), ("4", False, []), bad)
 
     def test_ground_grid_is_what_is_in_force(self):
         """Codex 2026-11-15: start.py never applied Ground grid, yet the hello reported the file's 2 m as active (the
@@ -195,8 +195,8 @@ class ViewTest(unittest.TestCase):
 
     def test_set_by_hand_is_fixed(self):
         d = {"version": 3, "groundGrid": "2"}
-        part = json.loads(self.applied(d, base={"BNE_AI_TUNNELS": "on", srvrestart.GROUND_ENV: "1"})[srvrestart.START_ENV])
-        self.assertEqual(set(part["fixed"]), {"expAiTunnels", "groundGrid"}, "the page cannot change these")
+        part = json.loads(self.applied(d, base={"BNE_RAIL_COLLIDE": "on", srvrestart.GROUND_ENV: "1"})[srvrestart.START_ENV])
+        self.assertEqual(set(part["fixed"]), {"expRailCollide", "groundGrid"}, "the page cannot change these")
         # a dev's BNGE_SERVER_ENV override after the switches: not what the file asks for, fixed too
         env = {"BNE_CATENARY": "1"}
         srvrestart.supervisor_env(env, {"version": 3}, base_env={})
@@ -210,7 +210,7 @@ class ViewTest(unittest.TestCase):
             self.assertEqual("groundGrid" in json.loads(env[srvrestart.START_ENV])["fixed"], want, (square, grid))
         with tempfile.TemporaryDirectory() as folder:
             _v, fixed = srvrestart.start_view(folder, {srvrestart.START_ENV: json.dumps(part)}, hand=["serverCores"])
-            self.assertEqual(fixed, ["expAiTunnels", "groundGrid", "serverCores"])
+            self.assertEqual(fixed, ["expRailCollide", "groundGrid", "serverCores"])
 
     def test_values_match_the_mod_schema(self):
         # (the mod compares them with its settings as they are: srvrestart.lua pending; settings.lua SCHEMA's values)
@@ -546,16 +546,16 @@ class LauncherTest(unittest.TestCase):
                 rs = launcher.RestartingServer(
                     lambda: launcher.start_server(folder, [], os.path.join(folder, "server.log"),
                                                   restart_times=lim.times), 47613, None, limiter=lim)
-                write_settings(folder, {"version": 3, "expAiTunnels": True})     # (changed in the game meanwhile)
+                write_settings(folder, {"version": 3, "expRailCollide": True})     # (changed in the game meanwhile)
                 rs.poll()
                 rs.poll()
         self.assertEqual(len(envs), 2)
-        self.assertNotIn("BNE_AI_TUNNELS", envs[0])
-        self.assertEqual(envs[1].get("BNE_AI_TUNNELS"), "on", "the new switch in the restarted server")
+        self.assertNotIn("BNE_RAIL_COLLIDE", envs[0])
+        self.assertEqual(envs[1].get("BNE_RAIL_COLLIDE"), "on", "the new switch in the restarted server")
         for env in envs:
             self.assertEqual(env[srvrestart.ENV], "1")
-        self.assertFalse(json.loads(envs[0][srvrestart.START_ENV])["values"]["expAiTunnels"])
-        self.assertTrue(json.loads(envs[1][srvrestart.START_ENV])["values"]["expAiTunnels"])
+        self.assertFalse(json.loads(envs[0][srvrestart.START_ENV])["values"]["expRailCollide"])
+        self.assertTrue(json.loads(envs[1][srvrestart.START_ENV])["values"]["expRailCollide"])
         self.assertEqual(envs[0][srvrestart.TIMES_ENV], "", "the first start: no restarts yet")
         self.assertEqual(len(envs[1][srvrestart.TIMES_ENV].split(",")), 1, "the restarted server knows of one")
 
@@ -581,7 +581,7 @@ class SettingsReadOnceTest(unittest.TestCase):
     """tq259 (Codex r259b P2, carried from dev): a supervisor reads the settings file once per start; the server's
     environment and START_ENV (the restart page's start view) are of that one read even when the file is saved
     between what used to be separate reads."""
-    A = {"version": 4, "expAiTunnels": True, "groundGrid": "2", "groundSource": "photos"}
+    A = {"version": 4, "expSubseaTunnels": True, "groundGrid": "2", "groundSource": "photos"}
     B = {"version": 4}
 
     def reads(self):
@@ -602,8 +602,8 @@ class SettingsReadOnceTest(unittest.TestCase):
     def check(self, env, got):
         self.assertEqual(got, ["experimental"], "one read")
         part = json.loads(env[srvrestart.START_ENV])
-        self.assertEqual(env.get("BNE_AI_TUNNELS"), "on")
-        self.assertTrue(part["values"]["expAiTunnels"], "START_ENV of the same read")
+        self.assertEqual(env.get("BNE_SUBSEA_RELAX"), "on")
+        self.assertTrue(part["values"]["expSubseaTunnels"], "START_ENV of the same read")
         self.assertEqual(env.get(srvrestart.GROUND_ENV), "2")
         self.assertEqual(env.get(srvrestart.GEN_GROUND_ENV), "off")
         self.assertEqual(part["fixed"], [], "nothing looks set by hand")
@@ -638,7 +638,7 @@ class SettingsReadOnceTest(unittest.TestCase):
                 for p in reversed(ps):
                     p.stop()
         self.check(env, got)
-        self.assertEqual(ids, ["roadSigns", "expDropRails", "expCliffWalls", "expAiTunnels", "expWinter", "expWetRoads",
+        self.assertEqual(ids, ["roadSigns", "expDropRails", "expCliffWalls", "expSubseaTunnels", "expWinter", "expWetRoads",
                                "expLeafCycle", "expLocalSnow", "expLocalRoadState"])   # (a version-4 file: the
         # default-on switches on, tq279; the weather ones too, commit 2)
 
@@ -663,11 +663,11 @@ class SettingsReadOnceTest(unittest.TestCase):
         """tq259 round 4 (Codex r259c #3): a start read that raises is the defaults' snapshot ({}), never a None that
         let each helper read a newer file; START_ENV (the restart page, the cliff workers) is of the same {}."""
         self.assertEqual(got, ["experimental"], "one read, no helper's own")
-        self.assertNotIn("BNE_AI_TUNNELS", env)
+        self.assertNotIn("BNE_SUBSEA_RELAX", env)
         self.assertNotIn(srvrestart.GROUND_ENV, env)
         self.assertNotIn(srvrestart.GEN_GROUND_ENV, env)
         part = json.loads(env[srvrestart.START_ENV])
-        self.assertFalse(part["values"].get("expAiTunnels"), "START_ENV of the same {} (not the later file)")
+        self.assertFalse(part["values"].get("expSubseaTunnels"), "START_ENV of the same {} (not the later file)")
         for sid, feature_env, _n in experimental.FEATURES:     # (the default-on switches: the defaults' on-values)
             if sid in experimental.DEFAULT_ON:
                 self.assertTrue(part["values"][sid], sid)
@@ -737,7 +737,7 @@ class OneViewPerStartTest(unittest.TestCase):
     """tq259 round 5 (Codex r259d #3): the supervisor's one settings read is passed to the server it starts
     (cpupin.SNAPSHOT_ENV), {} of a failed read included, and the server applies it with no read of its own: a file saved
     between the two reads gave one start the 2 m ground of one view and the Performance cores of the next."""
-    A = {"version": 4, "groundGrid": "2", "serverCoreClass": "auto", "expAiTunnels": True}
+    A = {"version": 4, "groundGrid": "2", "serverCoreClass": "auto", "expSubseaTunnels": True}
     B = {"version": 4, "groundGrid": "1", "serverCoreClass": "performance"}
 
     def supervisor_env(self, kind, first):
@@ -1388,9 +1388,9 @@ class Round7FirstReadTest(unittest.TestCase):
                 mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
                 mock.patch.object(launcher, "start_settings", side_effect=AssertionError("read again")):
             launcher.start_server(folder, [], os.path.join(folder, "server.log"),
-                                  read=({"version": 4, "expAiTunnels": True}, True))
+                                  read=({"version": 4, "expSubseaTunnels": True}, True))
         env = popen.call_args.kwargs["env"]
-        self.assertTrue(json.loads(env[srvrestart.START_ENV])["values"]["expAiTunnels"])
+        self.assertTrue(json.loads(env[srvrestart.START_ENV])["values"]["expSubseaTunnels"])
         # (on Windows "/b" is root-relative: the child's drive, its folder ROOT's; components kept as given)
         self.assertEqual(launcher.served_folder("/a", ["--user-dir", "/b"]),
                          os.path.splitdrive(launcher.ROOT)[0] + "/b")
@@ -1411,9 +1411,9 @@ class Round7FirstReadTest(unittest.TestCase):
 
     def test_install_env_carries_the_frozen_choice_only(self):
         import start
-        env = start.install_env({"BNGEARTH_CLIFF_CHOICES": "{}", "BNE_AI_TUNNELS": "on"})
+        env = start.install_env({"BNGEARTH_CLIFF_CHOICES": "{}", "BNE_SUBSEA_RELAX": "on"})
         self.assertEqual(env.get("BNGEARTH_CLIFF_CHOICES"), "{}")
-        self.assertEqual(env.get("BNE_AI_TUNNELS"), os.environ.get("BNE_AI_TUNNELS"))
+        self.assertEqual(env.get("BNE_SUBSEA_RELAX"), os.environ.get("BNE_SUBSEA_RELAX"))
 
 
 class Round7ArgvTest(unittest.TestCase):

@@ -211,7 +211,7 @@ def ids_of(feats):
 
 def _shard_slice(sh, cell, ids, rules):
     """What a join of cell's ways (ids) reads of shard sh (railtags.RailTags.join / LaneTags.join): the tags of the
-    ways in it, the road rules of those (lanes), the nodes within the joins' pad of the cell (dec_shard_slice, from
+    ways in it, the road rules and street tags of those (lanes), the nodes within the joins' pad of the cell (dec_shard_slice, from
     the lookups made here; made before the next shard is fetched, as before)."""
     import railtags
     ways = sh.get("ways") or {}
@@ -223,6 +223,9 @@ def _shard_slice(sh, cell, ids, rules):
             rs = railtags.Rules(rs)
         if isinstance(rs, railtags.Rules) and ids:
             got = [(c, rs.get_many(c, ids)) for c in railtags.RULE_COLUMNS]
+        xs = railtags.xsec_table(sh, None)
+        if xs is not None and ids:      # (parking and width:carriageway set a road's width, #951)
+            got = (got or []) + [("xsec", xs.get_many(ids))]
     nodes = sh.get("nodes") or ()
     index = _node_index(sh, cell, nodes)
     return fast._ef.dec_shard_slice(tuple(int(v) for v in cell), ids, found, got, nodes, index,

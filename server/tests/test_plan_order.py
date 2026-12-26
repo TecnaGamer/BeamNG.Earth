@@ -14,7 +14,8 @@ import os
 import pickle
 import sys
 import unittest
-from concurrent.futures import ProcessPoolExecutor
+
+import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -27,7 +28,6 @@ def plan_hashes(name, order="fwd", threads=1):
     (key order), "rev", or an index (that cell alone); threads: cells planned at once."""
     sys.path.insert(0, os.path.dirname(HERE))
     sys.path.insert(0, HERE)
-    from types import SimpleNamespace
     from unittest import mock
 
     import numpy as np
@@ -39,10 +39,9 @@ def plan_hashes(name, order="fwd", threads=1):
     import revisit
     import roadsurf
     with mock.patch.object(revisit, "ON", False), mock.patch.object(grading, "PLAN_THREADS", threads), \
-            mock.patch.object(roadsurf, "ON", False):
+            mock.patch.object(roadsurf, "ON", False), interchanges.site_side(name):
         site = interchanges.load(name, dv.SITES[name][0], keep_m=dv.KEEP_M_SITE.get(name, dv.KEEP_M))
-        md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": site.cells.get(str(key))}),
-                             dem=SimpleNamespace(sample=site.sample))
+        md = site.md
         dv._hook_cells(site, md, name)
         store = grading.PlanStore(md, site.sample)
         store.frame_of = lambda region: site.frame
@@ -66,10 +65,12 @@ def plan_hashes(name, order="fwd", threads=1):
     return out
 
 
+@pytest.mark.heavy_run         # (sites' cells planned in 16 worker processes: the heavy-run lock, #455)
 class PlanOrderTest(unittest.TestCase):
     def test_plans_independent_of_order_threads_and_process(self):
-        with ProcessPoolExecutor(min(16, os.cpu_count() or 1), mp_context=multiprocessing.get_context("spawn"),
-                                 max_tasks_per_child=1) as pool:
+        import drivability as dv    # (its pool under the heavy-run lock, #455: 16 processes planning the sites' cells)
+        with dv.site_pool("test_plan_order", min(16, os.cpu_count() or 1), mp_context=multiprocessing.get_context("spawn"),
+                          max_tasks_per_child=1) as pool:
             runs = []
             for name in SITES:
                 for order, threads in (("fwd", 1), ("rev", 1), ("rev", 4)):

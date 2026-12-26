@@ -43,7 +43,10 @@ tools/build_lidarz.py too.
 """
 import argparse
 import datetime
-import fcntl
+try:
+    import fcntl
+except ImportError:             # (Windows: the builder itself runs on the Linux host; the tests only import it)
+    fcntl = None
 import hashlib
 import json
 import os
@@ -155,6 +158,8 @@ def native():
 
 
 def fsync_dir(d):
+    if os.name == "nt":         # (Windows refuses to open a folder for fsync)
+        return
     fd = os.open(d, os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -222,11 +227,12 @@ class Ctx:
     def lock(self):
         os.makedirs(self.root, exist_ok=True)
         fd = os.open(os.path.join(self.root, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(fd)
-            raise Stop(EXIT_USAGE, f"{self.root}/.lock is held by another command (or its children)")
+        if fcntl is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                raise Stop(EXIT_USAGE, f"{self.root}/.lock is held by another command (or its children)")
         self.lock_fd = fd
 
     def unlock(self):
@@ -283,7 +289,8 @@ def tool(c, args, env):
     its stdout echoed and returned. (exit code, stdout)."""
     cmd = [PY, os.path.join(SRC, "tools", "build_decisions.py")] + list(args)
     fds = (c.lock_fd,) if c.lock_fd is not None else ()
-    p = subprocess.Popen(cmd, env=env, cwd=c.root, pass_fds=fds, stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen(cmd, env=env, cwd=c.root, stdout=subprocess.PIPE, text=True,
+                         **({"pass_fds": fds} if os.name == "posix" else {}))
     out = []
     for line in p.stdout:
         print(line, end="", flush=True)

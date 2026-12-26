@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 import numpy as np
-from PIL import Image,ImageFont
+from PIL import Image,ImageFont,features
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/'server'),str(ROOT/'tools')]
@@ -131,6 +131,9 @@ class LayoutTest(unittest.TestCase):
 
 
 class AssetsTest(unittest.TestCase):
+    # (the committed metrics are Pillow's raqm layout: unhinted advances at 1/64 px; its BASIC layout hints them to
+    # whole pixels, so without raqm (Windows' wheels) they cannot be made again: the user's decision, #433)
+    @unittest.skipUnless(features.check('raqm'), "needs Pillow's raqm text layout, which this Pillow lacks (#433)")
     def test_french_faces_use_unmodified_typoroute_l1_with_native_spacing(self):
         path=ROOT/'tools/fonts/town/Typoroute2002-L1_100.ttf'
         source=ImageFont.truetype(str(path),96)

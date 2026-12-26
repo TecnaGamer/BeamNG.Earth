@@ -400,7 +400,9 @@ class TileGeometryTest(unittest.TestCase):
         zoom = 15
         tile = ff.Tile(0, 1, -2)        # x 256..512, y -512..-256: inside the 2 km block at (0, 0)
         b, pos, _ = self.build(tile, RoughDem(), q=q, zoom=zoom)
-        u = heightmap.grid_u(self.frame, lambda la, lo: RoughDem().sample(la, lo, zoom), 0.0, 0.0, 2048)
+        # (the block's heights as heightmap.generate reads them: despiked, #119)
+        u = heightmap.grid_u(self.frame, heightmap.despiked(self.frame, lambda la, lo: RoughDem().sample(la, lo, zoom)),
+                             0.0, 0.0, 2048)
         hq = heightmap.quantise(u, q) * q
         # Block sample gx = (x + 1024) / 1; the tile's vertices are every (256 / cells)-th sample.
         gx0, gy0 = (256 + 1024) // 1, (-512 + 1024) // 1

@@ -1,7 +1,6 @@
 //! grading's plan-set merge: the plans of the cells a road tile, block or far tile asks for, joined once per set
 //! (grading._Planner._plan_set): the pieces of one road welded to one height at their shared ends
-//! (weld_continuations), a side road's end moved to the painted edge of the higher road it joins (trim_side_mouths),
-//! and the segment arrays grade_points takes (PlanPack, and the ones near a box: PlanPack.near). In numpy these were
+//! (weld_continuations) and the segment arrays grade_points takes (PlanPack, and the ones near a box: PlanPack.near). In numpy these were
 //! the server's biggest grading cost on a cold visit: a cold teleport to Santa Fe NM spent ~120 CPU-s of ~885 in them
 //! (py-spy, 2026-11-11), every process merging each set of cells it asked for. Bit for bit the numpy version's numbers:
 //! the same products, sums and comparisons in its order (elementwise), numpy's pairwise sums, np.interp's formula,
@@ -18,7 +17,6 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use crate::gradesep::np_interp;
 use crate::junctionsnap::np_sum;
 use crate::gradebins::STEEP;
 
@@ -253,102 +251,6 @@ fn weld_core(p: &Plans, abut: &[[bool; 2]], rank: &[i64], join_m: f64, max_step:
     }
 }
 
-/// A box grid over the plans' boxes for the point-in-box candidate queries (each box in every cell it covers, a box
-/// over too many cells in a list asked always); a query's candidates come back ascending, tested against the plans'
-/// current boxes by the caller.
-struct BoxGrid {
-    x0: f64,
-    y0: f64,
-    cell: f64,
-    nx: usize,
-    ny: usize,
-    cells: Vec<Vec<u32>>,
-    big: Vec<u32>,
-}
-
-impl BoxGrid {
-    const MAX_CELLS_PER_BOX: usize = 4096;
-
-    fn new(boxes: &[[f64; 4]], use_: &[bool]) -> BoxGrid {
-        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for (k, b) in boxes.iter().enumerate() {
-            if use_[k] && b.iter().all(|v| v.is_finite()) {
-                x0 = x0.min(b[0]);
-                y0 = y0.min(b[1]);
-                x1 = x1.max(b[2]);
-                y1 = y1.max(b[3]);
-            }
-        }
-        let mut g = BoxGrid { x0: 0.0, y0: 0.0, cell: 64.0, nx: 0, ny: 0, cells: Vec::new(), big: Vec::new() };
-        if !(x1 >= x0 && y1 >= y0) {
-            for (k, b) in boxes.iter().enumerate() {
-                if use_[k] && !b.iter().all(|v| v.is_finite()) {
-                    g.big.push(k as u32);
-                }
-            }
-            return g;
-        }
-        g.cell = 64.0f64.max((x1 - x0).max(y1 - y0) / 256.0);
-        g.x0 = x0;
-        g.y0 = y0;
-        g.nx = ((x1 - x0) / g.cell) as usize + 1;
-        g.ny = ((y1 - y0) / g.cell) as usize + 1;
-        g.cells = vec![Vec::new(); g.nx * g.ny];
-        for (k, b) in boxes.iter().enumerate() {
-            if use_[k] {
-                g.add(k, b);
-            }
-        }
-        g
-    }
-
-    fn add(&mut self, k: usize, b: &[f64; 4]) {
-        if !b.iter().all(|v| v.is_finite()) || self.nx == 0 {
-            if b.iter().any(|v| v.is_nan()) {
-                return; // (a NaN box holds no point)
-            }
-            self.big.push(k as u32);
-            return;
-        }
-        let (Some(i0), Some(i1), Some(j0), Some(j1)) = (self.ix(b[0]), self.ix(b[2]), self.iy(b[1]), self.iy(b[3]))
-        else {
-            self.big.push(k as u32);
-            return;
-        };
-        if (i1 - i0 + 1) * (j1 - j0 + 1) > Self::MAX_CELLS_PER_BOX {
-            self.big.push(k as u32);
-            return;
-        }
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                self.cells[j * self.nx + i].push(k as u32);
-            }
-        }
-    }
-
-    /// The cell column of x, clamped into the grid (None: NaN).
-    fn ix(&self, x: f64) -> Option<usize> {
-        let v = ((x - self.x0) / self.cell).floor();
-        if v.is_nan() { None } else { Some(v.clamp(0.0, (self.nx - 1) as f64) as usize) }
-    }
-    fn iy(&self, y: f64) -> Option<usize> {
-        let v = ((y - self.y0) / self.cell).floor();
-        if v.is_nan() { None } else { Some(v.clamp(0.0, (self.ny - 1) as f64) as usize) }
-    }
-
-    /// The plans whose (registered) boxes may hold q, ascending, each once.
-    fn query(&self, q: [f64; 2], out: &mut Vec<u32>) {
-        out.clear();
-        out.extend_from_slice(&self.big);
-        // (a point off the grid: its edge cell, where every box reaching past that edge is clamped in too)
-        if let (true, Some(i), Some(j)) = (self.nx > 0, self.ix(q[0]), self.iy(q[1])) {
-            out.extend_from_slice(&self.cells[j * self.nx + i]);
-        }
-        out.sort_unstable();
-        out.dedup();
-    }
-}
-
 /// A Plan's bbox (grading.Plan / set_widen): its vertices' extent grown by half + t_max, or by half + the most it
 /// widens + t_max when it widens.
 fn plan_bbox(xy: &[[f64; 2]], half: f64, wmax: Option<f64>, t_max: f64) -> [f64; 4] {
@@ -361,184 +263,6 @@ fn plan_bbox(xy: &[[f64; 2]], half: f64, wmax: Option<f64>, t_max: f64) -> [f64;
         y1 = nmax(y1, q[1]);
     }
     [x0 - pad, y0 - pad, x1 + pad, y1 + pad]
-}
-
-/// Where trim_core cut a plan: its line taken in the order of the end trimmed (rev: its last end), the new first
-/// vertex f of the way from vertex j - 1 to j, then vertices k0.. (of n0).
-#[derive(Clone, Copy)]
-struct TrimAt {
-    rev: bool,
-    j: usize,
-    f: f64,
-    k0: usize,
-    n0: usize,
-}
-
-/// A per-vertex array of a plan (its bank, its widen) cut as trim_core cut its line (None: not as long as the line
-/// was, left as it is).
-fn trim_vals(v: &[f64], at: &TrimAt) -> Option<Vec<f64>> {
-    if v.len() != at.n0 {
-        return None;
-    }
-    let q: Vec<f64> = if at.rev { v.iter().rev().copied().collect() } else { v.to_vec() };
-    let (a, b) = (q[at.j - 1], q[at.j]);
-    let mut out = Vec::with_capacity(q.len() - at.k0 + 1);
-    out.push(a + (b - a) * at.f);
-    out.extend_from_slice(&q[at.k0..]);
-    if at.rev {
-        out.reverse();
-    }
-    Some(out)
-}
-
-/// The most a widen widens (None: no widen, an empty one).
-fn widen_max(w: &Option<Vec<f64>>) -> Option<f64> {
-    match w {
-        Some(w) if !w.is_empty() => Some(w.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
-        _ => None,
-    }
-}
-
-/// A plan's new line and heights and where it was cut (None: as it was).
-type Over = Vec<Option<(Vec<[f64; 2]>, Vec<f64>, TrimAt)>>;
-
-/// plan_trim_mouths' work: (trimmed plans, the end trimmed of each, every plan's new line and heights); boxes updated.
-#[allow(clippy::too_many_arguments)]
-fn trim_core(p: &Plans, half: &[f64], road_half: &[f64], abut: &[[bool; 2]], rank: &[i64], boxes: &mut [[f64; 4]],
-             widens: &[Option<Vec<f64>>], reach: f64, ramp_m: f64, t_max: f64) -> (Vec<usize>, Vec<usize>, Over) {
-    let n = p.n();
-    {
-        let longs: Vec<bool> = (0..n).map(|j| p.xy(j).len() >= 2).collect();
-        let mut grid = BoxGrid::new(boxes, &longs);
-        // (a trimmed plan's new line and heights)
-        let mut over: Over = vec![None; n];
-        let mut out_i = Vec::new();
-        let mut out_e = Vec::new();
-        let mut cand: Vec<u32> = Vec::new();
-        for i in 0..n {
-            let (pxy, pz) = (p.xy(i), p.z(i));
-            if rank[i] < 0 || pxy.len() < 2 {
-                continue;
-            }
-            for e in 0..2usize {
-                if abut[i][e] {
-                    continue;
-                }
-                let q = if e == 0 { pxy[0] } else { pxy[pxy.len() - 1] };
-                let mut best: Option<(f64, f64, usize)> = None;
-                grid.query(q, &mut cand);
-                for &k in &cand {
-                    let k = k as usize;
-                    let b = boxes[k];
-                    if k == i || !longs[k] || rank[k] <= rank[i]
-                        || !(b[0] <= q[0] && q[0] <= b[2] && b[1] <= q[1] && q[1] <= b[3]) {
-                        continue;
-                    }
-                    let (kxy, kz) = match &over[k] {
-                        Some((a, b, _)) => (a.as_slice(), b.as_slice()),
-                        None => (p.xy(k), p.z(k)),
-                    };
-                    let (d, zq, _, _) = nearest(kxy, kz, q[0], q[1]);
-                    if d <= half[k] + reach && best.is_none_or(|b| d < b.0) {
-                        best = Some((d, zq, k));
-                    }
-                }
-                let Some((d0, zq, k)) = best else { continue };
-                let z_e = if e == 0 { pz[0] } else { pz[pz.len() - 1] };
-                if d0 > road_half[k] + 0.25 || (z_e - zq).abs() > 0.05 {
-                    continue;
-                }
-                let (kxy, kz) = match &over[k] {
-                    Some((a, b, _)) => (a.as_slice(), b.as_slice()),
-                    None => (p.xy(k), p.z(k)),
-                };
-                let (qq, zs): (Vec<[f64; 2]>, Vec<f64>) = if e == 0 {
-                    (pxy.to_vec(), pz.to_vec())
-                } else {
-                    (pxy.iter().rev().copied().collect(), pz.iter().rev().copied().collect())
-                };
-                let rh = road_half[k];
-                // (up to the first vertex out of the carriageway: the rest unused)
-                let mut dist = Vec::new();
-                let mut j: isize = -1;
-                for a in &qq {
-                    let d = nearest(kxy, kz, a[0], a[1]).0;
-                    dist.push(d);
-                    if d >= rh {
-                        j = dist.len() as isize - 1;
-                        break;
-                    }
-                }
-                if j <= 0 {
-                    continue; // already outside / no crossing
-                }
-                let j = j as usize;
-                let (a, b) = (qq[j - 1], qq[j]);
-                let (da, db) = (dist[j - 1], dist[j]);
-                let f = if db == da { 0.0 } else { (rh - da) / (db - da) };
-                let c = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-                let z_edge = nearest(kxy, kz, c[0], c[1]).1;
-                let mut k0 = j;
-                if (qq[j][0] - c[0]).dhypot(qq[j][1] - c[1]) < 0.05 {
-                    k0 += 1;
-                }
-                if k0 >= qq.len() {
-                    continue;
-                }
-                let mut nxy = Vec::with_capacity(qq.len() - k0 + 1);
-                nxy.push(c);
-                nxy.extend_from_slice(&qq[k0..]);
-                let mut nz = Vec::with_capacity(nxy.len());
-                nz.push(z_edge);
-                nz.extend_from_slice(&zs[k0..]);
-                // (Hermite from the edge to its own profile over ramp_m: its own grade at the far end)
-                let sr = arc(&nxy);
-                let last = sr[sr.len() - 1];
-                let ramp = if last < ramp_m { last } else { ramp_m };
-                if ramp > 1.0 {
-                    let z1 = np_interp(ramp, &sr, &nz);
-                    let back = ramp - 0.5;
-                    let z_a = np_interp(if back > 0.0 { back } else { 0.0 }, &sr, &nz);
-                    let slope = (z1 - z_a) / 0.5;
-                    for (kk, &s) in sr.iter().enumerate() {
-                        if s <= ramp {
-                            let t = clip(s / ramp, 0.0, 1.0);
-                            let (t2, t3) = (t * t, t.dpowf(3.0));
-                            let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-                            let h10 = t3 - 2.0 * t2 + t;
-                            let h01 = -2.0 * t3 + 3.0 * t2;
-                            let h11 = t3 - t2;
-                            nz[kk] = h00 * z_edge + h10 * 0.0 * ramp + h01 * z1 + h11 * slope * ramp;
-                        }
-                    }
-                }
-                if e == 1 {
-                    nxy.reverse();
-                    nz.reverse();
-                }
-                let at = TrimAt { rev: e == 1, j, f, k0, n0: qq.len() };
-                // (its box as set_widen makes it from the cut widen)
-                let wm = match &widens[i] {
-                    Some(w) => match trim_vals(w, &at) {
-                        Some(tw) => widen_max(&Some(tw)),
-                        None => widen_max(&widens[i]),
-                    },
-                    None => None,
-                };
-                let nb = plan_bbox(&nxy, half[i], wm, t_max);
-                let inside = (0..4).all(|c| if c < 2 { nb[c] >= boxes[i][c] } else { nb[c] <= boxes[i][c] });
-                boxes[i] = nb;
-                if !inside {
-                    grid.add(i, &nb);
-                }
-                over[i] = Some((nxy, nz, at));
-                out_i.push(i);
-                out_e.push(e);
-                break;
-            }
-        }
-        (out_i, out_e, over)
-    }
 }
 
 /// Python's round(x, 1) as a key: the integer nearest x * 10 taken exactly (half to even), the decimal Python
@@ -612,10 +336,11 @@ impl Ord for Step {
 /// grading.PlanPack: the plans' segment arrays as grade_points takes them (each plan without its zero-length segments,
 /// _dedupe_plan; plans under 2 vertices left out). Plans (xy, off, z); bank, widen: the plans' arrays, plan j's
 /// bank_off[j]..bank_off[j + 1] (has_bank[j] false: none, zeros), widen's the same. numpy's concatenation of them taken
-/// as it is: a plan's bank as long as it is (trim_side_mouths keeps the untrimmed plan's), read at the segments' vertex
+/// as it is: a plan's bank as long as it is, read at the segments' vertex
 /// positions in the concatenated plans (as PlanPack's bk[ia]: one longer shifts the plans after it). half, road_half (plans,); rid (plans,): its road (-1: none); rank (plans,); abut (plans, 2); steep (plans,): flags,
-/// STEEP (a pass road's) and OPEN_TUNNEL (a tunnel's open section: gradebins), the segments' st;
-/// bbox (plans, 4); cut (c, 6) the plans' cut rows, plan j's cut_off[j]..cut_off[j + 1] (has_cut[j] false: it has
+/// STEEP (a pass road's), OPEN_TUNNEL (a tunnel's open section) and TUNNEL (a covered tunnel's section in the open:
+/// gradebins), the segments' st;
+/// bbox (plans, 4); cut (c, NCUT) the plans' cut rows, plan j's cut_off[j]..cut_off[j + 1] (has_cut[j] false: it has
 /// none); then grading's constants. Returns a dict of PlanPack's attributes.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
@@ -638,6 +363,10 @@ pub fn plan_pack<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyRe
     let res = py.detach(|| pack_core(&p, &inp, &k)).map_err(PyValueError::new_err)?;
     pack_dict(py, res)
 }
+
+/// A plan's cut row: a cutting's wall, top and top offset, left then right (grading.Plan.cut), then the fill walls' weights,
+/// left, right (gradebins).
+pub const NCUT: usize = 8;
 
 /// plan_pack's per-plan inputs read: the plans' banks (bank_off: plan j's bank_off[j]..bank_off[j + 1], has_bank[j]
 /// false: none), widens the same, cut rows the same, and their other arrays.
@@ -662,7 +391,7 @@ fn read_pack_in<'py>(np_: usize, bank: &PyReadonlyArray1<'py, f64>, bank_off: &P
     if !offs_ok(bank_off, bank.len(), has_bank) || !offs_ok(widen_off, widen.len(), has_widen)
         || half.len() != np_ || road_half.len() != np_
         || rid.len() != np_ || rank.len() != np_ || abut.nrows() != np_ || abut.ncols() != 2 || steep.len() != np_
-        || bbox.nrows() != np_ || bbox.ncols() != 4 || cut.ncols() != 6 || cut_off.len() != np_ + 1
+        || bbox.nrows() != np_ || bbox.ncols() != 4 || cut.ncols() != NCUT || cut_off.len() != np_ + 1
         || has_cut.as_array().len() != np_ || cut_off.iter().any(|&o| o < 0 || o as usize > cut.nrows())
         || (1..cut_off.len()).any(|i| cut_off[i] < cut_off[i - 1]) {
         return Err(PyValueError::new_err("plan_pack: mismatched plan arrays"));
@@ -676,10 +405,10 @@ fn read_pack_in<'py>(np_: usize, bank: &PyReadonlyArray1<'py, f64>, bank_off: &P
     };
     let banks = per(bank, bank_off, has_bank);
     let widens = per(widen, widen_off, has_widen);
-    let cutv: Vec<[f64; 6]> = (0..cut.nrows()).map(|r| std::array::from_fn(|c| cut[[r, c]])).collect();
+    let cutv: Vec<[f64; NCUT]> = (0..cut.nrows()).map(|r| std::array::from_fn(|c| cut[[r, c]])).collect();
     // (each plan's cut rows: its segments')
     let has_cut = has_cut.as_array();
-    let cuts: Vec<Option<Vec<[f64; 6]>>> = (0..np_).map(|j| if has_cut[j] {
+    let cuts: Vec<Option<Vec<[f64; NCUT]>>> = (0..np_).map(|j| if has_cut[j] {
         Some(cutv[cut_off[j] as usize..cut_off[j + 1] as usize].to_vec())
     } else { None }).collect();
     Ok(PackIn {
@@ -698,7 +427,7 @@ fn read_pack_in<'py>(np_: usize, bank: &PyReadonlyArray1<'py, f64>, bank_off: &P
 struct PackIn {
     banks: Vec<Option<Vec<f64>>>,
     widens: Vec<Option<Vec<f64>>>,
-    cuts: Vec<Option<Vec<[f64; 6]>>>,
+    cuts: Vec<Option<Vec<[f64; NCUT]>>>,
     half: Vec<f64>,
     road_half: Vec<f64>,
     rid: Vec<i64>,
@@ -733,7 +462,7 @@ struct Row {
     z: Vec<f64>,
     bank: Vec<f64>,
     widen: Vec<f64>,
-    cut: Option<Vec<[f64; 6]>>,
+    cut: Option<Vec<[f64; NCUT]>>,
     bbox: [f64; 4],
 }
 
@@ -811,7 +540,7 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
         // (np.concatenate of the rows' banks / widens, read at the vertices' positions in the concatenated rows)
         let bk: Vec<f64> = rows.iter().flat_map(|r| r.bank.iter().copied()).collect();
         let wd: Vec<f64> = rows.iter().flat_map(|r| r.widen.iter().copied()).collect();
-        const SURFACE_WIDTH: u8 = 4; // grading.PLAN_SURFACE_WIDTH
+        const SURFACE_WIDTH: u8 = 8; // grading.PLAN_SURFACE_WIDTH (4 is TUNNEL: gradebins)
         let mut width_delta = steep.iter().any(|&f| f & SURFACE_WIDTH != 0).then(|| Vec::with_capacity(ns));
         let any_w = wd.iter().any(|&w| w != 0.0);
         let mut g = 0usize;
@@ -1007,7 +736,7 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
         };
         let mut ab = vec![0u8; ns];
         let mut abd = vec![f64::NAN; ns * 2];
-        let mut cutp = vec![f64::NAN; ns * 6];
+        let mut cutp = vec![f64::NAN; ns * NCUT];
         for r in 0..n {
             let mut offs = [f64::NAN; 2];
             for (e, o) in offs.iter_mut().enumerate() {
@@ -1039,11 +768,11 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 // (numpy's assignment: as many rows as segments, or one row broadcast)
                 if c.len() == nseg[r] {
                     for (k, row) in c.iter().enumerate() {
-                        cutp[(s0[r] + k) * 6..(s0[r] + k + 1) * 6].copy_from_slice(row);
+                        cutp[(s0[r] + k) * NCUT..(s0[r] + k + 1) * NCUT].copy_from_slice(row);
                     }
                 } else if c.len() == 1 {
                     for k in 0..nseg[r] {
-                        cutp[(s0[r] + k) * 6..(s0[r] + k + 1) * 6].copy_from_slice(&c[0]);
+                        cutp[(s0[r] + k) * NCUT..(s0[r] + k + 1) * NCUT].copy_from_slice(&c[0]);
                     }
                 } else {
                     return Err(format!("plan_pack: {} cut rows for {} segments", c.len(), nseg[r]));
@@ -1062,11 +791,21 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 lastv[s0[r + 1] - 1] = true;
             }
         }
+        // (a plan's end goes on into a piece of its own road (its id, or the pieces CONT_* made one road), as nb's. Into
+        // any end there, a trunk's open trench floor went on into the covered tube section after it, which no lane
+        // surface reads: its floor held the ground 9 m past its end, over the cover, 5.3 m under the solved line of the
+        // road crossing it there, Porte Maillot bb5e4cb6, #546)
+        let own_on = |r: usize, e: usize| goes_on[2 * r + e].as_ref().is_some_and(|into| {
+            into.iter().any(|&(m, _)| ridr[m] == ridr[r])
+        });
         for r in 0..n {
-            if goes_on[2 * r].is_some() {
+            if nseg[r] == 0 {
+                continue;
+            }
+            if own_on(r, 0) {
                 first[s0[r]] = false;
             }
-            if goes_on[2 * r + 1].is_some() {
+            if own_on(r, 1) {
                 lastv[s0[r + 1] - 1] = false;
             }
         }
@@ -1115,10 +854,10 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
 }
 
 /// grading._Planner._plan_set's merge in one call (one reading of the plans): weld_continuations (when weld; its
-/// failure, as an error message, leaves the plans as they were), trim_side_mouths (when trim) and PlanPack of the plans
-/// that leaves, each as its own function above. The plans as plan_trim_mouths and plan_pack take them. Returns a dict:
-/// weld_err (None or the message), welded (plans,) and wz (the welded heights, as plan_weld's), trimmed / ends / txy /
-/// tz / toff (as plan_trim_mouths'), pack (plan_pack's dict).
+/// failure, as an error message, leaves the plans as they were) and PlanPack of the plans that leaves, each as its own
+/// function above. The plans as plan_pack takes them. Returns a dict: weld_err (None or the message), welded (plans,)
+/// and wz (the welded heights, as plan_weld's), pack (plan_pack's dict). A side road keeps its whole plan where it
+/// joins a higher road (#775: no trim to that road's painted edge).
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
@@ -1130,8 +869,8 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
                        rank: PyReadonlyArray1<'py, i64>, abut: PyReadonlyArray2<'py, bool>,
                        steep: PyReadonlyArray1<'py, u8>, bbox: PyReadonlyArray2<'py, f64>,
                        cut: PyReadonlyArray2<'py, f64>, cut_off: PyReadonlyArray1<'py, i64>,
-                       has_cut: PyReadonlyArray1<'py, bool>, wmax: PyReadonlyArray1<'py, f64>, weld: bool, trim: bool,
-                       join_m: f64, max_step: f64, taper: f64, reach: f64, ramp_m: f64, dupe_m: f64,
+                       has_cut: PyReadonlyArray1<'py, bool>, wmax: PyReadonlyArray1<'py, f64>, weld: bool,
+                       join_m: f64, max_step: f64, taper: f64, dupe_m: f64,
                        cont_cos_min: f64, cont_join: f64, link_cos_min: f64, abut_near: f64, t_max: f64,
                        leg_shift: u32, span_m: f64, turn_deg: f64) -> PyResult<Bound<'py, PyDict>> {
     let p = Plans::read(&xy, &off, &z, "plan_merge")?;
@@ -1168,77 +907,14 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
             }
         }
         let wz = p.z.clone();
-        let (mut out_i, mut out_e) = (Vec::new(), Vec::new());
-        let mut q = None;
-        if trim {
-            let (oi, oe, over) = trim_core(&p, &inp.half, &inp.road_half, &inp.abut, &inp.rank, &mut inp.bbox,
-                                           &inp.widens, reach, ramp_m, t_max);
-            if !oi.is_empty() {
-                // (the trimmed plans' lines in the plans packed; their cuttings dropped)
-                let mut xy2 = Vec::with_capacity(p.xy.len());
-                let mut z2 = Vec::with_capacity(p.z.len());
-                let mut off2 = vec![0usize];
-                for j in 0..n {
-                    match &over[j] {
-                        Some((a, b, at)) => {
-                            xy2.extend_from_slice(a);
-                            z2.extend_from_slice(b);
-                            inp.cuts[j] = None;
-                            // (its bank and widen cut with its line: a longer one read the next plans' vertices'
-                            // values in the pack, 289 of 905 banked plans in 87 captured sets, 2026-11-11)
-                            if let Some(v) = inp.banks[j].as_ref().and_then(|v| trim_vals(v, at)) {
-                                inp.banks[j] = Some(v);
-                            }
-                            if let Some(v) = inp.widens[j].as_ref().and_then(|v| trim_vals(v, at)) {
-                                inp.widens[j] = Some(v);
-                            }
-                        }
-                        None => {
-                            xy2.extend_from_slice(p.xy(j));
-                            z2.extend_from_slice(p.z(j));
-                        }
-                    }
-                    off2.push(xy2.len());
-                }
-                q = Some((Plans { xy: xy2, z: z2, off: off2 }, over));
-            }
-            out_i = oi;
-            out_e = oe;
-        }
-        let (packed, over) = match q {
-            Some((p2, over)) => (pack_core(&p2, &inp, &k)?, Some(over)),
-            None => (pack_core(&p, &inp, &k)?, None),
-        };
-        let (mut txy, mut tz, mut toff) = (Vec::new(), Vec::new(), vec![0i64]);
-        let (mut tbank, mut twiden) = (Vec::new(), Vec::new());
-        if let Some(over) = over {
-            for &i in &out_i {
-                let (a, b, _) = over[i].as_ref().unwrap();
-                txy.extend(a.iter().flat_map(|q| [q[0], q[1]]));
-                tz.extend_from_slice(b);
-                toff.push(tz.len() as i64);
-                tbank.push(inp.banks[i].clone());
-                twiden.push(inp.widens[i].clone());
-            }
-        }
-        Ok((weld_err, welded, wz, out_i, out_e, txy, tz, toff, tbank, twiden, packed))
+        let packed = pack_core(&p, &inp, &k)?;
+        Ok((weld_err, welded, wz, packed))
     }).map_err(PyValueError::new_err)?;
-    let (weld_err, welded, wz, out_i, out_e, txy, tz, toff, tbank, twiden, packed) = res;
+    let (weld_err, welded, wz, packed) = res;
     let d = PyDict::new(py);
     d.set_item("weld_err", weld_err)?;
     d.set_item("welded", welded.into_pyarray(py))?;
     d.set_item("wz", wz.into_pyarray(py))?;
-    d.set_item("trimmed", out_i)?;
-    d.set_item("ends", out_e)?;
-    let kk = tz.len();
-    d.set_item("txy", Array2::from_shape_vec((kk, 2), txy).unwrap().into_pyarray(py))?;
-    d.set_item("tz", tz.into_pyarray(py))?;
-    d.set_item("toff", toff.into_pyarray(py))?;
-    // (the trimmed plans' banks and widens, cut with their lines; None: none)
-    let tb: Vec<Option<Bound<'_, PyArray1<f64>>>> = tbank.into_iter().map(|v| v.map(|v| v.into_pyarray(py))).collect();
-    let tw: Vec<Option<Bound<'_, PyArray1<f64>>>> = twiden.into_iter().map(|v| v.map(|v| v.into_pyarray(py))).collect();
-    d.set_item("tbank", tb)?;
-    d.set_item("twiden", tw)?;
     d.set_item("pack", pack_dict(py, packed)?)?;
     Ok(d)
 }
@@ -1268,7 +944,7 @@ fn pack_dict(py: Python<'_>, res: PackOut) -> PyResult<Bound<'_, PyDict>> {
             d.set_item("rk", rk.into_pyarray(py))?;
             d.set_item("ab", ab.into_pyarray(py))?;
             d.set_item("abd", Array2::from_shape_vec((ns, 2), abd).unwrap().into_pyarray(py))?;
-            d.set_item("cut", Array2::from_shape_vec((ns, 6), cutp).unwrap().into_pyarray(py))?;
+            d.set_item("cut", Array2::from_shape_vec((ns, NCUT), cutp).unwrap().into_pyarray(py))?;
             d.set_item("st", st.into_pyarray(py))?;
             d.set_item("lk", lk.into_pyarray(py))?;
             d.set_item("box", Array2::from_shape_vec((n, 4), boxv).unwrap().into_pyarray(py))?;

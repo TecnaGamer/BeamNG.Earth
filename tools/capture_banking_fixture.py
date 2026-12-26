@@ -10,7 +10,10 @@ sys.path.insert(0, str(ROOT / "server"))
 import dem
 import geodesy
 import mapgeom
+import navgraph
 import roads
+
+navgraph.install_driving_side(lambda: None, lambda: True)   # (the roads' driving side: the border's country, #341)
 
 LAT, LON = 41.41135, -105.83960
 IDS = ("9299f3ec-adca-483a-ba31-485fa458b837", "9de188ec-c521-4d65-b268-f203e7ade93f")

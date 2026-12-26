@@ -31,17 +31,120 @@ pub(crate) fn speed_taper_m(w: f64, v_kmh: f64) -> f64 {
     l_std.max(l_acc).clamp(20.0, 400.0)
 }
 
-/// lonlat (P, 2) of the roads' lines, off (n + 1) into it; attrs (n, 5 or 9): width (NaN: no ground spec), class code
-/// (< 0: none), deck at start (0/1), deck at end (0/1), deck width (NaN: no bridge), and in speed mode its speed limit
-/// (km/h, NaN none), class rank, urban (0/1), link (0/1) (design_speed_kmh); own (R, 2): (road, fraction along it) of
-/// its own deck's ends inside it (roads taper only where two meet); params: m per m, shortest, longest, share of the
-/// road, least change, most turn (deg), and (optional) 1: deck mode, a deck's end meeting another deck's end to end, both
-/// tapering to half way (no own rows), and (optional) 1: speed mode (BNE_SPEED_TAPERS: each taper as long as
-/// speed_taper_m for the change on its own side at the road's design speed, the share of the road at most, and its
-/// line given). Returns ((T, 5): road, lon, lat, width at the joint, length (m), in road order then end 0, end 1, own
-/// decks; line_off (T + 1), line_ll (Q, 2), s_joint (T,)): in speed mode each taper's stretch of its road's line (its
-/// points within its length of the joint, the vertices just past) and the joint's distance along that stretch (m), for
-/// taper_widths_along; else empty.
+/// speed_taper_m's two terms as limits on a lateral move d(s) along a road at v km/h, for a linear program (grade3d.plan:
+/// a road on the ground the 3D solve pushes aside eases out to its move as a lane's taper does, fork #319). The quintic
+/// smootherstep over L for a change of w rises at 15/8 w / L at most and bends at 10 / sqrt(3) w / L^2 at most (the
+/// 5.77 above); at speed_taper_m's L (its clamp to 20-400 m aside) the first is at most 1.875 / (V min(V / 155, 0.62))
+/// (MUTCD's L_std), the second at most 0.5 m/s^2 / v^2 (L_acc). Returns (|d'| at most, |d''| at most (1/m)).
+#[pyfunction]
+pub fn taper_limits(v_kmh: f64) -> (f64, f64) {
+    let v = v_kmh / 3.6;
+    (1.875 / (v_kmh * (v_kmh / 155.0).min(0.62)), 0.5 / (v * v))
+}
+
+/// Lanes road i has that road j, meeting it end to end (ei, ej: their ends at the joint), has not, on each side
+/// (road_tapers' attrs 9-10: lanes, lanes on the left of the line; NaN left: one way): a two-way road's on each side of
+/// its centre (j's sides swapped where its line runs the other way, ei == ej), a one-way road's in all; 0 where either
+/// has no lanes or one is one-way and the other not.
+fn lanes_added(at: &numpy::ndarray::ArrayView2<f64>, i: usize, ei: usize, j: usize, ej: usize) -> f64 {
+    let (ti, tj) = (at[[i, 9]], at[[j, 9]]);
+    if !ti.is_finite() || !tj.is_finite() {
+        return 0.0;
+    }
+    let (li, lj) = (at[[i, 10]], at[[j, 10]]);
+    match (li.is_finite(), lj.is_finite()) {
+        (true, true) => {
+            let (lj, rj) = if ei == ej { (tj - lj, lj) } else { (lj, tj - lj) };
+            (li - lj).max(0.0) + ((ti - li) - rj).max(0.0)
+        }
+        (false, false) => (ti - tj).max(0.0),
+        _ => 0.0,
+    }
+}
+
+/// The joint of road i (width w, its end ei) with road j (wj, its end ej) by sides (GitHub fork #331: a lane-count
+/// change widens the road on the added lane's side only): each road's half widths left and right of its line (its
+/// offset at that end, attrs 12-13, m left: a two-way road's centre line on its line, a one-way road's kept edge),
+/// j's in i's frame (its sides swapped where its line runs the other way, ei == ej); on a side where one road has
+/// more lanes, the joint's half is the other's (the lanes kept stand, the added ones open at the edge) and only the
+/// road with more tapers it; a side of as many lanes runs to half way. A two-way road's sides are its directions'
+/// (attrs 9-10), a one-way road's lanes are added on the side attrs 14 says (+1 left, -1 right of its line: its
+/// turn:lanes, else the driving side), the road with more lanes' side. None where either road is not laid by lanes (attrs 15: a
+/// placed road, a lane section, a road without lanes counted) or their lanes cannot be paired (one way and two way, a
+/// one-way change of no side). Returns (width at the joint, its centre m left of i's line, i's change for its taper's
+/// length (speed_taper_m's W: the most of its width's change, its line's move and its added lanes' width), lanes i
+/// adds).
+fn joint_sides(at: &numpy::ndarray::ArrayView2<f64>, i: usize, ei: usize, w: f64, j: usize, ej: usize, wj: f64)
+               -> Option<(f64, f64, f64, f64)> {
+    if at[[i, 15]] < 0.5 || at[[j, 15]] < 0.5 {
+        return None;
+    }
+    let (ti, tj) = (at[[i, 9]], at[[j, 9]]);
+    if !ti.is_finite() || !tj.is_finite() {
+        return None;
+    }
+    let rev = ei == ej;
+    let li_off = at[[i, 12 + ei]];
+    let lj_off = if rev { -at[[j, 12 + ej]] } else { at[[j, 12 + ej]] };
+    let (hil, hir) = (li_off + 0.5 * w, 0.5 * w - li_off);
+    let (hjl, hjr) = (lj_off + 0.5 * wj, 0.5 * wj - lj_off);
+    let (li, lj) = (at[[i, 10]], at[[j, 10]]);
+    let (nil, nir, njl, njr) = match (li.is_finite(), lj.is_finite()) {
+        (true, true) => {
+            let (a, b) = if rev { (tj - lj, lj) } else { (lj, tj - lj) };
+            (li, ti - li, a, b)
+        }
+        (false, false) => {
+            if ti == tj {
+                (0.0, 0.0, 0.0, 0.0)
+            } else {
+                let side = if ti > tj { at[[i, 14]] } else if rev { -at[[j, 14]] } else { at[[j, 14]] };
+                if side > 0.5 {
+                    (ti, 0.0, tj, 0.0)
+                } else if side < -0.5 {
+                    (0.0, ti, 0.0, tj)
+                } else {
+                    return None;
+                }
+            }
+        }
+        _ => return None,
+    };
+    // (a side's half at the joint, the lanes i adds on it)
+    let side = |hi: f64, hj: f64, ni: f64, nj: f64| -> (f64, f64) {
+        if ni > nj + 0.5 {
+            (hj, ni - nj)
+        } else if ni + 0.5 < nj {
+            (hi, 0.0)
+        } else {
+            (0.5 * (hi + hj), 0.0)
+        }
+    };
+    let (tl, al) = side(hil, hjl, nil, njl);
+    let (tr, ar) = side(hir, hjr, nir, njr);
+    let (t, c) = (tl + tr, 0.5 * (tl - tr));
+    // (i's change for its taper's length, as road_tapers' other joints: its width's, its line's move, its added lanes')
+    let change = (t - w).abs().max((c - li_off).abs()).max((al + ar) * at[[i, 11]]);
+    Some((t, c, change, al + ar))
+}
+
+/// lonlat (P, 2) of the roads' lines, off (n + 1) into it; attrs (n, 16): width (NaN: no ground spec), class code
+/// (< 0: none), deck at start (0/1), deck at end (0/1), deck width (NaN: no bridge), its speed limit (km/h, NaN none),
+/// class rank, urban (0/1), link (0/1) (design_speed_kmh), its lanes (NaN: none counted), its lanes on the left of its
+/// line (a two-way road's; NaN: one way), its lane width (m), its offset at its start and at its end (m left of its
+/// line: where its lanes stand, joint_sides), the side a one-way road adds lanes on (+1 left, -1 right), 1: laid by
+/// lanes (joint_sides); own (R, 2): (road, fraction along it) of its own deck's
+/// ends inside it (roads taper only where two meet); params: share of the road, least change, most turn (deg), and 1:
+/// deck mode, a deck's end meeting another deck's end to end, both tapering to half way (no own rows). Each taper is
+/// as long as speed_taper_m for the change on its own side at the road's design speed (GitHub fork #274: the one rule
+/// for every road), the share of the road at most; where two ground roads' lanes differ (lanes_added) the road with
+/// lanes the other has not tapers even at one width, as long as the lanes it adds ask (a lane opens from nothing:
+/// fork #282); two roads laid by lanes meet by sides (joint_sides: the road with fewer lanes on a side keeps it, the
+/// other tapers that side alone; fork #331). Returns ((T, 8): road, lon, lat, width at the joint, length (m), the road
+/// it meets there and that road's end (-1, -1: its own deck's), the joint's centre m left of the road's line (NaN:
+/// half way between theirs, roads.Placement), in road order then end 0, end 1, own decks; line_off (T + 1), line_ll
+/// (Q, 2), s_joint (T,)): each taper's stretch of its road's line (its points within its length of the joint, the vertices
+/// just past) and the joint's distance along that stretch (m), for taper_widths_along.
 #[pyfunction]
 pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
                         attrs: PyReadonlyArray2<'py, f64>, own: PyReadonlyArray2<'py, f64>,
@@ -49,16 +152,15 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                         -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray2<f64>>,
                                      Bound<'py, PyArray1<f64>>)> {
     let (ll, off, at, own, p) = (lonlat.as_array(), off.as_array(), attrs.as_array(), own.as_array(), params.as_array());
-    let (m_per_m, min_l, max_l, share, min_dw, max_turn) = (p[0], p[1], p[2], p[3], p[4], p[5]);
-    let decks = p.len() > 6 && p[6] > 0.5;     // (deck mode: decks meeting decks, at their deck widths)
-    let speed = p.len() > 7 && p[7] > 0.5;     // (speed mode: BNE_SPEED_TAPERS)
-    if speed && at.ncols() < 9 {
-        return Err(pyo3::exceptions::PyValueError::new_err("road_tapers: speed mode needs attrs (n, 9)"));
+    if p.len() < 4 || at.ncols() < 16 {
+        return Err(pyo3::exceptions::PyValueError::new_err("road_tapers: params (4,) and attrs (n, 16)"));
     }
+    let (share, min_dw, max_turn) = (p[0], p[1], p[2]);
+    let decks = p[3] > 0.5;                    // (deck mode: decks meeting decks, at their deck widths)
     let n = off.len().saturating_sub(1);
     let (rows, lines) = py.detach(|| {
-        let mut rows: Vec<[f64; 5]> = Vec::new();
-        // per row in speed mode: (road, the joint's distance from the road's start, m)
+        let mut rows: Vec<[f64; 8]> = Vec::new();
+        // per row: (road, the joint's distance from the road's start, m)
         let mut joints: Vec<(usize, f64)> = Vec::new();
         let ok: Vec<bool> = (0..n).map(|i| (off[i + 1] - off[i]) >= 2 && at[[i, 1]] >= 0.0).collect();
         if !ok.iter().any(|&b| b) {
@@ -104,14 +206,10 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
             (if l > 1e-6 { Some([v[0] / l, v[1] / l]) } else { None }, s)
         };
         let cos_max = max_turn.to_radians().dcos();
-        // (dw: the width change the joint makes, side: the part of it on this road's side)
-        let span = |i: usize, dw: f64, side: f64, length: f64| {
-            if speed {
-                let v = design_speed_kmh(at[[i, 5]], at[[i, 6]], at[[i, 7]] > 0.5, at[[i, 8]] > 0.5);
-                speed_taper_m(side, v).min(share * length)
-            } else {
-                (dw * m_per_m).clamp(min_l, max_l).min(share * length)
-            }
+        // (side: the part of the joint's width change on this road's side)
+        let span = |i: usize, side: f64, length: f64| {
+            let v = design_speed_kmh(at[[i, 5]], at[[i, 6]], at[[i, 7]] > 0.5, at[[i, 8]] > 0.5);
+            speed_taper_m(side, v).min(share * length)
         };
         for i in 0..n {
             let w = if decks { at[[i, 4]] } else { at[[i, 0]] };
@@ -150,12 +248,27 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                         continue;
                     }
                     let wj = at[[j, 4]];
-                    rows.push([i as f64, lon, lat, 0.5 * (w + wj), span(i, (w - wj).abs(), 0.5 * (w - wj).abs(), length)]);
+                    rows.push([i as f64, lon, lat, 0.5 * (w + wj), span(i, 0.5 * (w - wj).abs(), length), j as f64,
+                               ej as f64, f64::NAN]);
                     joints.push((i, if e == 0 { 0.0 } else { length }));
                     continue;
                 }
                 let wj = if deck { at[[j, 4]] } else { at[[j, 0]] };
-                if wj.is_nan() || (w - wj).abs() < min_dw {
+                if wj.is_nan() {
+                    continue;
+                }
+                // (two ground roads laid by lanes: by sides, joint_sides)
+                let by_sides = if deck { None } else { joint_sides(&at, i, e, w, j, ej, wj) };
+                // (the lanes it opens over its taper, from nothing at the joint: two ground roads')
+                let added = match by_sides {
+                    Some((_, _, _, a)) => a,
+                    None if deck => 0.0,
+                    None => lanes_added(&at, i, e, j, ej),
+                };
+                // (two roads laid by lanes whose centres differ there at one width and count: a placed one meeting one
+                // on its line; it eases to the joint's centre, no step)
+                let moves = matches!(by_sides, Some((_, c, _, _)) if (c - at[[i, 12 + e]]).abs() >= 1e-6);
+                if (w - wj).abs() < min_dw && added < 0.5 && !moves {
                     continue;
                 }
                 if meeting > 2 {
@@ -164,8 +277,21 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                     // widened to the deck's width over the other and the river bank, under the trees beside them
                     continue;
                 }
-                let target = if deck { wj } else { 0.5 * (w + wj) };
-                rows.push([i as f64, lon, lat, target, span(i, (w - wj).abs(), (w - target).abs(), length)]);
+                let (target, side, centre) = match by_sides {
+                    Some((t, c, side, a)) => {
+                        // (the road with fewer lanes on every side keeps its own: the other tapers; lanes changing
+                        // sides at one width open each on its own side, from the joint's 1 + 1)
+                        if (t - w).abs() < 1e-6 && (c - at[[i, 12 + e]]).abs() < 1e-6 && a < 0.5 {
+                            continue;
+                        }
+                        (t, side, c)
+                    }
+                    None => {
+                        let t = if deck { wj } else { 0.5 * (w + wj) };
+                        (t, (w - t).abs().max(added * at[[i, 11]]), f64::NAN)
+                    }
+                };
+                rows.push([i as f64, lon, lat, target, span(i, side, length), j as f64, ej as f64, centre]);
                 joints.push((i, if e == 0 { 0.0 } else { length }));
             }
         }
@@ -190,27 +316,25 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
             let u = if s[k] > s[k - 1] { (t - s[k - 1]) / (s[k] - s[k - 1]) } else { 0.0 };
             let lon = ll[[a + k - 1, 0]] + u * (ll[[a + k, 0]] - ll[[a + k - 1, 0]]);
             let lat = ll[[a + k - 1, 1]] + u * (ll[[a + k, 1]] - ll[[a + k - 1, 1]]);
-            rows.push([i as f64, lon, lat, bw, span(i, (w - bw).abs(), (w - bw).abs(), total)]);
+            rows.push([i as f64, lon, lat, bw, span(i, (w - bw).abs(), total), -1.0, -1.0, f64::NAN]);
             joints.push((i, t));
         }
-        // speed mode: each taper's stretch of its road's line, within its length of the joint (the vertices just past
-        // it kept), and the joint's distance along the stretch
+        // each taper's stretch of its road's line, within its length of the joint (the vertices just past it kept),
+        // and the joint's distance along the stretch
         let mut lines: Vec<(Vec<[f64; 2]>, f64)> = Vec::new();
-        if speed {
-            for (r, &(i, sj)) in joints.iter().enumerate() {
-                let span_m = rows[r][4];
-                let (a, b) = (off[i] as usize, off[i + 1] as usize);
-                let mut s = vec![0.0f64; b - a];
-                for k in 1..(b - a) {
-                    s[k] = s[k - 1] + ((ll[[a + k, 0]] - ll[[a + k - 1, 0]]) * mx)
-                        .dhypot((ll[[a + k, 1]] - ll[[a + k - 1, 1]]) * my);
-                }
-                let (lo, hi) = (sj - span_m, sj + span_m);
-                let first = s.partition_point(|&x| x <= lo).saturating_sub(1);
-                let last = s.partition_point(|&x| x < hi).min(b - a - 1);
-                let pts: Vec<[f64; 2]> = (first..=last).map(|k| [ll[[a + k, 0]], ll[[a + k, 1]]]).collect();
-                lines.push((pts, sj - s[first]));
+        for (r, &(i, sj)) in joints.iter().enumerate() {
+            let span_m = rows[r][4];
+            let (a, b) = (off[i] as usize, off[i + 1] as usize);
+            let mut s = vec![0.0f64; b - a];
+            for k in 1..(b - a) {
+                s[k] = s[k - 1] + ((ll[[a + k, 0]] - ll[[a + k - 1, 0]]) * mx)
+                    .dhypot((ll[[a + k, 1]] - ll[[a + k - 1, 1]]) * my);
             }
+            let (lo, hi) = (sj - span_m, sj + span_m);
+            let first = s.partition_point(|&x| x <= lo).saturating_sub(1);
+            let last = s.partition_point(|&x| x < hi).min(b - a - 1);
+            let pts: Vec<[f64; 2]> = (first..=last).map(|k| [ll[[a + k, 0]], ll[[a + k, 1]]]).collect();
+            lines.push((pts, sj - s[first]));
         }
         (rows, lines)
     });
@@ -223,11 +347,8 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
         line_off[r + 1] = line_off[r] + pts.len() as i64;
         s_joint[r] = *sj;
     }
-    if lines.is_empty() {
-        line_off.iter_mut().for_each(|v| *v = 0);
-    }
     let q = line_ll.len() / 2;
-    Ok((numpy::ndarray::Array2::from_shape_vec((rows.len(), 5), flat).unwrap().into_pyarray(py),
+    Ok((numpy::ndarray::Array2::from_shape_vec((rows.len(), 8), flat).unwrap().into_pyarray(py),
         line_off.into_pyarray(py),
         numpy::ndarray::Array2::from_shape_vec((q, 2), line_ll).unwrap().into_pyarray(py),
         s_joint.into_pyarray(py)))
@@ -241,11 +362,10 @@ pub(crate) fn smootherstep(u: f64) -> f64 {
     u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
 }
 
-/// roads.taper_widths for the speed tapers (BNE_SPEED_TAPERS): per point (lon, lat (P,)) of a road `width` m wide, the
-/// width with these tapers: rows (T, 4): width at the joint, length (m), the joint's distance along its line stretch
-/// (m), the joint's latitude; line_off (T + 1) / line_ll (Q, 2): each taper's stretch of the road's line (road_tapers'
-/// speed mode). A point's distance from the joint is measured along the road (its nearest point on the stretch), not
-/// in a straight line, and the width runs from the joint's to the road's own over the length by the quintic
+/// roads.taper_widths for road_tapers' tapers: per point (lon, lat (P,)) of a road `width` m wide, the width with these
+/// tapers: rows (T, 4): width at the joint, length (m), the joint's distance along its line stretch (m), the joint's
+/// latitude; line_off (T + 1) / line_ll (Q, 2): each taper's stretch of the road's line (road_tapers). A point's
+/// distance from the joint is measured along the road (its nearest point on the stretch), not in a straight line, and the width runs from the joint's to the road's own over the length by the quintic
 /// smootherstep. Returns ((P,) widths, whether any point is within a taper).
 #[pyfunction]
 pub fn taper_widths_along<'py>(py: Python<'py>, width: f64, rows: PyReadonlyArray2<'py, f64>,
@@ -337,7 +457,7 @@ pub fn lane_flow<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off: 
             }
         }
         let blockers = (0..n).filter(|&i| at[[i, 0]] == 0.0).filter_map(ends).flat_map(|(a, b)| [a, b]);
-        let got = lane_flow_core(&counted, blockers, max_lanes);
+        let got = lane_flow_core(&counted, blockers, max_lanes, |_| {});
         let mut out = vec![f64::NAN; n];
         for (c, &i) in road.iter().enumerate() {
             out[i] = got[c];
@@ -442,9 +562,10 @@ pub(crate) fn ramp_lane_rule(counted: &[(NodeKey, NodeKey, [f64; 4])], cand: &[b
 /// road order: (start node, end node along the geometry, attrs row: one-way sign, the map's lanes or NaN, ramp 1 / 0,
 /// the class's default lanes or NaN); blockers: both end nodes of every road of two points or more not counted (its
 /// sign 0). Returns the count found per counted road (NaN: none), at most max_lanes; a road not counted never has one
-/// (only its ends matter: a node a road not counted ends at is left alone).
+/// (only its ends matter: a node a road not counted ends at is left alone). go_on(lanes): asked once, when the map's own
+/// counts went as far as the flow takes them and before any road counts as its class's default (roadlanes::chain_counts).
 pub(crate) fn lane_flow_core(counted: &[(NodeKey, NodeKey, [f64; 4])], blockers: impl IntoIterator<Item = NodeKey>,
-                             max_lanes: f64) -> Vec<f64> {
+                             max_lanes: f64, mut go_on: impl FnMut(&mut [f64])) -> Vec<f64> {
     let n = counted.len();
     let at: Vec<[f64; 4]> = counted.iter().map(|c| c.2).collect();
     let mut node: NodeMap = HashMap::default();
@@ -493,6 +614,7 @@ pub(crate) fn lane_flow_core(counted: &[(NodeKey, NodeKey, [f64; 4])], blockers:
         // where it feeds or takes another (a merge with a ramp adds a lane, a split takes one) - after the map's own
         // counts went as far as they go
         if phase == 1 {
+            go_on(&mut lanes);
             for i in 0..n {
                 if lanes[i].is_nan() && !at[i][3].is_nan() {
                     deflt[i] = true;

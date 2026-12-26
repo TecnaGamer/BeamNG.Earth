@@ -117,6 +117,54 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(t.get_many([11, 12, 14]), [None, {"cycleway:right": "lane"}, {"parking:left": "no"}])
         self.assertNotIn("xsec", railtags.cell_slice({"ways": {}, "nodes": []}, key, ["12"]))
 
+    def test_the_decisions_digest_holds_them(self):
+        """They set a road's width: a decision archive's item made with others is not read (#951)."""
+        import decisions
+
+        def digest(v):
+            sh = {"ways": {}, "nodes": [], "xsec": rail._xsec_table([(12, {"parking:both": v})])}
+            part = decisions._shard_slice(sh, (14, 8800, 5400), ["12"], True)
+            return decisions.fast._ef.dec_slice_digest([("lanes", part)], False)
+        self.assertEqual(digest("lane"), digest("lane"))
+        self.assertNotEqual(digest("lane"), digest("no"))
+
+
+class RoadWidthTest(unittest.TestCase):
+    """A road's width from its street tags (#951): the mapped width, then its lanes and its mapped parking, then its
+    class's."""
+
+    def spec(self, tags, lanes=2.0, width=None, cls="secondary", urban=True):
+        import roads
+        from test_roads import features
+        f = features([[(0, 0), (300, 0)]], [cls])
+        f.attrs["osm_lanes"] = np.array([np.nan if lanes is None else lanes])
+        f.attrs["osm_width"] = np.array([np.nan if width is None else width])
+        col = np.empty(1, object)
+        col[0] = tags
+        f.attrs[railtags.XSEC_ATTR] = col
+        railtags._carriageway_widths(f, col)
+        return roads.road_specs(f, lambda la, lo: np.full(np.shape(la), urban))[0]
+
+    def test_the_mapped_parking_with_the_lanes(self):
+        import roads
+        two = 2 * roads.LANE_W["secondary"]
+        self.assertAlmostEqual(self.spec({"parking:both": "lane"}).width, two + 2 * 2.4, msg="the US's parallel parking")
+        self.assertAlmostEqual(self.spec({"parking:right": "lane", "parking:left": "no"}).width, two + 2.4)
+        self.assertAlmostEqual(self.spec({"parking:both": "no"}).width, two)
+        self.assertAlmostEqual(self.spec({"parking:both": "street_side"}).width, two, msg="bays beside the carriageway")
+        for t in ({"parking:both": "separate"}, {"parking:left": "lane", "parking:right": "separate"}):
+            self.assertEqual(self.spec(t).width, self.spec(None).width, "mapped as its own objects: how wide is not known")
+        self.assertAlmostEqual(self.spec({"parking:right": "lane", "parking:right:width": "2.1 m"}).width, two + 2.1)
+        self.assertEqual(self.spec({"cycleway:both": "no"}).width, self.spec(None).width, "no parking mapped: as before")
+        self.assertEqual(self.spec({"parking:both": "lane"}, lanes=None).width, self.spec(None, lanes=None).width,
+                         "no lanes: the class's")
+
+    def test_the_mapped_width_comes_first(self):
+        self.assertAlmostEqual(self.spec({"parking:both": "lane", "width:carriageway": "7.5"}).width, 7.5)
+        self.assertAlmostEqual(self.spec({"parking:both": "lane"}, width=8.0).width, 8.0)
+        self.assertAlmostEqual(self.spec({"width:carriageway": "7.5"}, width=8.0).width, 8.0, msg="width before it")
+        self.assertEqual(self.spec({"width:carriageway": "wide"}).width, self.spec(None).width, "no number: not mapped")
+
 
 class TextTest(unittest.TestCase):
     def test_sorted_pairs_with_osm_width_and_sidewalk(self):

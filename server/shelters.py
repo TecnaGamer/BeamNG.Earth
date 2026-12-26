@@ -164,15 +164,14 @@ def _spot(feats, frame, i):
 
 def _closest(roads, x, y):
     """(closest x, y, tangent x, y, half width) of the carriageway whose edge is nearest, within NEAR_ROAD_M, or None.
-    roads: build_tile's (fid, spec, centreline (k, 3), lon). By the edge, not the centre line: beside a wide road and a
-    lane, the wide road is the one the kerb is on."""
+    roads: build_tile's roads_out (roads.near_road's). By the edge where it is drawn (its tapers), not the centre line:
+    beside a wide road and a lane, the wide road is the one the kerb is on."""
     best = None
     px, py = float(x), float(y)
     for item in roads or ():
-        spec, pts = item[1], np.asarray(item[2], np.float64)
+        pts, hv = np.asarray(item[2], np.float64), np.asarray(item[4], np.float64)
         if len(pts) < 2:
             continue
-        half = float(getattr(spec, "width", 0.0) or 0.0) * 0.5
         a, b = pts[:-1, :2], pts[1:, :2]
         ab = b - a
         ab2 = np.maximum(ab[:, 0] * ab[:, 0] + ab[:, 1] * ab[:, 1], 1e-9)
@@ -180,7 +179,9 @@ def _closest(roads, x, y):
         cx = a[:, 0] + t * ab[:, 0]
         cy = a[:, 1] + t * ab[:, 1]
         d = dnp.hypot(cx - px, cy - py)
-        k = int(np.argmin(d))
+        hs = hv[:-1] + t * (hv[1:] - hv[:-1])       # (its half width at each foot)
+        k = int(np.argmin(d - hs))
+        half = float(hs[k])
         edge = float(d[k]) - half
         if best is None or edge < best[0]:
             span = math.hypot(float(ab[k, 0]), float(ab[k, 1]))
@@ -216,16 +217,16 @@ _pack_memo = threading.local()
 
 def _packed(roads):
     """(centre lines (N, 2) one after another, offsets (R + 1), half widths (R)) of the carriageways roads (build_tile's
-    (fid, spec, centreline (k, 3), lon)) for the native tests; the last list's kept per thread (a tile's shelters all
-    ask with the same one)."""
+    roads_out: each in runs of one drawn half width, roads.near_blockers) for the native tests; the last list's kept per
+    thread (a tile's shelters all ask with the same one)."""
+    import roads as roadsmod
     got = getattr(_pack_memo, "v", None)
     if got is not None and got[0] is roads:
         return got[1]
     lines, halves = [], []
-    for item in roads or ():
-        pts = np.asarray(item[2], np.float64)
-        lines.append(pts[:, :2] if pts.ndim == 2 else pts.reshape(-1, 2))
-        halves.append(float(getattr(item[1], "width", 0.0) or 0.0) * 0.5)
+    for line, half in roadsmod.near_blockers(roads or ()):
+        lines.append(line)
+        halves.append(half)
     off = np.zeros(len(lines) + 1, np.int64)
     np.cumsum([len(ln) for ln in lines], out=off[1:])
     xy = np.ascontiguousarray(np.concatenate(lines) if lines else np.zeros((0, 2)), np.float64)

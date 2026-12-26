@@ -29,10 +29,10 @@ import revisit  # noqa: E402
 # The modules whose output is road plans, cell facts, road tiles, paint or the elevation under them.
 OUTPUT_MODULES = (
     "roads", "grading", "roadmesh", "surface", "mapdata", "overture", "osmtags", "oneway_joins", "lanesections",
-    "levelways", "roadsmooth", "railways", "railtags", "markings", "rampmerges", "gradesep", "roadz", "dem",
+    "levelways", "roadsmooth", "railways", "railtags", "markings", "rampmerges", "neighbours", "roadz", "dem",
     "footbridges", "bridgetypes", "carriageways", "crossings", "roadlanes", "roadwidth", "navgraph", "plancache",
-    "decisions", "l0roads", "sidewalks", "guardrails", "tunnellids", "subsea", "deckspans", "railroadseam",
-    "junctions", "roadcorners", "medians", "medianbarriers", "railprofile", "railbridges", "portals", "germanroads",
+    "decisions", "l0roads", "sidewalks", "guardrails", "tunnellids", "subsea", "deckspans",
+    "junctions", "roadcorners", "medians", "medianbarriers", "railbridges", "portals", "germanroads",
     "franceroads", "europewalks", "roadsurf", "lidarz", "pmtiles", "hrdem", "lidarbc", "mtarchive", "polardem",
     "bdtopo", "blockworker", "specs", "tapers", "experimental")
 
@@ -383,7 +383,6 @@ ENV_INVENTORY = {
     "BNGE_POWERPLANTS_DIR": (KEYED, "powerplants: a local build (output)"),
     "BNGE_PREFETCH_PAST_REGIONAL": (KEYED, "imagery: prefetch past regional photos; keyed as in 1.11.0"),
     "BNGE_PROVISIONAL": (KEYED, "earthd: provisional first blocks on or off"),
-    "BNGE_RAIL_JOIN_MEMO": (KEYED, "railprofile: a memo; keyed as in 1.11.0"),
     "BNGE_REACH": (KEYED, _KEPT),
     "BNGE_REVISIT_SITES": (KEYED, _KEPT),
     "BNGE_ROADS_IN_GROUND": (KEYED, "roads: roads in the ground (block geometry)"),

@@ -8,6 +8,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import roads as roadsmod  # noqa: E402
 import fences
 import geodesy
 import mapgeom
@@ -209,7 +210,7 @@ class PlaceTest(unittest.TestCase):
         # not on the mapped line (that follows the real deck's outer edge, a shoulder further out).
         wall = self.line("wall", {"wall": "noise_barrier"}, [[10.0, 9.0], [90.0, 9.0]])
         spec = type("S", (), {"width": 14.0})()
-        road = [("road", spec, np.array([[0.0, 0.0, 5.0], [100.0, 0.0, 5.0]]), None)]
+        road = [roadsmod.near_road("road", spec, np.array([[0.0, 0.0, 5.0], [100.0, 0.0, 5.0]]), None)]
         got = fences.rows(self.frame, lambda key: wall, (0.0, 0.0, 100.0, 100.0),
                           lambda la, lo: np.full(np.shape(la), 5.0), roads=road)
         self.assertTrue(got)
@@ -225,7 +226,7 @@ class PlaceTest(unittest.TestCase):
         # A way mapped across a road (a data error) put its panels over the asphalt; those panels are left out.
         wall = self.line("wall", {"wall": "noise_barrier"}, [[50.0, -30.0], [50.0, 30.0]])
         spec = type("S", (), {"width": 14.0})()
-        road = [("road", spec, np.array([[0.0, 0.0, 5.0], [100.0, 0.0, 5.0]]), None)]
+        road = [roadsmod.near_road("road", spec, np.array([[0.0, 0.0, 5.0], [100.0, 0.0, 5.0]]), None)]
         got = fences.rows(self.frame, lambda key: wall, (0.0, 0.0, 100.0, 100.0),
                           lambda la, lo: np.full(np.shape(la), 5.0), roads=road)
         self.assertTrue(got)                    # (the panels away from the carriageway stay)
@@ -239,7 +240,7 @@ class PlaceTest(unittest.TestCase):
         # (neither along it nor across it) left panels on the lanes; none stands within the carriageway now
         wall = self.line("wall", {"wall": "noise_barrier"}, [[20.0, 30.0], [80.0, -30.0]])
         spec = type("S", (), {"width": 14.0})()
-        road = [("road", spec, np.array([[0.0, 0.0, 5.0], [100.0, 0.0, 5.0]]), None)]
+        road = [roadsmod.near_road("road", spec, np.array([[0.0, 0.0, 5.0], [100.0, 0.0, 5.0]]), None)]
         got = fences.rows(self.frame, lambda key: wall, (0.0, -50.0, 100.0, 50.0),
                           lambda la, lo: np.full(np.shape(la), 5.0), roads=road)
         self.assertTrue(got)                    # (the panels off the road stay)
@@ -258,7 +259,7 @@ class PlaceTest(unittest.TestCase):
         wall = self.line("wall", {"wall": "noise_barrier", "layer": "2"}, [[10.0, 14.0], [90.0, 14.0]])
         deck = [{"n": np.array([[0.0, 20.0, 13.0], [100.0, 20.0, 13.0]]), "w": 8.0}]
         spec = type("S", (), {"width": 7.0})()
-        under = [("road", spec, np.array([[0.0, 14.0, 5.0], [100.0, 14.0, 5.0]]), None)]
+        under = [roadsmod.near_road("road", spec, np.array([[0.0, 14.0, 5.0], [100.0, 14.0, 5.0]]), None)]
         got = fences.rows(self.frame, lambda key: wall, (0.0, 0.0, 100.0, 100.0),
                           lambda la, lo: np.full(np.shape(la), 5.0), decks=deck, roads=under)
         self.assertTrue(got)
@@ -271,7 +272,7 @@ class PlaceTest(unittest.TestCase):
         fence = self.line("jersey_barrier", {"barrier": "jersey_barrier", "fence_type": "chain_link"},
                           [[10.0, 17.5], [90.0, 17.5]])
         spec = type("S", (), {"width": 14.0})()
-        under = [("road", spec, np.array([[50.0, -50.0, 5.0], [50.0, 150.0, 5.0]]), None)]
+        under = [roadsmod.near_road("road", spec, np.array([[50.0, -50.0, 5.0], [50.0, 150.0, 5.0]]), None)]
         flat = lambda la, lo: np.full(np.shape(la), 5.0)
         got = fences.rows(self.frame, lambda key: fence, (0.0, 0.0, 100.0, 100.0), flat, decks=self.DECK,
                           roads=under)
@@ -285,7 +286,7 @@ class PlaceTest(unittest.TestCase):
     def test_no_chain_link_panel_stands_on_a_carriageway(self):
         fence = self.line("fence", {"fence_type": "chain_link"}, [[50.0, -30.0], [50.0, 30.0]])
         spec = type("S", (), {"width": 14.0})()
-        road = [("road", spec, np.array([[0.0, 0.0, 5.0], [100.0, 0.0, 5.0]]), None)]
+        road = [roadsmod.near_road("road", spec, np.array([[0.0, 0.0, 5.0], [100.0, 0.0, 5.0]]), None)]
         got = fences.rows(self.frame, lambda key: fence, (0.0, -50.0, 100.0, 50.0),
                           lambda la, lo: np.full(np.shape(la), 5.0), decks=self.DECK, roads=road)
         self.assertTrue(got)                    # (the panels off the road stay)
