@@ -86,6 +86,25 @@ pub fn lifts_held(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: 
     }
     // joints: harmonic over the chain's graph (weights 1 / length), Gauss-Seidel in node order
     let len: Vec<f64> = parts.iter().map(|(p, _)| { let mut l = 0.0; for w in p.windows(2) { l += norm(sub(w[1], w[0])); } l.max(1e-3) }).collect();
+    // (a drop at a part's far end does not come past a hold: there the part stays at its height, so for the joint it is a
+    // part that long with no change, or as much as the hold gives, at its end. Passed on over the part's whole length, a
+    // ramp's drop of 6 m came down on the joint of two decks far behind the roads it crosses, a trench across the
+    // upper deck and the lower one's headroom gone, GitHub #1457)
+    let across = |i: usize, k: usize, far: f64| -> (f64, f64) {
+        if far < 0.0 {
+            let mut near = f64::INFINITY;
+            let mut give = 0.0;
+            for (j, &h) in holds.get(i).map(|v| v.as_slice()).unwrap_or(&[]).iter().enumerate() {
+                let d = if k == 0 { h } else { len[i] - h };
+                if d > 0.0 && d < len[i] && d < near {
+                    near = d;
+                    give = gives.get(i).and_then(|g| g.get(j)).copied().filter(|g| g.is_finite()).unwrap_or(0.0).max(0.0);
+                }
+            }
+            if near.is_finite() { return (1.0 / near.max(1e-3), far.max(-give)); }
+        }
+        (1.0 / len[i], far)
+    };
     for _ in 0..SWEEPS {
         for n in 0..nn {
             if fixed[n] { continue; }
@@ -96,9 +115,9 @@ pub fn lifts_held(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: 
                     if ix[k] != n { continue; }
                     let o = ix[1 - k];
                     if o == n { continue; }
-                    let w = 1.0 / len[i];
+                    let (w, v) = across(i, k, c[o]);
                     sw += w;
-                    sv += w * c[o];
+                    sv += w * v;
                 }
             }
             if sw > 0.0 { c[n] = sv / sw; }
@@ -359,6 +378,27 @@ mod tests {
         assert!((at((175.0, 178.0), 8.0) + 3.5).abs() < 1e-9 && (at((177.0, 177.0), 8.0) + 2.8).abs() < 1e-9);
         assert!((at((175.0, 177.0), 1.5) + 1.5).abs() < 1e-9 && at((175.0, 177.0), -1.0) == 0.0 && at((175.0, 177.0), f64::NAN) == 0.0);
         assert!(at((179.9, 179.9), 8.0) == 0.0, "gentle enough: as it was");
+    }
+
+    #[test]
+    fn a_drop_does_not_come_past_the_roads_a_part_crosses() {
+        // (Fort Pitt's upper deck, GitHub #1457: a ramp whose far end drops 6 m, joined to the next deck past two roads it
+        // crosses)
+        let line = |a: f64, b: f64| -> Vec<P2> { (0..=20).map(|k| [a + (b - a) * k as f64 / 20.0, 0.0]).collect() };
+        let parts = [(line(0.0, 160.0), vec![246.0; 21]), (line(160.0, 500.0), vec![246.0; 21])];
+        let ends = [(240.0, f64::NAN), (f64::NAN, 246.0)];
+        let got = lifts_held(&parts, &ends, f64::INFINITY, f64::INFINITY, &[vec![60.0, 150.0], vec![]], &[]);
+        assert!((got[0][0] + 6.0).abs() < 1e-9 && got[0][20].abs() < 1e-9 && got[1][0].abs() < 1e-9, "{:?}", got);
+        // (no road crossed: along the whole chain, as before)
+        let got = lifts_held(&parts, &ends, f64::INFINITY, f64::INFINITY, &[vec![], vec![]], &[]);
+        assert!((got[0][20] + 6.0 * 340.0 / 500.0).abs() < 1e-6 && got[0][20] == got[1][0], "{:?}", got);
+        // (a road dug out by 1 m under it gives that much)
+        let got = lifts_held(&parts, &ends, f64::INFINITY, f64::INFINITY, &[vec![60.0, 150.0], vec![]], &[vec![0.0, 1.0], vec![]]);
+        assert!(got[0][20] < -0.5 && got[0][20] >= -1.0, "{:?}", got);
+        // (a lift goes on past them)
+        let up = [(252.0, f64::NAN), (f64::NAN, 246.0)];
+        let got = lifts_held(&parts, &up, f64::INFINITY, f64::INFINITY, &[vec![60.0, 150.0], vec![]], &[]);
+        assert!(got[0][20] > 4.0, "{:?}", got);
     }
 
     #[test]

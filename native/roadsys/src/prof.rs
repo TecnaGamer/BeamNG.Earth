@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 14;           // 14: the solve goes on to its end where limits it has met stay in it (Qp::finish), decks just off the ground under those that are not, roads that pass at a shallow angle apart (net.rs ground_order, GitHub #866, #1551), a ramp gives way before the road it joins (add_spans, GitHub #1785); 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 15;           // 15: a junction inside tunnels is not held at the hill over it (bore_node), nor is a tunnel's end or a bridge at its mouth drawn to that (bore_at, chord); 14: the solve goes on to its end where limits it has met stay in it (Qp::finish), decks just off the ground under those that are not, roads that pass at a shallow angle apart (net.rs ground_order, GitHub #866, #1551), a ramp gives way before the road it joins (add_spans, GitHub #1785); 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -699,7 +699,10 @@ fn chord(st: &crate::net::Stroke, sup: crate::net::Sup, h: f64, gs: &[f64], s: f
     let (ca, cb) = (cont.0 && a <= END_CONT_M, cont.1 && b >= st.len() - END_CONT_M);
     // (anchored on the approach ground CHORD_OUT_M outside each end: the DEM at a structure end is often the ground
     // below already, where the map's range was lengthened over a road under it)
-    let (za, zb) = (at((a - CHORD_OUT_M).max(0.0)), at((b + CHORD_OUT_M).min(st.len())));
+    // (QP 15: not into a tunnel: there the elevation has the hill over it, the mouth is at the end itself,
+    // read at the first knot outside: between two knots the elevation still has part of the hill)
+    let out = |e: f64, x: f64| if st.support_at(x).kind != SUP_TUNNEL { at(x) } else if x < e { at((e / h).ceil() * h) } else { at((e / h).floor() * h) };
+    let (za, zb) = (out(a, (a - CHORD_OUT_M).max(0.0)), out(b, (b + CHORD_OUT_M).min(st.len())));
     match (ca, cb) {
         (true, true) => return None,
         (true, false) => return Some(zb),
@@ -809,6 +812,15 @@ fn landing_dig(net: &Net, g: &[Vec<f64>], h: &[f64], cont: &[(bool, bool)], up: 
     (DIG_MAX * landing_ramp(top - at_knots(&g[lo], h[lo], ls), floor), top)
 }
 
+/// The support at station s; on the last END_CONT_M of a stroke the tunnel that reaches it (a mapped range may stop a rounding
+/// short, and one knot of open road there held the whole tube up at the hill's surface).
+fn bore_at(st: &crate::net::Stroke, s: f64) -> crate::net::Sup {
+    let own = st.support_at(s);
+    if own.kind != SUP_GROUND || st.len() <= 2.0 * END_CONT_M || (s >= END_CONT_M && s <= st.len() - END_CONT_M) { return own; }
+    let near = st.support_at(if s < END_CONT_M { END_CONT_M } else { st.len() - END_CONT_M });
+    if near.kind == SUP_TUNNEL { near } else { own }
+}
+
 /// The objective and limits of stroke spans: DEM following, smoothing, grade, comfort, deck over ground, tunnel cover.
 /// tied: the strokes of one component, solved together, where a ramp gives way before the road it joins does. Its grade and
 /// comfort limits weigh W_RAMP, so it gets some 2 % steeper than its limit before the other road's ground is left (RAMP_OVER at the most); and
@@ -831,7 +843,7 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
         let cw = class_weight(net, sp.si);
         for i in sp.i0..=sp.i1 {
             let s = (i as f64 * hh).min(st.len());
-            let sup = st.support_at(s);
+            let sup = bore_at(st, s);
             let w = cw * if sup.kind == SUP_GROUND { hh } else { 1e-4 * hh };
             qp.trip.push((var(i), var(i), w));
             qp.rhs[var(i)] += w * gs[i];
@@ -1499,7 +1511,13 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
     }
     let end_sup = |si: usize, start: bool| { let st = &net.strokes[si]; st.support_at(if start { 0.0 } else { st.len() }).kind };
     let deck_node: Vec<bool> = (0..net.nodes.len()).map(|n| ends[n].len() >= 2 && ends[n].iter().any(|&(si, a)| end_sup(si, a) == SUP_STRUCT)).collect();
-    let pin_node = |node: usize| ends[node].len() >= 2 && net.fork_at[node].is_none() && !deck_node[node];
+    // (QP 15: nor a junction that lies in a tunnel with every road there: the elevation has the hill over it. Fort Pitt's
+    // upper deck, 12 m from a service tunnel's junction, was drawn up to that hill, 10 m over the tunnel's mouth, GitHub
+    // #1457. The tubes are the tunnels' own solve: nothing drawn parts there)
+    // (END_CONT_M inside each road's end: a tunnel's range may stop a rounding short of it)
+    let in_bore = |si: usize, start: bool| { let st = &net.strokes[si]; bore_at(st, if start { 0.0 } else { st.len() }).kind == SUP_TUNNEL };
+    let bore_node: Vec<bool> = (0..net.nodes.len()).map(|n| !ends[n].is_empty() && ends[n].iter().all(|&(si, a)| in_bore(si, a))).collect();
+    let pin_node = |node: usize| ends[node].len() >= 2 && net.fork_at[node].is_none() && !deck_node[node] && !bore_node[node];
     // ---- Tier A, trunks before the strokes snapped to them
     fn depth_of(net: &Net, si: usize, d: usize) -> usize {
         if d >= 8 { return d; }
@@ -2320,6 +2338,33 @@ mod tests {
         assert!(seen, "no deck end gave a face knot a tighter bound than its centre");
         // (a deck end far off: every knot credited in full, no bound)
         assert!(bounds_at(400.0).1.is_empty());
+    }
+
+    /// (QP 15) A junction inside tunnels is not held at the hill over it: a road that leaves the tunnel onto a bridge 12 m from
+    /// a service tunnel's junction comes out at the mouth, not 10 m over it (Fort Pitt, GitHub #1457).
+    #[test]
+    fn a_junction_inside_tunnels_is_not_at_the_hill_over_it() {
+        let mut west = seg("w", &[[-60.0, -200.0], [0.0, 0.0]], None);
+        let mut east = seg("e", &[[0.0, 0.0], [400.0, 0.0]], Some((0.03, 0.5)));
+        let mut side = seg("s", &[[0.0, 0.0], [0.0, 200.0]], None);
+        for (s, t, k) in [(&mut west, (0.93, 0.9999), 1usize), (&mut east, (0.0, 0.03), 0), (&mut side, (0.0, 0.1), 0)] {
+            s.tunnel = vec![t];
+            s.level.push((t.0, t.1, -1.0));
+            s.cons = vec![("n".to_string(), k)];
+        }
+        let place = crate::io::Place { segs: vec![west, east, side], ..Default::default() };
+        let net = crate::net::build(&place, &[0, 1, 2]);
+        let hill = |p: &[P2]| -> Vec<f64> { p.iter().map(|q| 10.0 + 30.0 * (1.0 - norm(*q) / 14.0).max(0.0)).collect() };
+        let got = solve(&net, &hill, None);
+        let mut seen = 0;
+        assert!(net.strokes.iter().any(|st| st.parts.len() == 1 && (norm(st.line.at(0.0).0) < 1e-6 || norm(st.line.at(st.len()).0) < 1e-6)));
+        for (si, st) in net.strokes.iter().enumerate() {
+            for (i, &v) in got.z[si].iter().enumerate() {
+                let (p, _) = st.line.at(i as f64 * got.h[si]);
+                if p[0] > 12.0 && p[0] < 30.0 && absf(p[1]) < 1.0 { assert!(absf(v - 10.0) < 1.0 && absf(got.tier_a[si][i] - 10.0) < 1.0, "{} m from the mouth's ground at {:?}", v - 10.0, p); seen += 1; }
+            }
+        }
+        assert!(seen > 0);
     }
 
     /// (T1, Opts.tunnels) Twin tunnels side by side take one floor (their tubes overlapped where their floors parted,
