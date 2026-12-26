@@ -63,11 +63,10 @@ def _solve_z(fid, xy):
     return out
 
 
-def _measure_structure(report, st, structures, ground, nodes):
+def _measure_structure(report, st, structures, ground, nodes, lines):
     """drivability's, and each metre's stage recorded: on st's own line or a lead; a tunnel's floor near its ends its
     mouth."""
-    (bxy, bz), (axy, az) = D._lead(st, True, structures, ground, nodes), D._lead(st, False, structures, ground, nodes)
-    path, profile = D._every_metre(np.concatenate([bxy, st.xy, axy]), np.concatenate([bz, st.z, az]))
+    path, profile = D.structure_path(st, structures, ground, nodes, lines)
     report.add({"part": st.fid, "class": st.spec.cls, "surface": st.surface}, path, profile, D._inside(path), centre=True)
     dd = np.hypot(path[:, None, 0] - st.xy[None, :, 0], path[:, None, 1] - st.xy[None, :, 1])
     s_st = np.r_[0.0, np.cumsum(np.hypot(*np.diff(st.xy, axis=0).T))]
