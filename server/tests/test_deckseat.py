@@ -188,6 +188,30 @@ class ContentTest(unittest.TestCase):
         self.bands.nearby = True
         self.bands.window = lambda xy, pad: (FRAME, [(-2., -2., 2., 2.)])
 
+    def test_a_run_loses_only_its_modules_in_the_band(self):
+        xy = np.c_[np.arange(-60., 60., 3.), np.zeros(40)]
+        hit = self.bands.modules(xy, 1.5)
+        self.assertEqual(xy[hit, 0].tolist(), [-3., 0., 3.])
+        self.assertFalse(self.bands.modules(xy + [0., 40.], 1.5).any())
+        self.assertEqual(self.bands.modules(np.zeros((0, 2)), 1.5).tolist(), [])
+        self.assertEqual(self.bands.modules([[np.nan, 0.], [50., 0.]], 1.5).tolist(), [True, False])
+        order = np.random.default_rng(3).permutation(len(xy))       # (each module on its own, whatever its tile holds)
+        self.assertEqual(self.bands.modules(xy[order], 1.5).tolist(), hit[order].tolist())
+
+    def test_a_module_in_the_end_box_but_out_of_the_seat_band_stays(self):
+        from tests.test_roads import FRAME
+        ends = SimpleNamespace(seat_band=lambda x, y: [abs(a) < 1. and abs(b) < 1. for a, b in zip(x, y)])
+        bands = deckseat.ContentBands(FRAME, None)
+        bands.nearby = True
+        bands._window_ends = {"w": ends}
+
+        def window(xy, pad):
+            bands._last = "w"
+            return FRAME, [(-20., -20., 20., 20.)]
+        bands.window = window
+        self.assertEqual(bands.modules([[-10., 0.], [0., 0.], [1.5, 0.], [10., 0.]], 1.).tolist(),
+                         [False, True, True, False])
+
     def test_full_track_crossing_band_between_vertices(self):
         from tests.test_roads import features
         f = features([[(-180., 0.), (180., 0.)], [(-180., 65.), (180., 65.)], [(-180., 0.), (180., 0.)]],
@@ -1401,7 +1425,7 @@ class ReviewTest(unittest.TestCase):
         poles = infrastructure(self.frame, [pole("a", -190., 0.), pole("b", 35., 0.),
                                            line([[-190., 0.], [35., 0.]])])
         for short in (False, True):
-            modules, support_ids = [], []
+            modules, support_ids, at = [], [], []
             for tile in (east, west):
                 def elev(la, lo):
                     return np.zeros(np.shape(la))
@@ -1410,11 +1434,16 @@ class ReviewTest(unittest.TestCase):
                     unit = geotiles.world_xy_map(self.frame, tile.frame, np.array([[-220., 0.], [110., 0.]]))
                     self.assertEqual(elev.content_bands.window(unit, 3.), elev.content_bands.window(unit[::-1], 3.))
                 modules.append(guardrails._mapped_forest_rows(tile.frame, lambda k: fence, tile.box, elev))
+                if modules[-1]:
+                    at.append(geotiles.world_xy_map(tile.frame, self.frame, np.array(modules[-1])[:, 1:3])[:, 0])
                 props, spans = [], []
                 mappedpoles.place(tile.frame, tile.box, [poles], elev, props, spans, None, everywhere=True)
                 support_ids.extend(tuple(w.support_ids) for w in spans)
                 self.assertEqual(len(props), 0 if short else 1)
-            self.assertEqual([bool(r) for r in modules], [not short, not short])
+            # (the run keeps its modules in both tiles, less those at the deck's end: GitHub #1650)
+            self.assertEqual([bool(r) for r in modules], [True, True])
+            near_end = np.abs(np.concatenate(at) + 150.) < 3.
+            self.assertEqual(bool(near_end.any()), not short)
             self.assertEqual(len(set(support_ids)), 0 if short else 1)
             if support_ids:
                 self.assertEqual(len(set(support_ids[0])), 2)

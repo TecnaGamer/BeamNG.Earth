@@ -314,6 +314,20 @@ def pads(cells, urban=None, widths=None, frame=None, bounds=None, lonlat_bounds=
     return out
 
 
+def island_noses(cells, urban=None, widths=None, lonlat_bounds=None):
+    """[(loop, kerb)], each ((lat (k,), lon (k,))): the small traffic islands' (islands.find) loops of road and the kerbs
+    drawn inside them. The ground between a kerb and its loop is asphalt, past the roads' edges too where the rounded
+    kerb leaves a pointed nose out."""
+    import islands
+    frame, rows = _entry(cells, urban, widths, lonlat_bounds=lonlat_bounds)[:2]
+    out = []
+    for f in islands.find(rows) if rows else ():
+        if f["ring"] is not None and not f["round"] and abs(islands._area(f["poly"])) <= islands.SMALL_AREA_M2:
+            out.append(tuple(tuple(np.asarray(v) for v in frame.enu_to_geodetic(p[:, 0], p[:, 1], np.zeros(len(p)))[:2])
+                             for p in (np.asarray(f["poly"], np.float64), np.asarray(f["ring"], np.float64))))
+    return out
+
+
 def curb_corners(entry):
     """The curb returns (junctions.find(has_sidewalks), as roads.build_tile makes them) of an _entry's rows: their fills,
     the asphalt between the arc and the old square corner, belong to the road's paint (the user, 2026-11-11: "side walk

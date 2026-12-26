@@ -36,14 +36,15 @@ def street(half=4.0, y=100.0):
     return np.array([[-100.0, y, 400.0, y]]), np.array([half])
 
 
-def items_of(rings, cw, ml=None, heights=None, classes=None, roofs=None):
+def items_of(rings, cw, ml=None, heights=None, classes=None, roofs=None, decks=None, ground=flat):
     n = len(rings)
     attrs = {"class": classes or ["house"] * n, "height": heights or [7.0] * n, "roof_shape": roofs or ["flat"] * n}
     if ml is not None:
         attrs["src_dataset"] = ["Microsoft ML Buildings" if m else "OpenStreetMap" for m in ml]
     f = Feats([f"b{i}" for i in range(n)], rings, **attrs)
     stats = {}
-    out = bld.tile_buildings(FRAME, 0, 0, 256, 256, [f], flat, carriageways=cw, clear_stats=stats)
+    out = bld.tile_buildings(FRAME, 0, 0, 256, 256, [f], ground, carriageways=cw, clear_stats=stats,
+                             decks=decks)
     return out, stats
 
 
@@ -133,6 +134,18 @@ class RoadClearanceTest(unittest.TestCase):
         self.assertTrue(np.allclose(seg[:, [1, 3]], 100.0, atol=0.5), "the driveway left out, the street once")
         self.assertAlmostEqual(float(half[0]), roads.road_specs(f)[0].width / 2, places=6)
 
+    def test_roads_of_unknown_class_are_cleared_like_streets(self):
+        # (Overture's "unknown" roads are drawn; buildings stood 2.5 m into one at Beja, GitHub #1500)
+        f = features([[(-200, 100), (300, 100)]], ["unknown"], ids=["osm-unknown-1500"])
+        cw = bld.carriageway_segments(FRAME, [f], 0, 0)
+        self.assertIsNotNone(cw, "its carriageway is cleared")
+        seg, half = cw
+        self.assertAlmostEqual(float(half[0]), roads.road_specs(f)[0].width / 2, places=6)
+        edge = float(seg[0, 1]) + float(half[0])
+        out, stats = items_of([ll(20, edge - 0.6, 12, 10)], (seg, half))       # a house 0.6 m over the edge
+        self.assertEqual(stats, {"osm_trimmed": 1})
+        self.assertLessEqual(depth(out, (seg, half)), 0.0)
+
     def test_raceways_are_cleared_like_streets(self):
         # Spa-Francorchamps: machine-learned footprints 4-5 m from the track's centre line, on its 12 m asphalt
         f = features([[(-200, 100), (300, 100)]], ["raceway"], ids=["osm-raceway-126835638"])
@@ -148,6 +161,33 @@ class RoadClearanceTest(unittest.TestCase):
         out, stats = items_of([ll(20, edge - 0.6, 12, 10)], (seg, half))       # a pit building 0.6 m over the edge
         self.assertEqual(stats, {"osm_trimmed": 1})
         self.assertLessEqual(depth(out, (seg, half)), 0.0)
+
+
+def inland(la, lo):
+    return np.full(np.shape(la), 10.0)          # (at sea level a building beside a deck stands on it: on_deck)
+
+
+def bridge(z, y=100.0, width=8.0):
+    """A bridge deck along y, z over the inland ground, as blockworker._tile_decks gives it."""
+    return [(np.array([[-100.0, y], [400.0, y]]), np.array([10 + z, 10 + z], np.float64), width)]
+
+
+@unittest.skipUnless(hasattr(fast._ef, "footprint_deck_clear"), "the loaded earthfast has no footprint_deck_clear")
+class DeckClearanceTest(unittest.TestCase):
+    """GitHub #1437: a building stands up through the road of a bridge's low end."""
+
+    def test_a_mapped_wall_through_the_deck_is_cut_to_its_edge(self):
+        out, stats = items_of([ll(20, 102, 12, 10)], None, decks=bridge(2.5), ground=inland)
+        self.assertEqual(stats, {"osm_trimmed": 1})
+        self.assertGreaterEqual(out[0][0].ring[:, 1].min(), 104.0 + bld.ROAD_CLEAR_MARGIN_M - 1e-6)
+
+    def test_a_machine_learned_block_deep_in_the_deck_is_left_out(self):
+        self.assertEqual(items_of([ll(20, 102, 12, 10)], None, ml=[True], decks=bridge(2.5), ground=inland), ([], {"ml_dropped": 1}))
+
+    def test_a_building_under_or_beside_the_deck_stays(self):
+        for ring, z in ((ll(20, 102, 12, 10), 7.5), (ll(20, 104.2, 12, 10), 2.5)):
+            out, stats = items_of([ring], None, ml=[True], decks=bridge(z), ground=inland)
+            self.assertEqual((len(out), stats), (1, {}), f"deck at {z}")
 
 
 def tunnel(points, width=5.5):

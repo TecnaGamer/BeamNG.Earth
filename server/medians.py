@@ -143,8 +143,6 @@ def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), deck
         if len(xy) < 2 or spec is None:
             continue
         f = flags_of(spec, z is not None, country)
-        if bands and f & 1 and z is None and bands.intersects(xy, spec.width / 2 + MAX_GAP_M):
-            f &= ~1  # Keep this carriageway as an obstacle to other runs.
         pts.append(xy)
         zs.append(np.zeros(len(xy)) if z is None else z.reshape(-1))
         off.append(off[-1] + len(xy))
@@ -155,7 +153,7 @@ def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), deck
     if not any(f & 1 for f in flags):
         return np.zeros((0, 11), np.float64)
     fast.require(99, "median_modules")
-    return np.asarray(fast._ef.median_modules(
+    mods = np.asarray(fast._ef.median_modules(
         np.ascontiguousarray(np.concatenate(pts), np.float64), np.ascontiguousarray(np.concatenate(zs), np.float64),
         np.asarray(off, np.int64),
         np.asarray(half, np.float64), np.asarray(flags, np.int32), np.asarray(keys, np.int64),
@@ -163,6 +161,12 @@ def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), deck
         np.asarray(style(country), np.float64).reshape(-1, 6),
         [0.0 if left_hand else 1.0, MAX_GAP_M, OPENING_M, MAPPED_REACH_M, MODULE_M, roadmesh.MEDIAN_JOIN_M],
         [float(v) for v in box]), np.float64)
+    if bands and len(mods):         # (a ground module at a bridge's end, whose ground follows the anchor; not its whole run)
+        on_ground = ~np.isfinite(mods[:, 9])
+        drop = np.zeros(len(mods), bool)
+        drop[on_ground] = bands.modules((mods[on_ground, 2:4] + mods[on_ground, 4:6]) / 2, 0.5 * MODULE_M)
+        mods = mods[~drop]
+    return mods
 
 
 def tile_rows(frame, roads_near, box, elev, left_hand=False, country=None, mapped_rows=(), decks=(), custom=()):

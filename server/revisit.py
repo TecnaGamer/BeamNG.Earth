@@ -714,6 +714,11 @@ def keyed_env(k):
 # (deck_trim_coplanar); a branch's surface in its union laid on the through deck's; union decks' rows unsimplified.
 # BNE_ROADSHAPE 10 and BNE_ROADSURF_V3=surface 8 (2026-11-22): the fork records' and the v3 lane graph's segment
 # windows never hold a road both whole and as its lane sections (roadshape.whole_or_sections).
+# BNE_ROADSURF_V3=surface 10 (2026-12-22; 9 is the bridge batch's): a divided road's widths from the carriageway beside
+# it, never the next piece of its own, their room shared by lanes (earthfast roadnet::dualpair), its decks as wide as its
+# ground; a road's copy without a lane count takes the one mapped in its home cell (roads._home_lanes); a street's width
+# runs into the next one's across a change of class (roads.THROUGH_CLASSES); a minor street between houses far apart keeps
+# nearer its class's width (roads.MEASURE_PAST_SHARE).
 # BNE_ROADSHAPE 11 (2026-11-25, earthfast 627): the deck ends' skew only as the abutment of a short structure's
 # crossing (roadshape.SKEW_SPAN_MAX_M / SKEW_SET_MAX_M / SKEW_MIN_DEG: the deck-end skew audit), the mapped waterways
 # crossed lines too, the US bridge inventory's skew first where a record matches (nbiskew.py, its build in the map
@@ -870,7 +875,7 @@ def keyed_env(k):
 #    RAMP_OVER, NOSE_SHARE);
 #  - GitHub #1762: a ramp's deck ends at its own height at its nose on a road that is on the ground (deck.rs NOSE_LEVEL_M);
 #  - GitHub #1782 (the owner, 2026-12-23): a bridge the map ends over a road goes on past that road (roads.mapped_ranges;
-#    the cell facts of the mapped ranges "mapped3"), nothing else about its mapped ends changes;
+#    the cell facts of the mapped ranges "mapped4"), nothing else about its mapped ends changes;
 #  - GitHub #1744: a deck's hand-over leaves out the ground nodes in a cutting far under it (handover.rs TOP_NEAR_M;
 #  - GitHub #1785: ground raised to a road ends at the edge of a road running beside it, also where that one's own change
 #    has faded out or is none (roadshape/pins.rs kept_beside; the height targets of roads that stay: pins_near's still);
@@ -958,6 +963,9 @@ ROADSYS_STRUCTURES_VERSION = 2
 ROADSYS_SURFACE_VERSION = 32
 # BNE_ROADSHAPE 14 (profile with the v3 surface: 12 / 13), BNE_ROADSURF_V3=surface 9 (the bridge batch, 2026-12-22): a
 # fork's branch side from a lane's width of separation (native/roadsys geom.rs branch_side; GitHub #1753).
+# The road train (2026-12-26): BNE_ROADSYS 24 and BNE_ROADSURF_V3=surface 13, the bridge batch's (23, 9) with the lane
+# branches' (10, below) and the tunnels' (11 and 12 were used on two of their branches): no kept block of a test build
+# of one branch alone is read as this one's.
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 # BNE_RURAL_BANK 1 (PR #1528): the banked country roads' own version, so a later change to how the road's lean is read
@@ -965,7 +973,7 @@ ROADSYS_SURFACE_VERSION = 32
 # lidar shows them (grading.ROAD_LIDAR_ON).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 23, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 24, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 
@@ -979,7 +987,7 @@ def keyed_value(k, v):
     if k in KEYED_ONLY_OFF:
         v = "off"                       # (keyed only when off: one spelling, KEYED_ONLY_OFF)
     # The surface generation includes the supporting deck and its parapet outline.
-    n = 9 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
+    n = 13 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
     if k == "BNE_ROADSYS" and v.strip().lower() == "structures":
         n = f"{n}s{ROADSYS_STRUCTURES_VERSION}"     # (heights' meaning and its own: either moves its keys)
     if k == "BNE_ROADSYS" and v.strip().lower() == "surface":
