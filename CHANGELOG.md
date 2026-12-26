@@ -428,6 +428,11 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- AI traffic should appear in its own lane and at speed: a traffic car is put in a lane of its direction as the AI's
+  road graph lays the lanes out (driving on the left in Japan, the UK and the other left-hand countries), so it no
+  longer appears facing oncoming traffic where the game's own placement split the road at its centre; and every new or
+  respawned car now starts at about its road's speed (80-100 % of it, drawn per car), slower only when a vehicle ahead
+  in its lane or a signal or stop line ahead needs it, so traffic no longer runs into cars that appeared standing still.
 - The terrain prefill should no longer stop when a mod zip in your mods folder has an odd file name or is damaged.
   While a zip like that is in your mods folder, the ground textures a mod could replace should be left to the game.
 - The Add-ons page should no longer go blank when an installed mod's zip is damaged, and a damaged download should

@@ -203,6 +203,7 @@ mod stationzone;
 mod seawater;
 mod subpoly;
 mod railunder;
+mod linenet;
 mod railcrossings;
 mod railspans;
 mod osmml;
@@ -2311,12 +2312,13 @@ macro_rules! grade_segs {
 /// wall, top and top offset, left then right; ba / bb: the cross slope at each segment's ends (m per m toward its left:
 /// a banked curve, grading.bank); steep: flags, gradebins::STEEP a mountain pass road's (grading.Plan.steep: its sides
 /// fall to the natural ground at steep_run, from steep_t_min, between its retaining wall and its parapet),
-/// gradebins::OPEN_TUNNEL a tunnel's open section (grading.Plan.open_tunnel); link: bit 0 the plan goes on
+/// gradebins::OPEN_TUNNEL a tunnel's open section (grading.Plan.open_tunnel), gradebins::TUNNEL a covered tunnel's
+/// section in the open (grading.Plan.tunnel_section); link: bit 0 the plan goes on
 /// before it, bit 1 after it (a point past such an end takes the segment's line carried on, up to extrap m, not its
 /// end height: on a grade the ends' heights blended in made a washboard of the plan's vertex step, the Stelvio
 /// 2026-11-01); rk: a road's grading rank (grading.grade_rank: a lower one gives way over a higher one's core);
 /// abut_d (segments, 2): along its road to a start / end abutment, NaN: none.
-#[pyfunction(signature = (px, pyy, base, a, b, za, zb, h, rh, rid, rk, abut, cut, ba, bb, steep, link, extrap, lift, slope_run, t_min, t_max, steep_run, steep_t_min, blend_r, bucket, wall_cut, wall_t, wall_flat, wall_ahead, sep, sep_from, sep_full, core_fade, side_fade, sharp_step, yield_ramp, rank_fade, rank_height_fade, abut_under, abut_d, width_delta=None))]
+#[pyfunction(signature = (px, pyy, base, a, b, za, zb, h, rh, rid, rk, abut, cut, ba, bb, steep, link, extrap, lift, slope_run, t_min, t_max, steep_run, steep_t_min, blend_r, bucket, wall_cut, wall_t, wall_flat, wall_ahead, fill_flat, sep, sep_from, sep_full, core_fade, side_fade, sharp_step, yield_ramp, rank_fade, rank_height_fade, abut_under, abut_d, width_delta=None))]
 #[allow(clippy::too_many_arguments)]
 fn grade_points<'py>(py: Python<'py>, px: PyReadonlyArray1<'py, f64>, pyy: PyReadonlyArray1<'py, f64>,
                      base: PyReadonlyArray1<'py, f64>, a: PyReadonlyArray2<'py, f64>, b: PyReadonlyArray2<'py, f64>,
@@ -2326,13 +2328,13 @@ fn grade_points<'py>(py: Python<'py>, px: PyReadonlyArray1<'py, f64>, pyy: PyRea
                      ba: PyReadonlyArray1<'py, f64>, bb: PyReadonlyArray1<'py, f64>, steep: PyReadonlyArray1<'py, u8>,
                      link: PyReadonlyArray1<'py, u8>, extrap: f64,
                      lift: f64, slope_run: f64, t_min: f64, t_max: f64, steep_run: f64, steep_t_min: f64, blend_r: f64,
-                     bucket: f64, wall_cut: f64, wall_t: f64, wall_flat: f64, wall_ahead: f64,
+                     bucket: f64, wall_cut: f64, wall_t: f64, wall_flat: f64, wall_ahead: f64, fill_flat: f64,
                      sep: bool, sep_from: f64, sep_full: f64, core_fade: f64, side_fade: f64, sharp_step: f64,
                      yield_ramp: f64, rank_fade: f64, rank_height_fade: f64, abut_under: f64,
                      abut_d: PyReadonlyArray2<'py, f64>, width_delta: Option<PyReadonlyArray1<'py, f64>>)
                      -> PyResult<Bound<'py, PyArray1<f64>>> {
     let prm = gradebins::Prm { extrap, lift, slope_run, t_min, t_max, steep_run, steep_t_min, blend_r, bucket, wall_cut,
-                               wall_t, wall_flat, wall_ahead, sep, sep_from, sep_full, core_fade, side_fade, sharp_step,
+                               wall_t, wall_flat, wall_ahead, fill_flat, sep, sep_from, sep_full, core_fade, side_fade, sharp_step,
                                yield_ramp, rank_fade, rank_height_fade, abut_under };
     let mut segs = grade_segs!(a, b, za, zb, h, rh, rid, rk, abut, cut, ba, bb, steep, link, abut_d);
     segs.width_delta = width_delta.as_ref().map(|d| d.as_array());
@@ -2346,7 +2348,7 @@ fn grade_points<'py>(py: Python<'py>, px: PyReadonlyArray1<'py, f64>, pyy: PyRea
 /// grading.grade_points (the default): grade_points' heights bit for bit by fine bins (gradebins::binned), without the
 /// GIL. keep (segments,): 1 for the segments taking part (the plans whose boxes meet the points': PlanPack.near's,
 /// without copying the arrays); bin_m: the fine bins' size (m).
-#[pyfunction(signature = (px, pyy, base, a, b, za, zb, h, rh, rid, rk, abut, cut, ba, bb, steep, link, extrap, lift, slope_run, t_min, t_max, steep_run, steep_t_min, blend_r, bucket, wall_cut, wall_t, wall_flat, wall_ahead, sep, sep_from, sep_full, core_fade, side_fade, sharp_step, yield_ramp, rank_fade, rank_height_fade, abut_under, abut_d, keep, bin_m, width_delta=None))]
+#[pyfunction(signature = (px, pyy, base, a, b, za, zb, h, rh, rid, rk, abut, cut, ba, bb, steep, link, extrap, lift, slope_run, t_min, t_max, steep_run, steep_t_min, blend_r, bucket, wall_cut, wall_t, wall_flat, wall_ahead, fill_flat, sep, sep_from, sep_full, core_fade, side_fade, sharp_step, yield_ramp, rank_fade, rank_height_fade, abut_under, abut_d, keep, bin_m, width_delta=None))]
 #[allow(clippy::too_many_arguments)]
 fn grade_points_binned<'py>(py: Python<'py>, px: PyReadonlyArray1<'py, f64>, pyy: PyReadonlyArray1<'py, f64>,
                             base: PyReadonlyArray1<'py, f64>, a: PyReadonlyArray2<'py, f64>,
@@ -2358,14 +2360,14 @@ fn grade_points_binned<'py>(py: Python<'py>, px: PyReadonlyArray1<'py, f64>, pyy
                             bb: PyReadonlyArray1<'py, f64>, steep: PyReadonlyArray1<'py, u8>,
                             link: PyReadonlyArray1<'py, u8>, extrap: f64,
                             lift: f64, slope_run: f64, t_min: f64, t_max: f64, steep_run: f64, steep_t_min: f64,
-                            blend_r: f64, bucket: f64, wall_cut: f64, wall_t: f64, wall_flat: f64, wall_ahead: f64,
+                            blend_r: f64, bucket: f64, wall_cut: f64, wall_t: f64, wall_flat: f64, wall_ahead: f64, fill_flat: f64,
                             sep: bool, sep_from: f64, sep_full: f64, core_fade: f64, side_fade: f64, sharp_step: f64,
                             yield_ramp: f64, rank_fade: f64, rank_height_fade: f64, abut_under: f64,
                             abut_d: PyReadonlyArray2<'py, f64>, keep: PyReadonlyArray1<'py, u8>, bin_m: f64,
                             width_delta: Option<PyReadonlyArray1<'py, f64>>)
                             -> PyResult<Bound<'py, PyArray1<f64>>> {
     let prm = gradebins::Prm { extrap, lift, slope_run, t_min, t_max, steep_run, steep_t_min, blend_r, bucket, wall_cut,
-                               wall_t, wall_flat, wall_ahead, sep, sep_from, sep_full, core_fade, side_fade, sharp_step,
+                               wall_t, wall_flat, wall_ahead, fill_flat, sep, sep_from, sep_full, core_fade, side_fade, sharp_step,
                                yield_ramp, rank_fade, rank_height_fade, abut_under };
     let mut segs = grade_segs!(a, b, za, zb, h, rh, rid, rk, abut, cut, ba, bb, steep, link, abut_d);
     segs.width_delta = width_delta.as_ref().map(|d| d.as_array());
@@ -6795,6 +6797,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decks::deck_end_joins, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::road_tapers, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::taper_widths_along, m)?)?;
+    m.add_function(wrap_pyfunction!(tapers::taper_limits, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::lane_flow, m)?)?;
     m.add_function(wrap_pyfunction!(roadlanes::generated_lanes, m)?)?;
     m.add_function(wrap_pyfunction!(roadlanes::lane_flow_cells, m)?)?;
@@ -7797,6 +7800,27 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 505: try598's 501 (P1c, the Rust ports 494-500) with RS S2b part 2a (493) and v2 P1b (498) merged; 502-504 are
     // other branches'
     // 508: the full Rust port's r2a18 (sidewalks::sidewalk_normals, sidewalks._normals_2d); 506-507 are other branches'
+    // the fork's grading kernels, first numbered 305-309 on its branch (carriageways, gradebins), as 509:
+    // 305: carriageway_profiles' couplings of three samples (z_a - (1 - alpha) z_b - alpha z_c: roadlaws' landings on the
+    // joined road's solved grade, not its planned one) and the <= kind
+    // 306: grade_points' ground past an abutment end, under the deck: the abutment's slope (1 in slope_run), never
+    // under the point's ground where that stands higher (gradebins::under_deck)
+    // 307: a road running beside a covered tunnel's section in the open keeps its own ground past the section's
+    // painted edge (gradebins::TUNNEL)
+    // 308: grade_points: a road's lanes and its rank's hold end at its wall's face (or fall), the ground steps there
+    // between two roads at other levels (gradebins::pair0 / pair1: the lower road's lanes no longer reach past its
+    // face over the other's carriageway)
+    // 309: carriageway_profiles takes a spacing per sample (the distance to the next): a segment's grade bound and a
+    // window's curve bound are its own spacings', not the chain's one closest-two-samples step (a dip piece with two
+    // samples 0.3 m apart was held to 0.3 m of grade over its whole length)
+    // 509: the fork's 305-309 above merged onto 508
+    // 510: RailNode.group(g) -> (keys, heights): railprofile._find_near reads a group's points (its nearest ones
+    // where no key matched, the fork's Popoli fix on the ported node)
+    // 511: the fork's 307 (a piece of a feature is dropped under a share of it, at most 1 m of it: roads.part_floor,
+    // MIN_PART_M; a share of a 24 km road was 24 m, its 23 m bridge dropped and its range left a hole in the road) merged
+    // on 510: gradesep_layer_rows takes min_part_m, LevelLayer.rules' parameters a 21st, lidar_lines' a 4th, road_specs'
+    // constants "MIN_PART_M"; bridge_level_spans (and level_spans) take absorb_part: a bridge's level fragments under a
+    // share of the road are absorbed into their neighbour as before, only a range under the floor is dropped
     m.add_function(wrap_pyfunction!(roadshape::forks::fork_records, m)?)?;
     // 510: road revamp v2 phase P2a (roadshape::forks::fork_records: the fork / gore records from the map, shadow only,
     // BNE_ROADSHAPE=sheet); 509 is another branch's
@@ -7965,6 +7989,17 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // RoadsysSegments(rails=), RSTILE06) on top of 624 and 625
     // 627: deck_shape(lhw=, nbi=): the deck ends' skew only as the abutment of a short structure's crossing, waterways
     // (kind 3) crossed too, the US bridge inventory's skew first (roadshape.py, nbiskew.py); its ends' audit numbers
+    // 581: upstream dev (580) merged with the fork's grading kernels (509-511 above: their numbers were taken by dev's own 509-511, so
+    // both sets of changes are in this build and the version is past both; rail_crossing_roads takes the road grade law's callback as its last argument
+    // (the third item of a ground crossing, railways.graded_crossings); the plans' SURFACE_WIDTH flag is 8 (4 is TUNNEL))
+    // 582: fill walls (gradebins pair1: the plan's weight on a segment's side, cut columns 6 and 7 (planset NCUT 8), gives the road's
+    // level flat for fill_flat past the core's edge, then a step to the natural ground; grade_points / grade_points_binned take fill_flat
+    // after wall_ahead)
+    // 583: the cutting's wall by the plan's weight too (those columns negative: -1 a cutting's wall, +1 a fill's): the ground over the
+    // road there, the same along the plan's run, not the point's own height over the road's (it flickered round wall_cut); every wall's
+    // flat strip is fill_flat (the lattice's teeth reach) behind the core
+    // 630: upstream dev (629) merged with the fork's grading kernels (581-583 above: gradebins fill / cutting walls, rail_crossing_roads' grade callback),
+    // both sets of changes in this build, the version past both
     // 629: the tunnel plan T1 (roadsys tunnel.rs, tunaudit.rs, tunnelrec.rs; BNE_ROADSYS_TUNNELS)
     // 630 (628 kept for another branch): RoadsysEnds.ceil / RoadsysCeil (roadsys ceil.rs: the ground under a deck at
     // most at its soffit less 0.3 m, BNE_ROADSYS=surface; every evaluator of the physics ground,
@@ -7984,6 +8019,14 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(landings::landing_chain, m)?)?;
     // 639: roadwear::puddle_plan (a tile's puddles: sags, gutters, ruts) and
     // puddle_atlas_px (their masks)
+    // 640: dev (639: the puddle kernels) merged with the fork's grading kernels (581-583, 630 above: gradebins fill / cutting
+    // walls, rail_crossing_roads' grade callback) and dev's 638 landings: both sets of changes in this build, past both
+    // 641: LineNet (linenet.rs: one index of every line the interchange solve reads, its near pairs found once as lines
+    // are added, the pairs' geometry gradeshapes._pair_relations' to the bit)
+    m.add_class::<linenet::LineNet>()?;
+    // 642: LineNet shared by the process's threads (a lock inside: lines only ever added), arclens / boxes / points
+    // 643: carriageway_profiles' soft laws: parameters (chains, 9), a comfortable grade and curve each paid for past it
+    // 644: its soft bounds: parameters (chains, 10), a sample under its floor or over its roof paid for (w_bound)
     // 640 (637-639 taken on dev): winter W3 (snowroad.rs: snowroad_classes / zones / class_at / banks / look /
     // walk_slots / crossing_discs; SnowLook's road mask by (class, zone), 15 slots)
     // 641: roadwear::puddle_spots (a skin's puddles as spots for the mod's aquaplaning)
@@ -8069,6 +8112,32 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (675 and 676 went to deckpieces and meshtrim on dev). snowpack::py::register is the one call at the 655 block above.
     // 681 (680 is claimed by radio-s13a-impl): snowpack.rs v1 replay bindings SnowShard.point / road_levels, the
     // saved-state caps and snowpack_sample(h0) for server/snowpack.py (W5 J5; the dev 679 binary lacks them).
+    // 682: dev's 681 merged with the fork's 640-644 (LineNet, carriageway_profiles' soft laws and bounds): both sets
+    // of kernels in one build, past both; the carriageway solve is the fork's (its own budget, its soft laws), not
+    // dev's 677 rewrite of it
+    // 683: road_tapers' one rule (GitHub fork #274): every taper as long as the road's design speed asks (the 12:1
+    // length and its params gone: params (share, least change, most turn, deck mode), attrs (n, 9) always)
+    // 684: road_tapers' lanes (GitHub fork #282): attrs (n, 12) with each road's lanes, lanes on the left and lane
+    // width; a road with lanes the one it meets has not tapers even at one width, as long as its added lanes ask; rows
+    // (T, 7) with the road met and its end
+    // 685: road_tapers by sides (GitHub fork #331): attrs (n, 16) with each road's offset at its ends, a one-way
+    // road's added side and whether it is laid by lanes; rows (T, 8) with the joint's centre; inside_road_cuts' dseg
+    // (each segment's drawn half width)
+    // 686: lane sections on the map's line (GitHub fork #331): lane_split_jobs no longer moves a section's line, its
+    // profile {"phase"} alone; lane_split_layer keeps a section's placement=* and takes no placement column;
+    // road_tapers eases two roads of one width and count whose centres differ at the joint (a placed one meeting one
+    // on its line); median_modules' half per vertex (each carriageway's drawn half width: its tapers)
+    // 687: a lane section's base lanes (lane_split_jobs' profile "base", RoadRules.road_specs' sec_base column): a
+    // divided road's cap bounds its kept lanes alone, its added lanes on top (specs::added_lanes, fork #352)
+    // 688: tapers::taper_limits, the speed taper's slope and curvature limits for the 3D solve's plan step (fork #319: a
+    // road on the ground pushed aside eases as a lane's taper does)
+    // 689: planset::plan_merge's trim keeps a trimmed side road's own (solved) heights on its cut line, no ease from
+    // the main road's height at its edge (fork #379, #321); its ramp_m parameter gone
+    // 690: specs.rs link_w, a link of two lanes or more at its class's lane width, RoadRules without LINK_M (fork #485);
+    // roadnet::widthlanes::width_rejected's third answer, twin (a one-way road's mapped width its lanes reject, kept
+    // for a twin to cap), and RoadRules.road_specs' re-width of one no twin pairs: its lanes' width (fork #496)
+    // 702: the fork main's 691 (planset::plan_pack's lk, a plan's end carried on past only into a piece of its own
+    // road, fork #546: Porte Maillot bb5e4cb6) merged with the upstream-dev merge's 701: one number above both.
     // 682 (tq259): the far slot leases (server/farowner.py). restore_batches takes the publish callable,
     // restore_publish / restore_finished act by lease (never by key), start_renewal admits through _far_admit.
     // Every caller passes the new signatures. 682 collided with pr1588-fix's airport kernels (and
@@ -8087,8 +8156,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // The crossed-face hold (the crossed faces' edges as chain_heights' holds in SqStroke.floors) was cut (tq259 r15); a crossing's own stations only.
     // roads-worse-fix's own note: (695, tq259 Codex r238c / d259, THE CUT: SQ_FORMAT 7, the record names each run end's owner tunnel end, rule P's moved portal shelved (a portal is the mapped end), the stub rule in the record, legacy one question per tunnel range, KEEP_ARMS_MAX 16 in resolve_joint and both case readers, a mouth arm never a ramp nor a ramp's deck, floors in the square key; roadsys_tunnel_mouths 10-tuple (owner feature, owner point, inner); roads-general-rule renumbers above, 696); (694, tq257 Codex r238b #1-#4: SQ_FORMAT 6, one pairing rule at a node (resolve_joint: active mouths by the legacy flags, then a maximum matching first by rank), the keep problem stored (kcases), one legacy question per tunnel end (tq), tunnel_lines 7-tuple (tuns 9-tuples: dx per end, r238b #4), roadsys_pins_legacy (questions, flags, case blob; tuns 8-tuples); 693, tq255 Codex r238a #3: SQ_FORMAT 5, mlows apart from lows, keep_by tagged by tunnel, tunnel_lines keep groups, roadsys_pins_legacy kws / kbuilt / klegacy; 692, tq255 Codex r238a: keep_ends pairs one deck arm with one tunnel arm per joint (direction, flow), tunnel_goes_on shared by the record and the mapped fallback, loops read per end; 690 / 691 are roads-general-rule / waterfloor; 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     jobtrace::register(m)?;   // (the opt-in job trace, tq384 stage 0; JOBTRACE_ABI 1 names its interface)
+    // 701: the fork's 690 (LineNet, its carriageway solve and laws, road_tapers, link widths) merged with dev's 700
+    // (far slot leases, roadsys QP/SQ formats, roadtone green_cast, jobtrace): both sets of kernels, one number above both.
     demledger::register(m)?;  // (tq334's session answer ledger; DEM_LEDGER_ABI 1 names its interface)
     species::register(m)?;   // (vegetation's species rules, species.rs, PR #1545 (ambafatima); not called by the server yet)
-    m.add("VERSION", 703)?;  // (703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    m.add("VERSION", 708)?;  // (708: road widths from the map (#951): specs.rs without the median stretching, park_m; lane_flow_cells' chains; osm_join without the same-named way's lanes; roadsys_xsec_widths; 707: gradebins LANE_UNDER_M: a tunnel's open section or trench at another level below a road gives way inside the road's carriageway/shoulder core (Porte Maillot f222a, #894); 706: the fork 705 + dev 703 merged, one number above both; fork: the fork 704 + dev 702 merge (demledger, species), gradebins hrank2 in any plan order, plan_merge without trim_side_mouths; dev: tq567 decision digests dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index and tq557 dec_ways_record / dec_ways_parse / dec_merge with DEC_SLICE_RULE, decisions.SLICE_NATIVE)
     Ok(())
 }

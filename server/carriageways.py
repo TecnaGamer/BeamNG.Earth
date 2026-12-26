@@ -33,13 +33,19 @@ not feasible. This module only assembles its inputs and reports measured converg
 import logging
 import math
 import os
+import threading
+import time
 
 import numpy as np
 import dnp
 
 log = logging.getLogger("earthd.grading")
+PROBE = threading.local()   # .on: this thread's solves are probes (a search for the least easing of a law: ix/relax.py): their
+#                             misses are not logged, the answer's are
 
 STEP_M = 4.0            # m between profile samples
+MIN_SEGMENT_M = 0.5     # m: the least spacing a chain's own `ds` gives a segment (two samples closer than this, one point
+                        # the lattice and a joint both asked for, are held to the grade of 0.5 m, not of 0 m)
 TRUST_M = 40.0          # m from a bridge's end over which the ground's weight rises from 0 to 1
 LAMBDA = 2.0e4          # smoothness (a curve of ~40 m per metre of bend where nothing else decides)
 # The road's shape between the points whose heights matter (the user, 2026-11-02: "skip the earthworks calculation as
@@ -50,17 +56,16 @@ LAMBDA = 2.0e4          # smoothness (a curve of ~40 m per metre of bend where n
 # road between those points that keeps to its grade and curve limits and its clearances). Tune with the environment:
 # BNE_CW_LENGTH, BNE_CW_GROUND, BNE_CW_ANCHOR (BNE_CW_LENGTH=0 BNE_CW_GROUND=1 is the earthworks fit as it was).
 LENGTH_BIAS = float(os.environ.get("BNE_CW_LENGTH", "200"))
-GROUND_W = float(os.environ.get("BNE_CW_GROUND", "0.2"))
-ANCHOR_W = float(os.environ.get("BNE_CW_ANCHOR", "5"))
-END_W = ANCHOR_W        # (the name before)
 ROUNDS = 150            # sparse QP iterations at most
-# Each solve must fit 150 rounds in the remaining region budget. Charge only completed rounds.
-# The 12,150-sample, 149-coupling benchmark reserves 1,844,850 units and uses 73,794 in six rounds.
-REGION_WORK_LIMIT = 3_000_000
+# s one region's solves may take at most: exhaustion is reported and the region is not persisted. A worker past
+# earthd's road-tile timeout (300 s) is restarted, its work lost, and the tile built again from the start.
+BUDGET_S = float(os.environ.get("BNE_CW_BUDGET_S", "30"))
+# a system whose laws contradict is solved again with what contradicts eased (ix/relax.py): the harder problem (the interior point
+# gets slow where the feasible set is thin), so its budget is its own
+SOFT_KEYS = ("soft_grade", "w_grade", "soft_K", "w_curve")     # a chain's soft laws (solve), in the kernel's order
+NO_GRADE_CEILING = 1.0      # a chain with a soft grade law and a grade this steep has no hard grade rows (the kernel's)
+NO_CURVE_CEILING = 1.0e-3   # ... with a soft curve law and a K this small, no hard curve rows
 TOUCH_M = 0.75          # m: parts whose ends are this close are joined
-COUPLE_M = 2.5          # m: a chain's end this close to another chain meets it and is held to its height (a slip road's
-                        # end lies up to ~2 m short of the node its overpass starts at: it stayed at the ground beside a
-                        # deck 6 m up, and its surface pulled the ground under the deck's approach 2 m down)
 FAMILY = ("motorway", "trunk")
 # per class: steepest grade, K (m of vertical curve per 1 % of grade change: crest and sag alike)
 LIMITS = {"motorway": (0.05, 30.0), "trunk": (0.06, 25.0), "motorway_link": (0.07, 12.0), "trunk_link": (0.08, 10.0)}
@@ -159,34 +164,6 @@ def chains(parts, tol=TOUCH_M):
     return out
 
 
-def branch_ties(xys, brs, tol=COUPLE_M):
-    """[(chain a, its end sample, chain b, b's sample)]: each chain end (xys: per chain its samples (m, 2); brs: per chain
-    bool (m,), bridge) that lies within tol of another chain's inner sample on the ground (a slip road ending at the
-    joint of an overpass road's parts, or alongside the road it joins, at the road's node or a little short of it: no
-    other chain end meets it there, so the road is no branch point to `chains` and the slip road would be left at its
-    own ground). Held to that sample's height; its chain is solved with the one it meets. Pure."""
-    boxes = [(q.min(0) - tol, q.max(0) + tol) for q in xys]
-    out = []
-    for na, xy in enumerate(xys):
-        for ia in (0, len(xy) - 1):
-            p = xy[ia]
-            best = None
-            for nb, q in enumerate(xys):
-                if nb == na or len(q) < 3 or (p < boxes[nb][0]).any() or (p > boxes[nb][1]).any():
-                    continue
-                if float(np.min(dnp.hypot(*(q[[0, -1]] - p).T))) <= tol:
-                    continue                    # (an end meeting an end: a branch point, coupled as such)
-                d = dnp.hypot(*(q[1:-1] - p).T)
-                j = int(np.argmin(d)) + 1
-                if d[j - 1] > tol or (brs[nb][j - 1] and brs[nb][j] and brs[nb][j + 1]):
-                    continue                    # (too far, or on a deck: a road under a bridge is no branch of it)
-                if best is None or d[j - 1] < best[0]:
-                    best = (float(d[j - 1]), nb, j)
-            if best is not None:
-                out.append((na, ia, best[1], best[2]))
-    return out
-
-
 def weights(br, from_end, trust=TRUST_M):
     """0 on a bridge, rising (smoothstep) to 1 trust m from a bridge's end on the ground. Pure."""
     u = np.clip(from_end / trust, 0.0, 1.0)
@@ -194,21 +171,27 @@ def weights(br, from_end, trust=TRUST_M):
     return np.where(br, 0.0, w)
 
 
-class SolveFailure(RuntimeError):
-    """The solver rejected a profile for these inputs and deterministic work limits."""
-
-
-def solve(chains, couplings=(), rounds=ROUNDS, deadline=None, diagnostics=None):
+def solve(chains, couplings=(), rounds=ROUNDS, deadline=None, diagnostics=None, soft=None, unlimited=False):
     """Profiles of coupled chains; the Rust kernel owns the numerical solve and releases the GIL.
 
-    chains: dicts with t/w (n,), grade, K, optional lo/hi (n,), lam, step, length.
-    couplings: (chain a, sample i, chain b, sample j, "eq" or "ge", value).
+    chains: dicts with t/w (n,), grade, K, optional lo/hi (n,), lam, step, length, and optionally ds (n - 1,): the distance
+    from each sample to the next (a segment's grade bound and a window's curve bound are then its own spacings'; without
+    it, the chain's one `step`, the closest two samples'). Soft laws, optional (SOFT_KEYS): soft_grade, the comfortable
+    grade, and w_grade, what each metre of road pays per (grade past it)^2; soft_K, the comfortable vertical curve's K,
+    and w_curve, its cost likewise. grade and K are then the hard ceilings past which nothing goes. w_bound, optional:
+    lo and hi soft, a sample's shortfall under lo or over hi paid w_bound s^2 / 2 (earthfast 644; 0: hard).
+    couplings: (chain a, sample i, chain b, sample j, "eq", "ge" or "le", value): z_a - z_b = 0, >= value, <= value;
+    or (a, i, b, j, kind, value, chain c, sample k, alpha): the same of z_a - (1 - alpha) z_b - alpha z_c (b's height
+    moved alpha of the way to c's: a road's height where another leaves it; roadlaws' landings).
+    soft: one weight per coupling, or None: an inequality with a weight w > 0 is soft, its shortfall s (m) paid w s^2 / 2
+    instead of holding (0, and an equality: hard).
     Negative sample indices address a chain's end as in NumPy. Optional diagnostics receives
-    convergence and measured constraint residuals. Failure raises RuntimeError with the solver status.
-    Profiles retain input order. The legacy deadline argument has no effect on termination.
+    convergence, budget and measured constraint residuals. The returned profiles retain input order.
     """
     import fast
-    fast.require(677, "carriageway_profiles")
+    cp = list(couplings)
+    three = any(len(c) == 9 for c in cp)
+    fast.require(305 if three or any(c[4] == "le" for c in cp) else 156, "carriageway_profiles")
     target = [np.asarray(c["t"], np.float64) for c in chains]
     offsets = np.r_[0, np.cumsum([len(t) for t in target])].astype(np.int64)
     pack = lambda arrays: np.ascontiguousarray(np.concatenate(arrays) if arrays else np.zeros(0), np.float64)
@@ -223,22 +206,72 @@ def solve(chains, couplings=(), rounds=ROUNDS, deadline=None, diagnostics=None):
     parameters = np.asarray([(float(c["grade"]), float(c["K"]), float(c.get("lam", LAMBDA)),
                               float(c.get("step", STEP_M)), float(c.get("length", LENGTH_BIAS)))
                              for c in chains], np.float64).reshape(-1, 5)
-    cp = list(couplings)
-    if any(kind not in ("eq", "ge") for _a, _i, _b, _j, kind, _v in cp):
-        raise ValueError("carriageway coupling kind must be eq or ge")
-    rows = np.asarray([(a, i, b, j, int(kind == "ge")) for a, i, b, j, kind, _v in cp], np.int64).reshape(-1, 5)
-    values = np.asarray([v for _a, _i, _b, _j, _kind, v in cp], np.float64)
-    if deadline is not None and math.isnan(float(deadline)):
-        raise ValueError("carriageway deadline must not be NaN")
+    if any(k in c for c in chains for k in SOFT_KEYS):
+        # (the soft laws: past a comfortable grade and curve each segment's and window's excess is paid for, grade and K
+        # staying the hard ceilings; 0 where a chain has none)
+        fast.require(643, "carriageway_profiles soft laws")
+        laws = np.asarray([tuple(float(c.get(k, 0.0)) for k in SOFT_KEYS) for c in chains], np.float64).reshape(-1, 4)
+        parameters = np.ascontiguousarray(np.hstack([parameters, laws]))
+    if any(c.get("w_bound") for c in chains):
+        # (soft bounds: a sample under its lo or over its hi paid w_bound per m^2 instead of a hard row; 0: hard)
+        fast.require(644, "carriageway_profiles soft bounds")
+        if parameters.shape[1] == 5:
+            parameters = np.hstack([parameters, np.zeros((len(chains), 4))])
+        wb = np.asarray([float(c.get("w_bound", 0.0)) for c in chains], np.float64).reshape(-1, 1)
+        parameters = np.ascontiguousarray(np.hstack([parameters, wb]))
+    if any(len(c) not in (6, 9) or c[4] not in ("eq", "ge", "le") for c in cp):
+        raise ValueError("carriageway coupling kind must be eq, ge or le, with no third sample or one and its alpha")
+    kinds = {"eq": 0, "ge": 1, "le": 2}
+    if three:
+        rows = np.asarray([tuple(c[:4]) + (kinds[c[4]],) + (tuple(c[6:8]) if len(c) == 9 else (-1, 0)) for c in cp],
+                          np.int64).reshape(-1, 7)
+        alpha = np.asarray([float(c[8]) if len(c) == 9 else 0.0 for c in cp], np.float64)
+    else:
+        rows = np.asarray([tuple(c[:4]) + (kinds[c[4]],) for c in cp], np.int64).reshape(-1, 5)
+        alpha = None
+    values = np.asarray([c[5] for c in cp], np.float64)
+    own = [c.get("ds") for c in chains]
+    spacing = None
+    if any(d is not None for d in own):
+        fast.require(309, "carriageway_profiles spacing")
+        pieces = []
+        for c, t, d in zip(chains, target, own):
+            if d is None:
+                pieces.append(np.zeros(len(t)))             # (0: the chain's step)
+                continue
+            d = np.asarray(d, np.float64)
+            if d.shape != (max(len(t) - 1, 0),):
+                raise ValueError("each carriageway's ds must have one distance per segment")
+            pieces.append(np.r_[np.maximum(d, MIN_SEGMENT_M), 0.0][:len(t)])
+        spacing = pack(pieces)
+    if unlimited:                       # (the 3D solve: no time limit, its answer the converged one or none)
+        budget = float("inf")
+    else:
+        budget = float(deadline) - time.monotonic() if deadline is not None else BUDGET_S
+        if np.isnan(budget):
+            raise ValueError("carriageway deadline must not be NaN")
+        budget = max(0.0, budget)
+        import xproc
+        left = xproc.deadline_left()    # (a pipeline step's time limit is the kernel's too: its own budget never goes past it)
+        if left is not None:
+            budget = max(0.0, min(budget, left))
+    extra = {} if spacing is None else {"spacing": spacing}
+    if soft is not None:
+        soft = np.ascontiguousarray(np.asarray(soft, np.float64).reshape(-1))
+        if len(soft) != len(cp):
+            raise ValueError("carriageway soft weights must be one per coupling")
+        if (soft > 0.0).any():
+            fast.require(643, "carriageway_profiles soft couplings")
+            extra["coupling_soft"] = soft
     z, info = fast._ef.carriageway_profiles(pack(target), pack(weights_), pack(lower), pack(upper), offsets,
-                                           parameters, rows, values, rounds, math.inf)
+                                           parameters, rows, values, rounds, budget,
+                                           *(() if alpha is None and not extra else (alpha,)), **extra)
     if diagnostics is not None:
         diagnostics.update(info)
-    if not info["converged"] or not info["feasible"]:
-        log.warning("carriageways: %d chains, %d couplings: %s, %d iterations, converged=%s feasible=%s; "
+    if (not info["converged"] or not info["feasible"]) and not getattr(PROBE, "on", False):
+        log.warning("carriageways: %d chains, %d couplings: %s, %d iterations, converged=%s feasible=%s budget=%s; "
                     "grade excess %.6f, curve excess %.6f, bounds %.3f/%.3f m, junction %.3f m, clearance %.3f m",
-                    len(chains), len(cp), info["status"], info["rounds"], info["converged"], info["feasible"],
+                    len(chains), len(cp), info["status"], info["rounds"], info["converged"], info["feasible"], info["timed_out"],
                     info["grade_excess"], info["curve_excess"], info["lower_shortfall_m"], info["upper_excess_m"],
                     info["junction_gap_m"], info["clearance_shortfall_m"])
-        raise SolveFailure(f"carriageway solve failed ({info['status']})")
     return [z[a:b] for a, b in zip(offsets[:-1], offsets[1:])]

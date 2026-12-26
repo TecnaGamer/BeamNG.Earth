@@ -37,7 +37,22 @@ import roads  # noqa: E402
 LAT, LON = 39.2834, -76.5934
 from geo_test_cache import SOURCE, work_cache
 
-HAVE_DATA = os.path.isdir(os.path.join(SOURCE, "mapdata")) and os.environ.get("BNGE_ROADGEO_REAL", "1") != "0"
+
+def _cache_has_release_themes(*themes):
+    """Whether the cache's Overture mirror holds each theme (a folder: buildings, roads.<level>...) for the release the
+    code reads now (overturepick.RELEASE). The builds run offline: a cache filled under an earlier release has none of
+    it and a build fails on its first fetch (netfetch.Offline, 2026-12-19, after the release moved to 2026-11-18.0), #832."""
+    import overturepick
+    folder = os.path.join(SOURCE, "mapdata-mirror", "v2", "overture", overturepick.RELEASE)
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return False
+    return all(any(n == t or n.startswith(t + ".") for n in names) for t in themes)
+
+
+HAVE_DATA = (os.path.isdir(os.path.join(SOURCE, "mapdata")) and os.environ.get("BNGE_ROADGEO_REAL", "1") != "0"
+             and _cache_has_release_themes("buildings", "roads"))
 
 
 def east(lat, lon, km):
@@ -287,7 +302,7 @@ class GeoTrackerRebaseTest(unittest.TestCase):
               f"{len(content_after)}, skins after {len(skins_after)}, parts back to base {sum(len(m['parts']) for m in base)}")
 
 
-@unittest.skipUnless(HAVE_DATA, "the map data cache (~/.cache/beamng-earth)")
+@unittest.skipUnless(HAVE_DATA, "the map data cache (~/.cache/beamng-earth) with this release's Overture buildings and roads")
 class RealDataTest(unittest.TestCase):
     def test_content_identical_from_two_anchors(self):
         """The geotile under Fells Point built after a session's anchor tile there, once for an anchor at the place

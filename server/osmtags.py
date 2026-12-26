@@ -43,7 +43,7 @@ log = logging.getLogger("earthd.mapdata")
 URL = "https://data.openstreetmap.us/layercake/highways.parquet"
 HOST = "data.openstreetmap.us"
 VERSION_TTL_S = 7 * 86400       # a pinned version is checked again after this long (the file changes ~weekly)
-RETRY_S = 3600                  # the source unreachable: asked again after this long (offline, blocked, gone)
+RETRY_S = 120                   # the source unreachable: asked again after this long, doubling per failure in a row up to VERSION_TTL_S (rangeread.pinned_version); short to start: a host back up must not stay shut out (2026-11-08)
 PATH = "osm/highways.parquet"   # (the path DuckDB reads it under)
 
 # The query: OSM way id and the parsed tags (NULL where absent or not understood).
@@ -117,8 +117,10 @@ class OsmTags:
     DIR = "osmtags"             # the pinned version's and its blocks' folder under raw_dir (osmfuel.OsmFuel: its own)
 
     def __init__(self, raw_dir, fetcher, url=URL):
-        self.raw_dir, self.fetcher, self.url = raw_dir, fetcher, url
+        self.raw_dir, self.url = raw_dir, url
+        self.fetcher = rangeread.HostDown(fetcher, os.path.join(raw_dir, self.DIR, "hostdown"))
         self._lock = threading.Lock()
+        self._probing = threading.Lock()    # (the one thread asking the host for its version: _version)
         self._remote = None         # (etag, RemoteFile)
         self._checked = 0.0
         self._reader = overture.Reader(raw_dir, fetcher)
@@ -127,13 +129,22 @@ class OsmTags:
 
     def version(self, kind="demand"):
         """(etag, RemoteFile) of the version in use: the one pinned on disk while fresh, else the server's."""
+        if self._probing.locked():      # (another thread is asking the host: not waiting behind it)
+            raise rangeread.RangeError(f"{self.url}: being asked by another thread")
         with self._lock:
             if self._remote is not None and time.time() - self._checked < VERSION_TTL_S:
                 return self._remote
-            # (a pin past VERSION_TTL_S stays in use when the server cannot be asked: stale-if-error)
-            etag, size, fresh_for = rangeread.pinned_version(
-                self.fetcher, self.url, os.path.join(self.raw_dir, self.DIR), kind, VERSION_TTL_S, RETRY_S,
-                f"{self.DIR}: {self.url}")
+            # (a pin past VERSION_TTL_S stays in use when the server cannot be asked: stale-if-error, upstream dev's
+            # rangeread.pinned_version.) The fork's HostDown wrapper (self.fetcher) and its one-asker rule stay: the
+            # asking thread holds _probing, and every other thread is turned away at the top of this method at once
+            # (RangeError) instead of waiting on the lock behind a dead host's connect timeouts (2026-11-08, GitHub #435)
+            self._probing.acquire()
+            try:
+                etag, size, fresh_for = rangeread.pinned_version(
+                    self.fetcher, self.url, os.path.join(self.raw_dir, self.DIR), kind, VERSION_TTL_S, RETRY_S,
+                    f"{self.DIR}: {self.url}")
+            finally:
+                self._probing.release()
             d = os.path.join(self.raw_dir, self.DIR, re.sub(r"[^A-Za-z0-9]+", "_", etag).strip("_"))
             self._remote = (etag, rangeread.RemoteFile([self.url], size, d, self.fetcher, if_match=etag))
             self._checked = time.time() - VERSION_TTL_S + fresh_for     # (asked again after fresh_for)
@@ -464,10 +475,10 @@ def _tags_of(rows):
     return fast._ef.osm_tags(rows if type(rows) is list else list(rows), list(COLUMNS))
 
 
-def cell_rows(t, bounds):
+def cell_rows(t, bounds, only=None):
     """The rows (_rows tuples) of decoded table t (a Layercake row group's, or a tag shard tile's) whose bbox touches
     bounds (lon0, lat0, lon1, lat1): in float32, as the file's bbox and DuckDB's comparison with it (a way whose box
-    ends on the cell's edge)."""
+    ends on the cell's edge). only ((n,) bool): of these rows of t alone (_lane_ways, _join_ways)."""
     if t is None or not len(t["id"]):
         return []
     gone = [c for c in OPTIONAL_TEXT if c + "_ok" not in t]
@@ -478,9 +489,49 @@ def cell_rows(t, bounds):
             t[c + "_ok"], t[c + "_off"], t[c] = np.zeros(n, bool), np.zeros(n + 1, np.int32), np.zeros(0, np.uint8)
     lon0, lat0, lon1, lat1 = bounds
     b = np.float32
-    m = np.flatnonzero((t["bx0"].astype(b) <= b(lon1)) & (t["bx1"].astype(b) >= b(lon0))
-                       & (t["by0"].astype(b) <= b(lat1)) & (t["by1"].astype(b) >= b(lat0)))
-    return _rows(t, m)
+    hit = ((t["bx0"].astype(b) <= b(lon1)) & (t["bx1"].astype(b) >= b(lon0))
+           & (t["by0"].astype(b) <= b(lat1)) & (t["by1"].astype(b) >= b(lat0)))
+    return _rows(t, np.flatnonzero(hit if only is None else hit & only))
+
+
+def _lane_ways(t):
+    """(n,) bool: the rows of decoded table t with a motorway / trunk class (lane_hw): _lane_rows' and roadlanes.join's."""
+    return np.asarray(t["lane_hw_ok"], bool)
+
+
+def _named_rows(t):
+    """{name (UTF-8 bytes): its rows (k,)} of decoded tile t, made once and kept on it."""
+    got = t.get("_named_rows")
+    if got is None:
+        raw, off = np.asarray(t["name"], np.uint8).tobytes(), np.asarray(t["name_off"]).tolist()
+        rows = {}
+        for i in np.flatnonzero(t["name_ok"]).tolist():
+            rows.setdefault(raw[off[i]:off[i + 1]], []).append(i)
+        got = t["_named_rows"] = {k: np.array(v, np.int64) for k, v in rows.items()}
+    return got
+
+
+def _join_ways(t, feats, extra):
+    """(n,) bool: the rows of decoded tile t a join of the roads layer feats can read, with the raceways and busways
+    extra (from_tile's) appended to it: the ways its source records name, those named as one of its roads (join's same-named way), and the motorways and trunks (roadlanes.join's match along
+    a line). A long road's layer reads kilometres
+    of a city's tiles (MapData._osm_extent): five cells round Porte Maillot made 465 000 ways into tags for the
+    20 000 these are (#721)."""
+    out = _lane_ways(t).copy()
+    recs, names = feats.attrs.get("src_record"), feats.attrs.get("name")
+    ids = {int(w["id"]) for w in extra}
+    if recs is not None:
+        ids |= {way_id(str(r)) for r in np.unique(np.asarray(recs))} - {None}
+    out |= np.isin(t["id"], np.array(sorted(ids), np.int64))
+    called = {str(w.get("name") or "") for w in extra}
+    if names is not None:
+        called |= {str(v) for v in np.unique(np.asarray(names))}
+    at = _named_rows(t)
+    for v in called:
+        rows = at.get(v.encode("utf-8", "surrogatepass"))
+        if rows is not None:
+            out[rows] = True
+    return out
 
 
 def tags_and_ways(rows, extra, inside, lines):
@@ -532,10 +583,21 @@ def from_tile(t, bounds):
     return tags_and_ways(rows, extra, inside, lines)
 
 
+def tags_from_tile(t, bounds, feats=None, extra=()):
+    """from_tile's tags alone ({way id: tags} of the rows whose box touches bounds), without its raceways; feats: the
+    roads layer they are joined into (extra: the raceways and busways appended to it first), the ways its join can read
+    alone (_join_ways)."""
+    if t is None or not len(t["id"]):
+        return {}
+    return _tags_of(cell_rows(t, bounds, None if feats is None else _join_ways(t, feats, extra)))
+
+
 def geometry_from_tile(t, bounds, need=None):
     """OsmTags.highway_geometry's answer for bounds from a decoded tag shard tile: {way id: (k, 2) lon/lat}."""
-    geom = t["geom"] if t is not None else {}
-    return {int(w): geom[f] for f, w in _lane_rows(cell_rows(t, bounds), need) if f in geom}
+    if t is None or not len(t["id"]):
+        return {}
+    geom = t["geom"]
+    return {int(w): geom[f] for f, w in _lane_rows(cell_rows(t, bounds, _lane_ways(t)), need) if f in geom}
 
 
 RACEWAY_PAVED = {"", "asphalt", "concrete", "paved", "chipseal"}
@@ -629,18 +691,18 @@ def join(feats, tags, geometry=None):
     """The tags of each road feature (its source record's way id) as attrs columns: floats (NaN where unknown) for
     FLOATS, text ('' where unknown) for TEXTS. feats: an Overture roads Features (attrs src_record). A segment without a
     known way (from a relation) takes the tags of the same-named way around it (_named_way), but its oneway: that way may
-    be one carriageway of the road the segment draws. A way without a lane count takes the count of the same-named way
-    around it going the same way (one-way or not): OpenStreetMap's lanes ahead of the class's width (Portland's
-    arterials carry lanes on some of their ways only, the rest were drawn at the class's guess, the user 2026-10-27).
+    be one carriageway of the road the segment draws. A way without a lane count has none here: its road's count goes on
+    along it from the pieces it meets (roads._lane_chain, #951). Taken here, it was the count of any same-named way
+    round it, a carriageway beside it going the other way too (Xujiahui Road's ramps, Shanghai).
     earthfast osmjoin::osm_join; roadlanes.join after it. Input contract (R2a): feats.attrs an exact dict whose
     src_record / name / class columns are of the contract, tags osm_tags' exact dict of int way ids -> exact dicts,
     int64 offsets and a float64 (k, 2) lonlat; anything else TypeError."""
     import fast
     import mapgeom as mg
     import roadlanes
-    fast.require(455, "osm_join")
+    fast.require(708, "osm_join")
     ids = fast._ef.osm_join(feats.attrs, tags, len(feats), feats.part_off, feats.ring_off, feats.coord_off,
-                            feats.lonlat, list(FLOATS), list(TEXTS), sorted(roadlanes.HIGHWAYS), list(ONEWAY_YES),
+                            feats.lonlat, list(FLOATS), list(TEXTS), sorted(roadlanes.HIGHWAYS),
                             way_id, mg.text_column)
     roadlanes.join(feats, tags, ids, geometry)
     return feats

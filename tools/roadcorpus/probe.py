@@ -41,7 +41,6 @@ import json
 import logging
 import math
 import os
-import resource
 import sys
 import time
 
@@ -134,6 +133,7 @@ def main():
         f.write("\n")
     os.replace(a.json + ".tmp", a.json)
     if a.timing:
+        import resource     # (POSIX only: the module itself imports on Windows too)
         ru = resource.getrusage(resource.RUSAGE_SELF)
         with open(a.timing, "w") as f:
             json.dump({"wall_s": round(time.time() - t0, 1), "cpu_s": round(ru.ru_utime + ru.ru_stime, 1),

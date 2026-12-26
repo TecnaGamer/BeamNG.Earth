@@ -65,7 +65,7 @@ pub(crate) type FxBuild = std::hash::BuildHasherDefault<Fx>;
 
 /// A road id's code points as a set key: equal as the strings, hashed by their length and last 12 code points (GERS
 /// ids are UUIDs: the tail is random; equal ids hash equal, so this only spreads the buckets).
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct IdKey<'a>(&'a [u32]);
 
 impl std::hash::Hash for IdKey<'_> {
@@ -358,34 +358,99 @@ fn continuations(dir: &numpy::ndarray::ArrayView1<f64>, has: &numpy::ndarray::Ar
     Ok(joins)
 }
 
+/// A named road whose lane count can go on along it (roads._lane_chain): its name and class, its sense (1 / -1 one-way
+/// along / against its geometry, 2 two-way), its end nodes along the geometry.
+struct ChainRoad<'a> {
+    name: &'a [u32],
+    cls: i64,
+    sense: i64,
+    ends: (NodeKey, NodeKey),
+}
+
+/// Lane counts carried along a road (#951): a piece without a count takes the count of the piece it goes on as, or that
+/// goes on as it: the same name, class and sense, where at their common end the road has no other piece (one-way: one
+/// arrives and one leaves; two-way: two meet). A road running beside another shares no such end with it, whatever its
+/// name. From piece to piece, the nearest count first; the fewer lanes where two are as near. lanes: per road its
+/// count, NaN: none (filled in place).
+fn chain_counts(roads: &[ChainRoad], lanes: &mut [f64]) {
+    if !lanes.iter().any(|v| v.is_nan()) || lanes.iter().all(|v| v.is_nan()) {
+        return;
+    }
+    let mut group: HashMap<(IdKey, i64, bool), usize, FxBuild> = HashMap::default();
+    let mut node: HashMap<(usize, NodeKey), usize, FxBuild> = HashMap::default();
+    let mut at: Vec<[Vec<usize>; 2]> = Vec::new();        // per road's node: the pieces arriving, leaving (two-way: all in the first)
+    for (i, r) in roads.iter().enumerate() {
+        let k = group.len();
+        let g = *group.entry((IdKey(r.name), r.cls, r.sense == 2)).or_insert(k);
+        let (tail, head) = if r.sense == -1 { (r.ends.1, r.ends.0) } else { r.ends };
+        for (p, leaves) in [(head, 0usize), (tail, if r.sense == 2 { 0 } else { 1 })] {
+            let k = node.len();
+            let q = *node.entry((g, p)).or_insert(k);
+            if q == at.len() {
+                at.push([Vec::new(), Vec::new()]);
+            }
+            at[q][leaves].push(i);
+        }
+    }
+    let mut next: Vec<Vec<usize>> = vec![Vec::new(); roads.len()];
+    for [ins, outs] in &at {
+        let pair = match (ins.as_slice(), outs.as_slice()) {
+            (&[a], &[b]) | (&[a, b], &[]) if a != b => (a, b),
+            _ => continue,
+        };
+        next[pair.0].push(pair.1);
+        next[pair.1].push(pair.0);
+    }
+    loop {
+        let found: Vec<(usize, f64)> = (0..roads.len()).filter(|&i| lanes[i].is_nan()).filter_map(|i| {
+            let v = next[i].iter().map(|&j| lanes[j]).filter(|v| !v.is_nan()).fold(f64::INFINITY, f64::min);
+            v.is_finite().then_some((i, v))
+        }).collect();
+        if found.is_empty() {
+            return;
+        }
+        for (i, v) in found {
+            lanes[i] = v;
+        }
+    }
+}
+
 /// roads.py _lane_flow_local's solve over a cell's roads layer and those round it: per layer its road ids as UCS-4
 /// (n, w) (a NumPy str array's code points, zero-padded), its roads' first and last points (n, 4: lon, lat, lon, lat),
 /// their point counts (n,) and lane_flow attrs rows (n, 5: lane_flow's 4, then 1 for a motorway link the ramp lane
 /// rule checks: tapers::ramp_lane_rule). Each road id once, the first layer's first (as NumPy's unique over the layers
-/// in order); the ramp rule's counts go into the solve as the map's. Returns ((n0,), (n0,)) for the first layer's
+/// in order); the ramp rule's counts go into the solve as the map's. chain_names, chain: per layer roads._lane_chain
+/// (the names as UCS-4; (n, 3): sense (0: none), the map's count or NaN, class code): a named road's count goes on along
+/// it (chain_counts), the flow's counts first, the classes' defaults after. Returns ((n0,), (n0,)) for the first layer's
 /// roads: the count found (NaN: none, or the road's id is an earlier row's) and the ramp rule's count (NaN: none).
 #[pyfunction]
 pub fn lane_flow_cells<'py>(py: Python<'py>, ids: Vec<PyReadonlyArray2<'py, u32>>, pts: Vec<PyReadonlyArray2<'py, f64>>,
                             npts: Vec<PyReadonlyArray1<'py, i64>>, attrs: Vec<PyReadonlyArray2<'py, f64>>,
-                            max_lanes: f64) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+                            max_lanes: f64, chain_names: Vec<PyReadonlyArray2<'py, u32>>,
+                            chain: Vec<PyReadonlyArray2<'py, f64>>)
+                            -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
     let k = ids.len();
-    if pts.len() != k || npts.len() != k || attrs.len() != k {
+    if pts.len() != k || npts.len() != k || attrs.len() != k || chain_names.len() != k || chain.len() != k {
         return Err(PyValueError::new_err("lane_flow_cells: per-layer lists of different lengths"));
     }
     let idv: Vec<_> = ids.iter().map(|a| a.as_array()).collect();
     let ptv: Vec<_> = pts.iter().map(|a| a.as_array()).collect();
     let npv: Vec<_> = npts.iter().map(|a| a.as_array()).collect();
     let atv: Vec<_> = attrs.iter().map(|a| a.as_array()).collect();
+    let cnv: Vec<_> = chain_names.iter().map(|a| a.as_array()).collect();
+    let cav: Vec<_> = chain.iter().map(|a| a.as_array()).collect();
     let mut work = 0usize;
     for l in 0..k {
         let r = idv[l].nrows();
-        if ptv[l].nrows() != r || npv[l].len() != r || atv[l].nrows() != r || ptv[l].ncols() < 4 || atv[l].ncols() < 5 {
+        if ptv[l].nrows() != r || npv[l].len() != r || atv[l].nrows() != r || ptv[l].ncols() < 4 || atv[l].ncols() < 5
+            || cnv[l].nrows() != r || cav[l].nrows() != r || cav[l].ncols() < 3 {
             return Err(PyValueError::new_err("lane_flow_cells: a layer's arrays of different lengths"));
         }
         work += r * (idv[l].ncols() + 8);
     }
     let n0 = if k > 0 { idv[0].nrows() } else { 0 };
     let rows_of: Vec<Vec<&[u32]>> = idv.iter().map(|a| str_rows(a, "lane_flow_cells")).collect::<PyResult<_>>()?;
+    let names_of: Vec<Vec<&[u32]>> = cnv.iter().map(|a| str_rows(a, "lane_flow_cells")).collect::<PyResult<_>>()?;
     let out = crate::release(py, work, || {
         let key = crate::tapers::node_key;
         // each id once, the first layer's first: its row is kept; of those, the counted roads (a one-way sign, two
@@ -396,12 +461,23 @@ pub fn lane_flow_cells<'py>(py: Python<'py>, ids: Vec<PyReadonlyArray2<'py, u32>
         let mut counted: Vec<(NodeKey, NodeKey, [f64; 4])> = Vec::new();
         let mut cand: Vec<bool> = Vec::new();           // per counted road: the ramp lane rule checks it
         let mut mine: Vec<usize> = Vec::new();         // per counted road: its row in the first layer, or n0
+        let mut roads: Vec<ChainRoad> = Vec::new();     // the named roads a count goes on along, ...
+        let mut road_n: Vec<f64> = Vec::new();          // ... the map's count of each, ...
+        let mut road_c: Vec<Option<usize>> = Vec::new();    // ... its counted road, ...
+        let mut road_r: Vec<usize> = Vec::new();        // ... and its row in the first layer, or n0
         let mut g = 0;
         for (l, rows) in rows_of.iter().enumerate() {
-            let (p, a, np) = (&ptv[l], &atv[l], &npv[l]);
+            let (p, a, np, ca) = (&ptv[l], &atv[l], &npv[l], &cav[l]);
             for (r, id) in rows.iter().enumerate() {
                 if seen.insert(IdKey(id)) {
                     first[g] = true;
+                    if ca[[r, 0]] != 0.0 && np[r] >= 2 {
+                        roads.push(ChainRoad { name: names_of[l][r], cls: ca[[r, 2]] as i64, sense: ca[[r, 0]] as i64,
+                                               ends: (key(p[[r, 0]], p[[r, 1]]), key(p[[r, 2]], p[[r, 3]])) });
+                        road_n.push(ca[[r, 1]]);
+                        road_c.push((a[[r, 0]] != 0.0).then_some(counted.len()));
+                        road_r.push(if l == 0 { r } else { n0 });
+                    }
                     if a[[r, 0]] != 0.0 && np[r] >= 2 {
                         counted.push((key(p[[r, 0]], p[[r, 1]]), key(p[[r, 2]], p[[r, 3]]),
                                       [a[[r, 0]], a[[r, 1]], a[[r, 2]], a[[r, 3]]]));
@@ -414,7 +490,7 @@ pub fn lane_flow_cells<'py>(py: Python<'py>, ids: Vec<PyReadonlyArray2<'py, u32>
         }
         let mut out = vec![f64::NAN; n0];
         let mut ramp = vec![f64::NAN; n0];
-        if counted.is_empty() {
+        if counted.is_empty() && roads.is_empty() {
             return (out, ramp);
         }
         let mut layers: Vec<(usize, usize, usize)> = Vec::with_capacity(k);     // (layer, first global row, rows)
@@ -435,7 +511,18 @@ pub fn lane_flow_cells<'py>(py: Python<'py>, ids: Vec<PyReadonlyArray2<'py, u32>
                 counted[c].2[1] = *v;
             }
         }
-        let got = lane_flow_core(&counted, blockers, max_lanes);
+        let got = lane_flow_core(&counted, blockers, max_lanes, |lanes| {
+            let mut n: Vec<f64> = road_n.iter().zip(&road_c).map(|(&v, c)| c.map_or(v, |c| lanes[c])).collect();
+            chain_counts(&roads, &mut n);
+            for (j, c) in road_c.iter().enumerate() {
+                match *c {
+                    Some(c) => lanes[c] = n[j],
+                    // (NaN: no count reached it; NaN.min(max) is max)
+                    None if road_r[j] < n0 && road_n[j].is_nan() && !n[j].is_nan() => out[road_r[j]] = n[j].min(max_lanes),
+                    None => {}
+                }
+            }
+        });
         for (c, &r) in mine.iter().enumerate() {
             if r < n0 {
                 out[r] = got[c];

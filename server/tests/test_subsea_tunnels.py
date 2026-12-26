@@ -242,7 +242,7 @@ class SubseaProfileTest(unittest.TestCase):
         tp, f = self.setup_bay()
         chunks = roads._tunnel_chunks(tp, [f], (-128., -128., 128., 128.))
         self.assertTrue(chunks)
-        floor = roadmesh.deck(chunks, (0., 0., 0.))
+        floor = roadmesh.deck(chunks, (0., 0., 0.), tunnel_floors=True)    # (the tube's floor, in its mesh: #269)
         tube = roadmesh.tunnel(chunks, (0., 0., 0.))
         self.assertIsNotNone(floor, "the drivable deck must be emitted as well as the walls")
         self.assertIsNotNone(tube)
@@ -265,7 +265,7 @@ class SubseaProfileTest(unittest.TestCase):
                 tp, f = self.setup_bay(surface=surface)
                 chunks = roads._tunnel_chunks(tp, [f], (-128., -128., 128., 128.), terrain_paint=True)
                 self.assertTrue(any(c.get("tunnel") and c.get("deck") for c in chunks))
-                self.assertIsNotNone(roadmesh.deck(chunks, (0., 0., 0.)))
+                self.assertIsNotNone(roadmesh.deck(chunks, (0., 0., 0.), tunnel_floors=True))
 
 
 class SubseaHandshakeTest(ServerHarness):

@@ -760,10 +760,11 @@ o.pool.shutdown()
 g = grading._Planner.__new__(grading._Planner)
 g.lock = threading.Lock()
 g.cells, g.stages, g.keeps, g.covers, g.opens, g.dgcells = {}, {}, {}, {}, {}, {}
-g.failed, g.short, g.stage_short, g._road_stages = {}, set(), set(), {}
+g.failed, g.short, g.stage_short, g._road_stages = {}, {}, {}, {}
 g.key_locks, g.store, g.shared = {}, None, None
 g._dg_local = threading.local()
 g._cell_deck_patches = lambda k: []
+g.unders, g._deck_unders = {}, lambda k: []     # (the fork's _plan_cell keeps its cell's deck unders too)
 g._stack_entry = lambda k, dg: None
 made = []
 g._make_cell = lambda k: made.append(k) or ([], [], [], [], None)

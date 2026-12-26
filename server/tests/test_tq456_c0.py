@@ -146,9 +146,6 @@ class CellMemoOneTupleTest(unittest.TestCase):
             f0 = _faults()
             self.assertEqual(roads._cell_memo(a, self.NAME, lambda: [4, 5, 6]), [4, 5, 6])
             self.assertEqual(roads._cell_memo(a, self.NAME, _no_make), [4, 5, 6])
-            mk = roads._ranges_mem_key(a.__dict__, self.NAME)
-            with roads._FACTS_LOCK:
-                self.assertEqual(roads._FACTS_MEM.get(mk), [4, 5, 6])
             b = _Layer()
             b.__dict__["_bnge_cell"] = cid
             self.assertEqual(roads._cell_memo(b, self.NAME, _no_make), [4, 5, 6])

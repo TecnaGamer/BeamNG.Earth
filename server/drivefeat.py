@@ -492,12 +492,13 @@ def _on_roads(roads, pts):
 
 def barrier_rows(frame, box, points, roads, elev, routed):
     """Forest rows of the barriers on the roads (points: infra_points of BARRIER_CLASSES; roads: build_tile's roads_out
-    rows (fid, spec, pts (k, 3), lon); routed: routed_of) with their point in box (x0, y0, x1, y1): a gate's leaf (two
+    rows, roads.near_road's; routed: routed_of) with their point in box (x0, y0, x1, y1): a gate's leaf (two
     leaves on a road wider than one), a lift gate's cabinet and boom, a height restrictor's frame (the narrowest
     HR_WIDTHS one spanning the road), bollards. Open / closed as the module says. Cattle grids: cattle_grid_chunks."""
     import numpy as np
     import dnp
     import areaprops
+    import roads as roadsmod
     pts = [p for p in points if p[2] != "cattle_grid" and box[0] <= p[0] < box[2] and box[1] <= p[1] < box[3]]
     roads = [r for r in roads if len(r[2]) >= 2]
     if not pts or not roads:
@@ -509,7 +510,8 @@ def barrier_rows(frame, box, points, roads, elev, routed):
         if li < 0:
             continue
         rf, spec = roads[li][0], roads[li][1]
-        half = float(spec.width) / 2
+        # (its drawn half width at the foot: roads.near_road's, its tapers, GitHub fork #411)
+        half = float(roadsmod.half_near(roads[li][2], roads[li][4], [ft[1], ft[2]])[0])
         if ft[5] > half + BARRIER_ON_M:
             continue
         u = np.array([ft[3], ft[4]])

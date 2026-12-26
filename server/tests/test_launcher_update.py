@@ -11,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))       # (server/: selfupdate)
 import launcher
+import symlinks  # noqa: E402  (#427: whether this machine lets a test make a link)
 import localization
 
 NEWER = {"current": "1.0.0", "latest": "1.1.0", "url": "https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.1.0"}
@@ -121,6 +122,7 @@ class UpdateAtStart(unittest.TestCase):
         import selfupdate
         started = []
         with mock.patch.object(selfupdate, "packaged_path", lambda: "/d/My.AppImage"), \
+                mock.patch.object(launcher, "IS_WIN", False), \
                 mock.patch.dict(os.environ, {"BNE_APP_PATH": "/d/My.AppImage"}), \
                 mock.patch.object(launcher, "asset_is_appimage", lambda: True), \
                 mock.patch.object(launcher, "IS_WIN", False):   # (the Linux branch on the Windows CI job too, Codex r1 P2)
@@ -138,6 +140,7 @@ class UpdateAtStart(unittest.TestCase):
         self.assertFalse(r)
         self.assertEqual(asked, [])
 
+    @symlinks.needed
     def test_restart_uses_the_absolute_real_path(self):
         import tempfile
         d = tempfile.mkdtemp()

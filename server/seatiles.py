@@ -158,15 +158,24 @@ def low_points(frame, x, y, pts, ground_at, sea_at, raw=None, radius=LOW_ROAD_RA
     la, lo, _ = frame.enu_to_geodetic(q[:, 0], q[:, 1], np.zeros(len(q)))
     la, lo = np.asarray(la, np.float64).reshape(-1), np.asarray(lo, np.float64).reshape(-1)
     q = q[np.asarray(ground_at(la, lo), np.float64).reshape(-1) < SEA_E - LOW_ROAD_M]
-    d = LOW_ROAD_SHORE_M
+    return q[~near_sea(frame, q, sea_at)]
+
+
+def near_sea(frame, pts, sea_at, d=LOW_ROAD_SHORE_M):
+    """(n,) bool: the points pts ((n, 2) frame xy) with sea (sea_at(lat, lon) -> bool) at them or d m off in one of
+    eight directions: the shore, where a road under the sea lies in a tile that is mostly sea and kept (low_points
+    leaves those out) and where the 3D solve keeps a road over the sea (grade3d.laws.lay's floor)."""
+    pts = np.asarray(pts, np.float64).reshape(-1, 2)
+    out = np.zeros(len(pts), bool)
     for dx, dy in ((0.0, 0.0), (d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d), (.7 * d, .7 * d), (-.7 * d, .7 * d),
                    (.7 * d, -.7 * d), (-.7 * d, -.7 * d)):
-        if not len(q):
+        todo = np.flatnonzero(~out)
+        if not len(todo):
             break
-        a, b, _ = frame.enu_to_geodetic(q[:, 0] + dx, q[:, 1] + dy, np.zeros(len(q)))
-        q = q[~np.asarray(sea_at(np.asarray(a, np.float64).reshape(-1), np.asarray(b, np.float64).reshape(-1)),
-                          bool).reshape(-1)]
-    return q
+        a, b, _ = frame.enu_to_geodetic(pts[todo, 0] + dx, pts[todo, 1] + dy, np.zeros(len(todo)))
+        out[todo] = np.asarray(sea_at(np.asarray(a, np.float64).reshape(-1), np.asarray(b, np.float64).reshape(-1)),
+                               bool).reshape(-1)
+    return out
 
 
 def low_roads(frame, x, y, lines, ground_at, sea_at, raw_at=None, radius=LOW_ROAD_RADIUS_M, step=LOW_ROAD_STEP_M):

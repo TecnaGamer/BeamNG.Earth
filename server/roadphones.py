@@ -46,18 +46,20 @@ def on_highways(frame,roads,box,pad=25.):
     """
     from furniture import _seg_dist_min
     import countrybounds
-    all_lines=[(sp.width/2,np.asarray(line)[:,:2])for _,sp,line,*_ in roads if len(line)>1]
+    import roads as roadsmod
+    # (each road where it is drawn, its tapers: roads.near_blockers, GitHub fork #411)
+    all_lines=[(half,line)for line,half in roadsmod.near_blockers([r for r in roads if len(r[2])>1])]
     highways=[r for r in roads if r[1].cls in {'motorway','trunk'} and r[1].kind=='paved'
               and not r[1].link and len(r[2])>1]
     out=[]
     for phone in nearby(frame,box,pad):
         if countrybounds.bundled().at(phone['lat'],phone['lon'])!='FR':continue
         p=phone['point'].copy();best=None
-        for fid,sp,line,*_ in highways:
+        for fid,sp,line,_lon,half in highways:
             line=np.asarray(line,float);d=np.diff(line,axis=0);l2=(d[:,:2] * d[:,:2]).sum(1)
             u=np.clip(((p[:2]-line[:-1,:2])*d[:,:2]).sum(1)/np.maximum(l2,1e-9),0,1)
             q=line[:-1]+u[:,None]*d;ds=dnp.norm(q[:,:2]-p[:2],axis=1);k=int(ds.argmin())
-            if ds[k]>22 or ds[k]<sp.width/2+.5 or l2[k]<1e-9:continue
+            if ds[k]>22 or ds[k]<(half[k]*(1-u[k])+half[k+1]*u[k])+.5 or l2[k]<1e-9:continue
             key=(float(ds[k]),str(fid))
             if best is None or key<best[0]:best=(key,fid,q[k],d[k,:2]/np.sqrt(l2[k]))
         if best is None:continue

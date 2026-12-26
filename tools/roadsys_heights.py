@@ -66,8 +66,10 @@ def main():
     import mapdata
     import netfetch
     import revisit
+    import navgraph
     import roads
     import roadsys
+    navgraph.install_driving_side(lambda: None, lambda: True)   # (the roads' driving side: the border's country, #341)
     fetcher = netfetch.Fetcher(offline=not a.online, stats_dir=os.path.join(cache, "netstats"))
     md = mapdata.MapData(cache, fetcher=fetcher)
     dem = demmod.Dem(cache, fetcher=fetcher)

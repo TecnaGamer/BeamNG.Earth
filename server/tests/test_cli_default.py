@@ -10,8 +10,7 @@ To record a tree for comparison without replacing the other historical expectati
 
     python3 server/tests/test_cli_default.py --write <server dir> <scratch output.json>
 
-(test_v131_default.py pins the Server() library default and terrain mode the same way.) compute()
-patches the fake clock into the earthd module it imported only inside a `with` block.
+compute() patches the fake clock into the earthd module it imported only inside a `with` block.
 """
 import asyncio
 import hashlib

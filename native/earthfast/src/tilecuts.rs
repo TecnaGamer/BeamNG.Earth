@@ -44,12 +44,16 @@ pub fn road_cut_boxes<'py>(py: Python<'py>, segs: PyReadonlyArray2<'py, f64>, st
 }
 
 /// inside_blockers over the blockers b with keep[b] only, half width hw[b], their boxes (road_cut_boxes) given:
-/// which points (n, 2) lie within hw[b] of a segment of a kept blocker.
+/// which points (n, 2) lie within hw[b] of a segment of a kept blocker; dseg (m,), where given: each segment k's
+/// change of its blocker's half width (hw[b] + dseg[k]: a road's drawn half there less its own, its tapers;
+/// GitHub fork #331).
 #[pyfunction]
+#[pyo3(signature = (pts, segs, starts, boxes, keep, hw, dseg=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn inside_road_cuts<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, segs: PyReadonlyArray2<'py, f64>,
                              starts: PyReadonlyArray1<'py, i64>, boxes: PyReadonlyArray2<'py, f64>,
-                             keep: PyReadonlyArray1<'py, bool>, hw: PyReadonlyArray1<'py, f64>)
+                             keep: PyReadonlyArray1<'py, bool>, hw: PyReadonlyArray1<'py, f64>,
+                             dseg: Option<PyReadonlyArray1<'py, f64>>)
                              -> PyResult<Bound<'py, PyArray1<bool>>> {
     let p = pts.as_array();
     let sg = segs.as_array();
@@ -62,8 +66,17 @@ pub fn inside_road_cuts<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, s
         || (nb > 0 && st[nb] as usize > sg.nrows()) {
         return Err(pyo3::exceptions::PyValueError::new_err("inside_road_cuts: mismatched arrays"));
     }
+    let ds = dseg.as_ref().map(|d| d.as_array());
+    if let Some(d) = &ds {
+        if d.len() != sg.nrows() {
+            return Err(pyo3::exceptions::PyValueError::new_err("inside_road_cuts: one dseg per segment"));
+        }
+    }
+    let dk = |k: usize| ds.as_ref().map_or(0.0, |d| d[k]);
+    // (each blocker's box grown by its widest half)
+    let grow = |b: usize| h[b] + ((st[b] as usize)..(st[b + 1] as usize)).map(dk).fold(0.0, f64::max);
     let kept: Vec<(usize, f64, f64, f64, f64)> = (0..nb).filter(|&b| kp[b])
-        .map(|b| (b, bx[[b, 0]] - h[b], bx[[b, 1]] - h[b], bx[[b, 2]] + h[b], bx[[b, 3]] + h[b])).collect();
+        .map(|b| { let g = grow(b); (b, bx[[b, 0]] - g, bx[[b, 1]] - g, bx[[b, 2]] + g, bx[[b, 3]] + g) }).collect();
     let n = p.nrows();
     let mut out = vec![false; n];
     for i in 0..n {
@@ -77,7 +90,7 @@ pub fn inside_road_cuts<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, s
                 let (dx, dy) = (sg[[k, 2]] - ax, sg[[k, 3]] - ay);
                 let l2 = (dx * dx + dy * dy).max(1e-12);
                 let t = (((x - ax) * dx + (y - ay) * dy) / l2).clamp(0.0, 1.0);
-                if (x - (ax + t * dx)).dhypot(y - (ay + t * dy)) < h[b] {
+                if (x - (ax + t * dx)).dhypot(y - (ay + t * dy)) < h[b] + dk(k) {
                     out[i] = true;
                     break 'blk;
                 }

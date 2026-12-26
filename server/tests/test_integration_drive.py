@@ -501,6 +501,7 @@ class DriveBase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)     # (first added, last run: after run_drive's cleanup that closes its read of the log)
         self.user = self.tmp.name
         self.errlog = open(os.path.join(self.user, "earthd.log"), "w+")
         script = SERVER_DIR / self.launcher if self.launcher == "earthd.py" else Path(__file__).parent / self.launcher
@@ -524,7 +525,6 @@ class DriveBase(unittest.TestCase):
         if keep:
             Path(f"{keep}.{self.near_visual}{'' if self.cells == 32 else self.cells}{'' if self.block == 1024 else f'_b{self.block}'}"
                  ).write_text(Path(self.errlog.name).read_text())
-        self.tmp.cleanup()
 
     def fs(self, vfs):
         return os.path.join(self.user, vfs.lstrip("/"))
@@ -752,14 +752,7 @@ class DriveBase(unittest.TestCase):
                     stats["far_done"].append((m["count"], len(far.eager_keys())))
 
         def pump(until_wall):
-            while True:
-                try:
-                    m = c.recv(max(until_wall - time.monotonic(), 0.0005))
-                except TimeoutError:
-                    if time.monotonic() >= until_wall:
-                        return
-                    continue
-                handle(m)
+            c.pump(until_wall, handle)          # (polled: a socket wait overshoots Windows' timer tick, #458)
 
         # --- commits (core.lua commitTeleport / commitTerrain / commitRebase) -----------------
         def send_commits(aid, cx, cy):
@@ -1706,13 +1699,7 @@ class FollowDrive512Test(unittest.TestCase):
         while driven < distance:
             out["frames"] += 1
             clock += self.DT
-            while True:                         # real time: the server's latency is the real one
-                try:
-                    handle(client.recv(max(0.0005, wall0 + clock - time.monotonic())))
-                except TimeoutError:
-                    break
-                if time.monotonic() >= wall0 + clock:
-                    break
+            client.pump(wall0 + clock, handle)  # real time: the server's latency is the real one (#458)
             x, y = x + vx * self.DT, y + vy * self.DT
             driven += speed * self.DT
             out["fast_frames"] += modsim.follow_mode(vx, vy, size)[2] > 0

@@ -161,9 +161,10 @@ class PickTest(unittest.TestCase):
 
     def test_cache_dir_by_the_server_s_rules(self):
         """Codex round 2: the pick's cache folder is the server's (the last --cache-dir, relative to its folder)."""
-        self.assertEqual(op.cache_dir_of(["--cache-dir", "a", "--cache-dir=b"], "/d", "/root"), "/root/b")
-        self.assertEqual(op.cache_dir_of([], "/d", "/root"), "/d")
-        self.assertEqual(op.cache_dir_of(["--cache-dir", "~/c"], "/d", "/root"), os.path.expanduser("~/c"))
+        a = os.path.abspath     # (absolute, as earthd makes it: on Windows on the current drive)
+        self.assertEqual(op.cache_dir_of(["--cache-dir", "a", "--cache-dir=b"], "/d", "/root"), a("/root/b"))
+        self.assertEqual(op.cache_dir_of([], "/d", "/root"), a("/d"))
+        self.assertEqual(op.cache_dir_of(["--cache-dir", "~/c"], "/d", "/root"), a(os.path.expanduser("~/c")))
 
     def test_rejection_then_offline_never_takes_it(self):
         """Codex round 1: an answer that says no forgets the release as a fallback at once (not when a server later
@@ -324,32 +325,34 @@ class PickTest(unittest.TestCase):
     def test_launcher_cache_dir_without_saving(self):
         import launcher
         with mock.patch.object(launcher, "app_settings", return_value={"cacheDir": "/saved"}):
-            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x"]), "/x")
-            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x", "--cache-dir=/y"]), "/y")
+            a = os.path.abspath     # (absolute, by the server's rules: overturepick.cache_dir_of)
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x"]), a("/x"))
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x", "--cache-dir=/y"]), a("/y"))
             self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "rel"]),
                              os.path.join(launcher.ROOT, "rel"))
-            self.assertEqual(launcher.pick_cache_dir(None, []), "/saved")
+            self.assertEqual(launcher.pick_cache_dir(None, []), a("/saved"))
             self.assertEqual(launcher.pick_cache_dir("default", []), launcher.apppaths.default_cache_dir())
 
     def test_cache_and_offline_from_earthds_parse(self):
         """tq259 round 7 own pass: the pick's cache folder and offline came from a scan of the options' text, so an
         abbreviation earthd takes ("--cache-d X", "--off") or "~" was missed (the default cache, a network pick)."""
         import launcher
+        A = os.path.abspath     # (earthd's parse makes a given folder absolute: "/x" is "C:\x" on Windows)
         with mock.patch.object(launcher, "app_settings", return_value={"cacheDir": "/saved"}):
-            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-d", "/x"]), "/x")
-            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir=~/c"]), os.path.expanduser("~/c"))
-            self.assertEqual(launcher.pick_cache_dir(None, ["--port", "bad", "--cache-dir", "/x"]), "/saved")
-        self.assertEqual(launcher.options_cache(["--off"], "/d"), ("/d", True))
-        self.assertEqual(launcher.options_cache(["--port", "bad"], "/d"), ("/d", True),
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-d", "/x"]), A("/x"))
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir=~/c"]), A(os.path.expanduser("~/c")))
+            self.assertEqual(launcher.pick_cache_dir(None, ["--port", "bad", "--cache-dir", "/x"]), A("/saved"))
+        self.assertEqual(launcher.options_cache(["--off"], "/d"), (A("/d"), True))
+        self.assertEqual(launcher.options_cache(["--port", "bad"], "/d"), (A("/d"), True),
                          "a refused command is offline: nothing fetched for it (round 8, Codex r259j #3)")
-        self.assertEqual(launcher.options_cache([], "/d"), ("/d", False))
+        self.assertEqual(launcher.options_cache([], "/d"), (A("/d"), False))
         seen = []
         with mock.patch.object(op, "Pick", side_effect=lambda cache, offline=False: seen.append((cache, offline))):
             import start
             launcher.overture_pick(argparse.Namespace(extra=["--", "--off"], cache_dir="/given"))
             with mock.patch("apppaths.app_settings", return_value={"cacheDir": "/saved"}):
                 start.overture_pick(["--cache-d", "/y", "--off"])
-        self.assertEqual(seen, [("/given", True), ("/y", True)])
+        self.assertEqual(seen, [(A("/given"), True), (A("/y"), True)])
 
     def test_constants_agree(self):
         import cdn

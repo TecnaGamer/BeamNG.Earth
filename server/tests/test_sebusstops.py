@@ -75,7 +75,7 @@ class KindTest(unittest.TestCase):
 
 
 class PoleTest(unittest.TestCase):
-    near = [("rd", type("S", (), {"width": 7.0})(), np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]]))]
+    near = [roads.near_road("rd", type("S", (), {"width": 7.0})(), np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]]), None)]
 
     def test_at_the_kerb_on_the_stops_side_ahead_of_it(self):
         x, y, gx, gy = sebusstops.pole(50.0, -5.0, self.near)       # south of a road east: its traffic goes east
@@ -101,7 +101,7 @@ class PoleTest(unittest.TestCase):
 
     def test_a_halt_on_a_one_way_road_stands_on_its_right(self):
         for d, want in ((1, -1.0), (-1, 1.0)):
-            near = [("rd", type("S", (), {"width": 7.0, "oneway": True, "dir": d})(), self.near[0][2])]
+            near = [roads.near_road("rd", type("S", (), {"width": 7.0, "oneway": True, "dir": d})(), self.near[0][2], None)]
             for fid in "abcd":
                 y = sebusstops.pole(50.0, 0.0, near, (), fid)[1]
                 self.assertAlmostEqual(y, want * (3.5 + sebusstops.KERB_M))

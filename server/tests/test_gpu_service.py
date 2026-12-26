@@ -144,7 +144,7 @@ class KeptPhotoKeyTest(unittest.TestCase):
         import earthd
         import revisit
         self.assertGreaterEqual(earthd.BASE_PHOTO_VERSION, 3)
-        from tests.test_base_photo_revisit import fake_server
+        from test_base_photo_revisit import fake_server
         with tempfile.TemporaryDirectory() as d, mock.patch.object(revisit, "ON", True):
             srv = fake_server(d)
             a = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])

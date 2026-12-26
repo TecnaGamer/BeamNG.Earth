@@ -147,7 +147,10 @@ fn too_short() -> PyErr {
     pyo3::exceptions::PyValueError::new_err("iterator too short")
 }
 
-/// width_rejected's body past its early returns (roads.width_rejected): (rule rows (nw,) bool, OSM (n,) bool). cls:
+/// width_rejected's body past its early returns (roads.width_rejected): (rule rows (nw,) bool, OSM (n,) bool, twin
+/// (n,) bool: a one-way road whose mapped width, rule's or OSM's, its lanes would reject, kept for a twin carriageway
+/// to cap through the pairing: one without a twin is judged against its lanes as any road, RoadRules.road_specs, #496).
+/// cls:
 /// STYLE's index of str(class) (names: STYLE's keys, the last of a repeated one) where there is no subtype or
 /// str(subtype) == "road", else -1 (has_class false: "class" not in attrs, every road "unknown"); none of STYLE: none
 /// rejected. Then oneway_fn() (the oneway rule's has mask), links_fn() (as bool), rules_fn() (RoadRules) and the
@@ -155,7 +158,8 @@ fn too_short() -> PyErr {
 /// OSM's (osm_fn(), where has_osm). A value is a candidate where the rule rejects it with one lane (maybe); with none,
 /// no lanes asked. Each candidate's lanes: lane_evidence(home)[j] of home_copy(feats, i) -> (home, j), else
 /// lane_evidence(feats)[i] (asked once, before the first). Tested: candidates with lanes, or trunks (not links) without,
-/// not one-way; with none left, none rejected; else each source's rule rejects with those lanes, among them.
+/// not one-way (one-way ones: twin); with none left, none rejected; else each source's rule rejects with those
+/// lanes, among them.
 #[pyfunction]
 #[pyo3(signature = (feats, n, names, attrs, oneway_fn, links_fn, rules_fn, wt, nw, ow, osm_fn, factor,
                     lane_evidence, home_copy))]
@@ -165,7 +169,7 @@ pub fn width_rejected<'py>(py: Python<'py>, feats: Bound<'py, PyAny>, n: usize, 
                            rules_fn: Bound<'py, PyAny>, wt: Option<Bound<'py, PyAny>>, nw: usize,
                            ow: Option<Bound<'py, PyAny>>, osm_fn: Bound<'py, PyAny>, factor: f64,
                            lane_evidence: Bound<'py, PyAny>, home_copy: Bound<'py, PyAny>)
-                           -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+                           -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let np = py.import("numpy")?;
     // (the input contract: attrs an exact dict, each column read checked where it is read; nw the facade's
     // len(wt.feature), not read again)
@@ -178,7 +182,7 @@ pub fn width_rejected<'py>(py: Python<'py>, feats: Bound<'py, PyAny>, n: usize, 
     }
     let has_osm = ow.is_some();
     let zeros = |k: usize| vec![false; k].into_pyarray(py);
-    let out = || (zeros(nw).into_any(), zeros(n).into_any());
+    let out = || (zeros(nw).into_any(), zeros(n).into_any(), zeros(n).into_any());
     let mut pos: HashMap<&str, i32> = HashMap::new();
     for (k, c) in names.iter().enumerate() {
         pos.insert(c.as_str(), k as i32);
@@ -279,22 +283,45 @@ pub fn width_rejected<'py>(py: Python<'py>, feats: Bound<'py, PyAny>, n: usize, 
         };
         lanes.set_item(i, v)?;
     }
-    // (no lane data anywhere on the road: only a trunk is tested, as two lanes; a one-way carriageway keeps its width)
+    // (no lane data anywhere on the road: only a trunk is tested, as two lanes; a one-way carriageway keeps its width
+    // where a twin caps it: twin, the pairing's to judge)
     let guess: Vec<bool> = (0..n).map(|k| cls_s[k] == "trunk").collect();
     let guess = guess.into_pyarray(py).into_any().bitand(link.call_method0("__invert__")?)?;
     let lanes_pos = lanes.rich_compare(0i64, pyo3::basic::CompareOp::Gt)?;
     let maybe = maybe.call_method1("__iand__", (lanes_pos.bitor(&guess)?,))?;
-    let maybe = maybe.call_method1("__iand__", (oneway.call_method1("astype", (&pybool,))?.call_method0("__invert__")?,))?;
-    if !maybe.call_method0("any")?.is_truthy()? {
+    let ow_b = oneway.call_method1("astype", (&pybool,))?;
+    let twin_cand = maybe.bitand(&ow_b)?;
+    let maybe = maybe.call_method1("__iand__", (ow_b.call_method0("__invert__")?,))?;
+    let tested = maybe.call_method0("any")?.is_truthy()?;
+    if !tested && !twin_cand.call_method0("any")?.is_truthy()? {
         return Ok(out());
     }
     let mut res = Vec::new();
+    let tc: Vec<bool> = twin_cand.call_method0("tolist")?.extract()?;
+    let mut twin = vec![false; n];
     for (f, v) in &srcs {
         let bad = reject(&lanes, f, v)?;
-        res.push(bad.bitand(maybe.get_item(f)?)?);
+        if tested {
+            res.push(bad.bitand(maybe.get_item(f)?)?);
+        }
+        // (the twin: each value its lanes reject of a one-way candidate's feature, read value by value, a one-row
+        // answer for every row as numpy broadcasts it; a feature out of the layer's rows is none: the rows the
+        // parity's Python reads are its masks' alone, so the twin raises nothing it would not)
+        let fv: Vec<i64> = np.call_method1("atleast_1d", (f,))?.call_method0("tolist")?.extract()?;
+        let bv: Vec<bool> = np.call_method1("atleast_1d", (&bad,))?.call_method0("tolist")?.extract()?;
+        for (k, &i) in fv.iter().enumerate() {
+            let b = if bv.len() == fv.len() { bv[k] } else { bv.len() == 1 && bv[0] };
+            if b && i >= 0 && (i as usize) < n && tc[i as usize] {
+                twin[i as usize] = true;
+            }
+        }
+    }
+    let twin = twin.into_pyarray(py).into_any();
+    if !tested {
+        return Ok((zeros(nw).into_any(), zeros(n).into_any(), twin));
     }
     let mut it = res.into_iter();
     let rule_bad = if nw > 0 { it.next().expect("rule") } else { zeros(nw).into_any() };
     let osm_bad = if has_osm { it.next().expect("osm") } else { zeros(n).into_any() };
-    Ok((rule_bad, osm_bad))
+    Ok((rule_bad, osm_bad, twin))
 }

@@ -188,10 +188,10 @@ def install(step):
     orig_bdtopo = MD._bdtopo
     orig_collect = MD._cell_collect
 
-    def _osm_read(self, key, kind):
+    def _osm_read(self, key, kind, extent=None):
         # (the decode-time join reads a cell's OSM tags here since roads 10, osmtags joined at decode: stripped before
         # they reach the lane sections and one-way joins, as the bake-time join's input was before)
-        tags, ways, geometry, src = orig_osm_read(self, key, kind)
+        tags, ways, geometry, src = orig_osm_read(self, key, kind, extent)
         return strip_tags(tags, keys), strip_ways(ways, keys), geometry, src
 
     def _lanes(self, key, layer, feats, *args, **kwargs):

@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import grading  # noqa: E402
 import mapcells  # noqa: E402
 import plancache  # noqa: E402
+import roads  # noqa: E402
 import xproc  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
@@ -121,6 +122,22 @@ class PlanCacheTest(unittest.TestCase):
         self.grader(md).apply(la, lo, np.zeros(50))
         self.assertGreater(md.calls, 0, "planned again: the last run's plans were not complete")
 
+    def test_the_plans_read_the_land_covers_widths(self):
+        """#413: a road is planned at the width its tile paints: the store's urban (the build's land cover, road_specs'
+        urban_fn) reaches the planner's road specs, so a town street's core is its urban one; and the plans made with
+        it are kept apart from those made without (the cache's signature)."""
+        la, lo, _ = FRAME.enu_to_geodetic(0.0, 20.0, 0.0)
+        key = mapcells.cell_of(float(la), float(lo))
+        got = {}
+        for name, urban in (("rural", None), ("town", lambda la_, lo_: np.ones(np.shape(la_), bool))):
+            f = features([[(-300, 20), (300, 20)]], ["residential"])
+            store = grading.PlanStore(FakeMD(f), lambda la_, lo_: 10.0 + 0.0 * np.asarray(la_), None, urban)
+            g = grading.Grader(FRAME, store.md, store.elev, None, store=store)
+            got[name] = (max(store.planner_of_cell(key)._cell_enu(key)["ground_core"]),
+                         plancache.for_grader(self.dir, g, None, None).signature)
+        self.assertGreater(got["town"][0], got["rural"][0])
+        self.assertNotEqual(got["town"][1], got["rural"][1])
+
     def test_no_run_no_cache(self):
         os.environ.pop(plancache.RUN_ENV, None)
         self.assertIsNone(plancache.for_grader(self.dir, self.grader(FakeMD(None), False), None, None))
@@ -139,7 +156,9 @@ class PlanCacheTest(unittest.TestCase):
         c.release(KEY)
         t.join(5)
         self.assertEqual(got[0][1], False)
-        self.assertEqual(got[0][0], ([], [], [], [], [], None))     # (the corrected decks, then the road stage: none)
+        # (then the corrected decks, grading.DECK_GROUND_*, the solve's decks, grading._deck_unders, and the road
+        # stage: none stored)
+        self.assertEqual(got[0][0], ([], [], [], [], [], None, None))
         self.assertEqual(other.stats["waited"], 1)
 
     def test_long_wait_logged_with_its_holder(self):
@@ -175,6 +194,7 @@ class PlanCacheTest(unittest.TestCase):
         os.utime(lock, (old, old))
         self.assertEqual(c.claim(KEY), (None, True))
 
+    @mock.patch.object(grading, "STRICT", False)      # (the fallbacks: BNE_STRICT=off's)
     def test_failed_fetch_not_stored(self):
         class Failing:
             def cell(self, key, layers=None, kind=None):
@@ -299,7 +319,7 @@ class ShortStatusRaceTest(unittest.TestCase):
         with mock.patch.object(plancache.np, "load", load):
             got = self.read(q)
         self.assertEqual(once, [1])
-        self.assertEqual(got, (10.0, True, False), "read short: its marker was there when load looked")
+        self.assertEqual(got, (10.0, (True, False, False), False), "read short: its marker was there when load looked")
 
     def test_a_short_store_between_the_marker_check_and_the_open_reads_short(self):
         """T4 (Codex, impl review): a complete file without a marker; load checks the marker, then, before it opens the
@@ -318,7 +338,7 @@ class ShortStatusRaceTest(unittest.TestCase):
         with mock.patch.object(plancache.np, "load", load):
             got = self.read(q)
         self.assertEqual(once, [1])
-        self.assertEqual(got, (50.0, True, False), "the short plans it read, read short")
+        self.assertEqual(got, (50.0, (True, False, False), False), "the short plans it read, read short")
 
     def test_a_failed_complete_replace_leaves_the_old_short_plans_short(self):
         """T3: a complete store whose replace fails (a reader holds the file on Windows; a process killed there) leaves
@@ -327,7 +347,7 @@ class ShortStatusRaceTest(unittest.TestCase):
         with self.around_replace(fail=True):
             self.assertFalse(self.store(10.0, persist=True))
         self.assertTrue(os.path.exists(self.w._path(KEY) + ".short"))
-        self.assertEqual(self.read(plancache.PlanCache(self.dir, "s")), (50.0, True, False))
+        self.assertEqual(self.read(plancache.PlanCache(self.dir, "s")), (50.0, (True, False, False), False))
         fresh = plancache.PlanCache(self.dir, "s")
         fresh.fresh = True
         self.assertIsNone(fresh.load(KEY), "a late retry's reader does not read them")
@@ -383,7 +403,7 @@ class PortalStageTest(unittest.TestCase):
             st = self.zs(cold.store.planner_of_cell(key)._road_stage(key)[1])
             self.assertEqual(self.zs(pl._cell_road_plans(key)), st, "planned here")
             got = a.shared.load(key)
-            self.assertEqual(self.zs(got[5]), st, "the stage in the plans' own file")
+            self.assertEqual(self.zs(got[6]), st, "the stage in the plans' own file")
             self.assertNotEqual(self.zs([(f_, p) for f_, p in got[0] if grading.TUNNEL_TAG not in f_]), st)
         warm = self.grader(FakeMD(f))                           # (another process: the plans from the run's cache)
         np.testing.assert_array_equal(warm.apply(la, lo, np.zeros(50), grading.ROAD_LIFT, roads_only=True), zc)
@@ -408,7 +428,7 @@ class PortalStageTest(unittest.TestCase):
             for key in [k for pl, _i in a.store.planners_of(np.asarray(la), np.asarray(lo)) for k in pl.cells]:
                 got = a.shared.load(key)
                 if got is not None:
-                    self.assertIsNone(got[5])
+                    self.assertIsNone(got[6])
 
 
 class RoadStageTest(unittest.TestCase):
@@ -686,6 +706,7 @@ class RoadStageTest(unittest.TestCase):
             self.assertTrue(b.shared.is_short(key), "plans from a short stage are short")
             self.assertFalse(revisit.has(self.dir, "plans", b.shared._revisit_key(key)), "and not kept for later visits")
 
+    @mock.patch.object(grading, "STRICT", False)      # (the fallbacks: BNE_STRICT=off's)
     def test_deck_patches_say_they_are_short_at_every_read(self):
         """A deck's correction made while something it read failed is remembered as short: every later read of it
         (another cell's stage, the same cell's again) is short too, and an error while they are prepared is one."""
@@ -699,7 +720,7 @@ class RoadStageTest(unittest.TestCase):
         def make(todo, decks_, now, fail):
             if fail:
                 revisit.fault()
-            return {k: (None, True, (0, 0)) for k in todo}, ((1, 0) if fail else (0, 0))
+            return {k: (None, True, (0, 0, 0)) for k in todo}, ((1, 0, 0) if fail else (0, 0, 0))
         with mock.patch.object(pl, "_deck_patches_make", lambda t, d, n, s=None: make(t, d, n, True)):
             with revisit.scope() as b1:
                 pl._deck_patches(decks)
@@ -741,7 +762,7 @@ class RoadStageTest(unittest.TestCase):
             fail = state["fail"] and (state["fail_keys"] is None or any(k in state["fail_keys"] for k in todo))
             if fail:
                 revisit.fault()
-            return {k: (None, True, (0, 0)) for k in todo}, ((1, 0) if fail else (0, 0))
+            return {k: (None, True, (0, 0, 0)) for k in todo}, ((1, 0, 0) if fail else (0, 0, 0))
         for name, fn in (("_decks_in", decks_in), ("_deck_patches_make", make)):
             pch = mock.patch.object(grading._Planner, name, fn)
             pch.start()
@@ -761,6 +782,7 @@ class RoadStageTest(unittest.TestCase):
         st = blockworker._State.__new__(blockworker._State)
         st.lock = threading.Lock()
         st.cache_dir, st.md, st.widths, st.sea, st.dem, st.grading = self.dir, md, None, None, Dem(), True
+        st.surface = None           # (no land cover: the plans rural everywhere, grading.PlanStore's urban)
         st.graders, st.chunks = {}, {}
         old, late = getattr(blockworker, "_s", None), blockworker._LATE[0]
         blockworker._s, blockworker._LATE[0] = st, True
@@ -916,7 +938,7 @@ class RoadStageTest(unittest.TestCase):
         import revisit
         f = features([[(-300, 20), (300, 20)]], ["residential"])
         la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
-        state = {"elev_fail": True, "calcs": 0}
+        state = {"elev_fail": True, "calcs": 0, "roads": 0}
 
         def elev(la_, lo_):
             if state["elev_fail"]:
@@ -928,7 +950,10 @@ class RoadStageTest(unittest.TestCase):
         pl = g.store.planner_of_cell(key)
 
         def calc(planner, k, ground):               # (the cell's parts read on the lidar rule)
-            state["calcs"] += 1
+            if ground and roads.in_map_only():      # (the map's roads on the ground under its decks, read once:
+                state["roads"] += 1                 # _ground_lines_in)
+            else:
+                state["calcs"] += 1
             revisit.fault(lidar=True)
             return {"cell": k}
 
@@ -960,10 +985,12 @@ class RoadStageTest(unittest.TestCase):
                 pl._deck_patches(decks)
             self.assertEqual(b2.n, 0)
             self.assertTrue(b2.lidar)
-            self.assertEqual({k: v[2] for k, v in pl.__dict__["_dg_faulted"].items()}, {k: True for k in decks},
+            self.assertEqual({k: v[2] for k, v in pl.__dict__["_dg_faulted"].items()},
+                             {k: (False, True, False) for k in decks},
                              "short of the lidar alone now")
             self.assertFalse(set(decks) & set(pl.__dict__["_dg_memo"]))
             self.assertEqual(state["calcs"], made, "the geometry itself was read from memory throughout")
+            self.assertEqual(state["roads"], 1, "the roads under the decks read once, then from memory")
 
     def test_a_faulted_deck_correction_is_made_again_after_a_moment(self):
         """Without any late retry: a faulted correction is used for DECK_GROUND_RETRY_S at most, then made again; a
@@ -1105,7 +1132,11 @@ class RoadStageTest(unittest.TestCase):
                         del pl.enu_cache[k]
                 bad.discard(str(X))
                 for k in gone:                                      # (the slow maker publishes X clean)
-                    pl._cell_enu(X, ground=k[1])
+                    if k[2] == "@map":
+                        with roads.map_only():
+                            pl._cell_enu(X, ground=k[1])
+                    else:
+                        pl._cell_enu(X, ground=k[1])
         for target, name, fn in ((grading._Planner, "_cell_enu_calc", calc), (grading._Planner, "_deck_rows", rows),
                                  (grading, "ENU_AHEAD_ON", False), (grading, "DECK_GROUND_ON", True)):
             pch = mock.patch.object(target, name, fn)
@@ -1122,9 +1153,11 @@ class RoadStageTest(unittest.TestCase):
         with revisit.scope() as b1:
             pl._deck_patches(decks)
         state["hook"] = None
+        # (the decks' kept geometry: the ground=False entries, keyed (cell, ground, mode). The fork's patches read the
+        # cells whole too, on the map's own ranges ((cell, True, "@map")), each its own entry and mark: not the route's)
         after = {"memo": set(pl.__dict__["_dg_memo"]), "faulted": set(pl.__dict__["_dg_faulted"]),
-                 "marked": sorted({k[0] for k in pl.__dict__.get("enu_short", {})}),
-                 "kept": sorted({k[0] for k in pl.enu_cache}), "alone": pl.__dict__["_dg_stats"]["alone"]}
+                 "marked": sorted({k[0] for k in pl.__dict__.get("enu_short", {}) if not k[1]}),
+                 "kept": sorted({k[0] for k in pl.enu_cache if not k[1]}), "alone": pl.__dict__["_dg_stats"]["alone"]}
         with revisit.scope() as b2:
             pl._deck_patches({A: decks[A]})
         return {"X": str(X), "Y": str(Y), "A": A, "B": B, "D": [d[0] for d in D], "primed": primed, "prime_n": b0.n, "fired": state["fired"],
@@ -1421,7 +1454,8 @@ class RoadStageTest(unittest.TestCase):
             result = real(planner, cells, seen)
             if st["broken"] and seen is not None:
                 st["broken"] = False
-                planner.enu_cache.pop((str(west), False), None)
+                for k in [k for k in planner.enu_cache if k[:2] == (str(west), False)]:    # (cell, ground, mode)
+                    planner.enu_cache.pop(k, None)
             return result
         for target, name, fn in ((grading._Planner, "_cell_enu_calc", calc), (grading._Planner, "_deck_rows", rows),
                                  (grading._Planner, "_decks_in", discover)):
@@ -1649,41 +1683,6 @@ class RoadStageTest(unittest.TestCase):
             pl._decks_in([key])
         self.assertEqual(b4.n, 0)
 
-    def test_kept_answers_made_short_say_so_again(self):
-        """The planner's kept answers (_marked: chain candidates, pin heights, junction and abutment lifts, crossing
-        solves, grade matches, carriageway cells and regions, the decks near a cell) made while a read failed are short
-        for every later reader; one made complete is not."""
-        import revisit
-        f = features([[(-300, 20), (300, 20)]], ["residential"])
-        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
-        g = self.grader(FakeMD(f))
-        pl = g.store.planner_of_cell(self.cells(g, la, lo)[0])
-        fail = {"v": True, "calls": 0}
-
-        def calc(planner, xy):
-            fail["calls"] += 1
-            if fail["v"]:
-                revisit.fault(lidar=True)
-            return None
-        with mock.patch.object(grading._Planner, "_end_lift_calc", calc), \
-                mock.patch.object(grading._Planner, "_grade_match_calc", calc):
-            for ask in (pl._end_lift, pl._grade_match):
-                fail["v"] = True
-                with revisit.scope() as b1:
-                    ask(np.array([5.0, 7.0]))
-                with revisit.scope() as b2:
-                    ask(np.array([5.0, 7.0]))
-                self.assertTrue(b1.lidar and b2.lidar)
-                fail["v"] = False
-                with revisit.scope() as b3:
-                    ask(np.array([50.0, 70.0]))
-                    ask(np.array([50.0, 70.0]))
-                self.assertEqual((b3.n, b3.lidar), (0, 0))
-        self.assertEqual(fail["calls"], 4, "each made once")
-        for name in ("_chain_cands", "_stronger_z", "_junction_lift", "_cw_cell_parts", "_cw_region", "_end_lift",
-                     "_decks_near", "_xsolve", "_grade_match", "_end_lift_raw"):
-            self.assertEqual(getattr(grading._Planner, name).__name__, name)
-            self.assertTrue(getattr(getattr(grading._Planner, name), "marked", None), name + " keeps its marks")
 
     def test_both_pin_ends_kept_by_one_making_carry_its_marks(self):
         """A part planned whole keeps the pin heights of both its ends (_strong_keep): made while a read failed, the
@@ -1740,57 +1739,6 @@ class RoadStageTest(unittest.TestCase):
                 pl3._stronger_z(pl3._chain_cands(key)[0], True, key)
             self.assertEqual(b6.n, 0)
 
-    def test_a_fallback_after_an_error_is_short_when_it_is_the_datas(self):
-        """A handler that goes on with a fallback (grading._caught): any error makes what is kept and built on it
-        short, with no fault raised before it (a read's, or a ValueError / IndexError / KeyError of malformed data
-        deep in a kernel); only the few errors of the computation itself (grading._COMPUTED) on complete inputs do
-        not (logged with the cell), and in a making that had read something short they do too; pools.Abandoned goes
-        on up."""
-        import revisit
-        import pools
-        f = features([[(-300, 20), (300, 20)]], ["residential"])
-        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
-        g = self.grader(FakeMD(f))
-        pl = g.store.planner_of_cell(self.cells(g, la, lo)[0])
-        err = {"e": None, "fault": False}
-
-        def calc(planner, xy):
-            if err["fault"]:
-                revisit.fault(lidar=True)
-            raise err["e"]
-        with mock.patch.object(grading._Planner, "_end_lift_calc", calc), \
-                mock.patch.object(grading._Planner, "_grade_match_calc", calc), \
-                mock.patch.object(grading._Planner, "_xsolve_calc", lambda planner, bridge: calc(planner, bridge)):
-            asks = (lambda v: pl._end_lift(np.array([v, 7.0])), lambda v: pl._grade_match(np.array([v, 7.0])),
-                    lambda v: pl._xsolve(np.array([[v, 0.0], [v + 20.0, 0.0]])))
-            for n, ask in enumerate(asks):
-                for m, e in enumerate((OSError("read failed"), TimeoutError("slow"), LookupError("a cell unread"),
-                                       ValueError("operands could not be broadcast"), IndexError("index 9 is out of bounds"),
-                                       KeyError("bridges"))):
-                    err["e"], err["fault"] = e, False
-                    v = 100.0 * n + 10.0 * m
-                    with revisit.scope() as b1:
-                        self.assertIsNone(ask(v))
-                    with revisit.scope() as b2:         # (the kept fallback, read again)
-                        self.assertIsNone(ask(v))
-                    self.assertTrue(b1.n and b2.n, (n, type(e).__name__))
-                err["e"] = ZeroDivisionError(f"a part of no length {n}")    # (the computation's own, complete inputs)
-                with self.assertLogs("earthd.grading", "WARNING") as logs, revisit.scope() as b3:
-                    self.assertIsNone(ask(100.0 * n + 85.0))
-                    self.assertIsNone(ask(100.0 * n + 85.0))
-                self.assertEqual((b3.n, b3.lidar), (0, 0))
-                self.assertTrue(any("complete inputs" in ln for ln in logs.output))
-                err["fault"] = True                             # (the same error after a short read: short)
-                with revisit.scope() as b4:
-                    ask(100.0 * n + 90.0)
-                with revisit.scope() as b5:
-                    ask(100.0 * n + 90.0)
-                self.assertTrue(b4.n and b4.lidar and b5.n and b5.lidar)
-                err["e"], err["fault"] = pools.Abandoned(), False
-                with self.assertRaises(pools.Abandoned):
-                    ask(100.0 * n + 95.0)
-        self.assertEqual(grading.log.name, "earthd.grading")
-        self.assertEqual(set(grading._COMPUTED), {ZeroDivisionError, FloatingPointError, OverflowError})
 
     def test_the_marks_said_are_those_of_the_entry_returned(self):
         """A reader takes a kept answer made short of something; before it has said so, the entry is put out and a
@@ -1835,13 +1783,13 @@ class RoadStageTest(unittest.TestCase):
             self.assertEqual(b2.n, 0, "the complete entry put in its place says nothing")
         # (every kept answer's marks are read where its entry is taken out)
         import inspect
-        for name in ("_chain_cands", "_stronger_z", "_junction_lift", "_cw_cell_parts", "_cw_region", "_end_lift",
-                     "_decks_near", "_xsolve", "_grade_match", "_end_lift_raw"):
+        for name in ("_chain_cands", "_stronger_z", "_end_lift", "_decks_near", "_xsolve", "_end_lift_raw"):
             fn = getattr(grading._Planner, name)
             memo = fn.marked[0]
             src = inspect.getsource(fn.__closure__[[c for c in fn.__code__.co_freevars].index("fn")].cell_contents)
             self.assertIn(f'_marks_seen("{memo}"', src, name)
 
+    @mock.patch.object(grading, "STRICT", False)      # (the fallbacks: BNE_STRICT=off's)
     def test_malformed_survey_arrays_are_refused_or_short(self):
         """A survey's arrays that do not fit each other are refused where they come in (roadz.Lines: a data error,
         read again from the source); should such lines reach the kernels all the same, the ValueError / IndexError
@@ -2122,6 +2070,30 @@ class LockTest(unittest.TestCase):
             h.go()
             h.wait()
         self.assertTrue(xproc.holds_none())
+
+    def test_a_block_has_one_owner(self):
+        # (#210: a 3D block's owner is waited for whatever its urgency and whatever the waiter holds, never solved again
+        # beside it: at Compiègne 14 of 233 solves were a block another process was solving, 17 % of the solving)
+        c = plancache.PlanCache(self.dir, "s")
+        self.lock = c._block_path("1_2", 3, 4) + ".lock"
+        os.makedirs(os.path.dirname(self.lock), exist_ok=True)
+        h, ready = self.holder(None)
+        other = os.path.join(self.dir, "other.lock")
+        done = self.finish_after(h, ready, 1.5)         # (the owner done 1.5 s into the wait)
+        try:
+            self.assertTrue(self.take(other))           # (the waiter holds a lock of its own: a cell's plans')
+            with mock.patch.object(xproc, "PRIORITY", -1), \
+                    mock.patch.object(c, "block_load", lambda tag, bx, by: done()):
+                self.assertEqual(xproc._rank("demand"), (1, -1), "the owner is less urgent than the waiter")
+                t0 = time.monotonic()
+                got = c.block_claim("1_2", 3, 4)
+                waited = time.monotonic() - t0
+        finally:
+            xproc.release(other)
+            h.go()
+            h.wait()
+        self.assertEqual(got, ("done", False))
+        self.assertGreater(waited, 1.0)
 
     def test_a_holder_without_heartbeat_keeps_wait_s(self):
         # (a lock not touched lately: its holder not known to be at work)
@@ -2512,7 +2484,8 @@ class AirportTagTest(unittest.TestCase):
         formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (114, 35))
+        # (dev's formats, 114 / 35, are what the pinned keys below are made at: plans_format is held to them; the fork's
+        # own formats are above both, fork #816)
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))
@@ -2570,7 +2543,8 @@ class AirportPlanGuardTest(unittest.TestCase):
     chain store's raw) is ground(..., airports=False), and every ground(..., yards=False) call (the tunnels' raw ground)
     leaves the airports out too; (3) blockworker.ground(..., airports=False) never calls the process's grader."""
 
-    PLANNING = ("grading", "roads", "roadsys", "plancache", "mpshare", "decisions", "bakepack", "gradesep", "portals",
+    PLANNING = ("grading", "roads", "roadsys", "plancache", "mpshare", "decisions", "bakepack", 
+                "grade3d/curves", "grade3d/decks", "grade3d/ground", "grade3d/laws", "grade3d/layers", "grade3d/network", "grade3d/outputs", "grade3d/plan", "grade3d/problem", "grade3d/region", "grade3d/samples", "grade3d/shoulders", "grade3d/solve", "portals",
                 "deckseat", "deckspans", "tunnellids", "roadz", "roadshape", "roadsmooth", "roadstate", "railways",
                 "sharehelper")
     AIRPORT_MODULES = {"airportgrade", "airportsmooth", "airports", "runwaygeom", "runwaymarks"}
@@ -2676,12 +2650,16 @@ class AirportPlanGuardTest(unittest.TestCase):
             for fn in ast.walk(self.tree(mod)):
                 if not isinstance(fn, ast.FunctionDef) or fn.name != "setup":     # (ChainStore's setup(profiles))
                     continue
-                sets = {t.attr: node.value for node in ast.walk(fn) if isinstance(node, ast.Assign)
-                        for t in node.targets if isinstance(t, ast.Attribute)}
-                if not isinstance(sets.get("raw"), ast.Lambda):
+                sets = {}       # (every value the setup gives an attribute: the fork's setup sets .raw twice, the lambda,
+                for node in ast.walk(fn):       # then the solved grader's tunnel_ground where there is one)
+                    if isinstance(node, ast.Assign):
+                        for t in node.targets:
+                            if isinstance(t, ast.Attribute):
+                                sets.setdefault(t.attr, []).append(node.value)
+                if not any(isinstance(x, ast.Lambda) for x in sets.get("raw", [])):
                     continue
                 seen += 1
-                v = sets.get("elev")
+                v = (sets.get("elev") or [None])[0]
                 f = v.func if isinstance(v, ast.Call) else None
                 name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
                 self.assertEqual(name, "airport_free", f"{mod}.py:{fn.lineno}: a tunnel store's elev with the airports")

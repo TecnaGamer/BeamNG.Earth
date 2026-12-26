@@ -141,9 +141,9 @@ class ActualHorseCreekTest(unittest.TestCase):
         f, s = self.load_fixture("horse_creek_tertiary_urban.npz")
         try:
             with mock.patch.object(roads, "URBAN_BESIDE_SHARE", .20):
-                permissive = roads._road_specs(f, s.urban, False)[0]
+                permissive = roads._road_specs(f, s.urban)[0]
             with mock.patch.object(roads, "URBAN_BESIDE_SHARE", .35):
-                conservative = roads._road_specs(f, s.urban, False)[0]
+                conservative = roads._road_specs(f, s.urban)[0]
             self.assertTrue(permissive.urban)
             self.assertEqual(permissive.width, min(10.8, roads.WIDTH_TABLE["US"]["tertiary"][0]))   # (2 lanes: the street's width)
             self.assertFalse(conservative.urban)

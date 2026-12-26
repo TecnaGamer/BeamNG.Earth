@@ -440,7 +440,7 @@ class KeysTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {}):
             fresh_keys()
             e0 = bakepack._expect_for(MD(), "w1s1")
-        with mock.patch.dict(os.environ, experimental.env_for({"expGradeGuard": True})):
+        with mock.patch.dict(os.environ, experimental.env_for({"expTerrainBumps": True})):
             fresh_keys()
             e1 = bakepack._expect_for(MD(), "w1s1")
         self.assertIn("switches", e0)
@@ -507,11 +507,11 @@ class WiringTest(unittest.TestCase):
     def test_start_py(self):
         import start
         with tempfile.TemporaryDirectory() as folder:
-            write_settings(folder, {"version": 5, "expAiTunnels": True, "roadSigns": False, "expDropRails": False,
+            write_settings(folder, {"version": 5, "expRailCollide": True, "roadSigns": False, "expDropRails": False,
                                     "expCliffWalls": False})
             env = {}
-            self.assertEqual(start.experimental_env(folder, env), ["expAiTunnels", *WEATHER])
-            self.assertEqual(env, {"BNE_AI_TUNNELS": "on", **WEATHER_ENV})
+            self.assertEqual(start.experimental_env(folder, env), ["expRailCollide", *WEATHER])
+            self.assertEqual(env, {"BNE_RAIL_COLLIDE": "on", **WEATHER_ENV})
             env = {}
             self.assertEqual(start.experimental_env(os.path.join(folder, "none"), env), list(DEFAULT_ON))
             self.assertEqual(env, DEFAULT_ENV)

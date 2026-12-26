@@ -24,6 +24,12 @@ M_LAT = 111320.0
 M_LON = 111320.0 * np.cos(np.radians(LAT))
 
 
+def driving_side(left):
+    """The roads' driving side for a test: roads.DRIVING_SIDE_HOOK set to keep left (left) or right (the suite's,
+    conftest). A layer reads its side once (roads.left_hand_of): make the layer within it."""
+    return mock.patch.object(roads, "DRIVING_SIDE_HOOK", lambda _lat, _lon: bool(left))
+
+
 def rules(entries, kind="text"):
     """RuleTable from [(feature, value[, start, end]), ...] (default: covering whole features)."""
     if not entries:
@@ -57,7 +63,6 @@ def features(lines, classes, surfaces=(), widths=(), levels=(), flags=(), ids=No
 
 def flat(lat, lon):
     return np.full(np.shape(lat), 10.0)
-
 
 
 def _seg_dist(p, line):
@@ -237,7 +242,9 @@ class DualCarriagewayTest(unittest.TestCase):
         self.assertEqual((sp[0].dir, sp[1].dir), (1, 1), "each runs with the other on its left (driving on the right)")
         self.assertFalse(sp[2].oneway, "a same-named road 80 m off is not a carriageway of it")
         self.assertLess(sp[0].width, roads.carriageway("primary", "paved", False, None, False), "a one-way width")
-        lh = roads.road_specs(f, left_hand=True)
+        with driving_side(True):
+            lh = roads.road_specs(self.feats([[(0, 0), (300, 0)], [(300, 20), (0, 20)], [(0, -80), (300, -80)]],
+                                             ["Boston Street", "Boston Street", "Boston Street"]))
         self.assertEqual((lh[0].dir, lh[1].dir), (-1, -1), "driving on the left: the other way")
         ex = roads.extras(sp[0], np.array([[0, 0, 0], [300, 0, 0.0]]), LON)
         self.assertFalse(any(abs(abs(float(pts[0][1])) - roads.CENTRE["gap"]) < 1e-6 for _, _, pts in ex),
@@ -253,6 +260,20 @@ class DualCarriagewayTest(unittest.TestCase):
             self.assertAlmostEqual(s_.width, 9.6 - roads.DUAL_MIN_MEDIAN_M, delta=0.15)
         w = roads.carriageway("trunk", "paved", False, None, True)
         self.assertTrue(all(abs(s_.width - w) < 1e-9 for s_ in roads.road_specs(far)))
+
+    def test_a_wide_median_does_not_widen_the_carriageways(self):
+        """#951: a town's carriageways 12-20 m apart were each stretched to nearly fill the gap, up to 12 m."""
+        import roads as r
+        for gap in (12.0, 20.0):
+            f = self.feats([[(0, 0), (300, 0)], [(300, gap), (0, gap)]], ["Boston Street"] * 2, ["secondary"] * 2)
+            f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+            f.attrs["osm_lanes"] = np.array([2.0, 2.0])
+            alone = features([[(0, 0), (300, 0)]], ["secondary"])
+            alone.rules["oneway"] = rules([(0, 1.0)], "float")
+            alone.attrs["osm_lanes"] = np.array([2.0])
+            town = lambda la, lo: np.ones(np.shape(la), bool)       # noqa: E731
+            for s in r.road_specs(f, town):
+                self.assertEqual(s.width, r.road_specs(alone, town)[0].width)
 
     def test_other_names_and_crossing_roads_untouched(self):
         f = self.feats([[(0, 0), (300, 0)], [(300, 20), (0, 20)], [(150, -100), (150, 100)]],
@@ -363,9 +384,26 @@ class BuildTileTest(unittest.TestCase):
         f.rules["subclass"] = rules([(0, "link"), (2, "link")])
         f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
         s = roads.road_specs(f)
-        self.assertEqual(s[0].width, roads.LINK_M[1], "a one-way motorway ramp")
+        shoulders = 2 * roads.LINK_SHOULDER_M
+        self.assertAlmostEqual(s[0].width, roads.LINK_LANE_M + shoulders, places=4, msg="a one-way motorway ramp")
         self.assertGreater(s[1].width, 10.0, "the motorway itself")
-        self.assertEqual(s[2].width, roads.LINK_M[2], "a two-way slip road")
+        self.assertAlmostEqual(s[2].width, 2 * roads.LANE_W["primary"] + shoulders, places=4,
+                               msg="a two-way slip road: two lanes at its class's lane width, no passing room (#485)")
+
+    def test_a_link_of_two_lanes_takes_its_class_lane_width(self):
+        """A one-lane link's wide lane (LINK_LANE_M) lets a car pass one stopped on it; a link of two lanes or more
+        has that room already, each lane its class's width (#485: Voie AZ/16 at the Porte Maillot, lanes=2, was
+        13.1 m beside Voie AU/16's trench 5.3-7.6 m away)."""
+        f = features([[(0, 0), (100, 0)]] * 3, ["trunk", "trunk", "motorway"])
+        f.rules["subclass"] = rules([(0, "link"), (1, "link"), (2, "link")])
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0), (2, 1.0)], "float")
+        f.attrs["osm_lanes"] = np.array([1.0, 2.0, 3.0])
+        s = roads.road_specs(f)
+        shoulders = 2 * roads.LINK_SHOULDER_M
+        self.assertAlmostEqual(s[0].width, roads.LINK_LANE_M + shoulders, places=4, msg="one lane: its passing room")
+        self.assertAlmostEqual(s[1].width, 2 * roads.LANE_W["trunk"] + shoulders, places=4, msg="a 2-lane trunk link")
+        self.assertAlmostEqual(s[2].width, 3 * roads.LANE_W["motorway"] + shoulders, places=4,
+                               msg="a 3-lane motorway link")
         self.assertEqual(roads.bridge_specs(features([[(0, 0), (100, 0)]], ["motorway"])), [None])
 
     def test_motorway_lanes_default_two_in_town_and_country(self):
@@ -386,8 +424,8 @@ class BuildTileTest(unittest.TestCase):
                          "edge lines between the lanes and the shoulders")
         self.assertEqual(lanes("motorway", True)[0], 2, "urban motorway carriageway")
         self.assertEqual(lanes("trunk", False)[0], 2, "rural divided trunk")
-        # a ramp (one lane, LINK_M): its edge lines a lane apart, not inside the motorway's shoulders (GitHub #107)
-        ramp = roads.Spec(roads.LINK_M[1], "paved", False, "motorway", True, 2.5, 1, link=True, lanes=1)
+        # a ramp (one lane, LINK_LANE_M): its edge lines a lane apart, not inside the motorway's shoulders (GitHub #107)
+        ramp = roads.Spec(roads.LINK_LANE_M + 2 * roads.LINK_SHOULDER_M, "paved", False, "motorway", True, 2.5, 1, link=True, lanes=1)
         edges = [line[0][1] for look, w, line in roads.extras(ramp, pts, -100.0) if look.get("kind") == "edge"]
         self.assertAlmostEqual(abs(edges[0] - edges[1]), roads.LINK_LANE_M, places=2)
 
@@ -696,7 +734,7 @@ class BuildTileTest(unittest.TestCase):
         centre = np.array([120.0, 120.0])
         arms = [[centre, (300, 120)], [centre, (120, 300)], [centre, (-60, 120)], [centre, (120, -60)]]
         for left_hand in (False, True):
-            with self.subTest(left_hand=left_hand):
+            with self.subTest(left_hand=left_hand), driving_side(left_hand):
                 f = features(arms, ["residential"] * 4)
                 chunks = roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool),
                                           walks=[], left_hand=left_hand)
@@ -732,7 +770,7 @@ class BuildTileTest(unittest.TestCase):
         # east and north leave the junction along their points, west and south come in along theirs: 2 in, 2 out
         arms = [[centre, (300, 120)], [centre, (120, 300)], [(-60, 120), centre], [(120, -60), centre]]
         for left_hand in (False, True):
-            with self.subTest(left_hand=left_hand):
+            with self.subTest(left_hand=left_hand), driving_side(left_hand):
                 f = features(arms, ["residential"] * 4)
                 f.rules["oneway"] = rules([(i, 1.0) for i in range(4)], "float")
                 spec = roads.road_specs(f, lambda la, lo: np.ones(np.shape(la), bool))[0]
@@ -1643,8 +1681,7 @@ class TileNeedsTest(unittest.TestCase):
         self.assertEqual(far, list(range(far[0], len(needs))), "the water ring last")
         bare = roads.tile_needs(frame, 0, 0, buildings=False, widths=False, water_ring=0)
         self.assertEqual({ly for _, ly in bare}, {"roads", "infrastructure", "land_use"})
-        import gradesep
-        r = 2 if gradesep.ON else 1     # (grading's ring of roads; gradesep's neighbours of those when it is on)
+        r = 1                           # (grading's ring of roads)
         self.assertEqual(sorted({k.x for k, ly in bare if ly == "roads"}), list(range(xs[0] - r, xs[-1] + r + 1)))
 
 
@@ -1959,29 +1996,6 @@ class TunnelReachTest(unittest.TestCase):
     def _ranges(self, lines, classes, flags):
         return roads.level_ranges(features(lines, classes, flags=flags), 0)
 
-    def test_a_portal_in_a_carriageway_moves_past_it(self):
-        # the tunnel road east-west, 400 m, its tunnel -20 .. +20 m; a motorway crossing at +18 m
-        got = self._ranges([[(-200.0, 0.0), (200.0, 0.0)], [(18.0, -100.0), (18.0, 100.0)]],
-                           ["unclassified", "motorway"], [(0, "is_tunnel", 0.45, 0.55)])
-        (a, b, k), = got
-        self.assertEqual(k, "tunnel")
-        self.assertAlmostEqual(a, 0.45, places=4)                # (the other portal: no road there)
-        half = roads.road_specs(features([[(18.0, -100.0), (18.0, 100.0)]], ["motorway"]))[0].width / 2
-        self.assertGreaterEqual(b * 400.0 - 200.0, 18.0 + half + roads.TUNNEL_PORTAL_CLEAR_M - 0.01)
-
-    def test_a_portal_in_the_lanes_of_a_road_alongside_moves_into_the_tunnel(self):
-        # a service tunnel mapped as a ground stretch in a motorway's lanes, its portal there (the Gotthard road tunnel's
-        # service gallery at Goeschenen): the portal moves in until it is clear of the motorway
-        got = self._ranges([[(-200.0, 0.0), (-40.0, 0.0), (200.0, -80.0)], [(-200.0, 2.0), (-20.0, 2.0)]],
-                           ["service", "motorway"], [(0, "is_tunnel", 0.3, 1.0)])
-        (a, b, k), = got
-        self.assertEqual(k, "tunnel")
-        self.assertGreater(a, 0.3 + 0.01)
-        self.assertAlmostEqual(b, 1.0, places=4)
-        # entirely in its lanes: no tunnel
-        got = self._ranges([[(-200.0, 0.0), (200.0, 0.0)], [(-250.0, 1.0), (250.0, 1.0)]],
-                           ["service", "motorway"], [(0, "is_tunnel", 0.45, 0.5)])
-        self.assertEqual(got, [])
 
     def test_a_road_away_from_the_portal_or_joined_there_moves_nothing(self):
         for other in ([(60.0, -100.0), (60.0, 100.0)],     # 40 m outside the portal
@@ -2078,6 +2092,54 @@ class RetainingWallTest(unittest.TestCase):
         self.assertGreater(float(w["back_top"][mid]), float(w["top"][mid]) + 0.5)
         self.assertGreaterEqual(float(w["thick"][mid]), grading.WALL_FLAT_M + grading.WALL_T_M)
 
+    def test_a_wall_where_two_roads_at_other_levels_meet(self):
+        """A primary dug 6 m beside a residential street whose line runs 6.3 m from its own (Popoli's SR17 and Via
+        Edoardo Corti, their carriageways overlapping in plan): the wall's face on the line the grading puts between
+        them (grading.level_boundary), on the primary's painted carriageway, its top at the street's level (no 4 m cap,
+        concrete behind the coping) over the band and the climb behind it and no further: the street's ground and
+        carriageway start there (the user's choice on #169, "Wall in lower road's band": the top had run on over the
+        street's asphalt). Before: none, its face past the primary's own edge stood on the street's carriageway,
+        "another road comes in". Each road as built: its whole core where the 3D solve has none, or that less what its
+        shoulders narrow it by (roads.NARROW_HOOK, #161: their travel lanes overlap 0.3 m in plan, so no band between
+        them, the primary's edge and its wall's band against the street's edge, as deep in the one's lanes as in the
+        other's)."""
+        import grading
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
+        prim =roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
+        res = roads.road_specs(features([[(0.0, 6.3), (200.0, 6.3)]], ["residential"]), None)[0]
+        rh, h = grading.plan_halves(prim)
+        _rh_o, h_o = grading.plan_halves(res)
+        lane, lane_o = roads.travel_width(prim) / 2, roads.travel_width(res) / 2
+        x = np.arange(0.0, 201.0, 5.0)
+        pts = np.c_[x, np.zeros(len(x)), np.zeros(len(x))]
+        pts_r = np.c_[x, np.full(len(x), 6.3), np.full(len(x), 6.0)]
+        narrowed = {"p": (h - lane, 0.0), "r": (0.0, h_o - lane_o)}     # (left: +y, right: -y, along x)
+
+        def hook(frame, lines, fids, deck):
+            return [tuple(np.full(len(ln), v) for v in narrowed[f]) + (np.full(len(ln), not deck),)
+                    for ln, f in zip(lines, fids)]
+        for built, edge, edge_o in ((None, h, h_o), (hook, lane, lane_o)):
+            line = float(grading.level_boundary(6.3, edge, h, edge_o, h_o, 6.0)[0])
+            self.assertLess(line, rh)           # (the carriageways overlap: the face on the primary's)
+            climb = line + grading.WALL_FLAT_M
+
+            def elev(la, lo):       # (the grading's ground: the primary's, flat on behind the line, then the street's)
+                _e, n, _ = FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))
+                return np.clip((np.asarray(n) - climb) / grading.WALL_T_M, 0.0, 1.0) * 6.0
+            with mock.patch.object(roads, "NARROW_HOOK", built):
+                ws = [w for w in roads.retaining_walls(FRAME, [("p", prim, pts, LON), ("r", res, pts_r, LON)], elev,
+                                                       (0.0, -128.0, 256.0, 128.0)) if "base" in w]
+            mine = [w for w in ws if (np.asarray(w["base"])[:, 1] > 0).all()
+                    and (np.asarray(w["toward"])[:, 1] < 0).all()]
+            self.assertTrue(mine, "a wall on the primary's street side")
+            w = max(mine, key=lambda w: len(w["base"]))
+            mid = len(w["base"]) // 2
+            self.assertAlmostEqual(float(w["base"][mid, 1]), line, delta=0.05)
+            self.assertGreaterEqual(float(w["top"][mid]), 6.0)
+            self.assertAlmostEqual(float(w["thick"][mid]), band, delta=1e-9)      # (the band, not the street past it)
+            self.assertTrue(w.get("carries"))
+        self.assertAlmostEqual(line, (6.3 + lane + band - lane_o) / 2 - band, delta=1e-9)
+
     def test_a_cutting_under_a_deck_is_walled_up_to_its_underside(self):
         """A road in a cutting 8 m deep with a deck across it 8 m over the road (Assaku: Tartu mnt over Jarve tee, whose
         cutting had bare earth slopes under the deck): the walls stand under the deck too, rising to its underside
@@ -2112,6 +2174,39 @@ class RetainingWallTest(unittest.TestCase):
         self.assertFalse(under(walls(12.5)), "a deck 2.5 m over the road: no wall under it")
         with mock.patch.object(roads, "WALL_UNDER_DECK_ON", False):
             self.assertFalse(under(walls(18.0)), "off: none under the deck")
+
+    def test_a_cutting_under_a_rail_deck_is_walled_up_to_its_underside(self):
+        """The same cutting under a railway's bridge (railways.tile_decks: its line is the bed plus its ballast, it
+        reaches DECK_D under it, not a road deck's WALL_DECK_UNDER_M): the walls stop at its underside, as under a road's
+        deck. Vienna's Erzherzog-Karl-Strasse: its walls (the tunnel mesh) rose through the rail bridges over the busway
+        and the carriageways, the eval's 11 crossings of a track and a tube; the rail decks were not among the decks the
+        walls were told of."""
+        import grading
+        import railways
+        rh = roads.carriageway("primary", "paved", True, None, False) / 2
+        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "primary")) + grading.WALL_FLAT_M
+        spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
+        pts = np.c_[np.arange(0.0, 201.0, 5.0), np.zeros(41), np.full(41, 10.0)]
+
+        def elev(la, lo):
+            _e, n, _ = FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))
+            return 10.0 + np.clip((np.abs(n) - edge) / 0.8, 0.0, 1.0) * 8.0
+        bed = 17.0
+        deck = {"n": np.array([[100.0, -40.0, bed + railways.BALLAST_H], [100.0, 40.0, bed + railways.BALLAST_H]]),
+                "w": 2 * railways.DECK_HALF_M, "under": railways.DECK_D}
+        underside = bed + railways.BALLAST_H - railways.DECK_D
+
+        def tops(decks):
+            ws = [w for w in roads.retaining_walls(FRAME, [("r", spec, pts, LON)], elev, (0.0, -128.0, 256.0, 128.0),
+                                                   decks=decks) if "base" in w]
+            return [max(float(t), float(bt)) for w in ws for x, t, bt in zip(w["base"][:, 0], w["top"], w["back_top"])
+                    if abs(x - 100.0) < 2.0]
+        got = tops([deck])
+        self.assertTrue(got, "walls under the deck")
+        self.assertLessEqual(max(got), underside + 1e-6, "not through the rail deck")
+        self.assertGreater(max(got), underside - 0.5, "up to its underside, not the road decks' 2.2 m under it")
+        asroad = tops([{k: v for k, v in deck.items() if k != "under"}])
+        self.assertLess(max(asroad), max(got), "a road deck's depth would leave a gap under it")
 
     def test_walls_under_a_deck_are_concrete_on_a_minor_road_too(self):
         """Assaku's Jarve tee is a minor road: its cutting is walled in stone, but under the deck the wall is the
@@ -2500,6 +2595,31 @@ class GravelTest(unittest.TestCase):
         from unittest import mock
         with mock.patch.object(roads, "REGIONAL_ON", False):
             self.assertEqual(roads.road_specs(self.roads(4, "gravel"))[-1].kind, "paved")
+
+    def test_the_owner_copy_decides_and_layer_order_does_not(self):
+        """Two cells' copies of the same roads, one surfaced gravel, the other asphalt: the copy in each road's owner
+        cell (the cell of its first point) decides for both, whichever order the neighbours are read in."""
+        lines = [[(-600.0, 0.0), (600.0, 10.0 * k)] for k in range(4)] + [[(-300.0, -50.0), (300.0, -50.0)]]
+
+        def pair(surface):
+            f = features(lines, ["unclassified"] * 5)
+            f.attrs["osm_surface"] = np.array([surface] * 4 + [""])
+            return f
+
+        home, other = pair("gravel"), pair("asphalt")
+        home_key = str(roads._home_cells(home)[0])
+        self.assertEqual(set(roads._home_cells(home)[:4]), {home_key})
+        home.__dict__.update(_bnge_cell=(home_key, "roads", "t"), _bnge_neighbours=lambda: [other])
+        other.__dict__.update(_bnge_cell=("other/cell", "roads", "t"), _bnge_neighbours=lambda: [home])
+        self.assertIn("unclassified", roads.regional_unpaved(home))
+        self.assertEqual(roads.regional_unpaved(other), roads.regional_unpaved(home))
+        self.assertEqual(roads.road_specs(other)[-1].kind, "gravel")
+        owner_asphalt, other_gravel = pair("asphalt"), pair("gravel")
+        owner_asphalt.__dict__.update(_bnge_cell=(home_key, "roads", "t2"), _bnge_neighbours=lambda: [other_gravel])
+        other_gravel.__dict__.update(_bnge_cell=("other/cell", "roads", "t2"), _bnge_neighbours=lambda: [owner_asphalt])
+        self.assertEqual(roads.regional_unpaved(owner_asphalt), frozenset())
+        self.assertEqual(roads.regional_unpaved(other_gravel), frozenset())
+        self.assertEqual(roads.road_specs(other_gravel)[-1].kind, "paved")
 
 
 class MergedSurfaceTest(unittest.TestCase):

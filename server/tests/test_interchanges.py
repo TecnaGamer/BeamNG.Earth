@@ -76,5 +76,16 @@ class JunctionGapTest(unittest.TestCase):
         self.assertEqual(r["low"], [])
 
 
+class SelfOverpassTest(unittest.TestCase):
+    """#148: Kawazu's Nanadaru loop, one road's helix at OSM layers 1, 2 and 3. Its level-2 turn was dropped as its
+    level-3 turn's copy: the solve never saw it, its heights a line between its ends (19.5 %), 0.0-0.2 m from the turn
+    over it for 100 m and more, the trucks on one turn in the other's deck."""
+
+    def test_the_loops_turns_clear_each_other(self):
+        r = replay("kawazu_nanadaru_148", interchange=False)
+        self.assertGreater(r["min_self_gap"], interchanges.LOW_GAP_M)
+        self.assertEqual(r["low"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

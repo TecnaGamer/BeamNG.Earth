@@ -61,7 +61,7 @@ class DeckPadLevelsTest(unittest.TestCase):
 
     def test_ground_endpoint_below_a_bridge_does_not_join_it(self):
         bridge = self.deck("bridge", [30.0, 0.0], 20.0)
-        street = ("street", SimpleNamespace(width=8.0), np.array([[0.0, 0.0], [0.0, 30.0]]), None)
+        street = roads.near_road("street", SimpleNamespace(width=8.0), np.array([[0.0, 0.0], [0.0, 30.0]]), None)
         self.assertEqual(self.pads([bridge], [street], ground_z=0.0), [])
         self.assertEqual(len(self.pads([bridge], [street], ground_z=20.0)), 1,
                          "a physical approach at the deck height still joins")
@@ -90,14 +90,14 @@ class DeckPadLevelsTest(unittest.TestCase):
     def test_one_ground_approach_cannot_bridge_two_height_groups(self):
         decks = [self.deck("low", [30.0, 0.0], 10.0),
                  self.deck("high", [-30.0, 0.0], 11.2)]
-        street = ("street", SimpleNamespace(width=8.0), np.array([[0.0, 0.0], [0.0, 30.0]]), None)
+        street = roads.near_road("street", SimpleNamespace(width=8.0), np.array([[0.0, 0.0], [0.0, 30.0]]), None)
         pads = self.pads(decks, [street], ground_z=10.6)
         self.assertEqual(len(pads), 1, "the one approach belongs to at most one physical junction")
         self.assertLessEqual(float(np.ptp(pads[0][0][:, 2])), roads.PAD_JOIN_Z_M)
 
     def test_missing_ground_elevation_does_not_make_an_invalid_pad(self):
         bridge = self.deck("bridge", [30.0, 0.0], 20.0)
-        street = ("street", SimpleNamespace(width=8.0), np.array([[0.0, 0.0], [0.0, 30.0]]), None)
+        street = roads.near_road("street", SimpleNamespace(width=8.0), np.array([[0.0, 0.0], [0.0, 30.0]]), None)
         self.assertEqual(self.pads([bridge], [street], ground_z=np.nan), [])
 
     def test_a_lower_pad_does_not_remove_upper_bridge_guardrails(self):

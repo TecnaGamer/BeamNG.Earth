@@ -141,17 +141,14 @@ def release_env(cfg, modules=None, need_vkey=True):
 
 def check_env(cache):
     """The isolation the job rests on (PLAN-v6 1.4, 4.2), in the job and every worker: revisit on with plans and
-    cell facts skipped (nothing derived reused), the cross-section switch off (not hashed), the decision archives off,
+    cell facts skipped (nothing derived reused), the decision archives off,
     no bake packs in the cache. Drift otherwise."""
     import bakepack
     import decisions
-    import railtags
     import revisit
     if not revisit.ON or not {"plans", "cellfacts"} <= set(revisit.SKIP):
         raise Drift(f"revisit must be on with plans and cellfacts skipped (ON {revisit.ON}, SKIP "
                     f"{sorted(revisit.SKIP)})")
-    if railtags.XSEC_ON:
-        raise Drift("railtags.XSEC_ON: the cross sections are not in the slice digest; the release runs without them")
     if decisions.enabled():
         raise Drift("the decision archives are on in the builder")
     if bakepack.packs(cache):
@@ -459,9 +456,8 @@ def _worker(args):
             if f is not None and len(f):
                 for i in range(len(f)):
                     roads.level_ranges(f, i)
-                for lh in (False, True):
-                    roads.road_specs(f, None, bw._s.widths, lh)
-                    roads.road_specs(f, None, None, lh)
+                roads.road_specs(f, None, bw._s.widths)     # (on the cell's own driving side, #341)
+                roads.road_specs(f, None, None)
         except Exception as ex:          # (a cell short of something: left out, players plan it themselves)
             print(f"worker {wid}: cell {k}: {type(ex).__name__}: {ex}", flush=True)
         if done % 5 == 0:
@@ -1061,11 +1057,12 @@ def write_atomic(path, body):
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, path)
-    fd = os.open(d, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    if os.name == "posix":         # (Windows refuses to open a folder for fsync)
+        fd = os.open(d, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def _commit():
@@ -1288,6 +1285,8 @@ def _cs(c):
 
 
 def _fsync_dir(d):
+    if os.name == "nt":         # (Windows refuses to open a folder for fsync)
+        return
     fd = os.open(d, os.O_RDONLY)
     try:
         os.fsync(fd)

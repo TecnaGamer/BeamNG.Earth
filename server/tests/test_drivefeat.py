@@ -249,7 +249,8 @@ class LampTagsTest(unittest.TestCase):
 class TileShapesTest(unittest.TestCase):
     def _roads(self, width=6.0, oneway=False):
         sp = Spec(width, "paved", oneway, 1 if oneway else 0, 2, "residential")
-        return [("r1", sp, np.c_[np.arange(0.0, 81.0, 10.0), np.zeros(9), np.zeros(9)], 0.0)]
+        import roads
+        return [roads.near_road("r1", sp, np.c_[np.arange(0.0, 81.0, 10.0), np.zeros(9), np.zeros(9)], 0.0)]
 
     def test_hump_triangles_only_where_standard(self):
         nodes = [(40.0, 0.2, {"traffic_calming": "hump"}, 1)]

@@ -194,6 +194,22 @@ end
 roads.collisionRebuilt()
 T.check(roads.settledFor(1, car.x, car.y), 'settled: the geotile under the car made with its skin')
 T.check(roads.readyAround(1, car.x, car.y, 50) == false or true, 'readyAround runs')
+do  -- what a wait for readyAround waits for (fork issue #241: the junction tour's log tells it)
+  T.check(roads.readyAround(1, car.x, car.y, 50) == (roads.unreadyAround(1, car.x, car.y, 50) == nil),
+    'readyAround: unreadyAround names nothing')
+  T.check(roads.unreadyAround(2, car.x, car.y, 50) == 'anchor' and roads.readyAround(2, car.x, car.y, 50) == false,
+    'another anchor\'s roads: not ready, said so')
+  local ut = roads.unreadyTile
+  local t = { colWant = { deckCol = true, bldcol = true }, deckCol = 7, bldcol = 8, colAt = { deckCol = 10, bldcol = 30 } }
+  T.check(ut(nil, false, false, 0) == 'tile' and ut(t, false, true, 0) == 'tile', 'a tile not in (or another anchor\'s skin)')
+  T.check(ut(t, true, true, 100) == 'load', 'its colliders in the import queue')
+  T.check(ut({ colWant = { deckCol = true, bldcol = true }, bldcol = 8, colAt = { bldcol = 30 } }, true, false, 100) == 'make',
+    'a collider not made')
+  T.check(ut(t, true, false, 20) == 'solid', 'one made since the last collision rebuild')
+  T.check(ut(t, true, false, 30) == 'solid', '... or in its frame')
+  T.check(ut({ colWant = { bldcol = true }, bldcol = 8 }, true, false, 100) == 'solid', 'one with no time of its making')
+  T.check(ut(t, true, false, 31) == nil and ut({}, true, false, 0) == nil, 'all solid, or none wanted: ready')
+end
 
 -- the rebase to B: nothing made or deleted, everything placed again
 local made0 = S.calls['createObject_TSStatic'] or 0

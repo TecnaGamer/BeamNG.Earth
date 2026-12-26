@@ -2,12 +2,16 @@
 
     python tools/capture_interchange_fixture.py NAME LAT LON CACHE_DIR [--cells-m M] [--prefix PREFIX]
     python tools/capture_interchange_fixture.py --repack FILE.npz     (an older capture in this format)
+    python tools/capture_interchange_fixture.py --repack FILE.npz --keep-m M    (and only the roads within M of the place)
+    python tools/capture_interchange_fixture.py --add-water FILE.npz CACHE_DIR  (an older capture: its water, see below)
 
 Fetches what is missing into CACHE_DIR (a cache of its own: the map data and DEM tiles go there, nothing else is
 written) and writes server/tests/fixtures/PREFIX_NAME.npz (PREFIX: interchange, tests/interchanges.py; drive,
 tests/drivability.py):
   * the "roads" layer of every z14 cell within --cells-m (default 1200 m) of the point (Overture, as the server reads
     it: mapgeom.Features arrays, prefix cell<i>.),
+  * the "water" layer of those cells and of the cells round them (water_cells; prefix water<i>.): the sea as the server
+    reads it (seacarve.SeaCarver: a cell's raster reads its eight neighbours' water too),
   * the elevation the server's Dem.sample gives at zoom dem.FINE_ZOOM on two grids in the point's ENU frame: FINE_STEP_M
     within FINE_M, COARSE_STEP_M within COARSE_M (the planner plans whole cells: it asks far from the point too).
 These are inputs (raw elevation, before road grading), not solved heights. tests/interchanges.py (load) replays them.
@@ -67,6 +71,26 @@ def save(out, data):
     np.savez_compressed(out, **data)
 
 
+def water_keys(keys):
+    """The cells keys and their eight neighbours (seacarve.SeaCarver._build_cell's), sorted as text."""
+    out = {mapcells.CellKey(k.z, k.x + dx, k.y + dy) for k in keys for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+    return sorted(out, key=str)
+
+
+def add_water(data, md):
+    """data with the water layer of its cells and their neighbours (water_keys) from md (MapData at data's release)."""
+    keys = water_keys([mapcells.CellKey(*(int(v) for v in str(k).split("/"))) for k in data["cells"]])
+    data = {k: v for k, v in data.items() if not (k.startswith("water") and (k == "water_cells" or "." in k))}
+    data["water_cells"] = np.array([str(k) for k in keys])
+    for i, key in enumerate(keys):
+        f = md.cell(key, layers=("water",)).layers.get("water")
+        n = 0 if f is None else len(f)
+        print(f"cell {key}: {n} water features", flush=True)
+        if f is not None and n:
+            data.update(f.to_arrays(f"water{i}."))
+    return data
+
+
 def grid(frame, sample, half, step):
     axis = np.arange(-half, half + 1e-9, step)
     x, y = np.meshgrid(axis, axis)
@@ -76,10 +100,25 @@ def grid(frame, sample, half, step):
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "--repack":
+    if len(sys.argv) in (3, 5) and sys.argv[1] == "--repack":
         with np.load(sys.argv[2], allow_pickle=True) as a:
             data = {k: a[k] for k in a.files}
+        if len(sys.argv) == 5 and sys.argv[3] == "--keep-m":     # (a replay measured near its place: the cells' far
+            sys.path.insert(0, str(ROOT / "server" / "tests"))    # roads left out of the file, tests/interchanges.py's
+            import interchanges                                    # own cut)
+            frame = geodesy.EnuFrame(*(float(v) for v in data["origin"]))
+            for i in range(len(data["cells"])):
+                if f"cell{i}.ids" in data:
+                    data = interchanges._keep_near(data, f"cell{i}.", frame, float(sys.argv[4]))
         save(sys.argv[2], data)
+        print(f"{sys.argv[2]}: {Path(sys.argv[2]).stat().st_size / 1e6:.2f} MB")
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--add-water":    # (the capture's own release: roads and DEM kept as they are)
+        with np.load(sys.argv[2], allow_pickle=True) as a:
+            data = {k: a[k] for k in a.files}
+        cache = str(Path(sys.argv[3]).resolve())
+        md = mapdatamod.MapData(cache, fetcher=netfetch.Fetcher(), release=str(data["release"]))
+        save(sys.argv[2], add_water(data, md))
         print(f"{sys.argv[2]}: {Path(sys.argv[2]).stat().st_size / 1e6:.2f} MB")
         return
     ap = argparse.ArgumentParser()
@@ -105,6 +144,7 @@ def main():
         print(f"cell {key}: {n} roads", flush=True)
         if f is not None and n:
             data.update(f.to_arrays(f"cell{i}."))
+    data = add_water(data, md)
     frame = geodesy.EnuFrame(a.lat, a.lon)
 
     def sample(la, lo):

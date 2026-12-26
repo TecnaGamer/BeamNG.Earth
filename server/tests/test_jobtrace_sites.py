@@ -1,5 +1,5 @@
 """tq449 slice 2 / tq457, instrumentation only (BNGE_JOBTRACE): every pool future's wait named (revisit.bind ->
-jobtrace.bound_wait, gradesep's neighbour cells as f_gradesep_cells), the places a plan's faults were said (the plan
+jobtrace.bound_wait, neighbours.py's neighbour cells as f_neighbour_cells), the places a plan's faults were said (the plan
 record's sites), short plans' readers (plan_read), memory sheds (shed) and the stack dumps past faulthandler's cap.
 Off: every new call sits behind a test of jobtrace.ON, nothing is recorded, no dict grows and the faults count as
 before (the off-path guard)."""
@@ -18,7 +18,7 @@ sys.path.insert(0, str(HERE))
 
 import budget  # noqa: E402
 import grading  # noqa: E402
-import gradesep  # noqa: E402
+import neighbours  # noqa: E402
 import jobtrace  # noqa: E402
 import mapcells  # noqa: E402
 import netfetch  # noqa: E402
@@ -71,12 +71,13 @@ def planner(short=(), stage_short=(), shared=None):
     g = grading._Planner.__new__(grading._Planner)
     g.lock = threading.Lock()
     g.cells, g.stages, g.keeps, g.covers, g.opens, g.dgcells = {}, {}, {}, {}, {}, {}
-    g.failed, g.short, g.stage_short, g._road_stages = {}, set(short), set(stage_short), {}
+    g.failed, g.short, g.stage_short, g._road_stages = {}, {k: (True, False, False) for k in short}, {k: (True, False, False) for k in stage_short}, {}
     g.key_locks, g.store, g.shared = {}, None, shared
     g._dg_local = threading.local()
     g._cell_deck_patches = lambda k: []
     g._stack_entry = lambda k, dg: None
     g._make_cell = lambda k: ([], [], [], [], None)
+    g.unders, g._deck_unders = {}, lambda k: []      # (the fork's _plan_cell keeps its cell's deck unders too)
     return g
 
 
@@ -93,7 +94,7 @@ class Shared:
         return ([], [], [], [], None)
 
     def is_short(self, key):
-        return True
+        return (True, False, False)     # (its short marks, revisit.marks_of: the fork's plancache answers them)
 
     def known_complete(self, key):
         return False
@@ -162,7 +163,7 @@ class OffPathTest(unittest.TestCase):
         self.assertEqual(sum(1 for x in found if x.endswith(":plan_read")), 4, "memo / stage, shared, adopt, load")
         src = (HERE / "budget.py").read_text(encoding="utf-8")
         self.assertIn('jt = _jt or _jobtrace()\n    if jt and jt.ON:', src)
-        self.assertIn("jobtrace.fut_result(\"f_gradesep_cells\"", (HERE / "gradesep.py").read_text(encoding="utf-8"))
+        self.assertIn("jobtrace.fut_result(\"f_neighbour_cells\"", (HERE / "neighbours.py").read_text(encoding="utf-8"))
 
     def test_off_records_nothing_and_counts_the_same(self):
         """Off: the hooks patched to raise are never called, no record is made, no Build or task gets the trace's
@@ -190,8 +191,8 @@ class OffPathTest(unittest.TestCase):
                         "https://a.example/y")
                 nf_faults_off = revisit.faults() - f0
             self.assertIsNone(getattr(jobtrace._nf, "ctx", None))
-            self.assertEqual(gradesep._neighbours(neighbours_md(0.0), gradesep.mapcells.CellKey(14, 5, 6),
-                                                  [gradesep.mapcells.CellKey(14, 5, 7)]), ["R"])
+            self.assertEqual(neighbours._neighbours(neighbours_md(0.0), neighbours.mapcells.CellKey(14, 5, 6),
+                                                  [neighbours.mapcells.CellKey(14, 5, 7)]), ["R"])
             with mock.patch.object(budget, "_shedders", [lambda: None]), \
                     mock.patch.object(budget, "trim", lambda: None), \
                     mock.patch.object(budget, "memory_mb", lambda *a, **k: 100.0):
@@ -211,7 +212,7 @@ class OffPathTest(unittest.TestCase):
         self.assertIsNone(getattr(b_off, "jt", None), "no sites slot set")
         fn, own = revisit.task(lambda: 1)
         self.assertIsNone(getattr(own, "jt", None), "no slot set: the one extra slot is all the trace costs a task")
-        self.assertEqual(revisit._Task.__slots__, ("n", "lidar", "sites", "until", "jt"))
+        self.assertEqual(revisit._Task.__slots__, ("n", "lidar", "standin", "sites", "until", "jt"))
         # (the same work with the trace on: the same counts)
         ef_on = FakeEf()
         with mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "_ef", ef_on):
@@ -345,15 +346,15 @@ class BoundWaitTest(Traced):
         self.assertEqual(jobtrace._waiting, {})
 
     def test_outer_named_wait_counted_once_and_lambda_named(self):
-        """gradesep's neighbour cells: f_gradesep_cells (fut_result round the bound futures), never f_lambda too."""
+        """neighbours.py's neighbour cells: f_neighbour_cells (fut_result round the bound futures), never f_lambda too."""
         tok = jobtrace.plan_begin(KEY)
-        got = gradesep._neighbours(neighbours_md(), gradesep.mapcells.CellKey(*KEY),
-                                   [gradesep.mapcells.CellKey(14, 5, 7), gradesep.mapcells.CellKey(14, 6, 7)])
+        got = neighbours._neighbours(neighbours_md(), neighbours.mapcells.CellKey(*KEY),
+                                   [neighbours.mapcells.CellKey(14, 5, 7), neighbours.mapcells.CellKey(14, 6, 7)])
         jobtrace.plan_end(tok, KEY, True, mock.Mock(n=0, lidar=0), [])
         self.assertEqual(got, ["R", "R"])
         kinds = {r["kind"] for r in self.ef.of("wait")}
-        self.assertEqual(kinds, {"f_gradesep_cells"})
-        self.assertEqual(set(self.ef.of("plan")[0]["waits"]), {"f_gradesep_cells"})
+        self.assertEqual(kinds, {"f_neighbour_cells"})
+        self.assertEqual(set(self.ef.of("plan")[0]["waits"]), {"f_neighbour_cells"})
         self.assertEqual(jobtrace.fut_kind(lambda: 1), "f_lambda")
 
     def test_exception_and_timeout_unchanged(self):
@@ -389,7 +390,7 @@ class RecordShapeTest(Traced):
             g2._cell_plans(KEY)
             planner(shared=Shared())._cell_plans(KEY)
             g3 = planner()                  # (fix 1: a short road stage memoized, then adopted from another process)
-            g3.stage_short.add(KEY)
+            g3.stage_short[KEY] = (True, False, False)
             g3._stage_read(KEY)
             g4 = planner()
             g4.md = neighbours_md(0.0)
@@ -450,7 +451,7 @@ class RecordShapeTest(Traced):
         self.assertEqual(self.ef.of("roadz_wfs"), [], "another request: no record")
 
     def test_standin_shape(self):
-        jobtrace.standin(gradesep.mapcells.CellKey(14, 5, 6), "roads", "osm_tags")
+        jobtrace.standin(neighbours.mapcells.CellKey(14, 5, 6), "roads", "osm_tags")
         self.assertEqual(self.ef.of("standin"), [{"ev": "standin", "cell": "14_5_6", "layer": "roads",
                                                    "why": "osm_tags"}])
 
@@ -630,8 +631,12 @@ class StacksTest(Traced):
         """fix 2 (Codex trace3 P2): the prefixes come from the environment's HOME alone, made once; no HOME: no
         account lookup (expanduser, pwd), the repository's paths still relative; any other absolute path (a home
         folder then, another mount, the system's Python) as <abs>/…/ and its last two names, never whole."""
+        import contextlib
         import os
-        import pwd
+        try:
+            import pwd          # POSIX's account database; Windows has none, so nothing there to look up
+        except ImportError:
+            pwd = None
 
         def no(*a, **k):
             raise AssertionError("account lookup")
@@ -640,9 +645,13 @@ class StacksTest(Traced):
         home = str(Path.home())
         capped = f"Thread 0x{me:016x} [x] (most recent call first):\n  File \"a.py\", line 1 in f\n...\n"
         env = {k: v for k, v in os.environ.items() if k != "HOME"}
-        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(jobtrace, "_roots", []), \
-                mock.patch.object(os.path, "expanduser", no), mock.patch.object(pwd, "getpwuid", no), \
-                mock.patch.object(pwd, "getpwnam", no):
+        with contextlib.ExitStack() as lookups:
+            if pwd is not None:
+                lookups.enter_context(mock.patch.object(pwd, "getpwuid", no))
+                lookups.enter_context(mock.patch.object(pwd, "getpwnam", no))
+            lookups.enter_context(mock.patch.dict(os.environ, env, clear=True))
+            lookups.enter_context(mock.patch.object(jobtrace, "_roots", []))
+            lookups.enter_context(mock.patch.object(os.path, "expanduser", no))
             out = jobtrace.stacks_more(capped)
             red = jobtrace._redact_path()
             self.assertIn('File "server/tests/test_jobtrace_sites.py", line', out)

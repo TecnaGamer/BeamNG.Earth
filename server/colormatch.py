@@ -68,7 +68,6 @@ import json
 import logging
 import math
 import os
-import zipfile
 import threading
 import time
 from collections import OrderedDict
@@ -956,22 +955,16 @@ class ColorMatch:
                 return (EMPTY, m) if kind == "field" else (_seams_empty(m.get("stats", ())), m)
         if not os.path.exists(npz):
             return None
-        try:
-            with np.load(npz) as f:
-                m = self._read_meta(str(f["meta"]))
-                if m is None:
-                    return None
-                a = {k: f[k] for k in f.files if k != "meta"}
-        except (zipfile.BadZipFile, EOFError) as e:
-            # (damaged, as a crash or a full disk leaves it: removed so it is computed again, not read and failed at
-            # every far tile over it for good; telemetry 2026-11-09: far tiles' BadZipFile ~1.1 M times in a week)
-            log.warning("colormatch: damaged %s (%s): computed again", npz, type(e).__name__)
-            try:
-                os.remove(npz)
-            except OSError:
-                pass
-            return None
-        except (OSError, ValueError, KeyError):
+
+        def read(f):
+            m = self._read_meta(str(f["meta"]))
+            return (None, None) if m is None else (m, {k: f[k] for k in f.files if k != "meta"})
+        # (damaged, as a crash or a full disk leaves it: removed so it is computed again, not read and failed at every
+        # far tile over it for good; telemetry 2026-11-09: far tiles' BadZipFile ~1.1 M times in a week. Through
+        # staging.read_npz, whose own handle is closed before the removal: numpy's stays open on a file cut short, and
+        # Windows removes no open file)
+        m, a = staging.read_npz(npz, read, "colormatch region file") or (None, None)
+        if m is None:
             return None
         self.disk.used(npz)
         if kind == "field":

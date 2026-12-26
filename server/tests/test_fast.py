@@ -61,10 +61,11 @@ class RequireTest(unittest.TestCase):
         def ef(**kw):
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 703)
+        v = fast.MIN_VERSION     # (702 when species.rs landed; the fork's merge with dev a025bbd is one above both sides: 706)
+        self.assertGreaterEqual(v, 702)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=703, SPECIES_ABI=1), True), (ef(VERSION=703), False),
-                           (ef(VERSION=703, SPECIES_ABI=2), False), (ef(VERSION=702, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=v, SPECIES_ABI=1), True), (ef(VERSION=v), False),
+                           (ef(VERSION=v, SPECIES_ABI=2), False), (ef(VERSION=700, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -89,7 +90,7 @@ class RequireTest(unittest.TestCase):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["703"])
+                         [str(fast.MIN_VERSION)])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
 

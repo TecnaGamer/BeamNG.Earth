@@ -1445,7 +1445,7 @@ class WarmFirstTest(unittest.TestCase):
         for name, first in (("none", None), ("empty", []), ("lane", "pick")):
             q = queue.Queue()
             fake = types.SimpleNamespace(grader_for=lambda a: object(), layout=types.SimpleNamespace(block=64),
-                                         block_pools=[(object(), q)], road_pool=object())
+                                         block_pools=[(object(), q)], road_pool=object(), out_dir=None)
             if first == "pick":
                 far = got["none"][-1]           # (a ring cell, listed last today)
                 first = [tuple(far)]

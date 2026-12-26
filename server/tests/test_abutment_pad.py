@@ -31,7 +31,7 @@ def arms(deck_z=GROUND_Z):
     for name, deg in (("north", 17.0), ("south", -17.0)):
         a = np.radians(180.0 - deg)
         t = np.linspace(0.0, 40.0, 21)
-        ground.append((name, spec(3.1), np.c_[t * np.cos(a), t * np.sin(a)], None))
+        ground.append(roads.near_road(name, spec(3.1), np.c_[t * np.cos(a), t * np.sin(a)], None))
     return deck, ground
 
 

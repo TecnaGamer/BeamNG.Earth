@@ -1,7 +1,7 @@
 """The world-gen speed kernels of earthfast 242 by their behaviour: hash01 (buildings._hash01), chain_graph
 (roads._chain_graph), geo_world_to_latlon (geotiles.WorldFrame), skeleton_roof_uv / Mesh.tris (buildings._skel_roof),
-GeoBox.owns of one point, the skyline's small-building filter (buildings._small_rows), railroadseam.couple's lowered
-roads and roads.is_placed's row filter."""
+GeoBox.owns of one point, the skyline's small-building filter (buildings._small_rows) and roads.is_placed's row
+filter."""
 import hashlib
 import os
 import sys
@@ -12,7 +12,6 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import buildings  # noqa: E402
 import geotiles  # noqa: E402
-import railroadseam  # noqa: E402
 import roads  # noqa: E402
 
 
@@ -144,19 +143,6 @@ class SmallRowsTest(unittest.TestCase):
         got = buildings._small_rows(f, geodesy.EnuFrame(45.0, 7.0), {"height": np.array([None], dtype=object)},
                                     (30.0, 40.0))
         self.assertEqual(got.tolist(), [False])
-
-
-class SeamLoweredTest(unittest.TestCase):
-    def test_lowered_roads_as_lowered_copies(self):
-        xy = np.c_[np.linspace(0.0, 200.0, 51), np.full(51, 11.2)]
-        zb = np.full(51, 97.9)
-        road = np.c_[np.linspace(0.0, 200.0, 11), np.zeros(11)]
-        roads_ = [(road, np.full(11, 100.0), 8.6), (np.zeros((1, 2)), np.zeros(1), 1.0)]
-        lowered = railroadseam.couple(xy, zb, 3.0, roads_, (0,), 0.55)
-        copy = railroadseam.couple(xy, zb, 3.0, [(road, np.full(11, 100.0) - 0.55, 8.6)])
-        np.testing.assert_array_equal(lowered, copy)
-        np.testing.assert_array_equal(railroadseam.couple(xy, zb, 3.0, roads_),
-                                      railroadseam.couple(xy, zb, 3.0, roads_[:1]))
 
 
 class IsPlacedTest(unittest.TestCase):

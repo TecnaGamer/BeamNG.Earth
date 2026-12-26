@@ -16,7 +16,10 @@ from test_roads import features, FRAME  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 
 ROAD = 43.0         # the road under, level
-BANK = 5.7          # the trunk's embankment over it (its deck kept as ground: no opening)
+DIG = 1.4           # m the road under is dug under its level for the deck over it to clear
+# the trunk's embankment over it (its deck kept as ground: no opening): the height at which the 20 m deck on its top
+# clears the road under only with the road dug DIG
+BANK = roads.deck_road_clear(roads.deck_depth(20.0)) + grading.ROAD_LIFT - DIG
 
 
 def bank_profile(y):
@@ -271,11 +274,18 @@ class UnderDeckTest(unittest.TestCase):
         z = np.asarray(g.apply(la, lo, hump(la, lo)), np.float64)
         far = np.abs(ys) >= 60.0
         self.assertLess(np.abs(z[far] - ROAD).max(), 0.3, f"no trench beside the bridge: {z[far].min():.2f}")
-        depth = roads.deck_depth(roads.geom_span([np.array([[-10.0, 0.0], [10.0, 0.0]])]))
-        need = ROAD + BANK - roads.deck_road_clear(depth) - grading.ROAD_LIFT     # (the deck on the embankment's top)
+        # (AGENTS.md 3: "A road that is neither an overpass nor a tunnel stays at ground level. ... It is not dug under
+        # its ground, nor lifted off it, to make room for another structure." The road under keeps its ground, read
+        # beside the deck as the build's plan reads it (grading.deck_capped: the elevation holds the deck as ground);
+        # the deck on the embankment, DIG short of clearing it there, yields: its approaches rise over the embankment)
         under = z[np.abs(ys) <= 4.0]
-        self.assertLess(under.max(), need + 0.2, "the road clears the deck")
-        self.assertGreater(z.min(), need - 0.6, "dug only as deep as the clearance needs")
+        self.assertGreater(under.min(), ROAD - 0.1, "the road under is not dug under its ground")
+        side = ROAD + BANK * np.clip((20.0 - (grading.UNDER_DECK_SIDE_M + 4.0)) / 8.0, 0.0, 1.0)
+        self.assertLess(under.max(), max(ROAD, side) + 0.1, "the road under is not lifted onto the embankment")
+        xs = np.array([-40.0, -30.0, -20.0, 20.0, 30.0, 40.0])
+        la, lo, _ = FRAME.enu_to_geodetic(xs, np.zeros(len(xs)), 0.0)
+        top = np.asarray(g.apply(la, lo, hump(la, lo)), np.float64)
+        self.assertGreater(top.min(), ROAD + BANK + DIG - 0.1, "the deck's approaches rise to clear the road under")
 
 
 if __name__ == "__main__":

@@ -131,15 +131,17 @@ def flags_of(spec, deck=False, country=None):
 
 
 def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), decks=(), bands=None):
-    """medians.rs median_modules' (k, 11) for the ground carriageways roads_near ((fid, spec, centreline (k, >= 2),
-    ...)) and the bridge decks ((fid, spec, xy (k, 2), z (k,), ...): BridgeProfiles.parts)."""
+    """medians.rs median_modules' (k, 11) for the ground carriageways roads_near (roads.near_road's (fid, spec,
+    centreline (k, >= 2), lon, drawn half width at each vertex): each where it is drawn, its tapers, GitHub fork #331,
+    #411) and the bridge decks ((fid, spec, xy (k, 2), z (k,), ...): BridgeProfiles.parts, their spec's width)."""
     import roads as roadsmod
     import roadmesh
     pts, zs, off, half, flags, keys, allow = [], [], [0], [], [], [], []
-    lines = [(item[0], item[1], np.asarray(item[2], np.float64)[:, :2], None) for item in roads_near]
-    lines += [(item[0], item[1], np.asarray(item[2], np.float64)[:, :2], np.asarray(item[3], np.float64))
+    lines = [(item[0], item[1], np.asarray(item[2], np.float64)[:, :2], None, np.asarray(item[4], np.float64))
+             for item in roads_near]
+    lines += [(item[0], item[1], np.asarray(item[2], np.float64)[:, :2], np.asarray(item[3], np.float64), None)
               for item in decks]
-    for fid, spec, xy, z in lines:
+    for fid, spec, xy, z, hw in lines:
         if len(xy) < 2 or spec is None:
             continue
         f = flags_of(spec, z is not None, country)
@@ -148,17 +150,17 @@ def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), deck
         pts.append(xy)
         zs.append(np.zeros(len(xy)) if z is None else z.reshape(-1))
         off.append(off[-1] + len(xy))
-        half.append(float(spec.width) / 2)
+        half.append(np.full(len(xy), float(spec.width) / 2) if hw is None else hw)
         flags.append(f)
         keys.append(_key(fid, xy))
         allow.append(max(EDGE_ALLOW_M, roadsmod.edge_margin(spec) - SHOULDER_KEEP_M) if f & 1 else 0.0)
     if not any(f & 1 for f in flags):
         return np.zeros((0, 11), np.float64)
-    fast.require(99, "median_modules")
+    fast.require(686, "median_modules (a half width per vertex)")
     return np.asarray(fast._ef.median_modules(
         np.ascontiguousarray(np.concatenate(pts), np.float64), np.ascontiguousarray(np.concatenate(zs), np.float64),
         np.asarray(off, np.int64),
-        np.asarray(half, np.float64), np.asarray(flags, np.int32), np.asarray(keys, np.int64),
+        np.ascontiguousarray(np.concatenate(half), np.float64), np.asarray(flags, np.int32), np.asarray(keys, np.int64),
         np.asarray(allow, np.float64), np.ascontiguousarray(_mapped_segments(mapped_rows)),
         np.asarray(style(country), np.float64).reshape(-1, 6),
         [0.0 if left_hand else 1.0, MAX_GAP_M, OPENING_M, MAPPED_REACH_M, MODULE_M, roadmesh.MEDIAN_JOIN_M],
@@ -167,9 +169,9 @@ def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), deck
 
 def tile_rows(frame, roads_near, box, elev, left_hand=False, country=None, mapped_rows=(), decks=(), custom=()):
     """Forest rows (guardrails.forest_rows' layout and GROUPS) of the median barriers in road tile box (x0, y0, x1,
-    y1): roads_near the tile's ground carriageways (roads.build_tile roads_out: (fid, spec, centreline (k, 3), lon)),
-    decks its bridges' (BridgeProfiles.parts: (fid, spec, xy, z, lon)), elev(lat, lon) the ground, mapped_rows the
-    tile's mapped barrier rows (none of ours along them)."""
+    y1): roads_near the tile's ground carriageways (roads.build_tile roads_out: roads.near_road's), decks its bridges'
+    (BridgeProfiles.parts: (fid, spec, xy, z, lon)), elev(lat, lon) the ground, mapped_rows the tile's mapped barrier
+    rows (none of ours along them)."""
     mods = modules(roads_near, box, left_hand, country, mapped_rows, decks, getattr(elev, "content_bands", None))
     if custom:
         import medianbarriers

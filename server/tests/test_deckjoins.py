@@ -18,7 +18,9 @@ from test_roads import features, FRAME  # noqa: E402
 from test_roadz import StubProvider  # noqa: E402
 
 NATIVE = fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 105
-CROSS = [[(-200, -150), (200, -150)], [(-200, 150), (200, 150)]]       # streets under the viaduct
+# streets under the viaduct, near enough to its joint (from the road law's 4 m headroom, falling at roads.DECK_GRADE from
+# each) for the deck to still stand over the ground there, which the joint's tests need
+CROSS = [[(-200, -80), (200, -80)], [(-200, 80), (200, 80)]]
 BRIDGE = (None, "is_bridge", 0.0, 1.0)
 
 
@@ -143,82 +145,144 @@ class EndOnDeckTest(unittest.TestCase):
         self.assertLess(abs(self.solve()["p1"][1][0] - FLAT), 0.2, "(the case it is for)")
 
 
-@unittest.skipUnless(NATIVE, "earthfast 105 (deck_end_joins, deck_gaps)")
-class GroundGapTest(unittest.TestCase):
-    """A viaduct p0 - a 40 m stretch p1 the map has on the ground - a viaduct p2."""
+@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 107, "earthfast 107 (deck_end_on)")
+class EndOnStackedParentTest(unittest.TestCase):
+    """A branch of level 2 starting 2 m off the middle of a level 2 deck (p0), with another deck (p1, level 3) over it:
+    the parent's height comes from the stacking rule. Solved with the branch's end held at the parent's height of the
+    solve before, the parent then rose (5 m here, 7 m at Daikoku Junction's service road): a step the deck trimmed
+    across. Solved again from the parent's last heights until the end is within roads.END_ON_STEP_M of it."""
+
+    LINES = [[(-300, 0), (300, 0)], [(-300, 0), (-280, 3), (280, 3)],
+             [(-100, 2), (-40, 26), (60, 62)], [(60, 62), (160, 62)],
+             [(-200, -150), (-200, 150)], [(200, -150), (200, 150)]]
 
     def setUp(self):
-        self.old = roadz.PROVIDER, roads.GAP_DECK_ON
-        self.lines = [[(0, -300), (0, -20)], [(0, -20), (0, 20)], [(0, 20), (0, 300)]]
+        self.old = roadz.PROVIDER, roads.END_ON_ITER_ON
+        roadz.PROVIDER = None
 
     def tearDown(self):
-        roadz.PROVIDER, roads.GAP_DECK_ON = self.old
+        roadz.PROVIDER, roads.END_ON_ITER_ON = self.old
 
-    def check(self, max_grade=roads.DECK_MAX_GRADE + 0.02):
-        f = _feats(self.lines, [0, 2])
-        self.assertEqual(roads.level_ranges(f, 1), [(0.0, 1.0, "bridge")])
+    def start_step(self):
+        classes = ["motorway", "motorway", "motorway", "residential", "residential", "residential"]
+        f = features(self.LINES, classes, levels=[(0, 2.0), (1, 3.0), (2, 2.0)],
+                     flags=[(0, "is_bridge", 0.0, 1.0), (1, "is_bridge", 0.0, 1.0), (2, "is_bridge", 0.0, 1.0)],
+                     ids=[f"p{i}" for i in range(len(self.LINES))])
         d = _solve(f)
-        self.assertIn("p1", d)
-        self.assertLess(abs(d["p0"][1][-1] - d["p1"][1][0]), 0.1)
-        self.assertLess(abs(d["p1"][1][-1] - d["p2"][1][0]), 0.1)
-        self.assertGreater(d["p1"][1].min(), FLAT + 2.0, "no dip to the ground between the decks")
-        for k in ("p0", "p1", "p2"):
-            self.assertLessEqual(_grade(*d[k]), max_grade, k)
+        xy0, z0 = d["p0"]
+        xy2, z2 = d["p2"]
+        k = int(np.argmin(np.hypot(*(xy0 - xy2[0]).T)))
+        return float(z2[0] - z0[k]), float(z0[k])
 
-    def test_gap_is_deck(self):
-        roadz.PROVIDER = None
-        self.check()
-
-    def test_gap_is_deck_with_measured_heights(self):
-        roadz.PROVIDER = StubProvider(_measured)
-        self.check(roads.OBS_MAX_GRADE)     # (eased from 8 m onto the abutments at the far ends)
-
-    def test_long_gap_or_junction_stays_ground(self):
-        f = _feats([[(0, -300), (0, -50)], [(0, -50), (0, 50)], [(0, 50), (0, 300)]], [0, 2])
-        self.assertEqual(roads.level_ranges(f, 1), [], "100 m: a road on the ground between two bridges")
-        f = _feats(self.lines, [0, 2], extra=[([(0, 0), (80, 0)], "residential")])
-        self.assertEqual(roads.level_ranges(f, 1), [], "a street joins it: a junction at grade")
-
-    def test_within_one_road(self):
-        f = features([[(0, -300), (0, 300)]] + CROSS, ["motorway", "residential", "residential"],
-                     flags=[(0, "is_bridge", 0.0, 280 / 600), (0, "is_bridge", 320 / 600, 1.0)])
-        self.assertEqual(roads.level_ranges(f, 0), [(0.0, 1.0, "bridge")])
+    def test_the_branch_starts_at_the_parents_final_height(self):
+        step, parent = self.start_step()
+        self.assertGreater(parent, FLAT + 2.5, "(the parent stands over the streets)")
+        self.assertLessEqual(abs(step), roads.END_ON_STEP_M, "no step where it starts")
 
     def test_off(self):
-        roads.GAP_DECK_ON = False
-        f = _feats(self.lines, [0, 2])
-        self.assertEqual(roads.level_ranges(f, 1), [])
-
-    def test_as_the_python_it_was(self):
-        """_deck_gaps' answers are exactly those of the Python before its look round moved to earthfast
-        (tests/gradesep_reference.py)."""
-        import gradesep_reference
-        roadz.PROVIDER = None
-        for f in [_feats(self.lines, [0, 2]), _feats([[(0, -300), (0, -50)], [(0, -50), (0, 50)], [(0, 50), (0, 300)]],
-                                                     [0, 2]),
-                  _feats(self.lines, [0, 2], extra=[([(0, 0), (80, 0)], "residential")]),
-                  _feats(self.lines, [0, 2], extra=[([(0, 0.3), (80, 0)], "residential"),
-                                                    ([(0, -0.2), (-60, 0)], "residential")]),
-                  _feats([[(0, -300), (0, -20)], [(0.4, -20), (0, 20)], [(0, 20), (0, 300)]], [0, 2]),
-                  features([[(0, -300), (0, 300)]] + CROSS, ["motorway", "residential", "residential"],
-                           flags=[(0, "is_bridge", 0.0, 280 / 600), (0, "is_bridge", 320 / 600, 1.0)])]:
-            for i in range(len(f)):
-                rngs = roads._skew_decks(f, i, roads.raw_level_ranges(f, i))
-                with self.subTest(n=len(f), i=i):
-                    self.assertEqual(repr(roads._deck_gaps(f, i, list(rngs))),
-                                     repr(gradesep_reference.deck_gaps(f, i, list(rngs))))
+        roads.END_ON_ITER_ON = False
+        step, _ = self.start_step()
+        self.assertGreater(abs(step), 1.0, "(the step the repeat is for)")
 
 
+class SkewTest(unittest.TestCase):
+    """A bridge spans the road crossing under it on the skew, its shoulders and the abutments' slopes (roads.SKEW_*,
+    the user on #182: the one exception to the map's own ranges, #118). Prague 924's trunk deck ended square across
+    the trunk while the secondary passed under at 50 degrees, the trunk's ground approach 4 m into its lanes."""
 
-class JoinedAtTheEndTest(unittest.TestCase):
-    """The roads joined at a bridge's end node (the road going on, a side street through the node) are not roads
-    crossing under it: the bridge keeps its mapped range (earthfast levelrules END_EPS_M). The crossing's place along
-    the bridge and the bridge's end are the same number only to the last bit: 4 of these 60 bridges (glibc 2.44) took
-    a joined road for a crossing and grew up to 30 m (roads.SKEW_MAX_M) back along their road, which ones depending
-    on the C library's hypot (glibc 2.35 against 2.44: Vienna's S1 / Rautenweg built other decks on GitHub's Ubuntu
-    22.04 runner than on the PC, 2026-11-12)."""
+    def test_a_skew_crossing_s_bridge_spans_the_road_under_it(self):
+        f = features([[(-200.0, 0.0), (200.0, 0.0)], [(-25.0, -25.0), (25.0, 25.0)]], ["motorway", "track"],
+                     flags=[(0, "is_bridge", 0.49, 0.51)])
+        a, b, kind = roads.level_ranges(f, 0)[0]
+        self.assertEqual(kind, "bridge")
+        specs = roads._road_specs_kept(f)
+        up, lo = specs[0].width / 2.0, specs[1].width / 2.0
+        want = 2 * ((lo + roads.SKEW_MARGIN_M + roads.SKEW_SLOPE_M) * 2 ** 0.5 + up)     # (over sin and tan 45)
+        self.assertAlmostEqual((b - a) * 400.0, want, delta=0.5)
+
+    def test_a_road_under_it_lengthens_it_onto_the_road_joined_at_its_end(self):
+        """A street crossing under the bridge 2 m before its end: the deck goes on over it, onto the road joined
+        there."""
+        line = [(0.0, -200.0), (3.0, -100.0), (1.0, 0.0)]
+        f = features([line, [(1.0, 0.0), (2.0, 80.0)], [(-60.0, -30.0), (60.0, 26.0)]],
+                     ["secondary", "secondary", "residential"], flags=[(0, "is_bridge", 0.94, 1.0)])
+        self.assertLess(roads.level_ranges(f, 0)[0][0], roads.tag_level_ranges(f, 0)[0][0] - 0.01)
+        self.assertEqual([k for _a, _b, k in roads.level_ranges(f, 1)], ["bridge"])
+        self.assertEqual(roads.level_ranges(f, 1)[0][0], 0.0)
+        self.assertEqual(roads.level_ranges(f, 2), [])
+
+    def test_a_tunnel_stays_the_map_s(self):
+        """Bridges only: the tunnel beside the deck keeps its mapped range, and the deck stops at its portal."""
+        f = features([[(-200.0, 0.0), (200.0, 0.0)], [(-25.0, -25.0), (25.0, 25.0)]], ["motorway", "track"],
+                     flags=[(0, "is_bridge", 0.49, 0.51), (0, "is_tunnel", 0.40, 0.48)])
+        got = roads.level_ranges(f, 0)
+        tun = [r for r in got if r[2] == "tunnel"]
+        self.assertEqual(tun, [r for r in roads.tag_level_ranges(f, 0) if r[2] == "tunnel"])
+        bridge = [r for r in got if r[2] == "bridge"]
+        self.assertAlmostEqual(bridge[0][0], tun[0][1], places=6)
+        self.assertGreater(bridge[0][1], 0.51)
+
+    def test_every_copy_of_a_road_takes_one_deck(self):
+        """A cell finds the reach over the roads it holds: the motorway's copy in a cell without the track under it
+        takes the deck its neighbour's copy found (roads._skewed_ranges; the A61's two deck starts, 6 m steps between
+        them, 2026-11-30)."""
+        line = [(-200.0, 0.0), (200.0, 0.0)]
+        a = features([line, [(-25.0, -25.0), (25.0, 25.0)]], ["motorway", "track"], ids=["m", "t"],
+                     flags=[(0, "is_bridge", 0.49, 0.51)])
+        b = features([line], ["motorway"], ids=["m"], flags=[(0, "is_bridge", 0.49, 0.51)])
+        a.__dict__.update(_bnge_cell=("14/1/1", "roads", "t"), _bnge_neighbours=lambda: [b])
+        b.__dict__.update(_bnge_cell=("14/2/1", "roads", "t"), _bnge_neighbours=lambda: [a, None])
+        self.assertLess(roads.level_ranges(a, 0)[0][0], 0.49 - 0.01)
+        self.assertEqual(roads.level_ranges(b, 0), roads.level_ranges(a, 0))
+
+    def test_the_owner_copy_decides_the_skew_not_the_copy_s_window(self):
+        """A copy's own cell may hold another road near the bridge, but its deck ranges are those its owner copy (the
+        cell of the road's first point) finds; every copy reads the owner's answer."""
+        line = [(-200.0, 0.0), (200.0, 0.0)]
+        owner = features([line, [(-25.0, -25.0), (25.0, 25.0)]], ["motorway", "track"], ids=["m", "t"],
+                         flags=[(0, "is_bridge", 0.49, 0.51)])
+        copy = features([line, [(20.0, -25.0), (20.0, 25.0)]], ["motorway", "residential"], ids=["m", "x"],
+                        flags=[(0, "is_bridge", 0.49, 0.51)])
+        home = str(roads._home_cells(owner)[0])
+        owner.__dict__.update(_bnge_cell=(home, "roads", "t"), _bnge_neighbours=lambda: [])
+        copy.__dict__.update(_bnge_cell=("other/cell", "roads", "t"), _bnge_neighbours=lambda: [owner])
+        self.assertEqual(roads.level_ranges(copy, 0), roads.level_ranges(owner, 0))
+        r = roads.level_ranges(owner, 0)[0]
+        self.assertLess((r[1] - 0.5) * 400.0, 24.0, "the owner's deck does not grow over the copy's other road")
+
+    def test_a_road_moved_by_the_solve_is_what_the_map_has_it(self):
+        """A layer whose roads the 3D solve moved (grading._planned_roads) reads what its roads are on the map's layer it
+        was made from (roads.map_layer, #914): here the track no longer crosses under the moved motorway."""
+        track = [(-25.0, -25.0), (25.0, 25.0)]
+        flags = [(0, "is_bridge", 0.49, 0.51)]
+        cls, ids = ["motorway", "track"], ["m", "t"]
+        on_map = features([[(-200.0, 0.0), (200.0, 0.0)], track], cls, ids=ids, flags=flags)
+        moved = features([[(-200.0, 60.0), (200.0, 60.0)], track], cls, ids=ids, flags=flags)
+        self.assertEqual(roads._skewed_ranges(moved), {}, "(read on its own lines it finds no crossing)")
+        moved = features([[(-200.0, 60.0), (200.0, 60.0)], track], cls, ids=ids, flags=flags)
+        moved.__dict__["_bnge_map"] = on_map
+        self.assertTrue(roads._skewed_ranges(on_map))
+        self.assertEqual(roads.level_ranges(moved, 0), roads.level_ranges(on_map, 0))
+        self.assertIs(roads._road_specs_kept(moved), roads._road_specs_kept(on_map))
+
+    def test_the_cells_round_a_cell_are_read_as_the_map_has_them(self):
+        """Whoever asks: no 3D block under a neighbour is solved to say what its roads are (#914)."""
+        import mapcells
+        import neighbours
+
+        class Cells:
+            seen = []
+
+            def cell(self, k, layers, kind):
+                self.seen.append(roads.in_map_only())
+                return type("Cell", (), {"layers": {"roads": None}})()
+
+        neighbours.neighbours_hook(Cells(), mapcells.CellKey(14, 8000, 5000))()
+        self.assertEqual(Cells.seen, [True] * 8)
+        self.assertFalse(roads.in_map_only())
 
     def test_no_bridge_grows_over_a_road_joined_at_its_end(self):
+        """The roads joined at a bridge's end node are not roads crossing under it (earthfast levelrules END_EPS_M)."""
         import random
         rnd = random.Random(11)
         grown = []
@@ -234,21 +298,10 @@ class JoinedAtTheEndTest(unittest.TestCase):
             length = float(np.hypot(*np.diff(np.array(line), axis=0).T).sum())
             f = features([line, on, side], ["secondary", "secondary", "residential"],
                          flags=[(0, "is_bridge", round(1.0 - 12.0 / length, 6), 1.0)])    # (its last 12 m a bridge)
-            raw = roads.raw_level_ranges(f, 0)
-            got = roads._skew_decks(f, 0, list(raw))
-            self.assertEqual(len(got), 1)
-            if abs(got[0][0] - raw[0][0]) * length > 1e-3 or got[0][1:] != raw[0][1:]:
+            raw, got = roads.tag_level_ranges(f, 0), roads.level_ranges(f, 0)
+            if len(got) != 1 or abs(got[0][0] - raw[0][0]) * length > 1e-3 or got[0][1:] != raw[0][1:]:
                 grown.append((k, raw, got))
         self.assertEqual(grown, [])
-
-    def test_a_road_under_it_still_counts(self):
-        """... and a street crossing under the bridge 2 m before its end still lengthens it."""
-        line = [(0.0, -200.0), (3.0, -100.0), (1.0, 0.0)]
-        f = features([line, [(1.0, 0.0), (2.0, 80.0)], [(-60.0, -30.0), (60.0, 26.0)]],
-                     ["secondary", "secondary", "residential"], flags=[(0, "is_bridge", 0.94, 1.0)])
-        raw = roads.raw_level_ranges(f, 0)
-        got = roads._skew_decks(f, 0, list(raw))
-        self.assertLess(got[0][0], raw[0][0] - 0.01)
 
 
 @unittest.skipUnless(NATIVE, "earthfast 105")
@@ -293,7 +346,6 @@ class PinnedJointTest(unittest.TestCase):
         self.assertTrue(all(len(adj[nd]) == 1 for nd in ends))
 
 
-
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 110, "earthfast 110 (deck_pad)")
 class JunctionPadTest(unittest.TestCase):
     """A street (ground, half 5.2 m) going north onto a bridge: a deck north (half 6.85) and a one-lane deck leaving
@@ -309,7 +361,7 @@ class JunctionPadTest(unittest.TestCase):
         decks = [("north", spec(13.7), np.c_[np.zeros(11), np.linspace(0, 40, 11)], np.full(11, 22.0))]
         if ne:
             decks.append(("ne", spec(3.5), np.c_[np.linspace(0, 24, 11), np.linspace(0, 36, 11)], np.full(11, 22.0)))
-        ground = [("street", spec(10.4), np.c_[np.zeros(11), np.linspace(-60, 0, 11)], None)]
+        ground = [roads.near_road("street", spec(10.4), np.c_[np.zeros(11), np.linspace(-60, 0, 11)], None)]
         return roads.deck_pads(decks, ground, box, lambda xy: np.full(len(xy), ground_z))
 
     @staticmethod

@@ -566,14 +566,6 @@ class EnvTest(unittest.TestCase):
         with self.assertRaises(bd.Usage):
             bd.release_env(cfg, modules={})
 
-    def test_release_env_requires_xsec_off(self):
-        import railtags
-        import revisit
-        with mock.patch.object(railtags, "XSEC_ON", True), mock.patch.object(revisit, "ON", True), \
-                mock.patch.object(revisit, "SKIP", {"plans", "cellfacts"}), self.assertRaises(bd.Drift) as e:
-            bd.check_env(tempfile.gettempdir())
-        self.assertIn("XSEC", str(e.exception))
-
     def test_worker_refuses_without_revisit_skip(self):
         import revisit
         with mock.patch.object(revisit, "SKIP", {"plans"}), self.assertRaises(bd.Drift):
@@ -604,6 +596,8 @@ class EnvTest(unittest.TestCase):
 import json, os, sys
 phase, cache, tools, tests = sys.argv[1:5]
 sys.path[:0] = [tools, os.path.dirname(tests), tests]
+import roads
+roads.DRIVING_SIDE_HOOK = lambda _la, _lo: False      # (the suite's side, conftest's: #341)
 if phase == "release":
     import build_decisions as bd
     os.environ["BNGE_JOIN_WITNESS"] = os.path.join(cache, "att")
@@ -647,7 +641,8 @@ print(json.dumps({"calls": md.calls, "seen": seen, "loaded": loaded, "skip": sor
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BNE_", "BNGE_"))}
         if skip is not None:
             env["BNE_REVISIT_SKIP"] = skip
-        p = subprocess.run([sys.executable, "-I", script, phase, cache, str(HERE.parents[2] / "tools"),
+        # (-E, not -I: a local earthfast build is loaded by the user-site hook, which -I turns off)
+        p = subprocess.run([sys.executable, "-E", script, phase, cache, str(HERE.parents[2] / "tools"),
                             str(HERE.parent), json.dumps(self.CFG)], env=env, capture_output=True, text=True,
                            timeout=300)
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])

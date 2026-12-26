@@ -39,6 +39,9 @@ def _planner(frame):
     return grading._Planner(frame, None, None)
 
 
+SHORT = (True, False, False)       # (a cell's short marks: the fork's planner keeps them per key, revisit.marks_of)
+
+
 def _plan(xy):
     p = grading.Plan(np.asarray(xy, np.float64), np.array([1.0, 2.0, 3.0]), 3.5, (True, False), None, 3.0)
     p.rid, p.rank = 7, 2
@@ -51,8 +54,8 @@ class ImportLockOrder(unittest.TestCase):
         barrier = threading.Barrier(2, timeout=TIMEOUT_S)
         a, b = _planner(FRAME_A), _planner(FRAME_B)
         a.cells, b.cells = _MeetingCells(barrier, {KEY_A: []}), _MeetingCells(barrier, {KEY_B: []})
-        a.short.add(KEY_A)
-        b.short.add(KEY_B)
+        a.short[KEY_A], b.short[KEY_B] = SHORT, SHORT
+        a.unders[KEY_A], b.unders[KEY_B] = [], []    # (the cells' deck unders known: none; the fork's _import hands them over)
         errors, done = [], []
 
         def run(dst, src, key):
@@ -84,8 +87,9 @@ class ImportLockOrder(unittest.TestCase):
         src.covers[KEY_B] = [(xy + 3.0, 5.0)]
         src.opens[KEY_B] = [(xy + 4.0, "spec")]
         src.dgcells[KEY_B] = [(("d", 1), xy + 5.0, 6.0, "rows")]
+        src.unders[KEY_B] = []          # (its deck unders known: none, handed over with its plans)
         if short:
-            src.short.add(KEY_B)
+            src.short[KEY_B] = SHORT
         return src, xy
 
     def _check_state(self, dst, xy):
@@ -114,25 +118,25 @@ class ImportLockOrder(unittest.TestCase):
         dst = _planner(FRAME_A)
         got = dst._import(src, KEY_B)
         self.assertIs(got, dst.cells[KEY_B])
-        self.assertEqual(dst.short, {KEY_B})
+        self.assertEqual(dst.short, {KEY_B: SHORT})
         self._check_state(dst, xy)
-        self.assertEqual(src.short, {KEY_B})
+        self.assertEqual(src.short, {KEY_B: SHORT})
 
     def test_single_import_not_short(self):
         src, xy = self._src(short=False)
         dst = _planner(FRAME_A)
         dst._import(src, KEY_B)
-        self.assertEqual(dst.short, set())
+        self.assertEqual(dst.short, {})
         self._check_state(dst, xy)
 
     def test_failed_source_cell_leaves_dst_alone(self):
         src = _planner(FRAME_B)
-        src.short.add(KEY_B)
+        src.short[KEY_B] = SHORT
         src.cells[KEY_A] = []           # (_cell_plans finds KEY_B missing; no map data: stub its plan step)
         src._plan_cell = lambda key: []
         dst = _planner(FRAME_A)
         self.assertEqual(dst._import(src, KEY_B), [])
-        self.assertEqual((dst.short, dst.cells, dst.dgcells), (set(), {}, {}))
+        self.assertEqual((dst.short, dst.cells, dst.dgcells), ({}, {}, {}))
 
 
 if __name__ == "__main__":

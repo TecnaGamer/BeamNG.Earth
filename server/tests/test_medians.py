@@ -27,8 +27,8 @@ def pair(gap, width=11.8, cls="motorway", urban=False, lanes=None):
     """Two carriageways along y, gap m of median between their edges: northbound on the east (driving on the right the
     median is on its left), southbound on the west, drawn northwards (travel against it)."""
     h = width / 2
-    return [("nb", spec(cls, width, 1, urban, lanes=lanes), line(h + gap / 2), 0.0),
-            ("sb", spec(cls, width, -1, urban, lanes=lanes), line(-h - gap / 2), 0.0)]
+    return [roads.near_road("nb", spec(cls, width, 1, urban, lanes=lanes), line(h + gap / 2), 0.0),
+            roads.near_road("sb", spec(cls, width, -1, urban, lanes=lanes), line(-h - gap / 2), 0.0)]
 
 
 def mods(roads_near, country="US", box=BOX, left_hand=False, mapped=()):
@@ -67,8 +67,8 @@ class MedianTest(unittest.TestCase):
         k = np.radians(4.0)
         a = np.array([[19.1, -400.0], [19.1, 0.0], [19.1 + 400 * np.sin(k), 400 * np.cos(k)]])
         b = np.array([[-19.1, -400.0], [-19.1, 0.0], [-19.1 + 400 * np.sin(k), 400 * np.cos(k)]])
-        near = [("nb", spec(width=33.2, urban=True), np.c_[a, np.zeros(3)], 0.0),
-                ("sb", spec(width=33.2, d=-1, urban=True), np.c_[b, np.zeros(3)], 0.0)]
+        near = [roads.near_road("nb", spec(width=33.2, urban=True), np.c_[a, np.zeros(3)], 0.0),
+                roads.near_road("sb", spec(width=33.2, d=-1, urban=True), np.c_[b, np.zeros(3)], 0.0)]
         m = mods(near)
         self.assertGreater(len(m), 80)
         self.assertTrue((m[:, 1] == 0).all())
@@ -80,15 +80,15 @@ class MedianTest(unittest.TestCase):
         y = np.linspace(-400.0, 400.0, 801)
         gap = np.where(np.abs(y - 10.0) < 3.0, 2.0, 8.0)
         h = 11.8 / 2
-        near = [("nb", spec(), np.c_[h + gap / 2, y, 0 * y], 0.0),
-                ("sb", spec(d=-1), np.c_[-h - 8.0 / 2 + 0 * y, y, 0 * y], 0.0)]
+        near = [roads.near_road("nb", spec(), np.c_[h + gap / 2, y, 0 * y], 0.0),
+                roads.near_road("sb", spec(d=-1), np.c_[-h - 8.0 / 2 + 0 * y, y, 0 * y], 0.0)]
         m = mods(near, "ES")
         self.assertTrue((m[:, 0] == medians.RAILS).all())
 
     def test_bridges(self):
         def decks(gap, z0=10.0, z1=10.0):
             return [(f, s, p[:, :2], np.full(len(p), z), 0.0)
-                    for (f, s, p, _), z in zip(pair(gap), (z0, z1))]
+                    for (f, s, p, *_), z in zip(pair(gap), (z0, z1))]
         # one slab (roadmesh.MEDIAN_JOIN_M): the wall goes over at the decks' height
         m = medians.modules([], BOX, False, "US", (), decks(2.0))
         self.assertGreater(len(m), 70)
@@ -112,7 +112,7 @@ class MedianTest(unittest.TestCase):
         self.assertEqual(key(whole), key(halves))
 
     def test_opening_at_a_crossover_and_a_crossing_road(self):
-        cross = ("x", spec("service", 4.0, 0, oneway=False), np.array([[-30.0, 0.0, 0.0], [30.0, 0.0, 0.0]]), 0.0)
+        cross = roads.near_road("x", spec("service", 4.0, 0, oneway=False), np.array([[-30.0, 0.0, 0.0], [30.0, 0.0, 0.0]]), 0.0)
         m = mods(pair(2.0) + [cross])
         ys = np.r_[m[:, 3], m[:, 5]]
         self.assertGreater(len(m), 50)
@@ -121,14 +121,14 @@ class MedianTest(unittest.TestCase):
         self.assertEqual(len(ends), 2)              # the two runs' sloped ends at the opening (the far ends: other tiles)
         self.assertEqual(sorted(ends[:, 1]), [1.0, 2.0])
         # two crossings 22 m apart leave ~10 m between their openings: no stub there
-        cross2 = ("x2", cross[1], cross[2] + [0.0, 22.0, 0.0], 0.0)
+        cross2 = roads.near_road("x2", cross[1], cross[2] + [0.0, 22.0, 0.0], 0.0)
         m = mods(pair(2.0) + [cross, cross2])
         mids = (m[:, 3] + m[:, 5]) / 2
         self.assertFalse(((mids > 0) & (mids < 22)).any())
 
     def test_never_in_a_carriageway(self):
         # a ramp leaving into the median and a carriageway overlapping the other: nothing on their pavement
-        ramp = ("r", spec("motorway", 6.0, 1, link=True), np.array([[2.0, -50.0, 0.0], [2.0, 50.0, 0.0]]), 0.0)
+        ramp = roads.near_road("r", spec("motorway", 6.0, 1, link=True), np.array([[2.0, -50.0, 0.0], [2.0, 50.0, 0.0]]), 0.0)
         near = pair(8.0) + [ramp]
         m = mods(near)
         for x0, y0, x1, y1 in m[:, 2:6]:
@@ -145,12 +145,12 @@ class MedianTest(unittest.TestCase):
 
     def test_left_hand_traffic(self):
         # mirrored: the median on the driver's right
-        near = [("nb", spec(d=1), line(-5.9 - 1.0), 0.0), ("sb", spec(d=-1), line(5.9 + 1.0), 0.0)]
+        near = [roads.near_road("nb", spec(d=1), line(-5.9 - 1.0), 0.0), roads.near_road("sb", spec(d=-1), line(5.9 + 1.0), 0.0)]
         self.assertEqual(len(mods(near, left_hand=False)), 0)
         self.assertGreater(len(mods(near, "GB", left_hand=True)), 70)
 
     def test_streets_with_sidewalks_have_none(self):
-        near = [(f, s._replace(cls="trunk", urban=True, sides=(1,)), p, z) for f, s, p, z in pair(2.0)]
+        near = [roads.near_road(f, s._replace(cls="trunk", urban=True, sides=(1,)), p, z) for f, s, p, z, _h in pair(2.0)]
         self.assertEqual(len(mods(near)), 0)
 
     def test_rows_basis(self):

@@ -480,7 +480,7 @@ class GuardrailForestTest(unittest.TestCase):
 
     def road(self, xy, width=12.0):
         spec = roads.Spec(width=width, kind="paved", urban=False, cls="motorway", oneway=True)
-        return ("road", spec, np.array(xy, np.float64), 0.0)
+        return roads.near_road("road", spec, np.array(xy, np.float64), 0.0)
 
     def test_a_bridge_rail_mapped_off_its_deck_does_not_stand_across_the_road_under_it(self):
         """GitHub #463 (Stanley Street over CT 9, New Britain): the bridge's rail mapped 8 m past the drawn deck's edge,

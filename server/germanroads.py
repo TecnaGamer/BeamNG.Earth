@@ -314,19 +314,6 @@ class Axes:
             self.gkey = self.gkey.astype(np.int32)
         self.gcut = np.concatenate([[0], cut, [len(key)]]).astype(idx)
 
-    def _candidates(self, cells):
-        """The segments in any of the grid cells (an (n, 2) array of cell coordinates), sorted, once each."""
-        cx, cy = cells[:, 0] - self.g0[0], cells[:, 1] - self.g0[1]
-        ok = (cx >= 0) & (cy >= 0) & (cy < self.gny)
-        key = np.unique(cx[ok] * self.gny + cy[ok])
-        if self.gkey.dtype != key.dtype and len(self.gkey):      # (keys past the grid's last match nothing)
-            key = key[key <= self.gkey[-1]].astype(self.gkey.dtype)
-        at = np.searchsorted(self.gkey, key)
-        inside = at < len(self.gkey)
-        at = at[inside][self.gkey[at[inside]] == key[inside]]
-        parts = [self.gsid[self.gcut[i]:self.gcut[i + 1]] for i in at]
-        return np.unique(np.concatenate(parts)) if parts else None
-
     def __bool__(self):
         return len(self.a) > 0
 
@@ -335,41 +322,68 @@ class Axes:
         return np.column_stack([(ll[:, 0] - self.lon0) * self.kx, (ll[:, 1] - self.lat0) * self.ky])
 
     def match(self, lonlat, carriageway=None, reach=MATCH_M):
-        """The axis (line index, a row of attrs) each of a road's samples runs along (-1 none) and the samples' count.
-        carriageway: True only a divided road's carriageways, False none of them, None any. All samples at once
-        against the segments in their grid cells (one per sample was ~4x the specs' own time in Berlin)."""
-        p = self.local(lonlat)
+        """match_many of one road."""
+        return self.match_many([(lonlat, carriageway, reach)])[0]
+
+    def match_many(self, roads):
+        """[(the axis (line index, a row of attrs) each of a road's samples runs along (-1 none), the samples' count)
+        for (lonlat, carriageway, reach) in roads]; carriageway: True only a divided road's carriageways, False none of
+        them, None any; reach <= REACH_MAX_M. All the roads' samples at once, each against the segments of its own grid
+        cell (the grid holds every segment within REACH_MAX_M of a point in the point's cell: the nearest within reach
+        is there; one road, or one sample, at a time was ~4x the specs' own time in Berlin)."""
+        ll = [np.asarray(r[0], np.float64) for r in roads]
+        pts_n = np.array([len(x) for x in ll], np.int64)
+        if not len(roads) or not pts_n.sum():
+            return [(np.zeros(0, np.int64), 0) for _ in roads]
+        p = self.local(np.concatenate(ll))
+        rid = np.repeat(np.arange(len(roads)), pts_n)
         seg = np.diff(p, axis=0)
+        within = rid[1:] == rid[:-1]                                # (no segment from a road's end to the next one's start)
         L = dnp.hypot(seg[:, 0], seg[:, 1])
-        keep = L > 0
-        if not keep.any():
-            return np.zeros(0, np.int64), 0
-        seg, L, p0 = seg[keep], L[keep], p[:-1][keep]
+        keep = within & (L > 0)
+        seg, L, p0, rid = seg[keep], L[keep], p[:-1][keep], rid[:-1][keep]
         n = np.maximum(1, (L // SAMPLE_M).astype(np.int64))
         k = np.repeat(np.arange(len(seg)), n)
         t = (np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n) + 0.5) / np.repeat(n, n)
         pts = p0[k] + t[:, None] * seg[k]
         dirs = seg[k] / L[k][:, None]
+        road = rid[k]                                               # (each sample's road)
         got = np.full(len(pts), -1, np.int64)
         cells = np.floor(pts / CELL_M).astype(np.int64)
-        c = self._candidates(cells)
-        if c is None:
-            return got, len(pts)
-        if carriageway is not None:
-            is_cw = (self.attrs[self.line[c], 4] & CARRIAGEWAY) > 0
-            c = c[is_cw] if carriageway else c[~is_cw]
-            if not len(c):
-                return got, len(pts)
-        a, d, ln = self.a[c], self.dir[c], self.len[c]
-        rel = pts[:, None, :] - a[None, :, :]                       # (samples, candidates, 2)
-        along = np.clip(dnp.vecdot(rel, d), 0.0, ln[None, :])
-        off = rel - along[:, :, None] * d[None, :, :]
-        dist = dnp.hypot(off[:, :, 0], off[:, :, 1])
-        dist[np.abs(dnp.matmul(dirs, d.T)) < dmath.cos(math.radians(MATCH_DEG))] = np.inf
-        best = np.argmin(dist, axis=1)
-        ok = dist[np.arange(len(pts)), best] <= reach
-        got[ok] = self.line[c[best[ok]]]
-        return got, len(pts)
+        cx, cy = cells[:, 0] - self.g0[0], cells[:, 1] - self.g0[1]
+        inside = (cx >= 0) & (cy >= 0) & (cy < self.gny)
+        key = cx * self.gny + cy
+        found, at = np.zeros(0, np.int64), np.zeros(0, np.int64)
+        if len(self.gkey):
+            inside &= key <= self.gkey[-1]                          # (keys past the grid's last match nothing)
+            found = np.flatnonzero(inside)
+            at = np.searchsorted(self.gkey, key[found])
+            hit = self.gkey[at] == key[found]
+            found, at = found[hit], at[hit]
+        cnt = self.gcut[at + 1] - self.gcut[at]
+        s = np.repeat(found, cnt)                                   # (sample, the segments of its cell)
+        g = self.gsid[np.repeat(self.gcut[at], cnt) + np.arange(int(cnt.sum())) - np.repeat(np.cumsum(cnt) - cnt, cnt)]
+        mode = np.array([-1 if r[1] is None else int(bool(r[1])) for r in roads], np.int64)[road[s]]
+        is_cw = (self.attrs[self.line[g], 4] & CARRIAGEWAY) > 0
+        keep = (mode < 0) | (is_cw == (mode == 1))
+        s, g = s[keep], g[keep]
+        if len(s):
+            a, d, ln = self.a[g], self.dir[g], self.len[g]
+            rel = pts[s] - a
+            along = np.clip(dnp.vecdot(rel, d), 0.0, ln)
+            off = rel - along[:, None] * d
+            dist = dnp.hypot(off[:, 0], off[:, 1])
+            dist[np.abs(dnp.vecdot(dirs[s], d)) < dmath.cos(math.radians(MATCH_DEG))] = np.inf
+            o = np.lexsort((g, dist, s))                            # (a sample's nearest, the first of equals)
+            s, g, dist = s[o], g[o], dist[o]
+            first = np.flatnonzero(np.r_[True, s[1:] != s[:-1]])
+            s, g, dist = s[first], g[first], dist[first]
+            reach = np.array([r[2] for r in roads], np.float64)[road[s]]
+            ok = dist <= reach
+            got[s[ok]] = self.line[g[ok]]
+        m = np.bincount(road, minlength=len(roads))
+        ends = np.cumsum(m)
+        return [(got[e - c:e], int(c)) if c else (np.zeros(0, np.int64), 0) for e, c in zip(ends.tolist(), m.tolist())]
 
 
 def axes_for(feats):
@@ -432,24 +446,37 @@ def surveyed(ax, lonlat, oneway, paired=None):
     alone: the map splits roads into two one-way halves the survey keeps as one axis with both halves' width and
     sometimes fewer lanes than one half has (Saarbrücken's Mainzer Straße: one 20 m, two-lane axis, two two-lane
     halves in the map, each drawn 20 m wide), and the open data does not say which axes are one-way streets."""
-    hit, n = ax.match(lonlat, carriageway=True) if oneway else (None, 0)
-    own = True
-    if not oneway or (hit >= 0).sum() < MATCH_SHARE * max(n, 1):
-        reach = max(MATCH_M, min(REACH_MAX_M, paired / 2.0 + PAIRED_SLACK_M)) if oneway and paired else MATCH_M
-        hit, n = ax.match(lonlat, carriageway=False, reach=reach)
-        own = not oneway
-    if not n or (hit >= 0).sum() < MATCH_SHARE * n:
-        return None
-    a = ax.attrs[hit[hit >= 0]]
-    widths = a[:, 0][a[:, 0] > 0]
-    width = float(np.median(widths)) / 10.0 if len(widths) >= MATCH_SHARE * len(a) else None
-    lanes = _mode(a[:, 1]) or None
-    surf = SURFACES.get(_mode(a[:, 2]))
-    if own:
-        return width, lanes, surf, False
-    if paired and width is not None and not (a[:, 4] & DIVIDED_AXIS).any():
-        return width / 2.0, None, surf, True
-    return None, None, surf, False
+    return surveyed_many(ax, [(lonlat, oneway, paired)])[0]
+
+
+def surveyed_many(ax, roads):
+    """[surveyed(ax, lonlat, oneway, paired) for (lonlat, oneway, paired) in roads]: the roads' samples matched against
+    the axes together (one-way roads on the carriageways' axes first, then every road that found too few on any other)."""
+    first = [i for i, r in enumerate(roads) if r[1]]
+    hits = dict(zip(first, ax.match_many([(roads[i][0], True, MATCH_M) for i in first])))
+    again = [i for i, r in enumerate(roads) if not r[1] or (hits[i][0] >= 0).sum() < MATCH_SHARE * max(hits[i][1], 1)]
+    reach = [max(MATCH_M, min(REACH_MAX_M, roads[i][2] / 2.0 + PAIRED_SLACK_M)) if roads[i][1] and roads[i][2] else MATCH_M
+             for i in again]
+    hits.update(zip(again, ax.match_many([(roads[i][0], False, r) for i, r in zip(again, reach)])))
+    out = []
+    for i, (_ll, oneway, paired) in enumerate(roads):
+        hit, n = hits[i]
+        own = not oneway or i not in again
+        if not n or (hit >= 0).sum() < MATCH_SHARE * n:
+            out.append(None)
+            continue
+        a = ax.attrs[hit[hit >= 0]]
+        widths = a[:, 0][a[:, 0] > 0]
+        width = float(np.median(widths)) / 10.0 if len(widths) >= MATCH_SHARE * len(a) else None
+        lanes = _mode(a[:, 1]) or None
+        surf = SURFACES.get(_mode(a[:, 2]))
+        if own:
+            out.append((width, lanes, surf, False))
+        elif paired and width is not None and not (a[:, 4] & DIVIDED_AXIS).any():
+            out.append((width / 2.0, None, surf, True))
+        else:
+            out.append((None, None, surf, False))
+    return out
 
 
 def adjust_specs(feats, specs):
@@ -466,14 +493,19 @@ def adjust_specs(feats, specs):
     import roads
     rules = feats.rules
     out = list(specs)
+    seen = ax.__dict__.setdefault("_surveyed", {})     # (the layer's specs are made again for its neighbours' pairing)
+    keys = {}
     for i, sp in enumerate(out):
         if sp is None or sp.cls in SKIP or roads.is_ring(feats, i):
             continue
         a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
         b = feats.coord_off[feats.ring_off[feats.part_off[i + 1]]]
-        if b - a < 2:
-            continue
-        got = surveyed(ax, feats.lonlat[a:b], bool(sp.oneway), sp.median)
+        if b - a >= 2:
+            keys[i] = (int(a), int(b), bool(sp.oneway), sp.median)
+    todo = list(dict.fromkeys(k for k in keys.values() if k not in seen))
+    seen.update(zip(todo, surveyed_many(ax, [(feats.lonlat[a:b], oneway, median) for a, b, oneway, median in todo])))
+    for i, sp in enumerate(out):
+        got = seen[keys[i]] if i in keys else None
         if got is None:
             continue
         width, lanes, surf, halved = got

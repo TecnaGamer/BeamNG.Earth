@@ -9,6 +9,7 @@ from collections import namedtuple
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import roads as roadsmod  # noqa: E402
 import fences  # noqa: E402
 import geodesy  # noqa: E402
 import mapgeom  # noqa: E402
@@ -82,7 +83,7 @@ class StoneWallTest(unittest.TestCase):
 
     def test_a_road_through_the_wall_cuts_it(self):
         # a 6 m road across the wall at x = 50: the wall stops short of its edge on both sides
-        road = ("road-1", Spec(6.0), np.array([[50.0, 0.0, GROUND], [50.0, 100.0, GROUND]]), None)
+        road = roadsmod.near_road("road-1", Spec(6.0), np.array([[50.0, 0.0, GROUND], [50.0, 100.0, GROUND]]), None)
         got = self.walls(self.line({"barrier": "wall", "wall": "dry_stone"}, [[10.0, 50.0], [90.0, 50.0]]),
                          roads=[road])
         self.assertEqual(len(got), 2)

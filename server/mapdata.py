@@ -48,6 +48,7 @@ CLI (development):  python3 server/mapdata.py --cell 39.2834,-76.5934 --dump --p
                     python3 server/mapdata.py --latest
 """
 import argparse
+import functools
 import errno
 import hashlib
 import itertools
@@ -72,7 +73,7 @@ import numpy as np
 import dnp
 
 import geodesy
-import gradesep
+import neighbours
 import mapcells
 import mapgeom
 import maprasters
@@ -455,7 +456,6 @@ def _raster_from(arrays):
                              meta["nodata"], list(meta["files"]))
 
 
-
 def _savez_deflated(path, arrays, level):
     """np.savez_compressed(path, **arrays) at deflate level `level` (numpy's own writer: each array an .npy member of a
     zip64 archive)."""
@@ -580,7 +580,8 @@ def _resident(arrays):
     return sum(v.nbytes for v in arrays.values() if getattr(v, "flags", None) is not None and v.flags.writeable)
 
 
-_SLOTS = ("filename", "filename2", "name", "obj", "path")   # (attributes some built-in exceptions keep outside __dict__)
+# (attributes some built-in exceptions keep outside __dict__; winerror: a Windows OSError's, in its text, "[WinError 3]")
+_SLOTS = ("filename", "filename2", "winerror", "name", "obj", "path")
 
 
 def _bare_error(e):
@@ -623,7 +624,14 @@ def _fresh(arrays, since):
 
 class MapData:
     """See the module docstring. fetcher: the server's netfetch.Fetcher (None: one of its own);
-    release: the Overture release (default: overture.effective(), the process's own)."""
+    release: the Overture release (default: overture.effective(), the process's own).
+
+    plan_store_fn: () -> the process's grading.PlanStore, set by a process whose build reads the 3D solve (--grading
+    on: earthd, its block workers); None: no solve in this process, the roads are the map's. The roads layer it hands a
+    build is the solve's (grading.planned_roads: each road where the solve put it in plan, #319), the map's own to the
+    solve itself (roads.map_only)."""
+
+    plan_store_fn = None
 
     def __init__(self, cache_dir=DEFAULT_CACHE, fetcher=None, release=None,
                  threads=overture.DUCKDB_THREADS, use_switch=False):
@@ -683,7 +691,7 @@ class MapData:
         decisions.register_weekly(self)
         import highwaysigns             # (exit, overhead and mile-marker signs: railtags.SignTags, signstream.py)
         self.highway_signs = highwaysigns.Source(self) if railtags.SIGNS_ON else None
-        self.dem = None                 # (gradesep's ground: the server's dem.Dem, set by its owner, else its own)
+        self.dem = None                 # (the ground: the server's dem.Dem, set by its owner, else its own)
         self._locks = {}
         self._lock = threading.Lock()
         self.pool = ThreadPoolExecutor(LAYER_THREADS, thread_name_prefix="mapdata-layer")
@@ -772,6 +780,23 @@ class MapData:
             railtags._joinev(feats, "lanes", ("skipped", "error"))
             revisit.fault(here=True)
             log.debug("lanetags join %s: %s: %s", key, type(e).__name__, e)
+
+    def _car_parks(self, key):
+        """roads.car_park_rings of cell key's infrastructure: its car parks with storeys (a roads layer's, read when its
+        height limits are, roads.height_limit_lines)."""
+        import roads
+        return roads.car_park_rings(self.cell(key, layers=("infrastructure",)).layers.get("infrastructure"))
+
+    def _car_park_areas(self, key):
+        """roads.car_park_rings of cell key's infrastructure with the underground car parks too: where a road's tunnel or
+        bridge enters a car park (roads.car_park_ramps)."""
+        import roads
+        return roads.car_park_rings(self.cell(key, layers=("infrastructure",)).layers.get("infrastructure"), underground=True)
+
+    def _car_park_entrances(self, key):
+        """roads.car_park_entrances of cell key's infrastructure: where a car park's ramp begins."""
+        import roads
+        return roads.car_park_entrances(self.cell(key, layers=("infrastructure",)).layers.get("infrastructure"))
 
     def _drive(self, key, layer, feats):
         """The roads layer's road segments with the drive shards' way tags (drivetags.join: tracktype, ford, a way's
@@ -1088,7 +1113,6 @@ class MapData:
              # (the OSM road tags joined into the roads at their decode: the run's build of the tag shards,
              # "layercake" without one; roads 10, R7 of ~/bnge-tests/manifestaudit)
              "osmtags": self.osm_tags_build(network=False),
-             "gradesep": (gradesep.VERSION, gradesep.MODE) if gradesep.TUNNELS else None,
              "osmfuel": OSM_POI_VERSION if OSM_FUEL else False}
         st = getattr(self, "station_tags", None)
         if st is not None:                      # (the chargers' capacity and charge points: the weekly build in use)
@@ -1503,33 +1527,71 @@ class MapData:
             for part in got[1].get("_parts", ()):      # (each archive part's head: head() takes a part, not the
                 shards.head(got[0], part, kind)        # manifest, which failed with KeyError: 3 at every start)
 
-    def _osm_geometry(self, key, kind, need):
-        """{way id: lon/lat line} of the cell's tagged motorways and trunks (roadlanes.join's callback): from the tag
-        shards when they answer, else the Layercake file."""
-        import osmtags
+    def _osm_tiles(self, key, kind, extent):
+        """The decoded tag shard tiles (_osm_tile's) covering extent (lon0, lat0, lon1, lat1), cell key's own first,
+        or False when the shards cannot answer for one of them (the Layercake file instead, for the whole join)."""
         t = self._osm_tile(key, kind)
-        if t is not False:
-            return osmtags.geometry_from_tile(t, key.bounds(), need)
+        if t is False:
+            return False
+        tiles = [t]
+        sh = self._osm_shards()
+        got = sh.manifest() if sh is not None else None
+        if got is None:
+            return tiles
+        z = got[1]["zoom"]
+        mine = (key.x >> (key.z - z), key.y >> (key.z - z))
+        seen = {mine}
+        lon0, lat0, lon1, lat1 = extent
+        for c in mapcells.cells_for_bbox(lat0, lon0, lat1, lon1):
+            k = (c.x >> (c.z - z), c.y >> (c.z - z))
+            if k not in seen:
+                seen.add(k)
+                other = self._osm_tile(c, kind)
+                if other is False:
+                    return False
+                tiles.append(other)
+        return tiles
+
+    def _osm_geometry(self, key, kind, need, extent=None):
+        """{way id: lon/lat line} of the tagged motorways and trunks whose box touches extent (the cell's bounds when
+        None; roadlanes.join's callback): from the tag shards when they answer, else the Layercake file."""
+        import osmtags
+        extent = key.bounds() if extent is None else extent
+        tiles = self._osm_tiles(key, kind, extent)
+        if tiles is not False:
+            out = {}
+            for t in tiles:
+                out.update(osmtags.geometry_from_tile(t, extent, need))
+            return out
         with self._lock:
             if getattr(self, "osmtags", None) is None:
                 self.osmtags = osmtags.OsmTags(self.raw_dir, self.fetcher)
-        return self.osmtags.highway_geometry(key.bounds(), kind, need)
+        return self.osmtags.highway_geometry(extent, kind, need)
 
-    def _osm_cell(self, key, kind):
-        """(tags, extra ways) of the cell's OpenStreetMap highways (osmtags.py): from the weekly tag shards
-        (osmtagshards.py, one small read), else the Layercake file; none when both fail (the roads keep their width
-        guesses). Extra ways are the raceways and busways Overture does not emit."""
+    def _osm_cell(self, key, kind, extent=None):
+        """(tags, extra ways) of the cell's OpenStreetMap highways (osmtags.py): the tags of every highway whose box
+        touches extent (the cell's bounds when None; _osm_join: as far as the cell's roads reach), the raceways and
+        busways Overture does not emit of the cell's own bounds; from the weekly tag shards (osmtagshards.py, one
+        small read a tile), else the Layercake file; none when both fail (the roads keep their width guesses)."""
         import osmtags
         if self.fetcher is None:
             return {}, []
+        bounds = key.bounds()
+        extent = bounds if extent is None else extent
         try:
-            t = self._osm_tile(key, kind)
-            if t is not False:
-                return osmtags.from_tile(t, key.bounds())
+            tiles = self._osm_tiles(key, kind, extent)
+            if tiles is not False:
+                tags = {}
+                for t in tiles:
+                    tags.update(osmtags.tags_from_tile(t, extent))
+                return tags, osmtags.from_tile(tiles[0], bounds)[1]
             with self._lock:
                 if getattr(self, "osmtags", None) is None:
                     self.osmtags = osmtags.OsmTags(self.raw_dir, self.fetcher)
-            return self.osmtags.cell(key.bounds(), kind)
+            tags, ways = self.osmtags.cell(bounds, kind)
+            if extent != bounds:
+                tags = self.osmtags.cell(extent, kind)[0]
+            return tags, ways
         except DEFERRED as e:
             # a prefetch the host had no room for: the cell is not built now (MapData.prefetch: False) rather than cached
             # for good without its tags (a player's start cell in Baltimore kept the roads' guesses, 2026-10-23); on
@@ -1609,25 +1671,53 @@ class MapData:
             return None
         return got or "layercake"
 
-    def _osm_read(self, key, kind):
-        """(tags, extra ways, geometry(need), source) of cell key's OpenStreetMap highways for its join: from the run's
-        tag shards (source: their build), else the Layercake file ("layercake"; _osm_cell), else none ("none": both
-        failed). One tile for the tags and the geometry: never two builds in one join. Raises as _osm_tile (a busy
-        prefetch: DEFERRED; a closed pool)."""
+    def _osm_read(self, key, kind, feats=None):
+        """(tags, extra ways, geometry(need), source) of cell key's OpenStreetMap highways: the tags and lane geometry
+        of those a join of its roads layer feats can read (as far as its roads reach: _osm_extent; of a shard tile the
+        ways osmtags._join_ways picks), or without feats every highway whose box touches the cell's bounds; the
+        raceways and busways of the cell's own bounds; from the run's tag shards (source: their build), else the Layercake file
+        ("layercake"; _osm_cell), else none ("none": both failed). The same tiles for the tags and the geometry: never
+        two builds in one join. Raises as _osm_tile (a busy prefetch: DEFERRED; a closed pool)."""
         import osmtags
         if self.fetcher is None:
             return {}, [], (lambda need: {}), "none"
         key = _key(key)
         bounds = key.bounds()
-        t = self._osm_tile(key, kind)
-        if t is not False:
+        extent = bounds if feats is None else self._osm_extent(key, feats)
+        tiles = self._osm_tiles(key, kind, extent)
+        if tiles is not False:
             sh = self._osm_shards()
             built = sh.pages.built if sh is not None else None
-            tags, ways = osmtags.from_tile(t, bounds)
-            return tags, ways, (lambda need: osmtags.geometry_from_tile(t, bounds, need)), built
-        got = self._osm_cell(key, kind)
-        return got[0], got[1], (lambda need: self._osm_geometry(key, kind, need)), \
+            ways = osmtags.from_tile(tiles[0], bounds)[1]
+            tags = {}
+            for t in tiles:
+                tags.update(osmtags.tags_from_tile(t, extent, feats, ways))
+
+            def geometry(need):
+                out = {}
+                for t in tiles:
+                    out.update(osmtags.geometry_from_tile(t, extent, need))
+                return out
+            return tags, ways, geometry, built
+        got = self._osm_cell(key, kind, extent)
+        return got[0], got[1], (lambda need: self._osm_geometry(key, kind, need, extent)), \
             "none" if isinstance(got, _NoTags) else "layercake"
+
+    @staticmethod
+    def _osm_extent(key, f):
+        """(lon0, lat0, lon1, lat1): cell key's bounds and the box of its roads layer f, grown by osmtags.NAME_MATCH_M:
+        what a join of f reads, so each road's tags are the same in every cell that carries a copy of it (a merged
+        highway reaching into a cell its source way's box does not touch took no lane count there, the class's
+        guess instead: a61's b62acf67, GitHub #794)."""
+        import osmtags
+        lon0, lat0, lon1, lat1 = key.bounds()
+        ll = f.lonlat
+        if ll is not None and len(ll):
+            lon0, lon1 = min(lon0, float(np.min(ll[:, 0]))), max(lon1, float(np.max(ll[:, 0])))
+            lat0, lat1 = min(lat0, float(np.min(ll[:, 1]))), max(lat1, float(np.max(ll[:, 1])))
+        my = osmtags.NAME_MATCH_M / 111320.0
+        mx = my / max(0.1, float(dnp.cos(np.radians(max(abs(lat0), abs(lat1))))))
+        return lon0 - mx, lat0 - my, lon1 + mx, lat1 + my
 
     def _osm_join(self, key, f, kind, ident=_ASK):
         """(f with cell key's OpenStreetMap road tags joined as the cell's build joined them before roads 10: the
@@ -1643,14 +1733,22 @@ class MapData:
             ident = self.osm_tags_build()
         deferred = False
         try:
-            tags, ways, geometry, src = self._osm_read(key, kind)
+            tags, ways, geometry, src = self._osm_read(key, kind, f)
         except DEFERRED:
             # (a prefetch's / background read's tile the host had no room for: the layer without tags, a stand-in,
             # decoded again after STAND_IN_S; the file is there, the read is not refused for want of its tags)
             tags, ways, geometry, src = {}, [], (lambda need: {}), "none"
             deferred = True
-        if joinwit.ON:          # (the builder's witness, tq557: what this join reads, before osmtags.join changes it)
-            self._osm_witness(key, tags, ways, geometry, src, ident, deferred)
+        if joinwit.ON:          # (the builder's witness, tq557: the cell's slice digest, before osmtags.join changes it)
+            # (the fork reads past the bounds for the join (_osm_extent): the witness is the cell's own-bounds slice
+            # that decisions.slice_digest and the client check hash; the neighbours' tags are their cells' slices)
+            try:
+                wt, ww, wg, ws = self._osm_read(key, "demand")
+            except DEFERRED:
+                wt, ww, wg, ws, wdeferred = {}, [], (lambda need: {}), "none", True
+            else:
+                wdeferred = False
+            self._osm_witness(key, wt, ww, wg, ws, ident, deferred or wdeferred)
         n0 = len(f)
         # (as _build joined them before roads 10: busways first, "osm-busway-..." sorting before "osm-raceway-...", as
         # mapgeom.concat requires; a way with no highway tag a raceway; then the tags, then the one-way ends)
@@ -1715,8 +1813,10 @@ class MapData:
 
     def osm_tags_slice(self, key, fetch=True):
         """The digest (32 hex) of what a join of cell key reads of the run's OSM road tags (decisions' weekly slices:
-        the cell's tags, raceways and busways, and the lane geometry of its motorways, as _osm_read gives them), or
-        None: not to be had from the run's build (fetch false: not in this process's memory)."""
+        the cell's tags, raceways and busways, and the lane geometry of its motorways, as _osm_read gives them for the
+        cell's own bounds; a join reading on past them, as far as the cell's roads reach (_osm_extent), reads the
+        neighbours' slices, which an item's digest holds (decisions' rings)), or None: not to be had from the run's
+        build (fetch false: not in this process's memory)."""
         import osmtags
         ident = self.osm_tags_build(network=fetch)
         if ident is None:
@@ -2115,6 +2215,12 @@ class MapData:
                         self._dec_store(key, layer, dec, f, ctx, vers)
                 if layer == "roads":
                     self._drive(key, layer, f)             # (after the decode is kept: drivefeat's way tags)
+                    # (the cell's car parks with storeys, read when a height limit is first asked of the roads:
+                    # roads.height_limit_lines, the storey's headroom of the roads inside them)
+                    f.__dict__["_car_parks"] = functools.partial(self._car_parks, key)
+                    # (and its entrances and the car parks they lead into, the ramps' own: roads.car_park_ramps)
+                    f.__dict__["_car_park_areas"] = functools.partial(self._car_park_areas, key)
+                    f.__dict__["_car_park_entrances"] = functools.partial(self._car_park_entrances, key)
                 v = self.versions()
                 if v0 is not None and _joins(v) != _joins(v0):
                     # (a join build changed since its reader's snapshot: stamped with the generation it was made for,
@@ -2144,11 +2250,10 @@ class MapData:
                     f.__dict__["_bnge_wit"] = joinwit.end(wc, "_bnge_fallback" not in f.__dict__)
                     wc = None
                 if layer == "roads":
-                    f.__dict__["_bnge_gradesep"] = gradesep.hook(self, key)
                     # (the join builds it was decoded with, of the same versions as its cid: never joined again once
                     # published; a reader of others decodes it again: _cell_submit, rule G of tq503)
                     jv = f.__dict__["_bnge_joins"] = _joins(v)
-                    f.__dict__["_bnge_neighbours"] = gradesep.neighbours_hook(self, key, jv)
+                    f.__dict__["_bnge_neighbours"] = neighbours.neighbours_hook(self, key, jv)
                 f.__dict__["_bnge_cell"] = (str(key), layer, json.dumps(v, sort_keys=True))
             else:
                 f = None if "missing" in arrays else _raster_from(arrays)
@@ -2195,6 +2300,28 @@ class MapData:
         """CellData of one cell with the given layers (fetched / built / cached as needed)."""
         return self._cell_collect(self._cell_submit(key, layers, kind))
 
+    def _planned(self, key, layer, feats):
+        """The layer as this thread's caller reads it: a roads layer the build's (plan_store_fn: grading.planned_roads,
+        the roads where the 3D solve put them in plan), the map's own under roads.map_only (the solve's input)."""
+        fn = self.plan_store_fn
+        if fn is None or layer != "roads" or feats is None or not len(feats):
+            return feats
+        import roads
+        if roads.in_map_only():
+            return feats
+        import grading
+        return grading.planned_roads(fn(), self, key, feats)
+
+    def roads_at(self, key, feats, at):
+        """Cell key's roads layer as cell() hands it to the build, for a reader of a few places on its roads: feats, the
+        map's own layer (read under roads.map_only), with the roads where the 3D solve put them at the points at (lon /
+        lat (n, 2)) alone (grading.planned_roads' at: only the blocks round them are solved)."""
+        fn = self.plan_store_fn
+        if fn is None or not len(at):
+            return feats
+        import grading
+        return grading.planned_roads(fn(), self, key, feats, at=at)
+
     def layer_unkept(self, key, layer, kind="background"):
         """One cell's decoded layer (as cell(key, (layer,)).layers[layer]) for a caller that reads many cells once:
         from memory when it is there, else decoded for this call alone and not kept in the MEM_MB cache. The modding
@@ -2211,7 +2338,7 @@ class MapData:
                                                  v0=v)
         if getattr(got[0], "__dict__", {}).get("_bnge_fallback"):
             revisit.fault(here=True)            # (the parquet cell standing in for the tiles': as _cell_collect)
-        return got[0]
+        return self._planned(key, layer, got[0])
 
     def cells(self, keys, layers=LAYERS, kind="demand"):
         """[cell(key, layers, kind) for key in keys], their layers loaded side by side: the loops that asked for a
@@ -2330,6 +2457,7 @@ class MapData:
                 else:
                     provs[pid] = prov
             cd.stats.setdefault(layer, {"wait_s": 0.0, "shared": False}).update(s=dt, hit=hit)
+            cd.layers[layer] = self._planned(key, layer, cd.layers[layer])
         cd.provenance = [provs[k] for k in sorted(provs)]
         return cd
 
@@ -2543,7 +2671,6 @@ class MapData:
             return True
         except DEFERRED:
             return False
-
 
 
 # A mirrored layer's arrays in one file (PACK_FILE, each at a PACK_ALIGN offset; the "ok" marker's header: name, dtype,
