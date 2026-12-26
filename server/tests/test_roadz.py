@@ -493,6 +493,67 @@ class ObservedTest(unittest.TestCase):
         self.assertIsNone(rz.observed(FRAME, np.c_[np.linspace(-35, 35, 36), np.zeros(36)], 4.0, 1))
 
 
+@unittest.skipUnless(NATIVE and hasattr(ef, "rail_deck_ends"), "needs earthfast with rail_deck_ends")
+class RailToppedTest(unittest.TestCase):
+    """A bridge under an elevated railway: the lidar's top is the track (Chicago's Lake Street, GitHub #1785)."""
+    KEY = mapcells.cell_of(41.8857, -87.6457)
+
+    def _topped(self, z_street, rail_dx=0.0, ground=181.0, dem=None):
+        """_rail_topped of a street bridge in two parts 80 m long together, heights 181.4 and z_street, a railway above
+        the ground along it rail_dx (degrees of latitude) beside."""
+        from types import SimpleNamespace
+        from unittest import mock
+        lon = -87.6457 + np.arange(0, 41, 4) / 82900.0
+        a, b = np.c_[lon, np.full(11, 41.8857)], np.c_[lon + 40 / 82900.0, np.full(11, 41.8857)]
+        rail = np.array([[-87.6500, 41.8857 + rail_dx], [-87.6400, 41.8857 + rail_dx]])
+        ln = roadz.Lines.build([(a, np.full(11, 181.4), 1, "", ""), (b, np.full(11, z_street), 1, "", "")], True)
+        feats = SimpleNamespace(attrs={"subtype": np.array(["rail"], object), "class": np.array(["subway"], object)})
+        md = SimpleNamespace(cell=lambda *a_, **k_: SimpleNamespace(layers={"roads": feats}))
+        prov = roadz.RoadZ.__new__(roadz.RoadZ)
+        prov.md = md
+        with mock.patch.object(roads, "tag_level_ranges", lambda f, i: [(0.0, 1.0, "bridge")]), \
+                mock.patch.object(roads, "_parts_by_level_new", lambda f, i, want, rngs=None: [rail]), \
+                mock.patch.object(roadz.RoadZ, "_bridges", lambda self, key: [(a, 6.0), (b, 6.0)]), \
+                mock.patch.object(roadz.RoadZ, "_dem_raw", dem or (lambda self, la, lo: np.full(len(la), ground))):
+            return prov._rail_topped(self.KEY, ln)
+
+    def test_the_tracks_over_the_street_are_not_its_bridge(self):
+        self.assertEqual(self._topped(187.8).tolist(), [False, True])
+
+    def test_a_bridge_level_with_its_street_is_kept(self):
+        self.assertIsNone(self._topped(182.5))
+
+    def test_a_railway_beside_the_bridge_changes_nothing(self):
+        self.assertIsNone(self._topped(187.8, rail_dx=15 / 111320.0))
+
+    def test_an_answer_from_a_failed_ground_read_is_not_kept(self):
+        """(the review of PR 2161) The elevation short once: that call's answer alone; the next call reads it again."""
+        from unittest import mock
+        import revisit
+        for lidar in (False, True):
+            ln = [None]
+            build = roadz.Lines.build
+
+            def once(*a, **k):
+                ln[0] = ln[0] or build(*a, **k)
+                return ln[0]
+
+            def failing(prov, la, lo):
+                if lidar:
+                    revisit.fault(lidar=True)
+                else:
+                    revisit.fault()
+                return np.full(len(la), np.nan)
+            with mock.patch.object(roadz.Lines, "build", once):
+                self.assertIsNone(self._topped(187.8, dem=failing))
+                self.assertNotIn("_rail_topped", ln[0].__dict__)
+                self.assertEqual(self._topped(187.8).tolist(), [False, True])
+                self.assertEqual(self._topped(187.8, dem=failing).tolist(), [False, True])     # (kept: not read again)
+
+    def test_no_ground_height_keeps_the_measurement(self):
+        self.assertIsNone(self._topped(187.8, ground=np.nan))
+
+
 class StubProvider:
     """observed() from a function of the part's arc length (geodetic heights), for the override tests."""
 
@@ -607,6 +668,36 @@ class GradingOverrideTest(unittest.TestCase):
         self.assertGreater(float(np.median(p1.z)), FLAT + 1.9, "the measured profile, not the DEM's")
         p2 = grading.plan_roads(FRAME, [(np.c_[lo, la], spec)], flat_elev, cuts=False, obs=lambda xy, sp: None)[0]
         np.testing.assert_allclose(p2.z, p0.z, atol=1e-12, err_msg="nothing measured: the DEM")
+
+    def test_a_survey_older_than_the_ramp_is_not_used(self):
+        """An approach measured 6 m under our elevation was flown before its embankment was built (GitHub #1731); one
+        measured over the ground, or low at a few stations only, is the ramp's own."""
+        line = np.c_[np.linspace(0, 200, 51), np.zeros(51)]
+        la, lo, _ = FRAME.enu_to_geodetic(line[:, 0], line[:, 1], 0.0)
+        spec = roads.road_specs(overpass())[1]
+
+        def median_z(height, approach=True):
+            def obs(xy, sp):
+                return height(xy)
+            obs.approach = approach
+            p = grading.plan_roads(FRAME, [(np.c_[lo, la], spec)], flat_elev, cuts=False, obs=obs)[0]
+            return float(np.median(p.z)) - FLAT
+        self.assertAlmostEqual(median_z(lambda xy: np.full(len(xy), FLAT - 6.0)), 0.0, places=6)
+        self.assertAlmostEqual(median_z(lambda xy: np.where(xy[:, 0] < 80, FLAT - 6.0, np.nan)), 0.0, places=6)
+        self.assertGreater(median_z(lambda xy: np.full(len(xy), FLAT + 3.0)), 2.7)
+        self.assertGreater(median_z(lambda xy: np.where(xy[:, 0] < 20, FLAT - 6.0, FLAT + 3.0)), 2.7)
+        self.assertLess(median_z(lambda xy: np.full(len(xy), FLAT - 1.0)), -0.9, "a dip of its own")
+        self.assertLess(median_z(lambda xy: np.full(len(xy), FLAT - 6.0), approach=False), -5.9,
+                        "coarse elevation: the survey is the better height")
+
+    def test_only_the_lidars_approaches_are_checked_for_age(self):
+        g = grading._Planner(FRAME, FakeMD(overpass()), flat_elev)
+        cell = mapcells.cell_of(float(FRAME.lat0), float(FRAME.lon0))
+        for coarse in (False, True):
+            roadz.PROVIDER = StubProvider(lambda xy, s: np.full(len(xy), 99.0), level=0)
+            roadz.PROVIDER.lidar = True
+            g.dem = type("D", (), {"coarse_at": staticmethod(lambda la, lo, c=coarse: c)})()
+            self.assertEqual(getattr(g._obs(cell), "approach", False), not coarse)
 
     def test_ground_override_only_on_coarse_elevation(self):
         g = grading._Planner(FRAME, FakeMD(overpass()), flat_elev)

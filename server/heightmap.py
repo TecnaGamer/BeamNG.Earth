@@ -209,6 +209,14 @@ class ChunkCache:
                 self.dirty.discard(evicted)
             self._trim_geo()
 
+    def drop(self, ks):
+        """The chunks ks computed again when next asked for."""
+        with self.lock:
+            for k in ks:
+                self.chunks.pop(k, None)
+                self.geo.pop(k, None)
+                self.dirty.discard(k)
+
     def clear(self):
         with self.lock:
             self.chunks.clear()

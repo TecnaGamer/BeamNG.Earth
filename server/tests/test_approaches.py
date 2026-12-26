@@ -383,6 +383,47 @@ class JunctionRaiseFalseLiftTest(unittest.TestCase):
         self.assertEqual(got[True][1:], (False, None), got)
 
 
+class OverheadViaductTest(unittest.TestCase):
+    """Manila's Skyway (14.4084, 121.0413, GitHub #1371): a motorway's viaduct, mapped a level higher, passes over the
+    ramp of a street's bridge over the expressway. Kept clear of as a motorway's deck beside the ramp, it left that end
+    of the bridge on the ground, 1 m over the expressway's lanes."""
+
+    def west_end(self, level, x=-50.0):
+        """m the street is raised at its bridge's west end, the viaduct along x mapped at level."""
+        a, b = (43 - 35) / 86, (43 + 35) / 86
+        f = features([[(-43, 0), (43, 0)], [(-400, 0), (-43, 0)], [(43, 0), (400, 0)],
+                      [(-12, -500), (-12, 500)], [(12, 500), (12, -500)], [(x, -500), (x, 500)]],
+                     ["tertiary", "tertiary", "tertiary", "motorway", "motorway", "motorway"],
+                     flags=[(0, "is_bridge", a, b), (5, "is_bridge", 0.0, 1.0)],
+                     levels=[(5, level, 0.0, 1.0)], ids=["deck", "west", "east", "fwn", "fws", "sky"])
+        g = grading.Grader(FRAME, FakeMD(f), flat_elev)
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([-37.0]), np.array([0.0]), 0.0)
+        return float(g.apply(la, lo, flat_elev(la, lo), 0.0)[0]) - FLAT
+
+    def test_a_viaduct_over_the_ramp_does_not_cap_it(self):
+        self.assertGreater(self.west_end(2.0), 7.0)
+
+    def test_one_at_the_bridges_own_level_still_does(self):
+        self.assertLess(self.west_end(1.0), 1.0)
+
+    def test_which_decks_are_overhead(self):
+        bridge = np.array([[-35.0, 0.0], [35.0, 0.0]])
+        xy = bridge[0]
+
+        def above(deck, level=2.0, own=1.0):
+            deck = np.array(deck, np.float64)
+            got = grading._Planner._decks_above([{"bridges": [bridge, deck], "bridge_levels": [own, level]}], own, xy,
+                                                bridge, [])
+            self.assertLessEqual(got, {id(deck)})
+            return bool(got)
+        self.assertTrue(above([(-50, -500), (-50, 500)]))
+        self.assertTrue(above([(0, -500), (0, 500)]))                   # (over the bridge itself)
+        self.assertFalse(above([(-50, -500), (-50, 500)], 1.0))         # (at its own level)
+        self.assertFalse(above([(-50, -500), (-50, 30)]))               # (its end right beside: its ground is there)
+        self.assertFalse(above([(-500, 20), (500, 20)]))                # (along beside it)
+        self.assertFalse(above([(50, -500), (50, 500)]))                # (past the other end: that end's matter)
+
+
 class EmbankmentApproachTest(unittest.TestCase):
     """Kurna - Tuhala over Tallinna ringtee (59.3364 N 24.8239 E, GitHub #684): the road reaches the bridge on
     embankments 6 m over the ring road, but lidar ground has the bridge taken out and its map line ends down their

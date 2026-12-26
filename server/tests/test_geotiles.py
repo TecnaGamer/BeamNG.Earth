@@ -309,6 +309,27 @@ class ChainStoreTest(unittest.TestCase):
         own = roads.BridgeProfiles(FRAME, lambda key: f, flat_elev).parts([f], (-100, -100, 100, 100))[0]
         np.testing.assert_allclose(np.interp(xa[:, 0], own[2][:, 0], own[3]), za, atol=2e-3)
 
+    def test_piers_and_beams_in_one_order_whatever_was_solved_first(self):
+        """A tile's piers and beams come in one order, whichever chains were solved first (GitHub #1744: the same decks,
+        another mesh file after another tile)."""
+        piers = {("a", 0): [(10.0, 5.0, 1.0, 0.0, 9.0, 1.0, 8.0)], ("b", 0): [(-4.0, 2.0, 0.0, 1.0, 9.5, 1.0, 8.0),
+                                                                             (10.0, 5.0, 1.0, 0.0, 8.0, 1.0, 8.0)]}
+        beams = {k: [(np.array([x, 0.0, 9.0]), np.array([x + 2.0, 0.0, 9.0]), 0.3, 0.4)] for k, x in (("a", 6.0), ("b", 1.0))}
+        got = []
+        for order in (("a", "b"), ("b", "a")):
+            cs = roads.ChainStore(roads.BridgeProfiles, lambda key: None, flat_elev)
+            st = cs.store_at(LAT, LON)
+            own = roads.BridgeProfiles(FRAME, lambda key: None, flat_elev)
+            for s in (st, own):
+                for k in order:
+                    s.piers[(k, 0)] = piers[(k, 0)]
+                    s.trusses[k] = beams[k]
+            for v in (roads.ChainView(cs, st.frame), own):
+                got.append(repr((v.piers_in((-50, -50, 50, 50)), v.beams_in((-50, -50, 50, 50)))))
+        self.assertEqual(got[0], got[2], "the view's")
+        self.assertEqual(got[1], got[3], "the profiles' own")
+        self.assertIn("-4.0", got[0])
+
     def test_chain_across_stores_solved_by_its_owner(self):
         f = overpass()
         cs = roads.ChainStore(roads.BridgeProfiles, lambda key: f, flat_elev)

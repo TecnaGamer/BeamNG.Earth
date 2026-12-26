@@ -3,6 +3,7 @@ roads, junctions blended, the plans made once per cell, and GradedDem as a drop-
 import math
 import os
 import sys
+import threading
 import types
 import unittest
 import unittest.mock
@@ -10,6 +11,7 @@ import unittest.mock
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast  # noqa: E402
 import geodesy  # noqa: E402
 import grading  # noqa: E402
 import mapcells  # noqa: E402
@@ -398,6 +400,34 @@ class AbutmentTest(unittest.TestCase):
         steady = 380.0 - 0.06 * d               # a road falling 6 % onto a bridge all the way: left alone
         self.assertIs(grading.fill_abutment(steady, False), steady)
 
+    @unittest.skipUnless(hasattr(fast._ef, "bank_top"), "the compiled module predates it")
+    def test_slope_between_two_bridges(self):
+        # two bridges over a cutting with only its side between them (GitHub #1670): the ground climbs 8 m in 16 m to
+        # the next bridge's abutment, and the road there is level with that top, not 8 m down
+        z = np.array([115.6, 116.4, 117.5, 119.0, 121.0, 122.4, 123.3, 123.5, 123.6])
+        step, past = 2.0, np.array([123.6, 123.5, 123.5])
+        for at_end in (False, True):
+            got = grading.fill_abutment(z[::-1] if at_end else z, at_end, step, past)
+            self.assertGreater(float(got.min()), 123.2, "level with the slope's top")
+            self.assertLess(float(got.max()), 123.7, "and no higher")
+        hill = 100.0 + 0.12 * step * np.arange(9)       # (a 12 % street up to the next bridge keeps its ground)
+        self.assertIs(grading.fill_abutment(hill, False, step, hill[-1] + 0.24 * np.arange(1, 4)), hill)
+
+    @unittest.skipUnless(hasattr(fast._ef, "bank_top"), "the compiled module predates it")
+    def test_plan_between_two_bridges_reads_the_ground_with_decks(self):
+        # the ground read for the road has the next bridge taken out (a cutting there again), elev_decks has it
+        spec = roads.Spec(7.0, "paved", False, "secondary")
+        x_of = lambda la, lo: np.asarray(FRAME.geodetic_to_enu(la, lo, 0.0)[0], np.float64)
+        side = lambda x: np.interp(x, [0.0, 16.0], [115.5, 123.5])
+        bare = lambda la, lo: np.where(x_of(la, lo) > 16.5, 116.0, side(x_of(la, lo)))
+        full = lambda la, lo: side(x_of(la, lo))
+        xs = np.arange(0.0, 16.1, 2.0)
+        la, lo, _ = FRAME.enu_to_geodetic(xs, np.zeros(len(xs)), 0.0)
+        plan = grading.plan_roads(FRAME, [(np.c_[lo, la], spec)], bare, abut=[(True, True)], elev_decks=full,
+                                  cuts=False)[0]
+        self.assertGreater(float(np.min(plan.z)), 123.0)
+        self.assertLess(float(np.max(plan.z)), 124.0)
+
     def test_fill_sees_past_a_junction_by_the_bridge(self):
         # Kurna - Tuhala over Tallinna ringtee (59.3364 N 24.8239 E, GitHub #684): the map splits the road onto the
         # bridge at a junction 16 m before it. That piece alone had too few samples for the embankment's grade, its
@@ -427,6 +457,47 @@ class AbutmentTest(unittest.TestCase):
                                    cuts=False)
         self.assertAlmostEqual(split[1].z[-1], whole.z[-1], delta=0.1, msg="the bridge end as if not split")
         self.assertAlmostEqual(split[1].z[0], split[0].z[-1], delta=0.1, msg="the pieces meet at the junction")
+
+    def test_a_side_road_meets_a_street_that_leads_onto_a_bridge(self):
+        # Randolph Street in Chicago (GitHub #1785): the map splits it at a junction 8 m before its bridge. The side roads
+        # there ask for the street's height (_stronger_z), planned again for them without its bridge: smoothed over the
+        # slope beside it, 1.3 m under the street's own plan, and every road of the junction was pulled down to that.
+        spec = roads.Spec(9.0, "paved", False, "secondary")
+        raw = lambda la, lo: np.interp(np.asarray(FRAME.geodetic_to_enu(la, lo, 0.0)[0], np.float64),
+                                       [-100.0, -5.0, 0.0], [54.0, 54.0, 48.0])
+
+        def line(a, b):
+            xs = np.linspace(a, b, int(abs(b - a) / 2) + 1)
+            return np.stack([xs, np.zeros(len(xs))], axis=1)
+
+        def lonlat(xy):
+            la, lo, _ = FRAME.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+            return np.c_[lo, la]
+
+        street, stub = line(-100.0, -8.0), line(-8.0, 0.0)
+        exts = {"street": (None, stub), "stub": (street[::-1], None)}
+
+        class Planner(grading._Planner):
+            def __init__(self, bridge):
+                self.frame, self.elev, self.lock, self.bridge = FRAME, raw, threading.Lock(), bridge
+
+            _strong_part = lambda self, c, last: (lonlat(c[0]), last, True)
+            _extensions = lambda self, parts, fids, with_ids=False: \
+                ([exts[f] for f in fids], [(None, None)] * len(fids)) if with_ids else [exts[f] for f in fids]
+            _landings_of = lambda self, parts: None
+            _strong_args = lambda self, cell, part: {}
+            _abut_ends = lambda self, key, pe, ok=None: (np.abs(pe[:, 0]) < 0.5) & ok & self.bridge
+
+        cands = [(street, 30.0, 1, 0, spec, "street", "street"), (stub, 30.0, 2, 0, spec, "stub", "stub")]
+        asks, key = [(cands[0], True), (cands[1], False)], mapcells.CellKey(14, 1, 1)
+        own = grading.plan_roads(FRAME, [(lonlat(street), spec), (lonlat(stub), spec)], raw,
+                                 abut=[(False, False), (False, True)], ext=[exts["street"], exts["stub"]], cuts=False)
+        want = [own[0].z[-1], own[1].z[0]]
+        self.assertGreater(min(want), 53.5)
+        batch = Planner(True)._stronger_zs(asks, key)
+        self.assertEqual(batch, want, "the height the street itself is planned at")
+        self.assertEqual([Planner(True)._stronger_z(c, last, key) for c, last in asks], batch, "alone as together")
+        self.assertLess(max(Planner(False)._stronger_zs(asks, key)), 53.5, "with no bridge there the slope is the road's")
 
     def test_the_abutment_is_its_roads(self):
         # the approach (abut at its first vertex) ends 9.7 m from the centreline of a road cut 8 m under it

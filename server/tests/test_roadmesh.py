@@ -12,6 +12,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import cdae  # noqa: E402
+import fast  # noqa: E402
 import roadmesh  # noqa: E402
 import math  # noqa: E402
 from test_roads import FRAME, LAT, LON, M_LAT, M_LON  # noqa: E402
@@ -860,6 +861,38 @@ class PierSitesTest(unittest.TestCase):
         self.assertEqual(roads.pier_sites(xy, np.full(51, 1.0), 10.0, flat), [])
         # a short bridge: none
         self.assertEqual(roads.pier_sites(xy[:6], z[:6], 10.0, flat), [])
+
+    @unittest.skipUnless(hasattr(fast._ef, "bridge_pier_arcs"), "a kernel without bridge_pier_arcs")
+    def test_clear_of_the_width_of_the_roads_under(self):
+        # GitHub #1744: 7 m from any road's centre line stood in a motorway's outer lanes
+        import roads
+        xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]
+        z = np.full(51, 20.0)
+        flat = lambda q: np.zeros(len(q))          # noqa: E731
+        road = [np.array([[100.0, -50.0], [100.0, 50.0]])]
+        wide = roads.pier_sites(xy, z, 10.0, flat, road, road_half=[11.0])
+        self.assertTrue(all(abs(p[0] - 100.0) >= 11.0 + roads.PIER_SIDE_M for p in wide))
+        self.assertGreaterEqual(len(wide), 3, "moved, not left out")
+        xs = [p[0] for p in wide]
+        self.assertTrue(all(b - a > 0.35 * 32.0 for a, b in zip(xs, xs[1:])), xs)
+        # a road along the bridge under one end of a pier's wall (7 m wide): no room anywhere
+        beside = [np.array([[-10.0, 7.0], [210.0, 7.0]])]
+        self.assertEqual(roads.pier_sites(xy, z, 10.0, flat, beside, road_half=[4.0]), [])
+
+    @unittest.skipUnless(hasattr(fast._ef, "bridge_pier_arcs"), "a kernel without bridge_pier_arcs")
+    def test_clear_of_a_lower_deck(self):
+        import roads
+        xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]
+        z = np.full(51, 20.0)
+        flat = lambda q: np.zeros(len(q))          # noqa: E731
+        free = [p[0] for p in roads.pier_sites(xy, z, 10.0, flat)]
+        cross = np.array([[free[1], -50.0], [free[1], 50.0]])
+        lower = roads.pier_sites(xy, z, 10.0, flat, decks=[(cross, np.array([10.0, 10.0]), 6.0)])
+        self.assertTrue(all(abs(p[0] - free[1]) >= 6.0 + roads.PIER_SIDE_M for p in lower))
+        # its twin at its own height, or one over it, is not in the way
+        for h in (20.0, 30.0):
+            same = roads.pier_sites(xy, z, 10.0, flat, decks=[(cross, np.array([h, h]), 6.0)])
+            self.assertEqual([p[0] for p in same], free)
 
 
 class DeckRulesTest(unittest.TestCase):

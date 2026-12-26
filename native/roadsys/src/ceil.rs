@@ -27,6 +27,7 @@ pub const KEEP_PAST_M: f64 = 1.0;    // m past a ground road's surface (half wid
                                      // lattice's squares round it flat: its mesh, draped node by node, is never under
                                      // the terrain's interpolation) ...
 pub const SIDE_RAMP: f64 = 0.5;      // ... then cut at most this per m farther (a 1:2 slope down under the deck)
+pub const SAME_LEVEL_M: f64 = 1.0;   // m a deck's top and the ground may differ for an approach beside it to be one pavement with it
 pub const CELL_M: f64 = 8.0;         // the segments' index square
 pub const ALLOW_CAP_M: f64 = 8.3;    // (M5 r5) a ground road or railway limits a deck's cut only within the deck's own
                                      // need (its depth + CLEAR_UNDER_M, at most this: the deepest structure's, 8 m +
@@ -189,7 +190,10 @@ impl Ceil {
     /// m deck `di`'s ceiling may cut the ground at q by beside the ground roads (other than its approaches) and the
     /// railways round it: none within their surface (half width + CLEAR_M, a railway's bed RAIL_HW_M) + KEEP_PAST_M +
     /// one lattice square, then SIDE_RAMP per m up to the deck's own need (f64::INFINITY: none nearer; M5 r5).
-    fn allow(&self, di: usize, q: P2) -> f64 {
+    /// An approach counts too where the deck runs along it at one height (top: the deck's there, z: the ground's): a ramp
+    /// leaving its motorway on a bridge tagged from the split on lies on the motorway's own pavement there, drawn as
+    /// ground; cut under the ramp's soffit, the motorway's lanes had a 1.75 m trench (GitHub #1762).
+    fn allow(&self, di: usize, q: P2, top: f64, z: f64) -> f64 {
         let Some(v) = self.gnd_grid.get(&(cell_of(q[0]), cell_of(q[1]))) else { return f64::INFINITY };
         let keep = KEEP_PAST_M + self.ends.s;
         let cap = (self.decks[di].depth + CLEAR_UNDER_M).min(ALLOW_CAP_M);
@@ -197,9 +201,12 @@ impl Ceil {
         for &(pi, s, kind) in v {
             let (pi, s) = (pi as usize, s as usize);
             let past = if kind == 0 {
-                if self.decks[di].skip.contains(&pi) { continue; }
                 let g: &Part = &self.ends.grounds[pi];
-                seg_near(q, g.pts[s], g.pts[s + 1]).0 - (g.hw + CLEAR_M + keep)
+                let (dist, _u, raw) = seg_near(q, g.pts[s], g.pts[s + 1]);
+                let own = self.decks[di].skip.contains(&pi);
+                if own && (!(absf(top - z) <= SAME_LEVEL_M) || (s == 0 && raw <= 0.0) || (s + 2 == g.pts.len() && raw >= 1.0)) { continue; }
+                // (an approach's own surface alone: the ramp's drawn deck begins right beside it)
+                dist - (g.hw + if own { 0.0 } else { CLEAR_M + keep })
             } else {
                 let r = &self.rails[pi];
                 seg_near(q, r[s], r[s + 1]).0 - (RAIL_HW_M + keep)
@@ -249,7 +256,7 @@ impl Ceil {
             let need = (d.depth + CLEAR_UNDER_M).min(DROP_M + if past > 0.0 { past * RAMP } else { 0.0 });
             let mut c = top - need;
             if c >= best || c >= z { continue; }
-            let a = self.allow(di, q);
+            let a = self.allow(di, q, top, z);
             if a.is_finite() && c < z - a { c = z - a; }
             if c < best { best = c; }
         }
@@ -452,6 +459,23 @@ mod tests {
         assert_eq!(r.ground(21.0, 0.0, 10.0), 10.0);
         assert!((r.ground(30.0, 0.0, 10.0) - 8.5).abs() < 1e-12);
         assert!((r.ground(27.0, 0.0, 10.0) - 9.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_motorway_keeps_its_ground_where_a_ramps_deck_runs_along_it() {
+        // a ramp's deck from the split at x = 0, 1 m aside per 20 m; the motorway goes on straight past it, both at 10.0
+        let ramp = vec![[0.0, 0.0], [100.0, 5.0], [200.0, 40.0]];
+        let br = vec![Part { pts: ramp.clone(), hw: 4.0 }];
+        let gr = vec![Part { pts: straight(-50.0, 0.0, 0.0), hw: 6.0 }, Part { pts: straight(0.0, 200.0, 0.0), hw: 6.0 }];
+        let at = |h: f64| Ceil::new(Ends::new(&br, gr.clone(), &[], 1.0), &[Deck { pts: ramp.clone(), h: vec![h; 3], hw: 4.0, depth: 1.45 }], &[]);
+        let c = at(10.0);
+        for x in [10.0, 40.0, 80.0] { assert_eq!(c.ground(x, 3.0, 10.0), 10.0, "x {}", x); }
+        // clear of the motorway the ground lies under the ramp's soffit as before
+        assert!((c.ground(180.0, 33.0, 10.0) - (10.0 - 1.75)).abs() < 1e-9);
+        // a deck well under the ground is no pavement of its approach's: cut as before
+        assert!(at(8.0).ground(40.0, 3.0, 10.0) < 8.0);
+        // and the approach that ends at the deck keeps nothing under it
+        assert!(c.ground(-3.0, 0.0, 10.0) == 10.0);
     }
 
     #[test]

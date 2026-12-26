@@ -44,8 +44,8 @@ impl SegGrid {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn corridor_core(xy: &[[f64; 2]], off: &[usize], z: &[f64], wall: &[bool], rh: &[f64], key: &[i64],
-                     abut: &[[bool; 2]],
+pub fn corridor_core(xy: &[[f64; 2]], off: &[usize], z: &[f64], bank: Option<&[f64]>, wall: &[bool], rh: &[f64],
+                     key: &[i64], abut: &[[bool; 2]],
                      cos_ang: f64, bank_s: f64, gap_m: f64, max_diff: f64, abut_hold: f64, wreq: f64, w0: f64,
                      lam: f64, equal_hold: i64) -> (Vec<f64>, Vec<bool>) {
     let n = off.len() - 1;
@@ -189,7 +189,20 @@ pub fn corridor_core(xy: &[[f64; 2]], off: &[usize], z: &[f64], wall: &[bool], r
                     continue;
                 }
                 let zk = zq[si] + (zq[si + 1] - zq[si]) * t;
-                let diff = zk - zp[i];
+                let mut diff = zk - zp[i];
+                if let Some(bk) = bank {
+                    // (two leaning carriageways agree where they meet, half way between their edges, not at their
+                    // middles: one road's lanes parting at 6 % lie 0.4 m apart 7 m on, and are one plane)
+                    let (ex, ey) = (qa_x(q, si, t) - px, qa_y(q, si, t) - py);
+                    let to = ((d + rh[j] - rh[k]) / 2.0).max(0.0).min(d);
+                    if d > 1e-9 {
+                        let (ux, uy) = (ex / d, ey / d);
+                        let bq = &bk[off[k]..off[k + 1]];
+                        let own = bk[o + i] * (uy * tx - ux * ty) * to;
+                        let its = (bq[si] + (bq[si + 1] - bq[si]) * t) * -(uy * dx - ux * dy) / dl * (d - to);
+                        diff += its - own;
+                    }
+                }
                 if !diff.is_finite() || diff.abs() > max_diff {
                     continue;
                 }
@@ -275,6 +288,14 @@ pub fn corridor_core(xy: &[[f64; 2]], off: &[usize], z: &[f64], wall: &[bool], r
     (zout, changed)
 }
 
+/// The point t along segment si of the line q.
+fn qa_x(q: &[[f64; 2]], si: usize, t: f64) -> f64 {
+    q[si][0] + (q[si + 1][0] - q[si][0]) * t
+}
+fn qa_y(q: &[[f64; 2]], si: usize, t: f64) -> f64 {
+    q[si][1] + (q[si + 1][1] - q[si][1]) * t
+}
+
 /// The symmetric positive definite pentadiagonal system (diagonal a0, first a1, second a2 off-diagonals) by banded
 /// LDL^T; None if it is not positive definite.
 fn solve_penta(a0: &[f64], a1: &[f64], a2: &[f64], b: &[f64]) -> Option<Vec<f64>> {
@@ -332,15 +353,17 @@ fn solve_penta(a0: &[f64], a1: &[f64], a2: &[f64], b: &[f64]) -> Option<Vec<f64>
 /// grading.share_corridors (above): plans (xy (n, 2), off, z), wall (n,) a cutting's wall beside the vertex (the
 /// plan's cut: a vertex there neither asks nor answers), rh (plans,) carriageway half widths, key (plans,)
 /// who holds (below 0: not part of it), abut (plans, 2) bridge ends; equal_hold: two plans both keyed at least this
-/// hold (neither moves). Returns (z, changed per plan).
+/// hold (neither moves); bank (n,): each vertex's cross slope (m per m, + raises the left), the two then compared where
+/// their carriageways meet, None: at their middles. Returns (z, changed per plan).
 #[pyfunction]
+#[pyo3(signature = (xy, off, z, wall, rh, key, abut, ang_deg, bank_s, gap_m, max_diff, abut_hold, wreq, w0, lam, equal_hold, bank=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn plan_share_corridors<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
                                  z: PyReadonlyArray1<'py, f64>, wall: PyReadonlyArray1<'py, bool>,
                                  rh: PyReadonlyArray1<'py, f64>,
                                  key: PyReadonlyArray1<'py, i64>, abut: PyReadonlyArray2<'py, bool>, ang_deg: f64,
                                  bank_s: f64, gap_m: f64, max_diff: f64, abut_hold: f64, wreq: f64, w0: f64, lam: f64,
-                                 equal_hold: i64)
+                                 equal_hold: i64, bank: Option<PyReadonlyArray1<'py, f64>>)
                                  -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>)> {
     let (a, o, zz, rh, key, ab) = (xy.as_array(), off.as_array(), z.as_array(), rh.as_array(), key.as_array(),
                                    abut.as_array());
@@ -357,8 +380,12 @@ pub fn plan_share_corridors<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>
     let rhv: Vec<f64> = rh.iter().copied().collect();
     let keyv: Vec<i64> = key.iter().copied().collect();
     let abv: Vec<[bool; 2]> = (0..n).map(|j| [ab[[j, 0]], ab[[j, 1]]]).collect();
+    let bv: Option<Vec<f64>> = bank.map(|b| b.as_array().iter().map(|&v| if v.is_finite() { v } else { 0.0 }).collect());
+    if bv.as_ref().is_some_and(|b| b.len() != zv.len()) {
+        return Err(PyValueError::new_err("plan_share_corridors: a cross slope for every vertex"));
+    }
     let cos_ang = ang_deg.to_radians().dcos();
-    let (zo, ch) = py.detach(|| corridor_core(&xyv, &offv, &zv, &wv, &rhv, &keyv, &abv, cos_ang, bank_s, gap_m, max_diff,
+    let (zo, ch) = py.detach(|| corridor_core(&xyv, &offv, &zv, bv.as_deref(), &wv, &rhv, &keyv, &abv, cos_ang, bank_s, gap_m, max_diff,
                                               abut_hold, wreq, w0, lam, equal_hold));
     Ok((zo.into_pyarray(py), ch.into_pyarray(py)))
 }
@@ -409,7 +436,7 @@ mod tests {
             }
             off.push(xy.len());
         }
-        let (zo, ch) = corridor_core(&xy, &off, &z, &vec![false; xy.len()], &[7.0, 7.0], &[5, 5], &[[false, false]; 2], 45f64.to_radians().dcos(),
+        let (zo, ch) = corridor_core(&xy, &off, &z, None, &vec![false; xy.len()], &[7.0, 7.0], &[5, 5], &[[false, false]; 2], 45f64.to_radians().dcos(),
                                      0.4, 6.0, 10.0, 25.0, 10.0, 0.01, 50000.0, i64::MAX);
         assert!(!ch[0] && ch[1], "only the lower branch rises: {ch:?}");
         // at 40 m along, the pavements still overlap (gap = 40 sin 10 - 14 < 0): most of the 2.4 m taken out
@@ -417,5 +444,34 @@ mod tests {
         assert!((zo[i0] - zo[i1]).abs() < 0.8, "{} vs {}", zo[i0], zo[i1]);
         assert!((zo[i0] - z[i0]).abs() < 1e-12);
         assert!(zo[60] == z[60] && zo[119] == z[119], "the ends hold");
+    }
+
+    /// Two lanes of one road at 6 % part: 7 m apart their middles lie 0.42 m apart, on one plane. Compared where they
+    /// meet nothing moves; at their middles the lower one rises.
+    #[test]
+    fn two_lanes_of_one_leaning_road_stay_as_they_are() {
+        let (mut xy, mut z, mut off) = (Vec::new(), Vec::new(), vec![0usize]);
+        for y in [0.0f64, 7.0] {
+            for i in 0..60 {
+                xy.push([i as f64 * 4.0, y]);
+                z.push(100.0 + 0.06 * y);
+            }
+            off.push(xy.len());
+        }
+        let run = |bank: Option<&[f64]>| {
+            corridor_core(&xy, &off, &z, bank, &vec![false; xy.len()], &[3.5, 3.5], &[5, 5], &[[false, false]; 2],
+                          45f64.to_radians().dcos(), 0.4, 6.0, 10.0, 25.0, 10.0, 0.01, 50000.0, i64::MAX)
+        };
+        assert_eq!(run(Some(&vec![0.06; xy.len()])).1, vec![false, false]);
+        assert!(run(None).1[0]);
+        // (one drawn the other way round: its left is the other side)
+        let mut back = xy.clone();
+        back[60..].reverse();
+        let mut bank = vec![0.06; xy.len()];
+        bank[60..].fill(-0.06);
+        let got = corridor_core(&back, &off, &z, Some(&bank), &vec![false; xy.len()], &[3.5, 3.5], &[5, 5],
+                                &[[false, false]; 2], 45f64.to_radians().dcos(), 0.4, 6.0, 10.0, 25.0, 10.0, 0.01,
+                                50000.0, i64::MAX);
+        assert_eq!(got.1, vec![false, false]);
     }
 }

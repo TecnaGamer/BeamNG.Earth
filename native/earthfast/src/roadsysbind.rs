@@ -345,6 +345,19 @@ impl RoadsysSquare {
         Ok(out)
     }
 
+    /// Per line of pins(), in its order, how far (0..1, per point) its ground is raised to the profile (square.rs fill:
+    /// the approaches of a bridge newer than its survey).
+    fn fills<'py>(&self, py: Python<'py>) -> Vec<Bound<'py, PyArray1<f64>>> {
+        roadsys::square::pins(&self.sq).into_iter().map(|p| PyArray1::from_vec(py, p.fill)).collect()
+    }
+
+    /// How far (0..1) the ground at each point (n, 2) is raised to the profile of a road running along its tangent.
+    fn fill_at<'py>(&self, py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, tans: PyReadonlyArray2<'py, f64>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let (p, t) = (pts.as_array(), tans.as_array());
+        if p.ncols() != 2 || t.ncols() != 2 || t.nrows() != p.nrows() { return Err(PyValueError::new_err("fill_at: inconsistent columns")); }
+        Ok(PyArray1::from_vec(py, (0..p.nrows()).map(|i| self.sq.fill_at([p[[i, 0]], p[[i, 1]]], Some([t[[i, 0]], t[[i, 1]]]))).collect()))
+    }
+
     /// (637, T1 r5; 694, tq257) per line of pins(), in its order, what roadsys_pins_legacy needs to leave any tunnel end
     /// off the record: (the weight before any tunnel fade, the distance along to the nearest low that is not a record
     /// mouth (inf: none), the stroke's hand-over reach, the questions [(a tunnel end's map feature, its mapped point
@@ -488,7 +501,7 @@ pub fn roadsys_blend<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysSquare
 }
 
 /// (M3) The drawn depth (m) of the structure of map feature feats[i] under each point (square.rs sample_depth: the
-/// first square in the weights' order that holds it): NaN where none does; the full depth (2.2 m) where its segments
+/// least of the squares' weighing it, each fitted to the crossings on its own ground, fitdepth.rs): NaN where none does; the full depth (2.2 m) where its segments
 /// gave none.
 #[pyfunction]
 pub fn roadsys_deck_depth<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysSquare>>, pts: PyReadonlyArray2<'py, f64>,
@@ -503,17 +516,20 @@ pub fn roadsys_deck_depth<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysS
         let q = [p[[i, 0]], p[[i, 1]]];
         let tv = [t[[i, 0]], t[[i, 1]]];
         let tt = if tv[0] == 0.0 && tv[1] == 0.0 { None } else { Some(tv) };
-        roadsys::square::weights(q).iter().find_map(|(k, _w)| m.get(k).and_then(|s| s.sample_depth(q, tt, &feats[i]))).unwrap_or(f64::NAN)
+        roadsys::square::weights(q).iter().filter_map(|(k, _w)| m.get(k).and_then(|s| s.sample_depth(q, tt, &feats[i])))
+            .fold(f64::NAN, |a, v| if v < a || a.is_nan() { v } else { a })
     }).collect();
     Ok(PyArray1::from_vec(py, out))
 }
 
 /// (M3) A bridge chain's lifts onto its abutments' ground (native/roadsys endmatch.rs): parts [(points (n, 2), heights
 /// (n,))], ends [(ground just past its first end, past its last end)] (NaN: not read) -> the lift per part vertex.
+/// holds: per part the stations of its floors over other roads, where a drop ends; gives: m it may go on there.
 #[pyfunction]
-#[pyo3(signature = (parts, ends, lift_max, drop_max = None, holds = None))]
+#[pyo3(signature = (parts, ends, lift_max, drop_max = None, holds = None, gives = None))]
 pub fn roadsys_end_lifts<'py>(py: Python<'py>, parts: Vec<(PyReadonlyArray2<'py, f64>, PyReadonlyArray1<'py, f64>)>,
-                              ends: Vec<(f64, f64)>, lift_max: f64, drop_max: Option<f64>, holds: Option<Vec<Vec<f64>>>) -> PyResult<Vec<Bound<'py, PyArray1<f64>>>> {
+                              ends: Vec<(f64, f64)>, lift_max: f64, drop_max: Option<f64>, holds: Option<Vec<Vec<f64>>>,
+                              gives: Option<Vec<Vec<f64>>>) -> PyResult<Vec<Bound<'py, PyArray1<f64>>>> {
     if ends.len() != parts.len() { return Err(PyValueError::new_err("roadsys_end_lifts: one ends pair per part")); }
     let mut pp = Vec::with_capacity(parts.len());
     for (p, z) in &parts {
@@ -521,7 +537,25 @@ pub fn roadsys_end_lifts<'py>(py: Python<'py>, parts: Vec<(PyReadonlyArray2<'py,
         if p.ncols() != 2 || p.nrows() != z.len() { return Err(PyValueError::new_err("roadsys_end_lifts: inconsistent part")); }
         pp.push(((0..p.nrows()).map(|i| [p[[i, 0]], p[[i, 1]]]).collect::<Vec<_>>(), z.to_vec()));
     }
-    let got = roadsys::endmatch::lifts_held(&pp, &ends, lift_max, drop_max.unwrap_or(0.0), &holds.unwrap_or_else(|| vec![Vec::new(); pp.len()]));
+    let got = roadsys::endmatch::lifts_held(&pp, &ends, lift_max, drop_max.unwrap_or(0.0), &holds.unwrap_or_else(|| vec![Vec::new(); pp.len()]),
+                                               &gives.unwrap_or_default());
+    Ok(got.into_iter().map(|v| PyArray1::from_vec(py, v)).collect())
+}
+
+/// (GitHub #514) The lifts of a chain's parts with the decks that run side by side brought together (native/roadsys
+/// beside.rs): parts [(points (n, 2), heights before the lifts (n,), half width, lifts (n,), stations of its floors)],
+/// free [(its first end stands on an abutment, its last)] -> the lifts per part.
+#[pyfunction]
+pub fn roadsys_couple_lifts<'py>(py: Python<'py>, parts: Vec<(PyReadonlyArray2<'py, f64>, PyReadonlyArray1<'py, f64>, f64, PyReadonlyArray1<'py, f64>, Vec<f64>)>,
+                                 free: Vec<(bool, bool)>) -> PyResult<Vec<Bound<'py, PyArray1<f64>>>> {
+    if free.len() != parts.len() { return Err(PyValueError::new_err("roadsys_couple_lifts: one pair of ends per part")); }
+    let mut pp = Vec::with_capacity(parts.len());
+    for (p, z, half, lift, holds) in &parts {
+        let (p, z, lift) = (p.as_array(), z.as_slice()?, lift.as_slice()?);
+        if p.ncols() != 2 || p.nrows() != z.len() || z.len() != lift.len() { return Err(PyValueError::new_err("roadsys_couple_lifts: inconsistent part")); }
+        pp.push(roadsys::beside::Deck { pts: (0..p.nrows()).map(|i| [p[[i, 0]], p[[i, 1]]]).collect(), z: z.to_vec(), half: *half, lift: lift.to_vec(), holds: holds.clone() });
+    }
+    let got = py.detach(|| roadsys::beside::couple(&pp, &free));
     Ok(got.into_iter().map(|v| PyArray1::from_vec(py, v)).collect())
 }
 
@@ -574,6 +608,17 @@ pub fn roadsys_ramp_dz<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, dz0:
 pub fn roadsys_floor_points(squares: Vec<PyRef<'_, RoadsysSquare>>, bbox: [f64; 4]) -> Vec<(f64, f64, String)> {
     let mut out = Vec::new();
     for s in &squares { for (p, f) in s.sq.floor_points(bbox) { out.push((p[0], p[1], f)); } }
+    out
+}
+
+/// Those floors with the ground roads under them: [(x, y, map feature, [(x, y, height in the solve)])] (square.rs
+/// floor_grounds): chain_heights reads the plans' ground at those points for the room each hold gives.
+#[pyfunction]
+pub fn roadsys_floor_grounds(squares: Vec<PyRef<'_, RoadsysSquare>>, bbox: [f64; 4]) -> Vec<(f64, f64, String, Vec<(f64, f64, f64)>)> {
+    let mut out = Vec::new();
+    for s in &squares {
+        for (p, f, l) in s.sq.floor_grounds(bbox) { out.push((p[0], p[1], f, l.into_iter().map(|(q, z)| (q[0], q[1], z)).collect())); }
+    }
     out
 }
 
@@ -963,10 +1008,12 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadsys_blend, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_deck_depth, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_end_lifts, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_couple_lifts, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_kept_ends, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_approach_run, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_ramp_dz, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_floor_points, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_floor_grounds, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_xsec_half_extent, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_ceil_covered_box, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_clear, m)?)?;

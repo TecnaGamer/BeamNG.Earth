@@ -191,3 +191,31 @@ pub fn fnv(bytes: &[u8]) -> u64 {
     for &b in bytes { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
     h
 }
+
+/// The side of a fork's branch, from its mapped line on the through road's (station on the branch, on the through
+/// road, offset): the sign of the first offset of a lane's width or more. Two mapped lines can cross in their last
+/// metres before the node (I-70/71, Columbus: the joining carriageway's lane was drawn on the far side of the road,
+/// GitHub #1753), so a smaller offset counts only where none is that large, from 1 m. 0: no offset says.
+pub fn branch_side(samples: &[(f64, f64, f64)], lane_w: f64) -> f64 {
+    let first = |least: f64| samples.iter().map(|x| x.2).find(|&d| absf(d) >= least);
+    match first(lane_w).or_else(|| first(1.0)) {
+        Some(d) if d < 0.0 => -1.0,
+        Some(_) => 1.0,
+        None => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_branch_crossing_near_the_node_keeps_its_own_side() {
+        let at = |d: &[f64]| -> Vec<(f64, f64, f64)> { d.iter().enumerate().map(|(i, &d)| (i as f64, i as f64, d)).collect() };
+        assert_eq!(branch_side(&at(&[0.4, 1.9, 0.5, -1.2, -3.7, -9.0]), 3.6), -1.0);
+        assert_eq!(branch_side(&at(&[0.4, 1.9, 4.0, 9.0]), 3.6), 1.0);
+        assert_eq!(branch_side(&at(&[0.4, -1.5, -2.0]), 3.6), -1.0);       // (never a lane apart: the first metre)
+        assert_eq!(branch_side(&at(&[0.4, -0.9]), 3.6), 0.0);
+        assert_eq!(branch_side(&[], 3.6), 0.0);
+    }
+}

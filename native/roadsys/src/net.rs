@@ -42,6 +42,7 @@ pub const TAPER: [[f64; 15]; 7] = [
 pub const REACH_M: f64 = 900.0;
 pub const DIR_M: f64 = 20.0;
 pub const FORK_COS: f64 = 0.766044443118978;   // cos 40 deg (dmath.cos, as a literal)
+const FORK_NEAR_COS: f64 = 0.9396926207859084;   // cos 20 deg: a way out of a fork this straight may be the road going on
 pub const STEP_M: f64 = 1.0;
 pub const SHIFT_M: f64 = 40.0;
 pub const FEED_M: f64 = 600.0;
@@ -53,6 +54,7 @@ const MAX_PIECES: usize = 64;
 const CLS_TRUNK: i64 = 2;
 const CROSS_COS: f64 = 0.7071067811865476;
 const ALONG_NEAR_M: f64 = 60.0;   // (M3) m from a lower road's own structure at the upper's level within which no along floor holds
+const PASS_REACH: f64 = 2.0;         // reaches either side of a shallow crossing at which two roads that pass are clear of each other
 const SHALLOW_SIN: f64 = 0.5735764363510461;   // (M3) sin 35 deg: a crossing this shallow may be two decks side by side
 /// m a floor adds under the clearance (M2: the deck today's builder draws: its slab and girders, roads.DECK_FULL_DEPTH
 /// 2.2 m, + roads.LEVEL_MARGIN_M; M3's kits will bring each deck's own depth)
@@ -272,13 +274,15 @@ impl Stroke {
         }
         let right = self.right_windows.iter().any(|&(a, b)| s >= a && s <= b);
         if !right {
-            let first_lane = (0..n).find(|&k| self.slots[k].kind == K_LANE).unwrap_or(0);
+            // (the first lane there is at s: past an exit on the left its lanes are gone and the new shoulder comes after
+            // them; anchored on them, the whole carriageway jumped that shoulder's width to the right)
+            let first_lane = (0..n).find(|&k| self.slots[k].kind == K_LANE && ws[k] > 0.0).or_else(|| (0..n).find(|&k| self.slots[k].kind == K_LANE)).unwrap_or(0);
             let mut t0 = self.anchor_l.at(s);
             for k in 0..first_lane { t0 += ws[k]; }
             out.push(t0);
             for k in 0..n { let v = out[k] - ws[k]; out.push(v); }
         } else {
-            let last_lane = (0..n).rev().find(|&k| self.slots[k].kind == K_LANE).unwrap_or(n - 1);
+            let last_lane = (0..n).rev().find(|&k| self.slots[k].kind == K_LANE && ws[k] > 0.0).or_else(|| (0..n).rev().find(|&k| self.slots[k].kind == K_LANE)).unwrap_or(n - 1);
             let mut tr = self.anchor_r.at(s);
             for k in (last_lane + 1)..n { tr -= ws[k]; }
             out.resize(n + 1, 0.0);
@@ -321,6 +325,7 @@ pub struct Fork {
 /// A grade separation: strokes a and b at stations sa / sb, the upper one and its floor (clearance + deck depth over the
 /// lower road); along: a structure running above a lower road (a floor every 10 m), stacked: the lower one is a
 /// structure too (a double deck).
+#[derive(Clone, Copy, Debug)]
 pub struct Crossing { pub a: usize, pub sa: f64, pub b: usize, pub sb: f64, pub p: P2, pub upper: usize, pub floor: f64, pub along: bool, pub stacked: bool }
 
 /// (M5) A structure of stroke si over a railway line at station s, point p: the deck's road at least floor (the line's
@@ -409,7 +414,7 @@ fn lanes_eff(s: &Seg, fwd: bool) -> i64 {
     if n >= 2 { if fwd { n / 2 + n % 2 } else { n / 2 } } else { 1 }
 }
 
-fn turn_dir(s: &Seg, fwd: bool) -> &str { if s.dir != 0 || fwd { &s.turn } else { &s.turn_bw } }
+pub fn turn_dir(s: &Seg, fwd: bool) -> &str { if s.dir != 0 || fwd { &s.turn } else { &s.turn_bw } }
 
 fn flow_of(s: &Seg, fwd: bool) -> i64 {
     match (s.dir, fwd) { (1, true) | (-1, false) => 1, (1, false) | (-1, true) => -1, _ => 0 }
@@ -464,7 +469,7 @@ impl Path {
 impl Net {
     pub fn t(&self, region: usize, f: usize) -> f64 { TAPER[region][f] }
 
-    fn seg_of_edge(&self, e: usize) -> &Seg { &self.segs[self.edges[e].seg] }
+    pub fn seg_of_edge(&self, e: usize) -> &Seg { &self.segs[self.edges[e].seg] }
 
     /// Lane width on edge e: the region's for motorway / trunk, else the road's own (v3 Ctx::lane_w), sane bounds;
     /// (BNE_ROADSYS_XSEC) its cross-section's where a mapped width gives them.
@@ -567,7 +572,11 @@ impl Net {
         };
         let (ka, kc) = (key(others[0]), key(others[1]));
         if ka.2 < FORK_COS || kc.2 < FORK_COS { return None; }
-        let a_first = if ka.0 != kc.0 { ka.0 } else if ka.1 != kc.1 { ka.1 } else if ka.2 != kc.2 { ka.2 > kc.2 }
+        // (#514: both ways out go nearly straight on: the road goes on where more of its lanes go, not where the map's
+        // line happens to bend less. A one-lane link to the next carriageway, 8 deg straighter than the motorway it
+        // leaves, was taken for the motorway, which then began anew beside it: a gap in its outer lane.)
+        let wider = ka.2 >= FORK_NEAR_COS && kc.2 >= FORK_NEAR_COS && ka.3 >= 1 && kc.3 >= 1 && ka.3 != kc.3;
+        let a_first = if ka.0 != kc.0 { ka.0 } else if ka.1 != kc.1 { ka.1 } else if wider { ka.3 > kc.3 } else if ka.2 != kc.2 { ka.2 > kc.2 }
                       else if ka.3 != kc.3 { ka.3 > kc.3 } else { self.seg_of_edge(arms[others[0]].0).fid <= self.seg_of_edge(arms[others[1]].0).fid };
         let (mi, bi) = if a_first { (others[0], others[1]) } else { (others[1], others[0]) };
         Some((arms, ti, mi, bi, diverge))
@@ -711,15 +720,14 @@ impl Net {
         let half = &pm_;
         let mut samples: Vec<(f64, f64, f64)> = Vec::new();
         let mut t = STEP_M;
-        let mut side = 0.0;
         while t <= pb_.len() {
             let (p, _) = pb_.line.at(t);
             let (s, d) = half.line.project(p, 0.0, f64::INFINITY);
             if s >= half.len() - 1e-6 { break; }
-            if side == 0.0 && absf(d) >= 1.0 { side = if d < 0.0 { -1.0 } else { 1.0 }; }
             samples.push((t, s, d));
             t += STEP_M;
         }
+        let mut side = branch_side(&samples, w);
         if side == 0.0 {
             let x = cross(self.arm_dir(arms[mi], DIR_M).ok_or("dir")?, self.arm_dir(arms[bi], DIR_M).ok_or("dir")?);
             side = if x < 0.0 { -1.0 } else { 1.0 };
@@ -1092,7 +1100,13 @@ fn strokes(net: &mut Net) {
             let (rs, lv) = seg_ranges(s);
             let l = Line::new(s.pts.clone());
             let (aa, ab) = (l.s[ed.va], l.s[ed.vb]);
-            let to_st = |x: f64| if p.fwd { p.s0 + (x - aa) } else { p.s0 + (ab - x) };
+            // (#1749: the step to this part from the one before, where the map's pieces do not meet: the stretches of a
+            // bridge on it were laid short by it, and a deck across the joint had a hole that long)
+            let gap = part_gap(p, ab - aa);
+            let to_st = |x: f64| {
+                let u = if p.fwd { x - aa } else { ab - x };
+                if gap > 0.0 && u > 1e-6 { p.s0 + gap + u } else { p.s0 + u }
+            };
             let level_at = |x: f64| lv.iter().find(|r| x >= r.0 && x <= r.1).map(|r| r.2).unwrap_or(0.0);
             for &(a, b, k) in &rs {
                 let (a2, b2) = (a.max(aa), b.min(ab));
@@ -1239,8 +1253,27 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
         let (la, lb_) = (place_l(net, &pa), place_l(net, &pb));
         let (wa, wb) = (net.lane_w(pa.edge), net.lane_w(pb.edge));
         let (ra, rb) = (la - lanes_of_part(net, &pa, true) as f64 * wa, lb_ - lanes_of_part(net, &pb, true) as f64 * wb);
-        if lb_ != la { al.steps.push((sigma - SHIFT_M / 2.0, sigma + SHIFT_M / 2.0, lb_ - la)); }
-        if rb != ra { ar.steps.push((sigma - SHIFT_M / 2.0, sigma + SHIFT_M / 2.0, rb - ra)); }
+        // (#1749: lanes the through road gains or loses at a fork besides the branch's: over their own taper, and both
+        // edges with them, so the lanes between stay where they are)
+        let (extra, own) = net.fork_at[node].filter(|_| oneway).map(|fi| fork_extra(&net.forks[fi], groups[0].1.cur.len(), lanes_of_part(net, &pb, true).max(1) as usize)).unwrap_or((0, 0));
+        let (sh0, sh1) = if extra == 0 { (sigma - SHIFT_M / 2.0, sigma + SHIFT_M / 2.0) } else {
+            let region = net.region[net.edges[pb.edge].seg];
+            let (dl, kmh) = (extra.unsigned_abs() as f64, net.seg_of_edge(pa.edge).kmh.max(net.seg_of_edge(pb.edge).kmh));
+            let kk = net.t(region, T_DROP_K);
+            let len_t = if kk > 0.0 { kk * wa.max(wb) * dl } else { mutcd_m(wa.max(wb) * dl, kmh) };
+            let pl = if extra > 0 { net.t(region, T_ADD_PLACE) } else { 0.0 };
+            ((sigma - pl * len_t).max(-1.0), (sigma + (1.0 - pl) * len_t).min(len + 1.0))
+        };
+        let (mut da, mut dr) = (lb_ - la, rb - ra);
+        if extra != 0 && own != 0 {
+            // (the lanes the branch takes or brings leave or join their side's edge at the node, as without extra lanes)
+            let f = &net.forks[net.fork_at[node].unwrap()];
+            let v = own as f64 * if f.diverge { -wa } else { wb };
+            let at = (sigma - SHIFT_M / 2.0, sigma + SHIFT_M / 2.0);
+            if f.right { ar.steps.push((at.0, at.1, -v)); dr += v; } else { al.steps.push((at.0, at.1, v)); da -= v; }
+        }
+        if da != 0.0 { al.steps.push((sh0, sh1, da)); }
+        if dr != 0.0 { ar.steps.push((sh0, sh1, dr)); }
         // shoulders follow the class
         let shb = net.shoulder_w(pb.edge);
         if shb.0 != cur_sh.0 {
@@ -1251,7 +1284,7 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
         cur_sh = shb;
         // lane width change of kept lanes
         if wb != cur_w {
-            for (_t, g) in groups.iter() { for &id in &g.cur { slots[id].prog.steps.push((sigma - SHIFT_M / 2.0, sigma + SHIFT_M / 2.0, wb - cur_w)); } }
+            for (_t, g) in groups.iter() { for &id in &g.cur { slots[id].prog.steps.push((sh0, sh1, wb - cur_w)); } }
             cur_w = wb;
         }
         if let Some(fi) = net.fork_at[node] {
@@ -1349,6 +1382,26 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
                 }
                 if right { g.cur.extend(kept); } else { let mut v = kept; v.extend(g.cur.iter().copied()); g.cur = v; }
             }
+            if extra != 0 {
+                // which side: the edge the mapped placement moves; nothing mapped: the side away from the branch
+                let (dl_m, dr_m) = (absf(da), absf(dr));
+                let on_right = if absf(dl_m - dr_m) < 0.1 { !right } else { dr_m > dl_m };
+                stations.extend([sh0.max(0.0), sh1.min(len)]);
+                dense.push((sh0 - MARGIN_M, sh1 + MARGIN_M));
+                if extra > 0 { net.stats.adds += 1; } else { net.stats.drops += 1; }
+                for _ in 0..extra.unsigned_abs() {
+                    if extra > 0 {
+                        let id = slots.len();
+                        slots.push(Slot { kind: K_LANE, group: 0, prog: Prog { w0: 0.0, steps: vec![(sh0, sh1, wb)] }, alive: (sh0, inf), cap: vec![] });
+                        if on_right { insert_after(&mut order, Some(*g.cur.last().unwrap()), 0, id); g.cur.push(id); }
+                        else { insert_after(&mut order, None, *g.cur.first().unwrap(), id); g.cur.insert(0, id); }
+                    } else if g.cur.len() > 1 {
+                        let id = if on_right { g.cur.pop().unwrap() } else { g.cur.remove(0) };
+                        slots[id].prog.steps.push((sh0, sh1, -wb));
+                        slots[id].alive.1 = slots[id].alive.1.min(sh1);
+                    }
+                }
+            }
             continue;
         }
         // a plain joint: lane count changes per direction group
@@ -1427,6 +1480,18 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
     let over = over.into_iter().map(|(k, a, b, w)| (remap[k], a, b, w)).collect();
     stations.retain(|&s| s >= 0.0 && s <= len);
     (out_slots, al, ar, rwin, stations, dense, snaps_out, over)
+}
+
+/// (#1749) the lanes a one-way's through road gains (+) or loses (-) at fork f besides the branch's own: cur lanes run
+/// up to its node, want are mapped after it. (They were left out: a motorway mapped with two lanes before an exit and
+/// three after it went on with two, its edge jumping by a lane at the exit and the lane missing from there on.)
+/// And the lanes the branch takes along (a diverge) or brings (a merge).
+fn fork_extra(f: &Fork, cur: usize, want: usize) -> (i64, usize) {
+    let (lb, lm) = (f.lb as usize, f.lm as usize);
+    let wide = if f.diverge { cur } else { want };
+    let own = if wide > lm { (wide - lm).min(lb) } else { 0 };
+    let after = if f.diverge { cur - own } else { cur + own };
+    (if after == 0 { 0 } else { want as i64 - after as i64 }, own)
 }
 
 /// The TAPER row of segment s (build_opts' rule).
@@ -1569,6 +1634,10 @@ pub fn clearance_of(seg: &Seg, x: f64) -> f64 {
     }
 }
 
+/// m between part p's own first point and the end of the part before it (the stroke's line runs straight across), its
+/// edge len m long; none under a millimetre.
+fn part_gap(p: &Part, len: f64) -> f64 { let g = p.s1 - p.s0 - len; if g > 1e-3 { g } else { 0.0 } }
+
 /// The lower seg and its arc fraction at station s of stroke si (clearance_of's input).
 fn seg_at(net: &Net, si: usize, s: f64) -> (&Seg, f64) {
     let st = &net.strokes[si];
@@ -1577,7 +1646,8 @@ fn seg_at(net: &Net, si: usize, s: f64) -> (&Seg, f64) {
     let seg = &net.segs[ed.seg];
     let l = Line::new(seg.pts.clone());
     let (aa, ab) = (l.s[ed.va], l.s[ed.vb]);
-    let x = if p.fwd { aa + (s - p.s0) } else { ab - (s - p.s0) };
+    let u = (s - p.s0 - part_gap(p, ab - aa)).max(0.0);
+    let x = if p.fwd { aa + u } else { ab - u };
     let len = l.len();
     (seg, if len > 0.0 { clampf(x / len, 0.0, 1.0) } else { 0.0 })
 }
@@ -1627,6 +1697,149 @@ fn rail_floors(net: &mut Net) {
 /// Seg.depth: the inventory's main span or the part's geometry, roads.deck_depth) + LEVEL_MARGIN_M; DECK_FULL_M when
 /// not known (M3; M2 took DECK_FULL_M everywhere).
 pub fn deck_under(u: Sup) -> f64 { if u.kind == SUP_STRUCT && u.depth > 0.0 { u.depth + LEVEL_MARGIN_M } else { DECK_FULL_M } }
+
+const JOINT_DROP: f64 = 0.12;        // m per m: no ramp comes down (or climbs) from the deck it leaves faster than this
+const JOINT_DECKS_M: f64 = 150.0;    // m from a crossing a ramp's trunk has to cross the same deck within
+
+/// (#896) A ramp's deck starts at its trunk's deck, whatever levels the map gives the two: where the trunk runs over
+/// another deck and the ramp crosses that same deck before it could have come down past it, the ramp is over it too;
+/// likewise a ramp that leaves a trunk under a deck is still under it there. Fort Pitt Bridge, Pittsburgh: upper deck
+/// level 3, lower deck level 2, the ramp off the upper deck level 1: held under the lower deck it leaves above, the ramp
+/// pushed the two decks through each other, 12 m up and down within 40 m.
+fn joint_order(net: &Net, out: &mut [Crossing]) {
+    let decks: Vec<Crossing> = out.iter().filter(|c| c.stacked).copied().collect();
+    // the floor deck t holds over deck x near p (over), or x over t
+    let held = |t: usize, x: usize, over: bool, p: P2| decks.iter()
+        .find(|c| ((c.a == t && c.b == x) || (c.a == x && c.b == t)) && (c.upper == t) == over && norm(sub(c.p, p)) <= JOINT_DECKS_M)
+        .map(|c| c.floor);
+    for c in out.iter_mut().filter(|c| c.stacked) {
+        let (ua, ub) = (net.strokes[c.a].support_at(c.sa), net.strokes[c.b].support_at(c.sb));
+        if ua.kind != SUP_STRUCT || ub.kind != SUP_STRUCT { continue; }
+        let wrong = [(c.a, c.sa, c.b), (c.b, c.sb, c.a)].into_iter().any(|(r, s, x)| {
+            let st = &net.strokes[r];
+            [(st.snap0, st.cut0), (st.snap1, st.len() - st.cut1)].into_iter().any(|(sn, nose)| {
+                let Some(sn) = sn else { return false };
+                if sn.trunk == x || net.strokes[sn.trunk].support_at(sn.s).kind != SUP_STRUCT { return false; }
+                let (lo, hi) = (s.min(nose), s.max(nose));
+                if !st.sup.iter().filter(|u| u.s1 > lo && u.s0 < hi).all(|u| u.kind == SUP_STRUCT) { return false; }
+                match held(sn.trunk, x, c.upper == x, c.p) { Some(f) => (hi - lo) * JOINT_DROP < f + c.floor, None => false }
+            })
+        });
+        if wrong { turn_over(net, c); }
+    }
+}
+
+/// The crossing's other road above, with its own floor.
+fn turn_over(net: &Net, c: &mut Crossing) {
+    let (up, us, lo, ls) = if c.upper == c.a { (c.b, c.sb, c.a, c.sa) } else { (c.a, c.sa, c.b, c.sb) };
+    c.upper = up;
+    c.floor = clearance_at(net, lo, ls) + deck_under(net.strokes[up].support_at(us));
+}
+
+const ORDER_SHORT_M: f64 = 2.0;      // m the upper deck has to be short of its clearance before the map's order is doubted
+const ORDER_END_M: f64 = 3.0;        // m past a structure's end its ground is read
+
+/// (#1551) A deck that leaves the ground just before it crosses another cannot be above it, whatever levels the map
+/// gives the two, when the other deck is far enough from the ground to be above instead: Gravelly Hill, Birmingham: a
+/// ramp's level 4 deck begins 24 m before a level 2 viaduct that runs 500 m further on its piers; held over it, the ramp
+/// stood 35 m up beside its own abutment and pushed the decks between them apart. A deck's height at the crossing is at
+/// most its nearest end's ground + JOINT_DROP along the deck, the lower one's at least the ground there, or what it
+/// needs over the roads on the ground it crosses close by. Where neither
+/// has the room (two decks that land side by side) the map's order stays. A pair's crossings close together turn over
+/// as one, and with them those of a third deck between the two, which would close a ring otherwise.
+/// g_of: ground heights at points; asked only where two structures cross.
+pub fn ground_order(net: &mut Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>) {
+    let decks: Vec<usize> = (0..net.crossings.len()).filter(|&i| net.crossings[i].stacked).collect();
+    // a deck's ends on the ground either side of station s: (metres along it, the point)
+    let ends = |r: usize, s: f64| -> Vec<(f64, P2)> {
+        let st = &net.strokes[r];
+        let (mut a, mut b) = (s, s);
+        loop {
+            let (a0, b0) = (a, b);
+            for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
+                if u.s0 < a && u.s1 >= a - 1.0 { a = u.s0; }
+                if u.s1 > b && u.s0 <= b + 1.0 { b = u.s1; }
+            }
+            if a == a0 && b == b0 { break; }
+        }
+        let mut out = Vec::new();
+        if a > ORDER_END_M { out.push((s - a, st.line.at(a - ORDER_END_M).0)); }
+        if b < st.len() - ORDER_END_M { out.push((b - s, st.line.at(b + ORDER_END_M).0)); }
+        out
+    };
+    let mut pts = Vec::new();
+    let mut at: Vec<(usize, [Vec<f64>; 2])> = Vec::new();       // (a crossing, its two decks' ends: metres along)
+    for &i in &decks {
+        let c = net.crossings[i];
+        if net.strokes[c.a].support_at(c.sa).kind != SUP_STRUCT || net.strokes[c.b].support_at(c.sb).kind != SUP_STRUCT { continue; }
+        let e = [ends(c.a, c.sa), ends(c.b, c.sb)];
+        pts.push(c.p);
+        for x in &e { pts.extend(x.iter().map(|v| v.1)); }
+        at.push((i, e.map(|x| x.iter().map(|v| v.0).collect())));
+    }
+    if pts.is_empty() { return; }
+    // each deck's crossings over roads on the ground: (its station, the floor there), their ground read after the ends'
+    let mut over: std::collections::BTreeMap<usize, Vec<(f64, f64, usize)>> = std::collections::BTreeMap::new();
+    for &(i, _) in &at { let c = net.crossings[i]; over.entry(c.a).or_default(); over.entry(c.b).or_default(); }
+    for c in net.crossings.iter().filter(|c| !c.stacked && !c.along) {
+        let s = if c.upper == c.a { c.sa } else { c.sb };
+        if let Some(v) = over.get_mut(&c.upper) { v.push((s, c.floor, pts.len())); pts.push(c.p); }
+    }
+    let g = g_of(&pts);
+    // the least height of deck r at station s, over ground gx
+    let least = |r: usize, s: f64, gx: f64| {
+        let mut z = gx;
+        for &(t, f, n) in &over[&r] { let v = g[n] + f - JOINT_DROP * absf(s - t); if v > z { z = v; } }
+        z
+    };
+    // m each deck is short of the clearance over the other (a's, b's); none known: not short
+    let mut short: std::collections::BTreeMap<usize, [f64; 2]> = std::collections::BTreeMap::new();
+    let mut k = 0;
+    for (i, e) in &at {
+        let c = &net.crossings[*i];
+        let under = [least(c.b, c.sb, g[k]), least(c.a, c.sa, g[k])];     // (the other deck's, for a's and for b's)
+        k += 1;
+        let mut w = [f64::NEG_INFINITY; 2];
+        for (j, x) in e.iter().enumerate() {
+            for &d in x {
+                let v = under[j] + c.floor - g[k] - JOINT_DROP * d;
+                if v.is_finite() { w[j] = w[j].max(v); }
+                k += 1;
+            }
+        }
+        short.insert(*i, w);
+    }
+    let of = |c: &Crossing, i: usize| { let w = short.get(&i).copied().unwrap_or([f64::INFINITY; 2]); if c.upper == c.a { (w[0], w[1]) } else { (w[1], w[0]) } };
+    let lower = |c: &Crossing| if c.upper == c.a { c.b } else { c.a };
+    let mut turned = vec![false; net.crossings.len()];
+    let mut todo: Vec<usize> = decks.iter().copied().filter(|&i| {
+        let c = &net.crossings[i];
+        let (up, lo) = of(c, i);
+        !c.along && up > ORDER_SHORT_M && lo <= 0.0
+    }).collect();
+    while let Some(i) = todo.pop() {
+        if turned[i] { continue; }
+        let c = net.crossings[i];
+        let (u, l) = (c.upper, lower(&c));
+        for &j in &decks {
+            let d = net.crossings[j];
+            if turned[j] || norm(sub(d.p, c.p)) > JOINT_DECKS_M { continue; }
+            if j == i || (d.upper == u && lower(&d) == l) {
+                turn_over_at(net, j);
+                turned[j] = true;
+            } else if d.upper == u && of(&d, j).1 <= 0.0
+                && decks.iter().any(|&m| { let x = &net.crossings[m]; x.upper == lower(&d) && lower(x) == l && norm(sub(x.p, c.p)) <= JOINT_DECKS_M }) {
+                todo.push(j);
+            }
+        }
+    }
+}
+
+fn turn_over_at(net: &mut Net, i: usize) {
+    let mut c = net.crossings[i];
+    turn_over(net, &mut c);
+    net.crossings[i] = c;
+}
 
 /// The crossing graph: every pair of strokes crossing in plan without a shared node, with which is above and its
 /// floor (clearance of the lower by country and class + deck depth).
@@ -1688,7 +1901,21 @@ fn crossings(net: &mut Net) {
                         let up_lvl = net.strokes[up].support_at(s_up).level;
                         let beside = net.strokes[lo].sup.iter().any(|u| u.kind == SUP_STRUCT && u.level >= up_lvl
                             && s_lo >= u.s0 - reach && s_lo <= u.s1 + reach);
-                        if beside { unbridged += 1; continue; }
+                        // (#1551: unless the lower road goes on past the other side of the upper one and clear of its
+                        // pavement both ways: two roads that pass, not two decks that meet. Gravelly Hill's slip road,
+                        // whose bridge begins 5 m past the crossing, had the ramp over it 3 m up)
+                        let passes = {
+                            let (lu, ll) = (&net.strokes[up].line, &net.strokes[lo].line);
+                            let side = |s: f64| {
+                                if s < 0.0 || s > ll.len() { return 0.0; }
+                                let q = ll.at(s).0;
+                                let t = lu.project(q, (s_up - 4.0 * reach).max(0.0), (s_up + 4.0 * reach).min(lu.len())).0;
+                                let (p, d) = lu.at(t);
+                                if t < 0.5 || t > lu.len() - 0.5 || norm(sub(q, p)) <= hu + hl { 0.0 } else { cross(d, sub(q, p)) }
+                            };
+                            side(s_lo - PASS_REACH * reach) * side(s_lo + PASS_REACH * reach) < 0.0
+                        };
+                        if beside && !passes { unbridged += 1; continue; }
                     }
                 }
                 let clear = clearance_at(net, lo, if up == sa { s_b } else { s_a });
@@ -1777,8 +2004,191 @@ fn crossings(net: &mut Net) {
             }
         }
     }
+    joint_order(net, &mut out);
     net.stats.crossings = out.len();
     net.stats.unbridged = unbridged;
     net.stats.along = along;
     net.crossings = out;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn road(fid: &str, pts: &[P2], cons: &[(&str, usize)], lanes: i64, place: &str, link: bool) -> Seg {
+        Seg { fid: fid.into(), code: "US".into(), cls_s: "motorway".into(), pave: 12.0, drive: 10.0, inferred: 2, cls: 1, link, dir: 1,
+              lanes, lfw: -1, lbw: -1, kmh: 100.0, lane_w: 3.65, place: place.into(), pts: pts.to_vec(),
+              cons: cons.iter().map(|(c, v)| (c.to_string(), *v)).collect(), ..Default::default() }
+    }
+
+    /// (live lanes, left edge, right edge) of the stroke's carriageway at s, shoulders included.
+    fn row(st: &Stroke, s: f64) -> (usize, f64, f64) {
+        let mut o = Vec::new();
+        st.offsets(s, &mut o);
+        (st.slots.iter().filter(|k| k.kind == K_LANE && k.w(s) > 0.5).count(), o[0], *o.last().unwrap())
+    }
+
+    /// (#1749) A motorway of a lanes forks (an exit leaves it, or an entrance joins it, on the right or the left) and
+    /// has b lanes on its other side: it has a up to the fork and b after it, and neither edge jumps where they change.
+    #[test]
+    fn a_through_road_keeps_its_mapped_lanes_past_a_fork() {
+        for (a, b) in [(2i64, 3i64), (3, 3), (4, 3), (2, 4), (5, 3), (3, 2)] {
+            for diverge in [true, false] {
+                for right in [true, false] {
+                    for place in ["", "right_of:2"] {
+                        let y = |right: bool| if right { -1.0 } else { 1.0 };
+                        let (sa, sb) = (road("a", &[[-1500.0, 0.0], [0.0, 0.0]], &[("n", 1)], a, "", false),
+                                        road("b", &[[0.0, 0.0], [1500.0, 0.0]], &[("n", 0)], b, place, false));
+                        let ramp = if diverge { road("r", &[[0.0, 0.0], [200.0, 20.0 * y(right)], [600.0, 120.0 * y(right)]], &[("n", 0)], 1, "", true) }
+                                   else { road("r", &[[-600.0, 120.0 * y(right)], [-200.0, 20.0 * y(right)], [0.0, 0.0]], &[("n", 2)], 1, "", true) };
+                        let p = Place { segs: vec![sa, sb, ramp], ..Default::default() };
+                        let mut n = build_opts(&p, &[0, 1, 2], Opts::default());
+                        let _ = crate::part::layout(&mut n);        // (its lanes never squeezed beside its own branch)
+                        let what = format!("{a} -> {b} lanes, diverge {diverge}, right {right}, '{place}'");
+                        assert_eq!(n.forks.len(), 1, "{what}");
+                        let st = n.strokes.iter().find(|s| s.parts.len() == 2).expect("through stroke");
+                        assert!(st.lane_scale.iter().all(|x| x.1 > 0.999), "{what}: lanes squeezed {:?}", st.lane_scale);
+                        assert_eq!(row(st, 5.0).0, a as usize, "{what}: before");
+                        assert_eq!(row(st, 2995.0).0, b as usize, "{what}: after");
+                        // the edges the mapped lanes give: about the line, or two lanes left of it
+                        let (_, l, r) = row(st, 2995.0);
+                        let left = if place.is_empty() { b as f64 / 2.0 } else { 2.0 } * n.forks[0].w;
+                        assert!(absf(l - 1.0 - left) < 0.01 && absf(r + 3.0 - (left - b as f64 * n.forks[0].w)) < 0.01, "{what}: edges {l} {r}");
+                        // no edge moves sideways by more than 0.3 m a metre away from the branch's own nose
+                        let s_n = 1500.0 + n.forks[0].s_n;
+                        let mut q = row(st, 1.0);
+                        for s in 2..2999 {
+                            let s = s as f64;
+                            let c = row(st, s);
+                            if absf(s - s_n) > 2.0 { assert!(absf(c.1 - q.1) < 0.3 && absf(c.2 - q.2) < 0.3, "{what}: {s} (nose {s_n}): {q:?} -> {c:?}"); }
+                            q = c;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// (#514) At a fork of two ways of the same class that both go nearly straight on, the road goes on where more lanes
+    /// go; where the wider one turns off, or both have as many lanes, the straighter one is the road.
+    #[test]
+    fn a_road_goes_on_where_more_of_its_lanes_go() {
+        // (the wide way's sideways reach in 200 m, its lanes, the straight way's lanes, the wide way is the road)
+        for (dy, wide, narrow, want) in [(28.0, 3i64, 1i64, true), (28.0, 2, 2, false), (100.0, 3, 1, false), (28.0, 3, 0, false)] {
+            for diverge in [true, false] {
+                let x = if diverge { 1.0 } else { -1.0 };
+                let way = |fid: &str, y: f64, lanes: i64| if diverge { road(fid, &[[0.0, 0.0], [200.0, y]], &[("n", 0)], lanes, "", false) }
+                    else { road(fid, &[[-200.0, y], [0.0, 0.0]], &[("n", 1)], lanes, "", false) };
+                let trunk = if diverge { road("t", &[[-300.0 * x, 0.0], [0.0, 0.0]], &[("n", 1)], 3, "", false) }
+                    else { road("t", &[[0.0, 0.0], [-300.0 * x, 0.0]], &[("n", 0)], 3, "", false) };
+                let p = Place { segs: vec![trunk, way("a", 0.0, narrow), way("b", dy, wide)], ..Default::default() };
+                let n = build_opts(&p, &[0, 1, 2], Opts::default());
+                assert_eq!(n.forks.len(), 1);
+                let got = n.seg_of_edge(n.forks[0].through.0).fid == "b";
+                assert_eq!(got, want, "{dy} m aside, {wide} and {narrow} lanes, diverge {diverge}");
+            }
+        }
+    }
+
+    /// (#1749) Two pieces of a bridge whose ends lie 2 m apart in the map, either way along: one bridge over both.
+    #[test]
+    fn a_bridge_mapped_in_pieces_that_do_not_meet_has_no_hole() {
+        for rev in [false, true] {
+            let mut segs = vec![road("a", &[[-300.0, 0.0], [-102.0, 0.0]], &[("m", 1)], 2, "", false),
+                                road("b", &[[-100.0, 0.0], [0.0, 0.0]], &[("m", 0), ("n", 1)], 2, "", false),
+                                road("c", &[[0.0, 0.0], [300.0, 0.0]], &[("n", 0)], 2, "", false)];
+            segs[1].bridge = vec![(0.0, 1.0)];
+            segs[2].bridge = vec![(0.0, 0.5)];
+            if rev {
+                for g in segs.iter_mut() {
+                    let n = g.pts.len() - 1;
+                    g.pts.reverse();
+                    g.dir = -1;
+                    for c in g.cons.iter_mut() { c.1 = n - c.1; }
+                    g.bridge = g.bridge.iter().map(|b| (1.0 - b.1, 1.0 - b.0)).collect();
+                }
+            }
+            let n = build_opts(&Place { segs, ..Default::default() }, &[0, 1, 2], Opts::default());
+            assert_eq!(n.strokes.len(), 1);
+            let sup = &n.strokes[0].sup;
+            assert_eq!(sup.len(), 1, "rev {rev}: {sup:?}");
+            assert!(absf(sup[0].s0 - 198.0) < 1e-6 && absf(sup[0].s1 - 450.0) < 1e-6, "rev {rev}: {sup:?}");
+        }
+    }
+
+    /// (#896) A double deck, and a ramp off its upper deck over the lower one, mapped at the lowest level of the three:
+    /// the ramp is over the lower deck where it leaves, and under it where it has had the length to come down.
+    #[test]
+    fn a_ramp_off_the_upper_deck_is_over_the_lower_deck_whatever_its_level() {
+        for (far, over) in [(false, true), (true, false)] {
+            // the lower deck runs under the upper one, then swings off to the right, across the ramp's way
+            let x = if far { 420.0 } else { 40.0 };
+            let ramp = if far { vec![[0.0, 0.0], [40.0, -7.0], [120.0, -30.0], [x, -60.0], [560.0, -80.0]] }
+                       else { vec![[0.0, 0.0], [40.0, -6.0], [120.0, -40.0], [220.0, -90.0]] };
+            let low = if far { vec![[-300.0, -1.0], [300.0, -1.0], [420.0, -40.0], [480.0, -120.0]] }
+                      else { vec![[-300.0, 1.0], [0.0, 1.0], [90.0, -40.0], [160.0, -120.0]] };
+            let mut segs = vec![road("a", &[[-300.0, 0.0], [0.0, 0.0]], &[("m", 1)], 3, "", false),
+                                road("b", &[[0.0, 0.0], [600.0, 0.0]], &[("m", 0)], 2, "", false),
+                                road("r", &ramp, &[("m", 0)], 1, "", true),
+                                road("l", &low, &[], 2, "", false)];
+            for (g, v) in segs.iter_mut().zip([3.0, 3.0, 1.0, 2.0]) { g.bridge = vec![(0.0, 1.0)]; g.level = vec![(0.0, 1.0, v)]; }
+            let n = build_opts(&Place { segs, ..Default::default() }, &[0, 1, 2, 3], Opts::default());
+            let of = |fid: &str| n.strokes.iter().position(|s| s.parts.iter().any(|p| n.segs[n.edges[p.edge].seg].fid == fid)).unwrap();
+            let (r, l) = (of("r"), of("l"));
+            assert!(n.strokes[r].snap0.is_some(), "far {far}: the ramp joins the upper deck");
+            let c: Vec<&Crossing> = n.crossings.iter().filter(|c| !c.along && (c.a == r || c.b == r) && (c.a == l || c.b == l)).collect();
+            // (both lie at the joint too, where the ramp is the upper one's either way: the last crossing along the ramp)
+            let last = c.iter().max_by(|x, y| x.p[0].partial_cmp(&y.p[0]).unwrap()).expect("the ramp crosses the lower deck");
+            assert_eq!(last.upper == r, over, "far {far}: {c:?}");
+            assert!(c.iter().all(|c| c.p[0] > 200.0 || c.upper == r), "far {far}: {c:?}");
+        }
+    }
+
+    /// A ramp r that leaves the ground `free` m before it crosses a viaduct v at right angles, mapped two levels above it.
+    fn over_a_viaduct(free: f64, v_free: f64, z_r: f64) -> (Net, usize) {
+        let mut segs = vec![road("r", &[[-500.0, 0.0], [500.0, 0.0]], &[], 2, "", true),
+                            road("v", &[[0.0, -500.0], [0.0, 500.0]], &[], 3, "", false)];
+        for (g, f, l) in [(0, free, 4.0), (1, v_free, 2.0)] {
+            g_struct(&mut segs[g], 0.5 - f / 1000.0, 0.95, l);
+        }
+        let mut n = build_opts(&Place { segs, ..Default::default() }, &[0, 1], Opts::default());
+        ground_order(&mut n, &|p: &[P2]| p.iter().map(|q| if q[0] < -10.0 { z_r } else { 0.0 }).collect());
+        let r = n.strokes.iter().position(|s| s.parts.iter().any(|p| n.segs[n.edges[p.edge].seg].fid == "r")).unwrap();
+        (n, r)
+    }
+
+    fn g_struct(g: &mut Seg, a: f64, b: f64, level: f64) { g.bridge = vec![(a, b)]; g.level = vec![(0.0, 1.0, level)]; }
+
+    /// (#1551) A deck cannot be above another it reaches 24 m after leaving the ground: the viaduct is over it. With the
+    /// length to climb, or an embankment to start from, or where the viaduct has no more room, the map's order stays.
+    #[test]
+    fn a_ramp_just_off_the_ground_is_not_over_a_viaduct() {
+        for (free, v_free, z_r, over) in [(24.0, 400.0, 0.0, false), (150.0, 400.0, 0.0, true), (24.0, 400.0, 6.0, true), (24.0, 20.0, 0.0, true)] {
+            let (n, r) = over_a_viaduct(free, v_free, z_r);
+            let c: Vec<&Crossing> = n.crossings.iter().filter(|c| c.stacked && !c.along).collect();
+            assert_eq!(c.len(), 1);
+            assert_eq!(c[0].upper == r, over, "{free} {v_free} {z_r}");
+            assert!(c[0].floor > 4.0);
+        }
+    }
+
+    /// (#1551) A slip road passing under a ramp at 30 degrees, its own bridge at the ramp's level 5 m past the crossing,
+    /// keeps the ramp's clearance; one whose line only comes onto the ramp's deck there and goes on beside it (Ottawa's
+    /// 417, M3) does not.
+    #[test]
+    fn a_shallow_crossing_of_two_roads_that_pass_holds_its_clearance() {
+        for passes in [true, false] {
+            let line = if passes { vec![[-259.8, -150.0], [259.8, 150.0]] } else { vec![[-259.8, -150.0], [-20.0, -11.55], [12.0, 3.0], [259.8, 3.0]] };
+            // (its bridge begins 5 m past the crossing)
+            let len: f64 = line.windows(2).map(|w: &[P2]| norm(sub(w[1], w[0]))).sum();
+            let x = if passes { 305.0 } else { 276.9 + 27.9 + 5.0 } / len;
+            let mut segs = vec![road("r", &[[-300.0, 0.0], [300.0, 0.0]], &[], 1, "", true), road("s", &line, &[], 2, "", false)];
+            segs[0].bridge = vec![(0.0, 1.0)];
+            segs[0].level = vec![(0.0, 1.0, 2.0)];
+            segs[1].bridge = vec![(x, 1.0)];
+            segs[1].level = vec![(0.0, x, 0.0), (x, 1.0, 3.0)];
+            let n = build_opts(&Place { segs, ..Default::default() }, &[0, 1], Opts::default());
+            assert_eq!(n.crossings.iter().any(|c| !c.along), passes, "{:?}", n.crossings);
+        }
+    }
 }
