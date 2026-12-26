@@ -2,6 +2,11 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
+### Fixed
+- Rail crossings: reduced the chance of crossing ramps dipping into narrow side-terrain V-dips or crowned mid-ramps while keeping ramp ends grounded, crossing slabs clear of the rail heads, and non-finite ground samples handled without NaN vertices (unit-tested only; not tested in game).
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
