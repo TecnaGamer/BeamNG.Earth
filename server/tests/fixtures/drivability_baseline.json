@@ -1652,9 +1652,9 @@
     "lift_g": 0.0
    },
    "ground:b500b5d7-f195-47ac-a755-9f49e56f2871": {
-    "step_m": 0.0157,
-    "grade": 0.0594,
-    "lift_g": 0.3273
+    "step_m": 0.0149,
+    "grade": 0.0589,
+    "lift_g": 0.2921
    },
    "ground:c0fd044d-4ee3-4fc9-a3f8-fad917923d4c": {
     "step_m": 0.1428,
