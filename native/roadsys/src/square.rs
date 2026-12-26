@@ -90,6 +90,9 @@ const PIN_END_IN_M: f64 = 0.05;
 const SHARE_REACH_M: f64 = 200.0;
 const SHARE_DROP: f64 = 0.9;
 const HALF_MAX_M: f64 = 15.0;
+/// (GitHub #1457) m a pin line's half width may differ within one piece: it counts over the whole piece. An 8 m wide street
+/// that ends in a merge raised 20 m of ground all along, over the motorway lane beside it.
+const HALF_STEP_M: f64 = 1.0;
 const HAND_MIN_M: f64 = 40.0;           // (M3) the reach round a structure end / floor over which the profile's ground
 const HAND_MAX_M: f64 = 200.0;          // goes back to the plans' own: half the approach reach, within these
 const TUNNEL_FADE_M: f64 = 120.0;       // m past a tunnel portal its section's targets fade in (today's tunnels own
@@ -1733,11 +1736,23 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
                 let inn: Vec<bool> = ss.iter().map(|&s| inside(line_at(s).0)).collect();
                 let mut cur: Option<PinRaw> = None;
                 let flush = |cur: &mut Option<PinRaw>, out: &mut Vec<PinRaw>| {
-                    if let Some(mut p) = cur.take() { if p.pts.len() >= 2 { p.half = clampf(p.half, 1.5, HALF_MAX_M); out.push(p); } }
+                    if let Some(mut p) = cur.take() { if p.pts.len() >= 2 { out.push(p); } }
                 };
+                // (a station where the width changes ends one piece and begins the next: no gap between them)
+                let mut steps: Vec<(usize, bool, f64)> = Vec::with_capacity(ss.len());
+                let mut wide = f64::NAN;
                 for (k, &s) in ss.iter().enumerate() {
+                    let hw = clampf(half_at(s), 1.5, HALF_MAX_M);
+                    let new = wide.is_finite() && absf(hw - wide) > HALF_STEP_M;
+                    if new { steps.push((k, false, 0.0)); }
+                    if new || !wide.is_finite() { wide = hw; }
+                    steps.push((k, new, hw));
+                }
+                for (k, new, hw) in steps {
+                    let s = ss[k];
                     let keep = inn[k] || (k > 0 && inn[k - 1]) || (k + 1 < ss.len() && inn[k + 1]);
                     let feat = st.feature_at(s).unwrap_or("").to_string();
+                    if new { flush(&mut cur, &mut out); }
                     if !keep || cur.as_ref().map(|c| c.feat != feat).unwrap_or(false) {
                         flush(&mut cur, &mut out);
                         if !keep { continue; }
@@ -1783,7 +1798,6 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
                     // over the deck's end, Springfield)
                     c.w.push(wf.max(hand_w(s)) * wt);
                     c.share.push(1.0 - SHARE_DROP * near(s).min(SHARE_REACH_M) / SHARE_REACH_M);
-                    let hw = half_at(s);
                     if hw > c.half { c.half = hw; }
                 }
                 flush(&mut cur, &mut out);
@@ -1797,6 +1811,27 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
 mod tests {
     use super::*;
     use crate::io::Seg;
+
+    #[test]
+    fn a_lines_width_counts_where_it_is_that_wide() {
+        // (GitHub #1457: a street 8 m wide that ends in a merge counted 20 m wide all along)
+        let p = place(false, 0.0);
+        let sq = solve(&p, (-1, 0), &g, Opts::default());
+        let mut wide = sq;
+        let before = pins(&wide);
+        for st in &mut wide.strokes {
+            let Some(x) = st.secs.first().map(|c| 0.5 * (c.0 + c.1)) else { continue };
+            for (h, s) in st.half.iter_mut().zip(&st.s) { if *s > x { *h = 11.0; } }
+        }
+        let after = pins(&wide);
+        let len = |v: &[PinRaw]| -> f64 { v.iter().flat_map(|l| l.pts.windows(2)).map(|w| norm(sub(w[0], w[1]))).sum() };
+        assert!((len(&before) - len(&after)).abs() < 1e-6, "no gap: {} {}", len(&before), len(&after));
+        assert!(after.iter().any(|l| l.half == 11.0) && after.iter().any(|l| l.half < 5.0), "{:?}", after.iter().map(|l| l.half).collect::<Vec<_>>());
+        for l in &after { for q in &l.pts {
+            let old = before.iter().filter(|b| b.feat == l.feat && b.pts.iter().any(|c| norm(sub(*c, *q)) < 1e-9)).count();
+            assert!(old > 0, "a new point {:?}", q);
+        } }
+    }
 
     #[test]
     fn the_weights_are_a_partition_of_unity() {

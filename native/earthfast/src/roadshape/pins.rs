@@ -35,6 +35,10 @@ const SEAT_CLEAR_M: f64 = 0.5;      // m past a lower road's edge that top keeps
 const BESIDE_COS: f64 = 0.9;        // a road runs beside a raised one: their directions within ~25 degrees
 const JOIN_UP_M: f64 = 0.3;         // m: ... and does not leave it where that one is raised by more than this: their lines closer
 const JOIN_NEAR_M: [f64; 2] = [20.0, 30.0];    // than its half width within this of the point (a road that joins it comes up with it) ...
+const BARELY: f64 = 0.25;           // of a raised road's say: one with less than this keeps some of its ground beside another all the same (a
+                                    // motorway whose own rise begins there took the bank of the street beside it, 0.75 m, GitHub #1457)
+const JOIN_HALF_M: f64 = 4.0;        // m that half width counts at most: where a ramp leaves, a road's width holds the ramp's lane too, and the
+                                    // motorway past that, 9 m from its line, joined it (GitHub #1457)
 const JOIN_FADE_M: f64 = 2.0;       // ... m past that half width it no longer does
 const UNCHANGED_M: f64 = 0.02;      // m: a line's change from here on is one ...
 const CHANGE_REACH_M: f64 = 20.0;   // ... and counts as far as this along it (pins_near reads each line that much farther than a point reaches)
@@ -399,6 +403,20 @@ fn past_edge(n: &Near, r: &Near) -> f64 {
     smooth((r.side - edge) / HOLD_EDGE_M).max(smooth((r.d - edge) / HOLD_EDGE_M) * smooth(off / r.half.max(1.0)))
 }
 
+/// The most of its share along it (along) that line i has at a point on a raised road that is not on its own.
+fn outside(i: usize, near: &[Near], along: f64) -> f64 {
+    let mut out = along;
+    let off = smooth((near[i].d - near[i].half) / HOLD_EDGE_M);
+    if !(off > 0.0) { return out; }
+    for (k, r) in near.iter().enumerate() {
+        if k == i || !(r.up > 0.0) || !(r.along < along) { continue; }
+        // (its change, not its weight: where that runs out along it, it is still on its own surface)
+        let on = off * (4.0 * r.up * r.w).min(1.0) * smooth(r.full / LARGE_M[0]) * smooth((r.half - r.d) / HOLD_EDGE_M);
+        out = out.min(along + (r.along - along) * on);
+    }
+    out
+}
+
 /// How far (0 - 1) line i joins none of the raised ones.
 fn apart(i: usize, near: &[Near], p: &[f64; 2], lines: &Lines) -> f64 {
     let mut out = 1.0;
@@ -417,8 +435,8 @@ fn apart(i: usize, near: &[Near], p: &[f64; 2], lines: &Lines) -> f64 {
 fn part_left(r: usize, near: &[Near], p: &[f64; 2], lines: &Lines) -> f64 {
     let mut own = 0.0f64;
     for (i, n) in near.iter().enumerate() {
-        if i == r || n.up > 0.0 { continue; }
-        let k = past_edge(n, &near[r]) * smooth((n.half - n.d) / HOLD_EDGE_M);
+        if i == r || n.up >= BARELY { continue; }
+        let k = past_edge(n, &near[r]) * smooth((n.half - n.d) / HOLD_EDGE_M) * (1.0 - n.up / BARELY);
         if k > own { own = own.max(k * apart(i, near, p, lines)); }
     }
     1.0 - own
@@ -435,7 +453,7 @@ fn joined(p: &[f64; 2], line: usize, raised_line: usize, lines: &Lines) -> f64 {
             continue;
         }
         let best = lines.off_knot(line, raised_line, j);
-        out = out.max(smooth(1.0 - (best - raised.half) / JOIN_FADE_M) * smooth((JOIN_NEAR_M[1] - far) / (JOIN_NEAR_M[1] - JOIN_NEAR_M[0])));
+        out = out.max(smooth(1.0 - (best - raised.half.min(JOIN_HALF_M)) / JOIN_FADE_M) * smooth((JOIN_NEAR_M[1] - far) / (JOIN_NEAR_M[1] - JOIN_NEAR_M[0])));
     }
     out
 }
@@ -546,7 +564,7 @@ fn pin_changes(pts: &[[f64; 2]], z: &[f64], lines: &Lines, prm: &[f64]) -> Vec<f
         }
         for (i, n) in near.iter().enumerate() {
             // (kept beside a raised road: in full, with the change its fade leaves it)
-            let k = if raised && n.up <= 0.0 { kept_beside(i, &near, p, lines) } else { 0.0 };
+            let k = if raised && n.up < BARELY { kept_beside(i, &near, p, lines) * (1.0 - n.up / BARELY) } else { 0.0 };
             let left = if n.up > 0.0 { part_left(i, &near, p, lines) } else { 1.0 };
             let (fade, along, dz) = if k > 0.0 {
                 let f = n.fade + (1.0 - n.fade) * k;
@@ -565,7 +583,9 @@ fn pin_changes(pts: &[[f64; 2]], z: &[f64], lines: &Lines, prm: &[f64]) -> Vec<f
             // apart, each line given the mean of both changes, 0.2 m off))
             // (and by its share along it: one ground road between two chains' abutments, an approach of each,
             // is each one's near its own abutment: Ottawa t4, the mean of both pulled 0.3 m off at 25 m)
-            let wa = n.share * fade * along * left;
+            // (and no more than a raised road's whose surface the point is on, where this one's is not: a road 10 m off with
+            // the larger share along it had the say on that one's centre line, 4 m lower, GitHub #1457)
+            let wa = n.share * fade * along.min(outside(i, &near, along)) * left;
             let w2 = wa * wa;
             let w8 = (w2 * w2) * (w2 * w2);
             // (a^32: a wide deck's approach 5 m off, a = 0.87, gave way too little at the I-95: 1.5 m)
@@ -803,6 +823,36 @@ mod tests {
 
     fn street(x0: f64, x1: f64, dz: f64) -> Pin {
         pin(vec![[x0, 0.0], [x1, 0.0]], vec![dz; 2], vec![10.0; 2], vec![1.0; 2], vec![0.1; 2], 3.0)
+    }
+
+    #[test]
+    fn a_raised_road_has_the_say_on_its_own_surface() {
+        // (GitHub #1457: raised 5 m, its share along it 0.1; a second one 12 m off, raised 2 m, with all of its share)
+        let up = |y: f64, dz: f64, sh: f64| Pin { flat: vec![1.0; 2], ..pin(vec![[-80.0, y], [80.0, y]], vec![dz; 2], vec![10.0; 2], vec![1.0; 2], vec![sh; 2], 4.0) };
+        let at = |y: f64, sh: f64| field_core(&[[0.0, y]], &[10.0], &[up(0.0, 5.0, sh), up(12.0, 2.0, 1.0)], &PRM)[0];
+        assert!((at(0.0, 0.1) - 5.0).abs() < 0.05 && (at(2.0, 0.1) - 5.0).abs() < 0.05, "{} {}", at(0.0, 0.1), at(2.0, 0.1));
+        assert!((at(12.0, 0.1) - 2.0).abs() < 0.05, "{}", at(12.0, 0.1));
+        let less = Pin { w: vec![0.7; 2], ..up(0.0, 5.0, 0.1) };                // (its weight running out along it)
+        let v = field_core(&[[0.0, 0.0]], &[10.0], &[less, up(12.0, 2.0, 1.0)], &PRM)[0];
+        assert!((v - 3.5).abs() < 0.05, "{v}");
+        // (one line over the other: by their shares, as before)
+        let two = field_core(&[[0.0, 0.0]], &[10.0], &[up(0.0, 5.0, 0.1), up(0.0, 2.0, 1.0)], &PRM)[0];
+        assert!((two - 2.0).abs() < 0.01, "{two}");
+    }
+
+    #[test]
+    fn a_motorway_beside_a_wide_raised_street_joins_it_not() {
+        // (GitHub #1457: the street's width, 8 m to a side, holds the lane of the ramp that leaves it; the motorway lane 9 m
+        // from its line keeps its ground)
+        let street = Pin { flat: vec![1.0; 2], ..pin(vec![[-80.0, 0.0], [80.0, 0.0]], vec![3.0; 2], vec![10.0; 2], vec![1.0; 2], vec![1.0; 2], 6.0) };
+        let lane = Pin { flat: vec![0.0; 2], ..pin(vec![[-80.0, -9.5], [80.0, -9.5]], vec![0.0; 2], vec![10.0; 2], vec![0.1; 2], vec![0.4; 2], 2.9) };
+        let at = field_core(&[[0.0, -9.5]], &[10.0], &[Pin { half: 8.3, ..street }, lane], &PRM)[0];
+        assert!(at.abs() < 0.1, "{at}");
+        // (also where its own rise, 0.7 m, just begins: 5 % of it)
+        let begins = Pin { flat: vec![0.7; 2], ..pin(vec![[-80.0, -9.5], [80.0, -9.5]], vec![0.7; 2], vec![10.0; 2], vec![0.07; 2], vec![1.0; 2], 2.9) };
+        let street = Pin { flat: vec![1.0; 2], ..pin(vec![[-80.0, 0.0], [80.0, 0.0]], vec![5.0; 2], vec![10.0; 2], vec![1.0; 2], vec![0.1; 2], 4.0) };
+        let at = field_core(&[[0.0, -9.5]], &[10.0], &[street, begins], &PRM)[0];
+        assert!(at < 0.3, "{at}");
     }
 
     #[test]
