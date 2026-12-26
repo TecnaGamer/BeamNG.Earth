@@ -1,5 +1,5 @@
 {
- "_measured_on": "08f5e81d8f87",
+ "_measured_on": "4c1d5cf58936",
  "a20_921": {
   "steps": 0,
   "parts": {}
@@ -98,7 +98,7 @@
   }
  },
  "casagranda_bridge": {
-  "steps": 70,
+  "steps": 68,
   "parts": {
    "ground:053629ed-5cd3-43a0-9a3f-45d606754d27": {
     "step_m": 0.1011,
@@ -112,11 +112,6 @@
    },
    "ground:56a28a10-46e0-4513-aadc-4ad7ffe86ab4": {
     "step_m": 0.5668,
-    "grade": 0.0,
-    "lift_g": 0.0
-   },
-   "tunnel:053629ed-5cd3-43a0-9a3f-45d606754d27.366496": {
-    "step_m": 0.1823,
     "grade": 0.0,
     "lift_g": 0.0
    }
@@ -138,7 +133,7 @@
   }
  },
  "castlegar_939": {
-  "steps": 10,
+  "steps": 11,
   "parts": {
    "ground:0bc6c13d-1ed7-4d33-be0f-218f02fa3385": {
     "step_m": 0.1573,
@@ -146,9 +141,9 @@
     "lift_g": 0.0
    },
    "ground:42fe8e46-e74e-44b4-a55e-d06b35740c07": {
-    "step_m": 0.256,
-    "grade": 0.0321,
-    "lift_g": 0.1528
+    "step_m": 0.2089,
+    "grade": 0.0331,
+    "lift_g": 0.1542
    },
    "ground:4ec6b7b4-08fd-4884-b15c-d0aa562c5646": {
     "step_m": 0.129,
@@ -290,7 +285,7 @@
    "bridge:bb5e4cb6-9083-4129-82cb-1062c99438e2": {
     "step_m": 1.1793,
     "grade": 0.1939,
-    "lift_g": 3.0492
+    "lift_g": 3.089
    },
    "bridge:cd8b30a4-3e7f-4956-b265-ba19c0ae81b7": {
     "step_m": 0.0488,
@@ -358,9 +353,9 @@
     "lift_g": 0.4223
    },
    "tunnel:ee5ecbaf-b833-49da-b3ad-b70b49e5fe92.0": {
-    "step_m": 0.0119,
-    "grade": 0.0334,
-    "lift_g": 0.2549
+    "step_m": 0.0176,
+    "grade": 0.0331,
+    "lift_g": 0.2729
    }
   }
  },
@@ -574,13 +569,8 @@
   }
  },
  "tamar_bridge_1112": {
-  "steps": 40,
+  "steps": 38,
   "parts": {
-   "bridge:258e96ab-eb32-4385-834c-3611312b446d": {
-    "step_m": 0.1546,
-    "grade": 0.0,
-    "lift_g": 0.0
-   },
    "ground:20accf4f-f73d-41d1-a83b-adbecd97b9c2": {
     "step_m": 0.12,
     "grade": 0.0267,
@@ -647,20 +637,15 @@
   "steps": 2,
   "parts": {
    "tunnel:9de2a749-2d8b-4b14-8e89-17f3dc241c75.355472": {
-    "step_m": 0.2039,
+    "step_m": 0.2105,
     "grade": 0.0,
     "lift_g": 0.0
    }
   }
  },
  "vienna_a23_1083": {
-  "steps": 13,
+  "steps": 11,
   "parts": {
-   "ground:28b927b9-f784-426e-9940-5203d45563b4": {
-    "step_m": 0.2008,
-    "grade": 0.0418,
-    "lift_g": 0.524
-   },
    "ground:8ea67bb7-3ef2-46f7-9b6a-23f7453e7b25": {
     "step_m": 0.1264,
     "grade": 0.0697,
@@ -707,12 +692,12 @@
   "steps": 3,
   "parts": {
    "ground:44dbb086-8c34-429a-b9e1-f788916ec9f4": {
-    "step_m": 0.1372,
+    "step_m": 0.1344,
     "grade": 0.0,
     "lift_g": 0.0
    },
    "ground:fc8772f1-5d78-4240-b9f6-28cfcc894555": {
-    "step_m": 0.1435,
+    "step_m": 0.1434,
     "grade": 0.0,
     "lift_g": 0.0
    }
@@ -727,9 +712,9 @@
     "lift_g": 0.4707
    },
    "bridge:916de119-89f7-4b97-b59c-6afb06a8b777": {
-    "step_m": 0.0266,
-    "grade": 0.0305,
-    "lift_g": 0.275
+    "step_m": 0.0321,
+    "grade": 0.0309,
+    "lift_g": 0.2868
    },
    "bridge:95258123-cf47-47aa-a29b-cb946c30beea": {
     "step_m": 0.1509,
@@ -772,9 +757,9 @@
   "steps": 13,
   "parts": {
    "bridge:0d9274f4-a0a9-458f-b508-00a55f54c4b5": {
-    "step_m": 0.0611,
+    "step_m": 0.0614,
     "grade": 0.0238,
-    "lift_g": 0.3109
+    "lift_g": 0.311
    },
    "ground:0d9274f4-a0a9-458f-b508-00a55f54c4b5": {
     "step_m": 0.2678,
