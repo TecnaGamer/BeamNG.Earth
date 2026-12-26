@@ -3,6 +3,7 @@ roads, junctions blended, the plans made once per cell, and GradedDem as a drop-
 import math
 import os
 import sys
+import threading
 import types
 import unittest
 import unittest.mock
@@ -456,6 +457,47 @@ class AbutmentTest(unittest.TestCase):
                                    cuts=False)
         self.assertAlmostEqual(split[1].z[-1], whole.z[-1], delta=0.1, msg="the bridge end as if not split")
         self.assertAlmostEqual(split[1].z[0], split[0].z[-1], delta=0.1, msg="the pieces meet at the junction")
+
+    def test_a_side_road_meets_a_street_that_leads_onto_a_bridge(self):
+        # Randolph Street in Chicago (GitHub #1785): the map splits it at a junction 8 m before its bridge. The side roads
+        # there ask for the street's height (_stronger_z), planned again for them without its bridge: smoothed over the
+        # slope beside it, 1.3 m under the street's own plan, and every road of the junction was pulled down to that.
+        spec = roads.Spec(9.0, "paved", False, "secondary")
+        raw = lambda la, lo: np.interp(np.asarray(FRAME.geodetic_to_enu(la, lo, 0.0)[0], np.float64),
+                                       [-100.0, -5.0, 0.0], [54.0, 54.0, 48.0])
+
+        def line(a, b):
+            xs = np.linspace(a, b, int(abs(b - a) / 2) + 1)
+            return np.stack([xs, np.zeros(len(xs))], axis=1)
+
+        def lonlat(xy):
+            la, lo, _ = FRAME.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+            return np.c_[lo, la]
+
+        street, stub = line(-100.0, -8.0), line(-8.0, 0.0)
+        exts = {"street": (None, stub), "stub": (street[::-1], None)}
+
+        class Planner(grading._Planner):
+            def __init__(self, bridge):
+                self.frame, self.elev, self.lock, self.bridge = FRAME, raw, threading.Lock(), bridge
+
+            _strong_part = lambda self, c, last: (lonlat(c[0]), last, True)
+            _extensions = lambda self, parts, fids, with_ids=False: \
+                ([exts[f] for f in fids], [(None, None)] * len(fids)) if with_ids else [exts[f] for f in fids]
+            _landings_of = lambda self, parts: None
+            _strong_args = lambda self, cell, part: {}
+            _abut_ends = lambda self, key, pe, ok=None: (np.abs(pe[:, 0]) < 0.5) & ok & self.bridge
+
+        cands = [(street, 30.0, 1, 0, spec, "street", "street"), (stub, 30.0, 2, 0, spec, "stub", "stub")]
+        asks, key = [(cands[0], True), (cands[1], False)], mapcells.CellKey(14, 1, 1)
+        own = grading.plan_roads(FRAME, [(lonlat(street), spec), (lonlat(stub), spec)], raw,
+                                 abut=[(False, False), (False, True)], ext=[exts["street"], exts["stub"]], cuts=False)
+        want = [own[0].z[-1], own[1].z[0]]
+        self.assertGreater(min(want), 53.5)
+        batch = Planner(True)._stronger_zs(asks, key)
+        self.assertEqual(batch, want, "the height the street itself is planned at")
+        self.assertEqual([Planner(True)._stronger_z(c, last, key) for c, last in asks], batch, "alone as together")
+        self.assertLess(max(Planner(False)._stronger_zs(asks, key)), 53.5, "with no bridge there the slope is the road's")
 
     def test_the_abutment_is_its_roads(self):
         # the approach (abut at its first vertex) ends 9.7 m from the centreline of a road cut 8 m under it
