@@ -782,7 +782,7 @@ class DeckBoundaryTest(unittest.TestCase):
     def test_old_binary_fails_before_selected_read(self):
         with patch.object(fast._ef, "VERSION", 669), \
                 patch.object(fast._ef, "roadsys_reads", side_effect=TypeError("unexpected keyword features")) as read:
-            # (669 is under both floors: deck_tops' roadsys_decks one, SURFACE_KERNEL (697 since the friday merge), is
+            # (669 is under both floors: deck_tops' roadsys_decks one, SURFACE_KERNEL (708 since the road train), is
             # checked first, the roadsys_reads(features=) 670 one after it; either way before any read)
             with self.assertRaisesRegex(fast.NativeMissing, r"roadsys_(decks|reads)\b.* needs .* version (670|%d) "
                                         % roadsys.SURFACE_KERNEL):

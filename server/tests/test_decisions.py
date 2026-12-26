@@ -731,7 +731,7 @@ class SliceRuleKeyTest(unittest.TestCase):
 
     VKEY_RULE2 = "f2527037db973eff93a4785778ba1603"      # (the frozen 1.11.4 doc + slice_rule 2; tq557, pinned once)
 
-    VKEY_LIVE = "REMAKE-ON-THE-ROAD-TRAIN"      # (the same with PLANS_FORMAT 170 and FACTS_FORMAT 46)
+    VKEY_LIVE = "567ec4216593e0fe97d8a26aa66aec4a"      # (the same with PLANS_FORMAT 170 and FACTS_FORMAT 46)
 
     def test_vkey_doc_live_default_env(self):
         """PLAN-v6 8 / 9: in a fresh interpreter with a default player's environment (build_decisions.player_env,

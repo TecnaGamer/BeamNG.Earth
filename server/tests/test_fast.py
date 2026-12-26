@@ -53,18 +53,19 @@ class RequireTest(unittest.TestCase):
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
 
-    def test_startup_wants_704_and_the_species_interface(self):
+    def test_startup_wants_708_and_the_species_interface(self):
         """F2 (Codex on PR #1545): species.rs rode the 702 rebuild (shared with tq334's ledger), and a version number
         alone cannot tell a binary with the species kernels from one without, so the startup guard also names
         SPECIES_ABI: an older or species-less module refuses at start, not at the first conifer lookup. 703 (tq567 /
-        tq557: the decision digests, decisions.SLICE_NATIVE) was the startup minimum of the isolation release, 704 (rail_seg_hits, PR #1718) is it now."""
+        tq557: the decision digests, decisions.SLICE_NATIVE) was the startup minimum of the isolation release, 704 (rail_seg_hits, PR #1718) the next
+        one, 708 (the road train, 2026-12-26) is it now."""
         def ef(**kw):
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 704)
+        self.assertEqual(fast.MIN_VERSION, 708)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=704, SPECIES_ABI=1), True), (ef(VERSION=704), False),
-                           (ef(VERSION=704, SPECIES_ABI=2), False), (ef(VERSION=703, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=708, SPECIES_ABI=1), True), (ef(VERSION=708), False),
+                           (ef(VERSION=708, SPECIES_ABI=2), False), (ef(VERSION=704, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
