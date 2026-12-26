@@ -76,6 +76,14 @@ class Decks(unittest.TestCase):
             with unittest.mock.patch.object(germany, "signature", return_value=absent):
                 self.assertEqual(br.key(_frame_at(47.858, 7.690), box), (br.VERSION, absent), "no border data: keyed apart")
 
+    def test_applies_where_the_key_names_the_edge(self):
+        box = (0.0, 0.0, 100.0, 100.0)
+        for on, lat, lon, want in (("on", 47.85, 7.70, True), ("on", 39.29, -76.61, False), ("off", 47.85, 7.70, False)):
+            with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": on}):
+                self.assertEqual(br.applies(_frame_at(lat, lon), box), want)
+                if not want:
+                    self.assertEqual(br.key(_frame_at(lat, lon), box), ())
+
     def test_key_away_from_germany_asks_no_border_data(self):
         """Baltimore downloads no borders (germany.py): a tile away from germany.BOX keeps its key as before."""
         import germany
@@ -225,6 +233,39 @@ class WholeBridge(unittest.TestCase):
                                  self._map([(_Spec(cls="tertiary", kmh=50.0), self.COUNTRY_ROAD[1])]))
         self.assertTrue(town, "50 km/h at the far end")
 
+    def test_ramp_from_a_bridges_middle(self):
+        """A ramp bridge that leaves another's middle for a 100 km/h road (the automated review, 2026-12-22): each its
+        own edge, the same whichever of the two a tile holds, and first or second."""
+        ramp = np.array([[450.0, 0.0], [600.0, -40.0], [750.0, -80.0]])
+        out = (_Spec(cls="secondary", kmh=100.0), np.array([[750.0, -80.0], [825.0, -100.0]]))
+        near = _Map([("main", _line(0.0, 900.0)), ("ramp", ramp)], [self.VILLAGE, self.VILLAGE_FAR, out])
+        main = dict(_run(0, 310.0, 590.0, 5.0), fid="main")
+        side = dict(_run(1), edge=ramp + [0.0, 5.0], fid="ramp")
+        with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "on"}):
+            self.assertEqual(br.bridge_towns([main], near), {"main": True})
+            self.assertEqual(br.bridge_towns([side], near), {"ramp": False})
+            self.assertEqual(br.bridge_towns([side, main], near), {"main": True, "ramp": False})
+            self.assertEqual(br.bridge_towns([main, side], near), {"main": True, "ramp": False})
+
+    def test_ramp_without_an_approach(self):
+        """A short piece between the middles of other bridges, or ending with no road near: the edge of the bridge it
+        ends on, through another such piece too (Freiburg, OSM service ramps at 47.991, 7.856)."""
+        ramp = np.array([[450.0, 0.0], [500.0, -15.0], [550.0, -30.0]])
+        spur = np.array([[500.0, -15.0], [540.0, -20.0], [580.0, -25.0]])
+        for far, want in ((self.VILLAGE_FAR, True), (self.COUNTRY_ROAD, False)):
+            near = _Map([("main", _line(0.0, 900.0)), ("ramp", ramp), ("spur", spur)], [self.VILLAGE, far])
+            for f, ln in (("ramp", ramp), ("spur", spur), ("main", _line(0.0, 900.0))):
+                self.assertEqual(br.chain_town([(f, ln)], near), (want, {f}), f)
+
+    def test_ramp_from_a_shared_end(self):
+        """The main bridge mapped as two ways that meet where the ramp leaves: one bridge, from every part of it."""
+        ramp = np.array([[450.0, 0.0], [600.0, -40.0], [750.0, -80.0]])
+        out = (_Spec(cls="secondary", kmh=100.0), np.array([[750.0, -80.0], [825.0, -100.0]]))
+        lines = {"m1": _line(0.0, 450.0), "m2": _line(450.0, 900.0), "ramp": ramp}
+        near = _Map(list(lines.items()), [self.VILLAGE, out])
+        self.assertEqual({f: br.chain_town([(f, ln)], near) for f, ln in lines.items()},
+                         {f: (False, set(lines)) for f in lines})
+
     def test_lane_section_fid(self):
         near = self._map([self.VILLAGE])
         with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "on"}):
@@ -251,7 +292,8 @@ class WholeBridge(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "off"}):
             self.assertEqual([r["deck"] for r in roadmesh.parapet_runs(chunks)], [-1, -1, -1], "off: as before")
         with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "on"}):
-            runs = roadmesh.parapet_runs(chunks)
+            self.assertEqual([r["deck"] for r in roadmesh.parapet_runs(chunks)], [-1, -1, -1], "away from Germany")
+            runs = roadmesh.parapet_runs(chunks, per_bridge=True)
             self.assertEqual([r["fid"] for r in runs], ["b", "b", None])
             self.assertEqual([r["deck"] for r in runs], [-1, -1, -2], "a deck per bridge")
             towns = br.bridge_towns(runs, self._map([self.VILLAGE, self.VILLAGE_FAR]))
