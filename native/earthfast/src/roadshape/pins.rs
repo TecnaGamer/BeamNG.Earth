@@ -406,10 +406,13 @@ fn past_edge(n: &Near, r: &Near) -> f64 {
 /// The most of its share along it (along) that line i has at a point on a raised road that is not on its own.
 fn outside(i: usize, near: &[Near], along: f64) -> f64 {
     let mut out = along;
-    let off = smooth((near[i].d - near[i].half) / HOLD_EDGE_M);
-    if !(off > 0.0) { return out; }
+    let past = smooth((near[i].d - near[i].half) / HOLD_EDGE_M);
     for (k, r) in near.iter().enumerate() {
         if k == i || !(r.up > 0.0) || !(r.along < along) { continue; }
+        // (or its line runs outside that road's surface: a motorway passing a bridge's end 8 m off, widened there to 10 m to a
+        // side by a merge, had its approach 2 m down on its centre line, GitHub #896)
+        let off = past.max(smooth((near[i].d - r.d - r.half) / HOLD_EDGE_M));
+        if !(off > 0.0) { continue; }
         // (its change, not its weight: where that runs out along it, it is still on its own surface)
         let on = off * (4.0 * r.up * r.w).min(1.0) * smooth(r.full / LARGE_M[0]) * smooth((r.half - r.d) / HOLD_EDGE_M);
         out = out.min(along + (r.along - along) * on);
@@ -838,6 +841,15 @@ mod tests {
         // (one line over the other: by their shares, as before)
         let two = field_core(&[[0.0, 0.0]], &[10.0], &[up(0.0, 5.0, 0.1), up(0.0, 2.0, 1.0)], &PRM)[0];
         assert!((two - 2.0).abs() < 0.01, "{two}");
+    }
+
+    #[test]
+    fn a_wide_motorway_past_a_raised_road_has_no_say_on_its_middle() {
+        // (GitHub #896: the approach raised 4.5 m, its share along it 0.1; a motorway 8 m off, counted 9.7 m to a side, stays)
+        let ramp = Pin { flat: vec![1.0; 2], ..pin(vec![[-80.0, 0.0], [80.0, 0.0]], vec![4.5; 2], vec![10.0; 2], vec![1.0; 2], vec![0.1; 2], 6.7) };
+        let road = Pin { flat: vec![0.0; 2], ..pin(vec![[-80.0, 8.5], [80.0, 8.5]], vec![0.0; 2], vec![10.0; 2], vec![0.6; 2], vec![0.9; 2], 9.7) };
+        let at = field_core(&[[0.0, 0.0]], &[10.0], &[ramp, road], &PRM)[0];
+        assert!((at - 4.5).abs() < 0.1, "{at}");
     }
 
     #[test]
