@@ -951,7 +951,9 @@ class SectionFloors(unittest.TestCase):
                   for y in (0.0, 14.0) for x0 in (-60.0, 0.0)]
         for r, c in roadmesh.trim_overlaps(roadmesh.ribbon_pairs(chunks)):
             self.assertAlmostEqual(float(np.min(np.hypot(*(r[0] - r[1]).T))), 14.6, places=6)
-        got = roadmesh.trim_overlaps(roadmesh.ribbon_pairs([{**c, "tunnel": False} for c in chunks]))
+        # (a deck that runs on from another's end is not cut past it either, TRIM_RUN_ON_M: off here, to see the cut)
+        with mock.patch.object(roadmesh, "TRIM_RUN_ON_M", 0.0):
+            got = roadmesh.trim_overlaps(roadmesh.ribbon_pairs([{**c, "tunnel": False} for c in chunks]))
         self.assertLess(min(float(np.min(np.hypot(*(r[0] - r[1]).T))) for r, c in got), 12.0, "the test sees the cut")
 
 
