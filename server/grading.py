@@ -1125,9 +1125,11 @@ def older_than_ground(o, z):
 
 def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, coarse=False, obs=None, decks=None,
                rings=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None, elev_decks=None,
-               benches=False, bench_z=False, ext_abut=None):
+               benches=False, bench_z=False):
     """plan_road for many (lonlat, spec) parts with one elev call (its cost is per call); abut: per part (start, end)
-    flags, the ends leading onto a bridge (fill_abutment); ext: per part (before, after), the lines (k, 2) in the frame
+    flags, the ends leading onto a bridge (fill_abutment), and after them, where known, whether the lines it goes on in
+    before and after end where one leads onto a bridge, in any cell (_ext_abut; without them: looked for among the parts'
+    own ends in abut); ext: per part (before, after), the lines (k, 2) in the frame
     from its start / end outward along the part the road goes on in (Grader._extensions), or None: their ground is in
     the part's profile smoothing; pins: per part (start, end) heights its ends are held at, or None (Grader._pins: a
     road ending on a more smoothed one meets it at its height); obs(xy (m, 2), spec) -> measured heights (m,) of a
@@ -1145,9 +1147,8 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
     road's); benches: the elevation shows the real roads (lidar, not the coarse global model): the country roads' cross
     slopes are read off it (BNE_RURAL_BANK, bench_lean; False: RURAL_CURVE_SHARE of the design rule's lean stands in);
     bench_z: the paved roads' heights are read on the real carriageway in it (ROAD_BENCH_ON, _bench_read), "plans": and
-    the main roads' cross slopes (ROAD_LEAN; not needed for a pin's height). ext_abut: per part (before, after), does its
-    extension end where a road leads onto a bridge (None: looked for among the parts' own ends in abut). Pure given
-    elev, obs and bank_through."""
+    the main roads' cross slopes (ROAD_LEAN; not needed for a pin's height). Pure given elev, obs and
+    bank_through."""
     if not parts:
         return []
     ll = np.concatenate([lonlat for lonlat, _ in parts])
@@ -1186,8 +1187,10 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
                 if arc[-1] > reach + 1e-8:
                     out = np.vstack([np.asarray(out)[arc < reach], _point_along(out, reach)])
                     onto.append(False)
-                elif ext_abut is not None:
-                    onto.append(bool(ext_abut[j][end]))
+                elif abut is not None and ABUT_FILL_ON and len(abut[j]) > 2:
+                    # (_ext_abut's flags alone: with the parts of this call looked at too, a part planned in a batch
+                    # could differ from the same part planned by itself)
+                    onto.append(bool(abut[j][2 + end]))
                 else:                   # (does it end where another part leads onto a bridge?)
                     onto.append(bool(len(onto_xy)) and
                                 float(dnp.hypot(*(onto_xy - np.asarray(out, np.float64)[-1]).T).min()) <= CHAIN_JOIN_M)
@@ -1295,6 +1298,11 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
                 zx, nb = zx[nb:], 0
             if ab[1] and na:
                 zx, na = zx[:len(zx) - na], 0
+            # A short road between two bridges first, both its ends at once: the grade fill_abutment reads behind one end
+            # held the other's embankment, and a level road was laid 5 m over its ground (Chestnut Street over CT 72 in
+            # New Britain, 41.66627 N 72.77352 W). Filled here, that grade reads right below.
+            if (ab[0] or (nb and onto[0])) and (ab[1] or (na and onto[1])):
+                zx = fill_between(zx, step)
             # Filled with the road it goes on in past its other end: a part split at a junction by the bridge alone had
             # too few samples for the grade, and its end stayed at the slope's foot, 6 m under the road (Kurna - Tuhala
             # over Tallinna ringtee, 59.3364 N 24.8239 E, GitHub #684). An extension running onto a bridge's end (the
@@ -3429,6 +3437,8 @@ class _Planner:
                     else:
                         ext = self._extensions(parts, ids)
                     pins = self._pins(parts, ids, ext, key)
+                    if abut is not None:
+                        abut = self._ext_abut(key, abut, ext)
                 except Exception as e:      # each part smoothed alone rather than no grading
                     _caught(e)
                     log.debug("grading: road chains of %s: %s: %s", key, type(e).__name__, e)
@@ -3922,16 +3932,32 @@ class _Planner:
                 # (_landings_in: its end at its 0.1 m key), so each pin is the same planned alone (_stronger_z) or in
                 # any batch, also after _strong_memo or the road stages were evicted: the least of the copies read was
                 # taken, and Castlegar's 0a58d21e differed by 5e-6 m between batch and alone, M5 round 7)
-                ab, eab = self._strong_abut(cell, parts, ext)
-                plans = plan_roads(self.frame, parts, self.elev, ab, ext, cuts=False,
+                plans = plan_roads(self.frame, parts, self.elev, self._strong_abut(cell, parts, ext), ext, cuts=False,
                                    landings=self._landings_of(parts), part_ids=[asks[n][0][6] for n, _p in jobs],
-                                   ext_ids=eids, ext_abut=eab,
+                                   ext_ids=eids,
                                    **self._strong_args(cell, parts[0][0]))
                 for (n, (part, last, whole)), p in zip(jobs, plans):
                     self._strong_keep(asks[n][0], keys[n], p, last, whole)
             except Exception as e:      # one at a time, each its own failure (_stronger_z)
                 _caught(e)
                 log.debug("grading: pin heights at once: %s: %s", type(e).__name__, e)
+
+    def _strong_abut(self, cell, parts, ext):
+        """plan_roads' abut (n, 4) for _stronger_z plans of the lon/lat parts, as those roads' own plans read it
+        (_make_cell_roads): which of their own ends and of their extensions' lead onto a bridge, in any cell (_ext_abut).
+        A road held at the end of a street whose map line starts down a bridge's embankment was held at the street's
+        height without its fill, 2 m under it (New Britain, 41.66628 N 72.77353 W), and at a junction 7 m from a bridge
+        1.3 m under the street's own plan, every road there pulled down to it (Randolph Street in Chicago, GitHub #1785).
+        Each answer is the part's alone, whatever it is planned with. cell: _strong_args' (none: the parts' own, the one
+        of the first's middle: one context's parts have one, _strong_ctx)."""
+        if not ABUT_FILL_ON:
+            return None
+        mid = np.asarray(parts[0][0], np.float64)[len(parts[0][0]) // 2]
+        key = cell if hasattr(cell, "bounds") else mapcells.cell_of(float(mid[1]), float(mid[0]))
+        pe = np.array([[r[0], r[-1]] for r, _sp in parts], np.float64).reshape(-1, 2)
+        e, n, _ = self.frame.geodetic_to_enu(pe[:, 1], pe[:, 0], 0.0)
+        abut = self._abut_ends(key, np.stack([np.asarray(e), np.asarray(n)], axis=1)).reshape(-1, 2)
+        return self._ext_abut(key, abut, ext)
 
     def _strong_args(self, cell, part):
         """plan_roads' coarse / obs / decks for a _stronger_z plan of lon/lat part: the cell being planned's, as its own
@@ -3941,24 +3967,6 @@ class _Planner:
                     "decks": self._decks_near(cell), "bench_z": ROAD_BENCH_ON and not self._coarse(cell)}
         return {"coarse": COARSE_EASE_ON and self._coarse_ll(part), "obs": self._obs(None, part),
                 "decks": self._decks_ll(part), "bench_z": ROAD_BENCH_ON and not self._coarse_ll(part)}
-
-    def _strong_abut(self, cell, parts, ext):
-        """plan_roads' abut and ext_abut for _stronger_z plans of parts, for the plans of cell: which of their own ends
-        and of their extensions' lead onto a bridge, as the cell's own plans know it (_make_cell_roads). Each answer is
-        the part's alone, whatever it is planned with. (Without them the street of the pin was smoothed over the slope
-        beside the bridge: 1.3 m under the street's own plan at a junction 7 m from the bridge, and every road there
-        pulled down to it, Randolph Street in Chicago, GitHub #1785.) (None, None) without a cell's bounds."""
-        if not ABUT_FILL_ON or not hasattr(cell, "bounds"):
-            return None, None
-        ll = np.array([[r[0][:2], r[-1][:2]] for r, _sp in parts], np.float64).reshape(-1, 2)
-        e, n, _ = self.frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
-        pe = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
-        far = [None if x is None or len(x) < 2 else np.asarray(x, np.float64)[-1, :2]
-               for both in (ext if ext is not None else [(None, None)] * len(parts)) for x in both]
-        has = np.array([x is not None for x in far], bool)
-        pts = np.concatenate([pe, np.array([x if x is not None else (0.0, 0.0) for x in far], np.float64)])
-        on = self._abut_ends(cell, pts, np.r_[np.ones(len(pe), bool), has]).reshape(2, -1, 2)
-        return on[0], on[1]
 
     def _strong_ctx(self, part):
         """_strong_args' context of a part without a cell: its coarse elevation (and so its measured heights, _obs) and
@@ -4023,9 +4031,9 @@ class _Planner:
             # (the profile alone: its cutting's walls cost most of a plan and no height, 2026-10-25)
             ext, eids = self._extensions([(part, cand[4])], [cand[5]], with_ids=True) if FAST_GAP else \
                 (self._extensions([(part, cand[4])], [cand[5]]), None)
-            ab, eab = self._strong_abut(cell, [(part, cand[4])], ext)
-            p = plan_roads(self.frame, [(part, cand[4])], self.elev, ab, ext, cuts=False,
-                           landings=self._landings_of([(part, cand[4])]), part_ids=[cand[6]], ext_ids=eids, ext_abut=eab,
+            p = plan_roads(self.frame, [(part, cand[4])], self.elev,
+                           self._strong_abut(cell, [(part, cand[4])], ext), ext, cuts=False,
+                           landings=self._landings_of([(part, cand[4])]), part_ids=[cand[6]], ext_ids=eids,
                            **self._strong_args(cell, part))[0]
             self._strong_keep(cand, k, p, last, whole)
         except Exception as e:      # not held rather than no grading
@@ -5703,6 +5711,19 @@ class _Planner:
             d = dnp.hypot(pe[js, None, 0] - ends[None, :, 0], pe[js, None, 1] - ends[None, :, 1])
             touch[js] = (d <= APPROACH_TOUCH_M).any(axis=1)
         return touch
+
+    def _ext_abut(self, key, abut, ext):
+        """abut (n, 2) of cell key's parts with their extensions' (_extensions) outer ends beside it, (n, 4): does the
+        line before a part, after it end where a bridge begins? A bridge's end past the cell's border is no end of a
+        part of this cell, and its embankment was read there as the road's own grade."""
+        out = np.zeros((len(abut), 4), bool)
+        out[:, :2] = abut
+        at = [(j, k) for j, pair in enumerate(ext) for k, line in enumerate(pair) if line is not None and len(line) >= 2]
+        if at:
+            on = self._abut_ends(key, np.array([np.asarray(ext[j][k], np.float64)[-1, :2] for j, k in at]))
+            for (j, k), v in zip(at, on.tolist()):
+                out[j, 2 + k] = v
+        return out
 
     def _end_raised(self, xy):
         """m the abutment at bridge end xy is raised by its approach ramps (_lift_approaches: the most any road leading
@@ -10493,8 +10514,7 @@ def _bank_filled(z, at_end, step, past):
     """The profile z with the samples of the slope a bridge ends on at its top's height (roadsys banks.rs: past the
     end the ground climbs 2 to 10 m, steeper than a road can), or z itself."""
     import fast
-    if not hasattr(fast._ef, "bank_top"):
-        return z
+    fast.require(708, "bank_top")
     p = z[::-1] if at_end else z
     if past is not None:
         p = np.concatenate([p, past])
@@ -10523,6 +10543,17 @@ def _grade_filled(z, at_end, step):
     q = p.copy()
     q[:n] = np.minimum(np.maximum(p[:n], e), p[:n] + ABUT_MAX_M)
     return q[::-1] if at_end else q
+
+
+def fill_between(z, step):
+    """The raw profile z (a sample every step m) of a road between two bridges with both ends filled as fill_abutment
+    fills one, by the grade of the ground between their embankments; z itself where the road is too long or too short
+    for that. The Rust kernel (abutfill.rs). Pure."""
+    import fast
+    fast.require(708, "abut_between")
+    got = fast._ef.abut_between(np.ascontiguousarray(z, np.float64), float(step),
+                                (ABUT_NEAR_M, ABUT_FAR_M, ABUT_STEEP, ABUT_MIN_M, ABUT_MAX_M))
+    return z if got is None else got
 
 
 def _limit_at(limits, pt):

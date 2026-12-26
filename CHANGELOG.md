@@ -175,6 +175,11 @@ What changed in each release of BeamNG.Earth, newest first.
 - Bridges: where slip roads join beside a motorway and run on as one wider bridge, the road should no longer have a step across it at the joint (found in a game on the Mitchell Freeway in Perth, a 1.1 m wall with standard roads, GitHub #514). Places you visited before are planned again once. Checked on generated tiles, the correction not yet seen in a game.
 - Bridges: a bridge deck that carries on from another at a joint should keep its full width there, instead of having a piece up to several metres wide missing from its edge just after the joint (found in Perth; motorway bridges in Cincinnati and Pittsburgh had it too). Checked on generated tiles, not yet seen in a game.
 
+## Unreleased
+
+### Fixed
+- Bridges: a short road between two bridges should now stay level where the ground is level, instead of climbing several metres to one bridge and dropping steeply behind it, and a street joining it there should meet it at the same height (found in a game on Chestnut Street in New Britain, Connecticut, where the car got stuck). Places you visited before are planned again once. Checked on generated tiles, not yet in the game.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
