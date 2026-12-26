@@ -953,7 +953,9 @@ ROADSYS_STRUCTURES_VERSION = 2
 # 26 (the bridge batch, 2026-12-22): the ground under a deck running along its own approach at one height keeps the
 # approach's pavement (native/roadsys ceil.rs allow, SAME_LEVEL_M); a bridge deck's outer shoulder drawn in where it
 # hangs low over the lanes of a road running along beside it (native/roadsys gorecut.rs, GitHub #1785).
-ROADSYS_SURFACE_VERSION = 26
+# 27: dry tunnel bores side by side in one tube at one floor (roads.TunnelProfiles._level_bores; GitHub #1535).
+# 32: the road train, 2026-12-26: 26 and 27 together, with the lane branches (28-31 are PR #1779's).
+ROADSYS_SURFACE_VERSION = 32
 # BNE_ROADSHAPE 14 (profile with the v3 surface: 12 / 13), BNE_ROADSURF_V3=surface 9 (the bridge batch, 2026-12-22): a
 # fork's branch side from a lane's width of separation (native/roadsys geom.rs branch_side; GitHub #1753).
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on

@@ -34,11 +34,12 @@ from test_tq427_ttl_specs import mem_specs, spec_stores  # noqa: E402
 OSM = "osmB"
 # The clean decode's content digest (content_digest) and its stored road specs (facts.json, sha256) as df7950ce3
 # makes them: the fix changes no clean byte. (#1605 added the roads' joined attr.osm_bridge column, '' in this fixture;
-# every other array byte-identical: without it the digest is df7950ce3's 8b5ce3c4...)
-GOLDEN_CD = "387dbe86a0ac470a74a447af79ca8249b69b0ce2ff6727efc2b92f9bce3f4ad9"
+# every other array byte-identical: without it the digest is df7950ce3's 8b5ce3c4... gradesep.VERSION 4 is in the cell's versions: with 3 the digest is
+# 2f91c07d..., every array byte-identical)
+GOLDEN_CD = "9cc5f30b41133e230ac37081f3750b5b763c9af0cdb74d7eedabc14512df3d14"
 # (#1767: with a module that follows long roads past the read's cap (pmt_unplaced) the versions name it, "follow": 1;
 # every array is byte-identical, and without that entry the digest is GOLDEN_CD)
-GOLDEN_CD_FOLLOW = "da6efe5d1cdf56d975949a7b06d55e1c7d3436dd322b8bc74d1a7e4f748eae7c"
+GOLDEN_CD_FOLLOW = "REMAKE-ON-THE-ROAD-TRAIN: gradesep.VERSION 4 with follow 1 (made with a rebuilt module)"
 GOLDEN_SPECS = "dcf209a73411393e260e04f6839b14c7dcff6b5765fd82ad480abf73348de3e8"
 
 

@@ -503,7 +503,7 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   unsignalised junctions); **Bumpy road surfaces**; **Rough dirt roads**; **Banked country roads**
   (country roads take the sideways tilt of the real road, read from lidar elevation); **Tyre polish, crack networks and
   manholes**; **Road steepness limit**; **Rougher land off the roads**; **Rock
-  faces in deep road cuts**; **Ground over shallow tunnels**; **More undersea tunnels**; **Traffic through tunnels**;
+  faces in deep road cuts**; **Ground over shallow tunnels**; **Traffic through tunnels**;
   **Solid railway rails**; **Overhead railway wires**; **Grouped level crossings**; **Railway tunnels**; **Rounded
   railway curves**; **Closed 3D models**; **Detailed Canadian lidar** (Generated ground left this page: it is the
   default now, the Graphics page's **Ground**);

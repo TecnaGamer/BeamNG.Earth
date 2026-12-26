@@ -599,14 +599,13 @@ class PortalMoved(Base):
             lay = mk_lay()
             st = lay.__dict__
             st["_lidar_rule"] = True
-            real_gp = roads.ground_parts
 
-            def gp(f, j, *a, **k):
-                if j == 1:
+            def gp(f, j, want, *a, **k):        # (the index reads the roads as mapped)
+                if (j, want) == (1, "ground"):
                     revisit.fault(lidar=True)
                     return []
-                return real_gp(f, j, *a, **k)
-            with mock.patch.object(roads, "ground_parts", gp):
+                return pbl(f, j, want, *a, **k)
+            with mock.patch.object(roads, "_parts_by_level", gp):
                 with revisit.scope() as b1:
                     idx = roads._portal_roads(lay)
             self.assertGreater(b1.lidar, 0)
