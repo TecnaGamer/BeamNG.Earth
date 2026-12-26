@@ -50,6 +50,7 @@ mod osmrows;
 mod textcol;
 mod osmjoin;
 mod lanesjoin;
+mod worldprops;
 mod domes;
 mod roofphoto;
 mod gravity;
@@ -7838,6 +7839,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 516: v2 P3a (roadshape::profile: the stretches from anchor to anchor through a chain's decks and their joint
     // height solve, shadow only, BNE_ROADSHAPE=profile)
     // 521: v2 P3b (roadshape::pins::profile_pin_field: the joint profile's approach ground into the graded ground)
+    worldprops::register(m)?;
     bldmesh::register(m)?;
     powerplants::register(m)?;
     // 519: the full Rust port's r2a19 (bldmesh: buildings.Mesh as BldMesh, the box-frame roofs, lids, cornices, boxes,
