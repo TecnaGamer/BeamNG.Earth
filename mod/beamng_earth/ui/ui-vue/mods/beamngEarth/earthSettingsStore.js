@@ -209,8 +209,6 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expTunnelLids", type: "bool", default: false, name: "settings.item.expTunnelLids.name", desc: "settings.item.expTunnelLids.desc",
         note: RESTART_NOTE },
-      { id: "expSubseaTunnels", type: "bool", default: false, name: "settings.item.expSubseaTunnels.name", desc: "settings.item.expSubseaTunnels.desc",
-        note: RESTART_NOTE },
       { id: "expAiTunnels", type: "bool", default: false, name: "settings.item.expAiTunnels.name", desc: "settings.item.expAiTunnels.desc",
         note: RESTART_NOTE },
       { id: "expRailCollide", type: "bool", default: false, name: "settings.item.expRailCollide.name", desc: "settings.item.expRailCollide.desc",

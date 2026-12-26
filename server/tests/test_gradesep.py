@@ -221,6 +221,20 @@ class UnderpassTest(unittest.TestCase):
                    lambda e, n: np.zeros_like(e))
         self.assertEqual(roads.level_ranges(f, 0), [])
 
+    def test_a_roundabout_inside_a_hill_stays_a_tunnel(self):
+        # Tromsø's upper roundabout: a ring of tunnel pieces, 72 m round, with no road going on from it on the ground (its
+        # arms end 2 m off it in the map) and a road over it on the hill's top. No portal: no underpass, whatever the
+        # hill's height over it. The same two pieces between two roads on the ground: an underpass, as before
+        ring = [[(-18.0, 6.0), (18.0, 6.0)], [(18.0, 6.0), (18.0, 4.0), (-18.0, 4.0), (-18.0, 6.0)]]
+        flags = [(1, "is_tunnel"), (2, "is_tunnel")]
+        flat = lambda e, n: np.zeros_like(e)       # noqa: E731
+        over = [(0.0, -200.0), (0.0, 200.0)]
+        f = hooked(features([over] + ring, ["residential", "primary", "primary"], flags=flags), flat)
+        self.assertEqual([[k for _, _, k in roads.level_ranges(f, i)] for i in range(3)], [[], ["tunnel"], ["tunnel"]])
+        f = hooked(features([over] + ring + [[(-200.0, 6.0), (-18.0, 6.0)], [(18.0, 6.0), (200.0, 6.0)]],
+                            ["residential"] + ["primary"] * 4, flags=flags), flat)
+        self.assertEqual([[k for _, _, k in roads.level_ranges(f, i)] for i in range(3)], [["bridge"], [], []])
+
     def test_a_short_tunnel_through_a_hill_stays_a_tunnel(self):
         # 20 m of ground over the road crossing it above the portals' approaches
         _, n0, _ = FRAME.geodetic_to_enu(np.array([LAT]), np.array([LON]), 0.0)
@@ -267,6 +281,57 @@ class JoinedTest(unittest.TestCase):
         self.assertEqual(len(b), 1)
         self.assertAlmostEqual(b[0][0], 0.0)
         self.assertGreater(b[0][1] * 197.0, 3.0)
+
+
+class RailsOverPortalsTest(unittest.TestCase):
+    """A railway over a road's tunnel at its portal gets a bridge over the open cut before it (Baltimore's Harbor Tunnel:
+    four tracks at 18 to 28 degrees over the mouths, down in the motorway's lanes)."""
+
+    def rail(self, x, slope=1.0, tunnel=(0.0, 0.45), cls="standard_gauge"):
+        """The track's ranges in m along the road's axis: a track over a 1000 m road (e -500..500) at e = x."""
+        f = features([[(-500.0, 0.0), (500.0, 0.0)], [(x - 100.0, -100.0 * slope), (x + 100.0, 100.0 * slope)]],
+                     ["motorway", cls], subtypes=["road", "rail"], flags=[(0, "is_tunnel", *tunnel)])
+        hooked(f, lambda e, n: np.zeros(np.shape(e)))
+        self.assertEqual([r[2] for r in roads.level_ranges(f, 0)], ["tunnel"])
+        return [(round(x - 100 + 200 * a), round(x - 100 + 200 * b), k) for a, b, k in roads.level_ranges(f, 1)]
+
+    def test_only_at_a_portal(self):
+        # (the portal at e = -50)
+        self.assertEqual(self.rail(-120.0), [], "far inside the tunnel")
+        self.assertEqual(self.rail(20.0), [], "past the portal: as the map has it")
+        (a, b, kind), = self.rail(-55.0)
+        self.assertEqual(kind, "bridge")
+        half = (roads.STYLE["motorway"][0] / 2 + gradesep.CLEAR_M + gradesep.RAIL_HALF_M * 0.5 ** 0.5) / 0.5 ** 0.5
+        self.assertAlmostEqual((b - a) / 2, half * 0.5 ** 0.5, delta=2.0)
+        self.assertAlmostEqual((a + b) / 2, -55.0, delta=1.5)
+
+    def test_a_flat_crossing_reaches_further(self):
+        self.assertEqual(self.rail(-75.0), [])
+        self.assertEqual([r[2] for r in self.rail(-75.0, slope=0.35)], ["bridge"])
+
+    def test_a_track_bending_along_the_lanes_is_carried_past_them(self):
+        f = features([[(-500.0, 0.0), (500.0, 0.0)], [(-160.0, -100.0), (-60.0, 0.0), (-20.0, 5.0), (40.0, 100.0)]],
+                     ["motorway", "standard_gauge"], subtypes=["road", "rail"], flags=[(0, "is_tunnel", 0.0, 0.45)])
+        hooked(f, lambda e, n: np.zeros(np.shape(e)))
+        (a, b, kind), = roads.level_ranges(f, 1)
+        self.assertEqual(kind, "bridge")
+        self.assertGreater(b * roads._feature_length_m(f, 1), 100 * 2 ** 0.5 + 40.3)    # (past the bend at e = -20)
+
+    def test_a_tunnel_mapped_twice_still_has_its_portal(self):
+        road = [(-500.0, 0.0), (500.0, 0.0)]
+        f = features([road, [(-55.0, -100.0), (-55.0, 100.0)], road], ["motorway", "standard_gauge", "motorway"],
+                     subtypes=["road", "rail", "road"], flags=[(0, "is_tunnel", 0.0, 0.45), (2, "is_tunnel", 0.0, 0.45)])
+        hooked(f, lambda e, n: np.zeros(np.shape(e)))
+        self.assertEqual([k for _a, _b, k in roads.level_ranges(f, 1)], ["bridge"])
+
+    def test_no_portal_where_the_tunnel_ends_with_the_line(self):
+        # (the tunnel goes on in the next segment: another line's tunnel begins there)
+        lines = [[(-500.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (500.0, 0.0)], [(-5.0, -100.0), (-5.0, 100.0)]]
+        for second, want in (("is_tunnel", []), (None, ["bridge"])):
+            f = features(lines, ["motorway", "motorway", "standard_gauge"], subtypes=["road", "road", "rail"],
+                         flags=[(0, "is_tunnel", 0.0, 1.0)] + ([(1, second, 0.0, 1.0)] if second else []))
+            hooked(f, lambda e, n: np.zeros(np.shape(e)))
+            self.assertEqual([r[2] for r in roads.level_ranges(f, 2)], want)
 
 
 class NeighboursMd:

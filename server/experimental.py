@@ -75,7 +75,6 @@ FEATURES = (
     ("expRoadFollow", {"BNE_ROAD_FOLLOW": "on"}, None),                   # grading.FOLLOW_ON
     ("expCliffWalls", {"BNE_CLIFF_WALLS": "on"}, None),                   # roads.CLIFF_WALLS_ON
     ("expTunnelLids", {"BNE_TUNNEL_LIDS": "on"}, None),                   # tunnellids.ON
-    ("expSubseaTunnels", {"BNE_SUBSEA_RELAX": "on"}, None),               # subsea.RELAX
     ("expAiTunnels", {"BNE_AI_TUNNELS": "on"}, None),                     # navgraph.AI_TUNNELS
     ("expRailCollide", {"BNE_RAIL_COLLIDE": "on"}, None),                 # railways.RAIL_COLLIDE
     ("expCatenary", {"BNE_CATENARY": "1"}, None),                         # catenary.ENABLED
@@ -292,7 +291,7 @@ def env_rules():
         "BNE_BUMPS": _number, "BNE_DIRT_BUMP": _number, "BNE_DIRT_BANK": _number,
         "BNE_WEAR_STRIPS": _is("on", how="strip"),
         "BNE_GRADE_GUARD": _ON, "BNE_TERRAIN_BUMPS": _ON, "BNE_ROAD_FOLLOW": _ON, "BNE_CLIFF_WALLS": _ON,
-        "BNE_TUNNEL_LIDS": _YES3L, "BNE_SUBSEA_RELAX": _YES4S, "BNE_AI_TUNNELS": _ON, "BNE_RAIL_COLLIDE": _ON,
+        "BNE_TUNNEL_LIDS": _YES3L, "BNE_AI_TUNNELS": _ON, "BNE_RAIL_COLLIDE": _ON,
         "BNE_CATENARY": _NOTOFF, "BNE_RAIL_XING": _NOTOFF, "BNE_RAIL_TUNNELS": _NOTOFF,
         "BNE_RAIL_CURVES": _is("on", "1", "true"),                              # roadsmooth.RAIL_ON (no folding)
         "BNE_WATERTIGHT": _YES3L,

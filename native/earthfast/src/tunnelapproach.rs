@@ -12,7 +12,7 @@
 //! Pure: comparisons, IEEE products, sums and sqrt only; every choice by a fixed order (distance in mm, the straighter
 //! line, the lower index).
 
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadwriteArray1};
 use pyo3::prelude::*;
 
 const MIN_RUN_M: f64 = 0.5;         // m of a line left the walk's way for the walk to take it
@@ -250,18 +250,22 @@ pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, 
 /// astarts m + 1 offsets). A plan's vertex within join_m of an approach's line, the plan running within cos_par of it
 /// there, takes the approach's height at its nearest point: wholly within join_m / 2 of the line and up to blend_m
 /// short of the approach's outer end, eased back to the plan's own height over the last blend_m (where the solve was
-/// already drawn to the road's own surface: profile_bounds' w_end). A plan that lies on the approach somewhere (a
+/// already drawn to the road's own surface: profile_bounds' w_end; an approach shorter than short_m, the open cut
+/// between two tunnels, only over its last quarter: the road's own height there is the lids'). A plan that lies on the approach somewhere (a
 /// vertex within join_m / 2 of it) and draws away from it (a slip road, the other branch of a fork at the portal) is
 /// lowered beside it too: by the approach's cut at the nearest point, less and less out to wide_m from its line
 /// (a branch climbed out of the cut within join_m of the line: a 0.85 m ledge 2 m out of the Burnley Tunnel's
 /// west mouth). A vertex up to INSIDE_M inside the tube takes the floor's own line out of the portal. Of several
-/// approaches the one that holds the vertex most (then the first). pxy / pz / pstarts: the plans likewise. Returns
+/// approaches the one that holds the vertex most (then the first). room: per approach the metres from its line its
+/// carriageway and a gap take (0: none, out to wide_m), and per plan half its carriageway: beside such an approach a plan
+/// is lowered no further out than where the two have room beside each other. pxy / pz / pstarts: the plans likewise. Returns
 /// the new heights, per plan whether it moved, and per vertex how near the mouth it lies on an approach's own line
 /// (1 .. 0 over MOUTH_FULL_M .. MOUTH_END_M: the grading widens the plan's core there to the tunnel's floor).
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], az: &[f64], ad: &[f64],
-                      astarts: &[usize], join_m: f64, cos_par: f64, blend_m: f64, wide_m: f64)
+                      astarts: &[usize], join_m: f64, cos_par: f64, blend_m: f64, wide_m: f64, room: Option<(&[f64], &[f64])>,
+                      short_m: f64)
                       -> (Vec<f64>, Vec<bool>, Vec<f64>) {
     let np_ = pz.len();
     let nplan = pstarts.len().saturating_sub(1);
@@ -326,17 +330,22 @@ pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], a
             v[0].is_finite() && v[1].is_finite() && tl > 0.0 && at(ap, v, tx, ty, tl, half).is_some()
         })).collect();
         if !on.iter().any(|&b| b) { continue; }
+        // (beside an approach with a room of its own: only where the two carriageways have none beside each other)
+        let wides: Vec<f64> = (0..na).map(|a| match room {
+            Some((own, plan)) if own[a] > 0.0 => (own[a] + plan[q]).clamp(join_m, wide),
+            _ => wide,
+        }).collect();
         for j in i0..i1 {
             let v = [pxy[2 * j], pxy[2 * j + 1]];
             if !v[0].is_finite() || !v[1].is_finite() || !pz[j].is_finite() { continue; }
             let (tx, ty, tl) = dir(j);
             if !(tl > 0.0) { continue; }
             let mut best: Option<(f64, f64, f64)> = None;   // (how much it holds the vertex, its height by it, mouth)
-            for (ap, &mine) in aps.iter().zip(&on) {
+            for ((ap, &mine), &wide) in aps.iter().zip(&on).zip(&wides) {
                 if !mine { continue; }
                 let Some((d, za, cut, arc)) = at(ap, v, tx, ty, tl, wide) else { continue };
                 let total = *ap.arc.last().unwrap();
-                let bl = blend_m.min(total).max(1e-9);
+                let bl = blend_m.min(if total < short_m { 0.25 * total } else { total }).max(1e-9);
                 let wa = 1.0 - smooth((arc - (total - bl)) / bl);
                 let wl = 1.0 - smooth((d - half) / half);                       // (on the line: its height)
                 let ww = 1.0 - smooth((d - half) / (wide - half).max(1e-9));    // (beside it: its cut)
@@ -442,6 +451,66 @@ pub fn tunnel_approach_lines<'py>(py: Python<'py>, portals: PyReadonlyArray1<'py
     (flat.into_pyarray(py), offs.into_pyarray(py))
 }
 
+/// The line that goes on from a tunnel's end p along way (its way out, a unit vector): the one with an end within reach m
+/// of p that leads away along it (cos at least; over its first reach m), the nearest: (line, 0 its first point or 1 its
+/// last). None: none does. Pure.
+pub fn deck_ahead(p: [f64; 2], way: [f64; 2], lines: &[Vec<[f64; 2]>], reach: f64, cos: f64) -> Option<(usize, usize)> {
+    let dist = |a: [f64; 2], b: [f64; 2]| ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])).sqrt();
+    let mut best: Option<(f64, usize, usize)> = None;
+    for (i, l) in lines.iter().enumerate().filter(|(_, l)| l.len() >= 2) {
+        for e in 0..2 {
+            let at = |k: usize| if e == 0 { l[k] } else { l[l.len() - 1 - k] };
+            let far = |k: usize| dist(at(k), at(0));
+            let k = (1..l.len()).find(|&k| far(k) >= reach).unwrap_or(l.len() - 1);
+            let (off, run) = (dist(at(0), p), far(k));
+            let along = (at(k)[0] - at(0)[0]) * way[0] + (at(k)[1] - at(0)[1]) * way[1];
+            if off <= reach && run > 0.0 && along >= cos * run && best.is_none_or(|b| off < b.0) {
+                best = Some((off, i, e));
+            }
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
+/// The ground g along a tunnel (arc s) with the brow before a portal onto a bridge up at the bridge's road z: end 0 the
+/// first point, 1 the last; from there in, up to reach m, to the first point where the ground is as high as z. The hill
+/// ends short of the bridge there, and a floor held under that brow came out metres under the bridge. Pure.
+pub fn brow_up(s: &[f64], g: &mut [f64], end: usize, z: f64, reach: f64) {
+    let n = g.len();
+    let at = |k: usize| if end == 0 { k } else { n - 1 - k };
+    for k in 0..n {
+        let i = at(k);
+        if (s[i] - s[at(0)]).abs() > reach || k > 0 && g[i] >= z {
+            break;
+        }
+        g[i] = z;
+    }
+}
+
+/// brow_up for Python: g in place.
+#[pyfunction]
+pub fn tunnel_brow_up(s: PyReadonlyArray1<'_, f64>, mut g: PyReadwriteArray1<'_, f64>, end: usize, z: f64, reach: f64) -> PyResult<()> {
+    let (s, g) = (s.as_slice()?, g.as_slice_mut()?);
+    if s.len() != g.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_brow_up: arrays do not fit"));
+    }
+    brow_up(s, g, end, z, reach);
+    Ok(())
+}
+
+/// deck_ahead for Python: xy flat, line i its points offs[i]..offs[i + 1]; (-1, 0) for none.
+#[pyfunction]
+pub fn tunnel_deck_ahead(p: [f64; 2], way: [f64; 2], xy: PyReadonlyArray1<'_, f64>, offs: PyReadonlyArray1<'_, i64>,
+                         reach: f64, cos: f64) -> PyResult<(i64, i64)> {
+    let (xy, offs) = (xy.as_slice()?, offs.as_slice()?);
+    if offs.windows(2).any(|w| w[0] < 0 || w[1] < w[0]) || offs.last().is_some_and(|&n| n as usize * 2 != xy.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_deck_ahead: arrays do not fit"));
+    }
+    let lines: Vec<Vec<[f64; 2]>> = offs.windows(2)
+        .map(|w| (w[0] as usize..w[1] as usize).map(|k| [xy[2 * k], xy[2 * k + 1]]).collect()).collect();
+    Ok(deck_ahead(p, way, &lines, reach, cos).map_or((-1, 0), |(i, e)| (i as i64, e as i64)))
+}
+
 /// profile_bounds for Python: (target, weight, lower, upper, old); a ValueError on arrays that do not fit.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
@@ -460,17 +529,66 @@ pub fn tunnel_profile_bounds<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>
 
 /// approach_apply for Python: (the plans' new heights, per plan whether it moved, per vertex how near a mouth).
 #[pyfunction]
+#[pyo3(signature = (pxy, pz, pstarts, axy, az, ad, astarts, join_m, cos_par, blend_m, wide_m, room=None, short_m=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_approach_apply<'py>(py: Python<'py>, pxy: PyReadonlyArray1<'py, f64>, pz: PyReadonlyArray1<'py, f64>,
                                   pstarts: PyReadonlyArray1<'py, i64>, axy: PyReadonlyArray1<'py, f64>,
                                   az: PyReadonlyArray1<'py, f64>, ad: PyReadonlyArray1<'py, f64>,
                                   astarts: PyReadonlyArray1<'py, i64>, join_m: f64, cos_par: f64, blend_m: f64,
-                                  wide_m: f64)
+                                  wide_m: f64, room: Option<(PyReadonlyArray1<'py, f64>, PyReadonlyArray1<'py, f64>)>,
+                                  short_m: f64)
                                   -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>, Bound<'py, PyArray1<f64>>) {
     let ps: Vec<usize> = pstarts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
     let as_: Vec<usize> = astarts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    let room = room.map(|(a, b)| (a.as_array().to_vec(), b.as_array().to_vec())).filter(|(a, b)| {
+        a.len() + 1 == as_.len() && b.len() + 1 == ps.len()
+    });
     let (z, m, n) = approach_apply(pxy.as_slice().unwrap(), pz.as_slice().unwrap(), &ps, axy.as_slice().unwrap(),
                                    az.as_slice().unwrap(), ad.as_slice().unwrap(), &as_, join_m, cos_par, blend_m,
-                                   wide_m);
+                                   wide_m, room.as_ref().map(|(a, b)| (&a[..], &b[..])), short_m);
     (z.into_pyarray(py), m.into_pyarray(py), n.into_pyarray(py))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_brow_before_a_bridge() {
+        // (the Fort Pitt Tunnel's upper road: 242 m just before a bridge at 248)
+        let (s, mut g) = ([0.0, 4.0, 8.0, 12.0, 16.0], [257.0, 252.0, 246.8, 242.2, 241.6]);
+        let mut back = [241.6, 242.2, 246.8, 252.0, 257.0];
+        brow_up(&s, &mut g, 1, 247.7, 20.0);
+        brow_up(&s, &mut back, 0, 247.7, 5.0);
+        assert_eq!(g, [257.0, 252.0, 247.7, 247.7, 247.7]);
+        assert_eq!(back, [247.7, 247.7, 246.8, 252.0, 257.0]);
+        // (a bridge under the ground there: that end alone)
+        let mut low = [250.0; 5];
+        brow_up(&s, &mut low, 0, 247.7, 20.0);
+        assert_eq!(low, [247.7, 250.0, 250.0, 250.0, 250.0]);
+    }
+
+    #[test]
+    fn the_bridge_a_tunnel_ends_at() {
+        let out = [1.0, 0.0];
+        let (on, back) = (vec![[4.0, 1.0], [30.0, 2.0], [90.0, 2.0]], vec![[60.0, -2.0], [3.0, -1.0]]);
+        let (far, across) = (vec![[12.0, 0.0], [60.0, 0.0]], vec![[1.0, 0.0], [1.0, 40.0]]);
+        let behind = vec![[1.0, 0.0], [-40.0, 0.0]];
+        let run = |l: &[&Vec<[f64; 2]>]| deck_ahead([0.0, 0.0], out, &l.iter().map(|v| (*v).clone()).collect::<Vec<_>>(), 8.0, 0.9);
+        assert_eq!(run(&[&far, &across, &behind, &on]), Some((3, 0)));
+        assert_eq!(run(&[&on, &back]), Some((1, 1)));      // (the nearer, drawn towards the tunnel)
+        assert_eq!(run(&[&far, &across, &behind]), None);
+    }
+
+    #[test]
+    fn a_short_gap_between_two_tunnels_is_held_to_its_last_quarter() {
+        // (a road 2 m over the open cut's line, by the lids' heights at its ends, 19 m long)
+        let xy: Vec<f64> = (0..20).flat_map(|i| [i as f64, 0.0]).collect();
+        let (road, line, cut) = (vec![2.0; 20], vec![0.0; 20], vec![-2.0; 20]);
+        let run = |short: f64| approach_apply(&xy, &road, &[0, 20], &xy, &line, &cut, &[0, 20], 3.0, 0.866, 48.0, 14.0, None, short).0;
+        let (was, now) = (run(0.0), run(40.0));
+        assert!(was[10] > 0.9 && now[..14].iter().all(|z| z.abs() < 1e-9) && now[19] > 1.9, "{was:?} {now:?}");
+        // (an approach of 40 m or more: as before)
+        assert_eq!(run(19.0), was);
+    }
 }

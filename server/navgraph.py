@@ -727,7 +727,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     if open_tunnels and _open_floor_of(open_tunnels, fid, checks):
                         for nm_, _q in ends_in:
                             open_node[nm_] = fid
-                    elif AI_TUNNELS and _has_parts(tunnels, fid) and w >= TUNNEL_AI_MIN_W and all(
+                    elif AI_TUNNELS and _has_parts(tunnels, fid) and \
+                            (w >= TUNNEL_AI_MIN_W or spec.cls in TUNNEL_AI_ONE_LANE) and all(
                             _deck_z(tunnels, fid, float(q_[0]), float(q_[1])) is not None for _, q_ in ends_in):
                         for nm_, _q in ends_in:
                             tunnel_node[nm_] = fid      # (the AI's too: through the built tunnel)
@@ -1374,14 +1375,18 @@ def tunnel_floors(profiles, feats, box):
     return collect(profiles.parts(feats, box) if AI_TUNNELS else ()), collect(profiles.open_parts(feats, box))
 
 
-# The AI through built tunnels: off until their portals fit the roads leading in (Fort Pitt Tunnel, 2026-11-05: the
-# approach carriageways, shoulders and all, are wider than the tube openings and lead into the pier between the twin
-# tubes; an AI car hit it at 38-56 mph three times). Off, every tunnel stretch is the minimap's line only, as before.
+# The AI through built tunnels: off since an AI car hit the pier between the Fort Pitt Tunnel's twin tubes at 38-56 mph
+# three times (2026-11-05: the approach carriageways, shoulders and all, are wider than the tube openings). portal_taper
+# answers that; tools/tunneltraffic.py drives every lane against the concrete as built and finds nothing in the way at
+# Fort Pitt's mouths now (2026-12-22, offline: no game drive since). Off, every tunnel stretch is the minimap's only.
 AI_TUNNELS = os.environ.get("BNE_AI_TUNNELS", "off") == "on"     # (off by default; on for the Fort Pitt drive tests)
 TUNNEL_AI_WALL_M = 2.5     # m the AI's road half width in a tunnel stays inside the tube's walls (a car's half width + room)
 TUNNEL_AI_MIN_W = 5.0       # m of driving width a tunnel needs to be the AI's: a one-lane one (3.4 m, the Park Avenue
                             # Tunnel's south portal in Manhattan) was entered at an angle off the wider approach and the
-                            # car hit the portal's pier (2026-11-05); narrower ones stay the minimap's only
+                            # car hit the portal's pier (2026-11-05); narrower ones stay the minimap's only ...
+TUNNEL_AI_ONE_LANE = {"motorway", "trunk"}      # ... but these roads' (a ramp or a bore of one lane: no street corner at
+                            # its mouth; most of Zurich's Milchbucktunnel and Cincinnati's Fort Washington Way ramps
+                            # were left out)
 REBUILD_M = 400.0           # a new graph once the player is this far from the last one's centre
 
 
