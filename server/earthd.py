@@ -5382,6 +5382,8 @@ class Server:
             info["seatComplete"] = False
         if not provisional:
             blockworker.heights_whole(info, missed0, chunks, cx, cy, self.layout.block)
+        else:
+            info["provisional"] = True      # (told to the mod: terrain_message)
         return self._finish_heightmap(anchor, cx, cy, info, t0, base, urgent=True,       # (a teleport's, a first block:
                                       ground=ground)                                    # waited for)
 

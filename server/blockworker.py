@@ -1221,6 +1221,8 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         info["seatComplete"] = False
     if not provisional:
         heights_whole(info, missed0, chunks, cx, cy, size)
+    else:
+        info["provisional"] = True      # (told to the mod: terrain_message)
     info["started"], info["finished"] = started, time.time()
     return info
 

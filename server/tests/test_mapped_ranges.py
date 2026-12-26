@@ -119,11 +119,24 @@ class CellCopiesTest(unittest.TestCase):
         self.assertEqual(roads.mapped_ranges(here, 0), [(A, B, "bridge")])
 
     def test_an_end_far_from_a_cell_asks_no_other_cell(self):
-        # (each cell asked for is one more cell of map data to load: #1371 read 421 for 203)
+        # (each cell asked for is one more cell of map data to load: #1371 read 421 for 203; not a road whose home cell
+        # it is: the next test)
         here, _there, _both = self.copies(True, by=roads.END_NEAR_M + 130.0)     # (its bridge is 120 m long)
         here.__dict__["_bnge_neighbours"] = mock.Mock(side_effect=AssertionError("asked"))
-        self.assertEqual(roads.mapped_ranges(here, 0), [(A, B, "bridge")])
-        self.assertEqual(roads._mapped_rows(here)[1], {})
+        with mock.patch.object(roads, "_home_cells", lambda feats: ["elsewhere"] * len(feats)):
+            self.assertEqual(roads.mapped_ranges(here, 0), [(A, B, "bridge")])
+            self.assertEqual(roads._mapped_rows(here)[1], {})
+
+    def test_a_road_s_home_cell_asks_as_far_as_its_whole_deck_reaches(self):
+        # (its deck is drawn from that copy: ended as the map has it, 3.7 m short of the ground the other cell cut back, #1457)
+        for by, asks in ((roads.END_NEAR_M + 130.0, True), (roads.END_HOME_M + 130.0, False)):
+            with self.subTest(by=by):
+                here, there, _both = self.copies(True, by=by)
+                with mock.patch.object(roads, "_home_cells", lambda feats: [str(KEY)] * len(feats)):
+                    a = roads.mapped_ranges(here, 0)
+                self.assertEqual(a[0][1] > 0.605, asks)
+                if asks:
+                    self.assertAlmostEqual(a[0][1], roads.mapped_ranges(there, 0)[0][1], places=9)
 
 
 class JoinedBridgesTest(unittest.TestCase):
@@ -146,6 +159,48 @@ class JoinedBridgesTest(unittest.TestCase):
         a, b = [(0.4, 0.6, 0.0, 0.0)], [(0.4, 0.7, 0.0, 0.0)]
         self.assertEqual(roadsys._joined_bridges([self.table("1/0/0", a), self.table("1/0/1", list(a))]), {})
         self.assertEqual(roadsys._joined_bridges([self.table("1/0/0", a), self.table("1/0/1", b, self.LL + 1e-3)]), {})
+
+    def test_copies_a_rounding_apart_are_one_line(self):
+        # (each cell's points in its own rounding: Pittsburgh's 9th Street Bridge, 3.5e-10 degrees apart, #1457)
+        a, b = [(0.4, 0.6, 0.0, 0.0)], [(0.4, 0.7, 0.0, 0.0)]
+        for ll in (self.LL + 3.5e-10, self.LL - 3.5e-10):
+            got = roadsys._joined_bridges([self.table("1/0/0", a), self.table("1/0/1", b, ll)])
+            self.assertEqual(got, {"r|0": [(0.4, 0.7, 0.0, 0.0)]})
+        more = np.vstack([self.LL, [[8.02, 47.0]]])
+        self.assertEqual(roadsys._joined_bridges([self.table("1/0/0", a), self.table("1/0/1", b, more)]), {})
+
+
+class BeforeWallsTest(unittest.TestCase):
+    """roadsys._before_walls: a bridge end mapped just before the top of the wall it rests on (GitHub #1457)."""
+
+    class Frame:
+        def enu_to_geodetic(self, e, n, u):
+            return np.asarray(e), np.asarray(n), u
+
+        def geodetic_to_enu(self, la, lo, h):
+            return la, lo, np.asarray(h)
+
+    class Store:
+        def __init__(self, wall, top):
+            self.wall, self.top = wall, top
+
+        def elev(self, la, _lo):
+            return np.where(np.asarray(la) > 100.0 + self.wall, self.top, 0.0)
+
+    def walls(self, wall, top, deck=6.0):
+        # a deck from x = 0 to 100, its ground read END_PAST_M past each end; a wall this far past the far one
+        p = roadsys.END_PAST_M
+        ep, gu = np.array([[-p, 0.0], [100.0 + p, 0.0]]), np.zeros(2)
+        parts = [(np.array([[0.0, 0.0], [100.0, 0.0]]), None)]
+        return roadsys._before_walls(self.Store(wall, top), self.Frame(), parts, ep, gu, np.array([deck, deck])).tolist()
+
+    def test_only_an_end_with_its_own_height_just_past_it(self):
+        self.assertEqual(self.walls(3.0, 6.0), [False, True])
+        self.assertEqual(self.walls(3.0, 6.4), [False, True])
+        self.assertEqual(self.walls(3.0, 7.0), [False, False], "the wall's top is not the deck's height")
+        self.assertEqual(self.walls(3.0, 4.0), [False, False], "ground half way up: an approach to raise")
+        self.assertEqual(self.walls(8.0, 6.0), [False, False], "the wall farther off")
+        self.assertEqual(self.walls(3.0, 1.5, deck=1.5), [False, False], "a low step, no wall")
 
 
 if __name__ == "__main__":

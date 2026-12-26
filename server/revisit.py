@@ -887,6 +887,10 @@ def keyed_env(k):
 #    had two heights, up to 0.7 m apart, in two queries. One that runs along a lowered road keeps its lanes (alongside);
 #    another road's change of metres stops at one that keeps its height, a small one runs out over it (stands);
 #    a street that meets the lowered road runs down to it (meets, GitHub #1127, #511).
+#  - the second in-game report on PR 2161: a bridge end mapped just before the top of the wall it rests on is at its ground,
+#    which is not raised (square.rs before_wall, _before_walls, GitHub #1457); a road's home cell finds its bridges' ends as
+#    far as END_HOME_M from it, and copies of a line a rounding apart are one (_same_line, #1457); at a fork both of whose
+#    ways go nearly straight on, the road goes on where more of its lanes go (net.rs fork_roles, #514).
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want

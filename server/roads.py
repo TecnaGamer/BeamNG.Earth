@@ -2129,6 +2129,9 @@ END_REACH_MARGIN_M = 2.5    # (the cutting's slope: at 1.5 m a notch of 1.2 m st
 END_NEAR_M = 60.0           # m: a bridge's end in another cell this near is as that cell finds it (twice SKEW_MAX_M: what is
 # built in this cell reads no copy's end farther off). Every end asked for loads that cell: at 500 m a 20 km viaduct
 # was followed from cell to cell (#1371: 421 cell loads for 203, 408 s for 129)
+END_HOME_M = 500.0          # m, of a road whose home cell this is (_home_cells): its whole deck is drawn from this copy.
+# Ended as the map has it, the deck of the 9th Street Bridge in Pittsburgh lay 3.7 m short of the ground, which the cell
+# at that end had cut back to the longer bridge: a slot across all four lanes (GitHub #1457)
 
 
 def mapped_ranges(feats, i):
@@ -2223,7 +2226,7 @@ def _as_mapped(feats, i, rngs):
 
 def _end_cells(feats, bridges):
     """{feature: sorted cell names} of the features mapped_ranges asks other cells for: the bridges with an end in
-    another cell, END_NEAR_M from this one at most."""
+    another cell, END_NEAR_M from this one at most, END_HOME_M where it is the road's home cell."""
     me = feats.__dict__.get("_bnge_cell")
     if me is None or feats.__dict__.get("_bnge_neighbours") is None or not bridges:
         return {}
@@ -2246,7 +2249,9 @@ def _end_cells(feats, bridges):
     kx = 111320.0 * dmath.cos(math.radians((s + n) / 2))
     dx = np.maximum(np.maximum(w - p[:, 0], p[:, 0] - e), 0.0) * kx
     dy = np.maximum(np.maximum(s - p[:, 1], p[:, 1] - n), 0.0) * 111320.0
-    far = [k for k, c in enumerate(names) if c != me[0] and dx[k] <= END_NEAR_M and dy[k] <= END_NEAR_M]
+    homes = _home_cells(feats)
+    near = [END_HOME_M if homes[i] == me[0] else END_NEAR_M for i in who]
+    far = [k for k, c in enumerate(names) if c != me[0] and dx[k] <= near[k] and dy[k] <= near[k]]
     out = {}
     for k in far:
         out.setdefault(who[k], set()).add(names[k])

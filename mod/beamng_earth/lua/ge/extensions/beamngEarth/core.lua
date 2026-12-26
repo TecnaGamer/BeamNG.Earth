@@ -2543,6 +2543,10 @@ local function updateWorld(dt)
     local tp = st.terrainPending
     return farfield.uncoverReady(b.cx, b.cy, ncx, ncy) and M.photoGateOpen(tp and tp.msg, not st.photoMissing and terrain.base() or nil, nearVisual)
   end
+  local tp0 = st.terrainPending
+  if tp0 then
+    tp0.worse = tp0.ready and tp0.msg and tp0.msg.provisional == true and st.blockMsg ~= nil and st.blockMsg.provisional ~= true
+  end
   local fa, tx, ty, preferred = follow.decide(pl.x, pl.y, pl.vx, pl.vy, b and b.cx, b and b.cy, st.terrainPending,
     st.clock, st.terrainRetryAt, gate, st.terrainLatency)
   if fa == 'prepare' then

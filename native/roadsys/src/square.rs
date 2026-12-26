@@ -50,6 +50,10 @@ const FILL_FROM_M: f64 = 0.1;
 const FILL_SLOPE_M: f64 = 1.0;
 const FILL_BACK_M: f64 = 60.0;
 const FILL_FULL_M: f64 = 0.4;
+/// (SQ 11) But an end mapped this close before the top of the wall it rests on, the road beside its foot, is at its ground
+/// there already: raised from the foot's height, the earth lay 3.6 m high in that road's lane (GitHub #1457).
+const WALL_REACH_M: f64 = prof::H_M;
+const WALL_M: f64 = 2.0;
 const KEEP_M: f64 = BAND_M + 15.0;      // knots kept round the square (its weight reaches BAND_M past it)
 const GRID_M: f64 = 32.0;
 const MATCH_M: f64 = 3.0;               // m a deck vertex may lie off its structure's knots
@@ -1252,6 +1256,15 @@ fn on_slope(st: &net::Stroke, pr: &prof::Profiles, si: usize, e: f64, dir: f64) 
     None
 }
 
+/// (SQ 11) Whether the structure's end at station e of a stroke (dir: the way out) lies just before the top of a wall:
+/// the ground WALL_M or more under the road at the end, back at it within WALL_REACH_M. z: the road's height at the end.
+fn before_wall(st: &net::Stroke, g_of: &dyn Fn(&[P2]) -> Vec<f64>, z: f64, e: f64, dir: f64) -> bool {
+    let far = e + dir * WALL_REACH_M;
+    if far < 0.0 || far > st.len() || st.support_at(far).kind != SUP_GROUND { return false; }
+    let g = g_of(&[st.line.at(e).0, st.line.at(far).0]);
+    z - g[0] >= WALL_M && absf(z - g[1]) <= FILL_NEAR_DZ_M
+}
+
 /// (695) The key h with every stroke's floors (stations, in order) hashed in; h itself where no stroke has any.
 fn floors_key(mut h: u64, strokes: &[SqStroke]) -> u64 {
     for st in strokes { if !st.floors.is_empty() { h = net::uid_of("floors", &[h, st.uid]); for &x in &st.floors { h = net::uid_of("fl", &[h, x.to_bits()]); } for &x in &st.held { h = net::uid_of("hd", &[h, x.to_bits()]); } } }
@@ -1330,6 +1343,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         if pr.z[si].is_empty() { continue; }
         for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
             for (e, dir) in [(u.s0, 1.0), (u.s1, -1.0)] {
+                if before_wall(st, g_of, pr.at(si, e), e, -dir) { continue; }
                 let known = (0..pr.ob[si].len()).any(|i| {
                     let (s, o) = (i as f64 * pr.h[si], pr.ob[si][i]);
                     let d = (s - e) * dir;
@@ -1829,6 +1843,22 @@ mod tests {
         assert_eq!(back.sample([-300.0, 0.0], Some([0.0, 1.0]), "m", true), Some(z));
         assert!(a.sample([-300.0, 0.0], Some([0.0, 1.0]), "a", true).is_none());
         assert!(!pins(&a).is_empty());
+    }
+
+    /// (SQ 11) Only a bridge's end mapped just before the top of its wall is left out of the raised approaches: the ground
+    /// at the end WALL_M or more down, and at the road's own height within WALL_REACH_M past it (GitHub #1457).
+    #[test]
+    fn a_bridge_end_before_the_top_of_its_wall_is_at_its_ground() {
+        let p = Place { segs: vec![seg("a|0", &[[0.0, 0.0], [300.0, 0.0]], 4, 0, 50.0, &[], Some((1.0 / 3.0, 2.0 / 3.0)))], ..Default::default() };
+        let net = net::build(&p, &[0]);
+        let st = &net.strokes[0];
+        let at = |wall: f64, top: f64, z: f64| before_wall(st, &|q: &[P2]| q.iter().map(|q| if q[0] > 200.0 + wall { top } else { 0.0 }).collect(), z, 200.0, 1.0);
+        assert!(at(1.0, 6.0, 6.0) && at(4.0, 6.0 + 0.9 * FILL_NEAR_DZ_M, 6.0));
+        assert!(!at(1.0, 6.0 + 1.1 * FILL_NEAR_DZ_M, 6.0));     // (the top at another height)
+        assert!(!at(1.0, 3.0, 6.0));                            // (an approach to raise)
+        assert!(!at(WALL_REACH_M + 1.0, 6.0, 6.0));             // (the wall farther on)
+        assert!(!at(1.0, 1.9, 1.9));                            // (a step, no wall)
+        assert!(!before_wall(st, &|q: &[P2]| vec![0.0; q.len()], 6.0, 200.0, -1.0));    // (the deck, not the way out)
     }
 
     /// (QP 12) One low sample over one street does not make a bridge measured well above another street older than its

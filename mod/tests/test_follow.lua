@@ -344,4 +344,16 @@ do
     .. tostring(a) .. ' ' .. tostring(tx) .. ' ' .. tostring(preferred))
   f.setReady({})
 end
+-- temporary ground (its roads not graded yet) does not replace a finished block until the edge comes near: a wall 1.3 m
+-- high rose out of a smooth road 192 m from the centre (Cincinnati, GitHub #1744)
+do
+  local function at(x, worse, gate)
+    return f.decide(x, 0, 15, 0, 0, 0, { cx = 256, cy = 0, ready = true, worse = worse }, 0, 0, gate, 0.3)
+  end
+  local hard = f.hardCommitDist(15, 0)
+  T.check(hard > f.COMMIT_DIST + 10, 'room between the two distances')
+  T.check(at(hard - 1, false) == 'commit' and at(hard - 1, nil) == 'commit', 'a finished block: committed as before')
+  T.check(at(hard - 1, true) == nil, 'temporary ground over a finished block: kept waiting, not discarded')
+  T.check(at(hard + 1, true) == 'commit' and at(hard + 1, true, closed) == 'commit', '... and taken near the edge')
+end
 T.done('test_follow')

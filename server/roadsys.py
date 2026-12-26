@@ -472,6 +472,13 @@ def _areas(md, cells, frame):
 AREAS_MD_FN = None          # () -> MapData for the decks' areas (blockworker: its process's own), or None
 
 
+def _same_line(a, b):
+    """Two cells' copies of a road's line (lon / lat) are one line: each cell keeps its points to its own rounding, up to
+    3.5e-10 degrees apart (taken for another line, the 9th Street Bridge in Pittsburgh kept the shorter of its two ends,
+    GitHub #1457)."""
+    return a.shape == b.shape and float(np.abs(a - b).max(initial=0.0)) <= 1e-8
+
+
 def _joined_bridges(tables):
     """{segment id: its ranges} of the segments whose copies in several tables have other bridges: each copy's end goes on
     past the roads its own cell has under it (roads.mapped_ranges), so together the longest of each, the deepest deck
@@ -485,7 +492,7 @@ def _joined_bridges(tables):
                 continue
             cur = out.get(k, had[1])
             mine = [x for x in rg if x[2] in (0.0, 3.0)]
-            if [x for x in cur if x[2] in (0.0, 3.0)] == mine or not np.array_equal(had[0], ll):
+            if [x for x in cur if x[2] in (0.0, 3.0)] == mine or not _same_line(had[0], ll):
                 continue
             spans = []
             for a, b in sorted((x[0], x[1]) for x in cur + mine if x[2] == 0.0):
@@ -1251,6 +1258,26 @@ def _half_width(part):
     return max(DECK_HALF_MIN_M, 0.5 * w)
 
 
+WALL_REACH_M = 5.0          # an end whose ground lies this far on at the deck's own height (within WALL_NEAR_M), WALL_M
+WALL_M = 2.0                # or more under it at the end itself, is mapped just before the top of a wall (square.rs
+WALL_NEAR_M = 0.5           # before_wall: its ground is not raised either)
+
+
+def _before_walls(store, sf, parts, ep, gu, zend):
+    """(2 n,) bool per part end (first, last): it lies just before the top of the wall it rests on."""
+    low = zend - gu >= WALL_M
+    if not low.any():
+        return low
+    on = np.array(ep, np.float64)
+    for i, (xy, _z) in enumerate(parts):
+        for e, a in ((0, xy[0]), (1, xy[-1])):
+            on[2 * i + e] = a + (on[2 * i + e] - a) * (WALL_REACH_M / END_PAST_M)
+    la, lo, _ = sf.enu_to_geodetic(on[:, 0], on[:, 1], 0.0)
+    la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+    g = np.asarray(sf.geodetic_to_enu(la, lo, np.asarray(store.elev(la, lo), np.float64).reshape(-1))[2], np.float64)
+    return low & (np.abs(g - zend) <= WALL_NEAR_M)
+
+
 FILLED_FULL_W = 0.999       # an approach raised this far to the profile meets the deck's end there; one raised part of
 #                             the way is met by the deck: its end comes down to where that ground stands
 
@@ -1408,6 +1435,9 @@ def chain_heights(store, comp, parts, ground_ll=None):
         filled = _filled_ends(sqs, fast, ep_ll=(la, lo), frame=frame, parts=plist, sf=sf)
         # (raised part of the way, the ground stands between the two: counted as met from half way on, the rest of it was
         # left under the deck's end, 0.3 m at Cincinnati, or, counted as not raised, stood over it: the review of PR 2161)
+        # (and one just before the top of the wall it rests on is at that top: 3 m of it came down to the road at the
+        # wall's foot, GitHub #1457)
+        gu = np.where(_before_walls(store, sf, plist, ep, gu, zend), np.nan, gu)
         gu = np.where(gu > zend, gu, np.where(filled >= FILLED_FULL_W, np.nan, gu + np.clip(filled, 0.0, 1.0) * (zend - gu)))
         # (688, tq240: a free end's abutment ground is the plans', undug. 687 took off it the dig the profile gives a
         # floor's lower road there (square.rs dig_at; the binding roadsys_end_digs, removed in 689); a partial dig brought whole decks 0.4-0.6 m

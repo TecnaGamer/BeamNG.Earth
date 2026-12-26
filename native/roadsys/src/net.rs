@@ -42,6 +42,7 @@ pub const TAPER: [[f64; 15]; 7] = [
 pub const REACH_M: f64 = 900.0;
 pub const DIR_M: f64 = 20.0;
 pub const FORK_COS: f64 = 0.766044443118978;   // cos 40 deg (dmath.cos, as a literal)
+const FORK_NEAR_COS: f64 = 0.9396926207859084;   // cos 20 deg: a way out of a fork this straight may be the road going on
 pub const STEP_M: f64 = 1.0;
 pub const SHIFT_M: f64 = 40.0;
 pub const FEED_M: f64 = 600.0;
@@ -571,7 +572,11 @@ impl Net {
         };
         let (ka, kc) = (key(others[0]), key(others[1]));
         if ka.2 < FORK_COS || kc.2 < FORK_COS { return None; }
-        let a_first = if ka.0 != kc.0 { ka.0 } else if ka.1 != kc.1 { ka.1 } else if ka.2 != kc.2 { ka.2 > kc.2 }
+        // (#514: both ways out go nearly straight on: the road goes on where more of its lanes go, not where the map's
+        // line happens to bend less. A one-lane link to the next carriageway, 8 deg straighter than the motorway it
+        // leaves, was taken for the motorway, which then began anew beside it: a gap in its outer lane.)
+        let wider = ka.2 >= FORK_NEAR_COS && kc.2 >= FORK_NEAR_COS && ka.3 >= 1 && kc.3 >= 1 && ka.3 != kc.3;
+        let a_first = if ka.0 != kc.0 { ka.0 } else if ka.1 != kc.1 { ka.1 } else if wider { ka.3 > kc.3 } else if ka.2 != kc.2 { ka.2 > kc.2 }
                       else if ka.3 != kc.3 { ka.3 > kc.3 } else { self.seg_of_edge(arms[others[0]].0).fid <= self.seg_of_edge(arms[others[1]].0).fid };
         let (mi, bi) = if a_first { (others[0], others[1]) } else { (others[1], others[0]) };
         Some((arms, ti, mi, bi, diverge))
@@ -2060,6 +2065,27 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// (#514) At a fork of two ways of the same class that both go nearly straight on, the road goes on where more lanes
+    /// go; where the wider one turns off, or both have as many lanes, the straighter one is the road.
+    #[test]
+    fn a_road_goes_on_where_more_of_its_lanes_go() {
+        // (the wide way's sideways reach in 200 m, its lanes, the straight way's lanes, the wide way is the road)
+        for (dy, wide, narrow, want) in [(28.0, 3i64, 1i64, true), (28.0, 2, 2, false), (100.0, 3, 1, false), (28.0, 3, 0, false)] {
+            for diverge in [true, false] {
+                let x = if diverge { 1.0 } else { -1.0 };
+                let way = |fid: &str, y: f64, lanes: i64| if diverge { road(fid, &[[0.0, 0.0], [200.0, y]], &[("n", 0)], lanes, "", false) }
+                    else { road(fid, &[[-200.0, y], [0.0, 0.0]], &[("n", 1)], lanes, "", false) };
+                let trunk = if diverge { road("t", &[[-300.0 * x, 0.0], [0.0, 0.0]], &[("n", 1)], 3, "", false) }
+                    else { road("t", &[[0.0, 0.0], [-300.0 * x, 0.0]], &[("n", 0)], 3, "", false) };
+                let p = Place { segs: vec![trunk, way("a", 0.0, narrow), way("b", dy, wide)], ..Default::default() };
+                let n = build_opts(&p, &[0, 1, 2], Opts::default());
+                assert_eq!(n.forks.len(), 1);
+                let got = n.seg_of_edge(n.forks[0].through.0).fid == "b";
+                assert_eq!(got, want, "{dy} m aside, {wide} and {narrow} lanes, diverge {diverge}");
             }
         }
     }
