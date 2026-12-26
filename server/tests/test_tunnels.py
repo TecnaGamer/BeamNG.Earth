@@ -583,6 +583,43 @@ class FloorPadTest(unittest.TestCase):
         self.assertTrue(np.allclose(l1[:, 1] - r1[:, 1], 7.0 + 2 * roads.BOX_FLOOR_PAD_M))
 
 
+class PortalAtABridge(unittest.TestCase):
+    """Pittsburgh's Fort Pitt Tunnel: its upper road comes out of the hill onto a bridge 6 m over the slope there."""
+
+    def _floor(self, deck):
+        """The floor's (first, last) height of a tunnel 400 m long under a hill, 38 m at its far end; a bridge goes on from
+        its last point, measured at `deck` (None: not measured) over ground at 42 m."""
+        import roadz
+        from test_roads import FRAME, features
+        f = features([[(-400.0, 0.0), (200.0, 0.0)]], ["motorway"],
+                     flags=[(0, "is_tunnel", 0.0, 400 / 600), (0, "is_bridge", 400 / 600, 1.0)])
+
+        def ground(la, lo):
+            e = np.asarray(FRAME.geodetic_to_enu(la, lo, 0.0)[0])
+            return np.interp(e, [-400.0, -360.0, -20.0, -6.0, 0.0, 200.0], [38.0, 90.0, 90.0, 47.0, 42.0, 42.0])
+        prov = types.SimpleNamespace(enabled=True, observed=lambda frame, xy, half, lvl, name="", **kw:
+                                     None if deck is None or lvl <= 0 else np.full(len(xy), deck))
+        old, roadz.PROVIDER = roadz.PROVIDER, prov
+        try:
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+            tp.raw = ground
+            got = [p for p in tp.parts([f], (-500.0, -100.0, 300.0, 100.0))]
+        finally:
+            roadz.PROVIDER = old
+        self.assertTrue(got)
+        xy = np.concatenate([np.asarray(p[2])[:, :2] for p in got])
+        z = np.concatenate([np.asarray(p[3]) for p in got])
+        return float(z[xy[:, 0].argmin()]), float(z[xy[:, 0].argmax()])
+
+    def test_the_floor_meets_the_bridge(self):
+        a, b = self._floor(48.0)
+        self.assertAlmostEqual(a, 38.0, delta=1.0)
+        self.assertAlmostEqual(b, 48.0, delta=0.3)
+
+    def test_without_a_measured_bridge_the_ground_there(self):
+        self.assertAlmostEqual(self._floor(None)[1], 42.0, delta=1.0)
+
+
 class MeetingTubes(unittest.TestCase):
     """Tromso's roundabouts in the mountain, seen in the game: walls and their feet across the lanes where tubes meet."""
     SP = Spec(8.0, "paved", False, "primary")

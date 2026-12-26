@@ -6805,6 +6805,10 @@ BORE_FIT = os.environ.get("BNE_TUNNEL_BORE_FIT", "on") != "off"   # a tube no ta
 BORE_FIT_M = 0.7        # m kept between a tube's vault and a road over it (arch_raise's soil + 0.1)
 BORE_FIT_MAX_M = 250.0  # m: covered sections up to this long are fitted under the roads over them
 TUNNEL_FULL_H = 6.8     # m: roadmesh.TUNNEL_H (a full tube's height: the shorter ones are kept in heights)
+DECK_AHEAD_M = 8.0      # m: a bridge that starts this near a tunnel's end and leads on from it (DECK_AHEAD_COS) carries its road
+DECK_AHEAD_COS = 0.9    # there: its measured height is the portal's (TunnelProfiles._portal_heights), read this near its start
+DECK_BROW_M = 16.0      # m before such a portal in which the hill may lie lower than the bridge (_brows_up)
+DECK_AHEAD_LOOK_M = 40.0    # m of the bridge the measured heights are asked for
 CHAIN_PORTAL_M = 3.0    # m: a tunnel part's end this near its own road's ground part is a portal (_chain_pins) ...
 CHAIN_END_M = 1.0       # ... or this near another ground road's end, or on one running on in line with it
 CHAIN_JOIN_M = 1.5      # m: tunnel parts' ends this near one another are one joint of the network
@@ -11153,6 +11157,18 @@ class TunnelProfiles(BridgeProfiles):
             cls.setdefault(b_, pool[k][0])
         self._mouth_cuts(node_g, nodes_xy, [(q, tang[q], cls[q]) for q in np.flatnonzero(approach).tolist()
                                             if q in tang and q in cls], ground, gfn)
+        # (a portal onto a bridge: its road's height there, as _portal_heights')
+        decks = {q: self._deck_ahead_z(nodes_xy[q], tang[q]) for q in np.flatnonzero(approach & (deg == 1)).tolist() if q in tang}
+        covers = gs                     # (the ground over them as it is: the brow is for the floor alone)
+        for q in sorted(q for q, z in decks.items() if z is not None):
+            node_g[q] = decks[q]
+            for i in range(len(keys)):
+                for e, nd in enumerate((ea[i], eb[i])):
+                    if nd == q:
+                        gs = list(gs) if gs is covers else gs
+                        gs[i] = np.array(gs[i], np.float64)
+                        gs[i][-1 if e else 0] = decks[q]
+                        self._brows_up(ss[i], gs[i], [(e, True)])
         cat = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)        # noqa: E731
         bury = [TUNNEL_OPEN_COVER, BURY_NEED_M, BURY_GRADE, BURY_FLAT_M, BURY_RUN_M, BURY_OPEN_M,
                 BURY_MAX_GRADE] if BURY_ON else []
@@ -11176,7 +11192,7 @@ class TunnelProfiles(BridgeProfiles):
             for q, (i, seg, u) in sorted({**wait, **joins}.items()):
                 ends = (ea[i], eb[i])
                 if i not in floors:
-                    floors[i] = self._part_floor(keys[i], pool, gs[i], ss[i], sls[i], srs[i], [z[v] for v in ends],
+                    floors[i] = self._part_floor(keys[i], pool, covers[i], ss[i], sls[i], srs[i], [z[v] for v in ends],
                                                  [approach[v] for v in ends], read)
                 along = lambda a: float(a[seg] + u * (a[seg + 1] - a[seg]))         # noqa: E731, B023
                 at, s_at = along(floors[i]), along(ss[i])
@@ -11269,9 +11285,10 @@ class TunnelProfiles(BridgeProfiles):
         at = [e for e in (0, 1) if portals[e] or not np.isfinite(ends[e])]
         new = [e for e in at if (k, e) not in read]     # (which ends are portals changes as branches join)
         if new:
-            read.update(zip([(k, e) for e in new], np.asarray(self._ends_ground(xy[[0, -1]][new]), np.float64)))
+            read.update(zip([(k, e) for e in new], self._portal_heights(xy, new)))
         gc, g = g, np.array(g, np.float64)
-        g[0], g[-1] = (read[k, e] if e in at else ends[e] for e in (0, 1))
+        g[0], g[-1] = (read[k, e][0] if e in at else ends[e] for e in (0, 1))
+        self._brows_up(s, g, [(e, read[k, e][1]) for e in at])
         sides = (side_l, side_r) if np.isfinite(side_l).any() or np.isfinite(side_r).any() else None
         return np.asarray(tunnel_sections(s, g, cover_g=gc, sides=sides, portals=tuple(e in at for e in (0, 1)))[0],
                           np.float64)
@@ -11307,6 +11324,94 @@ class TunnelProfiles(BridgeProfiles):
             return self._ground(xy)
         la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
         return self.frame.geodetic_to_enu(la, lo, np.asarray(self.ends(la, lo), np.float64))[2]
+
+    def _portal_heights(self, xy, ends):
+        """[(the road's height, is it a bridge's?)] at the portals `ends` (0 its first, 1 its last point) of a tunnel
+        part's line xy: the graded ground's (_ends_ground); where the tunnel ends at a bridge, the bridge's as measured
+        there (_deck_ahead_z). No road on the ground comes to such an end, so its ground is the slope under the bridge
+        (Pittsburgh's Fort Pitt Tunnel: 6 m under the bridge's road)."""
+        xy = np.asarray(xy, np.float64)[:, :2]
+        out = []
+        for e, z in zip(ends, np.asarray(self._ends_ground(xy[[0, -1]][ends]), np.float64).tolist()):
+            q = xy[::-1] if e else xy
+            way = q[0] - q[1] if len(q) > 1 else np.zeros(2)
+            deck = self._deck_ahead_z(q[0], way / float(dnp.hypot(*way))) if way.any() else None
+            out.append((z, False) if deck is None else (deck, True))
+        return out
+
+    @staticmethod
+    def _brows_up(s, g, ends):
+        """g (arc s; in place) with the hill's brow before each end of ends ([(end, is it at a bridge?)]) at a bridge up
+        at the height it has there: the floor is not held under it (earthfast.tunnel_brow_up)."""
+        for e, on in ends:
+            if on:
+                import fast
+                fast.require(0, "tunnel_brow_up")
+                fast._ef.tunnel_brow_up(np.ascontiguousarray(s, np.float64), g, int(e), float(g[-1 if e else 0]), DECK_BROW_M)
+
+    def _deck_ahead_z(self, p, way):
+        """The measured height (roadz.py: the US lidar, BD TOPO, NVDB; this frame's z) of the bridge that goes on from a
+        tunnel's end p along its way out; None: no such bridge, or not measured there. Not from the deck solve: that one
+        stands on the plans' ground, which has the tunnels in it. Not under a higher deck either, whose top the lidar
+        saw. Pure given the cells and the provider's cached data."""
+        import roadz
+        prov = roadz.PROVIDER
+        if prov is None or not prov.enabled:
+            return None
+        la, lo, _ = self.frame.enu_to_geodetic(p[:1], p[1:2], 0.0)
+        la, lo = float(np.ravel(la)[0]), float(np.ravel(lo)[0])
+        pad = 2.0 * DECK_AHEAD_M / 111320.0
+        padx = pad / max(0.05, dmath.cos(math.radians(la)))
+        decks = {}
+        for key in sorted(mapcells.cells_for_points(np.array([la]), np.array([lo]), pad, padx), key=str):
+            feats = self.cell_fn(key)
+            if feats is None or not len(feats):
+                continue
+            b = _feature_boxes(feats)
+            near = np.flatnonzero((b[:, 0] <= lo + padx) & (b[:, 2] >= lo - padx) & (b[:, 1] <= la + pad) & (b[:, 3] >= la - pad))
+            near = [i for i in near.tolist() if any(kd == "bridge" for _a, _b, kd in level_ranges(feats, i))]
+            if not near:
+                continue
+            specs, names = bridge_specs(feats), feats.attrs.get("name")
+            for i in near:
+                if specs[i] is None:
+                    continue
+                lvls = bridge_levels(feats, i)
+                for j, (pk, ring) in enumerate(_keyed(BridgeProfiles.keys_of, BridgeProfiles.parts_of, feats, i)):
+                    e, n = mapgeom.enu_xy(feats, self.frame, ring)
+                    ln, k = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1), (str(feats.ids[i]), pk)
+                    if len(ln) >= 2 and (k not in decks or len(ring) > decks[k][4]):
+                        decks[k] = (specs[i], ln, 0.0, lvls[j] if j < len(lvls) else 1.0, len(ring),
+                                    str(names[i]) if names is not None else "")
+        if not decks:
+            return None
+        import fast
+        fast.require(0, "tunnel_deck_ahead")
+        keys = sorted(decks, key=str)
+        i, e = fast._ef.tunnel_deck_ahead(
+            [float(v) for v in p], [float(v) for v in way], np.ascontiguousarray(np.concatenate([decks[k][1] for k in keys]).reshape(-1)),
+            np.r_[0, np.cumsum([len(decks[k][1]) for k in keys])].astype(np.int64), DECK_AHEAD_M, DECK_AHEAD_COS)
+        if i < 0:
+            return None
+        spec, ln, _lon, level, _n, name = decks[keys[i]]
+        try:
+            ln = ln[::-1] if e else ln
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))]
+            at = np.arange(0.0, min(float(s[-1]), DECK_AHEAD_LOOK_M) + 1e-9, DECK_STEP)
+            q = np.stack([dnp.interp(at, s, ln[:, 0]), dnp.interp(at, s, ln[:, 1])], axis=1)
+            z = prov.observed(self.frame, q, spec.width / 2, 1, "" if name in ("None", "nan") else name)
+            if z is None:
+                return None
+            z = np.where(_covered_by_higher(q, spec.width / 2, level, keys[i], decks), np.nan, np.asarray(z, np.float64))
+            ok = np.flatnonzero(np.isfinite(z) & (at <= DECK_AHEAD_M))
+            if not len(ok):
+                return None
+            m = int(ok[0])
+            la_, lo_, _ = self.frame.enu_to_geodetic(q[m:m + 1, 0], q[m:m + 1, 1], 0.0)
+            return float(np.ravel(self.frame.geodetic_to_enu(la_, lo_, z[m:m + 1])[2])[0])
+        except Exception as ex:             # the ground there rather than no tunnel
+            log.debug("bridge at a tunnel's end: %s: %s", type(ex).__name__, ex)
+            return None
 
     def _solve(self, comp, pool, ground):
         """Per part: the floor (the hull of the ungraded ground, its ends at the roads' graded height at its portals,
@@ -11584,11 +11689,15 @@ class TunnelProfiles(BridgeProfiles):
         # (the graded ground only at the ends that are portals: a joint inside the hill takes the network's floor,
         # and asking for its ground planned the roads of its cell for nothing)
         at = [e for e in (0, 1) if not np.isfinite(pins.get(k, (np.nan, np.nan))[e])]
-        g = g_raw.copy()
+        g, gc = g_raw.copy(), None
         if at:
             ends = np.asarray([0, len(g) - 1])[at]
-            g[ends] = np.asarray(self._ends_ground(xy[[0, -1]][at]), np.float64)
-        pinned, gc = [False, False], None
+            got = self._portal_heights(xy, at)
+            g[ends] = [z for z, _on in got]
+            if any(on for _z, on in got):
+                gc = g.copy()
+                self._brows_up(s, g, [(e, on) for e, (_z, on) in zip(at, got)])
+        pinned = [False, False]
         for e, pz in enumerate(pins.get(k, ())):
             if np.isfinite(pz):         # (a joint inside the hill: the network's floor there, no portal)
                 if gc is None:

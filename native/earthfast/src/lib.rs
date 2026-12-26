@@ -8110,6 +8110,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 659 (655-658 are taken by other branches): the tunnel kernels above on dev's 649, and t1j's one profile through
     // an underwater portal (tunnelapproach.rs: tunnel_approach_lines, tunnel_profile_bounds, tunnel_approach_apply, tunnel_mid_joins)
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_lines, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_deck_ahead, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_brow_up, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_profile_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_apply, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_ramps, m)?)?;

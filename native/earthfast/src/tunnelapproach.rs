@@ -12,7 +12,7 @@
 //! Pure: comparisons, IEEE products, sums and sqrt only; every choice by a fixed order (distance in mm, the straighter
 //! line, the lower index).
 
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadwriteArray1};
 use pyo3::prelude::*;
 
 const MIN_RUN_M: f64 = 0.5;         // m of a line left the walk's way for the walk to take it
@@ -451,6 +451,66 @@ pub fn tunnel_approach_lines<'py>(py: Python<'py>, portals: PyReadonlyArray1<'py
     (flat.into_pyarray(py), offs.into_pyarray(py))
 }
 
+/// The line that goes on from a tunnel's end p along way (its way out, a unit vector): the one with an end within reach m
+/// of p that leads away along it (cos at least; over its first reach m), the nearest: (line, 0 its first point or 1 its
+/// last). None: none does. Pure.
+pub fn deck_ahead(p: [f64; 2], way: [f64; 2], lines: &[Vec<[f64; 2]>], reach: f64, cos: f64) -> Option<(usize, usize)> {
+    let dist = |a: [f64; 2], b: [f64; 2]| ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])).sqrt();
+    let mut best: Option<(f64, usize, usize)> = None;
+    for (i, l) in lines.iter().enumerate().filter(|(_, l)| l.len() >= 2) {
+        for e in 0..2 {
+            let at = |k: usize| if e == 0 { l[k] } else { l[l.len() - 1 - k] };
+            let far = |k: usize| dist(at(k), at(0));
+            let k = (1..l.len()).find(|&k| far(k) >= reach).unwrap_or(l.len() - 1);
+            let (off, run) = (dist(at(0), p), far(k));
+            let along = (at(k)[0] - at(0)[0]) * way[0] + (at(k)[1] - at(0)[1]) * way[1];
+            if off <= reach && run > 0.0 && along >= cos * run && best.is_none_or(|b| off < b.0) {
+                best = Some((off, i, e));
+            }
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
+/// The ground g along a tunnel (arc s) with the brow before a portal onto a bridge up at the bridge's road z: end 0 the
+/// first point, 1 the last; from there in, up to reach m, to the first point where the ground is as high as z. The hill
+/// ends short of the bridge there, and a floor held under that brow came out metres under the bridge. Pure.
+pub fn brow_up(s: &[f64], g: &mut [f64], end: usize, z: f64, reach: f64) {
+    let n = g.len();
+    let at = |k: usize| if end == 0 { k } else { n - 1 - k };
+    for k in 0..n {
+        let i = at(k);
+        if (s[i] - s[at(0)]).abs() > reach || k > 0 && g[i] >= z {
+            break;
+        }
+        g[i] = z;
+    }
+}
+
+/// brow_up for Python: g in place.
+#[pyfunction]
+pub fn tunnel_brow_up(s: PyReadonlyArray1<'_, f64>, mut g: PyReadwriteArray1<'_, f64>, end: usize, z: f64, reach: f64) -> PyResult<()> {
+    let (s, g) = (s.as_slice()?, g.as_slice_mut()?);
+    if s.len() != g.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_brow_up: arrays do not fit"));
+    }
+    brow_up(s, g, end, z, reach);
+    Ok(())
+}
+
+/// deck_ahead for Python: xy flat, line i its points offs[i]..offs[i + 1]; (-1, 0) for none.
+#[pyfunction]
+pub fn tunnel_deck_ahead(p: [f64; 2], way: [f64; 2], xy: PyReadonlyArray1<'_, f64>, offs: PyReadonlyArray1<'_, i64>,
+                         reach: f64, cos: f64) -> PyResult<(i64, i64)> {
+    let (xy, offs) = (xy.as_slice()?, offs.as_slice()?);
+    if offs.windows(2).any(|w| w[0] < 0 || w[1] < w[0]) || offs.last().is_some_and(|&n| n as usize * 2 != xy.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_deck_ahead: arrays do not fit"));
+    }
+    let lines: Vec<Vec<[f64; 2]>> = offs.windows(2)
+        .map(|w| (w[0] as usize..w[1] as usize).map(|k| [xy[2 * k], xy[2 * k + 1]]).collect()).collect();
+    Ok(deck_ahead(p, way, &lines, reach, cos).map_or((-1, 0), |(i, e)| (i as i64, e as i64)))
+}
+
 /// profile_bounds for Python: (target, weight, lower, upper, old); a ValueError on arrays that do not fit.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
@@ -492,6 +552,33 @@ pub fn tunnel_approach_apply<'py>(py: Python<'py>, pxy: PyReadonlyArray1<'py, f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brow_before_a_bridge() {
+        // (the Fort Pitt Tunnel's upper road: 242 m just before a bridge at 248)
+        let (s, mut g) = ([0.0, 4.0, 8.0, 12.0, 16.0], [257.0, 252.0, 246.8, 242.2, 241.6]);
+        let mut back = [241.6, 242.2, 246.8, 252.0, 257.0];
+        brow_up(&s, &mut g, 1, 247.7, 20.0);
+        brow_up(&s, &mut back, 0, 247.7, 5.0);
+        assert_eq!(g, [257.0, 252.0, 247.7, 247.7, 247.7]);
+        assert_eq!(back, [247.7, 247.7, 246.8, 252.0, 257.0]);
+        // (a bridge under the ground there: that end alone)
+        let mut low = [250.0; 5];
+        brow_up(&s, &mut low, 0, 247.7, 20.0);
+        assert_eq!(low, [247.7, 250.0, 250.0, 250.0, 250.0]);
+    }
+
+    #[test]
+    fn the_bridge_a_tunnel_ends_at() {
+        let out = [1.0, 0.0];
+        let (on, back) = (vec![[4.0, 1.0], [30.0, 2.0], [90.0, 2.0]], vec![[60.0, -2.0], [3.0, -1.0]]);
+        let (far, across) = (vec![[12.0, 0.0], [60.0, 0.0]], vec![[1.0, 0.0], [1.0, 40.0]]);
+        let behind = vec![[1.0, 0.0], [-40.0, 0.0]];
+        let run = |l: &[&Vec<[f64; 2]>]| deck_ahead([0.0, 0.0], out, &l.iter().map(|v| (*v).clone()).collect::<Vec<_>>(), 8.0, 0.9);
+        assert_eq!(run(&[&far, &across, &behind, &on]), Some((3, 0)));
+        assert_eq!(run(&[&on, &back]), Some((1, 1)));      // (the nearer, drawn towards the tunnel)
+        assert_eq!(run(&[&far, &across, &behind]), None);
+    }
 
     #[test]
     fn a_short_gap_between_two_tunnels_is_held_to_its_last_quarter() {
