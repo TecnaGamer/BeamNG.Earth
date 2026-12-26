@@ -171,8 +171,8 @@ def _road_layer(cell_fn, key, snapshot):
             feats.__dict__.pop("_bnge_ctx", None)
             # (its own short side: what is made short on the copy marks the copy alone, and in a shared one the original,
             # unmarked, would hand it out past STAND_IN_S)
-            if feats.__dict__.get("_faulty") is not None:
-                feats.__dict__["_faulty"] = dict(feats.__dict__["_faulty"])
+            import roads
+            roads._short_copy(feats.__dict__)
             feats._bnge_fallback = time.monotonic()
         snapshot[key] = feats
     feats = snapshot[key]

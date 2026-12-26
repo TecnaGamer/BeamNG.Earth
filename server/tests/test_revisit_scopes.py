@@ -432,6 +432,42 @@ class ShortCellMemoTest(unittest.TestCase):
         self.assertTrue(self.specs(f, made, fault=False)[1].complete, "the original handed out its copy's short specs")
         self.assertEqual(len(made), 2)
 
+    def test_a_fallback_copys_rows_and_widths_stay_off_the_original(self):
+        # (the short side's two entries filled in place: a row the copy made short of a source reached the original,
+        # which handed it out as short of its own lidar rule only)
+        import numpy as np
+        import roads
+        import roadsys
+        f = self.layer()
+        st = f.__dict__
+        roads._short_rows_entry(st, "lidar-rule").raw[7] = ["rule"]
+        roads._short_put(st, "_structure_w", (np.zeros(1, np.uint8), np.full(1, np.nan)), "lidar-rule")
+        for name in ("_level_layer", "_level_layer@twin"):
+            roads._short_put(st, name, (object(),), "lidar-rule")
+
+        def cell(_key):
+            revisit.fault(lidar=True, here=True)
+            return f
+        with revisit.scope():
+            copy = roadsys._road_layer(cell, "k", {})
+            ct = copy.__dict__
+            self.assertEqual(roads._short_rows_get(ct, "raw", [7]), {7: ["rule"]}, "the copy starts with the rows made")
+            for part in ("raw", "rul", "lvl"):
+                roads._rows_put(ct, None, part, [0], [["short"]], "ordinary")
+                self.assertEqual(roads._short_rows_get(ct, part, [0]), {0: ["short"]})
+                self.assertEqual(roads._short_rows_get(st, part, [0]), {}, part)
+            sk, sw = roads._short_get(ct, "_structure_w")
+            sw[0], sk[0] = 9.0, 2
+            sk, sw = roads._short_get(st, "_structure_w")
+            self.assertEqual(int(sk[0]), 0)
+            self.assertTrue(np.isnan(sw[0]))
+            for name in ("_level_layer", "_level_layer@twin"):
+                self.assertIs(roads._short_get(ct, name), roads._MISS)
+                self.assertIsNot(roads._short_get(st, name), roads._MISS)
+        self.assertEqual(st["_faulty"]["rows"][1], "lidar-rule")
+        self.assertTrue(roads._marked(ct))
+        self.assertFalse(roads._marked(st))
+
 
 if __name__ == "__main__":
     unittest.main()

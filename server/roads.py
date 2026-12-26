@@ -711,6 +711,26 @@ def _short_drop(st, *names):
             fa.pop(k, None)
 
 
+def _short_copy(st):
+    """st, a copy of a layer's __dict__, given a short side of its own (roadsys._road_layer): the values kept there are
+    read only but for the short rows and the short structure widths, which are filled in place (each copied: sk before
+    sw, the order their writer needs), and the LevelLayers, which remember what they worked out from the widths they
+    were called with (let go: made again when asked for)."""
+    fa = st.get("_faulty")
+    if fa is None:
+        return
+    fa = st["_faulty"] = dict(fa)
+    ent = fa.get("rows")
+    if ent is not None:
+        r = ent[0]
+        fa["rows"] = (Rows(dict(r.raw), dict(r.rul), dict(r.lvl), r.rule), ent[1])
+    ent = fa.get("_structure_w")
+    if ent is not None:
+        fa["_structure_w"] = ((ent[0][0].copy(), ent[0][1].copy()), ent[1])
+    for k in ("_level_layer", "_level_layer@twin"):
+        fa.pop(k, None)
+
+
 def _short_rows_entry(st, reason):
     """The layer's short rows (a Rows of three dicts, grown in place), made on first use; the layer marked (not for
     its own lidar rule: _short_put). An entry made on the rule takes a later other reason (replayed as that)."""
