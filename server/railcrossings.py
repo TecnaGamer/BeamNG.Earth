@@ -114,7 +114,7 @@ def add(mesh, frame, elev, st, link, collide=False):
         inside = (ts >= a0 - REACH_M) & (ts <= a1 + REACH_M)
         up = np.clip(1.0 - np.maximum(0.0, np.where(ts < a0, a0 - REACH_M - ts, ts - a1 - REACH_M)) / RAMP_M, 0.0, 1.0)
         lat_extra = np.where(np.isfinite(g_lat), np.maximum(0.0, g_lat - g_safe), 0.0) * up
-        g_eff = g_safe + lat_extra
+        g_eff = np.minimum(g_safe + lat_extra, np.maximum(g_safe, z_c))
         z_ramp = g_eff + (z_c - g_eff) * up
         z_ramp = np.maximum(z_ramp, np.minimum(z_c, g_eff + 0.02))
         z = np.where(inside, z_c, z_ramp)

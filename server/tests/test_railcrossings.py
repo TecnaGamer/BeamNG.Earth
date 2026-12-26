@@ -184,6 +184,26 @@ class RailcrossingsEnvelopeTests(unittest.TestCase):
             span_z = V[(V[:, 0] >= 10.0 - rc.REACH_M + 1e-3) & (V[:, 0] <= 10.0 + rc.REACH_M - 1e-3), 2]
             self.assertLessEqual(float(span_z.max()), z_c + 1e-6, msg=label)
 
+    def test_steep_cutting_and_hillside_cap_ramp_below_crossing_level(self):
+        # P1 regression: steep side terrain must not push g_eff above max(g_safe, z_c),
+        # which otherwise creates a hump higher than the crossing slab on approach ramps.
+        xy = np.array([[0.0, 0.0], [20.0, 0.0]], np.float64)
+        z_c = 10.0 + rc.RAIL_TOP_M - rc.CROSS_PROUD_M
+        for label, elev_fn in (
+            ("steep_cutting", lambda pts: 10.0 + 2.0 * np.abs(pts[:, 1])),
+            ("one_sided_hillside", lambda pts: 10.0 + pts[:, 1]),
+        ):
+            link = _FakeLink(xy, crosses=[(0, 10.0)], width=4.0)
+            for collide in (True, False):
+                m = bm._Mesh()
+                rc.add(m, None, _dg(elev_fn), _Station(), link, collide=collide)
+                got = m.result(BIG, (0.0, 0.0, 0.0))
+                self.assertIsNotNone(got, f"{label} collide={collide}")
+                V = got[0]
+                self.assertTrue(np.isfinite(V).all(), f"{label} collide={collide}")
+                cap = max(z_c, 10.02) + (0.0 if collide else rc.STRIPE_LIFT_M) + 1e-6
+                self.assertLessEqual(float(V[:, 2].max()), cap, msg=f"{label} collide={collide}")
+
 
 if __name__ == "__main__":
     unittest.main()
