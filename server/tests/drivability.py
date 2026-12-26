@@ -91,8 +91,8 @@ TRACK_IN_M = 0.8        # m from the carriageway's edge to the outer wheel track
 LEAD_M = 10             # m of the road measured before and after a deck or a tunnel
 JOIN_M = 5.0            # m: a deck or tunnel end this near another's end goes on onto it (a deck runs ~3 m past its map end)
 JOIN_SAME_M = 10.0      # ... this near for the same road's next part (Casagranda's tunnel ends 5.5 m from its bridge; a
-JOIN_MIDDLE_M = 0.5     # m from its end to the line of another tunnel whose middle it joins (not a deck: decks cross in levels)
                         # parallel carriageway's twin structure is another feature, 10 m or more off)
+JOIN_MIDDLE_M = 0.5     # m from its end to the line of another tunnel whose middle it joins (not a deck: decks cross in levels)
 
 
 def _step(z, cls):
