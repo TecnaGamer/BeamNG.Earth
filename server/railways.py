@@ -536,6 +536,21 @@ def limit_near(limits, pt):
     return any(len(xy) >= 2 and float(roads._seg_dist(p, xy[:-1], xy[1:]).min()) <= LIMIT_NEAR_M for xy, _h in limits)
 
 
+def lowest_limits(limits, pts):
+    """Per point of pts (n, 2) the lowest height limit [(xy, m)] passing within LIMIT_NEAR_M of it (limit_near), inf where
+    none does (earthfast rail_lowest_limits: a call per point and limit took 54 s of a Chicago tile under a profiler)."""
+    import fast
+    limits = [(xy, h) for xy, h in limits if len(xy) >= 2]
+    if not limits or not len(pts):
+        return [float("inf")] * len(pts)
+    if not hasattr(fast._ef, "rail_lowest_limits"):
+        return [min([h for xy, h in limits if limit_near([(xy, h)], p)], default=float("inf")) for p in pts]
+    return fast._ef.rail_lowest_limits(
+        np.ascontiguousarray(np.asarray(pts, np.float64)[:, :2]),
+        np.ascontiguousarray(np.concatenate([np.asarray(xy, np.float64)[:, :2] for xy, _h in limits])),
+        np.cumsum([0] + [len(xy) for xy, _h in limits], dtype=np.int64), [float(h) for _xy, h in limits], LIMIT_NEAR_M)
+
+
 def level_bridges(frame, cells, rails, reach_box):
     """rails with each short bridge part over a road on level ground (level_bridge) made a ground part: the road then
     crosses it at grade (a level crossing) instead of being dug under it."""
@@ -1135,7 +1150,8 @@ APPROACH_FROM_M = 4.0       # m beyond the end the level stretch may start, at t
 APPROACH_FLAT_M = 16.0      # m of track over which the ground has to be level (within the grade, + APPROACH_TOL_M)
 APPROACH_TOL_M = 0.4        # m: the DEM's own bumps on a level stretch
 APPROACH_MIN_M = 0.5        # m: a smaller rise is left as it is
-APPROACH_RAISE_MAX_M = 8.0  # m an end is raised at most (more: bad data, left as it is)
+APPROACH_RAISE_MAX_M = 8.0  # m an end is raised at most (more: bad data, left as it is, unless the track lies as high
+CUT_RAISE_MAX_M = 16.0      # past the bridge's other end too: a deep cutting, then this much; as in railprof.rs)
 LINE_GRADE = {"light_rail": 0.05}   # a class's steepest grade where it is not GRADE's (light rail climbs to 5-6 %)
 
 
@@ -1160,7 +1176,7 @@ def approach_levels_many(xys, ground, grades=None):
             rays += [None, None]
     pts = [r for r in rays if r is not None]
     z_all = np.asarray(ground(np.concatenate(pts)), np.float64).ravel() if pts else np.zeros(0)
-    found, k = [], 0
+    found, k, deep = [], 0, set()
     w = int(round(APPROACH_FLAT_M / STEP_M))
     for j, r in enumerate(rays):
         if r is None:
@@ -1175,11 +1191,21 @@ def approach_levels_many(xys, ground, grades=None):
                 seg = z[i:i + w + 1]
                 if seg.max() - seg.min() <= grade * APPROACH_FLAT_M + APPROACH_TOL_M:
                     level = float(np.median(seg))
-                    if APPROACH_MIN_M <= level - float(z[0]) <= APPROACH_RAISE_MAX_M:
+                    if APPROACH_MIN_M <= level - float(z[0]) <= CUT_RAISE_MAX_M:
                         got = (level, float(d[i]))
+                        deep.add(len(found) if level - float(z[0]) > APPROACH_RAISE_MAX_M else -1)
                     break
         found.append(got)
-    return [(found[2 * j], found[2 * j + 1]) for j in range(len(xys))]
+    out = []
+    for j, xy in enumerate(xys):
+        a, b = found[2 * j], found[2 * j + 1]
+        if 2 * j in deep or 2 * j + 1 in deep:      # (more than APPROACH_RAISE_MAX_M: as high past both ends, or not)
+            grade = grades[j] if grades is not None else GRADE
+            if a is None or b is None or abs(a[0] - b[0]) > \
+                    grade * (float(_arc(np.asarray(xy, np.float64))[-1]) + a[1] + b[1]) + APPROACH_TOL_M:
+                a, b = (None if 2 * j in deep else a), (None if 2 * j + 1 in deep else b)
+        out.append((a, b))
+    return out
 
 
 def profile(rails, ground, underpasses=()):
@@ -1238,6 +1264,37 @@ def profile(rails, ground, underpasses=()):
          BALLAST_H, DECK_RAISE_MAX_M, SEED_LIFT_MAX_M, TUNNEL_NEED_M])
     # (a ground part of fewer than 3 points that nothing lifted: the Python's bed was the ground array itself)
     return [((shared.get(n, zgs[n]) if s else z), zgs[n]) for n, (z, s) in enumerate(zip(zb, same))]
+
+
+OVER_ROAD_CLEAR_M = 4.7     # m a railway deck's underside clears a road under it (a lorry's 4.0 to 4.3 m and some more) ...
+OVER_LIMIT_SPARE_M = 0.3    # ... or this much over the road's own height limit, where that is less
+OVER_ROAD_OUT_M = 12.0      # m along the road either side of the deck its height is read at too
+
+
+def clear_roads(frame, cells, box, rails, ground, zb, reach=REACH_M):
+    """The beds zb (one array, the parts of rails end to end) with the bridge decks risen over the ground roads they cross,
+    as far as the track's grade allows from the deck's own ends, which stay (earthfast rail_deck_room). A long viaduct's
+    straight line between its ends says nothing of the motorway half way along it (GitHub #1789)."""
+    import fast
+    if not hasattr(fast._ef, "rail_deck_room") or not any(r[2] == "bridge" and len(r[3]) > 2 for r in rails):
+        return zb
+    ways = [(ln, h) for ln, h in crossings(frame, cells, box, reach) if len(ln) >= 2]
+    if not ways:
+        return zb
+
+    def flat(lines):
+        return (np.ascontiguousarray(np.concatenate(lines), np.float64),
+                np.cumsum([0] + [len(ln) for ln in lines], dtype=np.int64))
+    xy, off = flat([r[3] for r in rails])
+    part, arc, side, pts = fast._ef.rail_over_roads(xy, off, [r[2] for r in rails], *flat([ln for ln, _h in ways]),
+                                                    [float(h) for _ln, h in ways], DECK_HALF_M, OVER_ROAD_OUT_M)
+    if not part:
+        return zb
+    limits = height_limits(frame, cells)
+    need = [min(OVER_ROAD_CLEAR_M, h + OVER_LIMIT_SPARE_M) + DECK_D - BALLAST_H for h in lowest_limits(limits, pts[::3])]
+    road_z = np.ascontiguousarray(np.asarray(ground(pts), np.float64).ravel())
+    return fast._ef.rail_deck_room(xy, off, np.ascontiguousarray(zb, np.float64), part, arc, side, road_z, need,
+                                   [LINE_GRADE.get(r[1], GRADE) for r in rails])
 
 
 RAIL_TOP_M = BALLAST_H - SLEEPER_SINK + SLEEPER_H + RAIL_H    # the rails' top over the bed

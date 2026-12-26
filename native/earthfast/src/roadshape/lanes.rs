@@ -511,15 +511,14 @@ fn fork_event(c: &Ctx, n: usize) -> Option<String> {
     let half = &pm_;
     let mut samples: Vec<(f64, f64, f64)> = Vec::new();
     let mut t = prm[P_STEP];
-    let mut side = 0.0;
     while t <= pb_.len() {
         let (p, _) = pb_.at(t);
         let (s, d) = half.project(p);
         if s >= half.len() - 1e-6 { break; }
-        if side == 0.0 && (if d < 0.0 { -d } else { d }) >= 1.0 { side = if d < 0.0 { -1.0 } else { 1.0 }; }
         samples.push((t, s, d));
         t += prm[P_STEP];
     }
+    let mut side = roadsys::geom::branch_side(&samples, w);
     if side == 0.0 {
         let (gm, vm, fm) = arms[mi];
         let (gb, vb, fb) = arms[bi];

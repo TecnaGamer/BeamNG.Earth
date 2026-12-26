@@ -1,0 +1,308 @@
+//! Where a road bridge's piers may stand (roads.pier_sites): for each nominal site, evenly spaced along the deck, the
+//! arcs within reach of it whose pier clears every road, track and lower deck under the bridge, the nearest first. The
+//! whole foot is tested (a wall from end to end, each column of a bent), against each road's own half width: 7 m from
+//! the centre line, whatever the road, left piers in a motorway's outer lanes (GitHub #1744), and a stack's piers went
+//! through the decks below. And how deep a deck truss may hang under its bridge (bridgetypes.truss_members): a span's
+//! eighth whatever lay under it put its lower chord on the motorway below, eight metres down (GitHub #1744).
+
+use numpy::{PyReadonlyArray1, PyReadonlyArray2};
+use pyo3::prelude::*;
+
+use crate::dm::Dm;
+
+type P2 = [f64; 2];
+
+/// What a pier keeps off: segment a-b, no part of the foot nearer than `clear`. `z` (at a, b): a deck's top, an obstacle
+/// only where it lies more than `Deck::over` under the bridge's own; None: on the ground.
+pub struct Obstacle {
+    pub a: P2,
+    pub b: P2,
+    pub clear: f64,
+    pub z: Option<P2>,
+}
+
+/// The bridge's deck: arcs s, points xy, tops z.
+pub struct Deck<'a> {
+    pub s: &'a [f64],
+    pub xy: &'a [P2],
+    pub z: &'a [f64],
+    pub over: f64,
+}
+
+/// Its piers' foot across the deck: one wall of half length `wall`, or columns at `columns` (offsets from the line).
+pub enum Foot<'a> {
+    Wall(f64),
+    Columns(&'a [f64]),
+}
+
+impl Deck<'_> {
+    /// The point, unit along and top at arc x (inside the deck).
+    fn at(&self, x: f64) -> (P2, P2, f64) {
+        let n = self.s.len();
+        let k = self.s.partition_point(|&a| a <= x).clamp(1, n - 1);
+        // (doubled points: the last segment with a length)
+        let k = (1..=k).rev().find(|&k| self.s[k] > self.s[k - 1]).unwrap_or(k);
+        let (p, q, l) = (self.xy[k - 1], self.xy[k], (self.s[k] - self.s[k - 1]).max(1e-9));
+        let t = ((x - self.s[k - 1]) / l).clamp(0.0, 1.0);
+        let d = [q[0] - p[0], q[1] - p[1]];
+        ([p[0] + t * d[0], p[1] + t * d[1]], [d[0] / l, d[1] / l], self.z[k - 1] + t * (self.z[k] - self.z[k - 1]))
+    }
+}
+
+/// (distance, share along a-b) of the point p from segment a-b.
+fn point_seg(p: P2, a: P2, b: P2) -> (f64, f64) {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let l2 = (d[0] * d[0] + d[1] * d[1]).max(1e-12);
+    let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2).clamp(0.0, 1.0);
+    ((p[0] - (a[0] + t * d[0])).dhypot(p[1] - (a[1] + t * d[1])), t)
+}
+
+/// (distance, share along a-b of its nearest point) of segment p-q from segment a-b.
+fn seg_seg(p: P2, q: P2, a: P2, b: P2) -> (f64, f64) {
+    let (r, d) = ([q[0] - p[0], q[1] - p[1]], [b[0] - a[0], b[1] - a[1]]);
+    let w = [a[0] - p[0], a[1] - p[1]];
+    let den = r[0] * d[1] - r[1] * d[0];
+    if den.abs() > 1e-12 {
+        let u = (w[0] * d[1] - w[1] * d[0]) / den;
+        let t = (w[0] * r[1] - w[1] * r[0]) / den;
+        if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&t) {
+            return (0.0, t);
+        }
+    }
+    let ends = [point_seg(p, a, b), point_seg(q, a, b), (point_seg(a, p, q).0, 0.0), (point_seg(b, p, q).0, 1.0)];
+    ends.into_iter().fold((f64::INFINITY, 0.0), |m, e| if e.0 < m.0 { e } else { m })
+}
+
+fn clear_at(deck: &Deck, foot: &Foot, near: &[&Obstacle], x: f64) -> bool {
+    let (p, u, top) = deck.at(x);
+    let off = |o: f64| [p[0] - u[1] * o, p[1] + u[0] * o];
+    near.iter().all(|o| {
+        let hit = |(d, t): (f64, f64)| {
+            d < o.clear && o.z.is_none_or(|z| z[0] + t * (z[1] - z[0]) < top - deck.over)
+        };
+        match foot {
+            Foot::Wall(h) => !hit(seg_seg(off(-h), off(*h), o.a, o.b)),
+            Foot::Columns(c) => !c.iter().any(|&c| hit(point_seg(off(c), o.a, o.b))),
+        }
+    })
+}
+
+/// The clear arcs of each of the n - 1 nominal sites of a deck of n spans, at most `reach` from the site and at least
+/// `end` from the deck's ends, `step` apart, the nearest first (at equal distance the one further along).
+pub fn clear_sites(deck: &Deck, foot: &Foot, obstacles: &[Obstacle], n: usize, reach: f64, end: f64, step: f64)
+    -> Vec<Vec<f64>> {
+    let m = deck.s.len();
+    if m < 2 || n < 2 || !(step > 0.0) {
+        return Vec::new();
+    }
+    let len = deck.s[m - 1];
+    let half = match foot {
+        Foot::Wall(h) => *h,
+        Foot::Columns(c) => c.iter().fold(0.0, |a: f64, c| a.max(c.abs())),
+    };
+    let steps = (reach / step).floor() as usize;
+    (1..n).map(|i| {
+        let at = len * i as f64 / n as f64;
+        // (only what can come near this site: within the reach along the deck and the foot across it)
+        let c = deck.at(at).0;
+        let near: Vec<&Obstacle> = obstacles.iter()
+            .filter(|o| point_seg(c, o.a, o.b).0 < o.clear + half + reach + step).collect();
+        let mut out = Vec::new();
+        for k in 0..=steps {
+            let d = k as f64 * step;
+            for x in [at + d, at - d].into_iter().take(if k == 0 { 1 } else { 2 }) {
+                if x >= end && x <= len - end && clear_at(deck, foot, &near, x) {
+                    out.push(x);
+                }
+            }
+        }
+        out
+    }).collect()
+}
+
+/// A deck truss's stations: across it from l to r, its top chord at `top`, the ground under it at `ground`.
+pub struct Station {
+    pub l: P2,
+    pub r: P2,
+    pub top: f64,
+    pub ground: f64,
+}
+
+/// What a deck truss keeps over: a road or a deck `headroom`, the ground `over_ground`; its depth changes by at most
+/// `slope` a station; shallower than `least`, there is none.
+pub struct Room {
+    pub headroom: f64,
+    pub over_ground: f64,
+    pub along: f64,
+    pub slope: f64,
+    pub least: f64,
+}
+
+/// The depth (m) of a deck truss at each station, at most `depth`, 0 where it has no room. Under it: segments a-b of
+/// roads and decks (clear: their half width; z: their surface), each counted for the stations it passes within
+/// `along` of (half a panel: what lies between two stations is under the chord that joins them).
+pub fn truss_depths(st: &[Station], under: &[Obstacle], depth: f64, room: &Room) -> Vec<f64> {
+    let mut d: Vec<f64> = st.iter().map(|s| {
+        let floor = under.iter().fold(s.ground + room.over_ground, |f, o| {
+            let (dist, t) = seg_seg(s.l, s.r, o.a, o.b);
+            let z = o.z.map_or(s.ground, |z| z[0] + t * (z[1] - z[0]));
+            if dist < o.clear + room.along && z < s.top { f.max(z + room.headroom) } else { f }
+        });
+        let free = (s.top - floor).min(depth);
+        if free < room.least { 0.0 } else { free }
+    }).collect();
+    // (haunched: shallower toward the station with the least room, on both sides of it; a gap is an end, not a haunch)
+    let n = d.len();
+    for i in 1..n {
+        if d[i] > 0.0 && d[i - 1] > 0.0 { d[i] = d[i].min(d[i - 1] + room.slope); }
+    }
+    for i in (1..n).rev() {
+        if d[i] > 0.0 && d[i - 1] > 0.0 { d[i - 1] = d[i - 1].min(d[i] + room.slope); }
+    }
+    d
+}
+
+/// truss_depths for Python: stations (left, right, top, ground), what is under them (a-b, half, za, zb).
+#[pyfunction]
+#[pyo3(signature = (left, right, top, ground, a, b, half, za, zb, depth, headroom, over_ground, along, slope, least))]
+#[allow(clippy::too_many_arguments)]
+pub fn deck_truss_depths<'py>(left: PyReadonlyArray2<'py, f64>, right: PyReadonlyArray2<'py, f64>,
+                              top: PyReadonlyArray1<'py, f64>, ground: PyReadonlyArray1<'py, f64>,
+                              a: PyReadonlyArray2<'py, f64>, b: PyReadonlyArray2<'py, f64>,
+                              half: PyReadonlyArray1<'py, f64>, za: PyReadonlyArray1<'py, f64>,
+                              zb: PyReadonlyArray1<'py, f64>, depth: f64, headroom: f64, over_ground: f64,
+                              along: f64, slope: f64, least: f64) -> PyResult<Vec<f64>> {
+    let (l, r, tv, gv) = (rows(&left)?, rows(&right)?, col(&top), col(&ground));
+    if [r.len(), tv.len(), gv.len()] != [l.len(); 3] {
+        return Err(pyo3::exceptions::PyValueError::new_err("deck_truss_depths: mismatched lengths"));
+    }
+    let under = obstacles(&a, &b, &half, &za, &zb)?;
+    let st: Vec<Station> = (0..l.len()).map(|i| Station { l: l[i], r: r[i], top: tv[i], ground: gv[i] }).collect();
+    Ok(truss_depths(&st, &under, depth, &Room { headroom, over_ground, along, slope, least }))
+}
+
+fn rows(v: &PyReadonlyArray2<'_, f64>) -> PyResult<Vec<P2>> {
+    let v = v.as_array();
+    if v.nrows() > 0 && v.ncols() != 2 {
+        return Err(pyo3::exceptions::PyValueError::new_err("bridgepiers: points need two columns"));
+    }
+    Ok(v.rows().into_iter().map(|r| [r[0], r[1]]).collect())
+}
+
+fn col(v: &PyReadonlyArray1<'_, f64>) -> Vec<f64> {
+    v.as_array().to_vec()
+}
+
+fn obstacles(a: &PyReadonlyArray2<'_, f64>, b: &PyReadonlyArray2<'_, f64>, clear: &PyReadonlyArray1<'_, f64>,
+             za: &PyReadonlyArray1<'_, f64>, zb: &PyReadonlyArray1<'_, f64>) -> PyResult<Vec<Obstacle>> {
+    let (av, bv, cv, zav, zbv) = (rows(a)?, rows(b)?, col(clear), col(za), col(zb));
+    if [bv.len(), cv.len(), zav.len(), zbv.len()] != [av.len(); 4] {
+        return Err(pyo3::exceptions::PyValueError::new_err("bridgepiers: mismatched lengths"));
+    }
+    Ok((0..av.len()).map(|i| Obstacle {
+        a: av[i],
+        b: bv[i],
+        clear: cv[i],
+        z: if zav[i].is_nan() || zbv[i].is_nan() { None } else { Some([zav[i], zbv[i]]) },
+    }).collect())
+}
+
+/// clear_sites for Python: the deck (s, xy, z), its foot (columns empty: a wall of half length wall), the obstacles
+/// a-b with their clear distance and tops (za, zb; NaN: on the ground).
+#[pyfunction]
+#[pyo3(signature = (s, xy, z, wall, columns, a, b, clear, za, zb, n, reach, end, step, over))]
+#[allow(clippy::too_many_arguments)]
+pub fn bridge_pier_arcs<'py>(s: PyReadonlyArray1<'py, f64>, xy: PyReadonlyArray2<'py, f64>,
+                             z: PyReadonlyArray1<'py, f64>, wall: f64, columns: Vec<f64>,
+                             a: PyReadonlyArray2<'py, f64>, b: PyReadonlyArray2<'py, f64>,
+                             clear: PyReadonlyArray1<'py, f64>, za: PyReadonlyArray1<'py, f64>,
+                             zb: PyReadonlyArray1<'py, f64>, n: usize, reach: f64, end: f64, step: f64, over: f64)
+    -> PyResult<Vec<Vec<f64>>> {
+    let (sv, xyv, zv) = (col(&s), rows(&xy)?, col(&z));
+    if xyv.len() != sv.len() || zv.len() != sv.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("bridge_pier_arcs: mismatched lengths"));
+    }
+    let obstacles = obstacles(&a, &b, &clear, &za, &zb)?;
+    let deck = Deck { s: &sv, xy: &xyv, z: &zv, over };
+    let foot = if columns.is_empty() { Foot::Wall(wall) } else { Foot::Columns(&columns) };
+    Ok(clear_sites(&deck, &foot, &obstacles, n, reach, end, step))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: [f64; 3] = [0.0, 50.0, 100.0];
+    const XY: [P2; 3] = [[0.0, 0.0], [50.0, 0.0], [100.0, 0.0]];
+    const Z: [f64; 3] = [12.0; 3];
+
+    fn first(foot: &Foot, o: &[Obstacle]) -> Option<f64> {
+        let deck = Deck { s: &S, xy: &XY, z: &Z, over: 2.0 };
+        let got = clear_sites(&deck, foot, o, 2, 20.0, 10.0, 1.0);
+        assert_eq!(got.len(), 1);
+        got[0].first().copied()
+    }
+
+    fn road(x: f64, clear: f64, z: Option<P2>) -> Obstacle {
+        Obstacle { a: [x, -60.0], b: [x, 60.0], clear, z }
+    }
+
+    #[test]
+    fn nothing_under_it_stands_in_the_middle() {
+        assert_eq!(first(&Foot::Wall(4.0), &[]), Some(50.0));
+    }
+
+    #[test]
+    fn moved_by_the_roads_own_width() {
+        assert_eq!(first(&Foot::Wall(4.0), &[road(52.0, 5.0, None)]), Some(47.0));
+        assert_eq!(first(&Foot::Wall(4.0), &[road(52.0, 12.0, None)]), Some(40.0));
+        assert_eq!(first(&Foot::Wall(4.0), &[road(50.0, 40.0, None)]), None, "no room: left out");
+    }
+
+    #[test]
+    fn the_walls_far_end_counts() {
+        // a road along the deck, 6 m beside its line: clear of the line, not of the wall's end
+        let o = [Obstacle { a: [0.0, 6.0], b: [100.0, 6.0], clear: 3.0, z: None }];
+        assert_eq!(first(&Foot::Wall(2.0), &o), Some(50.0));
+        assert_eq!(first(&Foot::Wall(4.0), &o), None);
+    }
+
+    #[test]
+    fn a_road_between_two_columns() {
+        let o = [Obstacle { a: [0.0, 0.0], b: [100.0, 0.0], clear: 6.0, z: None }];
+        assert_eq!(first(&Foot::Columns(&[-8.0, 8.0]), &o), Some(50.0));
+        assert_eq!(first(&Foot::Columns(&[-8.0, 0.0, 8.0]), &o), None);
+    }
+
+    #[test]
+    fn only_a_lower_deck_is_in_the_way() {
+        assert_eq!(first(&Foot::Wall(4.0), &[road(50.0, 5.0, Some([5.0, 5.0]))]), Some(55.0));
+        assert_eq!(first(&Foot::Wall(4.0), &[road(50.0, 5.0, Some([12.0, 12.0]))]), Some(50.0), "the bridge itself");
+        assert_eq!(first(&Foot::Wall(4.0), &[road(50.0, 5.0, Some([20.0, 20.0]))]), Some(50.0), "the one above");
+    }
+
+    fn truss(roads: &[Obstacle]) -> Vec<f64> {
+        let st: Vec<Station> = (0..7).map(|i| {
+            let x = 14.0 * i as f64;
+            Station { l: [x, 6.0], r: [x, -6.0], top: 20.0, ground: 0.0 }
+        }).collect();
+        truss_depths(&st, roads, 12.0, &Room { headroom: 5.0, over_ground: 1.0, along: 7.0, slope: 3.5, least: 2.0 })
+    }
+
+    #[test]
+    fn a_truss_over_open_ground_is_as_deep_as_its_span_asks() {
+        assert_eq!(truss(&[]), vec![12.0; 7]);
+    }
+
+    #[test]
+    fn a_truss_keeps_the_road_under_its_headroom() {
+        // a road's surface 9 m under the top chord at the fourth station: 4 m of truss there, deeper away from it
+        assert_eq!(truss(&[road(42.0, 4.0, Some([11.0, 11.0]))]), vec![12.0, 11.0, 7.5, 4.0, 7.5, 11.0, 12.0]);
+        // ... 6 m under it: no room for one, and the rest keeps its depth
+        assert_eq!(truss(&[road(42.0, 4.0, Some([14.0, 14.0]))]), vec![12.0, 12.0, 12.0, 0.0, 12.0, 12.0, 12.0]);
+        // ... between two stations: under both
+        assert_eq!(truss(&[road(49.0, 4.0, Some([14.0, 14.0]))])[3..5], [0.0, 0.0]);
+        // a deck over the truss is not under it
+        assert_eq!(truss(&[road(42.0, 4.0, Some([25.0, 25.0]))]), vec![12.0; 7]);
+    }
+}

@@ -382,11 +382,17 @@ def home_copy(feats, i):
     cell: mapdata's _bnge_neighbours), None where that is this cell or not at hand. A road's copies in the cells it
     crosses each see other roads round them: what depends on those (its lanes, its bridge ranges) is taken from one."""
     me = feats.__dict__.get("_bnge_cell")
-    hook = feats.__dict__.get("_bnge_neighbours")
-    if me is None or hook is None:
+    if me is None or feats.__dict__.get("_bnge_neighbours") is None:
         return None
-    home = _home_cells(feats)[i]        # (every feature's at once: _home_cell one by one was 0.5 CPU-s of a cold tile)
-    if home == me[0]:
+    # (every feature's at once: _home_cell one by one was 0.5 CPU-s of a cold tile)
+    return _copy_in(feats, i, _home_cells(feats)[i])
+
+
+def _copy_in(feats, i, home):
+    """home_copy, of the cell named home."""
+    me = feats.__dict__.get("_bnge_cell")
+    hook = feats.__dict__.get("_bnge_neighbours")
+    if me is None or hook is None or home == me[0]:
         return None
     import mapdata
     import revisit
@@ -528,7 +534,7 @@ def level_ranges(feats, i, _home=True):
     elevated stretches, the copy in each cell saw other roads (a ramp by I-395 in Baltimore: one deck from 9.5 % in
     one cell, two with a ground gap at 14-16 % in the next, both drawn, one 8 m under the other)."""
     if MAPPED_RANGES():
-        return tag_level_ranges(feats, i)
+        return mapped_ranges(feats, i)
     if _home and HOME_RANGES_ON:
         h = home_copy(feats, i)
         if h is not None:
@@ -555,8 +561,8 @@ def level_ranges(feats, i, _home=True):
 
 def MAPPED_RANGES():
     """BNE_ROADSYS=surface (the road system's M5, the user 2026-11-25: "the map's tag strictly"): every off-ground range
-    is the map's own (tag_level_ranges): no range lengthened over the roads under it, joined over lidar stretches or
-    inferred from a grade separation, for the deck builder, its bents and caps, the ground roads and the grading alike,
+    is the map's own (mapped_ranges: tag_level_ranges, but a bridge that ends over a road goes on past it): no other
+    range lengthened over the roads under it, joined over lidar stretches or inferred from a grade separation, for the deck builder, its bents and caps, the ground roads and the grading alike,
     so a bridge stops at its mapped end and the road goes on onto its graded approach. The facts made from them are
     keyed apart (_facts_key) and the plans too (plancache.plans_format)."""
     return roadsys.SURFACE
@@ -566,7 +572,7 @@ def _level_lists(feats, idx):
     """{i: level_ranges(feats, i)} of features idx (the memos' lists themselves: callers must not change them): the
     home copies' (home_copy) and this layer's each made at once, the neighbours asked once."""
     if MAPPED_RANGES():
-        return {i: tag_level_ranges(feats, i) for i in idx}
+        return {i: mapped_ranges(feats, i) for i in idx}
     import mapdata
     import revisit
     out, own, by = {}, [], {}
@@ -1018,7 +1024,7 @@ def _facts_key(feats, kind, extra):
     # (by FACTS_FORMAT, not the code: kept across updates, the user, 2026-11-02; cid carries the map data's versions)
     # (MAPPED_RANGES: the facts of the mapped ranges, apart from everyone else's)
     if MAPPED_RANGES():
-        kind = f"{kind}.mapped2"        # (2, t1j: the tunnels' specs by the mapped ranges, _bridge_specs)
+        kind = f"{kind}.mapped3"        # (2, t1j: the tunnels' specs by the mapped ranges, _bridge_specs; 3: mapped_ranges)
     return revisit.format_key("cellfacts", FACTS_FORMAT, kind, cid, extra)
 
 
@@ -2113,6 +2119,143 @@ def tag_level_ranges(feats, i):
     if got is None:
         got = feats.__dict__["_tag_ranges"] = _tag_ranges_all(feats)
     return list(got[i])
+
+
+# A bridge the map ends over a road that passes under it (GitHub #1782: Interstate 90 above the ramp that leaves from under
+# it) goes on until that road's carriageway and END_REACH_MARGIN_M are clear of it, across the bridge's whole width, at
+# most SKEW_MAX_M: the road under it was cut through the ground the upper road goes on over, a 2.6 m step in its lanes.
+# Only that far: the abutment's slope (SKEW_SLOPE_M) is the graded approach's, as at any mapped end.
+END_REACH_MARGIN_M = 2.5    # (the cutting's slope: at 1.5 m a notch of 1.2 m stayed behind the deck at #1782)
+END_NEAR_M = 60.0           # m: a bridge's end in another cell this near is as that cell finds it (twice SKEW_MAX_M: what is
+# built in this cell reads no copy's end farther off). Every end asked for loads that cell: at 500 m a 20 km viaduct
+# was followed from cell to cell (#1371: 421 cell loads for 203, 408 s for 129)
+END_HOME_M = 500.0          # m, of a road whose home cell this is (_home_cells): its whole deck is drawn from this copy.
+# Ended as the map has it, the deck of the 9th Street Bridge in Pittsburgh lay 3.7 m short of the ground, which the cell
+# at that end had cut back to the longer bridge: a slot across all four lanes (GitHub #1457)
+
+
+def mapped_ranges(feats, i):
+    """tag_level_ranges with each bridge range going on past a road it ends over (END_REACH_MARGIN_M), as far as its own
+    road goes: not on into the roads joined there (_skew_decks does; GitHub #896: Fort Pitt Bridge's end is where two
+    ramps part, and the road beside them came under both). A road's copies in the cells it crosses each see other roads under it, so a range's end
+    is as the cell it lies in finds it (_copy_in), the same whichever copy is asked; one more than END_NEAR_M from this
+    cell is as this one finds it (nothing is built there from this copy)."""
+    rows = _mapped_layer(feats)
+    cells = rows[1].get(i)
+    if cells is None:
+        return list(rows[0][i])
+    me = feats.__dict__["_bnge_cell"][0]
+    out = list(_tag_ranges_list(feats)[i])
+    for c in cells:
+        if c == me:
+            out += rows[0][i]
+            continue
+        h = _copy_in(feats, i, c)
+        if h is not None:
+            other = _mapped_layer(h[0])[0][h[1]]
+            out += map_ranges(_single_ring(h[0], h[1]), _single_ring(feats, i), list(other))
+    return _as_mapped(feats, i, _union_ranges(out))
+
+
+def structure_ranges(feats, i, alone=False):
+    """The bridge and tunnel ranges the road system builds feature i with: mapped_ranges under MAPPED_RANGES, else the
+    map's tags (the deck builder's own ranges are not its: M5). alone: by this cell's roads, no other cell asked
+    (roadsys._table: the network has the copies of all the cells it reads and joins theirs, roadsys._joined_bridges)."""
+    if not MAPPED_RANGES():
+        return tag_level_ranges(feats, i)
+    return list(_mapped_layer(feats)[0][i]) if alone else mapped_ranges(feats, i)
+
+
+def _mapped_layer(feats):
+    return _layer_memo(feats, "_mapped_rows", lambda: _mapped_rows(feats))
+
+
+def _union_ranges(rngs):
+    """Sorted ranges, those of one kind that overlap or touch joined (a tunnel's are the same in every copy). Pure."""
+    out = []
+    for a, b, kind in sorted(rngs):
+        if out and out[-1][2] == kind and a <= out[-1][1] + 1e-9:
+            out[-1] = (out[-1][0], max(out[-1][1], b), kind)
+        else:
+            out.append((a, b, kind))
+    return out
+
+
+def _mapped_rows(feats):
+    """([range list] of every feature by this cell's roads alone, _end_cells): mapped_ranges' input. The native rule is
+    _skew_decks' (earthfast.LevelLayer.rules) on the map's own ranges; widths without level ranges (_structure_width),
+    which read no neighbour's (the specs' would: gradesep asks this layer's tags)."""
+    off, rng, kinds = _tag_flat(feats)
+    lists = _ranges_lists(off, rng, kinds)
+    has = np.repeat(np.arange(len(off) - 1, dtype=np.int64), np.diff(off))
+    br = np.unique(has[kinds == _KIND_CODES["bridge"]])
+    if SKEW_ON and len(br):
+        # (a road with a tunnel keeps its own: the rule moves portals too, _tunnel_reach)
+        idx = np.setdiff1d(np.arange(len(feats)), has[kinds == _KIND_CODES["tunnel"]]).tolist()
+        sk, sw = _structure_widths(feats, np.arange(len(feats)))
+        drawn = sk == 2
+        prm = _level_prm()
+        prm[1], prm[2] = END_REACH_MARGIN_M, 0.0
+        layer = _new_level_layer(feats, np.ascontiguousarray(off, np.int64), np.ascontiguousarray(rng, np.float64),
+                                 np.ascontiguousarray(kinds, np.int8))
+        for i, r in zip(idx, _ranges_lists(*layer.rules(
+                drawn.astype(np.uint8), np.where(drawn, sw, np.nan), sk, sw, np.asarray(idx, np.int64),
+                *_ranges_flat([lists[i] for i in idx]), np.zeros(0, np.int64), np.zeros((0, 4)), _STEP_SKEW, prm))):
+            lists[i] = _as_mapped(feats, i, r)
+    return lists, _end_cells(feats, br.tolist())
+
+
+def _as_mapped(feats, i, rngs):
+    """A road's ranges rngs less what the map (_tag_ranges_list) gives no reason for: a range that is none of its bridges
+    made longer (one going on from the road joined there), and any end moved less than END_REACH_MARGIN_M: it is clear
+    of the road under it as the map has it, only the margin was short (#1785: ends moved 0.1 to 1.1 m, 41 more spots
+    with too little room), or it only took the rounding of another cell's copy (map_ranges; #1371)."""
+    tags = _tag_ranges_list(feats)[i]
+    ring = _single_ring(feats, i) if rngs != tags else None
+    if ring is None:
+        return list(rngs)
+    near = END_REACH_MARGIN_M / max(float(_ring_metric(ring)[5][-1]), 1e-9)
+
+    def end(v, mapped):
+        w = min(mapped, key=lambda e: abs(e - v))
+        return w if abs(w - v) < near else v
+
+    return [(end(a, [t[0] for t in tags]), end(b, [t[1] for t in tags]), kind) for a, b, kind in rngs
+            if any(k == kind and u < b and v > a for u, v, k in tags)]
+
+
+def _end_cells(feats, bridges):
+    """{feature: sorted cell names} of the features mapped_ranges asks other cells for: the bridges with an end in
+    another cell, END_NEAR_M from this one at most, END_HOME_M where it is the road's home cell."""
+    me = feats.__dict__.get("_bnge_cell")
+    if me is None or feats.__dict__.get("_bnge_neighbours") is None or not bridges:
+        return {}
+    import mapcells
+    who, pts = [], []
+    for i in bridges:
+        ring = _single_ring(feats, i)
+        if ring is None or len(ring) < 2:
+            continue
+        m = _ring_metric(ring)
+        for a, b, kind in _tag_ranges_list(feats)[i]:
+            if kind == "bridge":
+                who += [i, i]
+                pts += [_metric_point(ring, m, a), _metric_point(ring, m, b)]
+    if not pts:
+        return {}
+    p = np.asarray(pts, np.float64)
+    names = [str(c) for c in mapcells.cells_of(p[:, 1], p[:, 0])]
+    w, s, e, n = mapcells.parse(me[0]).bounds()
+    kx = 111320.0 * dmath.cos(math.radians((s + n) / 2))
+    dx = np.maximum(np.maximum(w - p[:, 0], p[:, 0] - e), 0.0) * kx
+    dy = np.maximum(np.maximum(s - p[:, 1], p[:, 1] - n), 0.0) * 111320.0
+    homes = _home_cells(feats)
+    near = [END_HOME_M if homes[i] == me[0] else END_NEAR_M for i in who]
+    far = [k for k, c in enumerate(names) if c != me[0] and dx[k] <= near[k] and dy[k] <= near[k]]
+    out = {}
+    for k in far:
+        out.setdefault(who[k], set()).add(names[k])
+    return {i: sorted(c | {me[0]}) for i, c in out.items()}
 
 
 def _tag_rule_rows(t, name):
@@ -8056,6 +8199,17 @@ def tile_bbox(tx, ty):
     return tx * TILE, ty * TILE, (tx + 1) * TILE, (ty + 1) * TILE
 
 
+def _pier_order(q):
+    """A pier's place in a tile's list by the pier itself: the stores keep the piers of every chain solved so far, in the
+    order they were solved, and a tile's deck files came out different by what was built before it."""
+    return tuple(float(v) for v in q[:6]), repr(q[6:])
+
+
+def _beam_order(b):
+    """_pier_order for a truss beam (p, q, w, h, ...)."""
+    return tuple(float(v) for e in b[:2] for v in e[:3]), repr(b[2:])
+
+
 def box_owns(box, x, y):
     """geotiles.box_owns: the tile's own points (a geotile's exactly, an anchor tile's half-open box)."""
     import geotiles
@@ -8632,20 +8786,92 @@ PIER_SPAN_M = 32.0      # m between a bridge's piers (a span), longer under a hi
 PIER_SPAN_PER_M = 0.6
 PIER_SPAN_MAX = 60.0
 PIER_MIN_CLEAR = 1.5    # m from the ground up to a pier's top (under the girders): lower, the deck rests on the ground
-PIER_ROAD_M = 7.0       # m a pier keeps from the centre line of a road under the deck (its half width + room)
+PIER_ROAD_M = 7.0       # m a pier keeps from the centre line of a road under the deck of unknown width, or of a track
+PIER_SIDE_M = 3.0       # ... and a pier's middle from the edge of one whose width is known (half its PIER_T + 2.1 m)
+PIER_MOVE = 0.45        # a pier moves at most this share of a span off what is under the deck
+PIER_MOVE_STEP_M = 1.0
+PIER_APART = 0.4        # ... and two of one part stand at least this share of a span from each other
+PIER_DECK_OVER_M = 3.0  # a deck at least this far under the bridge's own is in its piers' way (not the bridge itself,
+                        # its other carriageway or a ramp leaving it)
 PIER_CHANNEL_CLEAR = 15.0   # no pier in water whose run wants this much clearance (water_clear): a ship channel
 PIER_IN_WATER_M = 8.0   # m a pier in water reaches under its surface
 
 
-def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None):
+def pier_foot(width):
+    """(half length of the wall, column offsets) of the pier under a deck width m wide, across it, as roadmesh._pier
+    draws it: a wall (no columns), or a bent's columns."""
+    import roadmesh
+    if width > roadmesh.PIER_BENT_W:
+        nc = max(2, int(round(width / 9.0)))
+        return 0.0, [float(o) for o in np.linspace(-(width / 2 - 2.0), width / 2 - 2.0, nc)]
+    return float(np.clip(0.7 * width, 2.5, 14.0)) / 2, []
+
+
+def _pier_arcs(s, xy, z, width, n, span, road_lines, road_half, decks):
+    """[[arc, ...] per nominal pier 1 .. n - 1]: where each may stand, the best first (pier_sites)."""
+    import fast
+    L = float(s[-1])
+    lines = [(np.asarray(ln, np.float64)[:, :2], None if h is None else float(h) + PIER_SIDE_M, None)
+             for ln, h in zip(road_lines, road_half if road_half is not None else [None] * len(road_lines))]
+    if hasattr(fast._ef, "bridge_pier_arcs"):
+        lines += [(np.asarray(dxy, np.float64)[:, :2], float(h) + PIER_SIDE_M, np.asarray(dz, np.float64))
+                  for dxy, dz, h in decks]
+        lines = [v for v in lines if len(v[0]) >= 2]
+        none = np.zeros((0, 2))
+        A = np.concatenate([none] + [ln[:-1] for ln, _, _ in lines])
+        B = np.concatenate([none] + [ln[1:] for ln, _, _ in lines])
+        clear = np.concatenate([none[:, 0]] + [np.full(len(ln) - 1, PIER_ROAD_M if c is None else c)
+                                               for ln, c, _ in lines])
+        za = np.concatenate([none[:, 0]] + [np.full(len(ln) - 1, np.nan) if dz is None else dz[:-1]
+                                            for ln, _, dz in lines])
+        zb = np.concatenate([none[:, 0]] + [np.full(len(ln) - 1, np.nan) if dz is None else dz[1:]
+                                            for ln, _, dz in lines])
+        wall, columns = pier_foot(width)
+        return fast._ef.bridge_pier_arcs(s, np.ascontiguousarray(xy[:, :2]), np.asarray(z, np.float64), wall, columns,
+                                         A, B, clear, za, zb, n, PIER_MOVE * span, 0.5 * span, PIER_MOVE_STEP_M,
+                                         PIER_DECK_OVER_M)
+    # (a kernel without it: the middle and ends of a wall PIER_ROAD_M off the roads' centre lines, five places tried)
+    segs = [ln for ln, _, _ in lines if len(ln) >= 2]
+    A = np.concatenate([ln[:-1] for ln in segs]) if segs else np.zeros((0, 2))
+    B = np.concatenate([ln[1:] for ln in segs]) if segs else np.zeros((0, 2))
+    pw = float(np.clip(0.7 * width, 2.5, 14.0))
+    out = []
+    for i in range(1, n):
+        got = []
+        for off in (0.0, 0.25, -0.25, 0.4, -0.4):
+            sc = L * i / n + off * span
+            if sc < 0.5 * span or sc > L - 0.5 * span:
+                continue
+            p, t = _on_line(s, xy, sc)
+            nrm = np.array([-t[1], t[0]])
+            foot = np.array([p + nrm * pw / 2, p - nrm * pw / 2, p])
+            if len(A):
+                fast.require(0, "points_near_segments")
+                if np.asarray(fast._ef.points_near_segments(foot, A, B, np.full(len(A), PIER_ROAD_M))).any():
+                    continue
+            got.append(sc)
+        out.append(got)
+    return out
+
+
+def _on_line(s, xy, sc):
+    """(point, unit along) of the line xy (arcs s) at arc sc."""
+    p = np.array([dnp.interp(sc, s, xy[:, 0]), dnp.interp(sc, s, xy[:, 1])])
+    j = min(int(np.searchsorted(s, sc)), len(s) - 1)
+    t = xy[j] - xy[max(j - 1, 0)]
+    return p, t / max(float(dnp.hypot(*t)), 1e-9)
+
+
+def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None, road_half=None, decks=()):
     """The piers under a bridge deck (xy (k, 2), deck top z (k,), width m): [(x, y, ux, uy, z_top, z_bottom, width)],
     (ux, uy) along the deck, z_top under its girders (roadmesh.DECK_DEPTH + GIRDER_D), z_bottom in the ground (or
     PIER_IN_WATER_M under water); evenly spaced inside the part (its ends are abutments or joints) at PIER_SPAN_M,
-    longer under a higher deck; none where the deck is within PIER_MIN_CLEAR of the ground, moved along up to 40 % of
-    a span off a road under it (PIER_ROAD_M) or left out; none in a ship channel. The official maps' bridges stand
-    on piers (Italy's tapered walls, East Coast's) where ours floated (the user, 2026-10-17: "Bridges need a lot of
-    work in general"). Pure given ground_fn(xy) -> heights, wet_fn(xy) -> bool."""
-    import fast
+    longer under a higher deck; none where the deck is within PIER_MIN_CLEAR of the ground, moved along up to PIER_MOVE
+    of a span off what is under it or left out; none in a ship channel. Under it: the roads and tracks road_lines, each
+    with its half width in road_half (None: not known), and the bridges' decks [(xy, top z, half width)], those that lie
+    lower (GitHub #1744: piers in a motorway's outer lanes, and through the lower decks of a stack). The official maps'
+    bridges stand on piers (Italy's tapered walls, East Coast's) where ours floated (the user, 2026-10-17: "Bridges
+    need a lot of work in general"). Pure given ground_fn(xy) -> heights, wet_fn(xy) -> bool."""
     import roadmesh
     xy = np.asarray(xy, np.float64)
     if len(xy) < 2 or not np.isfinite(z).all():
@@ -8659,32 +8885,17 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None):
     if n < 2:
         return []
     under = DECK_FULL_DEPTH if depth is None else float(depth)
-    segs = [np.asarray(ln, np.float64) for ln in road_lines if len(ln) >= 2]
-    A = np.concatenate([ln[:-1] for ln in segs]) if segs else np.zeros((0, 2))
-    B = np.concatenate([ln[1:] for ln in segs]) if segs else np.zeros((0, 2))
     wet_runs = None
     if wet_fn is not None:
         w = np.asarray(wet_fn(xy), bool)
         wet_runs = (w, s)
-    out = []
-    pw = float(np.clip(0.7 * width, 2.5, 14.0))
-    for i in range(1, n):
+    out, last = [], -np.inf
+    for arcs in _pier_arcs(s, xy, z, width, n, span, road_lines, road_half, decks):
         placed = None
-        for off in (0.0, 0.25, -0.25, 0.4, -0.4):
-            sc = L * i / n + off * span
-            if sc < 0.5 * span or sc > L - 0.5 * span:
+        for sc in arcs:
+            if sc - last < PIER_APART * span:
                 continue
-            p = np.array([dnp.interp(sc, s, xy[:, 0]), dnp.interp(sc, s, xy[:, 1])])
-            j = min(int(np.searchsorted(s, sc)), len(s) - 1)
-            t = xy[j] - xy[max(j - 1, 0)]
-            t = t / max(float(dnp.hypot(*t)), 1e-9)
-            nrm = np.array([-t[1], t[0]])
-            foot = np.array([p + nrm * pw / 2, p - nrm * pw / 2, p])
-            if len(A):
-                fast.require(0, "points_near_segments")
-                hit = fast._ef.points_near_segments(foot, A, B, np.full(len(A), PIER_ROAD_M))
-                if np.asarray(hit).any():
-                    continue
+            p, t = _on_line(s, xy, sc)
             zt = float(dnp.interp(sc, s, z)) - under
             g = float(ground_fn(p[None])[0])
             if zt - g < PIER_MIN_CLEAR:
@@ -8707,6 +8918,7 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None):
             break
         if placed is not None:
             out.append(placed)
+            last = sc
     return out
 
 
@@ -10027,7 +10239,11 @@ class BridgeProfiles:
                     # (M5 round 8: the ends the chain kept at its profile's heights, their approaches' ramps:
                     # roadsys._keep_ends, read by roadsys.pins_near through ChainView.kept_of_part)
                     kk[k] = tuple(prof.get("kept", {}).get(k, ()))
-        pre = {k: self._precommit(k, shaped[k], ground) for k in keep}
+        # (the chain's decks as they will be drawn: its piers stand clear of the lower ones)
+        decks = {k: (v[1], v[2], v[0].width / 2) for k, v in ((k, shaped.get(k) or before[k]) for k in comp)
+                 if v is not None}
+        pre = {k: self._precommit(k, shaped[k], ground, [decks[c] for c in comp if c != k and c in decks])
+               for k in keep}
         beams = tpiers = None
         # (BNE_DECK_STRUCT=shadow, road revamp RS: the chain's structure groups as a JSON, from what this solve read
         # alone: its pool, its heights, the bridge outlines its structure reads (infra); nothing published changes.
@@ -10207,16 +10423,18 @@ class BridgeProfiles:
             for k in mine:
                 of[k] = ck
 
-    def _precommit(self, k, part, ground=None):
+    def _precommit(self, k, part, ground=None, decks=()):
         """Before part k (spec, xy, z, lon) is published, outside the lock: what its commit reads (its piers:
         pier_sites samples the ground under them; TunnelProfiles: nothing). Handed to _commit."""
         spec, xy, z, _lon = part
         # (its ground roads and railways: the chain's ground also holds its cells' height limits, ("lim", cell), which
         # are no lines: pier_sites raised on them and the bridge lost every pier, the Bowker Overpass 2026-11-14)
-        lines = [ln for gk, v in (ground or {}).items() if gk[1] in ("g", "r") for ln in v]
+        hw = self.__dict__.get("_ghw", {})
+        under = [(ln, hw.get(gk)) for gk, v in (ground or {}).items() if gk[1] in ("g", "r") for ln in v]
         try:
-            return pier_sites(np.asarray(xy, np.float64), np.asarray(z, np.float64), spec.width,
-                              self._ground, lines, self._wet_at, self.__dict__.get("depth", {}).get(k))
+            return pier_sites(np.asarray(xy, np.float64), np.asarray(z, np.float64), spec.width, self._ground,
+                              [ln for ln, _h in under], self._wet_at, self.__dict__.get("depth", {}).get(k),
+                              [h for _ln, h in under], decks)
         except Exception as ex:             # no piers rather than no bridge
             log.debug("piers of %s: %s: %s", k, type(ex).__name__, ex)
             return []
@@ -10233,7 +10451,8 @@ class BridgeProfiles:
         return np.asarray(self.wet(la, lo), np.float64) > 0.5
 
     def _roads_near(self, xy):
-        """The ground road lines (k, 2) of the map cells around the points xy (n, 2) (an anchor pier's site)."""
+        """The ground roads (line (k, 2), half width) of the map cells around the points xy (n, 2) (an anchor pier's
+        site, a deck truss's stations)."""
         la, lo, _ = self.frame.enu_to_geodetic(np.asarray(xy)[:, 0], np.asarray(xy)[:, 1], 0.0)
         out = []
         for key in {mapcells.cell_of(float(a), float(b)) for a, b in zip(la, lo)}:
@@ -10245,7 +10464,7 @@ class BridgeProfiles:
                 if rs[i] is not None:
                     for ring in ground_parts(feats, i):
                         e, n = mapgeom.enu_xy(feats, self.frame, ring)
-                        out.append(np.stack([e, n], axis=1))
+                        out.append((np.stack([e, n], axis=1), rs[i].width / 2))
         return out
 
     def _waterways(self, comp, pool):
@@ -10334,7 +10553,8 @@ class BridgeProfiles:
         x0, y0, x1, y1 = box
         with self.lock:
             allb = [b for v in self.trusses.values() for b in v]
-        return [b for b in allb if box_owns(box, (b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2)]
+        return sorted((b for b in allb if box_owns(box, (b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2)),
+                      key=_beam_order)
 
     def piers_in(self, box):
         """The piers (pier_sites) of the parts solved so far standing in box (x0, y0, x1, y1): x0 <= x < x1, y0 <= y
@@ -10342,7 +10562,7 @@ class BridgeProfiles:
         x0, y0, x1, y1 = box
         with self.lock:
             allp = [p for v in self.piers.values() for p in v]
-        return [p for p in allp if box_owns(box, p[0], p[1])]
+        return sorted((p for p in allp if box_owns(box, p[0], p[1])), key=_pier_order)
 
     @staticmethod
     def _part_id(key):
@@ -10736,7 +10956,7 @@ class TunnelProfiles(BridgeProfiles):
         # 45 m and 30 m pieces, the shorter one's sections cut the longer one's terrain 15 m short, 2026-10-17)
         return f"{key[0]}.{key[1]}"
 
-    def _precommit(self, k, part, ground=None):
+    def _precommit(self, k, part, ground=None, decks=()):
         return None                 # (a tunnel part has no piers: its sections were staged by its solve)
 
     def _commit(self, k, ground=None, pre=None):
@@ -11158,6 +11378,7 @@ class TunnelProfiles(BridgeProfiles):
                     # its own cover, the Burnley Tunnel's 5.94 m service-lane box stood 0.87 m over the motorway's
                     # 5.07 m beside it, its roof's edge a seam along the row, 8 of the west portal's 13 floor cracks)
                     th = low_h
+                fit = None
                 if BORE_FIT and s[b] - s[a] <= BORE_FIT_MAX_M:
                     # (the tube under a road or a railway crossing over it: no taller than the room under it allows; a
                     # section is one height, so only a short one: one road near the Gotthard tunnel's portal made all
@@ -11172,16 +11393,22 @@ class TunnelProfiles(BridgeProfiles):
                 if MAPPED_RANGES() and not underwater and th < roadmesh.TUNNEL_H - 0.05:
                     # (t1k: a low tube clears its way as the way needs, tube_clearance: the floor goes down for it
                     # (dip_floor), never the vault up into what is over it; where the floor cannot go down within the
-                    # grade and curvature limits, the section is open road, as the default mode builds it)
+                    # grade and curvature limits, the section is open road, as the default mode builds it, but for one
+                    # under a road, low_tube_under: the default mode has a deck there, this one drew the trench
+                    # through the motorway over a farm track, 4 m deep, GitHub #1688)
                     need = tube_height_for(pool[k][0], th, self.__dict__.get("_maxh", {}).get(str(k[0])))
                     if need > th + 1e-6:
                         dipped = self._dip_for(s, floor, cover, a, b, kd, need, room_cover, pinned, xy, ground)
                         if dipped is None:
-                            secs[n] = (a, b, 0)
-                            subs[n] = (0, None, None, None, None)
-                            continue
-                        floor = dipped
-                        th = need
+                            low = None if fit is None else low_tube_under(fit, low_h)
+                            if low is None:
+                                secs[n] = (a, b, 0)
+                                subs[n] = (0, None, None, None, None)
+                                continue
+                            th = low    # (a road runs over it: covered all the same, that road's ground stays)
+                        else:
+                            floor = dipped
+                            th = need
                 ups = []
                 for near in (s[a:b + 1] <= s[a] + PORTAL_LOOK_M, s[a:b + 1] >= s[b] - PORTAL_LOOK_M):
                     cv = float(np.max(cover[a:b + 1][near])) if near.any() else th
@@ -12107,9 +12334,9 @@ class ChainView:
         return self._parts(cells_feats, box, open_=True)
 
     def _stores(self):
-        out = list(self.cs.stores.values())
+        out = [st for _r, st in sorted(self.cs.stores.items())]     # (by region, not by which was asked for first)
         if self.prefer is not None:
-            out += list(self.prefer.stores.values())
+            out += [st for _r, st in sorted(self.prefer.stores.items())]
         return out
 
     def _mapped_piers(self, st):
@@ -12123,7 +12350,8 @@ class ChainView:
             hit = self._piers.get(key)
         if hit is None or hit[0] != ver:
             mp = _Mapper(st.frame, self.frame)
-            hit = (ver, [mp.pier(q) for q in piers], [mp.beam(b) for b in beams])
+            hit = (ver, [mp.pier(q) for q in sorted(piers, key=_pier_order)],
+                   [mp.beam(b) for b in sorted(beams, key=_beam_order)])
             with self.lock:
                 self._piers[key] = hit
         return hit[1], hit[2]
@@ -12829,6 +13057,18 @@ def tube_height_for(spec, th, maxheight=None):
         else:
             lo = mid
     return float(hi)
+
+
+UNDER_ROAD_MIN_H = 2.8      # m: the lowest tube kept under a road where the way through it should be taller (low_tube_under)
+UNDER_ROAD_SOIL_M = 0.6     # m kept between that tube's vault and the road over it (arch_raise's soil)
+
+
+def low_tube_under(fit, low_h):
+    """(MAPPED_RANGES) The height (floor to vault) of a tube too low for its way and not to be lowered, a road crossing
+    over it with fit m of room (TunnelProfiles._bore_fit: BORE_FIT_M already off): low_h, less where the road needs it.
+    None under UNDER_ROAD_MIN_H: no tube fits there. Opened instead, its trench cut through the road over it."""
+    th = min(float(low_h), float(fit) + BORE_FIT_M - UNDER_ROAD_SOIL_M)
+    return th if th >= UNDER_ROAD_MIN_H else None
 
 
 def dip_floor(s, floor, a, b, depth, pinned):

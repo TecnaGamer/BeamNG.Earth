@@ -5286,6 +5286,8 @@ class Server:
         import deckseat
         seat = tun = None
         chunks = None if provisional else anchor.chunks
+        import roadsys
+        missed0 = roadsys.MISSED[0]
         if self.mapdata is not None and not provisional and deckseat.active():
             seat_start = time.perf_counter()
             tun = self.tunnels_of(anchor, elev, g)
@@ -5378,6 +5380,10 @@ class Server:
                                     False)
         if seat is not None and seat.key is None:
             info["seatComplete"] = False
+        if not provisional:
+            blockworker.heights_whole(info, missed0, chunks, cx, cy, self.layout.block)
+        else:
+            info["provisional"] = True      # (told to the mod: terrain_message)
         return self._finish_heightmap(anchor, cx, cy, info, t0, base, urgent=True,       # (a teleport's, a first block:
                                       ground=ground)                                    # waited for)
 

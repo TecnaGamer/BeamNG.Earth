@@ -32,6 +32,9 @@ mod deckreach;
 mod demsample;
 mod demtiles;
 mod follow;
+mod followprof;
+mod raildeck;
+mod ruralbank;
 mod terrainready;
 mod provisional;
 mod dembias;
@@ -174,6 +177,7 @@ mod furnstations;
 mod delineators;
 mod stationgeom;
 mod busstation;
+mod bridgepiers;
 mod railpiers;
 mod bdtopo;
 mod nycmassing;
@@ -2885,6 +2889,13 @@ fn route_samples<'py>(py: Python<'py>, lat: PyReadonlyArray1<'py, f64>, lon: PyR
 #[pyfunction]
 fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usize) -> Bound<'py, PyArray1<f64>> {
     let z = z.as_array();
+    let own;
+    let zs = match z.as_slice() { Some(v) => v, None => { own = z.to_vec(); &own } };
+    median_core(zs, half).into_pyarray(py)
+}
+
+/// median_profile's work on a slice (ruralbank.rs calls it too).
+pub(crate) fn median_core(z: &[f64], half: usize) -> Vec<f64> {
     let n = z.len();
     let mut buf: Vec<f64> = Vec::with_capacity(2 * half + 1);
     let out: Vec<f64> = (0..n).map(|i| {
@@ -2894,7 +2905,7 @@ fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usi
         buf.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         buf[h]
     }).collect();
-    out.into_pyarray(py)
+    out
 }
 
 /// grading.smooth_profile: Gaussian smoothing of a profile sampled every step m (turned about its end points past the
@@ -2903,9 +2914,16 @@ fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usi
 fn smooth_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, step: f64, sigma: f64)
                        -> Bound<'py, PyArray1<f64>> {
     let z = z.as_array();
+    let own;
+    let zs = match z.as_slice() { Some(v) => v, None => { own = z.to_vec(); &own } };
+    smooth_core(zs, step, sigma).into_pyarray(py)
+}
+
+/// smooth_profile's work on a slice (ruralbank.rs calls it too).
+pub(crate) fn smooth_core(z: &[f64], step: f64, sigma: f64) -> Vec<f64> {
     let n = z.len();
     if n < 3 || sigma <= 0.0 {
-        return z.to_vec().into_pyarray(py);
+        return z.to_vec();
     }
     let r = (3.0 * sigma / step).ceil() as usize;
     let mut k: Vec<f64> = (0..=2 * r).map(|i| {
@@ -2942,7 +2960,7 @@ fn smooth_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, step: f64
         }
         acc
     }).collect();
-    out.into_pyarray(py)
+    out
 }
 
 /// roads._seg_dist_min: the distance from (px, py) to the polyline line (k, >= 2).
@@ -7060,6 +7078,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(waytags::way_tag_rows, m)?)?;
     m.add_function(wrap_pyfunction!(waytags::lane_parts, m)?)?;
     m.add_function(wrap_pyfunction!(underdeck::deck_capped, m)?)?;
+    m.add("DECK_CAP_ABUT", true)?;
+    m.add_function(wrap_pyfunction!(underdeck::bank_top, m)?)?;
     m.add_function(wrap_pyfunction!(townsigns_de::town_sign_snap, m)?)?;
     m.add_function(wrap_pyfunction!(townsigns_de::town_sign_select, m)?)?;
     m.add_function(wrap_pyfunction!(gradeguard::grade_guard, m)?)?;
@@ -7164,6 +7184,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pmtiles::pmt_header, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_find, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_layer, m)?)?;
+    m.add_function(wrap_pyfunction!(pmtiles::pmt_unplaced, m)?)?;
     // 206: pmtiles (Overture's own PMTiles archives: header, directories, MVT decode, a cell's layer whole from its
     // tiles, server/pmtiles.py; 205 left to another branch)
     // 207: farglobal::far_normal_err and far_global_mesh's 11th value err_n (the far terrain's pixel-error LOD, the
@@ -7321,6 +7342,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     demsample::register(m)?;
     demtiles::register(m)?;
     follow::register(m)?;
+    ruralbank::register(m)?;
+    followprof::register(m)?;
+    raildeck::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
     provisional::register(m)?;
@@ -7333,6 +7357,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 266: bldclear::footprint_twins (the same building mapped twice: one of the two outlines left out, London's
     // reports 2026-11-12); junctions_find's one-way / single-lane arms' stop lines (London reports 3, 8, 9)
     // and a rail / walkway bridge's piers kept off every road and footway under it
+    // (bridgepiers: roads.pier_sites; a pier clear of the widths of the roads and the decks under its bridge)
+    m.add_function(wrap_pyfunction!(bridgepiers::bridge_pier_arcs, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::deck_truss_depths, m)?)?;
     // (railpiers: rail_pier_sites; railways._sited counted only the roads the track crosses at grade)
     m.add_function(wrap_pyfunction!(railpiers::rail_pier_sites, m)?)?;
     // 267: 266 and the in-game reports' privacy scrub, log tails and upload body (reportpack: report_scrub, report_scrub_json,
@@ -7834,6 +7861,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadshape::profile::profile_members, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::profile::profile_solve, m)?)?;
     m.add_function(wrap_pyfunction!(roadshape::pins::profile_pin_field, m)?)?;
+    m.add("PIN_FLAT", 1)?;           // profile_pin_field takes qflat
+    m.add("PIN_HOLD", 1)?;           // and qhold
     // 516: v2 P3a (roadshape::profile: the stretches from anchor to anchor through a chain's decks and their joint
     // height solve, shadow only, BNE_ROADSHAPE=profile)
     // 521: v2 P3b (roadshape::pins::profile_pin_field: the joint profile's approach ground into the graded ground)
@@ -7850,6 +7879,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 523: v2 P3c (profile_pin_field: each approach's pin weight local to its own line and abutment)
     // 529: try598 with 526 and 523 (P3c) merged; 525, 527, 528 are other branches'
     m.add_function(wrap_pyfunction!(railprof::rail_profile, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_over_roads, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_deck_room, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_lowest_limits, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_tunnel_bed, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_approach_rays, m)?)?;
     // 525: the full port's railways.profile (railprof: the beds, the decks' approach levels, the underpasses'

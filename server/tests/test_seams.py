@@ -105,9 +105,25 @@ class GradeMatchTest(unittest.TestCase):
         g = self.planner(398.1, 398.4)
         self.assertIsNone(g._grade_match(np.array([0.0, 0.0])))
 
+    def test_long_bridge_on_a_real_slope_is_left(self):
+        # GitHub #1374: a 165 m bridge that falls 3.4 % between its banks, as the road does; its ends moved 1.8 m apart
+        g = self.planner(400.0, 394.4, length=165.0)
+        for x in (0.0, 165.0):
+            self.assertIsNone(g._grade_match(np.array([x, 0.0])), x)
+
     def test_motorway_and_link_are_not_matched(self):
         for cls in ("motorway", "trunk", "primary_link"):
             self.assertIsNone(self.planner(398.1, 401.3, cls=cls)._grade_match(np.array([0.0, 0.0])), cls)
+
+
+class DugRankTest(unittest.TestCase):
+    def test_a_dug_out_roads_rank_is_below_zero_and_reads_back(self):
+        # (gradebins reads -2 - rank; a railway's bed, no road, stays as it is)
+        for r in (0, 7, grading.GRADE_RANK_BUILT + 14):
+            self.assertLess(grading.dug_rank(r), grading.GRADE_RANK_NONE)
+            self.assertEqual(-2 - grading.dug_rank(r), r)
+            self.assertEqual(grading.dug_rank(grading.dug_rank(r)), grading.dug_rank(r))
+        self.assertEqual(grading.dug_rank(grading.GRADE_RANK_NONE), grading.GRADE_RANK_NONE)
 
 
 class HoldMouthTest(unittest.TestCase):

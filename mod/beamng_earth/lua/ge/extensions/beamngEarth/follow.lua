@@ -182,7 +182,8 @@ end
 -- The prepare/commit rule.
 --   px, py, vx, vy: player position / velocity in the current anchor frame
 --   cx, cy: centre of the committed block (nil before the first terrain)
---   pending: nil or { cx, cy, ready } (the terrain request in flight)
+--   pending: nil or { cx, cy, ready, worse } (the terrain request in flight; worse: its block is temporary ground, the
+--     committed one finished)
 --   gate: optional function(ncx, ncy) -> true when every far tile that the move uncovers
 --     (old block - new block) is live and the new block's area is split down to L0 (design 2.3
 --     "commit gating", farfield.uncoverReady); nil = always true
@@ -240,7 +241,11 @@ function M.decide(px, py, vx, vy, cx, cy, pending, now, retryAt, gate, latency)
         and retargets(px, py, vx, vy, pending) then
         return 'discard'
       end
-      if d > M.hardCommitDist(vx, vy) or not gate or gate(pending.cx, pending.cy) then return 'commit' end
+      if d > M.hardCommitDist(vx, vy) then return 'commit' end
+      -- (temporary ground, its roads not graded yet, over a finished block: only when the edge comes near. Taken at
+      -- COMMIT_DIST, a wall 1.3 m high rose out of a road that was smooth: Cincinnati, GitHub #1744)
+      if pending.worse then return nil end
+      if not gate or gate(pending.cx, pending.cy) then return 'commit' end
       return nil -- better than the current block: wait for the uncovered strip's tiles, keep it
     end
     -- 512²: a ready block that is still no better than the current one where the

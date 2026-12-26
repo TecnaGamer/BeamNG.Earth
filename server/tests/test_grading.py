@@ -10,6 +10,7 @@ import unittest.mock
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast  # noqa: E402
 import geodesy  # noqa: E402
 import grading  # noqa: E402
 import mapcells  # noqa: E402
@@ -397,6 +398,34 @@ class AbutmentTest(unittest.TestCase):
         self.assertTrue(np.allclose(back, filled[::-1]), "the same from the other end")
         steady = 380.0 - 0.06 * d               # a road falling 6 % onto a bridge all the way: left alone
         self.assertIs(grading.fill_abutment(steady, False), steady)
+
+    @unittest.skipUnless(hasattr(fast._ef, "bank_top"), "the compiled module predates it")
+    def test_slope_between_two_bridges(self):
+        # two bridges over a cutting with only its side between them (GitHub #1670): the ground climbs 8 m in 16 m to
+        # the next bridge's abutment, and the road there is level with that top, not 8 m down
+        z = np.array([115.6, 116.4, 117.5, 119.0, 121.0, 122.4, 123.3, 123.5, 123.6])
+        step, past = 2.0, np.array([123.6, 123.5, 123.5])
+        for at_end in (False, True):
+            got = grading.fill_abutment(z[::-1] if at_end else z, at_end, step, past)
+            self.assertGreater(float(got.min()), 123.2, "level with the slope's top")
+            self.assertLess(float(got.max()), 123.7, "and no higher")
+        hill = 100.0 + 0.12 * step * np.arange(9)       # (a 12 % street up to the next bridge keeps its ground)
+        self.assertIs(grading.fill_abutment(hill, False, step, hill[-1] + 0.24 * np.arange(1, 4)), hill)
+
+    @unittest.skipUnless(hasattr(fast._ef, "bank_top"), "the compiled module predates it")
+    def test_plan_between_two_bridges_reads_the_ground_with_decks(self):
+        # the ground read for the road has the next bridge taken out (a cutting there again), elev_decks has it
+        spec = roads.Spec(7.0, "paved", False, "secondary")
+        x_of = lambda la, lo: np.asarray(FRAME.geodetic_to_enu(la, lo, 0.0)[0], np.float64)
+        side = lambda x: np.interp(x, [0.0, 16.0], [115.5, 123.5])
+        bare = lambda la, lo: np.where(x_of(la, lo) > 16.5, 116.0, side(x_of(la, lo)))
+        full = lambda la, lo: side(x_of(la, lo))
+        xs = np.arange(0.0, 16.1, 2.0)
+        la, lo, _ = FRAME.enu_to_geodetic(xs, np.zeros(len(xs)), 0.0)
+        plan = grading.plan_roads(FRAME, [(np.c_[lo, la], spec)], bare, abut=[(True, True)], elev_decks=full,
+                                  cuts=False)[0]
+        self.assertGreater(float(np.min(plan.z)), 123.0)
+        self.assertLess(float(np.max(plan.z)), 124.0)
 
     def test_fill_sees_past_a_junction_by_the_bridge(self):
         # Kurna - Tuhala over Tallinna ringtee (59.3364 N 24.8239 E, GitHub #684): the map splits the road onto the

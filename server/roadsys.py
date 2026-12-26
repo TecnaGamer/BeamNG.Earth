@@ -50,7 +50,7 @@ product declares and hands them over.
       short read) keeps today's deck, recorded (STATS["deck_fallback"]).
 
   M5 (the user's decisions 2026-11-24, every mode from heights up): the mapped bridge end is the truth (the structure
-      and tunnel ranges and the hand-over ends from the map's tags, roads.tag_level_ranges; a deck of the deck builder
+      and tunnel ranges and the hand-over ends from the map's tags, roads.structure_ranges; a deck of the deck builder
       lengthened past them takes the profile there; under surface the deck builder and the grading take the map's
       ranges too, roads.MAPPED_RANGES: a bridge stops at its mapped end, the road goes on onto its graded approach); a
       railway line under a structure holds a floor (rail_clearance), as a road does; a floor is the lower road's clearance (its maxheight sign, else its class's: main roads by
@@ -334,7 +334,7 @@ def _rails(feats):
 
 def _table(cell, feats, rows):
     """One cell's segment columns (lon / lat points), PT3's exporter's fields; the structure and tunnel ranges as the
-    map tags them (roads.tag_level_ranges, M5), the levels the map's."""
+    map tags them (roads.structure_ranges, M5), the levels the map's."""
     import countrybounds
     import roads
     ground = roads.road_specs(feats)
@@ -376,11 +376,11 @@ def _table(cell, feats, rows):
         rg = []
         if idx is not None:
             # (M5, the user 2026-11-24: "the mapped bridge end is the truth": the structure and tunnel ranges as the
-            # map tags them, roads.tag_level_ranges, never the deck builder's lengthened or inferred ones; a deck of the
+            # map tags them, roads.structure_ranges, never the deck builder's lengthened or inferred ones; a deck of the
             # deck builder reaching past them takes the profile there, square.rs DECK_PAST_M. Also the cheap read: the
             # deck builder's level ranges were 5.5 s of a place's 6.4 s of cell conversion, Seal Beach)
             depth = 0.0
-            for a, b, v in roads.tag_level_ranges(feats, idx):
+            for a, b, v in roads.structure_ranges(feats, idx, alone=True):
                 if v in ("bridge", "tunnel"):
                     rg.append((float(a), float(b), 0.0 if v == "bridge" else 1.0, 0.0))
                 if v == "bridge":
@@ -472,12 +472,47 @@ def _areas(md, cells, frame):
 AREAS_MD_FN = None          # () -> MapData for the decks' areas (blockworker: its process's own), or None
 
 
+def _same_line(a, b):
+    """Two cells' copies of a road's line (lon / lat) are one line: each cell keeps its points to its own rounding, up to
+    3.5e-10 degrees apart (taken for another line, the 9th Street Bridge in Pittsburgh kept the shorter of its two ends,
+    GitHub #1457)."""
+    return a.shape == b.shape and float(np.abs(a - b).max(initial=0.0)) <= 1e-8
+
+
+def _joined_bridges(tables):
+    """{segment id: its ranges} of the segments whose copies in several tables have other bridges: each copy's end goes on
+    past the roads its own cell has under it (roads.mapped_ranges), so together the longest of each, the deepest deck
+    drawn (kind 3); the rest the first copy's (the one the kernel keeps). Copies cut to another line stay their own."""
+    first, out = {}, {}
+    for tab in sorted((t for t in tables if t is not None), key=lambda t: str(t["cell"])):
+        for j, k in enumerate(tab["ids"]):
+            ll, rg = tab["ll"][j], tab["rng"][j]
+            had = first.setdefault(k, (ll, rg))
+            if had[1] is rg or not any(x[2] == 0.0 for x in rg):
+                continue
+            cur = out.get(k, had[1])
+            mine = [x for x in rg if x[2] in (0.0, 3.0)]
+            if [x for x in cur if x[2] in (0.0, 3.0)] == mine or not _same_line(had[0], ll):
+                continue
+            spans = []
+            for a, b in sorted((x[0], x[1]) for x in cur + mine if x[2] == 0.0):
+                if spans and a <= spans[-1][1]:
+                    spans[-1][1] = max(spans[-1][1], b)
+                else:
+                    spans.append([a, b])
+            depth = max((x[3] for x in cur + mine if x[2] == 3.0), default=0.0)
+            out[k] = ([(a, b, 0.0, 0.0) for a, b in spans] + [x for x in cur if x[2] not in (0.0, 3.0)]
+                      + ([(0.0, 1.0, 3.0, depth)] if depth > 0.0 else []))
+    return out
+
+
 def _segments(tables, frame, style, areas=None, fit=False, row_ids=None):
     """earthfast.RoadsysSegments of the tables' segments in frame (every copy: the kernel keeps one); areas
     (RoadsysAreas) and fit: the mapped road areas round them (_areas)."""
     import fast
     ids, cells, texts, nums, ints, lls, off, xs = [], [], [], [], [], [], [0], []
     con_seg, con_id, con_v, rng_seg, rng = [], [], [], [], []
+    joined = _joined_bridges(tables)
     for tab in tables:
         if tab is None:
             continue
@@ -497,7 +532,7 @@ def _segments(tables, frame, style, areas=None, fit=False, row_ids=None):
                 con_seg.append(g)
                 con_id.append(c)
                 con_v.append(v)
-            for x in tab["rng"][j]:
+            for x in joined.get(k) or tab["rng"][j]:
                 rng_seg.append(g)
                 rng.append(x)
     ll = np.concatenate(lls) if lls else np.zeros((0, 2))
@@ -718,7 +753,7 @@ _cells_of = {}              # (one _Cells per cell function: a store's roads lay
 _STYLE = ("white", "", 0.12, 0.15, 0.15, 0.2, (3.0, 9.0), (3.0, 9.0), (3.0, 9.0), False)
 SQUARE_M = 2000.0           # native/roadsys square.rs SQUARE_M
 FIELD_REACH_M = 300.0       # m round a shadow tile its knots take the squares' heights (product.rs FIELD_REACH_M)
-CLIP_PAD_M = 5.0            # m past a query's reach its targets' lines are kept (pins_near)
+CLIP_PAD_M = 20.0           # m past a query's reach its targets' lines are kept (pins_near; pins.rs joined reads 47 m round)
 
 
 GROUND_STATE = ()           # (tq255, Codex r238a #4) the plan ground's optional inputs (blockworker._ground_state: tunnel
@@ -726,6 +761,18 @@ GROUND_STATE = ()           # (tq255, Codex r238a #4) the plan ground's optional
                             # _short_sq, _pins, _kept_memo, _views, _ceil_memo), as in the squares' disk key. (694, tq257,
                             # Codex r238b #6) Set ONLY by set_ground_state, called by blockworker._ground_changed whenever
                             # this process's effective state is made, attached or let go (init, attach_main, detach_main)
+
+
+MISSED = [0]                # terrain targets this process could not have (missed)
+
+
+def missed():
+    """A query for the terrain targets (pins_near) went without some of them: a profile square whose ground or map cells
+    could not be read, not one on the lidar rule (its targets are whole). The ground made meanwhile lies where the
+    plans have it, up to 3 m under the road that leads onto a bridge. What keeps ground in memory counts MISSED round
+    its build and lets that ground go (blockworker.heights_whole)."""
+    with _memo_lock:
+        MISSED[0] += 1
 
 
 def set_ground_state(state):
@@ -850,6 +897,8 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
             STATS["square_memo"] += 1
         return got
     if short is not None and time.monotonic() - short[0] < SHORT_TTL_S:
+        if short[2]:
+            missed()
         # (M5: a square read short is the same square while its cells' revisions are: kept a short while for this
         # process's other askers (each of them faulted, never kept), not solved again on every grading query: 628 short
         # solves over 36 corpus places)
@@ -902,9 +951,12 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
                 revisit.fault(here=True)
                 with _memo_lock:
                     STATS["short"] += 1
-                    _short_sq[mk] = (time.monotonic(), got)
+                    # (True: for want of ground or map cells; else of lidar alone)
+                    _short_sq[mk] = (time.monotonic(), got, bool(b.n or sb.n))
                     while len(_short_sq) > SQ_MEMO_MAX:
                         _short_sq.pop(next(iter(_short_sq)))
+                if b.n or sb.n:
+                    missed()
                 return got
             rec = json.loads(got.info()[0])
             with _memo_lock:
@@ -975,6 +1027,9 @@ def _stations_near(line, pts, reach):
     return sorted(out)
 
 
+OVER_PLAN_M = (0.3, 1.0)    # m the plans' ground stands over an approach's profile: left / lowered to it whole (pins_near)
+CLIFF_M, CLIFF_GRADE = 1.0, 0.5         # m, m per m: a step in the plans' ground along a road that is none of the road's
+CLIFF_REACH_M = (30.0, 40.0)            # m along the road from such a step: lowered whole / no more (_by_cliff)
 END_PAST_M = 0.5            # m past a deck's free end its approach's ground is read (chain_heights' lift)
 DECK_HALF_MIN_M = 2.0       # m: a deck part's half width at least, for the ends on another deck (_ends_on_decks)
 # (M5 round 8, BNE_ROADSYS=surface 12, earthfast 643; road shape first) A short chain keeps its profile's deck end where
@@ -1084,7 +1139,7 @@ def _run_lines(cell_fn, home, frame):
                     for r, v in zip(rows.tolist(), vs):
                         nodes.append((float(arc[v]), _node_id(table.value[r])))
             # (695, tq259, Codex r259-roadfix #1: a range end where the pool cuts it, subpoly::pool_station; was u * L)
-            us = sorted({float(u) for u0, u1, _kind in roads.tag_level_ranges(feats, i) for u in (u0, u1)})
+            us = sorted({float(u) for u0, u1, _kind in roads.structure_ranges(feats, i) for u in (u0, u1)})
             stops = sorted(set(fast._ef.pool_stations(np.ascontiguousarray(ll[:, :2], np.float64), xy, us))) if us else []
             index[fid] = len(lines)
             lines.append((xy, sorted(nodes), stops))
@@ -1203,6 +1258,52 @@ def _half_width(part):
     return max(DECK_HALF_MIN_M, 0.5 * w)
 
 
+WALL_REACH_M = 5.0          # an end whose ground lies this far on at the deck's own height (within WALL_NEAR_M), WALL_M
+WALL_M = 2.0                # or more under it at the end itself, is mapped just before the top of a wall (square.rs
+WALL_NEAR_M = 0.5           # before_wall: its ground is not raised either)
+
+
+def _before_walls(store, sf, parts, ep, gu, zend):
+    """(2 n,) bool per part end (first, last): it lies just before the top of the wall it rests on."""
+    low = zend - gu >= WALL_M
+    if not low.any():
+        return low
+    on = np.array(ep, np.float64)
+    for i, (xy, _z) in enumerate(parts):
+        for e, a in ((0, xy[0]), (1, xy[-1])):
+            on[2 * i + e] = a + (on[2 * i + e] - a) * (WALL_REACH_M / END_PAST_M)
+    la, lo, _ = sf.enu_to_geodetic(on[:, 0], on[:, 1], 0.0)
+    la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+    g = np.asarray(sf.geodetic_to_enu(la, lo, np.asarray(store.elev(la, lo), np.float64).reshape(-1))[2], np.float64)
+    return low & (np.abs(g - zend) <= WALL_NEAR_M)
+
+
+FILLED_FULL_W = 0.999       # an approach raised this far to the profile meets the deck's end there; one raised part of
+#                             the way is met by the deck: its end comes down to where that ground stands
+
+
+def _filled_ends(sqs, fast, ep_ll, frame, parts, sf):
+    """(2 n,) 0 - 1 per part end (first, last): how far its approach's ground is raised to the profile there
+    (RoadsysSquare.fill_at: the approaches of a bridge newer than its survey), read just past the end."""
+    out = np.zeros(2 * len(parts))
+    if not all(hasattr(q, "fill_at") for q in sqs):
+        return out
+    e, n, _u = frame.geodetic_to_enu(ep_ll[0], ep_ll[1], 0.0)
+    p = np.ascontiguousarray(np.column_stack((e, n)), np.float64)
+    ins = []
+    for xy, _z in parts:        # (a point inside the deck at either end: the tangent there, in the squares' frame)
+        for a, b in ((xy[0], xy[1]), (xy[-1], xy[-2])):
+            ins.append(b if np.abs(a - b).max() > 0.0 else a + 1.0)
+    ins = np.asarray(ins, np.float64)
+    la, lo, _ = sf.enu_to_geodetic(ins[:, 0], ins[:, 1], 0.0)
+    e, n, _u = frame.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
+    t = np.ascontiguousarray(p - np.column_stack((e, n)), np.float64)
+    t = t / np.maximum(np.sqrt(t[:, :1] * t[:, :1] + t[:, 1:] * t[:, 1:]), 1e-9)
+    for q in sqs:
+        out = np.maximum(out, np.asarray(q.fill_at(p, np.ascontiguousarray(t)), np.float64))
+    return out
+
+
 def _ends_on_decks(pts, owner, decks):
     """(n,) bool: each point (n, 2) within the half width of a deck line of decks [(key, line (m, 2), half)] other
     than its owner's (owner: n keys) and of the same chain: an end there goes on onto that deck."""
@@ -1220,6 +1321,25 @@ def _ends_on_decks(pts, owner, decks):
             if float(np.min(fx * fx + fy * fy)) <= half * half:
                 out[i] = True
                 break
+    return out
+
+
+def _floor_gives(store, frame, sqs, box):
+    """[(x, y, map feature, give)] of the floors the squares sqs hold inside box: give, the m the plans' ground lies
+    lower than the solve's on the ground roads crossed there, at least over the deck's width (0: a structure or a tunnel
+    under it, no such road at hand, or its ground not read)."""
+    import fast
+    got = fast._ef.roadsys_floor_grounds(sqs, box)
+    p = np.array([q for _x, _y, _f, low in got for q in low], np.float64).reshape(-1, 3)
+    if not len(p):
+        return [(x, y, f, 0.0) for x, y, f, _low in got]
+    la, lo, _ = frame.enu_to_geodetic(p[:, 0], p[:, 1], 0.0)
+    g = np.asarray(store.elev(np.asarray(la, np.float64), np.asarray(lo, np.float64)), np.float64).reshape(-1)
+    room, out, i = p[:, 2] - g, [], 0
+    for x, y, f, low in got:
+        r = room[i:i + len(low)]
+        i += len(low)
+        out.append((x, y, f, max(0.0, float(r.min())) if len(r) and np.isfinite(r).all() else 0.0))
     return out
 
 
@@ -1275,7 +1395,8 @@ def chain_heights(store, comp, parts, ground_ll=None):
         dp = np.asarray(fast._ef.roadsys_deck_depth(sqs, d, tg, [feat] * len(d)), np.float64)
         dp = dp[np.isfinite(dp) & (dp > 0)]
         if len(dp):
-            depth[k] = float(dp.max())
+            # (the least of its squares': each fits the depth to the roads it sees under the deck, fitdepth.rs)
+            depth[k] = float(dp.min())
         if not np.isfinite(z).all():
             bad += int((~np.isfinite(z)).sum())
             continue
@@ -1308,6 +1429,16 @@ def chain_heights(store, comp, parts, ground_ll=None):
                   for k in keys]
         on_deck = _ends_on_decks(ep, [k for k in ks for _ in (0, 1)], others)
         gu = np.where(on_deck, np.nan, gu)
+        # (SQ_FORMAT 8: an end whose approach is raised to the profile (pins_near) is there already; not one whose
+        # approach the plans have higher than that: the deck comes up to it, GitHub #1717)
+        zend = np.array([v for _xy, z in plist for v in (float(z[0]), float(z[-1]))], np.float64)
+        filled = _filled_ends(sqs, fast, ep_ll=(la, lo), frame=frame, parts=plist, sf=sf)
+        # (raised part of the way, the ground stands between the two: counted as met from half way on, the rest of it was
+        # left under the deck's end, 0.3 m at Cincinnati, or, counted as not raised, stood over it: the review of PR 2161)
+        # (and one just before the top of the wall it rests on is at that top: 3 m of it came down to the road at the
+        # wall's foot, GitHub #1457)
+        gu = np.where(_before_walls(store, sf, plist, ep, gu, zend), np.nan, gu)
+        gu = np.where(gu > zend, gu, np.where(filled >= FILLED_FULL_W, np.nan, gu + np.clip(filled, 0.0, 1.0) * (zend - gu)))
         # (688, tq240: a free end's abutment ground is the plans', undug. 687 took off it the dig the profile gives a
         # floor's lower road there (square.rs dig_at; the binding roadsys_end_digs, removed in 689); a partial dig brought whole decks 0.4-0.6 m
         # down onto the lanes of other decks under them (seal: envelope 82 -> 227 m2). The end's dug ground waits for a
@@ -1319,14 +1450,28 @@ def chain_heights(store, comp, parts, ground_ll=None):
         # ((695, tq259 own pass, Codex r259-roadfix #1) floor_points lie on the knots' chord, matched to the deck part's
         # pool line within HOLD_M: a hold matches a deck part of its own feature, so its stroke is a structure stroke,
         # knotted every deck.rs KNOT_M 1 m: the chord is at most 0.5 m off the line (square.rs chord_slack), under HOLD_M)
-        fp = fast._ef.roadsys_floor_points(sqs, [box[0] - 5.0, box[1] - 5.0, box[2] + 5.0, box[3] + 5.0])
-        holds = []
+        # (and where the plans dug the road under a floor out, the deck comes down by that room: held up over a road no
+        # longer there it climbed 6 m in 15 m, GitHub #1707. A build without roadsys_floor_grounds: held as before)
+        fbox = [box[0] - 5.0, box[1] - 5.0, box[2] + 5.0, box[3] + 5.0]
+        fp = _floor_gives(store, frame, sqs, fbox) if hasattr(fast._ef, "roadsys_floor_grounds") else \
+            [(x, y, f, 0.0) for x, y, f in fast._ef.roadsys_floor_points(sqs, fbox)]
+        holds, gives = [], []
         for k in ks:
             d = decks[keys.index(k)]
             feat = feature(k[0] if isinstance(k, tuple) else k)
-            holds.append(_stations_near(d, [(x, y) for x, y, f in fp if f == feat], HOLD_M))
-        lifts = fast._ef.roadsys_end_lifts(plist, [(float(gu[2 * i]), float(gu[2 * i + 1])) for i in range(len(ks))],
-                                           float("inf"), float("inf"), holds)
+            at = [(s, give) for x, y, f, give in fp if f == feat for s in _stations_near(d, [(x, y)], HOLD_M)]
+            holds.append([s for s, _g in at])
+            gives.append([g_ for _s, g_ in at])
+        lift_args = [plist, [(float(gu[2 * i]), float(gu[2 * i + 1])) for i in range(len(ks))], float("inf"),
+                     float("inf"), holds]
+        lifts = fast._ef.roadsys_end_lifts(*lift_args, *([gives] if any(map(any, gives)) else []))
+        if len(ks) > 1 and hasattr(fast._ef, "roadsys_couple_lifts"):
+            # (BNE_ROADSYS 19: decks side by side take their lifts together, native/roadsys beside.rs)
+            hw = {k: h for k, _xy, h in others}
+            lifts = fast._ef.roadsys_couple_lifts(
+                [(xy, z, float(hw[k]), np.asarray(lf, np.float64), h) for k, (xy, z), lf, h in
+                 zip(ks, plist, lifts, holds)],
+                [(not on_deck[2 * i], not on_deck[2 * i + 1]) for i in range(len(ks))])
         for k, lf in zip(ks, lifts):
             out[k] = np.asarray(out[k], np.float64) + np.round(np.asarray(lf, np.float64), 4)
     if bad:
@@ -1403,7 +1548,10 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         return None, None
     out = []
     cache = {tuple(sq): me}
-    for feat, pts, tans, w, share, half, hand, low in me.pins():
+    lines = me.pins()
+    # (SQ_FORMAT 8: how far each point's ground is raised to the profile; none with a module before it)
+    fills = me.fills() if hasattr(me, "fills") else [np.zeros(len(x[1])) for x in lines]
+    for (feat, pts, tans, w, share, half, hand, low), fill in zip(lines, fills):
         box = [float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())]
         nb = []
         for q in fast._ef.roadsys_squares_of_box(box):
@@ -1425,7 +1573,8 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
                 out.append((np.ascontiguousarray(pts[run]), np.round(la[run], 9), np.round(lo[run], 9),
                             np.asarray(z[run], np.float64), round(float(half), 3),
                             np.round(np.asarray(w, np.float64)[run], 4), np.round(np.asarray(share, np.float64)[run], 4),
-                            np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4)))
+                            np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4),
+                            np.round(np.asarray(fill, np.float64)[run], 4)))
     entry = (tuple(sorted((q, v.info()[1]) for q, v in cache.items())), out)
     with _memo_lock:
         STATS["pins_squares"] += 1
@@ -1434,6 +1583,26 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
             while len(_pins) > PIN_MEMO_MAX:
                 _pins.pop(next(iter(_pins)))
     return out, entry
+
+
+def _by_cliff(pla, plo, t):
+    """(n,) 0 - 1 per point of a road's line: 1 within CLIFF_REACH_M[0] along it of a cliff in the ground t under it (a
+    step of CLIFF_M or more, steeper than CLIFF_GRADE: no road runs up one), 0 from CLIFF_REACH_M[1] on."""
+    import math
+    import dmath
+    dy = np.diff(pla) * 110574.0
+    dx = np.diff(plo) * 111320.0 * dmath.cos(math.radians(round(float(pla[0]), 2)))
+    ds = np.sqrt(dx * dx + dy * dy)
+    dt = np.abs(np.diff(t))
+    at = np.flatnonzero((dt >= CLIFF_M) & (dt > CLIFF_GRADE * ds))
+    if not len(at):
+        return np.zeros(len(t))
+    s = np.concatenate(([0.0], np.cumsum(ds)))
+    d = np.full(len(t), np.inf)
+    for i in at:
+        d = np.minimum(d, np.maximum(np.maximum(s[i] - s, s - s[i + 1]), 0.0))
+    a, b = CLIFF_REACH_M
+    return np.clip((b - d) / (b - a), 0.0, 1.0)
 
 
 def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
@@ -1453,6 +1622,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
     dla = reach / 110574.0
     dlo = reach / (111320.0 * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
     g0, g1, h0, h1 = la0 - dla, la1 + dla, lo0 - dlo, lo1 + dlo
+    c0, c1 = CLIFF_REACH_M[1] / 110574.0, CLIFF_REACH_M[1] / reach * dlo     # (a filled line: as far on as a cliff counts, _by_cliff)
     corners = [(g0, h0), (g0, h1), (g1, h0), (g1, h1)]
     regs = {}
     for a, b in corners:
@@ -1470,26 +1640,31 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
                 got = _square_pins(fid, frame, (i, j), cell_fn, ground_ll)
                 if got is None:
                     revisit.fault(here=True)
+                    missed()
                     continue
-                for xy, pla, plo, z, half, w, share, hand, low in got:
+                for xy, pla, plo, z, half, w, share, hand, low, fill in got:
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
                     if not inn.any():
                         continue
+                    if fill.any():
+                        inn = (pla >= g0 - c0) & (pla <= g1 + c0) & (plo >= h0 - c1) & (plo <= h1 + c1)
                     keep = inn.copy()
                     keep[1:] |= inn[:-1]
                     keep[:-1] |= inn[1:]
                     idx = np.flatnonzero(keep)
                     for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
                         if len(run) >= 2:
-                            lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run]))
+                            lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run], fill[run]))
     pins = _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll) if KEEP_ON else []
+    holding = hasattr(fast._ef, "PIN_HOLD")
+    holds, still = [], []
     if not lines:
         return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m) if pins else []
     alla = np.concatenate([x[0] for x in lines])
     allo = np.concatenate([x[1] for x in lines])
     today = np.asarray(today_ll(alla, allo), np.float64)
     k = 0
-    for pla, plo, z, half, w, share, hand, low in lines:
+    for pla, plo, z, half, w, share, hand, low, fill in lines:
         t = today[k:k + len(pla)]
         k += len(pla)
         # (M3: the plans' ground stays the plans' (their approach fills: the chains meet them, chain_heights) but round a
@@ -1503,11 +1678,46 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
         # takes (1 - keep_w) of the base dig there, a record mouth its whole dig (dig_w = max(kept base, mouth)); tq259
         # round 14: the squares are solved without the tunnel record, so no record mouth reaches this loop)
         d0 = z - t
-        dz = (1.0 - hand) * low * np.minimum(d0, 0.0)
-        if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:
+        # (SQ_FORMAT 8: and raised to the profile on the approaches of a bridge newer than the survey, and close to a
+        # measured one's ends: the plans' ground is the survey's, flat where the embankment now stands)
+        dz = (1.0 - hand) * low * np.minimum(d0, 0.0) + fill * np.maximum(d0, 0.0)
+        # (GitHub #1457: and down to it, at most back to the elevation, beside a cliff in the plans' own ground across the
+        # road: they raised the approach of a deck they had higher as far as a junction, a 4 m bank across Pittsburgh's
+        # lanes there. Only beside one: an approach the plans raised evenly is what its deck comes up to, #1717)
+        over = np.where(low > 0.0, 0.0, fill) * np.clip((-d0 - OVER_PLAN_M[0]) / (OVER_PLAN_M[1] - OVER_PLAN_M[0]), 0.0, 1.0)
+        if over.any():
+            over = over * _by_cliff(pla, plo, t)
+        if over.any():
+            own = np.zeros(len(t))
+            at = np.flatnonzero(over > 0.0)
+            own[at] = np.asarray((ground_ll or GROUND)(pla[at], plo[at]), np.float64) - t[at]
+            dz += over * np.maximum(d0, np.minimum(np.where(np.isfinite(own), own, 0.0), 0.0))
+        # (BNE_ROADSYS 20: the ground of a road running onto its own deck, where it is no lower road itself: another road's
+        # dig stops at its edge there (profile_pin_field's qhold), and it reaches under its deck's end as an abutment does
+        # (pins.rs abutment). It changes nothing itself: weight and share 0)
+        hold = np.where(low > 0.0, 0.0, hand)
+        if holding and hold.any() and np.isfinite(d0).all():
+            no = np.zeros(len(pla))
+            holds.append((pla, plo, np.round(d0, 4), np.round(t, 4), half, no, no, no, hold))
+        if not np.isfinite(dz).all():
             continue
-        pins.append((pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share))
-    return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m)
+        no = np.zeros(len(pla))
+        entry = (pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share) + ((fill,) if fill.any() else ())
+        # (a road that stays where it is keeps its ground beside one that is raised (pins.rs kept_beside): it takes part
+        # there alone, with no change and no weight of its own)
+        rest = (pla, plo, no, np.round(t, 4), half, no, share, no)
+        if not w.any():
+            still.append((rest, rest))
+        elif float(np.abs(dz * w).max()) < 0.001:
+            still.append((entry, rest))
+        else:
+            pins.append(entry)
+    # (a road that changes nothing here goes along where another one does, with its own weight: with its part in one query
+    # and not in the next, which saw it change farther on, the same spot came out 0.7 m apart, GitHub #1785. Where it
+    # counts is judged at each point, pins.rs changing)
+    if pins or holds:
+        pins = pins + holds + [a if pins else b for a, b in still]
+    return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m) if pins else []
 
 
 _kept_memo = {}
@@ -1611,7 +1821,7 @@ HANDOVER_STATS = {"ends_built": 0, "ends_hits": 0, "points": 0, "dropped": 0, "z
 
 def _end_rows(feats):
     """One cell's road parts for the hand-over (memoised on the cell's features): [(kind, fid, part no., lon / lat
-    (n, 2), half width)] by the map's own tags (roads.tag_level_ranges: the structure ends as mapped, never the deck
+    (n, 2), half width)] by the map's own tags (roads.structure_ranges: the structure ends as mapped, never the deck
     builder's lengthened or inferred ranges, which the map calls ground): kind "b" a tagged bridge part that a deck of
     the deck builder's covers (roads.bridge_parts; its half width roads.bridge_specs': the deck builder's), "g" a
     tagged ground part (its half width road_specs' plain one: no urban or measured widths, the same in every process),
@@ -1641,7 +1851,7 @@ def _make_end_rows(feats):
             if sp is None:
                 continue
             # (M5: the mapped ends in every mode: the decks' faces end there too, _table)
-            tags = roads.tag_level_ranges(feats, i)
+            tags = roads.structure_ranges(feats, i)
             if bs[i] is not None:
                 decks = [np.asarray(r, np.float64)[:, :2] for r in roads.bridge_parts(feats, i)]
                 for j, ring in enumerate(roads._parts_by_level_new(feats, i, "bridge", rngs=tags)):

@@ -900,6 +900,10 @@ class ServerSurfaceTest(unittest.TestCase):
         # only the .ter's own materials (grass and dirt), in its order
         self.assertEqual(info["mats"], [sf.GRASS, sf.DIRT])
         self.assertEqual(msg["layers"], [f"{s.vfs_dir}/{info['layers'][i]}" for i in (sf.GRASS, sf.DIRT)])
+        # temporary ground says so (the mod keeps a finished block until the edge is near), a finished block does not
+        self.assertNotIn("provisional", msg)
+        self.assertNotIn("provisional", _message(dict(info, provisional=False)))
+        self.assertIs(_message(dict(info, provisional=True))["provisional"], True)
         self.assertEqual(msg["materials"], [list(sf.MATERIALS[i]) for i in (sf.GRASS, sf.DIRT)])
 
     def test_late_provisional_cannot_replace_graded_files(self):
