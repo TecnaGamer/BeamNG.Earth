@@ -891,6 +891,14 @@ def keyed_env(k):
 #    which is not raised (square.rs before_wall, _before_walls, GitHub #1457); a road's home cell finds its bridges' ends as
 #    far as END_HOME_M from it, and copies of a line a rounding apart are one (_same_line, #1457); at a fork both of whose
 #    ways go nearly straight on, the road goes on where more of its lanes go (net.rs fork_roles, #514).
+# BNE_ROADSYS 23 (SQ_FORMAT 12, QP_FORMAT 15), what the second in-game report on PR 2161 left open:
+#  - GitHub #1127, #511: a side street runs down to the lowered road it meets, also where its own small change or its next
+#    piece had the say, and one between two such roads goes from one to the other (pins.rs led, runs_down, between);
+#  - GitHub #1457: a raised road's width counts where it is that wide (square.rs HALF_STEP_M), it has the say on its own
+#    surface (pins.rs outside, BARELY), and a road past its edge joins it only up to JOIN_HALF_M;
+#  - GitHub #1457: a junction inside tunnels, a tunnel's last metres and the start of a bridge at its mouth are not at the
+#    hill's surface over them (prof.rs bore_node, bore_at, chord); a deck's drop stops at the roads its part crosses
+#    (endmatch.rs across).
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -954,7 +962,7 @@ ROADSYS_SURFACE_VERSION = 26
 # lidar shows them (grading.ROAD_LIDAR_ON).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 22, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 23, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 
