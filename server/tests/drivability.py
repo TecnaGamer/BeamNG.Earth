@@ -630,11 +630,40 @@ def _every_metre(xy, z):
     return np.c_[dnp.interp(ss, s, xy[:, 0]), dnp.interp(ss, s, xy[:, 1])], dnp.interp(ss, s, z)
 
 
+def _onto_metres(st, start, xy, z):
+    """A lead's xy and z ((k, 2), (k,): _lead's, outwards from st's start or its end) at the whole metres of road past
+    that end. The first point's distance is the part of the gap that runs along the road (the mean direction of the two
+    pieces there): two pieces that meet side by side, a deck moved beside the road it goes on into, are no further apart
+    for it (#960). A gap shorter than a metre holds no sample, so a height difference across it is a step over one metre,
+    whatever the gap."""
+    if not len(xy):
+        return xy, z
+    line = st.xy[::-1] if start else st.xy
+    d = line[-1] - line[-2]
+    d = d / dnp.hypot(*d)
+    if len(xy) > 1:
+        on = xy[1] - xy[0]
+        d = d + on / dnp.hypot(*on)
+    gap = max(float(np.dot(xy[0] - line[-1], d / dnp.hypot(*d))), 0.0)
+    s = np.r_[0.0, gap + np.arange(len(xy))]        # (a lead's points lie a metre of road apart, in a bend too)
+    at = np.arange(1.0, s[-1] + 0.01)               # (0.01: a bend's chord across the gap is a hair under its metre)
+    pxy, pz = np.concatenate([line[-1:], xy]), np.r_[st.z[0 if start else -1], z]
+    return np.c_[dnp.interp(at, s, pxy[:, 0]), dnp.interp(at, s, pxy[:, 1])], dnp.interp(at, s, pz)
+
+
+def structure_path(st, structures, ground, nodes, lines):
+    """(xy, z) every metre of road along st with LEAD_M of what joins it before and after (nodes: map_nodes, lines:
+    road_lines)."""
+    bxy, bz = _lead(st, True, structures, ground, nodes, lines)
+    bxy, bz = _onto_metres(st, True, bxy[::-1], bz[::-1])
+    axy, az = _onto_metres(st, False, *_lead(st, False, structures, ground, nodes, lines))
+    return np.concatenate([bxy[::-1], st.xy, axy]), np.concatenate([bz[::-1], st.z, az])
+
+
 def _measure_structure(report, st, structures, ground, nodes, lines):
     """A bridge deck or a tunnel floor on its profile, with LEAD_M of what joins it before and after (nodes: map_nodes, lines:
     road_lines)."""
-    (bxy, bz), (axy, az) = (_lead(st, start, structures, ground, nodes, lines) for start in (True, False))
-    path, profile = _every_metre(np.concatenate([bxy, st.xy, axy]), np.concatenate([bz, st.z, az]))
+    path, profile = structure_path(st, structures, ground, nodes, lines)
     report.add({"part": st.fid, "class": st.spec.cls, "surface": st.surface}, path, profile, _inside(path), centre=True)
 
 

@@ -424,6 +424,57 @@ class LeadTest(unittest.TestCase):
         self.assertTrue(np.allclose(xy[:, 0], np.arange(41.0, 51.0)), xy)
 
 
+class JoinTest(unittest.TestCase):
+    """#960: across a join the distance is the road's: a sideways step between two pieces' lines is no length."""
+
+    @staticmethod
+    def values(x0=41.0, aside=0.0, up=0.0):
+        """The metrics of a 40 m deck climbing 4 % and the deck its road goes on into from x0 on the same slope: that
+        one's line aside m to its left, up m higher."""
+        from types import SimpleNamespace
+
+        def deck(fid, a, b, y, dz):
+            x = np.arange(a, b + 0.5, 1.0)
+            return SimpleNamespace(surface="bridge", fid=fid, spec=SimpleNamespace(cls="motorway"),
+                                   xy=np.c_[x, np.full(len(x), y)], z=10.0 + 0.04 * x + dz)
+        a, b = deck("road1", 0.0, 40.0, 0.0, 0.0), deck("road2", x0, x0 + 40.0, aside, up)
+        nodes = {"road1": [(1, 0.0, 0.0), (7, 40.0, 0.0)], "road2": [(7, 40.0, 0.0)]}
+        got = {}
+        report = SimpleNamespace(add=lambda where, xy, z, inside, centre: got.update(
+            {m: float(fn(z, "motorway")[0].max()) for m, (_l, _t, fn, _on) in dv.METRICS.items()}))
+        dv._measure_structure(report, a, [a, b], lambda q: np.full(len(q), -50.0), nodes, {})
+        return got
+
+    def test_pieces_side_by_side_measure_as_one_straight_road(self):
+        straight = self.values()
+        self.assertAlmostEqual(straight["grade"], 0.04, places=6)
+        for x0 in (41.0, 40.4, 40.001):
+            got = self.values(x0=x0, aside=1.9)
+            for m in dv.METRICS:
+                self.assertAlmostEqual(got[m], straight[m], places=6, msg=(x0, m))
+
+    def test_a_height_difference_at_the_join_is_a_step_in_full(self):
+        want = self.values(up=0.15)
+        self.assertAlmostEqual(want["step_m"], 0.15, places=6)
+        for x0 in (41.0, 40.4, 40.001):         # (whatever the metres along the road between the two)
+            got = self.values(x0=x0, aside=1.9, up=0.15)
+            for m in dv.METRICS:
+                self.assertAlmostEqual(got[m], want[m], places=6, msg=(x0, m))
+
+    def test_a_bend_keeps_its_length(self):
+        from types import SimpleNamespace
+        r = 25.0                                # (a road climbing 4 % round a bend, its deck the first 40 m of it)
+        s = np.arange(0.0, 60.5, 0.5)
+        line = np.c_[r * np.sin(s / r), r - r * np.cos(s / r)]
+        ground = lambda q: 10.0 + 0.04 * r * np.arctan2(q[:, 0], r - q[:, 1])       # noqa: E731
+        on = np.arange(10.0, 41.0)
+        xy = np.c_[r * np.sin(on / r), r - r * np.cos(on / r)]
+        st = SimpleNamespace(surface="bridge", fid="road1", spec=None, xy=xy, z=ground(xy))
+        path, z = dv.structure_path(st, [st], ground, {}, {"road1": line})
+        self.assertEqual(len(path), len(on) + 2 * dv.LEAD_M)
+        np.testing.assert_allclose(np.diff(z), 0.04, atol=1e-4)
+
+
 class DrawnLineTest(unittest.TestCase):
     """#960: a road's ground, its deck and the ground a deck goes on over are measured on the line the game draws them on."""
 
