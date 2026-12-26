@@ -312,16 +312,19 @@ fn stands(i: usize, near: &[Near], p: &[f64; 2], lines: &Lines) -> f64 {
 
 /// Line i's change where it meets a dug road: down to that one at least, by as much as its slope still has there, and how
 /// far (0 - 1) that is so. A side street with a change of its own, a few centimetres, had its full say from the dug road's
-/// edge on: a wall 2 m high (GitHub #1127). A raised road is not dug.
+/// edge on: a wall 2 m high (GitHub #1127). Not one dug nearly as deep, and not where a road is raised: there two
+/// carriageways, each changed by a few centimetres, took the raised ramp between them away (GitHub #896).
 fn runs_down(i: usize, near: &[Near], p: &[f64; 2], lines: &Lines) -> (f64, f64) {
     let n = &near[i];
     let (mut dz, mut by) = (n.dz, 0.0f64);
     if n.up > 0.0 || !(n.chg > 0.0) { return (dz, by); }
+    let raised = near.iter().fold(0.0f64, |a, m| a.max(m.up * (4.0 * m.w).min(1.0)));
+    if !(raised < 1.0) { return (dz, by); }
     for (k, m) in near.iter().enumerate() {
         if k == i || !(m.full < 0.0) { continue; }
         let slope = m.dz * m.w * m.fade;
         if !(slope < n.dz) { continue; }
-        let on = led(i, k, near, p, lines);
+        let on = led(i, k, near, p, lines) * smooth((n.full - m.full) / LARGE_M[0]) * (1.0 - smooth(n.full / LARGE_M[0])) * (1.0 - raised);
         dz = dz.min(n.dz + (slope - n.dz) * on);
         by = by.max(on);
     }
@@ -809,6 +812,25 @@ mod tests {
         assert!(s < 0.2, "{s}");
         // (its own change where the other's has run out)
         assert!((field_core(&[[40.0, 0.0]], &[10.0], &[dug_at(0.0, -2.0), street(0.0, 80.0, -0.09)], &PRM)[0] + 0.09).abs() < 1e-9);
+    }
+
+    #[test]
+    fn two_small_changes_take_no_raised_ramp_away() {
+        // (GitHub #896: two pieces of a carriageway, 28 and 24 cm down, over a ramp raised 1.4 m that crosses them)
+        let ramp = Pin { flat: vec![1.0; 2], ..pin(vec![[0.0, -60.0], [0.0, 60.0]], vec![1.4; 2], vec![10.0; 2], vec![1.0; 2], vec![0.4; 2], 4.0) };
+        let two = [ramp.clone(), Pin { half: 14.0, ..street(-80.0, 2.0, -0.28) }, Pin { half: 12.0, ..street(2.0, 80.0, -0.24) }];
+        for x in [-1.0, 0.0, 1.0] {
+            let at = field_core(&[[x, 1.5]], &[10.0], &two, &PRM)[0];
+            assert!(at > 1.0, "{x}: {at}");
+        }
+    }
+
+    #[test]
+    fn a_raised_road_does_not_run_down_to_a_dug_one() {
+        // (GitHub #896: raised 1.4 m, its ground not made to its road's height over its width; it keeps its height past
+        // the dug road's edge)
+        let at = field_core(&[[9.0, 0.0]], &[10.0], &[dug_at(0.0, -2.0), Pin { sh: vec![1.0; 2], ..street(0.0, 80.0, 1.4) }], &PRM)[0];
+        assert!((at - 1.4).abs() < 0.05, "{at}");
     }
 
     #[test]
