@@ -71,6 +71,7 @@ pub fn pin(xy: Vec<[f64; 2]>, dz: Vec<f64>, h: Vec<f64>, w: Vec<f64>, sh: Vec<f6
 }
 
 const MEET_M: [f64; 2] = [1.5, 3.0];     // m between two roads' lines where they meet in full / not
+const BETWEEN_M: f64 = 0.1;          // m added to how far each of two dug roads is (between)
 const LARGE_M: [f64; 2] = [0.5, 1.5];   // m of another road's change that run out over a road that changes nothing / that stop at it
 const ALONG_COS: [f64; 2] = [0.87, 0.97];   // the cosine between two roads from which on one runs along the other: not at 30 degrees, in full at 14
 const BOX_SEGS: usize = 8;           // segments of a line under one box (Lines)
@@ -260,6 +261,21 @@ fn meets(p: &[f64; 2], a: usize, b: usize, lines: &Lines) -> f64 {
     out
 }
 
+/// How far (0 - 1) line i meets line m near p, itself or by the piece of its road before it: the map splits a road at each
+/// junction, and the piece past one 14 m from a dug road meets that nowhere (GitHub #511).
+fn led(i: usize, m: usize, near: &[Near], p: &[f64; 2], lines: &Lines) -> f64 {
+    let mut out = meets(p, near[i].pin, near[m].pin, lines);
+    for (k, r) in near.iter().enumerate() {
+        if out >= 1.0 { break; }
+        if k == i || k == m || r.up > 0.0 { continue; }
+        let on = runs_along(&near[i], r);
+        if !(on > out) { continue; }
+        let on = on * meets(p, r.pin, near[m].pin, lines);
+        if on > out { out = out.max(on * meets(p, near[i].pin, r.pin, lines)); }
+    }
+    out
+}
+
 /// How far (0 - 1) line i, which changes nothing nearby, has its say all the same: where another road's change is one of
 /// metres (LARGE_M) its slope is no road to run out over, an embankment 5 m high spread up to the street beside it and a dig
 /// 3 m deep took a motorway down (GitHub #866, #511). Not on the dug road itself, nor where line i meets the raised one at an
@@ -273,13 +289,66 @@ fn stands(i: usize, near: &[Near], p: &[f64; 2], lines: &Lines) -> f64 {
         let there = m.chg * (4.0 * m.w * m.fade).min(1.0);
         // (one that meets a dug road runs down to it, whatever else is dug beside: kept, it ended in a wall there, 2.3 m
         // high at GitHub #1127)
-        if m.full < 0.0 && there > 0.0 && runs < 1.0 { runs = runs.max(m.chg * meets(p, n.pin, m.pin, lines)); }
+        if m.full < 0.0 && there > 0.0 && runs < 1.0 { runs = runs.max(m.chg * led(i, k, near, p, lines)); }
         large = large.max(there * smooth((m.full.abs() - LARGE_M[0]) / (LARGE_M[1] - LARGE_M[0])));
         if m.full < 0.0 { on = on.max(there * smooth(1.0 - (m.d - m.half) / HOLD_EDGE_M)); }
         up = up.max(m.up * (4.0 * m.w).min(1.0) * (1.0 - runs_along(n, m)));
     }
+    // (nor on a nearer road that runs down to the dug one: there this one took over in one step, GitHub #511)
+    if large > 0.0 && runs < 1.0 {
+        for (k, r) in near.iter().enumerate() {
+            if k == i || !(r.d < n.d) || !(r.d < r.half + HOLD_EDGE_M) || r.up > 0.0 { continue; }
+            let there = smooth(1.0 - (r.d - r.half) / HOLD_EDGE_M) * smooth((n.d - r.d) / HOLD_EDGE_M);
+            for (j, m) in near.iter().enumerate() {
+                if j == k || j == i || !(m.full < 0.0) || !(m.chg > 0.0) { continue; }
+                let on = there * m.chg * (4.0 * m.w * m.fade).min(1.0);
+                if on > runs { runs = runs.max(on * led(k, j, near, p, lines)); }
+            }
+        }
+    }
     let keep = large * (1.0 - on) * (1.0 - runs);
     if keep > 0.0 && up > 0.0 { keep * (1.0 - up * (1.0 - apart(i, near, p, lines))) } else { keep }
+}
+
+/// Line i's change where it meets a dug road: down to that one at least, by as much as its slope still has there, and how
+/// far (0 - 1) that is so. A side street with a change of its own, a few centimetres, had its full say from the dug road's
+/// edge on: a wall 2 m high (GitHub #1127). A raised road is not dug.
+fn runs_down(i: usize, near: &[Near], p: &[f64; 2], lines: &Lines) -> (f64, f64) {
+    let n = &near[i];
+    let (mut dz, mut by) = (n.dz, 0.0f64);
+    if n.up > 0.0 || !(n.chg > 0.0) { return (dz, by); }
+    for (k, m) in near.iter().enumerate() {
+        if k == i || !(m.full < 0.0) { continue; }
+        let slope = m.dz * m.w * m.fade;
+        if !(slope < n.dz) { continue; }
+        let on = led(i, k, near, p, lines);
+        dz = dz.min(n.dz + (slope - n.dz) * on);
+        by = by.max(on);
+    }
+    (dz, by)
+}
+
+/// On a street that changes nothing itself and meets two or more dug roads: the change between theirs, each by its nearness,
+/// and how far (0 - 1) that holds. By the nearer road's alone a street 13 m long had a step of 0.8 m halfway (GitHub #511).
+fn between(near: &[Near], p: &[f64; 2], lines: &Lines) -> (f64, f64) {
+    let none = (0.0, 0.0);
+    let Some(i) = (0..near.len()).filter(|&i| near[i].full.abs() < UNCHANGED_M && near[i].up <= 0.0 && near[i].d < near[i].half)
+        .min_by(|&a, &b| near[a].d.total_cmp(&near[b].d)) else { return none };
+    let n = &near[i];
+    // (not where a road that changes otherwise lies: raised, or made to its height)
+    if near.iter().any(|m| m.up > 0.0 || m.flat > 0.0) { return none; }
+    let dug = |m: &&Near| m.full < 0.0 && m.chg > 0.0 && m.w * m.fade > 0.0;
+    if near.iter().filter(dug).count() < 2 { return none; }
+    let (mut sum, mut all, mut first, mut second) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for (o, m) in near.iter().enumerate().filter(|(_, m)| dug(m)) {
+        let k = m.chg * (4.0 * m.w * m.fade).min(1.0) * led(i, o, near, p, lines);
+        let g = k / ((m.d - m.half).max(0.0) + BETWEEN_M);
+        sum += g * m.dz;
+        all += g;
+        if k > first { second = first; first = k; } else if k > second { second = k; }
+    }
+    if !(second > 0.0) { return none; }
+    (sum / all, second * smooth((n.half - n.d) / HOLD_EDGE_M))
 }
 
 /// How far (0 - 1) line k's change stops at a road that runs along it, changes nothing there and is the nearer of the two:
@@ -464,6 +533,9 @@ fn pin_changes(pts: &[[f64; 2]], z: &[f64], lines: &Lines, prm: &[f64]) -> Vec<f
         // query: that gave one spot two heights, 0.7 m apart, GitHub #1785)
         let stops: Vec<f64> = (0..near.len()).map(|k| alongside(k, &near, p, lines)).collect();
         for (n, k) in near.iter_mut().zip(stops) { n.dz *= 1.0 - k; }
+        // (and in its lanes that is the ground, not the dug road's full change by its larger share)
+        let down: Vec<(f64, f64)> = (0..near.len()).map(|i| runs_down(i, &near, p, lines)).collect();
+        for (n, d) in near.iter_mut().zip(down) { n.dz = d.0; n.along += (1.0 - n.along) * d.1; }
         let keeps: Vec<f64> = (0..near.len()).map(|i| stands(i, &near, p, lines)).collect();
         for (n, k) in near.iter_mut().zip(keeps).filter(|(n, _)| !(n.up > 0.0)) {
             n.fade *= n.flat.max(n.chg).max(k);
@@ -503,6 +575,8 @@ fn pin_changes(pts: &[[f64; 2]], z: &[f64], lines: &Lines, prm: &[f64]) -> Vec<f
         }
         if sw2 > 0.0 {
             out[v] = swdz / sw2 * wmax;
+            let (dz, k) = between(&near, p, lines);
+            if k > 0.0 { out[v] += (dz * wmax - out[v]) * k; }
             // (a dug road's side slope, 12 m of it, ran on into the road over it past the ends of that road's bridge: a
             // gap up to 5 m deep between the bridge and its approach, GitHub #1700. That road's ground stands up to the
             // dug road's edge, as an abutment does)
@@ -712,6 +786,46 @@ mod tests {
         assert!((at(50.0, &[street(-1.0)]) + 0.5).abs() < 1e-9);                // (between the two: all of it)
         assert_eq!(changing(&pin(vec![[0.0, 0.0], [5.0, 0.0], [15.0, 0.0]], vec![-1.0, 0.0, 0.0], vec![10.0; 3], vec![1.0; 3], vec![1.0; 3], 4.0)),
                    vec![1.0, 0.75, 0.25]);
+    }
+
+    /// The largest step within 0.5 m along x from 0 to b.
+    fn step_to(b: f64, roads: &[Pin]) -> f64 {
+        let at = |x: f64| field_core(&[[x, 0.0]], &[10.0], roads, &PRM)[0];
+        (0..(2.0 * b) as usize).map(|k| (at(0.5 * k as f64 + 0.5) - at(0.5 * k as f64)).abs()).fold(0.0, f64::max)
+    }
+
+    fn dug_at(x: f64, dz: f64) -> Pin {
+        pin(vec![[x, -100.0], [x, 100.0]], vec![dz; 2], vec![10.0; 2], vec![1.0; 2], vec![1.0; 2], 4.0)
+    }
+
+    fn street(x0: f64, x1: f64, dz: f64) -> Pin {
+        pin(vec![[x0, 0.0], [x1, 0.0]], vec![dz; 2], vec![10.0; 2], vec![1.0; 2], vec![0.1; 2], 3.0)
+    }
+
+    #[test]
+    fn a_side_streets_own_small_change_makes_no_wall() {
+        // (GitHub #1127: it had its full say from the dug road's edge on)
+        let s = step_to(30.0, &[dug_at(0.0, -2.0), street(0.0, 80.0, -0.09)]);
+        assert!(s < 0.2, "{s}");
+        // (its own change where the other's has run out)
+        assert!((field_core(&[[40.0, 0.0]], &[10.0], &[dug_at(0.0, -2.0), street(0.0, 80.0, -0.09)], &PRM)[0] + 0.09).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_side_streets_next_piece_makes_no_wall() {
+        // (GitHub #511: past a junction 14 m from the dug road, that piece meets it nowhere)
+        let s = step_to(30.0, &[dug_at(0.0, -2.0), street(0.0, 14.0, 0.0), street(14.0, 80.0, 0.0)]);
+        assert!(s < 0.2, "{s}");
+    }
+
+    #[test]
+    fn a_street_between_two_dug_roads_goes_from_one_to_the_other() {
+        // (GitHub #511: 13 m between their edges, each road's height up to halfway)
+        let roads = [dug_at(0.0, -0.8), dug_at(16.0, -2.0), street(0.0, 16.0, 0.0)];
+        let s = step_to(16.0, &roads);
+        assert!(s < 0.25, "{s}");
+        let at = |x: f64| field_core(&[[x, 0.0]], &[10.0], &roads, &PRM)[0];
+        assert!((at(0.0) + 0.8).abs() < 0.05 && (at(16.0) + 2.0).abs() < 0.05, "{} {}", at(0.0), at(16.0));
     }
 
     #[test]
