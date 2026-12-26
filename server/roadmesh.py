@@ -412,6 +412,9 @@ TRIM_GAP_M = 0.05                   # ... each slab ends this short of halfway b
 # fell into it at 80 km/h on two survey drives (2026-11-15/16).
 TRIM_ALONG_DEG = 30.0
 TRIM_ALONG_COS = dmath.cos(math.radians(TRIM_ALONG_DEG))
+TRIM_RUN_ON_M = 1.0                 # m along it: a deck beginning this near another's end runs on from it, and is not cut
+#                                     past that end (two slip roads' decks running onto one wide deck in Perth cut
+#                                     a 2.5 m deep bite out of its edge)
 # (BNE_ROADSHAPE=profile, P3e) two decks' surfaces meeting at their coplanar seam (trim_overlaps' coplanar cut: each
 # one's centre height and cross slope there) at most this far apart: one surface, butted; further, both kept (a step
 # made by the cut would stand in the carriageway: Codex P3d)
@@ -836,7 +839,8 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     in_tunnel = [bool(c.get("tunnel")) for (r, c) in rb if r[5] is not None and r[4] in (None, "base")]
     rows_in = np.repeat(in_tunnel, np.asarray(lens, np.int64)[targets])
     tl_all, tr_all = np.empty(len(rows_in)), np.empty(len(rows_in))
-    for on, more in ((False, []), (True, [0.0, 1.0])):
+    # (every other deck: not past the end of one it runs on from, TRIM_RUN_ON_M, the eighth value)
+    for on, more in ((False, [0.0, 0.0, TRIM_RUN_ON_M]), (True, [0.0, 1.0])):
         of = [t for t, f in zip(targets, in_tunnel) if f == on]
         if of:
             tl_all[rows_in == on], tr_all[rows_in == on] = fast._ef.deck_trim_overlaps(

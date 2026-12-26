@@ -169,6 +169,12 @@ What changed in each release of BeamNG.Earth, newest first.
 - In the United States, side roads without a surface in the map data should no longer turn to dirt because a few gravel roads nearby are mapped as gravel: they now stay paved unless enough of the area's roads have a mapped surface (GitHub #1321, Georgia and Alabama). Roads mapped as gravel or dirt stay that way, and so should the untagged ones in places such as Iowa's gravel road grid. Some truly unpaved roads without a mapped surface may now be paved. Road data of every area is worked out again once after the update. Checked on map data, not seen in a game yet.
 - Parked cars should no longer stand in the service roads through a car park (GitHub #576). Nor should cars parked along the curb stand near the middle of a street where it gets narrower. Checked on generated tiles, not yet seen in a game.
 
+## Unreleased
+
+### Fixed
+- Bridges: where slip roads join beside a motorway and run on as one wider bridge, the road should no longer have a step across it at the joint (found in a game on the Mitchell Freeway in Perth, a 1.1 m wall with standard roads, GitHub #514). Places you visited before are planned again once. Checked on generated tiles, the correction not yet seen in a game.
+- Bridges: a bridge deck that carries on from another at a joint should keep its full width there, instead of having a piece up to several metres wide missing from its edge just after the joint (found in Perth; motorway bridges in Cincinnati and Pittsburgh had it too). Checked on generated tiles, not yet seen in a game.
+
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**
