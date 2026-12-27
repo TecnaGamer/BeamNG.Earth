@@ -40,6 +40,23 @@ class PaintTest(unittest.TestCase):
                            ({"crossing": "traffic_signals", "crossing:markings": "no"}, 0)):
             self.assertEqual(secrossings.paint(tags), want, tags)
 
+    def test_mapped_style(self):
+        """BNE_NODE_MARKINGS' restyle: how the tags say a crossing is painted, None where they do not say."""
+        for tags, want in (({"crossing:markings": "no"}, "none"), ({"crossing:markings": "surface"}, "none"),
+                           ({"crossing": "unmarked"}, "none"), ({"crossing": "informal"}, "none"),
+                           ({"crossing": "no"}, "none"),
+                           ({"crossing:markings": "zebra"}, "zebra"), ({"crossing": "zebra"}, "zebra"),
+                           ({"crossing_ref": "zebra"}, "zebra"),
+                           ({"crossing:markings": "ladder"}, "ladder"), ({"crossing:markings": "ladder:skewed"}, "ladder"),
+                           ({"crossing:markings": "ladder:paired"}, "ladder"),
+                           ({"crossing:markings": "lines"}, "lines"), ({"crossing:markings": "Lines "}, "lines"),
+                           ({"crossing:markings": "lines:paired"}, "lines"),
+                           ({"crossing": "traffic_signals", "crossing:markings": "lines"}, "lines"),
+                           ({"crossing": "unmarked", "crossing:markings": "zebra"}, "zebra"),
+                           ({"crossing:markings": "yes"}, None), ({"crossing:markings": "dots"}, None),
+                           ({"crossing": "uncontrolled"}, None), ({"crossing": "traffic_signals"}, None), ({}, None)):
+            self.assertEqual(secrossings.mapped_style(tags), want, tags)
+
     def test_no_word_on_paint_is_the_maps_majority(self):
         for tags in ({"crossing": "uncontrolled"}, {"crossing": "traffic_signals"}, {"highway": "crossing"}):
             self.assertEqual(secrossings.paint(tags), secrossings.M15, tags)
@@ -132,6 +149,14 @@ class NodesTest(unittest.TestCase):
         self.assertEqual(got["crossings"], [(10.0, 20.0, 0)])
         np.testing.assert_allclose(got["priority"], [[30.0, 40.0, 0.0], [50.0, 60.0, 1.0]])
         np.testing.assert_allclose(got["stop_lines"], [[50.0, 60.0], [70.0, 80.0]])
+
+    def test_nodes_carry_their_mapped_style(self):
+        got = secrossings.nodes(Frame(), [Infra([
+            ("crossing", (1.0, 2.0), {"crossing": "unmarked"}),
+            ("crossing", (3.0, 4.0), {"crossing:markings": "lines"}),
+            ("crossing", (5.0, 6.0), {"crossing": "uncontrolled"}),
+            ("stop", (7.0, 8.0), {"crossing:markings": "zebra"})])])
+        self.assertEqual(got["styles"], [(10.0, 20.0, "none"), (30.0, 40.0, "lines")], "crossings that say, only")
 
     def test_a_node_in_two_cells_comes_once(self):
         cell = Infra([("crossing", (1.0, 2.0), {})])

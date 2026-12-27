@@ -67,13 +67,116 @@ def _width(feats, i, cls):
     return WIDTH_M.get(cls, WIDTH_DEFAULT_M)
 
 
+def _feat_level(feats, idx):
+    """Numeric level rule value for feature idx, or None if unset."""
+    import roads
+    rules = getattr(feats, "rules", None) or {}
+    val = roads._rule_value(rules.get("level"), idx)
+    if val is None:
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _road_bridge_decks(frame, cells, near):
+    """[(xy, half width m with the sidewalks the deck draws, level, box)]: the road bridges in cells near the box near, for
+    the footbridges that are such a deck's own sidewalk."""
+    import mapgeom
+    import roads
+    m = LEN_RANGE_M[1] + 60.0       # (a piece near the tile reaches this far from it at most, and a deck's half width)
+    far = (near[0] - m, near[1] - m, near[2] + m, near[3] + m)
+
+    decks = []
+    for feats in cells:
+        if feats is None or len(feats) == 0 or "class" not in feats.attrs:
+            continue
+        cls = np.asarray(feats.attrs["class"]).astype(str)
+        walkway = np.isin(cls, WALK_CLASSES)
+        if walkway.any():
+            walkway &= ~roads.cycle_streets(feats)
+        specs = roads.bridge_specs(feats)
+        bx = ground = None
+        for i, sp in enumerate(specs):
+            if sp is None or walkway[i]:
+                continue
+            bx = feats.boxes(frame) if bx is None else bx
+            if not _box_hit(bx[i], far):
+                continue
+            ground = roads.road_specs(feats) if ground is None else ground
+            dw = roads.deck_walks(feats, i, ground)     # (Spec.walk is 2.5 m on every spec, sidewalk or not)
+            hw = 0.5 * float(sp.width) + (dw[0] + 1.0 if dw is not None and len(dw[1]) == 2 else 0.5)
+            lvl = _feat_level(feats, i)
+            for ll in roads.bridge_parts(feats, i):
+                arr = np.asarray(ll, np.float64)
+                if len(arr) < 2:
+                    continue
+                e, n = mapgeom.enu_xy(feats, frame, arr)
+                r_xy = np.column_stack([np.asarray(e, np.float64), np.asarray(n, np.float64)])
+                lo, hi = r_xy.min(0) - hw, r_xy.max(0) + hw
+                decks.append((r_xy, hw, lvl, (lo[0], lo[1], hi[0], hi[1])))
+    return decks
+
+
+def _on_road_bridge_deck(xy, rdecks, fb_level=None):
+    """True if footbridge xy rides parallel along a road bridge deck / sidewalk wing at the same level."""
+    if not rdecks or len(xy) < 2:
+        return False
+    pts = [xy[0]]
+    tang = []
+    for a, b in zip(xy[:-1], xy[1:]):
+        d = b - a
+        L = float(dnp.hypot(d[0], d[1]))
+        if L <= 1e-6:
+            continue
+        u = d / L
+        n_sub = max(1, int(np.ceil(L / 1.5)))
+        for k in range(1, n_sub + 1):
+            pts.append(a + (k / n_sub) * d)
+            tang.append(u)
+    if not tang:
+        return False
+    s_xy = np.asarray(pts[1:], np.float64)
+    s_u = np.asarray(tang, np.float64)
+    on_wing = np.zeros(len(s_xy), dtype=bool)
+    fb_eff = 1.0 if fb_level is None else float(fb_level)
+    box = (s_xy[:, 0].min(), s_xy[:, 1].min(), s_xy[:, 0].max(), s_xy[:, 1].max())
+    for r_xy, hw, r_lvl, rb in rdecks:
+        if not _box_hit(rb, box):
+            continue
+        r_eff = 1.0 if r_lvl is None else float(r_lvl)
+        if abs(fb_eff - r_eff) >= 0.9:
+            continue
+        seg = r_xy[1:] - r_xy[:-1]
+        l2 = (seg * seg).sum(axis=1)
+        ok = l2 > 1e-12
+        if not ok.any():
+            continue
+        a = r_xy[:-1][ok]
+        ab = seg[ok]
+        l2o = l2[ok]
+        lo = dnp.hypot(ab[:, 0], ab[:, 1])
+        tu = ab / lo[:, None]
+        rel = s_xy[:, None, :] - a[None, :, :]
+        t = np.clip((rel * ab[None, :, :]).sum(axis=2) / l2o[None, :], 0.0, 1.0)
+        proj = a[None, :, :] + t[..., None] * ab[None, :, :]
+        dist = dnp.hypot(s_xy[:, None, 0] - proj[..., 0], s_xy[:, None, 1] - proj[..., 1])
+        dots = np.abs(s_u[:, None, 0] * tu[None, :, 0] + s_u[:, None, 1] * tu[None, :, 1])
+        hit = ((dist <= hw) & (dots >= 0.85)).any(axis=1)
+        on_wing |= hit
+    return float(on_wing.mean()) >= 0.85
+
+
 def parts(frame, cells, box, reach=REACH_M):
     """[(fid, xy (k, 2) every STEP_M, width m, style)]: the walkways' bridge pieces near box (x0, y0, x1, y1), each feature
     once (by id), in id order."""
     import mapgeom
     import railways
     import roads
+    cells = list(cells)
     near = (box[0] - reach, box[1] - reach, box[2] + reach, box[3] + reach)
+    rdecks = None
     seen, out = set(), []
     for feats in cells:
         if feats is None or len(feats) == 0 or "class" not in feats.attrs:
@@ -95,6 +198,7 @@ def parts(frame, cells, box, reach=REACH_M):
             if not _box_hit(fb[i], near):
                 continue
             seen.add(fid)
+            fb_lvl = _feat_level(feats, i)
             for kind, rings in railways._pieces(feats, i):
                 if kind != "bridge":
                     continue
@@ -107,6 +211,10 @@ def parts(frame, cells, box, reach=REACH_M):
                     xy = railways._resample(xy, STEP_M)
                     L = float(railways._arc(xy)[-1]) if len(xy) >= 2 else 0.0
                     if LEN_RANGE_M[0] <= L <= LEN_RANGE_M[1]:
+                        if rdecks is None:
+                            rdecks = _road_bridge_decks(frame, cells, near)
+                        if _on_road_bridge_deck(xy, rdecks, fb_lvl):
+                            continue
                         w = _width(feats, i, c)
                         surface = roads.surface_token(roads._map_surface_value(feats, i))
                         if surface == "paved":
