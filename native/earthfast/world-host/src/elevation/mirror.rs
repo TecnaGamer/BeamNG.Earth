@@ -122,7 +122,11 @@ pub fn points(
     let window = Window::pinned(root, zoom, plan.cells(), budget_mib, now)?;
     if root.supply().is_some() {
         for &(x, y) in window.cells.keys() {
-            download::read(root, (zoom, x, y), now, &cancel);
+            // The sampler needs every one of these. After a tile that does not
+            // come, do not wait for the next one: others wait for this worker.
+            if download::read(root, (zoom, x, y), now, &cancel).is_none() {
+                break;
+            }
         }
     }
     plan.sample(&window.tiles()?, cancel)

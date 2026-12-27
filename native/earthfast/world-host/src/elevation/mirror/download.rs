@@ -13,7 +13,7 @@ pub(super) fn read(
 ) -> Option<Body> {
     let files = Files::new(root, zoom, x, y);
     let body = files.read_with(now, root.supply());
-    // A survey tile without its fill rounds only answers if it has no coast.
+    // A tile without its fill rounds only answers if it has no coast.
     let lacks = matches!(body, None | Some(Body::Original(_, None)));
     let Some(supply) = root.supply().filter(|_| lacks) else {
         return body;
@@ -178,6 +178,33 @@ mod tests {
             assert_eq!(root.read(key), (tile, asked.into()), "{key:?}");
             assert_eq!(root.read(key), (tile, String::new()), "{key:?}");
         }
+    }
+
+    #[test]
+    fn a_coarse_tile_brings_itself_and_the_list_without_a_class() {
+        for (key, class, asked) in [
+            ((11, 7, 8), Some(false), "11/7/8 false"),
+            ((9, 7, 8), Some(true), "9/7/8 false"),
+            ((0, 0, 0), None, "0/0/0 true"),
+        ] {
+            let root = root(&[0, 9, 11], class);
+            assert_eq!(root.read(key), (LAND, asked.into()));
+            assert_eq!(root.read(key), (LAND, String::new()));
+        }
+        // On disk with a hole: only without a class the list decides.
+        for (class, asked) in [(Some(false), ""), (None, "11/7/8 true")] {
+            let root = root(&[11], class);
+            put(&root.0, "11/7/8.webp", &image(0));
+            assert_eq!(root.read((11, 7, 8)), (Some([0., 100.]), asked.into()));
+        }
+        // A question that needs four tiles ends with the first that fails.
+        let root = root(&[11], Some(true));
+        let ask = || points(&root, 11, &[0.], &[0.], 4, 0., || false).is_ok();
+        root.0.gate.store(1, SeqCst);
+        assert!(!ask());
+        assert_eq!(root.0.asked.lock().unwrap().len(), 1);
+        root.0.gate.store(0, SeqCst);
+        assert!(ask());
     }
 
     #[test]

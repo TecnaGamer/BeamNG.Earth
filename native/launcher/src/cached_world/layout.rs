@@ -242,7 +242,8 @@ impl Roots for Layout {
 
     fn raw_directory(&self, z: u32, x: i64, y: i64) -> Option<&Path> {
         let raw = self.original.as_deref()?;
-        if z == 10 {
+        // Canada's data start at zoom 12, Hong Kong's at zoom 15.
+        if z < 12 {
             return Some(raw);
         }
         if !(12..=16).contains(&z) || self.directory(z, x, y) != self.base {
@@ -344,6 +345,26 @@ mod tests {
             roots.raw_directory(16, 32768, 32768),
             Some(Path::new("raw"))
         );
+    }
+
+    #[test]
+    fn coarse_tiles_have_originals_everywhere() {
+        let roots = Layout {
+            base: "normal".into(),
+            hk: Some("regional".into()),
+            original: Some("raw".into()),
+            canada_bias: true,
+            canada_fine: true,
+            classified: true,
+        };
+        // Toronto and Hong Kong.
+        for (x, y) in [(1144, 1496), (3346, 1786)] {
+            for z in 0..12 {
+                let raw = roots.raw_directory(z, x >> (12 - z), y >> (12 - z));
+                assert_eq!(raw, Some(Path::new("raw")), "zoom {z}");
+            }
+        }
+        assert!(roots.raw_directory(12, 1144, 1496).is_none());
     }
 
     #[test]

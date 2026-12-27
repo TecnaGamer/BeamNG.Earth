@@ -271,6 +271,45 @@ fn an_empty_cache_is_filled_once_and_then_serves_without_the_host() {
 }
 
 #[test]
+fn a_ground_question_far_away_brings_its_pack_once() {
+    // 100 m with sea in the west. The class is unknown.
+    let mut files = files(&[512], false, LIST);
+    let body = tile(0, 100, |x, _| x > 90);
+    let mut pack = [b"BNGP\x01\x03\x0b\0", &[0; 8][..]].concat();
+    pack[8] = 128;
+    pack[12] = 127;
+    let entry = [0, body.len() as u32].map(u32::to_le_bytes).concat();
+    pack.extend(entry.repeat(64));
+    pack.extend(body);
+    files.insert("11/128/127.bngp".into(), pack);
+    // The bits of zoom 0 to 10 take 2,735 bytes, a row of zoom 11 takes 32.
+    files.get_mut("index.bin").unwrap()[8 + 2735 + 127 * 32 + 128 / 8] |= 1;
+    let host = Host::new(files, "-", |_| unreachable!());
+    let root = empty();
+    for (more, first) in [
+        ("", &["11/128/127.bngp"][..]),
+        ("", &[]),
+        ("--offline", &[]),
+    ] {
+        let Session(mut server, _, mut player) = Session::new(command(&root.0, &host, more));
+        receive(&mut player, "anchor_ready");
+        commit(&mut player, 1);
+        host.asked();
+        // Zoom 11 answers for the point 2 km away, in the sea, which lies 0.33 m
+        // lower as the ground is round. Zoom 12 answers at 200 m.
+        for asked in [first, &[]] {
+            let ask = json!({"type":"ground","id":8,"anchorId":1,"pts":[2000,500,200,0]});
+            send(&mut player, ask);
+            let answer = receive(&mut player, "ground_result");
+            assert_eq!(answer["z"], json!([-0.33, 100.]));
+            assert_eq!(host.asked(), asked);
+        }
+        assert_eq!(log(&root), "");
+        stop(&mut server);
+    }
+}
+
+#[test]
 fn a_bad_answer_gives_no_terrain_and_leaves_no_record() {
     // Three attempts where a second one can help.
     let kinds: [(&str, usize, Script); 11] = [

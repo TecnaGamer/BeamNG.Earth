@@ -233,7 +233,7 @@ impl Supply for Packs {
                 let up = key.0 - 6;
                 let cell = format!("cell 6/{}/{}", key.1 >> up, key.2 >> up);
                 inner.log(cell, "regional lidar, which this server cannot read yet");
-                // The survey is read all the same. It fails only at a coast.
+                // Zoom 10 and 11 are read all the same. They fail only at a coast.
                 if key.0 == MAX_ZOOM {
                     return Err(Refused::Regional);
                 }
