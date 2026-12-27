@@ -20,12 +20,28 @@ mod linux {
         path::Path,
     };
 
+    const NO_SUCH_PROCESS: i32 = 3; // ESRCH, for which ErrorKind has no name
+
+    /// Whether a process that could not be read is certainly not the game.
     fn unrelated(error: &io::Error, pid: &Path, uid: u32) -> bool {
-        // Processes can exit during enumeration. Other accounts' process
-        // links are normally protected by the kernel.
-        error.kind() == io::ErrorKind::NotFound
-            || (error.kind() == io::ErrorKind::PermissionDenied
-                && fs::metadata(pid).is_ok_and(|m| m.uid() != uid))
+        // Processes can exit during enumeration.
+        let gone = |e: &io::Error| {
+            e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(NO_SUCH_PROCESS)
+        };
+        if error.kind() != io::ErrorKind::PermissionDenied {
+            return gone(error);
+        }
+        // The kernel protects the links of other accounts' processes, and of
+        // some of our own (ssh-agent, parts of the desktop session). Everyone
+        // may read the name (cut to 15 bytes), so only a game's name is in doubt.
+        match fs::metadata(pid) {
+            Ok(m) if m.uid() == uid => match fs::read(pid.join("comm")) {
+                Ok(name) => !name.starts_with(b"BeamNG.drive"),
+                Err(e) => gone(&e),
+            },
+            Ok(_) => true,
+            Err(e) => gone(&e),
+        }
     }
 
     pub(super) fn scan(root: &Path) -> Option<bool> {
@@ -93,6 +109,39 @@ mod linux {
         for name in ["/bin/BeamNG.drive.x64", r"C:\Bin64\BeamNG.drive.x64.exe"] {
             fs::write(root.join("2/cmdline"), name).unwrap();
             assert_eq!(scan(&root), Some(true));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_a_protected_process_with_the_games_name_is_in_doubt() {
+        use std::os::unix::{fs::symlink, process::CommandExt};
+        use std::process::{Command, Stdio};
+        let root = std::env::temp_dir().join(format!("earth-protected-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        symlink("/proc/self", root.join("self")).unwrap();
+        for (name, idle) in [("agent", true), ("BeamNG.drive.x64", false)] {
+            let exe = root.join(name);
+            // (cp, so that no other test's child can inherit a writable handle)
+            let copied = Command::new("cp").arg("/bin/sh").arg(&exe).status();
+            assert!(copied.unwrap().success());
+            // The kernel protects a process whose user may not read its program.
+            let mode = Command::new("chmod").arg("100").arg(&exe).status();
+            assert!(mode.unwrap().success());
+            let mut child = Command::new(&exe)
+                .arg0("sh") // (busybox picks its applet by this name)
+                .args(["-c", "read line"])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let entry = root.join("1");
+            symlink(format!("/proc/{}", child.id()), &entry).unwrap();
+            let found = scan(&root);
+            drop(child.stdin.take());
+            child.wait().unwrap();
+            fs::remove_file(entry).unwrap();
+            // (root may read every link and then sees the game itself)
+            assert_eq!(found == Some(false), idle, "{name}: {found:?}");
         }
         fs::remove_dir_all(root).unwrap();
     }
