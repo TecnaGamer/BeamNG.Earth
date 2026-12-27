@@ -916,6 +916,11 @@ class MapData:
         key = _key(key)
         if feats is None or feats.__dict__.get("_bnge_fallback") or self._dec_stamp("roads", str(key)) is None:
             return False
+        import lanesections
+        if lanesections.PROFILE in feats.attrs:
+            # (split: made from its neighbours' layers too, whose files a product's own read list does not name; the
+            # decoded layer itself is kept with their stamps: _dec_store)
+            return False
         n = len(feats)
         sub = feats.attrs.get("subtype") if n else None
         asked = {"rail_tags": bool(n) and sub is not None and bool((np.asarray(sub).astype(str) == "rail").any()),
@@ -942,10 +947,10 @@ class MapData:
         shift = key.z - railtags.SHARD_ZOOM
         return (key.x >> shift, key.y >> shift) in shards
 
-    def _dec_store(self, key, layer, dec, f, ctx, vers):
+    def _dec_store(self, key, layer, dec, f, ctx, vers, read=None):
         """Keep the decoded roads f of cell key (ctx: [(neighbour cell, read)] of its lane sections; vers: the tag
-        data's versions its key was made with) when complete: the tags that are there joined, every neighbour read
-        and its file there."""
+        data's versions its key was made with; read: {neighbour cell: its file's stamp when it was read}) when complete:
+        the tags that are there joined, every neighbour read and its file there, the one that was read."""
         import roadlayercache
         for name, mark in (("rail_tags", "_rails_built"), ("lane_tags", "_lanes_built")):
             if vers.get(name) is not None and (f.__dict__.get(mark) != vers[name] or not self._tags_read(name, key)):
@@ -955,7 +960,7 @@ class MapData:
         stamps = []
         for cell, ok in ctx:
             stamp = self._dec_stamp(layer, cell) if ok else None
-            if stamp is None:
+            if stamp is None or (read is not None and read.get(cell) != stamp):
                 return
             if vers.get("lane_tags") is not None:       # (the neighbour's lanes joined too: its mouths' sections)
                 z, x, y = (int(v) for v in cell.split("/"))
@@ -963,19 +968,21 @@ class MapData:
                     return
             stamps.append((cell, stamp))
         d = self._dec_dir(key, layer)
-        if roadlayercache.has(d, dec) or roadlayercache.pending(d, dec):
+        stamps = sorted(set(stamps))
+        if roadlayercache.pending(d, dec) or (roadlayercache.has(d, dec) and roadlayercache.same_ctx(d, stamps)):
             return              # (another process kept it while this one made it: a first visit's processes read the
             #                     same cells at once; or this one's write of it is queued)
         # (written on roadlayercache's writer thread: the tiles waiting for this decode get it before the pack and the
         # files are written, 2026-11-21)
-        roadlayercache.store_later(d, dec, f, sorted(set(stamps)), self._mirror_note)
+        roadlayercache.store_later(d, dec, f, stamps, self._mirror_note)
 
-    def _lane_sections(self, key, layer, kind, frame, f, ctx=None, stand_in=None):
+    def _lane_sections(self, key, layer, kind, frame, f, ctx=None, stand_in=None, read=None):
         """The roads layer with its merged highways' lane sections split out (lanesections.split, from PR #880 by
         DerEifrige-f; BNE_LANE_SECTIONS=off: as before). A slip road whose mouth lies in another cell reads that
         cell's own arrays (not cell(): two workers resolving the two ends of one link would wait on each other), so
         every copy of the link has one geometry. stand_in (a list): the neighbour cells whose OSM road tags were not
-        the run's build's are appended to it (the layer is then a stand-in too)."""
+        the run's build's are appended to it (the layer is then a stand-in too). read (a dict): the stamps of the
+        neighbour cells' files as they were read (_dec_store)."""
         import lanesections
         import railtags
         if not lanesections.ON or railtags.LANE_PARTS not in f.attrs:
@@ -993,9 +1000,13 @@ class MapData:
                 return f
             if owner not in context:
                 ck = (str(owner), layer, built, osm)
+                stamp = self._dec_stamp(layer, str(owner))
                 ok = True
                 with self._lock:
                     other = kept.get(ck)
+                    if other is not None and other.__dict__.get("_ctx_stamp") != stamp:
+                        other = None    # (its file written again since: read again, else this decode, made from the
+                        #                  old one, would be kept under the new one's stamp: _dec_store)
                     if other is not None:
                         kept.move_to_end(ck)
                 if other is None:
@@ -1009,6 +1020,8 @@ class MapData:
                         # next cells' decodes took it with no expiry and no fault and were stored as clean)
                         with revisit.scope(local=True) as rd:
                             ar, _hit = self.layer_arrays(owner, layer, kind)
+                            if stamp is None:       # (no file before: the one this read made)
+                                stamp = self._dec_stamp(layer, str(owner))
                             other = mapgeom.Features.from_arrays(layer, {k: v for k, v in ar.items()
                                                                          if k not in ("provenance", "en.local")}, "")
                             # (its OSM road tags, as its own decode joins them: the file is Overture's alone)
@@ -1029,6 +1042,7 @@ class MapData:
                             joinwit.end(wc, ok and rd.inputs_complete and _lane_context_whole(other))
                             wc = None
                         if ok and rd.inputs_complete and _lane_context_whole(other):
+                            other.__dict__["_ctx_stamp"] = stamp
                             with self._lock:
                                 kept[ck] = other
                                 while len(kept) > LANE_CONTEXT_CELLS:
@@ -1042,6 +1056,8 @@ class MapData:
                     if not ok and stand_in is not None:
                         stand_in.append(str(owner))
                 context[owner] = other
+                if read is not None:
+                    read[str(owner)] = stamp
                 if ctx is not None:         # (what this layer's lane sections read: roadlayercache's validity)
                     ctx.append((str(owner), other is not None and ok))
             return context[owner]
@@ -2152,7 +2168,7 @@ class MapData:
                             wc = joinwit.begin(key, full=True)
                         f, osm_ok, moved = self._osm_join(key, f, kind, vers.get("osm_tags", _ASK))
                         # (tq557 D3-3: the OSM build joined, in the evidence lanesections' KEPT carries to a split
-                        # layer, which loses _osm_built; read by the decision archive's lookup only)
+                        # layer; read by the decision archive's lookup only)
                         import railtags
                         railtags._joinev(f, "osm", ("joined", f.__dict__.get("_osm_built")))
                         if not n0 and len(f) and "lane_tags" not in vers:
@@ -2168,8 +2184,8 @@ class MapData:
                     f = levelways.promote(f, frame)         # (a street mapped as a footway over a level crossing: a road)
                     # (a merged highway's own lane sections as their own pieces, before the bends are rounded:
                     # lanesections.py, from PR #880)
-                    ctx, bad = [], []
-                    f = self._lane_sections(key, layer, kind, frame, f, ctx, bad)
+                    ctx, bad, read = [], [], {}
+                    f = self._lane_sections(key, layer, kind, frame, f, ctx, bad, read)
                     osm_ok = osm_ok and not bad
                     f = roadsmooth.smooth(f, frame)         # (bends as arcs, not corners: roadsmooth.py)
                     f.__dict__["_bnge_ctx"] = tuple(ctx)    # (tq557 D3 S4: the lane-section context read, for the archive)
@@ -2177,7 +2193,7 @@ class MapData:
                         revisit.fault(here=True)    # (another join build in use since its reader's: not stored)
                     if (dec is not None and osm_ok and revisit.thread_faults() == read_faults
                             and revisit.thread_lidar_faults() == read_lidar and rd.until is None):
-                        self._dec_store(key, layer, dec, f, ctx, vers)
+                        self._dec_store(key, layer, dec, f, ctx, vers, read)
                 if layer == "roads":
                     self._drive(key, layer, f)             # (after the decode is kept: drivefeat's way tags)
                 v = self.versions()

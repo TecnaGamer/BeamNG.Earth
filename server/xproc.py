@@ -1081,9 +1081,13 @@ def _take(lock, kind, work=None):
                 return True
             token = uuid.uuid4().hex
             try:
-                os.write(fd, ("%d %d %d %s" % (*_rank(kind), os.getpid(), token)).encode())
-            finally:
-                os.close(fd)
+                try:
+                    os.write(fd, ("%d %d %d %s" % (*_rank(kind), os.getpid(), token)).encode())
+                finally:
+                    os.close(fd)
+            except OSError:         # (a full disk: an empty lock names no holder, every process waited for it)
+                _remove(lock)
+                return True
             _hold(lock, token)
             return True
     return False
