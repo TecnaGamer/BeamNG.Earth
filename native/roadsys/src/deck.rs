@@ -1133,6 +1133,54 @@ mod tests {
         assert!(z.iter().all(|&z| absf(z - 14.0) < 0.3), "{:?}", z.iter().fold((99.0f64, 0.0f64), |m, &z| (m.0.min(z), m.1.max(z))));
     }
 
+    /// (#514) Two bridges merge: the ramp's nose lies `before` m before the motorway's bridge begins (the ramp's began
+    /// earlier), and its deck 0.35 m over the motorway's. The ramp's lanes are drawn from its nose on, and at the ramp's height.
+    #[test]
+    fn a_bridge_joining_another_is_drawn_whole_and_at_its_own_height() {
+        let line = [[-400.0, 70.0], [-160.0, 28.0], [-60.0, 9.0], [0.0, 0.0]];
+        let made = |from: f64| -> (Vec<(f64, f64, f64)>, f64) {
+            let mut segs = vec![seg("a", &[[-600.0, 0.0], [0.0, 0.0]], &[("m", 1)], Some((1.0 + from / 600.0, 1.0))),
+                                seg("b", &[[0.0, 0.0], [600.0, 0.0]], &[("m", 0)], Some((0.0, 0.5))),
+                                seg("r", &line, &[("m", 3)], Some((0.6, 1.0)))];
+            for (s, lanes) in segs.iter_mut().zip([3i64, 4, 1]) {
+                s.cls_s = "motorway".into(); s.cls = 1; s.dir = 1; s.lanes = lanes; s.kmh = 100.0;
+                s.pave = 4.0 * lanes as f64 + 2.0; s.drive = 3.6 * lanes as f64;
+            }
+            segs[2].link = true;
+            let place = Place { segs, ..Default::default() };
+            let mut net = crate::net::build(&place, &[0, 1, 2]);
+            part::layout(&mut net);
+            let nose = net.strokes.iter().find_map(|s| s.snap0.or(s.snap1)).expect("the ramp has its nose on the motorway").s - 600.0;
+            let ls = [DeckLine { feat: "a".into(), p: vec![[from, 0.0, 14.0], [0.0, 0.0, 14.0]] },
+                      DeckLine { feat: "b".into(), p: vec![[0.0, 0.0, 14.0], [300.0, 0.0, 14.0]] },
+                      DeckLine { feat: "r".into(), p: line.iter().map(|q| [q[0], q[1], 14.35 - 0.35 * clampf(1.0 + q[0] / 60.0, 0.0, 1.0)]).collect() }];
+            let o = build(&place, Q, &|p: &[P2]| vec![10.0; p.len()], &ls, Opts::default());
+            assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+            // (the deck's height along the ramp's line, NaN where there is none)
+            let at = |q: P2| -> f64 {
+                o.t.iter().zip(&o.kind).filter(|(_, &k)| k < K_STRIP).find_map(|(t, _)| {
+                    let v = t.map(|i| o.v[i as usize]);
+                    let d = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]);
+                    let b = ((q[0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (q[1] - v[0][1])) / d;
+                    let c = ((v[1][0] - v[0][0]) * (q[1] - v[0][1]) - (q[0] - v[0][0]) * (v[1][1] - v[0][1])) / d;
+                    if b >= -1e-6 && c >= -1e-6 && b + c <= 1.0 + 1e-6 { Some(v[0][2] + b * (v[1][2] - v[0][2]) + c * (v[2][2] - v[0][2])) } else { None }
+                }).unwrap_or(f64::NAN)
+            };
+            let xs = (0..24).map(|i| nose - 10.0 + i as f64);
+            (xs.map(|x| (x, at([x, 9.0 - (x + 60.0) * 0.19]), at([x, 0.0]))).collect(), nose)
+        };
+        let (_, nose) = made(-300.0);
+        assert!(nose < -40.0 && nose > -140.0, "{}", nose);
+        let (z, moved) = made(nose + 2.0);
+        assert!(moved > nose + 2.0 && moved < nose + 3.0, "{} {}", nose, moved);
+        for &(x, ramp, main) in &z {
+            assert!(absf(ramp - 14.35) < 0.08, "the ramp at {}: {}", x, ramp);
+            if x > nose + 3.0 { assert!(absf(main - 14.0) < 0.05, "the motorway at {}: {}", x, main); }
+        }
+        // (with the motorway's bridge begun well before, the nose is where it was)
+        assert_eq!(made(nose - 20.0).1, nose);
+    }
+
     /// (#1749) The map's paved width steps from 7 to 15 m at a joint on a bridge: the parapet tapers across it.
     #[test]
     fn a_wider_mapped_road_tapers_in_no_jog() {

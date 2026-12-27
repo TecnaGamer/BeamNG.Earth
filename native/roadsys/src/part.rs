@@ -503,6 +503,31 @@ pub fn layout(net: &mut Net) -> Layout {
     Layout { cluster_of, clusters: result_nodes, arms: result_arms, corner_x: result_x, centre: result_centre, stats }
 }
 
+/// Of the way from a bridge's line to that of one joining it, where the ground between them begins to be the other's, and
+/// over how much of that way it comes to be (join_at).
+const JOIN_FROM: f64 = 0.42;
+const JOIN_OVER: f64 = 0.2;
+const JOIN_APART_M: [f64; 2] = [3.0, 6.0];     // m between the two lines: one surface already / two
+const JOIN_DZ_M: [f64; 2] = [0.8, 1.2];        // m between their heights: in full / not at all (they are two levels)
+
+const JOIN_SAME_M: [f64; 2] = [0.05, 0.15];     // m: ... none, they are one height / in full (centimetres only made ledges)
+
+/// Two bridges merge, or part: from the nose on the one's rows carry the other's lanes as well. Where the other's line runs
+/// from the row (its offset along n) and how far that bridge lies over the row's height zc there. The two start on ground of
+/// their own, and all lanes at the one's height were a step of 0.36 m in the other's, at a bridge in Perth (GitHub #514).
+/// None where the other is on no bridge, or its line lies on this one's.
+fn join_at(br: &Stroke, prof: &Profiles, bi: usize, start: bool, sn: &Snap, s: f64, p: P2, n: P2, zc: f64) -> Option<(f64, f64)> {
+    let on = if start { sn.tb - (sn.s - s) } else { br.len() - sn.tb + (s - sn.s) };
+    if !(on >= 0.0 && on <= br.len()) || (if start { s > sn.s } else { s < sn.s }) || br.support_at(on).kind != SUP_STRUCT { return None; }
+    let o = dot(sub(br.line.at(on).0, p), n);
+    let apart = quintic((absf(o) - JOIN_APART_M[0]) / (JOIN_APART_M[1] - JOIN_APART_M[0]));
+    if !(apart > 0.0) { return None; }
+    let dz = prof.at(bi, on) - zc;
+    let level = quintic((JOIN_DZ_M[1] - absf(dz)) / (JOIN_DZ_M[1] - JOIN_DZ_M[0]))
+        * quintic((absf(dz) - JOIN_SAME_M[0]) / (JOIN_SAME_M[1] - JOIN_SAME_M[0]));
+    if dz.is_finite() { Some((o, dz * apart * level)) } else { None }
+}
+
 /// Row stations of a stroke in [cut0, len - cut1].
 fn stations(st: &Stroke) -> Vec<f64> {
     let (a, b) = (st.cut0, st.len() - st.cut1);
@@ -682,6 +707,13 @@ pub fn mesh(net: &Net, lay: &Layout, prof: &Profiles, sel: Option<&[bool]>) -> B
         if arms.len() < 2 { continue; }
         if sel.is_none() || arms.iter().any(|a| want(a.stroke)) { zone_want[c] = true; for a in arms { mark_need(net, a.stroke, &mut need, 0); } }
     }
+    let mut joining: Vec<Vec<(usize, bool, Snap)>> = vec![Vec::new(); ns];      // per trunk: the branches it carries lanes of
+    for (bi, st) in net.strokes.iter().enumerate() {
+        if st.absorbed || prof.z[bi].is_empty() { continue; }
+        for (start, sn) in [(true, st.snap0), (false, st.snap1)] {
+            if let Some(sn) = sn { if !sn.joint && sn.tb > 0.0 { joining[sn.trunk].push((bi, start, sn)); } }
+        }
+    }
     for &si in &order {
         if !need[si] { continue; }
         let st = &net.strokes[si];
@@ -731,6 +763,11 @@ pub fn mesh(net: &Net, lay: &Layout, prof: &Profiles, sel: Option<&[bool]>) -> B
             let last = ri + 1 == stn.len();
             let snap = if first { st.snap0 } else if last { st.snap1 } else { None };
             let snapped = snap.and_then(|sn| snap_rows(&sn, &rows));
+            // (the lanes of a bridge that joins this one, from its nose on: at that bridge's own height, by where its line runs)
+            let joins: Vec<(f64, f64)> = if sup.kind != SUP_STRUCT { Vec::new() } else {
+                joining[si].iter().filter_map(|&(bi, start, sn)| join_at(&net.strokes[bi], prof, bi, start, &sn, s, p, n, zc)).collect()
+            };
+            let beside_dz = |t: f64| -> f64 { joins.iter().map(|&(o, dz)| dz * quintic((t / o - JOIN_FROM) / JOIN_OVER)).sum() };
             let mut own: Vec<(P2, f64)> = Vec::new();
             for (k, _t) in off.iter().enumerate() {
                 let mut q = pts_row[k];
@@ -741,7 +778,7 @@ pub fn mesh(net: &Net, lay: &Layout, prof: &Profiles, sel: Option<&[bool]>) -> B
                     if u < 1.0 { let d = snap_delta[k.min(snap_delta.len() - 1)]; let f = 1.0 - quintic(u); q = add(q, scale([d[0], d[1]], f)); dz = d[2] * f; }
                 }
                 let z = match skew_k { None => zc, Some(sk) => prof.at(si, clampf(s + ts[k] * sk, 0.0, st.len())) };
-                own.push((q, z + cf[k] + dz));
+                own.push((q, z + cf[k] + dz + beside_dz(ts[k])));
             }
             if st.snap1.is_some() && !last {
                 // (merge: blend toward the trunk's row over the last 20 m, computed from the trunk row directly)

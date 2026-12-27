@@ -30,6 +30,7 @@ const HOLD_EDGE_M: f64 = 1.5;       // m past a dug road's edge the ground of th
 const HOLD_SIDE_M: f64 = 4.0;       // m past that road's own edge its ground is held no longer
 const GIVE_MAX_M: f64 = 2.0;         // m a raised road's edge gives way at most to a road beside it whose own width reaches over it:
 const GIVE_SHARE: f64 = 0.4;         // its shoulder, and no more than this share of its half width
+const TWO_LINES_M: [f64; 2] = [6.0, 8.0];    // m between two lines side by side from where on they are not / are two roads with lanes of their own
 const SEAT_M: f64 = 1.5;            // m along the road either side of its deck's end its abutment's top reaches
 const SEAT_CLEAR_M: f64 = 0.5;      // m past a lower road's edge that top keeps off
 const BESIDE_COS: f64 = 0.9;        // a road runs beside a raised one: their directions within ~25 degrees
@@ -400,6 +401,11 @@ fn past_edge(n: &Near, r: &Near) -> f64 {
     let off = ((n.foot[0] - r.foot[0]) * r.dir[1] - (n.foot[1] - r.foot[1]) * r.dir[0]).abs();
     // (the two roads' widths may lie over each other in the map, shoulder on lane: each gives way by half of that)
     let edge = r.half - ((r.half + n.half - off) * 0.5).max(0.0).min(GIVE_MAX_M).min(GIVE_SHARE * r.half);
+    // (and never past where the two widths share the metres between their lines: a width is the same to both sides, and the
+    // carriageway widened to 13 m on its far side by a merge had its own ground, 0.6 m lower, on the centre line of the
+    // other one 9.6 m off, GitHub #1125)
+    let shared = off * r.half / (r.half + n.half).max(1.0);
+    let edge = edge + (shared.min(edge) - edge) * smooth((off - TWO_LINES_M[0]) / (TWO_LINES_M[1] - TWO_LINES_M[0]));
     smooth((r.side - edge) / HOLD_EDGE_M).max(smooth((r.d - edge) / HOLD_EDGE_M) * smooth(off / r.half.max(1.0)))
 }
 
@@ -708,6 +714,20 @@ mod tests {
         // (a raise is no dig: left)
         let up = two([0.0, -50.0], [0.0, 50.0], 2.0, 1.0, 5.0);
         assert!(at(8.0, 0.0, &[up, over(0.0)]) > 1.0);
+    }
+
+    #[test]
+    fn two_carriageways_share_the_ground_between_their_lines() {
+        // (GitHub #1125: a carriageway raised 0.5 m, 13 m to a side where a merge widens its far side; the other one 9.6 m off, its
+        // ground 1 m higher and staying)
+        let line = |y: f64, dz: f64, h: f64, up: f64, half: f64| Pin { flat: vec![up; 2],
+            ..pin(vec![[-50.0, y], [50.0, y]], vec![dz; 2], vec![h; 2], vec![1.0; 2], vec![1.0; 2], half) };
+        let at = |y: f64, z: f64, pins: &[Pin]| field_core(&[[0.0, y]], &[z], pins, &[12.0, 1.0, 3.0, 0.0])[0];
+        let (wide, own) = (|| line(0.0, 0.5, 10.0, 1.0, 13.3), || line(9.6, 0.0, 11.0, 0.0, 6.7));
+        assert!(at(9.6, 11.0, &[wide()]) < -0.3);                                   // (the wide one alone: down to it)
+        assert!(at(9.6, 11.0, &[wide(), own()]).abs() < 0.01);                      // (the other's centre line is its own)
+        assert!((at(0.0, 10.0, &[wide(), own()]) - 0.5).abs() < 1e-9);              // (the raised one as before)
+        assert!((at(5.0, 10.0, &[wide(), own()]) - 0.5).abs() < 0.02);
     }
 
     #[test]

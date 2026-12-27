@@ -1142,6 +1142,23 @@ fn strokes(net: &mut Net) {
     }
 }
 
+/// m a nose moves at most, and m past the bridge's start it comes to lie.
+const NOSE_PAST_M: [f64; 2] = [8.0, 0.3];
+
+/// How far (m) a fork's nose moves towards its node: a branch that is on its bridge at the nose where the trunk's own bridge
+/// begins just past it. The trunk draws both roads' lanes from the nose on, on the ground up to its bridge: the branch's
+/// first metres of bridge were drawn by nobody, a hole across its lanes (Perth, GitHub #514).
+fn nose_past(tr: &Stroke, br: &Stroke, diverge: bool, s_n: f64, tb_n: f64) -> f64 {
+    let sb = if diverge { tb_n } else { br.len() - tb_n };
+    if br.support_at(sb).kind != SUP_STRUCT || tr.support_at(s_n).kind != SUP_GROUND { return 0.0; }
+    let mut by = f64::INFINITY;
+    for u in tr.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
+        let d = if diverge { s_n - u.s1 } else { u.s0 - s_n };
+        if d >= 0.0 && d + NOSE_PAST_M[1] < u.s1 - u.s0 { by = by.min(d + NOSE_PAST_M[1]); }
+    }
+    if by <= NOSE_PAST_M[0] && by < tb_n - 1.0 { by } else { 0.0 }
+}
+
 /// One direction group's slot builder (stroke left-to-right order).
 struct GroupB { cur: Vec<usize>, group: u8 }
 
@@ -1294,8 +1311,10 @@ fn build_slots(net: &mut Net, si: usize) -> SlotsOut {
             // the gore's width from the geometry: the branch line's separation beyond the threshold (stations along the stroke)
             let mut gcap: Vec<(f64, f64)> = f.sep.iter().map(|&(x, v)| (if f.diverge { sigma + x } else { sigma - x }, v)).collect();
             gcap.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-            let (s_g, s_n, t0, t1) = (sigma + f.s_g, sigma + f.s_n, sigma + f.taper0, sigma + f.taper1);
             let bstroke = net.edge_stroke[f.branch.0].0;
+            let past = nose_past(&net.strokes[si], &net.strokes[bstroke], diverge, sigma + f.s_n, tb_n);
+            let (s_n, tb_n) = (sigma + f.s_n + if diverge { -past } else { past }, tb_n - past);
+            let (s_g, t0, t1) = (sigma + f.s_g, sigma + f.taper0, sigma + f.taper1);
             let g = &mut groups[0].1;
             stations.extend([s_g, s_n, t0, t1, (s_n + 30.0).min(len)]);
             let lo = if diverge { t0.min(s_g) - MARGIN_M } else { s_n };
