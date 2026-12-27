@@ -691,6 +691,8 @@ Mob1K7105 (Swedish and Bulgarian signs), Henner4746 (German bridge decks, deck a
 and buildings), Tachy (vineyards, surfaces and tunnel cases), Austint30 (cliffs), Vivnix (Polish markings, building parts),
 zolaski333 (bridge deck end step), Madderose (map controls), anschl (gzip), MihneaTeodorStoica (cirrus, rain above the cloud
 base), teddante (two merged fixes), Deniall (the macOS CrossOver guide) and Icoolhed (tests).
+### Fixed
+- Distant terrain tiles no longer stay hidden when an origin rebase interrupts a queued global tile swap.
 
 ## 1.10.1 beta (2026-11-15)
 
