@@ -63,9 +63,14 @@ EDGE_LIFT_LAYERS = ("mark", "edge", "gutter", "wear", "wear2", "wline", "spot", 
 
 
 def params(country):
+    import markings
     chev = str(country or "").upper() in CHEVRON
+    step = STRIPE_STEP_M if chev else HATCH_STEP_M
+    own = markings.gore_style(country)
+    if own:                     # (its stripes of a long gore, chevrons; 45 degrees: m along the road)
+        chev, step = True, sum(own[2]) * math.sqrt(2.0)
     return np.array([BLEND_MIN_M, BLEND_K, BLEND_MAX_M, LINE_W_MIN, GORE_MIN_M,
-                     STRIPE_STEP_M if chev else HATCH_STEP_M, 1.0 if chev else 0.0, ROAD_STEP_M, SNAP_M, DECK_JOIN_M,
+                     step, 1.0 if chev else 0.0, ROAD_STEP_M, SNAP_M, DECK_JOIN_M,
                      CROSS_COS, STRUCT_COS, CUT_M, CUT_WIDE_M, END_EXT_M, ROAD_CLEAR], np.float64)
 
 
@@ -783,6 +788,7 @@ def surface_chunks(got, box, country=None, lon=None, surface_v2=False, terrain_p
                     out.append(_tri_chunk(v, uv, tri[lanes], VAR_LOOK["m"], VAR_LOOK["tl"], VAR_LOOK["p"],
                                           VAR_LOOK["layer"]))
     st = markings.style(country, lon)
+    own_gore = markings.gore_style(country)
     memo = {}
 
     def looks_of(k):
@@ -802,13 +808,20 @@ def surface_chunks(got, box, country=None, lon=None, surface_v2=False, terrain_p
             "edge_left": ({**el, "m": st.left_edge or "line_white"}, st.edge_motorway),
             "lane": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(lane_dash)}, st.w_motorway),
             "exit": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(exit_dash)}, EXIT_W),
-            "channel": (el, CHANNEL_W),
+            "channel": (el, own_gore[0] if own_gore else CHANNEL_W),
             "stripe": (el, STRIPE_W),
         }
         return memo[k]
     x0, y0, x1, y1 = box
     o = roadsmod.OVERLAP
+    if own_gore:
+        for quad in _gore_arms([xy for name, xy, *_ in got["lines"] if name == "stripe"], own_gore[2][0]):
+            mx, my = quad[:, 0].mean(), quad[:, 1].mean()
+            if x0 <= mx < x1 and y0 <= my < y1:
+                out.append(roadsmod.mark_poly(quad[:, :2]))
     for name, xy, phase, piece_k in got["lines"]:
+        if own_gore and name == "stripe":
+            continue
         look, w = looks_of(piece_k)[name]
         line = np.c_[xy, np.zeros(len(xy))]
         if "dash" in look:
@@ -833,6 +846,26 @@ def surface_chunks(got, box, country=None, lon=None, surface_v2=False, terrain_p
                     for c in roadsmod.split(roadsmod.densify(roadsmod.simplify(piece))):
                         if len(c) >= 2:
                             out.append(roadsmod._chunk({**look, "side": side}, dw, c))
+    return out
+
+
+def _gore_arms(stripes, w):
+    """The kernel's chevron arms ((2, 2) lines from the middle, a chevron's two one after the other) as filled quads w
+    wide (markings.gore_chevron). A short gore gets the long one's stripes here: the kernel has one spacing a tile."""
+    import markings
+    out, k = [], 0
+    while k + 1 < len(stripes):
+        one, two = stripes[k], stripes[k + 1]
+        if float(dnp.hypot(*(np.asarray(one[0])[:2] - np.asarray(two[0])[:2]))) > 0.01:
+            k += 1              # (an arm without its other one: left out, the ones after it still in pairs)
+            continue
+        k += 2
+        apex, a, b = np.asarray(one[0]), np.asarray(one[-1]), np.asarray(two[-1])
+        ahead = 0.5 * (a + b) - apex
+        long_ = float(dnp.hypot(*ahead))
+        if long_ < 1e-6 or float(dnp.hypot(*(a - b)[:2])) < w:
+            continue            # (the tip, narrower than the stripe: a blot, as in markings.gores)
+        out += markings.gore_chevron(*(np.r_[p[:2], 0.0] for p in (a, apex, b)), ahead / long_, w)
     return out
 
 
