@@ -64,3 +64,32 @@ assert.equal(height({ metric: true }, 7050, 'de-DE'), '7,1 km darüber')
 assert.equal(height({ metric: false }, 7050), '4.4 mi up')
 assert.equal(height({ metric: false, gps: { metric: false } }, 300), '984 ft up')
 assert.equal(height({}, 7050), '4.4 mi up', 'before the first answer: as the GPS distances')
+
+// ---- everything the screen says is in the player's language
+// Saving the view: the default name and the answer were English
+function saveView(locale, st, place = '', res = { ok: true }) {
+  const tr = language(locale), sent = [], placesMsg = { value: '' }
+  const run = new Function('st', 'saveName', 'place', 't', 'notice', 'engineLua', 'luaStr', 'loadPlaces', 'placesMsg',
+    piece('function saveView()', '// the screen\'s GPS buttons') + '\nsaveView()')
+  run({ value: st }, { value: '' }, { value: place }, tr.t, (key, params) => () => tr.t(key, params),
+    (lua, cb) => { sent.push(lua); cb(res) }, JSON.stringify, () => {}, placesMsg)
+  return { lua: sent[0], said: typeof placesMsg.value === 'function' ? placesMsg.value() : placesMsg.value }
+}
+let saved = saveView('en', { lat: 1, lon: 2 })
+assert.ok(saved.lua.includes('uiPlaceAdd("Saved view", "1.000000, 2.000000")'), saved.lua)
+assert.equal(saved.said, 'Saved "Saved view"')
+saved = saveView('de-DE', { lat: 1, lon: 2 })
+assert.ok(saved.lua.includes('uiPlaceAdd("Gespeicherte Ansicht", '), saved.lua)
+assert.equal(saveView('de-DE', { lat: 1, lon: 2 }, 'Fells Point, Maryland').said, '„Fells Point“ gespeichert')
+assert.equal(saveView('de-DE', { lat: 1, lon: 2 }, 'X', { ok: false, error: 'no' }).said, '', 'not saved: not said so')
+
+// Lua's own answers go through mapMessage (they are English)
+for (const m of template.matchAll(/\{\{ *(placesMsg|ms\.cannotGo|msg|toast|searchMsg) *\}\}/g)) assert.fail(`${m[0]} shown as it came`)
+const sendGps = piece('function sendGps(', 'function sendRoute(')
+assert.match(sendGps, /r\.stale \? notice\('map3d\.gpsChanged'\)/)
+const mapMessages = readFileSync(new URL('../mapMessages.js', assets), 'utf8')
+const lua = readFileSync(new URL('../beamng_earth/lua/ge/extensions/beamngEarth/map3d.lua', import.meta.url), 'utf8')
+for (const m of lua.matchAll(/error = '([^']*)'/g)) assert.ok(mapMessages.includes(`["${m[1]}", `), `"${m[1]}" has a translation`)
+for (const key of ['map3d.gpsChanged', 'map3d.savedName', 'map3d.savedView']) {
+  for (const locale of Object.keys(catalog('catalogs.json'))) assert.ok(catalog(locale + '.json')[key], `${key} in ${locale}`)
+}

@@ -37,7 +37,7 @@
                    @focus="typing(true)" @blur="typing(false)" @keydown.stop @keydown.enter="saveView" />
             <button class="map-btn small" @click="saveView">{{ t('map3d.save') }}</button>
           </div>
-          <div v-if="placesMsg" class="panel-empty">{{ placesMsg }}</div>
+          <div v-if="placesMsg" class="panel-empty">{{ mapMessage(placesMsg) }}</div>
           <div class="panel-sub">{{ t('map3d.saved') }}</div>
           <div v-for="p in savedPlaces" :key="'p' + p.id" class="panel-item">
             <div class="item-text" @click="goPlace(p)"><div class="item-name">&#9733; {{ p.name }}</div>
@@ -117,7 +117,7 @@
         <div v-if="target" class="confirm" @mousedown.stop>
           <div class="confirm-title">{{ t('map3d.teleportHere2') }}</div>
           <div class="confirm-where">{{ fmt(target.lat, target.lon) }}</div>
-          <div v-if="ms.cannotGo" class="confirm-warn">{{ ms.cannotGo }}</div>
+          <div v-if="ms.cannotGo" class="confirm-warn">{{ mapMessage(ms.cannotGo) }}</div>
           <div v-if="msg" class="confirm-warn">{{ mapMessage(msg) }}</div>
           <div class="confirm-btns">
             <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">{{ criticalText("map3d.teleport", "Teleport") }}</button>
@@ -238,11 +238,11 @@ function goPlace(p) {
 }
 function saveView() {
   if (st.value.lat == null) return
-  const name = saveName.value.trim() || (place.value || "").split(",")[0] || "Saved view"
+  const name = saveName.value.trim() || (place.value || "").split(",")[0] || t('map3d.savedView')
   const text = `${st.value.lat.toFixed(6)}, ${st.value.lon.toFixed(6)}`
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlaceAdd and beamngEarth_settings.uiPlaceAdd(${luaStr(name)}, ${luaStr(text)}) or nil`, res => {
     loadPlaces(res)
-    if (res && res.ok !== false) { placesMsg.value = `Saved "${name}"`; saveName.value = "" }
+    if (res && res.ok !== false) { placesMsg.value = notice('map3d.savedName', { name }); saveName.value = "" }
   })
 }
 // the screen's GPS buttons: a route to the view's target (map3d.gpsHere: a plain destination) / none; both through the
@@ -320,7 +320,7 @@ function sendGps(points, gps, then) {
   gpsWrites++
   engineLua(call, r => {
     if (!r || !r.ok) {
-      showToast((r && r.error) || notice('map.stops.rejected'))
+      showToast(r && r.stale ? notice('map3d.gpsChanged') : (r && r.error) || notice('map.stops.rejected'))
       if (r && r.stale) pollMap()
       return
     }

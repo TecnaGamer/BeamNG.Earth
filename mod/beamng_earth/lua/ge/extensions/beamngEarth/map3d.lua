@@ -241,11 +241,12 @@ local drive = nil
 
 function M.driveHere(lat, lon, name)
   local s = M.state()
-  if not s.active then return {ok = false, error = 'the 3D map is not open'} end
+  -- (no error text: the screen says "Teleport failed" in the player's language)
+  if not s.active then return {ok = false} end
   lat, lon = tonumber(lat) or s.lat, tonumber(lon) or s.lon
-  if not lat or not lon then return {ok = false, error = 'no place in view'} end
+  if not lat or not lon then return {ok = false} end
   local stg = rawget(_G, 'beamngEarth_settings')
-  if not stg or not stg.uiMapTeleport then return {ok = false, error = 'BeamNG.Earth not loaded'} end
+  if not stg or not stg.uiMapTeleport then return {ok = false, error = 'BeamNG.Earth is not loaded'} end
   local r = stg.uiMapTeleport(lat, lon, name or '')
   if r and r.ok then
     drive = {at = os.clock(), stage = 'loading'}
