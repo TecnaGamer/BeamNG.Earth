@@ -12041,7 +12041,9 @@ class TunnelProfiles(BridgeProfiles):
             m = int(ok[0])
             la_, lo_, _ = self.frame.enu_to_geodetic(q[m:m + 1, 0], q[m:m + 1, 1], 0.0)
             return float(np.ravel(self.frame.geodetic_to_enu(la_, lo_, z[m:m + 1])[2])[0])
-        except Exception as ex:             # the ground there rather than no tunnel
+        except Exception as ex:             # the ground there rather than no tunnel (asked again: nothing made of it is kept)
+            import revisit
+            revisit.fault()
             log.debug("bridge at a tunnel's end: %s: %s", type(ex).__name__, ex)
             return None
 

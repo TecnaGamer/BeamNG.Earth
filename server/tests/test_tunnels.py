@@ -779,7 +779,8 @@ class MeetingTubes(unittest.TestCase):
             gaps = self._open_rays(self._mesh(parts), parts)
             self.assertGreater(gaps, 0, "the test sees the gaps beside the arms")
             # (the walls at the tubes' ends close these too since they reach the next tube's)
-            with mock.patch.object(roads, "_is_fork", lambda *_: False):
+            # (the ring's pieces first: by id the arms take other partners then, and these rays miss their gaps)
+            with mock.patch.object(roads, "_is_fork", lambda *_: False), mock.patch.object(roads, "_by_id", list):
                 self.assertGreater(self._open_rays(self._mesh(parts), parts), gaps, "and those of one straight tube round both")
 
     def test_a_tube_that_gets_lower_is_closed_over_the_lower_one(self):
@@ -1479,6 +1480,26 @@ class Underwater(unittest.TestCase):
         with revisit.scope() as read:
             self.assertTrue(t.drowned(key, ring), "a complete answer is kept")
         self.assertTrue(read.complete)
+
+    def test_a_bridge_ahead_whose_heights_fail_is_a_fault(self):
+        import revisit
+        import roadz
+        from test_roads import features, FRAME
+        f = features([[(-200, 0), (0, 0)], [(0, 0), (200, 0)]], ["motorway", "motorway"],
+                     flags=[(0, "is_tunnel"), (1, "is_bridge")])
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, lambda la, lo: np.full(np.shape(la), 30.0))
+
+        def ask(observed):
+            with mock.patch.object(roadz, "PROVIDER", types.SimpleNamespace(enabled=True, lidar=False, observed=observed)), \
+                    revisit.scope() as read:
+                return tp._deck_ahead_z(np.zeros(2), np.array([1.0, 0.0])), read.complete
+
+        def broken(*_a):
+            raise OSError("cut short")
+        z, complete = ask(lambda frame, q, *_a: np.full(len(q), 36.0))
+        self.assertIsNotNone(z)
+        self.assertTrue(complete)
+        self.assertEqual(ask(broken), (None, False), "the ground there this time, and nothing made of it is kept")
 
     def one_piece(self, wet_fn):
         from test_roads import features, FRAME
@@ -2374,6 +2395,7 @@ class BlockHolesShortTest(unittest.TestCase):
         import revisit
         import roads
         from unittest import mock
+        from test_roads import FRAME
         keep = {"lat": np.zeros((2, 2)), "lon": np.zeros((2, 2)), "u": np.zeros((2, 2))}
         whole = mock.Mock(parts=mock.Mock(return_value=[]))
         broken = mock.Mock(parts=mock.Mock(side_effect=RuntimeError("left")))
@@ -2381,5 +2403,5 @@ class BlockHolesShortTest(unittest.TestCase):
                                               (whole, mock.Mock(side_effect=OSError), None, False),
                                               (whole, lambda k: None, mock.Mock(side_effect=OSError), False)):
             with revisit.scope() as b:
-                self.assertIsNone(roads.block_tunnel_holes(tunnels, cell, None, keep, 0.0, 0.0, 1.0, rail))
+                self.assertIsNone(roads.block_tunnel_holes(tunnels, cell, FRAME, keep, 0.0, 0.0, 1.0, rail))
             self.assertEqual(b.complete, complete)

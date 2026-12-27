@@ -2500,7 +2500,9 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
                 lambda xy: _ground_at(frame, elev, xy))
             median_roads = near_roads + laneclear.crossing_median(under, country)
             barrier_roads = near_roads + under
-        except Exception as ex:
+        except Exception as ex:         # (a barrier may stand across an underpass then: the tile is not kept)
+            import revisit
+            revisit.fault()
             log.warning("street tunnels: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
     import medianbarriers
     barrier_mesh, barrier_chunks = medianbarriers.tile(_s.md, frame, tx, ty, elev, urban, _s.widths, left_hand)
