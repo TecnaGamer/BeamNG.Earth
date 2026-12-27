@@ -2943,8 +2943,9 @@ def ridge_frame(ring, roof, orientation, direction, ridge=None):
     axis); hi: a lean-to's high side (+1 / -1 along the box's width once turned, opposite where its slope faces), None:
     unknown (the seed's). Overture's roof_direction is OSM's roof:direction (compass degrees the slope faces) whatever
     its schema text says (checked on mapped skillions, 2026-11-10).
-    ridge: the measured ridge's azimuth (degrees from north, lod2roofs' roof_ridge), used when the map gives neither:
-    across when it runs nearer the box's short axis. Without it every unmapped roof's ridge ran along the long axis;
+    ridge: the measured ridge's azimuth (degrees from north, lod2roofs' roof_ridge: already on an axis of the outline,
+    along_outline, so ring's own frame may be turned by a few degrees), used when the map gives neither: across when it
+    runs nearer the box's short axis. Without it every unmapped roof's ridge ran along the long axis;
     on an LGL LoD2 tile in Baden-Wuerttemberg 641 of 2174 pitched roofs run across theirs (151 of 690 plain
     rectangles of one part, 2026-11-27)."""
     if roof == "flat" or roof in DOME_ROOFS:
@@ -5618,7 +5619,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if row_years is not None and row_years.get(i):
                 at["_year" if OSM_YEARS_ALL_ERAS else "_osm_year"] = int(row_years[i])
             if roofs is not None:
-                roofs.fill(at, e, n)
+                roofs.fill(at, e, n, outer)
             lm = landmarks.of(a["src_record"][i]) if a.get("src_record") is not None else None
             if lm is not None:          # a landmark (landmarks.py): its own model on its footprint, its parts left out
                 ring = clean_ring(np.stack([e - x0, n - y0], 1))

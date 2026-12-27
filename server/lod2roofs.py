@@ -370,7 +370,7 @@ class Records:
     """A tile's records in its frame, found by the footprint they stand in."""
 
     def __init__(self, frame, shards, x0, y0, x1, y1):
-        e, n, code, height, roof, ridge, over = [], [], [], [], [], [], []
+        e, n, code, height, roof, ridge, over, ridged, pos = [], [], [], [], [], [], [], [], []
         for s in shards:
             k = (s["lat"] > -90.0)
             ee, nn, _ = frame.geodetic_to_enu(s["lat"][k], s["lon"][k], 0.0)
@@ -382,10 +382,13 @@ class Records:
             roof.append(s["roof"][k][keep])
             ridge.append(s["ridge"][k][keep])
             over.append(np.full(int(keep.sum()), bool(s.get("over_guess"))))
+            ridged.append(np.full(int(keep.sum()), bool(s["ridged"])))
+            pos.append(np.stack([s["lat"][k][keep], s["lon"][k][keep]], 1))
         self.e, self.n = np.concatenate(e), np.concatenate(n)
         self.code, self.height, self.roof = np.concatenate(code), np.concatenate(height), np.concatenate(roof)
         self.ridge = np.concatenate(ridge)
         self.over_guess = np.concatenate(over)
+        self.ridged, self.pos = np.concatenate(ridged), np.concatenate(pos)
         self.grid = {}
         for i, key in enumerate(zip((self.e // CELL_M).astype(np.int64).tolist(),
                                     (self.n // CELL_M).astype(np.int64).tolist())):
@@ -411,9 +414,24 @@ class Records:
         """The index of the largest-roofed record standing in the ring (e, n), or None. Parts of one building are
         records of their own: the tallest says what the building is."""
         ii = self.inside(e, n)
-        if not len(ii):
-            return None
-        return int(ii[np.argmax(self.height[ii])])
+        return self.tallest(ii) if len(ii) else None
+
+    def tallest(self, ii):
+        """The index of the record of ii that says what the building is: the tallest. Among equally tall ones (a
+        terrace's are, often) the one with the higher roof, then the lower code, ridge, latitude and longitude: the
+        record itself decides, not its place in the shard or in this tile's grid, which differs between two anchors'
+        frames and between the near and the far detail of one building. Rev 1 shards keep the first, as they always did
+        (their roofs do not change before their country is switched, SOURCES)."""
+        h = self.height[ii]
+        first = int(ii[np.argmax(h)])
+        top = ii[h == self.height[first]]
+        if len(top) == 1 or not self.ridged[top].all():
+            return first
+
+        def order(i):
+            az = float(self.ridge[i])
+            return (-float(self.roof[i]), int(self.code[i]), az if np.isfinite(az) else 360.0, *self.pos[i].tolist())
+        return int(min(top.tolist(), key=order))
 
     def ridge_of(self, ii, i):
         """The ridge (degrees 0..180 from true north) record i gives the footprint its records ii stand in, or None:
@@ -427,13 +445,14 @@ class Records:
                 return None
         return az
 
-    def fill(self, at, e, n):
+    def fill(self, at, e, n, lonlat=None):
         """at (a building's attributes) with what the measured record adds; the map's own values stay, but for a
-        machine-learned height (_guessed)."""
+        machine-learned height (_guessed). lonlat: the outline e, n as the map has it ((n, 2) degrees), for the way the
+        ridge runs in it (along_outline)."""
         ii = self.inside(e, n)
         if not len(ii):
             return at
-        i = int(ii[np.argmax(self.height[ii])])
+        i = self.tallest(ii)
         shape = SHAPES.get(int(self.code[i]))
         if shape and not at.get("roof_shape"):
             at["roof_shape"] = shape
@@ -445,8 +464,39 @@ class Records:
                 at["height_src"] = "lod2"       # (no longer the guess: plan's floors check and twins' rank read it)
         az = self.ridge_of(ii, i)
         if az is not None:          # (buildings.ridge_frame: a mapped roof:orientation or roof:direction still wins)
-            at["roof_ridge"] = az
+            at["roof_ridge"] = az if lonlat is None else along_outline(az, lonlat)
         return at
+
+
+M_PER_DEG = 111132.0        # m a degree of latitude (along_outline: only the outline's proportions count)
+E2 = 0.00669437999014       # WGS84's first eccentricity squared (NIMA TR8350.2, 2000, table 3.3)
+
+
+def along_outline(az, lonlat):
+    """The ridge az (degrees from true north) turned to the nearer axis of its building's outline (degrees 0..180 from
+    true north): the outline's own box, measured in metres east and north of its first corner. That needs only the map's
+    coordinates, which are the same numbers in every tile that draws the building. Compared in the tile's frame
+    (buildings.ridge_frame) a ridge near 45 degrees to the outline came out along it in one anchor's frame and across
+    it in another's, or in the far detail's: their norths part by the meridians' convergence (0.7 degrees 40 miles east
+    or west of the anchor in Germany), so the roof turned by 90 degrees on the way there (our review of PR #1577,
+    2026-12-13). On an axis of the outline it is 45 degrees away from the other answer in any frame."""
+    import buildings
+    p = np.asarray(lonlat, np.float64)
+    if len(p) > 1 and (p[0] == p[-1]).all():
+        p = p[:-1]
+    lat = math.radians(float(p[0, 1]))
+    s = dmath.sin(lat)
+    k = dmath.cos(lat) * (1.0 - E2 * s * s) / (1.0 - E2) * M_PER_DEG     # (a degree of longitude, in the same measure)
+    try:
+        _c, u, _hl, _hw = buildings.oriented_box(np.stack([(p[:, 0] - p[0, 0]) * k, (p[:, 1] - p[0, 1]) * M_PER_DEG], 1))
+    except ValueError:
+        return az
+    a = math.radians(az)
+    e, n = dmath.sin(a), dmath.cos(a)
+    ux, uy = float(u[0]), float(u[1])
+    if abs(e * -uy + n * ux) > abs(e * ux + n * uy):
+        ux, uy = -uy, ux
+    return math.degrees(dmath.atan2(ux, uy)) % 180.0
 
 
 def _guessed(at):

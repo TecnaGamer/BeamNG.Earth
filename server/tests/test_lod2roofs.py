@@ -223,6 +223,75 @@ class RidgeTest(Base):
         self.assertEqual(bld.ridge_frame(ring, "gabled", "across", None, 100.0), (True, None))
 
 
+class OrderTest(Base):
+    """What a building takes from its records does not depend on their order in the shard, nor on the frame of the tile
+    that draws it (our review of PRs #1577 / #1578, 2026-12-13)."""
+
+    def taken(self, rows, frame, e0, n0):
+        rec = lr.Source(None, Fetcher(shard(rows))).tile(frame, e0 - 200, n0 - 200, e0 + 200, n0 + 200)
+        # (an outline of 80 m: its records lie in several cells of the lookup grid, taken cell by cell)
+        return rec.fill({"roof_shape": None, "height": None, "roof_height": None}, *ring(e0, n0, 40.0))
+
+    def test_equally_tall_records_in_any_order_and_frame(self):
+        import itertools
+        d = 1.5e-4                                                      # (~17 m: other cells of the grid)
+        rows = [(LAT + d, LON, 3100, 9.0, 3.0, 20), (LAT - d, LON, 3200, 9.0, 4.0, 30), (LAT, LON + d, 1000, 9.0, 0.0, 255),
+                (LAT, LON - d, 3100, 9.0, 4.0, 35), (LAT + d, LON + d, 3100, 7.0, 5.0, 40)]
+        got = set()
+        for dlat, dlon in ((0.0, 0.0), (0.0012, 0.0), (0.0, 0.0014), (-0.0013, 0.0011)):    # (the grid shifted)
+            frame = geodesy.EnuFrame(LAT + dlat, LON + dlon)
+            e, n, _ = frame.geodetic_to_enu(np.array([LAT]), np.array([LON]), 0.0)
+            for order in itertools.permutations(rows):
+                pagesdata.session_reset()
+                at = self.taken(order, frame, float(e[0]), float(n[0]))
+                got.add((at["roof_shape"], at["height"], round(at["roof_height"], 3), at["roof_ridge"]))
+        self.assertEqual(got, {("gabled", 9.0, 4.0, 35.0)})              # (the higher roof, then the lower code)
+
+    def test_a_roof_runs_the_same_way_in_every_frame(self):
+        """Near and far detail are drawn in frames of their own: the near tiles in the anchor's, the far ones in their
+        geotile's. A ridge about 45 degrees to its outline has to come out the same way in all of them."""
+        lat, lon = 48.6, 9.0
+        frames = [geodesy.EnuFrame(lat, lon + d) for d in (0.0, 0.05, 0.9, -0.9)]       # (0.9 degrees: ~40 miles)
+        split = 0
+        for tenth in range(0, 900, 7):
+            t = np.radians(tenth / 10.0)                                # (the long side's bearing)
+            along, side = np.array([np.sin(t), np.cos(t)]), np.array([np.cos(t), -np.sin(t)])
+            c = np.array([along * 8 * a + side * 4 * b for a, b in ((1, 1), (1, -1), (-1, -1), (-1, 1), (1, 1))])
+            lonlat = np.stack([lon + c[:, 0] / (111320.0 * np.cos(np.radians(lat))), lat + c[:, 1] / 111190.0], 1)
+            az = int(round(tenth / 10.0 + 45.0)) % 180
+            ways, plain = set(), set()
+            for frame in frames:
+                pagesdata.session_reset()
+                e, n, _ = frame.geodetic_to_enu(lonlat[:, 1], lonlat[:, 0], 0.0)
+                e0, n0 = float(e[:-1].mean()), float(n[:-1].mean())
+                rec = lr.Source(None, Fetcher(shard([(lat, lon, 3100, 9.0, 3.0, az)]))).tile(
+                    frame, e0 - 100, n0 - 100, e0 + 100, n0 + 100)
+                r = np.stack([e, n], 1)[:-1] - (e0, n0)
+                at = rec.fill({"roof_shape": None, "height": None}, e, n, lonlat)
+                ways.add(bld.ridge_frame(r, "gabled", None, None, at["roof_ridge"])[0])
+                plain.add(bld.ridge_frame(r, "gabled", None, None, float(az))[0])
+            self.assertEqual(len(ways), 1, tenth)
+            split += len(plain) > 1
+        self.assertGreater(split, 10)           # (compared in each tile's own frame these parted)
+
+    def test_the_ridge_keeps_its_side_of_the_outline(self):
+        """Turned to the outline's nearer axis, never to the other."""
+        lat, lon = 48.6, 9.0
+        k = 1.0 / np.cos(np.radians(lat))
+        box = np.array([(-8, -4), (8, -4), (8, 4), (-8, 4), (-8, -4)], float) / 111190.0
+        lonlat = np.stack([lon + box[:, 0] * k, lat + box[:, 1]], 1)     # (16 m east-west, 8 m north-south)
+        for az, want in ((0, 0), (44, 0), (46, 90), (90, 90), (134, 90), (136, 0), (179, 0)):
+            got = lr.along_outline(float(az), lonlat)
+            self.assertAlmostEqual((got - want + 90.0) % 180.0 - 90.0, 0.0, 6, az)
+        self.assertEqual(lr.along_outline(30.0, lonlat[:1]), 30.0)       # (no outline: as measured)
+
+    def test_the_buildings_of_a_tile_pass_their_outline(self):
+        """buildings' one call of fill hands it the outline as the map has it."""
+        import re
+        with open(bld.__file__, encoding="utf-8") as fh:
+            self.assertEqual(re.findall(r"roofs\.fill\(([^)]*)\)", fh.read()), ["at, e, n, outer"])
+
+
 class ShardTest(Base):
     def test_every_code_in_the_table_is_a_shape_plan_knows(self):
         known = {"gabled", "hipped", "flat", "pyramidal", "half-hipped", "mansard", "skillion", "round"} | set(bld.DOME_ROOFS)
