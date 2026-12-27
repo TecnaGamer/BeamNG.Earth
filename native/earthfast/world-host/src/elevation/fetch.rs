@@ -13,6 +13,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
     io::{self, Write},
+    ops::Range,
     panic::{catch_unwind, AssertUnwindSafe},
     path::PathBuf,
     sync::{
@@ -56,10 +57,23 @@ pub enum Lost {
     TooLarge,
 }
 
+/// The answer to a range request, and what says which file it is from.
+pub struct Part {
+    pub answer: Answer,
+    pub etag: Option<String>,
+    pub content_range: Option<String>,
+}
+
 /// One attempt: no retry, no redirect and no compressed body, or one that is
 /// already unpacked. The rules of the host are kept outside.
 pub trait Transport: Send + Sync {
     fn get(&self, url: &str, limit: usize) -> Result<Answer, Lost>;
+    /// These bytes, at least one, of the file with exactly this ETag. A host
+    /// that ignores the range sends the whole file, up to 615 GB: never read a
+    /// body with another status than 206, nor more bytes than asked for.
+    fn range(&self, _url: &str, _bytes: Range<u64>, _if_match: &str) -> Result<Part, Lost> {
+        Err(Lost::Io("this transport reads no ranges".into()))
+    }
 }
 
 pub struct Config {

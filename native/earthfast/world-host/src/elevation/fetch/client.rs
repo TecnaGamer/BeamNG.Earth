@@ -1,7 +1,7 @@
-//! What the Python server allows itself at the project's tile host
-//! (server/netfetch.py): a token bucket, a circuit breaker and few retries.
-//! The daily budget and the counters are not ported. One process, one host.
-use super::{Answer, Lost, Transport};
+//! What the Python server allows itself at one host (server/netfetch.py): a
+//! token bucket, a circuit breaker and few retries. The daily budget and the
+//! counters are not ported. One process, one client for each host.
+use super::{Answer, Lost, Part, Transport};
 use std::{
     collections::VecDeque,
     sync::{
@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// Requests per second, and how many may come at once.
+/// Requests per second at the project's tile host, and how many may come at once.
 const RATE: f64 = 50.;
 const BURST: f64 = 200.;
 /// Tokens that a wanted tile leaves in the bucket.
@@ -276,7 +276,7 @@ fn is_page(answer: &Answer) -> bool {
 }
 
 enum Verdict {
-    Data(Vec<u8>),
+    Data(Part),
     /// The host is well, but it has nothing here.
     Nothing,
     /// The host is not well. Another attempt can help, or not.
@@ -287,7 +287,8 @@ enum Verdict {
     Paused(f64),
 }
 
-fn judge(answer: Answer, wall: f64) -> Verdict {
+fn judge(part: Part, wall: f64) -> Verdict {
+    let answer = &part.answer;
     let status = answer.status;
     let pause = answer
         .retry_after
@@ -297,9 +298,9 @@ fn judge(answer: Answer, wall: f64) -> Verdict {
         return Verdict::Paused(seconds);
     }
     match status {
-        200..=299 if is_page(&answer) => Verdict::Failed { again: false },
+        200..=299 if is_page(answer) => Verdict::Failed { again: false },
         // Nobody asks for a 304. Its body is empty, which no reader accepts.
-        200..=299 | 304 => Verdict::Data(answer.body),
+        200..=299 | 304 => Verdict::Data(part),
         404 | 410 => Verdict::Nothing,
         // A tile host never redirects: it means "too many requests".
         300..=399 | 429 | 500 | 502..=504 => Verdict::Failed { again: true },
@@ -331,9 +332,19 @@ impl Drop for Probe<'_> {
 }
 
 impl Client {
+    /// For the project's tile host.
     pub(super) fn new(transport: Arc<dyn Transport>, clock: Arc<dyn Clock>) -> Self {
+        Self::with_limits(transport, clock, RATE, BURST)
+    }
+
+    pub(super) fn with_limits(
+        transport: Arc<dyn Transport>,
+        clock: Arc<dyn Clock>,
+        rate: f64,
+        burst: f64,
+    ) -> Self {
         let host = Host {
-            bucket: Bucket::new(RATE, BURST, clock.now()),
+            bucket: Bucket::new(rate, burst, clock.now()),
             breaker: Breaker::new(),
         };
         Self {
@@ -378,24 +389,48 @@ impl Client {
         }
     }
 
-    /// The body of this address after at most three attempts, or the cause
-    /// for the log. Blocks: call it on a thread of its own.
+    /// The body of this address, or the cause for the log.
     pub(super) fn get(
         &self,
         url: &str,
         limit: usize,
         stop: &AtomicBool,
     ) -> Result<Vec<u8>, String> {
+        let part = self.send(limit, stop, || {
+            let answer = self.transport.get(url, limit)?;
+            Ok(Part {
+                answer,
+                etag: None,
+                content_range: None,
+            })
+        })?;
+        Ok(part.answer.body)
+    }
+
+    /// A good answer after at most three attempts, each of them one `ask`. The
+    /// caller checks what the answer says: that is no fault of the host.
+    /// Blocks: call it on a thread of its own.
+    pub(super) fn send(
+        &self,
+        limit: usize,
+        stop: &AtomicBool,
+        ask: impl Fn() -> Result<Part, Lost>,
+    ) -> Result<Part, String> {
         let mut probe = Probe(self, self.admit()?);
         let attempts = if probe.1 { 1 } else { ATTEMPTS };
         let mut attempt = 0;
         loop {
             self.token(stop)?;
-            let (verdict, cause) = match self.transport.get(url, limit) {
-                Ok(answer) if answer.body.len() <= limit => {
-                    let page = if is_page(&answer) { ", a web page" } else { "" };
-                    let cause = format!("HTTP {}{page}", answer.status);
-                    (judge(answer, self.clock.wall()), cause)
+            let (verdict, cause) = match ask() {
+                Ok(part) if part.answer.body.len() <= limit => {
+                    let status = part.answer.status;
+                    let page = if is_page(&part.answer) {
+                        ", a web page"
+                    } else {
+                        ""
+                    };
+                    let cause = format!("HTTP {status}{page}");
+                    (judge(part, self.clock.wall()), cause)
                 }
                 Err(Lost::Io(cause)) => (Verdict::Failed { again: true }, cause),
                 // Says nothing about the host. A probe is given back.
@@ -419,7 +454,7 @@ impl Client {
             probe.1 = false;
             attempt += 1;
             match verdict {
-                Verdict::Data(body) => return Ok(body),
+                Verdict::Data(part) => return Ok(part),
                 Verdict::Paused(s) => return Err(format!("{cause}, no request for {s:.0} s")),
                 _ if !again || attempt == attempts => return Err(cause),
                 _ => {}
