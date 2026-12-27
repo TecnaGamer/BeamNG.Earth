@@ -3,13 +3,14 @@ routes missions in city"; the user, 2026-11-17: "yes start the bus lines").
 
 A line comes from a route=bus or route=trolleybus relation. It has a reference number, colour, termini and ordered
 stops. A Public Transport v2 stop is often represented by a road stop position and a nearby platform. Legacy
-relations can store both directions together. One bounded Overpass lookup per place
-(one alternate endpoint on an outage), on demand only (the game's Bus lines button). Successful replies are kept
-for the session and for 30 days on disk: no geometry is downloaded, only the stops.
+relations can store both directions together.
+
+The public Overpass server is asked only when the player presses "Find lines here" (the owner's OK, 2026-12-27;
+docs/ARCHITECTURE.md): one bounded request, kept on disk for 30 days per place, never while driving, ahead of need or
+again by itself. No geometry is downloaded, only the stops.
 
 Measured 2026-11-17, a 1.3 x 1.8 km box in central Göteborg: 85 lines, all Public Transport v2, every stop named.
 """
-import calendar
 import hashlib
 import json
 import logging
@@ -21,21 +22,20 @@ import tempfile
 import time
 import urllib.parse
 
+import cache
 import dmath
-
 import netfetch
 
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
-OVERPASS_FALLBACK_URL = "https://overpass.private.coffee/api/interpreter"
+LANE = "bus"                    # netfetch.POLICIES["overpass-api.de#bus"]
+CACHE_FOLDER = "buslines"       # (cache.MANAGED, cache.LIFETIMES: CACHE_TTL_S)
 log = logging.getLogger(__name__)
 RADIUS_M = 700.0                # lines with a stop within this of the player
 SNAP_DEG = 0.005                # the request's centre is rounded to this, so a few metres' drive asks nothing new
 CACHE_TTL_S = 30 * 86400
 MAX_LINES = 40
 MAX_STOPS = 120
-STALE_S = 14 * 86400           # s: an Overpass whose data (osm3s.timestamp_osm_base) is older is skipped, as a failure
-                               # (overpass.private.coffee answered from 2026-06-01 data on 2026-11-19: no stops in
-                               # downtown Atlanta, which overpass-api.de had; such an answer would be kept 30 days)
+TEXT_MAX = 80                   # characters of a name or number (OpenStreetMap allows 255)
 JOIN_M = 60.0                   # m: a platform this near the stop_position before it is that stop's platform
 # A platform's own letter or number (Västtrafik's läge: name=A, ref=A beside the stop "Fässbergsskolan", measured
 # 2026-11-17 near Mölndal: 250 of the 8 lines' stops were named only that), not a stop's name
@@ -47,8 +47,6 @@ _MASTER_TAGS = ("ref", "name", "network", "operator", "colour")
 _ROUTE_MODES = ("bus", "trolleybus")
 DEFAULT_COLOUR = "#ff6600"      # the stock bus mode's route colour (missionTypes/busMode/constructor.lua)
 ATTRIBUTION = "Bus lines: © OpenStreetMap contributors (Overpass)"
-
-_cache = {}         # url -> (when its answer was fetched, the answer): CACHE_TTL_S from then, as on disk (_mem_get)
 
 
 def overpass_url(lat, lon):
@@ -93,6 +91,11 @@ def colour(value):
     return None
 
 
+def _text(value):
+    """A map text as the game shows it: one line, no control characters, at most TEXT_MAX."""
+    return " ".join("".join(c if c.isprintable() else " " for c in str(value or "")).split())[:TEXT_MAX]
+
+
 def _code(name, tags):
     """Whether a name is only a platform's letter or number (its ref / local_ref, or a short code like A, B2, 12)."""
     return bool(name) and (name in (tags.get("ref"), tags.get("local_ref")) or bool(_CODE.fullmatch(name)))
@@ -103,7 +106,7 @@ def _named_near(lat, lon, nodes):
     best, name = JOIN_M, ""
     for n in nodes.values():
         t = n.get("tags") or {}
-        nm = str(t.get("name") or "")
+        nm = _text(t.get("name"))
         if not nm or _code(nm, t) or n.get("lat") is None or not (
                 t.get("public_transport") == "stop_position" or t.get("highway") == "bus_stop"):
             continue
@@ -153,7 +156,7 @@ def _ordered_stops(members, nodes):
 
     for _, _, kind, el in members:
         tags = el.get("tags") or {}
-        name = str(tags.get("name") or "")
+        name = _text(tags.get("name"))
         code = kind == "platform" and _code(name, tags)
         lat, lon = (el.get("lat"), el.get("lon")) if "lat" in el else ((el.get("center") or {}).get("lat"),
                                                                         (el.get("center") or {}).get("lon"))
@@ -272,10 +275,10 @@ def parse(data, lat, lon):
             seen.add(key)
             # Choose the window after locating the player, so a stop near the end of a long route is still discoverable.
             offset = min(i, len(st) - MAX_STOPS) if i >= MAX_STOPS else 0
-            lines.append({"id": ident, "ref": str(tags.get("ref") or ""), "name": str(tags.get("name") or ""),
-                          "from": str(depart or st[0]["name"]), "to": str(arrive or st[-1]["name"]),
+            lines.append({"id": ident, "ref": _text(tags.get("ref")), "name": _text(tags.get("name")),
+                          "from": _text(depart or st[0]["name"]), "to": _text(arrive or st[-1]["name"]),
                           "colour": colour(tags.get("colour")) or DEFAULT_COLOUR,
-                          "operator": str(tags.get("operator") or ""), "mode": mode,
+                          "operator": _text(tags.get("operator")), "mode": mode,
                           "stops": st[offset:offset + MAX_STOPS],
                           "near_m": round(d[i], 1), "near_i": i - offset})
     lines.sort(key=lambda l: (_ref_key(l["ref"]), l["near_m"]))
@@ -289,50 +292,47 @@ def _ref_key(ref):
     return (not ref[:1].isdigit(), int(digits) if digits else 0, ref)
 
 
-class Busy(ValueError):
-    """Every Overpass server failed (overloaded, down, its breaker open) and no lookup saved nearby: the game's message."""
+class LookupFailed(ValueError):
+    """No lines could be had, and no earlier lookup nearby has any. reason: what the window says, in the player's
+    language (busline.lua REASONS): "offline", "limited" (asked too often), "busy" (the server down, slow or its answer
+    incomplete) or "failed" (anything else)."""
+
+    def __init__(self, reason, text):
+        super().__init__(text)
+        self.reason = reason
 
 
-BUSY_TEXT = ("OpenStreetMap's bus-line servers (Overpass) are overloaded or down right now: try again in a few minutes. "
-             "Lines looked up here before still show while they are.")
+def _reason(error):
+    if isinstance(error, netfetch.Offline):
+        return "offline"
+    if isinstance(error, (netfetch.RateLimited, netfetch.BudgetExceeded)):
+        return "limited"
+    if isinstance(error, (netfetch.HostUnavailable, Incomplete)):
+        return "busy"
+    if isinstance(error, netfetch.FetchFailed):
+        return "busy" if error.status is None or error.status >= 500 else "failed"
+    return "failed"
+
+
+class Incomplete(ValueError):
+    """Overpass gave up on the query (its "remark"): a partial answer, never kept."""
 
 
 def error_text(error):
-    """Keep the failure reason visible: the encoded query URL otherwise fills the whole game message."""
-    if isinstance(error, Busy):
-        return str(error)
+    """The failure in a line for the log and the answer: the encoded query's URL would fill it."""
     text = str(error)
     url = getattr(error, "url", None)
     if url:
         text = text.replace(url, urllib.parse.urlsplit(url).netloc)
-    return f"{type(error).__name__}: {text}"
+    return text if isinstance(error, LookupFailed) else f"{type(error).__name__}: {text}"
 
 
 def _cache_path(cache_dir, url):
-    return Path(cache_dir) / "buslines" / (hashlib.sha256(url.encode()).hexdigest() + ".json")
-
-
-def _mem_get(url):
-    """The answer kept in memory for url while it is within CACHE_TTL_S of its fetch, else None (and dropped): a
-    server running for weeks no longer serves an area's lines from its first lookup forever (review of PR #1483)."""
-    got = _cache.get(url)
-    if got is None:
-        return None
-    at, data = got
-    if not 0 <= time.time() - at <= CACHE_TTL_S:
-        _cache.pop(url, None)
-        return None
-    return data
-
-
-def _mtime(path):
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return time.time()
+    return Path(cache_dir) / CACHE_FOLDER / (hashlib.sha256(url.encode()).hexdigest() + ".json")
 
 
 def _read_cache(path):
+    """A kept answer, within CACHE_TTL_S of its fetch (the file's time), else None."""
     try:
         if not 0 <= time.time() - path.stat().st_mtime <= CACHE_TTL_S:
             return None
@@ -344,15 +344,16 @@ def _read_cache(path):
     return None
 
 
-def _write_cache(path, data):
+def _write_cache(path, body, disk):
     temporary = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         prefix=".buslines-", delete=False) as stream:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, prefix=".buslines-", delete=False) as stream:
             temporary = stream.name
-            json.dump(data, stream, ensure_ascii=False)
+            stream.write(body)
         os.replace(temporary, path)
+        temporary = None
+        disk.wrote(str(path), len(body))
     except OSError as error:
         log.warning("bus lines cache: %s", error)
     finally:
@@ -363,90 +364,48 @@ def _write_cache(path, data):
                 pass
 
 
-def near(lat, lon, net, cache_dir=None):
-    """The lines near lat, lon: one bounded, cached Overpass lookup per snapped place, one alternate endpoint on
-    connection/server failure. Offline mode, budgets, throttling and other refusals are respected without contacting
-    another service."""
+def near(lat, lon, net, cache_dir, disk=None):
+    """The lines near lat, lon. A place asked within CACHE_TTL_S is answered from the disk; any other sends exactly one
+    Overpass request (netfetch's "overpass-api.de#bus": its own timeout, rate and day's count, no retry, no second
+    server). When that fails, the lines of earlier lookups nearby, marked "saved"; without any, LookupFailed.
+    disk: the server's cache.Cache, told of the files (its cap, "Clear cache")."""
+    lat, lon = float(lat), float(lon)
+    disk = cache.NONE if disk is None else disk
     url = overpass_url(lat, lon)
-    data = _mem_get(url)
-    path = _cache_path(cache_dir, url) if cache_dir is not None else None
-    if data is None and path is not None:
-        data = _read_cache(path)
-        if data is not None:
-            _cache[url] = (_mtime(path), data)      # (the disk's age kept: its TTL runs from the fetch, not the read)
-    if data is not None and (_data_age(data) or 0.0) > STALE_S:
-        data = None         # (a kept answer whose map data has aged past STALE_S: asked again, as a fresh answer that
-        # old is refused; it stays the outage fallback within CACHE_TTL_S, marked "saved": review of PR #1483)
-    if data is None:
-        failures = []
-        for endpoint in (OVERPASS_URL, OVERPASS_FALLBACK_URL):
-            request_url = endpoint + "?" + urllib.parse.urlsplit(url).query
-            try:
-                data = json.loads(net.get(request_url, kind="demand").body)
-            except netfetch.Offline:
-                raise
-            except (netfetch.HostUnavailable, netfetch.FetchFailed) as error:
-                # A 4xx refusal or malformed query is not fixed by asking another server.
-                if getattr(error, "status", None) is not None and error.status < 500:
-                    raise
-                log.warning("bus lines endpoint: %s", error_text(error))
-                failures.append(error_text(error))
-                continue
-            if isinstance(data, dict) and data.get("remark"):
-                reason = (urllib.parse.urlsplit(endpoint).netloc + ": Overpass did not complete: "
-                          + str(data["remark"])[:120])
-                log.warning("bus lines endpoint: %s", reason)
-                failures.append(reason)
-                continue
-            age = _data_age(data)
-            if age is not None and age > STALE_S:
-                reason = (urllib.parse.urlsplit(endpoint).netloc + f": Overpass data {age / 86400:.0f} days old")
-                log.warning("bus lines endpoint: %s", reason)
-                failures.append(reason)
-                continue
-            # Validate before storing: malformed replies must not survive a server restart.
-            if not isinstance(data, dict) or not isinstance(data.get("elements"), list):
-                raise ValueError("Overpass returned no elements list")
-            parse(data, float(lat), float(lon))
-            _cache[url] = (time.time(), data)
-            if path is not None:
-                _write_cache(path, data)
-            break
-        else:
-            saved = _nearby(float(lat), float(lon), cache_dir)
-            if saved:
-                log.warning("bus lines: Overpass failed, %d lines from a saved lookup nearby", len(saved))
-                return saved
-            raise Busy(BUSY_TEXT + " (" + "; ".join(failures) + ")")
-    return parse(data, float(lat), float(lon))
-
-
-def _data_age(data):
-    """s since the OpenStreetMap data an Overpass answer was made from (its osm3s.timestamp_osm_base), None when it
-    does not say."""
+    path = _cache_path(cache_dir, url)
+    data = _read_cache(path)
+    if data is not None:
+        disk.used(str(path))
+        return parse(data, lat, lon)
     try:
-        stamp = time.strptime(str(data["osm3s"]["timestamp_osm_base"]), "%Y-%m-%dT%H:%M:%SZ")
-    except (KeyError, TypeError, ValueError):
-        return None
-    return time.time() - calendar.timegm(stamp)
+        body = net.get(url, kind="demand", lane=LANE).body
+        data = json.loads(body)
+        if isinstance(data, dict) and data.get("remark"):
+            raise Incomplete("Overpass did not complete: " + str(data["remark"])[:120])
+        if not isinstance(data, dict) or not isinstance(data.get("elements"), list):
+            raise ValueError("Overpass returned no elements list")
+        lines = parse(data, lat, lon)       # (before it is kept: a malformed answer must not survive a restart)
+    except Exception as error:
+        saved = _nearby(lat, lon, cache_dir)
+        log.warning("bus lines: %s%s", error_text(error), f"; {len(saved)} lines from an earlier lookup" if saved else "")
+        if saved:
+            return saved
+        raise LookupFailed(_reason(error), error_text(error)) from None
+    _write_cache(path, body, disk)
+    return lines
 
 
-def _nearby(lat, lon, cache_dir=None):
-    """The lines with a stop within RADIUS_M of lat, lon from the saved lookups (this session's and the disk's, within
-    CACHE_TTL_S) that have the most of them, each marked "saved": for when every Overpass server fails (all of them
-    overloaded on 2026-11-17 for an hour). [] when none has such a line."""
-    found = [d for d in (_mem_get(u) for u in list(_cache)) if d is not None]
-    folder = Path(cache_dir) / "buslines" if cache_dir is not None else None
-    if folder is not None and folder.is_dir():
-        for path in sorted(folder.glob("*.json")):
-            data = _read_cache(path)
-            if data is not None:
-                found.append(data)
+def _nearby(lat, lon, cache_dir):
+    """The lines with a stop within RADIUS_M of lat, lon from the kept lookup that has the most of them, each marked
+    "saved": for when Overpass cannot be asked. [] when none has such a line."""
     best = []
-    for data in found:
+    for path in sorted((Path(cache_dir) / CACHE_FOLDER).glob("*.json")):
+        data = _read_cache(path)
+        if data is None:
+            continue
         try:
-            lines = [l for l in parse(data, lat, lon) if l["near_m"] <= RADIUS_M]
-        except (KeyError, TypeError, ValueError):
+            lines = parse(data, lat, lon)
+        except Exception:       # (a damaged file: the others)
             continue
         if len(lines) > len(best):
             best = lines

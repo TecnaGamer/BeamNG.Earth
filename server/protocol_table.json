@@ -771,7 +771,8 @@
     "id": {"type": "int"},
     "lines": {"type": "list"},
     "attribution": {"type": "str"},
-    "error": {"type": "str", "optional": true, "doc": "buslines.py"}
+    "error": {"type": "str", "optional": true, "doc": "buslines.py"},
+    "reason": {"type": "str", "optional": true, "doc": "offline, limited, busy or failed (buslines.LookupFailed)"}
    }
   },
   "stations_result": {

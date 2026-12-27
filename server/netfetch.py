@@ -391,10 +391,9 @@ POLICIES = {
     "bulkdata.csdi.gov.hk": HostPolicy(rate=1.0, burst=4.0, max_conc=4, daily_budget=1000, daily_hard=2000,
                                        allow_prefetch=True, offline_ok=True, miss_ttl=None, binary=True, timeout=120.0,
                                        max_attempts=3, base_delay=2.0, optional=True),
-    # Bounded, user-requested searches and bus lines, never terrain/bulk downloads. No automatic retries.
-    # Bus queries allow 60 s of server execution: a 4 s read timeout cut them off and opened the breaker.
+    # Enter-only bounded category searches, never terrain/bulk downloads. No retries on shared query services.
     "overpass-api.de": HostPolicy(rate=0.1, burst=1.0, max_conc=1, daily_budget=50, daily_hard=100,
-                                   cache_ttl=DAY, max_wait=1.0, connect_timeout=4.0, timeout=65.0, max_attempts=1, optional=True,
+                                   cache_ttl=DAY, max_wait=1.0, timeout=4.0, max_attempts=1, optional=True,
                                    interactive_only=True, breaker_threshold=1, breaker_open=60.0),
     "query.wikidata.org": HostPolicy(rate=0.1, burst=1.0, max_conc=1, daily_budget=50, daily_hard=100,
                                      cache_ttl=DAY, max_wait=1.0, timeout=7.0, max_attempts=1, optional=True,
@@ -403,9 +402,6 @@ POLICIES = {
     "vector.openstreetmap.org": HostPolicy(denied=True, daily_hard=0),
     "build.protomaps.com": HostPolicy(denied=True, daily_hard=0),
 }
-# The bus-line fallback uses the same conservative request limits, only after the primary is unavailable.
-# https://wiki.openstreetmap.org/wiki/Overpass_API#Instances_with_global_data_coverage
-POLICIES["overpass.private.coffee"] = POLICIES["overpass-api.de"]
 # The Wikipedias the map's search asks (geocode.wiki_langs): by the player's country and the computer's language
 WIKIPEDIA_LANGS = ("en", "de", "fr", "it", "es", "pt", "nl", "pl", "cs", "sk", "sv", "no", "da", "fi", "hu", "ro", "el",
                    "tr", "ru", "uk", "ja", "ko", "zh", "hr", "sl", "bg", "sr")
@@ -436,6 +432,11 @@ POLICIES.update({
 POLICIES["query.wikidata.org#radio"] = replace(POLICIES["query.wikidata.org"], daily_budget=150, daily_hard=250,
                                                max_bytes=4 << 20)
 
+# The Bus lines button (buslines.py): its own timeout (the query may run 25 s on the server), rate and day's count. The
+# map search's stay as they are, and a slow bus lookup does not open the search's breaker.
+POLICIES["overpass-api.de#bus"] = replace(POLICIES["overpass-api.de"], rate=1 / 30, daily_budget=20, daily_hard=30,
+                                          connect_timeout=4.0, timeout=30.0, gzip=True, max_bytes=16 << 20,
+                                          cache_ttl=30 * DAY)
 POLICIES.update({f"{lang}.wikipedia.org": HostPolicy(rate=4.0, burst=8.0, max_conc=2, daily_budget=3000, daily_hard=5000,
                                                      cache_ttl=7 * DAY, miss_ttl=None, max_wait=3.0, timeout=6.0,
                                                      max_attempts=1, optional=True, gzip=True)
@@ -607,7 +608,6 @@ ROLES = {
     "nominatim.openstreetmap.org": "street and address search on Enter",
     "www.wikidata.org": "landmarks in the map's search",
     "overpass-api.de": "nearby category search on Enter; the bus lines near you (Bus lines)",
-    "overpass.private.coffee": "bus lines near you when the primary Overpass service is unavailable",
     "query.wikidata.org": "notable category search on Enter",
     "routing.openstreetmap.de": "GPS routes",
     "valhalla1.openstreetmap.de": "GPS routes without highways (the normal route meanwhile)",

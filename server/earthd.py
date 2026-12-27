@@ -10586,16 +10586,16 @@ class Connection:
         self.send(out)
 
     async def bus_lines(self, msg):
-        """The bus lines near the player {"id", "lat", "lon"} -> bus_lines_result {"id", "lines": [...], "attribution",
-        "error"?} (buslines.near: one Overpass request per place; in the search pool)."""
+        """The bus lines near the player, when they press Find lines here {"id", "lat", "lon"} -> bus_lines_result {"id",
+        "lines": [...], "attribution", "error"?, "reason"?} (buslines.near: at most one Overpass request, in the search
+        pool; reason: buslines.LookupFailed's, for the player's language)."""
         out = {"type": "bus_lines_result", "id": msg.get("id"), "lines": [], "attribution": buslinesmod.ATTRIBUTION}
         try:
-            lat, lon = float(msg["lat"]), float(msg["lon"])
             out["lines"] = await asyncio.get_running_loop().run_in_executor(
-                self.s.search_pool, buslinesmod.near, lat, lon, self.s.net, self.s.cache_dir)
-        except Exception as e:          # offline, rate limited, a bad answer: the game says so
-            out["error"] = buslinesmod.error_text(e)[:500]
-            log.warning("bus lines: %s: %s", type(e).__name__, e)
+                self.s.search_pool, buslinesmod.near, float(msg["lat"]), float(msg["lon"]), self.s.net,
+                self.s.cache_dir, self.s.cache)
+        except Exception as e:          # offline, asked too often, Overpass down, a bad answer: the window says so
+            out["error"], out["reason"] = buslinesmod.error_text(e)[:300], getattr(e, "reason", "failed")
         self.send(out)
 
     async def stations(self, msg):

@@ -12,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import buslines  # noqa: E402
+import cache  # noqa: E402
 import netfetch  # noqa: E402
 
 
@@ -136,10 +137,6 @@ class PlatformLetterTest(unittest.TestCase):
 
 
 class ParseTest(unittest.TestCase):
-    def setUp(self):
-        super().setUp()
-        buslines._cache.clear()
-
     def data(self):
         els = [node(1, 57.700, 11.970, name="A"), node(2, 57.705, 11.970, name="B"), node(3, 57.710, 11.970, name="C")]
         els += [rel(10, [("node", 1, "stop"), ("node", 2, "stop")], ref="158", colour="red", to="B"),
@@ -269,238 +266,165 @@ class ParseTest(unittest.TestCase):
         refs = ["M²", "٢٥", "東京01", "16"]
         self.assertEqual(len(sorted(refs, key=buslines._ref_key)), 4)
 
-    def test_non_object_reply_has_readable_error(self):
+    def test_names_are_clean_and_bounded(self):
+        data = {"elements": [node(1, 57.7, 11.97, name="Stop\n\x00one"), node(2, 57.701, 11.97, name="x" * 500),
+                             rel(1, [("node", 1, "stop"), ("node", 2, "stop")], ref="r" * 500, to="a\tb")]}
+        line, = buslines.parse(data, 57.7, 11.97)
+        self.assertEqual(line["stops"][0]["name"], "Stop one")
+        self.assertEqual((len(line["stops"][1]["name"]), len(line["ref"]), line["to"]), (buslines.TEXT_MAX,) * 2 + ("a b",))
+
+
+class LookupTest(unittest.TestCase):
+    """buslines.near: exactly one Overpass request for a place not kept, none for a kept one, no second server."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    data = ParseTest.data
+
+    def net(self, *answers):
+        """A network that gives these answers in order: an exception raised, bytes as they are, anything else as JSON."""
         net = mock.Mock()
-        net.get.return_value.body = b'[]'
-        with self.assertRaisesRegex(ValueError, "elements list"):
-            buslines.near(0, 0, net)
-        self.assertFalse(buslines._cache)
+        net.get.side_effect = [a if isinstance(a, Exception) else mock.Mock(
+            body=a if isinstance(a, bytes) else json.dumps(a).encode()) for a in answers]
+        return net
 
-    def test_near_asks_once_per_place(self):
-        calls = []
+    def files(self):
+        return sorted(p.name for p in Path(self.dir).rglob("*") if p.is_file())
 
-        class Net:
-            def get(self, url, kind):
-                calls.append(url)
-                return type("R", (), {"body": b'{"elements": []}'})()
-        buslines._cache.clear()
-        buslines.near(57.7, 11.97, Net())
-        buslines.near(57.7, 11.97, Net())
-        self.assertEqual(len(calls), 1)
+    def test_one_request_in_its_own_lane_then_the_disk(self):
+        net = self.net(self.data())
+        first = buslines.near(57.7, 11.97, net, self.dir)
+        self.assertEqual(len(first), 3)
+        self.assertEqual(net.get.call_args.kwargs, {"kind": "demand", "lane": "bus"})
+        self.assertTrue(net.get.call_args.args[0].startswith(buslines.OVERPASS_URL + "?"))
+        self.assertEqual(buslines.near(57.7001, 11.9701, self.net(), self.dir)[0]["ref"], "16")     # (the same cell)
+        offline = self.net(netfetch.Offline("offline"))
+        self.assertEqual(buslines.near(57.7, 11.97, offline, self.dir), first, "a kept place needs no network")
+        self.assertEqual((net.get.call_count, offline.get.call_count), (1, 0))
 
-    def test_kept_answers_expire_in_memory_too(self):
-        """Review of PR #1483: a hit in memory skipped the TTL, so a server running for weeks kept an area's first answer."""
-        calls = []
+    def test_an_empty_answer_is_kept_too(self):
+        net = self.net({"elements": []})
+        self.assertEqual(buslines.near(57.7, 11.97, net, self.dir), [])
+        self.assertEqual(buslines.near(57.7, 11.97, net, self.dir), [])
+        self.assertEqual(net.get.call_count, 1)
 
-        class Net:
-            def get(self, url, kind):
-                calls.append(url)
-                return type("R", (), {"body": b'{"elements": []}'})()
-        buslines._cache.clear()
-        buslines.near(57.7, 11.97, Net())
-        url = next(iter(buslines._cache))
-        at, data = buslines._cache[url]
-        buslines._cache[url] = (at - buslines.CACHE_TTL_S - 1, data)
-        self.assertEqual(buslines._nearby(57.7, 11.97), [], "an expired answer is no outage fallback either")
-        buslines.near(57.7, 11.97, Net())
-        self.assertEqual(len(calls), 2, "past the TTL: asked again")
-        buslines.near(57.7, 11.97, Net())
-        self.assertEqual(len(calls), 2)
+    def test_every_failure_is_one_request_with_its_reason_and_nothing_kept(self):
+        url = buslines.overpass_url(57.7, 11.97)
+        for reason, answer in (("offline", netfetch.Offline("offline")),
+                               ("limited", netfetch.RateLimited("HTTP 429", status=429)),
+                               ("limited", netfetch.BudgetExceeded("budget")),
+                               ("busy", netfetch.HostUnavailable("circuit open")),
+                               ("busy", netfetch.FetchFailed(f"{url}: connection timed out", url=url)),
+                               ("busy", netfetch.FetchFailed("HTTP 504", status=504)),
+                               ("busy", {"remark": "runtime error: Query timed out", **self.data()}),
+                               ("failed", netfetch.FetchFailed("HTTP 400", status=400)),
+                               ("failed", netfetch.PolicyDenied("denied")),
+                               ("failed", b"[]"), ("failed", b"<html>"),
+                               ("failed", {"elements": [{"type": "node"}]})):
+            with self.subTest(reason=reason, answer=str(answer)[:40]):
+                net = self.net(answer)
+                with self.assertRaises(buslines.LookupFailed) as raised:
+                    buslines.near(57.7, 11.97, net, self.dir)
+                self.assertEqual(raised.exception.reason, reason)
+                self.assertNotIn("?data=", str(raised.exception), "the reason, not the encoded query")
+                self.assertEqual(net.get.call_count, 1, "no retry, no other server")
+                self.assertEqual(self.files(), [])
 
-    def test_a_kept_answer_past_the_source_age_is_asked_again(self):
-        def stamped(days_old):
-            t = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days_old * 86400))
-            return mock.Mock(body=json.dumps(dict(self.data(), osm3s={"timestamp_osm_base": t})).encode())
-        buslines._cache.clear()
-        net = mock.Mock()
-        net.get.side_effect = [stamped(1), stamped(0.01)]
-        buslines.near(57.7, 11.97, net)
-        url = next(iter(buslines._cache))
-        at, data = buslines._cache[url]
-        data["osm3s"]["timestamp_osm_base"] = time.strftime(
-            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - buslines.STALE_S - 86400))
-        self.assertEqual(len(buslines.near(57.7, 11.97, net)), 3)
-        self.assertEqual(net.get.call_count, 2, "its map data aged past STALE_S: asked again")
-
-    def test_incomplete_answers_get_a_fallback_and_are_not_cached(self):
-        buslines._cache.clear()
-        partial = {"remark": "runtime error: Query timed out", **self.data()}
-        net = mock.Mock()
-        net.get.return_value.body = json.dumps(partial).encode()
-        with self.assertRaisesRegex(buslines.Busy, "Query timed out"):
-            buslines.near(57.7, 11.97, net)
-        self.assertFalse(buslines._cache)
-        net.get.reset_mock()
-        net.get.side_effect = [mock.Mock(body=json.dumps(partial).encode()),
-                               mock.Mock(body=json.dumps(self.data()).encode())]
-        self.assertEqual(len(buslines.near(57.7, 11.97, net)), 3)
-        self.assertEqual(len(buslines.near(57.7, 11.97, net)), 3)
-        self.assertEqual(net.get.call_count, 2, "retry after failure; cache only the complete answer")
-
-    def test_stale_answers_get_a_fallback_and_are_not_cached(self):
-        def stamped(days_old):
-            t = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days_old * 86400))
-            return mock.Mock(body=json.dumps(dict(self.data(), osm3s={"timestamp_osm_base": t})).encode())
-        buslines._cache.clear()
-        net = mock.Mock()
-        net.get.side_effect = [stamped(171), stamped(171)]
-        with self.assertRaisesRegex(buslines.Busy, "171 days old"):
-            buslines.near(57.7, 11.97, net)
-        self.assertFalse(buslines._cache)
-        net.get.side_effect = [stamped(171), stamped(0.01)]
-        self.assertEqual(len(buslines.near(57.7, 11.97, net)), 3)
-        self.assertEqual(len(buslines.near(57.7, 11.97, net)), 3)
-        self.assertEqual(net.get.call_count, 4, "the fresh fallback's answer is kept")
-
-    def test_unavailable_primary_uses_one_fallback_and_caches_it(self):
-        for error in (netfetch.HostUnavailable("circuit open"),
-                      netfetch.FetchFailed("connection timed out"),
-                      netfetch.FetchFailed("HTTP 503", status=503)):
-            with self.subTest(error=str(error)):
-                buslines._cache.clear()
-                net = mock.Mock()
-                net.get.side_effect = [error, mock.Mock(body=json.dumps(self.data()).encode())]
-                self.assertEqual(len(buslines.near(57.7, 11.97, net)), 3)
-                self.assertEqual(len(buslines.near(57.7, 11.97, net)), 3)
-                self.assertEqual(net.get.call_count, 2)
-                urls = [call.args[0] for call in net.get.call_args_list]
-                self.assertTrue(urls[0].startswith(buslines.OVERPASS_URL + "?"))
-                self.assertTrue(urls[1].startswith(buslines.OVERPASS_FALLBACK_URL + "?"))
-                self.assertEqual(urllib.parse.urlsplit(urls[0]).query, urllib.parse.urlsplit(urls[1]).query)
-
-    def test_refusals_do_not_contact_a_fallback(self):
-        for error in (netfetch.Offline("offline"), netfetch.RateLimited("HTTP 429", status=429),
-                      netfetch.PolicyDenied("denied"), netfetch.BudgetExceeded("budget"),
-                      netfetch.FetchFailed("HTTP 400", status=400),
-                      netfetch.FetchFailed("HTTP 406", status=406)):
-            with self.subTest(error=type(error).__name__):
-                buslines._cache.clear()
-                net = mock.Mock()
-                net.get.side_effect = error
-                with self.assertRaises(type(error)):
-                    buslines.near(57.7, 11.97, net)
-                self.assertEqual(net.get.call_count, 1)
-
-    def test_both_endpoints_fail_with_readable_reasons_and_no_cached_empty_result(self):
-        buslines._cache.clear()
-        def fail(url, **kwargs):
-            raise netfetch.FetchFailed(f"{url}: TimeoutError: connection timed out", url=url)
-        net = mock.Mock()
-        net.get.side_effect = fail
-        with self.assertRaisesRegex(ValueError, "connection timed out") as raised:
-            buslines.near(57.7, 11.97, net)
-        message = str(raised.exception)
-        self.assertIn("overpass-api.de", message)
-        self.assertIn("overpass.private.coffee", message)
-        self.assertNotIn("?data=", message)
-        self.assertFalse(buslines._cache)
-        self.assertEqual(net.get.call_count, 2)
-
-    def test_both_fail_says_so_plainly(self):
-        buslines._cache.clear()
-        net = mock.Mock()
-        net.get.side_effect = netfetch.FetchFailed("x: HTTP 504", url="x", status=504)
-        with self.assertRaises(buslines.Busy) as raised:
-            buslines.near(57.7, 11.97, net)
-        self.assertTrue(buslines.error_text(raised.exception).startswith("OpenStreetMap's bus-line servers"))
-
-    def test_both_fail_uses_a_saved_lookup_nearby(self):
-        """Overpass overloaded everywhere (2026-11-17): the lines of an earlier lookup with a stop near the player."""
-        buslines._cache.clear()
-        stops_ = [node(1, 57.7000, 11.970, name="Vasaplatsen", public_transport="stop_position"),
-                  node(2, 57.7040, 11.970, name="Kapellplatsen", public_transport="stop_position"),
-                  node(3, 57.7300, 11.970, name="Far away", public_transport="stop_position")]
-        good = {"elements": stops_ + [rel(10, [("node", 1, "stop"), ("node", 2, "stop")], ref="1", to="Kapellplatsen"),
-                                      rel(11, [("node", 3, "stop"), ("node", 2, "stop")], ref="2", to="Far")]}
-        with tempfile.TemporaryDirectory() as tmp:
-            buslines._write_cache(buslines._cache_path(tmp, buslines.overpass_url(57.70, 11.97)), good)
-            net = mock.Mock()
-            net.get.side_effect = netfetch.FetchFailed("x: HTTP 504", url="x", status=504)
-            got = buslines.near(57.7012, 11.9745, net, cache_dir=tmp)       # (another snapped place: not its key)
+    def test_a_failure_shows_an_earlier_lookup_nearby(self):
+        """Overpass overloaded (2026-11-17) or the player offline: the lines of an earlier lookup with a stop near."""
+        good = {"elements": [node(1, 57.7000, 11.970, name="Vasaplatsen"), node(2, 57.7040, 11.970, name="Kapellplatsen"),
+                             node(3, 57.7300, 11.970, name="Far away"),
+                             rel(10, [("node", 1, "stop"), ("node", 2, "stop")], ref="1", to="Kapellplatsen"),
+                             rel(11, [("node", 3, "stop"), ("node", 2, "stop")], ref="2", to="Far")]}
+        buslines.near(57.70, 11.97, self.net(good), self.dir)
+        for error in (netfetch.FetchFailed("HTTP 504", status=504), netfetch.Offline("offline")):
+            got = buslines.near(57.7012, 11.9745, self.net(error), self.dir)       # (another cell: not its key)
             self.assertEqual(sorted(l["ref"] for l in got), ["1", "2"])
             self.assertTrue(all(l["saved"] for l in got))
-            with self.assertRaises(buslines.Busy):
-                buslines.near(57.80, 11.97, net, cache_dir=tmp)              # (none of its stops near)
+        with self.assertRaises(buslines.LookupFailed):
+            buslines.near(57.80, 11.97, self.net(netfetch.Offline("offline")), self.dir)     # (none of its stops near)
 
-    def test_error_text_keeps_reason_after_a_long_query_url(self):
-        url = buslines.overpass_url(57.7, 11.97)
-        error = netfetch.FetchFailed(f"{url}: HTTP 503", url=url, status=503)
-        self.assertEqual(buslines.error_text(error), "FetchFailed: overpass-api.de: HTTP 503")
-
-    def test_fallback_has_explicit_conservative_policy(self):
-        self.assertEqual(netfetch.POLICIES["overpass.private.coffee"], netfetch.POLICIES["overpass-api.de"])
-
-    def test_success_survives_a_restart_and_works_offline(self):
-        with tempfile.TemporaryDirectory() as directory:
-            net = mock.Mock()
-            net.get.return_value.body = json.dumps(self.data()).encode()
-            expected = buslines.near(57.7, 11.97, net, directory)
-            self.assertEqual(len(list(Path(directory).rglob("*.json"))), 1)
-            buslines._cache.clear()  # a new server session
-            offline = mock.Mock()
-            offline.get.side_effect = netfetch.Offline("offline")
-            self.assertEqual(buslines.near(57.7, 11.97, offline, directory), expected)
-            offline.get.assert_not_called()
-            # A cache entry for one place must not hide a different place's network failure.
-            with self.assertRaises(netfetch.Offline):
-                buslines.near(58, 12, offline, directory)
-
-    def test_expired_and_corrupt_disk_entries_are_refetched(self):
+    def test_expired_and_corrupt_files_are_asked_again(self):
         for content, expired in (("broken json", False), ('{"remark":"timeout","elements":[]}', False),
                                  (json.dumps(self.data()), True)):
-            with self.subTest(content=content[:20], expired=expired), tempfile.TemporaryDirectory() as directory:
-                buslines._cache.clear()
-                path = buslines._cache_path(directory, buslines.overpass_url(57.7, 11.97))
-                path.parent.mkdir(parents=True)
+            with self.subTest(content=content[:20], expired=expired):
+                path = buslines._cache_path(self.dir, buslines.overpass_url(57.7, 11.97))
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
                 if expired:
                     old = time.time() - buslines.CACHE_TTL_S - 1
                     os.utime(path, (old, old))
-                net = mock.Mock()
-                net.get.return_value.body = json.dumps(self.data()).encode()
-                self.assertEqual(len(buslines.near(57.7, 11.97, net, directory)), 3)
+                net = self.net(self.data())
+                self.assertEqual(len(buslines.near(57.7, 11.97, net, self.dir)), 3)
                 self.assertEqual(net.get.call_count, 1)
 
-    def test_cache_write_failure_does_not_discard_good_routes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            # A regular file where the cache directory should be: the game must still get its routes.
-            (Path(directory) / "buslines").write_text("unwritable")
-            net = mock.Mock()
-            net.get.return_value.body = json.dumps(self.data()).encode()
-            self.assertEqual(len(buslines.near(57.7, 11.97, net, directory)), 3)
+    def test_an_unwritable_cache_does_not_lose_the_lines(self):
+        (Path(self.dir) / "buslines").write_text("a file where the folder should be")
+        self.assertEqual(len(buslines.near(57.7, 11.97, self.net(self.data()), self.dir)), 3)
 
-    def test_failed_lookup_is_not_written_to_disk(self):
-        with tempfile.TemporaryDirectory() as directory:
-            net = mock.Mock()
-            net.get.side_effect = netfetch.FetchFailed("HTTP 502", status=502)
-            with self.assertRaises(ValueError):
-                buslines.near(57.7, 11.97, net, directory)
-            self.assertEqual(list(Path(directory).rglob("*.json")), [])
+    def test_the_cache_folder_is_managed(self):
+        """Counted, evicted and cleared with the rest; its files go after CACHE_TTL_S."""
+        self.assertIn(buslines.CACHE_FOLDER, cache.MANAGED)
+        self.assertEqual(cache.LIFETIMES[buslines.CACHE_FOLDER + "/"], buslines.CACHE_TTL_S)
+        disk = mock.Mock()
+        buslines.near(57.7, 11.97, self.net(self.data()), self.dir, disk)
+        self.assertEqual(disk.wrote.call_count, 1)
+        buslines.near(57.7, 11.97, self.net(), self.dir, disk)
+        disk.used.assert_called_once_with(disk.wrote.call_args.args[0])
 
 
-class BusLinesProtocolTest(unittest.IsolatedAsyncioTestCase):
-    async def test_server_uses_disk_cache_across_sessions(self):
+class PolicyTest(unittest.TestCase):
+    def test_the_bus_lines_have_their_own_limits_and_the_map_search_keeps_its(self):
+        search, bus = (netfetch.POLICIES["overpass-api.de" + lane] for lane in ("", "#" + buslines.LANE))
+        self.assertEqual((search.timeout, search.connect_timeout, search.rate, search.daily_budget, search.daily_hard),
+                         (4.0, None, 0.1, 50, 100))
+        self.assertGreater(bus.timeout, 25, "longer than the query's own [timeout:25]")
+        self.assertLess(bus.rate, search.rate)
+        self.assertLess(bus.daily_hard, search.daily_hard)
+        self.assertEqual((bus.max_attempts, bus.max_conc, bus.interactive_only, bus.allow_prefetch, bus.offline_ok),
+                         (1, 1, True, False, False), "one request, only for the player, never ahead")
+        self.assertIsNotNone(bus.max_bytes)
+        self.assertNotIn("overpass.private.coffee", netfetch.POLICIES)
+
+    def test_a_slow_bus_lookup_does_not_shut_the_map_search_out(self):
+        tr = mock.Mock()
+        tr.request.side_effect = TimeoutError("slow Overpass")
+        with tempfile.TemporaryDirectory() as d:
+            f = netfetch.Fetcher(transport=tr, stats_dir=d)
+            url = buslines.overpass_url(57.7, 11.97)
+            with self.assertRaises(netfetch.FetchFailed):
+                f.get(url, lane=buslines.LANE)
+            self.assertEqual(tr.request.call_args.args[2], (4.0, 30.0))
+            with self.assertRaises(netfetch.HostUnavailable):
+                f.get(url, lane=buslines.LANE)
+            self.assertEqual(tr.request.call_count, 1)
+            with self.assertRaises(netfetch.FetchFailed):       # (asked: its breaker is its own)
+                f.get("https://overpass-api.de/api/interpreter?data=search")
+            self.assertEqual(tr.request.call_args.args[2], 4.0)
+
+
+class ProtocolTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_answer_and_the_reason(self):
         import earthd
         from concurrent.futures import ThreadPoolExecutor
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(1) as pool:
-            buslines._cache.clear()
             net = mock.Mock()
-            net.get.return_value.body = json.dumps(ParseTest().data()).encode()
-            server = SimpleNamespace(net=net, cache_dir=directory, search_pool=pool)
+            net.get.return_value.body = json.dumps(ParseTest.data(None)).encode()
             sent = []
-            connection = SimpleNamespace(s=server, send=sent.append)
+            connection = SimpleNamespace(s=SimpleNamespace(net=net, cache_dir=directory, search_pool=pool,
+                                                           cache=cache.NONE), send=sent.append)
             await earthd.Connection.bus_lines(connection, {"id": 1, "lat": 57.7, "lon": 11.97})
-            self.assertEqual(sent[0]["type"], "bus_lines_result")
-            self.assertEqual(len(sent[0]["lines"]), 3)
-            self.assertNotIn("error", sent[0])
-            buslines._cache.clear()
             net.get.side_effect = netfetch.Offline("offline")
             await earthd.Connection.bus_lines(connection, {"id": 2, "lat": 57.7, "lon": 11.97})
-            self.assertEqual(sent[1]["id"], 2)
-            self.assertEqual(sent[1]["lines"], sent[0]["lines"])
-            self.assertNotIn("error", sent[1])
-            self.assertEqual(net.get.call_count, 1)
+            await earthd.Connection.bus_lines(connection, {"id": 3, "lat": 10.0, "lon": 10.0})
+            self.assertEqual([(m["type"], m["id"], len(m["lines"]), m.get("reason")) for m in sent],
+                             [("bus_lines_result", 1, 3, None), ("bus_lines_result", 2, 3, None),
+                              ("bus_lines_result", 3, 0, "offline")])
+            self.assertNotIn("error", sent[0])
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import netfetch  # noqa: E402
@@ -40,10 +41,11 @@ class Resp:
 
 class FakeNet:
     def __init__(self, answers):
-        self.answers, self.urls = list(answers), []
+        self.answers, self.urls, self.kw = list(answers), [], []
 
-    def get(self, url, kind=None, **_kw):
+    def get(self, url, kind=None, **kw):
         self.urls.append(url)
+        self.kw.append(kw)
         a = self.answers.pop(0)
         if isinstance(a, Exception):
             raise a
@@ -136,10 +138,19 @@ class BusRouteTest(unittest.TestCase):
         net = FakeNet([BUS_TRIP])
         r = routing.plan(42.3601, -71.0589, 42.37, -71.045, net, 90, via=[(42.365, -71.05)], profile="bus")
         self.assertEqual(r["profile"], "bus")
-        q = json.loads(__import__("urllib.parse").parse.unquote(net.urls[0].split("json=", 1)[1]))
+        q = json.loads(urllib.parse.unquote(net.urls[0].split("json=", 1)[1]))
         self.assertEqual(q["costing"], "bus")
         self.assertEqual(len(q["locations"]), 3)
         self.assertEqual(q["locations"][0]["heading"], 90)
+        self.assertEqual(net.kw[0].get("max_bytes"), routing.OSRM_MAX_BYTES, "the answer's size is capped, as OSRM's")
+
+    def test_without_a_bus_line_nothing_changes(self):
+        """A plain GPS route asks what it asked before the bus lines: OSRM once, no Valhalla."""
+        via = [(42.365, -71.05)]
+        net = FakeNet([OSRM])
+        r = routing.plan(42.3601, -71.0589, 42.37, -71.045, net, 90, via=via)
+        self.assertEqual(net.urls, [routing.url(42.3601, -71.0589, 42.37, -71.045, 90, via)])
+        self.assertNotIn("profile", r)
 
     def test_more_places_than_valhalla_takes_is_the_car_route(self):
         net = FakeNet([OSRM])

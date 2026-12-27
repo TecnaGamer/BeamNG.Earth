@@ -76,7 +76,7 @@ INDEX_HEADER = "# beamng-earth cache index 1"
 # left out of the count and of "Clear cache"): a missing file of theirs is a miss, made again; their own limits stay
 MANAGED = ("dem", "imagery", "colormatch", "deshadow", "mapdata", "revisit", "seacarve", "roadwidth", "peercache",
            "raw", "plans", "roadz", "vegetation", "pagesdata", "decoded", "mapterhorn", "blocks", "decisions",
-           "lidarz", "radio")
+           "lidarz", "radio", "buslines")
 CLEAR_KEEP_S = 600.0        # "Clear cache" keeps the files used this recently (the place around the player now)
 # Downloads that are dear to fetch again and small beside what is made from them: the elevation tiles (Mapterhorn: one
 # maintainer on donations, 53 M requests a day from players, 2026-11-11). A cold place's are ~160 MB of its ~2.8 GB in
@@ -115,6 +115,7 @@ RADIO_FRESH_DAYS = {"rb": 7, "fcc": 7, "wd": 30, "yp": 1, "nwr": 14, "db": 30,
 RADIO_KEEP_DAYS = dict(RADIO_FRESH_DAYS, rb=28, fcc=60)
 LIFETIMES = {f"radio/{folder}/": days * 86400 for folder, days in RADIO_KEEP_DAYS.items()}
 LIFETIMES["radio/health.json"] = 86400
+LIFETIMES["buslines/"] = 30 * 86400     # (buslines.CACHE_TTL_S: a place's bus lines from OpenStreetMap)
 MISS_TOPS = ("dem", "imagery")      # their source folders get missindex.MIGRATED after the start-up migration
 MSG_VERSION = 1
 READ_WAITS = (0.02, 0.05, 0.1, 0.25)   # s between the tries of a read held up on Windows (NoCache.read)

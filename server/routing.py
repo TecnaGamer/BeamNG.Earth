@@ -454,7 +454,7 @@ def _valhalla_bus(points, net, bearing):
         return None             # (more than the public server takes: busline.lua's ROUTE_AHEAD keeps within it)
     for b in [bearing, None] if bearing is not None else [None]:
         try:
-            body = net.get(valhalla_bus_url(points, b), kind="demand").body
+            body = net.get(valhalla_bus_url(points, b), kind="demand", max_bytes=OSRM_MAX_BYTES).body
             try:
                 data = json.loads(body.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as e:

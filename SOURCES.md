@@ -204,22 +204,24 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 
 ## Never contacted
 
-The server never asks OSM's vector tiles or Protomaps at runtime. Overpass is used only for category searches and bus-line lookups requested by the player,
-never for terrain streaming or bulk downloads.
+The server never asks OSM's vector tiles or Protomaps at runtime. Overpass is used only for category searches
+and for the bus lines the player asks for, never for terrain streaming or bulk downloads.
 
-Bus lines use `overpass-api.de` with one alternate endpoint, `overpass.private.coffee`, on connection errors,
-HTTP 5xx responses or an open circuit. Both use the same conservative host policy: one concurrent request,
-one request per 10 seconds, 50/day soft budget (100 hard), no prefetch or automatic retries on either host.
-Queries find nearby stop/platform nodes and platform ways first, then their parent bus routes; they do not scan
-entire route relations by bounding box. Successful results are cached per snapped location for the session and
-for 30 days in the download cache (buslines/), including across server restarts. Offline mode, quota limits and HTTP 4xx
-refusals do not trigger a fallback. The bus query allows 25 seconds execution (4-second connection / 65-second read timeout).
+## Bus lines on request
+
+`overpass-api.de` supplies the bus and trolleybus routes (OpenStreetMap contributors, ODbL) with a stop near the player when
+they press **Find lines here** in the Bus lines window: one request, never while driving, ahead of need or by itself. The position is
+rounded to 0.005 degrees (about a third of a mile). The query finds the nearby stops first, then their routes, and asks for no road
+geometry (25-second and 16 MiB limits on the server). Its own policy (`overpass-api.de#bus`): one request at a time, one per 30 seconds,
+20/day soft budget (30 hard), 4-second connection and 30-second read timeout, 16 MiB answer limit, no retry, no second server.
+Answers are kept for 30 days in the download cache (`buslines/`); when Overpass or the network is down, the lines of an earlier
+lookup nearby are shown instead.
 
 ## Category search on Enter
 
 `overpass-api.de` supplies named OSM category matches within 15 km for line/area categories and 50 km for peaks, race tracks, airports and dams.
 Small named regions are restricted by both the category radius and their bounds. Each query has a
-5-second query timeout (4-second connection / 65-second read timeout shared with bus lookups), an 8 MiB memory budget, and returns at most 200 centers and tags. This is a bounded sample,
+5-second query timeout (4-second HTTP timeout), an 8 MiB memory budget, and returns at most 200 centers and tags. This is a bounded sample,
 not an exhaustive nearest-neighbor database. `query.wikidata.org` supplies up to 24 notable instances of
 reviewed class families (P31/P279*), ordered by Wikipedia sitelinks (at least 20). Both use the project's descriptive User-Agent,
 one concurrent request, at most one request per 10 seconds and 100/day/host, no automatic retries or prefetch.
