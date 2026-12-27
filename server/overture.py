@@ -509,7 +509,9 @@ def bundle_complete(collections):
 def keep_local_bundle(release, cache_dir, fetcher, kind="background"):
     """A release other than the shipped one: its whole STAC index kept in cache_dir's cdn folder (not under the
     cache's cap), so a later start can take it while Overture's STAC host does not answer (overturepick.fallback)
-    and its cells need no STAC request. Returns the release's schema (its catalogue's), or None when not kept."""
+    and its cells need no STAC request. Taken from this build's own bundle of that release when it ships one (the
+    build carries the newer releases' too: ~850 requests over a first visit's loading otherwise).
+    Returns the release's schema (its catalogue's), or None when not kept."""
     cat = json.loads(fetcher.get(f"{STAC_ROOT}/{release}/catalog.json", kind=kind).body)
     if not isinstance(cat, dict) or cat.get("release:version") != release:
         return None
@@ -518,9 +520,12 @@ def keep_local_bundle(release, cache_dir, fetcher, kind="background"):
         return None
     path = overturepick.local_bundle_path(cache_dir, release)
     if not bundle_complete(overturepick.read_bundle(path, release)):
-        index = StacIndex(release, os.path.join(cache_dir, "mapdata", "raw"), fetcher)
-        index._bundled = {}         # (from Overture's own index, never a bundle)
-        write_bundle(path, release, bundle_rows(index, kind))
+        rows = overturepick.read_bundle(BUNDLED.format(release=release), release)
+        if not bundle_complete(rows):
+            index = StacIndex(release, os.path.join(cache_dir, "mapdata", "raw"), fetcher)
+            index._bundled = {}     # (from Overture's own index, never a part of a bundle)
+            rows = bundle_rows(index, kind)
+        write_bundle(path, release, rows)
     return schema
 
 
