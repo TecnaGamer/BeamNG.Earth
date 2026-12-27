@@ -33,6 +33,7 @@ import capture  # noqa: E402
 import cdae  # noqa: E402
 import checks  # noqa: E402
 import drive  # noqa: E402
+import faults  # noqa: E402
 import geotiles  # noqa: E402
 import heightmap  # noqa: E402
 import pack  # noqa: E402
@@ -709,6 +710,104 @@ class DriveTest(Base):
         p = np.array([[x, y, z] for a, b in spans for x, y in ((a, -5), (b, -5), (b, 5), (a, 5))], float)
         t = np.array([[4 * k + i for i in tri] for k in range(len(spans)) for tri in ((0, 1, 2), (0, 2, 3))])
         return cdae.encode(p, t, material="asphalt"), (0, 10, Z)
+
+    def versus(self, a, b, **kw):
+        """The road faults of two worlds (drive()'s arguments) against each other."""
+        caps = []
+        for world in (a, b):
+            name = f"cap{len(os.listdir(self.tmp))}"
+            self.drive(**world)
+            caps.append(scene.Capture(os.path.join(self.tmp, name)))
+        self.both = [c.path for c in caps]
+        return faults.compare(*caps, **kw)
+
+    def said(self, d):
+        """{state: {kind: severity}} of what is not the same."""
+        return {s: {p["check"]: p["severity"] for p in ps} for s, ps in d["faults"].items() if ps and s != "same"}
+
+    KERB = (box(0.5, 1.0), (20.0, 8.25, Z))
+
+    def test_compare_drives_the_same(self):
+        d = self.versus({"parts": {"barrier": self.KERB}}, {"parts": {"barrier": self.KERB}})
+        self.assertEqual(self.said(d), {})
+        self.assertGreater(d["counts"]["same"]["error"], 0)
+        self.assertFalse(faults.failed(d))
+        # the same road told the other way round, and in other pieces
+        turned = {"parts": {"barrier": self.KERB}, "edges": ("cb", "ba")}
+        self.assertEqual(self.said(self.versus({"parts": {"barrier": self.KERB}}, turned)), {})
+        self.assertEqual(self.said(self.versus({}, {})), {})
+
+    def test_compare_a_new_fault_beside_an_old_one(self):
+        """`drive` makes one place of what is near together: a bank by an old kerb must not go for the kerb."""
+        old = {"barrier": self.KERB}
+        for new, state, what in (((box(0.5, 2.4), (26.0, 8.25, Z)), "worse", "blocked"),        # higher, on the same lane
+                                 ((box(0.5, 1.0), (32.0, 8.25, Z)), "new", "blocked"),          # as high, further on
+                                 ((box(0.5, 1.0), (20.0, 11.75, Z)), "new", "blocked")):        # as high, on the other lane
+            d = self.versus({"parts": old}, {"parts": {**old, "barrier2": new}})
+            self.assertEqual(self.said(d).get(state, {}).get(what), "error", (new[1], self.said(d)))
+            self.assertNotIn("fixed", self.said(d))
+            self.assertTrue(faults.failed(d))
+            back = self.versus({"parts": {**old, "barrier2": new}}, {"parts": old})
+            self.assertEqual(self.said(back).get({"new": "fixed", "worse": "better"}[state], {}).get(what), "error")
+            self.assertFalse(faults.failed(back))
+        # something else in the way, lower than what was there: new too
+        d = self.versus({"parts": {"barrier": (box(0.5, 2.4), (20.0, 8.25, Z))}},
+                        {"parts": {"barrier": (box(0.5, 2.4), (20.0, 8.25, Z)), "bld": (box(0.5, 1.0), (24.0, 8.25, Z))}})
+        self.assertEqual(self.said(d)["new"]["blocked"], "error")
+        # and another kind: a hole by the kerb
+        holes = self.grid(lambda x, y: (np.abs(x - 27) < 2) & (np.abs(y - 8) < 5))
+        d = self.versus({"parts": old}, {"parts": old, "holes": holes})
+        self.assertEqual(self.said(d)["new"]["hole"], "error")
+        self.assertIn("blocked 1", d["faults"]["new"][0]["a_has"])
+
+    def test_compare_sizes(self):
+        def hole(length):
+            return {"holes": self.grid(lambda x, y: (x > 10) & (x < 10 + length) & (np.abs(y - 10) < 6))}
+        worse = self.versus(hole(5), hole(20))
+        p = worse["faults"]["worse"][0]
+        self.assertEqual((p["check"], p["severity"]), ("hole", "error"))
+        self.assertTrue(p["missing_m_a"] < 8 < 18 < p["missing_m_b"] < 23, p)
+        self.assertEqual(self.said(self.versus(hole(20), hole(5))), {"better": {"hole": "error"}})
+        self.assertEqual(self.said(self.versus(hole(20), hole(20.9))), {})
+        self.assertEqual(self.said(self.versus(hole(20), {})), {"fixed": {"hole": "error"}})
+
+        def roof(z):                                    # (the lower it is the worse)
+            return {"parts": {"deck": self.plates(((10, 20),), z)}, "vehicles": ("truck",)}
+        self.assertEqual(self.said(self.versus(roof(3.6), roof(3.0), vehicles=("truck",)))["worse"]["low"], "warning")
+        self.assertEqual(self.said(self.versus(roof(3.0), roof(3.6), vehicles=("truck",)))["better"]["low"], "warning")
+
+    def test_compare_says_what_was_not_driven(self):
+        """A fault where the other capture did not drive is neither new nor fixed."""
+        far = {"parts": {"barrier": self.KERB}, "tiles": 0}
+        cut = self.grid(lambda x, y: (x > 40) & (x < 50))
+        d = self.versus({"tiles": -1, "more": lambda w: w.road(geotiles.key(*(np.array(geotiles.tile_of(LAT, LON)) + (-1, 0))), {}, "roads_skin")}, far)
+        self.assertEqual(self.said(d), {"only_b": {"blocked": "error"}})
+        self.assertIn("not judged there", d["faults"]["only_b"][0]["why"])
+        self.assertFalse(d["counts"]["new"]["error"])
+        # under a floor that is missing there nothing is fixed; and that it is missing is new
+        wall = {"barrier": (box(0.5, 1.0), (45.0, 8.25, Z))}
+        d = self.versus({"parts": wall}, {"parts": wall, "holes": self.grid(lambda x, y: (x > 30) & (x < 58))})
+        self.assertEqual(self.said(d)["new"]["hole"], "error")
+        self.assertNotIn("fixed", self.said(d))
+        # a road that was not there: its faults are new
+        d = self.versus({"edges": ("ab",), "holes": cut}, {"holes": cut})
+        self.assertEqual(self.said(d), {"new": {"hole": "error"}})
+        self.assertIn("no road", d["faults"]["new"][0]["why"])
+
+    def test_compare_drives_command(self):
+        self.versus({}, {"parts": {"barrier": self.KERB}})
+        a, b = self.both
+        for args, code in (((a, b), 0), ((a, b, "--drive"), 1), ((b, a, "--drive"), 0), ((a, b, "--drive", "--near", f"{LAT},{LON},10"), 0),
+                           ((a, b, "--drive", "--vehicle", "car"), 1)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(worldlab_main().main(["compare", *args]), code, args)
+            self.assertEqual("road faults" in out.getvalue(), "--drive" in args)
+            with contextlib.redirect_stdout(out := io.StringIO()):
+                worldlab_main().main(["compare", *args, "--json"])
+            self.assertEqual("drive" in json.loads(out.getvalue()), "--drive" in args)
+        with self.assertRaises(SystemExit):
+            worldlab_main().main(["compare", a, b, "--vehicle", "car"])
 
     def test_a_floor_that_goes_on_higher_up(self):
         """No floor for 50 m and a plate over the gap, from its edge on: the ledge and the fall at its end are both told."""

@@ -481,7 +481,8 @@ class Run:
 
     def __init__(self, sc, graph, v, near=None):
         self.sc, self.v, self.events = sc, v, []
-        self.lanes, self.not_sent = lanes(sc, graph, v)
+        self.every, self.not_sent = lanes(sc, graph, v)     # (those too that are not judged)
+        self.lanes = self.every
         self.length = dict(ZERO)
         for ln in self.lanes:
             ln["ok"] = ln["ok"] & (np.hypot(ln["x"] - near[0], ln["y"] - near[1]) <= near[2] if near else True)
@@ -739,7 +740,7 @@ def _places(events):
                         key=lambda e: (e["drivability"] < MAJOR, worst(e), e["x"], e["y"])):
             p = near(e)
             if p is None:
-                p = {**e, "vehicles": set(), "samples": set(), "also": []}
+                p = {**e, "vehicles": set(), "samples": set(), "also": {}}
                 out.setdefault(kind, []).append(p)
                 taken[int(e["x"] // APART_M), int(e["y"] // APART_M)].append(p)
             if p["kind"] == kind:
@@ -747,8 +748,8 @@ def _places(events):
                 p["samples"].add((e["vehicle"], id(e["lane"]), e["i"]))
                 if (e.get("on"), e["road"]) == (p.get("on"), p["road"]):
                     p["least"] = min(p.get("least", e["value"]), e["value"])
-            elif kind not in p["also"]:
-                p["also"].append(kind)
+            else:                                       # (the worst value of each other kind)
+                p["also"][kind] = (min if kind == "low" else max)(p["also"].get(kind, e["value"]), e["value"])
     return out
 
 
@@ -771,8 +772,8 @@ def _camera(sc, p):
             f"{min(max(math.degrees(math.atan2(z + 0.5 - eye, max(d, 5.0))), -20), 10):.0f}")
 
 
-def run(cap, t=None, vehicles=("car", "truck"), near=None):
-    """{"vehicles": {name: what it drove}, "findings": [as checks.finding]}. near: (lat, lon, metres) to stay within."""
+def drives(cap, t=None, vehicles=("car", "truck"), near=None):
+    """(the scene, [the Run of each vehicle], {vehicle: what it drove}, notes). near: (lat, lon, metres) to stay within."""
     sc = scenemod.Scene(cap, t)
     if sc.origin is None:
         raise SystemExit(f"no world yet at {sc.t:.1f} s of the capture: no anchor was committed")
@@ -786,20 +787,29 @@ def run(cap, t=None, vehicles=("car", "truck"), near=None):
         raise SystemExit("no terrain block to drive on")
     if near:
         near = (*sc.world_of(near[0], near[1]), near[2])
-    out, events, notes = {}, collections.defaultdict(list), []
+    out, runs, notes = {}, [], []
     for name in vehicles:
         r = Run(sc, graph, VEHICLES[name], near)
         out[name] = {k: round(d, 2) for k, d in r.length.items()}
         out[name]["not_sent_km"] = round(r.not_sent / 1000, 2)
-        for e in r.events:
-            events[e["kind"]].append(e)
+        r.solid = None                      # (large, and done with)
+        runs.append(r)
     if not sc.block.graded:
         notes.append("the terrain block is the first one, not yet shaped for the roads: steps and grades are the raw ground's")
     if not cap.meta.get("settled") or checks._still_loading(cap, sc) is not None:
         notes.append("the world had not finished loading: a missing floor or deck may only have been on its way")
     if not judged(out):
         notes.append("NOTHING WAS JUDGED: no lane of the AI's roads here is on the terrain block, has its road tile and takes this vehicle")
-    found = []
+    return sc, runs, out, notes
+
+
+def run(cap, t=None, vehicles=("car", "truck"), near=None):
+    """{"vehicles": {name: what it drove}, "findings": [as checks.finding]}."""
+    sc, runs, out, notes = drives(cap, t, vehicles, near)
+    events, found = collections.defaultdict(list), []
+    for r in runs:
+        for e in r.events:
+            events[e["kind"]].append(e)
     for kind, places in _places(events).items():
         ex = []
         for p in places:
