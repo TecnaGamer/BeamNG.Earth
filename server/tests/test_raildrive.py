@@ -393,6 +393,87 @@ class RailDriveTest(Rides):
         self.assertEqual(data["railRoutes"]["pos"], [0.0, 0.0])
         self.assertEqual(len(data["railRoutes"]["pieces"]), len(t.routes["pieces"]))
 
+    def test_every_tracks_middle_is_told_and_a_train_put_there_stands_on_its_rails(self):
+        """("tracks", and the mod's railplace.lua on them: a wheelset at each axle of what it places)"""
+        plain = Track([[(-50.0, 100.0), (300.0, 100.0)]])
+        self.assertEqual((plain.gates, len(plain.routes["tracks"])), ({}, 1))
+        a = np.linspace(0, 0.5, 60)
+        lines = [[(-50.0, 100.0), (300.0, 100.0)], curve(60.0, 100.0, 300.0, 120.0), [(-50.0, 60.0), (300.0, 60.0)],
+                 np.c_[-20 + 500 * np.sin(a), 150 + 500 * (1 - np.cos(a))], [(30.0, 0.0), (30.0, 250.0)]]
+        t = Track(lines, [SG, SG, "narrow_gauge", SG, "secondary"], ground=lambda xy: 10 + 0.02 * np.asarray(xy)[:, 0])
+        gauges = {tr["g"] for tr in t.routes["tracks"]}
+        self.assertEqual(len(gauges), 2)
+        for tr in t.routes["tracks"]:
+            p = np.reshape(tr["l"], (-1, 3)) + np.r_[t.origin, 0]
+            # (a branch's line goes on along the track it leaves; features' coordinates are 0.3 % off the frame's)
+            near = np.min([wheelset.distance(p[:, :2], railways._resample(np.asarray(x, float), 1.0)) for x in lines[:4]], axis=0)
+            self.assertLess(float(near.max()), 0.8)
+        try:
+            import lupa.luajit21 as lupa
+        except ImportError:
+            self.skipTest("lupa not installed")
+        lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+        ext = os.path.join(os.path.dirname(HERE), "..", "mod", "beamng_earth", "lua", "ge", "extensions", "?.lua")
+        lua.globals().package.path = ext.replace(os.sep, "/")
+        place = lua.eval("(require('beamngEarth/railplace'))")
+
+        def table(x):
+            if isinstance(x, dict):
+                return lua.table_from({k: table(v) for k, v in x.items()})
+            return lua.table_from([table(v) for v in x]) if isinstance(x, (list, tuple)) else x
+        place.add("t", lua.table_from({}), table(dict(t.routes, pos=t.origin.tolist())))
+        world = lua.eval("function(t) local p = t.railPos return function(x, y, z) return x + p[1], y + p[2], z end, t end")
+        axles = [6.0, 3.5, -3.5, -6.0]
+        car = {"id": 1, "body": [-9.0, 9.0], "mid": 0.0, "low": -0.9, "pos": [0, 0, 0], "f": [1, 0, 0], "r": [0, -1, 0],
+               "u": [0, 0, 1], "wheels": [[s, 0.02 + w] for s in axles for w in (-0.75, 0.75)]}
+        ways = set()
+        now = [120.0, 90.0, 13.0]
+        for _ in range(4):
+            got = place.press(table([car]), table([]), table(now), table([1.0, 0.1, 0.0]), table([]), world)
+            c = got.cars[1]
+            pos, f, r, u = (np.array([c[k][i] for i in (1, 2, 3)]) for k in ("pos", "f", "r", "u"))
+            at = pos + f * np.array(axles)[:, None] + r * 0.02 - u * 0.9
+            way = np.tile(f[:2] / np.hypot(*f[:2]), (4, 1))
+            o = wheelset.run(Solids(t.P, t.base[1], t.ground), at[:, :2], way, at[:, 2] - 0.03, np.zeros(4), got.gauge)
+            self.assertTrue(o["seated"].all(), at)
+            self.assertFalse((o["left"] | o["right"] | o["hit"]).any(), at)
+            self.assertLess(float(np.abs(o["p"][0] - at[:, :2]).max()), 0.045)
+            self.assertLess(float(np.abs(o["z"][0] - at[:, 2] + 0.03).max()), 0.02)
+            ways.add(round(float(at[:, 1].mean())))
+            now = pos.tolist()
+        self.assertGreater(len(ways), 2, "again: another track")
+
+    def test_a_switch_in_a_curve_is_told_where_it_is(self):
+        '''(the middle between a long zone's ends lies beside both tracks: a train was put in the switch)'''
+        for r, turnout in ((300.0, 1200.0), (400.0, 1200.0), (300.0, 760.0)):
+            def bend(rr, r=r):
+                s = np.arange(0.0, 200.0, 2.0)
+                return [(20 + rr * np.sin(v / rr), 60 + rr * (1 - np.cos(v / rr))) for v in s]
+            t = Track([bend(r), bend(1 / (1 / r + 1 / turnout))])
+            (j,) = t.routes["junctions"]
+            for g in t.routes["tracks"]:
+                p = np.reshape(g["l"], (-1, 3))[:, :2]
+                a, u = p[:-1], np.diff(p, axis=0)
+                k = np.clip(((j["c"][:2] - a) * u).sum(1) / (u * u).sum(1), 0, 1)
+                d = np.hypot(*(a + u * k[:, None] - j["c"][:2]).T).min()
+                self.assertLess(d, 1.2, (r, turnout))
+                self.assertGreater(j["r"], 15)
+
+    def test_the_stretches_in_a_street_are_told(self):
+        '''(no space for flanges there: railplace.lua puts no train on them; a road across the track is told in "xc")'''
+        def road(deg):
+            a = np.radians(deg)
+            return [(118 - 150 * np.cos(a), 100 - 150 * np.sin(a)), (118 + 150 * np.cos(a), 100 + 150 * np.sin(a))]
+        for deg, street in ((90, False), (30, False), (15, True)):
+            t = Track([[(-50.0, 100.0), (300.0, 100.0)], road(deg)], [SG, "secondary"])
+            self.assertEqual((bool(t.routes["street"]), bool(t.routes["xc"])), (street, not street), deg)
+        t = Track([[(-50.0, 100.0), (300.0, 100.0)], [(60.0, 100.0), (160.0, 100.0)]], [SG, "secondary"])
+        x = np.arange(60.0, 160.0)
+        told = np.array(t.routes["street"]) + [*t.origin, 0, 0]
+        self.assertTrue((np.abs(x[:, None] - told[:, 0]) < told[:, 3]).any(1).all(), told)
+        for j in Track([[(-50.0, 100.0), (300.0, 100.0)], curve(60.0, 100.0, 300.0, 120.0)]).routes["junctions"]:
+            self.assertLessEqual({"c", "r"}, set(j))
+
     def test_off_is_the_track_without_any_of_it(self):
         f = [features([[(-50.0, 100.0), (300.0, 100.0)], curve(60.0, 100.0, 300.0, 120.0), [(30.0, 0.0), (30.0, 250.0)]],
                       ["standard_gauge", "standard_gauge", "secondary"], subtypes=["rail", "rail", "road"])]

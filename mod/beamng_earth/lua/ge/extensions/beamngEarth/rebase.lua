@@ -211,17 +211,22 @@ function M.couplings()
   return out
 end
 
--- The vehicle Lua that attaches coupling c again if its vehicle has nothing attached. Pure.
+-- The vehicle Lua that attaches coupling c again if its vehicle has nothing attached; c.both: if nothing is attached at
+-- this very node, as far as the vehicle can tell (a wagon in a train is attached at its other end). Pure.
 function M.recoupleCommand(c)
   return string.format([[
 local N, TID, TN = %d, %d, %d
 local att = (beamstate.isCouplerAttached and beamstate.isCouplerAttached())
   or (extensions.couplings and extensions.couplings.isCouplerAttached and extensions.couplings.isCouplerAttached())
+if %s then
+  local at = beamstate.attachedCouplers
+  att = type(at) == 'table' and at[N] ~= nil
+end
 local nd = v and v.data and v.data.nodes and v.data.nodes[N]
 if not att and nd then
   obj:attachExternalCoupler(N, TID, TN, nd.couplerStrength or 10000000, math.max(nd.couplerRadius or 0.5, 0.5),
     nd.couplerLockRadius or 0.025, nd.couplerLatchSpeed or 0.3, 0)
-end]], c.node, c.trailer, c.trailerNode)
+end]], c.node, c.trailer, c.trailerNode, tostring(c.both == true))
 end
 
 -- A re-hitch plan for these couplings starting at time now (s), or nil when there are none.

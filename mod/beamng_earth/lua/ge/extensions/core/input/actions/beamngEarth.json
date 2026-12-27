@@ -110,5 +110,13 @@
 "onDown": "if beamngEarth_core then beamngEarth_core.throwRailSwitch() end",
 "title": "beamngEarth.controls.railSwitch.title",
 "desc": "beamngEarth.controls.railSwitch.desc"
+},
+"beamngEarth_railPlace": {
+"cat": "gameplay",
+"order": 102,
+"ctx": "tlua",
+"onDown": "if beamngEarth_core then beamngEarth_core.putOnRails() end",
+"title": "beamngEarth.controls.railPlace.title",
+"desc": "beamngEarth.controls.railPlace.desc"
 }
 }

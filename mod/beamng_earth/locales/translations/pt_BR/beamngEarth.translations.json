@@ -33,6 +33,8 @@
   "beamngEarth.controls.airTrafficSounds.desc": "Liga ou desliga os sons dos aviões próximos (Ctrl+Alt+S).",
   "beamngEarth.controls.airTrafficFollow.title": "Tráfego aéreo ao vivo: seguir ou entrar em um avião",
   "beamngEarth.controls.airTrafficFollow.desc": "Pressione uma vez para seguir o avião mais próximo do centro da tela. Pressione de novo para entrar e olhar com o mouse. Na terceira vez, a câmera volta (Ctrl+Alt+F).",
+  "beamngEarth.controls.railPlace.title": "BeamNG.Earth: colocar o trem nos trilhos",
+  "beamngEarth.controls.railPlace.desc": "Com “Trilhos ferroviários sólidos” ativado: coloca o seu trem e os vagões engatados na via livre mais próxima; ao pressionar de novo, na seguinte. Também no menu radial. Sem tecla atribuída por padrão.",
   "beamngEarth.controls.railSwitch.title": "BeamNG.Earth: mudar o próximo desvio ferroviário",
   "beamngEarth.controls.railSwitch.desc": "Nos trilhos (com “Trilhos ferroviários sólidos” ativado): o próximo desvio à frente do seu trem leva para o outro lado. Sem tecla atribuída por padrão."
 }

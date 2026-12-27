@@ -45,6 +45,8 @@ const LIFT: f64 = 0.21;
 const LIFT_STREET: f64 = 0.03;
 const STREET_SIN: f64 = 0.35;
 const CROSS_MAX: f64 = 45.;
+/// m of track past a street on which its rails are still too low over the ground for a flange (they rise by RAMP)
+const STREET_CLEAR: f64 = 12.;
 /// points of a track along a street (2 m apart) that lie on one straight line
 const STREET_N: usize = 6;
 /// the track's ramp to a crossing, and the longest it may be before it gets steeper
@@ -1148,18 +1150,22 @@ fn route(parts: &Parts, n: usize, a: f64) -> Vec<V> {
     back.reverse();
     back.pop();
     back.extend(trail(parts, Way { n, a: at, dir: 1. }, ROUTE_M + (a - at)));
+    thin(&back, 0.12, 0.4)
+}
+/// The points of a line that keep it within `off` m aside and `up` m of height.
+fn thin(line: &[V], off: f64, up: f64) -> Vec<V> {
     let mut keep = vec![0];
     let mut from = 0;
-    while from + 1 < back.len() {
+    while from + 1 < line.len() {
         let mut to = from + 1;
-        while to + 1 < back.len() {
-            let (a, b) = (back[from], back[to + 1]);
+        while to + 1 < line.len() {
+            let (a, b) = (line[from], line[to + 1]);
             let d = xy(b) - xy(a);
             let l = d.norm().max(1e-9);
             let fits = (from + 1..=to).all(|k| {
-                let q = xy(back[k]) - xy(a);
+                let q = xy(line[k]) - xy(a);
                 let t = q.dot(d) / (l * l);
-                (q.dot(d.left()) / l).abs() <= 0.12 && (mix(a[2], b[2], t) - back[k][2]).abs() <= 0.4
+                (q.dot(d.left()) / l).abs() <= off && (mix(a[2], b[2], t) - line[k][2]).abs() <= up
             });
             if !fits {
                 break;
@@ -1169,10 +1175,13 @@ fn route(parts: &Parts, n: usize, a: f64) -> Vec<V> {
         keep.push(to);
         from = to;
     }
-    keep.into_iter().map(|k| back[k]).collect()
+    keep.into_iter().map(|k| line[k]).collect()
 }
 fn flat(line: &[V], origin: Point) -> Vec<f64> {
-    let r = |v: f64| crate::roadnet::pyfloat::py_round(v, 2);
+    flat_to(line, origin, 2)
+}
+fn flat_to(line: &[V], origin: Point, digits: usize) -> Vec<f64> {
+    let r = |v: f64| crate::roadnet::pyfloat::py_round(v, digits);
     line.iter().flat_map(|v| [r(v[0] - origin.0), r(v[1] - origin.1), r(v[2] + HEAD)]).collect()
 }
 
@@ -1248,7 +1257,8 @@ impl Plan {
     }
     /// The rails, drawn and solid, and the crossings' panels into the tile's mesh; what the mod sets while it runs:
     /// {"pieces": [[[junction, side], ...], ...], "junctions": [{a, b, set, c, r}], "x": [routes],
-    /// "xc": [[x, y, z, r] of each one's crossings]}, points in the tile.
+    /// "xc": [[x, y, z, r] of each one's crossings], "street": [[x, y, z, r] where a track lies in a road], "tracks": [{g: gauge, l: the middle, the rails' tops}]}, points in
+    /// the tile.
     pub fn finish<'p>(mut self, tile: &Tile<'p>, bounds: Bounds) -> PyResult<Bound<'p, PyDict>> {
         let py = tile.rw.py();
         let clip = tile.clip;
@@ -1302,7 +1312,10 @@ impl Plan {
                     hi = Point(hi.0.max(p.0), hi.1.max(p.1));
                     z += h / zone.len() as f64;
                 }
-                let c = (lo + hi) / 2.;
+                // (on a track: in a curve the middle between a long zone's ends lies beside both)
+                let mid = (lo + hi) / 2.;
+                let near = |m: &(f64, usize, usize, usize)| (place(m).0 - mid).norm();
+                let c = zone.iter().min_by(|a, b| near(a).total_cmp(&near(b))).map_or(mid, |m| place(m).0);
                 let r = zone.iter().map(|m| (place(m).0 - c).norm()).fold(0., f64::max);
                 let j = junctions.len();
                 for &(_, l, r, k) in zone {
@@ -1373,6 +1386,8 @@ impl Plan {
             used.extend(key.iter().map(|k| k.0));
             told.append(key.iter().map(|&(j, side)| vec![j, side]).collect::<Vec<_>>())?;
         }
+        // (every track's middle and gauge, close enough to set a train's wheels on it: the mod's railplace.lua)
+        let tracks = PyList::empty(py);
         for line in &self.lines {
             let inside: Vec<bool> = line.p.iter().map(|p| !contains(clip, *p)).collect();
             let w: usize = tile.worn.call_method1("get", (&self.parts[line.n].as_ref().unwrap().rank.1, 0))?.extract()?;
@@ -1380,6 +1395,13 @@ impl Plan {
             for (i, j) in runs(&inside) {
                 for side in [1., -1.] {
                     drawn(&mut mesh, line, side, i, j, steel);
+                }
+                let middle: Vec<V> = (i..=j).map(|k| at(line.p[k], line.z[k])).collect();
+                if middle.len() > 1 {
+                    let d = PyDict::new(py);
+                    d.set_item("g", crate::roadnet::pyfloat::py_round(line.gauge, 3))?;
+                    d.set_item("l", flat_to(&thin(&middle, 0.005, 0.01), origin, 3))?;
+                    tracks.append(d)?;
                 }
             }
         }
@@ -1393,9 +1415,10 @@ impl Plan {
                     d.set_item(name, flat(&route(&self.parts, n, a), origin))?;
                 }
                 d.set_item("set", q.set)?;
-                d.set_item("c", flat(&[at(q.c, q.z)], origin))?;
-                d.set_item("r", crate::roadnet::pyfloat::py_round(q.r, 1))?;
             }
+            // (where it is also for one over the mod's list: no train is put in it)
+            d.set_item("c", flat(&[at(q.c, q.z)], origin))?;
+            d.set_item("r", crate::roadnet::pyfloat::py_round(q.r, 1))?;
             list.append(d)?;
         }
         drop(mesh);
@@ -1419,11 +1442,26 @@ impl Plan {
             c.push(((to - from) / 2. + wide.fold(2., f64::max)).ceil());
             xc.append(c)?;
         }
+        // (where a track lies in a street, its rails almost at the ground: no space for flanges, no train is put there)
+        let street = PyList::empty(py);
+        for line in &self.lines {
+            let part = self.parts[line.n].as_ref().unwrap();
+            for c in part.cross.iter().filter(|c| c.road.is_none()) {
+                let mid = part.at((c.a + c.b) / 2.);
+                if [part.at(c.a), mid, part.at(c.b)].iter().any(|v| contains(clip, xy(*v))) {
+                    let mut p = flat(&[mid], origin);
+                    p.push(((c.b - c.a) / 2. + STREET_CLEAR).ceil());
+                    street.append(p)?;
+                }
+            }
+        }
         let out = PyDict::new(py);
         out.set_item("pieces", told)?;
+        out.set_item("street", street)?;
         out.set_item("junctions", list)?;
         out.set_item("x", x)?;
         out.set_item("xc", xc)?;
+        out.set_item("tracks", tracks)?;
         if shut > 0 {
             out.set_item("shut", shut)?;
         }

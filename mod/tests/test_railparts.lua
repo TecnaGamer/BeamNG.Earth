@@ -320,4 +320,17 @@ do
   T.check(seen.B and seen.C and seen.M, 'all three ways: ' .. (seen.B and 'B' or '') .. (seen.C and 'C' or '') .. (seen.M and 'M' or ''))
 end
 
+-- a junction over the server's limit (told without routes) beside a listed one: the tile sent again leaves the points as set
+do
+  local P = require('beamngEarth/railparts')
+  local routes = { pieces = {}, x = {}, junctions = {
+    { a = { 0, 0, 10, 30, 0, 10 }, b = { 0, 0, 10, 30, 2, 10 }, set = 1, c = { 15, 0.5, 10 }, r = 10 }, { c = { 15.4, 0.6, 10 }, r = 10 } } }
+  P.clear()
+  P.add('limit', {}, routes)
+  P.drop('limit')
+  P.add('limit', {}, routes)
+  local e = P._tiles().limit
+  T.check(e.state[1] == 1, 'sent again: the points stay as set')
+  P.clear()
+end
 T.done('railparts')

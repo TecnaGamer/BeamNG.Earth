@@ -26,6 +26,7 @@ local speedtraps = require('beamngEarth/speedtraps')
 local railparts = require('beamngEarth/railparts')      -- the railway pieces solid only some of the time
 
 local M = {}
+M.railplace = require('beamngEarth/railplace')          -- a train set on the rails (a key)
 
 -- Bounded streamed parts, matching server/cliffscene.py. Faces are content;
 -- contact strips follow the anchor's terrain skin through swaps and rebases.
@@ -664,6 +665,7 @@ local function dropTile(key)
   if t.wells then require('beamngEarth/pumpjacks').dropKey(key) end
   if t.turbines then require('beamngEarth/windturbines').dropKey(key) end
   railparts.drop(key)
+  M.railplace.drop(key)
   sea.release(t.waterguard)
   tiles[key] = nil
 end
@@ -1279,6 +1281,109 @@ function M.throwRailSwitch()
   return way
 end
 
+-- (a key, the radial menu) The player's vehicle and what is coupled to it (couplings: rebase.couplings) set on the nearest
+-- free track, again: on the next one (railplace.lua). Returns 'placed', the gauge and the couplings to attach again; else
+-- 'walking' / 'none' / 'loading' (a nearer track is not solid yet).
+M.LOST_M = 30           -- m between the two halves of a coupling: a wagon lost on the way, not one that came off here
+function M.putOnRails(couplings, geodesy)
+  local lead = be:getPlayerVehicle(0)
+  if not lead or require('beamngEarth/collisionfoci').isWalker(lead) then return 'walking' end
+  local mp = rawget(_G, 'MPVehicleGE')
+  local function own(id)
+    if type(mp) ~= 'table' or type(mp.isOwn) ~= 'function' then return true end
+    local ok, v = pcall(mp.isOwn, id)
+    return ok and v == true
+  end
+  if not own(lead:getID()) then return 'walking' end
+  -- the train: what hangs on the player's vehicle, and on that
+  local cars, vehs, index, i = {}, {}, {}, 1
+  local function take(veh)
+    if index[veh:getID()] then return end
+    cars[#cars + 1], vehs[#vehs + 1] = M.railplace.describe(veh), veh
+    index[veh:getID()] = #cars
+  end
+  -- m between a coupling's two halves (the game keeps one that broke in its list)
+  local gaps = {}
+  local function gapOf(c)
+    if gaps[c] == nil then
+      local ok, d = pcall(function()
+        local a, b = scenetree.findObjectById(c.veh), scenetree.findObjectById(c.trailer)
+        return (a:getPosition() + a:getNodePosition(c.node) - b:getPosition() - b:getNodePosition(c.trailerNode)):length()
+      end)
+      gaps[c] = ok and d or false
+    end
+    return gaps[c]
+  end
+  take(lead)
+  while cars[i] do
+    for _, c in ipairs(couplings or {}) do
+      local other = c.veh == cars[i].id and c.trailer or c.trailer == cars[i].id and c.veh
+      local veh = other and not index[other] and own(other) and scenetree.findObjectById(other)
+      if veh and (gapOf(c) or math.huge) < M.LOST_M then take(veh) end
+    end
+    i = i + 1
+  end
+  -- the closest couplings first, one way from car to car: what is left over is one that broke before
+  local close, joints, kept, group = {}, {}, {}, {}
+  for k, c in ipairs(couplings or {}) do
+    if index[c.veh] and index[c.trailer] and (gapOf(c) or math.huge) < M.LOST_M then close[#close + 1] = { c = c, k = k } end
+  end
+  table.sort(close, function(p, q)
+    local d, e = math.floor(gapOf(p.c) * 20), math.floor(gapOf(q.c) * 20)
+    if d ~= e then return d < e end
+    return p.k < q.k
+  end)
+  for k = 1, #cars do group[k] = k end
+  for _, e in ipairs(close) do
+    local c = e.c
+    local a, b = index[c.veh], index[c.trailer]
+    local sa, sb = a and M.railplace.along(vehs[a], cars[a], c.node), b and M.railplace.along(vehs[b], cars[b], c.trailerNode)
+    if sa and sb and group[a] ~= group[b] then
+      joints[#joints + 1], kept[#kept + 1] = { a = a, b = b, sa = sa, sb = sb }, c
+      local from, to = group[b], group[a]
+      for k = 1, #cars do if group[k] == from then group[k] = to end end
+    end
+  end
+  -- (rebase.recoupleCommand: a car coupled at both ends is attached at one while the other came off)
+  for _, c in ipairs(kept) do
+    for _, o in ipairs(kept) do c.both = c.both or o ~= c and (o.veh == c.veh or o.trailer == c.veh) end
+  end
+  local others = {}
+  for k = 0, be:getObjectCount() - 1 do
+    local o = be:getObject(k)
+    if o and o:getActive() and not index[o:getID()] and not require('beamngEarth/collisionfoci').isWalker(o) then
+      local d, box = o:getDirectionVector(), o:getSpawnWorldOOBB()
+      local h, c, l = box:getHalfExtents(), box:getCenter(), math.max(math.sqrt(d.x * d.x + d.y * d.y), 1e-3)
+      others[#others + 1] = { id = o:getID(), x = c.x, y = c.y, z = c.z, dx = d.x / l, dy = d.y / l, long = h.y, wide = h.x }
+    end
+  end
+  -- (a tile's rails carry nothing before a collision rebuild has seen them)
+  local got, waiting = M.railplace.press(cars, joints, cars[1].pos, cars[1].f, others, function(t)
+    local apply, tag = railPlace(t)
+    local ready = t.railcol ~= nil
+    for w in pairs(t.colWant or {}) do
+      if w:find('^railcol%d*$') and (not t[w] or ((t.colAt and t.colAt[w]) or math.huge) >= lastReloadAt) then ready = false end
+    end
+    return apply, tag, ready
+  end)
+  if not got then return waiting and 'loading' or 'none' end
+  for _, to in ipairs(got.cars) do
+    local veh = vehs[index[to.car.id]]
+    local xf = geodesy.transformOf(M.railplace.turn(to.car, to), { 0, 0, 0 })
+    local qx, qy, qz, qw = xf:beamngQuat()
+    local x, y, z = to.pos[1], to.pos[2], to.pos[3]
+    local ok, m = pcall(function() return quat(veh:getSpawnWorldOOBB():getMatrix():toQuatF()) end)
+    veh:setClusterPosRelRot(-1, x, y, z, qx, qy, qz, qw)          -- (rebase.lua: the turn is about its position)
+    veh:applyClusterVelocityScaleAdd(-1, 0, 0, 0, 0)
+    -- (a reset puts it back here, not where it was spawned: as rebase.updateResetState)
+    if ok and m then
+      local rx, ry, rz, rw = geodesy.quatMul(m.x, m.y, m.z, m.w, qx, qy, qz, qw)
+      pcall(veh.setOriginalTransform, veh, x, y, z, rx, ry, rz, rw)
+    end
+  end
+  return 'placed', got.gauge, kept
+end
+
 -- A geotile's part as createWalk takes it: its shape, placed (position and rotation).
 function M.geoWalk(t, what)
   local p = t.parts[what]
@@ -1384,6 +1489,7 @@ function M.onGeoTile(msg, currentAnchor, a)
   M.placeGeoTile(t, a)
   tiles[key] = t
   railparts.add(key, t, data.railRoutes)
+  M.railplace.add(key, t, data.railRoutes)
   sinceChange = stopwatch.new()
   -- the tile's baked 3dmr.eu models: their pos is in the tile's own frame, transformed
   -- into the current anchor's world exactly like the content parts (M.geoWalk's xf)
@@ -2075,6 +2181,7 @@ function M.onTile(msg, currentAnchor, a)
     tiles[key].fuel = true
   end
   railparts.add(key, tiles[key], data.railRoutes)
+  M.railplace.add(key, tiles[key], data.railRoutes)
   if type(data.wells) == 'table' and data.wells[1] then    -- oil wells' pump jacks (pumpjacks.lua)
     require('beamngEarth/pumpjacks').onRows(key, data.wells)
     tiles[key].wells = true
@@ -2960,6 +3067,7 @@ end
 
 function M.transform(xf, geodesy)
   railparts.transform(xf)
+  M.railplace.transform(xf)
   local bx, by, bz, bw = xf:beamngQuat()
   local function moveObj(id, q)
     local o = id and scenetree.findObjectById(id)
@@ -4302,6 +4410,7 @@ function M.clear()
   for key in pairs(tiles) do dropTile(key) end
   M._dropRetiring()         -- (everything goes now: no hand-over)
   railparts.clear()
+  M.railplace.clear()
   speedtraps.clear()
   for key, f in pairs(far) do
     if f.geo then M.dropFarGeo(key) end
@@ -4347,6 +4456,7 @@ function M.reset()
   tiles, createQ, deleteQ, walkQ, anchorId, loadedMaterials = {}, {}, {}, {}, nil, false
   M.townBrickLoaded = false
   railparts.clear()
+  M.railplace.clear()
   far, farQ, farSeen = {}, {}, {}
   held, parked, newColliders, swapQuiet = {}, {}, {}, nil     -- (walkQ entries of objects gone with the level)
   collisionDirty, deletesDirty, dirtyAt, extBoxes, farDeletes = false, false, {}, {}, {}

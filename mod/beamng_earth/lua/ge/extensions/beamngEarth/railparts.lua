@@ -62,6 +62,8 @@ function M.add(key, t, routes)
   local old = gone[key]
   gone[key] = nil
   if type(routes) ~= 'table' or type(routes.pieces) ~= 'table' or type(routes.junctions) ~= 'table' then return end
+  -- (plain track, no switch and no crossing: nothing to look at)
+  if #routes.pieces == 0 and #routes.junctions == 0 and #(type(routes.x) == 'table' and routes.x or {}) == 0 then return end
   t.railPos = type(routes.pos) == 'table' and routes.pos or nil
   local e = { t = t, routes = routes, state = {}, open = false, idle = 0, last = {}, fresh = true }
   for j, q in ipairs(routes.junctions) do e.state[j], e.last[j] = q.set or 0, {} end
@@ -70,8 +72,9 @@ function M.add(key, t, routes)
     e.open, e.idle = old.open and type(routes.x) == 'table' and #routes.x > 0, old.idle
     local function pos(rt, q) return q.c[1] + (rt.pos and rt.pos[1] or 0), q.c[2] + (rt.pos and rt.pos[2] or 0), q.c[3] end
     for j, q in ipairs(routes.junctions) do
-      for i, p in ipairs(q.c and old.routes.junctions or {}) do
-        if p.c then
+      -- (those without routes are over the server's limit: nothing is set there)
+      for i, p in ipairs(q.a and q.c and old.routes.junctions or {}) do
+        if p.a and p.c then
           local x, y, z = pos(routes, q)
           local ox, oy, oz = pos(old.routes, p)
           if math.abs(x - ox) < 1 and math.abs(y - oy) < 1 and math.abs(z - oz) < 1 then

@@ -2474,7 +2474,7 @@ _gate_of = _gate_mats.get           # the gate whose triangles have this materia
 def gate_meshes(mesh):
     """({part: (P, T, UV, materials, tri materials)}, set): the small solids of tile_mesh's mesh the mod turns on and off
     (GATES), each with what cars feel there, and the routes that decide it (drive.rs Plan.finish: "pieces", "junctions",
-    "x"). ({}, None) without solid rails."""
+    "x") and every track's middle ("tracks": railplace.lua). ({}, None) without solid rails."""
     if mesh is None or len(mesh) < 6:
         return {}, None
     P, T, UV, mats, M, routes = mesh
@@ -2485,4 +2485,4 @@ def gate_meshes(mesh):
         if what and (M == k).any():
             tris = T[M == k]
             out[what] = (P, tris, UV, [CONCRETE if what == GATE_PANEL else COLLIDER], np.zeros(len(tris), np.int64))
-    return (out, routes) if out else ({}, None)
+    return out, routes if out or routes.get("tracks") else None
