@@ -61,20 +61,26 @@ def segment_lengths(lonlat):
     return fast._ef.geodesic_lengths(ll)
 
 
+def _surface_pair(coords):
+    # Keep Python's iterable unpacking and exact exceptions for overridden methods.
+    lat, lon, _ = coords
+    return lat, lon
+
+
+def _frame_kernel():
+    fast.require(703, "local coordinate frames")
+    if getattr(fast._ef, "GEO_FRAME_ABI", None) != 1:
+        raise fast.NativeMissing(f"Local coordinate frames require interface 1. {fast.REBUILD}")
+    return fast._ef
+
+
 class EnuFrame:
     """Local East-North-Up frame tangent to the ellipsoid at (lat0, lon0, h0)."""
 
     def __init__(self, lat0, lon0, h0=0.0):
         self.lat0, self.lon0, self.h0 = float(lat0), float(lon0), float(h0)
         self.origin = np.array(geodetic_to_ecef(lat0, lon0, h0), np.float64)
-        la, lo = np.radians(lat0), np.radians(lon0)
-        sla, cla, slo, clo = dnp.sin(la), dnp.cos(la), dnp.sin(lo), dnp.cos(lo)
-        # Rows are the E, N, U unit vectors expressed in ECEF.
-        self.rot = np.array([
-            [-slo, clo, 0.0],
-            [-sla * clo, -sla * slo, cla],
-            [cla * clo, cla * slo, sla],
-        ])
+        self.rot = _frame_kernel().geo_frame_rotation(np.radians(lat0), np.radians(lon0), dnp)
 
     def enu_to_ecef(self, e, n, u=0.0):
         r = self.rot
@@ -102,9 +108,7 @@ class EnuFrame:
         Returns (lat, lon, elev, E, N, U): the geodetic position under the plane
         point, its DEM elevation, and the true ENU position of the surface point.
         """
-        lat, lon, _ = self.enu_to_geodetic(e, n, 0.0)
-        elev = elev_fn(lat, lon)
-        return (lat, lon, elev) + self.geodetic_to_enu(lat, lon, elev)
+        return _frame_kernel().geo_surface_enu(self, e, n, elev_fn, _surface_pair)
 
 
 def haversine_m(lat1, lon1, lat2, lon2):
