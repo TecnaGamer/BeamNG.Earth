@@ -90,6 +90,7 @@ class FillTest(Base):
                        "seed_id": "a"}, e, n)
         spec = bld.plan(np.stack([e, n], 1), at)
         self.assertAlmostEqual(spec.floors * spec.floor_h, 13.0, 1)
+
     def test_a_swiss_height_fills_but_replaces_nothing(self):
         lat, lon = 47.499, 8.729
         frame = geodesy.EnuFrame(lat, lon)
