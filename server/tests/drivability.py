@@ -75,6 +75,7 @@ SITES = {       # name: (fixture prefix, what was reported)
     "boston_storrow_massave": ("drive", "Boston: Storrow and Memorial Drives under Mass Ave, 2.74-3.66 m height limits"),
     "harbor_tunnel_lid": ("drive", "Baltimore: the street over the Harbor Tunnel's lid sags toward I-895's cut"),
     **{name: ("interchange", what) for name, (_issue, what) in interchanges.SITES.items()},
+    "pitesti_a1_1496": ("drive", "GitHub #1496, Pitesti: the A1's slip roads run into the side of its viaduct, 1.3 m under it"),
 }
 RADIUS_M = 200.0
 KEEP_M = 600.0          # m of roads round a place the replay plans (interchanges.load keep_m): the planner plans whole
