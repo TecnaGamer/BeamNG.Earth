@@ -772,6 +772,39 @@ fn adjacent_terrain_is_ticketed_only_for_the_active_driver() {
     stop(&mut server);
 }
 
+#[test]
+#[cfg(target_os = "linux")]
+fn installed_ram_limits_the_terrain_workers_and_joins_still_work() {
+    let root = fixture();
+    let cpus = thread::available_parallelism().map_or(1, usize::from);
+    for (gb, workers) in [("64", 3), ("8", 1), ("4", 1)] {
+        let (mut server, port, sid) = configured(&root.0, |cmd| {
+            cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+                .env("BNGE_TOTAL_GB", gb);
+        });
+        let mut player = connect(port);
+        hello(&mut player, &sid);
+        let ready = prepare(&mut player, 1, "", 0., "anchor_ready");
+        assert_eq!(ready["groundZ"], 1500.);
+        // A thread gets its name only once it runs.
+        let started = || {
+            fs::read_dir(format!("/proc/{}/task", server.0.id()))
+                .unwrap()
+                .filter(|task| {
+                    let name = task.as_ref().unwrap().path().join("comm");
+                    fs::read_to_string(name).is_ok_and(|n| n.starts_with("bnge-first-"))
+                })
+                .count()
+        };
+        let start = Instant::now();
+        while started() < workers.min(cpus) && start.elapsed() < TIMEOUT {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(started(), workers.min(cpus), "{gb} GB");
+        stop(&mut server);
+    }
+}
+
 fn gravity_cache(root: &Path) {
     use std::io::{Seek, SeekFrom};
     // Four full-size sparse arrays with a deterministic degree-36 prefix.

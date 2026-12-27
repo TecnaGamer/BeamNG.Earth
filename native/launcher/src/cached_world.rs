@@ -220,6 +220,25 @@ fn roads(
     Ok(Some((release, store)))
 }
 
+/// Decoded elevation for one terrain job. At most latitudes a 2048 m block
+/// touches 25 to 42 tiles of 1 MiB. A job without room for its tiles fails,
+/// where the Python server just reads them again.
+const JOB_MIB: usize = 48;
+
+/// With little memory use fewer workers, not shares too small for a block.
+fn fit_workers(workers: usize, tiles: usize) -> usize {
+    (1..=workers)
+        .rev()
+        .find(|&n| tiles / (n + n.min(2)) >= JOB_MIB)
+        .unwrap_or(1)
+}
+
+/// Every job gets room for a block, even if a very small budget or the snow's
+/// relief tiles leave less. The jobs together can then exceed the budget.
+fn job_mib(share: usize) -> usize {
+    share.clamp(JOB_MIB, 512)
+}
+
 pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     let surface = text(plan, "--surface")? == "on" && env::var_os("BNGE_PINNED_DEM").is_some();
     let slopes = surface && env::var("BNGE_SLOPE_ONLY").as_deref() == Ok("1");
@@ -255,7 +274,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         .memory
         .as_ref()
         .map_err(|e| invalid(e))?
-        .resolve(None, Default::default())
+        .resolve(platform::installed_gb(), Default::default())
         .map_err(invalid)?;
     let available = std::thread::available_parallelism().map_or(1, usize::from);
     // At most one job per CPU and a separate, small ground query pool.
@@ -294,6 +313,12 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     } else {
         workers
     };
+    let mut tiles = budget.caches.dem_tiles.max(0) as usize;
+    let window_mib = mirror::terrain::WINDOW_MIB;
+    let reuse =
+        roads.is_none() && !painted && env::var_os("BNGE_TERRAIN_REUSE").is_none_or(|v| v != "0");
+    let kept = if reuse { window_mib } else { 0 };
+    let workers = fit_workers(workers, tiles.saturating_sub(kept));
     let ground = workers.min(2);
     let mode = |key| {
         env::var(key)
@@ -337,12 +362,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
             extra.insert("snow", serde_json::value::to_raw_value(&value)?);
         }
     }
-    let mut tiles = budget.caches.dem_tiles.max(0) as usize;
-    let window_mib = mirror::terrain::WINDOW_MIB;
-    let reuse = roads.is_none()
-        && !painted
-        && tiles >= window_mib + 8 * (workers + ground)
-        && env::var_os("BNGE_TERRAIN_REUSE").is_none_or(|v| v != "0");
+    let reuse = reuse && tiles >= window_mib + 8 * (workers + ground);
     if reuse {
         tiles -= window_mib;
     }
@@ -358,12 +378,13 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     } else {
         0
     };
-    let tile_mib = (tiles / (workers + ground)).min(512);
+    let tile_mib = tiles / (workers + ground);
     if tile_mib < 4 {
         return Err(invalid(
             "insufficient decoded elevation budget for this worker count",
         ));
     }
+    let tile_mib = job_mib(tile_mib);
     let shutdown = platform::Shutdown::install()?;
     let (sid, dir, marker) = reserve(profile)?;
     let version = include_str!("../../../VERSION").trim();
@@ -577,6 +598,18 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
 mod weather_mode_tests {
     use super::*;
     use earth_world::startup::Settings;
+    #[test]
+    fn small_budgets_reduce_the_workers_and_not_their_shares() {
+        // Tiles beside the 14 MiB window with 22, 16, 12, 8 and 4 GB of RAM.
+        for (tiles, workers) in [(242, 3), (178, 1), (114, 1), (50, 1), (34, 1)] {
+            assert_eq!(fit_workers(3, tiles), workers, "{tiles}");
+        }
+        assert_eq!(fit_workers(3, 192), 2);
+        assert_eq!(fit_workers(64, 242), 3);
+        assert_eq!(fit_workers(2, 512), 2);
+        assert_eq!([17, 47, 89, 900].map(job_mib), [48, 48, 89, 512]);
+    }
+
     #[test]
     fn road_release_is_explicit_pinned_and_local() {
         let root = std::env::temp_dir().join(format!("earth-launch-roads-{}", std::process::id()));
