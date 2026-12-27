@@ -303,6 +303,7 @@ TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at it
 OPEN_CLEAR_M = 0.5          # m past the carriageway of a road in a cut where no neighbour's cover stands (_clear_opens) ...
 OPEN_DROP_M = 2.0           # ... a road this far under the ground there; one higher is a street over the tunnel
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
+OWN_CELLS_IN_M = 1.0        # m a point's own cells reach less far than its call's (_own_cells; of the 40 m to spare past T_MAX)
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
 TUNNEL_OWN_MARGIN_M = 30.0  # m round a cell's box: the tunnel parts reaching into it are its plans' (_tunnel_sections)
 OVER_TUNNEL_SMALL_M = 0.5   # ... but for a change smaller than this (a road crossing over it, graded flush)
@@ -8434,6 +8435,45 @@ class _Planner:
             keys = mapcells.cells_near_points(lat, lon, pad, padlon)
         return keys
 
+    @staticmethod
+    def _own_cells(lat, lon, reach_m=None):
+        """[(the cells whose plans can reach a point, the points' indices)] of the points (flat arrays), those with the
+        same cells together: _keys of each point by itself. A point is graded by its own cells' plans alone: with the
+        cells of the whole call's box a road joined up through a cell further off (merge_plan_set), another cell's copy
+        of a tunnel or the next cell's road near a portal changed its height by the points asked with it, up to 2.4 m.
+        None: past the map cells' last row, one set for all. (Without reach_m OWN_CELLS_IN_M less than _keys: never a
+        cell that _keys of the call leaves out, whose latitude for a degree's width is the points' mean.)"""
+        la0, la1, lo0, lo1 = float(lat.min()), float(lat.max()), float(lon.min()), float(lon.max())
+        pad = ((BATTER_R_MAX if BATTER_ON else T_MAX) + 40.0 - OWN_CELLS_IN_M if reach_m is None else reach_m) / 111320.0
+        if not (la0 - pad > -mapcells.MAX_LAT and la1 + pad < mapcells.MAX_LAT):
+            return None
+        z, n = mapcells.ZOOM, 1 << mapcells.ZOOM
+        y0, y1 = (mapcells.cell_of(v, 0.0).y for v in (la1 + pad, la0 - pad))
+        bounds = [mapcells.CellKey(z, 0, y).bounds() for y in range(y0, y1 + 1)]
+        north = -np.array([b[3] for b in bounds], np.float64)       # (rising: a point on an edge is the cell south's)
+
+        def row(v):
+            return np.maximum(np.searchsorted(north, -v, side="right") - 1, 0)
+        padlon = np.array([pad / max(0.05, dmath.cos(math.radians(min(abs(b[1]), abs(b[3]))))) for b in bounds])
+        far = float(padlon.max())
+        x0, x1 = (math.floor((v / 360.0 + 0.5) * n) for v in (lo0 - far, lo1 + far))
+        if y0 == y1 and x0 == x1:
+            return [([mapcells.CellKey(z, x0 % n, y0)], None)]
+        dlon = padlon[row(lat)]
+        ix0, ix1 = (np.floor(((lon + d) / 360.0 + 0.5) * n).astype(np.int64) for d in (-dlon, dlon))
+        iy0, iy1 = row(lat + pad), row(lat - pad)
+        # (one number per point: its first column and row, and how many more of each)
+        wide, high = int((ix1 - ix0).max()) + 1, int((iy1 - iy0).max()) + 1
+        code = (((ix0 - x0) * len(bounds) + iy0) * wide + (ix1 - ix0)) * high + (iy1 - iy0)
+        out = []
+        for c in [code[0]] if (code == code[0]).all() else np.unique(code):
+            idx = np.flatnonzero(code == c)
+            k = idx[0]
+            keys = [mapcells.CellKey(z, int(x) % n, y0 + int(y)) for y in range(int(iy0[k]), int(iy1[k]) + 1)
+                    for x in range(int(ix0[k]), int(ix1[k]) + 1)]
+            out.append((keys, idx if len(idx) < len(lat) else None))
+        return out
+
     def _planned_keys(self, keys):
         """The cells of keys planned already (here, or a neighbouring region's planned there: read in by _cell_plans)."""
         with self.lock:
@@ -8723,11 +8763,33 @@ class _Planner:
         # (roads_only, a tunnel's portal: the cells within PORTAL_REACH_M of it. A portal stands on its own road; the
         # roads of a cell further off weigh under 2 % there, and reading them planned that cell's road stage for a
         # cell that may never be visited: 2.9 CPU-s of four Fells Point cells' 13, 2026-11-12)
-        keys = self._keys(lat, lon, PORTAL_REACH_M if roads_only else None)
+        reach = PORTAL_REACH_M if roads_only else None
+        keys = self._keys(lat, lon, reach)
         if planned_only:
             keys = self._planned_keys(keys)
             if not keys:
                 return base
+        elif not roads_only:        # (all of the call's cells planned at once, as its builder looks for them)
+            self._plan_missing(keys)
+            for k in keys:
+                self._cell_plans(k)
+        groups = self._own_cells(lat.ravel(), lon.ravel(), reach) or [(keys, None)]
+        if planned_only:
+            have = set(keys)
+            groups = [([k for k in own if k in have], idx) for own, idx in groups]
+        if len(groups) == 1:
+            return self._apply_cells(groups[0][0], lat, lon, base, lift, roads_only, planned_only, pinned)
+        la, lo, b = lat.ravel(), lon.ravel(), base.ravel()
+        out = np.empty(len(b), np.float64)
+        for own, idx in groups:
+            out[idx] = self._apply_cells(own, la[idx], lo[idx], b[idx], lift, roads_only, planned_only, pinned)
+        return out.reshape(shape)
+
+    def _apply_cells(self, keys, lat, lon, base, lift, roads_only, planned_only, pinned):
+        """apply for points that are all graded by the plans of the cells keys (_own_cells)."""
+        if not keys:
+            return base
+        shape = base.shape
         plans, pack = self._plan_set(keys, roads_only)
         if roads_only:
             # (roads_only, a tunnel's portal: no raceway step, below. Its smoothing was switched on by the carriageways
@@ -9088,7 +9150,9 @@ class _Planner:
         """keep (_over_tunnels' mask, in place) without the lanes of a road in a cut (pack's plans) beside a roofed bore:
         the strip of ground kept past that bore's road (TUNNEL_KEEP_M) stood in them as a wall before their own mouth
         (Freiburg's Schuetzenalleetunnel, 4-6 m high; GitHub #1744, #534). The streets over a tunnel and the ground
-        over the roofed road itself keep theirs (earthfast openclear.rs), told by the tunnel's floor where the cover has it."""
+        over the roofed road itself keep theirs (earthfast openclear.rs), told by the tunnel's floor where the cover has it,
+        and where the road's segment reaches over a roofed road, told by the lines alone, whatever other points are asked:
+        the tunnels a segment that reaches a point can reach. A road DEEP_M over the tunnels keeps its whole grading."""
         if not pack.n or not keep.any():
             return
         with self.lock:
@@ -9099,19 +9163,26 @@ class _Planner:
         ee, nn = np.asarray(e, np.float64)[at], np.asarray(n, np.float64)[at]
         kept, roof = np.ones(len(at), bool), np.zeros(len(at), bool)
         floor, foot = np.full(len(at), -np.inf), np.zeros((len(at), 2))
+        under, foot_ = floor.copy(), foot.copy()        # (minus the highest floor: the lowest of them turned over)
         for xy, hw in _zones_near(covers, ee, nn):
             fast._ef.over_tunnel(roof, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64),
                                  float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M), float(TUNNEL_KEEP_IN_M))
             if xy.shape[1] > 2:
-                fast._ef.tunnel_floor_under(floor, foot, ee, nn, np.ascontiguousarray(xy, np.float64), float(hw))
-        fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at], roof, floor, foot, pack.a, pack.b, pack.za,
-                                    pack.zb, pack.rh, float(OPEN_CLEAR_M), float(OPEN_DROP_M))
+                xyz = np.array(xy, np.float64, order="C")
+                fast._ef.tunnel_floor_under(floor, foot, ee, nn, xyz, float(hw))
+                xyz[:, 2] *= -1.0
+                fast._ef.tunnel_floor_under(under, foot_, ee, nn, xyz, float(hw))
+        reach = 2.0 * (float(np.max(pack.rh)) + OPEN_CLEAR_M) + 1.0 + float(np.max(dnp.hypot(*(pack.b - pack.a).T)))
+        lines = [(np.ascontiguousarray(xy if xy.shape[1] > 2 else np.c_[xy, np.full(len(xy), np.nan)], np.float64),
+                  float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M)) for xy, hw in _zones_near(covers, ee, nn, reach)]
+        fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at], roof, floor, -under, foot, pack.a,
+                                    pack.b, pack.za, pack.zb, pack.rh, lines, float(TUNNEL_KEEP_IN_M), float(OPEN_CLEAR_M), float(OPEN_DROP_M))
         keep[at] = kept
 
 
-def _zones_near(zones, e, n):
+def _zones_near(zones, e, n, reach=0.0):
     """The zones [(line (k, 2+), half width)] that can reach the points, in their order, each once: those whose box (half
-    width + 1 m round the line) meets the points' box. A map cell holds every tunnel part that touches it, kilometres long
+    width + 1 m + reach round the line) meets the points' box. A map cell holds every tunnel part that touches it, kilometres long
     and in dozens of sections (the Fort McHenry Tunnel's four tubes at a block by the Harbor Tunnel: 54 of 56 zones), and
     every cell it touches holds the same one again: over_tunnel and tunnel_floor_under change nothing for a zone too far
     away or taken already."""
@@ -9120,7 +9191,7 @@ def _zones_near(zones, e, n):
     for xy, hw in zones:
         if not len(xy):
             continue
-        r = float(hw) + 1.0
+        r = float(hw) + 1.0 + reach
         lo, hi = xy[:, :2].min(axis=0) - r, xy[:, :2].max(axis=0) + r
         if lo[0] > x1 or hi[0] < x0 or lo[1] > y1 or hi[1] < y0:
             continue

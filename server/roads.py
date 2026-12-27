@@ -13931,7 +13931,9 @@ def _block_ground_cut(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
 
 def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
     try:
-        keys = mapcells.cells_for_frame_box(frame, box)
+        # (the cells within NEAR_M of the box, as the parts are: a tunnel in the next cell alone raises the ground this
+        # side of the cells' edge too, the same in a box that ends there as in one that goes on)
+        keys = mapcells.cells_for_frame_box(frame, (box[0] - NEAR_M, box[1] - NEAR_M, box[2] + NEAR_M, box[3] + NEAR_M))
         cells = []
         for key in keys:
             try:
@@ -13992,8 +13994,7 @@ def _roads_beside(tunnels, parts, cells, frame, box):
     """[(xy, half width)] of the roads in the open at the tunnels' level near a box: their open parts and approaches."""
     opened = tunnels.open_parts(cells, box) if getattr(tunnels, "open_parts", None) is not None else []
     out = [(np.asarray(xy, np.float64)[:, :2], spec.width / 2) for _fid, spec, xy, _z, _lon in opened if len(xy) >= 2]
-    ends = _open_ends(tunnels, cells, box)
-    return out + [(xy, spec.width / 2) for _fid, spec, xy in _ground_roads(parts, cells, frame, ends, approaches=True)]
+    return out + [(xy, spec.width / 2) for _fid, spec, xy in _roads_near(tunnels, parts, cells, frame, approaches=True)]
 
 
 def _streets_over(tunnels, parts, cells, frame, box):
@@ -14027,7 +14028,7 @@ def _streets_over(tunnels, parts, cells, frame, box):
              np.asarray(mouth, f64))
     fast.require(0, "street_runs_over_tubes")
     runs, widths = [], []
-    for _fid, spec, xy in _ground_roads(parts, cells, frame, _open_ends(tunnels, cells, box)):
+    for _fid, spec, xy in _roads_near(tunnels, parts, cells, frame):
         # (a sidewalk or not: the blocks do not know the tiles' measured widths and town streets)
         w = spec.width / 2 + (0.0 if limited_access(spec) else SIDEWALK["w"]) + STREET_OVER_EDGE_M
         got = fast._ef.street_runs_over_tubes(np.ascontiguousarray(xy, f64), float(w), STREET_OVER_STEP_M, *tubes)
@@ -14111,9 +14112,63 @@ def _open_ends(tunnels, cells, box):
     return out
 
 
-def _ground_roads(parts, cells, frame, open_ends=(), approaches=False):
+def _map_tunnel_ends(feats):
+    """(n, 2) lon/lat: the ends of the tunnels a map cell holds, as mapped and as tunnel_parts lengthens them. Pure."""
+    def make():
+        out = [ring[k][:2] for i, sp in enumerate(tunnel_specs(feats)) if sp is not None
+               for ring in list(_parts_by_level(feats, i, "tunnel")) + tunnel_parts(feats, i) for k in (0, -1)]
+        return np.array(out, np.float64).reshape(-1, 2)
+    return _cell_memo(feats, "_map_tunnel_ends", make)
+
+
+def _runs_into_tunnel(cell_fn, ring):
+    """Does a road on the ground (lon/lat line ring) go on into a tunnel at one of its ends, within HOLE_JOIN_M? By the map
+    of the cell each end lies in, however far off: told by the tunnels near the box that was asked, the trunk road in its
+    cutting beside a tunnel at Porte Maillot was an approach in one box and a street in the next, 5.8 m of ground on it."""
+    for lon, lat in ((float(p[0]), float(p[1])) for p in (ring[0], ring[-1])):
+        try:
+            feats = cell_fn(mapcells.cell_of(lat, lon))
+        except Exception:           # (not at hand: a road like any other this time, nothing built with it kept)
+            import revisit
+            revisit.fault()
+            continue
+        ends = _map_tunnel_ends(feats) if feats is not None and len(feats) else ()
+        if len(ends) and float(np.min(dnp.hypot((ends[:, 0] - lon) * dmath.cos(math.radians(lat)),
+                                                ends[:, 1] - lat))) * 111320.0 < HOLE_JOIN_M:
+            return True
+    return False
+
+
+def _roads_near(tunnels, parts, cells, frame, box=None, approaches=False):
+    """[(fid, spec, xy)] of the ground roads in these cells within NEAR_M of the tunnel parts (box: of that box) that run
+    into no tunnel (_runs_into_tunnel): the streets over or beside them. approaches: those that do instead. Each road's
+    answer is its own, whichever parts and cells are asked with it."""
+    if box is None:
+        lines = [np.asarray(p[2], np.float64)[:, :2] for p in parts if len(p[2])]
+        if not lines:
+            return []
+        lo, hi = np.min([v.min(axis=0) for v in lines], axis=0), np.max([v.max(axis=0) for v in lines], axis=0)
+    else:
+        lo, hi = np.array(box[:2], np.float64), np.array(box[2:], np.float64)
+    out = []
+    for feats in cells:
+        if feats is None or len(feats) == 0:
+            continue
+        for i, sp in enumerate(road_specs(feats)):
+            if sp is None or sp.kind not in BUILT:
+                continue
+            for ring in ground_parts(feats, i):
+                xy = np.c_[mapgeom.enu_xy(feats, frame, ring)]
+                if len(xy) < 2 or (xy.max(axis=0) < lo - NEAR_M).any() or (xy.min(axis=0) > hi + NEAR_M).any():
+                    continue
+                if _runs_into_tunnel(tunnels.cell_fn, ring) == approaches:
+                    out.append((str(feats.ids[i]), sp, xy))
+    return out
+
+
+def _ground_roads(parts, cells, frame, open_ends=()):
     """[(fid, spec, xy)] of the ground roads in these cells that are not the tunnel parts' own: another feature, not an
-    approach joined at a mouth or at one of open_ends (_open_ends). approaches: those approaches instead."""
+    approach joined at a mouth or at one of open_ends (_open_ends)."""
     own = {str(p[0]).split("#")[0] for p in parts}
     ends = np.array([np.asarray(p[2], np.float64)[k, :2] for p in parts for k in (0, -1) if len(p[2])] +
                     list(open_ends), np.float64)
@@ -14124,16 +14179,15 @@ def _ground_roads(parts, cells, frame, open_ends=(), approaches=False):
         rs = road_specs(feats)
         for i, sp in enumerate(rs):
             fid = str(feats.ids[i])
-            if sp is None or sp.kind not in BUILT or (fid in own and not approaches):
+            if sp is None or sp.kind not in BUILT or fid in own:
                 continue
             for ring in ground_parts(feats, i):
                 e, n = mapgeom.enu_xy(feats, frame, ring)
                 xy = np.c_[e, n]
                 if len(xy) < 2:
                     continue
-                joined = len(ends) and min(float(np.min(dnp.hypot(*(ends - xy[0]).T))),
-                                           float(np.min(dnp.hypot(*(ends - xy[-1]).T)))) < HOLE_JOIN_M
-                if bool(joined) != approaches:
+                if len(ends) and min(float(np.min(dnp.hypot(*(ends - xy[0]).T))),
+                                     float(np.min(dnp.hypot(*(ends - xy[-1]).T)))) < HOLE_JOIN_M:
                     continue            # (its approach: the mouth is cut into it)
                 others.append((fid, sp, xy))
     return others
@@ -15629,7 +15683,7 @@ def _approach_lanes(tunnels, parts, cells, exact):
     x0, y0, x1, y1 = exact
     box = (x0 - TUNNEL_NEXT_M, y0 - TUNNEL_NEXT_M, x1 + TUNNEL_NEXT_M, y1 + TUNNEL_NEXT_M)
     out = []
-    for _fid, spec, xy in _ground_roads(parts, cells, frame, _open_ends(tunnels, cells, box), approaches=True):
+    for _fid, spec, xy in _roads_near(tunnels, parts, cells, frame, box, approaches=True):
         for piece in clip_polyline(np.c_[xy, np.zeros(len(xy))], *box):
             if len(piece) < 2:
                 continue
