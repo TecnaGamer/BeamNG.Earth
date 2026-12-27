@@ -412,6 +412,75 @@ put = cam.puts[#cam.puts]
 T.check(near(put.y, veh.pos.y - core.CAM_BEHIND_M) and near(put.z, 1610 + 1 + core.CAM_ABOVE_M),
   string.format('a slope behind the car: the camera over it (%.1f)', put.z))
 
+-- 5b2. a car onto a bridge (the Lake Pontchartrain Causeway, 2026-12-27: the car stood in the sea under the deck): on
+-- the ground first, up onto the deck once it collides; under a road's bridge it stays on that road
+do
+  local roadsMod, nav = require('beamngEarth/roads'), require('beamngEarth/navgraph')
+  local settled, graphOf = roadsMod.settledFor, nav.currentGraph
+  local ct = rawget(_G, 'core_terrain')
+  local hadCt, realQuery = ct ~= nil, ct and ct.getTerrainHeight
+  if not hadCt then ct = {}; _G.core_terrain = ct end
+  local ground, deckZ, tilesIn, graph, lat = -0.5, nil, false, nil, 30.2
+  ct.getTerrainHeight = function() return ground end
+  roadsMod.settledFor = function() return tilesIn end
+  nav.currentGraph = function() return graph end
+  groundAt = function(_, _, fromZ) return deckZ and fromZ >= deckZ and deckZ or ground end
+  -- roads: the heights of the roads over the spot; offM: they pass that far beside it
+  local function go(roadZs, offM, teleport)
+    lat, ground, deckZ, tilesIn, graph = lat + 0.1, -0.5, nil, false, nil
+    ;(teleport or function() core.teleport(lat, -90.122465) end)()
+    local rq = answer(-0.5)
+    local n = #received('commit_anchor')
+    T.check(pumpUntil(function() return #received('commit_anchor') == n + 1 end), 'commit (a bridge)')
+    T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed (a bridge)')
+    T.check(near(veh.pos.z, 0.5), string.format('on the height sent first (%.1f)', veh.pos.z))
+    local x, y = (rq.px or 0) + (offM or 0), rq.py or 0
+    local g = { anchor = st.anchorId, nodes = {}, edges = {} }
+    for i, z in ipairs(roadZs) do
+      g.nodes['a' .. i], g.nodes['b' .. i] = { x, y - 40, z, 4 }, { x, y + 40, z, 4 }
+      g.edges[i] = { 'a' .. i, 'b' .. i, 1, 2, 0, 29, 1, 4 }
+    end
+    return g
+  end
+  local g = go({ 1.6 })
+  graph, ground, veh.pos.z = g, -4.4, -3.4        -- (the graded block: the sea floor, the car down on it)
+  frames(20)
+  T.check(near(veh.pos.z, -3.4), 'the road tile not in: left where it is')
+  deckZ, tilesIn = 1.6, true
+  frames(20)
+  T.check(near(veh.pos.z, 2.6) and st.deckWait == nil, string.format('the deck in: up onto it (%.1f)', veh.pos.z))
+
+  graph = go({ 1.6 }, 9)
+  deckZ, tilesIn = 1.6, true
+  frames(20)
+  T.check(near(veh.pos.z, 0.5), 'beside the bridge: not onto it')
+
+  graph = go({ 7, -0.5 })
+  deckZ, tilesIn = 7, true
+  frames(20)
+  T.check(near(veh.pos.z, 0.5), 'a road under the bridge: on that road')
+
+  graph = go({ -0.5 })
+  deckZ, tilesIn = 30, true
+  frames(20)
+  T.check(near(veh.pos.z, 0.5), "a roof 30 m up over a road on the ground: not onto it")
+
+  g = go({ 1.6 })
+  veh.pos.x = veh.pos.x + 20
+  graph, deckZ, tilesIn = g, 1.6, true
+  frames(20)
+  T.check(near(veh.pos.z, 0.5) and st.deckWait == nil, 'driven off meanwhile: left alone')
+
+  graph = go({ 1.6 }, 0, function() core._teleportTo(lat, -90.122465, nil, 'start') end)
+  deckZ, tilesIn = 1.6, true
+  frames(20)
+  T.check(near(veh.pos.z, 0.5), 'the level start: left where it was')
+
+  roadsMod.settledFor, nav.currentGraph = settled, graphOf
+  ct.getTerrainHeight = realQuery
+  if not hadCt then _G.core_terrain = nil end
+end
+
 -- 5c. a car and the free camera, into a tunnel: once the tube collides, the car down onto its floor and the camera
 -- close behind it and low (CAM_TUBE_BEHIND_M, CAM_TUBE_OVER_M: in the tube, not in the rock beside or over it)
 do

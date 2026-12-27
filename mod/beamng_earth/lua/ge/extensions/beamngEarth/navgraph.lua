@@ -1466,6 +1466,29 @@ function M.transform(xf, anchorId)
 end
 
 function M.currentGraph() return graph end      -- (tests)
+
+-- Pure: the height of the lowest road of graph g (currentGraph()) over the point (x, y), nil when no road covers it. A
+-- node on a bridge is at its deck's height, so this is a deck where nothing drivable is under it (core.deckCheck).
+function M.lowestRoadZ(g, x, y)
+  local best = nil
+  for _, e in ipairs(g.edges) do
+    local a, b = g.nodes[e[1]], g.nodes[e[2]]
+    if a and b then
+      local ex, ey = b[1] - a[1], b[2] - a[2]
+      local l2 = ex * ex + ey * ey
+      if l2 > 0.01 then
+        local t = math.max(0, math.min(1, ((x - a[1]) * ex + (y - a[2]) * ey) / l2))
+        local dx, dy = x - a[1] - t * ex, y - a[2] - t * ey
+        local r = tonumber(e[8]) or tonumber(a[4]) or 3.5
+        if dx * dx + dy * dy <= r * r then
+          local z = a[3] + t * (b[3] - a[3])
+          if not best or z < best then best = z end
+        end
+      end
+    end
+  end
+  return best
+end
 function M._startTraffic() return startTraffic() end    -- (tests: the level start's traffic, by hand)
 function M._cuts() return cuts end      -- (probes: the clip's cut nodes)
 
