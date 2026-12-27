@@ -55,6 +55,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Long drives: the cache of finished world pieces (`revisit`) should now stay close to its size limit while you play, not only after the next start. Saved areas and recently used pieces are kept (thanks CodeWMLandfill, #1661). Not yet checked in a game by us.
 - Leftover scratch folders of ended road processes (`.roadsg-...`, `.late-...` in the game's temp/beamngEarth folder) should now be removed at the start and now and then while playing; before, they stayed for good. Folders still in use are locked and left alone (thanks CodeWMLandfill, #1662). Not yet checked in a game by us.
 - Windows with a slow disk (an external hard disk): the clean-up of the cache that starts about 90 seconds after the server should hold up loading the world less, as its disk reads and deletes now wait behind the others (set BNGE_CACHE_WALK_BACKGROUND=0 to turn it off). Thanks Iliyarne, #1583. Not yet measured by us.
+- Reduced the chance of road loading being restarted again and again in very dense places (reported in Sha Tin, Hong Kong): a road process that waits for another process's work is no longer taken for a hung one while that work goes on. Highway sign tiles should also cause fewer short stalls while driving (GitHub #1323, thanks OmdevShastri, #1328). Not yet checked in a game by us.
 
 ## 1.11.6 beta (2026-12-21)
 

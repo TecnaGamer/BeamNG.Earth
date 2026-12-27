@@ -1377,17 +1377,17 @@ class RespawningPool:
                 self._live[fut] = None      # (the rest start again, counted afresh)
         return True
 
-    def _worker_pids(self):
-        """The process ids of this pool's own worker processes: current and replaced ones still finishing
+    def _pids(self):
+        """The process ids of the pool's processes: the current executor's and those of replaced ones still finishing
         their jobs."""
         with _L:
             procs = self._procs_now()
         return [p.pid for p in procs]
 
-    def _pids(self):
-        """The process ids sampled for overdue: this pool's workers, plus any external process holding a live
-        xproc lock that a worker in this pool is currently waiting on."""
-        own = self._worker_pids()
+    def _watched_pids(self):
+        """The process ids sampled for overdue (read only, never ended by it): this pool's workers, plus any other
+        process holding a live xproc lock that a worker of this pool is waiting on."""
+        own = self._pids()
         ext = []
         if own:
             try:
@@ -1406,7 +1406,7 @@ class RespawningPool:
         now = time.monotonic() if now is None else now
         if now - self.cpu._last < self.cpu.every:
             return False                # (before the process list: most calls end here)
-        return self.cpu.sample(now, self._pids())
+        return self.cpu.sample(now, self._watched_pids())
 
     def overdue(self, ran_s, limit_s, now=None, fut=None, what=None):
         """Why a job running for ran_s s with limit_s s to run is to be given up on (and the processes restarted:

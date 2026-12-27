@@ -62,6 +62,7 @@ PRIORITY = 0                # this process's niceness above the server's (blockw
 KIND_RANK = {"urgent": 0, "demand": 1, "prefetch": 2, "background": 3, "predownload": 4}
 RUN_ENV = "BNGE_ROADZ_SESSION"      # (earthd's; not BNE_: those are part of the revisit cache's code key)
 WAIT_ENV = "BNGE_XPROC_WAITS"       # per-run folder of active external lock waits (pools.py watchdog)
+WAIT_PREFIX = "bnge_waits_"
 RUN_KEEP_S = 86400.0
 LOCAL_ENV = "BNGE_XPROC_LOCAL"      # this run's folder for lock files ("" or unset: beside their work), set by earthd
 ROOT_ENV = "BNGE_XPROC_ROOT"        # the cache folder it was decided for: only locks under it move (set by earthd)
@@ -681,9 +682,11 @@ def init_waits():
     with _WAITS_LOCK:
         d = os.environ.get(WAIT_ENV)
         if not d:
-            d = tempfile.mkdtemp(prefix=f"bnge_waits_{os.getpid()}_")
+            import scratchdir
+            scratchdir.sweep(tempfile.gettempdir(), prefixes=(WAIT_PREFIX,))    # (a killed server's: no exit handler ran)
+            d, release = scratchdir.hold(WAIT_PREFIX)
             os.environ[WAIT_ENV] = d
-            atexit.register(shutil.rmtree, d, ignore_errors=True)
+            atexit.register(release)
     return d
 
 

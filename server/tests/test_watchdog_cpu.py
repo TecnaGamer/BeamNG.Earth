@@ -281,7 +281,7 @@ class ExternalLockCpuTest(unittest.TestCase):
             p = pools.RespawningPool("unrelated", 1, hung_s=HUNG_S, mp_context=SPAWN)
         try:
             wpid = p.submit(os.getpid).result(timeout=60)
-            self.assertEqual(p._pids(), [wpid])
+            self.assertEqual(p._watched_pids(), [wpid])
             now = 0.0
             p.cpu.every = 5.0
             p.cpu.read = FakeCpu({wpid: 0.0, os.getpid(): 1.0}, lambda: now)
@@ -317,9 +317,10 @@ class ExternalLockCpuTest(unittest.TestCase):
                 wpid = p.submit(os.getpid).result(timeout=60)
                 fut = p.submit(_wait_then_stall, lock, sentinel, 30.0)
                 deadline = time.monotonic() + 10.0
-                while time.monotonic() < deadline and os.getpid() not in p._pids():
+                while time.monotonic() < deadline and os.getpid() not in p._watched_pids():
                     time.sleep(0.05)
-                self.assertIn(os.getpid(), p._pids())
+                self.assertIn(os.getpid(), p._watched_pids())
+                self.assertEqual(p._pids(), [wpid], "the holder is no process of the pool")
 
                 now = 0.0
                 p.cpu.every = 5.0
@@ -339,9 +340,9 @@ class ExternalLockCpuTest(unittest.TestCase):
                     fh.write(b"ready")
                 xproc.release(lock)
                 deadline = time.monotonic() + 10.0
-                while time.monotonic() < deadline and os.getpid() in p._pids():
+                while time.monotonic() < deadline and os.getpid() in p._watched_pids():
                     time.sleep(0.05)
-                self.assertNotIn(os.getpid(), p._pids())
+                self.assertNotIn(os.getpid(), p._watched_pids())
 
                 recycled_at = None
                 while now <= 2.5 * HUNG_S:
@@ -375,15 +376,15 @@ class ExternalLockCpuTest(unittest.TestCase):
                 # Slot 0 waits on external lock held by busy server; Slot 1 is idle without any lock wait
                 sp.slots[0].submit(_wait_then_stall, lock, sentinel, 30.0)
                 deadline = time.monotonic() + 10.0
-                while time.monotonic() < deadline and os.getpid() not in sp.slots[0]._pids():
+                while time.monotonic() < deadline and os.getpid() not in sp.slots[0]._watched_pids():
                     time.sleep(0.05)
-                self.assertIn(os.getpid(), sp.slots[0]._pids())
-                self.assertNotIn(os.getpid(), sp.slots[1]._pids())
+                self.assertIn(os.getpid(), sp.slots[0]._watched_pids())
+                self.assertNotIn(os.getpid(), sp.slots[1]._watched_pids())
 
                 now = 0.0
                 r0, r1 = [], []
                 for idx, (slot, rlist) in enumerate(((sp.slots[0], r0), (sp.slots[1], r1))):
-                    w = slot._worker_pids()[0]
+                    w = slot._pids()[0]
                     slot.cpu.every = 5.0
                     slot.cpu.read = FakeCpu({w: 0.0, os.getpid(): 0.8}, lambda: now)
                     slot.recycle = lambda why, force=False, fut=None, _l=rlist: _l.append(why) or True
@@ -404,6 +405,52 @@ class ExternalLockCpuTest(unittest.TestCase):
                 xproc.release(lock)
                 if sp is not None:
                     sp.shutdown(wait=False)
+
+    def test_a_killed_servers_wait_folder_is_swept(self):
+        """The folder of the wait notes goes at exit; a killed server's at the next start, never a running one's."""
+        import subprocess
+        import scratchdir
+        import xproc
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import xproc; print(xproc.init_waits(), flush=True); "
+                "sys.stdin.read()")
+        here = os.path.dirname(os.path.abspath(xproc.__file__))
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {k: v for k, v in os.environ.items() if k != xproc.WAIT_ENV}
+            env.update(TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+
+            def server():
+                p = subprocess.Popen([sys.executable, "-c", code, here], env=env, text=True, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE)
+                d = p.stdout.readline().strip()
+                old = time.time() - 2 * scratchdir.UNOWNED_S
+                for f in (d, d + scratchdir.OWN):
+                    os.utime(f, (old, old))
+                return p, d
+
+            def end(p, kill=False):
+                if kill:
+                    p.kill()
+                p.communicate("", timeout=30)
+            a, da = server()
+            b, db = server()
+            try:
+                self.assertTrue(os.path.isdir(da) and os.path.isdir(db), "a running server's stays")
+                end(a, kill=True)
+                self.assertTrue(os.path.isdir(da))
+                c, _dc = server()
+                end(c)
+                self.assertEqual(sorted(os.listdir(tmp)), sorted((os.path.basename(db), os.path.basename(db) + ".own")))
+            finally:
+                end(b)
+            self.assertEqual(os.listdir(tmp), [])
+
+    def test_waits_keep_their_fallback(self):
+        """The waits for another process's plans end well before the watchdog gives the waiting job up: the plans are
+        made here then (a holder alive but stuck)."""
+        import earthd
+        import plancache
+        self.assertEqual((plancache.LIVE_WAIT_S, earthd.PLAN_ELSEWHERE_S), (240.0, 120.0))
+        self.assertLess(plancache.LIVE_WAIT_S, earthd.ROAD_TILE_TIMEOUT_S)
 
 
 if __name__ == "__main__":
