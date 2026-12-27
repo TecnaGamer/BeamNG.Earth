@@ -1031,7 +1031,7 @@ class RulesTest(unittest.TestCase):
         self.assertAlmostEqual(navgraph.road_mph(F, 0, res), 25.0)
 
     def test_kmh_defaults_are_limits_a_km_h_country_posts(self):
-        # (the player's report KK25CFD8: an unmapped tertiary through Nuerburg drove and posted 35 mph, a 55 km/h sign)
+        # (an unmapped tertiary through Nuerburg drove and posted 35 mph, a 55 km/h sign)
         import speedsigns
 
         class F:

@@ -290,8 +290,8 @@ class PoleTest(unittest.TestCase):
         self.assertEqual(len(kept), len(free) - sum(abs(x[1] - x0 - 1.0) < reach for x in free), "only those by the track")
 
     def test_nothing_on_a_track_along_a_street(self):
-        """A track running along a town street at its curb (Albany OR's Water Avenue, the player's reports 6ECWWD96 and
-        RHSE7A23: street trees, poles and signs in the tracks): no street tree, hydrant, bench, lamp or pole within the
+        """A track running along a town street at its curb (Albany OR's Water Avenue:
+        street trees, poles and signs in the tracks): no street tree, hydrant, bench, lamp or pole within the
         bed's reach; the other side keeps its."""
         fid = next(f"dev{k}" for k in range(100) if furniture._h01(f"dev{k}", "trees") < furniture.STREET_TREE_SHARE)
         r = road(fid, "tertiary", True, x1=900.)

@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -25,11 +26,12 @@ class CheckPlayerReportsTest(unittest.TestCase):
     def test_ids_near_report_wording(self):
         for text in (f"# fixes player report {DASHED}", f"x = 1  # {DASHED}\n# (a player's report)", f"see /reports/{DASHED}/",
                      f"the report {PLAIN}'s bridge", f"the player's report\n# {PLAIN}, two lamps", f"report id: `{PLAIN}`",
-                     f"Report ({PLAIN})"):
+                     f"Report ({PLAIN})", f"player report {DASHED.lower()} says", f"/reports/{PLAIN.lower()}/"):
             hits = self.found({"a.py": text})
             self.assertTrue(hits, text)
             self.assertNotIn(DASHED, " ".join(hits), "the id is not printed")
             self.assertNotIn(PLAIN, " ".join(hits))
+            self.assertNotIn(PLAIN.lower(), " ".join(hits))
 
     def test_ordinary_text(self):
         for text in (f"part number {DASHED}", "a report on 2010-2014", "report REAL-TEST", "the report ABCDEFGH", "see report 12345678",
@@ -41,7 +43,23 @@ class CheckPlayerReportsTest(unittest.TestCase):
         self.assertTrue(self.found({"notes/one.json": meta}))
         self.assertTrue(self.found({"list.json": f'{{"reports": [{meta}]}}'}))
         self.assertTrue(self.found({"x/report.json": "{}", "x/screenshot.jpg": b"\xff\xd8\xff"}))
-        self.assertEqual(self.found({"x/report.json": "{}", "y/screenshot.jpg": b"\xff\xd8\xff", "z.json": "[1]"}), [])
+        self.assertEqual(self.found({"x/report.json": "{}", "y/issue.md": "x", "z.json": "[1]"}), [])
+        for name in ("screenshot.jpg", "a/logs.json", "a/logs.gz"):         # (one part alone)
+            self.assertTrue(self.found({name: b"\xff\xd8\xff"}), name)
+
+    def test_the_known_ids_are_let_through_only_where_they_were(self):
+        known = frozenset([check.hashlib.sha256(PLAIN.encode()).hexdigest()[:12]])
+        with mock.patch.object(check, "KNOWN", known), mock.patch.object(check, "KNOWN_IN", frozenset(["old.rs"])):
+            self.assertEqual(self.found({"old.rs": f"report {PLAIN}"}), [])
+            self.assertTrue(self.found({"new.rs": f"report {PLAIN}"}))
+
+    def test_the_known_list_holds_nothing_that_is_gone(self):
+        seen = set()
+        for name in check.KNOWN_IN:
+            here = {i for _, i in check.ids((ROOT / name).read_text(encoding="utf-8")) if check.known(name, i)}
+            self.assertTrue(here, f"{name}: no id left, take it out of KNOWN_IN")
+            seen |= {check.hashlib.sha256(i.replace("-", "").encode()).hexdigest()[:12] for i in here}
+        self.assertEqual(seen, check.KNOWN)
 
 
 if __name__ == "__main__":

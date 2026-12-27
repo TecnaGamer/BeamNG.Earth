@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Players' private reports must not reach the repository (docs/AI_AGENT_GUIDE.md, "Player reports"). Fails when a file
 git tracks, or would add, is part of a pulled report's folder (tools/pull_reports.py) or names a report id in text that
-speaks of a report. Run by tools/quality_gate.py; prints where, never the id or the contents.
+speaks of a report. Run by tools/quality_gate.py; prints where, never the id or the contents. On a pull request that is
+after the push, when the branch is public already: run it before you commit.
 
-A net, not a proof: it cannot see a report's text retold, a renamed screenshot, a place, or PR and commit texts.
+A net, not a proof: it cannot see a report's text retold, a renamed screenshot, a place, an id far from report wording
+or of letters only, or PR and commit texts.
 """
 import hashlib
 import json
@@ -14,28 +16,36 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_BYTES = 4 << 20
-C = "[0-9A-HJKMNP-TV-Z]"                    # the ids' alphabet (native/serverlist reports.rs CROCKFORD)
+C = "[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]"       # the ids' alphabet (native/serverlist reports.rs CROCKFORD); lower case is taken too
 REPORT = re.compile(r"report", re.I)
 DASHED = re.compile(rf"(?<![\w-]){C}{{4}}-{C}{{4}}(?![\w-])")
 # without the dash (the folders' and the list's form) only right after the word ("report <id>", "reports' id: <id>")
 PLAIN = re.compile(rf"reports?(?:['\u2019]s?)?(?:[ _-]?ids?)?[\s:=#/*`\"'(]{{1,12}}({C}{{8}})(?![\w-])", re.I)
+HEX = re.compile("[0-9a-f]{8}")
 EXAMPLE = "K7QD-3M9X"                       # the made-up id README.md and TELEMETRY.md show
-# ids in comments from before this check, as sha256 prefixes (not to repeat them here); do not add to it
+# ids in comments from before this check, as sha256 prefixes (not to repeat them here), let through in KNOWN_IN alone: a
+# comment there is part of the native modules' or the caches' code hashes, so they go with the next change that rebuilds
+# those. Take out what is gone; do not add to either.
 KNOWN = frozenset("""
-    21b8dfdf910c 394aecdc4386 771e2dc87190 92214a7d2d81 98971fbe5b3f 9a5063c94828 be5a37951e0b
-    c750be9b66d7 cc99168fdabd d42dcff4f9e5 d4790bde2dbf f5651a7aaa33 ff1097597a06
+    21b8dfdf910c 394aecdc4386 771e2dc87190 98971fbe5b3f 9a5063c94828 be5a37951e0b c750be9b66d7
+    d4790bde2dbf f5651a7aaa33
 """.split())
+KNOWN_IN = frozenset(f"native/earthfast/src/{n}.rs" for n in ("lib", "places", "power", "roofs")) \
+    | frozenset(f"server/{n}.py" for n in ("buildings", "guardrails", "navgraph", "powerlines", "railxing"))
 PARTS = {"hardware.json", "server.json", "logs.json", "logs.gz", "screenshot.jpg", "issue.md", "meta.json"}
+PULLED = {"screenshot.jpg", "logs.json", "logs.gz"}     # names nothing else in the repository has
 
 
 def is_id(s):
     s = s.replace("-", "")
     # (a real id almost always mixes letters and digits; all digits is a range of years, all letters a word)
-    return s == s.upper() and any(c.isdigit() for c in s) and any(c.isalpha() for c in s)
+    if not any(c.isdigit() for c in s) or not any(c.isalpha() for c in s):
+        return False
+    return s == s.upper() or (s == s.lower() and not HEX.fullmatch(s))      # (lower case: not a commit's hash)
 
 
-def known(s):
-    return s == EXAMPLE or hashlib.sha256(s.replace("-", "").encode()).hexdigest()[:12] in KNOWN
+def known(name, s):
+    return s.upper() == EXAMPLE or (name in KNOWN_IN and hashlib.sha256(s.replace("-", "").encode()).hexdigest()[:12] in KNOWN)
 
 
 def ids(text):
@@ -71,6 +81,8 @@ def problems(root, names):
     for folder, have in sorted(folders.items()):
         if "report.json" in have and have & PARTS:
             out.append(f"{folder or '.'}/: a saved or pulled player report (report.json with its other parts)")
+        else:
+            out += [f"{folder + '/' if folder else ''}{b}: named like a part of a pulled player report" for b in sorted(have & PULLED)]
     for n in sorted(names):
         p = Path(root, n)
         try:
@@ -83,7 +95,7 @@ def problems(root, names):
         if n.endswith(".json") and "receivedAt" in text and is_meta(text):
             out.append(f"{n}: a player report's data from the collector")
         if REPORT.search(text):
-            out += [f"{n}:{line}: a player report's id" for line, i in ids(text) if not known(i)]
+            out += [f"{n}:{line}: a player report's id" for line, i in ids(text) if not known(n, i)]
     return out
 
 
