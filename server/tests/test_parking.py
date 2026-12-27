@@ -88,6 +88,15 @@ class CurbTest(unittest.TestCase):
         self.assertTrue(spots)
         self.assertEqual(len({s[1] > 50 for s in spots}), 1)
 
+    def test_no_parking_along_a_median_without_a_street_profile(self):
+        # a divided road's median curb band is no curb to park at, with or without a street-edge profile (#1704)
+        r = eligible()
+        self.assertIsNone(getattr(r[1], "street", None))
+        self.assertTrue(parking.curb_spots([r], walks(r), (0, 0, 256, 256)))
+        for flag in ("median", "detached"):
+            marked = [{**wk, flag: True} for wk in walks(r)]
+            self.assertEqual(parking.curb_spots([r], marked, (0, 0, 256, 256)), [], flag)
+
     def test_clear_of_hydrants_and_driveways(self):
         r = eligible()
         spots = parking.curb_spots([r], walks(r), (0, 0, 256, 256))

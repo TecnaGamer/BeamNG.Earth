@@ -1257,6 +1257,23 @@ class CoarseUnderpassTest(unittest.TestCase):
             self.assertEqual(railways._seg_hits(a, b), want)
         self.assertEqual(railways._seg_hits(a, b), want)
 
+    def test_sparse_crossing_avoids_dense_pair_arrays(self):
+        a = np.c_[np.arange(4097.), np.zeros(4097)]
+        b = np.c_[np.full(2049, 2048.), np.arange(-1024., 1025.)]
+        with mock.patch.object(railways.np, "nonzero", side_effect=AssertionError("dense pair mask")):
+            self.assertEqual(railways._seg_hits(a, b), [2048.] * 4)
+
+    def test_run_boundaries_match_dense_bits(self):
+        x = np.arange(98.)
+        a = np.c_[x, np.zeros_like(x)]
+        # Cross shared vertices and their immediate neighbours, including the last partial run.
+        y = np.arange(-32., 35.)
+        for at in (32., np.nextafter(32., 0.), np.nextafter(32., 33.), 96., 97.):
+            b = np.c_[np.full_like(y, at), y]
+            with mock.patch.object(railways, "SEG_HITS_PAIRS", 1):
+                got = railways._seg_hits(a, b)
+            self.assertEqual(np.asarray(got).tobytes(), np.asarray(railways._seg_hits(a, b)).tobytes())
+
     def test_parts_away_from_a_road_change_nothing(self):
         import geodesy
         frame = geodesy.EnuFrame(22.41, 114.21, 0.0)

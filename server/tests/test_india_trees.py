@@ -395,7 +395,7 @@ class GroupsTest(unittest.TestCase):
         self.assertEqual(veg.GROUPS[veg.G_IN_NEEM:], it.NAMES)
         self.assertEqual(veg.G_IN_NEEM, len(veg.BASE_GROUPS) + len(veg.NATURAL_GROUPS))
         self.assertLess(len(veg.GROUPS), 256)
-        self.assertEqual(veg.VERSION, 39)
+        self.assertEqual(veg.VERSION, 40)
 
     def test_tile_names_only_where_used(self):
         from unittest import mock

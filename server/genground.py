@@ -692,20 +692,28 @@ def line_items(roads_list, water_list, infra_list):
     unpaved drives (1), hedges and tree rows (2), streams and ditches (3), piers (4), later orders over earlier. Not
     underground or on a bridge (a road's layer other than 0, a waterway's tunnel or culvert). Each layer's decisions are
     made once (_memo)."""
+    import europewalks
+
+    slabs = europewalks.mapped_slabs_enabled()
     out = []
     for layer, fs in (("roads", roads_list), ("infrastructure", infra_list), ("water", water_list)):
         for f in fs:
             if f is None or not len(f):
                 continue
+            slab_layer = slabs and layer == "roads"
+            name = "_gg_lines_slabs" if slab_layer else "_gg_lines_v1"
             out.extend((o, fid, k, h, f, i)
-                       for o, fid, k, h, i in _memo(f, "_gg_lines_v1", lambda f=f, layer=layer: _line_rows(layer, f)))
+                       for o, fid, k, h, i in _memo(f, name, lambda f=f, layer=layer: _line_rows(layer, f, slab_layer)))
     return out
 
 
-def _line_rows(layer, f):
+def _line_rows(layer, f, mapped_slabs=False):
     """line_items' [(order, id, kind, half m, row)] of one layer's Features."""
     out = []
     if layer == "roads":
+        import europewalks
+        import roads
+
         lines_ = np.flatnonzero(np.asarray(f.kind) == 2)
         cls_all = f.attrs.get("class")
         sub_all = f.attrs.get("subtype")
@@ -735,6 +743,9 @@ def _line_rows(layer, f):
                 kind, half = LINE_ROADS[cls]
                 if surf in SURFACE_KIND:
                     kind = SURFACE_KIND[surf]
+                if (mapped_slabs and cls == "footway" and europewalks.mapped_walk(f, i, slabs=True) is not None
+                        and roads.quick_ground_parts(f, i)):
+                    continue  # the drawable slab has the openings, so painting the whole line would fill the gaps
                 out.append((1, str(f.ids[i]), kind, width / 2 if width else half, i))
             elif cls == "service" and surf in UNPAVED:
                 half = width / 2 if width else SERVICE_HALF.get(_attr(f, "osm_service", i) or "", 2.0)
@@ -1099,7 +1110,7 @@ def _digest(a):
 
 def _occluder_stamps(md, keys):
     """[(cell, buildings stamp, canopy stamp)] of the cells _occluders reads, or None when one is not on disk, the map data
-    cannot say (a stand-in), or one lies in BD TOPO's area (fit_disk_key)."""
+    cannot say (a stand-in), or one lies in BD TOPO's or the Lands Department's area (fit_disk_key)."""
     if md is None:
         return []
     stamp = getattr(md, "layer_stamp", None)
@@ -1109,6 +1120,10 @@ def _occluder_stamps(md, keys):
         if getattr(md, "bdtopo", None) is not None:
             import bdtopo
             if any(bdtopo.covers(k.bounds()) for k in keys):
+                return None
+        if getattr(md, "hkbuildings", None) is not None:
+            import hkbuildings
+            if any(hkbuildings.covers(k.bounds()) for k in keys):
                 return None
         out = []
         for k in keys:
