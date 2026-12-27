@@ -41,6 +41,7 @@ import unicodedata
 import urllib.parse
 import uuid
 
+import dmath
 import experimental
 import netfetch
 
@@ -124,23 +125,23 @@ def request(msg):
 # --- geometry (pure) --------------------------------------------------------------------------------------------
 def enu(lat0, lon0, lat, lon):
     """Metres east, north of (lat0, lon0) (equirectangular: exact enough within a street)."""
-    return (math.radians(lon - lon0) * R * math.cos(math.radians(lat0)), math.radians(lat - lat0) * R)
+    return (math.radians(lon - lon0) * R * dmath.cos(math.radians(lat0)), math.radians(lat - lat0) * R)
 
 
 def bearing(lat0, lon0, lat, lon):
     e, n = enu(lat0, lon0, lat, lon)
-    return (math.degrees(math.atan2(e, n)) + 360.0) % 360.0
+    return (math.degrees(dmath.atan2(e, n)) + 360.0) % 360.0
 
 
 def bbox(lat, lon, m):
     dlat = math.degrees(m / R)
-    dlon = dlat / math.cos(math.radians(lat))
+    dlon = dlat / dmath.cos(math.radians(lat))
     return ",".join(f"{v:.6f}" for v in (lon - dlon, lat - dlat, lon + dlon, lat + dlat))
 
 
 def across(aim_deg):
     """Where across a picture (0 left, 1 right) something aim_deg right of the camera's heading is."""
-    f = 0.5 + math.tan(math.radians(max(-89.0, min(89.0, aim_deg)))) / (2 * math.tan(math.radians(LENS_DEG / 2)))
+    f = 0.5 + dmath.tan(math.radians(max(-89.0, min(89.0, aim_deg)))) / (2 * dmath.tan(math.radians(LENS_DEG / 2)))
     return max(0.0, min(1.0, f))
 
 
