@@ -14,6 +14,8 @@ GROUPS = {"roads_tile": "road tiles", "roads_skin": "road surfaces", "veg_tile":
           "bldpack_tile": "building packs", "bldsky_tile": "skyline", "bldhz_tile": "horizon towers",
           "brfar_tile": "far bridges", "far_tile": "ground tiles", "turbines_tile": "wind turbines"}
 MOST_CHANGED = 40           # compare's list of changed objects
+# (how the loading went; far tiles are compared as they are drawn: their files name the session's materials)
+NOT_THE_WORLD = {"hello", "status", "load_progress", "anchor_progress", "far_tile", "far_retex", "far_swap"}
 SESSION_KEYS = {"slots", "slotSerial", "material", "swap", "sid", "id", "requestId", "path"}
 RINGS_M = (0, 150, 300, 1000)
 
@@ -147,7 +149,7 @@ def server(cap):
         out["peak_mb"] = max(shared or [u["rss_mb"] for u in usage])
         out["peak_processes"] = max(u["procs"] for u in usage)
     jobs, waits, hosts, plans, slow = collections.defaultdict(list), collections.Counter(), {}, [], []
-    for p in sorted(glob.glob(os.path.join(cap.path, "jobtrace", "jt-*.jsonl"))):
+    for p in sorted(glob.glob(os.path.join(glob.escape(cap.path), "jobtrace", "jt-*.jsonl"))):
         for r in _lines(p):
             ev = r.get("ev")
             if ev == "job":
@@ -206,7 +208,7 @@ def build(cap):
     out = {"capture": cap.path, "place": [m["lat"], m["lon"]], "settled": m.get("settled"), "error": m.get("error"),
            "seconds": m.get("seconds", cap.end), "server_commit": (m.get("server") or {}).get("commit", "")[:12],
            "env": m.get("env"), "settings": m.get("settings"), "graphics": m.get("graphics"),
-           "experimental": m.get("experimental"), "switches": m.get("switches"), "milestones_s": {"anchor": _r(anchor), "graded_ground": m.get("graded_s"),
+           "experimental": m.get("experimental"), "switches": m.get("switches"), "map_release": m.get("map_release"), "milestones_s": {"anchor": _r(anchor), "graded_ground": m.get("graded_s"),
                                                  "far_field_done": m.get("far_done_s")},
            "loading": load, "on_screen": kinds, "heaviest": heavy, "server": server(cap)}
     drive = m.get("drive") or {}
@@ -233,7 +235,8 @@ def text(r):
         g = r["graphics"]
         L.append(f"view {'the horizon' if not g['viewM'] else str(round(g['viewM'] / 1000)) + ' km'}; settings changed: "
                  + (", ".join(f"{k}={v}" for k, v in (r["settings"] or {}).items()) or "none") + "; switches on: "
-                 + (", ".join(r["experimental"] or []) or "none"))
+                 + (", ".join(r["experimental"] or []) or "none")
+                 + (f"; map data: Overture {r['map_release']}" if r.get("map_release") else ""))
     L.append("milestones (s): " + "  ".join(f"{k} {v if v is not None else '-'}" for k, v in r["milestones_s"].items()))
     L += ["", f"{'loading':<16}{'tiles':>6}{'first':>8}{'median':>8}{'last':>8}   all in within 0 / 150 / 300 / 1000 m; sent again"]
     for k, v in r["loading"].items():
@@ -332,8 +335,11 @@ def compare(a, b):
         out["terrain"]["changed_holes"] = len(ha ^ hb)
     out["unsettled"] = [n for n, c in (("a", a), ("b", b)) if not c.meta.get("settled")]
     out["settings"], out["experimental"] = ([c.meta.get(k) for c in (a, b)] for k in ("settings", "experimental"))
-    out["made_with"] = {k: [a.meta.get(k), b.meta.get(k)] for k in ("settings", "switches", "graphics", "extra", "quick", "offline", "rebuild")
+    out["map_release"] = [c.meta.get("map_release") for c in (a, b)]
+    out["made_with"] = {k: [a.meta.get(k), b.meta.get(k)] for k in ("settings", "switches", "map_release", "graphics", "extra", "offline", "rebuild")
                         if a.meta.get(k) != b.meta.get(k)}
+    days = [str(c.meta.get("started") or "")[:10] for c in (a, b)]
+    out["other_days"] = days if all(days) and days[0] != days[1] and not (_steady(a) and _steady(b)) else None
     la_, lb_ = loading(a)[0], loading(b)[0]
     out["last_s"] = {k: [la_.get(k, {}).get("last_s"), lb_.get(k, {}).get("last_s")] for k in GROUPS.values()
                      if k in la_ or k in lb_}
@@ -341,6 +347,45 @@ def compare(a, b):
     if ca is not None and cb is not None:
         out["server_cpu_s"] = [ca, cb]
     return out
+
+
+def differences(a, b):
+    """What is not the same in the worlds two captures ended with, in words ([]: nothing). Times, the messages' order and
+    what was sent twice do not count."""
+    d = compare(a, b)
+    out = [f"{n} {k} objects" for k, v in d["objects"].items() if (n := v["changed"] + v["only_a"] + v["only_b"])]
+    out += [f"{v['tiles_changed']} tiles of {k} items" for k, v in d["items"].items() if v["tiles_changed"]]
+    t = d.get("terrain")
+    if t is None:
+        out.append("the terrain block")
+    elif t["changed_samples"] or t["changed_holes"]:
+        out.append(f"{t['changed_samples']} heights and {t['changed_holes']} holes of the terrain block")
+    # and the last message of every kind and tile, with its files: the ground's photo and paint, water, the road graph, deck
+    # spans, turbines, whatever else a later server sends
+    la, lb = ({(r["m"].get("type"), str(r["m"].get("key"))): r for r in c.records if r["d"] == "in"} for c in (a, b))
+    other = collections.Counter(k[0] for k in set(la) | set(lb) if k[0] not in NOT_THE_WORLD and _content(a, la.get(k)) != _content(b, lb.get(k)))
+    return out + [f"{n} {k} message{'s' * (n > 1)}" for k, n in sorted(other.items(), key=str)]
+
+
+def _content(cap, r):
+    return r and _named(r["m"], r.get("f") or {}, cap.json_of(r))
+
+
+def _steady(cap):
+    """Does nothing in it go by the date or the weather: a fixed season (the setting, or --season, which wins), and in
+    the server's environment no real winter (a preset is fixed) and no wet roads?"""
+    import experimental
+    m = cap.meta
+    if m.get("switches") is None:           # (an older capture does not say)
+        return False
+    season = (m.get("settings") or {}).get("seasonDate", "real")
+    words = [w for t in m.get("extra") or [] for w in t.split("=", 1)]
+    for k, v in zip(words, words[1:]):
+        if k == "--season" and v != "auto":
+            season = v
+    winter = experimental.env_value(m["switches"], "expWinter") \
+        and m["switches"].get("BNE_WINTER", "").strip().lower() not in ("light", "heavy", "ice")
+    return season != "real" and not winter and not experimental.env_value(m["switches"], "expWetRoads")
 
 
 def _differs(a, x, b, y):
@@ -374,6 +419,12 @@ def compare_text(d):
          + (", ".join(d["experimental"][k] or []) or "none") for k, n in enumerate("ab")]
     if d["unsettled"]:
         L.append(f"WARNING: {' and '.join(d['unsettled'])} had not finished loading: a difference may only be tiles still on their way")
+    if d["other_days"]:
+        L.append(f"WARNING: made on different days ({' / '.join(d['other_days'])}) and not both steady (--steady): the season, snow and "
+                 "wet roads go by the date and the weather, so a difference may only be that")
+    if d["map_release"][0] or d["map_release"][1]:
+        L.append("map data: " + (f"Overture {d['map_release'][0]}" if d["map_release"][0] == d["map_release"][1] else
+                                 f"Overture {d['map_release'][0] or 'not said'} / {d['map_release'][1] or 'not said'}"))
     L += ["",
          f"{'on screen':<16}{'same':>6}{'changed':>9}{'only a':>8}{'only b':>8}{'triangles a':>13}{'b':>10}"]
     for k, v in d["objects"].items():

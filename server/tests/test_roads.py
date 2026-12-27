@@ -1676,6 +1676,20 @@ def _strip_mesh(tx, feats):
     return roadmesh.build(FRAME, _strips(tx, feats), flat, (x0, y0, 0.0), clip=(x0, y0, x1, y1)), x0
 
 
+class DrivewayEdgesTest(unittest.TestCase):
+    def test_mapped_paved_driveways_have_no_dirt_edge(self):
+        def chunks(surface_, service):
+            f = features([[(20, 60), (220, 60)]], ["service"], surfaces=[(0, surface_)], ids=["entry"])
+            f.attrs["osm_service"] = np.array([service])
+            return roads.build_tile(FRAME, 0, 0, [f], flat)
+        edge = lambda pieces: [p for p in pieces if p["m"] == roads.EDGE_DECAL["m"]]
+        self.assertTrue(edge(chunks("asphalt", "alley")))
+        self.assertFalse(edge(chunks("asphalt", "driveway")))
+        gravel = chunks("gravel", "alley")
+        self.assertTrue(gravel)
+        self.assertEqual(gravel, chunks("gravel", "driveway"))
+
+
 class DirtStripTest(unittest.TestCase):
     """Dirt and gravel roads keep a mesh of BeamNG's rutted road strip over the ground's tint (roads.DIRT_LOOK, from
     PR #455), fading at its sides and open ends; BNE_DIRT_STRIPS=off: none."""
