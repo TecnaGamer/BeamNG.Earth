@@ -3251,13 +3251,14 @@ DUAL_ANGLE_DEG = 25.0       # ... parallel within this
 
 
 
-def dual_carriageways(feats, specs, left_hand=False):
+def dual_carriageways(feats, specs, left_hand=False, alongside=False):
     """specs with the two carriageways of a divided road made one-way when the map says neither is (Boston St,
     Baltimore: two "primary" roads either side of a wide median, each with its own double yellow centre line, the
     user's report 2026-10-14). Two roads of one name and class running side by side DUAL_GAP_M apart over most of
     the shorter one; each runs so that the other is on its left (driving on the right) or right. Nameless one-way
     pieces (Sweden's 2+1 roads) are only kept from overlapping. Pure (earthfast.RoadRules.dual_carriageways; road_specs
-    pairs its own in the same kernel)."""
+    pairs its own in the same kernel). alongside: paired by the stretch where they really run side by side
+    (roadnet/dualpair.rs), as the Revamped roads always are."""
     import europewalks
     if feats.attrs.get("name") is None:
         return specs
@@ -3266,9 +3267,33 @@ def dual_carriageways(feats, specs, left_hand=False):
     import fast
     fast.require(381, "dual_cols")
     cols = fast._ef.dual_cols(list(specs), pos)
-    d = _road_rules().dual_carriageways(inp["geo"], inp["cols"], inp["built"], cols, _spec_prm(feats),
+    prm = _spec_prm(feats)
+    if alongside:
+        prm["STREET_DUAL_OVERLAP"] = 1.0
+    d = _road_rules().dual_carriageways(inp["geo"], inp["cols"], inp["built"], cols, prm,
                                         europewalks.enabled(), bool(left_hand))
     return fast._ef.dual_apply(list(specs), d)
+
+
+def navigation_specs(feats, specs, left_hand=False):
+    """road_specs' specs with the directions the AI graph takes (navgraph.build), the drawn widths and medians as they are.
+    The drawn roads pair a road with one other whole line, so the next pieces of the same two-way street, joined at their
+    ends, passed as its other carriageway: consecutive pieces one-way against each other, dead ends to the traffic
+    (GitHub #1286, a street in Chicago). A direction only the pairing gave stays where the two really run side by side."""
+    import lanegraph
+    if lanegraph.MODE == "surface" or feats.attrs.get("name") is None:      # (paired that way already)
+        return specs
+    mapped = np.asarray(_spec_inputs(feats)["cols"]["has_ow"], bool)
+    paired = [i for i, sp in enumerate(specs) if sp is not None and sp.oneway and not mapped[i]]
+    if not paired:
+        return specs
+    out, asked = list(specs), list(specs)
+    for i in paired:
+        asked[i] = asked[i]._replace(oneway=False, dir=0)
+    read = dual_carriageways(feats, asked, left_hand, alongside=True)
+    for i in paired:
+        out[i] = out[i]._replace(oneway=read[i].oneway, dir=read[i].dir)
+    return out
 
 
 URBAN_MEDIAN_M = 1.5    # m: a city's divided road (centre lines within URBAN_MEDIAN_GAP_M): a narrow concrete median,
