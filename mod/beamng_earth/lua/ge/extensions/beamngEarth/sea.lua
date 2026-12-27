@@ -216,6 +216,18 @@ local function makePhys(p, z, size, depth)
   M.physMade = M.physMade + 1
 end
 
+-- Tile t's up axis onto the local vertical (nx, ny, nz): the standard rotation of asin(|n|) about (-ny, nx, 0). The
+-- engine's axis-angle 'rotation' field turns the other way, as BeamNG's quaternions do (geodesy.lua
+-- Transform:beamngQuat; mathlib's LuaQuat:toTorqueQuat hands a quaternion's axis and angle to this field unchanged),
+-- so the axis goes in negated. With (-ny, nx, 0) every tile rose away from the anchor instead of following the curve,
+-- up to ~4 m over low coasts 13 km out (GitHub #1705).
+local function tilt(o, t)
+  local n = math.sqrt(t.nx * t.nx + t.ny * t.ny)
+  if n > 1e-9 then
+    o:setField('rotation', 0, string.format('%.9f %.9f 0 %.6f', t.ny / n, -t.nx / n, math.deg(math.asin(math.min(n, 1)))))
+  end
+end
+
 local function create(key, t)
   if (t.depth or M.DEPTH_M / 2) <= .01 then made[key] = { t = t }; return end
   local o = createObject('WaterBlock')
@@ -226,11 +238,7 @@ local function create(key, t)
   end
   for _, x in ipairs(TEXTURES) do o:setField(x[1], 0, exists(x[2]) and x[2] or x[3]) end
   o:setField('cubemap', 0, 'BNG_Sky_01_cubemap')
-  -- the local vertical: a tilt of |n| radians about (-ny, nx, 0)
-  local n = math.sqrt(t.nx * t.nx + t.ny * t.ny)
-  if n > 1e-9 then
-    o:setField('rotation', 0, string.format('%.9f %.9f 0 %.6f', -t.ny / n, t.nx / n, math.deg(math.asin(math.min(n, 1)))))
-  end
+  tilt(o, t)
   o:setPosition(vec3(t.x, t.y, t.z))
   -- a little larger than its square: tilted neighbours meet without a hairline gap (2026-10-13)
   o:setScale(vec3(t.size + M.TILE_OVERLAP_M, t.size + M.TILE_OVERLAP_M, 2 * (t.depth or M.DEPTH_M / 2)))
@@ -527,10 +535,7 @@ function M.transform(xf, newAnchorId, anchor)
     local o = m.id and scenetree.findObjectById(m.id)
     if o then
       local t = m.t
-      local n = math.sqrt(t.nx * t.nx + t.ny * t.ny)
-      if n > 1e-9 then
-        o:setField('rotation', 0, string.format('%.9f %.9f 0 %.6f', -t.ny / n, t.nx / n, math.deg(math.asin(math.min(n, 1)))))
-      end
+      tilt(o, t)
       o:setPosition(vec3(t.x, t.y, t.z))
     end
   end

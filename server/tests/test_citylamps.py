@@ -62,6 +62,17 @@ class ModTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(shapes, name + ".dae")), name)
         self.assertIn("beamngEarth/city_lamps'", lua, "its materials directory is loaded")
         self.assertTrue(os.path.exists(os.path.join(shapes, "main.materials.json")))
+        for group, mesh, height in (
+            (citylamps.G_AU, "bne_lamp_au_swept", 6.5),
+            (citylamps.G_AU_MAIN, "bne_lamp_au_main", 10.5),
+            (citylamps.G_AU_HIGHWAY, "bne_lamp_au_highway", 13.7),
+        ):
+            with self.subTest(group=group):
+                self.assertRegex(lua, rf"{group} = \{{ \{{ '[^']*city_lamps/{mesh}', {re.escape(str(height))} \}} \}}")
+                self.assertTrue(os.path.exists(os.path.join(shapes, mesh + ".dae")))
+                self.assertEqual(furniture.LAMP_H[group], height)
+                self.assertEqual(furniture.LAMP_HEADS[group], citylamps.AU_LAMP_HEADS[group])
+                self.assertEqual(furniture.COLLISION_BOXES[group][0], height)
 
     def test_the_model_is_9_m_tall_with_its_luminaire_where_the_lens_is(self):
         for name in ("bne_lamp_eu_steel", "bne_lamp_eu_concrete"):

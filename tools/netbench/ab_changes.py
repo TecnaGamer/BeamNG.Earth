@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 ROOT = os.environ["AB_ROOT"]          # a bench.sh run: ROOT/{before,after}/{net.log,places.jsonl}
 # (label, predicate on (host, path, range))
 ROWS = (
-    ("3DBAG (gzip)", lambda h, p, r: h == "data.3dbag.nl"),
+    ("3DBAG (gzip)", lambda h, p, r: h in ("api.3dbag.nl", "data.3dbag.nl")),
     ("IGN WFS (gzip)", lambda h, p, r: h == "data.geopf.fr" and p.startswith("/wfs")),
     ("Mapterhorn tiles (lidar test by HEAD)", lambda h, p, r: h == "tiles.mapterhorn.com"),
     ("NOAA bathymetry", lambda h, p, r: h == "gis.ngdc.noaa.gov"),
