@@ -1685,7 +1685,9 @@ class DrivewayEdgesTest(unittest.TestCase):
         edge = lambda pieces: [p for p in pieces if p["m"] == roads.EDGE_DECAL["m"]]
         self.assertTrue(edge(chunks("asphalt", "alley")))
         self.assertFalse(edge(chunks("asphalt", "driveway")))
-        self.assertEqual(edge(chunks("gravel", "alley")), edge(chunks("gravel", "driveway")))
+        gravel = chunks("gravel", "alley")
+        self.assertTrue(gravel)
+        self.assertEqual(gravel, chunks("gravel", "driveway"))
 
 
 class DirtStripTest(unittest.TestCase):
