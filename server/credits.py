@@ -124,6 +124,7 @@ FEATURES = {
     "roof:lod2-ch": "swisstopo (swissBUILDINGS3D)",
     "roof:lod2-ee": "Estonian Land and Spatial Development Board",
     "roof:lod2-wien": "Stadt Wien (data.wien.gv.at)",
+    "roof:lidar-nz": "LINZ and councils (lidar, aerial photos, building outlines)",
     "roof:3dbag": "3DBAG (tudelft3d, 3DGI)",
     "bld:bdtopo-fr": "IGN BD TOPO",
     "bld:landsd-hk": "HK Gov LandsD (CSDI)",
@@ -179,6 +180,10 @@ LONG = {
                     "(Copernicus Programme), data changed",
     "roof:lod2-wien": "Roof shapes and heights in Vienna: Datenquelle: Stadt Wien - data.wien.gv.at (Generalisiertes "
                       "Dachmodell LOD2.1, CC BY 4.0), data changed",
+    "roof:lidar-nz": "Roof shapes, heights and colours in New Zealand: LiDAR 1m DSM and DEM, aerial photos and NZ Building "
+                     "Outlines, Toit\u016b Te Whenua Land Information New Zealand and the councils that commissioned the "
+                     "surveys (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/), measured from the surface models, "
+                     "data changed",
 }
 SHORT.update(FEATURES)
 # Both canopy sources include the Meta/WRI credit. Show the forest type alongside it once.

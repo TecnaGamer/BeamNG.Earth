@@ -9,6 +9,8 @@ BeamNG.Earth-data (railtags.py). Nothing is parsed while playing.
 
 A record joins the footprint it stands in, so the footprints stay the map's. What the map says itself wins: a mapped
 roof:shape or height is kept; a machine-learned height is not a mapped one and gives way to the survey's (OVER_GUESS).
+A shard may also carry the roof's colour (`rgb`, from an aerial photo: tools/build_lidar_roofs.py): it fills
+roof_color, and for a pitched roof roof_material (roof_material()), where the map has neither.
 Outside the countries' boxes, where a shard is missing, or offline: no records, today's predicted roofs. The sources and
 their licences are in CREDITS.md; each country's credit shows near its shards.
 
@@ -16,6 +18,7 @@ their licences are in CREDITS.md; each country's credit shows near its shards.
   BNE_LOD2_DIR         a local folder with <dir>/<folder>/<x>/<y>.npz instead of the site (testing a build before it
                        is published); nothing is fetched then
 """
+import colorsys
 import io
 import logging
 import math
@@ -43,12 +46,15 @@ CELL_M = 32.0                   # the grid a tile's records are looked up in
 # A country's shards: its folder on the site (and in the cache), the box nothing outside of asks for one (south, west,
 # north, east), and its credit (credits.FEATURES). A folder per country: each is built and published on its own, and
 # the z10 tiles on a border (Basel, Konstanz) hold each country's records in its own shard.
-Country = namedtuple("Country", "key folder box credit")
+# steel: the roof_material word of a steel roof there ("corrugated_iron": New Zealand's painted corrugated sheet; else "metal")
+Country = namedtuple("Country", "key folder box credit steel", defaults=("metal",))
 SOURCES = (
     Country("de", "lod2", (47.2, 5.8, 55.1, 15.1), "roof:lod2-de"),            # the German states (AdV)
     Country("ch", "lod2-ch", (45.8, 5.9, 47.85, 10.55), "roof:lod2-ch"),      # swissBUILDINGS3D: CH and Liechtenstein
     Country("ee", "lod2-ee", (57.45, 21.6, 59.85, 28.25), "roof:lod2-ee"),    # Estonia
     Country("wien", "lod2-wien", (48.11, 16.17, 48.33, 16.58), "roof:lod2-wien"),   # Vienna (the city's roof model)
+    # New Zealand: roofs and heights measured from LINZ's 1 m lidar surface and terrain models (tools/build_lidar_roofs.py)
+    Country("nz", "lod2-nz", (-47.5, 166.3, -34.3, 178.7), "roof:lidar-nz", "corrugated_iron"),
 )
 # The countries whose surveyed height replaces a machine-learned one (_guessed). Not Switzerland's: its records' walls come
 # out at 5.2 m a storey on two-storey houses (Winterthur; Freising 3.1, Vienna 3.0), about 4 m too tall a house.
@@ -197,9 +203,9 @@ class Source:
         lats, lons, _ = frame.enu_to_geodetic(np.array([x0 - m, x1 + m, x0 - m, x1 + m]),
                                               np.array([y0 - m, y0 - m, y1 + m, y1 + m]), 0.0)
         s, w, n, e = float(np.min(lats)), float(np.min(lons)), float(np.max(lats)), float(np.max(lons))
-        shards = [(self.shard(x, y, c.folder), c.key in OVER_GUESS)
-                  for c in SOURCES for x, y in tiles_over(s, w, n, e, c.box)]
-        shards = [dict(sh, over_guess=over) for sh, over in shards if sh]
+        got = [(self.shard(x, y, c.folder), c.key in OVER_GUESS, c.steel)
+               for c in SOURCES for x, y in tiles_over(s, w, n, e, c.box)]
+        shards = [dict(sh, over_guess=over, steel=steel) for sh, over, steel in got if sh]
         if not shards:
             return None
         return Records(frame, shards, x0 - m, y0 - m, x1 + m, y1 + m)
@@ -211,9 +217,16 @@ def decode(body):
         return {}
     try:
         with np.load(io.BytesIO(body), allow_pickle=False) as z:
-            return {"lat": z["lat"].astype(np.float64) / 1e6, "lon": z["lon"].astype(np.float64) / 1e6,
-                    "code": z["code"].astype(np.int32), "height": z["height"].astype(np.float32) / 10.0,
-                    "roof": z["roof"].astype(np.float32) / 10.0}
+            out = {"lat": z["lat"].astype(np.float64) / 1e6, "lon": z["lon"].astype(np.float64) / 1e6,
+                   "code": z["code"].astype(np.int32), "height": z["height"].astype(np.float32) / 10.0,
+                   "roof": z["roof"].astype(np.float32) / 10.0}
+            if "rgb" in z.files:        # (the roof's colour from an aerial photo, uint8 n x 3; 0 0 0: not known; optional)
+                c = z["rgb"].astype(np.float32)
+                known = c.any(axis=1)
+                c = c / 255.0
+                c[~known] = np.nan
+                out["rgb"] = c
+            return out
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:   # (EOFError: empty, BadZipFile: cut short)
         log.warning("lod2 shard unreadable: %s", e)
         return {}
@@ -223,7 +236,7 @@ class Records:
     """A tile's records in its frame, found by the footprint they stand in."""
 
     def __init__(self, frame, shards, x0, y0, x1, y1):
-        e, n, code, height, roof, over = [], [], [], [], [], []
+        e, n, code, height, roof, over, rgb, steel = [], [], [], [], [], [], [], []
         for s in shards:
             k = (s["lat"] > -90.0)
             ee, nn, _ = frame.geodetic_to_enu(s["lat"][k], s["lon"][k], 0.0)
@@ -234,9 +247,13 @@ class Records:
             height.append(s["height"][k][keep])
             roof.append(s["roof"][k][keep])
             over.append(np.full(int(keep.sum()), bool(s.get("over_guess"))))
+            rgb.append(s["rgb"][k][keep] if "rgb" in s else np.full((int(keep.sum()), 3), np.nan, np.float32))
+            steel.append(np.full(int(keep.sum()), s.get("steel", "metal"), dtype=object))
         self.e, self.n = np.concatenate(e), np.concatenate(n)
         self.code, self.height, self.roof = np.concatenate(code), np.concatenate(height), np.concatenate(roof)
         self.over_guess = np.concatenate(over)
+        self.rgb = np.concatenate(rgb)
+        self.steel = np.concatenate(steel)
         self.grid = {}
         for i, key in enumerate(zip((self.e // CELL_M).astype(np.int64).tolist(),
                                     (self.n // CELL_M).astype(np.int64).tolist())):
@@ -278,6 +295,12 @@ class Records:
             at["height"] = float(self.height[i])
             if at.get("height_src"):
                 at["height_src"] = "lod2"       # (no longer the guess: plan's floors check and twins' rank read it)
+        c = self.rgb[i]
+        if np.isfinite(c).all() and not _text(at.get("roof_color")):
+            # the roof's colour in the aerial photo: the map's own colour and material win
+            at["roof_color"] = "#%02x%02x%02x" % tuple(int(round(float(v) * 255)) for v in c)
+            if not _text(at.get("roof_material")) and at.get("roof_shape") in PITCHED:
+                at["roof_material"] = roof_material(c, self.steel[i])
         return at
 
 
@@ -286,6 +309,22 @@ def _guessed(at):
     footprints): the surveyed height replaces it, as France's BD TOPO does (bdtopo.py)."""
     import buildings
     return str(at.get("height_src") or "") in buildings.ML_HEIGHT_SOURCES
+
+
+# the roof shapes a material is chosen for (a flat or unknown roof keeps the generator's material: only its colour is set)
+PITCHED = frozenset(("gabled", "hipped", "half-hipped", "skillion", "mansard", "pyramidal", "gambrel"))
+
+
+def roof_material(rgb, steel="metal"):
+    """The roof material a pitched roof of this colour (r, g, b in 0..1) is drawn in: "tile" for terracotta (orange to
+    red-brown hues, fairly saturated), else steel (the word of its source: Country.steel; painted steel: grey, green,
+    charcoal, red, blue; most roofs of New Zealand, Australia and many other places)."""
+    h, s, v = colorsys.rgb_to_hsv(float(rgb[0]), float(rgb[1]), float(rgb[2]))
+    return "tile" if 10.0 / 360.0 <= h <= 40.0 / 360.0 and 0.28 <= s <= 0.80 and v >= 0.30 else steel
+
+
+def _text(v):
+    return isinstance(v, str) and bool(v.strip())
 
 
 def _known(v):
