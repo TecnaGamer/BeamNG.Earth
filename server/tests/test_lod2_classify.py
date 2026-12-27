@@ -487,6 +487,13 @@ class BuilderTest(unittest.TestCase):
             self.assertEqual(doubt("NW", nw, all4[:2] + all4[3:]), (1, [nw[1]]))
             self.assertEqual(doubt("NW", nw, all4[1:]), (1, nw[1:3]))           # (281 has no buildings, or no file)
             self.assertEqual(doubt("NW", nw, [all4[0]] + all4), (0, []))        # (a tile's rows twice: a stopped run)
+            # (a tile without buildings fetched twice, a run stopped before its line in the log, counted for one not there)
+            ten = [f"LoD2_32_{e}_5652_1_NW.gml" for e in range(280, 290)]
+            had = [gzip.compress(b"") if e == 282 else member(e, 5652) for e in range(280, 290)]
+            self.assertEqual(doubt("NW", ten, had), (0, []))
+            self.assertEqual(doubt("NW", ten, had[:2] + [had[2]] * 2 + had[3:]), (0, []))
+            self.assertEqual(doubt("NW", ten, had[:2] + [had[2]] * 2 + had[3:7] + had[8:]), (1, [ten[2], ten[7]]))
+            self.assertEqual(doubt("NW", ten, [had[5]] + had[:7] + had[8:]), (1, [ten[2], ten[7]]))
             self.assertEqual(doubt("BY", ["690_5336.gml", "692_5336.gml"], [member(691, 5337)]), (1, ["692_5336.gml"]))
             self.assertEqual(doubt("HB", ["HB.zip", "BHV.zip"], [member(480, 5880)]), (1, ["HB.zip", "BHV.zip"]))
             self.assertEqual(doubt("BW", ["387_5262"], []), (0, []))            # (a guessed square)
