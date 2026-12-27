@@ -16380,7 +16380,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             import drivefeat as _df
             crosswalks, mteeth, jlines, mz = _df.mapped_marks(roads, drive["marks"], crosswalks, jlines, signals,
                                                               country, left_hand)
-            teeth = teeth + mteeth
+            if str(country or "").upper() != "BE":      # (Belgium's below: its own triangles, the mapped signs' too)
+                teeth = teeth + mteeth
             zebras = zebras + [(np.array([cw["a"], cw["b"]])[:, :2], cw["w"] / 2) for cw in mz]
         if str(country or "").upper() == "BE":
             # Belgium: triangles where a road gives way (a roundabout's entries below), a stop line only where one stops
@@ -16389,7 +16390,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             m14, crosswalks = _gw.belgian_lines(
                 furniture.give_way_arms(roads, signals, country, priority, rings=False),
                 None if signals is None else furniture.give_way_arms(roads, signals, country, priority, stops=True),
-                crosswalks, left_hand)
+                crosswalks, left_hand, furniture.junction_arms(roads), _gw.halts(signals, priority))
             teeth = teeth + m14
         # every other country: a give-way line across each roundabout entry (roundabouts.entry_marks)
         import roundabouts as _rb

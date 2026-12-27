@@ -571,6 +571,15 @@ def signal_spot(c, u, right, wide, half, lines, group=G_SIGNAL, base_z=0.0, grou
     return _off_carriageways(c, u, right, wide + 2.5, half + 1.0, lines, group, base_z, ground, clearance, yaw)
 
 
+def junction_arms(roads):
+    """[(fid, spec, centreline from the junction, half the widest arm's width)] of every paved arm of the junctions of
+    three arms or more, whatever controls it (give_way_arms' form; markings.belgian_lines)."""
+    lines = {fid: pts for fid, _, pts, _ in roads}
+    return [(a[0], a[1], np.asarray(lines[a[0]] if a[4] else lines[a[0]][::-1], np.float64),
+             max(b[1].width for b in arms) / 2)
+            for arms in _arms(roads).values() if len(arms) >= 3 for a in arms if a[1].kind == "paved"]
+
+
 def give_way_arms(roads, signals=None, country=None, priority=None, stops=False, rings=True):
     """[(fid, spec, centreline from the junction, half the widest arm's width)] of the paved arms that give way
     (junction_controls), for their line on the road (markings.give_way_lines); stops: instead the arms that stop,

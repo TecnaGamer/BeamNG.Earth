@@ -574,15 +574,51 @@ def give_way_lines(arms, crosswalks, left_hand=False, gap=M14_GAP):
     return teeth, gone
 
 
-def belgian_lines(giving, stopping, crosswalks, left_hand=False):
+HALT_NEAR_M = 25.0      # m from a mapped signal or stop sign a stop line of no known junction arm is that one's
+
+
+def halts(signals, priority):
+    """(n, 2) xy of the mapped traffic signals (furniture.mapped_signals') and stop signs (secrossings.nodes' priority)."""
+    got = [np.asarray(signals, np.float64).reshape(-1, 2)] if signals is not None else []
+    if priority is not None and len(priority):
+        got.append(priority[priority[:, 2] == 1.0][:, :2])
+    return np.concatenate(got) if got else np.zeros((0, 2))
+
+
+def _arm_lines(arms, crosswalks):
+    """Indices of the crosswalks rows that are a stop line on one of arms (give_way_lines' form), on the half of it (at
+    most M14_LOOK_M) that is its junction's."""
+    rows = [(j, 0.5 * (cw["a"][:2] + cw["b"][:2])) for j, cw in enumerate(crosswalks) if cw.get("stop")]
+    out = set()
+    for _, spec, line, _wide in arms if rows else ():
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line[:, :2], axis=0).T))]
+        if s[-1] < 1.0:
+            continue
+        st = np.arange(0.0, min(s[-1] / 2, M14_LOOK_M), 1.0)
+        along = np.stack([dnp.interp(st, s, line[:, k]) for k in range(2)], 1)
+        out |= {j for j, mid in rows if dnp.hypot(*(along - mid).T).min() < spec.width / 2 + 1.0}
+    return out
+
+
+def belgian_lines(giving, stopping, crosswalks, left_hand=False, arms=(), halts=None):
     """(triangles, crosswalks) of Belgium's junctions: giving, the arms that give way (furniture.give_way_arms), get the
-    triangles; crosswalks without the stop lines on any arm but stopping's (its stops: a mapped B5, traffic lights; None:
-    not known, only giving's go). A stop line is where drivers must stop (MB 11 October 1976 art. 18.1), and the
-    crosswalks' own (junctions.find) stand before every one, also where nobody has a sign."""
+    triangles; crosswalks without the stop lines where no driver must stop (MB 11 October 1976 art. 18.1; the
+    crosswalks' own, junctions.find, stand before every one, also where nobody has a sign). Those of stopping (its
+    stops: a mapped B5, traffic lights; None: not known, only giving's go) stay. Another one goes on an arm of a
+    junction (arms, furniture.junction_arms), and anywhere else unless a mapped signal or stop sign is within
+    HALT_NEAR_M (halts, (n, 2) xy: a crossing with lights between junctions, a junction on a road the map does not
+    split there)."""
     teeth, gone = give_way_lines(giving, crosswalks, left_hand, teeth_gap("BE"))
     if stopping is not None:
         stays = give_way_lines([a[:4] for a in stopping], crosswalks, left_hand)[1]
-        gone |= {j for j, cw in enumerate(crosswalks) if cw.get("stop") and j not in stays}
+        on_arm = _arm_lines(arms, crosswalks)
+        halts = np.asarray(halts if halts is not None else (), np.float64).reshape(-1, 2)
+        for j, cw in enumerate(crosswalks):
+            if not cw.get("stop") or j in stays:
+                continue
+            mid = 0.5 * (cw["a"][:2] + cw["b"][:2])
+            if j in on_arm or not len(halts) or float(dnp.hypot(*(halts - mid).T).min()) > HALT_NEAR_M:
+                gone.add(j)
     return teeth, [cw for j, cw in enumerate(crosswalks) if j not in gone]
 
 

@@ -40,6 +40,8 @@ M15_L, M15_FAST_L, M15_FAST_KMH = junctions.CROSSWALK["w"], 4.0, 60.0
 # that is 2.5 m wide (its råd for a two-way cycle crossing, 9.3.8.1)
 M16_SIDE, M16_GAP, M16_RIDE = 0.50, 0.50, 2.5
 
+SIGNS_ONLY = ("BE",)            # countries whose stop and give-way nodes alone are read for the junctions (tile_nodes)
+
 
 def wanted(country, de=False):
     """Whether a place's road tiles and road graph read the map's crossing, stop and give-way nodes (read): Sweden's
@@ -47,7 +49,16 @@ def wanted(country, de=False):
     junctions the tile decides, or the graph's window, reaching into Germany: designs.reads_here; the country code
     alone is the nearest airport's). Belgium's always, for its priority signs: a stop sign is only ever the map's there
     (furniture.GIVE_WAY_COUNTRIES). Nowhere else: no read, the guesses as before."""
-    return str(country or "").upper() in ("SE", "BE") or bool(de)
+    return str(country or "").upper() == "SE" or str(country or "").upper() in SIGNS_ONLY or bool(de)
+
+
+def tile_nodes(md, frame, keys, country, de=False):
+    """read's nodes of map cells keys for a road tile, or None where it reads none (wanted). A country of SIGNS_ONLY
+    reads them for its stop and give-way signs: no splitter islands from its refuges (roads.build_tile), as before."""
+    got = read(md, frame, keys) if wanted(country, de) else None
+    if got is not None and not de and str(country or "").upper() in SIGNS_ONLY:
+        got = {**got, "islands": []}
+    return got
 
 
 def _marks(tags):

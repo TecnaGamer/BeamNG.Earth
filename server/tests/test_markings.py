@@ -446,6 +446,20 @@ class GiveWayLineTest(unittest.TestCase):
         self.assertEqual((len(teeth), [cw is zebra for cw in cws]), (5, [True]), "giving way: triangles instead")
         self.assertEqual(len(markings.belgian_lines([], None, [zebra, line])[1]), 2, "signals not known: as it was")
 
+    def test_belgiums_stop_lines_off_the_junctions_arms_stay_at_lights(self):
+        # (a crossing with lights between two junctions; a junction on a road the map does not split there)
+        at = lambda y: {"a": np.array([-4.0, y, 3.0]), "b": np.array([4.0, y, 3.0]), "w": 0.45, "stop": True}   # noqa: E731
+        near, mid = at(12.0), at(80.0)
+        arms = [self.arm()]         # (60 m long: its first half is this junction's)
+        lights, sign = np.array([[0.0, 84.0]]), np.array([[0.0, 84.0, 1.0]])
+        kept = lambda halts: [cw["a"][1] for cw in markings.belgian_lines([], [], [near, mid], arms=arms,   # noqa: E731
+                                                                          halts=halts)[1]]
+        self.assertEqual(kept(markings.halts(lights, None)), [80.0], "the arm's goes, the crossing with lights keeps its")
+        self.assertEqual(kept(markings.halts(None, sign)), [80.0], "as with a mapped stop sign")
+        self.assertEqual(kept(markings.halts(np.zeros((0, 2)), sign * [1, 1, 0])), [], "a give-way sign stops nobody")
+        self.assertEqual(kept(np.array([[0.0, 10.0]])), [], "lights near an arm that has none itself: it goes")
+        self.assertEqual(kept(np.array([[0.0, 110.0]])), [], "lights 30 m off are another crossing's")
+
     def test_left_hand_and_one_way(self):
         self.assertTrue((np.concatenate(markings.give_way_lines([self.arm()], [], True)[0])[:, 0] > 0).all())
         self.assertEqual(len(markings.give_way_lines([self.arm(oneway=True)], [])[0]), 7, "the whole width")
