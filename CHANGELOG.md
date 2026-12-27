@@ -35,6 +35,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Parked cars should no longer appear along the median of a divided road that has no sidewalk profile (GitHub #1704, thanks Nukeys, #1723). Checked with a new test; not yet seen in a game.
 - A town roundabout's outer curb should no longer cut across the ring's lanes where a road joins it almost along the ring (GitHub #1702, thanks Nukeys, #1725). Checked with a new test and in a game.
 - Bridge decks iced over one night should now clear during a dry, sunny cold spell instead of staying icy for days: by day, frost and thin bare ice slowly turn to vapour below freezing (GitHub #1641, thanks Iliyarne, #1671). Not yet checked in a game.
+- Linux: reduced the chance of world server processes staying behind, holding memory, when the server is stopped while it is still starting. Checked with a new test; not tested in a game.
 - Roads near long railway bridges should spend less time loading (GitHub #1327, thanks sudo65536, #1718). Not yet checked in a game.
 - Reduced the chance of motorways and trunk roads showing the wrong number of lanes where the lanes change within one stretch; this comes with the next weekly lane data, not with the update itself (thanks IliasR, #1523). Not yet checked in a game.
 - With the experimental closed (watertight) meshes on (off by default), sidewalks and curbs should no longer get stretched faces across driveways and crossings (thanks rohansouthwell-glitch, #1614). Not yet checked in a game.
