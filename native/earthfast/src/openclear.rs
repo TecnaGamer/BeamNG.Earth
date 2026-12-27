@@ -393,6 +393,31 @@ mod tests {
         assert_eq!(keep, [false, true, true]);
     }
 
+    /// Prague (GitHub #2202): the strip kept beside another bore stood in a road's last metres before its own portal, that
+    /// road's roof ahead taken for one it reaches over. Told by the lines: cleared up to the portal, the tunnel itself kept.
+    #[test]
+    fn a_roads_own_tunnel_ahead_does_not_hold_the_strip_before_its_mouth() {
+        let pts: Vec<[f64; 2]> = [59.0, 61.0].iter().flat_map(|&x| (-6..=6).map(move |y| [x, y as f64])).collect();
+        let roof: Vec<bool> = pts.iter().map(|p| p[0] > 60.0 && p[1].abs() <= 4.5).collect();
+        let kept = |floor: f64, segs: &[Seg]| {
+            let under: Vec<Under> = pts.iter().map(|p| {
+                let z = if p[0] > 60.0 { floor } else { f64::NEG_INFINITY };
+                Under { floor: z, top: z, foot: [p[0], 0.0] }
+            }).collect();
+            let mut roofs = Vec::new();
+            roofs_of(&mut roofs, &[[60.0, 0.0, floor], [160.0, 0.0, floor]], 4.5, 3.0);
+            let mut keep = vec![true; pts.len()];
+            clear_lanes(&mut keep, &pts, &vec![10.0; pts.len()], &roof, &under, &roofs, segs, 0.5, 2.0);
+            keep
+        };
+        let to = |x0: f64, x1: f64| Seg { a: [x0, 0.0], b: [x1, 0.0], za: 4.0, zb: 4.0, half: 4.0 };
+        for segs in [vec![to(40.0, 60.0)], vec![to(40.0, 60.0), to(60.0, 62.0)]] {
+            for (p, k) in pts.iter().zip(kept(4.0, &segs)) {
+                assert!(k == (p[1].abs() > 4.5) || p[0] > 60.0 && k, "{p:?} {k}");
+            }
+        }
+    }
+
     #[test]
     fn a_road_near_the_ground_is_left() {
         assert!(run(&[road(-2.0, 9.0)]).iter().all(|v| v.1));

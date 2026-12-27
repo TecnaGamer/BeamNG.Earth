@@ -181,6 +181,11 @@ const STREET_DUG_M: f64 = 0.5;
 
 /// m: a dug stretch has at least this much of it under a roof, or it is not dug (a street and its pavements)
 const ROOF_RUN_M: f64 = 20.0;
+/// m: a buried floor that misses its cover under a street by no more than this is laid deeper there (deeper_sag) ...
+const SAG_M: f64 = 1.0;
+/// m: ... by the lack and this much more, SAG_TRIES times at most
+const SAG_SPARE_M: f64 = 0.05;
+const SAG_TRIES: usize = 3;
 /// the ramps' grade goes up by this much at a time (Roof)
 const ROOF_GRADE_STEP: f64 = 0.01;
 
@@ -290,18 +295,33 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
     let most = r.max_grade.max(grade);
     let first = grade.max((fall / (s[n - 1] - s[0]).max(1e-9)).min(most));
     let street = |q: usize| r.street.get(q).is_some_and(|&v| v > 0.5);
+    let uncovered = |out: &[f64]| -> Vec<usize> {
+        (0..n).filter(|&q| street(q) && floor[q] - out[q] > STREET_DUG_M && gc[q] - out[q] < r.covered).collect()
+    };
     loop {
         let mut gr = first;
         let (mut out, mut cut, mut bad);
         loop {
             out = ramped(s, gc, &floor, &target, &held, grade, gr, portals);
-            cut = (0..n).filter(|&q| street(q) && floor[q] - out[q] > STREET_DUG_M && gc[q] - out[q] < r.covered)
-                .collect::<Vec<usize>>();
+            cut = uncovered(&out);
             bad = roofless(s, gc, &floor, &out, r.covered, portals);
             if (cut.is_empty() && bad.is_empty()) || gr >= most - 1e-9 {
                 break;
             }
             gr = (gr + ROOF_GRADE_STEP).min(most);
+        }
+        // (short of its cover by no more than the rounding of the floor's own sag takes: laid deeper there. One street in
+        // a dip of the ground had 5.93 m for 6.0, was held at the ground for it, and the tunnel was an open trench for
+        // 60 m beside the next one, in Prague, GitHub #2202)
+        for _ in 0..SAG_TRIES {
+            let Some(t) = deeper_sag(s, gc, &out, &target, &cut, r.covered) else { break };
+            let o = ramped(s, gc, &floor, &t, &held, grade, gr, portals);
+            let c = uncovered(&o);
+            if c.len() >= cut.len() {
+                break;
+            }
+            bad = roofless(s, gc, &floor, &o, r.covered, portals);
+            (target, out, cut) = (t, o, c);
         }
         if !cut.is_empty() {
             held.extend(cut);           // (each held once: a held sample is on the hull)
@@ -313,6 +333,27 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
         let buried = (0..n).any(|q| floor[q] - out[q] > 1e-9);
         return (out, buried);
     }
+}
+
+/// The targets of a buried line laid deeper round the samples `cut`, streets over the floor `out` with less than
+/// `covered` over it: by what each lacks, as far as the rounding of the floor reaches. None: no sample lacks SAG_M or
+/// less with a target near it.
+fn deeper_sag(s: &[f64], gc: &[f64], out: &[f64], target: &[f64], cut: &[usize], covered: f64) -> Option<Vec<f64>> {
+    let mut t = target.to_vec();
+    let mut any = false;
+    for &q in cut {
+        let lack = covered - (gc[q] - out[q]);
+        if lack > SAG_M {
+            continue;
+        }
+        for k in 0..s.len() {
+            if (s[k] - s[q]).abs() <= 2.0 * BURY_SMOOTH_M && target[k].is_finite() {
+                t[k] = t[k].min(target[k] - lack - SAG_SPARE_M);
+                any = true;
+            }
+        }
+    }
+    any.then_some(t)
 }
 
 /// buried_floor's floor for one grade of its ramps (gentle: the grade it follows the ground at between them): the hull `floor` lowered to `target` (infinity: nothing wanted there), eased in
@@ -2833,6 +2874,27 @@ mod tests {
         // a street one steeper ramp reaches under (6 % does not: 105 m to 6 m)
         let (s, f, _) = level_line(600.0, &[], &[96.0], true);
         assert!(s.iter().zip(&f).all(|(&at, &z)| (at - 96.0).abs() > 6.0 || 20.0 - z >= 6.0), "{:?}", f);
+    }
+
+    #[test]
+    fn a_street_in_a_dip_of_the_ground_is_still_over_the_tunnel() {
+        // (GitHub #2202, Prague: the floor's rounding left 5.93 m of the 6.0 in the dip, and the street held the road at
+        // the ground) 600 m under a street whose ground dips by 1.5 m over 40 m
+        let s: Vec<f64> = (0..151).map(|i| i as f64 * 4.0).collect();
+        let g: Vec<f64> = s.iter().map(|&v| 20.0 - (1.5 - 1.5 * (v - 300.0f64).abs() / 40.0).max(0.0)).collect();
+        let street: Vec<f64> = s.iter().map(|&v| if (v - 300.0f64).abs() <= 6.0 { 1.0 } else { 0.0 }).collect();
+        let roof = super::Roof { covered: 6.0, max_grade: 0.08, street: &street };
+        let run = |need: f64| super::buried_floor_flag(&s, &g, &g, &g, &g, 4.0, need, 0.06, 2.0, 150.0, (true, true),
+                                                       Some(roof));
+        let (f, b) = run(6.1);
+        let k = 75;                                 // (the dip's lowest point)
+        let c = super::ramped(&s, &g, &super::lower_hull(&s, &g),
+                              &g.iter().map(|&v| v - 6.1).collect::<Vec<f64>>(), &[], 0.06, 0.08, (true, true));
+        assert!(g[k] - c[k] < 6.0, "no lack to correct: {}", g[k] - c[k]);
+        assert!(b && (k - 1..=k + 1).all(|q| g[q] - f[q] >= 6.0), "{:?}", &f[k - 3..k + 4]);
+        assert!((1..f.len()).all(|q| (f[q] - f[q - 1]).abs() <= 0.08 * (s[q] - s[q - 1]) + 1e-9));
+        // (no deeper than it takes, and nothing changed away from it)
+        assert!(g[k] - f[k] < 6.5 && (0..50).all(|q| (f[q] - c[q]).abs() < 1e-6), "{} {:?}", g[k] - f[k], &f[45..50]);
     }
 
     #[test]
