@@ -1141,6 +1141,23 @@ class RulesTest(unittest.TestCase):
                                  ("Ypres", (50.85, 2.885), belgium.FLANDERS), ("Riemst", (50.81, 5.60), belgium.FLANDERS)):
             self.assertEqual(belgium.region(*at), region, name)
 
+    def test_a_border_lookup_that_raises_leaves_the_road(self):
+        """The graph goes on without the borders: the limit by the region alone, asked again next time."""
+        import germany
+
+        class F:
+            rules = {}
+            attrs = {"cx": [4.835], "cy": [50.835]}
+
+        def broken(lat, lon):
+            raise OSError("band file")
+        self.addCleanup(navgraph._be_memo.clear)
+        navgraph._be_memo.clear()
+        sp = roads.Spec(7.0, "paved", False, "primary", False)
+        with mock.patch.object(germany, "_index", lambda: mock.Mock(at=broken)), mock.patch.object(germany, "_fail"):
+            self.assertAlmostEqual(navgraph.road_mph(F, 0, sp, mph=False, country="BE") * 1.609344, 70.0)
+        self.assertFalse(navgraph._be_memo)
+
     def test_belgian_roads_on_both_sides_of_a_border(self):
         """A road's limit is its own place's, whichever road beside it was asked first."""
         import countrybounds

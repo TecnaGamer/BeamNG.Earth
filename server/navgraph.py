@@ -190,10 +190,9 @@ def _be_kmh(feats, i, spec):
     got = _be_memo.get(key, _be_memo)       # (_be_memo itself: not there. One lookup: another thread may clear it)
     if got is _be_memo:
         import belgium
-        import countrybounds
-        code = countrybounds.bundled().at(lat, lon)
+        code = border_country(lat, lon)
         got = belgium.limit_kmh(lat, lon, spec.urban, through) if code in (None, "BE") else None
-        if code is None:            # (no border data yet, or the sea: asked again)
+        if code is None:            # (no border data yet, a lookup that raised, or the sea: asked again)
             return got
         if len(_be_memo) > 50000:
             _be_memo.clear()

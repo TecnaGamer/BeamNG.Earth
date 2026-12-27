@@ -82,7 +82,7 @@ def style(country, us):
     return {"CA": STYLE_CANADA, "SE": STYLE_SWEDEN, "PL": STYLE_POLAND}.get((country or "").upper(), STYLE_VIENNA)
 
 
-def _law(country):
+def law_of(country):
     """The country whose limits by law the signs post where none is mapped, or None (LAWS)."""
     code = str(country or "").upper()
     return code if code in LAWS else None
@@ -412,7 +412,7 @@ def build_tile(frame, tx, ty, elev, context, decks=(), left_hand=False, mph=True
     (dezones.tile); otherwise today's. towns: the town signs' towns (townentry.Towns.town_state) when they are on:
     Germany's general limits are then not posted (general). country: the tile's (LAWS)."""
     box = roads.tile_bbox(tx, ty)
-    signs = place(frame, box, context, left_hand, mph, face, _law(country))
+    signs = place(frame, box, context, left_hand, mph, face, law_of(country))
     if towns is not None and len(signs) and not mph:
         signs = signs[general(signs, towns)]
     extra = None

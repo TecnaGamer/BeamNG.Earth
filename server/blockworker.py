@@ -1616,6 +1616,10 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
     de = ()
     if dej:
         de = designs.cache_parts(True, geodesy.EnuFrame(lat, lon), designs.tile_reach(roadsmod_tile_bbox(tx, ty)))
+    import speedsigns
+    if speedsigns.law_of(country):          # (the limits by law ask the border data: Belgium's, navgraph._be_kmh)
+        import germany
+        de = (*de, "law", germany.signature())
     try:
         sv = src.version()
     except Exception:
