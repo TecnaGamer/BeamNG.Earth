@@ -17,6 +17,7 @@ RAIL_TOP_M = 0.58           # the rail head over the bed (railstationmesh.RAIL_T
 CROSS_PROUD_M = 0.025       # the rails' heads over the slab
 REACH_M = 2.2               # the slab runs this far past the outer rails
 RAMP_M = 1.6                # and slopes down to the ground over this
+LIFT_GRADE = 0.10           # m per m of ramp at most that higher ground beside it lifts it: the outer part no steeper than that
 WIDTH_M = 2.0
 WIDTH_RANGE_M = (1.0, 5.0)
 SPAN_MAX_M = 60.0           # a way crossing more than this of track in a run is not one crossing: left out
@@ -117,6 +118,8 @@ def add(mesh, frame, elev, st, link, collide=False):
         g_eff = np.minimum(g_safe + lat_extra, np.maximum(g_safe, z_c))
         z_ramp = g_eff + (z_c - g_eff) * up
         z_ramp = np.maximum(z_ramp, np.minimum(z_c, g_eff + 0.02))
+        plain = g_safe + (z_c - g_safe) * up            # (the ramp over the ground on the way's middle alone)
+        z_ramp = np.minimum(z_ramp, plain + LIFT_GRADE * RAMP_M * up)
         z = np.where(inside, z_c, z_ramp)
         z = np.maximum(z, g_safe + 0.02)
         rb._strip(mesh, line, z, w, THICK_M, CONCRETE, bm.KERB)

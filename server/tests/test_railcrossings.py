@@ -48,6 +48,21 @@ class RailcrossingsEnvelopeTests(unittest.TestCase):
             expected_end = 10.02 + (rc.STRIPE_LIFT_M if not collide else 0.0)
             self.assertAlmostEqual(float(end_z.max()), expected_end, delta=1e-6)
 
+    def test_ramp_on_a_cross_slope_is_little_steeper_than_on_the_flat(self):
+        # one uphill edge lifts the slab's whole width: the outer part must not become a kerb
+        link = _FakeLink(np.array([[0.0, 0.0], [20.0, 0.0]], np.float64), crosses=[(0, 10.0)], width=4.0)
+
+        def steepest(fn):
+            m = bm._Mesh()
+            rc.add(m, None, _dg(fn), _Station(), link, collide=True)
+            V = m.result(BIG, (0.0, 0.0, 0.0))[0]
+            xs = np.unique(np.round(V[:, 0], 6))
+            top = np.array([V[np.abs(V[:, 0] - x) < 1e-5, 2].max() for x in xs])
+            return float(np.max(np.abs(np.diff(top)) / np.diff(xs)))
+        flat = steepest(lambda pts: np.full(len(pts), 10.0))
+        for slope in (0.05, 0.25, 0.5, 2.0):
+            self.assertLessEqual(steepest(lambda pts, k=slope: 10.0 + k * pts[:, 1]), flat + rc.LIFT_GRADE + 1e-6, slope)
+
     def test_crowned_mid_ramp_lifts_without_burying_rails_or_stepping_end(self):
         # P2 regression: slab inside the crossing span must stay flat at z_c = rail head - proud.
         xy = np.array([[0.0, 0.0], [20.0, 0.0]], np.float64)
@@ -69,10 +84,10 @@ class RailcrossingsEnvelopeTests(unittest.TestCase):
             self.assertGreater(len(end_z), 0, f"collide={collide}")
             expected_end = 10.02 + (rc.STRIPE_LIFT_M if not collide else 0.0)
             self.assertAlmostEqual(float(end_z.max()), expected_end, delta=1e-6)
-            # Mid-ramp (up ~ 0.625 at x = 7.2) lifts smoothly above linear baseline (10.4219).
+            # Mid-ramp (up = 0.625 at x = 7.2) lifts above the plain ramp (10.3469), by LIFT_GRADE at most.
             mid_z = V[np.abs(V[:, 0] - 7.2) < 0.1, 2]
             self.assertGreater(len(mid_z), 0, f"collide={collide}")
-            self.assertGreater(float(mid_z.max()), 10.50, f"collide={collide}")
+            self.assertGreater(float(mid_z.max()), 10.44, f"collide={collide}")
             self.assertLessEqual(float(mid_z.max()), z_c + rc.STRIPE_LIFT_M + 1e-6)
             # Inside track span, concrete top must stay at z_c (never burying rail heads at 10.58).
             span_z = V[(V[:, 0] >= 10.0 - rc.REACH_M + 1e-3) & (V[:, 0] <= 10.0 + rc.REACH_M - 1e-3), 2]
