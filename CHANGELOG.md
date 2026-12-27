@@ -17,6 +17,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Australia: local streets, main roads and freeways should each have their own LED street lamp, taller and with longer arms on larger roads (thanks rohansouthwell-glitch, #1801). Not yet checked in a game by us.
 
 ### Changed
+- The edge of the driveable terrain should be less visible, especially on mountains. Nearby and distant generated ground now keep the same satellite shading and use matching slopes for rock and snow where available. The original mountain shadows can show alongside the game's shadows. Finer tiles should arrive together sooner. Graphics > Fill terrain gaps is on from High up, and Low and Medium turn off terrain shadows on both sides of the edge.
 - With "Adaptive traffic amount" on (off by default), the number of cars should now also follow the kind of road, its lane count and the time of day: more on motorways, fewer on residential streets and at night (thanks OmdevShastri, #1381). Not yet checked in a game; in small towns or at night it may drop to one car or none.
 - In driver and passenger views, nearby raindrops now fade out farther from the camera, which should keep rain out of the cabin while leaving it visible beyond the windshield (thanks MihneaTeodorStoica, #1764). Not yet checked in a game by us.
 - Updating the mod should now replace only the files that changed, so a game that is already running should no longer briefly lose the BeamNG.Earth level during an update (thanks Madderose, #1419).

@@ -5167,7 +5167,7 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
             cout = []
             rgb, used = genground.render(im, frame, x0, y0, size, px, getattr(_s, "md", None),
                                          getattr(_s, "surface", None), _s.widths, pending, _base_veg() if trees else None,
-                                         getattr(_s, "dem", None), canopy_out=cout)
+                                         canopy_out=cout)
             can = genground.canopy_if_differs(rgb, cout)
         except imagerymod.ImageryError:
             return None
@@ -5226,12 +5226,10 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
             except Exception as e:      # the photo stays as it is (not kept: rule K)
                 log.info("base photo: roads: %s", e)
                 revisit.fault(here=True)
+        xs, ys, step = rockfacemod.block_axes(x0, y0, size, genground.ON)
         try:            # (earthd.Server.write_base)
-            n = 65
-            xs = x0 + np.arange(n) * (size / (n - 1))
-            ys = y0 + np.arange(n) * (size / (n - 1))
             _, U = heightmap.surface(frame, lambda la, lo: _s.dem.sample(la, lo, rock_zoom), xs, ys)
-            rgb = rockfacemod.rock(rgb, frame, x0, y0, size, U, x0, y0, size / (n - 1))
+            rgb = rockfacemod.rock(rgb, frame, x0, y0, size, U, xs[0], ys[0], step)
         except Exception as e:      # (no rock: not kept, rule K)
             log.debug("base photo: rock faces: %s", e)
             revisit.fault(here=True)
@@ -5241,7 +5239,7 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
             road, water = snowcover.masks(frame, x0, y0, size, rgb.shape[0],
                                           getattr(_s, "surface", None) if roadsmod.ROADS_IN_GROUND else None,
                                           _s.widths, getattr(_s, "md", None))
-            rgb = snowcover.apply_kept(tex["snow"], rgb, frame, x0, y0, size, U, x0, y0, size / (n - 1), road, water)
+            rgb = snowcover.apply_kept(tex["snow"], rgb, frame, x0, y0, size, U, xs[0], ys[0], step, road, water)
         return rgb
 
     fast.require(564, "terrain base rendering")
@@ -5320,8 +5318,7 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     import season as seasonmod
     import snowcover
     _gx, _gy, gsize = imagerymod.gutter_square(0.0, 0.0, tile.size, int(tex["px"]))
-    if genground.far_strength(tile.level) is not None and genground.far_texel(gsize, int(tex["px"])) is not None \
-            and not tex.get("quick"):
+    if genground.far_enabled(tile.level, gsize, int(tex["px"])) and not tex.get("quick"):
         surf = (*surf, genground.far_key(getattr(_s, "md", None), tex.get("gen_trees")))
     return revisit.key("far", *_far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout), tex["px"],
                        mask[1] if mask else 0, tuple(tex["chain"]), tex["tone"], tex["leaf_on"],
@@ -5471,7 +5468,8 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
     import genground
     rgb = None
     genground.clear_fade()
-    if genground.ON and not tex.get("quick"):  # (the generated ground's near rings: earthd.Server.render_tile)
+    generated = not tex.get("quick") and genground.far_enabled(tile.level, sq[2], px)
+    if generated:  # (the generated ground's near rings: earthd.Server.render_tile)
         try:
             got = genground.render_far(im, frame, *sq, px, getattr(_s, "md", None), _paint_surface(), _s.widths,
                                        None, True if tex.get("gen_trees") else None, level=tile.level)
@@ -5514,8 +5512,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
         rgb = None
     elif built.grid is not None:          # (earthd.Server.rock_faces)
         try:
-            g = np.asarray(built.grid)
-            rgb = rockfacemod.rock(rgb, frame, *sq, g, x0, y0, tile.size / (g.shape[1] - 1))
+            rgb = rockfacemod.tile_rock(rgb, frame, sq, built.grid, x0, y0, tile.size, generated)
         except Exception as e:      # (no rock: not kept, rule K)
             log.debug("rock faces of %s: %s", tile.key, e)
             revisit.fault(here=True)
@@ -5545,7 +5542,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             revisit.fault(here=True)
     if rgb is not None:
         if tex.get("snow") is not None:     # (earthd.Server.finish_tile_texture: after the roads)
-            g = None if built.grid is None else np.asarray(built.grid, np.float64)
+            g = None if built.grid is None else rockfacemod.tile_grid(built.grid, tile.size, generated)
             road = water = None
             if surfacemod.far_photo_roads(tile.size, px):
                 road, water = snowcover.masks(frame, *sq, px, _paint_surface() if roadsmod.ROADS_IN_GROUND else None,
