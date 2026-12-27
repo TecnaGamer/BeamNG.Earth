@@ -23,6 +23,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Roads and railways should build faster while a map source cannot be reached (a download server down or blocked): the server should no longer work out the same unfinished road details again and again until the source answers. Nothing should change while every source answers. Not yet checked in a game.
 
 ### Fixed
+- Reduced the chance of traffic cars vanishing close ahead of you on highways: a car that passes you is no longer taken away while it is within 100 m, and the moment the world's origin moves (about every 15 km) no longer sends all traffic elsewhere (GitHub #1685, #353). Cars farther ahead can still be recycled. Checked with new tests; not yet checked in a game.
 - Reduced the chance of a road tile failing to build on very narrow paved roads (1.6 to 2.0 m wide, as on some Philadelphia streets): they now get no dip (sag) puddles, while their gutter and wheel-path puddles stay (thanks focalfury, #1795). Not yet checked in a game.
 - Ghost Traffic 1.7 should keep spawning cars as you drive into newly loaded areas, without restarting traffic (thanks MihneaTeodorStoica, #1769). Not yet checked in a game.
 - Traffic should no longer drive both ways round a roundabout that has a bridge or viaduct passing over it (GitHub #1703, thanks Nukeys, #1724). Checked with new tests and in a game.

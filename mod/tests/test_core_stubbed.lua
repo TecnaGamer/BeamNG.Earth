@@ -673,7 +673,21 @@ farBefore = {}
 for _, o in ipairs(S.liveOf('TSStatic')) do farBefore[o.id] = o:getPosition() end
 local orbitOld = { orbit.camLastPos2.x, orbit.camLastPos2.y, orbit.camLastPos2.z }
 local camOld = { camData.pos.x, camData.pos.y, camData.pos.z }
+-- the traffic module in the rebase's frame: told of the move first, then updated with the new anchor and block box while
+-- the vehicles still read at their old places (its guard must not judge them by the new box: test_navgraph 'vanish')
+local navmod, navSeen = require('beamngEarth/navgraph'), {}
+local navTransform, navUpdate = navmod.transform, navmod.update
+navmod.transform = function(xf, aid, stay) navSeen.stay, navSeen.told = stay, true return navTransform(xf, aid, stay) end
+navmod.update = function(aid, b, gov)
+  if navSeen.told and not navSeen.aid then
+    navSeen.aid, navSeen.inside = aid, b ~= nil and navmod.inside(b, veh.pos.x, veh.pos.y, 0)
+  end
+  return navUpdate(aid, b, gov)
+end
 frame()
+navmod.transform, navmod.update = navTransform, navUpdate
+T.check(navSeen.aid == 2 and navSeen.inside == false and not navSeen.stay,
+  'the rebase frame updates traffic with the new block while the car still reads at its old place, off it')
 local fN = frameNo
 T.check(calls.setClusterPosRelRot > clusterMoves, 'rebase: vehicles moved')
 local a2 = geodesy.newAnchor(req2.lat, req2.lon)
