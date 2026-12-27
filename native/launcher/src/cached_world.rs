@@ -8,10 +8,10 @@ mod embedded;
 mod files;
 #[cfg(feature = "weather-http")]
 mod forecast;
+mod gone;
 mod layout;
 pub(super) mod manual;
 mod platform;
-#[cfg(feature = "bundled-mod")]
 mod presence;
 mod profile;
 mod survey;
@@ -549,6 +549,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         out.flush()?;
     }
     let mut swept = Instant::now();
+    let mut gone = gone::Gone::default();
     while !shutdown.requested() {
         // Socket reads, drained writes and completed terrain wake this
         // wait. The timeout bounds stop latency on an otherwise idle server.
@@ -560,8 +561,8 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         if swept.elapsed() >= Duration::from_secs(30) {
             swept = Instant::now();
             // This mode tracks only its own session. The file worker
-            // refreshes its marker. No detached game is presumed dead.
-            let _ = host.begin_sweep(swept, None);
+            // refreshes its marker.
+            gone.sweep(&mut host, swept, presence::closed);
             host.retire_cached_anchors();
             host.service().backend.pool.expire_window();
         }
