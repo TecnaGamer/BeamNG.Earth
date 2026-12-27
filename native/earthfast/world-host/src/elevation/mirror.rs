@@ -2,6 +2,7 @@
 //! The session owner supplies a root specific to the release and filters.
 //! Endpoint sessions that require an answer ledger must skip this source.
 mod ancestor;
+mod download;
 mod local;
 mod miss;
 mod surface;
@@ -14,7 +15,7 @@ use earth_world::terrain::resident::{Error, TileSource, Tiles};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 /// Zoom, x and y of a tile.
@@ -41,6 +42,8 @@ pub trait Supply: Send + Sync {
     /// is then the tile, or the ancestor of the tile, whose heights are
     /// wanted: it decides about `Regional`.
     fn prepare(&self, keys: &[Key], list: bool, cancel: &dyn Fn() -> bool) -> Result<(), Refused>;
+    /// Log that this processed tile is too old or damaged and hides its original.
+    fn blocked(&self, key: Key);
 }
 
 /// Select the filter-specific directory for one validated tile. Freeze the
@@ -66,6 +69,10 @@ pub trait Roots: Sync {
     fn raw_directory(&self, _zoom: u32, _x: i64, _y: i64) -> Option<&Path> {
         None
     }
+    /// Brings originals that are not on disk yet. None reads only the disk.
+    fn supply(&self) -> Option<&Arc<dyn Supply>> {
+        None
+    }
 }
 
 impl Roots for Path {
@@ -82,15 +89,16 @@ impl Roots for PathBuf {
 
 struct Cached {
     files: local::Files,
+    /// Only as proof of absence. A lookup has no cancel for a download.
+    supply: Option<Arc<dyn Supply>>,
     now: f64,
     pixels: OnceLock<Option<Vec<f32>>>,
 }
 
 impl TileSource for Cached {
     fn heights(&self) -> Option<&[f32]> {
-        self.pixels
-            .get_or_init(|| self.files.read(self.now)?.decode())
-            .as_deref()
+        let body = || self.files.read_with(self.now, self.supply.as_ref());
+        self.pixels.get_or_init(|| body()?.decode()).as_deref()
     }
 }
 
@@ -112,6 +120,11 @@ pub fn points(
     }
     let plan = Tiles::new(zoom)?.plan_points(lat, lon, &cancel)?;
     let window = Window::pinned(root, zoom, plan.cells(), budget_mib, now)?;
+    if root.supply().is_some() {
+        for &(x, y) in window.cells.keys() {
+            download::read(root, (zoom, x, y), now, &cancel);
+        }
+    }
     plan.sample(&window.tiles()?, cancel)
 }
 
@@ -148,6 +161,7 @@ impl Window {
                 }
                 e.insert(Cached {
                     files: local::Files::new(root, zoom, x, y),
+                    supply: root.supply().cloned(),
                     now,
                     pixels: OnceLock::new(),
                 });

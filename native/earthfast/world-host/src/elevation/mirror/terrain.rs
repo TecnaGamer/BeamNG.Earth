@@ -2,7 +2,7 @@
 //! Each grid is projected once. A miss invalidates the entire job.
 #[cfg(feature = "map-tiles")]
 mod roads;
-use super::local::{Body, Files};
+use super::{download, local, local::Body};
 use crate::world::revision::Paint;
 use earth_world::terrain::{
     anchor::Anchor,
@@ -45,8 +45,9 @@ struct Sources {
     overflow: bool,
 }
 
+/// The disk alone: a comparison must not start a download.
 fn read(root: &dyn super::Roots, zoom: u32, x: i64, y: i64, now: f64) -> Option<Body> {
-    Files::new(root, zoom, x, y).read(now)
+    local::Files::new(root, zoom, x, y).read_with(now, root.supply())
 }
 
 impl Sources {
@@ -60,7 +61,7 @@ impl Sources {
         if let Some(bytes) = self.tiles.get(&(x, y)) {
             return bytes.decode();
         }
-        let bytes = read(pass.root, zoom, x, y, pass.now)?;
+        let bytes = download::read(pass.root, (zoom, x, y), pass.now, pass.cancel)?;
         let pixels = bytes.decode()?;
         if self.tiles.len() >= MAX_INPUTS || self.bytes + bytes.capacity() > 3 * MIB {
             self.overflow = true;
@@ -75,7 +76,7 @@ impl Sources {
 #[derive(Default)]
 pub(crate) struct Reuse {
     owner: Weak<Anchor>,
-    window: Window,
+    pub(super) window: Window,
     sources: Sources,
     saved: f64,
 }
@@ -103,16 +104,19 @@ impl TileLookup for Pass<'_> {
             slots.push(((x, y), slot.clone()));
             slot
         };
-        slot.get_or_init(|| {
+        let tile = slot.get_or_init(|| {
             if let Some(sources) = &self.sources {
                 sources.lock().ok()?.decode(self, zoom, x, y)
             } else {
-                read(self.root, zoom, x, y, self.now)?.decode()
+                download::read(self.root, (zoom, x, y), self.now, self.cancel)?.decode()
             }
             .map(Arc::new)
-        })
-        .clone()
-        .ok_or(Error::Missing { zoom, x, y })
+        });
+        // A wait for a download can end with the job.
+        if tile.is_none() && (self.cancel)() {
+            return Err(Error::Cancelled);
+        }
+        tile.clone().ok_or(Error::Missing { zoom, x, y })
     }
 }
 

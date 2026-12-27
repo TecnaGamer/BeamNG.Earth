@@ -1,16 +1,20 @@
 //! Offline snapshots. A processed tile always takes precedence. Read a
 //! pinned raw tile only when the processed file is absent and its provider
 //! does not need an additional regional layer.
-use super::{ancestor::Plan, Roots};
+use super::{ancestor::Plan, surface::NEAR, Key, Roots, Supply};
 use std::{
     fs::{self, File},
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 pub(super) const SIDE: usize = 512;
 const MAX_BODY: u64 = 2 * 1024 * 1024;
 const AGE: f64 = 30. * 86400.;
+
+/// Here only asked for what its file list proves.
+type Source<'a> = Option<&'a Arc<dyn Supply>>;
 
 pub(super) struct Files {
     processed: PathBuf,
@@ -30,13 +34,20 @@ struct Probe {
 }
 
 impl Probe {
-    fn find(&self) -> Option<u8> {
-        lidar(&self.root, 4 * self.x + 2, 4 * self.y + 2)
-            .map(|fill| if fill { self.radius } else { 0 })
+    fn find(&self, supply: Source<'_>) -> Option<u8> {
+        let fill = lidar(&self.root, 4 * self.x + 2, 4 * self.y + 2, supply)?;
+        Some(if fill { self.radius } else { 0 })
     }
 }
 
-fn lidar(root: &std::path::Path, x: i64, y: i64) -> Option<bool> {
+/// Recorded as missing, or not in the release's file list. A file that is
+/// there but cannot be read is never absent.
+fn proven(root: &Path, path: &Path, key: Key, supply: Source<'_>) -> bool {
+    super::miss::offline(root, path, key.2)
+        || (supply.is_some_and(|s| s.unlisted(key)) && matches!(path.try_exists(), Ok(false)))
+}
+
+fn lidar(root: &Path, x: i64, y: i64, supply: Source<'_>) -> Option<bool> {
     // dem_lidar looks at two diagonal children of the centre z12
     // tile. A local miss cannot establish absence from the release.
     let mut absent = true;
@@ -51,7 +62,7 @@ fn lidar(root: &std::path::Path, x: i64, y: i64) -> Option<bool> {
             }
             absent = false;
         } else {
-            absent &= super::miss::offline(root, &path, 2 * y + offset);
+            absent &= proven(root, &path, (13, 2 * x + offset, 2 * y + offset), supply);
         }
     }
     absent.then_some(false)
@@ -117,7 +128,12 @@ impl Files {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn read(&self, now: f64) -> Option<Body> {
+        self.read_with(now, None)
+    }
+
+    pub(super) fn read_with(&self, now: f64, supply: Source<'_>) -> Option<Body> {
         if let Some(bytes) = earth_float_cache::read_encoded_tile(&self.processed, SIDE, now, AGE) {
             return Some(Body::Processed(bytes));
         }
@@ -130,20 +146,25 @@ impl Files {
             return None;
         }
         let Some(raw) = raw_file(path) else {
-            return self.read_parent(now);
+            return self.read_parent(now, supply);
         };
         if self.zoom == 12 {
-            return self.ground(path.ancestors().nth(3)?, raw);
+            return self.ground_with(path.ancestors().nth(3)?, raw, supply);
         }
         // Recheck the probe outcome alongside source bytes when validating
         // overlap. It is the decision, not the child's heights, that matters.
-        let rounds = self.rounds.or_else(|| self.probe.as_ref()?.find());
+        let rounds = self.rounds.or_else(|| self.probe.as_ref()?.find(supply));
         Some(Body::Original(raw, rounds))
     }
 
+    #[cfg(test)]
     fn ground(&self, root: &std::path::Path, bytes: Vec<u8>) -> Option<Body> {
+        self.ground_with(root, bytes, None)
+    }
+
+    fn ground_with(&self, root: &Path, bytes: Vec<u8>, supply: Source<'_>) -> Option<Body> {
         let (x, y, kind) = self.model?;
-        if kind.or_else(|| lidar(root, x, y))? {
+        if kind.or_else(|| lidar(root, x, y, supply))? {
             // At z12 even an equatorial pixel is under 20 m wide.
             Some(Body::Original(bytes, Some(24)))
         } else {
@@ -153,11 +174,11 @@ impl Files {
         }
     }
 
-    fn read_parent(&self, now: f64) -> Option<Body> {
+    fn read_parent(&self, now: f64, supply: Source<'_>) -> Option<Body> {
         let (x, y) = self.lineage?;
         let path = self.original.as_ref()?;
         let raw = path.ancestors().nth(3)?;
-        if !super::miss::offline(raw, path, y) {
+        if !proven(raw, path, (self.zoom, x, y), supply) {
             return None;
         }
         let processed = self.processed.ancestors().nth(3)?;
@@ -191,17 +212,48 @@ impl Files {
                     return None;
                 }
                 if source == 12 {
-                    return derived(self.ground(raw, raw_file(&original)?)?);
+                    return derived(self.ground_with(raw, raw_file(&original)?, supply)?);
                 }
                 if let Some(bytes) = raw_file(&original) {
                     return derived(Body::Original(bytes, Some(24)));
                 }
             }
-            if !super::miss::offline(raw, &original, py) {
+            if !proven(raw, &original, (source, px, py), supply) {
                 return None;
             }
         }
         None
+    }
+
+    /// The keys that a supply has to bring when `read_with` has no answer, and
+    /// whether it needs the file list. Err: a processed file that is too old or
+    /// damaged hides the original. None: a region with another source.
+    pub(super) fn needs(&self, x: i64, y: i64, now: f64) -> Option<Result<(Vec<Key>, bool), Key>> {
+        self.original.as_ref()?;
+        let mut above = false;
+        // `read_parent` takes a processed zoom 15 or 12 without looking further.
+        for zoom in [self.zoom, 15, 12].into_iter().filter(|&z| z <= self.zoom) {
+            let key = (zoom, x >> (self.zoom - zoom), y >> (self.zoom - zoom));
+            let mirror = self.processed.ancestors().nth(3)?;
+            let mirror = mirror.join(format!("{zoom}/{}/{}.f32z", key.1, key.2));
+            if matches!(mirror.try_exists(), Ok(true)) {
+                if earth_float_cache::read_encoded_tile(&mirror, SIDE, now, AGE).is_none() {
+                    return Some(Err(key));
+                }
+                above = true;
+            }
+        }
+        if self.zoom == 10 {
+            return Some(Ok((vec![(10, x, y)], self.probe.is_some())));
+        }
+        let (mx, my, kind) = self.model?;
+        let around = NEAR.map(|(dx, dy)| (12, (mx + dx).rem_euclid(4096), my + dy));
+        let mut keys = vec![(12, mx, my)];
+        keys.extend(around.iter().filter(|key| (0..4096).contains(&key.2)));
+        let count = if kind == Some(true) { 1 } else { 9 };
+        keys.truncate(if above { 0 } else { count });
+        let whole = self.zoom == 12 || self.lineage.is_some();
+        whole.then_some(Ok((keys, self.zoom > 12 || kind.is_none())))
     }
 }
 

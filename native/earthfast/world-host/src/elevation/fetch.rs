@@ -253,6 +253,11 @@ impl Supply for Packs {
         let all = missing.iter().all(settled);
         all.then_some(()).ok_or(Refused::Failed)
     }
+
+    fn blocked(&self, (zoom, x, y): Key) {
+        let cause = "older than 30 days or damaged, and this server cannot make it again";
+        self.0.log(format!("{zoom}/{x}/{y}.f32z"), cause);
+    }
 }
 
 fn unwritten(e: io::Error) -> String {
