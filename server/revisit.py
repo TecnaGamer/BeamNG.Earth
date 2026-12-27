@@ -960,12 +960,15 @@ ROADSYS_STRUCTURES_VERSION = 2
 # hangs low over the lanes of a road running along beside it (native/roadsys gorecut.rs, GitHub #1785).
 # 27: dry tunnel bores side by side in one tube at one floor (roads.TunnelProfiles._level_bores; GitHub #1535).
 # 32: the road train, 2026-12-26: 26 and 27 together, with the lane branches (28-31 are PR #1779's).
-ROADSYS_SURFACE_VERSION = 32
+# 33 (2026-12-27, the train's drives at Fort Pitt): lanes past two forks and beside a squeeze stay in line, no
+# ridge at a tunnel's mouth (earthfast 709).
+ROADSYS_SURFACE_VERSION = 33
 # BNE_ROADSHAPE 14 (profile with the v3 surface: 12 / 13), BNE_ROADSURF_V3=surface 9 (the bridge batch, 2026-12-22): a
 # fork's branch side from a lane's width of separation (native/roadsys geom.rs branch_side; GitHub #1753).
 # The road train (2026-12-26): BNE_ROADSYS 24 and BNE_ROADSURF_V3=surface 13, the bridge batch's (23, 9) with the lane
 # branches' (10, below) and the tunnels' (11 and 12 were used on two of their branches): no kept block of a test build
-# of one branch alone is read as this one's.
+# of one branch alone is read as this one's. BNE_ROADSYS 25 (2026-12-27): the lanes' rows of earthfast 709, which the
+# plans' pin lines take their widths from (square.rs SqStroke.half).
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 # BNE_RURAL_BANK 1 (PR #1528): the banked country roads' own version, so a later change to how the road's lean is read
@@ -973,7 +976,7 @@ ROADSYS_SURFACE_VERSION = 32
 # lidar shows them (grading.ROAD_LIDAR_ON).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 24, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 25, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 
