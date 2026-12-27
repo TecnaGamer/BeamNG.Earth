@@ -162,6 +162,9 @@ class MappedBlocksTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.addCleanup(rangeread.clear_memory)     # (first: a mapped file cannot be removed on Windows)
         rangeread.clear_memory()
+        p = mock.patch.object(rangeread, "_sweeper", object())      # (as in a worker: map_blocks)
+        p.start()
+        self.addCleanup(p.stop)
         # five full blocks and a short last one (40 KB: under MAP_MIN)
         self.data = bytes((i * 7 + i // 251) % 256 for i in range(5 * self.BLOCK + 40_000))
         self.fetcher = Fetcher(self.data)
@@ -222,6 +225,41 @@ class MappedBlocksTest(unittest.TestCase):
         rangeread.clear_memory()
         self.assertEqual((rangeread.mem_mapped(), rangeread.mem_bytes()), ((0, 0), 0))
         os.remove(os.path.join(self.temp.name, "4.blk"))     # (no longer mapped: it can go, on Windows too)
+
+    def test_a_block_not_used_for_a_while_is_let_go(self):
+        """An idle worker held its mappings for good: on Windows "Clear cache" could not delete those files."""
+        self.remote.read(0, 5 * self.BLOCK + 40_000)
+        now = rangeread.time.monotonic()
+        with mock.patch.object(rangeread.time, "monotonic", lambda: now + rangeread.MAP_KEEP_S - 5):
+            self.remote.read(3 * self.BLOCK, 3 * self.BLOCK + 4)
+            self.assertEqual(rangeread.drop_idle(), 0)
+        with mock.patch.object(rangeread.time, "monotonic", lambda: now + rangeread.MAP_KEEP_S + 5):
+            self.assertEqual(rangeread.drop_idle(), 4)
+        self.assertEqual(sorted(self.held()), [3, 5])       # (3: used since; 5: the short last one, a copy)
+        self.assertEqual(rangeread.mem_bytes(), self.BLOCK + 40_000)
+        for i in (0, 1, 2, 4):
+            os.remove(os.path.join(self.temp.name, f"{i}.blk"))
+        self.assertEqual(self.remote.read(0, 3 * self.BLOCK), self.data[:3 * self.BLOCK])   # (fetched again)
+        import cache
+        self.assertLess(rangeread.MAP_KEEP_S + rangeread.MAP_SWEEP_S, cache.CLEAR_KEEP_S)
+
+    def test_the_server_s_own_process_keeps_copies(self):
+        """A mapped block's page faults hold the GIL: the event loop would wait for the disk."""
+        with mock.patch.object(rangeread, "_sweeper", None):
+            self.remote.read(0, 2 * self.BLOCK)
+            other = rangeread.RemoteFile("https://example.invalid/data", len(self.data), self.temp.name,
+                                         self.fetcher, block=self.BLOCK)
+            rangeread.clear_memory()
+            other.read(0, 2 * self.BLOCK)
+        self.assertEqual((rangeread.mem_mapped(), rangeread.mem_bytes()), ((0, 0), 2 * self.BLOCK))
+
+    def test_a_mapped_block_of_zeros_is_fetched_again(self):
+        """NTFS after a power cut: the file at its full length, only zeros in it."""
+        self.remote.read(0, self.BLOCK)
+        rangeread.clear_memory()
+        with open(os.path.join(self.temp.name, "0.blk"), "wb") as f:
+            f.write(bytes(self.BLOCK))
+        self.assertEqual(self.remote.read(0, self.BLOCK), self.data[:self.BLOCK])
 
     def test_copies_with_the_mapping_off(self):
         with mock.patch.object(rangeread, "MAP_MIN", None):

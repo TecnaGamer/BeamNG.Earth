@@ -14,9 +14,9 @@ parquet through the fsspec filesystem below, whose reads land here.
     blocks), and keeps each block as its own file <cache_dir>/<block index>.blk (written atomically,
     so a crash or the cache cap's LRU eviction only costs a re-fetch). Two threads that need the
     same block fetch it once. One LRU for all RemoteFiles of the process (MEM_BYTES) serves re-reads
-    of hot blocks (a parquet footer is read once per query): it holds each block's file
-    memory-mapped, so the bytes are the system's file cache, one copy for every server process
-    (MAP_MIN); everything else comes from the disk: a long drive passes dozens of source files.
+    of hot blocks (a parquet footer is read once per query): in the pools' workers it holds each block's
+    file memory-mapped, so the bytes are the system's file cache, one copy for all of them (MAP_MIN);
+    everything else comes from the disk: a long drive passes dozens of source files.
   * NetfetchFS: an fsspec filesystem over RemoteFiles for DuckDB (duckdb.register_filesystem). The
     request kind is the protocol (nfdemand://, nfprefetch://, nfbackground://, nfpredownload://),
     because DuckDB reads from its own threads; paths are resolved to RemoteFiles by a callable.
@@ -31,6 +31,7 @@ import mmap
 import os
 import re
 import threading
+import time
 from collections import OrderedDict
 
 import netfetch
@@ -78,17 +79,19 @@ MEM_BYTES = 64 * 1024 * 1024    # in-memory block LRU shared by every RemoteFile
 # read from disk 290 -> 180 us, a 4 KB read of a held block 1.7 -> 2.4 us, a 2 MiB read the same (rrbench, scratch).
 # Shorter ones (the lidar bias's 16 KB blocks, a file's short last block) stay copies: a mapping
 # costs a descriptor (CPython's mmap keeps its own; earthd.raise_open_files) and an address range, 512 of them at
-# most this way. BNGE_RANGE_MAP=0: copies, as before (A/B). A mapped file cannot be deleted or replaced on Windows:
-# the cache cap's eviction skips it (cache.py) and a second write of the same block keeps the copy there
-# (staging.replace_cached), as for the DEM's and the map data's mapped mirrors.
+# most this way. BNGE_RANGE_MAP=0: copies, as before (A/B).
+# Only the pools' worker processes map (map_blocks, blockworker.init): a mapped block's pages come from the disk on page
+# faults with the GIL held, and in the server's own process the event loop would wait for them. That one keeps copies.
+# A mapped file cannot be deleted or replaced on Windows: a second write of the same block keeps the copy there
+# (staging.replace_cached), and a block not used for MAP_KEEP_S is let go (drop_idle), long before "Clear cache" would
+# delete its file (cache.CLEAR_KEEP_S): an idle worker holds none.
 MAP_MIN = 128 * 1024 if os.environ.get("BNGE_RANGE_MAP", "1") != "0" else None
-# A mapped block's pages are read from the disk on their page faults, inside read()'s join and so with the GIL held,
-# where f.read() released it: on a slow disk (a Steam Deck's microSD) every other thread of the process waits for them,
-# the main process's event loop among them. Where the system takes the advice (Linux, macOS, the BSDs; not Windows),
-# a block is asked for whole when it is mapped: the system reads it ahead in the background, in one request instead
-# of one per faulted window, and the call does not wait for it. That shortens the wait and does not end it: a read
-# that follows at once still faults on the pages not in yet, and pages the system drops later from a block held here
-# come back on faults as before (BNGE_RANGE_MAP=0 is the comparison).
+MAP_KEEP_S = 120.0
+MAP_SWEEP_S = 30.0
+# Where the system takes the advice (Linux, macOS, the BSDs; not Windows), a block is asked for whole when it is mapped:
+# the system reads it ahead in the background, in one request instead of one per faulted window, and the call does not
+# wait for it. A read that follows at once still faults on the pages not in yet (a Steam Deck's microSD), and pages the
+# system drops later from a block held here come back on faults; the worker's other threads wait for those.
 _WILLNEED = getattr(mmap, "MADV_WILLNEED", None)
 CONTENT_RANGE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)")
 # Errors after which the next mirror is asked (the same bytes from another host); NotFound is not
@@ -119,7 +122,6 @@ def pinned_version(fetcher, url, folder, kind, ttl_s, retry_s, what):
     the failure faults no build (netfetch.stale_ok), the blocks kept under its ETag are still read, and the server is
     asked again after retry_s, doubling per failure in a row up to ttl_s (the count kept in <folder>/unreachable, for
     every process). Without a pin a failure raises, and the next retry_s raise RangeError at once, as before."""
-    import time
     pin = os.path.join(folder, "pinned")
     down = os.path.join(folder, "unreachable")
     now = time.time()
@@ -189,6 +191,8 @@ def _write_small(path, text):
 _mem = OrderedDict()            # (cache_dir, block index) -> bytes, or its file's mmap (MAP_MIN)
 _mem_lock = threading.Lock()
 _mem_used = 0
+_mem_at = {}                    # the mapped ones' last use (time.monotonic)
+_sweeper = None                 # drop_idle's thread; made by map_blocks, so None: this process keeps copies
 
 
 def _mem_get(k):
@@ -196,6 +200,8 @@ def _mem_get(k):
         b = _mem.get(k)
         if b is not None:
             _mem.move_to_end(k)
+            if k in _mem_at:
+                _mem_at[k] = time.monotonic()
         return b
 
 
@@ -207,8 +213,41 @@ def _mem_put(k, b):
             _mem_used -= len(old)
         _mem[k] = b
         _mem_used += len(b)
+        _mem_at.pop(k, None)
+        if isinstance(b, mmap.mmap):
+            _mem_at[k] = time.monotonic()
         while _mem_used > MEM_BYTES and _mem:
-            _mem_used -= len(_mem.popitem(last=False)[1])
+            k, b = _mem.popitem(last=False)
+            _mem_at.pop(k, None)
+            _mem_used -= len(b)
+
+
+def map_blocks():
+    """From now on this process keeps its blocks as their files' mappings (MAP_MIN): a pool's worker (blockworker.init),
+    not a process with an event loop."""
+    global _sweeper
+    if MAP_MIN is None or _sweeper is not None:
+        return
+    _sweeper = threading.Thread(target=_sweep, name="mapped blocks", daemon=True)
+    _sweeper.start()
+
+
+def _sweep():
+    while True:
+        time.sleep(MAP_SWEEP_S)
+        drop_idle()
+
+
+def drop_idle():
+    """Let go the mapped blocks not used for MAP_KEEP_S -> how many. (A read under way keeps its own hold on them.)"""
+    global _mem_used
+    with _mem_lock:
+        old = time.monotonic() - MAP_KEEP_S
+        gone = [k for k, at in _mem_at.items() if at <= old]
+        for k in gone:
+            del _mem_at[k]
+            _mem_used -= len(_mem.pop(k))
+    return len(gone)
 
 
 def mem_bytes():
@@ -227,7 +266,7 @@ def mem_mapped():
 def _map_file(path, want):
     """The block file at path memory-mapped read-only when it is want bytes long and worth a mapping (MAP_MIN), else
     None (the caller reads it)."""
-    if MAP_MIN is None or want < MAP_MIN:
+    if _sweeper is None or MAP_MIN is None or want < MAP_MIN:
         return None
     try:
         with open(path, "rb") as f:
@@ -248,6 +287,7 @@ def clear_memory():
     global _mem_used
     with _mem_lock:
         _mem.clear()
+        _mem_at.clear()
         _mem_used = 0
 
 
