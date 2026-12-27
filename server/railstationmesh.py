@@ -14,6 +14,7 @@ import math
 import numpy as np
 import dnp
 
+import fast
 import busstationmesh as bm
 import busstations as bs
 import railbridges
@@ -122,11 +123,12 @@ def _ref_tracks(pl):
     return [best[1]] if best else []
 
 
-def reference(frame, elev, pl):
+def reference(frame, elev, pl, cuts=None):
     """[(poly (k, 2), z (k,))] the rail head's height along each track the platform stands by: the drawn ground at points
     every REF_STEP_M of the track within REF_NEAR_M of the platform (and a window past its ends), smoothed along the track (the
     DEM's noise out of it; the ground under a track is graded to its bed, so it is the bed), plus the rail head over the bed.
-    [] without a track. top_z reads it as a profile along the track: a platform is as flat across as a track is."""
+    [] without a track. top_z reads it as a profile along the track: a platform is as flat across as a track is.
+    cuts: a list that gets [(poly (k, 2), 1 near a street's cutting the track crosses on a bridge, else 0)]."""
     out = []
     ring = pl.ring[::max(1, len(pl.ring) // 160)]
     for xy in _ref_tracks(pl):
@@ -142,7 +144,12 @@ def reference(frame, elev, pl):
         sel = q[lo:hi + 1]
         if len(sel) < 2:
             continue
-        z = _smooth(_smooth(bm.ground(frame, elev, sel), SMOOTH_N), SMOOTH_N) + RAIL_TOP_M
+        zg = bm.ground(frame, elev, sel)
+        fast.require(0, "station_track_ground")     # (over a street's cutting: the bridge's level, not its floor)
+        zg, near = (np.asarray(v, np.float64) for v in fast._ef.station_track_ground(zg.tolist(), REF_STEP_M))
+        if cuts is not None:
+            cuts.append((sel, near))
+        z = _smooth(_smooth(zg, SMOOTH_N), SMOOTH_N) + RAIL_TOP_M
         out.append((sel, z))
     return out
 
@@ -233,20 +240,38 @@ def bands(ring, step=BAND_M):
     return out
 
 
-def _slab(mesh, frame, elev, ref, ring, height):
+def _slab(mesh, frame, elev, ref, ring, height, cuts=()):
     """The slab of a platform: its top in bands across the platform (bands), every point at the reference height + height
-    (the same function along the cut lines on both sides: no cracks); the kerb wall from below the ground to the top."""
+    (the same function along the cut lines on both sides: no cracks); the kerb wall from below the ground to the top.
+    Over a street's cutting (cuts: reference's) the slab is a deck: its walls end under the track bed, with an underside
+    between them."""
     dense = bm._densify(ring, bm.SLAB_STEP_M)
     fb = lambda xy: bm.ground(frame, elev, xy) + RAIL_TOP_M
+    bed = RAIL_TOP_M + height
+    crossed = any(near.any() for _, near in cuts)
+
+    def foot(xy, zg, zt):
+        if not crossed:
+            return np.minimum(zg, zt - 0.3) - bm.SLAB_FOOT_M, np.zeros(len(zg), bool)
+        near = top_z(cuts, xy, lambda q: np.zeros(len(q)))
+        z0, over = fast._ef.station_slab_foot(zg.tolist(), zt.tolist(), near.tolist(), float(bed), bm.SLAB_FOOT_M)
+        return np.asarray(z0, np.float64), np.asarray(over, bool)
+    zd = bm.ground(frame, elev, dense)
+    zt = top_z(ref, dense, fb) + height
+    z0, over = foot(dense, zd, zt)
     for piece in bands(dense):
         T = bm._triangulate(piece)
         if not len(T):
             continue
-        zt = top_z(ref, piece, fb) + height
-        mesh.add(TOP[0], np.column_stack((piece, zt)), piece / TOP[1], T)
-    zd = bm.ground(frame, elev, dense)
-    zt = top_z(ref, dense, fb) + height
-    bm.walls(mesh, KERB[0], KERB[1], dense, np.minimum(zd, zt - 0.3) - bm.SLAB_FOOT_M, zt)
+        zp = top_z(ref, piece, fb) + height
+        mesh.add(TOP[0], np.column_stack((piece, zp)), piece / TOP[1], T)
+        if over.any():
+            zu, out = foot(piece, bm.ground(frame, elev, piece), zp)
+            T = np.asarray(T)
+            T = T[out[T].any(axis=1)]
+            if len(T):
+                mesh.add(KERB[0], np.column_stack((piece, zu)), piece / KERB[1], T[:, ::-1])
+    bm.walls(mesh, KERB[0], KERB[1], dense, z0, zt)
     return dense, zt
 
 
@@ -412,8 +437,9 @@ def build(frame, box, stations, elev, mesh, tactile=True, collide=False):
             if not _near(pl, box) or len(pl.ring) < 3:
                 continue
             h = platform_height(pl, st.country, len(st.platforms))
-            ref = reference(frame, elev, pl)
-            _slab(mesh, frame, elev, ref, pl.ring, h)
+            cuts = []
+            ref = reference(frame, elev, pl, cuts)
+            _slab(mesh, frame, elev, ref, pl.ring, h, cuts)
             if tactile and ref:
                 _strips(mesh, ref, pl, h, frame, elev)
             if ref:

@@ -251,6 +251,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads (experimental): a step of about 1.5 m can remain across a bridge at a motorway interchange in Vienna, and in Pittsburgh a road near the Fort Pitt Bridge can still run into a bank of earth, and a bridge hang about 2 m over the lane below it.
 - With standard roads, a ramp in Cincinnati that was already broken can end about 4.5 m above the road under it, with a pit in the lane just before. At the Harbor Tunnel's north end there can be small gaps in the ground between the two tubes. Some service lanes near tunnels and interchanges can still have steps of about 3 m.
 - A street that runs along a road in an open cut can still sag toward it away from the tunnel's entrance, and a small gap of about 1 m² can remain at a tunnel's entrance where its roof begins at a slant.
+- A mapped footbridge beside a railway that cannot clear the road under it should no longer be built across the lanes with standard roads (as already with Revamped roads): it could block an underpass there (#2138, #2180). Such a footbridge is left out. Checked offline, not yet in a game.
+- Railway stations: where a mapped walkway passes under the railway's bridge beside a road, no closed passage should be dug into the road's cutting any more; its roof lay on the lanes and its walls blocked the underpass (#2138). A platform over such a road should stay level and span it, instead of sagging into the cutting and closing it with its walls. Checked offline, not yet in a game.
+- Revamped roads: the lanes of motorway exits and entrances should now leave the main road where the real ramp does; many ran on beside it for up to 170 m and more and ended in the grass (#2173). Checked offline, not yet in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
