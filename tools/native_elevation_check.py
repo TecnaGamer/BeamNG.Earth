@@ -10,7 +10,8 @@ as below the tile host's dem/mapterhorn/0.0.13). For each place, equal must be:
   C  the same from the cache that native filled: the Python server offline, and native offline with the option;
   D  a ground question that reads a coarse tile which only a tile of zoom 13 can decide (made packs only): no answer
      while that tile is not there, and the Python server's when it is.
-A place that the file list gives finer tiles must fail without a request for a zoom 12 pack.
+A place that the file list gives finer tiles must fail without a request for a zoom 12 pack. So must a place where the
+Python server asks for Canada's lidar mosaic, and only such a place.
 
     .venv/bin/python tools/native_elevation_check.py [--program EARTH_LAUNCHER] [--packs FOLDER] [--place NAME]...
         [--within KM] [--controls] [--server FOLDER] [--keep FOLDER]
@@ -47,8 +48,13 @@ AT = f"/dem/mapterhorn/{RELEASE}/"
 PLACES = {"Athens": (37.98, 23.73), "Cape Town": (-33.93, 18.42), "Reykjavik": (64.15, -21.94), "Male": (4.175, 73.51),
           "Santorini": (36.42, 25.43), "Papeete": (-17.54, -149.57), "corner": (-24.527135, -67.5),
           "Torshavn": (62.012, -6.772), "Lisbon": (38.72, -9.14), "Norilsk": (69.35, 88.2), "south": (-79.0, 20.0),
-          "Delhi": (28.61, 77.21), "Taupo": (-38.7, 176.1), "date line": (0.01, 179.99)}
+          "Delhi": (28.61, 77.21), "Taupo": (-38.7, 176.1), "date line": (0.01, 179.99), "Boston": (42.36, -71.06),
+          "Seattle": (47.61, -122.33), "Iqaluit": (63.75, -68.52), "south of the outline": (44.827, -73.17),
+          "edge of the outline": (44.8499, -73.17), "Toronto": (43.65, -79.38)}
+# At the outline (hrdem.covers) the limit is 44.85 degrees north, and the zoom 12 tile that reaches across it begins at
+# 44.8403. All of that tile belongs to the outline. (Only the made file list has no finer tiles at Boston and Seattle.)
 LISTED = "Lisbon"
+CANADA = ("Toronto", "edge of the outline")
 FLAGS = [flag for flag in SERVER if flag != "--offline"] + ["--surface", "off", "--roads", "off", "--grading", "off"]
 OPTION = {"BNGEARTH_FETCH_ELEVATION": "1"}
 WITHIN = [5000.0]       # km, the furthest point of a question
@@ -373,10 +379,15 @@ def main():
     for name in args.place or PLACES:
         place = PLACES[name]
         mine, a, own = download(f"{name} native", place, files)
-        if name == LISTED:
+        if name == LISTED or name in CANADA:
             asked = [k[1].removeprefix(AT) for k in a[0]]
-            report("error" in own and "regional lidar" in own["log"] and any(k.startswith("10/") for k in asked) and
-                   not any(k.startswith("12/") for k in asked), f"{name}: refused after {sorted(asked)}", [own])
+            report("error" in own and ("regional lidar" in own["log"]) == (name == LISTED) and
+                   any(k.startswith("10/") for k in asked) and not any(k.startswith("12/") for k in asked),
+                   f"{name}: refused after {sorted(asked)}", [own])
+            if name in CANADA:
+                import hrdem
+                fault = python_fill(server, folder(f"{name} python"), Host(files), place)[1]
+                report(hrdem.HOST in fault, f"{name}: the Python server asks {hrdem.HOST}", [fault])
             print("      " + own.get("log", "").strip().replace("\n", "\n      "))
             continue
         theirs = folder(f"{name} python")
