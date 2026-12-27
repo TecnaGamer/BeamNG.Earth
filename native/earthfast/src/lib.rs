@@ -60,6 +60,7 @@ mod pins;
 mod gravity;
 mod polyproject;
 mod lanesections;
+mod manifest;
 mod s3url;
 mod netfetch;
 mod countrymap;
@@ -6781,6 +6782,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_set_fonts, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_face, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_town_face, m)?)?;
+    manifest::register(m)?;
     m.add_function(wrap_pyfunction!(island_ring_rays, m)?)?;
     m.add_function(wrap_pyfunction!(island_band_ring, m)?)?;
     m.add_function(wrap_pyfunction!(island_band_fit, m)?)?;
