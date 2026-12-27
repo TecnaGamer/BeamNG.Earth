@@ -315,14 +315,14 @@ def _min_until(a, b):
     return b if a is None else a if b is None else min(a, b)
 
 
-def expires(until):
+def expires(until, here=False):
     """What the builds whose scope this thread is in read is an answer that holds until `until` (unix s: a remembered
     miss, imagery's "nothing there", buildings.roof_photo_final): they are kept only until then (Build.kept_until,
     store(until=), load: an item past it is not there). In a thread no scope covers: a fault (fault(); nothing could
-    carry the time)."""
+    carry the time), here: of no build but this thread's (fault(here=))."""""
     st = getattr(_tl, "stack", None)
     if _uncovered(st):
-        fault()
+        fault(here=here)
         return
     for b in st:
         b.until = _min_until(b.until, float(until))

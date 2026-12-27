@@ -84,7 +84,9 @@ class Source:
         next build (a first visit's road tiles waited for this file's ~26 MB, 2026-11-03: minutes on a slow line).
         pending (a list, wait=False): the keys whose read is still running are appended (tq532: the tile is not kept,
         picnic.pending_fault); one whose read ended without features (failed, the file down) is not pending, but for the
-        wide rows: a published cell never has them, so a tile without them is not kept either."""
+        wide rows: a published cell never has them, so a tile without them is not kept either. For the others the tile
+        is kept only until the file is asked again (DOWN_S after the failure, revisit.expires): not without its tables
+        for good, and not built again and again meanwhile (a player offline for hours)."""""
         found = []
         for key in keys or ():
             if wait:
@@ -97,8 +99,13 @@ class Source:
                     # (alive first: the read sets _ready before its thread ends, so a read found ended has its answer)
                     running = t is not None and t.is_alive()
                     feats = self._ready.get(k)
-                    if feats is None and (running or self.wide) and pending is not None:
-                        pending.append(key)
+                    if feats is None and pending is not None:
+                        if running or self.wide:
+                            pending.append(key)
+                        elif self._down and self._down_at is not None:
+                            import revisit
+                            left = max(0.0, DOWN_S - (self.clock() - self._down_at))
+                            revisit.expires(time.time() + left, here=True)
             if feats is not None and len(feats):
                 found.append(feats)
         return found

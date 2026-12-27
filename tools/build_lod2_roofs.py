@@ -24,6 +24,7 @@ The root is BNE_LOD2_ROOT. Niedersachsen's tile list is its index GeoJSON, saved
 Needs lxml (reading the models) and pyproj (the shards' coordinates); CH also pyogrio (for the GDAL its wheel bundles).
 Licences and credits: CREDITS.md.
 """
+import bisect
 import csv
 import ctypes
 import gzip
@@ -661,9 +662,10 @@ def rows(state, importer=IMPORTER):
 
 def imported(path):
     """Where each tile of an import's rows lies: [(km east, km north) of its middle row, or None: a tile without rows].
-    fetch appends one gzip member per tile it had. The same rows twice are one tile (a run stopped between a tile's rows
-    and its line in the log fetched it again)."""
-    out, seen, parts, rest, d = [], set(), [], b"", zlib.decompressobj(31)
+    fetch appends one gzip member per tile it had, in the order of its log. The same rows twice are one tile (a run
+    stopped between a tile's rows and its line in the log fetched it again): the later ones, which the log has. A tile
+    without rows twice cannot be told from two such tiles here (missing)."""
+    out, parts, rest, d = {}, [], b"", zlib.decompressobj(31)
     with open(path, "rb") as f:
         while buf := rest or f.read(CHUNK):
             parts.append(d.decompress(buf))
@@ -671,35 +673,58 @@ def imported(path):
             if d.eof:
                 t = b"".join(parts)
                 parts, d = [], zlib.decompressobj(31)
-                key = hashlib.sha256(t).digest()
-                if t and key in seen:
-                    continue
-                seen.add(key)
+                key = hashlib.sha256(t).digest() if t else len(out)
+                out.pop(key, None)
                 lines = t.split(b"\n")[:-1]
                 xy = [[float(v) for v in ln.split(b",")[:2]] for ln in lines[::len(lines) // 200 + 1]]
-                out.append(tuple(np.median(xy, 0) / 1000) if xy else None)
-    return out
+                out[key] = tuple(np.median(xy, 0) / 1000) if xy else None
+    return list(out.values())
+
+
+def missing(names, got, square):
+    """How many of the log's tiles (names, in its order) have no rows, not even none, in the import (got: imported()'s,
+    in the same order). square: {(km east, km north): the tile's place in names}. The tiles known by where their rows
+    lie part both lists into stretches, and each is counted alone: over the whole import a tile without rows fetched
+    twice (a stopped run) made up for one that was not there."""
+    known = [(i, square[k]) for i, g in enumerate(got) if g and (k := (int(g[0]) % 1000, int(g[1]))) in square]
+    # (the longest run of them in the log's order: a tile whose rows lie mostly in the next square is not one)
+    ends, at, back = [], [], []
+    for j, (_, n) in enumerate(known):
+        p = bisect.bisect_left(ends, n)
+        ends[p:p + 1], at[p:p + 1] = [n], [j]
+        back.append(at[p - 1] if p else -1)
+    run, j = [], at[-1] if at else -1
+    while j >= 0:
+        run.append(known[j])
+        j = back[j]
+    if len(run) < 0.99 * len(known):    # (the log is not in the import's order: the whole alone)
+        run = []
+    count, m0, n0 = 0, -1, -1
+    for m, n in [*run[::-1], (len(got), len(names))]:
+        count += max(0, (n - n0) - (m - m0))
+        m0, n0 = m, n
+    return count
 
 
 def doubtful(state, importer=IMPORTER, root=None):
     """(count, names) of the tiles of a state's import that were not there (404, 410) and are in its log as done all the
     same: importer 2 counted them as empty tiles, for the listed sources too (GUESSED), so its .complete mark does not
-    say that every file was had. The count is exact: such a tile is in the log and has no rows, not even none
-    (imported). The names are those it can be among: a tile whose name has its square is ruled out when rows lie in it."""
+    say that every file was had. Such a tile is in the log and has no rows, not even none (missing). The names are those it can be among: a tile whose name has its square is ruled out when rows lie in it."""
     if state in GUESSED:
         return 0, []
     with open(out_path(state, "done", importer, root), encoding="utf-8") as f:
-        names = [n for n in f.read().split("\n") if n]
+        names = list(dict.fromkeys(n for n in f.read().split("\n") if n))
     got = imported(out_path(state, "csv.gz", importer, root))
-    count = len(names) - len(got)
-    if count <= 0:
-        return 0, []
     had = {(int(g[0]) % 1000, int(g[1])) for g in got if g}       # (km; an easting may have its zone in front)
     at = {n: (int(m[1]), int(m[2])) for n in names if (m := SQUARE.search(n))}
     size = 1                    # (km: the squares' side, their smallest step east or north)
     if at:
         steps = np.concatenate([np.diff(np.unique(v)) for v in zip(*at.values())])
         size = int(steps.min()) if len(steps) else 1
+    count = missing(names, got, {((at[n][0] + i) % 1000, at[n][1] + j): k for k, n in enumerate(names) if n in at
+                                 for i in range(size) for j in range(size)})
+    if not count:
+        return 0, []
     among = [n for n in names if n not in at or not any(
         (at[n][0] + i, at[n][1] + j) in had for i in range(size) for j in range(size))]
     return count, among if len(among) >= count else names
