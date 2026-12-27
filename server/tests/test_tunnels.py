@@ -2104,6 +2104,39 @@ class WetPortalLines(unittest.TestCase):
         self.assertEqual([q for q in self.lines_(False) if abs(q[0][0]) < 1.0], [], "(two dry ones: one surface)")
 
 
+class OpenCutBetweenLids(unittest.TestCase):
+    """Both mouths at the ends of a short open cut start at its road, a street over one of the lids or not: Baltimore's
+    I-895 climbed 3 m in 12 m there, one end cut down to the road and the other held at its lid's edge (measured offline)."""
+
+    def mouths(self, hill, street=True):
+        from test_roads import FRAME, features, LON, LAT, M_LON, M_LAT
+        lines = [[(-200.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (30.0, 0.0)], [(30.0, 0.0), (230.0, 0.0)]]
+        # (at 24 degrees over the eastern lid, 10 m behind its portal)
+        lines += [[(-60.0, 44.5), (100.0, -26.7)]] * street
+        f = features(lines, ["motorway"] * 3 + ["primary"] * street, flags=[(0, "is_tunnel"), (2, "is_tunnel")])
+
+        def elev(la, lo):
+            e = (np.asarray(lo) - LON) * M_LON
+            out = np.maximum(-e, e - 30.0)      # (m behind the portals)
+            low = np.maximum(-3.0, 0.3 + 0.33 * out) if hill else -3.0      # (hill: smeared over 10 m before them)
+            return np.where(out > -0.5, 0.3, low)
+        md = types.SimpleNamespace(cell=lambda key, layers=(), kind=None: types.SimpleNamespace(layers={"roads": f}))
+        g = grading._Planner(FRAME, md, elev)
+        store = types.SimpleNamespace(drowned=lambda k, ring: False)
+        with mock.patch.object(type(g), "_tunnel_chains", lambda *_: types.SimpleNamespace(store_at=lambda la, lo: store)):
+            got = g._mouth_ramps(roads.mapcells.cell_of(LAT, LON))
+        return {round(float(a[0][0][0])): round(float(a[1][0]), 1) for a in got}
+
+    def test_a_street_over_one_lid_does_not_hold_its_mouth_up(self):
+        free = self.mouths(False, street=False)
+        self.assertEqual(sorted(free), [0, 30])
+        self.assertLess(max(free.values()), -2.5)
+        self.assertEqual(self.mouths(False), free)
+
+    def test_a_street_on_a_hill_before_the_mouth_still_does(self):
+        self.assertIn(30, self.mouths(True, street=False))
+        self.assertNotIn(30, self.mouths(True))
+
 
 class NoRecordTunnels(unittest.TestCase):
     """(tq259 round 14, THE CUT, after Codex r259k-roadfix) The record-built tunnel is REMOVED from the server, not

@@ -282,6 +282,14 @@ pub fn goes_on(q: &[[f64; 2]], lines: &[Vec<[f64; 2]>], on: f64, wide: f64, besi
     })
 }
 
+/// The `beside` of goes_on for a cut of m samples (ramp's): 0 where it takes down the portal's own alone. The ground a step
+/// before the mouth is the road's own there and the sample the lid's edge: a street over the lid is no matter, as over an
+/// underwater mouth. One at a slant held two of the four mouths between the Harbor Tunnel's lids at that edge, and the
+/// road climbed 3 m in 12 m from the level of the other two (Baltimore's I-895).
+pub fn in_width(m: usize, beside: f64) -> f64 {
+    if m == 2 { 0.0 } else { beside }
+}
+
 /// The approaches within `wide` m of a held one keep their height with it, and those beside these: the carriageways of
 /// one road before its portals are one surface, and one cut alone took the other's edge down with it. Not where the held
 /// one's ground (grounds, per sample) lies no more than LEVEL_M over the cut: both are down there already (its portal's
@@ -410,7 +418,7 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
             }
             Ok((line, m)) => {
                 let cut: Vec<f64> = line[..m].iter().zip(h).map(|(a, b)| b - a).collect();
-                if crossed(&q[..m], &cut, &lines, rules[6]) || goes_on(&q[..line.len()], &lines, rules[7], rules[8], c[2],
+                if crossed(&q[..m], &cut, &lines, rules[6]) || goes_on(&q[..line.len()], &lines, rules[7], rules[8], in_width(m, c[2]),
                         |l| sides.get(&(n, l)).is_some_and(|&(v, room)| {
                             // (nearer the road that is cut than the ground it is cut out of)
                             let low = m > 1 && v - line[0] < 0.5 * (h[0] - line[0]);
@@ -702,6 +710,30 @@ mod tests {
         assert!(!on(vec![[-50.0, 12.5], [50.0, 12.5]]));                  // (a street beside it all along)
         assert!(!on(vec![[9.0, -40.0], [12.0, 40.0]]));                 // (a street over the tunnel)
         assert!(!on(vec![[-10.0, -40.0], [-10.0, 0.0]]));               // (a side road)
+    }
+
+    #[test]
+    fn a_street_over_a_lids_edge_does_not_hold_one_end_of_an_open_cut_up() {
+        // (30 m of level road between two mouths, each portal's own sample on its lid's edge; a street at 24 degrees over
+        // the lid behind the second one, 10 m behind its portal)
+        let street = [vec![[60.0, -8.93], [0.0, 17.79]]];
+        let g = [0.3, -3.0, -3.1, -3.0, -3.1, -3.0, -3.0];
+        let d: Vec<f64> = (0..7).map(|i| 5.0 * i as f64).collect();
+        let held = |q: &[[f64; 2]], g: &[f64]| {
+            let (line, m) = ramp(&d, g, MOTORWAY, &R, None).unwrap();
+            let cut: Vec<f64> = line[..m].iter().zip(g).map(|(a, b)| b - a).collect();
+            let own = |b| crossed(&q[..m], &cut, &street, 1.5) || goes_on(&q[..line.len()], &street, 1.75, 20.0, b, |_| false);
+            (m, line[0], own(in_width(m, 12.0)), own(12.0))
+        };
+        let west: Vec<[f64; 2]> = d.iter().map(|x| [*x, 0.0]).collect();
+        let east: Vec<[f64; 2]> = d.iter().map(|x| [30.0 - x, 0.0]).collect();
+        for (q, near) in [(&west, false), (&east, true)] {
+            let (m, z, now, was) = held(q, &g);
+            assert!(m == 2 && z < -2.6 && !now && was == near, "{m} {z} {now} {was}");
+        }
+        // (a hill smeared over the metres before the mouth: the street on it holds the road up as before)
+        let (m, _, now, was) = held(&east, &[2.0, 0.3, -1.4, -3.0, -3.0, -3.0, -3.0]);
+        assert!(m > 2 && now && was, "{m}");
     }
 
     #[test]
