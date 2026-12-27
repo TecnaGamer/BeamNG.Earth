@@ -723,10 +723,11 @@ class ThreadTest(Base):
         return order
 
     def test_prune_in_background_mode(self):
-        self.assertEqual(self._prune_modes(), [True, "compact", False], "begin and end balanced, after the compaction")
+        self.assertEqual(self._prune_modes(), [True, False, True, "compact", False],
+                         "normal for the revisit packs (the store's lock), begin and end balanced after the compaction")
 
     def test_prune_leaves_background_mode_when_the_map_waits(self):
-        self.assertEqual(self._prune_modes((earthd.mapdatamod, "prune_mirror")), [True, False, "compact"],
+        self.assertEqual(self._prune_modes((earthd.mapdatamod, "start_pruner")), [True, False, "compact"],
                          "the map's view waits for the compaction: normal priority from the next step on")
 
     def test_walk_soon_mid_walk_leaves_background_mode(self):
@@ -749,18 +750,68 @@ class ThreadTest(Base):
             self.enterContext(mock.patch.object(cachemod, "WALK_BACKGROUND", True))
             self.assertFalse(cachemod.background_io(True), "Windows only")
 
-    @unittest.skipUnless(sys.platform == "win32", "Windows' background mode")
+    def test_background_io_lowers_no_cpu_priority(self):
+        """The walk's thread holds the GIL: of a thread's priorities only the I/O hint may be lowered."""
+        import ctypes
+        calls = []
+
+        class Dll:
+            def __init__(self, name, **kw):
+                self._name = name
+
+            def __getattr__(self, fn):
+                def call(*a):
+                    calls.append((self.__dict__["_name"], fn, *(x for x in a if isinstance(x, int))))
+                    if fn == "NtSetInformationThread":
+                        calls.append(a[2]._obj.value)
+                        return 0
+                    return 1
+                self.__dict__[fn] = call
+                return call
+        self.enterContext(mock.patch.object(ctypes, "WinDLL", Dll, create=True))
+        self.enterContext(mock.patch.object(cachemod.sys, "platform", "win32"))
+        self.enterContext(mock.patch.object(cachemod, "WALK_BACKGROUND", True))
+        self.assertTrue(cachemod.background_io(True))
+        self.assertTrue(cachemod.background_io(False))
+        self.assertEqual([c for c in calls if isinstance(c, int)], [0, 2], "very low, then normal")
+        self.assertEqual({c[1] for c in calls if isinstance(c, tuple)}, {"GetCurrentThread", "NtSetInformationThread"})
+        self.assertTrue(all(c[3] == 22 for c in calls if isinstance(c, tuple) and c[1] == "NtSetInformationThread"))
+
+    def test_normal_inside_background_io(self):
+        calls, wanted = [], threading.Event()
+        self.enterContext(mock.patch.object(cachemod, "background_io", lambda on=True: calls.append(on) or True))
+        bg = cachemod.BackgroundIO(wanted)
+        with bg.normal():
+            calls.append("step")
+        with bg.normal():
+            wanted.set()
+        bg.end()
+        self.assertEqual(calls, [True, False, "step", True, False], "wanted during the step: not entered again")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows' I/O priority")
     def test_background_io_on_windows(self):
+        import ctypes
+        from ctypes import wintypes
+        k32, nt = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+        k32.GetCurrentThread.restype = wintypes.HANDLE
+        k32.GetThreadPriority.argtypes = (wintypes.HANDLE,)
+        nt.NtQueryInformationThread.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                                ctypes.c_void_p)
         out = []
 
+        def look():
+            hint = wintypes.ULONG(99)
+            me = k32.GetCurrentThread()
+            nt.NtQueryInformationThread(me, 22, ctypes.byref(hint), 4, None)
+            return hint.value, k32.GetThreadPriority(me)
+
         def body():
-            out.append(cachemod.background_io(True))
-            out.append(cachemod.background_io(True))       # (already in it: Windows refuses)
-            out.append(cachemod.background_io(False))
+            for on in (True, False):
+                out.append((cachemod.background_io(on), look()))
         t = threading.Thread(target=body)
         t.start()
         t.join(5)
-        self.assertEqual(out, [True, False, True])
+        self.assertEqual(out, [(True, (0, 0)), (True, (2, 0))], "the I/O hint alone; the CPU priority stays normal")
 
 
 # --- the producers -------------------------------------------------------------------------------

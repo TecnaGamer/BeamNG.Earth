@@ -195,6 +195,7 @@ ENV_INVENTORY = {
     "BNGE_BLOCK_NOTE_LOG": (ROUTE, "a log line of what a place's note is keyed by"),
     "BNGE_BUDGET": (ROUTE, "budget: the memory tier forced (process counts and caches)"),
     "BNGE_CACHE_DIR": (ROUTE, "the cache folder (launcher sets it)"),
+    "BNGE_CACHE_WALK_BACKGROUND": (ROUTE, "cache: the I/O priority of the start-up walk and prunes on Windows (when, not what)"),
     "BNGE_CACHE_WALK_DELAY_S": (ROUTE, "cache: when the eviction walk starts"),
     "BNGE_CATCHUP_LEND": (ROUTE, "earthd: the game's cores lent while catching up (scheduling)"),
     "BNGE_CATCHUP_LEND_NORMAL": (ROUTE, "earthd: ... also at normal priority (scheduling)"),
@@ -425,7 +426,8 @@ IGNORED_UNREAD = {
 # session, whose keys are the start's own anyway; none of the others.
 NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
-                       "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS"})
+                       "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
+                       "BNGE_CACHE_WALK_BACKGROUND"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",

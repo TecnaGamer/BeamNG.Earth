@@ -51,6 +51,7 @@ is never read again, so it ages out through the LRU instead of being deleted at 
 
 Memory: about 200 bytes per tracked file (a 20 GB cache of 30 KB imagery tiles: ~130 MB).
 """
+from contextlib import contextmanager
 import logging
 import math
 import os
@@ -72,9 +73,9 @@ INDEX_FILE = "index.tsv"
 # loading (py-spy, a cold teleport 2026-11-11), beside the far textures and plans that share the interpreter
 WALK_DELAY_S = float(os.environ.get("BNGE_CACHE_WALK_DELAY_S", "90"))
 WALK_YIELD_N = 500
-# On Windows the start-up walk and the sweep after it run in the thread's background mode (THREAD_MODE_BACKGROUND_BEGIN:
-# very low I/O priority, low memory priority), so on a slow disk their tens of thousands of directory reads and deletes
-# queue behind the join's reads instead of in front of them. On a slow external hard disk the walk took minutes
+# On Windows the start-up walk and the sweep after it run with very low I/O priority (background_io; their CPU priority
+# stays), so on a slow disk their tens of thousands of directory reads and deletes queue behind the join's reads
+# instead of in front of them. On a slow external hard disk the walk took minutes
 # and ran right through a join (the first block late). A walk a caller waits for (walk_soon: a clear, the map's cache
 # view) leaves the mode, and so does the walk before it rebuilds the index under the lock that reads take. "0": off
 WALK_BACKGROUND = os.environ.get("BNGE_CACHE_WALK_BACKGROUND", "1") != "0"
@@ -127,30 +128,34 @@ MSG_VERSION = 1
 READ_WAITS = (0.02, 0.05, 0.1, 0.25)   # s between the tries of a read held up on Windows (NoCache.read)
 
 
-_THREAD_MODE_BACKGROUND_BEGIN = 0x00010000
-_THREAD_MODE_BACKGROUND_END = 0x00020000
+# NtSetInformationThread's class for a thread's I/O priority hint (winternl / wdm.h: ThreadIoPriority) and its values
+_THREAD_IO_PRIORITY = 22
+_IO_VERY_LOW, _IO_NORMAL = 0, 2
 
 
 def background_io(on=True):
-    """The calling thread into (on) or out of Windows' background processing mode (low I/O and memory priority).
-    True when the mode changed; False elsewhere, when WALK_BACKGROUND is off, or when Windows refused (already in it)."""
+    """The calling thread's I/O to Windows' very low priority (on) or back to normal: that alone, as the background
+    mode (THREAD_MODE_BACKGROUND_BEGIN) gives it. That mode also lowers the thread's CPU priority: on a busy PC such a
+    thread is not scheduled while it holds Python's GIL, and the event loop waits for it (native host/sched.rs).
+    True when set; False elsewhere, when WALK_BACKGROUND is off, or when Windows refused."""
     if sys.platform != "win32" or not WALK_BACKGROUND:
         return False
     try:
         import ctypes
         from ctypes import wintypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.GetCurrentThread.restype = wintypes.HANDLE
-        k32.SetThreadPriority.argtypes = (wintypes.HANDLE, ctypes.c_int)
-        k32.SetThreadPriority.restype = wintypes.BOOL
-        mode = _THREAD_MODE_BACKGROUND_BEGIN if on else _THREAD_MODE_BACKGROUND_END
-        return bool(k32.SetThreadPriority(k32.GetCurrentThread(), mode))
+        thread = ctypes.WinDLL("kernel32").GetCurrentThread
+        thread.restype = wintypes.HANDLE
+        put = ctypes.WinDLL("ntdll").NtSetInformationThread
+        put.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG)
+        put.restype = ctypes.c_long
+        hint = wintypes.ULONG(_IO_VERY_LOW if on else _IO_NORMAL)
+        return put(thread(), _THREAD_IO_PRIORITY, ctypes.byref(hint), ctypes.sizeof(hint)) == 0
     except (OSError, AttributeError):
         return False
 
 
 class BackgroundIO:
-    """The calling thread in the background mode (background_io) until end(), unless `wanted` (an Event: something
+    """The calling thread with very low I/O priority (background_io) until end(), unless `wanted` (an Event: something
     waits for this thread's work) is set: not entered if it is set already, left at the next poll() (between batches)
     if it is set later. Begin and end balanced on the thread; nothing elsewhere than Windows."""
 
@@ -161,6 +166,16 @@ class BackgroundIO:
     def poll(self):
         if self.on and self.wanted is not None and self.wanted.is_set():
             self.end()
+
+    @contextmanager
+    def normal(self):
+        """Normal priority for a step that holds a lock others wait on; after it as before, unless wanted by then."""
+        was = self.on
+        self.end()
+        try:
+            yield
+        finally:
+            self.on = was and not (self.wanted is not None and self.wanted.is_set()) and background_io(True)
 
     def end(self):
         if self.on:
@@ -249,7 +264,7 @@ class Cache(NoCache):
         self._dirty = False
         self.ready = False          # the start-up walk is done
         self._walk_now = threading.Event()      # the start-up walk wanted now (walk_soon), not after WALK_DELAY_S
-        self._walk_bg = False                   # the walk's thread is in the background mode now (background_io)
+        self._walk_bg = False                   # the walk's I/O has very low priority now (background_io)
         self._ready_ev = threading.Event()
         self._last_evict = None
         self._last_save = self.started
@@ -508,7 +523,7 @@ class Cache(NoCache):
                         found[key] = (st.st_size, st.st_mtime)
                         if de.name.endswith(missindex.SUFFIX) and de.name[:-len(missindex.SUFFIX)].isdigit():
                             legacy.setdefault(d, []).append((int(de.name[:-len(missindex.SUFFIX)]), st.st_mtime))
-        if self._walk_bg:       # (the index rebuilt under self._lock at normal priority: Cache.read / used wait on it)
+        if self._walk_bg:       # (the index rebuilt under self._lock at normal I/O priority: Cache.read / used wait on it)
             background_io(False)
             self._walk_bg = False
         with self._lock:
@@ -834,7 +849,7 @@ class Cache(NoCache):
 
     def _background(self):
         """After the start-up walk, on a thread of its own: the old 404 markers migrated, then what a clear_all moved
-        aside deleted (in the background mode too, WALK_BACKGROUND: a thread of its own that nothing waits for)."""
+        aside deleted (at very low I/O priority too, WALK_BACKGROUND: a thread of its own that nothing waits for)."""
         bg = BackgroundIO()
         try:
             self.migrate_misses()
