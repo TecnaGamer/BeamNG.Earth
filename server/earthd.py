@@ -776,7 +776,8 @@ LEAN_POOLS = os.environ.get("BNGE_LEAN_POOLS", "on") != "off"
 LEAN_PROCS = {"lean": 2, "emergency": 2}
 # The small tier (a Steam Deck, a 16 GB PC: a RAM limit of ~4.8-6.5 GB by Auto) in the compact layout too: one block
 # process for both lanes, the far buildings in the road-tile processes (SMALL_ROAD_PROCESSES of them, each replaced
-# every budget.tasks_per_child() jobs), one far-tile process; 5 processes instead of 8-9. Measured 2026-11-12: the
+# after budget.tasks_per_child() jobs once over budget.tasks_keep_mb()), one far-tile process;
+# 5 processes instead of 8-9. Measured 2026-11-12: the
 # small layout's server held 8-9.7 GB on a Steam Deck (swap full, the edge guard holding the car 18-23 % of a 40 mph
 # drive) and 11.6 GB private on a 16 GB Windows PC (the game's working set trimmed to 1.2 GB); with its RAM limit
 # (memwatch.py) a game-less cold Baltimore stayed at 6.4-8.1 GB against 5 GB in eight processes: a fresh worker alone
@@ -14180,7 +14181,8 @@ async def main_async(args, restart=None):
             log.info("airports: %s (run file %s)", airports_db.summary(), os.path.basename(airports_run[0]))
     lean = getattr(args, "tier", None) in ("lean", "emergency") and LEAN_POOLS
     # (the compact layout: the lean tiers', and the small tier's (SMALL_COMPACT): a block process for both lanes, the far
-    # buildings in the road processes, those replaced every budget.tasks_per_child() jobs)
+    # buildings in the road processes, those replaced after budget.tasks_per_child() jobs once over
+    # budget.tasks_keep_mb())
     compact = lean or (getattr(args, "tier", None) == "small" and SMALL_COMPACT)
     procs = lean_processes(getattr(args, "tier", None)) if lean else 4
     if lean:
@@ -14258,7 +14260,7 @@ async def main_async(args, restart=None):
                       args.surface == "on", None, logging.getLogger().level,
                       airports_run, args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
                       False, args.regional_poles),
-            **poolsmod.tasks_per_child_kw(budget.tasks_per_child() if compact else 0))
+            **poolsmod.tasks_per_child_kw(budget.tasks_per_child() if compact else 0, budget.tasks_keep_mb()))
     make_fast_pool = None
     if road_pool is not None:
         def make_fast_pool(n):          # (the saved areas' fast mode: Server.fast_precache)
