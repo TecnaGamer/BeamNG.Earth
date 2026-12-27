@@ -7792,6 +7792,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railspans::rail_span_clip, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_hits, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_distance, m)?)?;
+    m.add_function(wrap_pyfunction!(railspans::rail_bridge_ends, m)?)?;
     // 487: the full port's railways._span_underpasses / _clip / _underpass_masks / _underpass_distance (railspans: a
     // node window's parts over the road tunnels and cut to the window in one call)
     m.add_function(wrap_pyfunction!(structures::heights::structure_heights, m)?)?;
@@ -7996,6 +7997,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::block_height_at, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_dry_west, m)?)?;
     // 564: merged
+    // (PR #1556, the next number): rail_bridge_ends, bus_wall_run; rail_pier_obstacles keeps a motorway's or trunk road's piers off the verge beyond its carriageway
+    // (railways.PIER_SHOULDER_ON)
     railmesh::register(m)?;
     railstations::register(m)?;
     catenary::register(m)?;
