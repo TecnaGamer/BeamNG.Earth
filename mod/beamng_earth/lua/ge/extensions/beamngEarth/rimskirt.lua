@@ -620,7 +620,9 @@ end
 -- (the material bytes are indices into this same file's listing; ids past 254 are never read: 255 is the hole). A
 -- listing that does not fit the file, or declares more than 255 names, raises.
 M.TER_LIST_MAX = 4 + 255 * 256  -- bytes of the listing read at most (255 names of 255 bytes)
-function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names)
+-- When building W, also gather E in the same seeks. The two columns straddle a row boundary:
+-- height N-1 then 0,1 of the next row, material N-2,N-1 then 0,1. Only the first W and last E stand alone.
+function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names, east)
   assert(M.validTerPath(path), 'ter path')
   assert(M.SIZES[N], 'N')
   j0, j1 = j0 or 0, j1 or N
@@ -648,6 +650,26 @@ function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names)
       s = f:read(n)
       assert(s and #s == n, 'ter short read')
       for i = 0, n - 1 do mat[j0 + i] = s:byte(i + 1) end
+    elseif east then
+      assert(side == 'W', 'paired columns require W')
+      for j = j0, j1 == N and N or j1 - 1 do
+        local first, last = j == 0, j == N
+        local hlen = (first or last) and 2 or 6
+        local mlen = (first or last) and 1 or 4
+        seek(H + 2 * (first and hl or j * N - 1))
+        local heights = f:read(hlen)
+        seek(Mo + (first and ml or j * N - 2))
+        local materials = f:read(mlen)
+        assert(heights and #heights == hlen and materials and #materials == mlen, 'ter short read')
+        if not first then
+          east.hq[j - 1] = heights:byte(1) + 256 * heights:byte(2)
+          east.mat[j - 1] = materials:byte(1)
+        end
+        if not last then
+          hq[j] = heights:byte(hlen - 1) + 256 * heights:byte(hlen)
+          mat[j] = materials:byte(mlen)
+        end
+      end
     else
       for j = j0, j1 - 1 do
         seek(H + 2 * (j * N + hl))
@@ -1050,7 +1072,7 @@ end
 -- (tests, rimcheck) governed units of one side that is planned and written (not reused, not empty), template loaded;
 -- and of loading the template of N (once per N and session, before the first side's read)
 function M.sideUnits(N, side)
-  local reads = M.lines(side, N) == 'row' and 1 or parts(N, M.READ_ROWS)
+  local reads = side == 'W' and parts(N, M.READ_ROWS) or 1
   return reads + parts(N, M.PLAN_SLOTS) + 2 * parts(4 * M.quadCount(N), M.BOUNDS_VERTS) + 2   -- (+ write, register)
 end
 -- (.cdae read, sidecar read, decode, header + the blob checks: verts, colors, norms)
@@ -1235,13 +1257,13 @@ end
 -- Build one side of the current generation, registered hidden: runs as a coroutine (step: one resume per governed
 -- unit, charged there), yielding the next unit's name between units ('tpl', 'tplJson', 'tplDecode', 'tplHead',
 -- 'tplCheck', 'read', 'plan', 'bounds', 'radius', 'write', 'register'; 'deferred': the write window is full, the write
--- waits). Units (N = 1024, template loaded): S / N 7, W / E 8:
+-- waits). Units (N = 1024, template loaded): S / N / E 7, W 8:
 --   read (a row line whole; a column in READ_ROWS parts), then the content key and the equal-content reuse;
 --   plan in PLAN_SLOTS parts (an all-hole side ends here: empty); lo / hi in BOUNDS_VERTS parts;
 --   the mesh radius in BOUNDS_VERTS parts, the last one also cutting the file's parts (patchParts);
 --   write: the window, the pool path, the hard bound, tmp + rename; the path is held from here on (a pending entry);
 --   register: the TSStatic created and registered (in game the write + register unit was max 27 ms, 2026-12-17).
--- Nothing is shared between units but this coroutine's locals and the per-N buffers (only one side builds at a time).
+-- W saves E's lines on this generation only. A superseding install always starts with new lines.
 -- Returns (true, 'built' | 'reused' | 'empty') or (false, why): a failure, the generation is abandoned (step).
 function M.buildSide(cur, side)
   local N = cur.N
@@ -1254,10 +1276,17 @@ function M.buildSide(cur, side)
   local axis = M.lines(side, N)
   local hq, mat, names = {}, {}, {}
   local k = axis == 'row' and 1 or parts(N, M.READ_ROWS)
+  if side == 'W' then
+    cur.east = { hq = {}, mat = {}, names = names }
+  elseif side == 'E' and cur.east then
+    hq, mat, names = cur.east.hq, cur.east.mat, cur.east.names
+    cur.east, k = nil, 0
+  end
   for i = 0, k - 1 do
     if i > 0 then yield('read') end
     local j0, j1 = range(N, k, i)
-    local ok, err = pcall(M.readTerLines, cur.terPath, N, side, ctx.open, j0, j1, hq, mat, i == 0 and names or nil)
+    local ok, err = pcall(M.readTerLines, cur.terPath, N, side, ctx.open, j0, j1, hq, mat,
+                          i == 0 and names or nil, cur.east)
     if not ok then
       warn('ter' .. cur.gen .. side, 'terrain lines ' .. side .. ': ' .. tostring(err))
       return false, 'ter'
@@ -1353,6 +1382,7 @@ function M.buildSide(cur, side)
     o:setField('collisionType', 0, 'None')
     o:setField('decalType', 0, 'None')
     o:setField('dynamic', 0, 'true')
+    o:setField('castShadows', 0, '0') -- the vertical curtain is only a gap filler
     o.canSave = false
     o.hidden = true
     o:setPosition(vec3(cur.x0, cur.y0, cur.zBase))

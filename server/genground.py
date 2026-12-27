@@ -841,6 +841,10 @@ def canopy_grid(mx, my, rasters):
 #   SHADOW_MIN texels); the shadow / lit ratio k measured across the predicted shadows' edges;
 # - per block (gg_relight): the matte (geometry where a shadow may be, the image how dark), the relight, the lost
 #   texels filled from the kind's lit texels (gen_ground's gap table). Roofs, crowns and water are not relit; roads are.
+# In play the block and the far rings both keep the satellite terrain shading. Only the block
+# used to undo mountain shadows and slope lighting, creating a moving rectangle. The block
+# still fits local building and canopy shadows (dem=None). Explicit DEM relighting remains
+# available for comparison in tools/genground_compare.py.
 SHADE_VERSION = 1
 SHADE_DEM_Z = 12                # (Mapterhorn is complete on land to here: the far field's tiles)
 SHADE_NODE = 16                 # texels between the block's terrain nodes (16 m at its 1 m texels)
@@ -1643,7 +1647,7 @@ def _render(imagery, frame, x0, y0, size, px, md, surface, widths, pending, veg,
 # square from above, nothing player-dependent in the keys (per-level steps,
 # c18ac2f5, showed as nested squares). No GEN_PENDING (a square made without all of its map data is a revisit fault
 # and made again after FAR_RETRY_S).
-FAR_VERSION = 3
+FAR_VERSION = 4                 # shared slope grid for rock colour
 # The pavement's tone over the generated ground (surface.GEN_PAVED_TONE): in the far tiles' key (far_key) and the block
 # photo's (earthd.Server.base_revisit_key, whose stale lookup sees past the code key). 1: no light band, a grey cap
 PAINT_VERSION = 1
@@ -1681,6 +1685,11 @@ def far_texel(size, px):
     return ts
 
 
+def far_enabled(level, size, px):
+    """Use the same generated-ground coverage for paint and cache keys (size includes the gutter)."""
+    return far_strength(level) is not None and far_texel(size, px) is not None
+
+
 def far_key(md, trees):
     """The far tiles' key part for the generated ground (their revisit keys: blockworker._far_tile_key): its version,
     the map data's versions and whether the game's trees are drawn. None when off."""
@@ -1690,8 +1699,10 @@ def far_key(md, trees):
         ver = json.dumps(md.versions(), sort_keys=True, default=str) if md is not None else None
     except Exception:
         ver = None
-    return ("genfar", FAR_VERSION, FAR_SQ_M, FAR_MIN_T, FAR_MAX_T, FAR_MAX_LEVEL, tuple(sorted(FAR_STRENGTH.items())),
-            FADE_NEAR_M, FADE_FAR_M, ver, bool(trees), ("paint", PAINT_VERSION))
+    import rockface
+    return ("genfar", FAR_VERSION, rockface.COLOUR_STEP_M, FAR_SQ_M, FAR_MIN_T, FAR_MAX_T, FAR_MAX_LEVEL,
+            tuple(sorted(FAR_STRENGTH.items())), FADE_NEAR_M, FADE_FAR_M, ver, bool(trees),
+            ("paint", PAINT_VERSION))
 
 
 def _far_square(imagery, frame, i, j, ts, md, surface, widths, veg, share=1.0):
