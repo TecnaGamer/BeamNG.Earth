@@ -1262,6 +1262,40 @@ class RegionalNameTest(unittest.TestCase):
 
 
 class FaceTest(unittest.TestCase):
+    def test_polish_locality_board(self):
+        entry = np.array(ts.face_image("Łódź", ts.G_ENTRY, country="PL"))
+        plain = np.array(ts.face_image("Lodz", ts.G_ENTRY, country="PL"))
+        out = np.array(ts.face_image("Łódź", ts.G_EXIT, country="PL"))
+        self.assertEqual(entry.shape, (64, 256, 3))
+        self.assertFalse(np.array_equal(entry, plain))
+        np.testing.assert_array_equal(entry[53, 128], (0, 110, 60))
+        self.assertFalse((entry[:, :, 0].astype(int) - entry[:, :, 1] > 90).any(), "no red slash on entry")
+        for x in (40, 128, 215):
+            y = round(60 - (x - 3) * 57 / 250)
+            self.assertGreater(int(out[y, x, 0]) - int(out[y, x, 1]), 90)
+
+    def test_polish_locality_requires_a_roadside_position_in_poland(self):
+        village = commune("Chojnice", 0, -1500, 2000, 1500, east_of(200))._replace(country="PL")
+        candidates = signs([road("r")], [village])
+        self.assertEqual(len(candidates), 2)
+        entry, exit_ = candidates
+        self.assertEqual((entry[0], exit_[0]), (ts.G_ENTRY, ts.G_EXIT))
+        self.assertEqual(entry[1:4], exit_[1:4])
+        self.assertEqual((exit_[4] - entry[4]) % 360, 180.)
+        self.assertAlmostEqual(abs(candidates[0][2]) - 3.5 - ts.PLATES["PL"] / 2, 0.6)
+        towns = ts.Towns(None, None)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(towns, "communes", return_value=[village]), \
+             mock.patch.object(ts, "town_signs", return_value=candidates):
+            faces = {}
+            for lat, lon, count in [(53.695, 17.557, 2), (52.52, 13.405, 0)]:
+                frame = mock.Mock()
+                frame.enu_to_geodetic.return_value = (lat, lon, 0)
+                rows = towns.maker(frame, [], folder, "/vfs", faces)([], BOX, False)
+                self.assertEqual(len(rows), count)
+            from imagery import read_dds_info
+            for g in faces:
+                self.assertEqual(read_dds_info(Path(folder, g + ".dds").read_bytes())[:4], (256, 64, 9, b"DXT1"))
+
     def test_the_name_in_capitals_without_accents(self):
         self.assertEqual(ts.sign_text("Saint-Christol-lez-Alès"), "SAINT-CHRISTOL-LEZ-ALES")
         self.assertEqual(ts.sign_text("Générargues"), "GENERARGUES")
@@ -1486,7 +1520,8 @@ class InStepTest(unittest.TestCase):
                              / f"sign_town_body_{cc.lower()}.dae").exists(), cc)
             self.assertTrue(ts.face_group("X", ts.G_ENTRY, "", cc).startswith(f"townin_{cc.lower()}_"))
             img = ts.face_image("X", ts.G_ENTRY, "", cc)
-            self.assertEqual(img.size, (round(ts.PLATES[cc] * ts.FACE_PX_PER_M), round(ts.PLATE_H * ts.FACE_PX_PER_M)))
+            self.assertEqual(img.size, (256, 64) if cc == "PL" else
+                             (round(ts.PLATES[cc] * ts.FACE_PX_PER_M), round(ts.PLATE_H * ts.FACE_PX_PER_M)))
 
 
 class BodyGeometryTest(unittest.TestCase):
@@ -1524,6 +1559,29 @@ class BodyGeometryTest(unittest.TestCase):
             spans = self.spans(lod)
             self.assertTrue(spans)
             self.assertEqual([s for s in spans if s[0] < face_y < s[1]], [], lod)
+
+    def test_polish_posts_and_mounts_stay_below_both_names(self):
+        width, post_x = self.gen.PLATES["pl"]
+        shipped = self.kmh.OUT / "sign_town_body_pl.dae"
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(self.kmh, "OUT", Path(folder)):
+            model = self.gen.write_body("pl", width, post_x)
+            self.assertEqual(model.read_text(encoding="utf8"), shipped.read_text(encoding="utf8"))
+        for lod in self.kmh.SIGN_LODS:
+            with self.subTest(lod=lod.size):
+                mesh = self.gen.build_town_body(lod, width, post_x, bottom_mount=True)
+                triangles = np.array(mesh.pos).reshape(-1, 3)[mesh.tri["metal"]].reshape(-1, 3, 3)
+                below = triangles[:, :, 2].max(axis=1) <= ts.PLATE_Z0
+                # Seen from either direction, only the top and side edges may rise above the posts.
+                for tri in triangles[~below]:
+                    x, y, z = tri.T
+                    self.assertTrue((z == ts.PLATE_Z0 + ts.PLATE_H).all() or
+                                    (x == -width / 2).all() or (x == width / 2).all())
+                    self.assertEqual((min(y), max(y)), (ts.FACE_Y, -ts.FACE_Y))
+                supports = triangles[below].reshape(-1, 3)
+                for centre in (-post_x, post_x):
+                    post = supports[np.abs(supports[:, 0] - centre) < 0.1]
+                    self.assertEqual((min(post[:, 2]), max(post[:, 2])), (0., ts.PLATE_Z0))
+                    self.assertAlmostEqual(min(post[:, 1]), -max(post[:, 1]))
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import blockworker
 import earthd
+import geodesy
 import geotiles
 import highwaysigns
 import milemarkers
@@ -210,9 +211,11 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
         self.conn = SimpleNamespace(s=SimpleNamespace(out_dir=self.temp.name), sent=[])
         self.conn.send = self.conn.sent.append
         self.pending = []
+        self.queued = []
         def queue(*args):
             future = asyncio.get_running_loop().create_future()
             self.pending.append(future)
+            self.queued.append(args[2:])
             return future
         self.loop = SimpleNamespace(run_in_executor=queue)
         self.build = mock.Mock()
@@ -290,6 +293,70 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
         await self.finish(1, n=1)
         self.assertEqual(len(self.conn.sent), 1)
         self.assertFalse(self.tracker.stale)
+
+    async def test_in_flight_signs_follow_the_delivered_road_generation(self):
+        frame = geodesy.EnuFrame(53.69, 17.56)
+        lat, lon, _ = frame.enu_to_geodetic(3., 5., 0.)
+        key = geotiles.tile_of(lat, lon)
+        x, y, _ = geotiles.frame(*key).geodetic_to_enu(lat, lon, 0.)
+        replacement = (("pl_b_33_50", float(x), float(y), 0., 0.),)
+
+        for first in (False, True):
+            with self.subTest(first_road_has_replacement=first):
+                self.tracker.close()
+                self.tracker = signstream.Tracker()
+                self.addCleanup(self.tracker.close)
+                self.pending.clear()
+                self.queued.clear()
+                self.conn.sent.clear()
+                geo = self.conn.roads = roads.GeoTracker()
+                geo.aid, geo.frame = 1, frame
+
+                def deliver(mapped):
+                    info = {"h": str(mapped), "parts": {}, "complete": mapped}
+                    if mapped:
+                        info["pl_signs"] = replacement
+                    result = asyncio.get_running_loop().create_future()
+                    result.set_result({"content": ("/temp/test/road.json", 0, info, [])})
+                    geo._built(self.conn, 1, key, result, True, False, None)
+
+                deliver(first)
+                self.pose({(0, 0)})
+                self.assertEqual(len(self.queued[0]), 4 if first else 3)
+                if first:
+                    geo.swap_begin("replacement")
+                deliver(not first)
+                if first:
+                    self.assertEqual(geo.published_polish_signs(), {key: replacement})
+                    geo.swap_end(True)
+                await self.finish(n=1)
+                self.assertFalse(any(m["key"] == "s0_0" for m in self.conn.sent))
+                self.pose({(0, 0)})
+                self.assertEqual(len(self.queued[1]), 3 if first else 4)
+                if not first:
+                    import plstock
+                    self.assertTrue(plstock.Nearby(self.queued[1][3]).matched("B-33-50", 3., 3., 0.))
+                await self.finish(1, n=1)
+                self.assertEqual(self.conn.sent[-1]["key"], "s0_0")
+
+    async def test_anchor_roads_publish_replacements_when_json_is_sent_by_path(self):
+        from guardrails import polish_groups
+
+        self.conn.roads = tracker = roads.Tracker()
+        tracker.aid = 1
+        group = "pl_b_33_50"
+        row = [polish_groups().index(group), 3., 5., 0., 0.]
+        name = "roads_1_0_0.json"
+        path = Path(self.temp.name, name)
+        path.write_text(json.dumps({"guardrails": {"groups": polish_groups(), "items": [row]}}), encoding="utf-8")
+        with mock.patch.object(roads.staging, "inline_raw", return_value=None):
+            built = roads._anchor_tile_inline(lambda: ("/temp/test/" + name, 0), self.temp.name)
+        result = asyncio.get_running_loop().create_future()
+        result.set_result(built)
+        tracker._built(self.conn, 1, (0, 0), result)
+        self.assertNotIn("data", self.conn.sent[-1])
+        self.pose({(0, 0)})
+        self.assertEqual(self.queued[0][3], ((group, *row[1:]),))
 
     async def test_rebases_bound_work_and_do_not_announce_old_anchor(self):
         self.pose({(0, 0), (1, 0), (2, 0)})

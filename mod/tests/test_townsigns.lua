@@ -53,6 +53,19 @@ T.check(townsigns.faceSolid('townin_a1', true) == false, 'the face never collide
 T.check(townsigns.faceSolid('rock', true) == true, 'other groups keep theirs')
 T.check(townsigns.shapeOf('/a/b.dae') == '/a/b', 'shapeOf drops the extension')
 
+for _, g in ipairs({'townin_pl_ab', 'townout_pl_ab'}) do
+  local texture = '/t/' .. g .. '.dds'
+  exists[texture] = true
+  townsigns.register(trees, { [g] = { shape = '/t/' .. g .. '.dae', texture = texture, material = 'bne_' .. g } })
+  local fields = scenetree.findObject('bne_' .. g).fields
+  T.check(fields.version == '1.5' and fields.retroreflectivity == '0.35', 'Polish locality board headlight response')
+  T.check(fields.baseColorMap == texture, 'each side uses its own Polish name texture')
+  T.check(fields.doubleSided == '0' and fields.translucent == '0', 'the other side is hidden')
+end
+T.check(townsigns.body('townin_pl_ab') == townsigns.BODY .. '_pl' and townsigns.body('townout_pl_ab') == nil,
+  'one Polish body shared by the entry and exit faces')
+T.check(m.fields.retroreflectivity == nil, 'other countries keep their own material')
+
 -- The trees in front of a sign: hidden within CLEAR_M of it, in its anchor only; the tiles near it looked at again
 local near = {}
 trees.refreshNear = function(a, x, y, r) near[#near + 1] = { a, x, y, r } end
