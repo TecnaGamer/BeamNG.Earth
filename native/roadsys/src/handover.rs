@@ -78,7 +78,9 @@ pub struct End {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Ends { pub ends: Vec<End>, pub grounds: Vec<Part>, pub gbb: Vec<[f64; 4]>, pub s: f64 }
+pub struct Ends { pub ends: Vec<End>, pub grounds: Vec<Part>, pub gbb: Vec<[f64; 4]>, pub s: f64,
+                  /// The tunnel parts among the grounds (with_tubes): their floor slabs are not the deck's.
+                  pub tubes: Vec<Part> }
 
 fn dist(a: P2, b: P2) -> f64 { norm(sub(a, b)) }
 
@@ -269,7 +271,29 @@ impl Ends {
                 ends.push(End { p, path, cum, hw, bb, approach, junction, dir: dir_e, sk });
             }
         }
-        Ends { ends, grounds, gbb, s }
+        Ends { ends, grounds, gbb, s, tubes: Vec::new() }
+    }
+
+    /// These ends, told which of the ground parts are tunnels (an approach through a tunnel is its own structure).
+    pub fn with_tubes(mut self, tubes: Vec<Part>) -> Ends {
+        self.tubes = tubes.into_iter().filter(|t| t.pts.len() >= 2 && t.pts.iter().all(|q| q.iter().all(|v| v.is_finite()))).collect();
+        self
+    }
+
+    /// Is q along a tunnel part: not past either of its ends, within its half width + APPROACH_BAND_M of its line
+    /// (near_approach's band, so every square cleared along an approach through a tunnel)?
+    pub fn on_tube(&self, q: P2) -> bool {
+        self.tubes.iter().any(|t| {
+            let last = t.pts.len() - 2;
+            t.pts.windows(2).enumerate().any(|(j, w)| {
+                let ab = sub(w[1], w[0]);
+                let l2 = dot(ab, ab);
+                if l2 <= 0.0 { return false; }
+                let u = dot(sub(q, w[0]), ab) / l2;
+                if (j == 0 && u < 0.0) || (j == last && u > 1.0) { return false; }
+                dist(q, add(w[0], scale(ab, clampf(u, 0.0, 1.0)))) <= t.hw + APPROACH_BAND_M
+            })
+        })
     }
 
     /// (d, lat) of point q against end k: d the distance along the deck from its end line (negative before it, over
@@ -889,6 +913,12 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
         let v: Vec<f64> = corners_of(i, j).iter().map(|&(a, b)| g.pre(a, b).unwrap()).collect();
         (v.iter().cloned().fold(f64::INFINITY, f64::min), v.iter().cloned().fold(f64::NEG_INFINITY, f64::max))
     };
+    // (the cleared squares along a tunnel part: its floor slab there is the tunnel's, and nothing here rebuilds it. The
+    // square's ground may be the hill over the tube or the portal's hole: Fort Pitt's outbound tube lost the floor of
+    // its last 21 m, 2026-12-26)
+    let tube_sq: BTreeSet<(i64, i64)> = if ends.tubes.is_empty() { BTreeSet::new() } else {
+        cls.iter().filter(|(k, c)| c.0 == Cls::U && ends.on_tube([(k.0 as f64 + 0.5) * s, (k.1 as f64 + 0.5) * s])).map(|(k, _)| *k).collect()
+    };
     let mut out = Soup::default();
     let mut vmap: BTreeMap<u32, u32> = BTreeMap::new();
     let mut edge_pts: BTreeMap<(i64, i64), Vec<([f64; 3], [f64; 2])>> = BTreeMap::new();   // kept top vertices per square
@@ -935,6 +965,7 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
                     None | Some((Cls::Keep, _)) => false,
                     // (the deck's own parts at its hand-over's level: its slab past the end, its end face, its
                     // parapets' ends, buried girders; another deck's farther up or down stays)
+                    Some(&(Cls::U, _)) if !is_top && tube_sq.contains(&(a, b)) => false,
                     Some(&(Cls::U, kk)) => {
                         // (a top only where it lies on its square's own ground: a deck bridging a dip there stays)
                         let lv = level[&kk];
@@ -1044,7 +1075,7 @@ impl Ends {
 /// and its bytes compared.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_input(bridges: &[Part], grounds: &[Part], tunnels: &[Vec<P2>], soup: &Soup, top: u32, g: &Grid, tile_uv: f64,
-                    sk: Option<&SkewIn>) -> Vec<u8> {
+                    sk: Option<&SkewIn>, tubes: &[Part]) -> Vec<u8> {
     let mut b: Vec<u8> = if sk.is_some() { b"RSHOVER2".to_vec() } else { b"RSHOVER1".to_vec() };
     let f = |b: &mut Vec<u8>, v: f64| b.extend_from_slice(&v.to_le_bytes());
     let u = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
@@ -1081,6 +1112,12 @@ pub fn encode_input(bridges: &[Part], grounds: &[Part], tunnels: &[Vec<P2>], sou
     if !g.pre.is_empty() {
         b.extend_from_slice(b"RSHOPRE1");
         for v in &g.pre { f(&mut b, *v); }
+    }
+    // (the tunnel parts, when there are any: a trailing block as well)
+    if !tubes.is_empty() {
+        b.extend_from_slice(b"RSHOTUB1");
+        u(&mut b, tubes.len() as u32);
+        for p in tubes { f(&mut b, p.hw); u(&mut b, p.pts.len() as u32); for q in &p.pts { f(&mut b, q[0]); f(&mut b, q[1]); } }
     }
     b
 }
@@ -1165,9 +1202,19 @@ pub fn run_input(b: &[u8]) -> Result<(Vec<f64>, Soup, ZoneStats), String> {
         r.i += 8;
         for _ in 0..nx * ny { g.pre.push(r.f()?); }
     }
+    let mut tubes = Vec::new();
+    if r.i + 8 <= r.b.len() && &r.b[r.i..r.i + 8] == b"RSHOTUB1" {
+        r.i += 8;
+        for _ in 0..r.u()? {
+            let hw = r.f()?;
+            let mut pts = Vec::new();
+            for _ in 0..r.u()? { pts.push([r.f()?, r.f()?]); }
+            tubes.push(Part { pts, hw });
+        }
+    }
     let grounds = lists.pop().unwrap();
     let bridges = lists.pop().unwrap();
-    let ends = Ends::build(&bridges, grounds, &tunnels, s, sk.as_ref());
+    let ends = Ends::build(&bridges, grounds, &tunnels, s, sk.as_ref()).with_tubes(tubes);
     let mut drops = Vec::with_capacity(nx * ny);
     for b in 0..ny { for a in 0..nx { let q = g.xy(i0 + a as i64, j0 + b as i64); drops.push(ends.drop_at(q[0], q[1])); } }
     let (out, st) = zone(&soup, top, &ends, &g, tile_uv);
@@ -1368,6 +1415,49 @@ mod tests {
         assert!((area(&other, &beside) - area(&out, &beside)).abs() < 1e-6, "{} {}", area(&other, &beside), area(&out, &beside));
     }
 
+    /// (Fort Pitt's outbound tube, 2026-12-26) A tunnel's floor slab along the end's approach, or along a tunnel beside
+    /// a ground approach, is not the deck's: it stays whole. The deck's own concrete past its end goes as before, and so
+    /// does a slab of the same place without a tunnel there; the file runs to the same bytes.
+    #[test]
+    fn a_tunnels_floor_is_not_the_decks() {
+        let b = vec![Part { pts: vec![[0.3, 0.2], [60.0, 0.2]], hw: 4.0 }];
+        let area = |s: &Soup, x1: f64| -> f64 { s.t.iter().zip(&s.m).filter(|(t, &m)| m == 0 && t.iter().all(|&v| s.p[v as usize][0] <= x1 + 1e-9))
+            .map(|(t, _)| n3(normal3(s.p[t[0] as usize], s.p[t[1] as usize], s.p[t[2] as usize])) / 2.0).sum() };
+        let run = |tube: Part, own: Vec<Part>, tubes: &[Part], half: f64| -> (f64, f64) {
+            let mut gr = own;
+            gr.push(tube);
+            let e = Ends::new(&b, gr.clone(), &[], 1.0).with_tubes(tubes.to_vec());
+            assert_eq!(e.ends.len(), 1);
+            // (the hill from the portal back, at x = -7; the open metres to the deck on the ground)
+            let mut g = flat_grid(-45, -20, 90, 1.0, 10.0, &e);
+            for (i, z) in g.z.iter_mut().enumerate() { let x = -45.0 + (i % 90) as f64; if x < -7.0 { *z += (-7.0 - x).min(9.0); } }
+            let mut soup = deck_soup(0.3, 40.0, 4.45, 10.02);
+            for (x0, x1, z) in [(-29.0, -7.0, 9.95), (-2.0, 0.3, 9.9)] {
+                let mut f = deck_soup(x0, x1, half, z);
+                let n = soup.p.len() as u32;
+                for t in f.t.iter_mut() { for v in t.iter_mut() { *v += n; } }
+                soup.p.extend(f.p); soup.uv.extend(f.uv); soup.t.extend(f.t.iter()); soup.m.extend(f.m.iter().map(|_| 0));
+            }
+            let (o, st) = zone(&soup, 1, &e, &g, 4.0);
+            assert!(st.squares_h > 0, "{st:?}");
+            let (_, o2, _) = run_input(&encode_input(&b, &gr, &[], &soup, 1, &g, 4.0, None, tubes)).unwrap();
+            assert_eq!(output_bytes(&[], &o), output_bytes(&[], &o2));
+            (area(&o, -7.0) / area(&soup, -7.0), (area(&o, 0.3) - area(&o, -7.0)) / (area(&soup, 0.3) - area(&soup, -7.0)))
+        };
+        // the approach itself the tunnel
+        let t = Part { pts: vec![[-300.0, 0.2], [0.3, 0.2]], hw: 4.0 };
+        let (floor, _) = run(t.clone(), vec![], &[t.clone()], 4.0);
+        assert!(absf(floor - 1.0) < 1e-9, "{floor}");
+        let (floor, _) = run(t.clone(), vec![], &[], 4.0);
+        assert!(floor < 0.2, "{floor}");
+        // a tunnel ending at x = -7 beside / under the end's ground approach: its floor stays, the deck's own part goes
+        let near = Part { pts: vec![[-60.0, 0.2], [-30.0, 0.2], [-7.0, 0.2]], hw: 4.0 };
+        let own = Part { pts: vec![[-40.0, 0.2], [0.3, 0.2]], hw: 4.0 };
+        let (floor, past) = run(near.clone(), vec![own], &[near], 4.0);
+        assert!(absf(floor - 1.0) < 1e-9, "{floor}");
+        assert!(past < 0.01, "{past}");
+    }
+
     #[test]
     fn the_same_bytes_whatever_the_parts_order_and_through_a_file() {
         let b = vec![Part { pts: vec![[0.3, 0.2], [60.0, 0.2]], hw: 4.0 }, Part { pts: vec![[60.0, 0.2], [90.0, 0.2]], hw: 4.0 }];
@@ -1375,11 +1465,11 @@ mod tests {
         let e = Ends::new(&b, gr.clone(), &[], 1.0);
         let g = flat_grid(-45, -20, 90, 1.0, 10.0, &e);
         let soup = deck_soup(0.3, 40.0, 4.45, 10.03);
-        let one = encode_input(&b, &gr, &[], &soup, 1, &g, 4.0, None);
+        let one = encode_input(&b, &gr, &[], &soup, 1, &g, 4.0, None, &[]);
         let (mut br, mut grr) = (b.clone(), gr.clone());
         br.reverse(); grr.reverse();
         br.push(b[0].clone());       // (a copy read twice)
-        let two = encode_input(&br, &grr, &[], &soup, 1, &g, 4.0, None);
+        let two = encode_input(&br, &grr, &[], &soup, 1, &g, 4.0, None, &[]);
         let (d1, o1, _) = run_input(&one).unwrap();
         let (d2, o2, _) = run_input(&two).unwrap();
         assert_eq!(output_bytes(&d1, &o1), output_bytes(&d2, &o2));
