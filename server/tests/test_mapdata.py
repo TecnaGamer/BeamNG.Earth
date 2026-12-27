@@ -952,11 +952,10 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
             self.assertEqual(f.__dict__.get("_osm_built"), "none")
             self.assertGreater(revisit.faults(), before)
         with mock.patch.object(osmtags.OsmTags, "versioned_cell", return_value=(({}, []), "v1", None)), \
-                mock.patch.object(osmtags.OsmTags, "known_build", return_value="layercake:v1"), \
                 mock.patch.object(mapdata, "STAND_IN_S", 0.0):
             f = md.cell(mf.CELL, ("roads",)).layers["roads"]
         self.assertIsNone(f.__dict__.get("_bnge_fallback"))
-        self.assertEqual(f.__dict__.get("_osm_built"), "layercake:v1")
+        self.assertEqual(f.__dict__.get("_osm_built"), "layercake")
         self.assertIn("osm_lanes", f.attrs, "the join's columns")
 
     def test_one_build_per_cell_across_processes(self):

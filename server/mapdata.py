@@ -540,7 +540,8 @@ def decode_stats():
 def _joins(v):
     """Builds that can change during a run, shared by cached and in-flight road reads."""
     builds = v.get("rails"), v.get("lanes"), v.get("drive")
-    # Weekly OSM shards are fixed for the session. A Layercake pin can expire or change.
+    # (the weekly OSM shards' build is fixed for the run; the Layercake file's version, named with standalone paths on
+    # only, can be replaced during it)
     osm = v.get("osmtags")
     return builds + (osm,) if isinstance(osm, str) and osm.startswith("layercake:") else builds
 
@@ -822,6 +823,8 @@ class MapData:
                 vers[name] = t.version()        # (raises as in _rails / _lanes: the decode's own error)
         # (the OSM road tags' build the decode joins: every roads layer, an empty file's too, gets the join's columns)
         vers["osm_tags"] = self.osm_tags_build()
+        if vers["osm_tags"] is None:        # (the Layercake file's version not known before its first read)
+            return None, vers
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
                     roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON]
         try:
@@ -1128,7 +1131,7 @@ class MapData:
              "canopy": maprasters.CHM_RELEASE, "rails": rails.known() if rails is not None else None,
              "lanes": lanes.known() if lanes is not None else None,
              # (the OSM road tags joined into the roads at their decode: the run's build of the tag shards,
-             # the pinned Layercake ETag without one; roads 10, R7 of ~/bnge-tests/manifestaudit)
+             # "layercake" without one (its version too with standalone paths on); roads 10, R7 of ~/bnge-tests/manifestaudit)
              "osmtags": self.osm_tags_build(network=False),
              "gradesep": (gradesep.VERSION, gradesep.MODE) if gradesep.TUNNELS else None,
              "osmfuel": OSM_POI_VERSION if OSM_FUEL else False}
@@ -1602,15 +1605,20 @@ class MapData:
             log.debug("osmtags warm %s: %s: %s", key, type(e).__name__, e)
 
     def osm_tags_build(self, network=True):
-        """Identity of the joined road tags: the session's weekly build, the fallback file's
-        pinned ETag, or "none" without a fetcher. None until the active source is known."""
+        """The OSM road tags' build this run joins into the roads (versions()' "osmtags", so in every key made of the
+        joined roads): the weekly tag shards' build of the run (pagesdata's session: one build for every process of a
+        server run), "layercake" when the run has none (BNE_OSMTAGS_SHARDS=off, none published, a first run that had
+        no answer, a manifest this cannot read: the Layercake file then), "none" without a fetcher. None while not
+        known yet (network false: not decided, none pinned). With standalone paths on (their lamps follow `lit` way by
+        way) the Layercake file is named by its version, "layercake:<etag>", None until one is in use."""
         if self.fetcher is None:
             return "none"
         sh = self._osm_shards()
         built = sh.build_in_use(network) if sh is not None else ""
         if built != "":
             return built
-        return self._layercake().known_build()
+        import standalonepaths
+        return self._layercake().known_build() if standalonepaths.enabled() else "layercake"
 
     def _osm_read(self, key, kind):
         """Read the tags, extra ways, geometry callback and identity from the same source."""
@@ -1625,9 +1633,11 @@ class MapData:
             built = self._osm_shards().pages.built
             return tags, ways, lambda need: osmtags.geometry_from_tile(t, bounds, need), built
         try:
+            import standalonepaths
             source = self._layercake()
             (tags, ways), etag, remote = source.versioned_cell(bounds, kind)
-            return tags, ways, lambda need: source.highway_geometry(bounds, kind, need, remote=remote), "layercake:" + etag
+            return tags, ways, lambda need: source.highway_geometry(bounds, kind, need, remote=remote), \
+                "layercake:" + etag if standalonepaths.enabled() else "layercake"
         except Exception as e:
             if refusal_raises(e, kind) or executor_closed(e):
                 raise

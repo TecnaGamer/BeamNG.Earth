@@ -19,7 +19,7 @@ A layer of its own is not needed: mapdata joins the tags into the roads layer wh
 since roads 10; the cell file is Overture's alone), from the server run's one build of the weekly tag shards
 (osmtagshards.py, pagesdata's session), so a road's lanes and width agree in every cell and process of a run, and that
 build is in every key made of them (MapData.versions() "osmtags"). This file is read when the run has no shard build
-(the decode is then keyed by its pinned ETag), or stands in for a shard that could not be read (a stand-in: nothing kept is
+(the decode is then keyed "layercake", with standalone paths on by its version too), or stands in for a shard that could not be read (a stand-in: nothing kept is
 made of it). Unreachable: no tags, the roads use their width guesses (roads.carriageway), as before.
 """
 import json
@@ -133,9 +133,13 @@ class OsmTags:
         self._tables = {}           # (id(RemoteFile), row group) -> its decoded ways (_table), least recent first
 
     def known_build(self):
-        """Cache identity without fetching or refreshing the file."""
-        pin = self._pin  # immutable snapshot; version() can be waiting on the network
-        if pin and time.time() - pin[1] < VERSION_TTL_S:
+        """"layercake:<etag>" of the version in use, without asking the network; None: none yet. This process's own
+        version stays the answer until version() replaces it (a server that cannot be asked keeps it past its time:
+        the keys must not lapse meanwhile); the disk's pin, before any read, only while fresh."""
+        remote, pin = self._remote, self._pin      # (no lock: version() may hold it while it asks the server)
+        if remote is not None:
+            return "layercake:" + remote[0]
+        if pin is not None and time.time() - pin[1] < VERSION_TTL_S:
             return "layercake:" + pin[0]
         return None
 
