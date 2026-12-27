@@ -361,12 +361,121 @@ fn underpass_in_open<'p>(
     }
     let z: Vec<f64> = ground.call1((array(py, &at),))?.extract()?;
     if z.len() != at.len() {
-        return Err(pyo3::exceptions::PyValueError::new_err("ground: one height per point"));
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "ground: one height per point",
+        ));
     }
     let samples: Vec<_> = ds.into_iter().zip(z).collect();
     Ok(off.windows(2).any(|w| on_bridge(&samples[w[0]..w[1]])))
 }
+
+const CUT_EDGE_M: f64 = 0.3; // m under the track's level: still a cutting's bank
+const CUT_NEAR_M: f64 = 16.0; // m along the track a cutting crossed at an angle is off it at a platform's edge
+const DECK_M: f64 = 0.6; // m of slab under the track bed's level where a platform crosses a cutting
+
+/// The ground z along a track, read every `step` m, with the cuttings it crosses on a bridge filled in: where it lies
+/// OPEN_DROP_M or more under the highest ground within OPEN_FAR_M on both sides, a straight line from bank to bank.
+/// Nothing else changes.
+fn fill_cuts(z: &[f64], step: f64) -> Vec<f64> {
+    let n = z.len();
+    let reach = (OPEN_FAR_M / step.max(0.1)) as usize;
+    let top = |a: usize, b: usize| z[a..b].iter().fold(f64::NEG_INFINITY, |m, &v| m.max(v));
+    let depth: Vec<f64> = (0..n)
+        .map(|i| top(i.saturating_sub(reach), i + 1).min(top(i, (i + reach + 1).min(n))) - z[i])
+        .collect();
+    let mut out = z.to_vec();
+    let mut i = 0;
+    while i < n {
+        if !(depth[i] > CUT_EDGE_M) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < n && depth[j] > CUT_EDGE_M {
+            j += 1;
+        }
+        // (the first and the last point are their side's highest: never in a cutting)
+        if i > 0 && j < n && depth[i..j].iter().any(|&d| d >= OPEN_DROP_M) {
+            let (a, b) = (z[i - 1], z[j]);
+            for k in i..j {
+                out[k] = a + (b - a) * (k + 1 - i) as f64 / (j + 1 - i) as f64;
+            }
+        }
+        i = j;
+    }
+    out
+}
+
+/// fill_cuts for railstationmesh.reference: (the heights of a platform's track, 1 where it crosses a street's cutting
+/// or one lies within CUT_NEAR_M along it, else 0).
+#[pyfunction]
+fn station_track_ground(z: Vec<f64>, step: f64) -> (Vec<f64>, Vec<f64>) {
+    let out = fill_cuts(&z, step);
+    let reach = (CUT_NEAR_M / step.max(0.1)) as usize;
+    let near = (0..z.len())
+        .map(|i| (i.saturating_sub(reach)..(i + reach + 1).min(z.len())).any(|k| out[k] != z[k]))
+        .map(|c| if c { 1. } else { 0. })
+        .collect();
+    (out, near)
+}
+
+/// The foot of a platform's side walls, (heights, over): foot m under the ground, or, over a cutting of its track (near
+/// over 0: station_track_ground's) with the ground more than OPEN_DROP_M under the track bed (`bed` m under the
+/// platform's top), DECK_M under that; over: those points. Beside an embankment the walls go down as before. GitHub #2138: the walls reached the floor of the street under the station and closed it.
+#[pyfunction]
+fn station_slab_foot(
+    ground: Vec<f64>,
+    top: Vec<f64>,
+    near: Vec<f64>,
+    bed: f64,
+    foot: f64,
+) -> (Vec<f64>, Vec<bool>) {
+    ground
+        .iter()
+        .zip(&top)
+        .zip(&near)
+        .map(|((&g, &t), &c)| {
+            if c > 0. && t - bed - g > OPEN_DROP_M {
+                (t - bed - DECK_M, true)
+            } else {
+                (g.min(t - 0.3) - foot, false)
+            }
+        })
+        .unzip()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cuttings_are_filled_from_bank_to_bank() {
+        let z = [10., 10., 9., 4., 4., 8., 11., 11.];
+        assert_eq!(
+            fill_cuts(&z, 4.),
+            [10., 10., 10.2, 10.4, 10.6, 10.8, 11., 11.]
+        );
+        for same in [
+            vec![10., 9., 8., 6., 4., 2.],
+            vec![10., 9., 8.5, 9., 10.],
+            vec![5.; 4],
+            vec![],
+        ] {
+            assert_eq!(fill_cuts(&same, 4.), same); // (a slope, a shallow dip, flat ground)
+        }
+    }
+
+    #[test]
+    fn walls_end_over_a_cutting() {
+        let near = vec![1., 1., 0.]; // (the third: a bank beside the track, no cutting under it)
+        let (z, over) = station_slab_foot(vec![10., 4., 4.], vec![11.5; 3], near, 1.5, 0.3);
+        assert_eq!((z, over), (vec![9.7, 9.4, 3.7], vec![false, true, false]));
+    }
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(station_track_ground, m)?)?;
+    m.add_function(wrap_pyfunction!(station_slab_foot, m)?)?;
     m.add_function(wrap_pyfunction!(underpass_in_open, m)?)?;
     m.add_function(wrap_pyfunction!(rail_span_kind, m)?)?;
     m.add_function(wrap_pyfunction!(rail_links, m)?)

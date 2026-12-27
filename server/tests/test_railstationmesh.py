@@ -77,6 +77,40 @@ class PlatformMeshTest(unittest.TestCase):
         self.assertLess(V[:, 2].min(), 100.0 - bm.SLAB_FOOT_M + 0.01)
         self.assertGreater(V[:, 2].max(), 100.0 + rm.RAIL_TOP_M)
 
+    @unittest.skipUnless(hasattr(fast._ef, "station_slab_foot"), "needs the kernel with station_slab_foot")
+    def test_a_platform_spans_a_streets_cutting(self):
+        """GitHub #2138 (Baldham): over the street under the station the platform sagged and its walls closed it."""
+        st = no_links(stations_of("vinnytsia")[0])
+        st.roofs = []
+        pl = max((p for p in st.platforms if rm._ref_tracks(p)), key=lambda p: float(np.ptp(p.ring, axis=0).max()))
+        st.platforms = [pl]
+        c = pl.ring.mean(0)
+        t = np.asarray(rm._ref_tracks(pl)[0], float)[:, :2]
+        i = int(np.argmin(np.hypot(*(t[:-1] + np.diff(t, axis=0) / 2 - c).T)))
+        u = (t[i + 1] - t[i]) / np.hypot(*(t[i + 1] - t[i]))
+
+        def build(depth):
+            m = bm._Mesh()
+            rm.build(None, BIG, [st], bm.DrawnGround(lambda xy: np.where(np.abs((xy - c) @ u) < 8.0, 100.0 - depth, 100.0)), m)
+            V, T, _uv, mats, idx = m.result(BIG, (0.0, 0.0, 0.0))
+            return np.asarray(V, float), np.asarray(T), mats, np.asarray(idx)
+        flat, cut = build(0.0), build(6.0)
+        near = np.abs((cut[0][:, :2] - c) @ u) < 5.0
+        self.assertTrue(near.any())
+        self.assertGreater(cut[0][near, 2].min(), 100.0 - 1.5, "open under the platform")
+        self.assertAlmostEqual(cut[0][:, 2].max(), flat[0][:, 2].max(), delta=0.01)     # (level: no sag)
+        T = cut[1][cut[3] == cut[2].index(rm.KERB[0])]
+        P = cut[0][T]
+        n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+        self.assertTrue((n[:, 2] < -0.9 * np.linalg.norm(n, axis=1)).any(), "an underside")
+        bank = [bm.DrawnGround(lambda xy, s=s: 100.0 - s * np.clip(np.abs((xy - c) @ np.array([-u[1], u[0]])) - 2.0, 0, 6))
+                for s in (0.0, 1.0)]                    # (an embankment under the track: the walls go down as before)
+        if len(rm._ref_tracks(pl)) == 1:
+            low = [rm.bm.ground(None, g, pl.ring).min() for g in bank]
+            m = bm._Mesh()
+            rm.build(None, BIG, [st], bank[1], m)
+            self.assertLess(m.result(BIG, (0.0, 0.0, 0.0))[0][:, 2].min(), low[1] + 0.01)
+
     def test_strips_only_on_the_track_edge(self):
         st = no_links(stations_of("vinnytsia")[0])
         st.country = "UA"
