@@ -357,6 +357,22 @@ function M._rebaseRequest(pl)
   return aLat, aLon, cx, cy
 end
 
+-- A rebase request unanswered for rebase.RESEND_S past the rebase distance (GitHub #1467: a flight went on for hours in
+-- its old frame) is asked again where the player is now; the answer to either is used (rebase.answered). prevId tells
+-- the server to keep the older one's anchor too. (A field: the main chunk is at LuaJIT's 200 locals.)
+function M._resendLateRebase(pl)
+  local p = st.pending
+  if st.releaseHold or not net.isConnected() then return end
+  local aLat, aLon, cx, cy = M._rebaseRequest(pl)
+  local late = st.clock - p.sentAt
+  rebase.resent(p, nextId(), st.clock)
+  p.lat, p.lon, p.cx, p.cy = aLat, aLon, cx, cy
+  net.send({ type = 'prepare_anchor', requestId = p.requestId, prevId = p.prevId, lat = aLat, lon = aLon, cx = cx or 0,
+    cy = cy or 0, purpose = 'rebase' })
+  log('W', 'beamngEarth', string.format('rebase request %s unanswered for %.0f s: sent again as %s at the player',
+    tostring(p.prevId), late, tostring(p.requestId)))
+end
+
 -- Terrain centre for a resync (same frame): where terrain-follow would put it now.
 local function resyncHint()
   local pl = st.player
@@ -1754,23 +1770,38 @@ local function onMessage(msg)
     pcall(require('beamngEarth/globe').onMessage, msg, st.anchorId)
   elseif t == 'anchor_progress' then
     local p = st.pending
-    if p and msg.requestId == p.requestId and not p.ready then p.stage, p.progressAt = msg.stage, st.clock end
+    if p and (msg.requestId == p.requestId or (p.prevId ~= nil and msg.requestId == p.prevId)) and not p.ready then
+      p.stage, p.progressAt = msg.stage, st.clock
+    end
   elseif t == 'anchor_ready' then
     M._terrainFiles.received(msg)
     local p = st.pending
+    if p and p.purpose == 'rebase' then     -- (its re-send's answer or its own late one: _resendLateRebase)
+      local noted, sentAt = rebase.answered(p, msg.requestId, msg)
+      if noted then st.anchorLatency = st.clock - sentAt end
+      return                                -- (committed in updateWorld(): the distance rule)
+    end
     if not p or msg.requestId ~= p.requestId then return end -- stale answer
     if p.importAt then return end       -- duplicate ready while retrying the same files
-    if p.purpose == 'rebase' or (p.purpose == 'resync' and st.anchor)
+    if (p.purpose == 'resync' and st.anchor)  -- (a rebase: above)
         or ((p.purpose == 'view' or p.purpose == 'carback') and st.anchor) then
-      p.ready, p.msg = true, msg -- committed in updateWorld() (distance rule / when not paused)
-      if p.purpose == 'rebase' and p.sentAt then st.anchorLatency = st.clock - p.sentAt end
+      p.ready, p.msg = true, msg -- committed in updateWorld() (when not paused)
     else
       p.msg = msg
       M.tryPreparedAnchor(p)
     end
   elseif t == 'anchor_error' then
     local p = st.pending
-    if not p or msg.requestId ~= p.requestId then return end
+    if p and p.purpose == 'rebase' then
+      local noted = rebase.answered(p, msg.requestId, nil)
+      if not noted then return end
+      if noted ~= 'failed' then             -- (its other request is awaited or ready)
+        st.retryAt = st.clock + rebase.RETRY_S
+        return
+      end
+    elseif not p or msg.requestId ~= p.requestId then
+      return
+    end
     st.pending = nil
     st.retryAt = st.clock + rebase.RETRY_S
     if p.purpose == 'teleport' then
@@ -2495,7 +2526,7 @@ local function updateWorld(dt)
       commitTerrain(dr)
     end
   end
-  if mapOpen and action == 'prefetch' then action = nil end
+  if mapOpen and (action == 'prefetch' or action == 'resend') then action = nil end
   if (action == 'commit' or action == 'resync') and st.paused and not mapOpen then
     -- vehicles move only with physics running. A guard pause gives way to it: updateGuard lets go this frame, the commit
     -- runs in the first unpaused frame (urgent) and the guard pauses nothing before it (Codex stallfix #12: let go, the
@@ -2519,12 +2550,9 @@ local function updateWorld(dt)
     end
     return
   elseif action == 'discard' then
-    st.pending = nil -- the next frame prefetches at the player's position
-  elseif action == 'expire' then
-    log('W', 'beamngEarth', string.format('Rebase request %s expired after %.0f s; retrying near the player',
-      tostring(p.requestId), st.clock - p.sentAt))
-    st.pending = nil -- anchor_ready and anchor_error ignore a superseded request ID
-    st.retryAt = st.clock + rebase.RETRY_S
+    if not rebase.discarded(p) then st.pending = nil end -- the next frame prefetches at the player's position
+  elseif action == 'resend' then
+    M._resendLateRebase(pl)
   end
 
   -- an unstable car (NaN position or speed, the frames before the game resets it): no block asked for from it (the

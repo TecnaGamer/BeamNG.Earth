@@ -30,8 +30,8 @@ M.KEEP_EDGE_1024 = 0
 M.KEEP_EDGE_512 = 150
 M.LATENCY_S = 1          -- anchor latency assumed until one is measured (s)
 M.LEAD_EXTRA_S = 1       -- a re-requested terrain leads the player by the latency plus this
-M.RETRY_S = 5            -- wait after a failed or expired request
-M.PREPARE_TIMEOUT_S = 60 -- a moving player cannot use first ground built minutes later
+M.RETRY_S = 5            -- wait after an anchor_error before asking again
+M.RESEND_S = 60          -- past the rebase distance, a request unanswered this long is asked again (GitHub #1467)
 
 -- The session's block by its width (m: 1 km, the *_512 values (named for 512² at 2 m), or 2 km): the staleness
 -- distance and the stale-anchor rule.
@@ -50,12 +50,12 @@ function M.setDistance(m)
 end
 
 -- dist: player's horizontal distance from the anchor origin.
--- pending: nil or { purpose = 'rebase'|'resync'|'teleport', ready = bool, sentAt = time }.
+-- pending: nil or { purpose = 'rebase'|'resync'|'teleport', ready = bool, sentAt = time, prevId }.
 -- staleDist: only when pending.ready: Chebyshev distance player -> the prepared terrain centre,
 --   both in the new anchor's frame.
 -- edgeDist: only when pending.ready: the player's distance to the nearest edge of that terrain's
 --   valid (collidable) area, new frame (negative outside); used by the stale-anchor rule (KEEP_EDGE).
--- Returns 'prefetch', 'commit', 'discard', 'expire' or nil. Teleport/resync requests commit as soon as they
+-- Returns 'prefetch', 'commit', 'discard', 'resend' or nil. Teleport/resync requests commit as soon as they
 -- are ready, which the caller handles; this rule only covers the distance-driven rebase.
 -- Staleness is judged only at the commit: the terrain was centred for where the player will be
 -- at the rebase distance (core.lua rebaseHint), up to PREFETCH_MARGIN + 424 m ahead of the player
@@ -68,8 +68,10 @@ function M.decide(dist, pending, staleDist, now, retryAt, edgeDist)
   if pending.purpose ~= 'rebase' then return nil end
   if dist < M.distance then return nil end
   if not pending.ready then
-    -- Progress heartbeats do not imply that the terrain worker has advanced.
-    if pending.sentAt and now - pending.sentAt >= M.PREPARE_TIMEOUT_S then return 'expire' end
+    -- (the server's heartbeats are no sign that the build itself moves; one re-send at a time: at most two builds run)
+    if pending.sentAt and not pending.prevId and now - pending.sentAt >= M.RESEND_S and now >= (retryAt or 0) then
+      return 'resend'
+    end
     return nil
   end
   if staleDist and staleDist > M.STALE_DIST then
@@ -77,6 +79,49 @@ function M.decide(dist, pending, staleDist, now, retryAt, edgeDist)
     return 'discard'
   end
   return 'commit'
+end
+
+-- A rebase request asked again ('resend') stays wanted: pending keeps the newer one's id and send time in requestId and
+-- sentAt, the older one's in prevId and prevSentAt, and the answer to either is used.
+function M.resent(pending, id, now)
+  pending.prevId, pending.prevSentAt = pending.requestId, pending.sentAt
+  pending.requestId, pending.sentAt = id, now
+end
+
+-- An answer (anchor_ready with its msg, or anchor_error: msg nil) to request id came for a rebase. Returns nil: not one
+-- of its requests; 'failed': an error and nothing else is awaited or ready; true: noted (of two good answers the one
+-- asked for later stays, being nearer the player).
+function M.answered(pending, id, msg)
+  local sentAt
+  if id == nil then return nil end
+  if id == pending.prevId then
+    sentAt, pending.prevId, pending.prevSentAt = pending.prevSentAt, nil, nil
+  elseif id == pending.requestId and not pending.settled then
+    sentAt = pending.sentAt
+    if pending.prevId ~= nil then
+      pending.requestId, pending.sentAt, pending.prevId, pending.prevSentAt = pending.prevId, pending.prevSentAt, nil, nil
+    else
+      pending.settled = true        -- (no request of it is awaited any more)
+    end
+  else
+    return nil
+  end
+  if msg then
+    if not pending.ready or sentAt >= (pending.msgSentAt or sentAt) then
+      pending.ready, pending.msg, pending.msgSentAt = true, msg, sentAt
+      pending.anchorObj, pending.xf = nil, nil      -- (core.lua's, of the answer before)
+    end
+  elseif pending.settled and not pending.ready then
+    return 'failed'
+  end
+  return true, sentAt
+end
+
+-- The ready answer is stale ('discard'): true when another is still awaited (pending goes on waiting for that one).
+function M.discarded(pending)
+  if pending.settled then return false end
+  pending.ready, pending.msg, pending.msgSentAt, pending.anchorObj, pending.xf = nil, nil, nil, nil, nil
+  return true
 end
 
 -- Lead time (s) of a re-requested rebase terrain (the stale-anchor rule): the measured anchor

@@ -11987,7 +11987,7 @@ class Connection:
         tick = asyncio.create_task(heartbeat())
         # (taken right before the try: its _prep_end in the finally then runs on every exit; a raise from report() or
         # create_task above left a running seq behind)
-        progress["seq"] = self._prep_begin()
+        progress["seq"] = self._prep_begin(req, msg.get("prevId"))
         try:
             await self._prepare_anchor(msg, progress)
         except asyncio.CancelledError:
@@ -12012,23 +12012,35 @@ class Connection:
                         and getattr(a, "prep_req", None) == (id(self), req)]:
                 self.s.anchors_preparing.pop(aid, None)     # (a failed one: its grid and tiles are not kept for it)
 
-    def _prep_begin(self):
+    def _prep_begin(self, req=None, prev_id=None):
         """A prepare request starts: its seq. The mod keeps ONE pending request (core.lua), so the anchors of the
-        finished older requests (replied, never to be committed) are let go now; a running one's at its end."""
+        finished older requests (replied, never to be committed) are let go now; a running one's at its end. prev_id:
+        a request before it still unanswered, asked again by this one as it was late (a rebase, core.lua _resendLateRebase): the
+        mod commits whichever answer comes, so that one's anchor is kept as the newest's is."""
+        ids = self.__dict__.get("_prep_ids") or {}             # {request id: seq} of the newest and the kept one
         self._prep_seq = getattr(self, "_prep_seq", 0) + 1     # (getattr / setdefault: tests' bare connections)
+        prev_id = prev_id if isinstance(prev_id, (int, float, str)) else None
+        self._prep_kept = ids.get(prev_id)
+        self._prep_ids = {r: q for r, q in ((prev_id, self._prep_kept), (req, self._prep_seq))
+                          if q is not None and isinstance(r, (int, float, str))}
         self.__dict__.setdefault("_prep_running", set()).add(self._prep_seq)
         self._unpin_stale()
         return self._prep_seq
 
     def _prep_end(self, progress):
         """A prepare request's every exit: its anchor's pin goes unless it replied anchor_ready and is still the
-        newest request (then it goes at the commit, at the next request or at the disconnect)."""
+        newest request, or the late one that asks again for (then it goes at the commit, at the next request or at the
+        disconnect)."""
         seq = progress.get("seq")
         self.__dict__.setdefault("_prep_running", set()).discard(seq)
         aid = progress.get("aid")
         pins = self.__dict__.setdefault("anchor_pins", {})
-        if aid is not None and (not progress["done"] or seq != getattr(self, "_prep_seq", 0)) and pins.get(aid) == seq:
+        if aid is not None and (not progress["done"] or not self._prep_wanted(seq)) and pins.get(aid) == seq:
             del pins[aid]
+
+    def _prep_wanted(self, seq):
+        """May the mod still commit the anchor of prepare request seq (the newest, or the one it asks again for)?"""
+        return seq == getattr(self, "_prep_seq", 0) or (seq is not None and seq == self.__dict__.get("_prep_kept"))
 
     def _pin_anchor(self, aid, progress):
         """The anchor a prepare request made: kept from prune until that request's pin goes (_prep_end)."""
@@ -12039,11 +12051,12 @@ class Connection:
     def _commit_unpin(self, aid):
         """A commit's handoff done (aid active from here on, or unknown): its pin and the finished older ones go."""
         self.__dict__.setdefault("anchor_pins", {}).pop(aid, None)
+        self._prep_kept = None              # (one of the two answers is in use: the other's not wanted)
         self._unpin_stale()
 
     def _unpin_stale(self):
         pins, running = self.__dict__.setdefault("anchor_pins", {}), self.__dict__.get("_prep_running", ())
-        for aid in [aid for aid, seq in pins.items() if seq not in running and seq != getattr(self, "_prep_seq", 0)]:
+        for aid in [aid for aid, seq in pins.items() if seq not in running and not self._prep_wanted(seq)]:
             del pins[aid]
 
     async def _prepare_anchor(self, msg, progress):
