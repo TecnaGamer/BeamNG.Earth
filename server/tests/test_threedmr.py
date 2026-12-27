@@ -1949,7 +1949,7 @@ class FetchFailureTest(unittest.TestCase):
                 self.assertIsNone(threedmr.osm_polygon_position(0.0, 0.0, 7, d))
                 self.assertEqual(fetch.call_count, 1)
                 self.assertTrue(b.complete)
-                with open(threedmr._ring_cache_path(d, 0.0, 0.0)[1]) as f:
+                with open(threedmr._ring_cache_path(d, 0.0, 0.0, 7)[1]) as f:
                     self.assertEqual(json.load(f), {"ring": None, "tagged": False})
 
     def test_a_cut_search_reply_raises_as_on_dev(self):
@@ -1993,8 +1993,8 @@ class FeatureVersionTest(unittest.TestCase):
     """FEATURE_VERSION in the roads revisit-cache key: a tile built before 3dmr geo-search existed must not
     come back from the cache without it running."""
 
-    def test_version_is_29(self):
-        self.assertEqual(threedmr.FEATURE_VERSION, 29)
+    def test_version_is_35(self):
+        self.assertEqual(threedmr.FEATURE_VERSION, 35)
 
     def test_revisit_key_changes_with_feature_version(self):
         base = (
