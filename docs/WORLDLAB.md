@@ -25,7 +25,7 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
 4. `pick X Y` with the same camera and `--size` says what a pixel is: object id, material, triangle, height, latitude
    and longitude, when it came, and the number of its message in `messages.jsonl` (counted from 0).
 5. Change the code, `capture` again to another folder, `compare` the two. `--server-dir` runs another checkout's server;
-   `--env NAME=VALUE` tries a server setting.
+   `--env NAME=VALUE` tries a server setting. For a change of the roads, `compare A B --drive`.
 
 **The world is a new player's.** The server gets the settings a player has who changed none: `start.py`'s own code puts
 the switches that are on by default into its environment and picks the map data's release, and the view distance (to the
@@ -62,7 +62,7 @@ All but `view` take `--json`. `COMMAND --help` lists every option.
 | `check DIR` | Findings; exit status 1 when one is an error. `--only roads,items`. |
 | `drive DIR` | Drives a car and a truck down every lane of the AI's roads; exit status 1 when an error was found or nothing could be judged. `--vehicle car`, `--near LAT,LON,M`. See below. |
 | `report DIR` | When each kind of tile came and how far round the car it was complete, tiles sent again (and how many of those were unchanged), triangles / materials / MB on screen, the server's CPU, memory, jobs, waits and downloads. |
-| `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ. |
+| `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ. `--drive` also drives both and says which road faults are new, worse, better or fixed; exit status 1 when one that is new or worse is an error, or nothing could be judged. See [below](#road-faults-before-and-after-a-change). |
 | `pack LAT LON --out FILE` | Keeps the downloads one place is built from in one zip file, and proves it: see [Map data packs](#map-data-packs-captures-without-a-network). |
 | `capture --pack FILE --out DIR` | The world of a pack, from its files alone and with no network. Exit status 1 when anything was missing. |
 | `view DIR` | Serves the recording to the browser viewer's page ([VIEWER.md](VIEWER.md)) on 127.0.0.1. No earthd and no Rust build. |
@@ -125,6 +125,35 @@ nothing (a tunnel under water may not be built at all): there only the beginning
 the ground runs level onto the tunnel's floor. Roads outside the terrain block or without their tile yet are counted as
 not judged, and so is the gap before such a tile where a bridge's deck is missing: the deck can be that tile's. The limits
 are at the top of `tools/worldlab/drive.py`.
+
+### Road faults before and after a change
+
+`compare A B --drive` drives both captures and looks for each fault of the one in the other. Two findings are the same fault
+only when they are on the same lane, for the same vehicle, at the same height of the road, within 8 m along it, of the same
+kind and about as large. So a bank that is new beside an old kerb is told, though `drive` shows both as one place.
+
+| State | Meaning |
+|---|---|
+| `new` | b has it and a drove there without it, or a had no road for that vehicle there (`why` says so). |
+| `worse`, `better` | In both, but larger or smaller by more than 10 % and a least amount for each kind (0.25 m for a drop). For `low`, lower is worse. A floor that is missing for over 2 m where the other has one is worse too, however deep the fall. |
+| `fixed` | a has it and b drove there without it. |
+| `only_b`, `only_a` | The other did not drive there: its tile had not loaded, it is outside the block, the tunnel was not built, or there was no floor (`why`). Nobody knows whether it is new or fixed; capture until it has settled. It does not change the exit status. |
+| `same` | Only counted; `--json` lists them. |
+
+`drop_m_a` and `drop_m_b` are the size in each, `missing_m_a` and `missing_m_b` how far the floor is missing, `a_has` what else
+a had on that lane there, `also` what else belongs to the same place. Something else in the way (a wall where there was a
+deck's edge) is new unless it is as high. `--vehicle` and `--near` are as for `drive`.
+
+It takes as long as two `drive` runs if the two have the same AI road graph. If they have not, both are driven both ways, since
+which way `drive` goes down a road hangs on the graph (a drop from the one side is a ledge from the other). That takes twice as
+long, two or three minutes for a big city, so give `--near`. It can also tell a fault that `drive` alone does not, as it goes one way.
+
+Limits:
+- A new fault of the same kind on the same lane within 8 to 12 m of one about as large, or larger, is not told.
+- A road moved sideways by over 2 m or up by over 3 m has all its faults as new, and as fixed or `only_a`.
+- A few centimetres can make one kind of fault another: a 0.33 m kerb is a `scrape`, one of 0.36 m is `blocked`, and so new.
+  `a_has` shows what it was. A road whose nodes moved a little can do that too, as it is looked at every 0.25 m.
+- A fault that only became an error because its road is now a major one is the same.
 
 ## Map data packs: captures without a network
 
