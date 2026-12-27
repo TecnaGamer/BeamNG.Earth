@@ -123,6 +123,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   tank.
 - Golf courses: mapped greens, fairways, rough and bunkers painted into the ground, and a flag at each mapped hole
   (from AnthonyGraceffa's contribution).
+- Sports pitches: the white lines of mapped football, tennis, basketball and volleyball pitches (from Robitnik's
+  contribution; `BNE_PITCHES=off` turns them off).
 - Worn dirt and gravel roads: potholes, broken patches, the odd deep pit and a lean to one side on minor dirt roads,
   rougher forest tracks, smoother main gravel roads (from RiDexSS's contribution).
 - Street trees, fire hydrants, benches and bins along sidewalks where the street is really built up (its buildings,

@@ -949,6 +949,10 @@ def paint_golf(idx, lat, lon, feats_list):
 
     for classes, material in GOLF_LAYERS:
         idx = _paint(idx, lat, lon, feats_list, lambda feats, c=classes: mask(feats, c), material)
+    # the sports pitches: turf as a fairway (mown, no 3D grass through the lines), the marked courts as asphalt
+    import pitches
+    for ground, material in ((pitches.TURF, GOLF_FAIRWAY), (pitches.HARD, ASPHALT)):
+        idx = _paint(idx, lat, lon, feats_list, lambda feats, g=ground: pitches.ground_mask(feats, g), material)
     return idx
 
 
