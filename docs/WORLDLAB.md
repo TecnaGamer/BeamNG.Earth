@@ -146,7 +146,7 @@ deck's edge) is new unless it is as high. `--vehicle` and `--near` are as for `d
 
 It takes as long as two `drive` runs if the two have the same AI road graph. If they have not, both are driven both ways, since
 which way `drive` goes down a road hangs on the graph (a drop from the one side is a ledge from the other). That takes twice as
-long, two minutes for a big city, so give `--near`. It can also tell a fault that `drive` alone does not, as it goes one way.
+long, two or three minutes for a big city, so give `--near`. It can also tell a fault that `drive` alone does not, as it goes one way.
 
 Limits:
 - A new fault of the same kind on the same lane within 8 to 12 m of one about as large, or larger, is not told.
