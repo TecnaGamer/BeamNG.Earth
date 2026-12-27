@@ -220,9 +220,9 @@ fn roads(
     Ok(Some((release, store)))
 }
 
-/// Decoded elevation for one terrain job. At most latitudes a 2048 m block
-/// touches 25 to 42 tiles of 1 MiB. A job without room for its tiles fails,
-/// where the Python server just reads them again.
+/// Decoded elevation for one terrain job. A 2048 m block touches up to 64
+/// tiles of 1 MiB, but only about 16 at a time. A job with a much smaller
+/// share would read the same tiles again and again.
 const JOB_MIB: usize = 48;
 
 /// With little memory use fewer workers, not shares too small for a block.

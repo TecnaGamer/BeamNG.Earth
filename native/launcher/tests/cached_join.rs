@@ -805,6 +805,70 @@ fn installed_ram_limits_the_terrain_workers_and_joins_still_work() {
     }
 }
 
+#[test]
+fn joins_work_where_a_job_needs_more_tiles_than_its_share() {
+    let root = fixture();
+    let wave = |i: usize| (i % 512).abs_diff(256) as f32 / 8.;
+    let packed = [0., 2., 4., 6.].map(|step| {
+        let tile: Vec<_> = (0..512 * 512)
+            .map(|i| 100. + step + wave(i) + wave(i / 512) / 2.)
+            .collect();
+        earth_float_cache::pack(&tile, 1).unwrap()
+    });
+    // The block needs 64 tiles of zoom 16 at the first place, the survey of the
+    // surroundings 81 of zoom 10 at the second. The digests are from the Python
+    // server with the same tiles.
+    let places = [
+        (
+            57.9235,
+            32.7607,
+            16,
+            "f36f2b4a25a6f25497331fd9e04ac096901c0a2c3c9eea0683a1a38c1fdc1413",
+        ),
+        (
+            84.,
+            10.,
+            13,
+            "a6f281e4a743ad3d5937f68a1f2d403972f758479a97f11c13dc28e1d00fcb5b",
+        ),
+    ];
+    for (lat, lon, zoom, _) in places {
+        for (zoom, reach) in [(10, 5), (zoom, 4)] {
+            let width = f64::from(1 << zoom);
+            let x = ((lon / 360. + 0.5) * width) as usize;
+            let y = (0.5 - f64::to_radians(lat).tan().asinh() / std::f64::consts::TAU) * width;
+            for x in x - reach..=x + reach {
+                let dir = root.0.join(format!("dem/{zoom}/{x}"));
+                fs::create_dir_all(&dir).unwrap();
+                for y in y as usize - reach..=y as usize + reach {
+                    fs::write(dir.join(format!("{y}.f32z")), &packed[x % 2 + y % 2 * 2]).unwrap();
+                }
+            }
+        }
+    }
+    for gb in ["4", "64"] {
+        let (mut server, port, sid) = configured(&root.0, |cmd| {
+            cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+                .env("BNGE_TOTAL_GB", gb)
+                .env("BNE_DEM_ZOOM", "16");
+        });
+        let mut player = connect(port);
+        hello(&mut player, &sid);
+        for (i, (lat, lon, _, digest)) in places.into_iter().enumerate() {
+            send(
+                &mut player,
+                json!({"type":"prepare_anchor","requestId":i,"lat":lat,"lon":lon,"purpose":"teleport"}),
+            );
+            receive(&mut player, "anchor_progress");
+            let ready = receive(&mut player, "anchor_ready");
+            let ter = ready["terrain"]["ter"].as_str().unwrap();
+            let bytes = fs::read(root.0.join("game").join(&ter[1..])).unwrap();
+            assert_eq!(format!("{:x}", Sha256::digest(bytes)), digest, "{lat} {gb}");
+        }
+        stop(&mut server);
+    }
+}
+
 fn gravity_cache(root: &Path) {
     use std::io::{Seek, SeekFrom};
     // Four full-size sparse arrays with a deterministic degree-36 prefix.

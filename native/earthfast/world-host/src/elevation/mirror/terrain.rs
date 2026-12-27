@@ -14,14 +14,20 @@ use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
+type Slot = Arc<OnceLock<Option<Arc<Vec<f32>>>>>;
+
 /// One zoom per pass. Each slot reserves up to one MiB of decoded pixels.
-/// The sampler retains a direct slice until it crosses a tile boundary.
+/// A block near 58 degrees touches up to 64 tiles, a survey near 84.7 up to
+/// 100, but only about 16 at a time. When the budget is used up, drop the
+/// least recently used tile. A later lookup reads it again.
+/// The sampler retains its tile until it crosses a tile boundary.
 struct Pass<'a> {
     root: &'a dyn super::Roots,
     sources: Option<Mutex<Sources>>,
     now: f64,
-    indices: Mutex<BTreeMap<(i64, i64), usize>>,
-    slots: Vec<OnceLock<Option<Vec<f32>>>>,
+    budget: usize,
+    /// The most recently used tile comes last.
+    slots: Mutex<Vec<((i64, i64), Slot)>>,
     cancel: &'a (dyn Fn() -> bool + Sync),
 }
 
@@ -83,27 +89,30 @@ impl Reuse {
 }
 
 impl TileLookup for Pass<'_> {
-    fn lookup(&self, zoom: u32, x: i64, y: i64) -> Result<&[f32], Error> {
+    fn lookup(&self, zoom: u32, x: i64, y: i64) -> Result<Arc<Vec<f32>>, Error> {
         if (self.cancel)() {
             return Err(Error::Cancelled);
         }
-        let index = {
-            let mut map = self.indices.lock().unwrap_or_else(|e| e.into_inner());
-            let next = map.len();
-            *map.entry((x, y)).or_insert(next)
+        let slot = {
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            let known = slots.iter().position(|(key, _)| *key == (x, y));
+            if known.is_none() && slots.len() >= self.budget {
+                slots.remove(0);
+            }
+            let slot = known.map_or_else(Slot::default, |i| slots.remove(i).1);
+            slots.push(((x, y), slot.clone()));
+            slot
         };
-        self.slots
-            .get(index)
-            .ok_or(Error::InvalidGrid)?
-            .get_or_init(|| {
-                if let Some(sources) = &self.sources {
-                    sources.lock().ok()?.decode(self, zoom, x, y)
-                } else {
-                    read(self.root, zoom, x, y, self.now)?.decode()
-                }
-            })
-            .as_deref()
-            .ok_or(Error::Missing { zoom, x, y })
+        slot.get_or_init(|| {
+            if let Some(sources) = &self.sources {
+                sources.lock().ok()?.decode(self, zoom, x, y)
+            } else {
+                read(self.root, zoom, x, y, self.now)?.decode()
+            }
+            .map(Arc::new)
+        })
+        .clone()
+        .ok_or(Error::Missing { zoom, x, y })
     }
 }
 
@@ -230,8 +239,10 @@ impl Cache<'_> {
             sources: None,
             root: self.root,
             now: self.now,
-            indices: Mutex::default(),
-            slots: (0..self.budget_mib).map(|_| OnceLock::new()).collect(),
+            budget: self.budget_mib.into(),
+            // A list that grows between the tiles can keep their freed memory in
+            // the process.
+            slots: Mutex::new(Vec::with_capacity(self.budget_mib.into())),
             cancel,
         }
     }
@@ -244,7 +255,8 @@ impl Cache<'_> {
         size: usize,
         cancel: &(impl Fn() -> bool + Sync),
     ) -> Result<f64, Error> {
-        if self.budget_mib == 0
+        // A sample next to a corner reads four tiles.
+        if self.budget_mib < 4
             || !self.now.is_finite()
             || !(2..=2048).contains(&size)
             || !matches!(square, 1. | 2.)
@@ -343,7 +355,7 @@ impl Cache<'_> {
                 .into_inner()
                 .unwrap_or_default();
             // The reused and newly exposed parts may together need more
-            // tiles than a cold job is allowed. Recheck with the normal
+            // tiles than a cold job holds at once. Recheck with the normal
             // provider before accepting a result in this case.
             if old.window.reused() != 0
                 && (old.sources.overflow || old.sources.tiles.len() > self.budget_mib as usize)
@@ -370,6 +382,88 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn a_block_may_need_more_tiles_than_its_budget_holds() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "earth-budget-{}-{}",
+            std::process::id(),
+            now.as_nanos()
+        ));
+        // 2 km at this latitude touch 8 x 8 tiles of zoom 16.
+        let (lat, lon) = (57.9235, 32.7607);
+        let anchor = Arc::new(Anchor::new(lat, lon, 32, 16, 2048.));
+        assert_eq!(anchor.zooms().levels[0], 16);
+        let packed = [0., 2., 4., 6.].map(|step| {
+            let wave = |i: usize| (i % 512).abs_diff(256) as f32 / 8.;
+            let tile: Vec<_> = (0..512 * 512)
+                .map(|i| 100. + step + wave(i) + wave(i / 512) / 2.)
+                .collect();
+            earth_float_cache::pack(&tile, 1).unwrap()
+        });
+        let tile = |zoom: u32| {
+            let width = f64::from(1 << zoom);
+            let y = earth_world::terrain::resident::pixel_y(lat, width) + 0.5;
+            (((lon / 360. + 0.5) * width) as usize, y as usize)
+        };
+        for (zoom, reach) in [(10, 1), (16, 4)] {
+            let (x, y) = tile(zoom);
+            for x in x - reach..=x + reach {
+                let dir = root.join(format!("{zoom}/{x}"));
+                fs::create_dir_all(&dir).unwrap();
+                for y in y - reach..=y + reach {
+                    fs::write(dir.join(format!("{y}.f32z")), &packed[x % 2 + y % 2 * 2]).unwrap();
+                }
+            }
+        }
+        let cache = |budget_mib| Cache {
+            root: &root,
+            budget_mib,
+            now: now.as_secs_f64(),
+        };
+        let center = (0., 0.);
+        let block = |budget| cache(budget).raw_block(&anchor, center, 2., 1024, || false);
+        // Room for every tile, a worker's usual share and too little for one row.
+        let full = block(64).unwrap();
+        assert!(full.lo < 110. && full.hi > 140.);
+        for budget in [48, 6] {
+            assert_eq!(block(budget).unwrap().samples(), full.samples());
+            let mut reuse = Reuse::default();
+            let sliding = cache(budget)
+                .sliding_block(&anchor, center, 2., 1024, || false, &mut reuse)
+                .unwrap();
+            assert_eq!(sliding.samples(), full.samples());
+        }
+        #[cfg(feature = "worldcover")]
+        {
+            let paint = Paint::Cached {
+                root: root.clone(),
+                fold: false,
+                lanes: 3,
+            };
+            let (cover, _) = cache(48)
+                .surface_block(&anchor, center, 2., 1024, || false, &paint)
+                .unwrap();
+            assert_eq!(cover.samples(), full.samples());
+        }
+        // Never more tiles at once than the budget, the last ones used.
+        let cache = cache(4);
+        let stop = || false;
+        let pass = cache.pass(&stop);
+        let (x, y) = (tile(16).0 as i64, tile(16).1 as i64);
+        let first = pass.lookup(16, x, y).unwrap();
+        for next in [1, 2, 3, 0, 4] {
+            pass.lookup(16, x + next, y).unwrap();
+        }
+        let held = |dx| {
+            let slots = pass.slots.lock().unwrap();
+            slots.iter().any(|(key, _)| *key == (x + dx, y))
+        };
+        assert_eq!([0, 1, 2, 3, 4].map(held), [true, false, true, true, true]);
+        assert!(Arc::ptr_eq(&first, &pass.lookup(16, x, y).unwrap()));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn window_revalidates_exact_dependency_bytes_age_budget_and_owner() {
