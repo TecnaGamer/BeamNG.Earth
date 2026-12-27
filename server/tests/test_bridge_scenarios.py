@@ -10,6 +10,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast  # noqa: E402
 import roads  # noqa: E402
 from test_approaches import flat_elev, FLAT  # noqa: E402
 from test_roads import features, rules, FRAME  # noqa: E402
@@ -478,6 +479,7 @@ class OnewayStreetDecks(unittest.TestCase):
             f.attrs["osm_lanes"] = np.array([str(lanes)])
         return (roads.bridge_specs(f) if level > 0 else roads.tunnel_specs(f))[0].width
 
+    @unittest.skipUnless(hasattr(fast._ef, "ONEWAY_DECKS"), "a kernel from before the rule")
     def test_least_widths(self):
         self.assertEqual(self.deck("tertiary"), roads.ONEWAY_DECK_TERTIARY_M)
         for cls in ("primary", "secondary", "tertiary", "unclassified", "residential", "living_street"):
