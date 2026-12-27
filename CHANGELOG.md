@@ -54,6 +54,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - The sea should no longer stand over low coastal land far from where you started (reported in Larnaca, Cyprus): its tiles were tilted against the Earth's curve instead of along it (GitHub #1705, thanks gorevyoneticisi, #2175). Not yet checked in a game.
 - Reduced the chance of mapped paved driveways getting road-lane wear or dirt edges that run out onto the street, also round the corners where they meet it (thanks rohansouthwell-glitch, #2162). Checked in a game by the author on one residential street; the corners with a new test only.
 - Japan: there should no longer be cars parked along the curbs of streets, where on-street parking is rare and needs a permit. Mapped car parks keep theirs (thanks gorevyoneticisi, #2176). Not yet checked in a game.
+- Belgium: roads without a mapped speed limit should now have the legal one, on the speed-limit signs and for AI traffic: 50 km/h in towns, 30 all over Brussels, and 70 on main roads outside towns in Flanders. Limits that OpenStreetMap has stay as they are (thanks IThinkImGood, #2187). Not yet checked in a game by us.
 
 ## 1.11.6 beta (2026-12-21)
 
