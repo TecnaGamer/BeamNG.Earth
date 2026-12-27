@@ -964,12 +964,44 @@ do
   local calls = f.routeRequests
   f.gps.setDestination(0, 0.09, 'new destination')
   f:step(f.gps.ROUTE_RETRY_MAX_S + 1)
-  T.check(f.routeRequests == calls and not f.gps.status().planning, 'quota defers new destinations as well as retries')
+  T.check(f.routeRequests == calls + 1, 'a new destination asks once in the quota wait (our server drops the old route)')
+  f:step()
+  T.check(f.gps.status().routeRetryAt == 86400 and f.gps.route() == nil, 'and learns the wait goes on')
+  for _ = 1, 5 do f:step(f.gps.ROUTE_RETRY_MAX_S + 1) end
+  T.check(f.routeRequests == calls + 1 and not f.gps.status().planning, 'no retry before the reset')
+  calls = calls + 1
   f.route, wall = good, 86400
   f:step(); f:step()
   T.check(f.routeRequests == calls + 1 and f.gps.route() ~= nil and f.gps.status().routeRetryAt == nil,
     'road guidance and normal status resume at the UTC quota reset')
+  -- a reset time already past (the refusing day ended meanwhile): an ordinary failure with its backoff
+  f.route = { points = {}, error = 'daily limit reached', retryAt = 86400 }
+  f.gps.setDestination(0, 0.07, 'third destination')
+  f:step(); f:step()
+  calls = f.routeRequests
+  T.check(f.gps.status().routeRetryAt == nil, 'a past reset time is no wait')
+  f:step()
+  T.check(f.routeRequests == calls, 'and no request every check')
   os.time = oldTime
+end
+
+-- A first request that gets no answer is a failed one: the height guard and the backoff hold for the next.
+do
+  local oldRay = castRayStatic
+  castRayStatic = function(p, _, length) return math.min(p.z, length) end
+  local f = fixture()
+  f.gps.setAutodrive(false)
+  f.route = nil                               -- (the server never answers)
+  f.z = 3400
+  f.gps.setDestination(0, 0.08, 'from the air')
+  f:step()
+  local calls = f.routeRequests
+  for _ = 1, 10 do f:step(31) end
+  T.check(f.routeRequests == calls and f.gps.status().routeError == 'no answer', 'no answer in the air: not asked again and again')
+  f.z = 2
+  f:step(f.gps.ROUTE_RETRY_MAX_S + 1)
+  T.check(f.routeRequests == calls + 1, 'asked again near the ground')
+  castRayStatic = oldRay
 end
 
 os.clock, package.loaded['beamngEarth/navgraph'] = savedClock, savedNav

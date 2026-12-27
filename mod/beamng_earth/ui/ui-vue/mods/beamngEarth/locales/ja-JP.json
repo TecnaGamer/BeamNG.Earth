@@ -326,6 +326,7 @@
   "map.noOtherPlayersOnThe": "まだほかのプレイヤーはマップにいません。",
   "map.noRecentPlacesYet": "最近訪れた地点はまだありません。",
   "map.noRoadRouteHeadingStraight": "道路ルートなし：目的地の方向を表示",
+  "map.dailyRoutingLimit": "本日のルート検索の上限に達しました（00:00 UTC にリセット）",
   "map.noRouteWithoutHighways": "高速道路を使わないルートがありません",
   "map.noSavedPlacesYet": "保存した地点はまだありません。",
   "map.notIncludedTheseSourcesAre": "対象外（走行中に取得するソース）：{areaAsk}",

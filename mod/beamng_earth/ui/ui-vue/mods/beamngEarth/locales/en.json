@@ -327,6 +327,7 @@
   "map.noOtherPlayersOnThe": "No other players on the map yet.",
   "map.noRecentPlacesYet": "No recent places yet.",
   "map.noRoadRouteHeadingStraight": "no road route: heading straight there",
+  "map.dailyRoutingLimit": "daily road-routing limit reached (resets at 00:00 UTC)",
   "map.noRouteWithoutHighways": "no route without highways",
   "map.noSavedPlacesYet": "No saved places yet.",
   "map.notIncludedTheseSourcesAre": "Not included (these sources are fetched while you drive): {areaAsk}",

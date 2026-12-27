@@ -328,6 +328,7 @@
   "map.noOtherPlayersOnThe": "Ainda não há outros jogadores no mapa.",
   "map.noRecentPlacesYet": "Nenhum local recente ainda.",
   "map.noRoadRouteHeadingStraight": "Sem rota por vias: rumo direto ao destino",
+  "map.dailyRoutingLimit": "Limite diário de rotas atingido (reinicia às 00:00 UTC)",
   "map.noRouteWithoutHighways": "Não há rota sem rodovias",
   "map.noSavedPlacesYet": "Nenhum local salvo ainda.",
   "map.notIncludedTheseSourcesAre": "Não incluído (essas fontes são consultadas enquanto você dirige): {areaAsk}",

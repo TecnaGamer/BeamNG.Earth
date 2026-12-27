@@ -326,6 +326,7 @@
   "map.noOtherPlayersOnThe": "地图上还没有其他玩家。",
   "map.noRecentPlacesYet": "暂无最近地点。",
   "map.noRoadRouteHeadingStraight": "没有道路路线：显示直达方向",
+  "map.dailyRoutingLimit": "已达到每日路线规划上限（00:00 UTC 重置）",
   "map.noRouteWithoutHighways": "没有避开高速公路的路线",
   "map.noSavedPlacesYet": "暂无收藏地点。",
   "map.notIncludedTheseSourcesAre": "未包含（驾驶时会从这些数据源获取）：{areaAsk}",

@@ -329,6 +329,7 @@
   "map.noOtherPlayersOnThe": "На карте пока нет других игроков.",
   "map.noRecentPlacesYet": "Недавних мест пока нет.",
   "map.noRoadRouteHeadingStraight": "Маршрута по дорогам нет: указано прямое направление",
+  "map.dailyRoutingLimit": "Достигнут дневной лимит построения маршрутов (сброс в 00:00 UTC)",
   "map.noRouteWithoutHighways": "Нет маршрута без автомагистралей",
   "map.noSavedPlacesYet": "Сохранённых мест пока нет.",
   "map.notIncludedTheseSourcesAre": "Не включено (данные этих источников загружаются в поездке): {areaAsk}",

@@ -329,6 +329,7 @@
   "map.noOtherPlayersOnThe": "Na mapie nie ma jeszcze innych graczy.",
   "map.noRecentPlacesYet": "Brak ostatnich miejsc.",
   "map.noRoadRouteHeadingStraight": "Brak połączenia drogowego. Nawigacja prowadzi w linii prostej.",
+  "map.dailyRoutingLimit": "Osiągnięto dzienny limit wyznaczania tras (odnowienie o 00:00 UTC)",
   "map.noRouteWithoutHighways": "Brak trasy z pominięciem autostrad",
   "map.noSavedPlacesYet": "Brak zapisanych miejsc.",
   "map.notIncludedTheseSourcesAre": "Te źródła będą pobierane w trakcie jazdy: {areaAsk}",

@@ -326,6 +326,7 @@
   "map.noOtherPlayersOnThe": "地圖上目前沒有其他玩家。",
   "map.noRecentPlacesYet": "尚無最近的地點。",
   "map.noRoadRouteHeadingStraight": "沒有道路路線：顯示直達方向",
+  "map.dailyRoutingLimit": "已達到每日路線規劃上限（00:00 UTC 重置）",
   "map.noRouteWithoutHighways": "沒有避開高速公路的路線",
   "map.noSavedPlacesYet": "尚未儲存任何地點。",
   "map.notIncludedTheseSourcesAre": "未包含（駕駛時會從這些資料來源取得）：{areaAsk}",

@@ -327,6 +327,7 @@
   "map.noOtherPlayersOnThe": "Noch keine anderen Spieler auf der Karte.",
   "map.noRecentPlacesYet": "Noch keine kürzlich besuchten Orte.",
   "map.noRoadRouteHeadingStraight": "Keine Straßenroute: Kurs direkt zum Ziel",
+  "map.dailyRoutingLimit": "Tageslimit für Straßenrouten erreicht (Zurücksetzung um 00:00 UTC)",
   "map.noRouteWithoutHighways": "Keine Route ohne Autobahnen",
   "map.noSavedPlacesYet": "Noch keine Orte gespeichert.",
   "map.notIncludedTheseSourcesAre": "Nicht einbezogen (diese Datenquellen werden während der Fahrt genutzt): {areaAsk}",

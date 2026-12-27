@@ -326,6 +326,7 @@
   "map.noOtherPlayersOnThe": "아직 지도에 다른 플레이어가 없습니다.",
   "map.noRecentPlacesYet": "최근 장소가 아직 없습니다.",
   "map.noRoadRouteHeadingStraight": "도로 경로 없음: 목적지 방향 표시",
+  "map.dailyRoutingLimit": "일일 경로 검색 한도에 도달했습니다 (00:00 UTC에 초기화)",
   "map.noRouteWithoutHighways": "고속도로를 피하는 경로 없음",
   "map.noSavedPlacesYet": "저장한 장소가 아직 없습니다.",
   "map.notIncludedTheseSourcesAre": "포함되지 않음(주행 중 가져오는 데이터): {areaAsk}",

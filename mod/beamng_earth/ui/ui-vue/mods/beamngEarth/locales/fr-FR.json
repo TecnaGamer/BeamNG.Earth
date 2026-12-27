@@ -328,6 +328,7 @@
   "map.noOtherPlayersOnThe": "Aucun autre joueur sur la carte pour le moment.",
   "map.noRecentPlacesYet": "Aucun lieu récent pour le moment.",
   "map.noRoadRouteHeadingStraight": "Pas d’itinéraire routier : cap direct sur la destination",
+  "map.dailyRoutingLimit": "Limite quotidienne d’itinéraires atteinte (réinitialisée à 00:00 UTC)",
   "map.noRouteWithoutHighways": "Pas d’itinéraire sans autoroute",
   "map.noSavedPlacesYet": "Aucun lieu enregistré pour le moment.",
   "map.notIncludedTheseSourcesAre": "Non inclus (ces sources sont consultées en roulant) : {areaAsk}",

@@ -113,7 +113,8 @@ end
 local route = nil       -- { points = {{lat, lon}...}, dist, dur, version } | false (no route: steering) | nil (none yet)
 local routeVersion = 0
 local routeError = nil
-local routeRetryAt = nil -- shared by destinations; the road provider's daily quota has not reset
+local routeRetryAt = nil -- the road provider's daily quota resets then (Unix time): no re-plan before it. A new leg asks
+                         -- once all the same: our server refuses it itself, and drops the old route and its prefetch
 local pendingId, nextId = nil, 0
 local lastRequest = -math.huge
 local enu = nil         -- { anchor, x = {}, y = {}, cum = {} } of the route in the current anchor's frame
@@ -315,7 +316,6 @@ end
 local function requestRoute(player)
   local c = core()
   if not c or not c.requestRoute or not dest or not player or not player.lat then return end
-  if routeRetryAt then return end
   nextId = nextId + 1
   -- the car's heading: the route starts on the carriageway it drives on, the way it drives (without it OSRM began
   -- divided boulevards on the other carriageway, the car turned round to follow, left the route and was routed
@@ -344,7 +344,7 @@ end
 local function newLeg()
   autoFinished = nil
   route, routeError, pendingId, enu, progress, info, progressS = nil, nil, nil, nil, 1, nil, nil
-  leastRemaining, routeFails = nil, 0
+  leastRemaining, routeFails, routeRetryAt = nil, 0, nil
   routedTo, lastCheck, lastRequest = nil, -math.huge, -math.huge     -- plan and route at the next update
   downloadProgress = nil         -- the previous destination's bar, not this one's (its own push is coming)
   autoForce = true
@@ -413,7 +413,7 @@ function M.clear()
   if auto then M.setAutodrive(false, chained) end   -- (the maps' queue cleared: its active stop removed, setStops)
   vias, chained = {}, false
   changed()
-  dest, route, routeError, pendingId, enu, info = nil, nil, nil, nil, nil, nil
+  dest, route, routeError, pendingId, enu, info, routeRetryAt = nil, nil, nil, nil, nil, nil, nil
   downloadProgress = nil
   clearArrows()
 end
@@ -1376,6 +1376,7 @@ function M.retryRoute(route, since, fails)
   return since >= math.min(M.ROUTE_RETRY_MAX_S, M.ROUTE_RETRY_S * 2 ^ math.max(0, (fails or 1) - 1))
 end
 
+-- Low enough over the ground (or a deck) for a new plan to be of use? One ray, only when a re-plan is due.
 local function canReplanFrom(player)
   local ray = rawget(_G, 'castRayStatic')
   if not ray or not player.z then return true end
@@ -1453,11 +1454,14 @@ local function step(anchor, player)
       else
         routeError = r.error or 'no route'
         routeRetryAt = tonumber(r.retryAt)
+        if routeRetryAt and routeRetryAt <= os.time() then routeRetryAt = nil end   -- (past already: an ordinary failure)
         routeFails = routeFails + 1
         if not route then route = false end
       end
     elseif now - lastRequest > 30 then
-      pendingId = nil                      -- no answer: try again below
+      pendingId = nil                      -- no answer: a failed request like any other (its backoff, the height guard)
+      routeError, routeFails = 'no answer', routeFails + 1
+      if not route then route = false end
     end
   elseif avoidHighways() ~= routedAvoid or (not routeRetryAt and M.retryRoute(route, now - lastRequest, routeFails)
       and (route == nil or canReplanFrom(player))) then
