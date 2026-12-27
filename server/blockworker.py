@@ -1616,6 +1616,10 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
     de = ()
     if dej:
         de = designs.cache_parts(True, geodesy.EnuFrame(lat, lon), designs.tile_reach(roadsmod_tile_bbox(tx, ty)))
+    import speedsigns
+    if speedsigns.law_of(country):          # (the limits by law ask the border data: Belgium's, navgraph._be_kmh)
+        import germany
+        de = (*de, "law", germany.signature())
     try:
         sv = src.version()
     except Exception:
@@ -2220,7 +2224,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     if de_junctions:                # into Germany)
         import designs
         de_nodes = designs.reads_here(True, frame, designs.tile_reach(box, skin_margin))
-    nodes = secrossings.read(_s.md, frame, near_cells) if secrossings.wanted(country, de_nodes) else None
+    nodes = secrossings.tile_nodes(_s.md, frame, near_cells, country, de_nodes)
     import drivefeat                    # (the mapped driving features' inputs: None with every switch off)
     drive = drivefeat.tile_inputs(_s.md, frame, near_cells, nodes)
     clearance = [] if buildings else None      # (build_tile's RoadClearance, PR #629: the powerlines' too)

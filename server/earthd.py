@@ -3898,8 +3898,7 @@ class Server:
         nkeys = roadsmod.cells_of_tile(anchor.frame, tx, ty, blockworker.SIGNALS_MARGIN_M)
         # (Germany's mapped nodes too: its junction signs on, the junctions it decides reach into Germany)
         de_nodes = designsmod.reads_here(designsmod.enabled(self.dej_on), anchor.frame, designsmod.tile_reach(box))
-        sign_nodes = secrossings.read(self.mapdata, anchor.frame, nkeys) \
-            if secrossings.wanted(self.country(anchor), de_nodes) else None
+        sign_nodes = secrossings.tile_nodes(self.mapdata, anchor.frame, nkeys, self.country(anchor), de_nodes)
         clearance = [] if self.buildings else None     # (build_tile's RoadClearance, PR #629: the powerlines' too)
         roadside_jobs = []
         drives = []
