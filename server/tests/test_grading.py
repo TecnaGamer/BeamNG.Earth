@@ -1,5 +1,6 @@
 """Ground graded under roads (grading.py): the profile smoothing, flat across the core, untouched away from
 roads, junctions blended, the plans made once per cell, and GradedDem as a drop-in DEM."""
+import itertools
 import math
 import os
 import sys
@@ -326,6 +327,43 @@ class GradePointsTest(unittest.TestCase):
         # (nor does a street give way to a service tunnel's ramp)
         np.testing.assert_array_equal(self.ramp_case(True, 4.0, tunnel="service")[1],
                                       self.ramp_case(False, 4.0, tunnel="service")[1])
+
+    def test_a_small_tunnels_open_section_leaves_a_larger_ones_lanes_clear(self):
+        # Fort Pitt's portal: a 3 m service tunnel branching off the motorway's tube is an open section of its own (a
+        # ramp too), at the hill's height up to 9 m over the motorway's: a hump stood in its lanes behind the mouth.
+        def across(small_ramp, up):
+            tun = grading.Plan(np.array([[-100.0, 0.0], [100.0, 0.0]]), np.array([10.0, 10.0]), 8.0, road_half=7.0)
+            tun.rank = grading.grade_rank(roads.Spec(14.0, "paved", True, "motorway"))
+            tun.tunnel_ramp = True
+            st = grading.Plan(np.array([[-100.0, 3.0], [100.0, 3.0]]), np.array([10.0 + up] * 2), 2.5, road_half=1.5)
+            st.rank = grading.grade_rank(roads.Spec(3.0, "paved", True, "service"))
+            st.tunnel_ramp = small_ramp
+            tun.rid, st.rid = 1, 2
+            y = np.arange(-6.5, 6.51, 0.5)
+            return grading.grade_points(np.zeros(len(y)), y, np.full(len(y), 10.0 + up), [tun, st])
+        z = across(True, 7.0)
+        self.assertTrue(np.allclose(z, 10.0, atol=0.01), z)
+        np.testing.assert_array_equal(z, across(False, 7.0))    # (as a small street over it)
+        # (it comes down through the lanes: under a wall's height over them too, where a street blends as before)
+        for up in (0.6, 1.0, 1.4, 2.0):
+            z = across(True, up)
+            self.assertTrue(np.allclose(z, 10.0, atol=0.01), (up, z))
+        self.assertGreater(float(across(False, 1.0).max()), 10.2)
+
+    def test_a_small_tunnel_at_a_larger_ones_floor_does_not_hide_it(self):
+        # A service tunnel's open section level with the motorway's or just under it, a street 5 m over both: the
+        # motorway's lanes stay clear whichever plan comes first (the lowest section's rank decided, then the first's).
+        y = np.arange(-6.5, 6.51, 0.5)
+        for zt in (10.0, 9.9999, 10.0001):
+            plans = []
+            for i, (cls, z, off, width, ramp) in enumerate((("motorway", 10.0, 0.0, 14.0, True), ("service", zt, -2.0, 3.0, True),
+                                                            ("residential", 15.0, -2.0, 5.0, False))):
+                p = grading.Plan(np.array([[-100.0, off], [100.0, off]]), np.array([z, z]), width / 2 + 1.0, road_half=width / 2)
+                p.rank, p.tunnel_ramp, p.rid = grading.grade_rank(roads.Spec(width, "paved", True, cls)), ramp, i + 1
+                plans.append(p)
+            for order in itertools.permutations(plans):
+                got = grading.grade_points(np.zeros(len(y)), y, np.full(len(y), 15.0), list(order))
+                self.assertTrue(np.allclose(got, 10.0, atol=0.01), (zt, [p.rid for p in order], got))
 
     def test_a_deeper_dirt_road_still_leaves_the_paved_carriageway_whole(self):
         # A dirt path 1.8 m under the asphalt's level beside it (the height rule's fade starts at 1.5 m): the paved

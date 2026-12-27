@@ -50,7 +50,8 @@ pub const OPEN_TUNNEL: u8 = 2;
 /// tunnel's rank. Blended half way up to it, a ridge stood across the lanes before the mouth: 3-4 m high under the
 /// streets along the Holland Tunnel's ramps. A larger road or a railway over a ramp blends as before: it is a bridge the map leaves
 /// out, and giving way it fell 8 to 10 m into the trench (F Street over I-395 in Washington, Porte Maillot in Paris).
-/// The small street stays where such a road lies over the ramp too.
+/// The small street stays where such a road lies over the ramp too. A small tunnel's own open section gives way on a
+/// larger one's lanes from any height over them.
 pub const TUNNEL_RAMP: u8 = 8;
 /// m past wall_cut over a ramp's lanes where a road gives way whole.
 const RAMP_FADE_M: f64 = 0.5;
@@ -159,7 +160,8 @@ pub struct Pt {
     hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hcar: bool, hdx: f64, hdy: f64, hlat: f64, hrh: f64,
     // (rank) that road is a tunnel's open section (OPEN_TUNNEL)
     hopen: bool,
-    // the lowest tunnel ramp (TUNNEL_RAMP) whose carriageway holds the point: its floor there (NaN: none)
+    // the highest-ranked tunnel ramp (TUNNEL_RAMP; of equal ones the lowest) whose carriageway holds the point: its
+    // floor there (NaN: none). By rank first: a service tunnel a little lower there hid the motorway's
     rampz: f64,
     // ... and its rank
     ramprk: i64,
@@ -424,7 +426,7 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
         st.carz = target;
         st.carid = g.rid;
     }
-    if g.ramp && car && d <= q.rh && !(st.rampz <= target) {
+    if g.ramp && car && d <= q.rh && (g.rk > st.ramprk || (g.rk == st.ramprk && !(st.rampz <= target))) {
         st.rampz = target;
         st.ramprk = g.rk;
     }
@@ -574,10 +576,13 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         yf = yf.max(free * apart(target - st.hz) * smooth(q.past / ramp) * smooth(-st.hdeep / ramp)
                     * smooth(end_clear(st, g, q) / ramp));
     }
-    // (over a tunnel's ramp: TUNNEL_RAMP)
-    if !g.ramp && (0..=RAMP_MINOR).contains(&g.rk) && st.ramprk - g.rk > RANK_SIDE_MAX_DIFF && target - st.rampz > p.wall_cut
+    // (over a tunnel's ramp: TUNNEL_RAMP. A small tunnel's own open section too, and from any height over it: it is a
+    // branch off the larger one's tube, no road over it. A service tunnel mapped off the motorway's, its floor on the
+    // hill 9 m over the lanes and coming down through them, stood up to 2.4 m high at Fort Pitt's mouth)
+    let lift = if g.ramp { 0.0 } else { p.wall_cut };
+    if (0..=RAMP_MINOR).contains(&g.rk) && st.ramprk - g.rk > RANK_SIDE_MAX_DIFF && target - st.rampz > lift
         && !(st.largez - st.rampz > p.wall_cut) {
-        yf = yf.max(smooth((target - st.rampz - p.wall_cut) / RAMP_FADE_M));
+        yf = yf.max(smooth((target - st.rampz - lift) / RAMP_FADE_M));
     }
     // (a lower-ranked road gives way over a higher-ranked one's ground (grading.grade_rank): a built (paved / cobble)
     // road keeps its own ground where an unpaved dirt road or track runs beside it, and a built side road eases onto
