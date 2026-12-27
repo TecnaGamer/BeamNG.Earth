@@ -4108,8 +4108,13 @@ class Server:
                                          lambda f: roadsmod.road_specs(f, urban, self.road_widths,
                                                                        self.left_hand(anchor)))))
         import fences
-        try:                        # the mapped stone walls (GitHub #938), in the retaining walls' stone
-            rwalls = rwalls + fences.stone_walls(anchor.frame, infra_fn, box, elev, roads=near_roads)
+        import barriers
+        # (PR #1129's mapped fences, walls and hedges, off by default: before the stone walls, whose sources it may own)
+        bounds = barriers.for_tile(anchor.frame, tx, ty, self.mapdata, infra_fn, box, elev, lines,
+                                   props, near_roads, frontage_country)
+        try:                            # the mapped stone walls (GitHub #938), in the retaining walls' stone
+            rwalls = rwalls + fences.stone_walls(anchor.frame, infra_fn, box, elev, roads=near_roads,
+                                                 exclude_fids=bounds.wall_ids)
         except Exception as ex:
             log.warning("stone walls: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
         tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls)
@@ -4155,7 +4160,8 @@ class Server:
             try:
                 props.extend(fences.rows(anchor.frame, infra_fn, box, elev, decks=[
                     {"n": np.column_stack((xy, z)), "w": spec.width} for _f, spec, xy, z, _l in deck_parts] + rail_decks,
-                    roads=near_roads, french=frontage_country == "FR"))
+                    roads=near_roads, french=frontage_country == "FR", gate_clearance=bounds.clearance,
+                    french_data=bounds.french))
             except Exception as ex:
                 log.warning("fences: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
             import picnic
@@ -4267,7 +4273,7 @@ class Server:
                                    turbines=turbine_rows, towns=town_faces,
                                    walk_ground=lambda x, y: roadmeshmod.drawn_ground(
                                        anchor.frame, drawn, np.c_[x, y], self.anchor_q(anchor)),
-                                   speed_traps=speed_traps)
+                                   speed_traps=speed_traps, boundary_meshes=bounds.meshes)
 
     def set_dej(self, on):
         """The settings page's German junction signs switch (message german_junctions): True when it changed (the road
@@ -11318,6 +11324,9 @@ class Connection:
             if cliffs_available() or cliffs_debug:     # (PR #1412's cliffs: hello without them when off, as before)
                 m["cliffs"] = {"available": cliffs_available(), "natural": cliff_settings.natural,
                                "roadCuts": cliff_settings.road_cuts, "debug": cliffs_debug}
+            import fences
+            if fences.MAPPED_BOUNDARIES_ON:             # (PR #1129's mapped boundaries: hello without them when off)
+                m["boundaries"] = True
             if budget.TIER in ("lean", "emergency"):    # (a low-memory machine: the mod warns on the emergency tier)
                 m["memoryTier"] = budget.TIER
                 note = budget.memory_notice(tier_=budget.TIER)
