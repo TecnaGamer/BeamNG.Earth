@@ -256,6 +256,7 @@ mod meshparts;
 mod shelterfit;
 mod tilecuts;
 mod bldclear;
+mod modelfit;
 mod bnwt;
 mod cip;
 mod quality;
@@ -7335,6 +7336,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bldclear::footprint_deck_clear, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_pieces, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_twins, m)?)?;
+    // modelfit: a 3dmr.eu model's plan against the map's building outlines (threedmr.osm_yaw, model_footprint)
+    m.add_function(wrap_pyfunction!(modelfit::model_silhouette, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_fit_score, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_fit_yaw, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_own_outline, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_cover, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::osm_join_ways, m)?)?;
     // (and roadwidth.clearance_row: the room between a street's walls its carriageway keeps clear of)
     m.add_function(wrap_pyfunction!(clearance_row, m)?)?;
     m.add_function(wrap_pyfunction!(clearance_row32, m)?)?;
