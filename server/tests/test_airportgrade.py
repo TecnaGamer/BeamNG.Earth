@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import airportfixtures as fx  # noqa: E402
 import airportgrade  # noqa: E402
+import airports  # noqa: E402
 import revisit  # noqa: E402
 import runwaygeom  # noqa: E402
 
@@ -56,6 +57,30 @@ class AirportGradeTest(unittest.TestCase):
             self.assertAlmostEqual(float(max(sides)), rw.length_m, delta=1.0)
             self.assertAlmostEqual(float(min(sides)), rw.width_m + 2 * airportgrade.RUNWAY_PAD_SHOULDER_M, delta=0.5)
         self.assertEqual(self.ag.runway_pads(*self.grid(46.0, 8.0)), [], "no runway: no pads")
+
+    def test_which_runway_rows_are_painted(self):
+        """What the filters do with one 3 km runway's row: painted and marked, or left to the ground's picture."""
+        def painted(aptype="medium_airport", second=False, **row):
+            lat, lon = 45.0, 7.0
+            le = airports._offset(lat, lon, 270.0, 1500.0)
+            ap = fx.airport(1, "TEST", lat, lon, type=aptype, name="Test Air Force Base")
+            rows = [fx.runway(10, ap, *le, 90.0, 3000.0, **row)]
+            if second:
+                rows.append(fx.runway(11, ap, *le, 90.0, 3000.0, le="01", he="19", ends=()))
+            db = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+            ag = airportgrade.AirportGrader(db, self.dem)
+            la, lo = np.array([lat - 0.001, lat + 0.001]), np.array([lon - 0.001, lon + 0.001])
+            pads = ag.runway_pads(la, lo)
+            marks = sum(len(ag._marks(r)) for g in ag._groups(la, lo) for r in g)
+            self.assertEqual(bool(pads), bool(marks), "the surface and its markings together")
+            return bool(pads)
+        for row in ({}, {"surface": "CON"}, {"surface": "", "lighted": 1}, {"width_ft": ""}, {"length_ft": ""},
+                    {"ends": ("le",)}, {"lighted": 0}):
+            self.assertTrue(painted(**row), row)
+        for row in ({"surface": "TURF"}, {"surface": "GVL"}, {"surface": "", "lighted": 0}, {"closed": 1},
+                    {"aptype": "closed"}, {"ends": ()}, {"ends": (), "second": True},
+                    {"ends": ("le",), "headings": False}):
+            self.assertFalse(painted(**row), row)
 
     def test_far_from_airports_untouched(self):
         la, lo = self.grid(46.0, 8.0)
