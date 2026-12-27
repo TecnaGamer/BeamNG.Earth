@@ -60,8 +60,8 @@ def indian_point(lat, lon):
     """Whether (lat, lon) is in India by the country borders (None where the data is absent or the point is not)."""
     if not ON or not (BOX[0] <= lat <= BOX[2] and BOX[1] <= lon <= BOX[3]):
         return False
-    import countrybounds
-    return countrybounds.bundled().at(float(lat), float(lon)) == "IN"
+    import germany              # (a lookup that fails: no, and the build is not kept, as buildings._in_india)
+    return germany.code_at(lat, lon) == "IN"
 
 
 def indian_points(frame, points):
@@ -71,7 +71,13 @@ def indian_points(frame, points):
         return np.zeros(len(points), bool)
     import countrybounds
     lat, lon, _ = frame.enu_to_geodetic(points[:, 0], points[:, 1], np.zeros(len(points)))
-    return np.array([c == "IN" for c in countrybounds.bundled().codes_at(np.column_stack([lat, lon]))], bool)
+    try:
+        codes = countrybounds.bundled().codes_at(np.column_stack([lat, lon]))
+    except Exception:           # (as a failed indian_point: none, and the build is not kept)
+        import revisit
+        revisit.fault()
+        return np.zeros(len(points), bool)
+    return np.array([c == "IN" for c in codes], bool)
 
 
 def indian_tile(frame, box):

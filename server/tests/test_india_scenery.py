@@ -66,6 +66,25 @@ class GateTest(unittest.TestCase):
             self.assertFalse(indiascenery.indian_point(*DELHI))
 
 
+class BrokenBordersTest(unittest.TestCase):
+    def test_a_failed_lookup_gives_the_stock_scenery_and_is_not_kept(self):
+        import germany
+        import revisit
+
+        class Broken:
+            def at(self, *a):
+                raise OSError("band file")
+            codes_at = at
+        with patch.object(countrybounds, "bundled", lambda: Broken()), \
+                patch.object(germany, "_failed", [-float("inf"), 0]), self.assertLogs(germany.log.name, "WARNING"):
+            with revisit.scope() as f0:
+                self.assertFalse(indiascenery.indian_point(*DELHI))
+            self.assertFalse(f0.complete)
+            with revisit.scope() as f1:
+                self.assertEqual(indiascenery.indian_points(FRAME, [(0., 0.), (5., 5.)]).tolist(), [False, False])
+            self.assertFalse(f1.complete)
+
+
 class PaletteTest(unittest.TestCase):
     def test_mapped_tags_pick_the_style(self):
         self.assertEqual(indiascenery.panel("wall", {"material": "brick"}, "a"), "brick")
@@ -449,9 +468,9 @@ class FurnitureTest(unittest.TestCase):
 
     def test_the_tile_key_carries_the_version_when_on(self):
         import blockworker
-        self.assertEqual(blockworker._india_key(), indiascenery.VERSION)
+        self.assertEqual(blockworker._india_scenery_key(), indiascenery.VERSION)
         with patch.object(indiascenery, "ON", False):
-            self.assertIsNone(blockworker._india_key())
+            self.assertIsNone(blockworker._india_scenery_key())
 
 
 class StoneTest(unittest.TestCase):
