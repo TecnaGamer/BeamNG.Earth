@@ -27,6 +27,7 @@ replays) and `test_drivability.py` holds them to `drivability_baseline.json`.
 | `drive_paris_maillot_1083.npz` | GitHub #1083 (7): Avenue de Neuilly over the Périphérique | 48.87830, 2.28088 |
 | `drive_paris_maillot_ax_1083.npz` | GitHub #1083 (8): Rue du Général Anselin over Voie AX | 48.87570, 2.27796 |
 | `drive_dc_capitol_crossing_1083.npz` | GitHub #1083 (9): F Street over I-395 at Capitol Crossing | 38.89715, -77.0142 |
+| `drive_harbor_tunnel_lid.npz` | Baltimore, captured 2026-12-27 (`--cells-m 400`, Overture 2026-12-16.0): the primary street over the Harbor Tunnel's lid sagged up to 1.9 m in its two outer lanes, eased toward I-895's open cut beside the mouth (the replay grades the ground; the lid itself is the tunnel's mesh) | 39.26375, -76.5639 |
 
 Road geometry: © OpenStreetMap contributors, Overture Maps Foundation, ODbL-1.0 (data from TomTom).
 Elevation: Mapterhorn (see mapterhorn.com/attribution). See the project's CREDITS.md.
