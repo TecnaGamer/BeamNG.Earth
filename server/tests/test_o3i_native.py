@@ -1,7 +1,8 @@
 """The reader of open3dEarth's instruction files (native/o3i) through its C interface, as tools/build_o3i.py builds it,
 over the invented site in data/o3i/site; and its vendored sources (tools/vendor_o3e.py). Skipped, and said so, where the
 library is not built. The site: open3dEarth's compiler/tests/synthetic_site.py without the viewer's files and the maps
-nothing here reads; its tiles/*/*/o is a second name of objects/ and left out too.
+nothing here reads; its tiles/*/*/o is a second name of objects/ and left out too. data/o3i/cells: its cell 2_0_0 (six
+buildings) made again by open3dEarth's own writers, with something wrong (CELLS).
 
     BNE_O3I_LIBRARY   another build of the library to test"""
 import collections
@@ -37,6 +38,10 @@ INFO, NEAR, LIST, MESH = (o3i.OPS[k] for k in ("info", "near", "list", "mesh"))
 EVERYWHERE = [-1000.0, -1000.0, 1000.0, 1000.0]
 DONE, REFUSED, UNREAD, BAD = range(4)
 SKIRT_M = 3.0
+# file: (its bytes unpacked, its root)
+CELLS = {"bad_record": (65142, "f3f29b9ffaea4f92279ee2ce20b1655b348e11bc345fd9a42aa6d9c90402f3d2"),      # one: no storeys
+         "one_mb": (1113792, "b42a83345025980fb716f43d1338e3a1b5b2b260dbc01c6c73ce50d1358bcfb0"),         # and 1 MB of zeros
+         "four_mb": (4259520, "3b2f8e10dfb7655c2c871033973cf7553de951962533c92a3842b293cd4ec106")}        # ... 4 MB
 LIGHT_ROOF = o3i.LIGHTER["bne_bld_roof_flat"]      # (drawn on no wall)
 
 
@@ -103,6 +108,19 @@ def reseal(folder, change):
                        (os.path.join(area, "latest.json"), pointer)):
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
+
+
+def replace(folder, name):
+    """Cell 2_0_0 of the site in folder becomes CELLS' `name`."""
+    with open(os.path.join(HERE, "data", "o3i", "cells", name + ".o3i.br"), "rb") as f:
+        data = f.read()
+    sha, (raw, root) = hashlib.sha256(data).hexdigest(), CELLS[name]
+    path = object_path(folder, sha)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+    reseal(folder, lambda index: next(n["obj"] for n in index["nodes"] if n["id"] == "2_0_0")
+           .update(sha256=sha, bytes=len(data), raw=raw, root=root))
 
 
 def srgb(v):
@@ -309,6 +327,33 @@ class NativeTest(unittest.TestCase):
             outside += len(set(objects) - set(near))
         self.assertGreater(outside, 0)
 
+    def test_near_names_where_the_walls_stand(self):
+        """A cell's walls are placed by a frame in the index: another one moves them, so it is another name."""
+        places = []
+        for east in (None, 0.0, 0.3):
+            d = self.copy()
+
+            def change(index, east=east):
+                for node in index["nodes"]:
+                    if "fac" in node:
+                        node["fac"]["frame"] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, east, 0, 0, 1]
+                index["requires"].append("o3e-facade-frame@1")
+            if east is not None:
+                reseal(d, change)
+            h = self.open(d)
+            got = {tuple(b["item"]): b["foot"] for b in self.buildings(h)}
+            places.append((self.done(h, NEAR, {"box": [1, 1, 2, 2]})[0]["cells"], got))
+        roots = {n["id"]: n["obj"]["root"] for n in index_of(SITE)[2]["nodes"]}
+        (plain, _), (still, at), (moved, there) = places
+        self.assertEqual({c[2] for c in plain}, {roots[f"2_{x}_{y}"] for x, y, _r in plain})
+        self.assertTrue(at)
+        for k in at:
+            np.testing.assert_allclose(there[k] - at[k], np.tile((0.3, 0.0), (len(at[k]), 2)), atol=1e-9)
+        walls = {k[:2] for k in at}
+        for a, b, c in zip(plain, still, moved):
+            with self.subTest(a[:2]):
+                self.assertEqual(len({a[2], b[2], c[2]}), 3 if tuple(a[:2]) in walls else 1)
+
     def test_buildings(self):
         got = self.buildings(self.open())
         self.assertEqual(len(got), 25)
@@ -401,6 +446,38 @@ class NativeTest(unittest.TestCase):
             k = francehouse_mesh.LIT_GLASS_CELLS
             self.assertGreater(len(u), 2, "not all lit alike")
             self.assertLessEqual({tuple(v) for v in u.tolist()}, {((i + 0.5) / k, 0.5) for i in range(k)})
+
+    def test_the_wall_and_its_kind(self):
+        """LIST's kind of wall, which the far mesh has, is the material the near mesh's walls are drawn with, a brick wall
+        that is painted among them; MESH names every material it used, and no other."""
+        h = self.open()
+        kinds = collections.Counter()
+        for b in self.buildings(h):
+            head, a = self.done(h, MESH, mesh_request([b["item"]]))
+            t = a["T"]
+            skirt = a["P"][t][..., 2].min(1) < b["base_z"] - 1
+            self.assertEqual({head["materials"][m] for m in a["M"][skirt]}, {"bne_bld_" + b["wall_kind"]}, b["wall_name"])
+            kinds[b["wall_kind"], "painted" in b["wall_name"]] += 1
+            self.assertIn(b["wall_name"], head["painted"])
+            tint = lambda names: {k: [0.31, 0.32, 0.33] for k in names}       # noqa: E731
+            same = lambda names: self.done(h, MESH, mesh_request([b["item"]], tints=tint(names)))[1]["C"].tobytes()  # noqa: E731
+            names = [m[0] for m in self.done(h, INFO, {})[0]["materials"]]
+            self.assertLessEqual(set(head["painted"]), set(names))
+            self.assertEqual(same(head["painted"]), same(names), "no other's texture is seen")
+        self.assertGreater(kinds["stucco", True], 0)
+        self.assertGreater(kinds["brick", False], 0)
+        self.assertEqual(set(kinds), {("stucco", True), ("brick", False)})
+
+    def test_roof_forms(self):
+        """Two flat decks at two heights are flat; of a gable the way a slope falls, of a lean-to its one way."""
+        got = {b["key"]: b for b in self.buildings(self.open())}
+        step, gable, lean = (got[f"way/9000000{n}"] for n in (14, 11, 24))
+        self.assertGreater(step["top_z"], step["eave_z"] + 5.0)
+        self.assertEqual([b["flat"] for b in (step, gable, lean)], [1, 0, 0])
+        self.assertEqual([b["one_way"] for b in (step, gable, lean)], [0, 0, 1])
+        self.assertTrue(math.isnan(step["down"]))
+        for b in (gable, lean):             # (the whole invented place is turned by 2.9 degrees)
+            self.assertAlmostEqual(b["down"], 177.1, delta=0.05)
 
     def test_shingles_only_on_slopes(self):
         """A flat roof on two levels, or beside a slope, is no shingle roof: each face by its own slope."""
@@ -538,17 +615,45 @@ class NativeTest(unittest.TestCase):
             got = self.buildings(self.open(d))
             self.assertEqual(len(got), 19, key)
 
+    def test_what_unpacks_too_large(self):
+        """A cell of 9 kB that unpacks to more than any may: not unpacked, no buildings. With a piece of 1 MB that no
+        reader knows it has all of them."""
+        for name, n in (("one_mb", 25), ("four_mb", 19)):
+            d = self.copy()
+            replace(d, name)
+            self.assertEqual(len(self.buildings(self.open(d))), n, name)
+
+    def test_one_bad_record(self):
+        """A building whose record cannot be read is refused alone: the others, also of its cell, are as they were."""
+        d = self.copy()
+        replace(d, "bad_record")
+        want, got = ({tuple(b["item"]): b for b in self.buildings(self.open(f))} for f in (SITE, d))
+        self.assertEqual(set(got), set(want))
+        bad = [k for k, b in got.items() if b["reason"]]
+        self.assertEqual([(k, got[k]["reason"]) for k in bad], [((0, 0, 0), "rules")])
+        for k in set(got) - set(bad):
+            self.assertEqual((got[k]["key"], got[k]["n_full"]), (want[k]["key"], want[k]["n_full"]))
+
+    def test_a_wrong_length_is_no_missing_file(self):
+        """An object that is its digest and not as long as the index says never will be: no buildings, not `not now`."""
+        d = self.copy()
+        reseal(d, lambda index: next(n["obj"] for n in index["nodes"] if n["id"] == "2_0_0").__setitem__("bytes", 9379))
+        h = self.open(d)
+        for _ in range(2):
+            self.assertEqual(len(self.buildings(h)), 19)
+
     def test_random_calls(self):
-        """10 s of calls nobody would make, in a process of its own: answers with a code, no panic and no end of it."""
-        r = subprocess.run([sys.executable, os.path.abspath(__file__), "--fuzz", "10", self.copy()], capture_output=True,
+        """2000 calls nobody would make, in a process of its own: answers with a code, no panic and no end of it."""
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), "--fuzz", "2000", self.copy()], capture_output=True,
                            text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         codes = {int(k): v for k, v in json.loads(r.stdout).items()}
+        self.assertEqual(sum(codes.values()), 2000)
         self.assertEqual(set(codes), {DONE, REFUSED, UNREAD, BAD}, codes)
-        self.assertGreater(min(codes.values()), 20, codes)
+        self.assertGreater(min(codes.values()), 10, codes)
 
 
-def fuzz(seconds, folder):
+def fuzz(calls, folder):
     """Prints {code: calls}. Requests with one piece replaced, any handle, objects cut or changed meanwhile."""
     n, rng, codes = Native(), random.Random(11), collections.Counter()
     pieces = [b"0", b"-1", b"1e308", b"-1e6", b"4294967296", b"0.5", b"null", b"true", b'""', b'"\\ud800"', b"[]", b"{}",
@@ -560,8 +665,7 @@ def fuzz(seconds, folder):
                                            {"bare_lit": [0.5, 0.25, 0]})).encode()),
             (MESH, json.dumps(mesh_request([[0, 0, 6]])).encode())]
     objects = sorted(glob.glob(os.path.join(folder, "objects", "**", "*.br"), recursive=True))
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
+    for _ in range(calls):
         op, req = rng.choice(good)
         for _ in range(rng.randrange(4)):
             token = rng.choice([m.span() for m in re.finditer(rb'-?[0-9][0-9.e+-]*|"[^"]*"|[][{}:,]|$', req)])
@@ -597,7 +701,7 @@ def fuzz(seconds, folder):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--fuzz"]:
-        fuzz(float(sys.argv[2]), sys.argv[3])
+        fuzz(int(sys.argv[2]), sys.argv[3])
     elif sys.argv[1:2] == ["--digests"]:
         native = Native()
         site = native.open(SITE)[1]

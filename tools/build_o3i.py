@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build the reader of open3dEarth's instruction files (native/o3i) and put it where server/o3i.py finds it:
 native/o3i/o3i_native.so, or .dll on Windows (not in server, which tools/package.py packs whole). For this machine only
-and never committed: a player's server has the same functions in earthfast. Needs Rust (https://rustup.rs).
+and never committed. A release is meant to have the same functions in earthfast; until then this is the only way to get
+them. Needs Rust (https://rustup.rs).
 
     python3 tools/build_o3i.py              # the crates come from crates.io, pinned in Cargo.lock
     python3 tools/build_o3i.py --offline    # ... or only from cargo's own store

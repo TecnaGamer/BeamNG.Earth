@@ -34,7 +34,7 @@ import test_roads  # noqa: E402
 LAT, LON = test_roads.LAT, test_roads.LON
 FRAME = geodesy.EnuFrame(LAT, LON)
 CELL = 128.0                                    # m: the stand-in's cells, a grid round (LAT, LON)
-ENV = ("BNE_O3I_DIR", "BNE_O3I_PIN", "BNE_O3I_VERTS")
+ENV = ("BNE_O3I_DIR", "BNE_O3I_PIN", "BNE_O3I_PLACE", "BNE_O3I_VERTS")
 RED = (200, 10, 10, 255)
 
 
@@ -88,7 +88,7 @@ class Files(types.ModuleType):
     def finish(self, spec, rec):
         self.finished.append(spec)
         spec.o3i, spec.height = rec, rec.top - rec.ground
-        spec.tank = spec.holes = spec.sign = spec.stoop = spec.porch = spec.steeple = spec.door = None
+        spec.tank = spec.sign = spec.stoop = spec.porch = spec.steeple = spec.door = None
 
     def draw(self, mesh, spec):
         if self.no_mesh:
@@ -321,7 +321,8 @@ class KeyTest(Base):
 
     def test_settings_are_no_build_switches(self):
         want = self.switches()
-        with mock.patch.dict(os.environ, {"BNE_O3I_DIR": "/a/folder", "BNE_O3I_PIN": "x:1", "BNE_O3I_VERTS": "7"}):
+        with mock.patch.dict(os.environ, {"BNE_O3I_DIR": "/a/folder", "BNE_O3I_PIN": "x:1", "BNE_O3I_PLACE": "1 2",
+                                          "BNE_O3I_VERTS": "7"}):
             self.assertEqual(self.switches(), want)
         for k in ENV:
             self.assertIn(k, revisit.NOT_SWITCHES)
@@ -453,8 +454,13 @@ class DrawerTest(Base):
         ys = {round(float(FRAME.geodetic_to_enu(*t.frame.enu_to_geodetic(s[0] + t.box[0], s[1] + t.box[1], 0.0))[1]))
               for s in got[0]}
         self.assertEqual(ys, {5, 30, 60})
+        half = {round(float(FRAME.geodetic_to_enu(*t.frame.enu_to_geodetic(s[0] + t.box[0], s[1] + t.box[1], 0.0))[1])): h
+                for s, h in zip(got[0], got[1].tolist())}
+        self.assertEqual((half[30], half[60]), (0.0, 0.0), "a bridge or a tunnel beside a building is not in it")
+        self.assertGreater(max(got[1]), 1.0, "a carriageway has its width")
         for _x, _y, other in stub.roads[1:]:
             np.testing.assert_array_equal(got[0], other[0])
+            np.testing.assert_array_equal(got[1], other[1])
 
 
 class ShapesTest(Base):

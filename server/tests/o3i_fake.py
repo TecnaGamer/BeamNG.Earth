@@ -39,9 +39,10 @@ def box_foot(x, y, w, d, turn=0.0):
 
 def building(key, x, y, w=10.0, d=20.0, turn=0.0, **kw):
     b = dict(source="org.osm.overpass", key=key, foot=box_foot(x, y, w, d, turn), at=[x, y], z0=12.0, base_z=12.0,
-             eave_z=21.0, top_z=21.5, floors=3, area=w * d, closure=0.001, cover=1.0, flat=1, reason="",
-             wall_name="o3e_v_lib_wall_brick_a", roof_name="o3e_v_facade_generic_roof", windows=24)
+             eave_z=21.0, top_z=21.5, floors=3, area=w * d, closure=0.001, cover=1.0, flat=1, down=None, one_way=0,
+             reason="", wall_name="o3e_v_lib_wall_brick_a", roof_name="o3e_v_facade_generic_roof", windows=24)
     b.update(kw)
+    b.setdefault("wall_kind", "stucco" if "painted" in b["wall_name"] else "brick")
     return b
 
 
@@ -49,7 +50,7 @@ def buildings():
     """The site's buildings: way/900000001 plain; 2 with a pitched roof; 3 far from the site's origin; 4 a long one; 5
     twice in the files; 6 .. 12 a row of houses with as many windows each."""
     out = [building("way/900000001", 30.0, 40.0, turn=0.3),
-           building("way/900000002", 60.0, 35.0, 8.0, 12.0, turn=-0.2, flat=0, top_z=24.5, reason="",
+           building("way/900000002", 60.0, 35.0, 8.0, 12.0, turn=-0.2, flat=0, top_z=24.5, down=101.0, reason="",
                     wall_name="o3e_v_lib_wall_painted_brick_b", roof_name="o3e_v_lib_roof_slate"),
            building("way/900000003", 1890.3, -1210.7, turn=0.7),
            building("relation/900000004", 200.0, 150.0, 150.0, 14.0, turn=0.1),
@@ -141,7 +142,7 @@ class Library:
     """The five functions over write_site's folders. calls: (operation, request) of each o3i_call; open_buffers: the
     answers not given back; fail: {operation: (code, reason)} answers those with an error."""
 
-    def __init__(self, abi=1):
+    def __init__(self, abi=o3i.ABI):
         self.calls, self.fail, self.sites, self.open_buffers, self._next = [], {}, {}, {}, 1
         self._keep = []
         fns = {"o3i_abi": lambda: abi, "o3i_open": self._open, "o3i_call": self._call, "o3i_free": self._free,
@@ -240,13 +241,15 @@ class Library:
             rows += [((x, y), k, b) for k, b in enumerate(self._rows(s, x, y))]
         bs = [b for _c, _k, b in rows]
         f8 = lambda k: np.array([b[k] for b in bs], "<f8")       # noqa: E731
-        return reply({k: [b[k] for b in bs] for k in ("source", "key", "wall_name", "roof_name", "reason")}, {
+        return reply({k: [b[k] for b in bs] for k in ("source", "key", "wall_name", "roof_name", "reason", "wall_kind")}, {
             "cell": np.array([c for c, _k, _b in rows], "<i4").reshape(-1, 2),
             "row": np.array([k for _c, k, _b in rows], "<u4"),
             "foot": np.array([e for b in bs for e in b["foot"]], "<f8").reshape(-1, 4),
             "foot_off": np.cumsum([0] + [len(b["foot"]) for b in bs]).astype("<u4"),
             **{k: f8(k) for k in ("z0", "base_z", "eave_z", "top_z", "closure", "area", "cover")},
-            "floors": np.array([b["floors"] for b in bs], "<u4"), "flat": np.array([b["flat"] for b in bs], "|u1"),
+            "down": np.array([math.nan if b["down"] is None else b["down"] for b in bs], "<f8"),
+            "floors": np.array([b["floors"] for b in bs], "<u4"),
+            **{k: np.array([b[k] for b in bs], "|u1") for k in ("flat", "one_way")},
             "n_full": np.array([b.get("n_full", self._size(b, False)) for b in bs], "<u4"),
             "n_plain": np.array([self._size(b, True) for b in bs], "<u4")})
 
@@ -260,9 +263,10 @@ class Library:
             plain[k] = True
         names = ["bne_bld_brick", "bne_bld_stucco", "bne_bld_roof_flat", "bne_bld_roof_slate", "bne_fr_house_glass"]
         colour = {m[0]: m[2] for m in s["materials"]}
-        P, UV, T, M, C, ranges = [], [], [], [], [], []
+        P, UV, T, M, C, ranges, painted = [], [], [], [], [], [], set()
 
         def quad(p, uv, mat, name):
+            painted.add(name)
             tint = d["tints"].get(name, [1.0, 1.0, 1.0])
             i = len(P)
             P.extend(p), UV.extend(uv), T.extend([(i, i + 1, i + 2), (i, i + 2, i + 3)]), M.extend([mat, mat])
@@ -292,7 +296,7 @@ class Library:
                 quad([(ax, ay, z), (ax + 0.1, ay, z), (ax + 0.1, ay, z + 1), (ax, ay, z + 1)],
                      [(0, 0), (1, 0), (1, 1), (0, 1)], 4, "o3e_v_gen_detail")
             ranges.append((v0, len(P) - v0, t0, len(T) - t0))
-        return reply({"materials": names}, {
+        return reply({"materials": names, "painted": sorted(painted)}, {
             "P": np.array(P, "<f8").reshape(-1, 3), "UV": np.array(UV, "<f4").reshape(-1, 2),
             "T": np.array(T, "<u4").reshape(-1, 3), "M": np.array(M, "<u2"), "C": np.array(C, "|u1").reshape(-1, 4),
             "ranges": np.array(ranges, "<u4").reshape(-1, 4), "form": np.array(plain, "|u1")})
@@ -306,7 +310,8 @@ def installed(folder, lib=None, freeze=True, real=False):
     env = {"BNE_O3I_DIR": str(folder)}
     with contextlib.ExitStack() as st:
         st.enter_context(mock.patch.dict(os.environ, env))
-        os.environ.pop("BNE_O3I_PIN", None)
+        for name in ("BNE_O3I_PIN", "BNE_O3I_PLACE"):
+            os.environ.pop(name, None)
         if not real:
             st.enter_context(mock.patch.object(o3i, "_load", lambda: lib))
         for name, value in (("_site", None), ("_site_for", None), ("_site_at", 0.0), ("_stats", {}), ("_seats", [])):

@@ -7,21 +7,24 @@ them into meshes. The files are the only source: nothing made from them is writt
 textures (Colours, in the cache folder).
 
 The map decides which buildings stand, the files how those they know look. match_layer pairs a map building with the
-files' one by its OpenStreetMap id and takes it only when everything in LIMITS holds: the same outline, no road through
+files' one by its OpenStreetMap id and takes it only when everything in LIMITS holds: the same outline, no road in
 it, a whole roof, BNE's ground at its foot. Any other stays BNE's own, and stats counts why. A building taken is drawn
 from the files near the car (draw); its far mesh is still BNE's own, at the files' height and colours (attrs, finish).
 
     BNE_O3I_DIR     the site's folder (unset: nothing here is loaded, every tile and key as without it)
     BNE_O3I_VERTS   the vertices the files' buildings of a tile may have before the largest get their plain form
     BNE_O3I_PIN     set by the server itself (freeze): the build this run reads, or "off"
+    BNE_O3I_PLACE   set by the server itself (freeze): where that site is
 
 The files' "level" frame is a geotiles.WorldFrame at the site's latitude and longitude, its z BNE's z. Every test of
 match_layer is made in it, so a building near a tile's edge gets the same answer from both tiles.
 
-A failure that may pass (a file missing or cut short, no memory) draws BNE's building and marks the tile as not to be
-kept (revisit.fault). An answer that the same files will always give is kept.
+A failure that may pass (a file missing or cut short) draws BNE's building and marks the tile as not to be kept
+(revisit.fault). An answer that the same files will always give is kept, also that they hold too much for one call: the
+library counts what it unpacks and refuses in time, for running out of memory would end the process.
 """
 import ctypes
+import functools
 import hashlib
 import io
 import json
@@ -46,13 +49,31 @@ from polygon import contains_points
 
 log = logging.getLogger("earthd.o3i")
 
-RULES = 1               # raised when this module gives another building, look or place for the same files
-VERTS = int(os.environ.get("BNE_O3I_VERTS", "560000"))      # vertices of the files' buildings of one match at most ...
+RULES = 2               # raised when this module gives another building, look or place for the same files
+
+
+def _verts(text, default=560000):
+    """BNE_O3I_VERTS as a number: a whole one, 0 or more, else the default, and said so."""
+    if text is None:
+        return default
+    try:
+        n = int(text.strip())
+        if n >= 0:
+            return n
+    except ValueError:
+        pass
+    log.warning("instruction files: BNE_O3I_VERTS is no whole number of 0 or more, %d instead", default)
+    return default
+
+
+VERTS = _verts(os.environ.get("BNE_O3I_VERTS"))     # vertices of the files' buildings of one match at most ...
 SHAPE_MIN_VERTS = 60000         # ... and of one shape, unless the tile's buildings do not fit its shapes (shape_verts)
 SHAPE_WARN_VERTS = 140000       # a shape over this is said in the log
-ABI = 1                         # the library's interface (o3i_abi)
+ABI = 2                         # the library's interface (o3i_abi)
 OPS = {"info": 1, "near": 2, "list": 3, "mesh": 4}
 MESH_ITEMS = 4096               # buildings of one MESH call at most (the library's own cap)
+MEMO_ANSWERS = 64               # answers a Site keeps at most ...
+MEMO_BYTES = 32 << 20           # ... and their size together
 CELL_M = 128.0                  # the files' cells that hold buildings
 FAR_M = 100000.0                # a frame this far from the site is not asked about (the other side of the Earth maps
                                 # onto it too: WorldFrame's plane)
@@ -63,12 +84,15 @@ LIMITS = {
     "extent": 200.0,            # m: the outline's box corner to corner (caps; it bounds what a tile reads: KEY_PAD_M)
     "step": 1.0,                # m between the points on the two outlines ...
     "near": 0.5,                # ... each this near the other outline ...
-    "share": 0.95,              # ... for this share of either
-    "road": 1.0,                # m a road's centre line may run inside the outline
+    "share": 0.95,              # ... for this share of either ...
+    "off": 1.5,                 # ... and none further from it than this: a wing only one side knows
+    "road": 1.0,                # m a road's lanes may reach into the outline
     "closure": 0.010,           # m: the wall's lowest edges close into a ring
     "area": 4.0,                # m2 of footprint at least
     "cover": (0.97, 1.10),      # the roof's plan area / the footprint's
     "seat": 1.0,                # m between BNE's median ground on the outline and the files' ground
+    "skirt": 3.0,               # m of BNE's lowest ground on the outline under the files' base: as far down as the near
+                                # walls go (native/o3i SKIRT_M)
     "verts": 140000,            # vertices in full form
     "down": 20.0,               # m a mesh may reach under its base ...
     "up": 200.0,                # ... and over it ...
@@ -83,9 +107,10 @@ OWN_FORMS = {"roof", "carport", "shelter", "bridge", "tower", "chimney", "coolin
              "grain_silo", "gasometer", "digester", "greenhouse"}    # classes BNE draws as another thing than walls
 # the texture of a roof lighter than BNE's dark ones: a vertex colour makes nothing lighter (native/o3i material.rs)
 LIGHTER = {"bne_bld_roof_flat": "bne_bld_panel", "bne_bld_roof_slate": "bne_bld_roof_shingle"}
-WALLS = (("stucco", ("painted", "render", "stucco", "concrete")), ("brick", ("brick",)), ("stone", ("stone", "marble")))
 MAP_RE = re.compile(r"materials/([0-9a-f]{32})\.(?:webp|png|jpe?g)")
-MAP_BYTES = 64 << 20
+MAP_BYTES = 16 << 20            # a texture's file at most ...
+MAP_PIXELS = 4096 * 4096        # ... and its pixels: a few bytes can hold a picture of gigabytes
+MAP_FORMATS = ("WEBP", "PNG", "JPEG")       # (Pillow starts other programs for some it knows)
 OSM_RE = re.compile(r"([wr])([1-9][0-9]*)(?:@.*)?")
 KEY_RE = re.compile(r"(way|relation)/([1-9][0-9]*)")
 SOURCE = "org.osm.overpass"
@@ -112,7 +137,7 @@ class Refused(Exception):
 
 
 class Unread(Exception):
-    """Not to be had now: a file missing or not its digest, no memory, a panic."""
+    """Not to be had now: a file missing or not its digest, a panic."""
 
 
 def _load():
@@ -193,7 +218,7 @@ class Site:
         except (KeyError, TypeError, ValueError) as e:
             raise Refused(f"the native library's description of the site is not complete ({type(e).__name__} {e})") from None
         self.colours = Colours(self)
-        self._memo = OrderedDict()
+        self._memo, self._memo_bytes = OrderedDict(), 0     # {(operation, box): (its answer, its size)}
         self._lock = threading.Lock()
 
     def close(self):
@@ -201,11 +226,15 @@ class Site:
         if handle is not None:
             self._lib.o3i_close(handle)
 
-    def call(self, op, req):
-        """(JSON, arrays) of one operation."""
+    def raw(self, op, req):
+        """The reply blob of one operation."""
         body, buf = json.dumps(req, allow_nan=False).encode(), Buf()
         code = self._lib.o3i_call(self._handle, OPS[op], body, len(body), ctypes.byref(buf))
-        return _parse(_answer(self._lib, code, buf))
+        return _answer(self._lib, code, buf)
+
+    def call(self, op, req):
+        """(JSON, arrays) of one operation."""
+        return _parse(self.raw(op, req))
 
     def asked(self, op, box):
         """call for a box (e0, n0, e1, n1) in level metres, the last answers kept (a near and a far tile's, a tile's key
@@ -214,12 +243,14 @@ class Site:
         with self._lock:
             if key in self._memo:
                 self._memo.move_to_end(key)
-                return self._memo[key]
-        got = self.call(op, {"box": list(key[1])})
+                return self._memo[key][0]
+        blob = self.raw(op, {"box": list(key[1])})
+        got = _parse(blob)
         with self._lock:
-            self._memo[key] = got
-            while len(self._memo) > 64:
-                self._memo.popitem(last=False)
+            self._memo_bytes += len(blob) - self._memo.pop(key, (None, 0))[1]       # (another thread's, meanwhile)
+            self._memo[key] = got, len(blob)
+            while len(self._memo) > MEMO_ANSWERS or self._memo_bytes > MEMO_BYTES:
+                self._memo_bytes -= self._memo.popitem(last=False)[1][1]
         return got
 
 
@@ -229,7 +260,8 @@ _site_lock = threading.Lock()
 
 def freeze(log):
     """Once in the server, before its workers start: opens the site BNE_O3I_DIR names and decides the build this run
-    reads (BNE_O3I_PIN, which the workers inherit), or "off" with one warning when it cannot be used."""
+    reads (BNE_O3I_PIN, which the workers inherit, with BNE_O3I_PLACE), or "off" with one warning when it cannot be
+    used."""
     global _site, _site_for
     folder = os.environ.get("BNE_O3I_DIR")
     if not folder:
@@ -238,9 +270,11 @@ def freeze(log):
         got = Site(folder)
     except (Refused, Unread) as e:
         os.environ["BNE_O3I_PIN"] = "off"
+        os.environ.pop("BNE_O3I_PLACE", None)
         log.warning("instruction files: off for this run, BeamNG.Earth's own buildings everywhere: %s", e)
         return
     os.environ["BNE_O3I_PIN"] = got.pin
+    os.environ["BNE_O3I_PLACE"] = " ".join(repr(float(v)) for v in (got.level.lat0, got.level.lon0, *got.box))
     with _site_lock:
         _site, _site_for = got, (folder, got.pin)
     log.info("instruction files: area %s, build %s, at most %d vertices a tile", *got.pin.rsplit(":", 1), VERTS)
@@ -255,6 +289,13 @@ def _frozen():
         return None
     folder, pin = os.environ.get("BNE_O3I_DIR"), os.environ.get("BNE_O3I_PIN")
     return (folder, pin) if folder and pin and pin != "off" else None
+
+
+@functools.lru_cache(maxsize=1)
+def _place(text):
+    """(level frame, level box) of a BNE_O3I_PLACE."""
+    lat0, lon0, *box = (float(v) for v in text.split())
+    return geotiles.WorldFrame(lat0, lon0), tuple(box)
 
 
 def site():
@@ -302,7 +343,7 @@ class Colours:
         self._lock = threading.Lock()
 
     def get(self):
-        """(tints, cells): name -> [r, g, b]. A texture that cannot be read is left out, and faults."""
+        """(tints, cells): name -> [r, g, b]. A texture that cannot be read is left out (needed)."""
         with self._lock:
             if self._got is None or (self._short and time.monotonic() - self._at >= RETRY_S):
                 self._got = self._cached()
@@ -312,15 +353,20 @@ class Colours:
                     self._at = time.monotonic()
                     if not self._short:
                         self._keep()
-            got, short = self._got, self._short
-        if short:
+            return self._got
+
+    def needed(self, names, tints):
+        """A fault where one of the materials used has a texture that is not in tints. (Another one's does not matter: a
+        site has many that no building shows, and every tile near it would be built again at each visit.)"""
+        if any(n not in tints and self.site.materials.get(n, (None,))[0] for n in names):
             revisit.fault()
-        return got
 
     def shown(self, name):
         """The colour (0..1) material `name` shows: its texture's mean times the files' own colour, which is linear."""
         colour = self.site.materials.get(name, (None, (1.0, 1.0, 1.0)))[1]
-        mean = self.get()[0].get(name, (1.0, 1.0, 1.0))
+        tints = self.get()[0]
+        self.needed((name,), tints)
+        mean = tints.get(name, (1.0, 1.0, 1.0))
         return tuple(min(max(_srgb(_linear(m) * c), 0.0), 1.0) for m, c in zip(mean, colour))
 
     def _path(self):
@@ -372,11 +418,16 @@ class Colours:
             return None
         try:
             from PIL import Image
-            with open(os.path.join(self.site.folder, *str(path).split("/")), "rb") as f:
+            path = os.path.join(self.site.folder, *str(path).split("/"))
+            if not os.path.isfile(path):        # (a named pipe: open() would wait for ever)
+                return None
+            with open(path, "rb") as f:
                 data = f.read(MAP_BYTES + 1)
             if len(data) > MAP_BYTES or hashlib.sha256(data).hexdigest()[:32] != m.group(1):
                 return None
-            with Image.open(io.BytesIO(data)) as im:
+            with Image.open(io.BytesIO(data), formats=MAP_FORMATS) as im:
+                if im.width * im.height > MAP_PIXELS:
+                    return None
                 return np.asarray(im.convert("RGB"))
         except Exception:       # (Pillow raises what its decoders raise)
             return None
@@ -433,23 +484,29 @@ def stats():
 
 # ------------------------------------------------------------------------------------------------------- the key
 
-def _near_site(s, frame):
-    return geodesy.haversine_m(float(frame.lat0), float(frame.lon0), s.level.lat0, s.level.lon0) <= FAR_M
+def _near_site(level, frame):
+    return geodesy.haversine_m(float(frame.lat0), float(frame.lon0), level.lat0, level.lon0) <= FAR_M
 
 
 def key_part(frame, box):
     """What the files give a tile of ENU box (x0, y0, x1, y1) in frame, for its key: the rules, the budget, the digests
     of what every building shares and those of the cells it may read; None where there are none (the key as without
-    them). No folder and no digest of the whole site: another place's change is not this tile's."""
-    s = site()
-    if s is None or not _near_site(s, frame):
+    them). No folder and no digest of the whole site: another place's change is not this tile's. Whether the tile is
+    near is known without the files (BNE_O3I_PLACE): a folder that is gone is a fault there only."""
+    if _frozen() is None:
+        return None
+    level, area = _place(os.environ["BNE_O3I_PLACE"])
+    if not _near_site(level, frame):
         return None
     x0, y0, x1, y1 = (float(v) for v in box)
     xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
-    xy = geotiles.world_xy_map(frame, s.level, np.array([(x, y) for x in (x0, xm, x1) for y in (y0, ym, y1)]))
+    xy = geotiles.world_xy_map(frame, level, np.array([(x, y) for x in (x0, xm, x1) for y in (y0, ym, y1)]))
     lo, hi = xy.min(0) - KEY_PAD_M, xy.max(0) + KEY_PAD_M
-    if lo[0] > s.box[2] + 2 * CELL_M or hi[0] < s.box[0] - 2 * CELL_M \
-            or lo[1] > s.box[3] + 2 * CELL_M or hi[1] < s.box[1] - 2 * CELL_M:
+    if lo[0] > area[2] + 2 * CELL_M or hi[0] < area[0] - 2 * CELL_M \
+            or lo[1] > area[3] + 2 * CELL_M or hi[1] < area[1] - 2 * CELL_M:
+        return None
+    s = site()
+    if s is None:
         return None
     try:
         cells = tuple(sorted((int(x), int(y), str(r)) for x, y, r in s.asked("near", (*lo, *hi))[0]["cells"]))
@@ -466,7 +523,8 @@ def key_part(frame, box):
 
 class Rec:
     """The files' building one map building of a tile is drawn from."""
-    __slots__ = ("match", "item", "box", "base_z", "top", "eave", "height", "rise", "floors", "flat", "wall", "roof")
+    __slots__ = ("match", "item", "box", "base_z", "top", "height", "rise", "floors", "flat", "down", "one_way", "wall",
+                 "wall_kind", "roof")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -490,14 +548,14 @@ class Match:
 
 
 def _samples(segs):
-    """(points (n, 2), weights) on segments (S, 4), one a LIMITS["step"] at most, each weighing the length it stands
-    for (a round wall's many short edges are not more than their length)."""
+    """(points (n, 2), weights, segments) on segments (S, 4), one a LIMITS["step"] at most, each weighing the length it
+    stands for (a round wall's many short edges are not more than their length)."""
     d = segs[:, 2:] - segs[:, :2]
     ln = np.sqrt(d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1])
     n = np.maximum(np.ceil(ln / LIMITS["step"]), 1.0).astype(np.int64)
     k = np.repeat(np.arange(len(segs)), n)
     t = (np.arange(len(k)) - np.repeat(np.cumsum(n) - n, n) + 0.5) / n[k]
-    return segs[k, :2] + d[k] * t[:, None], (ln / n)[k]
+    return segs[k, :2] + d[k] * t[:, None], (ln / n)[k], k
 
 
 def _dist(pts, segs):
@@ -509,32 +567,39 @@ def _dist(pts, segs):
 
 
 def _same_outline(ours, theirs):
-    """Do the two outlines (segments) run together: LIMITS' share of the length of either within "near" of the other?"""
+    """Do the two outlines (segments) run together: LIMITS' share of the length of either within "near" of the other,
+    all of it within "off"?"""
     if not len(theirs) or not np.isfinite(theirs).all():
         return False
     for a, b in ((ours, theirs), (theirs, ours)):
-        p, w = _samples(a)
-        if not w[_dist(p, b) <= LIMITS["near"]].sum() >= LIMITS["share"] * w.sum():
+        p, w, _k = _samples(a)
+        d = _dist(p, b)
+        if not (w[d <= LIMITS["near"]].sum() >= LIMITS["share"] * w.sum() and d.max() <= LIMITS["off"]):
             return False
     return True
 
 
-def _road_inside(rings, segs, roads):
-    """Does a road's centre line run more than LIMITS["road"] inside the outline (rings, their segments)?"""
+def _road_inside(rings, segs, roads, half):
+    """Does a road (its centre line's segments, the half width of each) reach more than LIMITS["road"] into the outline
+    (rings, their segments)?"""
     if roads is None or not len(roads):
         return False
     lo, hi = segs[:, :2].min(0), segs[:, :2].max(0)
-    near = (np.maximum(roads[:, 0], roads[:, 2]) >= lo[0]) & (np.minimum(roads[:, 0], roads[:, 2]) <= hi[0]) \
-        & (np.maximum(roads[:, 1], roads[:, 3]) >= lo[1]) & (np.minimum(roads[:, 1], roads[:, 3]) <= hi[1])
+    near = (np.maximum(roads[:, 0], roads[:, 2]) + half >= lo[0]) & (np.minimum(roads[:, 0], roads[:, 2]) - half <= hi[0]) \
+        & (np.maximum(roads[:, 1], roads[:, 3]) + half >= lo[1]) & (np.minimum(roads[:, 1], roads[:, 3]) - half <= hi[1])
     if not near.any():
         return False
-    p = _samples(roads[near])[0]
-    p = p[((p >= lo) & (p <= hi)).all(1)]
+    p, _w, k = _samples(roads[near])
+    half = half[near][k]
+    keep = ((p + half[:, None] >= lo) & (p - half[:, None] <= hi)).all(1)
+    p, half = p[keep], half[keep]
+    if not len(p):
+        return False
     inside = np.zeros(len(p), bool)
     for r in rings:
-        inside ^= np.asarray(contains_points(r, p), bool) if len(p) else inside
-    p = p[inside]
-    return bool(len(p)) and bool((_dist(p, segs) > LIMITS["road"]).any())
+        inside ^= np.asarray(contains_points(r, p), bool)
+    d = _dist(p, segs)
+    return bool((np.where(inside, d, -d) + half > LIMITS["road"]).any())
 
 
 def _record_counts(f):
@@ -559,14 +624,15 @@ def _listed(s, box):
     try:
         cell, row, foot, off = col("cell").reshape(-1, 2), col("row"), col("foot").reshape(-1, 4), col("foot_off")
         nums = {k: col(k) for k in ("z0", "base_z", "eave_z", "top_z", "closure", "area", "cover", "floors", "flat",
-                                    "n_full")}
+                                    "down", "one_way", "n_full")}
         for i in range(len(row)):
             m = KEY_RE.fullmatch(str(head["key"][i]))
             if m is None or head["source"][i] != SOURCE:
                 continue
             b = {k: float(v[i]) for k, v in nums.items()}
             b.update(item=(int(cell[i][0]), int(cell[i][1]), int(row[i])), foot=foot[int(off[i]):int(off[i + 1])],
-                     wall=str(head["wall_name"][i]), roof=str(head["roof_name"][i]), reason=str(head["reason"][i] or ""))
+                     wall=str(head["wall_name"][i]), wall_kind=str(head["wall_kind"][i]),
+                     roof=str(head["roof_name"][i]), reason=str(head["reason"][i] or ""))
             out.setdefault(m.group(1)[0] + m.group(2), []).append(b)
     except (KeyError, IndexError, TypeError, ValueError) as e:
         raise Refused(f"the native library's list of buildings is not complete ({type(e).__name__})") from None
@@ -580,11 +646,12 @@ def _touches(cell, x, y, r):
 def match_layer(f, frame, rows, *, x0, y0, elev, carriageways=None):
     """{row: Rec} of the rows of a buildings layer (mapgeom.Features) drawn from the files in the tile whose corner is
     (x0, y0) in frame. elev(lat, lon): BNE's ground, asked once for all of them; carriageways: (segments (S, 4) relative
-    to the corner, their half widths) of the roads a building may not stand on, or None. LIMITS' tests in their order;
+    to the corner, their half widths; 0: only the line counts) of the roads a building may not stand on, or None. LIMITS'
+    tests in their order;
     stats counts what each building got."""
     s = site()
     recs = f.attrs.get("src_record") if f is not None else None
-    if s is None or recs is None or not len(rows) or not _near_site(s, frame):
+    if s is None or recs is None or not len(rows) or not _near_site(s.level, frame):
         return {}
     import buildings
     import mapgeom
@@ -626,11 +693,12 @@ def match_layer(f, frame, rows, *, x0, y0, elev, carriageways=None):
         _count("refused", len(cands))
         return {}
     counts = _record_counts(f)
-    roads = None
+    roads = half = None
     if carriageways is not None and len(carriageways[0]):
         seg = np.asarray(carriageways[0], np.float64)[:, :4] + np.array([x0, y0, x0, y0], np.float64)
         roads = np.concatenate([geotiles.world_xy_map(frame, s.level, seg[:, :2]),
                                 geotiles.world_xy_map(frame, s.level, seg[:, 2:])], 1)
+        half = np.asarray(carriageways[1], np.float64)
     left, asks = [], []
     for i, osm, rings, centre, outer in cands:
         # (only the cells round its own centre: what else this tile asked for must not matter)
@@ -643,7 +711,7 @@ def match_layer(f, frame, rows, *, x0, y0, elev, carriageways=None):
         if not _same_outline(segs, b["foot"]):
             _count("outline")
             continue
-        if _road_inside(rings, segs, roads):
+        if _road_inside(rings, segs, roads, half):
             _count("road")
             continue
         if not (b["closure"] <= LIMITS["closure"] and b["area"] >= LIMITS["area"]
@@ -670,9 +738,10 @@ def match_layer(f, frame, rows, *, x0, y0, elev, carriageways=None):
     for i, b, segs, n_out, n_ring in left:
         mid, end = at + n_out, at + n_out + n_ring
         g = ground[at:end]
-        ours = theirs = None
+        ours = top = None
         if np.isfinite(g).all():
-            ours = float(np.median(s.level.geodetic_to_enu(la[at:mid], lo[at:mid], ground[at:mid])[2])) - b["z0"]
+            up = s.level.geodetic_to_enu(la[at:mid], lo[at:mid], ground[at:mid])[2]
+            ours, low = float(np.median(up)) - b["z0"], float(np.min(up))
             gmax = float(np.max(frame.geodetic_to_enu(la[mid:end], lo[mid:end], ground[mid:end])[2]))
             with _stats_lock:
                 if len(_seats) < 200000:
@@ -680,34 +749,30 @@ def match_layer(f, frame, rows, *, x0, y0, elev, carriageways=None):
         at = end
         fx, fy = (float(v) for v in (segs[:, :2].min(0) + segs[:, :2].max(0)) / 2)
         if ours is not None and np.isfinite((b["top_z"], b["eave_z"])).all():
-            theirs = geotiles.world_map(s.level, frame, np.array([(fx, fy, b["top_z"]), (fx, fy, b["eave_z"])]))[:, 2]
-        # (a roof under BNE's highest ground: not seated either)
-        if ours is None or not abs(ours) <= LIMITS["seat"] or (theirs is not None and theirs[0] - gmax < 1.0):
+            top = float(geotiles.world_map(s.level, frame, np.array([(fx, fy, b["top_z"])]))[0, 2])
+        # (a roof under BNE's highest ground, or walls that end over its lowest: not seated either)
+        if ours is None or not abs(ours) <= LIMITS["seat"] or b["base_z"] - low > LIMITS["skirt"] \
+                or (top is not None and top - gmax < 1.0):
             _count("seat")
             continue
-        if theirs is None or b["reason"] or not 0 < b["n_full"] <= LIMITS["verts"] \
+        if top is None or b["reason"] or not 0 < b["n_full"] <= LIMITS["verts"] \
                 or not b["base_z"] - LIMITS["down"] <= b["eave_z"] <= b["top_z"] <= b["base_z"] + LIMITS["up"]:
             _count("caps")
             continue
         foot = b["foot"]
-        rise = b["top_z"] - b["eave_z"]
-        out[i] = Rec(match=match, item=b["item"], base_z=b["base_z"], top=float(theirs[0]), eave=float(theirs[1]),
+        # (flat on several levels: its top is no roof's rise)
+        rise = b["top_z"] - b["eave_z"] if not b["flat"] else 0.0
+        flat = not rise > FLAT_RISE_M
+        out[i] = Rec(match=match, item=b["item"], base_z=b["base_z"], top=top,
                      box=(float(min(foot[:, 0].min(), foot[:, 2].min())), float(min(foot[:, 1].min(), foot[:, 3].min())),
                           float(max(foot[:, 0].max(), foot[:, 2].max())), float(max(foot[:, 1].max(), foot[:, 3].max()))),
-                     height=float(theirs[0]) - gmax, rise=rise if rise > FLAT_RISE_M and not b["flat"] else 0.0,
-                     floors=int(b["floors"]), flat=not (rise > FLAT_RISE_M and not b["flat"]),
-                     wall=b["wall"], roof=b["roof"])
+                     height=top - gmax, rise=0.0 if flat else rise, floors=int(b["floors"]), flat=flat, down=b["down"],
+                     one_way=bool(b["one_way"]), wall=b["wall"], wall_kind=b["wall_kind"], roof=b["roof"])
         _count("taken")
     return out
 
 
 # ------------------------------------------------------------------------------------------- BNE's own mesh of it
-
-def _wall_kind(name):
-    """The kind of BNE wall a material name of the files stands for (native/o3i's rule for the near mesh)."""
-    name = name.lower()
-    return next((kind for kind, words in WALLS if any(w in name for w in words)), "stucco")
-
 
 def _hex(rgb):
     return "#" + "".join(f"{min(max(round(255 * v), 0), 255):02x}" for v in rgb)
@@ -715,12 +780,15 @@ def _hex(rgb):
 
 def attrs(at, rec):
     """The attributes buildings.plan makes BNE's own mesh of a building from: the map's (at), with the files' height,
-    storeys, roof and colours, and _o3i=rec. A new dict."""
+    storeys, roof (the form too where the map has none) and colours, and _o3i=rec. A new dict."""
     s = site()
     out = dict(at, _o3i=rec, height=rec.height, min_height=None, height_src=None, roof_rise=None, roof_material=None,
                num_floors=float(rec.floors) if rec.floors > 0 else at.get("num_floors"),
                roof_shape="flat" if rec.flat else at.get("roof_shape"), roof_height=None if rec.flat else rec.rise,
-               facade_material=_wall_kind(rec.wall))
+               facade_material=rec.wall_kind)
+    if not rec.flat and math.isfinite(rec.down):        # (so its ridge runs, or its one slope falls, as the near one's)
+        out.update(roof_direction=rec.down, roof_orientation=None,
+                   roof_shape=at.get("roof_shape") or ("skillion" if rec.one_way else "gabled"))
     if s is not None:
         out.update(facade_color=_hex(s.colours.shown(rec.wall)), roof_color=_hex(s.colours.shown(rec.roof)))
     if str(at.get("class") or "").lower() in OWN_FORMS:
@@ -733,8 +801,8 @@ def finish(spec, rec):
     top exactly at theirs (a mapped roof's pitch is kept in bounds: its walls take the difference)."""
     import buildings
     spec.o3i = rec
-    spec.tank = spec.holes = spec.sign = spec.door = None
-    spec.stoop = spec.porch = spec.steeple = spec.deck = False
+    spec.tank = spec.sign = spec.door = None
+    spec.stoop = spec.porch = spec.steeple = False
     s = site()
     if s is not None and not spec.fr_house:
         def paint(mat, name):
@@ -792,6 +860,7 @@ def _load_meshes(match, s, todo):
         part = items[k:k + MESH_ITEMS]
         head, a = s.call("mesh", {"items": [list(v) for v in part], "verts": VERTS * len(part) // len(items),
                                   "tints": tints, "cells": cells})
+        s.colours.needed(head.get("painted", ()), tints)
         if head.get("unknown"):
             _count("material_unknown", len(head["unknown"]))        # (drawn as plain stucco in their colour)
         try:

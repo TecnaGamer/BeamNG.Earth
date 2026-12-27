@@ -5,6 +5,7 @@ where it is built, over the library itself with the invented site in tests/data/
 import copy
 import glob
 import hashlib
+import io
 import json
 import logging
 import math
@@ -22,6 +23,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, ".."), HERE]
+import blockworker  # noqa: E402
 import buildings as bld  # noqa: E402
 import geotiles  # noqa: E402
 import landmarks  # noqa: E402
@@ -76,17 +78,36 @@ def loops(foot):
 
 
 def layer(s, rings, recs, **attrs):
-    """A buildings layer of rings (level metres) with OpenStreetMap records."""
+    """A buildings layer of rings (level metres; a list: with its courtyards) with OpenStreetMap records."""
     geoms = []
-    for r in rings:
-        la, lo, _ = s.level.enu_to_geodetic(r[:, 0], r[:, 1], 0.0)
-        geoms.append((mapgeom.POLYGON, [[np.stack([lo, la], 1)]]))
+    for parts in rings:
+        part = []
+        for r in parts if isinstance(parts, list) else [parts]:
+            la, lo, _ = s.level.enu_to_geodetic(r[:, 0], r[:, 1], 0.0)
+            part.append(np.stack([lo, la], 1))
+        geoms.append((mapgeom.POLYGON, [part]))
     f = mapgeom.build("buildings", [f"b{i:03d}" for i in range(len(rings))], geoms)
     n = len(rings)
     f.attrs = {"class": np.array([""] * n), "height": np.full(n, 7.0), "num_floors": np.full(n, 2.0),
                "min_height": np.full(n, np.nan), "roof_shape": np.array([""] * n), "roof_height": np.full(n, np.nan),
                "src_record": np.array(recs), **attrs}
     return f
+
+
+def tops(P, T, at):
+    """The highest point of a mesh over each of the points (nan: none)."""
+    out = np.full(len(at), np.nan)
+    a, u, v = P[T[:, 0]], P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]
+    det = u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+    ok = np.abs(det) > 1e-6
+    a, u, v, det = a[ok], u[ok], v[ok], det[ok]
+    for i, p in enumerate(at):
+        w = p - a[:, :2]
+        s, t = (w[:, 0] * v[:, 1] - w[:, 1] * v[:, 0]) / det, (u[:, 0] * w[:, 1] - u[:, 1] * w[:, 0]) / det
+        hit = (s >= -1e-6) & (t >= -1e-6) & (s + t <= 1 + 1e-6)
+        if hit.any():
+            out[i] = (a[hit, 2] + s[hit] * u[hit, 2] + t[hit] * v[hit, 2]).max()
+    return out
 
 
 def record(key):
@@ -251,17 +272,32 @@ class Cases:
             for at in (3, -1):          # (under a side, at a corner)
                 self.refused("seat", k, elev=lambda la, lo, at=at: np.where(np.arange(len(la)) == at % len(la), np.nan,
                                                                             self.all[k]["z0"]))
+
+            def corner(la, lo, off):    # (the ground lower at one corner alone: a quay's edge)
+                e, n, _ = self.s.level.geodetic_to_enu(la, lo, 0.0)
+                return self.all[k]["z0"] - off * (np.abs(e - ring[0, 0]) + np.abs(n - ring[0, 1]) < 2.5)
+            self.assertEqual(list(self.match(k, elev=lambda la, lo: corner(la, lo, 2.0))), [0])
+            self.refused("seat", k, elev=lambda la, lo: corner(la, lo, 6.0))
         with self.subTest("road"):
             frame, box = self.tile(k)
-            c, d = ring.mean(0), (ring[1] - ring[0]) / math.dist(ring[1], ring[0])
 
-            def road(p):
-                p = geotiles.world_xy_map(self.s.level, frame, np.array([p - 90 * d, p + 90 * d])) - (box[0], box[1])
-                return np.array([[*p[0], *p[1]]]), np.array([3.0])
-            self.refused("road", k, roads=road(c))
-            n = np.array([-d[1], d[0]])         # (into the building: the ring runs counter-clockwise)
-            self.assertEqual(list(self.match(k, roads=road(ring[0] + 0.8 * n))), [0], "0.8 m inside its edge")
-            self.assertEqual(list(self.match(k, roads=road(ring[0] - 2.0 * n))), [0], "along it")
+            def road(at, half, wall=0, back=90.0):      # (its centre line `at` m inside that wall)
+                p, q = ring[wall:wall + 2]
+                d = (q - p) / math.dist(p, q)           # (into the building: the ring runs counter-clockwise)
+                p = p + at * np.array([-d[1], d[0]])
+                p = geotiles.world_xy_map(self.s.level, frame, np.array([p - back * d, p + (back or 2) * d])) - box[:2]
+                return np.array([[*p[0], *p[1]]]), np.array([half])
+            for half in (0.0, 3.6):
+                self.refused("road", k, roads=road(3.0, half))
+            self.assertEqual(list(self.match(k, roads=road(0.8, 0.0))), [0], "a line 0.8 m inside its edge")
+            self.refused("road", k, roads=road(1.2, 0.0))
+            self.refused("road", k, roads=road(-1.0, 3.6))
+            self.refused("road", k, roads=road(-2.4, 3.6))
+            for wall in range(4 if len(ring) == 5 else 0):      # (2 m of road beside each corner of a plain one)
+                self.refused("road", k, roads=road(-2.4, 3.6, wall, 0))
+                self.assertEqual(list(self.match(k, roads=road(-2.8, 3.6, wall, 0))), [0], f"wall {wall}")
+            for at in (-2.8, -3.6, -9.0):
+                self.assertEqual(list(self.match(k, roads=road(at, 3.6))), [0], f"{-at} m beside it")
             self.assertEqual(list(self.match(k, roads=(np.zeros((0, 4)), np.zeros(0)))), [0])
 
     def test_landmark_first(self):
@@ -352,12 +388,35 @@ class Cases:
                     spec.tank = True
                     o3i.finish(spec, rec)
                     self.assertIs(spec.o3i, rec)
-                    for name in ("tank", "holes", "sign", "stoop", "porch", "steeple", "door"):
+                    for name in ("tank", "sign", "stoop", "porch", "steeple", "door"):
                         self.assertFalse(getattr(spec, name), name)
                     gmax = rec.top - rec.height
                     P = bld.build([(spec, gmax - 0.5, gmax)], lite=True)[0]
                     self.assertAlmostEqual(float(np.asarray(P)[:, 2].max()), rec.top, delta=0.002)
-                    self.assertEqual(spec.roof == "flat", flat or shape == "" and spec.roof == "flat")
+                    self.assertEqual(spec.roof == "flat", flat)
+
+    def roofs(self, k, shape):
+        """[(frame of a mesh, its corner, that mesh's top at points of building k)] near, near (coarse) and in a tile and
+        a pack beside it; the points."""
+        ring, out = loops(self.all[k]["foot"])[0], []
+        c = ring[:-1].mean(0)
+        pts = np.concatenate([c + (ring[:-1] - c) * t for t in (0.15, 0.4, 0.6, 0.8)]
+                             + [c + ((ring[:-1] + ring[1:]) / 2 - c) * t for t in (0.3, 0.7)])
+        la, lo, _ = self.s.level.enu_to_geodetic(np.array([c[0]]), np.array([c[1]]), 0.0)
+        for z, step in ((geotiles.Z, 0), (geotiles.Z, 1), (geotiles.SKY_Z, 0)):
+            x, y = geotiles.tile_of(float(la[0]), float(lo[0]), z)
+            t = geotiles.geobox(x + step, y, z)
+            f = self.map_of([k])
+            rec = o3i.match_layer(f, t.frame, [0], x0=t.box[0], y0=t.box[1], elev=self.ground(k))[0]
+            r = bld.clean_ring(np.stack(mapgeom.enu_xy(f, t.frame, f.parts(0)[0][0]), 1) - (t.box[0], t.box[1]))
+            spec = bld.plan(r, o3i.attrs({"class": "", "seed_id": k, "roof_shape": shape}, rec))
+            o3i.finish(spec, rec)
+            gmax = rec.top - rec.height
+            at = geotiles.world_xy_map(self.s.level, t.frame, pts) - (t.box[0], t.box[1])
+            for lite in (False, True):
+                P, _uv, T = bld.build([(spec, gmax, gmax)], lite=lite)[:3]
+                out.append(tops(np.asarray(P, np.float64), np.asarray(T).reshape(-1, 3), at))
+        return out, pts
 
     # ---- the key
 
@@ -426,8 +485,8 @@ def digest_of(case, seed):
     k = keys[-1]
     frame, box = case.tile(k)
     asked = []
-    call = o3i.Site.call
-    with mock.patch.object(o3i.Site, "call", lambda s, op, req: asked.append([op, req]) or call(s, op, req)):
+    raw = o3i.Site.raw
+    with mock.patch.object(o3i.Site, "raw", lambda s, op, req: asked.append([op, req]) or raw(s, op, req)):
         got = o3i.match_layer(f, frame, order, x0=box[0], y0=box[1], elev=case.ground(k))
         specs = {}
         for i in got:
@@ -480,13 +539,15 @@ class FakeTest(Cases, unittest.TestCase):
                 self.assertEqual(o3i.site().pin, self.s.pin)
             o3i.freeze(LOG)
             self.assertNotEqual(os.environ["BNE_O3I_PIN"], self.s.pin, "(an inherited pin is not trusted)")
-        for what, folder, lib in (("no site", self.tmp, o3i_fake.Library()), ("ABI", self.folder, o3i_fake.Library(abi=2))):
+        for what, folder, lib in (("no site", self.tmp, o3i_fake.Library()), ("ABI", self.folder, o3i_fake.Library(abi=o3i.ABI + 1))):
             with self.subTest(what), o3i_fake.installed(folder, lib, freeze=False):
+                os.environ["BNE_O3I_PLACE"] = "1 2 3 4 5 6"
                 with self.assertLogs(LOG, "WARNING") as got:
                     o3i.freeze(LOG)
                 self.assertEqual(len(got.output), 1)
                 self.assertNotIn(folder, got.output[0])
                 self.assertEqual(os.environ["BNE_O3I_PIN"], "off")
+                self.assertNotIn("BNE_O3I_PLACE", os.environ)
                 faults = revisit.faults()
                 self.assertIsNone(o3i.site())
                 self.assertEqual(revisit.faults(), faults, "off is an answer: kept")
@@ -506,15 +567,23 @@ class FakeTest(Cases, unittest.TestCase):
             self.assertIsNotNone(o3i.key_part(*tile))
 
     def test_site_gone_while_running(self):
-        """A worker that cannot open the frozen build builds BNE's, not to be kept, and tries again later."""
+        """A worker that cannot open the frozen build builds BNE's, not to be kept, and tries again later; far from the
+        site a tile's key and its building are as without the files."""
         frame, box = self.tile("w900000001")
+        far = geotiles.GeoBox(*geotiles.tile_of(self.s.level.lat0 + 0.05, self.s.level.lon0))
+        paris = geotiles.GeoBox(*geotiles.tile_of(48.86, 2.35))
         for f in glob.glob(os.path.join(self.folder, "testarea", "*")):
             os.rename(f, f + ".away")
         faults = revisit.faults()
         with mock.patch.object(o3i, "_site", None), mock.patch.object(o3i, "_site_for", None), \
                 self.assertLogs(LOG, "WARNING"):
+            for t in (far, paris):
+                self.assertIsNone(o3i.key_part(t.frame, t.box))
+                self.assertIsNone(blockworker._nyc_key(t.frame, t.box))
+            self.assertEqual(revisit.faults(), faults)
             self.assertIsNone(o3i.key_part(frame, box))
             self.assertGreater(revisit.faults(), faults)
+            self.assertEqual(blockworker._nyc_key(frame, box), (None, ("o3i", "unread", self.s.pin)))
             for f in glob.glob(os.path.join(self.folder, "testarea", "*.away")):
                 os.rename(f, f[:-5])
             self.assertIsNone(o3i.key_part(frame, box), "not asked at every tile")
@@ -567,12 +636,96 @@ class FakeTest(Cases, unittest.TestCase):
         self.assertEqual(list(self.match("w1")), [0])
         self.refused("caps", "w2")
 
+    def test_a_wing_only_one_side_knows(self):
+        """A large outline may differ in 5 % of its length, but not by a wing: near it would stand in the street, or be
+        missing, and from afar and for the car the other way round."""
+        x, y, w, d = 30.0, 40.0, 120.0, 38.0
+        plain = np.array(o3i_fake.box_foot(x, y, w, d))[[0, 1, 2, 3, 0], :2]
+        a, b = x + w / 2, y
+        wing = np.array([*plain[:2], (a, b), (a + 6.5, b), (a + 6.5, b + 4.0), (a, b + 4.0), *plain[2:]])
+        for foot, ring, why in ((plain, plain, None), (wing, wing, None), (wing, plain, "outline"), (plain, wing, "outline")):
+            self.rebuild([o3i_fake.building("way/1", x, y, w, d, foot=np.concatenate([foot[:-1], foot[1:]], 1).tolist())])
+            f = layer(self.s, [ring], [self.rec_of("w1")])
+            if why:
+                self.refused(why, "w1", f)
+            else:
+                self.assertEqual(list(self.match("w1", f)), [0])
+
+    def test_far_roof_runs_as_the_files(self):
+        """BNE's own mesh has its ridge, or its high side, where the files' roof has it, the same in every tile and pack:
+        a gable across its long side, one along it, a lean-to to each side; whatever the map knows of its shape."""
+        turn, w, d = 0.3, 8.0, 12.0
+        for down, one_way in ((0.0, 0), (90.0, 0), (0.0, 1), (90.0, 1), (180.0, 1), (270.0, 1)):
+            bearing = (down - math.degrees(turn)) % 360.0
+            self.rebuild([o3i_fake.building("way/1", 30.0, 40.0, w, d, turn=turn, flat=0, eave_z=20.0, top_z=23.0,
+                                            down=bearing, one_way=one_way)])
+            half = (d if down in (0.0, 180.0) else w) / 2
+            for shape in ("", "skillion" if one_way else "gabled"):
+                with self.subTest(down=down, one_way=one_way, shape=shape):
+                    got, pts = self.roofs("w1", shape)
+                    along = (pts - (30.0, 40.0)) @ (math.sin(math.radians(bearing)), math.cos(math.radians(bearing)))
+                    want = 23.0 - 3.0 * ((along + half) / (2 * half) if one_way else np.abs(along) / half)
+                    for g in got[1::2]:
+                        np.testing.assert_allclose(g, want, atol=0.2)
+
+    def test_flat_on_several_levels(self):
+        """Two decks at two heights are no gable from afar."""
+        self.rebuild([o3i_fake.building("way/1", 30.0, 40.0, 8.0, 12.0, eave_z=15.0, top_z=21.0)])
+        rec = self.match("w1")[0]
+        self.assertEqual((rec.flat, rec.rise), (True, 0.0))
+        got, _pts = self.roofs("w1", "")
+        np.testing.assert_allclose(got[1::2], rec.top, atol=0.02)
+
+    def test_courtyard(self):
+        """A yard of a building of the files is open from afar and for the car too, with walls round it."""
+        outer, inner = (np.array(o3i_fake.box_foot(30.0, 40.0, *v))[[0, 1, 2, 3, 0], :2] for v in ((40.0, 32.0), (24.0, 16.0)))
+        foot = np.concatenate([np.concatenate([r[:-1], r[1:]], 1) for r in (outer, inner[::-1])])
+        self.rebuild([o3i_fake.building("way/1", 30.0, 40.0, foot=foot.tolist(), area=896.0)])
+        for cls in ("", "parking"):
+            f = layer(self.s, [[outer, inner[::-1]]], ["w1@1"], **{"class": np.array([cls])})
+            g = geotiles.GeoBox(*geotiles.tile_of(*(float(v[0]) for v in self.s.level.enu_to_geodetic(
+                np.array([30.0]), np.array([40.0]), 0.0)[:2])))
+            items = bld.tile_buildings(g.frame, *g.box, [f], lambda la, lo: np.full(np.shape(la), 12.0), own=g)
+            self.assertEqual([i[0].o3i is None for i in items], [False])
+            at = lambda p: geotiles.world_xy_map(self.s.level, g.frame, np.array(p)) - (g.box[0], g.box[1])     # noqa: E731
+            yard, wings = at([(30.0, 40.0), (20.0, 34.0), (40.0, 46.0)]), at([(12.0, 40.0), (48.0, 40.0), (30.0, 28.0)])
+            corners = at(inner[:-1])
+            for what, m in (("far", bld.build(items, lite=True)), ("collision", bld.collision_mesh(items))):
+                with self.subTest(what, cls=cls):
+                    P, T = np.asarray(m[0], np.float64), np.asarray(m[2]).reshape(-1, 3)
+                    self.assertTrue(np.isnan(tops(P, T, yard)).all(), "open")
+                    np.testing.assert_allclose(tops(P, T, wings), items[0][0].o3i.top, atol=0.05)
+                    for c in corners:
+                        self.assertGreater(int((np.abs(P[:, :2] - c).max(1) < 0.05).sum()), 1, "its walls")
+
+    def test_memo_is_bounded(self):
+        """The answers a Site keeps: some number, and some bytes, of them; one asked again is not asked twice."""
+        box = lambda k: (0.0, 0.0, 1.0 + k, 1.0)        # noqa: E731
+        size = len(self.s.raw("list", {"box": box(0)}))
+        with mock.patch.object(o3i, "MEMO_BYTES", 5 * size + size // 2):
+            for k in range(9):
+                self.s.asked("list", box(k))
+            self.assertEqual(len(self.s._memo), 5)
+            self.lib.calls.clear()
+            for k in (4, 8, 4):
+                self.s.asked("list", box(k))
+            self.assertEqual(self.lib.calls, [])
+            self.s.asked("list", box(0))
+            self.assertEqual(len(self.lib.calls), 1)
+            self.assertEqual(self.s._memo_bytes, sum(n for _got, n in self.s._memo.values()))
+            with mock.patch.object(o3i, "MEMO_BYTES", 1):
+                self.s.asked("list", box(20))
+            self.assertEqual((len(self.s._memo), self.s._memo_bytes), (0, 0))
+        for k in range(o3i.MEMO_ANSWERS + 9):
+            self.s.asked("near", box(k))
+        self.assertEqual(len(self.s._memo), o3i.MEMO_ANSWERS)
+
     def test_order_of_reasons(self):
         """The first rule that fails is the one counted."""
         self.rebuild([o3i_fake.building("way/1", 30.0, 40.0, cover=0.5, n_full=999999)])
         frame, box = self.tile("w1")
         p = geotiles.world_xy_map(self.s.level, frame, np.array([[-50.0, 40.0], [90.0, 40.0]])) - (box[0], box[1])
-        road = np.array([[*p[0], *p[1]]]), np.array([3.0])
+        road = np.array([[*p[0], *p[1]]]), np.array([0.0])
         self.refused("outline", "w1", self.map_of(["w1"], shift=(2.0, 0.0)), roads=road, off=1.5)
         self.refused("road", "w1", roads=road, off=1.5)
         self.refused("roof", "w1", off=1.5)
@@ -657,7 +810,8 @@ class FakeTest(Cases, unittest.TestCase):
         self.assertEqual((m.n, revisit.faults(), o3i.stats()["caps_mesh"]), (0, faults, 1))
 
     def test_texture_gone(self):
-        """A texture that is not there or not its digest: the files' plain colour, a fault, nothing kept."""
+        """A texture that is not there or not its digest: the files' plain colour, a fault where it is used, near and far;
+        nothing kept."""
         path = os.path.join(self.folder, self.s.materials["o3e_v_lib_wall_brick_a"][0])
         want = self.s.colours.get()
         shutil.rmtree(self.cache)
@@ -668,11 +822,72 @@ class FakeTest(Cases, unittest.TestCase):
         c = o3i.Colours(self.s)
         got = c.get()
         self.assertEqual(set(want[0]) - set(got[0]), {"o3e_v_lib_wall_brick_a"})
-        self.assertGreater(revisit.faults(), faults)
+        self.assertEqual(revisit.faults(), faults)
         self.assertFalse(os.path.exists(self.cache))
         self.assertEqual(o3i.stats()["texture_unread"], 1)
         # (linear 0.9 / 0.8 as shown)
         np.testing.assert_allclose(c.shown("o3e_v_lib_wall_brick_a"), (0.9547, 0.9063, 0.9063), atol=1e-3)
+        self.assertGreater(revisit.faults(), faults, "seen from afar")
+        c.shown("o3e_v_lib_roof_slate")
+        rec = self.match("w900000001")[0]
+        spec = bld.plan(bld.clean_ring(loops(self.all["w900000001"]["foot"])[0]), o3i.attrs({}, rec))
+        o3i.finish(spec, rec)
+        self.s.colours, faults = c, revisit.faults()
+        self.assertIsNone(o3i.draw(bld.Mesh(), spec))
+        self.assertGreater(revisit.faults(), faults, "seen near")
+
+    def test_an_unused_texture_gone(self):
+        """A texture no building of the tile shows: no fault, so the tile is kept."""
+        self.s.colours = o3i.Colours(self.s)
+        shutil.rmtree(self.cache, True)
+        os.remove(os.path.join(self.folder, self.s.materials["o3e_v_lib_wall_painted_brick_b"][0]))
+        faults = revisit.faults()
+        self.drawn("w900000001")
+        self.assertEqual(revisit.faults(), faults)
+        self.assertEqual(o3i.stats()["texture_unread"], 1)
+        self.drawn("w900000002")
+        self.assertGreater(revisit.faults(), faults)
+
+    def test_no_picture_of_any_kind(self):
+        """Only the three formats the files use, of a size a texture can have, from a proper file: no program is started,
+        no gigabytes unpacked, no named pipe waited for."""
+        from PIL import Image
+        c = o3i.Colours(self.s)
+
+        def texture(data):
+            path = f"materials/{hashlib.sha256(data).hexdigest()[:32]}.webp"
+            with open(os.path.join(self.folder, path), "wb") as f:
+                f.write(data)
+            return path
+
+        def packed(size, kind):
+            out = io.BytesIO()
+            Image.new("RGB", size, (9, 8, 7)).save(out, kind)
+            return out.getvalue()
+        for kind in ("PNG", "WEBP", "JPEG"):
+            self.assertEqual(c._image(texture(packed((64, 32), kind))).shape, (32, 64, 3))
+        marker = os.path.join(self.tmp, "started")
+        gs = os.path.join(self.tmp, "gs")
+        with open(gs, "w") as f:
+            f.write(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+        os.chmod(gs, 0o755)
+        eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\n%%EndComments\nshowpage\n"
+        from PIL import EpsImagePlugin
+        with mock.patch.dict(os.environ, {"PATH": self.tmp + os.pathsep + os.environ["PATH"]}), \
+                mock.patch.object(EpsImagePlugin, "gs_binary", None):
+            self.assertIsNone(c._image(texture(eps)))
+        self.assertFalse(os.path.exists(marker))
+        with mock.patch.object(Image.Image, "convert") as unpack:
+            self.assertIsNone(c._image(texture(packed((4097, 4096), "PNG"))))
+        unpack.assert_not_called()
+        if hasattr(os, "mkfifo"):
+            path = os.path.join(self.folder, "materials", "0" * 32 + ".webp")
+            os.mkfifo(path)
+            code = ("import sys, types; sys.path.insert(0, sys.argv[1]); import o3i; "
+                    "print(o3i.Colours(types.SimpleNamespace(folder=sys.argv[2]))._image('materials/' + '0' * 32 + '.webp'))")
+            r = subprocess.run([sys.executable, "-c", code, os.path.join(HERE, ".."), self.folder], capture_output=True,
+                               text=True, timeout=60)
+            self.assertEqual(r.stdout.strip(), "None", r.stderr[-2000:])
 
     def test_one_object_changed(self):
         """Another build: only the keys of the tiles near a changed cell change; the folder's place never matters."""
@@ -750,6 +965,33 @@ class NativeTest(Cases, unittest.TestCase):
 
     def make_folder(self):
         return native_site()
+
+    def test_roof_from_afar(self):
+        """The invented site's gable, with no shape on the map, is that gable from afar; its house of two flat roofs, one
+        over the other, is no gable."""
+        if os.environ.get("BNE_O3I_TEST_SITE"):
+            self.skipTest("another site")
+        got, _pts = self.roofs("w900000011", "")
+        self.assertGreater(np.ptp(got[0]), 2.0)
+        for g in got:
+            np.testing.assert_allclose(g, got[0], atol=0.2)
+        self.assertGreater(self.all["w900000014"]["top_z"], self.all["w900000014"]["eave_z"] + 5.0)
+        got, _pts = self.roofs("w900000014", "")
+        self.assertLess(max(np.nanmax(g) - np.nanmin(g) for g in got[1::2]), 0.01)
+
+
+class SettingTest(unittest.TestCase):
+    def test_vertex_budget(self):
+        """BNE_O3I_VERTS that is no number is the default, with one warning: a typing error does not stop the server."""
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import o3i; print(o3i.VERTS)"
+        for text, want, said in ((None, 560000, 0), (" 30000 ", 30000, 0), ("0", 0, 0), ("", 560000, 1), ("abc", 560000, 1),
+                                 ("1e6", 560000, 1), ("-5", 560000, 1)):
+            env = {k: v for k, v in os.environ.items() if k != "BNE_O3I_VERTS"}
+            env.update({} if text is None else {"BNE_O3I_VERTS": text})
+            r = subprocess.run([sys.executable, "-c", code, os.path.join(HERE, "..")], env=env, capture_output=True, text=True,
+                               timeout=60)
+            with self.subTest(text):
+                self.assertEqual((r.stdout.strip(), r.stderr.count("BNE_O3I_VERTS")), (str(want), said), r.stderr[-2000:])
 
 
 class ShapesTest(unittest.TestCase):

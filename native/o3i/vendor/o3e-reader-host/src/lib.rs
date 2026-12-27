@@ -110,8 +110,12 @@ pub fn hex(bytes: &[u8; 32]) -> String {
 pub(crate) fn stored(site: &Path, sha: &str, bytes: usize, raw: usize) -> Result<Vec<u8>> {
     let path = format!("objects/{}/{sha}.o3i.br", &sha[..2]);
     let data = read(site, &path, o3e_reader::container::MAX_OBJECT)?;
-    if data.len() != bytes || hex(&sha256(&data)) != sha {
+    if hex(&sha256(&data)) != sha {
         return Err(Integrity("stored"));
+    }
+    // The right bytes with another length in the index: no later try helps.
+    if data.len() != bytes {
+        return Err(Integrity("stored-size"));
     }
     decompress(&data, raw)
 }

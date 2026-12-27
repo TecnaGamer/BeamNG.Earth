@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Raise with every change of this interface (server/o3i.py ABI).
-const ABI: u32 = 1;
+const ABI: u32 = 2;
 
 enum Fail {
     Refused(String),

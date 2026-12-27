@@ -19,7 +19,8 @@ pub const CELL_M: f64 = 128.;
 /// Beyond this a level frame needs the slope of the geoid.
 pub const MAX_EXTENT_M: f64 = 2000.;
 const MAX_STORED: usize = 8 << 20;
-const MAX_RAW: usize = 32 << 20;
+// Real cells hold a few hundred kilobytes. Decoding takes some thirty times as much.
+const MAX_RAW: usize = 4 << 20;
 const MAX_MATERIALS: usize = 1 << 20;
 
 pub struct Cell {

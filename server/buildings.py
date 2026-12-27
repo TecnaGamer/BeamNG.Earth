@@ -3056,6 +3056,9 @@ def _roof(m, spec, ring, z_eave, mat_idx, lite=False):
     hi = 0.0
     if spec.roof == "skillion":         # (the map's slope direction, or a coin)
         hi = getattr(spec, "hi", None) or (1.0 if spec.seed < 0.5 else -1.0)
+        if spec.o3i is not None and spec.slope_dir is not None:
+            # (from this ring's own box: rounding can turn a rectangle's axis round between plan() and here)
+            hi = ridge_frame(ring, spec.roof, None, spec.slope_dir)[1]
     rh = getattr(spec, "roof_h", None)
     _bld.bld_roof(m, str(spec.roof), float(c[0]), float(c[1]), float(u[0]), float(u[1]), float(hl), float(hw),
                   bool(getattr(spec, "across", False)), float(z_eave), float(roof_pitch(spec)),
@@ -4732,7 +4735,7 @@ def carriageway_segments(frame, road_layers, x0, y0, size=256.0, margin=60.0, ur
 def _clearable(spec):
     """A building the road clearance may cut or leave out: on the ground, not a canopy driven under, a bridge's frame,
     a ship, a toll booth, a landmark's model, a parking deck, a tunnel's portal building or one the instruction files
-    draw (none is taken from them where a road runs through it: o3i.match_layer)."""
+    draw (none is taken from them where a road's lanes reach into it: o3i.match_layer)."""
     return ((spec.min_h or 0.0) <= 0.5 and spec.cls not in ROAD_CLEAR_SKIP_CLS and not spec.deck and not spec.portal
             and not spec.ship and spec.o3i is None)
 
@@ -5486,6 +5489,19 @@ def ml_box_centres(f, frame):
 O3I_ROADS_MARGIN_M = 300.0      # m round a tile its file_roads reach: a long building's two tiles see the same roads
 
 
+def _courtyards(f, frame, inner, x0, y0):
+    """A footprint's inner rings (lon / lat, of layer f) as Spec.holes, relative to (x0, y0): its courtyards."""
+    out = []
+    for ring in inner:
+        if len(ring) < 4:
+            continue
+        he, hn = mapgeom.enu_xy(f, frame, np.asarray(ring, np.float64))
+        hr = clean_ring(np.stack([he - x0, hn - y0], 1))
+        if hr is not None and abs(_area2(hr)) / 2 >= COURTYARD_MIN_M2:
+            out.append(hr if _area2(hr) < 0 else hr[::-1])      # (clockwise: walls face the yard)
+    return out
+
+
 def _instruction_files(frame, box):
     """server/o3i.py where the open3dEarth instruction files (BNE_O3I_DIR) have buildings near ENU box (x0, y0, x1, y1)
     of frame, else None: the setting unset (nothing of it is loaded), the files refused, or the tile far from them.
@@ -5499,7 +5515,8 @@ def _instruction_files(frame, box):
 def file_roads(frame, road_layers, x0, y0, size, urban_fn=None, widths=None, left_hand=False):
     """tile_buildings' file_roads: the ways a building of ours is cut or lifted for, as carriageway_segments' (seg,
     half) or None: the ground carriageways (the clearance on or off), the roads inside footprints (_road_passages),
-    the bridges and the tunnels, O3I_ROADS_MARGIN_M round the tile, the same lines for a near and a far tile."""
+    the bridges and the tunnels, O3I_ROADS_MARGIN_M round the tile, the same lines for a near and a far tile. half 0 for
+    all but the carriageways: those ways change a building only where their line runs through it."""
     m = O3I_ROADS_MARGIN_M
     got = carriageway_segments(frame, road_layers, x0, y0, size, m, urban_fn, widths, left_hand, force=True)
     segs, halves = [[a] for a in got] if got is not None else ([], [])
@@ -5508,7 +5525,7 @@ def file_roads(frame, road_layers, x0, y0, size, urban_fn=None, widths=None, lef
         for ln in lines:
             ln = np.asarray(ln, np.float64)[:, :2]
             segs.append(np.concatenate([ln[:-1], ln[1:]], 1))
-            halves.append(np.full(len(ln) - 1, ROAD_PASSAGE_W / 2))
+            halves.append(np.zeros(len(ln) - 1))
     if not segs:
         return None
     return np.ascontiguousarray(np.concatenate(segs), np.float64), np.ascontiguousarray(np.concatenate(halves), np.float64)
@@ -5701,6 +5718,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                             and _on_support(ring, supports) is None):
                     continue
                 at = files.attrs(at, rec)
+                at["_holes"] = _courtyards(f, frame, parts[0][1:], x0, y0)      # (its yards open from afar too)
                 if str(at.get("class") or "").lower() in CANOPY_CLASSES:
                     at["class"] = None  # (the files' walls: a closed block from afar and for the car, not a roof on posts)
                 rings.append(ring)
@@ -5875,14 +5893,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if len(pieces) == 1 and len(parts[0]) > 1:
                 # (its courtyards: the inner rings, research 2026-11-10: only the outer ring was drawn, a Berlin block
                 # solid over its yard)
-                holes_ = []
-                for inner in parts[0][1:]:
-                    if len(inner) < 4:
-                        continue
-                    he, hn = mapgeom.enu_xy(f, frame, np.asarray(inner, np.float64))
-                    hr = clean_ring(np.stack([he - x0, hn - y0], 1))
-                    if hr is not None and abs(_area2(hr)) / 2 >= COURTYARD_MIN_M2:
-                        holes_.append(hr if _area2(hr) < 0 else hr[::-1])       # (clockwise: walls face the yard)
+                holes_ = _courtyards(f, frame, parts[0][1:], x0, y0)
                 if holes_:
                     at = dict(at, _holes=holes_)
             if len(pieces) > 1:         # (a piece: its region's style before its own rules, Style.pieces; the
@@ -6074,6 +6085,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                       _fr_residential=bool(house_res[k]) if house_res is not None else False)
         spec = plan(ring, at, int(sh) if look is None else 0, clat, clon, look, town, dense, west_town, alpine, cover)
         spec.min_h = mh
+        if rec is not None:
+            spec.deck = False           # (no open parking decks behind the files' walls)
         # (a building drawn from its parts (the map's, New York's 3-D model's): its tank on its topmost part, the
         # building's storeys from its whole height; without, the setbacks took New York's tanks away)
         top_b = at.get("building_height")
@@ -6089,7 +6102,6 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         spec.ml = bool(at.get("ml"))
         if rec is not None:
             files.finish(spec, rec)
-            spec.deck = False           # (no open parking decks behind the files' walls)
         if not valid_ground:
             continue
         g = up_all[i0:i1].copy()

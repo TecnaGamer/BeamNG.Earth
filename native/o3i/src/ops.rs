@@ -6,10 +6,11 @@ use crate::{
     reply::{dict, list, num, text, Reply},
     Fail,
 };
-use o3e_reader::{tables::parse_manifest, value::Value};
+use o3e_reader::{digest::sha256, tables::parse_manifest, value::Value};
 use o3e_reader_host::{
-    buildings::{self, Batch, Building, Part},
-    store::{Site, CELL_M},
+    buildings::{self, Batch, Building, Part, FLAT_COS},
+    hex,
+    store::{Cell, Site, CELL_M},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,7 +18,7 @@ use std::{
 };
 
 /// Raise with every change of what this crate answers for the same files and request.
-const RULES: u32 = 1;
+const RULES: u32 = 2;
 /// Metres the walls reach down from the outline into the ground (buildings.py SKIRT_M).
 const SKIRT_M: f64 = 3.;
 /// Pictures of the lit glass's map, each its own brightness and hour (francehouse_mesh.py LIT_GLASS_CELLS).
@@ -135,15 +136,22 @@ fn touching(site: &Site, doc: &Value) -> Result<Vec<Key>, Fail> {
 
 /// The cells `list_buildings` and `mesh` may read for the buildings of the cells that touch the box: those, the next
 /// ones (their roofs) and the ones after (whose outlines may own such a roof: Batch::load). So an answer changes only
-/// when a root named here does. From the index alone.
+/// when a name given here does. From the index alone.
 fn near(site: &Site, doc: &Value) -> Answer {
     let touching = touching(site, doc)?;
     let close = |&(x, y): &Key| touching.iter().any(|&(i, j)| x.abs_diff(i) <= 2 && y.abs_diff(j) <= 2);
     let cells = site.cells.iter().filter(|(key, _)| close(key));
-    let rows = cells.map(|((x, y), c)| list([x.to_string(), y.to_string(), text(&o3e_reader_host::hex(&c.root))]));
+    let rows = cells.map(|((x, y), c)| list([x.to_string(), y.to_string(), text(&name(c))]));
     let mut out = Reply::default();
     out.json("cells", list(rows));
     Ok(out)
+}
+
+/// What a cell's buildings are made from: its object's root and, where it has one, the digest of the frame its walls
+/// are placed with, which is in the index and not in the object.
+fn name(cell: &Cell) -> String {
+    let frame = cell.frame.map(|f| hex(&sha256(&f.map(f64::to_le_bytes).concat())));
+    [hex(&cell.root)].into_iter().chain(frame).collect::<Vec<_>>().join("+")
 }
 
 /// Vertices of a building in full and in plain form as `mesh` draws it, 0 of one that is refused.
@@ -157,10 +165,6 @@ fn sizes(batch: &Batch, b: &Building) -> Result<(u32, u32), Fail> {
     }
     Ok((b.n_full + more as u32, b.n_plain + more as u32))
 }
-
-/// A roof face no steeper than 10 degrees has the texture of a flat roof. (Between two of the steps in faces(), so all
-/// faces of one corner are on one side.)
-const FLAT_COS: f64 = 0.985;
 
 type Corner = (usize, [f64; 3]);
 
@@ -198,6 +202,7 @@ fn list_buildings(site: &Site, doc: &Value) -> Answer {
     names("wall_name", |b| &b.wall);
     names("roof_name", |b| &b.roof);
     names("reason", |b| b.refuse.unwrap_or(""));
+    names("wall_kind", |b| material::wall_kind(&b.wall));
     out.array("cell", all.iter().map(|b| [b.cell.0, b.cell.1]));
     out.column("row", all.iter().map(|b| b.row));
     out.array("foot", all.iter().flat_map(|b| b.foot.iter().copied()));
@@ -215,8 +220,10 @@ fn list_buildings(site: &Site, doc: &Value) -> Answer {
     column("area", |b| b.area);
     column("closure", |b| b.closure);
     column("cover", |b| b.cover);
+    column("down", |b| b.down.unwrap_or(f64::NAN));
     out.column("floors", all.iter().map(|b| b.floors));
     out.column("flat", all.iter().map(|b| u8::from(b.flat)));
+    out.column("one_way", all.iter().map(|b| u8::from(b.one_way)));
     out.column("n_full", n.iter().map(|n| n.0));
     out.column("n_plain", n.iter().map(|n| n.1));
     Ok(out)
@@ -239,6 +246,7 @@ struct Mesh {
     t: Vec<[u32; 3]>,
     material: Vec<u16>,
     unknown: BTreeSet<String>,
+    painted: BTreeSet<String>, // (the names of all materials used)
 }
 
 /// FNV-1a: which picture of the lit glass's map a pane shows.
@@ -256,6 +264,7 @@ impl Mesh {
     }
 
     fn part(&mut self, paint: &Paint, b: &Building, part: &Part) {
+        self.painted.insert(part.name.clone());
         let first = self.p.len() as u32;
         let mut triangles = |t: &[[u32; 3]]| self.t.extend(t.iter().map(|t| t.map(|v| v + first)));
         if part.name == DETAIL {
@@ -273,6 +282,7 @@ impl Mesh {
         if !flat.1 {
             self.unknown.insert(part.name.clone());
         }
+        // (FLAT_COS is between two of the steps in faces(): all faces of one corner are on one side)
         let look = |n: [f64; 3]| if n[2].abs() >= FLAT_COS { flat.0 } else { steep.0 };
         self.material.extend(t.iter().map(|t| look(corners[t[0] as usize].1).material));
         for (v, n) in corners {
@@ -309,6 +319,7 @@ impl Mesh {
 
     /// The walls go on into the ground, which may lie lower than the files have it.
     fn skirt(&mut self, b: &Building, look: Look) {
+        self.painted.insert(b.wall.clone());
         for &[ax, ay, bx, by] in &b.foot {
             let (dx, dy) = (bx - ax, by - ay);
             let len = (dx * dx + dy * dy).sqrt().max(1e-9);
@@ -384,6 +395,7 @@ fn mesh(site: &Site, doc: &Value) -> Answer {
     let mut reply = Reply::default();
     reply.json("materials", list(MATERIALS.map(text)));
     reply.json("unknown", list(out.unknown.iter().map(|s| text(s))));
+    reply.json("painted", list(out.painted.iter().map(|s| text(s))));
     reply.array("P", out.p);
     reply.array("UV", out.uv);
     reply.array("T", out.t);

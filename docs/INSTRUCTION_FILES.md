@@ -23,14 +23,29 @@ native library, which is not in the release yet, so for now this is for people w
    It writes `native/o3i/o3i_native.so` (Windows: `native/o3i/o3i_native.dll`). Git ignores it; do not commit it. Only
    the Linux build was tried so far.
 2. Set `BNE_O3I_DIR` to the site folder (the one that holds `tiles`, `objects`, `instr` and `materials`), then start the
-   server from the same window:
+   server from the same window. Linux:
 
    ```sh
-   export BNE_O3I_DIR=/path/to/site        # Windows: set BNE_O3I_DIR=C:\path\to\site
-   ./run_server.sh                         # Windows: run_server.bat
+   export BNE_O3I_DIR=/path/to/site
+   ./run_server.sh
    ```
-3. Look in the server's log for `instruction files:`. One line names the area and the build in use, or says why they are
-   off for this run. Later lines count the buildings taken and the reasons for the others (counts only).
+
+   Windows, in PowerShell:
+
+   ```powershell
+   $env:BNE_O3I_DIR="C:\path\to\site"
+   .\run_server.bat
+   ```
+
+   Windows, in the Command Prompt (`cmd`):
+
+   ```bat
+   set BNE_O3I_DIR=C:\path\to\site
+   run_server.bat
+   ```
+3. Look in the server's log (where it is: [CONTRIBUTING.md](../CONTRIBUTING.md), Logs) for `instruction files:`. One line
+   names the area and the build in use, or says why they are off for this run. No such line: the variable did not reach
+   the server. Later lines count the buildings taken and the reasons for the others (counts only).
 
 To turn it off, unset `BNE_O3I_DIR` and restart the server. The site folder is never changed.
 
@@ -39,7 +54,7 @@ To turn it off, unset `BNE_O3I_DIR` and restart the server. The site folder is n
 | `BNE_O3I_DIR` | not set | the site folder; not set: off, and nothing about the world changes |
 | `BNE_O3I_VERTS` | `560000` | how many vertices the full buildings of one near tile (about 240 m at Baltimore's latitude) may use. Over it, the buildings that save the most get flat windows and doors. `0`: all of them. No building is left out |
 
-`BNE_O3I_PIN` is set by the server for its own worker processes. Do not set it.
+`BNE_O3I_PIN` and `BNE_O3I_PLACE` are set by the server for its own worker processes. Do not set them.
 
 A site is read as it was when the server started. If you publish a new version into the folder, restart the server.
 
@@ -61,16 +76,18 @@ The map still decides **which** buildings exist. The file decides **how** a buil
 building is in both and passes all these checks:
 
 - it is not one of BeamNG.Earth's landmarks;
-- its id is there once on each side, and both outlines agree within about half a metre;
-- no road runs through it, and its roof is complete;
-- it stands on nearly the same ground (within 1 m), and it is not too big (at most 200 m corner to corner and 140,000
-  vertices).
+- its id is there once on each side, and both outlines agree within about half a metre, nowhere further apart than 1.5 m;
+- no road's lanes reach more than 1 m into it, no bridge, tunnel or service road runs through it, and its roof is
+  complete;
+- it stands on nearly the same ground (within 1 m, and nowhere more than 3 m over it), and it is not too big (at most
+  200 m corner to corner and 140,000 vertices).
 
 If one check fails, BeamNG.Earth draws the whole building as it always did, so there should be no gaps and no doubles.
 
 - **Near:** the file's walls, windows, doors, trim and roof, with BeamNG.Earth's own materials tinted to the average colour
   of the file's textures. A roof or wall too light for those materials is a little darker.
 - **Farther away, and for collision:** BeamNG.Earth's own simpler buildings, with the file's height, storeys, roof form and colours.
+  Where the map gives the roof no shape, it is flat, a lean-to or a gable, the way the file's roof falls.
 
 ## What is not
 
@@ -88,6 +105,7 @@ If one check fails, BeamNG.Earth draws the whole building as it always did, so t
 |---|---|
 | The library, the frame record or another needed file is missing or damaged, or the format is newer | off until the next start, one warning in the log |
 | One tile's file is missing or damaged | BeamNG.Earth's own buildings there; it is tried again on a later visit |
+| A texture is missing or damaged | the file's plain colour for that material; tiles where a building shows it are built again at each visit, not kept |
 | One building fails a check | BeamNG.Earth's own building |
 | A tile has too many vertices | flat windows and doors on some buildings; none left out |
 
@@ -103,6 +121,7 @@ site: only use folders from someone you trust.
 - Finished tiles made from a file are kept in the cache like others, under a key that names the file's digests, so a new
   version of the site is not mixed with an old one. The mean colours of the textures are kept in the cache folder under `o3i/`.
   Both are only copies and can be deleted.
+- `server/tests/data/o3i` holds an invented site and a few cells with something wrong, all written by open3dEarth's tools.
 - Tests: `test_o3i_native`, `test_o3i`, `test_o3i_hooks`. Tests that need the library are skipped, with a message,
   where it is not built; such a run does not show that the feature works.
 - For a release, a maintainer links the same crate into the server's Rust module (`earthfast`). Its release profile must

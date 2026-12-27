@@ -71,6 +71,12 @@ fn rule(name: &str, flat: bool) -> Option<(u16, f64)> {
     }
 }
 
+/// The kind of BNE wall a wall's material is drawn as ("brick"): buildings.py's own (far) mesh has the same one.
+pub fn wall_kind(name: &str) -> &'static str {
+    let material = rule(name, true).map_or(STUCCO, |r| r.0);
+    MATERIALS[usize::from(material)].trim_start_matches("bne_bld_")
+}
+
 /// Whether the files keep a material's faces in the roof meshes all buildings of a cell share.
 pub fn merged(name: &str) -> bool {
     ["o3e_v_facade_generic_roof", "o3e_v_rc_", "o3e_v_roof_"].iter().any(|s| name.starts_with(s))
