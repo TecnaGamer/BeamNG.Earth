@@ -3774,10 +3774,12 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
     names = [m["name"] for m in shape["materials"]]
     # (a tunnel's floor slab is the deck's concrete, DECK_SIDE, its road drawn over it: the box mouths' pass takes that.
     # It has a slot of its own beside a bridge's, roadmesh.floor_slot: each pass is given its own structure alone, the
-    # other's triangles stay as they are)
+    # other's triangles stay as they are. The written shape has no unused slots: a floor alone reads back as one DECK_SIDE
+    # slot and no DECK_TOP; DECK_TOP with no second slot is a shape without a floor, nothing of it the mouths')
     floor = roadmeshmod.floor_slot(names)
+    mouths = roadsmod.MOUTH_HANDOVER and roadmeshmod.DECK_SIDE in names
     tops = (names.index(roadmeshmod.DECK_TOP) if roadmeshmod.DECK_TOP in names else None,
-            None if not roadsmod.MOUTH_HANDOVER or roadmeshmod.DECK_SIDE not in names else
+            None if not mouths or (floor is None and roadmeshmod.DECK_TOP in names) else
             floor if floor is not None else names.index(roadmeshmod.DECK_SIDE))
     if not meshes or tops == (None, None):
         return None
@@ -3821,7 +3823,7 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
         return None
     if follow is not None:
         top_ids = [t for t in tops if t is not None]
-        if floor in top_ids:            # (as without a slot of the floors': all the concrete)
+        if mouths:                      # (as without a slot of the floors': all the concrete)
             top_ids.append(names.index(roadmeshmod.DECK_SIDE))
         follow.append((_up_faces(W0, T0, M0, top_ids), _up_faces(W, T, M, top_ids)))
     back = dnp.matmul(np.asarray(W, np.float64) - off, rot) - np.asarray(pos, np.float64)

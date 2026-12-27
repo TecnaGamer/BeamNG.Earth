@@ -1576,6 +1576,94 @@ class StructuresTest(unittest.TestCase):
         self.assertEqual(roadmesh.deck([deck], (0., 0., 0.), parapets=[])[3], [roadmesh.DECK_SIDE, roadmesh.DECK_TOP])
         self.assertIsNone(roadmesh.floor_slot([roadmesh.DECK_SIDE, roadmesh.DECK_TOP]))
 
+    def _exact_mouth(self, bridge, floor, mouth=True):
+        """A tile's deck shape as deck() writes it (bridge: a deck from x = .3 to 40, floor: a tunnel's floor slab 12 m
+        beside it, ending at x = 30), handed over with the deck's ground end at (.3, .2) and (mouth) a box mouth at
+        (30, 8.2), its zone over both. Returns (the materials read back, each pass's (top, the materials given to it),
+        the area of the asphalt facing up in the shape handed over, its triangles)."""
+        import blockworker
+        import cdae
+        import deckseat
+        import geotiles
+        import heightmap
+        import roadmesh
+        import roads
+        import roadsys
+        chunks = []
+        if bridge:
+            chunks.append({"m": "road_asphalt_2lane", "w": 0.0, "tl": 11.0, "p": 20, "n": [], "tri": True, "fixed": True,
+                           "xy": np.array([[.3, -4.25], [40., -4.25], [40., 4.65], [.3, 4.65]]),
+                           "T": np.array([[0, 1, 2], [0, 2, 3]]), "deck_z": np.full(4, 10.12), "deck_depth": 1.2,
+                           "rs_face": True})
+        if floor:
+            chunks.append({"m": "road_asphalt_2lane", "w": 8.4, "tl": 11.0, "p": 20, "deck": True, "fixed": True,
+                           "tunnel": True, "fid": "t0", "n": [[-40., 12.2, 9.95], [30., 12.2, 9.95]]})
+        P, T, UV, mats, M = roadmesh.deck(chunks, (0., 0., 0.), parapets=[])
+        blob = cdae.encode(P, T, uvs=UV, material=mats, tri_materials=M, object_name="road")
+        read = [m["name"] for m in cdae.decode(blob)["materials"]]
+        tile = geotiles.geobox(65536, 64004)
+        frame = tile.frame
+
+        def ends_at(y):
+            return _ends([([[0.3, y], [60., y]], 4.)], [([[-40., y], [0.3, y]], 4.)])
+        ends = ends_at(.2)
+        mouths = _ends([([[30., 8.2], [-30., 8.2]], 4.)], [([[70., 8.2], [30., 8.2]], 4.)])     # (the box runs back, -x)
+        ref = np.array([[-40., 8., 9.95, 30., 8., 9.95, 30., 16.4, 9.95], [-40., 8., 9.95, 30., 16.4, 9.95, -40., 16.4, 9.95]])
+
+        def pre(la, lo):
+            return np.full(np.shape(la), 10.0)
+
+        def unseated(la, lo):
+            x, y, _ = frame.geodetic_to_enu(la, lo, 0.)
+            drops = ends.drops(x.ravel(), y.ravel()) + mouths.drops(x.ravel(), y.ravel())
+            return pre(la, lo) - drops.reshape(la.shape)
+        pre.elev, pre.unseated = pre, unseated
+        passes, zone = [], blockworker._handover_zone
+
+        def spy(_ends_, _W, _UV, T_, M_, top, *args):
+            passes.append((top, set(M_.tolist())))
+            return zone(_ends_, _W, _UV, T_, M_, top, *args)
+        with mock.patch.object(roadsys, "CEIL", True), mock.patch.object(deckseat, "ON", False), \
+                mock.patch.object(heightmap, "SQUARE", 1.), mock.patch.object(roads, "MOUTH_HANDOVER", True), \
+                mock.patch.object(blockworker, "_anchor_drawn", return_value=(frame, unseated, None, pre, None)), \
+                mock.patch.object(blockworker, "_handover_zone", spy), \
+                mock.patch.object(roadsys, "ends_for_box", return_value=ends), \
+                mock.patch.object(roads, "mouth_ends", return_value=mouths if mouth else None), \
+                mock.patch.object(roads, "mouth_tops", return_value=ref):
+            out = blockworker._deck_handover(blob, (0., 0., 0.), tile, frame, 0., 1, frame.lat0, frame.lon0, 15, 1/64)
+        self.assertIsNotNone(out)
+        d = cdae.decode(out)
+        p, _uv, t, m = cdae.drawn_triangles([q for q in d["meshes"] if q["type"] == 0])
+        names = [q["name"] for q in d["materials"]]
+        v = p[t]
+        nz = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])[:, 2] / 2
+        top = np.array([names[k] == roadmesh.DECK_TOP for k in m])
+        return read, passes, float(nz[top & (nz > 0)].sum()), v
+
+    def test_the_mouths_take_the_floor_alone_beside_a_deck(self):
+        import roadmesh
+        read, passes, area, _v = self._exact_mouth(True, True)
+        self.assertEqual(read, [roadmesh.DECK_SIDE, roadmesh.DECK_TOP, roadmesh.DECK_SIDE])
+        self.assertEqual(passes, [(1, {0, 1}), (2, {2})])
+        self.assertGreater(area, 300.0)
+        self.assertAlmostEqual(area, self._exact_mouth(True, True, mouth=False)[2], delta=0.05)
+
+    def test_the_mouths_take_nothing_of_a_bridge_without_a_floor(self):
+        """The written shape drops the floors' unused slot: its DECK_SIDE is the bridge's concrete, not a floor."""
+        import roadmesh
+        read, passes, area, _v = self._exact_mouth(True, False)
+        self.assertEqual(read, [roadmesh.DECK_SIDE, roadmesh.DECK_TOP])
+        self.assertEqual(passes, [(1, {0, 1})])
+        self.assertGreater(area, 300.0)
+        self.assertAlmostEqual(area, self._exact_mouth(True, False, mouth=False)[2], delta=0.05)
+
+    def test_a_floor_alone_hands_over_at_its_mouth(self):
+        import roadmesh
+        read, passes, _area, v = self._exact_mouth(False, True)
+        self.assertEqual(read, [roadmesh.DECK_SIDE])
+        self.assertEqual(passes, [(0, {0})])
+        self.assertGreater(len(v), 100)         # (rebuilt on the lattice: the slab as built is far fewer)
+
     def test_exact_tile_rebuilds_deck_and_box_mouth(self):
         import blockworker
         import cdae
@@ -1596,8 +1684,12 @@ class StructuresTest(unittest.TestCase):
         p, uv, tris, mats = _deck(-5., 40., 4.45, 0.03)
         floor = p + [0., 20., 0.]
         ref = floor[tris].reshape(-1, 9)
-        blob = cdae.encode(np.vstack((p, floor)), np.vstack((tris, tris + len(p))), uvs=np.vstack((uv, uv)),
-                           material=[roadmesh.DECK_TOP, roadmesh.DECK_SIDE], tri_materials=np.r_[mats * 0, mats])
+        # (as deck() writes a bridge and a floor: the deck's concrete, its asphalt top, the floors' own slot)
+        blob = cdae.encode(np.vstack((p, floor, p - [0., 0., 1.])),
+                           np.vstack((tris, tris + len(p), tris[:, ::-1] + 2 * len(p))), uvs=np.vstack((uv, uv, uv)),
+                           material=[roadmesh.DECK_SIDE, roadmesh.DECK_TOP, roadmesh.DECK_SIDE],
+                           tri_materials=np.r_[mats, mats * 2, mats * 0])
+        self.assertEqual(roadmesh.floor_slot([m["name"] for m in cdae.decode(blob)["materials"]]), 2)
 
         def pre(la, lo):
             return np.zeros_like(la)
