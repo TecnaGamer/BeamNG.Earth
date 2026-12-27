@@ -131,7 +131,7 @@ def find(rows, bounds=None, rings=(), ground=False):
             out.append(c)
             continue
         if inner is None:
-            inner = islands.inner_sides(islands.find(rows))
+            inner = islands.inner_sides(islands.find(rows, rings=False))
         if (fa, sa) in inner or (fb, sb) in inner:
             continue                            # inside a small loop: its island
         out.append(c)
@@ -330,14 +330,17 @@ def curb_corners(entry):
     out = []
     if rows:
         corners = junctions.find(rows, roads.has_sidewalks, None)[0]
-        isl = islands.find(rows) if corners else []
+        isl = islands.find(rows, rings=False) if corners else []
+        rounds = []             # (centre, how far from it a corner is still at it) of the round rings
+        for f in isl:
+            if f.get("round"):
+                at = f["poly"].mean(0)
+                rounds.append((at, float(np.max(dnp.hypot(*(f["poly"] - at).T))) + islands.ENTRY_CLEAR_M))
         for c in corners:
             p = np.asarray(c["arc"], np.float64)[len(c["arc"]) // 2]
             if isl and islands.in_island(isl, p[:2]):
                 continue
-            if any(float(dnp.hypot(*(p[:2] - f["poly"].mean(0))))
-                   < float(np.max(dnp.hypot(*(f["poly"] - f["poly"].mean(0)).T))) + islands.ENTRY_CLEAR_M
-                   for f in isl if f.get("round")):
+            if any(float(dnp.hypot(*(p[:2] - at))) < reach for at, reach in rounds):
                 continue
             out.append(c)
     with _LOCK:

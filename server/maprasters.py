@@ -92,6 +92,8 @@ class Raster:
         c = np.floor((np.asarray(x, np.float64) - self.x0) / self.dx).astype(np.int64)
         r = np.floor((self.y0 - np.asarray(y, np.float64)) / self.dy).astype(np.int64)
         h, w = self.data.shape
+        if np.ndim(c) and c.size and c.min() >= 0 and c.max() < w and r.min() >= 0 and r.max() < h:
+            return self.data[r, c]              # (all of them inside, as most callers' are: nothing to leave out)
         ok = (c >= 0) & (c < w) & (r >= 0) & (r < h)
         out = np.full(np.shape(c), self.nodata if self.nodata is not None else 0, self.data.dtype)
         out[ok] = self.data[r[ok], c[ok]]

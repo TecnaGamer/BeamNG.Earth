@@ -406,5 +406,39 @@ class FaceTest(unittest.TestCase):
         self.assertTrue(0.0 <= uv.min() and uv.max() <= 1.0)
 
 
+class ReachTest(unittest.TestCase):
+    """A road tile no board can name a place in reads no roads for its boards (dirsigns.in_reach)."""
+
+    def test_wider_than_the_kernels_own_reach(self):
+        pl, p = dirsigns.places(), dirsigns.styles()["placement"]
+        rng = np.random.default_rng(1)
+        near = pl.array[rng.integers(0, len(pl.array), 400), :2] + rng.uniform(-3.0, 3.0, (400, 2))
+        inside = 0
+        for lon, lat in [*near.tolist(), *zip(rng.uniform(-180, 180, 200), rng.uniform(-85, 85, 200))]:
+            d = np.hypot((pl.array[:, 0] - lon) * M_LAT * np.cos(np.radians(lat)), (pl.array[:, 1] - lat) * M_LAT)
+            # (a junction 5 km from the tile's middle can still have a board in it)
+            if d.min() <= max(p["near_max_m"], p["far_max_m"]) + 5000.0:
+                inside += 1
+                self.assertTrue(dirsigns.in_reach(pl, lat, lon, p), (lat, lon))
+        self.assertGreater(inside, 100)
+        for lat, lon in ((39.28, -76.6), (48.857, 2.352), (51.5, -0.12), (-33.87, 151.2), (35.68, 139.7)):
+            self.assertFalse(dirsigns.in_reach(pl, lat, lon, p), (lat, lon))
+
+    def test_no_roads_read_out_of_reach(self):
+        import geodesy
+
+        class Context:
+            asked = 0
+            urban = widths = None
+
+            def cell(self, key):
+                self.asked += 1
+
+        for lat, lon, read in ((39.28, -76.6, False), (50.45, 30.52, True)):
+            c = Context()
+            got = dirsigns.build_tile(None, geodesy.EnuFrame(lat, lon), 0, 0, None, c, (), False, False, "", "")
+            self.assertEqual((got, c.asked > 0), ((None, {}), read))
+
+
 if __name__ == "__main__":
     unittest.main()

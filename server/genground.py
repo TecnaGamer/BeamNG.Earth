@@ -823,7 +823,9 @@ def canopy_grid(mx, my, rasters):
             continue
         h, w = r.data.shape
         inside = (mx >= r.x0) & (mx < r.x0 + w * r.dx) & (my <= r.y0) & (my > r.y0 - h * r.dy)
-        if inside.any():
+        if inside.all():
+            out[:] = r.sample(mx, my)
+        elif inside.any():
             out[inside] = r.sample(mx[inside], my[inside])
     return out
 

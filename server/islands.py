@@ -44,6 +44,19 @@ def _length(pts):
     return float(np.sum(dnp.hypot(*np.diff(pts[:, :2], axis=0).T)))
 
 
+def _lengths(lines):
+    """[_length] of lines (each of 2 points or more), the segments measured in one call: a call per road was most of
+    find on a city's roads. Each road's own slice is summed as _length sums it (np.add.reduceat adds in another order)."""
+    if not lines or any(p.dtype != np.float64 for p in lines):
+        return [_length(p) for p in lines]
+    d = np.diff(np.concatenate([p[:, :2] for p in lines]), axis=0)      # (also from each road to the next: not summed)
+    h, out, k = dnp.hypot(d[:, 0], d[:, 1]), [], 0
+    for p in lines:
+        out.append(float(np.add.reduce(h[k:k + len(p) - 1])))
+        k += len(p)
+    return out
+
+
 def _offset(pts, d):
     """pts (k, >=2) moved d m to its left (mitred joints, as roads.offset_polyline)."""
     import roads
@@ -74,11 +87,9 @@ def _graph(roads_list):
         grid.setdefault((math.floor(nodes[k][0] / JOIN_M), math.floor(nodes[k][1] / JOIN_M)), []).append(k)
         return k
     edges = []
-    for fid, spec, pts, _ in roads_list:
-        if len(pts) < 2:
-            continue
+    rows = [r for r in roads_list if len(r[2]) >= 2]
+    for (fid, spec, pts, _), L in zip(rows, _lengths([r[2] for r in rows])):
         a, b = node_of(pts[0]), node_of(pts[-1])
-        L = _length(pts)
         if L <= 0:
             continue
         edges.append((fid, spec, pts, a, b, L))
@@ -181,10 +192,11 @@ def ring_approaches(roads_list, ring=None):
     return out
 
 
-def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False)), structures=()):
+def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False)), structures=(), rings=True):
     """[{"poly": (k, 2) loop centreline (counter-clockwise), "inner": {fid: side (+1 left / -1 right of its
     geometry)}, "ring": (k, 3) curb line counter-clockwise or None}] of roads_list [(fid, spec, pts (k, 3), lon)].
-    structures: building centres (x, y); a loop round one is a block, not an island."""
+    structures: building centres (x, y); a loop round one is a block, not an island. rings False: no curb line traced
+    ("ring" None), for who reads the loops alone."""
     edges, adj = _graph(roads_list)
     boxes = _edge_boxes(edges)
     found = []
@@ -226,7 +238,8 @@ def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False))
         z = float(np.mean(np.concatenate([edges[k][2][:, 2] for k, _ in cyc])))
         sides = [(edges[k][2][:, :2], edges[k][1].width / 2.0) for k, _ in cyc]
         slip_triangle = len(cyc) == 3 and any(getattr(edges[k][1], "link", False) for k, _ in cyc)
-        ring = _island_ring(poly, sides, z, plain=not is_roundabout, slip_triangle=slip_triangle)
+        ring = (_island_ring(poly, sides, z, plain=not is_roundabout, slip_triangle=slip_triangle) if rings
+                else None)
         found.append({"poly": poly, "inner": inner, "ring": ring, "round": is_roundabout})
     # A roundabout's island wins over entry teardrops that reuse its ring edges (those left four short curb
     # scraps and no central island at Chavagnes-en-Paillers).
@@ -234,7 +247,7 @@ def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False))
     if ring_roads:
         found = [f for f in found if f.get("round") or not (set(f["inner"]) & ring_roads)]
     import sidewalks
-    if sidewalks.V2:
+    if sidewalks.V2 and rings:
         bands = sorted((f for f in found if not f["round"] and f["ring"] is not None), key=lambda f: len(f["inner"]))
         if len(bands) > 1:
             fast.require(570, "duplicate_island_bands")
@@ -256,7 +269,9 @@ def _edge_boxes(edges):
     if not edges:
         return np.zeros((0, 4))
     xy = [np.asarray(e[2], np.float64)[:, :2] for e in edges]
-    return np.array([(*p.min(0), *p.max(0)) for p in xy], np.float64)
+    first = np.r_[0, np.cumsum([len(p) for p in xy])[:-1]]
+    xy = np.concatenate(xy)
+    return np.concatenate([np.minimum.reduceat(xy, first), np.maximum.reduceat(xy, first)], axis=1)
 
 
 def _near_edges(boxes, poly):

@@ -696,7 +696,7 @@ def _roundabout_footprints(roads_list):
     """Metre polygons (k, 2) of each roundabout's full footprint (centreline loop outset by ISLAND_OUTSET_M)."""
     import islands as islandsmod
     out = []
-    for f in islandsmod.find(roads_list):
+    for f in islandsmod.find(roads_list, rings=False):
         if not f.get("round"):
             continue
         # centreline loop (covers island + half the ring); outset reaches the outer verge so the ortho scar under
