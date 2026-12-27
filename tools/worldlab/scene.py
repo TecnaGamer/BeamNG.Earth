@@ -285,6 +285,7 @@ class Obj:
         self.id, self.kind, self.blob, self.src, self.pos = oid, kind, blob, src, np.asarray(pos, np.float64)
         self.pivot, self.t, self.rec, self.key, self.what = float(pivot or 0.0), t, rec, key, what
         self.level, self.texture = level, texture
+        self.solid = True                       # (of a model from 3dmr.eu: its `col`)
         self.dz, self.cover = 0.0, "none"       # a far tile's drop under the drawn terrain block (Scene._cover)
 
     def world(self, scene):
@@ -698,6 +699,7 @@ class Scene:
                 x, y, z = (e["pos"] + [0.0])[:3]
                 self._add(f"roads:{key}:b3dmr{n}", "collision" if "_deck" in e["shape"] else "building", blob, src, [x, y, z],
                           bld.get("pivot") if bld else pivot, at, key, "b3dmr")
+                self.objs[-1].solid = "_deck" in e["shape"] or e.get("col") is not False
             else:
                 self.left_out["models from 3dmr.eu"] += 1
         if r["skin"]:

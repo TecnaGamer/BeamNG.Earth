@@ -96,7 +96,7 @@ would be in the game.
 
 | Finding | Means |
 |---|---|
-| `hole`, `drop` | Nothing solid under a wheel, or the ground suddenly lower |
+| `hole`, `drop` | Nothing solid under a wheel, or under the road as it is drawn; or the ground suddenly lower |
 | `blocked`, `low` | Something solid in the lane, or too little height |
 | `item` | A tree, post or barrier placed in the lane |
 | `step`, `scrape` | A ledge or sharp kink under a wheel; the underbody or nose hits something |
@@ -106,17 +106,19 @@ would be in the game.
 
 `hole`, `drop` and `blocked` are errors on a street or bigger road, and warnings on service roads, lanes and
 tracks (`drivability` under 0.7), which the map often draws through a building. What is found within 15 m is one place,
-under its gravest kind; `also` names the rest. `camera` looks at it from the lane, as a
-driver would. For `blocked`, `from_m` to `height_m` is how high over the wheels things stand or hang in the lane: under a
-deck or a roof, `from_m` is the headroom (0.35: that or less). A fall of 3 m or more ends there: the lane goes on where
-there is road at its own height again. `on` is the object, for `render` and `pick`. `--json` lists every place, the
+under its gravest kind, an error before a warning; `also` names the rest. A bridge and the road under it are two places.
+`camera` looks at it from the lane, as a driver would. For `blocked`, `from_m` to `height_m` is how high over the wheels things stand or hang in the lane: under a
+deck or a roof, `from_m` is the headroom (0.35: that or less; a `height_m` near 2.5: that or more). A fall of 3 m or more
+ends there: the lane goes on where there is road at its own height again; so it does after a ledge or a wall the wheels
+came onto. `on` is the object, for `render` and `pick`. `--json` lists every place, the
 text the first four of each kind.
 
 It does not know tyres, springs, steering or turning room. Each road is followed straight on through a junction, turns
 are not driven. Each lane is driven one way: a ledge or a drop is found from either side. A tunnel has the lanes and width of
 the road that leads into it, and one middle lane if none does; its height is the built floor's, and the summary says for
-how much of it no floor was found (a tunnel under water may not be built at all). Roads outside the terrain block or without
-their tile yet are counted as not judged. The limits are at the top of `tools/worldlab/drive.py`.
+how much of it no floor was found, only the hill it goes through or nothing (a tunnel under water may not be built at all):
+there only the beginning and the end are judged, or all of it where the ground runs level onto the tunnel's floor. Roads
+outside the terrain block or without their tile yet are counted as not judged. The limits are at the top of `tools/worldlab/drive.py`.
 
 ## What it shows, and what it cannot
 
