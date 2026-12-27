@@ -6470,18 +6470,20 @@ def _nearest_building_footprint(items, x0, y0, px, py, model_major_m):
     already placed it more precisely): a mapper's upload pin regularly sits tens of metres from the real
     building (probe/position_audit.json), closer to the map's own footprint than to nothing.
 
-    Returns the footprint's own centre (x, y) in the same frame as (px, py), or None - the api point is kept
-    - when nothing passes both gates, or the closest match's own size is within FOOTPRINT_SIZE_TIE_FRAC of
-    another, equally plausible candidate's: which of the two is the model's own building would be a guess,
+    Returns the footprint's own box centre (threedmr.box_centre) in the same frame as (px, py), or None - the api
+    point is kept - when nothing passes both gates, or the closest match's own size is within
+    FOOTPRINT_SIZE_TIE_FRAC of another, equally plausible candidate's: which of the two is the model's own building would be a guess,
     and a user's report of a model "jumping" to the wrong one of two near-identical row houses is worse than
     leaving it at its mapper's own (merely imprecise) point - "сомневаешься - не двигай" (owner review)."""
+    import threedmr
+
     cands = []
     for it in items:
         spec = it[0]
         major = _ring_major_m(spec.ring)
         if not (model_major_m * FOOTPRINT_SIZE_MIN <= major <= model_major_m * FOOTPRINT_SIZE_MAX):
             continue
-        c = spec.ring.mean(0) + (x0, y0)
+        c = threedmr.box_centre(spec.ring) + (x0, y0)     # (write_model stands the model's own box centre there)
         dist = math.hypot(c[0] - px, c[1] - py)
         if dist > FOOTPRINT_GATE_M:
             continue
