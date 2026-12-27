@@ -2241,6 +2241,11 @@ def tag_level_ranges(feats, i):
 # most SKEW_MAX_M: the road under it was cut through the ground the upper road goes on over, a 2.6 m step in its lanes.
 # Only that far: the abutment's slope (SKEW_SLOPE_M) is the graded approach's, as at any mapped end.
 END_REACH_MARGIN_M = 2.5    # (the cutting's slope: at 1.5 m a notch of 1.2 m stayed behind the deck at #1782)
+# A road joined to the bridge's own (a point of both lines) at most END_NODE_M from the bridge's end is no road under it:
+# the map's share for the end need not be the junction's to the metre (a motorway in Vienna, 48.19243, 16.41535: 0.18 m past a
+# service road's junction, which leaves at 18 degrees: the bridge went on the whole 30 m, over a motorway embankment that
+# road's grading then cut 6 m down).
+END_NODE_M = 0.75
 END_NEAR_M = 60.0           # m: a bridge's end in another cell this near is as that cell finds it (twice SKEW_MAX_M: what is
 # built in this cell reads no copy's end farther off). Every end asked for loads that cell: at 500 m a 20 km viaduct
 # was followed from cell to cell (#1371: 421 cell loads for 203, 408 s for 129)
@@ -2309,7 +2314,7 @@ def _mapped_rows(feats):
         idx = np.setdiff1d(np.arange(len(feats)), has[kinds == _KIND_CODES["tunnel"]]).tolist()
         sk, sw = _structure_widths(feats, np.arange(len(feats)))
         drawn = sk == 2
-        prm = _level_prm()
+        prm = np.append(_level_prm(), END_NODE_M)
         prm[1], prm[2] = END_REACH_MARGIN_M, 0.0
         layer = _new_level_layer(feats, np.ascontiguousarray(off, np.int64), np.ascontiguousarray(rng, np.float64),
                                  np.ascontiguousarray(kinds, np.int8))

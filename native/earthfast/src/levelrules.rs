@@ -39,6 +39,9 @@ const KY: f64 = 111320.0;
 /// (its place is exactly 0). A micrometre: a million times the rounding of a km-long line's metres, far under the
 /// map's ~1 cm coordinate step.
 const END_EPS_M: f64 = 1e-6;
+/// m: points of two roads' lines this near are the same map point, where the roads are joined (Prm.end_node). The map
+/// writes a junction into both lines; read from two tiles its copies lay up to 0.13 mm apart (Vienna).
+const NODE_EPS_M: f64 = 0.01;
 
 type P = [f64; 2];
 
@@ -245,6 +248,9 @@ struct Prm {
     min_part: f64,
     tunnel: [f64; 7],
     lidar_on: bool,
+    /// m from a bridge range's end within which a road crossing at a point of both lines (NODE_EPS_M) is joined there,
+    /// not under the bridge; 0: only at the very end (END_EPS_M). roads._mapped_rows sets it.
+    end_node: f64,
 }
 
 impl Prm {
@@ -258,7 +264,7 @@ impl Prm {
             skew_on: p[0] != 0.0, skew_margin: p[1], skew_slope: p[2], skew_max: p[3], skew_min_sin: p[4],
             skew_join: p[5],
             gap_on: p[6] != 0.0, gap_deck: p[7], gap_junction: p[8], gap_join: p[9], portal_deck: p[10],
-            min_part: p[11], tunnel, lidar_on: p[19] != 0.0,
+            min_part: p[11], tunnel, lidar_on: p[19] != 0.0, end_node: p.get(20).copied().unwrap_or(0.0),
         })
     }
 }
@@ -576,6 +582,9 @@ impl<'a> Layer<'a> {
                             continue;               // (at the stretch's end: joined there, END_EPS_M)
                         }
                         let j = gj[g];
+                        if (sc - lo0 <= p.end_node || hi0 - sc <= p.end_node) && self.node_near(j, &m, &sm, sc, ring[0], kx, ky) {
+                            continue;               // (joined just inside the end, Prm.end_node)
+                        }
                         let sin = pmax(sin, p.skew_min_sin);
                         let cos = pmax(0.0, 1.0 - sin * sin).sqrt();
                         let h = (self.spec_w[j] / 2.0 + p.skew_margin + p.skew_slope) / sin + (up_w / 2.0) * cos / sin;
@@ -598,6 +607,16 @@ impl<'a> Layer<'a> {
             out.push((a, b, k));
         }
         Ok(Reach { ranges: out, over })
+    }
+
+    /// Whether feature j's line has a map point (NODE_EPS_M) of the line m (m from o; arcs sm) within Prm.end_node of
+    /// the place at along it.
+    fn node_near(&self, j: usize, m: &[P], sm: &[f64], at: f64, o: P, kx: f64, ky: f64) -> bool {
+        let nodes: Vec<P> = (0..m.len()).filter(|&v| (sm[v] - at).abs() <= self.prm.end_node).map(|v| m[v]).collect();
+        !nodes.is_empty() && self.geo.rings(j).iter().any(|r| to_m(r, o, kx, ky).iter().any(|q| nodes.iter().any(|n| {
+            let (dx, dy) = (q[0] - n[0], q[1] - n[1]);
+            dx * dx + dy * dy <= NODE_EPS_M * NODE_EPS_M
+        })))
     }
 
     /// Feature j's own ends (lon, lat) where the map has a tunnel up to them.
