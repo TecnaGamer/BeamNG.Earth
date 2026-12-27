@@ -125,7 +125,8 @@ pub fn tunnel_cover_roads<'py>(
     reach: f64,
     min_gap: f64,
 ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-    cover_roads_core(py, xy, s, kinds, None, 0.0, pts, starts, halves, clear, min_sin, reach, min_gap, 0.0)
+    let l = Lines::new(&xy, &s, &kinds, &pts, &starts, &halves)?;
+    Ok(cover_roads_core(&l, None, 0.0, clear, min_sin, reach, min_gap, 0.0, None).into_pyarray(py))
 }
 
 /// How far along a tunnel (half width tube) a road of half width half reaches either side of where their centre lines
@@ -140,8 +141,11 @@ fn askew_reach(half: f64, tube: f64, sin: f64, min_sin: f64) -> f64 {
 /// tube; carried over it, the tube's top stood metres out of the street (I-395's ramps under Washington's streets).
 /// tube: the tunnel's half width: a road crossing askew is covered over all of it, not only on its centre line (Perth's
 /// Northbridge Tunnel: a 2.5 m wide piece of the street over the west entrance hung in the lanes beside the lid's end).
+///
+/// over: per sample the m a road crossing askew stands over the tunnel's floor beside it (tunnel_cover_askew; NaN: none):
+/// the tube fits under it there too, whatever ground lies on the tunnel's own line.
 #[pyfunction]
-#[pyo3(signature = (xy, s, kinds, cover, min_cover, pts, starts, halves, clear, min_sin, reach, min_gap, tube=0.0))]
+#[pyo3(signature = (xy, s, kinds, cover, min_cover, pts, starts, halves, clear, min_sin, reach, min_gap, tube=0.0, over=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_cover_roads_over<'py>(
     py: Python<'py>,
@@ -158,18 +162,25 @@ pub fn tunnel_cover_roads_over<'py>(
     reach: f64,
     min_gap: f64,
     tube: f64,
+    over: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<Bound<'py, PyArray1<i64>>> {
     let c: Vec<f64> = cover.as_array().to_vec();
-    cover_roads_core(py, xy, s, kinds, Some(&c), min_cover, pts, starts, halves, clear, min_sin, reach, min_gap, tube)
+    let o: Option<Vec<f64>> = over.map(|v| v.as_array().to_vec());
+    let l = Lines::new(&xy, &s, &kinds, &pts, &starts, &halves)?;
+    Ok(cover_roads_core(&l, Some(&c), min_cover, clear, min_sin, reach, min_gap, tube, o.as_deref()).into_pyarray(py))
 }
 
+/// Where tunnel_cover_roads_over leaves the tube of an askew crossing out for want of cover: (sample, x, y) with the point
+/// of the road's middle line beside the edge of the tube there (the nearer edge, tube m from the tunnel's line; the first
+/// road of equals), where the road's carriageway and clear past it reach over that edge. The caller reads the road's
+/// height there: the elevation on the tunnel's line is the open cut's before a mouth, not the street's over its edge.
+#[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn cover_roads_core<'py>(
-    py: Python<'py>,
+pub fn tunnel_cover_askew<'py>(
     xy: PyReadonlyArray2<'py, f64>,
     s: PyReadonlyArray1<'py, f64>,
     kinds: PyReadonlyArray1<'py, i64>,
-    cover: Option<&[f64]>,
+    cover: PyReadonlyArray1<'py, f64>,
     min_cover: f64,
     pts: PyReadonlyArray2<'py, f64>,
     starts: PyReadonlyArray1<'py, i64>,
@@ -177,21 +188,68 @@ fn cover_roads_core<'py>(
     clear: f64,
     min_sin: f64,
     reach: f64,
-    min_gap: f64,
     tube: f64,
-) -> PyResult<Bound<'py, PyArray1<i64>>> {
-    let xa = xy.as_array();
-    let a: Vec<[f64; 2]> = (0..xa.nrows()).map(|i| [xa[[i, 0]], xa[[i, 1]]]).collect();
-    let s: Vec<f64> = s.as_array().to_vec();
-    let mut k: Vec<i64> = kinds.as_array().to_vec();
-    let pa = pts.as_array();
-    let p: Vec<[f64; 2]> = (0..pa.nrows()).map(|i| [pa[[i, 0]], pa[[i, 1]]]).collect();
-    let st: Vec<usize> = starts.as_array().iter().map(|&v| v.max(0) as usize).collect();
-    let hw: Vec<f64> = halves.as_array().to_vec();
-    let n = k.len();
-    if a.len() != n || s.len() != n || st.len() != hw.len() + 1 {
-        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_cover_roads: array sizes differ"));
+) -> PyResult<Vec<(usize, f64, f64)>> {
+    let c: Vec<f64> = cover.as_array().to_vec();
+    let l = Lines::new(&xy, &s, &kinds, &pts, &starts, &halves)?;
+    Ok(askew_points(&l, &c, min_cover, clear, min_sin, reach, tube))
+}
+
+/// A tunnel part's line a (arcs s, sections k) and the roads' lines p[st[r]..st[r + 1]], half widths hw[r].
+struct Lines {
+    a: Vec<[f64; 2]>,
+    s: Vec<f64>,
+    k: Vec<i64>,
+    p: Vec<[f64; 2]>,
+    st: Vec<usize>,
+    hw: Vec<f64>,
+}
+
+impl Lines {
+    fn new(xy: &PyReadonlyArray2<'_, f64>, s: &PyReadonlyArray1<'_, f64>, kinds: &PyReadonlyArray1<'_, i64>,
+           pts: &PyReadonlyArray2<'_, f64>, starts: &PyReadonlyArray1<'_, i64>, halves: &PyReadonlyArray1<'_, f64>)
+           -> PyResult<Lines> {
+        let two = |v: &PyReadonlyArray2<'_, f64>| -> Vec<[f64; 2]> { v.as_array().outer_iter().map(|r| [r[0], r[1]]).collect() };
+        let l = Lines {
+            a: two(xy),
+            s: s.as_array().to_vec(),
+            k: kinds.as_array().to_vec(),
+            p: two(pts),
+            st: starts.as_array().iter().map(|&v| v.max(0) as usize).collect(),
+            hw: halves.as_array().to_vec(),
+        };
+        if l.a.len() != l.k.len() || l.s.len() != l.k.len() || l.st.len() != l.hw.len() + 1 {
+            return Err(pyo3::exceptions::PyValueError::new_err("tunnel_cover_roads: array sizes differ"));
+        }
+        Ok(l)
     }
+
+    /// Road r's points (none: fewer than two).
+    fn road(&self, r: usize) -> &[[f64; 2]] {
+        let (b0, b1) = (self.st[r], self.st[r + 1].min(self.p.len()));
+        if b1 < b0 + 2 { &[] } else { &self.p[b0..b1] }
+    }
+}
+
+/// A covered run of samples: its kind, how far (m along) the roads over it reach on its own line, and over the whole tube.
+struct Run {
+    kind: i64,
+    lo: f64,
+    hi: f64,
+    lo_all: f64,
+    hi_all: f64,
+}
+
+/// (rounded outward to the samples: the mouth at or past the road, never short of it)
+fn within(s: &[f64], q: usize, lo: f64, hi: f64) -> bool {
+    let n = s.len();
+    (s[q] >= lo || (q + 1 < n && s[q + 1] > lo)) && (s[q] <= hi || (q > 0 && s[q - 1] < hi))
+}
+
+/// The covered runs with the reach of the roads over them, and those roads' numbers.
+fn runs_over(l: &Lines, cover: Option<&[f64]>, min_cover: f64, clear: f64, min_sin: f64, reach: f64, tube: f64)
+             -> (Vec<Run>, Vec<usize>) {
+    let (s, k, n) = (&l.s, &l.k, l.k.len());
     // covered runs (inclusive sample ranges) and their kinds
     let mut runs: Vec<(usize, usize, i64)> = Vec::new();
     let mut i = 0;
@@ -209,12 +267,13 @@ fn cover_roads_core<'py>(
         i = j + 1;
     }
     let mut crossings = Vec::new();
-    for r in 0..hw.len() {
-        let (b0, b1) = (st[r], st[r + 1].min(p.len()));
-        if b1 < b0 + 2 {
+    let mut roads: Vec<usize> = Vec::new();
+    for r in 0..l.hw.len() {
+        let line = l.road(r);
+        if line.is_empty() {
             continue;
         }
-        for (sc, sin) in hits(&a, &s, &p[b0..b1]) {
+        for (sc, sin) in hits(&l.a, s, line) {
             if let Some(c) = cover {
                 if c.len() == n {
                     let q = s.partition_point(|&v| v < sc).min(n - 1);
@@ -229,30 +288,84 @@ fn cover_roads_core<'py>(
                     }
                 }
             }
-            crossings.push((sc, askew_reach(hw[r] + clear, 0.0, sin, min_sin), askew_reach(hw[r] + clear, tube, sin, min_sin)));
-        }
-    }
-    for &(i0, i1, kind) in &runs {
-        let (mut lo, mut hi) = (s[i0], s[i1]);
-        let (mut lo_all, mut hi_all) = (lo, hi);
-        for &(sc, ext, all) in &crossings {
-            if sc >= s[i0] - reach && sc <= s[i1] + reach {
-                lo = lo.min(sc - ext);
-                hi = hi.max(sc + ext);
-                lo_all = lo_all.min(sc - all);
-                hi_all = hi_all.max(sc + all);
+            crossings.push((sc, askew_reach(l.hw[r] + clear, 0.0, sin, min_sin), askew_reach(l.hw[r] + clear, tube, sin, min_sin)));
+            if roads.last() != Some(&r) {
+                roads.push(r);
             }
         }
-        // (rounded outward to the samples: the mouth at or past the road, never short of it)
-        // (for the edge of an askew road over the tube's own edge only where the tube fits under it: at Porte Maillot
-        // (Paris) it covered the ramp down to its very end, a 0.4 m step into the street)
-        let within = |q: usize, lo: f64, hi: f64| {
-            (s[q] >= lo || (q + 1 < n && s[q + 1] > lo)) && (s[q] <= hi || (q > 0 && s[q - 1] < hi))
-        };
-        let fits = |q: usize| cover.is_none_or(|c| c.get(q).is_none_or(|&v| v >= min_cover));
+    }
+    let out = runs.iter().map(|&(i0, i1, kind)| {
+        let mut v = Run { kind, lo: s[i0], hi: s[i1], lo_all: s[i0], hi_all: s[i1] };
+        for &(sc, ext, all) in &crossings {
+            if sc >= s[i0] - reach && sc <= s[i1] + reach {
+                v.lo = v.lo.min(sc - ext);
+                v.hi = v.hi.max(sc + ext);
+                v.lo_all = v.lo_all.min(sc - all);
+                v.hi_all = v.hi_all.max(sc + all);
+            }
+        }
+        v
+    }).collect();
+    (out, roads)
+}
+
+/// tunnel_cover_askew, plain.
+fn askew_points(l: &Lines, cover: &[f64], min_cover: f64, clear: f64, min_sin: f64, reach: f64, tube: f64) -> Vec<(usize, f64, f64)> {
+    let n = l.k.len();
+    if n < 2 || !(tube > 0.0) {
+        return Vec::new();
+    }
+    let (runs, roads) = runs_over(l, Some(cover), min_cover, clear, min_sin, reach, tube);
+    let mut out = Vec::new();
+    for q in 0..n {
+        if l.k[q] != 0 || cover.get(q).is_none_or(|&v| v >= min_cover)
+            || !runs.iter().any(|r| within(&l.s, q, r.lo_all, r.hi_all) && !within(&l.s, q, r.lo, r.hi)) {
+            continue;
+        }
+        let (u, v) = (l.a[q.max(1) - 1], l.a[(q + 1).min(n - 1)]);
+        let (dx, dy) = (v[0] - u[0], v[1] - u[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        if !(len > 1e-9) {
+            continue;
+        }
+        let mut best: Option<(f64, [f64; 2])> = None;
+        for side in [tube, -tube] {
+            let e = [l.a[q][0] - side * dy / len, l.a[q][1] + side * dx / len];
+            for &r in &roads {
+                for w in l.road(r).windows(2) {
+                    let (ex, ey) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+                    let t = (((e[0] - w[0][0]) * ex + (e[1] - w[0][1]) * ey) / (ex * ex + ey * ey).max(1e-12)).clamp(0.0, 1.0);
+                    let at = [w[0][0] + t * ex, w[0][1] + t * ey];
+                    let d = ((e[0] - at[0]) * (e[0] - at[0]) + (e[1] - at[1]) * (e[1] - at[1])).sqrt() - l.hw[r] - clear;
+                    if d < 0.0 && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, at));
+                    }
+                }
+            }
+        }
+        if let Some((_, at)) = best {
+            out.push((q, at[0], at[1]));
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cover_roads_core(l: &Lines, cover: Option<&[f64]>, min_cover: f64, clear: f64, min_sin: f64, reach: f64, min_gap: f64,
+                    tube: f64, over: Option<&[f64]>) -> Vec<i64> {
+    let (s, n) = (&l.s, l.k.len());
+    let mut k = l.k.clone();
+    let (runs, _) = runs_over(l, cover, min_cover, clear, min_sin, reach, tube);
+    // (for the edge of an askew road over the tube's own edge only where the tube fits under it: at Porte Maillot
+    // (Paris) it covered the ramp down to its very end, a 0.4 m step into the street. Under the ground on the tunnel's
+    // line, or under that road itself beside it: before the Harbor Tunnel's lid the elevation has I-895's open cut, the
+    // lid ended there, and the street that crosses it at 25 degrees fell 7 m into the cut with its outer lane)
+    let fits = |q: usize| cover.is_none_or(|c| c.get(q).is_none_or(|&v| v >= min_cover))
+        || over.is_some_and(|o| o.get(q).is_some_and(|&v| v >= min_cover));
+    for r in &runs {
         for q in 0..n {
-            if k[q] == 0 && (within(q, lo, hi) || (within(q, lo_all, hi_all) && fits(q))) {
-                k[q] = kind;
+            if k[q] == 0 && (within(s, q, r.lo, r.hi) || (within(s, q, r.lo_all, r.hi_all) && fits(q))) {
+                k[q] = r.kind;
             }
         }
     }
@@ -275,7 +388,7 @@ fn cover_roads_core<'py>(
         }
         q = e + 1;
     }
-    Ok(k.into_pyarray(py))
+    k
 }
 
 /// roads.level_ranges: a road's tunnel ranges (lo, hi m along its line a, arc lengths s) grown at their portals over

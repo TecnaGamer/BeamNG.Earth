@@ -350,6 +350,55 @@ class GradePointsTest(unittest.TestCase):
             self.assertTrue(np.allclose(z, 10.0, atol=0.01), (up, z))
         self.assertGreater(float(across(False, 1.0).max()), 10.2)
 
+    @staticmethod
+    def mouth_case(flag, up=7.0, off=(0.0, 3.0, 6.0, 7.5)):
+        """A motorway's open cut along +y to a tunnel's mouth at (0, 0), the tunnel's floor from the mouth 4 m in as
+        _mouth_plans makes it (flag: Plan.tunnel_mouth), and a primary street `up` m over the motorway along it, 16 m
+        to its left (its painted edge 0.8 m clear of the tunnel's width): (the street's ground `off` m right of its
+        middle line, every 2 m from 60 m before the mouth to 24 m past it; those stations; the plans)."""
+        mway = grading.Plan(np.array([[0.0, -200.0], [0.0, 0.0]]), np.array([0.0, 0.0]), 7.6, road_half=6.6)
+        mouth = grading.Plan(np.array([[0.0, 0.0], [0.0, 4.0]]), np.array([0.0, 0.0]), 7.6)
+        mouth.rank, mouth.tunnel_mouth = grading.GRADE_RANK_NONE, flag
+        street = grading.Plan(np.array([[-16.0, -200.0], [-16.0, 200.0]]), np.array([up, up]), 10.6, road_half=7.6)
+        mway.rank = grading.grade_rank(roads.Spec(13.2, "paved", True, "motorway"))
+        street.rank = grading.grade_rank(roads.Spec(15.2, "paved", True, "primary"))
+        mway.rid, mouth.rid, street.rid = 1, 2, 3
+        y = np.arange(-60.0, 24.01, 2.0)
+        x = np.repeat(-16.0 + np.asarray(off), len(y))
+        plans = [mway, mouth, street]
+        z = grading.grade_points(x, np.tile(y, len(off)), np.full(len(x), up), plans)
+        return z.reshape(len(off), len(y)), y, plans
+
+    def test_a_street_at_a_tunnels_mouth_keeps_its_height(self):
+        # The street over the Harbor Tunnel's lid, 7 m over I-895 (39.26375, -76.5639): the open motorway's rank reaches
+        # round its end at the mouth and from beside the cut, and the side ease took the street's two outer lanes a
+        # third of the way down to it: up to 1.9 m for 38 m. Round a mouth a road a level up is on the tunnel's cover
+        # or on top of the cutting's wall: no ease, within half of T_MAX of the mouth plan's core, fading out by T_MAX.
+        z, y, plans = self.mouth_case(True)
+        was = self.mouth_case(False)[0]
+        at = np.abs(y - 2.0) <= 6.0
+        self.assertGreater(float(z[:, at].min()), 6.95, np.round(z, 2))
+        self.assertLess(float(was[2:, at].min()), 5.7, np.round(was, 2))    # (what the flag is for: 1.3 m and more)
+        self.assertTrue((z >= was).all())
+        # (far from the mouth, along the open cut, the street is graded as before, and the ease comes back in over
+        # the mouth's fade, not at once: under 1 m in 2 m of the outer lane where the whole sag is 2 m)
+        self.assertLess(float(np.abs(np.diff(z, axis=1)).max()), 1.0, np.round(z, 2))
+        np.testing.assert_array_equal(z[:, y <= -30.0], was[:, y <= -30.0])
+        self.assertLess(float(z[2:, y <= -30.0].max()), 6.2)
+        # (a road at the motorway's own level, a slip road beside its lanes, eases onto it as before: under 2 m up
+        # nothing changes, a full level is 4 m)
+        for up in (0.0, 0.8, 1.4, 2.0):
+            np.testing.assert_array_equal(self.mouth_case(True, up)[0], self.mouth_case(False, up)[0])
+        self.assertLess(float(self.mouth_case(True, 1.4)[0][2].min()), 0.9)
+        self.assertGreater(float(self.mouth_case(True, 4.0)[0][:, at].min()), 3.95)
+        # (the flag is one of the pack's and of the kept plans')
+        self.assertEqual(grading._plan_flags(plans).tolist(), [0, grading.PLAN_TUNNEL_MOUTH, 0])
+        import plancache
+        meta = plancache._plans_meta([("a", plans[1]), ("b", plans[2])])
+        self.assertEqual([m.get("tunnel_mouth", False) for m in meta], [True, False])
+        self.assertTrue(grading._replan(plans[1], plans[1].xy, plans[1].z).tunnel_mouth)
+        self.assertTrue(grading.mapped_plan(plans[1], lambda xy: xy).tunnel_mouth)
+
     def test_a_small_tunnel_at_a_larger_ones_floor_does_not_hide_it(self):
         # A service tunnel's open section level with the motorway's or just under it, a street 5 m over both: the
         # motorway's lanes stay clear whichever plan comes first (the lowest section's rank decided, then the first's).

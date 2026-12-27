@@ -82,6 +82,7 @@ def _plans_meta(plans):
              "bank": getattr(p, "bank", None) is not None, "steep": bool(getattr(p, "steep", False)),
              "open_tunnel": bool(getattr(p, "open_tunnel", False)),
              **({"tunnel_ramp": True} if getattr(p, "tunnel_ramp", False) else {}),
+             **({"tunnel_mouth": True} if getattr(p, "tunnel_mouth", False) else {}),
              **({"surface_width": True} if getattr(p, "surface_width", False) else {}),
              "widen": getattr(p, "widen", None) is not None}
             for fid, p in plans]
@@ -111,6 +112,7 @@ def _plans_from(meta, f, pre=""):
         pl.surface_width = bool(m.get("surface_width", False))
         pl.open_tunnel = bool(m.get("open_tunnel", False))
         pl.tunnel_ramp = bool(m.get("tunnel_ramp", False))
+        pl.tunnel_mouth = bool(m.get("tunnel_mouth", False))
         pl.bank = next(banks) if m.get("bank") else None
         if m.get("widen"):
             set_widen(pl, next(widens))
