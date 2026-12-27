@@ -314,6 +314,28 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
 - A worker that dies or hangs is replaced and its block repeated once. After that the game gets the usual error and can ask again. After a block, a worker that holds more memory than `BNGE_ROTATE_MB` is replaced. Its default is the Python server's for its block workers, by the RAM tier: 800 MB (emergency), 1000 MB (lean), 1800 MB (small), and 1800 to 4000 MB (desktop).
 - The worker gets this server's environment, the saved RAM limit, and as `BNGE_NATIVE_THREADS` the server's share of the CPUs. It uses the block cache's default size, or a tenth of `--cache-cap`. The cap saved on the settings page is not read.
 
+## Downloading the elevation packs
+
+`BNGEARTH_FETCH_ELEVATION=1` is for developers of a direct `cached-world` server built with the feature `elevation-http`. The server then downloads the Mapterhorn packs of zoom 0 to 12 that a place needs, their index and Mapterhorn's file list, from the same tile host and into the same cache files as the Python server. It can start with an empty cache:
+
+```bash
+BNGEARTH_FETCH_ELEVATION=1 BNGE_DEM_CDN=0.0.13 \
+cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
+  --features elevation-http -- --server --weather off --imagery off --surface off \
+  --airports off --near-visual terrain --roads off --grading off \
+  --user-dir "$TEST_PROFILE" --cache-dir "$TEST_CACHE"
+```
+
+- Without `--offline` the server needs all of these flags. The option does not go with `BNGE_PINNED_DEM`, `BNGEARTH_JOB_WORKER`, `BNGE_ROAD_RELEASE`, `BNGE_LIVE_WEATHER`, `BNGE_SLOPE_ONLY` and `BNGE_WORLDCOVER`. Anything else ends the start with an error.
+- `BNGE_DEM_CDN` names the release if the cache has no `cdn/cdn.json`. `BNGE_CDN_BASE` names another tile host. It needs https, except on this computer.
+- With `--offline` the option sends no request. It lets the server read the downloaded file list, which shows that a place has no finer tiles than zoom 12. A cache that this server filled needs the option for that, also offline.
+- Regional lidar (zoom 13 and deeper) is not downloaded. A block there fails, and the log names the zoom 6 cell. So does a survey with a coast in a tile near such lidar. Blocks in Canada, Hong Kong and the polar areas, and at sea where Mapterhorn has no tile, fail without a line in the log.
+- A processed tile (`.f32z`) that is damaged or older than 30 days still hides its original. The log names it. Delete it, or let the Python server make it again. An original (`.webp`) that is damaged but not cut to a few bytes is not downloaded again either, and the log does not name it.
+- Ground questions that need zoom 11, or a zoom below 10, get an empty answer, as this server cannot make those zooms. Zoom 10 works. So a question fails when a point is further from the anchor than about 1.8 km times the cosine of the latitude (1.4 km at Athens), except for points at about 3.7 to 7.3 km times the cosine. Between about 65 and 78 degrees north or south, and beyond 84, it fails for points near the anchor too.
+- The client uses no system proxy and no system certificates. A failed download leaves no partial file and no record of absence, and is tried again after ten seconds or when the host allows it.
+- Each request names a pack, so the tile host learns the area of the player: about 80 km wide at the equator. Nothing finer is sent.
+- Do not run two servers on the same cache with this option.
+
 ## Optional prebuilt textures for offline previews
 
 To trade a larger download and more extraction I/O for a faster first install, build all settings variants once in a clean directory. Run from a full checkout with default cliff choices.

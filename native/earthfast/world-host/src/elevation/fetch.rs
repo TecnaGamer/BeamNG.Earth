@@ -227,12 +227,16 @@ impl Supply for Packs {
             wants.push(Want::Index);
         }
         self.bring(&wants, end, cancel)?;
-        let wanted = keys.first().filter(|key| list && key.0 == MAX_ZOOM);
+        let wanted = keys.first().filter(|key| list && key.0 >= 10);
         if let (Some(&key), Some(list)) = (wanted, inner.list.get()) {
             if list.regional(key) {
-                let cell = format!("cell 6/{}/{}", key.1 >> 6, key.2 >> 6);
+                let up = key.0 - 6;
+                let cell = format!("cell 6/{}/{}", key.1 >> up, key.2 >> up);
                 inner.log(cell, "regional lidar, which this server cannot read yet");
-                return Err(Refused::Regional);
+                // The survey is read all the same. It fails only at a coast.
+                if key.0 == MAX_ZOOM {
+                    return Err(Refused::Regional);
+                }
             }
         }
         if missing.is_empty() {

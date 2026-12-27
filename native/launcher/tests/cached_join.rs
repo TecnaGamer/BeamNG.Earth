@@ -20,6 +20,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(feature = "elevation-http")]
+#[path = "cached_join/fetch.rs"]
+mod fetch;
 #[path = "cached_join/worker.rs"]
 mod worker;
 
@@ -368,6 +371,20 @@ fn an_unsupported_request_does_not_stop_a_server_whose_log_is_closed() {
     send(&mut player, json!({"type":"geocode","id":1}));
     assert_eq!(hello(&mut player, &sid), lease);
     stop(&mut server);
+}
+
+#[test]
+#[cfg(not(feature = "elevation-http"))]
+fn a_build_without_the_download_refuses_its_option() {
+    let program = env!("CARGO_BIN_EXE_earth-launcher");
+    for more in [&["--server"][..], &["--server", "--offline"]] {
+        let mut cmd = Command::new(program);
+        let result = cmd.env("BNGEARTH_FETCH_ELEVATION", "1").args(more);
+        let result = result.output().unwrap();
+        assert!(!result.status.success() && result.stdout.is_empty());
+        let text = String::from_utf8_lossy(&result.stderr);
+        assert!(text.contains("a build with elevation-http"), "{text}");
+    }
 }
 
 #[test]

@@ -95,10 +95,38 @@ pub(super) struct Layout {
     classified: bool,
 }
 
+/// The release of the tile packs, pinned or from the cached switch file.
+pub(super) fn release(cache: &Path, env: impl Fn(&str) -> Option<OsString>) -> io::Result<String> {
+    let pin = env("BNGE_DEM_CDN").map(OsString::into_string).transpose();
+    // The offline switch can be stale. An explicit setting, even
+    // 'off', overrides the cached switch just as in server startup.
+    let release = pin
+        .map_err(|_| invalid("BNGE_DEM_CDN"))?
+        .or_else(|| switch_release(&cache.join("cdn/cdn.json")))
+        .ok_or_else(|| invalid("no cached pack release, set BNGE_DEM_CDN or BNGE_PINNED_DEM"))?;
+    let release = release.trim();
+    if !release_ok(release) {
+        return Err(invalid(
+            "offline terrain requires a valid pinned pack release",
+        ));
+    }
+    Ok(release.to_owned())
+}
+
 impl Layout {
+    #[cfg(any(test, feature = "bundled-mod"))]
     pub(super) fn resolve(
         cache: &Path,
         env: impl Fn(&str) -> Option<OsString>,
+    ) -> io::Result<Self> {
+        Self::resolve_with(cache, env, false)
+    }
+
+    /// With `fetch` the survey need not be there yet.
+    pub(super) fn resolve_with(
+        cache: &Path,
+        env: impl Fn(&str) -> Option<OsString>,
+        fetch: bool,
     ) -> io::Result<Self> {
         let text = |key: &str| {
             env(key)
@@ -133,19 +161,7 @@ impl Layout {
                     "offline terrain requires the compressed elevation mirror",
                 ));
             }
-            // The offline switch can be stale. An explicit setting, even
-            // 'off', overrides the cached switch just as in server startup.
-            let release = text("BNGE_DEM_CDN")?
-                .or_else(|| switch_release(&cache.join("cdn/cdn.json")))
-                .ok_or_else(|| {
-                    invalid("no cached pack release, set BNGE_DEM_CDN or BNGE_PINNED_DEM")
-                })?;
-            let release = release.trim();
-            if !release_ok(release) {
-                return Err(invalid(
-                    "offline terrain requires a valid pinned pack release",
-                ));
-            }
+            let release = release(cache, &env)?;
             let hr = text("BNE_HRDEM")?.as_deref() != Some("0");
             let mut suffix = String::new();
             if hr && text("BNE_LIDARBC")?.as_deref() == Some("1") {
@@ -156,13 +172,13 @@ impl Layout {
             }
             let dir = std::path::absolute(cache)?
                 .join("dem/decoded/v5m3")
-                .join(namespace(release));
+                .join(namespace(&release));
             Self {
                 base: dir.join(format!("g1{suffix}")),
                 original: Some(
                     std::path::absolute(cache)?
                         .join("dem/mapterhorn")
-                        .join(release_dir(release)),
+                        .join(release_dir(&release)),
                 ),
                 canada_bias: hr,
                 canada_fine: !suffix.is_empty(),
@@ -172,7 +188,8 @@ impl Layout {
             }
         };
         if !layout.base.is_absolute()
-            || !(layout.base.join("10").is_dir()
+            || !(fetch
+                || layout.base.join("10").is_dir()
                 || layout
                     .original
                     .as_ref()

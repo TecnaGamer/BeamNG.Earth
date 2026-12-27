@@ -3,12 +3,15 @@
 mod backend;
 #[cfg(feature = "bundled-mod")]
 mod direct;
+pub(super) mod elevation;
 #[cfg(all(feature = "embedded-mod", any(windows, test)))]
 mod embedded;
 mod files;
 #[cfg(feature = "weather-http")]
 mod forecast;
 mod gone;
+#[cfg(any(feature = "weather-http", feature = "elevation-http"))]
+mod http;
 mod layout;
 pub(super) mod manual;
 mod platform;
@@ -241,6 +244,7 @@ fn job_mib(share: usize) -> usize {
 }
 
 pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> io::Result<()> {
+    let fetch = elevation::mode(plan, |key| env::var_os(key))?;
     let program = worker::program(plan, |key| env::var_os(key))?;
     let surface = text(plan, "--surface")? == "on" && env::var_os("BNGE_PINNED_DEM").is_some();
     let slopes = surface && env::var("BNGE_SLOPE_ONLY").as_deref() == Ok("1");
@@ -249,16 +253,17 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
         return Err(invalid("choose either BNGE_SLOPE_ONLY or BNGE_WORLDCOVER"));
     }
     let painted = slopes || cover_enabled;
-    let live = validate_mode(
-        plan,
-        env::var_os("BNGE_PINNED_DEM").is_some()
-            && env::var("BNGE_LIVE_WEATHER").as_deref() == Ok("1"),
-        painted || program.is_some(),
-    )?;
+    let live = fetch != elevation::Mode::Download
+        && validate_mode(
+            plan,
+            env::var_os("BNGE_PINNED_DEM").is_some()
+                && env::var("BNGE_LIVE_WEATHER").as_deref() == Ok("1"),
+            painted || program.is_some(),
+        )?;
     let Some(Value::Path(cache)) = plan.get("--cache-dir") else {
         return Err(invalid("--cache-dir"));
     };
-    let root = layout::Layout::resolve(cache, |key| env::var_os(key))?;
+    let (root, download) = elevation::open(cache, fetch, |key| env::var_os(key))?;
     let roads = roads(cache, live, |k| env::var_os(k))?;
     let Some(Value::Path(profile)) = plan.get("--user-dir") else {
         return Err(invalid("--user-dir"));
@@ -583,7 +588,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
         } else if by_worker {
             "OFFLINE, terrain blocks by the Python worker"
         } else {
-            "OFFLINE"
+            download.as_ref().map_or("OFFLINE", |(_, mode)| mode)
         };
         writeln!(out,"earthd listening on 127.0.0.1:{} session {sid} -> {} (cached terrain only, cells: {cells}, block: {block}, {mode})",host.port(),dir.display())?;
         out.flush()?;
@@ -606,6 +611,10 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
             host.retire_cached_anchors();
             host.service().backend.pool.expire_window();
         }
+    }
+    // First: no new download, and no worker that waits for one holds up the exit.
+    if let Some((packs, _)) = &download {
+        packs.stop();
     }
     host.shutdown();
     host.service_mut().backend.pool.shutdown();

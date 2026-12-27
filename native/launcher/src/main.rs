@@ -123,6 +123,7 @@ fn main() -> ExitCode {
             #[cfg(feature = "cached-world")]
             if env::var_os("BNGE_PINNED_DEM").is_some()
                 || env::var_os(earth_world_host::jobs::PROGRAM).is_some()
+                || cached_world::elevation::asked(|key| env::var_os(key))
                 || cached_world::validate(&plan).is_ok()
             {
                 return match cached_world::run(&plan, &_performance, vars) {
