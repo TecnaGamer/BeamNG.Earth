@@ -113,6 +113,22 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(src.cells([Key()], wait=False, pending=pend), [])
         self.assertEqual(pend, [])
 
+    def test_the_wide_rows_failed_or_down_are_pending(self):
+        # (PR #1154's review: with the local points of interest on, a tile built without the file's rows was kept)
+        for down in (False, True):
+            src, k, pend = source(lambda key, kind: None), Key(), []
+            src.wide, src._down = True, down
+            src.prefetch([k])
+            for t in src._threads.values():
+                t.join(5)
+            self.assertEqual(src.cells([k], wait=False, pending=pend), [])
+            self.assertEqual(pend, [k], f"down {down}: not kept")
+        src, pend = source(lambda key, kind: ["feats"]), []
+        src.wide = True
+        src.prefetch([k])
+        src._threads[(14, 1, 2)].join(5)
+        self.assertEqual((src.cells([k], wait=False, pending=pend), pend), ([["feats"]], []))
+
     def test_a_failure_elsewhere_keeps_a_running_read_pending(self):
         """Codex r1 P2-1: cell B's failure sets the source down while cell A's read still runs: A stays pending."""
         gate, started = threading.Event(), threading.Event()
