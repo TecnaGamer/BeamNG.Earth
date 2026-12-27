@@ -86,7 +86,7 @@ class Source:
         picnic.pending_fault); one whose read ended without features (failed, the file down) is not pending, but for the
         wide rows: a published cell never has them, so a tile without them is not kept either. For the others the tile
         is kept only until the file is asked again (DOWN_S after the failure, revisit.expires): not without its tables
-        for good, and not built again and again meanwhile (a player offline for hours)."""""
+        for good, and not built again and again meanwhile (a player offline for hours)."""
         found = []
         for key in keys or ():
             if wait:
