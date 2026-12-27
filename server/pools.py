@@ -229,7 +229,8 @@ def _result_running_v2(fut, timeout, waited, abandon, pool, what):
             try:
                 return fut.result(timeout=V2_POLL_S)
             except concurrent.futures.TimeoutError:
-                pass
+                if fut.done():          # the job's own timeout, or it finished as the wait ran out
+                    return fut.result()
             if t_run is None and (fut.running() or fut.done()):
                 t_run = time.monotonic()
                 if waited is not None:
@@ -1998,13 +1999,15 @@ class SlotPool:
                 try:
                     return fut.result(timeout=SLOT_POLL_S)
                 except concurrent.futures.TimeoutError:
-                    pass
+                    if fut.done():      # a completed job's TimeoutError must not spin here
+                        return fut.result()
                 if not v2host.cancelled():
                     continue
                 try:                        # (its place left: its own cancel checks first)
                     return fut.result(timeout=PREEMPT_GRACE_S)
                 except concurrent.futures.TimeoutError:
-                    pass
+                    if fut.done():      # completed during the grace: no process restart
+                        return fut.result()
                 self.preempts += 1
                 log.info("%s: a job of a place left (%s) still running %.1f s after: its process restarted (%d so far)",
                          self.name, getattr(fn, "__name__", "job"), PREEMPT_GRACE_S, self.preempts)
