@@ -32,5 +32,7 @@
   "beamngEarth.controls.airTrafficSounds.title": "Live air traffic: aircraft sounds on / off",
   "beamngEarth.controls.airTrafficSounds.desc": "Turns the sounds of nearby aircraft on or off (Ctrl+Alt+S).",
   "beamngEarth.controls.airTrafficFollow.title": "Live air traffic: follow an aircraft / sit inside it",
-  "beamngEarth.controls.airTrafficFollow.desc": "Once: the camera follows the aircraft nearest the middle of the screen. Again: sit inside it and look around with the mouse. A third time: the camera back (Ctrl+Alt+F)."
+  "beamngEarth.controls.airTrafficFollow.desc": "Once: the camera follows the aircraft nearest the middle of the screen. Again: sit inside it and look around with the mouse. A third time: the camera back (Ctrl+Alt+F).",
+  "beamngEarth.controls.railSwitch.title": "BeamNG.Earth: throw the next railway switch",
+  "beamngEarth.controls.railSwitch.desc": "On rails (with Solid railway rails on): the next switch ahead of your train leads the other way. Unbound by default."
 }

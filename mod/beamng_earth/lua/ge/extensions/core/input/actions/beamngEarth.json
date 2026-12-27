@@ -102,5 +102,13 @@
 "onDown": "if beamngEarth_airtraffic then beamngEarth_airtraffic.toggleFollow() end",
 "title": "beamngEarth.controls.airTrafficFollow.title",
 "desc": "beamngEarth.controls.airTrafficFollow.desc"
+},
+"beamngEarth_railSwitch": {
+"cat": "gameplay",
+"order": 101,
+"ctx": "tlua",
+"onDown": "if beamngEarth_core then beamngEarth_core.throwRailSwitch() end",
+"title": "beamngEarth.controls.railSwitch.title",
+"desc": "beamngEarth.controls.railSwitch.desc"
 }
 }

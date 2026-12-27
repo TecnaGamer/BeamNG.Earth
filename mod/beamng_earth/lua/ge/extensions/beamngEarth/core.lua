@@ -4404,6 +4404,8 @@ function M.plants(n)
   return M._plantstream().nearest(c and c.x or 0, c and c.y or 0, n or 10), M._plantstream().status()
 end
 
+function M.throwRailSwitch() return roads.throwRailSwitch() end       -- (a key: railparts.lua)
+
 -- The station finder (finder.lua, the world map's layers): the nearest gas stations / EV chargers (kinds: 'fuel', 'ev')
 -- within rKm of lat, lon; mode 'map' (cached cells only) or 'near' (rings outward); the answer is stations_result.
 function M.requestStations(id, lat, lon, rKm, kinds, mode)

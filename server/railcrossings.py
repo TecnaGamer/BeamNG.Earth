@@ -3,7 +3,8 @@
 A boarded crossing along the mapped footway: a slab at the rail heads' level between and beside the rails (as the
 concrete or rubber plates of a real crossing), its ends sloping down to the ground, a warning stripe along both edges.
 The rails stay proud of it by CROSS_PROUD_M. Only the part of the way near the tracks is made (the first crossing - REACH_M
-to the last + REACH_M); the same on every tile (the caller keeps the tile's own triangles). The lean collider has the slab.
+to the last + REACH_M); the same on every tile (the caller keeps the tile's own triangles). The lean collider has the slab
+(with BNE_RAIL_COLLIDE=on not between a track's rails, where a train's flanges run).
 
     add(mesh, frame, elev, st, link, collide)
 """
@@ -12,6 +13,7 @@ import dnp
 
 import busstationmesh as bm
 import railbridges as rb
+import railways
 
 RAIL_TOP_M = 0.58           # the rail head over the bed (railstationmesh.RAIL_TOP_M)
 CROSS_PROUD_M = 0.025       # the rails' heads over the slab
@@ -24,6 +26,7 @@ STRIPE_W_M = 0.15
 STRIPE_IN_M = 0.05
 STRIPE_LIFT_M = 0.006
 THICK_M = 0.30
+FLANGES_M = 0.70            # either side of a track's middle: the space a train's flanges need
 CONCRETE = bm.PLATFORM_TOP
 STRIPE = ("line_white", 1.0)
 
@@ -44,6 +47,40 @@ def _runs(arcs):
             cur = [a, a]
     runs.append(tuple(cur))
     return runs
+
+
+def _outside(gaps, lo, hi):
+    """[(from, to)] what the gaps leave of lo..hi, the pieces under 0.1 m left out; without gaps lo..hi."""
+    out, at = [], lo
+    for a, b in sorted(gaps):
+        if a > at:
+            out.append((at, min(a, hi)))
+        at = max(at, b)
+    out.append((at, hi))
+    return [(a, b) for a, b in out if b - a >= 0.1]
+
+
+def _between_rails(path, s, tracks, crosses, w):
+    """[(from, to)] along the path (arc lengths s), w wide: the stretches with any of it between a crossed track's rails."""
+    out = []
+    for k, a in crosses:
+        p = np.array([dnp.interp(a, s, path[:, 0]), dnp.interp(a, s, path[:, 1])])
+        i = min(int(np.searchsorted(s, a, side="right")), len(path) - 1)
+        xy = np.asarray(tracks[k][1], float)
+        d = np.diff(xy, axis=0)
+        t = np.clip(((p - xy[:-1]) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+        e = d[int(dnp.sq(xy[:-1] + t[:, None] * d - p).sum(1).argmin())]
+        u = path[i] - path[i - 1]
+        n = max(float(np.sqrt((u * u).sum() * (e * e).sum())), 1e-9)
+        across, along = abs(u[0] * e[1] - u[1] * e[0]) / n, abs(float((u * e).sum())) / n
+        half = (FLANGES_M + w / 2.0 * along) / max(across, 0.3)
+        out.append((a - half, a + half))
+    return out
+
+
+def _flange_gaps(*of):
+    """_between_rails where the rails are solid, else none."""
+    return _between_rails(*of) if railways.RAIL_COLLIDE else []
 
 
 def add(mesh, frame, elev, st, link, collide=False):
@@ -69,7 +106,11 @@ def add(mesh, frame, elev, st, link, collide=False):
         up = np.clip(1.0 - np.maximum(0.0, np.where(ts < a0, a0 - REACH_M - ts, ts - a1 - REACH_M)) / RAMP_M, 0.0, 1.0)
         z = np.where(inside, z_c, g + (z_c - g) * up) if True else g
         z = np.maximum(z, g + 0.02)
-        rb._strip(mesh, line, z, w, THICK_M, CONCRETE, bm.KERB)
+        gaps = _flange_gaps(path, s, st.tracks, link.crosses, w) if collide else []
+        for i, j in _outside(gaps, lo, hi):
+            q = np.unique(np.concatenate(([i, j], ts[(ts > i) & (ts < j)])))
+            part = np.c_[dnp.interp(q, s, path[:, 0]), dnp.interp(q, s, path[:, 1])] if gaps else line
+            rb._strip(mesh, part, dnp.interp(q, ts, z) if gaps else z, w, THICK_M, CONCRETE, bm.KERB)
         if not collide:
             t, n = rb._normals(line)
             m = len(line)

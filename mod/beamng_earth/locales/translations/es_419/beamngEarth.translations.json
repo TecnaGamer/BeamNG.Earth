@@ -32,5 +32,7 @@
   "beamngEarth.controls.airTrafficSounds.title": "Tráfico aéreo en vivo: activar o desactivar sonidos",
   "beamngEarth.controls.airTrafficSounds.desc": "Activa o desactiva los sonidos de los aviones cercanos (Ctrl+Alt+S).",
   "beamngEarth.controls.airTrafficFollow.title": "Tráfico aéreo en vivo: seguir o entrar en un avión",
-  "beamngEarth.controls.airTrafficFollow.desc": "Presiona una vez para seguir al avión más cercano al centro de la pantalla. Presiona otra vez para entrar y mirar con el mouse. La tercera vez devuelve la cámara (Ctrl+Alt+F)."
+  "beamngEarth.controls.airTrafficFollow.desc": "Presiona una vez para seguir al avión más cercano al centro de la pantalla. Presiona otra vez para entrar y mirar con el mouse. La tercera vez devuelve la cámara (Ctrl+Alt+F).",
+  "beamngEarth.controls.railSwitch.title": "BeamNG.Earth: cambiar el próximo desvío",
+  "beamngEarth.controls.railSwitch.desc": "Sobre rieles (con «Rieles ferroviarios sólidos» activado): el próximo desvío delante de tu tren lleva hacia el otro lado. Sin tecla asignada por defecto."
 }

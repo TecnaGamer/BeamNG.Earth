@@ -6,6 +6,7 @@
   python tools/worldlab render  build/lab/a --camera orbit:400,200,35   a picture of it (--mode kind, load, level ...)
   python tools/worldlab pick    build/lab/a 640 400 --camera ...        what is at that pixel of the picture
   python tools/worldlab drive   build/lab/a                             a car and a truck down every road the AI uses
+  python tools/worldlab rails   build/lab/a                             a wheelset round every railway switch and crossing
   python tools/worldlab compare build/lab/a build/lab/b                 what a change of the code changed
   python tools/worldlab view    build/lab/a                             walk round it in a browser
   python tools/worldlab pack    38.85 -98.2 --out build/lab/kansas.zip  a place's map data in one file, for
@@ -176,6 +177,17 @@ def do_drive(a):
     return 1 if any(f["severity"] == "error" for f in r["findings"]) or not drive.judged(r["vehicles"]) else 0
 
 
+def do_rails(a):
+    import railcheck
+    import scene
+    lines = None
+    if a.lines:
+        lines = railcheck.routes(scene.Scene(scene.Capture(a.lines)))
+    r = railcheck.check(scene.Scene(scene.Capture(a.capture), a.at_time), lines, a.near)
+    print(json.dumps(r, indent=1) if a.json else railcheck.text(r))
+    return 1 if r["faults"] or not r["track_m"] else 0
+
+
 def do_report(a):
     import report
     import scene
@@ -287,6 +299,13 @@ def parser():
     p.add_argument("capture")
     p.add_argument("--vehicle", choices=("car", "truck", "both"), default="both")
     p.add_argument("--near", type=_near, metavar="LAT,LON[,M]", help="only the roads this near a place (150 m)")
+    moment(p)
+
+    p = add("rails", do_rails, "Push a wheelset round every railway switch and level crossing of a capture made with --setting "
+            "expRailCollide=true; exit status 1 when it met a fault or there was nothing to run on.")
+    p.add_argument("capture")
+    p.add_argument("--lines", metavar="CAPTURE", help="along the routes of this other capture of the place (one of an older server)")
+    p.add_argument("--near", type=_near, metavar="LAT,LON[,M]", help="only the routes this near a place (150 m)")
     moment(p)
 
     p = add("report", do_report, "Load times, weights, the server's jobs and downloads.")
