@@ -77,8 +77,7 @@ def tile_props(frame, tx, ty, md, elev, lamps=None, spec_args=None):
         return [], set()
     x0, y0, x1, y1 = roads.tile_bbox(tx, ty)
     keys = roads.cells_of_tile(frame, tx, ty)
-    infra_keys = roads.cells_of_tile(frame, tx, ty, margin=LAMP_NEAR_M) if lamps is not None else keys
-    infra = _layer(md, infra_keys, "infrastructure")
+    infra = _layer(md, keys, "infrastructure")
     land = _layer(md, keys, "land_use")
     blds = _layer(md, keys, "buildings")
     # (made only when a billboard or a yard asks for them: every building ring and road line of a Manhattan tile was
@@ -102,6 +101,11 @@ def tile_props(frame, tx, ty, md, elev, lamps=None, spec_args=None):
                           mapped, squares)
         _towers(frame, feats, rows, (x0, y0, x1, y1), placed)
         _billboards(frame, feats, rows, (x0, y0, x1, y1), roads_xy, placed)
+    if mapped is not None:      # (the lamps alone of the cells only the halo reaches: a tile by a cell's seam guessed
+        own = set(keys)         # lamps beside the mapped ones across it; PR #1362)
+        for feats, rows in _layer(md, [k for k in lamp_keys if k not in own], "infrastructure"):
+            _street_lamps(frame, feats, rows, (x0 - LAMP_NEAR_M, y0 - LAMP_NEAR_M, x1 + LAMP_NEAR_M, y1 + LAMP_NEAR_M),
+                          mapped, squares)
     for feats, rows in land:
         _containers(frame, feats, rows, (x0, y0, x1, y1), bld_rings, roads_xy, boxes)
         _billboards(frame, feats, rows, (x0, y0, x1, y1), roads_xy, placed)
