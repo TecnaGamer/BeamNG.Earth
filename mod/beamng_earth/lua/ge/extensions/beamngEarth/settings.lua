@@ -305,6 +305,10 @@ M.SCHEMA = {
   statusBar = { kind = 'bool', default = true, label = 'Status bar' },
   -- town / state / country names from Photon (komoot), sent the position rounded to ~1 km
   placeNamesOnline = { kind = 'bool', default = true, label = 'Place names in the status bar' },
+  -- photos of places for add-ons (api.placePhotos, server placephotos.py): each lookup sends the place's position and
+  -- name to Wikimedia Commons (its position to Mapillary), so it is off until the player turns it on (the server
+  -- reads the saved value itself: placephotos.allowed)
+  addonPhotos = { kind = 'bool', default = false, label = 'Photos of places for add-ons' },
   -- BeamMP started by the BeamNG.Earth app with the game (launcher.py reads this file: bmplaunch.on_launch; its
   -- "don't ask again" writes it off)
   beammpOnLaunch = { kind = 'bool', default = true, label = 'Start BeamMP with BeamNG.Earth' },
@@ -367,7 +371,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite',
   'hudVisible', 'statusBar', 'profilerMode', 'runtimeProfiler',
-  'placeNamesOnline', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
+  'placeNamesOnline', 'addonPhotos', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
   'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverCoreClass', 'serverPriority', 'serverBorrowCores',
   'teleportPriority', 'maxRamGb', 'devOutlineKm',
   'devMapKm',

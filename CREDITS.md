@@ -12,7 +12,7 @@ only, nothing redistributed. Licence notes marked *(verify)* must be re-checked 
 
 ## Interface translations
 
-These are BeamNG.Earth translations contributed in PR #1484, based on the mod's English text.
+These are BeamNG.Earth translations contributed in PR #1484 and PR #1607, based on the mod's English text.
 The locale codes match BeamNG.drive so language selection works with the game. The translation
 work used AI assistance. The Polish in-game check covered the interface and key gameplay flows.
 
@@ -30,6 +30,8 @@ work used AI assistance. The Polish in-game check covered the interface and key 
 | `ru-RU` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
 | `zh-Hans` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
 | `zh-Hant` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `uk-UA` | Robitnik (PR #1607) | AI-assisted translation from English | Partial: messages added or reworded since show in English. Native-speaker review pending |
+| `cs-CZ` | Robitnik (PR #1607) | AI-assisted translation from English | Partial: messages added or reworded since show in English. Native-speaker review pending |
 
 ## Regional furniture experiment (bundled, opt-in)
 
@@ -95,6 +97,8 @@ work used AI assistance. The Polish in-game check covered the interface and key 
 | LidarBC orthophotos (10-15 cm GeoTIFFs, same bucket, product `orthophoto`; the streamable ones: JPEG or with overviews; index `server/lidarbc_ortho_index.json.gz`) | Province of British Columbia (LidarBC) | the near ground imagery where flown (`--imagery` source "bcortho", `server/bcortho.py`) | not confirmed: the Open Government Licence - British Columbia covers LidarBC's lidar; no record found puts these orthophotos under it, so none is claimed *(verify)* | "LidarBC orthophotos, (c) Province of British Columbia, data changed" | branch (2026-10-23) |
 | HRDEM mosaic, 1 m DTM (Cloud-Optimised GeoTIFFs, https://canelevation-dem.s3.ca-central-1.amazonaws.com/hrdem-mosaic-1m/) | Natural Resources Canada (CanElevation series) | terrain from z13 down in Canada where LidarBC has none (`server/hrdem.py`) | Open Government Licence - Canada | "Contains information licensed under the Open Government Licence - Canada (Natural Resources Canada, HRDEM - CanElevation Series)" (credits.py) | branch (2026-10-23) |
 | Open-Meteo forecast API | Open-Meteo.com (weather models from national weather services) | real weather, time zone | CC BY 4.0 data, free non-commercial API use | "Weather data by Open-Meteo.com" | in use |
+| Photos of places for add-ons (`server/placephotos.py`, `api.placePhotos`; commons.wikimedia.org, upload.wikimedia.org) | the photographers, via Wikimedia Commons | a photo of a place an add-on shows, made smaller; only when the player turned the setting on | each file's own free licence (CC BY, CC BY-SA, CC0, public domain), passed on with its link | per photo: author, licence and link, shown by the add-on | off by default |
+| Photos of places for add-ons (`server/placephotos.py`; graph.mapillary.com and its image hosts) | the photographers, via Mapillary | the same, from the street, only with the player's own Mapillary token | CC BY-SA 4.0; Mapillary's terms of use (https://www.mapillary.com/terms, read 2026-12-27: attribution with its logo and a link back) | per photo: author, "Mapillary", licence and link, shown by the add-on | off by default |
 | NOAA IMS Daily Northern Hemisphere Snow and Ice Analysis (G02156) | U.S. National Ice Center / NOAA, distributed by NSIDC (`noaadata.apps.nsidc.org`) | where snow lies (Experimental "Local snow", one file a day) | NOAA product. Licence not named, citation required as a condition of use, no rate limit listed, no availability guarantee, and NSIDC downloads are not for operational use. The NSIDC Data Policies page has yet to be reviewed. [G02156 dataset page](https://nsidc.org/data/g02156/versions/1) (read 2026-11-30). | "U.S. National Ice Center. 2008. IMS Daily Northern Hemisphere Snow and Ice Analysis (G02156, Version 1). NSIDC. DOI 10.7265/N52R3PMC. Subset: daily 1 km snow cover." | in use (Experimental) |
 | EGM2008 / EGM96 geopotential model | U.S. National Geospatial-Intelligence Agency (via GeographicLib data files) | real gravity incl. regional anomalies | public domain (NGA) *(verify the mirror's terms)* | "Gravity model: EGM2008, NGA" | in use |
 | OpenStreetMap | OpenStreetMap contributors | roads, buildings, water, signs, places | ODbL 1.0 | "© OpenStreetMap contributors" | planned |

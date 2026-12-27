@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from localization import Translator, configure, _system_locale
+from localization import Translator, configure, game_catalog, game_language, _system_locale
 from apppaths import ask_path
 import bmplaunch
 import launcher
@@ -27,6 +27,65 @@ class LocalizationTests(unittest.TestCase):
         self.assertEqual(Translator("sv-SE").t("launcher.label.worldServer"), "World server")
         self.assertEqual(Translator("pl").t("launcher.update.downloaded", version="1.2.3"),
                          "Pobrano BeamNG.Earth 1.2.3")
+
+    def test_launcher_follows_the_game_language_setting(self):
+        for game, tag in {"uk": "uk-UA", "cs": "cs-CZ", "pl_com": "pl-PL", "ru_community": "ru-RU", "ruru_com": "ru-RU",
+                          "ru_RU": "ru-RU"}.items():
+            self.assertEqual(game_catalog(game), tag, game)
+        self.assertIsNone(game_catalog("de_DE"))
+        self.assertIsNone(game_catalog(""))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(game_language(tmp))
+            cloud = Path(tmp, "settings", "cloud")
+            cloud.mkdir(parents=True)
+            (cloud / "settings.json").write_text('{"userLanguage": ""}', encoding="utf8")
+            self.assertIsNone(game_language(tmp))            # (Automatic: the system's language then)
+            (cloud / "settings.json").write_text('{"userLanguage": "ru_community"}', encoding="utf8")
+            self.assertEqual(game_language(tmp), "ru-RU")
+            (cloud / "settings.json").write_text('{"userLanguage": "de_DE"}', encoding="utf8")
+            self.assertEqual(game_language(tmp), "de_DE")
+            (cloud / "settings.json").write_text('{"userLanguage": "uk"}', encoding="utf8")
+            with patch.dict("os.environ", {"BNE_LANGUAGE": ""}):
+                configure(game=tmp)
+            self.addCleanup(configure, "en")
+            self.assertEqual(Translator("uk-UA").t("launcher.label.worldServer"), "Сервер світу")
+            configure("cs-CZ", game=tmp)
+            from localization import t
+            self.assertEqual(t("launcher.label.worldServer"), "Server světa")
+
+    def test_the_launcher_asks_the_game_folder_for_the_language(self):
+        """main() passes the game's user folder to configure (PR #1607 had only the reading half): --user-dir, else the
+        folder found, else none; a language chosen for the launcher itself is not overruled; no folder is created."""
+        args = SimpleNamespace(language=None, user_dir="given")
+        with patch.dict("os.environ", {"BNE_LANGUAGE": ""}), \
+                patch.object(launcher, "known_user_folder", return_value="found") as known:
+            self.assertEqual(launcher.language_folder(args), "given")
+            args.user_dir = None
+            self.assertEqual(launcher.language_folder(args), "found")
+            known.side_effect = OSError("no")
+            self.assertIsNone(launcher.language_folder(args))
+            known.reset_mock(side_effect=True)
+            args.language = "de"
+            self.assertIsNone(launcher.language_folder(args))
+            with patch.dict("os.environ", {"BNE_LANGUAGE": "fr"}):
+                self.assertIsNone(launcher.language_folder(SimpleNamespace(language=None, user_dir="given")))
+            known.assert_not_called()
+        self.assertIn("configure_locale(args.language, game=language_folder(args))",
+                      (ROOT / "launcher.py").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher, "IS_WIN", False), \
+                patch.object(launcher.apppaths, "saved_user_dir", return_value=None), \
+                patch("install.candidate_user_dirs", return_value=[]), \
+                patch.dict("os.environ", {"HOME": tmp, "USERPROFILE": tmp}):
+            self.assertIsNone(launcher.known_user_folder())
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_damaged_game_settings_leave_the_system_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud = Path(tmp, "settings", "cloud")
+            cloud.mkdir(parents=True)
+            for content in (b"{", b"[1]", b"\xff\xfe\x00", b'{"userLanguage": 5}', b'{"userLanguage": ["uk"]}'):
+                (cloud / "settings.json").write_bytes(content)
+                self.assertIsNone(game_language(tmp), content)
 
     def test_path_prompt_is_localized_and_keeps_input_unchanged(self):
         configure("pl-PL")
@@ -55,8 +114,10 @@ class LocalizationTests(unittest.TestCase):
 
     def test_shipped_game_ids_and_native_catalogs_cover_all_official_languages(self):
         manifest = json.loads((check_locales.CATALOGS / "catalogs.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(manifest), 13)
-        for tag, meta in manifest.items():
+        self.assertEqual(len(manifest), 15)        # (the 13 official ones, Ukrainian and Czech)
+        official = {tag: meta for tag, meta in manifest.items() if "gameLocale" in meta}
+        self.assertEqual(manifest.keys() - official.keys(), {"uk-UA", "cs-CZ"})
+        for tag, meta in official.items():
             with self.subTest(tag=tag, game=meta["gameLocale"]):
                 self.assertEqual(Translator(meta["gameLocale"]).language, tag)
                 self.assertEqual(Translator(meta["gameLocale"].lower().replace("_", "-")).language, tag)
@@ -65,7 +126,7 @@ class LocalizationTests(unittest.TestCase):
             self.assertEqual(Translator(alias).language, tag)
         issues = []
         self.assertEqual(check_locales.host_report(manifest, issues),
-                         {meta["gameLocale"]: 34 for meta in manifest.values()})
+                         {meta["gameLocale"]: 34 for meta in official.values()})
         self.assertEqual(issues, [])
 
     def test_partial_regional_catalog_falls_back_to_english_instead_of_sibling(self):

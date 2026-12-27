@@ -61,14 +61,17 @@
 -- was loaded and again whenever it is loaded afresh, before the world's tiles; the api keeps the registrations and
 -- applies them again itself after such a reload. Tiles already shown keep their shapes; a shape file not there is
 -- skipped.
+-- Place photos (1.16, has('placePhotos')): api.placePhotos(places, opts, callback) gets a photo of each of up to 8
+-- places as a JPEG file the UI can show by its path (Wikimedia Commons by name, else a Mapillary street-level photo
+-- with opts.mapillaryToken, the player's own), with its credit. The app downloads it: seconds, not a frame.
 local M = {}
 
-M.MAJOR, M.MINOR = 1, 15
+M.MAJOR, M.MINOR = 1, 16
 local FEATURES = { pose = true, place = true, teleport = true, gps = true, notify = true, events = true, options = true,
   gpsRoute = true, inTunnel = true, weather = true, places = true, buildings = true, speedLimit = true,
   routeGeometry = true, transform = true, routeSteps = true, rebase = true, cachedPlaces = true,
   contentChanged = true, loadedBuildings = true, towns = true, collisionReady = true,
-  groundHeight = true, frameChange = true, placeDetails = true, shapes = true }
+  groundHeight = true, frameChange = true, placeDetails = true, shapes = true, placePhotos = true }
 local EVENTS = { worldReady = 'onBeamNGEarthWorldReady', teleported = 'onBeamNGEarthTeleported',
   routeArrived = 'onBeamNGEarthRouteArrived', addonOptions = 'onBeamNGEarthAddonOptions',
   waypointReached = 'onBeamNGEarthWaypointReached', rebased = 'onBeamNGEarthRebased',
@@ -77,7 +80,7 @@ local EVENTS = { worldReady = 'onBeamNGEarthWorldReady', teleported = 'onBeamNGE
 -- (features the companion app must answer, from 1.14: has() is true only when the last hello's apiCaps lists them, so
 -- a new mod beside an older app says no instead of sending requests that only ever time out. Earlier features are
 -- not here: every app of their protocol answers them)
-local COMPANION = { placeDetails = true }
+local COMPANION = { placeDetails = true, placePhotos = true }
 
 local function core() return rawget(_G, 'beamngEarth_core') end
 local function state()
@@ -670,6 +673,121 @@ local function detailTimeouts()
   end
 end
 
+------------------------------------------------------------------------------------------
+-- place photos (1.16)
+
+M.PHOTOS_MAX = 8
+M.PHOTOS_TIMEOUT_S = 60      -- (the app stops asking after 45 s; this is only for an answer that never comes)
+-- Each add-on's share (told apart by the Lua file that calls): requests waiting at once, and places in a window of
+-- time. The app also bounds what all of them have waiting (server placephotos.JOBS_MAX).
+M.PHOTOS_PENDING, M.PHOTOS_WINDOW_PLACES, M.PHOTOS_WINDOW_S = 2, 60, 600
+local photoReqs, photoUse = {}, {}      -- id -> request; add-on -> { { t, n = places }... } of the last window
+
+-- The Lua file that called the API function this is called from (through a pcall too), or '?'.
+local function callerFile()
+  if not (debug and debug.getinfo) then return '?' end
+  for level = 3, 8 do
+    local i = debug.getinfo(level, 'S')
+    if not i then return '?' end
+    if i.what ~= 'C' then return tostring(i.source) end
+  end
+  return '?'
+end
+
+-- nil when add-on who may ask for n more places now, else why not.
+local function photoShare(who, n)
+  local waiting = 0
+  for _, r in pairs(photoReqs) do if r.who == who then waiting = waiting + 1 end end
+  if waiting >= M.PHOTOS_PENDING then return 'busy: at most ' .. M.PHOTOS_PENDING .. ' photo requests at once' end
+  local kept, asked = {}, 0
+  for _, u in ipairs(photoUse[who] or {}) do
+    if clock - u.t < M.PHOTOS_WINDOW_S then
+      kept[#kept + 1] = u
+      asked = asked + u.n
+    end
+  end
+  photoUse[who] = kept
+  if asked + n > M.PHOTOS_WINDOW_PLACES then
+    return 'busy: at most ' .. M.PHOTOS_WINDOW_PLACES .. ' places in ' .. M.PHOTOS_WINDOW_S / 60 .. ' minutes'
+  end
+  return nil
+end
+
+-- Photos of places (1.16, has('placePhotos')): places is a list of { id, lat, lon, name } (an api.places row works),
+-- at most PHOTOS_MAX; opts { mapillaryToken = 'MLY|...' } (optional: the player's own read-only client token; without
+-- it, Wikimedia Commons only). callback(result) once: { photos = { { id, file = '/temp/beamngEarth/photos/<name>.jpg',
+-- source = 'Wikimedia Commons' | 'Mapillary', by, year, licence, licenceUrl, sourceUrl, modified = true (made
+-- smaller), fx = where across the picture the place should be (0-1), zoom = how much it may be enlarged round fx }
+-- ... }, missing = { id... } (none to be had now), error }. Show the credit (by, source with its link, licence) with
+-- the photo. Returns the request's id, or nil and why ('busy: ...' past the add-on's share). Off until the player
+-- allows it (settings addonPhotos, "Photos of places for add-ons": each lookup sends the place's position and name to
+-- Commons, its position to Mapillary): then nil, M.PHOTOS_OFF and nothing is sent; the app checks the saved setting
+-- itself too. The token goes to the app on this computer and from there to Mapillary only (and not to an app that is
+-- recording its game connection: placePhotosToken in apiCaps); nothing here keeps it.
+M.PHOTOS_OFF = 'photos are off: BeamNG.Earth settings > Interface > Photos of places for add-ons'
+-- Whether the player allows place photos (placePhotos would ask): an add-on can say where to turn them on.
+function M.placePhotosAllowed()
+  local st = mod('settings')
+  return st ~= nil and type(st.get) == 'function' and st.get('addonPhotos') == true
+end
+
+function M.placePhotos(places, opts, callback)
+  if type(opts) == 'function' and callback == nil then opts, callback = {}, opts end
+  if type(callback) ~= 'function' then return nil, 'no callback' end
+  if type(places) ~= 'table' or #places == 0 then return nil, 'no places' end
+  if #places > M.PHOTOS_MAX then return nil, 'at most ' .. M.PHOTOS_MAX .. ' places' end
+  if not M.placePhotosAllowed() then return nil, M.PHOTOS_OFF end
+  local rows = {}
+  for i, p in ipairs(places) do
+    local lat, lon = type(p) == 'table' and tonumber(p.lat), type(p) == 'table' and tonumber(p.lon)
+    if type(p) ~= 'table' or type(p.id) ~= 'string' or p.id == '' or not lat or not lon then
+      return nil, 'place ' .. i .. ' needs id, lat and lon'
+    end
+    rows[i] = { id = p.id, lat = lat, lon = lon, name = type(p.name) == 'string' and p.name or '' }
+  end
+  local net = mod('net')
+  if not (net and M.connected() and net.isReady and net.isReady()) then return nil, 'Companion server not connected' end
+  if not appHas('placePhotos') then return nil, 'the app is older than this mod' end
+  local who = callerFile()
+  local why = photoShare(who, #rows)
+  if why then return nil, why end
+  detailReqId = detailReqId + 1
+  local id = detailReqId
+  local tok = type(opts) == 'table' and type(opts.mapillaryToken) == 'string' and appHas('placePhotosToken')
+    and opts.mapillaryToken or nil
+  -- (as placeDetails: a message the transport dropped keeps no request)
+  if net.send({ type = 'place_photos', id = id, places = rows, mapillaryToken = tok }) ~= true then
+    return nil, 'Companion server not connected'
+  end
+  photoReqs[id] = { fn = callback, t = clock, who = who }
+  local use = photoUse[who]
+  use[#use + 1] = { t = clock, n = #rows }
+  return id
+end
+
+-- (ours: core.lua hands the app's place_photos_result here)
+function M._onPlacePhotos(msg)
+  local r = type(msg) == 'table' and photoReqs[msg.id]
+  if not r then return end
+  photoReqs[msg.id] = nil
+  placesCall(r, { photos = type(msg.photos) == 'table' and msg.photos or {},
+    missing = type(msg.missing) == 'table' and msg.missing or {},
+    error = type(msg.error) == 'string' and msg.error or nil })
+end
+
+local function photoTimeouts()
+  local late = {}
+  for id, r in pairs(photoReqs) do
+    if clock - r.t > M.PHOTOS_TIMEOUT_S then late[#late + 1] = id end
+  end
+  table.sort(late)
+  for _, id in ipairs(late) do
+    local r = photoReqs[id]
+    photoReqs[id] = nil
+    placesCall(r, { photos = {}, missing = {}, error = 'timed out' })
+  end
+end
+
 local function placesTimeouts()
   local late = {}
   for id, r in pairs(placeReqs) do
@@ -818,6 +936,7 @@ function M.onUpdate(dtReal)
   if newTrees then shapesDue() end
   if next(placeReqs) then placesTimeouts() end
   if next(detailReqs) then detailTimeouts() end
+  if next(photoReqs) then photoTimeouts() end
   local st = state()
   if not st then wasReady, teleporting = false, false return end
   local fired = false
@@ -841,7 +960,8 @@ function M.onUpdate(dtReal)
 end
 
 function M._reset()
-  listeners, wasReady, teleporting, placeReqs, detailReqs, clock, frames = {}, false, false, {}, {}, 0, nil
+  listeners, wasReady, teleporting, placeReqs, detailReqs, photoReqs, clock, frames = {}, false, false, {}, {}, {}, 0, nil
+  photoUse = {}
   content = { kinds = nil, box = nil, n = 0, lastAt = -math.huge, lost = false }
   shapeRegs, newTrees = {}, nil
 end

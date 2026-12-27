@@ -121,6 +121,7 @@ import placenames as placenamesmod  # noqa: E402
 import maplabels as maplabelsmod  # noqa: E402
 import places as placesmod  # noqa: E402
 import placedetails as placedetailsmod  # noqa: E402
+import placephotos as placephotosmod  # noqa: E402
 import runtimeprofiler
 import streamleases
 import pools as poolsmod  # noqa: E402
@@ -202,7 +203,10 @@ import liveaudio as liveaudiomod  # noqa: E402
 PROTOCOL = 4
 # the modding API calls (api.lua) this server answers since 1.14, in its hello (an optional field, protocol unchanged):
 # the mod's api.has() is false for them beside an older server, which ignores their messages
-API_CAPS = ("placeDetails",)
+API_CAPS = ("placeDetails", "placePhotos")
+# (the mod sends a player's street photo key only to an app that lists this too: not while BNGE_HOST_RECORD writes the
+# connection's frames to a file, which happens before a message is read here)
+PHOTO_KEY_CAP = "placePhotosToken"
 SEND_BUFFER_MAX = 32 * 1024 * 1024  # pending JSON control bytes per transport; reconcile on reconnect (PR #817 had 8 MiB:
                                     # more room for a teleport's burst before a reconnect)
 WATERGUARD_VERSION = 1
@@ -1641,6 +1645,10 @@ class Server:
         # place details (placedetails.py): disk reads only, a thread of their own so a places follow-up's tile fetch on
         # api_pool never holds up an answer that is already on disk
         self.details_pool = ThreadPoolExecutor(1, thread_name_prefix="place-details")
+        # place photos (placephotos.py): lookups of seconds on the internet, a thread of their own, both made by the
+        # first request the player's settings allow (off by default: nothing at all then)
+        self.photo_lookups = None           # (placephotos.Photos, its ThreadPoolExecutor)
+        self.photo_jobs = placephotosmod.Jobs()
         self._place_names_lock = threading.Lock()
         # (a thread per helper slot too: a far thread waits for its tile's builder, here or on a helper)
         self.cache_dir = cache_dir
@@ -10484,6 +10492,56 @@ class Connection:
             return
         self.send({"type": "place_details_result", "id": rid, "details": found, "missing": missing})
 
+    async def place_photos(self, msg):
+        """The modding API's place photos {"id", "places": [{"id", "lat", "lon", "name"}], "mapillaryToken"} ->
+        place_photos_result {"id", "photos", "missing", "error"} (placephotos.py; api.placePhotos in the mod): a photo
+        of each place (Wikimedia Commons by name, else Mapillary's street-level one with the player's token) as a
+        JPEG under the session root's photos/ (the UI shows it by its /temp path), with its credit. Nothing while the
+        player's saved settings do not allow photos (checked here, and again before every request to a photo
+        service); at most placephotos.JOBS_MAX batches at once. The token goes into Mapillary's request header, and
+        nowhere else."""
+        wanted, token = placephotosmod.request(msg)
+        msg.pop("mapillaryToken", None)         # (not kept in the message)
+        rid = placedetailsmod.request_id(msg)
+        if rid is None:
+            log.info("place_photos: no integer request id: dropped")
+            return
+
+        def answer(photos, missing, error=None):
+            self.send({"type": "place_photos_result", "id": rid, "photos": photos, "missing": missing,
+                       **({"error": error} if error else {})})
+
+        def allow():
+            return placephotosmod.allowed(self.s.user_dir)
+        if wanted is None:
+            answer([], [], token)
+            return
+        ids = [w[0] for w in wanted]
+        if not allow():
+            answer([], ids, placephotosmod.PHOTOS_OFF)
+            return
+        if not self.s.photo_jobs.take(self):
+            answer([], ids, placephotosmod.BUSY)
+            return
+        job = placephotosmod.Job(allow)
+        try:
+            if self.s.photo_lookups is None:
+                net = placephotosmod.PhotoNet(offline=self.s.net.offline_flag)
+                self.s.photo_lookups = (placephotosmod.Photos(net, self.s.root),
+                                        ThreadPoolExecutor(1, thread_name_prefix="api-photos"))
+            photos, pool = self.s.photo_lookups
+            try:
+                found, missing, error = await asyncio.get_running_loop().run_in_executor(
+                    pool, photos.find, wanted, token, job)
+            except Exception as e:
+                log.info("place_photos: %s", type(e).__name__)
+                answer([], ids, type(e).__name__)
+                return
+            answer(found, missing, error)
+        finally:
+            job.stop()                  # (the connection closed: spawn's task is cancelled, and the thread stops too)
+            self.s.photo_jobs.give(self)
+
     async def ground(self, msg):
         """The modding API's ground heights {"id", "anchorId", "pts": [x, y, ...]} (game coordinates of that anchor's
         frame) -> ground_result {"id", "anchorId", "z": [m or false, ...], "error"?}: the land's height there in the
@@ -11161,7 +11219,7 @@ class Connection:
                  "overtureRelease": _overture_release(),
                  "farFormat": self.s.far_format, "material": farfield.MATERIAL,
                  "nearVisual": self.s.near_visual, "attribution": self.s.attribution(),
-                 "apiCaps": list(API_CAPS)}
+                 "apiCaps": list(API_CAPS) + ([] if protocol.RECORD else [PHOTO_KEY_CAP])}
             self.cloudctl = msg.get("cloudCtl") == 1
             if self.cloudctl:
                 m["clouds"] = self.clouds_flag()
@@ -11431,6 +11489,8 @@ class Connection:
             self.spawn(self.towns(msg))
         elif kind == "place_details":           # the modding API's place details (placedetails.py; api.placeDetails)
             self.spawn(self.place_details(msg))
+        elif kind == "place_photos":            # the modding API's place photos (placephotos.py; api.placePhotos)
+            self.spawn(self.place_photos(msg))
         elif kind == "ground":                  # the modding API's ground heights past the block (ground.lua)
             self.spawn(self.ground(msg))
         elif kind == "map_focus":              # the 3D map flying: where the view will end (map3d.flyHint)

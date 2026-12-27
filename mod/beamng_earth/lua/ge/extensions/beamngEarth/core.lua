@@ -2038,6 +2038,9 @@ local function onMessage(msg)
   elseif t == 'place_details_result' then    -- the modding API's place details (api.lua; server placedetails.py)
     local api = rawget(_G, 'beamngEarth_api')
     if api and api._onPlaceDetails then api._onPlaceDetails(msg) end
+  elseif t == 'place_photos_result' then     -- the modding API's place photos (api.lua; server placephotos.py)
+    local api = rawget(_G, 'beamngEarth_api')
+    if api and api._onPlacePhotos then api._onPlacePhotos(msg) end
   elseif t == 'ground_result' then           -- the land's heights past the block (ground.lua; server earthd ground)
     local gm = package.loaded['beamngEarth/ground']
     if gm and gm.onResult then gm.onResult(msg) end

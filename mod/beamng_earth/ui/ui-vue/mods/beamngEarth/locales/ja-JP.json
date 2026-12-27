@@ -652,6 +652,8 @@
   "settings.intro.weather": "現在地の実際の天気を使う、好みの天気を選ぶ、天気を無効にする、のいずれかを選べます。ラジアルメニューの「天気」からも変更できます。マルチプレイではサーバーが全員の天気を設定できます。雨や雪の表示や雨の見えやすさは個別に調整できます。",
   "settings.item.adaptiveTraffic.desc": "試験的機能。周辺道路と最寄りの町に応じて、街中では設定上限まで、郊外や田舎では少なめに交通量を調整します。走行中は数秒ごとに1台ずつ、テレポート後は即時に調整します。オフ：常に設定した台数。",
   "settings.item.adaptiveTraffic.name": "交通量の自動調整",
+  "settings.item.addonPhotos.desc": "アドオンが場所の写真を表示できるようにします。アドオンが場所を問い合わせるたびに、アプリはその位置と名前を Wikimedia Commons に送信し、アドオンがあなたの Mapillary トークンを持っている場合は位置を Mapillary にも送信します。オフ: 写真は要求されず、何も送信されません。",
+  "settings.item.addonPhotos.name": "アドオン用の場所の写真",
   "settings.item.airTraffic.desc": "ワールド内で周囲の実在の航空機を表示します。検索のため BeamNG.Earth は約15秒ごとに、現在地のおおよその範囲（幅約28 km、17マイルの格子上の点で、正確な座標は送信しません）を adsb.lol に送信します。混雑時は airplanes.live または adsb.fi を使用します。無効時は何も送信しません。Ctrl+Alt+A で切替、Ctrl+Alt+K でラベル、Ctrl+Alt+C で飛行機雲、Ctrl+Alt+I で機体特定、Ctrl+Alt+S で音、Ctrl+Alt+F で追尾します。",
   "settings.item.airTraffic.name": "リアルタイム航空交通",
   "settings.item.airTrafficContrails.desc": "ジェット機の排気に含まれる水蒸気が凍る高度で飛行機雲を描きます。高度は実際の気温と気圧から計算します。上空の湿度が高いと長く残り、雲の向こうでは見えなくなります。描画数はグラフィックプリセットで決まります。",

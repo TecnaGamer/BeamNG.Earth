@@ -150,6 +150,7 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "places_result",                              # the modding API's places (test_places_api)
                        "towns_result",                               # the modding API's towns (test_places_api)
                        "place_details_result",                       # the modding API's place details (test_place_details)
+                       "place_photos_result",                        # the modding API's place photos (test_place_photos)
                        "ground_result",                              # the modding API's ground heights (test_places_api)
                        "globe",                                      # the 3D map's globe: needs EOX tiles
                        "random_place_result", "place_previews_ready",  # the level select: map data / imagery
@@ -330,7 +331,7 @@ class AgreementTableTest(unittest.TestCase):
         spec = TABLE["server_to_mod"]["hello"]["fields"]["apiCaps"]
         self.assertEqual(spec["type"], "list")
         self.assertTrue(spec.get("optional"))
-        self.assertEqual(list(earthd.API_CAPS), ["placeDetails"])
+        self.assertEqual(list(earthd.API_CAPS), ["placeDetails", "placePhotos"])
         self.assertEqual(earthd.PROTOCOL, 4)
         api = (LUA / "api.lua").read_text(encoding="utf-8")
         self.assertIn("apiCaps", api)
@@ -370,7 +371,7 @@ class SessionsAgreementTest(test_server.ServerHarness):
                      "sessions": [old, self.server.sid]})
         m, _ = self.c.until(lambda m: m["type"] == "hello", 10)
         self.assertNotIn("sessions", m, "the server's hello is unchanged")
-        self.assertEqual(m.get("apiCaps"), ["placeDetails"], "the modding API calls this server answers")
+        self.assertEqual(m.get("apiCaps"), ["placeDetails", "placePhotos", "placePhotosToken"], "the modding API calls this server answers")
         self.assertEqual(self.conn().sessions, {old})
         self.c.send({"type": "pose", "anchorId": 99, "x": 0, "y": 0, "z": 0, "vx": 0, "vy": 0, "lat": test_server.LAT,
                      "lon": test_server.LON, "speed": 0, "held": [], "sessions": [old]})
