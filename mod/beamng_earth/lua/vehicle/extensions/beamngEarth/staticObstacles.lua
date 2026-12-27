@@ -594,12 +594,17 @@ end
 
 -- Distance driven since the proof, summed from front positions a frame or a
 -- sample apart, so a bend counts no shorter than its chords.
-local function provenTravel()
-  if not proven then return end
+local function addTravel(run,p)
+  local dx,dy,dz=p.x-run.x,p.y-run.y,p.z-run.z
+  run.travel=run.travel+math.sqrt(dx*dx+dy*dy+dz*dz)
+  run.x,run.y,run.z=p.x,p.y,p.z
+end
+-- (the unfinished probe's own distance too: it becomes the next proof's)
+local function sampleTravel(current)
+  if not proven and not current.run then return end
   local p=obj:getFrontPosition()
-  local dx,dy,dz=p.x-proven.x,p.y-proven.y,p.z-proven.z
-  proven.travel=proven.travel+math.sqrt(dx*dx+dy*dy+dz*dz)
-  proven.x,proven.y,proven.z=p.x,p.y,p.z
+  if proven then addTravel(proven,p) end
+  if current.run then addTravel(current.run,p) end
 end
 
 -- A ceiling for an overrun probe from the last finished one, or nil to stop.
@@ -617,9 +622,16 @@ end
 local function advanceProbe(dt)
   local current=work
   current.age=current.age+(dt or 0)
-  provenTravel()
+  local sampled,why=pcall(sampleTravel,current)
+  if not sampled then
+    -- No position: the same fail-safe as a probe that could not sense.
+    work,checkWork,proven=nil,nil,nil
+    return false,false,why
+  end
   if current.timer then current.timer:stopAndReset() end
   local ok,result=coroutine.resume(current.thread)
+  local o=current.origin
+  if o and not current.run then current.run={travel=0,x=o.x,y=o.y,z=o.z} end
   if ok and coroutine.status(current.thread)~='dead' then
     local deadline=M.PROBE_MAX_S
     local pass=beamngEarth_oncomingPass
@@ -630,8 +642,9 @@ local function advanceProbe(dt)
     end
     if current.age>=deadline then
       -- An active pass needs this probe's own corridor; there the stop stands.
-      local cap=not (pass and pass.active()) and provenCap()
-      if cap then
+      local known,cap=false,nil
+      if not (pass and pass.active()) then known,cap=pcall(provenCap) end
+      if known and cap then
         limit(math.min(cap,lastCap or math.huge));phase,reason='probing','probe overrun: last clear probe'
       else
         limit(0);phase,reason='probing','probe budget exceeded'
@@ -646,10 +659,9 @@ local function advanceProbe(dt)
     -- origin; a passing, clearance or oncoming result does not.
     local clear=lastProbe and (lastProbe.hit or lastProbe.reach)
     if result and result.brakeDistance then clear=math.min(clear or math.huge,result.brakeDistance) end
-    local o=current.origin
-    if o and finite(clear) and (not result or result.brakeDistance) then
-      proven={clear=clear,travel=0,x=o.x,y=o.y,z=o.z}
-      provenTravel()
+    if current.run and finite(clear) and (not result or result.brakeDistance) then
+      proven=current.run
+      proven.clear=clear
     end
   end
   return false,ok,result
@@ -661,11 +673,12 @@ function M.updateGFX(dt)
     if not path or not bound or not beamngEarth_trafficSignals then return end
   end
   if not path or not bound or not mapmgr or mapmgr.mapData~=bound or not ai or ai.mode~='manual' then
+    proven=nil -- an idle helper holds a proof too: never kept across a stop of the AI
     if work or policy or goal or signalResult or waitReported or phase~='idle' then
       if ai and ai.mode~='manual' and beamngEarth_oncomingPass and not beamngEarth_oncomingPass.suspended() then
         beamngEarth_oncomingPass.reset()
       end
-      work,checkWork,proven=nil,nil,nil
+      work,checkWork=nil,nil
       release();goal=nil;signalResult=nil;phase='idle'
     end
     return

@@ -130,4 +130,28 @@ T.check(B.routeSpeed==0 and status.reason=='probe budget exceeded','reset forget
 M,B,p,md,ids,step,calls,E=fixture(true);clearRoad(E)
 settle(step);M.bindPath({2,3,4},md,true);status=overrun(M,step)
 T.check(B.routeSpeed==0 and status.reason=='probe budget exceeded','a new route forgets the old route proven distance')
+-- a bend driven during the probe that becomes the proof counts at its full length: 40 m out and back is no travel by
+-- the chord from the probe's origin to where it finished
+local function afterDetour(d)
+  local M,B,p,md,ids,step,calls,E=fixture(true);clearRoad(E)
+  E.obj.getFrontPosition=function()return {x=p.x,y=p.y,z=p.z}end
+  step();p.x=p.x+d;step();p.x=p.x-d
+  local s=settle(step);T.check(s.phase=='idle','the probe finishes clear')
+  overrun(M,step);p.y=p.y+20;s=step()
+  return s.probePending and B.routeSpeed
+end
+T.check(afterDetour(0)>0,'20 m on, the proven distance still carries the car')
+T.check(afterDetour(40)==0,'the way driven during a probe is taken off the distance it proved')
+-- the position failing while a proof is kept: the fail-safe stop, never an error out of the frame update
+M,B,p,md,ids,step,calls,E=fixture(true)
+settle(step);T.check(B.routeSpeed>0,'an obstacle ceiling is active')
+E.obj.getFrontPosition=function()error('position unavailable')end
+local fine=true
+for _=1,40 do local good=pcall(step);fine=fine and good end
+T.check(fine,'a failing position read stays inside the helper')
+T.check(M.status().phase=='unavailable' and B.routeSpeed==0,'and stops the car like any probe that cannot sense')
+-- a proof does not outlive a stop of the AI on a clear (idle) road
+M,B,p,md,ids,step,calls,E=fixture(true);clearRoad(E)
+settle(step);B.mode='stop';step();B.mode='manual';status=overrun(M,step)
+T.check(B.routeSpeed==0 and status.reason=='probe budget exceeded','stopping the AI forgets the proven distance')
 T.done('obstacle probe frame budget')
