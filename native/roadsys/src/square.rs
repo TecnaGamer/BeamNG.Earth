@@ -25,7 +25,7 @@ use crate::prof;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub const SQ_FORMAT: u64 = 13;    // 13 (709): a pin line's width from the lanes' new rows (net.rs outer, hang); 12: QP_FORMAT 15, a pin line's width counts where it is that wide (HALF_STEP_M); 11: QP_FORMAT 14 (net.rs ground_order: a deck just off the ground is not over one that is not; roads passing at a shallow angle keep their clearance); 10: a ground road comes up to the bridge it joins between its ends; a through road keeps its mapped lanes past a fork (net.rs fork_extra); 9: approaches on a smeared slope raised too (on_slope); 8: fitted depths, raised approaches (fill), a fork's side from a lane's width (geom.rs branch_side); 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
+pub const SQ_FORMAT: u64 = 14;    // 14: QP_FORMAT 16, the approach of a lifted deck takes half of the climb (FILL_LIFT_SHARE, GitHub #511); 13 (709): a pin line's width from the lanes' new rows (net.rs outer, hang); 12: QP_FORMAT 15, a pin line's width counts where it is that wide (HALF_STEP_M); 11: QP_FORMAT 14 (net.rs ground_order: a deck just off the ground is not over one that is not; roads passing at a shallow angle keep their clearance); 10: a ground road comes up to the bridge it joins between its ends; a through road keeps its mapped lanes past a fork (net.rs fork_extra); 9: approaches on a smeared slope raised too (on_slope); 8: fitted depths, raised approaches (fill), a fork's side from a lane's width (geom.rs branch_side); 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
 pub const SQUARE_M: f64 = 2000.0;
 pub const BAND_M: f64 = 250.0;
 pub const MARGIN_M: f64 = 850.0;
@@ -50,6 +50,17 @@ const FILL_FROM_M: f64 = 0.1;
 const FILL_SLOPE_M: f64 = 1.0;
 const FILL_BACK_M: f64 = 60.0;
 const FILL_FULL_M: f64 = 0.4;
+// (SQ 14) A fast road's deck that no survey measured, lifted off the ground at its end for what it crosses: its approach
+// comes up part of the way, so the climb is shared between the two. Left on the ground, the deck's last 14 m took all of it,
+// 2.4 m on a motorway in Perth (GitHub #511); raised all the way, it buried the roads beside it
+const FILL_LIFT_M: f64 = 1.0;           // m the deck's end stands over the ground from where on
+const FILL_LIFT_SHARE: f64 = 0.5;       // ... how much of the height its approach takes, less with the distance
+// m the lowest land under the deck lies below the land up to FILL_LIFT_BESIDE_M beside it, from where on and where in full:
+// on flat land the elevation does not have the road below any lower, so its plan digs it out, and the bridge comes down to
+// its own road (Aligarh, India, GitHub #1707: a hump of 3 m on a flat highway else)
+const FILL_LIFT_SEEN_M: [f64; 2] = [1.5, 2.0];
+const FILL_LIFT_BESIDE_M: f64 = 40.0;
+const FILL_LIFT_KMH: f64 = 80.0;
 /// (SQ 11) But an end mapped this close before the top of the wall it rests on, the road beside its foot, is at its ground
 /// there already: raised from the foot's height, the earth lay 3.6 m high in that road's lane (GitHub #1457).
 const WALL_REACH_M: f64 = prof::H_M;
@@ -1259,6 +1270,28 @@ fn on_slope(st: &net::Stroke, pr: &prof::Profiles, si: usize, e: f64, dir: f64) 
     None
 }
 
+/// (SQ 14) The share of the climb its approach takes where the structure u of stroke si is a fast road's deck without any
+/// measurement, its end at station e lifted off the ground (FILL_LIFT_M) over a road
+/// that the elevation has lying lower (FILL_LIFT_SEEN_M); 0 else.
+fn lifted(st: &net::Stroke, pr: &prof::Profiles, si: usize, u: &net::Sup, e: f64) -> f64 {
+    let (h, n) = (pr.h[si], pr.g[si].len());
+    if n == 0 || !(st.kmh >= FILL_LIFT_KMH) { return 0.0; }
+    let i = ((e / h + 0.5).floor() as usize).min(n - 1);
+    if !(pr.at(si, e) - pr.g[si][i] >= FILL_LIFT_M) { return 0.0; }
+    let (mut low, mut land) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (k, &g) in pr.g[si].iter().enumerate() {
+        let s = k as f64 * h;
+        if s >= u.s0 && s <= u.s1 {
+            if pr.ob[si].get(k).is_some_and(|o| o.is_finite()) { return 0.0; }
+            low = low.min(g);
+        } else if s >= u.s0 - FILL_LIFT_BESIDE_M && s <= u.s1 + FILL_LIFT_BESIDE_M {
+            land = land.max(g);
+        }
+    }
+    if !(low.is_finite() && land.is_finite()) { return 0.0; }
+    FILL_LIFT_SHARE * smooth((land - low - FILL_LIFT_SEEN_M[0]) / (FILL_LIFT_SEEN_M[1] - FILL_LIFT_SEEN_M[0]))
+}
+
 /// (SQ 11) Whether the structure's end at station e of a stroke (dir: the way out) lies just before the top of a wall:
 /// the ground WALL_M or more under the road at the end, back at it within WALL_REACH_M. z: the road's height at the end.
 fn before_wall(st: &net::Stroke, g_of: &dyn Fn(&[P2]) -> Vec<f64>, z: f64, e: f64, dir: f64) -> bool {
@@ -1357,9 +1390,9 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
     // in the elevation beside an abutment brought Chicago's Kennedy ramps' decks 3 m down onto the lanes under them,
     // GitHub #1785)
     let fill_ends: Vec<P2> = pr.stale.iter().flat_map(|&(si, a, b)| [net.strokes[si].line.at(a).0, net.strokes[si].line.at(b).0]).collect();
-    let mut near_ends: Vec<(P2, f64, f64)> = Vec::new();     // (an end, its height, how far it reaches)
-    let mut fill_own: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
-    for &(si, a, b) in &pr.stale { fill_own.entry(si).or_default().push((a, b)); }
+    let mut near_ends: Vec<(P2, f64, f64, f64, usize)> = Vec::new();     // (an end, its height, how far it reaches, its share, its stroke)
+    let mut fill_own: BTreeMap<usize, Vec<(f64, f64, f64)>> = BTreeMap::new();     // (from, to, share)
+    for &(si, a, b) in &pr.stale { fill_own.entry(si).or_default().push((a, b, 1.0)); }
     for (si, st) in net.strokes.iter().enumerate() {
         if pr.z[si].is_empty() { continue; }
         for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
@@ -1370,14 +1403,17 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
                     let d = (s - e) * dir;
                     d >= 0.0 && d <= FILL_OB_M && s >= u.s0 && s <= u.s1 && o.is_finite() && absf(o - pr.z[si][i]) <= FILL_OB_DZ_M
                 });
-                let reach = match (known, on_slope(st, &pr, si, e, -dir)) {
-                    (true, _) => FILL_NEAR_M,
-                    (false, Some(back)) => (back + FILL_NEAR_FADE_M).max(FILL_NEAR_M),
-                    (false, None) => continue,
+                let (reach, part) = match (known, on_slope(st, &pr, si, e, -dir)) {
+                    (true, _) => (FILL_NEAR_M, 1.0),
+                    (false, Some(back)) => ((back + FILL_NEAR_FADE_M).max(FILL_NEAR_M), 1.0),
+                    (false, None) => match lifted(st, &pr, si, u, e) {
+                        x if x > 0.0 => (2.0 * FILL_NEAR_M, x),
+                        _ => continue,
+                    },
                 };
-                near_ends.push((st.line.at(e).0, pr.at(si, e), reach));
+                near_ends.push((st.line.at(e).0, pr.at(si, e), reach, part, si));
                 let (a, b) = (e, e + dir * FILL_OB_M);
-                fill_own.entry(si).or_default().push((a.min(b).max(u.s0), a.max(b).min(u.s1)));
+                fill_own.entry(si).or_default().push((a.min(b).max(u.s0), a.max(b).min(u.s1), part));
             }
         }
     }
@@ -1390,7 +1426,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         let decks: Vec<f64> = arms.iter().filter(|&a| on(a) && !pr.z[a.stroke].is_empty()).map(|a| pr.at(a.stroke, at(a))).collect();
         if decks.is_empty() { continue; }
         let zd = decks.iter().sum::<f64>() / decks.len() as f64;
-        for a in arms.iter().filter(|&a| !on(a)) { near_ends.push((net.strokes[a.stroke].line.at(at(a)).0, zd, FILL_NEAR_M)); }
+        for a in arms.iter().filter(|&a| !on(a)) { near_ends.push((net.strokes[a.stroke].line.at(at(a)).0, zd, FILL_NEAR_M, 1.0, a.stroke)); }
     }
     let fitted = crate::fitdepth::depths(&net, &pr, g_of, &|p| sq_of(p) == sq);
     let mut sis: Vec<usize> = Vec::new();       // (each kept stroke's index in net.strokes: keep_ends)
@@ -1424,16 +1460,18 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
                 let s = (i as f64 * h).min(len);
                 let up = smooth((pr.z[si][i] - pr.g[si][i] - FILL_FROM_M) / FILL_FULL_M);
                 // (its own ends too: one the profile does not lift off the ground keeps its abutment's ground)
-                if own.iter().any(|&(a, b)| s >= a - SUP_TOL_M && s <= b + SUP_TOL_M) { return up; }
+                let mine = own.iter().filter(|&&(a, b, _)| s >= a - SUP_TOL_M && s <= b + SUP_TOL_M).fold(0.0f64, |m, x| m.max(x.2));
+                if mine > 0.0 { return up * mine; }
                 if st.support_at(s).kind != SUP_GROUND { return 0.0; }
                 let p = st.line.at(s).0;
                 if up <= 0.0 { return 0.0; }
                 let far = fill_ends.iter().fold(f64::INFINITY, |m, &e| m.min(norm(sub(p, e))));
-                let near = near_ends.iter().fold(0.0f64, |m, &(e, ze, reach)| {
+                let near = near_ends.iter().fold(0.0f64, |m, &(e, ze, reach, part, of)| {
                     let d = norm(sub(p, e));
-                    if d >= reach { return m; }
+                    // (part of the way: its own road alone, a side road under a viaduct in Taiwan came up 1.8 m with it)
+                    if d >= reach || (part < 1.0 && of != si) { return m; }
                     let off = absf(pr.z[si][i] - ze) - FILL_NEAR_GRADE * d;
-                    m.max(smooth((reach - d) / FILL_NEAR_FADE_M) * smooth((2.0 * FILL_NEAR_DZ_M - off) / FILL_NEAR_DZ_M))
+                    m.max(part * smooth((reach - d) / if part < 1.0 { FILL_NEAR_M } else { FILL_NEAR_FADE_M }) * smooth((2.0 * FILL_NEAR_DZ_M - off) / FILL_NEAR_DZ_M))
                 });
                 up * smooth((FILL_REACH_M - far) / FILL_FADE_M).max(near)
             }).collect();
@@ -2060,7 +2098,7 @@ mod tests {
     }
 
     /// (SQ 9) A bridge that is not measured, ending on an embankment the elevation has smeared to a slope (GitHub #514): the
-    /// ground is raised to the road as far as the slope goes. On ground that is level up to its ends nothing is.
+    /// ground is raised to the road as far as the slope goes. On ground that is level up to its ends at most half of the way.
     #[test]
     fn an_approach_on_a_smeared_slope_is_raised_as_far_as_it_goes() {
         let p = place(false, 0.0);
@@ -2108,6 +2146,28 @@ mod tests {
         assert_eq!(run(&w, false), [0.2, 0.4, 0.7, 0.7, 0.0, 0.0, 0.9, 0.9, 0.3, 0.0]);
         assert_eq!(run(&w, true), w);
         assert_eq!(run(&[0.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.8, 0.6, 0.0, 0.0], false), [0.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.8, 0.6, 0.0, 0.0]);
+    }
+
+    /// (SQ 14) A fast road's bridge that no survey measured, on level ground: lifted for the street it crosses, its own approach
+    /// comes up half of the way (GitHub #511). A slow road's, back on the ground within FILL_BACK_M, all the way as before.
+    #[test]
+    fn a_lifted_bridge_shares_the_climb_with_its_approach() {
+        // (the street under it `cut` m under the land, so the bridge's ends stand 5.6 m off the ground, or 2.7 m with a cut of 2 m)
+        let run = |kmh: f64, cut: f64| {
+            let g = move |p: &[P2]| -> Vec<f64> { g(p).iter().zip(p).map(|(z, q)| if absf(q[1]) > 20.0 { z + cut } else { *z }).collect() };
+            let mut p = place(false, 0.0);
+            p.segs[3].kmh = kmh;
+            prof::store_clear();
+            solve(&p, (-1, 0), &g, Opts::default())
+        };
+        let at = |s: &Square, y: f64| s.fill_at([-300.0, y], Some([0.0, 1.0]));
+        let (fast, slow) = (run(100.0, 2.0), run(50.0, 0.0));
+        for y in [38.0, -38.0] { assert!(absf(at(&fast, y) - FILL_LIFT_SHARE) < 0.05, "{}", at(&fast, y)); }
+        assert!(at(&fast, 80.0) < at(&fast, 60.0) && at(&fast, 36.0 + 2.0 * FILL_NEAR_M + 5.0) == 0.0);
+        assert_eq!(fast.fill_at([-250.0, 0.0], Some([1.0, 0.0])), 0.0, "the street under it");
+        assert_eq!(at(&run(100.0, 0.0), 38.0), 0.0, "flat land: the road below is dug out instead");
+        assert!(at(&slow, 38.0) > 0.9, "{}", at(&slow, 38.0));
+        prof::store_clear();
     }
 
     /// (SQ 8, QP 12) A bridge measured on the ground of the road it crosses is newer than its survey: not measured, its

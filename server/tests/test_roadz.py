@@ -636,6 +636,25 @@ class BridgeOverrideTest(unittest.TestCase):
         out2 = bp._observed([beside], pool, [line + [0.0, 40.0]], [z])
         self.assertGreater(float(np.median(out2[0])), FLAT + 5.0, "a deck beside it: measured (off its solve, FLAT + 4)")
 
+    @unittest.skipUnless(hasattr(fast._ef, "survey_older"), "earthfast surveyage.rs")
+    def test_a_deck_measured_on_the_road_it_crosses_is_newer_than_its_survey(self):
+        """GitHub #2156: a new bridge over a motorway between two ditches. The survey, flown before it, has the motorway where
+        the deck now is; over the ditches that is 2.7 m up, which counted as a deck. One measured over the motorway stays."""
+        import types
+
+        def elev(la, lo):
+            x = np.asarray(FRAME.geodetic_to_enu(la, lo, 0.0)[0], np.float64)
+            return FLAT - 2.6 * ((np.abs(x - 14.0) < 8.0) | (np.abs(x - 186.0) < 8.0))
+        bp = roads.BridgeProfiles(FRAME, lambda key: None, elev)
+        k = ("new", 0)
+        line = np.c_[np.linspace(0.0, 200.0, 101), np.zeros(101)]
+        pool = {k: (types.SimpleNamespace(width=9.0), line, 0.0, 1.0, 101, "")}
+        z = FLAT + 7.0 * np.sin(np.pi * np.linspace(0.0, 1.0, 101))
+        roadz.PROVIDER = StubProvider(lambda xy_, s: np.full(len(xy_), FLAT + 0.1))
+        np.testing.assert_allclose(bp._observed([k], pool, [line], [z])[0], z, atol=1e-9, err_msg="the solve")
+        roadz.PROVIDER = StubProvider(lambda xy_, s: FLAT + 5.5 * np.sin(np.pi * s / s[-1]))
+        self.assertLess(float(bp._observed([k], pool, [line], [z])[0].max()), FLAT + 6.0, "measured over the motorway")
+
     def test_short_deck_spike_refused(self):
         # a deck of three points (4.4 m: a culvert's bridge) measured 5 m over its ends in the middle keeps the solve:
         # the grade check skipped parts this short, and the spike stood across the road as a tent (GitHub #1066)
@@ -723,6 +742,23 @@ class GradingOverrideTest(unittest.TestCase):
         roadz.PROVIDER = StubProvider(lambda xy, s: np.full(len(xy), FLAT + 2.0))
         got = g3._end_lift(line[0])
         self.assertAlmostEqual(got[0], 2.0, places=6, msg="measured 2 m up: raised 2 m")
+
+
+    @unittest.skipUnless(hasattr(fast._ef, "survey_older_at"), "earthfast surveyage.rs")
+    def test_a_deck_on_the_motorway_it_crosses_is_not_measured_over_a_ditch(self):
+        """GitHub #2156 (_measured_over): 4 m over a ditch beside the motorway but on the ground at the motorway itself."""
+        g = grading._Planner(FRAME, FakeMD(overpass()), flat_elev)
+        line = np.c_[np.linspace(-35, 35, 36), np.zeros(36)]
+        way = np.c_[np.zeros(2), [-500.0, 500.0]]
+        cs = [{"ground": [(way, 6.0, "motorway")], "ground_link": [False]}]
+
+        def ground(p):
+            return FLAT - 4.0 * (np.abs(np.asarray(p)[:, 0] - 25.0) < 4.0)
+        roadz.PROVIDER = StubProvider(lambda xy, s: np.full(len(xy), FLAT + 0.2))
+        self.assertAlmostEqual(g._measured_over(line, ground), 4.2, places=6)
+        self.assertEqual(g._measured_over(line, ground, cs), 0.0)
+        roadz.PROVIDER = StubProvider(lambda xy, s: np.full(len(xy), FLAT + 6.0))
+        self.assertAlmostEqual(g._measured_over(line, ground, cs), 10.0, places=6, msg="a deck over the motorway")
 
 
 @unittest.skipUnless(NATIVE, "earthfast roadz kernels")

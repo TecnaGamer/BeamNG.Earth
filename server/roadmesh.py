@@ -2279,6 +2279,10 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
         mats.append(DECK_SIDE)
     medians = _slab_medians(rb, context)
     tops = {}               # (sides' material, slab depth) -> the indices of its pieces' tops in P (_slabs_from_tops)
+    drawn = [np.column_stack((c["xy"], c["deck_z"]))[np.asarray(c["T"], np.int64)].reshape(-1, 9) for c in faces]
+    drawn = np.concatenate(drawn, dtype=np.float64) if drawn else np.zeros((0, 9))
+    import fast
+    follow = getattr(fast._ef, "girder_tops", None) if len(drawn) else None     # (an older native module: as before)
     for n, (r, c) in enumerate(rb):
         left, right, v, m, layer, z = r
         active_field = junctions.get(c.get('fid'))
@@ -2327,6 +2331,9 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
             grz = active_field.at(gr) if active_field is not None else z
             if bk is not None:
                 glz, grz = tilted(left, right, z, bk, gl), tilted(left, right, z, bk, gr)
+            if follow is not None and c.get("surface_ref"):     # (the road drawn over them comes down to the ground at a
+                # bridge's end, its height line does not: girders stood through the lanes, GitHub #2172)
+                glz, grz = follow(drawn, np.r_[np.c_[gl, glz], np.c_[gr, grz]], k).reshape(2, k)
             GL, GR = np.c_[gl, glz - slab] - origin, np.c_[gr, grz - slab] - origin
             GLb, GRb = GL - [0, 0, gird], GR - [0, 0, gird]
             if shells.ON:

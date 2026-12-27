@@ -530,6 +530,7 @@ TWIN_M = 60.0               # m: another abutment this near whose approach runs 
 TWIN_TOP_TOL_M = 1.0        # m: ... or stands within this of its top already (its fill at the same level)
 OVERHEAD_END_M = 60.0       # m: a bridge mapped a level higher over an overpass's ramp, its ends this far off, caps no ramp
 TWIN_SHARE = 0.5            # ... and is raised at least this share as much rises with it (no cap between them)
+RISING_BESIDE_M = 20.0      # m: a road this near an abutment caps it, also where it caps no twin (_end_lift_calc)
 APPROACH_CAP_GRADE = 0.10   # steepest grade a ramp falls at where a road beside it caps it (a cap alone dropped 3 m
                             # in 8 m by a side road north of the I-20 bridge near Temple, GA, 2026-10-20)
 
@@ -4253,9 +4254,11 @@ class _Planner:
             return None
         return float(np.min(z[ok]))
 
-    def _measured_over(self, bridge, z_at):
+    def _measured_over(self, bridge, z_at, cs=None):
         """The measured deck's most over the ground under it (m), along the bridge every DECK_STEP (a straight overpass is
-        often mapped as two points, both on the ground); None when nothing is measured."""
+        often mapped as two points, both on the ground); None when nothing is measured. cs (cells, their _cell_enu): 0
+        where it lies on the ground at each freeway the bridge crosses, from before the bridge, whatever it is over a
+        ditch beside them (GitHub #2156: earthfast surveyage.rs)."""
         import roadz
         prov = roadz.PROVIDER
         if prov is None:                # (no survey: nothing measured, as its handler answered before)
@@ -4273,7 +4276,15 @@ class _Planner:
         ok = np.isfinite(z)
         if not ok.any():
             return None
-        return float(np.nanmax(z[ok] - np.asarray(z_at(line[ok]), np.float64)))
+        g = np.full(len(z), np.nan)
+        g[ok] = np.asarray(z_at(line[ok]), np.float64)
+        import fast
+        if cs is not None and hasattr(fast._ef, "survey_older_at"):
+            at = [float(c[1]) for cr in self._freeway_crossings(line, cs) for c in cr]
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
+            if at and fast._ef.survey_older_at(np.ascontiguousarray(z), g, s, np.asarray(at, np.float64)):
+                return 0.0
+        return float(np.nanmax(z[ok] - g[ok]))
 
     def _coarse(self, key):
         """Is cell key's elevation only the coarse global model (dem.coarse_at its centre)? False without a DEM."""
@@ -4466,13 +4477,18 @@ class _Planner:
     def _crosses_freeway(self, bridge, cs):
         """Does the bridge line (k, 2) itself cross a freeway's carriageway (JUNCTION_UNDER_CLASSES, not a link) among
         the ground roads of the cells cs (their _cell_enu)?"""
+        return any(self._freeway_crossings(bridge, cs))
+
+    @staticmethod
+    def _freeway_crossings(bridge, cs):
+        """Where the bridge line (k, 2) crosses freeways (_crosses_freeway): per carriageway roads._crossings_by's."""
         b = np.asarray(bridge, np.float64)[:, :2]
         lo_, hi_ = b.min(0) - 5.0, b.max(0) + 5.0
         fw = [np.asarray(line, np.float64)[:, :2] for c in cs
               for (line, _h, cls), lk in zip(c["ground"], c.get("ground_link") or [False] * len(c["ground"]))
               if cls in JUNCTION_UNDER_CLASSES and not lk and len(line) >= 2
               and not ((np.asarray(line)[:, :2].max(0) < lo_).any() or (np.asarray(line)[:, :2].min(0) > hi_).any())]
-        return bool(fw) and any(cr for cr in roadsmod._crossings_by([b], fw))
+        return roadsmod._crossings_by([b], fw) if fw else []
 
     def _jr_at(self, xy, computed=False):
         """Does the bridge whose abutment is at xy span a freeway (JUNCTION_UNDER_CLASSES: _end_lift_raw found it)?
@@ -6652,7 +6668,7 @@ class _Planner:
             raise LookupError("a cell's road parts round it could not be read")
         if not len(cand):
             return got
-        keep, lifts = [], {}
+        keep, lifts, rising = [], {}, []
 
         def ground_z(p):
             la_, lo_, _ = self.frame.enu_to_geodetic(np.array([p[0]]), np.array([p[1]]), 0.0)
@@ -6674,6 +6690,10 @@ class _Planner:
                         if FAST_DECK_GROUND and other is not None and not other[3] and \
                                 not (len(other) > 5 and other[5]) and self._end_never_raised(cand[k]):
                             lift_o = 0.0        # (asked, never raised: its road stays down beside this ramp)
+                        if JUNCTION_RAISE_ON and JR_CAPS and other is not None and len(other) == len(got) == 4 and \
+                                lift_o >= max(JUNCTION_MIN_LIFT, TWIN_SHARE * float(got[0])) and \
+                                self._jr_at(cand[k], computed=True):
+                            rising.append({_line_key(ln) for ln, _h in other[1]})
                         lifts[kk] = (lift_o, ground_z(cand[k]) + lift_o)
                     # (raised as much, or standing as high already: its approach's fill is at this one's level, no
                     # conflict between them: Overpass Road's westbound deck starts 9 m higher than the eastbound's,
@@ -6683,6 +6703,14 @@ class _Planner:
                          and self._jr_at(xy, computed=True) and lifts[kk][1] >= top - TWIN_TOP_TOL_M)
             if not twin:
                 keep.append((line, half))
+        # (a road that does not cap such a twin rises with it, or has its junction raised by it: it does not cap this ramp
+        # either. A busway between a street's two carriageways, all three onto new bridges over I-94, crosses their
+        # junction without a node of its own: its ramp fell back to the old ground, 4 m under the lanes beside it, GitHub
+        # #2156; one that passes right beside this abutment stands at its own ground there and caps it as before: the
+        # lanes beside a street's end at Porte Maillot in Paris, GitHub #1083)
+        if rising:
+            keep = [(ln, h) for ln, h in keep if all(_line_key(ln) in r for r in rising) or
+                    _seg_dist(np.asarray(ln, np.float64)[:, :2], np.asarray(xy, np.float64)[:2]) <= RISING_BESIDE_M]
         return (got[0], keep) + tuple(got[2:])
 
     @_marked("_xsolve_cache", lambda self, bridge: (
@@ -7669,7 +7697,7 @@ class _Planner:
             # (nor a bridge a source measured: its height is known, the clearance rules' guess at an end its measurement
             # does not reach was 10 m too high for a JFX ramp's deck at Penn Station in Baltimore; a "measurement" lying
             # on the ground, from before the bridge, is none: GitHub #1045)
-            over = self._measured_over(bridge, z_at)
+            over = self._measured_over(bridge, z_at, cs)
             if over is not None and over < OBS_NO_DECK_M:
                 # (measured on the ground: from before the bridge only where its own line crosses a freeway, as no real
                 # deck lies on one; a JFX ramp's short deck at Penn Station, measured 0.06 m over the bare earth on its
@@ -7750,7 +7778,7 @@ class _Planner:
                 break
         seen = self._observed_lift(bridge, xy, z_at)
         if seen is not None and seen[0] < APPROACH_MIN_LIFT and best is not None and best >= OBS_STALE_LIFT_M \
-                and (self._measured_over(bridge, z_at) or 0.0) < OBS_NO_DECK_M and self._crosses_freeway(bridge, cs):
+                and (self._measured_over(bridge, z_at, cs) or 0.0) < OBS_NO_DECK_M and self._crosses_freeway(bridge, cs):
             # (a "deck" measured nowhere OBS_NO_DECK_M over the ground under it, its own line over a freeway, where the
             # clearance over the road under it needs this lift: a measurement from before the bridge was built: a
             # diverging diamond's new deck over I-75 in Ohio sat 0.7 m over the interstate, GitHub #1045. A real deck
@@ -10205,6 +10233,11 @@ def bridge_chain_ends_free(line, all_bridges, xy):
     line = np.asarray(line, np.float64)
     end = line[0, :2] if dnp.hypot(*(line[0, :2] - xy[:2])) <= dnp.hypot(*(line[-1, :2] - xy[:2])) else line[-1, :2]
     return not fast._ef.plan_bridges_joined(_f64_lines(all_bridges), line, end[None], 0.75, False)[0]
+
+
+def _line_key(line):
+    """A line's key whatever cell's copy it is (_end_lift_calc): its ends to 0.1 m and its points."""
+    return deck_key(line, 0.0)
 
 
 def deck_key(line, half):

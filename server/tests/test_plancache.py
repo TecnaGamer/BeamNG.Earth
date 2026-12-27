@@ -2507,7 +2507,7 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 172 (the third tunnel batch) and FACTS_FORMAT 46, and at 114.35 cells keep the very key dev gave them (literals made on dev
+        """PLANS_FORMAT 172 (the third tunnel and the seventh bridge batch) and FACTS_FORMAT 46, and at 114.35 cells keep the very key dev gave them (literals made on dev
         d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*); the runway's cells the dev
         formula above."""
         import revisit

@@ -193,6 +193,8 @@ mod delineators;
 mod stationgeom;
 mod busstation;
 mod bridgepiers;
+mod girders;
+mod surveyage;
 mod railpiers;
 mod bdtopo;
 mod nycmassing;
@@ -7114,6 +7116,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(underdeck::deck_capped, m)?)?;
     m.add("DECK_CAP_ABUT", true)?;
     m.add_function(wrap_pyfunction!(underdeck::bank_top, m)?)?;
+    m.add_function(wrap_pyfunction!(girders::girder_tops, m)?)?;
+    m.add_function(wrap_pyfunction!(surveyage::survey_older, m)?)?;
+    m.add_function(wrap_pyfunction!(surveyage::survey_older_at, m)?)?;
     m.add_function(wrap_pyfunction!(townsigns_de::town_sign_snap, m)?)?;
     m.add_function(wrap_pyfunction!(townsigns_de::town_sign_select, m)?)?;
     m.add_function(wrap_pyfunction!(gradeguard::grade_guard, m)?)?;
