@@ -7,6 +7,8 @@ What changed in each release of BeamNG.Earth, newest first.
 (The bridge, tunnel, lane and street changes below come from several branches that were only just put together. The combination has not been checked in a game yet: where a line says something was seen in a game or in a test drive, that was one branch alone. Most need the new server module.)
 
 ### Added
+- France: mapped hedgerows and windbreaks should stand along the field edges, with cypresses and olives in the Mediterranean south and leafy hedges elsewhere (thanks Madderose, #1425). Not yet checked in a game by us.
+- France: vineyards, olive groves and orchards the map is missing should be planted in rows, from the fields the farmers register each year (thanks Madderose, #1424). Not yet checked in a game by us.
 - France: farm buildings, sheds and houses the map is missing should now appear, at their measured heights, from the national map agency's data (thanks Madderose, #1422). Not yet checked in a game by us.
 - Germany: the ten federal states that had no detailed aerial photos (Hamburg, Bremen, Schleswig-Holstein, Mecklenburg-Western Pomerania, Brandenburg, Saxony-Anhalt, Saxony, Thuringia, Saarland and Rhineland-Palatinate) should now get 20 cm photos from their open data on the near and middle ground (thanks Henner4746, #1542). Not yet checked in a game by us.
 - The 2D map should now show the roads you have driven as a cyan line that stays between sessions, with a total distance driven and a scale bar (Layers > Roads driven tracker, on by default; the distances stay on your computer). GitHub #365, thanks OmdevShastri, #494. The line on the map and the driven distance were checked in a game.

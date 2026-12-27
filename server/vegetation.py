@@ -68,7 +68,7 @@ VERSION = 63          #(the cached cells hold their groups: 14 for the regional 
                       # predominantly deciduous woods (dev), and on the lane branch no tree on the asphalt between a
                       # small island's kerb and its roads, _mask_corners; 62: both together, the road train (37 to
                       # 61 were used by other branches' caches in git history, so not reused); 63: France's measured
-                      # buildings the map lacks kept clear)
+                      # buildings the map lacks kept clear, its mapped hedgerows, its declared vineyards and orchards)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -773,7 +773,7 @@ class Vegetation:
             return [None] * len(f.kind)
 
     # --- the measured layers that come per map cell (France: bdtopo.Source and its kin) ---
-    MEASURED = ("bdtopo",)
+    MEASURED = ("bdtopo", "haie", "rpg")
 
     def _measured_start(self, key):
         """{name: source} of the MEASURED layers that cover cell key, their downloads started (the cell's own only)."""
@@ -913,6 +913,12 @@ class Vegetation:
             tops |= moved
         solid = blocked.copy()              # (buildings, water, decks: no mapped tree there, natural_trees)
         blocked |= road
+        hedgerow = hedge_mask = None        # (France's mapped hedges, hedgerows.py: the canopy's tops on them are them)
+        if "haie" in measured:
+            import hedgerows
+            hedgerow, hedge_mask = hedgerows.items(self._measured(measured, "haie", key), chm, hs, blocked, cd.bounds)
+            if hedge_mask is not None:
+                tops &= ~hedge_mask
         jj, ii = np.nonzero(tops)
         # one top per crown (flat crowns had several); a crown's radius in pixels as at MERC_REF_LAT (chm.dx / k), and
         # equal heights (a canopy raster upsampled into flat plateaus) ranked by a hash of the global pixel, not by
@@ -1007,6 +1013,15 @@ class Vegetation:
         except Exception as e:                  # not at hand: scattered as before (the cell not kept)
             log.debug("vegetation: land use of %s: %s", (x, y), e)
             self._short()
+        fields, planted_map = None, None    # (France's vineyards and orchards the map lacks: cropland.py)
+        if "rpg" in measured:
+            import cropland
+            fields = cropland.layer(self._measured(measured, "rpg", key), lu)
+            if fields is not None:
+                planted_map = orchard | vines       # (none of their rows on the map's own fields)
+                fclass = fields.attrs["class"].astype(str)
+                _mask_polys(fields, orchard, chm, 0.0, select=fclass == "orchard")
+                _mask_polys(fields, vines, chm, 0.0, select=fclass == "vineyard")
         if paths.blockers:
             keep = _off_paths(tree, paths.frame, paths.blockers)
             tree, lcls = tree.take(keep), lcls[keep]
@@ -1024,16 +1039,31 @@ class Vegetation:
             got = natural.ground_codes([own_land])
             if got:
                 nat_ground = natural.code_raster(got, h.shape, (chm.x0, chm.y0, chm.dx, chm.dy))
+        if hedge_mask is not None:          # (nothing scattered or planted in a mapped hedge)
+            blocked = blocked | hedge_mask
         scatter = self._scatter(cd, lc, blocked | paved | orchard | vines, chm, hs, nat_ground)
         edge = self._edge(cd, lc, blocked | orchard | vines, road, chm, hs)
         bounds = (lon0, lat0, lon1, lat1)
         planted = orchard_items(lu, chm, blocked, bounds)
         hedges = farm_foliage(lu, chm, blocked, bounds)
         rows = vineyard_items(lu, chm, blocked, bounds, self._heights if self.dem is not None else None)
+        if fields is not None:
+            free = blocked | planted_map
+            planted = _concat_all([planted, orchard_items(fields, chm, free, bounds)])
+            rows = _concat_all([rows, vineyard_items(fields, chm, free, bounds,
+                                                     self._heights if self.dem is not None else None)])
         bales = bale_items(lu, chm, blocked, bounds)
         extra = []
         if mapped is not None:
             extra.append(self._mapped_items(mapped, lc, leaf, chm, near_water, (lat0 + lat1) / 2))
+        if hedge_mask is not None:
+            if mapped is not None and len(extra[0]):    # (a tree OpenStreetMap maps in the hedge stands there itself)
+                at = np.zeros(h.shape, bool)
+                tx, ty = _to3857(extra[0].lon, extra[0].lat)
+                at[np.clip(((chm.y0 - ty) / chm.dy).astype(np.int64), 0, n_r - 1),
+                   np.clip(((tx - chm.x0) / chm.dx).astype(np.int64), 0, n_c - 1)] = True
+                hedgerow = hedgerow.take(_keep_off_mask(hedgerow, _dilate(at, 1), chm))
+            extra.append(hedgerow)
         if natural.CLIFFS and own_land is not None:
             extra.append(self._cliffs(own_land, solid, road, chm, (lat0 + lat1) / 2, (ex0, ey0, ex1, ey1)))
         if natural.VEG_ON:              # (the sources, natural.S_*: the mapped refine the measured and the inferred)
@@ -1591,7 +1621,8 @@ def orchard_items(feats, chm, blocked, bounds=None):
         return _empty()
     cls = np.asarray(feats.attrs["class"]).astype(str)
     ids = getattr(feats, "ids", None)
-    xs, ys, hs, yaws, ranks, us = [], [], [], [], [], []
+    olive = feats.attrs.get("olive")        # (cropland.layer's: an olive grove)
+    xs, ys, hs, yaws, ranks, us, ol = [], [], [], [], [], [], []
     seen = set()
     for i in np.flatnonzero((np.asarray(feats.kind) == 3) & (cls == "orchard")):
         fid = ids[i] if ids is not None else i
@@ -1656,18 +1687,21 @@ def orchard_items(feats, chm, blocked, bounds=None):
         yaws.append(yaw0 + (uh - 0.5) * 24.0)
         ranks.append(uh * 0.18)
         us.append(uh)
+        ol.append(np.full(len(uh), olive is not None and bool(olive[i])))
     if not xs:
         return _empty()
     lon, lat = np.concatenate(xs), np.concatenate(ys)
     height = np.concatenate(hs).astype(np.float32)
     yaw = np.concatenate(yaws).astype(np.float32)
     rank = np.concatenate(ranks).astype(np.float32)
-    u = np.concatenate(us)
+    u, ol = np.concatenate(us), np.concatenate(ol)
     if len(lon) > ORCHARD_CELL_MAX:
         keep = np.sort(np.argsort(rank, kind="stable")[:ORCHARD_CELL_MAX])
         lon, lat, height, yaw, rank, u = lon[keep], lat[keep], height[keep], yaw[keep], rank[keep], u[keep]
+        ol = ol[keep]
     group = np.full(len(lon), G_DECIDUOUS, np.uint8)
     group = regional(group, height, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u)
+    group = np.where(ol, G_OLIVE, group).astype(np.uint8)
     return Items(lon, lat, height, (0.12 * height + 1.0).astype(np.float32),
                  np.full(len(lon), KIND_TREE, np.uint8), group, rank, yaw, np.ones(len(lon), np.float32))
 

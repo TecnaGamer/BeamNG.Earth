@@ -126,6 +126,7 @@ FEATURES = {
     "roof:lod2-wien": "Stadt Wien (data.wien.gv.at)",
     "roof:3dbag": "3DBAG (tudelft3d, 3DGI)",
     "bld:bdtopo-fr": "IGN BD TOPO",
+    "veg:haie-fr": "IGN BD TOPO", "veg:rpg-fr": "IGN RPG",
     "bld:landsd-hk": "HK Gov LandsD (CSDI)",
     "bld:nyc-3d": "NYC 3-D Building Model (OTI)",
     "roadz:hk": "HK Gov TD and CEDD (DATA.GOV.HK, CSDI)",
@@ -154,6 +155,9 @@ LONG = {
                   "data changed",
     "bld:bdtopo-fr": "Buildings the map lacks, building heights, storeys, materials and use: IGN, BD TOPO (Licence "
                      "Ouverte / Etalab 2.0), data changed",
+    "veg:haie-fr": "Hedgerows in France: IGN, BD TOPO (Licence Ouverte / Etalab 2.0), data changed",
+    "veg:rpg-fr": "Vineyards, olive groves and orchards in France: IGN / ASP, Registre Parcellaire Graphique 2024 "
+                  "(Licence Ouverte / Etalab 2.0), data changed",
     "bld:landsd-hk": "Building heights and storeys in Hong Kong: Building layer of the Lands Department, (c) "
                      "Government of the Hong Kong SAR, from the CSDI Portal, data changed",
     "bld:nyc-3d": "NYC Office of Technology and Innovation, 3-D Building Model (2014); NYC Building Footprints",
@@ -184,7 +188,8 @@ SHORT.update(FEATURES)
 # Both canopy sources include the Meta/WRI credit. Show the forest type alongside it once.
 SHORT["canopy:meta-wri-chm"] += " (Forest type: " + FEATURES["leaf:lc100"] + ")"
 GROUPS = [("img", "Imagery", "Far imagery"), ("dem", "Elevation", "Far elevation"), ("map", "Map", "Far map"),
-          ("land", "Land cover", "Far land cover"), ("canopy", "Trees", "Far trees"), ("sea", "Sea depth", "Far sea"),
+          ("land", "Land cover", "Far land cover"), ("canopy", "Trees", "Far trees"),
+          ("veg", "Hedges and fields", "Far hedges and fields"), ("sea", "Sea depth", "Far sea"),
           ("bridge", "Bridges", "Far bridges"), ("model", "3D models", "Far 3D models"),
           ("roof", "Roofs", "Far roofs"), ("bld", "Buildings", "Far buildings"),
           ("roadz", "Road heights", "Far road heights"),

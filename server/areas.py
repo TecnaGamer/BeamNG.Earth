@@ -65,6 +65,8 @@ CELL_RING = 2               # cells round the box (roads, bridges and buildings 
 # The measured buildings that come per map cell, a step each (the MapData attribute is the step's kind): the label of
 # the area's note and the host (netfetch lane) their downloads count against.
 MEASURED = {"bdtopo": ("France's measured buildings", "data.geopf.fr#ign_wfs"),
+            "haie": ("France's mapped hedgerows", "data.geopf.fr#ign_wfs"),
+            "rpg": ("France's vineyards and orchards", "data.geopf.fr#ign_wfs"),
             "hkbuildings": ("Hong Kong's measured buildings", "portal.csdi.gov.hk")}
 DEM_ZOOMS_FAR = (12, 13, 14)    # the far rings' and the ground filter's zooms (dem.GLOBAL_ZOOM ..)
 DEM_RING = 1                # z12 tiles round the box (the ground filter's neighbours)
@@ -679,7 +681,7 @@ class Areas:
         im = self.s.imagery
         sizes = self._sizes()
         req = {}
-        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, "bdtopo": 0, "hkbuildings": 0,
+        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, **{n: 0 for n in MEASURED},
                    "hklamps": 0, "osmtags": 0}
         dl = disk = 0.0
         for st in steps:
@@ -747,8 +749,8 @@ class Areas:
             hosts.append([host, int(r), round(d, 2)])
         seconds = n_req * REQUEST_S + cells * CELL_S + geo_missing * WORLD_TILE_S
         return {"ok": True, "km2": round(km2, 2), "items": len(steps),
-                "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"] + missing["bdtopo"]
-                + missing["hkbuildings"] + missing["hklamps"] + missing["osmtags"],
+                "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"]
+                + sum(missing[n] for n in MEASURED) + missing["hklamps"] + missing["osmtags"],
                 "downloadBytes": int(dl), "diskBytes": int(disk), "seconds": int(seconds), "days": round(days, 2),
                 "hosts": hosts, "excluded": sorted(excluded), "worldTiles": len(geo), "worldMissing": geo_missing}
 
