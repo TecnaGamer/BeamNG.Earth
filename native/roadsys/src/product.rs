@@ -229,6 +229,7 @@ impl ReadNet {
         for st in &mut net.strokes {
             st.slots = Vec::new();
             st.right_windows = Vec::new();
+            st.outer = Vec::new();
             st.stations = Vec::new();
             st.dense = Vec::new();
             st.sup = Vec::new();
