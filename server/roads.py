@@ -1064,8 +1064,9 @@ def _facts_key(feats, kind, extra):
     # (by FACTS_FORMAT, not the code: kept across updates, the user, 2026-11-02; cid carries the map data's versions)
     # (MAPPED_RANGES: the facts of the mapped ranges, apart from everyone else's)
     if MAPPED_RANGES():
-        kind = f"{kind}.mapped4"        # (2, t1j: the tunnels' specs by the mapped ranges, _bridge_specs; 3: mapped_ranges;
-                                        # 4: END_HOME_M, whose test builds kept their shorter ranges as mapped3)
+        kind = f"{kind}.mapped5"        # (2, t1j: the tunnels' specs by the mapped ranges, _bridge_specs; 3: mapped_ranges;
+                                        # 4: END_HOME_M, whose test builds kept their shorter ranges as mapped3;
+                                        # 5: END_NODE_M, a bridge not carried on past a road joined at its end)
     return revisit.format_key("cellfacts", FACTS_FORMAT, kind, cid, extra)
 
 

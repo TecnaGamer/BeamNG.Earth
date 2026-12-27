@@ -731,7 +731,7 @@ class SliceRuleKeyTest(unittest.TestCase):
 
     VKEY_RULE2 = "f2527037db973eff93a4785778ba1603"      # (the frozen 1.11.4 doc + slice_rule 2; tq557, pinned once)
 
-    VKEY_LIVE = "567ec4216593e0fe97d8a26aa66aec4a"      # (the same with PLANS_FORMAT 170 and FACTS_FORMAT 46)
+    VKEY_LIVE = "5df43adf624f7ef13dbe193f2e43970b"      # (the same with PLANS_FORMAT 171 and FACTS_FORMAT 46)
 
     def test_vkey_doc_live_default_env(self):
         """PLAN-v6 8 / 9: in a fresh interpreter with a default player's environment (build_decisions.player_env,
@@ -754,9 +754,9 @@ class SliceRuleKeyTest(unittest.TestCase):
                            capture_output=True, text=True, timeout=300)
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])
         doc, vk = json.loads(p.stdout.strip().splitlines()[-1])
-        # (PLANS_FORMAT 170 and FACTS_FORMAT 46, the road train; the archives made before them are not read)
+        # (PLANS_FORMAT 171 and FACTS_FORMAT 46, the road train; the archives made before them are not read)
         self.assertEqual((rule2["plans"], rule2["facts"]), ("114.35", 35))
-        live = dict(rule2, plans="170.46", facts=46)
+        live = dict(rule2, plans="171.46", facts=46)
         self.assertEqual(doc, live, "the live doc moved from 1.11.4's by more than slice_rule and the two formats "
                                     "(a moved golden: stop)")
         self.assertEqual(vk, self.VKEY_LIVE)

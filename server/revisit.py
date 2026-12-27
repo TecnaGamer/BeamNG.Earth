@@ -875,7 +875,7 @@ def keyed_env(k):
 #    RAMP_OVER, NOSE_SHARE);
 #  - GitHub #1762: a ramp's deck ends at its own height at its nose on a road that is on the ground (deck.rs NOSE_LEVEL_M);
 #  - GitHub #1782 (the owner, 2026-12-23): a bridge the map ends over a road goes on past that road (roads.mapped_ranges;
-#    the cell facts of the mapped ranges "mapped4"), nothing else about its mapped ends changes;
+#    the cell facts of the mapped ranges "mapped4", "mapped5" since roads.END_NODE_M), nothing else about its mapped ends changes;
 #  - GitHub #1744: a deck's hand-over leaves out the ground nodes in a cutting far under it (handover.rs TOP_NEAR_M;
 #  - GitHub #1785: ground raised to a road ends at the edge of a road running beside it, also where that one's own change
 #    has faded out or is none (roadshape/pins.rs kept_beside; the height targets of roads that stay: pins_near's still);
@@ -962,13 +962,17 @@ ROADSYS_STRUCTURES_VERSION = 2
 # 32: the road train, 2026-12-26: 26 and 27 together, with the lane branches (28-31 are PR #1779's).
 # 33 (2026-12-27, the train's drives at Fort Pitt): lanes past two forks and beside a squeeze stay in line, no
 # ridge at a tunnel's mouth (earthfast 709).
-ROADSYS_SURFACE_VERSION = 33
+# 34 (2026-12-27, the train's pictures; earthfast 710): a deck end's lift fades out in its own part (endmatch.rs
+# lifts_held; I-895 in Baltimore), an open cut between two lids level to both mouths (tunnelmouth.rs in_width), a mapped
+# bridge that ends at a junction ends there (roads.END_NODE_M; Vienna).
+ROADSYS_SURFACE_VERSION = 34
 # BNE_ROADSHAPE 14 (profile with the v3 surface: 12 / 13), BNE_ROADSURF_V3=surface 9 (the bridge batch, 2026-12-22): a
 # fork's branch side from a lane's width of separation (native/roadsys geom.rs branch_side; GitHub #1753).
 # The road train (2026-12-26): BNE_ROADSYS 24 and BNE_ROADSURF_V3=surface 13, the bridge batch's (23, 9) with the lane
 # branches' (10, below) and the tunnels' (11 and 12 were used on two of their branches): no kept block of a test build
 # of one branch alone is read as this one's. BNE_ROADSYS 25 (2026-12-27): the lanes' rows of earthfast 709, which the
-# plans' pin lines take their widths from (square.rs SqStroke.half).
+# plans' pin lines take their widths from (square.rs SqStroke.half). BNE_ROADSYS 26 (2026-12-27): earthfast 710, the
+# mapped bridges' ends the road network is made with, a tunnel's mouth and the deck ends' lifts (34 above).
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
 # BNE_RURAL_BANK 1 (PR #1528): the banked country roads' own version, so a later change to how the road's lean is read
@@ -976,7 +980,7 @@ ROADSYS_SURFACE_VERSION = 33
 # lidar shows them (grading.ROAD_LIDAR_ON).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 25, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 26, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 
