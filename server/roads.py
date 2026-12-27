@@ -6426,7 +6426,8 @@ def curve_profile(s, g, req, z0, zL, g0=0.0, gL=0.0, max_grade=None, lift=None, 
     # the one that rises least above what is needed (a long curve over a short clearance stretch had to
     # be lifted 14 m over the Fremont Bridge's 58 m), else the one falling least short
     best = None
-    for kf in (1.0, 0.5, 0.25, 0.12, 0.067):
+    # (0.12 is the last: from there on DECK_CURVE_KMIN sets the length, and a shorter try is the same curve again)
+    for kf in (1.0, 0.5, 0.25, 0.12):
         z = _curve_try(s, want, cap, z0, zL, g0, gL, step, L, DECK_CURVE_K * kf, iters)
         short = float(np.max(want - z))
         over = float(np.max(z) - np.max(want))
@@ -7954,6 +7955,13 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
                 along = at(off)
                 if sweden and how == "bus":      # (M6: broken, wider than the lane lines)
                     mark("lane", "line_white", max(lw_, markings.M6_W), along, markings.M6_PATTERN)
+                    continue
+                if st.bus is not None and how == "bus":
+                    # (where lanes open or close: only beside a lane that is there, as the lane lines below)
+                    runs = [(along, 0.0)] if lane_growth is None else \
+                        _lane_runs(along, drive / 2 - lane_growth[0] * off - lane_growth[2])
+                    for piece, before in runs:
+                        mark("lane", "line_white", st.bus[0], piece, st.bus[1:], dash_phase=phase + before)
                     continue
                 if lane_growth is None:
                     mark("lane", "line_white", lw_, along, None if how else pat)
@@ -9803,6 +9811,7 @@ class BridgeProfiles:
 
     END_JOINS = True        # (TunnelProfiles: none)
     STRUCTURES = True       # the chain's structure groups (structures.py; TunnelProfiles: none)
+    MEMBERS = True          # its piers and truss members; False (on the instance): a store read for heights and depths alone
     READS_LIMITS = True     # the height limits of the roads under (road_sign_at; TunnelProfiles: none)
 
     def _end_joins_of(self, lines, halves, ground):
@@ -10809,7 +10818,7 @@ class BridgeProfiles:
         decks = {k: (v[1], v[2], v[0].width / 2) for k, v in ((k, shaped.get(k) or before[k]) for k in comp)
                  if v is not None}
         pre = {k: self._precommit(k, shaped[k], ground, [decks[c] for c in comp if c != k and c in decks])
-               for k in keep}
+               for k in keep} if self.MEMBERS else {}
         beams = tpiers = None
         # (BNE_DECK_STRUCT=shadow, road revamp RS: the chain's structure groups as a JSON, from what this solve read
         # alone: its pool, its heights, the bridge outlines its structure reads (infra); nothing published changes.
@@ -10821,7 +10830,10 @@ class BridgeProfiles:
         infra = [] if (shadow and fresh and block is None) else None
         if fresh:
             chain = [(v[1], v[2], v[0].width) for v in (shaped.get(k) or before[k] for k in comp) if v is not None]
-            beams, tpiers = self._structure(chain) if infra is None else self._structure(chain, infra)
+            if not self.MEMBERS and infra is None:
+                beams, tpiers = [], []
+            else:
+                beams, tpiers = self._structure(chain) if infra is None else self._structure(chain, infra)
         won = False
         with self.lock:
             publish = []
@@ -14073,6 +14085,7 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
     """tunnel_hole_mask for a terrain block being built (heightmap.generate's keep: lat, lon, u), its tunnels from
     the map cells under it (cell_fn(key) -> roads Features) through the anchor's TunnelProfiles. rail_parts: box ->
     railways.tunnel_hole_parts, the railway tunnels' portals cut as well (BNE_RAIL_TUNNELS)."""
+    import revisit
     lat, lon, u = keep["lat"], keep["lon"], keep["u"]
     keys = mapcells.cells_for_points(lat, lon)
     cells = []
@@ -14081,6 +14094,7 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
             cells.append(cell_fn(k))
         except Exception as e:      # a cell not at hand (offline, a network error): no tunnels from it this time
             log.debug("tunnel holes: cell %s: %s: %s", k, type(e).__name__, e)
+            revisit.fault()         # (a block without its holes is not kept: blockcache.py)
             cells.append(None)
     half = u.shape[0] * square / 2
     box = (cx - half, cy - half, cx + half, cy + half)
@@ -14090,10 +14104,12 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
             rail = rail_parts(box)
         except Exception as e:      # no railway tunnels' holes rather than no block
             log.warning("rail tunnel holes: %s: %s", type(e).__name__, e)
+            revisit.fault()
     try:
         parts = tunnels.parts(cells, box)
     except Exception as e:          # a chain's other cells not at hand (offline): no holes this time
         (log.debug if isinstance(e, OSError) else log.warning)("tunnel holes: %s: %s", type(e).__name__, e)
+        revisit.fault()
         parts = []
         if not rail:
             return None
@@ -17956,8 +17972,18 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             import drivefeat as _df
             crosswalks, mteeth, jlines, mz = _df.mapped_marks(roads, drive["marks"], crosswalks, jlines, signals,
                                                               country, left_hand)
-            teeth = teeth + mteeth
+            if str(country or "").upper() != "BE":      # (Belgium's below: its own triangles, the mapped signs' too)
+                teeth = teeth + mteeth
             zebras = zebras + [(np.array([cw["a"], cw["b"]])[:, :2], cw["w"] / 2) for cw in mz]
+        if str(country or "").upper() == "BE":
+            # Belgium: triangles where a road gives way (a roundabout's entries below), a stop line only where one stops
+            import furniture
+            import markings as _gw
+            m14, crosswalks = _gw.belgian_lines(
+                furniture.give_way_arms(roads, signals, country, priority, rings=False),
+                None if signals is None else furniture.give_way_arms(roads, signals, country, priority, stops=True),
+                crosswalks, left_hand, furniture.junction_arms(roads), _gw.halts(signals, priority))
+            teeth = teeth + m14
         # every other country: a give-way line across each roundabout entry (roundabouts.entry_marks)
         import roundabouts as _rb
         rb_marks, rb_cuts = _rb.entry_marks(roads, signals, country, priority, crosswalks, left_hand)
@@ -18063,7 +18089,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                     chunks.append({"m": fill_look["m"], "w": 0.0, "tl": fill_look["tl"], "p": fill_look["p"],
                                    "poly": [[round(float(v), 3) for v in q] for q in fill], "n": []})
         import markings as _mk
-        ladder = _mk.style(line_country, float(np.mean([r[3] for r in roads])) if roads else None).ladder
+        line_style = _mk.style(line_country, float(np.mean([r[3] for r in roads])) if roads else None)
+        ladder, crosswalk_look = line_style.ladder, _mk.crosswalk_look(crosswalk_look, line_style)
         for cw in crosswalks:                   # crosswalks and stop lines
             mid = 0.5 * (cw["a"] + cw["b"])
             if skin_own(mid[0], mid[1]) and cw.get("paint", True):

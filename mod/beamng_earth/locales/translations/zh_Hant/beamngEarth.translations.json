@@ -15,6 +15,8 @@
   "beamngEarth.controls.reportNote.desc": "擷取畫面並記錄位置、效能和硬體資訊，開啟視窗以描述地圖問題、效能問題、錯誤或建議，並儲存可發佈到 GitHub 的問題報告（Ctrl+Shift+E）。",
   "beamngEarth.controls.reportBench.title": "BeamNG.Earth：效能分析（30 秒）",
   "beamngEarth.controls.reportBench.desc": "記錄駕駛期間 30 秒的影格時間，接著開啟效能問題回報視窗（Ctrl+Shift+Y）。",
+  "beamngEarth.controls.busLines.title": "BeamNG.Earth：公車路線",
+  "beamngEarth.controls.busLines.desc": "開啟公車路線視窗：尋找附近的真實路線（來自 OpenStreetMap）並駕駛其中一條，各站依序顯示在市區公車的顯示器上。",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth：導航至最近的加油站或充電站",
   "beamngEarth.controls.nearestStation.desc": "將 GPS 目的地設為最近的加油站；駕駛電動車時則設為最近的充電站（Ctrl+Shift+Q）。燃油不足提示會顯示此快速鍵。",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth：世界地圖",

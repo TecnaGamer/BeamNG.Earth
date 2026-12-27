@@ -357,6 +357,22 @@ function M._rebaseRequest(pl)
   return aLat, aLon, cx, cy
 end
 
+-- A rebase request unanswered for rebase.RESEND_S past the rebase distance (GitHub #1467: a flight went on for hours in
+-- its old frame) is asked again where the player is now; the answer to either is used (rebase.answered). prevId tells
+-- the server to keep the older one's anchor too. (A field: the main chunk is at LuaJIT's 200 locals.)
+function M._resendLateRebase(pl)
+  local p = st.pending
+  if st.releaseHold or not net.isConnected() then return end
+  local aLat, aLon, cx, cy = M._rebaseRequest(pl)
+  local late = st.clock - p.sentAt
+  rebase.resent(p, nextId(), st.clock)
+  p.lat, p.lon, p.cx, p.cy = aLat, aLon, cx, cy
+  net.send({ type = 'prepare_anchor', requestId = p.requestId, prevId = p.prevId, lat = aLat, lon = aLon, cx = cx or 0,
+    cy = cy or 0, purpose = 'rebase' })
+  log('W', 'beamngEarth', string.format('rebase request %s unanswered for %.0f s: sent again as %s at the player',
+    tostring(p.prevId), late, tostring(p.requestId)))
+end
+
 -- Terrain centre for a resync (same frame): where terrain-follow would put it now.
 local function resyncHint()
   local pl = st.player
@@ -1220,13 +1236,18 @@ end
 local function placePlayer(z, again)
   local veh = getPlayerVehicle(0)
   local x, y = st.placeX or 0, st.placeY or 0
-  -- (a snapped teleport's spot: the server's height there is the first block's, as at the origin; a ray from above
-  -- hit the old place's buildings, still in the static collision, and the car fell 30 m, 2026-10-25)
   if (x ~= 0 or y ~= 0) and not st.placeSnapped then
     -- away from the origin (a BeamMP player's anchor): the server's height there is the raw elevation data; set down
     -- on the collision under it (a graded road can be a few metres off)
     local g = M.groundRay(z)(x, y)
     if g then z = g + 1.0 end
+  elseif not again then
+    -- the server's height there is the raw elevation data's as well: up onto the block where its ground (a graded road
+    -- or slope) is higher, or the car starts under it. By the block's own height, never a ray from above: that hit the
+    -- old place's buildings, still in the static collision, and the car fell 30 m (2026-10-25), and a tunnel's roof
+    -- once the player goes down onto its floor (again: floorCheck).
+    local g = M._deckCtx.groundAt(x, y)
+    if g then z = math.max(z, g + 1.0) end
   end
   -- nothing under the spot (a hole in the terrain: a tunnel's portal before its road tile): the nearest spot that has
   -- some (safeSpot); a tunnel's tube (floorZ) is left to floorCheck
@@ -1754,23 +1775,38 @@ local function onMessage(msg)
     pcall(require('beamngEarth/globe').onMessage, msg, st.anchorId)
   elseif t == 'anchor_progress' then
     local p = st.pending
-    if p and msg.requestId == p.requestId and not p.ready then p.stage, p.progressAt = msg.stage, st.clock end
+    if p and (msg.requestId == p.requestId or (p.prevId ~= nil and msg.requestId == p.prevId)) and not p.ready then
+      p.stage, p.progressAt = msg.stage, st.clock
+    end
   elseif t == 'anchor_ready' then
     M._terrainFiles.received(msg)
     local p = st.pending
+    if p and p.purpose == 'rebase' then     -- (its re-send's answer or its own late one: _resendLateRebase)
+      local noted, sentAt = rebase.answered(p, msg.requestId, msg)
+      if noted then st.anchorLatency = st.clock - sentAt end
+      return                                -- (committed in updateWorld(): the distance rule)
+    end
     if not p or msg.requestId ~= p.requestId then return end -- stale answer
     if p.importAt then return end       -- duplicate ready while retrying the same files
-    if p.purpose == 'rebase' or (p.purpose == 'resync' and st.anchor)
+    if (p.purpose == 'resync' and st.anchor)  -- (a rebase: above)
         or ((p.purpose == 'view' or p.purpose == 'carback') and st.anchor) then
-      p.ready, p.msg = true, msg -- committed in updateWorld() (distance rule / when not paused)
-      if p.purpose == 'rebase' and p.sentAt then st.anchorLatency = st.clock - p.sentAt end
+      p.ready, p.msg = true, msg -- committed in updateWorld() (when not paused)
     else
       p.msg = msg
       M.tryPreparedAnchor(p)
     end
   elseif t == 'anchor_error' then
     local p = st.pending
-    if not p or msg.requestId ~= p.requestId then return end
+    if p and p.purpose == 'rebase' then
+      local noted = rebase.answered(p, msg.requestId, nil)
+      if not noted then return end
+      if noted ~= 'failed' then             -- (its other request is awaited or ready)
+        st.retryAt = st.clock + rebase.RETRY_S
+        return
+      end
+    elseif not p or msg.requestId ~= p.requestId then
+      return
+    end
     st.pending = nil
     st.retryAt = st.clock + rebase.RETRY_S
     if p.purpose == 'teleport' then
@@ -2002,6 +2038,9 @@ local function onMessage(msg)
   elseif t == 'place_details_result' then    -- the modding API's place details (api.lua; server placedetails.py)
     local api = rawget(_G, 'beamngEarth_api')
     if api and api._onPlaceDetails then api._onPlaceDetails(msg) end
+  elseif t == 'place_photos_result' then     -- the modding API's place photos (api.lua; server placephotos.py)
+    local api = rawget(_G, 'beamngEarth_api')
+    if api and api._onPlacePhotos then api._onPlacePhotos(msg) end
   elseif t == 'ground_result' then           -- the land's heights past the block (ground.lua; server earthd ground)
     local gm = package.loaded['beamngEarth/ground']
     if gm and gm.onResult then gm.onResult(msg) end
@@ -2018,7 +2057,7 @@ local function onMessage(msg)
   elseif t == 'route_result' then
     -- (legs and steps too: gps.lua reads them for the API's gpsRoute().legs / .steps; GitHub #1259)
     if msg.id then routeResults[msg.id] = { points = msg.points or {}, dist = msg.dist, dur = msg.dur, error = msg.error,
-      elev = msg.elev, legs = msg.legs, steps = msg.steps, avoided = msg.avoided } end
+      elev = msg.elev, legs = msg.legs, steps = msg.steps, avoided = msg.avoided, retryAt = msg.retryAt } end
   elseif t == 'route_download' then
     -- the planned route's corridor prefetch (server routeahead.py): total/done tile+cell count, shown on the map
     gps.onRouteDownload(msg)
@@ -2028,6 +2067,9 @@ local function onMessage(msg)
   elseif t == 'air_traffic_result' then      -- the live air traffic's aircraft (airtraffic.lua; server airtraffic.py)
     local at = rawget(_G, 'beamngEarth_airtraffic')
     if at and at.onResult then at.onResult(msg) end
+  elseif t == 'bus_lines_result' then       -- the bus lines near the player (busline.lua)
+    local b = rawget(_G, 'beamngEarth_busline')
+    if b and b.onLines then b.onLines(msg) end
   elseif t == 'geocode_result' then
     if msg.id then geocodeResults[msg.id] = { results = msg.results or {}, error = msg.error, text = msg.text } end
   elseif t == 'areas' then
@@ -2495,7 +2537,7 @@ local function updateWorld(dt)
       commitTerrain(dr)
     end
   end
-  if mapOpen and action == 'prefetch' then action = nil end
+  if mapOpen and (action == 'prefetch' or action == 'resend') then action = nil end
   if (action == 'commit' or action == 'resync') and st.paused and not mapOpen then
     -- vehicles move only with physics running. A guard pause gives way to it: updateGuard lets go this frame, the commit
     -- runs in the first unpaused frame (urgent) and the guard pauses nothing before it (Codex stallfix #12: let go, the
@@ -2519,7 +2561,9 @@ local function updateWorld(dt)
     end
     return
   elseif action == 'discard' then
-    st.pending = nil -- the next frame prefetches at the player's position
+    if not rebase.discarded(p) then st.pending = nil end -- the next frame prefetches at the player's position
+  elseif action == 'resend' then
+    M._resendLateRebase(pl)
   end
 
   -- an unstable car (NaN position or speed, the frames before the game resets it): no block asked for from it (the
@@ -3937,6 +3981,12 @@ local function onClientPreStartMission(levelPath)
 end
 
 local function onClientEndMission()
+  if be and be.queueAllObjectLua then
+    be:queueAllObjectLua([[
+      if beamngEarth_maneuverClearance then extensions.unload('beamngEarth_maneuverClearance') end
+      if beamngEarth_oncomingClearance then extensions.unload('beamngEarth_oncomingClearance') end
+    ]])
+  end
   notePlayerPos(true)
   pcall(require('beamngEarth/ground').setLevel, false)
   hudapps.unhookCityZone()
@@ -4415,10 +4465,17 @@ function M.requestStations(id, lat, lon, rKm, kinds, mode)
   net.send({ type = 'stations', id = id, lat = lat, lon = lon, r_km = rKm, kinds = kinds, mode = mode })
   return true
 end
-function M.requestRoute(id, lat0, lon0, lat1, lon1, bearing, via)
+-- The bus lines near lat, lon (busline.lua; server buslines.py from OpenStreetMap); the answer is bus_lines_result.
+function M.requestBusLines(id, lat, lon)
+  if not net.isConnected() then return false end
+  net.send({ type = 'bus_lines', id = id, lat = lat, lon = lon })
+  return true
+end
+function M.requestRoute(id, lat0, lon0, lat1, lon1, bearing, via, profile)
   if not net.isConnected() then return false end
   net.send({ type = 'route', id = id, lat0 = lat0, lon0 = lon0, lat1 = lat1, lon1 = lon1, bearing = bearing,
-    via = via, download = settings.get('routeDownload'), avoid = settings.get('routeAvoidHighways') and true or nil })
+    via = via, download = settings.get('routeDownload'), avoid = settings.get('routeAvoidHighways') and true or nil,
+    profile = profile })
   return true
 end
 function M.takeRoute(id)
@@ -4787,7 +4844,14 @@ M.onUiChangedState = onUiChangedState
 M.onClientStartMission = onClientStartMission
 M.onClientPreStartMission = onClientPreStartMission
 M.onNavgraphReloaded = function() navgraph.onReloaded() end
-M.onVehicleMapmgrUpdate = function(id) gps.onVehicleMapmgrUpdate(id) end
+M.onVehicleMapmgrUpdate = function(id)
+  gps.onVehicleMapmgrUpdate(id)
+  local clearance = st.inOurLevel and settings.clearanceCommand() or ''       -- (PR #1281; '' with its settings off)
+  local vehicle = clearance ~= '' and getObjectByID(id)
+  if vehicle then
+    vehicle:queueLuaCommand("if ai and (ai.mode == 'traffic' or ai.mode == 'manual') then " .. clearance .. 'end')
+  end
+end
 M.onAiRouteDone = function(id) gps.onAiRouteDone(id) end
 M.onVehicleSwitched = function(oldId, newId, player)
   if st.inOurLevel then navgraph.onVehicleSwitched(oldId, newId, player) end

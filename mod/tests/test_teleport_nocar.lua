@@ -458,6 +458,55 @@ T.check(pumpUntil(function() return #received('commit_anchor') == commits + 1 en
 T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed')
 T.check(#cam.puts == puts0 + 2, 'no car again: the camera moved at the commit and the placement')
 
+-- 7b. a snapped teleport where the block's own ground is higher than the height the server sent (a graded road or
+-- slope): set down on it, not under it (Madderose's PR #1421); lower ground, a roof of the old place still in the static
+-- collision and a spot off the block change nothing, and a tunnel's floor is not lifted onto the hill
+do
+  local blockZ = nil
+  local ct = rawget(_G, 'core_terrain')
+  local hadCt, realQuery = ct ~= nil, ct and ct.getTerrainHeight
+  if not hadCt then ct = {}; _G.core_terrain = ct end
+  ct.getTerrainHeight = function() return blockZ end
+  local lat = 42.5
+  local function place(ray, block, extra)
+    lat = lat + 0.1
+    groundAt, blockZ = ray, block
+    core.teleport(lat, -107.012)
+    answer(1300, extra)
+    local n = #received('commit_anchor')
+    T.check(pumpUntil(function() return #received('commit_anchor') == n + 1 end), 'commit (snapped)')
+    T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed (snapped)')
+    T.check(st.placeSnapped == true, 'snapped')
+    return cam.puts[#cam.puts].z - core.CAM_ABOVE_M - 1
+  end
+  for _, at in ipairs({ { px = 0, py = 0 }, { px = 30, py = -20 } }) do
+    local z = place(function() return 1308 end, 1308, at)
+    T.check(near(z, 1308), string.format('higher ground: up onto it (%.1f)', z))
+    z = place(function() return 1294 end, 1294, at)
+    T.check(near(z, 1300), string.format('lower ground: the height sent (%.1f)', z))
+    z = place(function() return 1330 end, 1300, at)
+    T.check(near(z, 1300), string.format("the old place's roof 30 m up: not onto it (%.1f)", z))
+  end
+  local z = place(function() return 1300 end, 1500, { px = 5000, py = 0 })
+  T.check(near(z, 1300), string.format('a spot off the block: its height means nothing there (%.1f)', z))
+  -- a tunnel: over the hill first (the block's ground there), then down onto the floor under the same ground
+  local tube, roadsMod = false, require('beamngEarth/roads')
+  local settled = roadsMod.settledFor
+  roadsMod.settledFor = function() return true end
+  z = place(function(_, _, fromZ)
+    if fromZ and fromZ < 1300 then return tube and 1200 or nil end
+    return 1303
+  end, 1303, { px = 0, py = 0, floorZ = 1200 })
+  T.check(near(z, 1303) and st.floorZ == 1200, string.format('a tunnel: on the ground over it first (%.1f)', z))
+  frames(3)
+  tube = true
+  frames(3)
+  z = cam.puts[#cam.puts].z - core.CAM_ABOVE_M - 1
+  T.check(st.floorZ == nil and near(z, 1200), string.format('... then down onto its floor (%.1f)', z))
+  roadsMod.settledFor = settled
+  if hadCt then ct.getTerrainHeight = realQuery else _G.core_terrain = nil end
+end
+
 -- 8. the level start's terrain fails to import (commitTeleport: no terrain in the answer): nothing is on its way and
 -- there is no ground, so Go must not stay greyed (another place may be asked)
 core.onExtensionUnloaded()

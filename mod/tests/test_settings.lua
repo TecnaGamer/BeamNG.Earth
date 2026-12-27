@@ -836,6 +836,8 @@ do
     'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
   local inOrder, defaultOn = {}, {}
   for _, k in ipairs(settings.ORDER) do inOrder[k] = true end
+  exp[#exp + 1] = 'standalonePaths'
+  exp[#exp + 1] = 'localPois'
   for k, since in pairs(settings.DEFAULT_ON) do defaultOn[k] = true; T.check(since == 5, 'default on since version 5: ' .. k) end
   T.check(defaultOn.roadSigns and defaultOn.expDropRails and defaultOn.expCliffWalls, 'default on: the three plan-neutral switches')
   T.check(defaultOn.expWinter and defaultOn.expWetRoads and defaultOn.expLeafCycle and defaultOn.expLocalSnow
@@ -1217,5 +1219,62 @@ do
   settings.set('propDistance', 'normal')
   T.check(trees.propDistance == 'normal' and rawequal(trees.capsNow, trees.GROUP_MAX_M), 'back to normal: the registry')
   T.check(files[settings.FILE].version == 5, 'still version 5')
+end
+-- the server memory line: raising Max RAM is asked for only where it can help (server memwatch._note; GitHub #1695)
+do
+  local function line(setting, limitGb, effGb)
+    return settings.memoryLine({ usedMB = 26000, limitMB = limitGb * 1024, effMB = effGb * 1024, setting = setting,
+      processes = 12, tooLow = true })
+  end
+  local function has(s, what) return s:find(what, 1, true) ~= nil end
+  T.check(has(line(0, 24, 24), 'raise it') and has(line(24, 24, 24), 'raise it'), 'Auto and 24 GB: raise it')
+  for _, c in ipairs({ { 32, 32 }, { 48, 48 }, { 48, 26.8 }, { 16, 13.4 } }) do
+    local s = line(c[1], c[2], c[2])
+    T.check(has(s, 'highest limit') and not has(s, 'raise it'), 'nothing higher to pick: ' .. c[1] .. ' GB')
+  end
+  local s = line(32, 32, 8)
+  T.check(has(s, 'close other programs') and not has(s, 'raise it'), 'the computer short of memory: not Max RAM')
+  T.check(not has(settings.memoryLine({ usedMB = 1, limitMB = 2, effMB = 2, setting = 32 }), 'slowly'), 'not over: nothing')
+end
+
+do
+  local key = 'autodriveSpeedOffsetMph'
+  local gps = require('beamngEarth/gps')
+  settings.uiReset()
+  T.check(settings.get(key) == 0, 'cruise offset defaults to the road limit')
+  T.check(settings.uiGpsSpeedOffset(1).value == 5 and settings.uiGpsSpeedOffset(1).value == 10,
+    'consecutive increment requests accumulate without waiting for a UI poll')
+  T.check(settings.uiGpsSpeedOffset(-1).value == 5, 'decrement is exactly 5 mph')
+  T.check(settings.uiGpsSpeedOffset(3).ok == false and settings.get(key) == 5, 'invalid step does not change the offset')
+  settings.uiSet(key, '-10')
+  for _, bad in ipairs({'invalid', math.huge, -math.huge, 0/0}) do
+    T.check(not settings.uiSet(key, bad).ok and settings.get(key) == -10, 'invalid offset is rejected')
+  end
+  settings.load(); settings.applyAll()
+  gps.setDestination(40, -75, 'offset test')
+  T.check(settings.get(key) == -10 and gps.status().speedOffsetMph == -10, 'saved offset reloads and reaches GPS')
+  gps.clear(); gps.setDestination(41, -76, 'next drive')
+  T.check(gps.status().speedOffsetMph == -10, 'new destinations retain the cruise preference')
+  settings.uiSet(key, 100)
+  T.check(settings.uiGpsSpeedOffset(1).value == 100, 'increment stops at the upper bound')
+  settings.uiSet(key, -100)
+  T.check(settings.uiGpsSpeedOffset(-1).value == -100, 'decrement stops at the lower bound')
+  T.check(settings.uiGpsSpeedOffset(0).value == 0 and gps.status().speedOffsetMph == 0, 'map reset restores the limit')
+  -- metric units: steps of 10 km/h, whole ones however often they are pressed, never past the range
+  local metric = gps.metric
+  gps.metric = function() return true end
+  local function kmh() return settings.get(key) * 1.609344 end
+  settings.uiGpsSpeedOffset(1); settings.uiGpsSpeedOffset(1)
+  T.check(math.abs(kmh() - 20) < 1e-9, 'metric: two presses are 20 km/h (' .. kmh() .. ')')
+  for _ = 1, 30 do settings.uiGpsSpeedOffset(1) end
+  T.check(math.abs(kmh() - 160) < 1e-9, 'metric: the last whole step within the range (' .. kmh() .. ')')
+  for _ = 1, 16 do settings.uiGpsSpeedOffset(-1) end
+  T.check(math.abs(kmh()) < 1e-9, 'metric: and back to the limit exactly')
+  settings.uiSet(key, 5); settings.uiGpsSpeedOffset(1)
+  T.check(math.abs(kmh() - 20) < 1e-9, 'metric: an offset chosen in mph goes to the nearest whole step first (' .. kmh() .. ')')
+  gps.metric = metric
+  settings.uiGpsSpeedOffset(1); settings.uiReset()
+  T.check(settings.get(key) == 0 and gps.status().speedOffsetMph == 0, 'reset all settings also resets the live offset')
+  gps.clear()
 end
 T.done('test_settings')

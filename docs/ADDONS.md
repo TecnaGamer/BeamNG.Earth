@@ -152,8 +152,8 @@ end
 
 | function | returns |
 |---|---|
-| `version()` | `major, minor` (1, 14) |
-| `has(name)` | `'pose'`, `'place'`, `'teleport'`, `'gps'`, `'notify'`, `'events'`, `'options'` (1.1), `'gpsRoute'` (1.2), `'inTunnel'`, `'weather'` (1.3), `'places'`, `'buildings'` (1.4), `'speedLimit'` (1.5), `'routeGeometry'`, `'transform'` (1.6), `'routeSteps'`, `'rebase'` (1.7), `'cachedPlaces'` (1.8), `'contentChanged'`, `'loadedBuildings'`, `'towns'`, `'collisionReady'` (1.12), `'groundHeight'`, `'frameChange'` (1.13), `'placeDetails'` (1.14: true only once the connected app says it answers it, its hello's `apiCaps`) |
+| `version()` | `major, minor` (1, 16) |
+| `has(name)` | `'pose'`, `'place'`, `'teleport'`, `'gps'`, `'notify'`, `'events'`, `'options'` (1.1), `'gpsRoute'` (1.2), `'inTunnel'`, `'weather'` (1.3), `'places'`, `'buildings'` (1.4), `'speedLimit'` (1.5), `'routeGeometry'`, `'transform'` (1.6), `'routeSteps'`, `'rebase'` (1.7), `'cachedPlaces'` (1.8), `'contentChanged'`, `'loadedBuildings'`, `'towns'`, `'collisionReady'` (1.12), `'groundHeight'`, `'frameChange'` (1.13), `'placeDetails'` (1.14), `'shapes'` (1.15), `'placePhotos'` (1.16) (`placeDetails` and `placePhotos` are true only once the connected app says it answers them, its hello's `apiCaps`) |
 | `earthVersion()` | the app's version (`"1.8.2-beta"`) once connected, else nil |
 | `connected()` | the BeamNG.Earth app connected |
 | `inWorld()` | the BeamNG.Earth level loaded |
@@ -179,6 +179,9 @@ end
 | `groundHeight(x, y)` | 1.13: the ground's height at a point anywhere the world is drawn, and whether it is the terrain block's or the far field's (see "The ground" below) |
 | `fromOldFrame(x, y, z)`, `fromOldFrameDir(dx, dy, dz)` | 1.13: a point (a direction) kept in the game coordinates of the frame before the last `onBeamNGEarthRebased`, in today's (see "Things in the world across a rebase or a teleport") |
 | `placeDetails(places, callback)` | 1.14: the address, phones, websites, socials, brand and category path of up to 20 places a `places` answer gave (see "Place details" below). Returns the request's id, or `nil, why` |
+| `registerShapes(owner, groups)`, `unregisterShapes(owner)` | 1.15: your shapes for vegetation and street-furniture groups (see "Shapes" below). True, or `false, why` |
+| `placePhotos(places, opts, callback)` | 1.16: a photo of each of up to 8 places as a JPEG file the UI can show, with its credit; off until the player allows it (see "Place photos" below). Returns the request's id, or nil and why. |
+| `placePhotosAllowed()` | 1.16: whether the player allows place photos |
 | `on(event, fn)`, `off(handle)` | listeners for the events below |
 
 ### Route maneuvers (1.7)
@@ -226,6 +229,31 @@ Events, as game hooks (any extension defining the function gets it) and as `api.
 | `onBeamNGEarthWaypointReached` | `waypointReached` | `{lat, lon, name, left}`: a GPS waypoint passed (1.2), `left` still ahead |
 | `onBeamNGEarthContentChanged` | `contentChanged` | `{kinds, x0, y0, x1, y1, lat0, lon0, lat1, lon1, changes}` (1.12): the streamed world changed; at most once every 3 s (see "The streamed world") |
 | `onBeamNGEarthRebased` | `rebased` | `{lat, lon, oldLat, oldLon, anchorId, purpose, distance}` (1.7): the world's origin moved to `lat, lon` from `oldLat, oldLon` (nil at the first one), in the frame that moved the world. `purpose` is `'rebase'` (driving on), `'teleport'`, or another of the mod's own moves. `distance` (1.13) is the straight-line (chord) distance in metres between the two origins, through the earth for a long teleport, not the distance along the ground. Every game coordinate an add-on kept is stale: move it with `fromOldFrame` (1.13), or convert again with `toGame` |
+| `onBeamNGEarthShapesCatalog` | `shapesCatalog` | `{}` (1.15): the vegetation module loaded, the first time or afresh (a code reload): register your shapes here |
+
+### Shapes (1.15)
+
+The app's tiles name a group for every tree, bush, rock and piece of street furniture (`deciduous`, `eucalyptus`, `shrub`, `bench`, ...), and the mod draws each group with the shapes of its catalog, the variant nearest the item's height, scaled to it. `registerShapes` gives groups your shapes instead: a region's tree species, or a group the mod draws nothing for yet (a newer app's).
+
+```lua
+local api = rawget(_G, 'beamngEarth_api')
+local function register()
+  api.registerShapes('my_flora', {
+    street_brushbox = { shapes = { { '/art/shapes/my_flora/brushbox_a.dae', 12.0 }, { '/art/shapes/my_flora/brushbox_b.dae', 18.0 } },
+                        maxM = 900 },                 -- drawn out to 900 m
+    garden_hedge = { shapes = { { '/art/shapes/my_flora/hedge_2m.dae', 2.0 } }, maxM = 250, noCollide = true },
+  })
+end
+function M.onBeamNGEarthShapesCatalog() register() end
+```
+
+- `shapes`: `{ { shape path, its height in m }, ... }`: one or more variants, each a shape of its own (LODs as the mod's own shapes have them, `<name><pixelsize>`). Keep the variants few: each shape's first item in a session costs a load.
+- A shape path is the file's full path in the game's file system, ending in `.dae` or `.cdae` (a compiled shape), without `..`; any other path refuses the registration (`false, why`), like a height that is not a positive number.
+- A shape file that is not there when you register is skipped, not raised: the call still returns `true`, with the skipped paths as a second value, and the log says which. A group none of whose files are there keeps the shapes it had (the one under it, or the catalog's own).
+- `maxM`: the draw distance (optional: the group's own, if the catalog has the group).
+- `noCollide`: true for items the car drives through (optional: the group's own; otherwise items near the player collide).
+- The latest registration of a group wins; `unregisterShapes` puts back the one under it, another add-on's or the catalog's own. Registering again under the same owner replaces your earlier registration.
+- Tiles already shown keep the shapes they picked; tiles that arrive after take yours. Register from `onBeamNGEarthShapesCatalog` (it comes before the world's tiles, and again after a code reload, when the api also applies your kept registration itself). An add-on loaded later, when the event has been, calls `registerShapes` right away.
 
 ### Places (1.4)
 
@@ -530,10 +558,61 @@ optional hello field; the protocol stays 4), so ask `has()` after the app connec
   Show it as text, never as markup, and let the player open a link rather than opening it for them. Every value is
   a string (or a list of strings), `confidence` a number or nil.
 
-Version numbers 1.9 to 1.11 are held for open pull requests: #1232 and #1249 both claim 1.9 (one of them will
-be 1.10). 1.11 was held for #1566; its place details came as 1.14, after 1.12 and 1.13, so 1.11 stays unused. So
-those additions are 1.12, the ground and frame calls 1.13 and place details 1.14. Check `has()` rather than the
-number.
+### Place photos (1.16)
+
+`placePhotos` gets a photo of each place an add-on shows: the app looks it up, downloads it, shrinks it to at most
+640 x 420 and writes it as a JPEG under the game's `/temp/beamngEarth/photos/`, so a UI app shows it by its path
+(the game's UI browser may not fetch anything from the internet itself).
+
+**Off until the player allows it.** Each lookup sends the place's position to Wikimedia Commons, and to
+Mapillary with a token (the name is not sent: the app compares it with the titles Commons answers with, on the player's
+computer), so photos only come once the player turns on **Settings > Interface > Photos of places for
+add-ons** (`addonPhotos`, off by default). Until then `placePhotos` returns `nil, api.PHOTOS_OFF` (a sentence naming
+that setting) and nothing is sent; `api.placePhotosAllowed()` says whether it is on, so an add-on can tell the player
+where to turn it on. `has('placePhotos')` does not depend on the setting, only on the connected app. The app reads the
+player's saved setting itself too, when a request arrives and before every request to a photo service: a message sent
+past this API, or a batch still running when the player turns photos off, ends with `error` `PHOTOS_OFF`. (An add-on is
+game Lua with the player's rights: this keeps honest add-ons and mistakes within the player's choice, it is no sandbox.)
+
+Two sources:
+
+- **Wikimedia Commons**: a file within 120 m whose title names the place (half the name's words, and not only the
+  kind of place: "church" alone never matches; names in any script). `fx` is 0.5, `zoom` 1.
+- **Mapillary** street-level photos, only with `opts.mapillaryToken`, the **player's own** client token (from their
+  Mapillary account's developer page; never ship one in an add-on): the photo taken from the road that faces the place
+  best. `fx` (0-1) says where across the picture the place should be (phone positions are often 5-10 m off: lean a crop
+  that way, no more than `zoom`). The app sends the token to Mapillary's API in a request header and nowhere else, and
+  keeps it in no file or log. While the app records its game connection for debugging (`BNGE_HOST_RECORD`) the mod does
+  not pass the token on, so only Commons answers.
+
+```lua
+if api.has('placePhotos') and api.placePhotosAllowed() then
+  api.placePhotos({ { id = row.id, lat = row.lat, lon = row.lon, name = row.name } },
+    { mapillaryToken = myPlayersToken }, function(r)
+      for _, p in ipairs(r.photos) do
+        -- p.file '/temp/beamngEarth/photos/<name>.jpg'; p.by, p.year, p.source, p.sourceUrl, p.licence, p.licenceUrl
+      end
+    end)
+end
+```
+
+- `photos`: `{id, file, source, by, year, licence, licenceUrl, sourceUrl, modified, fx, zoom}` each. **Show the credit
+  with the photo**: `by`, `source` and `licence`, with `sourceUrl` (and `licenceUrl` where there is one) as links.
+  Mapillary's terms also ask for its logo and a link back. The licences are the photographers' (CC BY, CC BY-SA, CC0 or public
+  domain on Commons, CC BY-SA on Mapillary); `modified` is true because the app made the picture smaller, which CC BY
+  and CC BY-SA ask you to say. All of it is text from outside: show it as text, never as markup.
+- `missing`: the places with no photo to be had now. A photo is kept 30 days and "none" 7 days, by position, name and
+  whether a token was given; a source that did not answer is asked again next time. A file you were just given stays
+  for at least 10 minutes: do not store its path.
+- One answer, after the downloads (a few seconds the first time, then from disk). The app stops asking after 45 s
+  (`error` `'timed out'`, with the photos it has); an answer that never comes is heard after `api.PHOTOS_TIMEOUT_S`.
+- Limits: 8 places a request, and for each add-on (its Lua file) 2 requests waiting and 60 places in 10 minutes
+  (`api.PHOTOS_PENDING`, `PHOTOS_WINDOW_PLACES`, `PHOTOS_WINDOW_S`): past them `nil` and a reason starting `busy`. The
+  app takes 6 batches at once from all add-ons; one more is answered with an `error` starting `busy`.
+
+Version numbers 1.9 and 1.10 are held for the open pull request #1249. 1.11 was held for #1566; its place details
+came as 1.14, after 1.12 and 1.13, so 1.11 stays unused. So those additions are 1.12, the ground and frame calls
+1.13, place details 1.14, the shapes 1.15 and place photos 1.16. Check `has()` rather than the number.
 
 Next for v1.x (proposals): `session` events (BeamMP join / leave), the player's own settings that matter to
 add-ons (units), an add-on panel inside the Add-ons page, and road information at the player (the road's name and

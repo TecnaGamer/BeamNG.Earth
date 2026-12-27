@@ -62,7 +62,8 @@ class _Built:
     """One block built the way blockworker._build does it (heights through the chunk cache and the disk, material
     index, masks, tunnel holes, .ter), and the cache's Build of it."""
 
-    def __init__(self, test, cache_dir, chunks, cx, cy, out, holes=False, surface=None, frame=None, fault=False):
+    def __init__(self, test, cache_dir, chunks, cx, cy, out, holes=False, surface=None, frame=None, fault=False,
+                 underpass=False):
         frame = frame or test.frame
         name, ter = f"hm_{int(cx)}_{int(cy)}.png", f"hm_{int(cx)}_{int(cy)}.ter"
         self.bc = blockcache.begin(cache_dir, frame, 16, cx, cy, SIZE, test.q, ("test",), None, surface, chunks)
@@ -77,7 +78,7 @@ class _Built:
             if fault:
                 revisit.fault()
             return elev(la, lo)
-        keep = {}
+        keep = {"underpass": True} if underpass else {}
         info = heightmap.generate(frame, counted, os.path.join(out, name), cx, cy, q=test.q, size=SIZE, keep=keep,
                                   chunks=chunks, ground_at=(0.0, 0.0), disk=self.bc.disk if self.bc else None)
         idx = material_index(keep["u"])
@@ -125,6 +126,8 @@ class BlockCacheTest(unittest.TestCase):
         self.q = 1 / 512
         self.env = mock.patch.dict(os.environ, {"BNGE_BLOCKCACHE": "on"})
         self.env.start()
+        for k in [k for k in os.environ if k.startswith("BNE_")]:   # (the gate's BNE_ROADSURF=off: a key per run,
+            del os.environ[k]                                       # blockcache._own_run; put back by env.stop)
 
     def tearDown(self):
         self.env.stop()
@@ -156,6 +159,85 @@ class BlockCacheTest(unittest.TestCase):
             self.assertEqual(sorted(got), sorted(want))
             for n in want:
                 self.assertEqual(got[n], want[n], n)
+
+    def test_a_later_run_finds_the_block(self):
+        """The ids a server gives its run at every start (the folder of its weekly builds, its process id) are in no
+        key: a later run reads the block and the chunks an earlier one kept."""
+        def run(n):
+            return mock.patch.dict(os.environ, {"BNGE_PAGES_SESSION": os.path.join(self.tmp, "session", f"{n}_{n}"),
+                                                "BNGE_GPU_OWNER": str(n)})
+        with run(101):
+            first = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("a"))
+        self.assertTrue(first.kept)
+        with run(202):
+            again = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("b"))
+            step = heightmap.grid(SIZE)
+            moved = _Built(self, self.cache, heightmap.ChunkCache(), step, 0.0, self.out("c"))
+        self.assertIsNotNone(again.hit)
+        self.assertEqual(_files(self.out("a"), first.info, 0, 0), _files(self.out("b"), again.info, 0, 0))
+        self.assertEqual(moved.calls, heightmap.CHUNK * SIZE, "only the new strip")
+
+    def test_inputs_no_key_names_stay_their_runs(self):
+        """What a block reads from data no key names (blockcache._own_run, _own_run_at, _photo_run) keeps it to its
+        run: Germany's surveyed road widths and any optional build switch the chunks too, the photographed ground the
+        block alone."""
+        import genground
+        import germanroads
+
+        def keys(run, frame=None):
+            with mock.patch.dict(os.environ, {"BNGE_PAGES_SESSION": run}):
+                bc = blockcache.begin(self.cache, frame or self.frame, 16, 0.0, 0.0, SIZE, self.q, ("test",), None, None,
+                                      heightmap.ChunkCache())
+            revisit.end(bc.scope)
+            return bc.block_key, sorted(bc.chunk_keys.values())
+
+        def moved(frame=None):
+            (b1, c1), (b2, c2) = keys("one", frame), keys("two", frame)
+            self.assertEqual(keys("one", frame), (b1, c1))
+            return b1 != b2, not set(c1) & set(c2)
+        self.assertEqual(moved(), (False, False))
+        self.assertEqual(moved(geodesy.EnuFrame(52.52, 13.40)), (True, True), "Berlin")
+        with mock.patch.object(germanroads, "ON", False):
+            self.assertEqual(moved(geodesy.EnuFrame(52.52, 13.40)), (False, False))
+        for name, value in (("BNE_EU_ROAD_DETAILS", "on"), ("BNE_FR_ROADS", "on"), ("BNE_ROADSYS", "heights"),
+                            ("BNE_CALMING", "on"), ("BNE_SOMETHING_NEW", "on")):
+            with mock.patch.dict(os.environ, {name: value}):
+                self.assertEqual(moved(), (True, True), name)
+        for name, value in (("BNE_BRIDGE_PROFILE", "clear"), ("BNE_TELEMETRY", "off"), ("BNE_ROADSYS", "off")):
+            with mock.patch.dict(os.environ, {name: value}):
+                self.assertEqual(moved(), (False, False), name)
+        with mock.patch.object(genground, "ON", False), mock.patch.dict(os.environ, {"BNE_GEN_GROUND": "off"}):
+            self.assertEqual(moved(), (True, False))
+
+    def test_a_station_underpass_keeps_the_block_to_its_run(self):
+        """A block a station's underpass may open (railunderpass.holes says so in keep) is found by its own run alone; a
+        later one reads its heights."""
+        with mock.patch.dict(os.environ, {"BNGE_PAGES_SESSION": "one"}):
+            first = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("a"), underpass=True)
+            self.assertTrue(first.kept)
+            self.assertIsNotNone(_Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("b")).hit)
+        with mock.patch.dict(os.environ, {"BNGE_PAGES_SESSION": "two"}):
+            again = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("c"))
+        self.assertIsNone(again.hit)
+        self.assertEqual(again.calls, 0, "every chunk read")
+        self.assertEqual(_files(self.out("a"), first.info, 0, 0), _files(self.out("c"), again.info, 0, 0))
+
+    def test_a_default_player_finds_the_blocks(self):
+        """The switches the launcher sets for a player who changed nothing, and its notes of the packaged app, keep no
+        block to its run."""
+        import experimental
+        env = dict(experimental.default_env(), BNE_BRIDGE_PROFILE="clear", BNE_APP_PATH="/d/B.AppImage", BNE_APP_ID="1:2",
+                   BNE_UPDATER_RESTARTED="1", BNGE_PAGES_SESSION="one")
+        self.assertIn("BNE_ROADSIGNS", env)
+        with mock.patch.dict(os.environ, env):
+            self.assertIsNone(blockcache._own_run())
+
+    def test_a_hit_ends_its_scope(self):
+        """A block read from the disk leaves no build scope open on its thread (a pool's thread runs on)."""
+        _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("a"))
+        n = revisit.depth()
+        self.assertIsNotNone(_Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("b")).hit)
+        self.assertEqual(revisit.depth(), n)
 
     def test_moved_block_reads_old_chunks(self):
         """A block 128 m on, in a new process: 56 of its 64 chunks from the disk, 8 computed; its heights the ones a

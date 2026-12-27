@@ -360,7 +360,8 @@
         <span v-else-if="state.gps.remaining != null" class="gps-dist">{{ fmtMiles(state.gps.remaining) }}<template
           v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template><template
           v-if="state.gps.queue"> {{ t('map.stops.next') }}</template></span>
-        <span v-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">{{ t('map.noRoadRouteHeadingStraight') }}</span>
+        <span v-if="state.gps.routeRetryAt" class="gps-warn" :title="state.gps.routeError">{{ t('map.dailyRoutingLimit') }}</span>
+        <span v-else-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">{{ t('map.noRoadRouteHeadingStraight') }}</span>
         <span v-else-if="state.gps.avoidHighways && state.gps.avoided === false && routePts.length" class="gps-warn"
               :title="t('map.onlyAMotorwayReachesThis')">{{ t('map.noRouteWithoutHighways') }}</span>
         <span v-if="state.gps.routeDownload && state.gps.routeDownload.active" class="gps-download"
@@ -403,6 +404,8 @@
           <span v-if="state.gps.avoidHighways && !state.gps.queue" class="gps-warn">{{ t('map.stops.addonHighways') }}</span>
         </div>
       </div>
+      <AutodriveSpeed v-if="state.gps.autodrive" :offset="state.gps.speedOffsetMph || 0" :metric="!!state.gps.metric" :send-lua="engineLua"
+                      @change="value => { if (state.gps) state.gps.speedOffsetMph = value }" />
     </div>
     <!-- the route's elevation profile (server routing.resample + dem.sample, smoothed), with where the car is on it: a
          box of its own under the GPS box (the user, 2026-10-27) -->
@@ -574,6 +577,7 @@
 
 <script setup>
 import { t, criticalText, direction, notice as translatedNotice, messageText, number } from "./i18n.js"
+import AutodriveSpeed from "./AutodriveSpeed.vue"
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
 import { vBngOnUiNav } from "@/common/directives"

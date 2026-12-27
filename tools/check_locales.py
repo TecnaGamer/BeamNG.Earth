@@ -11,6 +11,8 @@ MOD = ROOT / "mod/beamng_earth"
 CATALOGS = MOD / "ui/ui-vue/mods/beamngEarth/locales"
 KEY = r"[a-z][a-zA-Z0-9]*(?:\.[a-zA-Z0-9]+)+"
 TAG = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
+# (gameLocales: folder names of the game or its translation mods, not always a language tag: "ru_community")
+GAME_FOLDER = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*")
 GAME_LOCALE = re.compile(r"[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*")
 PARAM = re.compile(r"\{([a-zA-Z][a-zA-Z0-9_]*)\}")
 # (no space flag: "15 % of" is prose, "%s" / "%5.1f" / "%%" are conversions)
@@ -18,10 +20,11 @@ PARAM = re.compile(r"\{([a-zA-Z][a-zA-Z0-9_]*)\}")
 PRINTF = re.compile(r"%(?:\d+\$)?[-+#0]*\d*(?:\.\d+)?(?:hh|h|ll|l|L|j|z|t)?[sdiouxXeEfFgGcqaA%]")
 # The catalogs' namespaces (a key's first part), listed here and not taken from English: a namespace deleted from every
 # catalog must still be recognised where the code names its keys (report() flags an English namespace missing here).
-NAMESPACES = frozenset("addons airtraffic common enginePatch hud launcher map map3d menu multiplayer navigation profiler report "
-                       "restart settings update weather welcome".split())
+NAMESPACES = frozenset("addons airtraffic bus common enginePatch hud launcher map map3d menu multiplayer navigation profiler "
+                       "report restart settings update weather welcome".split())
 FORMS = set("zero one two few many other".split())
 REQUIRED_FORMS = {
+    "cs": {"one", "few", "many", "other"},
     "de": {"one", "other"},
     "en": {"one", "other"},
     "es": {"one", "many", "other"},
@@ -31,6 +34,7 @@ REQUIRED_FORMS = {
     "pl": {"one", "few", "many", "other"},
     "pt": {"one", "many", "other"},
     "ru": {"one", "few", "many", "other"},
+    "uk": {"one", "few", "many", "other"},
     "zh": {"other"},
 }
 
@@ -251,12 +255,14 @@ def report(directory=CATALOGS, required=(), catalogs=None):
         return read_object(directory / (tag + ".json"), issues)
 
     manifest = read_object(directory / "catalogs.json", issues)
+    # ("partial": true in catalogs.json: a contributed catalog whose missing messages show in English, on purpose)
+    partial = {tag for tag, meta in manifest.items() if isinstance(meta, dict) and meta.get("partial") is True}
     if required == "all":
-        required = tuple(manifest)
+        required = tuple(tag for tag in manifest if tag not in partial)
     if "en" not in manifest:
         issues.append("catalogs.json: English (en) must be registered")
     names = {tag.lower() for tag in manifest}
-    seen = set()
+    seen, games = set(), {}
     for tag, meta in manifest.items():
         if tag.lower() in seen:
             issues.append(f"duplicate locale registration: {tag}")
@@ -266,6 +272,17 @@ def report(directory=CATALOGS, required=(), catalogs=None):
             continue
         if not isinstance(meta.get("name"), str) or not meta["name"].strip() or meta.get("direction") not in ("ltr", "rtl"):
             issues.append(f"{tag}: name and ltr/rtl direction are required")
+        if meta.get("partial", True) is not True:
+            issues.append(f"{tag}: partial must be true or absent")
+        folders = meta.get("gameLocales", [])
+        if not isinstance(folders, list):
+            issues.append(f"{tag}: gameLocales must be a list")
+            folders = []
+        for folder in folders:
+            if not isinstance(folder, str) or not GAME_FOLDER.fullmatch(folder) or folder.lower() in games:
+                issues.append(f"{tag}: invalid or duplicate gameLocales entry: {folder!r}")
+            else:
+                games[folder.lower()] = tag
         aliases = meta.get("aliases", [])
         if not isinstance(aliases, list):
             issues.append(f"{tag}: aliases must be a list")
@@ -315,7 +332,9 @@ def report(directory=CATALOGS, required=(), catalogs=None):
         missing = sorted(valid_base.keys() - valid)
         total = len(valid_base)
         coverage[tag] = {"translated": len(valid), "total": total, "percent": round(100 * len(valid) / total, 2) if total else 0,
-                         "missing": missing, "extra": extra}
+                         "missing": missing, "extra": extra, "partial": tag in partial}
+        if tag in partial and not missing:
+            issues.append(f"{tag}: marked partial in catalogs.json, but complete")
         if tag in required and missing:
             issues.append(f"{tag}: {len(missing)} required messages missing")
     for tag in sorted(set(required) - registered):
@@ -330,7 +349,8 @@ def main():
     parser.add_argument("--require", action="append", default=[], metavar="LOCALE",
                         help="fail if this locale is incomplete (repeat for multiple locales)")
     parser.add_argument("--require-all", action="store_true",
-                        help="fail if any locale registered in catalogs.json is incomplete")
+                        help="fail if any locale registered in catalogs.json is incomplete, but for those marked "
+                             "\"partial\": true there (their missing messages show in English)")
     args = parser.parse_args()
     result = report(required="all" if args.require_all else args.require)
     if args.format == "json":
@@ -338,7 +358,8 @@ def main():
     else:
         print("BeamNG.Earth Localization Report")
         for tag, locale in result["locales"].items():
-            print(f"{tag}: {locale['percent']:.2f}% ({locale['translated']}/{locale['total']})")
+            print(f"{tag}: {locale['percent']:.2f}% ({locale['translated']}/{locale['total']})"
+                  + (", partial: the missing ones show in English" if locale["partial"] else ""))
             for key in locale["missing"]:
                 print(f"  Missing: {key}")
         for tag, count in result["game_metadata"].items():

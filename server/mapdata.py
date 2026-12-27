@@ -480,10 +480,6 @@ class StandIn(dict):
     since = None
 
 
-class _NoTags(tuple):
-    """MapData._osm_cell's answer when no source answered (no tags: the roads keep their guesses), marked."""
-
-
 def _json_plain(o):
     if isinstance(o, np.ndarray):
         return o.tolist()
@@ -551,8 +547,12 @@ def decode_stats():
 
 
 def _joins(v):
-    """A roads layer's join generation in versions() v: the rail, lane and drive tags' builds (_bnge_joins)."""
-    return v.get("rails"), v.get("lanes"), v.get("drive")
+    """Builds that can change during a run, shared by cached and in-flight road reads."""
+    builds = v.get("rails"), v.get("lanes"), v.get("drive")
+    # (the weekly OSM shards' build is fixed for the run; the Layercake file's version, named with standalone paths on
+    # only, can be replaced during it)
+    osm = v.get("osmtags")
+    return builds + (osm,) if isinstance(osm, str) and osm.startswith("layercake:") else builds
 
 
 def _stand_in_stale(f):
@@ -832,6 +832,8 @@ class MapData:
                 vers[name] = t.version()        # (raises as in _rails / _lanes: the decode's own error)
         # (the OSM road tags' build the decode joins: every roads layer, an empty file's too, gets the join's columns)
         vers["osm_tags"] = self.osm_tags_build()
+        if vers["osm_tags"] is None:        # (the Layercake file's version not known before its first read)
+            return None, vers
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
                     roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON]
         try:
@@ -1127,9 +1129,13 @@ class MapData:
         years' and colours' builds too ("osmyears": osmyears.identity, "osmcolours": osmcolours.identity, each frozen
         per process; "off" / "none" without one)."""
         if buildings:
+            import lod2roofs
             import osmcolours
             import osmyears
-            return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self))
+            # ("lod2": the measured roofs' shard revisions and builds, lod2roofs.identity: tiles built with another
+            # revision's or build's roofs are not served, the review of PR #1577, 2026-12-01)
+            return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self),
+                        lod2=lod2roofs.identity(self))
         import europewalks
 
         rails = getattr(self, "rail_tags", None)
@@ -1138,7 +1144,7 @@ class MapData:
              "canopy": maprasters.CHM_RELEASE, "rails": rails.known() if rails is not None else None,
              "lanes": lanes.known() if lanes is not None else None,
              # (the OSM road tags joined into the roads at their decode: the run's build of the tag shards,
-             # "layercake" without one; roads 10, R7 of ~/bnge-tests/manifestaudit)
+             # "layercake" without one (its version too with standalone paths on); roads 10, R7 of ~/bnge-tests/manifestaudit)
              "osmtags": self.osm_tags_build(network=False),
              "gradesep": (gradesep.VERSION, gradesep.MODE) if gradesep.TUNNELS else None,
              "osmfuel": OSM_POI_VERSION if OSM_FUEL else False}
@@ -1188,8 +1194,8 @@ class MapData:
     def freeze_manifests(self, wait_s=None):
         """The server's main process, before its workers start: the run's build of every weekly dataset decided now
         (pagesdata.Manifest's session: rails, lanes, stations, signs, drive, FRA crossings, the OSM tag / year / colour /
-        area archives, the tall buildings, the regional scenery), each in a thread of its own: the pin on disk at once,
-        a first run's fetched (pagesdata.FETCH_WAIT_S at most, else none for the run). Every process of the run reads
+        area archives, the measured roofs' revisions, the tall buildings, the regional scenery), each in a thread of
+        its own: the pin on disk at once, a first run's fetched (pagesdata.FETCH_WAIT_S at most, else none for the run). Every process of the run reads
         those (the workers inherit the session's folder), so the tiles, plans and cell facts of one session are of one
         build each, and a first run's are keyed with the builds from its first tile on (versions). Returns a function
         that waits for them (wait_s at most; None: FETCH_WAIT_S and a little): called before the worker processes
@@ -1223,6 +1229,12 @@ class MapData:
                 import dedom
                 import types
                 out.append(types.SimpleNamespace(name="dedecks", frozen=lambda: dedom.manifest().current()))
+            roofs = getattr(self, "lod2_roofs", None)
+            if roofs is not None and not roofs.local:   # (the measured roofs' revisions: their builds are in the
+                import lod2roofs                        # building tiles' key, lod2roofs.identity; a country still on
+                import types                            # its rev 1 folder has none there and is not asked)
+                for ns in filter(lod2roofs.revised, map(lod2roofs.namespace, lod2roofs.SOURCES)):
+                    out.append(types.SimpleNamespace(name=ns, frozen=lambda ns=ns: roofs.build(ns)))
             try:
                 import bldhz            # (the horizon ring's tall buildings, the same way)
                 tall = bldhz.source(self)
@@ -1570,46 +1582,12 @@ class MapData:
             for part in got[1].get("_parts", ()):      # (each archive part's head: head() takes a part, not the
                 shards.head(got[0], part, kind)        # manifest, which failed with KeyError: 3 at every start)
 
-    def _osm_geometry(self, key, kind, need):
-        """{way id: lon/lat line} of the cell's tagged motorways and trunks (roadlanes.join's callback): from the tag
-        shards when they answer, else the Layercake file."""
+    def _layercake(self):
         import osmtags
-        t = self._osm_tile(key, kind)
-        if t is not False:
-            return osmtags.geometry_from_tile(t, key.bounds(), need)
         with self._lock:
             if getattr(self, "osmtags", None) is None:
                 self.osmtags = osmtags.OsmTags(self.raw_dir, self.fetcher)
-        return self.osmtags.highway_geometry(key.bounds(), kind, need)
-
-    def _osm_cell(self, key, kind):
-        """(tags, extra ways) of the cell's OpenStreetMap highways (osmtags.py): from the weekly tag shards
-        (osmtagshards.py, one small read), else the Layercake file; none when both fail (the roads keep their width
-        guesses). Extra ways are the raceways and busways Overture does not emit."""
-        import osmtags
-        if self.fetcher is None:
-            return {}, []
-        try:
-            t = self._osm_tile(key, kind)
-            if t is not False:
-                return osmtags.from_tile(t, key.bounds())
-            with self._lock:
-                if getattr(self, "osmtags", None) is None:
-                    self.osmtags = osmtags.OsmTags(self.raw_dir, self.fetcher)
-            return self.osmtags.cell(key.bounds(), kind)
-        except DEFERRED as e:
-            # a prefetch the host had no room for: the cell is not built now (MapData.prefetch: False) rather than cached
-            # for good without its tags (a player's start cell in Baltimore kept the roads' guesses, 2026-10-23); on
-            # demand the roads go on without them, as below
-            if refusal_raises(e, kind):
-                raise
-            log.warning("mapdata: OSM road tags of %s: the host is busy (%s); the roads go on without them", key, kind)
-            return _NoTags(({}, []))
-        except Exception as e:          # optional: the roads go on with their guesses
-            if executor_closed(e):
-                raise                   # (not a source's failure: the roads would be stored without their tags)
-            log.warning("mapdata: OSM road tags of %s: %s: %s", key, type(e).__name__, e)
-            return _NoTags(({}, []))
+            return self.osmtags
 
     # --- the OSM road tags joined at the decode (roads 10: the layer file is Overture's alone) ------------------------
     def osm_tags_on_disk(self, key):
@@ -1664,37 +1642,41 @@ class MapData:
         """The OSM road tags' build this run joins into the roads (versions()' "osmtags", so in every key made of the
         joined roads): the weekly tag shards' build of the run (pagesdata's session: one build for every process of a
         server run), "layercake" when the run has none (BNE_OSMTAGS_SHARDS=off, none published, a first run that had
-        no answer, a manifest this cannot read: the Layercake file then, as before), "none" without a fetcher. None
-        while not known yet (network false: not decided, none pinned)."""
+        no answer, a manifest this cannot read: the Layercake file then), "none" without a fetcher. None while not
+        known yet (network false: not decided, none pinned). With standalone paths on (their lamps follow `lit` way by
+        way) the Layercake file is named by its version, "layercake:<etag>", None until one is in use."""
         if self.fetcher is None:
             return "none"
         sh = self._osm_shards()
-        if sh is None:
-            return "layercake"
-        got = sh.build_in_use(network)
-        if got is None:
-            return None
-        return got or "layercake"
+        built = sh.build_in_use(network) if sh is not None else ""
+        if built != "":
+            return built
+        import standalonepaths
+        return self._layercake().known_build() if standalonepaths.enabled() else "layercake"
 
     def _osm_read(self, key, kind):
-        """(tags, extra ways, geometry(need), source) of cell key's OpenStreetMap highways for its join: from the run's
-        tag shards (source: their build), else the Layercake file ("layercake"; _osm_cell), else none ("none": both
-        failed). One tile for the tags and the geometry: never two builds in one join. Raises as _osm_tile (a busy
-        prefetch: DEFERRED; a closed pool)."""
+        """Read the tags, extra ways, geometry callback and identity from the same source."""
         import osmtags
+        empty = ({}, [], lambda need: {}, "none")
         if self.fetcher is None:
-            return {}, [], (lambda need: {}), "none"
-        key = _key(key)
+            return empty
         bounds = key.bounds()
         t = self._osm_tile(key, kind)
         if t is not False:
-            sh = self._osm_shards()
-            built = sh.pages.built if sh is not None else None
             tags, ways = osmtags.from_tile(t, bounds)
-            return tags, ways, (lambda need: osmtags.geometry_from_tile(t, bounds, need)), built
-        got = self._osm_cell(key, kind)
-        return got[0], got[1], (lambda need: self._osm_geometry(key, kind, need)), \
-            "none" if isinstance(got, _NoTags) else "layercake"
+            built = self._osm_shards().pages.built
+            return tags, ways, lambda need: osmtags.geometry_from_tile(t, bounds, need), built
+        try:
+            import standalonepaths
+            source = self._layercake()
+            (tags, ways), etag, remote = source.versioned_cell(bounds, kind)
+            return tags, ways, lambda need: source.highway_geometry(bounds, kind, need, remote=remote), \
+                "layercake:" + etag if standalonepaths.enabled() else "layercake"
+        except Exception as e:
+            if refusal_raises(e, kind) or executor_closed(e):
+                raise
+            log.warning("mapdata: OSM road tags of %s: %s: %s", key, type(e).__name__, e)
+            return empty
 
     def _osm_join(self, key, f, kind, ident=_ASK):
         """(f with cell key's OpenStreetMap road tags joined as the cell's build joined them before roads 10: the
@@ -1716,6 +1698,8 @@ class MapData:
             # decoded again after STAND_IN_S; the file is there, the read is not refused for want of its tags)
             tags, ways, geometry, src = {}, [], (lambda need: {}), "none"
             deferred = True
+        if ident is None:
+            ident = self.osm_tags_build(network=False)  # first Layercake read established its ETag
         if joinwit.ON:          # (the builder's witness, tq557: what this join reads, before osmtags.join changes it)
             self._osm_witness(key, tags, ways, geometry, src, ident, deferred)
         n0 = len(f)
@@ -1786,8 +1770,6 @@ class MapData:
         None: not to be had from the run's build (fetch false: not in this process's memory)."""
         import osmtags
         ident = self.osm_tags_build(network=fetch)
-        if ident is None:
-            return None
         key = _key(key)
         bounds = key.bounds()
         if fetch:
@@ -1796,10 +1778,14 @@ class MapData:
             except Exception as e:
                 log.debug("osmtags slice %s: %s: %s", key, type(e).__name__, e)
                 return None
+            if ident is None:
+                ident = self.osm_tags_build(network=False)
             if src != ident:
                 return None
             geom = geometry(None)
         else:
+            if ident is None:
+                return None
             sh = self._osm_shards()
             if sh is None or ident != sh.pages.built:
                 return None

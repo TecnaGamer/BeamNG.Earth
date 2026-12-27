@@ -1,5 +1,6 @@
 """navgraph: the drivable roads as the stock map's graph: connectors shared at junctions, one-way direction,
 lanes, speed limits, clipped to the window."""
+import math
 import os
 os.environ.setdefault("BNE_REGIONAL_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures",
                                                        "regional"))     # (PR #505's data: the tests' slice)
@@ -602,26 +603,488 @@ class GraphTest(unittest.TestCase):
 
 
 
+def _fixture_graph(roads, country="US", signals=None, oneway=(), window=1100.0):
+    lines, classes, ids, con = [], [], [], []
+    for i, r in enumerate(roads):
+        pts = [tuple(map(float, p)) for p in r["pts"]]
+        ids.append(r["fid"])
+        classes.append(r["cls"])
+        lines.append(pts)
+        arr = np.asarray(pts, float)
+        seg = np.hypot(*np.diff(arr, axis=0).T)
+        s = np.concatenate([[0.0], np.cumsum(seg)])
+        L = float(s[-1])
+        for name, at in r["cons"]:
+            if at == "start":
+                f = 0.0
+            elif at == "end":
+                f = 1.0
+            elif isinstance(at, (tuple, list, np.ndarray)):
+                q = np.asarray(at, float)
+                best = (1e9, 0.0)
+                for j in range(len(arr) - 1):
+                    a, b = arr[j], arr[j + 1]
+                    ab = b - a
+                    l2 = float(ab @ ab)
+                    if l2 < 1e-12:
+                        continue
+                    t = min(1.0, max(0.0, float((q - a) @ ab) / l2))
+                    p = a + t * ab
+                    d = float(np.hypot(*(q - p)))
+                    if d < best[0]:
+                        best = (d, (s[j] + t * (s[j + 1] - s[j])) / L)
+                f = best[1]
+            else:
+                f = float(at)
+            con.append((i, name, round(f, 6), round(f, 6)))
+    f = features(lines, classes, ids=ids)
+    import mapgeom
+    f.rules["connectors"] = mapgeom.RuleTable(
+        np.array([e[0] for e in con], np.int32), np.array([e[1] for e in con], "<U64"),
+        np.array([e[2] for e in con], np.float32), np.array([e[3] for e in con], np.float32))
+    f.rules["oneway"] = rules(list(oneway), "float")
+    f.rules["max_speed_kmh"] = rules([], "float")
+    f.rules["subclass"] = rules([])
+    sig = np.zeros((0, 2)) if signals is None else signals
+    return navgraph.build(FRAME, [f], flat, (0.0, 0.0), lambda la, lo: np.ones(np.shape(la), bool),
+                          signals=sig, country=country, window=window)
+
+
+def _seg_dist(q, a, b):
+    ab = b - a
+    l2 = float(ab @ ab)
+    t = 0.0 if l2 < 1e-12 else min(1.0, max(0.0, float((q - a) @ ab) / l2))
+    return float(np.hypot(*(q - (a + t * ab)))), t
+
+
+def _closest_edge(g, q, heading):
+    nodes = g["nodes"]
+    best = (math.inf, None)
+    for e in g["edges"]:
+        pa = np.asarray(nodes[e[0]][:2], float)
+        pb = np.asarray(nodes[e[1]][:2], float)
+        d = pb - pa
+        L = float(np.hypot(*d))
+        if L < 0.1:
+            continue
+        dot = float((d / L) @ heading)
+        if not (dot > 0.5 or (e[2] == 0 and dot < -0.5)):
+            continue
+        dist, _ = _seg_dist(q, pa, pb)
+        if dist < best[0]:
+            best = (dist, {e[0], e[1]})
+    return best
+
+
 class SignalsTest(unittest.TestCase):
     def test_no_stop_on_a_link_inside_one_intersection(self):
-        import roads
-        sp = roads.Spec(8.0, "paved", True, "residential", False)
-        nodes = {"cJ": [0.0, 0.0, 0.0, 4], "cK": [0.0, 8.0, 0.0, 4], "s1": [0.0, -40.0, 0.0, 2],
-                 "cW": [-40.0, 0.0, 0.0, 2], "cE": [40.0, 0.0, 0.0, 2]}
-        arms = {"cJ": [("n", sp, np.array([0.0, 1.0]), 0.0, 1), ("s", sp, np.array([0.0, -1.0]), 0.0, 0),
-                       ("w", sp, np.array([-1.0, 0.0]), 0.0, 1), ("e", sp, np.array([1.0, 0.0]), 0.0, 0)]}
-        approaches = {("cJ", "n", 1): ("cK", True), ("cJ", "s", 0): ("s1", True), ("cJ", "w", 1): ("cW", True),
-                      ("cJ", "e", 0): ("cE", True)}
         import furniture
+        roads = [
+            dict(fid="id000", cls="residential", pts=[(0.0, 0.0), (0.0, 8.0)],
+                 cons=[("J", "start"), ("K", "end")]),
+            dict(fid="id001", cls="residential", pts=[(-40.0, 0.0), (0.0, 0.0)],
+                 cons=[("W", "start"), ("J", "end")]),
+            dict(fid="id002", cls="residential", pts=[(0.0, 0.0), (40.0, 0.0)],
+                 cons=[("J", "start"), ("E", "end")]),
+            dict(fid="id003", cls="residential", pts=[(0.0, -40.0), (0.0, 0.0)],
+                 cons=[("S", "start"), ("J", "end")]),
+            dict(fid="id004", cls="residential", pts=[(-40.0, 8.0), (0.0, 8.0)],
+                 cons=[("KW", "start"), ("K", "end")]),
+            dict(fid="id005", cls="residential", pts=[(0.0, 8.0), (40.0, 8.0)],
+                 cons=[("K", "start"), ("KE", "end")]),
+            dict(fid="id006", cls="residential", pts=[(0.0, 8.0), (0.0, 48.0)],
+                 cons=[("K", "start"), ("KN", "end")]),
+        ]
         orig = furniture.junction_controls
-        furniture.junction_controls = lambda a, k, link_ok=None, ring=None, signals=None, country=None, priority=None: [(x, furniture.G_STOP) for x in a]     # an all-way stop
+        furniture.junction_controls = lambda a, *args, **kw: [(x, furniture.G_STOP) for x in a]
         try:
-            out = navgraph._signals(arms, approaches, nodes)
+            g = _fixture_graph(roads, country="US")
         finally:
             furniture.junction_controls = orig
-        got = {ap[0] for ap in out[0]["app"]}
-        self.assertEqual(got, {"s1", "cW", "cE"}, "the 8 m link from the next connector gets no stop")
+        by_j = {sg["j"]: {a[0] for a in sg["app"]} for sg in g["signals"]}
+        self.assertEqual(by_j.get("cJ"), {"cW", "cE", "cS"}, "the 8 m link from the next connector gets no stop")
+        self.assertEqual(by_j.get("cK"), {"cKW", "cKE", "cKN"}, "and its far arms still stop")
+        self.assertNotIn("cK", by_j.get("cJ", set()))
+        self.assertNotIn("cJ", by_j.get("cK", set()))
 
+    def _long_road(self, conn="CROSS", dist=5.0, country="US", signals=None, extra=()):
+        roads = [
+            dict(fid="id000", cls="residential", pts=[(-60.0, 0.0), (0.0, 0.0)],
+                 cons=[("W", "start"), ("J", "end")]),
+            dict(fid="id001", cls="residential", pts=[(0.0, 0.0), (60.0, 0.0)],
+                 cons=[("J", "start"), ("E", "end")]),
+            dict(fid="id002", cls="residential", pts=[(0.0, -60.0), (0.0, 0.0)],
+                 cons=[("SFAR", "start"), (conn, 1.0 - dist / 60.0), ("J", "end")]),
+        ] + list(extra)
+        return _fixture_graph(roads, country=country, signals=signals)
+
+    def test_stop_kept_when_an_interior_connector_is_short_of_it(self):
+        """Synthetic long road with a crosswalk, sidewalk or driveway connector 5 to 9 m before cJ: the stop is
+        emitted at the standard distance and on the approach edge that contains it."""
+        for conn in ("CROSS", "SWALK", "DRIVE"):
+            anchor = None
+            for dist in (5.0, 8.0, 9.0):
+                with self.subTest(connector=conn, dist=dist):
+                    g = self._long_road(conn, dist)
+                    got = {sg["j"] for sg in g["signals"]}
+                    self.assertIn("cJ", got)
+                    sg = next(s for s in g["signals"] if s["j"] == "cJ")
+                    self.assertEqual(len(sg["app"]), 1)
+                    app = sg["app"][0]
+                    q = np.asarray(app[1:3], float)
+                    jxy = np.asarray(g["nodes"]["cJ"][:2], float)
+                    cname = "c" + conn
+                    cxy = np.asarray(g["nodes"][cname][:2], float)
+                    qdist = float(np.hypot(*(q - jxy)))
+                    cdist = float(np.hypot(*(cxy - jxy)))
+                    if qdist > cdist:
+                        self.assertNotEqual(app[0], cname, "stop point before the connector stays on its edge")
+                        near = cname
+                    else:
+                        self.assertEqual(app[0], cname)
+                        near = "cJ"
+                    heading = np.asarray(app[4:6], float)
+                    self.assertGreater(float(heading @ (jxy - q) / max(np.hypot(*(jxy - q)), 1e-9)), 0.9,
+                                       "stop direction is toward the junction")
+                    edge = {app[0], near}
+                    self.assertIn(edge, [{e[0], e[1]} for e in g["edges"]], "app[0] is a graph node on the edge")
+                    pa, pb = (np.asarray(g["nodes"][x][:2], float) for x in edge)
+                    perp, t = _seg_dist(q, pa, pb)
+                    self.assertLessEqual(perp, 5.0)
+                    self.assertTrue(0.0 <= t <= 1.0, "stop point projects onto the approach edge")
+                    dmin, best = _closest_edge(g, q, heading)
+                    self.assertEqual(best, edge)
+                    if anchor is None:
+                        anchor = q
+                    else:
+                        self.assertLess(float(np.hypot(*(q - anchor))), 0.1,
+                                        "the connector's distance does not move the standard stop point")
+                    if dist == 5.0:
+                        self.assertGreater(qdist, cdist, "crosswalk 5 m out: stop line stays before it")
+
+    def _interior_with_service(self, join_at, cls="service"):
+        y = -8.0 if join_at == "CROSS" else -11.0
+        roads = [
+            dict(fid="id000", cls="residential", pts=[(-60.0, 0.0), (0.0, 0.0)],
+                 cons=[("W", "start"), ("J", "end")]),
+            dict(fid="id001", cls="residential", pts=[(0.0, 0.0), (60.0, 0.0)],
+                 cons=[("J", "start"), ("E", "end")]),
+            dict(fid="id002", cls="residential", pts=[(0.0, -60.0), (0.0, 0.0)],
+                 cons=[("SFAR", "start"), ("PREV", 49.0 / 60.0), ("CROSS", 52.0 / 60.0), ("J", "end")]),
+            dict(fid="id003", cls=cls, pts=[(30.0, y), (0.0, y)],
+                 cons=[("SVFAR", "start"), (join_at, "end")]),
+        ]
+        return _fixture_graph(roads, country="US")
+
+    def test_service_driveway_connector_is_looked_past_as_interior(self):
+        """A service road (driveway/alley) touching the approach road is an interior connector, not a real
+        junction: the stop is emitted both when it touches the near connector and when it touches an earlier
+        connector under 15 m from cJ; a residential road in either place still keeps the skip."""
+        for join_at in ("CROSS", "PREV"):
+            with self.subTest(join_at=join_at, road="service"):
+                g = self._interior_with_service(join_at, "service")
+                got = [s for s in g["signals"] if s["j"] == "cJ"]
+                self.assertEqual(len(got), 1, "service driveway is looked past as an interior point")
+                self.assertEqual(got[0]["kind"], "stop")
+                self.assertEqual(len(got[0]["app"]), 1)
+            with self.subTest(join_at=join_at, road="residential"):
+                g = self._interior_with_service(join_at, "residential")
+                self.assertEqual([s for s in g["signals"] if s["j"] == "cJ"], [],
+                                 "a real road junction keeps the short-approach skip")
+
+    def test_a_service_crossing_behind_the_stop_has_no_stop_line_of_its_own(self):
+        """Two service roads meeting the approach 9 m before the junction: one stop line, the junction's (whatever the
+        all-way coin says at the service roads' connector)."""
+        import furniture
+        extra = [dict(fid="id003", cls="service", pts=[(30.0, -9.0), (0.0, -9.0)],
+                      cons=[("SE", "start"), ("CROSS", "end")]),
+                 dict(fid="id004", cls="service", pts=[(-30.0, -9.0), (0.0, -9.0)],
+                      cons=[("SW", "start"), ("CROSS", "end")])]
+        for coin in (0.0, 1.0):
+            with self.subTest(coin=coin), mock.patch.object(furniture, "_h01", lambda *a, c=coin: c):
+                g = self._long_road("CROSS", 9.0, extra=extra)
+                self.assertEqual([(s["j"], len(s["app"])) for s in g["signals"]], [("cJ", 1)])
+
+    def test_short_link_between_two_real_junctions_still_skips(self):
+        roads = [
+            dict(fid="id000", cls="primary", pts=[(-60.0, 0.0), (0.0, 0.0)],
+                 cons=[("W1", "start"), ("J1", "end")]),
+            dict(fid="id001", cls="primary", pts=[(0.0, 0.0), (60.0, 0.0)],
+                 cons=[("J1", "start"), ("E1", "end")]),
+            dict(fid="id002", cls="primary", pts=[(-60.0, -12.0), (0.0, -12.0)],
+                 cons=[("W2", "start"), ("J2", "end")]),
+            dict(fid="id003", cls="primary", pts=[(0.0, -12.0), (60.0, -12.0)],
+                 cons=[("J2", "start"), ("E2", "end")]),
+            dict(fid="id004", cls="residential", pts=[(0.0, -12.0), (0.0, 0.0)],
+                 cons=[("J2", "start"), ("XM", 0.5), ("J1", "end")]),
+        ]
+        g = _fixture_graph(roads)
+        self.assertEqual(g["signals"], [], "a crosswalk on a 12 m link between real junctions keeps the skip")
+
+    def test_signals_and_non_us_short_approach_unchanged(self):
+        sig = np.array([[0.0, 0.0]])
+        g = self._long_road("CROSS", 9.0, country="US", signals=sig)
+        sg = next(s for s in g["signals"] if s["j"] == "cJ")
+        self.assertEqual(sg["kind"], "signal")
+        got = {a[0] for a in sg["app"]}
+        self.assertEqual(len(got), 2)
+        self.assertNotIn("cCROSS", got)
+        self.assertNotIn("cSFAR", got)
+        self.assertTrue(any(g["nodes"][a][0] < -20.0 for a in got))
+        self.assertTrue(any(g["nodes"][a][0] > 20.0 for a in got))
+        for country in ("GB", "DE"):
+            with self.subTest(country=country):
+                g = self._long_road("CROSS", 9.0, country=country)
+                self.assertEqual([s for s in g["signals"] if s["j"] == "cJ"], [])
+
+    def test_stop_point_clamped_to_the_approach_edge(self):
+        """Another road closer to the standard stop point than the approach: the stop point is clamped onto the
+        approach edge on the same road (the three candidate-edge exceptions in the offline probe)."""
+        extra = [dict(fid="id003", cls="residential", pts=[(2.6, -20.0), (2.6, 8.0)],
+                      cons=[("OVS", "start"), ("OVN", "end")])]
+        g = self._long_road("CROSS", 5.0, extra=extra)
+        got = {sg["j"] for sg in g["signals"]}
+        self.assertIn("cJ", got)
+        app = next(s for s in g["signals"] if s["j"] == "cJ")["app"][0]
+        q = np.asarray(app[1:3], float)
+        jxy = np.asarray(g["nodes"]["cJ"][:2], float)
+        self.assertNotEqual(app[0], "cCROSS")
+        self.assertGreater(q[0], jxy[0] + 0.3, "still on the side coming in, not on the centreline")
+        self.assertLess(q[0], jxy[0] + 1.3, "and nearer to it than to the other road")
+        self.assertGreater(float(np.hypot(*(q - jxy))), 5.0)
+        d, edge = _closest_edge(g, q, np.asarray(app[4:6], float))
+        self.assertAlmostEqual(d, q[0] - jxy[0], delta=0.05)
+        self.assertEqual(edge, {app[0], "cCROSS"})
+
+    def _anaheim_790(self):
+        return [
+            dict(fid="405d8969-78a3-48cd-a563-b3eeca009698", cls="residential",
+                 pts=[(-224.83, 434.22), (-28.23, 593.18), (-20.36, 593.78), (-15.81, 594.19), (-14.9, 594.27)],
+                 cons=[("941339cb-afcf-4976-9736-4d82b244621e", "start"),
+                       ("684aa0dc-3ad6-442c-a78f-a1fd9b126063", (-20.59, 593.76)),
+                       ("cab786bd-71b6-4b2f-9421-97d6c0c28f1c", "end")]),
+            dict(fid="023237ab-6bda-4163-a37b-072089b839f2", cls="tertiary",
+                 pts=[(-17.87, 695.54), (-17.87, 685.66), (-14.9, 594.27)],
+                 cons=[("d66c30c4-47b1-4a49-815a-723def0de035", "start"),
+                       ("59b4f8ce-d09b-447c-8db6-fa07e050c2d3", (-17.87, 685.66)),
+                       ("cab786bd-71b6-4b2f-9421-97d6c0c28f1c", "end")]),
+            dict(fid="c8f1cd65-0086-42fd-94b3-2c52b6fdcfd6", cls="tertiary",
+                 pts=[(-14.9, 594.27), (-9.0, 500.0), (-4.97, 297.87)],
+                 cons=[("cab786bd-71b6-4b2f-9421-97d6c0c28f1c", "start"),
+                       ("341e10c8-b807-4ebd-8635-06239771e669", "end")]),
+            dict(fid="7161ec84-37d9-475b-8c76-7775c3329af8", cls="residential",
+                 pts=[(-14.9, 594.27), (-2.99, 594.77)],
+                 cons=[("cab786bd-71b6-4b2f-9421-97d6c0c28f1c", "start"),
+                       ("136965e7-1839-464e-a3ed-afeb05c595f6", "end")]),
+            dict(fid="e4842827-0046-4107-8138-4883b83de446", cls="tertiary",
+                 pts=[(60.0, 584.0), (-2.99, 594.77)],
+                 cons=[("FarE", "start"), ("136965e7-1839-464e-a3ed-afeb05c595f6", "end")]),
+            dict(fid="77a68daa-9b29-4fcc-ae58-24843c5faa23", cls="tertiary",
+                 pts=[(-2.99, 594.77), (60.0, 600.0)],
+                 cons=[("136965e7-1839-464e-a3ed-afeb05c595f6", "start"), ("Far77", "end")]),
+        ]
+
+    def test_anaheim_879790_stop_before_interior_sidewalk_connector(self):
+        """Overture 2026-11-18.0 layout at 33.879790,-117.765839: sidewalk connector 684aa0dc 5.7 m before
+        ccab786bd, stop point before it on the 405d8969 approach edge."""
+        g = _fixture_graph(self._anaheim_790())
+        jn = "ccab786bd-71b6-4b2f-9421-97d6c0c28f1c"
+        xnode = "c684aa0dc-3ad6-442c-a78f-a1fd9b126063"
+        got = {sg["j"] for sg in g["signals"]}
+        self.assertIn(jn, got)
+        app = next(s for s in g["signals"] if s["j"] == jn)["app"][0]
+        q = np.asarray(app[1:3], float)
+        jxy = np.asarray(g["nodes"][jn][:2], float)
+        xxy = np.asarray(g["nodes"][xnode][:2], float)
+        self.assertTrue(str(app[0]).startswith("s405d8969-"), app[0])
+        self.assertNotEqual(app[0], xnode)
+        self.assertGreater(float(np.hypot(*(q - jxy))), float(np.hypot(*(xxy - jxy))),
+                           "stop line stays before the crosswalk connector")
+        heading = np.asarray(app[4:6], float)
+        edge = {app[0], xnode}
+        self.assertIn(edge, [{e[0], e[1]} for e in g["edges"]])
+        perp, t = _seg_dist(q, np.asarray(g["nodes"][app[0]][:2], float), xxy)
+        self.assertTrue(0.0 <= t <= 1.0 and perp <= 5.0)
+        self.assertEqual(_closest_edge(g, q, heading)[1], edge)
+        self.assertNotIn("c136965e7-1839-464e-a3ed-afeb05c595f6",
+                         {a[0] for s in g["signals"] if s["j"] == jn for a in s["app"]},
+                         "the 11.9 m median link 7161ec84 at 33.879916 stays skipped")
+
+    def test_anaheim_879916_median_link_stays_skipped(self):
+        """Overture 2026-11-18.0 layout: the 11.9 m median link 7161ec84 at 33.879916,-117.765571 stays skipped."""
+        g = _fixture_graph(self._anaheim_790())
+        cab = "ccab786bd-71b6-4b2f-9421-97d6c0c28f1c"
+        c136 = "c136965e7-1839-464e-a3ed-afeb05c595f6"
+        self.assertFalse([s for s in g["signals"] if s["j"] == c136])
+        self.assertFalse([a for s in g["signals"] if s["j"] == cab for a in s["app"] if a[0] == c136])
+
+    def _anaheim_720(self):
+        return [
+            dict(fid="c166c82d-a8e0-4afb-b486-bc7ee5c7b447", cls="residential",
+                 pts=[(-129.04, 770.13), (-41.39, 698.73), (-38.54, 698.11), (-35.67, 697.63),
+                      (-32.78, 697.27), (-25.32, 696.53), (-19.73, 695.8), (-18.8, 695.67), (-17.87, 695.54)],
+                 cons=[("780d72ab-f881-4d31-9482-4c4c51c95d27", "start"),
+                       ("e7f7b17d-eef9-4698-891f-e1b92856df87", (-25.2, 696.51)),
+                       ("d66c30c4-47b1-4a49-815a-723def0de035", "end")]),
+            dict(fid="023237ab-6bda-4163-a37b-072089b839f2", cls="tertiary",
+                 pts=[(-17.87, 695.54), (-17.87, 685.66), (-14.9, 594.27)],
+                 cons=[("d66c30c4-47b1-4a49-815a-723def0de035", "start"),
+                       ("59b4f8ce-d09b-447c-8db6-fa07e050c2d3", (-17.87, 685.66)),
+                       ("cab786bd-71b6-4b2f-9421-97d6c0c28f1c", "end")]),
+            dict(fid="d2029f0f-c12d-4503-b62d-b4b9bd87fb27", cls="tertiary",
+                 pts=[(81.38, 928.7), (-17.87, 695.54)],
+                 cons=[("c7ac493b-4017-4df9-bb3b-5601a54ea6eb", "start"),
+                       ("d66c30c4-47b1-4a49-815a-723def0de035", "end")]),
+            dict(fid="2ab78181-e479-4ca7-8da3-6056b05c421a", cls="residential",
+                 pts=[(-17.87, 695.54), (-6.46, 694.55)],
+                 cons=[("d66c30c4-47b1-4a49-815a-723def0de035", "start"),
+                       ("7dd0528c-1989-4f5c-8211-1e310fbb64b6", "end")]),
+            dict(fid="684e771e-1665-4459-9d5a-74caefeb0fc3", cls="tertiary",
+                 pts=[(-6.46, 694.55), (40.0, 680.0)],
+                 cons=[("7dd0528c-1989-4f5c-8211-1e310fbb64b6", "start"), ("Far684", "end")]),
+            dict(fid="fcb44173-2a64-475f-89e7-9cc59db4343f", cls="residential",
+                 pts=[(-6.46, 694.55), (0.91, 693.58), (50.0, 685.0)],
+                 cons=[("7dd0528c-1989-4f5c-8211-1e310fbb64b6", "start"),
+                       ("392fc5d4-aaa2-4ad1-afe2-d35cdba22485", (0.91, 693.58)), ("FarFcb", "end")]),
+        ]
+
+    def test_anaheim_880720_stop_and_880808_median_link(self):
+        """Overture 2026-11-18.0 layout at 33.880720,-117.765887 and the 11.5 m median link 2ab78181 at
+        33.880808,-117.765597 (cd66c30c4 to c7dd0528c)."""
+        g = _fixture_graph(self._anaheim_720())
+        jn = "cd66c30c4-47b1-4a49-815a-723def0de035"
+        other = "c7dd0528c-1989-4f5c-8211-1e310fbb64b6"
+        self.assertIn(jn, {sg["j"] for sg in g["signals"]})
+        app = next(s for s in g["signals"] if s["j"] == jn)["app"][0]
+        q = np.asarray(app[1:3], float)
+        heading = np.asarray(app[4:6], float)
+        near = jn if app[0] == "ce7f7b17d-eef9-4698-891f-e1b92856df87" else "ce7f7b17d-eef9-4698-891f-e1b92856df87"
+        edge = {app[0], near}
+        self.assertIn(edge, [{e[0], e[1]} for e in g["edges"]])
+        perp, t = _seg_dist(q, np.asarray(g["nodes"][app[0]][:2], float),
+                            np.asarray(g["nodes"][near][:2], float))
+        self.assertTrue(0.0 <= t <= 1.0 and perp <= 5.0)
+        self.assertEqual(_closest_edge(g, q, heading)[1], edge)
+        self.assertFalse([a for s in g["signals"] if s["j"] == jn for a in s["app"] if a[0] == other])
+        self.assertFalse([a for s in g["signals"] if s["j"] == other for a in s["app"] if a[0] == jn],
+                         "the 11.5 m median link 2ab78181 at 33.880808 stays skipped")
+
+    def test_anaheim_873519_stop_at_interior_bridleway_connector(self):
+        """Overture 2026-11-18.0 layout at 33.873519,-117.768882: bridleway connector cfdb214cb 10.4 m before
+        cc7b1e250 on road ec52d980."""
+        roads = [
+            dict(fid="ec52d980-804b-4336-b2a2-98c8fe37ca2c", cls="residential",
+                 pts=[(-313.68, -62.26), (-302.66, -96.64), (-299.29, -103.76), (-296.04, -110.59),
+                      (-294.82, -113.14)],
+                 cons=[("f12436f7-0581-4f3d-9041-49b2043f06c6", "start"),
+                       ("fdb214cb-4a50-4515-bcfc-1d72cf08081e", (-299.29, -103.76)),
+                       ("c7b1e250-7f37-4b06-b787-3e03abb5c60c", "end")]),
+            dict(fid="b673f913-ac78-41ac-bc03-a5ff7ded4ec1", cls="primary",
+                 pts=[(-286.39, -109.19), (-294.82, -113.14)],
+                 cons=[("63191331-4569-4460-9cd3-3c8dd9e7d3c8", "start"),
+                       ("c7b1e250-7f37-4b06-b787-3e03abb5c60c", "end")]),
+            dict(fid="f0d0ed91-4bc4-4acd-a860-b4d5a61856d5", cls="primary",
+                 pts=[(-294.82, -113.14), (-295.68, -113.57), (-309.35, -120.39), (-531.58, -262.83)],
+                 cons=[("c7b1e250-7f37-4b06-b787-3e03abb5c60c", "start"),
+                       ("34e9ac05-4986-4e38-a90f-e3f83ee8d9a7", "end")]),
+            dict(fid="e7c16a99-3d16-42a0-a143-5a4f33a5c8c1", cls="residential",
+                 pts=[(-294.82, -113.14), (-289.86, -123.52)],
+                 cons=[("c7b1e250-7f37-4b06-b787-3e03abb5c60c", "start"),
+                       ("58cdc7fa-1d9f-40e0-aed7-a4fbc9396664", "end")]),
+        ]
+        g = _fixture_graph(roads, oneway=[(0, 1.0)])
+        jn = "cc7b1e250-7f37-4b06-b787-3e03abb5c60c"
+        self.assertIn(jn, {sg["j"] for sg in g["signals"]})
+        app = next(s for s in g["signals"] if s["j"] == jn)["app"][0]
+        self.assertEqual(app[0], "cfdb214cb-4a50-4515-bcfc-1d72cf08081e")
+        q = np.asarray(app[1:3], float)
+        edge = {app[0], jn}
+        self.assertIn(edge, [{e[0], e[1]} for e in g["edges"]])
+        perp, t = _seg_dist(q, np.asarray(g["nodes"][app[0]][:2], float),
+                            np.asarray(g["nodes"][jn][:2], float))
+        self.assertTrue(0.0 <= t <= 1.0 and perp <= 5.0)
+        self.assertEqual(_closest_edge(g, q, np.asarray(app[4:6], float))[1], edge)
+
+    def _blaine(self):
+        return [
+            dict(fid="604d570e-bd53-4307-9789-976dfe8b40d9", cls="unclassified",
+                 pts=[(-19.61, -7.27), (-8.82, -6.93), (-7.84, -6.87), (-7.7, -6.86), (-7.61, -6.84),
+                      (-7.52, -6.81), (-7.43, -6.77), (-7.34, -6.73), (-7.26, -6.68), (-7.18, -6.62),
+                      (-5.71, -5.27), (-3.49, -3.05), (-0.4, 0.29), (0.93, 1.77), (1.58, 2.52)],
+                 cons=[("f387315a-be00-4eae-85da-57d86908de92", "start"),
+                       ("0fa084da-22b8-481c-9416-5a2cfa0aec0c", (-8.05, -6.89)),
+                       ("1e63f015-e704-49e4-83d0-ff63843ef1ab", "end")]),
+            dict(fid="b221b8bb-4405-4a9b-91cc-0720e073459f", cls="unclassified",
+                 pts=[(-10.59, 2.52), (1.58, 2.52)],
+                 cons=[("e53da96b-c9d3-4f29-94ec-7a293a939f10", "start"),
+                       ("1e63f015-e704-49e4-83d0-ff63843ef1ab", "end")]),
+            dict(fid="fa7005e5-cc5a-41d6-9328-e55b959e3f49", cls="unclassified",
+                 pts=[(1.58, 2.52), (7.08, 2.52)],
+                 cons=[("1e63f015-e704-49e4-83d0-ff63843ef1ab", "start"),
+                       ("c07b3703-ec1a-4aad-bf28-453c5afd5d29", "end")]),
+            dict(fid="8bb1ad0f-c236-417a-aee9-1027d84a0f68", cls="residential",
+                 pts=[(7.08, 2.52), (7.08, 37.35)],
+                 cons=[("c07b3703-ec1a-4aad-bf28-453c5afd5d29", "start"),
+                       ("e43f2057-5335-4dc6-bda5-93caafc85a71", (7.08, 13.56)),
+                       ("a59f5e77-db7d-4670-907e-3e4489472ab9", (7.08, 16.77)),
+                       ("162da30d-faae-4e8b-84c2-b0f66a1f3f32", "end")]),
+            dict(fid="ded9d423-8631-4656-b450-70c150cb3522", cls="residential",
+                 pts=[(7.08, -31.14), (7.08, 2.52)],
+                 cons=[("cbde8309-2699-4f9b-8c7b-eb084a9b401d", "start"),
+                       ("c07b3703-ec1a-4aad-bf28-453c5afd5d29", "end")]),
+        ]
+
+    def test_blaine_short_link_keeps_feeder_stop_only(self):
+        """Overture 2026-11-18.0 layout at Blaine 48.997510,-122.749901: 5.5 m link fa7005e5 between
+        c1e63f015 and cc07b3703 keeps the base feeder stop at 48.997470,-122.749917 and gets no second stop."""
+        g = _fixture_graph(self._blaine())
+        jn = "c1e63f015-e704-49e4-83d0-ff63843ef1ab"
+        other = "cc07b3703-ec1a-4aad-bf28-453c5afd5d29"
+        sigs = [s for s in g["signals"] if s["j"] == jn]
+        self.assertEqual(len(sigs), 1)
+        self.assertEqual(len(sigs[0]["app"]), 1)
+        app = sigs[0]["app"][0]
+        self.assertAlmostEqual(app[1], -1.18, delta=0.1)
+        self.assertAlmostEqual(app[2], -4.44, delta=0.1)
+        self.assertFalse([s for s in g["signals"] if s["j"] == other],
+                         "no second stop on the 5.5 m link fa7005e5")
+        self.assertNotIn(other, {a[0] for s in g["signals"] for a in s["app"] if s["j"] == jn})
+
+    def test_via_santana_short_link_has_no_second_stop(self):
+        """Overture 2026-11-18.0 layout at Via Santana 33.877184,-117.765007: 8.4 m link 164858d8 between
+        c813e5d3e and c911165ea gets no second stop; the c813e5d3e feeder stop stays."""
+        roads = [
+            dict(fid="164858d8-22b3-49a9-b4da-51212ec071e0", cls="residential",
+                 pts=[(52.6, 295.9), (52.1, 304.3)],
+                 cons=[("813e5d3e-220a-4310-b1a1-b9d79f95f2d9", "start"),
+                       ("911165ea-1455-427b-85f9-cdf6815d5ae3", "end")]),
+            dict(fid="49bd202f-d430-4998-81b1-01e4e7c045f2", cls="residential",
+                 pts=[(6.44, 298.37), (52.65, 293.89)],
+                 cons=[("a57c8d07-409d-4c4c-92a5-18a1a03bfc85", "start"),
+                       ("813e5d3e-220a-4310-b1a1-b9d79f95f2d9", "end")]),
+            dict(fid="54ca81f7-9645-4ff8-a8da-53d0affebab0", cls="residential",
+                 pts=[(54.09, 257.86), (52.6, 295.9)],
+                 cons=[("d8e191a9-ad6e-429e-aec7-251ac3721747", "start"),
+                       ("813e5d3e-220a-4310-b1a1-b9d79f95f2d9", "end")]),
+            dict(fid="5f86c7e7-44b8-4e5e-b1b4-b06e8e07b44c", cls="residential",
+                 pts=[(120.09, 524.62), (52.1, 304.3)],
+                 cons=[("68a3aa75-4767-42de-83a7-03030281dad0", "start"),
+                       ("911165ea-1455-427b-85f9-cdf6815d5ae3", "end")]),
+            dict(fid="7b221d06-6cb3-49ca-8e8c-b3cb3898c07b", cls="residential",
+                 pts=[(52.0, 306.3), (6.44, 298.37)],
+                 cons=[("911165ea-1455-427b-85f9-cdf6815d5ae3", "start"),
+                       ("a57c8d07-409d-4c4c-92a5-18a1a03bfc85", "end")]),
+        ]
+        g = _fixture_graph(roads, oneway=[(4, 1.0)])
+        link_a = "c813e5d3e-220a-4310-b1a1-b9d79f95f2d9"
+        link_b = "c911165ea-1455-427b-85f9-cdf6815d5ae3"
+        self.assertFalse([s for s in g["signals"] if s["j"] == link_b],
+                         "the 8.4 m link 164858d8 gets no second stop at its far junction")
+        self.assertFalse([a for s in g["signals"] if s["j"] == link_a for a in s["app"] if a[0] == link_b])
+        feeder = [s for s in g["signals"] if s["j"] == link_a]
+        self.assertEqual(len(feeder), 1)
+        self.assertAlmostEqual(feeder[0]["app"][0][1], 45.81, delta=1.0)
+        self.assertAlmostEqual(feeder[0]["app"][0][2], 294.12, delta=1.0)
 
     def test_left_hand_signal_heads_stand_as_the_props(self):
         """The switchable heads stand where furniture.junction_props stands the static booms, turned the same way: in
@@ -652,6 +1115,66 @@ class SignalsTest(unittest.TestCase):
         self.assertGreater(rh["cS"][7], 0.0, "right-hand head on the right kerb")
         self.assertLess(lh["cS"][1], 0.0, "northbound stop point on the west (left) half")
         self.assertGreater(rh["cS"][1], 0.0, "and on the east half for right-hand traffic")
+
+
+class ShortLinkClassStopTest(unittest.TestCase):
+    """A class-rule stop the road tiles leave off a short link (`furniture._stop_link_check`, PR #1756) is left out of
+    the AI too: `navgraph._signals` passes the same guard to `furniture.junction_controls`. A side street crossing a
+    divided (secondary) road meets it at two junctions a few metres apart; the short residential link between them is a
+    minor road meeting the higher-ranked carriageways again, so neither store stops it."""
+
+    LINK_LEN = 11.0
+
+    def _roads(self):
+        def seg(fid, cls, pts):
+            pts = np.asarray(pts, np.float64)
+            return (fid, roads.Spec(7.0, "paved", True, cls, False, 2.5, 0), np.c_[pts, np.zeros(len(pts))], 0.0)
+        L = self.LINK_LEN
+        return [seg("an", "secondary", [(0.0, 0.0), (0.0, 100.0)]),
+                seg("as", "secondary", [(0.0, 0.0), (0.0, -100.0)]),
+                seg("bn", "secondary", [(L, 0.0), (L, 100.0)]),
+                seg("bs", "secondary", [(L, 0.0), (L, -100.0)]),
+                seg("link", "residential", [(0.0, 0.0), (L, 0.0)])]
+
+    def _arms_with(self, fid):
+        import furniture
+        for arms in furniture._arms(self._roads()).values():
+            if any(a[0] == fid for a in arms):
+                return arms
+        self.fail("no junction has arm %r" % fid)
+
+    def test_the_props_leave_the_class_stop_off_the_short_link(self):
+        import furniture
+        roads_list = self._roads()
+        stop_link = furniture._stop_link_check(furniture._arms(roads_list))
+        arms = self._arms_with("link")
+        without = [(a[0], w) for a, w in furniture.junction_controls(arms, 0, signals=np.zeros((0, 2)),
+                                                                    country="US", priority=None)]
+        self.assertEqual(without, [("link", furniture.G_STOP)], "the class rule alone stops the short link")
+        with_guard = furniture.junction_controls(arms, 0, signals=np.zeros((0, 2)), country="US", priority=None,
+                                                 stop_link=stop_link)
+        self.assertEqual(with_guard, [], "the guard keeps the sign off the short link")
+
+    def test_the_ai_leaves_the_short_link_stop_out_too(self):
+        import furniture
+        junctions = furniture._arms(self._roads())
+        nav_arms, nodes, approaches, fid_by = {}, {}, {}, {}
+        for jn, arms in enumerate(junctions.values()):
+            if len(arms) < 3:
+                continue
+            name = "c%d" % jn
+            c = np.mean([[a[3][0], a[3][1]] for a in arms], axis=0)
+            nodes[name] = [float(c[0]), float(c[1]), 0.0, 6]
+            nav = [(a[0], a[1], a[2], a[3], 0 if a[4] else 1, a[5]) for a in arms]
+            nav_arms[name] = nav
+            for a in nav:
+                nb = "%s_%d" % (name, len(fid_by))
+                fid_by[nb] = a[0]
+                nodes[nb] = [float(a[3][0] + a[2][0] * 40.0), float(a[3][1] + a[2][1] * 40.0), 0.0, 2]
+                approaches[(name, a[0], a[4])] = (nb, True)
+        out = navgraph._signals(nav_arms, approaches, nodes, signals=np.zeros((0, 2)), country="US", priority=None)
+        link_stops = [ap for s in out for ap in s["app"] if fid_by[ap[0]] == "link"]
+        self.assertEqual(link_stops, [], "no AI stop controller on the short link the class rule also leaves off")
 
 
 DE_FRAME = geodesy.EnuFrame(48.561, 11.262, 0.0)        # Schrobenhausen (test_designs' JunctionGlueTest.FRAME)
@@ -732,6 +1255,41 @@ TODAY = {
     "lit T": ([("cJ", "signal", ["sid000_500d", "sid001_500d", "sid002_500d"])],
               {"sid000_500d": 1.0, "sid001_500d": 1.0, "sid002_500d": 1.0}),
 }
+
+
+class UsMappedGiveWayTest(unittest.TestCase):
+    """The United States' mapped give-way nodes: a mapped highway=give_way drives the AI's yielding by
+    edge priority, not only a prop. The stock AI gives way on an incoming edge of lower drivability than another at
+    the node, so navgraph._mapped_give_way steps the giving-way approach below the junction's other arms (as the
+    German 205); a mapped stop is an AI stop controller instead, no edge step. Through navgraph.build, the whole
+    chain (_signals' mapped_yields -> _mapped_give_way)."""
+
+    def us_graph(self, priority):
+        lines, classes, con = junction(dict(w="secondary", e="secondary", n="secondary", s="secondary"))
+        f = features(lines, classes)
+        f.rules["connectors"] = rules(list(con))
+        f.rules["oneway"] = rules([], "float")
+        f.rules["max_speed_kmh"] = rules([], "float")
+        f.rules["subclass"] = rules([])
+        return navgraph.build(FRAME, [f], flat, (0.0, 0.0), signals=NO_SIGNALS, country="US", priority=priority)
+
+    def test_a_mapped_give_way_lowers_the_approach(self):
+        """A mapped give-way (secrossings.nodes' priority: 1 at a stop, 0 at a give-way) on the south arm: its incoming
+        edge a step below the other three (secondary, 1.0), and no stop controller."""
+        g = self.us_graph(np.array([[0.0, -10.0, 0.0]]))
+        self.assertEqual(g["signals"], [], "a give-way is edge priority, not a stop controller")
+        got = into(g)
+        self.assertEqual(sorted(got.values()), [0.98, 1.0, 1.0, 1.0])
+        low = [nm for nm, v in got.items() if v < 1.0]
+        self.assertEqual(len(low), 1)
+        self.assertLess(g["nodes"][low[0]][1], 0.0, "the stepped approach is the south arm, the map's give-way")
+
+    def test_without_a_give_way_nothing_is_stepped(self):
+        """No mapped point: all four approaches as before; a mapped STOP is a controller, not an edge step."""
+        self.assertEqual(sorted(into(self.us_graph(None)).values()), [1.0, 1.0, 1.0, 1.0], "no map: unchanged")
+        g = self.us_graph(np.array([[0.0, -10.0, 1.0]]))     # the map's STOP instead of a give-way
+        self.assertEqual(sorted(into(g).values()), [1.0, 1.0, 1.0, 1.0], "a stop is a controller, not an edge step")
+        self.assertEqual([s["kind"] for s in g["signals"]], ["stop"])
 
 
 class GermanJunctionTest(unittest.TestCase):
@@ -1118,6 +1676,91 @@ class RulesTest(unittest.TestCase):
         self.assertAlmostEqual(kmh(roads.Spec(9.0, "paved", True, "primary", False)), 50.0)
         self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", True, "residential", False)), 50.0)
         self.assertLess(kmh(roads.Spec(4.0, "paved", True, "service", False)), 25.0)
+
+    def test_belgian_defaults_are_the_law_of_the_region(self):
+        import belgium
+        import countrybounds
+
+        def kmh(at, cls="secondary", urban=False, border="BE", **spec):
+            class F:
+                rules = {}
+                attrs = {"cx": [at[1]], "cy": [at[0]]}
+            navgraph._be_memo.clear()
+            sp = roads.Spec(7.0, "paved", urban, cls, False)._replace(**spec)
+            index = mock.Mock(at=lambda lat, lon: border)
+            with mock.patch.object(countrybounds, "bundled", lambda: index):
+                return round(navgraph.road_mph(F, 0, sp, mph=False, country="BE") * 1.609344, 6)
+        boutersem, jodoigne, brussels = (50.835, 4.835), (50.723, 4.869), (50.846, 4.352)
+        self.addCleanup(navgraph._be_memo.clear)
+        for cls in navgraph.BE_THROUGH:
+            self.assertEqual(kmh(boutersem, cls), 70.0, cls)
+        for cls in navgraph.BE_ROADS:
+            self.assertEqual(kmh(brussels, cls), 30.0, "the whole region, " + cls)
+            self.assertEqual([kmh(p, cls, True) for p in (boutersem, jodoigne, brussels)], [50.0, 50.0, 30.0], cls)
+        self.assertEqual(kmh(boutersem, "primary", border=None), 70.0, "no border data yet")
+        self.assertEqual(kmh(boutersem, "primary", oneway=True), 70.0, "a junction's one-way piece: as the road it belongs to")
+        for name, got, cls, urban in (
+                ("across the border", kmh(boutersem, "primary", border="NL"), "primary", False),
+                ("outside a town in Wallonia: villages read as open land", kmh(jodoigne, "tertiary"), "tertiary", False),
+                ("a narrow lane", kmh(boutersem, "unclassified"), "unclassified", False),
+                ("a slip road", kmh(boutersem, "primary", link=True), "primary", False),
+                ("a motorway", kmh(boutersem, "motorway", oneway=True), "motorway", False),
+                ("a service road", kmh(boutersem, "service", True), "service", True)):
+            self.assertEqual(got, navgraph.kmh_default(cls, urban), name)
+        for name, at, region in (("Comines", (50.77, 2.99), belgium.WALLONIA), ("Mouscron", (50.744, 3.214), belgium.WALLONIA),
+                                 ("Eupen", (50.63, 6.03), belgium.WALLONIA), ("Arlon", (49.683, 5.816), belgium.WALLONIA),
+                                 ("Waterloo", (50.716, 4.398), belgium.WALLONIA), ("Halle", (50.734, 4.237), belgium.FLANDERS),
+                                 ("Kortrijk", (50.827, 3.265), belgium.FLANDERS), ("Voeren", (50.752, 5.79), belgium.FLANDERS),
+                                 ("Ypres", (50.85, 2.885), belgium.FLANDERS), ("Riemst", (50.81, 5.60), belgium.FLANDERS)):
+            self.assertEqual(belgium.region(*at), region, name)
+
+    def test_a_border_lookup_that_raises_leaves_the_road(self):
+        """The graph goes on without the borders: the limit by the region alone, asked again next time."""
+        import germany
+
+        class F:
+            rules = {}
+            attrs = {"cx": [4.835], "cy": [50.835]}
+
+        def broken(lat, lon):
+            raise OSError("band file")
+        self.addCleanup(navgraph._be_memo.clear)
+        navgraph._be_memo.clear()
+        sp = roads.Spec(7.0, "paved", False, "primary", False)
+        with mock.patch.object(germany, "_index", lambda: mock.Mock(at=broken)), mock.patch.object(germany, "_fail"):
+            self.assertAlmostEqual(navgraph.road_mph(F, 0, sp, mph=False, country="BE") * 1.609344, 70.0)
+        self.assertFalse(navgraph._be_memo)
+
+    def test_belgian_roads_on_both_sides_of_a_border(self):
+        """A road's limit is its own place's, whichever road beside it was asked first."""
+        import countrybounds
+        sp = roads.Spec(7.0, "paved", False, "primary", False)
+
+        def kmh(lat):
+            class F:
+                rules = {}
+                attrs = {"cx": [4.823], "cy": [lat]}
+            return round(navgraph.road_mph(F, 0, sp, mph=False, country="BE") * 1.609344, 6)
+        want = {50.7757: 80.0, 50.7763: 70.0}       # (Wallonia: the class's default; Flanders)
+        self.addCleanup(navgraph._be_memo.clear)
+        with mock.patch.object(countrybounds, "bundled", lambda: mock.Mock(at=lambda lat, lon: "BE")):
+            for order in (sorted(want), sorted(want, reverse=True)):
+                navgraph._be_memo.clear()
+                self.assertEqual({lat: kmh(lat) for lat in order}, want)
+
+    def test_belgian_signs_post_the_law(self):
+        """The speed-limit signs show what the traffic drives."""
+        import speedsigns
+
+        class F:
+            rules = {}
+            attrs = {"cx": [4.835], "cy": [50.835]}
+        sp = roads.Spec(7.0, "paved", False, "primary", False)
+        self.addCleanup(navgraph._be_memo.clear)
+        import countrybounds
+        with mock.patch.object(countrybounds, "bundled", lambda: mock.Mock(at=lambda lat, lon: "BE")):
+            self.assertEqual(speedsigns._limits(F, 0, sp, False, speedsigns.STYLE_VIENNA, "BE"), [(0.0, 70.0)])
+            self.assertEqual(speedsigns._limits(F, 0, sp, False, speedsigns.STYLE_VIENNA), [(0.0, 80.0)])
 
     def test_german_zone_roads_drive_the_zones_limit(self):
         """A road of a German zone without a mapped limit drives the zone's (its 274.1's) with the German junction
