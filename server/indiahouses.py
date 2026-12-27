@@ -142,8 +142,8 @@ def in_india(lat, lon):
     """The point is inside India's border (BOX first, then the bundled border bands). Unknown (no border data) is no."""
     if not in_box(lat, lon):
         return False
-    import countrybounds
-    return countrybounds.bundled().at(float(lat), float(lon)) == "IN"
+    import germany              # (a lookup that fails: no, and the build is not kept, as buildings._in_india)
+    return germany.code_at(lat, lon) == "IN"
 
 
 def ring_margin(frame, box, margin):
