@@ -1,0 +1,492 @@
+"""jobworker: a worker started over two pipes builds what a server's own block worker builds, answers wrong jobs, ends
+on broken frames and with its host, and lets nothing else into the channel. Real processes, offline, synthetic data."""
+import contextlib
+import io
+import json
+import logging
+import math
+import multiprocessing
+import os
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from unittest import mock
+
+SERVER = Path(__file__).resolve().parents[1]
+ROOT = SERVER.parent
+sys.path.insert(0, str(SERVER))
+sys.path.insert(0, str(SERVER / "tests"))
+import npyguard  # noqa: E402,F401  (before numpy)
+import numpy as np  # noqa: E402
+
+import jobworker  # noqa: E402
+
+LAT, LON, Q, SIZE = 46.5, 8.0, 1 / 128, 1024
+HEAD = struct.Struct("<4sIQ")
+VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+FULL = dict(roads=True, grading=True, road_widths=True, surface=True)
+PLAIN = dict.fromkeys(FULL, False)
+LAUNCHER = [sys.executable, str(ROOT / "launcher.py"), "--job-worker"]
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(("BNGE_", "BNE_", "BNGEARTH_"))}
+ENV.update(PYTHONDONTWRITEBYTECODE="1", BNGE_MIRROR_AUTO_PRUNE="0", BNE_TELEMETRY="off", BNGE_TELEMETRY="off",
+           BNGE_DEM_CDN="off", BNE_MT_ENDPOINT="off", BNE_DEM_ZOOM="14")
+_top = {}
+
+
+def frame(head, body=0, raw=None):
+    data = json.dumps(head).encode() if raw is None else raw
+    return HEAD.pack(b"BNJ1", len(data), body) + data
+
+
+def script(code, start=False):
+    """A worker with code run first; start False: without the server's modules (a start of no time)."""
+    stub = "" if start else "jobworker.start = lambda a: {'pid': os.getpid()}\n"
+    return [sys.executable, "-c", f"import os, sys, time\nsys.path.insert(0, {str(SERVER)!r})\nimport jobworker\n"
+                                  f"{stub}{code}\njobworker.main()"]
+
+
+def make_cache(cache):
+    """Elevation and map cells (three roads, grass and trees) round the test place, by the tree's own writers."""
+    import dem
+    import mapcells
+    import mapdata
+    import mapgeom
+    import maprasters
+    import netfetch
+    import test_roads
+    net = netfetch.Fetcher(offline=True)
+    d, n0 = dem.Dem(os.path.join(cache, "dem"), fetcher=net), 4e7
+    u0, v0 = (LON + 180) / 360 * n0, (1 - math.asinh(math.tan(math.radians(LAT))) / math.pi) / 2 * n0
+    for z, r in ((10, 2), (11, 1), (12, 1), (13, 1), (14, 3)):
+        px = np.arange(512) + .5
+        cx, cy = int(u0 / n0 * 2 ** z), int(v0 / n0 * 2 ** z)
+        for x in range(cx - r, cx + r + 1):
+            for y in range(cy - r, cy + r + 1):
+                u, v = (x + px / 512) / 2 ** z * n0 - u0, ((y + px / 512) / 2 ** z * n0 - v0)[:, None]
+                h = 900 + 180 * np.sin(u / 2900) * np.cos(v / 2300) + 9 * np.sin(u / 47) * np.sin(v / 61)
+                d._mirror_put((z, x, y), (np.round(h * 256) / 256).astype(np.float32))
+    md = mapdata.MapData(cache, fetcher=net)
+    xs = np.arange(-1500, 1501, 40.0)
+    with mock.patch.multiple(test_roads, LAT=LAT, LON=LON, M_LAT=111132.0,
+                             M_LON=111320.0 * math.cos(math.radians(LAT))):
+        roads = test_roads.features([[(float(x), 60 * math.sin(x / 300)) for x in xs], [(200.0, float(y)) for y in xs]],
+                                    ["primary", "residential"], ids=["r0", "r1"])
+    c = mapcells.cell_of(LAT, LON)
+    for x in range(c.x - 2, c.x + 3):
+        for y in range(c.y - 2, c.y + 3):
+            key = type(c)(c.z, x, y)
+            for layer in mapdata.ALL_LAYERS:
+                feats = None
+                if layer in mapdata.VECTOR_LAYERS:
+                    feats = roads if layer == "roads" else mapgeom.empty(layer)
+                    feats.own = np.full(len(feats), key == c)
+                elif layer == "landcover":
+                    w = x / 2 ** c.z * 360 - 180
+                    top = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / 2 ** c.z))))
+                    grid = np.full((250, 300), 30, np.uint8)
+                    grid[:, 130:] = 10
+                    feats = maprasters.Raster(grid, "EPSG:4326", w - 1e-3, top + 1e-3, 1e-4, 1e-4, 0, [])
+                arrays = mapdata._layer_arrays(feats)
+                arrays["provenance"] = np.array("null")
+                md._store(md.path(key, layer), arrays)
+    md.close()
+
+
+def setUpModule():
+    _top["dir"] = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    unittest.addModuleCleanup(_top["dir"].cleanup)
+    _top["cache"] = os.path.join(_top["dir"].name, "cache")
+    with mock.patch.dict(os.environ, ENV, clear=True):
+        make_cache(_top["cache"])
+
+
+class Case(unittest.TestCase):
+    def folders(self):
+        import shutil
+        top = tempfile.mkdtemp(dir=_top["dir"].name)
+        cache, user = os.path.join(top, "cache"), os.path.join(top, "game")
+        shutil.copytree(_top["cache"], cache)
+        out = os.path.join(user, "temp", "beamngEarth", "s1")
+        os.makedirs(out)
+        return cache, user, out
+
+    def worker(self, cmd=LAUNCHER, folders=None, env=None, begin=True, **over):
+        return Host(self, cmd, folders or self.folders(), env, begin, over)
+
+    def files(self, out, stem):
+        return {n[len(stem):]: Path(out, n).read_bytes() for n in sorted(os.listdir(out)) if n.startswith(stem)}
+
+
+class Host:
+    """The other end, by the frame format alone."""
+
+    def __init__(self, case, cmd, folders, env, begin, over):
+        cache, user, self.out = folders
+        self.log = open(os.path.join(user, "worker.log"), "w+b")
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
+                                  env={**ENV, **(env or {})})
+        case.addCleanup(self.close)
+        self.n = 0
+        self.init = {"n": 0, "kind": "init", "args": dict(
+            FULL, v=1, app=VERSION, host_pid=os.getpid(), user_dir=user, cache_dir=cache, out_dir=self.out,
+            offline=True, sea=False, gas_stations=False, regional_poles="off", bridge_profile="curve",
+            log_level=logging.WARNING, blockcache_mb=500, run=None)}
+        self.init["args"].update(over)
+        if begin:
+            self.raw(frame(self.init))
+            self.hello = self.read()
+
+    def close(self):
+        self.p.kill()
+        self.p.wait()
+        for f in (self.p.stdin, self.p.stdout, self.log):
+            with contextlib.suppress(OSError):
+                f.close()
+
+    def raw(self, data):
+        with contextlib.suppress(BrokenPipeError):
+            self.p.stdin.write(data)
+            self.p.stdin.flush()
+
+    def read(self):
+        magic, size, body = HEAD.unpack(self.p.stdout.read(HEAD.size))
+        if (magic, body) != (b"BNJ1", 0):
+            raise ValueError(magic)
+        return json.loads(self.p.stdout.read(size).decode("utf-8"), parse_constant=float.fromhex)
+
+    def ask(self, kind, **args):
+        self.n += 1
+        self.raw(frame({"n": self.n, "kind": kind, "args": args}))
+
+    def call(self, kind, **args):
+        self.ask(kind, **args)
+        got = self.read()
+        assert got["n"] == self.n, got
+        return got
+
+    def bye(self):
+        self.raw(frame({"n": self.n + 1, "kind": "bye"}))
+        code = self.p.wait(20)
+        return code, self.p.stdout.read()
+
+    def text(self):
+        self.log.seek(0)
+        return self.log.read().decode("utf-8", "replace")
+
+
+def job(serial, cx=0.0, aid=1, **over):
+    stem = f"hm_{aid}_{int(cx)}_0_{serial}"
+    return dict(dict(aid=aid, lat=LAT, lon=LON, hm_zoom=14, q=Q, cx=cx, cy=0.0, size=SIZE, name=stem + ".png",
+                     ter_name=stem + ".ter", provisional=False, ground_at=[3.0, 4.0]), **over)
+
+
+class BuildTest(Case):
+    def test_the_files_and_record_of_a_servers_block_worker(self):
+        jobs = [job(0, provisional=True), job(1), job(2, 256.0, ground_at=[1e6, 0.0])]
+        w = self.worker()
+        got = [w.call("build", **j) for j in jobs]
+        survey = w.call("survey", lat=LAT, lon=LON, size=SIZE)["ok"]
+        self.assertEqual(survey["hm_zoom"], 14)
+        self.assertIn(survey["q"], [2.0 ** -k for k in range(4, 11)])
+        coarser = w.call("build", **job(3, 512.0, q=1 / 1024))["ok"]        # (the relief does not fit this step)
+        self.assertGreater(coarser["q"], 1 / 1024)
+        self.assertEqual(coarser["maxHeight"], coarser["q"] * 65536)
+        self.assertEqual(w.bye(), (0, b""))
+        cache, user, out = self.folders()
+        run = {k: v for k, v in w.hello["ok"]["run"].items() if v is not None and k != "BNGE_PAGES_SESSION"}
+        env = {**ENV, **run, "BNE_BRIDGE_PROFILE": "curve", "BNE_STAGE_SHARE": "off", "BNGE_USER_DIR": user}
+        import blockworker
+        with mock.patch.dict(os.environ, env, clear=True):
+            npyguard.apply(os.environ)
+            pool = ProcessPoolExecutor(1, multiprocessing.get_context("spawn"), blockworker.init, (
+                cache, True, True, True, True, True, None, logging.WARNING, False, False, 0, None, False, "off"))
+            with pool:
+                want = [pool.submit(blockworker.build, out_dir=out, fuel_pads=[],
+                                    **{**j, "ground_at": tuple(j["ground_at"])}).result() for j in jobs]
+        clock = {"stages", "started", "finished"}
+        for j, a, b in zip(jobs, got, want):
+            stem = j["name"][:-4]
+            mine, theirs = self.files(w.out, stem), self.files(out, stem)
+            self.assertEqual(set(a["ok"]), set(b))
+            self.assertEqual({k: v for k, v in a["ok"].items() if k not in clock},
+                             json.loads(json.dumps({k: v for k, v in b.items() if k not in clock})))
+            self.assertEqual(sorted(mine), sorted(theirs))
+            self.assertGreater(len(mine), 20)
+            self.assertEqual([k for k in mine if mine[k] != theirs[k]], [], stem)
+        # (the check sees a difference: the ground before the roads, and a worker without grading)
+        graded = self.files(out, "hm_1_0_0_1")
+        self.assertNotEqual(self.files(w.out, "hm_1_0_0_0")[".ter"], graded[".ter"])
+        flat = self.worker(grading=False)
+        self.assertIn("ok", flat.call("build", **jobs[1]))
+        self.assertNotEqual(self.files(flat.out, "hm_1_0_0_1")[".ter"], graded[".ter"])
+
+    def test_faults_leave_the_worker_working(self):
+        w = self.worker(**PLAIN)
+        ref = w.call("build", **job(0))
+        self.assertIn("ok", ref)
+        bad = [("exec", {}), ("build", {}), ("build", job(1, extra=1)), ("build", job(1, aid=True)),
+               ("build", job(1, lat="46.5")), ("build", job(1, lon=None)), ("build", job(1, lat=10 ** 400)),
+               ("build", job(1, q=.3)), ("build", job(1, size=1000)), ("build", job(1, hm_zoom=14.0)),
+               ("build", job(1, provisional=1)), ("build", job(1, ground_at=[0])), ("build", job(1, name="../x.png")),
+               ("build", job(1, name="hm_2_0_0_1.png", ter_name="hm_2_0_0_1.ter")),
+               ("build", job(1, ter_name="hm_1_0_0_2.ter")),
+               ("build", job(1, name="\ud800")), ("build", job(1, lat=47.0))]
+        for kind, args in bad:
+            with self.subTest(kind=kind, args=str(args)[:200]):
+                self.assertEqual(w.call(kind, **args)["fault"]["kind"], "refused")
+        self.assertEqual(self.files(w.out, "hm_1_0_0_1"), {})
+        os.makedirs(os.path.join(w.out, "hm_1_0_0_2.ter", "x"))         # (a job that raises: no file goes there)
+        fault = w.call("build", **job(2))["fault"]
+        self.assertEqual((fault["kind"], fault["trace"][:9]), ("failed", "Traceback"))
+        listed = Path(w.out, "abandoned_anchors.json")
+        listed.write_text("[5]")
+        self.assertEqual(w.call("build", **job(3, aid=5))["fault"]["kind"], "cancelled")
+        self.assertEqual(self.files(w.out, "hm_5_"), {})
+        listed.unlink()
+        for aid in (1, 5):
+            self.assertIn("ok", w.call("build", **job(4, aid=aid)))
+            self.assertEqual(self.files(w.out, f"hm_{aid}_0_0_4"), self.files(w.out, "hm_1_0_0_0"))
+
+    def test_the_next_worker_reads_what_the_first_one_kept(self):
+        folders = self.folders()
+        read = lambda w, n: w.call("build", **job(n, 1536.0))["ok"]["stages"]["heights"] == 0       # noqa: E731
+        first = self.worker(folders=folders, **PLAIN)
+        first.call("build", **job(0, -1536.0))      # (a process's first build is not kept: the elevation's file list)
+        self.assertEqual([read(first, 1), read(first, 2)], [False, True])
+        first.p.kill()
+        run = first.hello["ok"]["run"]
+        self.assertEqual(set(run), set(jobworker.RUN))
+        second = self.worker(folders=folders, run=run, **PLAIN)
+        self.assertEqual(second.hello["ok"]["run"], run)
+        self.assertTrue(read(second, 3))
+        self.assertFalse(read(self.worker(folders=folders, **PLAIN), 4))        # (decided anew: keys of its own)
+
+    def test_each_switch_reaches_its_place(self):
+        code = """
+seen = {}
+def watch(frame, event, arg):
+    if event == 'call' and frame.f_code.co_name == 'init' and frame.f_globals['__name__'] == 'blockworker':
+        seen.update(frame.f_locals)
+        sys.setprofile(None)
+sys.setprofile(watch)
+jobworker.KINDS['seen'] = lambda a, s: seen
+"""
+        for on in (True, False):        # (neighbours differ, and each switch has both values)
+            want = dict(roads=True, grading=on, road_widths=not on, surface=on, sea=not on, gas_stations=on,
+                        regional_poles="on" if on else "off", log_level=30 if on else 40)
+            w = self.worker(script(code, start=True), **want)
+            self.assertEqual(w.call("seen")["ok"], dict(
+                want, cache_dir=w.init["args"]["cache_dir"], offline=True, warm_q=None, airports=False, nice=0,
+                roads_in_ground=None))
+
+    def test_a_module_imported_too_early_stops_the_start(self):
+        w = self.worker(script("import plancache", start=True), **PLAIN)
+        self.assertIn("read at import", w.hello["fault"]["text"])
+        self.assertEqual(w.p.wait(20), jobworker.NOT_STARTED)
+
+
+class ChannelTest(Case):
+    def test_a_frame_against_the_rules_ends_the_process(self):
+        good = {"n": 1, "kind": "survey", "args": {}}
+        bad = {"garbage": b"\0" * 64, "too long": HEAD.pack(b"BNJ1", (1 << 20) + 1, 0),
+               "a body": frame(good, 1), "a huge body": frame(good, 2 ** 64 - 1), "not JSON": frame(0, raw=b"{"),
+               "a list": frame([1]), "not UTF-8": frame(0, raw=b'"\xff"'), "NaN": frame(dict(good, args=math.nan)),
+               "deep": frame(0, raw=b'{"n":' + b"[" * 500000), "n too high": frame(dict(good, n=2)),
+               "n true": frame(dict(good, n=True)), "one more key": frame(dict(good, x=1)),
+               "two at once": frame(good) + frame(dict(good, n=2))}
+        slow = "jobworker.KINDS['survey'] = lambda a, s: time.sleep(60)"
+        for name, data in bad.items():
+            with self.subTest(name):
+                w = self.worker(script(slow))
+                self.assertIn("ok", w.hello)
+                w.raw(data)
+                self.assertEqual(w.p.wait(20), jobworker.BROKEN)
+                self.assertEqual(w.p.stdout.read(), b"")
+                self.assertIn("broken channel", w.text())
+        w = self.worker(script(""), begin=False)
+        w.raw(frame(good))
+        self.assertEqual(w.p.wait(20), jobworker.BROKEN)
+        w = self.worker(script(""))         # (the right frame passes the same way)
+        w.raw(frame(good))
+        self.assertEqual(w.read()["fault"]["kind"], "refused")
+
+    def test_starts_refused(self):
+        folders = self.folders()
+        cache, user, out = folders
+        run = dict.fromkeys(jobworker.RUN)
+        for over in (dict(v=2), dict(v=True), dict(offline=False), dict(roads=False), dict(cache_dir="cache"),
+                     dict(out_dir=user),
+                     dict(out_dir=out + "2"), dict(nice=1), dict(run={}), dict(run={**run, "PATH": "x"}),
+                     dict(run={**run, "BNGE_PLAN_RUN": "../x"}),
+                     dict(run={**run, "BNGE_PAGES_SESSION": os.path.join(user, "1_2")})):
+            with self.subTest(str(over)[:200]):
+                w = self.worker(script(""), folders, **over)
+                self.assertEqual(w.hello["fault"]["kind"], "refused")
+                self.assertEqual(w.p.wait(20), jobworker.NOT_STARTED)
+        self.assertIn("0.0.0", self.worker(script("", start=True), folders, app="0.0.0").hello["fault"]["text"])
+        self.assertIn("ok", self.worker(script(""), folders, run=run).hello)
+
+    NOISE = """
+import atexit, ctypes, subprocess
+def noise(a, s):
+    print('STRAY 1'); sys.__stdout__.write('STRAY 2\\n'); sys.__stdout__.flush(); os.write(1, b'STRAY 3\\n')
+    subprocess.run([sys.executable, '-c', "print('STRAY 4')"], check=True)
+    if os.name != 'nt':
+        c = ctypes.CDLL(None); c.printf(b'STRAY 5\\n'); c.fflush(None)
+    return {'stdin': sys.stdin.read()}
+jobworker.KINDS['noise'] = noise
+atexit.register(lambda: print('STRAY exit'))
+"""
+
+    def test_stray_output_goes_to_the_log(self):
+        w = self.worker(script(self.NOISE))
+        for _ in range(2):
+            self.assertEqual(w.call("noise")["ok"], {"stdin": ""})
+        self.assertEqual(w.bye(), (0, b""))
+        for word in ["1", "2", "3", "4", "exit"] + ([] if os.name == "nt" else ["5"]):
+            self.assertIn(f"STRAY {word}", w.text())
+        # (the channel left where it was: the same words break the first answer)
+        w = self.worker(script(self.NOISE + "jobworker.take_channel = lambda: (open(0, 'rb', buffering=0, "
+                                            "closefd=False), open(1, 'wb', buffering=0, closefd=False))"))
+        with self.assertRaises(ValueError):
+            w.call("noise")
+
+    @unittest.skipIf(os.name == "nt", "a shell that closes a descriptor")
+    def test_no_stderr_at_the_start(self):
+        w = self.worker(["sh", "-c", 'exec "$@" 2>&-', "sh"] + script(self.NOISE))
+        self.assertEqual(w.call("noise")["ok"], {"stdin": ""})
+        self.assertEqual(w.bye(), (0, b""))
+
+    def test_faults_are_frames(self):
+        code = """
+import errno
+def f(a, s):
+    k = a['k']
+    if k == 'nan': return {'x': float('nan')}
+    if k == 'long': return {'x': 'y' * (1 << 21)}
+    if k == 'type': return {'x': b''}
+    if k == 'exit': sys.exit(1)
+    if k == 'memory': raise MemoryError()
+    if k == 'mmap': raise OSError(errno.ENOMEM, 'no memory')
+    if k in ('thread', 'panic'):
+        raise type('PanicException', (BaseException,), {})(k == 'thread' and 'failed to spawn thread: Os { code: 11 }')
+    if k == 'disk': raise OSError(errno.ENOSPC, 'full')
+    if k == 'native': raise OSError(f"full (os error {112 if os.name == 'nt' else errno.ENOSPC})")
+    if k == 'name': raise RuntimeError(chr(0xdcff) + 'z' * 9999)
+    return {'x': 1}
+jobworker.KINDS['f'] = f
+"""
+        w = self.worker(script(code))
+        for k, kind in dict(nan="failed", long="failed", type="failed", exit="failed", memory="memory", mmap="memory",
+                            thread="memory", panic="failed", disk="disk", native="disk", name="failed").items():
+            fault = w.call("f", k=k)["fault"]
+            self.assertEqual((k, fault["kind"]), (k, kind))
+            self.assertLessEqual(len(fault["text"]), jobworker.TEXT_MAX)
+            self.assertLessEqual(len(fault["trace"]), jobworker.TRACE_MAX)
+        self.assertEqual(fault["text"], "?" + "z" * (jobworker.TEXT_MAX - 1))
+        self.assertEqual(w.call("f", k="")["ok"], {"x": 1})
+
+
+class LifeTest(Case):
+    SLOW = script("jobworker.KINDS['slow'] = lambda a, s: time.sleep(60)")
+
+    def test_the_end_of_stdin_ends_it(self):
+        for busy in (False, True):
+            w = self.worker(self.SLOW)
+            if busy:
+                w.ask("slow")
+            time.sleep(1.0)
+            self.assertIsNone(w.p.poll())       # (it lives while stdin is open)
+            w.p.stdin.close()
+            self.assertEqual(w.p.wait(10), 0)
+
+    @unittest.skipIf(os.name == "nt", "signals")
+    def test_a_killed_host_and_ctrl_c(self):
+        w = self.worker(self.SLOW)
+        w.p.send_signal(signal.SIGINT)
+        w.ask("slow")
+        time.sleep(0.5)
+        self.assertIsNone(w.p.poll())
+        host = ("import subprocess, time\n"
+                f"p = subprocess.Popen({self.SLOW!r}, stdin=subprocess.PIPE, stdout=subprocess.PIPE)\n"
+                f"p.stdin.write({frame(w.init)!r}); p.stdin.flush()\n"
+                "p.stdout.read(16); print(p.pid, flush=True); time.sleep(60)")
+        h = subprocess.Popen([sys.executable, "-c", host], stdout=subprocess.PIPE, env=ENV)
+        self.addCleanup(h.stdout.close)
+        pid = int(h.stdout.readline())
+        self.assertTrue(self.alive(pid))
+        h.kill()
+        h.wait()
+        end = time.monotonic() + 10
+        while self.alive(pid):
+            if time.monotonic() > end:
+                os.kill(pid, signal.SIGKILL)
+                self.fail("the worker outlived its host")
+            time.sleep(0.05)
+
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+            stat = Path(f"/proc/{pid}/stat")        # (a container without an init never collects an ended orphan)
+            return not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except (ProcessLookupError, FileNotFoundError):
+            return False
+
+
+class PlaceTest(Case):
+    def test_identity(self):
+        code = ("import sys, threading; sys.path.insert(0, %r); import jobworker, xproc, blockworker, multiprocessing\n"
+                "if sys.argv[1] == 'worker': jobworker.identity(4242)\n"
+                "xproc.set_cancel(lambda: True); seen = []\n"
+                "t = threading.Thread(target=lambda: seen.append(xproc._cancelled())); t.start(); t.join()\n"
+                "p = multiprocessing.parent_process(); print(seen[0], p and p.pid)" % str(SERVER))
+        for mode, want in (("worker", "True 4242"), ("plain", "False None")):
+            r = subprocess.run([sys.executable, "-c", code, mode], env=ENV, capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.stdout.split("\n")[0], want, r.stderr)
+
+    def test_the_server_and_its_cache_keys_do_not_know_it(self):
+        import revisit
+        closure = revisit.source_closure(str(SERVER))
+        self.assertIn("blockworker.py", closure)
+        self.assertNotIn("jobworker.py", closure)
+        self.assertNotIn("jobworker", (SERVER / "earthd.py").read_text(encoding="utf-8"))
+
+    def test_names_and_order(self):
+        import cliffsettings
+        import earthargs
+        import mtarchive
+        import netfetch
+        import pagesdata
+        import plancache
+        import revisit
+        import roadsurf
+        import xproc
+        self.assertEqual(set(jobworker.RUN) - {"BNGE_DECISIONS", "BNGE_LIDARZ", "BNGE_DEM_CDN"}, {
+            plancache.RUN_ENV, roadsurf._T0_ENV, xproc.RUN_ENV, revisit.NS_ENV, pagesdata.SESSION_ENV,
+            cliffsettings.CHOICES_ENV})
+        text = (SERVER / "jobworker.py").read_text(encoding="utf-8")
+        for name in (earthargs.UPLOADS_ENV, netfetch.SHARED_ENV, mtarchive.START_BINDINGS_ENV,
+                     mtarchive.START_LIST_ENV):
+            self.assertIn(f'"{name}"', text)
+        # (nothing of the server, nor numpy, before main has set the environment)
+        code = (f"import sys; sys.path.insert(0, {str(SERVER)!r}); a = set(sys.modules); import jobworker; "
+                "print({m.split('.')[0] for m in set(sys.modules) - a} - set(sys.stdlib_module_names))")
+        r = subprocess.run([sys.executable, "-c", code], env=ENV, capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "{'jobworker'}", r.stderr)
+
+    def test_a_cut_frame_is_the_end(self):
+        data = frame({"n": 1})
+        self.assertEqual(jobworker.receive(io.BytesIO(data)), {"n": 1})
+        for n in (0, 5, len(data) - 1):
+            with self.assertRaises(EOFError):
+                jobworker.receive(io.BytesIO(data[:n]))
+
+
+if __name__ == "__main__":
+    unittest.main()
