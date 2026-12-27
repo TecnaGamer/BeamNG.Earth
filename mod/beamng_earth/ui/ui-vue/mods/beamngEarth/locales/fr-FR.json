@@ -793,8 +793,6 @@
   "settings.item.expRoughDirt.name": "Chemins de terre accidentés",
   "settings.item.expStaleRevisit.desc": "Expérimental. Après une mise à jour, les lieux visités affichent les routes, arbres, panneaux et photos au sol de la version précédente pendant leur reconstruction.",
   "settings.item.expStaleRevisit.name": "Afficher l’ancien monde pendant sa reconstruction",
-  "settings.item.expSubseaTunnels.desc": "Expérimental. Construit les tunnels sous-marins habituellement omis parce que leurs extrémités ne correspondent pas exactement au terrain.",
-  "settings.item.expSubseaTunnels.name": "Davantage de tunnels sous-marins",
   "settings.item.expSurfaceOverlay.desc": "Fonction expérimentale en cours de mise au point. Une seconde couche de chaussée ajoute des réparations, des traces d’usure et des bords fondus. Le marquage se trouve juste au-dessus du bitume. Dans certaines villes, la couche peut passer sous le terrain. Les lieux déjà visités sont reconstruits une fois.",
   "settings.item.expSurfaceOverlay.name": "Couche de surface de la chaussée",
   "settings.item.expTerrainBumps.desc": "Expérimental. Ajoute de petites bosses hors route pour rendre les champs et accotements moins lisses. Allonge un peu la génération.",

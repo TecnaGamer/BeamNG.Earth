@@ -5,6 +5,7 @@ import os
 import struct
 import sys
 import time
+import types
 import unittest
 
 import numpy as np
@@ -657,12 +658,89 @@ class TunnelOverrideTest(unittest.TestCase):
         finally:
             roadz.PROVIDER = old
 
+    def test_ends_at_a_joint_come_to_one_measured_height(self):
+        # (Tromsø: the car park's arms end 2 m short of the roundabout in the map and kept their solved height, 1.4 m
+        # over the ring's measured one. The ring here is measured at 4 m, the arms are not)
+        tp = object.__new__(roads.TunnelProfiles)
+        tp.frame = FRAME
+        x = np.arange(0.0, 201.0, 4.0)
+        lines = {("back", 0): np.c_[-x, x * 0], ("ring", 0): np.c_[x, x * 0], ("on", 0): np.c_[200.0 + x, x * 0], ("arm", 0): np.c_[x * 0, x + 2.0]}
+        spec = roads.road_specs(overpass())[0]
+        pool = {k: (spec, xy, 0.0, -1.0, len(xy), "") for k, xy in lines.items()}
+        floor = np.full(len(x), 10.0)
+        secs = [(0, len(x) - 1, 2)]
+        laid = {k: (None, None, (True, k[0] == "ring"), floor, secs) for k in lines}
+        # (joints: 0 the ring's two pieces, the arm 2 m beside it; 1 the ring's and the next part's)
+        jends = {("back", 0): (0, 5), ("ring", 0): (0, 1), ("on", 0): (1, 2), ("arm", 0): (3, 4)}
+        old = roadz.PROVIDER
+        try:
+            roadz.PROVIDER = StubProvider(lambda xy_, s_: np.where(np.abs(xy_[:, 1]) < 0.1, 4.0, np.nan), level=-1)
+            measured, meet = tp._measured_joints(laid, pool, jends, {0: 2, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1})
+            self.assertAlmostEqual(meet["ring", 0][0], 4.0, places=3)
+            self.assertAlmostEqual(meet["arm", 0][0], 4.0, places=3, msg="over the gap")
+            self.assertTrue(np.isnan(meet["arm", 0][1]), "a portal: its own height")
+            out = {k: tp._observed_floor(k, pool, xy, x.copy(), floor, secs, laid[k][2],
+                                         False if measured[k] is None else measured[k], meet[k]) for k, xy in lines.items()}
+        finally:
+            roadz.PROVIDER = old
+        for a_, b_ in ((out["ring", 0][0], out["arm", 0][0]), (out["ring", 0][-1], out["on", 0][0])):
+            self.assertAlmostEqual(float(a_), float(b_), delta=0.02)
+            self.assertAlmostEqual(float(a_), 4.0, delta=0.05)
+        # (mapped 1 m from the ring's end: past _solve's 0.5 m, within the network's CHAIN_JOIN_M)
+        pool["arm", 0] = (spec, np.c_[x * 0, x + 1.0], 0.0, -1.0, len(x), "")
+        try:
+            roadz.PROVIDER = StubProvider(lambda xy_, s_: np.where(np.abs(xy_[:, 1]) < 0.1, 4.0, np.nan), level=-1)
+            near = tp._measured_joints(laid, pool, jends, {0: 2, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1})[1]
+        finally:
+            roadz.PROVIDER = old
+        self.assertEqual(near["arm", 0][0], near["ring", 0][0])
+        self.assertAlmostEqual(near["arm", 0][0], 4.0, places=3)
+        self.assertTrue(np.isnan(near["arm", 0][1]))
+        self.assertAlmostEqual(float(out["arm", 0][-1]), 10.0, places=6)
+        self.assertLess(float(np.abs(np.diff(out["arm", 0])).max()), 0.6, "eased down, no step")
+
+    def test_an_arm_keeps_the_rings_height_while_their_lanes_overlap(self):
+        # (Tromsø's upper roundabout: the survey lets an arm fall from the joint on, its floor 0.3 to 0.4 m under the
+        # ring's where the ring's edge still reached into its lane: a car stopped there)
+        tp = object.__new__(roads.TunnelProfiles)
+        tp.frame = FRAME
+        x = np.arange(0.0, 81.0, 4.0)
+        lines = {("back", 0): np.c_[-x, x * 0], ("ring", 0): np.c_[x, x * 0], ("arm", 0): np.c_[x * 0.92, x * 0.392]}
+        spec = roads.road_specs(overpass())[0]
+        pool = {k: (spec, xy, 0.0, -1.0, len(xy), "") for k, xy in lines.items()}
+        floor, secs = np.full(len(x), 10.0), [(0, len(x) - 1, 2)]
+        laid = {k: [None, None, (True, False), floor.copy(), secs, False] for k in lines}
+        jends = {("back", 0): (0, 1), ("ring", 0): (0, 2), ("arm", 0): (0, 3)}
+        fall = lambda xy_, s_: np.where(xy_[:, 1] > 0.1, 4.0 - 0.03 * np.minimum(xy_[:, 0], 60.0), 4.0)     # noqa: E731
+        old = roadz.PROVIDER
+        try:
+            roadz.PROVIDER = StubProvider(fall, level=-1)
+            measured, meet = tp._measured_joints(laid, pool, jends, {0: 3, 1: 1, 2: 1, 3: 1})
+            out = {k: tp._observed_floor(k, pool, xy, x.copy(), laid[k][3], secs, laid[k][2], measured[k], meet[k])
+                   for k, xy in lines.items()}
+        finally:
+            roadz.PROVIDER = old
+        beside = lines["arm", 0][:, 1] < spec.width             # (the lanes overlap: as wide as each other)
+        self.assertGreater(int(beside.sum()), 3)
+        ring = np.interp(lines["arm", 0][:, 0], x, out["ring", 0])
+        self.assertLess(float(np.abs(out["arm", 0] - ring)[beside].max()), 0.1)
+        self.assertLess(float(out["arm", 0].min()), 3.3, "down to its own height once it is clear")
+        self.assertLess(float(np.abs(np.diff(out["arm", 0][:10])).max()), 0.081 * 4.0, "no steeper than 8 % (its portal at 10 m aside)")
+        # (and nothing puts it back: bridges' ramps are tied to their road, a levelled arm is not)
+        self.assertEqual(tp._obs_tl.levelled, {("arm", 0)})
+        order = list(lines)
+        zs, xys = [out[k] for k in order], [lines[k] for k in order]
+        specs = [types.SimpleNamespace(width=w, link=False) for w in (spec.width, spec.width, spec.width - 1.0)]
+        kept = roads._tie_beside(xys, zs, specs, levelled=[k in tp._obs_tl.levelled for k in order])
+        np.testing.assert_array_equal(kept[2], zs[2])
+
 
 @unittest.skipUnless(NATIVE, "earthfast roadz kernels")
 class FloorAsDevTest(unittest.TestCase):
     """INVARIANT (tq259 round 18, the joint floor rule CUT): the tunnel floor is dev's (bb9014a92) rule in EVERY road
     system mode: off / shadow / heights / structures / surface solve and publish the same floor bytes on any network
     (TunnelProfiles._solve -> per part _observed_floor with the network's joint flags; no mode flag read on the way).
+    But for bores side by side in surface mode (roads.LEVEL_BORES, test_tunnels.LevelBores); none here are.
     Off is dev's code path (its _solve / _chain_pins / _observed_floor AST-equal dev's, the record block aside)."""
 
     MODES = ("off", "shadow", "heights", "structures", "surface")
@@ -694,8 +772,8 @@ class FloorAsDevTest(unittest.TestCase):
         fars = [w[-1] if np.hypot(*w[0]) < 1e-6 else w[0] for w in ways]
         solved = []
 
-        def cover(self_, xy, s, kinds, ground, cover=None):
-            k = np.array(orig_cover(self_, xy, s, kinds, ground, cover))
+        def cover(self_, xy, s, kinds, ground, cover=None, tube=0.0):
+            k = np.array(orig_cover(self_, xy, s, kinds, ground, cover, tube))
             if force:
                 k[np.hypot(xy[:, 0], xy[:, 1]) < 60.0] = 2
             j = 0 if np.hypot(*xy[0, :2]) < 1e-3 else len(k) - 1

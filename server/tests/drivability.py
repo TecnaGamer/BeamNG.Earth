@@ -91,6 +91,7 @@ TRACK_IN_M = 0.8        # m from the carriageway's edge to the outer wheel track
 LEAD_M = 10             # m of the road measured before and after a deck or a tunnel
 JOIN_M = 5.0            # m: a deck or tunnel end this near another's end goes on onto it (a deck runs ~3 m past its map end)
 JOIN_SAME_M = 10.0      # ... this near for the same road's next part (Casagranda's tunnel ends 5.5 m from its bridge; a
+JOIN_MIDDLE_M = 0.5     # m from its end to the line of another tunnel whose middle it joins (not a deck: decks cross in levels)
                         # parallel carriageway's twin structure is another feature, 10 m or more off)
 
 
@@ -310,7 +311,8 @@ def _feature(fid):
 
 def _lead(st, start, structures, ground):
     """(xy, z) of LEAD_M before (start) or after st, ordered along the drive: on the nearest deck or tunnel that joins st
-    there and goes on outwards, else on the ground straight on."""
+    there and goes on outwards, else on the one whose middle st ends on (a tunnel's branch: along it, the way nearer to
+    straight on), else on the ground straight on."""
     end = st.xy[0] if start else st.xy[-1]
     d = st.xy[0] - st.xy[1] if start else st.xy[-1] - st.xy[-2]
     out = d / dnp.hypot(*d)                                  # (outwards from st's end)
@@ -325,12 +327,36 @@ def _lead(st, start, structures, ground):
             ahead = dnp.matmul(oxy - end, out) > 0       # (not back over st: a fork's other deck, a deck past its map end)
             if gap <= reach and ahead.any() and (best is None or gap < best[0]):
                 best = (gap, oxy[ahead][:LEAD_M], oz[ahead][:LEAD_M])
+    if best is None and st.surface == "tunnel":
+        best = _middle(st, end, out, structures)
     if best is not None:
         xy, z = best[1], best[2]
     else:
         xy = end + np.arange(1, LEAD_M + 1)[:, None] * out
         z = ground(xy)
     return (xy[::-1], z[::-1]) if start else (xy, z)        # (from the joined end outwards: reversed before st)
+
+
+def _middle(st, end, out, structures):
+    """(gap, xy, z) of LEAD_M along the tunnel whose line st's end lies on away from its ends (JOIN_MIDDLE_M), or
+    None. Straight on from there the drive went through the wall and up onto the hill over it, so a branch that met its
+    tunnel was a 34 m step and one that ended on the hilltop over it was none (Galleria Casagranda)."""
+    best = None
+    for other in structures:
+        if other.surface != "tunnel" or _feature(other.fid) == _feature(st.fid):
+            continue
+        a, d = other.xy[:-1], np.diff(other.xy, axis=0)
+        t = np.clip(((end - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-9), 0.0, 1.0)
+        gap = dnp.hypot(*(a + t[:, None] * d - end).T)
+        k = int(gap.argmin())
+        if gap[k] > JOIN_MIDDLE_M or (best is not None and gap[k] >= best[0]):
+            continue
+        on = dnp.matmul(d[k], out) >= 0
+        rest = slice(k + 1, k + 1 + LEAD_M) if on else slice(k, k - LEAD_M if k >= LEAD_M else None, -1)
+        at = a[k] + t[k] * d[k]
+        zat = other.z[k] + t[k] * (other.z[k + 1] - other.z[k])
+        best = (float(gap[k]), np.concatenate([[at], other.xy[rest]]), np.r_[zat, other.z[rest]])
+    return best
 
 
 def _every_metre(xy, z):

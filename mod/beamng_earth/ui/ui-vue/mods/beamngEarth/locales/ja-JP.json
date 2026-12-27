@@ -787,8 +787,6 @@
   "settings.item.expRoughDirt.name": "荒れた未舗装路",
   "settings.item.expStaleRevisit.desc": "実験的機能です。更新後に訪問済みの場所を開くと、新版の生成中は旧版の道路、木、標識、地表写真を表示します。",
   "settings.item.expStaleRevisit.name": "再生成中に以前のワールドを表示",
-  "settings.item.expSubseaTunnels.desc": "実験的機能です。両端が地形に正確に合わず通常は省かれる海底トンネルも生成します。",
-  "settings.item.expSubseaTunnels.name": "海底トンネルを増やす",
   "settings.item.expSurfaceOverlay.desc": "調整中の実験的機能です。路面に補修跡、摩耗、なじませた端部を表す第2のレイヤーを追加します。路面標示はアスファルトのすぐ上に表示されます。一部の都市ではレイヤーが地面の下に隠れることがあります。訪問済みの場所は一度再生成されます。",
   "settings.item.expSurfaceOverlay.name": "路面の追加レイヤー",
   "settings.item.expTerrainBumps.desc": "実験的機能です。道路から離れた地面に小さな凹凸を加え、畑や路肩を自然にします。生成時間が少し増えます。",

@@ -793,8 +793,6 @@
   "settings.item.expRoughDirt.name": "Caminos de tierra irregulares",
   "settings.item.expStaleRevisit.desc": "Experimental. Tras actualizar, los lugares visitados muestran temporalmente las carreteras, árboles, señales y fotos del suelo de la versión anterior mientras se generan los nuevos datos.",
   "settings.item.expStaleRevisit.name": "Mostrar el mundo anterior durante la reconstrucción",
-  "settings.item.expSubseaTunnels.desc": "Experimental. Construye los túneles submarinos que se omiten normalmente porque sus extremos no encajan exactamente con el terreno.",
-  "settings.item.expSubseaTunnels.name": "Más túneles submarinos",
   "settings.item.expSurfaceOverlay.desc": "Experimental, en desarrollo. Añade al firme una segunda capa con reparaciones, desgaste y bordes difuminados, con las marcas viales justo por encima del asfalto. En algunas ciudades puede quedar por debajo del terreno. Los lugares ya visitados se reconstruyen una vez.",
   "settings.item.expSurfaceOverlay.name": "Capa adicional del firme",
   "settings.item.expTerrainBumps.desc": "Experimental. Añade pequeños relieves lejos de las carreteras para que los campos y arcenes no sean perfectamente lisos. Alarga un poco la generación del mundo.",

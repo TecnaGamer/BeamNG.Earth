@@ -787,8 +787,6 @@
   "settings.item.expRoughDirt.name": "崎嶇的土路",
   "settings.item.expStaleRevisit.desc": "實驗功能。更新後再次造訪時，生成新版內容期間先顯示舊版道路、樹木、標誌和地面照片。",
   "settings.item.expStaleRevisit.name": "重建時顯示舊世界",
-  "settings.item.expSubseaTunnels.desc": "實驗功能。生成因兩端未與地形完全吻合而通常會略過的海底隧道。",
-  "settings.item.expSubseaTunnels.name": "更多海底隧道",
   "settings.item.expSurfaceOverlay.desc": "實驗功能，仍在調整。加入第二層路面，呈現修補痕跡、磨耗及平順的邊緣過渡，路面標線略高於柏油層。部分城市的附加層可能埋在地面下。已造訪的地點會重新生成一次。",
   "settings.item.expSurfaceOverlay.name": "路面附加層",
   "settings.item.expTerrainBumps.desc": "實驗功能。在遠離道路的空地上加入小起伏，讓田野和路邊不至於完全平整。略微增加世界生成時間。",

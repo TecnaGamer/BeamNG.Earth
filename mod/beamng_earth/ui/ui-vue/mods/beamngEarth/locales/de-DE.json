@@ -790,8 +790,6 @@
   "settings.item.expRoughDirt.name": "Holprige Feldwege",
   "settings.item.expStaleRevisit.desc": "Experimentell. Nach einem Update bleiben an besuchten Orten alte Straßen, Bäume, Schilder und Bodenbilder sichtbar, bis die neue Version sie aufgebaut hat.",
   "settings.item.expStaleRevisit.name": "Beim Neuaufbau die ältere Welt anzeigen",
-  "settings.item.expSubseaTunnels.desc": "Experimentell. Baut Unterwassertunnel, die sonst fehlen, weil ihre Enden nicht exakt zum Gelände passen.",
-  "settings.item.expSubseaTunnels.name": "Mehr Unterwassertunnel",
   "settings.item.expSurfaceOverlay.desc": "Experimentell, noch in Arbeit. Eine zweite Fahrbahnschicht für Flicken, Abnutzung und weiche Übergänge am Rand. Die Markierungen liegen knapp über dem Asphalt. In manchen Städten kann die Schicht unter dem Gelände liegen. Bereits besuchte Orte werden einmal neu aufgebaut.",
   "settings.item.expSurfaceOverlay.name": "Zusätzliche Fahrbahnschicht",
   "settings.item.expTerrainBumps.desc": "Experimentell. Kleine Unebenheiten abseits von Straßen, damit Felder und Wegesränder nicht vollkommen glatt sind. Verlängert den Weltaufbau etwas.",

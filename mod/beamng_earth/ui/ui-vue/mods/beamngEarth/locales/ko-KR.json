@@ -787,8 +787,6 @@
   "settings.item.expRoughDirt.name": "거친 비포장도로",
   "settings.item.expStaleRevisit.desc": "실험 기능입니다. 업데이트 뒤 방문한 곳에서는 새 버전이 생성되는 동안 이전 버전의 도로, 나무, 표지판과 지면 사진이 표시됩니다.",
   "settings.item.expStaleRevisit.name": "다시 생성하는 동안 이전 월드 표시",
-  "settings.item.expSubseaTunnels.desc": "실험 기능입니다. 양쪽 끝이 지형에 정확히 맞지 않아 기본 규칙에서 제외되는 해저 터널도 생성합니다.",
-  "settings.item.expSubseaTunnels.name": "해저 터널 추가",
   "settings.item.expSurfaceOverlay.desc": "개선 중인 실험 기능입니다. 도로에 보수 흔적, 마모, 자연스럽게 이어지는 가장자리를 표현하는 두 번째 노면 층을 추가합니다. 노면 표시는 아스팔트 바로 위에 그립니다. 일부 도시에서는 이 층이 지면 아래로 들어갈 수 있습니다. 이전 방문지는 한 번 다시 생성됩니다.",
   "settings.item.expSurfaceOverlay.name": "추가 노면 층",
   "settings.item.expTerrainBumps.desc": "실험 기능입니다. 도로에서 떨어진 땅에 작은 요철을 추가해 들판과 길가를 자연스럽게 만듭니다. 월드 생성 시간이 조금 늘어납니다.",

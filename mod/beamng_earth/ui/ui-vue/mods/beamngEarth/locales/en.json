@@ -790,8 +790,6 @@
   "settings.item.expRoughDirt.name": "Rough dirt roads",
   "settings.item.expStaleRevisit.desc": "Experimental. After an update, places you visited before show the previous version's roads, trees, signs and ground photos while the new version builds them, instead of loading as a first visit.",
   "settings.item.expStaleRevisit.name": "Show the older world while rebuilding",
-  "settings.item.expSubseaTunnels.desc": "Experimental. Builds undersea tunnel tubes the usual rules leave out because their ends do not fit the ground exactly.",
-  "settings.item.expSubseaTunnels.name": "More undersea tunnels",
   "settings.item.expSurfaceOverlay.desc": "Experimental, still being fixed. A second surface layer on roads: patches, wear and blended edges, with markings lying just above the asphalt. In some cities it can sit below the ground. Places you visited before are built again once.",
   "settings.item.expSurfaceOverlay.name": "Road surface overlay",
   "settings.item.expTerrainBumps.desc": "Experimental. Small bumps in the open land away from the roads, so fields and verges are not perfectly smooth. Costs some world building time.",
