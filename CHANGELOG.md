@@ -24,6 +24,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Fixed
 - Long drives: reduced the chance of old distant ground tiles piling up for the rest of a session. When the world origin moved while some distant tiles were still loading, those tiles could stay hidden for good and keep every later clean-up from running, so more old ground stayed drawn after each move. They should now appear, and the old ground should go once the new ground is in; old ground far beyond the view distance should go at the next move even while loading cannot keep up. This may help with stutter that gets worse over hours of driving (GitHub #972), but we have not confirmed that it was the cause. Measured in a simulated drive only, not yet checked in a game.
+- Winter: snowbanks beside roads should no longer be left behind when their road tile is unloaded; on a long drive in snow they could add up. Not yet checked in a game.
 - Reduced the chance of a road tile failing to build on very narrow paved roads (1.6 to 2.0 m wide, as on some Philadelphia streets): they now get no dip (sag) puddles, while their gutter and wheel-path puddles stay (thanks focalfury, #1795). Not yet checked in a game.
 - Ghost Traffic 1.7 should keep spawning cars as you drive into newly loaded areas, without restarting traffic (thanks MihneaTeodorStoica, #1769). Not yet checked in a game.
 - Traffic should no longer drive both ways round a roundabout that has a bridge or viaduct passing over it (GitHub #1703, thanks Nukeys, #1724). Checked with new tests and in a game.

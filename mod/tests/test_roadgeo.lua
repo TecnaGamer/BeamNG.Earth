@@ -561,4 +561,25 @@ do
     and k['/s/rc0_rail3.cdae'] == 'Visible Mesh Final', 'geotile without railcol*: rail, rail2 and rail3 collide')
   roads.reset()
 end
+do  -- a dropped tile leaves nothing in the scene, whatever its skin holds (snowbanks stayed, one a tile driven past)
+  local x, y = A:geodeticToWorld(clat, clon, 0)
+  roads.setSession('s-drop')
+  T.check(roads.onTile({ anchorId = 1, key = key, path = '/s/rg.json', n = 0, frame = { clat, clon }, h = 'drop' }, 1, A),
+    'dropped tile: its content accepted')
+  local parts = {}
+  for _, w in ipairs(roads.SKIN_WHATS) do
+    parts[#parts + 1] = string.format('%s = { shape = "/s/drop_%s.cdae", pos = { %f, %f, 0 } }', w, w, x - 118, y - 118)
+  end
+  files['/s/drop.json'] = string.format('{ key = "%s", anchorId = 1, q = 0.03125, pivot = { %f, %f, 10 }, %s }', key, x, y,
+    table.concat(parts, ', '))
+  T.check(roads.onSkin({ type = 'roads_skin', anchorId = 1, key = key, path = '/s/drop.json' }, 1), 'dropped tile: its skin')
+  run(1, A)
+  T.check(#objsWith('/s/drop_') == #roads.SKIN_WHATS, 'dropped tile: every skin part made (' .. #objsWith('/s/drop_') .. ')')
+  roads.onDrop({ anchorId = 1, key = key })
+  run(1, A)
+  local left = {}
+  for _, o in ipairs(objsWith('/s/drop_')) do left[#left + 1] = o.fields.shapeName end
+  T.check(#left == 0, 'dropped tile: no skin part left (' .. table.concat(left, ', ') .. ')')
+  roads.reset()
+end
 T.done('test_roadgeo')
