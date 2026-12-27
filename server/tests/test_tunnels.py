@@ -1438,6 +1438,48 @@ class Underwater(unittest.TestCase):
         self.assertTrue(tp.parts([f], box) or tp.open_parts([f], box))
         self.assertFalse(self.fresh(tp, f).drowned((str(f.ids[0]), 0), roads.tunnel_parts(f, 0)[0]))
 
+    def test_the_graders_answer_is_the_same_before_and_after_a_solve(self):
+        """A solve takes the dry tunnels that only cross the wet one out of its marks again (subsea's membership): a cell
+        planned after a neighbour's solve got another answer, so other ramps, than one planned before it."""
+        import subsea
+        tp, f = self.setup(20.0)
+        dry, ring = (str(f.ids[0]), 0), roads.tunnel_parts(f, 0)[0]
+        before = self.fresh(tp, f).drowned(dry, ring)
+
+        def profiles(owner, comp, pool, ground):
+            return {}, {k: str(k[0]) != dry[0] for k in comp}       # (the first piece is a dry tunnel of its own)
+        solved = self.fresh(tp, f)
+        with mock.patch.object(subsea, "profiles", profiles):
+            solved.parts([f], (-256.0, -64.0, 256.0, 64.0))
+        self.assertFalse(solved._drowned[solved._part_id(solved._canon_key(dry))], "(the solve's own mark)")
+        self.assertEqual(solved.drowned(dry, ring), before)
+        asked = self.fresh(tp, f)
+        asked.drowned(dry, ring)
+        self.assertEqual(asked._drowned, {}, "a question marks nothing for the solves")
+
+    def test_an_answer_from_water_read_short_is_not_kept(self):
+        import revisit
+        tp, f = self.setup(20.0)
+        key, ring, water = (str(f.ids[0]), 0), roads.tunnel_parts(f, 0)[0], tp.wet
+
+        def short(la, lo):
+            revisit.fault()
+            return np.zeros(np.shape(la))
+        t = self.fresh(tp, f)
+        t.wet = short
+        for _ in range(2):              # (every plan made with it has the fault, not the first alone)
+            with revisit.scope() as read:
+                self.assertFalse(t.drowned(key, ring))
+            self.assertFalse(read.complete)
+        t.wet = water
+        with revisit.scope() as read:
+            self.assertTrue(t.drowned(key, ring), "the water is there now")
+        self.assertTrue(read.complete)
+        t.wet = short
+        with revisit.scope() as read:
+            self.assertTrue(t.drowned(key, ring), "a complete answer is kept")
+        self.assertTrue(read.complete)
+
     def one_piece(self, wet_fn):
         from test_roads import features, FRAME
         f = features([[(-300, 0), (300, 0)]], ["motorway"], flags=[(0, "is_tunnel")])

@@ -11319,7 +11319,8 @@ class TunnelProfiles(BridgeProfiles):
         self.mouths = {}            # sub-part fid -> (its start is a portal, its end is one): not where a low arch
                                     # meets a full tunnel inside the hill (no hole, no portal face there)
         self._tls = threading.local()   # a thread's solved sections, kept with its parts (_commit) or dropped
-        self._drowned = {}          # part id (fid.j) -> its chain has a part under water (drowned)
+        self._drowned = {}          # part id (fid.j) -> its chain has a part under water (_mark_drowned, the solves')
+        self._net_wet = {}          # part id -> a part of its whole network is under water (drowned)
         self._pins = {}             # part id -> (start, end) geodetic floor heights of its ends inside the hill
                                     # (_chain_pins; NaN at a portal)
         self._subsea = set()        # part ids whose underwater profile was solved successfully
@@ -11634,26 +11635,34 @@ class TunnelProfiles(BridgeProfiles):
         return wet
 
     def drowned(self, key, ring):
-        """Is tunnel part key (fid, j) (ring: its lon/lat points) in a chain with a part under water
-        (_mark_drowned)? The grader asks the same (grading.Grader._tunnel_sections), so the ground under a left-out
-        tunnel is not cut for it either."""
+        """Is tunnel part key (fid, j) (ring: its lon/lat points) in a network with a part under water (_chain_wet)? For
+        the grader's approaches (grading._Planner._mouth_ramps). Told from the map and the water alone, kept apart from
+        the solves' marks (_drowned): a solve takes the dry tunnels that merely cross the wet one out again, so a cell
+        planned before it and one planned after it got other ramps. Kept only when nothing was read short: the retry of
+        a cell planned without the water took the same dry answer, with no fault."""
+        import revisit
+        if self.wet is None:
+            return False
         pid = self._part_id(self._canon_key(key))
         with self.lock:
-            got = self._drowned.get(pid)
-        if got is not None or self.wet is None:
-            return bool(got)
-        pool, ground, loaded = {}, {}, set()
-        for p in (ring[0], ring[-1]):
-            ck = mapcells.cell_of(float(p[1]), float(p[0]))
-            if str(ck) not in loaded:
-                loaded.add(str(ck))
-                self._load(ck, pool, ground)
-        if key not in pool:
-            return False
-        self._mark_drowned(self._resolve(key, pool, ground, loaded), pool)
-        pid = self._part_id(self._canon_key(key))     # (a copy merged into another key: that key's mark)
-        with self.lock:
-            return bool(self._drowned.get(pid))
+            got = self._net_wet.get(pid)
+        if got is not None:
+            return got
+        with revisit.scope() as read:
+            pool, ground, loaded = {}, {}, set()
+            for p in (ring[0], ring[-1]):
+                ck = mapcells.cell_of(float(p[1]), float(p[0]))
+                if str(ck) not in loaded:
+                    loaded.add(str(ck))
+                    self._load(ck, pool, ground)
+            if key not in pool:
+                return False
+            comp = self._resolve(key, pool, ground, loaded)
+            wet = bool(self._chain_wet(comp, pool))
+        if read.complete:
+            with self.lock:
+                self._net_wet.update((self._part_id(k), wet) for k in comp)
+        return wet
 
     def _chain_pins(self, comp, pool, ground):
         """{key: (start, end)}: the floor height (this frame's z, NaN at a portal) at each end of the chain comp's parts
