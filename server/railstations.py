@@ -452,7 +452,9 @@ def _group(md, frame, group):
     lats = np.array([g[1] for g in group])
     cells = mapcells.cells_for_points(lats, lons, pad_lat=GROUP_PAD_DEG[1], pad_lon=GROUP_PAD_DEG[0], max_cells=64)
     names = ("infrastructure", "buildings", "roads")
-    cds = mapcells.load_cells(md, cells, names)
+    import revisit
+    with revisit.scope(local=True) as read:
+        cds = mapcells.load_cells(md, cells, names)
     layers = {name: [cd.layers.get(name) for cd in cds] for name in names}
     e, n, _ = frame.geodetic_to_enu(lats, lons, np.zeros(len(lats)))
     centre = (float(np.mean(e)), float(np.mean(n)))
@@ -465,6 +467,8 @@ def _group(md, frame, group):
     found = stations(items, country)
     for st in found:
         st.country = country
+    if read.n:          # (laid out from stand-in cells: this build's alone, whose fault it is)
+        return found
     with _memo_lock:
         _memo[key] = found
         while len(_memo) > MEMO_N:
@@ -487,6 +491,8 @@ def stations_near(md, frame, box, shared=False):
     except Exception as ex:
         logging.getLogger("earthd.railstations").warning("rail stations of the tile at %s: %s: %s",
                                                          tuple(round(float(v)) for v in box[:2]), type(ex).__name__, ex)
+        import revisit
+        revisit.fault()         # (what is built without them is not kept)
         return []
     return fast._ef.rail_stations_near(found, frame, bounds)
 

@@ -21,9 +21,10 @@ the road lift); every BNGE_* environment setting but those that change no output
 station yards near it (they level the ground) and for a block its centre, size and height quantum, its chunks' keys and
 the fuel, frontage and bus pads near it (surface.Surface.pad_digest); for both the photo's road surface verdicts this
 run uses round them (roadsurf.area_tags: they change the plans and the paint).
-What a build may read without a name for it in the keys keeps a block to its own run (_own_run, _own_run_at,
-_paint_inputs: the European scenery's and the v3 road surface's countries, Germany's surveyed road widths, the US squares'
-look on photographed ground).
+What a block may read without a name for it in the keys keeps it to its own run (_own_run, _own_run_at, _photo_run: with
+any optional build switch on, in and round Germany for its surveyed road widths, on photographed ground for the US
+squares' look); with a railway station's underpass near, the heights are kept and the block's paint and holes are not
+(the station's layout takes its country's norm from the weekly regional build).
 
 Only complete builds are kept: no revisit.fault() during the build (a download that failed, a map cell or land cover
 not there yet: the hooks every revisit item uses), every cell whose plans reach the block known complete
@@ -48,7 +49,6 @@ import hashlib
 import json
 import logging
 import os
-import sys
 import threading
 
 import numpy as np
@@ -173,8 +173,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_JOBTRACE", "BNGE_JOBTRACE_RUN",
     # (a run's folder of which weekly map data builds it reads, pagesdata.start_session, and the server's process id,
     # fast.gpu_owner: new at every start, so with them in the keys no run ever found a block of an earlier one. The
-    # builds a block reads are in the keys by name, MapData.versions, but for those of _own_run, whose blocks stay
-    # their run's; the graphics card makes no part of a block)
+    # builds a block reads are in the keys by name, MapData.versions, but for what _own_run and those after it name,
+    # whose blocks stay their run's; the graphics card makes no part of a block)
     "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
     # (tq408's opt-in short-retry climb, roads.SHORT_CLIMB: when a short road tile is built again, never what; through
     # BNGE_SERVER_ENV too, env_key)
@@ -261,14 +261,18 @@ def _run_id():
     return os.environ.get("BNGE_PAGES_SESSION", "")
 
 
+# The build switches whose blocks a later run may find: earthd's own default, and one that makes no ground
+SHARED_SWITCHES = frozenset({"BNE_BRIDGE_PROFILE", "BNE_3DMR"})
+
+
 def _own_run():
-    """This run's id where a setting makes every block read what no key names, else None: its blocks and chunks are then
-    this run's alone. The European street edges and the v3 road surface take a road's country and town from the weekly
-    regional build (countrybounds; none at all when it could not be had)."""
-    import europewalks
-    import roadshape
-    return _run_id() if europewalks.enabled() or roadshape.SURFACE_PROFILE \
-        or os.environ.get("BNE_ROADSURF_V3", "off") == "surface" else None
+    """This run's id while any other build switch (BNE_*, revisit.keyed_env) is set, else None: its blocks and chunks are
+    then this run's alone. The switches themselves are in the keys, but what some of them read has no name there or in
+    MapData.versions (the regional build's countries: the European scenery, the revamped roads, the French roads, speed
+    tables; none at all when they could not be had). With none set, only _own_run_at's and _photo_run's readers are left,
+    and the stations' (Build.finish)."""
+    return _run_id() if any(k.startswith("BNE_") and k not in SHARED_SWITCHES and revisit.keyed_env(k)
+                            for k in os.environ if k != "BNE_GEN_GROUND") else None
 
 
 def _own_run_at(box):
@@ -279,22 +283,11 @@ def _own_run_at(box):
     return _run_id() if germanroads.ON and germanroads.tiles_over(box[0] - p, box[2] - p, box[1] + p, box[3] + p) else None
 
 
-def _paint_inputs(box):
-    """What a block's own paint and holes read that no other key part names, over its box: this run's id with the
-    photographed ground (the US squares' look is read from the roof photos on disk so far, blockworker._us_square_looks),
-    and the country of the block's middle, whose norm the stations' platforms take (their underpasses' holes; none
-    without border data)."""
+def _photo_run():
+    """This run's id for a block on the photographed ground, else None: the US squares' look is read from the roof photos
+    on disk so far (blockworker._us_square_looks). The heights do not read them."""
     import genground
-    import railstations
-    country = None
-    if railstations.ON:
-        import countrybounds
-        try:        # (border data not had is no fault of the block's: the key says which country it was built with)
-            country = revisit.apart(lambda: countrybounds.bundled().at((box[0] + box[1]) / 2, (box[2] + box[3]) / 2),
-                                    drop=lambda _got: sys.maxsize)
-        except Exception:       # (as railstations._group: no country)
-            pass
-    return None if genground.ON else _run_id(), country
+    return None if genground.ON else _run_id()
 
 
 def settings(grading, md, widths, surface, sea, airports, lids):
@@ -461,7 +454,7 @@ class Build:
         tags = [(roadsurf.area_tags(b[0], b[2], b[1], b[3]), _own_run_at(b)) for b in boxes]
         cpads = [(surf.pad_digest(*b, bus_only=True) if surf is not None else b"", tags[i])
                  for i, b in enumerate(boxes[:-1])]
-        bpad = (surf.pad_digest(*boxes[-1]) if surf is not None else b"", tags[-1], _paint_inputs(boxes[-1]))
+        bpad = (surf.pad_digest(*boxes[-1]) if surf is not None else b"", tags[-1], _photo_run())
         self.chunk_keys = {k: _h(base, "heights", int(k[0]), int(k[1]), cpads[i]) for i, k in enumerate(ks)}
         seat_key = () if self.seat is None else (self.seat.key,)
         self.block_key = _h(base, *seat_key, "block", repr(float(self.cx)), repr(float(self.cy)), int(self.size), repr(float(self.q)),
@@ -626,9 +619,10 @@ class Build:
     # ---- a build ----
 
     def finish(self, info, keep, idx_pre, idx_ter, g):
-        """After the block was built and written: its chunks and entry written to the disk when the build was complete,
-        else its new chunks marked dirty in the memory. idx_pre: the material index before the tunnel holes (None: no
-        surface); idx_ter: the .ter's (holes in; None: none). Returns whether it was kept."""
+        """After the block was built and written: its chunks and entry (chunks alone near a station's underpass:
+        railunderpass.holes) written to the disk when the build was complete, else its new chunks marked dirty in the
+        memory. idx_pre: the material index before the tunnel holes (None: no surface); idx_ter: the .ter's (holes in;
+        None: none). Returns whether it was kept."""
         revisit.end(self.scope)
         computed = self.disk.computed
         ks = [k for _, _, k in self.cells]
@@ -652,7 +646,9 @@ class Build:
         keys = [self.chunk_keys[k] for k, _ in computed]
         u = (np.ascontiguousarray(np.stack([c for _, c in computed]), np.float64) if computed
              else np.zeros((0, heightmap.CHUNK, heightmap.CHUNK)))
-        kept = _writer.write(self.cache_dir, keys, u, block)
+        if (keep or {}).get("underpass"):
+            block = None
+        kept = _writer.write(self.cache_dir, keys, u, block) and block is not None
         if kept:
             self.note_latest()
         return kept

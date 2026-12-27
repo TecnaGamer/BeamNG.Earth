@@ -10,6 +10,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import busstations as bs  # noqa: E402
+import geodesy  # noqa: E402
 import railstations as rs  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "railstations")
@@ -200,6 +201,41 @@ class RailStationsTest(unittest.TestCase):
         self.assertAlmostEqual(pl.height_tag, 0.55)
         self.assertIsNone(rs.Platform("x", np.zeros((3, 2)), {"height": "7"}).height_tag)    # (not metres of a platform)
         self.assertIsNone(rs.Platform("x", np.zeros((3, 2)), {}).height_tag)
+
+
+class ShortReadTest(unittest.TestCase):
+    """A station laid out from short reads, or not at all, is not one a kept block or tile may be built with."""
+
+    def test_stand_in_cells_are_not_remembered(self):
+        import mapcells
+        import revisit
+        from unittest import mock
+        short = [True]
+
+        def load(md, cells, names):
+            if short[0]:
+                revisit.fault(here=True)
+            return []
+        group, frame = [(-76.61, 39.29)], geodesy.EnuFrame(39.29, -76.61)
+        rs._memo.clear()
+        self.addCleanup(rs._memo.clear)
+        with mock.patch.object(mapcells, "load_cells", side_effect=load) as loads, \
+                mock.patch("countrybounds.bundled", side_effect=OSError):
+            for whole in (False, False, True, True):
+                short[0] = not whole
+                with revisit.scope() as b:
+                    rs._group(None, frame, group)
+                self.assertEqual(b.complete, whole)
+        self.assertEqual(loads.call_count, 3, "the whole one is remembered, the short ones not")
+
+    def test_an_error_is_a_fault(self):
+        import revisit
+        from unittest import mock
+        with mock.patch.object(rs.fast, "_ef", mock.Mock(rail_station_groups=mock.Mock(side_effect=MemoryError))), \
+                mock.patch.object(rs.fast, "require"), self.assertLogs("earthd.railstations", "WARNING"), \
+                revisit.scope() as b:
+            self.assertEqual(rs.stations_near(object(), None, (0, 0, 1, 1)), [])
+        self.assertFalse(b.complete)
 
 
 class SnapTest(unittest.TestCase):

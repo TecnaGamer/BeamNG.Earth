@@ -62,7 +62,8 @@ class _Built:
     """One block built the way blockworker._build does it (heights through the chunk cache and the disk, material
     index, masks, tunnel holes, .ter), and the cache's Build of it."""
 
-    def __init__(self, test, cache_dir, chunks, cx, cy, out, holes=False, surface=None, frame=None, fault=False):
+    def __init__(self, test, cache_dir, chunks, cx, cy, out, holes=False, surface=None, frame=None, fault=False,
+                 underpass=False):
         frame = frame or test.frame
         name, ter = f"hm_{int(cx)}_{int(cy)}.png", f"hm_{int(cx)}_{int(cy)}.ter"
         self.bc = blockcache.begin(cache_dir, frame, 16, cx, cy, SIZE, test.q, ("test",), None, surface, chunks)
@@ -77,7 +78,7 @@ class _Built:
             if fault:
                 revisit.fault()
             return elev(la, lo)
-        keep = {}
+        keep = {"underpass": True} if underpass else {}
         info = heightmap.generate(frame, counted, os.path.join(out, name), cx, cy, q=test.q, size=SIZE, keep=keep,
                                   chunks=chunks, ground_at=(0.0, 0.0), disk=self.bc.disk if self.bc else None)
         idx = material_index(keep["u"])
@@ -175,10 +176,9 @@ class BlockCacheTest(unittest.TestCase):
         self.assertEqual(moved.calls, heightmap.CHUNK * SIZE, "only the new strip")
 
     def test_inputs_no_key_names_stay_their_runs(self):
-        """What a block reads from data no key names (blockcache._own_run, _own_run_at, _paint_inputs) keeps it to its
-        run: Germany's surveyed road widths and the regional build's countries the chunks too, the photographed ground
-        the block alone; the country, whose norm the stations take, the block's key."""
-        import countrybounds
+        """What a block reads from data no key names (blockcache._own_run, _own_run_at, _photo_run) keeps it to its
+        run: Germany's surveyed road widths and any optional build switch the chunks too, the photographed ground the
+        block alone."""
         import genground
         import germanroads
 
@@ -197,25 +197,25 @@ class BlockCacheTest(unittest.TestCase):
         self.assertEqual(moved(geodesy.EnuFrame(52.52, 13.40)), (True, True), "Berlin")
         with mock.patch.object(germanroads, "ON", False):
             self.assertEqual(moved(geodesy.EnuFrame(52.52, 13.40)), (False, False))
-        for name in ("BNE_EU_ROAD_DETAILS", "BNE_ROADSURF_V3"):
-            with mock.patch.dict(os.environ, {name: "on" if "EU" in name else "surface"}):
+        for name, value in (("BNE_EU_ROAD_DETAILS", "on"), ("BNE_FR_ROADS", "on"), ("BNE_ROADSYS", "heights"),
+                            ("BNE_CALMING", "on"), ("BNE_SOMETHING_NEW", "on")):
+            with mock.patch.dict(os.environ, {name: value}):
                 self.assertEqual(moved(), (True, True), name)
-        with mock.patch.object(genground, "ON", False):
+        for name, value in (("BNE_BRIDGE_PROFILE", "clear"), ("BNE_TELEMETRY", "off"), ("BNE_ROADSYS", "off")):
+            with mock.patch.dict(os.environ, {name: value}):
+                self.assertEqual(moved(), (False, False), name)
+        with mock.patch.object(genground, "ON", False), mock.patch.dict(os.environ, {"BNE_GEN_GROUND": "off"}):
             self.assertEqual(moved(), (True, False))
-        got = []
-        for code in (None, "GB"):
-            with mock.patch.object(countrybounds, "bundled", return_value=mock.Mock(at=lambda la, lo: code)):
-                got.append(keys("one"))
-        self.assertNotEqual(got[0][0], got[1][0])
 
-        class Offline:
-            def at(self, la, lo):
-                revisit.fault()     # (as a failed fetch says)
-        with mock.patch.object(countrybounds, "bundled", return_value=Offline()):
-            first = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("offline"))
-        self.assertTrue(first.kept, "no border data: kept, as the block of no country")
-        self.assertEqual(first.bc.block_key, got[0][0])
-        self.assertEqual(got[0][1], got[1][1])
+    def test_a_station_underpass_keeps_the_heights_only(self):
+        """A block with a station's underpass near (railunderpass.holes says so in keep) is not kept; its heights are."""
+        first = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("a"), underpass=True)
+        self.assertFalse(first.kept)
+        self.assertIsNone(first.bc.latest())
+        again = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("b"))
+        self.assertIsNone(again.hit)
+        self.assertEqual(again.calls, 0, "every chunk read")
+        self.assertEqual(_files(self.out("a"), first.info, 0, 0), _files(self.out("b"), again.info, 0, 0))
 
     def test_a_hit_ends_its_scope(self):
         """A block read from the disk leaves no build scope open on its thread (a pool's thread runs on)."""

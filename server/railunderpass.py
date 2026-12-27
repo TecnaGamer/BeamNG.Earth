@@ -211,6 +211,8 @@ def holes(md, frame, keep, cx, cy, square, elev):
         parts = []
         for st in railstations.stations_near(md, frame, box):
             for ln in st.links:
+                if ln.kind == "under":
+                    keep["underpass"] = True        # (blockcache.Build.finish)
                 if ln.kind == "under" and _reaches(ln, box, square):
                     parts += hole_parts(frame, elev, st, ln)
         if not parts:
