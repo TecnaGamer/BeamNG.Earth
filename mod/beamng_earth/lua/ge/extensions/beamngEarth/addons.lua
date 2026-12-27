@@ -28,6 +28,8 @@ local net = require('beamngEarth/net')
 
 local M = {}
 
+-- (exactly the server's text, addons.py: the page shows its translation, earthAddonsStore.js)
+M.OFFER_CHANGED = 'The add-on offer changed or expired. Review the current offer and try again.'
 M.CONSENT_FILE = '/settings/beamngEarth_addons.json'   -- (beside beamngEarth_places.json: no folder to make)
 M.APPLY_WAIT_S = 60          -- the mod manager busy (a level loading) this long: the hand-over fails
 M.MOUNT_CHECK_S = 3          -- after the rename the file watcher has this long to mount the file, then we ask
@@ -112,20 +114,22 @@ function M.requestDetail(id, refresh)
   return true
 end
 
--- Install or update add-on id (agreed: the player has just agreed to its notice). True, or false and why.
-function M.install(id, agreed)
+-- Install or update add-on id (agreed: the player has just agreed to its notice; offer: the card's `offer` when he
+-- pressed, the file he saw: the server installs no other). True, or false and why.
+function M.install(id, agreed, offer)
   local a = entry(id)
   if not a then return false, 'not in the list' end
   if a.kind ~= 'beamng-mod' and a.kind ~= 'companion' then return false, 'this add-on is not installed from here' end
   if M.inMp() then return false, 'not while a BeamMP server is joined: leave it first' end
   if not net.isConnected() then return false, 'the BeamNG.Earth app is not connected' end
+  if type(offer) ~= 'string' or offer == '' then return false, M.OFFER_CHANGED end
   if not M.consented(id) then
     if agreed ~= true then return false, 'needs your agreement first' end
     loadConsent()[id] = a.author
     saveConsent()
   end
   setStatus(id, 'progress', 'Asking GitHub...')
-  net.send({ type = 'addon_install', id = id, consent = true, mp = M.inMp() })
+  net.send({ type = 'addon_install', id = id, consent = true, mp = M.inMp(), offer = offer })
   return true
 end
 

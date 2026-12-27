@@ -10081,7 +10081,7 @@ class Connection:
             d = {"id": aid, "readme": "", "readmeLinks": [], "releases": [], "error": str(e)[:200]}
         self.send({"type": "addon_detail", **d})
 
-    async def addon_install(self, aid, consent, mp):
+    async def addon_install(self, aid, consent, mp, offer=None):
         """Install / Update: the release downloaded into the mods folder and checked (addons.Addons.stage), with
         addon_status {id, state: progress | ready | error, text, done, total}; then addon_apply for the mod, which hands
         it to the game's mod manager."""
@@ -10100,10 +10100,12 @@ class Connection:
                    "text": "Asking GitHub..."})
         import addons as addonsmod
         try:
-            apply = await loop.run_in_executor(None, lambda: self.s.addons().stage(aid, consent, mp, progress))
+            apply = await loop.run_in_executor(None, lambda: self.s.addons().stage(aid, consent, mp, progress, offer))
         except addonsmod.AddonError as e:
             log.info("add-ons: install %s: %s", aid, e)
             self.send({"type": "addon_status", "id": aid, "state": "error", "text": str(e)})
+            if isinstance(e, addonsmod.OfferError):
+                await self.addons_list()        # (the page shows what is offered now)
             return
         except Exception as e:
             log.warning("add-ons: install %s: %s: %s", aid, type(e).__name__, e)
@@ -11594,7 +11596,8 @@ class Connection:
         elif kind == "addon_detail":            # ... one add-on's README and changelog
             self.spawn(self.addon_detail(msg.get("id"), msg.get("refresh") is True))
         elif kind == "addon_install":           # ... Install / Update: downloaded and checked, then addon_apply
-            self.spawn(self.addon_install(msg.get("id"), msg.get("consent") is True, msg.get("mp") is True))
+            self.spawn(self.addon_install(msg.get("id"), msg.get("consent") is True, msg.get("mp") is True,
+                                          msg.get("offer")))
         elif kind == "addon_add":               # ... Add from GitHub: a pasted repository put on the local list
             self.spawn(self.addon_add(msg.get("repo")))
         elif kind == "addon_options":           # ... its Options tab saved

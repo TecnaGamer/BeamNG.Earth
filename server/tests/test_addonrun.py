@@ -96,6 +96,9 @@ class LocalCompanionTest(unittest.TestCase):
                                feed_url="http://127.0.0.1:47615")
         self.addCleanup(self.a.runner.stop_all)
 
+    def offer(self):
+        return self.a.cards()[0]["offer"]
+
     def test_local_entry_in_the_list_ids_place(self):
         cards = self.a.cards()
         self.assertEqual(len(cards), 1)
@@ -120,11 +123,14 @@ class LocalCompanionTest(unittest.TestCase):
         self.a.cards()
         with self.assertRaisesRegex(addons.AddonError, "notice"):
             self.a.stage("tool", consent=False)
-        self.assertIsNone(self.a.stage("tool", consent=True))
+        with self.assertRaises(addons.OfferError):
+            self.a.stage("tool", consent=True, offer="0" * 64)
+        self.assertIsNone(self.a.runner.installed("tool"))
+        self.assertIsNone(self.a.stage("tool", consent=True, offer=self.offer()))
         d = self.a.runner.dir("tool")
         self.assertTrue(os.path.isfile(os.path.join(d, "tool_v1.py")))
         with self.assertRaisesRegex(addons.AddonError, "up to date"):
-            self.a.stage("tool", consent=True)
+            self.a.stage("tool", consent=True, offer=self.a.cards()[0]["offer"])
         self.a.run_op("tool", "start")
         seen = os.path.join(d, "seen.txt")
         end = time.monotonic() + 20
@@ -236,7 +242,7 @@ class OptionsTest(unittest.TestCase):
 
     def test_a_running_program_restarts_with_them(self):
         self.a.cards()
-        self.a.stage("tool", consent=True)
+        self.a.stage("tool", consent=True, offer=self.a.cards()[0]["offer"])
         self.a.run_op("tool", "start")
         seen = os.path.join(self.a.runner.dir("tool"), "seen.txt")
         end = time.monotonic() + 20
