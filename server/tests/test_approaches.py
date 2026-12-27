@@ -269,6 +269,31 @@ class OverpassIntegrationTest(unittest.TestCase):
         self.assertLess(np.abs(z - FLAT).max(), 0.05, "the motorway's approaches stay on the ground")
 
 
+class RisingTwinTest(unittest.TestCase):
+    def test_a_road_that_rises_with_the_twin_does_not_cap_the_ramp(self):
+        """GitHub #2156: a busway between a street's two carriageways, all onto new bridges. The street that crosses the three
+        caps the busway's ramp alone, whose line has no node with it: it rises with the carriageways' junction (_end_lift_calc)."""
+        way = (np.array([[0.0, 12.0], [-100.0, 12.0]]), 5.0)            # (the carriageway, to its own abutment)
+        cross = (np.array([[-30.0, -100.0], [-30.0, 100.0]]), 4.0)
+        copy = (cross[0] + 0.004, 4.0)                                  # (another map cell's copy of it)
+        side = (np.array([[-60.0, -100.0], [-60.0, 100.0]]), 4.0)
+
+        near = (np.array([[-4.0, -9.0], [-100.0, -9.0]]), 4.0)          # (lanes right beside the ramp, from its abutment on)
+
+        def caps(lift, twin_caps, roads_=(way, cross, side)):
+            pl = grading._Planner(FRAME, FakeMD(overpass()), flat_elev)
+            raw = {0.0: (5.0, list(roads_), None, True), 12.0: (lift, twin_caps, None, True)}
+            pl._end_lift_raw = lambda xy: raw[float(xy[1])]
+            pl._ends_near = lambda *a: [np.array([[0.0, 12.0]])]
+            pl._jr_at = lambda xy, computed=False: True
+            return [id(ln) for ln, _h in pl._end_lift_calc(np.array([0.0, 0.0]))[1]]
+        self.assertEqual(caps(5.0, []), [])                             # (both streets rise with the twin)
+        self.assertEqual(caps(5.0, [copy]), [id(cross[0])])             # (one holds the twin down too: it stays)
+        self.assertEqual(caps(0.5, []), [id(x[0]) for x in (way, cross, side)], "a twin hardly raised takes nothing along")
+        # (Porte Maillot in Paris, GitHub #1083: such lanes keep their own ground, a step of 1.5 m beside a tunnel's mouth)
+        self.assertEqual(caps(5.0, [], (way, cross, near)), [id(near[0])])
+
+
 class JunctionRaiseTest(unittest.TestCase):
     """GitHub #1043 / #1045: an overpass over a freeway mapped right up to a junction at each end (an 8 m stub, then a
     cross street): the junction's roads capped the stub's ramp to nothing and the deck stood 1-2 m over the interstate.

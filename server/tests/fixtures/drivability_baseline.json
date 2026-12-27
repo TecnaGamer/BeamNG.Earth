@@ -385,37 +385,27 @@
   }
  },
  "castlegar_939": {
-  "steps": 138,
+  "steps": 2,
   "parts": {
-   "bridge:98eb5e61-bfb5-4a9e-88e3-ec217ee2c336": {
-    "step_m": 0.1109,
-    "grade": 0.1417,
-    "lift_g": 1.7529
-   },
    "ground:0a58d21e-e95d-48db-9f5b-db592851413a": {
-    "step_m": 1.345,
-    "grade": 0.2843,
-    "lift_g": 3.5293
+    "step_m": 0.0091,
+    "grade": 0.0315,
+    "lift_g": 0.2582
    },
    "ground:0bc6c13d-1ed7-4d33-be0f-218f02fa3385": {
     "step_m": 0.2446,
     "grade": 0.0,
     "lift_g": 0.0
    },
-   "ground:42fe8e46-e74e-44b4-a55e-d06b35740c07": {
-    "step_m": 1.5181,
-    "grade": 0.3038,
-    "lift_g": 4.5077
-   },
    "ground:98eb5e61-bfb5-4a9e-88e3-ec217ee2c336": {
-    "step_m": 2.0193,
-    "grade": 0.3639,
-    "lift_g": 4.1044
+    "step_m": 0.048,
+    "grade": 0.0787,
+    "lift_g": 0.3204
    },
    "ground:e94be2ca-8838-435c-8c72-d557cd088708": {
-    "step_m": 0.0149,
-    "grade": 0.0295,
-    "lift_g": 0.3126
+    "step_m": 0.0146,
+    "grade": 0.0289,
+    "lift_g": 0.3037
    }
   }
  },
