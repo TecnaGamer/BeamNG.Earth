@@ -132,17 +132,22 @@ kind and about as large. So a bank that is new beside an old kerb is told, thoug
 | State | Meaning |
 |---|---|
 | `new` | b has it and a drove there without it, or a had no road for that vehicle there (`why` says so). |
-| `worse`, `better` | In both, but larger or smaller by more than 10 % and a least amount for each kind (0.25 m for a drop). For `low`, lower is worse. |
+| `worse`, `better` | In both, but larger or smaller by more than 10 % and a least amount for each kind (0.25 m for a drop). For `low`, lower is worse. A floor that is missing for over 2 m where the other has one is worse too, however deep the fall. |
 | `fixed` | a has it and b drove there without it. |
-| `only_b`, `only_a` | The other did not drive there: its tile had not loaded, it is outside the block, or there was no floor. Nobody knows whether it is new or fixed; capture until it has settled. |
+| `only_b`, `only_a` | The other did not drive there: its tile had not loaded, it is outside the block, the tunnel was not built, or there was no floor (`why`). Nobody knows whether it is new or fixed; capture until it has settled. It does not change the exit status. |
 | `same` | Only counted; `--json` lists them. |
 
-`drop_m_a` and `drop_m_b` are the size in each, `a_has` what else a had on that lane there, `also` what else belongs to the
-same place. The size of a `hole` is how far the floor is missing. Something else in the way (a wall where there was a deck's
-edge) is new unless it is as high. `--vehicle` and `--near` are as for `drive`. It takes as long as two `drive` runs.
+`drop_m_a` and `drop_m_b` are the size in each, `missing_m_a` and `missing_m_b` how far the floor is missing, `a_has` what else
+a had on that lane there, `also` what else belongs to the same place. Something else in the way (a wall where there was a
+deck's edge) is new unless it is as high. A road that b tells from its other end is driven both ways, so its faults are found
+again. `--vehicle` and `--near` are as for `drive`. It takes as long as two `drive` runs.
 
-Limits: a new fault of the same kind on the same lane within 8 m of one as large is not told, and a road moved sideways by over
-2 m or up by over 3 m has all its faults as new and fixed (or `only_a`).
+Limits:
+- A new fault of the same kind on the same lane within 8 m of one about as large is not told.
+- A road moved sideways by over 2 m or up by over 3 m has all its faults as new, and as fixed or `only_a`.
+- A few centimetres can make one kind of fault another: a 0.33 m kerb is a `scrape`, one of 0.36 m is `blocked`, and so new.
+  `a_has` shows what it was. A road cut in other pieces or turned round can do that too, as it is looked at every 0.25 m.
+- A fault that only became an error because its road is now a major one is the same.
 
 ## Map data packs: captures without a network
 

@@ -737,6 +737,28 @@ class DriveTest(Base):
         self.assertEqual(self.said(self.versus({"parts": {"barrier": self.KERB}}, turned)), {})
         self.assertEqual(self.said(self.versus({}, {})), {})
 
+    def test_compare_a_road_told_from_its_other_end(self):
+        """A side road, or other names of its nodes, turns a road round: a ledge from the one side is a drop from the other."""
+        ledge = {"z": self.grid(lambda x, y: np.where(x > 20, Z + 2.0, Z))}
+        gap = {"parts": {"deck": self.plates(((-70, 10), (40, 70)), 10.0)}}
+        high = {k: [*v[:2], Z + 10, 3.5] for k, v in self.ROAD.items()}
+        pit = {"holes": self.grid(lambda x, y: (x > 10) & (x < 30) & (np.abs(y - 10) < 6))}
+        for world, road in ((ledge, self.ROAD), (pit, self.ROAD), (gap, high)):
+            there = {**world, "nodes": road}
+            d = self.versus(there, {**world, "nodes": {"a": road["c"], "b": road["b"], "c": road["a"]}})
+            self.assertEqual(self.said(d), {}, world.keys())
+            self.assertGreater(d["counts"]["same"]["error"], 0)
+            self.assertEqual(d["vehicles"]["a"], d["vehicles"]["b"])       # (what is driven both ways counts once)
+        # cut in two at another place, before a junction: the lead through it stays LEAD_M long
+        nodes = {"w": [-60.1, 10, Z, 3.5], "m": [-20, 10, Z, 3.5], "j": [0, 10, Z, 3.5], "e": [60, 10, Z, 3.5], "s": [0, -50, Z, 3.5]}
+        slit = {"holes": self.grid(lambda x, y: (x > 10) & (x < 40) & (np.abs(y - 10) < 6)), "nodes": nodes,
+                "parts": {"deck": self.plates(((5, 20), (20.7, 45)), 0.0)}}
+        d = self.versus({**slit, "edges": ("js", "je", "wj")}, {**slit, "edges": ("js", "je", "wm", "mj")})
+        self.assertEqual(self.said(d), {})
+        lead = [ln["x"].min() for ln in drive.lanes(None, {"nodes": nodes, "edges": [[*e, 0, 1, 1, 15.0, 1.0, 3.5] for e in ("js", "je", "wj")]},
+                                                    drive.CAR)[0] if ln["x"].max() > 50]
+        self.assertTrue(lead and min(lead) >= -drive.LEAD_M - 0.01, lead)
+
     def test_compare_a_new_fault_beside_an_old_one(self):
         """`drive` makes one place of what is near together: a bank by an old kerb must not go for the kerb."""
         old = {"barrier": self.KERB}
@@ -754,6 +776,17 @@ class DriveTest(Base):
         d = self.versus({"parts": {"barrier": (box(0.5, 2.4), (20.0, 8.25, Z))}},
                         {"parts": {"barrier": (box(0.5, 2.4), (20.0, 8.25, Z)), "bld": (box(0.5, 1.0), (24.0, 8.25, Z))}})
         self.assertEqual(self.said(d)["new"]["blocked"], "error")
+        # the lanes of a narrow road are nearer together than LANE_M
+        narrow = {"edge": (0, 1, 1, 15.0, 1.0, 1.9)}
+        one, two = (box(0.3, 1.0), (20.0, 8.7, Z)), (box(0.3, 1.0), (20.0, 11.3, Z))
+        d = self.versus({**narrow, "parts": {"barrier": one}}, {**narrow, "parts": {"barrier": one, "barrier2": two}})
+        self.assertEqual(self.said(d), {"new": {"blocked": "error"}})
+        # a higher one on the minor road that goes on from there does not make it a warning
+        minor = {"edges": ("ab",), "minor": ()}
+        nodes = {**self.ROAD, "b": [0, 10, Z, 3.5]}
+        walls = {"barrier": (box(0.5, 1.0), (-1.0, 8.25, Z)), "barrier2": (box(0.5, 1.2), (1.0, 8.25, Z))}
+        d = self.versus({"nodes": nodes, **minor, "minor": ("bc",)}, {"nodes": nodes, **minor, "minor": ("bc",), "parts": walls}, vehicles=("car",))
+        self.assertTrue(faults.failed(d), self.said(d))
         # and another kind: a hole by the kerb
         holes = self.grid(lambda x, y: (np.abs(x - 27) < 2) & (np.abs(y - 8) < 5))
         d = self.versus({"parts": old}, {"parts": old, "holes": holes})
@@ -771,6 +804,22 @@ class DriveTest(Base):
         self.assertEqual(self.said(self.versus(hole(20), hole(20.9))), {})
         self.assertEqual(self.said(self.versus(hole(20), {})), {"fixed": {"hole": "error"}})
 
+        # one that begins in the old one and goes on far past it
+        def pit(a, b):
+            return {"holes": self.grid(lambda x, y: (x > a) & (x < b) & (np.abs(y - 10) < 6))}
+        self.assertEqual(self.said(self.versus(pit(-20, 20), pit(0, 55))), {"worse": {"hole": "error"}})
+        self.assertEqual(self.said(self.versus(pit(10, 30), pit(20, 30))), {"better": {"hole": "error"}})
+
+        def bridge(b):                                  # (the fall is as deep, the gap is not as long)
+            return {"nodes": {k: [*v[:2], Z + 10, 3.5] for k, v in self.ROAD.items()}, "parts": {"deck": self.plates(((-70, 10), (b, 70)), 10.0)}}
+        p = self.versus(bridge(13), bridge(40))["faults"]["worse"][0]
+        self.assertEqual((p["check"], p["severity"], p["missing_m_a"], p["missing_m_b"]), ("drop", "error", 3.0, 30.0))
+
+        def under_one_wheel(b):
+            return {"holes": self.grid(lambda x, y: (x > 10) & (x < b) & (y > 2) & (y < 8.3))}
+        p = self.versus(under_one_wheel(13), under_one_wheel(40))["faults"]["worse"][0]
+        self.assertTrue(p["check"] == "hole" and p["missing_m_a"] < 4 and p["missing_m_b"] > 25, p)
+
         def roof(z):                                    # (the lower it is the worse)
             return {"parts": {"deck": self.plates(((10, 20),), z)}, "vehicles": ("truck",)}
         self.assertEqual(self.said(self.versus(roof(3.6), roof(3.0), vehicles=("truck",)))["worse"]["low"], "warning")
@@ -780,10 +829,46 @@ class DriveTest(Base):
         """A fault where the other capture did not drive is neither new nor fixed."""
         far = {"parts": {"barrier": self.KERB}, "tiles": 0}
         cut = self.grid(lambda x, y: (x > 40) & (x < 50))
-        d = self.versus({"tiles": -1, "more": lambda w: w.road(geotiles.key(*(np.array(geotiles.tile_of(LAT, LON)) + (-1, 0))), {}, "roads_skin")}, far)
+
+        def west(w):
+            cx, cy = geotiles.tile_of(LAT, LON)
+            for kind in ("roads_tile", "roads_skin"):
+                w.road(geotiles.key(cx - 1, cy), {}, kind)
+        d = self.versus({"tiles": -1, "more": west}, far)
+        self.assertGreater(d["vehicles"]["a"]["car"]["driven_km"], 0)
         self.assertEqual(self.said(d), {"only_b": {"blocked": "error"}})
         self.assertIn("not judged there", d["faults"]["only_b"][0]["why"])
         self.assertFalse(d["counts"]["new"]["error"])
+        # at the edge of a tile, and a hole that goes on over it
+        cx, cy = geotiles.tile_of(LAT, LON)
+        edge = next(x for x in np.arange(-60, 60, 0.25) if geotiles.tile_of(LAT, LON + x / 85394.0)[0] >= cx)
+
+        def east(w):
+            for i in range(0, 3):
+                for j in range(-2, 3):
+                    for kind in ("roads_tile", "roads_skin"):
+                        w.road(geotiles.key(cx + i, cy + j), {}, kind)
+        part = {"tiles": -1, "more": east}
+        wall = {"z": self.grid(lambda x, y: np.where(np.abs(x - edge + 1) < 0.6, Z + 1.2, Z))}
+        self.assertEqual({s: ps.get("blocked") for s, ps in self.said(self.versus(wall, {**wall, **part})).items()}, {"only_a": "error"})
+        self.assertFalse(faults.failed(self.versus({**wall, **part}, wall)))
+        pit = {"holes": self.grid(lambda x, y: (np.abs(x - edge) < 15) & (np.abs(y - 10) < 6))}
+        for pair in (({**pit, **part}, pit), (pit, {**pit, **part})):
+            self.assertEqual(self.said(self.versus(*pair)), {})
+        # a road that only became fit for the truck
+        low = {"parts": {"deck": self.plates(((30, 40),), 2.0)}}
+        d = self.versus({"edges": ("ab",), "minor": ("bc",)}, low)
+        self.assertEqual(self.said(d)["new"]["blocked"], "error")
+        self.assertIn("truck", next(p for p in d["faults"]["new"] if p["check"] == "blocked")["vehicle"])
+        # a tunnel that was not built is no floor that was missing
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z, 3.5], "c": [60, 10, Z, 3.5]}
+        caps = []
+        for make in (lambda: self.drive(nodes=ends, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]]),
+                     lambda: self.tunnel((-32, -10), (10, 32))):
+            caps.append(os.path.join(self.tmp, f"cap{len(os.listdir(self.tmp))}"))
+            make()
+        d = faults.compare(*map(scene.Capture, caps))
+        self.assertEqual((self.said(d), d["faults"]["only_b"][0]["why"]), ({"only_b": {"hole": "error"}}, "the tunnel was not built there"))
         # under a floor that is missing there nothing is fixed; and that it is missing is new
         wall = {"barrier": (box(0.5, 1.0), (45.0, 8.25, Z))}
         d = self.versus({"parts": wall}, {"parts": wall, "holes": self.grid(lambda x, y: (x > 30) & (x < 58))})

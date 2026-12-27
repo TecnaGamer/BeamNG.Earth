@@ -193,8 +193,9 @@ def with_tunnels(graph):
     return {**graph, "nodes": nodes, "edges": edges}
 
 
-def chains(graph):
-    """The graph's edges joined into roads that run from junction to junction: [([node, ...], [edge, ...])]."""
+def chains(graph, beyond=None):
+    """The graph's edges joined into roads that run from junction to junction, each with a lead of LEAD_M or more at its ends:
+    [([node, ...], [edge, ...])]. beyond: a list that gets for each how far its first and its last lead are over LEAD_M."""
     nodes, at = graph["nodes"], collections.defaultdict(list)
     edges = [e for e in graph["edges"] if e[0] in nodes and e[1] in nodes and e[0] != e[1]]
     for k, e in enumerate(edges):
@@ -221,6 +222,7 @@ def chains(graph):
                     names, ks = walk(n, k)
                     out.append((names, [edges[j] for j in ks]))
     for names, es in out:                   # the lead through each end's junction, along the straightest road there
+        over = []
         for front in (True, False):
             left, end, prev = LEAD_M, names[0 if front else -1], names[1 if front else -2]
             while left > 0:
@@ -240,6 +242,9 @@ def chains(graph):
                 names.insert(0, n) if front else names.append(n)
                 es.insert(0, edges[k]) if front else es.append(edges[k])
                 left, prev, end = left - d, end, n
+            over.append(max(-left, 0.0))
+        if beyond is not None:
+            beyond.append(over)
     return out
 
 
@@ -248,19 +253,23 @@ def _smooth(a, n):
     return np.convolve(np.pad(a, n, mode="edge"), k, "valid")
 
 
-def lanes(sc, graph, v):
+def lanes(sc, graph, v, back=None):
     """The lanes vehicle v drives: [{x, y, tx, ty, graph_z, node (bool), speed, edge}], a sample every DS, and the metres
-    of road it was not sent down."""
-    out, skipped, nodes = [], 0.0, graph["nodes"]
-    for names, es in chains(graph):
+    of road it was not sent down. back: only the roads of these numbers (a lane's "chain"), from their other end."""
+    out, skipped, nodes, beyond = [], 0.0, graph["nodes"], []
+    for chain, ((names, es), over) in enumerate(zip(chains(graph, beyond), beyond)):
+        if back is not None:
+            if chain not in back:
+                continue
+            names, es, over = names[::-1], es[::-1], over[::-1]
         p = np.array([nodes[n][:3] for n in names], np.float64)         # (a height of None: NaN)
         d = np.hypot(*np.diff(p[:, :2], axis=0).T)
         keep = np.r_[True, d > 0.01]
         p, es, d = p[keep], [e for e, k in zip(es, keep[1:]) if k], d[keep[1:]]
         if not es:
             continue
-        run = np.r_[0.0, np.cumsum(d)]
-        s = np.arange(0.0, run[-1], DS)
+        run = np.r_[0.0, np.cumsum(d)] - over[0]
+        s = np.arange(0.0, run[-1] - over[1], DS)
         if len(s) < 8:
             continue
         which = np.clip(np.searchsorted(run, s, "right") - 1, 0, len(es) - 1)
@@ -274,7 +283,8 @@ def lanes(sc, graph, v):
         tx, ty = tx / n, ty / n
         bore = np.array([e[8:9] == [TUNNEL] for e in es])[which]
         node = np.zeros(len(s), bool)
-        node[np.clip(np.round(run / DS).astype(int), 0, len(s) - 1)] = True
+        at = np.round(run / DS).astype(int)
+        node[at[(at >= 0) & (at <= len(s))].clip(max=len(s) - 1)] = True
         count = np.array([max(1, int(e[3] or 0) + int(e[4] or 0)) for e in es])
         half = np.array([e[7] for e in es], float)
         seen = []
@@ -287,6 +297,7 @@ def lanes(sc, graph, v):
                 continue
             seen.append(off)
             out.append({"x": cx - ty * off, "y": cy + tx * off, "tx": tx, "ty": ty, "node": node, "ok": fits[which],
+                        "fits": fits[which], "chain": chain,
                         "graph_z": np.where(bore, np.nan, np.interp(s, run, p[:, 2])), "bore": bore,
                         "speed": np.array([e[5] for e in es], float)[which],
                         "edge": es, "which": which})
@@ -479,9 +490,10 @@ ZERO = {"driven_km": 0.0, "not_there_km": 0.0, "tunnel_km": 0.0, "tunnel_without
 class Run:
     """One vehicle down every lane."""
 
-    def __init__(self, sc, graph, v, near=None):
+    def __init__(self, sc, graph, v, near=None, more=None):
         self.sc, self.v, self.events = sc, v, []
         self.every, self.not_sent = lanes(sc, graph, v)     # (those too that are not judged)
+        self.every += more(sc, graph, v, self.every) if more else []
         self.lanes = self.every
         self.length = dict(ZERO)
         for ln in self.lanes:
@@ -772,8 +784,9 @@ def _camera(sc, p):
             f"{min(max(math.degrees(math.atan2(z + 0.5 - eye, max(d, 5.0))), -20), 10):.0f}")
 
 
-def drives(cap, t=None, vehicles=("car", "truck"), near=None):
-    """(the scene, [the Run of each vehicle], {vehicle: what it drove}, notes). near: (lat, lon, metres) to stay within."""
+def drives(cap, t=None, vehicles=("car", "truck"), near=None, more=None):
+    """(the scene, [the Run of each vehicle], {vehicle: what it drove}, notes). near: (lat, lon, metres) to stay within;
+    more(scene, graph, vehicle, lanes): further lanes to drive."""
     sc = scenemod.Scene(cap, t)
     if sc.origin is None:
         raise SystemExit(f"no world yet at {sc.t:.1f} s of the capture: no anchor was committed")
@@ -789,7 +802,7 @@ def drives(cap, t=None, vehicles=("car", "truck"), near=None):
         near = (*sc.world_of(near[0], near[1]), near[2])
     out, runs, notes = {}, [], []
     for name in vehicles:
-        r = Run(sc, graph, VEHICLES[name], near)
+        r = Run(sc, graph, VEHICLES[name], near, more)
         out[name] = {k: round(d, 2) for k, d in r.length.items()}
         out[name]["not_sent_km"] = round(r.not_sent / 1000, 2)
         r.solid = None                      # (large, and done with)
