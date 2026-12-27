@@ -7,6 +7,8 @@
 use numpy::{PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray1, PyReadwriteArray2};
 use pyo3::prelude::*;
 
+use crate::pointgrid::{Box4, PointGrid};
+
 /// One road's segment as graded: its ends, their heights, its carriageway's half width.
 pub struct Seg {
     pub a: [f64; 2],
@@ -130,41 +132,117 @@ pub fn tunnel_clear_lanes(py: Python<'_>, mut keep: PyReadwriteArray1<'_, bool>,
     crate::release(py, pts.len() * segs.len().max(1), || clear_lanes(keep, &pts, &base, &roof, &under, &segs, clear, drop));
 }
 
-/// Into floor and foot (per point e, n; Under) the roofed tunnel xyz (its floor's line) for the points within hw of it,
-/// none past its ends (the road's own tunnel ahead of it is not beside it): the lower floor where two lie there.
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-pub fn tunnel_floor_under(mut floor: PyReadwriteArray1<'_, f64>, mut foot: PyReadwriteArray2<'_, f64>, e: PyReadonlyArray1<'_, f64>,
-                          n: PyReadonlyArray1<'_, f64>, xyz: PyReadonlyArray2<'_, f64>, hw: f64) {
-    let (e, n, l) = (e.as_array(), n.as_array(), xyz.as_array());
-    let (floor, mut foot) = (floor.as_slice_mut().unwrap(), foot.as_array_mut());
-    let mut best = vec![(f64::INFINITY, 0.0, [0.0; 2]); e.len()];
-    for k in 1..l.shape()[0] {
-        let (a, d) = ([l[[k - 1, 0]], l[[k - 1, 1]]], [l[[k, 0]] - l[[k - 1, 0]], l[[k, 1]] - l[[k - 1, 1]]]);
+/// The box round a line's points (k, ..), wider by r. (No finite point: no box holds anything.)
+fn line_box<const W: usize>(line: &[[f64; W]], r: f64) -> Box4 {
+    line.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| {
+        [b[0].min(p[0] - r), b[1].min(p[1] - r), b[2].max(p[0] + r), b[3].max(p[1] + r)]
+    })
+}
+
+/// mask: the points (e, n) over the line xy within hw of it, along it from keep_in inside its ends (points in mask
+/// already stay). A point is in when any segment takes it: the same mask in any order. Pure.
+pub fn over_line(mask: &mut [bool], e: &[f64], n: &[f64], xy: &[[f64; 2]], hw: f64, keep_in: f64) {
+    if xy.len() < 2 {
+        return;
+    }
+    let Some(grid) = PointGrid::new(e, n, line_box(xy, hw)) else { return };
+    let seg: Vec<([f64; 2], f64, f64)> = xy.windows(2).map(|w| {
+        let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+        let l2 = (d[0] * d[0] + d[1] * d[1]).max(1e-12);
+        (d, l2, l2.sqrt())
+    }).collect();
+    let total = seg.iter().fold(0.0, |s, g| s + g.2);
+    let mut from = 0.0;
+    for (w, &(d, l2, len)) in xy.windows(2).zip(&seg) {
+        let (a, b) = (w[0], w[1]);
+        let [lo_e, lo_n] = [a[0].min(b[0]) - hw, a[1].min(b[1]) - hw];
+        let [hi_e, hi_n] = [a[0].max(b[0]) + hw, a[1].max(b[1]) + hw];
+        grid.near([lo_e, lo_n, hi_e, hi_n], |i| {
+            let (x, y) = (e[i], n[i]);
+            if mask[i] || x < lo_e || x > hi_e || y < lo_n || y > hi_n {
+                return;
+            }
+            let t = ((x - a[0]) * d[0] + (y - a[1]) * d[1]) / l2;
+            if !(t > 0.0 && t < 1.0) {
+                return;
+            }
+            let s = from + t * len;
+            if !(s > keep_in && s < total - keep_in) {
+                return;
+            }
+            mask[i] = ((x - a[0]) * d[1] - (y - a[1]) * d[0]).abs() / len <= hw;
+        });
+        from += len;
+    }
+}
+
+/// (m past a tunnel's half width the points asked of the grid reach: the rounding of a segment's foot, 1e-9 m, is far
+/// under it; each point's own distance decides)
+const GRID_PAD_M: f64 = 1.0;
+
+/// Into floor and foot (per point e, n; Under) the roofed tunnel l (its floor's line) for the points within hw of it,
+/// none past its ends (the road's own tunnel ahead of it is not beside it): the lower floor where two lie there, the
+/// first one where they are as low. Along the line the nearest segment, the first of two as near. Pure.
+pub fn floor_under(floor: &mut [f64], foot: &mut [[f64; 2]], e: &[f64], n: &[f64], l: &[[f64; 3]], hw: f64) {
+    let Some(grid) = PointGrid::new(e, n, line_box(l, hw + GRID_PAD_M)) else { return };
+    let mut slot = vec![u32::MAX; e.len()];
+    let mut best: Vec<(usize, f64, f64, [f64; 2])> = Vec::new();     // (the point, its distance squared, floor, foot)
+    for k in 1..l.len() {
+        let (a, d) = (l[k - 1], [l[k][0] - l[k - 1][0], l[k][1] - l[k - 1][1]]);
         let l2 = (d[0] * d[0] + d[1] * d[1]).max(1e-12);
         let (x0, x1) = (a[0].min(a[0] + d[0]) - hw, a[0].max(a[0] + d[0]) + hw);
-        for (i, b) in best.iter_mut().enumerate() {
+        let (y0, y1) = (a[1].min(l[k][1]) - hw - GRID_PAD_M, a[1].max(l[k][1]) + hw + GRID_PAD_M);
+        grid.near([x0, y0, x1, y1], |i| {
             if !(e[i] >= x0 && e[i] <= x1) {
-                continue;
+                return;
             }
             let u = ((e[i] - a[0]) * d[0] + (n[i] - a[1]) * d[1]) / l2;
-            if k == 1 && u < 0.0 || k + 1 == l.shape()[0] && u > 1.0 {
-                continue;
+            if k == 1 && u < 0.0 || k + 1 == l.len() && u > 1.0 {
+                return;
             }
             let u = u.clamp(0.0, 1.0);
             let (x, y) = (e[i] - a[0] - u * d[0], n[i] - a[1] - u * d[1]);
             let q = x * x + y * y;
-            if q <= hw * hw && q < b.0 {
-                *b = (q, l[[k - 1, 2]] + u * (l[[k, 2]] - l[[k - 1, 2]]), [a[0] + u * d[0], a[1] + u * d[1]]);
+            if !(q <= hw * hw) {
+                return;
             }
+            if slot[i] == u32::MAX {
+                slot[i] = best.len() as u32;
+                best.push((i, f64::INFINITY, 0.0, [0.0; 2]));
+            }
+            let b = &mut best[slot[i] as usize];
+            if q < b.1 {
+                *b = (i, q, a[2] + u * (l[k][2] - a[2]), [a[0] + u * d[0], a[1] + u * d[1]]);
+            }
+        });
+    }
+    for (i, q, z, at) in best {
+        if q.is_finite() && (floor[i] == f64::NEG_INFINITY || z < floor[i]) {
+            (floor[i], foot[i]) = (z, at);
         }
     }
-    for (i, b) in best.iter().enumerate() {
-        if b.0.is_finite() && (floor[i] == f64::NEG_INFINITY || b.1 < floor[i]) {
-            floor[i] = b.1;
-            (foot[[i, 0]], foot[[i, 1]]) = (b.2[0], b.2[1]);
-        }
-    }
+}
+
+/// over_line for one covered tunnel, or an UNGRADED road's carriageway (keep_in 0), into mask in place.
+#[pyfunction]
+pub fn over_tunnel(py: Python<'_>, mut mask: PyReadwriteArray1<'_, bool>, e: PyReadonlyArray1<'_, f64>, n: PyReadonlyArray1<'_, f64>,
+                   xy: PyReadonlyArray2<'_, f64>, hw: f64, keep_in: f64) -> PyResult<()> {
+    let line: Vec<[f64; 2]> = xy.as_array().rows().into_iter().map(|p| [p[0], p[1]]).collect();
+    let (mask, e, n) = (mask.as_slice_mut()?, e.as_slice()?, n.as_slice()?);
+    crate::release(py, e.len(), || over_line(mask, e, n, &line, hw, keep_in));
+    Ok(())
+}
+
+/// floor_under for one roofed tunnel xyz, into floor and foot (k, 2) in place.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_floor_under(py: Python<'_>, mut floor: PyReadwriteArray1<'_, f64>, mut foot: PyReadwriteArray2<'_, f64>, e: PyReadonlyArray1<'_, f64>,
+                          n: PyReadonlyArray1<'_, f64>, xyz: PyReadonlyArray2<'_, f64>, hw: f64) -> PyResult<()> {
+    let line: Vec<[f64; 3]> = xyz.as_array().rows().into_iter().map(|p| [p[0], p[1], p[2]]).collect();
+    let (floor, e, n) = (floor.as_slice_mut()?, e.as_slice()?, n.as_slice()?);
+    let (foot, _) = foot.as_slice_mut()?.as_chunks_mut::<2>();
+    crate::release(py, e.len(), || floor_under(floor, foot, e, n, &line, hw));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -243,5 +321,103 @@ mod tests {
         for (y, k) in run_at(&[road(-1.0, 4.0)], 4.0, 10.0) {
             assert_eq!(k, (y + 1.0).abs() > 4.5, "{y}");
         }
+    }
+
+    /// over_line's plain answer: every point against every segment.
+    fn plain_over(mask: &mut [bool], e: &[f64], n: &[f64], xy: &[[f64; 2]], hw: f64, keep_in: f64) {
+        let mut sj = vec![0.0f64; xy.len()];
+        for j in 1..xy.len() {
+            let (dx, dy) = (xy[j][0] - xy[j - 1][0], xy[j][1] - xy[j - 1][1]);
+            sj[j] = sj[j - 1] + (dx * dx + dy * dy).max(1e-12).sqrt();
+        }
+        for i in 0..e.len() {
+            for j in 1..xy.len() {
+                let (a, b) = (xy[j - 1], xy[j]);
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let l2 = (dx * dx + dy * dy).max(1e-12);
+                let boxed = e[i] >= a[0].min(b[0]) - hw && e[i] <= a[0].max(b[0]) + hw
+                    && n[i] >= a[1].min(b[1]) - hw && n[i] <= a[1].max(b[1]) + hw;
+                let t = ((e[i] - a[0]) * dx + (n[i] - a[1]) * dy) / l2;
+                let s = sj[j - 1] + t * l2.sqrt();
+                let off = ((e[i] - a[0]) * dy - (n[i] - a[1]) * dx).abs() / l2.sqrt();
+                mask[i] |= boxed && t > 0.0 && t < 1.0 && s > keep_in && s < sj[xy.len() - 1] - keep_in && off <= hw;
+            }
+        }
+    }
+
+    /// floor_under's plain answer: every point against every segment (the kernel up to earthfast 710).
+    fn plain_floor(floor: &mut [f64], foot: &mut [[f64; 2]], e: &[f64], n: &[f64], l: &[[f64; 3]], hw: f64) {
+        for i in 0..e.len() {
+            let mut b = (f64::INFINITY, 0.0, [0.0; 2]);
+            for k in 1..l.len() {
+                let (a, d) = (l[k - 1], [l[k][0] - l[k - 1][0], l[k][1] - l[k - 1][1]]);
+                let l2 = (d[0] * d[0] + d[1] * d[1]).max(1e-12);
+                if !(e[i] >= a[0].min(a[0] + d[0]) - hw && e[i] <= a[0].max(a[0] + d[0]) + hw) {
+                    continue;
+                }
+                let u = ((e[i] - a[0]) * d[0] + (n[i] - a[1]) * d[1]) / l2;
+                if k == 1 && u < 0.0 || k + 1 == l.len() && u > 1.0 {
+                    continue;
+                }
+                let u = u.clamp(0.0, 1.0);
+                let (x, y) = (e[i] - a[0] - u * d[0], n[i] - a[1] - u * d[1]);
+                let q = x * x + y * y;
+                if q <= hw * hw && q < b.0 {
+                    b = (q, a[2] + u * (l[k][2] - a[2]), [a[0] + u * d[0], a[1] + u * d[1]]);
+                }
+            }
+            if b.0.is_finite() && (floor[i] == f64::NEG_INFINITY || b.1 < floor[i]) {
+                (floor[i], foot[i]) = (b.1, b.2);
+            }
+        }
+    }
+
+    #[test]
+    fn the_binned_answers_are_the_plain_ones() {
+        let mut seed = 7u64;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let (mut hits, mut floors) = (0, 0);
+        for round in 0..60 {
+            // a terrain block's rows (turned a little), a road's samples in no order, points all in one place; on and
+            // beside the bins' and boxes' edges by whole metres; some not finite
+            let (at, turn) = ([-9000.0, 3500.0], if round % 2 == 0 { 0.0 } else { 0.013 });
+            let mut p: Vec<[f64; 2]> = match round % 3 {
+                0 => (0..80 * 80).map(|k| { let (c, r) = ((k % 80) as f64, (k / 80) as f64); [at[0] + c - turn * r, at[1] + r + turn * c] }).collect(),
+                1 => (0..3000).map(|_| [at[0] + 90.0 * rnd() - 5.0, at[1] + 90.0 * rnd() - 5.0]).collect(),
+                _ => vec![[at[0] + 40.0, at[1] + 40.0]; 5],
+            };
+            p.extend([[f64::NAN, at[1]], [at[0], f64::NAN], [f64::INFINITY, at[1]], [at[0], f64::NEG_INFINITY]]);
+            let (e, n): (Vec<f64>, Vec<f64>) = p.iter().map(|q| (q[0], q[1])).unzip();
+            let (mut mask, mut floor, mut foot) = (vec![false; p.len()], vec![f64::NEG_INFINITY; p.len()], vec![[0.0; 2]; p.len()]);
+            let (mut mask2, mut floor2, mut foot2) = (mask.clone(), floor.clone(), foot.clone());
+            for tunnel in 0..6 {
+                // (through the block, one corner of it, or past it; vertices on whole metres, one twice; one point alone)
+                let far = if tunnel == 5 { 4000.0 } else { 0.0 };
+                let mut q = [at[0] + far + (120.0 * rnd()).floor() - 20.0, at[1] + (120.0 * rnd()).floor() - 20.0, 3.0];
+                let d = [(9.0 * rnd()).floor() - 4.0, (9.0 * rnd()).floor() - 4.0];
+                let mut l = vec![q];
+                for k in 0..(if tunnel == 4 { 0 } else { 25 }) {
+                    if k != 7 {
+                        q = [q[0] + d[0] + (3.0 * rnd()).floor() - 1.0, q[1] + d[1] + (3.0 * rnd()).floor() - 1.0, q[2] + rnd() - 0.5];
+                    }
+                    l.push(q);
+                }
+                let xy: Vec<[f64; 2]> = l.iter().map(|q| [q[0], q[1]]).collect();
+                let (hw, keep_in) = ([5.0, 10.1, 12.0][tunnel % 3], [0.0, 3.0][tunnel % 2]);
+                over_line(&mut mask, &e, &n, &xy, hw, keep_in);
+                plain_over(&mut mask2, &e, &n, &xy, hw, keep_in);
+                assert_eq!(mask, mask2, "round {round} tunnel {tunnel}");
+                floor_under(&mut floor, &mut foot, &e, &n, &l, hw);
+                plain_floor(&mut floor2, &mut foot2, &e, &n, &l, hw);
+                let bits = |f: &[f64], g: &[[f64; 2]]| f.iter().zip(g).map(|(a, b)| [a.to_bits(), b[0].to_bits(), b[1].to_bits()]).collect::<Vec<_>>();
+                assert_eq!(bits(&floor, &foot), bits(&floor2, &foot2), "round {round} tunnel {tunnel}");
+            }
+            hits += mask.iter().filter(|&&m| m).count();
+            floors += floor.iter().filter(|f| f.is_finite()).count();
+        }
+        assert!(hits > 10000 && floors > 10000, "{hits} {floors}");
     }
 }

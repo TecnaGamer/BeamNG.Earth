@@ -9057,7 +9057,7 @@ class _Planner:
         fast.require(0, "over_tunnel")
         mask = np.zeros(len(e), bool)
         ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
-        for xy, hw in zones:
+        for xy, hw in _zones_near(zones, ee, nn):
             fast._ef.over_tunnel(mask, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64), float(hw), 0.0)
         return mask if mask.any() else None
 
@@ -9072,11 +9072,10 @@ class _Planner:
         fast.require(0, "over_tunnel")      # (Rust: per segment near the points, without the GIL)
         mask = np.zeros(len(e), bool)
         ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
-        for xy, hw in zones:
+        for xy, hw in _zones_near(zones, ee, nn):
             fast._ef.over_tunnel(mask, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64), float(hw),
                                  float(TUNNEL_KEEP_IN_M))
         return mask if mask.any() else None
-
 
     def _clear_opens(self, keep, e, n, base, pack, keys=None):
         """keep (_over_tunnels' mask, in place) without the lanes of a road in a cut (pack's plans) beside a roofed bore:
@@ -9088,16 +9087,41 @@ class _Planner:
         with self.lock:
             covers = _Planner._zones_of(self, self.covers, keys)
         import fast
-        ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
-        roof = np.zeros(len(ee), bool)
-        floor, foot = np.full(len(ee), -np.inf), np.zeros((len(ee), 2))
-        for xy, hw in covers:
+        # (the points kept alone: tunnel_clear_lanes reads no other, and a block has a million)
+        at = np.flatnonzero(keep)
+        ee, nn = np.asarray(e, np.float64)[at], np.asarray(n, np.float64)[at]
+        kept, roof = np.ones(len(at), bool), np.zeros(len(at), bool)
+        floor, foot = np.full(len(at), -np.inf), np.zeros((len(at), 2))
+        for xy, hw in _zones_near(covers, ee, nn):
             fast._ef.over_tunnel(roof, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64),
                                  float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M), float(TUNNEL_KEEP_IN_M))
             if xy.shape[1] > 2:
                 fast._ef.tunnel_floor_under(floor, foot, ee, nn, np.ascontiguousarray(xy, np.float64), float(hw))
-        fast._ef.tunnel_clear_lanes(keep, ee, nn, np.asarray(base, np.float64), roof, floor, foot, pack.a, pack.b, pack.za, pack.zb,
-                                    pack.rh, float(OPEN_CLEAR_M), float(OPEN_DROP_M))
+        fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at], roof, floor, foot, pack.a, pack.b, pack.za,
+                                    pack.zb, pack.rh, float(OPEN_CLEAR_M), float(OPEN_DROP_M))
+        keep[at] = kept
+
+
+def _zones_near(zones, e, n):
+    """The zones [(line (k, 2+), half width)] that can reach the points, in their order, each once: those whose box (half
+    width + 1 m round the line) meets the points' box. A map cell holds every tunnel part that touches it, kilometres long
+    and in dozens of sections (the Fort McHenry Tunnel's four tubes at a block by the Harbor Tunnel: 54 of 56 zones), and
+    every cell it touches holds the same one again: over_tunnel and tunnel_floor_under change nothing for a zone too far
+    away or taken already."""
+    x0, x1, y0, y1 = e.min(), e.max(), n.min(), n.max()     # (a NaN compares false: nothing is left out for it)
+    out, seen = [], set()
+    for xy, hw in zones:
+        if not len(xy):
+            continue
+        r = float(hw) + 1.0
+        lo, hi = xy[:, :2].min(axis=0) - r, xy[:, :2].max(axis=0) + r
+        if lo[0] > x1 or hi[0] < x0 or lo[1] > y1 or hi[1] < y0:
+            continue
+        k = (float(hw), xy.shape, xy.tobytes())
+        if k not in seen:
+            seen.add(k)
+            out.append((xy, hw))
+    return out
 
 
 def mapped_plan(p, fn):

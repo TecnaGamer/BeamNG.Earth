@@ -1384,6 +1384,47 @@ class OverTunnels(unittest.TestCase):
         grading.Grader._clear_opens(g, keep, e, n, np.full(6, 10.0), grading.PlanPack([cut, street]))
         np.testing.assert_array_equal(keep, [False, False, True, True, True, True])
 
+    def test_only_the_tunnels_near_and_the_points_kept_are_read(self):
+        """A map cell's tunnels past the block, and those another cell holds as well, change nothing, nor do the points
+        no tunnel keeps: the masks are those of every tunnel laid over every point (the Fort McHenry Tunnel's 54 of 56
+        sections at a block by the Harbor Tunnel: 18 s)."""
+        import threading
+        import types
+        import fast
+        rng = np.random.default_rng(5)
+        e, n = (v.ravel() for v in np.meshgrid(np.arange(-60.0, 60.0), np.arange(-60.0, 60.0)))
+        base = 10.0 + rng.uniform(-1.0, 1.0, len(e))
+
+        def bore(y, z, x0=-300.0, x1=20.0):
+            x = np.arange(x0, x1, 4.0)
+            return np.c_[x, y + 3.0 * np.sin(x / 40.0), np.full(len(x), z)], 9.0
+        near = [bore(0.0, 3.0), bore(30.0, 2.0, -40.0, 300.0), bore(33.0, 3.5, -40.0, 300.0), bore(-68.0, 3.0)]
+        far = [bore(500.0 + 9.0 * k, 3.0) for k in range(20)] + [bore(0.0, 3.0, 400.0, 900.0)]
+        g = types.SimpleNamespace(lock=threading.Lock(), covers={"a": far[:9] + near[:3] + far[9:], "b": near[1:] + far})
+        roads = grading.PlanPack([grading.Plan(np.array([[-60.0, y], [60.0, y]]), np.array([z, z]), 5.0, road_half=4.0)
+                                  for y, z in ((9.0, 3.0), (21.0, 4.0), (45.0, 5.0))])
+        zones = [z for v in g.covers.values() for z in v]
+        self.assertEqual([z[0][0, 1] for z in grading._zones_near(zones, e, n)], [z[0][0, 1] for z in near])
+        plain = np.zeros(len(e), bool)
+        roof, floor, foot = np.zeros(len(e), bool), np.full(len(e), -np.inf), np.zeros((len(e), 2))
+        for xyz, hw in zones:
+            xy = np.ascontiguousarray(xyz[:, :2])
+            fast._ef.over_tunnel(plain, e, n, xy, hw, grading.TUNNEL_KEEP_IN_M)
+            fast._ef.over_tunnel(roof, e, n, xy, hw - grading.TUNNEL_KEEP_M + grading.OPEN_CLEAR_M, grading.TUNNEL_KEEP_IN_M)
+            fast._ef.tunnel_floor_under(floor, foot, e, n, xyz, hw)
+        keep = grading.Grader._over_tunnels(g, e, n)
+        np.testing.assert_array_equal(keep, plain)
+        some = rng.random(len(e)) < 0.8         # (apply leaves out the points whose ground hardly changes)
+        keep &= some
+        plain &= some
+        was = plain.copy()
+        fast._ef.tunnel_clear_lanes(plain, e, n, base, roof, floor, foot, roads.a, roads.b, roads.za, roads.zb, roads.rh,
+                                    grading.OPEN_CLEAR_M, grading.OPEN_DROP_M)
+        grading.Grader._clear_opens(g, keep, e, n, base, roads)
+        np.testing.assert_array_equal(keep, plain)
+        self.assertGreater(int((was & ~plain).sum()), 100)
+        self.assertGreater(int(plain.sum()), 1000)
+
 
 class OpenTunnelsOrderTest(unittest.TestCase):
     """_Planner.open_tunnels: one open section is in every cell its tunnel part reaches, each with its own copy's Spec
