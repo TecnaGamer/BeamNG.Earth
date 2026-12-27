@@ -148,11 +148,116 @@ def _keep_near(data, prefix, frame, keep_m):
     return out
 
 
+def _stretches(xy, half):
+    """[(a, b)]: where polyline xy (k, 2) runs inside the square |x|, |y| <= half, each stretch from vertex-and-share a to b
+    (2.25: a quarter of the way from vertex 2 to vertex 3)."""
+    got = []
+    for k, (p, d) in enumerate(zip(xy[:-1], np.diff(xy, axis=0))):
+        t0, t1 = 0.0, 1.0
+        for x, dx in zip(p, d):
+            if dx == 0.0:
+                if abs(x) > half:
+                    t1 = -1.0
+            else:
+                u, v = sorted(((-half - x) / dx, (half - x) / dx))
+                t0, t1 = max(t0, u), min(t1, v)
+        if t0 < t1:
+            if got and got[-1][1] == k + t0:
+                got[-1] = (got[-1][0], k + t1)
+            else:
+                got.append((k + t0, k + t1))
+    return got
+
+
+def _between(row, a, b):
+    """A range (or a place: start = end) of a road given in fractions of it, in fractions of its stretch a..b: (start, end),
+    None where it has no part of it."""
+    lo, hi = max(row[0], a), min(row[1], b)
+    if lo > hi or (lo == hi and row[0] < row[1]):
+        return None
+    return min(max((lo - a) / (b - a), 0.0), 1.0), min(max((hi - a) / (b - a), 0.0), 1.0)
+
+
+def _profile_between(prof, a, b):
+    """A lane section's profile (lanesections.PROFILE) of its stretch a..b."""
+    at, line = np.asarray(prof["stations"], np.float64), np.asarray(prof["line"], np.float64)
+    lo, hi = a * prof["length"], b * prof["length"]
+    s = np.r_[lo, at[(at > lo) & (at < hi)], hi]
+    cut = (a > 0.0, b < 1.0)
+    return dict(prof, length=hi - lo, phase=prof["phase"] + lo, stations=(s - lo).tolist(),
+                line=np.c_[dnp.interp(s, at, line[:, 0]), dnp.interp(s, at, line[:, 1])].tolist(),
+                **{k: type(prof[k])(whole if c else v for c, v in zip(cut, prof[k]))
+                   for k, whole in (("end_off", 0.0), ("reach", 0.0), ("ends", 1.0))})
+
+
+def _cut_to_heights(data, prefix, frame, half):
+    """The features of one cell's arrays (prefix), each road cut where the captured heights end (the square |x|, |y| <= half
+    round the frame's origin): past it sample() has the height of the square's edge alone, and a tunnel solved on that moved
+    42 m from the place (Casagranda, #995). A road's stretches inside are roads of their own, what the map says of the road
+    going with them; the one nearest the place keeps its id, the others' are its id and ~2, ~3."""
+    import roads
+    kind, lonlat = np.asarray(data[prefix + "kind"]), np.asarray(data[prefix + "lonlat"], np.float64)
+    part_off, ring_off, coord_off = (np.asarray(data[prefix + k], np.int64).tolist() for k in ("part_off", "ring_off", "coord_off"))
+    e, n, _ = frame.geodetic_to_enu(lonlat[:, 1], lonlat[:, 0], 0.0)
+    xy = np.c_[e, n]
+    past = np.abs(xy).max(axis=1) > half
+    of, at, ids, geoms = [], [], [], []         # (each new feature's: the one it is of, its fractions of it, its id, its geometry)
+    for i, fid in enumerate(data[prefix + "ids"].tolist()):
+        parts = [[slice(coord_off[r], coord_off[r + 1]) for r in range(ring_off[p], ring_off[p + 1])]
+                 for p in range(part_off[i], part_off[i + 1])]
+        if kind[i] != mapgeom.LINE or not any(past[c].any() for rings in parts for c in rings):
+            of.append(i), at.append((0.0, 1.0)), ids.append(fid), geoms.append((kind[i], [[lonlat[c] for c in rings] for rings in parts]))
+            continue
+        got = []
+        for c in (c for rings in parts for c in rings):
+            ring = lonlat[c]
+            # (the metric a road's fractions are read in: roads.sub_polyline)
+            m = ring * [dnp.cos(np.radians(ring[:, 1].mean())), 1.0]
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(m, axis=0).T))]
+            for u, v in _stretches(xy[c], half):
+                a, b = (float(f) for f in dnp.interp(np.array([u, v]), np.arange(len(s), dtype=np.float64), s / s[-1]))
+                if a < b:
+                    line = np.asarray(roads.sub_polyline(ring, a, b))[:, :2]
+                    x, y, _ = frame.geodetic_to_enu(line[:, 1], line[:, 0], 0.0)
+                    got.append((float(dnp.hypot(x, y).min()), a, b, line))
+        for k, (_d, a, b, line) in enumerate(sorted(got, key=lambda g: g[0])):
+            of.append(i), at.append((a, b)), ids.append(fid if not k else f"{fid}~{k + 1}"), geoms.append((kind[i], [[line]]))
+    if len(of) == len(kind) and all(v == (0.0, 1.0) for v in at):
+        return data
+    new = mapgeom.build("roads", np.array(ids), geoms)
+    out = dict(data)
+    out.update({prefix + k: getattr(new, k) for k in ("ids", "kind", "part_off", "ring_off", "coord_off", "lonlat")})
+    row_of = np.array(of, np.int64)
+    for k, v in data.items():
+        rest = k[len(prefix):] if k.startswith(prefix) else ""
+        if rest in ("own", "clipped") or rest.startswith("attr."):
+            out[k] = v[row_of]
+            for j, (a, b) in enumerate(at):
+                if (a, b) != (0.0, 1.0) and k.endswith(STRUCTURED) and out[k][j]:
+                    if k.endswith("profile"):
+                        out[k][j] = _profile_between(out[k][j], a, b)
+                    else:
+                        out[k][j] = [(*g, *p[2:]) for p in out[k][j] for g in [_between(p, a, b)] if g is not None]
+        elif rest.startswith("rule.") and rest.endswith(".feature"):
+            base = k[:-len("feature")]
+            rows = {}
+            for r, f in enumerate(np.asarray(v).tolist()):
+                rows.setdefault(f, []).append(r)
+            start, end = data[base + "start"], data[base + "end"]
+            got = [(j, r, *g) for j, (i, (a, b)) in enumerate(zip(of, at)) for r in rows.get(i, ())
+                   for g in [(start[r], end[r]) if (a, b) == (0.0, 1.0) else _between((float(start[r]), float(end[r])), a, b)] if g is not None]
+            out[k] = np.array([g[0] for g in got], v.dtype)
+            out[base + "value"] = data[base + "value"][np.array([g[1] for g in got], np.int64)]
+            out[base + "start"], out[base + "end"] = (np.array([g[c] for g in got], start.dtype) for c in (2, 3))
+    return out
+
+
 def load(name, prefix="interchange", keep_m=None):
     """SimpleNamespace(frame, cells {key str: Features}, water {key str: Features}, sample(lat, lon) -> raw z, origin
     (lat, lon), md: the map data as the server's MapData.cell hands it on, its roads and water layers, built(key): the
     roads cell as md hands it, where the 3D solve put them once md.plan_store_fn is set) of
-    fixtures/PREFIX_NAME.npz; keep_m: only the roads within this of the place (_keep_near)."""
+    fixtures/PREFIX_NAME.npz, its roads as far as its heights go (_cut_to_heights); keep_m: only the roads within this of the
+    place (_keep_near)."""
     with np.load(FIXTURES / f"{prefix}_{name}.npz", allow_pickle=False) as a:
         data = {k: _structured(k, a[k]) for k in a.files}
     lat, lon = (float(v) for v in data["origin"])
@@ -161,6 +266,7 @@ def load(name, prefix="interchange", keep_m=None):
     for i, key in enumerate(data["cells"]):
         if f"cell{i}.ids" not in data:
             continue
+        data = _cut_to_heights(data, f"cell{i}.", frame, float(data["coarse_axis"][-1]))
         if keep_m is not None:
             data = _keep_near(data, f"cell{i}.", frame, keep_m)
         k = mapcells.CellKey(*(int(v) for v in str(key).split("/")))
