@@ -8,13 +8,15 @@
     "Stages": [
       {
         "baseColorFactor": [
-          0.36,
-          0.3,
-          0.24,
+          0.866,
+          0.805,
+          0.746,
           1.0
         ],
         "metallicFactor": 0.0,
-        "roughnessFactor": 0.88
+        "baseColorMap": "/assets/materials/tileable/wood/ut_bld_wood_old/t_ut_bld_wood_old_b.color.dds",
+        "normalMap": "/assets/materials/tileable/wood/ut_bld_wood_old/t_ut_bld_wood_old_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/wood/ut_bld_wood_old/t_ut_bld_wood_old_r.data.dds"
       },
       {},
       {},
@@ -31,13 +33,15 @@
     "Stages": [
       {
         "baseColorFactor": [
-          0.3,
-          0.34,
-          0.3,
+          0.334,
+          0.382,
+          0.338,
           1.0
         ],
         "metallicFactor": 0.0,
-        "roughnessFactor": 0.85
+        "baseColorMap": "/assets/materials/tileable/roofing/eca_bld_wood_rooftiles/t_eca_bld_wood_rooftiles_b.color.dds",
+        "normalMap": "/assets/materials/tileable/roofing/eca_bld_wood_rooftiles/t_eca_bld_wood_rooftiles_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/roofing/eca_bld_wood_rooftiles/t_eca_bld_wood_rooftiles_r.data.dds"
       },
       {},
       {},
@@ -54,13 +58,15 @@
     "Stages": [
       {
         "baseColorFactor": [
-          0.56,
-          0.52,
-          0.44,
+          0.748,
+          0.709,
+          0.652,
           1.0
         ],
         "metallicFactor": 0.0,
-        "roughnessFactor": 0.9
+        "baseColorMap": "/assets/materials/tileable/plaster/m_worn_brushed_plaster/t_worn_brushed_plaster_b.color.dds",
+        "normalMap": "/assets/materials/tileable/plaster/m_worn_brushed_plaster/t_worn_brushed_plaster_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/plaster/m_worn_brushed_plaster/t_worn_brushed_plaster_r.data.dds"
       },
       {},
       {},
@@ -77,13 +83,14 @@
     "Stages": [
       {
         "baseColorFactor": [
-          0.1,
-          0.09,
-          0.09,
+          0.196,
+          0.187,
+          0.193,
           1.0
         ],
         "metallicFactor": 0.0,
-        "roughnessFactor": 1.0
+        "roughnessFactor": 1.0,
+        "baseColorMap": "/assets/materials/tileable/soil/m_dirt/t_gm_dirt_d.dds"
       },
       {},
       {},
@@ -100,13 +107,15 @@
     "Stages": [
       {
         "baseColorFactor": [
-          0.3,
-          0.23,
-          0.17,
+          0.396,
+          0.319,
+          0.242,
           1.0
         ],
         "metallicFactor": 0.0,
-        "roughnessFactor": 0.88
+        "baseColorMap": "/assets/materials/tileable/wood/t_wood_old_pole/t_wood_old_pole_b.color.dds",
+        "normalMap": "/assets/materials/tileable/wood/t_wood_old_pole/t_wood_old_pole_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/wood/t_wood_old_pole/t_wood_old_pole_r.data.dds"
       },
       {},
       {},
@@ -123,13 +132,15 @@
     "Stages": [
       {
         "baseColorFactor": [
-          0.07,
-          0.07,
-          0.08,
+          0.079,
+          0.082,
+          0.094,
           1.0
         ],
         "metallicFactor": 0.0,
-        "roughnessFactor": 0.6
+        "roughnessFactor": 0.6,
+        "baseColorMap": "/assets/materials/tileable/metal/metal_paint/metal_paint_d.color.dds",
+        "normalMap": "/assets/materials/tileable/metal/metal_paint/metal_paint_nm.normal.dds"
       },
       {},
       {},
@@ -146,13 +157,15 @@
     "Stages": [
       {
         "baseColorFactor": [
-          0.3,
-          0.38,
-          0.33,
+          0.338,
+          0.442,
+          0.388,
           1.0
         ],
         "metallicFactor": 0.0,
-        "roughnessFactor": 0.7
+        "roughnessFactor": 0.7,
+        "baseColorMap": "/assets/materials/tileable/metal/metal_paint/metal_paint_d.color.dds",
+        "normalMap": "/assets/materials/tileable/metal/metal_paint/metal_paint_nm.normal.dds"
       },
       {},
       {},

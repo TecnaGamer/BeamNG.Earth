@@ -14,10 +14,10 @@ Writes mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/localpoi/:
   bne_lp_stele / _obelisk / _boulder / _statue / _stone_cross
                             memorials: a stele (1.9 m), an obelisk (3.5 m), a boulder with a plaque (1.3 m), a saint's statue
                             on a pedestal (3.75 m), a low stone cross (1.05 m); the front towards -Y
-  main.materials.json       bne_lp_* materials; a map is used when its file is beside it (<name>.color.png,
-                            <name>.normal.png, <name>.data.png), else a flat colour
+  main.materials.json       bne_lp_* materials: BeamNG's own tiling textures, by their path in the game and tinted to
+                            the colour below (STOCK; no picture is made or shipped), else a flat colour
 All centred on the footprint, Z up from the ground. UVs are metric (1 repeat = 1 m, along a board's length), so the
-tiling textures of tools/make_localpoi_textures.py fit any size. Collision: Colmesh boxes (no one drives through a hut).
+tiling textures fit any size. Collision: Colmesh boxes (no one drives through a hut).
 """
 import json
 import math
@@ -33,7 +33,6 @@ from build_rail_crossing_props import Mesh, write_dae  # noqa: E402
 
 OUT = os.path.join(HERE, "..", "mod", "beamng_earth", "levels", "beamng_earth", "art", "shapes", "beamngEarth",
                    "localpoi")
-VFS = "/levels/beamng_earth/art/shapes/beamngEarth/localpoi/"
 
 # material -> (flat colour (sRGB), roughness, double sided)
 MATERIALS = {
@@ -49,6 +48,22 @@ MATERIALS = {
     "bne_lp_galv": ((0.62, 0.64, 0.65), 0.45, False),        # galvanised steel (a hiking guidepost's tube)
     "bne_lp_granite": ((0.18, 0.18, 0.19), 0.35, False),     # polished dark granite (memorial plaques)
 }
+
+
+# material -> (folder and file stem of a stock texture under /assets/materials/tileable/, the suffixes of its maps, the
+# picture's mean colour (0-255): the tint is the flat colour over it). The grain runs along U, the oak's along V.
+STOCK = {
+    "bne_lp_wood": ("wood/ut_bld_wood_old/t_ut_bld_wood_old", ("_b.color", "_nm.normal", "_r.data"), (106, 95, 82)),
+    "bne_lp_shingle": ("roofing/eca_bld_wood_rooftiles/t_eca_bld_wood_rooftiles", ("_b.color", "_nm.normal", "_r.data"),
+                       (229, 227, 226)),
+    "bne_lp_stone": ("plaster/m_worn_brushed_plaster/t_worn_brushed_plaster", ("_b.color", "_nm.normal", "_r.data"),
+                     (191, 187, 172)),
+    "bne_lp_ash": ("soil/m_dirt/t_gm_dirt", ("_d", None, None), (130, 123, 119)),
+    "bne_lp_oak": ("wood/t_wood_old_pole/t_wood_old_pole", ("_b.color", "_nm.normal", "_r.data"), (193, 184, 179)),
+    "bne_lp_iron": ("metal/metal_paint/metal_paint", ("_d.color", "_nm.normal", None), (226, 219, 217)),
+    "bne_lp_tin": ("metal/metal_paint/metal_paint", ("_d.color", "_nm.normal", None), (226, 219, 217)),
+}
+STOCK_VFS = "/assets/materials/tileable/"
 
 
 def _faces():
@@ -522,13 +537,14 @@ def materials_json():
     out = {}
     for name, (rgb, rough, double) in MATERIALS.items():
         stage = {"baseColorFactor": [rgb[0], rgb[1], rgb[2], 1.0], "metallicFactor": 0.0, "roughnessFactor": rough}
-        for key, ext in (("baseColorMap", "color"), ("normalMap", "normal"), ("roughnessMap", "data")):
-            if os.path.exists(os.path.join(OUT, f"{name}.{ext}.png")):
-                stage[key] = f"{VFS}{name}.{ext}.png"
-                if key == "baseColorMap":
-                    stage["baseColorFactor"] = [1.0, 1.0, 1.0, 1.0]
-                if key == "roughnessMap":
-                    stage.pop("roughnessFactor")
+        if name in STOCK:
+            stem, maps, mean = STOCK[name]
+            for key, suffix in zip(("baseColorMap", "normalMap", "roughnessMap"), maps):
+                if suffix is not None:
+                    stage[key] = f"{STOCK_VFS}{stem}{suffix}.dds"
+            stage["baseColorFactor"] = [round(min(1.0, c * 255.0 / m), 3) for c, m in zip(rgb, mean)] + [1.0]
+            if "roughnessMap" in stage:
+                stage.pop("roughnessFactor")
         out[name] = {"name": name, "mapTo": name, "class": "Material", "version": 1.5,
                      "persistentId": str(uuid.uuid5(uuid.NAMESPACE_URL, "bne-localpoi/" + name)),
                      "Stages": [stage, {}, {}, {}], "doubleSided": double}
