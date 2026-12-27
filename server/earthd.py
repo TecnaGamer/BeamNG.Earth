@@ -1095,6 +1095,8 @@ NET_TICK_S = 60.0           # the network summary line in the log and the netsta
 # one goes once SESSION_ORPHAN_S passed since the server found it AND since its marker was last
 # touched (a live server touches its own, and its adopted ones, every SESSION_HEARTBEAT_S).
 SESSION_STALE_S = 86400.0
+SCRATCH_SWEEP_S = 600.0        # s between two sweeps of ended road processes' scratch (Server._sweep_scratch)
+SCRATCH_DIRS = ("late_scratch", "areas_scratch", "stale_scratch")   # the scratch folders builds share, in Server.root
 SESSION_ORPHAN_S = 600.0
 # A geotile every game dropped (roads_drop, bldfar_drop, ...): its session files deleted this long after, unless one
 # is sent it again meanwhile (geo_dropped). Before (GitHub #599, 2026-10-31) they stayed until the server stopped: the
@@ -1963,84 +1965,21 @@ class Server:
         if no_game:
             self._wipe_leaked_packs_once()
             self._prune_packs()
-        self._sweep_temp_clutter(no_game=no_game)
+        self._sweep_scratch(later=True)
         self.trash_thread = self._empty_trash()
 
-    def _sweep_temp_clutter(self, no_game=False):
-        """Remove leaked worker scratch folders (.roadsg-*, .rskin-*, .late-*), stale late_scratch files, legacy root
-        terrain*.ter/.terrain.json files, and retired maptiles folders under self.root without touching active sessions."""
-        wall = time.time()
-        try:
-            entries = list(os.scandir(self.root))
-        except OSError:
-            entries = []
-        for de in entries:
-            name = de.name
-            try:
-                if de.is_dir(follow_symlinks=False):
-                    if name.startswith((".roadsg-", ".rskin-", ".late-")):
-                        age = wall - de.stat(follow_symlinks=False).st_mtime
-                        if no_game or age > 600.0:
-                            self._rmtree_outside(de.path, later=True)
-                    elif name == "late_scratch":
-                        if no_game:
-                            self._rmtree_outside(de.path, later=True)
-                        else:
-                            self._sweep_late_scratch_files(de.path, wall, 300.0)
-                elif de.is_file(follow_symlinks=False) and name.startswith("terrain") and (
-                        name.endswith(".ter") or name.endswith(".terrain.json")):
-                    age = wall - de.stat(follow_symlinks=False).st_mtime
-                    if no_game or age > 3600.0:
-                        self._remove(de.path)
-            except OSError:
-                continue
-
-        def clean_maptiles():
-            gap = 0.0 if no_game else maptilesmod.PRUNE_GAP_S
-            try:
-                maptilesmod.remove_old_dirs(self.root, gap_s=gap)
-                mdir = os.path.join(self.root, maptilesmod.MAP_DIR)
-                if os.path.isdir(mdir):
-                    maptilesmod.prune(mdir, gap_s=gap)
-            except Exception as e:
-                log.debug("maptiles startup clean: %s", e)
-
-        if any(os.path.isdir(os.path.join(self.root, d)) for d in (*maptilesmod.OLD_MAP_DIRS, maptilesmod.MAP_DIR)):
-            threading.Thread(target=clean_maptiles, name="maptiles-clean", daemon=True).start()
-
-    def _sweep_late_scratch_files(self, d, wall, max_age_s):
-        try:
-            with os.scandir(d) as it:
-                for de in it:
-                    try:
-                        if de.is_file(follow_symlinks=False) and wall - de.stat(follow_symlinks=False).st_mtime > max_age_s:
-                            self._remove(de.path)
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-
-    def _sweep_runtime_scratch(self):
-        """Periodic off-loop cleanup of leaked worker scratch folders older than 600s."""
-        wall = time.time()
-        for root_dir in {self.root, getattr(self, "out_dir", None)}:
-            if not root_dir or not os.path.isdir(root_dir):
-                continue
-            try:
-                with os.scandir(root_dir) as it:
-                    for de in it:
-                        name = de.name
-                        try:
-                            if de.is_dir(follow_symlinks=False):
-                                if name.startswith((".roadsg-", ".rskin-", ".late-")):
-                                    if wall - de.stat(follow_symlinks=False).st_mtime > 600.0:
-                                        shutil.rmtree(de.path, ignore_errors=True)
-                                elif root_dir == self.root and name == "late_scratch":
-                                    self._sweep_late_scratch_files(de.path, wall, 300.0)
-                        except OSError:
-                            continue
-            except OSError:
-                continue
+    def _sweep_scratch(self, later=False):
+        """What killed road processes left of their scratch (scratchdir): private folders no process holds any more,
+        beside the sessions and in the staging folder, and old files in the shared scratch folders. Any thread."""
+        import scratchdir
+        import staging
+        n = scratchdir.sweep(self.root, lambda d: self._rmtree_outside(d, later=later))
+        stage = staging.staging_dir(os.path.join(self.root, "x"))
+        if stage:
+            n += scratchdir.sweep(stage)
+        files = sum(scratchdir.sweep_files(os.path.join(self.root, d)) for d in SCRATCH_DIRS)
+        if n or files:
+            log.info("scratch of ended road processes removed: %d folders, %d files", n, files)
 
     def _pack_ledger(self):
         """The packs we write into the game's terrain texture cache (terrainpacks.Ledger, in the server's cache)."""
@@ -2382,9 +2321,9 @@ class Server:
                     lease.terrain_pinned = False
         self.expire_leases()
         now_m = time.monotonic()
-        if now_m - self.__dict__.get("_scratch_swept_at", 0.0) >= 60.0:
-            self.__dict__["_scratch_swept_at"] = now_m
-            await asyncio.to_thread(self._sweep_runtime_scratch)
+        if now_m - self.__dict__.setdefault("_scratch_swept_at", now_m) >= SCRATCH_SWEEP_S:     # (swept at the start)
+            self._scratch_swept_at = now_m
+            await asyncio.to_thread(self._sweep_scratch)
         heartbeat, candidates, grace = self._session_sweep_snapshot()
         if not heartbeat and not candidates:
             return []
