@@ -3851,6 +3851,42 @@ class RoundRoofTest(unittest.TestCase):
         self.assertEqual(hangar.roof, "round")                          # (a 20 m half span: was flat)
         self.assertGreater(hangar.height, 2.5)                          # (walls under the vault)
 
+    def _top(self, s):
+        m = bld.Mesh()
+        bld._roof(m, s, np.asarray(s.ring, np.float64), s.height, bld._Looks(s.seed))
+        return float(np.asarray(m.P).reshape(-1, 3)[:, 2].max())
+
+    def test_a_wide_vault_over_storeys_keeps_its_windows(self):
+        """An office tower or a block of flats under a wide mapped round roof keeps the vault, and its floors and
+        windows: only a hall (its class, its proportions, two mapped floors at most) is one blank metal storey."""
+        for at in ({"class": "office", "height": 120.0}, {"class": "apartments", "height": 30.0},
+                   {"height": 30.0, "num_floors": 8}, {"height": 90.0}):
+            with self.subTest(at=at):
+                s = bld.plan(rect(0, 0, 60, 40), dict(at, roof_shape="round"), 0, 48.1, 11.5)
+                self.assertEqual(s.roof, "round")
+                self.assertGreater(s.floors, 4)
+                self.assertIsNot(s.windows, False)
+                self.assertFalse(str(s.facade).startswith(bld.METALWALL))
+                self.assertAlmostEqual(self._top(s), at["height"], delta=0.5)
+
+    def test_a_low_wide_vault_ends_at_its_mapped_height(self):
+        """A 120 x 100 m hall 15 m high: 0.45 x its 50 m half span is 22.5 m of vault, which stood on 2.5 m walls to
+        25 m. The vault is as high as the walls leave it, with a mapped roof height above that too."""
+        for more in ({}, {"roof_height": 14.5}):
+            s = bld.plan(rect(0, 0, 120, 100), dict(more, roof_shape="round", height=15.0), 0, 48.1, 11.5)
+            self.assertEqual((s.roof, s.height), ("round", bld.VAULT_WALL_MIN_M))
+            self.assertAlmostEqual(self._top(s), 15.0, delta=0.05)
+        s = bld.plan(rect(0, 0, 120, 100), {"roof_shape": "round", "height": 15.0, "roof_height": 5.0}, 0, 48.1, 11.5)
+        self.assertAlmostEqual(s.height, 10.0)
+        self.assertAlmostEqual(self._top(s), 15.0, delta=0.05)
+        self.assertEqual(bld.plan(rect(0, 0, 120, 100), {"roof_shape": "round", "height": 3.0}, 0, 48.1, 11.5).roof,
+                         "flat")
+
+    def test_a_wide_vault_round_a_yard_stays_flat(self):
+        hole = rect(30, 30, 40, 20)[::-1]
+        s = bld.plan(rect(0, 0, 100, 80), {"roof_shape": "round", "height": 20.0, "_holes": [hole]}, 0, 48.1, 11.5)
+        self.assertEqual(s.roof, "flat")
+
     def test_a_vault_outline_that_does_not_fill_its_box_stays_flat(self):
         L = np.array([[0, 0], [80, 0], [80, 20], [20, 20], [20, 80], [0, 80]], float)
         s = bld.plan(L, {"roof_shape": "round", "height": 20.0}, 0, 48.1, 11.5)

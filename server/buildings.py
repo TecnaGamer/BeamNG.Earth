@@ -54,6 +54,9 @@ PITCH = {"gabled": 32.0, "hipped": 26.0, "half-hipped": 32.0, "pyramidal": 26.0}
 ROUND_RISE = 0.45               # a barrel roof's rise over its half width (a mapped roof height its own)
 ROUND_SEGS = 10                 # its arc's segments across the width
 VAULT_MIN_FILL = 0.8            # a mapped round roof over a half span past 14 m: kept where its outline fills its box
+VAULT_WALL_MIN_M = 2.5          # ... its walls at least this high: a low wide hall's vault is flatter, its top as mapped
+VAULT_MIN_H = 4.0               # ... and a building mapped lower than this has no room for one: flat
+VAULT_HALL_SHARE = 1.5          # one plain metal hall under it only when no higher than this many half spans ...
 # A machine-learned height (Overture merges Microsoft's and Google's onto OSM footprints) is the footprint's average,
 # not its top (research 2026-11-10: where OSM has floors and Overture an ML height, Manhattan came out at a median
 # 1.57 m a floor): against mapped floors, one giving less than ML_FLOOR_M[0] or more than ML_FLOOR_M[1] a floor is left
@@ -836,6 +839,10 @@ HOSPITAL_FLOOR_M = 4.2
 ROW_CLASSES = {"terrace"}
 GARAGE_MIN_M2 = 400.0       # a "parking" building this big is a parking structure
 INDUSTRIAL_CLASSES = {"industrial", "warehouse", "manufacture", "factory", "hangar"}
+# the classes that may be one hall under a wide vault (plan's vault_hall; "": none mapped): an office or a block of flats
+# under one keeps its storeys and windows
+VAULT_HALL_CLASSES = INDUSTRIAL_CLASSES | {"", "yes", "train_station", "transportation", "sports_hall", "sports_centre",
+                                           "stadium"}
 INDUSTRIAL_LAND = {"industrial", "port", "depot"}     # land-use classes whose plain buildings are industrial ...
 INDUSTRIAL_LAND_CLASSES = {"", "yes", "industrial", "commercial", "service", "warehouse", "office"}   # ... these
 
@@ -1362,6 +1369,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     barn = cls in BARN_CLASSES or (shed and area >= 150 and cls not in ("garage", "garages", "carport", "roof", "shelter"))
     if barn:
         floor_h = 5.5 if area >= 150 else 3.5          # one tall storey; the gable above it
+    mapped_floors = nf is not None
     if h is None and nf is None:
         if shed:
             nf = 1
@@ -1451,9 +1459,14 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     mapped_hf = (roof == roof_given and roof in HF_FORMS and len(ring) <= HF_MAX_VERTS and hw >= 0.5
                  and (roof == "skillion" or mapped_roof_h(roof, attrs.get("roof_height")) is not None))
     # a mapped barrel vault wider than the box forms' span (a hangar, a train shed, an exhibition hall, Chernobyl's New
-    # Safe Confinement at 257 m: drawn as a 110 m box of 24 window rows) keeps its vault: one hall, plain metal walls
-    vault = (roof == "round" and roof_given == "round" and not church and box_fill >= VAULT_MIN_FILL
-             and shw > 14.0 and len(ring) <= HF_MAX_VERTS)
+    # Safe Confinement at 257 m: drawn as a 110 m box of 24 window rows) keeps its vault; not one round a yard, which
+    # the box form would roof over
+    vault = (roof == "round" and roof_given == "round" and not church and not holed and box_fill >= VAULT_MIN_FILL
+             and shw > 14.0 and len(ring) <= HF_MAX_VERTS and (h is None or h >= VAULT_MIN_H))
+    # ... and a hall is one tall storey in plain metal walls
+    vault_hall = (vault and cls in VAULT_HALL_CLASSES and not (terminal or part or garage or shed or barn)
+                  and (not mapped_floors or nf <= 2) and (h is None or h <= VAULT_HALL_SHARE * shw))
+    vault_h = None              # (its rise where the mapped height leaves less than its form's or its mapped one)
     if roof in DOME_ROOFS:
         if hw < DOME_MIN_HW or hw > DOME_MAX_HW:
             roof = "flat"
@@ -1488,7 +1501,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # curtain wall came down to the pavement)
     tall = (nf or (h or 0) / FLOOR_M) >= TOWER_SHOP_FLOORS
     if dense and tall and cls not in HOUSE_CLASSES \
-            and not (shed or barn or garage or terminal or church or inst or vault):
+            and not (shed or barn or garage or terminal or church or inst or vault_hall):
         shop = True
     if church:
         shop = False                                # (no shopfronts on a church, Cluj 2026-10-15)
@@ -1499,6 +1512,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     else:
         if roof in DOME_ROOFS:
             h = max(2.5, h - dome_rise(roof, hw, attrs.get("roof_height")))
+        elif vault and (mapped_roof_h(roof, attrs.get("roof_height")) is not None or h_src != "ign_bdtopo_eave"):
+            vault_h = min(mapped_roof_h(roof, attrs.get("roof_height")) or roof_rise(roof, shw, None),
+                          h - VAULT_WALL_MIN_M)
+            h -= vault_h
         elif attrs.get("roof_height") and np.isfinite(attrs["roof_height"]) and roof != "flat":
             h = max(2.5, h - float(attrs["roof_height"]))
         elif roof != "flat" and h_src != "ign_bdtopo_eave":     # (BD TOPO's height without a rise: the eaves')
@@ -1510,7 +1527,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             h = max(2.5, h - measured_rise)
         if nf is None:
             # a church: one tall storey (Cluj's St. Michael's, 25 m, came out as three 8 m floors)
-            nf = 1 if church or vault else max(1, int(round(h / floor_h)))
+            nf = 1 if church or vault_hall else max(1, int(round(h / floor_h)))
     nf = max(1, min(nf, 120))
     floor_h = h / nf
     # (a tower built before the curtain walls, by its year: tower_era; with a mapped material, that material)
@@ -1521,7 +1538,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         te == "masonry" or (te == "mixed" and _hash01(seed, "era tower") < TOWER_MIXED_MASONRY))
     if shed or barn:
         facade, band, plain = SIDING, None, True
-    elif vault:
+    elif vault_hall:
         facade, band, plain = f"{METALWALL}|{int(_hash01(seed, 'wc') * len(WALL_TINTS[METALWALL]))}", None, True
     else:
         # glass curtain walls on towers; the mid-rises of old city cores (and a share of the older towers) are
@@ -1694,7 +1711,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         kind = METALWALL if industrial else PANEL
         wall = f"{kind}|{int(_hash01(seed, 'wc') * len(WALL_TINTS[kind]))}"
         facade, windows = wall, False
-    if vault:
+    if vault_hall:
         windows, shop = False, False
     rmat = str(attrs.get("roof_material") or "").lower()
     # a dome with no roof material, or "slate" over stone walls (Overture's roof_material has no stone or marble: the
@@ -1744,7 +1761,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     elif style.roof_paints and roof != "flat" and not part:     # (the region's roof colours, sheds' too)
         _w, mat, tint = weighted(style.roof_paints, _hash01(seed, "roof"))
         roof_mat = paint_look(mat, tint)
-    elif roof == "flat" or barn or shed:
+    elif roof == "flat" or barn or shed or vault_hall:
         roof_mat = ROOF_FLAT if roof == "flat" else ROOF_METAL
         roof_mat = f"{roof_mat}|{int(_hash01(seed, 'roof') * len(ROOF_TINTS[roof_mat]))}"
     elif part and float(attrs.get("building_height") or 0.0) >= CROWN_MIN_M:
@@ -1813,7 +1830,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 deck=garage and roof == "flat",
                 pitch=math.degrees(dmath.atan2(dome_rise(roof, hw, rh), max(float(hw), 0.1))) if roof in DOME_ROOFS
                 else (mapped_pitch(roof, shw, attrs.get("roof_height")) or style.pitch),
-                across=across, hi=hi, roof_h=mapped_roof_h(roof, attrs.get("roof_height")), hf=hf, skel=skel,
+                across=across, hi=hi,
+                roof_h=mapped_roof_h(roof, attrs.get("roof_height")) if vault_h is None else vault_h, hf=hf, skel=skel,
                 skel_cap=skel_cap, slope_dir=_slope_dir(roof, attrs.get("roof_direction")), eave=eave)
     if skel:
         spec.pitch = skel_pitch
