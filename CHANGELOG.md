@@ -55,6 +55,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Japan: there should no longer be cars parked along the curbs of streets, where on-street parking is rare and needs a permit. Mapped car parks keep theirs (thanks gorevyoneticisi, #2176). Not yet checked in a game.
 - Stations and other buildings that the map tags below ground, but whose parts stand above it, should no longer be missing; only the parts mapped at least 6 m tall are drawn, not the underground ones (Warszawa Centralna in Warsaw was an empty square; thanks Vivnix, #1446). Checked with new tests; not yet seen in a game.
 - On long flights, a request to move the world's origin that stays unanswered for a minute should now be asked again where you are, instead of the aircraft flying on far out in the old one (GitHub #1467, thanks MihneaTeodorStoica, #1468); whichever answer comes first is used. Why the answer was missing in that report is not known yet. Checked with new tests; not yet seen in a game.
+- After a teleport, the car should no longer start under the ground where a graded road or slope is higher than the raw elevation data (thanks Madderose, #1421). Old buildings of the place you left and tunnel roofs do not count as ground there. Checked with new tests; not yet seen in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
