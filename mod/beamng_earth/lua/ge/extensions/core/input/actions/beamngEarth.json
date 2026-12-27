@@ -36,8 +36,8 @@
 "order": 98,
 "ctx": "tlua",
 "onDown": "if beamngEarth_busline then beamngEarth_busline.toggle() end",
-"title": "BeamNG.Earth: bus lines",
-"desc": "Opens the bus lines near you (from OpenStreetMap): pick one to drive its stops in order, shown on the city bus's signs."
+"title": "beamngEarth.controls.busLines.title",
+"desc": "beamngEarth.controls.busLines.desc"
 },
 "beamngEarth_nearestStation": {
 "cat": "gameplay",

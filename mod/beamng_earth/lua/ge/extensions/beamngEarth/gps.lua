@@ -397,6 +397,8 @@ function M.setRoute(points, profile)
   if ok then M._profile = profile end
   return ok, why
 end
+-- setRoute's profile while that route is the GPS's, else nil (another destination was set, cleared or arrived at).
+function M.profile() return dest and M._profile or nil end
 -- The maps' stops: the same points as a queue of plain destinations, driven to one after another (tq266).
 function M.setQueue(points) return setStops(points, true) end
 
@@ -413,7 +415,7 @@ end
 function M.clear()
   surfaceGap=false
   if auto then M.setAutodrive(false, chained) end   -- (the maps' queue cleared: its active stop removed, setStops)
-  vias, chained = {}, false
+  vias, chained, M._profile = {}, false, nil
   changed()
   dest, route, routeError, pendingId, enu, info = nil, nil, nil, nil, nil, nil
   downloadProgress = nil

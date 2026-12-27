@@ -15,6 +15,8 @@
   "beamngEarth.controls.reportNote.desc": "Zapisuje zrzut ekranu, lokalizację, dane wydajności i sprzętu. Otwiera formularz problemu z mapą, wydajnością, błędu lub pomysłu i zapisuje gotowe zgłoszenie na GitHub (Ctrl+Shift+E).",
   "beamngEarth.controls.reportBench.title": "BeamNG.Earth: profil wydajności (30 s)",
   "beamngEarth.controls.reportBench.desc": "Nagrywa czasy klatek przez 30 sekund podczas jazdy, a następnie otwiera formularz zgłoszenia problemu z wydajnością (Ctrl+Shift+Y).",
+  "beamngEarth.controls.busLines.title": "BeamNG.Earth: linie autobusowe",
+  "beamngEarth.controls.busLines.desc": "Otwiera okno linii autobusowych: znajdź prawdziwe linie w pobliżu (z OpenStreetMap) i przejedź jedną z nich, z przystankami po kolei na wyświetlaczach autobusu miejskiego.",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth: trasa do najbliższej stacji",
   "beamngEarth.controls.nearestStation.desc": "Ustawia GPS na najbliższą stację paliw lub ładowarkę auta elektrycznego (Ctrl+Shift+Q). Komunikat o niskim stanie paliwa podaje ten skrót.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: mapa świata",

@@ -17,14 +17,16 @@ B.vehicle = function() return veh end
 B.api = function() return { toGame = function(lat, lon) return lon * 1000, lat * 1000, 0 end,
   position = function() return 0, 0 end } end
 B.gps = function() return { setRoute = function(p, profile) routed[#routed + 1] = p; routed.profile = profile end,
-  setDestination = function(la, lo, n) routed[#routed + 1] = { { lat = la, lon = lo, name = n } } end,
-  clear = function() cleared = cleared + 1 end } end
+  profile = function() return routed.profile end, metric = function() return true end,
+  clear = function() cleared = cleared + 1; routed.profile = nil end } end
+local hookUpdates = 0
+extensions = { hookUpdate = function(name) if name == 'onUpdate' then hookUpdates = hookUpdates + 1 end end }
 B.say = function(t) said[#said + 1] = t end
 local function lastSaid() return said[#said] or '' end
 local function heard(event) local n = 0 for _, c in ipairs(cmds) do if c:find(event, 1, true) then n = n + 1 end end return n end
 
 local function line()
-  return { id = 42, ref = '64', to = 'Fyrktorget', colour = '#007f52', near_i = 0, stops = {
+  return { id = 42, ref = '64', from = 'Vasaplatsen', to = 'Fyrktorget', colour = '#007f52', near_i = 0, stops = {
     { name = 'Vasaplatsen', lat = 0, lon = 0, on_road = true },
     { name = 'Kapellplatsen', lat = 0.2, lon = 0, on_road = true },
     { name = 'Chalmers', lat = 0.4, lon = 0, on_road = false },
@@ -36,9 +38,13 @@ local function wait(s) for _ = 1, math.floor(s / B.TICK_S + 0.5) do B.step(B.TIC
 local function doors(open) B.onBusUpdate({ event = 'onTriggerTick', triggerName = B.triggerName(B.running().line,
   B.running().idx), bus_dooropen = open }) end
 
+-- off (window shut, no lookup, no line): no per-frame hook at all
+T.check(B.onUpdate == nil and hookUpdates == 0, 'off: no per-frame hook')
+
 -- the line on the signs: destination folded to ASCII, the next stops in order
 T.check(B.ascii('Östra Sjukhuset') == 'Ostra Sjukhuset', 'the destination sign has no Ö')
 T.check(B.start(line()), 'start')
+T.check(type(B.onUpdate) == 'function' and hookUpdates == 1, 'a line driven: the hook is on')
 T.check(heard('bus_setLineInfo') == 1, 'the line went to the bus')
 local info = B.lineInfo(B.running(), 5)
 T.check(info.routeID == '64' and info.direction == 'Fyrktorget' and info.routeColor == '#007f52', 'route, sign, colour')
@@ -78,7 +84,8 @@ at(600, false) doors(true) wait(B.DWELL_S) at(700, true) wait(0.25)
 at(800, false) doors(true) wait(B.DWELL_S)
 at(900, true) wait(0.25)
 T.check(B.running() == nil and cleared == 1, 'line done')
-T.check(lastSaid():find('3 of 5 stops served, 2 missed', 1, true), 'the summary: ' .. lastSaid())
+T.check(B.onUpdate == nil, 'line done: the hook is gone')
+T.check(lastSaid():find('Served: 3 of 5, missed: 2', 1, true), 'the summary: ' .. lastSaid())
 
 -- any other car: standing is enough
 jbeam = 'etk800'
@@ -88,46 +95,108 @@ T.check(B.running().served == 1, 'a car: standing serves the stop')
 B.stop()
 T.check(B.running() == nil, 'stopped')
 
+-- the player's own GPS destination, set while a line is driven, is left alone: no re-route over it, not cleared
+jbeam = 'citybus'
+B.start(line(), 1)
+local n, c = #routed, cleared
+routed.profile = nil            -- (gps.setDestination: gps.profile() is no longer 'bus')
+at(0, false) doors(true) wait(B.DWELL_S) at(100, true) wait(0.25)
+T.check(B.running().idx == 2 and #routed == n, 'the next stop: the player\'s own route stays')
+B.stop()
+T.check(cleared == c, 'the line stopped: the player\'s own route stays')
+
+-- a mission has the bus to itself
+B.start(line(), 1)
+B.onAnyMissionChanged('stopped')
+T.check(B.running() ~= nil, 'a mission ended: nothing')
+B.onAnyMissionChanged('started')
+T.check(B.running() == nil and B.onUpdate == nil, 'a mission started: the line is over')
+
+-- public map text on the bus's screen, which takes the number and the destination as HTML
+local evil = line()
+evil.ref, evil.to = '6<img src=x onerror=alert(1)>', '[AIR]<b>Östra</b> & "co"'
+B.start(evil, 1)
+local signs = B.lineInfo(B.running(), 5)
+T.check(not (signs.routeID .. signs.direction):find('[<>&"%[%]]'), 'no markup on the signs: ' .. signs.direction)
+T.check(signs.direction:find('Ostra', 1, true), 'the destination itself is there')
+T.check(not lastSaid():find('<', 1, true), 'none in the toast')
+evil.ref = '東京'
+T.check(B.lineInfo(B.running(), 5).routeID == '?', 'a number the sign has no letters for')
+B.stop()
+
 -- the lines' answer: only the one asked for
 B._reset()
 local asked = {}
+at(0, false)
 B.core = function() return { requestBusLines = function(id, la, lo) asked[#asked + 1] = id return true end } end
+B.open()
+T.check(#asked == 0 and type(B.onUpdate) == 'function', 'opening the window asks nothing')
+at(0, true)
+T.check(not B.request() and #asked == 0 and select(2, B.lines()):find('Stop the car', 1, true), 'driving: not asked, said why')
+at(0, false)
 T.check(B.request(), 'asked')
 T.check(not B.request() and #asked == 1, 'repeated clicks keep the pending lookup')
 B.onLines({ id = 999, lines = { line() } })
 T.check(B.lines() == nil, 'another answer: ignored')
 B.onLines({ id = asked[1], lines = { line() }, attribution = 'x' })
 T.check(#B.lines() == 1, 'the answer')
+for reason, words in pairs({ offline = 'No internet', limited = 'Too many', busy = 'busy or down', failed = 'could not', other = 'could not' }) do
+  B.request()
+  B.onLines({ id = asked[#asked], lines = {}, error = 'FetchFailed: raw', reason = reason })
+  local said_ = select(2, B.lines())
+  T.check(said_:find(words, 1, true) and not said_:find('raw', 1, true), reason .. ': ' .. said_)
+end
+B.toggle()
+T.check(B.onUpdate == nil, 'the window shut again: no hook')
 B.core = function() return { requestBusLines = function() return false end } end
-T.check(not B.request() and select(2, B.lines()) == 'Companion server not connected', 'not connected: said')
+T.check(not B.request() and select(2, B.lines()):find('not connected', 1, true), 'not connected: said')
 
 -- a lookup that is never answered must not leave the window stuck (2026-11-18: asked an older server without bus
--- lines, then the server restarted: "Finding bus lines" for good, and Find lines here did nothing)
+-- lines, then the server restarted: "Finding bus lines" for good, and Find lines here did nothing), nor be sent again
+-- without the button
 B._reset()
 local session = 's1'
 asked = {}
 B.core = function() return { requestBusLines = function(id) asked[#asked + 1] = id return true end,
-  _state = function() return { sessionId = session } end } end
-T.check(B.request(), 'asked the first server')
+  _state = function() return { sessionId = session, inOurLevel = true } end } end
+T.check(B.request() and type(B.onUpdate) == 'function', 'asked the first server')
 B.onUpdate(B.REQUEST_TIMEOUT_S - 1)
 T.check(select(3, B.lines()) and not B.request() and #asked == 1, 'still waiting: no second lookup')
-T.check(B.REQUEST_TIMEOUT_S > 2 * (4 + 65 + 1), 'lookup covers both endpoint timeouts')
+T.check(B.REQUEST_TIMEOUT_S > 4 + 30, 'the wait covers the server\'s one request')
 B.onUpdate(1)
 local _, err, busy = B.lines()
-T.check(not busy and err and err:find('No answer', 1, true), 'no answer in time: given up, said')
+T.check(not busy and err and err:find('No answer', 1, true) and B.onUpdate == nil, 'no answer in time: given up, said')
 T.check(B.request() and #asked == 2, 'Find lines here works again')
+B.open()
 session = 's2'
 B.onUpdate(0.1)
-T.check(not select(3, B.lines()) and select(2, B.lines()):find('restarted', 1, true), 'window shut: restart said')
-B.open()
-T.check(#asked == 3 and select(3, B.lines()), 'opening the window asks the new server')
-session = 's3'
-B.onUpdate(0.1)
-T.check(#asked == 4 and select(3, B.lines()), 'window open: the restarted server is asked at once')
-B.onLines({ id = asked[3], lines = { line() } })
+T.check(not select(3, B.lines()) and #asked == 2, 'the server restarted, window open: not asked again by itself')
+T.check(B.request() and #asked == 3, 'the button asks the new server')
+B.onLines({ id = asked[2], lines = { line() } })
 T.check(B.lines() == nil, "the old server's answer: ignored")
-B.onLines({ id = asked[4], lines = { line() } })
+B.onLines({ id = asked[3], lines = { line() } })
 T.check(#B.lines() == 1 and not select(3, B.lines()), "the new server's answer")
+B._reset()
+
+-- the window: drawn from what there is, its buttons
+local texts, press = {}, nil
+ui_imgui = { BoolPtr = function(v) return { [0] = v } end, ImVec2 = function() end, SetNextWindowSize = function() end,
+  Begin = function() return true end, End = function() end, SameLine = function() end, Separator = function() end,
+  TextUnformatted = function(s) texts[#texts + 1] = s end, Button = function(s) return press and s:find(press, 1, true) ~= nil end }
+B.open()
+press = '###busFind'
+B.onUpdate(0.01)
+T.check(#asked == 4, 'the button asks')
+press = nil
+B.onLines({ id = asked[4], lines = { line() }, attribution = 'credit' })
+press = '###busDrive1'
+texts = {}
+B.onUpdate(0.01)
+T.check(B.running() ~= nil and table.concat(texts, '|'):find('credit', 1, true), 'Drive starts the line; the credit is shown')
+press = '###busStop'
+B.onUpdate(0.01)
+T.check(B.running() == nil, 'Stop driving the line')
+ui_imgui, press = nil, nil
 B._reset()
 
 -- other buses: the Cycjos Capsule by name; any vehicle whose controller answers the trigger tick

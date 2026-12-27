@@ -7,7 +7,10 @@
 -- bus_onDepartedStop), so its stop screen moves on as in the game's own bus routes.
 --
 -- Open: the radial menu's Other ring ("Bus lines"), the input action beamngEarth_busLines, or
--- beamngEarth_busline.open() in the console. Nothing runs per frame while no line is driven and the window is shut.
+-- beamngEarth_busline.open() in the console. While the window is shut, nothing is looked up and no line is driven there is
+-- no per-frame hook at all (refreshHooks). OpenStreetMap's public server is asked only by the Find lines here button, with
+-- the car standing (docs/ARCHITECTURE.md): never by opening the window, by itself again, or while driving.
+local i18n = require('beamngEarth/i18n')
 local M = {}
 
 M.STOP_RADIUS_M = 30        -- m (level) from a stop on the road the bus is at the stop: Västtrafik's points are 1-24 m
@@ -21,8 +24,8 @@ M.TICK_S = 0.25             -- s between two checks while a line is driven
 M.SKIP_AHEAD = 3            -- at one of this many later stops: the ones before it were missed
 M.ROUTE_AHEAD = 8           -- stops after the next the GPS routes through: 9 and the bus's place, Valhalla's
                             -- most (routing.VALHALLA_MAX_LOCATIONS: "Exceeded max locations: 10", 2026-11-17)
-M.REQUEST_TIMEOUT_S = 200   -- s: allow both Overpass endpoints (4 s connect + 65 s
-                            -- read each, plus throttling); a valid fallback answer must not arrive after we give up
+M.REQUEST_TIMEOUT_S = 50    -- s: the server's one request (4 s connect + 30 s read: netfetch's overpass-api.de#bus) and more
+M.LOOKUP_MAX_MPS = 1        -- m/s: faster than this is driving: no lookup
 M.BUSES = { citybus = true,  -- vehicles with a bus controller (signs, doors): the stock Wentward DT40L
   capsule = true }           -- the Cycjos Capsule (repo mod), its own controller with the stock events
                             -- (any other vehicle that answers bus_onTriggerTick with its doors counts too)
@@ -42,7 +45,15 @@ local lines, linesError, attribution, pending, nextId = nil, nil, nil, nil, 0
 local pendingAge, pendingSession = 0, nil  -- the pending lookup's age (s) and the server session it went to
 local run = nil             -- the line being driven: { line, idx, served, missed, inside, dwell, here, time, bus, doors }
 local tick = 0
-local winOpen = nil
+local winOpen = false
+local refreshHooks          -- (below: the per-frame hook only while something here needs it)
+
+-- text in the player's language; english: the same with its {parameters}, for a missing catalog
+local function tr(key, params, english)
+  return i18n.t(key, params, (english:gsub('{(%w+)}', function(k) return tostring((params or {})[k] or '') end)))
+end
+-- a toast (the game reads them as markup: map names shown as written)
+local function say(text, seconds) M.say(i18n.literal(text), seconds) end
 
 -- The destination sign draws from a sprite atlas of ASCII letters (citybusDestinationDisplay.html): å ä ö é ... as
 -- their base letters there; the stop screen is HTML and keeps the names as they are.
@@ -53,8 +64,11 @@ function M.ascii(s)
   for k, v in pairs(FOLD) do s = s:gsub(k, v) end
   return (s:gsub('[\128-\255]+', ''))
 end
+-- A line's number or destination for the signs. The bus's stop screen puts both into its page as HTML
+-- (citybusStopDisplay.js trustAsHtml, with [AIR] and the like as pictures), and they are public map text: no markup.
+function M.sign(s) return (M.ascii(s):gsub('[<>&"\'`%[%]]', '')) end
 
-local function stopName(st) return (st.name ~= nil and st.name ~= '') and st.name or 'Stop' end
+local function stopName(st) return (st.name ~= nil and st.name ~= '') and st.name or tr('bus.unnamed', nil, 'Stop') end
 function M.triggerName(line, i) return M.TRIGGER .. tostring(line.id) .. '_' .. i end
 
 ------------------------------------------------------------------------------------------
@@ -70,28 +84,38 @@ end
 -- ignored it, or it was lost with the old one) or no answer within REQUEST_TIMEOUT_S. Then the window was stuck on
 -- "Finding bus lines" and Find lines here did nothing until Lua reloaded (2026-11-18).
 function M.stale()
-  if not pending then return nil end
-  if sessionId() ~= pendingSession then return 'restarted' end
-  if pendingAge >= M.REQUEST_TIMEOUT_S then return 'timeout' end
-  return nil
+  if not pending then return false end
+  return sessionId() ~= pendingSession or pendingAge >= M.REQUEST_TIMEOUT_S
 end
 
+-- The Find lines here button. True when the server was asked.
 function M.request()
   if pending and not M.stale() then return false end -- repeated clicks must not start more lookups
   pending = nil
+  local function no(text) linesError = text M.log(text) return false end
   local api, core = M.api(), M.core()
   local lat, lon
   if api and api.position then lat, lon = api.position() end
-  if not lat then linesError = 'Not in the BeamNG.Earth world yet' M.log(linesError) return false end
-  if not (core and core.requestBusLines) then linesError = 'BeamNG.Earth is not loaded' M.log(linesError) return false end
+  if not lat or not M.inOurLevel() then return no(tr('bus.notReady', nil, 'Not in the BeamNG.Earth world yet')) end
+  local _, _, _, speed = M.busPos()
+  if (speed or 0) > M.LOOKUP_MAX_MPS then return no(tr('bus.standStill', nil, 'Stop the car first, then find lines')) end
   nextId = nextId + 1
-  if not core.requestBusLines(nextId, lat, lon) then
-    linesError = 'Companion server not connected' M.log(linesError) return false
+  if not (core and core.requestBusLines and core.requestBusLines(nextId, lat, lon)) then
+    return no(tr('bus.noServer', nil, 'The BeamNG.Earth server is not connected'))
   end
-  M.log(string.format('lookup %d at %.5f, %.5f (session %s)', nextId, lat, lon, tostring(sessionId())))
+  M.log(string.format('lookup %d (session %s)', nextId, tostring(sessionId())))
   pending, linesError, lines = nextId, nil, nil
   pendingAge, pendingSession = 0, sessionId()
+  refreshHooks()
   return true
+end
+
+-- Why the server had no lines (buslines.LookupFailed's reason), in the player's language
+local function reasonText(reason)
+  if reason == 'offline' then return tr('bus.offline', nil, 'No internet connection: the bus lines could not be looked up') end
+  if reason == 'limited' then return tr('bus.limited', nil, 'Too many lookups for now: try again later') end
+  if reason == 'busy' then return tr('bus.busy', nil, "OpenStreetMap's server is busy or down: try again in a few minutes") end
+  return tr('bus.failed', nil, 'The bus lines could not be looked up')
 end
 
 function M.onLines(msg)
@@ -101,8 +125,9 @@ function M.onLines(msg)
   if msg.id ~= pending then return end
   pending = nil
   lines = type(msg.lines) == 'table' and msg.lines or {}
-  linesError = msg.error and ('Could not get the bus lines: ' .. tostring(msg.error)) or nil
+  linesError = msg.error and reasonText(msg.reason) or nil
   attribution = msg.attribution
+  refreshHooks()
 end
 
 function M.lines() return lines, linesError, pending ~= nil end
@@ -119,7 +144,7 @@ local function gamePos(st, z)
   return x, y, z
 end
 
-local function busPos()
+function M.busPos()
   local veh = M.vehicle()
   if not veh then return nil end
   local p = veh:getPosition()
@@ -143,13 +168,14 @@ function M.lineInfo(r, z)
     local x, y = gamePos(st, z)
     tasks[#tasks + 1] = { M.triggerName(r.line, i), stopName(st), { x or 0, y or 0, z or 0 } }
   end
-  return { routeID = r.line.ref ~= '' and r.line.ref or '?', direction = M.ascii(r.line.to), routeColor = r.line.colour,
+  local ref = M.sign(r.line.ref)
+  return { routeID = ref ~= '' and ref or '?', direction = M.sign(r.line.to), routeColor = r.line.colour,
            variance = tostring(r.line.id), tasklist = tasks }
 end
 
 local function sendLine()
   if not run then return end
-  local _, _, z, _, veh = busPos()
+  local _, _, z, _, veh = M.busPos()
   vehCommand(veh, 'bus_setLineInfo', M.lineInfo(run, z))
 end
 
@@ -166,6 +192,12 @@ local function route()
   end
 end
 
+-- Whether the GPS still has this line's route: the player's own destination, or none, set since is left alone
+local function gpsOurs()
+  local gps = M.gps()
+  return gps and gps.profile and gps.profile() == 'bus' and gps or nil
+end
+
 local function isBus()
   local veh = M.vehicle()
   return M.BUSES[veh and veh.getJBeamFilename and veh:getJBeamFilename() or ''] == true
@@ -178,29 +210,31 @@ function M.start(line, from)
   tick = 0
   sendLine()
   route()
-  local st = line.stops[run.idx]
-  M.say(string.format('Line %s to %s: first stop %s%s', line.ref, line.to, stopName(st),
-    run.bus and '' or ' (a city bus shows the line on its signs)'), 8)
+  refreshHooks()
+  local text = tr('bus.started', { line = line.ref, destination = line.to, name = stopName(line.stops[run.idx]) },
+    'Line {line} to {destination}. First stop: {name}')
+  if not run.bus then text = text .. '\n' .. tr('bus.needsBus', nil, 'A city bus shows the line on its signs') end
+  say(text, 8)
   return true
 end
 
-function M.stop()
-  if not run then return end
+local function ended()
   run = nil
-  local gps = M.gps()
-  if gps and gps.clear then gps.clear() end
+  local gps = gpsOurs()
+  if gps then gps.clear() end
+  refreshHooks()
 end
+
+function M.stop() if run then ended() end end
 
 function M.running() return run end
 
 local function finish()
   local r = run
-  run = nil
-  local t = r.time
-  M.say(string.format('Line %s to %s done: %d of %d stops served, %d missed, %d:%02d', r.line.ref, r.line.to, r.served,
-    r.served + r.missed, r.missed, math.floor(t / 60), math.floor(t % 60)), 12)
-  local gps = M.gps()
-  if gps and gps.clear then gps.clear() end
+  ended()
+  say(tr('bus.done', { line = r.line.ref, destination = r.line.to, served = r.served, total = r.served + r.missed,
+    missed = r.missed, time = string.format('%d:%02d', math.floor(r.time / 60), math.floor(r.time % 60)) },
+    'Line {line} to {destination} done. Served: {served} of {total}, missed: {missed}, time: {time}'), 12)
 end
 
 -- Leave stop idx (served or missed), on to the next
@@ -209,12 +243,12 @@ local function advance(veh, missed)
   vehCommand(veh, 'bus_onDepartedStop', { triggerName = M.triggerName(run.line, run.idx) })
   if missed then
     run.missed = run.missed + 1
-    M.say('Missed stop: ' .. stopName(st), 5)
+    say(tr('bus.missed', { name = stopName(st) }, 'Missed stop: {name}'), 5)
   end
   run.idx, run.inside, run.dwell, run.here, run.doors = run.idx + 1, false, 0, false, false
   if run.idx > #run.line.stops then finish() return end
   sendLine()
-  route()
+  if gpsOurs() then route() end
 end
 
 local function radius(st) return st.on_road == false and M.PLATFORM_RADIUS_M or M.STOP_RADIUS_M end
@@ -223,7 +257,7 @@ local function radius(st) return st.on_road == false and M.PLATFORM_RADIUS_M or 
 function M.step(dt)
   if not run then return end
   run.time = run.time + dt
-  local x, y, z, speed, veh = busPos()
+  local x, y, z, speed, veh = M.busPos()
   if not x then return end
   local st = run.line.stops[run.idx]
   local sx, sy = gamePos(st, z)
@@ -238,7 +272,8 @@ function M.step(dt)
       if run.dwell >= M.DWELL_S then
         run.here, run.served = true, run.served + 1
         vehCommand(veh, 'bus_onAtStop', { triggerName = name })
-        M.say(string.format('%s (%d of %d)', stopName(st), run.idx, #run.line.stops), 4)
+        say(tr('bus.served', { name = stopName(st), index = run.idx, total = #run.line.stops },
+          '{name}: stop {index} of {total}'), 4)
       end
     elseif not run.here then
       run.dwell = 0
@@ -289,6 +324,8 @@ function M.onClientEndMission()
   pcall(M.stop)
   M._reset()
 end
+-- A mission (the game's own bus routes among them) has the bus's signs and stops to itself
+function M.onAnyMissionChanged(state) if state == 'started' then M.stop() end end
 
 -- A city bus in place of the player's car (the stock replaceVehicle), the line on its signs once it is there
 function M.getBus()
@@ -299,70 +336,85 @@ end
 ------------------------------------------------------------------------------------------
 -- the window
 
-function M.open()
-  M.log('window opened')
-  winOpen = true
-  if not lines and not pending then M.request() end
+function M.open() winOpen = true refreshHooks() end
+function M.toggle() winOpen = not winOpen refreshHooks() end
+
+local function distance(m)
+  local gps = M.gps()
+  if gps and gps.metric and not gps.metric() then return string.format('%d ft', math.floor(m / 0.3048 + 0.5)) end
+  return string.format('%d m', math.floor(m + 0.5))
 end
-function M.toggle() if winOpen then winOpen = false else M.open() end end
+local function lineText(l) return tr('bus.line', { line = l.ref, destination = l.to }, 'Line {line} to {destination}') end
 
 local function draw()
   local im = rawget(_G, 'ui_imgui')
   if not im then return end
+  local function text(s) im.TextUnformatted(s) end
   local p = im.BoolPtr(true)
   im.SetNextWindowSize(im.ImVec2(460, 420), im.Cond_FirstUseEver)
-  if im.Begin('Bus lines##beamngEarth', p) then
+  if im.Begin(tr('bus.title', nil, 'Bus lines') .. '###beamngEarthBus', p) then
     if run then
-      local st = run.line.stops[run.idx]
-      im.TextUnformatted(string.format('Driving line %s to %s', run.line.ref, run.line.to))
-      im.TextUnformatted(string.format('Next stop: %s (%d of %d)   served %d, missed %d', st and stopName(st) or '-',
-        run.idx, #run.line.stops, run.served, run.missed))
-      if im.Button('Stop driving the line') then M.stop() end
+      text(lineText(run.line))
+      text(tr('bus.nextStop', { name = stopName(run.line.stops[run.idx]), index = run.idx, total = #run.line.stops },
+        'Next stop: {name} ({index} of {total})'))
+      text(tr('bus.tally', { served = run.served, missed = run.missed }, 'Served: {served}, missed: {missed}'))
+      if im.Button(tr('bus.stopLine', nil, 'Stop driving the line') .. '###busStop') then M.stop() end
       im.Separator()
     end
-    if im.Button('Find lines here') then M.request() end
+    if im.Button(tr('bus.find', nil, 'Find lines here') .. '###busFind') then M.request() end
     im.SameLine()
-    if im.Button('Get a city bus') then M.getBus() end
-    if pending then im.TextUnformatted('Finding bus lines (may take up to three minutes) ...') end
-    if linesError then im.TextUnformatted(linesError) end
-    if lines and #lines == 0 and not pending and not linesError then im.TextUnformatted('No bus lines mapped here') end
-    if lines and lines[1] and lines[1].saved then        -- (buslines._nearby: Overpass down, an earlier lookup's)
-      im.TextUnformatted('OpenStreetMap is not answering: lines saved from an earlier lookup near here')
+    if im.Button(tr('bus.getBus', nil, 'Get a city bus') .. '###busGet') then M.getBus() end
+    if pending then text(tr('bus.finding', nil, 'Finding bus lines ...'))
+    elseif linesError then text(linesError)
+    elseif not lines then text(tr('bus.findHelp', nil, 'Asks OpenStreetMap once for the bus lines near you. Stop the car first.'))
+    elseif #lines == 0 then text(tr('bus.none', nil, 'No bus lines mapped here')) end
+    if lines and lines[1] and lines[1].saved then        -- (buslines._nearby: an earlier lookup's)
+      text(tr('bus.saved', nil, 'OpenStreetMap could not be asked: lines from an earlier lookup near here'))
     end
     for i, l in ipairs(lines or {}) do
       local st = l.stops[(l.near_i or 0) + 1]
-      if im.Button('Drive##busline' .. i) then M.start(l) end
+      if im.Button(tr('bus.drive', nil, 'Drive') .. '###busDrive' .. i) then M.start(l) end
       im.SameLine()
-      local label = l.mode == 'trolleybus' and ('Trolleybus ' .. l.ref) or l.ref
-      im.TextUnformatted(string.format('%s  %s -> %s   %d stops, nearest %s %d m', label, l.from, l.to, #l.stops,
-        st and stopName(st) or '-', math.floor(l.near_m or 0)))
+      local head = l.mode == 'trolleybus' and tr('bus.trolleybus', { line = l.ref }, 'Trolleybus {line}') or l.ref
+      text(head .. '  ' .. l.from .. ' - ' .. l.to)
+      text('      ' .. tr('bus.nearest', { stops = #l.stops, name = st and stopName(st) or '-', distance = distance(l.near_m or 0) },
+        'Stops: {stops}, nearest: {name} ({distance})'))
     end
-    if attribution then im.Separator() im.TextUnformatted(attribution) end
+    if attribution then im.Separator() text(attribution) end
   end
   im.End()
   if not p[0] then winOpen = false end
 end
 
-function M.onUpdate(dtReal)
+local function update(dtReal)
+  local dt = dtReal or 0
   if pending then
-    pendingAge = pendingAge + (dtReal or 0)
-    local why = M.stale()
-    if why == 'restarted' and winOpen then M.request()  -- the new server: ask it
-    elseif why then
-      M.log('lookup ' .. tostring(pending) .. ' given up: ' .. why)
+    pendingAge = pendingAge + dt
+    if M.stale() then           -- (never asked again by itself)
+      M.log('lookup ' .. tostring(pending) .. ' given up')
       pending = nil
-      linesError = why == 'timeout' and 'No answer from the companion server: try Find lines here again'
-        or 'The companion server restarted: try Find lines here again'
+      linesError = tr('bus.noAnswer', nil, 'No answer from the BeamNG.Earth server: try again')
     end
   end
   if winOpen then draw() end
-  if not run or not M.inOurLevel() then return end
-  tick = tick + (dtReal or 0)
-  if tick >= M.TICK_S then
-    local dt = tick
-    tick = 0
-    M.step(dt)
+  if run and M.inOurLevel() then
+    tick = tick + dt
+    if tick >= M.TICK_S then
+      local d = tick
+      tick = 0
+      M.step(d)
+    end
   end
+  refreshHooks()
+end
+
+-- The per-frame hook only while the window is open, a lookup is under way or a line is driven (as airtraffic.lua's)
+function refreshHooks()
+  local want = (winOpen or pending ~= nil or run ~= nil) and update or nil
+  if want == M.onUpdate then return end
+  M.onUpdate = want
+  local ext = rawget(_G, 'extensions')
+  if ext and type(ext.hookUpdate) == 'function' then pcall(ext.hookUpdate, 'onUpdate') end
 end
 
 -- The radial menu's entry: beside Nearest station in the stock "Other" ring (finder.lua)
@@ -373,16 +425,17 @@ function M.onQuickAccessLoaded()
     local core = M.core()
     local ok, st = pcall(function() return core and core._state and core._state() end)
     if not (ok and st and st.inOurLevel) then return end
-    table.insert(entries, { title = 'Bus lines', icon = 'road', uniqueID = 'beamngEarthBusLinesOpen',
-      desc = 'Drive a real bus line from here: its stops in order, on the city bus\'s signs',
+    table.insert(entries, { title = tr('bus.title', nil, 'Bus lines'), icon = 'road', uniqueID = 'beamngEarthBusLinesOpen',
+      desc = tr('bus.help', nil, "Drive a real bus line from here: its stops in order, shown on the city bus's signs"),
       onSelect = function() M.open() return { 'hide' } end })
   end })
 end
 M.onExtensionLoaded = function() M.onQuickAccessLoaded() end
 
 function M._reset()
-  lines, linesError, attribution, pending, run, tick, winOpen = nil, nil, nil, nil, nil, 0, nil
+  lines, linesError, attribution, pending, run, tick, winOpen = nil, nil, nil, nil, nil, 0, false
   pendingAge, pendingSession = 0, nil
+  refreshHooks()
 end
 
 return M
