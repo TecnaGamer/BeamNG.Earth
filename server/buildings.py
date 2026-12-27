@@ -3576,29 +3576,23 @@ def _part_heights(a, i):
     return float(top) - mh, mh
 
 
+BELOW_PART_TOP_M = 6.0      # m: a part of a building mapped below ground (level < 0) whose own mapped height reaches this
+                            # stands above ground. Overture's parts say nothing of their level in the cells we keep, and an
+                            # underground part has no height or its storeys' (3.5 m): Warszawa Centralna, layer=-1 under
+                            # location=surface, has parts up to 41 m (Vivnix's PR #1446)
+
+
 def _level_below_but_built(a, i, key, parts_of):
-    """True for a building with a negative level that still stands above ground: one with a mapped part taller than 0
-    that is not itself underground (its is_underground false, its level not < 0 where its cell says; a station tagged
-    layer=-1 under location=surface, Warszawa Centralna: its 44 parts up to 41 m, 2026-11-17), or, where no part layer
-    was loaded (far tiles), Overture's has_parts with a height or floors on the row. The one without parts is
-    underground (Shot Tower), and so is one whose parts are (their levels-derived heights are no proof)."""
+    """True for a building with a negative level that still stands above ground: one with a part whose mapped height is
+    BELOW_PART_TOP_M or more (its parts are then those alone: _PartsOf.above_ground), or, where no part layer was
+    loaded, Overture's has_parts with such a height on the row. One without is underground (Shot Tower); storeys are no
+    proof, an underground station has them too."""
     if key is None:
         return False
-    got = parts_of.get(str(key))
-    if got:
-        def above(p):
-            if p[1] is None or not p[1][0] > 0:
-                return False
-            own = p[2] if len(p) > 2 else {}
-            lv, ug = own.get("level"), own.get("is_underground")
-            return not (ug is not None and bool(ug)) and not (lv is not None and np.isfinite(lv) and lv < 0)
-        return any(above(p) for p in got)
-    if not parts_of.layers:
-        hp = a.get("has_parts")
-        if hp is None or not bool(hp[i]):
-            return False
-        return any(k in a and np.isfinite(a[k][i]) and a[k][i] > 0 for k in ("height", "num_floors"))
-    return False
+    if parts_of.layers:
+        return bool(parts_of.above_ground(str(key)))
+    hp, h = a.get("has_parts"), a.get("height")
+    return hp is not None and h is not None and bool(hp[i]) and float(h[i]) >= BELOW_PART_TOP_M
 
 
 ROAD_THROUGH_M = 15.0       # a footprint that public roads run through this far is a structure over them
@@ -4994,10 +4988,6 @@ PART_OWN = ("roof_shape", "facade_color", "roof_color", "roof_height", "facade_m
             "roof_direction", "roof_orientation")
 
 
-PART_LEVEL = ("level", "is_underground")     # (a part's own level / underground flag, where its cell has them: only a
-                                              # part standing above ground lifts a level < 0 building, _level_below_but_built)
-
-
 def _parts_index(f):
     """{building id: [rows]} of a building parts layer, kept on it (the cells stay decoded in memory: every tile of
     them looks parts up again)."""
@@ -5057,26 +5047,39 @@ class _PartsOf:
         # (its own roof shape and mapped colours: hudsontadams' PR #167)
         # (and its roof height, materials and roof direction where the layer has them: a part's own roof height was read
         # and dropped, research 2026-11-10)
-        own = {k: (a[k][i] if k in a else None) for k in PART_OWN + PART_LEVEL}
+        own = {k: (a[k][i] if k in a else None) for k in PART_OWN}
         if self.colours is not None and "src_record" in a:
             own = self.colours.fill(own, a["src_record"][i])
         return np.stack([e, n], 1), _part_heights(a, i), own
 
+    def above_ground(self, bid):
+        """The parts of a building mapped below ground whose own mapped height is BELOW_PART_TOP_M or more (None without
+        one), and from here on all that get() gives for it: its underground parts are not drawn beside them."""
+        self.memo[bid] = self._collect(bid, BELOW_PART_TOP_M) or None
+        return self.memo[bid]
+
     def get(self, bid, default=None):
         if bid not in self.memo:
-            out, seen = [], set()
-            for f in self.layers:
-                for i in _parts_index(f).get(bid, ()):
-                    pid = f.ids[i]
-                    if pid in seen:
-                        continue
-                    seen.add(pid)
-                    p = self._part(f, i)
-                    if p is not None:
-                        out.append(p)
-            self.memo[bid] = out or None
+            self.memo[bid] = self._collect(bid) or None
         got = self.memo[bid]
         return default if got is None else got
+
+    def _collect(self, bid, min_top=None):
+        """The building's parts, in the layers' order; min_top: only those whose mapped height reaches it."""
+        out, seen = [], set()
+        for f in self.layers:
+            tops = f.attrs.get("height") if min_top is not None else None
+            for i in _parts_index(f).get(bid, ()):
+                pid = f.ids[i]
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                if min_top is not None and not (tops is not None and float(tops[i]) >= min_top):
+                    continue
+                p = self._part(f, i)
+                if p is not None and (min_top is None or p[1] is not None):
+                    out.append(p)
+        return out
 
     def booths(self, lo, hi):
         """The parts (ring, _part_heights) whose top (own height + bottom) is within [lo, hi], of any building."""
@@ -5574,7 +5577,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 continue
             lv = a["level"][i] if a.get("level") is not None else None
             key = ids[i] if ids is not None else None
-            if lv is not None and np.isfinite(lv) and lv < 0 and not _level_below_but_built(a, i, key, parts_of):
+            below = lv is not None and np.isfinite(lv) and lv < 0
+            if below and not _level_below_but_built(a, i, key, parts_of):
                 continue                # below ground (Shot Tower Metro, level -2, stood across a Baltimore street)
             if key is not None and (key in seen or key in skip):
                 continue
@@ -5675,7 +5679,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                     bparts = [(p[0], (float(bh), 0.0)) + tuple(p[2:]) for p in bparts]
                     outline_h = float(nf) * FLOOR_M
             sky_body_h, parts_all = None, bparts
-            if bparts and parts_min_top is not None and max(
+            if bparts and not below and parts_min_top is not None and max(
                     [p[1][0] + p[1][1] for p in bparts if p[1] is not None] + [float(at.get("height") or 0.0)]) \
                     < parts_min_top:
                 # (the skyline: a low building's parts add nothing seen from afar, SKY_PARTS_MIN_M, but a body with a
@@ -5765,6 +5769,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                     seen.add(key)
                 # (the outline kept with its parts is no building of its own: no steeple of ours on it, its parts
                 # have their tower's, steeple_part; Codex review of a92a4828)
+                if below:       # (its outline is what lies below ground)
+                    continue
                 if sky_body_h is not None:      # (the skyline's body under its tall parts: sky_body)
                     at = dict(at, height=sky_body_h, roof_height=None, roof_shape="flat", _parts_drawn=True)
                 elif not (PARTS_COVER_ON and _outline_under_parts(at, bparts)
