@@ -145,7 +145,8 @@
     "cy": {"type": "num", "optional": true},
     "px": {"type": "num", "optional": true, "doc": "2026-10-22: the player's spot when not the origin (BeamMP: onto another player's anchor)"},
     "py": {"type": "num", "optional": true},
-    "purpose": {"type": "str", "optional": true, "doc": "2026-10-25: 'teleport' (a declared teleport: provisional first block, boost) or 'rebase'"}
+    "purpose": {"type": "str", "optional": true, "doc": "2026-10-25: 'teleport' (a declared teleport: provisional first block, boost) or 'rebase'"},
+    "prevId": {"type": "int", "optional": true, "doc": "2026-12-27: a rebase asked again: the late request before it, whose answer is still wanted (its anchor kept until one of the two is committed)"}
    }
   },
   "commit_anchor": {

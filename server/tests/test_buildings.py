@@ -2008,6 +2008,56 @@ class OverRoadTest(unittest.TestCase):
         items = bld.tile_buildings(self.f, 0, 0, 256, 256, [b], lambda la, lo: np.zeros(np.shape(la)))
         self.assertEqual(len(items), 1)
 
+    def test_a_level_below_zero_building_with_parts_above_ground_is_kept(self):
+        # Warszawa Centralna: layer=-1 under location=surface, its parts up to 41 m; Shot Tower (no parts) stays out
+        b = Feats(["W", "S"], [self.ll(10, 10, 60, 40), self.ll(100, 10, 30, 30)],
+                  **{"class": ["train_station", "train_station"], "height": [np.nan, np.nan],
+                     "level": [-1.0, -2.0], "has_parts": [1.0, 0.0], "num_floors": [3.0, 3.0]})
+        parts = Feats(["p1"], [self.ll(10, 10, 60, 40)], building_id=["W"], height=[15.0], min_height=[np.nan],
+                      num_floors=[np.nan], min_floor=[np.nan])
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        items = bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground, part_layers=[parts])
+        self.assertEqual(len(items), 1)
+        self.assertAlmostEqual(items[0][0].height, 15.0, delta=0.01)
+        # no part layer: has_parts with a mapped height; storeys alone are an underground station's as well
+        self.assertEqual(len(bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground)), 0)
+        b.attrs["height"] = np.array([15.0, np.nan])
+        self.assertEqual(len(bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground)), 1)
+
+    def test_a_level_below_zero_building_with_only_underground_parts_stays_out(self):
+        # parts mapped underground carry a levels-derived 3.5 m height: no proof of anything above ground
+        b = Feats(["U"], [self.ll(10, 10, 60, 40)],
+                  **{"class": ["train_station"], "height": [np.nan], "level": [-1.0], "has_parts": [1.0]})
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        for extra in ({"level": [-1.0], "is_underground": [0.0]}, {"level": [np.nan], "is_underground": [1.0]}):
+            parts = Feats(["p1"], [self.ll(10, 10, 60, 40)], building_id=["U"], height=[3.5], min_height=[np.nan],
+                          num_floors=[np.nan], min_floor=[np.nan], **extra)
+            items = bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground, part_layers=[parts])
+            self.assertEqual(len(items), 0, extra)
+
+    def test_a_level_below_zero_building_is_drawn_as_its_parts_above_ground_alone(self):
+        # one tall part, a concourse mapped by its storeys (7.5 m of them), a low part and one with no height: the
+        # tall one is drawn, near and in the skyline, with no outline round it where it covers little of it
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        b = Feats(["W"], [self.ll(10, 10, 100, 80)],
+                  **{"class": ["train_station"], "height": [200.0], "level": [-1.0], "has_parts": [1.0],
+                     "num_floors": [3.0]})
+        parts = Feats(["p1", "p2", "p3", "p4"], [self.ll(10, 10, 20, 20), self.ll(40, 10, 60, 60),
+                                                 self.ll(10, 40, 20, 20), self.ll(10, 65, 20, 20)],
+                      building_id=["W"] * 4, height=[200.0, np.nan, 3.5, np.nan], min_height=[np.nan] * 4,
+                      num_floors=[np.nan, 2.5, np.nan, np.nan], min_floor=[np.nan] * 4)
+        for sky in (None, bld.SKY_PARTS_MIN_M, 500.0):
+            items = bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground, part_layers=[parts], parts_min_top=sky)
+            self.assertEqual([round(it[0].height, 2) for it in items], [200.0], sky)
+
+    def test_a_level_below_zero_building_with_storeys_only_parts_stays_out(self):
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        b = Feats(["U"], [self.ll(10, 10, 60, 40)],
+                  **{"class": ["train_station"], "height": [np.nan], "level": [-1.0], "has_parts": [1.0]})
+        parts = Feats(["p1"], [self.ll(10, 10, 60, 40)], building_id=["U"], height=[np.nan], min_height=[np.nan],
+                      num_floors=[3.0], min_floor=[np.nan])
+        self.assertEqual(bld.tile_buildings(self.f, 0, 0, 256, 256, [b], ground, part_layers=[parts]), [])
+
     def test_a_footprint_over_a_street_is_lifted_over_it(self):
         b = Feats(["O", "H"], [self.ll(10, 10, 80, 60), self.ll(150, 10, 30, 30)],
                   **{"class": ["", ""], "height": [16.0, 9.0]})

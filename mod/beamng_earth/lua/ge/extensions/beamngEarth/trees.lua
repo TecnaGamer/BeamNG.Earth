@@ -1119,7 +1119,7 @@ function M.applySeason(month)
     local bare = false
     for _, m in ipairs(months) do if m == month then bare = true end end
     -- (with winter's bare trees on, baretrees.lua: the broadleaves, bare by its own rule, not the leafless snags)
-    M.CATALOG[g] = (bare and not M.bareMap) and M.BARE or M.CATALOG.deciduous
+    M.ownShapes(g, (bare and not M.bareMap) and M.BARE or M.CATALOG.deciduous)
   end
 end
 
@@ -1465,7 +1465,8 @@ local function registerNzCaps()
   nzCapsOn = true
   for _, g in ipairs(NZ_CAP_GROUPS) do
     local cap = M.NZ_CAPS[g]
-    M.GROUP_MAX_M[g] = cap
+    M.ownCap(g, cap)
+    cap = M.GROUP_MAX_M[g]      -- (an add-on's own, where it registered one)
     if M.capsNow ~= M.GROUP_MAX_M then
       local f = (M.PROP_SCALE[M.propDistance] or {})[M.PROP_CLASS[g]] or 1.0
       if f ~= 1.0 then M.capsNow[g] = M.propCap(cap, f) end
@@ -2654,8 +2655,8 @@ function M.clear()
   if nzCapsOn then          -- (New Zealand's shrub caps: back to the registry as loaded, until an NZ tile comes again)
     nzCapsOn = false
     for _, g in ipairs(NZ_CAP_GROUPS) do
-      M.GROUP_MAX_M[g] = nil
-      if M.capsNow ~= M.GROUP_MAX_M then rawset(M.capsNow, g, nil) end
+      M.ownCap(g, nil)
+      if M.capsNow ~= M.GROUP_MAX_M and M.GROUP_MAX_M[g] == nil then rawset(M.capsNow, g, nil) end
     end
   end
 end
@@ -2784,6 +2785,129 @@ function M.status()
   end
   return { tiles = n, items = M.itemCount(), pending = pending, made = M.made, removed = M.removed, errors = M.errors,
     geoMoved = M.geoMoved, geoFlushed = M.geoFlushed }   -- (geotiles: placed again at a rebase, made again)
+end
+
+-- Other mods' shapes (a region's tree species, a country's street furniture; beamngEarth_api.registerShapes): an owner
+-- puts shapes in CATALOG for groups, with their draw distance (GROUP_MAX_M) and whether near items collide; the latest
+-- registration of a group wins, and unregistering puts back the one under it (another owner's, else the catalog's own).
+-- Tiles already shown keep the shapes they picked; tiles that arrive after take the registered ones (register before
+-- the world fills: the api's shapesCatalog event, at the module's load and after a codeswap reload).
+M.registered = {}       -- owner -> { seq, groups = { group -> { shapes, maxM, noCollide } } }
+local saved = {}        -- group -> { CATALOG, GROUP_MAX_M, NO_COLLIDE } without the registrations (false: none), while
+                        -- it has one: what the mod's own later writes change too (ownShapes, ownCap)
+local regSeq = 0
+
+-- Pure: a registered shape path as the catalog keeps it (itemType adds '.dae' to a plain name and takes a '.cdae' as
+-- it is), or nil: a path must end in .dae or .cdae and must not climb out of a folder ('..').
+function M.shapePath(p)
+  if type(p) ~= 'string' or p == '' or p:find('..', 1, true) then return nil end
+  if p:sub(-5) == '.cdae' and #p > 5 then return p end
+  if p:sub(-4) == '.dae' and #p > 4 then return p:sub(1, -5) end
+  return nil
+end
+
+-- the variants of a registration: nil (malformed) or the list, the ones whose file is not there left out (skipped:
+-- their paths added to skipped)
+local function shapeList(list, skipped)
+  if type(list) ~= 'table' or #list == 0 then return nil end
+  local out = {}
+  for _, v in ipairs(list) do
+    local p = type(v) == 'table' and M.shapePath(v[1])
+    if not p or type(v[2]) ~= 'number' or not (v[2] > 0 and v[2] < math.huge) then return nil end
+    if FS and FS.fileExists and not FS:fileExists(v[1]) then skipped[#skipped + 1] = v[1]
+    else out[#out + 1] = { p, v[2] } end
+  end
+  return out
+end
+
+-- The mod's own shapes / draw distance of a group, changed while the game runs (a town sign's face, the season's
+-- leafless trees, New Zealand's caps): under a registration of it, not over it, and what unregistering puts back.
+function M.ownShapes(g, shapes)
+  if saved[g] then saved[g][1] = shapes or false else M.CATALOG[g] = shapes end
+end
+function M.ownCap(g, maxM)
+  if saved[g] then saved[g][2] = maxM or false else M.GROUP_MAX_M[g] = maxM end
+end
+
+-- (called only by register / unregister, never from M.update's Forest row loop: the rows read CATALOG, capsNow and
+-- NO_COLLIDE as they always did, so a registration costs nothing per frame or per row)
+local function applyGroup(g)
+  local top, topSeq
+  for _, r in pairs(M.registered) do
+    if r.groups[g] and (not topSeq or r.seq > topSeq) then top, topSeq = r.groups[g], r.seq end
+  end
+  local b = saved[g]
+  if not b then return end
+  if top then
+    M.CATALOG[g] = top.shapes
+    M.GROUP_MAX_M[g] = top.maxM or (b[2] or nil)
+    if top.noCollide == nil then M.NO_COLLIDE[g] = b[3] or nil else M.NO_COLLIDE[g] = top.noCollide or nil end
+    M.unknownGroups[g] = nil
+  else
+    M.CATALOG[g], M.GROUP_MAX_M[g], M.NO_COLLIDE[g] = b[1] or nil, b[2] or nil, b[3] or nil
+    saved[g] = nil
+  end
+  if M.capsNow ~= M.GROUP_MAX_M then      -- (propDistance far / farther: its scaled cap, as setPropDistance)
+    local f, base = (M.PROP_SCALE[M.propDistance] or {})[M.PROP_CLASS[g]] or 1.0, M.GROUP_MAX_M[g]
+    rawset(M.capsNow, g, base and f ~= 1.0 and M.propCap(base, f) or nil)
+  end
+end
+
+-- (the tiles there: their quick-reject radius from the new draw distances, their rows looked at again)
+local function applied()
+  if #tileList == 0 then return end
+  for _, t in pairs(tiles) do t.maxCap = M.tileMaxCap(t) end
+  M.refresh()
+end
+
+-- groups: { group = { shapes = { { shape path (.dae / .cdae), its height m }, ... }, maxM = draw distance m (optional),
+-- noCollide = true / false (optional: the group's own, else collides near the player) } }. Returns true (and the
+-- paths skipped, their file not there, or nil), or false and why (nothing changes then). A group none of whose files
+-- are there is left as it was. Registering again under the same owner replaces its earlier registration.
+function M.register(owner, groups)
+  if type(owner) ~= 'string' or owner == '' then return false, 'owner: a non-empty string' end
+  if type(groups) ~= 'table' or next(groups) == nil then return false, 'groups: a table of group -> entry' end
+  local ok, skipped = {}, {}
+  for g, e in pairs(groups) do
+    local list = type(e) == 'table' and shapeList(e.shapes, skipped)
+    if type(g) ~= 'string' or g == '' or not list then
+      return false, 'group ' .. tostring(g) .. ': shapes = { { path ending .dae or .cdae, no "..", height > 0 }, ... }'
+    end
+    local maxM = e.maxM ~= nil and tonumber(e.maxM) or nil
+    if e.maxM ~= nil and not (maxM and maxM > 0 and maxM < math.huge) then return false, 'group ' .. g .. ': maxM > 0' end
+    local nc = nil
+    if e.noCollide ~= nil then nc = e.noCollide and true or false end
+    if #list > 0 then ok[g] = { shapes = list, maxM = maxM, noCollide = nc } end
+  end
+  if #skipped > 0 and log then
+    log('W', 'beamngEarth.trees', 'shapes of ' .. owner .. ': no such file, skipped: ' .. table.concat(skipped, ', '))
+  end
+  local before = M.registered[owner]
+  M.registered[owner] = nil
+  if before then for g in pairs(before.groups) do applyGroup(g) end end
+  regSeq = regSeq + 1
+  M.registered[owner] = { seq = regSeq, groups = ok }
+  for g in pairs(ok) do
+    if saved[g] == nil then saved[g] = { M.CATALOG[g] or false, M.GROUP_MAX_M[g] or false, M.NO_COLLIDE[g] or false } end
+    applyGroup(g)
+  end
+  applied()
+  return true, #skipped > 0 and skipped or nil
+end
+
+function M.unregister(owner)
+  local r = M.registered[owner]
+  if not r then return false end
+  M.registered[owner] = nil
+  for g in pairs(r.groups) do applyGroup(g) end
+  applied()
+  return true
+end
+
+-- (the api hears of this module, new or loaded afresh, and gives it the registrations it keeps: api._treesLoaded)
+do
+  local api = rawget(_G, 'beamngEarth_api')
+  if type(api) == 'table' and api._treesLoaded then api._treesLoaded(M) end
 end
 
 return M
