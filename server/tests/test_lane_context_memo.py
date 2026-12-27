@@ -62,7 +62,7 @@ class Script:
 
     def __init__(self):
         self.tl = threading.local()
-        self.reads = 0
+        self.reads, self.stamp = 0, "1 1"       # (stamp: the neighbour file's, MapData._dec_stamp)
         self.made = []
         self.lock = threading.Lock()
         self.hold = None            # (a callable run in layer_arrays after the memo's miss: the race tests' gate)
@@ -103,6 +103,7 @@ def make_md(script):
     md._lock = threading.Lock()
     md.lane_tags = LaneTags(script)
     md.osm_tags_build = lambda: "osm1"
+    md._dec_stamp = lambda layer, cell: script.stamp
 
     def osm_join(owner, other, kind, osm):
         m = script.mode
@@ -301,6 +302,26 @@ class Controls(Patched):
         self.assertEqual(self.script.reads, 1, "the second ask served from the memo, no read")
         self.assertTrue(rd2.complete)
         self.assertEqual((ctx2, bad2), ([(own, True)], []))
+
+    def test_a_neighbours_file_written_again_is_read_again(self):
+        """Else a decode made from the old file was kept on disk under the new one's stamp, for every process."""
+        self.run_decode(0, "")
+        first = self.kept_srcs()
+        self.script.stamp = "2 2"
+        ctx, bad, _rd = self.run_decode(0, "")
+        self.assertEqual((ctx, bad, self.script.reads), ([(str(owner_of(0)), True)], [], 2))
+        self.assertNotEqual(self.kept_srcs(), first)
+        self.assertEqual(len(self.kept()), 1, "the old one replaced, not kept beside it")
+        self.run_decode(0, "")
+        self.assertEqual(self.script.reads, 2)
+        # (no file before the first read, which writes it: not read a second time)
+        self.fresh()
+        self.script.stamp = None
+        self.md.layer_arrays, arrays = (lambda *a: (setattr(self.script, "stamp", "3 3"), arrays(*a))[1],
+                                        self.md.layer_arrays)
+        self.run_decode(0, "")
+        self.run_decode(0, "")
+        self.assertEqual(self.script.reads, 1)
 
     def test_memory_bound_clean(self):
         """(a guard: passes before and after) the LRU cap and its order, clean reads only."""

@@ -905,6 +905,11 @@ class MapData:
         key = _key(key)
         if feats is None or feats.__dict__.get("_bnge_fallback") or self._dec_stamp("roads", str(key)) is None:
             return False
+        import lanesections
+        if lanesections.PROFILE in feats.attrs:
+            # (split: made from its neighbours' layers too, whose files a product's own read list does not name; the
+            # decoded layer itself is kept with their stamps: _dec_store)
+            return False
         n = len(feats)
         sub = feats.attrs.get("subtype") if n else None
         asked = {"rail_tags": bool(n) and sub is not None and bool((np.asarray(sub).astype(str) == "rail").any()),
@@ -952,12 +957,13 @@ class MapData:
                     return
             stamps.append((cell, stamp))
         d = self._dec_dir(key, layer)
-        if roadlayercache.has(d, dec) or roadlayercache.pending(d, dec):
+        stamps = sorted(set(stamps))
+        if roadlayercache.pending(d, dec) or (roadlayercache.has(d, dec) and roadlayercache.same_ctx(d, stamps)):
             return              # (another process kept it while this one made it: a first visit's processes read the
             #                     same cells at once; or this one's write of it is queued)
         # (written on roadlayercache's writer thread: the tiles waiting for this decode get it before the pack and the
         # files are written, 2026-11-21)
-        roadlayercache.store_later(d, dec, f, sorted(set(stamps)), self._mirror_note)
+        roadlayercache.store_later(d, dec, f, stamps, self._mirror_note)
 
     def _lane_sections(self, key, layer, kind, frame, f, ctx=None, stand_in=None):
         """The roads layer with its merged highways' lane sections split out (lanesections.split, from PR #880 by
@@ -982,9 +988,13 @@ class MapData:
                 return f
             if owner not in context:
                 ck = (str(owner), layer, built, osm)
+                stamp = self._dec_stamp(layer, str(owner))
                 ok = True
                 with self._lock:
                     other = kept.get(ck)
+                    if other is not None and other.__dict__.get("_ctx_stamp") != stamp:
+                        other = None    # (its file written again since: read again, else this decode, made from the
+                        #                  old one, would be kept under the new one's stamp: _dec_store)
                     if other is not None:
                         kept.move_to_end(ck)
                 if other is None:
@@ -1018,6 +1028,9 @@ class MapData:
                             joinwit.end(wc, ok and rd.inputs_complete and _lane_context_whole(other))
                             wc = None
                         if ok and rd.inputs_complete and _lane_context_whole(other):
+                            # (the stamp from before the read; a file this read made: its own)
+                            other.__dict__["_ctx_stamp"] = (stamp if stamp is not None
+                                                            else self._dec_stamp(layer, str(owner)))
                             with self._lock:
                                 kept[ck] = other
                                 while len(kept) > LANE_CONTEXT_CELLS:
@@ -2130,7 +2143,7 @@ class MapData:
                             wc = joinwit.begin(key, full=True)
                         f, osm_ok, moved = self._osm_join(key, f, kind, vers.get("osm_tags", _ASK))
                         # (tq557 D3-3: the OSM build joined, in the evidence lanesections' KEPT carries to a split
-                        # layer, which loses _osm_built; read by the decision archive's lookup only)
+                        # layer; read by the decision archive's lookup only)
                         import railtags
                         railtags._joinev(f, "osm", ("joined", f.__dict__.get("_osm_built")))
                         if not n0 and len(f) and "lane_tags" not in vers:
