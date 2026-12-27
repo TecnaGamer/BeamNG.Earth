@@ -34,6 +34,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - With the experimental closed (watertight) meshes on (off by default), sidewalks and curbs should no longer get stretched faces across driveways and crossings (thanks rohansouthwell-glitch, #1614). Not yet checked in a game.
 - Reduced the chance of a patch without roads where a dirt or gravel road lies near paved ones, with "French and European road scenery" on (seen near Jodoigne, Belgium): the road tile there could fail every time it was built (thanks IThinkImGood, #2188). Not yet checked in a game by us.
 - Reduced the chance of map data staying broken after a power cut: three more kinds of files that were left empty on disk should now be noticed and made again, instead of the places they cover missing roads, buildings, trees or town signs (thanks IThinkImGood, #2184). Checked with new tests only.
+- Belgium and western Germany: new areas away from the Dutch border should no longer wait up to 10 seconds for Dutch roof data that does not cover them (thanks IThinkImGood, #2183). Not yet checked in a game by us.
 
 ## 1.11.6 beta (2026-12-21)
 
