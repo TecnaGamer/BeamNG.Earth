@@ -13,6 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import furniture  # noqa: E402
+import mappedpoles  # noqa: E402
 import poleprofiles  # noqa: E402
 import roads  # noqa: E402
 
@@ -81,6 +82,33 @@ class LampTest(unittest.TestCase):
         self.assertGreaterEqual(groups.count(furniture.G_POLE), 5)
         self.assertGreaterEqual(groups.count(furniture.G_POLELAMP), 2)
         self.assertTrue(wires)
+
+    def test_australian_suburbs_use_posts_without_guessed_utility_poles(self):
+        r = road("suburb", "residential", True)
+        for walks in ([], self.walks(r, 1) + self.walks(r, -1)):
+            with self.subTest(sidewalks=bool(walks)):
+                wires = []
+                rows = furniture.place([r], walks, (0, 0, 256, 256), country="AU", town=True, wires=wires)
+                groups = [row[0] for row in rows]
+                self.assertNotIn(furniture.G_POLE, groups)
+                self.assertNotIn(furniture.G_POLELAMP, groups)
+                self.assertIn(furniture.G_LAMP, groups)
+                self.assertEqual(wires, [])
+                rows = furniture.place([r], walks, (0, 0, 256, 256), country="AU", town=True,
+                                       lighting={"suburb": "no"})
+                self.assertNotIn(furniture.G_LAMP, [row[0] for row in rows])
+
+    def test_guessed_poles_remain_rural_and_global_only_mode_is_available(self):
+        r = road("rural", "tertiary", False)
+        box = (0, 0, 256, 256)
+        self.assertIn(furniture.G_POLE, [row[0] for row in furniture.place([r], [], box, country="AU")])
+        with mock.patch.object(mappedpoles, "MODE", "only"):
+            wires = []
+            rows = furniture.place([r], [], box, country="US", wires=wires)
+            self.assertNotIn(furniture.G_POLE, [row[0] for row in rows])
+            self.assertEqual(wires, [])
+        with mock.patch.object(mappedpoles, "EVERYWHERE", False):
+            self.assertFalse(mappedpoles.mapped_only("AU", True))
 
     def test_no_poles_along_a_mountain_pass_road(self):
         """A pass road (roads.Spec.mountain, the Stelvio): no utility poles nor wires, as a road in the hills
