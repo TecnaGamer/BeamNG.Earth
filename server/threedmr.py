@@ -287,7 +287,7 @@ def _region_file(cache_dir, lat, lon):
     return i, j, os.path.join(cache_dir, "threedmr_cache", f"region_{i}_{j}.json")
 
 
-@functools.lru_cache(maxsize=512)
+@functools.lru_cache(maxsize=4096)
 def _file_digest(path, stamp):
     digest = hashlib.sha256()
     with open(path, "rb") as f:
@@ -340,11 +340,10 @@ def cache_signature(cache_dir, lat, lon, reach_m=4000.0):
         return ()
     i, j, path = _region_file(cache_dir, lat, lon)
     try:
-        expired = time.time() - os.path.getmtime(path) >= REGION_TTL_S
         with open(path) as f:
             ids = sorted({int(mid) for mid in json.load(f)})
     except (OSError, ValueError, TypeError):
-        ids, expired = [], True
+        ids = []
     nearby = []
     for mid in ids:
         info = cached_info(mid, cache_dir)
@@ -362,7 +361,7 @@ def cache_signature(cache_dir, lat, lon, reach_m=4000.0):
             except (OSError, ValueError, KeyError, TypeError):
                 pass
         nearby.append(mid)
-    return (i, j, expired, bool(os.environ.get(NO_YAW_ENV)),
+    return (i, j, bool(os.environ.get(NO_YAW_ENV)),
             bool(os.environ.get(NO_REPOSITION_ENV)),
             tuple((mid, model_revision(cache_dir, mid), _revision(_bridge_path(cache_dir, mid))) for mid in nearby))
 
@@ -388,7 +387,9 @@ def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
         if not isinstance(catalog, list):
             raise ValueError("not a list of model ids")
         old = [int(v) for v in catalog]
-        if time.time() - os.path.getmtime(path) < REGION_TTL_S:
+        until = os.path.getmtime(path) + REGION_TTL_S
+        if time.time() < until:
+            revisit.expires(until)
             return old
     except (OSError, ValueError, TypeError):
         old = None
@@ -431,6 +432,7 @@ def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
     with _region_lock:
         backoff.ok()
     log.info("3dmr search %s,%s: %d models", i, j, len(ids))
+    revisit.expires(os.path.getmtime(path) + REGION_TTL_S)
     return ids
 
 
@@ -2030,6 +2032,7 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
     X, Y = deck_xy(surf, U, V)
     ok = np.isfinite(Z)
     Zt = np.where(ok, Z, 0.0) + tilt_dz(tilt, np.c_[X.ravel(), Y.ravel()]).reshape(Z.shape)
+    base_height = Zt.copy() if part == "approach" and fit_approaches else None
     fitted = np.full((nu, nv), -1, np.int64)
     owners = np.full((nu, nv), -1, np.int64)
     if fit_approaches and pad and ib > ia:
@@ -2051,6 +2054,8 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
         stride += 1
     if stride > 1:
         X, Y, U, V, Zt, ok, fitted, owners = (a[:, ::stride] for a in (X, Y, U, V, Zt, ok, fitted, owners))
+        if base_height is not None:
+            base_height = base_height[:, ::stride]
     complete = ((fitted[:-1, :-1] >= 0) & (fitted[1:, :-1] >= 0)
                 & (fitted[1:, 1:] >= 0) & (fitted[:-1, 1:] >= 0))
     approach_cells = np.where(complete, fitted[:-1, :-1], -1)
@@ -2068,12 +2073,19 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
     cell[:ia] &= join[:ia]
     cell[ib:] &= join[ib + 1:]
     # Core collision belongs to the content; the anchor skin owns only the aprons.
-    # Both slabs are closed at the same model seam, with no overlapping drivable faces.
+    # Aprons meet the core at the model seam, and a raised blend may extend above the core.
     if part == "core":
         cell[:ia] = False
         cell[ib:] = False
     elif part == "approach":
-        cell[ia:ib] = False
+        # A higher approach blends down ONTO the core. Keep just its raised overlay cells,
+        # including the transition to the original height; the content core lies beneath them.
+        if base_height is None:
+            cell[ia:ib] = False
+        else:
+            raised = Zt > base_height + 1e-6
+            lifted = raised[:-1, :-1] | raised[1:, :-1] | raised[1:, 1:] | raised[:-1, 1:]
+            cell[ia:ib] &= lifted[ia:ib]
     out, approach_faces, approach_materials = [], [], []
 
     def face(a, b, c, outward):

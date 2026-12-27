@@ -398,6 +398,11 @@ class SkinInputsTest(unittest.TestCase):
             result = blockworker._geo_skin(1, LAT, LON, 15, tile.gx, tile.gy, out, "/v", True, 0., .1,
                                            lambda: None, ckey="content")
             self.assertEqual(result[1]["h"], "hit")
+            # A short session input must not prevent an otherwise valid cached ordinary skin from being replayed.
+            Path(out, blockworker.geo_names(tile.key)["inputs"]).write_bytes(b"short")
+            result = blockworker._geo_skin(1, LAT, LON, 15, tile.gx, tile.gy, out, "/v", True, 0., .1,
+                                           lambda: None, ckey="content")
+            self.assertEqual(result[1]["h"], "hit")
 
     def test_used_inputs_survive_capacity_and_can_be_shed(self):
         import pickle

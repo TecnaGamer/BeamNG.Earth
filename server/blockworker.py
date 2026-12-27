@@ -2519,16 +2519,16 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             approaches, approach_paint = {}, {}
             try:
                 approach_cells = cells
-                if _bridge_approaches:
-                    import threedmr
+                import threedmr
+                if _bridge_approaches and anchor_skin and threedmr.bridge_approach_available():
                     tips = [row for ends in _bridge_approaches.values() for row in ends]
                     xy = np.asarray([row[:2] for row in tips])
                     reach = threedmr.BRIDGE_APPROACH_MAX_M + max(row[2] for row in tips) / 2
                     bound = tuple(np.r_[xy.min(axis=0) - reach, xy.max(axis=0) + reach])
                     extra = sorted(set(mapcells.cells_for_frame_box(frame, bound)) - set(cell_keys))
                     approach_cells = cells + [road_cell(key) for key in extra]
-                approaches, approach_paint = buildingsmod.bridge_approach_roads(
-                    frame, approach_cells, _bridge_approaches, urban, _s.widths, left_hand, country)
+                    approaches, approach_paint = buildingsmod.bridge_approach_roads(
+                        frame, approach_cells, _bridge_approaches, urban, _s.widths, left_hand, country)
             except pools.Abandoned:
                 raise
             except Exception:
@@ -3444,7 +3444,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
     mine = [(f"{vfs_dir}/", "@V@/"), (f"rs_{aid}_", "rs_@A@_")]
     got = None
     can_cache = ckey is not None and revisit.ON and getattr(_s, "cache_dir", None) is not None
-    if can_cache and not os.path.isfile(os.path.join(input_dir or out_dir, geo_names(tile.key)["inputs"])):
+    if can_cache:
         # Ordinary skins use the generic key. A bridge skin always carries the extra bridge input marker.
         seat = _tile_seat(aid, lat, lon, zoom, tile, q)
         if seat is None or seat.key is not None:

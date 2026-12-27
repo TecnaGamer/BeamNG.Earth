@@ -1006,6 +1006,23 @@ class RegionIdsTest(unittest.TestCase):
             self.assertEqual(threedmr.region_ids(1.0, 2.0, d), [])
         self.assertEqual(faults, [1])
 
+    def test_empty_catalogue_signature_is_stable_and_refresh_has_an_expiry(self):
+        import revisit
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(threedmr, "_fetch_retry", return_value=b"[]"):
+            initial = threedmr.cache_signature(d, 1., 2.)
+            with revisit.scope() as first:
+                self.assertEqual(threedmr.region_ids(1., 2., d), [])
+            self.assertGreater(first.until, time.time())
+            self.assertEqual(threedmr.cache_signature(d, 1., 2.), initial)
+            path = threedmr._region_file(d, 1., 2.)[2]
+            old = time.time() - threedmr.REGION_TTL_S - 1.
+            os.utime(path, (old, old))
+            self.assertEqual(threedmr.cache_signature(d, 1., 2.), initial)
+            with revisit.scope() as refresh:
+                self.assertEqual(threedmr.region_ids(1., 2., d), [])
+            self.assertGreater(refresh.until, time.time())
+            self.assertEqual(threedmr.cache_signature(d, 1., 2.), initial)
+
     def test_cold_search_can_recover_on_the_next_request(self):
         import revisit
         with tempfile.TemporaryDirectory() as d, mock.patch.object(threedmr, "_region_backoff", {}),                 mock.patch.object(threedmr, "_fetch_retry", side_effect=[OSError("down"), b"[7]", b"[]"]):
@@ -1014,7 +1031,8 @@ class RegionIdsTest(unittest.TestCase):
             self.assertFalse(first.complete)
             with revisit.scope() as second:
                 self.assertEqual(threedmr.region_ids(1., 2., d), [7])
-            self.assertTrue(second.complete)
+            self.assertTrue(second.kept_until()[0])
+            self.assertGreater(second.until, time.time())
 
     def test_off_no_request(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"BNE_3DMR": "off"}), \
@@ -2396,6 +2414,18 @@ class BridgeDeckTest(unittest.TestCase):
         self.assertIn("line_white", {m["name"] for m in approach["materials"]})
         self.assertLess(approach["bounds"][3], -28., "the visual overlay stops before it coincides with the deck")
         self.assertFalse(np.any((top[:, 1] == 0.) & (top[:, 0] < -40. - threedmr.BRIDGE_APRON_M)))
+        # Production splits content collision and the anchor skin. The raised overlay must continue inside the deck.
+        core = threedmr.write_bridge_deck(None, 7654, surf, part="core")
+        ramp = threedmr.write_bridge_deck(None, 7654, surf, road_approaches=lanes, approach_ground=ground,
+                                         part="approach")
+        vertices = ramp["verts"][:len(ramp["verts"]) // 2]
+        raised_lane = vertices[vertices[:, 1] == 3.]
+        self.assertAlmostEqual(raised_lane[raised_lane[:, 0] == -40., 2].max(), 10.4)
+        self.assertGreater(raised_lane[raised_lane[:, 0] == -38., 2].max(), 10.)
+        self.assertAlmostEqual(raised_lane[raised_lane[:, 0] == -28., 2].max(), 10.)
+        self.assertFalse(np.any((vertices[:, 0] > -28.) & (vertices[:, 0] < 40.)))
+        self.assertAlmostEqual(float(core["verts"][:, 2].max()), 10.)
+        self.assertTrue(np.any(ramp["visual"][0][:, 0] > -40.))
 
     def test_lower_deck_blend_stays_above_asphalt(self):
         deck = np.full((7, 2), 10.)
