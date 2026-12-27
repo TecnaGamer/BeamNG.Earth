@@ -106,6 +106,30 @@ class LampTest(unittest.TestCase):
         self.assertGreaterEqual(len(hy), 8)
         self.assertTrue(np.allclose(np.diff(hy), furniture.HYDRANT_SPACING / 2, atol=1.0), "alternating sides")
 
+    def test_new_zealand_gets_plates_in_the_road_not_standing_hydrants(self):
+        r = road("h", "residential", True, x0=-300, x1=900)
+        rows = []
+        for side in (1, -1):
+            rows += furniture.place([r], self.walks(r, side), (0, 0, 600, 256), development=ConstantDevelopment(),
+                                    country="NZ")
+        self.assertNotIn(furniture.G_HYDRANT, [x[0] for x in rows])
+        plates = sorted((x for x in rows if x[0] == furniture.G_HYDRANT_NZ), key=lambda x: x[1])
+        self.assertGreaterEqual(len(plates), 4)
+        self.assertTrue(np.allclose(np.diff([x[1] for x in plates]), furniture.NZ_HYDRANT_SPACING / 2, atol=1.0))
+        for x in plates:
+            self.assertEqual(x[5], 1.0)                                  # (the shape's own size)
+            self.assertAlmostEqual(x[6], furniture.NZ_PLATE_H)
+            self.assertAlmostEqual(x[3], 0.0)                            # on the road, not on a kerb's height
+            self.assertAlmostEqual(x[4] % 90.0, 0.0, places=0)           # square to the road (this one runs along x)
+        # in the carriageway, a metre from the kerb: this street's sidewalks stand either side of the 8 m roadway at y = 50
+        half = r[1].width / 2.0
+        for x in plates:
+            self.assertAlmostEqual(abs(x[2] - 50.0), half - furniture.NZ_PLATE_IN_M, delta=0.05)
+        # elsewhere the hydrant stands as before
+        us = furniture.place([r], self.walks(r, 1), (0, 0, 600, 256), development=ConstantDevelopment(), country="US")
+        self.assertIn(furniture.G_HYDRANT, [x[0] for x in us])
+        self.assertNotIn(furniture.G_HYDRANT_NZ, [x[0] for x in us])
+
 
 class RacewayPropsTest(unittest.TestCase):
     def test_a_lit_racetrack_gets_no_street_poles(self):

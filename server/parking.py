@@ -97,7 +97,7 @@ def clear_of(spots, props, drives):
     (drives: buildings.doors' driveway chunks, "n" points from the house to the road's edge)."""
     if not spots:
         return spots
-    block = [(r[1], r[2], HYDRANT_CLEAR_M) for r in (props or ()) if r[0] == furniture.G_HYDRANT]
+    block = [(r[1], r[2], HYDRANT_CLEAR_M) for r in (props or ()) if r[0] in (furniture.G_HYDRANT, furniture.G_HYDRANT_NZ)]
     block += [(d["n"][-1][0], d["n"][-1][1], DRIVE_CLEAR_M) for d in (drives or ()) if d.get("n")]
     if not block:
         return spots

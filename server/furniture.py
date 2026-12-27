@@ -735,6 +735,7 @@ SIGN_KMH = (30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150)
 
 
 G_HYDRANT, G_BENCH, G_BIN = "hydrant", "bench", "bin"
+G_HYDRANT_NZ = "hydrant_nz"         # New Zealand's: a flat yellow plate in the road (tools/build_nz_hydrant.py)
 G_STREET_TREE = "deciduous"     # trees.lua's broadleaf group (the variant nearest each tree's height)
 STREET_TREE_CLASSES = {"residential", "tertiary", "secondary", "living_street"}
 STREET_TREE_SHARE = 0.5         # streets with a row of trees (hashed per street)
@@ -816,6 +817,11 @@ LAMP_H = {G_LAMP: 9.0, "polelamp": 1.1, "fr_lantern": 5.4, **{g: citylamps.HEIGH
          "streetlight_pedestrian": 3.48}    # the catalog's heights (trees.lua CATALOG): a row's height over it, its scale
 POLE_LAMP_Z = 7.0           # m above the pole's base
 HYDRANT_SPACING = 120.0
+# New Zealand's hydrants are underground, under a plate in the carriageway about a metre in from the kerb (the owner,
+# 2026-12-23), at about 100 m along a street: 200 m a side, the sides half a spacing apart
+NZ_HYDRANT_SPACING = 200.0
+NZ_PLATE_IN_M = 1.0             # m of the carriageway between the kerb and the plate's middle
+NZ_PLATE_H = 0.014              # m (the shape's own height, trees.lua's catalogue: scale 1)
 BENCH_SPACING = 140.0
 BIN_SPACING = 90.0
 BENCH_YAW = 90.0            # the bench model's front is its local +y (the yaw puts +x toward the road)
@@ -1347,13 +1353,13 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                 return False
             if group == G_STREET_TREE:
                 weight = .25 * context.limited + .75 * context.urban
-            elif group == G_HYDRANT:
+            elif group in (G_HYDRANT, G_HYDRANT_NZ):
                 weight = .5 * context.limited + .5 * context.urban
             else:  # residential streets get benches/bins only with local pedestrian commercial evidence
                 weight = .25 * context.limited * context.commercial + .75 * context.urban
             return _h01(fid, side, k, group, "development") < weight
 
-        def put(group, spacing, phase, curb_off, height, yaw_fn, clear=END_CLEAR_M, optional=False):
+        def put(group, spacing, phase, curb_off, height, yaw_fn, clear=END_CLEAR_M, optional=False, lift=None):
             for p, out, s_line in _stations(run, line, spacing, phase, clear, side):
                 q = p[:2] - out * (w / 2 - curb_off)
                 if _owns(box, q[0], q[1]) and not on_bed(q):
@@ -1364,7 +1370,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                     chosen, height_ = group, height
                     if group == G_LAMP and town and spec.cls in {"residential", "tertiary", "unclassified", "living_street"} and _h01(fid, "lantern") < .7 and kit_at(*q, p[2]):
                         chosen, height_ = "fr_lantern", 5.4
-                    rows.append([chosen, round(float(q[0]), 2), round(float(q[1]), 2), round(float(p[2] + curb_h), 2),
+                    rows.append([chosen, round(float(q[0]), 2), round(float(q[1]), 2),
+                                 round(float(p[2] + (curb_h if lift is None else lift)), 2),
                                  round(yaw_fn(out), 1), 1.0, height_, 0.0])
         rule = spacing_of.get(spec.cls)
         # (none along a mountain pass road: no line follows the Stelvio's hairpins, Mapillary 2026-10-31; nor the
@@ -1428,9 +1435,16 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                                  round(_h01(fid, side, k, "ty") * 360.0, 1), 1.0, round(h, 1),
                                  round(_h01(fid, side, k, "tr"), 3)])
         if development is not None or spec.urban:
-            # fire hydrants at the curb (US practice ~90-150 m apart), alternating sides
-            put(G_HYDRANT, HYDRANT_SPACING, _h01(fid, "hyd") * HYDRANT_SPACING + (HYDRANT_SPACING / 2 if side < 0 else 0),
-                0.45, 0.9, lambda out: _h01(fid, "hy") * 360.0, optional=True)
+            if str(country or "").upper() == "NZ":
+                # New Zealand: no standing hydrant; the plate over an underground one, in the road, turned to it
+                put(G_HYDRANT_NZ, NZ_HYDRANT_SPACING,
+                    _h01(fid, "hyd") * NZ_HYDRANT_SPACING + (NZ_HYDRANT_SPACING / 2 if side < 0 else 0),
+                    -NZ_PLATE_IN_M, NZ_PLATE_H, lambda out: _yaw(out[0], out[1]), optional=True, lift=0.0)
+            else:
+                # fire hydrants at the curb (US practice ~90-150 m apart), alternating sides
+                put(G_HYDRANT, HYDRANT_SPACING,
+                    _h01(fid, "hyd") * HYDRANT_SPACING + (HYDRANT_SPACING / 2 if side < 0 else 0),
+                    0.45, 0.9, lambda out: _h01(fid, "hy") * 360.0, optional=True)
         if (development is not None or spec.urban) and spec.cls in MAJOR:
             # benches at the back of the sidewalk facing the street, bins at the curb
             put(G_BENCH, BENCH_SPACING, _h01(fid, side, "bench") * BENCH_SPACING, w - 0.45, 0.9,
