@@ -30,7 +30,8 @@ OPENING_M = 4.0         # m kept clear around any other road's pavement (crossov
 MAPPED_REACH_M = 1.5    # m: a mapped barrier this near the median's barrier line (or within half the median) stands for it
 MODULE_M = 3.0          # m: the models' length (the stock jersey barrier, the cable module, Italy's rail)
 EDGE_ALLOW_M = 0.15     # m of a paired carriageway's drawn edge (outside its edge line) the barrier may stand on ...
-SHOULDER_KEEP_M = 0.5   # ... or of its shoulder on the median's side less this (shoulder_allow)
+SHOULDER_KEEP_M = 0.5   # ... or of its mean shoulder less this ...
+LINE_OVER_M = 0.10      # ... but on the median's side at most this past the middle of its edge line (shoulder_allow)
 WIDE_LANES = 3          # lanes a direction (or, unmapped, WIDE_M of carriageway): a rebuilt six-lane motorway
 WIDE_M = 14.0
 
@@ -131,14 +132,17 @@ def flags_of(spec, deck=False, country=None):
 
 
 def shoulder_allow(spec, left_hand=False):
-    """m of a paired carriageway's drawn edge the barrier may stand on: its shoulder on the median's side (left of the
-    travel where traffic drives on the right) less SHOULDER_KEEP_M. A motorway's lanes lie towards the median
-    (roads.edge_margin: half the mean shoulder there); by the mean alone the wall stood up to 1 m in the inner lanes
-    of carriageways drawn over each other, and the AI's cars in the wall. Never more than the mean's."""
+    """m of a paired carriageway's drawn edge the barrier may stand on: its mean shoulder less SHOULDER_KEEP_M, and never
+    past the edge line on the median's side (left of the travel where traffic drives on the right): a motorway's lanes
+    lie towards the median, half the mean shoulder from the edge there (roads.edge_margin). By the mean alone the wall
+    stood up to 1 m in the inner lanes, the painted and the AI's, of carriageways drawn over each other. Up to the line
+    it stays: opposing carriageways keep their barrier wherever it fits between their two edge lines. It may stand on
+    the line itself (LINE_OVER_M): at a joint of two lane counts the road is drawn narrower than spec.width, the width
+    the kernel goes by, and a rule short of the line left a hole in the wall there (test_placement)."""
     import roads as roadsmod
     side = (spec.dir or 1) * (-1 if left_hand else 1)
-    margin = min(roadsmod.edge_margin(spec), roadsmod.edge_margin(spec, side))
-    return max(EDGE_ALLOW_M, margin - SHOULDER_KEEP_M)
+    return max(EDGE_ALLOW_M, min(roadsmod.edge_margin(spec) - SHOULDER_KEEP_M,
+                                 roadsmod.edge_margin(spec, side) + LINE_OVER_M))
 
 
 def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), decks=(), bands=None):
