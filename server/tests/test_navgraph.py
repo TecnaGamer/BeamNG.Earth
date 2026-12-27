@@ -777,6 +777,19 @@ class SignalsTest(unittest.TestCase):
                 self.assertEqual([s for s in g["signals"] if s["j"] == "cJ"], [],
                                  "a real road junction keeps the short-approach skip")
 
+    def test_a_service_crossing_behind_the_stop_has_no_stop_line_of_its_own(self):
+        """Two service roads meeting the approach 9 m before the junction: one stop line, the junction's (whatever the
+        all-way coin says at the service roads' connector)."""
+        import furniture
+        extra = [dict(fid="id003", cls="service", pts=[(30.0, -9.0), (0.0, -9.0)],
+                      cons=[("SE", "start"), ("CROSS", "end")]),
+                 dict(fid="id004", cls="service", pts=[(-30.0, -9.0), (0.0, -9.0)],
+                      cons=[("SW", "start"), ("CROSS", "end")])]
+        for coin in (0.0, 1.0):
+            with self.subTest(coin=coin), mock.patch.object(furniture, "_h01", lambda *a, c=coin: c):
+                g = self._long_road("CROSS", 9.0, extra=extra)
+                self.assertEqual([(s["j"], len(s["app"])) for s in g["signals"]], [("cJ", 1)])
+
     def test_short_link_between_two_real_junctions_still_skips(self):
         roads = [
             dict(fid="id000", cls="primary", pts=[(-60.0, 0.0), (0.0, 0.0)],
@@ -821,10 +834,11 @@ class SignalsTest(unittest.TestCase):
         q = np.asarray(app[1:3], float)
         jxy = np.asarray(g["nodes"]["cJ"][:2], float)
         self.assertNotEqual(app[0], "cCROSS")
-        self.assertAlmostEqual(q[0], jxy[0], delta=0.05)
+        self.assertGreater(q[0], jxy[0] + 0.3, "still on the side coming in, not on the centreline")
+        self.assertLess(q[0], jxy[0] + 1.3, "and nearer to it than to the other road")
         self.assertGreater(float(np.hypot(*(q - jxy))), 5.0)
         d, edge = _closest_edge(g, q, np.asarray(app[4:6], float))
-        self.assertLess(d, 0.05)
+        self.assertAlmostEqual(d, q[0] - jxy[0], delta=0.05)
         self.assertEqual(edge, {app[0], "cCROSS"})
 
     def _anaheim_790(self):

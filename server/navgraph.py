@@ -1279,6 +1279,8 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
     xy = np.asarray([v[:2] for v in nodes.values()], np.float64).reshape(-1, 2)
     bounds = (*xy.min(0), *xy.max(0)) if len(xy) else (0.0, 0.0, 0.0, 0.0)
     clearance = furniture.RoadClearance(lines, decks, bounds=bounds)
+    if str(country or "").upper() != "US":      # (the stops looked past a crosswalk's connector are the US's: below)
+        road_marks, road_edges = {}, ()
     road_marks = road_marks or {}
     road_service = set(road_service or ())
     mark_xy = {}
@@ -1308,15 +1310,23 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             ow = np.array(ew, np.int8)
             ex, ey = bx - ax, by - ay
             el = dnp.hypot(ex, ey)
-            edge_arrays = (ef, ea, eb, ax, ay, bx, by, ra, rb, ow, ex, ey, el, el > 0.1)
+            reach = max(8.0, float(ra.max()), float(rb.max()))      # (no edge farther from a point is its: below)
+            edge_box = (np.minimum(ax, bx) - reach, np.maximum(ax, bx) + reach,
+                        np.minimum(ay, by) - reach, np.maximum(ay, by) + reach)
+            edge_arrays = (ax, ay, bx, by, ra, rb, ow, ex, ey, el, el > 0.1)
 
     def real_road_junction(nm, fid):
+        # (a service road's connector inside the approach has no stop line of its own: only roads that end there are its
+        # arms, and a service road is neither MAJOR nor MINOR)
         return any(f2 != fid and f2 not in road_service for f2 in edge_at.get(nm, ()))
 
     def nearest_edge(qx, qy, incx, incy):
         if edge_arrays is None:
             return None
-        ef, ea, eb, ax, ay, bx, by, ra, rb, ow, ex, ey, el, good = edge_arrays
+        near = np.flatnonzero((edge_box[0] <= qx) & (edge_box[1] >= qx) & (edge_box[2] <= qy) & (edge_box[3] >= qy))
+        if not len(near):
+            return None
+        ax, ay, bx, by, ra, rb, ow, ex, ey, el, good = (v[near] for v in edge_arrays)
         den = np.where(good, el, 1.0)
         dot = ex / den * incx + ey / den * incy
         s = np.where(dot > 0.5, 1, np.where((ow == 0) & (dot < -0.5), -1, 0))
@@ -1335,8 +1345,9 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
         ok = ok & (d < np.maximum(8.0, rs + t * (rt - rs)))
         if not ok.any():
             return None
-        i = int(np.argmin(np.where(ok, d, np.inf)))
-        return float(d[i]), ef[i], ea[i], eb[i]
+        k = int(np.argmin(np.where(ok, d, np.inf)))
+        i = int(near[k])
+        return float(d[k]), ef[i], ea[i], eb[i]
 
     german = {}
     if de_ctx is not None:
@@ -1429,16 +1440,20 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
                         t = ((q[0] - ax_) * sx + (q[1] - ay_) * sy) / l2
                         tc = min(1.0, max(0.0, t))
                         px, py = ax_ + tc * sx, ay_ + tc * sy
-                        chain.append((math.hypot(q[0] - px, q[1] - py), len(chain), na, nb2, px, py))
+                        chain.append((math.hypot(q[0] - px, q[1] - py), len(chain), na, nb2, px, py, sx, sy))
                     k0 = k1
                 if chain:
-                    _, _, near_nm, far_nm, px, py = min(chain, key=lambda c: (c[0], c[1]))
+                    _, _, near_nm, far_nm, px, py, sx, sy = min(chain, key=lambda c: (c[0], c[1]))
                     app_node = far_nm
-                    win = nearest_edge(float(q[0]), float(q[1]), float(inc[0]), float(inc[1]))
-                    if win is not None:
-                        _, wfid, wa, wb = win
-                        if wfid != fid or {wa, wb} != {near_nm, far_nm}:
-                            q = np.array([px, py])
+
+                    def own(at):
+                        """Is the approach's edge the one the game takes the stop for at this point?"""
+                        win = nearest_edge(float(at[0]), float(at[1]), float(inc[0]), float(inc[1]))
+                        return win is None or (win[1] == fid and {win[2], win[3]} == {near_nm, far_nm})
+                    if not own(q):          # (another road lies nearer: in on the approach, on its incoming side still)
+                        side = np.array([-sy, sx]) / math.sqrt(sx * sx + sy * sy) * (-1 if left_hand else 1)
+                        q = next((at for at in (np.array([px, py]) + side * (spec.width / 4 * share)
+                                                for share in (1.0, 0.75, 0.5, 0.25)) if own(at)), np.array([px, py]))
             phase = 0 if abs(float(dnp.matmul(u, axis))) > 0.7 else 1
             def support(x, y):
                 return float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15 if ground is not None else jz + 0.15
