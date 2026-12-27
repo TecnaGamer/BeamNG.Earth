@@ -37,6 +37,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Belgium and western Germany: new areas away from the Dutch border should no longer wait up to 10 seconds for Dutch roof data that does not cover them (thanks IThinkImGood, #2183). Not yet checked in a game by us.
 - Netherlands: places you have not visited before should get measured roofs again; the source (3DBAG) moved to a new address in December 2026 and they fell back to predicted roofs (thanks IThinkImGood, #2182). Not yet checked in a game by us.
 - Germany, Estonia and Vienna: fewer houses should be drawn too low. Where the map only has a machine-learned guess of a building's height, the surveyed height is now used instead (thanks Henner4746, #2193). Buildings there are built once more on your next visit. Not yet checked in a game by us.
+- Station footbridges on sloping ground: reduced the chance of piers and stairs that float or are drawn wrong, also where ground heights are missing (thanks CodeWMLandfill, #2196). Checked with new tests only.
 
 ## 1.11.6 beta (2026-12-21)
 
