@@ -4,10 +4,10 @@
 Each source's tiles are fetched one at a time, reduced to one small row per building and thrown away, so the ~600 GB of
 CityGML never lie on disk at once (rows: ~20 bytes; shards: ~7 bytes a building).
 
-  python tools/build_lod2_roofs.py fetch HE [workers]    resumable: <root>/out/HE.i2.done, HE.i2.csv.gz (IMPORTER)
+  python tools/build_lod2_roofs.py fetch HE [workers]    resumable: <root>/out/HE.i3.done, HE.i3.csv.gz (IMPORTER)
   python tools/build_lod2_roofs.py shards DIR HE BY ...  <DIR>/<x>/<y>.npz and manifest.json; DIR is the
-                                                         revision's folder, published as it: .../lod2/r2; only from
-                                                         complete imports of this IMPORTER (<root>/out/HE.i2.complete)
+                                                         revision's folder, published as it: .../lod2/r3 (REV); only
+                                                         from complete imports of this IMPORTER (<root>/out/HE.i3.complete)
   python tools/build_lod2_roofs.py validate URL ...      lod2_classify blind on German tiles vs their roofType
 
 Sources: the German states (two-letter codes: AdV CityGML with its roofType); CH (swissBUILDINGS3D 3.0, Switzerland and
@@ -15,8 +15,9 @@ Liechtenstein: swisstopo's File Geodatabase per map sheet); EE (Estonia's LoD2 C
 (Vienna's generalised roof model, CityGML per 1:1000 sheet, roofType by name). Where a model has no roofType,
 tools/lod2_classify.py reads the shape from the roof faces into the same AdV code. Each country's shards go to a
 folder of their own: lod2/ Germany, lod2-ch/, lod2-ee/, lod2-wien/, and in it to the revision the server reads,
-lod2/r3/ (server/lod2roofs.SOURCES, namespace()). Shards of another content are published under a new revision (its
-number raised in SOURCES), never over a published one: the servers' caches and building tiles are keyed by it.
+lod2/r3/ (REV; server/lod2roofs.SOURCES, namespace()). Shards of another content are published under a new revision (REV
+raised, and lod2roofs.BUILD_REV with it), never over a published one: the servers' caches and building tiles are keyed by
+it. Finished shards are checked with tools/check_lod2_shards.py before they are published.
 
 The root is BNE_LOD2_ROOT. Niedersachsen's tile list is its index GeoJSON, saved as <root>/ni.geojson.
 Needs lxml (reading the models) and pyproj (the shards' coordinates); CH also pyogrio (for the GDAL its wheel bundles).
@@ -133,18 +134,22 @@ def centroid(rs):
 
 
 def ridge(rs):
-    """Azimuth 0..180 of the longest level edge at the top of the roof, or None (a flat roof has no ridge)."""
+    """Azimuth 0..180 (to a tenth) of the longest level edge at the top of the roof, or None (a flat roof has no ridge).
+    Among edges equally long to the centimetre (a square top's sides) the lowest azimuth: which face the file has first,
+    or which way round it runs, does not matter (our review of PR #1578, 2026-12-13)."""
     top = max((p[2] for r in rs for p in r), default=None)
     if top is None:
         return None
-    best, az = 1.0, None
+    best = (100, 0.0)                                       # (cm: a ridge is longer than 1 m; -azimuth)
     for r in rs:
-        for a, b in zip(r, r[1:]):
+        r = list(r)
+        for a, b in zip(r, r[1:] + r[:1]):
             if top - a[2] < 0.15 and top - b[2] < 0.15:
-                d = math.hypot(b[0] - a[0], b[1] - a[1])
-                if d > best:
-                    best, az = d, math.degrees(math.atan2(b[0] - a[0], b[1] - a[1])) % 180
-    return az
+                dx, dy = round((b[0] - a[0]) * 1000), round((b[1] - a[1]) * 1000)       # (whole mm: the same both ways)
+                if (dy, dx) < (0, 0):
+                    dx, dy = -dx, -dy
+                best = max(best, (round(math.hypot(dx, dy) / 10), -(round(math.degrees(math.atan2(dx, dy)), 1) % 180.0)))
+    return -best[1] if best[0] > 100 else None
 
 
 NORTH_FIRST = {3301}        # CRSs whose files give the northing first (Estonia's L-EST97)
@@ -173,9 +178,10 @@ SHAPELESS = {"5000", "9999"}
 # Raised whenever what a tile's rows hold changes: row(), swiss_rows() or tools/lod2_classify.py (classify_rise,
 # split_untyped and classify feed both). It is one for every source: a raise fetches each country again, also one whose
 # rows would not change (the review of PR #1578's fixes, 2026-12-02). 1: the files without a revision in their name.
+# 3: the order of a model's faces and the direction of their outlines change no row (lod2_classify.canonical, ridge()).
 # 2: a "mixed" (5000) or "other" (9999) roof takes the shape its faces show (SHAPELESS); the ridge's grid bearing is
 # kept to a tenth of a degree (rounded once, in the shards: true_ridge).
-IMPORTER = 2
+IMPORTER = 3
 
 
 def row(el, epsg, part):
@@ -204,10 +210,11 @@ def row(el, epsg, part):
         elif n == "intAttribute" and e.get("name") == "tyyp" and "".join(e.itertext()).strip() in SKIP_KINDS:
             return None
     if not ground and not roofs and untyped:
-        # (a model without thematic surfaces, Estonia's: its faces sorted by the way they face)
+        # (a model without thematic surfaces, Estonia's: its faces told apart by the way they face)
         ground, walls, roofs = lod2_classify.split_untyped(rings(el))
     if not ground and not roofs:
         return None
+    ground, roofs, walls = (lod2_classify.canonical(rs) for rs in (ground, roofs, walls))
     if epsg in NORTH_FIRST:
         ground, roofs, walls = ([[(p[1], p[0], p[2]) for p in r] for r in rs] for rs in (ground, roofs, walls))
     rise = None
@@ -505,6 +512,7 @@ def swiss_rows(gdb):
             if rs:
                 roofs.setdefault(at.get("GEBAEUDEEINHEIT") or at.get("UUID"), []).append(rs)
     for unit, fl in floors.items():
+        fl.sort(key=lambda f: lod2_classify.canonical([f["ring"]]))     # (a roof over two outlines: not the file's first)
         for rs in roofs.get(unit, ()):
             pts = np.concatenate(rs)
             x, y = float(pts[:, 0].mean()), float(pts[:, 1].mean())
@@ -715,15 +723,31 @@ def spool(tmp, epsg, v):
             f.write(r[sl].tobytes())
 
 
-# DIR of `shards` is the revision's folder (".../lod2/r2"), published as it, and the manifest names the revision: a
-# folder of one revision's content cannot be published as another's unnoticed (the review of PR #1577, 2026-12-02).
-REV_DIR = re.compile(r"r(\d+)")
+# The revision `shards` makes (server/lod2roofs.BUILD_REV) and each source's folder (its SOURCES; every other code is a
+# German state's). DIR is the revision's folder (".../lod2/r3"), published as it, and the manifest names the revision: a
+# folder of one revision's content, or of another country's, cannot be published unnoticed (the reviews of PRs #1577 and
+# #1578, 2026-12-02 and 2026-12-13).
+REV = 3
+FOLDERS = {"CH": "lod2-ch", "EE": "lod2-ee", "WIEN": "lod2-wien"}
+
+
+def one_each(r):
+    """The records of a tile, one per half metre or so (a building on the border of two source tiles, or of two states,
+    is in both), ordered by position. The record kept is the tallest, then the one with the higher roof, the lower code,
+    ridge and position: not the one imported first, as the tiles are imported in the order their downloads finish. So the
+    same rows make the same shard, byte for byte."""
+    r = r[np.lexsort((r["lon"], r["lat"], r["ridge"], r["code"], -r["roof"].astype(np.int64),
+                      -r["height"].astype(np.int64)))]
+    key = (r["lat"].astype(np.int64) // 5) * (1 << 32) + (r["lon"].astype(np.int64) // 5)
+    return r[np.unique(key, return_index=True)[1]]
 
 
 def build(dest, states):
-    m = REV_DIR.fullmatch(os.path.basename(os.path.normpath(dest)))
-    if not m:
-        raise SystemExit(f"shards: {dest} is not a revision's folder (.../<folder>/r<rev>, server/lod2roofs.SOURCES)")
+    folders = {FOLDERS.get(s, "lod2") for s in states}
+    parent, name = os.path.split(os.path.normpath(os.path.abspath(dest)))
+    if name != f"r{REV}" or folders != {os.path.basename(parent)}:
+        raise SystemExit(f"shards: {' '.join(states)} of this revision go to .../{' or '.join(sorted(folders))}/r{REV}, "
+                         f"not to {dest} (server/lod2roofs.SOURCES)")
     missing = [s for s in states if not complete(s)]
     if missing:         # (a partial import, or one of another revision, would publish other roofs than the code's)
         raise SystemExit(f"no complete import of revision {IMPORTER} for {' '.join(missing)}: "
@@ -741,8 +765,7 @@ def build(dest, states):
             print(s, per[s], round(time.time() - t0), "s", flush=True)
         for name in sorted(os.listdir(tmp)):
             r = np.fromfile(os.path.join(tmp, name), RECORD)
-            key = (r["lat"].astype(np.int64) // 5) * (1 << 32) + (r["lon"].astype(np.int64) // 5)   # (a tile border: the same building twice)
-            r = r[np.unique(key, return_index=True)[1]]
+            r = one_each(r)
             x, y = name[:-4].split("_")
             d = os.path.join(dest, x)
             os.makedirs(d, exist_ok=True)
@@ -752,7 +775,7 @@ def build(dest, states):
             files += 1
             records += len(r)
     with open(os.path.join(dest, "manifest.json"), "w", encoding="utf-8") as fh:
-        json.dump({"built": time.strftime("%Y-%m-%d"), "rev": int(m.group(1)), "importer": IMPORTER, "states": per,
+        json.dump({"built": time.strftime("%Y-%m-%d"), "rev": REV, "importer": IMPORTER, "states": per,
                    "records": records, "shards": files}, fh, indent=1)
     print("records", records, "shards", files, "MB", round(total / 1e6, 1), "bytes/record", round(total / records, 1))
 
@@ -769,6 +792,8 @@ def fetch(state, workers=2):
     done_p = out_path(state, "done")
     done = set(open(done_p, encoding="utf-8").read().split("\n")) if os.path.exists(done_p) else set()
     every = jobs(state)
+    if not every:           # (the source's page or index changed: an import of nothing is not a complete one)
+        raise SystemExit(f"{state}: its tile list is empty; nothing fetched")
     todo = [j for j in every if j[0] not in done]
     print(state, "todo", len(todo), "done", len(done), flush=True)
     t0, got, rows_n, errs = time.time(), 0, 0, 0

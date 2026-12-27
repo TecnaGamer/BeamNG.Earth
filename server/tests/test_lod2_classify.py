@@ -233,11 +233,129 @@ class BuilderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             with self.assertRaises(SystemExit):
                 self.built(root, rows, os.path.join(root, "shards"))
-            dest = os.path.join(root, "lod2", "r7")
+            for other in (("lod2", "r7"), ("lod2-ch", "r3"), ("lod2", "r3", "x")):    # (another revision's, country's)
+                with self.assertRaises(SystemExit):
+                    self.built(root, rows, os.path.join(root, *other))
+                self.assertFalse(os.path.exists(os.path.join(root, *other)))
+            dest = os.path.join(root, "lod2", "r3")
             self.built(root, rows, dest)
             with open(os.path.join(dest, "manifest.json"), encoding="utf-8") as fh:
                 m = json.load(fh)
-            self.assertEqual((m["rev"], m["importer"]), (7, self.B.IMPORTER))
+            self.assertEqual((m["rev"], m["importer"]), (3, self.B.IMPORTER))
+
+    def test_the_builder_and_the_server_name_the_same_folders(self):
+        sys.path.insert(0, str(ROOT / "server"))
+        import lod2roofs as lr
+        self.assertEqual(self.B.REV, lr.BUILD_REV)
+        self.assertEqual({c.folder for c in lr.SOURCES}, set(self.B.FOLDERS.values()) | {"lod2"})
+        self.assertEqual(self.B.NO_RIDGE, lr.NO_RIDGE)
+
+    def test_the_order_of_the_rows_changes_no_byte(self):
+        """fetch writes the tiles' rows as their downloads finish, and a building on a border of two tiles comes twice
+        (here with another height and roof): the shards are the same whatever came first (our review of PR #1578,
+        2026-12-13)."""
+        import os, random, tempfile
+        rows = [(500000.0 + 40 * i, 5300000.0, "3100", 9.0, 10.0 * i) for i in range(9)]
+        rows += [(500000.0, 5300000.0, "3200", 9.0, 90.0), (500040.0, 5300000.0, "1000", 12.0, ""),
+                 (500080.0, 5300000.0, "3100", 9.0, 5.0)]
+        got = set()
+        for seed in range(6):
+            random.Random(seed).shuffle(rows)
+            with tempfile.TemporaryDirectory() as root:
+                (p,) = self.built(root, rows, os.path.join(root, "lod2", "r3"))
+                with open(p, "rb") as fh:
+                    got.add(fh.read())
+        self.assertEqual(len(got), 1)
+        import io
+        with np.load(io.BytesIO(got.pop())) as z:
+            self.assertEqual(len(z["lat"]), 9)
+            first = np.argsort(z["lon"])[:3]
+            self.assertEqual(z["height"][first].tolist(), [90, 120, 90])        # (the taller one kept)
+            self.assertEqual(z["code"][first].tolist(), [3100, 1000, 3100])     # (then the lower code)
+            self.assertEqual(int(z["ridge"][first[2]]), 5)                      # (then the lower ridge)
+
+    def test_an_empty_tile_list_is_no_complete_import(self):
+        """A source's page that changed gives no tiles: that was marked complete, and an empty state published."""
+        import os, tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(self.B, "ROOT", root), \
+                mock.patch.object(self.B, "TMP", root), mock.patch.object(self.B, "jobs", lambda state: []):
+            with self.assertRaises(SystemExit):
+                self.B.fetch("XX")
+            self.assertFalse(self.B.complete("XX"))
+            self.assertFalse(os.path.exists(self.B.out_path("XX", "csv.gz")))
+
+    def orders(self, rings, n=12):
+        """The same faces as another file could have them: shuffled, each begun at another corner."""
+        import random
+        for seed in range(n):
+            rnd = random.Random(seed)
+            out = [r[k:] + r[:k] for r in rings for k in [rnd.randrange(len(r))]]
+            rnd.shuffle(out)
+            yield out
+
+    def test_a_ridge_does_not_depend_on_the_faces_order(self):
+        """A square top's four level edges are equally long: the first face's named the ridge."""
+        c = [(0, 0, 0), (12, 0, 0), (12, 12, 0), (0, 12, 0)]
+        t = [(4, 4, 3), (8, 4, 3), (8, 8, 3), (4, 8, 3)]
+        sides = [[c[i], c[(i + 1) % 4], t[(i + 1) % 4], t[i]] for i in range(4)]
+        turned = [[(x * 0.8 - y * 0.6, x * 0.6 + y * 0.8, z) for x, y, z in r] for r in sides]
+        for faces, want in ((sides, {0.0}), (turned, {53.1})):
+            self.assertEqual({self.B.ridge(o) for o in self.orders(faces)}, want)
+            self.assertEqual({self.B.ridge([o[::-1] for o in f]) for f in self.orders(faces)}, want)
+        self.assertEqual({self.B.ridge(o) for o in self.orders([[p for p in r] for r in gabled()])}, {90.0})
+
+    def test_a_shape_does_not_depend_on_the_faces_order(self):
+        """Every number the shape is decided from is the same, to the last bit, in any order of the faces."""
+        e, n = 400000.13, 5297000.77            # (survey coordinates: sums of them round differently by their order)
+
+        def turned(rings, deg):
+            a = math.radians(deg)
+            return [[(e + x * math.cos(a) - y * math.sin(a), n + x * math.sin(a) + y * math.cos(a), z + 311.37)
+                     for x, y, z in r] for r in rings]
+        for rings in (gabled(), hipped(), gabled() + [[(0, 0, 3), (3, 0, 3), (3, 3, 3)]]):
+            for deg in (0, 17, 45):
+                got = {repr(sorted(C.features(o).items())) for o in self.orders(turned(rings, deg))}
+                self.assertEqual(len(got), 1)
+
+    @unittest.skipUnless(HAS_LXML, "reading a model needs lxml")
+    def test_a_row_does_not_depend_on_the_faces_order(self):
+        from lxml import etree
+        gable = [[(x * 0.8 - y * 0.6, x * 0.6 + y * 0.8, z + 6) for x, y, z in r] for r in gabled(10.0, 8.0, 3.3)]
+        # (a ground of three pieces whose centre lies on half a centimetre: the sum's last bit rounds it up or down)
+        ground = [[(x, 0.0, 0), (x + w, 0.0, 0), (x + w, 8.01, 0), (x, 8.01, 0)] for x, w in ((0.0, 3.3), (3.3, 2.1),
+                                                                                            (5.4, 4.61))]
+        rows = {repr(self.B.row(etree.fromstring(self.german("5000", o, g)), 25832, False))
+                for o, g in zip(self.orders(gable), self.orders(ground))}
+        self.assertEqual(len(rows), 1)
+
+    def test_a_swiss_roof_over_two_outlines_does_not_go_to_the_files_first(self):
+        import types
+        from unittest import mock
+        floor = [[(0.0, 0.0, 0.0), (20.0, 0.0, 0.0), (20.0, 10.0, 0.0), (0.0, 10.0, 0.0), (0.0, 0.0, 0.0)],
+                 [(4.0, 0.0, 0.0), (24.0, 0.0, 0.0), (24.0, 10.0, 0.0), (4.0, 10.0, 0.0), (4.0, 0.0, 0.0)]]
+        roof = [[(x + 6.0, y + 1.0, z + 6.0) for x, y, z in r + [r[0]]] for r in gabled()]
+        got = set()
+        for fl in (floor, floor[::-1]):
+            class Dataset:
+                def __init__(self, path):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def features(self, layer, fields):
+                    if layer == "Floor":
+                        return [({"GEBAEUDEEINHEIT": "u", "GELAENDEPUNKT": 0.0, "GESAMTHOEHE": 9.0}, [r]) for r in fl]
+                    return [({"GEBAEUDEEINHEIT": "u"}, roof)]
+            ogr = types.SimpleNamespace(Dataset=Dataset, rings=lambda wkb: wkb)
+            with mock.patch.dict(sys.modules, {"lod2_ogr": ogr}):
+                got.add(repr(sorted((r["x"], r["roof"], r["ridge"]) for r in self.B.swiss_rows("x.gdb"))))
+        self.assertEqual(len(got), 1)
+        self.assertIn("3100", got.pop())
 
     def test_shards_only_from_a_complete_import_of_this_revision(self):
         """fetch classifies while it turns a tile into rows and skips the tiles in its .done log: a resumed or repeated
@@ -253,14 +371,14 @@ class BuilderTest(unittest.TestCase):
             old, self.B.ROOT = self.B.ROOT, root
             try:
                 with self.assertRaises(SystemExit):
-                    self.B.build(os.path.join(root, "lod2", "r2"), ["XX"])
+                    self.B.build(os.path.join(root, "lod2", "r3"), ["XX"])
             finally:
                 self.B.ROOT = old
             with self.assertRaises(SystemExit):
-                self.built(root, [(500000.0, 5300000.0, "3100", 9.0, 0)], os.path.join(root, "lod2", "r2"), mark=False)
-            self.assertFalse(os.path.exists(os.path.join(root, "lod2", "r2")))
+                self.built(root, [(500000.0, 5300000.0, "3100", 9.0, 0)], os.path.join(root, "lod2", "r3"), mark=False)
+            self.assertFalse(os.path.exists(os.path.join(root, "lod2", "r3")))
             self.assertEqual(len(self.built(root, [(500000.0, 5300000.0, "3100", 9.0, 0)],
-                                            os.path.join(root, "lod2", "r2"))), 1)
+                                            os.path.join(root, "lod2", "r3"))), 1)
 
     def test_fetch_resumes_only_its_own_revision_and_marks_it_complete(self):
         """A .done log of another revision is not this one's: every tile is fetched again into this revision's rows;
@@ -315,7 +433,7 @@ class BuilderTest(unittest.TestCase):
                 (500200.0, 5300000.0, "3100", 8.0, 179.6), (500300.0, 5300000.0, "1000", 6.0, 45.0),
                 (500400.0, 5300000.0, "5000", 6.0, 30.0)]
         with tempfile.TemporaryDirectory() as root:
-            shards = self.built(root, rows, os.path.join(root, "lod2", "r2"))
+            shards = self.built(root, rows, os.path.join(root, "lod2", "r3"))
             self.assertEqual(len(shards), 1)
             with np.load(shards[0]) as z:
                 order = np.argsort(z["lon"])
@@ -335,7 +453,7 @@ class BuilderTest(unittest.TestCase):
         e, n = np.array([-hx, hx, hx, -hx]), np.array([-hy, -hy, hy, hy])
         with tempfile.TemporaryDirectory() as root:
             site = os.path.join(root, "site")
-            self.built(root, rows, os.path.join(site, *lr.namespace(lr.SOURCES[0]).split("/")))
+            self.built(root, rows, os.path.join(site, "lod2", "r3"))
             rec = lr.Source(None, None, local=site).tile(geodesy.EnuFrame(lat, lon), -200, -200, 200, 200)
             at = rec.fill({"class": "house", "roof_shape": None, "height": None, "seed_id": "a"}, e, n)
         return at, bld.plan(np.stack([e, n], 1), at)
@@ -384,7 +502,7 @@ class BuilderTest(unittest.TestCase):
                            if lon0 is not None else 0.0)
             self.assertEqual(got.tolist(), [round(want), self.B.NO_RIDGE], epsg)
 
-    def german(self, code, roof_faces):
+    def german(self, code, roof_faces, ground=([(0, 0, 0), (0, 8, 0), (10, 8, 0), (10, 0, 0)],)):
         """An AdV building (a LoD2 tile of a German state): typed surfaces, easting first, its own roofType."""
         e0, n0 = 400000.0, 5297000.0
 
@@ -398,7 +516,7 @@ class BuilderTest(unittest.TestCase):
         return (f'<bldg:Building xmlns:bldg="http://www.opengis.net/citygml/building/2.0" '
                 f'xmlns:gml="http://www.opengis.net/gml"><bldg:roofType>{code}</bldg:roofType>'
                 f'<bldg:measuredHeight uom="m">9.0</bldg:measuredHeight>'
-                + surface("GroundSurface", [[(0, 0, 0), (0, 8, 0), (10, 8, 0), (10, 0, 0)]])
+                + surface("GroundSurface", ground)
                 + surface("RoofSurface", roof_faces) + "</bldg:Building>")
 
     @unittest.skipUnless(HAS_LXML, "reading a model needs lxml")
