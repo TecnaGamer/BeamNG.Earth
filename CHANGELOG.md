@@ -160,6 +160,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - A street that crosses a tunnel just behind its entrance should no longer leave a wall across the tunnel's lanes (Tromsø's Hansjordnes entrance). Confirmed in a test drive at Hansjordnes.
 - A small street mapped right over a tunnel's open ramp should no longer leave a ridge across the ramp's lanes before the entrance, such as at the Holland Tunnel. Measured offline; not seen in a game yet.
 - The entrance of a tunnel under shallow ground should no longer stand up to 3 m out of the ground: it should be a lower arch there. Measured offline; not seen in a game yet.
+- The end wall of a tunnel entrance should no longer stand across a small road that runs over or along the tunnel right there: the wall should now be down to the road's surface for the width of the lane, and the wall beside the entrance should end before it (a service lane at the north end of Baltimore's Harbor Tunnel, where the wall stood up to 0.8 m high in a test build of this version). Checked on generated tiles, not yet seen in a game.
+- The ground near tunnels, and roads that run into them, should now be worked out the same in neighbouring map tiles. The height at a place could depend on which other places were worked out together with it, by up to about 2.4 m at two of our 30 test places. Measured offline; not seen in a game yet.
 
 #### Lanes, streets and what stands beside them
 
@@ -185,6 +187,16 @@ What changed in each release of BeamNG.Earth, newest first.
 - With **Revamped roads** switched on (Experimental settings), divided roads should keep the number of lanes the map gives them more often: a carriageway should no longer be squeezed to one lane just before a junction or where the map cuts it into pieces, and wide freeways through towns should no longer be cut to 12 m (GitHub #1206, #507). Where two carriageways run close together, the wider one now gets more of the room. Motorways that the map gives a number but no name should no longer lie over their opposite side, which hid the inner edge lines (GitHub #1252: the E6 at Vestby). Some short pieces of divided streets that were built one-way without the map saying so should be two-way again. Roads with Revamped roads off are unchanged. Long motorways should also keep one width where they run from one map square into the next (the M62 at Milnrow, the A3 at Portici). Checked on map data of 96 places, not seen in a game yet.
 - In the United States, side roads without a surface in the map data should no longer turn to dirt because a few gravel roads nearby are mapped as gravel: they now stay paved unless enough of the area's roads have a mapped surface (GitHub #1321, Georgia and Alabama). Roads mapped as gravel or dirt stay that way, and so should the untagged ones in places such as Iowa's gravel road grid. Some truly unpaved roads without a mapped surface may now be paved. Checked on map data, not seen in a game yet.
 - Parked cars should no longer stand in the service roads through a car park (GitHub #576). Nor should cars parked along the curb stand near the middle of a street where it gets narrower. Checked on generated tiles, not yet seen in a game.
+
+### Known issues
+(Found in test builds put together before the last corrections, without driving in a game; the last corrections may have changed some of them.)
+
+- Revamped roads (experimental): the bridge of a two-lane ramp near the Fort Pitt Tunnel in Pittsburgh can end about 4.7 m above the ground.
+- Revamped roads (experimental): the street over the north end of Baltimore's Harbor Tunnel can still have a deep hole in its left lanes, a hump of about 1 m can remain in one of the tubes there, and a piece of wall up to 0.9 m high can stand across a lane of the motorway leading to it (Interstate 895).
+- Revamped roads (experimental): a step of about 1.5 m can remain across a bridge at a motorway interchange in Vienna, and in Pittsburgh a road near the Fort Pitt Bridge can still run into a bank of earth, and a bridge hang about 2 m over the lane below it.
+- With standard roads, a ramp in Cincinnati that was already broken can end about 4.5 m above the road under it, with a pit in the lane just before. At the Harbor Tunnel's north end there can be small gaps in the ground between the two tubes. Some service lanes near tunnels and interchanges can still have steps of about 3 m.
+- A street that runs along a road in an open cut can still sag toward it away from the tunnel's entrance, and a small gap of about 1 m² can remain at a tunnel's entrance where its roof begins at a slant.
+- Where a street runs beside or over a tunnel's entrance, the opening in the ground can still be cut a little differently in neighbouring map tiles.
 
 ## 1.11.6 beta (2026-12-21)
 
