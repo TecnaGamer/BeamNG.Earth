@@ -101,6 +101,76 @@ class RouteRepeatersTest(unittest.TestCase):
             self.assertEqual({w[2]['ref'] for w in ways},{'I 75','US 41','GA 2'})
             np.testing.assert_allclose(ways[0][1],[[-85.1,34.9],[-85.1,35.]])
 
+    def test_without_route_data_only_the_groups_with_a_federal_ref_are_read(self):
+        # Row groups: 0 an Interstate and a road across it, 1 state and local roads only, 2 neither here.
+        rows = [[(1,'motorway','I 75',[[-85.1,34.88],[-85.1,34.95]]), (2,'secondary',None,[[-85.11,34.9],[-85.1,34.9],[-85.09,34.9]]),
+                 (3,'secondary',None,[[-85.05,34.9],[-85.04,34.9]]), (4,'primary','GA 2',[[-85.03,34.9],[-85.02,34.9]]),
+                 (5,'residential','I 75',[[-85.1,34.9],[-85.1,34.91]])],
+                [(6,'primary','GA 3',[[-85.08,34.9],[-85.08,34.95]]), (7,'secondary',None,[[-85.09,34.92],[-85.07,34.92]])],
+                [(8,'residential',None,[[-85.08,34.9],[-85.08,34.95]])]]
+        rows[0][0][3].insert(1,[-85.1,34.9])
+        columns = ('id','bbox','highway','ref','oneway','bridge','tunnel','access','junction','direction','network','modifier','geometry')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'highways.parquet'
+            con = duckdb.connect()
+            con.execute('CREATE TABLE highways(id BIGINT, bbox STRUCT(xmin FLOAT,ymin FLOAT,xmax FLOAT,ymax FLOAT), '
+                        + ', '.join(f'"{c}" VARCHAR' for c in columns[2:-1]) + ', geometry BLOB)')
+            for wid, highway, ref, line in sum(rows, []):
+                xs, ys = zip(*line)
+                con.execute('INSERT INTO highways (id,bbox,highway,ref,geometry) VALUES (?,?,?,?,?)',
+                            [wid, dict(xmin=min(xs),ymin=min(ys),xmax=max(xs),ymax=max(ys)), highway, ref,
+                             struct.pack(f'<BII{2*len(line)}d',1,2,len(line),*sum(line,[]))])
+            con.execute(f"COPY highways TO '{path.as_posix()}' (FORMAT PARQUET)")
+            con.close()
+            class Connection:
+                def __init__(self): self.con = duckdb.connect()
+                def execute(self, sql):
+                    return self.con.execute(sql.replace("'test://osm/highways.parquet'",repr(path.as_posix())))
+                def close(self): self.con.close()
+            groups, first = {}, 0
+            for g, part in enumerate(rows):
+                groups[g] = dict(first=first, n=len(part), cols={c: [(g,c)] for c in columns})
+                first += len(part)
+            read = []
+            tags = SimpleNamespace(_groups=lambda *a: groups, _candidates=lambda *a: [0,1,2], _reader=SimpleNamespace(
+                _connect=lambda *a: (Connection(),'test',[]), _fetch=lambda files, ranges, kind: read.extend(*ranges.values())))
+            box = (-85.2,34.8,-85.,35.1)
+            ways = repeat.read_routes(tags,None,box,memberships=False)
+            # The ranges read before state shields: the choosing columns, then the federal group's others.
+            chosen = [(g,c) for g in (0,1,2) for c in ('id','bbox','highway','ref')]
+            others = [(0,c) for c in ('oneway','bridge','tunnel','access','junction','direction','geometry')]
+            self.assertEqual(read, chosen+others)
+            self.assertEqual([w[0] for w in ways], [1,2,4])         # (3 meets no numbered way: not decoded)
+            read.clear()
+            whole = repeat.read_routes(tags,None,box)
+            self.assertEqual({w[0] for w in whole}, {1,2,3,4,6,7})
+            self.assertEqual({g for g, c in read if c == 'geometry'}, {0,1})
+            shields = repeat.candidates(ways)
+            self.assertIn(('US:I','75'), {k[:2] for o in shields for k in repeat.keys(o)})
+            self.assertEqual(shields, repeat.candidates([w for w in whole if w[0] < 6]), 'the ways left out change nothing')
+            for g in groups.values(): g['cols'].pop('ref')
+            read.clear()
+            self.assertEqual(repeat.read_routes(tags,None,box,memberships=False), [])
+            self.assertEqual(read, [], 'no refs in the file: nothing is read')
+
+    def test_the_route_data_decides_what_is_read(self):
+        for index in (None, SimpleNamespace(digest='d', ready=True, query=lambda ids: {})):
+            with tempfile.TemporaryDirectory() as tmp:
+                source = repeat.Source(tmp,None)
+                source.tags.version = lambda: ('test',None)
+                with mock.patch.object(repeat,'read_routes',return_value=corridor()) as read:
+                    source._cell(-852,349,repeat.routerelations.Snapshot(index,degraded=False))
+                    source._cell(-852,349,repeat.routerelations.Snapshot(index,degraded=False))
+                self.assertEqual([c.kwargs['memberships'] for c in read.call_args_list], [index is not None])
+
+    def test_a_missing_cell_beside_an_answered_one_marks_the_tile_short(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = repeat.Source(tmp,None)
+            with mock.patch.object(source,'_cell',side_effect=[[],ValueError('damaged')]), \
+                 mock.patch.object(repeat.revisit,'fault') as fault:
+                self.assertEqual(source.query(-85.15,34.81,-85.05,34.82),[])
+            fault.assert_called_once_with(here=True)
+
     def test_source_retries_a_replaced_osm_snapshot(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

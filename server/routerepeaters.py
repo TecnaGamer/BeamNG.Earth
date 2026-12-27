@@ -29,6 +29,8 @@ CANDIDATE_CACHE_VERSION = 2
 CELL_DEG = .1
 SEPARATION_M = routeindex.SHIELD_SPACING        # duplicate suppression only; stations come from junctions
 HALO_M = SEPARATION_M + 200.
+FEDERAL = r'(?i)(^|;)\s*(I|US)[ -]?[0-9]{1,3}\s*(;|$)'      # an Interstate or US ref (read_routes)
+BOX_EPS = 1e-4             # degrees: the file's boxes are 32 bit
 
 
 def covered(bounds):
@@ -49,15 +51,30 @@ def expanded(bounds):
     return x0-dx,y0-dy,x1+dx,y1+dy
 
 
-def read_routes(tags, remote, bounds, kind='demand'):
-    """Read route refs separately so ordinary road-tag decoding stays unchanged."""
+def _meeting(rows):
+    """Of rows (file row, bbox corners, ref) the file rows a shield can need: the ways with a ref, and those whose box
+    touches one's (they may share a node, a junction)."""
+    boxes = np.array([r[1:5] for r in rows], float)
+    numbered = np.array([bool(r[5]) for r in rows])
+    keep = numbered.copy()
+    own = boxes[numbered]
+    for i in np.flatnonzero(~numbered):
+        x0, y0, x1, y1 = boxes[i] + (-BOX_EPS, -BOX_EPS, BOX_EPS, BOX_EPS)
+        keep[i] = ((own[:, 0] <= x1) & (own[:, 2] >= x0) & (own[:, 1] <= y1) & (own[:, 3] >= y0)).any()
+    return [r[:1] for r, k in zip(rows, keep) if k]
+
+
+def read_routes(tags, remote, bounds, kind='demand', memberships=True):
+    """Read route refs separately so ordinary road-tag decoding stays unchanged. memberships=False (no weekly route
+    data): only the refs on the ways can name a route, so geometry is read only from row groups with an Interstate or
+    US ref here, and only ways that have a ref or may meet one are decoded."""
     rd, files = tags._reader, {osmtags.PATH: remote}
     con, proto, errors = rd._connect(files, kind)
     try:
         uri = f"'{proto}://{osmtags.PATH}'"
         groups = tags._groups(con, uri, remote, kind)
         candidates = tags._candidates(groups, bounds)
-        if not candidates:
+        if not candidates or not (memberships or all('ref' in groups[g]['cols'] for g in candidates)):
             return []
         cols = ('id', 'bbox', 'highway', 'ref')
         rd._fetch(files, {osmtags.PATH: [r for g in candidates for c in cols
@@ -65,11 +82,19 @@ def read_routes(tags, remote, bounds, kind='demand'):
         x0, y0, x1, y1 = map(float, bounds)
         predicate = (f"bbox.xmin <= {x1} AND bbox.xmax >= {x0} AND bbox.ymin <= {y1} AND bbox.ymax >= {y0} "
                      "AND highway IN ('motorway','trunk','primary','secondary','tertiary')")
-        rows = con.execute(f'SELECT file_row_number FROM read_parquet({uri}, file_row_number=true) WHERE {predicate}').fetchall()
-        if not rows:
+        select = 'file_row_number' if memberships else (
+            'file_row_number, bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax, ref, '
+            f"coalesce(regexp_matches(ref, '{FEDERAL}'), false)")
+        rows = con.execute(f'SELECT {select} FROM read_parquet({uri}, file_row_number=true) WHERE {predicate}').fetchall()
+        within = lambda g, r: groups[g]['first'] <= r[0] < groups[g]['first']+groups[g]['n']
+        hit = [g for g in candidates if any((memberships or r[6]) and within(g, r) for r in rows)]
+        if not hit:
             return []
-        hit = [g for g in candidates if any(groups[g]['first'] <= r[0] < groups[g]['first']+groups[g]['n'] for r in rows)]
-        wanted = ('oneway', 'bridge', 'tunnel', 'access', 'junction', 'direction', 'network', 'modifier')
+        wanted = ('oneway', 'bridge', 'tunnel', 'access', 'junction', 'direction')
+        if memberships:
+            wanted += ('network', 'modifier')
+        else:
+            rows = _meeting([r for r in rows if any(within(g, r) for g in hit)])
         available = set.intersection(*(set(groups[g]['cols']) for g in hit))
         rd._fetch(files, {osmtags.PATH: [r for g in hit for c in (*wanted, 'geometry')
                                        for r in groups[g]['cols'].get(c, ())]}, kind)
@@ -225,7 +250,7 @@ class Source:
                 dx = dy/max(.25, dmath.cos(math.radians(max(abs(box[1]), abs(box[3]))+dy)))
                 area = (box[0]-dx, box[1]-dy, box[2]+dx, box[3]+dy)
                 try:
-                    ways=read_routes(self.tags,remote,area)
+                    ways=read_routes(self.tags,remote,area,memberships=index is not None)
                     relations = index.query(wid for wid, _, _ in ways) if index is not None else {}
                     result = thin(candidates(ways, relations), box)
                     if not _whole(snapshot):
@@ -264,6 +289,7 @@ class Source:
             if failure is not None:
                 if not answered:
                     raise failure
+                revisit.fault(here=True)
                 if time.monotonic()-self.warned >= 60.:
                     self.warned = time.monotonic()
                     log.warning('Partial shield coverage: unavailable uncached cells; keeping available candidates: %s', failure)

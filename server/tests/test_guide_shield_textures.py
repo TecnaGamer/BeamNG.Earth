@@ -12,6 +12,7 @@ import highwayroutes
 import highwaysigns
 from types import SimpleNamespace
 import routefaces
+import routemarkers
 from test_advance_sign_layout import sign
 
 
@@ -90,6 +91,50 @@ class GuideTexturesTest(unittest.TestCase):
                                            out_dir='unused',vfs_dir='/unused',faces={})
         self.assertIs(result[0],mesh);self.assertIsNone(result[1])
         french.assert_called_once();american.assert_not_called()
+
+    def test_every_state_code_and_an_unknown_one_draws_its_shield(self):
+        # DC is a sign's state code with no network in the registry: it raised KeyError and blanked the tile's signs.
+        self.assertNotIn('US:DC', highwayroutes.registry()['networks'])
+        drawn = {}
+        with mock.patch('imagery.write_dds'):
+            for state in [*sorted(exitsigns.STATE_CODES), 'ZZ', '']:
+                refs = ['SR 295'] + ([state+' 295'] if state in exitsigns.STATE_CODES else [])
+                for route in [r for ref in refs for r in exitsigns.route_symbols([ref], state)]:
+                    for board in (exitsigns.Mesh, routemarkers.Mesh):
+                        for out_dir in ('unused', None):
+                            with self.subTest(state=state, route=route, board=board.__module__, textures=out_dir):
+                                mesh = board((0,0,0), out_dir, '/cache', {})
+                                mesh.centre = np.zeros(3); mesh.face = np.array([0.,-1.,0.]); mesh.right = np.array([1.,0.,0.])
+                                mesh.route_shield(dict(route,y=0.,bottom=0.,width=.96,height=.96))
+                                self.assertTrue(mesh.t)
+                                if out_dir and route['kind'] == 'state':
+                                    self.assertEqual(len(mesh.faces), 1)
+                                    drawn.setdefault(state, set()).update(mesh.faces)
+        self.assertTrue({'DC', 'ZZ', ''} <= set(drawn))
+        self.assertFalse(drawn['DC'] & drawn['ZZ'] or drawn['ZZ'] & drawn[''])
+        # An inventory's network the registry does not know, the same.
+        with mock.patch('imagery.write_dds'):
+            panel = highwayroutes.current_panel(dict(kind='state', network='US:ZZ', state='ZZ', number='7'))
+            self.assertTrue(routefaces.face(panel, 'unused', '/cache')[0])
+
+    def test_a_state_without_a_network_keeps_the_tiles_signs(self):
+        from test_roads import FRAME, flat
+        source = SimpleNamespace(context=lambda *args: None, warned=-float('inf'))
+        def triangles(*boards):
+            with tempfile.TemporaryDirectory() as tmp, \
+                 mock.patch.object(highwaysigns,'tile_objects',return_value=[dict(id=1)]), \
+                 mock.patch.object(highwaysigns,'guide_layout',return_value=(list(boards),[])), \
+                 mock.patch.object(highwaysigns.milemarkers,'unique_objects',return_value=[]), \
+                 mock.patch.object(highwaysigns.travelboards,'build_tile',return_value=None):
+                mesh, _ = highwaysigns.build_tile(SimpleNamespace(highway_signs=source),FRAME,0,0,flat,
+                                                  out_dir=tmp,vfs_dir='/cache',faces={})
+            self.assertIsNotNone(mesh)
+            return len(mesh[1])
+        interstate = dict(sign(routes=('I 95',)), state='MD')
+        alone = triangles(interstate)
+        for state, ref in (('MD','DC 295'), ('DC','DC 295'), ('DC','SR 295'), ('','SR 295')):
+            with self.subTest(state=state, ref=ref):
+                self.assertGreater(triangles(interstate, dict(sign(routes=(ref,)), state=state)), alone)
 
     def test_composite_route_labels_keep_the_compact_fallback_and_special_shields_keep_direction(self):
         route,=exitsigns.route_symbols(['I 40 BUS West'],'TX')

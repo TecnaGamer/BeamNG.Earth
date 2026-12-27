@@ -109,7 +109,11 @@ def signature():
 
 
 def face(route, out_dir, vfs_dir):
-    net = route['network']; ref = route['number']; variant = route.get('modifier','')
+    # A state the registry does not know (DC) has no 'network': the generic board labelled with it, and with the number
+    # alone where the state is not known either.
+    net = highwayroutes.identity(route)[0]; ref = route['number']; variant = route.get('modifier','')
+    if net.endswith(':'):
+        net = ''
     digest=hashlib.sha256(json.dumps([VERSION,signature(),net,ref,variant]).encode()).hexdigest()[:20]
     name='bne_route_'+digest
     path=Path(out_dir)/(name+'.dds')
