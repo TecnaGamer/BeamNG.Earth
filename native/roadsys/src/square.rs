@@ -1268,6 +1268,24 @@ fn before_wall(st: &net::Stroke, g_of: &dyn Fn(&[P2]) -> Vec<f64>, z: f64, e: f6
     z - g[0] >= WALL_M && absf(z - g[1]) <= FILL_NEAR_DZ_M
 }
 
+/// (710) A road raised right past a structure's end (by another structure's end near it, or a bridge newer than its survey)
+/// is raised as much at that end: the deck's last station takes the share of the first one past it. Read as 0 the ground
+/// went back down over those metres and the deck, brought onto it (roadsys.py _filled_ends), ended 3.3 m under its own
+/// raised approach (a ramp in Vienna, 48.1935, 16.4141). An end already raised keeps its share, and one before a wall
+/// (wall(e, dir): before_wall) its ground. h: m between stations, w[0] is station k0's.
+fn fill_to_decks(st: &net::Stroke, h: f64, k0: usize, w: &mut [f64], wall: &dyn Fn(f64, f64) -> bool) {
+    let was = w.to_vec();
+    let sup = |k: usize| st.support_at(((k0 + k) as f64 * h).min(st.len()));
+    for k in 1..was.len() {
+        for (deck, past, out) in [(k - 1, k, 1.0), (k, k - 1, -1.0)] {
+            if was[deck] >= was[past] || sup(past).kind != SUP_GROUND { continue; }
+            let u = sup(deck);
+            if u.kind != SUP_STRUCT || wall(if out > 0.0 { u.s1 } else { u.s0 }, out) { continue; }
+            w[deck] = w[deck].max(was[past]);
+        }
+    }
+}
+
 /// (695) The key h with every stroke's floors (stations, in order) hashed in; h itself where no stroke has any.
 fn floors_key(mut h: u64, strokes: &[SqStroke]) -> u64 {
     for st in strokes { if !st.floors.is_empty() { h = net::uid_of("floors", &[h, st.uid]); for &x in &st.floors { h = net::uid_of("fl", &[h, x.to_bits()]); } for &x in &st.held { h = net::uid_of("hd", &[h, x.to_bits()]); } } }
@@ -1402,7 +1420,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         for (u, &dp) in st.sup.iter().zip(&fitted[si]) { if u.kind != SUP_GROUND { ss.sup.push((u.s0, u.s1, u.kind, dp)); } }
         if !(fill_ends.is_empty() && near_ends.is_empty()) {
             let own = fill_own.get(&si).cloned().unwrap_or_default();
-            let w: Vec<f64> = (k0..=k1).map(|i| {
+            let mut w: Vec<f64> = (k0..=k1).map(|i| {
                 let s = (i as f64 * h).min(len);
                 let up = smooth((pr.z[si][i] - pr.g[si][i] - FILL_FROM_M) / FILL_FULL_M);
                 // (its own ends too: one the profile does not lift off the ground keeps its abutment's ground)
@@ -1419,7 +1437,10 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
                 });
                 up * smooth((FILL_REACH_M - far) / FILL_FADE_M).max(near)
             }).collect();
-            if w.iter().any(|&x| x > 0.0) { ss.fill = w; }
+            if w.iter().any(|&x| x > 0.0) {
+                fill_to_decks(st, h, k0, &mut w, &|e, out| before_wall(st, g_of, pr.at(si, e), e, out));
+                ss.fill = w;
+            }
         }
         let reach = prof::reach_m(&net, si);
         let fade = clampf(0.5 * reach, 30.0, 150.0);
@@ -2058,6 +2079,35 @@ mod tests {
         assert_eq!(hill.fill_at([-250.0, 0.0], Some([1.0, 0.0])), 0.0, "the street under it");
         assert!((40..100).step_by(4).all(|y| at(&flat, y as f64) == 0.0));
         prof::store_clear();
+    }
+
+    /// (710) Beside a bridge newer than its survey another road's own bridge, not measured: that road is raised right past
+    /// its bridge's ends too, so the deck's ends are as well (a ramp in Vienna ended 3.3 m under its raised approach). Its
+    /// deck farther in is not, nor an end before a wall, nor one whose road stays on the ground.
+    #[test]
+    fn a_deck_meets_its_approach_where_another_bridges_end_raises_it() {
+        let mut p = place(false, 0.0);
+        // (its deck's ends at y = +-37.8: not on a station)
+        p.segs.push(seg("n|0", &[[-250.0, -900.0], [-250.0, 900.0]], 1, 1, 100.0, &[], Some((0.479, 0.521))));
+        let ob = |r: &[prof::ObsRun]| -> Vec<Vec<f64>> {
+            r.iter().map(|x| x.pts.iter().map(|q| if q[0] < -280.0 { g(&[*q])[0] } else { f64::NAN }).collect()).collect()
+        };
+        prof::store_clear();
+        let s = solve_obs(&p, (-1, 0), &g, Some(&ob), Opts::default());
+        let at = |y: f64| s.fill_at([-250.0, y], Some([0.0, 1.0]));
+        for d in [1.0, -1.0] {
+            let (end, past) = (at(d * (37.8 + 0.5)), at(d * 43.0));
+            assert!(past > 0.9 && end > 0.9, "raised {past} past the deck's end, {end} at it");
+            assert_eq!(at(d * 20.0), 0.0, "the deck farther in");
+        }
+        prof::store_clear();
+        let net = net::build(&Place { segs: vec![seg("a|0", &[[0.0, 0.0], [300.0, 0.0]], 4, 0, 50.0, &[], Some((0.34, 0.66)))], ..Default::default() }, &[0]);
+        let run = |w: &[f64], wall: bool| { let mut w = w.to_vec(); fill_to_decks(&net.strokes[0], 20.0, 3, &mut w, &|_e, _out| wall); w };
+        // (stations 60, 80 .. 240 m; the deck from 102 to 198)
+        let w = [0.2, 0.4, 0.7, 0.0, 0.0, 0.0, 0.0, 0.9, 0.3, 0.0];
+        assert_eq!(run(&w, false), [0.2, 0.4, 0.7, 0.7, 0.0, 0.0, 0.9, 0.9, 0.3, 0.0]);
+        assert_eq!(run(&w, true), w);
+        assert_eq!(run(&[0.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.8, 0.6, 0.0, 0.0], false), [0.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.8, 0.6, 0.0, 0.0]);
     }
 
     /// (SQ 8, QP 12) A bridge measured on the ground of the road it crosses is newer than its survey: not measured, its
