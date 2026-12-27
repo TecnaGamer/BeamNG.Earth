@@ -709,6 +709,10 @@ for _, g in ipairs({ 'portcrane', 'caravan', 'towercrane' }) do M.ONE_SPELLING[g
 -- above): Europe's pillar hydrant and post box (Italy's, global materials), the US post box, a bicycle stand (4.2 m of
 -- hoops along local x), a recycling bin
 M.CATALOG.hydrant_eu = { { IT .. 'buildings/italy_clutter_fire_hydrant', 0.79 } }
+-- New Zealand's hydrant: underground, shut by a flat yellow plate (40 cm, set in the road about a metre from the kerb;
+-- tools/build_nz_hydrant.py: the mod's own shape, 1.4 cm proud). Server furniture.place (guessed) and areaprops.street_rows
+-- (mapped) send it with its catalogue height as the row's, scale 1.
+M.CATALOG.hydrant_nz = { { '/levels/beamng_earth/art/shapes/beamngEarth/nz_street/bne_nz_hydrant_plate', 0.014 } }
 M.CATALOG.postbox_eu = { { IT .. 'buildings/italy_clutter_mailboxstand', 1.60 } }
 M.CATALOG.postbox_us = { { WCA .. 'objects/postbox_blue', 1.56 } }
 M.CATALOG.bikestand = { { ECA .. 'clutter/clutter_city_bike_stand', 1.16 } }
@@ -725,10 +729,11 @@ for _, g in ipairs({ 'warnlight', 'jetfan', 'jetfan_rotor' }) do
   M.ONE_SPELLING[g] = true
   M.NO_COLLIDE[g] = true
 end
-for _, g in ipairs({ 'hydrant_eu', 'postbox_eu', 'postbox_us', 'bikestand', 'recyclebin' }) do
+for _, g in ipairs({ 'hydrant_eu', 'hydrant_nz', 'postbox_eu', 'postbox_us', 'bikestand', 'recyclebin' }) do
   M.GROUP_MAX_M[g] = 250
   M.ONE_SPELLING[g] = true
 end
+M.NO_COLLIDE.hydrant_nz = true          -- (flat: a car drives over it)
 M.GROUP_MAX_M.celltower = 2500
 M.GROUP_MAX_M.watertower = 2000
 M.GROUP_MAX_M.container = 500
@@ -787,7 +792,7 @@ M.PROP_CLASS = {
   nz_shrub_north = 'shrub', nz_shrub_south = 'shrub',      -- (capped from their first tile on: M.NZ_CAPS)
   door = 'door',
   fence = 'furniture', hydrant = 'furniture', bin = 'furniture', bench = 'furniture', bench_metal = 'furniture',
-  hydrant_eu = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
+  hydrant_eu = 'furniture', hydrant_nz = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
   recyclebin = 'furniture', picnictable = 'furniture', picnicgrill = 'furniture', busshelter = 'furniture',
   busshelter_it = 'furniture', busshelter_jri = 'furniture', busshelter_wcu = 'furniture',
   stop = 'sign', giveway = 'sign', giveway_b1 = 'sign', signal = 'sign', signal_left = 'sign', speed30 = 'sign',

@@ -257,6 +257,45 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("hydrant_eu", [r[0] for r in eu])
         self.assertIn("postbox_eu", [r[0] for r in eu])
 
+    def test_new_zealand_hydrants_are_plates_in_the_road(self):
+        pt = mapgeom.POINT
+        infra = feats("infrastructure", [
+            ("h1", pt, [[[20.0, 6.0]]], "fire_hydrant", {"emergency": "fire_hydrant", "fire_hydrant:type": "pillar"}),
+            ("h2", pt, [[[40.0, -5.0]]], "fire_hydrant", {"emergency": "fire_hydrant",
+                                                          "fire_hydrant:type": "underground"}),
+            ("h3", pt, [[[60.0, 6.0]]], "fire_hydrant", {"emergency": "fire_hydrant", "fire_hydrant:position": "wall"}),
+            ("h4", pt, [[[100.0, 90.0]]], "fire_hydrant", {"emergency": "fire_hydrant"}),
+            ("b1", pt, [[[2.0, 1.0]]], "bench", {"amenity": "bench"})])
+        md = FakeMD(infrastructure=infra)
+        spec = type("S", (), {"width": 8.0})()
+        road = [("r", spec, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0)]
+        mapped = {}
+        got = places.street_rows(FRAME, BOX, md, flat, road, "NZ", keys=KEYS, mapped_out=mapped)
+        self.assertEqual(sorted(r[0] for r in got), ["bench", "hydrant_nz", "hydrant_nz"])   # (no wall one, none far off)
+        self.assertEqual(len(mapped["hydrant"]), 4)                                           # (all count as mapped)
+        a, b = sorted((r for r in got if r[0] == "hydrant_nz"), key=lambda r: r[1])
+        self.assertAlmostEqual(a[1], 20.0, delta=0.01)
+        self.assertAlmostEqual(a[2], 3.0, delta=0.01)       # a metre in from the kerb of the 8 m road (half width 4)
+        self.assertAlmostEqual(b[2], -3.0, delta=0.01)      # the far side's
+        self.assertAlmostEqual(a[3], 0.0)                   # on the road: no kerb height
+        self.assertAlmostEqual(a[4], 0.0)                   # square to a road along x
+        self.assertAlmostEqual(a[6], places.NZ_PLATE_H)
+        # elsewhere a mapped underground hydrant stays hidden and a pillar one stands
+        de = places.street_rows(FRAME, BOX, md, flat, road, "DE", keys=KEYS)
+        self.assertNotIn("hydrant_nz", [r[0] for r in de])
+
+    def test_a_narrow_road_gets_no_plate(self):
+        pt = mapgeom.POINT
+        infra = feats("infrastructure", [("h1", pt, [[[20.0, 2.5]]], "fire_hydrant", {"emergency": "fire_hydrant"})])
+        spec = type("S", (), {"width": 3.0})()
+        road = [("r", spec, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0)]
+        self.assertEqual(places.street_rows(FRAME, BOX, FakeMD(infrastructure=infra), flat, road, "NZ", keys=KEYS), [])
+
+    def test_a_guessed_plate_gives_way_to_a_mapped_hydrant(self):
+        guessed = [["hydrant_nz", 0.0, 0.0, 0.0, 0.0, 1.0, 0.014, 0.0], ["hydrant_nz", 200.0, 0.0, 0.0, 0.0, 1.0, 0.014, 0.0]]
+        out = places.drop_inferred(guessed, {"hydrant": [(10.0, 0.0)]})
+        self.assertEqual([r[1] for r in out], [200.0])
+
     def test_a_hydrant_at_a_junction_corner_lands_off_every_road(self):
         # (the player's report 5T7V9FNQ: a hydrant mapped 2-3 m from the lines of the roads meeting at a corner was
         # pushed off one onto the next) and one on a junction no spot within reach clears is left out
