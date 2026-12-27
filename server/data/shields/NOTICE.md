@@ -43,6 +43,14 @@ The application repository and player packages contain no membership database or
 pinned manifest. See `docs/nationwide-highway-shields.md` for the cache and
 verification behavior, and BeamNG.Earth-data for the weekly builder and tests.
 
+### Checked again, and insignia
+
+On 2026-12-27 every one of these 89 files (Wyoming's included) was compared with its Wikimedia Commons page: 88 are
+marked public domain there (most as MUTCD or state sign standards, or simple shapes), one CC BY-SA 4.0 (above), and
+the SHA-1 of each source recorded in `artwork_sources.json` is that of the file on Commons. Public domain is about
+copyright only: Commons marks Colorado's design (it shows the state flag) as an insignia whose use other laws may
+restrict. The signs here only show routes as the real roads do; nothing implies any road authority's endorsement.
+
 ## Wyoming pilot artwork
 
 `wy.svg` and `wy.png` are numberless adaptations of **File:WY-210.svg**,

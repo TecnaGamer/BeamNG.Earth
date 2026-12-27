@@ -20,6 +20,7 @@ import osmtags
 import routeindex
 import signstates
 import highwayroutes
+import revisit
 import routerelations
 
 log = logging.getLogger("earthd.route_repeaters")
@@ -34,6 +35,11 @@ def covered(bounds):
     """Whether this search can reach the US route data."""
     lon0, lat0, lon1, lat1 = bounds
     return lon1 >= -180 and lon0 <= -60 and lat1 >= 18 and lat0 <= 72
+
+
+def _whole(snapshot):
+    """Is what is made with snapshot final for its digest (None: no weekly data this run)?"""
+    return not snapshot.degraded and (snapshot.index is None or snapshot.index.ready)
 
 
 def expanded(bounds):
@@ -138,9 +144,9 @@ def thin(objects, bounds):
 
 
 class Source:
-    def __init__(self, raw_dir, fetcher):
+    def __init__(self, raw_dir, fetcher=None, relations=None):
         self.tags = osmtags.OsmTags(raw_dir, fetcher)
-        self.relations = routerelations.Source(raw_dir, fetcher)
+        self.relations = relations if relations is not None else routerelations.Source(raw_dir, fetcher)
         self.cache = OrderedDict()
         self.lock = threading.Lock()
         self.saved = Path(raw_dir)/'route-candidates-v2'
@@ -151,8 +157,7 @@ class Source:
     def _saved_cell(self, path, snapshot):
         try:
             data = json.loads(path.read_text(encoding='utf-8'))
-            if data['format'] != CANDIDATE_CACHE_VERSION or (
-                    snapshot.index is not None and data.get('membership') != snapshot.digest):
+            if data['format'] != CANDIDATE_CACHE_VERSION or data.get('membership') != snapshot.digest:
                 return None
             objects = data['objects']
             if not isinstance(objects, list):
@@ -167,11 +172,12 @@ class Source:
 
     def _cell(self, x, y, snapshot=None):
         if snapshot is None:
-            snapshot = self.relations.prepare()
+            snapshot = self.relations.prepare(download=False)
         path = self.saved/f'{x}_{y}.json'
         if time.monotonic() < self.retry_at.get((x,y), 0):
             saved = self._saved_cell(path, snapshot)
             if saved is not None:
+                revisit.fault(here=True)        # (older roads: the tile is built again once the source answers)
                 return saved
         try:
             result = self._online_cell(x, y, snapshot)
@@ -181,13 +187,14 @@ class Source:
             saved = self._saved_cell(path, snapshot)
             if saved is None:
                 raise
+            revisit.fault(here=True)
             self.retry_at[(x,y)] = time.monotonic()+osmtags.RETRY_S
             while len(self.retry_at)>32: self.retry_at.popitem(last=False)
             log.warning('Road source unavailable for cell %s,%s; using saved shield candidates', x, y)
             return saved
         # Persist semantic candidates, never mixed Parquet blocks from two releases.
         self.retry_at.pop((x,y), None)
-        if snapshot.degraded or snapshot.index is None or not snapshot.index.ready:
+        if not _whole(snapshot):
             return result
         try:
             if self.persisted.get((x,y)) is not result:
@@ -221,7 +228,7 @@ class Source:
                     ways=read_routes(self.tags,remote,area)
                     relations = index.query(wid for wid, _, _ in ways) if index is not None else {}
                     result = thin(candidates(ways, relations), box)
-                    if index is None or not index.ready:
+                    if not _whole(snapshot):
                         return result  # explicit refs work now; retry memberships on the next cell request
                     self.cache[key] = result
                 except osmtags.rangeread.Changed:
@@ -240,7 +247,7 @@ class Source:
         if not covered((lon0, lat0, lon1, lat1)):
             return []
         if snapshot is None:
-            snapshot = self.relations.prepare()
+            snapshot = self.relations.prepare(download=False)
         result, answered, failure = [], 0, None
         with self.lock:
             for x in range(math.floor(lon0/CELL_DEG), math.floor(lon1/CELL_DEG)+1):

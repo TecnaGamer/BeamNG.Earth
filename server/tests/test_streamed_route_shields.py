@@ -94,7 +94,7 @@ class StreamedShieldsTest(unittest.TestCase):
             f=junction();cell=mock.Mock(return_value=SimpleNamespace(layers={'roads':f}))
             source=streamedroutes.Source(SimpleNamespace(raw_dir=tmp,cell=cell))
             snapshot = ready_snapshot()
-            source.relations.prepare = lambda: snapshot
+            source.relations.prepare = lambda download=True: snapshot
             box=(LON-.001,LAT-.001,LON+.005,LAT+.003)
             first=source.query(*box);calls=cell.call_count
             self.assertEqual(len(first),1)
@@ -147,7 +147,7 @@ class StreamedShieldsTest(unittest.TestCase):
             tags=SimpleNamespace(query=lambda *a:[],version=lambda:None)
             source=highwaysigns.Source(md,tags=tags)
             snapshot = ready_snapshot()
-            source.streamed.relations.prepare = lambda: snapshot
+            source.streamed.relations.prepare = lambda download=True: snapshot
             with mock.patch.object(source.repeaters,'query',side_effect=AssertionError('Layercake was queried')):
                 objects=source.objects(FRAME,(-200.,-200.,600.,300.))
             self.assertTrue(any(o.get('roadside',{}).get('source')=='streamed_roads' for o in objects))

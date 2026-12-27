@@ -56,7 +56,7 @@ def _blank(path, aspect, background):
     return image
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=2)        # (786 KB each, and face() keeps every drawn one as a file)
 def raster(network, ref, variant=''):
     """Bounded cache by network, number, design variant. Return immutable RGB."""
     key=highwayroutes.template_for(network,ref,variant)
@@ -101,6 +101,7 @@ def contour(template_name):
 
 @lru_cache(maxsize=1)
 def signature():
+    """The registry and the art the faces are drawn from (a face's name, and the US sign tiles' keys)."""
     names={'networks.json','lettering.png','lettering.json'}
     names.update(t['image'] for t in highwayroutes.registry()['templates'].values() if 'image' in t)
     return hashlib.sha256(b''.join((DATA/p).read_bytes() if (DATA/p).is_file() else

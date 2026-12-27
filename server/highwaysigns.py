@@ -23,6 +23,7 @@ import throughsigns
 import travelboards
 
 log = logging.getLogger('earthd.highwaysigns')
+ROUTES_WAIT_S = 20.     # s a server run's first US sign tile waits for the weekly route memberships' download
 
 
 class Source:
@@ -32,9 +33,11 @@ class Source:
         self.tags = tags if tags is not None else railtags.SignTags(md.cache_dir, md.fetcher)
         self.md = md
         self.shields = legacyshields.Source(getattr(md, 'cache_dir', None))
-        self.repeaters = routerepeaters.Source(md.raw_dir, md.fetcher) if hasattr(md, 'raw_dir') else None
         self.boards = travelboards.Source(md) if hasattr(md,'raw_dir') and hasattr(md,'cell') else None
         self.streamed = streamedroutes.Source(md) if hasattr(md,'cell') and hasattr(md,'raw_dir') else None
+        self.repeaters = routerepeaters.Source(
+            md.raw_dir, md.fetcher, relations=self.streamed.relations if self.streamed is not None else None) \
+            if hasattr(md, 'raw_dir') else None
         self.contexts = {}
         self.lock = threading.Lock()
         self.warned = -float('inf')
@@ -43,24 +46,29 @@ class Source:
         pass
 
     def version(self, route_snapshot=None):
-        """The sign data's build in use, or None (none yet)."""
+        """The sign data's build in use, or None (none yet); with a US tile's route_snapshot, its route build too."""
         legacy = self.shields.version()
         version = self.tags.version()
         result = (version, legacy) if legacy else version
-        if self.streamed is not None:
-            digest = self.streamed.relations.version() if route_snapshot is None else route_snapshot.digest
-            result = (result, digest)
+        if route_snapshot is not None:
+            result = (result, route_snapshot.digest)
         return (result,travelboards.version()) if self.boards is not None else result
 
+    def fetch_routes(self, frame, tx, ty, wait_s=ROUTES_WAIT_S):
+        """The server's main process, before a sign tile's job: the weekly route memberships fetched when the tile is in
+        the US (the first such tile waits wait_s at most; the road workers never download them)."""
+        import signstream
+        if self.streamed is not None and signstream.uses_us_guides(frame, tx, ty) \
+                and routerepeaters.covered(_bounds(frame, _query_boxes(tx, ty)[0])):
+            self.streamed.relations.ensure(wait_s)
+
     def prepare_routes(self, frame, tx, ty):
+        """The route build of a US sign tile, taken once for its key and its build (no download), or None."""
         if self.streamed is None:
             return None
         box, _ = _query_boxes(tx, ty)
         if routerepeaters.covered(_bounds(frame, box)):
-            # A failed mirror can still return a complete archive from Pages.
-            # The snapshot's status determines whether the sign tile can be kept.
-            with revisit.scope():
-                return self.streamed.relations.prepare()
+            return self.streamed.relations.prepare(download=False)
         return None
 
     def context(self, urban, widths):
@@ -102,7 +110,7 @@ class Source:
         if self.streamed is not None and routerepeaters.covered(bounds):
             try:
                 if route_snapshot is None:
-                    route_snapshot = self.streamed.relations.prepare()
+                    route_snapshot = self.streamed.relations.prepare(download=False)
                 found = self.streamed.query(*bounds, objects, snapshot=route_snapshot)
                 if found is not None:
                     objects += found

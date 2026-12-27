@@ -1609,7 +1609,7 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
     # (kept in the revisit cache, kind "signs", since 2026-11-13: a place visited again has its signs at once, and an
     # older generation's are shown with its block and road tiles, revisit.stale)
     src = getattr(_s.md, "highway_signs", None) if _s.md is not None else None
-    if src is None or not revisit.ON or getattr(_s, "cache_dir", None) is None:
+    if src is None:
         return _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand, mph, country, dirs, rsigns, dej,
                            towns_on)
     import designs
@@ -1621,9 +1621,10 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
         return _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand, mph, country, dirs, rsigns,
                            dej, towns_on, route_snapshot=route_snapshot)
 
-    if route_snapshot is not None and route_snapshot.degraded:
-        with revisit.scope():
-            return build()
+    # (the run's route build not here yet: signs without it, or with last week's, are not kept)
+    if not revisit.ON or getattr(_s, "cache_dir", None) is None or (route_snapshot is not None
+                                                                    and route_snapshot.degraded):
+        return build()
     reach = designs.tile_reach(roadsmod_tile_bbox(tx, ty))
     de = ()
     if dej:
@@ -1632,7 +1633,10 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
         sv = src.version(route_snapshot)
     except Exception:
         sv = (None, route_snapshot.digest) if route_snapshot is not None else None
-    route_key = (("route_snapshot", 1),) if route_snapshot is not None else ()
+    route_key = ()
+    if route_snapshot is not None:
+        import routefaces
+        route_key = (("shields", routefaces.VERSION, routefaces.signature()),)      # (their art is data, not code)
     k = revisit.key("signs", *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(left_hand), bool(mph),
                     country, bool(dirs), bool(rsigns), bool(dej), bool(towns_on), _md_versions(), repr(sv),
                     ("rules", _ground_rules()), *_radar_key(frame, reach), *de, *route_key)

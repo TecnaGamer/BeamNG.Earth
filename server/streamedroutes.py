@@ -21,7 +21,8 @@ import signroads
 class Source:
     def __init__(self, md):
         self.md=md
-        self.relations=routerelations.Source(md.raw_dir, getattr(md, 'fetcher', None))
+        # (the cache folder, not raw_dir: the weekly manifests' pins are there, and the server run's one decision)
+        self.relations=routerelations.Source(getattr(md, 'cache_dir', None) or md.raw_dir, getattr(md, 'fetcher', None))
         self.cache=OrderedDict()
         self.lock=threading.Lock()
         self.build=None
@@ -61,12 +62,12 @@ class Source:
         if not routerepeaters.covered(bounds):
             return []
         if snapshot is None:
-            snapshot = self.relations.prepare()
+            snapshot = self.relations.prepare(download=False)
         index = snapshot.index
-        if snapshot.degraded or index is None or not index.ready:
+        if snapshot.degraded or (index is not None and not index.ready):
             revisit.fault(here=True)
         if index is None or not index.ready:
-            return None
+            return None         # (no weekly data this run, no fault: the way refs of the fallback, keyed as such)
         area = routerepeaters.expanded(bounds)
         result = {}
         with self.lock:

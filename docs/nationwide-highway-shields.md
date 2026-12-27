@@ -1,8 +1,5 @@
 # Nationwide highway shields
 
-Prepared on upstream `dev`. Uses the current French, German, welcome/recreation,
-railway, speed-sign and guide-board integrations.
-
 ## Runtime data
 
 Normal streamed road geometry supplies junctions and OSM way IDs. The application
@@ -14,10 +11,15 @@ are downloaded, with no geometry or precomputed sign locations.
 
 Before use, the reader checks format, filename, decompressed size, SHA-256,
 SQLite integrity and query schema. Atomic writes publish verified databases to
-`<raw_dir>/pagesdata/routes/<sha256>.sqlite`. The manifest refreshes daily;
+`<cache_dir>/pagesdata/routes/<sha256>.sqlite`. The manifest refreshes daily;
 failed database downloads retry after one hour. A verified cache works offline,
 and a failed weekly update retains the last verified database, including after
-restart. Changed memberships invalidate in-memory joins and candidate caches.
+restart. The build is decided once per server run, as for the other weekly data
+(`pagesdata.py`). The server's main process fetches the database when the first
+US sign tile is asked for, and that tile waits 20 s at most; road workers only
+open it. Without a published manifest (or offline on a first run) there are no
+membership shields: one request a run, no warning, and the sign tiles are kept
+under a key that says so. Changed memberships invalidate in-memory joins and candidate caches.
 Neither the database nor any pinned manifest is committed or packaged.
 `osmtags.RETRY_S` stays at 3600.
 
@@ -62,5 +64,4 @@ regressions are included in validation. Source and BeamMP packages use
 Missing/stale OSM memberships, short approaches and clearance checks can omit
 markers. Not every specialty network has exact artwork. Nationwide in-game
 placement and performance have not been measured. The Wyoming station fixture
-is test-only and excluded from player packages; review screenshots and extra
-workflows are absent from this change.
+is test-only and excluded from player packages.
