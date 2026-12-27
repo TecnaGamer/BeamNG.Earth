@@ -14,6 +14,13 @@ import revisitpack  # noqa: E402
 
 
 class RevisitLivePruneTest(unittest.TestCase):
+    def setUp(self):
+        # (the tests' small packs rotate at once: the background prune that starts would hold the lock they call with)
+        self.bg = revisitpack.Store._bg_live_prune
+        hold = mock.patch.object(revisitpack.Store, "_bg_live_prune", lambda st: None)
+        hold.start()
+        self.addCleanup(hold.stop)
+
     def test_live_prune_evicts_aged_packs_protects_heads_recent_and_pinned(self):
         with tempfile.TemporaryDirectory() as td:
             try:
@@ -97,6 +104,25 @@ class RevisitLivePruneTest(unittest.TestCase):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         return td.name
+
+    def test_a_full_pack_starts_the_prune(self):
+        """Mid-session: the pack that follows a full one has the oldest idle ones removed, in the background."""
+        import revisit
+        import threading
+        td = self._tmp()
+        st = self._packs(td, ("a" * 40, "b" * 40))
+        st._pruning, st._last_prune = False, -1e18
+        done = threading.Event()
+
+        def bg(store):
+            self.bg(store)
+            done.set()
+        with mock.patch.object(revisitpack.Store, "_bg_live_prune", bg), \
+                mock.patch.object(revisitpack, "PACK_BYTES", 512), mock.patch.object(revisit, "MAX_MB", 0.0001):
+            st.put("far", "f" * 40, b"new")
+            self.assertTrue(done.wait(20))
+        self.assertFalse(st._pruning)
+        self.assertEqual([st.has("far", k * 40) for k in "abef"], [False, False, True, True])
 
     def test_saved_areas_unknown_removes_nothing(self):
         """The saved areas' lists cannot be read (pinned None): no pack goes, a saved area's may be in any."""
