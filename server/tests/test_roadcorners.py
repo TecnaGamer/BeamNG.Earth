@@ -179,7 +179,7 @@ class CurbCornerPaintTest(unittest.TestCase):
                 patch.object(roadcorners, "source", wraps=roadcorners.source) as source:
             _, plans, _ = g._make_cell_roads(mapcells.cell_of(float(lat), float(lon)))
         source.assert_called_once()
-        pads = [plan for fid, plan in plans if fid.startswith("drivepad:")]
+        pads = [plan for fid, plan in plans if fid.startswith("drivepad:") and ":flare:" not in fid]
         self.assertEqual(len(pads), 1)
         np.testing.assert_allclose(np.linalg.norm(pads[0].xy - (55., 80.), axis=1), 5., atol=0.001)
 

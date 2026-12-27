@@ -274,10 +274,7 @@ def grade(pads, plans, frame=None):
             r = pd["radius"]
             t = np.linspace(0.0, 2 * np.pi, 25)
             ring = np.c_[c[0] + 0.5 * r * dnp.cos(t), c[1] + 0.5 * r * dnp.sin(t)]
-            # The flare reaches beyond the nominal disc. Hold its pavement as well as the bulb.
-            outer = max(r, float(dnp.norm(poly - c, axis=1).max()))
-            q = grading.Plan(ring, _profile_at(closest.xy[:, :2], closest.z, ring), outer - 0.5 * r + 0.3,
-                             road_half=0.0)
+            q = grading.Plan(ring, _profile_at(closest.xy[:, :2], closest.z, ring), 0.5 * r + 0.3, road_half=0.0)
         else:
             u = poly[3] - poly[2] if len(poly) == 4 else poly[1] - poly[0]
             u = u / max(float(dnp.hypot(*u)), 1e-9)
@@ -287,4 +284,21 @@ def grade(pads, plans, frame=None):
         fid = "drivepad:" + repr((pd["fid"], tuple(np.round(c, 1).tolist())))
         q.rid = grading.road_id(fid)
         out.append((fid, q))
+        if "flare_cuts" in pd:
+            # The two concave flanks extend beyond the bulb. Grade only there, using overlapping strips
+            # from the bulb perimeter to the flare edge instead of flattening the whole surrounding disc.
+            radial = poly - c
+            distances = dnp.norm(radial, axis=1)
+            outside = np.flatnonzero(distances > pd["radius"] + .01)
+            for j, ids in enumerate(np.split(outside, np.flatnonzero(np.diff(outside) > 1) + 1)):
+                if len(ids) < 2:
+                    continue
+                edge = radial[ids]
+                inner = edge * (pd["radius"] / distances[ids])[:, None]
+                steps = max(1, int(np.ceil(float((distances[ids] - pd["radius"]).max()))))
+                for step in range(1, steps + 1):
+                    xy = c + inner + (edge - inner) * (step / steps)
+                    p = grading.Plan(xy, _profile_at(closest.xy[:, :2], closest.z, xy), .75, road_half=0.0)
+                    p.rid = q.rid
+                    out.append((f"{fid}:flare:{j}:{step}", p))
     return out

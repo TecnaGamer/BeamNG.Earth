@@ -502,10 +502,13 @@ class BuildTileTest(unittest.TestCase):
         import grading
         line = rows[0][2][:, :2]
         plan = grading.Plan(line, np.full(len(line), 10.), 3.25)
-        graded = roadends.grade(circles, [("street", plan)])[0][1]
-        self.assertGreater(graded.half, pad["radius"] / 2 + 0.3)
+        graded = [p for _, p in roadends.grade(circles, [("street", plan)])]
+        self.assertAlmostEqual(graded[0].half, pad["radius"] / 2 + 0.3)
+        self.assertGreater(len(graded), 1)
         for point in ring[:, :2]:
-            self.assertLessEqual(roads._seg_dist_min(graded.xy, point), graded.half + .001)
+            self.assertTrue(any(roads._seg_dist_min(p.xy, point) <= p.half + .001 for p in graded), point)
+        opposite = pad["centre"] + np.array([0., pad["radius"] + 2.])
+        self.assertFalse(any(roads._seg_dist_min(p.xy, opposite) <= p.half for p in graded))
         from buildings import _area2
         whole = roadends.circle_meshes(circles, rows, (0, 0, 128, 128))
         west = roadends.circle_meshes(circles, rows, (0, 0, 67, 128))
@@ -527,6 +530,19 @@ class BuildTileTest(unittest.TestCase):
         with mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=nodes):
             pads = roadends.corner_pads(rows, FRAME, {"drive"})
         self.assertEqual([p["fid"] for p in pads], ["drive"])
+
+    def test_dead_end_bulb_extends_into_the_next_tile(self):
+        import drivefeat
+        import roadends
+        boundary = roads.TILE
+        street = features([[(boundary - 40., 80.), (boundary - 2., 80.)]], ["residential"], widths=[(0, 6.5)])
+        lat, lon, _ = FRAME.enu_to_geodetic(boundary - 2., 80., 0.)
+        node = (123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20"})
+        with mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=[node]),                 mock.patch.object(roads, "ROADS_IN_GROUND", False):
+            after = roads.build_tile(FRAME, 1, 0, [street], flat)
+        fills = [np.asarray(c["poly"]) for c in after if c.get("poly")]
+        self.assertTrue(fills)
+        self.assertAlmostEqual(max(float(p[:, 0].max()) for p in fills), boundary + 8., delta=.02)
 
     def test_turning_circle_mesh_is_clipped_to_adjacent_tiles_without_overlap(self):
         import drivefeat

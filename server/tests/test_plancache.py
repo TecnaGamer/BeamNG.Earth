@@ -2512,6 +2512,7 @@ class AirportTagTest(unittest.TestCase):
         formula above."""
         import revisit
         import roads
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (116, 36))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))

@@ -274,6 +274,24 @@ class HighwayLaneExportTest(unittest.TestCase):
                 self.assertEqual([roads.lane_layout(sp)[1] for sp in bridges], [expected])
 
 
+class MixedLaneWayTest(unittest.TestCase):
+    def test_sidewalk_only_way_does_not_replace_lane_tags_on_other_stretch(self):
+        import railtags
+        import roads
+        from test_roads import features, rules
+        f = features([[(0., 0.), (60., 0.), (100., 0.)]], ["residential"])
+        f.attrs["src_record"] = np.array(["w11@1"])
+        f.rules["src_ways"] = rules([(0, "w11@1", 0., .6), (0, "w12@1", .6, 1.)])
+        lane = {"highway": "residential", "turn:lanes": "left|through"}
+        sidewalk = {"highway": "residential", "sidewalk:left": "separate", "kerb": "raised"}
+        for ways in ({"12": lane}, {"11": sidewalk, "12": lane}):
+            tags = railtags.LaneTags.__new__(railtags.LaneTags)
+            tags.of_cell = lambda _key: {"ways": railtags.Ways(ways)}
+            tags.join(f, None)
+            parts = roads.lane_tag_parts(f, 0)
+            self.assertEqual(parts[-1][3]["turn:lanes"], "left|through")
+
+
 class ShardsTest(unittest.TestCase):
     """The lane shards build_rail_tags.write makes of the first pass: "ways" as today's tool writes them, the road
     rules apart in "rules"."""

@@ -330,8 +330,8 @@ class TileShapesTest(unittest.TestCase):
         import grading
         p = grading.Plan(np.asarray(roads[0][2])[:, :2], np.full(9, 5.0), 3.5)
         got = roadends.grade(pads, [("r1", p)])
-        self.assertEqual(len(got), 1)
-        self.assertTrue(np.allclose(got[0][1].z, 5.0))
+        self.assertEqual(len([fid for fid, _ in got if ":flare:" not in fid]), 1)
+        self.assertTrue(all(np.allclose(plan.z, 5.0) for _, plan in got))
 
 
 if __name__ == "__main__":
