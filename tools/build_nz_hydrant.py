@@ -2,7 +2,7 @@
 """New Zealand's fire hydrant cover: the stock levels have only the US and Italian hydrants that stand above the ground.
 
 New Zealand's hydrants are underground, set in the road about a metre from the kerb and shut by a flat painted plate
-(the owner, 2026-12-23: "yellow painted metal plate about 40 cm square"). The shape is that plate: a 40 cm square in
+(thrashcardiom, PR #2212: "yellow painted metal plate about 40 cm square"). The shape is that plate: a 40 cm square in
 hydrant yellow, 1.4 cm proud of the road, in a 50 cm frame of dark cast iron 1 cm proud. Its origin is the middle of its
 underside, so trees.lua stands it on the road surface; no collision (M.NO_COLLIDE: it is flat, a car drives over it).
 

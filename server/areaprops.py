@@ -936,13 +936,16 @@ def _street_points(frame, md, keys, box):
 def nz_plate(tags):
     """Does a mapped hydrant of New Zealand get a plate in the road: any but a wall-mounted or indoor one."""
     return not (tags.get("location") in ("indoor", "roof") or tags.get("indoor") == "yes"
-                or tags.get("level", "0") not in ("0", "") or tags.get("fire_hydrant:position") == "wall")
+                or tags.get("level", "0") not in ("0", "") or tags.get("fire_hydrant:position") == "wall"
+                or tags.get("fire_hydrant:type") == "wall")
 
 
 def plate_rows(plates, seg, frame, elev):
     """Forest rows of New Zealand's hydrant plates for mapped hydrants (street points): each on the nearest carriageway
-    (seg: _segments), on its side, NZ_PLATE_IN_M in from the kerb, turned to the road; none where no carriageway is within
-    STREET_REACH_M or the road is too narrow to hold one. Heights are the shape's own (scale 1)."""
+    (seg: _segments), on its side, NZ_PLATE_IN_M in from the kerb, turned to the road; none where no carriageway wide
+    enough to hold one (NZ_PLATE_MIN_HW) is within STREET_REACH_M. Heights are the shape's own (scale 1)."""
+    if len(seg):
+        seg = seg[seg[:, 4] >= NZ_PLATE_MIN_HW]
     if not plates or not len(seg):
         return []
     out = []
@@ -954,7 +957,7 @@ def plate_rows(plates, seg, frame, elev):
         cx, cy = ax + t * dx, ay + t * dy
         d = dnp.hypot(x - cx, y - cy)
         j = int(np.argmin(d - hw))              # (the nearest kerb, not the nearest centreline)
-        if d[j] - hw[j] > STREET_REACH_M or hw[j] < NZ_PLATE_MIN_HW:
+        if d[j] - hw[j] > STREET_REACH_M:
             continue
         if d[j] > 1e-6:
             sx, sy = (x - cx[j]) / d[j], (y - cy[j]) / d[j]

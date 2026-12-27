@@ -819,8 +819,8 @@ LAMP_H = {G_LAMP: 9.0, "polelamp": 1.1, "fr_lantern": 5.4, **{g: citylamps.HEIGH
          "streetlight_pedestrian": 3.48}    # the catalog's heights (trees.lua CATALOG): a row's height over it, its scale
 POLE_LAMP_Z = 7.0           # m above the pole's base
 HYDRANT_SPACING = 120.0
-# New Zealand's hydrants are underground, under a plate in the carriageway about a metre in from the kerb (the owner,
-# 2026-12-23), at about 100 m along a street: 200 m a side, the sides half a spacing apart
+# New Zealand's hydrants are underground, under a plate in the carriageway about a metre in from the kerb
+# (thrashcardiom, PR #2212), at about 100 m along a street: 200 m a side, the sides half a spacing apart
 NZ_HYDRANT_SPACING = 200.0
 NZ_PLATE_IN_M = 1.0             # m of the carriageway between the kerb and the plate's middle
 NZ_PLATE_H = 0.014              # m (the shape's own height, trees.lua's catalogue: scale 1)

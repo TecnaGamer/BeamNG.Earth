@@ -265,14 +265,15 @@ class PlacesTest(unittest.TestCase):
                                                           "fire_hydrant:type": "underground"}),
             ("h3", pt, [[[60.0, 6.0]]], "fire_hydrant", {"emergency": "fire_hydrant", "fire_hydrant:position": "wall"}),
             ("h4", pt, [[[100.0, 90.0]]], "fire_hydrant", {"emergency": "fire_hydrant"}),
+            ("h5", pt, [[[80.0, 6.0]]], "fire_hydrant", {"emergency": "fire_hydrant", "fire_hydrant:type": "wall"}),
             ("b1", pt, [[[2.0, 1.0]]], "bench", {"amenity": "bench"})])
         md = FakeMD(infrastructure=infra)
         spec = type("S", (), {"width": 8.0})()
         road = [("r", spec, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0)]
         mapped = {}
         got = places.street_rows(FRAME, BOX, md, flat, road, "NZ", keys=KEYS, mapped_out=mapped)
-        self.assertEqual(sorted(r[0] for r in got), ["bench", "hydrant_nz", "hydrant_nz"])   # (no wall one, none far off)
-        self.assertEqual(len(mapped["hydrant"]), 4)                                           # (all count as mapped)
+        self.assertEqual(sorted(r[0] for r in got), ["bench", "hydrant_nz", "hydrant_nz"])   # (no wall ones, none far off)
+        self.assertEqual(len(mapped["hydrant"]), 5)                                           # (all count as mapped)
         a, b = sorted((r for r in got if r[0] == "hydrant_nz"), key=lambda r: r[1])
         self.assertAlmostEqual(a[1], 20.0, delta=0.01)
         self.assertAlmostEqual(a[2], 3.0, delta=0.01)       # a metre in from the kerb of the 8 m road (half width 4)
@@ -290,6 +291,15 @@ class PlacesTest(unittest.TestCase):
         spec = type("S", (), {"width": 3.0})()
         road = [("r", spec, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0)]
         self.assertEqual(places.street_rows(FRAME, BOX, FakeMD(infrastructure=infra), flat, road, "NZ", keys=KEYS), [])
+
+    def test_a_plate_passes_a_narrow_lane_for_the_street_beside_it(self):
+        infra = feats("infrastructure", [("h1", mapgeom.POINT, [[[20.0, 6.0]]], "fire_hydrant",
+                                          {"emergency": "fire_hydrant"})])
+        line = lambda y: np.array([[-100.0, y, 0.0], [200.0, y, 0.0]])
+        road = [("street", type("S", (), {"width": 8.0})(), line(0.0), 0.0),
+                ("lane", type("S", (), {"width": 3.0})(), line(8.0), 0.0)]          # (its kerb the nearer: 0.5 m)
+        got = places.street_rows(FRAME, BOX, FakeMD(infrastructure=infra), flat, road, "NZ", keys=KEYS)
+        self.assertEqual([(r[0], r[1], r[2]) for r in got], [("hydrant_nz", 20.0, 3.0)])
 
     def test_a_guessed_plate_gives_way_to_a_mapped_hydrant(self):
         guessed = [["hydrant_nz", 0.0, 0.0, 0.0, 0.0, 1.0, 0.014, 0.0], ["hydrant_nz", 200.0, 0.0, 0.0, 0.0, 1.0, 0.014, 0.0]]
