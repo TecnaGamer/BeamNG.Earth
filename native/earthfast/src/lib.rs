@@ -51,6 +51,7 @@ mod reach;
 mod devraster;
 mod roofs;
 mod onewayjoin;
+mod osmtile;
 mod osmrows;
 mod textcol;
 mod pages;
@@ -7779,6 +7780,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // territories' set kept)
     m.add_function(wrap_pyfunction!(onewayjoin::oneway_join_ends, m)?)?;
     // 452: the full port's oneway_joins.apply (onewayjoin::oneway_join_ends: one-way ends moved to the two-way's lane)
+    osmtile::register(m)?;
     m.add_function(wrap_pyfunction!(osmrows::osm_rows, m)?)?;
     m.add_function(wrap_pyfunction!(osmrows::osm_tags, m)?)?;
     // 453: the full port's OpenStreetMap tag rows (osmrows: osmtags._rows, tags_and_ways' tag dicts)
