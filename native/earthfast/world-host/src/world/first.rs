@@ -9,7 +9,10 @@ use super::{
     Backend, Description, Request, World,
 };
 use crate::{
-    elevation::mirror::terrain::{Cache, Reuse},
+    elevation::mirror::{
+        self,
+        terrain::{Cache, Reuse},
+    },
     Reply, SendError, Server,
 };
 use earth_world::terrain::{anchor::Anchor, resident};
@@ -148,6 +151,23 @@ impl First {
             files: vec![],
         }
     }
+
+    /// The Python server's ground_z_at: the ground anywhere in this frame,
+    /// from the elevation of the block's zoom.
+    fn ground_at(
+        &self,
+        cache: &Cache<'_>,
+        (x, y): (f64, f64),
+        cancel: &impl Fn() -> bool,
+    ) -> Option<f64> {
+        let frame = self.anchor.frame();
+        let (lat, lon) = frame.coordinates(x, y);
+        let zoom = self.anchor.zooms().levels[0];
+        let budget = cache.budget_mib.into();
+        let z = mirror::points(cache.root, zoom, &[lat], &[lon], budget, cache.now, cancel).ok()?;
+        Some(frame.up(lat, lon, z[0]))
+    }
+
     /// Execute on a bounded worker. The output contains just metadata,
     /// never decoded tiles or a copy of the sample grid.
     pub fn build(
@@ -237,7 +257,7 @@ impl First {
                     self.target.center(),
                     &block,
                     surface,
-                    cancel,
+                    &cancel,
                     &mut files,
                 )
                 .map_err(Error::Files)?;
@@ -251,9 +271,14 @@ impl First {
                 })
                 .collect();
             match &self.target {
-                Target::Anchor(_, plan) => {
-                    Terrain::from_block(plan, &block, self.square, rev.heightmap, rev.ter)
-                }
+                Target::Anchor(_, plan) => Terrain::from_block_or(
+                    plan,
+                    &block,
+                    self.square,
+                    rev.heightmap,
+                    rev.ter,
+                    |place| self.ground_at(cache, place, &cancel),
+                ),
                 Target::Follow { center, .. } => {
                     Terrain::follow(*center, &block, self.square, rev.heightmap, rev.ter)
                 }

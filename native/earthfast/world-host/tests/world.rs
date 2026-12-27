@@ -917,6 +917,52 @@ fn a_panicking_build_answers_its_join_and_keeps_the_only_worker() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn a_car_outside_the_first_block_gets_its_own_ground_height() {
+    use earth_world_host::world::{first_pool::Pool, revision::Session};
+    use std::sync::Arc;
+    let root = std::env::temp_dir().join(format!("earth-first-place-{}", std::process::id()));
+    origin_tiles(&root, |i, j| 300. + (i * j) as f32 / 1024.);
+    let dir = root.join("game/temp/beamngEarth/s");
+    std::fs::create_dir_all(&dir).unwrap();
+    let session = Arc::new(Session::new(&dir).unwrap());
+    let mut pool = Pool::new(session, root.clone(), 4, 1, 1).unwrap();
+    let mut host = server();
+    host.service_mut().backend.info.sea = false;
+    let mut socket = connect(&host);
+    let mut greeting = full();
+    greeting["terrainFiles"] = json!(1);
+    greeting["version"] = json!("1.11.6-beta");
+    hello(&mut host, &mut socket, greeting);
+    // The block covers 512 m each way. The heights are ground_z_at of the
+    // Python server on the same tiles. No tile reaches the last place: its
+    // join fails there too, rather than setting the car down at 0 m.
+    for (request, place, ground) in [
+        (1, (700., -600.), Some(372.037)),
+        (2, (700.5, 0.), Some(299.819)),
+        (3, (5000., 0.), None),
+    ] {
+        send(
+            &mut socket,
+            &json!({"type":"prepare_anchor","requestId":request,"lat":0.,"lon":0.,
+                "px":place.0,"py":place.1}),
+        );
+        until(&mut host, |f| f.requests == request);
+        let msg = build_first(&mut host, &mut pool, &mut socket);
+        assert_eq!(msg["requestId"], request);
+        if let Some(z) = ground {
+            assert_eq!(msg["type"], "anchor_ready", "{msg}");
+            assert_eq!(msg["groundZ"], z);
+            assert_eq!((&msg["px"], &msg["py"]), (&json!(place.0), &json!(place.1)));
+            assert_eq!(msg["terrain"]["cx"], 0.);
+        } else {
+            assert_eq!(msg["type"], "anchor_error", "{msg}");
+        }
+    }
+    drop(pool);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn read_weather(s: &mut Host, sock: &mut TcpStream) -> Value {
     let start = Instant::now();
     sock.set_nonblocking(true).unwrap();

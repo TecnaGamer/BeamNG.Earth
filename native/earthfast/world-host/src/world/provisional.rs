@@ -93,10 +93,13 @@ impl Terrain {
         if !z.is_finite() {
             return Err(Error::InvalidBlock);
         }
+        Self::rounded(z).map(Some)
+    }
+
+    fn rounded(z: f64) -> Result<f64, Error> {
         // CPython round(z, 3) rounds the exact float to decimal ties-even.
         // Scaling by 1000 first introduces a second rounding at half steps.
-        let rounded = format!("{z:.3}").parse().map_err(|_| Error::Encoding)?;
-        Ok(Some(rounded))
+        format!("{z:.3}").parse().map_err(|_| Error::Encoding)
     }
 
     /// Pass the two complete game VFS paths for one immutable revision.
@@ -106,6 +109,18 @@ impl Terrain {
         square: f64,
         heightmap: String,
         ter: String,
+    ) -> Result<Self, Error> {
+        Self::from_block_or(plan, block, square, heightmap, ter, |_| None)
+    }
+
+    /// Ask away for the ground at a car's position outside this block.
+    pub(super) fn from_block_or(
+        plan: &Plan,
+        block: &Block,
+        square: f64,
+        heightmap: String,
+        ter: String,
+        away: impl FnOnce((f64, f64)) -> Option<f64>,
     ) -> Result<Self, Error> {
         if plan.view || !(plan.teleport || plan.carback || plan.rebase) {
             return Err(Error::UnsupportedRequest);
@@ -117,6 +132,7 @@ impl Terrain {
             square,
             heightmap,
             ter,
+            away,
         )
     }
 
@@ -127,7 +143,8 @@ impl Terrain {
         heightmap: String,
         ter: String,
     ) -> Result<Self, Error> {
-        Self::revision(Source::Follow, center, block, square, heightmap, ter)
+        let away = |_| None;
+        Self::revision(Source::Follow, center, block, square, heightmap, ter, away)
     }
 
     fn revision(
@@ -137,6 +154,7 @@ impl Terrain {
         square: f64,
         heightmap: String,
         ter: String,
+        away: impl FnOnce((f64, f64)) -> Option<f64>,
     ) -> Result<Self, Error> {
         let stem = heightmap
             .strip_suffix(".png")
@@ -154,9 +172,10 @@ impl Terrain {
                 None
             }
             Source::Anchor { place, .. } => {
-                let z = Self::height_at(block, center, square, place.unwrap_or_default())?;
-                if place.is_some() && z.is_none() {
-                    return Err(Error::NeedsGroundLookup);
+                let mut z = Self::height_at(block, center, square, place.unwrap_or_default())?;
+                if let (None, Some(place)) = (z, place) {
+                    let up = away(place).filter(|up| up.is_finite());
+                    z = Some(Self::rounded(up.ok_or(Error::NeedsGroundLookup)?)?);
                 }
                 z
             }
