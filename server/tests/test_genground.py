@@ -268,7 +268,7 @@ class PolygonsTest(unittest.TestCase):
                     ["farmland", "park", "residential"])
         water = _Feats([[square(40, 40, 50, 50)]], ["lake"])
         poly, kinds, dirs, phases = gg.polygons(None, 0.0, 0.0, 64.0, 64, [("land_use", lu), ("water", water)])
-        self.assertEqual(dirs.shape, (3, 2))
+        self.assertEqual(dirs.shape, (3, 3))
         self.assertEqual(len(phases), 3)
         self.assertEqual(kinds.tolist(), [gg.CROP, gg.LAWN, gg.WATER], "the largest first; residential has no kind")
         self.assertEqual(kinds[poly[64 - 15, 15] - 1], gg.LAWN, "row 0 = north: y 15 m is row 49")

@@ -4,8 +4,10 @@ geometry in Rust, native/earthfast/src/pitches.rs).
 Overture's land_use has the pitches as polygons (class "pitch"), most with the sport in their OSM tags. A pitch that
 fills its smallest enclosing rectangle, has one sport we know and a size that fits it gets that sport's white lines,
 as road mesh line chunks (like a car park's stall lines: the road mesh lays them on the ground). Anything else gets
-none: wrong markings are worse than none. The terrain under them: grass and artificial turf get the fairway's layer,
-mown grass without 3D blades through the lines, and a paved court with lines the asphalt's (surface.paint_golf).
+none: wrong markings are worse than none. The ground under them:
+- terrain: grass and artificial turf get the fairway's layer, mown grass without 3D blades through the lines, and a
+  paved court with lines the asphalt's (surface.paint_golf);
+- the generated ground leaves out the outline it paints on every pitch where the real lines are drawn (genground.py).
 BNE_PITCHES=off turns all of it off (a build switch: every key that needs it has it, revisit.switches_key).
 """
 import logging
@@ -100,6 +102,22 @@ def ground_mask(f, ground):
         return None
     out = np.zeros(len(f), bool)
     out[sel] = True
+    return out
+
+
+def marked(items):
+    """Per polygon of items [(class is pitch, its lines (lines_of) or None, its rings)], in one frame: whether its painted
+    outline gives way to real lines: its own, or those of a pitch its middle lies in (the hockey field on a football
+    pitch's turf)."""
+    ef = fast.native(NEED, "sports pitches")
+    own = [rings[0] for _p, lines, rings in items if lines is not None]
+    out = []
+    for pitch, lines, rings in items:
+        if lines is None and pitch and own:
+            mid = (rings[0].min(0) + rings[0].max(0)) / 2.0
+            out.append(ef.pitch_within((float(mid[0]), float(mid[1])), own))
+        else:
+            out.append(lines is not None)
     return out
 
 

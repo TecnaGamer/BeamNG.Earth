@@ -214,5 +214,38 @@ class TileTest(unittest.TestCase):
         self.assertEqual(md.asked, [])
 
 
+class GroundTest(unittest.TestCase):
+    """The generated ground's painted outline gives way to the real lines, and only to them."""
+
+    def test_the_flag(self):
+        import genground
+        frame = geodesy.EnuFrame(LAT, LON, 0.0)
+        f = layer([("a", [lonlat(rect(100, 64))], {"sport": "soccer"}, ""),
+                   ("b", [lonlat(rect(60, 50, 0, 0, 90))], {"sport": "baseball"}, ""),
+                   ("c", [lonlat(rect(91, 55, 0, 1, 2))], {"sport": "field_hockey"}, "")])      # on a's turf
+        k = mapcells.cells_for_bbox(LAT, LON, LAT, LON)[0]
+        _p, kinds, dirs, _ph = genground.polygons(frame, -128.0, -128.0, 256.0, 256, [("land_use", f, k)])
+        self.assertEqual(kinds.tolist(), [genground.TURF] * 3)
+        self.assertEqual(sorted(dirs[:, 2].tolist()), [0.0, 1.0, 1.0])
+        with mock.patch.object(pitches, "ON", False):
+            self.assertEqual(genground.polygons(frame, -128.0, -128.0, 256.0, 256, [("land_use", f, k)])[2][:, 2].tolist(),
+                             [0.0, 0.0, 0.0])
+
+    def test_the_outline(self):
+        import genground
+        n = 64
+        poly = np.zeros((n, n), np.uint32)
+        poly[8:56, 8:56] = 1
+        kind = np.where(poly, genground.TURF, genground.GRASS).astype(np.uint8)
+        args = (np.full((n, n, 3), 90, np.uint8), kind, poly, np.full((n, n), 255, np.uint8), poly)
+
+        def ground(dirs):
+            return ef.gen_ground(*args, np.array([dirs]), np.zeros(1), 0.5, 0.5, 1.0, 0, 0, None, 0)
+        old, own, without = ground([1.0, 0.0]), ground([1.0, 0.0, 1.0]), ground([1.0, 0.0, 0.0])
+        self.assertEqual(old.tobytes(), without.tobytes())
+        self.assertGreater(int(old[8:56, 8:56].max()), 180)
+        self.assertLess(int(own[8:56, 8:56].max()), 140)
+
+
 if __name__ == "__main__":
     unittest.main()
