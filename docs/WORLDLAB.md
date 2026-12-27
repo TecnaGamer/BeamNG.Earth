@@ -107,8 +107,9 @@ with its files (the ground's photo and paint, water, bridges, the AI's road grap
 **What is in one.** The files as they were downloaded, `manifest.json` (place, map release and build, server commit; each
 file's source, size and SHA-256; each source's licence and credit) and `ATTRIBUTION.txt`. Results of the server's code
 (plans, tiles, decoded heights) are left out, because a capture is there to test that code. `RULES` in
-`tools/worldlab/pack.py` lists every kind of file that may go in, `LICENCES` the licences a map cell's data may have. One that no rule knows stops the command: a new source
-needs its licence checked first. Some places read data that may not be passed on, and cannot be packed.
+`tools/worldlab/pack.py` lists every kind of file that may go in, `LICENCES` and `CLEARED` the licences a map cell's data
+may have. Anything else stops the command after the first capture: a new source needs its licence checked first. Some
+places read data that may not be passed on, and cannot be packed.
 
 **A pack's captures are made with fixed settings**: `--steady`, no 3dmr.eu models, no weather, and none of the finished plans
 and lidar answers the project hosts. `--setting`, `--env` and `--extra` still work. One that needs more data than the pack

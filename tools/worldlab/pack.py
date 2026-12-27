@@ -57,7 +57,7 @@ SOURCES = {
     "s2-eox": ("Sentinel-2 cloudless 2016", CC_BY, "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains "
                "modified Copernicus Sentinel data 2016 & 2017)"),
     "cip": ("BeamNG.Earth's compact cells (CIP): a collective database of map layers and road heights, by section",
-            f"map layers, rail, lanes, fuel: {ODBL}, but for features under CC BY 4.0 (the data sets below); places: CDLA-Permissive-2.0, "
+            f"map layers, rail, lanes, fuel: {ODBL}, but for features under CC BY 4.0 or in the public domain (the data sets below); places: CDLA-Permissive-2.0, "
             f"Apache-2.0 (Foursquare) or CC0-1.0 by source; bathymetry: CC0-1.0; land cover and canopy: {CC_BY}; heights: USGS 3DEP, public domain; airports: public domain",
             f"{OSM}, Overture Maps Foundation (https://docs.overturemaps.org/attribution/); © ESA WorldCover project 2021; Canopy height: Meta and World Resources "
             "Institute (WRI); USGS 3DEP; OurAirports"),
@@ -99,6 +99,7 @@ LEFT_OUT = re.compile(          # results of the server's code, and its own note
     r"cdn/overture_[^/]*|dem/(decoded|locks|bngmt/[^/]+/claims|mtarchive/v2/start)|imagery/fin\d[^/]*|seacarve/v\d+|pagesdata/session|"
     r"airports/run|airports/ourairports/[^/]+/parsed[^/]*|netgate|netstats|xproc-servers|paintmaking)(/.*)?|.*/_misses_migrated)", re.A)
 LICENCES = {"ODbL-1.0", "CDLA-Permissive-2.0", "Apache-2.0", "CC0-1.0", "CC-BY-4.0"}        # a compact cell's features may have
+CLEARED = {("USGS Lidar", "LicenseRef-Public-Domain-US")}        # one data set's own terms (building heights; CREDITS.md: USGS 3DEP)
 TEXT_GOES_WITH = ("CDLA-Permissive-2.0", "Apache-2.0")      # who passes these on passes on the licence's text (and a NOTICE)
 PINNED = re.compile(r'"[\w\-]+"\n\d+\n[\d.]+\n?', re.A)
 
@@ -187,7 +188,7 @@ def cell_data(cache, files):
         for a in cip.decode_cell(key, data, [s for s in names if s.startswith("m:")]).values():
             for d in (json.loads(str(a["provenance"])) or {}).get("datasets", []) if "provenance" in a else ():
                 out[str(d["dataset"]), str(d["license"])] += int(d["features"])
-    bad = {licence for _, licence in out} - LICENCES
+    bad = {f"{licence} ({d})" for d, licence in out if licence not in LICENCES and (d, licence) not in CLEARED}
     if bad or heights:
         raise Refused(f"map data under licences not cleared for a pack: {', '.join([*sorted(bad), *(f'road heights {h}' for h in sorted(heights))])}")
     return [{"dataset": d, "licence": v, "features": n} for (d, v), n in sorted(out.items())]
@@ -527,12 +528,12 @@ def make(a, say=print):
             if why:
                 raise Refused(f"no pack made: the online capture {n} is not whole: " + "; ".join(why))
             before, files = set(files), select(cache)
+            data = cell_data(cache, files)          # (refused now, not after the other captures)
             if n > 1 and set(files) == before:
                 break
         else:
             raise Refused("no pack made: each of 4 online captures still downloaded something new")
         release, build = builds(files)
-        data = cell_data(cache, files)
         write(part, cache, files, {"lat": a.lat, "lon": a.lon, "radius_km": a.radius, "made": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                                    "server": git, "overture_release": release, "cip_build": build, "cell_data": data,
                                    "overture": overture.THEME_LICENCES})

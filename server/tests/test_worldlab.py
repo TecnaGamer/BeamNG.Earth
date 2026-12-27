@@ -1155,8 +1155,11 @@ class PackTest(Base):
         cache = self.cache(**{"4": b"cell"})
         with mock.patch.object(cip, "cell_sections", return_value=[("q", 1), ("m:roads", 1)]), \
                 mock.patch.object(cip, "decode_cell", return_value={"m:roads": {"provenance": json.dumps(prov)}}) as read:
-            with self.assertRaisesRegex(pack.Refused, "Secret-1.0"):
-                pack.cell_data(cache, pack.select(cache))
+            for d, licence, ok in (("x", "Secret-1.0", False), ("USGS Lidar", "LicenseRef-Public-Domain-US", True), ("x", "LicenseRef-Public-Domain-US", False)):
+                prov["datasets"][1].update(dataset=d, license=licence)
+                read.return_value = {"m:roads": {"provenance": json.dumps(prov)}}
+                with contextlib.nullcontext() if ok else self.assertRaisesRegex(pack.Refused, re.escape(f"{licence} ({d})")):
+                    self.assertEqual(len(pack.cell_data(cache, pack.select(cache))), 2)
             prov["datasets"].pop()
             read.return_value = {"m:roads": {"provenance": json.dumps(prov)}, "m:water": {}}
             data = pack.cell_data(cache, pack.select(cache))
