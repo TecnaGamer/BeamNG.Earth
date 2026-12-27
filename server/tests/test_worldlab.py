@@ -538,6 +538,23 @@ class ChecksTest(Base):
         self.assertNotIn(("near-detail", "error"), got)
         self.assertIn("still loading (done / wanted: {'roads': [0, 9]})", got[("session", "warning")])
 
+    def test_the_old_origins_count_is_not_the_new_ones(self):
+        w = self.world()
+        w.anchor()
+        w.surround()
+        w.add({"type": "load_progress", "anchorId": 1, "roads": [9, 9], "far": [2, 2]})
+        w.add({"type": "anchor_ready", "requestId": 2, "anchorId": 2, "lat": LAT, "lon": LON, "groundZ": Z, "terrain": w.block()})
+        w.add({"type": "commit_anchor", "anchorId": 2}, "out")
+        moved = w.t
+        w.add({"type": "load_progress", "anchorId": 2, "roads": [0, 9], "far": [2, 2]})
+        later = w.t
+        w.add({"type": "load_progress", "anchorId": 2, "roads": [9, 9], "far": [2, 2]})
+        cap = w.done()
+        for t, said in ((moved, "nothing counted yet"), (later, "{'roads': [0, 9]}")):
+            got = self.found(cap, t)
+            self.assertIn(said, got[("session", "warning")]["title"])
+            self.assertNotIn(("near-detail", "error"), got)
+
     def test_an_early_look_at_far_ground_on_its_way(self):
         """No far tile there yet, in a capture that settles later: a warning; one that never came: an error."""
         for came in (True, False):
@@ -831,13 +848,19 @@ class ReportTest(Base):
             d = report.compare(*caps)
         self.assertEqual((len(d["changed"]), d["changed_total"]), (1, 2))
         self.assertNotIn("WARNING", report.compare_text(json.loads(json.dumps(d))))
-        for days, steady, want in ((("26", "27"), (0, 0), True), (("26", "26"), (0, 0), False), (("26", "27"), (1, 1), False),
-                                   (("26", "27"), (1, 0), True)):
-            for c, d, st in zip(caps, days, steady):
-                c.meta.update(started=f"2026-12-{d}T23:00:00Z", settings=dict(capture.STEADY) if st else {})
-            self.assertEqual("made on different days" in report.compare_text(report.compare(*caps)), want, (days, steady))
+        off, on = {"BNE_WET_ROADS": "off"}, {"BNE_WINTER": "on"}
+        fixed, july = dict(capture.STEADY), {**capture.STEADY, "seasonDate": "07-01"}
+        for days, (settings, switches, extra), want in (
+                (("26", "27"), ({}, on, []), True), (("26", "26"), ({}, on, []), False), (("26", "27"), (fixed, off, []), False),
+                (("26", "27"), (july, {}, []), False), (("26", "27"), (fixed, on, []), True), (("26", "27"), (fixed, {"BNE_WET_ROADS": "on"}, []), True),
+                (("26", "27"), (fixed, {"BNE_WINTER": "heavy"}, []), False), (("26", "27"), ({}, off, ["--season", "fall"]), False),
+                (("26", "27"), ({}, off, ["--season=auto"]), True), (("26", "27"), (fixed, None, []), True)):
+            for c, d in zip(caps, days):
+                c.meta.update(started=f"2026-12-{d}T23:00:00Z", settings=settings, switches=switches, extra=extra)
+            self.assertEqual("made on different days" in report.compare_text(report.compare(*caps)), want, (days, settings, switches, extra))
         for c in caps:
-            c.meta.pop("started")
+            for k in ("started", "switches", "extra"):
+                c.meta.pop(k)
         caps[0].meta.update(map_release="2026-11-18.0", settings={})
         caps[1].meta.update(map_release="2026-12-16.0", settled=False, settings={"expRoadRevamp": True}, experimental=["expRoadRevamp"])
         said = report.compare_text(report.compare(*caps)).splitlines()
@@ -1027,7 +1050,6 @@ class CaptureTest(Base):
     def test_the_command_lines_settings(self):
         def of(*argv):
             return capture.Settings(capture.SERVER, capture.chosen(self.capture_args(*argv)))
-        import budget
         quick = {"viewDistanceMode": "fixed", "viewDistanceKm": capture.QUICK_VIEW_KM}
         self.assertEqual(of().given, {})
         self.assertEqual(of("--quick").given, quick)
@@ -1036,17 +1058,15 @@ class CaptureTest(Base):
         self.assertEqual(of("--steady").given, capture.STEADY)
         self.assertEqual(of("--steady", "--revamped-roads", "--setting", "seasonDate=07-01").given,
                          {**capture.STEADY, "seasonDate": "07-01", "expRoadRevamp": True})
-        limit = budget.limit_mb
         for gb, want in ((64, "4"), (17, "4"), (8, None), (12, None)):          # (Max RAM is only ever lowered)
-            with mock.patch.object(budget, "limit_mb", lambda gb_=None, setting=None, gb=gb: limit(gb, setting)), \
-                    mock.patch("sys.stderr", io.StringIO()) as said:
-                self.assertEqual(of("--small").given, {**quick, **({"maxRamGb": want} if want else {})}, gb)
+            with mock.patch("sys.stderr", io.StringIO()) as said:
+                self.assertEqual(of("--small", "--env", f"BNGE_TOTAL_GB={gb}").given, {**quick, **({"maxRamGb": want} if want else {})}, gb)
                 self.assertEqual("left at auto" in said.getvalue(), want is None)
-        self.assertEqual(of("--small", "--setting", "maxRamGb=6").given["maxRamGb"], "6")
-        # (a process of its own, as the command line's: nothing else has put the server's folder on the path)
-        p = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(ROOT / 'tools' / 'worldlab')!r}); "
-                            "import capture; print(capture.small_ram())"], capture_output=True, text=True, cwd=self.tmp)
-        self.assertIn(p.stdout.strip(), ("4", "None"), p.stderr)
+        self.assertEqual(of("--small", "--env", "BNGE_TOTAL_GB=64", "--setting", "maxRamGb=6").given["maxRamGb"], "6")
+        other = tempfile.mkdtemp(dir=self.tmp)                                  # (another checkout's own rule)
+        for mb, want in ((2000.0, None), (9000.0, "4")):
+            Path(other, "budget.py").write_text(f"def limit_mb(setting): return {mb}", encoding="utf-8")
+            self.assertEqual(capture.small_ram(other, {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}), want)
 
     def test_the_switches_are_a_players(self):
         """start.py's own code puts the switches into the server's environment; one set by hand stays."""

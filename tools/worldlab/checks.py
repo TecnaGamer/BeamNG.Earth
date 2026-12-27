@@ -64,12 +64,19 @@ def names():
     return [fn.__name__.replace("check_", "").replace("_", "-") for fn in CHECKS]
 
 
+def _progress(cap, sc):
+    """The server's last count of what is done and wanted, up to the scene's time and for its origin; None: none yet
+    (just after an origin move the last one is still the old origin's)."""
+    return next((r["m"] for r in reversed(cap.records) if r["t"] <= sc.t and r["m"].get("type") == "load_progress"
+                 and r["m"].get("anchorId") == sc.aid), None)
+
+
 def _still_loading(cap, sc):
     """What the server still had to send at the scene's time, when that is before the capture's end; None: nothing, or
     it is the end."""
     if sc.t >= cap.end:
         return None
-    p = next((r["m"] for r in reversed(cap.records) if r["m"].get("type") == "load_progress" and r["t"] <= sc.t), None)
+    p = _progress(cap, sc)
     if p is None:
         return "nothing counted yet"
     return {k: p[k] for k in ("ground", "roads", "trees", "far") if isinstance(p.get(k), list) and p[k][0] < p[k][1]} or None
@@ -416,7 +423,7 @@ def check_near_detail(cap, sc):
     if not cap.meta.get("settled") or _still_loading(cap, sc) is not None:
         return []
     if not sc.road:
-        last = next((r["m"] for r in reversed(cap.records) if r["m"].get("type") == "load_progress"), {})
+        last = _progress(cap, sc) or {}
         want = last["roads"][1] if isinstance(last.get("roads"), list) and len(last["roads"]) == 2 else None
         if want == 0:
             return [finding("near-detail", "warning", "the server wanted no road tiles here: no roads, buildings or street "

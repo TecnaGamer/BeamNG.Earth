@@ -8,7 +8,6 @@ import os
 
 import numpy as np
 
-import capture
 import scene as scenemod
 
 GROUPS = {"roads_tile": "road tiles", "roads_skin": "road surfaces", "veg_tile": "vegetation", "bldfar_tile": "far buildings",
@@ -349,9 +348,20 @@ def compare(a, b):
 
 
 def _steady(cap):
-    """Was it made with --steady, or its settings by hand?"""
-    s = cap.meta.get("settings") or {}
-    return all(k in s and s[k] == v for k, v in capture.STEADY.items())
+    """Does nothing in it go by the date or the weather: a fixed season (the setting, or --season, which wins), and in
+    the server's environment no real winter (a preset is fixed) and no wet roads?"""
+    import experimental
+    m = cap.meta
+    if m.get("switches") is None:           # (an older capture does not say)
+        return False
+    season = (m.get("settings") or {}).get("seasonDate", "real")
+    words = [w for t in m.get("extra") or [] for w in t.split("=", 1)]
+    for k, v in zip(words, words[1:]):
+        if k == "--season" and v != "auto":
+            season = v
+    winter = experimental.env_value(m["switches"], "expWinter") \
+        and m["switches"].get("BNE_WINTER", "").strip().lower() not in ("light", "heavy", "ice")
+    return season != "real" and not winter and not experimental.env_value(m["switches"], "expWetRoads")
 
 
 def _differs(a, x, b, y):
@@ -386,7 +396,7 @@ def compare_text(d):
     if d["unsettled"]:
         L.append(f"WARNING: {' and '.join(d['unsettled'])} had not finished loading: a difference may only be tiles still on their way")
     if d["other_days"]:
-        L.append(f"WARNING: made on different days ({' / '.join(d['other_days'])}) and not both with --steady: the season, snow and "
+        L.append(f"WARNING: made on different days ({' / '.join(d['other_days'])}) and not both steady (--steady): the season, snow and "
                  "wet roads go by the date and the weather, so a difference may only be that")
     if d["map_release"][0] or d["map_release"][1]:
         L.append("map data: " + (f"Overture {d['map_release'][0]}" if d["map_release"][0] == d["map_release"][1] else
