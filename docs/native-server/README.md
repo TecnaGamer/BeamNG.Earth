@@ -15,7 +15,7 @@ Working notes for moving the world server to Rust and removing Python. Written w
 
 ## Progress
 
-As of 2026-12-27, 09:00 UTC. Nothing of this is merged. #2224 is on top of #2120. #2227 and #2229 are each on top of #2224.
+As of 2026-12-27, 10:30 UTC. Nothing of this is merged. #2224 is on top of #2120. #2227 and #2229 are each on top of #2224.
 
 | Step | State |
 | --- | --- |
@@ -23,4 +23,5 @@ As of 2026-12-27, 09:00 UTC. Nothing of this is merged. #2224 is on top of #2120
 | N2: compare the native with the Python server in CI, list of copied Python code | Draft #2227, CI green. Equal on Linux and Windows for 12 terrain blocks and 1,800 ground heights |
 | N3, first part: repairs | Draft #2229, CI green. Six faults, among them joins that failed at many places between about 51 and 58.4 degrees of latitude |
 | N3, second part: copies that are behind `dev` | Waits until `dev` with the road PRs is in #2120's branch |
-| N5: seam to Python workers | Not published. The worker and the host's side work on Linux, offline, with synthetic map data: every finished block had the same files as the Python server's. Not run on real Windows or with real map data. About 4,100 added lines with tests, more than the 2,600 at which this plan asks for a new decision. We go on locally with connecting it to the native server, because the other 25 kinds of worker jobs use the same connection. Published only after the maintainers answer whether they want a separate native server (asked in #2224) |
+| N5: seam to Python workers | Works locally on Linux, not published. With a developer option, one Python worker makes all terrain blocks of a native session, finished instead of provisional. The files were the same as the Python server's in the comparisons with synthetic map data, among them a drive of 121 blocks. One block differed because the Python server had built it without roads and land cover. Offline only. Not tried: real Windows, a real game, real map data, the packaged programs. About 5,200 added lines with tests, more than the 2,600 at which this plan asks for a new decision; we went on locally because the other 25 kinds of worker jobs use the same connection. Published only after the maintainers answer whether they want a separate native server (asked in #2224) |
+| Next | N6 (a), refresh of blocks under the car, or the first part of W1, downloading elevation without Python. Being compared now, local work only |
