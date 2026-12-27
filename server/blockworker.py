@@ -2951,7 +2951,7 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
                  country=None, scratch_vfs="/x", pole_profile=None, wait_gaps=False, de_junctions=False, towns_on=False, wear=None):
     """Saved areas' world phase (areas.py, the user 2026-10-29: "pre generate along a route or area"): geotile (gx, gy)'s
     road content (_geo_content: roads, sidewalks, bridges, buildings, street furniture) built into the revisit cache
-    ahead of play; nothing for the game (its files written to scratch, then removed). The revisit key when the content
+    ahead of play; nothing for the game (its files written to a folder beside scratch, then removed). The revisit key when the content
     is in the cache after (built now or before), else None (something it read was missing: tried again later)."""
     import geotiles
     import revisit
@@ -2965,24 +2965,23 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
                  left_hand, mph, gas_stations, buried, lamp_region, country, scratch_vfs, pole_profile, wait_gaps,
                  de_junctions, towns_on, wear)
     elif not revisit.has(_s.cache_dir, "roadsg", k):
-        os.makedirs(scratch, exist_ok=True)
+        import scratchdir
+        parent = os.path.dirname(os.path.abspath(scratch))
+        os.makedirs(parent, exist_ok=True)
         try:
-            if wait_gaps:       # (the fast mode's own road processes, the game paused: no live tile waits on them)
-                import roadz
-                with roadz.precache_gaps_wait():
-                    _geo_content(gx, gy, zoom, scratch, scratch_vfs, buildings, left_hand, mph, gas_stations, buried,
-                                 lamp_region, country, pole_profile=pole_profile, de_junctions=de_junctions,
+            # (a folder of its own beside the shared one, so models_dir and the revisit key stay the same)
+            with scratchdir.owned(".late-", parent) as tmp_scratch:
+                if wait_gaps:       # (the fast mode's own road processes, the game paused: no live tile waits on them)
+                    import roadz
+                    with roadz.precache_gaps_wait():
+                        _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
+                                     buried, lamp_region, country, pole_profile=pole_profile,
+                                     de_junctions=de_junctions, towns_on=towns_on, wear=wear)
+                else:               # (the live road pool: keep its short lidar wait, live play shares these processes)
+                    _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
+                                 buried, lamp_region, country, pole_profile=pole_profile, de_junctions=de_junctions,
                                  towns_on=towns_on, wear=wear)
-            else:               # (the live road pool: keep its short lidar wait, live play shares these processes)
-                _geo_content(gx, gy, zoom, scratch, scratch_vfs, buildings, left_hand, mph, gas_stations, buried,
-                             lamp_region, country, pole_profile=pole_profile, de_junctions=de_junctions,
-                             towns_on=towns_on, wear=wear)
         finally:
-            for name in geo_names(tile_key).values():
-                try:
-                    os.remove(os.path.join(scratch, name))
-                except OSError:
-                    pass
             with _geo_lock:
                 _geo_inputs.pop(tile_key, None)
     return k if revisit.has(_s.cache_dir, "roadsg", k) else None
@@ -3035,7 +3034,8 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
         return ck, _skin_key(ck, lat, lon, zoom, sidewalks, lift, q, wear, seat)
     with revisit.stale(()), ExitStack() as cleanup:
         if isinstance(wear, dict) and wear.get("isolate_skin"):
-            scratch = cleanup.enter_context(tempfile.TemporaryDirectory(dir=os.path.dirname(scratch)))
+            import scratchdir
+            scratch = cleanup.enter_context(scratchdir.owned(".late-", os.path.dirname(scratch)))
         ck, sk = keys()
         if not (revisit.has(_s.cache_dir, "roadsg", ck) and revisit.has(_s.cache_dir, "rskin", sk)):
             try:
@@ -3077,9 +3077,9 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         _geo_stats["content_hits"] += 1
         return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), extra.get("info") or {},
                 [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs]) for sid, rs in extra.get("pads", [])])
-    import tempfile
+    import scratchdir
     # A sibling keeps custom model caches and material roots at their ordinary locations.
-    with tempfile.TemporaryDirectory(prefix=".roadsg-", dir=os.path.dirname(os.path.abspath(out_dir))) as private:
+    with scratchdir.owned(".roadsg-", os.path.dirname(os.path.abspath(out_dir))) as private:
         _stages, mark = _stage_clock()
         with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
             g = _frame_grader(tile.frame)
@@ -3378,11 +3378,11 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
             _write_bytes(os.path.join(out_dir, revisit.swap(g_, back)), data)
         _geo_stats["skin_hits"] += 1
         return f"{vfs_dir}/{names['json']}", {"lift": float(lift), "h": (extra or {}).get("h")}
-    import tempfile
+    import scratchdir
     from pathlib import Path
     parent = staging.staging_dir(os.path.join(out_dir, "x")) or out_dir
     os.makedirs(parent, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".rskin-", dir=parent) as private:
+    with scratchdir.owned(".rskin-", parent) as private:
         with revisit.scope() as f0:
             res = _geo_skin_build(aid, lat, lon, zoom, gx, gy, private, vfs_dir, sidewalks, lift, q, content, wear,
                                   seat=seat, input_dir=input_dir or out_dir)
