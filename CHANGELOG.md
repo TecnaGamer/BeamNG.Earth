@@ -45,6 +45,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Belgium: station platforms without a mapped height should now be 0.76 m over the rails at larger stations and 0.55 m at smaller ones, after Infrabel's open data (thanks IThinkImGood, #2190). Not yet checked in a game by us.
 - Name boards at railway stations and departure boards at bus stations should now be in the country's own language in many more European countries, instead of in English only (thanks IThinkImGood, #2191). Not yet checked in a game by us.
 - Motorway exits: the striped wedge between a motorway and its ramp should now end on the painted lines beside it, and the ramp should have one line there instead of two side by side (thanks IThinkImGood, #2179). Not yet checked in a game by us.
+- Belgium: traffic lights should now go from red straight to green, without the red and amber phase before it that Germany and others have (thanks IThinkImGood, #2189). Not yet checked in a game by us.
 
 ## 1.11.6 beta (2026-12-21)
 
