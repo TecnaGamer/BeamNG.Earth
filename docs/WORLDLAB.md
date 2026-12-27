@@ -27,12 +27,24 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
    `--env NAME=VALUE` tries a server setting.
 
 **The world is a new player's.** The server gets the settings a player has who changed none: `start.py`'s own code puts
-the switches that are on by default into its environment, and the view distance (to the horizon), terrain and building
-detail, signs and road wear are read from `settings.lua`. The teleport's origin is on the mod's grid. To look at another
-player's world, `--setting NAME=VALUE` changes a setting by its name in `settings.lua`; `--revamped-roads` is the
-Revamped roads switch. `--quick` makes a smaller world (8 km of far field) that settles sooner. `meta.json` and `report`
-name the settings and switches in force, and `compare` says when two captures were not made alike. The season is the
-date's: for captures of different days, `--extra=--season --extra=fall` holds it still.
+the switches that are on by default into its environment and picks the map data's release, and the view distance (to the
+horizon), terrain and building detail, signs and road wear are read from `settings.lua`. The teleport's origin is on the
+mod's grid. `meta.json` and `report` name the settings, switches and map release in force, and `compare` says when two
+captures were not made alike.
+
+To look at another world:
+
+- `--setting NAME=VALUE` changes a setting by its name in `settings.lua`. `quality=low` (or `medium`, `high`, `ultra`,
+  `extreme`) sets that preset's knobs. A setting that only the game reads, or whose own switch is off, is refused: it
+  would change nothing here.
+- `--revamped-roads` turns the Revamped roads switch on.
+- `--quick` makes a smaller world (8 km of far field) that settles sooner. `--small` also sets the
+  server's Max RAM to 4 GB, as for a small machine: fewer workers, smaller caches and coarser far tiles (where the server
+  takes less by itself, under about 13 GB of RAM, that stays). It can pass that for a moment. Compare it only with another `--small`.
+- `--steady` is for captures of different days. The season, snow and wet roads go by the date and the live weather, so a
+  fixed season alone does not hold them still: it sets `seasonDate=10-15` and turns `expWinter` (with the leaf cycle,
+  local snow and local road state) and `expWetRoads` off. The map release can still change: to hold it too, give both
+  captures `--env BNGE_OVERTURE_RELEASE=...` with the one `report` names.
 
 `check` before reading a picture: a blocked or failing download makes a world with parts missing, and `data-sources`
 says so. That is not a bug in the generator.

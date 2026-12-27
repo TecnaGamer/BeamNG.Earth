@@ -36,7 +36,8 @@ NUMBERED_KIND = {"deckCol": "collision", "cliffCol": "collision", "cliffStrip": 
 FAR_KINDS = {"bldfar": "F", "bldsky": "S", "brfar": "B", "bldpack": "P", "bldhz": "H"}
 FAR_KIND_OF = {"F": "far building", "P": "far building", "S": "skyline", "H": "skyline", "B": "far bridge"}
 # what a road tile lists for the mod to place that has no shape in the message: said, not drawn (left_out)
-LISTED = {"turbines": "wind turbines", "wells": "oil wells' pump jacks", "chunks": "roads as the game's DecalRoads"}
+LISTED = {"turbines": "wind turbines", "wells": "oil wells' pump jacks", "chunks": "roads as the game's DecalRoads",
+          "fuel": "gas and charging stations (canopies, pumps)", "park": "parking spots (where the game may put cars)"}
 TER_HOLE = 255              # (heightmap.TER_HOLE: a square of the .ter with no ground)
 
 
@@ -62,6 +63,14 @@ class Capture:
             raise SystemExit(f"{self.path}: not a worldlab capture (no meta.json)")
         with open(meta, encoding="utf-8") as f:
             self.meta = json.load(f)
+        import capture
+        self.meta = capture.known(self.meta)
+        self.format = self.meta.get("format") or 0
+        if self.format > capture.FORMAT:
+            raise SystemExit(f"{self.path}: made by a newer worldlab (format {self.format}, this one reads up to {capture.FORMAT})")
+        if self.format < capture.FORMAT:
+            print(f"{self.path}: made by an older worldlab (format {self.format}, now {capture.FORMAT}): it may not be the world a "
+                  "player gets, and says less of how it was made; capture the place again to compare it", file=sys.stderr)
         self.records = []
         self.torn = 0
         messages = os.path.join(self.path, "messages.jsonl")
@@ -524,7 +533,7 @@ class Scene:
             else:
                 self.unplaced.append((i, f"roads_skin of {m['key']}: no road tile"))
         elif typ == "roads_exact":
-            if m["key"] in self.road:
+            if m["key"] in self.road and aid == self.aid:       # (one for another origin is not taken, roads.lua onExact)
                 for what, path in (m.get("parts") or {}).items():      # (only the parts it names; none: the tile's own)
                     self.road[m["key"]]["exact"][what] = (path, (i, rec), what) if path else None
         elif typ == "roads_drop":
@@ -675,7 +684,7 @@ class Scene:
                 pivots.append(float(e.get("pivot") or 0.0))
             blob, where = self._file(at[1], e["shape"], slots.get(what)), at
             path, erec, slot = r["exact"].get(what) or (None, None, None)
-            if path and erec[1]["m"].get("anchorId") == self.aid:   # (made for one anchor, shown under it only)
+            if path:                        # (made for one origin, and kept after it moves until the server says else)
                 got = self._file(erec[1], path, (erec[1]["m"].get("slots") or {}).get(slot))
                 if got:
                     blob, where = got, erec

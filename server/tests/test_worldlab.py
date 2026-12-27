@@ -46,6 +46,12 @@ N, BASE = 256, 100.0        # the block: 256 samples of 1 m round the origin, fl
 Z = 110.0
 
 
+def lua_number(s, names=None):
+    """A Lua number, or `a - b` of two, names being those of the module's."""
+    a, *b = ((names or {}).get(w.strip(), w) for w in s.split(" - "))
+    return float(a) - sum(float(v) for v in b)
+
+
 def sheet(half, z=0.0, material="bngEarthFar_v3", **kw):
     """A flat square's shape file, 2 x half wide, facing up."""
     p = np.array([[-half, -half, z], [half, -half, z], [half, half, z], [-half, half, z]], float)
@@ -65,7 +71,7 @@ class World:
         os.makedirs(os.path.join(self.user, V.strip("/")))
         os.makedirs(self.dir)
         self.rec = capture.Recorder(self.dir, self.user)
-        self.meta = {"format": 1, "lat": LAT, "lon": LON, "settled": settled, "seconds": 9.0, "drive": {}}
+        self.meta = {"format": capture.FORMAT, "lat": LAT, "lon": LON, "settled": settled, "seconds": 9.0, "drive": {}}
         self.n = 0
 
     def file(self, data, ext="cdae", name=None):
@@ -128,11 +134,12 @@ class World:
                       "err": 0.5, "texture": self.file(photo.getvalue(), "png")})
             self.add({"type": "far_swap", "anchorId": 1, "add": [f"3_{i}_0"], "remove": []})
 
-    def road(self, key, parts, typ="roads_tile", rows=None, slots=None, **kw):
+    def road(self, key, parts, typ="roads_tile", rows=None, slots=None, listed=None, **kw):
         """parts: {what: (shape bytes, pos)}; a skin's pos is in the anchor's world, a tile's in its key's frame."""
         data = {w: {"shape": self.file(b), "pos": list(p), "pivot": p[2]} for w, (b, p) in parts.items()}
         if rows:
             data["props"] = rows
+        data.update(listed or {})
         self.add({"type": typ, "anchorId": 1, "key": key, "data": data, "slots": slots or {}, **kw})
 
     def done(self):
@@ -286,13 +293,18 @@ class ReplayTest(Base):
         w.add({"type": "roads_exact", "anchorId": 1, "key": key, "parts": {"tunnel": w.file(box(5, 3))}})
         both = w.t
         w.add({"type": "roads_exact", "anchorId": 1, "key": key, "parts": {"deck": False}})
+        w.add({"type": "roads_exact", "anchorId": 2, "key": key, "parts": {"tunnel": False}})       # (not the origin yet)
+        w.add({"type": "anchor_ready", "requestId": 2, "anchorId": 2, "lat": LAT, "lon": LON, "terrain": w.block()})
+        w.add({"type": "commit_anchor", "anchorId": 2}, "out")
+        moved = w.t
+        w.add({"type": "roads_exact", "anchorId": 2, "key": key, "parts": {"tunnel": False}})
         cap = w.done()
 
         def tall(t):
             sc = scene.Scene(cap, t)
             return {o.what: round(float(np.ptp(o.world(sc)[:, 2]))) for o in sc.objs}
-        self.assertEqual([tall(t) for t in (first, both, None)], [{"deck": 2, "tunnel": 1}, {"deck": 2, "tunnel": 3},
-                                                                  {"deck": 1, "tunnel": 3}])
+        self.assertEqual([tall(t) for t in (first, both, moved, None)],
+                         [{"deck": 2, "tunnel": 1}, {"deck": 2, "tunnel": 3}, {"deck": 1, "tunnel": 3}, {"deck": 1, "tunnel": 1}])
 
     def test_the_parts_are_the_mods(self):
         """Every part the mod's Lua shows is known here by its kind, so nothing new is dropped or misnamed unnoticed."""
@@ -451,8 +463,8 @@ class RenderTest(Base):
 
 
 class ChecksTest(Base):
-    def found(self, cap):
-        return {(f["check"], f["severity"]): f for f in checks.run(cap)}
+    def found(self, cap, t=None):
+        return {(f["check"], f["severity"]): f for f in checks.run(cap, t)}
 
     def test_a_sound_world_has_no_findings(self):
         self.assertEqual(checks.run(self.sound().done()), [])
@@ -512,21 +524,65 @@ class ChecksTest(Base):
                 w.add({"type": "load_progress", "anchorId": 1, "roads": want, "far": [2, 2]})
             self.assertIn(("near-detail", sev), self.found(w.done()), want)
 
+    def test_an_early_look_does_not_miss_what_is_on_its_way(self):
+        w = self.world()
+        w.anchor()
+        w.surround()
+        w.add({"type": "load_progress", "anchorId": 1, "roads": [0, 9], "far": [2, 2]})
+        early = w.t
+        w.road(centre_key(), {"road": (sheet(4), (0, 0, Z))})
+        w.add({"type": "load_progress", "anchorId": 1, "roads": [9, 9], "far": [2, 2]})
+        cap = w.done()
+        got = {(f["check"], f["severity"]): f["title"] for f in checks.run(cap, early)}
+        self.assertNotIn(("near-detail", "error"), got)
+        self.assertIn("still loading (done / wanted: {'roads': [0, 9]})", got[("session", "warning")])
+
+    def test_an_early_look_at_far_ground_on_its_way(self):
+        """No far tile there yet, in a capture that settles later: a warning; one that never came: an error."""
+        for came in (True, False):
+            w = self.world(f"early{came}")
+            w.anchor()
+            w.add({"type": "load_progress", "anchorId": 1, "roads": [0, 0], "far": [0, 8]})
+            early = w.t
+            if came:
+                w.surround()
+            w.add({"type": "load_progress", "anchorId": 1, "roads": [0, 0], "far": [8, 8]})
+            cap = w.done()
+            self.assertIn(("ground", "warning"), self.found(cap, early))
+            self.assertNotIn(("ground", "error"), self.found(cap, early))
+            self.assertEqual(("ground", "error") in self.found(cap), not came)
+
+    def test_captures_of_other_versions(self):
+        cap = self.sound().done()
+        for n, ends in ((1, False), (capture.FORMAT, False), (capture.FORMAT + 1, True)):
+            capture.write_meta(cap.path, dict(cap.meta, format=n))
+            with mock.patch("sys.stderr", io.StringIO()) as said:
+                if ends:
+                    with self.assertRaisesRegex(SystemExit, "newer worldlab"):
+                        scene.Capture(cap.path)
+                else:
+                    scene.Capture(cap.path)
+            self.assertEqual("older worldlab" in said.getvalue(), n == 1)
+
     def test_what_is_not_drawn_is_said(self):
         w, key = self.sound(), centre_key()
         w.road(key, {"newpart": (box(1, 1), local(key, 0, 0, Z))}, h="n")
         w.road(key, {}, "roads_skin")
         w.add({"type": "turbines_tile", "anchorId": 1, "key": "g15_1_1", "data": {"turbines": [{"x": 0, "y": 0, "z": 0}] * 3}})
+        w.road(geotiles.key(*np.add(geotiles.tile_of(LAT, LON), 5)), {}, h="f",
+               listed={"fuel": [{"id": 1}, {"id": 2}], "park": [[0, 0, Z, 0]] * 4})
         w.road("s0_0", {}, rows={"groups": ["lampglow"], "items": [[0, 0, 0, Z + 7, 0, 1, 1, 0.5]] * 2})
         got = self.found(w.done())
-        self.assertEqual(got[("left-out", "info")]["examples"], [{"what": "wind turbines", "count": 3}])
+        self.assertEqual(got[("left-out", "info")]["examples"], [
+            {"what": "parking spots (where the game may put cars)", "count": 4}, {"what": "wind turbines", "count": 3},
+            {"what": "gas and charging stations (canopies, pumps)", "count": 2}])
         self.assertEqual(got[("left-out", "warning")]["examples"], [{"part": "newpart", "count": 1}])
         self.assertEqual(got[("items", "info")]["examples"], [{"groups": "lampglow 2"}])
 
     def test_a_server_that_never_started(self):
         out = os.path.join(self.tmp, "dead")
         os.makedirs(out)
-        capture.write_meta(out, {"format": 1, "lat": LAT, "lon": LON, "settled": False, "error": "the server did not start"})
+        capture.write_meta(out, {"format": capture.FORMAT, "lat": LAT, "lon": LON, "settled": False, "error": "the server did not start"})
         cap = scene.Capture(out)
         self.assertEqual([f["severity"] for f in checks.run(cap)], ["error", "error"])
         self.assertIn("did not start", report.text(report.build(cap)))
@@ -613,11 +669,20 @@ class ReportTest(Base):
             d = report.compare(*caps)
         self.assertEqual((len(d["changed"]), d["changed_total"]), (1, 2))
         self.assertNotIn("WARNING", report.compare_text(json.loads(json.dumps(d))))
-        caps[1].meta.update(settled=False, settings={"expRoadRevamp": True}, experimental=["expRoadRevamp"])
+        for days, steady, want in ((("26", "27"), (0, 0), True), (("26", "26"), (0, 0), False), (("26", "27"), (1, 1), False),
+                                   (("26", "27"), (1, 0), True)):
+            for c, d, st in zip(caps, days, steady):
+                c.meta.update(started=f"2026-12-{d}T23:00:00Z", settings=dict(capture.STEADY) if st else {})
+            self.assertEqual("made on different days" in report.compare_text(report.compare(*caps)), want, (days, steady))
+        for c in caps:
+            c.meta.pop("started")
+        caps[0].meta.update(map_release="2026-11-18.0", settings={})
+        caps[1].meta.update(map_release="2026-12-16.0", settled=False, settings={"expRoadRevamp": True}, experimental=["expRoadRevamp"])
         said = report.compare_text(report.compare(*caps)).splitlines()
         self.assertIn("settings changed: none", said[0])
         self.assertIn("expRoadRevamp=True; switches on: expRoadRevamp", said[1])
         self.assertIn("b had not finished loading", said[2])
+        self.assertEqual(said[3], "map data: Overture 2026-11-18.0 / 2026-12-16.0")
 
     def test_compare(self):
         a, w = self.sound("a").done(), self.sound("b")
@@ -634,6 +699,14 @@ class ReportTest(Base):
         self.assertEqual(d["terrain"]["changed_samples"], 1)
         self.assertAlmostEqual(d["terrain"]["max_m"], 0.5, 2)
         report.compare_text(d)
+
+
+def worldlab_main():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("worldlab_main", ROOT / "tools" / "worldlab" / "__main__.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class CaptureTest(Base):
@@ -682,8 +755,8 @@ class CaptureTest(Base):
         self.assertIn("M.SNAP_DEG = 0.01\nM.SNAP_MAX_LAT = 85.0\n", lua)
         follow = (LUA / "follow.lua").read_text(encoding="utf-8")
         for big, tag in ((True, "1024"), (False, "512")):
-            said = [eval(re.search(rf"^M\.{n}_{tag} = (\d+ - M\.EDGE\S+|[\d.]+)", follow, re.M).group(1).replace("M.EDGE_MARGIN_", "E"),
-                         {}, {"E1024": 600, "E512": 250})
+            said = [lua_number(re.search(rf"^M\.{n}_{tag} = (\d+ - M\.EDGE\S+|[\d.]+)", follow, re.M).group(1),
+                               {"M.EDGE_MARGIN_1024": 600, "M.EDGE_MARGIN_512": 250})
                     for n in ("GRID", "PREPARE_DIST", "COMMIT_DIST", "REACH", "LOOKAHEAD_S", "MIN_LEAD")]
             self.assertEqual(tuple(said), capture.FOLLOW[big])
         self.assertEqual([capture.follow_target(*a) for a in ((0, 0), (300, -70), (0, 0, 20, 0), (0, 0, 0, 100))],
@@ -696,6 +769,76 @@ class CaptureTest(Base):
         self.assertEqual((ask["lat"], ask["lon"], ask["cx"], ask["cy"]), (39.28, -76.59, -256.0, 384.0))
         np.testing.assert_allclose([ask["px"], ask["py"]], [p.x, p.y])
         np.testing.assert_allclose([p.x, p.y], [-293.4, 377.5], atol=1.0)
+
+    def test_the_origin_moves_as_the_mods(self):
+        """rebase.lua: asked for 300 m before the distance, shown at it, asked again 5 s after an error, and again when
+        the block that came is not round the car."""
+        lua = (LUA / "rebase.lua").read_text(encoding="utf-8")
+        self.assertEqual([float(capture._lua_assigned(lua, n)) for n in ("PREFETCH_MARGIN", "RETRY_S", "LATENCY_S", "LEAD_EXTRA_S", "STALE_DIST_1024",
+                                                                         "STALE_DIST_512", "KEEP_EDGE_512")],
+                         [capture.REBASE_ASK_M, capture.RETRY_S, 1.0, capture.REBASE_LEAD_S, capture.STALE_M[True], capture.STALE_M[False],
+                          capture.KEEP_EDGE_M])
+        import geodesy
+        sent, clock = [], [100.0]
+        p = self.player(sent)
+        p.aid, p.anchor, p.block = 1, geodesy.EnuFrame(LAT, LON), (14592.0, 0.0, 1024.0)
+
+        def go(x, dt=1.0):
+            p.x = x
+            clock[0] += dt
+            p.follow(30.0, 0.0)
+            return [m for m in sent if m.get("purpose") == "rebase"]
+
+        def ready(ask, **terrain):
+            t = {"cx": ask["cx"], "cy": ask["cy"], "size": 1024, "squareSize": 1, **terrain}
+            p.on({"type": "anchor_ready", "requestId": ask["requestId"], "anchorId": 2, "lat": ask["lat"], "lon": ask["lon"], "terrain": t})
+        with mock.patch.object(capture.time, "monotonic", lambda: clock[0]):
+            self.assertEqual(go(14699.0), [])
+            ask, = go(14701.0)
+            self.assertEqual((ask["lat"], ask["lon"]), capture.snap_anchor(ask["lat"], ask["lon"]))
+            p.on({"type": "anchor_error", "requestId": ask["requestId"]})
+            self.assertEqual(len(go(14750.0, 4.0)), 1)
+            ask = go(14780.0, 1.5)[1]
+            ready(ask)
+            self.assertEqual((len(go(14999.0)), p.aid), (2, 1))
+            go(15001.0)
+            self.assertEqual(p.aid, 2)
+            self.assertLess(max(abs(p.x - ask["cx"]), abs(p.y - ask["cy"])), 260)
+            self.assertIn({"type": "commit_anchor", "anchorId": 2}, sent)
+            p.aid, p.anchor, p.block = 3, geodesy.EnuFrame(LAT, LON), (14592.0, 0.0, 1024.0)
+            p.y = 0.0
+            ask = go(14800.0)[2]
+            ready(ask, cx=ask["cx"] + 1024.0)
+            go(15001.0)
+            self.assertEqual((p.aid, len(go(15002.0))), (3, 4))
+
+    def test_only_settings_a_capture_reads(self):
+        def of(**given):
+            return capture.Settings(capture.SERVER, given)
+        s = of(quality="ultra", terrainDetail="low")
+        self.assertEqual((s.after_hello()[-1]["buildingScale"], s.after_hello()[-1]["lodScale"]), (1.5, 0.75))
+        self.assertEqual(s.given, {"quality": "ultra", "terrainDetail": "low"})
+        user = tempfile.mkdtemp(dir=self.tmp)
+        of(quality="low").write(user)
+        with open(os.path.join(user, "settings", "beamngEarth.json"), encoding="utf-8") as f:
+            self.assertEqual({k: v for k, v in json.load(f).items() if k in ("groundGrid", "viewDistanceKm", "quality")},
+                             {"groundGrid": "2", "viewDistanceKm": 40, "quality": "low"})
+        with mock.patch("sys.stderr", io.StringIO()) as said:
+            self.assertEqual([of(**{k: v}).values[k] for k, v in (("rebaseDistance", "50"), ("rebaseDistance", 9e9), ("viewDistanceKm", 0), ("lodPx", 9))],
+                             [2000, 16000, 1, 8])
+        self.assertIn("out of the mod's range", said.getvalue())
+        for bad in ({"quality": "auto"}, {"quality": "custom"}, {"clouds": "false"}, {"trees": "low"}, {"lodPx": "nan"},
+                    {"seasonDate": "13-01"}, {"viewDistanceKm": 20, "viewDistanceMode": "horizon"}, {"expWinter": "false", "expLeafCycle": "true"},
+                    {**capture.STEADY, "expLocalSnow": "true"}, {"roadSigns": "false", "expNlRoadSigns": "true"}):
+            with self.assertRaises(SystemExit):
+                of(**bad)
+        self.assertEqual(of(teleportPriority="true").given, {"teleportPriority": True})     # (the server reads it, no game needed)
+        self.assertEqual(of(expWinter="true", expLocalSnow="true").given, {"expWinter": True, "expLocalSnow": True})
+        with mock.patch("sys.stderr", io.StringIO()) as said:                   # (alone it would do nothing)
+            self.assertEqual(of(viewDistanceKm=20).after_hello()[-1]["viewM"], 20000)
+            self.assertEqual(of(quality="high", viewDistanceKm=20).given["viewDistanceMode"], "fixed")
+        self.assertIn("viewDistanceMode set to fixed", said.getvalue())
+        self.assertEqual(of(quality="low", viewDistanceKm=20).after_hello()[-1]["viewM"], 20000)
 
     def test_the_settings_are_a_new_players(self):
         s = capture.Settings(capture.SERVER)
@@ -713,6 +856,36 @@ class CaptureTest(Base):
             with self.assertRaises(SystemExit):
                 capture.Settings(capture.SERVER, bad)
 
+    def capture_args(self, *argv, run=False):
+        """The command line's own parse of `capture LAT LON ... argv`; run: and the capture."""
+        a = worldlab_main().parser().parse_args(["capture", str(LAT), str(LON), "--out", os.path.join(self.tmp, "out"),
+                                                 "--cache", os.path.join(self.tmp, "cache"), *argv])
+        return capture.capture(a) if run else a
+
+    def test_the_command_lines_settings(self):
+        def of(*argv):
+            return capture.Settings(capture.SERVER, capture.chosen(self.capture_args(*argv)))
+        import budget
+        quick = {"viewDistanceMode": "fixed", "viewDistanceKm": capture.QUICK_VIEW_KM}
+        self.assertEqual(of().given, {})
+        self.assertEqual(of("--quick").given, quick)
+        self.assertEqual(of("--quick").after_hello()[-1]["viewM"], capture.QUICK_VIEW_KM * 1000)
+        self.assertEqual(of("--quick", "--setting", "viewDistanceMode=horizon").after_hello()[-1]["viewM"], 0)
+        self.assertEqual(of("--steady").given, capture.STEADY)
+        self.assertEqual(of("--steady", "--revamped-roads", "--setting", "seasonDate=07-01").given,
+                         {**capture.STEADY, "seasonDate": "07-01", "expRoadRevamp": True})
+        limit = budget.limit_mb
+        for gb, want in ((64, "4"), (17, "4"), (8, None), (12, None)):          # (Max RAM is only ever lowered)
+            with mock.patch.object(budget, "limit_mb", lambda gb_=None, setting=None, gb=gb: limit(gb, setting)), \
+                    mock.patch("sys.stderr", io.StringIO()) as said:
+                self.assertEqual(of("--small").given, {**quick, **({"maxRamGb": want} if want else {})}, gb)
+                self.assertEqual("left at auto" in said.getvalue(), want is None)
+        self.assertEqual(of("--small", "--setting", "maxRamGb=6").given["maxRamGb"], "6")
+        # (a process of its own, as the command line's: nothing else has put the server's folder on the path)
+        p = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(ROOT / 'tools' / 'worldlab')!r}); "
+                            "import capture; print(capture.small_ram())"], capture_output=True, text=True, cwd=self.tmp)
+        self.assertIn(p.stdout.strip(), ("4", "None"), p.stderr)
+
     def test_the_switches_are_a_players(self):
         """start.py's own code puts the switches into the server's environment; one set by hand stays."""
         import experimental
@@ -720,14 +893,44 @@ class CaptureTest(Base):
         for given, extra in (({}, {}), ({"expRoadRevamp": True}, {"BNE_WINTER": "off"})):
             user = tempfile.mkdtemp(dir=self.tmp)
             capture.Settings(capture.SERVER, given).write(user)
-            env, ids = capture.server_env(capture.SERVER, user, dict(clean, **extra))
+            env, ids, release, _why = capture.server_env(capture.SERVER, user, dict(clean, BNGE_OVERTURE_RELEASE="2026-10-21.0", **extra),
+                                                         ["--cache-dir", self.tmp, "--offline"])
+            self.assertEqual((release, env["BNGE_OVERTURE_RELEASE"]), ("2026-10-21.0",) * 2)
             want = experimental.apply(dict(extra), user)
             self.assertEqual(ids, want)
             self.assertEqual("expRoadRevamp" in ids, bool(given))
             self.assertEqual(env.get("BNE_ROADSYS"), "surface" if given else None)
             self.assertEqual(env["BNE_WINTER"], extra.get("BNE_WINTER", "on"))
             self.assertNotIn("BNGEARTH_RESTARTABLE", env)
+        # (the release's pick is told --extra's options too: --offline among them asks no network)
+        with mock.patch.object(capture.subprocess, "run", side_effect=RuntimeError("not run")) as run, self.assertRaises(RuntimeError):
+            self.capture_args("--extra=--offline", run=True)
+        self.assertEqual(run.call_args_list[0].args[0][-3:], ["--cache-dir", os.path.join(self.tmp, "cache"), "--offline"])
+        # (the release as start.py picks it: offline with nothing kept, the build's own)
+        import overturepick
+        user = tempfile.mkdtemp(dir=self.tmp)
+        capture.Settings(capture.SERVER, capture.STEADY).write(user)
+        env, ids, release, why = capture.server_env(capture.SERVER, user, {k: v for k, v in clean.items() if k != "BNGE_OVERTURE_RELEASE"},
+                                                    ["--cache-dir", self.tmp, "--offline"])
+        self.assertEqual((release, env["BNGE_OVERTURE_RELEASE"], bool(why)), (overturepick.RELEASE, overturepick.RELEASE, True))
+        self.assertEqual({i for i in ids if re.search("Winter|Wet|Snow|Leaf|RoadState", i)}, set())       # (--steady)
         self.assertEqual(capture.switches_of({"BNE_A": "1", "BNE_X_TOKEN": "s", "PATH": "p"}), {"BNE_A": "1", "BNE_X_TOKEN": "(set)"})
+        plain = {"A": "1", "BNE_UNDERPASS": "on", "BNE_ROAD_PASSAGE": "off", "PATH": "/bin", "BNE_PATCH": "1", "URL": "https://a.example/x@2"}
+        hidden = {"my_password": "s", "X_AUTH": "s", "CREDS": "s", "cookie": "s", "GH_PAT": "s", "https_proxy": "s", "URL": "http://me:pw@a.example/"}
+        self.assertEqual(capture.without_secrets(plain), plain)
+        self.assertEqual(capture.without_secrets(hidden), dict.fromkeys(hidden, "(set)"))
+        self.assertEqual(capture.options_without_secrets(["--trees", "off", "--api-key", "s", "--auth=s", "--url", "http://me:pw@a", "--season=fall"]),
+                         ["--trees", "off", "--api-key", "(set)", "--auth=(set)", "--url", "(set)", "--season=fall"])
+
+    def test_an_older_captures_secrets_are_not_shown(self):
+        cap = self.sound().done()
+        path = os.path.join(cap.path, "meta.json")
+        meta = {**cap.meta, "env": {"GH_PAT": "hush"}, "switches": {"BNE_SRC": "http://me:hush@a.example"}, "extra": ["--auth=hush"]}
+        Path(path).write_text(json.dumps(meta), encoding="utf-8")
+        old = scene.Capture(cap.path)
+        other = self.sound("other").done()
+        self.assertNotIn("hush", json.dumps([report.build(old), report.compare(old, other)], default=str))
+        self.assertIn("GH_PAT", json.dumps(report.build(old), default=str))
 
     def test_extra_cannot_name_the_players_cache(self):
         for bad in ("--cache-dir=/x", "--cache-d", "--user-dir", "--port=1"):
@@ -848,13 +1051,9 @@ class ViewTest(Base):
 
 class CommandTest(Base):
     def run_cli(self, *argv):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("worldlab_main", ROOT / "tools" / "worldlab" / "__main__.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = mod.main(list(argv))
+            code = worldlab_main().main(list(argv))
         return code, out.getvalue()
 
     def test_commands(self):
