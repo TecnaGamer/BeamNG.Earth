@@ -29,6 +29,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Fixed
 - 3D models from 3dmr.eu should less often stand turned the wrong way, and the ordinary building they replace should less often show through them (seen at the Pentagon). Some models also move a few metres onto their mapped building. Not yet checked in a game.
+- Bare ground should show less often inside the lanes at the ends of bridges, where the ground stands a few centimetres over the bridge's road beside a road at another height: the asphalt and its lane lines are now drawn on that ground (standard roads). What the tyres drive on is unchanged. Not yet checked in a game.
 - Reduced the chance of a road tile failing to build on very narrow paved roads (1.6 to 2.0 m wide, as on some Philadelphia streets): they now get no dip (sag) puddles, while their gutter and wheel-path puddles stay (thanks focalfury, #1795). Not yet checked in a game.
 - Ghost Traffic 1.7 should keep spawning cars as you drive into newly loaded areas, without restarting traffic (thanks MihneaTeodorStoica, #1769). Not yet checked in a game.
 - Traffic should no longer drive both ways round a roundabout that has a bridge or viaduct passing over it (GitHub #1703, thanks Nukeys, #1724). Checked with new tests and in a game.
