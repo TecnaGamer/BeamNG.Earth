@@ -46,7 +46,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 62          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 63          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -67,7 +67,8 @@ VERSION = 62          #(the cached cells hold their groups: 14 for the regional 
                       # _leaf_typed; 36: NZ's mapped needle-leaved forests pines, and fewer untyped conifers in
                       # predominantly deciduous woods (dev), and on the lane branch no tree on the asphalt between a
                       # small island's kerb and its roads, _mask_corners; 62: both together, the road train (37 to
-                      # 61 were used by other branches' caches in git history, so not reused))
+                      # 61 were used by other branches' caches in git history, so not reused); 63: France's measured
+                      # buildings the map lacks kept clear)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -771,6 +772,28 @@ class Vegetation:
             self._short()
             return [None] * len(f.kind)
 
+    # --- the measured layers that come per map cell (France: bdtopo.Source and its kin) ---
+    MEASURED = ("bdtopo",)
+
+    def _measured_start(self, key):
+        """{name: source} of the MEASURED layers that cover cell key, their downloads started (the cell's own only)."""
+        out = {}
+        for name in self.MEASURED:
+            src = getattr(self.md, name, None)
+            if src is not None and src.wanted(key):
+                src.prefetch([key])
+                out[name] = src
+        return out
+
+    def _measured(self, sources, name, key):
+        """The records of a layer _measured_start named, waited for a bounded time (bdtopo.Source.wait), or None: the
+        cell is then served without them and not kept (_short)."""
+        src = sources[name]
+        got = src.cached(key) if src.wait([key]) else None
+        if got is None:
+            self._short()
+        return got
+
     def _build(self, x, y):
         paths = _PathClearance()
         items = self._build_items(x, y, paths)
@@ -805,6 +828,8 @@ class Vegetation:
         lon0_, lat0_, lon1_, lat1_ = cd.bounds
         near_water = np.zeros(h.shape, bool) if _in_box((lat0_ + lat1_) / 2, (lon0_ + lon1_) / 2, RIPARIAN_BOX) \
             else None                       # (within RIPARIAN_M of a river, lake or shore: riverside poplars)
+        measured = self._measured_start(key)
+        blds = []                           # (the 3 x 3 cells' buildings: the measured ones the map lacks, below)
         road_cells = []
         clump_roads = []                    # (the carriageways the far clumps keep off: clumps)
         lands = {}                          # (the natural features, natural.py: each cell's land layer; switches on)
@@ -822,6 +847,7 @@ class Vegetation:
                     self._short()
                     continue
                 _mask_polys(c2.layers.get("buildings"), blocked, chm, 1.0)
+                blds.append(c2.layers.get("buildings"))
                 _mask_polys(c2.layers.get("water"), blocked, chm, 0.0, kind=3)
                 _mask_roads(c2.layers.get("roads"), road, chm, specs=self._specs, walks=True)
                 _mask_roads(c2.layers.get("roads"), curb, chm, push, clear=TREE_PIT_M, specs=self._specs)
@@ -835,6 +861,9 @@ class Vegetation:
                 road_cells.append(c2.layers.get("roads"))
                 if natural.VEG_ON and (natural.TREES or (dx, dy) == (0, 0)):
                     lands[(dx, dy)] = self._land(kk)
+        if "bdtopo" in measured:            # (France's buildings the map lacks: bdtopo.extras draws them)
+            import bdtopo
+            _mask_polys(bdtopo.tree_mask(self._measured(measured, "bdtopo", key), blds), blocked, chm, 1.0)
         try:                                # (the verdicts' home cells: the file's check, _load)
             self._tl.rs = rs_cells(road_cells)
         except Exception as e:              # (unknown: the cell not kept)

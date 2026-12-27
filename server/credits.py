@@ -152,8 +152,8 @@ LONG = {
                 "and the CSDI Portal, data changed",
     "roof:3dbag": "Roof shapes and heights in the Netherlands: \u00a9 3DBAG by tudelft3d and 3DGI (CC BY 4.0), "
                   "data changed",
-    "bld:bdtopo-fr": "Building heights, storeys, materials and use: IGN, BD TOPO (Licence Ouverte / Etalab 2.0), "
-                     "data changed",
+    "bld:bdtopo-fr": "Buildings the map lacks, building heights, storeys, materials and use: IGN, BD TOPO (Licence "
+                     "Ouverte / Etalab 2.0), data changed",
     "bld:landsd-hk": "Building heights and storeys in Hong Kong: Building layer of the Lands Department, (c) "
                      "Government of the Hong Kong SAR, from the CSDI Portal, data changed",
     "bld:nyc-3d": "NYC Office of Technology and Innovation, 3-D Building Model (2014); NYC Building Footprints",

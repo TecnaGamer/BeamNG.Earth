@@ -7,6 +7,7 @@ What changed in each release of BeamNG.Earth, newest first.
 (The bridge, tunnel, lane and street changes below come from several branches that were only just put together. The combination has not been checked in a game yet: where a line says something was seen in a game or in a test drive, that was one branch alone. Most need the new server module.)
 
 ### Added
+- France: farm buildings, sheds and houses the map is missing should now appear, at their measured heights, from the national map agency's data (thanks Madderose, #1422). Not yet checked in a game by us.
 - Germany: the ten federal states that had no detailed aerial photos (Hamburg, Bremen, Schleswig-Holstein, Mecklenburg-Western Pomerania, Brandenburg, Saxony-Anhalt, Saxony, Thuringia, Saarland and Rhineland-Palatinate) should now get 20 cm photos from their open data on the near and middle ground (thanks Henner4746, #1542). Not yet checked in a game by us.
 - The 2D map should now show the roads you have driven as a cyan line that stays between sessions, with a total distance driven and a scale bar (Layers > Roads driven tracker, on by default; the distances stay on your computer). GitHub #365, thanks OmdevShastri, #494. The line on the map and the driven distance were checked in a game.
 - Poland should now have its own road signs: the D-6 pedestrian crossing sign (also on the left of one-way roads), the yellow give-way sign and speed limits in Poland's own digits and sizes (thanks Mob1K7105, #1503). The crossing sign was checked in a game (Warsaw); the give-way and speed signs not yet.

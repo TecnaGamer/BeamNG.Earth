@@ -7136,6 +7136,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 182: roofphoto::roof_photo_colours (buildings.RoofPhoto: roof colours from the cached orthophoto)
     m.add_function(wrap_pyfunction!(bdtopo::bdtopo_points, m)?)?;
     m.add_function(wrap_pyfunction!(bdtopo::bdtopo_match, m)?)?;
+    m.add_function(wrap_pyfunction!(bdtopo::bdtopo_unmatched, m)?)?;     // (PR #1422: needs the next VERSION)
     // 183: bdtopo::bdtopo_points,
     // bdtopo::bdtopo_match (France's measured buildings, server/bdtopo.py: PR #456's BD TOPO join, ported)
     // 184: building_walls' vary / win_cells (wall_cells: the night windows' cells, PR #916 reworked)
