@@ -87,9 +87,8 @@ M.SCHEMA = {
   -- the settings page (earthSettingsStore.js has its own list), the file's version unchanged; 'normal' is the old code
   propDistance = { kind = 'enum', default = 'normal', values = { 'normal', 'far', 'farther' },
     label = 'Prop draw distance' },
-  -- the terrain rim skirt (rimskirt.lua, tq566: the block's edge ring of holes filled by draw-only shapes): opt-in, set
-  -- by settings.set or a prepared file only, as propDistance (not in a preset, not on the page, the version unchanged)
-  rimSkirt = { kind = 'bool', default = false, label = 'Terrain rim skirt' },
+  -- Draw-only strips over the block's outer ring of holes (rimskirt.lua), budgeted by the governor.
+  rimSkirt = { kind = 'bool', default = true, label = 'Fill terrain gaps' },
   nightLights = { kind = 'enum', default = 'normal', values = { 'few', 'normal', 'many' }, label = 'Street lamp lights' },
   -- the road surface's wear (server roadwear.py, the message road_wear): off; basic (a concrete road's joints, grassy
   -- edges on country roads); full (also crack lines, patches, potholes, oil spots, autumn leaves; the tyre polish, crack
@@ -387,30 +386,30 @@ M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, q
 -- the first run (M.detectQuality).
 M.PRESET_KEYS = { 'trees', 'treeDistance', 'groundCover', 'groundCoverDensity', 'grassDistance', 'rocks', 'nightLights', 'distantTrafficQuality',
   'viewDistanceMode', 'viewDistanceKm', 'terrainDetail', 'buildingDistance', 'groundPhoto', 'objectDetail', 'roadDetail',
-  'groundGrid', 'terrainShadows', 'cliffDetail', 'plumeDetail' }
+  'groundGrid', 'terrainShadows', 'rimSkirt', 'cliffDetail', 'plumeDetail' }
 -- (plumeDetail: low on Low and on Medium, the Steam Deck's first-run pick (Handheld): 60 billow moves a frame, at most
 -- 8 plumes; plumes.lua's tiers)
 M.PRESETS = {
   low = { cliffDetail = 'low', trees = 'low', treeDistance = 'near', groundCover = false, groundCoverDensity = 'low', grassDistance = 'near',
     rocks = true, nightLights = 'few', viewDistanceMode = 'fixed', viewDistanceKm = 40, terrainDetail = 'low',
     buildingDistance = 'near', groundPhoto = '1024', objectDetail = 'game', distantTrafficQuality = 'low', roadDetail = 'off',
-    groundGrid = '2', terrainShadows = false, plumeDetail = 'low' },
+    groundGrid = '2', terrainShadows = false, rimSkirt = false, plumeDetail = 'low' },
   medium = { cliffDetail = 'medium', trees = 'medium', treeDistance = 'medium', groundCover = true, groundCoverDensity = 'low',
     grassDistance = 'normal', rocks = true, nightLights = 'few', viewDistanceMode = 'horizon', viewDistanceKm = 100,
     terrainDetail = 'normal', buildingDistance = 'normal', groundPhoto = '2048', objectDetail = 'game', distantTrafficQuality = 'medium',
-    roadDetail = 'basic', groundGrid = '2', terrainShadows = false, plumeDetail = 'low' },
+    roadDetail = 'basic', groundGrid = '2', terrainShadows = false, rimSkirt = false, plumeDetail = 'low' },
   high = { cliffDetail = 'normal', trees = 'normal', treeDistance = 'normal', groundCover = true, groundCoverDensity = 'normal',
     grassDistance = 'normal', rocks = true, nightLights = 'normal', viewDistanceMode = 'horizon', viewDistanceKm = 100,
     terrainDetail = 'normal', buildingDistance = 'normal', groundPhoto = '2048', objectDetail = 'game', distantTrafficQuality = 'high',
-    roadDetail = 'full', groundGrid = '1', terrainShadows = true, plumeDetail = 'high' },
+    roadDetail = 'full', groundGrid = '1', terrainShadows = true, rimSkirt = true, plumeDetail = 'high' },
   ultra = { cliffDetail = 'high', trees = 'high', treeDistance = 'far', groundCover = true, groundCoverDensity = 'high', grassDistance = 'normal',
     rocks = true, nightLights = 'many', viewDistanceMode = 'horizon', viewDistanceKm = 100, terrainDetail = 'high',
     buildingDistance = 'far', groundPhoto = '2048', objectDetail = 'game', distantTrafficQuality = 'high', roadDetail = 'full',
-    groundGrid = '1', terrainShadows = true, plumeDetail = 'high' },
+    groundGrid = '1', terrainShadows = true, rimSkirt = true, plumeDetail = 'high' },
   extreme = { cliffDetail = 'extreme', trees = 'extreme', treeDistance = 'max', groundCover = true, groundCoverDensity = 'high',
     grassDistance = 'far', rocks = true, nightLights = 'many', viewDistanceMode = 'horizon', viewDistanceKm = 100,
     terrainDetail = 'extreme', buildingDistance = 'max', groundPhoto = '4096', objectDetail = 'extreme', distantTrafficQuality = 'high',
-    roadDetail = 'full', groundGrid = '1', terrainShadows = true, plumeDetail = 'high' },
+    roadDetail = 'full', groundGrid = '1', terrainShadows = true, rimSkirt = true, plumeDetail = 'high' },
 }
 M.PRESET_ORDER = { 'low', 'medium', 'high', 'ultra', 'extreme' }
 
@@ -545,6 +544,10 @@ function M.load(path)
       end
     end
     M.fillNewKnobs(data)
+    -- Older files saved the hidden rim switch as false even on High and above. A manual
+    -- change now selects Custom, so a player's opt-out survives the next load.
+    local preset = M.PRESETS[values.quality]
+    if preset and preset.rimSkirt then values.rimSkirt = true end
     local ver = M.fileVersion(data)
     -- (town signs became on by default with version 2, the user 2026-11-10: a file from before had false as the
     -- old default, not as a choice; once saved as version 2 the player's own setting stands)
@@ -917,7 +920,10 @@ M.APPLY = {
     sendGraphics()
   end,
   grassDistance = function(v) require('beamngEarth/groundcover').setDistance(v) end,
-  terrainShadows = function(v) require('beamngEarth/terrain').setCastShadows(v) end,
+  terrainShadows = function(v)
+    require('beamngEarth/terrain').setCastShadows(v)
+    require('beamngEarth/farfield').setCastShadows(v)
+  end,
   objectDetail = function(v) require('beamngEarth/enginepref').setLevel(v, inOurLevel()) end,
   streetLampBrightness = function(v) require('beamngEarth/nightlights').setBrightness(v) end,
   streetLampGlow = function(v) require('beamngEarth/nightlights').setGlow(v) end,

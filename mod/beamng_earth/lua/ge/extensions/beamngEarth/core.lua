@@ -452,7 +452,7 @@ local function loadBlock(tr, aid)
   return ok, err
 end
 
--- Terrain rim skirt (tq566, rimskirt.lua; the rimSkirt setting, default off): the block's edge ring of holes (the .ter
+-- Terrain rim skirt (tq566, rimskirt.lua; the rimSkirt setting, High and above): the block's edge ring of holes (the .ter
 -- writer's material 255 on rows / columns 0 and N-1) filled by four draw-only TSStatics. Off: the module is never
 -- required and nothing here does more than test M._rim. The block's holed state is kept either way (tri-state):
 -- st.groundHoled true = its .ter installed (the ring is holes), false = PNG-only and known current, nil = unknown /
