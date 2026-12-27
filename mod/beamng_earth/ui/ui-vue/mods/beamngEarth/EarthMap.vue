@@ -181,9 +181,9 @@
         <span v-if="weatherBadge.temp != null">{{ weatherBadge.temp }}</span>
         <span v-if="weatherBadge.localTime">{{ weatherBadge.localTime }}</span>
       </div>
-      <div v-if="state.roadsDriven && state.roadsDriven.totalKm > 0" class="odometer-badge" title="Exploration Odometer (Issue #365): Total distance driven on Earth">
-        <span class="odo-label">DRIVEN</span>
-        <span class="odo-val">{{ fmtMiles((state.roadsDriven.totalKm || 0) * 1000) }}</span>
+      <div v-if="state.roadsDriven && state.roadsDriven.totalKm > 0" class="weather-badge" title="Exploration Odometer (Issue #365): Total distance driven on Earth">
+        <span>DRIVEN</span>
+        <span>{{ fmtMiles((state.roadsDriven.totalKm || 0) * 1000) }}</span>
       </div>
       <div class="search" @mousedown.stop @focusin="searchFocused = true; searchPicked = false" @focusout="searchFocusOut">
         <div class="search-field">
@@ -3196,18 +3196,6 @@ const fmtLatLon = mm.fmtLatLon
 .map-grid .route-line-casing { stroke: rgba(10, 40, 80, 0.85); stroke-width: 8; }
 .map-grid .route-line { stroke: #3aa0ff; stroke-width: 5; }
 .map-grid .route-done { stroke: rgba(200, 200, 200, 0.6); stroke-width: 4; }
-.odometer-badge {
-  display: flex; gap: 6px; align-items: center; padding: 4px 10px;
-  background: rgba(0, 180, 240, 0.18); border: 1px solid rgba(0, 210, 255, 0.45);
-  border-radius: 4px; font-size: 12px; color: #7fe4ff; font-weight: 500;
-  box-shadow: 0 0 10px rgba(0, 210, 255, 0.15);
-}
-.odometer-badge .odo-label {
-  font-size: 10px; opacity: 0.75; letter-spacing: 0.5px; font-weight: 600;
-}
-.odometer-badge .odo-val {
-  font-weight: 600;
-}
 .bottom-left-group { display: flex; gap: 8px; align-items: flex-end; }
 .scale-bar-wrap {
   display: flex; flex-direction: column; align-items: center; gap: 2px;

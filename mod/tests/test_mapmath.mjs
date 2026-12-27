@@ -135,5 +135,7 @@ console.log("mapmath fallback ok:", fb.length, "stand-ins for", tiles.length, "t
   assert.equal(m.placesShown.value, true)
   assert.equal(vue.match(/panelOpen\.value = true/g).length, 1, "Places is opened by showPlaces() only (else it can stay hidden under a menu)")
   assert.doesNotMatch(vue.slice(vue.indexOf("<style")), /top: (56|60|100)px|100% - 56px/, "no box at a fixed height under the bar")
+  // the distance driven: the weather badge's look (it was pale blue on a see-through box, unreadable on a photo)
+  assert.match(vue, /<div v-if="state\.roadsDriven && [^\n]*class="weather-badge"/)
   console.log("mapmath bar layout ok")
 }
