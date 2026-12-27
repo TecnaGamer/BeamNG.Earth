@@ -254,6 +254,19 @@ What changed in each release of BeamNG.Earth, newest first.
 - A mapped footbridge beside a railway that cannot clear the road under it should no longer be built across the lanes with standard roads (as already with Revamped roads): it could block an underpass there (#2138, #2180). Such a footbridge is left out. Checked offline, not yet in a game.
 - Railway stations: where a mapped walkway passes under the railway's bridge beside a road, no closed passage should be dug into the road's cutting any more; its roof lay on the lanes and its walls blocked the underpass (#2138). A platform over such a road should stay level and span it, instead of sagging into the cutting and closing it with its walls. Checked offline, not yet in a game.
 - Revamped roads: the lanes of motorway exits and entrances should now leave the main road where the real ramp does; many ran on beside it for up to 170 m and more and ended in the grass (#2173). Checked offline, not yet in a game.
+- 2D map, satellite layer: the black patches in bright snow, ice, white sand, salt flats and on bright roofs should now be gone when zoomed in (e.g. New Zealand's Southern Alps, Denali, White Sands). They are filled from the next imagery source or, where none has a picture, softly from the ground round them. A few very large ones can still show when zoomed far out. Satellite tiles saved by older versions are rebuilt once (GitHub #1224). Not yet checked in a game.
+- Map, Cache layer: places in the far north (from about 58 degrees) should now show the same state on a wide map as when zoomed in. Not yet checked in a game.
+- Map, Cache layer: a pre-cached place should now show "Ready to drive" also where there are no aerial photos, and with the generated ground (GitHub #1215). Not yet checked in a game.
+- Map, Cache layer: roads, buildings and water downloaded as compact cells should now count as cached (GitHub #1215). Not yet checked in a game.
+- Map, Cache layer: files removed from the cache while the map is being moved should no longer stay shown as cached until the next start. Not yet checked in a game.
+- 2D map: on smaller windows (1280x720) and in longer languages the top bar's buttons should now stay readable, on a second row if needed, and the GPS box, Places and the Layers and Players menus should no longer cover each other. Not yet checked in a game.
+- 2D map: the distance you have driven should now be easy to read, on the same dark background as the weather badge. Not yet checked in a game.
+- 2D map: the distance driven, the roads driven layer, the zoom, the controller hints and a few messages should now appear in your language, and a station's distance should follow the game's units. Not yet checked in a game.
+- 3D map: on small screens (1280x720) and in languages with longer words, the place name, the help line and the "Teleport here?" box should no longer cover each other; long place names wrap. Not yet checked in a game.
+- 3D map: the view's height should now be shown in kilometres and metres when the game is set to metric units. Not yet checked in a game.
+- 3D map: the messages for saving a view, for why a teleport is not possible yet and for a GPS change that came too late should now be in your language. Not yet checked in a game.
+- 3D map: country, state and district names in capitals should no longer keep small accented letters ("CURAÇAO", not "CURAçAO"); Greek and Cyrillic district names should be in capitals too. Not yet checked in a game.
+- 3D map: street, place, district and town names should no longer stay at sea level (hidden inside mountains or off their place) when the ground under them loads late. Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
