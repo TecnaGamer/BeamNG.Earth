@@ -95,4 +95,39 @@ local cleanups=0;local disable=M.setEnabled
 M.setEnabled=function(on)cleanups=cleanups+1;return disable(on)end
 for _=1,1000 do M.updateGFX(.016)end
 T.check(cleanups==0,'a disabled unbound helper stays idle without repeating lifecycle cleanup')
+-- GitHub #1729: a probe that overruns PROBE_MAX_S on a road the previous
+-- finished probe proved clear keeps a braking ceiling inside that proven
+-- distance instead of ordering speed 0 (Autodrive sawtoothed 72-96 km/h).
+local function clearRoad(E)E.obj.castRayStatic=function(_,o,d,length)return length end end
+local function settle(step)
+  local s=step();local frames=1
+  while s.probePending and frames<400 do s=step();frames=frames+1 end
+  return s
+end
+local function overrun(M,step)
+  M.PROBE_MAX_S=.03
+  local s=step();local frames=1
+  while not(s.probePending and s.reason and s.reason:match('probe'))and frames<400 do s=step();frames=frames+1 end
+  return s
+end
+M,B,p,md,ids,step,calls,E=fixture(true);clearRoad(E)
+status=settle(step)
+T.check(not status.probePending and status.phase=='idle' and B.routeSpeed==30,'a clear road releases the stock speed policy')
+status=overrun(M,step)
+T.check(status.probePending and B.routeSpeed>0,'an overrun after a clear probe keeps the car moving')
+T.check(status.reason~='probe budget exceeded','an overrun after a clear probe uses its proven distance')
+T.check(B.routeSpeed<=20+1e-9,'an overrun never asks for more than the current speed')
+p.y=p.y+150;status=step()
+T.check(status.probePending and B.routeSpeed==0,'an overrun past the proven distance still stops')
+M,B,p,md,ids,step,calls,E=fixture(true)
+status=settle(step);local blockedCap=B.routeSpeed
+T.check(status.phase=='blocked' and blockedCap>0,'an obstacle ahead gives a finite braking ceiling')
+status=overrun(M,step)
+T.check(status.probePending and B.routeSpeed>0 and B.routeSpeed<=blockedCap+1e-9,'an overrun before an obstacle keeps that obstacle ceiling')
+M,B,p,md,ids,step,calls,E=fixture(true);clearRoad(E)
+settle(step);M.reset();M.bindPath(ids,md);status=overrun(M,step)
+T.check(B.routeSpeed==0 and status.reason=='probe budget exceeded','reset forgets the proven distance')
+M,B,p,md,ids,step,calls,E=fixture(true);clearRoad(E)
+settle(step);M.bindPath({2,3,4},md,true);status=overrun(M,step)
+T.check(B.routeSpeed==0 and status.reason=='probe budget exceeded','a new route forgets the old route proven distance')
 T.done('obstacle probe frame budget')
