@@ -15,6 +15,8 @@
   "beamngEarth.controls.reportNote.desc": "Captura a tela e registra a localização, o desempenho e o hardware. Abre um formulário para problemas no mapa ou de desempenho, falhas e sugestões. Salva um relato pronto para publicar no GitHub (Ctrl+Shift+E).",
   "beamngEarth.controls.reportBench.title": "BeamNG.Earth: Análise de desempenho (30 s)",
   "beamngEarth.controls.reportBench.desc": "Registra os tempos dos quadros durante 30 s de direção e abre o relatório de desempenho (Ctrl+Shift+Y).",
+  "beamngEarth.controls.busLines.title": "BeamNG.Earth: linhas de ônibus",
+  "beamngEarth.controls.busLines.desc": "Abre a janela de linhas de ônibus: busque as linhas reais próximas (do OpenStreetMap) e dirija uma delas, com os pontos em ordem nos letreiros do ônibus urbano.",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth: Rota até o posto mais próximo",
   "beamngEarth.controls.nearestStation.desc": "Configura o GPS para ir ao posto de combustível mais próximo ou ao carregador mais próximo em um carro elétrico (Ctrl+Shift+Q). O aviso de pouco combustível mostra o atalho.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: Mapa do mundo",

@@ -896,4 +896,31 @@ do
   G.CHECK_S = check
   beamngEarth_core, getPlayerVehicle = savedCore, savedGet
 end
+-- a bus line's route (busline.lua): asked with the profile 'bus' until the GPS is given anything else
+do
+  local savedCore, savedGet = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle')
+  local sent = {}
+  beamngEarth_core = { requestRoute = function(...) sent[#sent + 1] = { n = select('#', ...), profile = select(8, ...) } return true end,
+    takeRoute = function() return nil end }
+  getPlayerVehicle = function() return nil end
+  local anchor = { geodeticToEnu = function(_, lat, lon) return lon * 1000, lat * 1000, 0 end }
+  local stops = { { lat = 1, lon = 0 }, { lat = 2, lon = 0 } }
+  local function asked() G.update(anchor, { x = 0, y = 0, lat = 0, lon = 0 }) return sent[#sent].profile end
+  G.clear()
+  T.check(G.profile() == nil, 'no route: no profile')
+  T.check(G.setRoute(stops, 'bus') and G.profile() == 'bus' and asked() == 'bus', 'a bus line: asked as a bus')
+  T.check(G.setRoute({ { lat = 99, lon = 0 } }) == false and G.profile() == 'bus', 'a refused route changes nothing')
+  for name, set in pairs({ setDestination = function() G.setDestination(1, 1) end, setRoute = function() G.setRoute(stops) end,
+      setQueue = function() G.setQueue(stops) end }) do
+    G.setRoute(stops, 'bus')
+    set()
+    T.check(G.profile() == nil and asked() == nil, name .. ' after a bus line: a car\'s route')
+  end
+  G.setRoute(stops, 'bus')
+  G.clear()
+  T.check(G.profile() == nil, 'cleared')
+  T.check(G.setDestination(1, 1) and G.profile() == nil and asked() == nil, 'the next destination: a car\'s route')
+  G.clear()
+  beamngEarth_core, getPlayerVehicle = savedCore, savedGet
+end
 T.done('test_gps')

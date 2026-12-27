@@ -328,7 +328,7 @@ local function requestRoute(player)
     via = {}
     for k, w in ipairs(vias) do via[k] = { w.lat, w.lon } end
   end
-  if c.requestRoute(nextId, player.lat, player.lon, to.lat, to.lon, b, via) then
+  if c.requestRoute(nextId, player.lat, player.lon, to.lat, to.lon, b, via, M._profile) then
     pendingId, lastRequest, routedAvoid = nextId, os.clock(), avoidHighways()
   end
 end
@@ -354,6 +354,7 @@ function M.setDestination(lat, lon, name)
   lat, lon = tonumber(lat), tonumber(lon)
   if not placeOk(lat, lon) then return false end
   dest, vias, chained = { lat = lat, lon = lon, name = name }, {}, false
+  M._profile = nil               -- (M.setRoute's: a field, not a local)
   newLeg()
   changed()
   return true
@@ -393,8 +394,14 @@ local function setStops(points, queue)
   return true
 end
 -- The GPS through waypoints (the API, one route): points as M.routeStops takes them, the last the destination. True,
--- or false and why.
-function M.setRoute(points) return setStops(points, false) end
+-- or false and why. profile 'bus' routes them as a bus may drive (a bus line's stops: busline.lua; server routing.plan).
+function M.setRoute(points, profile)
+  local ok, why = setStops(points, false)
+  if ok then M._profile = profile end
+  return ok, why
+end
+-- setRoute's profile while that route is the GPS's, else nil (another destination was set, cleared or arrived at).
+function M.profile() return dest and M._profile or nil end
 -- The maps' stops: the same points as a queue of plain destinations, driven to one after another (tq266).
 function M.setQueue(points) return setStops(points, true) end
 
@@ -411,7 +418,7 @@ end
 function M.clear()
   surfaceGap=false
   if auto then M.setAutodrive(false, chained) end   -- (the maps' queue cleared: its active stop removed, setStops)
-  vias, chained = {}, false
+  vias, chained, M._profile = {}, false, nil
   changed()
   dest, route, routeError, pendingId, enu, info, routeRetryAt = nil, nil, nil, nil, nil, nil, nil
   downloadProgress = nil
