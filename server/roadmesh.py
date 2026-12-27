@@ -1269,6 +1269,31 @@ def follow_ground(P, UV, T, grid, i0, j0, tol=None, cell=GRID_M, step_m=None, cl
     return np.asarray(a), np.asarray(b), np.asarray(c), np.asarray(d)
 
 
+DECK_GROUND_MAX_M = 0.3     # m the ground may stand over a deck and still be its road (_over_decks); more is a bank
+
+
+def _over_decks(P, UV, T, off, overlay, frame, elev, q):
+    """The decks' road surface and markings laid on the drawn ground where that stands over the deck, by at most
+    DECK_GROUND_MAX_M: (points, uvs, triangles, source triangle), or None: earthfast.deck_ground_cover (deckcover.rs).
+    The ground of a road beside a deck, or the land's own bumps, showed unpaved inside a lane there. off (m,): m each
+    triangle lies over its deck's top, and here over the ground (nan: not a deck's). overlay (m,): not a surface."""
+    import fast
+    import roadsys
+    deck = np.isfinite(off) & ~overlay
+    # (BNE_ROADSYS=surface: its ceiling lowers the ground under the decks instead; decks alone may be built without a
+    # ground)
+    if elev is None or not deck.any() or roadsys.CEIL:
+        return None
+    fast.require(0, "deck_ground_cover")
+    grid, i0, j0 = _height_grid(frame, elev, P[:, :2], q, tris=T[deck])
+    f64 = np.float64
+    got = fast._ef.deck_ground_cover(np.ascontiguousarray(P[:, :3], f64), np.ascontiguousarray(UV, f64),
+                                     np.ascontiguousarray(T, np.int64), np.ascontiguousarray(off, f64),
+                                     np.ascontiguousarray(overlay, bool), np.ascontiguousarray(grid, f64), int(i0),
+                                     int(j0), float(GRID_M), DECK_GROUND_MAX_M)
+    return got if len(got[2]) else None
+
+
 def _shared(P, UV, T):
     """The mesh with its equal points (position and uv to 0.1 mm) made one."""
     import fast
@@ -1720,6 +1745,7 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
     P, UV, T, M = [], [], [], []
     TL = []                                     # per triangle: its layer's lift over the ground (None: on a deck)
     RI = []                                     # per triangle: its ribbon (-1: a filled polygon), for the fade uv
+    DK, DO = [], []                             # per triangle: m over its deck's top (nan: not on one); an overlay
     RW = []                                     # per triangle: a raceway's (no step cap: follow_ground, below)
     rpar = []                                   # per ribbon: _fade_uv's (feather share, tl, tu, slen, open ends, end fade)
     k0 = nverts = 0
@@ -1799,6 +1825,10 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
         T.append(tri)
         M.append(np.full(len(tri), mi))
         TL.append(np.full(len(tri), np.nan if fz is not None else LIFT[layer] + lift))
+        on_deck = fz is not None and not c.get("tunnel") and (layer != "base" or c.get("deck"))
+        DK.append(np.full(len(tri), LIFT[layer] + DECK_SKIN + (NOSLAB_LIFT if c.get("noslab") else 0.0)
+                          if on_deck else np.nan))
+        DO.append(np.full(len(tri), layer != "base"))
         RI.append(np.full(len(tri), len(rpar)))  # only emitted ribbons have a fade parameter row
         RW.append(np.full(len(tri), str(c.get("fid", "")).startswith("osm-raceway-")))
         ends = c.get("fends") or (1, 1)
@@ -1832,13 +1862,15 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
         T.append(fan)
         M.append(np.full(len(fan), mats.index(c["m"])))
         TL.append(np.full(len(fan), np.nan if "deck_z" in c else LIFT[layer_of(c)] + lift))
+        DK.append(np.full(len(fan), LIFT[layer_of(c)] + DECK_SKIN if "deck_z" in c else np.nan))
+        DO.append(np.full(len(fan), layer_of(c) != "base"))
         RI.append(np.full(len(fan), -1))
         RW.append(np.zeros(len(fan), bool))
         nverts += k
     if not P:               # every ribbon was suppressed cluster wear
         return None
     P, T, UV, M = np.concatenate(P), np.concatenate(T), np.concatenate(UV), np.concatenate(M)
-    TL, RI, RW = np.concatenate(TL), np.concatenate(RI), np.concatenate(RW)
+    TL, RI, RW, DK, DO = (np.concatenate(v) for v in (TL, RI, RW, DK, DO))
     tid = np.arange(len(T))
     v3_clip = any(c.get("tri") for c in polys)
     if v3_clip and clip_poly is None and clip is not None:
@@ -1858,8 +1890,11 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
         P, T, UV, tid = _clip_tris(P, T, UV, tid, clip)
         if not len(T):
             return None
-    M, TL, RI, RW = M[tid], TL[tid], RI[tid], RW[tid]
+    M, TL, RI, RW, DK, DO = M[tid], TL[tid], RI[tid], RW[tid], DK[tid], DO[tid]
     FX = ~np.isfinite(TL)                       # per triangle: on its own fixed heights (a deck's), not draped
+    over = _over_decks(P, UV, T, DK, DO, frame, drawn or elev, q) if follow else None
+    if over is not None:
+        over = (*over[:3], M[over[3]], RI[over[3]])
     if follow:
         dr = np.isfinite(TL)
         if dr.any():
@@ -1927,6 +1962,9 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
         RI = RI[keep] if keep is not None else RI
         if not len(T):
             return None
+    if over is not None:    # (the decks' road where the ground stands over it)
+        P, UV, T, M, RI = (np.concatenate(v) for v in zip((P, UV, T, M, RI),
+                                                          (over[0], over[1], over[2] + len(P), over[3], over[4])))
     asphalt = FRONTAGE_ASPHALT in mats and np.any(M == mats.index(FRONTAGE_ASPHALT))
     dirt = any(m.startswith(FADE_PREFIX) for m in mats)
     if asphalt:
