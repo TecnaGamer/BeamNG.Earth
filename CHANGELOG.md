@@ -5,6 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Added
+- **Experimental detail levels for imported 3D buildings.** With `BNE_3DMR_LOD=on`, inexpensive models can stay visible at a smaller screen size, and costly models can switch to the mapped building's simpler shape at a distance. This setting is off by default.
 - Germany: the ten federal states that had no detailed aerial photos (Hamburg, Bremen, Schleswig-Holstein, Mecklenburg-Western Pomerania, Brandenburg, Saxony-Anhalt, Saxony, Thuringia, Saarland and Rhineland-Palatinate) should now get 20 cm photos from their open data on the near and middle ground (thanks Henner4746, #1542). Not yet checked in a game by us.
 - The 2D map should now show the roads you have driven as a cyan line that stays between sessions, with a total distance driven and a scale bar (Layers > Roads driven tracker, on by default; the distances stay on your computer). GitHub #365, thanks OmdevShastri, #494. Checked in a game.
 - Poland should now have its own road signs: the D-6 pedestrian crossing sign (also on the left of one-way roads), the yellow give-way sign and speed limits in Poland's own digits and sizes (thanks Mob1K7105, #1503). The crossing sign was checked in a game (Warsaw); the give-way and speed signs not yet.
