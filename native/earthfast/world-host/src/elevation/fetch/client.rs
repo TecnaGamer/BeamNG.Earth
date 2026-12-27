@@ -8,6 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard,
     },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Requests per second, and how many may come at once.
@@ -39,6 +40,28 @@ pub(super) trait Clock: Send + Sync {
     /// Evenly from 0 to 1.
     fn chance(&self) -> f64;
     fn sleep(&self, seconds: f64);
+}
+
+pub(super) struct System(pub Instant);
+
+impl Clock for System {
+    fn now(&self) -> f64 {
+        self.0.elapsed().as_secs_f64()
+    }
+    fn wall(&self) -> f64 {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        since.unwrap_or_default().as_secs_f64()
+    }
+    fn chance(&self) -> f64 {
+        let mut bytes = [0; 4];
+        // Without random numbers the middle is as good as any.
+        getrandom::fill(&mut bytes).map_or(0.5, |()| {
+            f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
+        })
+    }
+    fn sleep(&self, seconds: f64) {
+        std::thread::sleep(Duration::from_secs_f64(seconds));
+    }
 }
 
 struct Bucket {
@@ -370,7 +393,8 @@ impl Client {
             self.token(stop)?;
             let (verdict, cause) = match self.transport.get(url, limit) {
                 Ok(answer) if answer.body.len() <= limit => {
-                    let cause = format!("HTTP {}", answer.status);
+                    let page = if is_page(&answer) { ", a web page" } else { "" };
+                    let cause = format!("HTTP {}{page}", answer.status);
                     (judge(answer, self.clock.wall()), cause)
                 }
                 Err(Lost::Io(cause)) => (Verdict::Failed { again: true }, cause),

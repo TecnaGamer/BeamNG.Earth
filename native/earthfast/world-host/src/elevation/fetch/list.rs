@@ -1,7 +1,8 @@
 //! Mapterhorn's list of its files (download_urls.json): which zoom 6 cells
 //! have lidar, and how deep. An untrusted list with one entry that cannot be
 //! right is refused whole, as by the Python server.
-use super::pack::{Key, MAX_ZOOM};
+use super::pack::MAX_ZOOM;
+use crate::elevation::mirror::Key;
 use serde_json::Value;
 use std::collections::HashMap;
 

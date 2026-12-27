@@ -1,25 +1,40 @@
 //! Mapterhorn zoom 0-12 packs of one release from the project's tile host,
 //! stored in the cache as the Python server stores them (server/dem.py).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the downloads that use it follow")
-)]
 mod client;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the downloads that use it follow")
-)]
 mod list;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the downloads that use it follow")
-)]
 mod pack;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the downloads that use it follow")
-)]
 mod store;
+
+use super::mirror::{Key, Refused, Supply};
+use client::{Client, Clock, System};
+use list::List;
+use pack::{Index, Pack, MAX_ZOOM};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fmt,
+    io::{self, Write},
+    panic::{catch_unwind, AssertUnwindSafe},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, MutexGuard, OnceLock,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use store::Store;
+
+/// Downloads at once. Each body is held in memory until it is on disk.
+const THREADS: usize = 4;
+/// The longest wait of one `prepare`, in seconds.
+const PATIENCE: f64 = 90.;
+/// So long the end of a download is remembered, so that the tiles of a block
+/// do not each start it anew.
+const HOLD: f64 = 10.;
+/// A failing address is logged once in this time.
+const QUIET: f64 = 60.;
+/// How often a waiting worker looks at its own cancel.
+const LOOK: Duration = Duration::from_millis(50);
 
 /// What the host said, whatever the status.
 pub struct Answer {
@@ -41,4 +56,587 @@ pub enum Lost {
 /// already unpacked. The rules of the host are kept outside.
 pub trait Transport: Send + Sync {
     fn get(&self, url: &str, limit: usize) -> Result<Answer, Lost>;
+}
+
+pub struct Config {
+    /// The cache folder of the server, with `dem` in it.
+    pub cache: PathBuf,
+    /// The address of the tile host, `dem/mapterhorn/{release}` left out.
+    pub base: String,
+    pub release: String,
+}
+
+/// One download: a file below the release's address.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Want {
+    List,
+    Index,
+    Pack(Pack),
+}
+
+impl fmt::Display for Want {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::List => f.write_str("download_urls.json"),
+            Self::Index => f.write_str("index.bin"),
+            Self::Pack(pack) => f.write_str(&pack.path()),
+        }
+    }
+}
+
+impl Want {
+    fn limit(self) -> usize {
+        match self {
+            Self::List => 4 << 20,
+            Self::Index => 8 << 20,
+            // 64 tiles of 512 x 512 x 3 bytes are 48 MiB without compression.
+            Self::Pack(_) => 64 << 20,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Board {
+    /// None while it waits for a thread or is on its way. Then whether it
+    /// was good, and when it ended.
+    flights: BTreeMap<Want, Option<(bool, f64)>>,
+    queue: VecDeque<Want>,
+    threads: usize,
+    logged: BTreeMap<String, f64>,
+}
+
+/// The packs of one release, for all sessions of the process. Without a
+/// transport it only knows what is on disk.
+pub struct Packs(Arc<Inner>);
+
+struct Inner {
+    folder: String,
+    release: String,
+    store: Store,
+    client: Option<Client>,
+    clock: Arc<dyn Clock>,
+    list: OnceLock<List>,
+    index: OnceLock<Index>,
+    /// Never held during a request or a write.
+    board: Mutex<Board>,
+    changed: Condvar,
+    stop: AtomicBool,
+}
+
+impl Packs {
+    /// Loads the list and the index that are on disk. No request. Fails if
+    /// the downloads would have no place to go.
+    pub fn new(config: Config, transport: Option<Arc<dyn Transport>>) -> io::Result<Arc<Self>> {
+        Self::timed(config, transport, Arc::new(System(Instant::now())))
+    }
+
+    fn timed(
+        config: Config,
+        transport: Option<Arc<dyn Transport>>,
+        clock: Arc<dyn Clock>,
+    ) -> io::Result<Arc<Self>> {
+        let (cache, release) = (config.cache, config.release);
+        let store = Store::new(&cache, &release);
+        if transport.is_some() {
+            store.create()?;
+        }
+        // A damaged file is like none: it is downloaded again.
+        let list = store.read_list(Want::List.limit()).ok();
+        let list = list.and_then(|data| List::parse(&data, &release).ok());
+        let index = store.read_index(Want::Index.limit()).ok();
+        let index = index.and_then(|data| Index::parse(data).ok());
+        let base = config.base.trim_end_matches('/');
+        Ok(Arc::new(Self(Arc::new(Inner {
+            folder: format!("{base}/dem/mapterhorn/{release}"),
+            release,
+            store,
+            client: transport.map(|t| Client::new(t, Arc::clone(&clock))),
+            clock,
+            list: list.map_or_else(OnceLock::new, OnceLock::from),
+            index: index.map_or_else(OnceLock::new, OnceLock::from),
+            board: Mutex::default(),
+            changed: Condvar::new(),
+            stop: AtomicBool::new(false),
+        }))))
+    }
+
+    /// Wake everyone who waits and start no request any more. Call it before
+    /// joining the workers. A download on its way is not waited for.
+    pub fn stop(&self) {
+        self.0.stop.store(true, Ordering::Relaxed);
+        let _board = self.0.board();
+        self.0.changed.notify_all();
+    }
+
+    /// Start what is not on its way, and wait for all of it. A cancelled wait
+    /// leaves the downloads alone: they still arrive in the cache.
+    fn bring(&self, wants: &[Want], end: f64, cancel: &dyn Fn() -> bool) -> Result<(), Refused> {
+        let inner = &self.0;
+        let mut new = wants;
+        loop {
+            if inner.stopped() || cancel() {
+                return Err(Refused::Cancelled);
+            }
+            for &want in std::mem::take(&mut new) {
+                Inner::start(inner, want);
+            }
+            let board = inner.board();
+            let mut open = false;
+            for want in wants {
+                match board.flights.get(want) {
+                    Some(None) => open = true,
+                    Some(Some((false, _))) => return Err(Refused::Failed),
+                    // Or forgotten since then: the disk has the answer.
+                    Some(Some((true, _))) | None => {}
+                }
+            }
+            if !open {
+                return Ok(());
+            } else if inner.clock.now() >= end {
+                return Err(Refused::Failed);
+            }
+            drop(inner.changed.wait_timeout(board, LOOK));
+        }
+    }
+}
+
+impl Supply for Packs {
+    fn unlisted(&self, key: Key) -> bool {
+        self.0.list.get().is_some_and(|list| list.unlisted(key))
+    }
+
+    fn prepare(&self, keys: &[Key], list: bool, cancel: &dyn Fn() -> bool) -> Result<(), Refused> {
+        let inner = &*self.0;
+        // The index says "absent" to these, which would record a false miss.
+        let known = |&(zoom, x, y): &Key| {
+            zoom <= MAX_ZOOM && [x, y].iter().all(|v| (0..1 << zoom).contains(v))
+        };
+        if !keys.iter().all(known) {
+            return Err(Refused::Failed);
+        }
+        let end = inner.clock.now() + PATIENCE;
+        let settled = |key: &Key| inner.store.settled(*key);
+        let missing: Vec<Key> = keys.iter().copied().filter(|k| !settled(k)).collect();
+        // First what decides about the packs. A download never waits for
+        // another one, or all threads could wait for each other.
+        let mut wants = Vec::new();
+        if list && inner.list.get().is_none() {
+            wants.push(Want::List);
+        }
+        if !missing.is_empty() && inner.index.get().is_none() {
+            wants.push(Want::Index);
+        }
+        self.bring(&wants, end, cancel)?;
+        let wanted = keys.first().filter(|key| list && key.0 == MAX_ZOOM);
+        if let (Some(&key), Some(list)) = (wanted, inner.list.get()) {
+            if list.regional(key) {
+                let cell = format!("cell 6/{}/{}", key.1 >> 6, key.2 >> 6);
+                inner.log(cell, "regional lidar, which this server cannot read yet");
+                return Err(Refused::Regional);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let index = inner.index.get().ok_or(Refused::Failed)?;
+        let packs: BTreeSet<Pack> = missing.iter().map(|&key| Pack::of(key)).collect();
+        let (there, absent): (Vec<_>, Vec<_>) = packs.into_iter().partition(|&p| index.has(p));
+        for pack in absent {
+            if let Err(e) = inner.store.put_misses(pack.tiles(), inner.clock.wall()) {
+                inner.log(pack.path(), &unwritten(e));
+                return Err(Refused::Failed);
+            }
+        }
+        let wants: Vec<Want> = there.into_iter().map(Want::Pack).collect();
+        self.bring(&wants, end, cancel)?;
+        // A pack can hold a tile that the reader refuses.
+        let all = missing.iter().all(settled);
+        all.then_some(()).ok_or(Refused::Failed)
+    }
+}
+
+fn unwritten(e: io::Error) -> String {
+    format!("not written to the cache: {e}")
+}
+
+impl Inner {
+    fn board(&self) -> MutexGuard<'_, Board> {
+        self.board.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    fn start(inner: &Arc<Self>, want: Want) {
+        let now = inner.clock.now();
+        let mut board = inner.board();
+        let fresh = |end: &Option<(bool, f64)>| end.is_none_or(|(_, at)| now - at < HOLD);
+        board.flights.retain(|_, end| fresh(end));
+        if inner.stopped() || board.flights.contains_key(&want) {
+            return;
+        }
+        board.flights.insert(want, None);
+        board.queue.push_back(want);
+        if board.threads == THREADS {
+            return;
+        }
+        let own = Arc::clone(inner);
+        let thread = thread::Builder::new().name("elevation".into());
+        // Detached. The process does not wait for a slow host at its end.
+        if thread.spawn(move || own.work()).is_ok() {
+            board.threads += 1;
+        } else if board.threads == 0 {
+            board.queue.clear();
+            board.flights.insert(want, Some((false, now)));
+        }
+    }
+
+    fn work(&self) {
+        let mut board = self.board();
+        while let Some(want) = board.queue.pop_front() {
+            drop(board);
+            // A flight that never ends would keep its waiters to the limit.
+            let result = catch_unwind(AssertUnwindSafe(|| self.fetch(want)));
+            let result = result.unwrap_or_else(|_| Err("a fault in this program".into()));
+            if let Err(cause) = &result {
+                self.log(want.to_string(), cause);
+            }
+            let end = (result.is_ok(), self.clock.now());
+            board = self.board();
+            board.flights.insert(want, Some(end));
+            self.changed.notify_all();
+        }
+        board.threads -= 1;
+    }
+
+    /// Everything is checked before the first byte goes to the disk.
+    fn fetch(&self, want: Want) -> Result<(), String> {
+        let client = self.client.as_ref().ok_or("offline")?;
+        let body = client.get(&format!("{}/{want}", self.folder), want.limit(), &self.stop)?;
+        match want {
+            Want::List => {
+                let list = List::parse(&body, &self.release)?;
+                self.store.put_list(&body).map_err(unwritten)?;
+                let _ = self.list.set(list);
+            }
+            Want::Index => {
+                let index = Index::parse(body.clone())?;
+                self.store.put_index(&body).map_err(unwritten)?;
+                let _ = self.index.set(index);
+            }
+            Want::Pack(pack) => {
+                let tiles = pack.read(&body)?;
+                let now = self.clock.wall();
+                let stored = self.store.put_tiles(&tiles, now, || self.stopped());
+                stored.map_err(unwritten)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The name says which file it was, without the host or a folder.
+    fn log(&self, name: String, cause: &str) {
+        let now = self.clock.now();
+        let mut board = self.board();
+        board.logged.retain(|_, at| now - *at < QUIET);
+        if self.stopped() || board.logged.contains_key(&name) {
+            return;
+        }
+        let line = format!("earthd: elevation: {name}: {cause}");
+        board.logged.insert(name, now);
+        drop(board);
+        // Not eprintln: it panics when the log cannot be written.
+        let _ = writeln!(io::stderr(), "{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use client::tests::{answer, Manual};
+    use pack::made;
+    use std::sync::atomic::AtomicUsize;
+    use store::tests::Temp;
+
+    const WEST: Key = (10, 579, 394);
+    const EAST: Key = (10, 584, 394);
+    /// Its cell of zoom 6 has lidar, the one north of it has none.
+    const LIDAR: Key = (12, 1984, 1536);
+    const NORTH: Key = (12, 1984, 1535);
+    /// The index has their packs and no other.
+    const PLACES: [Key; 5] = [WEST, EAST, LIDAR, NORTH, (10, 0, 511)];
+    const LIST: &str = r#"{"version": "0.0.13", "items": [{"name": "6-31-24", "max_zoom": 17}]}"#;
+    type Special = dyn Fn(&str) -> Option<Result<Answer, Lost>> + Send + Sync;
+
+    /// The tile host. `special` can answer before the good files do.
+    struct Web {
+        special: Box<Special>,
+        asked: Mutex<Vec<String>>,
+        at_once: AtomicUsize,
+    }
+
+    impl Transport for Web {
+        fn get(&self, url: &str, _: usize) -> Result<Answer, Lost> {
+            let path = url.strip_prefix("http://host/dem/mapterhorn/0.0.13/");
+            let path = path.unwrap();
+            self.asked.lock().unwrap().push(path.to_owned());
+            assert!(self.at_once.fetch_add(1, Ordering::SeqCst) < THREADS);
+            let special = (self.special)(path);
+            self.at_once.fetch_sub(1, Ordering::SeqCst);
+            special.unwrap_or_else(|| with(body(path)))
+        }
+    }
+
+    fn with(body: Vec<u8>) -> Result<Answer, Lost> {
+        answer("ok").map(|a| Answer { body, ..a })
+    }
+
+    fn body(path: &str) -> Vec<u8> {
+        let packs = PLACES.map(Pack::of);
+        match packs.iter().find(|pack| pack.path() == path) {
+            // Every seventh tile is absent.
+            Some(&pack) => made::pack(pack, |i| (i % 7 != 0).then_some(&[9; 40])),
+            None if path == "index.bin" => made::index(12, &packs),
+            None => LIST.into(),
+        }
+    }
+
+    struct Set {
+        web: Arc<Web>,
+        clock: Arc<Manual>,
+        packs: Arc<Packs>,
+        temp: Temp,
+    }
+
+    fn open(temp: &Temp, web: Option<Arc<Web>>, clock: Arc<Manual>) -> Arc<Packs> {
+        let config = Config {
+            cache: temp.0.clone(),
+            base: "http://host/".into(),
+            release: "0.0.13".into(),
+        };
+        Packs::timed(config, web.map(|w| w as _), clock).unwrap()
+    }
+
+    fn set(special: impl Fn(&str) -> Option<Result<Answer, Lost>> + Send + Sync + 'static) -> Set {
+        let web = Arc::new(Web {
+            special: Box::new(special),
+            asked: Mutex::default(),
+            at_once: AtomicUsize::new(0),
+        });
+        let (temp, clock) = (Temp::new("packs"), Arc::new(Manual(5f64.into())));
+        let packs = open(&temp, Some(web.clone()), clock.clone());
+        Set {
+            web,
+            clock,
+            packs,
+            temp,
+        }
+    }
+
+    impl Set {
+        /// The addresses since the last time, in order.
+        fn asked(&self) -> String {
+            let mut asked = std::mem::take(&mut *self.web.asked.lock().unwrap());
+            asked.sort();
+            asked.join(" ")
+        }
+        fn get(&self, keys: &[Key], list: bool) -> Result<(), Refused> {
+            let start = Instant::now(); // a wait without an end fails its test
+            let late = || start.elapsed() > Duration::from_secs(10);
+            self.packs.prepare(keys, list, &late)
+        }
+        /// All downloads have ended, so the folder can go away.
+        fn quiet(&self) {
+            until(|| self.packs.0.board().threads == 0);
+        }
+    }
+
+    fn until(what: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !what() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Packs come when the door opens, the index and the list at once.
+    fn behind(door: &Arc<AtomicBool>) -> Set {
+        let door = door.clone();
+        set(move |path| {
+            until(|| !path.ends_with("bngp") || door.load(Ordering::SeqCst));
+            None
+        })
+    }
+
+    #[test]
+    fn a_pack_is_stored_once_and_serves_a_later_start_offline() {
+        let s = set(|_| None);
+        assert!(!s.packs.unlisted((13, 0, 0)));
+        assert_eq!(s.get(&[WEST, EAST], true), Ok(()));
+        assert_eq!(
+            s.asked(),
+            "10/72/49.bngp 10/73/49.bngp download_urls.json index.bin"
+        );
+        // 54 of 64 tiles in each pack, `_misses` in some of the 16 columns.
+        let files = s.temp.files().join(" ");
+        assert_eq!(files.matches(".webp").count(), 108);
+        // The whole pack is settled, its first tile by a miss.
+        let all: Vec<Key> = Pack::of(WEST).tiles().collect();
+        assert_eq!(s.get(&all, true), Ok(()));
+        // Not in the index: known without a request.
+        assert_eq!(s.get(&[(10, 0, 0)], false), Ok(()));
+        assert_eq!(s.asked(), "");
+        let later = open(&s.temp, None, s.clock.clone());
+        assert_eq!(later.prepare(&all, true, &|| false), Ok(()));
+        assert!(later.unlisted((13, 0, 0)) && !later.unlisted((13, 3968, 3072)));
+        let new = later.prepare(&[NORTH], true, &|| false);
+        assert_eq!(new, Err(Refused::Failed));
+        // Deeper or outside: the index would call them absent.
+        for key in [(13, 0, 0), (10, 1024, 0), (10, 0, -1)] {
+            assert_eq!(s.get(&[key], false), Err(Refused::Failed));
+        }
+        assert!(!s.temp.files().join(" ").contains("/13/"));
+    }
+
+    #[test]
+    fn a_place_with_regional_lidar_is_refused_before_its_pack() {
+        let s = set(|_| None);
+        assert_eq!(s.get(&[LIDAR], true), Err(Refused::Regional));
+        assert_eq!(s.asked(), "download_urls.json index.bin");
+        // Only a neighbour is there, or the class of the tile is known, or
+        // it is the survey, which is always read.
+        assert_eq!(s.get(&[NORTH, LIDAR], true), Ok(()));
+        assert_eq!(s.get(&[LIDAR], false), Ok(()));
+        assert_eq!(s.get(&[(10, 496, 384)], true), Ok(()));
+        assert_eq!(s.get(&[LIDAR], true), Err(Refused::Regional));
+    }
+
+    #[test]
+    fn a_bad_answer_leaves_neither_tiles_nor_misses() {
+        const PACK: &str = "10/72/49.bngp";
+        let bad = |path: &str, kind: &str| match kind {
+            "cut" => with(body(path)[..14].into()),
+            "half" => with(body(path)[..1000].into()),
+            "other" => with(body("10/73/49.bngp")),
+            "release" => with(LIST.replace("0.0.13", "0.0.12").into()),
+            "panic" => panic!("on purpose"),
+            name => answer(name),
+        };
+        for (name, kind, requests) in [
+            (PACK, "half", 1),
+            (PACK, "other", 1),
+            (PACK, "404", 1),
+            (PACK, "302", 3),
+            (PACK, "html", 1),
+            (PACK, "big", 1),
+            (PACK, "panic", 1),
+            ("index.bin", "404", 1),
+            ("index.bin", "cut", 1),
+            ("download_urls.json", "release", 1),
+            ("download_urls.json", "404", 1),
+        ] {
+            let s = set(move |path| (path == name).then(|| bad(path, kind)));
+            assert_eq!(s.get(&[WEST], true), Err(Refused::Failed), "{name} {kind}");
+            let count = || s.asked().matches(name).count();
+            assert_eq!(count(), requests, "{name} {kind}");
+            // Not again at once, but ten seconds later.
+            assert_eq!(s.get(&[WEST], true), Err(Refused::Failed));
+            assert_eq!(count(), 0, "{name} {kind}");
+            s.clock.sleep(HOLD);
+            assert_eq!(s.get(&[WEST], true), Err(Refused::Failed));
+            assert!(count() > 0, "{name} {kind}");
+            s.quiet();
+            let files = s.temp.files().join(" ");
+            for part in [".webp", "_misses", ".tmp", name] {
+                assert!(!files.contains(part), "{name} {kind}: {files}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_index_or_list_is_fetched_again() {
+        let s = set(|_| None);
+        assert_eq!(s.get(&[WEST], true), Ok(()));
+        s.asked();
+        let dem = s.temp.0.join("dem");
+        std::fs::write(dem.join("bngmt/0.0.13/index.bin"), b"BNGI").unwrap();
+        std::fs::write(dem.join("mapterhorn/0.0.13/download_urls.json"), b"{").unwrap();
+        let packs = open(&s.temp, Some(s.web.clone()), s.clock.clone());
+        assert_eq!(packs.prepare(&[EAST], true, &|| false), Ok(()));
+        assert_eq!(s.asked(), "10/73/49.bngp download_urls.json index.bin");
+    }
+
+    #[test]
+    fn eight_workers_share_one_request() {
+        let s = set(|_| {
+            thread::sleep(Duration::from_millis(100));
+            None
+        });
+        thread::scope(|scope| {
+            for i in 0..8 {
+                let s = &s;
+                scope.spawn(move || assert_eq!(s.get(&[(10, 576 + i, 394)], false), Ok(())));
+            }
+        });
+        assert_eq!(s.asked(), "10/72/49.bngp index.bin");
+    }
+
+    #[test]
+    fn a_cancelled_wait_ends_at_once_and_the_pack_still_arrives() {
+        let door = Arc::default();
+        let s = behind(&door);
+        let start = Instant::now();
+        let cancel = || start.elapsed() > Duration::from_millis(100);
+        let result = s.packs.prepare(&[WEST], false, &cancel);
+        assert_eq!(result, Err(Refused::Cancelled));
+        assert!(start.elapsed() < Duration::from_millis(300));
+        door.store(true, Ordering::SeqCst);
+        s.quiet();
+        assert!(s.packs.0.store.settled(WEST));
+        assert_eq!(s.asked(), "10/72/49.bngp index.bin");
+        // A cancelled worker starts no request.
+        assert!(s.packs.prepare(&[EAST], false, &|| true).is_err());
+        assert_eq!(s.asked(), "");
+    }
+
+    #[test]
+    fn a_stop_wakes_all_and_starts_nothing_more() {
+        let door = Arc::default();
+        let s = &behind(&door);
+        thread::scope(|scope| {
+            let waits = PLACES.map(|key| scope.spawn(move || s.get(&[key], false)));
+            // The fifth pack has no thread yet.
+            until(|| s.web.at_once.load(Ordering::SeqCst) == THREADS);
+            until(|| s.packs.0.board().queue.len() == 1);
+            let start = Instant::now();
+            s.packs.stop();
+            for wait in waits {
+                assert_eq!(wait.join().unwrap(), Err(Refused::Cancelled));
+            }
+            assert!(start.elapsed() < Duration::from_millis(200));
+        });
+        door.store(true, Ordering::SeqCst);
+        s.quiet();
+        assert_eq!(s.get(&[WEST], false), Err(Refused::Cancelled));
+        assert_eq!(s.asked().matches("bngp").count(), THREADS);
+        assert!(!s.temp.files().join(" ").contains(".webp"));
+    }
+
+    #[test]
+    fn a_wait_ends_after_its_time_limit() {
+        let door = Arc::default();
+        let s = behind(&door);
+        thread::scope(|scope| {
+            let wait = scope.spawn(|| s.get(&[WEST], false));
+            until(|| s.web.at_once.load(Ordering::SeqCst) == 1);
+            s.clock.sleep(PATIENCE - 1.);
+            thread::sleep(3 * LOOK);
+            assert!(!wait.is_finished());
+            s.clock.sleep(1.);
+            assert_eq!(wait.join().unwrap(), Err(Refused::Failed));
+        });
+        door.store(true, Ordering::SeqCst);
+        s.quiet();
+    }
 }

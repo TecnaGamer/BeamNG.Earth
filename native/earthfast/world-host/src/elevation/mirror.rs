@@ -17,6 +17,32 @@ use std::{
     sync::OnceLock,
 };
 
+/// Zoom, x and y of a tile.
+pub type Key = (u32, i64, i64);
+
+/// Why a supply did not bring the tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    Cancelled,
+    /// Regional lidar covers the place, and the supply does not have it.
+    /// Never show the coarser heights instead.
+    Regional,
+    Failed,
+}
+
+/// Puts original tiles of zoom 0 to 12 on disk. The reader stays the only
+/// judge of what a tile is.
+pub trait Supply: Send + Sync {
+    /// True only if a loaded file list proves that this tile of zoom 13 or
+    /// more does not exist. No I/O.
+    fn unlisted(&self, key: Key) -> bool;
+    /// Return when these tiles, or the records of their absence, are on
+    /// disk. With `list` the file list is loaded too. A first key of zoom 12
+    /// is then the tile, or the ancestor of the tile, whose heights are
+    /// wanted: it decides about `Regional`.
+    fn prepare(&self, keys: &[Key], list: bool, cancel: &dyn Fn() -> bool) -> Result<(), Refused>;
+}
+
 /// Select the filter-specific directory for one validated tile. Freeze the
 /// mapping when opening the session. Terrain, reuse validation and ground
 /// sampling must all use this same mapping.

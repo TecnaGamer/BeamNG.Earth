@@ -1,14 +1,13 @@
 //! Tile packs and the index of the packs that exist, as server/tilepack.py
 //! reads them. Both are untrusted: refuse what Python refuses.
 
+use crate::elevation::mirror::Key;
+
 /// The deepest zoom that the packs of Mapterhorn hold.
 pub(super) const MAX_ZOOM: u32 = 12;
 
-/// Zoom, x and y of a tile.
-pub(super) type Key = (u32, i64, i64);
-
 /// Zoom of the tiles, and x and y of the pack at `side` zooms above it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Pack {
     pub zoom: u32,
     pub x: i64,

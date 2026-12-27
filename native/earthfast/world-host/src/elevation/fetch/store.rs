@@ -1,7 +1,6 @@
 //! The files of one release under the cache, named as the Python server names
 //! them, so that both servers can use what the other one downloaded.
-use super::pack::Key;
-use crate::elevation::mirror::{raw_file, recorded_miss};
+use crate::elevation::mirror::{raw_file, recorded_miss, Key};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -97,6 +96,10 @@ impl Store {
             tiles,
             appends: Mutex::new(()),
         }
+    }
+
+    pub(super) fn create(&self) -> io::Result<()> {
+        fs::create_dir_all(&self.tiles)
     }
 
     fn tile(&self, (zoom, x, y): Key) -> PathBuf {
@@ -195,6 +198,7 @@ pub(super) mod tests {
             let count = COUNTER.fetch_add(1, Ordering::Relaxed);
             let name = format!("earth-fetch-{name}-{}-{count}", std::process::id());
             let dir = std::env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&dir); // of an older run
             fs::create_dir(&dir).unwrap();
             Self(dir)
         }
