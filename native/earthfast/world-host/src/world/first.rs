@@ -16,6 +16,7 @@ use earth_world::terrain::{anchor::Anchor, resident};
 use serde_json::{value::RawValue, Value};
 use std::{
     io,
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, Mutex},
 };
 
@@ -47,6 +48,7 @@ pub enum Error {
     Elevation(resident::Error),
     Files(io::Error),
     Reply(provisional::Error),
+    Panicked,
     Cancelled,
 }
 
@@ -165,7 +167,9 @@ impl First {
         reuse: Option<&Mutex<Reuse>>,
     ) -> Completion {
         let mut files = vec![];
-        let result = (|| {
+        // A bug must cost only this job. The reservation and any files already
+        // written still return to the host, and the worker takes the next job.
+        let result = catch_unwind(AssertUnwindSafe(|| {
             // Never queue concurrent drivers behind a cache lock. A busy
             // window is just a miss. Release it before writing game files.
             let base = || -> Result<_, Error> {
@@ -256,7 +260,8 @@ impl First {
             }
             .map(|terrain| terrain.with_masks(rev.masks))
             .map_err(Error::Reply)
-        })();
+        }))
+        .unwrap_or(Err(Error::Panicked));
         Completion {
             job: self,
             result,

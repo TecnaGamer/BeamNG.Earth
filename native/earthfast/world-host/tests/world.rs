@@ -820,6 +820,103 @@ fn provisional_files_stay_leased_through_commit_and_stale_builds_cannot_publish(
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Four tiles at the origin for the survey (z10) and the block (z15).
+fn origin_tiles(root: &std::path::Path, height: impl Fn(i32, i32) -> f32) {
+    for zoom in [10, 15] {
+        let mid = 1 << (zoom - 1);
+        for x in [mid - 1, mid] {
+            let folder = root.join(format!("{zoom}/{x}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            for y in [mid - 1, mid] {
+                let pixels: Vec<f32> = (0..512 * 512)
+                    .map(|n| height((x - mid) * 512 + n % 512, (y - mid) * 512 + n / 512))
+                    .collect();
+                let body = earth_float_cache::pack(&pixels, 1).unwrap();
+                std::fs::write(folder.join(format!("{y}.f32z")), body).unwrap();
+            }
+        }
+    }
+}
+
+/// Submit the reserved join and return its reply. Fails if no worker answers.
+fn build_first(
+    host: &mut Host,
+    pool: &mut earth_world_host::world::first_pool::Pool,
+    socket: &mut TcpStream,
+) -> Value {
+    let job = host.service_mut().backend.first.pop().unwrap();
+    assert!(pool.try_submit(job).is_ok());
+    let start = Instant::now();
+    let done = loop {
+        if let Some(done) = pool.try_recv() {
+            break done;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the build never came back"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(pool.pending(), 0);
+    assert!(host.finish_raw_first(done, None).is_ok());
+    loop {
+        let msg: Value =
+            serde_json::from_slice(&frame::read_frame(socket).unwrap().unwrap()).unwrap();
+        if msg["type"] != "anchor_progress" {
+            return msg;
+        }
+    }
+}
+
+#[test]
+fn a_panicking_build_answers_its_join_and_keeps_the_only_worker() {
+    use earth_world_host::{
+        elevation::mirror::Roots,
+        world::{first_pool::Pool, revision::Session},
+    };
+    use std::{
+        path::{Path, PathBuf},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+    };
+    // The first tile lookup fails as a bug in the terrain code would.
+    #[derive(Clone)]
+    struct Once(PathBuf, Arc<AtomicBool>);
+    impl Roots for Once {
+        fn directory(&self, _: u32, _: i64, _: i64) -> &Path {
+            assert!(self.1.swap(true, Ordering::Relaxed), "synthetic bug");
+            &self.0
+        }
+    }
+    let root = std::env::temp_dir().join(format!("earth-first-panic-{}", std::process::id()));
+    origin_tiles(&root, |_, _| 1500.);
+    let dir = root.join("game/temp/beamngEarth/s");
+    std::fs::create_dir_all(&dir).unwrap();
+    let session = Arc::new(Session::new(&dir).unwrap());
+    let mut pool = Pool::new(session, Once(root.clone(), Arc::default()), 4, 1, 1).unwrap();
+    let mut host = server();
+    let mut socket = connect(&host);
+    let mut greeting = full();
+    greeting["terrainFiles"] = json!(1);
+    greeting["version"] = json!("1.11.6-beta");
+    host.service_mut().backend.info.sea = false;
+    hello(&mut host, &mut socket, greeting);
+    for (request, reply) in [(1, "anchor_error"), (2, "anchor_ready")] {
+        send(
+            &mut socket,
+            &json!({"type":"prepare_anchor","requestId":request,"lat":0.,"lon":0.}),
+        );
+        until(&mut host, |f| f.requests == request);
+        let msg = build_first(&mut host, &mut pool, &mut socket);
+        assert_eq!(msg["type"], reply, "{msg}");
+        assert_eq!(msg["requestId"], request);
+    }
+    drop(pool);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn read_weather(s: &mut Host, sock: &mut TcpStream) -> Value {
     let start = Instant::now();
     sock.set_nonblocking(true).unwrap();
