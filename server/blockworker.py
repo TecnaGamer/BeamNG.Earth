@@ -1234,8 +1234,11 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
 
     import fast
     fast.require(564, "terrain block build")
+    sea = None if provisional else getattr(_s, "sea", None)
+    if sea is not None and chunks is not None:
+        sea = heightmap.WetGrid(sea, chunks, cx, cy, size, WATER_BED_M)
     info = fast._ef.build_block(heights, paint, None if provisional else holes, frame, (cx, cy), _s.surface,
-                                None if provisional else getattr(_s, "sea", None), bc, g, keep, out_dir,
+                                sea, bc, g, keep, out_dir,
                                 name, ter_name, heightmap.SQUARE, WATER_BED_M, True)
     if seat is not None and seat.key is None:
         info["seatComplete"] = False

@@ -724,6 +724,18 @@ class MaskTest(unittest.TestCase):
             self.assertFalse([f for f in os.listdir(tmp) if f.endswith(".tmp")])
 
 
+    def test_a_mask_with_nothing_in_it_is_the_same_file_as_encoded_alone(self):
+        """write_masks encodes the empty mask once: every file is still the bytes its own mask encodes to."""
+        idx = np.full((64, 64), 3, np.uint8)
+        idx[5:9, 7:30] = 6
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, name in enumerate(sf.write_masks(idx, tmp, "hm_1_0_0")):
+                own = os.path.join(tmp, "own.png")
+                Image.fromarray(((idx == i) * 255).astype(np.uint8), "L").save(own, format="PNG", compress_level=1)
+                with open(own, "rb") as a, open(os.path.join(tmp, name), "rb") as b:
+                    self.assertEqual(a.read(), b.read(), name)
+
+
 class FakeMapData:
     """The parts of mapdata.MapData the Surface uses: path / _load / has / prefetch, in memory."""
 
