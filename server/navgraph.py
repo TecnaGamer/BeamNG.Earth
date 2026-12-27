@@ -1322,6 +1322,7 @@ def road_rules(country):
             "country": c, "mph": c in MPH_COUNTRIES}
 
 
+NEAREST_LOOK_M = 100e3      # _nearest_runway looks among the runways this near first (the database's latitude index)
 _NEAREST = {}       # (id(db), lat, lon) -> (db, runway index): geo_rules asks country_near then region_near there
 
 
@@ -1332,7 +1333,16 @@ def _nearest_runway(db, lat, lon):
     if hit is not None and hit[0] is db:
         return hit[1]
     import airports
-    i = int(np.argmin(airports._hav(lat, lon, db._mid[:, 0], db._mid[:, 1])))
+    i = None
+    near = getattr(db, "_near_mid", None)
+    c = near(lat, lon, NEAREST_LOOK_M) if near is not None else None
+    if c is not None and len(c):        # (in ascending order: the first of two as near stays the first)
+        d = airports._hav(lat, lon, db._mid[c, 0], db._mid[c, 1])
+        k0 = int(np.argmin(d))
+        if d[k0] <= NEAREST_LOOK_M - 1000.0:       # (none outside the look can be nearer)
+            i = int(c[k0])
+    if i is None:                       # (none that near: all of them)
+        i = int(np.argmin(airports._hav(lat, lon, db._mid[:, 0], db._mid[:, 1])))
     if len(_NEAREST) > 64:
         _NEAREST.clear()
     _NEAREST[k] = (db, i)
