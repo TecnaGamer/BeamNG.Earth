@@ -678,7 +678,8 @@ in 2026-10-10-weather-probe-results.md.
     its own thread, after the first pose and whenever the player moved > 2 km or > 200 m in height,
     and sends the additive `gravity` message (`v`, `g`, `lat`, `lon`, `h`, `source`). Without the
     EGM2008 cache it sends normal gravity (`source: "normal"`) and downloads the 74 MB in a daemon
-    thread; the next pose after it is ready recomputes. The mod uses `g − 3.086e-6 · (z − h)` instead
+    thread (once the world round the player has loaded, after 15 min at the latest); the next pose after
+    it is ready recomputes. The mod uses `g − 3.086e-6 · (z − h)` instead
     of the latitude formula while it has a value (cleared on `hello`), and moves the engine's value
     by at most `GRAVITY_STEP` (1e-3 m/s²) per 1 s check once its own is set. Settings page: "Real
     gravity" (on) = `GRAVITY_ENABLED`.
