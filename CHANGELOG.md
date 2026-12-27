@@ -21,6 +21,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Updating the mod should now replace only the files that changed, so a game that is already running should no longer briefly lose the BeamNG.Earth level during an update (thanks Madderose, #1419).
 - New Zealand: no-passing centre lines should now be yellow, scrub land should have the green bush floor, more houses should keep their own outline, and forests the map calls needle-leaved should be pine plantations. Trees are worked out again once everywhere after this update (thanks thrashcardiom, #1798). Not yet checked in a game.
 - Roads and railways should build faster while a map source cannot be reached (a download server down or blocked): the server should no longer work out the same unfinished road details again and again until the source answers. Nothing should change while every source answers. Not yet checked in a game.
+- **More undersea tunnels** is no longer a setting: these tunnels should now always be built. It should bring back tunnels that were missing, such as all four tubes of Baltimore's Fort McHenry Tunnel, one of London's Blackwall Tunnel and part of the Tokyo Bay Aqua-Line. Short ones whose water is deep right at the bank should be there too: Cork's Jack Lynch Tunnel (#1204), the Limerick Tunnel, Vancouver's George Massey Tunnel and the Detroit-Windsor Tunnel. Measured offline at 28 undersea places; not seen in a game yet.
+- **Traffic through tunnels** (experimental, off by default): one-lane tunnels of motorways and trunk roads (slip roads, single bores such as most of Zurich's Milchbucktunnel) should now be open to AI traffic and Autodrive too. Measured offline; not seen in a game yet (GitHub #1390, #1042).
 
 ### Fixed
 - Reduced the chance of a road tile failing to build on very narrow paved roads (1.6 to 2.0 m wide, as on some Philadelphia streets): they now get no dip (sag) puddles, while their gutter and wheel-path puddles stay (thanks focalfury, #1795). Not yet checked in a game.
@@ -32,9 +34,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - Roads near long railway bridges should spend less time loading (GitHub #1327, thanks sudo65536, #1718). Not yet checked in a game.
 - Reduced the chance of motorways and trunk roads showing the wrong number of lanes where the lanes change within one stretch; this comes with the next weekly lane data, not with the update itself (thanks IliasR, #1523). Not yet checked in a game.
 - With the experimental closed (watertight) meshes on (off by default), sidewalks and curbs should no longer get stretched faces across driveways and crossings (thanks rohansouthwell-glitch, #1614). Not yet checked in a game.
-(None of the changes below has been checked in the game yet. Most need the new server module.)
 
-### Fixed
+**Tunnels.** (None of the changes below has been checked in the game yet. Most need the new server module.)
+
 - Short tunnels under a city street should no longer be an open pit across it: a tunnel under flat ground is now dug only where it can also be roofed, and its ramps should no longer cut through streets crossing over them. Some short underpasses, such as Bucharest's Obor underpass, are now a road at street level instead of a pit, until the approach roads outside a tunnel can ramp down too. A long shallow tunnel with one deep spot, such as Perth's Northbridge tunnel, should no longer stand up through the streets over it. Measured offline at 73 reported places; not seen in a game yet (GitHub #1656, #1242, #464).
 - Tunnel entrances that lie among railway tracks and other streets should no longer be blocked by them: a track that crosses a road just outside its tunnel, or bends along its lanes there, should now pass over it on a bridge, and railway bridge piers should keep out of the first metres of a road tunnel (Baltimore's Harbor Tunnel, north end). Measured offline; not seen in a game yet.
 - A tunnel that comes out of a hill directly onto a bridge should now meet the bridge at its road's height, where the lidar or a road survey has measured the bridge, instead of ending metres under it (the upper road of Pittsburgh's Fort Pitt Tunnel, about 6 m). Measured offline; not seen in a game yet.
@@ -64,10 +66,6 @@ What changed in each release of BeamNG.Earth, newest first.
 - A street that crosses a tunnel just behind its entrance should no longer leave a wall across the tunnel's lanes (Tromsø's Hansjordnes entrance). Confirmed in a test drive at Hansjordnes.
 - A small street mapped right over a tunnel's open ramp should no longer leave a ridge across the ramp's lanes before the entrance, such as at the Holland Tunnel. Measured offline; not seen in a game yet.
 - The entrance of a tunnel under shallow ground should no longer stand up to 3 m out of the ground: it should be a lower arch there. Measured offline; not seen in a game yet.
-
-### Changed
-- **More undersea tunnels** is no longer a setting: these tunnels should now always be built. It should bring back tunnels that were missing, such as all four tubes of Baltimore's Fort McHenry Tunnel, one of London's Blackwall Tunnel and part of the Tokyo Bay Aqua-Line. Short ones whose water is deep right at the bank should be there too: Cork's Jack Lynch Tunnel (#1204), the Limerick Tunnel, Vancouver's George Massey Tunnel and the Detroit-Windsor Tunnel. Measured offline at 28 undersea places; not seen in a game yet.
-- **Traffic through tunnels** (experimental, off by default): one-lane tunnels of motorways and trunk roads (slip roads, single bores such as most of Zurich's Milchbucktunnel) should now be open to AI traffic and Autodrive too. Measured offline; not seen in a game yet (GitHub #1390, #1042).
 
 ## 1.11.6 beta (2026-12-21)
 
