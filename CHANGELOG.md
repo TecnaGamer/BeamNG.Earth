@@ -57,6 +57,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - The macOS guide (docs/MACOS_CROSSOVER.md) should now also help players who use a Sikarugir wrapper with D3DMetal instead of CrossOver (thanks iDomi94 and Deniall, #1585). Tested by iDomi94 on an M1 Pro, not by us.
 - Measured roofs in Germany, Switzerland, Liechtenstein, Estonia and Vienna: the server can now read new roof data in which the ridge of a pitched roof runs the way the survey measured it, so fewer houses should have their roof turned by 90 degrees, and in which buildings the survey lists only as "mixed" or "other" take the shape read from the measured roof, so fewer large buildings should show a flat roof where the real one is pitched (thanks Tachy, #1577 and #1578). Nothing changes yet: each country keeps its present roofs until its new data has been built, checked and published. Tried in a game by Tachy with data for one small area in Baden-Württemberg; not yet checked by us.
 - Installing the mod: compressing its textures should need less memory at its peak (the files should be the same as before; #1829).
+- The detailed ground textures round the car should take less of the processor and less memory to make, most of all while map data is still loading (the pictures should be the same as before; #1807). Measured on made-up blocks, not in a game.
 
 ### Fixed
 - Picnic tables, and the other places the trail and roadside landmarks setting adds: after one failed download they should now come back about ten minutes later, or within hours if the source stays away, not only after a restart.
@@ -245,7 +246,6 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads (experimental): a step of about 1.5 m can remain across a bridge at a motorway interchange in Vienna, and in Pittsburgh a road near the Fort Pitt Bridge can still run into a bank of earth, and a bridge hang about 2 m over the lane below it.
 - With standard roads, a ramp in Cincinnati that was already broken can end about 4.5 m above the road under it, with a pit in the lane just before. At the Harbor Tunnel's north end there can be small gaps in the ground between the two tubes. Some service lanes near tunnels and interchanges can still have steps of about 3 m.
 - A street that runs along a road in an open cut can still sag toward it away from the tunnel's entrance, and a small gap of about 1 m² can remain at a tunnel's entrance where its roof begins at a slant.
-
 ## 1.11.6 beta (2026-12-21)
 
 **TLDR: which file do I need?**

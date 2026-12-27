@@ -93,6 +93,10 @@ class Raster:
         r = np.floor((self.y0 - np.asarray(y, np.float64)) / self.dy).astype(np.int64)
         h, w = self.data.shape
         ok = (c >= 0) & (c < w) & (r >= 0) & (r < h)
+        # Most land-cover and canopy batches are entirely inside this window.
+        # Advanced indexing already returns a copy, without two masked index copies.
+        if c.ndim and c.shape == r.shape and ok.all():
+            return self.data[r, c]
         out = np.full(np.shape(c), self.nodata if self.nodata is not None else 0, self.data.dtype)
         out[ok] = self.data[r[ok], c[ok]]
         return out
