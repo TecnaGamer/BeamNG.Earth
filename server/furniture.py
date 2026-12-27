@@ -435,6 +435,8 @@ def _is_signalled(arms, signals=None):
 
 MAPPED_ARM_M = 30.0         # m from its junction a mapped give-way or stop node is that junction's, and within half the arm
 MAPPED_SIDE_M = 4.0         # m beside an arm a mapped node may stand and still be that arm's (a freeway's width does not reach a side street's sign)
+MAPPED_TOWARD_M = 60.0      # m along the road a two-arm vertex looks for the junction its untagged mapped sign is for (_toward_check)
+MAPPED_TOWARD_TIE_M = 1.0   # m: two junctions this alike in distance: which one it is for cannot be told
 MAPPED_JUNCTION_M = 1.0     # m from the junction a lone mapped node there is the junction's own, not one arm's
 
 
@@ -485,7 +487,7 @@ def _mapped_opposite(arms, a):
     return None if best is None else best[1]
 
 
-def _mapped_node_controls(arms, row, stop_link=None):
+def _mapped_node_controls(arms, row, stop_link=None, toward=None):
     """[(arm, G_STOP | G_YIELD)] the one mapped node (row: a secrossings.nodes priority row, x, y, stop?, direction
     code, stop code) stands on a junction's arms (arms: _arms' list).
 
@@ -493,7 +495,9 @@ def _mapped_node_controls(arms, row, stop_link=None):
     yields on every incoming arm, stop=all (or a stop with no stop tag) stops every one of them, stop=minor the
     minor-class arms and stop=major the major-class ones, the direction tag keeping only forward / backward there
     (secrossings.DIRECTION_CODE; both is ignored, so the stop tag alone picks the arms), and no pick is a short link
-    (stop_link: a divided road's median, whose sign belongs at the junction the link runs to, GitHub #1756). A node
+    (stop_link: a divided road's median, whose sign belongs at the junction the link runs to, GitHub #1756). At a vertex
+    of two arms (a way split at the sign) no direction tag is not every arm: the sign is for the traffic on its way to
+    the nearest junction (toward, _toward_check), and stands nowhere when that cannot be told. A node
     farther out belongs to the one arm it is closest to sideways and stands there alone, its direction tag read as for
     a node on one arm: forward / backward keep only that approach, both the arm and its collinear opposite. An arm that
     only leaves the junction (one-way out) is never an approach, so none there. Empty where the node names no arm."""
@@ -520,6 +524,9 @@ def _mapped_node_controls(arms, row, stop_link=None):
         elif direction == 2:                                  # backward
             picks = [a for a in picks if a[4]]
         # (direction == 3, both: ignored at a junction node - the stop tag alone picks the arms)
+        if len(arms) == 2 and direction == 0 and len(incoming) == 2:
+            to = toward(arms) if toward is not None else None
+            picks = [a for a in picks if a is to]             # (never the traffic that leaves the junction behind)
         if stop_link is not None:                             # not the short median link of a divided road
             picks = [a for a in picks if not stop_link(a)]
         return [(a, what) for a in picks]
@@ -540,7 +547,7 @@ def _mapped_node_controls(arms, row, stop_link=None):
     return out
 
 
-def mapped_priority_arms(arms, priority, country=None, stop_link=None):
+def mapped_priority_arms(arms, priority, country=None, stop_link=None, toward=None):
     """[(arm, G_STOP | G_YIELD)] of the incoming approaches the map signs: the stop and give-way nodes
     (secrossings.nodes' priority rows) that lie on or at a junction, in MAPPED_PRIORITY_COUNTRIES (the US). A node on
     one arm stands there; a node at the junction is the junction's, and its tags decide the arms (_mapped_node_controls);
@@ -560,7 +567,7 @@ def mapped_priority_arms(arms, priority, country=None, stop_link=None):
     rows = rows[((rows[:, :2] >= pts.min(axis=0) - reach) & (rows[:, :2] <= pts.max(axis=0) + reach)).all(axis=1)]
     what_by = {}
     for row in rows:
-        for a, what in _mapped_node_controls(arms, row, stop_link):
+        for a, what in _mapped_node_controls(arms, row, stop_link, toward):
             if _outbound(a):
                 continue
             what_by[id(a)] = G_STOP if what == G_STOP or what_by.get(id(a)) == G_STOP else G_YIELD
@@ -594,7 +601,8 @@ def _class_controls(arms, stops, major, minor, stop_link=None):
     return [(a, G_STOP) for a in minor if stopped(a)] if _h01("allway", key) < 0.5 else []
 
 
-def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=None, priority=None, stop_link=None):
+def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=None, priority=None, stop_link=None,
+                      toward=None):
     """[(arm, G_SIGNAL | G_STOP | G_YIELD)] of a junction's arms (fid, spec, unit vector away, point): signals on
     every arm where two or more major roads meet, stop signs on the minor arms meeting a major road, on the
     stem of a minor T and on half the minor four-ways (hashed by the roads meeting there; k is unused). Shared with
@@ -606,7 +614,8 @@ def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=No
     right-hand rule is 3 kap. 18 §, give-way entering a main road 21 §, and a stop sign is a local exception "där väjningsplikt
     inte fungerar" (Transportstyrelsen's decision TSV 2011-1541, 2012-01-09); priority: the signs the map has
     (secrossings.nodes), on top of those, as a stop sign is only ever the map's.
-    stop_link: an optional arm -> bool predicate (built by _stop_link_check).
+    stop_link: an optional arm -> bool predicate (built by _stop_link_check); toward: which arm of a two-arm vertex
+    an untagged mapped sign there is for (built by _toward_check).
     The United States (country US): a mapped stop or give-way node (mapped_priority_arms) decides the arms, the class
     rule's own signs stand only at a junction it admits by itself (no sign OSM does not have at a mapped-only
     junction), one sign an approach, a mapped signal still wins. A ring's entries keep their give-way, except that in
@@ -621,7 +630,7 @@ def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=No
                 for a in arms if a[0] not in ring and not _outbound(a)]
     if len(arms) < 3 and str(country or "").upper() in MAPPED_PRIORITY_COUNTRIES:
         # (the map's sign alone: a vertex of two arms is no junction, so no lights of a crossing near it)
-        return mapped_priority_arms(arms, priority, country, stop_link)
+        return mapped_priority_arms(arms, priority, country, stop_link, toward)
     major = [a for a in arms if a[1].cls in MAJOR]
     minor = [a for a in arms if a[1].cls in MINOR and not _outbound(a)]    # (no stop sign on a one-way out of it)
     stops = priority_controls(arms, ring, signals, country)
@@ -692,6 +701,41 @@ def _stop_link_check(junctions):
                 and rank is not None and any(b[1].cls in MAJOR and priority_rank(b[1]) is not None
                                              and priority_rank(b[1]) > rank for b in other))
     return short_link
+
+
+def _toward_check(junctions):
+    """toward(arms) for a vertex of two arms (junction_controls, navgraph._signals): the arm whose traffic drives through
+    it towards the nearest real junction along the road, or None when that cannot be told (none within MAPPED_TOWARD_M, one
+    as near each way, or the roads the other way end sooner: a road tile has its own map cells' roads alone, so the
+    junction may lie just past them, and a sign is better left out than turned to the wrong traffic). A real junction: three arms or more of streets; a driveway or service road joining is passed
+    by. From a service road: one of three arms or more with a street among them."""
+    where, streets = _junction_by_road(junctions), MAJOR | MINOR | {"motorway"}
+
+    def ahead(a, service):
+        """(m from the vertex out along arm a to the nearest real junction, True), or (m there is none for, False)."""
+        far = 0.0
+        while True:
+            far += float(a[5]) if len(a) >= 6 else math.inf
+            if not far <= MAPPED_TOWARD_M:
+                return MAPPED_TOWARD_M, False
+            there = where.get((a[0], not a[4])) or ()
+            street = [b for b in there if b[1].cls in streets]
+            if len(there) >= 3 and (len(street) >= 3 or (service and street)):
+                return far, True
+            on = [b for b in (there if service else street) if (b[0], b[4]) != (a[0], not a[4])]
+            if len(on) != 1:
+                return far, False
+            a = on[0]
+
+    def toward(arms):
+        if len(arms) != 2:
+            return None
+        service = all(a[1].cls not in streets for a in arms)
+        (d0, found0), (d1, found1) = (ahead(a, service) for a in arms)
+        if found0 and d0 <= d1 - MAPPED_TOWARD_TIE_M:
+            return arms[1]
+        return arms[0] if found1 and d1 <= d0 - MAPPED_TOWARD_TIE_M else None
+    return toward
 
 
 def _controlled_here(arms, signals=None):
@@ -820,6 +864,7 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
     junctions = _arms(roads)
     link_ok = _link_check(junctions, signals)
     stop_link = _stop_link_check(junctions)
+    toward = _toward_check(junctions)
     import islands
     ring = islands.ring_fids(roads)
     lines = [(spec.width / 2, np.asarray(pts, np.float64)) for _, spec, pts, _ in roads if len(pts) >= 2]
@@ -878,12 +923,12 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
         # (a mapped sign is reason enough: it stands at a rural or small junction the class gate would skip and at a
         # two-arm junction - a split/divided approach, a mapped vertex with no cross street; mapped_priority_arms is
         # the same list the AI reads)
-        mapped_here = mapped_priority_arms(arms, priority, country, stop_link)
+        mapped_here = mapped_priority_arms(arms, priority, country, stop_link, toward)
         if not mapped_here and (len(arms) < 3 or not (on_ring or here or sweden
                                                       or priority_stop_arms(arms, ring))):
             continue
         if put is None:
-            put = junction_controls(arms, k, link_ok, ring, signals, country, priority, stop_link)
+            put = junction_controls(arms, k, link_ok, ring, signals, country, priority, stop_link, toward)
         if sweden and not here:
             put = [c for c in put if c[1] != G_SIGNAL]      # (no signals guessed out here)
         if not put:

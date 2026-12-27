@@ -1317,6 +1317,7 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
              for name, a in arms.items()}
     link_ok = furniture._link_check(farms, signals)
     stop_link = furniture._stop_link_check(farms)
+    toward = furniture._toward_check(farms)     # (an untagged mapped sign on a two-arm vertex: as the props)
     # Restrict index construction to this graph's nodes (some source ways extend many kilometres beyond it).
     xy = np.asarray([v[:2] for v in nodes.values()], np.float64).reshape(-1, 2)
     bounds = (*xy.min(0), *xy.max(0)) if len(xy) else (0.0, 0.0, 0.0, 0.0)
@@ -1400,7 +1401,7 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             continue
         # (a mapped stop or give-way sign is reason enough for the AI too, in town or not and on a two-arm junction, as
         # the road tiles' props; the same list both outputs read)
-        mapped = furniture.mapped_priority_arms(farms[name], priority, country, stop_link)
+        mapped = furniture.mapped_priority_arms(farms[name], priority, country, stop_link, toward)
         if len(a) < 3 and not mapped:
             continue
         prop = True             # (the head's prop transform: today's signals and stops)
@@ -1420,7 +1421,8 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             # SHORT_APPROACH_M skip below still drops a stop point whose approach comes from another connector)
             # (give-way uses edge priority; a stop controller would force a stop)
             controls = furniture.junction_controls(farms[name], None, link_ok, ring=ring, signals=signals,
-                                                   country=country, priority=priority, stop_link=stop_link)
+                                                   country=country, priority=priority, stop_link=stop_link,
+                                                   toward=toward)
             put = [(arm, what) for arm, what in controls if what != furniture.G_YIELD]
             if prio and priorities is not None:
                 priorities.append((name, farms[name]))

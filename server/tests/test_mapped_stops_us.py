@@ -546,6 +546,91 @@ class MappedNodeArmRulesTest(unittest.TestCase):
         self.assertNotIn(furniture.G_STOP, [w for _a, w in got])
 
 
+class MappedStopSplitWayTest(unittest.TestCase):
+    """A way split at its stop node (a vertex V of two arms): with no direction tag the sign is for the traffic on its way
+    to the nearest junction, not for the traffic that has just left it (review of PR #1790). J, the crossing, is 25 m
+    east of V (past the short link guard); the signs (junction_props) and the AI's stops (navgraph._signals) are the same."""
+
+    @staticmethod
+    def _road(fid, pts, cls="residential", oneway=False, direction=0):
+        pts = np.asarray(pts, np.float64)
+        return (fid, roads.Spec(7.0, "paved", True, cls, oneway, 2.5, direction), np.c_[pts, np.zeros(len(pts))], 0.0)
+
+    def _scene(self, cross=(25.0,), drive=False):
+        """The residential street along x, cut at V (0, 0) and wherever a cross street (its x) meets it."""
+        xs = sorted([-200.0, 0.0, 200.0, *cross, *([-6.0] if drive else [])])
+        out = [self._road(f"m{i}", [(a, 0.0), (b, 0.0)] if i % 2 else [(b, 0.0), (a, 0.0)])
+               for i, (a, b) in enumerate(zip(xs, xs[1:]))]
+        for x in cross:
+            out += [self._road(f"n{x}", [(x, 0.0), (x, 90.0)], "secondary"),
+                    self._road(f"s{x}", [(x, -90.0), (x, 0.0)], "secondary")]
+        if drive:
+            out.append(self._road("drive", [(-6.0, 0.0), (-6.0, 30.0)], "service"))
+        return out
+
+    def _both(self, roads_list, tags=None):
+        """([x of the arm's far side of each stop at V] by the props' controls, the same by the AI's)."""
+        pri = secrossings.nodes(RULE_FRAME, [infra_of({"nodes": [
+            _rule_node(enu=(0.3, 0.0), tags={"highway": "stop", **(tags or {})})]})])["priority"]
+        junctions = furniture._arms(roads_list)
+        v = next(a for a in junctions.values() if len(a) == 2 and abs(a[0][3][0]) < 0.1)
+        none = np.zeros((0, 2))
+        signs = sorted(float(a[2][0]) for a, _w in furniture.junction_controls(
+            v, 0, signals=none, country="US", priority=pri, stop_link=furniture._stop_link_check(junctions),
+            toward=furniture._toward_check(junctions)))
+        rows = [r for r in furniture.junction_props(roads_list, (-8.0, -300.0, 8.0, 300.0), signals=none, country="US",
+                                                    priority=pri) if r[0] == furniture.G_STOP]
+        self.assertEqual(len(rows), len(signs), "the signs that stand are the controls'")
+        names = {k: "c%d" % i for i, k in enumerate(junctions)}
+        nodes = {names[k]: [float(a[0][3][0]), float(a[0][3][1]), 0.0, 4] for k, a in junctions.items()}
+        nav, approaches, way = {}, {}, {}
+        for k, arms in junctions.items():
+            nav[names[k]] = [(a[0], a[1], a[2], a[3], 0 if a[4] else -1, a[5]) for a in arms]
+            for a in arms:
+                nb = f"{names[k]}-{a[0]}"       # (the way's own point 20 m out)
+                nodes[nb] = [float(a[3][0] + a[2][0] * 20.0), float(a[3][1] + a[2][1] * 20.0), 0.0, 4]
+                approaches[(names[k], a[0], 0 if a[4] else -1)] = (nb, True)
+                way[nb] = float(a[2][0])
+        at_v = names[next(k for k, a in junctions.items() if a is v)]
+        ai = sorted(way[ap[0]] for s in navgraph._signals(nav, approaches, nodes, signals=none, country="US",
+                                                          priority=pri)
+                    for ap in s["app"] if ap[0].startswith(at_v + "-"))
+        return signs, ai
+
+    def test_only_the_traffic_towards_the_junction_stops(self):
+        for tags in ({}, {"stop": "all"}, {"stop": "minor"}):
+            with self.subTest(tags=tags):
+                self.assertEqual(self._both(self._scene(), tags), ([-1.0], [-1.0]))
+        west = self._scene(cross=(-25.0,))
+        self.assertEqual(self._both(west), ([1.0], [1.0]), "the junction on the other side")
+
+    def test_the_nearer_of_two_junctions_and_a_driveway_is_none(self):
+        self.assertEqual(self._both(self._scene(cross=(25.0, -45.0))), ([-1.0], [-1.0]))
+        self.assertEqual(self._both(self._scene(drive=True)), ([-1.0], [-1.0]), "a driveway 6 m behind is passed by")
+
+    def test_no_sign_where_it_cannot_be_told(self):
+        self.assertEqual(self._both(self._scene(cross=(25.0, -25.0))), ([], []), "one as near each way")
+        self.assertEqual(self._both(self._scene(cross=(150.0,))), ([], []), "no junction near")
+
+    def test_a_junction_past_the_tiles_roads_is_never_the_wrong_way(self):
+        whole = self._scene(cross=(25.0, -45.0))
+        cut = [r for r in whole if float(r[2][:, 0].max()) <= 25.0 and r[0] not in ("n25.0", "s25.0")]
+        self.assertEqual(self._both(cut), ([], []), "the street ends 25 m east: not told, not the junction 45 m west")
+
+    def test_a_direction_tag_still_decides(self):
+        roads_list = self._scene()
+        both = self._both(roads_list, {"direction": "both"})
+        self.assertEqual(both, ([-1.0, 1.0], [-1.0, 1.0]))
+        got = [self._both(roads_list, {"direction": d}) for d in ("forward", "backward")]
+        for signs, ai in got:
+            self.assertEqual(signs, ai)
+
+    def test_a_one_way_street_has_one_approach(self):
+        ways = [self._road("a", [(-200.0, 0.0), (0.0, 0.0)], oneway=True, direction=1),
+                self._road("b", [(0.0, 0.0), (200.0, 0.0)], oneway=True, direction=1)]
+        self.assertEqual(self._both(ways)[0], [-1.0], "the one way in, with no junction near")
+
+
 class MappedStopJunctionNodeTest(unittest.TestCase):
     """A junction node's arms do not depend on its exact position: a node is the junction's own within
     MAPPED_JUNCTION_M of it, and there the stop tag alone picks the arms (direction=both ignored), so moving the node
