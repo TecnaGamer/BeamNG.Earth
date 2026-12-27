@@ -56,6 +56,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Japan: there should no longer be cars parked along the curbs of streets, where on-street parking is rare and needs a permit. Mapped car parks keep theirs (thanks gorevyoneticisi, #2176). Not yet checked in a game.
 - Belgium: roads without a mapped speed limit should now have the legal one, on the speed-limit signs and for AI traffic: 50 km/h in towns, 30 all over Brussels, and 70 on main roads outside towns in Flanders. Limits that OpenStreetMap has stay as they are (thanks IThinkImGood, #2187). Not yet checked in a game by us.
 - Reduced the chance of the ramps of walking crossings over railway tracks being buried by the ground beside them (narrow dips, side slopes), and of a crossing getting broken points where the ground has no height (thanks CodeWMLandfill, #2197). Not yet checked in a game.
+- In the United States, traffic should now stop at many stop signs it used to drive past: a crosswalk, sidewalk, path or driveway just before the junction was taken for another junction, so cars got no stop there. The short links in the middle of divided roads still get none (thanks focalfury, #1794). Not yet checked in a game by us.
 
 ## 1.11.6 beta (2026-12-21)
 

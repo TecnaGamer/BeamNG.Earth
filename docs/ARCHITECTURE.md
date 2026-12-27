@@ -1915,6 +1915,8 @@ signal booms, stop signs and stop points to the left side (road tiles in both th
   junction a car approaches across map changes and reads its signal unchecked; a graph without it disabled the car.
 - No stop or signal on an approach from another connector under 15 m away (`SHORT_APPROACH_M`): offset streets split
   one intersection into connectors metres apart, and a car met the next stop line behind it and waited forever.
+  In the US a stop looks past crosswalk, sidewalk, path and service road connectors on its own road and measures
+  the 15 m to the previous road junction instead; signals and other countries keep the plain rule.
 - A traffic car still for 45 s, 40 m or more from the player, is respawned (`STUCK_*`; paused time excluded): stock
   traffic respawns only far, unseen cars. A parked car off its spot (another frame's position after a teleport the
   scatter missed) is moved to a spot once the player is 60 m away (`parking.offSpot`).
