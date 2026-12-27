@@ -473,6 +473,9 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     if ppid:
         threading.Thread(target=_watch_parent, args=(ppid,), daemon=True, name="parent-watch").start()
     budget.apply()              # (this process's caches: smaller on a small machine)
+    if multiprocessing.parent_process() is not None:    # (a worker process, not a test's or a tool's own)
+        import rangeread
+        rangeread.map_blocks()
     if os.environ.get("BNGE_TRACEMALLOC"):      # debug: this worker's memory (earthd's trace_mem)
         _trace_memory()
     if os.environ.get("BNGE_MEMATTR_S"):        # debug: which caches hold this worker's arrays

@@ -382,7 +382,9 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   **+ Stop**; neither is offered before a destination is set) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
   can move, remove or clear them. The GPS goes to each stop in turn like a destination (distance and time are to the
   next stop; Autodrive should stop at each one; unit-tested only so far); a stop you arrive at leaves the list; a destination set on either map keeps the stops, while the radial menu's **Nearest station** replaces the destination and empties them, and **Clear stops** keeps the destination.
-- **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic).
+- **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic). While it is on, the
+  buttons under the GPS box on either map make it cruise faster or slower than each road's limit, in steps of 5 mph
+  (10 km/h with metric units); it should still brake for bends, traffic and stops. The choice is kept.
 - Saved places and recent places; "Where you left off" in the level select puts you back where you last drove (it
   is saved as you drive, at teleports and when the game closes).
 
@@ -669,7 +671,7 @@ docstring; for the .exe run `tools/build_bootloader.py` first: a bootloader buil
 false positives); GitHub Actions (`.github/workflows/release.yml`) builds both and publishes the release `v<VERSION>`
 whenever `main` gets a `VERSION` without one. Release zip of the source: `python3 tools/package.py`.
 
-BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages, and Ukrainian and Czech (most texts; the rest in English). Each of the 13 catalogs covers all 1,216 shared keys of the in-game interface and the launcher; anything missing falls back to English. The launcher follows the language chosen in the game's options, else the system language (`--language pl-PL` or `BNE_LANGUAGE=pl-PL` chooses another). The Add-ons page is still in English. [Localization guide](docs/LOCALIZATION.md)
+BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages, and Ukrainian and Czech (most texts; the rest in English). Each of the 13 catalogs covers all 1,260 shared keys of the in-game interface and the launcher; anything missing falls back to English. The launcher follows the language chosen in the game's options, else the system language (`--language pl-PL` or `BNE_LANGUAGE=pl-PL` chooses another). The Add-ons page is still in English. [Localization guide](docs/LOCALIZATION.md)
 
 Tests: `cd server && python3 -m unittest discover -s tests -t tests` and
 `cd mod/tests && for f in test_*.lua; do luajit $f; done` (no luajit: `pip install lupa`, then
