@@ -32,6 +32,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Roads near long railway bridges should spend less time loading (GitHub #1327, thanks sudo65536, #1718). Not yet checked in a game.
 - Reduced the chance of motorways and trunk roads showing the wrong number of lanes where the lanes change within one stretch; this comes with the next weekly lane data, not with the update itself (thanks IliasR, #1523). Not yet checked in a game.
 - With the experimental closed (watertight) meshes on (off by default), sidewalks and curbs should no longer get stretched faces across driveways and crossings (thanks rohansouthwell-glitch, #1614). Not yet checked in a game.
+- The "Max RAM is too low for this place" note should no longer appear when the server's memory only touched its limit and then stayed under it, and should go away right after you raise the limit if that was enough. It should now ask you to raise Max RAM only where a higher setting exists and would count: on a PC low on free memory it says so instead, and at the highest limit it says that (GitHub #1695). This changes the note, not how much memory the world server uses. Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
