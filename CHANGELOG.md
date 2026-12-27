@@ -39,6 +39,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Germany, Estonia and Vienna: fewer houses should be drawn too low. Where the map only has a machine-learned guess of a building's height, the surveyed height is now used instead (thanks Henner4746, #2193). Buildings there are built once more on your next visit. Not yet checked in a game by us.
 - Station footbridges on sloping ground: reduced the chance of piers and stairs that float or are drawn wrong, also where ground heights are missing (thanks CodeWMLandfill, #2196). Checked with new tests only.
 - Reduced the chance of a second footbridge drawn on top of a road bridge that already has that sidewalk (thanks CodeWMLandfill, #2198). Checked with new tests only; some doubles in towns may stay.
+- Station platforms should no longer lie over a track where a railway line is mapped as one long piece or runs in a gentle S, and more platforms beside such tracks should appear (thanks IThinkImGood, #2192). Not yet checked in a game by us.
 
 ## 1.11.6 beta (2026-12-21)
 
