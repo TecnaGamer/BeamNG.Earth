@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -844,6 +845,48 @@ class DriveTest(Base):
         self.assertIn("step", self.kinds(r))
         r = self.drive(ledge, nodes=ends, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]])         # (no floor at all)
         self.assertEqual(r["findings"], [])
+
+    def test_a_portal_under_a_hill(self):
+        """The graph's node at a tunnel's mouth has the height of the hill 9 m over the road, the portal's roof is near it.
+        The car goes in on the road, through the tunnel on its floor, and out; only the node's height is told."""
+        hill = self.grid(lambda x, y: Z + 9.0 * (np.abs(x) < 30))
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z + 8.6, 3.5], "q": [34, 10, Z + 8.6, 3.5], "c": [60, 10, Z, 3.5]}
+        bore = {"nodes": ends, "edges": ("ap", "qc"), "lines": [[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]]}
+        floor, roof = {"deck": self.plates(((-34, 34),), 0.05)}, {"tunnel": self.plates(((-36, 36),), 7.0)}
+        r = self.drive(hill, parts={**floor, **roof}, **bore)
+        self.assertEqual({k: v[0] for k, v in self.kinds(r).items()}, {"graph": "warning"}, r["findings"])
+        self.assertEqual((r["vehicles"]["car"]["tunnel_km"], r["vehicles"]["car"]["tunnel_without_floor_km"]), (0.14, 0.0))
+        # begun at the very portal: on the road too
+        near = self.drive(hill, parts={**floor, **roof}, near=(LAT, LON - 34 / 85280, 14.0), **bore)
+        self.assertEqual(set(self.kinds(near)) - {"graph"}, set(), near["findings"])
+        # a floor that is not there is found missing, the hill over it is none
+        gap = {"deck": self.plates(((-34, -10), (10, 34)), 0.05)}
+        r = self.drive(hill, holes=self.grid(lambda x, y: np.abs(x) < 12), parts={**gap, **roof}, **bore)
+        self.assertIn("hole", self.kinds(r))
+
+    def test_bore_floor(self):
+        def floor(faces, graph=(), n=40):
+            graph = np.r_[np.asarray(graph, float), np.full(n + 2 - len(graph), np.nan)]
+            return drive.bore_floor(np.r_[False, [True] * n, False], [()] + faces + [()], {1, 2}, graph).tolist()[1:-1]
+        lined = [(9.0, 0, True), (6.5, 1, True), (6.0, 1, False), (0.0, 2, True), (-1.0, 2, False)]
+        self.assertEqual(floor([lined] * 40), [0.0] * 40)
+        gap = floor([lined] * 10 + [[(9.0, 0, True)]] * 4 + [lined] * 26)
+        self.assertEqual((gap[9], np.isnan(gap[10:14]).all(), gap[14]), (0.0, True, 0.0))
+        crossing = [*lined, (-6.0, 1, True), (-12.0, 2, True)]
+        self.assertEqual(floor([lined] * 15 + [crossing] * 10 + [lined] * 15), [0.0] * 40)
+        two = [(12.5, 1, False), (6.0, 2, True), (5.5, 2, False), (0.0, 2, True)]
+        self.assertEqual(floor([two] * 40), [0.0] * 40)
+        self.assertEqual(floor([two] * 40, [6.2]), [6.0] * 40)          # (the road outside is at the upper deck)
+        self.assertTrue(np.isnan(floor([[(9.0, 0, True)]] * 40)).all())         # (only the hill)
+
+    def test_a_bridge_of_a_tile_that_has_not_come(self):
+        """Its road is up there and its deck is not: nothing to judge as far as the edge, an error elsewhere."""
+        west = (geotiles.tile_of(LAT, LON)[0] / 2 ** 16 * 180 - 180 - LON) * math.radians(6378137.0) * math.cos(math.radians(LAT))
+        self.assertTrue(-30 < west < -20)
+        high = {"a": [-100, 10, Z + 8, 3.5], "b": [0, 10, Z + 8, 3.5], "c": [60, 10, Z + 8, 3.5]}
+        span = {"deck": self.plates(((west + 20, 70),), 8.0)}
+        self.assertEqual(self.drive(parts=span, nodes=high, tiles=0)["findings"], [])
+        self.assertIn("drop", self.kinds(self.drive(parts=span, nodes=high)))
 
     def test_follow(self):
         """One wheel, sample by sample: (height, object) of what is under it, the highest first."""
