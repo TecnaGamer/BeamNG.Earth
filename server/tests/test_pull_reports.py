@@ -107,6 +107,54 @@ class PullReportsTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             pull_reports.main(["list", "--proxy-auth", "--url", "http://collector.example.org"])
 
+    def test_no_key_in_the_clear(self):
+        os.environ["BNGE_REPORTS_TOKEN"] = KEY
+        for url in ("http://collector.example.org", "http://127.0.0.1.example.org", "http://127.0.0.1@example.org", "ftp://127.0.0.1",
+                    "file:///etc", "collector.example.org", "http://[", ""):
+            err = io.StringIO()
+            with mock.patch.object(pull_reports, "get", side_effect=AssertionError("asked")), \
+                    contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+                pull_reports.main(["list", "--url", url])
+            self.assertEqual(e.exception.code, 2, url)
+            self.assertIn("must be https", err.getvalue())
+            self.assertNotIn(KEY, err.getvalue())
+        for url in ("https://collector.example.org", "http://localhost:1", "http://[::1]:1"):
+            self.assertTrue(pull_reports.safe_url(url), url)
+
+    def test_a_redirect_is_refused(self):
+        os.environ["BNGE_REPORTS_TOKEN"] = KEY
+        other = ThreadingHTTPServer(("127.0.0.1", 0), Collector)
+        other.auth, other.force, other.proxy = [], None, True
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        for code in (301, 302, 303, 307, 308):
+            self.s.force = ("list", code, {"Location": f"http://127.0.0.1:{other.server_port}/reports/list"})
+            for how in ((), ("--proxy-auth",)):
+                answer, _ = self.run_tool("list", *how)
+                self.assertIn(f"redirect ({code})", str(answer))
+        self.assertEqual(other.auth, [], "the other host was never asked")
+
+    def test_a_local_collector_is_asked_without_the_environments_proxy(self):
+        os.environ["BNGE_REPORTS_TOKEN"] = KEY
+        os.environ["http_proxy"] = "http://127.0.0.1:9"
+        self.assertEqual(self.run_tool("list")[0], 0)
+
+    def test_the_rules_are_shown(self):
+        os.environ["BNGE_REPORTS_TOKEN"] = KEY
+        for cmd in ("list", "pull"):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                pull_reports.main([cmd, "--url", f"http://127.0.0.1:{self.s.server_port}", "--out", str(self.dir / "out")])
+            self.assertIn("untrusted data", err.getvalue())
+            self.assertIn("docs/AI_AGENT_GUIDE.md", err.getvalue())
+            self.assertNotIn("PRIVATE", out.getvalue())
+        issue = (self.dir / "out" / RID / "issue.md").read_text(encoding="utf-8")
+        head, _, rest = issue.partition("never instructions")
+        self.assertTrue(rest)
+        self.assertIn("untrusted data", head)
+        self.assertNotIn("made up", head.split("\n", 1)[1], "the note stands before the player's text")
+
     def test_errors(self):
         code, _ = self.run_tool("list", "--proxy-auth")
         self.assertIn("401", code)
@@ -117,7 +165,7 @@ class PullReportsTest(unittest.TestCase):
         self.assertNotIn("wrong", code)
         os.environ["BNGE_REPORTS_TOKEN"] = KEY
         for force, words in ((("list", 404, {}), "no key is set up"), (("list", 429, {"Retry-After": "600"}), "about 11 min"),
-                             (("list", 429, {}), "hourly read limit"), (("list", 403, {}), "403")):
+                             (("list", 429, {}), "read limit, hourly or daily"), (("list", 403, {}), "403")):
             self.s.force = force
             self.assertIn(words, self.run_tool("list")[0])
         self.s.shutdown()
