@@ -57,16 +57,8 @@
       <button class="map-btn close" @click="back" :title="t('map3d.flyBackDownToThe')">{{ t('map3d.close') }}</button>
     </div>
 
-    <!-- where the view is (the 3D map's own: place, coordinates, height) -->
-    <div class="m3-place" @mousedown.stop>
-      <div class="m3-name">{{ place || "—" }}</div>
-      <div class="m3-sub">{{ latlon }} &middot; {{ height }}</div>
-    </div>
-
-    <div v-if="toast" class="map-toast">{{ mapMessage(toast) }}</div>
-
     <!-- right-click menu (the 2D map's) -->
-    <div v-if="ctx" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @mousedown.stop @contextmenu.prevent>
+    <div v-if="ctx" ref="ctxEl" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @mousedown.stop @contextmenu.prevent>
       <div class="ctx-where">{{ fmt(ctx.lat, ctx.lon) }}</div>
       <div class="ctx-item" :class="{ disabled: !!ms.cannotGo }" @click="ctxTeleport">{{ criticalText("map3d.teleportHere", "Teleport here") }}</div>
       <div class="ctx-item" @click="ctxGps">{{ t('map3d.setGPSDestination') }}</div>
@@ -111,30 +103,42 @@
       </div>
     </div>
 
-    <!-- a clicked spot: the 2D map's confirmation (its pin stands on the ground: map3d.setMarker) -->
-    <div v-if="target" class="confirm" @mousedown.stop>
-      <div class="confirm-title">{{ t('map3d.teleportHere2') }}</div>
-      <div class="confirm-where">{{ fmt(target.lat, target.lon) }}</div>
-      <div v-if="ms.cannotGo" class="confirm-warn">{{ ms.cannotGo }}</div>
-      <div v-if="msg" class="confirm-warn">{{ mapMessage(msg) }}</div>
-      <div class="confirm-btns">
-        <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">{{ criticalText("map3d.teleport", "Teleport") }}</button>
-        <button class="map-btn" @click="setGps(target.lat, target.lon, ''); setTarget(null)">{{ t(ms.gps ? 'map3d.setGPSDestination' : 'map3d.setGPS') }}</button>
-        <button v-if="ms.gps" class="map-btn" @click="addStopAt(target.lat, target.lon, ''); setTarget(null)">{{ t('map.stops.add') }}</button>
-        <button class="map-btn" @click="setTarget(null)">{{ criticalText("map3d.cancel", "Cancel") }}</button>
+    <!-- the bottom: the place on the left, the boxes and the help in the middle, the compass on the right, in columns:
+         a long place name or a language's longer words wrap inside their own and cover nothing -->
+    <div class="m3-bottom">
+      <!-- where the view is (the 3D map's own: place, coordinates, height) -->
+      <div class="m3-place" @mousedown.stop>
+        <div class="m3-name" :title="place">{{ place || "—" }}</div>
+        <div class="m3-sub">{{ latlon }} &middot; {{ height }}</div>
+      </div>
+      <div class="m3-mid">
+        <div v-if="toast" class="map-toast">{{ mapMessage(toast) }}</div>
+        <!-- a clicked spot: the 2D map's confirmation (its pin stands on the ground: map3d.setMarker) -->
+        <div v-if="target" class="confirm" @mousedown.stop>
+          <div class="confirm-title">{{ t('map3d.teleportHere2') }}</div>
+          <div class="confirm-where">{{ fmt(target.lat, target.lon) }}</div>
+          <div v-if="ms.cannotGo" class="confirm-warn">{{ ms.cannotGo }}</div>
+          <div v-if="msg" class="confirm-warn">{{ mapMessage(msg) }}</div>
+          <div class="confirm-btns">
+            <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">{{ criticalText("map3d.teleport", "Teleport") }}</button>
+            <button class="map-btn" @click="setGps(target.lat, target.lon, ''); setTarget(null)">{{ t(ms.gps ? 'map3d.setGPSDestination' : 'map3d.setGPS') }}</button>
+            <button v-if="ms.gps" class="map-btn" @click="addStopAt(target.lat, target.lon, ''); setTarget(null)">{{ t('map.stops.add') }}</button>
+            <button class="map-btn" @click="setTarget(null)">{{ criticalText("map3d.cancel", "Cancel") }}</button>
+          </div>
+        </div>
+        <div class="m3-msg" v-else-if="msg" @mousedown.stop>{{ mapMessage(msg) }}</div>
+        <div class="m3-help" @mousedown.stop>{{ t('map3d.clickPickASpotRight') }}</div>
+      </div>
+      <div class="m3-compass" @mousedown.stop @click="north" :title="t('map3d.faceNorth')">
+        <!-- a compass needle: its red half points north, the "N" at its tip (the user, 2026-11-08: "add an arrow to the compass") -->
+        <svg class="m3-needle" viewBox="-26 -26 52 52" :style="{ transform: `rotate(${-headingDeg}deg)` }">
+          <polygon points="0,-15 5,0 -5,0" fill="#ff5a4a" />
+          <polygon points="0,15 5,0 -5,0" fill="#e6eaee" />
+          <circle r="2" fill="#1b1f24" />
+          <text x="0" y="-17" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ff7a6b">N</text>
+        </svg>
       </div>
     </div>
-    <div class="m3-msg" v-else-if="msg" @mousedown.stop>{{ mapMessage(msg) }}</div>
-    <div class="m3-compass" @mousedown.stop @click="north" :title="t('map3d.faceNorth')">
-      <!-- a compass needle: its red half points north, the "N" at its tip (the user, 2026-11-08: "add an arrow to the compass") -->
-      <svg class="m3-needle" viewBox="-26 -26 52 52" :style="{ transform: `rotate(${-headingDeg}deg)` }">
-        <polygon points="0,-15 5,0 -5,0" fill="#ff5a4a" />
-        <polygon points="0,15 5,0 -5,0" fill="#e6eaee" />
-        <circle r="2" fill="#1b1f24" />
-        <text x="0" y="-17" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ff7a6b">N</text>
-      </svg>
-    </div>
-    <div class="m3-help" @mousedown.stop>{{ t('map3d.clickPickASpotRight') }}</div>
     <div class="m3-cross"></div>
   </div>
 </template>
@@ -258,6 +262,7 @@ function clearRoute() { sendGps([], null) }
 // ---- the 2D map's state, menus and boxes (settings.uiMapState: the GPS, whether a teleport may go now, the car)
 const ms = ref({})
 const ctx = ref(null)
+const ctxEl = ref(null)
 const target = ref(null)
 const toast = ref("")
 let toastTimer = null
@@ -450,7 +455,11 @@ function onUp(e) {
   const x = d.x0, y = d.y0
   if (d.button === 0) pick(x, y, r => setTarget({ lat: r.lat, lon: r.lon }))
   else if (d.button === 2) pick(x, y, r => {
-    ctx.value = { x: Math.min(x, window.innerWidth - 210), y: Math.min(y, window.innerHeight - 240), lat: r.lat, lon: r.lon }
+    const at = (w, h) => ({ x: Math.max(0, Math.min(x, window.innerWidth - w - 8)),
+      y: Math.max(0, Math.min(y, window.innerHeight - h - 8)), lat: r.lat, lon: r.lon })
+    ctx.value = at(202, 232)
+    // (inside the screen by its real size: a language's longer words make it wider, a GPS route two items longer)
+    nextTick(() => { if (ctx.value && ctxEl.value) ctx.value = at(ctxEl.value.offsetWidth, ctxEl.value.offsetHeight) })
   })
 }
 
@@ -550,7 +559,6 @@ onUnmounted(() => {
   justify-content: center; flex: none; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.9), 0 1px 3px rgba(0, 0, 0, 0.6); }
 .m3-labels :deep(.lb-icon svg) { width: 11px; height: 11px; fill: #fff; }
 /* the 2D map's (EarthMap.vue): copied so both screens look alike */
-.confirm { bottom: calc(6.5vh + 48px) !important; }
 .map-top {
   position: absolute; left: 12px; right: 12px; top: 12px; display: flex; gap: 8px; align-items: flex-start; z-index: 10;
 }
@@ -703,19 +711,34 @@ onUnmounted(() => {
 .m3-mode { margin-left: 6px; padding: 1px 6px; font-size: 11px; font-weight: 600; color: #1d2228; background: #ffb347;
   border-radius: 3px; vertical-align: 1px; }
 .m3-row { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
+.m3-row .search-input { min-width: 0; }
+.m3-row .map-btn { flex: none; }
 .m3-places { min-width: 280px; max-height: 60vh; overflow-y: auto; }
-.m3-place { position: absolute; left: 12px; bottom: calc(6.5vh + 12px); padding: 6px 12px; color: #fff; background: rgba(0, 0, 0, 0.6);
-  border-radius: 5px; min-width: 220px; }
-.m3-name { font-size: 15px; font-weight: 600; }
+.m3-places { right: auto; inset-inline-end: 0; }
+.gps-stack { max-width: calc(100% - 20px); }
+.gps-chip-row { flex-wrap: wrap; }
+/* (three columns, the outer two as wide as each other: the middle one stays in the middle of the screen) */
+.m3-bottom { position: absolute; left: 12px; right: 12px; bottom: calc(6.5vh + 6px); display: grid; align-items: end;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); column-gap: 12px; pointer-events: none; }
+.m3-bottom > *, .m3-mid > * { pointer-events: auto; }
+.m3-mid { display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+.m3-mid .confirm, .m3-mid .map-toast { position: static; transform: none; }
+.m3-mid .confirm { max-width: 60vw; box-sizing: border-box; margin-bottom: 19px; }
+.m3-mid .confirm-btns { flex-wrap: wrap; }
+.m3-mid .map-toast { max-width: 50vw; margin-bottom: 11px; pointer-events: none; }
+.m3-place { justify-self: start; box-sizing: border-box; min-width: min(244px, 100%); max-width: 100%; margin-bottom: 6px; padding: 6px 12px; color: #fff;
+  background: rgba(0, 0, 0, 0.6); border-radius: 5px; }
+.m3-name { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; overflow: hidden; display: -webkit-box;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .m3-sub { font-size: 12px; opacity: 0.8; margin-top: 2px; }
-.m3-msg { position: absolute; left: 50%; bottom: calc(6.5vh + 48px); transform: translateX(-50%); padding: 7px 14px; color: #fff;
+.m3-msg { max-width: 60vw; box-sizing: border-box; margin-bottom: 19px; padding: 7px 14px; color: #fff;
   background: rgba(15, 17, 20, 0.92); border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 6px; }
 .gps-stack, .ctx-menu, .confirm, .map-toast { color: #eee; }
-.m3-compass { position: absolute; right: 24px; bottom: calc(6.5vh + 60px); width: 52px; height: 52px; border-radius: 50%; cursor: pointer;
+.m3-compass { justify-self: end; margin: 0 12px 54px; width: 52px; height: 52px; border-radius: 50%; cursor: pointer;
   background: rgba(0, 0, 0, 0.6); border: 1px solid rgba(255, 255, 255, 0.3); display: flex; align-items: center; justify-content: center; }
 .m3-needle { width: 100%; height: 100%; transition: transform 0.1s linear; overflow: visible; }
 .m3-zoom { position: absolute; right: 24px; bottom: 190px; display: flex; flex-direction: column; gap: 6px; }
-.m3-help { position: absolute; left: 50%; bottom: calc(6.5vh + 6px); transform: translateX(-50%); padding: 4px 12px; font-size: 13px; color: #fff;
+.m3-help { max-width: 50vw; box-sizing: border-box; padding: 4px 12px; font-size: 13px; color: #fff;
   background: rgba(0, 0, 0, 0.5); border-radius: 4px; }
 .m3-cross { position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; pointer-events: none;
   border: 2px solid rgba(255, 255, 255, 0.85); border-radius: 50%; box-shadow: 0 0 3px rgba(0, 0, 0, 0.8); }
