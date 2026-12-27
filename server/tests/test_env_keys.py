@@ -184,7 +184,6 @@ class EnvReadTest(unittest.TestCase):
 # PLANCACHE, ... that change output). The route-only set is 1.11.0's (v1.11.0-beta, a335e9730) plus NEW_ROUTE: a
 # default install's env_key and place-note filenames (_latest_path) stay 1.11.0's (Codex r294b-livelate P2).
 KEYED, ROUTE = "keyed", "route-only"
-_PER_RUN = "pre-existing, tracked separately (per-run value set by earthd; tq293-envkey-pernrun-names)"
 _KEPT = "keyed as in 1.11.0 (Codex r294b-livelate P1: output or accepted-answer identity not shown unchanged)"
 ENV_INVENTORY = {
     # --- route-only: 1.11.0's own (a335e9730's _ENV_IGNORED) ---
@@ -334,7 +333,8 @@ ENV_INVENTORY = {
     "BNGE_GPU_DECK": (KEYED, "gpu.rs: the Deck's GPU policy (GPU or CPU kernels)"),
     "BNGE_GPU_DRIVING": (KEYED, "gpu.rs: GPU while driving on the Deck (GPU or CPU kernels)"),
     "BNGE_GPU_LOG": (KEYED, "fast: GPU log lines; keyed as in 1.11.0"),
-    "BNGE_GPU_OWNER": (KEYED, _PER_RUN),
+    "BNGE_GPU_OWNER": (ROUTE, "the server's process id (fast.gpu_owner): which process may use the graphics card, never "
+                              "what a block holds"),
     "BNGE_GPU_PARK_S": (KEYED, "gpu.rs: when the GPU is parked (GPU or CPU kernels)"),
     "BNGE_GRADED_SHARE": (KEYED, _KEPT),
     "BNGE_GRAVITY_NMAX": (KEYED, "gravity: the EGM2008 degree (heights)"),
@@ -378,7 +378,8 @@ ENV_INVENTORY = {
     "BNGE_OVERTURE_DEDUP_ALWAYS": (KEYED, "overture: dedup policy; keyed as in 1.11.0"),
     "BNGE_OVERTURE_RELEASE": (KEYED, "overture: the map data release (launcher sets it)"),
     "BNGE_PADS_REFRESH": (KEYED, "earthd: pads refreshed while in use; keyed as in 1.11.0"),
-    "BNGE_PAGES_SESSION": (KEYED, _PER_RUN),
+    "BNGE_PAGES_SESSION": (ROUTE, "the run's folder of its weekly builds' names (pagesdata.start_session): the builds "
+                                  "are in the keys themselves (MapData.versions, else blockcache._own_run)"),
     "BNGE_PAINT_STATS": (KEYED, _KEPT),
     "BNGE_PAINT_WORKER": (KEYED, "earthd: which process paints; keyed as in 1.11.0"),
     "BNGE_PLANCACHE": (KEYED, _KEPT + ": also bypasses persisted and baked plans"),
@@ -421,11 +422,13 @@ IGNORED_UNREAD = {
 # (BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT are the exception to "set by no start": earthd sets them for its own workers,
 # from BNGE_LOCKS_LOCAL; where lock files go, never what is made.)
 # Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once). The server start sets
-# only these: BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT for its own workers (above), and BNGE_DEM_LEDGER_KEY in a tokened
-# session, whose keys are the start's own anyway; none of the others.
+# only these: BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT for its own workers (above), BNGE_DEM_LEDGER_KEY in a tokened
+# session, and BNGE_PAGES_SESSION and BNGE_GPU_OWNER, whose values are new at every start (keyed, no start found a
+# block of an earlier one); none of the others.
 NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
-                       "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS"})
+                       "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS",
+                       "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
