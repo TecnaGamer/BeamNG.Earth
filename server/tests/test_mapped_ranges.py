@@ -70,6 +70,35 @@ class MappedRangesTest(unittest.TestCase):
         self.assertEqual(roads.mapped_ranges(f, 0), [(A, B, "bridge")])
         self.assertGreater(roads.mapped_ranges(_place(360.0 - low / 2 + 0.5, deg=90.0), 0)[0][1], B)
 
+    def test_a_road_joined_just_inside_the_bridge_s_end_is_not_under_it(self):
+        # (Vienna, 48.19243, 16.41535: the map's bridge ends 0.18 m past the junction with a service road leaving at 18
+        # degrees; taken for a road under the bridge, it made the bridge 30 m longer)
+        c, s = math.cos(math.radians(18.0)), math.sin(math.radians(18.0))
+        for sign, bridge in ((1.0, (0.4, 0.6)), (-1.0, (0.4, 0.6))):        # (at the bridge's end, at its start)
+            x = sign * (60.0 - 0.18)
+            up = sorted([(-300.0, 0.0), (x, 0.0), (300.0, 0.0)])
+            side = [(x, 0.0), (x + sign * 200 * c, 200 * s)]
+            through = [(x - sign * 200 * c, -200 * s)] + side
+            for low in (side, side[::-1], through):         # (leaving there, ending there, crossing there on the level)
+                f = features([up, low], ["motorway", "service"], flags=[(0, "is_bridge") + bridge])
+                self.assertEqual(roads.mapped_ranges(f, 0), [(A, B, "bridge")], (sign, low))
+            # the same road with no point of its own on the bridge's line passes under it (#1782) ...
+            f = features([up, [through[0], through[2]]], ["motorway", "service"], flags=[(0, "is_bridge") + bridge])
+            (a, b, _), = roads.mapped_ranges(f, 0)
+            self.assertGreater(b - B if sign > 0 else A - a, 20.0 / L)
+            # ... and a road joined there still counts where it passes under the bridge
+            back = [(x, 0.0), (x + sign * 20, 15.0), (x - sign * 2, 15.0), (x - sign * 2, -100.0)]
+            f = features([up, back], ["motorway", "motorway"], flags=[(0, "is_bridge") + bridge])
+            (a, b, _), = roads.mapped_ranges(f, 0)
+            self.assertGreater(b - B if sign > 0 else A - a, 3.0 / L)
+
+    def test_a_road_joined_well_inside_the_bridge_still_counts(self):
+        # (END_NODE_M is for the map's own slack at the end: 3 m inside, the rule is as it was)
+        s, c = math.sin(math.radians(18.0)), math.cos(math.radians(18.0))
+        f = features([[(-300.0, 0.0), (57.0, 0.0), (300.0, 0.0)], [(57.0, 0.0), (57.0 + 200 * c, 200 * s)]],
+                     ["motorway", "service"], flags=[(0, "is_bridge", 0.4, 0.6)])
+        self.assertGreater(roads.mapped_ranges(f, 0)[0][1], B + 20.0 / L)
+
     def test_which_ranges_the_road_system_takes(self):
         f = _place(352.0)
         with mock.patch.object(roads, "MAPPED_RANGES", lambda: True):
