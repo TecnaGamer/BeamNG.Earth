@@ -1213,7 +1213,7 @@ exit 0
 fn profile_warning_is_private_and_never_changes_the_output_path() {
     let root = fixture();
     let served = root.0.join("game");
-    let other = root.0.join("Mikołaj/BeamNG.drive/current");
+    let other = root.0.join("Mikołaj").join("BeamNG.drive").join("current");
     fs::create_dir_all(&other).unwrap();
     let data =
         earth_launcher::app_settings::data_dir(&root.0, Some(root.0.as_os_str()), cfg!(windows))
