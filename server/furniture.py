@@ -618,6 +618,8 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
     yellow_b1 = str(country or "").upper() in YELLOW_B1_COUNTRIES   # (Sweden's and Finland's yellow give-way sign)
     rows = []
     junctions = _arms([row for row in roads if row[0] not in driveways]) if driveways else _arms(roads)
+    if driveways and signals is not None and len(signals):
+        junctions.update((key, arms) for key, arms in _arms(roads).items() if _is_signalled(arms, signals))
     link_ok = _link_check(junctions, signals)
     import islands
     ring = islands.ring_fids(roads)

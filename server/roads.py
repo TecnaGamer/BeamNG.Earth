@@ -4075,7 +4075,7 @@ def _separate_walk_sides(feats, i, default=(), explicit_only=False):
     base = value("sidewalk")
     both = value("sidewalk:both")
     overrides = (value("sidewalk:left") or both, value("sidewalk:right") or both)
-    if explicit_only and not any(overrides):
+    if explicit_only and not any(overrides) and base != "separate":
         return None, ()
     fallback = SIDEWALK_TAG.get(base, default)
     sides = [(side, override
@@ -4085,11 +4085,8 @@ def _separate_walk_sides(feats, i, default=(), explicit_only=False):
             tuple(side for side, tag in sides if tag == "separate"))
 
 
-def _au_kerb_only_sides(spec, feats, i, left_hand):
-    """Australian suburban kerbs and separately mapped footways are independent on each side."""
-    attached = set(walk_sides(spec, left_hand)) if has_sidewalks(spec) else set()
-    if spec.street is not None:
-        attached = {side for side, _ in spec.street.walks()}
+def raised_kerb_sides(feats, i):
+    """Sides on which the mapper has not expressly specified a missing or flush kerb."""
     xsec = feats.attrs.get("osm_xsec")
     tags = (xsec[i] if xsec is not None else None) or {}
 
@@ -4099,7 +4096,15 @@ def _au_kerb_only_sides(spec, feats, i, left_hand):
 
     common = value("kerb:both") or value("kerb")
     return tuple(side for side, key in ((1, "kerb:left"), (-1, "kerb:right"))
-                 if side not in attached and (value(key) or common) not in {"no", "flush"})
+                 if (value(key) or common) not in {"no", "flush"})
+
+
+def _au_kerb_only_sides(spec, feats, i, left_hand):
+    """Australian suburban kerbs and separately mapped footways are independent on each side."""
+    attached = set(walk_sides(spec, left_hand)) if has_sidewalks(spec) else set()
+    if spec.street is not None:
+        attached = {side for side, _ in spec.street.walks()}
+    return tuple(side for side in raised_kerb_sides(feats, i) if side not in attached)
 
 
 
@@ -16599,6 +16604,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     lot_aisles = {fid for fid, (f, i, sp) in seen.items()
                   if sp.kind == "paved" and _rule_value(f.rules.get("subclass"), i) == "parking_aisle"}
     kerbs_by_road = {}
+    circle_profiles = {}
     for fid, spec, _, _ in roads:
         if fid not in seen or fid in jinternal:
             continue
@@ -16607,7 +16613,16 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         if line_country == "AU" and suburban and spec.cls in AU_SUBURBAN_KERB_CLASSES:
             kerbs_by_road[fid] = _au_kerb_only_sides(spec, f, i, left_hand)
         elif spec.cls in RESIDENTIAL_KERB_CLASSES:
-            kerbs_by_road[fid] = _separate_walk_sides(f, i)[1]
+            kerbs_by_road[fid] = tuple(side for side in _separate_walk_sides(f, i)[1]
+                                       if side in raised_kerb_sides(f, i))
+        allowed = raised_kerb_sides(f, i)
+        attached = set(walk_sides(spec, left_hand)) if has_sidewalks(spec) else set()
+        if spec.street is not None:
+            attached = {side for side, _ in spec.street.walks()}
+        australian = line_country == "AU" and suburban and spec.cls in AU_SUBURBAN_KERB_CLASSES
+        sides = tuple(side for side in allowed if spec.cls in RESIDENTIAL_KERB_CLASSES
+                      or side in attached or side in kerbs_by_road.get(fid, ()))
+        circle_profiles[fid] = (sides, AU_SUBURBAN_KERB_H if australian else None)
     au_kerb_sides = {(fid, side) for fid, sides in kerbs_by_road.items() for side in sides
                      if (fid, side) not in inner} if walks is not None and line_country == "AU" else set()
     # rounded corners where curbless paved roads meet (roadcorners.py, from PR #363): their fills when the roads are
@@ -16653,7 +16668,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             for side, cut in pad.get("flare_cuts", {}).items():
                 flare_cuts.setdefault((pad["fid"], side), []).append(cut)
         if walks is not None:
-            walks.extend(roadends.circle_edges(circles, roads, wexact, driveway_ids, lowered=_sw_v2()))
+            walks.extend(roadends.circle_edges(circles, roads, wexact, driveway_ids, lowered=_sw_v2(),
+                                               profiles=circle_profiles))
         if not ROADS_IN_GROUND:
             chunks.extend(roadends.circle_meshes(circles, roads, exact, chunks))
     import rampmerges, roadmarkings

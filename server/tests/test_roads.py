@@ -369,6 +369,28 @@ class BuildTileTest(unittest.TestCase):
             roads.build_tile(FRAME, 0, 0, [f], flat, urban, walks=walks, country="AU", left_hand=True)
             self.assertEqual({w["side"] for w in walks if w.get("kerb_only")}, sides)
 
+    def test_explicit_kerbs_and_xsec_separate_sidewalk_apply_outside_australia(self):
+        f = features([[(10, 60), (110, 60)]], ["residential"])
+        f.attrs["osm_xsec"] = np.array([{"sidewalk": "separate", "kerb": "flush", "kerb:left": "raised"}], object)
+        walks = []
+        roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool),
+                         walks=walks, country="NL")
+        self.assertEqual([(w["side"], w.get("kerb_only")) for w in walks], [(1, True)])
+
+    def test_circle_kerbs_use_explicit_sides_and_profile_height(self):
+        import roadends
+        centre = np.array([50., 80.])
+        angles = np.linspace(0., 2 * np.pi, 48, endpoint=False)
+        ring = np.c_[centre + 8 * np.c_[np.cos(angles), np.sin(angles)], np.zeros(len(angles))]
+        line = np.array([[10., 80., 0.], [50., 80., 0.]])
+        rows = [("street", roads.Spec(6., "paved", True, "unclassified"), line, LON)]
+        pads = [{"fid": "street", "fills": [ring], "centre": centre, "radius": 8.}]
+        box = (0., 0., 100., 100.)
+        self.assertEqual(roadends.circle_edges(pads, rows, box, profiles={"street": ((), .1)}), [])
+        runs = roadends.circle_edges(pads, rows, box, profiles={"street": ((1,), .1)})
+        self.assertTrue(runs)
+        self.assertTrue(all(w["h"] == .1 and np.min(w["pts"][:, 1]) >= 80. - 1e-6 for w in runs))
+
     def test_joined_kerbs_keep_the_profile_height(self):
         def run(start, end, height):
             return dict(pts=np.array([[start, 0., 0.], [end, 0., 0.]]), side=1, fid=start,

@@ -164,9 +164,12 @@ def lane_way(tags):
     if "highway" not in tags:
         return None
     plain_highway = tags["highway"] in ("motorway", "trunk") and "lanes" in tags
-    if not plain_highway and tags.get("junction") not in RINGS and not any(k in tags for k in LANE_KEYS + SIDEWALK_KEYS + KERB_KEYS):
-        return None
-    return {t: tags[t] for t in TAGS if t in tags}
+    lane_way = plain_highway or tags.get("junction") in RINGS or any(k in tags for k in LANE_KEYS)
+    if lane_way:
+        return {t: tags[t] for t in TAGS if t in tags}
+    if any(k in tags for k in SIDEWALK_KEYS + KERB_KEYS):
+        return {t: tags[t] for t in ("highway",) + SIDEWALK_KEYS + KERB_KEYS if t in tags}
+    return None
 
 
 def rule_tags(tags):

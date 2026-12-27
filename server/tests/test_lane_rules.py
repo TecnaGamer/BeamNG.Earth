@@ -110,6 +110,12 @@ class LaneWayTest(unittest.TestCase):
                 tags = {"highway": "residential", key: "flush", "name": "Example Street"}
                 self.assertEqual(lt.lane_way(tags), {"highway": "residential", key: "flush"})
 
+    def test_side_tags_do_not_admit_plain_lane_counts(self):
+        tags = {"highway": "residential", "lanes": "2", "oneway": "yes", "kerb:right": "flush",
+                "sidewalk:both": "no"}
+        self.assertEqual(lt.lane_way(tags), {"highway": "residential", "kerb:right": "flush",
+                                           "sidewalk:both": "no"})
+
     def test_sidewalk_only_ways_are_retained_for_the_rebuilt_dataset(self):
         for key in lt.SIDEWALK_KEYS:
             tags = {"highway": "residential", key: "separate", "name": "Example Street"}

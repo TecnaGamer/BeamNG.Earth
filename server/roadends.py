@@ -118,6 +118,8 @@ def corner_pads(rows, frame, driveways=()):
                       for fid, spec, _, _ in paved]
     nodes_of_circles = {(x, y) for x, y, tags, *_ in nodes if tags.get("highway") == "turning_circle"}
     flare_for = getattr(fast._ef, "drive_circle_flare", None)
+    if flare_for is None:
+        raise fast.NativeMissing(f"Mapped turning circles need the updated drive_pads kernel: {fast.REBUILD}")
     out = []
     for poly, li, c in fast._ef.drive_pads(lines, half, node_rows(nodes), REACH_M, SEGS, circle_allowed):
         p = np.asarray(poly, np.float64)
@@ -145,19 +147,22 @@ def circle_cuts(pads):
              p["radius"]) for p in pads]
 
 
-def circle_edges(pads, rows, box, driveways=(), lowered=False):
+def circle_edges(pads, rows, box, driveways=(), lowered=False, profiles=None):
     """Raised kerbs on residential turning circles with openings for roads and crossings for driveways."""
     import roads
     if not pads:
         return []
     kerbed = {fid for fid, spec, _, _ in rows if spec.cls in roads.RESIDENTIAL_KERB_CLASSES}
+    if profiles is None:
+        profiles = {fid: ((1, -1), None) for fid in kerbed}
     clearance = [(fid, pts[:, :2], spec.width / 2 + CIRCLE_KERB_W / 2)
                  for fid, spec, pts, _ in rows if (not lowered or fid not in driveways)
                  and (spec.kind in roads.BUILT or spec.cls in ("service", "track"))]
     crossovers = [(pts[:, :2], spec.width / 2) for fid, spec, pts, _ in rows if lowered and fid in driveways]
     walks = []
     for pad in pads:
-        if pad["fid"] not in kerbed:
+        sides, height = profiles.get(pad["fid"], ((), None))
+        if not sides:
             continue
         ring = pad["fills"][0]
         flared = "flare_cuts" in pad
@@ -167,9 +172,30 @@ def circle_edges(pads, rows, box, driveways=(), lowered=False):
             continue
         blockers = [(xy, half) for fid, xy, half in clearance if not flared or fid != pad["fid"]]
         for arc in roads.cut_outside(line, blockers, spacing=0.15, min_piece=0.5):
-            for run in roads.clip_polyline(arc, *box):
+            pieces = [arc]
+            if len(sides) == 1:
+                # In the road's own oriented frame, clip the perimeter to its tagged side.
+                centre = np.asarray(pad["centre"])
+                _, _, road, _ = min((r for r in rows if r[0] == pad["fid"]),
+                                     key=lambda r: roads._seg_dist_min(r[2][:, :2], centre))
+                stations = roads._arc(road[:, :2])
+                i = min(len(road) - 2, max(0, int(np.searchsorted(stations, roads._station(road[:, :2], centre))) - 1))
+                direction = road[i + 1, :2] - road[i, :2]
+                length = dnp.norm(direction)
+                if length <= 0:
+                    continue
+                u = direction / length
+                normal = sides[0] * np.array([-u[1], u[0]])
+                axes = np.asarray([u, normal])
+                local = np.c_[dnp.matmul(arc[:, :2] - centre, axes.T), arc[:, 2]]
+                reach = float(np.max(np.abs(local[:, :2]))) + 1.
+                pieces = [np.c_[dnp.matmul(part[:, :2], axes) + centre, part[:, 2]]
+                          for part in roads.clip_polyline(local, -reach, 0., reach, reach)]
+            for run in (run for piece in pieces for run in roads.clip_polyline(piece, *box)):
                 edge = {"pts": run, "side": -1, "w": CIRCLE_KERB_W, "fid": pad["fid"],
                         "ramps": [], "caps": (False, False), "kerb_only": True}
+                if height is not None:
+                    edge["h"] = height
                 if lowered:
                     edge.update(roll=0.0, minor=True, drives=roads.walk_drives(run, crossovers))
                 walks.append(edge)

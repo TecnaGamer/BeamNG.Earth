@@ -529,6 +529,10 @@ class JunctionTest(unittest.TestCase):
         self.assertEqual(furniture.junction_props(roads, box, driveways={"s"}), [])
         self.assertEqual(furniture.junction_props(roads, box, turning_circles=[(sign[1:3], 3.0)]), [])
         self.assertEqual(furniture.junction_props(roads, box, turning_circles=[((120., 120.), 3.0)]), [sign])
+        mapped = np.array([[100., 100.]])
+        signals = furniture.junction_props(roads, box, signals=mapped)
+        self.assertTrue(any(r[0] == furniture.G_SIGNAL for r in signals))
+        self.assertEqual(furniture.junction_props(roads, box, signals=mapped, driveways={"s"}), signals)
 
     def test_sweden_has_give_way_where_a_street_meets_a_main_road(self):
         rs = [self.arm("e", "primary", 1, 0), self.arm("w", "primary", -1, 0), self.arm("s", "residential", 0, -1)]
