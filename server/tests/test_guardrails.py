@@ -43,7 +43,7 @@ class GuardrailTagTest(unittest.TestCase):
             self.assertFalse(guardrails._is_guardrail(f, 0))
 
     def test_a_concrete_guard_rail_is_a_jersey_barrier(self):
-        # I-81 at Bristol VA (report JRHVD9QF): barrier=guard_rail + material=concrete + two_sided=yes down the median,
+        # I-81 at Bristol VA: barrier=guard_rail + material=concrete + two_sided=yes down the median,
         # a concrete wall in the street photos
         for cls in ("guard_rail", "barrier"):
             for mat in ("concrete", "Concrete", "reinforced_concrete"):
@@ -135,7 +135,7 @@ class GuardrailForestTest(unittest.TestCase):
             self.assertAlmostEqual(r[6], guardrails.HEIGHTS[group])
 
     def test_a_concrete_guard_rail_draws_jersey_rows(self):
-        # (report JRHVD9QF: the median's concrete wall, not Italy's steel rail)
+        # (the median's concrete wall, not Italy's steel rail)
         feats = self.features("guard_rail", tags={"barrier": "guard_rail", "material": "concrete", "two_sided": "yes"})
         flat = lambda la, lo: np.zeros_like(np.asarray(la, np.float64))
         rows = guardrails.forest_rows(self.frame, lambda key: feats, (0.0, 0.0, 256.0, 256.0), flat)

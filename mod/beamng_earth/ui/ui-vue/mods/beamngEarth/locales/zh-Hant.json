@@ -598,7 +598,7 @@
   "report.upload.failed": "傳送失敗：{error}",
   "report.upload.findId": "請在 Discord 或 GitHub 上附上此 ID，方便我們查找你的回報。",
   "report.upload.position": "確切位置：{location}",
-  "report.upload.privacy": "回報透過專案自有伺服器私下傳送給 BeamNG.Earth 開發者，不會公開，保留 90 天。只有點選「傳送」才會送出，即使已關閉匿名使用統計。每份回報都由你自行決定是否傳送。使用者名稱和家目錄會移除。回報附帶不含姓名或帳號的隨機安裝 ID，以辨識來自同一電腦的回報。",
+  "report.upload.privacy": "回報透過專案自有伺服器私下傳送給 BeamNG.Earth 開發者，不會公開，保留 90 天。開發者會借助 AI 工具（包括雲端代管的工具）閱讀回報。只有點選「傳送」才會送出，即使已關閉匿名使用統計。每份回報都由你自行決定是否傳送。使用者名稱和家目錄會移除。回報附帶不含姓名或帳號的隨機安裝 ID，以辨識來自同一電腦的回報。",
   "report.upload.retry": "再試一次",
   "report.upload.sending": "正在傳送…",
   "report.upload.sent": "已傳送。回報 ID：{id}",

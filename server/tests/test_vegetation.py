@@ -262,7 +262,7 @@ class VegetationTest(unittest.TestCase):
 class LatitudeTest(unittest.TestCase):
     """The canopy raster and the scatter grids are in Web Mercator units: the same pixels cover cos(lat) as much ground.
     A flat forest at 69 N had ~4.5x the trees per km2 of the same forest at 39 N, and its flat crowns' tops stood on a
-    lattice (a player's Lapland report, 2026-11-14). Now about the same density, and no lattice."""
+    lattice. Now about the same density, and no lattice."""
 
     @staticmethod
     def density(lat, lon, dx):

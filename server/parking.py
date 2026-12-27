@@ -28,6 +28,14 @@ PARK_CLASSES = {"residential", "tertiary", "secondary", "unclassified", "living_
 SPOT_LEN_M = 6.5            # a spot's length along the curb (US parallel parking: 6-7 m)
 SPOT_W_M = 2.5              # the stock spot size (city.sites.json: 2.5 x 6 x 3)
 CURB_OFF_M = 1.25           # the spot's centre this far from the curb into the road
+# Countries whose streets get no curbside spots (their lots' and aisles' spots stay). Japan: on-street parking needs a
+# permit and is rare, and the stock parked cars stood along every Yokohama street (615 spots in 16 tiles, 2026-12-20)
+NO_CURB_COUNTRIES = frozenset({"JP"})
+
+
+def curb_parking(country):
+    """Does a road tile in country (ISO alpha-2 or None) get curbside spots?"""
+    return str(country or "").upper() not in NO_CURB_COUNTRIES
 MIN_WIDTH_M = 7.0           # narrower streets: no parking lane
 BOTH_SIDES_M = 9.0          # wider streets park on both sides, narrower ones on one (hashed per street)
 STREET_SHARE = 0.85         # the share of eligible streets with curbside parking (hashed per street)

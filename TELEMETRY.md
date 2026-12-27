@@ -187,8 +187,11 @@ time, so it works whatever the usage-statistics switches say (also with them off
 - **Removed first**: user names, home folders (`C:\Users\<name>`, `/home/<name>`), the computer's name, e-mail and IP
   addresses, also in the copy kept on your computer.
 - **Private**: sent to the BeamNG.Earth developers only (the project's server, earth.tgforever.net, `POST /report`).
-  Reports are **not published** and are never listed publicly; only the developers can read them, with a private
-  key.
+  Reports are **not published** and are never listed publicly; only the developers can read them, with private keys,
+  and they do so **with the help of AI tools, including cloud-hosted ones** (such as Claude): these can read whole
+  reports, with the screenshot and the logs, to find and fix faults. Such a tool's provider handles what it reads
+  under its own terms. The project's rules forbid the tools to repeat anything from a report in public
+  ([docs/AI_AGENT_GUIDE.md](docs/AI_AGENT_GUIDE.md#player-reports)).
 - **Stored**: each report as sent, with the time it arrived, the app version, the random install id (to group
   reports from one computer) and the country it was sent from (looked up from the connection's address, like the
   statistics above; the address itself is used only for rate limits in memory and is not stored).

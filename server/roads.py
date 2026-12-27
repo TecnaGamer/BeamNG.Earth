@@ -8927,6 +8927,25 @@ def mark_poly(pts):
             "poly": [[round(float(v), 3) for v in q] for q in pts], "uvq": [[0.5, 0.5]] * len(pts), "n": []}
 
 
+def crosswalk_chunks(cw, crosswalk_look, ladder):
+    """The paint chunks of one of build_tile's crosswalks or stop lines (dict a, b, w; stop; look; style: the mapped
+    crossing's, drivefeat.restyle). A crosswalk's bars (none where the map says "lines"), and a ladder's solid line
+    along each side of them where the country's style draws ladders (markings.style's ladder) and the map says nothing,
+    or where the map says "ladder" or "lines"; a mapped "zebra" has bars alone."""
+    look = junctions.STOP_LINE if cw.get("stop") else cw.get("look", crosswalk_look)
+    ab = np.array([cw["a"], cw["b"]])
+    mapped = None if cw.get("stop") else cw.get("style")
+    out = []
+    if mapped != "lines":
+        out.append(_chunk(look, cw["w"], ab))
+    if (ladder and not cw.get("stop") and mapped is None) or mapped in ("ladder", "lines"):
+        # a ladder crosswalk (MUTCD 3C.07, Baltimore's on the MD iMAP 3-inch aerial): a solid line along each side of
+        # the bars
+        for sd in (1, -1):
+            out.append(_chunk(EDGE_LINE, LADDER_LINE_W, offset_polyline(ab, sd * cw["w"] / 2)))
+    return out
+
+
 def _chunk(look, w, c):
     out = {"m": look["m"], "w": round(float(w), 2), "tl": look["tl"], "p": look["p"],
            "n": [[round(float(v), 3) for v in p] for p in c]}
@@ -8983,7 +9002,7 @@ def _built_segments(roads):
             continue
         a.append(xy[:-1])
         b.append(xy[1:])
-        hw.append(np.full(len(xy) - 1, spec.width / 2 + STRIP_PAVED_MARGIN_M))
+        hw.append(np.full(len(xy) - 1, float(spec.width) / 2 + STRIP_PAVED_MARGIN_M))  # (a width can be np.float32)
     if not a:
         return None
     return np.ascontiguousarray(np.vstack(a)), np.ascontiguousarray(np.vstack(b)), np.ascontiguousarray(np.concatenate(hw))
@@ -18048,14 +18067,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         for cw in crosswalks:                   # crosswalks and stop lines
             mid = 0.5 * (cw["a"] + cw["b"])
             if skin_own(mid[0], mid[1]) and cw.get("paint", True):
-                look = junctions.STOP_LINE if cw.get("stop") else cw.get("look", crosswalk_look)
-                ab = np.array([cw["a"], cw["b"]])
-                chunks.append(_chunk(look, cw["w"], ab))
-                if ladder and not cw.get("stop"):
-                    # a ladder crosswalk (MUTCD 3C.07, Baltimore's on the MD iMAP 3-inch aerial): a solid line along
-                    # each side of the bars
-                    for sd in (1, -1):
-                        chunks.append(_chunk(EDGE_LINE, LADDER_LINE_W, offset_polyline(ab, sd * cw["w"] / 2)))
+                chunks.extend(crosswalk_chunks(cw, crosswalk_look, ladder))
     import markings
     for fid, spec, pts, lon in roads:               # turn arrows (OpenStreetMap turn:lanes; MUTCD 3B.20)
         tags = lane_tags(*seen[fid][:2]) if fid in seen else None
@@ -18082,9 +18094,13 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         if skin_own(*tri[:2].mean(0)[:2]):
             chunks.append(mark_poly(tri))
     gore_look = {"m": "line_white", "tl": EDGE_LINE["tl"], "p": CENTRE["p"]}
-    for kind_, gw, gl in markings.gores(roads):     # ramp gores: channelizing lines and stripes (MUTCD 3B.08 / 3B.25)
+    for kind_, gw, gl in markings.gores(roads, line_country):     # ramp gores: channelizing lines and stripes (MUTCD 3B.08 / 3B.25)
         if kind_ == "fill":
             continue                                # (painted into the ground: surface.photo_roads)
+        if kind_ == "arm":
+            if skin_own(*gl[:, :2].mean(0)):
+                chunks.append(mark_poly(gl[:, :2]))
+            continue
         if kind_ == "stripe":
             mid = 0.5 * (gl[0] + gl[-1])
             if skin_own(mid[0], mid[1]):
@@ -18099,13 +18115,15 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     # stood across the asphalt between the stall rows, Canton, 2026-10-28)
     lot_aisles = {fid for fid, (f, i, sp) in seen.items()
                   if sp.kind == "paved" and _rule_value(f.rules.get("subclass"), i) == "parking_aisle"}
+    # nor along a mapped paved driveway, nor round the corners of its mouth
+    no_edge = lot_aisles | {fid for fid, (f, i, sp) in seen.items() if is_driveway(f, i, sp)}
     # rounded corners where curbless paved roads meet (roadcorners.py, from PR #363): their fills when the roads are
     # meshes (else painted into the ground: surface.py), the gravel edge decal along each arc and a curved edge line
     # where both roads have them; corner_cuts end those road sides' straight edge lines and decals at the tangents
     import roadcorners
     corner_chunks, corner_cuts = roadcorners.tile(
         roads, box, not ROADS_IN_GROUND, line_country, left_hand,
-        rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=lot_aisles, exact=wexact)
+        rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=no_edge, exact=wexact)
     chunks.extend(corner_chunks)
     import rampmerges, roadmarkings
     merge_layouts = rampmerges.ground(frame, cells, urban_fn, widths, left_hand)
@@ -18291,7 +18309,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             if (look.get("kind") == "edge" or look["m"] == EDGE_DECAL["m"]) and (fid, side) in corner_cuts:
                 pieces = [cp for p in pieces for cp, _ in junctions.apply_cuts(p, corner_cuts[(fid, side)])]
             if look["m"] == EDGE_DECAL["m"]:
-                if fid in lot_aisles:
+                if fid in no_edge:
                     continue
                 # no gravel edge where another carriageway is near: a ramp's gore and a narrow median are paved
                 pieces = [r for pc in pieces for r in cut_outside(pc, decal_blockers, 0.5)]
@@ -18661,7 +18679,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 if sp.oneway:
                     v = _rule_value(f.rules.get("oneway"), i)
                     dirs[fid] = (-1 if float(v) < 0 else 1) if v is not None else (sp.dir or 1)
-            park.extend(parking.curb_spots(roads, walks, own_box, left_hand, dirs))
+            if parking.curb_parking(country):
+                park.extend(parking.curb_spots(roads, walks, own_box, left_hand, dirs))
             if aisles:
                 park.extend(parking.aisle_spots(roads, aisles, own_box))
         if marks is not None and aisles:            # stall lines along the aisles (parking.aisle_markings)

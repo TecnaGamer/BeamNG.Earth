@@ -362,6 +362,20 @@ class RuralTeeTest(unittest.TestCase):
         self.assertEqual(len(curved(us)), 0)
         self.assertEqual(len(curved(us, DECAL)), 2)
 
+    def test_no_gravel_edge_round_the_mouth_of_a_mapped_driveway(self):
+        # (its straight sides have none either, #2162; an alley's mouth keeps the two arcs)
+        def arcs(service):
+            f = tee()
+            f.attrs["class"] = np.array(["residential", "service"])
+            f.attrs["osm_service"] = np.array(["", service])
+            chunks = [c for t in (0, -1) for c in roads.build_tile(FRAME, t, 0, [f], flat, walks=[], country="US")]
+            lines = [np.array([q[:2] for q in c["n"]], float) for c in chunks if c["m"] == DECAL]
+            # (a service road's corners are small, fewer nodes than curved() asks: told by their turn)
+            return sum(np.dot(p[1] - p[0], p[-1] - p[-2]) < 0.5 * np.linalg.norm(p[1] - p[0]) *
+                       np.linalg.norm(p[-1] - p[-2]) for p in lines)
+        self.assertEqual(arcs("alley"), 2)
+        self.assertEqual(arcs("driveway"), 0)
+
     def test_straight_edges_end_at_the_tangents(self):
         chunks = self.build("DE")
         h = roads.road_specs(tee())[0].width / 2     # (the tertiary's: the frame's measured rural width, WIDTH_TABLE)

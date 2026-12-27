@@ -2671,7 +2671,7 @@ class RoadLinesTest(unittest.TestCase):
         self.assertEqual(len(lines.half), len(lines), "a half-width per line")
 
     def test_a_machine_learned_outline_on_a_racetrack_is_not_a_building(self):
-        """Laguna Seca under the Perimeter Road's bridge (the player's report R04KNWVC): Microsoft's 49 x 12 m outline
+        """Laguna Seca under the Perimeter Road's bridge: Microsoft's 49 x 12 m outline
         along the track (its lanes and the pit wall's shadow) stood as a 5.5 m building across it. The ML test's lines
         (ML_ROAD_CLASSES) hold the raceway; the public roads' (roads_xy: lifts, sites, passages) do not."""
         from test_roads import FRAME, features
@@ -3823,7 +3823,7 @@ class SkeletonGableTest(unittest.TestCase):
 
 class SkeletonValidTest(unittest.TestCase):
     def test_a_footprint_the_skeleton_gets_wrong_keeps_a_house_sized_roof(self):
-        """Eifel 50.2430,6.9358 (the player's report W545TFKJ): a house's outline cut at a carriageway's edge, its LoD2
+        """A house's outline cut at a carriageway's edge, its LoD2
         roof gabled 6.3 m on its 7.05 m height: the skeleton rose 18 km (an event of near-parallel edges far off) and the
         walls were cut to 2.5 m under it. The skeleton fails now (a node over its distance to the walls): the house's
         heightfield roof, its walls and roof the house's."""
@@ -3841,7 +3841,7 @@ class SkeletonValidTest(unittest.TestCase):
 
 class OnBridgeOverWaterTest(unittest.TestCase):
     def test_a_building_mapped_on_a_bridge_over_a_river_is_left_out(self):
-        """Blackfriars station (the player's report BEF94SAA): OSM's building, layer 1, along the railway bridge across
+        """Blackfriars station: OSM's building, layer 1, along the railway bridge across
         the Thames, drawn from the water up as a 300 m block. A layer 1 footprint mostly over water is left out; its part
         on land, one at ground level over the water (a moored ship's, a pier's tests are their own) and a part mapped with
         its own bottom up (the platforms' canopy) stay."""

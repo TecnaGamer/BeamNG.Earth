@@ -258,7 +258,7 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("postbox_eu", [r[0] for r in eu])
 
     def test_a_hydrant_at_a_junction_corner_lands_off_every_road(self):
-        # (the player's report 5T7V9FNQ: a hydrant mapped 2-3 m from the lines of the roads meeting at a corner was
+        # (a hydrant mapped 2-3 m from the lines of the roads meeting at a corner was
         # pushed off one onto the next) and one on a junction no spot within reach clears is left out
         pt = mapgeom.POINT
         infra = feats("infrastructure", [

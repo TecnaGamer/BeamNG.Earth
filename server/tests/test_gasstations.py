@@ -226,7 +226,7 @@ class CanopyTest(unittest.TestCase):
         self.assertIsNone(gs.find_shop(STATION, [rect("far", 300.0, 300.0, 20.0, 20.0)]))
 
     def test_home_shop_beside_a_canopy(self):
-        # (a player's report, Nagambie, Victoria: United Petroleum's shop mapped as a residential building, its canopy
+        # (Nagambie, Victoria: United Petroleum's shop mapped as a residential building, its canopy
         # a mapped roof beside it; the shop never found, the roof drawn as a solid block, the pumps bare at the pin)
         home = rect("home", 0.0, 45.0, 20.0, 18.0, cls="residential", height=3.0)
         roof = rect("roof", 0.0, 24.0, 15.0, 10.0, cls="roof")
@@ -1630,7 +1630,7 @@ class RealSpotsTest(unittest.TestCase):
         self.assertTrue(any("s_fuel_structure_06" in p["shape"] for p in rec["props"]))
 
     def test_home_shop(self):
-        # United Petroleum in Nagambie, Victoria (a player's report): its shop mapped as a residential building, its
+        # United Petroleum in Nagambie, Victoria: its shop mapped as a residential building, its
         # canopy a mapped roof beside it (_home_shop); the Astron pin 40 m away is the same station (one per shop)
         rec, skip = self.site(-36.79432, 145.15094)
         self.assertEqual(len(skip), 1, "the OSM roof left out")

@@ -598,7 +598,7 @@
   "report.upload.failed": "发送失败：{error}",
   "report.upload.findId": "请在 Discord 或 GitHub 上附上此 ID，方便我们查找您的报告。",
   "report.upload.position": "准确位置：{location}",
-  "report.upload.privacy": "报告通过项目自有服务器私下发送给 BeamNG.Earth 开发者，不会公开，保留 90 天。只有点击“发送”才会传送，即使已关闭匿名使用统计。每份报告都由您自行决定是否发送。用户名和主文件夹会移除。报告附带不含姓名或账号的随机安装 ID，以识别来自同一电脑的报告。",
+  "report.upload.privacy": "报告通过项目自有服务器私下发送给 BeamNG.Earth 开发者，不会公开，保留 90 天。开发者会借助 AI 工具（包括云端托管的工具）阅读报告。只有点击“发送”才会传送，即使已关闭匿名使用统计。每份报告都由您自行决定是否发送。用户名和主文件夹会移除。报告附带不含姓名或账号的随机安装 ID，以识别来自同一电脑的报告。",
   "report.upload.retry": "重试",
   "report.upload.sending": "正在发送…",
   "report.upload.sent": "已发送。报告 ID：{id}",

@@ -602,7 +602,7 @@
   "report.upload.failed": "No se pudo enviar: {error}",
   "report.upload.findId": "Indica este ID en Discord o GitHub para que encontremos tu informe.",
   "report.upload.position": "Ubicación exacta: {location}",
-  "report.upload.privacy": "Envío privado al equipo de BeamNG.Earth (servidor del proyecto). No se publica y se guarda 90 días. Solo se envía al pulsar Enviar, incluso con las estadísticas de uso anónimas desactivadas. Tú decides en cada caso. Se eliminan nombres de usuario y carpetas personales. Un ID de instalación aleatorio, sin nombre ni cuenta, permite vincular informes de un mismo equipo.",
+  "report.upload.privacy": "Envío privado al equipo de BeamNG.Earth (servidor del proyecto). No se publica y se guarda 90 días. El equipo lee los informes con ayuda de herramientas de IA, incluidas algunas en la nube. Solo se envía al pulsar Enviar, incluso con las estadísticas de uso anónimas desactivadas. Tú decides en cada caso. Se eliminan nombres de usuario y carpetas personales. Un ID de instalación aleatorio, sin nombre ni cuenta, permite vincular informes de un mismo equipo.",
   "report.upload.retry": "Volver a intentarlo",
   "report.upload.sending": "Enviando…",
   "report.upload.sent": "Enviado. ID del informe: {id}",

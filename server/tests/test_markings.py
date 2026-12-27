@@ -152,6 +152,29 @@ class NewZealandCentreLineTest(unittest.TestCase):
         self.assertEqual({m for _, m in self.centre("NZ", lanes=4)}, {"line_yellow"}, "four lanes: nobody crosses")
 
 
+class CrosswalkChunksTest(unittest.TestCase):
+    """A crosswalk's paint by its mapped style (drivefeat.restyle) and the country's ladder."""
+    CW = {"a": np.array([0.0, -4.0, 0.0]), "b": np.array([0.0, 4.0, 0.0]), "w": 3.0}
+
+    def mats(self, cw, ladder):
+        return [(c["m"], c["w"]) for c in roads.crosswalk_chunks(cw, roads.junctions.CROSSWALK, ladder)]
+
+    def test_styles(self):
+        bars = (roads.junctions.CROSSWALK["m"], 3.0)
+        side = (roads.EDGE_LINE["m"], roads.LADDER_LINE_W)
+        self.assertEqual(self.mats(self.CW, True), [bars, side, side], "guessed, a ladder country: as before")
+        self.assertEqual(self.mats(self.CW, False), [bars], "guessed elsewhere: as before")
+        for ladder in (True, False):
+            self.assertEqual(self.mats({**self.CW, "style": "zebra"}, ladder), [bars], "a mapped zebra: bars alone")
+            self.assertEqual(self.mats({**self.CW, "style": "ladder"}, ladder), [bars, side, side])
+            self.assertEqual(self.mats({**self.CW, "style": "lines"}, ladder), [side, side], "the two lines alone")
+        stop = {**self.CW, "w": 0.45, "stop": True, "style": "lines"}
+        self.assertEqual(self.mats(stop, True), [(roads.junctions.STOP_LINE["m"], 0.45)], "a stop line as before")
+        # the side lines along the crosswalk's edges
+        sides = roads.crosswalk_chunks({**self.CW, "style": "lines"}, roads.junctions.CROSSWALK, False)
+        self.assertEqual(sorted(round(c["n"][0][0], 2) for c in sides), [-1.5, 1.5])
+
+
 class BuswayStripeTest(unittest.TestCase):
     LINE = np.array([[0.0, 0, 0], [80.0, 0, 0]])
 
@@ -476,7 +499,69 @@ class GoreTest(unittest.TestCase):
         a, apex = stripes[0]
         self.assertLess(apex[0], a[0], "the point toward the traffic coming from the split")
         for l in stripes:
-            self.assertTrue(np.all(l[:, 1] <= -roads.lane_layout(main)[0] / 2 + 1e-6), "in the wedge, off the driving lanes")
+            self.assertTrue(np.all(l[:, 1] <= -(main.width / 2 - roads.edge_inset(main, -1)) + 1e-6),
+                            "in the wedge, off the driving lanes")
+
+    def test_a_belgian_gore_has_wide_close_chevrons_between_its_lines(self):
+        x = np.arange(0.0, 601.0, 10.0)
+        main = roads.Spec(16.8, "paved", False, "motorway", True, 2.5, 1, lanes=3)
+        ramp = roads.Spec(6.0, "paved", False, "motorway", True, 2.5, 1, lanes=1, link=True)
+        area = lambda p: 0.5 * float(np.sum(p[:, 0] * np.roll(p[:, 1], -1) - np.roll(p[:, 0], -1) * p[:, 1]))  # noqa: E731
+        for slope, (w, gap) in ((0.1, (1.0, 2.0)), (0.3, (0.4, 0.6))):         # (a long gore, and one under 50 m)
+            rows = [("m", main, np.c_[x, np.zeros((len(x), 2))], 0.0),
+                    ("r", ramp, np.c_[x + 100, -slope * x, np.zeros(len(x))], 0.0)]
+            g = markings.gores(rows, "BE")
+            self.assertEqual({k for k, _, _ in g}, {"channel", "fill", "arm"})
+            self.assertEqual([cw for k, cw, _ in g if k == "channel"], [0.30])
+            arms = [p for k, _, p in g if k == "arm"]
+            edge = -markings._paint_edge(main, -1)
+            with self.subTest(slope=slope):
+                self.assertGreater(len(arms), 20)
+                for p in arms:
+                    self.assertGreater(area(p), 0.0, "counterclockwise")
+                    self.assertLessEqual(p[:, 1].max(), edge + 1e-6, "none over the carriageway's edge line")
+                far = arms[1::2]        # (the arms from the carriageway's edge line)
+                feet = np.array([p[p[:, 1] > p[:, 1].max() - 0.2][:, 0].mean() for p in far])
+                np.testing.assert_allclose(np.diff(feet), (w + gap) * np.sqrt(2.0), rtol=0.06)
+                p = far[len(far) // 2]
+                long_ = max(np.hypot(*(p[i] - p[i - 1])[:2]) for i in range(4))
+                self.assertAlmostEqual(area(p) / long_, w, delta=0.08 * w, msg="as wide as the circular says")
+                apex, foot = p[:, 1].min(), p[:, 1].max()
+                self.assertLess(p[p[:, 1] < apex + 0.2][:, 0].mean(), p[p[:, 1] > foot - 0.2][:, 0].mean(),
+                                "the point toward the traffic")
+        self.assertEqual([k for k, *_ in markings.gores(rows, "DE")], [k for k, *_ in markings.gores(rows)])
+
+    def test_stripes_end_on_the_painted_edge_lines(self):
+        # a one-way highway's shoulders differ (1 / 3 left / right), so its edge lines are not half the driving width
+        # off the centre line: the stripes hung loose beside the carriageway's and the ramp had two lines side by side
+        x = np.arange(0.0, 401.0, 10.0)
+        main = roads.Spec(16.8, "paved", False, "motorway", True, 2.5, 1, lanes=3)
+        ramp = roads.Spec(6.0, "paved", False, "motorway", True, 2.5, 1, lanes=1, link=True)
+
+        def edges(spec, pts):
+            return [np.asarray(ln)[:, :2] for lk, _w, ln in roads.extras(spec, pts, 4.8, country="BE")
+                    if lk.get("kind") == "edge"]
+
+        def off(line, p):
+            return markings._nearest(np.c_[line, np.zeros(len(line))], np.asarray(p, float))[1]
+        for hand in (1, -1):            # (the ramp on the right, and on the left)
+            for turned in (False, True):        # (a line mapped against its direction of travel)
+                mpts = np.c_[x, np.zeros((len(x), 2))]
+                rpts = np.c_[x + 100, -hand * x / 10.0, np.zeros(len(x))]
+                ms, rs = main, ramp
+                if turned:
+                    mpts, rpts, ms, rs = mpts[::-1], rpts[::-1], main._replace(dir=-1), ramp._replace(dir=-1)
+                g = markings.gores([("m", ms, mpts, 0.0), ("r", rs, rpts, 0.0)])
+                arms = [l for k, _, l in g if k == "stripe"]
+                channel = next(l for k, _, l in g if k == "channel")
+                self.assertGreater(len(arms), 4)
+                with self.subTest(hand=hand, turned=turned):
+                    for a, b in zip(arms[::2], arms[1::2]):
+                        self.assertLess(min(off(e, a[0]) for e in edges(rs, rpts)), 0.05, "on the ramp's edge line")
+                        if b[-1][0] < 400:
+                            self.assertLess(min(off(e, b[-1]) for e in edges(ms, mpts)), 0.05, "on the carriageway's")
+                    self.assertLess(max(min(off(e, p) for e in edges(rs, rpts)) for p in channel[1:-1]), 0.05,
+                                    "one line along the ramp, not two")
 
 
 class ArrowTest(unittest.TestCase):
