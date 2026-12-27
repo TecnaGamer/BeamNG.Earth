@@ -1499,3 +1499,20 @@ class NoRecordTunnels(unittest.TestCase):
                 except OSError:
                     continue
         self.assertEqual(hits, [])
+
+
+class BlockHolesShortTest(unittest.TestCase):
+    def test_holes_that_failed_are_a_fault(self):
+        """A block whose tunnel holes could not be made is not one to keep (roads.block_tunnel_holes)."""
+        import revisit
+        import roads
+        from unittest import mock
+        keep = {"lat": np.zeros((2, 2)), "lon": np.zeros((2, 2)), "u": np.zeros((2, 2))}
+        whole = mock.Mock(parts=mock.Mock(return_value=[]))
+        broken = mock.Mock(parts=mock.Mock(side_effect=RuntimeError("left")))
+        for tunnels, cell, rail, complete in ((whole, lambda k: None, None, True), (broken, lambda k: None, None, False),
+                                              (whole, mock.Mock(side_effect=OSError), None, False),
+                                              (whole, lambda k: None, mock.Mock(side_effect=OSError), False)):
+            with revisit.scope() as b:
+                self.assertIsNone(roads.block_tunnel_holes(tunnels, cell, None, keep, 0.0, 0.0, 1.0, rail))
+            self.assertEqual(b.complete, complete)

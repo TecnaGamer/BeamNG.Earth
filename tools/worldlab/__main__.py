@@ -186,8 +186,16 @@ def do_report(a):
 def do_compare(a):
     import report
     import scene
-    d = report.compare(scene.Capture(a.a), scene.Capture(a.b))
-    print(json.dumps(d, indent=1) if a.json else report.compare_text(d))
+    if not a.drive and (a.vehicle or a.near):
+        raise SystemExit("--vehicle and --near are for --drive")
+    caps = scene.Capture(a.a), scene.Capture(a.b)
+    d = report.compare(*caps)
+    if a.drive:
+        import drive
+        import faults
+        d["drive"] = faults.compare(*caps, list(drive.VEHICLES) if a.vehicle in (None, "both") else [a.vehicle], a.near)
+    print(json.dumps(d, indent=1) if a.json else "\n".join([report.compare_text(d)] + (["", faults.text(d["drive"])] if a.drive else [])))
+    return 1 if a.drive and faults.failed(d["drive"]) else 0
 
 
 def do_view(a):
@@ -295,6 +303,10 @@ def parser():
     p = add("compare", do_compare, "What differs between two captures of one place.")
     p.add_argument("a")
     p.add_argument("b")
+    p.add_argument("--drive", action="store_true", help="also drive both (as `drive` does) and say which road faults are new, worse, "
+                   "better or fixed in b; exit status 1 when there is a new or worse error, or nothing could be judged")
+    p.add_argument("--vehicle", choices=("car", "truck", "both"), help="with --drive (both)")
+    p.add_argument("--near", type=_near, metavar="LAT,LON[,M]", help="with --drive: only the roads this near a place (150 m)")
 
     for name, p in sub.choices.items():
         p.add_argument("--json", action="store_true", help="JSON, for scripts and agents")

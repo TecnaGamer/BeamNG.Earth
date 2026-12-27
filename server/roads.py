@@ -5999,7 +5999,8 @@ def curve_profile(s, g, req, z0, zL, g0=0.0, gL=0.0, max_grade=None, lift=None, 
     # the one that rises least above what is needed (a long curve over a short clearance stretch had to
     # be lifted 14 m over the Fremont Bridge's 58 m), else the one falling least short
     best = None
-    for kf in (1.0, 0.5, 0.25, 0.12, 0.067):
+    # (0.12 is the last: from there on DECK_CURVE_KMIN sets the length, and a shorter try is the same curve again)
+    for kf in (1.0, 0.5, 0.25, 0.12):
         z = _curve_try(s, want, cap, z0, zL, g0, gL, step, L, DECK_CURVE_K * kf, iters)
         short = float(np.max(want - z))
         over = float(np.max(z) - np.max(want))
@@ -9174,6 +9175,7 @@ class BridgeProfiles:
 
     END_JOINS = True        # (TunnelProfiles: none)
     STRUCTURES = True       # the chain's structure groups (structures.py; TunnelProfiles: none)
+    MEMBERS = True          # its piers and truss members; False (on the instance): a store read for heights and depths alone
     READS_LIMITS = True     # the height limits of the roads under (road_sign_at; TunnelProfiles: none)
 
     def _end_joins_of(self, lines, halves, ground):
@@ -10176,7 +10178,7 @@ class BridgeProfiles:
                     # (M5 round 8: the ends the chain kept at its profile's heights, their approaches' ramps:
                     # roadsys._keep_ends, read by roadsys.pins_near through ChainView.kept_of_part)
                     kk[k] = tuple(prof.get("kept", {}).get(k, ()))
-        pre = {k: self._precommit(k, shaped[k], ground) for k in keep}
+        pre = {k: self._precommit(k, shaped[k], ground) for k in keep} if self.MEMBERS else {}
         beams = tpiers = None
         # (BNE_DECK_STRUCT=shadow, road revamp RS: the chain's structure groups as a JSON, from what this solve read
         # alone: its pool, its heights, the bridge outlines its structure reads (infra); nothing published changes.
@@ -10188,7 +10190,10 @@ class BridgeProfiles:
         infra = [] if (shadow and fresh and block is None) else None
         if fresh:
             chain = [(v[1], v[2], v[0].width) for v in (shaped.get(k) or before[k] for k in comp) if v is not None]
-            beams, tpiers = self._structure(chain) if infra is None else self._structure(chain, infra)
+            if not self.MEMBERS and infra is None:
+                beams, tpiers = [], []
+            else:
+                beams, tpiers = self._structure(chain) if infra is None else self._structure(chain, infra)
         won = False
         with self.lock:
             publish = []
@@ -12812,6 +12817,7 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
     """tunnel_hole_mask for a terrain block being built (heightmap.generate's keep: lat, lon, u), its tunnels from
     the map cells under it (cell_fn(key) -> roads Features) through the anchor's TunnelProfiles. rail_parts: box ->
     railways.tunnel_hole_parts, the railway tunnels' portals cut as well (BNE_RAIL_TUNNELS)."""
+    import revisit
     lat, lon, u = keep["lat"], keep["lon"], keep["u"]
     keys = mapcells.cells_for_points(lat, lon)
     cells = []
@@ -12820,6 +12826,7 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
             cells.append(cell_fn(k))
         except Exception as e:      # a cell not at hand (offline, a network error): no tunnels from it this time
             log.debug("tunnel holes: cell %s: %s: %s", k, type(e).__name__, e)
+            revisit.fault()         # (a block without its holes is not kept: blockcache.py)
             cells.append(None)
     half = u.shape[0] * square / 2
     box = (cx - half, cy - half, cx + half, cy + half)
@@ -12829,10 +12836,12 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
             rail = rail_parts(box)
         except Exception as e:      # no railway tunnels' holes rather than no block
             log.warning("rail tunnel holes: %s: %s", type(e).__name__, e)
+            revisit.fault()
     try:
         parts = tunnels.parts(cells, box)
     except Exception as e:          # a chain's other cells not at hand (offline): no holes this time
         (log.debug if isinstance(e, OSError) else log.warning)("tunnel holes: %s: %s", type(e).__name__, e)
+        revisit.fault()
         parts = []
         if not rail:
             return None

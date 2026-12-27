@@ -1111,6 +1111,22 @@ local function finishGroup(g)
   dropCoveredStandIns()
 end
 
+-- Shown global tiles whose local replacements were lost at a rebase (globalHalf): a previous anchor's tiles from here on,
+-- drawn until the sweep. (Only before the new anchor's far_done, so no sweep pass has listed `old` yet.)
+local function retire(keys)
+  for _, key in ipairs(keys) do
+    local r = live[key]
+    if r then
+      live[key], standIns[r], r.standIn, r.standInOff = nil, nil, nil, nil
+      local k = oldKey(session, M.GLOBAL_AID, key)
+      if old[k] then doom(old[k], true) else oldCount = oldCount + 1 end -- (the same ground, drawn by r)
+      old[k] = r
+      refresh(r)
+    end
+  end
+  oldList, passAt, sweepDirty = nil, nil, true
+end
+
 -- Start a ready group. Returns false (nothing changed) when it must wait: it would cross over in
 -- view within NEAR_POP_M while MAX_GROUPS crossovers already run (v1.3 D: the cap stays, but a near
 -- in-view swap waits a few frames for a free slot instead of popping).
@@ -1118,7 +1134,7 @@ local function startGroup(g, cam)
   -- 1. plan, without changing any state
   -- what goes: the live instances of the removed keys, and any live instance an add replaces
   local rems, seen = {}, {}
-  for _, key in ipairs(g.remove) do
+  for _, key in ipairs(g.retire and {} or g.remove) do
     local r = live[key]
     if r and not seen[r] then rems[#rems + 1], seen[r] = r, true end
   end
@@ -1221,6 +1237,7 @@ local function startGroup(g, cam)
   end
 
   -- 2. apply
+  if g.retire then retire(g.remove) end
   if unknown then log('W', 'beamngEarth', 'far_swap ' .. tostring(g.id) .. ': unknown tile ' .. unknown) end
   for _, a in ipairs(adds) do
     pendSet(a.key, nil)
@@ -1290,6 +1307,37 @@ end
 ------------------------------------------------------------------------------------------
 -- messages
 
+-- A tile an arrived swap adds: a prefetched one is needed now, import it with the group's tiles.
+local function wanted(k)
+  local p = pending[k]
+  if p and p.prefetch then
+    p.prefetch = false
+    nPendMain = nPendMain + 1
+    if pendMin then pendMin = min(pendMin, p.fenceSeq or p.seq) end
+    if p.queued then mT = mT + 1; mainQ[mT] = p end
+  end
+end
+
+-- The global half of a swap that arrives after the switch, sent under the anchor before it (one still waiting at the
+-- switch: carrySwaps). The server ran the swap when it sent it, and keeps global tiles across anchors: it never sends
+-- that half again. Dropped with the local half, a global add stayed in `pending` for good (hidden, and its fence held
+-- back every sweep and far_remove from then on, so the previous anchors' tiles added up at each rebase), and a global
+-- remove stayed drawn for good. nil: the swap names no global tile.
+-- All adds global: the swap as it was. Else the local adds are lost (the new anchor sends its own tiles there), so after
+-- a rebase what it removes is kept as a previous anchor's tile until the sweep (g.retire, startGroup); after a teleport
+-- (no rebaseFill: the previous ground is hidden at once) it just goes.
+local function globalHalf(add, remove, msgIn, msgOut)
+  local a, r, lost = {}, {}, false
+  for _, k in ipairs(add) do if M.parseGlobal(k) then a[#a + 1] = k else lost = true end end
+  for _, k in ipairs(remove) do if M.parseGlobal(k) then r[#r + 1] = k end end
+  if #a == 0 and #r == 0 then return nil end
+  for _, k in ipairs(a) do wanted(k) end
+  counters.swapsLate = (counters.swapsLate or 0) + 1
+  swapN = swapN + 1
+  return { id = 'late', add = a, remove = r, state = 'wait', msgIn = not lost and msgIn or nil,
+    msgOut = not lost and msgOut or nil, n = swapN, retire = lost and rebaseFill or nil }
+end
+
 function M.onTile(msg)
   if msg.anchorId ~= anchorId then -- late tile of a previous anchor (sent before our commit reached the server)
     if msg.anchorId ~= nil then lossy[msg.anchorId] = true end
@@ -1321,7 +1369,16 @@ function M.onTile(msg)
 end
 
 function M.onSwap(msg)
-  if msg.anchorId ~= anchorId then return end
+  if msg.anchorId ~= anchorId then
+    if msg.anchorId == nil or anchorId == nil then return end
+    local function strs(t)
+      local out = {}
+      for _, k in ipairs(type(t) == 'table' and t or {}) do out[#out + 1] = tostring(k) end
+      return out
+    end
+    groups[#groups + 1] = globalHalf(strs(msg.add), strs(msg.remove), tonumber(msg.dIn), tonumber(msg.dOut))
+    return
+  end
   if #groups == 0 and next(goneAt) ~= nil then goneAt = {} end -- (no older group left to read it)
   swapN = swapN + 1
   local g = { id = msg.id, add = {}, remove = {}, state = 'wait', msgIn = tonumber(msg.dIn), msgOut = tonumber(msg.dOut),
@@ -1329,13 +1386,7 @@ function M.onSwap(msg)
   for _, k in ipairs(type(msg.add) == 'table' and msg.add or {}) do
     k = tostring(k)
     g.add[#g.add + 1] = k
-    local p = pending[k]
-    if p and p.prefetch then -- a prefetched tile is needed now: import it with the group's tiles
-      p.prefetch = false
-      nPendMain = nPendMain + 1
-      if pendMin then pendMin = min(pendMin, p.fenceSeq or p.seq) end
-      if p.queued then mT = mT + 1; mainQ[mT] = p end
-    end
+    wanted(k)
   end
   for _, k in ipairs(type(msg.remove) == 'table' and msg.remove or {}) do g.remove[#g.remove + 1] = tostring(k) end
   groups[#groups + 1] = g
@@ -1350,6 +1401,13 @@ function M.onRemove(msg)
     if inst and not inst.removing and not lossy[msg.anchorId] then
       inst.removing = true
       rT = rT + 1; removals[rT] = { inst = inst, seq = seqN, oldKey = ok }
+    end
+    -- (a global tile still loading, withdrawn just before the commit reached the server: it is kept across the switch)
+    if #groups > 0 and M.parseGlobal(key) then goneAt[key] = swapN end -- (a waiting group does not owe it: goneFor)
+    local p = pending[key]
+    if p and p.global then
+      pendSet(key, nil)
+      doom(p, true)
     end
     return
   end
@@ -1637,7 +1695,7 @@ local function carrySwaps(globals, loading)
   for i, g in ipairs(groups) do
     if g.state == 'wait' then
       local c = { id = g.id, add = {}, remove = {}, state = 'wait', msgIn = g.msgIn, msgOut = g.msgOut, n = g.n, at = i }
-      local lost = false
+      local lost = g.retire or false -- (a late swap still waiting has lost its local adds already: globalHalf)
       for _, k in ipairs(g.add) do
         if M.parseGlobal(k) and (loading[k] or globals[k] or not goneFor(g, k)) then
           c.add[#c.add + 1] = k
@@ -1656,6 +1714,29 @@ local function carrySwaps(globals, loading)
   local out = {}
   for _, c in ipairs(kept) do if #c.add > 0 or #c.remove > 0 then out[#out + 1] = c end end
   return out, stale
+end
+
+-- A previous anchor's tiles that nothing can draw any more, gone at the switch (one pass a rebase, none a frame): while
+-- the imports do not keep up with a long fast drive the sweep's turn never comes, and tiles of every anchor so far were
+-- kept, hundreds of km behind. Only past the engine's view distance (LevelInfo.visibleDistance, at least OLD_REACH_M)
+-- plus a margin for the way the player goes round the new origin before the next move: what is dropped is not on screen.
+M.OLD_REACH_M = 100000        -- (core.lua VISIBLE_DISTANCE)
+M.OLD_REACH_MARGIN_M = 20000  -- (over rebase.MAX_DISTANCE)
+local function dropOldOutOfReach()
+  local li = scenetree.theLevelInfo
+  local reach = max(li and tonumber(li.visibleDistance) or huge, M.OLD_REACH_M) + M.OLD_REACH_MARGIN_M
+  local drop = {}
+  for k, o in pairs(old) do
+    local dx, dy = max(o.x0, 0, -o.x1), max(o.y0, 0, -o.y1)
+    if dx * dx + dy * dy > reach * reach then drop[#drop + 1] = { k = k, o = o } end
+  end
+  table.sort(drop, function(a, b) return a.o.seq < b.o.seq end)
+  for _, d in ipairs(drop) do
+    old[d.k] = nil
+    oldCount = oldCount - 1
+    doom(d.o, false)
+  end
+  counters.oldOutOfReach = (counters.oldOutOfReach or 0) + #drop
 end
 
 switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
@@ -1704,6 +1785,7 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
       old[oldKey(session, anchorId, inst.key)] = inst
       oldCount = oldCount + 1
     end
+    dropOldOutOfReach()
   else
     for _, inst in ipairs(stale) do doom(inst, true) end
     for _, set in ipairs({ live, old, pending }) do
