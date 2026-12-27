@@ -2278,6 +2278,25 @@ class RetainingWallTest(unittest.TestCase):
         on, foot = feet(bore(np.nan))
         self.assertTrue(not on.any() and (foot < 3.0).all())
 
+    def test_no_wall_rises_into_the_tunnel_beside_a_lower_road(self):
+        """A road 0.7 m under the floor of the tunnel beside it, cut 6 m deep: only its wall's foot was looked at, which is
+        under that floor, and the wall stood in the tunnel's lane (the Harbor Tunnel's north lid). A tunnel over the
+        wall's top, or deep under its foot, leaves it."""
+        import grading
+        rh = roads.carriageway("primary", "paved", True, None, False) / 2
+        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "primary")) + grading.WALL_FLAT_M
+        cut = lambda n: np.clip((n - edge) / 0.8, 0.0, 1.0) * 6.0       # noqa: E731
+
+        def at(floor):
+            bores = (np.array([[60.0, edge + 2.0, floor], [140.0, edge + 2.0, floor]]), np.array([0, 2]), np.array([6.0]),
+                     np.array([5.0]))
+            ws = [w for w in self._walls(cut, bores) if not w.get("parapet")]
+            x = np.concatenate([np.asarray(w["base"])[:, 0] for w in ws])
+            return (np.abs(x - 100.0) < 38.0).any(), (np.abs(x - 100.0) > 42.0).any()
+        self.assertEqual(at(10.7), (False, True))
+        self.assertEqual(at(20.0), (True, True))
+        self.assertEqual(at(0.0), (True, True))
+
     def test_a_cut_step_gets_its_wall_a_natural_bank_none(self):
         """The grading's cut: flat to the core's edge, then 3 m up within a metre: a wall. A natural bank 3 m high over
         3 m (US-163 in Utah, a low eroded bank, 2026-10-29): the terrain draws it, no wall."""

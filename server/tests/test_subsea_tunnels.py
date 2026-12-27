@@ -161,6 +161,46 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertGreater(z[0], 2., "(the wall's top)")
         self.assertGreater(trench, 100.)
 
+    def test_a_bank_over_the_mouth_of_a_short_cut_is_tunnelled_under(self):
+        # Baltimore's Harbor Tunnel (revamped roads): 40 m of open cut between a lid and the underwater tunnel, a railway's
+        # bank over the tunnel's mouth. No profile leads from the cut to within APPROACH_CUT_M of that bank, and the portal
+        # stayed pinned on top of it: the road climbed 8 m in 20 m and the tunnel behind it was an open road on the ground.
+        import subsea
+        f = features([[(-900., 0.), (900., 0.)], [(-940., 0.), (-900., 0.)], [(900., 0.), (940., 0.)]],
+                     ["motorway"] * 3, widths=[(i, 14.0) for i in range(3)], flags=[(0, "is_tunnel")])
+
+        def ground(lat, lon):
+            x = np.abs((np.asarray(lon) - LON) * M_LON)
+            return np.where(x < 300., -20., np.interp(x, [900., 903., 915.], [3., 2.5, -5.]))
+
+        def water(lat, lon):
+            d = np.where(np.abs((np.asarray(lon) - LON) * M_LON) < 300., 20., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+
+        def run():
+            with patch.object(roads, "UNDERWATER_BOX", True):
+                tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+                tp.raw, tp.wet, tp.water = ground, (lambda la, lo: water(la, lo)[0]), water
+                box = (-1000., -100., 1000., 100.)
+                closed, opened = tp.parts([f], box), tp.open_parts([f], box)
+            _sp, _xy, z, _lo = tp.done[(str(f.ids[0]), 0)]
+            return tp, z, sum(float(p[2][-1, 0] - p[2][0, 0]) for p in opened), len(closed)
+
+        tp, z, trench, closed = run()
+        for at in (0, -1):
+            self.assertLess(abs(z[at] + 5.), 1., "the road goes in level")
+        self.assertTrue(closed and trench < 1., (closed, trench))
+        got = next(iter(tp.approaches.values()))
+        self.assertEqual(len(got), 2)
+        for _last, _la, _lo, h, hg in got:
+            self.assertLess(float(np.ptp(h)), 1., "no climb out of the cut")
+            self.assertGreater(float(hg[0] - h[0]), 6., "the cut is the one under the bank as it is")
+        with patch.object(subsea, "_road_lines", lambda *a: {}):
+            tp, z, trench, _closed = run()
+        self.assertGreater(z[0], 2., "(the bank's top)")
+        self.assertFalse(tp.approaches)
+        self.assertGreater(trench, 100.)
+
     def test_side_by_side_bores_share_one_floor_eased_to_their_own_portals(self):
         # (BNE_ROADSYS=surface, subsea TWIN_*, earthfast 640) two 14 m bores 13 m apart under a bay, the ground over the
         # second 0.3 m higher on land: each floor solved under its own ground line came apart at their meeting floors

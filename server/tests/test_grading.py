@@ -2207,6 +2207,21 @@ class ApproachPlansTest(unittest.TestCase):
         self.assertEqual(float(road.z[-1]), 2.0)
         self.assertIs(grading._Planner._approach_plans(plans, []), plans)    # (no approach solved)
 
+    def test_a_short_approach_under_a_bank_keeps_the_road_down(self):
+        """44 m of cut between a lid and the underwater tunnel, the road's own plan the bank's ground, 6.5 m over the solved
+        approach at the portal (the Harbor Tunnel): eased back over APPROACH_BLEND_M, the whole of it, the road rose 2 m in
+        its middle. Only its outermost quarter goes back to the road's own height."""
+        x = np.arange(-100.0, 0.1, 2.0)
+        own = np.interp(x, [-100.0, -44.0, 0.0], [-4.0, -4.0, 3.0])
+        road = grading.Plan(np.c_[x, np.zeros_like(x)], own.copy(), 7.0)
+        road.rank, road.rid = 5, 1
+        ax = -np.arange(0.0, 44.1, 4.0)
+        az = np.full(len(ax), -4.5)
+        z = grading._Planner._approach_plans([("road", road)], [(np.c_[ax, np.zeros_like(ax)], az, az - np.interp(ax, x, own))])[0][1].z
+        np.testing.assert_allclose(z[x >= -32.0], -4.5, atol=1e-6)
+        self.assertLess(float(z.max()), -3.6)
+        self.assertTrue(np.array_equal(z[x < -44.0], own[x < -44.0]))
+
     def test_a_road_already_on_the_approach_is_widened_at_the_mouth(self):
         """(t1k) a road whose line is already at the solved approach's heights (nothing moves) still takes the wider
         core at the mouth: the widening was given only to a plan whose line moved."""

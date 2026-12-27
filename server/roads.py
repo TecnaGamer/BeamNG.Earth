@@ -15041,9 +15041,11 @@ def retaining_walls(frame, roads, elev, exact, decks=(), bores=None):
         full = _wall_runs(gg - z) & deck_ok & ~bends
         # (no face standing on a carriageway: a hairpin's other leg, the same road, the Stelvio Pass 2026-10-21)
         full &= ~_on_carriageways(xy + out_n * face[:, None], others, 0.0)
-        # (nor in a tunnel under it: _bores_near)
+        # (nor in a tunnel under it or beside it, up to the wall's top: _bores_near. By its foot alone the wall of a
+        # road 0.7 m under its neighbour's tunnel floor stood in that tunnel's lane, the Harbor Tunnel's north lid)
         if bores is not None and full.any():
-            full &= _foot_over_bores(xy + out_n * face[:, None], z - WALL_FOOT_M, z + WALL_TAPER_LOW_M, bores) <= z
+            full &= _foot_over_bores(xy + out_n * face[:, None], z - WALL_FOOT_M, np.maximum(
+                np.minimum(top_g, z + max_h), z + WALL_TAPER_LOW_M), bores) <= z
         # (its ends lowered over WALL_TAPER_M toward the road, the whole wall's ends, not a tile edge's)
         taper = _taper(xy, full)
         cut = full & inside

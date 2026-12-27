@@ -257,8 +257,8 @@ MOUTH_PLAN_M = 4.0          # m into a tunnel from a portal its floor is a gradi
 # (t1j, subsea.ONE_PROFILE) a free underwater portal's approach is solved with its floor as one profile and handed to
 # the road plans along it (_Planner._approach_profiles / _approach_plans, earthfast tunnel_approach_apply): a plan's
 # vertex within APPROACH_JOIN_M of the approach's line (wholly within half of it), running within APPROACH_COS of it,
-# takes the solved height, eased back to its own over the approach's outermost APPROACH_BLEND_M. The approaches of the
-# networks with a part within APPROACH_REACH_M of the cell's box (subsea.APPROACH_M and the tunnel margin), read from
+# takes the solved height, eased back to its own over the approach's outermost APPROACH_BLEND_M (one shorter than that:
+# its last quarter). The approaches of the networks with a part within APPROACH_REACH_M of the cell's box (subsea.APPROACH_M and the tunnel margin), read from
 # the cells that box touches: an approach runs on across a map cell's edge, and the cell it runs into may hold none of
 # its tunnel. (t1h's portal ramp is gone: a portal with no approach keeps its road as it was.)
 APPROACH_JOIN_M = 3.5
@@ -8245,7 +8245,9 @@ class _Planner:
             float(APPROACH_COS), float(blend), float(APPROACH_WIDE_M),
             *([(np.array([a[4] for a in appr], np.float64),
                 np.array([plans[i][1].road_half for i in idx], np.float64))] if any(len(a) > 4 and a[4] for a in appr) else ()),
-            short_m=2.0 * MOUTH_RULES[0] if lower else 0.0)
+            # (a solved approach no longer than the blend, the cut between a lid and the underwater tunnel: the road came
+            # back to the bank it was cut out of right at the mouth, 2 m up and down in 40 m at the Harbor Tunnel)
+            short_m=2.0 * MOUTH_RULES[0] if lower else blend)
         z = np.asarray(z, np.float64)
         if lower:
             old = np.concatenate([np.asarray(plans[i][1].z, np.float64) for i in idx])
