@@ -10219,7 +10219,7 @@ class Connection:
             rows += (maplabelsmod.street_labels(cells, lat, lon, zoom, r) if layer == "roads"
                      else maplabelsmod.hood_labels(cells, lat, lon, r) if layer == "hoods"
                      else maplabelsmod.poi_labels(cells, lat, lon, r))
-        return rows, complete
+        return maplabelsmod.written(rows), complete
 
     async def map_labels(self, msg):
         """The 3D map's labels {"id", "lat", "lon", "zoom", "radius"} -> map_labels_result {"id", "rows": [[kind, text,
