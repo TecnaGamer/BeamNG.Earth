@@ -155,6 +155,24 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(lines[1]["colour"], "#ff0000")
         self.assertEqual(lines[2]["colour"], buslines.DEFAULT_COLOUR)
 
+    def test_a_dense_city_keeps_the_nearest_lines(self):
+        # Four more than the limit at the player's own stop, numbered above 60 lines whose stop is about 550 m away.
+        n = buslines.MAX_LINES
+        els = [node(1, 51.5, -0.14, name="Here"), node(2, 51.505, -0.14, name="Far"), node(3, 51.52, -0.14, name="End")]
+        far = [rel(i, [("node", 2, "stop"), ("node", 3, "stop")], ref=str(i)) for i in range(1, 61)]
+        here = [rel(1000 + i, [("node", 1, "stop"), ("node", 3, "stop")], ref=ref)
+                for i, ref in enumerate(["C1", "N44"] + [str(500 + k) for k in range(n - 5)])]
+        few = buslines.parse({"elements": els + far + here}, 51.5, -0.14)
+        self.assertEqual(len(few), n)
+        self.assertEqual([l["ref"] for l in few],
+                         ["1", "2", "3"] + [str(500 + k) for k in range(n - 5)] + ["C1", "N44"])
+        # More at one stop than fit: the same ones whatever the answer's order.
+        here += [rel(2000 + i, [("node", 1, "stop"), ("node", 3, "stop")], ref="C1", operator=str(i)) for i in range(9)]
+        many = buslines.parse({"elements": els + far + here}, 51.5, -0.14)
+        self.assertEqual(len(many), n)
+        self.assertEqual({l["near_m"] for l in many}, {0.0})
+        self.assertEqual(many, buslines.parse({"elements": (els + far + here)[::-1]}, 51.5, -0.14))
+
     def test_colours(self):
         self.assertEqual(buslines.colour("#abc"), "#aabbcc")
         self.assertEqual(buslines.colour("FFFF00"), "#ffff00")

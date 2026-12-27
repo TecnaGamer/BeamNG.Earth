@@ -168,8 +168,9 @@ function M.lineInfo(r, z)
     local x, y = gamePos(st, z)
     tasks[#tasks + 1] = { M.triggerName(r.line, i), stopName(st), { x or 0, y or 0, z or 0 } }
   end
-  local ref = M.sign(r.line.ref)
-  return { routeID = ref ~= '' and ref or '?', direction = M.sign(r.line.to), routeColor = r.line.colour,
+  local ref, to = M.sign(r.line.ref), M.sign(r.line.to)
+  -- (never an empty direction: the stop screen would keep the line's before it, or "Not in Service")
+  return { routeID = ref ~= '' and ref or '?', direction = to:find('%S') and to or '-', routeColor = r.line.colour,
            variance = tostring(r.line.id), tasklist = tasks }
 end
 

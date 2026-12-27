@@ -242,7 +242,7 @@ def _metres(lat0, lon0, lat1, lon1):
 
 def parse(data, lat, lon):
     """The lines of an Overpass answer: [{"id", "ref", "name", "from", "to", "colour", "operator", "stops", "near_m",
-    "near_i"}], ordered by reference and distance (near_i: the closest stop's index), at most MAX_LINES. A line
+    "near_i"}], ordered by reference and distance (near_i: the closest stop's index), the nearest MAX_LINES. A line
     with fewer than two stops is left out, and the same line (ref, stops) mapped twice is once."""
     els = data.get("elements", ())
     nodes = {e["id"]: e for e in els if e.get("type") == "node"}
@@ -281,8 +281,10 @@ def parse(data, lat, lon):
                           "operator": _text(tags.get("operator")), "mode": mode,
                           "stops": st[offset:offset + MAX_STOPS],
                           "near_m": round(d[i], 1), "near_i": i - offset})
-    lines.sort(key=lambda l: (_ref_key(l["ref"]), l["near_m"]))
-    return lines[:MAX_LINES]
+    # The nearest MAX_LINES, then in the order of their numbers: cut by number, a dense city lost the high-numbered and
+    # lettered lines at the player's own stop (London Victoria: 130 of 170 cut, 22 of them within 150 m).
+    lines.sort(key=lambda l: (l["near_m"], _ref_key(l["ref"]), str(l["id"])))
+    return sorted(lines[:MAX_LINES], key=lambda l: (_ref_key(l["ref"]), l["near_m"]))
 
 
 def _ref_key(ref):

@@ -1084,7 +1084,7 @@ Cross-component (server ↔ mod):
 ## Bus lines
 
 `buslines.py` (message `bus_lines`, answer `bus_lines_result`; `busline.lua` in the mod). Open **Bus lines** from the radial
-menu's Other ring or its key, stop the car, press **Find lines here**, then **Drive**. The window lists up to 40 bus and trolleybus
+menu's Other ring or its key, stop the car, press **Find lines here**, then **Drive**. The window lists the nearest 40 bus and trolleybus
 route variants with a stop within 700 m of the player. One Overpass request per place (snapped to 0.005 degrees, with a margin so
 the edge of a cell hides no stop), kept on disk for 30 days; `reason` says why there was no answer.
 
@@ -1095,7 +1095,7 @@ and colours. A platform listed just before or after a stop position is paired wi
 Limits: OpenStreetMap must have the route's stops in order; some names exist only in stop-area relations, which the lookup skips;
 long routes return up to 120 stops around the nearest one. The GPS joins the stops with Valhalla's bus profile (`routing.plan`
 `profile="bus"`) and falls back to the car route, so it may use other roads than the service does. The stock destination sign has
-ASCII letters only: other scripts stay readable in the window and on the stop screen, but may be blank on the sign.
+ASCII letters only: other scripts stay readable in the window and in the stop screen's stop names; a destination without any is `-` on both.
 
 Tagging reference: [OSM bus routes](https://wiki.openstreetmap.org/wiki/Tag:route%3Dbus).
 

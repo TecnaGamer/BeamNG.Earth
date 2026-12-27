@@ -122,6 +122,8 @@ T.check(signs.direction:find('Ostra', 1, true), 'the destination itself is there
 T.check(not lastSaid():find('<', 1, true), 'none in the toast')
 evil.ref = '東京'
 T.check(B.lineInfo(B.running(), 5).routeID == '?', 'a number the sign has no letters for')
+evil.to = 'Красная площадь'
+T.check(B.lineInfo(B.running(), 5).direction == '-', 'a destination the sign has no letters for: never empty')
 B.stop()
 
 -- the lines' answer: only the one asked for

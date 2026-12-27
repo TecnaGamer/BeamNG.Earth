@@ -610,7 +610,7 @@ ROLES = {
     "overpass-api.de": "nearby category search on Enter; the bus lines near you (Bus lines)",
     "query.wikidata.org": "notable category search on Enter",
     "routing.openstreetmap.de": "GPS routes",
-    "valhalla1.openstreetmap.de": "GPS routes without highways (the normal route meanwhile)",
+    "valhalla1.openstreetmap.de": "GPS routes without highways and bus line routes (the normal route meanwhile)",
     "earth.tgforever.net": "the BeamNG.Earth server list in BeamMP",
     "raw.githubusercontent.com": "the update check",
     "api.github.com": "one-click updates",
