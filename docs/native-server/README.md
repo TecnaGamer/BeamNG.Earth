@@ -15,7 +15,7 @@ Working notes for moving the world server to Rust and removing Python. Written w
 
 ## Progress
 
-As of 2026-12-27, 22:17 UTC. Nothing of this is merged. #2224 is on top of #2120. #2227 and #2229 are each on top of #2224.
+As of 2026-12-27, 23:26 UTC. Nothing of this is merged. #2224 is on top of #2120. #2227 and #2229 are each on top of #2224.
 
 | Step | State |
 | --- | --- |
@@ -25,5 +25,5 @@ As of 2026-12-27, 22:17 UTC. Nothing of this is merged. #2224 is on top of #2120
 | N3, second part: copies that are behind `dev` | Waits until the road PRs are in `dev`. The road rules are not caught up here: their native copy is frozen, and one shared Rust version for both servers follows after the road PRs |
 | N5: seam to Python workers | Drafts #2231 and #2234, CI green on Linux and Windows. With a developer option, one Python worker makes all terrain blocks of a native session, finished instead of provisional. The files were the same as the Python server's in the comparisons with synthetic map data, among them a drive of 121 blocks. One block differed because the Python server had built it without roads and land cover. Offline only. Not tried: real Windows, a real game, real map data, the packaged programs. About 5,200 added lines with tests, more than the 2,600 at which this plan asks for a new decision. The repository owner agreed to it |
 | W1, first part: elevation without Python | Draft #2237, CI green on Linux and Windows. With a developer option the native server starts with an empty cache and downloads the usual elevation (zoom 0 to 12) itself. Files and provisional blocks were the same as the Python server's at real and synthetic places. It has not yet talked to the real tile host, only to a copy on the same computer. On real Windows only its own tests ran. Places with finer regional data still fail: 458 of 4,096 areas, among them Berlin, Paris, London, New York and Tokyo. About 3,600 changed lines with tests. No Python is removed yet |
-| W1, second part: ground heights far from the player | Draft #2253, CI running. The native server also reads the coarser elevation (zoom 0 to 9 and 11). In an independent comparison 1,370 of 1,386 questions gave the Python server's heights and 16 gave no answer, none a wrong one. A question that waits for a download no longer holds up other players. Contains the comparison tool. About 1,400 changed lines with tests |
+| W1, second part: ground heights far from the player | Draft #2253, CI green on Linux and Windows. The native server also reads the coarser elevation (zoom 0 to 9 and 11). In an independent comparison 1,370 of 1,386 questions gave the Python server's heights and 16 gave no answer, none a wrong one. A question that waits for a download no longer holds up other players. Contains the comparison tool. About 1,400 changed lines with tests |
 | Next, local only | The exact outline of Canada is ready and waits for the next step, as alone it frees only 0.59 % of the land. In work: regional elevation, in two parts |
