@@ -1474,11 +1474,18 @@ NAV_GRADED_M = 900.0        # m (Chebyshev) round the AI graph's centre where it
                             # reach (roads.SEND_M + a tile), whose cells they plan anyway; beyond, only planned cells
 
 
+def _nav_bridge_setup(p):
+    """_bridge_setup for the AI graph's own chains: it reads their lines and depths alone, never their piers and trusses
+    (navgraph below)."""
+    _bridge_setup(p)
+    p.MEMBERS = False
+
+
 def _nav_bridges(aid, frame, elev):
     """The AI graph's view of the bridge chains: the road tiles' decks where solved (one profile per chain), else its
     own chains' (elev grades only the planned cells)."""
     import roads as roadsmod
-    return roadsmod.ChainView(_chain_store("nav_bridges", roadsmod.BridgeProfiles, elev, _bridge_setup), frame,
+    return roadsmod.ChainView(_chain_store("nav_bridges", roadsmod.BridgeProfiles, elev, _nav_bridge_setup), frame,
                               prefer=_chain_store("bridges", roadsmod.BridgeProfiles, elev, _bridge_setup))
 
 
