@@ -5041,7 +5041,8 @@ def far_global_tile(z, x, y, zoom, ref_zoom, layout, tex):
 def _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b):
     import geotiles
     import imagery as imagerymod
-    import rockface as rockfacemod
+    import fast
+    rockfacemod = fast.rockface_api()
     if _TRACE:
         t0, c0 = time.perf_counter(), time.process_time()
         _dem_t.v = 0.0
@@ -5142,7 +5143,8 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
     import imagery as imagerymod
     import revisit
     import roads as roadsmod
-    import rockface as rockfacemod
+    import fast
+    rockfacemod = fast.rockface_api()
     import staging
     from PIL import Image
     import buildings as buildingsmod
@@ -5187,7 +5189,6 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
             user_dir, base_vfs, ao_vfs, ao_value = cache
             terraincache.base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value)
         return rgb, used, pending
-    import fast
     import surface as surfacemod
 
     def prepare(rgb):
@@ -5439,7 +5440,8 @@ PADS_SHORT = "short"
 def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, mask):
     import imagery as imagerymod
     import revisit
-    import rockface as rockfacemod
+    import fast
+    rockfacemod = fast.rockface_api()
     tg = time.perf_counter()
     with revisit.scope() as gb:     # (the geometry's own record: a texture the server renders on its grid, rule K)
         built = _far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout)    # (its CPU counted here)

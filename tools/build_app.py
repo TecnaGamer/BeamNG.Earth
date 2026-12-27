@@ -159,6 +159,10 @@ BOOT_SHIM = ("import sys\n"
              "run(sys.argv[1:])\n")
 
 
+# Import shims for tests and development tools. The server uses native entry points.
+SOURCE_ONLY = ("matslots", "rockface", "farowner")
+
+
 def pyinstaller(work, ico, onefile, ver=None, boot=None):
     server = os.path.join(ROOT, "server")
     mods = sorted(os.path.splitext(os.path.basename(p))[0] for p in glob.glob(os.path.join(server, "*.py")))
@@ -243,8 +247,11 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
     if IS_WIN:
         vf, mf = version_files(work, ver)
         cmd += ["--version-file", vf, "--manifest", mf]
-    for m in mods:                                  # the server runs from launcher.py --server: all of it
-        cmd += ["--hidden-import", m]
+    for m in SOURCE_ONLY:
+        cmd += ["--exclude-module", m, "--exclude-module", "server." + m]
+    for m in mods:
+        if m not in SOURCE_ONLY:
+            cmd += ["--hidden-import", m]
     for lib in ("earthfast.pyd", "earthfast.abi3.so"):
         p = os.path.join(server, lib)
         if os.path.isfile(p) and (lib.endswith(".pyd") == IS_WIN):
@@ -322,6 +329,22 @@ def appimage(dist, png, out, tool):
                    [tool, appdir, out], check=True, env=env)
 
 
+def verify_server_modules(executable):
+    """Check the module archive inside each executable before signing or AppImage assembly."""
+    from PyInstaller.archive.readers import CArchiveReader
+    archive = CArchiveReader(executable)
+    modules = set()
+    for name, entry in archive.toc.items():
+        if entry[-1] == "z":
+            modules.update(archive.open_embedded_archive(name).toc)
+    if not {"earthd", "blockworker"} <= modules:
+        sys.exit("Packaged server or worker missing from the Python module archive")
+    forbidden = set(SOURCE_ONLY) | {"server." + name for name in SOURCE_ONLY}
+    unexpected = sorted(forbidden & modules)
+    if unexpected:
+        sys.exit(f"Source-only modules in the player build: {unexpected}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--appimagetool", default=shutil.which("appimagetool") or "appimagetool",
@@ -363,9 +386,11 @@ def main():
                   "run tools/build_bootloader.py first")
         dist = pyinstaller(work, ico, onefile=True, ver=ver, boot=boot)
         out = os.path.join(a.out, f"{NAME}-{ver}.exe")
+        verify_server_modules(os.path.join(dist, NAME + ".exe"))
         shutil.copyfile(os.path.join(dist, NAME + ".exe"), out)
     else:
         dist = pyinstaller(work, ico, onefile=False)
+        verify_server_modules(os.path.join(dist, NAME, NAME))
         if os.path.isfile(WEATHERSYNTH):
             print(f"bundled {bundle_weathersynth(dist)}")
         out = os.path.join(a.out, f"{NAME}-{ver}-x86_64.AppImage")
