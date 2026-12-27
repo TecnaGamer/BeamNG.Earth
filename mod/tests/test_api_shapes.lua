@@ -12,6 +12,7 @@ dofile(dir .. '/stubs.lua')
 local hooks = {}
 extensions = { hook = function(name, info) hooks[#hooks + 1] = { name, info } end }
 local api = require('beamngEarth/api')
+beamngEarth_api = api       -- (as the game names the extension: trees.lua tells it of its load)
 local trees = require('beamngEarth/trees')
 
 T.check(api.has('shapes') and select(2, api.version()) >= 15, 'shapes: has() and minor version 15')
@@ -103,5 +104,75 @@ T.check(count('onBeamNGEarthShapesCatalog') == 2, 'and the event again')
 
 api.unregisterShapes('au_flora')
 T.check(fresh.CATALOG.au_jacaranda == nil, 'unregistered')
+
+-- the order survives a fresh module: the latest registration of a group still wins (the api gave them back in its
+-- table's order, which differs from run to run)
+for round = 1, 6 do
+  local names = {}
+  for i = 1, 8 do names[i] = string.format('mod_%d_%d', round, (i * 5) % 8) end
+  for i, owner in ipairs(names) do
+    api.registerShapes(owner, { shrub = { shapes = { { '/mods/' .. owner .. '.dae', 1 + i / 10 } } } })
+  end
+  package.loaded['beamngEarth/trees'] = nil
+  fresh = require('beamngEarth/trees')
+  api.onUpdate(0.016)
+  T.check(fresh.CATALOG.shrub[1][1] == '/mods/' .. names[8], 'a fresh module: the latest registration on top')
+  for i = 8, 2, -1 do
+    api.unregisterShapes(names[i])
+    T.check(fresh.CATALOG.shrub[1][1] == '/mods/' .. names[i - 1], '... and the ones under it in their order')
+  end
+  api.unregisterShapes(names[1])
+end
+
+-- what the mod itself changes while a group is registered stays under the registration, and comes back after it
+do
+  local t = fresh
+  local townsigns = require('beamngEarth/townsigns')
+  api.registerShapes('signs', { bne_town_x = { shapes = { { '/mods/s/sign.dae', 2.5 } }, maxM = 120 } })
+  local realCreate = createObject
+  createObject = function() return setmetatable({}, { __index = function() return function() end end }) end
+  townsigns.register(t, { bne_town_x = { shape = '3', material = 'm_x', texture = '/t.png' } })
+  createObject = realCreate
+  T.check(t.CATALOG.bne_town_x[1][1] == '/mods/s/sign' and t.GROUP_MAX_M.bne_town_x == 120,
+    "a town sign's face coming later does not take the group back")
+  api.unregisterShapes('signs')
+  T.check(t.CATALOG.bne_town_x ~= nil and t.CATALOG.bne_town_x[1][1] ~= '/mods/s/sign'
+    and t.GROUP_MAX_M.bne_town_x == townsigns.MAX_M, '... and is there once the add-on lets it go (it was gone for good)')
+
+  local g = next(t.LEAFOFF)
+  api.registerShapes('leaf', { [g] = { shapes = { { '/mods/l/tree.dae', 9 } } } })
+  local bareMonth, leafMonth = t.LEAFOFF[g][1], nil
+  for m = 1, 12 do
+    local bare = false
+    for _, b in ipairs(t.LEAFOFF[g]) do if b == m then bare = true end end
+    if not bare then leafMonth = m end
+  end
+  for _, m in ipairs({ bareMonth, leafMonth, bareMonth }) do
+    t.applySeason(m)
+    T.check(t.CATALOG[g][1][1] == '/mods/l/tree', 'the season leaves a registered group alone')
+  end
+  api.unregisterShapes('leaf')
+  T.check(t.CATALOG[g] == t.BARE, "... and its own trees are the season's of now, not of when it was registered")
+  t.applySeason()
+end
+
+-- the prop draw distance setting: a registered draw distance is scaled as the group's own, and so is what comes back
+do
+  local t = fresh
+  local g
+  for name in pairs(t.PROP_CLASS) do if t.GROUP_MAX_M[name] and (not g or name < g) then g = name end end
+  t.setPropDistance('farther')
+  local own = t.capsNow[g]
+  api.registerShapes('far', { [g] = { shapes = { { '/mods/f/a.dae', 1 } }, maxM = 100 } })
+  T.check(t.GROUP_MAX_M[g] == 100 and t.capsNow[g] == t.propCap(100, t.PROP_SCALE.farther[t.PROP_CLASS[g]]),
+    'farther: the registered distance, scaled')
+  api.unregisterShapes('far')
+  T.check(t.capsNow[g] == own, "... and the group's own again")
+  t.setPropDistance('normal')
+end
+
+T.check(api.unregisterShapes(nil) == false, 'no owner: nothing to let go')
+T.check(api.registerShapes('inf', { g = { shapes = { { '/a.dae', math.huge } } } }) == false
+  and api.registerShapes('inf', { g = { shapes = { { '/a.dae', 1 } }, maxM = math.huge } }) == false, 'finite sizes only')
 
 T.done('test_api_shapes')

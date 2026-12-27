@@ -15,6 +15,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Mapped footpath slabs (experimental, off by default; set BNE_MAPPED_FOOTPATHS=on with sidewalks on): separately mapped sidewalks and paved footways can be low, textured slabs with openings at driveways and crossings (thanks rohansouthwell-glitch, #1614). Checked in a game.
 - German road bridges (experimental, off by default; set BNE_BRIDGE_RAILINGS=on): their edges should get a raised concrete cap, a guard rail outside towns and a steel railing in place of the concrete parapet (thanks Tachy, #1587). Checked in a game on two bridges.
 - Australia: local streets, main roads and freeways should each have their own LED street lamp, taller and with longer arms on larger roads (thanks rohansouthwell-glitch, #1801). Not yet checked in a game by us.
+- For add-on makers: modding API 1.15, `registerShapes` lets an add-on supply its own trees, hedges and street furniture for the world's vegetation and furniture groups, which should then stream and fade like the app's own (thanks Iliyarne, #1232; docs/ADDONS.md, "Shapes"). Checked with tests; not yet tried in a game by us.
 
 ### Changed
 - Reports sent with "Send to the developers": the send window, the README and TELEMETRY.md now say that the developers read them with the help of AI tools, including cloud-hosted ones. They stay private and unpublished, and are kept 90 days as before.

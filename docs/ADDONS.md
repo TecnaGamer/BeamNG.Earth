@@ -251,7 +251,7 @@ function M.onBeamNGEarthShapesCatalog() register() end
 - `maxM`: the draw distance (optional: the group's own, if the catalog has the group).
 - `noCollide`: true for items the car drives through (optional: the group's own; otherwise items near the player collide).
 - The latest registration of a group wins; `unregisterShapes` puts back the one under it, another add-on's or the catalog's own. Registering again under the same owner replaces your earlier registration.
-- Tiles already shown keep the shapes they picked; tiles that arrive after take yours. Register from `onBeamNGEarthShapesCatalog` (it comes before the world's tiles, and again after a code reload, when the api also applies your kept registration itself).
+- Tiles already shown keep the shapes they picked; tiles that arrive after take yours. Register from `onBeamNGEarthShapesCatalog` (it comes before the world's tiles, and again after a code reload, when the api also applies your kept registration itself). An add-on loaded later, when the event has been, calls `registerShapes` right away.
 
 ### Places (1.4)
 
@@ -556,10 +556,9 @@ optional hello field; the protocol stays 4), so ask `has()` after the app connec
   Show it as text, never as markup, and let the player open a link rather than opening it for them. Every value is
   a string (or a list of strings), `confidence` a number or nil.
 
-Version numbers 1.9 to 1.11 are held for open pull requests: #1232 and #1249 both claim 1.9 (one of them will
-be 1.10). 1.11 was held for #1566; its place details came as 1.14, after 1.12 and 1.13, so 1.11 stays unused. So
-those additions are 1.12, the ground and frame calls 1.13 and place details 1.14. Check `has()` rather than the
-number.
+Version numbers 1.9 and 1.10 are held for the open pull request #1249. 1.11 was held for #1566; its place details
+came as 1.14, after 1.12 and 1.13, so 1.11 stays unused. So those additions are 1.12, the ground and frame calls
+1.13, place details 1.14 and the shapes 1.15. Check `has()` rather than the number.
 
 Next for v1.x (proposals): `session` events (BeamMP join / leave), the player's own settings that matter to
 add-ons (units), an add-on panel inside the Add-ons page, and road information at the player (the road's name and

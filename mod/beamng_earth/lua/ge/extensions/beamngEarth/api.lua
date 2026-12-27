@@ -53,13 +53,14 @@
 -- address, phones, websites, socials, brand and category path of up to 20 places an api.places answer gave (one
 -- answer, from the place tiles on disk: nothing is downloaded for it). It needs the app to answer it too: has() is
 -- true only once the connected app's hello lists it in apiCaps (an older app ignores the message).
--- Shapes (1.15; Iliyarne, #1232; has('shapes')): api.registerShapes(owner, groups) gives the vegetation and street-furniture groups the
--- app's tiles name (a region's tree species, a group the mod draws nothing for yet) another mod's shapes, with their
--- draw distance and collision: groups = { group = { shapes = { { shape path (.dae / .cdae), height m }, ... },
--- maxM = m, noCollide = bool } }; api.unregisterShapes(owner) puts back what was there. Register from the
--- onBeamNGEarthShapesCatalog(info) event (api.on('shapesCatalog', fn)): it comes when the vegetation module loads and
--- again whenever it is loaded afresh, before the world's tiles; the api keeps the registrations and applies them again
--- itself after such a reload. Tiles already shown keep their shapes; a shape file not there is skipped.
+-- Shapes (1.15, has('shapes'); Iliyarne, #1232): api.registerShapes(owner, groups) gives the vegetation and
+-- street-furniture groups the app's tiles name (a region's tree species, a group the mod draws nothing for yet) another
+-- mod's shapes, with their draw distance and collision: groups = { group = { shapes = { { shape path (.dae / .cdae),
+-- height m }, ... }, maxM = m, noCollide = bool } }; api.unregisterShapes(owner) puts back what was there. Register
+-- from the onBeamNGEarthShapesCatalog(info) event (api.on('shapesCatalog', fn)): it comes when the vegetation module
+-- was loaded and again whenever it is loaded afresh, before the world's tiles; the api keeps the registrations and
+-- applies them again itself after such a reload. Tiles already shown keep their shapes; a shape file not there is
+-- skipped.
 local M = {}
 
 M.MAJOR, M.MINOR = 1, 15
@@ -767,32 +768,45 @@ end
 ------------------------------------------------------------------------------------------
 -- shapes (1.15)
 
-local shapeRegs = {}        -- owner -> groups, as registered (applied again to a fresh vegetation module)
-local seenTrees             -- the vegetation module the registrations were last applied to
+local shapeRegs, shapeSeq = {}, 0       -- owner -> { seq, groups } as registered (given again to a fresh vegetation module)
+local newTrees = package.loaded['beamngEarth/trees'] or nil     -- a vegetation module not told of yet (shapesDue)
 
 function M.registerShapes(owner, groups)
   local trees = mod('trees')
   if not trees then return false, 'no vegetation module' end
   local ok, why = trees.register(owner, groups)
-  if ok then shapeRegs[owner] = groups end
+  if ok then
+    shapeSeq = shapeSeq + 1
+    shapeRegs[owner] = { seq = shapeSeq, groups = groups }
+  end
   return ok, why
 end
 
 function M.unregisterShapes(owner)
+  if owner == nil then return false end
   shapeRegs[owner] = nil
   local trees = mod('trees')
   return trees and trees.unregister(owner) or false
 end
 
--- (each frame: a vegetation module this api has not seen yet, the first or a codeswap's fresh one, gets the kept
--- registrations and the event, so mods that keep their own state register again)
-local function shapesCheck()
-  local trees = package.loaded['beamngEarth/trees']
-  if type(trees) ~= 'table' or trees == seenTrees then return end
-  seenTrees = trees
-  for owner, groups in pairs(shapeRegs) do
-    local ok, why = trees.register(owner, groups)
-    if not ok and log then log('W', 'beamngEarth', 'api: shapes of ' .. tostring(owner) .. ': ' .. tostring(why)) end
+-- trees.lua, at its load: the first, or a codeswap's fresh one. Heard at the next update, not in the middle of its
+-- load: every add-on is loaded by then, and nothing has to look for a new module each frame.
+function M._treesLoaded(trees) newTrees = trees end
+
+-- The new module gets the kept registrations, in the order they were made (the latest of a group wins), and add-ons the
+-- event, so those that keep their own state register again.
+local function shapesDue()
+  local trees = newTrees
+  newTrees = nil
+  if type(trees) ~= 'table' then return end
+  local owners = {}
+  for owner in pairs(shapeRegs) do owners[#owners + 1] = owner end
+  table.sort(owners, function(a, b) return shapeRegs[a].seq < shapeRegs[b].seq end)
+  for _, owner in ipairs(owners) do
+    if not (trees.registered and trees.registered[owner]) then
+      local ok, why = trees.register(owner, shapeRegs[owner].groups)
+      if not ok and log then log('W', 'beamngEarth', 'api: shapes of ' .. tostring(owner) .. ': ' .. tostring(why)) end
+    end
   end
   M._event('shapesCatalog', {})
 end
@@ -801,7 +815,7 @@ local wasReady, teleporting = false, false
 
 function M.onUpdate(dtReal)
   clock = clock + (tonumber(dtReal) or 0)
-  shapesCheck()
+  if newTrees then shapesDue() end
   if next(placeReqs) then placesTimeouts() end
   if next(detailReqs) then detailTimeouts() end
   local st = state()
@@ -829,7 +843,7 @@ end
 function M._reset()
   listeners, wasReady, teleporting, placeReqs, detailReqs, clock, frames = {}, false, false, {}, {}, 0, nil
   content = { kinds = nil, box = nil, n = 0, lastAt = -math.huge, lost = false }
-  shapeRegs, seenTrees = {}, nil
+  shapeRegs, newTrees = {}, nil
 end
 
 return M
