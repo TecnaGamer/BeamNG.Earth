@@ -123,6 +123,7 @@ function M.drive(ids, version, force, speed, aggression)
     mapmgr.requestMap()
     return 'waiting'
   end
+  if beamngEarth_maneuverClearance then beamngEarth_maneuverClearance.resume() end
   if obj and obj.getFrontPosition and obj.getPosition and obj.getDirectionVector then
     local front, ref = obj:getFrontPosition(), obj:getPosition()
     ids = M.forwardStart(ids, md, { x = front.x, y = front.y, z = ref.z }, obj:getDirectionVector())

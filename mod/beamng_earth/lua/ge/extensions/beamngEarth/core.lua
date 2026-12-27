@@ -2018,7 +2018,7 @@ local function onMessage(msg)
   elseif t == 'route_result' then
     -- (legs and steps too: gps.lua reads them for the API's gpsRoute().legs / .steps; GitHub #1259)
     if msg.id then routeResults[msg.id] = { points = msg.points or {}, dist = msg.dist, dur = msg.dur, error = msg.error,
-      elev = msg.elev, legs = msg.legs, steps = msg.steps, avoided = msg.avoided } end
+      elev = msg.elev, legs = msg.legs, steps = msg.steps, avoided = msg.avoided, retryAt = msg.retryAt } end
   elseif t == 'route_download' then
     -- the planned route's corridor prefetch (server routeahead.py): total/done tile+cell count, shown on the map
     gps.onRouteDownload(msg)
@@ -3933,6 +3933,12 @@ local function onClientPreStartMission(levelPath)
 end
 
 local function onClientEndMission()
+  if be and be.queueAllObjectLua then
+    be:queueAllObjectLua([[
+      if beamngEarth_maneuverClearance then extensions.unload('beamngEarth_maneuverClearance') end
+      if beamngEarth_oncomingClearance then extensions.unload('beamngEarth_oncomingClearance') end
+    ]])
+  end
   notePlayerPos(true)
   pcall(require('beamngEarth/ground').setLevel, false)
   hudapps.unhookCityZone()
@@ -4783,7 +4789,14 @@ M.onUiChangedState = onUiChangedState
 M.onClientStartMission = onClientStartMission
 M.onClientPreStartMission = onClientPreStartMission
 M.onNavgraphReloaded = function() navgraph.onReloaded() end
-M.onVehicleMapmgrUpdate = function(id) gps.onVehicleMapmgrUpdate(id) end
+M.onVehicleMapmgrUpdate = function(id)
+  gps.onVehicleMapmgrUpdate(id)
+  local clearance = st.inOurLevel and settings.clearanceCommand() or ''       -- (PR #1281; '' with its settings off)
+  local vehicle = clearance ~= '' and getObjectByID(id)
+  if vehicle then
+    vehicle:queueLuaCommand("if ai and (ai.mode == 'traffic' or ai.mode == 'manual') then " .. clearance .. 'end')
+  end
+end
 M.onAiRouteDone = function(id) gps.onAiRouteDone(id) end
 M.onVehicleSwitched = function(oldId, newId, player)
   if st.inOurLevel then navgraph.onVehicleSwitched(oldId, newId, player) end

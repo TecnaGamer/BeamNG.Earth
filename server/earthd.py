@@ -9716,6 +9716,10 @@ class Connection:
                 break
             except Exception as e:      # offline, no route, rate limited: the mod falls back to steering
                 out["error"] = f"{type(e).__name__}: {e}"[:200]
+                if isinstance(e, netfetch.BudgetExceeded):
+                    if e.retry_at is not None:
+                        out["retryAt"] = e.retry_at     # (the refusing day's end, not today's: it may be past midnight)
+                    break
                 if not isinstance(e, netfetch.RateLimited) or attempt + 1 >= ROUTE_429_TRIES:
                     break
                 # (rate limited: the latest destination asked again after the host's wait; a destination changed
