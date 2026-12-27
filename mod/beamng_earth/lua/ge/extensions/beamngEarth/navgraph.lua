@@ -1523,16 +1523,25 @@ end
 
 -- Pure (PR #728, ProxyFirewall202): the vehicle Lua that pushes a car standing (or slower than target - 1 m/s) on to
 -- target m/s along its heading (thrusters.applyVelocity) and spins its wheels to match (beamngEarth_spawnMotion), or nil.
-function M.spawnVelocityCommand(target)
+function M.spawnVelocityCommand(target, request)
   target = tonumber(target)
   if not target or target ~= target or target <= 1 or target == math.huge or target > 80 then return nil end
   local threshold = math.max(0, target - 1)
-  return string.format('local _d=obj:getDirectionVector(); local _v=obj:getVelocity(); local _f=_v:dot(_d); '
+  local body = string.format('local _d=obj:getDirectionVector(); local _v=obj:getVelocity(); local _f=_v:dot(_d); '
+    .. 'if _f>=%.3f then _reason="at-speed" end; '
     .. 'if _f>=-1 and _f<%.3f and thrusters and type(thrusters.applyVelocity)=="function" then '
-    .. 'local _ok=pcall(thrusters.applyVelocity,_d*%.3f); if _ok then pcall(function() '
     .. 'if not beamngEarth_spawnMotion then extensions.load("beamngEarth_spawnMotion") end; '
+    .. 'local _clearOk,_clear,_why=pcall(function() return beamngEarth_spawnMotion.canLaunch(%.3f) end); '
+    .. 'if not (_clearOk and _clear) then _reason=_why or "unsafe"; return end; '
+    .. 'local _ok=pcall(thrusters.applyVelocity,_d*%.3f); if _ok then _applied=true; _reason="launched"; pcall(function() '
     .. 'if beamngEarth_spawnMotion then beamngEarth_spawnMotion.applyRollingSpeed(%.3f) end end) end end',
-    threshold, target, target)
+    threshold, threshold, target, target, target)
+  local prefix='local _applied,_reason=false,"not-ready"; '
+  if not request then return prefix .. body end
+  return prefix .. 'local _ok=pcall(function() ' .. body .. ' end); '
+    .. 'obj:queueGameEngineLua(string.format(' .. string.format('%q',
+      "require('beamngEarth/navgraph').onSpawnLaunch(%d," .. tostring(request) .. ",%s,%q)")
+    .. ',obj:getId(),tostring(_applied),_ok and _reason or "error"))'
 end
 
 -- Pure: the speed (m/s) a respawned car is launched at on an edge with this limit (m/s), its heading's cosine with the
@@ -1547,6 +1556,24 @@ function M.launchSpeed(limit, cosine, oneWay, nearJunction)
 end
 
 local launchCount, launchWait, lastLaunchScan = {}, {}, -math.huge
+local launchRequest = 0
+local function skippedLaunch(reason)
+  stats.launchSkipped = (stats.launchSkipped or 0) + 1
+  stats.launchSkipReasons = stats.launchSkipReasons or {}
+  stats.launchSkipReasons[reason] = (stats.launchSkipReasons[reason] or 0) + 1
+end
+function M.onSpawnLaunch(id, request, launched, reason)
+  local w = launchWait[id]
+  if not w or w.request ~= request then return end
+  w.inFlight = false
+  if launched then
+    stats.launches = (stats.launches or 0) + 1
+    launchWait[id] = nil
+  else
+    skippedLaunch(reason or 'unsafe')
+    if reason=='at-speed' or reason=='impact-detector' or reason=='multiple-clusters' then launchWait[id]=nil end
+  end
+end
 local junctionNodes, junctionOf = nil, nil   -- (the graph's nodes where 3+ roads meet: positions, per graph table)
 
 local function nearJunction(x, y, radius)
@@ -1566,7 +1593,7 @@ local function nearJunction(x, y, radius)
   return false
 end
 
-local function launch(id)
+local function launch(id, request)
   local o = getObjectByID(id)
   if not o or not o:getActive() or localplayers.controlled(id, o, controlled) then return end
   local m = map and map.getMap and map.getMap()
@@ -1590,10 +1617,11 @@ local function launch(id)
     v = v * w.speedFactor()
     if v < M.LAUNCH_MIN_MS then v = nil end
   end
-  local cmd = v and M.spawnVelocityCommand(v)
+  local cmd = v and M.spawnVelocityCommand(v, request)
   if cmd then
     o:queueLuaCommand(cmd)
-    stats.launches = (stats.launches or 0) + 1
+    stats.launchRequests = (stats.launchRequests or 0) + 1
+    return true
   end
 end
 
@@ -1616,15 +1644,20 @@ local function launchRespawned(now)
       launchCount[id] = rc
       local w = launchWait[id]
       if w then
-        if t.state == 'fadeIn' or (t.state == 'active' and t.respawnActive ~= true) then
-          w.readyAt = w.readyAt or (now + M.LAUNCH_DELAY_S)
-          if now >= w.readyAt then
-            launchWait[id] = nil
-            local ok, err = pcall(launch, id)
-            if not ok then log('W', 'beamngEarth', 'navgraph launch: ' .. tostring(err)) end
-          end
-        elseif now >= w.expires then
+        if now >= w.expires then
           launchWait[id] = nil
+          stats.launchExpired = (stats.launchExpired or 0) + 1
+        elseif t.state == 'fadeIn' or (t.state == 'active' and t.respawnActive ~= true) then
+          w.readyAt = w.readyAt or (now + M.LAUNCH_DELAY_S)
+          if now >= w.readyAt and not w.inFlight then
+            launchRequest = launchRequest + 1
+            w.request, w.inFlight = launchRequest, true
+            local ok, sent = pcall(launch, id, w.request)
+            if not ok or not sent then
+              w.inFlight = false
+              skippedLaunch(ok and 'road-ineligible' or 'error')
+            end
+          end
         end
       end
     end
@@ -1766,7 +1799,8 @@ function M.status()
            nodes = stats.nodes, edges = stats.edges, junctions = stats.junctions, started = started,
            cuts = stats.cuts, cutRespawns = stats.cutRespawns, cutStopRespawns = stats.cutStopRespawns,
            aheadRespawns = stats.aheadRespawns,
-           launches = stats.launches, oncomingRespawns = stats.oncomingRespawns, overtake = overtake.status(),
+           launches = stats.launches, launchRequests = stats.launchRequests, launchSkipped = stats.launchSkipped,
+           launchSkipReasons = stats.launchSkipReasons, launchExpired = stats.launchExpired, oncomingRespawns = stats.oncomingRespawns, overtake = overtake.status(),
            resetMs = stats.resetMs, signalsMs = stats.signalsMs, nodesMs = stats.nodesMs, gpsMs = stats.gpsMs,
            applyMs = stats.applyMs, guardMs = stats.guardMs, guardMaxMs = stats.guardMaxMs,
            skips = stats.skips or 0, compareMs = stats.compareMs, compare = stats.compare, snapMs = stats.snapMs,
