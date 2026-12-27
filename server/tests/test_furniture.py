@@ -83,6 +83,8 @@ class LampTest(unittest.TestCase):
         self.assertGreaterEqual(groups.count(furniture.G_POLELAMP), 2)
         self.assertTrue(wires)
 
+    @mock.patch.object(mappedpoles, "EVERYWHERE", True)
+    @mock.patch.object(mappedpoles, "MODE", "on")
     def test_australian_suburbs_use_posts_without_guessed_utility_poles(self):
         r = road("suburb", "residential", True)
         for walks in ([], self.walks(r, 1) + self.walks(r, -1)):
@@ -98,6 +100,8 @@ class LampTest(unittest.TestCase):
                                        lighting={"suburb": "no"})
                 self.assertNotIn(furniture.G_LAMP, [row[0] for row in rows])
 
+    @mock.patch.object(mappedpoles, "EVERYWHERE", True)
+    @mock.patch.object(mappedpoles, "MODE", "on")
     def test_guessed_poles_remain_rural_and_global_only_mode_is_available(self):
         r = road("rural", "tertiary", False)
         box = (0, 0, 256, 256)
