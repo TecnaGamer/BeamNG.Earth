@@ -3137,6 +3137,7 @@ class Server:
         if anchor is None or source is None:
             return None
         source.version()            # (the sign data's build, learnt here off the event loop: Connection.on_pose)
+        source.fetch_routes(anchor.frame, tx, ty)       # (a US tile: the weekly route memberships, once a run)
         if Server.is_abandoned(self, aid):      # (through the class: the tests' stand-in servers)
             return None
         if self.sign_pool is not None:
