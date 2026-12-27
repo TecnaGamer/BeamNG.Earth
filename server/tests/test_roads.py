@@ -429,7 +429,13 @@ class BuildTileTest(unittest.TestCase):
             with self.subTest(in_ground=in_ground), mock.patch.object(roads, "ROADS_IN_GROUND", in_ground), \
                     mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=[node]):
                 walks = []
-                chunks = roads.build_tile(FRAME, 0, 0, [f], flat, walks=walks)
+                f.attrs["osm_sidewalk"] = np.array(["no"])
+                rural = []
+                roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.zeros(np.shape(la), bool),
+                                 walks=rural, country="AU")
+                self.assertFalse(rural)
+                chunks = roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool),
+                                          walks=walks, country="AU")
                 fills = [np.asarray(c["poly"]) for c in chunks if c.get("poly") and c["m"] == roads.look_of(roads.road_specs(f)[0])["m"]]
                 if in_ground:
                     self.assertFalse(fills)
@@ -443,7 +449,9 @@ class BuildTileTest(unittest.TestCase):
                 self.assertTrue(walks)
                 for walk in walks:
                     xy = walk["pts"][:, :2]
-                    self.assertAlmostEqual(walk["w"], roadends.CIRCLE_KERB_W)
+                    if walk["w"] != roadends.CIRCLE_KERB_W:
+                        continue
+                    self.assertAlmostEqual(walk["h"], roads.AU_SUBURBAN_KERB_H)
                     self.assertFalse(np.any((xy[:, 0] < 48) & (np.abs(xy[:, 1] - 80) < 3.9)))
 
     def test_turning_circle_on_a_through_road_and_away_from_roads(self):
@@ -491,6 +499,34 @@ class BuildTileTest(unittest.TestCase):
         kerbs = roadends.circle_edges(circles, rows, (0, 0, 128, 128), {"east", "north"}, lowered=True)
         self.assertEqual(len(kerbs), 1)
         self.assertEqual(len(kerbs[0]["drives"]), 2)
+        import grading
+        line = rows[0][2][:, :2]
+        plan = grading.Plan(line, np.full(len(line), 10.), 3.25)
+        graded = roadends.grade(circles, [("street", plan)])[0][1]
+        self.assertGreater(graded.half, pad["radius"] / 2 + 0.3)
+        for point in ring[:, :2]:
+            self.assertLessEqual(roads._seg_dist_min(graded.xy, point), graded.half + .001)
+        from buildings import _area2
+        whole = roadends.circle_meshes(circles, rows, (0, 0, 128, 128))
+        west = roadends.circle_meshes(circles, rows, (0, 0, 67, 128))
+        east = roadends.circle_meshes(circles, rows, (67, 0, 128, 128))
+        self.assertTrue(west and east)
+        def area(parts):
+            return sum(abs(_area2(np.asarray(part["poly"])[:, :2])) for part in parts)
+        self.assertAlmostEqual(area(west + east), area(whole), delta=.02)
+        self.assertTrue(all(np.asarray(p["poly"])[:, 0].max() <= 67 for p in west))
+        self.assertTrue(all(np.asarray(p["poly"])[:, 0].min() >= 67 for p in east))
+
+    def test_a_mapped_circle_on_an_isolated_driveway_still_has_a_pad(self):
+        import drivefeat
+        import roadends
+        line = np.array([[10., 80., 10.], [50., 80., 10.]])
+        rows = [("drive", roads.Spec(4., "paved", False, "service"), line, LON)]
+        lat, lon, _ = FRAME.enu_to_geodetic(50., 80., 0.)
+        nodes = [(1, float(lon), float(lat), {"highway": "turning_circle", "diameter": "10"})]
+        with mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=nodes):
+            pads = roadends.corner_pads(rows, FRAME, {"drive"})
+        self.assertEqual([p["fid"] for p in pads], ["drive"])
 
     def test_turning_circle_mesh_is_clipped_to_adjacent_tiles_without_overlap(self):
         import drivefeat

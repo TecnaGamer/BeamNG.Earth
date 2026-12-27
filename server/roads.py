@@ -16620,8 +16620,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         if spec.street is not None:
             attached = {side for side, _ in spec.street.walks()}
         australian = line_country == "AU" and suburban and spec.cls in AU_SUBURBAN_KERB_CLASSES
-        sides = tuple(side for side in allowed if spec.cls in RESIDENTIAL_KERB_CLASSES
-                      or side in attached or side in kerbs_by_road.get(fid, ()))
+        sides = tuple(side for side in allowed if side in attached or side in kerbs_by_road.get(fid, ()))
         circle_profiles[fid] = (sides, AU_SUBURBAN_KERB_H if australian else None)
     au_kerb_sides = {(fid, side) for fid, sides in kerbs_by_road.items() for side in sides
                      if (fid, side) not in inner} if walks is not None and line_country == "AU" else set()
@@ -16638,11 +16637,10 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     kerb_cuts, kerb_tangents = {}, {}
     for c in kerb_corners:
         sides = c["road_sides"]
-        for key, cut in zip(sides, c["edge_cuts"]):
-            if key in au_kerb_sides:
-                kerb_cuts.setdefault(key, []).append(cut)
         if not all(key in au_kerb_sides for key in sides):
             continue
+        for key, cut in zip(sides, c["edge_cuts"]):
+            kerb_cuts.setdefault(key, []).append(cut)
         arc = np.asarray(c["arc"], np.float64)
         normals = roadcorners.edge_normals(c)
         for key, i in zip(sides, (0, -1)):

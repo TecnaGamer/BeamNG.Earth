@@ -121,14 +121,22 @@ def corner_pads(rows, frame, driveways=()):
     if flare_for is None:
         raise fast.NativeMissing(f"Mapped turning circles need the updated drive_pads kernel: {fast.REBUILD}")
     out = []
-    for poly, li, c in fast._ef.drive_pads(lines, half, node_rows(nodes), REACH_M, SEGS, circle_allowed):
+    mapped = node_rows(nodes)
+    candidates = fast._ef.drive_pads(lines, half, mapped, REACH_M, SEGS, circle_allowed)
+    found = {tuple(c) for _, _, c in candidates}
+    # Prefer the public approach at a bulb, but a mapped circle may itself be on a private driveway.
+    private_allowed = [fid in driveways for fid, _, _, _ in paved]
+    missing = [node for node in mapped if int(node[5]) & 1 and tuple(node[:2]) not in found]
+    if missing and any(private_allowed):
+        candidates += fast._ef.drive_pads(lines, half, np.asarray(missing), REACH_M, SEGS, private_allowed)
+    for poly, li, c in candidates:
         p = np.asarray(poly, np.float64)
         fid = paved[li][0]
         kind = 1 if len(p) == SEGS else 2
         pad = _pad(p, kind, fid, c)
         if kind == 1:
             pad["radius"] = float(dnp.norm(p[0] - c))
-            if flare_for is not None and tuple(c) in nodes_of_circles and not any(
+            if tuple(c) in nodes_of_circles and not any(
                     other != fid and ok and roads._seg_dist_min(line, c) <= REACH_M
                     for (other, *_), ok, line in zip(paved, circle_allowed, lines)):
                 flare = flare_for(lines[li], c, pad["radius"], half[li], REACH_M, SEGS)
@@ -204,7 +212,7 @@ def circle_edges(pads, rows, box, driveways=(), lowered=False, profiles=None):
 
 def circle_meshes(pads, rows, box, carriageways=()):
     """Draw the circle inside the exact tile and outside already drawn carriageways."""
-    from frontage_geometry import Coverage
+    from frontage_geometry import Coverage, _convex_parts
     from mapgeom import clip_ring
     import roads
     import roadmesh
@@ -222,16 +230,20 @@ def circle_meshes(pads, rows, box, carriageways=()):
                 cover.reserve(chunk["poly"])
     chunks = []
     for pad in pads:
-        ring = clip_ring(pad["fills"][0][:, :2], box)
-        if ring is None:
-            continue
+        outline = pad["fills"][0][:, :2]
+        # A concave flare can produce disconnected pieces at a tile edge. Clip its convex pieces separately.
+        rings = _convex_parts(outline) if "flare_cuts" in pad else (outline,)
         _, spec, pts, _ = min((row for row in rows if row[0] == pad["fid"]),
                               key=lambda row: roads._seg_dist_min(row[2][:, :2], pad["centre"]))
         look = roads.look_of(spec, pad["fid"])
-        for part in cover.claim(ring[:-1]) if cover is not None else (ring[:-1],):
-            fill = np.column_stack((part, _profile_at(pts[:, :2], pts[:, 2], part)))
-            chunks.append({"m": look["m"], "w": 0., "tl": look["tl"], "p": look["p"],
-                           "poly": np.round(fill, 4).tolist(), "n": []})
+        for ring in rings:
+            clipped = clip_ring(ring, box)
+            if clipped is None:
+                continue
+            for part in cover.claim(clipped[:-1]) if cover is not None else (clipped[:-1],):
+                fill = np.column_stack((part, _profile_at(pts[:, :2], pts[:, 2], part)))
+                chunks.append({"m": look["m"], "w": 0., "tl": look["tl"], "p": look["p"],
+                               "poly": np.round(fill, 4).tolist(), "n": []})
     return chunks
 
 
@@ -262,7 +274,10 @@ def grade(pads, plans, frame=None):
             r = pd["radius"]
             t = np.linspace(0.0, 2 * np.pi, 25)
             ring = np.c_[c[0] + 0.5 * r * dnp.cos(t), c[1] + 0.5 * r * dnp.sin(t)]
-            q = grading.Plan(ring, _profile_at(closest.xy[:, :2], closest.z, ring), 0.5 * r + 0.3, road_half=0.0)
+            # The flare reaches beyond the nominal disc. Hold its pavement as well as the bulb.
+            outer = max(r, float(dnp.norm(poly - c, axis=1).max()))
+            q = grading.Plan(ring, _profile_at(closest.xy[:, :2], closest.z, ring), outer - 0.5 * r + 0.3,
+                             road_half=0.0)
         else:
             u = poly[3] - poly[2] if len(poly) == 4 else poly[1] - poly[0]
             u = u / max(float(dnp.hypot(*u)), 1e-9)

@@ -23,7 +23,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Roads and railways should build faster while a map source cannot be reached (a download server down or blocked): the server should no longer work out the same unfinished road details again and again until the source answers. Nothing should change while every source answers. Not yet checked in a game.
 
 ### Fixed
-- Mapped turning circles can use their mapped position and diameter, with kerbs on residential streets. Residential road edges can keep their kerb beside separately mapped footpaths when the lane data includes the per-side tags.
+- Mapped turning circles (experimental, off by default; BNE_ROAD_ENDS=on) can use their mapped position and diameter, with kerbs on residential streets. Residential road edges can keep their kerb beside separately mapped footpaths when the lane data includes the per-side tags.
 - Australian suburban road kerbs follow rounded junctions and can appear on both sides even where a footpath is mapped on only one side.
 - A street can flare smoothly into a mapped turning circle. Driveways use crossings in the perimeter kerb and no longer create inferred junction signs.
 - Reduced the chance of a road tile failing to build on very narrow paved roads (1.6 to 2.0 m wide, as on some Philadelphia streets): they now get no dip (sag) puddles, while their gutter and wheel-path puddles stay (thanks focalfury, #1795). Not yet checked in a game.

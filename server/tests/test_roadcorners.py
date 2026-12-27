@@ -107,6 +107,7 @@ class CurbCornerPaintTest(unittest.TestCase):
                     patch.object(roads, "ROADS_IN_GROUND", in_ground), patch.object(roadcorners, "_CACHE", OrderedDict()), \
                     patch("countrybounds.bundled", return_value=SimpleNamespace(at=lambda *_: "US")):
                 f = features([[(10, 80), (50, 80)]], ["residential"], widths=[(0, 6.)])
+                f.attrs["osm_sidewalk"] = np.array(["separate"])
                 lat, lon, _ = FRAME.enu_to_geodetic(50., 80., 0.)
                 tags = drivetags.DriveTags(None, None)
                 shard = {"nodes": [[123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20"}]]}
@@ -124,7 +125,7 @@ class CurbCornerPaintTest(unittest.TestCase):
                     walks = []
                     chunks = roads.build_tile(FRAME, 0, 0, [f], flat, walks=walks)
                     self.assertEqual(read.call_count, 2, "the tile must reuse the ground's entry")
-                self.assertTrue(walks)
+                self.assertTrue(any(w.get("w") == roadends.CIRCLE_KERB_W for w in walks))
                 fills = [c for c in chunks if c.get("poly") and c["m"] == roads.look_of(roads.road_specs(f)[0])["m"]]
                 self.assertEqual(bool(fills), not in_ground)
                 sf = SimpleNamespace(urban=None)
