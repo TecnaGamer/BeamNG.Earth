@@ -78,7 +78,7 @@ local B = geodesy.newAnchor(LAT, LON)                                           
 -- the car at the tile's centre in A's world
 car.x, car.y = A:geodeticToWorld(clat, clon, 0)
 
-local content = string.format([[{ v = 1, key = "%s", frame = { %.10f, %.10f }, h = "abc",
+local content = string.format([[{ v = 1, key = "%s", frame = { %.10f, %.10f }, h = "abc", bridgeInputsHash = "ramp",
   bldcol = { shape = "/s/rg_bldcol.cdae", pos = { -118, -118, 0 }, pivot = 20, relief = 30 },
   bld = { shape = "/s/rg_bld.cdae", pos = { -118, -118, 0 }, pivot = 20, relief = 30 },
   deck = { shape = "/s/rg_deck.cdae", pos = { -118, -118, 0 }, pivot = 12, relief = 2 },
@@ -98,11 +98,13 @@ local skin = [[{ key = "]] .. key .. [[", anchorId = %d, q = 0.03125, pivot = { 
   walk = { shape = "/s/rs_%d_walk.cdae", pos = { %f, %f, 0 } },
   walkcol = { shape = "/s/rs_%d_walkcol.cdae", pos = { %f, %f, 0 } },
   puddle = { shape = "/s/rs_%d_puddle.cdae", pos = { %f, %f, 0 } },
+  modelRamp = { shape = "/s/rs_%d_modelRamp.cdae", pos = { %f, %f, 0 } },
+  modelRampCol = { shape = "/s/rs_%d_modelRampCol.cdae", pos = { %f, %f, 0 } },
   colliders = { walk = { { 0, 0, 0, 1, 1, 1 } }, walkcol = { { 0, 0, 0, 1, 1, 1 } } } }]]
 local function skinOf(aid, a)
   local x, y = a:geodeticToWorld(clat, clon, 0)
   files['/s/rs_' .. aid .. '.json'] = string.format(skin, aid, x, y, aid, x - 118, y - 118, aid, x - 118, y - 118,
-    aid, x - 118, y - 118, aid, x - 118, y - 118)
+    aid, x - 118, y - 118, aid, x - 118, y - 118, aid, x - 118, y - 118, aid, x - 118, y - 118)
   return { type = 'roads_skin', anchorId = aid, key = key, path = '/s/rs_' .. aid .. '.json' }
 end
 local function objsWith(pat)
@@ -120,7 +122,8 @@ run(1, A)
 do  -- the deck guard's grid (deckguard.lua scanSpan): this tile in, its neighbour missing, in the geotiles' own cells
   local fx, fy = roads.deckGrid.xy(car.x, car.y)
   T.check(math.floor(fx) == gx and math.floor(fy) == gy, 'deckGrid.xy: the geotile under the point')
-  T.check(roads.deckGrid.at(gx, gy) == 'ready' and roads.deckAt(car.x, car.y) == 'ready', 'deckGrid.at: the tile in')
+  T.check(roads.deckGrid.at(gx, gy) == 'missing' and roads.deckAt(car.x, car.y) == 'missing',
+    'the tile arrived but its model approach is waiting for collision')
   local st, k = roads.deckGrid.at(gx + 1, gy)
   T.check(st == 'missing' and k == geotile.key(gx + 1, gy), 'deckGrid.at: its neighbour missing, by its key')
 end
@@ -181,8 +184,11 @@ end
 
 -- its skin for A
 T.check(roads.onSkin(skinOf(1, A), 1), 'skin accepted')
+T.check(roads.deckAt(car.x, car.y) == 'missing', 'deck guard waits for the ramp before its collider is imported')
 run(1, A)
 T.check(#objsWith('rs_1_road') == 1 and #objsWith('rs_1_walk.') == 1, 'skin made')
+T.check(objsWith('rs_1_modelRamp.')[1].fields.collisionType == 'None'
+  and objsWith('rs_1_modelRampCol.')[1].fields.collisionType == 'Collision Mesh', 'imported bridge skin roles')
 do  -- the puddles: made hidden while dry, shown and hidden again as the ground gets wet and dries (wetlook.lua)
   local pz = objsWith('rs_1_puddle')
   T.check(#pz == 1 and pz[1].hidden == true and pz[1].fields.collisionType == 'None', 'the puddles made, hidden, render only')
@@ -193,6 +199,16 @@ do  -- the puddles: made hidden while dry, shown and hidden again as the ground 
 end
 roads.collisionRebuilt()
 T.check(roads.settledFor(1, car.x, car.y), 'settled: the geotile under the car made with its skin')
+T.check(roads.deckAt(car.x, car.y) == 'ready', 'deck guard sees the ramp after its collision reload')
+do
+  local ramp = { data = { bridgeInputsHash = 'ramp' }, modelRampCol = 12, modelRampSolid = 12,
+    modelRampReload = roads.reloads() + 1 }
+  T.check(roads.modelBridgePending(ramp), 'a registered ramp collider is pending until the reload completes')
+  roads.collisionRebuilt()
+  T.check(not roads.modelBridgePending(ramp), 'a completed reload releases the ramp hold')
+  ramp.modelRampCol, ramp.oldSkin = 13, { modelRampCol = 12 }
+  T.check(not roads.modelBridgePending(ramp), 'the previous solid ramp keeps the bridge ready during replacement')
+end
 T.check(roads.readyAround(1, car.x, car.y, 50) == false or true, 'readyAround runs')
 
 -- the rebase to B: nothing made or deleted, everything placed again
@@ -248,6 +264,8 @@ roads.onSkin(skinOf(2, B), 2)
 run(2, B)
 T.check(#objsWith('rs_2_road') == 1 and #objsWith('rs_1_road') == 0 and #objsWith('rs_1_walk') == 0,
   'skin swapped: the new made, the old gone')
+T.check(#objsWith('rs_1_modelRamp') == 0 and #objsWith('rs_2_modelRamp') == 2,
+  'imported bridge drawing and collision follow the skin swap')
 roads.collisionRebuilt()
 T.check(roads.settledFor(2, car.x, car.y), 'settled again with the new skin')
 
