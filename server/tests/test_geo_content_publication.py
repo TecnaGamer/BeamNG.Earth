@@ -36,7 +36,7 @@ class GeoContentPublication(unittest.TestCase):
                 Path(private, name).write_bytes(data)
             Path(private, names["json"]).write_text(json.dumps(doc, separators=(",", ":")))
             return vfs + "/" + names["json"], 1, {}
-        with patch.object(bw, "_s", SimpleNamespace(cache_dir=str(tmp_path))), \
+        with patch.object(bw, "_s", SimpleNamespace(cache_dir=str(tmp_path), md=None)), \
              patch.object(bw, "_geo_content_key", return_value="abcd1234"), \
              patch.object(bw, "_frame_grader", return_value=None), \
              patch.object(bw, "_tile_parts", return_value=props), \
@@ -85,7 +85,7 @@ class GeoContentPublication(unittest.TestCase):
             Path(private, names["json"]).write_bytes(b"{}")
             return f"{vfs_dir}/{names['json']}", 1, {}
 
-        with patch.object(bw, "_s", SimpleNamespace(cache_dir=cache_dir)), \
+        with patch.object(bw, "_s", SimpleNamespace(cache_dir=cache_dir, md=None)), \
              patch.object(bw, "_geo_content_key", side_effect=content_key), \
              patch.object(bw, "_frame_grader", return_value=None), \
              patch.object(bw, "_tile_parts", side_effect=tile_parts) as build, \

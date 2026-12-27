@@ -166,6 +166,20 @@ class PolishDefaults(unittest.TestCase):
         mesh = speedsigns._speed_mesh(self.frame,(0.,0.,50.,50.),self.ground,s,[],speedsigns.STYLE_VIENNA,observed)
         self.assertEqual(set(mesh[3]), {"pl_b_33_50","bne_cable_steel"})
 
+    def test_polish_speed_tile_keeps_local_and_atlas_faces_with_their_road_ranks(self):
+        signs = np.array([[3., 5., 0., 1., 50., 0., 0., 5., 1., 0., 0., speedsigns.RANK["residential"]],
+                          [7., 5., 0., 1., 90., 0., 4., 5., 0., 0., 0., speedsigns.RANK["motorway"]]])
+        # Only the first sign has a local model. The second keeps its motorway-sized atlas face.
+        with mock.patch.object(plsigns, "supported_codes", return_value=("B-33-50",)):
+            pos, tri, _, materials, ids = speedsigns._speed_mesh(
+                self.frame, (0., 0., 20., 20.), self.ground, signs, [], speedsigns.STYLE_POLAND, self.empty)
+        for material, x, diameter in (("pl_b_33_50", 3., .6), ("bne_signs_vienna_y", 7., 1.)):
+            with self.subTest(material=material):
+                self.assertIn(material, materials)
+                face = pos[tri[ids == materials.index(material)].ravel(), 0]
+                self.assertAlmostEqual((face.min() + face.max()) / 2, x, delta=.01)
+                self.assertAlmostEqual(np.ptp(face), diameter, delta=.01)
+
     def test_one_speed_texture_at_four_sizes_keeps_the_steel_post(self):
         sizes = (.60, .80, .90, 1.)
         signs = np.array([[x, 5., 0., 1., 50., size, x - 3., 5., 1., 0., 0., 0.]

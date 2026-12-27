@@ -373,7 +373,7 @@ class PolishMapillary(unittest.TestCase):
         highway = SimpleNamespace(context=lambda *a: context)
         # A west-shoulder observation on a two-way road faces the southbound traffic.
         roads = [("way", SimpleNamespace(width=6., oneway=False), [[7., -50.], [7., 50.]])]
-        generated = np.array([[3., 3., 0., -1., 50., 0., 3., 3., 1.]])
+        generated = np.array([[3., 3., 0., -1., 50., 0., 3., 3., 1., 0., 0., speedsigns.RANK["residential"]]])
         with mock.patch.object(plsigns, "ON", True), mock.patch.object(plsigns, "index", return_value={}), \
                 mock.patch.object(plsigns, "live_cells", return_value=[key]), mock.patch.object(api, "token", return_value="test"), \
                 mock.patch.object(signstream, "_german", return_value=False), mock.patch.object(signstream, "WORLD", False), \

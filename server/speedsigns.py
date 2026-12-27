@@ -426,7 +426,11 @@ def _speed_mesh(frame, box, elev, signs, decks, face, pl=None):
     h = np.asarray(elev(la, lo), np.float64).ravel()
     z = np.asarray(frame.geodetic_to_enu(la, lo, h)[2], np.float64).ravel()
     n = len(signs)
-    table = np.column_stack([signs[:, 0:2], z[:n], z[n:], signs[:, 2:4], signs[:, 4:6], signs[:, 8]])
+    columns = [signs[:, 0:2], z[:n], z[n:], signs[:, 2:4], signs[:, 4:6], signs[:, 8]]
+    if face == STYLE_POLAND:
+        # Keep road rank with its face when split removes a surveyed or localised sign.
+        columns.append(signs[:, 11])
+    table = np.column_stack(columns)
     localized = None
     if pl is not None:
         import plstock
@@ -437,13 +441,12 @@ def _speed_mesh(frame, box, elev, signs, decks, face, pl=None):
     if face == STYLE_SWEDEN:
         return sweden_mesh(table, (float(box[0]), float(box[1]), 0.0))
     if face == STYLE_POLAND:
-        return poland_mesh(table, signs[:, 11], (float(box[0]), float(box[1]), 0.0))
-    cp, glyph, cap = _glyphs()
-    p, t, uv, mi = fast._ef.speed_sign_mesh(np.ascontiguousarray(table), _kernel_style(face), cp, glyph, cap,
-                                            [float(box[0]), float(box[1]), 0.0])
-    if not len(t):
-        return None
-    mesh = (p, t, uv, MATERIALS, mi)
+        mesh = poland_mesh(table[:, :9], table[:, 9], (float(box[0]), float(box[1]), 0.0))
+    else:
+        cp, glyph, cap = _glyphs()
+        p, t, uv, mi = fast._ef.speed_sign_mesh(np.ascontiguousarray(table), _kernel_style(face), cp, glyph, cap,
+                                                [float(box[0]), float(box[1]), 0.0])
+        mesh = (p, t, uv, MATERIALS, mi) if len(t) else None
     if localized is not None:
         import dezones
         return dezones._merged(mesh, localized)
