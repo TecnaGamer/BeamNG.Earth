@@ -1,0 +1,97 @@
+# worldlab: see and measure what the mod loads, without BeamNG
+
+`tools/worldlab` records what the real world server sends for a place, then answers questions about the recording:
+what it looks like, what is wrong with it, when each part came, what it weighs, what a code change changed. No game,
+GPU or window is needed, so it works in a terminal, in CI and for AI agents. It uses the server's own Python packages
+(`server/requirements.txt`) and nothing else.
+
+```sh
+.venv/bin/python tools/worldlab capture 39.2834 -76.5934 --out build/lab/a    # minutes on a first visit
+.venv/bin/python tools/worldlab check   build/lab/a                           # what looks wrong, and where
+.venv/bin/python tools/worldlab report  build/lab/a                           # how it loaded
+.venv/bin/python tools/worldlab render  build/lab/a --camera orbit:400,200,35 # a PNG
+.venv/bin/python tools/worldlab view    build/lab/a                           # walk round it in a browser
+```
+
+`build/` is git-ignored. A capture holds coordinates and map data: do not commit one, or attach a player's.
+
+## Finding a bug with it
+
+1. `capture` the place. It ends when the server's own progress says everything has come and no file came for 6 s, or at
+   `--timeout`. The progress does not count far buildings: one or two may still be on their way.
+2. `check` lists findings, the worst first. Each names a place and a ready `--camera`.
+3. `render --camera <that>` to look. `--mode kind` tells road from sidewalk from terrain; `--wire` shows triangles.
+4. `pick X Y` with the same camera and `--size` says what a pixel is: object id, material, triangle, height, latitude
+   and longitude, when it came, and the number of its message in `messages.jsonl` (counted from 0).
+5. Change the code, `capture` again to another folder, `compare` the two. `--server-dir` runs another checkout's server;
+   `--env NAME=VALUE` tries a server setting.
+
+`check` before reading a picture: a blocked or failing download makes a world with parts missing, and `data-sources`
+says so. That is not a bug in the generator.
+
+## Commands
+
+All but `view` take `--json`. `COMMAND --help` lists every option.
+
+| Command | What it does |
+|---|---|
+| `capture LAT LON --out DIR` | Starts `earthd.py` with the launcher's recommended options, plays the mod's side (hello, teleport, commits, poses, terrain follow, rebases) and records. `--drive S --heading --speed` then drives straight. `--stop-after` and `--drive-at` do not wait for the world to settle. `--rebuild` builds road tiles again, `--offline` downloads nothing. |
+| `render DIR` | Pictures: `--camera` (repeatable) `drive`, `chase`, `orbit`, `top`, `eye`; `--mode` `look kind object level load material height normal`. |
+| `pick DIR X Y` | What that pixel shows. |
+| `check DIR` | Findings; exit status 1 when one is an error. `--only roads,items`. |
+| `report DIR` | When each kind of tile came and how far round the car it was complete, tiles sent again (and how many of those were unchanged), triangles / materials / MB on screen, the server's CPU, memory, jobs, waits and downloads. |
+| `compare A B` | Objects only in one, changed or moved; the terrain's changed samples; load times. |
+| `view DIR` | Serves the recording to the browser viewer's page ([VIEWER.md](VIEWER.md)) on 127.0.0.1. No earthd and no Rust build. |
+
+`--at-time S` (render, pick, check, view) shows the world S seconds after the teleport. A few of them in a row show how
+it loads; `--mode load` shows the same in one picture, each object coloured by when it came.
+
+## What the checks look for
+
+| Check | Finds |
+|---|---|
+| `session` | A failed or unfinished run, server errors, a generation swap that never ended |
+| `data-sources` | Download hosts that failed, road plans made short of data |
+| `missing-files` | Messages that named a file which was not there |
+| `shapes` | Shapes that do not decode, invalid vertices or indices, ground tiles without a photo |
+| `ground` | Holes, two ground tiles over each other, steps at the terrain block's edge |
+| `roads` | Road and sidewalk surfaces under the ground, or in the air with no deck |
+| `items` | Trees and street furniture off the ground, trees inside buildings |
+| `near-detail` | Road tiles round the car that never came though the world says it has loaded |
+| `resends` | Tiles sent again with nothing new in them |
+| `log` | Errors and the commonest warnings of `server.log` |
+
+A finding is a place to look at, not a verdict. The limits are constants at the top of `tools/worldlab/checks.py`. No
+findings does not mean no bugs: nothing here checks lane markings, building shapes, signs or the navigation graph.
+
+## What it shows, and what it cannot
+
+It replays the mod's own rules where they decide what is on screen: far tiles wait for their swap, a generation swap
+appears at once, a building shows at one level of detail, tiles are placed rigidly at their pivots, and far tiles
+under the terrain block are hidden or sunk (`scene.py` names the Lua each rule comes from). If you change one of
+those rules in the Lua, change it there too.
+
+It cannot tell you:
+
+- **How the game performs.** No frame times, no engine loading or collision times. The report's times are the server's
+  and the wire's. For frames use the runtime profiler ([RUNTIME_PROFILER.md](RUNTIME_PROFILER.md)). One capture's
+  time is not a benchmark: repeat it, on a machine doing nothing else, for a performance claim.
+- **How it looks in the game.** No shadows, weather, material textures or reflections. Trees and street furniture are
+  stand-ins, because their shapes are the game's and not in a recording. Outside the terrain block a road's asphalt is
+  in the ground photo, so where no photo came only its markings are drawn.
+- **What the mod's Lua does with a message.** The mod does not run here (`mod/tests/` covers it).
+
+"Checked with worldlab" is not "checked in a game".
+
+## A capture's files
+
+`meta.json` (place, options, server commit, how it ended), `messages.jsonl` (every message both ways, with its time and
+the content name of every file it named), `blobs/` (those files as they were when the message came, because the pooled
+shape files are rewritten later), `usage.jsonl` (the server's CPU and memory each second, Linux only), `jobtrace/`
+(`tools/jobtrace_report.py` reads it too), `server.log`.
+
+`capture` never uses the player's cache (`~/.cache/beamng-earth`): it has its own, `~/.cache/beamng-earth-worldlab`,
+which grows with each new place and can be deleted. It writes only to a new or empty folder, or over an earlier
+capture with `--force`.
+
+Tests: `.venv/bin/python tools/run_tests.py test_worldlab`.
