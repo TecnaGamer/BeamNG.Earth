@@ -15,7 +15,7 @@ the catalog. Changes include resizing, number compositing, number-slot layout
 and deriving mesh cutout contours. Original numberless SVGs remain linked;
 cached 960-pixel blank previews were used when original downloads were throttled.
 
-### Wide Minnesota design â€” CC BY-SA 4.0
+### Wide Minnesota design — CC BY-SA 4.0
 
 `art/mn_wide.png` derives from **MN-blank wide.svg**, by **Taniya Wilburn**:
 https://commons.wikimedia.org/wiki/File:MN-blank_wide.svg
@@ -35,7 +35,7 @@ other public-domain designs are identified independently in this package.
 ### Runtime route membership
 
 The weekly route-membership database is downloaded from BeamNG.Earth-data at
-runtime and cached locally. It is derived from **? OpenStreetMap contributors**,
+runtime and cached locally. It is derived from **© OpenStreetMap contributors**,
 licensed **ODbL 1.0**: https://www.openstreetmap.org/copyright
 
 The runtime manifest records its dated planet source, checksum, size and counts.
@@ -69,12 +69,11 @@ contain the horse. No Americana artwork was copied into this pilot.
 - Route network conventions: https://wiki.openstreetmap.org/wiki/United_States_roads_tagging/Routes
 - Texas subtypes: https://wiki.openstreetmap.org/wiki/Texas/State_Route_Relations
 
-`../wyoming_route_shields.json` is derived from **Â© OpenStreetMap contributors**,
+`server/tests/fixtures/wyoming_route_shields.json` (tests only, not in the player packages) is derived from **© OpenStreetMap contributors**,
 licensed **ODbL 1.0** (https://www.openstreetmap.org/copyright).
 Its header records the OSM timestamp, source SHA-256, bounds and panel counts.
 It is an inferred station inventory, not a surveyed inventory of installed signs.
-The editable database is supplied in JSON. See `docs/highway-shields.md` for
-the source queries, rebuilding, scope and validation limitations.
+The editable database is supplied in JSON (built by `tools/build_route_shields.py`).
 
 The ordinary federal shield meshes and their lettering remain the existing
 project implementation. Public-domain artwork attribution does not imply that

@@ -534,7 +534,7 @@ def lettering():
 
 def _text(value):
     glyphs = lettering()['glyphs']
-    replacements = {'â€™': "'", 'â€˜': "'", 'â€“': '-', 'â€”': '-', 'â€¦': '...'}
+    replacements = {'’': "'", '‘': "'", '–': '-', '—': '-', '…': '...'}
     return ''.join(c if c in glyphs else replacements.get(c, ''.join(
         p for p in unicodedata.normalize('NFKD', c) if p in glyphs) or '?') for c in str(value))
 
@@ -890,7 +890,7 @@ class Mesh:
                               [0.,1.],[-.22,.91],[-.37,.78],[-.46,.62],[-.50,.42],[-.50,.14],[-.46,.07],[-.32,.02]])
         else:
             angle=np.linspace(0.,2*math.pi,49)[:-1]
-            contour=np.c_[.49*ddnp.cos(angle),.5+.49*dnp.sin(angle)]
+            contour=np.c_[.49*dnp.cos(angle),.5+.49*dnp.sin(angle)]
         outer=contour*[w,h]+[y,bottom]
         inner=(contour-[0.,.5])*[w-.055,h-.055]+[y,bottom+h*.5]
         # Separate faces at one depth; no stacked white fill under a coloured face.
