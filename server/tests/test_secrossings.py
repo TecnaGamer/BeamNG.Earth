@@ -78,11 +78,11 @@ class WantedTest(unittest.TestCase):
     def test_belgium(self):
         self.assertTrue(secrossings.wanted("BE"), "a stop sign is only ever the map's (furniture.GIVE_WAY_COUNTRIES)")
 
-    def test_belgium_reads_no_splitter_islands(self):
+    def test_belgium_and_the_us_read_no_splitter_islands(self):
         # (the refuges are read with the signs; only Sweden and Germany had the islands: roads.build_tile)
         found = {"islands": [(1.0, 2.0)], "priority": np.zeros((0, 3))}
         with mock.patch.object(secrossings, "read", lambda *_a: found):
-            for country, de, want in (("BE", False, []), ("BE", True, [(1.0, 2.0)]), ("SE", False, [(1.0, 2.0)])):
+            for country, de, want in (("BE", False, []), ("US", False, []), ("BE", True, [(1.0, 2.0)]), ("SE", False, [(1.0, 2.0)])):
                 self.assertEqual(secrossings.tile_nodes(None, None, [], country, de)["islands"], want, (country, de))
             self.assertIsNone(secrossings.tile_nodes(None, None, [], "FR"))
         self.assertEqual(found["islands"], [(1.0, 2.0)], "the shared answer is not changed")

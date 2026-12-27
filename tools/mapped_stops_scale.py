@@ -9,7 +9,7 @@ the docs page has the rules, and every junction counts, two-arm ones included).
 Reports, per area and in total: distinct mapped approaches, matched (true positives), missing mapped approaches (false
 negatives), extra controls (a sign the map does not map and the class rule would not stand), of those wrong-approach
 placements (a node's geometry holds the arm but its direction tag does not name it), signal overrides, precision and
-recall. It exits non-zero on a missing mapped approach or an extra control.
+recall. It exits non-zero on a missing mapped approach, an extra control or an area that could not be read.
 
 Usage (from the clone root; needs network for a cold cache):
     ../.venv/bin/python tools/mapped_stops_scale.py [--areas N] [--cache DIR] [--json]
@@ -67,6 +67,7 @@ AREAS = [
 DIRECTION = getattr(secrossings, "DIRECTION_CODE", {"forward": 1, "backward": 2, "both": 3})
 STOP = getattr(secrossings, "STOP_CODE", {"all": 1, "minor": 2, "major": 3})
 JUNCTION_M = getattr(furniture, "MAPPED_JUNCTION_M", 2.0)
+SIDE_M = getattr(furniture, "MAPPED_SIDE_M", 4.0)
 MAJOR, MINOR = furniture.MAJOR, furniture.MINOR
 
 
@@ -132,7 +133,7 @@ def _along(a, p):
     v = np.asarray(p, np.float64)[:2] - np.asarray(a[3][:2], np.float64)
     along = float(dnp.matmul(v, a[2]))
     reach = min(furniture.MAPPED_ARM_M, a[5] / 2) if len(a) > 5 else furniture.MAPPED_ARM_M
-    if along <= 0.0 or along > reach or abs(v[0] * a[2][1] - v[1] * a[2][0]) > a[1].width / 2 + 1.0:
+    if along <= 0.0 or along > reach or abs(v[0] * a[2][1] - v[1] * a[2][0]) > min(a[1].width / 2 + 1.0, SIDE_M):
         return None
     return along
 
@@ -340,6 +341,9 @@ def main(argv=None):
         print(json.dumps(summary, indent=1))
     else:
         print("TOTAL", json.dumps(tot), "release", summary["release"])
+    if not ok or len(ok) < len(rows):
+        print(f"FAIL: {len(rows) - len(ok)} of {len(rows)} areas could not be read", file=sys.stderr)
+        return 1
     # a mapped approach the implementation missed, or a new control without a mapped node, fails the check
     if tot["fn"] or tot["fp"]:
         print(f"FAIL: {tot['fn']} mapped approaches not honored, {tot['fp']} new controls without a mapped node",

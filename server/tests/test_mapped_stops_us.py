@@ -285,6 +285,22 @@ class MappedStopSmallJunctionTest(unittest.TestCase):
                                                   priority=None), [],
                          "and drops it without the map's sign, as today")
 
+    def test_the_lights_of_a_crossing_near_it_are_not_its_own(self):
+        """A street split 20 m before a crossing with lights, a mapped stop on it: the stop alone, no signal boom or AI
+        signal where there is no junction."""
+        roads_list, mapped, frame = two_arm_setup()
+        lights, pri = np.array([[-20.0, 0.0]]), two_arm_priority(frame, mapped)
+        rows = furniture.junction_props(roads_list, (-300.0, -300.0, 300.0, 300.0), signals=lights, country="US",
+                                        priority=pri)
+        self.assertEqual([r[0] for r in rows], [furniture.G_STOP])
+        nav = [(a[0], a[1], a[2], a[3], not a[4], a[5]) for a in two_arm_arms(roads_list)]
+        nodes, approaches = {"cJ": [0.0, 0.0, 0.0, 4]}, {}
+        for i, a in enumerate(nav):
+            nodes[f"n{i}"] = [float(a[2][0] * 40.0), float(a[2][1] * 40.0), 0.0, 2]
+            approaches[("cJ", a[0], bool(a[4]))] = (f"n{i}", True)
+        out = navgraph._signals({"cJ": nav}, approaches, nodes, signals=lights, country="US", priority=pri)
+        self.assertEqual([(s["kind"], len(s["app"])) for s in out], [("stop", 1)])
+
     def test_the_ai_places_the_stop_at_a_mapped_two_arm_junction(self):
         """navgraph._signals (the AI's stop controllers); its arms carry navgraph's own convention (a[4]: at the road's
         end), the reverse of furniture._arms' (at its start), so the fixture flips it as the reported-junction test."""
@@ -314,7 +330,7 @@ class MappedGiveWayAiTest(unittest.TestCase):
 
     ARMS = (("w", (-1.0, 0.0)), ("e", (1.0, 0.0)), ("n", (0.0, 1.0)), ("s", (0.0, -1.0)))
 
-    def _ai(self, giving="n", stop=False, country="US"):
+    def _ai(self, giving="n", stop=False, country="US", signals=(), ring=None):
         """A four-arm US junction in navgraph's convention, all secondary, the giving arm mapped; returns
         (nav arms, approaches, the junction's edges, the mapped_yields accumulator, navgraph._signals' output)."""
         sp = roads.Spec(10.0, "paved", True, "secondary", False, 2.5, 0)
@@ -329,8 +345,8 @@ class MappedGiveWayAiTest(unittest.TestCase):
         ux, uy = dict(self.ARMS)[giving]
         prio = np.array([[ux * 10.0, uy * 10.0, 1.0 if stop else 0.0]])      # 1: a stop, 0: a give-way
         acc = []
-        out = navgraph._signals({"cJ": nav}, approaches, nodes, signals=np.zeros((0, 2)), country=country,
-                                priority=prio, mapped_yields=acc)
+        out = navgraph._signals({"cJ": nav}, approaches, nodes, signals=np.array(signals, np.float64).reshape(-1, 2),
+                                country=country, priority=prio, mapped_yields=acc, ring=ring)
         return nav, approaches, edges, acc, out
 
     def test_the_mapped_give_way_is_recorded_and_is_not_a_stop_controller(self):
@@ -356,6 +372,34 @@ class MappedGiveWayAiTest(unittest.TestCase):
         before = [e[6] for e in edges]
         navgraph._mapped_give_way(edges, approaches, acc)
         self.assertEqual([e[6] for e in edges], before)
+
+    def test_a_give_way_under_traffic_lights_steps_nothing(self):
+        """A slip lane's give-way node beside the arm of a signalled junction: the lights decide, no sign stands there."""
+        _nav, _approaches, _edges, acc, out = self._ai(signals=[(0.0, 0.0)])
+        self.assertEqual([s["kind"] for s in out], ["signal"])
+        self.assertEqual(acc, [])
+
+    def test_a_give_way_at_a_roundabout_steps_nothing(self):
+        """Its entries give way already (navgraph.ENTRY_DRIVABILITY), and its ring never does."""
+        for giving in ("n", "w"):
+            _nav, _approaches, _edges, acc, _out = self._ai(giving=giving, ring={"w", "e"})
+            self.assertEqual(acc, [], giving)
+
+    def test_neighbouring_give_ways_do_not_depend_on_their_order(self):
+        """One junction's giving edge is the next one's reference: both steps are from the values before either."""
+        sp = roads.Spec(10.0, "paved", True, "secondary", False, 2.5, 0)
+        arm = lambda fid, start: (fid, sp, np.zeros(2), np.zeros(3), start, 100.0)      # noqa: E731
+        a_arms, b_arms = [arm("m", True), arm("p", True)], [arm("m", False), arm("q", True)]
+        approaches = {("cA", "m", 0): ("cB", True), ("cA", "p", 0): ("n1", True),
+                      ("cB", "m", -1): ("cA", True), ("cB", "q", 0): ("n2", True)}
+        rows = [("cA", a_arms, [a_arms[0]]), ("cB", b_arms, [b_arms[1]])]
+        got = []
+        for order in (rows, rows[::-1]):
+            edges = [["cA", "cB", 0, 1, 1, 11.11, 1.0, 3.0], ["n1", "cA", 0, 1, 1, 11.11, 1.0, 3.0],
+                     ["n2", "cB", 0, 1, 1, 11.11, 1.0, 3.0]]
+            navgraph._mapped_give_way(edges, approaches, order)
+            got.append([e[6] for e in edges])
+        self.assertEqual(got, [[0.98, 1.0, 0.98]] * 2)
 
     def test_a_stop_node_is_not_a_give_way(self):
         """A mapped highway=stop is an AI stop controller, not an edge step; the accumulator stays empty."""

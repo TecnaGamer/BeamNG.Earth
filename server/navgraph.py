@@ -1263,7 +1263,8 @@ def _mapped_give_way(edges, approaches, mapped_yields):
     incoming edge of lower drivability than another at the node (_give_way's method), so the mapped arm's traffic
     yields to the junction's other arms without a stop controller (a visible give-way prop and its AI behavior agree).
     None where the arm's edge or the junction's other approaches are not in the graph; one pass only (a mapped
-    give-way has no priority pair to chain from, unlike the German 205)."""
+    give-way has no priority pair to chain from, unlike the German 205), its steps all from the values before it: the
+    junctions' order changes nothing."""
     by = {}
     for e in edges:
         by.setdefault((e[0], e[1]) if e[0] <= e[1] else (e[1], e[0]), []).append(e)
@@ -1274,6 +1275,7 @@ def _mapped_give_way(edges, approaches, mapped_yields):
             return []
         return by.get((nb, name) if nb <= name else (name, nb), [])
 
+    steps = []
     for name, arms, give in mapped_yields:
         give_ids = {id(a) for a in give}
         ref = [es for a in arms if id(a) not in give_ids for es in (incoming(name, a),) if es]
@@ -1281,8 +1283,9 @@ def _mapped_give_way(edges, approaches, mapped_yields):
             continue            # nothing else comes in: no arm to yield to
         to = round(min(e[6] for es in ref for e in es) - DE_YIELD_STEP, 4)
         for a in give:
-            for e in incoming(name, a):
-                e[6] = min(e[6], to)
+            steps.extend((e, to) for e in incoming(name, a))
+    for e, to in steps:
+        e[6] = min(e[6], to)
 
 
 def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), signals=None, country=None, priority=None,
@@ -1416,14 +1419,16 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             # #1756 guard, passed to junction_controls so the AI reads the same guard as the props. The separate
             # SHORT_APPROACH_M skip below still drops a stop point whose approach comes from another connector)
             # (give-way uses edge priority; a stop controller would force a stop)
-            put = [(arm, what) for arm, what in furniture.junction_controls(farms[name], None, link_ok, ring=ring,
-                                                                             signals=signals, country=country,
-                                                                             priority=priority, stop_link=stop_link)
-                   if what != furniture.G_YIELD]
+            controls = furniture.junction_controls(farms[name], None, link_ok, ring=ring, signals=signals,
+                                                   country=country, priority=priority, stop_link=stop_link)
+            put = [(arm, what) for arm, what in controls if what != furniture.G_YIELD]
             if prio and priorities is not None:
                 priorities.append((name, farms[name]))
-            # (a mapped give-way yields by edge priority too, the German 205's method, so no stop controller)
-            give = [arm for arm, what in mapped if what == furniture.G_YIELD]
+            # (a mapped give-way yields by edge priority too, the German 205's method, so no stop controller: where the
+            # sign stands, so not under traffic lights; a ring's entries give way already, ENTRY_DRIVABILITY)
+            signed = {id(arm) for arm, _what in mapped}
+            on_ring = bool(ring) and sum(1 for x in farms[name] if x[0] in ring) >= 2
+            give = [] if on_ring else [arm for arm, what in controls if what == furniture.G_YIELD and id(arm) in signed]
             if give and mapped_yields is not None:
                 mapped_yields.append((name, farms[name], give))
         if not put:

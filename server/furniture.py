@@ -618,6 +618,9 @@ def junction_controls(arms, k, link_ok=None, ring=None, signals=None, country=No
         stopped = {id(a) for a, what in mapped_priority_arms(arms, priority, country, stop_link) if what == G_STOP}
         return [(a, G_STOP if id(a) in stopped else G_YIELD)
                 for a in arms if a[0] not in ring and not _outbound(a)]
+    if len(arms) < 3 and str(country or "").upper() in MAPPED_PRIORITY_COUNTRIES:
+        # (the map's sign alone: a vertex of two arms is no junction, so no lights of a crossing near it)
+        return mapped_priority_arms(arms, priority, country, stop_link)
     major = [a for a in arms if a[1].cls in MAJOR]
     minor = [a for a in arms if a[1].cls in MINOR and not _outbound(a)]    # (no stop sign on a one-way out of it)
     stops = priority_controls(arms, ring, signals, country)
@@ -869,14 +872,14 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
                 continue
         on_ring = sum(1 for a in arms if a[0] in ring) >= 2
         here = _controlled_here(arms, signals)
+        if not (_owns(box, p[0], p[1])):
+            continue
         # (a mapped sign is reason enough: it stands at a rural or small junction the class gate would skip and at a
         # two-arm junction - a split/divided approach, a mapped vertex with no cross street; mapped_priority_arms is
         # the same list the AI reads)
         mapped_here = mapped_priority_arms(arms, priority, country, stop_link)
         if not mapped_here and (len(arms) < 3 or not (on_ring or here or sweden
                                                       or priority_stop_arms(arms, ring))):
-            continue
-        if not (_owns(box, p[0], p[1])):
             continue
         if put is None:
             put = junction_controls(arms, k, link_ok, ring, signals, country, priority, stop_link)
