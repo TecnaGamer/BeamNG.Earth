@@ -7047,14 +7047,10 @@ def near_rings(frame, tx, ty, md, margin=2.0, skip=frozenset(), city_classes=Non
             min_height = f.attrs.get("min_height")
             if min_height is not None:
                 eligible &= ~(min_height > .5)
-        bx = f.boxes(frame)
         rings = []          # (the cell's outer rings converted in one call)
-        for i in range(len(f)):
+        for i in mapgeom.rows_near(f.boxes(frame), (x0, y0, x1, y1), margin):
             fid = str(f.ids[i])
             if fid in seen or fid in skip or (eligible is not None and not eligible[i]):
-                continue
-            b = bx[i]
-            if b[2] < x0 - margin or b[0] > x1 + margin or b[3] < y0 - margin or b[1] > y1 + margin:
                 continue
             seen.add(fid)
             for part in f.parts(i):
