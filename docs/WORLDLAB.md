@@ -1,0 +1,198 @@
+# worldlab: see and measure what the mod loads, without BeamNG
+
+`tools/worldlab` records what the real world server sends for a place, then answers questions about the recording:
+what it looks like, what is wrong with it, when each part came, what it weighs, what a code change changed. No game,
+GPU or window is needed, so it works in a terminal, in CI and for AI agents. It uses the server's own Python packages
+(`server/requirements.txt`) and nothing else.
+
+```sh
+.venv/bin/python tools/worldlab capture 39.2834 -76.5934 --out build/lab/a    # minutes on a first visit
+.venv/bin/python tools/worldlab check   build/lab/a                           # what looks wrong, and where
+.venv/bin/python tools/worldlab drive   build/lab/a                           # a car and a truck down every road
+.venv/bin/python tools/worldlab report  build/lab/a                           # how it loaded
+.venv/bin/python tools/worldlab render  build/lab/a --camera orbit:400,200,35 # a PNG
+.venv/bin/python tools/worldlab view    build/lab/a                           # walk round it in a browser
+```
+
+`build/` is git-ignored. A capture holds coordinates and map data: do not commit one, or attach a player's.
+
+## Finding a bug with it
+
+1. `capture` the place. It ends when the server's own progress says everything has come and no file came for 20 s, or at
+   `--timeout`. The progress does not count far buildings: one or two may still be on their way.
+2. `check` lists findings, the worst first. Each names a place and a ready `--camera`.
+3. `render --camera <that>` to look. `--mode kind` tells road from sidewalk from terrain; `--wire` shows triangles.
+4. `pick X Y` with the same camera and `--size` says what a pixel is: object id, material, triangle, height, latitude
+   and longitude, when it came, and the number of its message in `messages.jsonl` (counted from 0).
+5. Change the code, `capture` again to another folder, `compare` the two. `--server-dir` runs another checkout's server;
+   `--env NAME=VALUE` tries a server setting.
+
+**The world is a new player's.** The server gets the settings a player has who changed none: `start.py`'s own code puts
+the switches that are on by default into its environment and picks the map data's release, and the view distance (to the
+horizon), terrain and building detail, signs and road wear are read from `settings.lua`. The teleport's origin is on the
+mod's grid. `meta.json` and `report` name the settings, switches and map release in force, and `compare` says when two
+captures were not made alike.
+
+To look at another world:
+
+- `--setting NAME=VALUE` changes a setting by its name in `settings.lua`. `quality=low` (or `medium`, `high`, `ultra`,
+  `extreme`) sets that preset's knobs. A setting that only the game reads, or whose own switch is off, is refused: it
+  would change nothing here.
+- `--revamped-roads` turns the Revamped roads switch on.
+- `--quick` makes a smaller world (8 km of far field) that settles sooner. `--small` also sets the
+  server's Max RAM to 4 GB, as for a small machine: fewer workers, smaller caches and coarser far tiles (where the server
+  takes less by itself, under about 13 GB of RAM, that stays). It can pass that for a moment. Compare it only with another `--small`.
+- `--steady` is for captures of different days. The season, snow and wet roads go by the date and the live weather, so a
+  fixed season alone does not hold them still: it sets `seasonDate=10-15` and turns `expWinter` (with the leaf cycle,
+  local snow and local road state) and `expWetRoads` off. The map release can still change: to hold it too, give both
+  captures `--env BNGE_OVERTURE_RELEASE=...` with the one `report` names.
+
+`check` before reading a picture: a blocked or failing download makes a world with parts missing, and `data-sources`
+says so. That is not a bug in the generator.
+
+## Commands
+
+All but `view` take `--json`. `COMMAND --help` lists every option.
+
+| Command | What it does |
+|---|---|
+| `capture LAT LON --out DIR` | Starts `earthd.py` as a new player's launcher does, plays the mod's side (hello, teleport, commits, poses, terrain follow, rebases) and records. `--drive S --heading --speed` then drives straight. `--stop-after` and `--drive-at` do not wait for the world to settle. `--rebuild` builds road tiles again, `--offline` downloads nothing. |
+| `render DIR` | Pictures: `--camera` (repeatable) `drive`, `chase`, `orbit`, `top`, `eye`; `--mode` `look kind object level load material height normal`. `--collision` draws the collision shapes, `--wet` the puddles (the game shows them on wet roads only). |
+| `pick DIR X Y` | What that pixel shows. |
+| `check DIR` | Findings; exit status 1 when one is an error. `--only roads,items`. |
+| `drive DIR` | Drives a car and a truck down every lane of the AI's roads; exit status 1 when an error was found or nothing could be judged. `--vehicle car`, `--near LAT,LON,M`. See below. |
+| `report DIR` | When each kind of tile came and how far round the car it was complete, tiles sent again (and how many of those were unchanged), triangles / materials / MB on screen, the server's CPU, memory, jobs, waits and downloads. |
+| `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ. |
+| `pack LAT LON --out FILE` | Keeps the downloads one place is built from in one zip file, and proves it: see [Map data packs](#map-data-packs-captures-without-a-network). |
+| `capture --pack FILE --out DIR` | The world of a pack, from its files alone and with no network. Exit status 1 when anything was missing. |
+| `view DIR` | Serves the recording to the browser viewer's page ([VIEWER.md](VIEWER.md)) on 127.0.0.1. No earthd and no Rust build. |
+
+`--at-time S` (render, pick, check, drive, view) shows the world S seconds after the teleport. A few of them in a row show how
+it loads; `--mode load` shows the same in one picture, each object coloured by when it came.
+
+## What the checks look for
+
+| Check | Finds |
+|---|---|
+| `session` | A failed or unfinished run, server errors, a generation swap that never ended |
+| `pack` | Only for a capture from a pack: anything the server wanted that the pack does not hold, any request that went out, road plans or road tiles made short of data |
+| `data-sources` | Download hosts that failed, road plans made short of data |
+| `missing-files` | Messages that named a file which was not there |
+| `left-out` | What was sent for the game to show and this tool does not draw (wind turbines, for one), and parts of a road tile it does not know |
+| `shapes` | Shapes that do not decode, invalid vertices or indices, ground tiles without a photo |
+| `ground` | Holes, two ground tiles over each other, steps at the terrain block's edge, ground cut away for a tunnel or an underpass with nothing in it |
+| `roads` | Road and sidewalk surfaces under the ground, or in the air with no deck |
+| `items` | Trees and street furniture off the ground, trees inside buildings; it names the groups whose height it did not check |
+| `near-detail` | No road tiles at all, or some missing round the car, though the world says it has loaded |
+| `resends` | Tiles sent again with nothing new in them |
+| `log` | Errors and the commonest warnings of `server.log`; work called off by a teleport or the end is listed apart |
+
+A finding is a place to look at, not a verdict. The limits are constants at the top of `tools/worldlab/checks.py`. No
+findings does not mean no bugs: nothing here checks lane markings, building shapes or signs.
+
+## Driving it
+
+`drive` sends a car (1.85 m wide, 1.5 m high) and a rigid truck (2.55 m, 4.1 m) down every lane of the AI road graph the
+server sent, and through the tunnels the AI leaves out, inside the terrain block. They meet only what the mod makes solid (`roads.lua`): the physics ground with
+its holes, and the road tiles' collision shapes. So a deck that is drawn but has no collision is a hole here, as it
+would be in the game.
+
+| Finding | Means |
+|---|---|
+| `hole`, `drop` | Nothing solid under a wheel, or under the road as it is drawn; or the ground suddenly lower |
+| `blocked`, `low` | Something solid in the lane, or too little height |
+| `item` | A tree, post or barrier placed in the lane |
+| `step`, `scrape` | A ledge or sharp kink under a wheel; the underbody or nose hits something |
+| `grade`, `lean` | Too steep along the road, or across it |
+| `crest` | At the AI's own speed the road falls away faster than the car does |
+| `graph` | The AI's road is not at the height of the ground or deck |
+
+`hole`, `drop` and `blocked` are errors on a street or bigger road, and warnings on service roads, lanes and
+tracks (`drivability` under 0.7), which the map often draws through a building. What is found within 15 m is one place,
+under its gravest kind, an error before a warning; `also` names the rest. A bridge and the road under it are two places.
+`camera` looks at it from the lane, as a driver would. For `blocked`, `from_m` to `height_m` is how high over the wheels things stand or hang in the lane: under a
+deck or a roof, `from_m` is the headroom (0.35: that or less; a `height_m` near 2.5: that or more). A fall of 3 m or more
+ends there: the lane goes on where there is road at its own height again; so it does after a ledge or a wall the wheels
+came onto. `on` is the object, for `render` and `pick`. `--json` lists every place, the
+text the first four of each kind.
+
+It does not know tyres, springs, steering or turning room. Each road is followed straight on through a junction, turns
+are not driven. Each lane is driven one way: a ledge or a drop is found from either side. A tunnel has the lanes and width of
+the road that leads into it, and one middle lane if none does; its height is the built floor's, and the summary says for
+how much of it no floor was found, only the hill it goes through or nothing (a tunnel under water may not be built at all):
+there only the beginning and the end are judged, or all of it where the ground runs level onto the tunnel's floor. Roads
+outside the terrain block or without their tile yet are counted as not judged. The limits are at the top of `tools/worldlab/drive.py`.
+
+## Map data packs: captures without a network
+
+```sh
+.venv/bin/python tools/worldlab pack 38.85 -98.2 --out build/lab/kansas.zip            # needs the network; minutes
+.venv/bin/python tools/worldlab capture --pack build/lab/kansas.zip --out build/lab/k  # needs none
+```
+
+The same place, from the same map data, on any machine and any day: for a test that must not depend on a download host,
+or to `compare` two versions of the code with nothing else changed.
+
+`pack` captures the place online into an empty cache, again with only the raw downloads kept, until nothing new comes.
+Then it makes two captures from the pack without a network. It writes the pack only when both had all they asked for and
+both worlds are the same as the online one, compared by what is on screen and by the last message of every kind and tile
+with its files (the ground's photo and paint, water, bridges, the AI's road graph). Otherwise it says what was wrong.
+`--radius KM` is the view distance (8; at most 30), `--keep DIR` keeps the captures.
+
+**What is in one.** The files as they were downloaded, `manifest.json` (place, map release and build, server commit; each
+file's source, size and SHA-256; each source's licence and credit) and `ATTRIBUTION.txt`. Results of the server's code
+(plans, tiles, decoded heights) are left out, because a capture is there to test that code. `RULES` in
+`tools/worldlab/pack.py` lists every kind of file that may go in, `LICENCES` and `CLEARED` the licences a map cell's data
+may have. Anything else stops the command after the first capture: a new source needs its licence checked first. Some
+places read data that may not be passed on, and cannot be packed.
+
+**A pack's captures are made with fixed settings**: `--steady`, no 3dmr.eu models, no weather, and none of the finished plans
+and lidar answers the project hosts. `--setting`, `--env` and `--extra` still work. One that needs more data than the pack
+holds makes the capture fail, and says so.
+
+The server does not wait for the land cover and the tree heights to be decoded: a road plan or a photo made before that goes
+by a default, and which ones are is a race. So `capture --pack` decodes them before it starts the server. A capture
+without a pack still has the race, as a player has it.
+
+**When the code changes what it reads**, or the project publishes cells made by other code, an old pack stops working and
+the `pack` check says what was wanted. Make it again.
+
+**A pack from someone else** is checked before the server sees it: its paths against `RULES`, its files against their
+sizes, limits and hashes. That shows that it is whole, not who made it or that its credits are right: compare the SHA-256
+of the file with the one its maker gave. The map's own packed formats have no limit on what they unpack to, so a pack made
+to do harm could still fill the memory.
+
+Do not commit a pack. Its size is about 150 MB for 8 km. Where packs are published is the maintainer's decision, and
+whoever publishes one passes on the map data: `pack` names the licence texts that have to go with it.
+
+## What it shows, and what it cannot
+
+It replays the mod's own rules where they decide what is on screen: far tiles wait for their swap, a generation swap
+appears at once, a building shows at one level of detail, tiles are placed rigidly at their pivots, and far tiles
+under the terrain block are hidden or sunk (`scene.py` names the Lua each rule comes from). If you change one of
+those rules in the Lua, change it there too; a test compares the road tiles' part names with `roads.lua`.
+
+It cannot tell you:
+
+- **How the game performs.** No frame times, no engine loading or collision times. The report's times are the server's
+  and the wire's. For frames use the runtime profiler ([RUNTIME_PROFILER.md](RUNTIME_PROFILER.md)). One capture's
+  time is not a benchmark: repeat it, on a machine doing nothing else, for a performance claim.
+- **How it looks in the game.** No shadows, weather, material textures or reflections. Trees and street furniture are
+  stand-ins, because their shapes are the game's and not in a recording. Outside the terrain block a road's asphalt is
+  in the ground photo, so where no photo came only its markings are drawn.
+- **What the mod's Lua does with a message.** The mod does not run here (`mod/tests/` covers it).
+
+"Checked with worldlab" is not "checked in a game".
+
+## A capture's files
+
+`meta.json` (place, options, settings and switches in force, server commit, how it ended), `messages.jsonl` (every
+message both ways, with its time and the content name of every file it named), `blobs/` (those files as they were when
+the message came, because the pooled shape files are rewritten later), `usage.jsonl` (the CPU and memory of the server
+and its workers each second, Linux only; `pss_mb` counts shared memory once), `jobtrace/` (`tools/jobtrace_report.py` reads it too), `server.log`.
+
+`capture` never uses the player's cache (`~/.cache/beamng-earth`): it has its own, `~/.cache/beamng-earth-worldlab`,
+which grows with each new place and can be deleted. `--extra` may not name another. It writes only to a new or empty
+folder, or over an earlier capture with `--force`.
+
+Tests: `.venv/bin/python tools/run_tests.py test_worldlab`.

@@ -83,7 +83,8 @@ class StartupCacheTest(unittest.TestCase):
             root = Path(tmp)
             out = root / 'out'
             out.mkdir()
-            state = SimpleNamespace(cache_dir=str(root / 'cache'))
+            state = SimpleNamespace(cache_dir=str(root / 'cache'),
+                                    md=SimpleNamespace(cache_dir=str(root / 'cache')))
             generated = []
             def build(*args, **kwargs):
                 flags = cliffsettings.SETTINGS.cache_key

@@ -169,6 +169,10 @@ def _road_layer(cell_fn, key, snapshot):
             # (tq557 D3-3: a fallback copy carries no join evidence nor lane-section context: never an archive hit)
             feats.__dict__.pop("_bnge_joinev", None)
             feats.__dict__.pop("_bnge_ctx", None)
+            # (its own short side: what is made short on the copy marks the copy alone, and in a shared one the original,
+            # unmarked, would hand it out past STAND_IN_S)
+            import roads
+            roads._short_copy(feats.__dict__)
             feats._bnge_fallback = time.monotonic()
         snapshot[key] = feats
     feats = snapshot[key]
@@ -2732,7 +2736,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         return None
     # the parapets: on the free edges' base strips (their outer lines), clipped to the box after the whole run
     runs_out = []
-    for pts, nrm, closed, _fi in runs:
+    for pts, nrm, closed, fi in runs:
         pts, nrm = np.asarray(pts, np.float64), np.asarray(nrm, np.float64)
         if len(pts) < 2:
             continue
@@ -2747,7 +2751,8 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
             o = r[:, 3:5] / np.maximum(dnp.hypot(r[:, 3], r[:, 4]), 1e-9)[:, None]
             runs_out.append(dict(edge=r[:, :2], z=r[:, 2], out=o, mid=r[:, :2],
                                  inner=r[:, :2] - o * roadmesh.PARAPET_W,
-                                 line=r[:, :2] - o * (roadmesh.PARAPET_W * 0.5), ends=list(ends), nose=False, v=None))
+                                 line=r[:, :2] - o * (roadmesh.PARAPET_W * 0.5), ends=list(ends), nose=False, v=None,
+                                 fid=feats[fi] if fi >= 0 else None))     # (its bridge: bridgerailings.bridge_towns)
     out[0]["deck_runs"] = runs_out
     out[0]["rs_skews"] = list(skews)       # (627: the ground roads' ends there cut along them too, roads.py)
     # the markings on the decks' faces

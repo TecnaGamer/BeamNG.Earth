@@ -195,6 +195,8 @@ class RoadWearTest(unittest.TestCase):
         self.assertFalse([c for c in roadwear.tile_chunks(rd, {}, BOX, 1, leaves=leaves) if c["m"] == "bne_spot_leaves"])
 
     def test_fall_by_season_and_hemisphere(self):
+        self.assertEqual(roadwear.wear_key({"tier": 2, "season": "10-27"}, 40.0), (2, 1.0))
+        self.assertEqual(roadwear.wear_key({"tier": 2, "season": "07-01"}, 40.0), (2, 0.0))
         self.assertEqual(roadwear.fall_of({"tier": 2, "season": "off"}, 45.0), 0.0)
         self.assertEqual(roadwear.fall_of({"tier": 2, "season": "fall"}, -30.0), 1.0)
         self.assertEqual(roadwear.fall_of(2, 45.0), 0.0)

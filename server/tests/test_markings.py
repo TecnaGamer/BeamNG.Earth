@@ -87,6 +87,31 @@ class LanePlanTest(unittest.TestCase):
         self.assertEqual(sorted(set(lk)), [("centre", -0.12), ("centre", 0.12)], "a double solid yellow line")
 
 
+class NewZealandCentreLineTest(unittest.TestCase):
+    """New Zealand's solid no-passing lines are yellow, its broken centre lines white."""
+    LINE = np.array([[0.0, 0, 0], [100.0, 0, 0]])
+
+    def centre(self, country, lanes=None, **osm):
+        sp = roads.Spec(10.0, "paved", False, "primary", False)
+        tags = dict({"lanes:forward": "1", "lanes:backward": "1"}, **osm)
+        if lanes:
+            sp = roads.Spec(14.0, "paved", False, "primary", False)._replace(lanes=lanes)
+            tags = None
+        return [(round(float(ln[0][1]), 2), lk["m"]) for lk, _w, ln in
+                roads.extras(sp, self.LINE, 175.0, left_hand=True, country=country, osm=tags) if lk.get("kind") == "centre"]
+
+    def test_colours(self):
+        for country in ("AU", "GB"):
+            self.assertEqual({m for _, m in self.centre(country, overtaking="no")}, {"line_white"}, country)
+        self.assertEqual({m for _, m in self.centre("NZ")}, {"line_white"}, "a broken centre line: white")
+        both = self.centre("NZ", overtaking="no")
+        self.assertEqual(sorted(m for _, m in both), ["line_yellow", "line_yellow"], "a double yellow line")
+        for way in ("forward", "backward"):
+            one = self.centre("NZ", **{f"overtaking:{way}": "no"})
+            self.assertEqual({m for _, m in one}, {"line_yellow", "line_white"}, way)
+        self.assertEqual({m for _, m in self.centre("NZ", lanes=4)}, {"line_yellow"}, "four lanes: nobody crosses")
+
+
 class BuswayStripeTest(unittest.TestCase):
     LINE = np.array([[0.0, 0, 0], [80.0, 0, 0]])
 

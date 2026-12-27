@@ -1101,7 +1101,7 @@ end
 
 -- Groups out of season off, in season on (SEASON); month: 1-12 (default the date's).
 function M.applySeason(month)
-  month = month or tonumber(os.date('%m'))
+  month = month or require('beamngEarth/seasonlook').date().month
   for g, months in pairs(M.SEASON) do
     local on = false
     for _, m in ipairs(months) do if m == month then on = true end end

@@ -34,6 +34,7 @@ import numpy as np
 
 import beaches
 import fast
+import leaftype
 import natural
 import dmath
 import dnp
@@ -45,7 +46,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 35          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -63,7 +64,8 @@ VERSION = 35          #(the cached cells hold their groups: 14 for the regional 
                       # 33: a bus station's drive lanes cleared at the map's width, not by which station tile this
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
-                      # _leaf_typed)
+                      # _leaf_typed; 36: NZ's mapped needle-leaved forests pines, and fewer untyped conifers in
+                      # predominantly deciduous woods)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -300,6 +302,8 @@ NZ_MIX = ((0.65, 0.12, 0.15, 0.08), (0.45, 0.35, 0.15, 0.05), (0.20, 0.60, 0.18,
           (0.05, 0.75, 0.20, 0.00))                     # the shares of NZ_TREES at each
 NZ_NORTH_SOUTH = (36.0, 45.5)
 NZ_TOWN_DECIDUOUS = (0.10, 0.35)    # built-up land's European trees, north and south
+NZ_PLANTATION_PINE = 0.9            # the share of a mapped needle-leaved forest's trees that are pines (radiata
+                                    # plantations; a polygon is drawn coarser than its stands, as _leaf_share)
 NZ_PALM_MAX_M = 300.0               # palms stand on ground under this
 
 
@@ -380,7 +384,17 @@ def _north_america(lat, lon):
 
 
 def _conifer_share(lat, lon):
-    """The regional share of conifers (a coarse climate stand-in until a species map). Beyond North America
+    """Limit generic conifers in deciduous woods year-round, before height and explicit forest tags.
+    Leave room for scattered or planted conifers (4%) and for local variation (up to 1.5 times the
+    mapped evergreen fraction). Never increase the regional estimate. Where there is no map coverage,
+    fmin takes just the regional estimate."""
+    regional_share = _regional_conifer_share(lat, lon)
+    evergreen = leaftype.evergreen_share(lat, lon)
+    return np.fmin(regional_share, np.maximum(0.04, 1.5 * evergreen))
+
+
+def _regional_conifer_share(lat, lon):
+    """The regional share of conifers before local forest cover. Beyond North America
     (2026-10-15: Douglas firs stood in Punjab's fields): few in the tropics and subtropics, the pines of the
     Mediterranean, the boreal north."""
     lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
@@ -595,7 +609,8 @@ class Vegetation:
         (the same on Linux and Windows, from run to run): the map data's identity (MapData.versions: the Overture
         release, the map source, the weekly OSM tag build the roads' lanes and widths come from, the land cover's and
         canopy's releases, the elevation, the road switches), the build switches (revisit.switches_key: every BNE_*, the
-        natural features' and the raceway digs' too), the natural features' version (natural.veg_key), the roads'
+        natural features' and the raceway digs' too), the forest type maps' digests, the natural features' version
+        (natural.veg_key), the roads'
         facts format (roads.road_specs' widths and sidewalks: the masks), and the server's settings: the measured
         widths (and their walls' version), the land cover's built-up rule, the DEM (slope rocks, cliffs, vineyard
         rows) and its provenance, the canopy's source (LidarBC's indexes). None: no key (no MapData.versions, or the
@@ -620,6 +635,7 @@ class Vegetation:
         # ("layers": the map data's own layer versions, MapData.path's roads file: not in MapData.versions; Codex
         # r384-vegkey P1)
         ident = {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
+                 "forest": leaftype.forest_id(leaftype.PATHS),
                  "natural": natural.veg_key(),
                  "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION],
                  "widths": widths,
@@ -898,6 +914,15 @@ class Vegetation:
         if _near_nz(tlat, tlon):            # (a forest's leaf type kept: its prior chose conifer or broadleaf, _leaf_typed)
             group = self._nz(group, tlat, tlon, lcls, _hash01(gx, gy, 41), _hash01(gx, gy, 42),
                              None if code is None else _leaf_typed(code))
+        if _in_box(tlat, tlon, NZ_BOX).any():
+            # New Zealand's plantations: the forests the map calls needle-leaved are pines (the "land" layer's, read
+            # here whether or not the natural-feature switches are on)
+            codes = leaf if leaf is not None else self._leaf_raster(
+                x, y, own_land if own_land is not None else self._land((mapcells.ZOOM, x, y)), chm, h.shape)
+            if codes is not None:
+                pine = is_tree & _in_box(tlat, tlon, NZ_BOX) & ((codes[jj, ii] & 3) == natural.LEAF_NEEDLE) \
+                    & (_hash01(gx, gy, 43) < NZ_PLANTATION_PINE)
+                group = np.where(pine, G_NZ_PINE, group).astype(np.uint8)
         kind = np.where(is_tree, KIND_TREE, KIND_BUSH).astype(np.uint8)
         jitter = chm.dx * 0.5
         tlon2, tlat2 = _to4326(mx[ii] + (u3 - 0.5) * jitter, my[jj] + (u4 - 0.5) * jitter)
