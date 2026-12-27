@@ -35,11 +35,12 @@ captures were not made alike.
 To look at another world:
 
 - `--setting NAME=VALUE` changes a setting by its name in `settings.lua`. `quality=low` (or `medium`, `high`, `ultra`,
-  `extreme`) sets that preset's knobs. A setting that only the game reads is refused: it would change nothing here.
+  `extreme`) sets that preset's knobs. A setting that only the game reads, or whose own switch is off, is refused: it
+  would change nothing here.
 - `--revamped-roads` turns the Revamped roads switch on.
 - `--quick` makes a smaller world (8 km of far field) that settles sooner. `--small` also sets the
-  server's Max RAM to 4 GB, as for a small machine: fewer workers, smaller caches and coarser far tiles. It can pass
-  that for a moment. Compare it only with another `--small`.
+  server's Max RAM to 4 GB, as for a small machine: fewer workers, smaller caches and coarser far tiles (where the server
+  takes less by itself, under about 13 GB of RAM, that stays). It can pass that for a moment. Compare it only with another `--small`.
 - `--steady` is for captures of different days. The season, snow and wet roads go by the date and the live weather, so a
   fixed season alone does not hold them still: it sets `seasonDate=10-15` and turns `expWinter` (with the leaf cycle,
   local snow and local road state) and `expWetRoads` off. The map release can still change: to hold it too, give both

@@ -188,7 +188,7 @@ def parser():
     p.add_argument("--setting", action="append", default=[], metavar="NAME=VALUE",
                    help="one of the mod's settings, by its name in settings.lua (repeatable; the others: a new player's)")
     p.add_argument("--revamped-roads", action="store_true", help="the Revamped roads switch on (--setting expRoadRevamp=true)")
-    p.add_argument("--small", action="store_true", help="--quick, with the server's Max RAM at 4 GB as for a small machine "
+    p.add_argument("--small", action="store_true", help="--quick, with the server's Max RAM at 4 GB at most, as for a small machine "
                    "(fewer workers, smaller caches, coarser far tiles)")
     p.add_argument("--steady", action="store_true", help="nothing that goes by the day or the weather (season of 15 October, "
                    "no winter, no wet roads): for captures of different days that are to be compared")

@@ -37,7 +37,9 @@ QUICK_VIEW_KM = 8       # --quick: the far field's radius
 # --steady: nothing that goes by the day or the weather (expWinter's off takes the leaf cycle, the local snow and the
 # local road state with it: experimental.py FEATURES)
 STEADY = {"seasonDate": "10-15", "expWinter": False, "expWetRoads": False}
-SMALL_RAM_GB = "4"      # --small: the Max RAM setting (budget.py: fewer workers, smaller caches, a coarser far field)
+SMALL_RAM_GB = "4"      # --small: the Max RAM setting at most (budget.py: fewer workers, smaller caches, a coarser far field)
+SERVER_READS = {"teleportPriority"}     # settings the server reads from the file that RESTART_KEYS leaves out (cpupin.player_settings)
+SECRET = r"KEY|TOKEN|SECRET|(?<!UNDER)PASS(?!AGE)|AUTH|CRED|COOKIE|PROXY|(?:^|[_-])PAT(?:$|[_-])"       # in a name: its value is not kept
 OWN_OPTIONS = ("--cache-dir", "--user-dir", "--port")   # earthd options --extra may not give (argparse takes a prefix too)
 # follow.lua's numbers for a block of 2048 m and up, and for a smaller one: the block centres' grid, how far from the
 # centre the next block is asked for and shown, how far it may be from the car, the look-ahead (s, and m at least)
@@ -130,7 +132,9 @@ class Settings:
         seen = _Seen(self.values)
         self._messages(seen)
         seen["viewDistanceKm"]          # (read in the fixed mode only)
-        self.read = read | seen.names | {"rebaseDistance"}
+        self.read = read | seen.names | {"rebaseDistance"} | SERVER_READS
+        m = re.search(r"^M\.NEEDS\s*=\s*\{([^}]*)\}", text, re.M)
+        needs = dict(re.findall(r"(\w+)\s*=\s*'(\w+)'", m.group(1))) if m else {}
         self.given, self.saved, given = {}, {}, dict(given or {})
         if "quality" in given:
             self.given["quality"] = q = given.pop("quality")
@@ -143,6 +147,14 @@ class Settings:
         for k, v in given.items():
             v = self._valid(k, v)
             self.values[k] = self.given[k] = self.saved[k] = v
+        if "viewDistanceKm" in given and self.values["viewDistanceMode"] != "fixed":    # (read in the fixed mode only)
+            if "viewDistanceMode" in given:
+                raise SystemExit("--setting viewDistanceKm: it does nothing while viewDistanceMode is horizon")
+            print("--setting viewDistanceKm: viewDistanceMode set to fixed, or it would do nothing", file=sys.stderr)
+            self.values["viewDistanceMode"] = self.given["viewDistanceMode"] = self.saved["viewDistanceMode"] = "fixed"
+        for k, need in needs.items():
+            if self.given.get(k) is True and self.values.get(need) is False:
+                raise SystemExit(f"--setting {k}: it does nothing while {need} is off")
 
     @staticmethod
     def _value(server_dir, s):
@@ -225,9 +237,36 @@ def server_env(server_dir, user, env, options=()):
     return out, ids, release, why
 
 
+def _secret(name, value=""):
+    """May the value of what is called `name` be a secret: by its name, or a login in an address (user:password@)?"""
+    return bool(re.search(SECRET, name, re.I) or re.search(r"://[^/\s@]+@", str(value)))
+
+
 def without_secrets(env):
     """env with only the name of a variable that may hold a secret."""
-    return {k: "(set)" if re.search(r"KEY|TOKEN|SECRET|PASS", k, re.I) else v for k, v in env.items()}
+    return {k: "(set)" if _secret(k, v) else v for k, v in env.items()}
+
+
+def options_without_secrets(options):
+    """The same for a command line's options: --name=value, --name value."""
+    out, name = [], ""
+    for t in options:
+        opt, sep, v = t.partition("=")
+        if t.startswith("--"):
+            name = "" if sep else t
+            out.append(f"{opt}=(set)" if sep and _secret(opt, v) else t)
+        else:
+            out.append("(set)" if _secret(name, t) else t)
+            name = ""
+    return out
+
+
+def known(meta):
+    """meta.json as it is shown: an older capture may have kept a secret that is masked now."""
+    for k, mask in (("env", without_secrets), ("switches", without_secrets), ("extra", options_without_secrets)):
+        if meta.get(k):
+            meta[k] = mask(meta[k])
+    return meta
 
 
 def switches_of(env):
@@ -674,11 +713,20 @@ class Player:
         return False
 
 
+def small_ram():
+    """--small's Max RAM setting: SMALL_RAM_GB, or None where the server's own choice for this machine is lower."""
+    import budget
+    auto = budget.limit_mb(setting=0)
+    return SMALL_RAM_GB if not auto or auto > float(SMALL_RAM_GB) * 1024 else None
+
+
 def chosen(a):
-    """{setting: value} of the command line: --quick, --revamped-roads, then --setting."""
+    """{setting: value} of the command line: --quick, --small, --steady, --revamped-roads, then --setting."""
     out = {"viewDistanceMode": "fixed", "viewDistanceKm": QUICK_VIEW_KM} if a.quick or a.small else {}
-    if a.small:
-        out["maxRamGb"] = SMALL_RAM_GB
+    if a.small and small_ram():
+        out["maxRamGb"] = small_ram()
+    elif a.small:
+        print(f"--small: Max RAM left at auto, which is under {SMALL_RAM_GB} GB on this machine", file=sys.stderr)
     if a.steady:
         out.update(STEADY)
     if a.revamped_roads:
@@ -688,6 +736,8 @@ def chosen(a):
         if not sep:
             raise SystemExit(f"--setting: NAME=VALUE, not {kv!r}")
         out[k] = v
+    if out.get("viewDistanceMode") == "horizon" and not any(kv.startswith("viewDistanceKm=") for kv in a.setting):
+        out.pop("viewDistanceKm", None)         # (--quick's, and the horizon asked for all the same)
     return out
 
 
@@ -713,7 +763,7 @@ def capture(a):
     try:
         settings.write(user)
         env, ids, release, why = server_env(a.server_dir, user, env, ["--cache-dir", a.cache]
-                                            + (["--offline"] if a.offline else []))
+                                            + (["--offline"] if a.offline else []) + a.extra)
     except BaseException:
         shutil.rmtree(user, ignore_errors=True)
         raise
@@ -721,7 +771,7 @@ def capture(a):
             "graphics": {k: v for k, v in settings.after_hello()[-1].items() if k != "type"}, "experimental": ids,
             "switches": switches_of(env), "map_release": release, "map_release_why": why,
             "env": without_secrets(given), "rebuild": a.rebuild,
-            "extra": a.extra, "drive": {"heading": a.heading, "speed": a.speed, "seconds": a.drive_s},
+            "extra": options_without_secrets(a.extra), "drive": {"heading": a.heading, "speed": a.speed, "seconds": a.drive_s},
             "server": git_state(a.server_dir), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "cpus": os.cpu_count(), "offline": a.offline, "settled": False}
     write_meta(a.out, meta)
