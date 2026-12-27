@@ -20,6 +20,10 @@ import pagesdata  # noqa: E402
 LAT, LON = 50.9, 9.1
 BUILT = "2026-12-01"
 MANIFEST = ('{"built": "%s"}' % BUILT).encode()     # (a revision's manifest on the site: its build)
+# Every country switched to the new shards: what these tests are about. Today's countries (rev 1): TodaysFoldersTest
+# and test_lod2roofs_today.py.
+NEW = tuple(c._replace(rev=lr.BUILD_REV) for c in lr.SOURCES)
+TODAY = lr.SOURCES
 
 
 def shard(rows, ridge=True):
@@ -61,6 +65,11 @@ class Fetcher:
         return [u for u in self.urls if u.endswith(".npz")]
 
 
+def kept_at(d, ns, built, x, y):
+    """Where cache d keeps a revision's shard: the build's folder in the namespace's."""
+    return os.path.join(d, "pagesdata", *ns.split("/"), built.replace("-", "_"), f"{x}_{y}.npz")
+
+
 def ring(cx, cy, r=6.0):
     return np.array([cx - r, cx + r, cx + r, cx - r]), np.array([cy - r, cy - r, cy + r, cy + r])
 
@@ -68,6 +77,9 @@ def ring(cx, cy, r=6.0):
 class Base(unittest.TestCase):
     def setUp(self):
         pagesdata.session_reset()           # (each test a server run of its own: the manifests decided again)
+        p = mock.patch.object(lr, "SOURCES", NEW)
+        p.start()
+        self.addCleanup(p.stop)
 
     def records(self, rows):
         frame = geodesy.EnuFrame(LAT, LON)
@@ -253,9 +265,8 @@ class ShardTest(Base):
             f = Fetcher(error=netfetch.NotFound("none"))
             frame = geodesy.EnuFrame(LAT, LON)
             self.assertIsNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
-            kept = [os.path.join(dp, n) for dp, _, ns in os.walk(d) for n in ns if n.endswith(lr.MISS_SUFFIX)]
-            self.assertTrue(kept)
-            self.assertFalse([n for _, _, ns in os.walk(d) for n in ns if n.endswith(".npz")])
+            kept = [os.path.join(dp, n) for dp, _, ns in os.walk(d) for n in ns if n.endswith(".npz")]
+            self.assertTrue(kept and all(os.path.getsize(p) == 0 for p in kept))
             asked = len(f.urls)
             lr.Source(d, f).tile(frame, -200, -200, 200, 200)
             self.assertEqual(len(f.urls), asked, "a fresh miss on disk: not asked again")
@@ -322,14 +333,13 @@ class RevisionTest(Base):
             self.assertEqual((at["roof_shape"], at["roof_ridge"]), ("gabled", 0.0))
             ns = lr.namespace(lr.SOURCES[0])
             self.assertIn(f"{lr.railtags.PAGES}/{ns}/{x}/{y}.npz", f.urls)
-            self.assertTrue(os.path.getsize(os.path.join(d, "pagesdata", *ns.split("/"), f"{x}_{y}.npz")) > 0)
+            self.assertTrue(os.path.getsize(kept_at(d, ns, BUILT, x, y)) > 0)
             with open(old, "rb") as fh:
                 self.assertEqual(lr.decode(fh.read()), {})              # (left as it was, never read)
 
     def test_a_revision_2_shard_of_a_country_at_revision_3_is_not_read(self):
-        """Germany's and Vienna's shards with the "mixed" / "other" roofs read from their faces are revision 3 (PR
-        #1578); a warm cache's revision 2 shard of PR #1577's classification is left as it was."""
-        self.assertEqual({c.key: c.rev for c in lr.SOURCES}, {"de": 3, "ch": 2, "ee": 2, "wien": 3})
+        """The shards with the "mixed" / "other" roofs read from their faces are revision 3 (PR #1578); a local
+        revision 2 shard of PR #1577's classification is left as it was."""
         with tempfile.TemporaryDirectory() as d:
             x, y = lr.tile_of(LAT, LON)
             old = os.path.join(d, "pagesdata", "lod2", "r2", f"{x}_{y}.npz")
@@ -355,9 +365,8 @@ class RevisionTest(Base):
         self.assertEqual(got.split(","), [f"{c.folder}/r{c.rev}@none" for c in lr.SOURCES])
         self.assertEqual(lr.identity(SimpleNamespace(lod2_roofs=None)), "off")
         self.assertEqual(lr.identity(SimpleNamespace(lod2_roofs=lr.Source(None, None, local="d"))),
-                         "local:" + ",".join(f"{c.folder}/r{c.rev}" for c in lr.SOURCES))
+                         "local:" + ",".join(c.folder for c in lr.SOURCES))      # (no revision's folder in it)
         bumped = tuple(c._replace(rev=c.rev + 1) if c.key == "de" else c for c in lr.SOURCES)
-        from unittest import mock
         with mock.patch.object(lr, "SOURCES", bumped):
             self.assertNotEqual(lr.identity(md), got)
 
@@ -430,7 +439,7 @@ class RevisionTest(Base):
             self.assertIsNone(src.tile(frame, -200, -200, 200, 200))
             self.assertEqual(f.shards(), [])
             self.assertFalse([n for _, _, names in os.walk(d) for n in names
-                              if n.endswith((".npz", lr.MISS_SUFFIX))])
+                              if n.endswith(".npz")])
             pagesdata.session_reset()           # (the next run, after the publication)
             f.manifest = MANIFEST
             src = lr.Source(d, f)
@@ -448,9 +457,7 @@ class RevisionTest(Base):
         with tempfile.TemporaryDirectory() as d:
             f = Fetcher(error=netfetch.NotFound("none"))
             self.assertIsNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
-            miss = os.path.join(d, "pagesdata", *lr.namespace(lr.SOURCES[0]).split("/"), f"{x}_{y}{lr.MISS_SUFFIX}")
-            with open(miss, encoding="utf-8") as fh:
-                self.assertEqual(fh.read(), BUILT)
+            self.assertEqual(os.path.getsize(kept_at(d, lr.namespace(lr.SOURCES[0]), BUILT, x, y)), 0)
             asked = len(f.shards())
             pagesdata.session_reset()
             self.assertIsNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
@@ -462,6 +469,7 @@ class RevisionTest(Base):
                 with open(pin, "w", encoding="utf-8") as fh:
                     fh.write('{"built": "2026-12-08"}')
             f.error, f.body = None, shard([(LAT, LON, 3100, 9.0, 3.0, 0)])
+            f.manifest = b'{"built": "2026-12-08"}'
             self.assertIsNotNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
             self.assertGreater(len(f.shards()), asked, "another build: asked again")
 
@@ -506,23 +514,144 @@ if __name__ == "__main__":
 
 class CreditTest(unittest.TestCase):
     def test_credited_only_with_a_shard_on_disk(self):
-        import tempfile, credits
-        d = tempfile.mkdtemp()
-        self.addCleanup(__import__("shutil").rmtree, d, True)
+        """Both of today's folder and of a revision's builds (each kept in a folder of its own)."""
+        import credits
         lat, lon = 52.52, 13.405                    # (Berlin)
-        self.assertFalse(lr.credited_near(d, lat, lon, 500.0))
         x, y = lr.tile_of(lat, lon)
-        os.makedirs(os.path.join(d, "pagesdata", "lod2", f"r{lr.SOURCES[0].rev}"))
-        path = os.path.join(d, "pagesdata", "lod2", f"r{lr.SOURCES[0].rev}", f"{x}_{y}.npz")
-        open(path, "wb").close()                    # (a 404 kept as an empty file: no records, no credit)
-        self.assertFalse(lr.credited_near(d, lat, lon, 500.0))
-        with open(path, "wb") as fh:
-            fh.write(b"x")
-        self.assertTrue(lr.credited_near(d, lat, lon, 500.0))
-        self.assertFalse(lr.credited_near(d, 48.85, 2.35, 500.0))     # (Paris: outside Germany)
-        self.assertEqual(lr.credited_near(d, lat, lon, 500.0), {"roof:lod2-de"})
+        for sources, where in ((TODAY, ("lod2",)), (NEW, ("lod2", "r3", "2026_12_01"))):
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(lr, "SOURCES", sources):
+                self.assertFalse(lr.credited_near(d, lat, lon, 500.0))
+                path = os.path.join(d, "pagesdata", *where, f"{x}_{y}.npz")
+                os.makedirs(os.path.dirname(path))
+                open(path, "wb").close()            # (a 404 kept as an empty file: no records, no credit)
+                self.assertFalse(lr.credited_near(d, lat, lon, 500.0))
+                with open(path, "wb") as fh:
+                    fh.write(b"x")
+                self.assertTrue(lr.credited_near(d, lat, lon, 500.0))
+                self.assertFalse(lr.credited_near(d, 48.85, 2.35, 500.0))     # (Paris: outside Germany)
+                self.assertEqual(lr.credited_near(d, lat, lon, 500.0), {"roof:lod2-de"})
         self.assertIn("GeoBasis-DE", credits.full_label("roof:lod2-de"))
         self.assertIn("roof:lod2-de", credits.ORDER)
+
+
+class TodaysFoldersTest(unittest.TestCase):
+    """Countries whose new shards are not published stay on the folders they have, under keys of their own."""
+
+    def setUp(self):
+        pagesdata.session_reset()
+
+    def one_new(self, key="de"):
+        p = mock.patch.object(lr, "SOURCES", tuple(c._replace(rev=lr.BUILD_REV) if c.key == key else c for c in TODAY))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_no_country_is_switched_yet(self):
+        """The new shards are not published: a country's rev is raised only after they are (lod2roofs.SOURCES)."""
+        self.assertEqual({c.key: c.rev for c in lr.SOURCES}, {"de": 1, "ch": 1, "ee": 1, "wien": 1})
+
+    def test_only_a_switched_country_names_a_build(self):
+        from types import SimpleNamespace
+        md = SimpleNamespace(lod2_roofs=lr.Source(None, Fetcher()))
+        self.assertEqual(lr.identity(md), "lod2,lod2-ch,lod2-ee,lod2-wien")
+        self.assertEqual(md.lod2_roofs.fetcher.urls, [])                    # (no manifest asked for the key)
+        self.one_new()
+        self.assertEqual(lr.identity(md), f"lod2/r3@{BUILT},lod2-ch,lod2-ee,lod2-wien")
+        v = {"lod2": lr.identity(md)}
+        box = (0.0, 0.0, 256.0, 256.0)
+        self.assertEqual(lr.tile_versions(v, geodesy.EnuFrame(47.56, 7.59), box)["lod2"], f"lod2/r3@{BUILT},lod2-ch")
+        self.assertEqual(lr.tile_versions(v, geodesy.EnuFrame(59.43, 24.75), box)["lod2"], "lod2-ee")
+
+    def test_a_switched_country_beside_one_that_is_not(self):
+        """Basel: Germany's new shard (with a ridge) and Switzerland's present one (without) in one tile."""
+        self.one_new()
+        lat, lon = 47.561, 7.592
+        old = shard([(lat, lon, 3300, 14.0, 5.0)], ridge=False)
+        new = shard([(lat, lon + 0.002, 3100, 9.0, 3.0, 40)])
+
+        class Site(Fetcher):
+            def get(self, url, kind="demand", **_):
+                self.body = new if "/r3/" in url else old
+                return super().get(url, kind)
+        f = Site()
+        frame = geodesy.EnuFrame(lat, lon)
+        with tempfile.TemporaryDirectory() as d:
+            rec = lr.Source(d, f).tile(frame, -400, -400, 400, 400)
+            x, y = lr.tile_of(lat, lon)
+            self.assertTrue(os.path.exists(os.path.join(d, "pagesdata", "lod2-ch", f"{x}_{y}.npz")))
+            self.assertTrue(os.path.exists(kept_at(d, "lod2/r3", BUILT, x, y)))
+        at = rec.fill({"roof_shape": None, "height": None}, *ring(0, 0))
+        self.assertEqual((at["roof_shape"], at.get("roof_ridge")), ("half-hipped", None))
+        e, _, _ = frame.geodetic_to_enu(np.array([lat]), np.array([lon + 0.002]), 0.0)
+        at = rec.fill({"roof_shape": None, "height": None}, *ring(float(e[0]), 0))
+        self.assertEqual((at["roof_shape"], at["roof_ridge"]), ("gabled", 40.0))
+
+    def test_todays_manifests_are_not_frozen(self):
+        """The start waits for no manifest it did not wait for before."""
+        from types import SimpleNamespace
+        import mapdata
+        f = Fetcher()
+        md = SimpleNamespace(lod2_roofs=lr.Source(None, f), cache_dir=None, fetcher=None)
+        for k in ("rail_tags", "lane_tags", "station_tags", "drive_tags", "highway_signs"):
+            setattr(md, k, None)
+        md._osm_shards = lambda: None
+        md.weekly_builds = lambda: {}
+        mapdata.MapData.freeze_manifests(md, wait_s=10.0)()
+        self.assertEqual([u for u in f.urls if "lod2" in u], [])
+
+    def test_a_local_folder_with_the_new_shards_is_read_as_such(self):
+        """BNE_LOD2_DIR: a build tried in the game before a country is switched to it."""
+        x, y = lr.tile_of(LAT, LON)
+        with tempfile.TemporaryDirectory() as d:
+            for ns, body in (("lod2", shard([(LAT, LON, 1000, 5.0, 0.0)], ridge=False)),
+                             ("lod2/r3", shard([(LAT, LON, 3100, 9.0, 3.0, 10)]))):
+                p = os.path.join(d, *ns.split("/"), str(x), f"{y}.npz")
+                os.makedirs(os.path.dirname(p))
+                with open(p, "wb") as fh:
+                    fh.write(body)
+                rec = lr.Source(None, None, local=d).tile(geodesy.EnuFrame(LAT, LON), -200, -200, 200, 200)
+                at = rec.fill({"roof_shape": None, "height": None}, *ring(0, 0))
+                self.assertEqual((at["roof_shape"], at.get("roof_ridge")),
+                                 ("flat", None) if ns == "lod2" else ("gabled", 10.0))
+
+
+class BuildTest(Base):
+    """A run reads one build of a revision, the one its tiles' key names (our review of PRs #1577 / #1578, 2026-12-13)."""
+
+    def pin(self, d, built):
+        for c in lr.SOURCES:
+            p = os.path.join(d, "pagesdata", *lr.namespace(c).split("/"), "manifest.json")
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write('{"built": "%s"}' % built)
+
+    def test_a_pinned_build_refuses_a_later_builds_shard(self):
+        """The pin on disk names one build while Pages already serves the next (a state added, the shards along its
+        borders changed): its shard is not read under the pinned build's key, not kept, and the tile is faulted."""
+        import revisit
+        with tempfile.TemporaryDirectory() as d:
+            self.pin(d, "2026-11-20")
+            f = Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 0)]))         # (its manifest says BUILT)
+            src = lr.Source(d, f)
+            before = revisit.faults()
+            self.assertIsNone(src.tile(geodesy.EnuFrame(LAT, LON), -200, -200, 200, 200))
+            self.assertGreater(revisit.faults(), before)
+            self.assertFalse([n for _, _, ns in os.walk(d) for n in ns if n.endswith(".npz")])
+            self.assertEqual(src.down_at, 0.0)                          # (the site is up: other countries still asked)
+
+    def test_a_later_build_does_not_read_the_earlier_ones_shards(self):
+        """The shards on disk are of the build that was in use: another build's run fetches its own."""
+        frame = geodesy.EnuFrame(LAT, LON)
+        x, y = lr.tile_of(LAT, LON)
+        with tempfile.TemporaryDirectory() as d:
+            f = Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 0)]))
+            self.assertIsNotNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
+            pagesdata.session_reset()
+            self.pin(d, "2026-12-08")
+            f = Fetcher(shard([(LAT, LON, 3200, 9.0, 3.0, 0)]), manifest=b'{"built": "2026-12-08"}')
+            rec = lr.Source(d, f).tile(frame, -200, -200, 200, 200)
+            self.assertEqual(rec.fill({"roof_shape": None, "height": None}, *ring(0, 0))["roof_shape"], "hipped")
+            self.assertTrue(os.path.exists(kept_at(d, "lod2/r3", BUILT, x, y)))
+            self.assertTrue(os.path.exists(kept_at(d, "lod2/r3", "2026-12-08", x, y)))
 
 
 class CountriesTest(unittest.TestCase):
@@ -544,7 +673,7 @@ class CountriesTest(unittest.TestCase):
 
     def local(self, d, folder, lat, lon, rows):
         x, y = lr.tile_of(lat, lon)
-        rev = f"r{next(c.rev for c in lr.SOURCES if c.folder == folder)}"
+        rev = f"r{lr.BUILD_REV}"
         os.makedirs(os.path.join(d, folder, rev, str(x)), exist_ok=True)
         with open(os.path.join(d, folder, rev, str(x), f"{y}.npz"), "wb") as fh:
             fh.write(shard(rows))

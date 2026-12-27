@@ -1218,10 +1218,9 @@ class MapData:
                 out.append(types.SimpleNamespace(name="dedecks", frozen=lambda: dedom.manifest().current()))
             roofs = getattr(self, "lod2_roofs", None)
             if roofs is not None and not roofs.local:   # (the measured roofs' revisions: their builds are in the
-                import lod2roofs                        # building tiles' key, lod2roofs.identity)
-                import types
-                for c in lod2roofs.SOURCES:
-                    ns = lod2roofs.namespace(c)
+                import lod2roofs                        # building tiles' key, lod2roofs.identity; a country still on
+                import types                            # its rev 1 folder has none there and is not asked)
+                for ns in filter(lod2roofs.revised, map(lod2roofs.namespace, lod2roofs.SOURCES)):
                     out.append(types.SimpleNamespace(name=ns, frozen=lambda ns=ns: roofs.build(ns)))
             try:
                 import bldhz            # (the horizon ring's tall buildings, the same way)
