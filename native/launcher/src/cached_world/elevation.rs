@@ -156,11 +156,16 @@ use web::connect;
 #[cfg(feature = "elevation-http")]
 mod web {
     use super::{invalid, io, Arc, Transport};
-    use earth_world_host::elevation::fetch::{Answer, Lost};
-    use std::time::Duration;
-    use ureq::{http::Uri, Agent, Error};
+    use earth_world_host::elevation::fetch::{Answer, Lost, Part};
+    use std::{ops::Range, time::Duration};
+    use ureq::{
+        http::{Response, Uri},
+        Agent, Body, Error,
+    };
 
-    /// The time to connect and for each read, as in the Python server.
+    /// The time to connect and for each read. As in the Python server for the
+    /// tile host. It gives the hosts of the regional archives 30 s: here a host
+    /// that hangs is given up earlier.
     const PATIENCE: Option<Duration> = Some(Duration::from_secs(20));
 
     struct Web(Agent);
@@ -206,25 +211,143 @@ mod web {
         })
     }
 
+    /// Without a limit the body stays unread, and the connection ends.
+    fn read(mut response: Response<Body>, limit: Option<u64>) -> Result<Part, Lost> {
+        let header = |name| {
+            let value = response.headers().get(name)?;
+            Some(String::from_utf8_lossy(value.as_bytes()).into_owned())
+        };
+        // ureq has unpacked gzip already. We asked for none at all.
+        let plain = |coding: String| coding.eq_ignore_ascii_case("identity");
+        let packed = !header("content-encoding").is_none_or(plain);
+        let (retry_after, content_type) = (header("retry-after"), header("content-type"));
+        let (etag, content_range) = (header("etag"), header("content-range"));
+        let body = match limit {
+            Some(_) if packed => return Err(Lost::Io("unknown compression".into())),
+            Some(limit) => {
+                let body = response.body_mut().with_config().limit(limit);
+                body.read_to_vec().map_err(cause)?
+            }
+            None => Vec::new(),
+        };
+        let answer = Answer {
+            retry_after,
+            content_type: content_type.unwrap_or_default(),
+            body,
+            status: response.status().as_u16(),
+        };
+        Ok(Part {
+            answer,
+            etag,
+            content_range,
+        })
+    }
+
     impl Transport for Web {
         fn get(&self, url: &str, limit: usize) -> Result<Answer, Lost> {
-            let mut response = self.0.get(url).call().map_err(cause)?;
-            let header = |name| {
-                let value = response.headers().get(name)?;
-                Some(String::from_utf8_lossy(value.as_bytes()).into_owned())
+            let response = self.0.get(url).call().map_err(cause)?;
+            Ok(read(response, Some(limit as u64))?.answer)
+        }
+
+        fn range(&self, url: &str, bytes: Range<u64>, if_match: &str) -> Result<Part, Lost> {
+            let last = bytes.end.saturating_sub(1);
+            let request = self.0.get(url).header("If-Match", if_match);
+            let request = request.header("Range", format!("bytes={}-{last}", bytes.start));
+            let response = request.call().map_err(cause)?;
+            // Any other answer can bring the whole file.
+            let part = response.status().as_u16() == 206;
+            read(
+                response,
+                part.then(|| bytes.end.saturating_sub(bytes.start)),
+            )
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            thread,
+            time::Instant,
+        };
+
+        /// Asks for bytes 5 to 8 of a file. The host sends `head`, then `body` once
+        /// or until the client leaves. The answer and the lines of the request.
+        fn ask(
+            head: &'static str,
+            body: &'static [u8],
+            endless: bool,
+        ) -> (Result<Part, Lost>, Vec<String>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let host = thread::spawn(move || {
+                let mut stream = listener.accept().unwrap().0;
+                let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let lines = lines.map_while(Result::ok).take_while(|l| !l.is_empty());
+                let lines = lines.collect();
+                let _ = write!(stream, "HTTP/1.1 {head}\r\n\r\n");
+                let mut sent = stream.write_all(body);
+                while endless && sent.is_ok() {
+                    sent = stream.write_all(body);
+                }
+                lines
+            });
+            let web = connect(&base).unwrap().1;
+            let part = web.range(&format!("{base}/a/6-1-1.pmtiles"), 5..9, "\"x-1\"");
+            drop(web);
+            (part, host.join().unwrap())
+        }
+
+        const GOOD: &str = "206 Partial Content\r\nContent-Length: 4\r\nETag: \"x-1\"\r\n\
+            Content-Range: bytes 5-8/299";
+
+        #[test]
+        fn a_range_names_its_bytes_and_its_file() {
+            let (part, lines) = ask(GOOD, b"abcd", false);
+            let part = part.ok().unwrap();
+            assert_eq!(
+                (part.answer.status, &part.answer.body[..]),
+                (206, &b"abcd"[..])
+            );
+            assert_eq!(part.etag.as_deref(), Some("\"x-1\""));
+            assert_eq!(part.content_range.as_deref(), Some("bytes 5-8/299"));
+            assert_eq!(lines[0], "GET /a/6-1-1.pmtiles HTTP/1.1");
+            let named = |name: &str| -> Vec<&str> {
+                let lines = lines.iter().filter_map(|line| line.split_once(": "));
+                let own = lines.filter(|line| line.0.eq_ignore_ascii_case(name));
+                own.map(|line| line.1).collect()
             };
-            // ureq has unpacked gzip already. We asked for none at all.
-            if header("content-encoding").is_some_and(|v| !v.eq_ignore_ascii_case("identity")) {
-                return Err(Lost::Io("unknown compression".into()));
+            assert_eq!(named("range"), ["bytes=5-8"]);
+            assert_eq!(named("if-match"), ["\"x-1\""]);
+            assert_eq!(named("accept-encoding"), ["identity"]);
+        }
+
+        #[test]
+        fn a_whole_file_is_not_read_instead_of_a_range() {
+            const MANY: &[u8] = &[7; 1 << 16];
+            let start = Instant::now();
+            for head in [
+                "200 OK\r\nETag: \"x-1\"",
+                "200 OK\r\nContent-Length: 615000000000",
+                "412 Precondition Failed\r\nContent-Length: 615000000000",
+                // Nobody unpacks what is not read.
+                "412 Precondition Failed\r\nContent-Encoding: br",
+            ] {
+                let answer = ask(head, MANY, true).0.ok().unwrap().answer;
+                assert_eq!(answer.status.to_string(), head[..3]);
+                assert!(answer.body.is_empty());
             }
-            let (retry_after, content_type) = (header("retry-after"), header("content-type"));
-            let body = response.body_mut().with_config().limit(limit as u64);
-            Ok(Answer {
-                retry_after,
-                content_type: content_type.unwrap_or_default(),
-                body: body.read_to_vec().map_err(cause)?,
-                status: response.status().as_u16(),
-            })
+            // Four bytes were asked for.
+            for head in ["206 OK", "206 OK\r\nContent-Length: 5"] {
+                assert!(matches!(ask(head, MANY, true).0, Err(Lost::TooLarge)));
+            }
+            let packed = "206 OK\r\nContent-Encoding: br\r\nContent-Length: 4";
+            for (head, body) in [(GOOD, &b"abc"[..]), (packed, b"abcd")] {
+                assert!(matches!(ask(head, body, false).0, Err(Lost::Io(_))));
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
         }
     }
 }
