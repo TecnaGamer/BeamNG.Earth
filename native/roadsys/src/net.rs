@@ -161,6 +161,7 @@ pub struct Stroke {
     pub cut1: f64,
     pub absorbed: bool,
     pub lane_scale: Vec<(f64, f64)>,   // (station, factor): lane widths from the measured gap to a parallel carriageway
+    pub hang: Prog,                    // the edge squeezed lanes keep (one-way): 0 the left anchor, 1 the right one (hang_prog)
     pub cap_nbrs: Vec<usize>,          // the parallel carriageways whose gap capped it (part.rs caps): its read list
     pub reach: f64,                    // m round it its lane program reads (the lane graph's walks; product.rs halos)
     pub over: Vec<(usize, f64, f64, u8)>, // (BNE_ROADSYS_XSEC) (slot, s0, s1, what): a bus lane / unpaved shoulder face kind
@@ -259,6 +260,7 @@ impl Stroke {
     fn offsets_ws(&self, s: f64, ws0: &[f64], mut lane_f: f64, out: &mut Vec<f64>) {
         let n = self.slots.len();
         let mut ws: Vec<f64> = ws0.to_vec();
+        let mut squeeze = 1.0;
         if !self.lane_scale.is_empty() {
             let c = &self.lane_scale;
             let k = c.partition_point(|x| x.0 <= s);
@@ -269,6 +271,7 @@ impl Stroke {
             };
             for k in 0..n { if self.slots[k].kind == K_LANE { ws[k] *= f; } }
             lane_f *= f;
+            squeeze = f;
         }
         if !self.oneway {
             // centred on the mapped line: the lanes (both directions) about it, shoulders outside
@@ -281,17 +284,24 @@ impl Stroke {
             for k in 0..n { let v = out[k] - ws[k]; out.push(v); }
             return;
         }
+        // (squeezed lanes are narrower than the anchors stand apart: the row hangs on the left one outside the right
+        // windows and on the right one inside, and jumped by what the squeeze frees at a window's edge, 1.8 m on two
+        // lanes at 0.75 (Fort Pitt outbound: a wall across the lane). The free width goes from one side to the other
+        // over SHIFT_M there)
+        let (freed, hang) = if squeeze < 1.0 { ((1.0 - squeeze) * (self.anchor_l.at(s) - self.anchor_r.at(s)), self.hang.at(s)) } else { (0.0, 0.0) };
         let right = self.right_windows.iter().any(|&(a, b)| s >= a && s <= b);
         if !right {
             // (the first lane there is at s: past an exit on the left its lanes are gone and the new shoulder comes after
             // them; anchored on them, the whole carriageway jumped that shoulder's width to the right)
             let first_lane = (0..n).find(|&k| self.slots[k].kind == K_LANE && ws[k] > 0.0).or_else(|| (0..n).find(|&k| self.slots[k].kind == K_LANE)).unwrap_or(0);
             let mut t0 = self.anchor_l.at(s);
+            if freed > 0.0 && hang > 0.0 { t0 -= freed * hang; }
             for k in 0..first_lane { t0 += ws[k]; }
             out.push(t0);
             for k in 0..n { let v = out[k] - ws[k]; out.push(v); }
         } else {
             let mut tr = self.anchor_r.at(s);
+            if freed > 0.0 && hang < 1.0 { tr += freed * (1.0 - hang); }
             // (with lanes outside its own on the right, the row hangs on the through road's last lane: its right edge is
             // the anchor and what the anchor counts of the lanes beyond it. Hung on an exit's lane still beside the road,
             // while a lane went on the left, the road stood that lane and the gore too far left up to the exit's nose)
@@ -312,6 +322,30 @@ impl Stroke {
             for k in (0..n).rev() { out[k] = out[k + 1] + ws[k]; }
         }
     }
+}
+
+/// Stroke.hang of a squeezed one-way stroke of length len: 1 in its right windows, 0 between them, over SHIFT_M at each
+/// edge. free: (station, what the left and the right neighbour squeeze it by there). The lanes go over outside the window,
+/// where they come nearer to a neighbour on the right (a stroke that ends sooner ends on the way: turned back inside for
+/// the few metres left, they went over their left neighbour); inside it, where they come nearer to one on the left, when
+/// the right one squeezes harder outside than the left one inside. A window too short to go over and back inside is
+/// passed on the left anchor.
+pub fn hang_prog(windows: &[(f64, f64)], free: &[(f64, [f64; 2])], len: f64) -> Prog {
+    let mut w: Vec<(f64, f64)> = windows.iter().copied().filter(|x| x.1 > 0.0 && x.0 < len).collect();
+    w.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut runs: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in w {
+        match runs.last_mut() { Some(r) if a - r.1 < SHIFT_M => { if b > r.1 { r.1 = b; } } _ => runs.push((a, b)) }
+    }
+    let by = |a: f64, b: f64, side: usize| free.iter().filter(|x| x.0 >= a - 10.0 && x.0 <= b + 10.0).fold(0.0f64, |m, x| m.max(x.1[side]));
+    let mut p = Prog::default();
+    for (a, b) in runs {
+        let (before, after) = (by(a - SHIFT_M, a, 1) <= by(a, a + SHIFT_M, 0), by(b, b + SHIFT_M, 1) <= by(b - SHIFT_M, b, 0));
+        if a > 0.0 && b < len && !before && !after && b - a < SHIFT_M { continue; }
+        if a <= 0.0 { p.w0 = 1.0; } else { let a0 = if before { a - SHIFT_M } else { a }; p.steps.push((a0, a0 + SHIFT_M, 1.0)); }
+        if b < len { let b0 = if after { b } else { b - SHIFT_M }; p.steps.push((b0, b0 + SHIFT_M, -1.0)); }
+    }
+    p
 }
 
 /// Offsets ts (moved toward the line from orig) put back in order t_0 >= t_1 >= ...: a boundary pulled in on the
@@ -1154,7 +1188,7 @@ fn strokes(net: &mut Net) {
             uid, parts: ps, line, n0, n1, oneway: seg.dir != 0, lht, slots: Vec::new(), anchor_l: Prog::default(),
             anchor_r: Prog::default(), right_windows: Vec::new(), outer: Vec::new(), stations: Vec::new(), dense: Vec::new(), sup: merged,
             cls, cls_s: seg.cls_s.clone(), kmh: if kmh > 0.0 { kmh } else { 50.0 }, region, snap0: None, snap1: None,
-            cut0: 0.0, cut1: 0.0, absorbed: false, lane_scale: Vec::new(), cap_nbrs: Vec::new(), reach: 0.0, over: Vec::new(),
+            cut0: 0.0, cut1: 0.0, absorbed: false, lane_scale: Vec::new(), hang: Prog::default(), cap_nbrs: Vec::new(), reach: 0.0, over: Vec::new(),
             area: Vec::new(), skews: Vec::new(),
         });
     }
@@ -2260,6 +2294,166 @@ mod tests {
                     }
                     assert!(same > 1000, "{same}");
                 }
+            }
+        }
+    }
+
+    /// The most the lanes a road has all along move sideways in a metre, and where.
+    fn slide(st: &Stroke) -> (f64, f64) {
+        let len = st.len();
+        let all: Vec<usize> = (0..st.slots.len()).filter(|&k| st.slots[k].kind == K_LANE && st.slots[k].w(1.0) > 0.5 && st.slots[k].w(len - 1.0) > 0.5).collect();
+        assert!(!all.is_empty());
+        let (mut o, mut last, mut worst) = (Vec::new(), Vec::new(), (0.0, 0.0));
+        for i in 0..=len as usize {
+            st.offsets(i as f64, &mut o);
+            if i > 0 { for &k in &all { let d = absf(o[k] - last[k]).max(absf(o[k + 1] - last[k + 1])); if d > worst.0 { worst = (d, i as f64); } } }
+            std::mem::swap(&mut o, &mut last);
+        }
+        worst
+    }
+
+    /// A road of two lanes with an exit or an entrance (diverge) at 1500 m, squeezed to 0.75 from station s0 on by its
+    /// neighbour on the left (by 0) or the right (by 1).
+    fn squeezed(diverge: bool, fork_r: bool, region: i64, s0: f64, by: usize) -> Net {
+        let mut n = changing(-400.0, false, true, diverge, fork_r, 1, false, region);
+        let si = (0..n.strokes.len()).max_by_key(|&i| n.strokes[i].parts.len()).unwrap();
+        let st = &mut n.strokes[si];
+        st.lane_scale = if s0 > 0.0 { vec![(s0, 1.0), (s0 + 10.0, 0.75)] } else { vec![(0.0, 0.75)] };
+        let free: Vec<(f64, [f64; 2])> = (0..=300).map(|i| (i as f64 * 10.0, if (i as f64) * 10.0 > s0 { [[0.25, 0.0], [0.0, 0.25]][by] } else { [0.0, 0.0] })).collect();
+        st.hang = hang_prog(&st.right_windows, &free, st.len());
+        n
+    }
+
+    /// (tq 670, Fort Pitt outbound) The lanes squeezed for a parallel road hang on the road's left edge, but on its right
+    /// one round a fork on the left: they jumped 1.8 m sideways in a metre at both ends of that stretch.
+    #[test]
+    fn squeezed_lanes_do_not_jump_where_a_fork_on_the_left_begins_or_ends() {
+        for region in [0, 3] {      // (right- and left-hand traffic)
+            for diverge in [false, true] {
+                for by in [0, 1] {
+                    let mut n = squeezed(diverge, false, region, 0.0, by);
+                    let what = format!("region {region}, exit {diverge}, neighbour {by}");
+                    let (d, s) = slide(through(&n));
+                    assert!(d < 0.12, "{what}: {d} m at {s}");
+                    // the lanes keep the room on the neighbour's side: over outside the window for one on the left, inside for one on the right
+                    let (a, b) = through(&n).right_windows[0];
+                    let left = |st: &Stroke, s: f64| { let mut o = Vec::new(); st.offsets(s, &mut o); let k = (0..st.slots.len()).filter(|&k| st.slots[k].kind == K_LANE && st.slots[k].w(1.0) > 0.5 && st.slots[k].w(st.len() - 1.0) > 0.5).min().unwrap(); o[k] };
+                    let at: Vec<f64> = [a - 41.0, a - 0.5, a + 0.5, a + 41.0, b - 41.0, b - 0.5, b + 0.5, b + 41.0].iter().map(|&s| left(through(&n), s)).collect();
+                    let (l, r) = (at[0], at[3]);
+                    assert!(l - r > 1.7, "{what}: {at:?}");
+                    let want = if by == 0 { [l, r, r, r, r, r, r, l] } else { [l, l, l, r, r, l, l, l] };
+                    assert!(at.iter().zip(&want).all(|(x, y)| absf(x - y) < 0.01), "{what}: {at:?}");
+                    // (without it: the jump)
+                    for st in &mut n.strokes { st.hang = Prog { w0: 0.0, steps: st.right_windows.iter().flat_map(|w| [(w.0, w.0, 1.0), (w.1, w.1, -1.0)]).collect() }; }
+                    assert!(slide(through(&n)).0 > 1.7, "{what}");
+                }
+            }
+        }
+    }
+
+    /// A squeeze that begins inside a window: the rows up to it, and inside the window, are what they were; past the
+    /// window's end the lanes go over without a jump.
+    #[test]
+    fn a_squeeze_that_begins_inside_a_window_has_no_jump_at_its_end() {
+        for region in [0, 3] {
+            for diverge in [false, true] {
+                let (a, b) = through(&squeezed(diverge, false, region, 0.0, 0)).right_windows[0];
+                let mid = (a + b) / 2.0;
+                let (n, plain) = (squeezed(diverge, false, region, mid, 0), changing(-400.0, false, true, diverge, false, 1, false, region));
+                let (d, s) = slide(through(&n));
+                assert!(d < 0.2, "region {region}, exit {diverge}: {d} m at {s}");       // (0.18: the squeeze itself, 0.25 of 7.3 m in 10 m)
+                let (mut o, mut q) = (Vec::new(), Vec::new());
+                for i in 0..=mid as usize {
+                    through(&n).offsets(i as f64, &mut o);
+                    through(&plain).offsets(i as f64, &mut q);
+                    assert!(o.iter().zip(&q).all(|(x, y)| x.to_bits() == y.to_bits()), "{i}: {o:?} {q:?}");
+                }
+            }
+        }
+    }
+
+    /// Every window, neighbour and road end: the program never leaves 0..1, goes from edge to edge without a step, and is
+    /// 1 through a window it goes over outside of, the last metres of a road past its window included.
+    #[test]
+    fn the_edge_squeezed_lanes_keep_goes_over_smoothly_for_any_window() {
+        let len = 400.0;
+        let at = |s: f64, lo: f64, hi: f64| if s > lo && s < hi { 0.25f64 } else { 0.0 };
+        for a in [-50.0, 0.0, 5.0, 30.0, 100.0, 200.0] {
+            for w in [5.0, 20.0, 40.0, 60.0, 90.0, 180.0, 195.0, 400.0] {
+                for second in [0.0, 20.0, 60.0, 100.0] {
+                    for sides in 0..16u32 {
+                        let b = a + w;
+                        let mut ws = vec![(a, b)];
+                        if second > 0.0 { ws.insert(0, (b + second, b + second + 25.0)); }      // (in any order)
+                        let free: Vec<(f64, [f64; 2])> = (0..=40).map(|i| { let s = i as f64 * 10.0;
+                            let mut f = [0.0f64; 2];
+                            for (j, (lo, hi, side)) in [(a - 40.0, a, 1), (a, a + 40.0, 0), (b, b + 40.0, 1), (b - 40.0, b, 0)].into_iter().enumerate() {
+                                if sides >> j & 1 == 1 { f[side] = at(s, lo, hi).max(f[side]); }
+                            }
+                            (s, f) }).collect();
+                        let p = hang_prog(&ws, &free, len);
+                        let mut last = p.at(0.0);
+                        for i in 0..=800 {
+                            let v = p.at(i as f64 * 0.5);
+                            assert!((-1e-9..=1.0 + 1e-9).contains(&v), "{ws:?} {sides}: {v} at {}", i as f64 * 0.5);
+                            assert!(absf(v - last) < 0.03, "{ws:?} {sides}: {last} {v} at {}", i as f64 * 0.5);
+                            last = v;
+                        }
+                        if sides == 0 { for i in 0..=800 { let s = i as f64 * 0.5; if ws.iter().any(|x| x.1 > 0.0 && x.0 < len && s >= x.0 && s <= x.1) { assert!(absf(p.at(s) - 1.0) < 1e-9, "{ws:?}: {s}"); } } }
+                    }
+                }
+            }
+        }
+        // 5 m of road past the window and a neighbour on the left inside it (474ae757, Baltimore): over to the end
+        let p = hang_prog(&[(64.6, 395.0)], &[(390.0, [0.25, 0.0]), (400.0, [0.1, 0.0])], len);
+        assert!(p.at(380.0) == 1.0 && p.at(395.0) == 1.0 && p.at(400.0) > 0.95);
+    }
+
+    /// The mirrored fork, on the right, has no such stretch: its squeezed rows hang on the left edge all along, as before.
+    /// And rows that are not squeezed never read the program: bit for bit.
+    #[test]
+    fn rows_without_a_squeeze_or_a_window_stay_as_they_are() {
+        for region in [0, 3] {
+            for diverge in [false, true] {
+                for (fork_r, squeeze) in [(true, true), (true, false), (false, false)] {
+                    let (mut a, mut b) = (squeezed(diverge, fork_r, region, 0.0, 0), squeezed(diverge, fork_r, region, 0.0, 0));
+                    for (n, own) in [(&mut a, true), (&mut b, false)] {
+                        for st in &mut n.strokes {
+                            if !squeeze { st.lane_scale.clear(); }
+                            if !own { st.hang = Prog::default(); }
+                        }
+                    }
+                    let (sa, sb) = (through(&a), through(&b));
+                    assert_eq!(sa.right_windows.is_empty(), fork_r);
+                    let (mut oa, mut ob) = (Vec::new(), Vec::new());
+                    for i in 0..=sa.len() as usize {
+                        sa.offsets(i as f64, &mut oa);
+                        sb.offsets(i as f64, &mut ob);
+                        assert!(oa.iter().zip(&ob).all(|(x, y)| x.to_bits() == y.to_bits()), "{i}: {oa:?} {ob:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The whole way from the map: a road beside another one, too near for both roads' lanes, and an entrance on its left.
+    #[test]
+    fn a_road_squeezed_by_the_road_beside_it_stays_in_line_round_an_entrance() {
+        for region in [0, 3] {
+            for side in [1.0, -1.0] {
+                let mut segs = vec![road("a", &[[-1500.0, 0.0], [0.0, 0.0]], &[("n0", 1)], 2, "", false), road("b", &[[0.0, 0.0], [1500.0, 0.0]], &[("n0", 0)], 2, "", false),
+                                    road("r", &[[-600.0, 120.0], [-200.0, 20.0], [0.0, 0.0]], &[("n0", 2)], 1, "", true),
+                                    road("p", &[[-1500.0, 5.6 * side], [-500.0, 5.6 * side], [-450.0, 60.0 * side]], &[], 2, "", false),
+                                    road("q", &[[300.0, 60.0 * side], [350.0, 5.6 * side], [1500.0, 5.6 * side]], &[], 2, "", false)];
+                if side < 0.0 { segs[3].pts = vec![[-1500.0, -5.6], [1500.0, -5.6]]; segs.pop(); }
+                for s in &mut segs { s.region = region; }
+                let order: Vec<usize> = (0..segs.len()).collect();
+                let mut n = build_opts(&Place { segs, ..Default::default() }, &order, Opts::default());
+                let _ = crate::part::layout(&mut n);
+                let st = n.strokes.iter().find(|s| s.parts.len() == 2).unwrap();
+                assert!(!st.right_windows.is_empty() && st.lane_scale.iter().any(|x| x.1 < 0.8), "{:?}", st.right_windows);
+                let (d, s) = slide(st);
+                assert!(d < 0.2, "region {region}, side {side}: {d} m at {s}");          // (0.18: the squeeze itself)
             }
         }
     }

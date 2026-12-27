@@ -234,6 +234,7 @@ impl ReadNet {
             st.dense = Vec::new();
             st.sup = Vec::new();
             st.lane_scale = Vec::new();
+            st.hang = net::Prog::default();
             st.over = Vec::new();
             st.area = Vec::new();
         }

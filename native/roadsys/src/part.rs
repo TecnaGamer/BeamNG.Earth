@@ -143,6 +143,7 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
         else { let k = (0..n).rev().find(|&k| st.slots[k].kind != K_SHOULDER).unwrap_or(n - 1); -off[k + 1] }
     };
     let mut caps_out: Vec<(usize, usize, Vec<(f64, f64)>)> = Vec::new();
+    let mut hangs: Vec<(usize, Prog)> = Vec::new();
     let mut nbrs_out: Vec<Vec<usize>> = vec![Vec::new(); net.strokes.len()];
     // (PT3 change 5) the measured gap caps parallel carriageways on any support (a collector on the ground beside a
     // motorway deck); only a pair stacked one above the other (a crossing floor between them) is left alone
@@ -156,6 +157,7 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
         let mut capl: Vec<(f64, f64)> = Vec::new();
         let mut capr: Vec<(f64, f64)> = Vec::new();
         let mut scl: Vec<(f64, f64)> = Vec::new();
+        let mut free: Vec<(f64, [f64; 2])> = Vec::new();
         let (mut any_l, mut any_r, mut any_s) = (false, false, false);
         let mut at_cell: Option<(i64, i64)> = None;
         for k in 0..=n {
@@ -196,6 +198,7 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
                 best[side] = Some((dd, sj, sb));
             }
             let mut fac: f64 = 1.0;
+            let mut by = [0.0; 2];
             for side in 0..2 {
                 let left = side == 0;
                 let ka = if left { 0 } else { ns - 1 };
@@ -217,6 +220,7 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
                         let f = (ea + eb + r) / (ea + eb).max(1e-6);
                         if f < 0.75 { stats.twin_lane_overlap += 1; }
                         if f < fac { fac = f.max(0.75); }
+                        by[side] = 1.0 - f;
                     }
                     let c = if sh_a + sh_b > 0.0 { r.max(0.0) * sh_a / (sh_a + sh_b) } else { 0.0 };
                     if c < cap - 1e-3 { cap = c; if left { any_l = true; } else { any_r = true; } stats.twin_capped += 1; }
@@ -225,11 +229,16 @@ fn caps(net: &mut Net, stats: &mut PartStats) {
             }
             if fac < 1.0 { any_s = true; }
             scl.push((s, fac));
+            free.push((s, by));
         }
         if any_l { caps_out.push((si, 0, capl)); }
         if any_r { caps_out.push((si, ns - 1, capr)); }
-        if any_s { caps_out.push((si, usize::MAX, scl)); }
+        if any_s {
+            if a.oneway && !a.right_windows.is_empty() { hangs.push((si, hang_prog(&a.right_windows, &free, len))); }
+            caps_out.push((si, usize::MAX, scl));
+        }
     }
+    for (si, h) in hangs { net.strokes[si].hang = h; }
     for (si, k, c) in caps_out { if k == usize::MAX { net.strokes[si].lane_scale = c; } else { net.strokes[si].slots[k].cap = c; } }
     for (si, mut v) in nbrs_out.into_iter().enumerate() { v.sort(); v.dedup(); net.strokes[si].cap_nbrs = v; }
 }
