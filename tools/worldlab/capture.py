@@ -31,12 +31,20 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SERVER = os.path.join(ROOT, "server")
 VFS = "/temp/beamngEarth/"
-FORMAT = 1
+FORMAT = 2              # of a capture; 1 had no settings, switches or map release in meta.json (scene.py reads this)
 POSE_S = 0.25
 QUICK_VIEW_KM = 8       # --quick: the far field's radius
+# --steady: nothing that goes by the day or the weather (expWinter's off takes the leaf cycle, the local snow and the
+# local road state with it: experimental.py FEATURES)
+STEADY = {"seasonDate": "10-15", "expWinter": False, "expWetRoads": False}
+SMALL_RAM_GB = "4"      # --small: the Max RAM setting (budget.py: fewer workers, smaller caches, a coarser far field)
 OWN_OPTIONS = ("--cache-dir", "--user-dir", "--port")   # earthd options --extra may not give (argparse takes a prefix too)
 # follow.lua's numbers for a block of 2048 m and up, and for a smaller one: the block centres' grid, how far from the
 # centre the next block is asked for and shown, how far it may be from the car, the look-ahead (s, and m at least)
+# rebase.lua's: how much earlier than rebaseDistance the next origin is asked for, the wait after an anchor_error (s),
+# the lead of a request past the distance (s, over the last answer's time), how far a prepared block may be from the car
+# (by block size, as FOLLOW), and how far inside a small block's edges a car past that must be to take it all the same
+REBASE_ASK_M, RETRY_S, REBASE_LEAD_S, STALE_M, KEEP_EDGE_M = 300.0, 5.0, 1.0, {True: 450, False: 192}, 150.0
 FOLLOW = {True: (256, 300, 450, 420, 4.0, 0.0), False: (128, 128, 192, 260, 5.0, 256.0)}
 PLAYER_CACHE = "~/.cache/beamng-earth"
 DEFAULT_CACHE = "~/.cache/beamng-earth-worldlab"
@@ -75,40 +83,106 @@ def _lua_numbers(text, table):
     return {k: float(v) for k, v in re.findall(r"(\w+)\s*=\s*(-?[\d.]+)", m.group(1))}
 
 
+def _lua_assigned(text, name):
+    """The number of `M.name = 1`, or of its place in `M.a, M.name = 1, 2`."""
+    for names, values in re.findall(r"^(M\.\w+(?:\s*,\s*M\.\w+)*)\s*=\s*([^\n]*)", text, re.M):
+        names = [n.strip()[2:] for n in names.split(",")]
+        if name in names:
+            return re.match(r"\s*(-?[\d.]+)", values.split(",")[names.index(name)]).group(1)
+    raise SystemExit(f"capture: M.{name} not found in the mod's Lua: update capture.py")
+
+
+class _Seen(dict):
+    """Settings that note which of them are read."""
+
+    def __init__(self, values):
+        super().__init__(values)
+        self.names = set()
+
+    def __getitem__(self, k):
+        self.names.add(k)
+        return super().__getitem__(k)
+
+
 class Settings:
     """The mod's settings as a new player has them (settings.lua SCHEMA beside server_dir), with given = {name: value}
-    changed. A name or a value the mod would not take is refused: it would silently do nothing."""
+    changed. What would do nothing here is refused: a name or a value the mod would not take, and a setting that only
+    the game reads. quality sets its preset's knobs (settings.lua setQuality), before the others given."""
 
     def __init__(self, server_dir, given=None):
         text = _lua(server_dir, "settings.lua")
         self.version = int(re.search(r"^M\.VERSION\s*=\s*(\d+)", text, re.M).group(1))
-        self.kinds, self.values, choices = {}, {}, {}
-        for name, kind, value, rest in re.findall(
-                r"^  (\w+)\s*=\s*\{\s*kind\s*=\s*'(\w+)',\s*default\s*=\s*('[^']*'|[\w.\-]+)(.*)", text, re.M):
-            if value == "rebase.DEFAULT_DISTANCE":
-                value = re.search(r"^M\.DEFAULT_DISTANCE\s*=\s*([\d.]+)", _lua(server_dir, "rebase.lua"), re.M).group(1)
-            self.kinds[name], self.values[name] = kind, _lua_value(value)
+        self.kinds, self.values, self.choices, self.limits = {}, {}, {}, {}
+        schema = text[text.index("M.SCHEMA = {"):]
+        entries = list(re.finditer(r"^  (\w+)\s*=\s*\{\s*kind\s*=\s*'(\w+)',\s*default\s*=\s*('[^']*'|[\w.\-]+)", schema, re.M))
+        for e, after in zip(entries, [e.start() for e in entries[1:]] + [len(schema)]):
+            name, kind, value = e.groups()
+            rest = schema[e.end():after].split("label")[0]
+            self.kinds[name], self.values[name] = kind, self._value(server_dir, value)
             m = re.search(r"values\s*=\s*\{([^}]*)\}", rest)
-            choices[name] = re.findall(r"'([^']*)'", m.group(1)) if m else None
-        self.given = {}
-        for k, v in (given or {}).items():
-            if k not in self.kinds:
-                raise SystemExit(f"--setting {k}: the mod has no such setting (settings.lua SCHEMA)")
-            kind = self.kinds[k]
-            try:
-                v = v if kind in ("enum", "string") else json.loads(str(v).lower())
-            except ValueError:
-                v = None
-            if kind == "bool" and not isinstance(v, bool) or kind == "number" and (isinstance(v, bool) or not isinstance(v, (int, float))) \
-                    or choices[k] and v not in choices[k]:
-                raise SystemExit(f"--setting {k}: " + (f"one of {', '.join(choices[k])}" if choices[k] else f"a {kind}"))
-            self.values[k] = self.given[k] = v
+            self.choices[name] = re.findall(r"'([^']*)'", m.group(1)) if m else None
+            self.limits[name] = [self._value(server_dir, m.group(1)) if (m := re.search(rf"\b{w}\s*=\s*([\w.\-]+)", rest)) else None
+                                 for w in ("min", "max")]
         self.tables = {t: _lua_numbers(text, t) for t in ("TERRAIN_DETAIL", "BUILDING_DISTANCE")}
         self.tables["trees"] = _lua_numbers(_lua(server_dir, "trees.lua"), "DISTANCES")
+        # what a capture reads: what the server reads at its start, what the mod tells it, the car's origin moves
+        read = set(re.findall(r"'(\w+)'", re.search(r"^M\.RESTART_KEYS\s*=\s*\{([^}]*)\}", text, re.M).group(1)))
+        seen = _Seen(self.values)
+        self._messages(seen)
+        seen["viewDistanceKm"]          # (read in the fixed mode only)
+        self.read = read | seen.names | {"rebaseDistance"}
+        self.given, self.saved, given = {}, {}, dict(given or {})
+        if "quality" in given:
+            self.given["quality"] = q = given.pop("quality")
+            presets = dict(re.findall(r"^  (\w+) = \{(.*?)\},?$", re.search(r"^M\.PRESETS = \{\n(.*?)^\}", text, re.M | re.S).group(1),
+                                      re.M | re.S))
+            if q not in presets:
+                raise SystemExit(f"--setting quality: one of {', '.join(presets)}")
+            self.saved = {"quality": q, **{k: _lua_value(v) for k, v in re.findall(r"(\w+)\s*=\s*('[^']*'|[\w.\-]+)", presets[q])}}
+            self.values.update(self.saved)
+        for k, v in given.items():
+            v = self._valid(k, v)
+            self.values[k] = self.given[k] = self.saved[k] = v
+
+    @staticmethod
+    def _value(server_dir, s):
+        return _lua_value(_lua_assigned(_lua(server_dir, "rebase.lua"), s[7:]) if s.startswith("rebase.") else s)
+
+    def _valid(self, k, v):
+        """The value as the mod would keep it (settings.lua validate): a number is moved into its range."""
+        if k not in self.kinds:
+            raise SystemExit(f"--setting {k}: the mod has no such setting (settings.lua SCHEMA)")
+        if k not in self.read:
+            raise SystemExit(f"--setting {k}: only the game reads it: it would change nothing in a capture")
+        kind, choices, (low, high) = self.kinds[k], self.choices[k], self.limits[k]
+        if kind in ("bool", "number"):
+            try:
+                v = json.loads(str(v).lower())
+            except ValueError:
+                v = None
+        if k == "seasonDate":
+            ok = v == "real" or bool(re.fullmatch(r"(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])", str(v)))
+        elif kind == "bool":
+            ok = isinstance(v, bool)
+        elif kind == "number":
+            ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        else:
+            ok = not choices or v in choices
+        if not ok:
+            raise SystemExit(f"--setting {k}: " + ("real or MM-DD" if k == "seasonDate" else
+                                                   f"one of {', '.join(choices)}" if choices else f"a {kind}"))
+        if kind == "number":
+            kept = max(low if low is not None else v, min(high if high is not None else v, v))
+            if kept != v:
+                print(f"--setting {k}: {v} is out of the mod's range, taken as {kept}", file=sys.stderr)
+            v = kept
+        return v
 
     def after_hello(self):
         """What core.lua sends once the server has answered its hello, in its order."""
-        v = self.values
+        return self._messages(self.values)
+
+    def _messages(self, v):
         return [{"type": "gas_stations", "on": True}, {"type": "highway_signs", "on": v["highwaySigns"]},
                 {"type": "direction_signs", "on": v["directionSigns"]}, {"type": "road_signs", "on": v["roadSigns"]},
                 {"type": "german_junctions", "on": v["germanJunctionSigns"]}, {"type": "town_signs", "on": v["townSigns"]},
@@ -122,36 +196,44 @@ class Settings:
         """The game's settings file in the user folder `user`: what the mod would have saved."""
         os.makedirs(os.path.join(user, "settings"), exist_ok=True)
         with open(os.path.join(user, "settings", "beamngEarth.json"), "w", encoding="utf-8") as f:
-            json.dump({"version": self.version, **self.given}, f)
+            json.dump({"version": self.version, **self.saved}, f)
 
 
 START_ENV = """
 import json, os, sys
 sys.path.insert(0, sys.argv[1])
 import start
-env, ids = start.server_env(sys.argv[2], dict(os.environ))
-print("\\n" + json.dumps([env, ids]))
+pick = start.overture_pick(sys.argv[3:]) if hasattr(start, "overture_pick") else None
+release = pick.release() if pick is not None else None
+env, ids = start.server_env(sys.argv[2], dict(os.environ), *([(), release] if release else []))
+print("\\n" + json.dumps([env, ids, release, pick.why if release else None]))
 """
 
 
-def server_env(server_dir, user, env):
+def server_env(server_dir, user, env, options=()):
     """(the environment start.py gives the server for the settings file in `user`, the experimental switches it turned
-    on): that checkout's own code, in a process of its own. Every BNE_ switch is read at import, so it must be there
+    on, the map data's release it picked for a server with these options (their --cache-dir is asked and kept in), why
+    that one): that checkout's own code, in a process of its own. Every BNE_ switch is read at import, so it must be there
     before the server starts; a variable already in env is kept."""
-    p = subprocess.run([sys.executable, "-c", START_ENV, os.path.dirname(server_dir), user], env=env, capture_output=True,
+    p = subprocess.run([sys.executable, "-c", START_ENV, os.path.dirname(server_dir), user, *options], env=env, capture_output=True,
                        text=True, encoding="utf-8", timeout=120)
     if p.returncode:
         raise SystemExit(f"start.py's settings could not be applied:\n{p.stderr[-2000:]}")
-    out, ids = json.loads(p.stdout.splitlines()[-1])
+    out, ids, release, why = json.loads(p.stdout.splitlines()[-1])
     for k in ("BNGEARTH_RESTARTABLE", "BNGEARTH_START_SETTINGS", "BNGEARTH_RESTART_TIMES"):
         out.pop(k, None)                # (nothing here would start it again)
-    return out, ids
+    return out, ids, release, why
+
+
+def without_secrets(env):
+    """env with only the name of a variable that may hold a secret."""
+    return {k: "(set)" if re.search(r"KEY|TOKEN|SECRET|PASS", k, re.I) else v for k, v in env.items()}
 
 
 def switches_of(env):
-    """The server's BNE_ and BNGE_ variables, for meta.json; one that may hold a secret by its name only."""
-    return {k: "(set)" if re.search(r"KEY|TOKEN|SECRET|PASS", k) else v for k, v in sorted(env.items())
-            if k.startswith(("BNE_", "BNGE_")) and k != "BNGE_JOBTRACE"}
+    """The server's BNE_ and BNGE_ variables, for meta.json (the map release and the job trace's folder apart)."""
+    return without_secrets({k: v for k, v in sorted(env.items()) if k.startswith(("BNE_", "BNGE_"))
+                            and k not in ("BNGE_JOBTRACE", "BNGE_OVERTURE_RELEASE")})
 
 
 def snap_anchor(lat, lon):
@@ -170,19 +252,25 @@ def snap_anchor(lat, lon):
 
 def follow_target(x, y, vx=0.0, vy=0.0, big=False):
     """The next block's centre for a car at (x, y) (follow.lua target; its fast mode, over 540 km/h, left out)."""
-    grid, _ask, _show, reach, ahead, least = FOLLOW[big]
+    _grid, _ask, _show, _reach, ahead, least = FOLLOW[big]
     v = math.hypot(vx, vy)
     lead = max(v * ahead, least) if v > 2 else v * ahead
     k = lead / v if v else 0.0
+    return centre_near(x + vx * k, y + vy * k, x, y, big)
 
-    def axis(p, d):
-        c = math.floor((p + d * k) / grid + 0.5) * grid
+
+def centre_near(tx, ty, x, y, big=False):
+    """The block centre nearest to (tx, ty) that a car at (x, y) is within reach of (follow.lua centreNear)."""
+    grid, reach = FOLLOW[big][0], FOLLOW[big][3]
+
+    def axis(t, p):
+        c = math.floor(t / grid + 0.5) * grid
         if c > p + reach:
             c = math.floor((p + reach) / grid) * grid
         elif c < p - reach:
             c = math.ceil((p - reach) / grid) * grid
         return float(c)
-    return axis(x, vx), axis(y, vy)
+    return axis(tx, x), axis(ty, y)
 
 
 # --- the recording ----------------------------------------------------------------------------------------------------------
@@ -374,6 +462,7 @@ class Player:
         self.x = self.y = self.z = 0.0
         self.block, self.asked = None, None         # the committed block (cx, cy, span); the terrain request out
         self.rebasing, self.slots, self.gone = None, {}, []
+        self.ready, self.rebase_sent, self.retry_at, self.latency = None, 0.0, 0.0, 1.0     # (rebase.lua LATENCY_S)
         self.held = {}                              # previous anchors kept until their tiles go: aid -> expiry
         self.progress, self.graded, self.far_done = None, None, None
 
@@ -441,14 +530,11 @@ class Player:
 
     def on(self, m):
         typ = m.get("type")
-        if typ in ("anchor_ready", "anchor_error") and m.get("requestId") == self.rebasing:
-            self.rebasing = None
-            if typ == "anchor_ready":
-                lat, lon, _ = self.anchor.enu_to_geodetic(self.x, self.y, 0.0)
-                self.held[self.aid] = time.monotonic() + 30.0
-                self.commit(m)
-                e, n, _ = self.anchor.geodetic_to_enu(float(lat), float(lon), 0.0)
-                self.x, self.y = float(e), float(n)
+        if typ in ("anchor_ready", "anchor_error") and self.rebasing and m.get("requestId") == self.rebasing:
+            if typ == "anchor_ready":       # (shown at the distance: _origin)
+                self.ready, self.latency = m, time.monotonic() - self.rebase_sent
+            else:
+                self.rebasing, self.retry_at = None, time.monotonic() + RETRY_S
             return
         if typ == "swap_end":       # (the mod's commit barrier: everything staged is shown in one frame, and said so)
             self.send({"type": "swap_done", "gen": m["gen"], "ok": True})
@@ -472,20 +558,55 @@ class Player:
                 if k in self.slots:
                     self.gone.append(self.slots.pop(k))
 
-    def follow(self, vx=0.0, vy=0.0):
-        """Terrain follow and origin rebases by the mod's distances (follow.lua, core.lua _rebaseRequest)."""
-        if self.rebasing is None and math.hypot(self.x, self.y) >= self.settings.values["rebaseDistance"]:
-            import geodesy
+    def in_frame(self, lat, lon):
+        """The car's place in the frame of an origin at (lat, lon)."""
+        import geodesy
+        la, lo, _ = self.anchor.enu_to_geodetic(self.x, self.y, 0.0)
+        e, n, _ = geodesy.EnuFrame(lat, lon).geodetic_to_enu(float(la), float(lo), 0.0)
+        return float(e), float(n)
+
+    def _origin(self, vx, vy):
+        """The origin's moves (rebase.lua decide, core.lua rebaseHint): the next one asked for REBASE_ASK_M before the
+        distance, shown at it, and asked for again when its block is no longer round the car. True: it moved."""
+        dist, at, now = math.hypot(self.x, self.y), self.settings.values["rebaseDistance"], time.monotonic()
+        if self.rebasing is None:
+            if dist < at - REBASE_ASK_M or now < self.retry_at:
+                return False
             lat, lon, _ = self.anchor.enu_to_geodetic(self.x, self.y, 0.0)
             la, lo = snap_anchor(float(lat), float(lon))
-            e, n, _ = geodesy.EnuFrame(la, lo).geodetic_to_enu(float(lat), float(lon), 0.0)
-            cx, cy = follow_target(float(e), float(n), vx, vy, self._big())
+            x, y = self.in_frame(la, lo)
+            left, v, big = max(0.0, at - dist), math.hypot(vx, vy), self._big()
+            if not left and not big:
+                wait = self.latency + REBASE_LEAD_S
+                cx, cy = centre_near(x + vx * wait, y + vy * wait, x + vx * self.latency, y + vy * self.latency)
+            else:
+                k = left / v if v > 1 else 0.0
+                cx, cy = follow_target(x + vx * k, y + vy * k, vx, vy, big)
             self.req += 1
-            self.rebasing, self.asked, self.next = self.req, None, None
+            self.rebasing, self.rebase_sent, self.ready = self.req, now, None
             self.send({"type": "prepare_anchor", "requestId": self.req, "lat": la, "lon": lo, "cx": cx, "cy": cy,
                        "purpose": "rebase"})
+            return False
+        if self.ready is None or dist < at:
+            return False
+        m, self.ready, self.rebasing = self.ready, None, None
+        x, y = self.in_frame(m["lat"], m["lon"])
+        t = m.get("terrain") or {}
+        away = max(abs(x - t.get("cx", 0.0)), abs(y - t.get("cy", 0.0)))
+        half = float(t.get("size") or 1024) * float(t.get("squareSize") or 2) / 2
+        if away > STALE_M[self._big()] and (self._big() or half - away < KEEP_EDGE_M):
+            return False                    # (asked for again at the next pose)
+        self.held[self.aid] = time.monotonic() + 30.0
+        self.asked = None
+        self.commit(m)
+        self.x, self.y = x, y
+        return True
+
+    def follow(self, vx=0.0, vy=0.0):
+        """The origin's moves and the terrain follow, by the mod's distances (follow.lua)."""
+        if self._origin(vx, vy):
             return
-        if self.rebasing or self.asked or not self.block:
+        if self.asked or not self.block:
             return
         cx, cy, _span = self.block
         away = max(abs(self.x - cx), abs(self.y - cy))
@@ -555,7 +676,11 @@ class Player:
 
 def chosen(a):
     """{setting: value} of the command line: --quick, --revamped-roads, then --setting."""
-    out = {"viewDistanceMode": "fixed", "viewDistanceKm": QUICK_VIEW_KM} if a.quick else {}
+    out = {"viewDistanceMode": "fixed", "viewDistanceKm": QUICK_VIEW_KM} if a.quick or a.small else {}
+    if a.small:
+        out["maxRamGb"] = SMALL_RAM_GB
+    if a.steady:
+        out.update(STEADY)
     if a.revamped_roads:
         out["expRoadRevamp"] = True
     for kv in a.setting:
@@ -587,13 +712,15 @@ def capture(a):
     user = tempfile.mkdtemp(prefix="worldlab-user-")
     try:
         settings.write(user)
-        env, ids = server_env(a.server_dir, user, env)
+        env, ids, release, why = server_env(a.server_dir, user, env, ["--cache-dir", a.cache]
+                                            + (["--offline"] if a.offline else []))
     except BaseException:
         shutil.rmtree(user, ignore_errors=True)
         raise
-    meta = {"format": FORMAT, "lat": a.lat, "lon": a.lon, "settings": settings.given, "quick": a.quick,
+    meta = {"format": FORMAT, "lat": a.lat, "lon": a.lon, "settings": settings.given, "quick": a.quick, "small": a.small,
             "graphics": {k: v for k, v in settings.after_hello()[-1].items() if k != "type"}, "experimental": ids,
-            "switches": switches_of(env), "env": given, "rebuild": a.rebuild,
+            "switches": switches_of(env), "map_release": release, "map_release_why": why,
+            "env": without_secrets(given), "rebuild": a.rebuild,
             "extra": a.extra, "drive": {"heading": a.heading, "speed": a.speed, "seconds": a.drive_s},
             "server": git_state(a.server_dir), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "cpus": os.cpu_count(), "offline": a.offline, "settled": False}

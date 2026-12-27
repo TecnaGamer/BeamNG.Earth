@@ -188,6 +188,10 @@ def parser():
     p.add_argument("--setting", action="append", default=[], metavar="NAME=VALUE",
                    help="one of the mod's settings, by its name in settings.lua (repeatable; the others: a new player's)")
     p.add_argument("--revamped-roads", action="store_true", help="the Revamped roads switch on (--setting expRoadRevamp=true)")
+    p.add_argument("--small", action="store_true", help="--quick, with the server's Max RAM at 4 GB as for a small machine "
+                   "(fewer workers, smaller caches, coarser far tiles)")
+    p.add_argument("--steady", action="store_true", help="nothing that goes by the day or the weather (season of 15 October, "
+                   "no winter, no wet roads): for captures of different days that are to be compared")
     p.add_argument("--quick", action="store_true", help=f"a smaller world: a view distance of {capturemod.QUICK_VIEW_KM} km, not the horizon's (sooner settled)")
     p.add_argument("--timeout", type=float, default=900.0, help="give up settling after this many s (default %(default)s)")
     p.add_argument("--stop-after", type=float, metavar="S", help="end (or start driving) this many s after the teleport, settled or not")

@@ -206,7 +206,7 @@ def build(cap):
     out = {"capture": cap.path, "place": [m["lat"], m["lon"]], "settled": m.get("settled"), "error": m.get("error"),
            "seconds": m.get("seconds", cap.end), "server_commit": (m.get("server") or {}).get("commit", "")[:12],
            "env": m.get("env"), "settings": m.get("settings"), "graphics": m.get("graphics"),
-           "experimental": m.get("experimental"), "switches": m.get("switches"), "milestones_s": {"anchor": _r(anchor), "graded_ground": m.get("graded_s"),
+           "experimental": m.get("experimental"), "switches": m.get("switches"), "map_release": m.get("map_release"), "milestones_s": {"anchor": _r(anchor), "graded_ground": m.get("graded_s"),
                                                  "far_field_done": m.get("far_done_s")},
            "loading": load, "on_screen": kinds, "heaviest": heavy, "server": server(cap)}
     drive = m.get("drive") or {}
@@ -233,7 +233,8 @@ def text(r):
         g = r["graphics"]
         L.append(f"view {'the horizon' if not g['viewM'] else str(round(g['viewM'] / 1000)) + ' km'}; settings changed: "
                  + (", ".join(f"{k}={v}" for k, v in (r["settings"] or {}).items()) or "none") + "; switches on: "
-                 + (", ".join(r["experimental"] or []) or "none"))
+                 + (", ".join(r["experimental"] or []) or "none")
+                 + (f"; map data: Overture {r['map_release']}" if r.get("map_release") else ""))
     L.append("milestones (s): " + "  ".join(f"{k} {v if v is not None else '-'}" for k, v in r["milestones_s"].items()))
     L += ["", f"{'loading':<16}{'tiles':>6}{'first':>8}{'median':>8}{'last':>8}   all in within 0 / 150 / 300 / 1000 m; sent again"]
     for k, v in r["loading"].items():
@@ -332,7 +333,8 @@ def compare(a, b):
         out["terrain"]["changed_holes"] = len(ha ^ hb)
     out["unsettled"] = [n for n, c in (("a", a), ("b", b)) if not c.meta.get("settled")]
     out["settings"], out["experimental"] = ([c.meta.get(k) for c in (a, b)] for k in ("settings", "experimental"))
-    out["made_with"] = {k: [a.meta.get(k), b.meta.get(k)] for k in ("settings", "switches", "graphics", "extra", "quick", "offline", "rebuild")
+    out["map_release"] = [c.meta.get("map_release") for c in (a, b)]
+    out["made_with"] = {k: [a.meta.get(k), b.meta.get(k)] for k in ("settings", "switches", "map_release", "graphics", "extra", "offline", "rebuild")
                         if a.meta.get(k) != b.meta.get(k)}
     la_, lb_ = loading(a)[0], loading(b)[0]
     out["last_s"] = {k: [la_.get(k, {}).get("last_s"), lb_.get(k, {}).get("last_s")] for k in GROUPS.values()
@@ -374,6 +376,9 @@ def compare_text(d):
          + (", ".join(d["experimental"][k] or []) or "none") for k, n in enumerate("ab")]
     if d["unsettled"]:
         L.append(f"WARNING: {' and '.join(d['unsettled'])} had not finished loading: a difference may only be tiles still on their way")
+    if d["map_release"][0] or d["map_release"][1]:
+        L.append("map data: " + (f"Overture {d['map_release'][0]}" if d["map_release"][0] == d["map_release"][1] else
+                                 f"Overture {d['map_release'][0] or 'not said'} / {d['map_release'][1] or 'not said'}"))
     L += ["",
          f"{'on screen':<16}{'same':>6}{'changed':>9}{'only a':>8}{'only b':>8}{'triangles a':>13}{'b':>10}"]
     for k, v in d["objects"].items():

@@ -64,6 +64,17 @@ def names():
     return [fn.__name__.replace("check_", "").replace("_", "-") for fn in CHECKS]
 
 
+def _still_loading(cap, sc):
+    """What the server still had to send at the scene's time, when that is before the capture's end; None: nothing, or
+    it is the end."""
+    if sc.t >= cap.end:
+        return None
+    p = next((r["m"] for r in reversed(cap.records) if r["m"].get("type") == "load_progress" and r["t"] <= sc.t), None)
+    if p is None:
+        return "nothing counted yet"
+    return {k: p[k] for k in ("ground", "roads", "trees", "far") if isinstance(p.get(k), list) and p[k][0] < p[k][1]} or None
+
+
 def check_session(cap, sc):
     """Did the run end with the world loaded?"""
     m, out = cap.meta, []
@@ -78,6 +89,10 @@ def check_session(cap, sc):
             "the server had not said how much it wants"
         out.append(finding("session", "warning", f"the world had not finished loading when the capture ended ({why})",
                            hint="other findings may only be tiles still on their way; raise --timeout"))
+    left = _still_loading(cap, sc)
+    if left is not None:
+        out.append(finding("session", "warning", f"at {sc.t:.1f} s the world was still loading (done / wanted: {left})",
+                           hint="other findings may only be tiles still on their way; without --at-time it is the end that is checked"))
     if sc.swaps_waiting:
         out.append(finding("session", "warning", "a generation swap was begun and never ended: its tiles are not shown",
                            len(sc.swaps_waiting)))
@@ -398,7 +413,7 @@ def check_near_detail(cap, sc):
     import geotiles
     p = sc.pose or {}
     x, y = float(p.get("x") or 0), float(p.get("y") or 0)
-    if not cap.meta.get("settled"):
+    if not cap.meta.get("settled") or _still_loading(cap, sc) is not None:
         return []
     if not sc.road:
         last = next((r["m"] for r in reversed(cap.records) if r["m"].get("type") == "load_progress"), {})
