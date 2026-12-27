@@ -6,7 +6,10 @@ use earth_world_host::{
     Message, Reply, Server,
 };
 use serde_json::{json, value::to_raw_value, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    io::Write,
+};
 
 pub(super) struct Pending {
     aid: u64,
@@ -26,6 +29,7 @@ pub(super) struct Cached {
     pub fine: u32,
     pub blocked: VecDeque<Box<Completion>>,
     pub awaiting: BTreeMap<u64, Pending>,
+    pub ignored: BTreeSet<String>,
 }
 
 fn refuse(r: &Request<'_>, reason: &str) {
@@ -36,7 +40,25 @@ fn refuse(r: &Request<'_>, reason: &str) {
     let _ = r.reply.send(&payload);
 }
 
+// The names come from the client. Remember and print only so much of them.
+const KIND_CHARS: usize = 40;
+const IGNORED_KINDS: usize = 128;
+
 impl Cached {
+    /// The protocol has no general refusal and the mod stops waiting by itself.
+    /// As the Python server does for unknown messages, log and do not reply.
+    fn ignore(&mut self, kind: &str) {
+        let kind: String = kind.chars().take(KIND_CHARS).collect();
+        if self.ignored.len() < IGNORED_KINDS && !self.ignored.contains(&kind) {
+            // (eprintln would end the server if nobody reads its log any more)
+            let _ = writeln!(
+                std::io::stderr(),
+                "earthd: ignoring message type {kind:?} (not supported by this server, logged once)"
+            );
+            self.ignored.insert(kind);
+        }
+    }
+
     fn activate_pending(&mut self, r: &mut Request<'_>) {
         // Never adopt a globally published frame on another driver's socket.
         // The only candidate is the latest ready reply sent to this client.
@@ -185,7 +207,7 @@ impl Backend for Cached {
                 );
             }
             "commit_anchor" => self.activate_pending(&mut r),
-            _ => {}
+            kind => self.ignore(kind),
         }
     }
 }

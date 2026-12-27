@@ -452,6 +452,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         fine,
         blocked: Default::default(),
         awaiting: Default::default(),
+        ignored: Default::default(),
     };
     let mut host = Host::bind(
         port,

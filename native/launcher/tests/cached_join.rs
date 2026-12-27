@@ -307,6 +307,67 @@ fn stop(server: &mut Server) {
 }
 
 #[test]
+fn unsupported_requests_leave_one_log_line_per_kind_and_no_reply() {
+    let root = fixture();
+    let (mut server, port, sid) = configured(&root.0, |cmd| {
+        cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+            .stderr(Stdio::piped());
+    });
+    let mut player = connect(port);
+    let lease = hello(&mut player, &sid);
+    // Two kinds of the protocol this server does not offer, and an unknown one
+    // with a line break. Only the first message of each kind is logged.
+    let long = "x".repeat(5000);
+    for kind in [
+        "geocode",
+        "radio_setup",
+        "no\nsuch",
+        &long,
+        "geocode",
+        &long,
+    ] {
+        send(&mut player, json!({"type":kind,"id":1,"q":"private"}));
+    }
+    // Supported requests are not reported, even when nothing comes of them.
+    commit(&mut player, 99);
+    send(&mut player, json!({"type":"pose","x":0,"y":0}));
+    // The next frame is the greeting: no invented reply came before it.
+    assert_eq!(hello(&mut player, &sid), lease);
+    let mut errors = server.0.stderr.take().unwrap();
+    stop(&mut server);
+    let mut log = String::new();
+    errors.read_to_string(&mut log).unwrap();
+    let lines: Vec<_> = log.lines().collect();
+    assert_eq!(lines.len(), 4, "{log}");
+    for (line, kind) in
+        lines
+            .iter()
+            .zip([r#""geocode""#, r#""radio_setup""#, r#""no\nsuch""#, "xxx"])
+    {
+        assert!(
+            line.starts_with("earthd: ") && line.contains(kind),
+            "{line}"
+        );
+        assert!(line.len() < 200 && !line.contains("private"), "{line}");
+    }
+}
+
+#[test]
+fn an_unsupported_request_does_not_stop_a_server_whose_log_is_closed() {
+    let root = fixture();
+    let (mut server, port, sid) = configured(&root.0, |cmd| {
+        cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+            .stderr(Stdio::piped());
+    });
+    drop(server.0.stderr.take());
+    let mut player = connect(port);
+    let lease = hello(&mut player, &sid);
+    send(&mut player, json!({"type":"geocode","id":1}));
+    assert_eq!(hello(&mut player, &sid), lease);
+    stop(&mut server);
+}
+
+#[test]
 fn refuse_incompatible_modes_before_opening_the_profile() {
     let scratch = fixture();
     let profile = scratch.0.join("unexpected");
