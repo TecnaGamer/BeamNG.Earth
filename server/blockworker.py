@@ -2089,8 +2089,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         _s.md.side_prefetch(roadsmod.cells_of_tile(frame, tx, ty))
     _dem_warm(frame, roadsmod.tile_bbox(tx, ty), zoom)     # (its ground too: the buildings' bases waited on it)
     mark("warm")
-    cell_keys = roadsmod.cells_of_tile(frame, tx, ty,
-                                       200 if poleprofiles.kit_enabled(pole_profile) else roadsmod.OVERLAP)
+    import standalonepaths
+    standalone_enabled = buildings and standalonepaths.enabled()
+    road_margin = roadsmod.NEAR_M if standalone_enabled else roadsmod.OVERLAP
+    cell_keys = roadsmod.cells_of_tile(frame, tx, ty, 200 if poleprofiles.kit_enabled(pole_profile) else road_margin)
     import mapcells
 
     def road_cell(key):
@@ -2153,6 +2155,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     _scene = (0, 0.0) if buildings else None
     wrows = []
     mapped_lamps = None
+    path_parts = None
     _custom, _entries = [], []      # the 3dmr.eu / local models in the tile, their baked entries (roads.write_tile)
     _bridge_fps = []                # 3dmr model bridges over the tile: no procedural bridge under them
     _bridge_ends = {}
@@ -2323,7 +2326,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         props[:] = furniture.off_buildings(props, rings)     # (no street tree in a house)
         if natural.TREES:               # (nor a made-up one by a mapped tree, natural.py)
             props[:] = natural.off_mapped(props, frame, tx, ty, _s.md, (furniture.G_STREET_TREE,))
-        props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR", bands=bands))
+        drive_rings = (buildingsmod.neighbour_drive_rings(frame, tx, ty, _s.md, skip)
+                       if standalone_enabled and items else ())
+        props.extend(buildingsmod.doors(items, lines, x0, y0, drives, drive_rings=drive_rings,
+                                      infer_fences=frontage_country != "FR", bands=bands))
         props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
         drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
         chunks += drives
@@ -2556,6 +2562,16 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             props.extend(picnic.rows(frame, infra_fn, land_fn, box, elev, picnic.osm_fn(osm, pend), bld_fn))
         except Exception as ex:
             log.warning("picnic: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
+        import localpoi
+        if localpoi.enabled():
+            try:
+                props.extend(localpoi.rows(
+                    frame, infra_fn, land_fn, box, elev, picnic.osm_fn(osm, pend), bld_fn,
+                    clearance=clearance[0] if clearance else None, country=country,
+                    roads_fn=lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"),
+                    urban=urban, widths=_s.widths, left_hand=left_hand))
+            except Exception as ex:
+                log.warning("local pois: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
         P.picnic_faults = picnic.pending_fault(pend)    # (cells still being read: not kept, tq532)
         import busfurniture
         import shelters
@@ -2641,6 +2657,14 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     radar_props, P.speed_traps = radars.tile_rows(frame, box, _s.md, elev, _s.widths, urban)
     if radar_props:
         props = (props or []) + radar_props
+    if items is not None and standalone_enabled:
+        import pathlayout
+        import pedestrianlighting
+        layout = pathlayout.parts(frame, box, cells, urban, _s.widths)
+        path_parts = standalonepaths.surface_parts(layout)
+        props.extend(pedestrianlighting.tile_rows(layout, cells, frame, box, _s.md, drawn,
+            props, mapped_lamps, rings, clearance[0] if clearance else None, near_roads,
+            poleprofiles.lamp_country_selector(pole_profile, frame)))
     import racedig                  # (BNE_RACEWAY_DIG: no prop, pole or wire end on a racetrack's band)
     racedig.tile_clear(frame, cells, props, wires, elev, _s.md)
     P.signs = signs
@@ -2655,6 +2679,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             oil_wells = [r for r, hit in zip(oil_wells, bands.points([r[:2] for r in oil_wells])) if not hit]
         if turbine_rows:
             turbine_rows = [r for r, hit in zip(turbine_rows, bands.points([(r["x"], r["y"]) for r in turbine_rows])) if not hit]
+    props = standalonepaths.finish_props(props, frame, box, cells, urban, _s.widths, path_parts=path_parts)
     P.bld, P.props, P.wires, P.park, P.fuel, P.fuel_pads = bld, props, wires, park, fuel, fuel_pads
     P.fuel_tried = fuel_tried
     P.guardrail_rows, P.garage_sound, P.wells = guardrail_rows, garage_sound, oil_wells

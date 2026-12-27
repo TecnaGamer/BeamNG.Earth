@@ -836,6 +836,8 @@ do
     'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
   local inOrder, defaultOn = {}, {}
   for _, k in ipairs(settings.ORDER) do inOrder[k] = true end
+  exp[#exp + 1] = 'standalonePaths'
+  exp[#exp + 1] = 'localPois'
   for k, since in pairs(settings.DEFAULT_ON) do defaultOn[k] = true; T.check(since == 5, 'default on since version 5: ' .. k) end
   T.check(defaultOn.roadSigns and defaultOn.expDropRails and defaultOn.expCliffWalls, 'default on: the three plan-neutral switches')
   T.check(defaultOn.expWinter and defaultOn.expWetRoads and defaultOn.expLeafCycle and defaultOn.expLocalSnow
