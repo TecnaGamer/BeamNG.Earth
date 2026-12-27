@@ -1609,5 +1609,25 @@ class GolfSurfaceTest(unittest.TestCase):
         self.assertTrue(np.array_equal(rgb[40, 40], [40, 40, 40]))
 
 
+class RasterSampleTest(unittest.TestCase):
+    def test_all_inside_as_with_some_outside(self):
+        import genground
+        from maprasters import Raster
+        rng = np.random.default_rng(6)
+        r = Raster(rng.integers(0, 200, (90, 70)).astype(np.uint8), "EPSG:3857", 1000.0, 5000.0, 2.5, 2.0, nodata=255)
+        x, y = rng.uniform(1000.0, 1000.0 + 174.0, (40, 30)), rng.uniform(5000.0 - 179.0, 5000.0, (40, 30))
+        got = r.sample(x, y)
+        far = r.sample(np.append(x.ravel(), -1e9), np.append(y.ravel(), 0.0))      # (one outside: point by point)
+        self.assertEqual((got.dtype, got.shape, int(far[-1])), (np.uint8, x.shape, 255))
+        np.testing.assert_array_equal(got.ravel(), far[:-1])
+        self.assertTrue((r.sample(np.array([np.nan, 1001.0]), np.array([4999.0, 4999.0])) == [255, r.data[0, 0]]).all())
+        self.assertEqual(r.sample(np.zeros(0), np.zeros(0)).shape, (0,))
+        np.testing.assert_array_equal(genground.canopy_grid(x, y, [None, r]), got)
+        x[0, 0] = 0.0
+        part = genground.canopy_grid(x, y, [r])
+        self.assertEqual(part[0, 0], genground.CANOPY_NODATA)
+        np.testing.assert_array_equal(part.ravel()[1:], got.ravel()[1:])
+
+
 if __name__ == "__main__":
     unittest.main()
