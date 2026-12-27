@@ -715,6 +715,8 @@ class Player:
 
 def small_ram():
     """--small's Max RAM setting: SMALL_RAM_GB, or None where the server's own choice for this machine is lower."""
+    if SERVER not in sys.path:
+        sys.path.insert(0, SERVER)
     import budget
     auto = budget.limit_mb(setting=0)
     return SMALL_RAM_GB if not auto or auto > float(SMALL_RAM_GB) * 1024 else None

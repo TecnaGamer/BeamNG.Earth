@@ -881,6 +881,10 @@ class CaptureTest(Base):
                 self.assertEqual(of("--small").given, {**quick, **({"maxRamGb": want} if want else {})}, gb)
                 self.assertEqual("left at auto" in said.getvalue(), want is None)
         self.assertEqual(of("--small", "--setting", "maxRamGb=6").given["maxRamGb"], "6")
+        # (a process of its own, as the command line's: nothing else has put the server's folder on the path)
+        p = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(ROOT / 'tools' / 'worldlab')!r}); "
+                            "import capture; print(capture.small_ram())"], capture_output=True, text=True, cwd=self.tmp)
+        self.assertIn(p.stdout.strip(), ("4", "None"), p.stderr)
 
     def test_the_switches_are_a_players(self):
         """start.py's own code puts the switches into the server's environment; one set by hand stays."""
