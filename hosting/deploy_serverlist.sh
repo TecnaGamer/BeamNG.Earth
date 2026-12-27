@@ -45,7 +45,8 @@ U=~/.config/systemd/user
 # the private admin token: made once, kept on this machine only
 [ -f telemetry.env ] || { umask 077; printf "BNGE_TELEMETRY_TOKEN=%s\n" "$(head -c 24 /dev/urandom | base64 | tr -d "/+=")" > telemetry.env; }
 chmod 600 telemetry.env
-# (reader.env: the reports' optional read-only key, made by hand: hosting/README.md; the unit reads it when it exists)
+# (reader.env: the reports' optional read-only key and its cut-off, made by hand: hosting/README.md; the unit reads it
+# when it exists)
 [ ! -f reader.env ] || chmod 600 reader.env
 mkdir -p telemetry reports "$U"; chmod 700 reports
 [ -f "$U/bnge-serverlist.service" ] || cp bnge-serverlist.service.template "$U/bnge-serverlist.service"

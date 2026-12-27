@@ -1,5 +1,5 @@
-//! The reports' read-only key against the built collector: what it opens, what stays closed, the hourly limit and the
-//! log. Made-up data in a temporary folder; nothing leaves the machine (a fresh empty country table: no download).
+//! The reports' read-only key against the built collector: what it opens, what stays closed, the hourly limit, the
+//! version cut-off and the log. Made-up data in a temporary folder; nothing leaves the machine (a fresh empty country table: no download).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -28,6 +28,10 @@ impl Drop for Collector {
 }
 
 fn start(tag: &str, main: Option<&str>, reader: Option<&str>) -> Collector {
+    start_from(tag, main, reader, None)
+}
+
+fn start_from(tag: &str, main: Option<&str>, reader: Option<&str>, from: Option<&str>) -> Collector {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("reader-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -37,7 +41,8 @@ fn start(tag: &str, main: Option<&str>, reader: Option<&str>) -> Collector {
     gz.finish().unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bnge-serverlist"));
-    for k in ["BNGE_TELEMETRY_TOKEN", "BNGE_REPORTS_READ_TOKEN", "BNGE_TUNNEL_ADDR", "BNGE_AERIAL_SPOOL"] {
+    for k in ["BNGE_TELEMETRY_TOKEN", "BNGE_REPORTS_READ_TOKEN", "BNGE_REPORTS_READ_FROM_VERSION", "BNGE_TUNNEL_ADDR",
+              "BNGE_AERIAL_SPOOL"] {
         cmd.env_remove(k);
     }
     cmd.env("BNGE_LIST_ADDR", format!("127.0.0.1:{port}")).env("BNGE_LIST_GEOIP", &geo)
@@ -47,6 +52,9 @@ fn start(tag: &str, main: Option<&str>, reader: Option<&str>) -> Collector {
     }
     if let Some(t) = reader {
         cmd.env("BNGE_REPORTS_READ_TOKEN", t);
+    }
+    if let Some(v) = from {
+        cmd.env("BNGE_REPORTS_READ_FROM_VERSION", v);
     }
     let mut child = cmd.stderr(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -85,7 +93,13 @@ impl Collector {
     }
 
     fn send(&self) -> String {
-        let body = format!(r#"{{"install": "{INSTALL}", "v": "1.0.0", "report": {{"kind": "bug", "title": "made up", "note": "{NOTE}"}}}}"#);
+        self.send_as("1.0.0")
+    }
+
+    /// A report made and sent with app version v.
+    fn send_as(&self, v: &str) -> String {
+        let body = format!(r#"{{"install": "{INSTALL}", "v": "{v}", "report": {{"kind": "bug", "title": "made up", "note": "{NOTE}"}},
+                              "server": {{"build": {{"app": "{v}"}}}}}}"#);
         let (code, answer) = self.ask("POST", "/report", None, &body);
         assert_eq!(code, 200, "{answer}");
         answer.split("\"id\":\"").nth(1).unwrap()[..9].to_string()
@@ -131,6 +145,14 @@ fn the_reader_opens_the_reports_and_nothing_else() {
     for file in ["", "meta", "../meta.json", "..%2Fmeta.json", "screenshot.jpg"] {
         assert_eq!(c.ask("GET", &format!("/reports/{id}/{file}"), Some(READER), "").0, 404, "{file}");
     }
+    // a repeated prefix opens nothing (it once opened the file and left the log line without its id)
+    for key in [MAIN, READER] {
+        for path in [format!("/reports/{report}"), format!("/reports//reports/{report}"), format!("/reports{report}"),
+                     format!("//reports/{id}/report.json")] {
+            let (code, text) = c.ask("GET", &path, Some(key), "");
+            assert!(code == 404 && !text.contains(NOTE), "{path}: {code} {text}");
+        }
+    }
     // the public endpoints answer the same with the key as without: a write is refused alike
     for path in ["/report", "/telemetry", "/announce", "/aerial/request"] {
         assert_eq!(c.ask("POST", path, Some(READER), "{}"), c.ask("POST", path, None, "{}"), "{path}");
@@ -145,6 +167,7 @@ fn the_reader_opens_the_reports_and_nothing_else() {
     let reads = c.reads(4);
     assert!(reads.iter().any(|l| l.ends_with("key=main list 200")), "{reads:?}");
     assert!(reads.iter().any(|l| l.ends_with(&format!("key=reader {id} report.json 200"))), "{reads:?}");
+    assert!(!reads.iter().any(|l| l.contains(" ? ") && l.ends_with(" 200")), "every file served is named: {reads:?}");
     let all = c.log.lock().unwrap().join("\n");
     assert!(!all.contains(MAIN) && !all.contains(READER) && !all.contains(NOTE) && !all.contains(INSTALL), "{all}");
 }
@@ -160,6 +183,28 @@ fn the_readers_hourly_limit() {
     assert!((1..=3600).contains(&r.header("Retry-After").unwrap().parse::<u32>().unwrap()));
     assert_eq!(c.ask("GET", "/reports/list", Some(MAIN), "").0, 200, "the main token has no such limit");
     assert_eq!(c.reads(301).len(), 301, "one line per read");
+}
+
+#[test]
+fn the_version_cut_off() {
+    let c = start_from("cutoff", Some(MAIN), Some(READER), Some("1.12.0-beta"));
+    let (old, new) = (c.send_as("1.11.6-beta.dev.780"), c.send_as("1.12.0-beta.dev.801"));
+    let plain = |id: &str| id.replace('-', "");
+    let (code, list) = c.ask("GET", "/reports/list", Some(READER), "");
+    assert!(code == 200 && list.contains(&plain(&new)) && !list.contains(&plain(&old)) && list.contains("\"total\":1"), "{list}");
+    let file = |id: &str, key: &str| c.ask("GET", &format!("/reports/{id}/report.json"), Some(key), "");
+    assert_eq!(file(&new, READER).0, 200);
+    assert_eq!(file(&old, READER), file("0000-0000", READER), "as a report that never was");
+    assert_eq!((file(&old, READER).0, file(&old, MAIN).0), (404, 200));
+    assert!(c.ask("GET", "/reports/list", Some(MAIN), "").1.contains("\"total\":2"));
+    drop(c);
+    // a value that is no version: the read key stays off, the main one works
+    for bad in ["1.12", "next", ""] {
+        let c = start_from("cutoff-bad", Some(MAIN), Some(READER), Some(bad));
+        assert_eq!(c.ask("GET", "/reports/list", Some(READER), "").0, 401, "{bad:?}");
+        assert_eq!(c.ask("GET", "/reports/list", Some(MAIN), "").0, 200);
+        assert!(c.log.lock().unwrap().iter().any(|l| l.contains("BNGE_REPORTS_READ_FROM_VERSION is not a version")));
+    }
 }
 
 #[test]

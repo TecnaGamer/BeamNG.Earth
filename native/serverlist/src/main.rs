@@ -339,10 +339,19 @@ fn main() {
     });
     let token = std::env::var("BNGE_TELEMETRY_TOKEN").ok().filter(|t| t.len() >= 16);
     // the reports' keys (reports.rs): the token and, when set, the read-only one, which opens the reports alone
-    let (keys, refused) = reports::Keys::new(token.clone(), std::env::var("BNGE_REPORTS_READ_TOKEN").ok());
-    match refused {
-        Some(why) => eprintln!("reports: BNGE_REPORTS_READ_TOKEN refused ({why}): the read key is off"),
-        None => eprintln!("reports: the read key is {}", if keys.has_reader() { "on" } else { "off" }),
+    let (mut keys, mut refused) = reports::Keys::new(token.clone(), std::env::var("BNGE_REPORTS_READ_TOKEN").ok());
+    // (the read key's oldest version: a value that is none must not open every report)
+    let from_text = std::env::var_os("BNGE_REPORTS_READ_FROM_VERSION").map(|v| v.to_string_lossy().trim().to_string());
+    let reader_from = from_text.as_deref().and_then(reports::Version::parse);
+    if from_text.is_some() && reader_from.is_none() && keys.has_reader() {
+        keys = reports::Keys::new(token.clone(), None).0;
+        refused = Some("BNGE_REPORTS_READ_FROM_VERSION is not a version like 1.12.0-beta");
+    }
+    match (refused, &from_text) {
+        (Some(why), _) => eprintln!("reports: BNGE_REPORTS_READ_TOKEN refused ({why}): the read key is off"),
+        _ if !keys.has_reader() => eprintln!("reports: the read key is off"),
+        (_, Some(v)) => eprintln!("reports: the read key is on, for reports from version {v} on"),
+        _ => eprintln!("reports: the read key is on, for every stored report"),
     }
     // the performance totals (perf.rs); the key of the installs' daily keyed hashes lives in memory only, new each start
     let salt = {
@@ -380,6 +389,7 @@ fn main() {
         lim.disk_cap = (gb * (1u64 << 30) as f64) as u64;
     }
     let reps = Arc::new(Mutex::new(reports::Reports::new(rep_dir.clone(), lim)));
+    reps.lock().unwrap().set_reader_from(reader_from);
     {
         let r = reps.lock().unwrap();
         eprintln!("reports: {} kept in {} ({} MB)", r.count(), rep_dir.display(), r.used() >> 20);
@@ -579,7 +589,8 @@ fn upload(req: Request, reps: Arc<Mutex<reports::Reports>>, slots: Arc<Slots>, g
 }
 
 /// GET /reports/list and /reports/<id>/<file>: a key only (404 without one configured, 401 with a wrong one), each read
-/// logged. The read key opens a GET here and nothing else, READS_HOUR times an hour (then 429 with Retry-After).
+/// logged. The read key opens a GET here and nothing else, READS_HOUR times an hour and READS_DAY a day (then 429 with
+/// Retry-After).
 fn private_reports(req: &Request, path: &str, reps: &Arc<Mutex<reports::Reports>>, keys: &reports::Keys,
                    reads: &Arc<Mutex<reports::Reads>>) -> Response<std::io::Cursor<Vec<u8>>> {
     if keys.none() {
@@ -596,26 +607,27 @@ fn private_reports(req: &Request, path: &str, reps: &Arc<Mutex<reports::Reports>
     if key == reports::Key::Reader {
         if let Err((wait, log)) = reads.lock().unwrap_or_else(|e| e.into_inner()).take(now) {
             if log {
-                eprintln!("reports: the read key is over {} reads an hour: refused", reports::READS_HOUR);
+                eprintln!("reports: the read key is over its limit ({} reads an hour, {} a day): refused",
+                          reports::READS_HOUR, reports::READS_DAY);
             }
             return json(429, "{\"error\":\"too many reads\"}".into())
                 .with_header(Header::from_bytes(&b"Retry-After"[..], wait.to_string().as_bytes()).unwrap());
         }
     }
-    let resp = read_report(req, path, reps);
+    let resp = read_report(req, path, key, reps);
     eprintln!("{}", reports::read_line(now, key, path, resp.status_code().0));
     resp
 }
 
-fn read_report(req: &Request, path: &str, reps: &Arc<Mutex<reports::Reports>>) -> Response<std::io::Cursor<Vec<u8>>> {
+fn read_report(req: &Request, path: &str, key: reports::Key, reps: &Arc<Mutex<reports::Reports>>)
+               -> Response<std::io::Cursor<Vec<u8>>> {
     let nf = || json(404, "{\"error\":\"not found\"}".into());
     let r = reps.lock().unwrap_or_else(|e| e.into_inner());
     if path == "/reports/list" {
-        return json(200, r.list(&reports::query(req.url())).to_string());
+        return json(200, r.list(key, &reports::query(req.url())).to_string());
     }
-    let mut parts = path.trim_start_matches("/reports/").splitn(2, '/');
-    let (Some(id), Some(name)) = (parts.next(), parts.next()) else { return nf() };
-    let Some((p, ctype)) = r.file(id, name) else { return nf() };
+    let Some((id, name)) = reports::split_path(path) else { return nf() };
+    let Some((p, ctype)) = r.file(key, id, name) else { return nf() };
     drop(r);
     match std::fs::read(&p) {
         Ok(bytes) => Response::from_data(bytes)
