@@ -157,6 +157,73 @@ class BlockCacheTest(unittest.TestCase):
             for n in want:
                 self.assertEqual(got[n], want[n], n)
 
+    def test_a_later_run_finds_the_block(self):
+        """The ids a server gives its run at every start (the folder of its weekly builds, its process id) are in no
+        key: a later run reads the block and the chunks an earlier one kept."""
+        def run(n):
+            return mock.patch.dict(os.environ, {"BNGE_PAGES_SESSION": os.path.join(self.tmp, "session", f"{n}_{n}"),
+                                                "BNGE_GPU_OWNER": str(n)})
+        with run(101):
+            first = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("a"))
+        self.assertTrue(first.kept)
+        with run(202):
+            again = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("b"))
+            step = heightmap.grid(SIZE)
+            moved = _Built(self, self.cache, heightmap.ChunkCache(), step, 0.0, self.out("c"))
+        self.assertIsNotNone(again.hit)
+        self.assertEqual(_files(self.out("a"), first.info, 0, 0), _files(self.out("b"), again.info, 0, 0))
+        self.assertEqual(moved.calls, heightmap.CHUNK * SIZE, "only the new strip")
+
+    def test_inputs_no_key_names_stay_their_runs(self):
+        """What a block reads from data no key names (blockcache._own_run, _own_run_at, _paint_inputs) keeps it to its
+        run: Germany's surveyed road widths and the regional build's countries the chunks too, the photographed ground
+        the block alone; the country, whose norm the stations take, the block's key."""
+        import countrybounds
+        import genground
+        import germanroads
+
+        def keys(run, frame=None):
+            with mock.patch.dict(os.environ, {"BNGE_PAGES_SESSION": run}):
+                bc = blockcache.begin(self.cache, frame or self.frame, 16, 0.0, 0.0, SIZE, self.q, ("test",), None, None,
+                                      heightmap.ChunkCache())
+            revisit.end(bc.scope)
+            return bc.block_key, sorted(bc.chunk_keys.values())
+
+        def moved(frame=None):
+            (b1, c1), (b2, c2) = keys("one", frame), keys("two", frame)
+            self.assertEqual(keys("one", frame), (b1, c1))
+            return b1 != b2, not set(c1) & set(c2)
+        self.assertEqual(moved(), (False, False))
+        self.assertEqual(moved(geodesy.EnuFrame(52.52, 13.40)), (True, True), "Berlin")
+        with mock.patch.object(germanroads, "ON", False):
+            self.assertEqual(moved(geodesy.EnuFrame(52.52, 13.40)), (False, False))
+        for name in ("BNE_EU_ROAD_DETAILS", "BNE_ROADSURF_V3"):
+            with mock.patch.dict(os.environ, {name: "on" if "EU" in name else "surface"}):
+                self.assertEqual(moved(), (True, True), name)
+        with mock.patch.object(genground, "ON", False):
+            self.assertEqual(moved(), (True, False))
+        got = []
+        for code in (None, "GB"):
+            with mock.patch.object(countrybounds, "bundled", return_value=mock.Mock(at=lambda la, lo: code)):
+                got.append(keys("one"))
+        self.assertNotEqual(got[0][0], got[1][0])
+
+        class Offline:
+            def at(self, la, lo):
+                revisit.fault()     # (as a failed fetch says)
+        with mock.patch.object(countrybounds, "bundled", return_value=Offline()):
+            first = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("offline"))
+        self.assertTrue(first.kept, "no border data: kept, as the block of no country")
+        self.assertEqual(first.bc.block_key, got[0][0])
+        self.assertEqual(got[0][1], got[1][1])
+
+    def test_a_hit_ends_its_scope(self):
+        """A block read from the disk leaves no build scope open on its thread (a pool's thread runs on)."""
+        _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("a"))
+        n = revisit.depth()
+        self.assertIsNotNone(_Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("b")).hit)
+        self.assertEqual(revisit.depth(), n)
+
     def test_moved_block_reads_old_chunks(self):
         """A block 128 m on, in a new process: 56 of its 64 chunks from the disk, 8 computed; its heights the ones a
         build from scratch gives, bit for bit."""

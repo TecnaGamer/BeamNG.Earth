@@ -218,5 +218,7 @@ def holes(md, frame, keep, cx, cy, square, elev):
         mask = hole_mask(parts, u, cx, cy, square)
         return mask if mask.any() else None
     except Exception:
+        import revisit
+        revisit.fault()         # (a block without them is not kept: blockcache.py)
         logging.getLogger(__name__).exception("underpass holes of the block at (%s, %s)", cx, cy)
         return None

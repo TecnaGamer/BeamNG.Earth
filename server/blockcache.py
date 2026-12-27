@@ -21,6 +21,9 @@ the road lift); every BNGE_* environment setting but those that change no output
 station yards near it (they level the ground) and for a block its centre, size and height quantum, its chunks' keys and
 the fuel, frontage and bus pads near it (surface.Surface.pad_digest); for both the photo's road surface verdicts this
 run uses round them (roadsurf.area_tags: they change the plans and the paint).
+What a build may read without a name for it in the keys keeps a block to its own run (_own_run, _own_run_at,
+_paint_inputs: the European scenery's and the v3 road surface's countries, Germany's surveyed road widths, the US squares'
+look on photographed ground).
 
 Only complete builds are kept: no revisit.fault() during the build (a download that failed, a map cell or land cover
 not there yet: the hooks every revisit item uses), every cell whose plans reach the block known complete
@@ -45,6 +48,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import threading
 
 import numpy as np
@@ -167,6 +171,11 @@ _ENV_IGNORED = frozenset({
     "BNGE_STALE_ANY_SWITCHES",
     # (tq384 stage 0's opt-in job trace and its run id: records only, jobtrace.py; through BNGE_SERVER_ENV too, env_key)
     "BNGE_JOBTRACE", "BNGE_JOBTRACE_RUN",
+    # (a run's folder of which weekly map data builds it reads, pagesdata.start_session, and the server's process id,
+    # fast.gpu_owner: new at every start, so with them in the keys no run ever found a block of an earlier one. The
+    # builds a block reads are in the keys by name, MapData.versions, but for those of _own_run, whose blocks stay
+    # their run's; the graphics card makes no part of a block)
+    "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
     # (tq408's opt-in short-retry climb, roads.SHORT_CLIMB: when a short road tile is built again, never what; through
     # BNGE_SERVER_ENV too, env_key)
     "BNGE_SHORT_CLIMB",
@@ -243,6 +252,49 @@ def env_key():
                     continue
             out.append((k, v))
     return tuple(sorted(out))
+
+
+DE_PAD_DEG = 0.1        # a block this near Germany's box may read a map cell that reaches into it
+
+
+def _run_id():
+    return os.environ.get("BNGE_PAGES_SESSION", "")
+
+
+def _own_run():
+    """This run's id where a setting makes every block read what no key names, else None: its blocks and chunks are then
+    this run's alone. The European street edges and the v3 road surface take a road's country and town from the weekly
+    regional build (countrybounds; none at all when it could not be had)."""
+    import europewalks
+    import roadshape
+    return _run_id() if europewalks.enabled() or roadshape.SURFACE_PROFILE \
+        or os.environ.get("BNE_ROADSURF_V3", "off") == "surface" else None
+
+
+def _own_run_at(box):
+    """This run's id for a chunk or block (box: lat0, lat1, lon0, lon1) whose roads may take Germany's surveyed widths
+    (germanroads: shards without a build's name, a missing one asked for again after a week), else None."""
+    import germanroads
+    p = DE_PAD_DEG
+    return _run_id() if germanroads.ON and germanroads.tiles_over(box[0] - p, box[2] - p, box[1] + p, box[3] + p) else None
+
+
+def _paint_inputs(box):
+    """What a block's own paint and holes read that no other key part names, over its box: this run's id with the
+    photographed ground (the US squares' look is read from the roof photos on disk so far, blockworker._us_square_looks),
+    and the country of the block's middle, whose norm the stations' platforms take (their underpasses' holes; none
+    without border data)."""
+    import genground
+    import railstations
+    country = None
+    if railstations.ON:
+        import countrybounds
+        try:        # (border data not had is no fault of the block's: the key says which country it was built with)
+            country = revisit.apart(lambda: countrybounds.bundled().at((box[0] + box[1]) / 2, (box[2] + box[3]) / 2),
+                                    drop=lambda _got: sys.maxsize)
+        except Exception:       # (as railstations._group: no country)
+            pass
+    return None if genground.ON else _run_id(), country
 
 
 def settings(grading, md, widths, surface, sea, airports, lids):
@@ -388,6 +440,9 @@ class Build:
                  # (tq557 iso-F: a block holds plan output (graded ground, holes) a release before may have made from
                  # the decision archive's answers; its chunks and the place's note too: none of them read again)
                  "iso": revisit.ISO_EPOCH}
+        run = _own_run()
+        if run is not None:
+            parts["run"] = run
         if hasattr(self, "parts"):      # (the end of a build: what changed, for the log)
             self.why = [n if n != "env" else f"env {sorted(set(self.parts[n]) ^ set(v))}"
                         for n, v in parts.items() if self.parts.get(n) != v]
@@ -403,10 +458,10 @@ class Build:
                             np.concatenate([np.full(len(ks), w), [self.size * s]]))
         surf = self.surface
         import roadsurf     # (the photo's road surface verdicts this run uses round each: the plans' and paint's)
-        tags = [roadsurf.area_tags(b[0], b[2], b[1], b[3]) for b in boxes]
+        tags = [(roadsurf.area_tags(b[0], b[2], b[1], b[3]), _own_run_at(b)) for b in boxes]
         cpads = [(surf.pad_digest(*b, bus_only=True) if surf is not None else b"", tags[i])
                  for i, b in enumerate(boxes[:-1])]
-        bpad = (surf.pad_digest(*boxes[-1]) if surf is not None else b"", tags[-1])
+        bpad = (surf.pad_digest(*boxes[-1]) if surf is not None else b"", tags[-1], _paint_inputs(boxes[-1]))
         self.chunk_keys = {k: _h(base, "heights", int(k[0]), int(k[1]), cpads[i]) for i, k in enumerate(ks)}
         seat_key = () if self.seat is None else (self.seat.key,)
         self.block_key = _h(base, *seat_key, "block", repr(float(self.cx)), repr(float(self.cy)), int(self.size), repr(float(self.q)),
@@ -448,6 +503,7 @@ class Build:
             info["stale"] = gid
             revisit.note_stale_hit(gid)
         self.hit_info = info
+        revisit.end(self.scope)         # (nothing is built: finish is not called, and the scope stayed open on the thread)
         return info
 
     def _latest_path(self):
