@@ -73,12 +73,43 @@ class Seat:
                 for node, z in hits.items():
                     tops.setdefault(node, z)
         self._tops = [(i, j, tops[i, j]) for i, j in sorted(tops)]
+        self._set_extent()
+        self.cacheable = reads.complete
+        self.key = ("deckseat", FORMAT, inputs.hexdigest()) if reads.inputs_complete else None
+
+    def snapshot(self):
+        """This seat as plain data for Seat.again, in another process of this session (blockworker._build's seat_kept):
+        None unless every input was there (cacheable)."""
+        if self.key is None or not self.cacheable:
+            return None
+        r = self._raises
+        return {"key": self.key, "q": self.q, "box": tuple(map(float, self.box)),
+                "raises": (np.array(list(r), np.int64).reshape(-1, 2), np.array(list(r.values()), np.float64)),
+                "tops": (np.array([t[:2] for t in self._tops], np.int64).reshape(-1, 2),
+                         np.array([t[2] for t in self._tops], np.float64))}
+
+    @classmethod
+    def again(cls, frame, cell_fn, q, box, kept):
+        """The seat snapshot() was taken of, nothing read or solved: the caller has checked that no input changed
+        (blockcache.ground_guard). None when it is another box's or quantum's."""
+        import heightmap
+        if kept["q"] != float(q) or kept["box"] != tuple(map(float, box)):
+            return None
+        self = cls.__new__(cls)
+        self.frame, self.cell_fn, self.box = frame, cell_fn, box
+        self.q, self.s = float(q), float(heightmap.SQUARE)
+        (at, dz), (top_at, z) = kept["raises"], kept["tops"]
+        self._raises = {(i, j): d for (i, j), d in zip(at.tolist(), dz.tolist())}
+        self._tops = [(i, j, t) for (i, j), t in zip(top_at.tolist(), z.tolist())]
+        self._set_extent()
+        self.cacheable, self.key = True, kept["key"]
+        return self
+
+    def _set_extent(self):
         self._raise_extent = None
         if self._raises:
             indices = np.asarray(list(self._raises))
             self._raise_extent = ((indices.min(axis=0) - 1) * self.s, (indices.max(axis=0) + 1) * self.s)
-        self.cacheable = reads.complete
-        self.key = ("deckseat", FORMAT, inputs.hexdigest()) if reads.inputs_complete else None
 
     def _end_boxes(self, box):
         """The canonical boxes of the hand-over ends round the frame box (their own, snapped out to the lattice)."""
