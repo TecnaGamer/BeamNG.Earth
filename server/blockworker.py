@@ -1738,16 +1738,7 @@ def _nyc_key(frame, box, cache_dir=None):
     """New York's shard datasets' identities (nycmassing's setbacks, nyctanks' tanks) for the key of a tile that draws
     buildings over ENU box (x0, y0, x1, y1) in frame: None far from the five boroughs (nycshards.identity_near: the key
     as before), else the builds this process froze ("none" before one is pinned, "off" when off). cache_dir: where
-    their manifests are pinned (default the map data's: the Fetches' own). Where a local building pack has records
-    (o3eshapes), (that, ("o3e", its identity))."""
-    import o3eshapes
-    pack = o3eshapes.key_part(frame, box)
-    nyc = _nyc_shards_key(frame, box, cache_dir)
-    return nyc if pack is None else (nyc, ("o3e", pack))
-
-
-def _nyc_shards_key(frame, box, cache_dir):
-    """_nyc_key's New York part."""
+    their manifests are pinned (default the map data's: the Fetches' own)."""
     cd = cache_dir or getattr(_s.md, "cache_dir", None) if _s is not None else cache_dir
     if not cd:
         return None
