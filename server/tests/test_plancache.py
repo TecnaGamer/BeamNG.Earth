@@ -1976,6 +1976,23 @@ class LockTest(unittest.TestCase):
                 return False
             time.sleep(0.02)
 
+    def test_a_full_disk_leaves_no_empty_lock(self):
+        """The lock's file could be made and its holder not written: left there it named no one, so every process that
+        wanted the work waited its whole time for it."""
+        real = os.write
+
+        def write(fd, data):
+            if data.startswith(b"0 ") or b" %d " % os.getpid() in data:
+                raise OSError(28, "No space left on device")
+            return real(fd, data)
+        with mock.patch.object(xproc.os, "write", write):
+            self.assertTrue(self.take(self.lock), "the work is done unlocked")
+        self.assertFalse(os.path.exists(self.lock))
+        self.assertNotIn(self.lock, xproc._HELD)
+        self.assertTrue(self.take(self.lock))
+        self.assertTrue(os.path.exists(self.lock))
+        xproc.release(self.lock)
+
     def test_release_tries_again_while_the_file_is_open_elsewhere(self):
         # Windows: a lock another process has open cannot be removed (WinError 32); a release that gave up at once left
         # the lock behind and every process after it waited (GitHub #435)
