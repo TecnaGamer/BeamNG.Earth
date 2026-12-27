@@ -48,11 +48,15 @@ The settings page shows the short credits (`server/credits.py`, `roof:lod2-de`).
 ## Publishing new shards
 
 1. The files arrive as one folder per country, `lod2/r3/`, with a SHA-256 list
-   (`python tools/check_lod2_shards.py lod2/r3 --write-sums SHA256SUMS`).
+   (`python tools/check_lod2_shards.py lod2/r3 --write-sums SHA256SUMS`). Rows of importer 2 are as good as those of
+   importer 3 (`ACCEPTED` in `tools/build_lod2_roofs.py`); the manifest names each state's. Where the shards were made,
+   `--imports <BNE_LOD2_ROOT>` names the tiles that were not there and still count as done.
 2. `python tools/check_lod2_shards.py lod2/r3 --sums SHA256SUMS --published <today's lod2 folder>` finds nothing wrong.
+   The folder needs today's `manifest.json` too: a state that is lost is found by it.
    It refuses a state the credits do not name: add Saarland ("(c) GeoBasis DE/LVGL-SL, dl-de/by-2-0") and
    Schleswig-Holstein ("(c) GeoBasis-DE/LVermGeo SH, CC BY 4.0") to `server/credits.py` in the same change that switches
    Germany.
 3. Look at a few places in the game with `BNE_LOD2_DIR` set to the folder that holds `lod2/`.
-4. With the owner's go: `ATTRIBUTION.md` and the shards first, the manifest last.
+4. With the owner's go: `ATTRIBUTION.md` and the shards first, the manifest last. Never two builds
+   of one revision on the same day: `built` is the date, and players keep the shards of the first.
 5. Raise that country's `rev` in `server/lod2roofs.SOURCES` to `BUILD_REV`. Until then every player keeps today's roofs.

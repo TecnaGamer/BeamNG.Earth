@@ -1,5 +1,6 @@
 """tools/check_lod2_shards.py: a folder the builder made passes; everything wrong with a delivered one is named, and
 nothing in it is executed or unpacked past its size."""
+import gzip
 import io
 import json
 import os
@@ -56,9 +57,10 @@ class CheckTest(unittest.TestCase):
         np.savez_compressed(path or self.path, **{k: r[k] for k in r.dtype.names})
 
     def manifest(self, **kw):
-        m = {"built": "2027-01-10", "rev": B.REV, "importer": B.IMPORTER, "states": {"HE": len(self.r)},
-             "records": len(self.r), "shards": 1}
+        m = {"built": "2027-01-10", "rev": B.REV, "states": {"HE": len(self.r)}, "records": len(self.r),
+             "shards": 1, "mixed": [], "doubt": {}}
         m.update(kw)
+        m.setdefault("importer", {s: B.IMPORTER for s in m["states"]})
         with open(os.path.join(self.dir, "manifest.json"), "w", encoding="utf-8") as fh:
             json.dump(m, fh)
 
@@ -144,7 +146,9 @@ class CheckTest(unittest.TestCase):
 
     def test_the_manifest(self):
         for kw, what in (({"data": "https://elsewhere.test/"}, "'data'"), ({"rev": 2}, "revision 2"),
-                         ({"importer": 2}, "of importer 2"), ({"records": 5}, "5 records"), ({"shards": 2}, "in 2 shards"),
+                         ({"importer": 2}, "importer 2: each state's"), ({"importer": {"HE": 1}}, "importer {'HE': 1}"),
+                         ({"importer": {}}, "importer {}"), ({"mixed": [self.rel[:-4]]}, "mixed"), ({"mixed": None}, "mixed"),
+                         ({"doubt": {"HE": 2}}, "{'HE': 2}"), ({"records": 5}, "5 records"), ({"shards": 2}, "in 2 shards"),
                          ({"built": "soon"}, "no date"), ({"states": {}}, "without records"),
                          ({"states": {"HE": 9000}}, "add up"), ({"states": {"CH": len(self.r)}}, "CH does not belong"),
                          ({"states": {"XX": len(self.r)}}, "XX is not named in the credits")):
@@ -163,13 +167,72 @@ class CheckTest(unittest.TestCase):
         self.manifest(states={"SL": len(self.r)})
         self.bad("SL is not named in the credits")
 
-    def old(self, r):
+    def old(self, r, states=None):
         """The shard in use today, without a ridge, as a player's cache keeps it."""
         d = os.path.join(self.root, "today")
         os.makedirs(d, exist_ok=True)
         names = [k for k in B.RECORD.names if k != "ridge"]
         np.savez_compressed(os.path.join(d, self.rel.replace("/", "_")), **{k: r[k] for k in names})
+        with open(os.path.join(d, "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump({"built": "2026-11-09", "states": states or {"HE": len(r)}, "records": len(r), "shards": 1}, fh)
         return d
+
+    def test_rows_of_importer_2_are_taken_and_named(self):
+        """Per state, and the border shards with rows of both importers: nothing mixed unsaid."""
+        said = []
+        self.manifest(importer={"HE": 2})
+        self.assertEqual(K.check(self.dir, log=said.append), [])
+        self.assertIn("importer 2: HE", said)
+        half = len(self.r) // 2
+        self.manifest(states={"HE": half, "HB": len(self.r) - half}, importer={"HE": 2, "HB": 3}, mixed=[self.rel[:-4]])
+        self.assertEqual(K.check(self.dir, log=said.append), [])
+        self.assertIn("importer 2: HE, 3: HB", said)
+        self.assertTrue(any("two importers: " + self.rel[:-4] in t for t in said))
+        self.manifest(states={"HE": half, "HB": len(self.r) - half}, importer={"HE": 2, "HB": 3}, mixed=["1/1"])
+        self.bad("mixed")
+
+    def test_a_lost_small_state_fails(self):
+        """Bremen is 0.5 % of Germany: 97 % of all the records found said nothing of it (the review of PR #1578,
+        2026-12-27). Named by the state, by the shard, and either alone is enough."""
+        big = records(8000, 48.6)                           # (another shard, untouched)
+        x, y = (int(v[0]) for v in B.tiles(big["lat"][:1] / 1e6, big["lon"][:1] / 1e6))
+        path = os.path.join(self.dir, str(x), f"{y}.npz")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.write(big, path)
+        old = self.old(self.r, {"HE": 8000 + 300, "HB": 100})
+        np.savez_compressed(os.path.join(old, f"{x}_{y}.npz"), **{k: big[k] for k in big.dtype.names if k != "ridge"})
+        n = 8000 + len(self.r)
+        self.manifest(states={"HE": 8300, "HB": 100}, records=n, shards=2)
+        self.assertEqual(self.check(old=old), [])
+        self.write(self.r[:300])
+        self.manifest(states={"HE": 8300}, records=n - 100, shards=2)
+        got = self.check(old=old)
+        self.assertEqual(len(got), 2, got)
+        self.assertIn("HB: 0 of its 100 rows", got[0])
+        self.assertIn(f"{self.rel} against the published one: found: 300 of 400", got[1])
+        self.manifest(states={"HE": 8300, "HB": 100}, records=n - 100, shards=2)   # (the manifest says it is there)
+        self.assertEqual([b for b in self.check(old=old) if "add up" not in b], got[1:])
+        self.write(self.r)                                  # (the records are there, the state is not named)
+        self.manifest(states={"HE": n}, records=n, shards=2)
+        self.assertEqual(self.check(old=old), got[:1])
+
+    def test_a_published_build_without_its_manifest_is_no_comparison(self):
+        old = self.old(self.r)
+        os.remove(os.path.join(old, "manifest.json"))
+        self.bad("the published build: manifest.json", old=old)
+
+    def test_the_tiles_in_doubt_are_named_where_the_shards_were_made(self):
+        out = os.path.join(self.root, "out")
+        os.makedirs(out)
+        with open(os.path.join(out, "HE.i2.done"), "w") as fh:
+            fh.write("Kassel\nFulda\n")
+        with open(os.path.join(out, "HE.i2.csv.gz"), "wb") as fh:
+            fh.write(gzip.compress(b"500000.0,5600000.0,25832\n"))
+        self.manifest(importer={"HE": 2}, doubt={"HE": 1})
+        self.bad("by state: {'HE': 1}")
+        self.bad("HE: 1 tiles were not there (404) and count as done, among these 2: Kassel Fulda", imports=self.root)
+        self.manifest()                                     # (importer 3's files are not there)
+        self.bad("the import of HE: FileNotFoundError", imports=self.root)
 
     def test_against_the_published_build(self):
         old = self.r.copy()

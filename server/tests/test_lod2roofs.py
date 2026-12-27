@@ -577,10 +577,6 @@ class RevisionTest(Base):
         self.assertEqual((v["lod2"], v["pipeline"]), (lr.identity(md), 1))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CreditTest(unittest.TestCase):
     def test_credited_only_with_a_shard_on_disk(self):
         """Both of today's folder and of a revision's builds (each kept in a folder of its own)."""
@@ -781,3 +777,7 @@ class CountriesTest(unittest.TestCase):
             self.assertIn(c.credit, credits.ORDER)
         self.assertIn("swisstopo", credits.full_label("roof:lod2-ch"))
         self.assertIn("Land and Spatial Development Board", credits.full_label("roof:lod2-ee"))
+
+
+if __name__ == "__main__":
+    unittest.main()

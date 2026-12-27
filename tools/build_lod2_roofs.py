@@ -7,7 +7,8 @@ CityGML never lie on disk at once (rows: ~20 bytes; shards: ~7 bytes a building)
   python tools/build_lod2_roofs.py fetch HE [workers]    resumable: <root>/out/HE.i3.done, HE.i3.csv.gz (IMPORTER)
   python tools/build_lod2_roofs.py shards DIR HE BY ...  <DIR>/<x>/<y>.npz and manifest.json; DIR is the
                                                          revision's folder, published as it: .../lod2/r3 (REV); only
-                                                         from complete imports of this IMPORTER (<root>/out/HE.i3.complete)
+                                                         from complete imports (<root>/out/HE.i3.complete) of this
+                                                         IMPORTER or an older one as good (ACCEPTED: HE.i2.complete)
   python tools/build_lod2_roofs.py validate URL ...      lod2_classify blind on German tiles vs their roofType
 
 Sources: the German states (two-letter codes: AdV CityGML with its roofType); CH (swissBUILDINGS3D 3.0, Switzerland and
@@ -26,6 +27,7 @@ Licences and credits: CREDITS.md.
 import csv
 import ctypes
 import gzip
+import hashlib
 import html
 import io
 import json
@@ -41,6 +43,7 @@ import urllib.error
 import urllib.parse as P
 import urllib.request as U
 import zipfile
+import zlib
 
 try:        # (first: numpy's AVX-512 kernels held back before anything imports numpy, tools/npyfirst.py)
     import npyfirst  # noqa: E402,F401
@@ -64,7 +67,7 @@ CHUNK = 1 << 20
 # ridge: the azimuth of the roof's ridge in whole degrees 0..179 from true north (true_ridge()), NO_RIDGE none (a flat
 # roof, a pyramid). It was in the rows from the start but left out of the shards, so every roof's ridge followed its
 # footprint's long axis (server/lod2roofs.py, buildings.ridge_frame). The rows of IMPORTER 1 have it too, but
-# `shards` takes only complete imports of the current IMPORTER: a new `fetch` first.
+# `shards` takes only complete imports of ACCEPTED revisions: a new `fetch` first.
 RECORD = np.dtype([("lat", "<i4"), ("lon", "<i4"), ("code", "<i2"), ("height", "<u2"), ("roof", "<u2"),
                    ("ridge", "u1")])
 NO_RIDGE = 255
@@ -174,7 +177,7 @@ SHAPELESS = {"5000", "9999"}
 # tile is turned into rows, and `fetch` skips the tiles in its .done log and appends to the same CSV: a resumed or
 # repeated import kept the old rows, or mixed old and new ones (the maintainer's review of PR #1578, 2026-12-01). So
 # the log, the rows and the errors are named by it (out_path: HE.i2.csv.gz), and `shards` reads only a state whose
-# import of this revision is complete (its .complete mark: every tile of the state's list done, none failed).
+# import of one revision is complete (its .complete mark: every tile of the state's list done, none failed).
 # Raised whenever what a tile's rows hold changes: row(), swiss_rows() or tools/lod2_classify.py (classify_rise,
 # split_untyped and classify feed both). It is one for every source: a raise fetches each country again, also one whose
 # rows would not change (the review of PR #1578's fixes, 2026-12-02). 1: the files without a revision in their name.
@@ -182,6 +185,18 @@ SHAPELESS = {"5000", "9999"}
 # 2: a "mixed" (5000) or "other" (9999) roof takes the shape its faces show (SHAPELESS); the ridge's grid bearing is
 # kept to a tenth of a degree (rounded once, in the shards: true_ridge).
 IMPORTER = 3
+# The revisions whose rows `shards` takes, the one it prefers first. 2 is as good as 3: 3 is 2's own reading of the same
+# faces, put in an order of their own first. They part only where 2 took whichever came first in the file and 3 takes
+# the lowest coordinates or azimuth: which of two equally long top edges is the ridge (a square mansard's top, a cross
+# with two equal wings), and among equally large faces the one a side is counted from. Neither knows which is right, and
+# published shards are fixed files, the same for every player: only an import done again comes out the same with 3 alone.
+# A state's rows are all of one revision, and the manifest says which (build). Asking for 3 would have fetched ~600 GB
+# of German states again for nothing (2026-12-27).
+ACCEPTED = (3, 2)
+# Sources whose tile list is a guess (every square of a box, every map sheet of Vienna): most squares or some sheets have
+# no file, and "not there" (404, 410) is an answer. Everywhere else the source itself lists or names the file, so one that
+# is not there is a tile not had: the import stays incomplete (the review of PR #1578, 2026-12-27).
+GUESSED = {"BW", "SN", "WIEN"}
 
 
 def row(el, epsg, part):
@@ -627,32 +642,82 @@ def low():
         pass
 
 
-def out_path(state, kind):
-    """A state's import file of this IMPORTER revision: kind "csv.gz" (the rows), "done" (the tiles done), "err" (the
+def out_path(state, kind, importer=IMPORTER, root=None):
+    """A state's import file of an importer revision (this one's by default): kind "csv.gz" (the rows), "done" (the tiles done), "err" (the
     tiles that failed), "complete" (the mark that every tile is done)."""
-    return os.path.join(ROOT, "out", f"{state}.i{IMPORTER}.{kind}")
+    return os.path.join(ROOT if root is None else root, "out", f"{state}.i{importer}.{kind}")
 
 
 def complete(state):
-    """The state's import of this IMPORTER revision is complete (fetch wrote its mark), else False."""
-    return os.path.exists(out_path(state, "complete"))
+    """The importer revision of the state's complete import (fetch wrote its mark), the first of ACCEPTED; 0: none."""
+    return next((i for i in ACCEPTED if os.path.exists(out_path(state, "complete", i))), 0)
 
 
-def rows(state):
-    with gzip.open(out_path(state, "csv.gz"), "rt", newline="") as f:
+def rows(state, importer=IMPORTER):
+    with gzip.open(out_path(state, "csv.gz", importer), "rt", newline="") as f:
         for r in csv.reader(f):
             yield r
+
+
+def imported(path):
+    """Where each tile of an import's rows lies: [(km east, km north) of its middle row, or None: a tile without rows].
+    fetch appends one gzip member per tile it had. The same rows twice are one tile (a run stopped between a tile's rows
+    and its line in the log fetched it again)."""
+    out, seen, parts, rest, d = [], set(), [], b"", zlib.decompressobj(31)
+    with open(path, "rb") as f:
+        while buf := rest or f.read(CHUNK):
+            parts.append(d.decompress(buf))
+            rest = d.unused_data
+            if d.eof:
+                t = b"".join(parts)
+                parts, d = [], zlib.decompressobj(31)
+                key = hashlib.sha256(t).digest()
+                if t and key in seen:
+                    continue
+                seen.add(key)
+                lines = t.split(b"\n")[:-1]
+                xy = [[float(v) for v in ln.split(b",")[:2]] for ln in lines[::len(lines) // 200 + 1]]
+                out.append(tuple(np.median(xy, 0) / 1000) if xy else None)
+    return out
+
+
+def doubtful(state, importer=IMPORTER, root=None):
+    """(count, names) of the tiles of a state's import that were not there (404, 410) and are in its log as done all the
+    same: importer 2 counted them as empty tiles, for the listed sources too (GUESSED), so its .complete mark does not
+    say that every file was had. The count is exact: such a tile is in the log and has no rows, not even none
+    (imported). The names are those it can be among: a tile whose name has its square is ruled out when rows lie in it."""
+    if state in GUESSED:
+        return 0, []
+    with open(out_path(state, "done", importer, root), encoding="utf-8") as f:
+        names = [n for n in f.read().split("\n") if n]
+    got = imported(out_path(state, "csv.gz", importer, root))
+    count = len(names) - len(got)
+    if count <= 0:
+        return 0, []
+    had = {(int(g[0]) % 1000, int(g[1])) for g in got if g}       # (km; an easting may have its zone in front)
+    at = {n: (int(m[1]), int(m[2])) for n in names if (m := SQUARE.search(n))}
+    size = 1                    # (km: the squares' side, their smallest step east or north)
+    if at:
+        steps = np.concatenate([np.diff(np.unique(v)) for v in zip(*at.values())])
+        size = int(steps.min()) if len(steps) else 1
+    among = [n for n in names if n not in at or not any(
+        (at[n][0] + i, at[n][1] + j) in had for i in range(size) for j in range(size))]
+    return count, among if len(among) >= count else names
+
+
+# A German tile's square in its file's name: km east (its UTM zone in front or not) and km north (47 to 55 N).
+SQUARE = re.compile(r"(?<!\d)(?:3[23]_?)?(\d{3})[_-](5[2-9]\d\d|60\d\d|61[01]\d)(?!\d)")
 
 
 def num(s):
     return float(s) if s else float("nan")
 
 
-def read(state):
+def read(state, importer=IMPORTER):
     """(epsg, rows) of a state, a chunk at a time: (x, y, code, height, roof height, ridge degrees from grid north or
     NaN: none)."""
     out = {}
-    for x, y, epsg, area, roof, height, z0, zr, zt, ridge, part in rows(state):
+    for x, y, epsg, area, roof, height, z0, zr, zt, ridge, part in rows(state, importer):
         try:
             code = int(roof) if roof else 0
         except ValueError:
@@ -704,7 +769,8 @@ def true_ridge(tr, x, y, lon, lat, az):
 
 
 def spool(tmp, epsg, v):
-    """Rows onto the end of their tiles' files: a country does not have to fit in memory."""
+    """Rows onto the end of their tiles' files: a country does not have to fit in memory. Returns the tiles' names."""
+    names = set()
     a = np.array(v, np.float64)
     tr = to_wgs84(epsg)
     lon, lat = tr.transform(a[:, 0], a[:, 1])
@@ -721,6 +787,8 @@ def spool(tmp, epsg, v):
         x, y = divmod(int(t[sl[0]]), 1 << ZOOM)
         with open(os.path.join(tmp, f"{x}_{y}.bin"), "ab") as f:
             f.write(r[sl].tobytes())
+        names.add(f"{x}/{y}")
+    return names
 
 
 # The revision `shards` makes (server/lod2roofs.BUILD_REV) and each source's folder (its SOURCES; every other code is a
@@ -742,6 +810,13 @@ def one_each(r):
     return r[np.unique(key, return_index=True)[1]]
 
 
+def doubt_text(state, count, among, importer):
+    """What to do about a state's doubtful() tiles: only they are asked for again."""
+    return (f"{state}: {count} tiles were not there (404) and count as done, among these {len(among)}: "
+            f"{' '.join(among[:20])}{' ...' if len(among) > 20 else ''}. Take their names out of "
+            f"{state}.i{importer}.done and run `fetch {state}` with the version that made it: it asks for them alone")
+
+
 def build(dest, states):
     folders = {FOLDERS.get(s, "lod2") for s in states}
     parent, name = os.path.split(os.path.normpath(os.path.abspath(dest)))
@@ -750,19 +825,26 @@ def build(dest, states):
                          f"not to {dest} (server/lod2roofs.SOURCES)")
     missing = [s for s in states if not complete(s)]
     if missing:         # (a partial import, or one of another revision, would publish other roofs than the code's)
-        raise SystemExit(f"no complete import of revision {IMPORTER} for {' '.join(missing)}: "
+        raise SystemExit(f"no complete import of revision {' or '.join(map(str, ACCEPTED))} for {' '.join(missing)}: "
                          f"run `fetch` for it until every tile is done ({out_path(missing[0], 'complete')})")
-    per = {}
+    # (which importer each state's rows are of, the tiles two states share with rows of both, the tiles not had: all said
+    # in the manifest, tools/check_lod2_shards.py)
+    per, by, of, doubt = {}, {s: complete(s) for s in states}, {}, {}
     total = files = records = 0
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         for s in states:
             t0 = time.time()
             per[s] = 0
-            for epsg, v in read(s):
+            for epsg, v in read(s, by[s]):
                 if v:
-                    spool(tmp, epsg, v)
+                    for t in spool(tmp, epsg, v):
+                        of.setdefault(t, set()).add(by[s])
                     per[s] += len(v)
-            print(s, per[s], round(time.time() - t0), "s", flush=True)
+            print(s, per[s], "importer", by[s], round(time.time() - t0), "s", flush=True)
+            n, among = doubtful(s, by[s])
+            if n:
+                doubt[s] = n
+                print(doubt_text(s, n, among, by[s]), flush=True)
         for name in sorted(os.listdir(tmp)):
             r = np.fromfile(os.path.join(tmp, name), RECORD)
             r = one_each(r)
@@ -775,14 +857,25 @@ def build(dest, states):
             files += 1
             records += len(r)
     with open(os.path.join(dest, "manifest.json"), "w", encoding="utf-8") as fh:
-        json.dump({"built": time.strftime("%Y-%m-%d"), "rev": REV, "importer": IMPORTER, "states": per,
-                   "records": records, "shards": files}, fh, indent=1)
+        json.dump({"built": time.strftime("%Y-%m-%d"), "rev": REV, "importer": by, "states": per,
+                   "records": records, "shards": files, "mixed": sorted(t for t, i in of.items() if len(i) > 1),
+                   "doubt": doubt}, fh, indent=1)
     print("records", records, "shards", files, "MB", round(total / 1e6, 1), "bytes/record", round(total / records, 1))
 
 
 def fetch(state, workers=2):
     """A state's tiles turned into rows of this IMPORTER revision, resumable: the tiles in its .done log are skipped.
-    Writes the .complete mark when every tile of the state's list is done (none failed)."""
+    Writes the .complete mark when every tile of the state's list is done (none failed). A file that is not there (404)
+    is an empty tile only where the list is a guess (GUESSED); a listed one is tried again by the next run. A state with
+    an import of an older revision in ACCEPTED is not fetched again."""
+    for i in ACCEPTED:
+        if i != IMPORTER and os.path.exists(out_path(state, "complete", i)):
+            print(f"{state}: its import of revision {i} is complete and as good (`shards` takes it): nothing fetched. "
+                  f"To import it again, move {state}.i{i}.* away", flush=True)
+            return
+        if i != IMPORTER and os.path.exists(out_path(state, "done", i)):
+            raise SystemExit(f"{state}: its import of revision {i} is partway. Finish it with the version that began it "
+                             f"(`shards` takes it), or move {state}.i{i}.* away to begin again with revision {IMPORTER}")
     os.makedirs(os.path.join(ROOT, "out"), exist_ok=True)
     os.makedirs(TMP, exist_ok=True)
     low()
@@ -796,7 +889,7 @@ def fetch(state, workers=2):
         raise SystemExit(f"{state}: its tile list is empty; nothing fetched")
     todo = [j for j in every if j[0] not in done]
     print(state, "todo", len(todo), "done", len(done), flush=True)
-    t0, got, rows_n, errs = time.time(), 0, 0, 0
+    t0, got, rows_n, errs, none = time.time(), 0, 0, 0, 0
     with mp.Pool(workers, initializer=low) as pool, open(out_path(state, "csv.gz"), "ab") as out, \
             open(done_p, "a", encoding="utf-8") as dl, open(out_path(state, "err"), "a", encoding="utf-8") as el:
         for i, (name, blob, size, res) in enumerate(pool.imap_unordered(work, todo), 1):
@@ -805,7 +898,11 @@ def fetch(state, workers=2):
                 out.flush()
                 got += size
                 rows_n += res
-            if blob is not None or res == "empty":
+            empty = blob is None and res == "empty"
+            none += empty
+            if empty and state not in GUESSED:
+                empty, res = False, "http 404: listed, but not there"
+            if blob is not None or empty:
                 dl.write(name + "\n")
                 dl.flush()
                 done.add(name)
@@ -816,13 +913,13 @@ def fetch(state, workers=2):
             if i % 200 == 0 or i == len(todo):
                 print(f"{state} {i}/{len(todo)} rows {rows_n} GB {got / 1e9:.1f} err {errs} "
                       f"min {(time.time() - t0) / 60:.0f}", flush=True)
-    print(state, "done: rows", rows_n, "errors", errs, flush=True)
+    print(state, "done: rows", rows_n, "errors", errs, "not there", none, flush=True)
     left = [j[0] for j in every if j[0] not in done]
     if not left:
         with open(mark, "w", encoding="utf-8") as f:
             json.dump({"importer": IMPORTER, "tiles": len(every), "finished": time.strftime("%Y-%m-%d")}, f)
     else:
-        print(state, "incomplete:", len(left), "tiles not done; run fetch again", flush=True)
+        print(state, "incomplete:", len(left), "tiles not done; run fetch again:", *left[:20], flush=True)
 
 
 if __name__ == "__main__":

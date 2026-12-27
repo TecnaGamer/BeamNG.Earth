@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Checks a finished folder of measured roof shards (tools/build_lod2_roofs.py shards) before it is published.
 
-  python tools/check_lod2_shards.py DIR [--published OLD] [--sums FILE]     exit 0: nothing wrong found, 1: problems
+  python tools/check_lod2_shards.py DIR [--published OLD] [--sums FILE] [--imports ROOT]    exit 0: nothing wrong found,
+                                                                                            1: problems
   python tools/check_lod2_shards.py DIR --write-sums FILE                   the checksums to hand over with the files
 
 DIR is the revision's folder, .../lod2/r3. The files are treated as untrusted data: nothing in them is executed, and no
@@ -11,11 +12,14 @@ otherwise hold pickled objects, which run code when loaded, or unpack to any siz
 - the format: exactly the builder's columns and types, equal lengths, at most MAX_RECORDS a shard;
 - the values: each record inside its tile, heights, roof heights, codes and ridges in range, a ridge only on a shape that
   has one, records in the builder's order, no place twice;
-- the counts: the manifest's records, shards and states against the files; its revision and importer against the builder's;
+- the counts: the manifest's records, shards and states against the files; its revision and each state's importer against the builder's
+  (ACCEPTED), the shards with rows of two importers named; no tile that was not there and counted as done ("doubt");
   no key it should not have (a "data" address would send every player there);
 - the credit: every state in it is named in the credits (server/credits.py, docs/LOD2_LICENCES.md);
-- --published OLD: against the shards in use today (<x>/<y>.npz, or <x>_<y>.npz of a player's cache): how many of their
-  records are still there with the same height, roof height and shape;
+- --published OLD: against the shards in use today (<x>/<y>.npz, or <x>_<y>.npz of a player's cache) and their
+  manifest.json: every state still there with about as many rows, and how many of their records are still there with the
+  same height, roof height and shape, in every shard and in all (Bremen is 0.5 % of Germany's: lost, the whole looks fine);
+- --imports ROOT: on the computer that made the shards, its BNE_LOD2_ROOT: the names of the tiles in doubt;
 - --sums FILE: every file against its SHA-256 ("<hash>  <path>" lines, the format of sha256sum), none missing or extra.
 """
 import argparse
@@ -26,6 +30,7 @@ import os
 import re
 import sys
 import zipfile
+import zlib
 
 import numpy as np
 
@@ -36,15 +41,16 @@ import build_lod2_roofs as B  # noqa: E402
 MAX_RECORDS = 2_000_000         # a shard's (a ~25 km tile; Germany's mean is ~100 000)
 MAX_BYTES = 64 << 20            # ... and its file's
 HEADER = 4096                   # an .npy header's bytes at most (these are 128)
-KEYS = {"built", "rev", "importer", "states", "records", "shards"}
+KEYS = {"built", "rev", "importer", "states", "records", "shards", "mixed", "doubt"}
 CODES = {0, 1000, 2100, 2200, 3100, 3200, 3300, 3400, 3500, 3600, 3700, 3800, 3900, 4000, 5000, 9999}
 SHARE = {"found": 0.97, "height": 0.97, "roof": 0.95, "shape": 0.98}    # at least this much of the published build
+SLACK = 20                      # in one shard this many may always be missing or differ (4 of 100 houses torn down)
 RIDGE_SHARE = 0.9               # of the roofs that can have a ridge (the PR's author and the r2 build: 98 %)
 # German state -> what the credits say of it (server/credits.LONG["roof:lod2-de"]; docs/LOD2_LICENCES.md)
 CREDITS = {"BW": "www.lgl-bw.de", "BY": "Bayerische Vermessungsverwaltung", "BE": "Geoportal Berlin", "BB": "LGB",
            "HB": "Landesamt GeoInformation Bremen", "HH": "Freie und Hansestadt Hamburg", "HE": "HVBG", "NI": "LGLN",
            "MV": "GeoBasis-DE/M-V", "NW": "Geobasis NRW", "RP": "LVermGeoRP", "SL": "LVGL-SL", "SN": "GeoSN",
-           "ST": "LVermGeo ST", "SH": "LVermGeo SH", "TH": "TLBG"}
+           "ST": "LVermGeo ST", "SH": "LVermGeo SH", "TH": "GDI-Th"}
 
 
 class Bad(Exception):
@@ -202,27 +208,47 @@ def check_sums(folder, names, text):
     return bad + [f"{n}: another checksum" for n in names if n in want and sha256(os.path.join(folder, *n.split("/"))) != want[n]]
 
 
-def manifest(folder, folder_name, shards, records):
-    """What is wrong with the manifest, given the shards and records found."""
+def read_manifest(folder):
+    """A folder's manifest.json with its states' rows checked. Raises Bad."""
     try:
         with open(os.path.join(folder, "manifest.json"), encoding="utf-8") as fh:
             m = json.loads(fh.read(1 << 20))
         states = m["states"]
         ok = isinstance(states, dict) and all(isinstance(v, int) and v > 0 for v in states.values()) and states
     except (OSError, ValueError, KeyError, TypeError) as e:
-        return [f"manifest.json: {type(e).__name__}: {e}"]
+        raise Bad(f"manifest.json: {type(e).__name__}: {e}") from None
     if not ok:
-        return ["manifest.json: a state without records"]
-    bad = []
+        raise Bad("manifest.json: a state without records")
+    return m
+
+
+def manifest(m, folder_name, shards, records, log):
+    """What is wrong with the manifest m, given the shards ({(x, y)}) and the number of records found."""
+    bad, states = [], m["states"]
     if set(m) != KEYS:
         bad.append(f"manifest.json: keys {sorted(set(m) ^ KEYS)} missing or not known")
-    if (m.get("rev"), m.get("importer")) != (B.REV, B.IMPORTER):
-        bad.append(f"manifest.json: revision {m.get('rev')} of importer {m.get('importer')}, "
-                   f"this code's are {B.REV} and {B.IMPORTER}")
+    if m.get("rev") != B.REV:
+        bad.append(f"manifest.json: revision {m.get('rev')}, this code's is {B.REV}")
+    by = m.get("importer")
+    if not isinstance(by, dict) or set(by) != set(states) or any(i not in B.ACCEPTED for i in by.values()):
+        # (one number for all: the folder is an older tool's, which could keep either of two records of one place)
+        bad.append(f"manifest.json: importer {by!r}: each state's is wanted, one of {B.ACCEPTED} "
+                   "(run this version's `shards` on the same rows)")
+    else:
+        log("importer " + ", ".join(f"{i}: {' '.join(sorted(s for s in by if by[s] == i))}" for i in sorted(set(by.values()))))
+        mixed = m.get("mixed")
+        if not isinstance(mixed, list) or not {str(t) for t in mixed} <= {f"{x}/{y}" for x, y in shards} \
+                or (mixed and len(set(by.values())) < 2):
+            bad.append("manifest.json: mixed: not the shards that hold rows of two importers")
+        elif mixed:
+            log(f"{len(mixed)} shards on the states' borders hold rows of two importers: {' '.join(mixed[:20])}")
+    if m.get("doubt"):
+        bad.append(f"manifest.json: tiles that were not there (404) and count as done, by state: {m['doubt']} "
+                   "(--imports names them where the shards were made)")
     if not re.fullmatch(r"20\d\d-[01]\d-[0-3]\d", str(m.get("built"))):
         bad.append("manifest.json: built is no date")
-    if (m.get("shards"), m.get("records")) != (shards, records):
-        bad.append(f"manifest.json: {m.get('records')} records in {m.get('shards')} shards, found {records} in {shards}")
+    if (m.get("shards"), m.get("records")) != (len(shards), records):
+        bad.append(f"manifest.json: {m.get('records')} records in {m.get('shards')} shards, found {records} in {len(shards)}")
     total = sum(states.values())
     if not 0.9 * total <= records <= total:             # (a building on a border is in both states' rows)
         bad.append(f"manifest.json: the states' rows add up to {total}, the shards hold {records}")
@@ -235,7 +261,35 @@ def manifest(folder, folder_name, shards, records):
     return bad
 
 
-def check(folder, old=None, sums_text=None, log=print):
+def lost_states(old, new):
+    """The states of the published manifest old that the new one lacks, or has with far fewer rows."""
+    return [f"the published build: {s}: {new.get(s, 0)} of its {n} rows are here, at least {SHARE['found']:.0%} expected"
+            for s, n in sorted(old.items()) if n - new.get(s, 0) > (1 - SHARE["found"]) * n]
+
+
+def shares(tot, where, slack=0):
+    """What is below its share (SHARE) in compare()'s counts of a shard, or of all; slack: so many may always be."""
+    n, found, height, roof, shaped, same = tot.tolist()[:6]
+    return [f"{where}: {what}: {a} of {b}, at least {SHARE[what]:.0%} expected"
+            for what, a, b in (("found", found, n), ("height", height, found), ("roof", roof, shaped), ("shape", same, shaped))
+            if b - a > max((1 - SHARE[what]) * b, slack)]
+
+
+def doubts(states, by, root):
+    """The tiles in doubt of the imports the shards were made of (build_lod2_roofs.doubtful), by state."""
+    bad = []
+    for s in sorted(states):
+        try:
+            n, among = B.doubtful(s, by[s], root)
+        except (OSError, KeyError, TypeError, ValueError, zlib.error) as e:
+            bad.append(f"the import of {s}: {type(e).__name__}: {e}")
+            continue
+        if n:
+            bad.append("the import of " + B.doubt_text(s, n, among, by[s]))
+    return bad
+
+
+def check(folder, old=None, sums_text=None, log=print, imports=None):
     """Every problem found in a revision's folder (a list of texts, empty: none)."""
     folder = os.path.abspath(folder)
     name = os.path.basename(os.path.dirname(folder))
@@ -247,7 +301,7 @@ def check(folder, old=None, sums_text=None, log=print):
     if any("not a plain file" in b for b in bad):
         return bad                                      # (nothing is read through a link)
     allowed = set(lod2roofs.tiles_over(-90, -180, 90, 180, box))
-    old = published(old) if old else {}
+    old_folder, old = old, published(old) if old else {}
     tot, got, codes = np.zeros(8, np.int64), {}, np.zeros(3, np.int64)
     for n in names:
         m = re.fullmatch(r"(\d+)/(\d+)\.npz", n)
@@ -267,29 +321,41 @@ def check(folder, old=None, sums_text=None, log=print):
         codes += (pitched.sum(), (pitched & (c["ridge"] != B.NO_RIDGE)).sum(), np.isin(c["code"], (0, 5000, 9999)).sum())
         if xy in old:
             try:
-                tot += compare(columns(old[xy], np.dtype([(k, B.RECORD[k]) for k in B.RECORD.names if k != "ridge"])), c)
+                t = compare(columns(old[xy], np.dtype([(k, B.RECORD[k]) for k in B.RECORD.names if k != "ridge"])), c)
+                tot += t
+                bad += shares(t, f"{n} against the published one", SLACK)
             except Bad as e:
                 bad.append(f"the published {xy[0]}/{xy[1]}: {e}")
     records = sum(got.values())
-    bad += manifest(folder, name, len(got), records)
+    whole = []                                          # (what is wrong with all of it: said first)
+    try:
+        m = read_manifest(folder)
+        whole += manifest(m, name, set(got), records, log)
+        if imports:
+            whole += doubts(m["states"], m.get("importer"), imports)
+    except Bad as e:
+        m = None
+        whole.append(str(e))
     log(f"{records} records in {len(got)} shards; {codes[2]} without a shape; "
         f"{codes[1]} of {codes[0]} pitched roofs have a ridge")
     if codes[1] < RIDGE_SHARE * codes[0]:
         bad.append(f"only {codes[1]} of {codes[0]} pitched roofs have a ridge")
-    if old:
+    if old_folder:
+        try:
+            whole += lost_states(read_manifest(old_folder)["states"], m["states"] if m else {})
+        except Bad as e:        # (without it a lost state could go unnoticed)
+            whole.append(f"the published build: {e}")
         gone = sorted(set(old) - set(got))
         bad += [f"{x}/{y}.npz: published today, missing here" for x, y in gone]
         n, found, height, roof, shaped, same, shapeless, now = tot.tolist()
         log(f"of {n} published records {found} are here: {height} with the same height, {roof} of {shaped} with the same "
             f"roof height, {same} of {shaped} with the same shape; {now} of {shapeless} without a shape have one now")
-        for what, a, b in (("found", found, n), ("height", height, found), ("roof", roof, shaped), ("shape", same, shaped)):
-            if a < SHARE[what] * b:
-                bad.append(f"the published build: {what}: {a} of {b}, at least {SHARE[what]:.0%} expected")
+        whole += shares(tot, "the published build")
         if not n:
-            bad.append("the published build: no record compared")
+            whole.append("the published build: no record compared")
     if sums_text is not None:
         bad += check_sums(folder, names, sums_text)
-    return bad
+    return whole + bad
 
 
 def main(argv=None):
@@ -298,6 +364,7 @@ def main(argv=None):
     ap.add_argument("--published")
     ap.add_argument("--sums")
     ap.add_argument("--write-sums")
+    ap.add_argument("--imports")
     a = ap.parse_args(argv)
     if a.write_sums:
         text = sums(a.dir, files(a.dir)[0])
@@ -309,7 +376,7 @@ def main(argv=None):
     if a.sums:
         with open(a.sums, encoding="utf-8") as fh:
             text = fh.read()
-    bad = check(a.dir, a.published, text)
+    bad = check(a.dir, a.published, text, imports=a.imports)
     for b in bad[:40]:
         print("BAD", b)
     print(f"{len(bad)} problems" if bad else "nothing wrong found"

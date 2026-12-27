@@ -205,21 +205,23 @@ class BuilderTest(unittest.TestCase):
         from lxml import etree
         self.assertIsNone(self.B.row(etree.fromstring(self.gml("30")), 3301, False))
 
-    def built(self, root, rows, dest, mark=True):
+    def built(self, root, rows, dest, mark=True, importer=None):
         """Shards built into dest from a state's rows [(x, y, roofType, height, ridge degrees or "")] in EPSG:25832
-        (ZONE32 standing in for pyproj's), a complete import of this IMPORTER revision (mark False: one without its
+        (ZONE32 standing in for pyproj's), a complete import of an importer revision, this one's by default (mark False: one without its
         .complete mark)."""
         import csv, gzip, os
         os.makedirs(os.path.join(root, "out"), exist_ok=True)
         old, self.B.ROOT = self.B.ROOT, root
         grid, self.B.to_wgs84 = self.B.to_wgs84, lambda epsg: ZONE32
         try:
-            with gzip.open(self.B.out_path("XX", "csv.gz"), "wt", newline="") as f:
+            importer = importer or self.B.IMPORTER
+            open(self.B.out_path("XX", "done", importer), "w").close()
+            with gzip.open(self.B.out_path("XX", "csv.gz", importer), "wt", newline="") as f:
                 w = csv.writer(f)
                 for x, y, code, h, az in rows:
                     w.writerow([x, y, 25832, 120.0, code, h, 300.0, 305.0, 308.0, az, 0])
             if mark:
-                open(self.B.out_path("XX", "complete"), "w").close()
+                open(self.B.out_path("XX", "complete", importer), "w").close()
             self.B.build(dest, ["XX"])
         finally:
             self.B.ROOT, self.B.to_wgs84 = old, grid
@@ -241,7 +243,7 @@ class BuilderTest(unittest.TestCase):
             self.built(root, rows, dest)
             with open(os.path.join(dest, "manifest.json"), encoding="utf-8") as fh:
                 m = json.load(fh)
-            self.assertEqual((m["rev"], m["importer"]), (3, self.B.IMPORTER))
+            self.assertEqual((m["rev"], m["importer"]), (3, {"XX": self.B.IMPORTER}))
 
     def test_the_builder_and_the_server_name_the_same_folders(self):
         sys.path.insert(0, str(ROOT / "server"))
@@ -379,6 +381,145 @@ class BuilderTest(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(root, "lod2", "r3")))
             self.assertEqual(len(self.built(root, [(500000.0, 5300000.0, "3100", 9.0, 0)],
                                             os.path.join(root, "lod2", "r3"))), 1)
+
+    def test_rows_of_importer_2_make_the_same_shards(self):
+        """Importer 2's rows are as good as 3's (ACCEPTED): the same rows, the same shard, and the manifest names the
+        importer of each state; importer 1's (mixed roofs not read from their faces) are refused."""
+        import json, os, tempfile
+        rows = [(500000.0, 5300000.0, "3100", 9.0, 92.0), (500100.0, 5300000.0, "3200", 6.0, 10.0)]
+        got = []
+        for i in (2, 3):
+            with tempfile.TemporaryDirectory() as root:
+                shard, = self.built(root, rows, os.path.join(root, "lod2", "r3"), importer=i)
+                with np.load(shard) as z:
+                    got.append([z[k].tolist() for k in self.B.RECORD.names])
+                with open(os.path.join(root, "lod2", "r3", "manifest.json")) as fh:
+                    m = json.load(fh)
+                self.assertEqual((m["importer"], m["mixed"], m["doubt"]), ({"XX": i}, [], {}))
+        self.assertEqual(got[0], got[1])
+        with tempfile.TemporaryDirectory() as root, self.assertRaises(SystemExit):
+            self.built(root, rows, os.path.join(root, "lod2", "r3"), importer=1)
+
+    def test_a_border_shard_of_two_importers_is_named(self):
+        """Two states in one z10 tile, one of importer 2 and one of 3, and a tile of one alone."""
+        import gzip, json, os, tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(self.B, "ROOT", root), \
+                mock.patch.object(self.B, "to_wgs84", lambda epsg: ZONE32):
+            os.makedirs(os.path.join(root, "out"))
+            for s, i, xs in (("XX", 2, (500100.0,)), ("YY", 3, (500200.0, 600000.0)), ("YY", 2, (0.0,))):
+                with gzip.open(self.B.out_path(s, "csv.gz", i), "wt") as f:
+                    f.writelines(f"{x},5300000.0,25832,120.0,3100,9.0,300.0,305.0,308.0,92.0,0\n" for x in xs)
+                for kind in ("done", "complete"):
+                    open(self.B.out_path(s, kind, i), "w").close()
+            dest = os.path.join(root, "lod2", "r3")
+            self.B.build(dest, ["XX", "YY"])
+            with open(os.path.join(dest, "manifest.json")) as fh:
+                m = json.load(fh)
+            lon, lat = ZONE32.transform(np.array([500100.0]), np.array([5300000.0]))
+            x, y = (int(v[0]) for v in self.B.tiles(lat, lon))
+            self.assertEqual(m["importer"], {"XX": 2, "YY": 3})     # (YY has both: 3's rows, not both)
+            self.assertEqual((m["states"], m["shards"]), ({"XX": 1, "YY": 2}, 2))
+            self.assertEqual(m["mixed"], [f"{x}/{y}"])
+
+    def fetched(self, root, state, jobs, gone):
+        """fetch(state) with every tile there but the gone ones (404)."""
+        import gzip
+        from types import SimpleNamespace
+        from unittest import mock
+
+        class Pool:
+            __init__ = lambda self, *a, **k: None
+            __enter__ = lambda self: self
+            __exit__ = lambda self, *a: False
+            imap_unordered = staticmethod(map)
+
+        def work(job):
+            return (job[0], None, 0, "empty") if job[0] in gone else (job[0], gzip.compress(b"5,6\n"), 1, 1)
+        with mock.patch.object(self.B, "ROOT", root), mock.patch.object(self.B, "TMP", root), \
+                mock.patch.object(self.B, "mp", SimpleNamespace(Pool=Pool)), mock.patch.object(self.B, "work", work), \
+                mock.patch.object(self.B, "jobs", lambda s: [(j, "u") for j in jobs]):
+            self.B.fetch(state)
+            return self.B.complete(state)
+
+    def test_a_listed_file_that_is_not_there_leaves_the_import_incomplete(self):
+        """Bremen's two files are named: with Bremerhaven's a 404 the import said it was complete (the review of PR
+        #1578, 2026-12-27). A square of a guessed grid without a file is empty."""
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(self.fetched(root, "HB", ["HB", "BHV"], {"BHV"}), 0)
+            with open(os.path.join(root, "out", "HB.i3.err")) as fh:
+                self.assertIn("BHV\thttp 404", fh.read())
+            self.assertEqual(self.fetched(root, "HB", ["HB", "BHV"], set()), 3)      # (asked again: there now)
+            self.assertEqual(self.fetched(root, "BW", ["387_5262", "389_5262"], {"387_5262"}), 3)
+
+    def test_a_complete_import_of_importer_2_is_not_fetched_again(self):
+        """The 600 GB are not asked for twice by a newer tool; one that is partway is left to the version that began it."""
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "out"))
+            open(os.path.join(root, "out", "HB.i2.done"), "w").close()
+            with self.assertRaises(SystemExit):
+                self.fetched(root, "HB", ["HB"], set())
+            open(os.path.join(root, "out", "HB.i2.complete"), "w").close()
+            self.assertEqual(self.fetched(root, "HB", ["HB"], set()), 2)
+            self.assertEqual(sorted(os.listdir(os.path.join(root, "out"))), ["HB.i2.complete", "HB.i2.done"])
+
+    def test_the_tiles_importer_2_took_for_empty_are_found(self):
+        """Its log has a listed file that was not there as done, its rows have nothing of it: not even the empty member
+        of a tile without buildings. The count is exact; the names are those no rows speak for."""
+        import gzip, os, tempfile
+
+        def member(e, n):
+            return gzip.compress(f"{e * 1000 + 400.5},{n * 1000 + 700.5},25832,1,3100\n".encode() * 3)
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "out"))
+
+            def doubt(state, names, members):
+                with open(os.path.join(root, "out", f"{state}.i2.done"), "w") as fh:
+                    fh.writelines(n + "\n" for n in names)
+                with open(os.path.join(root, "out", f"{state}.i2.csv.gz"), "wb") as fh:
+                    fh.write(b"".join(members))
+                return self.B.doubtful(state, 2, root)
+            nw = [f"LoD2_32_{e}_5652_1_NW.gml" for e in (280, 281, 282, 283)]
+            all4 = [member(282, 5652), member(280, 5652), gzip.compress(b""), member(283, 5652)]
+            self.assertEqual(doubt("NW", nw, all4), (0, []))
+            self.assertEqual(doubt("NW", nw, all4[:2] + all4[3:]), (1, [nw[1]]))
+            self.assertEqual(doubt("NW", nw, all4[1:]), (1, nw[1:3]))           # (281 has no buildings, or no file)
+            self.assertEqual(doubt("NW", nw, [all4[0]] + all4), (0, []))        # (a tile's rows twice: a stopped run)
+            self.assertEqual(doubt("BY", ["690_5336.gml", "692_5336.gml"], [member(691, 5337)]), (1, ["692_5336.gml"]))
+            self.assertEqual(doubt("HB", ["HB.zip", "BHV.zip"], [member(480, 5880)]), (1, ["HB.zip", "BHV.zip"]))
+            self.assertEqual(doubt("BW", ["387_5262"], []), (0, []))            # (a guessed square)
+
+    def test_importer_3_reads_what_importer_2_read(self):
+        """Why 2 is ACCEPTED: 3 is the same reading of the same faces in another order, so a roof's shape, rise and
+        ridge can differ only where the order decides, between edges as long as each other."""
+        def ridge2(rs):                 # (importer 2's ridge(), PR #1578 at 669452b2d)
+            top = max(p[2] for r in rs for p in r)
+            best, az = 1.0, None
+            for r in rs:
+                for a, b in zip(r, r[1:]):
+                    if top - a[2] < 0.15 and top - b[2] < 0.15:
+                        d = np.hypot(b[0] - a[0], b[1] - a[1])
+                        if d > best:
+                            best, az = d, np.degrees(np.arctan2(b[0] - a[0], b[1] - a[1])) % 180
+            return az
+
+        def turned(faces, deg):
+            c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+            return [[(round(x * c + y * s, 3), round(y * c - x * s, 3), z) for x, y, z in f + f[:1]] for f in faces]
+        gable = [[(-5, -8, 0), (0, -8, 4), (0, 8, 4), (-5, 8, 0)], [(5, -8, 0), (5, 8, 0), (0, 8, 4), (0, -8, 4)]]
+        wing = [[(0, -5, 0), (16, -5, 0), (16, 0, 4), (0, 0, 4)], [(0, 5, 0), (0, 0, 4), (16, 0, 4), (16, 5, 0)]]
+        for deg in (0, 17, 45, 133):
+            for faces in (gable, gable[::-1]):
+                f = turned(faces, deg)
+                self.assertAlmostEqual(ridge2(f), self.B.ridge(self.B.lod2_classify.canonical(f)), delta=0.1)
+            # (a cross with two ridges of 16 m: either is one; 2 takes the file's first, or the longer by a hair of the
+            # rounded corners, 3 the lower azimuth)
+            two = {round(ridge2(turned(f, deg))) % 180 for f in (gable + wing, wing + gable)}
+            both = {deg % 180, (deg + 90) % 180}
+            self.assertTrue(two == both if deg == 0 else two <= both, two)
+            self.assertIn(round(self.B.ridge(self.B.lod2_classify.canonical(turned(gable + wing, deg)))) % 180, both)
 
     def test_fetch_resumes_only_its_own_revision_and_marks_it_complete(self):
         """A .done log of another revision is not this one's: every tile is fetched again into this revision's rows;
