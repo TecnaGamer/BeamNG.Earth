@@ -15,6 +15,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Mapped footpath slabs (experimental, off by default; set BNE_MAPPED_FOOTPATHS=on with sidewalks on): separately mapped sidewalks and paved footways can be low, textured slabs with openings at driveways and crossings (thanks rohansouthwell-glitch, #1614). Checked in a game.
 - German road bridges (experimental, off by default; set BNE_BRIDGE_RAILINGS=on): their edges should get a raised concrete cap, a guard rail outside towns and a steel railing in place of the concrete parapet (thanks Tachy, #1587). Checked in a game on two bridges.
 - Australia: local streets, main roads and freeways should each have their own LED street lamp, taller and with longer arms on larger roads (thanks rohansouthwell-glitch, #1801). Not yet checked in a game by us.
+- Two experimental switches for traffic and Autodrive, both off by default (Settings > World): "Yield after reversing" should make them wait up to 15 seconds for crossing cars before pulling forward again, and "Narrow-road avoidance adjustment" should make them swerve less for oncoming cars on narrow roads (thanks Madlykeanu, #1281). Not yet checked in a game by us.
 
 ### Changed
 - With "Adaptive traffic amount" on (off by default), the number of cars should now also follow the kind of road, its lane count and the time of day: more on motorways, fewer on residential streets and at night (thanks OmdevShastri, #1381). Not yet checked in a game; in small towns or at night it may drop to one car or none.
@@ -61,6 +62,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - Large buildings mapped as rings round a courtyard should keep the courtyard open and their roofs at the mapped height, instead of one solid block or a slope up to its middle. A storey-high top band on a taller building should keep its windows instead of turning into blank sheet metal. Not yet checked in a game.
 - Reduced the chance of a monument's column (a small, tall footprint with no building type in the map) being drawn as a narrow house with rows of windows; it should now be a plain stone shaft. Not yet checked in a game.
 - Models from 3dmr.eu placed by a building's outline should stand over it when the outline is not symmetrical (a five-sided one could be about 20 m off). Not yet checked in a game.
+- Autodrive obstacle avoidance (off by default): reduced the chance that the car lets off the throttle every few seconds on long, clear straights (speed swinging between about 70 and 95 km/h). A late obstacle check now keeps to the distance the previous check found clear instead of stopping (GitHub #1729, thanks Gamepall27, #1776). Not yet checked in a game by us.
+- Reduced the chance of distant ground staying invisible, or of old distant tiles staying drawn, after the world origin moves while new far tiles are still loading (thanks MihneaTeodorStoica, #1477). Checked with new tests only; not yet checked in a game.
+- GPS: flying off a planned road route should no longer ask for a new one again and again (which used up the daily limit of the free routing service); it asks again below about 100 m. If that daily limit is reached, the map now says so and waits for the reset instead of asking on (thanks MihneaTeodorStoica, #1480). Not yet checked in a game by us.
 
 ## 1.11.6 beta (2026-12-21)
 

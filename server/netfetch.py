@@ -39,6 +39,7 @@ chains has its breaker open, and earthd then says "Offline - using cached data" 
 One User-Agent for the whole project (USER_AGENT): the app, its version and the project URL; no
 user name, e-mail, machine name, location or session id is ever sent.
 """
+import calendar
 import collections
 import ioprofiler
 import jobtrace
@@ -681,7 +682,9 @@ class Offline(HostUnavailable):
 
 
 class BudgetExceeded(FetchError):
-    """The host's daily budget is used up (hard), or prefetch / background past 80 % of the soft one."""
+    """The host's daily budget is used up (hard), or prefetch / background past 80 % of the soft one. retry_at: the Unix
+    time the refusing day's budget resets (its end, UTC), whenever the caller gets to read this."""
+    retry_at = None
 
 
 class PolicyDenied(FetchError):
@@ -1878,7 +1881,7 @@ class Fetcher:
     def _check_budget(self, h, url, kind):
         now = self.wall() if h.policy.daily_budget is not None else 0.0
         with self._lock:
-            used = h.day["requests"]
+            used, date = h.day["requests"], self._date
             halve, warning, refusal = h.budget.check(used, kind, now)
             if halve:
                 h.bucket.set_rate(h.policy.rate / 2)
@@ -1892,7 +1895,9 @@ class Fetcher:
             message, count = refusal
             if count:
                 self._bump(h, "budget")
-            raise BudgetExceeded(f"{h.name}: {message}", url, h.name)
+            e = BudgetExceeded(f"{h.name}: {message}", url, h.name)
+            e.retry_at = calendar.timegm(time.strptime(date, "%Y-%m-%d")) + int(DAY)
+            raise e
 
     def allow(self, host, kind="prefetch"):
         """Would a request of this kind be admitted now (without taking anything)?"""
