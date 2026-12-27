@@ -15,7 +15,7 @@ Working notes for moving the world server to Rust and removing Python. Written w
 
 ## Progress
 
-As of 2026-12-27, 10:30 UTC. Nothing of this is merged. #2224 is on top of #2120. #2227 and #2229 are each on top of #2224.
+As of 2026-12-27, 15:30 UTC. Nothing of this is merged. #2224 is on top of #2120. #2227 and #2229 are each on top of #2224.
 
 | Step | State |
 | --- | --- |
@@ -24,4 +24,5 @@ As of 2026-12-27, 10:30 UTC. Nothing of this is merged. #2224 is on top of #2120
 | N3, first part: repairs | Draft #2229, CI green. Six faults, among them joins that failed at many places between about 51 and 58.4 degrees of latitude |
 | N3, second part: copies that are behind `dev` | Waits until `dev` with the road PRs is in #2120's branch |
 | N5: seam to Python workers | Works locally on Linux, not published. With a developer option, one Python worker makes all terrain blocks of a native session, finished instead of provisional. The files were the same as the Python server's in the comparisons with synthetic map data, among them a drive of 121 blocks. One block differed because the Python server had built it without roads and land cover. Offline only. Not tried: real Windows, a real game, real map data, the packaged programs. About 5,200 added lines with tests, more than the 2,600 at which this plan asks for a new decision; we went on locally because the other 25 kinds of worker jobs use the same connection. Published only after the maintainers answer whether they want a separate native server (asked in #2224) |
-| Next | N6 (a), refresh of blocks under the car, or the first part of W1, downloading elevation without Python. Being compared now, local work only |
+| W1, first part: elevation without Python | Works locally on Linux, not published. With a developer option the native server starts with an empty cache and downloads the usual elevation (zoom 0 to 12) itself. Files and provisional blocks were the same as the Python server's at real and synthetic places. It has not yet talked to the real tile host, only to a copy on the same computer, and not run on real Windows. Places with finer regional data still fail: 458 of 4,096 areas, among them Berlin, Paris, London, New York and Tokyo. About 3,600 changed lines with tests, plus a comparison tool of 425 lines on its own branch. No Python is removed yet |
+| Next | Regional elevation and the coarser zooms for distant ground questions |
