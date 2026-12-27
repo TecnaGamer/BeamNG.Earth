@@ -30,7 +30,7 @@ OPENING_M = 4.0         # m kept clear around any other road's pavement (crossov
 MAPPED_REACH_M = 1.5    # m: a mapped barrier this near the median's barrier line (or within half the median) stands for it
 MODULE_M = 3.0          # m: the models' length (the stock jersey barrier, the cable module, Italy's rail)
 EDGE_ALLOW_M = 0.15     # m of a paired carriageway's drawn edge (outside its edge line) the barrier may stand on ...
-SHOULDER_KEEP_M = 0.5   # ... or of its shoulder less this
+SHOULDER_KEEP_M = 0.5   # ... or of its shoulder on the median's side less this (shoulder_allow)
 WIDE_LANES = 3          # lanes a direction (or, unmapped, WIDE_M of carriageway): a rebuilt six-lane motorway
 WIDE_M = 14.0
 
@@ -130,10 +130,20 @@ def flags_of(spec, deck=False, country=None):
             (8 if spec.urban and not (sweden and kmh >= roadsmod.NO_WALK_KMH) else 0) | (16 if wide else 0) | (32 if spec.cls == "motorway" else 0) | (64 if deck else 0))
 
 
+def shoulder_allow(spec, left_hand=False):
+    """m of a paired carriageway's drawn edge the barrier may stand on: its shoulder on the median's side (left of the
+    travel where traffic drives on the right) less SHOULDER_KEEP_M. A motorway's lanes lie towards the median
+    (roads.edge_margin: half the mean shoulder there); by the mean alone the wall stood up to 1 m in the inner lanes
+    of carriageways drawn over each other, and the AI's cars in the wall. Never more than the mean's."""
+    import roads as roadsmod
+    side = (spec.dir or 1) * (-1 if left_hand else 1)
+    margin = min(roadsmod.edge_margin(spec), roadsmod.edge_margin(spec, side))
+    return max(EDGE_ALLOW_M, margin - SHOULDER_KEEP_M)
+
+
 def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), decks=(), bands=None):
     """medians.rs median_modules' (k, 11) for the ground carriageways roads_near ((fid, spec, centreline (k, >= 2),
     ...)) and the bridge decks ((fid, spec, xy (k, 2), z (k,), ...): BridgeProfiles.parts)."""
-    import roads as roadsmod
     import roadmesh
     pts, zs, off, half, flags, keys, allow = [], [], [0], [], [], [], []
     lines = [(item[0], item[1], np.asarray(item[2], np.float64)[:, :2], None) for item in roads_near]
@@ -151,7 +161,7 @@ def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), deck
         half.append(float(spec.width) / 2)
         flags.append(f)
         keys.append(_key(fid, xy))
-        allow.append(max(EDGE_ALLOW_M, roadsmod.edge_margin(spec) - SHOULDER_KEEP_M) if f & 1 else 0.0)
+        allow.append(shoulder_allow(spec, left_hand) if f & 1 else 0.0)
     if not any(f & 1 for f in flags):
         return np.zeros((0, 11), np.float64)
     fast.require(99, "median_modules")

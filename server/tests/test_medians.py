@@ -126,6 +126,30 @@ class MedianTest(unittest.TestCase):
         mids = (m[:, 3] + m[:, 5]) / 2
         self.assertFalse(((mids > 0) & (mids < 22)).any())
 
+    def test_never_in_the_lanes_of_overlapping_carriageways(self):
+        """Carriageways drawn over each other: the barrier may stand on their median shoulders, never in the lanes the
+        AI drives (a motorway's lanes lie towards the median: half its mean shoulder there, roads.edge_margin). It was
+        let 2.5 m in, up to 1 m into the inner lanes: traffic spawned and drove in the wall."""
+        import navgraph
+        stood = {False: 0, True: 0}
+        for lanes, width in ((2, 14.0), (3, 18.0), (4, 22.0)):
+            for left_hand in (False, True):
+                for gap in np.arange(0.0, -6.0, -0.5):
+                    near = pair(gap, width, lanes=lanes)
+                    if left_hand:                   # (mirrored: the median on the travel's right)
+                        near = [(f, sp, xy * (-1.0, 1.0, 1.0), lon) for f, sp, xy, lon in near]
+                    m = mods(near, "GB" if left_hand else "US", left_hand=left_hand)
+                    if not len(m):
+                        continue
+                    stood[left_hand] += 1
+                    for _fid, sp, xy, _lon in near:
+                        # (the lanes' middle is driving_offset to the left of the line)
+                        lane = float(xy[0, 0]) - roads.driving_offset(sp)
+                        side = np.abs(m[:, [2, 4]] - lane).min()
+                        self.assertGreaterEqual(side, navgraph.driving_width(sp) / 2 - 1e-6, (lanes, left_hand, gap))
+        self.assertTrue(all(n >= 9 for n in stood.values()), stood)       # (both sides really had walls)
+        self.assertGreater(len(mods(pair(-1.5, 14.0, lanes=2))), 70, "still a wall where it fits on the shoulders")
+
     def test_never_in_a_carriageway(self):
         # a ramp leaving into the median and a carriageway overlapping the other: nothing on their pavement
         ramp = ("r", spec("motorway", 6.0, 1, link=True), np.array([[2.0, -50.0, 0.0], [2.0, 50.0, 0.0]]), 0.0)
