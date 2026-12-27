@@ -319,7 +319,7 @@ def expires(until, here=False):
     """What the builds whose scope this thread is in read is an answer that holds until `until` (unix s: a remembered
     miss, imagery's "nothing there", buildings.roof_photo_final): they are kept only until then (Build.kept_until,
     store(until=), load: an item past it is not there). In a thread no scope covers: a fault (fault(); nothing could
-    carry the time), here: of no build but this thread's (fault(here=))."""""
+    carry the time), here: of no build but this thread's (fault(here=))."""
     st = getattr(_tl, "stack", None)
     if _uncovered(st):
         fault(here=here)
