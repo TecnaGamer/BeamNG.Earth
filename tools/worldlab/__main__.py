@@ -146,7 +146,7 @@ def do_drive(a):
     names = list(drive.VEHICLES) if a.vehicle == "both" else [a.vehicle]
     r = drive.run(scene.Capture(a.capture), a.at_time, names, a.near)
     print(json.dumps(r, indent=1) if a.json else drive.text(r))
-    return 1 if any(f["severity"] == "error" for f in r["findings"]) else 0
+    return 1 if any(f["severity"] == "error" for f in r["findings"]) or not drive.judged(r["vehicles"]) else 0
 
 
 def do_report(a):
@@ -245,7 +245,7 @@ def parser():
     moment(p)
 
     p = add("drive", do_drive, "Drive a car and a truck down every lane of the AI's roads, on what is solid; exit status 1 when an "
-            "error was found.")
+            "error was found or nothing could be judged.")
     p.add_argument("capture")
     p.add_argument("--vehicle", choices=("car", "truck", "both"), default="both")
     p.add_argument("--near", type=_near, metavar="LAT,LON[,M]", help="only the roads this near a place (150 m)")

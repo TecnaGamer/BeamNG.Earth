@@ -60,7 +60,7 @@ All but `view` take `--json`. `COMMAND --help` lists every option.
 | `render DIR` | Pictures: `--camera` (repeatable) `drive`, `chase`, `orbit`, `top`, `eye`; `--mode` `look kind object level load material height normal`. `--collision` draws the collision shapes, `--wet` the puddles (the game shows them on wet roads only). |
 | `pick DIR X Y` | What that pixel shows. |
 | `check DIR` | Findings; exit status 1 when one is an error. `--only roads,items`. |
-| `drive DIR` | Drives a car and a truck down every lane of the AI's roads; exit status 1 when an error was found. `--vehicle car`, `--near LAT,LON,M`. See below. |
+| `drive DIR` | Drives a car and a truck down every lane of the AI's roads; exit status 1 when an error was found or nothing could be judged. `--vehicle car`, `--near LAT,LON,M`. See below. |
 | `report DIR` | When each kind of tile came and how far round the car it was complete, tiles sent again (and how many of those were unchanged), triangles / materials / MB on screen, the server's CPU, memory, jobs, waits and downloads. |
 | `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ. |
 | `view DIR` | Serves the recording to the browser viewer's page ([VIEWER.md](VIEWER.md)) on 127.0.0.1. No earthd and no Rust build. |

@@ -434,7 +434,8 @@ def follow(hits, graph_z, ok, floors=frozenset()):
                 if gone >= need:                        # (the road goes on where a surface is again)
                     lost, last = last, None
                 continue
-            else:
+            else:                                       # (no floor, but one that begins higher up: its edge)
+                events.append(("blocked", i, face, next(o for a, o in reversed(hits[i]) if a > last)))
                 lost, last = last, None
                 continue
         gone = 0
@@ -796,6 +797,8 @@ def run(cap, t=None, vehicles=("car", "truck"), near=None):
         notes.append("the terrain block is the first one, not yet shaped for the roads: steps and grades are the raw ground's")
     if not cap.meta.get("settled") or checks._still_loading(cap, sc) is not None:
         notes.append("the world had not finished loading: a missing floor or deck may only have been on its way")
+    if not judged(out):
+        notes.append("NOTHING WAS JUDGED: no lane of the AI's roads here is on the terrain block, has its road tile and takes this vehicle")
     found = []
     for kind, places in _places(events).items():
         ex = []
@@ -817,6 +820,11 @@ def run(cap, t=None, vehicles=("car", "truck"), near=None):
         found.append({**f, "examples": ex})         # (all of them, for --json; the text shows the first few)
     return {"at_s": round(sc.t, 2), "vehicles": out, "notes": notes,
             "findings": sorted(found, key=lambda f: checks.ORDER[f["severity"]])}
+
+
+def judged(out):
+    """Did any vehicle drive anywhere?"""
+    return any(v["driven_km"] for v in out.values())
 
 
 def text(r):

@@ -707,6 +707,23 @@ class DriveTest(Base):
         t = np.array([[4 * k + i for i in tri] for k in range(len(spans)) for tri in ((0, 1, 2), (0, 2, 3))])
         return cdae.encode(p, t, material="asphalt"), (0, 10, Z)
 
+    def test_a_floor_that_goes_on_higher_up(self):
+        """No floor for 50 m and a plate over the gap, from its edge on: the ledge and the fall at its end are both told."""
+        holes = np.zeros((N, N), bool)
+        holes[130:146, 108:158] = True
+        for high in (0.4, 0.5, 1.2, 2.4):
+            f = self.drive(holes=holes, parts={"deck": self.plates(((-20, 30),), high)}, vehicles=("car",))["findings"]
+            got = {x["check"]: [e.get("height_m") or e.get("drop_m") for e in x["examples"]] for x in f if x["severity"] == "error"}
+            self.assertEqual(got, {"drop": [high], "blocked": [high]})
+
+    def test_nothing_to_judge(self):
+        r = self.drive(edge=(0, 1, 1, 5.0, 0.2, 3.5), vehicles=("truck",))
+        self.assertIn("NOTHING WAS JUDGED", drive.text(r))
+        self.assertNotIn("NOTHING WAS JUDGED", drive.text(self.drive()))
+        cap = os.path.join(self.tmp, "cap0")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual([worldlab_main().main(["drive", cap, "--vehicle", v]) for v in ("truck", "car")], [1, 0])
+
     def test_a_fall_is_told_once(self):
         """Off a broken bridge 10 m up: not what stands on the ground below; and it goes on where the bridge does."""
         high = {n: [x, y, Z + 10, w] for n, (x, y, _, w) in self.ROAD.items()}
@@ -838,7 +855,7 @@ class DriveTest(Base):
         self.assertEqual(follow([[(0.45, 1), (0.0, 0)]] * n, [-0.05] * n), ([0.45] * n, []))
         self.assertEqual(follow([[(0.0, 1)]] * 9 + [[(1.8, 1), (0.0, 0)]] * n, [0.0] * 9 + [1.8] * n)[0][-1], 1.8)
         # a bank half a metre high in front, a deep underpass under it: no fall
-        self.assertEqual(follow([[(0.0, 0)]] * 20 + [[(0.52, 0), (-3.2, 1)]] * 20, [0.0] * n)[1], [])
+        self.assertEqual(follow([[(0.0, 0)]] * 20 + [[(0.52, 0), (-3.2, 1)]] * 20, [0.0] * n)[1], [("blocked", 20, 0.52, 0)])
         self.assertEqual(follow([[(0.0, 1)]] * 20 + [[(2.4, 2), (-0.6, 0)]] * 20, [0.0] * n)[1], [("drop", 20, 0.6, 0)])      # (a roof over it)
         # in a tunnel, beyond a gap: its deck, though the roof is a tunnel's shape and the deck is not
         z, events = follow([[(0.0, 2)]] * 10 + [[(6.0, 0)]] * 10 + [[(5.0, 2), (0.1, 1)]] * 20, [np.nan] * n, {2})
