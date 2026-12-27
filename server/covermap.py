@@ -44,6 +44,8 @@ DRIVE_IMG_Z, FAR_IMG_Z, SOME_IMG_Z = 16, 13, 11
 IMG_TEXEL_M = 1.0               # the ground photo's texel (areas.IMG_TEXEL_M, earthd BASE_RENDER_PX)
 SAMPLES = 4                     # of a cell wider than a coverage probe or an aerial pack: this many a side looked at
 PROBE_READ_S = 0.3              # coverage probes decoded (is it blank?) per question at most; the next one goes on
+CIP_KEYS = "mapdata/raw/cip/"   # the compact cells (cip.py): one file with many layers of a map data cell
+CIP_READ_S = 0.3                # their heads (which layers) read per question at most: the view's own first
 ADD_CHUNK = 50000               # keys per call while the index is built (the lock is let go between them)
 SIDECAR_EVERY_S = 2.0           # the sidecar files are looked at for new lines at most this often
 # The server's worker processes download DEM tiles and build map data cells themselves (blockworker: their own
@@ -103,7 +105,11 @@ class CoverMap:
         # next one's (a global source's do count as photos: there is no better one)
         own = sorted(n for n, src in imagerymod.SOURCES.items() if local(src)) if imagery is not None else ()
         self.absent = {name: ABSENT0 + i for i, name in enumerate(own)}
-        self.idx = fast._ef.CoverIndex(self.rules + [(f"absent/{n}/", c, 0) for n, c in self.absent.items()])
+        self.idx = fast._ef.CoverIndex(self.rules + [(f"absent/{n}/", c, 0) for n, c in self.absent.items()] +
+                                       [(f"cip/{n}/", LAYER0 + i, 0) for i, n in enumerate(mapdatamod.ALL_LAYERS)])
+        self.mapdata = mapdata
+        self.cips = {}                      # compact cell's key -> the index keys of its layers, None: not read yet
+        self.cips_new = set()               # ... those not read yet
         self.imagery = imagery
         self.blanks = {}                    # coverage probe file -> (its mtime, size, is it blank)
         self.fresh = (None, -1e18)          # (the last freshened view, when)
@@ -129,6 +135,51 @@ class CoverMap:
     def _changed(self, key, added):
         self.pending.append((key, added))   # (under the cache's lock: cache.used / forget / _remove)
 
+    def _cip_event(self, path):
+        """cip's listener: a compact cell this process downloaded (or had)."""
+        path = os.path.abspath(path)
+        if path.startswith(self.root) and self.cache is not None and os.path.exists(path):
+            with self.cache._lock:
+                self.pending.append((path[len(self.root):].replace(os.sep, "/"), True))
+
+    def _cip_cells(self, z, x0, y0, w, h):
+        """The layers of the compact cells not read yet, into the index: a layer the build holds has no file of its own
+        (MapData.has, so a pre-cache makes none), and only the cell's head says which ones it holds. Those of the build
+        in use, once it is open."""
+        import time
+
+        import mapcells
+        import mapdata as mapdatamod
+        arch = self.mapdata.cip.opened() if self.cips_new and getattr(self.mapdata, "cip", None) is not None else None
+        if arch is None:
+            return
+        pre = os.path.relpath(os.path.join(arch.dir, "tiles", "14"), self.root).replace(os.sep, "/") + "/"
+        with self.lock:
+            todo = {k: tuple(int(v) for v in k[len(pre):-len(".cip")].split("/")) for k in self.cips_new
+                    if k.startswith(pre)}
+        s = 14 - z
+
+        def out_of_view(k):
+            x, y = (v >> s if s >= 0 else v << -s for v in todo[k])
+            r = 1 if s >= 0 else 1 << -s        # (a cell's width in the view's)
+            return not (x0 - r < x < x0 + w and y0 - r < y < y0 + h)
+        layers = [n for n in mapdatamod.ALL_LAYERS if mapdatamod._cip_layer(n)]
+        t0, got = time.monotonic(), {}
+        for k in sorted(todo, key=out_of_view):
+            cell = mapcells.CellKey(14, *todo[k])
+            got[k] = [f"cip/{n}/14/{cell.x}/{cell.y}.npz" for n in layers
+                      if self.mapdata.cip.has_section(cell, f"m:{mapdatamod.MapData.layer_name(n)}")]
+            if time.monotonic() - t0 > CIP_READ_S:
+                break
+        with self.lock:
+            for k, keys in got.items():
+                if k in self.cips_new:          # (not removed meanwhile, nor read by another question)
+                    self.cips_new.discard(k)
+                    self.cips[k] = keys
+                    self.idx.add(keys)
+            if got:
+                self.gen += 1
+
     def _miss_event(self, path, added):
         """missindex's listener: a miss this process recorded, cleared or migrated, as its old marker's key."""
         if not path.startswith(self.root):
@@ -151,6 +202,14 @@ class CoverMap:
         out = []
         for item in items:
             key, added, line = item[0], item[1], len(item) > 2
+            if key.startswith(CIP_KEYS):
+                if not added:
+                    self.cips_new.discard(key)
+                    out += [(k, False) for k in self.cips.pop(key, None) or ()]
+                elif key.endswith(".cip") and key not in self.cips:
+                    self.cips[key] = None
+                    self.cips_new.add(key)
+                continue
             if key.startswith("dem/mapterhorn/") and not key.startswith(self.mt_prefix):
                 continue
             col, _, name = key.rpartition("/")
@@ -206,6 +265,8 @@ class CoverMap:
     def build(self, wait=None):
         """The index from the cache's keys (after its start-up walk) and the sidecar lines (after the compaction)."""
         import time
+
+        import cip
         cache = self.cache
         if cache is not None:
             ev = getattr(cache, "_ready_ev", None)
@@ -218,9 +279,14 @@ class CoverMap:
                 keys = list(cache._entries)
             if self._miss_event not in missindex.listeners:
                 missindex.listeners.append(self._miss_event)
-            special = [k for k in keys if k.endswith((missindex.SUFFIX, "/" + missindex.NAME))]
+            if self._cip_event not in cip.listeners:
+                cip.listeners.append(self._cip_event)
+
+            def through_ops(k):
+                return k.endswith((missindex.SUFFIX, "/" + missindex.NAME)) or k.startswith(CIP_KEYS)
+            special = [k for k in keys if through_ops(k)]
             if special:
-                keys = [k for k in keys if not k.endswith((missindex.SUFFIX, "/" + missindex.NAME))]
+                keys = [k for k in keys if not through_ops(k)]
                 with self.lock:
                     keys += [k for k, added in self._ops([(k, True) for k in special])]
             n = 0
@@ -299,7 +365,9 @@ class CoverMap:
         self.fresh = ((z, x0, y0, w, h), now)
         known = cache._entries          # (membership only: a dict lookup, no lock)
         seen, new, cols = 0, [], []
-        for prefix, _cls, _fz in self.rules:
+        arch = self.mapdata.cip.opened() if getattr(self.mapdata, "cip", None) is not None else None
+        cips = [os.path.relpath(os.path.join(arch.dir, "tiles"), cache.root).replace(os.sep, "/") + "/"] if arch else []
+        for prefix in [r[0] for r in self.rules] + cips:
             base = os.path.join(cache.root, *prefix.rstrip("/").split("/"))
             try:
                 zdirs = os.listdir(base)
@@ -402,6 +470,7 @@ class CoverMap:
         except Exception as e:          # (the view as the cache knows it)
             log.debug("cache map: freshen: %s", e)
         self._drain()
+        self._cip_cells(z, x0, y0, w, h)
         self._sidecars()
         self._caps()
         if m == MODES["summary"]:
@@ -587,6 +656,9 @@ class CoverMap:
     def close(self):
         if self._miss_event in missindex.listeners:
             missindex.listeners.remove(self._miss_event)
+        import cip
+        if self._cip_event in cip.listeners:
+            cip.listeners.remove(self._cip_event)
         if self.cache is not None and self.cache.on_change == self._changed:
             with self.cache._lock:
                 self.cache.on_change = None

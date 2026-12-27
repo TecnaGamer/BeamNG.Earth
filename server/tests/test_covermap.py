@@ -19,6 +19,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import areas  # noqa: E402
+import cip  # noqa: E402
 import covermap  # noqa: E402
 import dem as demmod  # noqa: E402
 import imagery  # noqa: E402
@@ -355,7 +356,8 @@ class ReadyToDriveTest(unittest.TestCase):
         revisit.COMPACTED.set()
         self.lidar = 16                                 # Mapterhorn's deepest zoom under the place's z6 tile
         # (what files say is read for so long per question at most: on a busy machine an answer would be a part)
-        for obj, name, v in ((demmod, "cached_coverage", lambda: self.coverage), (covermap, "PROBE_READ_S", 1e9)):
+        for obj, name, v in ((demmod, "cached_coverage", lambda: self.coverage),
+                             (covermap, "PROBE_READ_S", 1e9), (covermap, "CIP_READ_S", 1e9)):
             p = mock.patch.object(obj, name, v)
             p.start()
             self.addCleanup(p.stop)
@@ -467,6 +469,70 @@ class ReadyToDriveTest(unittest.TestCase):
         self.assertEqual(set(self.inside(cm, box)), {1}, "no photos on disk")
         cm.imagery = lambda: None               # (--imagery off: none asked)
         self.assertEqual(set(self.inside(cm, box)), {3})
+
+    def test_map_data_of_compact_cells(self):
+        """With the compact cells on (cdn.json's "cip") a cell's layers come in one file: a pre-cache makes no file of
+        its own for a layer that file holds (MapData.has), and the place is ready all the same. A layer it lacks, or a
+        build not in use, stays missing."""
+        key = mapcells.cell_of(56.2258, -4.856)
+        near = mapcells.CellKey(14, key.x + 1, key.y)
+        held = {f"m:{mapdatamod.MapData.layer_name(n)}": {"a": np.zeros(3)}
+                for n in covermap.DRIVE_LAYERS if n != "landcover"}
+        few = {k: v for k, v in held.items() if k != "m:water"}
+        release, build = test_cip.Archive._build(mock.Mock(tmp=self.tmp.name), {key: held, near: few})
+        md = mapdatamod.MapData(self.tmp.name, fetcher=netfetch.Fetcher(offline=True), release=release)
+        md.cip = cip.Reader(os.path.join(self.tmp.name, "mapdata", "raw"), md.fetcher, release,
+                            base=os.path.join(self.tmp.name, "out"))
+        z, x, y = key.z, key.x, key.y
+        keys = [f"dem/mapterhorn/0.0.13/16/{4 * x + i}/{4 * y + j}.webp" for i in range(8) for j in range(4)]
+        keys += [f"imagery/bngs2/13/{(x + i) >> 1}/{y >> 1}.jpg" for i in range(2)]
+        keys += ["mapdata/raw/cip/2020-01-01.0/feed/cells/tiles/14/%d/%d.cip" % (x + 1, y)]
+        cm = covermap.CoverMap(FakeCache(keys), self.tmp.name, md, imagery=lambda: im)
+        im = self.imagery(generated(S2))
+        self.assertTrue(cm.build(wait=1.0))
+        self.addCleanup(cm.close)
+        ask = (z, x, y, x + 1, y)
+        self.assertEqual(levels(cm, *ask, "mapdata")[0], [0, 0])
+        for k in (key, near):               # (areas.Areas._fetch's steps, with _present's question)
+            for layer in covermap.DRIVE_LAYERS:
+                if layer == "landcover":    # (the planet build has no rasters: its own file, from its source)
+                    cm.cache.on_change(os.path.relpath(md.path(k, layer), self.tmp.name).replace(os.sep, "/"), True)
+                elif not md.has(k, layer) and not (k == near and layer == "water"):
+                    self.assertTrue(md.predownload(k, layer))
+                    cm.cache.on_change(os.path.relpath(md.path(k, layer), self.tmp.name).replace(os.sep, "/"), True)
+        self.assertFalse(os.path.exists(md.path(key, "buildings")), "no file of its own")
+        self.assertEqual(levels(cm, *ask, "mapdata")[0], [2, 1])
+        self.assertEqual(levels(cm, *ask, "summary")[0], [3, 2])
+        self.assertEqual(levels(cm, *ask, "mapdata")[0], [2, 1])
+        # the next start: found by the cache's walk, read once the build is open
+        files = [os.path.relpath(os.path.join(d, n), self.tmp.name).replace(os.sep, "/")
+                 for d, _, names in os.walk(os.path.join(self.tmp.name, "mapdata")) for n in names]
+        files += [os.path.relpath(md.path(k, "landcover"), self.tmp.name).replace(os.sep, "/") for k in (key, near)]
+        again = covermap.CoverMap(FakeCache(keys + files), self.tmp.name, md, imagery=lambda: im)
+        self.assertTrue(again.build(wait=1.0))
+        self.addCleanup(again.close)
+        arch, md.cip._arch = md.cip._arch, {}
+        self.assertEqual(levels(again, *ask, "summary")[0], [2, 2])
+        md.cip._arch = arch
+        self.assertEqual(levels(again, *ask, "summary")[0], [3, 2])
+        gone = f"mapdata/raw/cip/{release}/{build}/cells/tiles/14/{x}/{y}.cip"
+        self.assertIn(gone, files)
+        again.cache.on_change(gone, False)
+        self.assertEqual(levels(again, *ask, "mapdata")[0], [1, 1])
+        # one a worker process downloaded (no word of it here): found on disk in a close view, as its other files
+        import cache as cachemod
+        c = cachemod.Cache(self.tmp.name, 0, start=False)
+        self.addCleanup(c.close)
+        shutil.move(os.path.join(self.tmp.name, gone), os.path.join(self.tmp.name, "aside"))
+        c.scan()
+        last = covermap.CoverMap(c, self.tmp.name, md, imagery=lambda: im)
+        self.assertTrue(last.build(wait=1.0))
+        self.addCleanup(last.close)
+        shutil.move(os.path.join(self.tmp.name, "aside"), os.path.join(self.tmp.name, gone))
+        buildings = covermap.LAYER0 + mapdatamod.ALL_LAYERS.index("buildings")
+        self.assertEqual(last.idx.count(buildings)[0], 0)
+        levels(last, *ask, "mapdata")
+        self.assertEqual(last.idx.count(buildings)[0], 2, "both cells' buildings")
 
     def test_not_ready_stays_not_ready(self):
         box = (56.2158, -4.8760, 56.2358, -4.8360)
@@ -681,6 +747,7 @@ class ReadyToDriveTest(unittest.TestCase):
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_cip  # noqa: E402
 import test_server  # noqa: E402
 
 
