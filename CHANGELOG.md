@@ -47,6 +47,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Motorway exits: the striped wedge between a motorway and its ramp should now end on the painted lines beside it, and the ramp should have one line there instead of two side by side (thanks IThinkImGood, #2179). Not yet checked in a game by us.
 - Belgium: traffic lights should now go from red straight to green, without the red and amber phase before it that Germany and others have (thanks IThinkImGood, #2189). Not yet checked in a game by us.
 - The sea should no longer stand over low coastal land far from where you started (reported in Larnaca, Cyprus): its tiles were tilted against the Earth's curve instead of along it (GitHub #1705, thanks gorevyoneticisi, #2175). Not yet checked in a game.
+- Reduced the chance of mapped paved driveways getting road-lane wear or dirt edges that run out onto the street, also round the corners where they meet it (thanks rohansouthwell-glitch, #2162). Checked in a game by the author on one residential street; the corners with a new test only.
 
 ## 1.11.6 beta (2026-12-21)
 
