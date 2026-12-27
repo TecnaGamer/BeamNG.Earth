@@ -14258,7 +14258,7 @@ async def main_async(args, restart=None):
                       args.surface == "on", None, logging.getLogger().level,
                       airports_run, args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
                       False, args.regional_poles),
-            **poolsmod.tasks_per_child_kw(budget.tasks_per_child() if compact else 0))
+            **poolsmod.tasks_per_child_kw(budget.tasks_per_child() if compact else 0, budget.tasks_keep_mb()))
     make_fast_pool = None
     if road_pool is not None:
         def make_fast_pool(n):          # (the saved areas' fast mode: Server.fast_precache)

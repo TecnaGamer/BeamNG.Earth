@@ -97,6 +97,10 @@ TIERS = ("desktop", "small", "lean", "emergency")
 # process would finish the whole queue beside the new one), and it grew to 1.58 GB in 8 minutes of Baltimore + I-95
 # (drive_mem, 2026-11-12). BNGE_TASKS_PER_CHILD=<n>, 0 off.
 LEAN_TASKS_PER_CHILD = 40
+# ... unless it is still small then (tasks_keep_mb: this part of its ceiling SHED_MB, 1,000 MB on a 16 GB PC): it goes
+# on, looked at after each further job. A road process that had made its 40 tiles held up to ~1 GB, one that had read
+# them from disk ~170 MB (Baltimore, 2026-12-27)
+TASKS_KEEP_FRAC = 5.0 / 7.0
 
 
 def tasks_per_child():
@@ -106,6 +110,11 @@ def tasks_per_child():
         return max(0, int(v)) if v != "" else LEAN_TASKS_PER_CHILD
     except ValueError:
         return LEAN_TASKS_PER_CHILD
+
+
+def tasks_keep_mb():
+    """MB under which a road process goes on past tasks_per_child() jobs (TASKS_KEEP_FRAC); 0 without a ceiling."""
+    return TASKS_KEEP_FRAC * SHED_MB if SHED_MB > 0 else 0.0
 
 
 # The player's Max RAM for BeamNG.Earth (the settings page's maxRamGb; cpupin.apply_player_settings or earthd
