@@ -33,6 +33,7 @@ KIND_OF = {"deck": "deck", "bld": "building", "bld2": "building", "bld3": "build
            "railcol3": "collision", "buscol": "collision",
            "boundary": "fence", "boundary2": "fence", "boundary3": "fence", "boundary4": "fence",
            "hedge": "hedge", "hedge2": "hedge", "hedge3": "hedge", "hedge4": "hedge",
+           "hedgeStock": "hedge", "hedgeStock2": "hedge", "hedgeStock3": "hedge", "hedgeStock4": "hedge",
            "modelRamp": "road", "modelRampCol": "collision"}
 NUMBERED = re.compile(r"(deckCol|cliffCol|cliffStrip|cliff)\d*")
 NUMBERED_KIND = {"deckCol": "collision", "cliffCol": "collision", "cliffStrip": "cliff", "cliff": "cliff"}

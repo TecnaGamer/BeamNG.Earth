@@ -4273,7 +4273,7 @@ class Server:
                                    turbines=turbine_rows, towns=town_faces,
                                    walk_ground=lambda x, y: roadmeshmod.drawn_ground(
                                        anchor.frame, drawn, np.c_[x, y], self.anchor_q(anchor)),
-                                   speed_traps=speed_traps, boundary_meshes=bounds.meshes)
+                                   speed_traps=speed_traps, boundary_meshes=bounds.meshes, hedge_props=bounds.hedges)
 
     def set_dej(self, on):
         """The settings page's German junction signs switch (message german_junctions): True when it changed (the road

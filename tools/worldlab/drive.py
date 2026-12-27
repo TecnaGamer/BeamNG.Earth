@@ -91,7 +91,7 @@ HINTS = {
 TUNNEL = "tunnel"           # (in an edge of with_tunnels, where the graph's own have a number or null)
 CLIFF_DRAWN = re.compile(r"cliff(Strip)?\d*")
 NO_COLLIDE = frozenset((    # trees.lua: the placed items a car drives through (and its saplings, by their mesh's height)
-    "tuft fern nz_shrub_north nz_shrub_south fr_j1 fr_j3 fr_j6 shrub desert_shrub door lamplens high_mast_light "
+    "mapped_hedge tuft fern nz_shrub_north nz_shrub_south fr_j1 fr_j3 fr_j6 shrub desert_shrub door lamplens high_mast_light "
     "fr_lantern_light lampglow wallsign_logistics wallsign_rentabox wallsign_lemon wallsign_turboburger rooftank").split())
 
 

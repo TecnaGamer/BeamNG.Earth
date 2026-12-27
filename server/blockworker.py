@@ -2558,6 +2558,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     P.tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls)
     mark("tunnel_mesh")
     P.boundary_meshes = bounds.meshes
+    P.hedge_props = bounds.hedges
     from cliffsettings import SETTINGS as cliff_settings
     P.cliff = None
     if cliff_settings.enabled:
@@ -2833,7 +2834,7 @@ def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, 
                                barrier_mesh=P.barrier_mesh, barrier_chunks=P.barrier_chunks, turbines=P.turbines, towns=P.town_faces,
                                walk_ground=lambda x, y: roadmeshmod.drawn_ground(frame, P.drawn, np.c_[x, y], q),
                                speed_traps=P.speed_traps, bus_col=P.bus_col, cliff_mesh=P.cliff,
-                               boundary_meshes=P.boundary_meshes) + (P.fuel_pads, P.fuel_tried)
+                               boundary_meshes=P.boundary_meshes, hedge_props=P.hedge_props) + (P.fuel_pads, P.fuel_tried)
     mark("write")
     return out
 
@@ -2985,7 +2986,8 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
                                    turbines=getattr(P, "turbines", ()), towns=getattr(P, "town_faces", None),
                                    speed_traps=getattr(P, "speed_traps", ()), bus_col=getattr(P, "bus_col", None),
                                    cliff_mesh=getattr(P, "cliff", None),
-                                   boundary_meshes=getattr(P, "boundary_meshes", None))
+                                   boundary_meshes=getattr(P, "boundary_meshes", None),
+                                   hedge_props=getattr(P, "hedge_props", None))
         with open(os.path.join(tmpdir, f"roads_0_{tile}_None.json"), encoding="utf-8") as f:
             data = json.loads(f.read())
         files = roadsmod.shape_files(0, tile, None)

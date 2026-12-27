@@ -24,7 +24,7 @@ MATCH_M = 1.0
 GATE_WIDTH_M = 3.5
 MAX_VERTS = 60000
 PARTS = 4                        # as for buildings: each shape stays under the engine's 16-bit indices
-FIELDS = tuple(f"{kind}{n if n > 1 else ''}" for kind in ("boundary", "hedge") for n in range(1, PARTS + 1))
+FIELDS = tuple(f"{kind}{n if n > 1 else ''}" for kind in ("boundary", "hedge", "hedgeStock") for n in range(1, PARTS + 1))
 KINDS = {"fence", "wall", "hedge"}
 GATES = {"gate", "lift_gate", "entrance"}
 PATH_CLASSES = {"footway", "path", "cycleway", "bridleway", "pedestrian", "steps"}
@@ -38,6 +38,14 @@ HEDGE = "bne_barrier_hedge"
 _PRISM_P, _PRISM_T, _PRISM_UV = roadmesh.barrier_solid(
     np.array([[0., -.5], [1., -.5]]), np.array([[0., 1.], [0., 1.]]), np.zeros(2), np.ones(2),
     section=((0, 0), (1, 0), (1, 1), (0, 1)))
+HEDGE_CORE = "bne_hedge_core"
+# Italy's cypress_hedge_3m: native object bounds, all visible detail levels (metres).
+# Forest scales uniformly; only shapes fitting the mapped width/height may replace a mesh.
+HEDGE_HEIGHT = 1.69180287
+HEDGE_WIDTH = 0.8498748
+HEDGE_PITCH = 1.84               # overlaps even the shortest (2.0444 m) detail level
+HEDGE_REACH = 1.35               # half length plus a conservative wind/end allowance
+HEDGE_MAX_ITEMS = 256            # a whole hedge tile fits below every Forest rank cap
 
 
 
@@ -273,6 +281,74 @@ def _prism(a, b, width, za, zb, height, material, station=0.0):
     return p, _PRISM_T, uv, material
 
 
+def _hedge(a, b, width, za, zb, height, station, end_station=None, simple=False):
+    """Stock cypress leaf cards around an inset core; no opaque exterior box. Its primitives
+    [(positions, triangles, uv, material)].
+
+    Cards follow source stations, with deterministic offsets and atlas choices. Clip their geometry and UVs
+    together at the mapped envelope, including gate ends; no card extends into an opening.
+    """
+    length = dnp.norm(b - a)
+    if length < 1e-6:
+        return []
+    stop = station + length if end_station is None else end_station
+    direction = (b - a) / length
+    normal = np.array([-direction[1], direction[0]])
+    if simple:
+        # Extreme density retains the old eight-vertex budget with two cutout sheets, never a solid wall.
+        p = np.array([[*a, za], [*b, zb], [*b, zb + height], [*a, za + height],
+                      [*(a - normal * width / 2), za + height / 2],
+                      [*(b - normal * width / 2), zb + height / 2],
+                      [*(b + normal * width / 2), zb + height / 2],
+                      [*(a + normal * width / 2), za + height / 2]])
+        uv = np.array([[station, 0], [stop, 0], [stop, height], [station, height],
+                       [station, 0], [stop, 0], [stop, width], [station, width]]) * [2, 1]
+        return [(p, np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]]), uv, HEDGE)]
+    # The core is narrower and lower than the leaf envelope; its stock leaf texture fills small sight gaps.
+    p, tri, uv, material = _prism(a, b, width * 0.55, za, zb, height * 0.88, HEDGE_CORE, station)
+    core = p, tri, uv * [3, 2], material
+    points, tex, triangles = [], [], []
+
+    def card(x, y, z, u, v, atlas):
+        first = len(points)
+        x, y, z = np.broadcast_arrays(x, y, z)
+        xy = a + x[:, None] * direction + y[:, None] * normal
+        points.extend(np.c_[xy, za + (zb - za) * x / length + z])
+        col, row = atlas % 2, (atlas // 2) % 4
+        tex.extend(np.c_[(col + u) / 2, (row + v) / 4])
+        triangles.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]])
+
+    rows = max(1, int(np.ceil(height / 0.5)))
+    for cell in range(int(np.floor(station / 0.55)) - 1, int(np.ceil(stop / 0.55)) + 1):
+        centre = (cell + 0.5) * 0.55
+        lo, hi = max(station, centre - 0.43), min(stop, centre + 0.43)
+        if hi - lo < 1e-6:
+            continue
+        x = np.array([lo, hi, hi, lo])
+        u = (x - centre + 0.43) / 0.86
+        x = (x - station) * length / (stop - station)
+        for side in (-1, 1):
+            for row in range(rows):
+                noise = dnp.sin(cell * 12.9898 + row * 78.233 + side * 37.719)
+                centre_z = (row + 0.5) * height / rows + noise * 0.06 * min(height, 1)
+                bottom, top = max(0, centre_z - 0.4), min(height, centre_z + 0.4)
+                z = np.array([bottom, bottom, top, top])
+                v = (z - centre_z + 0.4) / 0.8
+                # Slightly crossed, recessed layers break repeated flat panels while staying inside mapped width.
+                y = side * width * (0.36 + noise * 0.07) + (u - 0.5) * width * 0.1
+                card(x, y, z, u, v, cell * 3 + row * 5 + side)
+        card(x, np.array([-0.5, -0.5, 0.5, 0.5]) * width,
+             height * (0.94 + 0.03 * dnp.sin(cell * 7.13)), u, np.array([0., 0, 1, 1]), cell * 7)
+    # Leafy ends, including short pieces next to gates, use their own atlas coordinates.
+    for end in (0, 1):
+        for row in range(rows):
+            bottom, top = max(0, (row + 0.5) * height / rows - 0.4), min(height, (row + 0.5) * height / rows + 0.4)
+            card(np.full(4, end * length), np.array([-0.5, 0.5, 0.5, -0.5]) * width,
+                 np.array([bottom, bottom, top, top]), np.array([0., 1, 1, 0]),
+                 np.array([0., 0, 1, 1]), int(station / 0.55) + row + end)
+    return [core, (np.asarray(points), np.asarray(triangles), np.asarray(tex), HEDGE)]
+
+
 def _wall(run, spans, z):
     """Continuous sides between true bends/gaps; shared source mitres and UV phase survive tile cuts.
     Its primitives [(positions, triangles, uv, material)]."""
@@ -340,6 +416,8 @@ class _Mesh:
         """Whether all of prims [(p, tri, uv, material)] still fit in the PARTS meshes (as add packs them)."""
         parts, n = len(self.parts), self.n
         for p, _tri, _uv, _material in prims:
+            if len(p) > MAX_VERTS:
+                return False
             if n + len(p) > MAX_VERTS:
                 parts, n = parts + 1, 0
             n += len(p)
@@ -386,13 +464,14 @@ class _Mesh:
         return out
 
 
-def _spans(r, box):
+def _spans(r, box, extra=()):
     """Exact gap and tile cuts; sample phase stays on the original piece, not the clipped tile."""
     s = r.s
     # Clip before resampling: a huge feature may contain many kilometres outside this tile.
     for piece in roads.clip_polyline(np.c_[r.xy, s], *box):
         start, end = piece[0, 2], piece[-1, 2]
         cuts = [start, end, *piece[:, 2]]
+        cuts.extend(v for v in extra if start < v < end)
         cuts.extend(np.arange(np.ceil(start / STEP_M) * STEP_M, end, STEP_M))
         for lo, hi, _ in r.gaps:
             cuts.extend([np.clip(lo, start, end), np.clip(hi, start, end)])
@@ -402,7 +481,59 @@ def _spans(r, box):
                 yield a, b, _at(r.xy, s, np.array([a, b]))
 
 
-def tile_meshes(runs, box, ground, road_lines=(), no_room=None):
+def _hedge_items(runs, box, ground, road_lines):
+    """Fitting stock pieces and their fallback intervals. No pieces cross openings or tile boundaries."""
+    candidates = []
+    others = {n: (xy, half) for n, (xy, half, *_) in enumerate(road_lines)}
+    for nr, r in enumerate(runs):
+        if r.kind != "hedge":
+            continue
+        scale = r.height / HEDGE_HEIGHT
+        if not 0.3 <= scale <= 2.5 or abs(HEDGE_WIDTH * scale - r.width) > min(0.15, r.width * 0.2):
+            continue
+        pitch, reach = HEDGE_PITCH * scale, HEDGE_REACH * scale
+        for part in roads.clip_polyline(np.c_[r.xy, r.s], *box):
+            start, end = part[0, 2] + reach, part[-1, 2] - reach
+            if end < start:
+                continue
+            for at in np.arange(np.ceil(start / pitch) * pitch, end + 1e-6, pitch):
+                if any(lo - reach <= at <= hi + reach for lo, hi, _ in r.gaps):
+                    continue
+                q = _at(r.xy, r.s, at + np.array([-reach, 0, reach]))
+                d = q[2] - q[0]
+                length = dnp.norm(d)
+                if length < 2 * reach * 0.995:
+                    continue            # a bend or doubled-back source piece: retain the continuous mesh
+                d /= length
+                normal = np.array([-d[1], d[0]])
+                if abs(dnp.matmul(q[1] - q[0], normal)) > 0.05 * scale:
+                    continue
+                # The full foliage envelope, not just its centre, belongs to this tile.
+                corners = np.concatenate([q + normal * HEDGE_REACH * 0.45 * scale,
+                                          q - normal * HEDGE_REACH * 0.45 * scale])
+                if (corners < box[:2]).any() or (corners >= box[2:]).any():
+                    continue
+                if others and roads._on_carriageways(q, others, HEDGE_WIDTH * scale / 2 + 0.2 * scale).any():
+                    continue
+                candidates.append((nr, at, pitch, scale, q, d, normal))
+                if len(candidates) > HEDGE_MAX_ITEMS:
+                    return [], {}       # bounded work and coverage: the entire tile keeps its mesh
+    if not candidates:
+        return [], {}
+    heights = np.asarray(ground(np.concatenate([c[4] for c in candidates])), np.float64).reshape(-1, 3)
+    rows, cover = [], {}
+    for (nr, at, pitch, scale, q, d, normal), z in zip(candidates, heights):
+        if not np.isfinite(z).all() or np.ptp(z) > min(0.15, runs[nr].height * 0.1):
+            continue                    # yaw-only Forest pieces must not float on steep or uneven ground
+        # Centre the asymmetric authored bounds; put their lowest vertex on the sampled ground.
+        pos = q[1] + (0.030677 * d + 0.012328 * normal) * scale
+        rows.append([0, *pos.tolist(), float(z.min() + 0.056516 * scale),
+                     float(np.degrees(dnp.arctan2(d[1], d[0]))), 1, runs[nr].height, 0])
+        cover.setdefault(nr, []).append((at - pitch / 2, at + pitch / 2))
+    return rows, cover
+
+
+def tile_meshes(runs, box, ground, road_lines=(), no_room=None, hedge_props=None):
     """{boundary[2..4], hedge[2..4]: roadmesh mesh}. Ground receives only visible local sample points.
 
     Walls and fences collide with their visible geometry; leaf-textured hedge volumes only render.
@@ -410,20 +541,41 @@ def tile_meshes(runs, box, ground, road_lines=(), no_room=None):
     for (PARTS meshes a kind) goes to whole boundaries first: the walls, then the fences' panels and rails, each run all
     of it or none, then their posts, pickets and wires, a run at a time. no_room: a set that gets the ids of
     the sources with a run left out.
+    hedge_props: a list that gets the stock hedge pieces ([0, x, y, z, yaw, 1, height, 0] rows); the meshes under them
+    are the hedgeStock fields, shown until the pieces are.
     """
-    meshes = {k: _Mesh((box[0], box[1], 0)) for k in ("boundary", "hedge")}
+    runs = [r for r in runs if not r.existing]
+    meshes = {k: _Mesh((box[0], box[1], 0)) for k in ("boundary", "hedge", "hedgeStock")}
+    rows, cover = _hedge_items(runs, box, ground, road_lines) if hedge_props is not None else ([], {})
+    prepared = [(r, list(_spans(r, box, [v for span in cover.get(nr, ()) for v in span])))
+                for nr, r in enumerate(runs)]
+    def leaf_cost(length, height):
+        # Upper bound including cards straddling either cut, core and end caps; no elevation work needed.
+        n = int(np.ceil((length + 0.86) / 0.55)) + 1
+        h = max(1, int(np.ceil((height + 0.1) / 0.5)))
+        return 24 + 4 * (n * (2 * h + 1) + 2 * h)
+    budget = sum(sum(leaf_cost(sb - sa, r.height) for sa, sb, _ in spans) +
+                 sum(leaf_cost(r.width, r.height) for p in r.xy[1:-1]
+                     if (p >= box[:2]).all() and (p < box[2:]).all())
+                 for r, spans in prepared if r.kind == "hedge")
+    simple_hedges = budget > PARTS * MAX_VERTS
+    if simple_hedges:
+        # Preserve the old tile's vertex budget. Even the lean skin uses the stock cutout material, never opaque boxes.
+        rows, cover = [], {}
+        prepared = [(r, list(_spans(r, box))) for r in runs]
+    if hedge_props is not None:
+        hedge_props.extend(rows)
     # Only drawn vehicle-road classes clear boundaries; untyped legacy footprints still count.
     others = {n: (xy, half) for n, (xy, half, *extra) in enumerate(road_lines)
               if not extra or not extra[0] or (extra[0] in roads.STYLE and extra[0] not in PATH_CLASSES)}
     conflicts = 0
-    jobs = []                   # (0 walls and hedges, 1 the other bodies; the run; its body's and its details' primitives)
+    jobs = []                   # (0 walls and hedges, 1 the other bodies; the run; the primitives of its body,
+                                # of what stands under stock hedge pieces, of its details)
 
     def blocked(xy, gap):
         return roads._on_carriageways(xy, others, gap) if others else np.zeros(len(xy), bool)
-    for r in runs:
-        if r.existing:
-            continue
-        spans = list(_spans(r, box))
+    for nr, (r, spans) in enumerate(prepared):
+        intervals = cover.get(nr, ())
         if spans and others:
             probes = np.concatenate([np.array([p[0], p.mean(0), p[1]]) for _, _, p in spans])
             hit = blocked(probes, r.width / 2 + 0.05).reshape(-1, 3).any(1)
@@ -436,19 +588,24 @@ def tile_meshes(runs, box, ground, road_lines=(), no_room=None):
         if not np.isfinite(z).all():
             continue
         if r.kind == "wall":
-            jobs.append((0, r, _wall(r, spans, z), []))
+            jobs.append((0, r, _wall(r, spans, z), [], []))
             continue
-        body, details = [], []
+        body, stock, details = [], [], []
 
         def add(out, *args):
             prim = _prism(*args)
             if prim is not None:
                 out.append(prim)
-        jobs.append((0 if r.kind == "hedge" else 1, r, body, details))
+        jobs.append((0 if r.kind == "hedge" else 1, r, body, stock, details))
         for (sa, sb, (a, b)), (za, zb) in zip(spans, z):
-            if r.style in {"wall", "hedge", "panel", "mesh"}:
+            if r.kind == "hedge":
+                under = any(lo <= (sa + sb) / 2 <= hi for lo, hi in intervals)
+                (stock if under else body).extend(_hedge(a, b, r.width, za - 0.1, zb - 0.1, r.height + 0.1, sa, sb,
+                                                         simple_hedges))
+                continue
+            if r.style in {"wall", "panel", "mesh"}:
                 add(body, a, b, r.width, za - 0.1, zb - 0.1, r.height + 0.1, r.material, sa)
-                if r.style in {"wall", "hedge"}:
+                if r.style == "wall":
                     continue
             # Rails follow slopes; posts are at stable source arc stations (including gate edges), never tile edges.
             heights = (0.25, 0.55, 0.85) if r.style == "electric" else (0.38, 0.85)
@@ -502,8 +659,8 @@ def tile_meshes(runs, box, ground, road_lines=(), no_room=None):
                 if abs(a[0] * b[1] - a[1] * b[0]) < 1e-6:
                     continue
                 gz = float(ground(p[None, :])[0])
-                add(body, p - [r.width / 2, 0], p + [r.width / 2, 0], r.width,
-                           gz - 0.1, gz - 0.1, r.height + 0.1, r.material)
+                body.extend(_hedge(p - [r.width / 2, 0], p + [r.width / 2, 0], r.width,
+                                   gz - 0.1, gz - 0.1, r.height + 0.1, s[j], simple=simple_hedges))
         if r.gaps:
             s = r.s
             at = [v for lo, hi, _ in r.gaps for v in (lo - 0.1, hi + 0.1) if 0 <= v <= s[-1]]
@@ -518,15 +675,15 @@ def tile_meshes(runs, box, ground, road_lines=(), no_room=None):
                                                gz - 0.1, gz - 0.1, r.height + 0.1, METAL)
     full = {}
     done = []
-    for _rank, r, body, details in sorted(jobs, key=lambda j: j[0]):        # (stable: the runs' own order in a rank)
+    for _rank, r, body, stock, details in sorted(jobs, key=lambda j: j[0]):        # (stable: the runs' own order in a rank)
         kind = "hedge" if r.kind == "hedge" else "boundary"
-        if meshes[kind].take(body):
-            done.append((r, details))
+        if meshes[kind].take(body) and meshes["hedgeStock"].take(stock):
+            done.append(details)
         else:
             full[kind] = full.get(kind, 0) + 1
             if no_room is not None:
                 no_room.add(r.fid)
-    for _r, details in done:
+    for details in done:
         if not meshes["boundary"].take(details):
             full["details"] = full.get("details", 0) + 1
     if full:
@@ -540,7 +697,7 @@ def tile_meshes(runs, box, ground, road_lines=(), no_room=None):
     return out
 
 
-def tile(frame, tx, ty, md, ground, road_lines, props, exclude_fids=()):
+def tile(frame, tx, ty, md, ground, road_lines, props, exclude_fids=(), hedge_props=None):
     """Build optional boundaries, returning meshes, gate clearance and wall sources owned by this tile."""
     if not fences.MAPPED_BOUNDARIES_ON:
         return {}, None, frozenset()
@@ -549,11 +706,13 @@ def tile(frame, tx, ty, md, ground, road_lines, props, exclude_fids=()):
         runs = [r for r in runs if r.fid not in exclude_fids]
     no_room = set()
     try:
-        meshes = tile_meshes(runs, roads.tile_bbox(tx, ty), ground, road_lines, no_room=no_room)
+        meshes = tile_meshes(runs, roads.tile_bbox(tx, ty), ground, road_lines, no_room=no_room, hedge_props=hedge_props)
     except (OSError, ValueError) as exc:
         import revisit
         revisit.fault()
         log.warning("boundary tile %s_%s omitted: %s", tx, ty, exc)
+        if hedge_props is not None:
+            hedge_props.clear()
         return {}, None, frozenset()
     # (what there was no room for stays as it is without this module, but for a source with a gate: rather nothing there
     # than a closed gate)
@@ -565,11 +724,13 @@ def tile(frame, tx, ty, md, ground, road_lines, props, exclude_fids=()):
 
 class Tile(NamedTuple):
     """What a road tile's builder takes from here (for_tile): the meshes by field, the stock panels' gate clearance
-    (fences.rows), the wall sources drawn here (fences.stone_walls) and France's own rows (fences.french_rows)."""
+    (fences.rows), the wall sources drawn here (fences.stone_walls), France's own rows (fences.french_rows) and the stock hedge
+    pieces (write_tile's hedge_props)."""
     meshes: dict = {}
     clearance: object = None
     wall_ids: frozenset = frozenset()
     french: object = None
+    hedges: tuple = ()
 
 
 def for_tile(frame, tx, ty, md, infra_fn, box, elev, road_lines, props, near_roads=(), country=None):
@@ -579,9 +740,10 @@ def for_tile(frame, tx, ty, md, infra_fn, box, elev, road_lines, props, near_roa
     try:
         import railways
         french = fences.french_rows(frame, infra_fn, box, elev, near_roads) if country == "FR" else None
+        hedges = []
         meshes, clearance, ids = tile(frame, tx, ty, md, railways.point_ground(frame, elev), road_lines, props,
-                                      exclude_fids=french[1] if french else ())
-        return Tile(meshes, clearance, ids, french)
+                                      exclude_fids=french[1] if french else (), hedge_props=hedges)
+        return Tile(meshes, clearance, ids, french, hedges)
     except Exception as ex:             # (the tile without them rather than no tile; not kept)
         import revisit
         revisit.fault()
