@@ -247,6 +247,18 @@ mod fill_tests {
                 }
             })) as u32;
         }
+        // a tile's own size and most rounds: gaps of every width beside a sea along one side
+        let (n, m, k) = (512, 512, 24);
+        let a: Vec<f32> = (0..n * m)
+            .map(|c| {
+                let (i, j) = (c / m, c % m);
+                let gap = (i / 64 * 8 + j / 64) + 2;
+                if j > 440 + i / 16 || (i % 64 < gap && j % 64 < gap) { 0.0 } else { (i * 7 + j * 3) as f32 / 256.0 - 5.0 }
+            })
+            .collect();
+        let (got, want) = (fill(&a, n, m, k), passes(&a, n, m, k));
+        assert!(got.iter().zip(&want).all(|(x, y)| x.to_bits() == y.to_bits()), "a whole tile");
+        assert!(got != a && got.contains(&0.0));
         assert!(filled > 1000 && wide > 800 && zero > 50, "{filled} filled, {wide} wide, {zero} with a mean of 0");
     }
 }

@@ -703,14 +703,16 @@ class Provider:
 
     def _wait_quiet(self, clock=time.monotonic, sleep=time.sleep):
         """Wait (at most QUIET_MAX_S) until QUIET_POLLS looks in a row found the live world not busy."""
-        end, quiet = clock() + QUIET_MAX_S, 0
+        end, quiet, told = clock() + QUIET_MAX_S, 0, False
         while self.busy is not None and quiet < QUIET_POLLS and clock() < end:
             sleep(QUIET_POLL_S)
             try:
                 quiet = 0 if self.busy() else quiet + 1
             except Exception as e:      # a bug there: waited out, never the end of the download
-                self.log.debug("gravity: is the world loading: %s: %s", type(e).__name__, e)
-                quiet = 0
+                if not told:
+                    self.log.warning("gravity: cannot tell whether the world is loading (%s: %s); the download waits at "
+                                     "most %.0f min", type(e).__name__, e, QUIET_MAX_S / 60)
+                quiet, told = 0, True
 
     def _fetch(self):
         try:
