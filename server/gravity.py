@@ -500,6 +500,16 @@ def read_cof(fileobj):
             "corr_nmax": sets[1][0], "corr_c": sets[1][1], "corr_s": sets[1][2]}
 
 
+def read_archive(arc, name="gravity/egm2008.egm.cof"):
+    """read_cof of the archive's member. Read as a stream, up to that member: getmember reads the whole archive for its
+    list first and then unpacks it again from the start (10.6 s of CPU instead of 5.5 s, 2026-12-27)."""
+    with tarfile.open(arc, "r|bz2") as tf:
+        for member in tf:
+            if member.name == name:
+                return read_cof(tf.extractfile(member))
+    raise KeyError(f"gravity: no {name} in {arc}")
+
+
 def ensure_egm2008(cache_dir=CACHE_DIR, log=print, net=None):
     """Path of the converted coefficient cache, downloading (through net, a netfetch.Fetcher) and
     converting on first use."""
@@ -512,9 +522,7 @@ def ensure_egm2008(cache_dir=CACHE_DIR, log=print, net=None):
     if not os.path.exists(arc):
         log(f"gravity: downloading EGM2008 coefficients (74 MB, once) to {cache_dir}")
         _download(EGM2008_URL, arc, EGM2008_SHA256, EGM2008_SIZE, log=log, net=net)
-    with tarfile.open(arc, "r:bz2") as tf:
-        member = tf.getmember("gravity/egm2008.egm.cof")
-        d = read_cof(tf.extractfile(member))
+    d = read_archive(arc)
     if d["id"] != "EGM2008A" or d["nmax"] != EGM2008_NMAX:
         raise RuntimeError("gravity: unexpected coefficient file")
     L = tri_len(EGM2008_NMAX)
@@ -639,6 +647,12 @@ MSG_VERSION = 1             # gravity.v: the message layout
 RECOMPUTE_M = 2000.0        # a new value once the player moved this far from the last one ...
 RECOMPUTE_DH = 200.0        # ... or this much up or down (the mod follows the free-air gradient between)
 DOWNLOAD_RETRY_S = 600.0    # after a failed EGM2008 download
+# The server's download and unpacking (a retry too) wait for the world round the player to load (Provider.busy): 74 MB
+# and seconds of unpacking beside a first visit's own downloads and builds, for a value the normal formula stands in for
+# meanwhile.
+QUIET_POLL_S = 2.0
+QUIET_POLLS = 3             # looks in a row that found nothing being built
+QUIET_MAX_S = 900.0         # at most this long (a long drive is rarely quiet)
 
 
 def egm2008_cached(cache_dir=CACHE_DIR):
@@ -660,8 +674,9 @@ class Provider:
     message() blocks (45 ms with EGM2008): run it on ``pool``, never on the event loop. It uses
     EGM2008 (normal + anomaly at the point, MSL height) once the converted coefficients are on disk,
     loading them on first use; until then the normal formula, while a daemon thread downloads and
-    converts them (74 MB, once; a failure is retried after DOWNLOAD_RETRY_S). Nothing here waits
-    for the network. ``model``: a ready GravityModel (tests); ``download=False``: never fetch;
+    converts them (74 MB, once, when the live world is not busy or after QUIET_MAX_S; a failure is retried after
+    DOWNLOAD_RETRY_S). Nothing here waits for the network. ``model``: a ready GravityModel (tests); ``download=False``:
+    never fetch;
     ``net``: earthd's netfetch.Fetcher (None = the process-wide one; --offline: no download)."""
 
     def __init__(self, cache_dir=CACHE_DIR, model=None, nmax=None, download=True, log=None, net=None):
@@ -677,6 +692,7 @@ class Provider:
         self.lock = threading.Lock()
         self.fetcher = None             # the download thread while it runs
         self.failed_at = None           # monotonic time of the last failed download
+        self.busy = None                # callable: is the live world being built (earthd: Server.live_busy)?
         self.broken = False             # the cached coefficients could not be loaded: normal from now on
 
     def source(self):
@@ -685,8 +701,22 @@ class Provider:
             return "egm2008"
         return "egm2008" if not self.broken and egm2008_cached(self.cache_dir) else "normal"
 
+    def _wait_quiet(self, clock=time.monotonic, sleep=time.sleep):
+        """Wait (at most QUIET_MAX_S) until QUIET_POLLS looks in a row found the live world not busy."""
+        end, quiet, told = clock() + QUIET_MAX_S, 0, False
+        while self.busy is not None and quiet < QUIET_POLLS and clock() < end:
+            sleep(QUIET_POLL_S)
+            try:
+                quiet = 0 if self.busy() else quiet + 1
+            except Exception as e:      # a bug there: waited out, never the end of the download
+                if not told:
+                    self.log.warning("gravity: cannot tell whether the world is loading (%s: %s); the download waits at "
+                                     "most %.0f min", type(e).__name__, e, QUIET_MAX_S / 60)
+                quiet, told = 0, True
+
     def _fetch(self):
         try:
+            self._wait_quiet()
             ensure_egm2008(self.cache_dir, log=self.log.info, net=self.net)
             self.log.info("gravity: EGM2008 ready; real gravity from the next update")
         except Exception as e:      # network, checksum, disk: the normal formula stays
