@@ -285,6 +285,7 @@ class Obj:
         self.id, self.kind, self.blob, self.src, self.pos = oid, kind, blob, src, np.asarray(pos, np.float64)
         self.pivot, self.t, self.rec, self.key, self.what = float(pivot or 0.0), t, rec, key, what
         self.level, self.texture = level, texture
+        self.solid = True                       # (of a model from 3dmr.eu: its `col`)
         self.dz, self.cover = 0.0, "none"       # a far tile's drop under the drawn terrain block (Scene._cover)
 
     def world(self, scene):
@@ -698,6 +699,7 @@ class Scene:
                 x, y, z = (e["pos"] + [0.0])[:3]
                 self._add(f"roads:{key}:b3dmr{n}", "collision" if "_deck" in e["shape"] else "building", blob, src, [x, y, z],
                           bld.get("pivot") if bld else pivot, at, key, "b3dmr")
+                self.objs[-1].solid = "_deck" in e["shape"] or e.get("col") is not False
             else:
                 self.left_out["models from 3dmr.eu"] += 1
         if r["skin"]:
@@ -804,23 +806,20 @@ class Scene:
         return z
 
 
-def drop_heights(pos, tris, x, y, best="max"):
-    """The surface's height over each (x, y): the highest (or "min" lowest) triangle there, or the one nearest to each
-    height in `best` (an array); NaN where there is none.
-    Exact per triangle; points are binned so each triangle meets only the points near it."""
-    out = np.full(len(x), np.nan)
+def surfaces_over(pos, tris, x, y):
+    """Every triangle over or under each (x, y): yields (points' indices, triangles' indices, heights there), a bounded
+    number at a time. Exact per triangle; the points are sorted so each triangle meets only those near it. An upright
+    triangle has no height over a point."""
     if not len(tris) or not len(x):
-        return out
+        return
     order = np.argsort(x, kind="stable")
     xs, ys = x[order], y[order]
     p = pos[tris]
     lo, hi = p.min(1), p.max(1)
-    keep = (hi[:, 0] >= xs[0]) & (lo[:, 0] <= xs[-1]) & (hi[:, 1] >= ys.min()) & (lo[:, 1] <= ys.max())
+    keep = np.nonzero((hi[:, 0] >= xs[0]) & (lo[:, 0] <= xs[-1]) & (hi[:, 1] >= ys.min()) & (lo[:, 1] <= ys.max()))[0]
     p, lo, hi = p[keep], lo[keep], hi[keep]
     a, b = np.searchsorted(xs, lo[:, 0] - 1e-6, "left"), np.searchsorted(xs, hi[:, 0] + 1e-6, "right")
     n = b - a
-    ref = None if isinstance(best, str) else np.asarray(best, np.float64)[order]
-    res = np.full(len(x), -np.inf if isinstance(best, str) and best == "max" else np.inf)
     start = 0
     while start < len(p):           # (pairs in chunks: bounded memory)
         stop = max(start + 1, int(np.searchsorted(np.cumsum(n[start:]), 4_000_000)) + start)
@@ -831,24 +830,31 @@ def drop_heights(pos, tris, x, y, best="max"):
         tri, pt = tri[ok], pt[ok]
         q = p[tri]
         d = (q[:, 1, 1] - q[:, 2, 1]) * (q[:, 0, 0] - q[:, 2, 0]) + (q[:, 2, 0] - q[:, 1, 0]) * (q[:, 0, 1] - q[:, 2, 1])
-        flat = np.abs(d) > 1e-9         # (an upright triangle has no height over a point)
-        q, d, pt = q[flat], d[flat], pt[flat]
+        flat = np.abs(d) > 1e-9
+        q, d, pt, tri = q[flat], d[flat], pt[flat], tri[flat]
         u = ((q[:, 1, 1] - q[:, 2, 1]) * (xs[pt] - q[:, 2, 0]) + (q[:, 2, 0] - q[:, 1, 0]) * (ys[pt] - q[:, 2, 1])) / d
         v = ((q[:, 2, 1] - q[:, 0, 1]) * (xs[pt] - q[:, 2, 0]) + (q[:, 0, 0] - q[:, 2, 0]) * (ys[pt] - q[:, 2, 1])) / d
         w = 1 - u - v
         inside = (u >= -1e-6) & (v >= -1e-6) & (w >= -1e-6)
         z = u * q[:, 0, 2] + v * q[:, 1, 2] + w * q[:, 2, 2]
-        pt, z = pt[inside], z[inside]
+        yield order[pt[inside]], keep[tri[inside]], z[inside]
+        start = stop
+
+
+def drop_heights(pos, tris, x, y, best="max"):
+    """The surface's height over each (x, y): the highest (or "min" lowest) triangle there, or the one nearest to each
+    height in `best` (an array); NaN where there is none."""
+    ref = None if isinstance(best, str) else np.asarray(best, np.float64)
+    out = np.full(len(x), -np.inf if isinstance(best, str) and best == "max" else np.inf)
+    for pt, _, z in surfaces_over(pos, tris, x, y):
         if ref is None:
-            (np.maximum if best == "max" else np.minimum).at(res, pt, z)
+            (np.maximum if best == "max" else np.minimum).at(out, pt, z)
         else:
             far_first = np.argsort(-np.abs(z - ref[pt]), kind="stable")        # (the nearest written last)
             pt, z = pt[far_first], z[far_first]
-            closer = np.abs(z - ref[pt]) < np.abs(res[pt] - ref[pt])
-            res[pt[closer]] = z[closer]
-        start = stop
-    out[order] = np.where(np.isfinite(res), res, np.nan)
-    return out
+            closer = np.abs(z - ref[pt]) < np.abs(out[pt] - ref[pt])
+            out[pt[closer]] = z[closer]
+    return np.where(np.isfinite(out), out, np.nan)
 
 
 def camera_at(scene, spec):

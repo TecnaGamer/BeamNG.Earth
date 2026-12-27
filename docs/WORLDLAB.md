@@ -8,6 +8,7 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
 ```sh
 .venv/bin/python tools/worldlab capture 39.2834 -76.5934 --out build/lab/a    # minutes on a first visit
 .venv/bin/python tools/worldlab check   build/lab/a                           # what looks wrong, and where
+.venv/bin/python tools/worldlab drive   build/lab/a                           # a car and a truck down every road
 .venv/bin/python tools/worldlab report  build/lab/a                           # how it loaded
 .venv/bin/python tools/worldlab render  build/lab/a --camera orbit:400,200,35 # a PNG
 .venv/bin/python tools/worldlab view    build/lab/a                           # walk round it in a browser
@@ -59,11 +60,12 @@ All but `view` take `--json`. `COMMAND --help` lists every option.
 | `render DIR` | Pictures: `--camera` (repeatable) `drive`, `chase`, `orbit`, `top`, `eye`; `--mode` `look kind object level load material height normal`. `--collision` draws the collision shapes, `--wet` the puddles (the game shows them on wet roads only). |
 | `pick DIR X Y` | What that pixel shows. |
 | `check DIR` | Findings; exit status 1 when one is an error. `--only roads,items`. |
+| `drive DIR` | Drives a car and a truck down every lane of the AI's roads; exit status 1 when an error was found or nothing could be judged. `--vehicle car`, `--near LAT,LON,M`. See below. |
 | `report DIR` | When each kind of tile came and how far round the car it was complete, tiles sent again (and how many of those were unchanged), triangles / materials / MB on screen, the server's CPU, memory, jobs, waits and downloads. |
 | `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ. |
 | `view DIR` | Serves the recording to the browser viewer's page ([VIEWER.md](VIEWER.md)) on 127.0.0.1. No earthd and no Rust build. |
 
-`--at-time S` (render, pick, check, view) shows the world S seconds after the teleport. A few of them in a row show how
+`--at-time S` (render, pick, check, drive, view) shows the world S seconds after the teleport. A few of them in a row show how
 it loads; `--mode load` shows the same in one picture, each object coloured by when it came.
 
 ## What the checks look for
@@ -83,7 +85,40 @@ it loads; `--mode load` shows the same in one picture, each object coloured by w
 | `log` | Errors and the commonest warnings of `server.log`; work called off by a teleport or the end is listed apart |
 
 A finding is a place to look at, not a verdict. The limits are constants at the top of `tools/worldlab/checks.py`. No
-findings does not mean no bugs: nothing here checks lane markings, building shapes, signs or the navigation graph.
+findings does not mean no bugs: nothing here checks lane markings, building shapes or signs.
+
+## Driving it
+
+`drive` sends a car (1.85 m wide, 1.5 m high) and a rigid truck (2.55 m, 4.1 m) down every lane of the AI road graph the
+server sent, and through the tunnels the AI leaves out, inside the terrain block. They meet only what the mod makes solid (`roads.lua`): the physics ground with
+its holes, and the road tiles' collision shapes. So a deck that is drawn but has no collision is a hole here, as it
+would be in the game.
+
+| Finding | Means |
+|---|---|
+| `hole`, `drop` | Nothing solid under a wheel, or under the road as it is drawn; or the ground suddenly lower |
+| `blocked`, `low` | Something solid in the lane, or too little height |
+| `item` | A tree, post or barrier placed in the lane |
+| `step`, `scrape` | A ledge or sharp kink under a wheel; the underbody or nose hits something |
+| `grade`, `lean` | Too steep along the road, or across it |
+| `crest` | At the AI's own speed the road falls away faster than the car does |
+| `graph` | The AI's road is not at the height of the ground or deck |
+
+`hole`, `drop` and `blocked` are errors on a street or bigger road, and warnings on service roads, lanes and
+tracks (`drivability` under 0.7), which the map often draws through a building. What is found within 15 m is one place,
+under its gravest kind, an error before a warning; `also` names the rest. A bridge and the road under it are two places.
+`camera` looks at it from the lane, as a driver would. For `blocked`, `from_m` to `height_m` is how high over the wheels things stand or hang in the lane: under a
+deck or a roof, `from_m` is the headroom (0.35: that or less; a `height_m` near 2.5: that or more). A fall of 3 m or more
+ends there: the lane goes on where there is road at its own height again; so it does after a ledge or a wall the wheels
+came onto. `on` is the object, for `render` and `pick`. `--json` lists every place, the
+text the first four of each kind.
+
+It does not know tyres, springs, steering or turning room. Each road is followed straight on through a junction, turns
+are not driven. Each lane is driven one way: a ledge or a drop is found from either side. A tunnel has the lanes and width of
+the road that leads into it, and one middle lane if none does; its height is the built floor's, and the summary says for
+how much of it no floor was found, only the hill it goes through or nothing (a tunnel under water may not be built at all):
+there only the beginning and the end are judged, or all of it where the ground runs level onto the tunnel's floor. Roads
+outside the terrain block or without their tile yet are counted as not judged. The limits are at the top of `tools/worldlab/drive.py`.
 
 ## What it shows, and what it cannot
 

@@ -713,20 +713,33 @@ class Player:
         return False
 
 
-def small_ram():
-    """--small's Max RAM setting: SMALL_RAM_GB, or None where the server's own choice for this machine is lower."""
-    if SERVER not in sys.path:
-        sys.path.insert(0, SERVER)
-    import budget
-    auto = budget.limit_mb(setting=0)
+def small_ram(server_dir, env):
+    """--small's Max RAM setting: SMALL_RAM_GB, or None where the server's own choice is lower: that checkout's, in the
+    environment it will get (BNGE_TOTAL_GB is another machine's RAM), in a process of its own."""
+    p = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import budget; print(budget.limit_mb(setting=0))",
+                        server_dir], env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode:
+        raise SystemExit(f"--small: the server's own memory limit could not be read:\n{p.stderr[-2000:]}")
+    auto = float(p.stdout.split()[-1])
     return SMALL_RAM_GB if not auto or auto > float(SMALL_RAM_GB) * 1024 else None
+
+
+def env_given(a):
+    """{name: value} of --env."""
+    out = {}
+    for kv in a.env:
+        k, sep, v = kv.partition("=")
+        if not sep:
+            raise SystemExit(f"--env: NAME=VALUE, not {kv!r}")
+        out[k] = v
+    return out
 
 
 def chosen(a):
     """{setting: value} of the command line: --quick, --small, --steady, --revamped-roads, then --setting."""
     out = {"viewDistanceMode": "fixed", "viewDistanceKm": QUICK_VIEW_KM} if a.quick or a.small else {}
-    if a.small and small_ram():
-        out["maxRamGb"] = small_ram()
+    if a.small and (ram := small_ram(a.server_dir, {**os.environ, **env_given(a)})):
+        out["maxRamGb"] = ram
     elif a.small:
         print(f"--small: Max RAM left at auto, which is under {SMALL_RAM_GB} GB on this machine", file=sys.stderr)
     if a.steady:
@@ -755,12 +768,8 @@ def capture(a):
     env = dict(os.environ, PYTHONUNBUFFERED="1", BNGE_JOBTRACE=os.path.join(a.out, "jobtrace"))
     if a.rebuild:
         env["BNE_REVISIT"] = "off"
-    given = {}
-    for kv in a.env:
-        k, sep, v = kv.partition("=")
-        if not sep:
-            raise SystemExit(f"--env: NAME=VALUE, not {kv!r}")
-        given[k] = env[k] = v
+    given = env_given(a)
+    env.update(given)
     user = tempfile.mkdtemp(prefix="worldlab-user-")
     try:
         settings.write(user)
