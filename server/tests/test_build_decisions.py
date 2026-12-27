@@ -535,7 +535,7 @@ class EnvTest(unittest.TestCase):
             self.assertEqual(os.environ["BNGE_DEM_CDN"], "d7")
             self.assertEqual(os.environ["BNGE_OVERTURE_RELEASE"], "2026-12-16.0")
             self.assertNotIn("BNE_FOO", os.environ)
-            self.assertEqual(os.environ["BNE_REVISIT_SKIP"], "plans,cellfacts")
+            self.assertEqual(os.environ["BNE_REVISIT_SKIP"], "plans,cellfacts,portaldecks")
         off = dict(self.CFG, cip={"mode": "off"}, dem_release="off")
         with mock.patch.dict(os.environ, {"BNE_V2_CIP_BUILD": "old"}):
             bd.release_env(off, modules={})
@@ -570,7 +570,7 @@ class EnvTest(unittest.TestCase):
         import railtags
         import revisit
         with mock.patch.object(railtags, "XSEC_ON", True), mock.patch.object(revisit, "ON", True), \
-                mock.patch.object(revisit, "SKIP", {"plans", "cellfacts"}), self.assertRaises(bd.Drift) as e:
+                mock.patch.object(revisit, "SKIP", {"plans", "cellfacts", "portaldecks"}), self.assertRaises(bd.Drift) as e:
             bd.check_env(tempfile.gettempdir())
         self.assertIn("XSEC", str(e.exception))
 
@@ -578,14 +578,14 @@ class EnvTest(unittest.TestCase):
         import revisit
         with mock.patch.object(revisit, "SKIP", {"plans"}), self.assertRaises(bd.Drift):
             bd.check_env(tempfile.gettempdir())
-        with mock.patch.object(revisit, "SKIP", {"plans", "cellfacts"}), mock.patch.object(revisit, "ON", False), \
+        with mock.patch.object(revisit, "SKIP", {"plans", "cellfacts", "portaldecks"}), mock.patch.object(revisit, "ON", False), \
                 self.assertRaises(bd.Drift):
             bd.check_env(tempfile.gettempdir())
 
     def test_decisions_on_or_bake_packs_refused(self):
         import bakepack
         import revisit
-        with mock.patch.object(revisit, "SKIP", {"plans", "cellfacts"}), mock.patch.object(revisit, "ON", True):
+        with mock.patch.object(revisit, "SKIP", {"plans", "cellfacts", "portaldecks"}), mock.patch.object(revisit, "ON", True):
             with mock.patch.dict(os.environ, {decisions.ENV: "on"}), self.assertRaises(bd.Drift):
                 bd.check_env(tempfile.gettempdir())
             with mock.patch.object(bakepack, "packs", return_value=["x.pack"]), self.assertRaises(bd.Drift):
@@ -636,7 +636,12 @@ md = FakeMD(f)
 g = grading.Grader(FRAME, md, lambda a, b: 10.0 + 0.0 * np.asarray(a))
 g.shared = plancache.for_grader(cache, g, None, None)
 z = np.asarray(g.apply(la, lo, np.zeros(50)))
-print(json.dumps({"calls": md.calls, "seen": seen, "loaded": loaded, "skip": sorted(revisit.SKIP), "z": z.tolist()}))
+calls = md.calls
+# (and what a tunnel portal there reads: the cell's corrected decks)
+grading.DECK_GROUND_ON = True
+pl = g.store.planners_of(la, lo)[0][0]
+pl._portal_cell_decks(pl._keys(la, lo)[0])
+print(json.dumps({"calls": calls, "seen": seen, "loaded": loaded, "skip": sorted(revisit.SKIP), "z": z.tolist()}))
 """
     RAW_KINDS = frozenset()     # (revisit kinds of raw inputs a job may read: none on the planning path)
 
@@ -668,6 +673,7 @@ print(json.dumps({"calls": md.calls, "seen": seen, "loaded": loaded, "skip": sor
         self.assertEqual(player["calls"], 0, "control: a player's run reads the kept plans")
         self.assertIn(["get", "plans"], player["seen"])
         self.assertIn(["plans", True], player["loaded"], "control: revisit._load answers the kept plans")
+        self.assertIn(["portaldecks", True], player["loaded"], "control: and the tunnel portals' decks")
         facts = self._fixture_job("player", cache, skip="plans")
         self.assertIn(["get", "cellfacts"], facts["seen"], "control: with the plans skipped, the facts are read")
         self.assertIn(["cellfacts", True], facts["loaded"])
@@ -678,7 +684,7 @@ print(json.dumps({"calls": md.calls, "seen": seen, "loaded": loaded, "skip": sor
                          "revisit._load gave the job a derived item (pack store or a loose file)")
         self.assertEqual(job["calls"], seed["calls"], "the job planned the cell again (nothing reused)")
         self.assertEqual(job["z"], seed["z"])
-        self.assertEqual(job["skip"], ["cellfacts", "plans"])
+        self.assertEqual(job["skip"], ["cellfacts", "plans", "portaldecks"])
 
 
 class ExpandTest(unittest.TestCase):

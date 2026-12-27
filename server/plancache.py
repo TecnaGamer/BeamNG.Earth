@@ -460,6 +460,53 @@ class PlanCache:
             return None
         return io.BytesIO(got[0]["plans.npz"])
 
+    # A cell's corrected decks for the tunnel portals' ground (grading._Planner._portal_cell_decks): an item of their own,
+    # never the plans' (tq425: those can be another planner's or a pack's), by all the plans' key holds, the planner's
+    # region (they are in its frame) and the code
+    def _portal_key(self, key, region):
+        import revisit
+        if self.persist is None or region is None:
+            return None
+        self._versions_now()
+        return revisit.key("portaldecks", tuple(int(v) for v in region), self._revisit_key(key))
+
+    def portal_load(self, key, region):
+        """(the item's key for portal_store, cell key's corrected decks [(deck key, line, half width, rows)] kept
+        before or None); (None, None) where nothing is kept."""
+        import revisit
+        item = self._portal_key(key, region)
+        got = None if item is None else revisit.load(self.persist[0], "portaldecks", item)
+        if got is None:
+            return item, None
+        try:
+            with np.load(io.BytesIO(got[0]["decks.npz"]), allow_pickle=False) as f:
+                keys = json.loads(bytes(f["meta"]).decode("utf-8"))
+                lines, rows = _split(f, "g"), _split(f, "r")
+            if not len(keys) == len(lines) == len(rows):
+                raise ValueError("a deck without its line or rows")
+            return item, [(tuple(k), ln, float(h), r) for (k, h), ln, r in zip(keys, lines, rows)]
+        except Exception as e:          # (made again)
+            log.debug("cell %s's portal decks: %s: %s", key, type(e).__name__, e)
+            return item, None
+
+    def portal_store(self, item, key, region, decks):
+        """Keep cell key's corrected decks (made complete) under item (portal_load's), unless the map data's versions
+        changed while they were made."""
+        import revisit
+        if item is None or self._portal_key(key, region) != item:
+            return False
+        meta = json.dumps([[list(k), float(half)] for k, _line, half, _rows in decks])
+        arrays = {"meta": np.frombuffer(meta.encode("utf-8"), np.uint8)}
+        try:
+            _pack(arrays, "g", [np.asarray(line, np.float64) for _k, line, _h, _r in decks])
+            _pack(arrays, "r", [np.asarray(rows, np.float64) for _k, _l, _h, rows in decks])
+        except ValueError as e:         # (not kept: made again)
+            log.debug("cell %s's portal decks: %s", key, e)
+            return False
+        buf = io.BytesIO()
+        np.savez(buf, **arrays)
+        return revisit.store(self.persist[0], "portaldecks", item, {"decks.npz": buf.getvalue()})
+
     def store(self, key, plans, keeps, covers, opens, decks=None, persist=False, stage=None):
         """Write cell key's plans for the run's other processes; persist: also into the revisit cache (complete plans:
         nothing they read failed or was missing, Grader._plan_cell). stage: the cell's road stage's plans where its

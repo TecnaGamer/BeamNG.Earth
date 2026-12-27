@@ -638,9 +638,13 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
         # Relocation along a slope uses that spot's height, not the junction node's (PR #629)
         own_line = min(own_lines[fid], key=lambda pts: _seg_dist_min(c[:2], pts[:, :2]))
 
+        last = []                   # ((x, y), its height): the spot taken is the last one asked
+
         def support(x, y):
             if ground is not None:
-                return float(np.asarray(ground(np.asarray([x]), np.asarray([y]))).reshape(-1)[0]) + curb_h
+                if not last or last[0] != (x, y):
+                    last[:] = [(x, y), float(np.asarray(ground(np.asarray([x]), np.asarray([y]))).reshape(-1)[0]) + curb_h]
+                return last[1]
             at = _project(own_line, np.array([[x, y]]))
             return float(_at(own_line, at)[0][0, 2]) + curb_h
         q = signal_spot(c, u, side, wide + back, spec.width / 2, lines, group, float(c[2] + curb_h), support,

@@ -5906,15 +5906,27 @@ class _Planner:
         another region's) made a portal's height depend on the order cells were planned in, on whether their plans came
         from the plan cache and on the planner they were made in (tq425). Kept in memory (PORTAL_DECKS_KEPT) only when
         made complete (revisit.saveable, rule K); else used for this read alone (its faults are in the reader's scopes
-        already) and made again at the next (_deck_patches' retry times)."""
+        already) and made again at the next (_deck_patches' retry times). The complete ones also in the revisit cache
+        (plancache.portal_store: half a second of a road process per cell, in each process of every session)."""
         import revisit
         kept = self.__dict__.setdefault("_portal_decks", OrderedDict())
         with self.lock:
             if key in kept:
                 kept.move_to_end(key)
                 return kept[key], True
+        disk = self.shared if DECK_GROUND_ON and hasattr(self.shared, "portal_load") else None
+        item, dg = disk.portal_load(key, self.region) if disk is not None else (None, None)
+        if dg is not None:
+            with self.lock:
+                dg = kept.setdefault(key, dg)
+                kept.move_to_end(key)
+                while len(kept) > PORTAL_DECKS_KEPT:
+                    kept.popitem(last=False)
+            return dg, True
         with revisit.scope() as made:
             dg = self._cell_deck_patches(key)
+        if item is not None and revisit.saveable(made) and made.until is None:
+            disk.portal_store(item, key, self.region, dg)
         stats = self.__dict__.setdefault("_dg_stats", {"batches": 0, "faulted": 0, "alone": 0, "short": 0,
                                                        "portal_made": 0})
         with self.lock:

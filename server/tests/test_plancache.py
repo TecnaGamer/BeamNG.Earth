@@ -2770,5 +2770,68 @@ class AirportPlanGuardTest(unittest.TestCase):
             blockworker.ground(None, la, lo, z, yards=False)        # (the guard is discriminating)
 
 
+class PortalDecksStoreTest(unittest.TestCase):
+    """A cell's corrected decks for the tunnel portals' ground in the revisit cache (portal_load / portal_store)."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = d.name
+
+    def cache(self, versions=("a",), signature="s"):
+        pc = plancache.PlanCache(os.path.join(self.dir, "run"), signature, versions=versions)
+        pc.persist = (self.dir, (plancache.FRAMES, pc.signature, versions))
+        return pc
+
+    def test_round_trip_and_what_it_is_kept_by(self):
+        rng = np.random.default_rng(3)
+        lines = [rng.normal(0, 900, (k, 2)) for k in (2, 7)]
+        decks = [(grading.deck_key(ln, 4.25), ln, 4.25, rng.normal(0, 50, (m, 6))) for ln, m in zip(lines, (3, 11))]
+        decks.sort()
+        region = (3, -4)
+        pc = self.cache()
+        item, got = pc.portal_load(KEY, region)
+        self.assertIsNotNone(item)
+        self.assertIsNone(got)
+        self.assertTrue(pc.portal_store(item, KEY, region, decks))
+        back = self.cache().portal_load(KEY, region)[1]
+        self.assertEqual([(k, h) for k, _l, h, _r in back], [(k, h) for k, _l, h, _r in decks])
+        for (_k, ln, _h, r), (_k2, ln2, _h2, r2) in zip(back, decks):
+            self.assertEqual((ln.dtype, ln.shape, ln.tobytes()), (ln2.dtype, ln2.shape, ln2.tobytes()))
+            self.assertEqual((r.dtype, r.shape, r.tobytes()), (r2.dtype, r2.shape, r2.tobytes()))
+        # another region's frame, map data or settings: none
+        self.assertIsNone(pc.portal_load(KEY, (3, -5))[1])
+        self.assertIsNone(self.cache(versions=("b",)).portal_load(KEY, region)[1])
+        self.assertIsNone(self.cache(signature="t").portal_load(KEY, region)[1])
+        # no decks near a cell is an answer too
+        item, _ = pc.portal_load(KEY, (9, 9))
+        self.assertTrue(pc.portal_store(item, KEY, (9, 9), []))
+        self.assertEqual(self.cache().portal_load(KEY, (9, 9))[1], [])
+
+    def test_not_kept(self):
+        pc = self.cache()
+        item, _ = pc.portal_load(KEY, (1, 1))
+        # (the map data changed while they were made: neither the old key nor the new one gets them)
+        pc.persist = (self.dir, (plancache.FRAMES, pc.signature, ("b",)))
+        self.assertFalse(pc.portal_store(item, KEY, (1, 1), []))
+        self.assertIsNone(self.cache().portal_load(KEY, (1, 1))[1])
+        self.assertIsNone(self.cache(versions=("b",)).portal_load(KEY, (1, 1))[1])
+        # without a revisit cache, or a planner without a region
+        self.assertEqual(plancache.PlanCache(self.dir, "s").portal_load(KEY, (1, 1)), (None, None))
+        self.assertEqual(pc.portal_load(KEY, None), (None, None))
+        self.assertFalse(pc.portal_store(None, KEY, None, []))
+        # rows that are not one table: made again, never an error in the reader's job
+        item, _ = pc.portal_load(KEY, (1, 1))
+        ln = np.zeros((2, 2))
+        self.assertFalse(pc.portal_store(item, KEY, (1, 1), [((1,), ln, 1.0, np.zeros((2, 6))), ((2,), ln, 1.0, np.zeros((2, 5)))]))
+
+    def test_an_unreadable_one_is_made_again(self):
+        import revisit
+        pc = self.cache()
+        item, _ = pc.portal_load(KEY, (1, 1))
+        self.assertTrue(revisit.store(self.dir, "portaldecks", item, {"decks.npz": b"not one"}))
+        self.assertEqual(pc.portal_load(KEY, (1, 1)), (item, None))
+
+
 if __name__ == "__main__":
     unittest.main()

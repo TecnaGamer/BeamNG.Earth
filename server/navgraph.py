@@ -1272,8 +1272,14 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             right = np.array([inc[1], -inc[0]]) * (-1 if left_hand else 1)     # the side traffic keeps to
             q = np.array([jx, jy]) + u * (wide + STOP_BACK_M) + right * (spec.width / 4)
             phase = 0 if abs(float(dnp.matmul(u, axis))) > 0.7 else 1
+            last = []               # ((x, y), its height): the spot taken is the last one asked
+
             def support(x, y):
-                return float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15 if ground is not None else jz + 0.15
+                if ground is None:
+                    return jz + 0.15
+                if not last or last[0] != (x, y):
+                    last[:] = [(x, y), float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15]
+                return last[1]
             # the head's prop where furniture.junction_props stands it (the switchable stock boom replaces it); none
             # where no spot is clear of the carriageways (no prop there either)
             pp = None
