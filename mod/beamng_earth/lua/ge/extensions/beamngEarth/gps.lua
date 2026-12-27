@@ -795,7 +795,7 @@ function M.aiCommand(ids, aggression, brake)
   return load .. 'local result = beamngEarth_autodrive.drive({' .. table.concat(q, ',') .. '}, '
     .. tostring(routeVersion) .. ', ' .. tostring(autoForce) .. ', '
     .. (speed and string.format('%.2f', speed) or 'nil') .. ', '
-    .. string.format('%.2f, %d', aggression or M.AUTO_AGGRESSION, speedOffsetMph) .. '); '
+    .. string.format('%.2f, %.4f', aggression or M.AUTO_AGGRESSION, speedOffsetMph) .. '); '
     .. [[if result == 'waiting' then obj:queueGameEngineLua("require('beamngEarth/gps').retryAutodrive()") end]]
 end
 
@@ -810,7 +810,7 @@ function M.onAiSurfaceGap(id, active)
   if veh and veh:getId()==id then surfaceGap=active==true end
 end
 
--- settings.lua validates and persists the 5 mph steps. A live change replans at the next update,
+-- settings.lua validates and keeps the offset. A live change replans at the next update,
 -- even when the route and graph are unchanged (the AI caches speed limits in its current plan).
 function M.setSpeedOffsetMph(mph)
   if mph == speedOffsetMph then return end

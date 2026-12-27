@@ -108,7 +108,7 @@
             <span v-if="ms.gps.avoidHighways && !ms.gps.queue" class="gps-warn">{{ t('map.stops.addonHighways') }}</span>
           </div>
         </div>
-        <AutodriveSpeed :offset="ms.gps.speedOffsetMph || 0" :send-lua="engineLua"
+        <AutodriveSpeed v-if="ms.gps.autodrive" :offset="ms.gps.speedOffsetMph || 0" :metric="!!ms.gps.metric" :send-lua="engineLua"
                         @change="value => { if (ms.gps) ms.gps.speedOffsetMph = value }" />
       </div>
     </div>

@@ -1222,12 +1222,11 @@ do
   local gps = require('beamngEarth/gps')
   settings.uiReset()
   T.check(settings.get(key) == 0, 'cruise offset defaults to the road limit')
-  T.check(settings.uiGpsSpeedOffset(5).value == 5 and settings.uiGpsSpeedOffset(5).value == 10,
+  T.check(settings.uiGpsSpeedOffset(1).value == 5 and settings.uiGpsSpeedOffset(1).value == 10,
     'consecutive increment requests accumulate without waiting for a UI poll')
-  T.check(settings.uiGpsSpeedOffset(-5).value == 5, 'decrement is exactly 5 mph')
+  T.check(settings.uiGpsSpeedOffset(-1).value == 5, 'decrement is exactly 5 mph')
   T.check(settings.uiGpsSpeedOffset(3).ok == false and settings.get(key) == 5, 'invalid step does not change the offset')
-  T.check(settings.uiSet(key, '12').value == 10 and settings.uiSet(key, '-12').value == -10,
-    'direct and saved values snap to 5 mph steps')
+  settings.uiSet(key, '-10')
   for _, bad in ipairs({'invalid', math.huge, -math.huge, 0/0}) do
     T.check(not settings.uiSet(key, bad).ok and settings.get(key) == -10, 'invalid offset is rejected')
   end
@@ -1237,11 +1236,24 @@ do
   gps.clear(); gps.setDestination(41, -76, 'next drive')
   T.check(gps.status().speedOffsetMph == -10, 'new destinations retain the cruise preference')
   settings.uiSet(key, 100)
-  T.check(settings.uiGpsSpeedOffset(5).value == 100, 'increment stops at the upper bound')
+  T.check(settings.uiGpsSpeedOffset(1).value == 100, 'increment stops at the upper bound')
   settings.uiSet(key, -100)
-  T.check(settings.uiGpsSpeedOffset(-5).value == -100, 'decrement stops at the lower bound')
+  T.check(settings.uiGpsSpeedOffset(-1).value == -100, 'decrement stops at the lower bound')
   T.check(settings.uiGpsSpeedOffset(0).value == 0 and gps.status().speedOffsetMph == 0, 'map reset restores the limit')
-  settings.uiGpsSpeedOffset(5); settings.uiReset()
+  -- metric units: steps of 10 km/h, whole ones however often they are pressed, never past the range
+  local metric = gps.metric
+  gps.metric = function() return true end
+  local function kmh() return settings.get(key) * 1.609344 end
+  settings.uiGpsSpeedOffset(1); settings.uiGpsSpeedOffset(1)
+  T.check(math.abs(kmh() - 20) < 1e-9, 'metric: two presses are 20 km/h (' .. kmh() .. ')')
+  for _ = 1, 30 do settings.uiGpsSpeedOffset(1) end
+  T.check(math.abs(kmh() - 160) < 1e-9, 'metric: the last whole step within the range (' .. kmh() .. ')')
+  for _ = 1, 16 do settings.uiGpsSpeedOffset(-1) end
+  T.check(math.abs(kmh()) < 1e-9, 'metric: and back to the limit exactly')
+  settings.uiSet(key, 5); settings.uiGpsSpeedOffset(1)
+  T.check(math.abs(kmh() - 20) < 1e-9, 'metric: an offset chosen in mph goes to the nearest whole step first (' .. kmh() .. ')')
+  gps.metric = metric
+  settings.uiGpsSpeedOffset(1); settings.uiReset()
   T.check(settings.get(key) == 0 and gps.status().speedOffsetMph == 0, 'reset all settings also resets the live offset')
   gps.clear()
 end

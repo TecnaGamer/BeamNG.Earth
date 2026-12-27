@@ -944,6 +944,8 @@ do
   f.gps.setSpeedOffsetMph(10); f:step()
   T.check(f.gps.status().speedOffsetMph == 10 and math.abs(f.vehicleGraph.j.s.speedLimit / mph - 85) < 1e-8
     and math.abs(f.vehicleGraph.s.t.speedLimit / mph - 65) < 1e-8, 'the offset stays relative to changing road limits')
+  f.gps.setSpeedOffsetMph(10 / 1.609344); f:step()
+  T.check(math.abs(f.vehicleGraph.j.s.speedLimit / mph - 75 - 10 / 1.609344) < 1e-3, 'a metric step reaches the car whole (10 km/h)')
   f.gps.setSpeedOffsetMph(-5); f:step()
   T.check(math.abs(f.vehicleGraph.j.s.speedLimit / mph - 70) < 1e-8, 'live negative offset reduces cruise speed')
   f.gps.setAutodrive(false)

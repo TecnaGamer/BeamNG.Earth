@@ -403,7 +403,7 @@
           <span v-if="state.gps.avoidHighways && !state.gps.queue" class="gps-warn">{{ t('map.stops.addonHighways') }}</span>
         </div>
       </div>
-      <AutodriveSpeed :offset="state.gps.speedOffsetMph || 0" :send-lua="engineLua"
+      <AutodriveSpeed v-if="state.gps.autodrive" :offset="state.gps.speedOffsetMph || 0" :metric="!!state.gps.metric" :send-lua="engineLua"
                       @change="value => { if (state.gps) state.gps.speedOffsetMph = value }" />
     </div>
     <!-- the route's elevation profile (server routing.resample + dem.sample, smoothed), with where the car is on it: a

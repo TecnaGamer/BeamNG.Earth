@@ -30,6 +30,9 @@ local function offsetSpeedLimits(graph, mph)
   end
 end
 
+-- An edge's own speed limit, whatever the cruise offset: what the other traffic on it goes by (oncomingPass.lua).
+function M.roadLimit(edge) return edge and (originalLimits[edge] or edge.speedLimit) end
+
 local function resetPath()
   restoreSpeedLimits()
   lastPath, lastMap, lastVersion, lastSpeed, lastAggression, lastOffset = nil, nil, nil, nil, nil, nil

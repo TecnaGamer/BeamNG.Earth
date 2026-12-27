@@ -245,4 +245,19 @@ check(gapReports[#gapReports]:find('onAiSurfaceGap(10,false)',1,true),'a fresh s
 function obj:getSurfaceHeightBelow()return -1e20 end
 tick();M.onExtensionUnloaded()
 check(gapReports[#gapReports]:find('onAiSurfaceGap(10,false)',1,true),'unloading explicitly clears its terrain reason without another probe')
+-- The pass planner judges oncoming cars by the road's own limit: autodrive.lua's cruise offset lowers the edges' limits
+-- for our car only.
+do
+ local seen
+ local ap,op=beamngEarth_autodrive,beamngEarth_oncomingPass
+ beamngEarth_autodrive={roadLimit=function(e)return e and 25 end}
+ beamngEarth_oncomingPass={active=function()return true end,offLane=function()return false end,reset=function()end,
+  suspend=function()end,bindPath=function()end,status=function()return {phase='idle'}end,
+  update=function(...)seen=select(10,...);return nil end}
+ M.reset();p.x,p.y=1.55,5;speed=0;objects={};ai.routeSpeed,ai.speedMode=nil,'legal';bind();tick()
+ near(seen or 0,25,'oncoming traffic is judged by the road limit, not by our offset')
+ beamngEarth_autodrive=nil;seen=nil;bind();tick()
+ near(seen or 0,13,'without autodrive: the edge limit')
+ beamngEarth_autodrive,beamngEarth_oncomingPass=ap,op
+end
 print(string.format('static obstacle controller: %d checks passed',n))

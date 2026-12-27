@@ -505,7 +505,10 @@ local function probe()
   local legal=bound.graph[a][b].speedLimit
   local ego={id=obj:getId(),width=width,length=length,height=obj:getInitialHeight(),surface=surface}
   if oncoming and oncoming.active() then
-    return oncoming.update(M,bound,path,c,hit,ego,trafficObjects(),cast,speed,legal,a,b)
+    -- (oncoming cars go by the road's own limit, not by our cruise offset: a slower offset must not shorten the
+    -- gap a pass needs)
+    local road=beamngEarth_autodrive and beamngEarth_autodrive.roadLimit
+    return oncoming.update(M,bound,path,c,hit,ego,trafficObjects(),cast,speed,road and road(bound.graph[a][b]) or legal,a,b)
   end
   local distance=goal and M.alongRoute(c,goal.point)
   if goal and (not distance or distance < -length-1) then goal=nil end

@@ -28,6 +28,7 @@ drive(10)
 T.check(near(g.a.b.speedLimit, 85 * mph) and near(g.b.c.speedLimit, 45 * mph), '+10 targets 85 mph and follows lower limits')
 drive(-10)
 T.check(near(g.a.b.speedLimit, 65 * mph) and near(g.b.c.speedLimit, 25 * mph), 'negative offsets use the original limits')
+T.check(near(A.roadLimit(g.a.b), 75 * mph), "roadLimit: the road's own limit, for what the other traffic drives")
 drive(-100)
 T.check(near(g.b.c.speedLimit, 5 * mph), 'large negative offsets keep a positive 5 mph cruise target')
 T.check(near(g.c.f.speedLimit, 2 * mph), 'the floor never raises an already lower road limit')
@@ -56,4 +57,5 @@ end
 drive(10)
 T.check(A.drive({'missing'}, 1, false, nil, .3, 10) == 'waiting' and near(g.a.b.speedLimit, 75 * mph),
   'waiting for a missing road restores limits while stopped')
+T.check(near(A.roadLimit(g.a.b), 75 * mph) and A.roadLimit(nil) == nil, 'roadLimit without an offset')
 T.done('test_autodrive_speed')

@@ -192,7 +192,8 @@ M.SCHEMA = {
   realGravity = { kind = 'bool', default = true, label = 'Real gravity' },
   -- the station finder's prompt when the fuel or charge runs low (finder.lua; the user, 2026-11-09)
   lowFuelPrompt = { kind = 'bool', default = true, label = 'Low fuel prompt' },
-  autodriveSpeedOffsetMph = { kind = 'number', default = 0, min = -100, max = 100, step = 5,
+  -- (the map's cruise buttons, uiGpsSpeedOffset; in mph whatever the unit shown)
+  autodriveSpeedOffsetMph = { kind = 'number', default = 0, min = -100, max = 100,
     label = 'Autodrive speed offset (mph)' },
   -- grass and shrubs on the surface layers (groundcover.lua; needs the server's --surface on)
   groundCover = { kind = 'bool', default = true, label = 'Grass and shrubs' },
@@ -516,7 +517,6 @@ function M.validate(key, v)
     if M.MIGRATE[key] and M.MIGRATE[key][v] ~= nil then v = M.MIGRATE[key][v] end
     local n = tonumber(v)
     if not n or n ~= n or n == math.huge or n == -math.huge then return nil, key .. ': not a number' end
-    if s.step then n = math.floor(n / s.step + 0.5) * s.step end
     return math.max(s.min, math.min(s.max, n))
   elseif s.kind == 'string' then
     if type(v) ~= 'string' and type(v) ~= 'number' then return nil, key .. ': not a string' end
@@ -1446,11 +1446,17 @@ function M.uiGpsAutodrive(on)
   return { ok = true, autodrive = require('beamngEarth/gps').setAutodrive(on) }
 end
 
--- Increment on the Lua side so rapid clicks cannot overwrite one another with a stale UI value.
--- Zero resets to the road's speed limit; otherwise each click is exactly 5 mph.
-function M.uiGpsSpeedOffset(step)
-  if step ~= -5 and step ~= 0 and step ~= 5 then return { ok = false, error = 'Expected -5, 0 or 5 mph' } end
-  return M.set('autodriveSpeedOffsetMph', step == 0 and 0 or (M.get('autodriveSpeedOffsetMph') + step))
+-- The map's cruise buttons: one step slower (-1) or faster (1), 0 = the road's speed limit again. A step is 5 mph, or
+-- 10 km/h where the game shows metric units. Counted here, so rapid clicks cannot overwrite one another with a stale
+-- UI value.
+function M.uiGpsSpeedOffset(dir)
+  if dir ~= -1 and dir ~= 0 and dir ~= 1 then return { ok = false, error = 'Expected -1, 0 or 1' } end
+  local key = 'autodriveSpeedOffsetMph'
+  if dir == 0 then return M.set(key, 0) end
+  local step = require('beamngEarth/gps').metric() and 10 / 1.609344 or 5
+  local n = math.floor(M.get(key) / step + 0.5) + dir
+  if math.abs(n * step) > M.SCHEMA[key].max then n = n - dir end
+  return M.set(key, n * step)
 end
 
 -- The GPS's planned route for the map's line: { version, points = {{lat, lon}...}, dist, dur } or nil.
