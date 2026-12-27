@@ -1906,6 +1906,56 @@ class PartsTest(unittest.TestCase):
                 if second_base == 58.0:
                     self.assertEqual(next(s.height for s, _, _ in items if s.min_h == 0), 55.0)
 
+    def test_rooftop_parts_stand_on_the_body_on_a_slope(self):
+        """A 40 m body and a 10 m part on its roof on ground falling 1 in 10: each took its own highest ground, so the
+        part's bottom was 1.5 m under the roof. Drawn and driven into, the part starts at the body's roof."""
+        import geodesy
+        frame = geodesy.EnuFrame(50.5945, 36.5815)
+
+        def ll(x, y, w, d):
+            ring = rect(x, y, w, d)
+            ring = np.vstack((ring, ring[0]))
+            lat, lon, _ = frame.enu_to_geodetic(ring[:, 0], ring[:, 1], 0.0)
+            return np.stack((lon, lat), axis=1)
+
+        def slope(lat, lon):
+            e, _n, _u = frame.geodetic_to_enu(np.asarray(lat, float), np.asarray(lon, float), np.zeros(np.shape(lat)))
+            return 0.1 * e
+        for shape, bottom in (("", 51.0), ("flat", 51.4), ("flat", 50.6)):
+            with self.subTest(shape=shape, bottom=bottom):
+                body = Feats(["B"], [ll(-20, -20, 40, 40)], **{"class": ["apartments"], "height": [51.0],
+                                                             "roof_shape": [shape]})
+                parts = Feats(["p1"], [ll(-5, -5, 10, 10)], building_id=["B"], height=[57.0], min_height=[bottom])
+                items = bld.tile_buildings(frame, -128, -128, 128, 128, [body], slope, part_layers=[parts])
+                (low, low_g0, low_g1), (top, top_g0, top_g1) = sorted(items, key=lambda it: it[0].min_h)
+                roof = bld.base_z(low, low_g0, low_g1) + low.height
+                self.assertAlmostEqual(low_g1, 2.0, delta=0.05)
+                self.assertAlmostEqual(roof, 2.0 + bottom, delta=0.05)
+                self.assertAlmostEqual(bld.base_z(top, top_g0, top_g1) + top.min_h, roof, places=6)
+                self.assertAlmostEqual(top.height, 57.0 - bottom, places=6)
+                P = bld.build([(top, top_g0, top_g1)])[0]
+                self.assertAlmostEqual(float(P[:, 2].min()), roof, delta=0.02)
+                C = bld.collision_mesh([(top, top_g0, top_g1)])[0]
+                self.assertAlmostEqual(float(np.asarray(C)[:, 2].min()), roof, delta=0.02)
+
+    def test_parts_over_a_pitched_roof_do_not_match_it(self):
+        """A gabled outline's mapped height is its ridge's: a part starting there would hang over the slopes."""
+        import geodesy
+        frame = geodesy.EnuFrame(50.5945, 36.5815)
+
+        def ll(x, y, w, d):
+            ring = rect(x, y, w, d)
+            ring = np.vstack((ring, ring[0]))
+            lat, lon, _ = frame.enu_to_geodetic(ring[:, 0], ring[:, 1], 0.0)
+            return np.stack((lon, lat), axis=1)
+        for shape, n in (("gabled", 1), ("flat", 2), ("", 2)):
+            body = Feats(["B"], [ll(-20, -8, 40, 16)], **{"class": ["apartments"], "height": [51.0],
+                                                        "roof_shape": [shape], "roof_height": [5.0]})
+            parts = Feats(["p1"], [ll(-18, -7, 6, 4)], building_id=["B"], height=[57.0], min_height=[51.0])
+            items = bld.tile_buildings(frame, -128, -128, 128, 128, [body], lambda la, lo: np.zeros(np.shape(la)),
+                                      part_layers=[parts])
+            self.assertEqual(len(items), n, shape)
+
     def _dome(self, num_floors, part_rect=(-6, -6, 12, 12)):
         """A 60 x 40 m building, height 54 to its lantern, with a dome part mapped without a height."""
         import geodesy

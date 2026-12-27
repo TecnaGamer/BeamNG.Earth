@@ -907,7 +907,8 @@ class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
                  "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
-                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp")
+                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp",
+                 "roof_of")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -5410,7 +5411,11 @@ def _part_on_roof(p, floor_m):
 
 def _rooftop_parts(at, bparts):
     """(the roof's height, the parts on it) of a building whose parts all stand on its outline's roof, its storeys and
-    theirs of one height; (None, bparts) for any other."""
+    theirs of one height; (None, bparts) for any other. Only a flat roof (or none mapped: drawn flat): a pitched one is
+    at its mapped height along its ridge alone, and a part beside the ridge would hang over the slope. The roof is at
+    the lowest part's bottom, so nothing gapes where the two are mapped a little apart."""
+    if str(at.get("roof_shape") or "flat").lower() != "flat":
+        return None, bparts
     for k, limit in (("min_height", PARTS_GROUND_M), ("min_floor", 0.0)):
         bottom = at.get(k)
         if bottom is not None and np.isfinite(bottom) and bottom > limit:
@@ -5427,7 +5432,27 @@ def _rooftop_parts(at, bparts):
     parts = bparts if floors is None else [_part_on_roof(p, h / floors) for p in bparts]
     # (a part without its own height is drawn from the ground by tile_buildings)
     lowest = min(p[1][1] if p[1] is not None else 0.0 for p in parts)
-    return (h, parts) if abs(lowest - h) <= PARTS_ROOF_TOL_M else (None, bparts)
+    return (lowest, parts) if abs(lowest - h) <= PARTS_ROOF_TOL_M else (None, bparts)
+
+
+def _seat_roof_parts(items):
+    """items (tile_buildings') with the parts on a restored body's roof (Spec.roof_of: (building, the roof's height over
+    its ground); None for the height on the body itself) seated on that roof as drawn: each footprint has
+    its own highest ground, and on a slope a part stood metres into its body, or over it. The meshes and the collision
+    both read the ground given here (base_z). A part without its body (over water, on the road) keeps its own."""
+    tops = {}
+    for spec, gmin, gmax in items:
+        if spec.roof_of is not None and spec.roof_of[1] is None:
+            top = base_z(spec, gmin, gmax) + float(spec.min_h or 0.0) + float(spec.height)
+            tops[spec.roof_of[0]] = max(top, tops.get(spec.roof_of[0], top))
+    if not tops:
+        return items
+    out = []
+    for spec, gmin, gmax in items:
+        if spec.roof_of is not None and spec.roof_of[1] is not None and spec.roof_of[0] in tops:
+            gmin = gmax = tops[spec.roof_of[0]] - spec.roof_of[1]
+        out.append((spec, gmin, gmax))
+    return out
 
 
 def _outline_under_parts(at, bparts):
@@ -5853,6 +5878,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                   .lower() not in STEEL_MATERIALS else None})
                     if nyc_group is not None:
                         attrs[-1]["_photo_group"] = nyc_group
+                    if rooftop_base is not None:
+                        attrs[-1]["_roof_of"] = (str(key), rooftop_base)
                     looks.append(look)
                     mins.append(pmh)
                 if key is not None:
@@ -5862,7 +5889,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 if sky_body_h is not None:      # (the skyline's body under its tall parts: sky_body)
                     at = dict(at, height=sky_body_h, roof_height=None, roof_shape="flat", _parts_drawn=True)
                 elif rooftop_base is not None:
-                    at = dict(at, height=rooftop_base, _parts_drawn=True)
+                    at = dict(at, height=rooftop_base, roof_shape="flat", roof_height=None, _parts_drawn=True,
+                              _roof_of=(str(key), None))
                 elif not (PARTS_COVER_ON and _outline_under_parts(at, bparts)
                           and parts_cover(np.stack([e, n], 1), [p[0] for p in bparts]) < PARTS_COVER_MIN):
                     continue
@@ -5887,8 +5915,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if mh <= 0.5 and roads_xy and _area2(ring) / 2 >= SITE_M2 and road_through(ring, roads_xy) >= ROAD_THROUGH_M:
                 continue                # a mapped site, not a building (SITE_M2)
             flat = str(at.get("roof_shape") or "flat").lower() == "flat"
-            pieces, drop = ([ring], 0.0) if is_ml or mh > 0.5 or not flat or str(at.get("class") or "") in \
-                BRIDGE_CLASSES else ground_pieces(frame, ring, x0, y0, elev)
+            pieces, drop = ([ring], 0.0) if is_ml or mh > 0.5 or not flat or at.get("_roof_of") is not None \
+                or str(at.get("class") or "") in BRIDGE_CLASSES else ground_pieces(frame, ring, x0, y0, elev)
             if len(pieces) > 1:         # the pieces whose centre is this tile's (each piece in one tile)
                 pc_ = np.array([r_.mean(0) for r_ in pieces]) + [x0, y0]     # (clean rings: no closing point)
                 mine = (pc_[:, 0] >= x0) & (pc_[:, 0] < x1) & (pc_[:, 1] >= y0) & (pc_[:, 1] < y1) if own is None \
@@ -6087,7 +6115,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                      if k_ == "class" or at.get(k_) is None})
                     break
         valid_ground = ok[i0:i1].all()
-        if bag_match is not None and look is None and mh <= 0.5 and valid_ground:
+        roof_of = at.get("_roof_of")
+        if bag_match is not None and look is None and mh <= 0.5 and valid_ground and roof_of is None:
             import threedbag
             at = threedbag.apply(at, bag_match.match(float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean()),
                                                      abs(_area2(ring)) / 2, at.get("bag_id")))
@@ -6098,10 +6127,11 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 continue
             hlat, hlon = float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean())
             at = dict(at, _fr_location=(hlat, hlon), _fr_altitude=float(np.nanmean(g_all[i0:i1])),
-                      _fr_part=look is not None or mh > .5, _fr_neighbours=int(sh),
+                      _fr_part=look is not None or mh > .5 or roof_of is not None, _fr_neighbours=int(sh),
                       _fr_residential=bool(house_res[k]) if house_res is not None else False)
         spec = plan(ring, at, int(sh) if look is None else 0, clat, clon, look, town, dense, west_town, alpine, cover)
         spec.min_h = mh
+        spec.roof_of = roof_of
         # (a building drawn from its parts (the map's, New York's 3-D model's): its tank on its topmost part, the
         # building's storeys from its whole height; without, the setbacks took New York's tanks away)
         top_b = at.get("building_height")
@@ -6148,7 +6178,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             passages = (np.ascontiguousarray(np.concatenate(tun_passages[0]), np.float64),
                         np.ascontiguousarray(np.concatenate(tun_passages[1]), np.float64))
         out = road_clearance(out, carriageways, frame, x0, y0, elev, clear_stats, passages=passages)
-    return out
+    return _seat_roof_parts(out)
 
 
 # Toll plazas (the user's report at the Golden Gate Bridge, 2026-10-21: "Toll booths need work. west coast has one,
