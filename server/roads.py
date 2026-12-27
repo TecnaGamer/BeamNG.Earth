@@ -13960,18 +13960,30 @@ def _block_ground_cut(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
     return z
 
 
+def _by_id(parts):
+    """Tunnel parts in one order whichever box asked: TunnelProfiles.parts gives them by the map cells the box touches, and
+    the ground raised over tubes, their holes and the tubes take them one after another (a twin's partner, a tube over
+    another): a 1 km block and a 128 m box in it stood 5.6 m apart at one point (Baltimore's Harbor Tunnel)."""
+    return sorted(parts or (), key=lambda p: (str(p[0]), np.asarray(p[2], np.float64).tobytes()))
+
+
+def _cells_round(frame, box):
+    """The map cells within NEAR_M of a box, as TunnelProfiles.parts takes its parts: a tunnel in the next cell alone
+    raises and opens the ground this side of the cells' edge too, the same in a box that ends there as in one that
+    goes on."""
+    return mapcells.cells_for_frame_box(frame, (box[0] - NEAR_M, box[1] - NEAR_M, box[2] + NEAR_M, box[3] + NEAR_M))
+
+
 def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
     try:
-        # (the cells within NEAR_M of the box, as the parts are: a tunnel in the next cell alone raises the ground this
-        # side of the cells' edge too, the same in a box that ends there as in one that goes on)
-        keys = mapcells.cells_for_frame_box(frame, (box[0] - NEAR_M, box[1] - NEAR_M, box[2] + NEAR_M, box[3] + NEAR_M))
+        keys = _cells_round(frame, box)
         cells = []
         for key in keys:
             try:
                 cells.append(cell_fn(key))
             except Exception:
                 cells.append(None)
-        parts = tunnels.parts(cells, box)
+        parts = _by_id(tunnels.parts(cells, box))
         if not parts:
             return z
         streets, open_roads = _roads_at_tubes(tunnels, parts, keys, cells, frame, box)
@@ -14083,11 +14095,13 @@ def _subsea_of(tunnels):
 
 def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts=None):
     """tunnel_hole_mask for a terrain block being built (heightmap.generate's keep: lat, lon, u), its tunnels from
-    the map cells under it (cell_fn(key) -> roads Features) through the anchor's TunnelProfiles. rail_parts: box ->
-    railways.tunnel_hole_parts, the railway tunnels' portals cut as well (BNE_RAIL_TUNNELS)."""
+    the map cells under and next to it (_cells_round; cell_fn(key) -> roads Features) through the anchor's TunnelProfiles.
+    rail_parts: box -> railways.tunnel_hole_parts, the railway tunnels' portals cut as well (BNE_RAIL_TUNNELS)."""
     import revisit
-    lat, lon, u = keep["lat"], keep["lon"], keep["u"]
-    keys = mapcells.cells_for_points(lat, lon)
+    u = keep["u"]
+    half = u.shape[0] * square / 2
+    box = (cx - half, cy - half, cx + half, cy + half)
+    keys = _cells_round(frame, box)
     cells = []
     for k in keys:
         try:
@@ -14096,8 +14110,6 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
             log.debug("tunnel holes: cell %s: %s: %s", k, type(e).__name__, e)
             revisit.fault()         # (a block without its holes is not kept: blockcache.py)
             cells.append(None)
-    half = u.shape[0] * square / 2
-    box = (cx - half, cy - half, cx + half, cy + half)
     rail = []
     if rail_parts is not None:
         try:
@@ -14106,7 +14118,7 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
             log.warning("rail tunnel holes: %s: %s", type(e).__name__, e)
             revisit.fault()
     try:
-        parts = tunnels.parts(cells, box)
+        parts = _by_id(tunnels.parts(cells, box))
     except Exception as e:          # a chain's other cells not at hand (offline): no holes this time
         (log.debug if isinstance(e, OSError) else log.warning)("tunnel holes: %s: %s", type(e).__name__, e)
         revisit.fault()
@@ -14174,10 +14186,33 @@ def _runs_into_tunnel(cell_fn, ring):
     return False
 
 
+COPY_PAD_M = 3.0            # m past its cell's edge a cell's copy of a road still counts (_own_stretch)
+
+
+def _own_stretch(feats, ring):
+    """The pieces of a road's line (lon/lat ring) in the map cell feats is of (COPY_PAD_M past its edge): every cell a road
+    crosses holds all of it, and the copies can differ (one cell has a motorway whole and 14 m wide, the next as lane
+    sections 10 m wide: Baltimore's Harbor Tunnel), so one road was two lines in a box that reached into both cells and
+    one line in a smaller box. [ring] itself where the cell is not known or holds all of it. Pure."""
+    cell = feats.__dict__.get("_bnge_cell")
+    if not cell:
+        return [ring]
+    ring = np.asarray(ring, np.float64)
+    lon0, lat0, lon1, lat1 = mapcells.parse(cell[0]).bounds()
+    dy = COPY_PAD_M / 111320.0
+    dx = dy / max(dmath.cos(math.radians((lat0 + lat1) / 2)), 0.01)
+    lon0, lat0, lon1, lat1 = lon0 - dx, lat0 - dy, lon1 + dx, lat1 + dy
+    a, b = ring[:, :2].min(axis=0), ring[:, :2].max(axis=0)
+    if a[0] >= lon0 and a[1] >= lat0 and b[0] <= lon1 and b[1] <= lat1:
+        return [ring]
+    return [p for p in clip_polyline(ring, lon0, lat0, lon1, lat1) if len(p) >= 2]
+
+
 def _roads_near(tunnels, parts, cells, frame, box=None, approaches=False):
     """[(fid, spec, xy)] of the ground roads in these cells within NEAR_M of the tunnel parts (box: of that box) that run
     into no tunnel (_runs_into_tunnel): the streets over or beside them. approaches: those that do instead. Each road's
-    answer is its own, whichever parts and cells are asked with it."""
+    answer is its own, whichever parts and cells are asked with it, and each stretch of it is the copy's of the cell it
+    lies in (_own_stretch)."""
     if box is None:
         lines = [np.asarray(p[2], np.float64)[:, :2] for p in parts if len(p[2])]
         if not lines:
@@ -14196,8 +14231,10 @@ def _roads_near(tunnels, parts, cells, frame, box=None, approaches=False):
                 xy = np.c_[mapgeom.enu_xy(feats, frame, ring)]
                 if len(xy) < 2 or (xy.max(axis=0) < lo - NEAR_M).any() or (xy.min(axis=0) > hi + NEAR_M).any():
                     continue
-                if _runs_into_tunnel(tunnels.cell_fn, ring) == approaches:
-                    out.append((str(feats.ids[i]), sp, xy))
+                own = _own_stretch(feats, ring)
+                if own and _runs_into_tunnel(tunnels.cell_fn, ring) == approaches:
+                    out += [(str(feats.ids[i]), sp, xy if p is ring else np.c_[mapgeom.enu_xy(feats, frame, p)])
+                            for p in own]
     return out
 
 
@@ -15472,7 +15509,9 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True, survey_markings=No
                                 ch["open_lane"] = True
                                 ch["edge_past"] = _edge_past(c, line)
                             out.append(ch)
-    parts = [p for p in tunnels.parts(cells, exact) if np.isfinite(p[3]).all()]
+    # (in _by_id's order, as the blocks' holes: the twins are told pair by pair in the parts' order, and by the cells'
+    # order here 6 of 14 tunnel parts at DC's Capitol Crossing had another partner in the tile than in the ground's opening)
+    parts = [p for p in _by_id(tunnels.parts(cells, exact)) if np.isfinite(p[3]).all()]
     layouts = rampmerges.plans([(fid, sp, np.c_[xy, z], lon) for fid, sp, xy, z, lon in parts])
     # (UNDERWATER_BOX: the solved underwater parts, whose side-by-side bores subsea holds at one floor: their floors
     # trimmed where they overlap as one surface, roadmesh.trim_overlaps' coplanar cut, as a record's are)

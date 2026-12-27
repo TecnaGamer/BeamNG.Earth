@@ -217,7 +217,7 @@ def _batch_points(site, rng):
 def batch_faults(name):
     """[what differs] of a site's ground asked in one call and the same points asked in others, to the bit: a tile holds
     its own points alone, and its neighbour's must stand at the same heights. The graded ground, the roads' alone (what
-    the tunnels' portals stand on) and the ground raised over the tunnels (a block's own box)."""
+    the tunnels' portals stand on), the ground raised over the tunnels (a block's own box) and their openings."""
     import grading
     import roads
     rng = np.random.default_rng(1227)
@@ -271,6 +271,74 @@ def batch_faults(name):
             of = {int(idx[0]): box for idx, box in tiles}
             check(f"ground over tunnels in {size:.0f} m boxes", beside, one, lambda idx, of=of: raised(idx, of[int(idx[0])]),
                   [idx for idx, _box in tiles])
+        return out + _tunnel_seam_faults(site, grader, tunnels)
+
+
+TUNNEL_SEAM_TILE_M = 128        # m: _tunnel_seam_faults' tiles ...
+TUNNEL_SEAM_TILES = 8           # ... and how many a side its block has (Harbor Tunnel's fault was 226 m from the middle)
+TUNNEL_SEAM_NEAR_M = 30.0       # ... only those this near a tunnel are asked
+
+
+def _tunnel_seam_faults(site, grader, tunnels):
+    """[what differs] between a terrain block and its 128 m tiles, sample by sample round the tunnels: the ground raised
+    over them (roads._block_arch_raise) and their openings (roads.block_tunnel_holes). A tile's last row and column have
+    no terrain square of their own (heightmap.py), so no hole is compared there."""
+    import grading
+    import heightmap
+    import roads
+    sq, size, k = float(heightmap.SQUARE), float(TUNNEL_SEAM_TILE_M), TUNNEL_SEAM_TILES
+    half, m = size * k / 2, int(size / sq)
+    n = m * k
+    big = (-half, -half, half, half)
+
+    def cell(key):
+        return site.cells.get(str(key))
+    parts = tunnels.parts([cell(c) for c in roads.mapcells.cells_for_frame_box(site.frame, big)], big)
+    lines = [np.asarray(p[2], np.float64)[:, :2] for p in parts if len(p[2]) > 1 and np.isfinite(np.asarray(p[3])).all()]
+    if not lines:
+        return []
+    near = np.zeros((k, k), bool)
+    for xy in np.concatenate([_resample(line) for line in lines]):
+        a = np.floor((xy - TUNNEL_SEAM_NEAR_M + half) / size).astype(int)
+        b = np.floor((xy + TUNNEL_SEAM_NEAR_M + half) / size).astype(int)
+        if (b >= 0).all() and (a < k).all():
+            near[max(a[1], 0):b[1] + 1, max(a[0], 0):b[0] + 1] = True
+    at = -half + np.arange(n) * sq
+    x, y = np.meshgrid(at, at)
+    la, lo, _ = site.frame.enu_to_geodetic(x.ravel(), y.ravel(), 0.0)
+    la, lo = np.asarray(la).reshape(n, n), np.asarray(lo).reshape(n, n)
+    z = np.array(site.sample(la.ravel(), lo.ravel()), np.float64).reshape(n, n)
+    tiles = [((slice(iy * m, iy * m + m), slice(ix * m, ix * m + m)),
+              (-half + ix * size, -half + iy * size, -half + (ix + 1) * size, -half + (iy + 1) * size))
+             for iy, ix in np.argwhere(near)]
+    for s, _box in tiles:
+        z[s] = np.reshape(grader.apply(la[s].ravel(), lo[s].ravel(), z[s].ravel(), grading.ROAD_LIFT), (m, m))
+
+    def raised(s, box):
+        return np.array(roads._block_arch_raise(tunnels, cell, site.frame, la[s], lo[s], z[s], box), np.float64)
+
+    def holes(s, box, u):
+        got = roads.block_tunnel_holes(tunnels, cell, site.frame, {"lat": la[s], "lon": lo[s], "u": u},
+                                       (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, sq)
+        return np.zeros(u.shape, bool) if got is None else np.asarray(got)
+    every = (slice(None), slice(None))
+    block = raised(every, big)
+    tiled = block.copy()
+    for s, box in tiles:
+        tiled[s] = raised(s, box)
+    cut = holes(every, big, block)
+    cut_tiled = cut.copy()
+    for s, box in tiles:
+        cut_tiled[s] = holes(s, box, block[s])
+        cut_tiled[s][-1], cut_tiled[s][:, -1] = cut[s][-1], cut[s][:, -1]
+    out = []
+    for what, bad in (("ground over tunnels", block.view(np.uint64) != tiled.view(np.uint64)),
+                      ("tunnel openings", cut != cut_tiled)):
+        if bad.any():
+            off = np.where(bad, np.abs(block - tiled), -1.0)
+            iy, ix = np.unravel_index(int(np.argmax(off)), off.shape)
+            out.append(f"{what} in {size:.0f} m tiles: {int(bad.sum())} samples differ from the block's, by "
+                       f"{off[iy, ix]:.2f} m of ground at [{at[ix]:.0f}, {at[iy]:.0f}]")
     return out
 
 

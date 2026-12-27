@@ -209,7 +209,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - A small street mapped right over a tunnel's open ramp should no longer leave a ridge across the ramp's lanes before the entrance, such as at the Holland Tunnel. Measured offline; not seen in a game yet.
 - The entrance of a tunnel under shallow ground should no longer stand up to 3 m out of the ground: it should be a lower arch there. Measured offline; not seen in a game yet.
 - The end wall of a tunnel entrance should no longer stand across a small road that runs over or along the tunnel right there: the wall should now be down to the road's surface for the width of the lane, and the wall beside the entrance should end before it (a service lane at the north end of Baltimore's Harbor Tunnel, where the wall stood up to 0.8 m high in a test build of this version). Checked on generated tiles, not yet seen in a game.
-- The ground near tunnels, and roads that run into them, should now be worked out the same in neighbouring map tiles. The height at a place could depend on which other places were worked out together with it, by up to about 2.4 m at two of our 30 test places. Measured offline; not seen in a game yet.
+- The ground near tunnels, and roads that run into them, should now be worked out the same in neighbouring map tiles. The height at a place could depend on which other places were worked out together with it, by up to about 2.4 m at two of our 30 test places, and the ground over a tunnel on the size of the map piece asked for, by up to 5.6 m at one spot of Baltimore's Harbor Tunnel. The openings in the ground at tunnel entrances had the same fault (Washington's Capitol Crossing), and there a tunnel's walls could be built for another pair of tubes than its opening was cut for. At all 30 test places a large piece and the small tiles in it now give the same ground and the same openings. Measured offline; not seen in a game yet.
 
 #### Lanes, streets and what stands beside them
 
@@ -244,7 +244,6 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads (experimental): a step of about 1.5 m can remain across a bridge at a motorway interchange in Vienna, and in Pittsburgh a road near the Fort Pitt Bridge can still run into a bank of earth, and a bridge hang about 2 m over the lane below it.
 - With standard roads, a ramp in Cincinnati that was already broken can end about 4.5 m above the road under it, with a pit in the lane just before. At the Harbor Tunnel's north end there can be small gaps in the ground between the two tubes. Some service lanes near tunnels and interchanges can still have steps of about 3 m.
 - A street that runs along a road in an open cut can still sag toward it away from the tunnel's entrance, and a small gap of about 1 m² can remain at a tunnel's entrance where its roof begins at a slant.
-- Where a street runs beside or over a tunnel's entrance, the opening in the ground can still be cut a little differently in neighbouring map tiles.
 
 ## 1.11.6 beta (2026-12-21)
 
