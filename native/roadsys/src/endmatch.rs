@@ -5,7 +5,8 @@
 //! it to one side) is brought onto the ground the plans give just past it, lifted or dropped (within lift_max /
 //! drop_max); the joints take a harmonic blend of the free ends' changes (weights 1 / the part's length); along each
 //! part the change is linear by arc length, except that a drop reaches no further than the part's nearest hold (the
-//! floors it holds over other roads: piecewise linear through 0 there), so a floor the squares met stays met. The
+//! floors it holds over other roads: piecewise linear through 0 there), so a floor the squares met stays met, and that
+//! a lift of a part with holds fades out by UP_GRADE (at its nearest hold at the earliest). The
 //! ground at the abutments stays the plans' (roadsys.pins_near): deck end and ground agree.
 //!
 //! Pure: IEEE + - * / and sqrt only, fixed order (parts as given, nodes in order of first appearance, a fixed number of
@@ -22,6 +23,7 @@ pub fn lifts(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: f64, 
 }
 
 const GIVE_GRADE: f64 = 0.06;       // the climb from a dropped deck end to a hold that gives (lifts_held)
+const UP_GRADE: f64 = 0.06;         // a lift of a part that crosses other roads fades out by this grade (lifts_held)
 
 /// The height of heights z along the line pts at arc h.
 fn height_at(pts: &[P2], z: &[f64], h: f64) -> f64 {
@@ -41,6 +43,10 @@ fn height_at(pts: &[P2], z: &[f64], h: f64) -> f64 {
 /// GIVE_GRADE, the drop goes on there by as much as brings it to that grade, at most the give and never past the
 /// straight line between the ends' drops. Without it the deck climbed over a road that was no longer there: 6 m up in
 /// 15 m. A deck within the grade stays as it was (its neighbours' lanes meet it at that height).
+/// A lift of a part with holds fades out by UP_GRADE, at the nearest hold at the earliest; what both ends are lifted by
+/// stays along the whole part, and a joint gets only what is left of a lift at the part's end. Run out over the part's
+/// whole length, 10 m at a ramp's foot stood 3 m high at the joint 668 m on, and one deck of two side by side over there
+/// stood as a wall across the other (Baltimore, I-895).
 pub fn lifts_held(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: f64, drop_max: f64, holds: &[Vec<f64>], gives: &[Vec<f64>]) -> Vec<Vec<f64>> {
     // nodes: part ends merged within JOIN_M, in order of first appearance
     let mut nodes: Vec<P2> = Vec::new();
@@ -90,8 +96,9 @@ pub fn lifts_held(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: 
     // part that long with no change, or as much as the hold gives, at its end. Passed on over the part's whole length, a
     // ramp's drop of 6 m came down on the joint of two decks far behind the roads it crosses, a trench across the
     // upper deck and the lower one's headroom gone, GitHub #1457)
+    // (a lift comes to it as far as it has not faded out: UP_GRADE)
     let across = |i: usize, k: usize, far: f64| -> (f64, f64) {
-        if far < 0.0 {
+        if far != 0.0 {
             let mut near = f64::INFINITY;
             let mut give = 0.0;
             for (j, &h) in holds.get(i).map(|v| v.as_slice()).unwrap_or(&[]).iter().enumerate() {
@@ -100,6 +107,9 @@ pub fn lifts_held(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: 
                     near = d;
                     give = gives.get(i).and_then(|g| g.get(j)).copied().filter(|g| g.is_finite()).unwrap_or(0.0).max(0.0);
                 }
+            }
+            if near.is_finite() && far > 0.0 {
+                return (1.0 / near.max(far / UP_GRADE).min(len[i]).max(1e-3), (far - UP_GRADE * len[i]).max(0.0));
             }
             if near.is_finite() { return (1.0 / near.max(1e-3), far.max(-give)); }
         }
@@ -126,14 +136,24 @@ pub fn lifts_held(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: 
     parts.iter().enumerate().map(|(i, (pts, z))| {
         if pts.len() < 2 { return vec![0.0; pts.len()]; }
         let (c0, c1) = (c[of[i][0]], c[of[i][1]]);
-        // anchors: its two ends, and (where an end drops) 0 at each hold, or as far down as the hold gives
+        let mut hs: Vec<(f64, f64)> = holds.get(i).map(|v| v.as_slice()).unwrap_or(&[]).iter().enumerate()
+            .filter(|(_, &h)| h > 0.0 && h < len[i])
+            .map(|(j, &h)| (h, gives.get(i).and_then(|g| g.get(j)).copied().filter(|g| g.is_finite()).unwrap_or(0.0).max(0.0))).collect();
+        hs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        // the higher end's lift over the other's (or over 0) fades out `reach` m from it; at_up: its rest at arc h
+        let (hi, lo) = if c0 >= c1 { (c0, c1.max(0.0)) } else { (c1, c0.max(0.0)) };
+        let off = |h: f64| if c0 >= c1 { h } else { len[i] - h };
+        let near = hs.iter().fold(f64::INFINITY, |m, &(h, _)| m.min(off(h)));
+        let reach = if near.is_finite() && hi > lo { near.max((hi - lo) / UP_GRADE) } else { f64::INFINITY };
+        let at_up = |h: f64| if reach.is_finite() { (hi - lo) * (1.0 - off(h) / reach).max(0.0) } else { 0.0 };
+        // anchors: its two ends, (where an end drops) 0 at each hold, or as far down as the hold gives, or what is left of
+        // the other end's lift there, and the end of that lift
         let mut anc: Vec<(f64, f64)> = vec![(0.0, c0)];
-        if c0 < 0.0 || c1 < 0.0 {
-            let give = |j: usize| gives.get(i).and_then(|g| g.get(j)).copied().filter(|g| g.is_finite()).unwrap_or(0.0).max(0.0);
-            let mut hs: Vec<(f64, f64)> = holds.get(i).map(|v| v.as_slice()).unwrap_or(&[]).iter().enumerate()
-                .filter(|(_, &h)| h > 0.0 && h < len[i]).map(|(j, &h)| (h, give(j))).collect();
-            hs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            for (h, g) in hs {
+        let dropped = c0 < 0.0 || c1 < 0.0;
+        if dropped {
+            for &(h, g) in &hs {
+                let up = at_up(h);
+                if up > 0.0 { anc.push((h, up)); continue; }
                 let mut v = 0.0;
                 if g > 0.0 && z.len() == pts.len() {
                     let zh = height_at(pts, z, h);
@@ -142,6 +162,11 @@ pub fn lifts_held(parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], lift_max: 
                 }
                 anc.push((h, v.max(-g).max(c0 + (c1 - c0) * (h / len[i])).min(0.0)));
             }
+        }
+        // (beside a drop only between two holds and off them: the holds' own heights are met there)
+        if reach < len[i] && (!dropped || (hs.iter().all(|&(h, _)| absf(off(h) - reach) > 1.0) && hs.iter().any(|&(h, _)| off(h) > reach))) {
+            anc.push((off(reach), lo));
+            anc.sort_by(|a, b| a.partial_cmp(b).unwrap());
         }
         anc.push((len[i], c1));
         let mut s = 0.0;
@@ -395,10 +420,42 @@ mod tests {
         // (a road dug out by 1 m under it gives that much)
         let got = lifts_held(&parts, &ends, f64::INFINITY, f64::INFINITY, &[vec![60.0, 150.0], vec![]], &[vec![0.0, 1.0], vec![]]);
         assert!(got[0][20] < -0.5 && got[0][20] >= -1.0, "{:?}", got);
-        // (a lift goes on past them)
+        // (a lift fades out by UP_GRADE: 6 m in 100 m, so the joint 160 m on has none of it)
         let up = [(252.0, f64::NAN), (f64::NAN, 246.0)];
         let got = lifts_held(&parts, &up, f64::INFINITY, f64::INFINITY, &[vec![60.0, 150.0], vec![]], &[]);
-        assert!(got[0][20] > 4.0, "{:?}", got);
+        assert!((got[0][0] - 6.0).abs() < 1e-9 && got[0][20].abs() < 1e-9 && got[1][0].abs() < 1e-9, "{:?}", got);
+    }
+
+    #[test]
+    fn a_lift_fades_out_in_a_part_that_crosses_roads() {
+        // (Baltimore, I-895: the foot of a 668 m part lifted 10 m, roads crossed all along it, the fault past its joint)
+        let line = |a: f64, b: f64| -> Vec<P2> { (0..=20).map(|k| [a + (b - a) * k as f64 / 20.0, 0.0]).collect() };
+        let inf = f64::INFINITY;
+        let nan = f64::NAN;
+        let held = |parts: &[(Vec<P2>, Vec<f64>)], ends: &[(f64, f64)], holds: &[Vec<f64>]| lifts_held(parts, ends, inf, inf, holds, &[]);
+        let parts = [(line(0.0, 668.0), vec![16.0; 21]), (line(668.0, 900.0), vec![16.0; 21])];
+        let holds = [vec![25.0, 90.0, 300.0, 660.0], vec![100.0]];
+        let got = held(&parts, &[(26.0, nan), (nan, nan)], &holds);
+        assert!((got[0][0] - 10.0).abs() < 1e-9 && got[0][20].abs() < 1e-9 && got[1].iter().all(|v| v.abs() < 1e-9), "{:?}", got);
+        // not down at once at the first road: by UP_GRADE
+        assert!((got[0][1] - (10.0 - 33.4 * UP_GRADE)).abs() < 1e-9 && got[0][6] == 0.0, "{:?}", got[0]);
+        // the same with the far end dropped (the joint, or here an abutment): the drop stays on its side of the last road
+        let one = held(&parts[..1], &[(26.0, 13.0)], &holds[..1]);
+        assert!((one[0][1] - got[0][1]).abs() < 1e-9 && one[0][6].abs() < 1e-9 && one[0][19].abs() < 1e-9 && (one[0][20] + 3.0).abs() < 1e-9, "{:?}", one);
+        // drawn the other way round: the mirror image
+        let back: Vec<P2> = parts[0].0.iter().rev().copied().collect();
+        let rev = held(&[(back, vec![16.0; 21])], &[(13.0, 26.0)], &[holds[0].iter().map(|h| 668.0 - h).collect()]);
+        assert!((0..21).all(|j| (rev[0][20 - j] - one[0][j]).abs() < 1e-9), "{:?}", rev);
+        // a road crossed further off than the grade needs: out at the road
+        let far = held(&parts[..1], &[(17.0, nan)], &[vec![334.0]]);
+        assert!((far[0][5] - 0.5).abs() < 1e-9 && far[0][10].abs() < 1e-9, "{:?}", far);
+        // both ends up: the deck between them goes up with them, no sag over the road in the middle
+        let both = held(&[(line(0.0, 60.0), vec![16.0; 21])], &[(17.0, 17.0)], &[vec![20.0, 40.0]]);
+        assert!(both[0].iter().all(|v| (v - 1.0).abs() < 1e-9), "{:?}", both);
+        // too short to fade out in: the rest goes on over the joint
+        let parts = [(line(0.0, 40.0), vec![16.0; 21]), (line(40.0, 900.0), vec![16.0; 21])];
+        let got = held(&parts, &[(26.0, nan), (nan, nan)], &[vec![20.0], vec![]]);
+        assert!(got[0][20] > 6.0 && got[0][20] < 7.6 && got[0][20] == got[1][0], "{:?}", got);
     }
 
     #[test]
