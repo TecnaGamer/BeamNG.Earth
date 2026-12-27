@@ -95,9 +95,9 @@ It cannot tell you:
 ## A capture's files
 
 `meta.json` (place, options, settings and switches in force, server commit, how it ended), `messages.jsonl` (every
-message both ways, with its time and the content name of every file it named), `blobs/` (those files as they were when the message came, because the pooled
-shape files are rewritten later), `usage.jsonl` (the server's CPU and memory each second, Linux only), `jobtrace/`
-(`tools/jobtrace_report.py` reads it too), `server.log`.
+message both ways, with its time and the content name of every file it named), `blobs/` (those files as they were when
+the message came, because the pooled shape files are rewritten later), `usage.jsonl` (the CPU and memory of the server
+and its workers each second, Linux only; `pss_mb` counts shared memory once), `jobtrace/` (`tools/jobtrace_report.py` reads it too), `server.log`.
 
 `capture` never uses the player's cache (`~/.cache/beamng-earth`): it has its own, `~/.cache/beamng-earth-worldlab`,
 which grows with each new place and can be deleted. `--extra` may not name another. It writes only to a new or empty

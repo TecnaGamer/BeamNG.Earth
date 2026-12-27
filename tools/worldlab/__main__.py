@@ -188,7 +188,7 @@ def parser():
     p.add_argument("--setting", action="append", default=[], metavar="NAME=VALUE",
                    help="one of the mod's settings, by its name in settings.lua (repeatable; the others: a new player's)")
     p.add_argument("--revamped-roads", action="store_true", help="the Revamped roads switch on (--setting expRoadRevamp=true)")
-    p.add_argument("--quick", action="store_true", help=f"a smaller world: a view distance of {capturemod.QUICK_VIEW_KM} km, not the horizon's")
+    p.add_argument("--quick", action="store_true", help=f"a smaller world: a view distance of {capturemod.QUICK_VIEW_KM} km, not the horizon's (sooner settled)")
     p.add_argument("--timeout", type=float, default=900.0, help="give up settling after this many s (default %(default)s)")
     p.add_argument("--stop-after", type=float, metavar="S", help="end (or start driving) this many s after the teleport, settled or not")
     p.add_argument("--drive", dest="drive_s", type=float, default=0.0, metavar="S", help="then drive straight for S seconds")

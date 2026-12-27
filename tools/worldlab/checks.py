@@ -74,7 +74,9 @@ def check_session(cap, sc):
     if not m.get("settled") and not m.get("error"):
         p = m.get("progress") or next((r["m"] for r in reversed(cap.records) if r["m"].get("type") == "load_progress"), {})
         left = {k: p[k] for k in ("ground", "roads", "trees", "far") if isinstance(p.get(k), list) and p[k][0] < p[k][1]}
-        out.append(finding("session", "warning", f"the world had not finished loading when the capture ended (done / wanted: {left})",
+        why = f"done / wanted: {left}" if left else "all the server counts had come, but files still did" if p else \
+            "the server had not said how much it wants"
+        out.append(finding("session", "warning", f"the world had not finished loading when the capture ended ({why})",
                            hint="other findings may only be tiles still on their way; raise --timeout"))
     if sc.swaps_waiting:
         out.append(finding("session", "warning", "a generation swap was begun and never ended: its tiles are not shown",

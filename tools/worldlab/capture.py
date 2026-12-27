@@ -263,13 +263,16 @@ class Recorder:
 
 
 class Usage(threading.Thread):
-    """The server's CPU seconds and resident memory, its worker processes included, once a second (Linux only). A process
-    that has ended keeps what it had used at its last sample."""
+    """The server's CPU seconds and memory, its worker processes included, once a second (Linux only). A process that has
+    ended keeps what it had used at its last sample. rss_mb counts memory the processes share once for each of them;
+    pss_mb, every PSS_EVERY samples (the kernel walks every page for it), counts it once."""
+    PSS_EVERY = 5
 
     def __init__(self, pid, path, clock):
         super().__init__(daemon=True)
         self.pid, self.path, self.clock, self.stop = pid, path, clock, threading.Event()
         self.ours = {}              # (pid, start time) -> CPU s at its last sample
+        self.samples = 0
 
     def sample(self):
         """One line of usage.jsonl. The tree is made from every process's parent: a worker is started by any thread of
@@ -298,8 +301,21 @@ class Usage(threading.Thread):
             ident, cpu, mem = procs[p]
             self.ours[ident] = cpu
             rss, n = rss + mem, n + 1
-        return {"t": round(self.clock(), 2), "cpu_s": round(sum(self.ours.values()), 2), "rss_mb": round(rss / 2 ** 20, 1),
-                "procs": n}
+        out = {"t": round(self.clock(), 2), "cpu_s": round(sum(self.ours.values()), 2), "rss_mb": round(rss / 2 ** 20, 1),
+               "procs": n}
+        if self.samples % self.PSS_EVERY == 0:
+            out["pss_mb"] = round(sum(self.pss(p) for p in seen) / 1024, 1)
+        self.samples += 1
+        return out
+
+    @staticmethod
+    def pss(pid):
+        """A process's memory in kB, each shared page divided among the processes that have it."""
+        try:
+            with open(f"/proc/{pid}/smaps_rollup") as f:
+                return next((int(ln.split()[1]) for ln in f if ln.startswith("Pss:")), 0)
+        except (OSError, ValueError):
+            return 0
 
     def run(self):
         if not os.path.isfile(f"/proc/{self.pid}/stat"):

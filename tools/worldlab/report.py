@@ -13,6 +13,7 @@ import scene as scenemod
 GROUPS = {"roads_tile": "road tiles", "roads_skin": "road surfaces", "veg_tile": "vegetation", "bldfar_tile": "far buildings",
           "bldpack_tile": "building packs", "bldsky_tile": "skyline", "bldhz_tile": "horizon towers",
           "brfar_tile": "far bridges", "far_tile": "ground tiles", "turbines_tile": "wind turbines"}
+MOST_CHANGED = 40           # compare's list of changed objects
 SESSION_KEYS = {"slots", "slotSerial", "material", "swap", "sid", "id", "requestId", "path"}
 RINGS_M = (0, 150, 300, 1000)
 
@@ -142,7 +143,8 @@ def server(cap):
     if usage:
         out["cpu_s"] = usage[-1]["cpu_s"]
         out["mean_cores"] = _r(usage[-1]["cpu_s"] / max(usage[-1]["t"], 1e-6))
-        out["peak_rss_mb"] = max(u["rss_mb"] for u in usage)
+        shared = [u["pss_mb"] for u in usage if u.get("pss_mb")]        # (memory the processes share counted once)
+        out["peak_mb"] = max(shared or [u["rss_mb"] for u in usage])
         out["peak_processes"] = max(u["procs"] for u in usage)
     jobs, waits, hosts, plans, slow = collections.defaultdict(list), collections.Counter(), {}, [], []
     for p in sorted(glob.glob(os.path.join(cap.path, "jobtrace", "jt-*.jsonl"))):
@@ -247,7 +249,7 @@ def text(r):
     L += ["", "heaviest: " + ", ".join(f"{h['id']} {h['triangles']} tris" for h in r["heaviest"][:5])]
     s = r["server"]
     if s.get("cpu_s") is not None:
-        L += ["", f"server: {s['cpu_s']} CPU s ({s['mean_cores']} cores on average), peak {s['peak_rss_mb']} MB in "
+        L += ["", f"server: {s['cpu_s']} CPU s ({s['mean_cores']} cores on average), peak {s['peak_mb']} MB in "
                   f"{s['peak_processes']} processes" + (f"; road plans {s['plans']['made']}, short of data {s['plans']['short']}"
                                                         if s.get("plans") else "")]
     if s.get("jobs"):
@@ -316,7 +318,8 @@ def compare(a, b):
         k["items_b"] += len(y.pos) if y else 0
         k["tiles_changed"] += x is None or y is None or not _same_rows(x, y)
     out = {"a": a.path, "b": b.path, "objects": {k: dict(v) for k, v in sorted(kinds.items())}, "items": rows,
-           "changed": sorted(changed, key=lambda c: -abs(c["triangles"][1] - c["triangles"][0]))[:40]}
+           "changed_total": len(changed),        # (the list below: the MOST_CHANGED with the most triangles changed)
+           "changed": sorted(changed, key=lambda c: -abs(c["triangles"][1] - c["triangles"][0]))[:MOST_CHANGED]}
     za, zb = (s.block.z if s.block is not None else None for s in (sa, sb))
     if za is not None and zb is not None and za.shape == zb.shape and (sa.block.cx, sa.block.cy) == (sb.block.cx, sb.block.cy) \
             and sa.block.src == sb.block.src:
@@ -327,6 +330,8 @@ def compare(a, b):
                           "mean_abs_m": _r(np.abs(d).mean(), 4)}
         ha, hb = (set(zip(*(v.tolist() for v in s.block.opened))) for s in (sa, sb))
         out["terrain"]["changed_holes"] = len(ha ^ hb)
+    out["unsettled"] = [n for n, c in (("a", a), ("b", b)) if not c.meta.get("settled")]
+    out["settings"], out["experimental"] = ([c.meta.get(k) for c in (a, b)] for k in ("settings", "experimental"))
     out["made_with"] = {k: [a.meta.get(k), b.meta.get(k)] for k in ("settings", "switches", "graphics", "extra", "quick", "offline", "rebuild")
                         if a.meta.get(k) != b.meta.get(k)}
     la_, lb_ = loading(a)[0], loading(b)[0]
@@ -365,7 +370,11 @@ def _materials(s):
 
 
 def compare_text(d):
-    L = [f"a: {d['a']}", f"b: {d['b']}", "",
+    L = [f"{n}: {d[n]}  settings changed: {', '.join(f'{x}={v}' for x, v in (d['settings'][k] or {}).items()) or 'none'}; switches on: "
+         + (", ".join(d["experimental"][k] or []) or "none") for k, n in enumerate("ab")]
+    if d["unsettled"]:
+        L.append(f"WARNING: {' and '.join(d['unsettled'])} had not finished loading: a difference may only be tiles still on their way")
+    L += ["",
          f"{'on screen':<16}{'same':>6}{'changed':>9}{'only a':>8}{'only b':>8}{'triangles a':>13}{'b':>10}"]
     for k, v in d["objects"].items():
         L.append(f"{k:<16}{v['same']:>6}{v['changed']:>9}{v['only_a']:>8}{v['only_b']:>8}{v['triangles_a']:>13}{v['triangles_b']:>10}"
@@ -383,6 +392,8 @@ def compare_text(d):
     L.append("last tile (s): " + ", ".join(f"{k} {v[0]} -> {v[1]}" for k, v in d["last_s"].items()))
     if d.get("server_cpu_s"):
         L.append(f"server CPU: {d['server_cpu_s'][0]} -> {d['server_cpu_s'][1]} s (one run each: not a benchmark)")
+    if d["changed_total"] > 12:
+        L.append(f"{d['changed_total']} objects changed, the 12 with the most triangles changed:")
     for c in d["changed"][:12]:
         L.append(f"  {c['id']} ({', '.join(c['in'])}): {c['triangles'][0]} -> {c['triangles'][1]} triangles at {c['lat']}, {c['lon']}")
     return "\n".join(L)

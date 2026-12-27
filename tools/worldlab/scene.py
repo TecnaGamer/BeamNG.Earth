@@ -822,11 +822,12 @@ def drop_heights(pos, tris, x, y, best="max"):
         tri, pt = tri[ok], pt[ok]
         q = p[tri]
         d = (q[:, 1, 1] - q[:, 2, 1]) * (q[:, 0, 0] - q[:, 2, 0]) + (q[:, 2, 0] - q[:, 1, 0]) * (q[:, 0, 1] - q[:, 2, 1])
-        with np.errstate(divide="ignore", invalid="ignore"):
-            u = ((q[:, 1, 1] - q[:, 2, 1]) * (xs[pt] - q[:, 2, 0]) + (q[:, 2, 0] - q[:, 1, 0]) * (ys[pt] - q[:, 2, 1])) / d
-            v = ((q[:, 2, 1] - q[:, 0, 1]) * (xs[pt] - q[:, 2, 0]) + (q[:, 0, 0] - q[:, 2, 0]) * (ys[pt] - q[:, 2, 1])) / d
+        flat = np.abs(d) > 1e-9         # (an upright triangle has no height over a point)
+        q, d, pt = q[flat], d[flat], pt[flat]
+        u = ((q[:, 1, 1] - q[:, 2, 1]) * (xs[pt] - q[:, 2, 0]) + (q[:, 2, 0] - q[:, 1, 0]) * (ys[pt] - q[:, 2, 1])) / d
+        v = ((q[:, 2, 1] - q[:, 0, 1]) * (xs[pt] - q[:, 2, 0]) + (q[:, 0, 0] - q[:, 2, 0]) * (ys[pt] - q[:, 2, 1])) / d
         w = 1 - u - v
-        inside = (np.abs(d) > 1e-9) & (u >= -1e-6) & (v >= -1e-6) & (w >= -1e-6)
+        inside = (u >= -1e-6) & (v >= -1e-6) & (w >= -1e-6)
         z = u * q[:, 0, 2] + v * q[:, 1, 2] + w * q[:, 2, 2]
         pt, z = pt[inside], z[inside]
         if ref is None:

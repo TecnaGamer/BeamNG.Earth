@@ -15,9 +15,11 @@ import sys
 import tempfile
 import threading
 import time
+import warnings
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -529,6 +531,19 @@ class ChecksTest(Base):
         self.assertEqual([f["severity"] for f in checks.run(cap)], ["error", "error"])
         self.assertIn("did not start", report.text(report.build(cap)))
 
+    def test_a_capture_that_never_settled(self):
+        for progress, said in ({"roads": [3, 9]}, "{'roads': [3, 9]}"), ({"roads": [9, 9]}, "files still did"), (None, "had not said"):
+            cap = self.sound(f"cap{len(said)}").done()
+            cap.meta.update(settled=False, progress=progress)
+            self.assertIn(said, self.found(cap)[("session", "warning")]["title"])
+
+    def test_an_upright_or_broken_triangle_has_no_height(self):
+        pos = np.array([[0, 0, 0], [4, 0, 0], [4, 0, 5], [0, 4, 0], [2, 0, 0], [2, 0, 0]], float)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            z = scene.drop_heights(pos, np.array([[0, 1, 2], [0, 4, 5], [0, 1, 3]]), np.array([1.0, 9.0]), np.array([0.0, 9.0]))
+        self.assertEqual((z[0], np.isnan(z[1])), (0.0, True))
+
     def test_floating_poles(self):
         key = centre_key()
         w = self.sound()
@@ -593,7 +608,16 @@ class ReportTest(Base):
         self.assertEqual({c["id"]: c["in"] for c in d["changed"]}, {"far:1/0_5_5": ["photo"], "roads:1/s0_0:exits": ["colours"]})
         self.assertEqual(d["items"]["prop"]["tiles_changed"], 1)
         self.assertEqual(d["objects"]["ground"]["changed_in"], {"photo": 1})
-        report.compare_text(json.loads(json.dumps(d)))
+        self.assertEqual((d["changed_total"], d["unsettled"]), (2, []))
+        with mock.patch.object(report, "MOST_CHANGED", 1):
+            d = report.compare(*caps)
+        self.assertEqual((len(d["changed"]), d["changed_total"]), (1, 2))
+        self.assertNotIn("WARNING", report.compare_text(json.loads(json.dumps(d))))
+        caps[1].meta.update(settled=False, settings={"expRoadRevamp": True}, experimental=["expRoadRevamp"])
+        said = report.compare_text(report.compare(*caps)).splitlines()
+        self.assertIn("settings changed: none", said[0])
+        self.assertIn("expRoadRevamp=True; switches on: expRoadRevamp", said[1])
+        self.assertIn("b had not finished loading", said[2])
 
     def test_compare(self):
         a, w = self.sound("a").done(), self.sound("b")
@@ -737,6 +761,7 @@ class CaptureTest(Base):
         self.assertEqual((busy["procs"], after["procs"]), (2, 1))
         self.assertGreaterEqual(busy["cpu_s"], 0.5)
         self.assertGreaterEqual(after["cpu_s"], busy["cpu_s"])
+        self.assertTrue(0 < busy["pss_mb"] <= busy["rss_mb"])
 
 
 class ViewTest(Base):
