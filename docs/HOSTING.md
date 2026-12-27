@@ -829,6 +829,7 @@ launcher or `run_server.sh` / `run_server.bat`. With the launcher you can also p
 | `BNE_DATA_PAGES` | `https://tecnagamer.github.io/BeamNG.Earth-data` | the weekly datasets' manifests (each names its CDN copy in `"data"`) |
 | `BNE_OSMTAGS_BASE` | `<BNE_DATA_PAGES>/osmtags` | the OSM road tags manifest's folder (a staged build) |
 | `BNE_NYC_MASSING_URL`, `BNE_NYC_TANKS_URL` | the data repo's Pages | New York building massing and rooftop tanks |
+| `BNE_O3E_SHAPES_DIR` | unset (off) | experimental: a local folder with a building pack made by open3dEarth (lidar-measured roofs and heights, `server/o3eshapes.py`); nothing is downloaded |
 | `BNE_TELEMETRY_URL` | `https://earth.tgforever.net/telemetry` | where anonymous telemetry goes (`BNE_TELEMETRY=off` sends nothing) |
 | `BNGE_SERVER_LIST_URL` | `https://earth.tgforever.net/servers` | the BeamMP server list shown in the game; a custom host gets the server-list rate limits unless it already has a network policy |
 | `BNGE_REPORT_URL` | `https://earth.tgforever.net/report` | where in-game reports go |

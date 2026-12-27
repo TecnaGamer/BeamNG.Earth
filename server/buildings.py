@@ -26,6 +26,7 @@ import landmarks
 import mapgeom
 import osmml
 import nycmassing
+import o3eshapes
 import osmcolours
 import osmyears
 import ships
@@ -1434,7 +1435,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     fill_cut = style.box_fill or HF_BOX_FILL
     hf = roof in HF_FORMS and not church and (box_fill < fill_cut or (holed and roof in SKEL_FORMS)) \
         and len(ring) <= HF_MAX_VERTS
-    if mapped_hf and roof in HF_FORMS and (shw < 2.0 or shw > 14.0 or box_fill < fill_cut):
+    if mapped_hf and roof in HF_FORMS and (shw < 2.0 or shw > 14.0 or box_fill < fill_cut
+                                           or attrs.get("_measured_roof")):    # (o3eshapes: the plane as measured)
         hf = True               # (its box's span says nothing of it: the slopes over the outline itself)
     # (a hipped-style roof over the outline and its yards by the straight skeleton: its rise from the skeleton itself,
     # so the walls stop where the roof starts; a mapped roof height its slope; else the region's pitch, capped)
@@ -5411,7 +5413,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                    ml_roads_xy=None, ways_xy=None, skip=frozenset(), min_size=None, own=None, house_land_layers=(),
                    passage_xy=None, rails_xy=None, roofs=None, photo=None, bag3d=None, tanks=None,
                    industrial=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
-                   colours=None, structures=None):
+                   colours=None, structures=None, shapes=None):
     """[(Spec, gmin, gmax)] of the buildings whose footprint centroid is in the tile [x0, x1) x [y0, y1) (own: the
     tile's box when it says which points are its own, roads.box_owns: a geotile's)
     (anchor frame), rings relative to (x0, y0). layers: mapgeom.Features of buildings (one per map cell; a
@@ -5426,7 +5428,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     footprint m²): only buildings at least that tall or that large (the skyline tiles: skyline_tile), tested before
     any other work on a building. roofs: lod2roofs.Records, the measured roofs that fill what the map leaves out.
     nyc: nycmassing.Fetch, New York's measured massing: a building without parts of its own that matches a record
-    takes the record's parts (its setbacks), drawn as the map's parts are. carriageways: carriageway_segments' roads,
+    takes the record's parts (its setbacks), drawn as the map's parts are. shapes: o3eshapes.Records, a local pack's
+    lidar-measured shapes, taken the same way (before nyc's). carriageways: carriageway_segments' roads,
     the footprints kept off them (road_clearance; clear_stats its counts). years: osmyears.Fetch, OSM's construction
     years by way (a building's _year, its parts' too: era, tower_era). colours: osmcolours.Fetch, OSM's colours by way
     or relation, a building's or a part's facade_color / roof_color where Overture's is empty."""
@@ -5472,6 +5475,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         # (New York's measured massing: the rows whose outline takes a record, nycmassing.Records)
         nyc_rows = nyc_idx.match_layer(f, frame, rows) if nyc_idx is not None and isinstance(f, mapgeom.Features) \
             else None
+        # (a local pack's measured shapes, likewise: o3eshapes.Records)
+        shp_rows = shapes.match_layer(f, frame, rows) if shapes is not None and isinstance(f, mapgeom.Features) \
+            else None
         # (OSM's construction years of the rows' ways: osmyears.py)
         row_years = dict(zip(rows, osmyears.lookup(year_idx, [a["src_record"][i] for i in rows]).tolist())) \
             if year_idx is not None and a.get("src_record") is not None else None
@@ -5502,7 +5508,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if edge and (min_size is not None or float(dnp.hypot(np.ptp(e), np.ptp(n))) < SPLIT_MIN_L
                          or (a.get("src_record") is not None and landmarks.of(a["src_record"][i]) is not None)
                          or (key is not None and parts_of.get(str(key)))
-                         or (nyc_rows and i in nyc_rows and nycmassing.takes(a, i))):
+                         or (nyc_rows and i in nyc_rows and nycmassing.takes(a, i))
+                         or (shp_rows and i in shp_rows and o3eshapes.takes(a, i))):
                 continue                # (its centre's tile's: only a long one's pieces may be this tile's)
             if min_size is not None:
                 h_ = a["height"][i] if a.get("height") is not None else None
@@ -5550,6 +5557,11 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                         # drew a slab with a rim round the booths, 2026-10-21)
             bparts = parts_of.get(str(key)) if key is not None else None
             nyc_group = None
+            if not bparts and shp_rows and i in shp_rows and o3eshapes.takes(a, i):
+                # (no parts of its own: its measured roof planes, and its height theirs)
+                bparts = shapes.parts(shp_rows[i])
+                nyc_group = ("o3e", key if key is not None else (id(f), i))
+                at = dict(at, height=shapes.top(shp_rows[i]))
             if not bparts and nyc_rows and i in nyc_rows and nycmassing.takes(a, i):
                 # (no parts of its own: New York's measured setbacks, a band per roof level, its bulkheads too; its
                 # water tank is the procedural one on the top part, WATER_TANK_TOP_M: the model has none to place)
@@ -5653,6 +5665,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                   "roof_material": pat.get("roof_material") or at.get("roof_material"),
                                   "roof_height": pat.get("roof_height"),
                                   "roof_direction": pat.get("roof_direction"),
+                                  "_measured_roof": bool(pat.get("_measured_roof")),
                                   "roof_orientation": pat.get("roof_orientation"),
                                   "roof_color": p_rcol,
                                   "bridge_part": _on_support(r, supports) if str(at.get("facade_material") or "")
@@ -6928,6 +6941,7 @@ def road_tile_items(
         photo=photo,
         bag3d=bag3d,
         nyc=nyc,
+        shapes=o3eshapes.records(frame, x0, y0, x1, y1),
         years=years,
         colours=colours,
         west_town=district_town(frame, tx, ty, md),
@@ -7508,7 +7522,7 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
     cds = mapcells.load_cells(md, keys, layers)
     items = tile_buildings(frame, x0, y0, x1, y1, [c.layers.get("buildings") for c in cds], ground, own=own,
                            part_layers=[c.layers.get("building_parts") for c in cds], nyc=nyc, years=years,
-                           colours=colours,
+                           colours=colours, shapes=o3eshapes.records(frame, x0, y0, x1, y1),
                            house_land_layers=[c.layers.get("land_use") for c in cds],
                            roofs=measured_roofs(md, frame, x0, y0, x1, y1),
                            west_town=district_town(frame, tile, ty, md),
