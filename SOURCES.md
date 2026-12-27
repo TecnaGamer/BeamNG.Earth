@@ -38,6 +38,13 @@ For the OpenStreetMap keys read by the server and weekly data builders, see the
 | Overture Maps vector tiles (the bucket behind the CDN) | `overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com`, `overturemaps-extras-us-west-2.s3.amazonaws.com` | The same tiles, used when the CDN is slower or does not answer. | Only matters while the CDN is down too. | named |
 | Overture Maps file index | `stac.overturemaps.org` | The list of which file holds which part of the world. | The app carries its own copy of the list, which is used instead. | named |
 | OpenStreetMap road details (OSM US Layercake) | `data.openstreetmap.us` | OpenStreetMap's own road tags matched to the roads: lanes, widths, sidewalks, surfaces, speed limits, roads under construction. | Roads keep their width, lane and sidewalk estimates from their class and the land around them. | optional |
+| NVDB type 99, Vegoppmerking (Statens vegvesen, NLOD) | `nvdbapiles.atlas.vegvesen.no` | Measured centre and edge markings for supported two-way paved roads in Norway, including tunnels. Set `BNE_NVDB_MARKINGS=on` to opt in. | The usual generated markings remain wherever matching is inconclusive or data is missing. | optional |
+
+The marking source is fetched through `netfetch` by map cell using NVDB API v4
+`/vegobjekter/api/v4/vegobjekter/99`. The query requests geometry and properties
+in EPSG:4326 and follows the API's `start` cursor on the same endpoint. Responses
+are kept in the map cache for 14 days. This feature ships zero source data files,
+so there are no bundled-data SHA-256 entries. [NVDB data terms](https://www.nvdb.no/rammer-regelverk/vilkar-og-ansvar/vilkar-for-bruk-av-data/)
 
 ## Terrain heights (elevation)
 
@@ -56,9 +63,11 @@ For the OpenStreetMap keys read by the server and weekly data builders, see the
 | swissTLM3D (swisstopo) | `BNGE_ROADZ_TLM_URL` (cells cut by `tools/build_swisstlm.py`; none by default) | In Switzerland and Liechtenstein, the measured heights of bridges and tunnels (and roads where the terrain is coarse). Off with `BNE_ROADZ_TLM=off`. | Estimated heights. | optional |
 | Hong Kong road network and LiDAR index (CSDI Portal) | `portal.csdi.gov.hk` | In Hong Kong, the Transport Department's road centrelines (which are bridges, at which level, and tunnels) and the index of the CEDD 2020 LiDAR sheets, a few requests per map cell, kept on disk. Off with `BNE_ROADZ_HK=off`. | Estimated heights. | optional |
 | Hong Kong LiDAR 2020 (CEDD, CSDI bulk data) | `bulkdata.csdi.gov.hk` | In Hong Kong, the measured heights of bridges (the 0.5 m surface model) and of roads and the near terrain (the 0.5 m terrain model). A 750 x 600 m sheet is a 5-6 MB zip that cannot be read in parts: a dense map cell downloads 15-30 sheets, about 170 MB the first time, kept in a folder capped at 4 GB (`BNE_HK_SHEETS_MB`; one Sha Tin place reads about 240 sheets, 1.3 GB, for its road heights, and with the terrain about 100 sheets, 0.5 GB, more) for the neighbouring cells. The downloads run in the background: a place's heights stay estimated, and its terrain Mapterhorn's, until its sheets are on disk, then measured from the next visit. Off with `BNE_ROADZ_HK=off` (road heights) and `BNE_HKDTM=off` (terrain). | Estimated heights; Mapterhorn's terrain. | optional |
+| Hong Kong street lamps (Highways Department, CSDI Portal) | `portal.csdi.gov.hk` | In Hong Kong, the places of the department's lamp posts (one request per map cell and 2000 points, about 150 KB a cell, once; kept as 4-47 KB), drawn as mapped street lamps. Off with `BNE_HK_LAMPS=off`. | Street lamps are guessed along the roads, as everywhere else. | optional |
 | 3DBAG (TU Delft 3D geoinformation, 3DGI) | `data.3dbag.nl` | In the Netherlands, each building's measured roof shape, heights and ridge direction (the WFS layer BAG3D:lod22, a request per 250 m square, kept on disk). Off with `BNE_3DBAG=off`. | Predicted roofs. | optional |
 | IGN BD TOPO roads | `data.geopf.fr` (WFS) | In France, the measured heights of bridges and tunnels (and roads where the terrain is coarse). Off with `BNE_ROADZ=off`. | Estimated heights. | optional |
 | IGN BD TOPO buildings | `data.geopf.fr` (WFS) | In France, the measured height, roof rise, storeys, wall and roof materials and use of each building, joined to the map's outlines (about 0.1-0.6 MB per map cell, once; kept as ~20-100 KB). Off with `BNE_BDTOPO=off`. | Heights, roofs and materials are predicted, as everywhere else. | optional |
+| Hong Kong buildings (Lands Department, CSDI Portal) | `portal.csdi.gov.hk` | In Hong Kong, the height above the ground and storeys of each building part, joined to the map's outlines (one to four requests per map cell, up to 0.8 MB, once; kept as up to ~100 KB). Off with `BNE_HK_BUILDINGS=off`. | Heights are predicted, as everywhere else. | optional |
 | LidarBC (Province of British Columbia) | `nrs.objectstore.gov.bc.ca` | British Columbia's 10-15 cm aerial photos (around Vancouver and Victoria); opt-in, its lidar terrain and measured tree heights. | Those places get the next photo source. | optional |
 
 The bundled z12 class map for Mapterhorn `0.0.13` was built in index-only mode from Mapterhorn's coverage index
@@ -93,7 +102,11 @@ Pennsylvania (`imagery.pasda.psu.edu`), Virginia (`vginmaps.vdem.virginia.gov`),
 (`mapy.geoportal.gov.pl`), Czechia (`ags.cuzk.gov.cz`), Estonia (`tiles.maaamet.ee`), Flanders
 (`geo.api.vlaanderen.be`), Bavaria (`geoservices.bayern.de`), North Rhine-Westphalia (`www.wms.nrw.de`),
 Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersachsen.de`), Berlin
-(`gdi.berlin.de`), Hesse (`www.gds-srv.hessen.de`), Japan (`cyberjapandata.gsi.go.jp`), Hong Kong
+(`gdi.berlin.de`), Hesse (`www.gds-srv.hessen.de`), Hamburg (`geodienste.hamburg.de`), Bremen
+(`geodienste.bremen.de`), Schleswig-Holstein (`dienste.gdi-sh.de`), Mecklenburg-Vorpommern (`www.geodaten-mv.de`),
+Brandenburg (`isk.geobasis-bb.de`), Saxony-Anhalt (`www.geodatenportal.sachsen-anhalt.de`), Saxony
+(`geodienste.sachsen.de`), Thuringia (`www.geoproxy.geoportal-th.de`), Saarland (`geoportal.saarland.de`),
+Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp`), Hong Kong
 (`mapapi.hkmapservice.gov.hk`), New South Wales (`maps.six.nsw.gov.au`), Tasmania
 (`services.thelist.tas.gov.au`) and Ontario (`ws.geoservices.lrc.gov.on.ca`).
 
@@ -160,14 +173,12 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
 - **US Interstates and US routes** (Natural Earth): the world map's Highways layer.
 - **Climate zones** (Beck et al. Köppen-Geiger map): which trees grow where and which landscape sounds play.
 - **Ecoregions, forest leaf types, European tree genera** (RESOLVE Ecoregions 2017; Copernicus Global Land Cover
-  100 m, 2019; ForestPaths European Tree Genus Map 2020, early access): shipped for the tree species rules to come
-  (which regional trees grow where, how many trees are conifers, Europe's pines, spruces, larches, beeches and oaks).
-  Nothing uses them yet.
+  100 m, 2019; ForestPaths European Tree Genus Map 2020, early access). The forest type map limits generic conifers
+  in predominantly deciduous woods worldwide. The ecoregion and genus maps are reserved for future species rules.
 
-  **Rebuilding the species maps.** Each file is made by one script from its public source. Nothing reads these
-  maps yet; once the species rules do, their cache key should hash the files, so a rebuilt file does not serve cells
-  made from the old one. The PNG and npz encoders can differ between Pillow / numpy versions: if a rebuilt file's
-  sha256 differs, compare the decoded arrays.
+  **Rebuilding the species maps.** Each file is made by one script from its public source. Vegetation cells include
+  the forest type map's SHA-256 in their cache key. If a rebuilt file's hash differs, compare the decoded arrays.
+  PNG and npz encoders can differ between Pillow and numpy versions.
 
   | File | sha256 | Recipe |
   |---|---|---|

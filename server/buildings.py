@@ -910,11 +910,13 @@ class Style:
     with wide eaves, least width m, most width m) (None: every roof EAVE_M); house_brick: the share of detached houses
     in brick (None: 0.35 of brick); pieces: the STYLES name a long footprint's pieces take (its rules read the tile);
     verandah: the share of shops on a town street with a verandah over the footpath (None: none).
+    box_fill: a footprint filling less of its box than this has its pitched roof and walls on its own outline (None:
+    HF_BOX_FILL).
     Coarse boxes by region until a facade-material map; the US ones keep their earlier behaviour."""
 
     def __init__(self, name, brick, walls, porch, flat, hipped, roofs, pitch=None, paint=0.3, wall_tints=None,
                  wood=False, attached=0.0, barn_red=0.0, stone=0.0, one_storey=None, core=1.0, wall_paints=None,
-                 roof_paints=None, eaves=None, house_brick=None, pieces=None, verandah=None):
+                 roof_paints=None, eaves=None, house_brick=None, pieces=None, box_fill=None, verandah=None):
         self.name, self.brick, self.walls, self.porch, self.flat = name, brick, walls, porch, flat
         self.barn_red, self.stone = barn_red, stone
         self.hipped, self.roofs, self.pitch, self.paint, self.wall_tints = hipped, roofs, pitch, paint, wall_tints
@@ -922,6 +924,7 @@ class Style:
         self.one_storey, self.core, self.wall_paints, self.roof_paints = one_storey, core, wall_paints, roof_paints
         self.eaves, self.house_brick, self.pieces = eaves, house_brick, pieces
         self.verandah = verandah
+        self.box_fill = box_fill
 
 
 _US_ROOFS = ((ROOF_SLATE, (0, 1, 2, 3)), (ROOF_SHINGLE, (0, 1, 2, 3)))
@@ -976,6 +979,7 @@ NZ_WALL_PAINTS = (
 # brick 16 %
 NZ_HOUSE_BRICK = 0.16                                   # Style.house_brick
 NZ_VERANDAH = 0.75      # Style.verandah: most shops on a main street have one
+NZ_BOX_FILL = 0.95      # Style.box_fill: its houses' small wings and notches drawn, not squared off to a box
 NZ_HOUSE_WALLS = ((SIDING, 0.78), (STUCCO, 0.22))       # Style.walls: of the houses not brick
 
 # the other buildings outside town centres, mapped as none of these or one of NZ_LOW_CLASSES: Wellington's lidar puts
@@ -1029,7 +1033,7 @@ STYLES = {
                          ((ROOF_CORRUGATED, (0, 1, 4)),), pitch=24.0, paint=0.0, one_storey=NZ_ONE_STOREY,
                          core=NZ_CORE_COVERAGE, wall_paints=NZ_WALL_PAINTS, roof_paints=NZ_ROOF_PAINTS,
                          eaves=NZ_EAVES, house_brick=NZ_HOUSE_BRICK, pieces="oceania",
-                         verandah=NZ_VERANDAH),
+                         box_fill=NZ_BOX_FILL, verandah=NZ_VERANDAH),
     # South Asia (India, Pakistan, Bangladesh, Sri Lanka, Nepal): a concrete frame and brick under plaster, flat terrace
     # roofs, pastel and whitewashed walls, metal roofs on sheds (OmdevShastri, PR #146)
     "south_asia": Style("south_asia", 0.08, ((STUCCO, 0.92),), 0.0, 0.94, 0.2, (_CLAY, (ROOF_METAL, (0, 1, 3))),
@@ -1436,9 +1440,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         # church keeps its nave's box)
         roof = "flat" if (church or roof not in HF_FORMS or (box_fill < HF_MIN_FILL and not mapped_hf)
                           or len(ring) > HF_MAX_VERTS) else roof
-    hf = roof in HF_FORMS and not church and (box_fill < HF_BOX_FILL or (holed and roof in SKEL_FORMS)) \
+    fill_cut = style.box_fill or HF_BOX_FILL
+    hf = roof in HF_FORMS and not church and (box_fill < fill_cut or (holed and roof in SKEL_FORMS)) \
         and len(ring) <= HF_MAX_VERTS
-    if mapped_hf and roof in HF_FORMS and (shw < 2.0 or shw > 14.0 or box_fill < HF_BOX_FILL):
+    if mapped_hf and roof in HF_FORMS and (shw < 2.0 or shw > 14.0 or box_fill < fill_cut):
         hf = True               # (its box's span says nothing of it: the slopes over the outline itself)
     # (a hipped-style roof over the outline and its yards by the straight skeleton: its rise from the skeleton itself,
     # so the walls stop where the roof starts; a mapped roof height its slope; else the region's pitch, capped)
@@ -7943,11 +7948,14 @@ FAR_LAYERS = ("buildings", "building_parts", "infrastructure", "roads", "water")
 
 
 def measured_wait(md, keys, wait=True):
-    """A building tile's wait for its cells' measured buildings that come per map cell (France's BD TOPO: MapData.cell
-    joins them once they are here), all together and bounded (bdtopo.WAIT_S): their downloads run beside the cells'
-    own from the tile's start (MapData.warm). wait=False: started, not waited for (the skyline's: render-only, built
-    again on a later visit). A map without them: nothing."""
+    """A building tile's wait for its cells' measured buildings that come per map cell (France's BD TOPO, Hong Kong's
+    Lands Department layer: MapData.cell joins them once they are here), all together and bounded (bdtopo.WAIT_S):
+    their downloads run beside the cells' own from the tile's start (MapData.warm). wait=False: started, not waited
+    for (the skyline's: render-only, built again on a later visit). A map without them: nothing."""
     w = getattr(md, "bdtopo_wait", None)
+    if w is not None:
+        w(keys, wait)
+    w = getattr(md, "hkbuildings_wait", None)       # (Hong Kong's, hkbuildings.py)
     if w is not None:
         w(keys, wait)
 
@@ -8519,6 +8527,9 @@ def photo_mask(frame, x0, y0, size, px, md):
     la, lo, _ = frame.enu_to_geodetic(np.array([x0, x0 + size, x0, x0 + size]),
                                       np.array([y0, y0, y0 + size, y0 + size]), 0.0)
     keys = mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))
+    w = getattr(md, "hkbuildings_wait", None)       # (Hong Kong's measured heights, which the lean below reads)
+    if w is not None:
+        w(keys)
     img = Image.new("L", (px, px), 0)
     draw = ImageDraw.Draw(img)
     mpp = size / px

@@ -145,6 +145,7 @@ M.SCHEMA = {
   viewDistanceKm = { kind = 'number', default = 100, min = 1, max = 1000, label = 'Fixed view distance (km)' },   -- (1 km: players asked for under 20, 2026-11-14)
   hazeStrength = { kind = 'number', default = 0, min = 0, max = 1, label = 'Distance haze (placeholder)' },
   skyMode = { kind = 'enum', default = 'real', values = { 'real', 'manual' }, label = 'Sky' },
+  seasonDate = { kind = 'string', default = 'real', label = 'Season date' },
   clouds = { kind = 'bool', default = true, label = 'Clouds' },
   -- the Weather page (weather.lua; the weather plan 2026-11-24, phase A): Real, a preset or Off ('manual': the game's
   -- own controls, as before), the preset, its intensity, the change speed, the drops on screen, the rain visibility, the
@@ -358,7 +359,7 @@ M.SCHEMA = {
 }
 M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundSource', 'groundGrid', 'terrainShadows', 'trees', 'treeDistance', 'propDistance', 'rimSkirt', 'buildingDistance', 'objectDetail',
   'grassDistance', 'nightLights', 'streetLampBrightness', 'streetLampGlow', 'streetLampBeam', 'roadDetail', 'distantTraffic', 'distantTrafficWithoutTraffic', 'distantTrafficQuality', 'rebaseDistance',
-  'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'clouds',
+  'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'seasonDate', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
   'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
@@ -476,7 +477,7 @@ M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true }
 -- server tests/test_srvrestart.py checks this list against them). A failed save keeps their last saved values
 -- (M.commit, Codex r279-flip3 #3): the next start reads the file, so a value not in it would be a restart that
 -- applies nothing.
-M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'serverCores', 'serverCoreClass', 'serverPriority', 'models3dmr',
+M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'seasonDate', 'serverCores', 'serverCoreClass', 'serverPriority', 'models3dmr',
   'serverBorrowCores',
   'maxRamGb', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'roadSigns', 'expNlRoadSigns',
   'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares',
@@ -506,7 +507,10 @@ end
 function M.validate(key, v)
   local s = M.SCHEMA[key]
   if not s then return nil, 'unknown setting ' .. tostring(key) end
-  if s.kind == 'number' then
+  if key == 'seasonDate' then
+    if v == 'real' or require('beamngEarth/seasonlook').parseDate(v) then return v end
+    return nil, 'seasonDate: expected real or MM-DD'
+  elseif s.kind == 'number' then
     if M.MIGRATE[key] and M.MIGRATE[key][v] ~= nil then v = M.MIGRATE[key][v] end
     local n = tonumber(v)
     if not n or n ~= n or n == math.huge or n == -math.huge then return nil, key .. ': not a number' end
@@ -1371,7 +1375,7 @@ local function localWeatherBadge()
 end
 
 local mapPolledAt = nil    -- when the map last asked for its state (MAP_LOST_S)
-function M.uiMapState()
+function M.uiMapState(drivenSeq, drivenEpoch)
   mapPolledAt = os.clock()
   local core = ext('beamngEarth_core')
   local st = core and core._state and core._state() or nil
@@ -1390,7 +1394,14 @@ function M.uiMapState()
     gpsRev = require('beamngEarth/gps').stopsRev(),  -- (also with no destination: the maps' writes are made from it)
     metric = require('beamngEarth/gps').metric(),     -- (the game's length unit with no GPS route: the Players list)
     weather = localWeatherBadge(),
+    roadsDriven = require('beamngEarth/roads_driven').uiState(drivenSeq, drivenEpoch),
   }
+end
+
+-- Full roads driven snapshot requested only on init / recovery (Issue #365)
+function M.uiDrivenLines()
+  local ok, res = pcall(function() return require('beamngEarth/roads_driven').uiSnapshot() end)
+  return ok and res or {}
 end
 
 -- Teleport from the map (the page asked "Teleport here?" first); recorded in the recent places.

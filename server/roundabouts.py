@@ -33,6 +33,7 @@ OUTER_BEZIER_N = 8      # points of a corner radius
 OUTER_REACH_M = 16.0    # m a corner radius's control point is at most from the curb's end
 OUTER_MIN_RUN_M = 4.0   # a curb run shorter than this is dropped
 OUTER_NEAR_M = 60.0     # m round the ring the entry roads are looked for
+OUTER_JOIN_STEP_M = 0.5  # m between the samples along an entry that find where it is OUTER_JOIN_M past the ring's edge
 TEETH_COUNTRIES = ("US", "CA")          # where the yield line is a row of triangles
 DOUBLE_COUNTRIES = ("GB", "IE")         # where it is two dashed lines (UK TSRGD diagram 1003: 0.45 m apart, 150 mm)
 DOUBLE_GAP_M = 0.45
@@ -173,6 +174,7 @@ def outer_curbs(found, roads_list, offset, densify):
             cur.append(p)
     if len(cur) >= 2:
         runs.append((np.array(cur), first, len(line) - 1))
+    ring_line = np.vstack([poly, poly[:1]])         # the ring's centreline, closed (_corner's join)
     out = []
     for r, i0, i1 in runs:
         if float(dnp.hypot(*np.diff(r, axis=0).T).sum()) < OUTER_MIN_RUN_M:
@@ -180,26 +182,46 @@ def outer_curbs(found, roads_list, offset, densify):
         if blocked.any():
             ahead, behind = who[(i1 + 1) % len(line)], who[(i0 - 1) % len(line)]
             if ahead >= 0:
-                tail = _corner(r[-1], r[-1] - r[-2], others[ahead], hw)
+                tail = _corner(r[-1], r[-1] - r[-2], others[ahead], hw, ring_line)
                 if tail is not None:
                     r = np.vstack([r, tail])
             if behind >= 0:
-                head = _corner(r[0], r[0] - r[1], others[behind], hw)
+                head = _corner(r[0], r[0] - r[1], others[behind], hw, ring_line)
                 if head is not None:
                     r = np.vstack([head[::-1], r])
         out.append(np.column_stack([r, np.full(len(r), z)]))
     return out
 
 
-def _corner(p, d, entry, ring_hw):
+def _join_s(xy, s, want, ring_line):
+    """Arc length along the entry xy (from the ring out; s its cumulative lengths) where it first gets want from the ring's
+    centreline ring_line, within OUTER_NEAR_M; the entry's end where it never does. A road meeting the ring at a right angle
+    gets there at s = want; one joining it almost tangentially (a divided approach's one-way half) much further out."""
+    end = min(float(s[-1]), OUTER_NEAR_M)
+    ss = np.r_[np.arange(0.0, end, OUTER_JOIN_STEP_M), end]
+    pts = np.column_stack([dnp.interp(ss, s, xy[:, 0]), dnp.interp(ss, s, xy[:, 1])])
+    dist = _dist_to_line(pts, ring_line)
+    far = np.flatnonzero(dist >= want)
+    if not len(far):
+        return float(s[-1])
+    i = int(far[0])
+    if i == 0:
+        return 0.0
+    f = (want - float(dist[i - 1])) / max(float(dist[i] - dist[i - 1]), 1e-9)
+    return float(ss[i - 1] + f * (ss[i] - ss[i - 1]))
+
+
+def _corner(p, d, entry, ring_hw, ring_line):
     """(n, 2) points continuing a curb run that ends at p heading d (away from the run) to the edge of the entry road entry (xy
     from the ring out, half width, urban): a quadratic Bezier from p, its control point where the run's tangent meets the road's
-    edge line, to the edge OUTER_JOIN_M past the ring's edge. None where there is no such corner (parallel, behind, too far)."""
+    edge line, to the edge where the entry is OUTER_JOIN_M past the ring's edge (ring_line: the ring's centreline, closed).
+    None where there is no such corner (parallel, behind, too far), or where it would cross the ring's carriageway."""
     xy, half, _u = entry
     d = np.asarray(d, np.float64)
     d = d / max(float(dnp.hypot(*d)), 1e-9)
     s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-    sq = min(ring_hw + OUTER_JOIN_M, float(s[-1]))
+    # (by distance from the ring, not along the entry: a tangential entry is still on the ring 8.9 m along it, GitHub #1702)
+    sq = _join_s(xy, s, ring_hw + OUTER_JOIN_M, ring_line)
     at = np.array([dnp.interp(sq, s, xy[:, 0]), dnp.interp(sq, s, xy[:, 1])])
     k = int(np.clip(np.searchsorted(s, sq) - 1, 0, len(xy) - 2))
     u = xy[k + 1] - xy[k]
@@ -216,7 +238,10 @@ def _corner(p, d, entry, ring_hw):
         return None
     ctrl = p + d * t
     tau = np.linspace(0.0, 1.0, OUTER_BEZIER_N + 1)[1:, None]
-    return dnp.sq(1 - tau) * p + 2 * tau * (1 - tau) * ctrl + (tau * tau) * q
+    pts = dnp.sq(1 - tau) * p + 2 * tau * (1 - tau) * ctrl + (tau * tau) * q
+    if float(_dist_to_line(pts, ring_line).min()) < ring_hw:
+        return None                                 # a curb across the ring's lanes: the run ends at the ring's edge instead
+    return pts
 
 
 def entry_arms(roads_list, signals=None, country=None, priority=None):

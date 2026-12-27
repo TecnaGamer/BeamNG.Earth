@@ -244,7 +244,7 @@ class PipelineTest(unittest.TestCase):
         import blockworker
         keys, forwarded = [], []
         def revisit(kind, key, aid, tx, ty, out, vfs, name, build, extra, result, where=None, files_of=None,
-                    cacheable=True):
+                    cacheable=True, same=None):
             keys.append(key)
             return build()
         def build(*args, **kwargs):         # (kwargs: the German junction signs' de_junctions and the town signs'

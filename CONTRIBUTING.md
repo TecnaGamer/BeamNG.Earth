@@ -199,10 +199,21 @@ in-game number for a frame-time claim. If you cannot measure in game, say so; ma
 
 ## Reviews: what to expect
 
-Maintainers review PRs, and automated review may be used too. The team is small, so review times vary and we cannot
+Maintainers review PRs; an automated AI review comes on top. The team is small, so review times vary and we cannot
 promise one; small, well-tested PRs with a clear description are usually quickest. We may ask for changes, merge your
 PR together with others, merge it and fix small things on top, or take a big change in parts. If a PR goes quiet for
 a long time, a polite ping on the PR or in the Discord is fine.
+
+A PR that touches sensitive paths (workflows, native code, binaries, dependency lists, install or release scripts and
+the like) gets a label and a comment automatically, with no AI involved; it is not a rejection.
+
+**Your PR is sent to Anthropic's API automatically.** When you open a PR that is not a draft, and again when you push to it
+or change its base branch, a workflow sends its public diff, title and description (with basic details such as your user
+name and branch names) to Anthropic, and Claude's review is posted as a comment. If you do not want that, do not open a PR
+here; a draft is not sent until you mark it ready. The comment is a machine's opinion, not a verdict: it can be wrong,
+maintainers decide, and you may disagree with it. Maintainers can also request a review of any open PR with a label.
+Anthropic deletes API inputs and outputs from its backend within 30 days, with exceptions; the review comment itself stays
+public on GitHub. Details: [docs/PR_REVIEW_AUTOMATION.md](docs/PR_REVIEW_AUTOMATION.md#data-sent-to-anthropic).
 
 ## Credit
 

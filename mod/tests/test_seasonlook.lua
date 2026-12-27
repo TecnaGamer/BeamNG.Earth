@@ -1,6 +1,11 @@
 -- luajit mod/tests/test_seasonlook.lua  (the trees' leaves in the season)
 local T = dofile((arg[0]:match('^(.*)[/\\]') or '.') .. '/testlib.lua')
 local S = require('beamngEarth/seasonlook')
+T.check(S.parseDate('01-01').yday == 1 and S.parseDate('02-29').yday == 60 and S.parseDate('03-01').yday == 60
+  and S.parseDate('12-31').yday == 365, 'month and day on the annual calendar')
+T.check(S.grassDormancy('auto', 15, 40, 1) == 1 and S.grassDormancy('auto', 15, -40, 1) == 0
+  and S.grassDormancy('auto', 15, 10, 1) == 0 and S.grassDormancy('auto', 15, 40, 0) == 0,
+  'grass follows the date, hemisphere and climate')
 local oct14 = 287
 local md = S.fallAmount(oct14, 39.2)
 T.check(md > 0.3 and md < 0.7, 'mid October in Maryland: turning')
@@ -47,6 +52,12 @@ do
   S.update(true, 39.2)
   local r = tonumber(col:match('^(%S+)'))
   T.check(math.abs(r - S.SPECIES[1].tint[1]) < 1e-3, 'an imposter takes the full fall tint once: ' .. col)
+  S.setMode('auto', '01-15')
+  S.update(true, 39.2)
+  T.check(col == '1.050 0.680 0.450 1.000', 'without Winter: the stock material takes the January tint')
+  S.setMode('auto', '07-01')
+  S.update(true, 39.2)
+  T.check(col == '1.000 1.000 1.000 1.000', 'a new date clears the old tint at once')
   S.restore()
   T.check(col == '1.000 1.000 1.000 1.000', 'leaving the level: its own colour back: ' .. col)
   S.setMode(nil)

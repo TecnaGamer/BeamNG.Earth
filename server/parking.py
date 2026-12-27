@@ -63,8 +63,8 @@ def curb_spots(roads, walks, box, left_hand=False, directions=None):
             if roads.laned_parking(spec) <= 0.0:     # (a two-lane primary between its walls: its parking lanes)
                 continue
         street = getattr(spec, "street", None)
-        if street is not None and (street.parking < SPOT_W_M or wk.get("detached") or wk.get("median")):
-            continue
+        if wk.get("median") or wk.get("detached") or (street is not None and street.parking < SPOT_W_M):
+            continue                                  # (a median band is built with or without a street profile)
         if furniture._h01(fid, "park") >= STREET_SHARE:
             continue
         side = wk["side"]
