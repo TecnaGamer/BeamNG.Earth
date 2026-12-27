@@ -18,6 +18,9 @@ import logging
 import os
 import threading
 
+import numpy as np
+from PIL import Image
+
 import fast
 import missindex
 import revisit
@@ -26,6 +29,7 @@ log = logging.getLogger("earthd.covermap")
 
 DEM, IMG = 1, 2                 # CoverIndex classes; map data layers from LAYER0 (ALL_LAYERS order)
 LAYER0 = 16
+ABSENT0 = 200                   # per source of photos that hold only some places (local): where it has nothing
 WORLD0 = 1000                   # world rows: WORLD0 + 2 * group + near
 MODES = {"summary": 0, "elevation": 1, "imagery": 2, "mapdata": 3, "world": 4}
 GRID_MIN_Z, GRID_MAX_Z = 6, 16  # the map asks at clamp(round(view zoom) + 3, 6, 16)
@@ -33,9 +37,13 @@ MAX_CELLS = 16384
 DRIVE_LAYERS = ("roads", "buildings", "water", "landcover")     # what a road tile and the ground need of a cell
 # the summary's thresholds (zooms): far-field data = the far rings' DEM and photos; ready to drive = the near
 # terrain's DEM zoom (dem.FINE_ZOOM where Mapterhorn has lidar, else what it has: dem.coverage_index) and photos
-# at least this deep; some data = anything at about city scale
+# at least this deep, or as deep as the photo sources in use come at the place (_photo_plan); some data = anything at
+# about city scale
 FAR_DEM_Z, SOME_DEM_Z = 11, 10
 DRIVE_IMG_Z, FAR_IMG_Z, SOME_IMG_Z = 16, 13, 11
+IMG_TEXEL_M = 1.0               # the ground photo's texel (areas.IMG_TEXEL_M, earthd BASE_RENDER_PX)
+SAMPLES = 4                     # of a cell wider than a coverage probe or an aerial pack: this many a side looked at
+PROBE_READ_S = 0.3              # coverage probes decoded (is it blank?) per question at most; the next one goes on
 ADD_CHUNK = 50000               # keys per call while the index is built (the lock is let go between them)
 SIDECAR_EVERY_S = 2.0           # the sidecar files are looked at for new lines at most this often
 # The server's worker processes download DEM tiles and build map data cells themselves (blockworker: their own
@@ -67,13 +75,23 @@ def rules(mapdata=None):
     return out
 
 
-class CoverMap:
-    """One per server. query() from any thread (the event loop's executor)."""
+def local(src):
+    """Does an imagery source hold only some places (its box, its coverage probes, a coverage file)? Not the ones that
+    draw the whole world (Sentinel-2's)."""
+    return bool(src.bounds or src.probe_zooms or src.coverage)
 
-    def __init__(self, cache, cache_dir, mapdata=None, signature=None):
+
+class CoverMap:
+    """One per server. query() from any thread (the event loop's executor).
+
+    imagery: a function giving the server's imagery.Imagery (None: photos off), whose chain says how deep the photos
+    of a place can be; no function: DRIVE_IMG_Z everywhere."""
+
+    def __init__(self, cache, cache_dir, mapdata=None, signature=None, imagery=None):
         fast.require(101, "CoverIndex")
         import mapdata as mapdatamod
         import dem as demmod
+        import imagery as imagerymod
         self.cache = cache
         self.cache_dir = cache_dir
         self.signature = signature or (lambda: {})
@@ -81,7 +99,13 @@ class CoverMap:
         self.drive_mask = sum(1 << mapdatamod.ALL_LAYERS.index(n) for n in DRIVE_LAYERS) if mapdata is not None else 0
         self.rules = rules(mapdata)
         self.mt_prefix = demmod.mapterhorn_cache_prefix()
-        self.idx = fast._ef.CoverIndex(self.rules)
+        # a local source's misses are kept apart from the photos: "nothing there" of one source says nothing of the
+        # next one's (a global source's do count as photos: there is no better one)
+        own = sorted(n for n, src in imagerymod.SOURCES.items() if local(src)) if imagery is not None else ()
+        self.absent = {name: ABSENT0 + i for i, name in enumerate(own)}
+        self.idx = fast._ef.CoverIndex(self.rules + [(f"absent/{n}/", c, 0) for n, c in self.absent.items()])
+        self.imagery = imagery
+        self.blanks = {}                    # coverage probe file -> (its mtime, size, is it blank)
         self.fresh = (None, -1e18)          # (the last freshened view, when)
         self.lock = threading.Lock()        # the index (a Rust object: one caller at a time)
         self.pending = []                   # (key, added) from the cache's hook, under the cache's lock
@@ -135,7 +159,7 @@ class CoverMap:
                 ys = set(missindex.column(os.path.join(self.root, *col.split("/")))) if added else set()
                 out += [(f"{col}/{y}{missindex.SUFFIX}", False) for y in lines - ys if y not in files]
                 out += [(f"{col}/{y}{missindex.SUFFIX}", True) for y in ys - lines if y not in files]
-                lines.clear()
+                lines.intersection_update(ys)       # (not cleared first: _probed looks at them meanwhile)
                 lines.update(ys)
                 continue
             d, y = missindex.split(name)
@@ -152,7 +176,15 @@ class CoverMap:
             now = y in lines or y in files
             if now != was:
                 out.append((key, now))
-        return out
+        return [(self._absent_key(k), added) for k, added in out]
+
+    def _absent_key(self, key):
+        """A local photo source's miss under its own name in the index (self.absent); any other key as it is."""
+        if key.startswith("imagery/") and key.endswith(missindex.SUFFIX):
+            name = key.split("/", 2)[1]
+            if name in self.absent:
+                return "absent" + key[len("imagery"):-len(missindex.SUFFIX)] + ".none"
+        return key
 
     def _apply(self, ops):
         """The index's adds and removes in order (runs of one kind per call). Under self.lock."""
@@ -384,23 +416,173 @@ class CoverMap:
 
     def _summary(self, z, x0, y0, w, h):
         """The summary's levels (bytes, w * h) of the zoom-z cells from x0, y0. What "ready to drive" asks of a cell
-        depends on its latitude (the near terrain's DEM zoom, as the anchor's there: earthd.new_anchor), not on the
-        view's: the rows with the same thresholds are one grid (a view crosses very few of these limits)."""
+        depends on its latitude (the near terrain's DEM zoom, as the anchor's there: earthd.new_anchor; the photo
+        sources' depth), not on the view's: the rows with the same thresholds are one grid (a view crosses very few of
+        these limits)."""
         import dem as demmod
         import imagery as imagerymod
+        im = self.imagery() if self.imagery is not None else None
+        spent = [0.0]                       # s of this question's PROBE_READ_S
+
+        def asks(y):
+            lat = imagerymod.tile_lat(z, y + 0.5)
+            plan = (DRIVE_IMG_Z, ()) if self.imagery is None else self._photo_plan(im.chain if im else (), lat)
+            return demmod.zoom_for(lat, 1.25, demmod.FINE_ZOOM), plan
         out = []
-        for hm, rows in itertools.groupby(range(y0, y0 + h), key=lambda y: demmod.zoom_for(
-                imagerymod.tile_lat(z, y + 0.5), 1.25, demmod.FINE_ZOOM)):
+        for (hm, plan), rows in itertools.groupby(range(y0, y0 + h), key=asks):
             rows = list(rows)
-            out.append(self._levels(z, x0, rows[0], w, len(rows), hm))
+            out.append(self._levels(im, z, x0, rows[0], w, len(rows), hm, plan, spent))
+        if spent[0]:                        # (more is known than at the last answer)
+            with self.lock:
+                self.gen += 1
         return b"".join(out)
 
-    def _levels(self, z, x0, y0, w, h, hm):
-        """The summary's levels (bytes) of a block of cells with one set of thresholds."""
-        with self.lock:
-            return self.idx.grid(z, x0, y0, w, h, MODES["summary"], dem=DEM, img=IMG, layers=self.layers,
-                                 drive_mask=self.drive_mask, hm_zoom=hm, far_dem=FAR_DEM_Z, drive_img=DRIVE_IMG_Z,
-                                 far_img=FAR_IMG_Z, some_dem=SOME_DEM_Z, some_img=SOME_IMG_Z)
+    @staticmethod
+    def _photo_plan(chain, lat):
+        """(zoom, ((source, its zoom), ...)): how deep the ground photo's sources come at latitude lat. zoom: that of
+        the first source of the chain that draws the whole world (the ones after it are never asked on land; 0 without
+        one: --imagery off); the local sources before it, whose photos the ground takes where they have any. As
+        imagery.Imagery's own choice for the ground photo's texel: each source's zooms at the latitude (zoom_caps),
+        the views it draws (view_ok, min_zoom)."""
+        import imagery as imagerymod
+        zw = imagerymod.zoom_for(lat, IMG_TEXEL_M)
+        base, some = 0, []
+        for src in chain:
+            mz, mv = imagerymod.zoom_caps(src, lat)
+            z = min(zw, mz)
+            if z < src.min_zoom or not imagerymod.view_ok(src, zw, mz, mv):
+                continue
+            if not local(src):
+                base = z
+                break
+            some.append((src, z))
+        return min(base, DRIVE_IMG_Z), tuple(s for s in some if min(s[1], DRIVE_IMG_Z) > base)
+
+    def _levels(self, im, z, x0, y0, w, h, hm, plan, spent):
+        """The summary's levels (bytes) of a block of cells with one set of thresholds (plan: _photo_plan's). Asked for
+        the whole world's photos first; only the cells ready with those are looked at again where a local source's
+        deeper ones may be (_better)."""
+        base, some = plan
+        top = min(DRIVE_IMG_Z, max([base] + [sz for _, sz in some]))
+        far = min(FAR_IMG_Z, base or top)
+
+        def grid(img):
+            with self.lock:
+                return self.idx.grid(z, x0, y0, w, h, MODES["summary"], dem=DEM, img=IMG, layers=self.layers,
+                                     drive_mask=self.drive_mask, hm_zoom=hm, far_dem=FAR_DEM_Z, drive_img=img,
+                                     far_img=far, some_dem=SOME_DEM_Z, some_img=SOME_IMG_Z)
+        cells = grid(base)
+        if top == base or 3 not in cells:
+            return cells
+        out = np.frombuffer(cells, np.uint8).reshape(h, w)
+        deep = np.frombuffer(grid(top), np.uint8).reshape(h, w)
+        ask = np.nonzero((out == 3) & (deep != 3))
+        if not len(ask[0]):
+            return cells
+        need = self._better(im, z, x0, y0, w, h, ask, base, some, spent)
+        out = out.copy()
+        for v in np.unique(need[need > base]).tolist():
+            lv = deep if v == top else np.frombuffer(grid(v), np.uint8).reshape(h, w)
+            at = tuple(i[need == v] for i in ask)
+            out[at] = lv[at]
+        return out.tobytes()
+
+    def _better(self, im, z, x0, y0, w, h, ask, base, some, spent):
+        """The photo zoom to ask of each cell (rows, columns: ask) of a block: the deepest of the local sources that may
+        have photos there, base where none has. A source is out of a cell when the cell's middle is outside its box, or
+        when it is known to have nothing on at least half of the cell: its misses, a coverage probe that is missing or
+        blank, a coverage file that lists no pack there. Not known (never asked there): its box stands in, as in
+        imagery.sharp_zoom, so a cell just over a border is "far view" until the source was asked about it (the first
+        drive there does); the US sources' box is their credits', and past it a probe that found photos counts."""
+        import imagery as imagerymod
+        rows, cols = ask
+        n = 1 << z
+        lat = np.array([imagerymod.tile_lat(z, y0 + j + 0.5) for j in range(h)])[rows]
+        lon = (x0 + cols + 0.5) / n * 360.0 - 180.0
+        need = np.full(len(rows), base, np.int64)
+        for src, sz in some:
+            v = min(sz, DRIVE_IMG_Z)
+            todo = need < v
+            box = src.bounds or imagerymod.US_CREDIT_BOXES.get(src.name)
+            boxed = (lat > box[0]) & (lon > box[1]) & (lat < box[2]) & (lon < box[3]) if box else \
+                np.zeros(len(rows), bool)
+            if src.bounds:
+                todo &= boxed
+            if not todo.any():
+                continue
+            probe = imagerymod.SOURCES.get(src.probe_source, src)
+            for name, deepest in {(src.name, 99), (probe.name, max(src.probe_zooms, default=0))}:
+                if name in self.absent:
+                    with self.lock:
+                        got = self.idx.grid(z, x0, y0, w, h, MODES["imagery"], img=self.absent[name])
+                    got = np.frombuffer(got, np.uint8).reshape(h, w)[ask]
+                    todo &= (got == 0) | (got > deepest)       # (over 0x80: on less than half of the cell)
+            i = np.nonzero(todo)[0]
+            if not len(i):
+                continue
+            if src.coverage:
+                cov = im.aerial()
+                has = self._share(z, x0 + cols[i], y0 + rows[i], sz - src.pack, lambda x, y: cov.known(sz, x, y))
+            elif src.probe_zooms:
+                has = self._share(z, x0 + cols[i], y0 + rows[i], max(src.probe_zooms),
+                                  lambda x, y: self._probed(probe, src.probe_zooms, x, y, spent))
+            else:
+                has = np.zeros((2, len(i)))
+            need[i[(has[1] < 0.5) & (boxed[i] | (has[0] > 0))]] = v
+        return need
+
+    @staticmethod
+    def _share(z, xs, ys, tz, state):
+        """The shares (yes, no) of each zoom-z cell (xs, ys) by state(x, y) of the zoom-tz tiles in it, or over it:
+        True, False, or None (not known); of a cell with very many of them, SAMPLES a side."""
+        n = 2.0 ** (tz - z)
+        k = min(SAMPLES, max(1, int(n)))
+        d = (np.arange(k) + 0.5) / k
+        tx, ty = (((v[:, None] + d) * n).astype(np.int64) for v in (xs, ys))
+        at, back = np.unique((tx[:, None, :] << tz) + ty[:, :, None], return_inverse=True)
+        got = [state(*divmod(v, 1 << tz)) for v in at.tolist()]
+        return [np.array([g is v for g in got], float)[back].reshape(len(xs), -1).mean(axis=1) for v in (True, False)]
+
+    def _probed(self, src, zooms, x, y, spent):
+        """What the coverage probes on disk of source src (imagery.Imagery._probe_status) say of the tile (x, y) of the
+        finest of the zooms: True photos there, False none (a miss, or a blank tile), None not (all) asked yet. One not
+        read yet, with PROBE_READ_S used up, passes for photos: the cell waits, it is never ready too early."""
+        for pz in sorted(zooms):
+            s = max(zooms) - pz
+            col = f"imagery/{src.name}/{pz}/{x >> s}"
+            if any(y >> s in ys for ys in self.misses.get(col, ())):
+                return False
+            blank = self._blank(os.path.join(self.root, *col.split("/"), f"{y >> s}.jpg"), spent)
+            if blank is not False:
+                return None if blank is None else False
+        return True
+
+    def _blank(self, path, spent):
+        """Is a photo tile on disk one colour (a service's way to say "nothing here")? None: no such file. Read once;
+        False while PROBE_READ_S leaves no time for it (spent: this question's s so far)."""
+        import time
+
+        import imagery as imagerymod
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        got = self.blanks.get(path)
+        if got is None or got[:2] != (st.st_mtime_ns, st.st_size):
+            if spent[0] > PROBE_READ_S:
+                return False
+            t0 = time.perf_counter()
+            try:
+                with Image.open(path) as im:
+                    blank = imagerymod.is_uniform(np.asarray(im.convert("RGB")))
+            except (OSError, ValueError):       # (not a picture: imagery drops it and asks again)
+                return None
+            finally:
+                spent[0] += time.perf_counter() - t0
+            if len(self.blanks) > 20000:
+                self.blanks.clear()
+            got = self.blanks[path] = (st.st_mtime_ns, st.st_size, blank)
+        return got[2]
 
     def close(self):
         if self._miss_event in missindex.listeners:

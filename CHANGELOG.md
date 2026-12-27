@@ -55,6 +55,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Japan: there should no longer be cars parked along the curbs of streets, where on-street parking is rare and needs a permit. Mapped car parks keep theirs (thanks gorevyoneticisi, #2176). Not yet checked in a game.
 - 2D map, satellite layer: the black patches in bright snow, ice, white sand, salt flats and on bright roofs should now be gone when zoomed in (e.g. New Zealand's Southern Alps, Denali, White Sands). They are filled from the next imagery source or, where none has a picture, softly from the ground round them. A few very large ones can still show when zoomed far out. Satellite tiles saved by older versions are rebuilt once (GitHub #1224). Not yet checked in a game.
 - Map, Cache layer: places in the far north (from about 58 degrees) should now show the same state on a wide map as when zoomed in. Not yet checked in a game.
+- Map, Cache layer: a pre-cached place should now show "Ready to drive" also where there are no aerial photos, and with the generated ground (GitHub #1215). Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
