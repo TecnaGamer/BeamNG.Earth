@@ -279,7 +279,7 @@ def env_rules():
     a module-level mention of a plan-neutral switch as an import-time effect)."""
     return {
         "BNE_ROADSIGNS": _ON, "BNE_NL_ROADSIGNS": _ON,                          # roadsigns.ON / NL_ON
-        "BNE_SPEED_TAPERS": _ON, "BNE_DECK_K_SPEED": _ON, "BNE_FOOT_CLEAR": _ON, "BNE_RAIL_LIFECYCLE": _ON,
+        "BNE_SPEED_TAPERS": _ON, "BNE_DECK_K_SPEED": _ON, "BNE_FOOT_CLEAR": _not("off"), "BNE_RAIL_LIFECYCLE": _ON,
         "BNE_RACEWAY_DIG": _ON, "BNE_TUNNEL_ROAD_OVER": _ON, "BNE_FAST_DECK_ENDS": _ON, "BNE_FAST_GAP": _ON,
         "BNE_FAST_DECK_GROUND": _ON, "BNE_RACEWAY_PROPS": _ON, "BNE_RAIL_ROAD_FIT": _ON, "BNE_RAIL_SEAM_NATURAL": _ON,
         "BNE_BATTER": _is("vanilla"), "BNE_ROADSHAPE": _is("sheet"), "BNE_ROADSURF_V3": _is("surface"),

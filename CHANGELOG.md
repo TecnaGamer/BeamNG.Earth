@@ -52,6 +52,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - The sea should no longer stand over low coastal land far from where you started (reported in Larnaca, Cyprus): its tiles were tilted against the Earth's curve instead of along it (GitHub #1705, thanks gorevyoneticisi, #2175). Not yet checked in a game.
 - Reduced the chance of mapped paved driveways getting road-lane wear or dirt edges that run out onto the street, also round the corners where they meet it (thanks rohansouthwell-glitch, #2162). Checked in a game by the author on one residential street; the corners with a new test only.
 - Japan: there should no longer be cars parked along the curbs of streets, where on-street parking is rare and needs a permit. Mapped car parks keep theirs (thanks gorevyoneticisi, #2176). Not yet checked in a game.
+- A mapped footbridge beside a railway that cannot clear the road under it should no longer be built across the lanes with standard roads (as already with Revamped roads): the underpasses at Baldham station near Munich (#2138) and on Kalker Hauptstraße in Cologne (#2180) should be open again. Such a footbridge is left out. Checked offline, not yet in a game.
+- Revamped roads: the lanes of motorway exits and entrances should now leave the main road where the real ramp does; many ran on beside it for up to 170 m and more and ended in the grass (I-94 in Maple Grove, Minnesota, #2173). Checked offline, not yet in a game.
 
 ## 1.11.6 beta (2026-12-21)
 

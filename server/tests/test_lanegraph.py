@@ -18,6 +18,7 @@ import lanegraph  # noqa: E402
 
 ANG = math.radians(3.0)
 W_US = 3.65
+NOSE = lanegraph.NOSE_W_M
 
 
 def seg(fid, pts, cls=1, link=False, d=1, lanes=3, kmh=100.0, turn="", lfw=-1, lbw=-1, turn_bw="", place="",
@@ -67,10 +68,14 @@ def st(ev, k):
     return ev["s"][k] / 1000.0
 
 
-def check_rows(test, ev):
-    r = np.asarray(ev["rows"], np.float64)
-    t = r[:, 5:]
+def check_rows_ordered(test, ev):
+    t = np.asarray(ev["rows"], np.float64)[:, 5:]
     test.assertTrue(np.all(t[:, :-1] >= t[:, 1:]), "boundaries out of order")
+    return t
+
+
+def check_rows(test, ev):
+    t = check_rows_ordered(test, ev)
     w = t[:, :-1] - t[:, 1:]
     # (a step would be a whole lane; the steepest quintic here, a 4 m gore over 50 m, moves 0.3 m per 2 m row)
     test.assertLess(float(np.abs(np.diff(w, axis=0)).max()), 0.5 * 1000.0, "a lane width steps between rows")
@@ -117,6 +122,23 @@ class LaneGraphTest(unittest.TestCase):
         self.assertAlmostEqual(st(ev, "taper1") - st(ev, "taper0"), max(tab["exit_k"] * W_US, tab["exit_min"]), delta=0.01)
         self.assertEqual(ev["strips"], ["through"] * 3 + ["gore", "branch"])
         check_rows(self, ev)
+
+    @unittest.skipUnless(hasattr(fast._ef, "GORE_FOLLOWS"), "a kernel from before the rule")
+    def test_gore_ends_where_the_branch_has_left(self):
+        """A ramp that turns away soon (I-94 / I-694, Maple Grove, #2173): its lane leaves the main road with it, at the
+        ramp's own place, and does not run on beside the main road for the table's gore."""
+        for merge in (False, True):
+            segs, cons = scene(merge=merge)
+            ramp = next(s for s in segs if s["fid"] == "c")
+            ramp["pts"] = ramp["pts"] * [1.0, 5.0]
+            (ev,) = run(segs, cons)[1]["events"]
+            gore = abs(st(ev, "nose") - st(ev, "gore"))
+            self.assertAlmostEqual(gore, NOSE / (5.0 * math.tan(ANG)), delta=2.0)
+            line = np.asarray(ev["branch_line"], np.float64) / 1000.0
+            nose = np.asarray(ev["pt"]["nose"], np.float64) / 1000.0
+            off = float(np.hypot(*(line - nose).T).min())
+            self.assertAlmostEqual(off, 3 * W_US / 2.0 + NOSE + W_US / 2.0, delta=0.5)
+            check_rows_ordered(self, ev)
 
     def test_lane_drop_from_the_lanes(self):
         _, out = run(*scene(trunk_lanes=4))

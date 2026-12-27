@@ -22,7 +22,9 @@
 //!   GORE FROM GEOMETRY: the branch's mapped line projected on the through path gives d(s); the THEORETICAL GORE s_g is
 //!   where |d| first stays at or above the near through edge's offset plus half the branch's lanes (the ramp's lane
 //!   wholly outside the main's lanes). Until there the ramp is a lane of the main road, wherever OSM put the node. The
-//!   PAINTED GORE runs from s_g to the PHYSICAL NOSE s_g +/- gore_m (the TaperRule table by region and branch lanes).
+//!   PAINTED GORE runs from s_g to the PHYSICAL NOSE s_g +/- gore_m (the TaperRule table by region and branch lanes),
+//!   or, where the mapped branch is clearly gone before that (gore_open), where its line is a nose's width out: its
+//!   lanes went on beside the main road and ended in the grass (GitHub #2173, I-94 / I-694 in Maple Grove).
 //!   The branch lane's other end, by evidence:
 //!   * "lanes": the trunk carries the branch's lanes (lT >= lM + lB): the lane runs through the trunk's pieces to
 //!     where a piece has fewer (an add: its own taper, add_place of it before that joint; a merge: an auxiliary
@@ -87,6 +89,7 @@ const T_GORE_IN: usize = 14;
 const T_N: usize = 15;
 
 const NOSE_HOLD_M: f64 = 20.0;      // m of branch the lines stay clearly apart before the gore's scan stops
+const GORE_MIN_M: f64 = 10.0;       // m of painted gore at least (roadshape.GORE_MIN_M)
 const MAX_PIECES: usize = 64;
 const CLS_TRUNK: i64 = 2;
 const MPH: f64 = 1.609344;          // km per mile
@@ -491,6 +494,16 @@ fn at_grade_end(c: &Ctx, p: &Path, reach: f64) -> bool {
     })
 }
 
+/// The painted gore's length: the table's, unless the mapped branch is clearly gone before its end (gone < gore_m);
+/// then up to where its line is a nose's width out (open), so its own ribbon goes on from the lanes' end. Both in m
+/// from the gore's start; GORE_MIN_M at least.
+fn gore_open(gore_m: f64, open: Option<f64>, gone: Option<f64>) -> f64 {
+    match (open, gone) {
+        (Some(o), Some(g)) if g < gore_m => clampf(o, GORE_MIN_M, gore_m),
+        _ => gore_m,
+    }
+}
+
 /// The fork event at node n (module doc), or None.
 fn fork_event(c: &Ctx, n: usize) -> Option<String> {
     let (arms, ti, mi, bi, diverge) = fork_roles(c, n)?;
@@ -544,16 +557,20 @@ fn fork_event(c: &Ctx, n: usize) -> Option<String> {
     let near = if right { lm_e as f64 * w - lo } else { lo };    // (toward the branch, from the through line)
     let thr = near + lb as f64 * w / 2.0;
     let mut sg: Option<f64> = None;
-    let mut apart: Option<f64> = None;
+    let mut open: Option<f64> = None;       // (where the branch's line is a nose's width further out, and stays so)
+    let mut apart: Option<(f64, f64)> = None;       // (... clearly further: (on the branch, along the through path))
     for &(tb, s, d) in &samples {
         let dd = d * side;
         if dd < thr { sg = None; } else if sg.is_none() { sg = Some(s); }
-        if dd < thr + prm[P_NOSE_W] + 3.0 { apart = None; } else if apart.is_none() { apart = Some(tb); }
-        if let Some(a) = apart { if tb - a >= NOSE_HOLD_M { break; } }
+        if dd < thr + prm[P_NOSE_W] { open = None; } else if open.is_none() { open = Some(s); }
+        if dd < thr + prm[P_NOSE_W] + 3.0 { apart = None; } else if apart.is_none() { apart = Some((tb, s)); }
+        if let Some((a, _)) = apart { if tb - a >= NOSE_HOLD_M { break; } }
     }
     let sg = match sg { Some(v) => v, None => return Some(format!("{},\"flags\":[\"no_separation\"]}}", head)) };
     // (an entrance's painted gore, nose to merge point, is shorter than an exit's: measured 15-60 m vs 85-180 m)
     let gore_m = if diverge { c.t(region, T_GORE_1) } else { c.t(region, T_GORE_IN) } + (lb - 1) as f64 * c.t(region, T_GORE_X);
+    let table_m = gore_m;
+    let gore_m = gore_open(gore_m, open.map(|o| o - sg), apart.map(|a| a.1 - sg));
     // travel stations: a diverge's gore after the node, a merge's before it
     let s_g = if diverge { sg } else { -sg };
     let mut s_n = if diverge { s_g + gore_m } else { s_g - gore_m };
@@ -723,9 +740,11 @@ fn fork_event(c: &Ctx, n: usize) -> Option<String> {
         (s_n, { let v = b + mg; if v > main.hi() { main.hi() } else { v } })
     };
     // A designed turn lane can reach a surface intersection hundreds of metres from the
-    // fork node. Test the actual painted interval before cutting the street's own markings.
-    if street && c.divided_crossings && (at_grade_end(c, main.up, junction_reach - lo_s)
-                                     || at_grade_end(c, main.dn, junction_reach + hi_s)) {
+    // fork node. Test the painted interval, with the table's whole gore, before cutting the street's own markings.
+    let (lo_g, hi_g) = if diverge { (lo_s, hi_s + table_m - gore_m) } else { (lo_s - (table_m - gore_m), hi_s) };
+    let (lo_g, hi_g) = (if lo_g < main.lo() { main.lo() } else { lo_g }, if hi_g > main.hi() { main.hi() } else { hi_g });
+    if street && c.divided_crossings && (at_grade_end(c, main.up, junction_reach - lo_g)
+                                     || at_grade_end(c, main.dn, junction_reach + hi_g)) {
         return Some(format!("{},\"flags\":[\"at_grade\"]}}", head));
     }
     let rows = rows_json(&main, &an, right, &strips, lo_s, hi_s, prm[P_OUT], prm[P_SHIFT], &mut flags);
@@ -1259,6 +1278,14 @@ mod tests {
         assert_eq!(left_off("left_of:1", 3, 3.5), 0.0);
         assert_eq!(left_off("transition", 2, 3.5), 3.5);
         assert_eq!(left_off("right_of:9", 3, 3.5), 5.25);
+    }
+
+    #[test]
+    fn gore_follows_a_branch_that_leaves_early() {
+        assert_eq!(gore_open(170.0, Some(30.0), Some(50.0)), 30.0);
+        assert_eq!(gore_open(170.0, Some(30.0), Some(180.0)), 170.0);       // (still beside the main road)
+        assert_eq!(gore_open(170.0, Some(3.0), Some(5.0)), GORE_MIN_M);
+        assert_eq!(gore_open(170.0, None, None), 170.0);
     }
 
     #[test]
