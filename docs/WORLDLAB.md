@@ -88,8 +88,8 @@ findings does not mean no bugs: nothing here checks lane markings, building shap
 
 ## Driving it
 
-`drive` sends a car (1.85 m wide, 1.5 m high) and a rigid truck (2.55 m, 4.0 m) down every lane of the AI road graph the
-server sent, inside the terrain block. They meet only what the mod makes solid (`roads.lua`): the physics ground with
+`drive` sends a car (1.85 m wide, 1.5 m high) and a rigid truck (2.55 m, 4.1 m) down every lane of the AI road graph the
+server sent, and through the tunnels the AI leaves out, inside the terrain block. They meet only what the mod makes solid (`roads.lua`): the physics ground with
 its holes, and the road tiles' collision shapes. So a deck that is drawn but has no collision is a hole here, as it
 would be in the game.
 
@@ -109,8 +109,10 @@ under its gravest kind; `also` names the rest. `on` is the object, for `render` 
 text the first four of each kind.
 
 It does not know tyres, springs, steering or turning room. Each road is followed straight on through a junction, turns
-are not driven. Roads the graph leaves out (most tunnels) are not driven either, and roads outside the terrain block or
-without their tile yet are counted as not judged. The limits are at the top of `tools/worldlab/drive.py`.
+are not driven. Each lane is driven one way: a ledge or a drop is found from either side. A tunnel has the lanes and width of
+the road that leads into it, and one middle lane if none does; its height is the built floor's, and the summary says for
+how much of it no floor was found (a tunnel under water may not be built at all). Roads outside the terrain block or without
+their tile yet are counted as not judged. The limits are at the top of `tools/worldlab/drive.py`.
 
 ## What it shows, and what it cannot
 

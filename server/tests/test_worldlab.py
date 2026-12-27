@@ -620,7 +620,8 @@ class DriveTest(Base):
     """A two-lane road along y = 10 across a flat block, and what is put in its way (its lanes: y = 8.25 and 11.75)."""
     ROAD = {"a": [-60, 10, Z, 3.5], "b": [0, 10, Z, 3.5], "c": [60, 10, Z, 3.5]}
 
-    def drive(self, z=None, holes=None, parts=None, rows=None, nodes=None, near=None, edge=(0, 1, 1, 15.0, 1.0, 3.5), tiles=2, **kw):
+    def drive(self, z=None, holes=None, parts=None, rows=None, nodes=None, near=None, edge=(0, 1, 1, 15.0, 1.0, 3.5), tiles=2,
+              edges=("ab", "bc"), lines=(), **kw):
         w, key = self.world(f"cap{len(os.listdir(self.tmp))}"), centre_key()
         w.anchor(z, holes)
         cx, cy = geotiles.tile_of(LAT, LON)
@@ -630,7 +631,7 @@ class DriveTest(Base):
                 w.road(k, {n: (b, local(key, *at)) for n, (b, at) in (parts or {}).items()} if k == key else {},
                        rows=rows if k == key else None)
                 w.road(k, {}, "roads_skin")
-        graph = {"nodes": nodes or self.ROAD, "edges": [["a", "b", *edge], ["b", "c", *edge]]}
+        graph = {"nodes": nodes or self.ROAD, "edges": [[a, b, *edge] for a, b in edges], "lines": list(lines)}
         w.add({"type": "navgraph", "anchorId": 1, "path": w.file(json.dumps(graph).encode(), "json")})
         return drive.run(w.done(), near=near, **kw)
 
@@ -647,7 +648,7 @@ class DriveTest(Base):
         for v in ("car", "truck"):
             self.assertAlmostEqual(r["vehicles"][v]["driven_km"], 0.24, 2)
         self.assertEqual(self.drive(edge=(0, 1, 1, 5.0, 0.2, 3.5))["vehicles"]["truck"],
-                         {"driven_km": 0.0, "not_there_km": 0.0, "not_sent_km": 0.12})
+                         {**drive.ZERO, "not_sent_km": 0.12})
         near = self.drive(near=(LAT, LON, 20.0))["vehicles"]["car"]["driven_km"]
         self.assertTrue(0.05 < near < 0.08, near)
 
@@ -663,6 +664,37 @@ class DriveTest(Base):
         self.assertEqual(self.drive(holes=holes, parts={"deck": (sheet(12), (13, 10, Z))})["findings"], [])
         plate = {"deck": (sheet(12), (13, 10, Z)), "deckCol1": (sheet(2), (13, 40, Z))}
         self.assertIn("hole", self.kinds(self.drive(holes=holes, parts=plate)))         # (the deck's own collider has a gap)
+
+    def tunnel(self, *floors, road=((-32, 32),), roof=None, **kw):
+        """The road through a hill 12 m high from x = -30 to 30, its tunnel's floor from x to x of `floors`."""
+        def plates(spans, z):
+            p = np.array([[x, y, z] for a, b in spans for x, y in ((a, -5), (b, -5), (b, 5), (a, 5))], float)
+            t = np.array([[4 * k + i for i in tri] for k in range(len(spans)) for tri in ((0, 1, 2), (0, 2, 3))])
+            return cdae.encode(p, t, material="asphalt"), (0, 10, Z)
+        hill = self.grid(lambda x, y: Z + 12.0 * ((x >= -30) & (x <= 30)))
+        holes = np.zeros((N, N), bool)
+        for i in (N // 2 - 31, N // 2 + 30):                # (the squares of the hill's two faces: the portals)
+            holes[130:146, i] = True
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z, 3.5], "c": [60, 10, Z, 3.5]}
+        parts = {"tunnel": plates(floors, 0.0), "road": plates(road, 0.02)}
+        if roof is not None:
+            parts["deck"] = plates(((-5, 5),), roof)
+        return self.drive(hill, holes, parts, nodes=ends, edges=("ap", "qc"),
+                          lines=[[-34.0, 10.0, 0.0, 10.0, 1.0, 15.0], [0.0, 10.0, 34.0, 10.0, 1.0, 15.0]], **kw)
+
+    def test_a_tunnel(self):
+        r = self.tunnel((-32, 32))
+        self.assertEqual(r["findings"], [])
+        self.assertAlmostEqual(r["vehicles"]["car"]["tunnel_km"], 2 * 0.068, 2)             # (both lanes of the road that leads in)
+        r = self.tunnel((-32, -10), (10, 32))               # 20 m of its floor gone, the drawn road still there
+        self.assertEqual(self.kinds(r), {"hole": ("error", "car, truck")})
+        self.assertAlmostEqual(r["vehicles"]["car"]["tunnel_without_floor_km"], 2 * 0.020, 2)
+        self.assertEqual(self.kinds(self.tunnel((-32, 0), (1, 32))), {"hole": ("error", "car, truck")})        # a slot of 1 m
+        self.assertEqual(self.tunnel((-32, 0), (0.3, 32))["findings"], [])                  # (a wheel rolls over this one)
+
+    def test_a_tunnels_roof(self):
+        for h, want in ((0.42, {"blocked": ("error", "car, truck")}), (3.8, {"low": ("warning", "truck")}), (4.3, {})):
+            self.assertEqual(self.kinds(self.tunnel((-32, 32), roof=h)), want, h)
 
     def test_what_stands_in_the_lane(self):
         wall = {"barrier": (box(0.5, 1.0), (20, 8.25, Z))}
@@ -687,7 +719,7 @@ class DriveTest(Base):
         slope = {n: [x, y, Z + 0.25 * (x + 128), h] for n, (x, y, _, h) in self.ROAD.items()}
         self.assertEqual(one(lambda x, y: Z + 0.25 * (x + 128), nodes=slope), {"grade": ("warning", "truck")})
         self.assertEqual(one(lambda x, y: Z + 0.18 * (y - 10)), {"lean": ("warning", "truck")})
-        self.assertEqual(one(lambda x, y: Z + 0.5 * (x > 20))["step"], ("warning", "car, truck"))
+        self.assertEqual(one(lambda x, y: Z + 0.3 * (x > 20))["step"], ("warning", "car, truck"))
         self.assertEqual(one(lambda x, y: Z + 3.0 * (x > 20))["blocked"][0], "error")
         self.assertEqual(one(lambda x, y: Z - 2.0 * (x > 20))["drop"][0], "error")
         hump = self.grid(lambda x, y: Z + 0.6 * np.exp(-(x - 20) ** 2 / 50))
