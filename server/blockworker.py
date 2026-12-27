@@ -3772,9 +3772,13 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
     shape = cdae.decode(blob)
     meshes = [m for m in shape["meshes"] if m.get("type") == 0]
     names = [m["name"] for m in shape["materials"]]
-    # (a tunnel's floor slab is the deck's concrete, DECK_SIDE, its road drawn over it: the box mouths' pass takes that)
+    # (a tunnel's floor slab is the deck's concrete, DECK_SIDE, its road drawn over it: the box mouths' pass takes that.
+    # It has a slot of its own beside a bridge's, roadmesh.floor_slot: each pass is given its own structure alone, the
+    # other's triangles stay as they are)
+    floor = roadmeshmod.floor_slot(names)
     tops = (names.index(roadmeshmod.DECK_TOP) if roadmeshmod.DECK_TOP in names else None,
-            names.index(roadmeshmod.DECK_SIDE) if roadsmod.MOUTH_HANDOVER and roadmeshmod.DECK_SIDE in names else None)
+            None if not roadsmod.MOUTH_HANDOVER or roadmeshmod.DECK_SIDE not in names else
+            floor if floor is not None else names.index(roadmeshmod.DECK_SIDE))
     if not meshes or tops == (None, None):
         return None
     geometry = cdae.drawn_triangles(meshes)
@@ -3805,13 +3809,20 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
             # hands over as the whole slab does and each lattice square's polygon is made once; handover.rs ZoneRef)
             ref = (roadsmod.mouth_tops(tunnels, cell_fn, fr, box),
                    [[float(a), float(b)] for a, b in np.asarray(geotiles.quad(fr, tile.gx, tile.gy, tile.z), np.float64)])
-        new = _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, box, q, aid, tile, ref, resolve)
+        own = np.ones(len(M), bool) if floor is None else (M == floor) == (top == floor)
+        new = _handover_zone(ends, W, UV, T[own], M[own], top, fr, drawn, cell_fn, pre, tunnels, box, q, aid, tile, ref,
+                             resolve)
         if new is not None:
+            if not own.all():
+                new = (np.vstack((new[0], W)), np.vstack((new[1], UV)), np.vstack((new[2], T[~own] + len(new[0]))),
+                       np.concatenate((new[3], M[~own])))
             W, UV, T, M = got = new
     if got is None:
         return None
     if follow is not None:
         top_ids = [t for t in tops if t is not None]
+        if floor in top_ids:            # (as without a slot of the floors': all the concrete)
+            top_ids.append(names.index(roadmeshmod.DECK_SIDE))
         follow.append((_up_faces(W0, T0, M0, top_ids), _up_faces(W, T, M, top_ids)))
     back = dnp.matmul(np.asarray(W, np.float64) - off, rot) - np.asarray(pos, np.float64)
     return cdae.encode(back, np.asarray(T, np.int64), uvs=np.asarray(UV, np.float64), material=names,

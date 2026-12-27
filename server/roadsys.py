@@ -1956,7 +1956,6 @@ def _ends_from(frame, cell_fn, keys, reg, sources=None, snapshot=None):
             rows.setdefault((kind, fid, j), (ll, hw))     # (a feature in several cells: once)
     br, gr, tu = [], [], []
     noskew = []                 # (627) per ground part: its surface cannot be cut along a skewed end line ("G")
-    tubes = []                  # per ground part: a tunnel's (its floor slab stays: no part of the deck handed over)
     crossed = []                # (627, SKEW) the railways and waterways that may pass under a structure
     if SKEW:
         for k in keys:
@@ -1993,14 +1992,13 @@ def _ends_from(frame, cell_fn, keys, reg, sources=None, snapshot=None):
             # Fort Pitt's portals)
             gr.append((xy, hw))
             noskew.append(kind == "G")
-            tubes.append(kind == "t")
     if SKEW:
         fast.require(SKEW_KERNEL, "the deck ends' skew")
         import roadshape
         nbi = [roadshape.nbi_record(xy, frame) for xy, _hw in br]
         return fast._ef.RoadsysEnds(br, gr, tu, float(heightmap.SQUARE), [(xy, kind) for kind, xy in crossed],
-                                    [None if r is None else tuple(float(v) for v in r) for r in nbi], noskew, tubes)
-    return fast._ef.RoadsysEnds(br, gr, tu, float(heightmap.SQUARE), tubes=tubes)
+                                    [None if r is None else tuple(float(v) for v in r) for r in nbi], noskew)
+    return fast._ef.RoadsysEnds(br, gr, tu, float(heightmap.SQUARE))
 
 
 # skew::SPAN_MAX_M plus the possible join gaps along skew::HOPS. This also covers
