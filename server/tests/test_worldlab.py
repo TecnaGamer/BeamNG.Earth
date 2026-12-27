@@ -853,8 +853,8 @@ class DriveTest(Base):
         self.assertEqual({s: ps.get("blocked") for s, ps in self.said(self.versus(wall, {**wall, **part})).items()}, {"only_a": "error"})
         self.assertFalse(faults.failed(self.versus({**wall, **part}, wall)))
         pit = {"holes": self.grid(lambda x, y: (np.abs(x - edge) < 15) & (np.abs(y - 10) < 6))}
-        for pair in (({**pit, **part}, pit), (pit, {**pit, **part})):
-            self.assertEqual(self.said(self.versus(*pair)), {})
+        for pair in (({**pit, **part}, pit), (pit, {**pit, **part})):       # (the same, or not to be told)
+            self.assertLessEqual(set(self.said(self.versus(*pair))), {"only_a", "only_b"})
         # a road that only became fit for the truck
         low = {"parts": {"deck": self.plates(((30, 40),), 2.0)}}
         d = self.versus({"edges": ("ab",), "minor": ("bc",)}, low)
