@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Compare terrain blocks: the Python world server against a native host with a Python worker. By hand, not in CI.
+
+Both are real processes of this checkout, offline, on copies of one synthetic cache (test_jobworker.make_cache). The
+host is native/earthfast/world-host/examples/job_worker.rs, so this needs Rust and the server's Python packages. Every
+file of each block and the block's numbers must be equal, also when the worker is killed or stopped during a job.
+
+    .venv/bin/python tools/native_worker_check.py [--host PROGRAM] [--keep FOLDER]
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SIZE = 2048
+# (the second longitude is another number once it is wrapped, 36.900000000000006: that moves heights by a step)
+PLACES = ((46.5, 8.0), (0.0123, 36.9))
+BLOCKS = ((0.0, 0.0, True), (0.0, 0.0, False), (512.0, 0.0, False))      # centre, provisional: as the server's three
+NUMBERS = ("q", "zBase", "maxHeight")
+SERVER = ("--port", "0", "--offline", "--imagery", "off", "--airports", "off", "--near-visual", "terrain",
+          "--cells", "32", "--block", str(SIZE), "--weather", "off", "--telemetry", "off", "--update-check", "off",
+          "--companion-feed", "off", "--sea", "off", "--regional-poles", "off", "--gas-stations", "off")
+WAIT_S = 300
+
+
+def files(folder, stem):
+    """{end of the name: digest} of one block's files."""
+    return {p.name[len(stem):]: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.glob(stem + "*"))
+            if re.fullmatch(r"(\.png|\.ter|_m\d+\.png)", p.name[len(stem):])}
+
+
+def entry(folder, msg):
+    stem = msg["ter"].rsplit("/", 1)[-1][:-4]
+    return {"stem": stem, "files": files(folder, stem), "numbers": [msg[k] for k in NUMBERS],
+            "layers": [name.rsplit("/", 1)[-1][len(stem):] for name in msg["layers"]]}
+
+
+class Peer:
+    def __init__(self, port):
+        self.s = socket.create_connection(("127.0.0.1", port), timeout=WAIT_S)
+
+    def send(self, **msg):
+        data = json.dumps(msg).encode()
+        self.s.sendall(struct.pack("<I", len(data)) + data)
+
+    def exact(self, n):
+        data = b""
+        while len(data) < n:
+            part = self.s.recv(n - len(data))
+            if not part:
+                raise ConnectionError("the server closed the connection")
+            data += part
+        return data
+
+    def until(self, kind):
+        while True:
+            msg = json.loads(self.exact(struct.unpack("<I", self.exact(4))[0]))
+            if msg["type"] == kind:
+                return msg
+            if msg["type"] in ("anchor_error", "terrain_error"):
+                raise RuntimeError(msg)
+
+
+def python_server(top, place, env):
+    """The server's provisional and graded first block and its next block, and the first one's ground height."""
+    user = top / "game"
+    user.mkdir()
+    with open(top / "server.log", "wb") as log:
+        p = subprocess.Popen([sys.executable, str(ROOT / "server" / "earthd.py"), *SERVER, "--user-dir", str(user),
+                              "--cache-dir", str(top / "cache")], env=env, cwd=top, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=log, text=True)
+    try:
+        port = next((m[1] for m in (re.search(r"listening on 127\.0\.0\.1:(\d+)", line) for line in p.stdout) if m),
+                    None)
+        if port is None:
+            raise RuntimeError(f"the server did not start, see {top / 'server.log'}")
+        threading.Thread(target=p.stdout.read, daemon=True).start()
+        peer = Peer(int(port))
+        peer.send(type="hello", protocol=4, format=3, streamLease=1, terrainFiles=1, geoTiles=17, roadGeo=1,
+                  turbineGeo=1)
+        folder = user / "temp" / "beamngEarth" / peer.until("hello")["sessionId"]
+        peer.send(type="prepare_anchor", requestId=1, lat=place[0], lon=place[1])
+        first = peer.until("anchor_ready")
+        assert first["provisional"], "the first block is not provisional"
+        out, aid = [entry(folder, first["terrain"])], first["anchorId"]
+        peer.send(type="commit_anchor", anchorId=aid)
+        peer.send(type="commit_terrain", anchorId=aid, cx=0, cy=0)
+        out.append(entry(folder, peer.until("terrain_refresh")))
+        peer.send(type="prepare_terrain", requestId=2, anchorId=aid, cx=512, cy=0)
+        out.append(entry(folder, peer.until("terrain_ready")))
+        return out, first["groundZ"]
+    finally:
+        p.terminate()
+        p.wait(60)
+
+
+def native_host(program, top, place, env, harm=None):
+    """The same blocks from the native host. harm: {block: signal} sent to the worker while it builds."""
+    folder = top / "game" / "temp" / "beamngEarth" / "s1"
+    folder.mkdir(parents=True)
+    request = dict(app=(ROOT / "VERSION").read_text(encoding="utf-8").strip(), user_dir=str(top / "game"),
+                   cache_dir=str(top / "cache"), out_dir=str(folder), lat=place[0], lon=place[1], size=SIZE,
+                   blocks=BLOCKS, limit_s=6 if harm else None)
+    (top / "request.json").write_text(json.dumps(request), encoding="utf-8")
+    env = dict(env, BNGEARTH_JOB_WORKER=json.dumps([sys.executable, str(ROOT / "launcher.py")]))
+    out, begun = [], 0
+    with open(top / "host.log", "wb") as log, \
+            subprocess.Popen([str(program), str(top / "request.json")], env=env, cwd=top, stdout=subprocess.PIPE,
+                             stderr=log, text=True) as p:
+        timer = threading.Timer(WAIT_S, p.kill)
+        timer.start()
+        try:
+            for line in p.stdout:
+                got = json.loads(line)
+                if "begin" in got:
+                    if begun in (harm or {}):
+                        time.sleep(0.15)
+                        os.kill(got["begin"], harm[begun])
+                    begun += 1
+                elif "ter" in got:
+                    out.append((entry(folder, got), got))
+        finally:
+            timer.cancel()
+    if p.returncode or len(out) != len(BLOCKS):
+        raise RuntimeError(f"the host ended with {p.returncode} after {len(out)} blocks, see {top / 'host.log'}")
+    return out, {p.name for p in folder.iterdir()}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", help="the built example job_worker; default: build it with cargo")
+    ap.add_argument("--keep", help="a new folder for the caches, files and logs; default: a temporary one")
+    args = ap.parse_args()
+    program = args.host
+    if program is None:
+        target = Path(os.environ.setdefault("CARGO_TARGET_DIR", str(ROOT / "build" / "native-server")))
+        subprocess.run(["cargo", "build", "--release", "--locked", "--example", "job_worker", "--manifest-path",
+                        "native/earthfast/world-host/Cargo.toml"], cwd=ROOT, check=True)
+        program = target / "release" / "examples" / ("job_worker.exe" if os.name == "nt" else "job_worker")
+    top = Path(args.keep or tempfile.mkdtemp(prefix="earth-worker-check-")).resolve()
+    top.mkdir(parents=True, exist_ok=not args.keep)
+    sys.path[:0] = [str(ROOT / "server"), str(ROOT / "server" / "tests")]
+    import test_jobworker as fixture
+    env = dict(fixture.ENV, HOME=str(top), USERPROFILE=str(top))
+    bad = 0
+
+    def report(ok, text):
+        nonlocal bad
+        bad += not ok
+        print(("ok    " if ok else "WRONG ") + text, flush=True)
+
+    for k, place in enumerate(PLACES):
+        with mock.patch.multiple(fixture, LAT=place[0], LON=place[1]), mock.patch.dict(os.environ, env, clear=True):
+            fixture.make_cache(str(top / f"cache{k}"))
+
+        def folder(tag):            # (nobody reads what another run kept)
+            shutil.copytree(top / f"cache{k}", top / f"{tag}{k}" / "cache")
+            return top / f"{tag}{k}"
+
+        want, ground = python_server(folder("server"), place, env)
+        runs = [("native", None)]
+        if os.name != "nt":         # (Windows has no way to stop a process like this)
+            runs.append(("harmed", {1: signal.SIGKILL, 2: signal.SIGSTOP}))
+        for tag, harm in runs:
+            got, left = native_host(program, folder(tag), place, env, harm)
+            for i, ((mine, record), theirs) in enumerate(zip(got, want)):
+                same = all(mine[key] == theirs[key] for key in ("files", "numbers", "layers"))
+                report(same and len(theirs["files"]) > 20,
+                       f"{tag}: place {place}, block {BLOCKS[i]}: {len(theirs['files'])} files, {mine['stem']} against "
+                       f"{theirs['stem']}, {record['seconds']:.2f} s")
+            report(got[0][1]["groundZ"] == ground, f"{tag}: ground height {ground}")
+            report(all(record["complete"] for _, record in got), f"{tag}: every block is complete")
+            known = {got_["stem"] + end for got_, _ in got for end in got_["files"]}
+            report(left == known, f"{tag}: no other file is left in the session's folder")
+            serials = [int(mine["stem"].rsplit("_", 1)[1]) for mine, _ in got]
+            report(serials == ([0, 2, 4] if harm else [0, 1, 2]), f"{tag}: attempts, by the names' numbers: {serials}")
+        # The comparison sees a difference: the ground before and after the roads.
+        report(want[0]["files"][".ter"] != want[1]["files"][".ter"], "control: provisional and graded ground differ")
+    print(f"{bad} of the checks failed; files and logs: {top}" if bad or args.keep else "all checks passed")
+    if not bad and not args.keep:
+        shutil.rmtree(top, ignore_errors=True)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

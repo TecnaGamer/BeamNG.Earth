@@ -146,3 +146,15 @@ With `map-tiles`, `map_layers::Layer` selects the MVT layer, ordered text, numer
 The provisional worker accepts `Session::with_roads(store)` with the `map-tiles` feature. Use a stable snapshot per session and include the transportation release and attribution in the server description. Region selection uses raw sampled extrema and dev point-cell order. The corridor filter applies a 160 m margin after cell selection. Overlapping cells share a batch only for this block. The first nearby eligible feature owns its ID, even when all its segments are above or below grade.
 
 The fixtures under `tests/fixtures/road-*.mvt` are synthetic gzip MVT transportation layers created with the dev test writer. They include a primary and secondary road split at tile boundaries, a residential branch, a gravel track, a below-grade road and an eastern residential road. The remaining cells use empty markers. No downloaded Overture data is included.
+
+## Jobs in a Python worker
+
+`jobs` runs the terrain jobs that are still Python: `jobs::Owner` starts one worker process (`launcher.py --job-worker`, `server/jobworker.py`) and gives it one job at a time over two pipes. Nothing in the native server calls it yet.
+
+- One thread owns one `Owner` and calls `ready` early, then `survey` once per anchor, `build` for each block and `tidy` after each answer. These calls block. The `Control` flags cancel a job or end the wait. All owners of a session use the same `Shared`.
+- The host names the files. After `build` returns an error none of them is left, except those in `retry`, which something still held open. After a success all of `Built::paths` belong to the host, also names without a file: up to 23 for each block.
+- The worker must own all elevation of a session that uses it: take the height step and zoom from `survey`, and the place from `prepare::parse`.
+- A worker that dies, hangs or runs out of memory is replaced and its job repeated once. `Limits` has the times. A worker ends with its host; on Linux one that is frozen does so when it runs again. On Windows a job object for each worker holds the packaged program's loader and the Python it starts.
+- `jobs::program` reads the worker's command from the text of `BNGEARTH_JOB_WORKER`. Only offline sessions work so far.
+
+`tests/jobs` uses a small fake worker. To compare a real worker's blocks with the Python server's, run `python tools/native_worker_check.py` from the repository root with the server's Python packages installed.

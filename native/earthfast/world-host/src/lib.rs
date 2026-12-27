@@ -23,6 +23,7 @@ pub mod cover;
 pub mod borders;
 pub mod elevation;
 pub mod ground;
+pub mod jobs;
 pub mod leases;
 #[cfg(feature = "map-tiles")]
 #[path = "../../src/pmtiles/native.rs"]
