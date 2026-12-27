@@ -61,6 +61,8 @@ All but `view` take `--json`. `COMMAND --help` lists every option.
 | `check DIR` | Findings; exit status 1 when one is an error. `--only roads,items`. |
 | `report DIR` | When each kind of tile came and how far round the car it was complete, tiles sent again (and how many of those were unchanged), triangles / materials / MB on screen, the server's CPU, memory, jobs, waits and downloads. |
 | `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ. |
+| `pack LAT LON --out FILE` | Keeps the downloads one place is built from in one zip file, and proves it: see [Map data packs](#map-data-packs-captures-without-a-network). |
+| `capture --pack FILE --out DIR` | The world of a pack, from its files alone and with no network. Exit status 1 when anything was missing. |
 | `view DIR` | Serves the recording to the browser viewer's page ([VIEWER.md](VIEWER.md)) on 127.0.0.1. No earthd and no Rust build. |
 
 `--at-time S` (render, pick, check, view) shows the world S seconds after the teleport. A few of them in a row show how
@@ -71,6 +73,7 @@ it loads; `--mode load` shows the same in one picture, each object coloured by w
 | Check | Finds |
 |---|---|
 | `session` | A failed or unfinished run, server errors, a generation swap that never ended |
+| `pack` | Only for a capture from a pack: anything the server wanted that the pack does not hold, any request that went out, road plans or road tiles made short of data |
 | `data-sources` | Download hosts that failed, road plans made short of data |
 | `missing-files` | Messages that named a file which was not there |
 | `left-out` | What was sent for the game to show and this tool does not draw (wind turbines, for one), and parts of a road tile it does not know |
@@ -84,6 +87,47 @@ it loads; `--mode load` shows the same in one picture, each object coloured by w
 
 A finding is a place to look at, not a verdict. The limits are constants at the top of `tools/worldlab/checks.py`. No
 findings does not mean no bugs: nothing here checks lane markings, building shapes, signs or the navigation graph.
+
+## Map data packs: captures without a network
+
+```sh
+.venv/bin/python tools/worldlab pack 38.85 -98.2 --out build/lab/kansas.zip            # needs the network; minutes
+.venv/bin/python tools/worldlab capture --pack build/lab/kansas.zip --out build/lab/k  # needs none
+```
+
+The same place, from the same map data, on any machine and any day: for a test that must not depend on a download host,
+or to `compare` two versions of the code with nothing else changed.
+
+`pack` captures the place online into an empty cache, again with only the raw downloads kept, until nothing new comes.
+Then it makes two captures from the pack without a network. It writes the pack only when both had all they asked for and
+both worlds are the same as the online one, compared by what is on screen and by the last message of every kind and tile
+with its files (the ground's photo and paint, water, bridges, the AI's road graph). Otherwise it says what was wrong.
+`--radius KM` is the view distance (8; at most 30), `--keep DIR` keeps the captures.
+
+**What is in one.** The files as they were downloaded, `manifest.json` (place, map release and build, server commit; each
+file's source, size and SHA-256; each source's licence and credit) and `ATTRIBUTION.txt`. Results of the server's code
+(plans, tiles, decoded heights) are left out, because a capture is there to test that code. `RULES` in
+`tools/worldlab/pack.py` lists every kind of file that may go in, `LICENCES` the licences a map cell's data may have. One that no rule knows stops the command: a new source
+needs its licence checked first. Some places read data that may not be passed on, and cannot be packed.
+
+**A pack's captures are made with fixed settings**: `--steady`, no 3dmr.eu models, no weather, and none of the finished plans
+and lidar answers the project hosts. `--setting`, `--env` and `--extra` still work. One that needs more data than the pack
+holds makes the capture fail, and says so.
+
+The server does not wait for the land cover and the tree heights to be decoded: a road plan or a photo made before that goes
+by a default, and which ones are is a race. So `capture --pack` decodes them before it starts the server. A capture
+without a pack still has the race, as a player has it.
+
+**When the code changes what it reads**, or the project publishes cells made by other code, an old pack stops working and
+the `pack` check says what was wanted. Make it again.
+
+**A pack from someone else** is checked before the server sees it: its paths against `RULES`, its files against their
+sizes, limits and hashes. That shows that it is whole, not who made it or that its credits are right: compare the SHA-256
+of the file with the one its maker gave. The map's own packed formats have no limit on what they unpack to, so a pack made
+to do harm could still fill the memory.
+
+Do not commit a pack. Its size is about 150 MB for 8 km. Where packs are published is the maintainer's decision, and
+whoever publishes one passes on the map data: `pack` names the licence texts that have to go with it.
 
 ## What it shows, and what it cannot
 

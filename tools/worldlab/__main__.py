@@ -7,8 +7,10 @@
   python tools/worldlab pick    build/lab/a 640 400 --camera ...        what is at that pixel of the picture
   python tools/worldlab compare build/lab/a build/lab/b                 what a change of the code changed
   python tools/worldlab view    build/lab/a                             walk round it in a browser
+  python tools/worldlab pack    38.85 -98.2 --out build/lab/kansas.zip  a place's map data in one file, for
+  python tools/worldlab capture --pack build/lab/kansas.zip --out ...   ... captures without a network
 
-Only `capture` starts a server; the others read the recording. Every command but view has --json. docs/WORLDLAB.md.
+Only `capture` and `pack` start a server; the others read the recording. Every command but view has --json. docs/WORLDLAB.md.
 """
 import argparse
 import json
@@ -69,14 +71,39 @@ def _view(a, sc, camera):
 def do_capture(a):
     if a.drive_at is not None and not a.drive_s:
         raise SystemExit("--drive-at needs --drive SECONDS")
-    m = capturemod.capture(a)
+    if a.pack:
+        import pack
+        m = pack.capture(a)
+    elif a.lat is None or a.lon is None:
+        raise SystemExit("LAT LON, or --pack FILE")
+    else:
+        m = capturemod.capture(a)
+    missing = []
+    if a.pack:
+        import checks
+        import scene
+        missing = checks.run(scene.Capture(a.out), only=["pack"])
+        m["missing"] = missing
     if a.json:
         print(json.dumps({"capture": a.out, **m}, indent=1))
     else:
         print(f"{a.out}: {m.get('messages', 0)} messages in {m.get('seconds', 0)} s, "
               + ("settled" if m["settled"] else f"NOT settled ({m['error']})" if m.get("error") else "NOT settled (stopped early)"))
+        if missing:
+            print(checks.text(missing))
         print(f"next: python tools/worldlab check {a.out}")
-    return 1 if m.get("error") else 0
+    return 1 if m.get("error") or missing else 0
+
+
+def do_pack(a):
+    import pack
+    m = pack.make(a, say=lambda s: print(s, file=sys.stderr, flush=True))
+    if a.json:
+        print(json.dumps(m, indent=1))
+    else:
+        print(f"{m['pack']}: {m['files']} files, {m['bytes'] / 1e6:.1f} MB, proved with two captures without a network\nSHA-256 {m['sha256']}")
+        for s in m["before_you_publish"]:
+            print(f"before you publish it: {s}")
 
 
 def do_render(a):
@@ -178,8 +205,10 @@ def parser():
         p.add_argument("--wet", action="store_true", help="draw the puddles, which the game shows only on wet roads")
 
     p = add("capture", do_capture, "Run the world server for one place, play the mod's side, record everything it sends.")
-    p.add_argument("lat", type=float)
-    p.add_argument("lon", type=float)
+    p.add_argument("lat", type=float, nargs="?")
+    p.add_argument("lon", type=float, nargs="?")
+    p.add_argument("--pack", metavar="FILE", help="the place of a pack (worldlab pack), from its files alone and with no network; "
+                   "exit status 1 when anything was missing")
     p.add_argument("--out", required=True, help="the capture's folder (new, or empty)")
     p.add_argument("--force", action="store_true", help="replace the capture that is there")
     p.add_argument("--cache", default=capturemod.DEFAULT_CACHE, help="the server's cache (default %(default)s; never the player's)")
@@ -202,6 +231,15 @@ def parser():
     p.add_argument("--env", action="append", default=[], metavar="NAME=VALUE", help="a server setting to try (repeatable)")
     p.add_argument("--server-dir", default=capturemod.SERVER, help="another checkout's server/, to compare with")
     p.add_argument("--extra", action="append", default=[], metavar="ARG", help="one more earthd argument (--extra=--name=value)")
+
+    p = add("pack", do_pack, "Keep the downloads one place is built from in one file, for captures without a network (capture --pack). It runs "
+            "the server four times or more.")
+    p.add_argument("lat", type=float)
+    p.add_argument("lon", type=float)
+    p.add_argument("--radius", type=float, default=float(capturemod.QUICK_VIEW_KM), metavar="KM", help="the view distance (default %(default)s)")
+    p.add_argument("--out", required=True, metavar="FILE", help="the pack (a new zip file)")
+    p.add_argument("--keep", metavar="DIR", help="keep the captures that made and proved it in this folder")
+    p.add_argument("--timeout", type=float, default=900.0, help="give up settling after this many s, each capture (default %(default)s)")
 
     p = add("render", do_render, "Draw a capture.", formatter_class=argparse.RawDescriptionHelpFormatter, epilog=CAMERA_HELP)
     p.add_argument("capture")

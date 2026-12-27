@@ -5,6 +5,7 @@ Every finding is measured on what the server sent, placed as the mod places it (
 and a `render` camera to look at it with. A finding is a place to look, not a verdict: the numbers behind each check are
 constants below, and what a check leaves out is said in its text."""
 import collections
+import glob
 import math
 import os
 import re
@@ -29,6 +30,8 @@ NEAR_M = 300.0              # "near the car"
 GROUNDED = re.compile(r"^(bench|bin|hydrant|streetlight|pole|stop|giveway|speed\w*|signal|rrcross\w*|rrflash\w*)$")
 LOG_LINE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")       # (an entry's first line; a traceback's others have no time)
 FAILED_LOG = re.compile(r"(Traceback \(most recent call last\)|\bERROR\b|\bCRITICAL\b)")
+POORER = re.compile(r"manifest: none for this run|no switch file|the source meanwhile|endpoint meanwhile|using the live list|"
+                    r"not used \(this process|no runway grading|no border data reachable|built by other code")      # (the server's words)
 CALLED_OFF = re.compile(r"\b(CancelledError|cancelled|Abandoned|abandoned)\b")      # work a teleport or the end made needless
 
 
@@ -119,6 +122,83 @@ def check_data_sources(cap, sc):
                            "(a source had not answered): they are provisional and not kept", p["short"],
                            hint="tools/jobtrace_report.py CAPTURE/jobtrace names the fault sites"))
     return out
+
+
+def trace(cap):
+    """The records of the server's job trace, every process's."""
+    return (r for p in sorted(glob.glob(os.path.join(glob.escape(cap.path), "jobtrace", "jt-*.jsonl"))) for r in report._lines(p))
+
+
+def trace_lost(cap):
+    """Why the job trace does not say everything (None: it does)."""
+    n, lost, full = 0, 0, False
+    for r in trace(cap):
+        n += 1
+        ev = r.get("ev")
+        lost += int(r.get("n") or 0) if ev == "dropped" else int(r.get("trace_dropped") or 0) if ev == "mem" else 0
+        full |= ev == "cap"
+    return "there is none" if not n else "a process's file was full" if full else "lines were lost" if lost else None
+
+
+def short_of_data(cap):
+    """Findings: road plans and road tiles whose last build had not all it asked for."""
+    plans, tiles = {}, {}
+    for r in sorted((r for r in trace(cap) if r.get("ev") in ("plan", "roadgeo")), key=lambda r: r.get("t") or 0):
+        if r["ev"] == "plan":
+            plans[r.get("cell")] = bool(r.get("whole"))
+        elif r.get("got"):
+            tiles[r.get("gx"), r.get("gy")] = not r.get("short")
+    out = []
+    for what, got in (("road plans", plans), ("road tiles", tiles)):
+        bad = [k for k, whole in got.items() if not whole]
+        if bad:
+            out.append(finding("pack", "error", f"{what} made short of data", len(bad), [{"key": str(k)} for k in bad]))
+    return out
+
+
+def check_pack(cap, sc):
+    """A capture from a map data pack (capture --pack): was everything in it, and did nothing ask the network?"""
+    p = cap.meta.get("pack")
+    if not p:
+        return []
+    out, wanted, other, jobs = [], collections.Counter(), collections.Counter(), collections.Counter()
+    for r in trace(cap):
+        ev = r.get("ev")
+        if ev == "netfault" and r.get("err") == "Offline":
+            wanted[r.get("host")] += 1
+        elif ev in ("net", "netfault"):
+            other[r.get("host")] += 1
+        elif ev in ("dispatch", "finish"):          # (not "queue": a job called off before its turn has no end)
+            jobs[ev] += 1
+    if not cap.meta.get("settled"):
+        out.append(finding("pack", "error", f"the world did not settle ({cap.meta.get('error') or 'raise --timeout'})"))
+    if lost := trace_lost(cap):
+        out.append(finding("pack", "error", f"the server's job trace is not whole ({lost}): nobody knows whether anything was missing"))
+    if wanted:
+        out.append(finding("pack", "error", "downloads the server wanted: the pack does not hold them", sum(wanted.values()),
+                           [{"host": h, "wanted": n} for h, n in wanted.most_common()],
+                           "a setting the pack was not made with, or code that reads more: then make the pack again"))
+    if other or p.get("asked_total"):
+        out.append(finding("pack", "error", "requests that went out all the same (and were refused)", max(sum(other.values()), p.get("asked_total") or 0),
+                           [{"host": h, "requests": n} for h, n in other.most_common()] + [{"request": q} for q in p.get("asked") or []],
+                           "code that does not go by --offline"))
+    if jobs["dispatch"] > jobs["finish"] and not (cap.meta.get("drive") or {}).get("seconds"):       # (a drive ends on the way)
+        out.append(finding("pack", "error", "the server was still at work when the capture ended", jobs["dispatch"] - jobs["finish"]))
+    if sc.missing:
+        out.append(finding("pack", "error", "messages named files that did not exist", len(sc.missing)))
+    out += short_of_data(cap)
+    said = [ln.split(" INFO ", 1)[-1].split(" WARNING ", 1)[-1][:200] for ln in _log(cap) if POORER.search(ln)]
+    if said:
+        out.append(finding("pack", "error", "the server went on with a poorer source", len(said), [{"log": s} for s in dict.fromkeys(said)]))
+    return out
+
+
+def _log(cap):
+    try:
+        with open(os.path.join(cap.path, "server.log"), encoding="utf-8", errors="replace") as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
 
 
 def check_missing_files(cap, sc):
@@ -491,9 +571,9 @@ def check_log(cap, sc):
     return out
 
 
-CHECKS = [check_session, check_data_sources, check_missing_files, check_left_out, check_shapes, check_ground, check_roads,
+CHECKS = [check_session, check_pack, check_data_sources, check_missing_files, check_left_out, check_shapes, check_ground, check_roads,
           check_items, check_near_detail, check_resends, check_log]
-WITHOUT_A_WORLD = (check_session, check_data_sources, check_missing_files, check_log)
+WITHOUT_A_WORLD = (check_session, check_pack, check_data_sources, check_missing_files, check_log)
 
 
 def text(found):

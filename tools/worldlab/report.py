@@ -15,6 +15,8 @@ GROUPS = {"roads_tile": "road tiles", "roads_skin": "road surfaces", "veg_tile":
           "bldpack_tile": "building packs", "bldsky_tile": "skyline", "bldhz_tile": "horizon towers",
           "brfar_tile": "far bridges", "far_tile": "ground tiles", "turbines_tile": "wind turbines"}
 MOST_CHANGED = 40           # compare's list of changed objects
+# (how the loading went; far tiles are compared as they are drawn: their files name the session's materials)
+NOT_THE_WORLD = {"hello", "status", "load_progress", "anchor_progress", "far_tile", "far_retex", "far_swap"}
 SESSION_KEYS = {"slots", "slotSerial", "material", "swap", "sid", "id", "requestId", "path"}
 RINGS_M = (0, 150, 300, 1000)
 
@@ -148,7 +150,7 @@ def server(cap):
         out["peak_mb"] = max(shared or [u["rss_mb"] for u in usage])
         out["peak_processes"] = max(u["procs"] for u in usage)
     jobs, waits, hosts, plans, slow = collections.defaultdict(list), collections.Counter(), {}, [], []
-    for p in sorted(glob.glob(os.path.join(cap.path, "jobtrace", "jt-*.jsonl"))):
+    for p in sorted(glob.glob(os.path.join(glob.escape(cap.path), "jobtrace", "jt-*.jsonl"))):
         for r in _lines(p):
             ev = r.get("ev")
             if ev == "job":
@@ -346,6 +348,28 @@ def compare(a, b):
     if ca is not None and cb is not None:
         out["server_cpu_s"] = [ca, cb]
     return out
+
+
+def differences(a, b):
+    """What is not the same in the worlds two captures ended with, in words ([]: nothing). Times, the messages' order and
+    what was sent twice do not count."""
+    d = compare(a, b)
+    out = [f"{n} {k} objects" for k, v in d["objects"].items() if (n := v["changed"] + v["only_a"] + v["only_b"])]
+    out += [f"{v['tiles_changed']} tiles of {k} items" for k, v in d["items"].items() if v["tiles_changed"]]
+    t = d.get("terrain")
+    if t is None:
+        out.append("the terrain block")
+    elif t["changed_samples"] or t["changed_holes"]:
+        out.append(f"{t['changed_samples']} heights and {t['changed_holes']} holes of the terrain block")
+    # and the last message of every kind and tile, with its files: the ground's photo and paint, water, the road graph, deck
+    # spans, turbines, whatever else a later server sends
+    la, lb = ({(r["m"].get("type"), str(r["m"].get("key"))): r for r in c.records if r["d"] == "in"} for c in (a, b))
+    other = collections.Counter(k[0] for k in set(la) | set(lb) if k[0] not in NOT_THE_WORLD and _content(a, la.get(k)) != _content(b, lb.get(k)))
+    return out + [f"{n} {k} message{'s' * (n > 1)}" for k, n in sorted(other.items(), key=str)]
+
+
+def _content(cap, r):
+    return r and _named(r["m"], r.get("f") or {}, cap.json_of(r))
 
 
 def _steady(cap):
