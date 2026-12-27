@@ -24,7 +24,7 @@ use earth_launcher::{player::Performance, server_env::Environment};
 use earth_transport::{Options, StartError};
 use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
-    elevation::mirror,
+    elevation::{aside::Aside, mirror},
     map_store::Store,
     world::{first_pool::Pool, revision::Session, Description, World},
 };
@@ -565,10 +565,13 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
         .map_err(io::Error::other)?
         .as_secs_f64();
     let start = Instant::now();
+    let (root, aside) = root.aside(ground);
+    let threads = ground + aside.as_ref().map_or(0, |_| Aside::WAITING);
     host.enable_ground(
-        ground,
+        threads,
         World::ground_anchor,
         move |zoom, lat, lon, cancel| {
+            let _place = aside.as_ref().map(|aside| aside.place());
             mirror::points(
                 &root,
                 zoom,

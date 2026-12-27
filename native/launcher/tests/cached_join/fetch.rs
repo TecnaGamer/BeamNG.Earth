@@ -509,3 +509,58 @@ fn a_start_with_the_option_says_what_does_not_fit() {
     // Offline an empty cache is of no use.
     refused("--offline", OPTION, "1", "zoom 10 survey");
 }
+
+#[test]
+fn a_far_question_that_waits_holds_up_nobody() {
+    let mut files = files(&[512, 640], true, LIST);
+    files.insert("11/128/127.bngp".into(), vec![0; 2000]);
+    files.get_mut("index.bin").unwrap()[8 + 2735 + 127 * 32 + 128 / 8] |= 1;
+    let host = Host::new(files, "11/", |b| Reply("200 OK", b.into(), 900, true));
+    let root = empty();
+    // As on a computer with 16 GB: one place for ground questions.
+    let mut cmd = command(&root.0, &host, "");
+    cmd.env("BNGE_TOTAL_GB", "16");
+    let Session(mut server, line, mut a) = Session::new(cmd);
+    receive(&mut a, "anchor_ready");
+    commit(&mut a, 1);
+    let words: Vec<_> = line.split([' ', ':']).collect();
+    let mut b = connect(words[4].parse().unwrap());
+    hello(&mut b, words[6]);
+    go(&mut b, 1, 0.);
+    let own = receive(&mut b, "anchor_ready")["anchorId"].clone();
+    commit(&mut b, own.as_u64().unwrap());
+    let ground =
+        |id: u32, anchor, x| json!({"type":"ground","id":id,"anchorId":anchor,"pts":[x,500]});
+    let block =
+        |anchor| json!({"type":"prepare_terrain","requestId":9,"anchorId":anchor,"cx":512,"cy":0});
+    host.asked();
+    let start = Instant::now();
+    for id in 0..4 {
+        send(&mut a, ground(id, json!(1), 2000));
+    }
+    while host.1.lock().unwrap().is_empty() {
+        assert!(start.elapsed() < TIMEOUT, "no request");
+        thread::sleep(Duration::from_millis(5));
+    }
+    send(&mut b, ground(7, own.clone(), 200));
+    assert_eq!(receive(&mut b, "ground_result")["z"], json!([99.98]));
+    send(&mut b, block(own));
+    receive(&mut b, "terrain_ready");
+    // The player who asked drives on, and leaves for a place with new packs.
+    send(&mut a, block(json!(1)));
+    receive(&mut a, "terrain_ready");
+    let ask = json!({"type":"prepare_anchor","requestId":2,"purpose":"teleport","lat":0.0,
+        "lon":45.0,"px":0,"py":0});
+    send(&mut a, ask);
+    receive(&mut a, "anchor_progress");
+    let new = receive(&mut a, "anchor_ready")["anchorId"].clone();
+    // The oldest of the old place ends for this one.
+    send(&mut a, ground(8, new, 200));
+    let old = receive(&mut a, "ground_result");
+    assert_eq!((&old["id"], &old["z"]), (&json!(0), &json!([])));
+    assert_eq!(receive(&mut a, "ground_result")["id"], 8);
+    // Sooner than the read of the pack ends.
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(15), "{took:?}");
+    stop(&mut server);
+}

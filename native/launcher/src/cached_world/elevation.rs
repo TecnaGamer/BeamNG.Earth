@@ -8,6 +8,7 @@ use super::{
 use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
     elevation::{
+        aside::Aside,
         fetch::{Config, Packs, Transport},
         mirror::{Roots, Supply},
     },
@@ -77,6 +78,17 @@ pub(super) fn mode(plan: &Plan, get: impl Fn(&str) -> Option<OsString>) -> io::R
 pub(super) struct Supplied {
     layout: Layout,
     supply: Option<Arc<dyn Supply>>,
+}
+
+impl Supplied {
+    /// The same for ground questions. With a supply they need places, because
+    /// more of them can be on their way than may read at once.
+    pub(super) fn aside(mut self, places: usize) -> (Self, Option<Arc<Aside>>) {
+        let supply = self.supply.take();
+        let aside = supply.map(|supply| Arc::new(Aside::new(supply, places)));
+        self.supply = aside.clone().map(|aside| aside as _);
+        (self, aside)
+    }
 }
 
 impl Roots for Supplied {

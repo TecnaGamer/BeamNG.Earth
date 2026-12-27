@@ -1,5 +1,6 @@
 //! Cached, native-size Terrarium bodies supplied to world workers by the
 //! provider. No I/O on the session thread or network fallback during sampling.
+pub mod aside;
 pub mod fetch;
 pub mod mirror;
 

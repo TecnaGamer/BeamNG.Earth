@@ -26,6 +26,10 @@ use store::Store;
 
 /// Downloads at once. Each body is held in memory until it is on disk.
 const THREADS: usize = 4;
+/// Of these, for packs that only ground questions far away read. When they
+/// hang, the blocks and the survey of a new place still find a thread. Three
+/// that hang would also open the breaker, which refuses all packs.
+const FAR: usize = 2;
 /// The longest wait of one `prepare`, in seconds.
 const PATIENCE: f64 = 90.;
 /// So long the end of a download is remembered, so that the tiles of a block
@@ -85,6 +89,11 @@ impl fmt::Display for Want {
 }
 
 impl Want {
+    /// Zoom 10 is the survey, and blocks read zoom 12.
+    fn far(self) -> bool {
+        matches!(self, Self::Pack(pack) if !matches!(pack.zoom, 10 | 12))
+    }
+
     fn limit(self) -> usize {
         match self {
             Self::List => 4 << 20,
@@ -101,8 +110,37 @@ struct Board {
     /// was good, and when it ended.
     flights: BTreeMap<Want, Option<(bool, f64)>>,
     queue: VecDeque<Want>,
+    /// What the waits on their way want, once for each.
+    waits: Vec<Want>,
     threads: usize,
+    /// Threads with a far pack.
+    far: usize,
     logged: BTreeMap<String, f64>,
+}
+
+impl Board {
+    /// A far pack that has to wait stays in the queue. The threads that hold
+    /// the others up look here again.
+    fn next(&mut self) -> Option<Want> {
+        let ready = |want: &Want| !want.far() || self.far < FAR;
+        let want = self.queue.remove(self.queue.iter().position(ready)?)?;
+        self.far += usize::from(want.far());
+        Some(want)
+    }
+
+    /// A wait ends. A far pack whose download has not begun goes with the last
+    /// one, or a player who goes on would wait for those of all old places.
+    fn leave(&mut self, want: Want) {
+        if let Some(at) = self.waits.iter().position(|&other| other == want) {
+            self.waits.swap_remove(at);
+        }
+        if want.far() && !self.waits.contains(&want) {
+            if let Some(at) = self.queue.iter().position(|&other| other == want) {
+                self.queue.remove(at);
+                self.flights.remove(&want);
+            }
+        }
+    }
 }
 
 /// The packs of one release, for all sessions of the process. Without a
@@ -169,8 +207,17 @@ impl Packs {
     }
 
     /// Start what is not on its way, and wait for all of it. A cancelled wait
-    /// leaves the downloads alone: they still arrive in the cache.
+    /// leaves the downloads alone that have begun: they still arrive in the
+    /// cache.
     fn bring(&self, wants: &[Want], end: f64, cancel: &dyn Fn() -> bool) -> Result<(), Refused> {
+        self.0.board().waits.extend(wants);
+        let result = self.wait(wants, end, cancel);
+        let mut board = self.0.board();
+        wants.iter().for_each(|&want| board.leave(want));
+        result
+    }
+
+    fn wait(&self, wants: &[Want], end: f64, cancel: &dyn Fn() -> bool) -> Result<(), Refused> {
         let inner = &self.0;
         let mut new = wants;
         loop {
@@ -303,7 +350,7 @@ impl Inner {
 
     fn work(&self) {
         let mut board = self.board();
-        while let Some(want) = board.queue.pop_front() {
+        while let Some(want) = board.next() {
             drop(board);
             // A flight that never ends would keep its waiters to the limit.
             let result = catch_unwind(AssertUnwindSafe(|| self.fetch(want)));
@@ -313,6 +360,7 @@ impl Inner {
             }
             let end = (result.is_ok(), self.clock.now());
             board = self.board();
+            board.far -= usize::from(want.far());
             board.flights.insert(want, Some(end));
             self.changed.notify_all();
         }
@@ -647,5 +695,71 @@ mod tests {
         });
         door.store(true, Ordering::SeqCst);
         s.quiet();
+    }
+
+    #[test]
+    fn far_packs_that_hang_leave_downloads_to_the_others() {
+        let door: Arc<AtomicBool> = Arc::default();
+        let held = door.clone();
+        // Zooms 9 and 11 hang. The index has no pack of them, so ask directly.
+        let s = &set(move |path| {
+            let far = path.starts_with("9/") || path.starts_with("11/");
+            until(|| !far || held.load(Ordering::SeqCst));
+            None
+        });
+        let far = [(9, 0, 0), (11, 0, 0), (11, 8, 0), (11, 16, 0)];
+        let far = far.map(|key| Want::Pack(Pack::of(key)));
+        far.iter().for_each(|&want| Inner::start(&s.packs.0, want));
+        until(|| s.web.at_once.load(Ordering::SeqCst) == FAR);
+        assert_eq!(s.get(&PLACES, false), Ok(()));
+        assert_eq!(s.asked().matches("11/").count(), FAR - 1);
+        assert_eq!(s.packs.0.board().queue.len(), 4 - FAR);
+        // Nothing is lost: the rest comes after them.
+        door.store(true, Ordering::SeqCst);
+        s.quiet();
+        assert_eq!(s.asked(), "11/1/0.bngp 11/2/0.bngp");
+        let board = s.packs.0.board();
+        let ended = |want| matches!(board.flights.get(want), Some(Some(_)));
+        assert!(far.iter().all(ended) && board.far == 0 && board.queue.is_empty());
+    }
+
+    #[test]
+    fn a_far_pack_is_dropped_when_nobody_waits_for_it_any_more() {
+        let door = Arc::default();
+        let s = &behind(&door);
+        let want = |x| Want::Pack(Pack::of((11, x, 0)));
+        let wait = |x, end: &AtomicBool| {
+            let cancel = || end.load(Ordering::SeqCst);
+            s.packs.bring(&[want(x)], f64::INFINITY, &cancel)
+        };
+        let queue = || s.packs.0.board().queue.clone();
+        let (one, two, rest) = &<(AtomicBool, AtomicBool, AtomicBool)>::default();
+        thread::scope(|scope| {
+            // Two are on their way, and two questions wait for the third.
+            scope.spawn(|| wait(0, rest));
+            scope.spawn(|| wait(8, rest));
+            until(|| s.web.at_once.load(Ordering::SeqCst) == FAR);
+            let first = scope.spawn(|| wait(16, one));
+            let second = scope.spawn(|| wait(16, two));
+            until(|| s.packs.0.board().waits.len() == 4 && queue() == [want(16)]);
+            one.store(true, Ordering::SeqCst);
+            assert_eq!(first.join().unwrap(), Err(Refused::Cancelled));
+            assert!(queue() == [want(16)], "the second one still waits");
+            two.store(true, Ordering::SeqCst);
+            assert_eq!(second.join().unwrap(), Err(Refused::Cancelled));
+            assert!(queue().is_empty());
+            // Those on their way still arrive.
+            rest.store(true, Ordering::SeqCst);
+        });
+        door.store(true, Ordering::SeqCst);
+        s.quiet();
+        assert_eq!(s.asked(), "11/0/0.bngp 11/1/0.bngp");
+        let board = s.packs.0.board();
+        assert!(board.waits.is_empty() && !board.flights.contains_key(&want(16)));
+        // The packs of blocks and surveys stay, as they always did.
+        let mut board = Board::default();
+        board.queue.push_back(Want::Pack(Pack::of(WEST)));
+        board.leave(Want::Pack(Pack::of(WEST)));
+        assert_eq!(board.queue.len(), 1);
     }
 }

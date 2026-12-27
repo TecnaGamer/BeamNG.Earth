@@ -1334,3 +1334,178 @@ fn local_pack_does_not_wait_on_the_current_weather_provider() {
     release.send(()).unwrap();
     assert_eq!(read_weather(&mut host, &mut a)["type"], "weather");
 }
+
+/// Ground questions with one place. North of 0.05 degrees a pack is missing, and
+/// the tile host hangs until its door opens.
+struct Stuck {
+    host: Host,
+    door: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    waits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Stuck {
+    fn new(threads: usize) -> Self {
+        use earth_world_host::elevation::{
+            aside::Aside,
+            mirror::{Key, Refused, Supply},
+        };
+        use std::sync::{atomic::*, Arc};
+        struct Hangs(Arc<AtomicBool>, Arc<AtomicUsize>);
+        impl Supply for Hangs {
+            fn unlisted(&self, _: Key) -> bool {
+                false
+            }
+            fn prepare(&self, _: &[Key], _: bool, end: &dyn Fn() -> bool) -> Result<(), Refused> {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                while !self.0.load(Ordering::SeqCst) {
+                    if end() {
+                        self.1.fetch_sub(1, Ordering::SeqCst);
+                        return Err(Refused::Cancelled);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(())
+            }
+            fn blocked(&self, _: Key) {}
+        }
+        let (door, waits) = (Arc::<AtomicBool>::default(), Arc::default());
+        let aside = Aside::new(Arc::new(Hangs(door.clone(), Arc::clone(&waits))), 1);
+        let mut host = server();
+        let anchor = |_: &World<Fixture>, _: &Client, key: u64| {
+            (key < 3).then(|| (earth_world::geodesy::Frame::new(0., 180., 0.), 10))
+        };
+        let sample = move |_, lat: &[f64], _: &[f64], cancel: &dyn Fn() -> bool| {
+            let _place = aside.place();
+            if lat[0] > 0.05 && aside.prepare(&[], false, cancel).is_err() {
+                return Err("DemUnavailable");
+            }
+            Ok(vec![20.; lat.len()])
+        };
+        host.enable_ground(threads, anchor, sample).unwrap();
+        Self { host, door, waits }
+    }
+
+    /// Ask, and wait until these are all that wait for the host.
+    fn far(&mut self, sock: &mut TcpStream, anchor: u32, ids: std::ops::Range<u32>, waits: usize) {
+        for id in ids {
+            ask(sock, anchor, id, 9000);
+        }
+        let start = Instant::now();
+        while self.waits.load(std::sync::atomic::Ordering::SeqCst) != waits {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            self.host.poll(Duration::from_millis(5));
+        }
+    }
+
+    /// The numbers of the next answers, and how many heights they have.
+    fn answers(&mut self, sock: &mut TcpStream, count: usize) -> Vec<(u64, usize)> {
+        let start = Instant::now();
+        let mut out = Vec::new();
+        while out.len() < count {
+            sock.set_nonblocking(true).unwrap();
+            let there = sock.peek(&mut [0; 1]).is_ok();
+            sock.set_nonblocking(false).unwrap();
+            if there {
+                let bytes = frame::read_frame(sock).unwrap().unwrap();
+                let msg: Value = serde_json::from_slice(&bytes).unwrap();
+                let heights = msg["z"].as_array().unwrap();
+                assert!(heights.iter().all(|z| z.as_f64().is_some()));
+                out.push((msg["id"].as_u64().unwrap(), heights.len()));
+            } else {
+                assert!(start.elapsed() < Duration::from_secs(10), "{out:?}");
+                self.host.poll(Duration::from_millis(5));
+            }
+        }
+        out
+    }
+}
+
+fn ask(sock: &mut TcpStream, anchor: u32, id: u32, north: u32) {
+    let msg = json!({"type":"ground","anchorId":anchor,"pts":[0,north],"id":id});
+    send(sock, &msg);
+}
+
+#[test]
+fn far_questions_that_wait_hold_up_nobody_and_all_get_their_answer() {
+    let mut s = Stuck::new(17);
+    let (mut a, mut b) = (connect(&s.host), connect(&s.host));
+    s.far(&mut a, 1, 0..3, 3);
+    s.far(&mut b, 1, 0..4, 7);
+    // Near questions of the same and of another player overtake them.
+    let start = Instant::now();
+    ask(&mut a, 1, 3, 0);
+    send(&mut a, &json!({"type":"test_marker"}));
+    assert_eq!(s.answers(&mut a, 1), [(3, 1)]);
+    until(&mut s.host, |f| f.requests == 1);
+    let mut c = connect(&s.host);
+    ask(&mut c, 1, 9, 0);
+    assert_eq!(s.answers(&mut c, 1), [(9, 1)]);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    // The packs come: one right answer for each of the others.
+    s.door.store(true, std::sync::atomic::Ordering::SeqCst);
+    ask(&mut a, 1, 4, 9000);
+    let mut all = s.answers(&mut a, 4);
+    all.sort();
+    assert_eq!(all, [(0, 1), (1, 1), (2, 1), (4, 1)]);
+    let mut all = s.answers(&mut b, 4);
+    all.sort();
+    assert_eq!(all, [(0, 1), (1, 1), (2, 1), (3, 1)]);
+    ask(&mut a, 1, 5, 0);
+    assert_eq!(s.answers(&mut a, 1), [(5, 1)], "no answer comes twice");
+}
+
+#[test]
+fn a_fifth_question_ends_the_oldest_when_the_mod_has_given_it_up() {
+    let mut s = Stuck::new(17);
+    let mut a = connect(&s.host);
+    let start = Instant::now();
+    s.far(&mut a, 1, 0..4, 4);
+    ask(&mut a, 1, 4, 9000);
+    send(&mut a, &json!({"type":"test_marker"}));
+    assert_eq!(s.answers(&mut a, 1), [(0, 0)]);
+    assert!(start.elapsed() >= Duration::from_secs(5));
+    until(&mut s.host, |f| f.requests == 1);
+    // After a teleport nobody wants the old place's: they end at once.
+    let start = Instant::now();
+    for id in 5..9 {
+        ask(&mut a, 2, id, 9000);
+    }
+    send(&mut a, &json!({"type":"test_marker"}));
+    assert_eq!(s.answers(&mut a, 4), [(1, 0), (2, 0), (3, 0), (4, 0)]);
+    until(&mut s.host, |f| f.requests == 2);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    s.door.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut all = s.answers(&mut a, 4);
+    all.sort();
+    assert_eq!(all, [(5, 1), (6, 1), (7, 1), (8, 1)]);
+}
+
+#[test]
+fn waits_end_with_their_player_and_with_the_server() {
+    let mut s = Stuck::new(17);
+    let (mut a, mut b) = (connect(&s.host), connect(&s.host));
+    s.far(&mut a, 1, 0..4, 4);
+    s.far(&mut b, 1, 0..4, 8);
+    // With a frame that is held back, too.
+    ask(&mut a, 1, 4, 9000);
+    drop(a);
+    s.far(&mut b, 1, 0..0, 4);
+    let start = Instant::now();
+    s.host.shutdown();
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(s.waits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_question_that_finds_no_worker_ends_no_other() {
+    // As in a session without downloads, which has no thread beside its places.
+    let mut s = Stuck::new(1);
+    let mut a = connect(&s.host);
+    s.far(&mut a, 1, 0..1, 1);
+    ask(&mut a, 2, 1, 0);
+    for _ in 0..20 {
+        s.host.poll(Duration::from_millis(5));
+    }
+    s.door.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(s.answers(&mut a, 2), [(0, 1), (1, 1)]);
+}
