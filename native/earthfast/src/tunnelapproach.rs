@@ -451,6 +451,85 @@ pub fn tunnel_approach_lines<'py>(py: Python<'py>, portals: PyReadonlyArray1<'py
     (flat.into_pyarray(py), offs.into_pyarray(py))
 }
 
+/// The other roads that leave a tunnel's portal: where the road forks right at its mouth, approach_lines follows one arm
+/// (the straightest) and the other kept the hill's height at the portal they share, a step of metres across both.
+/// portals: [px, py, ox, oy, _] each; ways: the approach found for each (approach_lines); lines: the ground roads. An
+/// arm: a line with an end within join m of the portal that leads away within acos(cos) of the way out and, `apart` m
+/// along, stands off the approach's line and every arm before it by more than `off`. Returns (portal, its direction
+/// there, a unit vector) in the lines' order. Pure.
+pub fn portal_arms(portals: &[[f64; 5]], ways: &[Vec<[f64; 2]>], lines: &[Vec<[f64; 2]>], join: f64, cos: f64,
+                   apart: f64, off: f64) -> Vec<(usize, [f64; 2])> {
+    let mut out = Vec::new();
+    for (n, (pr, way)) in portals.iter().zip(ways).enumerate() {
+        let (p, ol) = ([pr[0], pr[1]], (pr[2] * pr[2] + pr[3] * pr[3]).sqrt());
+        if !(ol > 0.0) || way.is_empty() { continue; }
+        let mut main = vec![p];
+        main.extend_from_slice(way);
+        let mut taken = vec![main];
+        for l in lines.iter().filter(|l| l.len() >= 2) {
+            for e in 0..2 {
+                let at = |k: usize| if e == 0 { l[k] } else { l[l.len() - 1 - k] };
+                if dist(at(0), p) > join { continue; }
+                // (the point `apart` m along the line; a shorter one is no arm: its own road goes on from it)
+                let (mut left, mut q) = (apart, None);
+                for k in 1..l.len() {
+                    let (a, b) = (at(k - 1), at(k));
+                    let sl = dist(a, b);
+                    if sl >= left && sl > 0.0 {
+                        let t = left / sl;
+                        q = Some([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+                        break;
+                    }
+                    left -= sl;
+                }
+                let Some(q) = q else { continue };
+                let run = dist(q, at(0));
+                if !(run > 0.0) { continue; }
+                let d = [(q[0] - at(0)[0]) / run, (q[1] - at(0)[1]) / run];
+                if d[0] * pr[2] + d[1] * pr[3] < cos * ol
+                    || taken.iter().any(|w| nearest(w, q).is_some_and(|b| b.0 <= off)) { continue; }
+                out.push((n, d));
+                taken.push(vec![p, q]);
+            }
+        }
+    }
+    out
+}
+
+/// portal_arms for Python: portals flat [px, py, ox, oy, step] each, the approaches' and the lines' points flat with
+/// their offsets; flat [portal, dx, dy] each.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_portal_arms<'py>(py: Python<'py>, portals: PyReadonlyArray1<'py, f64>, ways: PyReadonlyArray1<'py, f64>,
+                               wstarts: PyReadonlyArray1<'py, i64>, xy: PyReadonlyArray1<'py, f64>,
+                               starts: PyReadonlyArray1<'py, i64>, join: f64, cos: f64, apart: f64, off: f64)
+                               -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let pr: Vec<[f64; 5]> = portals.as_slice()?.chunks_exact(5).map(|c| [c[0], c[1], c[2], c[3], c[4]]).collect();
+    let (ways, lines) = (lines_of(ways.as_slice()?, wstarts.as_slice()?), lines_of(xy.as_slice()?, starts.as_slice()?));
+    if ways.len() != pr.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_portal_arms: the approaches do not fit the portals"));
+    }
+    let got = portal_arms(&pr, &ways, &lines, join, cos, apart, off);
+    Ok(got.iter().flat_map(|&(n, d)| [n as f64, d[0], d[1]]).collect::<Vec<f64>>().into_pyarray(py))
+}
+
+/// Heights z along an arm of a forked approach (arc d from the portal) from the portal's own height z0 on: no steeper
+/// away from it than `grade`. Both arms start where the tunnel's road ends. Pure.
+pub fn arm_heights(d: &[f64], z: &[f64], z0: f64, grade: f64) -> Vec<f64> {
+    d.iter().zip(z).map(|(&d, &z)| z.clamp(z0 - grade * d, z0 + grade * d)).collect()
+}
+
+/// arm_heights for Python.
+#[pyfunction]
+pub fn tunnel_arm_heights<'py>(py: Python<'py>, d: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray1<'py, f64>, z0: f64,
+                               grade: f64) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let (d, z) = (d.as_slice()?, z.as_slice()?);
+    if d.len() != z.len() || !(grade >= 0.0) || !z0.is_finite() || d.iter().any(|v| !(*v >= 0.0)) {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_arm_heights: arguments do not fit"));
+    }
+    Ok(arm_heights(d, z, z0, grade).into_pyarray(py))
+}
+
 /// The line that goes on from a tunnel's end p along way (its way out, a unit vector): the one with an end within reach m
 /// of p that leads away along it (cos at least; over its first reach m), the nearest: (line, 0 its first point or 1 its
 /// last). None: none does. Pure.
@@ -552,6 +631,30 @@ pub fn tunnel_approach_apply<'py>(py: Python<'py>, pxy: PyReadonlyArray1<'py, f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_other_arm_of_a_fork_at_a_portal() {
+        // (Prague: a slip road and the main road part right at its mouth)
+        let straight = vec![[0.0, 0.0], [60.0, 0.0]];
+        let arm = vec![[40.0, 30.0], [10.0, 7.5], [0.0, 0.0]];         // (mapped towards the portal)
+        let back = vec![[0.0, 0.0], [-30.0, 5.0]];                     // (over the tunnel)
+        let passing = vec![[0.0, -40.0], [0.0, 40.0]];
+        let copy = vec![[0.0, 0.0], [30.0, 0.4]];
+        let lines = vec![straight, arm, back, passing, copy];
+        let pr = [[0.0, 0.0, 2.0, 0.0, 5.0]];
+        let ways = approach_lines(&pr, &lines, 50.0, 2.0, 1.0, 0.866);
+        let got = portal_arms(&pr, &ways, &lines, 2.0, 0.5, 10.0, 1.5);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, 0);
+        assert!((got[0].1[0] - 0.8).abs() < 1e-9 && (got[0].1[1] - 0.6).abs() < 1e-9);
+        assert!(portal_arms(&pr, &[Vec::new()], &lines, 2.0, 0.5, 10.0, 1.5).is_empty());
+    }
+
+    #[test]
+    fn an_arm_starts_at_the_portal() {
+        let z = arm_heights(&[0.0, 5.0, 10.0, 50.0], &[208.0, 201.9, 200.0, 201.0], 201.0, 0.1);
+        for (a, b) in z.iter().zip([201.0, 201.5, 200.0, 201.0]) { assert!((a - b).abs() < 1e-9); }
+    }
 
     #[test]
     fn a_brow_before_a_bridge() {

@@ -66,6 +66,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - A street that crosses a tunnel just behind its entrance should no longer leave a wall across the tunnel's lanes (Tromsø's Hansjordnes entrance). Confirmed in a test drive at Hansjordnes.
 - A small street mapped right over a tunnel's open ramp should no longer leave a ridge across the ramp's lanes before the entrance, such as at the Holland Tunnel. Measured offline; not seen in a game yet.
 - The entrance of a tunnel under shallow ground should no longer stand up to 3 m out of the ground: it should be a lower arch there. Measured offline; not seen in a game yet.
+- A tunnel under city streets whose entrance lay a metre or two too high should no longer be an open pit under the streets over its first metres: the road before it should come in lower instead, so that the tunnel has room for its roof (Prague, 120 m under three streets). Measured offline; not seen in a game yet (GitHub #2202).
+- Where a road forks right at a tunnel entrance, the slip road should now come down to the entrance with the main road, instead of holding one side of it up to 4 m higher (Prague). Measured offline; not seen in a game yet (GitHub #2202).
+- A block of ground up to 6 m high should no longer stand in the last metres of a lane before a tunnel entrance where another tunnel runs close beside it (Prague). Measured offline; not seen in a game yet (GitHub #2202).
 
 ## 1.11.6 beta (2026-12-21)
 
