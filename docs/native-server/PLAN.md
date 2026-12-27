@@ -268,6 +268,8 @@ These 21 and 8 drafts are the 29 of section 1. If the maintainers want no more P
 | D10 | Accepted differences: PNG and npz file bytes with equal content (native height PNG is 24 % larger); no plan sharing between old and new players only if a test shows the need | maintainers | accept; then try dev's PNG settings |
 | D11, D12 | Retire old switches, in-process job copies, the SQLite sign index; scope of tools and hosted builders | maintainers; user | yes, before N8; what ships plus the decision builder, the rest later |
 
+**Decided by the user on 2026-12-27:** D16 yes (the N1 draft may be based on #2120's branch), D4 yes (batches 39, 40 and 47-50 on hold, 41-46 stopped, no new Python-bound batches), D13 whole modules with up to about 1,500 Python lines replaced per PR. The maintainers' decisions are all still open.
+
 N1-N3 need only D16. If D1 is answered no: the pure code moves into `native/earthfast` with bindings, and the user has to be told that the goal is then out of reach in this form.
 
 ## 14. Risks and progress
