@@ -10,6 +10,17 @@ use pyo3::{
 type Obj<'py> = Bound<'py, PyAny>;
 type Module<'py> = Bound<'py, PyModule>;
 
+/// Does the type of v itself define __iter__? getattr would also find the one of its
+/// metaclass, which an enum class has and its members do not.
+fn has_iterator(v: &Obj<'_>) -> PyResult<bool> {
+    for class in v.get_type().getattr("__mro__")?.try_iter()? {
+        if class?.getattr("__dict__")?.contains("__iter__")? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // Boxes and coordinates usually arrive as tuples. A frame or feature provider
 // can also return iterators, for which unpacking consumes at most N+1 values.
 pub(super) fn unpack<'py, const N: usize>(v: &Obj<'py>) -> PyResult<[Obj<'py>; N]> {
@@ -24,15 +35,20 @@ pub(super) fn unpack<'py, const N: usize>(v: &Obj<'py>) -> PyResult<[Obj<'py>; N
     }
     let mut it = match v.try_iter() {
         Ok(it) => it,
-        Err(err)
-            if err.is_instance_of::<PyTypeError>(v.py())
-                && !v.hasattr("__iter__")?
-                && !v.hasattr("__getitem__")? =>
-        {
-            return Err(PyTypeError::new_err(format!(
-                "cannot unpack non-iterable {} object",
-                v.get_type().name()?
-            )))
+        // Python words this error itself when the type has no iterator slot. iter()
+        // quotes the type's C name (numpy.float64), which the message repeats.
+        Err(err) if err.is_instance_of::<PyTypeError>(v.py()) && !has_iterator(v)? => {
+            let text = err.value(v.py()).str()?;
+            let name = text
+                .to_str()?
+                .strip_prefix('\'')
+                .and_then(|t| t.strip_suffix("' object is not iterable"));
+            return Err(match name {
+                Some(name) => {
+                    PyTypeError::new_err(format!("cannot unpack non-iterable {name} object"))
+                }
+                None => err,
+            });
         }
         Err(err) => return Err(err),
     };
