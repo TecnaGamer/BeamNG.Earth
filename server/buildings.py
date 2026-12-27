@@ -1230,7 +1230,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         and cls in NZ_LOW_CLASSES and str(attrs.get("subtype") or "") != "residential" and area >= 40
     # in a dense core small buildings are row houses even where the footprints leave gaps (Fells Point)
     row = cls in ROW_CLASSES or (not west_town and not part and not home and (
-        (narrow and (neighbours >= 1 or dense)) or (dense and area < 260 and cls not in SHOP_CLASSES)))
+        (narrow and (neighbours >= 1 or dense)) or (dense and area < 260 and cls not in SHOP_CLASSES
+                                                 and cls not in INSTITUTION_CLASSES)))
     shed = (cls in SHED_CLASSES and not garage) or (area < 40 and not row and not part)
     inst = cls in INSTITUTION_CLASSES and not shed
     shop = cls in SHOP_CLASSES and not inst
@@ -1362,7 +1363,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         floor_h = 4.5
     if church:
         floor_h = 7.5
-    inst_storeys = inst and cls not in WORSHIP_CLASSES
+    inst_storeys = inst and cls not in WORSHIP_CLASSES and not low      # (low: New Zealand's own storeys)
     if inst_storeys:
         floor_h = HOSPITAL_FLOOR_M if cls == "hospital" else INSTITUTION_FLOOR_M
     # (a big shed is a barn; a row of garages, a carport or a canopy is not)
@@ -4489,15 +4490,16 @@ def _decks_wide(bridges_xy):
     return out
 
 
-def _ml_false(ring, bridges_xy, water_xy, roads_xy=None):
+def _ml_false(ring, bridges_xy, water_xy, roads_xy=None, decks_xy=None):
     """A machine-learned footprint (Microsoft's, Google's) that is a bridge deck, a boat or a vehicle: a road bridge
     runs through it, its centre lies on mapped water (Tower Bridge's river: barges as brick buildings, 2026-10-18), on
     a public road's lanes (_on_lanes: a lorry on a Norwegian trunk road stood as a white building over the lanes,
     GitHub #2; one in I-280's fast lane, ML_ROAD_EDGE_M) or in a dual carriageway's median (_in_median, GitHub #90).
     On a road bridge the lanes count too: a lorry in a 3-lane flyover's outer lane clears its centre line by a metre,
-    and road_lines holds only the roads' ground parts (GitHub #1709, NH34 at Sikandarabad)."""
+    and road_lines holds only the roads' ground parts (GitHub #1709, NH34 at Sikandarabad). decks_xy: _decks_wide of
+    bridges_xy, made once a tile (None: made here)."""
     if bridges_xy and (road_through(ring, bridges_xy) >= ML_BRIDGE_M
-                       or _on_lanes(ring.mean(0), _decks_wide(bridges_xy))):
+                       or _on_lanes(ring.mean(0), _decks_wide(bridges_xy) if decks_xy is None else decks_xy)):
         return True
     if roads_xy and (_on_lanes(ring.mean(0), roads_xy) or _in_median(ring.mean(0), roads_xy)):
         return True
@@ -5564,6 +5566,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     # building id -> [(ring in the anchor frame, (own height, bottom), own attrs)]
     parts_of = _PartsOf(frame, part_layers, col_idx if col_idx is not None and col_idx.c is not None else None)
     nyc_idx = nyc.index() if nyc is not None else None
+    decks_xy = _decks_wide(bridges_xy or ())        # (_ml_false's lanes on a bridge)
     seen = set()
     turbines = None                             # (turbine_points, looked up at the first building)
     # the decks' and the tunnels' floors at their heights (decks): a building such a floor runs through gets its way at
@@ -5819,7 +5822,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if rails_xy and on_rail_bed(ring, rails_xy):        # (a building on a railway's bed: BNE_RAIL_XING)
                 continue
             is_ml = "src_dataset" in a and str(a["src_dataset"][i]) != "OpenStreetMap"
-            if is_ml and _ml_false(ring, bridges_xy, water_xy, ml_roads_xy if ml_roads_xy is not None else roads_xy):
+            if is_ml and _ml_false(ring, bridges_xy, water_xy, ml_roads_xy if ml_roads_xy is not None else roads_xy,
+                                    decks_xy):
                 continue
             if key is not None:
                 seen.add(key)

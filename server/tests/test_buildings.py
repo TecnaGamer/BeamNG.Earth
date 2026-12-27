@@ -936,6 +936,14 @@ class PlanTest(unittest.TestCase):
         self.assertAlmostEqual(h.floor_h * 5, 5 * bld.HOSPITAL_FLOOR_M + 0.6, places=6)
         self.assertEqual(bld.plan(rect(0, 0, 60, 25), {"class": "school", "height": 12.0, "num_floors": 4}, 0, 39.3,
                                   -76.6).floors, 4)
+        # (in a dense core a small one is no row house of up to four storeys; a plain building there is)
+        self.assertTrue(all(1 <= bld.plan(rect(k * 300, 0, 15, 15), {"class": "kindergarten", "seed_id": f"d{k}"}, 0,
+                                          39.3, -76.6, dense=True).floors <= 2 for k in range(40)))
+        self.assertTrue(any(bld.plan(rect(k * 300, 0, 15, 15), {"class": "", "seed_id": f"d{k}"}, 0, 39.3, -76.6,
+                                     dense=True).floors > 2 for k in range(40)))
+        # (New Zealand's low schools keep their own storeys, a mapped height's too)
+        nz = bld.plan(rect(0, 0, 40, 20), {"class": "school", "height": 9.0}, 0, -36.85, 174.76)
+        self.assertEqual(nz.floors, 3)
         # (homes, offices and places of worship keep theirs)
         self.assertEqual(bld.plan(rect(0, 0, 60, 25), {"class": "office", "height": 12.0}, 0, 39.3, -76.6).floors, 4)
         self.assertEqual(bld.plan(rect(0, 0, 20, 20), {"class": "mosque", "height": 12.0}, 0, 39.3, -76.6).floors, 4)
