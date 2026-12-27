@@ -11286,7 +11286,8 @@ class TunnelProfiles(BridgeProfiles):
                                     # _one_profile) with a point off a pinned portal's side: the box's parts (subsea)
         self.approaches = {}        # (t1j, subsea.ONE_PROFILE) part id -> [(at the part's last point, lat, lon,
                                     # geodetic height, the road's own surface's: (n,) each, from the portal outward
-                                    # along its approach road)]: the approach profiles solved with the floor
+                                    # along its approach road; the metres before its outer end over which the road
+                                    # goes back to its own height)]: the approach profiles solved with the floor
                                     # (grading._approach_profiles)
 
     @property
@@ -12011,9 +12012,9 @@ class TunnelProfiles(BridgeProfiles):
             answer = subsea.profiles(self, comp, pool, ground)
             if answer is not None:
                 underwater_floors, membership = answer[:2]
-                appr_rows = [(np.asarray(xy_, np.float64)[:, :2], np.asarray(z_, np.float64), np.asarray(g_, np.float64))
+                appr_rows = [(np.asarray(xy_, np.float64)[:, :2], np.asarray(z_, np.float64), np.asarray(g_, np.float64), b_)
                              for k_ in sorted((answer[2] if len(answer) > 2 else {}), key=str)
-                             for _last, xy_, z_, g_ in answer[2][k_]]
+                             for _last, xy_, z_, g_, b_ in answer[2][k_]]
                 mid_joins = answer[3] if len(answer) > 3 else set()
                 # (t1j: per part its points on a pinned portal's side; a network not solved as one profile: all of it)
                 olds = answer[4] if len(answer) > 4 else None
@@ -12026,8 +12027,8 @@ class TunnelProfiles(BridgeProfiles):
                             self.frame, np.c_[np.asarray(xy_, np.float64)[:, :2], np.asarray(z_, np.float64)]))
                         + (np.asarray(geotiles.world_to_geodetic(
                             self.frame, np.c_[np.asarray(xy_, np.float64)[:, :2], np.asarray(g_, np.float64)])[2],
-                            np.float64),)
-                        for last, xy_, z_, g_ in rows]
+                            np.float64), b_)
+                        for last, xy_, z_, g_, b_ in rows]
                 with self.lock:
                     for k, wet in membership.items():
                         self._drowned[self._part_id(k)] = wet
@@ -12554,17 +12555,17 @@ class TunnelProfiles(BridgeProfiles):
                 # (the approaches as the grading lays them on the road plans (_Planner._approach_plans), in the plans'
                 # datum: the road's surface less ROAD_LIFT)
                 fast.require(667, "tunnel_approach_apply")
-                ax = [a for a, _h, _g in appr_rows]
+                ax = [a for a, _h, _g, _b in appr_rows]
                 gz = np.asarray(fast._ef.tunnel_approach_apply(
                     np.ascontiguousarray(pts.reshape(-1), np.float64),
                     np.ascontiguousarray(gz - grading.ROAD_LIFT, np.float64), starts,
                     np.ascontiguousarray(np.concatenate(ax).reshape(-1), np.float64),
-                    np.ascontiguousarray(np.concatenate([h - grading.ROAD_LIFT for _a, h, _g in appr_rows]), np.float64),
-                    np.ascontiguousarray(np.concatenate([np.minimum(h - g_, 0.0) for _a, h, g_ in appr_rows]),
+                    np.ascontiguousarray(np.concatenate([h - grading.ROAD_LIFT for _a, h, _g, _b in appr_rows]), np.float64),
+                    np.ascontiguousarray(np.concatenate([np.minimum(h - g_, 0.0) for _a, h, g_, _b in appr_rows]),
                                          np.float64),
                     np.r_[0, np.cumsum([len(a) for a in ax])].astype(np.int64), float(grading.APPROACH_JOIN_M),
-                    float(grading.APPROACH_COS), float(grading.APPROACH_BLEND_M), float(grading.APPROACH_WIDE_M))[0],
-                    np.float64) + grading.ROAD_LIFT
+                    float(grading.APPROACH_COS), float(grading.APPROACH_BLEND_M), float(grading.APPROACH_WIDE_M),
+                    blends=np.asarray([b for *_v, b in appr_rows], np.float64))[0], np.float64) + grading.ROAD_LIFT
             return [(nm, xy, gz[starts[q]:starts[q + 1]], hw, need) for q, (nm, xy, hw, need) in enumerate(gl)]
 
         def margin(xy, z):
@@ -15041,9 +15042,11 @@ def retaining_walls(frame, roads, elev, exact, decks=(), bores=None):
         full = _wall_runs(gg - z) & deck_ok & ~bends
         # (no face standing on a carriageway: a hairpin's other leg, the same road, the Stelvio Pass 2026-10-21)
         full &= ~_on_carriageways(xy + out_n * face[:, None], others, 0.0)
-        # (nor in a tunnel under it: _bores_near)
+        # (nor in a tunnel under it or beside it, up to the wall's top: _bores_near. By its foot alone the wall of a
+        # road 0.7 m under its neighbour's tunnel floor stood in that tunnel's lane, the Harbor Tunnel's north lid)
         if bores is not None and full.any():
-            full &= _foot_over_bores(xy + out_n * face[:, None], z - WALL_FOOT_M, z + WALL_TAPER_LOW_M, bores) <= z
+            full &= _foot_over_bores(xy + out_n * face[:, None], z - WALL_FOOT_M, np.maximum(
+                np.minimum(top_g, z + max_h), z + WALL_TAPER_LOW_M), bores) <= z
         # (its ends lowered over WALL_TAPER_M toward the road, the whole wall's ends, not a tile edge's)
         taper = _taper(xy, full)
         cut = full & inside
