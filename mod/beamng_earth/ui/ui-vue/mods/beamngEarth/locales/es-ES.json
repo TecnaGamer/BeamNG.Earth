@@ -839,6 +839,8 @@
   "settings.item.links.name": "BeamNG.Earth",
   "settings.item.loading.desc": "Las teselas en cola parpadean. Las próximas 10 importaciones se numeran por orden de carga. Solo para esta sesión.",
   "settings.item.loading.name": "Mapa de calor de carga",
+  "settings.item.localPois.desc": "Dibuja las mesas de pícnic, los refugios y las hogueras fuera de los parques, las cruces y capillas al borde del camino, los monumentos conmemorativos, los postes de senderismo y los paneles informativos que figuran en el mapa. La primera visita a un lugar descarga más datos del mapa.",
+  "settings.item.localPois.name": "Puntos de interés en senderos y carreteras",
   "settings.item.lodPx.desc": "Avanzado. Elige el detalle lejano por el salto máximo en píxeles al cambiar de nivel, teniendo en cuenta resolución y campo de visión. 0: desactivado, solo rige Detalle del terreno (por defecto). 1–2: cambios casi invisibles, más detalle en montañas y acantilados y menos en llanuras. Valores altos usan menos piezas con cambios más visibles. Se aplica al instante.",
   "settings.item.lodPx.name": "Error del terreno en píxeles",
   "settings.item.log.desc": "Últimos 50 eventos del mod: aplicación de terreno, cambios de origen, saltos visuales, errores y estado. Solo para esta sesión.",

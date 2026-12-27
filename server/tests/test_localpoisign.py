@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -59,7 +60,12 @@ class TargetsTest(unittest.TestCase):
         g = _post("b", "Skalni mesto", kind="board", board_type="nature", description="Naucna stezka")
         self.assertEqual(localpoisign.board_title(g, "CZ"), ("Skalni mesto", "Naucna stezka"))
         self.assertEqual(localpoisign.board_title(_post("m", "", kind="map"), "CZ")[0], "Mapa")
-        self.assertEqual(localpoisign.board_title(_post("m", "", kind="map"), "XX")[0], "Map")
+        self.assertEqual(localpoisign.board_title(_post("m", "", kind="map"), "GB")[0], "Map")
+        # (no English on a board abroad: the sign for information)
+        self.assertEqual(localpoisign.board_title(_post("m", "", kind="map"), "ES")[0], "i")
+        nature = _post("m", "", kind="board", board_type="nature")
+        self.assertEqual([localpoisign.board_title(nature, c)[0] for c in ("US", "ES", None)], ["Nature", "i", "i"])
+        self.assertEqual(localpoisign.board_title(_post("m", "", kind="board"), "ES")[0], "")
         long = _post("b", "T", kind="board", description="x" * 80)
         self.assertEqual(localpoisign.board_title(long, "CZ")[1], "")
 
@@ -68,6 +74,8 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(localpoisign._ele_text("524.7"), "525 m")
         self.assertEqual(localpoisign._ele_text(""), "")
         self.assertEqual(localpoisign._ele_text("high"), "")
+        for text in ("inf", "-inf", "nan", "1e300", "99999"):
+            self.assertEqual(localpoisign._ele_text(text), "")
 
 
 class HangTest(unittest.TestCase):
@@ -139,6 +147,22 @@ class MemorialTest(unittest.TestCase):
         self.assertEqual(mg("w1", "stone", "Smírčí kříž v Bezděkově"), localpoi.G_STONE_CROSS)
         self.assertEqual(mg("w1", "stone", ""), localpoi.G_BOULDER)
         self.assertEqual(mg("w1", "memorial", "Pomnik ofiar wojny"), localpoi.G_STELE)
+        self.assertEqual(mg("w1", "memorial", "Пам'ятник загиблим воїнам"), localpoi.G_STELE)
+        self.assertEqual(mg("w1", "stone", "S\u00fchnekreuz"), localpoi.G_STONE_CROSS)
+
+    def test_every_word_of_the_lists_is_found(self):
+        """Folded as the text is: the Cyrillic words with \u0439 and \u0457 never matched one."""
+        for group, words in localpoi.MEMORIAL_WORDS:
+            for word in words:
+                self.assertTrue(localpoi._says(localpoi._fold("a " + word.strip("*")), (word,)), word)
+        for word in ("война", "воїнам", "війни"):
+            self.assertEqual(localpoi.memorial_group("w1", "memorial", word), localpoi.G_STELE)
+
+    def test_a_word_inside_another_is_not_that_word(self):
+        """"Stewart" has war in it, "Livingstone" stone: the id's own choice, as with no description."""
+        fid = next(f"id{i}" for i in range(60) if localpoi.memorial_group(f"id{i}", "memorial") == localpoi.G_OBELISK)
+        for text in ("Stewart Edwards, warden", "David Livingstone"):
+            self.assertEqual(localpoi.memorial_group(fid, "memorial", text), localpoi.G_OBELISK)
 
     def test_no_description_is_stable_and_both_models_occur(self):
         got = {localpoi.memorial_group(f"id{i}", "memorial", "") for i in range(60)}
@@ -190,6 +214,7 @@ class StubMd:
         return StubCell({name: self.layers.get(name) for name in layers})
 
 
+@mock.patch.dict(os.environ, {"BNE_LOCALPOI": "on"})
 class PlaceTest(unittest.TestCase):
     def setUp(self):
         self.frame = geodesy.EnuFrame(50.5267522, 16.2718353, 0.0)
@@ -215,14 +240,44 @@ class PlaceTest(unittest.TestCase):
 
     def test_the_post_is_a_prop_and_not_inside_a_building(self):
         posts = localpoi.guideposts(self.frame, self.infra(), (0.0, 0.0, 256.0, 256.0))
-        rows = localpoi.guidepost_rows(posts, (0.0, 0.0, 256.0, 256.0), lambda la, lo: np.full(np.shape(la), 300.0),
-                                       self.frame)
+        box = (0.0, 0.0, 256.0, 256.0)
+        rows = localpoi.guidepost_rows(posts, localpoi.post_spots(posts, self.frame, box),
+                                       lambda la, lo: np.full(np.shape(la), 300.0), self.frame)
         self.assertEqual([r[0] for r in rows], [localpoi.G_GP])
         self.assertEqual(rows[0][6], localpoi.HEIGHT[localpoi.G_GP])
         self.assertAlmostEqual(rows[0][1], 100.0, delta=0.05)
-        inside = [(30.0, 30.0, 40.0, 40.0, np.array([[0, 0], [250, 0], [250, 250], [0, 250], [0, 0.0]]), [])]
-        self.assertEqual(localpoi.guidepost_rows(posts, (0.0, 0.0, 256.0, 256.0), lambda la, lo: np.zeros(np.shape(la)),
-                                                 self.frame, covers=[(0.0, 250.0, 0.0, 250.0, inside[0][4], [])]), [])
+        ring = np.array([[0, 0], [250, 0], [250, 250], [0, 250], [0, 0.0]])
+        with mock.patch.object(picnic, "_covers", return_value=[(0.0, 250.0, 0.0, 250.0, ring, [])]):
+            self.assertEqual(localpoi.post_spots(posts, self.frame, box, bld_fn=lambda key: None), {})
+
+    def tile(self, items, lines, cls="residential"):
+        """(the tubes' (x, y) of road tile 0, 0, the sign tile's mesh) of these information points and roads."""
+        ways = _ways(self.frame, lines)
+        ways.attrs["class"] = np.array([cls] * len(lines))
+        infra = _infra(self.frame, items)
+        elev = lambda la, lo: np.full(np.shape(la), 300.0)
+        rows = localpoi.rows(self.frame, lambda key: infra, None, roads.tile_bbox(0, 0), elev, roads_fn=lambda key: ways)
+        with tempfile.TemporaryDirectory() as d:
+            mesh, _ = localpoisign.sign_tile(StubMd(infrastructure=infra, roads=ways), self.frame, 0, 0, elev, d, "/v")
+        return [(r[1], r[2]) for r in rows if r[0] == localpoi.G_GP], mesh
+
+    def test_a_post_on_the_carriageway_moves_with_its_plate_or_goes_with_it(self):
+        post = [("n1", "Hill", {"information": "guidepost", "ele": "550"}, 100.0, 100.0)]
+        (free,), mesh = self.tile(post, [[(0.0, 40.0), (250.0, 40.0)]])
+        self.assertAlmostEqual(free[1], 100.0, delta=0.05)
+        # (2 m from the middle of a street: beside it)
+        (moved,), mesh = self.tile(post, [[(0.0, 98.0), (250.0, 98.0)]])
+        self.assertGreater(moved[1], 100.5)
+        middle = np.asarray(mesh[0])[:, :2].min(0) / 2 + np.asarray(mesh[0])[:, :2].max(0) / 2
+        self.assertLess(np.abs(middle - moved).max(), 0.3)          # the plate hangs on the moved tube
+        # (streets on every side: neither the tube nor its plate)
+        gone, mesh = self.tile(post, [[(0.0, y), (250.0, y)] for y in range(88, 113, 3)])
+        self.assertEqual((gone, mesh), ([], None))
+
+    def test_a_board_keeps_off_the_carriageway(self):
+        board = [("b1", "Hill", {"information": "board", "direction": "180"}, 100.0, 100.0)]
+        _, mesh = self.tile(board, [[(0.0, 98.0), (250.0, 98.0)]])
+        self.assertGreater(float(np.asarray(mesh[0])[:, 1].min()), 100.5)
 
     def test_toward_way(self):
         road = localpoi.Ways(np.array([[0.0, 0.0, 0.0]]), np.array([[100.0, 0.0, 0.0]]))
@@ -266,15 +321,12 @@ class PlaceTest(unittest.TestCase):
 
     def test_off_switch(self):
         md = StubMd(infrastructure=_infra(self.frame, self.items))
-        localpoi.ON = False
-        try:
+        with mock.patch.dict(os.environ, {"BNE_LOCALPOI": "off"}):
             with tempfile.TemporaryDirectory() as d:
                 self.assertEqual(localpoisign.sign_tile(md, self.frame, 0, 0, lambda la, lo: np.zeros(np.shape(la)), d,
                                                         "/v"), (None, {}))
             self.assertEqual(localpoi.rows(self.frame, lambda key: _infra(self.frame, self.items), None,
                                            (0.0, 0.0, 256.0, 256.0), lambda la, lo: np.zeros(np.shape(la))), [])
-        finally:
-            localpoi.ON = True
 
     def test_signstream_and_catalog_know_them(self):
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

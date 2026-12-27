@@ -15,6 +15,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "server"))
+os.environ["BNE_LOCALPOI"] = "on"         # (before mapdata: the POI source reads the wide rows only with it on)
 import geodesy  # noqa: E402
 import localpoi  # noqa: E402
 import mapdata  # noqa: E402

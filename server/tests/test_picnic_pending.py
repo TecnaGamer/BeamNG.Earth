@@ -707,8 +707,11 @@ class CallSitesTest(unittest.TestCase):
 
     def check(self, fn):
         rows, fns, faults = _calls(fn, "rows"), _calls(fn, "osm_fn"), _calls(fn, "pending_fault")
-        self.assertEqual((len(rows), len(fns), len(faults)), (1, 1, 1))
-        self.assertGreater(faults[0].lineno, rows[0].lineno)
+        # (localpoi.rows reads the same source after picnic.rows, its cells on the same list)
+        self.assertEqual((len(rows), len(fns), len(faults)), (1, 2, 1))
+        self.assertEqual([ast.unparse(f) for f in fns], ["picnic.osm_fn(osm, pend)"] * 2)
+        self.assertEqual(ast.unparse(faults[0]), "picnic.pending_fault(pend)")
+        self.assertGreater(faults[0].lineno, max(f.lineno for f in [*rows, *fns]))
         tries = [t for t in ast.walk(fn) if isinstance(t, ast.Try)
                  and any(n is rows[0] for s in t.body for n in ast.walk(s))]
         self.assertTrue(tries)

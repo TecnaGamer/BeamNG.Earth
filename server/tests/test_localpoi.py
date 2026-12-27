@@ -1,7 +1,10 @@
 """Local points of interest outside the parks (localpoi.py)."""
+import json
 import os
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -37,6 +40,7 @@ class FakeRoad:
         return True
 
 
+@mock.patch.dict(os.environ, {"BNE_LOCALPOI": "on"})
 class LocalPoiTest(_PicnicBase):
     def lp(self, land=None, infra=None, osm=None, bld=None, box=(0.0, 0.0, 100.0, 100.0), clearance=None, country=None):
         return localpoi.rows(self.frame, (lambda key: infra) if infra is not None else None,
@@ -47,7 +51,7 @@ class LocalPoiTest(_PicnicBase):
 
     def osm_rows(self, *spots):
         """spots: (osm id, leisure, amenity, tourism, x, y[, historic])."""
-        return picnicsource.features_of([(sp[0], sp[1], sp[2], sp[3], self._wkb(sp[4], sp[5])) + tuple(sp[6:])
+        return picnicsource.features_of([(sp[0], sp[1], sp[2], sp[3], self._wkb(sp[4], sp[5]), *(tuple(sp[6:]) + (None, None))[:2])
                                          for sp in spots])
 
     def groups(self, rows):
@@ -161,18 +165,48 @@ class LocalPoiTest(_PicnicBase):
 
     def test_off_switch(self):
         osm = self.osm_rows((1, "picnic_table", None, None, 40.0, 40.0))
-        localpoi.ON = False
-        try:
+        for value in ("off", "", "0"):
+            with mock.patch.dict(os.environ, {"BNE_LOCALPOI": value}):
+                self.assertEqual(self.lp(osm=osm), [])
+        with mock.patch.dict(os.environ):
+            del os.environ["BNE_LOCALPOI"]
+            self.assertFalse(localpoi.enabled())            # (experimental: off unless asked for)
             self.assertEqual(self.lp(osm=osm), [])
-        finally:
-            localpoi.ON = True
+
+    def test_a_neighbour_past_the_tiles_edge_counts(self):
+        """A picnic site beside the edge with its mapped table in the next tile gets none of its own."""
+        osm = self.osm_rows((1, None, None, "picnic_site", 95.0, 50.0), (2, "picnic_table", None, None, 105.0, 50.0))
+        self.assertEqual(self.lp(osm=osm), [])
+        self.assertEqual(len(self.lp(osm=osm, box=(100.0, 0.0, 200.0, 100.0))), 1)
+
+    def test_the_order_of_the_rows_does_not_choose(self):
+        spots = [(k, "picnic_table", None, None, 40.0 + k, 40.0) for k in (1, 2, 3)]
+        self.assertEqual(self.lp(osm=self.osm_rows(*spots)), self.lp(osm=self.osm_rows(*spots[::-1])))
+
+    def test_an_outside_grill_keeps_off_the_road(self):
+        osm = self.osm_rows((5, None, "bbq", None, 40.0, 40.0))
+        self.assertEqual(len(self.lp(osm=osm, clearance=FakeClearance(30.0))), 1)
+        self.assertEqual(self.lp(osm=osm, clearance=FakeClearance(60.0)), [])
+
+    def test_a_moved_spot_stands_on_the_ground_where_it_went(self):
+        osm = self.osm_rows((1, "picnic_table", None, None, 40.0, 40.0))
+        found = localpoi.candidates(self.frame, None, None, (0.0, 0.0, 100.0, 100.0), lambda keys: [osm])
+        spots = localpoi.plan(*found[:3], (0.0, 0.0, 100.0, 100.0))
+
+        def slope(la, lo):          # the ground rises 1 m a metre eastwards
+            return np.asarray(self.frame.geodetic_to_enu(la, lo, np.zeros(np.shape(la)))[0], np.float64)
+        (_, x, _, z, *_), = localpoi.settle(spots, slope, self.frame, FakeClearance(41.5))
+        self.assertGreater(x, 41.5)
+        self.assertAlmostEqual(z, x, delta=0.05)
 
 
 class SourceAndCatalogTest(unittest.TestCase):
     def test_osm_marks_of_the_new_classes(self):
-        self.assertEqual(picnicsource._mark(None, "shelter", None)[0], "shelter")
-        self.assertEqual(picnicsource._mark("firepit", None, None)[0], "firepit")
-        self.assertIsNone(picnicsource._mark("bench", "bench", None))
+        self.assertEqual(picnicsource._mark(None, "shelter", None, wide=True)[0], "shelter")
+        self.assertEqual(picnicsource._mark("firepit", None, None, wide=True)[0], "firepit")
+        self.assertIsNone(picnicsource._mark("bench", "bench", None, wide=True))
+        for row in (("firepit", None, None), (None, "shelter", None)):      # (picnic.py's own rows: as ever)
+            self.assertIsNone(picnicsource._mark(*row))
         # picnic.py must not take them: it only draws tables, sites and grills
         import picnic
 
@@ -181,12 +215,12 @@ class SourceAndCatalogTest(unittest.TestCase):
         self.assertIsNone(picnic.marked(F(), 0))
 
     def test_wayside_marks_of_the_osm_rows(self):
-        self.assertEqual(picnicsource._mark(None, None, None, "wayside_cross")[0], "wayside_cross")
-        self.assertEqual(picnicsource._mark(None, None, None, "Wayside_Shrine")[0], "wayside_shrine")
-        self.assertEqual(picnicsource._mark(None, None, None, "memorial", "Pomník padlým")[1],
+        self.assertEqual(picnicsource._mark(None, None, None, "wayside_cross", wide=True)[0], "wayside_cross")
+        self.assertEqual(picnicsource._mark(None, None, None, "Wayside_Shrine", wide=True)[0], "wayside_shrine")
+        self.assertEqual(picnicsource._mark(None, None, None, "memorial", "Pomník padlým", wide=True)[1],
                          {"historic": "memorial", "description": "Pomník padlým"})
-        self.assertEqual(picnicsource._mark(None, None, None, "monument")[0], "monument")
-        self.assertIsNone(picnicsource._mark(None, None, None, "ruins"))
+        self.assertEqual(picnicsource._mark(None, None, None, "monument", wide=True)[0], "monument")
+        self.assertIsNone(picnicsource._mark(None, None, None, "ruins", wide=True))
         import picnic
 
         class F:
@@ -224,7 +258,82 @@ class SourceAndCatalogTest(unittest.TestCase):
                              ("lp_shrine", "bne_lp_shrine_column")):
             self.assertIn(f"M.CATALOG.{group} = {{ {{ LP .. '{model}', {localpoi.HEIGHT[group]} }} }}", source)
             self.assertTrue(os.path.exists(os.path.join(shapes, model + ".dae")), model)
-        self.assertTrue(os.path.exists(os.path.join(shapes, "main.materials.json")))
+        with open(os.path.join(shapes, "main.materials.json"), encoding="utf-8") as f:
+            materials = json.load(f)
+        # no picture of our own: the game's textures by their path (DDS: a PNG would go through the engine's cooker)
+        maps = [v for m in materials.values() for v in m["Stages"][0].values() if isinstance(v, str)]
+        self.assertEqual(len([m for m in materials.values() if "baseColorMap" in m["Stages"][0]]), 7)
+        for path in maps:
+            self.assertTrue(path.startswith("/assets/materials/tileable/") and path.endswith(".dds"), path)
+        self.assertEqual([f for f in os.listdir(shapes) if not f.endswith((".dae", ".materials.json"))], [])
+        sys.path.insert(0, os.path.join(root, "tools"))
+        import make_localpoi_models
+        self.assertEqual(materials, make_localpoi_models.materials_json())
+
+
+class WideRowsTest(unittest.TestCase):
+    """The source's wide rows (Source(wide=True)) and the narrow ones beside them."""
+    ROW = (7, None, None, None, b"\x01", "memorial", "Pomn\u00edk padl\u00fdm")
+
+    class Remote:
+        def __init__(self, d):
+            self.cache_dir = d
+
+    class Key:
+        z, x, y = 14, 1, 2
+
+    def test_the_kept_rows_hold_history_and_description(self):
+        with tempfile.TemporaryDirectory() as d:
+            remote, key = self.Remote(d), self.Key()
+            picnicsource._rows_save(remote, key, [self.ROW], True)
+            self.assertEqual(picnicsource._rows_load(remote, key, True), [self.ROW])
+            self.assertIsNone(picnicsource._rows_load(remote, key))         # (picnic.py's rows are another file)
+            picnicsource._rows_save(remote, key, [self.ROW[:5]])
+            self.assertEqual(picnicsource._rows_load(remote, key), [self.ROW[:5]])
+            self.assertEqual(picnicsource._rows_load(remote, key, True), [self.ROW])
+
+    def source(self, wide):
+        reader = mock.Mock(raw_dir="/nowhere")
+        return picnicsource.Source(reader, None, wide=wide)
+
+    def test_a_published_cell_never_answers_for_the_wide_rows(self):
+        """The published f:picnic rows have no historic column: taken, every cross and memorial there was missing."""
+        import cip
+        with mock.patch.object(cip, "any_reader", return_value=object()), \
+                mock.patch.object(cip, "side_json", return_value=[]) as side:
+            self.assertEqual(len(self.source(False)._cell(self.Key(), "demand")), 0)
+            self.assertEqual(side.call_count, 1)
+            wide = self.source(True)
+            wide._down = True
+            self.assertIsNone(wide._cell(self.Key(), "demand"))
+            self.assertEqual(side.call_count, 1)
+
+    def test_a_file_without_the_columns_reads_as_empty_ones(self):
+        import duckdb
+        groups = {0: {"cols": {c: [] for c in ("id", "leisure", "amenity", "tourism", "bbox", "geometry")}}}
+        for have, crosses in ((False, 0), (True, 1)):
+            if have:
+                groups[0]["cols"].update(historic=[], description=[], building=[])
+            _want, extra, mark = self.source(True)._select(groups)
+            con = duckdb.connect()
+            con.execute("CREATE TABLE t (id BIGINT, leisure VARCHAR, amenity VARCHAR, tourism VARCHAR"
+                        + (", historic VARCHAR, description VARCHAR, building VARCHAR" if have else "") + ")")
+            pad = ", NULL, NULL, NULL" if have else ""
+            con.execute(f"INSERT INTO t VALUES (1, 'picnic_table', NULL, NULL{pad}), (2, NULL, 'shelter', NULL{pad})")
+            if have:
+                con.execute("INSERT INTO t VALUES (3, NULL, NULL, NULL, 'wayside_cross', 'x', NULL), "
+                            "(4, NULL, 'shelter', NULL, NULL, NULL, 'yes')")
+            rows = con.execute(f"SELECT id, leisure, amenity, tourism{extra} FROM t WHERE {mark} ORDER BY id").fetchall()
+            self.assertEqual([r[0] for r in rows], [1, 2] + [3] * crosses)
+            self.assertTrue(all(len(r) == 6 for r in rows))
+        want, extra, mark = self.source(False)._select(groups)
+        self.assertEqual((want, extra), ({"id", "leisure", "amenity", "tourism", "bbox"}, ""))
+        self.assertNotIn("historic", mark)
+
+    def test_the_switch_decides_the_width(self):
+        for value, wide in (("on", True), ("off", False)):
+            with mock.patch.dict(os.environ, {"BNE_LOCALPOI": value}):
+                self.assertIs(self.source(None).wide, wide)
 
 
 if __name__ == "__main__":

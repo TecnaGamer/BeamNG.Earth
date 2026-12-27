@@ -4138,13 +4138,15 @@ class Server:
             except Exception as ex:
                 log.warning("picnic: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
             import localpoi
-            try:
-                props.extend(localpoi.rows(anchor.frame, infra_fn, land_fn, box, elev,
-                                           picnic.osm_fn(osm, pend),
-                                           bld_fn, clearance=clearance[0] if clearance else None,
-                                           country=self.country(anchor)))
-            except Exception as ex:
-                log.warning("local pois: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
+            if localpoi.enabled():
+                try:
+                    props.extend(localpoi.rows(
+                        anchor.frame, infra_fn, land_fn, box, elev, picnic.osm_fn(osm, pend), bld_fn,
+                        clearance=clearance[0] if clearance else None, country=self.country(anchor),
+                        roads_fn=lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads"),
+                        urban=urban, widths=self.road_widths, left_hand=self.left_hand(anchor)))
+                except Exception as ex:
+                    log.warning("local pois: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
             picnic.pending_fault(pend)      # (cells still being read: the tile's scope short, tq532)
             import busfurniture
             import shelters

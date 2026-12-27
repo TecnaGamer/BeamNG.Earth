@@ -19,12 +19,13 @@ board_type), turned to the nearest path or road, or by its `direction` tag.
 import hashlib
 import json
 import logging
-import math
 import os
 
 import numpy as np
 
 import dirsigns
+import dmath
+import dnp
 import fast
 import imagery
 import localpoi
@@ -64,6 +65,8 @@ BOARD_BG_DEFAULT = (60, 64, 70)
 BOARD_INK = (255, 255, 255)
 MAP_TITLE = {"CZ": "Mapa", "SK": "Mapa", "PL": "Mapa", "DE": "Karte", "AT": "Karte", "CH": "Karte", "UA": "Мапа",
              "HU": "Térkép", "SI": "Zemljevid", "FR": "Carte"}
+BOARD_TITLE = {"history": "History", "nature": "Nature", "geology": "Geology", "notice": "Notice"}
+ENGLISH = {"US", "GB", "IE", "CA", "AU", "NZ"}      # (elsewhere a board with no mapped name shows the sign "i" alone)
 DOT_DECIMAL = {"US", "GB", "IE", "CA", "AU", "NZ", "JP", "CN", "KR"}
 SUB_MAX_CHARS = 38              # a board's description longer than this is not its subtitle
 
@@ -92,7 +95,7 @@ def pick_targets(g, others, radius=TARGET_R_M):
         if family(o) != family(g):
             continue
         dx, dy = o["x"] - g["x"], o["y"] - g["y"]
-        d = math.hypot(dx, dy)
+        d = dmath.hypot(dx, dy)
         if MIN_TARGET_M <= d <= radius:
             cand.append((d, o["name"], (dx / d, dy / d)))
     cand.sort(key=lambda c: (c[0], c[1]))
@@ -100,7 +103,7 @@ def pick_targets(g, others, radius=TARGET_R_M):
     for d, name, b in cand:
         if name.casefold() in names:
             continue
-        if any(math.degrees(math.acos(max(-1.0, min(1.0, b[0] * p[2][0] + b[1] * p[2][1])))) < SECTOR_DEG for p in picked):
+        if any(dmath.degrees(dmath.acos(max(-1.0, min(1.0, b[0] * p[2][0] + b[1] * p[2][1])))) < SECTOR_DEG for p in picked):
             continue
         picked.append((name, d * WIND, b))
         names.add(name.casefold())
@@ -123,10 +126,12 @@ def _face(out_dir, vfs_dir, text, sub, bg, ink, cap, share, wmin, wmax, prefix, 
 
 
 def _ele_text(ele):
+    """'550 m' of an `ele` tag, or nothing where it is no height on Earth (a mapper's text, "inf", 1e300)."""
     try:
-        return f"{int(round(float(str(ele).replace(',', '.').split()[0])))} m"
+        metres = float(str(ele).replace(",", ".").split()[0])
     except (ValueError, IndexError):
         return ""
+    return f"{int(round(metres))} m" if -500.0 < metres < 9000.0 else ""        # (nan fails both)
 
 
 class Boards:
@@ -141,7 +146,7 @@ class Boards:
     def face(self, mat, pts, uvs, outward):
         pts = [np.asarray(q, np.float64) - self.origin for q in pts]
         n = np.cross(pts[1] - pts[0], pts[2] - pts[0])
-        if float(np.dot(n, outward)) < 0.0:
+        if float(dnp.vecdot(n, np.asarray(outward, np.float64))) < 0.0:
             pts, uvs = pts[::-1], list(uvs)[::-1]
         k = len(self.p)
         self.p.extend(pts)
@@ -207,38 +212,26 @@ class Boards:
 
 
 def _unit(v):
-    n = math.hypot(v[0], v[1])
+    n = dmath.hypot(v[0], v[1])
     return (v[0] / n, v[1] / n) if n > 1e-9 else (0.0, -1.0)
 
 
 def board_title(g, country):
     """(text, sub) of an information board's picture."""
-    name = g["name"]
+    name, where = g["name"], str(country or "").upper()
     if not name:
-        name = MAP_TITLE.get(str(country or "").upper(), "Map") if g["kind"] == "map" else ""
-    if not name:
-        name = {"history": "History", "nature": "Nature", "geology": "Geology", "notice": "Notice"}.get(g["board_type"], "")
+        name = MAP_TITLE.get(where, "Map" if where in ENGLISH else "i") if g["kind"] == "map" else ""
+    if not name and g["board_type"] in BOARD_TITLE:
+        name = BOARD_TITLE[g["board_type"]] if where in ENGLISH else "i"
     desc = g["description"]
     sub = desc if desc and len(desc) <= SUB_MAX_CHARS and desc.casefold() != name.casefold() else ""
     return name, sub
 
 
-def facing_of(g, ways):
-    """The unit vector an information board's picture faces: its `direction` tag (a compass bearing), else towards the nearest
-    path or road, else south."""
-    try:
-        bearing = math.radians(float(str(g["direction"]).replace(",", ".").split(";")[0]))
-        return math.sin(bearing), math.cos(bearing)
-    except (ValueError, TypeError):
-        pass
-    toward = localpoi.toward_way(ways, g["x"], g["y"], 40.0)
-    return toward if toward is not None else (0.0, -1.0)
-
-
-def sign_tile(md, frame, tx, ty, elev, out_dir, vfs_dir, country=None):
+def sign_tile(md, frame, tx, ty, elev, out_dir, vfs_dir, country=None, urban=None, widths=None, left_hand=False):
     """The plates, arrows and boards of the information points whose spot is in road tile (tx, ty): (mesh, faces) in
     dirsigns.build_tile's form (vertices, triangles, uv, materials, material per triangle), or (None, {})."""
-    if not localpoi.ON:
+    if not localpoi.enabled():
         return None, {}
     box = roads.tile_bbox(tx, ty)
     infra_fn = lambda key: md.cell(key, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
@@ -252,13 +245,17 @@ def sign_tile(md, frame, tx, ty, elev, out_dir, vfs_dir, country=None):
         return None, {}
     fast.require(KERNEL, "local POI signs")
     dirsigns._set_fonts()
-    others = localpoi.guideposts(frame, infra_fn, box, pad_m=TARGET_R_M) if posts else []
+    # (where the road tile stands the tubes: a post or a board that fits nowhere beside the road is not there in either)
     roads_fn = lambda key: md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
+    bld_fn = lambda key: md.cell(key, layers=("buildings",), kind="demand").layers.get("buildings")
     ways = localpoi.ways_near(frame, roads_fn, box, 60.0) if boards else None
-    pts = np.array([[g["x"], g["y"]] for g in posts + boards], np.float64).reshape(-1, 2)
-    la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-    hz = np.asarray(elev(la, lo), np.float64).ravel()
-    z = np.asarray(frame.geodetic_to_enu(la, lo, hz)[2], np.float64).ravel()
+    spots = localpoi.post_spots(posts + boards, frame, box, roads_fn, bld_fn, urban, widths, left_hand, ways)
+    posts, boards = [g for g in posts if g["fid"] in spots], [g for g in boards if g["fid"] in spots]
+    if not posts and not boards:
+        return None, {}
+    others = localpoi.guideposts(frame, infra_fn, box, pad_m=TARGET_R_M) if posts else []
+    pts = np.array([spots[g["fid"]] for g in posts + boards], np.float64).reshape(-1, 2)
+    z = localpoi.ground_z(frame, elev, pts).ravel()
     materials, faces, rows = [dirsigns.METAL], {}, []
     hung = Boards(box, 0)                               # (the guideposts' plates and arrows: made here)
 
@@ -277,7 +274,7 @@ def sign_tile(md, frame, tx, ty, elev, out_dir, vfs_dir, country=None):
         plate_sub = _ele_text(g["ele"])
         if not plate_text and plate_sub:
             plate_text, plate_sub = plate_sub, ""
-        post = (g["x"], g["y"], z[i])
+        post = (*spots[g["fid"]], z[i])
         if plate_text:
             fx, fy = (targets[0][2][1], -targets[0][2][0]) if targets else (0.0, -1.0)
             mi, w, h = use(_face(out_dir, vfs_dir, plate_text, plate_sub, bg, INK, PLATE_CAP_M, SUB_SHARE, *PLATE_W_M,
@@ -298,10 +295,10 @@ def sign_tile(md, frame, tx, ty, elev, out_dir, vfs_dir, country=None):
         if not text:
             continue
         bg = BOARD_BG.get("map" if g["kind"] == "map" else g["board_type"], BOARD_BG_DEFAULT)
-        f = facing_of(g, ways)
+        f = localpoi.facing_of(g, ways)
         mi, w, h = use(_face(out_dir, vfs_dir, text, sub, bg, BOARD_INK, BOARD_CAP_M, BOARD_SUB_SHARE, *BOARD_W_M,
                              "bne_lpb", BOARD_PX_PER_M))
-        rows.append([g["x"], g["y"], z[base + j], z[base + j], -f[0], -f[1], w, h, mi, BOARD_MOUNT_M])
+        rows.append([*spots[g["fid"]], z[base + j], z[base + j], -f[0], -f[1], w, h, mi, BOARD_MOUNT_M])
     mesh = hung.mesh(materials)
     if rows:
         import busstationsign
