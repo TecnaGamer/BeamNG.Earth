@@ -219,6 +219,7 @@ mod roadtone;
 mod railbeds;
 mod railprof;
 mod raildrawn;
+mod tagindex;
 mod railindex;
 mod railnode;
 mod stationzone;
@@ -8005,6 +8006,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::block_height_at, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_dry_west, m)?)?;
     // 564: merged
+    tagindex::register(m)?;
     railmesh::register(m)?;
     railstations::register(m)?;
     catenary::register(m)?;
