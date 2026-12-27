@@ -4028,13 +4028,17 @@ class _Planner:
         (crossings.trusted_under: past half + its gap, either way along the road); z_at elsewhere (a track). An
         elevation model that holds the deck, or lidar's fill under it, reads the deck's height over the road under."""
         lines = [np.asarray(ln, np.float64)[:, :2] for ln in ground if len(ln) >= 2]
+        # (every line's box once: each point's near lines at one test; the test below again only on those)
+        lo = np.array([ln.min(0) for ln in lines], np.float64).reshape(-1, 2)
+        hi = np.array([ln.max(0) for ln in lines], np.float64).reshape(-1, 2)
 
         def under_z(p):
             p = np.asarray(p, np.float64).reshape(-1, 2)
             z = np.asarray(z_at(p), np.float64).reshape(-1).copy()
             for k, q in enumerate(p):
                 best, bl = JR_UNDER_ON_M, None
-                for ln in lines:
+                far = (lo > q + best).any(1) | (hi < q - best).any(1)
+                for ln in [lines[i] for i in np.flatnonzero(~far).tolist()]:
                     if (ln.min(0) > q + best).any() or (ln.max(0) < q - best).any():
                         continue
                     d = _seg_dist(ln, q)
@@ -9346,8 +9350,9 @@ def ground_under_deck(deck, half, crossings, z_at):
     pts = np.concatenate(rows)
     z = np.asarray(z_at(pts), np.float64).reshape(len(crossings), len(offs))
     out = np.empty(len(crossings))
+    one = _Decks([(deck, half)])        # (its box and segments made once for all its crossings)
     for i, r in enumerate(rows):
-        out[i] = float(np.asarray(deck_capped(r, z[i], [(deck, half)]), np.float64)[mid])
+        out[i] = float(np.asarray(deck_capped(r, z[i], one), np.float64)[mid])
     return np.minimum(out, z[:, mid])
 
 
