@@ -7,11 +7,15 @@ as below the tile host's dem/mapterhorn/0.0.13). For each place, equal must be:
      both blocks and of a ground question; native: earth-launcher --server with BNGEARTH_FETCH_ELEVATION=1);
   B  both terrain blocks, their numbers and the ground heights: native from its own downloads, native and the Python
      server offline from the cache that Python filled;
-  C  the same from the cache that native filled: the Python server offline, and native offline with the option.
+  C  the same from the cache that native filled: the Python server offline, and native offline with the option;
+  D  a ground question that reads a coarse tile which only a tile of zoom 13 can decide (made packs only): no answer
+     while that tile is not there, and the Python server's when it is.
 A place that the file list gives finer tiles must fail without a request for a zoom 12 pack.
 
     .venv/bin/python tools/native_elevation_check.py [--program EARTH_LAUNCHER] [--packs FOLDER] [--place NAME]...
-        [--controls] [--server FOLDER] [--keep FOLDER]
+        [--within KM] [--controls] [--server FOLDER] [--keep FOLDER]
+
+With the real file list a far question can need finer tiles, as in D. Then it gets no answer, and --within helps.
 """
 import argparse
 from collections import Counter
@@ -38,20 +42,47 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE = "0.0.13"
 AT = f"/dem/mapterhorn/{RELEASE}/"
 # Papeete: the class of its tiles is unknown, so the file list decides. Reykjavik and Torshavn: lidar, but no tile
-# finer than zoom 12. Four packs meet at the corner, at zoom 10 and at zoom 12. Lisbon has finer tiles.
+# finer than zoom 12. Four packs meet at the corner, at zoom 10 and at zoom 12. Lisbon has finer tiles. At Norilsk the
+# points near the anchor need zoom 11, in the south zoom 10. Taupo: lidar also at the coarse zooms.
 PLACES = {"Athens": (37.98, 23.73), "Cape Town": (-33.93, 18.42), "Reykjavik": (64.15, -21.94), "Male": (4.175, 73.51),
           "Santorini": (36.42, 25.43), "Papeete": (-17.54, -149.57), "corner": (-24.527135, -67.5),
-          "Torshavn": (62.012, -6.772), "Lisbon": (38.72, -9.14)}
+          "Torshavn": (62.012, -6.772), "Lisbon": (38.72, -9.14), "Norilsk": (69.35, 88.2), "south": (-79.0, 20.0),
+          "Delhi": (28.61, 77.21), "Taupo": (-38.7, 176.1), "date line": (0.01, 179.99)}
 LISTED = "Lisbon"
 FLAGS = [flag for flag in SERVER if flag != "--offline"] + ["--surface", "off", "--roads", "off", "--grading", "off"]
 OPTION = {"BNGEARTH_FETCH_ELEVATION": "1"}
+WITHIN = [5000.0]       # km, the furthest point of a question
 
 
 def questions(place):
-    """The points of the ground question. From 1,834 m times the cosine of the latitude on, both servers need zoom 11,
-    which the native one does not have. The last point is just before that, so it takes zoom 12."""
-    d = 1834 * math.cos(math.radians(place[0]))
-    return [200, 0, *(round(k * d, 2) for k in (-0.4, 0.3, 0.76, -0.57))]
+    """The points of the ground question, from 200 m to 2,750 km times the cosine of the latitude: all zooms from 13 to
+    1. Three points at each distance, about 20 pixels apart, so that some are in holes and some are not."""
+    d = 1834 * math.cos(math.radians(place[0]))         # (from here on both servers need zoom 11)
+    out = [200, 0]
+    steps = (0.4, 0.95, 1.2, 1.9, 2.5, 3.9, 4.6, 9, 17, 33, 70, 130, 300, 600, 1500)
+    for i, k in enumerate(k for k in steps if k * d <= WITHIN[0] * 1000):
+        for angle in (0.7 + 2.4 * i, 0.95 + 2.4 * i, 1.2 + 2.4 * i):
+            out += [round(k * d * math.cos(angle), 2), round(k * d * math.sin(angle), 2)]
+    return out
+
+
+def answering(place):
+    """The tiles that these points read."""
+    import dem
+    import geodesy
+    frame, points, out = geodesy.EnuFrame(*place), questions(place), set()
+    for x, y in zip(points[::2], points[1::2]):
+        lat, lon, _ = (float(v) for v in frame.enu_to_geodetic(x, y, 0.0))
+        zoom = min(dem.zoom_for(lat, max(16.0, math.hypot(x, y) / 48)), 15)
+        u, v = (t * 512 - 0.5 for t in tile_xy(lat, lon, zoom))
+        out |= {(zoom, int((u + i) // 512) % 2 ** zoom, int((v + j) // 512)) for i in (0, 1) for j in (0, 1)}
+    return out
+
+
+def middle(zoom, x, y):
+    """The zoom 12 tile that decides about a coarser one."""
+    s = 12 - zoom
+    return (x << s) + (1 << s) // 2, (y << s) + (1 << s) // 2
 
 
 def tile_xy(lat, lon, zoom):
@@ -63,7 +94,7 @@ def reach(place, zoom, metres):
     """The tiles of a square around the place."""
     dy, dx = metres / 111320, metres / 111320 / math.cos(math.radians(place[0]))
     (x0, y0), (x1, y1) = tile_xy(place[0] + dy, place[1] - dx, zoom), tile_xy(place[0] - dy, place[1] + dx, zoom)
-    return {(zoom, x, y) for x in range(int(x0), int(x1) + 1) for y in range(int(y0), int(y1) + 1)}
+    return {(zoom, x % 2 ** zoom, y) for x in range(int(x0), int(x1) + 1) for y in range(int(y0), int(y1) + 1)}
 
 
 # ---- the tile host
@@ -79,13 +110,19 @@ def image(heights):
 
 
 def made_tile(zoom, x, y):
-    """Hills up to 270 m and a sea of 0 m around them, with a few steep steps for the ground filter."""
+    """Hills up to 270 m and a sea of 0 m around them, with a few steep steps for the ground filter. Coarse tiles have
+    holes that the fill radius of their row just closes, next to holes that are two pixels wider."""
+    import dem
     import numpy as np
     v, u = np.mgrid[0:512, 0:512] / 512
     s = 2 ** (12 - zoom)
     u, v = (u + x) * s * 7, (v + y) * s * 7
     h = 90 + 100 * np.sin(u * 1.1) * np.cos(v * 0.9) + 50 * np.sin(u * 5 + v) + 30 * np.cos(v * 9)
     h[(np.floor(u * 11) + np.floor(v * 11)) % 9 == 0] += 25
+    if zoom < 12 and zoom != 10:
+        wide = 2 * dem.hole_px(zoom, y)
+        column = np.arange(512) % (2 * wide + 10)
+        h[:, (column >= 4) & (column < 4 + wide) | (column >= 8 + wide)] = 0
     return image(np.maximum(h, 0))
 
 
@@ -95,14 +132,16 @@ def made_files():
     import tilepack
     packs = {}
     for place in PLACES.values():
-        near = reach(place, 12, 1700)
-        ring = {(12, x + i, y + j) for _, x, y in near for i in (-1, 0, 1) for j in (-1, 0, 1)}
+        points = {key for key in answering(place) if key[0] <= 12}
+        near = reach(place, 12, 1700) | {key for key in points if key[0] == 12}
+        ring = {(12, (x + i) % 4096, y + j) for _, x, y in near for i in (-1, 0, 1) for j in (-1, 0, 1)}
         own = {tilepack.pack_of(*key, 3)[0] for key in near}
         ring = {key for key in ring if (key[1] + 2 * key[2]) % 5 and tilepack.pack_of(*key, 3)[0] in own}
-        for key in reach(place, 10, 15100) | near | ring:
-            pack, i = tilepack.pack_of(*key, 3)
-            packs.setdefault(pack, {})[i] = made_tile(*key)
-    files = {tilepack.path(*pack): tilepack.build(*pack, 3, tiles) for pack, tiles in packs.items()}
+        for key in reach(place, 10, 15100) | near | ring | points:
+            pack, i = tilepack.pack_of(*key, min(3, key[0]))
+            tiles = packs.setdefault(pack, {})
+            tiles[i] = tiles.get(i) or made_tile(*key)
+    files = {tilepack.path(*pack): tilepack.build(*pack, min(3, pack[0]), tiles) for pack, tiles in packs.items()}
     files["index.bin"] = tilepack.index_build(3, 12, packs)
     cell = "6-%d-%d" % tuple(int(v) for v in tile_xy(*PLACES[LISTED], 6))
     items = [{"name": "planet.pmtiles", "max_zoom": 12}, {"name": cell + ".pmtiles", "max_zoom": 17}]
@@ -234,8 +273,9 @@ def fill(base, cache, lat, lon):
 
 def python_fill(server, top, host, place):
     """The requests, and what went wrong."""
-    done = subprocess.run([sys.executable, "-B", __file__, "--server", str(server), "--fill", host.base,
-                           str(top / "cache"), *map(str, place)], cwd=top, stdout=subprocess.PIPE, text=True,
+    done = subprocess.run([sys.executable, "-B", __file__, "--server", str(server), "--within", str(WITHIN[0]),
+                           "--fill", host.base, str(top / "cache"), *map(str, place)],
+                          cwd=top, stdout=subprocess.PIPE, text=True,
                           stderr=open(top / "fill.log", "wb"), env=environment(top, {"BNGE_CDN_BASE": host.base}))
     return host.take(), "" if done.stdout == "filled\n" else f"exit {done.returncode} {done.stdout[-500:]}"
 
@@ -281,11 +321,13 @@ def main():
     ap.add_argument("--program", help="the built earth-launcher with elevation-http; default: build it with cargo")
     ap.add_argument("--packs", help="a folder with real packs, index.bin and download_urls.json")
     ap.add_argument("--place", action="append", choices=PLACES, help="only this one; may be repeated")
+    ap.add_argument("--within", type=float, default=WITHIN[0], help="ask for no point further away than this, in km")
     ap.add_argument("--controls", action="store_true", help="also show that the comparison sees single changes")
     ap.add_argument("--server", default=str(ROOT / "server"), help="the Python server's folder")
     ap.add_argument("--keep", help="a new folder for the caches, files and logs; default: a temporary one")
     ap.add_argument("--fill", nargs=4, help=argparse.SUPPRESS)
     args = ap.parse_args()
+    WITHIN[0] = args.within
     server = Path(args.server).resolve()
     sys.path.insert(0, str(server))
     if args.fill:
@@ -348,19 +390,33 @@ def main():
                f"native {len(a[0])}), {len(want[1])} files, {rows} absent tiles", why)
         expect = session([*python, "--offline"], folder(f"{name} python offline", theirs), place, {})
         ter = [expect[k]["files"][".ter"][:16] for k in ("first", "next")] if "error" not in expect else None
-        report(ter and len(expect["ground"]) == 3,
-               f"{name}: the Python server: {ter}, groundZ {ground(expect)}, ground {expect.get('ground')}", [expect])
+        heights = expect.get("ground", [])
+        report(ter and len(heights) == len(questions(place)) // 2 and not any(z is False for z in heights),
+               f"{name}: the Python server: {ter}, groundZ {ground(expect)}, {len(heights)} points {heights[::6]}",
+               [expect])
         report(own == expect, f"{name}: B: native from its downloads", unlike(own, expect))
+        raw = folder(f"{name} python without decoded", theirs)       # (only the tiles as they were downloaded)
+        shutil.rmtree(raw / "cache" / "dem" / "decoded")
         for text, command, cache, more in (
                 ("B: native offline from Python's cache", native, theirs, {}),
+                ("B: native offline from the originals in Python's cache", native, raw, OPTION),
                 ("C: Python offline from native's cache", python, mine, {}),
                 ("C: native offline from its own cache, with the option", native, mine, OPTION)):
             silent = Host({})
             got = session([*command, "--offline"], folder(f"{name} {text[3:]}", cache), place,
                           {**more, "BNGE_CDN_BASE": silent.base} if command is native else more)
             report(got == expect and not silent.asked, f"{name}: {text}", unlike(got, expect) + silent.asked)
-        if rows and "error" not in own:
-            control = control or (name, place, mine, want, a, own)
+        if not args.packs:
+            def run(tag, command, cache, more):
+                command = native if command == "native" else python
+                return session([*command, "--offline"], folder(f"{name} {tag}", cache), place, more)
+
+            undecided(name, place, raw, expect, report, run)
+        if rows and "error" not in own and control is None:
+            control = name, place, mine, want, a, own
+        elif not bad and not args.keep:             # (a gigabyte for some places)
+            for path in top.glob(name.replace(" ", "-") + "-*"):
+                shutil.rmtree(path)
     if args.controls and control is None:
         report(False, "controls: no place with an absent tile to try them at")
     elif args.controls:
@@ -369,6 +425,33 @@ def main():
     if not bad and not args.keep:
         shutil.rmtree(top, ignore_errors=True)
     return 1 if bad else 0
+
+
+def undecided(name, place, raw, expect, report, run):
+    """D, with finer tiles in the list for all such tiles whose zoom 6 cell the place does not touch."""
+    import dem
+    classes = dem._class12_decoded()                    # (two bits for each tile)
+    own = {(x >> z - 6, y >> z - 6) for z, x, y in reach(place, 10, 15100)}
+    middles = {middle(*key) for key in answering(place) if key[0] < 12}
+    middles = {(x, y) for x, y in middles if classes[1024 * y + x // 4] >> x % 4 * 2 & 3 == 0
+               and (x >> 6, y >> 6) not in own}
+    top = raw / "cache" / "dem" / "mapterhorn" / RELEASE
+    path = top / "download_urls.json"
+    listed = json.loads(path.read_bytes())
+    listed["items"] += [{"name": f"6-{x >> 6}-{y >> 6}.pmtiles", "max_zoom": 13} for x, y in middles]
+    path.write_text(json.dumps(listed))
+    want = {**expect, "ground": []}
+    got = run("native undecided", "native", raw, OPTION)
+    report(got == want and middles, f"{name}: D: no answer while {len(middles)} tiles are not decided",
+           unlike(got, want))
+    for x, y in middles:
+        child = top / "13" / str(2 * x) / f"{2 * y}.webp"
+        child.parent.mkdir(parents=True, exist_ok=True)
+        child.write_bytes(made_tile(13, 2 * x, 2 * y))
+    want, got = (run(f"{kind} decided", kind, raw, OPTION if kind == "native" else {}) for kind in ("python", "native"))
+    changed = sum(a != b for a, b in zip(want.get("ground", []), expect["ground"]))
+    report(got == want and changed, f"{name}: D: with their zoom 13 there, which changes {changed} heights",
+           unlike(got, want))
 
 
 def controls(place_, files, report, folder, download):
