@@ -177,11 +177,53 @@ def _short_link_check(junctions):
     return short_link
 
 
-def expected_map(arms, nodes, short_link=None):
+TOWARD_M = getattr(furniture, "MAPPED_TOWARD_M", 60.0)
+TOWARD_TIE_M = getattr(furniture, "MAPPED_TOWARD_TIE_M", 1.0)
+
+
+def _toward_rule(junctions):
+    """The tool's own copy of the split-way rule (furniture._toward_check's, sharing no code with it): toward(arms) of a
+    vertex of two arms is the one whose traffic drives through it to the nearest real junction along the road, or None
+    when that cannot be told. A real junction has three street arms (driveways do not count; for a service road three
+    arms with a street among them), within TOWARD_M; two of them as near (TOWARD_TIE_M), or roads that end sooner the
+    other way, tell nothing."""
+    at = {(a[0], bool(a[4])): arms for arms in junctions.values() for a in arms}
+    street = MAJOR | MINOR | {"motorway"}
+
+    def walk(arm, service):
+        """(the junction's distance, or None; how far the road is known to have none)."""
+        gone, came = 0.0, arm
+        while len(came) > 5 and gone + float(came[5]) <= TOWARD_M:
+            gone += float(came[5])
+            here = at.get((came[0], not came[4]), ())
+            streets = sum(b[1].cls in street for b in here)
+            if len(here) >= 3 and (streets >= 3 or (service and streets)):
+                return gone, gone
+            ways = [b for b in here if (service or b[1].cls in street)
+                    and not (b[0] == came[0] and bool(b[4]) != bool(came[4]))]
+            if len(ways) != 1:
+                return None, gone
+            came = ways[0]
+        return None, TOWARD_M
+
+    def toward(arms):
+        if len(arms) != 2:
+            return None
+        service = not any(a[1].cls in street for a in arms)
+        ends = [walk(a, service) for a in arms]
+        for i in (0, 1):
+            if ends[i][0] is not None and ends[i][0] + TOWARD_TIE_M <= ends[1 - i][1]:
+                return arms[1 - i]          # (its traffic drives on along arm i)
+        return None
+    return toward
+
+
+def expected_map(arms, nodes, short_link=None, toward=None):
     """{id(arm): G_STOP | G_YIELD} the map's own nodes stand on this junction's arms, derived here from the tags and
     the arms' geometry (independent of furniture's mapped-node helper): a node within JUNCTION_M of the junction is
     the junction's own, its tags picking the arms (the direction tag forward / backward only, both ignored there) and
-    none of them a short link (short_link: the divided road's median, #1756's rule); a node farther out belongs to one
+    none of them a short link (short_link: the divided road's median, #1756's rule), and at a vertex of two arms (a way
+    split at the sign) without a direction tag only the traffic on its way to the junction (toward, #1790); a node farther out belongs to one
     arm, the one it is closest to sideways, its direction tag read as for a node on one arm (both: the arm and its
     collinear opposite)."""
     out, geom = {}, set()
@@ -209,6 +251,9 @@ def expected_map(arms, nodes, short_link=None):
             elif direction == DIRECTION["backward"]:
                 picks = [a for a in picks if a[4]]
             # direction == both is ignored at a junction node: the stop tag alone picks the arms
+            if len(arms) == 2 and len(incoming) == 2 and direction == 0:
+                to = toward(arms) if toward is not None else None
+                picks = [a for a in picks if a is to]
             if short_link is not None:                 # not the short median link of a divided road
                 picks = [a for a in picks if not short_link(a)]
         elif held:
@@ -252,24 +297,27 @@ def run_area(name, lat, lon, kind, md):
     # extras. A server without the guard (before #1756) takes no stop_link argument, so the call is made without it.
     impl_guard = getattr(furniture, "_stop_link_check", None)
     impl_guard = None if impl_guard is None else impl_guard(junctions)
+    impl_toward = getattr(furniture, "_toward_check", None)     # (the split-way rule, #1790: likewise)
+    more = {} if impl_toward is None else {"toward": impl_toward(junctions)}
+    toward = _toward_rule(junctions)
     ring = islands.ring_fids(roads_list)
 
     def controls(arms, jkey, priority):
         if impl_guard is None:
             return furniture.junction_controls(arms, jkey, link_ok, ring, signals, "US", priority)
-        return furniture.junction_controls(arms, jkey, link_ok, ring, signals, "US", priority, impl_guard)
+        return furniture.junction_controls(arms, jkey, link_ok, ring, signals, "US", priority, impl_guard, **more)
 
     tp = fn = fp = wrong = signal_wins = 0
     approaches = 0
     for jkey, arms in junctions.items():
-        expected, geom = expected_map(arms, nodes, short_link)
+        expected, geom = expected_map(arms, nodes, short_link, toward)
         on_ring = sum(1 for a in arms if a[0] in ring) >= 2
         if on_ring:
             continue                      # the ring rule stands first by design: a mapped sign does not override it
         admitted = len(arms) >= 3 and (sum(1 for a in arms if a[0] in ring) >= 2
                                        or furniture._controlled_here(arms, signals)
                                        or furniture.priority_stop_arms(arms, ring))
-        if not expected and not admitted:
+        if not expected and not admitted and len(arms) != 2:    # (a vertex of two arms: any sign there is an extra one)
             continue                      # the props' gate skips this junction: its class signs do not stand either
         base = controls(arms, jkey, None)
         actual = controls(arms, jkey, priority)

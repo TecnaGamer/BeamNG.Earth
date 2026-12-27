@@ -113,6 +113,47 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(src.cells([Key()], wait=False, pending=pend), [])
         self.assertEqual(pend, [])
 
+    def test_a_failed_file_is_asked_again_after_a_delay(self):
+        """One failed read left every later cell of the server's run without its tables."""
+        now, asked, ok = [1000.0], [], [False]
+
+        def version(kind):
+            asked.append(kind)
+            if not ok[0]:
+                raise OSError("no answer")
+            return "etag", object()
+        src = source(None)
+        del src._cell                       # (the real one)
+        src.clock, src._version, src._cells = (lambda: now[0]), version, {}
+        src._query = lambda remote, bounds, kind: []
+        k = Key()
+        k.bounds = lambda: (0.0, 0.0, 1.0, 1.0)
+
+        def read():
+            src.prefetch([k])
+            for t in list(src._threads.values()):
+                t.join(5)
+        with mock.patch.multiple(picnicsource, _rows_load=lambda *a: None, _rows_save=lambda *a: None), \
+                mock.patch("cip.any_reader", return_value=None), mock.patch("cip.side_json", return_value=None):
+            read()
+            self.assertEqual((len(asked), src._ready), (1, {}))
+            now[0] += picnicsource.DOWN_S - 1
+            read()
+            self.assertIsNone(src._cell(k, "demand"))
+            self.assertEqual(len(asked), 1, "not asked again within the delay")
+            now[0] += 2
+            read()
+            self.assertEqual(len(asked), 2, "asked again after it")
+            now[0] += picnicsource.DOWN_S - 1
+            read()
+            self.assertEqual(len(asked), 2, "a second failure starts the delay anew")
+            now[0] += 2
+            ok[0] = True
+            read()
+            self.assertEqual((len(asked), list(src._ready)), (3, [(14, 1, 2)]))
+            read()
+            self.assertEqual(len(asked), 3, "read: not asked again")
+
     def test_the_wide_rows_failed_or_down_are_pending(self):
         # (PR #1154's review: with the local points of interest on, a tile built without the file's rows was kept)
         for down in (False, True):
