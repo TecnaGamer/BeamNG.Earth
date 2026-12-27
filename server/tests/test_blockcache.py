@@ -126,6 +126,8 @@ class BlockCacheTest(unittest.TestCase):
         self.q = 1 / 512
         self.env = mock.patch.dict(os.environ, {"BNGE_BLOCKCACHE": "on"})
         self.env.start()
+        for k in [k for k in os.environ if k.startswith("BNE_")]:   # (the gate's BNE_ROADSURF=off: a key per run,
+            del os.environ[k]                                       # blockcache._own_run; put back by env.stop)
 
     def tearDown(self):
         self.env.stop()
