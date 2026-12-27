@@ -818,6 +818,8 @@ class AdditionsTest(unittest.TestCase):
             self.assertFalse(s is not None and abs(s[0] - b[0]) < 0.01 and abs(s[1] - b[1]) < 0.01)
             rows = self.sg.board_rows(st, "CZ")
             self.assertEqual(rows[0][0], "Odjezdy")
+            self.assertEqual(self.sg.board_rows(st, "FR")[0], ("Départs", "Departures"))
+            self.assertEqual(self.sg.board_rows(st, "US")[0], ("Departures", ""))
             self.assertEqual(len(rows), self.sg.BOARD_ROWS + 1)
             times = [r[0].split()[0] for r in rows[1:]]
             self.assertEqual(times, sorted(times))
