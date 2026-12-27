@@ -16,6 +16,7 @@ pure function of the cached land cover and the heights, so a block rebuilt from 
 the same every time.
 """
 import hashlib
+import io
 from runtimeprofiler import step as profile_step
 import logging
 import math
@@ -1571,10 +1572,22 @@ def write_masks(idx, out_dir, stem, south_first=False):
     names = mask_names(stem)
     if not (idx == BUSH).any():
         names = names[:BUSH]
+    empty = None            # (the file of a material the block has none of, ~12 of its 20: encoded once)
     for i, name in enumerate(names):
         path = os.path.join(out_dir, name)
+        m = fast._ef.block_mask(idx, i)
+        blank = not m.any()
+        if empty is None or not blank:
+            buf = io.BytesIO()
+            Image.fromarray(m, "L").save(buf, format="PNG", compress_level=1)
+            data = buf.getvalue()
+            if blank:
+                empty = data
+        else:
+            data = empty
         with staging.staged_write(path) as tmp:
-            Image.fromarray(fast._ef.block_mask(idx, i), "L").save(tmp, format="PNG", compress_level=1)
+            with open(tmp, "wb") as f:
+                f.write(data)
     return names
 
 
