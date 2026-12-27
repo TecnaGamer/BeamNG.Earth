@@ -21,6 +21,7 @@ import os
 import numpy as np
 import fast
 import dmath
+import dnp
 
 import busstations as bs
 
@@ -35,6 +36,7 @@ LINK_CLASSES = {"footway", "pedestrian", "corridor", "path", "steps", "cycleway"
 CLUSTER_M = 450.0           # seeds closer than this are one station (a big station's halls and its halt: Kyiv's 3 points)
 REACH_M = 380.0             # a station takes the platforms, roofs and links within this of its hub
 PLATFORM_TRACK_M = 12.0     # a platform farther than this from every track (level 0) is not a railway one
+TRACK_CLASSES = ("standard_gauge", "narrow_gauge")     # the lines a platform stands beside
 SNAP_REACH_M = 5.5          # a platform's boundary this near a track and parallel to it is moved to the standard edge
 SNAP_ANGLE_DEG = 28.0       # ... parallel: within this
 RESAMPLE_M = 2.0            # the boundary's points (a curved track's edge follows it)
@@ -93,10 +95,13 @@ def canopy_look(colour=None, material=None):
 
 # Standard distances (m) of a platform's edge from the track's axis and its height over the rail head, by country
 # (typical values of the national rules: UA PTE, CZ SŽ, DE EBO / TSI PRM). "high" is a main station, "low" a halt.
+# Belgium: the heights nearest on average to Infrabel's own list (nominal heights 0.28, 0.55 and 0.76 m of all 1564
+# platform tracks, open data "perronhoogten-in-stations", CC0, 2026-12-03), in stations of 3 platforms or more and in
+# smaller ones: 0.13 and 0.17 m off, where the default's were 0.20 and 0.27.
 EDGE_M = {"UA": 1.92, "CZ": 1.67, "SK": 1.67, "DE": 1.675, "AT": 1.725, "PL": 1.67, "default": 1.7}
 HEIGHT_M = {"UA": {"high": 1.10, "low": 0.20}, "CZ": {"high": 0.55, "low": 0.30}, "SK": {"high": 0.55, "low": 0.30},
             "DE": {"high": 0.76, "low": 0.55}, "AT": {"high": 0.55, "low": 0.30}, "PL": {"high": 0.76, "low": 0.55},
-            "default": {"high": 0.55, "low": 0.30}}
+            "BE": {"high": 0.76, "low": 0.55}, "default": {"high": 0.55, "low": 0.30}}
 HEIGHT_RANGE_M = (0.05, 1.3)
 
 
@@ -341,6 +346,99 @@ TILE_REACH_M = 420.0            # a station this close to a tile is made in it (
 PAD_DEG = 0.005
 
 
+def _reach_spans(xy, centre, reach):
+    """[(start, end)] m along the line xy (k, 2) of its stretches within reach of centre, in order. Pure."""
+    p = np.asarray(xy, np.float64)[:, :2] - np.asarray(centre, np.float64)
+    out, s = [], 0.0
+    for a, b in zip(p[:-1], p[1:]):
+        d = b - a
+        ln = math.sqrt(float(d[0] * d[0] + d[1] * d[1]))
+        if ln <= 0.0:
+            continue
+        m = -float(a[0] * d[0] + a[1] * d[1]) / ln                  # (the segment's point nearest to the centre)
+        h2 = reach * reach - float(a[0] * a[0] + a[1] * a[1]) + m * m
+        if h2 > 0.0:
+            h = math.sqrt(h2)
+            t0, t1 = max(m - h, 0.0), min(m + h, ln)
+            if t1 > t0:
+                if out and s + t0 - out[-1][1] < 1e-6:
+                    out[-1][1] = s + t1
+                else:
+                    out.append([s + t0, s + t1])
+        s += ln
+    return [(a, b) for a, b in out]
+
+
+def track_parts(xy, levels, centre, reach):
+    """[(xy, level, middle)] the stretches of a railway line within reach of a station's centre: each on the ground (0)
+    unless more than half of it is off it, then at the level most of that has, and the point halfway along it. levels: [(start, end, level)] in shares of the whole line (the map's level rule). A line is often one feature
+    for many km: as a whole it was "on a bridge" for any bridge along it, and its middle far from the station (Aalter,
+    2026-12-23: both main tracks, 13 km long with three bridges, were not the station's, and a platform was moved over
+    one of them). Pure."""
+    xy = np.asarray(xy, np.float64)[:, :2]
+    d = np.diff(xy, axis=0)
+    s = np.concatenate(([0.0], np.cumsum(np.sqrt(dnp.sq(d[:, 0]) + dnp.sq(d[:, 1])))))
+    out = []
+    for a, b in _reach_spans(xy, centre, reach):
+        inner = (s > a + 1e-6) & (s < b - 1e-6)
+        ends = [[float(dnp.interp(v, s, xy[:, k])) for k in (0, 1)] for v in (a, b)]
+        off = {}
+        for t0, t1, lv in levels:
+            if lv != 0.0:
+                off[lv] = off.get(lv, 0.0) + max(min(b, t1 * s[-1]) - max(a, t0 * s[-1]), 0.0) / (b - a)
+        lv = max(sorted(off), key=off.get) if sum(off.values()) > 0.5 else 0.0
+        mid = np.array([float(dnp.interp((a + b) / 2.0, s, xy[:, k])) for k in (0, 1)])
+        out.append((np.vstack([ends[:1], xy[inner], ends[1:]]), lv, mid))
+    return out
+
+
+def _station_tracks(items, frame, cells, centre, reach):
+    """items (busstations.items_from_layers') with the railway's lines as track_parts has them: only their stretch here,
+    at its level here, and also a line without a vertex near. cells: the roads layers read. A line in several cells is
+    taken from its longest copy (a copy cut short has its level's shares elsewhere: railways.parts). Each stretch
+    brings its middle ("_c"): item_centroid's is a polygon's, which for a gentle S-curve lies far off the line (Leuven:
+    the track beside platform 4;5 was dropped as too far away)."""
+    cx, cy = centre
+    lines = {}
+    for feats in cells:
+        if feats is None or not len(feats) or "subtype" not in feats.attrs:
+            continue
+        rail = np.flatnonzero((np.asarray(feats.attrs["subtype"]).astype(str) == "rail")
+                              & np.isin(np.asarray(feats.attrs["class"]).astype(str), TRACK_CLASSES))
+        if not len(rail):
+            continue
+        b = np.asarray(feats.boxes(frame), np.float64).reshape(-1, 4)[rail]
+        near = (b[:, 0] <= cx + reach) & (b[:, 2] >= cx - reach) & (b[:, 1] <= cy + reach) & (b[:, 3] >= cy - reach)
+        rule = feats.rules.get("level")
+        for i in rail[near].tolist():
+            ll = max((ring for part in feats.parts(i) for ring in part), key=len, default=())
+            if len(ll) < 2:
+                continue
+            xy = np.column_stack(frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))[:2])
+            d = np.diff(xy, axis=0)
+            ln = float(np.sqrt(dnp.sq(d[:, 0]) + dnp.sq(d[:, 1])).sum())
+            fid = str(feats.ids[i])
+            if fid not in lines or ln > lines[fid][0]:
+                rows = [] if rule is None else [(float(rule.start[j]), float(rule.end[j]), float(rule.value[j]))
+                                                for j in rule.rows(i)]
+                lines[fid] = (ln, str(feats.attrs["class"][i]), xy, rows)
+    if not lines:
+        return items
+    out, known = [], {}
+    for it in items:
+        if it["layer"] == "roads" and it["id"] in lines:
+            known[it["id"]] = it
+        else:
+            out.append(it)
+    for fid in sorted(lines):
+        _ln, cls, xy, levels = lines[fid]
+        row = known.get(fid) or {"layer": "roads", "id": fid, "cls": cls, "sub": "rail", "name": "", "tags": {},
+                                 "kind": "line", "oneway": 0.0}
+        out += [{**row, "xy": part, "level": lv, "_c": mid}
+                for part, lv, mid in track_parts(xy, levels, centre, reach)]
+    return out
+
+
 def _group(md, frame, group):
     """[RailStation] round one group of seed points [(lon, lat)], laid out in frame; kept per process."""
     key = (round(frame.lat0, 6), round(frame.lon0, 6), tuple(group))
@@ -358,7 +456,8 @@ def _group(md, frame, group):
     layers = {name: [cd.layers.get(name) for cd in cds] for name in names}
     e, n, _ = frame.geodetic_to_enu(lats, lons, np.zeros(len(lats)))
     centre = (float(np.mean(e)), float(np.mean(n)))
-    items = bs.items_from_layers(frame, layers, centre, REACH_M + 90.0)
+    items = _station_tracks(bs.items_from_layers(frame, layers, centre, REACH_M + 90.0), frame, layers["roads"], centre,
+                            REACH_M + 90.0)
     try:
         country = countrybounds.bundled().at(float(np.mean(lats)), float(np.mean(lons)))
     except Exception:

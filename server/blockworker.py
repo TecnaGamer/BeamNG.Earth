@@ -1704,7 +1704,8 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     _nyc_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else None,
                     ("rules", _ground_rules()),     # (policy R: its bridge chains read airport ground anywhere)
                     *lamps,
-                    bool(de_junctions), *de, *nvdb_markings.cache_parts(country))
+                    bool(de_junctions), *de, *nvdb_markings.cache_parts(country),
+                    *(_india_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else ()))
     wh = _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty),
                     sidewalks=bool(sidewalks), lift=float(lift), buildings=bool(buildings),
                     **cliff_settings.cache_options,
@@ -1753,6 +1754,12 @@ def _nyc_key(frame, box, cache_dir=None):
     # build there, nor waiting for a manifest)
     return nycshards.identity_near(cd, float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)),
                                    peek=cache_dir is not None)
+
+
+def _india_key(frame, box):
+    """buildings.india_key: the border data in the key of a tile that may hold Indian houses, () elsewhere."""
+    import buildings as buildingsmod
+    return buildingsmod.india_key(frame, box)
 
 
 def _lamps_key(frame, box, cache_dir=None):
@@ -2939,7 +2946,8 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        ("rules", _ground_rules() if rules is None else rules),
                        _nyc_key(tile.frame, tile.box, cache_dir) if buildings else None,
                        *_lamps_key(tile.frame, tile.box, cache_dir),
-                       *deck_key, bool(de_junctions), *de, *nvdb_markings.cache_parts(country))
+                       *deck_key, bool(de_junctions), *de, *nvdb_markings.cache_parts(country),
+                       *(_india_key(tile.frame, tile.box) if buildings else ()))
 
 
 def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations, buried=0.0, lamp_region=None,
@@ -4556,7 +4564,8 @@ def far_buildings_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, lamp_regio
     frame = geodesy.EnuFrame(lat, lon)
     k = revisit.key("bldfar", *revisit.frame_parts(lat, lon), zoom, tx, ty,
                     _md_versions(True), lamp_region, bool(left_hand), _nyc_key(frame, roadsmod_tile_bbox(tx, ty)),
-                    *_airport_area(lat, lon, *roadsmod_tile_bbox(tx, ty)))
+                    *_airport_area(lat, lon, *roadsmod_tile_bbox(tx, ty)),
+                    *_india_key(frame, roadsmod_tile_bbox(tx, ty)))
     return _revisit_tile("bldfar", k, aid, tx, ty, out_dir, vfs_dir, f"bldfar_{aid}_{tx}_{ty}.json",
                          lambda: buildingsmod.far_tile(frame, tx, ty, _s.md,
                                                        lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
@@ -4577,7 +4586,8 @@ def skyline_tile(aid, lat, lon, zoom, ux, uy, out_dir, vfs_dir, lamp_region=None
     sx0, sy0, _, _ = roadsmod_tile_bbox(ux * u, uy * u)
     _, _, sx1, sy1 = roadsmod_tile_bbox(ux * u + u - 1, uy * u + u - 1)
     k = revisit.key("bldsky", *revisit.frame_parts(lat, lon), zoom, ux, uy,
-                    _md_versions(True), lamp_region, *_airport_area(lat, lon, sx0, sy0, sx1, sy1))
+                    _md_versions(True), lamp_region, *_airport_area(lat, lon, sx0, sy0, sx1, sy1),
+                    *_india_key(frame, (sx0, sy0, sx1, sy1)))
     return _revisit_tile("bldsky", k, aid, ux, uy, out_dir, vfs_dir, f"bldsky_{aid}_{ux}_{uy}.json",
                          lambda: buildingsmod.skyline_tile(frame, ux, uy, _s.md,
                                                            lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
@@ -4837,7 +4847,8 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
                     *(_bldhz_key(gx, gy) if kind == "bldhz" else ()),
                     # (brfar: policy R, its decks' chains read airport ground outside the box; the rest: the area tag)
                     *((("rules", _ground_rules()),) if kind == "brfar" else
-                      _airport_area(float(tile.frame.lat0), float(tile.frame.lon0), *tile.box)))
+                      _airport_area(float(tile.frame.lat0), float(tile.frame.lon0), *tile.box)),
+                    *(_india_key(tile.frame, tile.box) if kind in ("bldfar", "bldpack", "bldsky") else ()))
     frame_ll = (float(tile.frame.lat0), float(tile.frame.lon0))
     got = revisit.load(_s.cache_dir, kind, k)
     if got is not None:

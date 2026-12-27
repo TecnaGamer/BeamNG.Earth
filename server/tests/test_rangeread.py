@@ -67,6 +67,14 @@ class RangeIntegrityTest(unittest.TestCase):
         self.assertEqual(self.fetcher.calls, [])
         self.assertFalse(list(Path(self.temp.name).glob("*.lock")))
 
+    def test_a_block_of_zeros_is_fetched_again(self):
+        """A power cut left blocks at their full length with nothing but zeros in them."""
+        Path(self.temp.name, "0.blk").write_bytes(self.data[:16])       # (it begins with a zero: a whole block)
+        Path(self.temp.name, "1.blk").write_bytes(bytes(16))
+        self.assertEqual(self.remote.read(0, 48), self.data[:48])
+        self.assertEqual(self.fetcher.calls, [(16, 48)])
+        self.assertEqual(Path(self.temp.name, "1.blk").read_bytes(), self.data[16:32])
+
     def test_missing_middle_block_is_an_error_not_shifted_bytes(self):
         with mock.patch.object(self.remote, "blocks", return_value={0: self.data[:16], 2: self.data[32:48]}):
             with self.assertRaises(rangeread.RangeError):
