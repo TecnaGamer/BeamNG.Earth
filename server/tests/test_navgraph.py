@@ -1116,6 +1116,30 @@ class SignalsTest(unittest.TestCase):
         self.assertLess(lh["cS"][1], 0.0, "northbound stop point on the west (left) half")
         self.assertGreater(rh["cS"][1], 0.0, "and on the east half for right-hand traffic")
 
+    def test_a_heads_ground_is_asked_once(self):
+        """The ground under a head's spot (0.3 ms a question on real ground) is not asked again for its height."""
+        import furniture
+        import roads
+        sp = roads.Spec(10.0, "paved", True, "tertiary", False)
+        nodes = {"cJ": [0.0, 0.0, 0.0, 4], "cN": [0.0, 40.0, 0.0, 2], "cS": [0.0, -40.0, 0.0, 2],
+                 "cW": [-40.0, 0.0, 0.0, 2]}
+        arms = {"cJ": [("n", sp, np.array([0.0, 1.0]), 0.0, 1), ("s", sp, np.array([0.0, -1.0]), 0.0, 0),
+                       ("w", sp, np.array([-1.0, 0.0]), 0.0, 1)]}
+        approaches = {("cJ", "n", 1): ("cN", True), ("cJ", "s", 0): ("cS", True), ("cJ", "w", 1): ("cW", True)}
+        asked = []
+
+        def ground(x, y):
+            asked.append((x, y))
+            return np.array([0.01 * x - 0.02 * y])
+        with mock.patch.object(furniture, "junction_controls",
+                               lambda a, k, *_a, **_kw: [(x, furniture.G_SIGNAL) for x in a]):
+            app = navgraph._signals(arms, approaches, nodes, ground=ground)[0]["app"]
+        self.assertEqual(len(app), 3)
+        for ap in app:
+            self.assertAlmostEqual(ap[9], 0.01 * ap[7] - 0.02 * ap[8] + 0.15, delta=0.011)
+        self.assertTrue(asked)
+        self.assertTrue(all(a != b for a, b in zip(asked, asked[1:])), "asked twice in a row for one spot")
+
 
 class ShortLinkClassStopTest(unittest.TestCase):
     """A class-rule stop the road tiles leave off a short link (`furniture._stop_link_check`, PR #1756) is left out of
