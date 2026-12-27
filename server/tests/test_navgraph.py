@@ -1841,6 +1841,29 @@ class RulesTest(unittest.TestCase):
         self.assertFalse(navgraph.road_rules("FR")["mph"])
 
 
+class NearestRunwayTest(unittest.TestCase):
+    def test_the_index_finds_the_same_one(self):
+        import airports
+        rng = np.random.default_rng(3)
+        mid = np.concatenate([np.stack([rng.uniform(-89.9, 89.9, 1500), rng.uniform(-180, 180, 1500)], -1),
+                              np.stack([rng.uniform(38, 41, 300), rng.uniform(-78, -75, 300)], -1)])
+        mid[700] = mid[20]                      # (two as near: the first)
+        order = np.argsort(mid[:, 0], kind="stable")
+        db = SimpleNamespace(_mid=mid)
+        db._near_mid = lambda la, lo, r: airports._band(mid[order, 0], order, la, lo, mid[:, 1], r)
+        asked = [tuple(mid[700]), (89.99, 10.0), (-89.99, -170.0), (0.0, 179.99), (0.0, -180.0)]
+        asked += list(zip(rng.uniform(-90, 90, 300), rng.uniform(-180, 180, 300)))
+        asked += list(zip(rng.uniform(38, 41, 300), rng.uniform(-78, -75, 300)))
+        near = 0
+        for la, lo in asked:
+            navgraph._NEAREST.clear()
+            d = airports._hav(la, lo, mid[:, 0], mid[:, 1])
+            near += d.min() < navgraph.NEAREST_LOOK_M - 1000.0
+            self.assertEqual(navgraph._nearest_runway(db, la, lo), int(np.argmin(d)))
+        self.assertGreater(near, 300)
+        self.assertLess(near, len(asked) - 50)
+
+
 if __name__ == "__main__":
     unittest.main()
 

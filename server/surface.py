@@ -1658,12 +1658,15 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     px = rgb.shape[0]
     rows = np.clip(((n - 1 - np.arange(n)) + 0.5) * px / n, 0, px - 1).astype(np.int64)
     cols = np.clip((np.arange(n) + 0.5) * px / n, 0, px - 1).astype(np.int64)
-    c = rgb.astype(np.int32)[rows[:, None], cols[None, :]]
+    c = rgb[rows[:, None], cols[None, :]].astype(np.int32)
     exg = 2 * c[:, :, 1] - c[:, :, 0] - c[:, :, 2]
     green = exg > LAWN_GREEN
-    white = (c.mean(2) >= SNOW_BRIGHT) & (c.max(2) - c.min(2) <= SNOW_GREY)
     bare = lawn & ~green
-    scree = snow & ~white
+    if snow.any():
+        white = (c.mean(2) >= SNOW_BRIGHT) & (c.max(2) - c.min(2) <= SNOW_GREY)
+        scree = snow & ~white
+    else:                       # (most blocks: whether a texel is white was most of this)
+        scree = np.zeros_like(snow)
     if to_local[DIRT] == heightmap.TER_HOLE:
         bare[:] = False
     if to_local[LOOSE] == heightmap.TER_HOLE:

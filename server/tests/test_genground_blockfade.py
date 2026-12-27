@@ -520,6 +520,7 @@ class RestoredBlockTest(unittest.TestCase):
         self.addCleanup(setattr, bc7, "_GPU_FAILED", self._gpu)
 
     def test_restored_faded(self):
+        import earthd
         import revisit
         from test_base_photo_revisit import fake_server
         srv = fake_server(self.tmp.name)
@@ -546,8 +547,13 @@ class RestoredBlockTest(unittest.TestCase):
         got = srv2._base_revisited(SimpleNamespace(id=3, lat=40.877, lon=-77.566, zooms=[17]), 0.0, 0.0, bk, photo)
         self.assertIsNotNone(got)
         self.assertEqual(open(srv2._base_pack_path(got), "rb").read(), faded, "the faded packed copy")
-        c2 = srv2.recent_full[-1][4]
+        kept = srv2.recent_full[-1]
+        with mock.patch.object(earthd.Server, "_canopy_blob", side_effect=AssertionError("decoded")):
+            for aid, cx in ((4, 0.0), (3, 2000.0)):     # (another anchor's block, one that shares no ground with it)
+                self.assertIsNone(earthd.canopy_now(kept, aid, cx, 0.0, 1024.0)[4])
+        c2 = earthd.canopy_now(kept, 3, 512.0, 0.0, 1024.0)[4]
         self.assertIsNotNone(c2, "its canopy version for the stand-ins")
+        self.assertIs(earthd.canopy_now(kept, 3, 0.0, 512.0, 1024.0)[4], c2, "decoded once")
         self.assertLess(np.abs(c2[:, :30].astype(int) - np.array(CANOPY)).max(), 8)
         np.testing.assert_array_equal(c2[:, 34:], photo[0][:, 34:], "elsewhere the photo's own decoded texels")
         # kept without one (no woods): restored without one
