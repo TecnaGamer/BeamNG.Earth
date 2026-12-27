@@ -53,6 +53,10 @@ PITCH = {"gabled": 32.0, "hipped": 26.0, "half-hipped": 32.0, "pyramidal": 26.0}
 # roof:shape forms with pitches of their own, whatever the region's (roof_rise, _roof)
 ROUND_RISE = 0.45               # a barrel roof's rise over its half width (a mapped roof height its own)
 ROUND_SEGS = 10                 # its arc's segments across the width
+VAULT_MIN_FILL = 0.8            # a mapped round roof over a half span past 14 m: kept where its outline fills its box
+VAULT_WALL_MIN_M = 2.5          # ... its walls at least this high: a low wide hall's vault is flatter, its top as mapped
+VAULT_MIN_H = 4.0               # ... and a building mapped lower than this has no room for one: flat
+VAULT_HALL_SHARE = 1.5          # one plain metal hall under it only when no higher than this many half spans ...
 # A machine-learned height (Overture merges Microsoft's and Google's onto OSM footprints) is the footprint's average,
 # not its top (research 2026-11-10: where OSM has floors and Overture an ML height, Manhattan came out at a median
 # 1.57 m a floor): against mapped floors, one giving less than ML_FLOOR_M[0] or more than ML_FLOOR_M[1] a floor is left
@@ -812,9 +816,33 @@ TOWER_SHOP_FLOORS = 6       # a building this tall in a dense core: a shop / lob
 SHOP_CLASSES = {"retail", "commercial", "supermarket", "kiosk", "office", "hotel", "civic", "restaurant"}
 HOUSE_CLASSES = {"house", "detached", "semidetached_house", "bungalow", "residential", "farm", "static_caravan",
                  "cabin", "dormitory"}
+# Institutional buildings by their class (OSM building=*, Overture's class): schools, colleges, hospitals, town halls,
+# fire and police stations, places of worship other than the churches (CHURCH_CLASSES: their own rules). Never a house
+# (siding, a porch, a driveway), a windowless big box with a store's sign, or a shopfront: a small kindergarten or
+# mosque came out as a sided house with a porch, a 1,500 m2 school or a 3,200 m2 hospital of one or two storeys as a
+# blank precast box with a big-box sign, a town hall ("civic") with shop windows and sign bands
+INSTITUTION_CLASSES = {"school", "kindergarten", "college", "university", "hospital", "civic", "public", "government",
+                       "townhall", "fire_station", "police", "religious", "mosque", "temple", "synagogue", "monastery"}
+WORSHIP_CLASSES = {"religious", "mosque", "temple", "synagogue", "monastery"}     # (their storeys: as before)
+# The others' storeys with no height or floors mapped, by class: ((lo, hi) in a city, (lo, hi) in a small town), hashed
+# per building; at most INSTITUTION_SMALL_FLOORS on a footprint under INSTITUTION_SMALL_M2 (a hospital of 3,200 m2 came
+# out two storeys in a city and one in a town, a school's wing as high as a hospital's)
+INSTITUTION_FLOORS = {"hospital": ((3, 6), (2, 3)), "university": ((2, 4), (2, 3)), "college": ((2, 4), (2, 3)),
+                      "school": ((2, 3), (1, 2)), "kindergarten": ((1, 2), (1, 1))}
+INSTITUTION_FLOORS_OTHER = ((2, 3), (1, 2))     # town halls, government offices, fire and police stations
+INSTITUTION_SMALL_M2 = 400.0
+INSTITUTION_SMALL_FLOORS = 2
+# ... and their storey's height (classrooms, wards, offices and halls: taller than a home's FLOOR_M), which also counts
+# the storeys in a mapped height (a 12 m school: three storeys of windows, not four)
+INSTITUTION_FLOOR_M = 3.8
+HOSPITAL_FLOOR_M = 4.2
 ROW_CLASSES = {"terrace"}
 GARAGE_MIN_M2 = 400.0       # a "parking" building this big is a parking structure
 INDUSTRIAL_CLASSES = {"industrial", "warehouse", "manufacture", "factory", "hangar"}
+# the classes that may be one hall under a wide vault (plan's vault_hall; "": none mapped): an office or a block of flats
+# under one keeps its storeys and windows
+VAULT_HALL_CLASSES = INDUSTRIAL_CLASSES | {"", "yes", "train_station", "transportation", "sports_hall", "sports_centre",
+                                           "stadium"}
 INDUSTRIAL_LAND = {"industrial", "port", "depot"}     # land-use classes whose plain buildings are industrial ...
 INDUSTRIAL_LAND_CLASSES = {"", "yes", "industrial", "commercial", "service", "warehouse", "office"}   # ... these
 
@@ -879,7 +907,8 @@ class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
                  "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
-                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp")
+                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp",
+                 "roof_of")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -1143,6 +1172,12 @@ def _landmark_token(spec):
     return (MATERIALS.index(LANDMARK_MATERIALS[landmarks.material(spec.facade)]), landmarks.colour(spec.facade))
 
 
+def _implausible_ml_height(height, floors, source):
+    """Is a machine-learned height (the footprint's average) no building's of the map's own floors (ML_FLOOR_M)?"""
+    return bool(height is not None and floors and source in ML_HEIGHT_SOURCES
+                and not ML_FLOOR_M[0] <= height / floors <= ML_FLOOR_M[1])
+
+
 @profile_step('Building plan')
 def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, dense=False, west_town=False,
          alpine=False, cover=None):
@@ -1202,9 +1237,11 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         and cls in NZ_LOW_CLASSES and str(attrs.get("subtype") or "") != "residential" and area >= 40
     # in a dense core small buildings are row houses even where the footprints leave gaps (Fells Point)
     row = cls in ROW_CLASSES or (not west_town and not part and not home and (
-        (narrow and (neighbours >= 1 or dense)) or (dense and area < 260 and cls not in SHOP_CLASSES)))
+        (narrow and (neighbours >= 1 or dense)) or (dense and area < 260 and cls not in SHOP_CLASSES
+                                                 and cls not in INSTITUTION_CLASSES)))
     shed = (cls in SHED_CLASSES and not garage) or (area < 40 and not row and not part)
-    shop = cls in SHOP_CLASSES
+    inst = cls in INSTITUTION_CLASSES and not shed
+    shop = cls in SHOP_CLASSES and not inst
     industrial = cls in INDUSTRIAL_CLASSES or (area > 2500 and cls in ("", "commercial"))
     # (on industrial land, industrial_rings: a refinery's or a port's control rooms and stores, not houses with porches
     # and chimneys; Pernis, Rotterdam, against its aerial photo, 2026-11-10)
@@ -1223,8 +1260,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         nf = 1                                          # a nave: one tall storey under a steep gable
     h = None if h is None or not np.isfinite(h) or h <= 0 else float(h)
     nf = None if nf is None or not np.isfinite(nf) or nf <= 0 else int(round(nf))
-    if h is not None and nf is not None and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES \
-            and not (ML_FLOOR_M[0] <= h / nf <= ML_FLOOR_M[1]):
+    if _implausible_ml_height(h, nf, str(attrs.get("height_src") or "")):
         h = None            # (an ML height, the footprint's average, against the map's own floors: the floors)
     rh = attrs.get("roof_height")
     rh = float(rh) if rh is not None and np.isfinite(rh) else None
@@ -1333,10 +1369,14 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         floor_h = 4.5
     if church:
         floor_h = 7.5
+    inst_storeys = inst and cls not in WORSHIP_CLASSES and not low      # (low: New Zealand's own storeys)
+    if inst_storeys:
+        floor_h = HOSPITAL_FLOOR_M if cls == "hospital" else INSTITUTION_FLOOR_M
     # (a big shed is a barn; a row of garages, a carport or a canopy is not)
     barn = cls in BARN_CLASSES or (shed and area >= 150 and cls not in ("garage", "garages", "carport", "roof", "shelter"))
     if barn:
         floor_h = 5.5 if area >= 150 else 3.5          # one tall storey; the gable above it
+    mapped_floors = nf is not None
     if h is None and nf is None:
         if shed:
             nf = 1
@@ -1348,6 +1388,11 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             floor_h = next(m for a_, m in NZ_LOW_FLOOR_M if area <= a_) if nf == 1 else NZ_LOW_UPPER_FLOOR_M
         elif row:
             nf = 2 if seed < 0.25 else (3 if seed < 0.85 else 4)
+        elif inst_storeys:
+            lo, hi = INSTITUTION_FLOORS.get(cls, INSTITUTION_FLOORS_OTHER)[1 if (town or west_town) else 0]
+            if area < INSTITUTION_SMALL_M2:
+                lo, hi = min(lo, INSTITUTION_SMALL_FLOORS), min(hi, INSTITUTION_SMALL_FLOORS)
+            nf = lo + int(_hash01(seed, "institution floors") * (hi - lo + 1))
         elif west_town and not industrial and cls != "apartments":
             # Bishop's and Moab's photos (2026-10-14): one-storey shops with false fronts, ranch houses
             nf = 1 if seed < WEST_TOWN_ONE_STOREY else 2
@@ -1420,9 +1465,20 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # pitched roof with its mapped height, is drawn over its own outline (heightfield_roof) whatever its box
     mapped_hf = (roof == roof_given and roof in HF_FORMS and len(ring) <= HF_MAX_VERTS and hw >= 0.5
                  and (roof == "skillion" or mapped_roof_h(roof, attrs.get("roof_height")) is not None))
+    # a mapped barrel vault wider than the box forms' span (a hangar, a train shed, an exhibition hall, Chernobyl's New
+    # Safe Confinement at 257 m: drawn as a 110 m box of 24 window rows) keeps its vault; not one round a yard, which
+    # the box form would roof over
+    vault = (roof == "round" and roof_given == "round" and not church and not holed and box_fill >= VAULT_MIN_FILL
+             and shw > 14.0 and len(ring) <= HF_MAX_VERTS and (h is None or h >= VAULT_MIN_H))
+    # ... and a hall is one tall storey in plain metal walls
+    vault_hall = (vault and cls in VAULT_HALL_CLASSES and not (terminal or part or garage or shed or barn)
+                  and (not mapped_floors or nf <= 2) and (h is None or h <= VAULT_HALL_SHARE * shw))
+    vault_h = None              # (its rise where the mapped height leaves less than its form's or its mapped one)
     if roof in DOME_ROOFS:
         if hw < DOME_MIN_HW or hw > DOME_MAX_HW:
             roof = "flat"
+    elif vault:
+        pass
     elif roof != "flat" and (shw < 2.0 or shw > (18.0 if barn else 20.0 if church else 14.0)) \
             and not (holed and roof in SKEL_FORMS) and not mapped_hf:
         roof = "flat"           # (a block round a yard: its wings' width counts, the skeleton's, not its box's)
@@ -1451,7 +1507,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # a city tower's ground floor is shops or a lobby (Midtown, 2026-10-14: most towers have no class, and their
     # curtain wall came down to the pavement)
     tall = (nf or (h or 0) / FLOOR_M) >= TOWER_SHOP_FLOORS
-    if dense and tall and cls not in HOUSE_CLASSES and not (shed or barn or garage or terminal or church):
+    if dense and tall and cls not in HOUSE_CLASSES \
+            and not (shed or barn or garage or terminal or church or inst or vault_hall):
         shop = True
     if church:
         shop = False                                # (no shopfronts on a church, Cluj 2026-10-15)
@@ -1462,6 +1519,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     else:
         if roof in DOME_ROOFS:
             h = max(2.5, h - dome_rise(roof, hw, attrs.get("roof_height")))
+        elif vault and (mapped_roof_h(roof, attrs.get("roof_height")) is not None or h_src != "ign_bdtopo_eave"):
+            vault_h = min(mapped_roof_h(roof, attrs.get("roof_height")) or roof_rise(roof, shw, None),
+                          h - VAULT_WALL_MIN_M)
+            h -= vault_h
         elif attrs.get("roof_height") and np.isfinite(attrs["roof_height"]) and roof != "flat":
             h = max(2.5, h - float(attrs["roof_height"]))
         elif roof != "flat" and h_src != "ign_bdtopo_eave":     # (BD TOPO's height without a rise: the eaves')
@@ -1473,7 +1534,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             h = max(2.5, h - measured_rise)
         if nf is None:
             # a church: one tall storey (Cluj's St. Michael's, 25 m, came out as three 8 m floors)
-            nf = 1 if church else max(1, int(round(h / floor_h)))
+            nf = 1 if church or vault_hall else max(1, int(round(h / floor_h)))
     nf = max(1, min(nf, 120))
     floor_h = h / nf
     # (a tower built before the curtain walls, by its year: tower_era; with a mapped material, that material)
@@ -1484,6 +1545,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         te == "masonry" or (te == "mixed" and _hash01(seed, "era tower") < TOWER_MIXED_MASONRY))
     if shed or barn:
         facade, band, plain = SIDING, None, True
+    elif vault_hall:
+        facade, band, plain = f"{METALWALL}|{int(_hash01(seed, 'wc') * len(WALL_TINTS[METALWALL]))}", None, True
     else:
         # glass curtain walls on towers; the mid-rises of old city cores (and a share of the older towers) are
         # masonry with punched windows (Midtown's street photos, 2026-10-14: the theatre district's 5-15 storey
@@ -1519,7 +1582,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             band = (BAND_OFFICE if seed < 0.5 else BAND_OFFICE2) if tall else BAND_PANEL
         else:
             u_brick = _hash01(seed, "brick")
-            detached = home or ((cls in HOUSE_CLASSES or (area < 260 and not shop)) and not row and neighbours == 0)
+            detached = home or ((cls in HOUSE_CLASSES or (area < 260 and not shop and not inst)) and not row
+                                 and neighbours == 0)
             share = region_brick * (1.15 if row else 0.35 if detached else 1.0)
             if detached and not row and style.house_brick is not None:
                 share = style.house_brick
@@ -1541,7 +1605,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         plain = False
     wall = None
     house = (cls in HOUSE_CLASSES or (area < 260 and not shop and not industrial)) and not row and not shed \
-        and not part \
+        and not part and not inst \
         and neighbours == 0 and area < 300         # a long "residential" block is not a house (Fells Point)
     house = house or (home and not shed)
     if house and band is not BAND_BRICK and nf <= 3:
@@ -1648,12 +1712,14 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     elif garage:
         facade, band, plain = FACADE_TINTS[3], BAND_PANEL, False
     windows = True
-    if not (shed or barn or row or house or terminal or garage or church) and nf <= 2 and roof == "flat" \
+    if not (shed or barn or row or house or terminal or garage or church or inst) and nf <= 2 and roof == "flat" \
             and (area >= BIG_BOX_M2 or industrial) and not (low and cls in NZ_SCHOOL_CLASSES) \
             and cls not in HOUSE_CLASSES and cls != "apartments":
         kind = METALWALL if industrial else PANEL
         wall = f"{kind}|{int(_hash01(seed, 'wc') * len(WALL_TINTS[kind]))}"
         facade, windows = wall, False
+    if vault_hall:
+        windows, shop = False, False
     rmat = str(attrs.get("roof_material") or "").lower()
     # a dome with no roof material, or "slate" over stone walls (Overture's roof_material has no stone or marble: the
     # US Capitol's marble dome, OSM roof:material=marble, comes as slate; a flat "slate" roof there too, its drum's and
@@ -1702,7 +1768,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     elif style.roof_paints and roof != "flat" and not part:     # (the region's roof colours, sheds' too)
         _w, mat, tint = weighted(style.roof_paints, _hash01(seed, "roof"))
         roof_mat = paint_look(mat, tint)
-    elif roof == "flat" or barn or shed:
+    elif roof == "flat" or barn or shed or vault_hall:
         roof_mat = ROOF_FLAT if roof == "flat" else ROOF_METAL
         roof_mat = f"{roof_mat}|{int(_hash01(seed, 'roof') * len(ROOF_TINTS[roof_mat]))}"
     elif part and float(attrs.get("building_height") or 0.0) >= CROWN_MIN_M:
@@ -1771,7 +1837,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 deck=garage and roof == "flat",
                 pitch=math.degrees(dmath.atan2(dome_rise(roof, hw, rh), max(float(hw), 0.1))) if roof in DOME_ROOFS
                 else (mapped_pitch(roof, shw, attrs.get("roof_height")) or style.pitch),
-                across=across, hi=hi, roof_h=mapped_roof_h(roof, attrs.get("roof_height")), hf=hf, skel=skel,
+                across=across, hi=hi,
+                roof_h=mapped_roof_h(roof, attrs.get("roof_height")) if vault_h is None else vault_h, hf=hf, skel=skel,
                 skel_cap=skel_cap, slope_dir=_slope_dir(roof, attrs.get("roof_direction")), eave=eave)
     if skel:
         spec.pitch = skel_pitch
@@ -4418,12 +4485,27 @@ def _in_median(c, roads_xy):
     return False
 
 
-def _ml_false(ring, bridges_xy, water_xy, roads_xy=None):
+def _decks_wide(bridges_xy):
+    """The lines of bridges_xy with a half-width (bridge_lines' road decks), a RoadLines; none from a plain list (a
+    footbridge's line alone would drop whatever stands within ML_ROAD_M of it)."""
+    out = RoadLines()
+    for ln, h in zip(bridges_xy, getattr(bridges_xy, "half", None) or []):
+        if h is not None:
+            out.append(ln)
+            out.half.append(h)
+    return out
+
+
+def _ml_false(ring, bridges_xy, water_xy, roads_xy=None, decks_xy=None):
     """A machine-learned footprint (Microsoft's, Google's) that is a bridge deck, a boat or a vehicle: a road bridge
     runs through it, its centre lies on mapped water (Tower Bridge's river: barges as brick buildings, 2026-10-18), on
     a public road's lanes (_on_lanes: a lorry on a Norwegian trunk road stood as a white building over the lanes,
-    GitHub #2; one in I-280's fast lane, ML_ROAD_EDGE_M) or in a dual carriageway's median (_in_median, GitHub #90)."""
-    if bridges_xy and road_through(ring, bridges_xy) >= ML_BRIDGE_M:
+    GitHub #2; one in I-280's fast lane, ML_ROAD_EDGE_M) or in a dual carriageway's median (_in_median, GitHub #90).
+    On a road bridge the lanes count too: a lorry in a 3-lane flyover's outer lane clears its centre line by a metre,
+    and road_lines holds only the roads' ground parts (GitHub #1709, NH34 at Sikandarabad). decks_xy: _decks_wide of
+    bridges_xy, made once a tile (None: made here)."""
+    if bridges_xy and (road_through(ring, bridges_xy) >= ML_BRIDGE_M
+                       or _on_lanes(ring.mean(0), _decks_wide(bridges_xy) if decks_xy is None else decks_xy)):
         return True
     if roads_xy and (_on_lanes(ring.mean(0), roads_xy) or _in_median(ring.mean(0), roads_xy)):
         return True
@@ -4522,16 +4604,21 @@ def way_lines(frame, road_layers, x0, y0, margin=ML_FAR_FROM_WAY_M + 20.0, size=
 
 
 def bridge_lines(frame, road_layers, x0, y0, margin=50.0, size=256.0):
-    """Polylines (k, 2) relative to (x0, y0) of the road bridges near the tile (their bridge ranges)."""
+    """Polylines (k, 2) relative to (x0, y0) of the road bridges near the tile (their bridge ranges), a RoadLines: .half
+    the deck's half-width of a public road's or a racetrack's bridge (ML_ROAD_CLASSES), None for the others (a
+    footbridge): _ml_false's on-the-lanes test on a deck (GitHub #1709)."""
     import roads as roadsmod
-    out = []
+    out = RoadLines()
     for f in road_layers:
         if f is None or len(f.kind) == 0:
             continue
         bs = roadsmod.bridge_specs(f)
+        cls = f.attrs.get("class")
         for i in range(len(f.kind)):
             if bs[i] is None:
                 continue
+            w = float(bs[i].width)      # (the deck's width; only a public road's or a racetrack's: ML_ROAD_CLASSES)
+            half = w / 2 if cls is not None and str(cls[i]) in ML_ROAD_CLASSES and np.isfinite(w) and w > 0 else None
             for ring in roadsmod.bridge_parts(f, i):
                 e, n = mapgeom.enu_xy(f, frame, ring)
                 xy = np.stack([e - x0, n - y0], 1)
@@ -4539,6 +4626,7 @@ def bridge_lines(frame, road_layers, x0, y0, margin=50.0, size=256.0):
                         xy[:, 1].max() < -margin or xy[:, 1].min() > size + margin:
                     continue
                 out.append(xy)
+                out.half.append(half)
     return out
 
 
@@ -4969,6 +5057,9 @@ PART_OWN = ("roof_shape", "facade_color", "roof_color", "roof_height", "facade_m
             "roof_direction", "roof_orientation")
 
 
+PART_HEIGHTS = ("height", "min_height", "num_floors", "min_floor")
+
+
 def _parts_index(f):
     """{building id: [rows]} of a building parts layer, kept on it (the cells stay decoded in memory: every tile of
     them looks parts up again)."""
@@ -5028,7 +5119,7 @@ class _PartsOf:
         # (its own roof shape and mapped colours: hudsontadams' PR #167)
         # (and its roof height, materials and roof direction where the layer has them: a part's own roof height was read
         # and dropped, research 2026-11-10)
-        own = {k: (a[k][i] if k in a else None) for k in PART_OWN}
+        own = {k: (a[k][i] if k in a else None) for k in PART_OWN + PART_HEIGHTS}
         if self.colours is not None and "src_record" in a:
             own = self.colours.fill(own, a["src_record"][i])
         return np.stack([e, n], 1), _part_heights(a, i), own
@@ -5291,6 +5382,9 @@ PARTS_COVER_MIN = 0.5           # share of the outline the parts cover (grid sam
 PARTS_COVER_SAMPLES = 400       # about this many samples inside an outline
 PARTS_COVER_MIN_H = 2.5         # m: an outline mapped lower than this is a base or an area, not drawn under its parts
 PARTS_GROUND_M = 0.5            # m: a part whose bottom is higher than this is off the ground
+# ... but parts that all start at a grounded outline's roof (its mapped height, or its storeys) are what stands on that
+# roof: the outline is the building under them (GitHub #590, Belgorod's 17-storey blocks with their parts at 51-57 m)
+PARTS_ROOF_TOL_M = 0.5          # m: slack between a mapped roof height and a rooftop part's base
 
 
 def parts_cover(outline, part_rings):
@@ -5310,6 +5404,68 @@ def parts_cover(outline, part_rings):
     for r in part_rings:
         hit |= np.asarray(Path(np.asarray(r, np.float64)[:, :2]).contains_points(g), bool)
     return float(hit.mean())
+
+
+def _part_on_roof(p, floor_m):
+    """Part p (ring, (own height, bottom) or None, attributes), its storeys counted at its building's storey height."""
+    a = p[2] if len(p) > 2 else {}
+    if "min_floor" not in a:
+        return p
+    top, mh, nf, f0 = (float(v) if v is not None and np.isfinite(v) else None for v in (a.get(k) for k in PART_HEIGHTS))
+    f0 = max(f0 or 0.0, 0.0)
+    bottom = f0 * floor_m if mh is None else max(mh, 0.0)
+    hh = None
+    if top is not None and top > bottom + PART_MIN_THICK_M:
+        hh = (top - bottom, bottom)
+    elif nf is not None and nf > 0:
+        hh = (max(floor_m, (nf - f0) * floor_m), bottom)
+    return (p[0], hh) + tuple(p[2:])
+
+
+def _rooftop_parts(at, bparts):
+    """(the roof's height, the parts on it) of a building whose parts all stand on its outline's roof, its storeys and
+    theirs of one height; (None, bparts) for any other. Only a flat roof (or none mapped: drawn flat): a pitched one is
+    at its mapped height along its ridge alone, and a part beside the ridge would hang over the slope. The roof is at
+    the lowest part's bottom, so nothing gapes where the two are mapped a little apart."""
+    if str(at.get("roof_shape") or "flat").lower() != "flat":
+        return None, bparts
+    for k, limit in (("min_height", PARTS_GROUND_M), ("min_floor", 0.0)):
+        bottom = at.get(k)
+        if bottom is not None and np.isfinite(bottom) and bottom > limit:
+            return None, bparts
+    h, floors = at.get("height"), at.get("num_floors")
+    h = float(h) if h is not None and np.isfinite(h) and h > 0 else None
+    floors = float(floors) if floors is not None and np.isfinite(floors) and floors >= 1 else None
+    if _implausible_ml_height(h, floors, str(at.get("height_src") or "")):
+        h = None
+    if h is None and floors is not None:
+        h = floors * FLOOR_M
+    if h is None or h < PARTS_COVER_MIN_H:
+        return None, bparts
+    parts = bparts if floors is None else [_part_on_roof(p, h / floors) for p in bparts]
+    # (a part without its own height is drawn from the ground by tile_buildings)
+    lowest = min(p[1][1] if p[1] is not None else 0.0 for p in parts)
+    return (lowest, parts) if abs(lowest - h) <= PARTS_ROOF_TOL_M else (None, bparts)
+
+
+def _seat_roof_parts(items):
+    """items (tile_buildings') with the parts on a restored body's roof (Spec.roof_of: (building, the roof's height over
+    its ground); None for the height on the body itself) seated on that roof as drawn: each footprint has
+    its own highest ground, and on a slope a part stood metres into its body, or over it. The meshes and the collision
+    both read the ground given here (base_z). A part without its body (over water, on the road) keeps its own."""
+    tops = {}
+    for spec, gmin, gmax in items:
+        if spec.roof_of is not None and spec.roof_of[1] is None:
+            top = base_z(spec, gmin, gmax) + float(spec.min_h or 0.0) + float(spec.height)
+            tops[spec.roof_of[0]] = max(top, tops.get(spec.roof_of[0], top))
+    if not tops:
+        return items
+    out = []
+    for spec, gmin, gmax in items:
+        if spec.roof_of is not None and spec.roof_of[1] is not None and spec.roof_of[0] in tops:
+            gmin = gmax = tops[spec.roof_of[0]] - spec.roof_of[1]
+        out.append((spec, gmin, gmax))
+    return out
 
 
 def _outline_under_parts(at, bparts):
@@ -5497,6 +5653,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     # building id -> [(ring in the anchor frame, (own height, bottom), own attrs)]
     parts_of = _PartsOf(frame, part_layers, col_idx if col_idx is not None and col_idx.c is not None else None)
     nyc_idx = nyc.index() if nyc is not None else None
+    decks_xy = _decks_wide(bridges_xy or ())        # (_ml_false's lanes on a bridge)
     seen = set()
     turbines = None                             # (turbine_points, looked up at the first building)
     # the decks' and the tunnels' floors at their heights (decks): a building such a floor runs through gets its way at
@@ -5584,7 +5741,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if turbines and turbine_base(e, n, turbines):
                 continue                # (a turbine's base: TURBINE_BASE_M2)
             at = {k: (a[k][i] if k in a else None) for k in
-                  ("class", "subtype", "height", "num_floors", "min_height", "roof_shape", "roof_height", "name",
+                  ("class", "subtype", "height", "num_floors", "min_height", "min_floor", "roof_shape",
+                   "roof_height", "name",
                    "facade_material", "facade_color", "roof_material", "roof_color", "roof_orientation",
                    "roof_direction", "height_src", "roof_rise")}
             if row_cols is not None and row_cols[i] != (None, None):
@@ -5655,6 +5813,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 if not bparts and sky_body_h is not None:   # (no part over it: the outline at its parts' height)
                     at = dict(at, height=sky_body_h, roof_height=None, roof_shape="flat", _parts_drawn=True)
                     sky_body_h = None
+            rooftop_base = None
+            if PARTS_COVER_ON and bparts and nyc_group is None and sky_body_h is None:
+                rooftop_base, bparts = _rooftop_parts(at, bparts)
             if bparts and any(p[1] is not None for p in bparts):
                 # drawn as its parts, with the building's class and one look for all of them; a part
                 # without a height takes the building's (else its lowest known part's)
@@ -5730,6 +5891,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                   .lower() not in STEEL_MATERIALS else None})
                     if nyc_group is not None:
                         attrs[-1]["_photo_group"] = nyc_group
+                    if rooftop_base is not None:
+                        attrs[-1]["_roof_of"] = (str(key), rooftop_base)
                     looks.append(look)
                     mins.append(pmh)
                 if key is not None:
@@ -5738,6 +5901,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 # have their tower's, steeple_part; Codex review of a92a4828)
                 if sky_body_h is not None:      # (the skyline's body under its tall parts: sky_body)
                     at = dict(at, height=sky_body_h, roof_height=None, roof_shape="flat", _parts_drawn=True)
+                elif rooftop_base is not None:
+                    at = dict(at, height=rooftop_base, roof_shape="flat", roof_height=None, _parts_drawn=True,
+                              _roof_of=(str(key), None))
                 elif not (PARTS_COVER_ON and _outline_under_parts(at, bparts)
                           and parts_cover(np.stack([e, n], 1), [p[0] for p in bparts]) < PARTS_COVER_MIN):
                     continue
@@ -5752,7 +5918,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if rails_xy and on_rail_bed(ring, rails_xy):        # (a building on a railway's bed: BNE_RAIL_XING)
                 continue
             is_ml = "src_dataset" in a and str(a["src_dataset"][i]) != "OpenStreetMap"
-            if is_ml and _ml_false(ring, bridges_xy, water_xy, ml_roads_xy if ml_roads_xy is not None else roads_xy):
+            if is_ml and _ml_false(ring, bridges_xy, water_xy, ml_roads_xy if ml_roads_xy is not None else roads_xy,
+                                    decks_xy):
                 continue
             if key is not None:
                 seen.add(key)
@@ -5761,8 +5928,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if mh <= 0.5 and roads_xy and _area2(ring) / 2 >= SITE_M2 and road_through(ring, roads_xy) >= ROAD_THROUGH_M:
                 continue                # a mapped site, not a building (SITE_M2)
             flat = str(at.get("roof_shape") or "flat").lower() == "flat"
-            pieces, drop = ([ring], 0.0) if is_ml or mh > 0.5 or not flat or str(at.get("class") or "") in \
-                BRIDGE_CLASSES else ground_pieces(frame, ring, x0, y0, elev)
+            pieces, drop = ([ring], 0.0) if is_ml or mh > 0.5 or not flat or at.get("_roof_of") is not None \
+                or str(at.get("class") or "") in BRIDGE_CLASSES else ground_pieces(frame, ring, x0, y0, elev)
             if len(pieces) > 1:         # the pieces whose centre is this tile's (each piece in one tile)
                 pc_ = np.array([r_.mean(0) for r_ in pieces]) + [x0, y0]     # (clean rings: no closing point)
                 mine = (pc_[:, 0] >= x0) & (pc_[:, 0] < x1) & (pc_[:, 1] >= y0) & (pc_[:, 1] < y1) if own is None \
@@ -5961,7 +6128,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                      if k_ == "class" or at.get(k_) is None})
                     break
         valid_ground = ok[i0:i1].all()
-        if bag_match is not None and look is None and mh <= 0.5 and valid_ground:
+        roof_of = at.get("_roof_of")
+        if bag_match is not None and look is None and mh <= 0.5 and valid_ground and roof_of is None:
             import threedbag
             at = threedbag.apply(at, bag_match.match(float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean()),
                                                      abs(_area2(ring)) / 2, at.get("bag_id")))
@@ -5972,10 +6140,11 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 continue
             hlat, hlon = float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean())
             at = dict(at, _fr_location=(hlat, hlon), _fr_altitude=float(np.nanmean(g_all[i0:i1])),
-                      _fr_part=look is not None or mh > .5, _fr_neighbours=int(sh),
+                      _fr_part=look is not None or mh > .5 or roof_of is not None, _fr_neighbours=int(sh),
                       _fr_residential=bool(house_res[k]) if house_res is not None else False)
         spec = plan(ring, at, int(sh) if look is None else 0, clat, clon, look, town, dense, west_town, alpine, cover)
         spec.min_h = mh
+        spec.roof_of = roof_of
         # (a building drawn from its parts (the map's, New York's 3-D model's): its tank on its topmost part, the
         # building's storeys from its whole height; without, the setbacks took New York's tanks away)
         top_b = at.get("building_height")
@@ -6022,7 +6191,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             passages = (np.ascontiguousarray(np.concatenate(tun_passages[0]), np.float64),
                         np.ascontiguousarray(np.concatenate(tun_passages[1]), np.float64))
         out = road_clearance(out, carriageways, frame, x0, y0, elev, clear_stats, passages=passages)
-    return out
+    return _seat_roof_parts(out)
 
 
 # Toll plazas (the user's report at the Golden Gate Bridge, 2026-10-21: "Toll booths need work. west coast has one,
@@ -6374,6 +6543,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         if no_door:
             continue
         if on_main and not spec.wall and spec.roof == "flat" and spec.cls not in CHURCH_CLASSES \
+                and spec.cls not in INSTITUTION_CLASSES \
                 and _hash01(spec.seed, "shop") < MAIN_STREET_SHOPS:
             spec.shop = True                    # a main street's ground floor: a shopfront, no house door
             if not spec.plain:

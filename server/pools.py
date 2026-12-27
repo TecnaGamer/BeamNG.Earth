@@ -725,6 +725,12 @@ class RespawningPool:
         kwargs = dict(kwargs, initializer=functools.partial(_named_init, name, kwargs.get("initializer")),
                       initargs=tuple(kwargs.get("initargs", ())))         # (its processes named: proc_name)
         self.name, self._args, self._kwargs = name, args, kwargs
+        try:
+            import xproc
+            xproc.init_waits()
+        except Exception:
+            pass
+        self._ext_pids = set()
         self._state = RUNNING       # RUNNING; DRAINING (shutdown asked: no new job, its waiting ones still handed
         #                             over); SHUT (nothing waits or is on its way: the last executor shut down)
         self._burst = bool(burst)
@@ -1378,12 +1384,29 @@ class RespawningPool:
             procs = self._procs_now()
         return [p.pid for p in procs]
 
+    def _watched_pids(self):
+        """The process ids sampled for overdue (read only, never ended by it): this pool's workers, plus any other
+        process holding a live xproc lock that a worker of this pool is waiting on."""
+        own = self._pids()
+        ext = []
+        if own:
+            try:
+                import xproc
+                ext = xproc.waited_holders(own)
+            except Exception:
+                ext = []
+        self._ext_pids = set(ext)
+        if not ext:
+            return own
+        seen = set(own)
+        return own + [p for p in ext if p not in seen and not seen.add(p)]
+
     def cpu_sample(self, now=None):
         """The processes' CPU times read for overdue (at most every cpu.every s). True when read."""
         now = time.monotonic() if now is None else now
         if now - self.cpu._last < self.cpu.every:
             return False                # (before the process list: most calls end here)
-        return self.cpu.sample(now, self._pids())
+        return self.cpu.sample(now, self._watched_pids())
 
     def overdue(self, ran_s, limit_s, now=None, fut=None, what=None):
         """Why a job running for ran_s s with limit_s s to run is to be given up on (and the processes restarted:
@@ -1401,6 +1424,11 @@ class RespawningPool:
             return ""                   # (read once so far: decided at the next look, cpu.every s on)
         pid, used, over, total = got
         if used < CPU_BUSY_FRAC * over:
+            if self._ext_pids:
+                with self.cpu._lock:
+                    needs_second = any(len(self.cpu._hist.get(p, ())) == 1 for p in self._ext_pids)
+                if needs_second:
+                    return ""           # (an external lock holder was sampled once just now: decide at the next step)
             return f"running for {ran_s:.0f} s, its processes idle ({used:.1f} s CPU at most in the last {over:.0f} s)"
         if fut is None or fut not in self._warned:
             if fut is not None:

@@ -10,6 +10,7 @@ the RWBA chain at every exit, Kreuz and Dreieck from the sign text mapped in Ope
 carry it."""
 from runtimeprofiler import TileJobs
 import fast
+import functools
 import json
 import logging
 import os
@@ -89,7 +90,8 @@ def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, width
     # German Autobahn signs: a tile in Germany (real borders, behind a box) whose shards carry the German block
     german = _german(source, frame, tx, ty)
     autobahn = _autobahn(md, frame, tx, ty, elev, context, left_hand) if german else None
-    speeds = _speeds(frame, tx, ty, elev, context, decks, left_hand, mph, speedsigns.style(country, us), dej, towns)
+    speeds = _speeds(frame, tx, ty, elev, context, decks, left_hand, mph, speedsigns.style(country, us), dej, towns,
+                     country)
     dir_mesh, dir_faces = (_dirs(md, frame, tx, ty, elev, context, decks, left_hand, mph, out_dir, vfs_dir, aid,
                                  autobahn=german) if dirs else (None, {}))
     rsign_mesh = _rsigns(md, frame, tx, ty, elev, context, decks, left_hand, mph, country) if rsigns else None
@@ -130,13 +132,13 @@ def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, width
 _warned = -float('inf')
 
 
-def _speeds(frame, tx, ty, elev, context, decks, left_hand, mph, face, de_on=False, towns=None):
+def _speeds(frame, tx, ty, elev, context, decks, left_hand, mph, face, de_on=False, towns=None, country=None):
     """speedsigns.build_tile, or None: optional scenery never stops the other signs (towns: the town signs' towns,
     townentry.Towns.town_state, when they are on)."""
     global _warned
     try:
         return speedsigns.build_tile(frame, tx, ty, elev, context, decks, left_hand, mph, face, de_on=de_on,
-                                     towns=towns)
+                                     towns=towns, country=country)
     except Exception as error:
         _short()
         now = time.monotonic()
@@ -233,6 +235,22 @@ def _autobahn(md, frame, tx, ty, elev, context, left_hand):
         return None
 
 
+def _publish_sign(s, build, aid, tx, ty):
+    """Worker thread: build a sign tile, read inline JSON, and prepare pooled shape links/warm reads
+    off the event loop before delivery."""
+    result = build(aid, tx, ty)
+    if result is None or s is None:
+        return result
+    path, _n = result
+    out_dir = getattr(s, 'out_dir', None)
+    data = staging.inline_raw(out_dir, path) if out_dir else None
+    pre = staging.Inlined(result, data)
+    if data is not None and getattr(s, 'matslots', None) is not None:
+        files = {k: v for k, v in shape_files(aid, tx, ty).items() if k in data}
+        pre.prepared = staging.prepare_shape_files(s, files)
+    return pre
+
+
 class Tracker:
     """Bounded sign jobs for ready road tiles; old results cannot survive reset/rebase."""
     def __init__(self):
@@ -269,7 +287,8 @@ class Tracker:
         if jobs and self.pool is None:
             self.pool = TileJobs(WORKERS, 'highway-signs')
         for key in jobs:
-            future = loop.run_in_executor(self.pool, build, aid, *key)
+            job = functools.partial(_publish_sign, getattr(conn, 's', None), build)
+            future = loop.run_in_executor(self.pool, job, aid, *key)
             self.jobs[aid, key] = future
             future.add_done_callback(lambda f, a=aid, k=key, r=self.revision: self._built(conn, a, k, r, f))
 
@@ -283,16 +302,19 @@ class Tracker:
             if fast._ef.sign_result(self, aid, key, revision, True, None, time.monotonic()):
                 log.warning('Highway signs %s unavailable; road tile retained', key, exc_info=True)
             return
+        pre = result if isinstance(result, staging.Inlined) else None
+        if pre is not None:
+            result = pre.res
         n = result[1] if result is not None else None
         if not fast._ef.sign_result(self, aid, key, revision, False, n, time.monotonic()):
             return
         path, n = result
-        data = staging.inline_json(conn.s.out_dir, path)
+        data = pre.data if pre is not None else staging.inline_json(conn.s.out_dir, path)
         message = {'type': 'roads_tile', 'anchorId': aid, 'key': f's{key[0]}_{key[1]}',
                    'path': path, 'n': n}
         if data is not None:
             message['data'] = data
-        pool = getattr(conn.s, 'pool_shapes', None)
+        pool = pre.pool if pre is not None and pre.prepared is not None else getattr(conn.s, 'pool_shapes', None)
         if pool is not None and data is not None:
             # Old optional mesh files may remain on disk after an empty replacement.
             # Pool only the fields in this tile, never those stale files.
