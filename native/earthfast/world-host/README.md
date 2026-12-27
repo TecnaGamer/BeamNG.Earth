@@ -149,7 +149,7 @@ The fixtures under `tests/fixtures/road-*.mvt` are synthetic gzip MVT transporta
 
 ## Jobs in a Python worker
 
-`jobs` runs the terrain jobs that are still Python: `jobs::Owner` starts one worker process (`launcher.py --job-worker`, `server/jobworker.py`) and gives it one job at a time over two pipes. Nothing in the native server calls it yet.
+`jobs` runs the terrain jobs that are still Python: `jobs::Owner` starts one worker process (`launcher.py --job-worker`, `server/jobworker.py`) and gives it one job at a time over two pipes. `world::first_pool::Pool::with_worker` builds all terrain blocks of a session with it, finished, instead of the native provisional ones. The launcher does so with `BNGEARTH_JOB_WORKER`.
 
 - One thread owns one `Owner` and calls `ready` early, then `survey` once per anchor, `build` for each block and `tidy` after each answer. These calls block. The `Control` flags cancel a job or end the wait. All owners of a session use the same `Shared`.
 - The host names the files. After `build` returns an error none of them is left, except those in `retry`, which something still held open. After a success all of `Built::paths` belong to the host, also names without a file: up to 23 for each block.
@@ -157,4 +157,4 @@ The fixtures under `tests/fixtures/road-*.mvt` are synthetic gzip MVT transporta
 - A worker that dies, hangs or runs out of memory is replaced and its job repeated once. `Limits` has the times. A worker ends with its host; on Linux one that is frozen does so when it runs again. On Windows a job object for each worker holds the packaged program's loader and the Python it starts.
 - `jobs::program` reads the worker's command from the text of `BNGEARTH_JOB_WORKER`. Only offline sessions work so far.
 
-`tests/jobs` uses a small fake worker. To compare a real worker's blocks with the Python server's, run `python tools/native_worker_check.py` from the repository root with the server's Python packages installed.
+`tests/jobs` uses a small fake worker. To compare the blocks of a real worker, and whole sessions of the native server, with the Python server's, run `python tools/native_worker_check.py` from the repository root with the server's Python packages installed.

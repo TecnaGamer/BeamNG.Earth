@@ -13,11 +13,12 @@ use crate::{
         self,
         terrain::{Cache, Reuse},
     },
-    Reply, SendError, Server,
+    jobs, Reply, SendError, Server,
 };
 use earth_world::terrain::{anchor::Anchor, resident};
 use serde_json::{value::RawValue, Value};
 use std::{
+    collections::HashMap,
     io,
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, Mutex},
@@ -51,8 +52,24 @@ pub enum Error {
     Elevation(resident::Error),
     Files(io::Error),
     Reply(provisional::Error),
+    Worker(jobs::Fault),
     Panicked,
     Cancelled,
+}
+
+/// The Python worker of one thread, and what it said about each anchor.
+pub(super) struct Worker {
+    pub owner: jobs::Owner,
+    surveys: HashMap<u64, jobs::Survey>,
+}
+
+impl Worker {
+    pub fn new(shared: Arc<jobs::Shared>) -> Self {
+        Self {
+            owner: jobs::Owner::new(shared),
+            surveys: HashMap::new(),
+        }
+    }
 }
 
 #[must_use = "finish on the original server to release the reservation and files"]
@@ -291,6 +308,60 @@ impl First {
             job: self,
             result,
             files,
+        }
+    }
+
+    /// Have the Python worker build the finished block. The cache is only for
+    /// the ground under a car that is not on this block.
+    pub(super) fn build_finished(
+        self,
+        worker: &mut Worker,
+        cache: &Cache<'_>,
+        session: &Session,
+        control: &jobs::Control<'_>,
+    ) -> Completion {
+        let mut paths = vec![];
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let place = self.anchor.place();
+            let survey = match worker.surveys.get(&self.aid) {
+                Some(&survey) => survey,
+                None => {
+                    let survey = worker.owner.survey(self.aid, place, self.size, control);
+                    let survey = survey.map_err(Error::Worker)?;
+                    worker.surveys.insert(self.aid, survey);
+                    survey
+                }
+            };
+            let plan = match &self.target {
+                Target::Anchor(_, plan) => Some(plan),
+                Target::Follow { .. } => None,
+            };
+            let block = jobs::Block {
+                anchor: self.aid,
+                place,
+                survey,
+                center: self.target.center(),
+                size: self.size,
+                provisional: false,
+                ground_at: plan.and_then(|p| p.place).unwrap_or_default(),
+            };
+            let mut serial = || session.serial();
+            let built = worker
+                .owner
+                .build(&block, control, &mut serial, &mut paths)
+                .map_err(Error::Worker)?;
+            paths.extend_from_slice(&built.paths);
+            Terrain::finished(plan, block.center, self.size, &built, session, |place| {
+                self.ground_at(cache, place, &|| (control.cancelled)())
+            })
+            .map_err(Error::Reply)
+        }))
+        .unwrap_or(Err(Error::Panicked));
+        let name = |p: std::path::PathBuf| p.into_os_string().into_string();
+        Completion {
+            job: self,
+            result,
+            files: paths.into_iter().filter_map(|p| name(p).ok()).collect(),
         }
     }
 }

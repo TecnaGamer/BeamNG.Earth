@@ -5,6 +5,15 @@ edition = "2021"
 description = "BeamNG.Earth launcher decisions and Steam status"
 license = "MIT"
 publish = false
+default-run = "earth-launcher"
+
+# The world host's stand-in for server/jobworker.py, for tests/cached_join/worker.rs.
+[[bin]]
+name = "fake-session-worker"
+path = "../earthfast/world-host/tests/jobs/fake.rs"
+required-features = ["cached-world"]
+test = false
+doc = false
 
 [dependencies]
 # Use the same ring provider as the radio client. Restrict the opt-in

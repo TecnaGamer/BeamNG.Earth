@@ -1,11 +1,19 @@
 //! Bounded anchor and follow terrain jobs. The host owns the reservation until it processes
 //! the completion, even if a disconnect cancels a queued build.
 use super::{
-    first::{Completion, First},
+    first::{Completion, First, Worker},
     revision::Session,
 };
-use crate::elevation::mirror::terrain::{Cache, Reuse};
+use crate::{
+    elevation::mirror::{
+        terrain::{Cache, Reuse},
+        Roots,
+    },
+    jobs,
+};
 use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
     io,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -20,6 +28,7 @@ use std::{
 const PER_CONNECTION: usize = 2;
 type Flag = Arc<AtomicBool>;
 type Wake = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
+type Done = mpsc::SyncSender<(Flag, Box<Completion>)>;
 
 struct Work {
     job: First,
@@ -31,10 +40,66 @@ pub struct Pool {
     results: mpsc::Receiver<(Flag, Box<Completion>)>,
     workers: Vec<thread::JoinHandle<()>>,
     capacity: usize,
+    credits: usize,
     wake: Wake,
     reuse: Arc<OnceLock<Mutex<Reuse>>>,
     clock: (f64, Instant),
     pending: Vec<(u64, Flag)>,
+}
+
+/// The queue as the only worker sees it, also in the middle of a job.
+struct Queue {
+    from: mpsc::Receiver<Work>,
+    waiting: RefCell<VecDeque<Work>>,
+    closed: Cell<bool>,
+    done: Done,
+    wake: Wake,
+}
+
+impl Queue {
+    fn look(&self) {
+        loop {
+            match self.from.try_recv() {
+                Ok(work) => self.waiting.borrow_mut().push_back(work),
+                Err(e) => {
+                    self.closed.set(e == mpsc::TryRecvError::Disconnected);
+                    break;
+                }
+            }
+        }
+        // A long job must not keep the credits of those behind it that nobody wants.
+        let left = |w: &mut Work| w.cancelled.load(Ordering::Relaxed);
+        let mut waiting = self.waiting.borrow_mut();
+        while let Some(i) = waiting.iter_mut().position(left) {
+            let work = waiting.remove(i).expect("just found");
+            self.hand_in(work.cancelled, work.job.cancel());
+        }
+    }
+
+    fn hand_in(&self, flag: Flag, result: Completion) {
+        // There is room for every admitted job, and the pool outlives this thread.
+        let _ = self.done.send((flag, Box::new(result)));
+        if let Some(notify) = self.wake.get() {
+            notify();
+        }
+    }
+
+    /// Does anybody want one of the queued jobs?
+    fn wanted(&self) -> bool {
+        self.look();
+        !self.waiting.borrow().is_empty()
+    }
+
+    /// The pool shuts down.
+    fn closed(&self) -> bool {
+        self.look();
+        self.closed.get()
+    }
+
+    fn next(&self) -> Option<Work> {
+        let queued = self.waiting.borrow_mut().pop_front();
+        queued.or_else(|| self.from.recv().ok())
+    }
 }
 
 impl Pool {
@@ -43,7 +108,7 @@ impl Pool {
     /// includes queued, running and completed jobs awaiting collection.
     pub fn new(
         session: Arc<Session>,
-        root: impl crate::elevation::mirror::Roots + Clone + Send + 'static,
+        root: impl Roots + Clone + Send + 'static,
         budget_mib: u16,
         workers: usize,
         capacity: usize,
@@ -54,28 +119,9 @@ impl Pool {
                 "invalid first terrain pool configuration",
             ));
         }
-        // Tile modification times use Unix seconds. Advance that epoch
-        // monotonically even if the wall clock changes during the session.
-        let epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_secs_f64();
-        let start = Instant::now();
-        let (submit, queue) = mpsc::sync_channel::<Work>(capacity);
+        let (mut pool, queue, done) = Self::empty(capacity)?;
+        let (epoch, start) = pool.clock;
         let queue = Arc::new(Mutex::new(queue));
-        // Every admitted job reserves a result slot. Joining at shutdown
-        // cannot require the host to drain replies concurrently.
-        let (done, results) = mpsc::sync_channel(capacity);
-        let mut pool = Self {
-            submit: Some(submit),
-            results,
-            workers: Vec::with_capacity(workers),
-            capacity,
-            wake: Wake::default(),
-            reuse: Arc::default(),
-            clock: (epoch, start),
-            pending: Vec::with_capacity(capacity),
-        };
         for i in 0..workers {
             let wake = pool.wake.clone();
             let reuse = pool.reuse.clone();
@@ -112,6 +158,89 @@ impl Pool {
         Ok(pool)
     }
 
+    /// One Python worker builds all blocks, finished. It can take long to give
+    /// up a job, so each connection has one credit more. The receiver gets the
+    /// result of the worker's first start. The mirror and its budget are for the
+    /// ground under a car that is not on its block.
+    pub fn with_worker(
+        session: Arc<Session>,
+        root: impl Roots + Send + 'static,
+        budget_mib: u16,
+        settings: jobs::Settings,
+        capacity: usize,
+    ) -> io::Result<(Self, mpsc::Receiver<Result<(), jobs::Fault>>)> {
+        let (mut pool, from, done) = Self::empty(capacity)?;
+        let (epoch, start) = pool.clock;
+        pool.credits = 3;
+        let wake = pool.wake.clone();
+        let shared = jobs::Shared::new(settings);
+        let (tell, started) = mpsc::sync_channel(1);
+        let run = move || {
+            let mut worker = Worker::new(shared);
+            let queue = Queue {
+                from,
+                waiting: RefCell::default(),
+                closed: Cell::new(false),
+                done,
+                wake,
+            };
+            let idle = jobs::Control {
+                cancelled: &|| false,
+                waiting: &|| false,
+                stop: &|| queue.closed(),
+            };
+            let _ = tell.send(worker.owner.ready(&idle));
+            while let Some(Work { job, cancelled }) = queue.next() {
+                let stop = || cancelled.load(Ordering::Relaxed);
+                let result = if stop() {
+                    job.cancel()
+                } else {
+                    let cache = Cache {
+                        root: &root,
+                        now: epoch + start.elapsed().as_secs_f64(),
+                        budget_mib,
+                    };
+                    let control = jobs::Control {
+                        cancelled: &stop,
+                        waiting: &|| queue.wanted(),
+                        ..idle
+                    };
+                    job.build_finished(&mut worker, &cache, &session, &control)
+                };
+                queue.hand_in(cancelled, result);
+                worker.owner.tidy(&idle);
+            }
+        };
+        let name = thread::Builder::new().name("bnge-first-worker".into());
+        pool.workers.push(name.spawn(run)?);
+        Ok((pool, started))
+    }
+
+    fn empty(capacity: usize) -> io::Result<(Self, mpsc::Receiver<Work>, Done)> {
+        // Tile modification times use Unix seconds. Advance that epoch
+        // monotonically even if the wall clock changes during the session.
+        let epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_secs_f64();
+        let (submit, queue) = mpsc::sync_channel::<Work>(capacity);
+        // Every admitted job reserves a result slot. Joining at shutdown
+        // cannot require the host to drain replies concurrently.
+        let (done, results) = mpsc::sync_channel(capacity);
+        let pool = Self {
+            submit: Some(submit),
+            results,
+            workers: vec![],
+            capacity,
+            credits: PER_CONNECTION,
+            wake: Wake::default(),
+            reuse: Arc::default(),
+            clock: (epoch, Instant::now()),
+            pending: Vec::with_capacity(capacity),
+        };
+        Ok((pool, queue, done))
+    }
+
     /// Enable only when the host has budgeted WINDOW_MIB for the entire pool.
     pub fn enable_window(&self) {
         self.reuse.get_or_init(Mutex::default);
@@ -141,7 +270,7 @@ impl Pool {
     pub fn can_submit(&self, id: u64) -> bool {
         self.submit.is_some()
             && self.pending() < self.capacity
-            && self.pending.iter().filter(|(c, _)| *c == id).count() < PER_CONNECTION
+            && self.pending.iter().filter(|(c, _)| *c == id).count() < self.credits
     }
 
     /// Submit in request order. A newer anchor preparation supersedes older

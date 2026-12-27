@@ -121,8 +121,11 @@ fn main() -> ExitCode {
             };
             let _performance = player::prepare(&plan, &mut vars);
             #[cfg(feature = "cached-world")]
-            if env::var_os("BNGE_PINNED_DEM").is_some() || cached_world::validate(&plan).is_ok() {
-                return match cached_world::run(&plan, &_performance) {
+            if env::var_os("BNGE_PINNED_DEM").is_some()
+                || env::var_os(earth_world_host::jobs::PROGRAM).is_some()
+                || cached_world::validate(&plan).is_ok()
+            {
+                return match cached_world::run(&plan, &_performance, vars) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {
                         eprintln!("{program}: ERROR cached world: {e}");

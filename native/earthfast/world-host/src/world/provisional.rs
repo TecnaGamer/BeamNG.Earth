@@ -1,7 +1,12 @@
 //! Private anchor and follow revisions. Only for unpainted ground without
 //! imagery, far cover, leaf calendars or fuel shapes. The caller owns the
 //! files, ticket and refinement, and must check provisional mode is enabled.
-use super::prepare::Plan;
+use super::{
+    materials::MATERIALS,
+    prepare::Plan,
+    revision::{Masks, Session},
+};
+use crate::jobs::Built;
 use earth_world::terrain::{resident::Block, Contact, Grid};
 use serde::{ser::SerializeMap, Serialize, Serializer};
 use serde_json::{
@@ -52,8 +57,10 @@ pub struct Terrain {
     pub heightmap: String,
     pub ter: String,
     pub ground_z: Option<f64>,
-    masks: Option<super::revision::Masks>,
+    masks: Option<Masks>,
     source: Source,
+    /// Graded: no other revision of this block follows.
+    finished: bool,
 }
 
 impl Terrain {
@@ -172,12 +179,8 @@ impl Terrain {
                 None
             }
             Source::Anchor { place, .. } => {
-                let mut z = Self::height_at(block, center, square, place.unwrap_or_default())?;
-                if let (None, Some(place)) = (z, place) {
-                    let up = away(place).filter(|up| up.is_finite());
-                    z = Some(Self::rounded(up.ok_or(Error::NeedsGroundLookup)?)?);
-                }
-                z
+                let z = Self::height_at(block, center, square, place.unwrap_or_default())?;
+                Self::ground(z, place, away)?
             }
         };
         Ok(Self {
@@ -193,10 +196,67 @@ impl Terrain {
             ground_z,
             masks: None,
             source,
+            finished: false,
         })
     }
 
-    pub(super) fn with_masks(mut self, masks: Option<super::revision::Masks>) -> Self {
+    /// The block's own height, or for a car outside it the one asked for.
+    fn ground(
+        z: Option<f64>,
+        place: Option<(f64, f64)>,
+        away: impl FnOnce((f64, f64)) -> Option<f64>,
+    ) -> Result<Option<f64>, Error> {
+        let (None, Some(place)) = (z, place) else {
+            return Ok(z);
+        };
+        let up = away(place).filter(|up| up.is_finite());
+        Self::rounded(up.ok_or(Error::NeedsGroundLookup)?).map(Some)
+    }
+
+    /// A finished block of the Python worker, checked there against its request.
+    /// Without a plan it is a follow block.
+    pub(super) fn finished(
+        plan: Option<&Plan>,
+        center: (f64, f64),
+        size: usize,
+        built: &Built,
+        session: &Session,
+        away: impl FnOnce((f64, f64)) -> Option<f64>,
+    ) -> Result<Self, Error> {
+        let ground_z = match plan {
+            Some(plan) => Self::ground(built.ground_z, plan.place, away)?,
+            None => None,
+        };
+        // As the Python server names them: without a list, every layer there is.
+        let used = match built.materials.is_empty() {
+            true => (0..built.layers.len()).collect(),
+            false => built.materials.clone(),
+        };
+        let masks = (!built.layers.is_empty()).then(|| Masks {
+            layers: used
+                .iter()
+                .map(|&i| session.game_path(&built.layers[i]))
+                .collect(),
+            materials: used.iter().map(|&i| MATERIALS[i]).collect(),
+        });
+        Ok(Self {
+            cx: center.0,
+            cy: center.1,
+            size,
+            square: 1.,
+            z_base: built.z_base,
+            max_height: built.max_height,
+            q: built.q,
+            heightmap: session.game_path(&built.heightmap),
+            ter: session.game_path(&built.ter),
+            ground_z,
+            masks,
+            source: plan.map_or(Source::Follow, Source::anchor),
+            finished: true,
+        })
+    }
+
+    pub(super) fn with_masks(mut self, masks: Option<Masks>) -> Self {
         self.masks = masks;
         self
     }
@@ -321,7 +381,8 @@ impl Serialize for Ready<'_> {
         out.serialize_entry("terrain", &self.terrain)?;
         // Ordinary driving rebases and returns to the car install a
         // complete raw block. Far jumps use the teleport protocol.
-        out.serialize_entry("provisional", &(self.plan.teleport && !self.plan.carback))?;
+        let raw = self.plan.teleport && !self.plan.carback && !self.terrain.0.finished;
+        out.serialize_entry("provisional", &raw)?;
         if let Some((x, y)) = self.plan.place {
             out.serialize_entry("px", &x)?;
             out.serialize_entry("py", &y)?;

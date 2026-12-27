@@ -15,8 +15,9 @@ mod platform;
 mod presence;
 mod profile;
 mod survey;
+mod worker;
 use backend::{Cached, Host};
-use earth_launcher::player::Performance;
+use earth_launcher::{player::Performance, server_env::Environment};
 use earth_transport::{Options, StartError};
 use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
@@ -239,7 +240,8 @@ fn job_mib(share: usize) -> usize {
     share.clamp(JOB_MIB, 512)
 }
 
-pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
+pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> io::Result<()> {
+    let program = worker::program(plan, |key| env::var_os(key))?;
     let surface = text(plan, "--surface")? == "on" && env::var_os("BNGE_PINNED_DEM").is_some();
     let slopes = surface && env::var("BNGE_SLOPE_ONLY").as_deref() == Ok("1");
     let cover_enabled = surface && env::var("BNGE_WORLDCOVER").as_deref() == Ok("1");
@@ -251,7 +253,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         plan,
         env::var_os("BNGE_PINNED_DEM").is_some()
             && env::var("BNGE_LIVE_WEATHER").as_deref() == Ok("1"),
-        painted,
+        painted || program.is_some(),
     )?;
     let Some(Value::Path(cache)) = plan.get("--cache-dir") else {
         return Err(invalid("--cache-dir"));
@@ -283,7 +285,10 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         .clamp(1, 64)
         .min(available)
         .min(usize::from(performance.choices.cores.unwrap_or(64)));
-    let capacity = workers * 2;
+    let (workers, capacity) = match program {
+        Some(_) => (1, worker::CAPACITY),
+        None => (workers, workers * 2),
+    };
     // Keep two owners on a four- or five-thread budget for simultaneous
     // drivers. Prefer three lanes when that still leaves a second owner.
     let lanes = if !cover_enabled {
@@ -315,8 +320,10 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     };
     let mut tiles = budget.caches.dem_tiles.max(0) as usize;
     let window_mib = mirror::terrain::WINDOW_MIB;
-    let reuse =
-        roads.is_none() && !painted && env::var_os("BNGE_TERRAIN_REUSE").is_none_or(|v| v != "0");
+    let reuse = program.is_none()
+        && roads.is_none()
+        && !painted
+        && env::var_os("BNGE_TERRAIN_REUSE").is_none_or(|v| v != "0");
     let kept = if reuse { window_mib } else { 0 };
     let workers = fit_workers(workers, tiles.saturating_sub(kept));
     let ground = workers.min(2);
@@ -391,7 +398,8 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     let mut attribution = String::from(
         "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen",
     );
-    if cover_enabled {
+    let made = |key| Ok::<_, io::Error>(program.is_some() && text(plan, key)? == "on");
+    if cover_enabled || made("--surface")? {
         attribution.push_str(" | ");
         attribution.push_str(earth_world_host::cover::CREDIT);
         attribution.push_str(" | Climate: Beck et al. (2023), Köppen-Geiger, CC BY 4.0");
@@ -405,7 +413,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
             );
         }
     }
-    if roads.is_some() {
+    if roads.is_some() || made("--roads")? || made("--sea")? {
         attribution.push_str(" | © OpenStreetMap contributors, Overture Maps Foundation. ODbL. © OpenStreetMap contributors. Available under the Open Database License. Data from TomTom. https://docs.overturemaps.org/attribution/");
     }
     let info = Description {
@@ -450,14 +458,23 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
     if painted && preset.is_some() {
         session = session.with_winter_slot();
     }
-    let per_job = session.job_paths();
-    let pool = Pool::new(
-        Arc::new(session),
-        root.to_owned(),
-        tile_mib as u16,
-        workers,
-        capacity,
-    )?;
+    let mut per_job = session.job_paths();
+    let (session, mirror) = (Arc::new(session), root.to_owned());
+    let by_worker = program.is_some();
+    let absolute = std::path::absolute(profile)?;
+    let pool = if let Some(program) = program {
+        per_job = Session::MAX_PATHS;
+        let paths = [&absolute, cache, &dir].map(PathBuf::as_path);
+        let settings = worker::settings(program, plan, performance, &budget, vars, paths)?;
+        let (pool, first) =
+            Pool::with_worker(session, mirror, tile_mib as u16, settings, capacity)?;
+        if !worker::started(&first, || shutdown.requested())? {
+            return Ok(());
+        }
+        pool
+    } else {
+        Pool::new(session, mirror, tile_mib as u16, workers, capacity)?
+    };
     if reuse {
         pool.enable_window();
     }
@@ -465,7 +482,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         winter: preset,
         wet: None,
         gravity: None,
-        profile: std::path::absolute(profile)?,
+        profile: absolute,
         info,
         pool,
         files: files::Files::start(dir.clone(), marker, per_job)?,
@@ -563,6 +580,8 @@ pub(super) fn run(plan: &Plan, performance: &Performance) -> io::Result<()> {
         let mut out = io::stdout().lock();
         let mode = if live {
             "LIVE WEATHER via Open-Meteo (0.1 degree cells)"
+        } else if by_worker {
+            "OFFLINE, terrain blocks by the Python worker"
         } else {
             "OFFLINE"
         };

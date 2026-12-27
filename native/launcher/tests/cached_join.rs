@@ -20,6 +20,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "cached_join/worker.rs"]
+mod worker;
+
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Scratch(PathBuf);

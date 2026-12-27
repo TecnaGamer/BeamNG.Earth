@@ -192,8 +192,18 @@ fn main() {
                     thread::sleep(Duration::from_millis(700));
                 }
                 answer["ok"] = block(args, &out, 22);
+                if word == "short" {
+                    answer["ok"]["roadsComplete"] = json!(false);
+                }
                 if word == "large" {
                     answer["mb"] = json!(5000);
+                }
+                // Much relief, and the car stands outside.
+                if word == "away" {
+                    let q = 2. * args["q"].as_f64().unwrap();
+                    answer["ok"]["q"] = json!(q);
+                    answer["ok"]["maxHeight"] = json!(q * 65536.);
+                    answer["ok"]["groundZ"] = json!(null);
                 }
             }
         }

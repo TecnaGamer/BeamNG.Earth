@@ -1,6 +1,6 @@
 //! Jobs that Python still does for the native server: a worker process (server/jobworker.py) over
 //! two pipes, started, fed, watched, cancelled, ended and replaced by the thread that owns it.
-//! Nothing calls this module yet but examples/job_worker.rs and the tests.
+//! Used by world::first_pool.
 //!
 //! The host names the files, removes them and decides about time and repeats. The worker computes
 //! and writes what it is told to write. Offline only so far.
@@ -612,6 +612,9 @@ impl Owner {
                         Ok(built)
                     }
                 });
+            if result.as_ref().is_ok_and(|built| !built.complete) {
+                say(&format!("{what}: map data or land cover was missing"));
+            }
             if result.is_err() {
                 retry.extend(names.paths.into_iter().filter(|path| {
                     fs::remove_file(path).is_err_and(|e| e.kind() != io::ErrorKind::NotFound)

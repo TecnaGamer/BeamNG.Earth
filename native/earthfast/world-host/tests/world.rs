@@ -963,6 +963,100 @@ fn a_car_outside_the_first_block_gets_its_own_ground_height() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[path = "jobs/setup.rs"]
+#[allow(dead_code)]
+mod setup;
+
+/// The files of a worker's block belong to the game that got it, and to nobody after a failure.
+#[test]
+fn a_worker_block_goes_to_one_game_and_leaves_with_it() {
+    use earth_world_host::{
+        elevation::mirror::Roots,
+        world::{first_pool::Pool, revision::Session},
+    };
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+    };
+    struct Faulty(PathBuf, Arc<AtomicBool>);
+    impl Roots for Faulty {
+        fn directory(&self, _: u32, _: i64, _: i64) -> &Path {
+            assert!(!self.1.load(Ordering::Relaxed), "synthetic bug");
+            &self.0
+        }
+    }
+    let root = std::env::temp_dir().join(format!("earth-first-worker-{}", std::process::id()));
+    origin_tiles(&root, |i, j| 300. + (i * j) as f32 / 1024.);
+    let dir = root.join("game/temp/beamngEarth/s1");
+    fs::create_dir_all(&dir).unwrap();
+    // The words at even places are for the survey of each anchor.
+    let words = r#"{"jobs":["good","away","good","away"]}"#;
+    fs::write(root.join("plan.json"), words).unwrap();
+    let written = || fs::read_dir(&dir).unwrap().count();
+    let bug = Arc::new(AtomicBool::new(false));
+    let settings = setup::settings(&root, Path::new(env!("CARGO_BIN_EXE_fake-job-worker")));
+    let session = Arc::new(Session::new(&dir).unwrap());
+    let mirror = Faulty(root.clone(), bug.clone());
+    let (mut pool, started) = Pool::with_worker(session, mirror, 4, settings, 2).unwrap();
+    started.recv().unwrap().unwrap();
+    let mut host = server();
+    host.service_mut().backend.info.sea = false;
+    let mut socket = connect(&host);
+    let mut greeting = full();
+    greeting["terrainFiles"] = json!(1);
+    greeting["version"] = json!("1.11.6-beta");
+    hello(&mut host, &mut socket, greeting);
+    let mut join = |host: &mut Host, request: usize| {
+        send(
+            &mut socket,
+            &json!({"type":"prepare_anchor","requestId":request,"lat":0.,"lon":0.,
+                "px":700.,"py":-600.}),
+        );
+        until(host, |f| f.requests == request);
+        build_first(host, &mut pool, &mut socket)
+    };
+    // The car is not on the block: its ground comes from the mirror, as with a native block.
+    let msg = join(&mut host, 1);
+    assert_eq!(
+        (&msg["groundZ"], &msg["provisional"]),
+        (&json!(372.037), &json!(false))
+    );
+    // The step the worker chose for this block, not the one of the anchor.
+    assert_eq!(
+        (&msg["terrain"]["q"], &msg["terrain"]["maxHeight"]),
+        (&json!(1. / 64.), &json!(1024.))
+    );
+    assert_eq!((written(), host.service().backend.removed.len()), (22, 0));
+    // A bug after the block was built: the files go back to the host, and the worker goes on.
+    bug.store(true, Ordering::Relaxed);
+    assert_eq!(join(&mut host, 2)["type"], "anchor_error");
+    let removed = std::mem::take(&mut host.service_mut().backend.removed);
+    assert_eq!((written(), removed.len()), (44, 23));
+    assert!(removed
+        .iter()
+        .all(|p| p.contains("hm_2_0_0_1") && Path::new(p).parent() == Some(&dir)));
+    assert_eq!(join(&mut host, 3)["type"], "anchor_ready");
+    // The game is gone and never says so. All files of its two blocks go, the masks too.
+    drop(socket);
+    until(&mut host, |f| !f.closed.is_empty());
+    let late = Instant::now() + Duration::from_secs(901);
+    let check = host.service().game_check(late);
+    assert!(host.service().backend.removed.is_empty());
+    let _ = host.begin_sweep(late, Some(check));
+    let removed = &host.service().backend.removed;
+    assert_eq!(removed.len(), 46);
+    for path in removed.iter().filter(|p| Path::new(p).exists()) {
+        fs::remove_file(path).unwrap();
+    }
+    assert_eq!(written(), 22);
+    drop(pool);
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn read_weather(s: &mut Host, sock: &mut TcpStream) -> Value {
     let start = Instant::now();
     sock.set_nonblocking(true).unwrap();
