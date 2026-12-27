@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Compare terrain blocks: the Python world server against a native host with a Python worker. By hand, not in CI.
 
-Both are real processes of this checkout, offline, on copies of one synthetic cache (test_jobworker.make_cache). The
-host is native/earthfast/world-host/examples/job_worker.rs, so this needs Rust and the server's Python packages. Every
-file of each block and the block's numbers must be equal, also when the worker is killed or stopped during a job.
+All are real processes of this checkout, offline, on copies of one synthetic cache (test_jobworker.make_cache). There
+are two hosts, so this needs Rust and the server's Python packages: native/earthfast/world-host/examples/job_worker.rs,
+whose worker is also killed and stopped during a job, and the native server itself (earth-launcher --server), asked by
+the same messages as the Python server. Every file of each block, its numbers and the server's replies must be equal.
 
-    .venv/bin/python tools/native_worker_check.py [--host PROGRAM] [--keep FOLDER]
+    .venv/bin/python tools/native_worker_check.py [--host PROGRAM] [--server PROGRAM] [--keep FOLDER]
 """
 import argparse
 import hashlib
@@ -74,12 +75,21 @@ class Peer:
                 raise RuntimeError(msg)
 
 
-def python_server(top, place, env):
-    """The server's provisional and graded first block and its next block, and the first one's ground height."""
+def compared(msg, stem):
+    """A reply as both servers must give it. Not compared: the session's id and the number of the block's name (they
+    differ by their meaning), and the climate class, which the native server does not send."""
+    msg = {k: v for k, v in msg.items() if k != "koppen"}
+    text = json.dumps(msg, sort_keys=True).replace(stem, "STEM")
+    return json.loads(re.sub(r"/temp/beamngEarth/[^/\"]+/", "/SESSION/", text))
+
+
+def session(command, top, place, env, provisional=False):
+    """The first block of a server and its next one, and the replies. provisional: the first block comes twice, before
+    and after the roads."""
     user = top / "game"
     user.mkdir()
     with open(top / "server.log", "wb") as log:
-        p = subprocess.Popen([sys.executable, str(ROOT / "server" / "earthd.py"), *SERVER, "--user-dir", str(user),
+        p = subprocess.Popen([*command, *SERVER, "--user-dir", str(user),
                               "--cache-dir", str(top / "cache")], env=env, cwd=top, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=log, text=True)
     try:
@@ -94,14 +104,16 @@ def python_server(top, place, env):
         folder = user / "temp" / "beamngEarth" / peer.until("hello")["sessionId"]
         peer.send(type="prepare_anchor", requestId=1, lat=place[0], lon=place[1])
         first = peer.until("anchor_ready")
-        assert first["provisional"], "the first block is not provisional"
+        assert first["provisional"] == provisional, first
         out, aid = [entry(folder, first["terrain"])], first["anchorId"]
         peer.send(type="commit_anchor", anchorId=aid)
         peer.send(type="commit_terrain", anchorId=aid, cx=0, cy=0)
-        out.append(entry(folder, peer.until("terrain_refresh")))
+        if provisional:
+            out.append(entry(folder, peer.until("terrain_refresh")))
         peer.send(type="prepare_terrain", requestId=2, anchorId=aid, cx=512, cy=0)
-        out.append(entry(folder, peer.until("terrain_ready")))
-        return out, first["groundZ"]
+        then = peer.until("terrain_ready")
+        out.append(entry(folder, then))
+        return out, [compared(msg, block["stem"]) for msg, block in ((first, out[0]), (then, out[-1]))]
     finally:
         p.terminate()
         p.wait(60)
@@ -142,14 +154,24 @@ def native_host(program, top, place, env, harm=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", help="the built example job_worker; default: build it with cargo")
+    ap.add_argument("--server", help="the built earth-launcher with cached-world; default: build it with cargo")
     ap.add_argument("--keep", help="a new folder for the caches, files and logs; default: a temporary one")
     args = ap.parse_args()
-    program = args.host
+    target = Path(os.environ.setdefault("CARGO_TARGET_DIR", str(ROOT / "build" / "native-server"))) / "release"
+    exe = ".exe" if os.name == "nt" else ""
+
+    def build(crate, *what):
+        subprocess.run(["cargo", "build", "--release", "--locked", *what, "--manifest-path",
+                        f"native/{crate}/Cargo.toml"], cwd=ROOT, check=True)
+
+    program, launcher = args.host, args.server
     if program is None:
-        target = Path(os.environ.setdefault("CARGO_TARGET_DIR", str(ROOT / "build" / "native-server")))
-        subprocess.run(["cargo", "build", "--release", "--locked", "--example", "job_worker", "--manifest-path",
-                        "native/earthfast/world-host/Cargo.toml"], cwd=ROOT, check=True)
-        program = target / "release" / "examples" / ("job_worker.exe" if os.name == "nt" else "job_worker")
+        build("earthfast/world-host", "--example", "job_worker")
+        program = target / "examples" / f"job_worker{exe}"
+    if launcher is None:
+        build("launcher", "--bin", "earth-launcher", "--features", "cached-world")
+        launcher = target / f"earth-launcher{exe}"
+    python = [sys.executable, str(ROOT / "server" / "earthd.py")]
     top = Path(args.keep or tempfile.mkdtemp(prefix="earth-worker-check-")).resolve()
     top.mkdir(parents=True, exist_ok=not args.keep)
     sys.path[:0] = [str(ROOT / "server"), str(ROOT / "server" / "tests")]
@@ -170,7 +192,8 @@ def main():
             shutil.copytree(top / f"cache{k}", top / f"{tag}{k}" / "cache")
             return top / f"{tag}{k}"
 
-        want, ground = python_server(folder("server"), place, env)
+        want, replies = session(python, folder("server"), place, env, provisional=True)
+        ground = replies[0]["groundZ"]
         runs = [("native", None)]
         if os.name != "nt":         # (Windows has no way to stop a process like this)
             runs.append(("harmed", {1: signal.SIGKILL, 2: signal.SIGSTOP}))
@@ -187,6 +210,26 @@ def main():
             report(left == known, f"{tag}: no other file is left in the session's folder")
             serials = [int(mine["stem"].rsplit("_", 1)[1]) for mine, _ in got]
             report(serials == ([0, 2, 4] if harm else [0, 1, 2]), f"{tag}: attempts, by the names' numbers: {serials}")
+
+        # Whole sessions of both servers. Without its provisional block, the Python server's first one is finished too.
+        want2, replies = session(python, folder("finished"), place, dict(env, BNGE_PROVISIONAL="0"))
+        report(want2[0]["files"] == want[1]["files"], "the Python server's first block is the finished one")
+        native = folder("whole")
+        dem = next(p for p in (native / "cache" / "dem").rglob("14") if p.is_dir()).parent
+        mine = dict(env, BNGEARTH_JOB_WORKER=json.dumps([sys.executable, str(ROOT / "launcher.py")]),
+                    BNGE_PINNED_DEM=str(dem))
+        for tag, where, more in (("whole", native, []),
+                                 ("control: without grading", folder("raw"), ["--grading", "off"])):
+            got, answers = session([str(launcher), "--server", *more], where, place, mine)
+            same = not more
+            for i, name in enumerate(("anchor_ready", "terrain_ready")):
+                equal = all(got[i][key] == want2[i][key] for key in ("files", "numbers", "layers"))
+                report(equal == same, f"{tag}: place {place}, the block of {name}: {len(got[i]['files'])} files, "
+                       f"{'equal' if equal else 'different'}")
+                if same:
+                    report(answers[i] == replies[i], f"{tag}: the fields of {name}: {', '.join(sorted(answers[i]))}")
+                    if answers[i] != replies[i]:
+                        print(answers[i], replies[i], sep="\n")
         # The comparison sees a difference: the ground before and after the roads.
         report(want[0]["files"][".ter"] != want[1]["files"][".ter"], "control: provisional and graded ground differ")
     print(f"{bad} of the checks failed; files and logs: {top}" if bad or args.keep else "all checks passed")
