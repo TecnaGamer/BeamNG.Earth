@@ -63,8 +63,9 @@ SMALL_FIN_DECODED = 96
 # everything swaps: the small profile's eight processes held ~6 GB + 2 GB of swap after 2 minutes of a cold Baltimore
 # in a 6 GB scope (drive_mem, 2026-11-12), and the players' reports showed 8 GB machines at 1,493 hitches over 100 ms an
 # hour (16 GB 540). Fewest processes (earthd LEAN_PROCS: the server and one road-tile process that also builds the far
-# buildings and the trees, replaced every LEAN_TASKS_PER_CHILD jobs; the blocks and the far tiles in the server's own
-# threads), smaller caches, a coarser far field; the emergency tier's extras off too (earthd EMERGENCY_OFF).
+# buildings and the trees, replaced after LEAN_TASKS_PER_CHILD jobs once grown, tasks_keep_mb; the blocks and the far
+# tiles in the server's own threads), smaller caches, a coarser far field; the emergency tier's extras off too (earthd
+# EMERGENCY_OFF).
 # BNGE_LEAN=off: the small profile's tiny sizes below LEAN_GB as before; BNGE_BUDGET=lean / emergency forces one.
 LEAN_ON = os.environ.get("BNGE_LEAN", "on").lower() not in ("off", "0", "false", "no")
 LEAN_GB = 10.0              # below this much RAM: the lean tier (an 8 GB PC shows ~7.7-8.4 GB)
