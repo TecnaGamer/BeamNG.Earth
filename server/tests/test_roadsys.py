@@ -1899,6 +1899,18 @@ class CeilTest(unittest.TestCase):
         got = c.ground(np.array([30.0, 35.5, 36.5, 42.0]), np.array([1.0, 1.0, 1.0, 1.0]), np.full(4, 10.0))
         self.assertEqual(np.round(got, 9).tolist(), [10.0, 10.0, 9.5, 8.5])
 
+    def test_a_narrow_roads_fill_does_not_stand_over_a_decks_end(self):
+        # (Fort Pitt, 2026-12-26: a 3 m service road ending on the motorway's approach, its fill 4 m over the deck's end)
+        x, y = np.array([0.0, 1.0, 1.0, 3.0, -1.0, 1.0]), np.array([0.0, 4.5, 0.0, 0.0, 0.0, 5.5])
+        z = np.full(6, 14.0)
+        _e, c = self.ceil([self.low()], grounds=[([[-2.0, -40.0], [-2.0, 0.0]], 1.5)])
+        self.assertEqual(np.round(c.ground(x, y, z), 9).tolist(), [9.7, 9.7, 9.7, 9.7, 14.0, 14.0])
+        # a road as wide as the deck across the approach keeps its ground, and the ground the deck meets stays as it was
+        _e, c = self.ceil([self.low()], grounds=[([[-2.0, -40.0], [-2.0, 40.0]], 5.0)])
+        self.assertEqual(c.ground(x[:3], y[:3], z[:3]).tolist(), [14.0] * 3)
+        _e, c = self.ceil([self.low()])
+        self.assertEqual(c.ground(x[:3], y[:3], np.full(3, 10.25)).tolist(), [10.25] * 3)
+
     def test_same_ground_whatever_the_order_of_the_decks(self):
         a = self.low()
         b = ([[20.0, -20.0, 9.0], [20.0, 20.0, 9.0]], 4.0, 0.8)

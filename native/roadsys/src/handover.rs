@@ -93,7 +93,7 @@ fn inside(b: &[f64; 4], x: f64, y: f64) -> bool { x >= b[0] && x <= b[2] && y >=
 fn length(p: &[P2]) -> f64 { p.windows(2).map(|w| dist(w[0], w[1])).sum() }
 
 /// The polyline from its start, cut at `reach` m (interpolated).
-fn head(p: &[P2], reach: f64) -> Vec<P2> {
+pub(crate) fn head(p: &[P2], reach: f64) -> Vec<P2> {
     let mut out = vec![p[0]];
     let mut acc = 0.0;
     for w in p.windows(2) {
@@ -117,7 +117,7 @@ pub const TIP_OTHER_HW_M: f64 = 2.0;
 /// the skew's slope eased by these factors in turn until its tip is clear (then square)
 pub const TIP_EASE: [f64; 4] = [1.0, 0.75, 0.5, 0.25];
 
-fn seg_seg_dist(a: P2, b: P2, c: P2, d: P2) -> f64 {
+pub(crate) fn seg_seg_dist(a: P2, b: P2, c: P2, d: P2) -> f64 {
     if seg_x(a, b, c, d).is_some() { return 0.0; }
     let pd = |q: P2, x: P2, y: P2| -> f64 {
         let xy = sub(y, x);
