@@ -54,6 +54,7 @@ G = 9.81
 TOUCH_M = 0.03              # into the body, before it counts (tyres and springs give more)
 LOW_M = 0.35                # something solid lower than this over the wheels scrapes the body, higher it stops it
 HUMP_M = 0.8                # ... but the road's own hump scrapes up to this
+VIEW_M = 10.0               # a finding's camera stands this far before it on the lane
 APART_M = 15.0              # what is found nearer together than this is one place
 TRACK = 0.3                 # under it a farm or forest track: twice the steps and the lean are to be expected
 MAJOR = 0.7                 # the graph's drivability of a street and up; service roads, lanes and tracks are under it
@@ -457,7 +458,7 @@ class Run:
         e = ln["edge"][ln["which"][i]]
         self.events.append({"kind": kind, "vehicle": self.v.name, "x": float(ln["x"][i]), "y": float(ln["y"][i]),
                             "value": float(value), "heading": math.degrees(math.atan2(ln["tx"][i], ln["ty"][i])) % 360,
-                            "road": f"{e[0]}-{e[1]}", "drivability": e[6], **more})
+                            "road": f"{e[0]}-{e[1]}", "drivability": e[6], "lane": ln, "i": int(i), **more})
 
     def _wheels(self):
         half = self.v.track / 2
@@ -631,6 +632,25 @@ def _places(events):
     return out
 
 
+def _camera(sc, p):
+    """A camera spec: the place as seen from the lane, VIEW_M before it and 2 m over the road (a bridge's deck or a tunnel's
+    floor, where a view from over the ground there would show neither)."""
+    ln, i = p["lane"], p["i"]
+    road = np.nonzero(np.isfinite(ln["mid"]))[0]
+    if not len(road):
+        return checks._where(sc, p["x"], p["y"])["camera"]
+    a = road[np.argmin(np.abs(road - (i - VIEW_M / DS)))]
+    z = float(ln["mid"][road[np.argmin(np.abs(road - i))]])
+    x, y, eye = float(ln["x"][a]), float(ln["y"][a]), float(ln["mid"][a]) + 2.0
+    dx, dy = p["x"] - x, p["y"] - y
+    d = math.hypot(dx, dy)
+    heading = math.degrees(math.atan2(dx, dy)) % 360 if a < i and d > 1 else p["heading"]
+    g = float(sc.ground(x, y)[0])
+    lat, lon = sc.latlon_of(x, y)
+    return (f"eye:{lat:.6f},{lon:.6f},{eye - (g if math.isfinite(g) else float(sc.ground_z or 0.0)):.1f},{heading:.0f},"
+            f"{min(max(math.degrees(math.atan2(z + 0.5 - eye, max(d, 5.0))), -20), 10):.0f}")
+
+
 def run(cap, t=None, vehicles=("car", "truck"), near=None):
     """{"vehicles": {name: what it drove}, "findings": [as checks.finding]}. near: (lat, lon, metres) to stay within."""
     sc = scenemod.Scene(cap, t)
@@ -661,7 +681,7 @@ def run(cap, t=None, vehicles=("car", "truck"), near=None):
     for kind, places in _places(events).items():
         ex = []
         for p in places:
-            e = {**checks._where(sc, p["x"], p["y"]), "vehicle": ", ".join(sorted(p["vehicles"]))}
+            e = {**checks._where(sc, p["x"], p["y"]), "camera": _camera(sc, p), "vehicle": ", ".join(sorted(p["vehicles"]))}
             if kind not in ("hole", "graph"):
                 e[VALUE.get(kind, "height_m")] = round(p["value"], 2)
             e.update({k: p[k] for k in ("on", "speed_kmh", "surface_minus_graph_m") if k in p})

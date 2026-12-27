@@ -726,7 +726,12 @@ class DriveTest(Base):
 
     def test_a_tunnels_roof(self):
         for h, want in ((0.42, {"blocked": ("error", "car, truck")}), (3.8, {"low": ("warning", "truck")}), (4.3, {})):
-            self.assertEqual(self.kinds(self.tunnel((-32, 32), roof=h)), want, h)
+            r = self.tunnel((-32, 32), roof=h)
+            self.assertEqual(self.kinds(r), want, h)
+        r = self.tunnel((-32, 32), roof=0.42)               # its camera: in the lane, 2 m over the floor, 10 m under the hill
+        lat, lon, height, heading, pitch = map(float, r["findings"][0]["examples"][0]["camera"].removeprefix("eye:").split(","))
+        self.assertAlmostEqual(height, 2.0 - 12.0, 1)
+        self.assertTrue(heading in (90, 270) and -20 < pitch < 0, (heading, pitch))
 
     def test_what_stands_in_the_lane(self):
         wall = {"barrier": (box(0.5, 1.0), (20, 8.25, Z))}

@@ -106,7 +106,7 @@ would be in the game.
 
 `hole`, `drop` and `blocked` are errors on a street or bigger road, and warnings on service roads, lanes and
 tracks (`drivability` under 0.7), which the map often draws through a building. What is found within 15 m is one place,
-under its gravest kind; `also` names the rest. `on` is the object, for `render` and `pick`. `--json` lists every place, the
+under its gravest kind; `also` names the rest. `camera` looks at it from the lane, as a driver would. `on` is the object, for `render` and `pick`. `--json` lists every place, the
 text the first four of each kind.
 
 It does not know tyres, springs, steering or turning room. Each road is followed straight on through a junction, turns
