@@ -290,6 +290,11 @@ def _photo_run():
     return None if genground.ON else _run_id()
 
 
+def _with_run(part, run):
+    """A key part, with the run's id beside it when there is one."""
+    return part if run is None else (part, run)
+
+
 def settings(grading, md, widths, surface, sea, airports, lids):
     """The settings that change a block, as the key holds them (the caller's state: blockworker._State or earthd.Server)."""
     import grading as gradingmod
@@ -451,10 +456,10 @@ class Build:
                             np.concatenate([np.full(len(ks), w), [self.size * s]]))
         surf = self.surface
         import roadsurf     # (the photo's road surface verdicts this run uses round each: the plans' and paint's)
-        tags = [(roadsurf.area_tags(b[0], b[2], b[1], b[3]), _own_run_at(b)) for b in boxes]
+        tags = [_with_run(roadsurf.area_tags(b[0], b[2], b[1], b[3]), _own_run_at(b)) for b in boxes]
         cpads = [(surf.pad_digest(*b, bus_only=True) if surf is not None else b"", tags[i])
                  for i, b in enumerate(boxes[:-1])]
-        bpad = (surf.pad_digest(*boxes[-1]) if surf is not None else b"", tags[-1], _photo_run())
+        bpad = _with_run((surf.pad_digest(*boxes[-1]) if surf is not None else b"", tags[-1]), _photo_run())
         self.chunk_keys = {k: _h(base, "heights", int(k[0]), int(k[1]), cpads[i]) for i, k in enumerate(ks)}
         seat_key = () if self.seat is None else (self.seat.key,)
         self.block_key = _h(base, *seat_key, "block", repr(float(self.cx)), repr(float(self.cy)), int(self.size), repr(float(self.q)),
