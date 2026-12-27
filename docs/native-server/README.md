@@ -12,3 +12,15 @@ Working notes for moving the world server to Rust and removing Python. Written w
 | [AUDIT_RUN.md](AUDIT_RUN.md) | the native server built, run and compared with the Python server on Linux |
 
 `PLAN-1.md` (an earlier plan), the `hostrun_*.py` scripts and the raw logs named in the texts are not in this folder.
+
+## Progress
+
+As of 2026-12-27, 07:15 UTC. Nothing of this is merged.
+
+| Step | State |
+| --- | --- |
+| N1: build and test the native crates in CI | Draft #2224, CI green on Linux and Windows. The first run found two faults, both fixed there: on Linux the launcher could refuse to start the game, on Windows the server did not stop while a client stayed connected |
+| N2: compare the native with the Python server in CI, list of copied Python code | Draft #2227 on top of #2224. Equal on Linux for 12 terrain blocks and 1,800 ground heights. Not run on Windows yet |
+| N3, first part: repairs | Not published. The five faults of the audit were real and are repaired. A sixth is in work: joins fail between about 54 and 58.5 degrees of latitude |
+| N3, second part: copies that are behind `dev` | Waits until `dev` with the road PRs is in #2120's branch |
+| N5: seam to Python workers | In work, not published. Published only after the maintainers answer whether they want a separate native server (asked in #2224) |
