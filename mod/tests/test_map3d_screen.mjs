@@ -1,9 +1,14 @@
-// node --test mod/tests/test_map3d_screen.mjs — the 3D map's screen (EarthMap3d.vue): its bottom boxes in columns.
+// node --test mod/tests/test_map3d_screen.mjs — the 3D map's screen (EarthMap3d.vue): its bottom boxes in columns, the
+// view's height in the game's length unit.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import * as labels from '../beamng_earth/ui/ui-vue/mods/beamngEarth/map3dLabels.js'
+import { createTranslator } from '../beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js'
 
 const source = readFileSync(new URL('../beamng_earth/ui/ui-vue/mods/beamngEarth/EarthMap3d.vue', import.meta.url), 'utf8')
 const template = source.slice(0, source.indexOf('<script setup>'))
+const script = source.split('<script setup>')[1].split('</script>')[0].replaceAll('\r\n', '\n')
+new Function(script.replace(/^import .*$/gm, ''))     // (the whole script's syntax, without a Vue install)
 const css = source.slice(source.indexOf('<style scoped>')).replace(/\/\*[\s\S]*?\*\//g, '')
 
 // The place box, the boxes in the middle, the help and the compass share one grid: each was put at its own spot on the
@@ -27,3 +32,35 @@ for (const c of ['m3-place', 'm3-msg', 'm3-help', 'm3-compass']) {
   assert.ok(rules && !/position: *absolute/.test(rules), `.${c} is placed by the row`)
 }
 assert.match(css, /\.m3-mid \.confirm, \.m3-mid \.map-toast \{ position: static;/)
+
+// ---- the page's own code, run with stubs: the pieces between two of its lines
+const assets = new URL('../beamng_earth/ui/ui-vue/mods/beamngEarth/locales/', import.meta.url)
+const catalog = name => JSON.parse(readFileSync(new URL(name, assets), 'utf8'))
+const piece = (from, to) => {
+  const i = script.indexOf(from), j = script.indexOf(to, i)
+  assert.ok(i >= 0 && j > i, `the page has "${from}"`)
+  return script.slice(i, j)
+}
+const language = locale => {
+  const tr = createTranslator(catalog('catalogs.json'), catalog('en.json'))
+  if (locale !== 'en') { tr.load(locale, catalog(locale + '.json')); tr.select(locale) }
+  return tr
+}
+
+// The view's height follows the game's length unit, with a GPS route and without one (it was always miles / feet)
+function height(ms, up, locale = 'en') {
+  const tr = language(locale)
+  const units = script.includes('const metric = ') ? piece('const metric = ', 'function fmtMiles') : ''
+  const run = new Function('ms', 'st', 'computed', 't', 'number', 'heightText',
+    units + piece('const height = ', 'function poll()') + '\nreturn height.value')
+  return run({ value: ms }, { value: { dist: up / Math.sin(1), pitch: 1 } }, fn => ({ get value() { return fn() } }),
+    tr.t, tr.number, labels.heightText)
+}
+assert.equal(height({ metric: true }, 7050), '7.1 km up', 'metric, no GPS route')
+assert.equal(height({ gps: { metric: true } }, 640), '640 m up')
+assert.equal(height({ metric: true, gps: { metric: true } }, 12), '12 m up', 'to the metre close to the ground')
+assert.equal(height({ metric: true }, 25400), '25 km up')
+assert.equal(height({ metric: true }, 7050, 'de-DE'), '7,1 km darüber')
+assert.equal(height({ metric: false }, 7050), '4.4 mi up')
+assert.equal(height({ metric: false, gps: { metric: false } }, 300), '984 ft up')
+assert.equal(height({}, 7050), '4.4 mi up', 'before the first answer: as the GPS distances')

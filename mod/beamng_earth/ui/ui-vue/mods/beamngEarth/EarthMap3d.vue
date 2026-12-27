@@ -148,7 +148,7 @@ import { mapMessage } from "./mapMessages.js"
 import { t, criticalText, direction, notice, messageText, number } from "./i18n.js"
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
-import { LabelLayer } from "./map3dLabels.js"
+import { LabelLayer, heightText } from "./map3dLabels.js"
 import * as stp from "./mapstops.js"
 
 const rootEl = ref(null)
@@ -286,8 +286,10 @@ function copyText(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => showToast(notice("map.clipboardCopied")), fallback)
   else fallback()
 }
+// (the game's length unit, Options > Display: uiMapState says it with or without a GPS route)
+const metric = computed(() => !!(ms.value.metric || (ms.value.gps && ms.value.gps.metric)))
 function fmtMiles(m) {
-  if (ms.value.metric || (ms.value.gps && ms.value.gps.metric)) {
+  if (metric.value) {
     const km = m / 1000
     return km < 1 ? `${Math.round(m / 10) * 10} m` : `${km < 10 ? number(km, 1) : number(Math.round(km))} km`
   }
@@ -414,10 +416,7 @@ const latlon = computed(() => st.value.lat != null
   : "")
 const height = computed(() => {
   const d = st.value.dist || 0
-  const up = d * Math.sin(st.value.pitch || 0.9)
-  const mi = up / 1609.344
-  const distance = mi >= 0.5 ? `${number(mi, mi < 10 ? 1 : 0)} mi` : `${number(Math.round(up * 3.28084))} ft`
-  return t("map3d.heightAbove", { distance })
+  return t("map3d.heightAbove", { distance: heightText(d * Math.sin(st.value.pitch || 0.9), metric.value, number) })
 })
 
 function poll() {
