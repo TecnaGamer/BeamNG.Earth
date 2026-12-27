@@ -1603,12 +1603,59 @@ function M.switchAnchor(newAnchorId, keepOld, blk, newSession, newAnchor)
   if not ok then error(err, 0) end
 end
 
-local function keptGlobalKeys(keys, globals, loading, discarded)
-  for _, key in ipairs(keys) do
-    local inst = loading[key] or globals[key]
-    if not inst or inst.failed or discarded[key] then return false end
+-- The swaps still waiting at a switch, carried into the new anchor by their global tiles (the local ones and the pieces
+-- go to `old`). The server counts an emitted swap as shown and sends it only once: a dropped one left its global add
+-- hidden and its global remove drawn for good, and the orphaned add kept the old tiles from being swept. A swap whose
+-- adds are all global keeps its global removes. One that also added an anchor-local tile has lost that tile's cover: its
+-- global removes stay drawn as old tiles until the new anchor's far_done has covered them (stale; a teleport drops
+-- them). A tile stale before an earlier waiting swap showed it is never shown, and what it was to replace is stale in
+-- its place; one that a later waiting swap adds again stays. Returns the carried groups and the stale instances, taken
+-- out of globals / loading.
+local function carrySwaps(globals, loading)
+  local kept, stale, adder, lastAdd = {}, {}, {}, {}
+  for i, g in ipairs(groups) do
+    if g.state == 'wait' then for _, k in ipairs(g.add) do lastAdd[k] = i end end
   end
-  return true
+  local function lose(key, i)
+    if (lastAdd[key] or 0) > i then return end
+    if globals[key] then
+      stale[#stale + 1] = globals[key]
+      globals[key] = nil
+    end
+    local c = adder[key]
+    if not c then return end
+    adder[key] = nil
+    for n = #c.add, 1, -1 do if c.add[n] == key then table.remove(c.add, n) end end
+    if loading[key] then
+      doom(loading[key], true)
+      loading[key] = nil
+    end
+    local uncovered = c.remove
+    c.remove = {}
+    for _, k in ipairs(uncovered) do lose(k, c.at) end
+  end
+  for i, g in ipairs(groups) do
+    if g.state == 'wait' then
+      local c = { id = g.id, add = {}, remove = {}, state = 'wait', msgIn = g.msgIn, msgOut = g.msgOut, n = g.n, at = i }
+      local lost = false
+      for _, k in ipairs(g.add) do
+        if M.parseGlobal(k) and (loading[k] or globals[k] or not goneFor(g, k)) then
+          c.add[#c.add + 1] = k
+          adder[k] = c
+        else lost = true end
+      end
+      for _, k in ipairs(g.remove) do if M.parseGlobal(k) then c.remove[#c.remove + 1] = k end end
+      if lost then
+        local uncovered = c.remove
+        c.remove = {}
+        for _, k in ipairs(uncovered) do lose(k, i) end
+      end
+      kept[#kept + 1] = c
+    end
+  end
+  local out = {}
+  for _, c in ipairs(kept) do if #c.add > 0 or #c.remove > 0 then out[#out + 1] = c end end
+  return out, stale
 end
 
 switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
@@ -1620,7 +1667,7 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
   -- session's are a previous anchor's tiles (that server does not know them)
   local sameSession = newSession == nil or newSession == session
   local due = minPendingSeq() -- (with the global tiles still loading: a removal after one waits for it)
-  local globals, loading, globalGroups = {}, {}, {}
+  local globals, loading, carriedSwaps, stale = {}, {}, {}, {}
   if sameSession then
     for key, inst in pairs(live) do
       if inst.global and not inst.doomed then globals[key] = inst end
@@ -1632,19 +1679,7 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
       if inst.global and not inst.doomed then loading[key] = inst end
     end
     for key in pairs(loading) do pending[key] = nil end
-    -- The server counts an emitted swap as shown even if our governor has not run it yet. Keep
-    -- waiting swaps whose tiles all survive this switch, unless they depend on a discarded swap.
-    local discarded = {}
-    for _, g in ipairs(groups) do
-      if g.state == 'wait' then
-        if keptGlobalKeys(g.add, globals, loading, discarded) and keptGlobalKeys(g.remove, globals, loading, discarded) then
-          globalGroups[#globalGroups + 1] = g
-        else
-          for _, key in ipairs(g.add) do discarded[key] = true end
-          for _, key in ipairs(g.remove) do discarded[key] = true end
-        end
-      end
-    end
+    if #groups > 0 then carriedSwaps, stale = carrySwaps(globals, loading) end
   end
   local keep = {}
   if keepOld then
@@ -1665,7 +1700,12 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
       old[oldKey(session, anchorId, key)] = inst
       oldCount = oldCount + 1
     end
+    for _, inst in ipairs(stale) do
+      old[oldKey(session, anchorId, inst.key)] = inst
+      oldCount = oldCount + 1
+    end
   else
+    for _, inst in ipairs(stale) do doom(inst, true) end
     for _, set in ipairs({ live, old, pending }) do
       for _, inst in ipairs(bySeq(set)) do doom(inst, true) end
     end
@@ -1692,7 +1732,7 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
     end
   end
   for _, inst in pairs(globals) do applyCover(inst, false) end
-  groups, activeGroups, moving = globalGroups, 0, {}
+  groups, activeGroups, moving = carriedSwaps, 0, {}
   removals, rH, rT = keep, 1, #keep
   anchorId = newAnchorId
   if newSession ~= nil and newSession ~= session then

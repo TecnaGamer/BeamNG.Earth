@@ -53,6 +53,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Reduced the chance of mapped paved driveways getting road-lane wear or dirt edges that run out onto the street, also round the corners where they meet it (thanks rohansouthwell-glitch, #2162). Checked in a game by the author on one residential street; the corners with a new test only.
 - Japan: there should no longer be cars parked along the curbs of streets, where on-street parking is rare and needs a permit. Mapped car parks keep theirs (thanks gorevyoneticisi, #2176). Not yet checked in a game.
 - Autodrive obstacle avoidance (off by default): reduced the chance that the car lets off the throttle every few seconds on long, clear straights (speed swinging between about 70 and 95 km/h). A late obstacle check now keeps to the distance the previous check found clear instead of stopping (GitHub #1729, thanks Gamepall27, #1776). Not yet checked in a game by us.
+- Reduced the chance of distant ground staying invisible, or of old distant tiles staying drawn, after the world origin moves while new far tiles are still loading (thanks MihneaTeodorStoica, #1477). Checked with new tests only; not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
@@ -691,8 +692,6 @@ Mob1K7105 (Swedish and Bulgarian signs), Henner4746 (German bridge decks, deck a
 and buildings), Tachy (vineyards, surfaces and tunnel cases), Austint30 (cliffs), Vivnix (Polish markings, building parts),
 zolaski333 (bridge deck end step), Madderose (map controls), anschl (gzip), MihneaTeodorStoica (cirrus, rain above the cloud
 base), teddante (two merged fixes), Deniall (the macOS CrossOver guide) and Icoolhed (tests).
-### Fixed
-- Distant terrain tiles no longer stay hidden when an origin rebase interrupts a queued global tile swap.
 
 ## 1.10.1 beta (2026-11-15)
 
