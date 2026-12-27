@@ -7186,14 +7186,17 @@ def portal_cover(kinds, cover, spec, s=None):
                                                    SECTION_MIN_M, PORTAL_RUN_ON), np.int64)
 
 
-def cover_roads(xy, s, kinds, lines, halves, cover=None, tube=0.0):
+def cover_roads(xy, s, kinds, lines, halves, cover=None, tube=0.0, over=None):
     """kinds (tunnel_sections') with each covered section carried on until the ground roads crossing over it (lines
     (k, 2) in xy's frame, carriageway half widths) are covered, TUNNEL_ROAD_*: earthfast.tunnel_cover_roads. The
     road meshes (TunnelProfiles) and the grading (grading._tunnel_sections) both: an open section the grading did
     not know of cut its trench through the A-7's lanes near Malaga (GitHub #450). cover (the ground over the floor per
     sample): a road crossing where it is under TUNNEL_LOW_H is at the tunnel road's level, not over a tube, and carries
     nothing on (ROAD_OVER_ON; BNE_TUNNEL_ROAD_OVER=off: every road crossing). tube: the tunnel's half width, for the roads
-    crossing askew (with cover)."""
+    crossing askew (with cover). over(q, points): m the ground at the points (k, 2) stands over the floor at the samples q
+    where a tube fits between them, else NaN: asked beside the tube only where a road crossing askew reaches over its edge
+    and the ground on the tunnel's own line is no cover (the open cut before the Harbor Tunnel's lid, whose street lost
+    its outer lane into it: earthfast.tunnel_cover_askew)."""
     kinds = np.asarray(kinds, np.int64)
     if not lines or not (kinds > 0).any() or len(xy) < 2:
         return kinds
@@ -7205,11 +7208,18 @@ def cover_roads(xy, s, kinds, lines, halves, cover=None, tube=0.0):
         # hung down into the lanes of Perth's Northbridge Tunnel)
         clear = max(TUNNEL_ROAD_CLEAR_M, LOW_HOLE_M) if (kinds == 1).any() else TUNNEL_ROAD_CLEAR_M
         fast.require(248, "tunnel_cover_roads_over")
-        return np.asarray(fast._ef.tunnel_cover_roads_over(
-            np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]), np.ascontiguousarray(s, np.float64),
-            np.ascontiguousarray(kinds), np.ascontiguousarray(cover, np.float64), TUNNEL_LOW_H, pts, starts,
-            np.asarray(halves, np.float64), clear, TUNNEL_ROAD_MIN_SIN, TUNNEL_ROAD_REACH_M,
-            SECTION_MIN_M, float(tube)), np.int64)
+        args = (np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]), np.ascontiguousarray(s, np.float64),
+                np.ascontiguousarray(kinds), np.ascontiguousarray(cover, np.float64), TUNNEL_LOW_H, pts, starts,
+                np.asarray(halves, np.float64), clear, TUNNEL_ROAD_MIN_SIN, TUNNEL_ROAD_REACH_M)
+        room = None
+        if over is not None and tube > 0.0:
+            fast.require(0, "tunnel_cover_askew")
+            at = fast._ef.tunnel_cover_askew(*args, float(tube))
+            if at:
+                q = np.array([v[0] for v in at], np.int64)
+                room = np.full(len(kinds), np.nan)
+                room[q] = over(q, np.array([v[1:] for v in at], np.float64))
+        return np.asarray(fast._ef.tunnel_cover_roads_over(*args, SECTION_MIN_M, float(tube), room), np.int64)
     fast.require(95, "tunnel_cover_roads")
     return np.asarray(fast._ef.tunnel_cover_roads(
         np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]), np.ascontiguousarray(s, np.float64),
@@ -12100,7 +12110,7 @@ class TunnelProfiles(BridgeProfiles):
                     if k in bare:
                         kinds = np.where((s <= bare[k][0]) | (s[-1] - s <= bare[k][1]), own, kinds)
                 kinds = self._cover_roads(xy, s, kinds, ground, (g if gc is None else gc) - floor,
-                                          float(pool[k][0].width) / 2)
+                                          float(pool[k][0].width) / 2, self._room_over(pool[k][0], floor))
                 if LOW_MOUTHS and not MAPPED_RANGES():
                     # (a full tube's mouth under too little ground is a low arch: earthfast tunnel_low_mouths. Not where
                     # a low tube is dug deeper for its way's clearance, below: open where it cannot be)
@@ -12846,9 +12856,19 @@ class TunnelProfiles(BridgeProfiles):
             np.asarray(halves, np.float64), float(TUNNEL_ROAD_CLEAR_M), float(TUNNEL_ROAD_MIN_SIN),
             float(TUNNEL_PORTAL_END_M)), np.float64)
 
-    def _cover_roads(self, xy, s, kinds, ground, cover=None, tube=0.0):
+    def _room_over(self, spec, floor):
+        """cover_roads' `over` for a tunnel part of spec at floor (per sample): the graded ground's height over it where its
+        lowest tube fits between them (BORE_FIT_M under a road, as _bore_fit)."""
+        need = (MAJOR_LOW_H if spec is not None and spec.cls in CONCRETE_WALL_CLASSES else TUNNEL_LOW_H) + BORE_FIT_M
+
+        def over(q, pts):
+            room = np.asarray(self._ground(pts), np.float64) - np.asarray(floor, np.float64)[q]
+            return np.where(room >= need, room, np.nan)
+        return over
+
+    def _cover_roads(self, xy, s, kinds, ground, cover=None, tube=0.0, over=None):
         """kinds with each covered section carried on until the ground roads crossing over it are covered (their
-        carriageway and TUNNEL_ROAD_CLEAR_M past it): earthfast.tunnel_cover_roads (GitHub #450)."""
+        carriageway and TUNNEL_ROAD_CLEAR_M past it): earthfast.tunnel_cover_roads (GitHub #450). over: cover_roads'."""
         lines, halves = [], []
         for gk, lns in (ground or {}).items():
             hw = self._hw.get(gk)
@@ -12859,7 +12879,7 @@ class TunnelProfiles(BridgeProfiles):
                 if len(ln) >= 2:
                     lines.append(ln)
                     halves.append(hw)
-        return cover_roads(xy, s, kinds, lines, halves, cover, tube)
+        return cover_roads(xy, s, kinds, lines, halves, cover, tube, over)
 
     def _bore_crossings(self, xy, s, ground):
         """(t1k) (arcs along s, the graded heights there) of every ground road and railway crossing over the section

@@ -2216,6 +2216,39 @@ class TunnelCoverRoadsTest(unittest.TestCase):
         self.assertTrue((ramp[(low > 0) & (s < got[0])] >= roads.TUNNEL_LOW_H).all())
         self.assertGreater(s[low > 0].min(), got[1])
 
+    def test_a_lid_goes_on_under_the_far_edge_of_a_street_before_an_open_cut(self):
+        # (Baltimore's I-895 between the Harbor Tunnel's lids: the elevation has the open cut up to the lid's edge, so no
+        # cover on the tunnel's own line, and the street over it at 25 degrees fell into the cut with its outer lane)
+        s = np.arange(0.0, 160.1, 1.0)
+        xy = np.c_[s, np.zeros_like(s)]
+        kinds = np.where(s <= 92, 2, 0)
+        cover = np.where(s <= 96, 7.0, 0.2)
+        t = np.radians(25.0)
+        street = 80.0 + np.linspace(-150.0, 150.0, 61)[:, None] * [[np.cos(t), 0.0]]
+        street = np.c_[street[:, 0], np.linspace(-150.0, 150.0, 61) * np.sin(t)]
+        half, tube, asked = 6.5, 5.2, []
+        edge = 80.0 + (half + tube * np.cos(t)) / np.sin(t)         # where the street's edge leaves the tube's
+
+        def over(room):
+            def f(q, pts):
+                asked.append((q, pts))
+                return np.full(len(q), room)
+            return f
+
+        def end(o):
+            return s[roads.cover_roads(xy, s, kinds, [street], [half], cover, tube, o) > 0].max()
+        self.assertLess(end(None), edge - 4.0)                      # (by the ground on its own line alone)
+        self.assertGreaterEqual(end(over(7.0)), edge)
+        self.assertEqual(end(over(np.nan)), end(None))              # no room for a tube under the street: open as before
+        for q, pts in asked:                                        # the street's own middle line is what is asked, beside the tube
+            self.assertTrue((s[q] > 96).all())
+            np.testing.assert_allclose(pts[:, 1], (pts[:, 0] - 80.0) * np.tan(t), atol=1e-6)
+        # (nothing is asked where the ground on the line is cover enough, or the street crosses square)
+        del asked[:]
+        roads.cover_roads(xy, s, kinds, [street], [half], np.full(len(s), 7.0), tube, over(7.0))
+        roads.cover_roads(xy, s, kinds, [np.array([[80.0, -50.0], [80.0, 50.0]])], [half], cover, tube, over(7.0))
+        self.assertEqual(asked, [])
+
     def test_a_low_arch_goes_on_past_a_street_for_as_long_as_its_mouth_is_cut_away(self):
         s = np.arange(0.0, 60.1, 0.5)
         xy = np.c_[s, np.zeros_like(s)]
