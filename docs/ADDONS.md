@@ -530,6 +530,45 @@ optional hello field; the protocol stays 4), so ask `has()` after the app connec
   Show it as text, never as markup, and let the player open a link rather than opening it for them. Every value is
   a string (or a list of strings), `confidence` a number or nil.
 
+### Place photos (1.15)
+
+`placePhotos` gets a photo of each place an add-on shows: the app looks it up, downloads it, shrinks it to at most
+640 x 420 and writes it as a JPEG under the game's `/temp/beamngEarth/photos/`, so a UI app shows it by its path
+(the game's UI browser may not fetch anything from the internet itself).
+
+**Off until the player allows it.** Each lookup sends the place's position and name to Wikimedia Commons, and its
+position to Mapillary, so photos only come once the player turns on **Settings > Interface > Photos of places for
+add-ons** (`addonPhotos`, off by default). Until then `placePhotos` returns `nil, api.PHOTOS_OFF` (a sentence naming
+that setting) and nothing is sent; `api.placePhotosAllowed()` says whether it is on, so an add-on can tell the player
+where to turn it on instead of showing nothing. `has('placePhotos')` is true either way (the call exists).
+
+Each picture is read to 4 MB at most and refused unread when its header says it is over 25 megapixels; the hosts
+(Commons, Mapillary's API and its image CDN, `*.fbcdn.net` and `*.mapillary.com`) are rate limited and optional
+(`server/netfetch.py`). Two sources:
+
+- **Wikimedia Commons**: a file within 120 m whose title names the place (half the name's words, and its own words,
+  not just the kind of place: "church" alone never matches).
+- **Mapillary** street-level photos, with `opts.mapillaryToken`: the player's own read-only client token (a free
+  Mapillary developer account; never ship one in an add-on). The app passes it in the request's header and keeps it
+  nowhere. The photo taken from the road 6-48 m from the place, best about 22 degrees off the camera's heading; `fx`
+  says where across the picture the place should be (phone positions are often 5-10 m off: lean a crop that way,
+  no more than `zoom`).
+
+```lua
+if api.has('placePhotos') and api.placePhotosAllowed() then
+  api.placePhotos({ { id = row.id, lat = row.lat, lon = row.lon, name = row.name } },
+    { mapillaryToken = myPlayersToken }, function(r)
+      for _, p in ipairs(r.photos) do
+        -- p.file '/temp/beamngEarth/photos/<key>.jpg'; credit: p.by, p.year, p.source, p.licence; p.fx, p.zoom
+      end
+    end)
+end
+```
+
+The answer comes once, after the downloads (a few seconds the first time; then from disk: a photo is kept 30 days,
+"none" 7 days, or until a token comes). `missing` lists places with none to be had now (a source that did not
+answer is asked again next time). Show the credit with the photo: both sources are CC BY-SA or CC BY.
+
 Version numbers 1.9 to 1.11 are held for open pull requests: #1232 and #1249 both claim 1.9 (one of them will
 be 1.10). 1.11 was held for #1566; its place details came as 1.14, after 1.12 and 1.13, so 1.11 stays unused. So
 those additions are 1.12, the ground and frame calls 1.13 and place details 1.14. Check `has()` rather than the

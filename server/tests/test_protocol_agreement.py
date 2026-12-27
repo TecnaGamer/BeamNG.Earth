@@ -150,6 +150,7 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "places_result",                              # the modding API's places (test_places_api)
                        "towns_result",                               # the modding API's towns (test_places_api)
                        "place_details_result",                       # the modding API's place details (test_place_details)
+                       "place_photos_result",                        # the modding API's place photos (test_place_photos)
                        "ground_result",                              # the modding API's ground heights (test_places_api)
                        "globe",                                      # the 3D map's globe: needs EOX tiles
                        "random_place_result", "place_previews_ready",  # the level select: map data / imagery

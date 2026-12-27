@@ -552,6 +552,14 @@
     "places": {"type": "list", "doc": "[{id, lat, lon}]"}
    }
   },
+  "place_photos": {
+   "doc": "the modding API's place photos: a photo of each of up to 8 places, Wikimedia Commons or Mapillary (api.lua placePhotos; placephotos.py)",
+   "fields": {
+    "id": {"type": "int"},
+    "places": {"type": "list", "doc": "[{id, lat, lon, name}]"},
+    "mapillaryToken": {"type": "str", "optional": true, "doc": "the player's own client token, sent to Mapillary in a header only, kept nowhere"}
+   }
+  },
   "ground": {
    "doc": "the modding API's ground heights past the terrain block (api.groundHeight 1.13, ground.lua's 16 m lattice corners; earthd ground: the DEM at a zoom set by each point's distance from the origin; a bad coordinate false for that point only)",
    "fields": {
@@ -956,6 +964,15 @@
    "fields": {
     "id": {"type": "int"},
     "details": {"type": "list"},
+    "missing": {"type": "list"},
+    "error": {"type": "str", "optional": true}
+   }
+  },
+  "place_photos_result": {
+   "doc": "the modding API's place photos (placephotos.py: a JPEG file path and its credit per place; missing: the ids with none)",
+   "fields": {
+    "id": {"type": "int"},
+    "photos": {"type": "list"},
     "missing": {"type": "list"},
     "error": {"type": "str", "optional": true}
    }
