@@ -453,18 +453,19 @@ class Usage(threading.Thread):
                 f.flush()
 
 
-def git_state(root):
+def git_state(root, paths=("server", "native")):
+    """The commit of the checkout `root` is in, and whether these of its folders have changes that are not in it."""
     def git(*a):
         try:
             return subprocess.run(["git", "-C", root, *a], capture_output=True, text=True, timeout=20).stdout.strip()
         except (OSError, subprocess.TimeoutExpired):
             return ""
-    return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain", "--", "server", "native"))}
+    return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain", "--", *(f":/{p}" for p in paths)))}
 
 
-def check_folders(cache, out, force=False):
+def check_folders(cache, out, force=False, clear=True):
     """The player's cache is never used (a dev run's eviction would delete the user's files), and only a folder that
-    is empty or an earlier capture is written over."""
+    is empty or an earlier capture is written over (force: that is removed here; clear=False: only looked at)."""
     real = os.path.realpath(os.path.expanduser(PLAYER_CACHE))
     for what, p in (("--cache", cache), ("--out", out)):
         rp = os.path.realpath(p)
@@ -475,10 +476,10 @@ def check_folders(cache, out, force=False):
             raise SystemExit(f"--out: {out} is not empty and not a capture: refusing to write into it")
         if not force:
             raise SystemExit(f"--out: {out} already holds a capture (--force to replace it)")
-        for name in ("meta.json", "messages.jsonl", "usage.jsonl", "server.log"):
+        for name in ("meta.json", "messages.jsonl", "usage.jsonl", "server.log") if clear else ():
             if os.path.isfile(os.path.join(out, name)):
                 os.remove(os.path.join(out, name))
-        for name in ("blobs", "jobtrace"):
+        for name in ("blobs", "jobtrace") if clear else ():
             shutil.rmtree(os.path.join(out, name), ignore_errors=True)
 
 
@@ -765,9 +766,10 @@ def capture(a):
     check_folders(a.cache, a.out, a.force)
     for d in (a.out, a.cache, os.path.join(a.out, "jobtrace")):
         os.makedirs(d, exist_ok=True)
-    env = dict(os.environ, PYTHONUNBUFFERED="1", BNGE_JOBTRACE=os.path.join(a.out, "jobtrace"))
+    env = dict(os.environ, PYTHONUNBUFFERED="1", BNGE_JOBTRACE=os.path.join(os.path.realpath(a.out), "jobtrace"))     # (it takes no symbolic link)
     if a.rebuild:
         env["BNE_REVISIT"] = "off"
+    env.update(getattr(a, "own_env", None) or {})           # (pack.py's)
     given = env_given(a)
     env.update(given)
     user = tempfile.mkdtemp(prefix="worldlab-user-")

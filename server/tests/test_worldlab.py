@@ -2,6 +2,7 @@
 checks find (and do not find on a sound world), the report, the browser replay, and what a capture refuses to touch."""
 import base64
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -17,6 +18,7 @@ import threading
 import time
 import warnings
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -33,6 +35,7 @@ import checks  # noqa: E402
 import drive  # noqa: E402
 import geotiles  # noqa: E402
 import heightmap  # noqa: E402
+import pack  # noqa: E402
 import raster  # noqa: E402
 import replay  # noqa: E402
 import report  # noqa: E402
@@ -1272,6 +1275,27 @@ class CaptureTest(Base):
         self.assertEqual(capture.options_without_secrets(["--trees", "off", "--api-key", "s", "--auth=s", "--url", "http://me:pw@a", "--season=fall"]),
                          ["--trees", "off", "--api-key", "(set)", "--auth=(set)", "--url", "(set)", "--season=fall"])
 
+    def test_the_commit_and_what_is_not_in_it(self):
+        root = os.path.join(self.tmp, "repo")
+        for d in ("server", "docs"):
+            os.makedirs(os.path.join(root, d))
+            Path(root, d, "a.txt").write_text("a")
+
+        def git(*a):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-C", root, *a],
+                           check=True, capture_output=True)
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-q", "-m", "a")
+        server = os.path.join(root, "server")
+        state = capture.git_state(server)
+        self.assertRegex(state["commit"], r"^[0-9a-f]{40}$")
+        Path(root, "docs", "a.txt").write_text("b")
+        self.assertEqual(capture.git_state(server), {**state, "dirty": False})
+        self.assertTrue(capture.git_state(server, ("docs",))["dirty"])
+        Path(server, "a.txt").write_text("b")
+        self.assertEqual(capture.git_state(server), {**state, "dirty": True})
+
     def test_an_older_captures_secrets_are_not_shown(self):
         cap = self.sound().done()
         path = os.path.join(cap.path, "meta.json")
@@ -1426,6 +1450,363 @@ class CommandTest(Base):
         w = self.sound()
         w.road("s1_1", {"exits": (b"not a shape", (0, 0, Z))})
         self.assertEqual(self.run_cli("check", w.done().path, "--only", "shapes")[0], 1)
+
+
+class PackTest(Base):
+    """Map data packs, on a made-up cache of a few bytes a file."""
+    REL, BUILD, GEN, H32, AT = "2026-12-16.0", "0" * 16, "20261227T064731Z-0d36", "ab" * 16, "2026_12_22T12_54_49Z"
+    PIN = b'"483d-5565"\n29176553563\n1.5\n'
+
+    def raw(self):
+        cip = f"mapdata/raw/cip/{self.REL}/{self.BUILD}"
+        return {
+            "dem/mapterhorn/0.0.13/12/1/2.webp": "mapterhorn", "dem/mapterhorn/0.0.13/12/1/_misses": "mapterhorn",
+            "dem/mapterhorn/0.0.13/download_urls.json": "mapterhorn", f"dem/mtarchive/v2/{self.H32}/leaf/10_20": "mapterhorn",
+            "dem/mtarchive/v2/bindings.json": "index", "cdn/cdn.json": "index", "imagery/bngs2/9/1/2.jpg": "s2-esa",
+            "imagery/eox2016/14/1/2.jpg": "s2-eox", f"{cip}/cells/index.json": "cip", f"{cip}/cells/tiles/14/3/4.cip": "cip",
+            f"mapdata/raw/bnwt/{self.REL}/transportation/tiles/12/1/2.bnwt": "overture", "mapdata/raw/osmtags/pinned": "osm",
+            f"mapdata/raw/osmtags/{self.H32}_5565/3.blk": "osm", "mapdata/raw/worldcover/v200-2021/N36W099/0.blk": "worldcover",
+            "mapdata/raw/chm/v2-ml3/23/404": "canopy", f"pagesdata/fra/{self.AT}/29_48.json.gz": "fra",
+            f"pagesdata/osmtags/{self.AT}/tiles/9_-1.otg": "osm", "airports/ourairports/current.json": "ourairports",
+            f"airports/ourairports/{self.GEN}/airports.csv": "ourairports", f"airports/ourairports/{self.GEN}/runways.csv": "ourairports"}
+
+    MADE = ("VERSION", "index.tsv", "telemetry_id", "blocks/02/x.npz", "plans/a/b.npz", "dem/decoded/v5m3/12/1/2.npy", "imagery/fin1-aa/9/1/2.jpg",
+            "mapdata/v2/x/y.npz", "airports/run/a.pickle", "netgate/a.gate", "revisit/a", "dem/mapterhorn/0.0.13/_misses_migrated",
+            "roadz/v3/a.npz", "pagesdata/session/x.json")
+
+    def cache(self, more=(), **contents):
+        root = tempfile.mkdtemp(dir=self.tmp)
+        for p in [*self.raw(), *more]:
+            data = contents.get(p.rsplit("/", 1)[-1].split(".")[0]) or (
+                self.PIN if p.endswith("pinned") else json.dumps({"gen": self.GEN, "checked": 1, "attempt": 1}).encode()
+                if p.endswith("current.json") else b"{}" if p.endswith(".json") else b"" if p.endswith((".cip", "404"))
+                else gzip.compress(p.encode(), mtime=0) if p.endswith(".gz") else p.encode())
+            os.makedirs(os.path.dirname(os.path.join(root, p)), exist_ok=True)
+            Path(root, p).write_bytes(data)
+        return root
+
+    def pack(self, cache=None, **about):
+        cache, path = cache or self.cache(), os.path.join(tempfile.mkdtemp(dir=self.tmp), "p.zip")
+        pack.write(path, cache, pack.select(cache), {"lat": 38.85, "lon": -98.2, "radius_km": 8.0, "overture_release": self.REL,
+                                                     "cip_build": self.BUILD, **about})
+        return path
+
+    def test_what_goes_in(self):
+        self.assertEqual(pack.select(self.cache(self.MADE)), self.raw())          # (empty files too: they say nothing is there)
+        self.assertEqual(set(self.raw().values()) - set(pack.SOURCES), set())
+        for p in ("decisions/a.npz", "gravity/egm2008.tar.bz2", "dem/aws-terrarium/7/1/2.png", "seacarve/bathy/a.tif", "threedmr_cache/1.glb",
+                  "mapdata/raw/osmtags/unreachable", "roadz/v3/ept/a.laz", f"airports/ourairports/{self.GEN}/x.pickle", "something/new.bin"):
+            with self.assertRaisesRegex(pack.Refused, re.escape(p)):
+                pack.select(self.cache([p]))
+        with self.assertRaisesRegex(pack.Refused, "one build, not of 2"):
+            pack.builds([f"mapdata/raw/cip/{self.REL}/{b * 16}/cells/index.json" for b in "01"])
+        import cip
+        import mapcells
+        key, prov = mapcells.CellKey(14, 3, 4), {"datasets": [{"dataset": "Esri Community Maps", "license": "CC-BY-4.0", "features": 3},
+                                                              {"dataset": "x", "license": "Secret-1.0", "features": 1}]}
+        cache = self.cache(**{"4": b"cell"})
+        with mock.patch.object(cip, "cell_sections", return_value=[("q", 1), ("m:roads", 1)]), \
+                mock.patch.object(cip, "decode_cell", return_value={"m:roads": {"provenance": json.dumps(prov)}}) as read:
+            for d, licence, ok in (("x", "Secret-1.0", False), ("USGS Lidar", "LicenseRef-Public-Domain-US", True), ("x", "LicenseRef-Public-Domain-US", False)):
+                prov["datasets"][1].update(dataset=d, license=licence)
+                read.return_value = {"m:roads": {"provenance": json.dumps(prov)}}
+                with contextlib.nullcontext() if ok else self.assertRaisesRegex(pack.Refused, re.escape(f"{licence} ({d})")):
+                    self.assertEqual(len(pack.cell_data(cache, pack.select(cache))), 2)
+            prov["datasets"].pop()
+            read.return_value = {"m:roads": {"provenance": json.dumps(prov)}, "m:water": {}}
+            data = pack.cell_data(cache, pack.select(cache))
+            self.assertEqual(data, [{"dataset": "Esri Community Maps", "licence": "CC-BY-4.0", "features": 3}])
+            # road heights: USGS's go in, another country's do not
+            import fra
+            for name, usa, ok in (("z:lidar", True, True), ("z:lidar", False, False), ("z:hk3", True, False), ("z:ign", False, False)):
+                with mock.patch.object(cip, "cell_sections", return_value=[("m:roads", 1), (name, 1)]), mock.patch.object(fra, "in_us", return_value=usa), \
+                        contextlib.nullcontext() if ok else self.assertRaisesRegex(pack.Refused, "road heights " + name):
+                    pack.cell_data(cache, pack.select(cache))
+        with zipfile.ZipFile(self.pack(cell_data=data, overture={"places": "Data from Meta."})) as z:
+            text = z.read("ATTRIBUTION.txt").decode()
+        self.assertIn("- Esri Community Maps: CC-BY-4.0", text)
+        self.assertIn("- places: Data from Meta.", text)
+        self.assertEqual((read.call_args.args[0], read.call_args.args[2]), (key, ["m:roads"]))
+
+    def test_there_and_back(self):
+        cache, to = self.cache(), tempfile.mkdtemp(dir=self.tmp)
+        path = self.pack(cache)
+        self.assertEqual(Path(path).read_bytes(), Path(self.pack(cache)).read_bytes())
+        m = pack.unpack(path, to)
+        self.assertEqual((m["lat"], m["radius_km"], sorted(m["sources"])), (38.85, 8.0, sorted(set(self.raw().values()))))
+        self.assertTrue(all(v["licence"] for v in m["sources"].values()))
+        self.assertEqual(sorted(pack.files_in(to)), sorted(self.raw()))
+        dated = {"mapdata/raw/osmtags/pinned", "airports/ourairports/current.json"}
+        for p in set(self.raw()) - dated:
+            self.assertEqual(Path(to, p).read_bytes(), Path(cache, p).read_bytes(), p)
+        etag, size, when = Path(to, "mapdata/raw/osmtags/pinned").read_text().split("\n")[:3]
+        now = json.loads(Path(to, "airports/ourairports/current.json").read_text())
+        self.assertEqual((etag, size, now["gen"]), ('"483d-5565"', "29176553563", self.GEN))
+        for t in (float(when), now["checked"], now["attempt"]):         # (as if just asked: they would be asked again else)
+            self.assertLess(abs(time.time() - t), 60)
+        with zipfile.ZipFile(path) as z:
+            self.assertIn("© OpenStreetMap contributors", z.read("ATTRIBUTION.txt").decode())
+
+    def test_packs_that_are_not_opened(self):
+        good = self.pack()
+        with zipfile.ZipFile(good) as z:
+            parts = {i.filename: z.read(i) for i in z.infolist()}
+        tile = "dem/mapterhorn/0.0.13/12/1/2.webp"
+
+        def changed(fn, how=zipfile.ZIP_DEFLATED):
+            files, m = dict(parts), json.loads(parts["manifest.json"])
+            fn(files, m, next(f for f in m["files"] if f["path"] == tile))
+            files.setdefault("manifest.json", b"")
+            files["manifest.json"] = json.dumps(m).encode()
+            path = os.path.join(tempfile.mkdtemp(dir=self.tmp), "bad.zip")
+            with zipfile.ZipFile(path, "w", how) as z:
+                for n, d in files.items():
+                    z.writestr(n, d)
+            return path
+
+        def renamed(to):
+            def fn(files, m, f):
+                files["files/" + to] = files.pop("files/" + tile)
+                f["path"] = to
+            return fn
+
+        def holding(name, data):
+            def fn(files, m, _):
+                f = next(f for f in m["files"] if f["path"] == name)
+                files["files/" + name] = data
+                f.update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            return fn
+        gen = lambda g: holding("airports/ourairports/current.json", json.dumps({"gen": g}).encode())  # noqa: E731
+        bad = {
+            "up": renamed("dem/mapterhorn/../12/1/2.webp"), "absolute": renamed("/etc/passwd"), "drive": renamed("C:/x.webp"),
+            "backslash": renamed("dem\\mapterhorn/0.0.13/12/1/2.webp"), "a pickle": renamed(f"airports/ourairports/{self.GEN}/parsed.v5.pickle"),
+            "a result": renamed("plans/a.npz"), "a dot at the end": renamed("dem/mapterhorn/0.0.13/12/1./2.webp"),
+            "wrong bytes": lambda files, m, f: files.update({"files/" + tile: b"x" * f["bytes"]}),
+            "wrong size": lambda files, m, f: f.update(bytes=f["bytes"] + 1),
+            "one more": lambda files, m, f: files.update({"files/x": b""}), "one less": lambda files, m, f: files.pop("files/" + tile),
+            "twice": lambda files, m, f: m["files"].append(dict(f)), "in other case": lambda files, m, f: m["files"].append({**f, "path": tile.upper()}),
+            "another source": lambda files, m, f: f.update(source="osm"), "a source of its own": lambda files, m, f: f.update(source=None),
+            "format": lambda files, m, f: m.update(format=9), "place": lambda files, m, f: m.update(lat="38"), "far off": lambda files, m, f: m.update(lat=91),
+            "release": lambda files, m, f: m.update(overture_release="x"), "build": lambda files, m, f: m.update(cip_build="1" * 16),
+            "too big a file": lambda files, m, f: f.update(bytes=pack.MOST_FILE + 1),
+            "too big a JSON file": holding("cdn/cdn.json", b"[" + b" " * pack.MOST_JSON + b"]"),
+            "a JSON file too deep": holding("cdn/cdn.json", b"[" * 200_000 + b"]" * 200_000),
+            "too many files": lambda files, m, f: m["files"].extend({**f, "path": f"dem/mapterhorn/0.0.13/12/1/{i}.webp"} for i in range(10, 10 + pack.MOST_FILES)),
+            "less than nothing": lambda files, m, f: f.update(bytes=-1),
+            "a gzip bomb": holding(f"pagesdata/fra/{self.AT}/29_48.json.gz", gzip.compress(b"{}" + b" " * (1 << 20)) * 4),
+            "half a gzip file": holding(f"pagesdata/fra/{self.AT}/29_48.json.gz", gzip.compress(b"{}" * 99)[:-9]),
+            "no credits": lambda files, m, f: files.update({"ATTRIBUTION.txt": b""}), "no sources": lambda files, m, f: m.pop("sources"),
+            "a licence taken out": lambda files, m, f: m["sources"]["osm"].update(licence=""),
+            "a share": gen("\\\\evil\\share\\x"), "a folder up": gen("..\\..\\y"), "a folder not there": gen("20200101T000000Z-00"),
+            "a path in a list": holding("dem/mapterhorn/0.0.13/download_urls.json", b'{"items": [{"name": "../../x"}]}'),
+            "no JSON": holding("cdn/cdn.json", b"x"), "a pin": holding("mapdata/raw/osmtags/pinned", b"../x\n1\n1\n")}
+        for why, fn in bad.items():
+            with self.subTest(why), self.assertRaises(pack.Refused), mock.patch.object(pack, "MOST_FILE", 2 << 20):
+                pack.unpack(changed(fn), tempfile.mkdtemp(dir=self.tmp))
+        for how in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            with self.assertRaisesRegex(pack.Refused, "does not write"):
+                pack.unpack(changed(lambda files, m, f: None, how), tempfile.mkdtemp(dir=self.tmp))
+        # a manifest of another size than the zip's directory says: no more of it is read than may be
+        liar = Path(good).read_bytes()
+        at = liar.rindex(b"PK\x01\x02", 0, liar.rindex(b"manifest.json"))
+        Path(self.tmp, "liar.zip").write_bytes(liar[:at + 24] + struct.pack("<I", 100) + liar[at + 28:])
+        with self.assertRaises(pack.Refused):
+            pack.unpack(os.path.join(self.tmp, "liar.zip"), tempfile.mkdtemp(dir=self.tmp))
+        pack.unpack(changed(lambda files, m, f: None), tempfile.mkdtemp(dir=self.tmp))
+        Path(self.tmp, "x.zip").write_bytes(b"no zip")
+        with self.assertRaises(pack.Refused):
+            pack.unpack(os.path.join(self.tmp, "x.zip"), self.tmp)
+
+    def test_a_capture_from_one(self):
+        """It starts the server without a network, on a new cache with the pack's files alone, for its builds."""
+        path, out = self.pack(None, env={"BNE_EVIL": "1"}, extra=["--port=1"]), os.path.join(self.tmp, "out")
+        seen = {}
+
+        def capture_(a):
+            seen.update(vars(a), files=sorted(pack.files_in(a.cache)))
+            os.makedirs(a.out)
+            return {"settled": True}
+        a = worldlab_main().parser().parse_args(["capture", "--pack", path, "--out", out, "--setting", "roads=false"])
+        with mock.patch.object(capture, "capture", side_effect=capture_), mock.patch.object(pack, "decode") as decode:
+            meta = pack.capture(a)
+        self.assertEqual((decode.call_args.args[0], decode.call_args.args[2:]), (seen["cache"], (capture.SERVER, seen["own_env"])))
+        self.assertEqual((seen["lat"], seen["lon"], seen["offline"], seen["files"]), (38.85, -98.2, True, sorted(self.raw())))
+        self.assertEqual((seen["own_env"]["BNGE_OVERTURE_RELEASE"], seen["own_env"]["BNE_V2_CIP_BUILD"]), (self.REL, self.BUILD))
+        self.assertRegex(seen["own_env"]["https_proxy"], r"^http://127\.0\.0\.1:\d+$")
+        self.assertEqual(seen["setting"][-1], "roads=false")
+        self.assertNotIn("EVIL", json.dumps([seen["env"], seen["own_env"]]))
+        self.assertNotIn("--port=1", seen["extra"])
+        self.assertFalse(os.path.exists(seen["cache"]))
+        self.assertEqual((meta["pack"]["asked_total"], meta["pack"]["sha256"]), (0, hashlib.sha256(Path(path).read_bytes()).hexdigest()))
+        given = capture.chosen(SimpleNamespace(**seen))
+        self.assertEqual((given["models3dmr"], given["viewDistanceKm"], given["seasonDate"]), ("false", "8.0", "10-15"))
+        capture.Settings(capture.SERVER, {k: v for k, v in given.items() if k != "roads"})          # (the mod has them all)
+        for wrong in (["--cache", self.tmp], ["1", "2"]):
+            with self.assertRaises(SystemExit):
+                pack.capture(worldlab_main().parser().parse_args(["capture", *wrong, "--pack", path, "--out", out + "2"]))
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.startswith("wl-")], [])
+
+    def test_an_older_capture_is_kept_until_the_new_one_is_sure(self):
+        old = self.sound("old").done().path
+        os.makedirs(os.path.join(old, "renders"))
+        Path(old, "renders", "a.png").write_bytes(b"x")
+        good = self.pack()
+        for file, more in (("nope.zip", []), (good, ["--setting", "bogus=1"])):
+            with self.assertRaises(SystemExit), mock.patch.object(pack, "decode"):
+                pack.capture(worldlab_main().parser().parse_args(["capture", "--pack", file, "--out", old, "--force", *more]))
+            self.assertTrue(os.path.isfile(os.path.join(old, "messages.jsonl")) and os.path.isdir(os.path.join(old, "blobs")), file)
+        a = pack._args(worldlab_main().parser().parse_args(["capture", "--out", "x", "--setting", "viewDistanceMode=horizon"]), "x", "c", 1.0, 2.0, 8.0)
+        self.assertEqual(capture.Settings(capture.SERVER, capture.chosen(a)).values["viewDistanceMode"], "horizon")
+
+    def test_the_land_cover_is_decoded_first(self):
+        """By the server's own code, from raw files alone and with no network; what is not there is left out."""
+        import mapdata
+        import netfetch
+        sys.path.insert(0, str(ROOT / "server" / "tests"))
+        import mapfixtures as mf
+        online, cache = tempfile.mkdtemp(dir=self.tmp), tempfile.mkdtemp(dir=self.tmp)
+        mapdata.MapData(online, netfetch.Fetcher(transport=mf.Transport(mf.rasters()))).cell(mf.CELL, ("landcover", "canopy"))
+        raw = [p for p in pack.files_in(online) if pack.source_of(p)]
+        self.assertEqual({pack.source_of(p) for p in raw}, {"worldcover", "canopy"})
+        for p in raw:
+            os.makedirs(os.path.dirname(os.path.join(cache, p)), exist_ok=True)
+            shutil.copy2(os.path.join(online, p), os.path.join(cache, p))
+        lon0, lat0, lon1, lat1 = mf.CELL.bounds()
+        m = {"lat": (lat0 + lat1) / 2, "lon": (lon0 + lon1) / 2, "radius_km": 0.1}
+        env = {"HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9"}
+        self.assertEqual(pack.decode(cache, m, capture.SERVER, env), 2)
+        off = mapdata.MapData(cache, netfetch.Fetcher(offline=True))
+        self.assertTrue(off.has(mf.CELL, "landcover") and off.has(mf.CELL, "canopy"))
+        self.assertEqual(pack.select(cache), {p: pack.source_of(p) for p in raw})       # (what it made never gets into a pack)
+        with self.assertRaisesRegex(pack.Refused, "could not be decoded"):
+            pack.decode(cache, m, self.tmp, env)
+
+    def test_the_proxy_that_refuses(self):
+        import urllib.error
+        import urllib.request
+        net = pack.NoNetwork()
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": net.env()["HTTP_PROXY"]}))
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                opener.open("http://a.invalid/x?key=1", timeout=10)
+            e.exception.close()
+            self.assertEqual(net.asked, ["GET http://a.invalid/x"])
+        finally:
+            net.close()
+
+    def traced(self, *records, log="", name="cap", **meta):
+        w = self.sound(name)
+        w.meta.update(pack={"asked_total": 0}, **meta)
+        cap = w.done()
+        os.makedirs(os.path.join(cap.path, "jobtrace"))
+        Path(cap.path, "jobtrace", "jt-1.jsonl").write_text("".join(json.dumps({"t": i, **r}) + "\n" for i, r in enumerate(records)))
+        with open(os.path.join(cap.path, "server.log"), "a") as f:
+            f.write(log)
+        return cap
+
+    def test_what_was_missing(self):
+        good = [{"ev": "mem", "trace_dropped": 0}, {"ev": "queue"}, {"ev": "queue"}, {"ev": "dispatch"}, {"ev": "finish"}, {"ev": "plan", "cell": "a", "whole": False},
+                {"ev": "plan", "cell": "a", "whole": True}, {"ev": "roadgeo", "gx": 1, "gy": 2, "got": True, "short": True},
+                {"ev": "roadgeo", "gx": 1, "gy": 2, "got": True, "short": False}]         # (built again whole: all is there)
+        self.assertEqual(checks.run(self.traced(*good, name="good"), only=["pack"]), [])
+        no = {"ev": "netfault", "err": "Offline", "host": "a.example", "fault": False}
+        for i, (more, kw, said) in enumerate((
+                ([no], {}, "downloads the server wanted"), ([{"ev": "net", "host": "b.example", "ok": False}], {}, "went out all the same"),
+                ([], {"pack": {"asked_total": 1, "asked": ["GET x"]}}, "went out all the same"), ([{"ev": "dispatch"}], {}, "still at work"),
+                ([{"ev": "plan", "cell": "a", "whole": False}], {}, "road plans made short"),
+                ([{"ev": "roadgeo", "gx": 1, "gy": 2, "got": True, "short": True}], {}, "road tiles made short"),
+                ([{"ev": "mem", "trace_dropped": 3}], {}, "lines were lost"),
+                ([{"ev": "dropped", "n": 3}], {}, "lines were lost"), ([{"ev": "cap"}], {}, "file was full"), ([], {"settled": False}, "did not settle"),
+                ([], {"log": "2026-12-27 06:00:00,1 INFO cdn: no switch file (x): off\n"}, "a poorer source"))):
+            log = kw.pop("log", "")
+            cap = self.traced(*good, *more, log=log, name=f"bad{i}")
+            cap.meta.update(kw)
+            f = checks.run(cap, only=["pack"])
+            self.assertEqual([(x["severity"], said in x["title"]) for x in f], [("error", True)], (said, f))
+        self.assertIn("nobody knows", checks.run(self.traced(name="none"), only=["pack"])[0]["title"])
+        self.assertEqual(checks.run(self.sound("plain").done(), only=["pack"]), [])         # (an ordinary capture)
+
+    def test_the_same_world(self):
+        def world(name, *more):
+            w = self.sound(name)
+            w.add({"type": "navgraph", "anchorId": 1, "path": w.file(json.dumps({"nodes": {}, "edges": list(more)}).encode(), "json")})
+            return w
+        a = world("a").done()
+        self.assertEqual(report.differences(a, world("b").done()), [])
+        self.assertEqual(report.differences(a, world("c", 1).done()), ["1 navgraph message"])
+        w = world("d")
+        w.far("0_5_5", 700, 700, 20)
+        self.assertEqual(report.differences(a, w.done()), ["1 ground objects"])
+        for i, m in enumerate(({"type": "deck_spans", "spans": [1]}, {"type": "sea", "tiles": [[1]]}, {"type": "something_new", "x": 1})):
+            w = world(f"m{i}")
+            w.add({"anchorId": 1, **m})
+            self.assertEqual(report.differences(a, w.done()), [f"1 {m['type']} message"])
+        photos = []
+        for i, data in enumerate((b"one", b"other", b"one")):
+            w = world(f"p{i}")
+            w.add({"type": "block_base", "anchorId": 1, "cx": 0.0, "cy": 0.0, "base": w.file(data, "jpg"), "baseSize": 1024.0})
+            photos.append(w.done())
+        self.assertEqual((report.differences(photos[0], photos[1]), report.differences(photos[0], photos[2])), (["1 block_base message"], []))
+        z = np.full((N, N), Z)
+        z[10, 20] += 0.5
+        w = world("e")
+        w.add({"type": "terrain_refresh", "anchorId": 1, **w.block(z)})
+        self.assertEqual(report.differences(a, w.done()), ["1 heights and 0 holes of the terrain block", "1 terrain_refresh message"])
+
+    def test_making_one(self):
+        """Online until nothing new comes, then two captures from the pack that are whole and the same as the online one."""
+        made, new = [], [["dem/mapterhorn/0.0.13/12/1/9.webp"], [], []]
+
+        def capture_(a, other=()):
+            n = len(made)
+            made.append((a.offline, a.own_env.get("BNE_V2_CIP_BUILD"), sorted(pack.files_in(a.cache))))
+            if not a.offline:
+                src = self.cache(new[n] if n < len(new) else ())
+                shutil.copytree(src, a.cache, dirs_exist_ok=True)
+                os.makedirs(os.path.join(a.cache, "plans"), exist_ok=True)
+                Path(a.cache, "plans", "x.npz").write_bytes(b"")
+            cap = self.traced({"ev": "queue"}, {"ev": "finish"}, *other, name=f"m{time.monotonic_ns()}")
+            shutil.copytree(cap.path, a.out)
+            return {**cap.meta}
+
+        def make(**kw):
+            made.clear()
+            out = os.path.join(tempfile.mkdtemp(dir=self.tmp), "k.zip")
+            a = worldlab_main().parser().parse_args(["pack", "38.85", "-98.2", "--out", out])
+            with mock.patch.object(capture, "capture", side_effect=lambda b: capture_(b, **kw)), mock.patch.object(pack, "decode"), \
+                    mock.patch.object(pack, "cell_data", return_value=[{"dataset": "Foursquare", "licence": "Apache-2.0", "features": 1}]), \
+                    mock.patch.object(capture, "git_state", return_value={"commit": "c", "dirty": False}):
+                return out, pack.make(a, say=lambda s: None)
+        out, m = make()
+        raw = sorted([*self.raw(), "dem/mapterhorn/0.0.13/12/1/9.webp"])
+        self.assertEqual(made, [(False, None, []), (False, self.BUILD, raw), *[(True, self.BUILD, raw)] * 2])
+        self.assertEqual((m["files"], len(m["before_you_publish"]), os.listdir(os.path.dirname(out))), (len(raw), 1, ["k.zip"]))
+        with self.assertRaisesRegex(SystemExit, "is there already"):
+            pack.make(SimpleNamespace(out=out))
+        for place in ((91.0, 0.0, 8.0), (1.0, 181.0, 8.0), (1.0, 1.0, 0.5), (1.0, 1.0, 60.0)):
+            with self.assertRaisesRegex(SystemExit, "a place on the map"):
+                pack.make(SimpleNamespace(out=out + "2", **dict(zip(("lat", "lon", "radius"), place))))
+        with self.assertRaisesRegex(SystemExit, "smaller --radius"):            # (up there the map's cells are small)
+            pack.make(SimpleNamespace(out=out + "2", lat=80.0, lon=10.0, radius=30.0))
+        with self.assertRaisesRegex(pack.Refused, "its job trace is not whole"):
+            make(other=[{"ev": "cap"}])
+        with self.assertRaisesRegex(pack.Refused, r"downloads failed: a\.example \(1\)"):
+            make(other=[{"ev": "netfault", "err": "Timeout", "host": "a.example", "fault": True, "stage": "logical"}])
+        with mock.patch.object(report, "differences", return_value=["3 road objects"]), self.assertRaisesRegex(pack.Refused, "3 road objects"):
+            make()
+
+
+class PackGzipMembers(unittest.TestCase):
+    def test_a_file_of_very_many_members_is_refused_at_once(self):
+        """Empty members add nothing to the size, but each copied the rest of the file: a small pack hung for hours."""
+        import pack
+        one = gzip.compress(b"")
+        self.assertTrue(pack._gz_fits(gzip.compress(b"heights" * 1000)))
+        self.assertTrue(pack._gz_fits(one * pack.MOST_MEMBERS))
+        self.assertFalse(pack._gz_fits(one * (pack.MOST_MEMBERS + 1)))
+        began = time.monotonic()
+        self.assertFalse(pack._gz_fits(one * 1_000_000))
+        self.assertLess(time.monotonic() - began, 5)
 
 
 if __name__ == "__main__":
