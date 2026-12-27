@@ -12805,6 +12805,7 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
     """tunnel_hole_mask for a terrain block being built (heightmap.generate's keep: lat, lon, u), its tunnels from
     the map cells under it (cell_fn(key) -> roads Features) through the anchor's TunnelProfiles. rail_parts: box ->
     railways.tunnel_hole_parts, the railway tunnels' portals cut as well (BNE_RAIL_TUNNELS)."""
+    import revisit
     lat, lon, u = keep["lat"], keep["lon"], keep["u"]
     keys = mapcells.cells_for_points(lat, lon)
     cells = []
@@ -12813,6 +12814,7 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
             cells.append(cell_fn(k))
         except Exception as e:      # a cell not at hand (offline, a network error): no tunnels from it this time
             log.debug("tunnel holes: cell %s: %s: %s", k, type(e).__name__, e)
+            revisit.fault()         # (a block without its holes is not kept: blockcache.py)
             cells.append(None)
     half = u.shape[0] * square / 2
     box = (cx - half, cy - half, cx + half, cy + half)
@@ -12822,10 +12824,12 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
             rail = rail_parts(box)
         except Exception as e:      # no railway tunnels' holes rather than no block
             log.warning("rail tunnel holes: %s: %s", type(e).__name__, e)
+            revisit.fault()
     try:
         parts = tunnels.parts(cells, box)
     except Exception as e:          # a chain's other cells not at hand (offline): no holes this time
         (log.debug if isinstance(e, OSError) else log.warning)("tunnel holes: %s: %s", type(e).__name__, e)
+        revisit.fault()
         parts = []
         if not rail:
             return None

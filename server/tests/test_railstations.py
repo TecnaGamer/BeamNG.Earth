@@ -206,7 +206,7 @@ class RailStationsTest(unittest.TestCase):
 class ShortReadTest(unittest.TestCase):
     """A station laid out from short reads, or not at all, is not one a kept block or tile may be built with."""
 
-    def test_stand_in_cells_are_not_remembered(self):
+    def test_stand_in_cells_are_remembered_as_such(self):
         import mapcells
         import revisit
         from unittest import mock
@@ -218,15 +218,17 @@ class ShortReadTest(unittest.TestCase):
             return []
         group, frame = [(-76.61, 39.29)], geodesy.EnuFrame(39.29, -76.61)
         rs._memo.clear()
+        rs._short.clear()
         self.addCleanup(rs._memo.clear)
+        self.addCleanup(rs._short.clear)
         with mock.patch.object(mapcells, "load_cells", side_effect=load) as loads, \
                 mock.patch("countrybounds.bundled", side_effect=OSError):
-            for whole in (False, False, True, True):
-                short[0] = not whole
-                with revisit.scope() as b:
+            for at, cells_short, complete, reads in ((0, True, False, 1), (10, False, False, 1), (40, True, False, 2),
+                                                     (80, False, True, 3), (300, True, True, 3)):
+                short[0] = cells_short
+                with mock.patch.object(rs.time, "monotonic", return_value=1000.0 + at), revisit.scope() as b:
                     rs._group(None, frame, group)
-                self.assertEqual(b.complete, whole)
-        self.assertEqual(loads.call_count, 3, "the whole one is remembered, the short ones not")
+                self.assertEqual((b.complete, loads.call_count), (complete, reads), at)
 
     def test_an_error_is_a_fault(self):
         import revisit

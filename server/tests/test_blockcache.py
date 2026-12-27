@@ -207,15 +207,28 @@ class BlockCacheTest(unittest.TestCase):
         with mock.patch.object(genground, "ON", False), mock.patch.dict(os.environ, {"BNE_GEN_GROUND": "off"}):
             self.assertEqual(moved(), (True, False))
 
-    def test_a_station_underpass_keeps_the_heights_only(self):
-        """A block with a station's underpass near (railunderpass.holes says so in keep) is not kept; its heights are."""
-        first = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("a"), underpass=True)
-        self.assertFalse(first.kept)
-        self.assertIsNone(first.bc.latest())
-        again = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("b"))
+    def test_a_station_underpass_keeps_the_block_to_its_run(self):
+        """A block a station's underpass may open (railunderpass.holes says so in keep) is found by its own run alone; a
+        later one reads its heights."""
+        with mock.patch.dict(os.environ, {"BNGE_PAGES_SESSION": "one"}):
+            first = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("a"), underpass=True)
+            self.assertTrue(first.kept)
+            self.assertIsNotNone(_Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("b")).hit)
+        with mock.patch.dict(os.environ, {"BNGE_PAGES_SESSION": "two"}):
+            again = _Built(self, self.cache, heightmap.ChunkCache(), 0.0, 0.0, self.out("c"))
         self.assertIsNone(again.hit)
         self.assertEqual(again.calls, 0, "every chunk read")
-        self.assertEqual(_files(self.out("a"), first.info, 0, 0), _files(self.out("b"), again.info, 0, 0))
+        self.assertEqual(_files(self.out("a"), first.info, 0, 0), _files(self.out("c"), again.info, 0, 0))
+
+    def test_a_default_player_finds_the_blocks(self):
+        """The switches the launcher sets for a player who changed nothing, and its notes of the packaged app, keep no
+        block to its run."""
+        import experimental
+        env = dict(experimental.default_env(), BNE_BRIDGE_PROFILE="clear", BNE_APP_PATH="/d/B.AppImage", BNE_APP_ID="1:2",
+                   BNE_UPDATER_RESTARTED="1", BNGE_PAGES_SESSION="one")
+        self.assertIn("BNE_ROADSIGNS", env)
+        with mock.patch.dict(os.environ, env):
+            self.assertIsNone(blockcache._own_run())
 
     def test_a_hit_ends_its_scope(self):
         """A block read from the disk leaves no build scope open on its thread (a pool's thread runs on)."""

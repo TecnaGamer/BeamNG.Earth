@@ -23,8 +23,8 @@ the fuel, frontage and bus pads near it (surface.Surface.pad_digest); for both t
 run uses round them (roadsurf.area_tags: they change the plans and the paint).
 What a block may read without a name for it in the keys keeps it to its own run (_own_run, _own_run_at, _photo_run: with
 any optional build switch on, in and round Germany for its surveyed road widths, on photographed ground for the US
-squares' look); with a railway station's underpass near, the heights are kept and the block's paint and holes are not
-(the station's layout takes its country's norm from the weekly regional build).
+squares' look); a block a railway station's underpass may open is its run's too, its heights are not (Build._own_key: the
+station's layout takes its country's norm from the weekly regional build).
 
 Only complete builds are kept: no revisit.fault() during the build (a download that failed, a map cell or land cover
 not there yet: the hooks every revisit item uses), every cell whose plans reach the block known complete
@@ -261,8 +261,11 @@ def _run_id():
     return os.environ.get("BNGE_PAGES_SESSION", "")
 
 
-# The build switches whose blocks a later run may find: earthd's own default, and one that makes no ground
-SHARED_SWITCHES = frozenset({"BNE_BRIDGE_PROFILE", "BNE_3DMR"})
+# The build switches whose blocks a later run may find: earthd's own default; those on by default, which make nothing of
+# the ground (experimental.DEFAULT_ON, revisit.PLAN_NEUTRAL: the sign tiles, the road tiles' rails and walls); the
+# downloaded models; the packaged app's notes of itself
+SHARED_SWITCHES = frozenset({"BNE_BRIDGE_PROFILE", "BNE_ROADSIGNS", "BNE_DROP_RAILS", "BNE_CLIFF_WALLS", "BNE_3DMR",
+                             "BNE_APP_PATH", "BNE_APP_ID", "BNE_UPDATER_RESTARTED"})
 
 
 def _own_run():
@@ -483,7 +486,9 @@ class Build:
         every chunk are there: its info (as the build's, without stages), or None (build it). In a revisit.stale
         scope a miss falls back to an older generation's block (stale_hit: its info has "stale", the generation's
         id); with only the older generation alone is read and a miss raises revisit.StaleMiss."""
-        got = None if revisit.stale_only() else self._read(self.block_key, self.chunks, self.disk, with_surface)
+        got = None if revisit.stale_only() else (
+            self._read(self.block_key, self.chunks, self.disk, with_surface)
+            or self._read(self._own_key(), self.chunks, self.disk, with_surface))
         gid = None
         if got is None:
             for gen in revisit.stale_gens():
@@ -583,6 +588,10 @@ class Build:
                 pass
         return got
 
+    def _own_key(self):
+        """The key of this run's own entry of the block: one beside a station's underpass (railunderpass.holes)."""
+        return _h(self.block_key, "run", _run_id())
+
     def _read(self, block_key, chunks, disk, with_surface):
         got = fast._ef.blockstore_get_block(self.dir, block_key, int(self.size))
         if got is None:
@@ -624,10 +633,9 @@ class Build:
     # ---- a build ----
 
     def finish(self, info, keep, idx_pre, idx_ter, g):
-        """After the block was built and written: its chunks and entry (chunks alone near a station's underpass:
-        railunderpass.holes) written to the disk when the build was complete, else its new chunks marked dirty in the
-        memory. idx_pre: the material index before the tunnel holes (None: no surface); idx_ter: the .ter's (holes in;
-        None: none). Returns whether it was kept."""
+        """After the block was built and written: its chunks and entry written to the disk when the build was complete,
+        else its new chunks marked dirty in the memory. idx_pre: the material index before the tunnel holes (None: no
+        surface); idx_ter: the .ter's (holes in; None: none). Returns whether it was kept."""
         revisit.end(self.scope)
         computed = self.disk.computed
         ks = [k for _, _, k in self.cells]
@@ -645,16 +653,15 @@ class Build:
             holes = h if h.any() else None
         meta = {"surface": idx_pre is not None, "surfaceComplete": info.get("surfaceComplete"),
                 "roadsComplete": info.get("roadsComplete")}
-        block = (self.block_key, int(self.size),
+        own = bool((keep or {}).get("underpass"))
+        block = (self._own_key() if own else self.block_key, int(self.size),
                  None if idx_pre is None else np.ascontiguousarray(idx_pre, np.uint8),
                  None if holes is None else np.ascontiguousarray(holes), json.dumps(meta, sort_keys=True).encode())
         keys = [self.chunk_keys[k] for k, _ in computed]
         u = (np.ascontiguousarray(np.stack([c for _, c in computed]), np.float64) if computed
              else np.zeros((0, heightmap.CHUNK, heightmap.CHUNK)))
-        if (keep or {}).get("underpass"):
-            block = None
-        kept = _writer.write(self.cache_dir, keys, u, block) and block is not None
-        if kept:
+        kept = _writer.write(self.cache_dir, keys, u, block)
+        if kept and not own:
             self.note_latest()
         return kept
 
