@@ -2539,7 +2539,9 @@ class SquarePinsTest(unittest.TestCase):
             with mock.patch.object(roadsys, "square", lambda *a, **k: None):
                 roadsys._pins.clear()
                 self.assertFalse(ask())
-            self.assertIs(blockworker.heights_whole({}, n, chunks, 0, 0, size)["seatComplete"], False)
+            info = blockworker.heights_whole({}, n, chunks, 0, 0, size)
+            self.assertIs(info["seatComplete"], False)
+            self.assertEqual(info["heightsMissed"], roadsys.MISSED[0] - n)      # (the reason its rebuild logs)
         self.assertTrue(all(chunks.get(k) is None for k in ks))
         self.assertIsNotNone(chunks.get((9, 9)))        # (another block's)
 

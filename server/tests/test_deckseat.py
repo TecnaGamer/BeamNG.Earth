@@ -76,6 +76,31 @@ class DeckSeatTest(unittest.TestCase):
             with self.subTest(size=size), concurrent.futures.ThreadPoolExecutor(size) as pool:
                 self.assertEqual(list(pool.map(run, [.008, 0., .002])), [expected] * 3)
 
+    def test_a_kept_seat_is_the_seat_itself(self):
+        """snapshot() / again(): the rebuild of a block for its paint takes its last seat, to the bit and in order, from
+        plain data that crosses processes; none of a short seat, none for another box or quantum."""
+        import pickle
+        seat = self.build()
+        kept = pickle.loads(pickle.dumps(seat.snapshot()))
+        with patch.object(roadsys, "ends_for_box", side_effect=AssertionError("solved again")):
+            again = deckseat.Seat.again(self.frame, None, 1/256, self.box, kept)
+        self.assertEqual(again.key, seat.key)
+        self.assertTrue(again.cacheable)
+        self.assertEqual(list(again.raises(self.box).items()), list(seat.raises(self.box).items()))
+        self.assertEqual([t[:2] for t in again.tops(self.box)], [t[:2] for t in seat.tops(self.box)])
+        self.assertEqual(np.asarray(again.tops(self.box)).tobytes(), np.asarray(seat.tops(self.box)).tobytes())     # (NaNs)
+        grid = np.linspace(-1., 1., 24 * 24).reshape(24, 24)
+        self.assertEqual(again.apply_grid(grid.copy(), -12, -12, self.box).tobytes(),
+                         seat.apply_grid(grid.copy(), -12, -12, self.box).tobytes())
+        e, n = np.meshgrid(np.linspace(-6., 6., 41), np.linspace(-9., 9., 41))
+        self.assertEqual(again.raise_at(e, n).tobytes(), seat.raise_at(e, n).tobytes())
+        self.assertIsNone(deckseat.Seat.again(self.frame, None, 1/128, self.box, kept))
+        self.assertIsNone(deckseat.Seat.again(self.frame, None, 1/256, (-4., -7., 6., 8.), kept))
+        self.assertIsNone(self.build(status="short").snapshot())
+        empty = deckseat.Seat.again(self.frame, None, 1/256, self.box, dict(
+            kept, raises=(np.zeros((0, 2), np.int64), np.zeros(0)), tops=(np.zeros((0, 2), np.int64), np.zeros(0))))
+        self.assertEqual((empty.raises(self.box), empty.tops(self.box), empty._raise_extent), ({}, [], None))
+
     def test_only_intersecting_ends_request_tops(self):
         with patch.object(deckseat, 'tiles_of_box', side_effect=AssertionError("unrelated tops")):
             self.box = (800., 30., 900., 40.)
@@ -543,6 +568,7 @@ class SeatReadTest(unittest.TestCase):
         empty = []
         seen = []
         blocked = False
+        infos = []
 
         def cell(key, layers, kind):
             seen.append(key)
@@ -573,7 +599,7 @@ class SeatReadTest(unittest.TestCase):
                 patch.object(roadsys, "STRUCTURES", True), patch.object(roadsys, "_decks_view", lambda fr, gs: view(None, fr, None)), \
                 patch.object(blockworker, "tunnel_profiles", return_value=SimpleNamespace(parts=lambda *a: [])), \
                 patch.object(blockworker, "_tunnel_holes", side_effect=lambda a, f, e, k, x, y, idx, info, g: idx):
-            def build(cache, out, reset=True):
+            def build(cache, out, reset=True, **kw):
                 state.cache_dir = str(Path(tmp, cache))
                 Path(state.cache_dir).mkdir(exist_ok=True)
                 folder = Path(tmp, out)
@@ -590,9 +616,10 @@ class SeatReadTest(unittest.TestCase):
                     return nodes, tops
                 with patch.object(fast._ef, "roadsys_seat_plan", plan), \
                         patch.object(heightmap, "generate", wraps=heightmap.generate) as generate:
-                    blockworker._build(1, lat, lon, 14, 1 / 256, 0., 0., heightmap.CHUNK * 2,
-                                       str(folder), "hm.png", "hm.ter")
-                    self.assertTrue(sampled, "the planner sampled actual deck tops")
+                    infos.append(blockworker._build(1, lat, lon, 14, 1 / 256, 0., 0., heightmap.CHUNK * 2,
+                                                    str(folder), "hm.png", "hm.ter", **kw))
+                    self.assertEqual(bool(sampled), not infos[-1]["stages"].get("seatKept"),
+                                     "the planner sampled actual deck tops, or the last build's seat was taken")
                 if blocked:
                     self.assertNotIn(west, seen)
                     self.assertEqual(set(solved), {"id000"})
@@ -624,6 +651,9 @@ class SeatReadTest(unittest.TestCase):
             self.assertEqual(provisional[2], 1)
             self.assertNotEqual(provisional[:2], expected[:2])
             self.assertFalse(chunks.chunks)
+            layer_ids = patch.object(roadsys, "_layer_id", lambda fn, k, seen: (str(k), 0))    # (these layers name no cell)
+            layer_ids.start()
+            self.addCleanup(layer_ids.stop)
             cold = build("candidate", "cold", reset=False)
             state.anchor = lambda *args: (None, heightmap.ChunkCache())
             hot = build("candidate", "restored")
@@ -631,6 +661,28 @@ class SeatReadTest(unittest.TestCase):
             self.assertEqual(hot[2], 0)
             self.assertEqual(cold[:2], expected[:2])
             self.assertEqual(hot[:2], expected[:2])
+
+            # Built again for its paint (no whole-block hit, as with a new pad): the kept seat, the same bytes.
+            blocked = False
+            first, stood_in = infos[2], infos[1]
+            self.assertNotIn("seatKept", stood_in, "a short seat is never taken again")
+            with patch.object(blockcache.Build, "hit", return_value=None):
+                again = build("candidate", "again", seat_kept=first["seatKept"])
+                self.assertEqual(infos[-1]["stages"]["seatKept"], 1.0)
+                self.assertEqual(again[:2], expected[:2])
+                self.assertEqual(infos[-1]["seatKept"]["guard"], first["seatKept"]["guard"])
+                # Anything the ground is made of changed: solved again.
+                with patch.object(blockcache, "_versions", return_value="another"):
+                    changed = build("candidate", "changed", seat_kept=first["seatKept"])
+                self.assertNotIn("seatKept", infos[-1]["stages"])
+                self.assertEqual(changed[:2], expected[:2])
+                # It changed while the block was built: not handed on.
+                real = blockcache.ground_guard
+                guards = iter((first["seatKept"]["guard"], b"changed since"))
+                with patch.object(blockcache, "ground_guard", lambda *a: next(guards)):
+                    build("candidate", "raced", seat_kept=first["seatKept"])
+                self.assertNotIn("seatKept", infos[-1])
+                self.assertIs(blockcache.ground_guard, real)
 
 
 class DeckBoundaryTest(unittest.TestCase):

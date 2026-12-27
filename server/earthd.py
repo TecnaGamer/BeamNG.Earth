@@ -4518,6 +4518,7 @@ class Server:
         start (after a teleport, a station's pad came 0.1 s before the block under the car was done and its lot stayed
         dirt: the user, 2026-10-27, "the gasstation lot never gets painted")."""
         self.pads_changed_at = time.monotonic()
+        why = self.__dict__.setdefault("pads_why", {})      # block key -> what came (its rebuild's log line)
         h = self.layout.block * heightmap.SQUARE / 2
         for key in list(self.hm) + list(self.hm_stage):
             anchor = self.anchors.get(key[0])
@@ -4529,9 +4530,17 @@ class Server:
                 if any(self._ring_meets(anchor, ring, cx - h, cy - h, cx + h, cy + h) for ring in rings)]
             if affected is None or affected:
                 self.pads_rebuild.add(key)
+                why.setdefault(key, set()).update(["the pad switches changed"] if affected is None else
+                                                  [Server.pad_kind(sid) for sid in affected])
                 if self.near_visual == "detail" and (affected is None or any(
                         not sid.startswith(surfacemod.FRONTAGE_PAD_PREFIX) for sid in affected)):
                     self.base_stale.add(key)
+
+    @staticmethod
+    def pad_kind(sid):
+        """What pad sid is, for a rebuild's log line: a bus station's yard levels the ground, the others are paint."""
+        return ("bus station yard" if sid.startswith("bus:") else
+                "paved frontage" if sid.startswith(surfacemod.FRONTAGE_PAD_PREFIX) else "gas station pad")
 
     @staticmethod
     def _ring_meets(anchor, ring, x0, y0, x1, y1):
@@ -5110,6 +5119,9 @@ class Server:
                 # block process. Unbounded before: a request joined it behind late jobs of up to LATE_TIMEOUT_S, Codex
                 # r294-livelate P2 #2)
                 late = pool is getattr(self, "late_pool", None)
+                # (built again: the last build's deck seat, taken only where the ground is unchanged, blockworker._build)
+                kept = (getattr(self, "hm", {}).get(key) or {}).get("seatKept")
+                again = {"seat_kept": kept} if kept is not None and not st else {}
                 try:
                     for job in ((revisitmod.StaleJob(blockworker.build, st, only=True),) if st else ()) + (blockworker.build,):
                         if late:
@@ -5118,7 +5130,7 @@ class Server:
                             pfut = self.hm_proc[key] = submit(
                                 job, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
                                 self.layout.block, self.out_dir, *names,
-                                fuel_pads=self.block_fuel_pads(anchor, cx, cy, self.layout.block * heightmap.SQUARE))
+                                fuel_pads=self.block_fuel_pads(anchor, cx, cy, self.layout.block * heightmap.SQUARE), **again)
                             try:
                                 if late:
                                     info = poolsmod.result_running(
@@ -6736,10 +6748,11 @@ class Server:
     def terrain_cached(self, key):
         return key in self.hm or key in self.hm_inflight
 
-    async def terrain(self, anchor, cx, cy, progress=None, lane=LANE_REQUEST, force=False):
+    async def terrain(self, anchor, cx, cy, progress=None, lane=LANE_REQUEST, force=False, why=None):
         """Info of the (anchorId, cx, cy) terrain, generating it once (deduplicated). lane: the block
         process that builds it (LANE_PREFETCH for the prefetch). force: built again even when cached (repaint_terrain:
-        the cached revision stays for every other caller until the new one replaces it in _hm_done)."""
+        the cached revision stays for every other caller until the new one replaces it in _hm_done). why: the reason it
+        is built again, for the log."""
         key = (anchor.id, cx, cy)
         cached = self.hm.get(key)
         # (a block built with a short deck seat: kept until its retry is due (seat_retry_due), and always for a block
@@ -6750,6 +6763,9 @@ class Server:
             self.hm.move_to_end(key)
             return cached
         fut = self.hm_inflight.get(key)
+        if cached is not None or (force and fut is not None):   # (one line for each block built again, and why)
+            log.info("block %s: built again%s: %s", key, "" if fut is None else " asked, the build under way taken",
+                     why or Server.rebuild_why(self, key))
         if fut is None:
             loop = asyncio.get_running_loop()
             pool = self.hm_req_pool if lane == LANE_REQUEST and progress is None and self.block_pools else self.hm_pool
@@ -6771,6 +6787,17 @@ class Server:
                 pool, make, anchor, cx, cy, progress, lane, time.perf_counter())
             fut.add_done_callback(lambda f, t=time.monotonic(): self._hm_done(key, f, t))
         return await asyncio.shield(fut)
+
+    def rebuild_why(self, key):
+        """Why block key, built short, is built again, for the log."""
+        info = self.hm.get(key) or {}
+        if info.get("heightsMissed"):
+            return f"{info['heightsMissed']} reads of its roads' terrain targets failed"
+        if info.get("seatComplete") is False:
+            return "its bridges' ends were seated without all of their inputs"
+        if info.get("roadsComplete") is False:
+            return "its road cells came after it"
+        return "its land cover came after it" if info.get("surfaceComplete") is False else "asked for"
 
     def seat_retry_due(self, key, info=None, now=None):
         """May block key, built with a short deck seat (seatComplete False), be built again now? Once its backoff is
@@ -6865,7 +6892,7 @@ class Server:
         cur = getattr(self, "hm", {}).get(key)
         return info if cur is None else cur
 
-    async def repaint_terrain(self, anchor, key, marks=None):
+    async def repaint_terrain(self, anchor, key, marks=None, why=None):
         """Build block key again (roads_refresh / pads_refresh), finishing the cache replacement even if the connection
         awaiting its refresh disconnects. Its cached revision stays in hm, pinned against eviction, while the new one
         builds: a request for that centre meanwhile is answered with it at once, not made to wait on the late pool's
@@ -6876,7 +6903,7 @@ class Server:
         pins = self.__dict__.setdefault("hm_repainting", {})
         pins[key] = pins.get(key, 0) + 1
         try:
-            info = await self.terrain(anchor, key[1], key[2], lane=LANE_PREFETCH, force=True)
+            info = await self.terrain(anchor, key[1], key[2], lane=LANE_PREFETCH, force=True, why=why)
             getattr(self, "repaint_retry", {}).pop(key, None)
             return info
         except poolsmod.Abandoned:      # (a teleport left it: the old one stays, quietly; asked again later)
@@ -13361,12 +13388,13 @@ class Connection:
             return                          # (its last repaint failed: cooling down, repaint_failed; or one under way)
         self.pads_busy, self.pads_key = True, key
         s.pads_rebuild.discard(key)
+        why = "new pads on it (%s)" % (", ".join(sorted(getattr(s, "pads_why", {}).pop(key, ()))) or "kind unknown")
 
         async def run():
             try:
                 # (the prefetch lane's process: a correction of the block in use must not hold up the next one the
                 # mod asks for, a first visit's rebuilds queued the follow requests, 2026-11-01)
-                info = await asyncio.shield(s.repaint_terrain(anchor, key, s.pads_rebuild))
+                info = await asyncio.shield(s.repaint_terrain(anchor, key, s.pads_rebuild, why=why))
             except Exception:                   # (its mark back and its cooldown: repaint_terrain, logged there)
                 return
             finally:

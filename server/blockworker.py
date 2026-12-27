@@ -1023,7 +1023,7 @@ def _take_pads(fuel_pads):
 
 
 def build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None, fuel_pads=None, provisional=False,
-          ground_at=(0.0, 0.0)):
+          ground_at=(0.0, 0.0), seat_kept=None):
     """_build, given up (pools.Abandoned) once a teleport leaves anchor aid (_abandon_check)."""
     _BUILDING[0] += 1               # (the pool's one job thread: _warm_loop reads it)
     import revisit
@@ -1031,7 +1031,7 @@ def build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None,
     try:
         with _abandon_check(out_dir, aid):
             return _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name, fuel_pads, provisional,
-                          ground_at)
+                          ground_at, seat_kept)
     finally:
         revisit.unwind(depth)
         _BUILDING[0] -= 1
@@ -1068,10 +1068,14 @@ def stale_probe(aid, lat, lon, hm_zoom, q, cx, cy, size, gens, fuel_pads=None):
 
 
 def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None, fuel_pads=None, provisional=False,
-           ground_at=(0.0, 0.0)):
+           ground_at=(0.0, 0.0), seat_kept=None):
     """Build and write the block (heightmap PNG name in out_dir, its surface masks beside it, and the
-    .ter ter_name if given). fuel_pads: the gas station pads around it (the server's: _take_pads). Returns the info
-    dict of earthd's make_heightmap (without seconds / zoom / base)."""
+    .ter ter_name if given). fuel_pads: the gas station pads around it (the server's: _take_pads). seat_kept: the
+    "seatKept" of this block's last build in this session (its deck seat, _seat_note): taken as it is when nothing the
+    ground is made of has changed since (blockcache.ground_guard), so a block built again for its paint alone (a gas
+    station's pad) does not solve its bridges again (Fort Pitt with Revamped roads: 121-124 s of 127-129 s, the
+    heights the same to the bit, 2026-12-27). Returns the info dict of earthd's make_heightmap (without seconds /
+    zoom / base)."""
     _take_pads(fuel_pads)
     _pin_zoom(hm_zoom)
     started = time.time()       # (the server's "queue" stage: from its submit to here, wall clock across processes)
@@ -1105,21 +1109,30 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         grade_s[0] += time.perf_counter() - t1
         return z
     import deckseat
-    seat = tun = None
+    seat = tun = guard = None
+    setting = blockcache.settings(g is not None, getattr(_s, "md", None), _s.widths, _s.surface,
+                                  getattr(_s, "sea", None), _s.airports, getattr(_s, "lids", None))
+    def ground_guard():
+        return blockcache.ground_guard(_s.cache_dir, frame, hm_zoom, cx, cy, size, q, setting, getattr(_s, "md", None),
+                                       _s.surface, _roads_cell)
     if ter_name is not None and getattr(_s, "md", None) is not None and not provisional and deckseat.active():
         seat_start = time.perf_counter()
-        tun = tunnel_profiles(aid, frame, elev, g)
         half = size * heightmap.SQUARE / 2
-        seat = _seat_for(frame, _roads_cell, tun, elev, (cx - half, cy - half, cx + half, cy + half), q)
+        box = (cx - half, cy - half, cx + half, cy + half)
+        guard = ground_guard()
+        if seat_kept is not None and guard is not None and seat_kept["guard"] == guard:
+            seat = deckseat.Seat.again(frame, _roads_cell, q, box, seat_kept["seat"])
+            part_s["seatKept"] = float(seat is not None)
+        if seat is None:
+            tun = tunnel_profiles(aid, frame, elev, g)
+            seat = _seat_for(frame, _roads_cell, tun, elev, box, q)
         if seat is not None and seat.key is None:
             chunks = None  # This build alone consumes the stand-in ground and seat.
         part_s["seat"] = time.perf_counter() - seat_start
     bc = None
     if not provisional and ter_name is not None:     # (the disk's copy of a graded block: blockcache.py)
         t1 = time.perf_counter()
-        bc = blockcache.begin(_s.cache_dir, frame, hm_zoom, cx, cy, size, q,
-                              blockcache.settings(g is not None, getattr(_s, "md", None), _s.widths, _s.surface,
-                                                  getattr(_s, "sea", None), _s.airports, getattr(_s, "lids", None)),
+        bc = blockcache.begin(_s.cache_dir, frame, hm_zoom, cx, cy, size, q, setting,
                               getattr(_s, "md", None), _s.surface, chunks, seat)
         got = bc.hit(out_dir, name, ter_name, tuple(ground_at), _s.surface is not None) if bc is not None else None
         if bc is None:
@@ -1129,6 +1142,7 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         if got is not None:
             got["stages"] = {"heights": 0.0, "anchor": anchor_s, "blockCache": time.perf_counter() - t1,
                              "newShare": 0.0}
+            _seat_note(got, seat, guard, ground_guard)
             got["started"], got["finished"] = started, time.time()
             return got
     import roads as roadsmod
@@ -1223,10 +1237,21 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         info["seatComplete"] = False
     if not provisional:
         heights_whole(info, missed0, chunks, cx, cy, size)
+        if bc is not None and bc.kept and info.get("seatComplete") is not False:
+            _seat_note(info, seat, guard, ground_guard)
     else:
         info["provisional"] = True      # (told to the mod: terrain_message)
     info["started"], info["finished"] = started, time.time()
     return info
+
+
+def _seat_note(info, seat, guard, ground_guard):
+    """A whole block's deck seat put in its info ("seatKept", for _build's seat_kept) with the guard of what its ground
+    was made of, taken before the seat was solved: only when it still holds now (a verdict or a map data version that
+    came meanwhile may be in the seat or not)."""
+    kept = seat.snapshot() if seat is not None and guard is not None else None
+    if kept is not None and ground_guard() == guard:
+        info["seatKept"] = {"guard": guard, "seat": kept}
 
 
 def heights_whole(info, missed0, chunks, cx, cy, size):
@@ -1239,6 +1264,7 @@ def heights_whole(info, missed0, chunks, cx, cy, size):
     if roadsys.MISSED[0] == missed0:
         return info
     info["seatComplete"] = False
+    info["heightsMissed"] = roadsys.MISSED[0] - missed0     # (why it is built again: earthd.Server.rebuild_why)
     if chunks is not None:
         chunks.drop([k for _ci, _cj, k in heightmap.block_chunks(cx, cy, size) or []])
     return info
