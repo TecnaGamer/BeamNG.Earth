@@ -268,7 +268,7 @@ These 21 and 8 drafts are the 29 of section 1. If the maintainers want no more P
 | D10 | Accepted differences: PNG and npz file bytes with equal content (native height PNG is 24 % larger); no plan sharing between old and new players only if a test shows the need | maintainers | accept; then try dev's PNG settings |
 | D11, D12 | Retire old switches, in-process job copies, the SQLite sign index; scope of tools and hosted builders | maintainers; user | yes, before N8; what ships plus the decision builder, the rest later |
 
-**Decided by the user on 2026-12-27:** D16 yes (the N1 draft may be based on #2120's branch), D4 yes (batches 39, 40 and 47-50 on hold, 41-46 stopped, no new Python-bound batches), D13 whole modules with up to about 1,500 Python lines replaced per PR. The maintainers' decisions are all still open.
+**Decided by the user on 2026-12-27:** D16 yes (the N1 draft may be based on #2120's branch), D4 yes (batches 39, 40 and 47-50 on hold, 41-46 stopped, no new Python-bound batches), D13 whole modules with up to about 1,500 Python lines replaced per PR. The decisions of 27 December are in section 16. The other maintainers' decisions are still open.
 
 N1-N3 need only D16. If D1 is answered no: the pure code moves into `native/earthfast` with bindings, and the user has to be told that the goal is then out of reach in this form.
 
@@ -306,3 +306,8 @@ N1-N3 need only D16. If D1 is answered no: the pure code moves into `native/eart
 - From the audits, not repeated: all run results, coverage counts, stale rows, defects (by reading). From PLAN-1: Python sizes, growth, H0's list.
 - The key separation in section 9 is from reading; the memory of a mixed session, everything on Windows, and any speed beyond the first block are unknown.
 - The old steps: F1, H1 dropped; F3 = N2; H0 = P4; H2, H2b, H3, H3b, H5 = N6; H4 = N7 + N8; W, F4-F7, L kept.
+
+## 16. Decisions of 27 December 2026 (user)
+
+- D1: yes, a separate native server is wanted. Six native drafts may be open (#2224, #2227, #2229, #2231, #2234, #2237).
+- Road rules: the native copy (`native/world-server/src/terrain/roads*`, 33 files, about 9,800 lines) is frozen. When #2161, #2136 and #2141 are in dev, one shared Rust version is made that both servers use: a core without Python types, called by the `earthfast` bindings and by the native crates. This replaces the line-by-line catching up of the native copy in N3 (second part) and is the first part of W5. Until then no change to road rules on the native side.
