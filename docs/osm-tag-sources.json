@@ -61,19 +61,25 @@
       "description": "Identify mapped picnic tables and picnic sites."
     },
     {
-      "path": "server/windturbines.py",
+      "path": "native/earthfast/src/turbines/source.rs",
       "keys": [
         "power",
         "generator:source",
         "generator:method",
         "generator:type",
         "generator:status",
-        "height",
-        "height:hub",
-        "rotor:diameter",
         "end_date",
         "type",
         "site"
+      ],
+      "description": "Select active individual wind turbines and determine their placement and dimensions."
+    },
+    {
+      "path": "native/earthfast/src/turbines/size.rs",
+      "keys": [
+        "height",
+        "height:hub",
+        "rotor:diameter"
       ],
       "description": "Select active individual wind turbines and determine their placement and dimensions."
     },
