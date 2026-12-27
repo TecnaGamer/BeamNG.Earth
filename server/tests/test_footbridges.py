@@ -413,6 +413,21 @@ class FootbridgeTest(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0][0], "f0")
 
+    def test_separate_parallel_footbridge_beside_a_deck_without_sidewalks_is_kept(self):
+        # The 8 m deck draws no sidewalk (Spec.walk is 2.5 m all the same): a footbridge 2.5 m past its edge is its own.
+        from test_roads import rules
+        cell = features(
+            [[(100.0, 128.0), (160.0, 128.0)], [(102.0, 134.5), (158.0, 134.5)]],
+            ["primary", "footway"],
+            ids=["r0", "f0"],
+            subtypes=["road", "road"],
+            flags=[(0, "is_bridge"), (1, "is_bridge")],
+        )
+        cell.rules["width"] = rules([(0, 8.0)], "float")
+        cell.rules["level"] = rules([(0, 1.0), (1, 1.0)], "float")
+        got = footbridges.parts(FRAME, [cell], (0.0, 0.0, 256.0, 256.0))
+        self.assertEqual([g[0] for g in got], ["f0"])
+
     def test_partially_overlapping_footbridge_is_kept(self):
         # P2 witness: footbridge x=102..200 overlaps road x=100..160 by ~59% (< 85% cutoff) -> kept.
         from test_roads import rules

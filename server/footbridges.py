@@ -80,10 +80,13 @@ def _feat_level(feats, idx):
         return None
 
 
-def _road_bridge_decks(frame, cells):
-    """Collect (xy, wing_half_width, level) of road bridges in cells for sidewalk-footbridge deduplication."""
+def _road_bridge_decks(frame, cells, near):
+    """[(xy, half width m with the sidewalks the deck draws, level, box)]: the road bridges in cells near the box near, for
+    the footbridges that are such a deck's own sidewalk."""
     import mapgeom
     import roads
+    m = LEN_RANGE_M[1] + 60.0       # (a piece near the tile reaches this far from it at most, and a deck's half width)
+    far = (near[0] - m, near[1] - m, near[2] + m, near[3] + m)
 
     decks = []
     for feats in cells:
@@ -94,11 +97,16 @@ def _road_bridge_decks(frame, cells):
         if walkway.any():
             walkway &= ~roads.cycle_streets(feats)
         specs = roads.bridge_specs(feats)
+        bx = ground = None
         for i, sp in enumerate(specs):
             if sp is None or walkway[i]:
                 continue
-            walk = max(0.0, float(getattr(sp, "walk", 0.0) or 0.0))
-            hw = 0.5 * float(sp.width) + (walk + 1.0 if walk > 0.0 else 0.5)
+            bx = feats.boxes(frame) if bx is None else bx
+            if not _box_hit(bx[i], far):
+                continue
+            ground = roads.road_specs(feats) if ground is None else ground
+            dw = roads.deck_walks(feats, i, ground)     # (Spec.walk is 2.5 m on every spec, sidewalk or not)
+            hw = 0.5 * float(sp.width) + (dw[0] + 1.0 if dw is not None and len(dw[1]) == 2 else 0.5)
             lvl = _feat_level(feats, i)
             for ll in roads.bridge_parts(feats, i):
                 arr = np.asarray(ll, np.float64)
@@ -106,7 +114,8 @@ def _road_bridge_decks(frame, cells):
                     continue
                 e, n = mapgeom.enu_xy(feats, frame, arr)
                 r_xy = np.column_stack([np.asarray(e, np.float64), np.asarray(n, np.float64)])
-                decks.append((r_xy, hw, lvl))
+                lo, hi = r_xy.min(0) - hw, r_xy.max(0) + hw
+                decks.append((r_xy, hw, lvl, (lo[0], lo[1], hi[0], hi[1])))
     return decks
 
 
@@ -132,7 +141,10 @@ def _on_road_bridge_deck(xy, rdecks, fb_level=None):
     s_u = np.asarray(tang, np.float64)
     on_wing = np.zeros(len(s_xy), dtype=bool)
     fb_eff = 1.0 if fb_level is None else float(fb_level)
-    for r_xy, hw, r_lvl in rdecks:
+    box = (s_xy[:, 0].min(), s_xy[:, 1].min(), s_xy[:, 0].max(), s_xy[:, 1].max())
+    for r_xy, hw, r_lvl, rb in rdecks:
+        if not _box_hit(rb, box):
+            continue
         r_eff = 1.0 if r_lvl is None else float(r_lvl)
         if abs(fb_eff - r_eff) >= 0.9:
             continue
@@ -200,7 +212,7 @@ def parts(frame, cells, box, reach=REACH_M):
                     L = float(railways._arc(xy)[-1]) if len(xy) >= 2 else 0.0
                     if LEN_RANGE_M[0] <= L <= LEN_RANGE_M[1]:
                         if rdecks is None:
-                            rdecks = _road_bridge_decks(frame, cells)
+                            rdecks = _road_bridge_decks(frame, cells, near)
                         if _on_road_bridge_deck(xy, rdecks, fb_lvl):
                             continue
                         w = _width(feats, i, c)
