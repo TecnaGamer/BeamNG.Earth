@@ -2550,6 +2550,13 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             props.extend(picnic.rows(frame, infra_fn, land_fn, box, elev, picnic.osm_fn(osm, pend), bld_fn))
         except Exception as ex:
             log.warning("picnic: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
+        import localpoi
+        try:
+            props.extend(localpoi.rows(frame, infra_fn, land_fn, box, elev,
+                                       picnic.osm_fn(osm, pend), bld_fn,
+                                       clearance=clearance[0] if clearance else None, country=country))
+        except Exception as ex:
+            log.warning("local pois: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
         P.picnic_faults = picnic.pending_fault(pend)    # (cells still being read: not kept, tq532)
         import busfurniture
         import shelters
