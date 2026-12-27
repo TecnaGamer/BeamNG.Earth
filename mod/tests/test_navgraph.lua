@@ -177,6 +177,11 @@ T.check(N.followsPlayer({ x = 200, y = 0 }, { x = 1, y = 0 }, { x = 0, y = 0 }, 
   'ahead, as fast: follows')
 T.check(not N.followsPlayer({ x = 200, y = 0 }, { x = 1, y = 0 }, { x = 0, y = 0 }, { x = 25, y = 0 }, 31),
   'ahead and faster: outruns the graph, not following (GitHub #855)')
+T.check(N.followsPlayer({ x = 80, y = 0 }, { x = 1, y = 0 }, { x = 0, y = 0 }, { x = 25, y = 0 }, 31),
+  '... unless it is still close ahead (FOLLOW_NEAR_M): not taken away in front of the player')
+T.check(not N.followsPlayer({ x = -80, y = 0 }, { x = 1, y = 0 }, { x = 0, y = 0 }, { x = 25, y = 0 }, 31)
+  and not N.followsPlayer({ x = 80, y = 0 }, { x = 1, y = 0 }, { x = 0, y = 0 }, { x = 2, y = 0 }, 31),
+  'close behind, or close to a slow player: as before')
 T.check(N.stopReach(31) > 200 and N.stopReach(10) < 60 + 1, 'a dead end seen as far as the car needs to stop')
 T.check(N.headingToCut(60, 0, 1, 0, cuts, 60), 'a car 40 m from the cut, heading for it')
 T.check(not N.headingToCut(60, 0, -1, 0, cuts, 60), '... heading away from it: not')
@@ -519,6 +524,111 @@ do
   table.clear = tc0
   for _, k in ipairs(names) do _G[k] = sg[k] end
   if not log0 then log = nil end
+  os.clock = clock0
+  N.reset()
+end
+
+-- Cars vanishing ahead of the player (GitHub #1685, #353), end to end: a rebase's own frame must not read as every car
+-- having left the ground, nor as a respawn; a car passing the player is not taken for the graph's end close ahead of him
+do
+  N.reset()
+  N.takeChoice(nil)
+  N.enabled = true
+  local names = { 'jsonDecode', 'readFile', 'writeFile', 'jsonEncode', 'map', 'be', 'path', 'getObjectByID',
+                  'gameplay_traffic', 'log' }
+  local sg = {}
+  for _, k in ipairs(names) do sg[k] = rawget(_G, k) end
+  log = function() end
+  local clock0, now = os.clock, 2000
+  local tc0 = rawget(table, 'clear')
+  table.clear = tc0 or function(t) for k in pairs(t) do t[k] = nil end end
+  os.clock = function() return now end
+  local mt = {}
+  local function v(x, y, z)
+    return setmetatable({ x = x, y = y, z = z or 0,
+      length = function(s) return math.sqrt(s.x * s.x + s.y * s.y + s.z * s.z) end }, mt)
+  end
+  mt.__sub = function(a, b) return v(a.x - b.x, a.y - b.y, a.z - b.z) end
+  -- an eastbound motorway through the block, clipped at its east side: the cut at (400, 0)
+  local function motorway(x0)
+    return { nodes = { w = { x0 - 400, 0, 1, 4 }, m = { x0, 0, 1, 4 }, e = { x0 + 400, 0, 1, 4 }, far = { x0 + 900, 0, 1, 4 } },
+      edges = { { 'w', 'm', 1, 2, 0, 31, 1, 4 }, { 'm', 'e', 1, 2, 0, 31, 1, 4 }, { 'e', 'far', 1, 2, 0, 31, 1, 4 } } }
+  end
+  jsonDecode = function() return motorway(0) end
+  readFile = function() return '{}' end
+  writeFile = function() end
+  jsonEncode = function() return '{}' end
+  path = { getPathLevelInfo = function() return '' end }
+  local world = {}
+  map = { reset = function(n) world.nodes = n end, getMap = function() return world end,
+          findClosestRoad = function() return 'm', 'e' end }
+  be = { getPlayerVehicleID = function() return 1 end, queueAllObjectLua = function() end, sendToMailbox = function() end }
+  local cars, ports = {}, {}
+  getObjectByID = function(id)
+    local c = cars[id]
+    if not c then return nil end
+    return { getActive = function() return true end, getPosition = function() return c.pos end,
+             getVelocity = function() return c.vel end, getDirectionVector = function() return c.dir or v(1, 0) end }
+  end
+  gameplay_traffic = {
+    getState = function() return 'on' end,
+    getTrafficData = function()
+      local d = {}
+      for id in pairs(cars) do d[id] = { isAi = id ~= 1 } end
+      return d
+    end,
+    getTrafficList = function()
+      local l = {}
+      for id in pairs(cars) do if id ~= 1 then l[#l + 1] = id end end
+      return l
+    end,
+    forceTeleport = function(id) ports[id] = (ports[id] or 0) + 1 end,
+  }
+  local function drive(dt)                 -- everyone on along its velocity
+    now = now + dt
+    for _, c in pairs(cars) do c.pos = v(c.pos.x + c.vel.x * dt, c.pos.y + c.vel.y * dt, c.pos.z) end
+  end
+  local box = { -460, -460, 460, 460 }
+  T.check(N.onMessage({ anchorId = 1, path = 'x', serial = 1 }, 1), 'vanish: a motorway graph')
+  N.update(1, box)
+  T.check(N.status().cuts == 1, 'vanish: one cut, at the block\'s east side')
+
+  -- the player at 25 m/s; a car 60 m ahead passing at 31 m/s, 200 m short of the cut (its stopping reach: 222 m)
+  cars[1] = { pos = v(140, 0), vel = v(25, 0) }
+  cars[201] = { pos = v(200, 0), vel = v(31, 0) }
+  cars[202] = { pos = v(290, 0), vel = v(31, 0) }      -- the same, 150 m ahead: outruns the graph, recycled as before
+  now = now + 1
+  N.update(1, box)
+  T.check(ports[201] == nil, 'vanish: a faster car 60 m ahead of the player is not taken away in front of him')
+  T.check(ports[202] == 1, 'vanish: one 150 m ahead still is (it outruns the graph)')
+
+  -- the origin moves 15 km: in that frame the engine still reports the old places (core commitRebase), the box and the
+  -- anchor are the new ones
+  -- (the player parked; car 203 comes to 85 m of the cut at 15 m/s: inside a just placed car's reach, 95 m, outside a
+  -- settled one's, 75 m)
+  cars = { [1] = { pos = v(0, 0), vel = v(0, 0) }, [203] = { pos = v(216, 0), vel = v(15, 0) },
+           [204] = { pos = v(-80, 0), vel = v(15, 0) } }
+  ports = {}
+  for _ = 1, 12 do drive(0.5) N.update(1, box) end    -- (6 s: past FRESH_S)
+  T.check(next(ports) == nil, 'vanish: healthy cars mid-block: untouched')
+  local xf = { apply = function(_, x, y, z) return x - 15000, y + 40, z end }
+  local newBox = { -15460, -420, -14540, 500 }
+  drive(0.6)                                -- (the rebase's own long frame: the guard is due)
+  T.check(N.transform(xf, 2), 'vanish: rebased')
+  N.update(2, newBox)
+  T.check(next(ports) == nil, 'vanish: the rebase frame itself takes no car (all looked 15 km off the block)')
+  for _, c in pairs(cars) do c.pos = v(c.pos.x - 15000, c.pos.y + 40) end       -- the physics step applied the move
+  N.update(2, newBox)
+  for _ = 1, 3 do now = now + 0.25 N.update(2, newBox) end
+  T.check(ports[204] == nil, 'vanish: after it neither')
+  T.check(ports[203] == nil, 'vanish: the move is no respawn: a settled car keeps its shorter reach to the cut')
+  -- and the guard is back at work: a car off the block goes
+  cars[205] = { pos = v(-14000, 40), vel = v(0, 0) }
+  now = now + 1
+  N.update(2, newBox)
+  T.check(ports[205] == 1, 'vanish: the guard goes on after a rebase')
+  table.clear = tc0
+  for _, k in ipairs(names) do _G[k] = sg[k] end
   os.clock = clock0
   N.reset()
 end
