@@ -172,6 +172,22 @@ class EnvReadTest(unittest.TestCase):
         self.assertNotIn(name, revisit.SWITCH_VERSIONS)
         self.assertNotIn(name, revisit.UNKEYED_VALUES)
 
+    def test_the_launchers_notes_are_no_switches(self):
+        """What the launcher tells the server of the packaged app (selfupdate: the AppImage's path and file, a copy an
+        update restarted) is in no key: the Linux app keeps in its first session after an update, and before its
+        file is replaced, what later sessions find."""
+        import selfupdate
+        notes = {selfupdate.APP_PATH_ENV: "/d/BeamNG.Earth.AppImage", selfupdate.APP_ID_ENV: "1:2",
+                 selfupdate.RESTARTED_ENV: "1"}
+
+        def keys(more):
+            env = {k: v for k, v in os.environ.items() if k not in notes}
+            with mock.patch.dict(os.environ, dict(env, **more), clear=True), \
+                    mock.patch.object(revisit, "_switches", []), mock.patch.object(revisit, "_code", []):
+                return revisit.code_key(), revisit.switches_key(), revisit.plans_switches_key()
+        self.assertEqual(keys(notes), keys({}))
+        self.assertNotEqual(keys({"BNE_ANOTHER": "1"}), keys({}))
+
     def test_on_only_switch(self):
         """BNE_MT_ENDPOINT and BNE_MAPPED_FOOTPATHS (PR #1614): keyed only when on (one spelling for every on value)."""
         self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS"))

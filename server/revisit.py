@@ -551,7 +551,12 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_LOCAL_WEATHER", "BNGE_SNOWPACK",
                 # (the local road state L1, roadstate.py, and its dev-only synthetic fields: a skin's winter part is
                 # in its own key, every level it read, snowroad.skin_key; nothing else reads them)
-                "BNE_ROAD_STATE", "BNE_RS_FIELD")
+                "BNE_ROAD_STATE", "BNE_RS_FIELD",
+                # (the launcher's notes for the updater, selfupdate.py: the AppImage's path and file, and that an update
+                # restarted this copy. The server inherits them: keyed, the Linux app's first session after an update
+                # kept its roads under keys no later one asked for, its road plans were lost each time its file was
+                # replaced, and it shared none with other players' apps)
+                "BNE_APP_PATH", "BNE_APP_ID", "BNE_UPDATER_RESTARTED")
 
 
 # BNGE_* settings that change what is built (the road revamp's R1 audit, 2026-11-16): keyed like the build switches
