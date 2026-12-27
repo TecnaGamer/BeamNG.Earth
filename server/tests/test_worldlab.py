@@ -697,20 +697,35 @@ class DriveTest(Base):
         plate = {"deck": (sheet(12), (13, 10, Z)), "deckCol1": (sheet(2), (13, 40, Z))}
         self.assertIn("hole", self.kinds(self.drive(holes=holes, parts=plate)))         # (the deck's own collider has a gap)
 
+    def plates(self, spans, z):
+        """A part: a flat piece of road 10 m wide from x to x of each span, z over the ground."""
+        p = np.array([[x, y, z] for a, b in spans for x, y in ((a, -5), (b, -5), (b, 5), (a, 5))], float)
+        t = np.array([[4 * k + i for i in tri] for k in range(len(spans)) for tri in ((0, 1, 2), (0, 2, 3))])
+        return cdae.encode(p, t, material="asphalt"), (0, 10, Z)
+
+    def test_a_fall_is_told_once(self):
+        """Off a broken bridge 10 m up: not what stands on the ground below; and it goes on where the bridge does."""
+        high = {n: [x, y, Z + 10, w] for n, (x, y, _, w) in self.ROAD.items()}
+        below, on = {"barrier": (box(0.5, 1.0), (10, 8.25, Z))}, {"barrier": (box(0.5, 1.0), (40, 8.25, Z + 10))}
+        gap = {"deck": self.plates(((-70, 0), (20, 70)), 10.0)}
+        f = self.drive(parts={**gap, **below}, nodes=high)["findings"]
+        self.assertEqual([(x["check"], x["severity"], x["count"]) for x in f], [("drop", "error", 1)])
+        self.assertEqual(self.kinds(self.drive(parts={**gap, **on}, nodes=high)),
+                         {"drop": ("error", "car, truck"), "blocked": ("error", "car, truck")})
+        f = self.drive(parts=below, nodes=high)["findings"]             # no bridge at all: the ground is not the road
+        self.assertEqual([x["check"] for x in f], ["graph"])
+        self.assertAlmostEqual(f[0]["examples"][0]["surface_minus_graph_m"], -10.0, 1)
+
     def tunnel(self, *floors, road=((-32, 32),), roof=None, **kw):
         """The road through a hill 12 m high from x = -30 to 30, its tunnel's floor from x to x of `floors`."""
-        def plates(spans, z):
-            p = np.array([[x, y, z] for a, b in spans for x, y in ((a, -5), (b, -5), (b, 5), (a, 5))], float)
-            t = np.array([[4 * k + i for i in tri] for k in range(len(spans)) for tri in ((0, 1, 2), (0, 2, 3))])
-            return cdae.encode(p, t, material="asphalt"), (0, 10, Z)
         hill = self.grid(lambda x, y: Z + 12.0 * ((x >= -30) & (x <= 30)))
         holes = np.zeros((N, N), bool)
         for i in (N // 2 - 31, N // 2 + 30):                # (the squares of the hill's two faces: the portals)
             holes[130:146, i] = True
         ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z, 3.5], "c": [60, 10, Z, 3.5]}
-        parts = {"tunnel": plates(floors, 0.0), "road": plates(road, 0.02)}
+        parts = {"tunnel": self.plates(floors, 0.0), "road": self.plates(road, 0.02)}
         if roof is not None:
-            parts["deck"] = plates(((-5, 5),), roof)
+            parts["deck"] = self.plates(((-5, 5),), roof)
         return self.drive(hill, holes, parts, nodes=ends, edges=("ap", "qc"),
                           lines=[[-34.0, 10.0, 0.0, 10.0, 1.0, 15.0], [0.0, 10.0, 34.0, 10.0, 1.0, 15.0]], **kw)
 
@@ -728,7 +743,9 @@ class DriveTest(Base):
         for h, want in ((0.42, {"blocked": ("error", "car, truck")}), (3.8, {"low": ("warning", "truck")}), (4.3, {})):
             r = self.tunnel((-32, 32), roof=h)
             self.assertEqual(self.kinds(r), want, h)
-        r = self.tunnel((-32, 32), roof=0.42)               # its camera: in the lane, 2 m over the floor, 10 m under the hill
+        r = self.tunnel((-32, 32), roof=0.42)
+        self.assertEqual(r["findings"][0]["examples"][0]["from_m"], 0.42)
+        # its camera: in the lane, 2 m over the floor, 10 m under the hill
         lat, lon, height, heading, pitch = map(float, r["findings"][0]["examples"][0]["camera"].removeprefix("eye:").split(","))
         self.assertAlmostEqual(height, 2.0 - 12.0, 1)
         self.assertTrue(heading in (90, 270) and -20 < pitch < 0, (heading, pitch))

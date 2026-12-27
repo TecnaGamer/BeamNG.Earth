@@ -41,7 +41,8 @@ DS = 0.25                   # m between the wheels' samples along a lane
 BODY = 2                    # samples between two looks at the body's room (0.5 m)
 REACH_M = 0.35              # a surface this far over or under the last one is still the one driven on
 STEP_M = 0.5                # half the length a step is measured over
-LOST_M = 3.0                # a tunnel's floor beyond a gap is looked for this far up and down
+LOST_M = 3.0                # a surface further than this from the road's own height is not the road: a fall ends there,
+                            # and the lane goes on where one is nearer again (a tunnel: its floor beyond a gap)
 HOLE_M = 0.5                # a gap this long under a wheel is a hole (a wheel rolls over a shorter one)
 SNAP_M = 3.0                # a tunnel stretch's end this near a road's node is joined to it
 BORE_HALF_M = 1.9           # half width of a tunnel no road of the graph leads into: one lane down its middle
@@ -353,13 +354,15 @@ def follow(hits, graph_z, ok, floors=frozenset()):
     n, need = len(hits), int(round(HOLE_M / DS))
     z, obj, events = np.full(n, np.nan), np.zeros(n, int), []
     last, gone, lost = None, 0, None            # lost: the height before the road was lost, for finding it again
+    said = False                                # that nothing is at the road's height here
 
     def within(i, h):
         return next(((a, o) for a, o in hits[i] if h - REACH_M <= a <= h + REACH_M), None)
 
     def start(i):
         if np.isfinite(graph_z[i]):
-            return min(hits[i], key=lambda e: abs(e[0] - graph_z[i])) if hits[i] else None
+            got = min(hits[i], key=lambda e: abs(e[0] - graph_z[i])) if hits[i] else None
+            return got if got is not None and abs(got[0] - graph_z[i]) < LOST_M else None
         found = [e for e in hits[i] if e[1] in floors]
         if lost is not None:                    # (the far side of a gap: a floor not far up or down, not the hill over it)
             found = [e for e in found or hits[i] if abs(e[0] - lost) < LOST_M]
@@ -367,14 +370,18 @@ def follow(hits, graph_z, ok, floors=frozenset()):
         return found[-1] if found else None
     for i in range(n):
         if not ok[i]:
-            last, gone, lost = None, 0, None
+            last, gone, lost, said = None, 0, None, False
             continue
         if last is None:
             got = start(i)
             if got is not None:
                 z[i], obj[i] = got
-                last, lost, gone = z[i], None, 0
-            elif np.isfinite(graph_z[i]) and i + need <= n and all(ok[j] and not hits[j] for j in range(i, i + need)):
+                last, lost, gone, said = z[i], None, 0, False
+            elif np.isfinite(graph_z[i]) and hits[i]:
+                if not said:                            # (only the ground far under the road, say: a deck not there)
+                    events.append(("graph", i, min((a - graph_z[i] for a, _ in hits[i]), key=abs), None))
+                said = True
+            elif not said and np.isfinite(graph_z[i]) and i + need <= n and all(ok[j] and not hits[j] for j in range(i, i + need)):
                 events.append(("hole", i, HOLE_M, None))
             continue
         got = within(i, last)
@@ -384,6 +391,9 @@ def follow(hits, graph_z, ok, floors=frozenset()):
             below = next(((a, o) for a, o in hits[i] if a < last), None)
             if below is not None:
                 events.append(("drop", i, last - below[0], below[1]))
+                if abs(below[0] - (graph_z[i] if np.isfinite(graph_z[i]) else last)) >= LOST_M:
+                    lost, last, said = last, None, True     # (what it would meet down there is no fault of the road)
+                    continue
                 got = below
             elif not any(last < a < last + 2.5 for a, _ in hits[i]):    # (a face in front of it: the body's to hit)
                 gone += 1
@@ -483,7 +493,10 @@ class Run:
                 ln["z"].append(h)
                 ln["obj"].append(o)
                 for kind, i, value, onto in events:
-                    self.add(kind, n, i, value, **({} if onto is None else {"on": self.solid.names[onto]}))
+                    more = {} if onto is None else {"on": self.solid.names[onto]}
+                    if kind == "graph":
+                        more["surface_minus_graph_m"] = round(float(value), 2)
+                    self.add(kind, n, i, abs(value), **more)
             ln["mid"] = (ln["z"][0] + ln["z"][1]) / 2
 
     def _motion(self):
@@ -627,6 +640,7 @@ def _places(events):
             if p["kind"] == kind:
                 p["vehicles"].add(e["vehicle"])
                 p["samples"] += 1
+                p["least"] = min(p.get("least", e["value"]), e["value"])
             elif kind not in p["also"]:
                 p["also"].append(kind)
     return out
@@ -684,6 +698,8 @@ def run(cap, t=None, vehicles=("car", "truck"), near=None):
             e = {**checks._where(sc, p["x"], p["y"]), "camera": _camera(sc, p), "vehicle": ", ".join(sorted(p["vehicles"]))}
             if kind not in ("hole", "graph"):
                 e[VALUE.get(kind, "height_m")] = round(p["value"], 2)
+            if kind == "blocked":
+                e["from_m"] = round(p["least"], 2)          # (over the wheels: a deck's or a roof's is the headroom)
             e.update({k: p[k] for k in ("on", "speed_kmh", "surface_minus_graph_m") if k in p})
             e.update(heading=round(p["heading"]), road=p["road"], drivability=p["drivability"], samples=p["samples"])
             if p["also"]:
