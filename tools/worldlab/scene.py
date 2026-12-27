@@ -64,6 +64,7 @@ class Capture:
         with open(meta, encoding="utf-8") as f:
             self.meta = json.load(f)
         import capture
+        self.meta = capture.known(self.meta)
         self.format = self.meta.get("format") or 0
         if self.format > capture.FORMAT:
             raise SystemExit(f"{self.path}: made by a newer worldlab (format {self.format}, this one reads up to {capture.FORMAT})")

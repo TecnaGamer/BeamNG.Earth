@@ -209,7 +209,7 @@ def check_ground(cap, sc):
     if hole.any():
         d = np.hypot(x - cx, y - cy)
         k = np.nonzero(hole)[0][np.argsort(d[hole])]
-        sev = "error" if cap.meta.get("settled") else "warning"
+        sev = "error" if cap.meta.get("settled") and _still_loading(cap, sc) is None else "warning"
         out.append(finding("ground", sev, f"no ground is drawn at {hole.sum()} of {len(x)} sampled points within {HOLE_R_M:.0f} m "
                            f"({100 * hole.mean():.1f} %, {HOLE_STEP_M:.0f} m grid)", hole.sum(),
                            [{**_where(sc, x[i], y[i]), "distance_m": round(float(d[i]))} for i in _spread(k, x, y)]))

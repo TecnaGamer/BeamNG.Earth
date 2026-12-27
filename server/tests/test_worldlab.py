@@ -464,8 +464,8 @@ class RenderTest(Base):
 
 
 class ChecksTest(Base):
-    def found(self, cap):
-        return {(f["check"], f["severity"]): f for f in checks.run(cap)}
+    def found(self, cap, t=None):
+        return {(f["check"], f["severity"]): f for f in checks.run(cap, t)}
 
     def test_a_sound_world_has_no_findings(self):
         self.assertEqual(checks.run(self.sound().done()), [])
@@ -537,6 +537,21 @@ class ChecksTest(Base):
         got = {(f["check"], f["severity"]): f["title"] for f in checks.run(cap, early)}
         self.assertNotIn(("near-detail", "error"), got)
         self.assertIn("still loading (done / wanted: {'roads': [0, 9]})", got[("session", "warning")])
+
+    def test_an_early_look_at_far_ground_on_its_way(self):
+        """No far tile there yet, in a capture that settles later: a warning; one that never came: an error."""
+        for came in (True, False):
+            w = self.world(f"early{came}")
+            w.anchor()
+            w.add({"type": "load_progress", "anchorId": 1, "roads": [0, 0], "far": [0, 8]})
+            early = w.t
+            if came:
+                w.surround()
+            w.add({"type": "load_progress", "anchorId": 1, "roads": [0, 0], "far": [8, 8]})
+            cap = w.done()
+            self.assertIn(("ground", "warning"), self.found(cap, early))
+            self.assertNotIn(("ground", "error"), self.found(cap, early))
+            self.assertEqual(("ground", "error") in self.found(cap), not came)
 
     def test_captures_of_other_versions(self):
         cap = self.sound().done()
@@ -816,7 +831,14 @@ class ReportTest(Base):
             d = report.compare(*caps)
         self.assertEqual((len(d["changed"]), d["changed_total"]), (1, 2))
         self.assertNotIn("WARNING", report.compare_text(json.loads(json.dumps(d))))
-        caps[0].meta.update(map_release="2026-11-18.0")
+        for days, steady, want in ((("26", "27"), (0, 0), True), (("26", "26"), (0, 0), False), (("26", "27"), (1, 1), False),
+                                   (("26", "27"), (1, 0), True)):
+            for c, d, st in zip(caps, days, steady):
+                c.meta.update(started=f"2026-12-{d}T23:00:00Z", settings=dict(capture.STEADY) if st else {})
+            self.assertEqual("made on different days" in report.compare_text(report.compare(*caps)), want, (days, steady))
+        for c in caps:
+            c.meta.pop("started")
+        caps[0].meta.update(map_release="2026-11-18.0", settings={})
         caps[1].meta.update(map_release="2026-12-16.0", settled=False, settings={"expRoadRevamp": True}, experimental=["expRoadRevamp"])
         said = report.compare_text(report.compare(*caps)).splitlines()
         self.assertIn("settings changed: none", said[0])
@@ -839,6 +861,14 @@ class ReportTest(Base):
         self.assertEqual(d["terrain"]["changed_samples"], 1)
         self.assertAlmostEqual(d["terrain"]["max_m"], 0.5, 2)
         report.compare_text(d)
+
+
+def worldlab_main():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("worldlab_main", ROOT / "tools" / "worldlab" / "__main__.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class CaptureTest(Base):
@@ -959,10 +989,18 @@ class CaptureTest(Base):
             self.assertEqual([of(**{k: v}).values[k] for k, v in (("rebaseDistance", "50"), ("rebaseDistance", 9e9), ("viewDistanceKm", 0), ("lodPx", 9))],
                              [2000, 16000, 1, 8])
         self.assertIn("out of the mod's range", said.getvalue())
-        for bad in ({"quality": "auto"}, {"quality": "custom"}, {"clouds": "false"}, {"teleportPriority": "true"}, {"trees": "low"}, {"lodPx": "nan"},
-                    {"seasonDate": "13-01"}):
+        for bad in ({"quality": "auto"}, {"quality": "custom"}, {"clouds": "false"}, {"trees": "low"}, {"lodPx": "nan"},
+                    {"seasonDate": "13-01"}, {"viewDistanceKm": 20, "viewDistanceMode": "horizon"}, {"expWinter": "false", "expLeafCycle": "true"},
+                    {**capture.STEADY, "expLocalSnow": "true"}, {"roadSigns": "false", "expNlRoadSigns": "true"}):
             with self.assertRaises(SystemExit):
                 of(**bad)
+        self.assertEqual(of(teleportPriority="true").given, {"teleportPriority": True})     # (the server reads it, no game needed)
+        self.assertEqual(of(expWinter="true", expLocalSnow="true").given, {"expWinter": True, "expLocalSnow": True})
+        with mock.patch("sys.stderr", io.StringIO()) as said:                   # (alone it would do nothing)
+            self.assertEqual(of(viewDistanceKm=20).after_hello()[-1]["viewM"], 20000)
+            self.assertEqual(of(quality="high", viewDistanceKm=20).given["viewDistanceMode"], "fixed")
+        self.assertIn("viewDistanceMode set to fixed", said.getvalue())
+        self.assertEqual(of(quality="low", viewDistanceKm=20).after_hello()[-1]["viewM"], 20000)
 
     def test_the_settings_are_a_new_players(self):
         s = capture.Settings(capture.SERVER)
@@ -980,6 +1018,36 @@ class CaptureTest(Base):
             with self.assertRaises(SystemExit):
                 capture.Settings(capture.SERVER, bad)
 
+    def capture_args(self, *argv, run=False):
+        """The command line's own parse of `capture LAT LON ... argv`; run: and the capture."""
+        a = worldlab_main().parser().parse_args(["capture", str(LAT), str(LON), "--out", os.path.join(self.tmp, "out"),
+                                                 "--cache", os.path.join(self.tmp, "cache"), *argv])
+        return capture.capture(a) if run else a
+
+    def test_the_command_lines_settings(self):
+        def of(*argv):
+            return capture.Settings(capture.SERVER, capture.chosen(self.capture_args(*argv)))
+        import budget
+        quick = {"viewDistanceMode": "fixed", "viewDistanceKm": capture.QUICK_VIEW_KM}
+        self.assertEqual(of().given, {})
+        self.assertEqual(of("--quick").given, quick)
+        self.assertEqual(of("--quick").after_hello()[-1]["viewM"], capture.QUICK_VIEW_KM * 1000)
+        self.assertEqual(of("--quick", "--setting", "viewDistanceMode=horizon").after_hello()[-1]["viewM"], 0)
+        self.assertEqual(of("--steady").given, capture.STEADY)
+        self.assertEqual(of("--steady", "--revamped-roads", "--setting", "seasonDate=07-01").given,
+                         {**capture.STEADY, "seasonDate": "07-01", "expRoadRevamp": True})
+        limit = budget.limit_mb
+        for gb, want in ((64, "4"), (17, "4"), (8, None), (12, None)):          # (Max RAM is only ever lowered)
+            with mock.patch.object(budget, "limit_mb", lambda gb_=None, setting=None, gb=gb: limit(gb, setting)), \
+                    mock.patch("sys.stderr", io.StringIO()) as said:
+                self.assertEqual(of("--small").given, {**quick, **({"maxRamGb": want} if want else {})}, gb)
+                self.assertEqual("left at auto" in said.getvalue(), want is None)
+        self.assertEqual(of("--small", "--setting", "maxRamGb=6").given["maxRamGb"], "6")
+        # (a process of its own, as the command line's: nothing else has put the server's folder on the path)
+        p = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(ROOT / 'tools' / 'worldlab')!r}); "
+                            "import capture; print(capture.small_ram())"], capture_output=True, text=True, cwd=self.tmp)
+        self.assertIn(p.stdout.strip(), ("4", "None"), p.stderr)
+
     def test_the_switches_are_a_players(self):
         """start.py's own code puts the switches into the server's environment; one set by hand stays."""
         import experimental
@@ -996,6 +1064,10 @@ class CaptureTest(Base):
             self.assertEqual(env.get("BNE_ROADSYS"), "surface" if given else None)
             self.assertEqual(env["BNE_WINTER"], extra.get("BNE_WINTER", "on"))
             self.assertNotIn("BNGEARTH_RESTARTABLE", env)
+        # (the release's pick is told --extra's options too: --offline among them asks no network)
+        with mock.patch.object(capture.subprocess, "run", side_effect=RuntimeError("not run")) as run, self.assertRaises(RuntimeError):
+            self.capture_args("--extra=--offline", run=True)
+        self.assertEqual(run.call_args_list[0].args[0][-3:], ["--cache-dir", os.path.join(self.tmp, "cache"), "--offline"])
         # (the release as start.py picks it: offline with nothing kept, the build's own)
         import overturepick
         user = tempfile.mkdtemp(dir=self.tmp)
@@ -1005,7 +1077,22 @@ class CaptureTest(Base):
         self.assertEqual((release, env["BNGE_OVERTURE_RELEASE"], bool(why)), (overturepick.RELEASE, overturepick.RELEASE, True))
         self.assertEqual({i for i in ids if re.search("Winter|Wet|Snow|Leaf|RoadState", i)}, set())       # (--steady)
         self.assertEqual(capture.switches_of({"BNE_A": "1", "BNE_X_TOKEN": "s", "PATH": "p"}), {"BNE_A": "1", "BNE_X_TOKEN": "(set)"})
-        self.assertEqual(capture.without_secrets({"my_password": "s", "A": "1"}), {"my_password": "(set)", "A": "1"})
+        plain = {"A": "1", "BNE_UNDERPASS": "on", "BNE_ROAD_PASSAGE": "off", "PATH": "/bin", "BNE_PATCH": "1", "URL": "https://a.example/x@2"}
+        hidden = {"my_password": "s", "X_AUTH": "s", "CREDS": "s", "cookie": "s", "GH_PAT": "s", "https_proxy": "s", "URL": "http://me:pw@a.example/"}
+        self.assertEqual(capture.without_secrets(plain), plain)
+        self.assertEqual(capture.without_secrets(hidden), dict.fromkeys(hidden, "(set)"))
+        self.assertEqual(capture.options_without_secrets(["--trees", "off", "--api-key", "s", "--auth=s", "--url", "http://me:pw@a", "--season=fall"]),
+                         ["--trees", "off", "--api-key", "(set)", "--auth=(set)", "--url", "(set)", "--season=fall"])
+
+    def test_an_older_captures_secrets_are_not_shown(self):
+        cap = self.sound().done()
+        path = os.path.join(cap.path, "meta.json")
+        meta = {**cap.meta, "env": {"GH_PAT": "hush"}, "switches": {"BNE_SRC": "http://me:hush@a.example"}, "extra": ["--auth=hush"]}
+        Path(path).write_text(json.dumps(meta), encoding="utf-8")
+        old = scene.Capture(cap.path)
+        other = self.sound("other").done()
+        self.assertNotIn("hush", json.dumps([report.build(old), report.compare(old, other)], default=str))
+        self.assertIn("GH_PAT", json.dumps(report.build(old), default=str))
 
     def test_extra_cannot_name_the_players_cache(self):
         for bad in ("--cache-dir=/x", "--cache-d", "--user-dir", "--port=1"):
@@ -1126,13 +1213,9 @@ class ViewTest(Base):
 
 class CommandTest(Base):
     def run_cli(self, *argv):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("worldlab_main", ROOT / "tools" / "worldlab" / "__main__.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = mod.main(list(argv))
+            code = worldlab_main().main(list(argv))
         return code, out.getvalue()
 
     def test_commands(self):
