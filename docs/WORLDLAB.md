@@ -142,14 +142,17 @@ kind and about as large. So a bank that is new beside an old kerb is told, thoug
 
 `drop_m_a` and `drop_m_b` are the size in each, `missing_m_a` and `missing_m_b` how far the floor is missing, `a_has` what else
 a had on that lane there, `also` what else belongs to the same place. Something else in the way (a wall where there was a
-deck's edge) is new unless it is as high. A road that b tells from its other end is driven both ways, so its faults are found
-again. `--vehicle` and `--near` are as for `drive`. It takes as long as two `drive` runs.
+deck's edge) is new unless it is as high. `--vehicle` and `--near` are as for `drive`.
+
+It takes as long as two `drive` runs if the two have the same AI road graph. If they have not, both are driven both ways, since
+which way `drive` goes down a road hangs on the graph (a drop from the one side is a ledge from the other). That takes twice as
+long, two minutes for a big city, so give `--near`. It can also tell a fault that `drive` alone does not, as it goes one way.
 
 Limits:
-- A new fault of the same kind on the same lane within 8 m of one about as large is not told.
+- A new fault of the same kind on the same lane within 8 to 12 m of one about as large, or larger, is not told.
 - A road moved sideways by over 2 m or up by over 3 m has all its faults as new, and as fixed or `only_a`.
 - A few centimetres can make one kind of fault another: a 0.33 m kerb is a `scrape`, one of 0.36 m is `blocked`, and so new.
-  `a_has` shows what it was. A road cut in other pieces or turned round can do that too, as it is looked at every 0.25 m.
+  `a_has` shows what it was. A road whose nodes moved a little can do that too, as it is looked at every 0.25 m.
 - A fault that only became an error because its road is now a major one is the same.
 
 ## Map data packs: captures without a network

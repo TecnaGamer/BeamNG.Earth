@@ -4,7 +4,11 @@ the same.
 A fault of the one is looked for in the other at its own place: on the same lane, for the same vehicle, at the same height,
 within MATCH_M along it, of the same kind and as large. Nearness alone is not enough: a bank across the lane next to an old
 kerb is a new fault. A floor that is missing is compared metre by metre, for each wheel. Where the other capture did not
-drive (no road there, its tile not loaded, no floor), nothing is said to be new or fixed."""
+drive (no road there, its tile not loaded, no floor), nothing is said to be new or fixed.
+
+Which way drive.py goes down a road hangs on the names of the graph's nodes and on where side roads join, and a drop from the
+one side is a ledge from the other. So where the two graphs are not the same, both are driven both ways, and a lane is only
+held against lanes that run its way."""
 import bisect
 import collections
 import math
@@ -19,6 +23,7 @@ MATCH_M = 8.0               # along the lane: a fault this near can be the same 
 LANE_M = 2.0                # across it: a lane further off is another one,
 BESIDE_M = 0.75             # and so is one this much further off than the nearest
 TURN = math.cos(math.radians(45))       # a lane that runs in another direction than this is another road's
+EDGE = 4                    # samples: at its very end a lane says little of what is there
 SPOT_M = 4.0                # a long fault is looked at in pieces of this length
 GAP_M = 1.0                 # a lane's samples further apart than this are two faults
 SAME = 0.1                  # a size is another one if it differs by this share of it and by more than its least below
@@ -34,7 +39,6 @@ STATES = ("new", "worse", "only_b", "only_a", "better", "fixed", "same")
 SAYS = {"new": "new in b", "worse": "worse in b", "only_b": "in b, where a did not drive", "only_a": "in a, where b did not drive",
         "better": "better in b", "fixed": "fixed in b", "same": "the same"}
 MOST = 12                   # places of each state in the text
-CELL = 2.0                  # m: the squares in which the lanes of two captures are asked for their direction
 
 
 def thing(on):
@@ -49,21 +53,17 @@ def _what(e):
 class Side:
     """What one capture's vehicles met, by place. first: the other one, in whose world the places are given."""
 
-    def __init__(self, cap, vehicles, near, name, first=None):
+    def __init__(self, sc, graph, vehicles, near, both, first=None):
         import geodesy
-        self.first, self.lanes = first, collections.defaultdict(list)       # {(vehicle, square): [(lane, first sample, end)]}
-        try:
-            self.sc, runs, self.drove, self.notes = drive.drives(cap, None, vehicles, near, first and self._turned)
-        except SystemExit as e:
-            raise SystemExit(f"{name}: {e}") from None
-        self.frame = geodesy.EnuFrame(*self.sc.origin)
+        self.sc, self.first, self.lanes = sc, first, collections.defaultdict(list)      # {(vehicle, square): [(lane, first sample, end)]}
+        self.frame = geodesy.EnuFrame(*sc.origin)
+        runs, self.drove, self.notes = drive.drives(sc, graph, vehicles, near, both)
         for r in runs:
             judged = {id(ln) for ln in r.lanes}
             for ln in r.every:
+                ln["blind"] = self._blind(ln) if both and id(ln) in judged else np.zeros(len(ln["x"]), bool)
                 self._lane(r.v.name, ln, id(ln) in judged)
-            twice = sum(float(ln["ok"].sum()) for ln in r.lanes if ln.get("back")) * drive.DS / 1000
-            self.drove[r.v.name]["driven_km"] = round(self.drove[r.v.name]["driven_km"] - twice, 2)
-            self._faults(r.events)
+            self._faults([e for e in r.events if not e["lane"]["blind"][e["i"]]])
             r.events = None
         self.faults = [e for r in runs for ln in r.lanes for e in ln["faults"]]
 
@@ -78,22 +78,37 @@ class Side:
         x, y, up = its.geodetic_to_enu(*own.enu_to_geodetic(x, y, np.where(known, z, 0.0)))
         return x, y, np.where(known, up, np.nan)
 
+    @staticmethod
+    def _blind(ln):
+        """Where a lane that begins inside a tunnel has not found its floor yet. Whether that is missing or the tunnel was not
+        built (then the hill is over it) is told from outside, by the lane that comes the other way."""
+        out, none = np.zeros(len(ln["x"]), bool), ln["ok"] & ln["bore"] & ~np.isfinite(ln["mid"])
+        for a, b in drive._runs(none):
+            if (a == 0 or not ln["ok"][a - 1]) and b < len(out) and ln["ok"][b]:
+                out[a:b] = True
+        return out
+
     def _lane(self, vehicle, ln, judged):
         n = len(ln["x"])
         ln["gone"], ln["gap"], ln["faults"] = np.zeros(n, int), np.zeros(n), []     # wheels without a floor; how long that goes on, m
         if judged:
             known = np.isfinite(ln["mid"])
             for z in ln["z"]:
-                for a, b in drive._runs(~np.isfinite(z) & ln["ok"] & ~ln["hill"]):
+                for a, b in drive._runs(~np.isfinite(z) & ln["ok"] & ~ln["hill"] & ~ln["blind"]):
                     if (b - a) * drive.DS >= drive.HOLE_M:
                         ln["gone"][a:b] += 1
             for a, b in drive._runs(ln["gone"] > 0):
                 ln["gap"][a:b] = (b - a) * drive.DS
-            state = np.where(~ln["ok"], NOT_LOADED, np.where(ln["hill"], NOT_BUILT, np.where(known, DRIVEN, NO_FLOOR)))
+            state = np.where(~ln["ok"] | ln["blind"], NOT_LOADED, np.where(ln["hill"], NOT_BUILT, np.where(known, DRIVEN, NO_FLOOR)))
             z = np.where(known, ln["mid"], ln["graph_z"])
         else:
             state, z = np.full(n, NOT_LOADED), ln["graph_z"]
         ln["state"] = np.where(ln["fits"], state, NO_ROAD)
+        sure = np.nonzero(np.isfinite(z))[0]
+        ln["sure"] = np.isfinite(z)
+        if len(sure):                           # (a tunnel's missing floor: about as high as what is left of it beside)
+            z = np.interp(np.arange(n), sure, z[sure])
+        ln["road_z"] = self._world(self.sc, ln["x"], ln["y"], ln["graph_z"])[2]
         ln["at"] = x, y, z = self._world(self.sc, ln["x"], ln["y"], z)
         cx, cy = (np.floor(q / MATCH_M).astype(int) for q in (x, y))
         cut = np.r_[0, np.nonzero(np.diff(cx) | np.diff(cy))[0] + 1, n]
@@ -109,15 +124,17 @@ class Side:
             ln, i = e["lane"], e["i"]
             e = {**e, "size": e["value"], "thing": thing(e.get("on", "")), "run": None}
             if e["kind"] in drive.ERRORS:
-                a = next((j for j in range(i, min(i + 3, len(ln["gone"]))) if ln["gone"][j]), None)
-                if a is not None:
+                if ln["gone"][i]:
+                    a = i
                     while a > 0 and ln["gone"][a - 1]:
                         a -= 1
                     if e["kind"] == "hole" or i - a <= 2:       # (a drop or a ledge at its beginning)
                         e["run"] = a, a + int(ln["gap"][a] / drive.DS)
             if e["kind"] == "hole" and e["run"]:
                 e["size"] = float(ln["gap"][e["run"][0]])
-            key = id(ln), e["kind"], _what(e), e["run"] if e["kind"] == "hole" and e["run"] else i
+            if "long" in e:                                     # (a road that is only drawn)
+                e["size"] = max(e["size"], e["long"])
+            key = id(ln), e["kind"], _what(e), e["run"] if e["kind"] == "hole" and e["run"] else i, _grave(e)
             if key not in worst or graver(e["kind"], e["size"], worst[key]["size"]):
                 worst[key] = e
         for e in worst.values():
@@ -127,43 +144,8 @@ class Side:
         for ln in {id(e["lane"]): e["lane"] for e in worst.values()}.values():
             ln["faults"].sort(key=lambda e: e["i"])
 
-    def ways(self, vehicle):
-        """(squares that have a lane of the vehicle, for each a bit for every eighth of a turn its lanes head to)."""
-        lanes = {id(ln): ln for (v, _, _), some in self.lanes.items() if v == vehicle for ln, _, _ in some}.values()
-        if not lanes:
-            return np.zeros(0, np.int64), np.zeros(0, int)
-        x, y = (np.concatenate([ln["at"][k] for ln in lanes]) for k in (0, 1))
-        way = 1 << _eighth(*(np.concatenate([ln[k] for ln in lanes]) for k in ("tx", "ty")))
-        code = _square(x, y)
-        order = np.argsort(code, kind="stable")
-        squares, at = np.unique(code[order], return_index=True)
-        return squares, np.bitwise_or.reduceat(way[order], at)
-
-    def _turned(self, sc, graph, v, lanes):
-        """The roads that the first capture drove the other way somewhere, once more, that way round: which way a road is
-        told depends on the names of its nodes, and a drop from the one side is a ledge from the other."""
-        squares, ways = self.first.ways(v.name)
-        turned = set()
-        for ln in lanes:
-            k = np.arange(0, len(ln["x"]), 4)
-            x, y, _ = self._world(sc, ln["x"][k], ln["y"][k], np.zeros(len(k)))
-            seen = np.zeros(len(k), int)
-            for i in (-1, 0, 1):
-                for j in (-1, 0, 1):
-                    code = _square(x + i * CELL, y + j * CELL)
-                    at = np.searchsorted(squares, code).clip(max=max(len(squares) - 1, 0))
-                    if len(squares):
-                        seen |= np.where(squares[at] == code, ways[at], 0)
-            way = _eighth(ln["tx"][k], ln["ty"][k])
-            along, against = (sum(seen >> (way + d + half) % 8 & 1 for d in (-1, 0, 1)) > 0 for half in (0, 4))
-            if (against & ~along).any():
-                turned.add(ln["chain"])
-        for ln in lanes:
-            ln["twice"] = ln["chain"] in turned
-        return [{**ln, "twice": True, "back": True} for ln in drive.lanes(sc, graph, v, turned)[0]] if turned else []
-
     def look(self, ln, i, vehicle):
-        """([(lane, sample)] of this capture beside sample i of a lane of the other's, do they all run the other way?)."""
+        """[(lane, sample)] of this capture beside sample i of a lane of the other's, those that run the same way."""
         x, y, z = (float(q[i]) for q in ln["at"])
         tx, ty, got = float(ln["tx"][i]), float(ln["ty"][i]), {}
         cx, cy = int(x // MATCH_M), int(y // MATCH_M)
@@ -172,16 +154,22 @@ class Side:
                 for other, a, b in self.lanes.get((vehicle, dx, dy), ()):
                     ox, oy, oz = (q[a:b] for q in other["at"])
                     along, across = np.abs((ox - x) * tx + (oy - y) * ty), np.abs((oy - y) * tx - (ox - x) * ty)
-                    way = other["tx"][a:b] * tx + other["ty"][a:b] * ty
-                    on = np.nonzero((along <= 1.0) & (across <= LANE_M) & (np.abs(way) >= TURN) & ~(np.abs(oz - z) > drive.LOST_M))[0]
+                    on = (along <= 1.0) & (across <= LANE_M) & (other["tx"][a:b] * tx + other["ty"][a:b] * ty >= TURN)
+                    if not on.any():
+                        continue
+                    # (as high as the wheels are or as the graph is: one can be put right, the other not be there)
+                    level = (np.abs(oz - z) <= drive.LOST_M) | (np.abs(other["road_z"][a:b] - ln["road_z"][i]) <= drive.LOST_M)
+                    on = np.nonzero(on & (level | ~(other["sure"][a:b] & ln["sure"][i])))[0]
                     if len(on):
                         k = on[np.argmin(along[on])]
                         if id(other) not in got or along[k] < got[id(other)][0]:
-                            got[id(other)] = float(along[k]), float(across[k]), way[k] > 0, other, a + int(k)
-        least = min((g[1] for g in got.values()), default=0.0)
-        beside = [g for g in got.values() if g[1] <= least + BESIDE_M]
-        same = [g for g in beside if g[2]]
-        return [(g[3], g[4]) for g in same or beside], bool(beside) and not same
+                            got[id(other)] = float(along[k]), float(across[k]), bool(level[k]), other, a + int(k)
+        hits, inside = list(got.values()), EDGE <= i < len(ln["x"]) - EDGE
+        for good in (lambda g: g[2],                                        # (else its height is only a guess)
+                     lambda g: EDGE <= g[4] < len(g[3]["x"]) - EDGE or not inside):     # (else it ends before what is there)
+            hits = [g for g in hits if good(g)] or hits
+        least = min((g[1] for g in hits), default=0.0)
+        return [(g[3], g[4]) for g in hits if g[1] <= least + BESIDE_M]
 
     def state(self, places, e):
         """Was the place of the other capture's fault e, which look() found here, driven here? (NO_ROAD ... DRIVEN)"""
@@ -193,7 +181,7 @@ class Side:
             best = max(best, s)
         if best == NO_ROAD and not places:
             x, y, _ = self._world(self.sc, *(np.array([q]) for q in (*e["at"], 0.0)), back=True)
-            if not drive._judged(self.sc, x, y)[0]:
+            if not drive._judged(self.sc, x, y)[0][0]:
                 return NOT_LOADED
         return best
 
@@ -209,26 +197,15 @@ class Side:
 
     def floor(self, e):
         """Of the floor missing under fault e of the other capture, m: (missing under more wheels than here, missing here
-        too, how long it is here)."""
-        a, b = e["run"]
-        step = 4 if b - a > 16 else 1
-        more = both = 0
-        longest = 0.0
-        for j in range(a, b, step):
-            known = [(ln, k) for ln, k in self.look(e["lane"], j, e["vehicle"])[0] if ln["state"][k] >= NO_FLOOR]
+        too, how long it is here; None: nobody drove here)."""
+        more, both, longest = 0, 0, None
+        for j in range(*e["run"]):
+            known = [(ln, k) for ln, k in self.look(e["lane"], j, e["vehicle"]) if ln["state"][k] >= NO_FLOOR]
             if known:
                 as_bad = [(ln, k) for ln, k in known if ln["gone"][k] >= e["lane"]["gone"][j]]
-                longest = max([longest] + [float(ln["gap"][k]) for ln, k in known])
+                longest = max([longest or 0.0] + [float(ln["gap"][k]) for ln, k in known])
                 more, both = more + (not as_bad), both + bool(as_bad)
-        return more * step * drive.DS, both * step * drive.DS, longest
-
-
-def _square(x, y):
-    return np.floor(x / CELL).astype(np.int64) * (1 << 32) + np.floor(y / CELL).astype(np.int64)
-
-
-def _eighth(tx, ty):
-    return np.round(np.arctan2(ty, tx) / (math.pi / 4)).astype(int) % 8
+        return more * drive.DS, both * drive.DS, longest
 
 
 def graver(kind, x, y):
@@ -258,11 +235,9 @@ def spots(faults):
 
 def judge(e, other):
     """What became of fault e, in the eyes of the capture that has it: ("same", "more": graver than in the other; "none": the
-    other has no such fault; or why the other cannot say), and more to tell. None: it is told from the lane's other way."""
+    other has no such fault; or why the other cannot say), and more to tell."""
     kind = e["kind"]
-    places, turned = other.look(e["lane"], e["i"], e["vehicle"])
-    if turned and e["lane"].get("twice"):
-        return None
+    places = other.look(e["lane"], e["i"], e["vehicle"])
     near, had = list(other.around(places)), {}
     for o in near:
         k = o["kind"]
@@ -277,6 +252,8 @@ def judge(e, other):
         told["missing"] = length, here
         if kind == "hole":
             told["other"] = here or worst
+        if kind == "hole" and more and not both and worst is not None and not alike(kind, e["size"], worst):
+            return "none", told                                 # (a short one near a long one)
         if more > max(SIZES["hole"][1], SAME * length):
             return ("more" if both or worst is not None else "none"), told
         if both and (kind == "hole" or worst is None):
@@ -296,17 +273,22 @@ def _grave(e):
 def compare(a, b, vehicles=("car", "truck"), near=None):
     """{"vehicles": {"a": what each drove, "b"}, "notes", "counts": {state: {"error", "warning"}}, "faults": {state: [place]}}
     of two captures. "only_b" and "only_a": the other did not drive there, so nobody knows if it is new or fixed."""
-    a = Side(a, vehicles, near, "a")
-    b = Side(b, vehicles, near, "b", a)
+    worlds = []
+    for name, cap in (("a", a), ("b", b)):
+        try:
+            worlds.append(drive.world(cap))
+        except SystemExit as e:
+            raise SystemExit(f"{name}: {e}") from None
+    (sa, ga), (sb, gb) = worlds
+    both = sa.origin != sb.origin or any(ga[k] != gb[k] for k in ("nodes", "edges"))
+    a = Side(sa, ga, vehicles, near, both)
+    b = Side(sb, gb, vehicles, near, both, a)
     found = {s: collections.defaultdict(list) for s in STATES}
     for mine, other, names in ((b, a, {"none": "new", "more": "worse", "same": "same"}), (a, b, {"none": "fixed", "more": "better"})):
         for e in spots(mine.faults):
-            got = judge(e, other)
-            if got is None:
-                continue
-            what, told = got
+            what, told = judge(e, other)
             state = names.get(what)
-            if mine is a and what == "more" and e["run"] and told["missing"][0] <= told["missing"][1]:
+            if mine is a and what == "more" and e["run"] and told["missing"][0] <= (told["missing"][1] or 0.0):
                 state = None                                    # (it only begins elsewhere, and is longer: told as worse)
             if state is None and what in WHY.values():
                 state = "only_b" if mine is b else "only_a"
@@ -334,7 +316,7 @@ def _told(state, p):
     if p["other"] is not None:
         e[f"{name}_{theirs}"] = round(p["other"], 2)
     if kind != "hole" and p.get("missing"):             # (the fall may be as deep, and the floor missing for longer)
-        e.update({f"missing_m_{n}": round(m, 2) for n, m in zip((mine, theirs), p["missing"])})
+        e.update({f"missing_m_{n}": round(m, 2) for n, m in zip((mine, theirs), p["missing"]) if m is not None})
     e.update({k: p[k] for k in ("on", "why") if k in p})
     e.update(heading=round(p["heading"]), road=p["road"], drivability=p["drivability"])
     if p["also"]:
