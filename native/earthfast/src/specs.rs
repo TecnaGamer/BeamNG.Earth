@@ -103,6 +103,8 @@ pub struct RoadRules {
     urban_median_gap: f64,
     urban_dual_max_w: f64,
     ramp_deg: f64,
+    deck_oneway: f64,           // ONEWAY_DECK_M (0: no such rule)
+    deck_tertiary: f64,         // ONEWAY_DECK_TERTIARY_M
 }
 
 fn prm_get(prm: &HashMap<String, f64>, k: &str) -> PyResult<f64> {
@@ -176,6 +178,15 @@ impl RoadRules {
             return (w + 2.0 * (if r.es.is_nan() { self.edge_strip } else { r.es }), false);
         }
         (w, false)
+    }
+
+    /// The least width of a one-way street's bridge (roads.ONEWAY_DECK_*): town streets' classes (PARKING_CLASSES) and primaries alone, and
+    /// only where the map gives the bridge no width. Two lanes or more keep theirs. 0 where the rule does not speak.
+    fn deck_least(&self, c: usize, built: bool, oneway: bool, lanes: Option<i64>, link: bool) -> f64 {
+        if !built || !oneway || link || !self.has(c, F_PARK | F_PRIMARY) || lanes.unwrap_or(1) > 1 {
+            return 0.0;
+        }
+        if lanes.is_none() && self.has(c, F_TERTIARY) { self.deck_tertiary.max(self.deck_oneway) } else { self.deck_oneway }
     }
 
     /// roads._link_width.
@@ -927,8 +938,9 @@ fn spec_cols<'py>(py: Python<'py>, d: &Bound<'py, PyDict>, specs: &[Option<Sp>],
     Ok(())
 }
 
-/// The base spec of a road (no level ranges, rural: _bridge_specs' / _structure_width's), with free.
-fn base_bridge(l: &Layer, rules: &RoadRules, i: usize, lanes: Option<i64>) -> (Sp, bool) {
+/// The base spec of a road (no level ranges, rural: _bridge_specs' / _structure_width's), with free. deck: a bridge's,
+/// not a tunnel's (a one-way street's is deck_least wide at least).
+fn base_bridge(l: &Layer, rules: &RoadRules, i: usize, lanes: Option<i64>, deck: bool) -> (Sp, bool) {
     let c = l.cls[i] as usize;
     let mut rule_w = l.rule_w(i);
     let kind = l.skind[i];
@@ -937,7 +949,10 @@ fn base_bridge(l: &Layer, rules: &RoadRules, i: usize, lanes: Option<i64>) -> (S
     if rule_w.is_none() && link {
         rule_w = Some(rules.link_width(lanes.filter(|&v| v != 0).unwrap_or(if ow { 1 } else { 2 })));
     }
-    let (w, _) = rules.cw(c, l.built(kind), false, rule_w, ow, lanes.map(|v| v as f64), link);
+    let (mut w, _) = rules.cw(c, l.built(kind), false, rule_w, ow, lanes.map(|v| v as f64), link);
+    if deck && rule_w.is_none() {
+        w = w.max(rules.deck_least(c, l.built(kind), ow, lanes, link));
+    }
     (Sp { width: w, w32: false, kind, urban: false, cls: c, oneway: ow, dir: l.dir(i), kmh: None, gap: None,
           median: None, lanes, surf: l.stok[i], link, sides: -1, parking: true, mountain: false },
      ow || rule_w.is_some())
@@ -993,6 +1008,8 @@ impl RoadRules {
             lane_w_default: g("LANE_W_DEFAULT")?, link_shoulder: g("LINK_SHOULDER_M")?, link_lane: g("LINK_LANE_M")?,
             link_m, shoulder: g("SHOULDER_M")?, shoulder_wide: g("SHOULDER_WIDE_M")?,
             shoulder_wide_lanes: g("SHOULDER_WIDE_LANES")?, parking: g("PARKING_M")?,
+            deck_oneway: prm.get("ONEWAY_DECK_M").copied().unwrap_or(0.0),
+            deck_tertiary: prm.get("ONEWAY_DECK_TERTIARY_M").copied().unwrap_or(0.0),
             motorway_rural: g("MOTORWAY_RURAL_M")?, edge_strip: g("EDGE_STRIP_M")?, ring_lane: g("RING_LANE_M")?,
             ring_extra_lane: g("RING_EXTRA_LANE_M")?, ring_small_r: g("RING_SMALL_R_M")?,
             ring_small_per: g("RING_SMALL_PER_M")?, ring_small_max: g("RING_SMALL_MAX_M")?,
@@ -1330,6 +1347,7 @@ impl RoadRules {
                          want: PyReadonlyArray1<'py, bool>, gmed: PyReadonlyArray1<'py, f64>,
                          gdir: PyReadonlyArray1<'py, i64>, flow_fn: Bound<'py, PyAny>, prm: HashMap<String, f64>)
                          -> PyResult<Bound<'py, PyDict>> {
+        let deck = prm.get("TUNNEL").copied().unwrap_or(0.0) == 0.0;
         let prm = Prm::new(&prm)?;
         let l = Layer::new(geo.0.as_array(), &geo.1, &geo.2, &geo.3, &cols, built_of(&built)?)?;
         let n = l.n;
@@ -1342,7 +1360,7 @@ impl RoadRules {
         let mut out: Vec<Option<Sp>> = vec![None; n];
         let mut free = vec![false; n];
         for (t, &i) in idx.iter().enumerate() {
-            let (sp, f) = base_bridge(&l, self, i, lanes[t]);
+            let (sp, f) = base_bridge(&l, self, i, lanes[t], deck);
             out[i] = Some(sp);
             free[i] = f;
         }
@@ -1426,7 +1444,7 @@ impl RoadRules {
         let lanes = lane_counts(py, &l, self, &elig, &flow_fn)?;
         let mut w = HashMap::new();
         for (t, &i) in elig.iter().enumerate() {
-            w.insert(i, base_bridge(&l, self, i, lanes[t]).0.width);
+            w.insert(i, base_bridge(&l, self, i, lanes[t], true).0.width);
         }
         Ok(idx.iter().map(|i| w.get(i).copied().unwrap_or(f64::NAN)).collect::<Vec<f64>>().into_pyarray(py))
     }

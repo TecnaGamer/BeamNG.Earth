@@ -205,6 +205,13 @@ Spec = namedtuple("Spec", "width kind urban cls oneway walk dir kmh gap median l
 ONEWAY_STYLE = {"primary": 6.5, "secondary": 6.5, "tertiary": 4.0, "residential": 3.5, "living_street": 3.5,
                 "unclassified": 3.5, "service": 3.5, "unknown": 3.5}
 
+# ... and on a bridge, where the map gives no width: a deck has no parking lanes, and ONEWAY_STYLE's one lane alone was
+# all that was left between its parapets, 4 m on a tertiary, 3.1 m with a mapped lane count of one (Chestnut Street over
+# Route 72 in New Britain, a divided street 8-11 m wide with 4 m bridges; the real one has about 8 m a side). One lane
+# and a shoulder each side at least; a tertiary without a lane count as a secondary's deck (6.5 m and its strips)
+ONEWAY_DECK_M = 5.5
+ONEWAY_DECK_TERTIARY_M = 7.0
+
 # Sidewalks and markings (user 2026-10-11, after the first street-view comparison of Fells Point:
 # real streets have concrete sidewalks behind a curb and a double yellow centre line). Stock West
 # Coast USA materials. renderPriority: lower draws on top (WCUSA: lines 2-6, the asphalt strip 20).
@@ -4283,7 +4290,8 @@ def _road_rules():
                "RING_SMALL_PER_M": RING_SMALL_PER_M, "RING_SMALL_MAX_M": RING_SMALL_MAX_M,
                "DUAL_MIN_MEDIAN_M": DUAL_MIN_MEDIAN_M, "DUAL_MIN_W": DUAL_MIN_W, "URBAN_MEDIAN_M": URBAN_MEDIAN_M,
                "URBAN_MEDIAN_GAP_M": URBAN_MEDIAN_GAP_M, "URBAN_DUAL_MAX_W": URBAN_DUAL_MAX_W,
-               "RAMP_JOIN_DEG": RAMP_JOIN_DEG}
+               "RAMP_JOIN_DEG": RAMP_JOIN_DEG,
+               "ONEWAY_DECK_M": ONEWAY_DECK_M, "ONEWAY_DECK_TERTIARY_M": ONEWAY_DECK_TERTIARY_M}
         got = _ROAD_RULES = fast._ef.RoadRules(names, tab, STYLE["unknown"][0], prm,
                                                [(int(k), float(v)) for k, v in sorted(LINK_M.items())])
     return got
@@ -5077,7 +5085,8 @@ def _bridge_specs(feats, want="bridge", ground_fallback=None):
     OpenStreetMap's width and lane count as _road_specs (a 4-lane bridge was drawn at its class's 8 m, one lane each
     way, Kommunalny Bridge in Perm, GitHub #378 by RiDexSS), Sweden's widths, and one carriageway of a divided road
     (dual_carriageways on its ground specs) one carriageway wide, as its approaches (Baltimore's motorways: 18.8 m
-    decks on 12 m roads, the user 2026-10-31: "bridge widths dont always match the road widths")."""
+    decks on 12 m roads, the user 2026-10-31: "bridge widths dont always match the road widths"); a one-way street's
+    bridge (not a tunnel) ONEWAY_DECK_M wide at least."""
     ground = road_specs(feats) if ground_fallback is None else ground_fallback
     inp = _spec_inputs(feats)
     n = len(feats)
@@ -5097,7 +5106,7 @@ def _bridge_specs(feats, want="bridge", ground_fallback=None):
     fast.require(381, "ground_med_dir")
     gmed, gdir = fast._ef.ground_med_dir(list(ground))
     d = _road_rules().bridge_specs(inp["geo"], inp["cols"], inp["built"], has, gmed, gdir, _flow_fn(feats, inp),
-                                   _spec_prm())
+                                   {**_spec_prm(), "TUNNEL": float(want == "tunnel")})
     out = _specs_of(d, inp, _marking_states(feats))
     import germanroads          # (Germany's surveyed widths on decks and in tunnels too: a 6.5 m Kreisstraße's
     return germanroads.adjust_specs(feats, out)     # bridge stayed at its class's 8 m, stepping at both ends)

@@ -467,6 +467,33 @@ class MedianScenarios(unittest.TestCase):
         self.assertTrue(((a * b).sum(1) < -0.5).all())
 
 
+class OnewayStreetDecks(unittest.TestCase):
+    """A one-way street's bridge has room for a lane and shoulders between its parapets (roads.ONEWAY_DECK_M: Chestnut
+    Street's in New Britain were 4 m wide, 3.1 m with a lane count of one)."""
+
+    def deck(self, cls, lanes=None, width=None, oneway=(0,), level=1):
+        f = features([[(0, -100), (0, 100)]], [cls], levels=[(0, level)], widths=[(0, width)] if width else ())
+        f.rules["oneway"] = rules([(i, 1.0) for i in oneway], "float")
+        if lanes:
+            f.attrs["osm_lanes"] = np.array([str(lanes)])
+        return (roads.bridge_specs(f) if level > 0 else roads.tunnel_specs(f))[0].width
+
+    def test_least_widths(self):
+        self.assertEqual(self.deck("tertiary"), roads.ONEWAY_DECK_TERTIARY_M)
+        for cls in ("primary", "secondary", "tertiary", "unclassified", "residential", "living_street"):
+            self.assertGreaterEqual(self.deck(cls), roads.ONEWAY_DECK_M, cls)
+            self.assertGreaterEqual(self.deck(cls, lanes=1), roads.ONEWAY_DECK_M, cls)
+
+    def test_what_the_map_says_stands(self):
+        self.assertAlmostEqual(self.deck("tertiary", width=4.0), 4.0)
+        self.assertAlmostEqual(self.deck("tertiary", lanes=2), 2 * roads.LANE_W["tertiary"])
+        self.assertAlmostEqual(self.deck("tertiary", oneway=()), roads.STYLE["tertiary"][0])
+
+    def test_service_ways_and_tunnels_keep_theirs(self):
+        self.assertAlmostEqual(self.deck("service"), roads.ONEWAY_STYLE["service"])
+        self.assertAlmostEqual(self.deck("tertiary", level=-1), roads.ONEWAY_STYLE["tertiary"])
+
+
 class DeckTaperScenarios(unittest.TestCase):
     """Two decks end to end at other widths both run to half way (a 24.0 m deck going on as a 20.4 m one stepped
     1.8 m); the deck's ribbon follows its per-point widths ("ws")."""

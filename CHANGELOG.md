@@ -17,6 +17,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Changed
 - Motorway lanes should now be drawn 3.7 m wide, as real ones are, instead of 4.0 m, so motorways are about 8% narrower. In dense city interchanges the outer lane should no longer run as far in under the bridges beside it (GitHub #1785, Chicago). Not yet seen in a game.
+- Bridges of one-way streets without a mapped width should now be at least 5.5 m wide (7 m on through streets without a mapped lane count) instead of 3 to 4 m, so the lanes should no longer narrow and the curb jump in at the bridge (Chestnut Street in New Britain, Connecticut). Checked with worldlab, not yet in a game.
 - With "Adaptive traffic amount" on (off by default), the number of cars should now also follow the kind of road, its lane count and the time of day: more on motorways, fewer on residential streets and at night (thanks OmdevShastri, #1381). Not yet checked in a game; in small towns or at night it may drop to one car or none.
 - In driver and passenger views, nearby raindrops now fade out farther from the camera, which should keep rain out of the cabin while leaving it visible beyond the windshield (thanks MihneaTeodorStoica, #1764). Not yet checked in a game by us.
 - Updating the mod should now replace only the files that changed, so a game that is already running should no longer briefly lose the BeamNG.Earth level during an update (thanks Madderose, #1419).
@@ -24,6 +25,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Roads and railways should build faster while a map source cannot be reached (a download server down or blocked): the server should no longer work out the same unfinished road details again and again until the source answers. Nothing should change while every source answers. Not yet checked in a game.
 
 ### Fixed
+- On a first visit, the town streets around the start should no longer come out narrow and without sidewalks: the first road tiles now wait for the land cover data that says where towns are. This may add a second or two to the first load of a new place. Checked with offline builds, not yet in a game.
 - Reduced the chance of a road tile failing to build on very narrow paved roads (1.6 to 2.0 m wide, as on some Philadelphia streets): they now get no dip (sag) puddles, while their gutter and wheel-path puddles stay (thanks focalfury, #1795). Not yet checked in a game.
 - Ghost Traffic 1.7 should keep spawning cars as you drive into newly loaded areas, without restarting traffic (thanks MihneaTeodorStoica, #1769). Not yet checked in a game.
 - Traffic should no longer drive both ways round a roundabout that has a bridge or viaduct passing over it (GitHub #1703, thanks Nukeys, #1724). Checked with new tests and in a game.
