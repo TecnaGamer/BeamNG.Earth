@@ -9,10 +9,14 @@ import sys
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
+import geodesy  # noqa: E402
 import interchanges  # noqa: E402
+import mapgeom  # noqa: E402
 
 
 def replay(name, interchange):
@@ -33,6 +37,73 @@ class FixturesTest(unittest.TestCase):
                 self.assertTrue(site.cells)
                 z = site.sample([site.origin[0]], [site.origin[1]])
                 self.assertTrue(abs(float(z[0])) < 9000)
+
+
+class CutToHeightsTest(unittest.TestCase):
+    """#995: a road ends where the captured heights do. Past them each place read the height of the capture's edge, and
+    Casagranda's tunnel, solved on those, moved 42 m from its place."""
+
+    def setUp(self):
+        self.frame = geodesy.EnuFrame(45.0, 10.0)
+
+    def cell(self, lines, **more):
+        """One cell's arrays of the roads lines [(k, 2) m in the frame], their ranges over all of each but for more's."""
+        ll = [np.c_[tuple(np.asarray(v) for v in self.frame.enu_to_geodetic(*np.asarray(xy, float).T, 0.0)[1::-1])] for xy in lines]
+        f = mapgeom.build("roads", np.array(["road%d" % i for i in range(len(lines))]), [(mapgeom.LINE, [[v]]) for v in ll])
+        f.own, f.clipped = np.ones(len(lines), bool), np.zeros(len(lines), bool)
+        f.attrs["name"] = np.array(["n%d" % i for i in range(len(lines))])
+        for k, rows in more.items():
+            if k == "osm_lane_parts":
+                f.attrs[k] = np.empty(len(lines), object)
+                f.attrs[k][:] = rows
+            else:
+                f.rules[k] = mapgeom.rule_table(rows)
+        return f.to_arrays("c.")
+
+    def cut(self, data, half=1000.0):
+        f = mapgeom.Features.from_arrays("roads", interchanges._cut_to_heights(data, "c.", self.frame, half), "c.")
+        return f, [np.c_[self.frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)[:2]] for i in range(len(f)) for ll in [f.parts(i)[0][0]]]
+
+    def test_a_road_inside_is_as_it_was(self):
+        data = self.cell([[(-900, 0), (900, 0)]], flags=[(0, "is_bridge", (0.2, 0.3))])
+        self.assertIs(interchanges._cut_to_heights(data, "c.", self.frame, 1000.0), data)
+
+    def test_what_the_map_says_of_a_road_stays_where_it_is(self):
+        # (4000 m of road, its middle half inside: a bridge at -200..0 m, a node at +400 m, one at each end, past the heights)
+        data = self.cell([[(0, 0), (0, 10)], [(-2000, 0), (-300, 0), (2000, 0)]], osm_lane_parts=[None, [(0.0, 0.2, "a", {}), (0.2, 0.6, "b", {}), (0.6, 1.0, "c", {})]],
+                         flags=[(1, "is_bridge", (0.45, 0.5)), (1, "is_tunnel", (0.0, 0.1))], connectors=[(0, "x", (0.0, 0.0)), (1, "s", (0.0, 0.0)), (1, "m", (0.6, 0.6)), (1, "e", (1.0, 1.0))])
+        f, xy = self.cut(data)
+        self.assertEqual(f.ids.tolist(), ["road0", "road1"])
+        np.testing.assert_allclose(xy[1], [(-1000, 0), (-300, 0), (1000, 0)], atol=0.2)       # (straight in degrees)
+        r = f.rules["flags"]
+        self.assertEqual((r.feature.tolist(), r.value.tolist()), ([1], ["is_bridge"]))
+        np.testing.assert_allclose(np.r_[r.start, r.end] * 2000 - 1000, [-200, 0], atol=0.2)
+        r = f.rules["connectors"]
+        self.assertEqual((r.feature.tolist(), r.value.tolist()), ([0, 1], ["x", "m"]))
+        np.testing.assert_allclose(np.r_[r.start[1], r.end[1]] * 2000 - 1000, [400, 400], atol=0.2)
+        got = f.attrs["osm_lane_parts"]
+        self.assertIsNone(got[0])
+        self.assertEqual([g[2] for g in got[1]], ["b", "c"])
+        np.testing.assert_allclose([g[:2] for g in got[1]], [(0.0, 0.7), (0.7, 1.0)], atol=1e-5)
+
+    def test_a_road_that_comes_back_is_two(self):
+        f, xy = self.cut(self.cell([[(900, -1500), (900, 500), (1500, 500), (1500, 0), (0, 0)], [(1200, 0), (1200, 90)]]))
+        self.assertEqual((f.ids.tolist(), f.attrs["name"].tolist()), (["road0", "road0~2"], ["n0", "n0"]))      # (the second is outside whole)
+        np.testing.assert_allclose(xy[0], [(1000, 0), (0, 0)], atol=0.2)
+        np.testing.assert_allclose(xy[1], [(900, -1000), (900, 500), (1000, 500)], atol=0.2)
+
+    def test_a_lane_section_goes_on_from_its_road(self):
+        prof = dict(offset=0.0, end_off=(1.0, 2.0), reach=[3.0, 4.0], ends=[0.5, 0.25], length=4000.0, phase=70.0, stations=[0.0, 2500.0, 4000.0],
+                    line=[[0.0, 0.0], [2.5, 0.0], [4.0, 0.0]])
+        got = interchanges._profile_between(prof, 0.25, 1.0)
+        self.assertEqual(got, dict(prof, end_off=(0.0, 2.0), reach=[0.0, 4.0], ends=[1.0, 0.25], length=3000.0, phase=1070.0,
+                                   stations=[0.0, 1500.0, 3000.0], line=[[1.0, 0.0], [2.5, 0.0], [4.0, 0.0]]))
+
+    def test_no_road_of_a_replay_is_past_its_heights(self):
+        site = interchanges.load("castlegar_939", keep_m=600.0)         # (its railway runs 20 km down the valley)
+        for f in site.cells.values():
+            e, n, _ = site.frame.geodetic_to_enu(f.lonlat[:, 1], f.lonlat[:, 0], 0.0)
+            self.assertLess(max(np.abs(e).max(), np.abs(n).max()), 3200.01)
 
 
 class SilistraTest(unittest.TestCase):
