@@ -503,7 +503,7 @@ class RoofPhotoFuture:
 # Virginia's box (south of 39.47 N), so its tiles read Virginia's service, blank outside that state, and no roof or
 # square there was ever coloured (Fells Point's red-brick Broadway Square drawn grey pavers, the user's report 14,
 # 2026-11-12)
-PHOTO_EXTRA_SOURCES = ("md6in",)
+PHOTO_EXTRA_SOURCES = ("md6in", "nzortho")
 
 
 def _photo_sources(frame, x0, y0, x1, y1):

@@ -37,7 +37,8 @@ TAGS = {"width": 256, "height": 257, "bits": 258, "compression": 259, "photometr
         "tile_offsets": 324, "tile_counts": 325, "sample_format": 339, "subfile": 254,
         "pixel_scale": 33550, "tiepoint": 33922, "geokeys": 34735, "nodata": 42113}
 COMPRESSIONS = {1: "none", 8: "deflate", 32946: "deflate", 32773: "packbits", 5: "libtiff", 34925: "libtiff",
-                50000: "libtiff", 50001: "libtiff",     # LZW, LZMA, ZSTD, WebP: through Pillow's libtiff
+                50000: "libtiff",                       # LZW, LZMA, ZSTD: through Pillow's libtiff
+                50001: "webp",                          # WebP (LINZ's aerial photos): each block a whole WebP file
                 7: "jpeg"}                              # JPEG (orthophotos, YCbCr): Pillow's JPEG decoder
 LAZY_TAGS = (324, 325, 273, 279)      # tile offsets / byte counts: loaded for the image in use only (a 1 m national mosaic's
                             # full-resolution tables are ~15 MB; its overviews' a few hundred kB)
@@ -326,6 +327,8 @@ class Cog:
     def _decode_rows(self, data, rows):
         if self.compression == "jpeg":
             return self._jpeg_decode(data, rows)
+        if self.compression == "webp":
+            return self._webp_decode(data, rows)
         if self.bands > 1:
             if self.compression == "none":
                 a = np.frombuffer(data, np.uint8, count=self.tile_w * rows * self.bands)
@@ -364,6 +367,25 @@ class Cog:
         a = np.asarray(im.convert("RGB") if self.bands >= 3 else im.convert("L"))
         h, w = min(rows, a.shape[0]), min(self.tile_w, a.shape[1])
         out = np.zeros((rows, self.tile_w) + ((3,) if self.bands >= 3 else ()), np.uint8)
+        out[:h, :w] = a[:h, :w]
+        return out
+
+    def _webp_decode(self, data, rows):
+        """A WebP block (TIFF compression 50001: the block is a complete WebP file, as GDAL writes it; libtiff has no
+        codec for it, Pillow's WebP does). A file with no alpha chunk (every pixel opaque) decodes as RGB: its alpha is
+        255. Photos of 4 bands come back as RGBA (alpha 0: outside the flight), 3 as RGB."""
+        import io
+        from PIL import Image
+        if self.bands not in (3, 4):
+            raise CogError("WebP blocks are read for RGB(A) images only")
+        try:
+            im = Image.open(io.BytesIO(data))
+            im.load()
+        except Exception as e:
+            raise CogError(f"WebP block not decodable: {e}") from None
+        a = np.asarray(im.convert("RGBA" if self.bands == 4 else "RGB"))
+        h, w = min(rows, a.shape[0]), min(self.tile_w, a.shape[1])
+        out = np.zeros((rows, self.tile_w, self.bands), np.uint8)
         out[:h, :w] = a[:h, :w]
         return out
 
@@ -441,10 +463,11 @@ class Cog:
     def _fill(self):
         return self.nodata if self.nodata is not None else 0
 
-    def read_window(self, col0, row0, w, h):
-        """Pixels [row0, row0 + h) x [col0, col0 + w) as a (h, w) array; outside the image: nodata."""
-        out = np.full((h, w) + ((min(self.bands, 3),) if self.bands > 1 else ()), self._fill(),
-                      self.dtype.newbyteorder("="))
+    def read_window(self, col0, row0, w, h, alpha=False):
+        """Pixels [row0, row0 + h) x [col0, col0 + w) as a (h, w) array; outside the image: nodata. A multi-band image
+        gives its first three bands (RGB), or with alpha its fourth too (0 outside the image: not there)."""
+        nb = min(self.bands, 4 if alpha else 3)
+        out = np.full((h, w) + ((nb,) if self.bands > 1 else ()), self._fill(), self.dtype.newbyteorder("="))
         c0, r0 = max(0, col0), max(0, row0)
         c1, r1 = min(self.width, col0 + w), min(self.height, row0 + h)
         if c1 <= c0 or r1 <= r0:
@@ -456,7 +479,7 @@ class Cog:
             x0, y0 = tx * self.tile_w, ty * self.tile_h
             a0, a1 = max(c0, x0), min(c1, x0 + self.tile_w)
             b0, b1 = max(r0, y0), min(r1, y0 + self.tile_h)
-            out[b0 - row0:b1 - row0, a0 - col0:a1 - col0] = tile[b0 - y0:b1 - y0, a0 - x0:a1 - x0, ...][..., :3] \
+            out[b0 - row0:b1 - row0, a0 - col0:a1 - col0] = tile[b0 - y0:b1 - y0, a0 - x0:a1 - x0, ...][..., :nb] \
                 if self.bands > 1 else tile[b0 - y0:b1 - y0, a0 - x0:a1 - x0]
 
         for ty in range(ty0, ty1 + 1):

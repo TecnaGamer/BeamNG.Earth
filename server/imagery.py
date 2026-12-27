@@ -208,6 +208,7 @@ SOURCES["md6in"] = Source(
 BASE_CHAIN = ("md6in", "naipusda", "naip", "usgs", "eox2016")     # the chain before the regional sources
 # Regional aerial imagery (imagery_regional.py: state and national orthophoto services, each within its box)
 import bcortho as bcorthomod  # noqa: E402
+import nzortho as nzorthomod  # noqa: E402
 import imagery_regional
 import tilepack as tilepackmod  # noqa: E402
 import aerialpacks as aerialpacksmod  # noqa: E402
@@ -295,7 +296,11 @@ for _n, (_url, _attr, _bounds, _kind, _leaf) in imagery_regional.REGIONAL.items(
 # fetched as images): after the regional services, like an export source
 SOURCES["bcortho"] = Source("bcortho", bcorthomod.URL, 17, bcorthomod.ATTRIBUTION, min_zoom=17, export=2, lazy=True,
                             bounds=(47.9, -130.1, 51.1, -121.9), nodata="black")
+# New Zealand's aerial photos (nzortho.py: LINZ's 5-30 cm flights, rendered from its open GeoTIFFs): the same way
+SOURCES["nzortho"] = Source("nzortho", nzorthomod.URL, 17, nzorthomod.ATTRIBUTION, min_zoom=17, export=2, lazy=True,
+                            bounds=nzorthomod.BOUNDS, nodata="black")
 DEFAULT_CHAIN = ("md6in", *imagery_regional.REGIONAL, *(("bcortho",) if os.environ.get("BNE_BCORTHO", "1") != "0" else ()),
+                 *(("nzortho",) if os.environ.get("BNE_NZORTHO", "1") != "0" else ()),
                  "naipusda", "naip", "usgs", "eox2016")
 # Names --imagery still accepts and leaves out: EOX's 2023 mosaic (CC BY-NC-SA 4.0, dropped 2026-11-23)
 RETIRED = ("eox2023",)
@@ -981,6 +986,8 @@ class Imagery:
             mb = mercator_bbox(z - k, x >> k, y >> k)
             if src.url == bcorthomod.URL:
                 return self._render_bcortho(src, z, x, y, mb)
+            if src.url == nzorthomod.URL:
+                return self._render_nzortho(src, z, x, y, mb)
             m = src.margin
             if m:                               # (the mark lands in the strip cut off below)
                 mb = margin_bbox(mb, TILE << k, m)
@@ -1018,14 +1025,22 @@ class Imagery:
     def _render_bcortho(self, src, z, x, y, mb):
         """The bcortho source's export parent rendered from the LidarBC orthophotos (bcortho.py) instead of fetched,
         split like an export's (texels it has no photo for are black: the next source fills those tiles)."""
+        return self._render_photos(src, z, x, y, mb, "_bcortho", "bcortho-src", bcorthomod.BCOrtho)
+
+    def _render_nzortho(self, src, z, x, y, mb):
+        """The nzortho source's export parent rendered from LINZ's aerial photos (nzortho.py): as _render_bcortho."""
+        return self._render_photos(src, z, x, y, mb, "_nzortho", "nzortho-src", nzorthomod.NZOrtho)
+
+    def _render_photos(self, src, z, x, y, mb, attr, folder, factory):
         k = src.export
-        bo = getattr(self, "_bcortho", None)
+        bo = getattr(self, attr, None)
         if bo is None:
             with self._lock:
-                bo = getattr(self, "_bcortho", None)
+                bo = getattr(self, attr, None)
                 if bo is None:
                     root = os.path.dirname(os.path.abspath(self.cache_dir))     # <cache>/imagery -> <cache>
-                    bo = self._bcortho = bcorthomod.BCOrtho(os.path.join(root, "imagery", "bcortho-src"), self.fetcher)
+                    bo = factory(os.path.join(root, "imagery", folder), self.fetcher)
+                    setattr(self, attr, bo)
         path, miss = self._paths(src, z, x, y)
         try:
             rgb, ok = bo.render(mb, TILE << k)
