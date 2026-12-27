@@ -30,6 +30,7 @@ for p in (ROOT / "tools" / "worldlab", ROOT / "server"):
 import capture  # noqa: E402
 import cdae  # noqa: E402
 import checks  # noqa: E402
+import drive  # noqa: E402
 import geotiles  # noqa: E402
 import heightmap  # noqa: E402
 import raster  # noqa: E402
@@ -615,6 +616,135 @@ class ChecksTest(Base):
         self.assertEqual(got[("log", "info")]["count"], 1)       # (called off: no error, one entry with its traceback)
 
 
+class DriveTest(Base):
+    """A two-lane road along y = 10 across a flat block, and what is put in its way (its lanes: y = 8.25 and 11.75)."""
+    ROAD = {"a": [-60, 10, Z, 3.5], "b": [0, 10, Z, 3.5], "c": [60, 10, Z, 3.5]}
+
+    def drive(self, z=None, holes=None, parts=None, rows=None, nodes=None, near=None, edge=(0, 1, 1, 15.0, 1.0, 3.5), tiles=2, **kw):
+        w, key = self.world(f"cap{len(os.listdir(self.tmp))}"), centre_key()
+        w.anchor(z, holes)
+        cx, cy = geotiles.tile_of(LAT, LON)
+        for i in range(-tiles, tiles + 1):
+            for j in range(-tiles, tiles + 1):
+                k = geotiles.key(cx + i, cy + j)
+                w.road(k, {n: (b, local(key, *at)) for n, (b, at) in (parts or {}).items()} if k == key else {},
+                       rows=rows if k == key else None)
+                w.road(k, {}, "roads_skin")
+        graph = {"nodes": nodes or self.ROAD, "edges": [["a", "b", *edge], ["b", "c", *edge]]}
+        w.add({"type": "navgraph", "anchorId": 1, "path": w.file(json.dumps(graph).encode(), "json")})
+        return drive.run(w.done(), near=near, **kw)
+
+    def kinds(self, r):
+        return {f["check"]: (f["severity"], f["examples"][0]["vehicle"]) for f in r["findings"]}
+
+    def grid(self, fn):
+        y, x = np.mgrid[0:N, 0:N] - N / 2.0
+        return fn(x, y)
+
+    def test_a_flat_road(self):
+        r = self.drive()
+        self.assertEqual(r["findings"], [])
+        for v in ("car", "truck"):
+            self.assertAlmostEqual(r["vehicles"][v]["driven_km"], 0.24, 2)
+        self.assertEqual(self.drive(edge=(0, 1, 1, 5.0, 0.2, 3.5))["vehicles"]["truck"],
+                         {"driven_km": 0.0, "not_there_km": 0.0, "not_sent_km": 0.12})
+        near = self.drive(near=(LAT, LON, 20.0))["vehicles"]["car"]["driven_km"]
+        self.assertTrue(0.05 < near < 0.08, near)
+
+    def test_a_hole_and_what_fills_it(self):
+        holes = np.zeros((N, N), bool)
+        holes[130:146, 138:144] = True
+        r = self.drive(holes=holes)
+        self.assertEqual(self.kinds(r), {"hole": ("error", "car, truck")})
+        x, _ = scene.Scene(scene.Capture(os.path.join(self.tmp, "cap0"))).world_of(*(r["findings"][0]["examples"][0][k] for k in ("lat", "lon")))
+        self.assertTrue(9 < x < 17, x)
+        plate = {"road": (sheet(12), (13, 10, Z)), "bld": (sheet(12), (13, 10, Z)), "bldcol": (sheet(2), (13, 40, Z))}
+        self.assertIn("hole", self.kinds(self.drive(holes=holes, parts=plate)))         # (all only drawn there)
+        self.assertEqual(self.drive(holes=holes, parts={"deck": (sheet(12), (13, 10, Z))})["findings"], [])
+        plate = {"deck": (sheet(12), (13, 10, Z)), "deckCol1": (sheet(2), (13, 40, Z))}
+        self.assertIn("hole", self.kinds(self.drive(holes=holes, parts=plate)))         # (the deck's own collider has a gap)
+
+    def test_what_stands_in_the_lane(self):
+        wall = {"barrier": (box(0.5, 1.0), (20, 8.25, Z))}
+        f = self.drive(parts=wall)["findings"]
+        self.assertEqual([(x["check"], x["severity"], x["count"]) for x in f], [("blocked", "error", 1)])
+        self.assertEqual(f[0]["examples"][0]["on"], f"roads:{centre_key()}:barrier")
+        self.assertEqual(self.drive(parts={"barrier": (box(0.5, 1.0), (20, 14.5, Z))})["findings"], [])        # (beside it)
+        service = self.drive(parts=wall, edge=(0, 1, 1, 5.0, 0.4, 3.5))
+        self.assertEqual(self.kinds(service), {"blocked": ("warning", "car")})
+        post = {"groups": ["streetlight"], "items": [[0, *local(centre_key(), 20, 8.25, Z), 0, 1, 8, 0]]}
+        self.assertEqual(self.kinds(self.drive(rows=post)), {"item": ("warning", "car, truck")})
+
+    def test_a_low_bridge_stops_the_truck_only(self):
+        r = self.drive(parts={"deck": (sheet(6), (20, 10, Z + 3.0))})
+        self.assertEqual(self.kinds(r), {"low": ("warning", "truck")})
+        self.assertAlmostEqual(r["findings"][0]["examples"][0]["height_m"], 3.0, 1)
+        self.assertEqual(self.drive(parts={"deck": (sheet(6), (20, 10, Z + 4.5))})["findings"], [])
+
+    def test_the_shape_of_the_road(self):
+        def one(fn, **kw):
+            return self.kinds(self.drive(self.grid(fn), **kw))
+        slope = {n: [x, y, Z + 0.25 * (x + 128), h] for n, (x, y, _, h) in self.ROAD.items()}
+        self.assertEqual(one(lambda x, y: Z + 0.25 * (x + 128), nodes=slope), {"grade": ("warning", "truck")})
+        self.assertEqual(one(lambda x, y: Z + 0.18 * (y - 10)), {"lean": ("warning", "truck")})
+        self.assertEqual(one(lambda x, y: Z + 0.5 * (x > 20))["step"], ("warning", "car, truck"))
+        self.assertEqual(one(lambda x, y: Z + 3.0 * (x > 20))["blocked"][0], "error")
+        self.assertEqual(one(lambda x, y: Z - 2.0 * (x > 20))["drop"][0], "error")
+        hump = self.grid(lambda x, y: Z + 0.6 * np.exp(-(x - 20) ** 2 / 50))
+        self.assertEqual(self.kinds(self.drive(hump)), {})
+        self.assertEqual(set(self.kinds(self.drive(hump, edge=(0, 1, 1, 30.0, 1.0, 3.5)))), {"crest"})
+
+    def test_a_slope_goes_on_past_the_worlds_edge(self):
+        nodes = {n: [x, 10, Z + 0.17 * (x + 128), 3.5] for n, x in (("a", 0), ("b", 60), ("c", 200))}
+        r = self.drive(self.grid(lambda x, y: Z + 0.17 * (x + 128)), nodes=nodes)
+        self.assertEqual(r["findings"], [])
+        self.assertGreater(r["vehicles"]["truck"]["not_there_km"], 0.1)
+
+    def test_the_graph_off_the_ground(self):
+        up = {n: [x, y, z + 5, h] for n, (x, y, z, h) in self.ROAD.items()}
+        r = self.drive(nodes=up)
+        self.assertEqual(set(self.kinds(r)), {"graph"})
+        self.assertEqual(r["findings"][0]["examples"][0]["surface_minus_graph_m"], -5.0)
+
+    def test_only_what_has_come_is_judged(self):
+        holes = np.zeros((N, N), bool)
+        holes[130:146, :] = True
+        r = self.drive(holes=holes, tiles=-1)
+        self.assertEqual((r["findings"], r["vehicles"]["car"]["driven_km"]), ([], 0.0))
+        self.assertGreater(r["vehicles"]["car"]["not_there_km"], 0.2)
+        with self.assertRaisesRegex(SystemExit, "no AI road graph"):
+            self.drive(t=4.5)
+
+    def test_the_grounds_diagonals(self):
+        z = np.full((N, N), 0.0)
+        z[100, 101] = z[100, 102] = 1.0         # (two squares side by side, a corner of each up)
+        b = SimpleNamespace(x0=0.0, y0=0.0, s=1.0, z=z, holes=None)
+        self.assertEqual(drive.terrain_height(b, np.array([100.5, 101.5]), np.array([100.5, 100.5])).tolist(), [0.0, 0.5])
+
+    def test_roads_run_from_junction_to_junction(self):
+        at = {"a": (0, 0), "b": (50, 0), "c": (100, 0), "d": (50, 50), "r": (0, 90), "s": (30, 90), "t": (15, 110)}
+        g = {"nodes": {n: [*p, 0.0, 3.0] for n, p in at.items()},
+             "edges": [[a, b, 0, 1, 1, 10, 1.0, 3.0] for a, b in ("ab", "bc", "bd", "rs", "st", "tr")]}
+        got = sorted("".join(n) for n, _ in drive.chains(g))
+        self.assertEqual(len(got), 4)
+        self.assertEqual({frozenset(n) for n in got}, {frozenset("abc"), frozenset("bd"), frozenset("rst")})     # (ab leads on to c)
+
+    def test_solid_parts_are_the_mods(self):
+        lua = (LUA / "roads.lua").read_text(encoding="utf-8")
+        rule = lua[lua.index("local function geoRenderOnly"):]
+        rule = rule[:rule.index("\nend")]
+        for piece in ("what == 'deck' and parts.deckCol1", "M.isCliff(what) or M.isCliffStrip(what)", "what == 'wire'", "what == 'signs'",
+                      "parts.bldcol ~= nil and what:sub(1, 3) == 'bld'", "hasRailCol(parts) and isRailDrawn(what)"):
+            self.assertIn(piece, rule)          # (changed there: change drive.solid_part too)
+        for what, parts, solid in (("deck", "deck", True), ("deck", "deck deckCol1", False), ("deckCol2", "deck deckCol2", True),
+                                   ("walk", "walk", True), ("walk", "walk walkcol", False), ("walkcol", "walkcol", True),
+                                   ("bld2", "bld2 bldcol", False), ("bldcol", "bldcol", True), ("rail", "rail railcol2", False),
+                                   ("railcol2", "railcol2", True), ("tunnel", "", True), ("barrier", "", True), ("road", "", False),
+                                   ("wire", "", False), ("speeds", "", False), ("cliff2", "", False), ("cliffStrip1", "", False),
+                                   ("cliffCol1", "", True), ("buscol", "", True)):
+            self.assertEqual(drive.solid_part(what, set(parts.split())), solid, (what, parts))
+
+
 class ReportTest(Base):
     def test_sent_again_unchanged(self):
         w = self.sound()
@@ -985,6 +1115,8 @@ class CommandTest(Base):
         self.assertEqual(self.run_cli("check", cap), (0, "nothing found\n"))
         self.assertEqual(json.loads(self.run_cli("compare", cap, cap, "--json")[1])["changed"], [])
         self.assertTrue(json.loads(self.run_cli("report", cap, "--json")[1])["settled"])
+        with self.assertRaisesRegex(SystemExit, "no AI road graph"):
+            self.run_cli("drive", cap, "--vehicle", "car", "--near", f"{LAT},{LON}")
         self.assertEqual({p: hashlib.sha256(Path(cap, p).read_bytes()).hexdigest() for p in before}, before)
 
     def test_check_fails_on_an_error(self):

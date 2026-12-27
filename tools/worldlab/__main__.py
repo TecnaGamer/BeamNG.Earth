@@ -5,6 +5,7 @@
   python tools/worldlab check   build/lab/a                             what looks wrong, and where
   python tools/worldlab render  build/lab/a --camera orbit:400,200,35   a picture of it (--mode kind, load, level ...)
   python tools/worldlab pick    build/lab/a 640 400 --camera ...        what is at that pixel of the picture
+  python tools/worldlab drive   build/lab/a                             a car and a truck down every road the AI uses
   python tools/worldlab compare build/lab/a build/lab/b                 what a change of the code changed
   python tools/worldlab view    build/lab/a                             walk round it in a browser
 
@@ -129,6 +130,25 @@ def do_check(a):
     return 1 if any(f["severity"] == "error" for f in found) else 0
 
 
+def _near(s):
+    try:
+        lat, lon, *r = (float(v) for v in s.split(","))
+        if len(r) > 1 or not (-90 <= lat <= 90 and -180 <= lon <= 180) or r and not r[0] > 0:
+            raise ValueError
+        return lat, lon, r[0] if r else 150.0
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"LAT,LON or LAT,LON,METRES, not {s!r}") from None
+
+
+def do_drive(a):
+    import drive
+    import scene
+    names = list(drive.VEHICLES) if a.vehicle == "both" else [a.vehicle]
+    r = drive.run(scene.Capture(a.capture), a.at_time, names, a.near)
+    print(json.dumps(r, indent=1) if a.json else drive.text(r))
+    return 1 if any(f["severity"] == "error" for f in r["findings"]) else 0
+
+
 def do_report(a):
     import report
     import scene
@@ -222,6 +242,13 @@ def parser():
     p = add("check", do_check, "Look for what usually goes wrong; exit status 1 when an error was found.")
     p.add_argument("capture")
     p.add_argument("--only", default="", metavar="A,B", help="just these checks")
+    moment(p)
+
+    p = add("drive", do_drive, "Drive a car and a truck down every lane of the AI's roads, on what is solid; exit status 1 when an "
+            "error was found.")
+    p.add_argument("capture")
+    p.add_argument("--vehicle", choices=("car", "truck", "both"), default="both")
+    p.add_argument("--near", type=_near, metavar="LAT,LON[,M]", help="only the roads this near a place (150 m)")
     moment(p)
 
     p = add("report", do_report, "Load times, weights, the server's jobs and downloads.")
