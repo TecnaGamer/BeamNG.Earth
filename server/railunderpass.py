@@ -52,6 +52,18 @@ def levels(frame, elev, st, link):
     return lid - CEIL_D - CLEAR_M, lid
 
 
+def in_open(frame, elev, st, link):
+    """Whether the way passes under a railway bridge in the open (earthfast.underpass_in_open): the ground is already a
+    walkway's depth under the track, nothing is dug or built. False with a kernel without it."""
+    import fast
+    f = getattr(fast._ef, "underpass_in_open", None)
+    if f is None or not link.crosses:
+        return False
+    line = lambda xy: np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2])      # noqa: E731
+    return f(line(link.xy), [(int(k), float(a)) for k, a in link.crosses], [line(t[1]) for t in st.tracks],
+             lambda q: np.asarray(bm.ground(frame, elev, q), np.float64).tolist())
+
+
 def flights(link, path):
     """{0 / -1: [points]} the stairs at the passage's ends, from the end outwards (railbridges._end_flights), each starting
     at the end of the passage itself."""
@@ -136,7 +148,7 @@ def _pit(mesh, frame, elev, fl, zf, w, collide):
 def add(mesh, frame, elev, st, link, collide=False):
     """The underpass link (kind "under") into mesh: the passage, its lid, lights, and the two pits."""
     path = rb.resample(link.xy)
-    if len(path) < 2:
+    if len(path) < 2 or in_open(frame, elev, st, link):
         return
     zf, zlid = levels(frame, elev, st, link)
     w = width_of(link)
@@ -150,7 +162,7 @@ def add(mesh, frame, elev, st, link, collide=False):
 def hole_parts(frame, elev, st, link):
     """[(xy (k, 2), floor z (k,), half width)] the footprint of the passage and of its pits, for the terrain's holes."""
     path = rb.resample(link.xy)
-    if len(path) < 2:
+    if len(path) < 2 or in_open(frame, elev, st, link):
         return []
     zf, _lid = levels(frame, elev, st, link)
     w = width_of(link)

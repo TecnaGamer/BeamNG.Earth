@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import busstationmesh as bm  # noqa: E402
+import fast  # noqa: E402
 import railstationmesh as rm  # noqa: E402
 import railstations as rs  # noqa: E402
 from test_railstations import stations_of  # noqa: E402
@@ -295,6 +296,39 @@ class UnderpassTest(unittest.TestCase):
             zf, lid = ru.levels(None, FLAT, st, links[0])
             self.assertAlmostEqual(lid, 100.0 - ru.SINK_M, delta=1e-6)
             self.assertAlmostEqual(lid - zf, ru.CEIL_D + ru.CLEAR_M, delta=1e-6)
+
+    @unittest.skipUnless(hasattr(fast._ef, "underpass_in_open"), "needs the kernel with underpass_in_open")
+    def test_no_passage_under_a_railway_bridge(self):
+        """GitHub #2138 (Baldham): the walkway follows a road's cutting under the railway's bridge; its passage was dug
+        3 m under the cutting's floor, its lid over the lanes."""
+        import railbridges as rb
+        import railunderpass as ru
+        st, links = self.under("vinnytsia")
+        ln = links[0]
+        path = rb.resample(ln.xy)
+        k, at = ln.crosses[0]
+        s = rb._arc(path)
+        p = np.array([np.interp(at, s, path[:, 0]), np.interp(at, s, path[:, 1])])
+        track = np.asarray(st.tracks[k][1], float)[:, :2]
+        i = int(np.argmin(np.hypot(*(track[:-1] + np.diff(track, axis=0) / 2 - p).T)))
+        u = track[i + 1] - track[i]
+        u /= np.hypot(*u)
+
+        def ground(half, depth, side=0.0):
+            """A cutting across the track, half wide each way of the crossing; side: a slope past it on one side."""
+            def at(xy):
+                d = (xy - p) @ u
+                return np.where(np.abs(d) < half, 100.0 - depth, np.where(d > 0, 100.0 - side, 100.0))
+            return bm.DrawnGround(at)
+        cut = ground(8.0, 5.8)
+        self.assertTrue(ru.in_open(None, cut, st, ln))
+        m = bm._Mesh()
+        ru.add(m, None, cut, st, ln)
+        self.assertFalse(len(m.result(BIG, (0.0, 0.0, 0.0)) or ()))
+        self.assertEqual(ru.hole_parts(None, cut, st, ln), [])
+        for name, g in (("flat", FLAT), ("a shallow dip", ground(8.0, 1.0)), ("a slope", ground(8.0, 5.8, 5.8))):
+            self.assertFalse(ru.in_open(None, g, st, ln), name)
+            self.assertTrue(ru.hole_parts(None, g, st, ln), name)
 
     def test_passage_floor_walls_ceiling_lights_and_pits(self):
         import railunderpass as ru

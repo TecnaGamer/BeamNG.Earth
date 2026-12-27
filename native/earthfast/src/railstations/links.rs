@@ -277,7 +277,97 @@ fn rail_links<'p>(
     }
     Ok(out)
 }
+const OPEN_DROP_M: f64 = 2.0; // m the ground lies under the track's level beside it: the track is on a bridge
+const OPEN_NEAR_M: f64 = 12.0; // m of track either side of the walkway where that ground is looked for
+const OPEN_FAR_M: f64 = 50.0; // m of track either side read for its level
+const OPEN_STEP_M: f64 = 2.0;
+
+/// The points of a track (its line, the arc lengths) at the arcs `at0 + d`, None past its ends.
+fn along(track: &[Point], at0: f64, d: f64) -> Option<Point> {
+    let mut s = at0 + d;
+    if s < 0. {
+        return None;
+    }
+    for w in track.windows(2) {
+        let l = (w[1] - w[0]).norm();
+        if s <= l {
+            return Some(w[0] + (w[1] - w[0]) * (s / l.max(1e-9)));
+        }
+        s -= l;
+    }
+    None
+}
+
+/// The arc length of the point of a line nearest to p.
+fn arc_near(line: &[Point], p: Point) -> f64 {
+    let (mut best, mut at, mut s) = (f64::INFINITY, 0., 0.);
+    for w in line.windows(2) {
+        let d = w[1] - w[0];
+        let t = ((p - w[0]).dot(d) / d.dot(d).max(1e-9)).clamp(0., 1.);
+        let dist = (w[0] + d * t - p).norm();
+        if dist < best {
+            (best, at) = (dist, s + d.norm() * t);
+        }
+        s += d.norm();
+    }
+    at
+}
+
+/// Whether the ground z at the offsets d along a track says that it crosses a cutting on a bridge at d = 0: somewhere
+/// within OPEN_NEAR_M it lies OPEN_DROP_M under the track's level, which is the highest ground beyond that on each side,
+/// the lower side's (one side alone, a slope, is no cutting).
+fn on_bridge(samples: &[(f64, f64)]) -> bool {
+    let top = |side: f64| {
+        let far = samples.iter().filter(|(d, _)| d * side > OPEN_NEAR_M);
+        far.fold(f64::NEG_INFINITY, |a, &(_, z)| a.max(z))
+    };
+    let level = top(-1.).min(top(1.));
+    let near = samples.iter().filter(|(d, _)| d.abs() <= OPEN_NEAR_M);
+    let low = near.fold(f64::INFINITY, |a, &(_, z)| a.min(z));
+    level.is_finite() && low.is_finite() && level - low >= OPEN_DROP_M
+}
+
+/// Whether a station's walkway (path) passes under one of the tracks it crosses in the open, below a railway bridge:
+/// no passage is dug for it (GitHub #2138: at Baldham it went 3 m under the floor of the road's cutting, its lid over
+/// the lanes). crosses: [(track index, arc along path)]; ground((k, 2) points) -> their heights.
+#[pyfunction]
+fn underpass_in_open<'p>(
+    path: &Obj<'p>,
+    crosses: Vec<(usize, f64)>,
+    tracks: Vec<Obj<'p>>,
+    ground: &Obj<'p>,
+) -> PyResult<bool> {
+    let py = path.py();
+    let path = points(path.extract()?)?;
+    let (mut at, mut ds, mut off) = (vec![], vec![], vec![0]);
+    for (k, arc) in crosses {
+        let (Some(track), Some(p)) = (tracks.get(k), along(&path, arc, 0.)) else {
+            continue;
+        };
+        let track = points(track.extract()?)?;
+        let s0 = arc_near(&track, p);
+        let n = (OPEN_FAR_M / OPEN_STEP_M) as i32;
+        for i in -n..=n {
+            let d = i as f64 * OPEN_STEP_M;
+            if let Some(q) = along(&track, s0, d) {
+                at.push(q);
+                ds.push(d);
+            }
+        }
+        off.push(at.len());
+    }
+    if at.is_empty() {
+        return Ok(false);
+    }
+    let z: Vec<f64> = ground.call1((array(py, &at),))?.extract()?;
+    if z.len() != at.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("ground: one height per point"));
+    }
+    let samples: Vec<_> = ds.into_iter().zip(z).collect();
+    Ok(off.windows(2).any(|w| on_bridge(&samples[w[0]..w[1]])))
+}
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(underpass_in_open, m)?)?;
     m.add_function(wrap_pyfunction!(rail_span_kind, m)?)?;
     m.add_function(wrap_pyfunction!(rail_links, m)?)
 }
