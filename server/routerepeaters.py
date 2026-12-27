@@ -4,7 +4,10 @@ Full-way stations and local deterministic thinning make placement independent of
 streaming tiles. This never guesses a route number or a mile reference.
 """
 from collections import OrderedDict
+import json
+import logging
 import math
+import os
 import threading
 import numpy as np
 import dmath
@@ -12,11 +15,17 @@ import dnp
 import osmtags
 import routeindex
 import signstates
+import staging
+import xproc
+
+log = logging.getLogger("earthd.routerepeaters")
 
 CELL_DEG = .1
 CANDIDATE_M = 700.
 SEPARATION_M = 2400.       # local minima: typically about three miles apart
 HALO_M = SEPARATION_M + 200.
+ROUTES_DIR = "routes1"      # a cell's ways (read_routes), in the OSM file version's folder; 1: their format and the query
+ROUTES_WAIT_S = 60.         # a cell another process reads is waited for this long (osmtags.TABLE_WAIT_S)
 
 
 def read_routes(tags, remote, bounds, kind='demand'):
@@ -66,6 +75,57 @@ def read_routes(tags, remote, bounds, kind='demand'):
         raise
     finally:
         con.close()
+
+
+def cell_routes(tags, remote, x, y, bounds, kind='demand'):
+    """read_routes of cell (x, y), whose bounds are its own (_cell): read once per version of the file and kept in the
+    version's folder (ROUTES_DIR) for the server's other processes and the next run. Every road process read each cell
+    itself, ~0.7 CPU-s and 1-2 s apiece, four of them before its first signs tile."""
+    folder = getattr(remote, 'cache_dir', None)
+    if folder is None:
+        return read_routes(tags, remote, bounds, kind)
+    path = os.path.join(folder, ROUTES_DIR, f'{int(x)}_{int(y)}.json')
+    box = [float(b) for b in bounds]
+
+    def load():
+        try:
+            with open(path, encoding='utf-8') as f:
+                got = json.load(f)
+            if got['bounds'] != box:        # (another CELL_DEG's or HALO_M's)
+                return None
+            return [(int(wid), np.asarray(line, np.float64), attrs) for wid, line, attrs in got['ways']]
+        except (OSError, ValueError, KeyError, TypeError):     # (not there, or damaged: read again)
+            return None
+    try:
+        ways, mine = xproc.once(path + '.lock', load, ROUTES_WAIT_S, kind)
+    except OSError as e:            # (no lock to be had, a full disk: read here, as without the file)
+        log.debug('route ways %s: no lock: %s: %s', os.path.basename(path), type(e).__name__, e)
+        ways, mine = None, False
+    if ways is None:
+        try:
+            ways = read_routes(tags, remote, bounds, kind)
+            _save_routes(path, box, ways)
+        finally:
+            if mine:
+                xproc.release(path + '.lock')
+    return ways
+
+
+def _save_routes(path, box, ways):
+    """The ways of bounds box kept at path (floats as their shortest exact text); used whether or not that works."""
+    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'bounds': box, 'ways': [[wid, np.asarray(line, float).tolist(), attrs]
+                                               for wid, line, attrs in ways]}, f, separators=(',', ':'))
+        staging.replace_cached(tmp, path)
+    except (OSError, TypeError, ValueError) as e:
+        log.debug('route ways %s not kept: %s: %s', os.path.basename(path), type(e).__name__, e)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def candidates(ways):
@@ -146,7 +206,7 @@ class Source:
                 dx = dy/max(.25, dmath.cos(math.radians(max(abs(box[1]), abs(box[3]))+dy)))
                 area = (box[0]-dx, box[1]-dy, box[2]+dx, box[3]+dy)
                 try:
-                    self.cache[key] = thin(candidates(read_routes(self.tags, remote, area)), box)
+                    self.cache[key] = thin(candidates(cell_routes(self.tags, remote, x, y, area)), box)
                 except osmtags.rangeread.Changed:
                     self.tags._forget()
                     if attempt:
