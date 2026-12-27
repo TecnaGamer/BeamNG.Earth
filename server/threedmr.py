@@ -68,7 +68,8 @@ FEATURE_VERSION = 34  # what a baked model is made of: in the roads revisit-cach
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
 # move a model that used to sit at its stale api point; 29, GitHub #1071: a bridge by its 3dmr.eu tags or its
 # turned bounding box, its deck traced along its own axis past its piers, laid onto its mapped bridge, the rail and
-# walkway bridges under it left out too; 30: visible terrain-road approaches follow the deck's collision apron)
+# walkway bridges under it left out too; 30: visible terrain-road approaches follow the deck's collision apron;
+# 34: anchor-specific approach fitting, with standard deck fallback and continuous collision at the apron.)
 # The settings page's "3D models from 3dmr.eu" switch (cpupin.apply_player_settings sets BNE_3DMR=off when it is off;
 # a BNE_ variable, so revisit.code_key keeps what was built with and without the models apart): off, search_ids
 # finds no model (the player's own local models stay)
@@ -333,7 +334,7 @@ def _bridge_path(cache_dir, model_id):
     return os.path.join(cache_dir, "threedmr_cache", f"bridge_{model_id}_v{FEATURE_VERSION}.json")
 
 
-def cache_signature(cache_dir, lat, lon):
+def cache_signature(cache_dir, lat, lon, reach_m=4000.0):
     """Offline identity for the catalog and model bytes used by a road tile."""
     if not (enabled() and cache_dir):
         return ()
@@ -344,9 +345,26 @@ def cache_signature(cache_dir, lat, lon):
             ids = sorted({int(mid) for mid in json.load(f)})
     except (OSError, ValueError, TypeError):
         ids, expired = [], True
-    return (i, j, _revision(path), expired, bool(os.environ.get(NO_YAW_ENV)),
+    nearby = []
+    for mid in ids:
+        info = cached_info(mid, cache_dir)
+        # A newly discovered model may belong here until its position is known.
+        # Once known, changes to a distant model's texture or mesh cannot change this tile.
+        if info is not None:
+            try:
+                mlat, mlon, _, _ = model_position(mid, cache_dir, offline=True)
+                positions = [(mlat, mlon), (float(info["lat"]), float(info["lon"]))]
+                desc = desc_position(info)
+                if desc is not None:
+                    positions.append(desc)
+                if all(_latlon_dist_m(float(lat), float(lon), *pos) > reach_m for pos in positions):
+                    continue
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        nearby.append(mid)
+    return (i, j, expired, bool(os.environ.get(NO_YAW_ENV)),
             bool(os.environ.get(NO_REPOSITION_ENV)),
-            tuple((mid, model_revision(cache_dir, mid), _revision(_bridge_path(cache_dir, mid))) for mid in ids))
+            tuple((mid, model_revision(cache_dir, mid), _revision(_bridge_path(cache_dir, mid))) for mid in nearby))
 
 
 def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
@@ -677,7 +695,9 @@ def model_position(model_id, cache_dir, iface=None, timeout=30.0, offline=False)
     if fix is not None:
         flat, flon = fix
         return flat, flon, True, "fix"
-    info = model_info(model_id, cache_dir, iface=iface, timeout=timeout)
+    info = cached_info(model_id, cache_dir) if offline else model_info(model_id, cache_dir, iface=iface, timeout=timeout)
+    if info is None:
+        raise ValueError(f"3dmr model {model_id}: no cached position")
     lat, lon = float(info["lat"]), float(info["lon"])
     poly = osm_polygon_position(lat, lon, model_id, cache_dir, iface=iface, timeout=timeout, offline=offline)
     if poly is not None:
@@ -2040,7 +2060,10 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
     verts = np.vstack([top, top - [0.0, 0.0, BRIDGE_SLAB_M]])
     cell = ok[:-1, :-1] & ok[1:, :-1] & ok[1:, 1:] & ok[:-1, 1:]
     # A bent lane must not pull the next carriageway or the deck's old straight apron into its own mesh.
-    join = owners[:, :-1] == owners[:, 1:]
+    # Preserve the edge cells beside the conventional apron. Only separate
+    # two independently fitted approaches, so no gap is cut along one ramp.
+    join = ((owners[:, :-1] == owners[:, 1:]) |
+            (owners[:, :-1] < 0) | (owners[:, 1:] < 0))
     cell[:ia] &= join[:ia]
     cell[ib:] &= join[ib + 1:]
     out, approach_faces, approach_materials = [], [], []

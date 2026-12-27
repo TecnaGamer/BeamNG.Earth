@@ -1395,7 +1395,8 @@ function M.onSkin(msg, currentAnchor)
     swapState.skins = swapState.skins + 1
     if not swapState.tiles[t] then
       swapState.tiles[t] = { skin = t.skin, walk = t.colliders.walk, walkcol = t.colliders.walkcol,
-        wantWalk = t.colWant.walk, wantWalkcol = t.colWant.walkcol, wantRamp = t.colWant.modelRampCol }
+        wantWalk = t.colWant.walk, wantWalkcol = t.colWant.walkcol, wantRamp = t.colWant.modelRampCol,
+        rampSolid = t.modelRampSolid, rampReload = t.modelRampReload, previousRamp = t.previousRamp }
     end
   end
   -- the previous skin: its objects kept as the old ones (swapped as the new are made), its queue entries gone
@@ -1644,6 +1645,7 @@ local function swapRestore(sw)      -- the staged parts go, each tile's skin is 
     t.colliders.walk, t.colliders.walkcol = undo.walk, undo.walkcol
     t.colWant.walk, t.colWant.walkcol = undo.wantWalk, undo.wantWalkcol
     t.colWant.modelRampCol = undo.wantRamp
+    t.modelRampSolid, t.modelRampReload, t.previousRamp = undo.rampSolid, undo.rampReload, undo.previousRamp
   end
   sinceChange = stopwatch.new()
 end
@@ -3511,8 +3513,7 @@ noteNewColliders = function()
     elseif t and t.deckFallback and t.deck == c[1] then
       retireDeckPieces(t)
     elseif t and q.what == 'modelRampCol' and t.modelRampCol == c[1] then
-      t.modelRampSolid = c[1]
-      t.modelRampReload = reloads + 1
+      M.noteRampCollider(t, c[1])
     end
   end
   newColliders = {}
@@ -4399,10 +4400,21 @@ end
 -- made or not (a tile that came has its deck queued, made by the urgent imports and turned solid by the NEED rebuilds
 -- before the car reaches it, this module's own job), or it has no deck there at all (the server built none). Roads
 -- off: 'ready' (no deck ever comes).
+function M.noteRampCollider(t, id)
+  if t.oldSkin and t.oldSkin.modelRampCol == t.modelRampSolid and t.modelRampReload
+      and reloads >= t.modelRampReload then
+    t.previousRamp = { id = t.modelRampSolid, reload = t.modelRampReload }
+  end
+  t.modelRampSolid, t.modelRampReload = id, reloads + 1
+end
+
 function M.modelBridgePending(t)
   local solid = t.modelRampSolid
-  return t.data and t.data.bridgeInputsHash and not (solid and reloads >= t.modelRampReload and
-    (solid == t.modelRampCol or (t.oldSkin and solid == t.oldSkin.modelRampCol)))
+  local ready = solid and t.modelRampReload and reloads >= t.modelRampReload and
+    (solid == t.modelRampCol or (t.oldSkin and solid == t.oldSkin.modelRampCol))
+  local previous = t.previousRamp
+  local oldReady = previous and t.oldSkin and t.oldSkin.modelRampCol == previous.id and reloads >= previous.reload
+  return t.data and t.data.bridgeInputsHash and not (ready or oldReady)
 end
 
 function M.deckAt(x, y)

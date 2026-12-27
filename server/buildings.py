@@ -6632,7 +6632,7 @@ def _centred(pos):
 
 
 def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None,
-                         road_approaches=None, approach_paint=None, bridge_inputs=None, model_bridges=True):
+                         road_approaches=None, approach_paint=None, bridge_inputs=None):
     """custom's (tile_buildings') 3dmr.eu models fetched, plus any local (no-3dmr-base, a "local" key -
     road_tile_items') models loaded straight off disk (threedmr.load_local_model, no fetch_model/osm_yaw),
     baked into out_dir and registered in the mod's materials (one per distinct source material a model uses
@@ -6713,8 +6713,6 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
             # (a bridge stands where bridge_footprints puts it, onto its mapped bridge: every tile round it leaves
             # its procedural bridge out there, so no building footprint moves it)
             is_bridge = "local" not in c and _is_bridge(pos, threedmr.cached_info(cid, cache_dir))
-            if is_bridge and not model_bridges:
-                continue
             if (
                 not is_bridge
                 and items is not None
@@ -6807,7 +6805,9 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                     if approaches and bridge_inputs is not None and threedmr.bridge_approach_available():
                         paint = [{**chunk, "n": chunk["n"] - [cx, cy, 0.]}
                                  for chunk in (approach_paint or {}).get(cid, ())]
-                        deferred = True
+                        # Do not disable the model's own collision unless the standard
+                        # slab is also valid and can be used if the fitted skin fails.
+                        deferred = threedmr.write_bridge_deck(None, cid, surf, tilt) is not None
                     else:
                         plate = threedmr.write_bridge_deck(out_dir, cid, surf, tilt)
                 except Exception:
@@ -6876,7 +6876,7 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
 
 
 def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None,
-                  road_approaches=None, approach_paint=None, bridge_inputs=None, model_bridges=True):
+                  road_approaches=None, approach_paint=None, bridge_inputs=None):
     """(entries, radii) of custom's 3dmr.eu / local models, baked into out_dir (_custom_tile_entries);
     ([], []) without custom footprints or out_dir/vfs_dir. Exposed on its own so a caller that needs
     entries/radii before the road mesh is built can bake the models once here and hand this same
@@ -6888,7 +6888,6 @@ def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items
     return _custom_tile_entries(
         frame, custom, ground, out_dir, vfs_dir, road_ends=road_ends, items=items, origin=origin,
         road_approaches=road_approaches, approach_paint=approach_paint, bridge_inputs=bridge_inputs,
-        model_bridges=model_bridges,
     )
 
 

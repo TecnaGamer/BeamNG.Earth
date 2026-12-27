@@ -208,6 +208,12 @@ do
   T.check(not roads.modelBridgePending(ramp), 'a completed reload releases the ramp hold')
   ramp.modelRampCol, ramp.oldSkin = 13, { modelRampCol = 12 }
   T.check(not roads.modelBridgePending(ramp), 'the previous solid ramp keeps the bridge ready during replacement')
+  roads.noteRampCollider(ramp, 13)
+  T.check(not roads.modelBridgePending(ramp), 'registration preserves readiness from the old ramp')
+  ramp.oldSkin = nil
+  T.check(roads.modelBridgePending(ramp), 'without the old ramp, wait for the new collider reload')
+  roads.collisionRebuilt()
+  T.check(not roads.modelBridgePending(ramp), 'the replacement is solid')
 end
 T.check(roads.readyAround(1, car.x, car.y, 50) == false or true, 'readyAround runs')
 
