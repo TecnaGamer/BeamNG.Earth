@@ -703,8 +703,8 @@ class DriveTest(Base):
         self.assertIn("hole", self.kinds(self.drive(holes=holes, parts=plate)))         # (the deck's own collider has a gap)
 
     def plates(self, spans, z):
-        """A part: a flat piece of road 10 m wide from x to x of each span, z over the ground."""
-        p = np.array([[x, y, z] for a, b in spans for x, y in ((a, -5), (b, -5), (b, 5), (a, 5))], float)
+        """A part: a piece of road 10 m wide from x to x of each span, z over the ground (or a function of x)."""
+        p = np.array([[x, y, z(x) if callable(z) else z] for a, b in spans for x, y in ((a, -5), (b, -5), (b, 5), (a, 5))], float)
         t = np.array([[4 * k + i for i in tri] for k in range(len(spans)) for tri in ((0, 1, 2), (0, 2, 3))])
         return cdae.encode(p, t, material="asphalt"), (0, 10, Z)
 
@@ -865,19 +865,86 @@ class DriveTest(Base):
         self.assertIn("hole", self.kinds(r))
 
     def test_bore_floor(self):
-        def floor(faces, graph=(), n=40):
-            graph = np.r_[np.asarray(graph, float), np.full(n + 2 - len(graph), np.nan)]
-            return drive.bore_floor(np.r_[False, [True] * n, False], [()] + faces + [()], {1, 2}, graph).tolist()[1:-1]
+        def floor(faces, graph=(), n=40, outside=0.0):
+            road = [[(outside, 0, True)]] * 10
+            bore, told = np.r_[[False] * 10, [True] * n, [False] * 10], np.full(n + 20, np.nan)
+            told[9:9 + len(graph)] = graph
+            return drive.bore_floor(bore, np.ones(n + 20, bool), road + faces + road, {1, 2}, {2}, told).tolist()[10:-10]
         lined = [(9.0, 0, True), (6.5, 1, True), (6.0, 1, False), (0.0, 2, True), (-1.0, 2, False)]
         self.assertEqual(floor([lined] * 40), [0.0] * 40)
         gap = floor([lined] * 10 + [[(9.0, 0, True)]] * 4 + [lined] * 26)
         self.assertEqual((gap[9], np.isnan(gap[10:14]).all(), gap[14]), (0.0, True, 0.0))
+        deeper = [(-3.0, 1, True), (-3.5, 1, False), (-9.0, 2, True)]           # (a wide one crosses under it, the hill's height outside)
+        self.assertEqual(floor([lined] * 9 + [lined + deeper] * 22 + [lined] * 9, [9.0]), [0.0] * 40)
         crossing = [*lined, (-6.0, 1, True), (-12.0, 2, True)]
         self.assertEqual(floor([lined] * 15 + [crossing] * 10 + [lined] * 15), [0.0] * 40)
         two = [(12.5, 1, False), (6.0, 2, True), (5.5, 2, False), (0.0, 2, True)]
         self.assertEqual(floor([two] * 40), [0.0] * 40)
-        self.assertEqual(floor([two] * 40, [6.2]), [6.0] * 40)          # (the road outside is at the upper deck)
+        self.assertEqual(floor([two] * 40, [6.2], outside=6.0), [6.0] * 40)     # (the road outside is at the upper deck)
+        under = [*lined, (-3.0, 1, True), (-3.5, 1, False), (-8.0, 1, True)]        # (a tunnel close under it, its deck not under us)
+        self.assertEqual(floor([under] * 8 + [[f for f in under if f[1] != 1 or f[0] < 0]] * 4 + [under] * 28)[20:], [0.0] * 20)
+        roof = [(5.0, 1, True), (4.5, 1, False), (2.0, 1, True), (1.5, 1, False), (0.0, 2, True), (-1.0, 2, False)]
+        self.assertEqual(floor([roof] * 30 + [lined] * 10), [0.0] * 40)         # (a crossing one's roof between floor and roof)
+        bare = [(6.5, 1, True), (6.0, 1, False), (0.0, 1, True), (-0.5, 1, False)]
+        self.assertEqual(floor([bare] * 40), [0.0] * 40)                # (no deck: the lining's own floor)
+        self.assertEqual(floor([bare] * 15 + [bare + deeper] * 10 + [bare] * 15), [0.0] * 40)          # (nor where one crosses)
+        self.assertTrue(np.isnan(floor([[]] * 100 + [lined] * 40 + [[]] * 100, n=240)).all())          # (only one that crosses)
+        split = [[f for f in two if k not in range(14, 26) or f[0] != 0.0] for k in range(40)]          # (its lower deck has a gap)
+        self.assertEqual([h for h in floor(split, [0.1]) if h == h], [0.0] * 28)
         self.assertTrue(np.isnan(floor([[(9.0, 0, True)]] * 40)).all())         # (only the hill)
+
+    def test_a_long_open_ramp(self):
+        """High over the tunnel's floor, but down to it: judged like any road. Not so the hill beside no ramp."""
+        slope = self.grid(lambda x, y: Z + np.interp(x, [-80, 0], [9, 0]))
+        ledge = slope + self.grid(lambda x, y: 0.6 * (np.abs(x + 60) < 2))
+        way = {"nodes": {"a": [-100, 10, Z + 9, 3.5], "p": [-80, 10, Z + 9, 3.5], "q": [60, 10, Z, 3.5], "c": [90, 10, Z, 3.5]},
+               "edges": ("ap", "qc"), "lines": [[-80.0, 10.0, 60.0, 10.0, 1.0, 15.0]],
+               "parts": {"deck": self.plates(((0, 60),), 0.05), "tunnel": self.plates(((0, 60),), 7.0)}}
+        r = self.drive(slope, **way)
+        self.assertEqual((r["findings"], r["vehicles"]["car"]["tunnel_without_floor_km"]), ([], 0.0))
+        self.assertIn("step", self.kinds(self.drive(ledge, **way)))
+
+    def test_what_crosses_a_tunnel_is_not_its_floor(self):
+        hill = self.grid(lambda x, y: Z + 9.0 * (np.abs(x) < 20))
+
+        def bore(node, **more):
+            ends = {"a": [-60, 10, Z, 3.5], "p": [-22, 10, Z + node, 3.5], "q": [22, 10, Z + node, 3.5], "c": [60, 10, Z, 3.5]}
+            return self.drive(more.pop("ground", hill), nodes=ends, edges=("ap", "qc"), lines=[[-22.0, 10.0, 22.0, 10.0, 1.0, 15.0]], **more)
+        # a wide tunnel under it, with the hill's height at the nodes, and where only its middle is looked at
+        under = {"deck": self.plates(((-24, 24),), 0.05), "deckCol2": self.plates(((-17, 17),), -6.5),
+                 "tunnel": self.plates(((-24, 24),), 6.5), "tunnel2": self.plates(((-18, 18),), -1.0)}
+        self.assertEqual(set(self.kinds(bore(8.6, parts=under))), {"graph"})
+        self.assertEqual(bore(0.0, parts=under, near=(LAT, LON, 17.0))["findings"], [])
+        # a gap in its own deck there is a fall onto the other one, though that is as long as what is looked at
+        gap = {**under, "deck": self.plates(((-24, -2), (2, 24)), 0.05)}
+        self.assertIn("drop", self.kinds(bore(0.0, parts=gap, holes=self.grid(lambda x, y: np.abs(x) < 24), near=(LAT, LON, 17.0))))
+        # an underpass on the ground under a bridge with two decks
+        over = {"deck": self.plates(((-12, 12),), 6.0), "deckCol2": self.plates(((-12, 12),), 12.0)}
+        self.assertEqual(bore(0.0, parts=over, ground=self.grid(lambda x, y: Z + 0.0 * x))["findings"], [])
+
+    def test_a_road_drawn_high_over_a_tunnels_mouth(self):
+        """Its nodes are right and it has nothing solid: a fault, not a wrong height of the graph."""
+        nodes = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z + 3.5, 3.5], "c": [60, 10, Z + 3.5, 3.5]}
+        r = self.drive(nodes=nodes, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]],
+                       parts={"deck": self.plates(((-34, 34),), 0.05), "tunnel": self.plates(((-34, 34),), 6.5), "road": self.plates(((34, 62),), 3.5)})
+        self.assertIn("hole", self.kinds(r))
+
+    def test_the_far_side_of_a_gap_on_a_slope(self):
+        """It is higher as the road is, not a deck that begins in the air: one fall, not two."""
+        nodes = {"a": [-60, 10, Z + 8.0, 3.5], "b": [0, 10, Z + 12.8, 3.5], "c": [60, 10, Z + 17.6, 3.5]}
+        r = self.drive(nodes=nodes, parts={"deck": self.plates(((-65, -20), (22, 65)), lambda x: 12.8 + 0.08 * x)})
+        self.assertEqual([len(f["examples"]) for f in r["findings"] if f["check"] == "drop"], [1], r["findings"])
+
+    def test_the_road_goes_on_at_another_height(self):
+        """The tunnel's floor ends 11 m under the bridge that takes over: told as such, not as the few steps down to the ground."""
+        nodes = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z + 11, 3.5], "c": [90, 10, Z + 11, 3.5]}
+        r = self.drive(self.grid(lambda x, y: Z - 2.0 * (x > 36)), nodes=nodes, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]],
+                       parts={"deck": self.plates(((-36, 36),), 0.05), "deckCol2": self.plates(((44, 95),), 11.0), "tunnel": self.plates(((-36, 36),), 7.0)})
+        self.assertGreater(max(e["drop_m"] for f in r["findings"] if f["check"] == "drop" for e in f["examples"]), 10.0)
+
+    def test_a_bridge_that_ends_before_the_edge_of_the_world(self):
+        high = {"a": [-60, 10, Z + 8, 3.5], "b": [0, 10, Z + 8, 3.5], "c": [200, 10, Z + 8, 3.5]}
+        self.assertIn("drop", self.kinds(self.drive(parts={"deck": self.plates(((-70, 40),), 8.0)}, nodes=high)))
 
     def test_a_bridge_of_a_tile_that_has_not_come(self):
         """Its road is up there and its deck is not: nothing to judge as far as the edge, an error elsewhere."""
@@ -887,6 +954,9 @@ class DriveTest(Base):
         span = {"deck": self.plates(((west + 20, 70),), 8.0)}
         self.assertEqual(self.drive(parts=span, nodes=high, tiles=0)["findings"], [])
         self.assertIn("drop", self.kinds(self.drive(parts=span, nodes=high)))
+        # a road on the ground, its graph somewhat off, is there
+        off = {"a": [-100, 10, Z + 1.7, 3.5], "b": [0, 10, Z + 1.7, 3.5], "c": [60, 10, Z + 1.7, 3.5]}
+        self.assertIn("blocked", self.kinds(self.drive(parts={"barrier": (box(0.5, 1.0), (20.0, 8.25, Z))}, nodes=off, tiles=0)))
 
     def test_follow(self):
         """One wheel, sample by sample: (height, object) of what is under it, the highest first."""
@@ -911,6 +981,15 @@ class DriveTest(Base):
         # one fall over three samples is one, as deep as all of it
         z, events = follow([[(0.0, 0)]] * 10 + [[(-0.6, 0)], [(-1.4, 0)]] + [[(-2.0, 0)]] * 28, [0.0] * n)
         self.assertEqual((z[-1], events), (-2.0, [("drop", 12, 2.0, 0)]))
+        # the graph changes to the upper one of two floors that were there all along: put on it, no ledge
+        z, events = follow([[(0.0, 1), (-3.0, 0)]] * n, [-3.0] * 20 + [0.0] * 20)
+        self.assertEqual((z[19], z[20], [e[:2] for e in events]), (-3.0, 0.0, [("seat", 20)]))
+
+    def test_the_way_back_onto_the_road(self):
+        """A lane whose graph climbs off the surface it is on, and is put on the one at the graph's height: no step, no slope."""
+        nodes = {"a": [-60, 10, Z, 3.5], "b": [0, 10, Z, 3.5], "c": [40, 10, Z + 2.0, 3.5], "d": [70, 10, Z + 2.0, 3.5]}
+        r = self.drive(nodes=nodes, edges=("ab", "bc", "cd"), parts={"deck": self.plates(((20, 80),), 2.0)})
+        self.assertLessEqual(set(self.kinds(r)), {"graph", "low", "blocked"}, r["findings"])
 
     def test_one_wheel_against_a_bank(self):
         """Ground high over the road under one wheel is a bank, no fall; and what is told is of the floor both are on."""
