@@ -1006,6 +1006,16 @@ class RegionIdsTest(unittest.TestCase):
             self.assertEqual(threedmr.region_ids(1.0, 2.0, d), [])
         self.assertEqual(faults, [1])
 
+    def test_cold_search_can_recover_on_the_next_request(self):
+        import revisit
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(threedmr, "_region_backoff", {}),                 mock.patch.object(threedmr, "_fetch_retry", side_effect=[OSError("down"), b"[7]", b"[]"]):
+            with revisit.scope() as first:
+                self.assertEqual(threedmr.region_ids(1., 2., d), [])
+            self.assertFalse(first.complete)
+            with revisit.scope() as second:
+                self.assertEqual(threedmr.region_ids(1., 2., d), [7])
+            self.assertTrue(second.complete)
+
     def test_off_no_request(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"BNE_3DMR": "off"}), \
                 mock.patch("threedmr._urllib_fetch", side_effect=AssertionError("no request")):
@@ -2305,6 +2315,16 @@ class BridgeDeckTest(unittest.TestCase):
         Z = self.surf["z"]
         self.assertLess(np.nanmax(Z), 16.0, "the dragon's back is no floor")
         self.assertGreater(np.nanmin(Z), 4.5, "nor the slab's lower skin or a plinth")
+
+    def test_core_and_approach_colliders_meet_without_overlapping(self):
+        core = threedmr.write_bridge_deck(None, 101, self.surf, part="core")
+        approach = threedmr.write_bridge_deck(None, 101, self.surf, part="approach")
+        self.assertIsNotNone(core)
+        self.assertIsNotNone(approach)
+        lo, hi = core["verts"][:, 0].min(), core["verts"][:, 0].max()
+        self.assertTrue(np.all((approach["verts"][:, 0] <= lo) | (approach["verts"][:, 0] >= hi)))
+        self.assertAlmostEqual(approach["verts"][approach["verts"][:, 0] <= lo, 0].max(), lo)
+        self.assertAlmostEqual(approach["verts"][approach["verts"][:, 0] >= hi, 0].min(), hi)
 
     def test_ends_where_the_level_steps(self):
         Z = self.surf["z"]

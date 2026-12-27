@@ -398,12 +398,9 @@ def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
             backoff = _region_backoff[path] = netfetch.Backoff(REGION_RETRY_S, 86400.0)
         now = time.monotonic()
         wait = 0.0 if backoff.due(now) else backoff.until - now
-    if wait:
-        if old is not None:
-            revisit.expires(time.time() + wait)
-            return old
-        revisit.fault()
-        return []
+    if wait and old is not None:
+        revisit.expires(time.time() + wait)
+        return old
     ids = []
     try:
         for page in range(1, REGION_PAGES + 1):
@@ -423,9 +420,7 @@ def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
                 wait = backoff.until - now
             revisit.expires(time.time() + wait)
             return old
-        with _region_lock:
-            first = backoff.failed(time.monotonic())
-        log.log(logging.WARNING if first else logging.DEBUG, "3dmr search %s,%s: %s", i, j, e)
+        log.debug("3dmr search %s,%s: %s", i, j, e)
         revisit.fault()
         return []
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1995,7 +1990,7 @@ def bridge_approach_available():
 
 
 def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), approach_ground=None,
-                      approach_paint=()):
+                      approach_paint=(), part="all"):
     """threedmr_<id>_deck.cdae: the deck surface (bridge_deck_surface, leaned by tilt and cut to its span) as a closed invisible
     collision slab (cdae collision_only: the mod spawns a "_deck" shape with collisionType "Collision Mesh"),
     BRIDGE_SLAB_M thick, going on BRIDGE_APRON_M past each end sinking BRIDGE_APRON_DROP_M (into the ground road
@@ -2010,7 +2005,7 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
     if tilt is not None and len(tilt) > 4:      # (only where the road runs on the deck: bridge_tilt's span)
         us = surf["u0"] + du * np.arange(Z.shape[0])
         lo, hi = tilt[4]
-        if fit_approaches:
+        if fit_approaches or part != "all":
             # Use the actual model seam when it is close to the mapped bridge boundary.
             ends = us[np.flatnonzero(np.isfinite(Z).any(axis=1))]
             if len(ends) and 0 < lo - ends[0] < BRIDGE_APPROACH_END_TOL_M:
@@ -2046,7 +2041,13 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
                                        np.c_[u - U[end, 0], v, ends[:, 2]], road_approaches, material_ids, approach_ground)
             fitted = np.maximum(fitted, fit)
     stride = 1
-    while 2 * ok[:, ::stride].sum() > BRIDGE_SLAB_VERTS_MAX:
+    if part != "all":
+        # Core and apron must have identical transverse samples at their shared seam.
+        # Size both against the same maximum approach extent, including an unfitted fallback.
+        rows_max = ib - ia + 1 + 2 * max(na, int(BRIDGE_APPROACH_MAX_M / du))
+        while stride < nv and 2 * rows_max * ((nv + stride - 1) // stride) > BRIDGE_SLAB_VERTS_MAX:
+            stride += 1
+    while stride < nv and 2 * ok[:, ::stride].sum() > BRIDGE_SLAB_VERTS_MAX:
         stride += 1
     if stride > 1:
         X, Y, U, V, Zt, ok, fitted, owners = (a[:, ::stride] for a in (X, Y, U, V, Zt, ok, fitted, owners))
@@ -2066,6 +2067,13 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
             (owners[:, :-1] < 0) | (owners[:, 1:] < 0))
     cell[:ia] &= join[:ia]
     cell[ib:] &= join[ib + 1:]
+    # Core collision belongs to the content; the anchor skin owns only the aprons.
+    # Both slabs are closed at the same model seam, with no overlapping drivable faces.
+    if part == "core":
+        cell[:ia] = False
+        cell[ib:] = False
+    elif part == "approach":
+        cell[ia:ib] = False
     out, approach_faces, approach_materials = [], [], []
 
     def face(a, b, c, outward):
@@ -2098,10 +2106,15 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
     for i in (ia, ib):
         js = np.nonzero(ok[i])[0]
         ends.append((float(X[i, js].mean()), float(Y[i, js].mean()), float(np.median(Zt[i, js]))))
+    if part != "all":
+        used, indices = np.unique(T, return_inverse=True)
+        collision_verts, collision_tris = verts[used], indices.reshape(T.shape)
+    else:
+        collision_verts, collision_tris = verts, T
     name = f"threedmr_{model_id}_deck.cdae"
     if out_dir is not None:
-        cdae.write(os.path.join(out_dir, name), verts, T, collision_only=True, close=False)
-    result = {"shape": name, "verts": verts, "tris": T, "ends": ends}
+        cdae.write(os.path.join(out_dir, name), collision_verts, collision_tris, collision_only=True, close=False)
+    result = {"shape": name, "verts": collision_verts, "tris": collision_tris, "ends": ends}
     if approach_faces:
         used, tri = np.unique(np.asarray(approach_faces, np.int64), return_inverse=True)
         approach_name = f"threedmr_{model_id}_approach.cdae"

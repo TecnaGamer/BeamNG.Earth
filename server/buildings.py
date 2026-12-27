@@ -6805,9 +6805,13 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                     if approaches and bridge_inputs is not None and threedmr.bridge_approach_available():
                         paint = [{**chunk, "n": chunk["n"] - [cx, cy, 0.]}
                                  for chunk in (approach_paint or {}).get(cid, ())]
-                        # Do not disable the model's own collision unless the standard
-                        # slab is also valid and can be used if the fitted skin fails.
-                        deferred = threedmr.write_bridge_deck(None, cid, surf, tilt) is not None
+                        # Keep the bridge deck collision in content even when its anchor-specific apron is late.
+                        fallback = threedmr.write_bridge_deck(None, cid, surf, tilt, part="approach")
+                        if fallback is not None:
+                            plate = threedmr.write_bridge_deck(out_dir, cid, surf, tilt, part="core")
+                            deferred = plate is not None
+                        if not deferred:
+                            plate = threedmr.write_bridge_deck(out_dir, cid, surf, tilt)
                     else:
                         plate = threedmr.write_bridge_deck(out_dir, cid, surf, tilt)
                 except Exception:

@@ -341,6 +341,23 @@ T.check(count(objs('cliffnew'))==0, 'rolled-back cliff contact is removed')
 roads.configureCliffs(nil)
 
 -- ---- the level ends with a swap under way: nothing of it is left ------------------------------------------------
+-- A model bridge's approach survives a real staged skin commit and rollback.
+roads.onDrop({key=key, anchorId=1}); run()
+files['/s/rg_ramp.json'] = string.format('{v=1,key="%s",frame={%.10f,%.10f},h="ramp",bridgeInputsHash="ramp"}', key, clat, clon)
+T.check(roads.onTile({anchorId=1,key=key,path='/s/rg_ramp.json',frame={clat,clon},h='ramp'},1,A), 'model bridge content')
+roads.onSkin({anchorId=1,key=key,path=skinOf('ramp_old', {'road','modelRampCol'})},1)
+run(); roads.collisionRebuilt()
+T.check(roads.deckAt(car.x, car.y) == 'ready', 'first ramp solid')
+roads.swapBegin(42)
+roads.onSkin({anchorId=1,key=key,path=skinOf('ramp_new', {'road','modelRampCol'}),swap=42},1)
+run()
+T.check(roads.swapStaged(42) and roads.swapCommit(42), 'commit next ramp')
+run(); roads.collisionRebuilt(); run()
+T.check(roads.deckAt(car.x, car.y) == 'ready', 'committed ramp collision is ready')
+T.check(roads.swapUndo(42), 'ramp swap can roll back')
+run(); roads.collisionRebuilt(); run()
+T.check(roads.deckAt(car.x, car.y) == 'ready', 'rolled-back ramp collision is ready')
+
 roads.swapBegin(40)
 roads.onSkin({ type = 'roads_skin', anchorId = 1, key = key, path = skinOf('end'), swap = 40 }, 1)
 run()
