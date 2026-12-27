@@ -7,13 +7,13 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 /// The cells of the list are tiles of this zoom.
-const ZOOM: u32 = 6;
+pub(super) const ZOOM: u32 = 6;
 const MAX_DEPTH: u64 = 30;
 
 pub(super) struct List(HashMap<(i64, i64), u32>);
 
 /// ASCII digits, eight at most, and a tile of zoom 6 (mtarchive.z6_coord).
-fn coordinate(text: &str) -> Option<i64> {
+pub(super) fn coordinate(text: &str) -> Option<i64> {
     let digits = (1..=8).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
     let value = text.parse().ok().filter(|_| digits)?;
     (value < 1 << ZOOM).then_some(value)

@@ -38,7 +38,7 @@ fn held(e: &io::Error) -> bool {
 
 /// Rename to its final name in the same folder: readers see a whole file or
 /// none. `enough` accepts the file that is there when it cannot be replaced.
-fn put(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> io::Result<()> {
+pub(super) fn put(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
@@ -66,7 +66,7 @@ fn put(path: &Path, data: &[u8], enough: fn(&Path) -> bool) -> io::Result<()> {
 }
 
 /// Up to `limit` bytes. A longer file is an error.
-fn read(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+pub(super) fn read(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     File::open(path)?
         .take(limit as u64 + 1)

@@ -3,6 +3,8 @@
 mod client;
 mod list;
 mod pack;
+#[cfg(feature = "map-tiles")]
+pub mod region;
 mod store;
 
 use super::mirror::{Key, Refused, Supply};

@@ -10,7 +10,7 @@ use std::{
 };
 
 pub(super) const SIDE: usize = 512;
-const MAX_BODY: u64 = 2 * 1024 * 1024;
+pub(in crate::elevation) const MAX_BODY: u64 = 2 * 1024 * 1024;
 const AGE: f64 = 30. * 86400.;
 
 /// Here only asked for what its file list proves.

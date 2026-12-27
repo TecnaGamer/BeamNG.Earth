@@ -10,6 +10,8 @@ pub mod terrain;
 
 // What the reader accepts is what a download has to leave on disk.
 pub(super) use {local::raw_file, miss::offline as recorded_miss};
+#[cfg(feature = "map-tiles")]
+pub(super) use local::MAX_BODY;
 
 use earth_world::terrain::resident::{Error, TileSource, Tiles};
 use std::{
