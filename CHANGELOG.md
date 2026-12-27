@@ -40,6 +40,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Station footbridges on sloping ground: reduced the chance of piers and stairs that float or are drawn wrong, also where ground heights are missing (thanks CodeWMLandfill, #2196). Checked with new tests only.
 - Reduced the chance of a second footbridge drawn on top of a road bridge that already has that sidewalk (thanks CodeWMLandfill, #2198). Checked with new tests only; some doubles in towns may stay.
 - Station platforms should no longer lie over a track where a railway line is mapped as one long piece or runs in a gentle S, and more platforms beside such tracks should appear (thanks IThinkImGood, #2192). Not yet checked in a game by us.
+- Belgium: station platforms without a mapped height should now be 0.76 m over the rails at larger stations and 0.55 m at smaller ones, after Infrabel's open data (thanks IThinkImGood, #2190). Not yet checked in a game by us.
 
 ## 1.11.6 beta (2026-12-21)
 
