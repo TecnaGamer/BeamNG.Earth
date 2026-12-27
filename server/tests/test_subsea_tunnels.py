@@ -192,7 +192,8 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertTrue(closed and trench < 1., (closed, trench))
         got = next(iter(tp.approaches.values()))
         self.assertEqual(len(got), 2)
-        for _last, _la, _lo, h, hg in got:
+        for _last, _la, _lo, h, hg, back in got:
+            self.assertLess(back, 11., "the road is back at its own height, the solve's, over the last quarter")
             self.assertLess(float(np.ptp(h)), 1., "no climb out of the cut")
             self.assertGreater(float(hg[0] - h[0]), 6., "the cut is the one under the bank as it is")
         with patch.object(subsea, "_road_lines", lambda *a: {}):
@@ -200,6 +201,117 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertGreater(z[0], 2., "(the bank's top)")
         self.assertFalse(tp.approaches)
         self.assertGreater(trench, 100.)
+
+    @staticmethod
+    def _short_approach(f, ground, sea=300., depth=20.):
+        """(the profiles solved, closed and open lengths, the kernel's calls [(plans' xy, heights, starts, keywords, answer)]
+        of the lane check) of the tunnels f under a bay |x| < sea, one profile through their portals."""
+        import fast
+        calls, real = [], fast._ef.tunnel_approach_apply
+
+        def spy(*a, **kw):
+            got = real(*a, **kw)
+            calls.append((np.array(a[0]).reshape(-1, 2), np.array(a[1]), np.array(a[2]), kw, np.array(got[0])))
+            return got
+
+        def water(lat, lon):
+            d = np.where(np.abs((np.asarray(lon) - LON) * M_LON) < sea, depth, 0.)
+            return d, np.where(d > 0, 0., np.nan)
+        ef = fast._ef
+        proxy = type("Spy", (), {"__getattr__": lambda _s, k: spy if k == "tunnel_approach_apply" else getattr(ef, k)})()
+        with patch.object(roads, "UNDERWATER_BOX", True), patch.object(fast, "_ef", proxy):
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+            tp.raw, tp.wet, tp.water = ground, (lambda la, lo: water(la, lo)[0]), water
+            box = (-1200., -100., 1200., 100.)
+            closed, opened = ([float(abs(p[2][-1, 0] - p[2][0, 0])) for p in ps]
+                              for ps in (tp.parts([f], box), tp.open_parts([f], box)))
+        return tp, sum(closed), sum(opened), calls
+
+    @staticmethod
+    def _laid(tp, f):
+        """The approaches of tp as the grading reads them for its plans (_Planner._approach_profiles)."""
+        import mapcells
+        md = SimpleNamespace(cell=lambda *a, **kw: SimpleNamespace(layers={"roads": f}))
+        pl = grading._Planner(FRAME, md, tp.raw)
+        out = {}
+        with patch.object(pl, "_tunnel_chains", lambda: SimpleNamespace(store_at=lambda la, lo: tp)):
+            for x in (-950., 950.):
+                la, lo, _ = FRAME.enu_to_geodetic(np.array([x]), np.zeros(1), 0.)
+                for a in pl._approach_profiles(mapcells.cell_of(float(la[0]), float(lo[0]))):
+                    out[tuple(np.round(a[0][[0, -1]].reshape(-1), 3))] = a
+        return [out[k] for k in sorted(out)]
+
+    def test_the_lane_check_lays_an_approach_as_the_grading_does(self):
+        # two bores 7 m apart under a bank over their mouths, the second's portals 44 m further out: the first's approaches
+        # are that short. The lane check eased them over their whole length, the grading over the last quarter: the road was
+        # read in the second bore's tube, and the network built without its box, 76 m of open trench.
+        w, length = 7., 44.
+        f = features([[(-900., 0.), (900., 0.)], [(-900. - length, 0.), (-900., 0.)], [(900., 0.), (900. + length, 0.)],
+                      [(-900. - length, w), (900. + length, w)], [(-1100., w), (-900. - length, w)],
+                      [(900. + length, w), (1100., w)]],
+                     ["motorway"] * 6, widths=[(i, 9.0) for i in range(6)], flags=[(0, "is_tunnel"), (3, "is_tunnel")])
+
+        def ground(lat, lon):
+            x = np.abs((np.asarray(lon) - LON) * M_LON)
+            return np.where(x < 300., -20., np.interp(x, [900., 903., 913.], [5., 5., -5.]))
+        tp, closed, opened, calls = self._short_approach(f, ground)
+        self.assertGreater(closed, 3600.)
+        self.assertLess(opened, 1.)
+        self.assertTrue(calls, "the lane check read the roads beside the tubes")
+        appr = self._laid(tp, f)
+        self.assertEqual(len(appr), 4)
+        self.assertEqual(sum(a[3] < 48. for a in appr), 2)
+        for xy, z, starts, kw, got in calls:
+            self.assertEqual(sorted(kw["blends"].tolist()), sorted(a[3] for a in appr))
+            # (the lane check's heights are the frame's, the plans' the ground's own: 7 cm of the earth's curve out here)
+            z, got = (np.asarray(FRAME.enu_to_geodetic(xy[:, 0], xy[:, 1], v)[2]) for v in (z, got))
+            plans = []
+            for q, (a, b) in enumerate(zip(starts[:-1], starts[1:])):
+                p = grading.Plan(xy[a:b], z[a:b].copy(), 4.5)
+                p.rank, p.rid = 5, q
+                plans.append((f"r{q}", p))
+            out = grading._Planner._approach_plans(plans, appr)
+            np.testing.assert_allclose(np.concatenate([p.z for _f, p in out]), got, rtol=0., atol=1e-4)
+            self.assertGreater(float(np.abs(got - z).max()), 1., "(the approaches move it)")
+
+    def _junction(self, length, sea, lid=False):
+        """(the approaches as laid, their road's distances from the portal, its own height there) of a tunnel in flat ground
+        whose approach ends `length` m out: at a cross street, or (lid) at another tunnel."""
+        e = 900. + length
+        lines = [[(-900., 0.), (900., 0.)], [(-e, 0.), (-900., 0.)], [(900., 0.), (e, 0.)]]
+        lines += [[(-e - 200., 0.), (-e, 0.)], [(e, 0.), (e + 200., 0.)]] if lid else [
+            [(s * e, a), (s * e, b)] for s in (-1., 1.) for a, b in ((-80., 0.), (0., 80.))]
+        f = features(lines, ["secondary"] * len(lines), widths=[(i, 9.0) for i in range(len(lines))],
+                     flags=[(i, "is_tunnel") for i in ((0, 3, 4) if lid else (0,))])
+
+        def ground(lat, lon):
+            return np.where(np.abs((np.asarray(lon) - LON) * M_LON) < sea, -14., 3.)
+        tp, *_ = self._short_approach(f, ground, sea, 14.)
+        return self._laid(tp, f)
+
+    def test_a_short_approach_under_its_road_at_a_junction_is_eased_over_its_whole_length(self):
+        # the solve still 0.5 to 3 m under the road at the cross street: made up in the last quarter alone, a step (24 % ->
+        # 55 % on 24 m, 36 % -> 103 % on 16 m; 0.5 m on 24 m 13 % -> 21 %)
+        for length, sea, most in ((24., 640., 0.26), (16., 640., 0.38), (24., 600., 0.14), (40., 640., 0.17)):
+            appr = self._junction(length, sea)
+            self.assertEqual(len(appr), 2)
+            s = np.arange(0., length + .01, 2.)
+            for a in appr:
+                self.assertLess(float(a[2][-1]), -.5, (length, a[2]))
+                self.assertAlmostEqual(a[3], length, delta=1.)
+                x = np.sign(a[0][0, 0]) * (900. + s)
+                p = grading.Plan(np.c_[x, np.zeros_like(x)], np.full(len(x), 3. - grading.ROAD_LIFT), 4.5)
+                p.rank, p.rid = 5, 1
+                z = grading._Planner._approach_plans([("r", p)], [a])[0][1].z
+                self.assertLess(float(np.abs(np.diff(z)).max()) / 2., most, length)
+
+    def test_a_short_approach_to_another_tunnel_keeps_the_solve_to_its_last_quarter(self):
+        for length in (24., 40.):
+            for lid, back in ((True, length / 4.), (False, length)):
+                appr = self._junction(length, 640., lid)
+                self.assertEqual(len(appr), 2)
+                for a in appr:
+                    self.assertAlmostEqual(a[3], back, delta=1., msg=(length, lid))
 
     def test_side_by_side_bores_share_one_floor_eased_to_their_own_portals(self):
         # (BNE_ROADSYS=surface, subsea TWIN_*, earthfast 640) two 14 m bores 13 m apart under a bay, the ground over the
@@ -279,7 +391,7 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertEqual(len(tp.approaches), 1)
         got = next(iter(tp.approaches.values()))
         self.assertEqual(len(got), 2)
-        for last, ala, alo, ah, _ag in got:
+        for last, ala, alo, ah, _ag, _back in got:
             ae, an, az = (np.asarray(v, np.float64) for v in FRAME.geodetic_to_enu(ala, alo, ah))
             axy = np.c_[ae, an]
             sign = 1.0 if last else -1.0
