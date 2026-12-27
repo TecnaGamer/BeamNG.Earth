@@ -34,6 +34,7 @@ MODULES = (
     "test_species", "test_bridgerailings",
     "test_hklamps",
     "test_hkbuildings",
+    "test_worldlab",
 )
 
 

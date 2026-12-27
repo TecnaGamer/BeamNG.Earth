@@ -13,7 +13,8 @@ Do not include that copy in a PR.
 - `mod/beamng_earth/`: the in-game mod. Lua in `lua/ge/extensions/beamngEarth/`, UI in `ui/ui-vue/mods/beamngEarth/`.
   Tests in `mod/tests/`.
 - `beammp/`: the BeamMP server plugin (Lua 5.3).
-- `tools/`: data builders, packaging, test runners.
+- `tools/`: data builders, packaging, test runners. `tools/worldlab` records what the server sends for a place and lets
+  you render, check, measure and compare it without the game: [WORLDLAB.md](WORLDLAB.md).
 - `launcher.py`, `start.py`, `install.py`: start and install.
 - `docs/`: design notes. Map of the code: [ARCHITECTURE_FOR_CONTRIBUTORS.md](ARCHITECTURE_FOR_CONTRIBUTORS.md).
 
@@ -107,7 +108,7 @@ Then check by hand, and answer each line in the PR:
 ## Honest reporting
 
 - Say what you did **not** verify. "Not tested in game" is a normal and useful line.
-- Never claim a game test, a screenshot check or a drive you did not run.
+- Never claim a game test, a screenshot check or a drive you did not run. A worldlab render or check is not a game test.
 - Never invent or estimate numbers and present them as measured. A performance claim needs real before and after
   numbers with the machine and method ([CONTRIBUTING.md](../CONTRIBUTING.md#performance-claims)).
 - If a test failed or was skipped, say which and why. Do not delete or weaken a test to make it pass.
