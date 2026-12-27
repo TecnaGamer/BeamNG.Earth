@@ -42,8 +42,8 @@
 -- onBeamNGEarthContentChanged says when to look again, loadedBuildings(x, y, r) are the buildings made round a point
 -- (game coordinates, at once, no request), towns(lat, lon, opts, callback) the towns and villages round a point (the
 -- app's own copy of Overture's divisions), collisionReady(x, y, r) whether the colliders round a point are in.
--- (1.9 to 1.11 are held for open pull requests: #1232 and #1249 both claim 1.9, one of them 1.10 then; 1.11 was
--- #1566's, whose place details came as 1.14 after 1.12 and 1.13: 1.11 stays unused)
+-- (1.9 and 1.10 are held for the open pull request #1249; 1.11 was #1566's, whose place details came as 1.14 after 1.12
+-- and 1.13: 1.11 stays unused)
 -- The ground and the moving origin (1.13; the 2026-11-27 AWS Tornado study: a storm placed on the ground km away sank
 -- into hills and floated over valleys, and jumped with every teleport and rebase): groundHeight(x, y) is the ground
 -- anywhere the world is drawn (the terrain block's, past it the far field's drawn ground: ground.lua, which also makes
@@ -53,18 +53,25 @@
 -- address, phones, websites, socials, brand and category path of up to 20 places an api.places answer gave (one
 -- answer, from the place tiles on disk: nothing is downloaded for it). It needs the app to answer it too: has() is
 -- true only once the connected app's hello lists it in apiCaps (an older app ignores the message).
+-- Shapes (1.15; Iliyarne, #1232; has('shapes')): api.registerShapes(owner, groups) gives the vegetation and street-furniture groups the
+-- app's tiles name (a region's tree species, a group the mod draws nothing for yet) another mod's shapes, with their
+-- draw distance and collision: groups = { group = { shapes = { { shape path (.dae / .cdae), height m }, ... },
+-- maxM = m, noCollide = bool } }; api.unregisterShapes(owner) puts back what was there. Register from the
+-- onBeamNGEarthShapesCatalog(info) event (api.on('shapesCatalog', fn)): it comes when the vegetation module loads and
+-- again whenever it is loaded afresh, before the world's tiles; the api keeps the registrations and applies them again
+-- itself after such a reload. Tiles already shown keep their shapes; a shape file not there is skipped.
 local M = {}
 
-M.MAJOR, M.MINOR = 1, 14
+M.MAJOR, M.MINOR = 1, 15
 local FEATURES = { pose = true, place = true, teleport = true, gps = true, notify = true, events = true, options = true,
   gpsRoute = true, inTunnel = true, weather = true, places = true, buildings = true, speedLimit = true,
   routeGeometry = true, transform = true, routeSteps = true, rebase = true, cachedPlaces = true,
   contentChanged = true, loadedBuildings = true, towns = true, collisionReady = true,
-  groundHeight = true, frameChange = true, placeDetails = true }
+  groundHeight = true, frameChange = true, placeDetails = true, shapes = true }
 local EVENTS = { worldReady = 'onBeamNGEarthWorldReady', teleported = 'onBeamNGEarthTeleported',
   routeArrived = 'onBeamNGEarthRouteArrived', addonOptions = 'onBeamNGEarthAddonOptions',
   waypointReached = 'onBeamNGEarthWaypointReached', rebased = 'onBeamNGEarthRebased',
-  contentChanged = 'onBeamNGEarthContentChanged' }
+  contentChanged = 'onBeamNGEarthContentChanged', shapesCatalog = 'onBeamNGEarthShapesCatalog' }
 
 -- (features the companion app must answer, from 1.14: has() is true only when the last hello's apiCaps lists them, so
 -- a new mod beside an older app says no instead of sending requests that only ever time out. Earlier features are
@@ -757,10 +764,44 @@ function M._event(event, info)
   if extensions and extensions.hook then pcall(extensions.hook, hook, info) end
 end
 
+------------------------------------------------------------------------------------------
+-- shapes (1.15)
+
+local shapeRegs = {}        -- owner -> groups, as registered (applied again to a fresh vegetation module)
+local seenTrees             -- the vegetation module the registrations were last applied to
+
+function M.registerShapes(owner, groups)
+  local trees = mod('trees')
+  if not trees then return false, 'no vegetation module' end
+  local ok, why = trees.register(owner, groups)
+  if ok then shapeRegs[owner] = groups end
+  return ok, why
+end
+
+function M.unregisterShapes(owner)
+  shapeRegs[owner] = nil
+  local trees = mod('trees')
+  return trees and trees.unregister(owner) or false
+end
+
+-- (each frame: a vegetation module this api has not seen yet, the first or a codeswap's fresh one, gets the kept
+-- registrations and the event, so mods that keep their own state register again)
+local function shapesCheck()
+  local trees = package.loaded['beamngEarth/trees']
+  if type(trees) ~= 'table' or trees == seenTrees then return end
+  seenTrees = trees
+  for owner, groups in pairs(shapeRegs) do
+    local ok, why = trees.register(owner, groups)
+    if not ok and log then log('W', 'beamngEarth', 'api: shapes of ' .. tostring(owner) .. ': ' .. tostring(why)) end
+  end
+  M._event('shapesCatalog', {})
+end
+
 local wasReady, teleporting = false, false
 
 function M.onUpdate(dtReal)
   clock = clock + (tonumber(dtReal) or 0)
+  shapesCheck()
   if next(placeReqs) then placesTimeouts() end
   if next(detailReqs) then detailTimeouts() end
   local st = state()
@@ -788,6 +829,7 @@ end
 function M._reset()
   listeners, wasReady, teleporting, placeReqs, detailReqs, clock, frames = {}, false, false, {}, {}, 0, nil
   content = { kinds = nil, box = nil, n = 0, lastAt = -math.huge, lost = false }
+  shapeRegs, seenTrees = {}, nil
 end
 
 return M
