@@ -46,6 +46,9 @@ pub const NEAR_DOWN_M: f64 = 3.0;    // ... and this under it is the deck's own 
 pub const OWN_BAND_M: f64 = 0.6;     // ... in the squares whose centre lies within its drop's half width + this
 pub const APPROACH_BAND_M: f64 = 1.2;
 pub const NEAR_END_M: f64 = 3.0;     // ... (farther back only along the end's mapped approach)
+pub const LINE_TOL_M: f64 = 0.01;     // m before the end line a piece of concrete reaches to be a tunnel's floor
+pub const TUBE_PAST_SQ: f64 = 0.75;   // lattice squares past a tunnel's portal a square's centre is still along it (over
+                                     // half its diagonal: a square the floor's last bit reaches into)
 pub const TOP_ON_GROUND_M: f64 = END_TOL_M; // a top there goes only where it lies this near its square's ground (a deck
                                      // bridging a dip there stays)
 pub const TOP_OVER_EDGE_M: f64 = 1.0; // m: ... and over none of its corners by more than this (GitHub #1782: the deck past
@@ -275,25 +278,52 @@ impl Ends {
     }
 
     /// These ends, told which of the ground parts are tunnels (an approach through a tunnel is its own structure).
+    /// Repeated points go (a first or last segment of no length has no direction, so no portal).
     pub fn with_tubes(mut self, tubes: Vec<Part>) -> Ends {
-        self.tubes = tubes.into_iter().filter(|t| t.pts.len() >= 2 && t.pts.iter().all(|q| q.iter().all(|v| v.is_finite()))).collect();
+        self.tubes = tubes.into_iter().filter(|t| t.pts.iter().all(|q| q.iter().all(|v| v.is_finite()))).filter_map(|t| {
+            let mut pts: Vec<P2> = Vec::with_capacity(t.pts.len());
+            for q in t.pts { if pts.last().map_or(true, |&l| dist(l, q) > 1e-3) { pts.push(q); } }
+            if pts.len() >= 2 { Some(Part { pts, hw: t.hw }) } else { None }
+        }).collect();
         self
     }
 
-    /// Is q along a tunnel part: not past either of its ends, within its half width + APPROACH_BAND_M of its line
-    /// (near_approach's band, so every square cleared along an approach through a tunnel)?
-    pub fn on_tube(&self, q: P2) -> bool {
+    /// Is q along a tunnel that end k's approach is or runs with: not past either of its portals (TUBE_PAST_SQ), within
+    /// its half width + APPROACH_BAND_M of its line (near_approach's band, so every square cleared along an approach
+    /// through a tunnel). A tunnel with a portal on the approach is at its level; so is one whose line at q goes the
+    /// approach's way (within 45 degrees). Another only crosses under it in the map.
+    pub fn on_tube(&self, k: usize, q: P2) -> bool {
         self.tubes.iter().any(|t| {
             let last = t.pts.len() - 2;
-            t.pts.windows(2).enumerate().any(|(j, w)| {
+            let past = TUBE_PAST_SQ * self.s;
+            let mut best = (f64::INFINITY, [0.0, 0.0]);     // (its nearest segment to q: the distance, the segment)
+            for (j, w) in t.pts.windows(2).enumerate() {
+                let ab = sub(w[1], w[0]);
+                let l = norm(ab);
+                let along = dot(sub(q, w[0]), ab) / l;
+                if (j == 0 && along < -past) || (j == last && along > l + past) { continue; }
+                let d = dist(q, add(w[0], scale(ab, clampf(along / l, 0.0, 1.0))));
+                if d < best.0 { best = (d, ab); }
+            }
+            best.0 <= t.hw + APPROACH_BAND_M
+                && (self.near_approach(k, t.pts[0]) || self.near_approach(k, t.pts[last + 1]) || self.along_approach(k, q, best.1))
+        })
+    }
+
+    /// Does direction v go end k's approach's way (either way, within 45 degrees) at its segment nearest q?
+    fn along_approach(&self, k: usize, q: P2, v: P2) -> bool {
+        let mut best = (f64::INFINITY, [0.0, 0.0]);
+        for &gi in &self.ends[k].approach {
+            for w in self.grounds[gi].pts.windows(2) {
                 let ab = sub(w[1], w[0]);
                 let l2 = dot(ab, ab);
-                if l2 <= 0.0 { return false; }
-                let u = dot(sub(q, w[0]), ab) / l2;
-                if (j == 0 && u < 0.0) || (j == last && u > 1.0) { return false; }
-                dist(q, add(w[0], scale(ab, clampf(u, 0.0, 1.0)))) <= t.hw + APPROACH_BAND_M
-            })
-        })
+                if l2 <= 0.0 { continue; }
+                let d = dist(q, add(w[0], scale(ab, clampf(dot(sub(q, w[0]), ab) / l2, 0.0, 1.0))));
+                if d < best.0 { best = (d, ab); }
+            }
+        }
+        let c = dot(best.1, v);
+        c * c >= 0.5 * dot(best.1, best.1) * dot(v, v) && c != 0.0
     }
 
     /// (d, lat) of point q against end k: d the distance along the deck from its end line (negative before it, over
@@ -913,11 +943,23 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
         let v: Vec<f64> = corners_of(i, j).iter().map(|&(a, b)| g.pre(a, b).unwrap()).collect();
         (v.iter().cloned().fold(f64::INFINITY, f64::min), v.iter().cloned().fold(f64::NEG_INFINITY, f64::max))
     };
-    // (the cleared squares along a tunnel part: its floor slab there is the tunnel's, and nothing here rebuilds it. The
-    // square's ground may be the hill over the tube or the portal's hole: Fort Pitt's outbound tube lost the floor of
-    // its last 21 m, 2026-12-26)
+    // (the cleared squares along a tunnel of their end's approach: its floor slab there is the tunnel's, and nothing here
+    // rebuilds it. The square's ground may be the hill over the tube or the portal's hole: Fort Pitt's outbound tube
+    // lost the floor of its last 21 m, 2026-12-26)
     let tube_sq: BTreeSet<(i64, i64)> = if ends.tubes.is_empty() { BTreeSet::new() } else {
-        cls.iter().filter(|(k, c)| c.0 == Cls::U && ends.on_tube([(k.0 as f64 + 0.5) * s, (k.1 as f64 + 0.5) * s])).map(|(k, _)| *k).collect()
+        cls.iter().filter(|(k, c)| c.0 == Cls::U && ends.on_tube(c.1, [(k.0 as f64 + 0.5) * s, (k.1 as f64 + 0.5) * s])).map(|(k, _)| *k).collect()
+    };
+    // (whose a piece of concrete is there (n: its triangle's normal): the deck starts at its end line, so what reaches
+    // before it is the tunnel's. But not a wall across the lanes in the last metres (NEAR_END_M): that is the deck's end
+    // face, which a bend in the first metres turns off the mapped line by up to 0.2 m; left, it stands in the road once
+    // the deck's top before it is gone. The tunnel's own end face goes with it, no floor)
+    let tubes_own = |sq: &(i64, i64), kk: usize, piece: &Poly, n: [f64; 3]| -> bool {
+        if !tube_sq.contains(sq) { return false; }
+        let dmin = piece.iter().map(|v| ends.local(kk, [v.0[0], v.0[1]]).0).fold(f64::INFINITY, f64::min);
+        let w = match (ends.ends[kk].dir, frames[kk]) { (Some(d), _) => [d[1], -d[0]], (None, Some((t, _))) => t, _ => return false };
+        let c = n[0] * w[0] + n[1] * w[1];
+        let across = c * c >= 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        dmin < if across { -NEAR_END_M } else { -LINE_TOL_M }
     };
     let mut out = Soup::default();
     let mut vmap: BTreeMap<u32, u32> = BTreeMap::new();
@@ -949,7 +991,8 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
             out.m.push(soup.m[k]);
             continue;
         }
-        let is_top = soup.m[k] == top && { let n = normal3(pts[0], pts[1], pts[2]); n[2] > 0.45 * n3(n) };
+        let nt = normal3(pts[0], pts[1], pts[2]);
+        let is_top = soup.m[k] == top && nt[2] > 0.45 * n3(nt);
         let poly: Poly = (0..3).map(|c| (pts[c], soup.uv[t[c] as usize])).collect();
         // its pieces per square and whether each goes; a triangle none of whose pieces goes stays whole (no seams
         // made where nothing changes: a deck over the zone, a girder beside it)
@@ -965,7 +1008,7 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Opt
                     None | Some((Cls::Keep, _)) => false,
                     // (the deck's own parts at its hand-over's level: its slab past the end, its end face, its
                     // parapets' ends, buried girders; another deck's farther up or down stays)
-                    Some(&(Cls::U, _)) if !is_top && tube_sq.contains(&(a, b)) => false,
+                    Some(&(Cls::U, kk)) if !is_top && tubes_own(&(a, b), kk, &piece, nt) => false,
                     Some(&(Cls::U, kk)) => {
                         // (a top only where it lies on its square's own ground: a deck bridging a dip there stays)
                         let lv = level[&kk];
@@ -1444,10 +1487,12 @@ mod tests {
             assert_eq!(output_bytes(&[], &o), output_bytes(&[], &o2));
             (area(&o, -7.0) / area(&soup, -7.0), (area(&o, 0.3) - area(&o, -7.0)) / (area(&soup, 0.3) - area(&soup, -7.0)))
         };
-        // the approach itself the tunnel
+        // the approach itself the tunnel: whatever lies flat before the end line is its floor (the second sheet: the
+        // decks start at their end lines, so a sheet there is no deck's)
         let t = Part { pts: vec![[-300.0, 0.2], [0.3, 0.2]], hw: 4.0 };
-        let (floor, _) = run(t.clone(), vec![], &[t.clone()], 4.0);
+        let (floor, past) = run(t.clone(), vec![], &[t.clone()], 4.0);
         assert!(absf(floor - 1.0) < 1e-9, "{floor}");
+        assert!(absf(past - 1.0) < 1e-3, "{past}");        // (but slivers within LINE_TOL_M of the line)
         let (floor, _) = run(t.clone(), vec![], &[], 4.0);
         assert!(floor < 0.2, "{floor}");
         // a tunnel ending at x = -7 beside / under the end's ground approach: its floor stays, the deck's own part goes
@@ -1456,6 +1501,109 @@ mod tests {
         let (floor, past) = run(near.clone(), vec![own], &[near], 4.0);
         assert!(absf(floor - 1.0) < 1e-9, "{floor}");
         assert!(past < 0.01, "{past}");
+    }
+
+    /// A closed slab from x0 (at the left edge x0 + yaw, at the right x0 - yaw) to x1, |y - 0.2| <= hw, its top's
+    /// material `top`, the rest `m`; turned by (cos, sin) about the origin.
+    fn box_soup(x0: f64, yaw: f64, x1: f64, hw: f64, z: f64, top: u32, m: u32, (c, n): (f64, f64)) -> Soup {
+        let mut s = Soup::default();
+        for h in [z, z - 1.2] {
+            for (x, y) in [(x0 - yaw, 0.2 - hw), (x1, 0.2 - hw), (x1, 0.2 + hw), (x0 + yaw, 0.2 + hw)] {
+                s.p.push([c * x - n * y, n * x + c * y, h]); s.uv.push([0.0, 0.0]);
+            }
+        }
+        s.t = vec![[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]];
+        for k in 0..4u32 { let l = (k + 1) % 4; s.t.push([k, k + 4, l]); s.t.push([l, k + 4, l + 4]); }
+        s.m = vec![top, top];
+        s.m.resize(12, m);
+        s
+    }
+
+    /// (review of fff58e725, P1) The square holding the end line lies along the tunnel too: the deck's end face went on
+    /// standing there across the lanes, its top cleared. Closed slabs (the tunnel's concrete 0, the deck's 2, its top 1):
+    /// wherever the end line lies in its square, square to the lattice or turned, the deck's concrete goes as it does
+    /// without a tunnel, and the tunnel's floor, up to a portal off the lattice, stays whole.
+    #[test]
+    fn a_decks_end_face_does_not_stay_on_a_tunnels_floor() {
+        let turn = |q: P2, r: (f64, f64)| [r.0 * q[0] - r.1 * q[1], r.1 * q[0] + r.0 * q[1]];
+        let line = |pts: &[P2], hw: f64, r: (f64, f64)| Part { pts: pts.iter().map(|&q| turn(q, r)).collect(), hw };
+        // (up, down, across the lanes) m2 of material m
+        let areas = |o: &Soup, m: u32, r: (f64, f64)| -> [f64; 3] {
+            let mut a = [0.0; 3];
+            for (t, _) in o.t.iter().zip(&o.m).filter(|(_, &k)| k == m) {
+                let n = normal3(o.p[t[0] as usize], o.p[t[1] as usize], o.p[t[2] as usize]);
+                let l = n3(n);
+                if n[2] > 0.5 * l { a[0] += l / 2.0; } else if n[2] < -0.5 * l { a[1] += l / 2.0; }
+                else if absf(n[0] * r.0 + n[1] * r.1) > 0.7 * l { a[2] += l / 2.0; }
+            }
+            a
+        };
+        let join = |a: &Soup, b: &Soup| -> Soup {
+            let mut s = a.clone();
+            let n = s.p.len() as u32;
+            s.p.extend(b.p.iter()); s.uv.extend(b.uv.iter()); s.m.extend(b.m.iter());
+            s.t.extend(b.t.iter().map(|t| [t[0] + n, t[1] + n, t[2] + n]));
+            s
+        };
+        let run = |xe: f64, r: (f64, f64), grounds: &[Part], tubes: &[Part], soup: &Soup| -> Soup {
+            let b = vec![line(&[[xe, 0.2], [xe + 60.0, 0.2]], 4.0, r)];
+            let e = Ends::new(&b, grounds.to_vec(), &[], 1.0).with_tubes(tubes.to_vec());
+            let g = flat_grid(-60, -60, 140, 1.0, 10.0, &e);
+            let (o, st) = zone(soup, 1, &e, &g, 4.0);
+            assert!(st.squares_h > 0, "{st:?}");
+            o
+        };
+        for r in [(1.0, 0.0), (0.8, 0.6), (0.6, -0.8)] {
+            for xe in [0.3, 0.55, 0.7, 0.95] {
+                for (mis, yaw) in [(0.02, 0.0), (0.12, 0.0), (0.12, 0.18), (0.28, 0.0)] {
+                    let deck = box_soup(xe, yaw, xe + 40.0, 4.45, 10.0 + mis, 1, 2, r);
+                    let face = 1.2 * 8.9;
+                    let at = format!("end {xe} turned {r:?} deck {mis} over its ground, yaw {yaw}");
+                    // the approach the tunnel, up to the deck
+                    let t = line(&[[-300.0, 0.2], [xe, 0.2]], 4.0, r);
+                    let soup = join(&deck, &box_soup(-40.0, 0.0, xe, 4.2, 9.95, 0, 0, r));
+                    let (o, was) = (run(xe, r, &[t.clone()], &[t.clone()], &soup), run(xe, r, &[t.clone()], &[], &soup));
+                    let (a, w) = (areas(&o, 2, r), areas(&was, 2, r));
+                    assert!(absf(a[2] - w[2]) < 1e-6 && w[2] < 1.05 * face, "{at}: {a:?} {w:?}");    // (its far end's face)
+                    if yaw == 0.0 { assert!(absf(a[1] - w[1]) < 1e-6, "{at}: {a:?} {w:?}"); }
+                    let (f, all) = (areas(&o, 0, r), areas(&soup, 0, r));
+                    assert!(absf(f[0] - all[0]) < 1e-6 && absf(f[1] - all[1]) < 1e-6, "{at}: the floor {f:?} of {all:?}");
+                    assert!(areas(&was, 0, r)[0] < 0.7 * all[0], "{at}");
+                    // a ground approach on from the tunnel's portal, 7.4 m before the deck: its floor whole as well
+                    let tube = line(&[[-300.0, 0.2], [xe - 7.4, 0.2]], 4.0, r);
+                    let own = line(&[[xe - 7.4, 0.2], [xe, 0.2]], 4.0, r);
+                    let soup = join(&deck, &box_soup(-40.0, 0.0, xe - 7.4, 4.2, 9.95, 0, 0, r));
+                    let o = run(xe, r, &[own, tube.clone()], &[tube], &soup);
+                    let (f, all) = (areas(&o, 0, r), areas(&soup, 0, r));
+                    assert!(absf(f[0] - all[0]) < 1e-6 && absf(f[1] - all[1]) < 1e-6, "{at}: the portal's floor {f:?} of {all:?}");
+                    // an ordinary bridge, a tunnel crossing under its ground approach: as if it were not there, even
+                    // for a slab reaching over the approach
+                    let own = line(&[[-300.0, 0.2], [xe, 0.2]], 4.0, r);
+                    let soup = join(&deck, &box_soup(xe - 1.4, 0.0, xe, 4.45, 10.0 + mis, 2, 2, r));
+                    for (x, hw) in [(-3.0, 4.0), (-1.0, 1.5)] {
+                        let tube = line(&[[x, -60.0], [x, 60.0]], hw, r);
+                        let gr = [own.clone(), tube.clone()];
+                        assert_eq!(output_bytes(&[], &run(xe, r, &gr, &[tube], &soup)), output_bytes(&[], &run(xe, r, &gr, &[], &soup)), "{at}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Which squares lie along a tunnel: repeated points leave its portals where they are; a tunnel only crossing the
+    /// approach in the map is none of the end's, one running with it or starting on it is.
+    #[test]
+    fn a_tunnel_ends_at_its_portals_and_belongs_to_the_approach() {
+        let b = [Part { pts: vec![[0.0, 0.0], [60.0, 0.0]], hw: 4.0 }];
+        let own = Part { pts: vec![[-60.0, 0.0], [0.0, 0.0]], hw: 4.0 };
+        let of = |pts: Vec<P2>, hw: f64| Ends::new(&b, vec![own.clone()], &[], 1.0).with_tubes(vec![Part { pts, hw }]);
+        let e = of(vec![[-60.0, 0.0], [-60.0, 0.0], [-30.0, 0.0], [-7.0, 0.0], [-7.0, 0.0]], 4.0);
+        assert_eq!(e.tubes[0].pts, vec![[-60.0, 0.0], [-30.0, 0.0], [-7.0, 0.0]]);
+        assert!(e.on_tube(0, [-7.5, 0.5]) && e.on_tube(0, [-6.5, 0.5]) && !e.on_tube(0, [-5.5, 0.5]));
+        assert!(of(vec![[-7.0, 0.0], [-7.0, 0.0]], 4.0).tubes.is_empty());
+        assert!(!of(vec![[-3.0, -60.0], [-3.0, 60.0]], 4.0).on_tube(0, [-2.5, 0.5]));       // crossing under
+        assert!(of(vec![[-60.0, 6.0], [40.0, 6.0]], 1.5).on_tube(0, [-9.5, 4.5]));         // beside, the approach's way
+        assert!(of(vec![[-9.0, 3.0], [-9.0, 60.0]], 1.5).on_tube(0, [-9.5, 3.5]));         // branching off it
     }
 
     #[test]

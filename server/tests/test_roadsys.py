@@ -1438,41 +1438,60 @@ class StructuresTest(unittest.TestCase):
     def test_a_tunnels_floor_stays_where_its_bridge_hands_over(self):
         """The road train, 2026-12-26 (Fort Pitt's outbound tube): a bridge that starts where the mapped tunnel ends, the
         tunnel's last 7 m open on the ground. The deck still meets the ground there; its hand-over takes no part of the
-        tunnel's floor slab, over whose last metres the ground is the hill."""
+        tunnel's floor slab, over whose last metres the ground is the hill. The deck's own end face goes, wherever in its
+        lattice square the end line lies (left, it stood across the lanes), and a tunnel that only crosses under a ground
+        approach changes nothing."""
         import json
         import roadsys
-        rows = [("b", "way", 0, np.array([[0.3, 0.2], [60.0, 0.2]]), 4.0),
-                ("t", "way", 0, np.array([[-300.0, 0.2], [0.3, 0.2]]), 4.0)]
-        with mock.patch.object(roadsys, "_road_layer", return_value=[0]), \
-                mock.patch.object(roadsys, "_end_rows", return_value=rows), \
-                mock.patch.object(roadsys, "_to_frame_many", side_effect=lambda _f, ls: [np.array(v) for v in ls]), \
-                mock.patch.object(roadsys, "SKEW", False), mock.patch.object(roadsys, "XSEC", False):
-            ends = roadsys._ends_from(None, None, [0], (-100.0, -60.0, 100.0, 60.0))
-        self.assertEqual(ends.points(), [(0.3, 0.2)])
-        i0, j0, n = -45, -20, 90
-        xs, ys = np.meshgrid((i0 + np.arange(n)).astype(float), (j0 + np.arange(n)).astype(float))
-        drop = ends.drops(xs.ravel(), ys.ravel()).reshape(n, n)
-        z = np.where(xs < -7.0, 10.0 + np.minimum(-7.0 - xs, 9.0), 10.0) - drop     # (the hill from the portal back)
-        deck = _deck(0.3, 40.0, 4.45, 10.02)
-        def slab(x0, x1, y0, y1, top):          # (a floor slab's box, the deck's concrete: material 0)
+
+        def box(x0, x1, y0, y1, top, mats):     # (a closed slab: its top's material, the rest's)
             P = np.array([[x, y, h] for h in (top, top - 1.2) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))])
             T = [[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]]
             T += [t for k in range(4) for t in ([k, k + 4, (k + 1) % 4], [(k + 1) % 4, k + 4, (k + 1) % 4 + 4])]
-            return P, np.zeros((8, 2)), np.array(T, np.int64), np.zeros(len(T), np.int64)
-        parts = [deck, slab(-40.0, -7.0, -4.2, 4.6, 9.95)]
-        k = np.cumsum([0] + [len(q[0]) for q in parts])
-        P, UV = np.vstack([q[0] for q in parts]), np.vstack([q[1] for q in parts])
-        T, M = np.vstack([q[2] + b for q, b in zip(parts, k)]), np.concatenate([q[3] for q in parts])
-        p, _uv, t, m, stats = fast._ef.roadsys_handover_zone(ends, P, UV, T, M, 1, i0, j0, 1.0, z, drop, 4.0)
-        self.assertGreater(json.loads(stats)["squares_h"], 0)
-        p, t, m = np.asarray(p), np.asarray(t), np.asarray(m)
+            return P, np.zeros((8, 2)), np.array(T, np.int64), np.array([mats[0]] * 2 + [mats[1]] * (len(T) - 2), np.int64)
 
-        def area(q, tri, mat):
-            v = q[tri[mat == 0]]
-            nz = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])[:, 2]
+        def area(q, tri, mat, axis):            # (m2 of a material facing up / down (axis 2), along the lanes (0))
+            v = q[tri[mat]]
+            nz = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])[:, axis]
             return float(nz[nz > 0].sum() / 2), float(-nz[nz < 0].sum() / 2)
-        for got, was in zip(area(p, t, m), area(P, T, M)):
-            self.assertAlmostEqual(got, was, places=6, msg="the floor's top and its underside")
+
+        def hand(xe, rows, parts, hill):
+            with mock.patch.object(roadsys, "_road_layer", return_value=[0]), \
+                    mock.patch.object(roadsys, "_end_rows", return_value=rows), \
+                    mock.patch.object(roadsys, "_to_frame_many", side_effect=lambda _f, ls: [np.array(v) for v in ls]), \
+                    mock.patch.object(roadsys, "SKEW", False), mock.patch.object(roadsys, "XSEC", False):
+                ends = roadsys._ends_from(None, None, [0], (-100.0, -60.0, 100.0, 60.0))
+            self.assertEqual(ends.points(), [(xe, 0.2)])
+            i0, j0, n = -45, -20, 90
+            xs, ys = np.meshgrid((i0 + np.arange(n)).astype(float), (j0 + np.arange(n)).astype(float))
+            drop = ends.drops(xs.ravel(), ys.ravel()).reshape(n, n)
+            z = np.where(xs < -7.0, 10.0 + hill * np.minimum(-7.0 - xs, 9.0), 10.0) - drop   # (the hill from the portal back)
+            k = np.cumsum([0] + [len(q[0]) for q in parts])
+            P, UV = np.vstack([q[0] for q in parts]), np.vstack([q[1] for q in parts])
+            T, M = np.vstack([q[2] + b for q, b in zip(parts, k)]), np.concatenate([q[3] for q in parts])
+            p, _uv, t, m, stats = fast._ef.roadsys_handover_zone(ends, P, UV, T, M, 1, i0, j0, 1.0, z, drop, 4.0)
+            self.assertGreater(json.loads(stats)["squares_h"], 0)
+            return P, T, M, np.asarray(p), np.asarray(t), np.asarray(m)
+
+        def face(p, t, m, xe):                  # (m2 of the deck's concrete across the lanes at its end line)
+            v = p[t]
+            return sum(area(p, t, (m == 2) & (np.abs(v[:, :, 0] - xe) < 1e-6).all(1), 0))
+
+        for xe in (0.3, 0.7):
+            deck = box(xe, 40.0, -4.25, 4.65, 10.12, (1, 2))
+            bridge = ("b", "way", 0, np.array([[xe, 0.2], [60.0, 0.2]]), 4.0)
+            with self.subTest(end=xe):
+                rows = [bridge, ("t", "way", 0, np.array([[-300.0, 0.2], [xe, 0.2]]), 4.0)]
+                P, T, M, p, t, m = hand(xe, rows, [deck, box(-40.0, xe, -4.2, 4.6, 9.95, (0, 0))], 1.0)
+                for got, was in zip(area(p, t, m == 0, 2), area(P, T, M == 0, 2)):
+                    self.assertAlmostEqual(got, was, places=6, msg="the floor's top and its underside")
+                self.assertAlmostEqual(face(P, T, M, xe), 1.2 * 8.9, places=6)
+                self.assertLess(face(p, t, m, xe), 0.01, "the deck's end face across the lanes")
+                # a road on the ground, an unrelated tunnel under it
+                rows = [bridge, ("g", "way", 0, np.array([[-300.0, 0.2], [xe, 0.2]]), 4.0),
+                        ("t", "under", 0, np.array([[-3.0, -60.0], [-3.0, 60.0]]), 4.0)]
+                *_, p, t, m = hand(xe, rows, [deck], 0.0)
+                self.assertLess(face(p, t, m, xe), 0.01, "the deck's end face over a tunnel far below")
 
     def test_exact_tile_rebuilds_deck_and_box_mouth(self):
         import blockworker
