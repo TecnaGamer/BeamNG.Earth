@@ -17,15 +17,19 @@ import scene as scenemod
 ORDER = {"error": 0, "warning": 1, "info": 2}
 HOLE_R_M = 1500.0           # the ground is sampled this far round the player ...
 HOLE_STEP_M = 12.0          # ... on this grid
+OPENING_M2 = 4.0            # of a tunnel's hole with nothing in it, before it is a finding
 SEAM_M = 0.75               # a step of the ground at the terrain block's edge
 ROAD_UNDER_M = 0.10         # a road surface this far under the ground is hidden by it
 ROAD_OVER_M = 0.60          # ... and this far over it, with no deck there, floats
 ROAD_SHARE = 0.02           # of a tile's surface before it is a finding
 ITEM_M = 1.0                # a tree or a post this far off the ground
 ITEM_SHARE = 0.02
+ON_DECK_M = 1.0             # something this near a deck's surface stands on it (a kerb, a parapet's foot)
 NEAR_M = 300.0              # "near the car"
 GROUNDED = re.compile(r"^(bench|bin|hydrant|streetlight|pole|stop|giveway|speed\w*|signal|rrcross\w*|rrflash\w*)$")
+LOG_LINE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")       # (an entry's first line; a traceback's others have no time)
 FAILED_LOG = re.compile(r"(Traceback \(most recent call last\)|\bERROR\b|\bCRITICAL\b)")
+CALLED_OFF = re.compile(r"\b(CancelledError|cancelled|Abandoned|abandoned)\b")      # work a teleport or the end made needless
 
 
 def _where(scene, x, y):
@@ -50,7 +54,7 @@ def run(cap, t=None, only=None):
     out = []
     for fn in CHECKS:
         name = fn.__name__.replace("check_", "").replace("_", "-")
-        if only and name not in only:
+        if only and name not in only or sc.origin is None and fn not in WITHOUT_A_WORLD:
             continue
         out += fn(cap, sc) or []
     return sorted(out, key=lambda f: ORDER[f["severity"]])
@@ -108,6 +112,20 @@ def check_missing_files(cap, sc):
                     len(sc.missing), ex)]
 
 
+def check_left_out(cap, sc):
+    """What was sent to be shown and this tool does not draw: nothing else here says anything about it."""
+    other = collections.Counter(o.what for o in sc.objs if o.kind == "other")
+    out = []
+    if sc.left_out:
+        out.append(finding("left-out", "info", "sent for the game to show, not drawn or checked by this tool", sum(sc.left_out.values()),
+                           [{"what": w, "count": n} for w, n in sc.left_out.most_common()]))
+    if other:
+        out.append(finding("left-out", "warning", "parts of road tiles this tool does not know: drawn as \"other\", not checked",
+                           sum(other.values()), [{"part": w, "count": n} for w, n in other.most_common()],
+                           "name them in scene.py KIND_OF"))
+    return out
+
+
 def check_shapes(cap, sc):
     """Shapes the engine could not draw properly."""
     out, broken, bad, empty = [], [], [], []
@@ -145,9 +163,16 @@ def _grid(sc):
 
 
 def check_ground(cap, sc):
-    """Holes in the drawn ground, ground tiles drawn twice, and a step at the terrain block's edge."""
+    """Holes in the drawn ground, ground tiles drawn twice, and a step at the terrain block's edge. The gap of one square
+    round the block is always there (its outermost ring is holes) and is no finding."""
     out = []
     x, y, cx, cy = _grid(sc)
+    b = sc.block
+    if b is not None and b.holes is not None and b.src == sc.origin:
+        i, j = np.floor((x - b.x0) / b.s).astype(int), np.floor((y - b.y0) / b.s).astype(int)
+        known = (i >= 0) & (j >= 0) & (i < b.n) & (j < b.n)
+        known[known] = b.holes[j[known], i[known]]      # (the ring's; the others are _openings')
+        x, y = x[~known], y[~known]
     block_z = sc.block.height(x, y) if sc.block is not None and sc.block.src == sc.origin else np.full(len(x), np.nan)
     count, hit = np.zeros(len(x), int), {}
     for o in sc.objs:
@@ -179,8 +204,31 @@ def check_ground(cap, sc):
                            "they fight or hide each other",
                            len(pairs), [{**_where(sc, x[first[p]], y[first[p]]), "objects": list(p), "samples": n,
                                          "heights_m": [round(h, 2) for _, h in hit[first[p]]]} for p, n in pairs.most_common(8)]))
-    out += _block_edge(sc)
-    return out
+    return out + _openings(sc) + _block_edge(sc)
+
+
+def _openings(sc):
+    """The holes made in the terrain block for tunnels and underpasses, where nothing is to be seen in them."""
+    b = sc.block
+    if b is None or b.src != sc.origin or not len(b.opened[0]):
+        return []
+    j, i = b.opened
+    x, y = b.x0 + (i + 0.5) * b.s, b.y0 + (j + 0.5) * b.s
+    empty = np.ones(len(x), bool)
+    for o in sc.objs:
+        box = o.box(sc) if o.kind not in ("ground", "collision", "puddle", "wire") and empty.any() else None
+        if box is None:
+            continue
+        q = np.nonzero(empty & (x >= box[0][0]) & (x <= box[1][0]) & (y >= box[0][1]) & (y <= box[1][1]))[0]
+        if len(q):
+            empty[q] = np.isnan(scenemod.drop_heights(o.world(sc), sc.cap.shape(o.blob).tris, x[q], y[q]))
+    if empty.sum() * b.s ** 2 < OPENING_M2:
+        return []
+    k = np.nonzero(empty)[0]
+    return [finding("ground", "warning", f"the ground is cut away for a tunnel or an underpass, and nothing is drawn in "
+                    f"{len(k)} of the {len(x)} squares", len(k),
+                    [_where(sc, x[n], y[n]) for n in _spread(k, x, y, 30.0)],
+                    "one looks through the world there: is the tunnel's or the underpass's own shape missing?")]
 
 
 def _spread(idx, x, y, apart=100.0, n=8):
@@ -223,8 +271,8 @@ def _decks(sc):
     return [o for o in sc.objs if o.kind in ("deck", "far bridge", "tunnel")]
 
 
-def _supported(sc, x, y, z, within=1.0):
-    """Which points lie on (or in) a deck or a tunnel's floor?"""
+def _supported(sc, x, y, z):
+    """Which points stand on a deck's surface (within ON_DECK_M of it), or are inside a tunnel?"""
     ok = np.zeros(len(x), bool)
     for o in _decks(sc):
         b = o.box(sc)
@@ -235,10 +283,10 @@ def _supported(sc, x, y, z, within=1.0):
             continue
         w, tris = o.world(sc), sc.cap.shape(o.blob).tris
         if o.kind == "tunnel":
-            ok[q] |= np.isfinite(scenemod.drop_heights(w, tris, x[q], y[q]))
+            low, high = (scenemod.drop_heights(w, tris, x[q], y[q], best) for best in ("min", "max"))
+            ok[q] |= (z[q] >= low - ON_DECK_M) & (z[q] <= high + ON_DECK_M)
         else:
-            top = scenemod.drop_heights(w, tris, x[q], y[q])
-            ok[q] |= np.isfinite(top) & (z[q] <= top + within)
+            ok[q] |= np.abs(scenemod.drop_heights(w, tris, x[q], y[q], z[q]) - z[q]) <= ON_DECK_M
     return ok
 
 
@@ -290,12 +338,13 @@ def check_items(cap, sc):
     """Trees and posts that stand in the air or in the ground (inside the terrain block, off the decks)."""
     if sc.block is None or sc.block.z is None or sc.block.src != sc.origin:
         return []
-    out, stats = [], {}
+    out, stats, skipped = [], {}, collections.Counter()
     inside, trees = [], 0
     roofs = [o for o in sc.objs if o.kind == "building"]
     for r in sc.rows:
         names = [r.groups[g] if 0 <= g < len(r.groups) else "?" for g in r.group]
         keep = np.array([r.kind == "vegetation" or bool(GROUNDED.match(n)) for n in names], bool)
+        skipped.update(n for n, k in zip(names, keep) if not k)
         if not keep.any():
             continue
         p = r.world(sc)[keep]
@@ -334,16 +383,29 @@ def check_items(cap, sc):
         out.append(finding("items", "info", f"trees that stand inside a building's walls or under its roof "
                            f"(of {trees} in the terrain block)",
                            len(inside), inside))
+    if skipped:
+        out.append(finding("items", "info", "street furniture whose height was not checked (it may hang, lie or stand on something)",
+                           sum(skipped.values()), [{"groups": ", ".join(f"{g} {n}" for g, n in skipped.most_common())}],
+                           "GROUNDED in checks.py has the groups that are"))
     return out
 
 
 def check_near_detail(cap, sc):
-    """Road geotiles near the car that never came, by the server's own count of what it wants."""
+    """Road geotiles near the car that never came, by the server's own count of what it wants (it sends a tile for every
+    square, one without roads too, so a place with no road at all has them as well)."""
     import geotiles
     p = sc.pose or {}
     x, y = float(p.get("x") or 0), float(p.get("y") or 0)
-    if not sc.road or not cap.meta.get("settled"):
+    if not cap.meta.get("settled"):
         return []
+    if not sc.road:
+        last = next((r["m"] for r in reversed(cap.records) if r["m"].get("type") == "load_progress"), {})
+        want = last["roads"][1] if isinstance(last.get("roads"), list) and len(last["roads"]) == 2 else None
+        if want == 0:
+            return [finding("near-detail", "warning", "the server wanted no road tiles here: no roads, buildings or street "
+                            "furniture are in this world", hint="--roads off, or a place past the map's edge?")]
+        return [finding("near-detail", "error", "no road tile is there" + (f", and the server wanted {want}" if want else "")
+                        + ": no roads, buildings or street furniture", want)]
     lat, lon = sc.latlon_of(x, y)
     import geodesy
     f = geodesy.EnuFrame(*sc.origin)
@@ -383,29 +445,38 @@ def check_log(cap, sc):
 
     def shape(s):
         return re.sub(r"-?\d+(\.\d+)?", "#", re.sub(r"^[\d\-:, ]+", "", s))[:160]
-    out, errs, warns = [], collections.OrderedDict(), collections.Counter()
-    for i, ln in enumerate(lines):
-        if FAILED_LOG.search(ln):
-            text = ln
-            if "Traceback" in ln:       # (its last line says what it was)
-                j = i + 1
-                while j < len(lines) and (lines[j].startswith((" ", "\t")) or not lines[j]):
-                    j += 1
-                text = lines[j] if j < len(lines) else ln
-            e = errs.setdefault(shape(text), {"line": i + 1, "text": text[:240], "times": 0})
+    out, errs, off, warns = [], collections.OrderedDict(), collections.OrderedDict(), collections.Counter()
+    i = 0
+    while i < len(lines):
+        first, i = i, i + 1
+        while i < len(lines) and not LOG_LINE.match(lines[i]) and "Traceback" not in lines[i]:
+            i += 1
+        if i < len(lines) and "Traceback" in lines[i] and FAILED_LOG.search(lines[first]) and "Traceback" not in lines[first]:
+            i += 1              # (the traceback of the error just named: one entry)
+            while i < len(lines) and not LOG_LINE.match(lines[i]):
+                i += 1
+        entry = lines[first:i]
+        if FAILED_LOG.search(entry[0]):
+            last = next((ln for ln in reversed(entry) if ln.strip() and not ln.startswith((" ", "\t"))), entry[0])
+            said = entry[0] if last is entry[0] else last if "Traceback" in entry[0] else f"{entry[0][:160]} | {last}"
+            e = (off if CALLED_OFF.search(said) else errs).setdefault(shape(said), {"line": first + 1, "text": said[:240], "times": 0})
             e["times"] += 1
-        elif " WARNING " in ln:
-            warns[shape(ln)] += 1
+        elif " WARNING " in entry[0]:
+            warns[shape(entry[0])] += 1
     if errs:
         out.append(finding("log", "error", "errors in server.log", sum(e["times"] for e in errs.values()), errs.values()))
+    if off:
+        out.append(finding("log", "info", "work called off (a teleport, the end of the run) that server.log has as errors",
+                           sum(e["times"] for e in off.values()), off.values()))
     if warns:
         out.append(finding("log", "info", "the commonest warnings in server.log", sum(warns.values()),
                            [{"times": n, "text": w} for w, n in warns.most_common(8)]))
     return out
 
 
-CHECKS = [check_session, check_data_sources, check_missing_files, check_shapes, check_ground, check_roads, check_items,
-          check_near_detail, check_resends, check_log]
+CHECKS = [check_session, check_data_sources, check_missing_files, check_left_out, check_shapes, check_ground, check_roads,
+          check_items, check_near_detail, check_resends, check_log]
+WITHOUT_A_WORLD = (check_session, check_data_sources, check_missing_files, check_log)
 
 
 def text(found):

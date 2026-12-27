@@ -1,10 +1,11 @@
 """Record what the real world server sends the game for one place, with no game running.
 
-Starts server/earthd.py with the launcher's recommended options, plays the mod's side of the protocol (the hello of the
+Starts server/earthd.py as start.py does for a player with the default settings (settings.lua's, read from it: the options,
+the switches that are on by default, the graphics), --setting to change one, plays the mod's side of the protocol (the hello of the
 mod beside the server, a teleport, commits, poses with a chase camera, optionally a straight drive with terrain follow
 and origin rebases) and keeps everything in one folder, a "capture":
 
-  meta.json        the place, the options, the server's code (git), how the run ended
+  meta.json        the place, the options, the settings and switches in force, the server's code (git), how the run ended
   messages.jsonl   {"t": s since the teleport was asked for, "d": "in" | "out", "m": message, "f": {path: blob}}: "f"
                    names the bytes every file path in the message had when it came (the pooled shape files are rewritten
                    later), a JSON file's own paths followed; a null blob: the message named a file that was not there
@@ -19,6 +20,7 @@ import json
 import math
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -31,8 +33,11 @@ SERVER = os.path.join(ROOT, "server")
 VFS = "/temp/beamngEarth/"
 FORMAT = 1
 POSE_S = 0.25
-QUIET_S = 6.0           # s without a message naming a file before a settled session ends
-REBASE_M = 8000.0       # a drive asks for a new origin this far out (the viewer's; core.lua's is a setting)
+QUICK_VIEW_KM = 8       # --quick: the far field's radius
+OWN_OPTIONS = ("--cache-dir", "--user-dir", "--port")   # earthd options --extra may not give (argparse takes a prefix too)
+# follow.lua's numbers for a block of 2048 m and up, and for a smaller one: the block centres' grid, how far from the
+# centre the next block is asked for and shown, how far it may be from the car, the look-ahead (s, and m at least)
+FOLLOW = {True: (256, 300, 450, 420, 4.0, 0.0), False: (128, 128, 192, 260, 5.0, 256.0)}
 PLAYER_CACHE = "~/.cache/beamng-earth"
 DEFAULT_CACHE = "~/.cache/beamng-earth-worldlab"
 
@@ -48,6 +53,139 @@ def session_tool():
     return sys.modules[name]
 
 
+# --- the player's settings ------------------------------------------------------------------------------------------------
+def _lua(server_dir, name):
+    path = os.path.join(os.path.dirname(server_dir), "mod", "beamng_earth", "lua", "ge", "extensions", "beamngEarth", name)
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def _lua_value(s):
+    s = s.strip()
+    if s[:1] in "'\"":
+        return s[1:-1]
+    return s == "true" if s in ("true", "false") else float(s) if "." in s else int(s)
+
+
+def _lua_numbers(text, table):
+    """{name: number} of a flat Lua table `M.<table> = { a = 1, ... }`."""
+    m = re.search(rf"^M\.{table}\s*=\s*\{{([^}}]*)\}}", text, re.M)
+    if m is None:
+        raise SystemExit(f"capture: M.{table} not found in the mod's Lua: update capture.py")
+    return {k: float(v) for k, v in re.findall(r"(\w+)\s*=\s*(-?[\d.]+)", m.group(1))}
+
+
+class Settings:
+    """The mod's settings as a new player has them (settings.lua SCHEMA beside server_dir), with given = {name: value}
+    changed. A name or a value the mod would not take is refused: it would silently do nothing."""
+
+    def __init__(self, server_dir, given=None):
+        text = _lua(server_dir, "settings.lua")
+        self.version = int(re.search(r"^M\.VERSION\s*=\s*(\d+)", text, re.M).group(1))
+        self.kinds, self.values, choices = {}, {}, {}
+        for name, kind, value, rest in re.findall(
+                r"^  (\w+)\s*=\s*\{\s*kind\s*=\s*'(\w+)',\s*default\s*=\s*('[^']*'|[\w.\-]+)(.*)", text, re.M):
+            if value == "rebase.DEFAULT_DISTANCE":
+                value = re.search(r"^M\.DEFAULT_DISTANCE\s*=\s*([\d.]+)", _lua(server_dir, "rebase.lua"), re.M).group(1)
+            self.kinds[name], self.values[name] = kind, _lua_value(value)
+            m = re.search(r"values\s*=\s*\{([^}]*)\}", rest)
+            choices[name] = re.findall(r"'([^']*)'", m.group(1)) if m else None
+        self.given = {}
+        for k, v in (given or {}).items():
+            if k not in self.kinds:
+                raise SystemExit(f"--setting {k}: the mod has no such setting (settings.lua SCHEMA)")
+            kind = self.kinds[k]
+            try:
+                v = v if kind in ("enum", "string") else json.loads(str(v).lower())
+            except ValueError:
+                v = None
+            if kind == "bool" and not isinstance(v, bool) or kind == "number" and (isinstance(v, bool) or not isinstance(v, (int, float))) \
+                    or choices[k] and v not in choices[k]:
+                raise SystemExit(f"--setting {k}: " + (f"one of {', '.join(choices[k])}" if choices[k] else f"a {kind}"))
+            self.values[k] = self.given[k] = v
+        self.tables = {t: _lua_numbers(text, t) for t in ("TERRAIN_DETAIL", "BUILDING_DISTANCE")}
+        self.tables["trees"] = _lua_numbers(_lua(server_dir, "trees.lua"), "DISTANCES")
+
+    def after_hello(self):
+        """What core.lua sends once the server has answered its hello, in its order."""
+        v = self.values
+        return [{"type": "gas_stations", "on": True}, {"type": "highway_signs", "on": v["highwaySigns"]},
+                {"type": "direction_signs", "on": v["directionSigns"]}, {"type": "road_signs", "on": v["roadSigns"]},
+                {"type": "german_junctions", "on": v["germanJunctionSigns"]}, {"type": "town_signs", "on": v["townSigns"]},
+                {"type": "road_wear", "value": v["roadDetail"]},
+                {"type": "graphics", "lodScale": self.tables["TERRAIN_DETAIL"][v["terrainDetail"]],
+                 "treeScale": self.tables["trees"][v["treeDistance"]],
+                 "buildingScale": self.tables["BUILDING_DISTANCE"][v["buildingDistance"]], "photoPx": int(v["groundPhoto"]),
+                 "viewM": v["viewDistanceKm"] * 1000 if v["viewDistanceMode"] == "fixed" else 0, "lodPx": v["lodPx"]}]
+
+    def write(self, user):
+        """The game's settings file in the user folder `user`: what the mod would have saved."""
+        os.makedirs(os.path.join(user, "settings"), exist_ok=True)
+        with open(os.path.join(user, "settings", "beamngEarth.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": self.version, **self.given}, f)
+
+
+START_ENV = """
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import start
+env, ids = start.server_env(sys.argv[2], dict(os.environ))
+print("\\n" + json.dumps([env, ids]))
+"""
+
+
+def server_env(server_dir, user, env):
+    """(the environment start.py gives the server for the settings file in `user`, the experimental switches it turned
+    on): that checkout's own code, in a process of its own. Every BNE_ switch is read at import, so it must be there
+    before the server starts; a variable already in env is kept."""
+    p = subprocess.run([sys.executable, "-c", START_ENV, os.path.dirname(server_dir), user], env=env, capture_output=True,
+                       text=True, encoding="utf-8", timeout=120)
+    if p.returncode:
+        raise SystemExit(f"start.py's settings could not be applied:\n{p.stderr[-2000:]}")
+    out, ids = json.loads(p.stdout.splitlines()[-1])
+    for k in ("BNGEARTH_RESTARTABLE", "BNGEARTH_START_SETTINGS", "BNGEARTH_RESTART_TIMES"):
+        out.pop(k, None)                # (nothing here would start it again)
+    return out, ids
+
+
+def switches_of(env):
+    """The server's BNE_ and BNGE_ variables, for meta.json; one that may hold a secret by its name only."""
+    return {k: "(set)" if re.search(r"KEY|TOKEN|SECRET|PASS", k) else v for k, v in sorted(env.items())
+            if k.startswith(("BNE_", "BNGE_")) and k != "BNGE_JOBTRACE"}
+
+
+def snap_anchor(lat, lon):
+    """The origin a teleport to (lat, lon) gets: the grid of geodesy.lua snapAnchor (what the server keeps is per
+    origin, so an origin of our own would find nothing kept and share nothing with a player's)."""
+    if abs(lat) > 85.0:
+        return lat, lon
+    la = math.floor(lat / 0.01 + 0.5) * 0.01
+    k = 1
+    while math.cos(math.radians(la)) * k * 2 <= 1.0 + 1e-12 and k < 128:
+        k *= 2
+    lo = math.floor(lon / (0.01 * k) + 0.5) * (0.01 * k)
+    lo = lo - 360 if lo >= 180 else lo + 360 if lo < -180 else lo
+    return float(f"{la:.6f}"), float(f"{lo:.6f}")
+
+
+def follow_target(x, y, vx=0.0, vy=0.0, big=False):
+    """The next block's centre for a car at (x, y) (follow.lua target; its fast mode, over 540 km/h, left out)."""
+    grid, _ask, _show, reach, ahead, least = FOLLOW[big]
+    v = math.hypot(vx, vy)
+    lead = max(v * ahead, least) if v > 2 else v * ahead
+    k = lead / v if v else 0.0
+
+    def axis(p, d):
+        c = math.floor((p + d * k) / grid + 0.5) * grid
+        if c > p + reach:
+            c = math.floor((p + reach) / grid) * grid
+        elif c < p - reach:
+            c = math.ceil((p - reach) / grid) * grid
+        return float(c)
+    return axis(x, vx), axis(y, vy)
+
+
+# --- the recording ----------------------------------------------------------------------------------------------------------
 def paths_in(v):
     """Every session file path (a string under /temp/beamngEarth/) in a JSON value, in order."""
     if isinstance(v, str):
@@ -125,29 +263,46 @@ class Recorder:
 
 
 class Usage(threading.Thread):
-    """The server's CPU seconds and resident memory, its worker processes included, once a second (Linux only)."""
+    """The server's CPU seconds and resident memory, its worker processes included, once a second (Linux only). A process
+    that has ended keeps what it had used at its last sample."""
 
     def __init__(self, pid, path, clock):
         super().__init__(daemon=True)
         self.pid, self.path, self.clock, self.stop = pid, path, clock, threading.Event()
+        self.ours = {}              # (pid, start time) -> CPU s at its last sample
 
     def sample(self):
+        """One line of usage.jsonl. The tree is made from every process's parent: a worker is started by any thread of
+        the server, and /proc's list of children is one thread's."""
         tick, page = os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE")
-        cpu, rss, n, todo = 0.0, 0, 0, [self.pid]
-        while todo:
-            p = todo.pop()
+        procs, kids = {}, {}
+        for p in os.listdir("/proc"):
+            if not p.isdigit():
+                continue
             try:
                 with open(f"/proc/{p}/stat") as f:
                     s = f.read().rsplit(")", 1)[1].split()
-                with open(f"/proc/{p}/task/{p}/children") as f:
-                    todo += [int(k) for k in f.read().split()]
-            except (OSError, IndexError, ValueError):
+                p, parent = int(p), int(s[1])
+                procs[p] = (p, int(s[19])), (int(s[11]) + int(s[12])) / tick, int(s[21]) * page
+            except (OSError, IndexError, ValueError):       # (it ended meanwhile)
                 continue
-            cpu, rss, n = cpu + (int(s[11]) + int(s[12])) / tick, rss + int(s[21]) * page, n + 1
-        return {"t": round(self.clock(), 2), "cpu_s": round(cpu, 2), "rss_mb": round(rss / 2 ** 20, 1), "procs": n}
+            kids.setdefault(parent, []).append(p)
+        rss, n, seen = 0, 0, set()
+        todo = [self.pid] + [p for p, (ident, _, _) in procs.items() if ident in self.ours]     # (one whose parent ended)
+        while todo:
+            p = todo.pop()
+            if p in seen or p not in procs:
+                continue
+            seen.add(p)
+            todo += kids.get(p, [])
+            ident, cpu, mem = procs[p]
+            self.ours[ident] = cpu
+            rss, n = rss + mem, n + 1
+        return {"t": round(self.clock(), 2), "cpu_s": round(sum(self.ours.values()), 2), "rss_mb": round(rss / 2 ** 20, 1),
+                "procs": n}
 
     def run(self):
-        if not os.path.isdir(f"/proc/{self.pid}/task"):
+        if not os.path.isfile(f"/proc/{self.pid}/stat"):
             return
         with open(self.path, "w") as f:
             while not self.stop.wait(1.0):
@@ -184,11 +339,21 @@ def check_folders(cache, out, force=False):
             shutil.rmtree(os.path.join(out, name), ignore_errors=True)
 
 
+def check_extra(extra):
+    """The options --extra may not give the server: its cache (the player's could be named past check_folders), its
+    user folder and its port are this tool's."""
+    for t in extra:
+        name = t.split("=", 1)[0]
+        if len(name) > 2 and any(o.startswith(name) for o in OWN_OPTIONS):
+            raise SystemExit(f"--extra {t}: {', '.join(OWN_OPTIONS)} are worldlab's own (--cache names the cache)")
+
+
 class Player:
     """The mod's side of one session."""
 
-    def __init__(self, client, rec, a):
-        self.c, self.rec, self.a = client, rec, a
+    def __init__(self, client, rec, a, settings):
+        self.c, self.rec, self.a, self.settings = client, rec, a, settings
+        self.next = None                            # the block that is ready and not yet shown
         self.aid, self.anchor, self.req = None, None, 0
         self.x = self.y = self.z = 0.0
         self.block, self.asked = None, None         # the committed block (cx, cy, span); the terrain request out
@@ -220,16 +385,21 @@ class Player:
 
     def begin(self, hello):
         self.send(hello)
-        self.wait(("hello",), 60, "the server's hello")
-        # what core.lua sends after every hello
-        self.send({"type": "gas_stations", "on": True})
-        self.send({"type": "highway_signs", "on": True})
-        self.send({"type": "graphics", "lodScale": 1.3, "treeScale": 1.3, "buildingScale": 1.3, "photoPx": 2048,
-                   "viewM": self.a.view_m})
+        said = self.wait(("hello",), 60, "the server's hello")
+        big = float(said.get("blockSize") or 1024) * float(said.get("squareSize") or 2) >= 2048
+        for m in self.settings.after_hello():
+            self.send(m)
         self.rec.start()
         import geodesy
+        # (core.lua teleportTo: the origin on its grid, the car at its real place in that frame, the block round it)
+        lat, lon = snap_anchor(self.a.lat, self.a.lon)
+        at = {}
+        if (lat, lon) != (self.a.lat, self.a.lon):
+            e, n, _ = geodesy.EnuFrame(lat, lon).geodetic_to_enu(self.a.lat, self.a.lon, 0.0)
+            at = {"px": float(e), "py": float(n)}
+        cx, cy = follow_target(at["px"], at["py"], big=big) if at else (0.0, 0.0)
         self.req += 1
-        self.send({"type": "prepare_anchor", "requestId": self.req, "lat": self.a.lat, "lon": self.a.lon,
+        self.send({"type": "prepare_anchor", "requestId": self.req, "lat": lat, "lon": lon, "cx": cx, "cy": cy, **at,
                    "purpose": "teleport"})
         m = self.wait(("anchor_ready", "anchor_error"), self.a.timeout, "the anchor")
         if m["type"] == "anchor_error":
@@ -251,7 +421,7 @@ class Player:
 
     def commit_block(self, t):
         self.send({"type": "commit_terrain", "anchorId": self.aid, "cx": t["cx"], "cy": t["cy"]})
-        self.block = (t["cx"], t["cy"], float(t.get("size") or 1024) * float(t.get("squareSize") or 2))
+        self.block, self.next = (t["cx"], t["cy"], float(t.get("size") or 1024) * float(t.get("squareSize") or 2)), None
 
     def on(self, m):
         typ = m.get("type")
@@ -272,8 +442,7 @@ class Player:
         if typ == "load_progress":
             self.progress = m
         elif typ == "terrain_ready" and self.asked and m.get("requestId") == self.asked:
-            self.asked = None
-            self.commit_block(m)
+            self.asked, self.next = None, m
         elif typ == "terrain_error":
             self.asked = None
         elif typ == "terrain_refresh" and self.graded is None:
@@ -287,24 +456,36 @@ class Player:
                 if k in self.slots:
                     self.gone.append(self.slots.pop(k))
 
-    def follow(self):
-        """Terrain follow and origin rebases, as the viewer's (world.js followTerrain / update)."""
-        if self.rebasing is None and max(abs(self.x), abs(self.y)) > REBASE_M:
+    def follow(self, vx=0.0, vy=0.0):
+        """Terrain follow and origin rebases by the mod's distances (follow.lua, core.lua _rebaseRequest)."""
+        if self.rebasing is None and math.hypot(self.x, self.y) >= self.settings.values["rebaseDistance"]:
+            import geodesy
             lat, lon, _ = self.anchor.enu_to_geodetic(self.x, self.y, 0.0)
+            la, lo = snap_anchor(float(lat), float(lon))
+            e, n, _ = geodesy.EnuFrame(la, lo).geodetic_to_enu(float(lat), float(lon), 0.0)
+            cx, cy = follow_target(float(e), float(n), vx, vy, self._big())
             self.req += 1
-            self.rebasing, self.asked = self.req, None
-            self.send({"type": "prepare_anchor", "requestId": self.req, "lat": float(lat), "lon": float(lon),
-                       "purpose": "rebase", "px": 0.0, "py": 0.0})
+            self.rebasing, self.asked, self.next = self.req, None, None
+            self.send({"type": "prepare_anchor", "requestId": self.req, "lat": la, "lon": lo, "cx": cx, "cy": cy,
+                       "purpose": "rebase"})
             return
         if self.rebasing or self.asked or not self.block:
             return
-        cx, cy, span = self.block
-        if max(abs(self.x - cx), abs(self.y - cy)) >= span / 4:
-            step = span / 8
-            self.req += 1
-            self.asked = self.req
-            self.send({"type": "prepare_terrain", "requestId": self.req, "anchorId": self.aid,
-                       "cx": round(self.x / step) * step, "cy": round(self.y / step) * step})
+        cx, cy, _span = self.block
+        away = max(abs(self.x - cx), abs(self.y - cy))
+        _grid, ask, show = FOLLOW[self._big()][:3]
+        if self.next is not None:
+            if away >= show:
+                self.commit_block(self.next)
+        elif away >= ask:
+            tx, ty = follow_target(self.x, self.y, vx, vy, self._big())
+            if (tx, ty) != (cx, cy):
+                self.req += 1
+                self.asked = self.req
+                self.send({"type": "prepare_terrain", "requestId": self.req, "anchorId": self.aid, "cx": tx, "cy": ty})
+
+    def _big(self):
+        return bool(self.block) and self.block[2] >= 2048
 
     def pose(self, vx, vy):
         lat, lon, _ = self.anchor.enu_to_geodetic(self.x, self.y, 0.0)
@@ -321,12 +502,12 @@ class Player:
 
     def run(self):
         """Pose until the world has settled, then drive when asked to. True when all of it finished in time."""
-        loaded = session_tool().loaded
+        loaded, quiet_s = session_tool().loaded, session_tool().QUIET_S
         a, end, last = self.a, time.monotonic() + self.a.timeout, 0.0
         drive0, vx, vy = None, 0.0, 0.0
         while time.monotonic() < end:
             now = time.monotonic()
-            quiet = now - self.rec.last_file >= QUIET_S
+            quiet = now - self.rec.last_file >= quiet_s
             if drive0 is None:
                 ready = self.far_done is not None and quiet and loaded(self.progress)
                 if a.stop_after and self.now() >= a.stop_after:
@@ -348,7 +529,7 @@ class Player:
                 last = now
                 self.x, self.y = self.x + vx * dt, self.y + vy * dt
                 self.pose(vx, vy)
-                self.follow()
+                self.follow(vx, vy)
             try:
                 self.on(self.recv(0.05))
             except TimeoutError:
@@ -356,10 +537,25 @@ class Player:
         return False
 
 
+def chosen(a):
+    """{setting: value} of the command line: --quick, --revamped-roads, then --setting."""
+    out = {"viewDistanceMode": "fixed", "viewDistanceKm": QUICK_VIEW_KM} if a.quick else {}
+    if a.revamped_roads:
+        out["expRoadRevamp"] = True
+    for kv in a.setting:
+        k, sep, v = kv.partition("=")
+        if not sep:
+            raise SystemExit(f"--setting: NAME=VALUE, not {kv!r}")
+        out[k] = v
+    return out
+
+
 def capture(a):
     """Run one capture (a: the CLI's arguments) and return its meta."""
     a.out, a.cache = os.path.abspath(os.path.expanduser(a.out)), os.path.abspath(os.path.expanduser(a.cache))
     a.server_dir = os.path.abspath(a.server_dir)
+    check_extra(a.extra)
+    settings = Settings(a.server_dir, chosen(a))
     check_folders(a.cache, a.out, a.force)
     for d in (a.out, a.cache, os.path.join(a.out, "jobtrace")):
         os.makedirs(d, exist_ok=True)
@@ -372,7 +568,16 @@ def capture(a):
         if not sep:
             raise SystemExit(f"--env: NAME=VALUE, not {kv!r}")
         given[k] = env[k] = v
-    meta = {"format": FORMAT, "lat": a.lat, "lon": a.lon, "view_m": a.view_m, "env": given, "rebuild": a.rebuild,
+    user = tempfile.mkdtemp(prefix="worldlab-user-")
+    try:
+        settings.write(user)
+        env, ids = server_env(a.server_dir, user, env)
+    except BaseException:
+        shutil.rmtree(user, ignore_errors=True)
+        raise
+    meta = {"format": FORMAT, "lat": a.lat, "lon": a.lon, "settings": settings.given, "quick": a.quick,
+            "graphics": {k: v for k, v in settings.after_hello()[-1].items() if k != "type"}, "experimental": ids,
+            "switches": switches_of(env), "env": given, "rebuild": a.rebuild,
             "extra": a.extra, "drive": {"heading": a.heading, "speed": a.speed, "seconds": a.drive_s},
             "server": git_state(a.server_dir), "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "cpus": os.cpu_count(), "offline": a.offline, "settled": False}
@@ -382,13 +587,9 @@ def capture(a):
             sys.path.insert(0, p)
     from netclient import Client, stop_server
     tool = session_tool()
-    user = tempfile.mkdtemp(prefix="worldlab-user-")
-    os.makedirs(os.path.join(user, "settings"))
-    with open(os.path.join(user, "settings", "beamngEarth.json"), "w") as f:
-        json.dump({"teleportPriority": True}, f)
     cmd = [sys.executable, os.path.join(a.server_dir, "earthd.py"), "--port", "0", "--user-dir", user, "--cache-dir",
-           a.cache, "--update-check", "off", "--telemetry", "off", "--companion-feed", "off", "--lod-px", "2",
-           *tool.RECOMMENDED, *tool.PINNED_ARGS, *(["--offline"] if a.offline else []), *a.extra]
+           a.cache, "--update-check", "off", "--telemetry", "off", "--companion-feed", "off",
+           *tool.RECOMMENDED, *(["--offline"] if a.offline else []), *a.extra]
     log = open(os.path.join(a.out, "server.log"), "w", encoding="utf-8")
     t_start = time.monotonic()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, env=env, errors="replace")
@@ -400,7 +601,7 @@ def capture(a):
         usage = Usage(proc.pid, os.path.join(a.out, "usage.jsonl"), lambda: time.monotonic() - rec.t0)
         usage.start()
         client = Client(port)
-        player = Player(client, rec, a)
+        player = Player(client, rec, a, settings)
         try:
             player.begin(tool.mod_hello(a.server_dir))
             meta["settled"] = player.run()
@@ -408,6 +609,8 @@ def capture(a):
             meta["error"] = f"{type(exc).__name__}: {exc}"
         meta.update(seconds=round(player.now(), 1), graded_s=_r(player.graded), far_done_s=_r(player.far_done),
                     messages=rec.n, missing_files=rec.missing, progress=player.progress)
+    except RuntimeError as exc:         # (the server never listened: server.log says why)
+        meta["error"] = str(exc)
     finally:
         if usage:
             usage.stop.set()

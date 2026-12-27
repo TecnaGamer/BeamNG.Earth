@@ -17,7 +17,7 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
 
 ## Finding a bug with it
 
-1. `capture` the place. It ends when the server's own progress says everything has come and no file came for 6 s, or at
+1. `capture` the place. It ends when the server's own progress says everything has come and no file came for 20 s, or at
    `--timeout`. The progress does not count far buildings: one or two may still be on their way.
 2. `check` lists findings, the worst first. Each names a place and a ready `--camera`.
 3. `render --camera <that>` to look. `--mode kind` tells road from sidewalk from terrain; `--wire` shows triangles.
@@ -25,6 +25,14 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
    and longitude, when it came, and the number of its message in `messages.jsonl` (counted from 0).
 5. Change the code, `capture` again to another folder, `compare` the two. `--server-dir` runs another checkout's server;
    `--env NAME=VALUE` tries a server setting.
+
+**The world is a new player's.** The server gets the settings a player has who changed none: `start.py`'s own code puts
+the switches that are on by default into its environment, and the view distance (to the horizon), terrain and building
+detail, signs and road wear are read from `settings.lua`. The teleport's origin is on the mod's grid. To look at another
+player's world, `--setting NAME=VALUE` changes a setting by its name in `settings.lua`; `--revamped-roads` is the
+Revamped roads switch. `--quick` makes a smaller world (8 km of far field) that settles sooner. `meta.json` and `report`
+name the settings and switches in force, and `compare` says when two captures were not made alike. The season is the
+date's: for captures of different days, `--extra=--season --extra=fall` holds it still.
 
 `check` before reading a picture: a blocked or failing download makes a world with parts missing, and `data-sources`
 says so. That is not a bug in the generator.
@@ -35,12 +43,12 @@ All but `view` take `--json`. `COMMAND --help` lists every option.
 
 | Command | What it does |
 |---|---|
-| `capture LAT LON --out DIR` | Starts `earthd.py` with the launcher's recommended options, plays the mod's side (hello, teleport, commits, poses, terrain follow, rebases) and records. `--drive S --heading --speed` then drives straight. `--stop-after` and `--drive-at` do not wait for the world to settle. `--rebuild` builds road tiles again, `--offline` downloads nothing. |
-| `render DIR` | Pictures: `--camera` (repeatable) `drive`, `chase`, `orbit`, `top`, `eye`; `--mode` `look kind object level load material height normal`. |
+| `capture LAT LON --out DIR` | Starts `earthd.py` as a new player's launcher does, plays the mod's side (hello, teleport, commits, poses, terrain follow, rebases) and records. `--drive S --heading --speed` then drives straight. `--stop-after` and `--drive-at` do not wait for the world to settle. `--rebuild` builds road tiles again, `--offline` downloads nothing. |
+| `render DIR` | Pictures: `--camera` (repeatable) `drive`, `chase`, `orbit`, `top`, `eye`; `--mode` `look kind object level load material height normal`. `--collision` draws the collision shapes, `--wet` the puddles (the game shows them on wet roads only). |
 | `pick DIR X Y` | What that pixel shows. |
 | `check DIR` | Findings; exit status 1 when one is an error. `--only roads,items`. |
 | `report DIR` | When each kind of tile came and how far round the car it was complete, tiles sent again (and how many of those were unchanged), triangles / materials / MB on screen, the server's CPU, memory, jobs, waits and downloads. |
-| `compare A B` | Objects only in one, changed or moved; the terrain's changed samples; load times. |
+| `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ. |
 | `view DIR` | Serves the recording to the browser viewer's page ([VIEWER.md](VIEWER.md)) on 127.0.0.1. No earthd and no Rust build. |
 
 `--at-time S` (render, pick, check, view) shows the world S seconds after the teleport. A few of them in a row show how
@@ -53,13 +61,14 @@ it loads; `--mode load` shows the same in one picture, each object coloured by w
 | `session` | A failed or unfinished run, server errors, a generation swap that never ended |
 | `data-sources` | Download hosts that failed, road plans made short of data |
 | `missing-files` | Messages that named a file which was not there |
+| `left-out` | What was sent for the game to show and this tool does not draw (wind turbines, for one), and parts of a road tile it does not know |
 | `shapes` | Shapes that do not decode, invalid vertices or indices, ground tiles without a photo |
-| `ground` | Holes, two ground tiles over each other, steps at the terrain block's edge |
+| `ground` | Holes, two ground tiles over each other, steps at the terrain block's edge, ground cut away for a tunnel or an underpass with nothing in it |
 | `roads` | Road and sidewalk surfaces under the ground, or in the air with no deck |
-| `items` | Trees and street furniture off the ground, trees inside buildings |
-| `near-detail` | Road tiles round the car that never came though the world says it has loaded |
+| `items` | Trees and street furniture off the ground, trees inside buildings; it names the groups whose height it did not check |
+| `near-detail` | No road tiles at all, or some missing round the car, though the world says it has loaded |
 | `resends` | Tiles sent again with nothing new in them |
-| `log` | Errors and the commonest warnings of `server.log` |
+| `log` | Errors and the commonest warnings of `server.log`; work called off by a teleport or the end is listed apart |
 
 A finding is a place to look at, not a verdict. The limits are constants at the top of `tools/worldlab/checks.py`. No
 findings does not mean no bugs: nothing here checks lane markings, building shapes, signs or the navigation graph.
@@ -69,7 +78,7 @@ findings does not mean no bugs: nothing here checks lane markings, building shap
 It replays the mod's own rules where they decide what is on screen: far tiles wait for their swap, a generation swap
 appears at once, a building shows at one level of detail, tiles are placed rigidly at their pivots, and far tiles
 under the terrain block are hidden or sunk (`scene.py` names the Lua each rule comes from). If you change one of
-those rules in the Lua, change it there too.
+those rules in the Lua, change it there too; a test compares the road tiles' part names with `roads.lua`.
 
 It cannot tell you:
 
@@ -85,13 +94,13 @@ It cannot tell you:
 
 ## A capture's files
 
-`meta.json` (place, options, server commit, how it ended), `messages.jsonl` (every message both ways, with its time and
-the content name of every file it named), `blobs/` (those files as they were when the message came, because the pooled
+`meta.json` (place, options, settings and switches in force, server commit, how it ended), `messages.jsonl` (every
+message both ways, with its time and the content name of every file it named), `blobs/` (those files as they were when the message came, because the pooled
 shape files are rewritten later), `usage.jsonl` (the server's CPU and memory each second, Linux only), `jobtrace/`
 (`tools/jobtrace_report.py` reads it too), `server.log`.
 
 `capture` never uses the player's cache (`~/.cache/beamng-earth`): it has its own, `~/.cache/beamng-earth-worldlab`,
-which grows with each new place and can be deleted. It writes only to a new or empty folder, or over an earlier
-capture with `--force`.
+which grows with each new place and can be deleted. `--extra` may not name another. It writes only to a new or empty
+folder, or over an earlier capture with `--force`.
 
 Tests: `.venv/bin/python tools/run_tests.py test_worldlab`.

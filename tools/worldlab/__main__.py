@@ -62,7 +62,8 @@ def _view(a, sc, camera):
         raise SystemExit(f"no world yet at {sc.t:.1f} s of the capture: no anchor was committed")
     eye, target, half = scene.camera_at(sc, camera)
     view = raster.View(eye, target, size=a.size, fov=a.fov, ortho=half)
-    return raster.draw_scene(sc, view, only=_words(a.only), hide=_words(a.hide), rows_m=a.trees_m, collision=a.collision)
+    return raster.draw_scene(sc, view, only=_words(a.only), hide=_words(a.hide), rows_m=a.trees_m,
+                             show=[k for k, opt in raster.NOT_IN_SIGHT.items() if getattr(a, opt[2:])])
 
 
 def do_capture(a):
@@ -174,6 +175,7 @@ def parser():
         p.add_argument("--hide", default="", metavar="A,B", help="leave these out")
         p.add_argument("--trees-m", type=float, default=1200.0, help="how far trees and street furniture are drawn")
         p.add_argument("--collision", action="store_true", help="draw the collision shapes too")
+        p.add_argument("--wet", action="store_true", help="draw the puddles, which the game shows only on wet roads")
 
     p = add("capture", do_capture, "Run the world server for one place, play the mod's side, record everything it sends.")
     p.add_argument("lat", type=float)
@@ -183,7 +185,10 @@ def parser():
     p.add_argument("--cache", default=capturemod.DEFAULT_CACHE, help="the server's cache (default %(default)s; never the player's)")
     p.add_argument("--rebuild", action="store_true", help="build road tiles again instead of taking the cache's (BNE_REVISIT=off)")
     p.add_argument("--offline", action="store_true", help="no downloads: only what the cache has")
-    p.add_argument("--view-m", type=float, default=8000.0, help="the view distance setting (default %(default)s)")
+    p.add_argument("--setting", action="append", default=[], metavar="NAME=VALUE",
+                   help="one of the mod's settings, by its name in settings.lua (repeatable; the others: a new player's)")
+    p.add_argument("--revamped-roads", action="store_true", help="the Revamped roads switch on (--setting expRoadRevamp=true)")
+    p.add_argument("--quick", action="store_true", help=f"a smaller world: a view distance of {capturemod.QUICK_VIEW_KM} km, not the horizon's")
     p.add_argument("--timeout", type=float, default=900.0, help="give up settling after this many s (default %(default)s)")
     p.add_argument("--stop-after", type=float, metavar="S", help="end (or start driving) this many s after the teleport, settled or not")
     p.add_argument("--drive", dest="drive_s", type=float, default=0.0, metavar="S", help="then drive straight for S seconds")

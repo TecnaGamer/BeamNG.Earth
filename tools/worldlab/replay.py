@@ -21,7 +21,6 @@ WEB = os.path.join(os.path.dirname(scenemod.SERVER), "native", "viewer", "web")
 VFS = "/temp/beamngEarth/"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME = 16 << 20
-PARTS = scenemod.CONTENT + scenemod.COLLISION + scenemod.SKINS + scenemod.SIGNS
 FAR_TYPES = {"F": "bldfar_tile", "S": "bldsky_tile", "B": "brfar_tile"}     # (the kinds world.js draws)
 
 
@@ -97,7 +96,7 @@ def snapshot(sc):
         out += [m, {"type": "far_swap", "anchorId": sc.aid, "id": len(out) // 2 + 1, "add": [key], "remove": []}]
     blobs = {}
     for o in sc.objs:
-        if o.what in PARTS:
+        if o.id.startswith(("roads:", "skin:")) and o.what != "b3dmr":
             blobs.setdefault(o.id.rsplit(":", 1)[0], {})[o.what] = o.blob
     for key, r in sc.road.items():
         out.append(_content(sc, r["at"], blobs.get(f"roads:{key}", {})))

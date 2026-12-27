@@ -23,16 +23,32 @@ if SERVER not in sys.path:
     sys.path.insert(0, SERVER)
 
 GEO_KEY = re.compile(r"^[gm](\d+)_(-?\d+)_(-?\d+)$")
-CONTENT = ("deck", "bld", "bld2", "bld3", "bld4", "wire", "tunnel", "rail")
-SIGNS = ("exits", "mileposts", "merges", "speeds")
-COLLISION = ("bldcol", "railcol", "walkcol")
-SKINS = ("road", "walk", "puddle")
-BUILDINGS = ("bld", "bld2", "bld3", "bld4")
+# what each part of a road tile is ("bld": {shape, pos}); the names are the mod's lists (roads.lua CONTENT_WHATS, SKIN_WHATS,
+# SIGN_WHATS, the deck pieces and the cliffs; test_worldlab compares them). A part named nowhere here is drawn as "other"
+KIND_OF = {"deck": "deck", "bld": "building", "bld2": "building", "bld3": "building", "bld4": "building", "wire": "wire",
+           "tunnel": "tunnel", "rail": "rail", "rail2": "rail", "rail3": "rail", "barrier": "barrier", "signs": "sign",
+           "exits": "sign", "mileposts": "sign", "merges": "sign", "speeds": "sign", "dirs": "sign", "rsigns": "sign",
+           "autobahn": "sign", "road": "road", "walk": "sidewalk", "puddle": "puddle", "bank": "snowbank",
+           "bldcol": "collision", "walkcol": "collision", "railcol": "collision", "railcol2": "collision",
+           "railcol3": "collision", "buscol": "collision"}
+NUMBERED = re.compile(r"(deckCol|cliffCol|cliffStrip|cliff)\d*")
+NUMBERED_KIND = {"deckCol": "collision", "cliffCol": "collision", "cliffStrip": "cliff", "cliff": "cliff"}
 FAR_KINDS = {"bldfar": "F", "bldsky": "S", "brfar": "B", "bldpack": "P", "bldhz": "H"}
-KIND_OF = {"deck": "deck", "bld": "building", "bld2": "building", "bld3": "building", "bld4": "building",
-           "wire": "wire", "tunnel": "tunnel", "rail": "rail", "road": "road", "walk": "sidewalk", "puddle": "puddle",
-           "F": "far building", "P": "far building", "S": "skyline", "H": "skyline", "B": "far bridge",
-           "bldcol": "collision", "railcol": "collision", "walkcol": "collision"}
+FAR_KIND_OF = {"F": "far building", "P": "far building", "S": "skyline", "H": "skyline", "B": "far bridge"}
+# what a road tile lists for the mod to place that has no shape in the message: said, not drawn (left_out)
+LISTED = {"turbines": "wind turbines", "wells": "oil wells' pump jacks", "chunks": "roads as the game's DecalRoads"}
+TER_HOLE = 255              # (heightmap.TER_HOLE: a square of the .ter with no ground)
+
+
+def part_kind(what):
+    m = NUMBERED.fullmatch(what)
+    return NUMBERED_KIND[m.group(1)] if m else KIND_OF.get(what, "other")
+
+
+def parts_of(data):
+    """{part: its entry} of a road tile's or a skin's data: everything in it with a shape and a place."""
+    return {k: e for k, e in data.items() if isinstance(e, dict) and isinstance(e.get("shape"), str)
+            and isinstance(e.get("pos"), list) and len(e["pos"]) >= 3}
 
 
 # --- the capture on disk ------------------------------------------------------------------------------------------------
@@ -48,12 +64,14 @@ class Capture:
             self.meta = json.load(f)
         self.records = []
         self.torn = 0
-        with open(os.path.join(self.path, "messages.jsonl"), encoding="utf-8") as f:
-            for line in f:
-                try:
-                    self.records.append(json.loads(line))
-                except ValueError:          # (a run that was killed: its last line)
-                    self.torn += 1
+        messages = os.path.join(self.path, "messages.jsonl")
+        if os.path.isfile(messages):        # (none: the server never started, meta.json says why)
+            with open(messages, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        self.records.append(json.loads(line))
+                    except ValueError:      # (a run that was killed: its last line)
+                        self.torn += 1
         self._shapes = {}
 
     @property
@@ -278,18 +296,49 @@ class Obj:
 
 class Rows:
     """Placed items (trees, street furniture, barriers): the mod draws the game's own shapes there, which are not in a
-    capture. group (n,) into groups; pos (n, 3) in frame src; yaw, height, rank."""
+    capture. group (n,) into groups; pos (n, 3) in frame src; yaw (degrees), height, rank. items: rows, or one flat list
+    of `stride` numbers a row: 8 (group, x, y, z, yaw, scale, height, rank), 10 with a vine's pitch and roll after them
+    (vegetation.TILT_STRIDE), 17 with a guard rail's or a rock's own three axes (guardrails.py)."""
 
-    def __init__(self, oid, kind, groups, items, src, pivot, t, rec, key):
+    def __init__(self, oid, kind, groups, items, src, pivot, t, rec, key, stride=8):
         self.id, self.kind, self.groups, self.src, self.pivot = oid, kind, list(groups or []), src, float(pivot or 0.0)
         self.t, self.rec, self.key = t, rec, key
-        a = np.asarray(items, np.float64).reshape(-1, 8) if len(items) else np.zeros((0, 8))
+        stride = max(8, int(stride or 8))
+        if items and isinstance(items[0], (list, tuple)):
+            a = np.zeros((len(items), stride))
+            for i, r in enumerate(items):
+                r = r[:stride]
+                a[i, :len(r)] = [v if isinstance(v, (int, float)) else 0.0 for v in r]
+        else:
+            whole = len(items) // stride * stride
+            a = np.asarray(items[:whole], np.float64).reshape(-1, stride)
         self.group, self.pos, self.yaw = a[:, 0].astype(int), a[:, 1:4], a[:, 4]
-        self.height, self.rank = a[:, 6], a[:, 7]
+        self.height, self.rank, self.more = a[:, 6], a[:, 7], a[:, 8:]
 
     def world(self, scene):
         r, t = placement(self.src, scene.origin, self.pivot)
         return self.pos @ r.T + t
+
+    def axes(self, scene):
+        """(n, 3, 3): each item's x, y and z axes in the scene's world, in its columns (trees.lua makeItem)."""
+        r, _ = placement(self.src, scene.origin, self.pivot)
+        a, n = np.radians(self.yaw), len(self.yaw)
+        out = np.zeros((n, 3, 3))
+        turn = a + math.atan2(r[1, 0], r[0, 0])         # (geotile.yawOf: an upright item turns with its tile)
+        out[:, 0, 0], out[:, 1, 0] = np.cos(turn), np.sin(turn)
+        out[:, 0, 1], out[:, 1, 1], out[:, 2, 2] = -np.sin(turn), np.cos(turn), 1.0
+        if self.more.shape[1] >= 9:
+            own = (self.more[:, :9] != 0).any(1)            # (a row without its axes: upright, by its yaw)
+            out[own] = r[None] @ self.more[own, :9].reshape(-1, 3, 3).transpose(0, 2, 1)
+        elif self.more.shape[1] >= 2:
+            p, q = np.radians(self.more[:, 0]), np.radians(self.more[:, 1])
+            tilted = (self.more[:, :2] != 0).any(1)
+            fwd = np.stack([np.cos(p) * np.cos(a), np.cos(p) * np.sin(a), np.sin(p)], 1)
+            side = np.stack([-np.cos(q) * np.sin(a), np.cos(q) * np.cos(a), np.sin(q)], 1)
+            side -= (side * fwd).sum(1, keepdims=True) * fwd
+            side /= np.linalg.norm(side, axis=1, keepdims=True)
+            out[tilted] = (r[None] @ np.stack([fwd, side, np.cross(fwd, side)], 2))[tilted]
+        return out
 
 
 class Block:
@@ -307,7 +356,7 @@ class Block:
         self.layers = [files.get(p) for p in tr.get("layers") or []]
         self.materials = [x[0] if isinstance(x, list) else x for x in tr.get("materials") or []]
         self.graded = m["type"] != "anchor_ready"
-        self.cap, self.blob = cap, files.get(tr.get("heightmap"))
+        self.cap, self.blob, self.ter = cap, files.get(tr.get("heightmap")), files.get(tr.get("ter"))
         self.n = int(tr.get("size") or 1024)
 
     @functools.cached_property
@@ -322,6 +371,28 @@ class Block:
             return None
         return float(self.msg["zBase"]) + q[::-1] * float(self.msg["maxHeight"]) / 65536.0
 
+    @functools.cached_property
+    def holes(self):
+        """(n, n) bool, True where the square north-east of a sample has no ground: a tunnel's mouth, an underpass, and
+        the block's outermost ring. Only the engine's own terrain file has them (heightmap.write_ter); None without it."""
+        if not self.ter:
+            return None
+        try:
+            data = self.cap.blob(self.ter)
+            n = int.from_bytes(data[1:5], "little")
+            layers = np.frombuffer(data, "u1", n * n, 5 + 2 * n * n).reshape(n, n)
+        except (OSError, ValueError):
+            return None
+        return layers == TER_HOLE if self.z is not None and layers.shape == self.z.shape else None
+
+    @functools.cached_property
+    def opened(self):
+        """The holes made on purpose, the ring left out: (rows j, columns i) of their squares."""
+        if self.holes is None:
+            return np.zeros(0, int), np.zeros(0, int)
+        j, i = np.nonzero(self.holes[1:-1, 1:-1])
+        return j + 1, i + 1
+
     @property
     def x0(self):
         return self.cx - self.n * self.s / 2
@@ -331,7 +402,7 @@ class Block:
         return self.cy - self.n * self.s / 2
 
     def height(self, x, y):
-        """Bilinear heights at world points (NaN off the block)."""
+        """Bilinear heights at world points (NaN off the block and in its holes)."""
         z = self.z
         x, y = np.atleast_1d(np.asarray(x, np.float64)), np.atleast_1d(np.asarray(y, np.float64))
         out = np.full(x.shape, np.nan)
@@ -343,6 +414,9 @@ class Block:
         i, j = np.floor(fx[ok]).astype(int), np.floor(fy[ok]).astype(int)
         u, v = fx[ok] - i, fy[ok] - j
         out[ok] = ((z[j, i] * (1 - u) + z[j, i + 1] * u) * (1 - v) + (z[j + 1, i] * (1 - u) + z[j + 1, i + 1] * u) * v)
+        if self.holes is not None:
+            k = np.nonzero(ok)[0]
+            out[k[self.holes[j, i]]] = np.nan
         return out
 
 
@@ -354,7 +428,8 @@ class Scene:
         self.anchors, self.aid = {}, None       # aid -> (lat, lon)
         self.ground_z = None
         self.objs, self.rows, self.block = [], [], None
-        self.water, self.swaps_waiting, self.boxes = [], [], {}
+        self.water, self.rivers, self.swaps_waiting, self.boxes = [], [], [], {}
+        self.left_out = collections.Counter()   # {what: how many}: sent to be shown, not drawn by this tool
         self.pose, self.near_visual, self.covered = None, "detail", 0
         self.missing, self.unplaced = [], []    # (message index, path): files named but absent; tiles nothing can place
         self._replay()
@@ -404,7 +479,7 @@ class Scene:
             self.pose = m
 
     def _got(self, i, rec):
-        m, t = rec["m"], rec["t"]
+        m = rec["m"]
         typ, aid = m.get("type"), m.get("anchorId")
         files = rec.get("f") or {}
         if typ == "hello":
@@ -440,9 +515,7 @@ class Scene:
             self.retex[self._fkey(aid, m["key"])] = files.get(m.get("texture"))
         elif typ == "roads_tile":
             if parse_key(m["key"]):
-                old = self.road.get(m["key"])
-                self.road[m["key"]] = {"at": (i, rec), "skin": old and old["skin"], "exact": dict(m.get("exact") or {}),
-                                       "exact_rec": (i, rec)}
+                self._road_tile(i, rec)
             else:
                 self.anchor_road[(aid, m["key"])] = (i, rec)
         elif typ == "roads_skin":
@@ -452,8 +525,8 @@ class Scene:
                 self.unplaced.append((i, f"roads_skin of {m['key']}: no road tile"))
         elif typ == "roads_exact":
             if m["key"] in self.road:
-                r = self.road[m["key"]]
-                r["exact"], r["exact_rec"] = dict(m.get("parts") or {}), (i, rec)
+                for what, path in (m.get("parts") or {}).items():      # (only the parts it names; none: the tile's own)
+                    self.road[m["key"]]["exact"][what] = (path, (i, rec), what) if path else None
         elif typ == "roads_drop":
             self.road.pop(m["key"], None)
             self.anchor_road.pop((aid, m["key"]), None)
@@ -467,6 +540,8 @@ class Scene:
             self.turbines.pop(m["key"], None)
         elif typ == "sea":
             self.water = [(aid, w) for w in m.get("tiles") or [] if isinstance(w, list) and len(w) >= 5]
+            self.rivers = [(aid, w) for w in m.get("rivers") or []
+                           if isinstance(w, list) and len(w) >= 4 and isinstance(w[3], list) and len(w[3]) >= 2]
         else:
             base, _, act = str(typ).rpartition("_")
             if base in FAR_KINDS:
@@ -474,6 +549,19 @@ class Scene:
                     self.farg[(FAR_KINDS[base], m["key"])] = (i, rec)
                 elif act == "drop":
                     self.farg.pop((FAR_KINDS[base], m["key"]), None)
+            elif any(p.endswith(".cdae") for p in files):
+                self.left_out[f"{typ} messages"] += 1
+
+    def _road_tile(self, i, rec):
+        """A road geotile (roads.lua onGeoTile): with the content it has already, nothing changes; with other content
+        all of the old one goes, its skin too, until its own comes."""
+        m = rec["m"]
+        h = m.get("h") or (self.cap.json_of(rec) or {}).get("h")
+        old = self.road.get(m["key"])
+        if old and h and old["h"] == h:
+            return
+        self.road[m["key"]] = {"at": (i, rec), "h": h, "skin": None,
+                               "exact": {w: (p, (i, rec), f"x:{w}") for w, p in (m.get("exact") or {}).items() if p}}
 
     def _block(self, i, rec, aid):
         b = Block(self.cap, rec, rec["t"], i, self.anchors.get(aid))
@@ -516,21 +604,24 @@ class Scene:
             data = self.cap.json_of(at[1]) or {}
             src = self.anchors.get(aid)
             slots = at[1]["m"].get("slots") or {}
-            for what in CONTENT + COLLISION + SKINS + SIGNS:
-                e = data.get(what)
-                if isinstance(e, dict) and e.get("shape") and isinstance(e.get("pos"), list):
-                    self._add(f"roads:{aid}/{key}:{what}", "sign" if what in SIGNS else KIND_OF[what],
-                              self._file(at[1], e["shape"], slots.get(what)), src, e["pos"], 0.0, at, key, what)
+            for what, e in parts_of(data).items():
+                self._add(f"roads:{aid}/{key}:{what}", part_kind(what), self._file(at[1], e["shape"], slots.get(what)), src,
+                          e["pos"], 0.0, at, key, what)
             self._props(f"{aid}/{key}", data, src, 0.0, at, key)
+        for at in self.turbines.values():
+            self._listed(self.cap.json_of(at[1]) or {})
         self._far_geo()
         for (aid, key), at in self.veg.items():
             data = self.cap.json_of(at[1]) or {}
             m = at[1]["m"]
             src = frame_of(m.get("frame") or data.get("frame"), key) if not aid else self.anchors.get(aid)
-            items = data["flat"] if isinstance(data.get("flat"), list) else [it[:8] for it in data.get("items") or []]
+            items, stride = data.get("flat"), data.get("stride")
+            if not isinstance(items, list):
+                items = data.get("items") or []
+                stride = max((len(it) for it in items), default=8)
             if src and items:
                 self.rows.append(Rows(f"veg:{key}", "vegetation", data.get("groups"), items, src,
-                                      m.get("pivot") or data.get("pivot"), at[1]["t"], at[0], key))
+                                      m.get("pivot") or data.get("pivot"), at[1]["t"], at[0], key, stride))
 
     def _cover(self):
         """Far tiles against the drawn terrain block (farfield.lua coverOf, coverTarget): one inside it is hidden, one
@@ -561,11 +652,17 @@ class Scene:
         self.objs = kept
 
     def _props(self, name, data, src, pivot, at, key):
-        for what in ("props", "guardrails"):
+        for what, kind, stride in (("props", "prop", 8), ("guardrails", "barrier", 17), ("talus", "rock", 17)):
             block = data.get(what)
             if isinstance(block, dict) and block.get("items") and src:
-                self.rows.append(Rows(f"{what}:{name}", "prop" if what == "props" else "barrier", block.get("groups"),
-                                      [it[:8] for it in block["items"]], src, pivot, at[1]["t"], at[0], key))
+                self.rows.append(Rows(f"{what}:{name}", kind, block.get("groups"), block["items"], src, pivot, at[1]["t"],
+                                      at[0], key, stride))
+        self._listed(data)
+
+    def _listed(self, data):
+        for what, n in LISTED.items():
+            if isinstance(data.get(what), list) and data[what]:
+                self.left_out[n] += len(data[what])
 
     def _road(self, key, r):
         at = r["at"]
@@ -573,32 +670,36 @@ class Scene:
         src = frame_of(at[1]["m"].get("frame") or data.get("frame"), key)
         slots = at[1]["m"].get("slots") or {}
         pivots = []
-        for what in CONTENT + COLLISION:
-            e = data.get(what)
-            if not (isinstance(e, dict) and e.get("shape") and isinstance(e.get("pos"), list)):
-                continue
-            pivots.append(float(e.get("pivot") or 0.0))
+        for what, e in parts_of(data).items():
+            if not what.startswith("deckCol"):          # (the deck once, not its pieces too)
+                pivots.append(float(e.get("pivot") or 0.0))
             blob, where = self._file(at[1], e["shape"], slots.get(what)), at
-            exact = r["exact"].get(what)
-            if exact:
-                erec = r["exact_rec"]
-                eslots = erec[1]["m"].get("slots") or {}
-                got = self._file(erec[1], exact, eslots.get(what) or eslots.get(f"x:{what}"))
+            path, erec, slot = r["exact"].get(what) or (None, None, None)
+            if path and erec[1]["m"].get("anchorId") == self.aid:   # (made for one anchor, shown under it only)
+                got = self._file(erec[1], path, (erec[1]["m"].get("slots") or {}).get(slot))
                 if got:
-                    blob, where = got, (erec[0], erec[1])
-            self._add(f"roads:{key}:{what}", KIND_OF[what], blob, src, e["pos"], e.get("pivot"), where, key, what)
-        self._props(key, data, src, sum(pivots) / len(pivots) if pivots else 0.0, at, key)
-        r["data"] = data
+                    blob, where = got, erec
+            self._add(f"roads:{key}:{what}", part_kind(what), blob, src, e["pos"], e.get("pivot"), where, key, what)
+        pivot = sum(pivots) / len(pivots) if pivots else 0.0
+        self._props(key, data, src, pivot, at, key)
+        for n, e in enumerate(data.get("b3dmr") or []):         # (3D models from 3dmr.eu)
+            blob = (at[1].get("f") or {}).get(e.get("shape")) if isinstance(e, dict) else None
+            if blob and blob.endswith(".cdae") and isinstance(e.get("pos"), list):
+                bld = parts_of(data).get("bld") or {}
+                x, y, z = (e["pos"] + [0.0])[:3]
+                self._add(f"roads:{key}:b3dmr{n}", "collision" if "_deck" in e["shape"] else "building", blob, src, [x, y, z],
+                          bld.get("pivot") if bld else pivot, at, key, "b3dmr")
+            else:
+                self.left_out["models from 3dmr.eu"] += 1
         if r["skin"]:
             sat = r["skin"]
             skin = self.cap.json_of(sat[1]) or {}
             asrc = self.anchors.get(sat[1]["m"].get("anchorId"))
             sslots = sat[1]["m"].get("slots") or {}
-            for what in SKINS + ("walkcol",):
-                e = skin.get(what)
-                if isinstance(e, dict) and e.get("shape") and isinstance(e.get("pos"), list):
-                    self._add(f"skin:{key}:{what}", KIND_OF[what], self._file(sat[1], e["shape"], sslots.get(what)),
-                              asrc, e["pos"], 0.0, sat, key, what)
+            for what, e in parts_of(skin).items():
+                self._add(f"skin:{key}:{what}", part_kind(what), self._file(sat[1], e["shape"], sslots.get(what)), asrc,
+                          e["pos"], 0.0, sat, key, what)
+            self._listed(skin)
 
     def _near_buildings(self, key):
         return key in self.road
@@ -655,7 +756,7 @@ class Scene:
                     r = self.road.get(sub)
                     hidden = bool(r and r["skin"])
                 if not hidden and isinstance(e.get("pos"), list):
-                    self._add(f"far{kind}:{key}" + ("" if sub == "shape" else f":{sub}"), KIND_OF[kind],
+                    self._add(f"far{kind}:{key}" + ("" if sub == "shape" else f":{sub}"), FAR_KIND_OF[kind],
                               self._file(at[1], e["shape"], slots.get(sub)), src, e["pos"], e.get("pivot"), at, key,
                               kind)
 
@@ -695,7 +796,8 @@ class Scene:
 
 
 def drop_heights(pos, tris, x, y, best="max"):
-    """The surface's height over each (x, y): the highest (or "min" lowest) triangle there, NaN where there is none.
+    """The surface's height over each (x, y): the highest (or "min" lowest) triangle there, or the one nearest to each
+    height in `best` (an array); NaN where there is none.
     Exact per triangle; points are binned so each triangle meets only the points near it."""
     out = np.full(len(x), np.nan)
     if not len(tris) or not len(x):
@@ -708,7 +810,8 @@ def drop_heights(pos, tris, x, y, best="max"):
     p, lo, hi = p[keep], lo[keep], hi[keep]
     a, b = np.searchsorted(xs, lo[:, 0] - 1e-6, "left"), np.searchsorted(xs, hi[:, 0] + 1e-6, "right")
     n = b - a
-    res = np.full(len(x), -np.inf if best == "max" else np.inf)
+    ref = None if isinstance(best, str) else np.asarray(best, np.float64)[order]
+    res = np.full(len(x), -np.inf if isinstance(best, str) and best == "max" else np.inf)
     start = 0
     while start < len(p):           # (pairs in chunks: bounded memory)
         stop = max(start + 1, int(np.searchsorted(np.cumsum(n[start:]), 4_000_000)) + start)
@@ -725,7 +828,14 @@ def drop_heights(pos, tris, x, y, best="max"):
         w = 1 - u - v
         inside = (np.abs(d) > 1e-9) & (u >= -1e-6) & (v >= -1e-6) & (w >= -1e-6)
         z = u * q[:, 0, 2] + v * q[:, 1, 2] + w * q[:, 2, 2]
-        (np.maximum if best == "max" else np.minimum).at(res, pt[inside], z[inside])
+        pt, z = pt[inside], z[inside]
+        if ref is None:
+            (np.maximum if best == "max" else np.minimum).at(res, pt, z)
+        else:
+            far_first = np.argsort(-np.abs(z - ref[pt]), kind="stable")        # (the nearest written last)
+            pt, z = pt[far_first], z[far_first]
+            closer = np.abs(z - ref[pt]) < np.abs(res[pt] - ref[pt])
+            res[pt[closer]] = z[closer]
         start = stop
     out[order] = np.where(np.isfinite(res), res, np.nan)
     return out

@@ -31,7 +31,10 @@ KINDS = {"ground": (134, 148, 106), "terrain": (186, 160, 104), "road": (52, 54,
          "puddle": (70, 120, 190), "building": (222, 134, 74), "far building": (176, 122, 170),
          "skyline": (120, 90, 170), "deck": (214, 64, 64), "far bridge": (240, 128, 128), "tunnel": (150, 60, 20),
          "rail": (120, 72, 48), "wire": (20, 20, 20), "sign": (20, 140, 90), "vegetation": (62, 150, 62),
-         "prop": (240, 200, 40), "barrier": (170, 200, 220), "water": (50, 110, 200), "collision": (255, 80, 200)}
+         "prop": (240, 200, 40), "barrier": (170, 200, 220), "water": (50, 110, 200),
+         "cliff": (112, 100, 92), "rock": (150, 140, 130), "snowbank": (236, 240, 244), "other": (150, 250, 210),
+         "collision": (255, 80, 200)}
+NOT_IN_SIGHT = {"collision": "--collision", "puddle": "--wet"}     # drawn only when asked (the mod shows puddles in the wet)
 TREES = re.compile(r"decid|conif|oak|pine|palm|tree|beech|aspen|birch|spruce|fir|tropic|euca|redwood|juniper|cypress|willow|maple", re.I)
 MODES = ("look", "kind", "object", "level", "load", "material", "height", "normal")
 
@@ -230,8 +233,9 @@ CROWN, CROWN_T, CROWN_N = _crown()
 
 
 def draw_rows(view, scene, rows, max_m):
-    """Trees as a crown on a trunk, everything else as a slim box of its height (a barrier: a low box along it)."""
-    p = rows.world(scene)
+    """Trees as a crown on a trunk, everything else as a slim box of its height (a barrier: a low box along it), each
+    turned and tilted as the mod places it."""
+    p, axes = rows.world(scene), rows.axes(scene)
     if not len(p):
         return
     names = [rows.groups[g] if 0 <= g < len(rows.groups) else "?" for g in rows.group]
@@ -244,11 +248,13 @@ def draw_rows(view, scene, rows, max_m):
             continue
         h = np.maximum(rows.height[idx], 0.2)
         wide = np.maximum(0.32 * h, 0.2) if crown else np.full(len(idx), 0.18)
-        along = np.full(len(idx), 1.5) if rows.kind == "barrier" else wide
-        c, s = np.cos(rows.yaw[idx]), np.sin(rows.yaw[idx])
+        along = wide
+        if rows.kind == "barrier":      # (the jersey barrier's model runs along its y axis; signs and posts come here too)
+            jersey = np.array([names[k].startswith("jersey") for k in idx])
+            post = np.array([names[k].startswith("se_") or names[k] == "kantstolpe" for k in idx])
+            along, wide = np.where(post | jersey, wide, 1.5), np.where(jersey, 1.5, wide)
         q = base[None] * np.stack([along, wide, h], 1)[:, None]
-        pos = np.stack([q[..., 0] * c[:, None] - q[..., 1] * s[:, None],
-                        q[..., 0] * s[:, None] + q[..., 1] * c[:, None], q[..., 2]], -1) + p[idx][:, None]
+        pos = q @ axes[idx].transpose(0, 2, 1) + p[idx][:, None]
         tris = (faces[None] + np.arange(len(idx))[:, None, None] * len(base)).reshape(-1, 3)
         col = np.tile(np.array(KINDS[rows.kind], np.uint8), (len(tris), 1))
         if crown:
@@ -299,6 +305,8 @@ def draw_block(view, scene):
     if image is None:           # (no photo yet, or none: the ground materials the server painted)
         image, size = surface_image(scene.cap, b), n * b.s
     pos, tris, count = [], [], 0
+    oj, oi = b.opened
+    first = 0 if b.holes is None else 1     # (the block's outermost ring has no ground)
     for j in range(0, n - 1, PATCH):
         for i in range(0, n - 1, PATCH):
             i1, j1 = min(i + PATCH, n - 1), min(j + PATCH, n - 1)
@@ -314,11 +322,17 @@ def draw_block(view, scene):
                 d = max(np.linalg.norm(np.maximum(np.maximum(c.min(0) - view.eye, view.eye - c.max(0)), 0)), 1.0)
                 step = 1 if d < 150 else 2 if d < 400 else 4
             step = 1 << int(math.log2(step))
-            gx, gy = np.unique(np.r_[np.arange(i, i1, step), i1]), np.unique(np.r_[np.arange(j, j1, step), j1])
+            inside = (oj >= j) & (oj < j1) & (oi >= i) & (oi < i1)
+            if inside.any():
+                step = 1            # (a hole is a few squares wide: a coarser grid would close it)
+            i0, j0 = max(i, first), max(j, first)
+            gx, gy = np.unique(np.r_[np.arange(i0, i1, step), i1]), np.unique(np.r_[np.arange(j0, j1, step), j1])
             X, Y = np.meshgrid(gx, gy)
             pos.append(np.c_[b.x0 + X.ravel() * b.s, b.y0 + Y.ravel() * b.s, z[Y.ravel(), X.ravel()]])
             w = len(gx)
             a = (np.arange(len(gy) - 1)[:, None] * w + np.arange(w - 1)[None]).ravel() + count
+            if inside.any():
+                a = a[~b.holes[j0:j1, i0:i1].ravel()]
             tris += [np.c_[a, a + 1, a + w + 1], np.c_[a, a + w + 1, a + w]]
             count += len(pos[-1])
     if not pos:
@@ -330,12 +344,13 @@ def draw_block(view, scene):
     view.draw(item, item.pos, tris)
 
 
-def draw_scene(scene, view, only=None, hide=(), rows_m=1200.0, collision=False):
-    """Everything on screen at the scene's time into view. only / hide: kinds (KINDS), or parts of object ids."""
+def draw_scene(scene, view, only=None, hide=(), rows_m=1200.0, show=()):
+    """Everything on screen at the scene's time into view. only / hide: kinds (KINDS), or parts of object ids; show: the
+    kinds of NOT_IN_SIGHT to draw all the same."""
     def wanted(oid, kind):
         def said(words):
             return any(w == kind or (w in oid and w not in KINDS) for w in words)
-        if kind == "collision" and not collision and not (only and "collision" in only):
+        if kind in NOT_IN_SIGHT and kind not in show and not (only and kind in only):
             return False
         return (not only or said(only)) and not said(hide)
     if wanted("terrain", "terrain"):
@@ -372,6 +387,19 @@ def draw_scene(scene, view, only=None, hide=(), rows_m=1200.0, collision=False):
         if view.sees(q.min(0), q.max(0)):
             tr = np.array([[0, 1, 2], [0, 2, 3]])
             view.draw(Item(f"sea:{w[0]}", "water", q, tr, colours=np.tile(np.array([52, 92, 122], np.uint8), (2, 1))), q, tr)
+    for aid, (key, _kind, _flow, nodes, *_) in scene.rivers:
+        src = scene.anchors.get(aid)
+        if src is None or not wanted(f"sea:{key}", "water"):
+            continue
+        r, t = scenemod.placement(src, scene.origin)
+        a = np.array([v[:4] for v in nodes], np.float64)        # (x, y, z, width: a ribbon along the centreline)
+        d = np.gradient(a[:, :2], axis=0)
+        side = np.c_[-d[:, 1], d[:, 0]] / np.maximum(np.linalg.norm(d, axis=1), 1e-9)[:, None] * a[:, 3:4] / 2
+        q = np.concatenate([np.c_[a[:, :2] - side, a[:, 2]], np.c_[a[:, :2] + side, a[:, 2]]]) @ r.T + t
+        k, m = np.arange(len(a) - 1), len(a)
+        if view.sees(q.min(0), q.max(0)):
+            tr = np.r_[np.c_[k, k + 1, k + 1 + m], np.c_[k, k + 1 + m, k + m]]
+            view.draw(Item(f"sea:{key}", "water", q, tr, colours=np.tile(np.array([52, 92, 122], np.uint8), (len(tr), 1))), q, tr)
     for rows in scene.rows:
         if wanted(rows.id, rows.kind):
             draw_rows(view, scene, rows, rows_m)

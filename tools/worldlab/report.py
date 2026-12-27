@@ -13,6 +13,7 @@ import scene as scenemod
 GROUPS = {"roads_tile": "road tiles", "roads_skin": "road surfaces", "veg_tile": "vegetation", "bldfar_tile": "far buildings",
           "bldpack_tile": "building packs", "bldsky_tile": "skyline", "bldhz_tile": "horizon towers",
           "brfar_tile": "far bridges", "far_tile": "ground tiles", "turbines_tile": "wind turbines"}
+SESSION_KEYS = {"slots", "slotSerial", "material", "swap", "sid", "id", "requestId", "path"}
 RINGS_M = (0, 150, 300, 1000)
 
 
@@ -93,7 +94,7 @@ def loading(cap):
         ident = (m["type"], m["key"])
         times[ident].append(r["t"])
         f = r.get("f") or {}
-        content[ident].append(json.dumps(_named(m, f), sort_keys=True))
+        content[ident].append(json.dumps(_named(m, f, cap.json_of(r)), sort_keys=True))
         if ident not in first:
             d = track.distance(m["key"], r["t"])
             first[ident] = (r["t"], d)
@@ -121,10 +122,17 @@ def loading(cap):
     return out, track
 
 
-def _named(m, files):
-    """What a tile message shows: its files by content, in place of their session names."""
-    keep = {k: v for k, v in m.items() if k in ("key", "level", "pos", "exact")}
-    return [keep, sorted(v or "" for v in files.values() if not str(v).endswith(".json"))]
+def _named(m, files, data=None):
+    """What a tile message shows: its data and its files' contents, without the names a session gives them (paths, slots,
+    the pooled materials, the message's own numbers)."""
+    def plain(v):
+        if isinstance(v, str):
+            return "file" if v in files else v
+        if isinstance(v, dict):
+            return {k: plain(x) for k, x in v.items() if k not in SESSION_KEYS}
+        return [plain(x) for x in v] if isinstance(v, list) else v
+    return [plain({k: v for k, v in m.items() if k != "data"}), plain(data),
+            sorted(v or "" for v in files.values() if not str(v).endswith(".json"))]
 
 
 def server(cap):
@@ -195,7 +203,8 @@ def build(cap):
     anchor = next((r["t"] for r in cap.records if r["m"].get("type") == "anchor_ready"), None)
     out = {"capture": cap.path, "place": [m["lat"], m["lon"]], "settled": m.get("settled"), "error": m.get("error"),
            "seconds": m.get("seconds", cap.end), "server_commit": (m.get("server") or {}).get("commit", "")[:12],
-           "env": m.get("env"), "milestones_s": {"anchor": _r(anchor), "graded_ground": m.get("graded_s"),
+           "env": m.get("env"), "settings": m.get("settings"), "graphics": m.get("graphics"),
+           "experimental": m.get("experimental"), "switches": m.get("switches"), "milestones_s": {"anchor": _r(anchor), "graded_ground": m.get("graded_s"),
                                                  "far_field_done": m.get("far_done_s")},
            "loading": load, "on_screen": kinds, "heaviest": heavy, "server": server(cap)}
     drive = m.get("drive") or {}
@@ -218,6 +227,11 @@ def text(r):
     """The report as short plain text."""
     L = [f"{r['place'][0]}, {r['place'][1]}  server {r['server_commit']}  "
          f"{'settled' if r['settled'] else 'NOT SETTLED'} after {r['seconds']} s" + (f"  ({r['error']})" if r["error"] else "")]
+    if r.get("graphics"):
+        g = r["graphics"]
+        L.append(f"view {'the horizon' if not g['viewM'] else str(round(g['viewM'] / 1000)) + ' km'}; settings changed: "
+                 + (", ".join(f"{k}={v}" for k, v in (r["settings"] or {}).items()) or "none") + "; switches on: "
+                 + (", ".join(r["experimental"] or []) or "none"))
     L.append("milestones (s): " + "  ".join(f"{k} {v if v is not None else '-'}" for k, v in r["milestones_s"].items()))
     L += ["", f"{'loading':<16}{'tiles':>6}{'first':>8}{'median':>8}{'last':>8}   all in within 0 / 150 / 300 / 1000 m; sent again"]
     for k, v in r["loading"].items():
@@ -264,11 +278,13 @@ def objects(scene):
 
 
 def compare(a, b):
-    """What differs on screen between two captures of one place (their ends): objects by id, moved or changed; the
-    ground's height; load times. Shapes are compared by their triangles, not their files' bytes."""
+    """What differs on screen between two captures of one place (their ends): objects by id, moved or changed, and in
+    what (_differs); placed items; the ground's height and holes; load times; the settings they were made with. Shapes
+    are compared by what they draw, not their files' bytes."""
     sa, sb = scenemod.Scene(a), scenemod.Scene(b)
     (oa, ra), (ob, rb) = objects(sa), objects(sb)
-    kinds = collections.defaultdict(lambda: {"only_a": 0, "only_b": 0, "changed": 0, "same": 0, "triangles_a": 0, "triangles_b": 0})
+    kinds = collections.defaultdict(lambda: {"only_a": 0, "only_b": 0, "changed": 0, "same": 0, "triangles_a": 0, "triangles_b": 0,
+                                             "changed_in": collections.Counter()})
     changed = []
     for i in sorted(set(oa) | set(ob)):
         o = (ob.get(i) or oa.get(i))[0]
@@ -281,14 +297,15 @@ def compare(a, b):
             k["only_a"] += 1
         elif i not in oa:
             k["only_b"] += 1
-        elif _same(oa[i], ob[i]):
+        elif not (what := _differs(a, oa[i], b, ob[i])):
             k["same"] += 1
         else:
             k["changed"] += 1
+            k["changed_in"].update(what)
             box = oa[i][2]
             c = (box[0] + box[1]) / 2
             la, lo = sa.latlon_of(c[0], c[1])
-            changed.append({"id": i, "triangles": [len(oa[i][1].tris), len(ob[i][1].tris)], "lat": round(la, 6), "lon": round(lo, 6),
+            changed.append({"id": i, "in": what, "triangles": [len(oa[i][1].tris), len(ob[i][1].tris)], "lat": round(la, 6), "lon": round(lo, 6),
                             "max_move_m": _r(np.abs(np.array(oa[i][2]) - np.array(ob[i][2])).max(), 3)
                             if sa.origin == sb.origin else None})
     rows = {}
@@ -297,7 +314,7 @@ def compare(a, b):
         k = rows.setdefault((x or y).kind, {"items_a": 0, "items_b": 0, "tiles_changed": 0})
         k["items_a"] += len(x.pos) if x else 0
         k["items_b"] += len(y.pos) if y else 0
-        k["tiles_changed"] += x is None or y is None or x.pos.shape != y.pos.shape or not np.array_equal(x.pos, y.pos)
+        k["tiles_changed"] += x is None or y is None or not _same_rows(x, y)
     out = {"a": a.path, "b": b.path, "objects": {k: dict(v) for k, v in sorted(kinds.items())}, "items": rows,
            "changed": sorted(changed, key=lambda c: -abs(c["triangles"][1] - c["triangles"][0]))[:40]}
     za, zb = (s.block.z if s.block is not None else None for s in (sa, sb))
@@ -308,6 +325,10 @@ def compare(a, b):
         la, lo = sa.latlon_of(sa.block.x0 + i * sa.block.s, sa.block.y0 + j * sa.block.s)
         out["terrain"] = {"changed_samples": int((np.abs(d) > 1e-6).sum()), "max_m": _r(d[j, i], 3), "at": [round(la, 6), round(lo, 6)],
                           "mean_abs_m": _r(np.abs(d).mean(), 4)}
+        ha, hb = (set(zip(*(v.tolist() for v in s.block.opened))) for s in (sa, sb))
+        out["terrain"]["changed_holes"] = len(ha ^ hb)
+    out["made_with"] = {k: [a.meta.get(k), b.meta.get(k)] for k in ("settings", "switches", "graphics", "extra", "quick", "offline", "rebuild")
+                        if a.meta.get(k) != b.meta.get(k)}
     la_, lb_ = loading(a)[0], loading(b)[0]
     out["last_s"] = {k: [la_.get(k, {}).get("last_s"), lb_.get(k, {}).get("last_s")] for k in GROUPS.values()
                      if k in la_ or k in lb_}
@@ -317,13 +338,26 @@ def compare(a, b):
     return out
 
 
-def _same(x, y):
+def _differs(a, x, b, y):
+    """In what an object of capture a differs from its fellow in b: any of "place", "shape", "materials", "texture
+    coordinates", "colours", "photo"."""
     (oa, sa, _), (ob, sb, _) = x, y
-    if oa.blob == ob.blob:
-        return bool(np.array_equal(oa.pos, ob.pos)) and oa.dz == ob.dz
-    return (sa.pos.shape == sb.pos.shape and np.array_equal(sa.pos, sb.pos) and np.array_equal(sa.tris, sb.tris)
-            and np.array_equal(sa.tri_mat, sb.tri_mat) and _materials(sa) == _materials(sb) and np.array_equal(oa.pos, ob.pos)
-            and oa.dz == ob.dz)
+    out = [] if np.array_equal(oa.pos, ob.pos) and oa.pivot == ob.pivot and oa.dz == ob.dz else ["place"]
+    if oa.blob != ob.blob:
+        if not (np.array_equal(sa.pos, sb.pos) and np.array_equal(sa.tris, sb.tris)):
+            out.append("shape")
+        if _materials(sa) != _materials(sb) or not np.array_equal(sa.tri_mat, sb.tri_mat):
+            out.append("materials")
+        out += [w for w, p, q in (("texture coordinates", sa.uv, sb.uv), ("colours", sa.colors, sb.colors))
+                if (p is None) != (q is None) or p is not None and not np.array_equal(p, q)]
+    return out + (["photo"] if oa.texture != ob.texture else [])
+
+
+def _same_rows(x, y):
+    if len(x.pos) != len(y.pos) or x.more.shape != y.more.shape:
+        return False
+    names = [[r.groups[g] if 0 <= g < len(r.groups) else None for g in r.group] for r in (x, y)]
+    return names[0] == names[1] and all(np.array_equal(getattr(x, k), getattr(y, k)) for k in ("pos", "yaw", "height", "more"))
 
 
 def _materials(s):
@@ -334,15 +368,21 @@ def compare_text(d):
     L = [f"a: {d['a']}", f"b: {d['b']}", "",
          f"{'on screen':<16}{'same':>6}{'changed':>9}{'only a':>8}{'only b':>8}{'triangles a':>13}{'b':>10}"]
     for k, v in d["objects"].items():
-        L.append(f"{k:<16}{v['same']:>6}{v['changed']:>9}{v['only_a']:>8}{v['only_b']:>8}{v['triangles_a']:>13}{v['triangles_b']:>10}")
+        L.append(f"{k:<16}{v['same']:>6}{v['changed']:>9}{v['only_a']:>8}{v['only_b']:>8}{v['triangles_a']:>13}{v['triangles_b']:>10}"
+                 + (f"   changed in {', '.join(f'{w} {n}' for w, n in v['changed_in'].items())}" if v["changed_in"] else ""))
     for k, v in d["items"].items():
         L.append(f"{k:<16}{v['tiles_changed']:>15} tiles changed; items {v['items_a']} -> {v['items_b']}")
     if d.get("terrain"):
         t = d["terrain"]
-        L.append(f"terrain block: {t['changed_samples']} samples changed, the most {t['max_m']} m at {t['at'][0]}, {t['at'][1]}")
+        L.append(f"terrain block: {t['changed_samples']} samples changed, the most {t['max_m']} m at {t['at'][0]}, {t['at'][1]}; "
+                 f"{t['changed_holes']} squares opened or closed")
+    for k, (x, y) in d["made_with"].items():
+        if isinstance(x, dict) and isinstance(y, dict):
+            x, y = ({n: v for n, v in p.items() if q.get(n) != v} for p, q in ((x, y), (y, x)))
+        L.append(f"not made alike, {k}: {x} / {y}")
     L.append("last tile (s): " + ", ".join(f"{k} {v[0]} -> {v[1]}" for k, v in d["last_s"].items()))
     if d.get("server_cpu_s"):
         L.append(f"server CPU: {d['server_cpu_s'][0]} -> {d['server_cpu_s'][1]} s (one run each: not a benchmark)")
     for c in d["changed"][:12]:
-        L.append(f"  {c['id']}: {c['triangles'][0]} -> {c['triangles'][1]} triangles at {c['lat']}, {c['lon']}")
+        L.append(f"  {c['id']} ({', '.join(c['in'])}): {c['triangles'][0]} -> {c['triangles'][1]} triangles at {c['lat']}, {c['lon']}")
     return "\n".join(L)
