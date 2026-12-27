@@ -2159,8 +2159,16 @@ def barrier_solid(edge, inward, z, h, v=None, section=JERSEY):
     return P, T, UV
 
 
-def _slabs_from_tops(P, T, UV, M, tops, side):
-    """Close each slab at its design depth using the drawn top triangles for its underside.
+def floor_slot(names):
+    """The material slot of a deck shape's tunnel floors (deck()), or None: the second of its two DECK_SIDE slots. names:
+    the shape's materials, in order."""
+    at = [k for k, n in enumerate(names) if n == DECK_SIDE]
+    return at[1] if len(at) > 1 else None
+
+
+def _slabs_from_tops(P, T, UV, M, tops):
+    """Close each slab at its design depth using the drawn top triangles for its underside. tops: {(the material of its
+    sides and underside, its depth): the indices of its pieces' tops in P}.
     The welded outline has walls only at exposed edges. Taking each piece separately left 13 cm slivers
     where a junction field retriangulated the top (Pittsburgh 40.44225,-79.99391).
     Return P, T, UV and M with absolute triangle indices."""
@@ -2169,7 +2177,7 @@ def _slabs_from_tops(P, T, UV, M, tops, side):
     off = np.r_[0, np.cumsum([len(a) for a in P])]
     drop = set()
     add = []
-    for depth, idx in sorted(tops.items()):
+    for (side, depth), idx in sorted(tops.items()):
         pp = np.concatenate([P[i] for i in idx], dtype=np.float64)
         uu = np.concatenate([UV[i] for i in idx], dtype=np.float64)
         base = np.r_[0, np.cumsum([len(P[i]) for i in idx])]
@@ -2262,8 +2270,15 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
     if DECK_TOP not in mats:
         mats.append(DECK_TOP)
     top = mats.index(DECK_TOP)
+    # (the tunnels' floor slabs in a slot of their own, of the same concrete: what the hand-over knows them by, in the
+    # shape read back from its file too (floor_slot). A bridge's hand-over takes its deck's slab and end face away, and
+    # took the last 21 m of Fort Pitt's outbound tube's floor with them, 2026-12-26)
+    floor = side
+    if any(c.get("tunnel") for _r, c in rb):
+        floor = len(mats)
+        mats.append(DECK_SIDE)
     medians = _slab_medians(rb, context)
-    tops = {}               # slab depth -> the indices of its pieces' tops in P (_slabs_from_tops)
+    tops = {}               # (sides' material, slab depth) -> the indices of its pieces' tops in P (_slabs_from_tops)
     for n, (r, c) in enumerate(rb):
         left, right, v, m, layer, z = r
         active_field = junctions.get(c.get('fid'))
@@ -2288,17 +2303,18 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
         across = float(np.median(dnp.hypot(*(el - er).T))) / DECK_TOP_TILE_M
         if not c.get("surface_ref"):
             i0, nv0 = len(P), nv
-            quads(L, R, 0.0, across, v * DECK_TOP_V, v * DECK_TOP_V, top if not c.get("tunnel") else side,
+            quads(L, R, 0.0, across, v * DECK_TOP_V, v * DECK_TOP_V, top if not c.get("tunnel") else floor,
                   np.array([0.0, 0.0, 1.0]))
             # the slab a closed solid from its top's own outline (the user, 2026-11-07: watertight): sides straight down
             # `slab` from every edge of the top as drawn (a junction field retriangulates the top: sides built from the
             # chunk's edge rows left 13 cm slivers between them, Pittsburgh 40.44225,-79.99391), the underside under them
+            under = floor if c.get("tunnel") else side
             if shells.ON:
-                tops.setdefault(round(slab, 3), []).append(i0)
+                tops.setdefault((under, round(slab, 3)), []).append(i0)
             else:               # (BNE_WATERTIGHT off: the slab's sides and underside from the chunk's edge rows, as before)
-                quads(L, Lb, 0.0, 0.1, v, v, side, out_l)
-                quads(R, Rb, 0.0, 0.1, v, v, side, -out_l)
-                quads(Lb, Rb, 0.0, 1.0, v, v, side, np.array([0.0, 0.0, -1.0]))
+                quads(L, Lb, 0.0, 0.1, v, v, under, out_l)
+                quads(R, Rb, 0.0, 0.1, v, v, under, -out_l)
+                quads(Lb, Rb, 0.0, 1.0, v, v, under, np.array([0.0, 0.0, -1.0]))
         if c.get("tunnel"):                     # a tunnel's floor: the slab alone
             continue
         # girders under the slab
@@ -2348,7 +2364,7 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
         # clearance assumed it, "some bridges are thicker than others"); the girder kits will split it into slab and
         # girders. M4 drew the slab's share alone: the underside 1 m over the depth the floors kept)
         slab = float(c["deck_depth"]) if c.get("rs_face") else DECK_DEPTH * c["deck_depth"] / (DECK_DEPTH + GIRDER_D)
-        tops.setdefault(round(slab, 3), []).append(len(P))
+        tops.setdefault((side, round(slab, 3)), []).append(len(P))
         P.append(pp - origin)
         UV.append(pp[:, :2] / DECK_TOP_TILE_M)
         T.append(c["T"] + nv)
@@ -2367,7 +2383,7 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
             M.append(np.full(len(bt), side))
             nv += len(bp)
     if tops:                # (the tops of a deck's pieces closed together: their shared end rows weld, no wall between)
-        P, T, UV, M = _slabs_from_tops(P, T, UV, M, tops, side)
+        P, T, UV, M = _slabs_from_tops(P, T, UV, M, tops)
         nv = sum(len(a) for a in P)
     for p in _piers_clear(piers, rb):
         _pier(p, origin, P, T, UV, M, side)

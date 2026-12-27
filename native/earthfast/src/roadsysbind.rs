@@ -685,8 +685,7 @@ fn lines2(name: &str, v: &[(PyReadonlyArray2<'_, f64>, f64)]) -> PyResult<Vec<ro
 /// handover.rs): bridges [(line (n, 2), half width)], grounds the same (every ground part of a road), tunnels [line];
 /// s the terrain lattice's square. drops(x, y): the m every evaluator of the physics ground lowers it by there.
 /// (627) crossed [(line (n, 2), kind: 1 railway, 3 waterway)] and nbi [None or (skew deg, length m, cos, sin)] per
-/// bridge part: the ends skewed by roadsys skew.rs's rule (None: square, as before); skews() lists them. tubes: a bool
-/// per ground part, whether it is a tunnel (its floor slab is not the deck's: the hand-over takes none of it).
+/// bridge part: the ends skewed by roadsys skew.rs's rule (None: square, as before); skews() lists them.
 #[pyclass(frozen)]
 #[allow(clippy::type_complexity)]
 pub struct RoadsysEnds { ends: roadsys::handover::Ends,
@@ -696,11 +695,11 @@ pub struct RoadsysEnds { ends: roadsys::handover::Ends,
 #[pymethods]
 impl RoadsysEnds {
     #[new]
-    #[pyo3(signature = (bridges, grounds, tunnels, s, crossed=None, nbi=None, noskew=None, tubes=None))]
+    #[pyo3(signature = (bridges, grounds, tunnels, s, crossed=None, nbi=None, noskew=None))]
     #[allow(clippy::type_complexity)]
     fn new(bridges: Vec<(PyReadonlyArray2<'_, f64>, f64)>, grounds: Vec<(PyReadonlyArray2<'_, f64>, f64)>,
            tunnels: Vec<PyReadonlyArray2<'_, f64>>, s: f64, crossed: Option<Vec<(PyReadonlyArray2<'_, f64>, i64)>>,
-           nbi: Option<Vec<Option<(f64, f64, f64, f64)>>>, noskew: Option<Vec<bool>>, tubes: Option<Vec<bool>>) -> PyResult<Self> {
+           nbi: Option<Vec<Option<(f64, f64, f64, f64)>>>, noskew: Option<Vec<bool>>) -> PyResult<Self> {
         let b = lines2("RoadsysEnds bridges", &bridges)?;
         let g = lines2("RoadsysEnds grounds", &grounds)?;
         let mut t = Vec::with_capacity(tunnels.len());
@@ -728,10 +727,7 @@ impl RoadsysEnds {
                 Some(k)
             }
         };
-        let tubes = tubes.unwrap_or_default();
-        if !tubes.is_empty() && tubes.len() != g.len() { return Err(PyValueError::new_err("RoadsysEnds tubes: one per ground part")); }
-        let tubes = g.iter().zip(&tubes).filter(|(_, &on)| on).map(|(p, _)| p.clone()).collect();
-        let ends = roadsys::handover::Ends::build(&b, g.clone(), &t, s, sk.as_ref()).with_tubes(tubes);
+        let ends = roadsys::handover::Ends::build(&b, g.clone(), &t, s, sk.as_ref());
         Ok(RoadsysEnds { ends, src: (b, g, t, sk), input_digest: Default::default() })
     }
     /// SHA-256 of the hand-over's replay inputs, including crossings, inventory and square-end flags.
@@ -853,7 +849,7 @@ pub fn roadsys_handover_input<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds
                                    zpre: Option<PyReadonlyArray2<'py, f64>>) -> PyResult<Bound<'py, PyBytes>> {
     let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv, zpre.as_ref())?;
     let (b, gr, tu, sk) = &ends.src;
-    Ok(PyBytes::new(py, &roadsys::handover::encode_input(b, gr, tu, &soup, top, &g, tile_uv, sk.as_ref(), &ends.ends.tubes)))
+    Ok(PyBytes::new(py, &roadsys::handover::encode_input(b, gr, tu, &soup, top, &g, tile_uv, sk.as_ref())))
 }
 
 /// (666) The abutment's seat as the hand-over decides it (handover.rs seat_plan): on the UNSEATED lattice (z, drop:
