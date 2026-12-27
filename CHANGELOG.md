@@ -60,6 +60,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Map, Cache layer: files removed from the cache while the map is being moved should no longer stay shown as cached until the next start. Not yet checked in a game.
 - 2D map: on smaller windows (1280x720) and in longer languages the top bar's buttons should now stay readable, on a second row if needed, and the GPS box, Places and the Layers and Players menus should no longer cover each other. Not yet checked in a game.
 - 2D map: the distance you have driven should now be easy to read, on the same dark background as the weather badge. Not yet checked in a game.
+- 2D map: the distance driven, the roads driven layer, the zoom, the controller hints and a few messages should now appear in your language, and a station's distance should follow the game's units. Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 

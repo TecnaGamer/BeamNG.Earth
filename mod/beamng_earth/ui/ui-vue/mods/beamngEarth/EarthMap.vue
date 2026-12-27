@@ -46,7 +46,7 @@
       <div v-if="selecting" class="pad-hint" :class="{ 'beside-panel': panelOpen }" :style="{ top: hintTop + 'px' }">{{ selectHint }}</div>
       <!-- a controller: the point A picks (the centre; padTick) -->
       <div v-if="padMode" class="pad-cross" />
-      <div v-if="padMode && !selecting" class="pad-hint" :class="{ 'beside-panel': panelOpen }" :style="{ top: hintTop + 'px' }">{{ t('map.rightStickMoveLTRT', { state: state.gps ? "clear GPS" : "set GPS here", state2: state.gps &&
+      <div v-if="padMode && !selecting" class="pad-hint" :class="{ 'beside-panel': panelOpen }" :style="{ top: hintTop + 'px' }">{{ t('map.rightStickMoveLTRT', { state: state.gps ? t('map.hintClearGPS') : t('map.hintSetGPS'), state2: state.gps &&
         state.gps.autodrive ? t('map.hintStopAutodrive') : t('map.hintAutodrive') }) }}</div>
       <svg class="map-grid" :width="w" :height="h">
         <g v-if="layersOn" :transform="lineTransform">
@@ -105,7 +105,7 @@
         class="marker station"
         :class="m.kind"
         :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
-        :title="(stationName(m)) + ' (' + m.km + ' km)'"
+        :title="stationName(m) + ' (' + fmtMiles(m.km * 1000) + ')'"
         @mousedown.stop
         @click.stop="setGps(m.lat, m.lon, stationName(m))"
       >
@@ -121,7 +121,7 @@
         :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
         :title="mp.title(m, t, number)"
         @mousedown.stop
-        @click.stop="setGps(m.lat, m.lon, m.name || 'Power plant')"
+        @click.stop="setGps(m.lat, m.lon, m.name || t('map.powerPlants.name'))"
       >
         <div class="station-icon">{{ mp.ICON[m.fuel] }}</div>
         <div v-if="m.showLabel" class="marker-label">{{ m.name }}</div>
@@ -181,9 +181,8 @@
         <span v-if="weatherBadge.temp != null">{{ weatherBadge.temp }}</span>
         <span v-if="weatherBadge.localTime">{{ weatherBadge.localTime }}</span>
       </div>
-      <div v-if="state.roadsDriven && state.roadsDriven.totalKm > 0" class="weather-badge" title="Exploration Odometer (Issue #365): Total distance driven on Earth">
-        <span>DRIVEN</span>
-        <span>{{ fmtMiles((state.roadsDriven.totalKm || 0) * 1000) }}</span>
+      <div v-if="state.roadsDriven && state.roadsDriven.totalKm > 0" class="weather-badge" :title="t('map.roadsDriven.help')">
+        {{ t('map.roadsDriven.badge', { distance: fmtMiles(state.roadsDriven.totalKm * 1000) }) }}
       </div>
       <div class="search" @mousedown.stop @focusin="searchFocused = true; searchPicked = false" @focusout="searchFocusOut">
         <div class="search-field">
@@ -299,7 +298,7 @@
             <input type="checkbox" v-model="cacheOn" /> {{ t('map.cache') }} <span class="layer-hint">{{ t('map.downloadedData') }}</span></label>
           <BngSelect v-if="cacheOn" class="cache-select" :value="cacheMode" :options="cacheModeOptions"
                      :config="cacheSelectConfig" @valueChanged="v => (cacheMode = v)" />
-          <label class="layer-opt"><input type="checkbox" v-model="roadsDrivenOn" /> Roads driven tracker
+          <label class="layer-opt"><input type="checkbox" v-model="roadsDrivenOn" /> {{ t('map.roadsDriven.layer') }}
             <span class="layer-hint" v-if="state.roadsDriven">({{ fmtMiles((state.roadsDriven.totalKm || 0) * 1000) }})</span></label>
           <template v-if="debugAvail">
           <div class="panel-sub">Debug Overlays</div>
@@ -327,7 +326,7 @@
         <span class="cache-swatch" :style="{ background: c.css }"></span>{{ c.name }}<span v-if="c.note" class="layer-hint">&nbsp;{{ c.note }}</span>
       </div>
       <div v-if="cacheMode === 'elevation' || cacheMode === 'imagery'" class="cache-legend-hint">{{ t('map.cacheLegendPartialCoverage') }}</div>
-      <div v-if="cacheMsg" class="cache-legend-hint">{{ messageText(cacheMsg) }}</div>
+      <div v-if="cacheMsg" class="cache-legend-hint">{{ mapMessage(cacheMsg) }}</div>
     </div>
 
     <div v-if="debugOn" class="debug-legend" :class="{ 'beside-panel': panelOpen }" @mousedown.stop @wheel.stop aria-live="polite">
@@ -443,16 +442,16 @@
       <div v-if="areaAsk.route" class="panel-row route-width">
         <span class="layer-hint">{{ t('map.widthEachSide') }}</span>
         <button v-for="o in ROUTE_WIDTHS" :key="o.m" class="map-btn small" :class="{ primary: areaAsk.half === o.m }"
-                :disabled="areaAsk.busy" @click="askRoute(o.m)">{{ metricUnits ? o.km : o.mi }}</button>
+                :disabled="areaAsk.busy" @click="askRoute(o.m)">{{ metricUnits ? number(o.km, 1) + ' km' : o.mi }}</button>
       </div>
       <div v-if="!areaAsk.plan" class="confirm-where">{{ t('map.workingOutWhatItNeeds') }}</div>
       <template v-else-if="areaAsk.plan.ok">
         <div class="confirm-where"><template v-if="areaAsk.plan.km != null">{{ t('map.ofRoute', { fmtMiles: fmtMiles(areaAsk.plan.km * 1000) }) }}
           </template><span data-area-estimate>{{ areaEstimate || criticalText('map.preCacheDetailsUnavailable', 'Download details are unavailable. Try again when the translations load.') }}</span></div>
-        <div v-for="hst in areaHosts" :key="hst[0]" class="area-host">{{ t('map.requests', { hst: hst[0], hst2: hst[1].toLocaleString() }) }}<template
+        <div v-for="hst in areaHosts" :key="hst[0]" class="area-host">{{ t('map.requests', { hst: hst[0], hst2: hst[1] }) }}<template
           v-if="hst[2] > 1"> {{ t('map.aboutDaysItsDailyLimit', { Math: Math.ceil(hst[2]) }) }}</template></div>
         <div v-if="areaAsk.plan.excluded && areaAsk.plan.excluded.length" class="confirm-warn">{{ t('map.notIncludedTheseSourcesAre', { areaAsk: areaAsk.plan.excluded.join(", ") }) }}</div>
-        <div v-if="areaAsk.plan.worldTiles" class="confirm-where">{{ t('map.buildsRoadTilesAheadNot', { areaAsk: areaAsk.plan.worldTiles.toLocaleString(), areaAsk2: areaAsk.plan.worldMissing.toLocaleString() }) }}</div>
+        <div v-if="areaAsk.plan.worldTiles" class="confirm-where">{{ t('map.buildsRoadTilesAheadNot', { areaAsk: areaAsk.plan.worldTiles, areaAsk2: areaAsk.plan.worldMissing }) }}</div>
         <div class="area-note">{{ criticalText("map.itDownloadsInTheBackground", "It downloads in the background, slower while you drive, and the data is kept when the cache is cleared or full.") }}<template v-if="!areaWorld"> {{ t('map.theWorldItselfIsStill') }}</template></div>
         <div class="panel-row area-name-row">
           <input v-model="areaName" class="panel-input" @focus="typing(true)" @blur="typing(false)" :placeholder="t('map.nameOptional')"
@@ -541,7 +540,7 @@
           </div>
         </div>
         <div v-if="!areaList.length" class="panel-empty">{{ t('map.nothingPreCachedYet') }}</div>
-        <div v-if="areaMsg" class="panel-msg" :class="{ warn: areaMsgError }">{{ messageText(areaMsg) }}</div>
+        <div v-if="areaMsg" class="panel-msg" :class="{ warn: areaMsgError }">{{ mapMessage(areaMsg) }}</div>
 
         <div class="panel-sub">{{ t('map.recentPlaces') }}</div>
         <div v-for="r in recentList" :key="'r' + r.index + '_' + r.lat" class="panel-item">
@@ -563,7 +562,7 @@
     <div class="map-bottom" :class="{ 'beside-panel': panelOpen }">
       <div class="bottom-left-group">
         <span class="cursor-pos">{{ cursorText }}</span>
-        <div class="scale-bar-wrap" title="Map Scale">
+        <div class="scale-bar-wrap" :title="t('map.scale')">
           <div class="scale-bar" :style="{ width: scaleBar.px + 'px' }"></div>
           <span class="scale-label">{{ scaleBar.label }}</span>
         </div>
@@ -576,7 +575,7 @@
 </template>
 
 <script setup>
-import { t, criticalText, direction, notice as translatedNotice, messageText, number } from "./i18n.js"
+import { t, criticalText, direction, notice as translatedNotice, number } from "./i18n.js"
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
 import { vBngOnUiNav } from "@/common/directives"
@@ -898,15 +897,15 @@ const creditsFull = ref(false)          // the credits' whole text (else two lin
 const attributionText = computed(() => {
   if (!state.value.mapPort) return ""
   const sat = baseLayer.value === "sat"
-  const parts = [mm.layerCredits(tileBaseLayer.value, labelsOn.value)]   // the EOX map / labels layers shown
+  const parts = [mm.layerCredits(tileBaseLayer.value, labelsOn.value, t)]   // the EOX map / labels layers shown
   const cba = state.value.creditsByArea
   if (cba) {                                // only the imagery sources the view shows (the server's areas)
     const v = view.value
     const list = sat ? toArray(cba.imagery).map(c => (Array.isArray(c) ? c : toArray(c))) : []
-    parts.push(mm.creditsFor(list, cba.other || "", mm.viewBox(v.lat, v.lon, v.z, w.value, h.value, 0)))
+    parts.push(mm.creditsFor(list, cba.other || "", mm.viewBox(v.lat, v.lon, v.z, w.value, h.value, 0), t))
   } else if (sat) {
     const a = state.value.attribution || ""
-    parts.push(a.startsWith("Imagery") ? "Map " + a.charAt(0).toLowerCase() + a.slice(1) : a)
+    parts.push(a.startsWith("Imagery: ") ? t("map.credits.imagery", { sources: a.slice(9) }) : a)
   }
   return parts.filter(Boolean).join("; ")
 })
@@ -1074,7 +1073,7 @@ const grid = computed(() => {
 
 const cursorText = computed(() => {
   const c = cursor.value
-  const z = `zoom ${view.value.z.toFixed(1)}`
+  const z = t("map.zoomLevel", { zoom: number(view.value.z, 1) })
   return c ? `${mm.fmtLatLon(c.lat, c.lon)}   ${z}` : z
 })
 
@@ -1160,7 +1159,7 @@ const scaleBar = computed(() => {
     ]
     const dist = steps.find(s => s >= targetM * 0.75) || steps[steps.length - 1]
     const px = Math.min(180, Math.max(25, Math.round(dist / mPerPx)))
-    const label = dist >= 1000 ? `${dist / 1000} km` : `${dist} m`
+    const label = dist >= 1000 ? `${number(dist / 1000)} km` : `${dist} m`
     return { px, label }
   } else {
     const targetFt = 100 * mPerPx * 3.28084
@@ -1172,7 +1171,7 @@ const scaleBar = computed(() => {
     const distFt = stepsFt.find(s => s >= targetFt * 0.75) || stepsFt[stepsFt.length - 1]
     const distM = distFt / 3.28084
     const px = Math.min(180, Math.max(25, Math.round(distM / mPerPx)))
-    const label = distFt >= 5280 ? `${Math.round(distFt / 5280)} mi` : `${distFt} ft`
+    const label = distFt >= 5280 ? `${number(Math.round(distFt / 5280))} mi` : `${number(distFt)} ft`
     return { px, label }
   }
 })
@@ -1836,10 +1835,10 @@ const cacheLegendRows = computed(() => {
   const detail = mode === "elevation" || mode === "imagery"
   const rows = mm.cacheLegend(mode).map(c => ({ ...c, name: t(cacheLegendKeys[c.name]), css: cacheCss(c.rgb, CACHE_ALPHA + 0.2), note: "" }))
   if (detail) {
-    const f = m => mm.fmtRes(m, cacheMetric.value)
+    const f = m => mm.fmtRes(m, cacheMetric.value, number)
     for (let i = 0; i < rows.length; i++) {
       const lo = i + 1 < rows.length ? rows[i + 1].max : 0
-      rows[i].note = rows[i].max === Infinity ? `(over ${f(lo)})` : lo ? `(${f(lo)} - ${f(rows[i].max)})` : `(under ${f(rows[i].max)})`
+      rows[i].note = rows[i].max === Infinity ? t("map.cacheLegend.over", { value: f(lo) }) : lo ? `(${f(lo)} - ${f(rows[i].max)})` : t("map.cacheLegend.under", { value: f(rows[i].max) })
     }
     rows.reverse()
   }
@@ -1983,8 +1982,8 @@ const areaRoutes = computed(() => {
 })
 // "Save route": the planned GPS route's corridor, this far each side (m)
 const ROUTE_WIDTHS = [
-  { m: 402, mi: "¼ mi", km: "0.4 km" }, { m: 805, mi: "½ mi", km: "0.8 km" },
-  { m: 1609, mi: "1 mi", km: "1.6 km" }, { m: 3219, mi: "2 mi", km: "3.2 km" },
+  { m: 402, mi: "¼ mi", km: 0.4 }, { m: 805, mi: "½ mi", km: 0.8 },
+  { m: 1609, mi: "1 mi", km: 1.6 }, { m: 3219, mi: "2 mi", km: 3.2 },
 ]
 const routeHalf = ref(805)
 // "Build the world too" (server areas.py mode "world"): the estimate asked again with it
@@ -2023,7 +2022,7 @@ function askRoute(half) {
           else areaAsk.value = { ...areaAsk.value, error: t('common.companionTimeout') }
           return
         }
-        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || "Not possible") }
+        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : res.error ? String(res.error) : translatedNotice('map.error.areaNotPossible') }
       })
     }
     setTimeout(poll, 100)
@@ -2050,7 +2049,7 @@ function askArea(again) {
           else areaAsk.value = { ...areaAsk.value, error: t('common.companionTimeout') }
           return
         }
-        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || "Not possible") }
+        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : res.error ? String(res.error) : translatedNotice('map.error.areaNotPossible') }
       })
     }
     setTimeout(poll, 100)
@@ -2082,7 +2081,7 @@ function confirmArea() {
         if (!areaLive(seq)) return
         if (!res) { if (++tries < 60) setTimeout(poll, 150); else areaAsk.value = { ...a, busy: false, error: t('common.companionTimeout') }; return }
         if (!res.ok && res.stale && a.route) { askRoute(a.half); return }   // (another leg since: estimated again)
-        if (!res.ok) { areaAsk.value = { ...a, busy: false, error: String(res.error || "Not saved") }; return }
+        if (!res.ok) { areaAsk.value = { ...a, busy: false, error: res.error ? String(res.error) : translatedNotice('map.error.areaNotSaved') }; return }
         cancelSelect()
         showPlaces()
         areaMsg.value = areaFast.value ? translatedNotice('map.preCacheFastRunning')
@@ -2455,7 +2454,7 @@ const gpsScreen = computed(() => {
 })
 // a height for the route's elevation profile, in the game's length unit (fmtMiles)
 function fmtHeight(m) {
-  return state.value.gps && state.value.gps.metric ? `${Math.round(m)} m` : `${Math.round(m * 3.28084)} ft`
+  return state.value.gps && state.value.gps.metric ? `${number(Math.round(m))} m` : `${number(Math.round(m * 3.28084))} ft`
 }
 function fmtMiles(m) {
   // (the game's own length unit, Options > Display: gps.lua's metric; GitHub #327. uiMapState's own metric with no
