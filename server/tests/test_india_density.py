@@ -4,6 +4,7 @@ are as before."""
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -14,6 +15,8 @@ import buildings as bld  # noqa: E402
 import countrybounds  # noqa: E402
 import fast  # noqa: E402
 import geodesy  # noqa: E402
+import germany  # noqa: E402
+import revisit  # noqa: E402
 from test_buildings import Feats  # noqa: E402
 
 INDIA = geodesy.EnuFrame(27.857, 79.885, 0.0)       # Shahjahanpur
@@ -130,6 +133,84 @@ class IndiaDensityTest(unittest.TestCase):
         self.assertEqual(len(a), len(b))
         for (x, _, _), (y, _, _) in zip(a, b):
             np.testing.assert_array_equal(x.ring, y.ring)
+
+
+class IndiaKeyTest(unittest.TestCase):
+    """The building tiles' keys name the border data the India rules read (buildings.india_key), and a lookup that fails
+    neither stops a tile nor lets it be kept (germany.code_at)."""
+    BOX = (0.0, 0.0, 256.0, 256.0)
+
+    def setUp(self):
+        germany._failed[:] = [-float("inf"), 0]
+        self.addCleanup(germany._failed.__setitem__, slice(None), [-float("inf"), 0])
+
+    def borders(self, index):
+        return mock.patch.object(countrybounds, "bundled", index if callable(index) else lambda: index)
+
+    def test_the_key_part_says_whether_the_borders_were_there(self):
+        with self.borders(countrybounds.Absent()):
+            absent = bld.india_key(INDIA, self.BOX)
+            self.assertEqual(bld.india_key(FRANCE, self.BOX), ())
+        present = bld.india_key(INDIA, self.BOX)
+        self.assertNotEqual(absent, present)
+        self.assertEqual(len(present), 1)
+        self.assertEqual(bld.india_key(FRANCE, self.BOX), ())
+        self.assertEqual(bld.india_key(USA, self.BOX), ())
+
+    def keys(self, lat, lon):
+        """Every building tile's revisit key at the place, by kind (the build itself not run)."""
+        import blockworker as bw
+        import geotiles
+
+        class Stop(Exception):
+            pass
+        real, got = revisit.key, {}
+
+        def key(kind, *parts):
+            got[kind] = real(kind, *parts)
+            raise Stop
+        st = SimpleNamespace(md=None, cache_dir="/nonexistent", grading=False, widths=None, surface=None, dem=None)
+        gx, gy = geotiles.tile_of(lat, lon)
+        with mock.patch.object(bw, "_s", st), mock.patch.object(bw, "_md_versions", lambda *a: "md"), \
+                mock.patch.object(bw, "_ground_rules", lambda: "rules"), \
+                mock.patch.object(bw, "_airport_area", lambda *a: ()), \
+                mock.patch.object(bw, "_tile_seat", lambda *a: None), mock.patch.object(revisit, "key", key):
+            for f in (lambda: bw._geo_content_key(geotiles.key(gx, gy), 15, True, False, True, False, 0.0, None, None),
+                      lambda: bw._roads_tile_cached("a", lat, lon, 15, 0, 0, "/x/o", "/v", True, 0.0, True, False, True,
+                                                    None, False, 0.0, None),
+                      lambda: bw.far_buildings_tile("a", lat, lon, 15, 0, 0, "/x/o", "/v"),
+                      lambda: bw.skyline_tile("a", lat, lon, 15, 0, 0, "/x/o", "/v")):
+                with self.assertRaises(Stop):
+                    f()
+            for kind in ("bldfar", "bldpack", "bldsky", "bldhz", "brfar"):
+                z = bw.far_geo_zoom(kind)
+                before = got.pop(kind, None)
+                with self.assertRaises(Stop):
+                    bw.far_geo(kind, *geotiles.tile_of(lat, lon, z), 15, "/x/o", "/v")
+                got["geo " + kind] = got.pop(kind)
+                if before is not None:
+                    got[kind] = before
+        return got
+
+    def test_every_building_tile_kind_is_keyed_by_it_in_india_only(self):
+        kept = ("roadsg", "roads", "bldfar", "bldsky", "geo bldfar", "geo bldpack", "geo bldsky")
+        for lat, lon, moves in ((27.857, 79.885, kept), (48.8566, 2.3522, ())):
+            with self.borders(countrybounds.Absent()):
+                absent = self.keys(lat, lon)
+            present = self.keys(lat, lon)
+            self.assertEqual(sorted(present), sorted(kept + ("geo bldhz", "geo brfar")))
+            self.assertEqual({k for k in present if present[k] != absent[k]}, set(moves))
+
+    def test_a_failed_lookup_leaves_the_old_rule_and_the_tile_is_not_kept(self):
+        def broken():
+            raise OSError("band file")
+        house = [ring(INDIA, 20, 102.2, 12, 10)]
+        with self.borders(broken), self.assertLogs(germany.log.name, "WARNING"):
+            for again in ("the failure", "its back-off"):
+                with revisit.scope() as f0:
+                    out, stats = clear(INDIA, house)
+                self.assertEqual((out, stats), ([], {"ml_dropped": 1}), again)
+                self.assertFalse(f0.complete, again)
 
 
 if __name__ == "__main__":

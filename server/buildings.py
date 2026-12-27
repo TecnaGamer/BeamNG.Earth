@@ -4837,11 +4837,24 @@ INDIA_BOX = (6.0, 68.0, 37.5, 97.5)      # (lat_min, lon_min, lat_max, lon_max):
 
 
 def _in_india(lat, lon):
-    """The point is inside India's border (INDIA_BOX first, then the bundled border bands). No border data: no."""
+    """The point is inside India's border (INDIA_BOX first, then the bundled border bands). No border data: no (india_key
+    says so in the tile's key); a lookup that fails: no, and the build is not kept (germany.code_at)."""
     if not (INDIA_BOX[0] <= lat <= INDIA_BOX[2] and INDIA_BOX[1] <= lon <= INDIA_BOX[3]):
         return False
-    import countrybounds
-    return countrybounds.bundled().at(float(lat), float(lon)) == "IN"
+    import germany
+    return germany.code_at(lat, lon) == "IN"
+
+
+def india_key(frame, box):
+    """The revisit key part of a building tile over the frame-local box (x0, y0, x1, y1): the border data India's
+    houses are told by (germany.signature: marked absent without the data, so a tile built before it came is built
+    again) where the box meets INDIA_BOX; () elsewhere (the key as before, the border data not asked)."""
+    x0, y0, x1, y1 = (float(v) for v in tuple(box)[:4])
+    la, lo, _ = frame.enu_to_geodetic(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]), np.zeros(4))
+    if la.max() < INDIA_BOX[0] or la.min() > INDIA_BOX[2] or lo.max() < INDIA_BOX[1] or lo.min() > INDIA_BOX[3]:
+        return ()
+    import germany
+    return (("in-houses-v1", germany.signature()),)
 
 
 def _clear_roads(items, carriageways, frame, x0, y0, elev, count):
