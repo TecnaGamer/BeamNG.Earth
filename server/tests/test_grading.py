@@ -1456,23 +1456,51 @@ class OverTunnels(unittest.TestCase):
         self.assertEqual([z[0][0, 1] for z in grading._zones_near(zones, e, n)], [z[0][0, 1] for z in near])
         plain = np.zeros(len(e), bool)
         roof, floor, foot = np.zeros(len(e), bool), np.full(len(e), -np.inf), np.zeros((len(e), 2))
+        under, foot_ = floor.copy(), foot.copy()        # (minus the highest floor)
         for xyz, hw in zones:
             xy = np.ascontiguousarray(xyz[:, :2])
             fast._ef.over_tunnel(plain, e, n, xy, hw, grading.TUNNEL_KEEP_IN_M)
             fast._ef.over_tunnel(roof, e, n, xy, hw - grading.TUNNEL_KEEP_M + grading.OPEN_CLEAR_M, grading.TUNNEL_KEEP_IN_M)
             fast._ef.tunnel_floor_under(floor, foot, e, n, xyz, hw)
+            fast._ef.tunnel_floor_under(under, foot_, e, n, xyz * [1.0, 1.0, -1.0], hw)
         keep = grading.Grader._over_tunnels(g, e, n)
         np.testing.assert_array_equal(keep, plain)
         some = rng.random(len(e)) < 0.8         # (apply leaves out the points whose ground hardly changes)
         keep &= some
         plain &= some
         was = plain.copy()
-        fast._ef.tunnel_clear_lanes(plain, e, n, base, roof, floor, foot, roads.a, roads.b, roads.za, roads.zb, roads.rh,
-                                    grading.OPEN_CLEAR_M, grading.OPEN_DROP_M)
+        lines = [(xyz, hw - grading.TUNNEL_KEEP_M + grading.OPEN_CLEAR_M) for xyz, hw in zones]
+        fast._ef.tunnel_clear_lanes(plain, e, n, base, roof, floor, -under, foot, roads.a, roads.b, roads.za, roads.zb,
+                                    roads.rh, lines, grading.TUNNEL_KEEP_IN_M, grading.OPEN_CLEAR_M, grading.OPEN_DROP_M)
         grading.Grader._clear_opens(g, keep, e, n, base, roads)
         np.testing.assert_array_equal(keep, plain)
         self.assertGreater(int((was & ~plain).sum()), 100)
         self.assertGreater(int(plain.sum()), 1000)
+
+
+class OwnCellsTest(unittest.TestCase):
+    """_Planner._own_cells: a point's map cells are its own, whatever other points are asked with it."""
+
+    def test_a_points_cells_are_the_same_alone_and_among_others(self):
+        import mapcells
+        rng = np.random.default_rng(3)
+        for lat0, lon0 in ((39.26, -76.57), (-33.8, 151.2), (69.65, 18.95), (0.0, 0.0), (52.0, 179.999)):
+            lon1, lat1 = mapcells.cell_of(lat0, lon0).bounds()[:2]      # (a corner where four cells meet)
+            la = lat1 + rng.uniform(-0.012, 0.012, 400)
+            lo = (lon1 + rng.uniform(-0.03, 0.03, 400) + 180.0) % 360.0 - 180.0
+            for reach in (None, grading.PORTAL_REACH_M):
+                got = grading._Planner._own_cells(la, lo, reach)
+                self.assertGreater(len(got), 3)
+                of = {}
+                for keys, idx in got:
+                    self.assertEqual(len(set(keys)), len(keys))
+                    of.update((int(i), keys) for i in idx)
+                self.assertEqual(sorted(of), list(range(400)))
+                for i in range(0, 400, 5):
+                    self.assertEqual(grading._Planner._own_cells(la[i:i + 1], lo[i:i + 1], reach), [(of[i], None)])
+                    self.assertIn(mapcells.cell_of(la[i], lo[i]), of[i])
+                    self.assertLessEqual(set(of[i]), set(grading._Planner._keys(la[i:i + 1], lo[i:i + 1], reach)))
+        self.assertIsNone(grading._Planner._own_cells(np.array([85.2]), np.array([10.0])))
 
 
 class OpenTunnelsOrderTest(unittest.TestCase):

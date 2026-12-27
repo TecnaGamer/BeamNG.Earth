@@ -684,7 +684,7 @@ class MeetingTubes(unittest.TestCase):
         found = []
         for z in (0.0, 9.0):            # (the approach at the tube's level; one far over it is no neighbour)
             tunnels = types.SimpleNamespace(parts=lambda cells, box: parts, height=lambda fid: roadmesh.TUNNEL_H,
-                                            mouth=lambda fid: (False, True), frame=FRAME,
+                                            mouth=lambda fid: (False, True), frame=FRAME, cell_fn=lambda key: f,
                                             elev=lambda la, lo, z=z: np.full(np.shape(la), z))
             mesh = roadmesh.tunnel(roads._tunnel_chunks(tunnels, [f], (-100.0, -100.0, 100.0, 100.0)), (0.0, 0.0, 0.0))
             tri = np.asarray(mesh[0])[np.asarray(mesh[1])]
@@ -895,7 +895,8 @@ class RoadsAtTubes(unittest.TestCase):
             def __len__(self):
                 return 1
         tunnels = types.SimpleNamespace(parts=lambda cells, box: [tube], elev=lambda la, lo: np.full(len(la), 6.0),
-                                        heights={"t.0#0": tube_h} if tube_h else {}, mouths={})
+                                        heights={"t.0#0": tube_h} if tube_h else {}, mouths={},
+                                        cell_fn=lambda key: None)       # (the street runs into no tunnel)
         x, y = np.asarray(x, float), np.asarray(y, float)
         with mock.patch.object(roads, "road_specs", return_value=[Spec(8.0, "paved", False, "residential")]), \
                 mock.patch.object(roads, "ground_parts", return_value=[street]), \
