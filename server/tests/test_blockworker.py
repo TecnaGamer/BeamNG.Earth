@@ -388,6 +388,22 @@ class SkinInputsTest(unittest.TestCase):
         self.assertIsNone(blockworker._skin_inputs(key, out, lambda: built.append(1)), "gone: built again")
         self.assertEqual(built, [1])
 
+    def test_ordinary_skin_cache_hit_needs_no_content_inputs(self):
+        import geotiles
+        import revisit
+        tile = geotiles.geobox(*geotiles.tile_of(LAT, LON)[-2:])
+        name = blockworker.geo_names(tile.key, 1)["json"]
+        cached = ({name: b'{"anchorId":1}'}, {"h": "hit"})
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir=out)),                 mock.patch.object(blockworker, "_tile_seat", return_value=None),                 mock.patch.object(blockworker, "_skin_key", return_value="skin"),                 mock.patch.object(revisit, "load", return_value=cached),                 mock.patch.object(blockworker, "_skin_inputs", side_effect=AssertionError("cache hit reads no inputs")):
+            result = blockworker._geo_skin(1, LAT, LON, 15, tile.gx, tile.gy, out, "/v", True, 0., .1,
+                                           lambda: None, ckey="content")
+            self.assertEqual(result[1]["h"], "hit")
+            # A short session input must not prevent an otherwise valid cached ordinary skin from being replayed.
+            Path(out, blockworker.geo_names(tile.key)["inputs"]).write_bytes(b"short")
+            result = blockworker._geo_skin(1, LAT, LON, 15, tile.gx, tile.gy, out, "/v", True, 0., .1,
+                                           lambda: None, ckey="content")
+            self.assertEqual(result[1]["h"], "hit")
+
     def test_used_inputs_survive_capacity_and_can_be_shed(self):
         import pickle
 

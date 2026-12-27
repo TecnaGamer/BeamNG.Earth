@@ -1345,7 +1345,8 @@ class DriveTest(Base):
                                    ("railcol2", "railcol2", True), ("tunnel", "", True), ("barrier", "", True), ("road", "", False),
                                    ("wire", "", False), ("speeds", "", False), ("cliff2", "", False), ("cliffStrip1", "", False),
                                    ("cliffCol1", "", True), ("buscol", "", True),
-                                   ("boundary2", "", True), ("hedge", "", False), ("hedge3", "", False)):
+                                   ("boundary2", "", True), ("hedge", "", False), ("hedge3", "", False),
+                                   ("modelRamp", "", False), ("modelRampCol", "", True)):
             self.assertEqual(drive.solid_part(what, set(parts.split())), solid, (what, parts))
 
 
