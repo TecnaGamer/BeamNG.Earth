@@ -108,6 +108,75 @@ SPECIES_ABI = 1         # species.rs' interface by name: 702 alone cannot tell a
                         # without (tq334's ledger is 702 too; F2 of PR #1545's review)
 
 
+_MODEL_SHAPE_CALLS = (
+    "_wedge_mask",
+    "_support_z", "rotate_xz",
+    "_load_stl", "load_local_model",
+)
+
+
+def model_shape_api(host=None):
+    """Require a complete model geometry kernel before starting the world server."""
+    require(MIN_VERSION, "model geometry")
+    api = getattr(_ef, "threedshape", None)
+    revision = getattr(_ef, "THREED_SHAPE_ABI", None)
+    if (type(revision) is not int or revision != 1 or
+            not all(callable(getattr(api, name, None)) for name in _MODEL_SHAPE_CALLS)):
+        raise NativeMissing(f"Missing THREED_SHAPE_ABI 1. {REBUILD}{_loaded()}")
+    if host is not None and (getattr(api, "_host", None) is not host or
+                             getattr(host, "_shape_api", None) is not api or
+                             not all(getattr(host, name, None) is getattr(api, name)
+                                     for name in _MODEL_SHAPE_CALLS)):
+        raise NativeMissing(f"Stale THREED_SHAPE_ABI 1 bindings. {REBUILD}{_loaded()}")
+    return api
+
+
+_MODEL_YAW_CALLS = (
+    "_knn_edge_histogram",
+    "_edge_histogram",
+    "_dominant_angle", "_yaw_from_angles",
+    "_ring_cache_path", "_seed_ring_cache", "osm_yaw",
+)
+
+
+def model_yaw_api(host=None):
+    """Require a complete model orientation kernel before starting the world server."""
+    require(MIN_VERSION, "model orientation")
+    api = getattr(_ef, "threedyaw", None)
+    revision = getattr(_ef, "THREED_YAW_ABI", None)
+    if (type(revision) is not int or revision != 1 or
+            not all(callable(getattr(api, name, None)) for name in _MODEL_YAW_CALLS)):
+        raise NativeMissing(f"Missing THREED_YAW_ABI 1. {REBUILD}{_loaded()}")
+    if host is not None and (getattr(api, "_host", None) is not host or
+                             getattr(host, "_yaw_api", None) is not api or
+                             not all(getattr(host, name, None) is getattr(api, name)
+                                     for name in _MODEL_YAW_CALLS)):
+        raise NativeMissing(f"Stale THREED_YAW_ABI 1 bindings. {REBUILD}{_loaded()}")
+    return api
+
+
+_MODEL_POSITION_CALLS = (
+    "threed_position_override",
+    "threed_position_fixes",
+    "threed_position_fix",
+    "threed_model_position",
+    "threed_credit_position",
+    "threed_osm_polygon_position",
+    "threed_desc_position",
+    "threed_latlon_dist_m",
+)
+
+
+def model_position_api():
+    # Check the entire placement API before servicing the first tile.
+    require(MIN_VERSION, "model positioning")
+    revision = getattr(_ef, "THREED_POSITION_ABI", None)
+    if (type(revision) is not int or revision != 1 or
+            not all(callable(getattr(_ef, name, None)) for name in _MODEL_POSITION_CALLS)):
+        raise NativeMissing(f"Missing THREED_POSITION_ABI 1. {REBUILD}{_loaded()}")
+    return _ef
+
+
 def require_far_lease(what):
     """Raise NativeMissing unless the module speaks exactly the far slot lease interface this server's Python does
     (earthfast's FAR_LEASE_ABI: restore_batches' publish callable, restore_publish / restore_finished by lease,

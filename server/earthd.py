@@ -15038,6 +15038,16 @@ def _local_locks(ap, cache_dir):
 def run(ap, args):
     try:            # first, before any startup work (the CDN lookups below fetch): a mixed install never serves
         fast.require_far_lease("the world server")      # (with fast.require(MIN_VERSION): every kernel it calls)
+        if not callable(getattr(fast, "model_shape_api", None)):
+            raise fast.NativeMissing(f"Missing THREED_SHAPE_ABI 1. {fast.REBUILD}{fast._loaded()}")
+        import threedmr
+        fast.model_shape_api(threedmr)
+        if not callable(getattr(fast, "model_yaw_api", None)):
+            raise fast.NativeMissing(f"Missing THREED_YAW_ABI 1. {fast.REBUILD}{fast._loaded()}")
+        fast.model_yaw_api(threedmr)
+        if not callable(getattr(fast, "model_position_api", None)):
+            raise fast.NativeMissing(f"Missing THREED_POSITION_ABI 1. {fast.REBUILD}{fast._loaded()}")
+        fast.model_position_api()
     except fast.NativeMissing as ex:
         log.error("startup refused: %s", ex)            # (the launcher's "Last error": server_start_diagnostic)
         raise SystemExit(str(ex))

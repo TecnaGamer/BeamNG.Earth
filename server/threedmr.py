@@ -37,6 +37,7 @@ import time
 import os
 import re
 import struct
+import sys as _shape_sys
 import subprocess
 import urllib.error
 import urllib.parse
@@ -408,78 +409,19 @@ def local_signature(cache_dir):
     return tuple(out)
 
 
-def _load_stl(path, factor):
-    """(positions, uvs, tris, normals, textures, tri_materials) of a binary STL file (load_local_model's own
-    .stl branch). STL carries no vertex indexing at all (every triangle owns its own 3 vertices, never
-    shared with another's), so tris is simply arange(3 * n).reshape(-1, 3) over n = the file's own triangle
-    count. uvs are all zero (STL carries none). normals are computed from the geometry itself - a numpy
-    cross product per triangle, repeated over its own 3 vertices - rather than trusted from the file's own
-    per-facet normal field: several STL exporters write that field as all-zero, which would otherwise shade
-    the whole mesh black. textures is a single untextured slot, tinted by `factor` (load_local_model's own,
-    sRGB) when given, else left to the engine's own default (materials._material_stage's grey fallback).
-
-    An ASCII STL ("solid ... endsolid", free-form text, no fixed per-triangle byte layout) is not decoded:
-    raised as UnsupportedModelError with a clear message, rather than silently returning an empty/garbled
-    mesh - told apart from a binary STL by its header's own triangle count not matching the file's actual
-    size (84 + 50 bytes per triangle: 80-byte header, 4-byte count, 50 bytes - 12 normal + 36 vertex + 2
-    attribute - per triangle)."""
-    with open(path, "rb") as f:
-        data = f.read()
-    if len(data) < 84:
-        raise UnsupportedModelError(
-            f"local model {path}: not a binary STL (file too small)"
-        )
-    ntris = struct.unpack_from("<I", data, 80)[0]
-    if len(data) != 84 + 50 * ntris:
-        raise UnsupportedModelError(
-            f"local model {path}: not a binary STL (ASCII STL is not supported)"
-        )
-    rec_dtype = np.dtype([("normal", "<f4", 3), ("verts", "<f4", 9), ("attr", "<u2")])
-    records = np.frombuffer(data, dtype=rec_dtype, count=ntris, offset=84)
-    positions = records["verts"].reshape(ntris * 3, 3).astype(np.float64)
-
-    e0 = positions[1::3] - positions[0::3]
-    e1 = positions[2::3] - positions[0::3]
-    face_normals = np.cross(e0, e1)
-    lengths = dnp.norm(face_normals, axis=1, keepdims=True)
-    lengths[lengths == 0] = 1.0
-    normals = np.repeat(face_normals / lengths, 3, axis=0)
-
-    tris = np.arange(ntris * 3, dtype=np.int64).reshape(-1, 3)
-    uvs = np.zeros((ntris * 3, 2), np.float64)
-    textures = [(None, None, tuple(factor) if factor else None, False, None, True)]
-    tri_materials = np.zeros(ntris, np.int64)
-    return positions, uvs, tris, normals, textures, tri_materials
-
-
-def load_local_model(cache_dir, entry):
-    """(positions, uvs, tris, normals, textures, tri_materials) of a local_models() entry - the local
-    catalog's own counterpart of gltf_mesh, for a mesh with no 3dmr.eu base to fetch/decode through
-    fetch_model. entry["file"] (a .stl or .glb, in the very same <cache_dir>/threedmr_cache/ local_models()
-    itself read from) decides the decoder: .glb is handed straight to gltf_mesh (its own materials carried
-    through as-is - entry's own "factor", if any, is NOT applied on top: a glb already carries its own
-    material colours, unlike a factor-less STL which has no colour of its own at all); .stl goes through
-    _load_stl (entry's own "factor" tints its one slot there). Any other extension raises
-    UnsupportedModelError (logged by the caller same as gltf_mesh's)."""
-    path = os.path.join(cache_dir, "threedmr_cache", entry["file"])
-    ext = os.path.splitext(entry["file"])[1].lower()
-    if ext == ".glb":
-        with open(path, "rb") as f:
-            glb = f.read()
-        return gltf_mesh(glb, model_id=entry.get("id"))
-    if ext == ".stl":
-        return _load_stl(path, entry.get("factor"))
-    raise UnsupportedModelError(
-        f"local model {entry.get('id', entry.get('file'))}: unsupported file type {ext!r}"
-    )
-
-
 # --- a model's api point vs. its own description -----------------------------------------
 # info["lat"]/["lon"] is the position a mapper set when they first uploaded a model - it is never updated
 # afterwards even if the mapper's own write-up (info["desc"]) later gets a more precise osmgo.org link added
 # to it. Observed on id 22 (Dragon Bridge, Da Nang): the api point sits 26 km away in the mountains, while
 # desc still carries "View: http://osmgo.org/?km=1&lat=16.05716901&lon=108.2318281" - the real bridge.
 _DESC_LATLON_RE = re.compile(r"lat=(-?[\d.]+)&lon=(-?[\d.]+)")
+# Only stock callables can bypass Python dispatch. Replacements at import or later still run.
+_position_refs = (
+    _DESC_LATLON_RE if type(_DESC_LATLON_RE) is re.Pattern else object(),
+    math.radians if type(getattr(math, "radians", None)) is type(len) and math.radians.__name__ == "radians" else object(),
+    dmath.cos if type(getattr(dmath, "cos", None)) is type(len) and dmath.cos.__name__ == "dm_cos" else object(),
+    math.hypot if type(getattr(math, "hypot", None)) is type(len) and math.hypot.__name__ == "hypot" else object(),
+)
 POSITION_CORRECT_M = 1000.0
 # buildings.road_tile_items' own second, wide search: id 22's api point sits 26.2 km from its real (desc-
 # corrected) position, outside any tile's own small search_ids radius, so a tile near the real bridge never
@@ -506,10 +448,22 @@ POSITION_OVERRIDES = {
 }
 
 
+# Build tools also import the model metadata before the extension exists.
+try:
+    if not callable(getattr(fast, "model_position_api", None)):
+        raise fast.NativeMissing("Missing model positioning interface check.")
+    _position_api = fast.model_position_api()
+except fast.NativeMissing:
+    class _MissingPosition:
+        def __getattr__(self, name):
+            fast.require(fast.MIN_VERSION, "model positioning")
+            raise fast.NativeMissing(f"Missing THREED_POSITION_ABI 1. {fast.REBUILD}{fast._loaded()}")
+
+    _position_api = _MissingPosition()
+
+
 def position_override(model_id):
-    """A POSITION_OVERRIDES entry for model_id as (lat, lon, yaw_deg), or None - model_position's first
-    check, ahead of its usual api/desc logic, and _custom_tile_entries' own check ahead of osm_yaw."""
-    return POSITION_OVERRIDES.get(model_id)
+    return _position_api.threed_position_override(globals(), model_id)
 
 
 # Offline backstop (probe/position_audit.json, OSM-measured): a few more models whose own 3dmr.eu api point
@@ -525,112 +479,30 @@ _position_fixes_cache = None
 
 
 def _position_fixes():
-    """{model_id: (lat, lon)} of _POSITION_FIXES_PATH, loaded once per process and cached - the file itself
-    never changes while a server runs. {} (not a crash) if it is missing or malformed: this table is a
-    backstop, not a required file."""
-    global _position_fixes_cache
-    if _position_fixes_cache is None:
-        try:
-            with open(_POSITION_FIXES_PATH) as f:
-                raw = json.load(f)
-        except (OSError, ValueError):
-            raw = {}
-        _position_fixes_cache = {
-            int(k): (float(v["lat"]), float(v["lon"])) for k, v in raw.items()
-        }
-    return _position_fixes_cache
+    return _position_api.threed_position_fixes(globals())
 
 
 def position_fix(model_id):
-    """A threedmr_position_fixes.json entry for model_id as (lat, lon), or None - model_position's second
-    check (after POSITION_OVERRIDES, still no network)."""
-    return _position_fixes().get(model_id)
+    return _position_api.threed_position_fix(globals(), model_id)
 
 
 def desc_position(info):
-    """(lat, lon) parsed out of info["desc"]'s own osmgo.org link (...&lat=<num>&lon=<num>...), or None if
-    desc carries no such link, or its numbers fail to parse as floats."""
-    desc = info.get("desc") if isinstance(info, dict) else None
-    if not desc:
-        return None
-    m = _DESC_LATLON_RE.search(desc)
-    if not m:
-        return None
-    try:
-        return float(m.group(1)), float(m.group(2))
-    except ValueError:
-        return None
+    return _position_api.threed_desc_position(globals(), info)
 
 
 def _latlon_dist_m(lat1, lon1, lat2, lon2):
-    """Equirectangular approximation, metres - fine over the few km this is ever used to measure."""
-    coslat = dmath.cos(math.radians((lat1 + lat2) / 2.0))
-    de = (lon2 - lon1) * 111320.0 * coslat
-    dn = (lat2 - lat1) * 111132.0
-    return math.hypot(de, dn)
+    return _position_api.threed_latlon_dist_m(globals(), lat1, lon1, lat2, lon2)
 
 
 def model_position(model_id, cache_dir, iface=None, timeout=30.0, offline=False):
-    """(lat, lon, corrected, source) of a model, in order: POSITION_OVERRIDES (source "override", level 1, no
-    network - the model's own api AND desc data are both wrong, so neither is worth even fetching); else
-    threedmr_position_fixes.json (source "fix", level 1.5, still no network - an offline backstop of a few
-    more models audited the same way level 2 would find them, for a session with no OSM access at all); else
-    the OSM way tagged 3dmr=<model_id> around the model's own api point (source "osm", level 2 -
-    osm_polygon_position: probe/position_audit.json found 8 of 3dmr.eu's own models 10-109 m from this
-    surveyed tag); else its desc's own osmgo.org link if it disagrees with the api point by more than
-    POSITION_CORRECT_M metres (source "desc", level 3 - guards against a model's api point going stale after
-    the mapper's own write-up moves on without the api point ever being updated to match); else the api point
-    itself (source "api", corrected False, level 4).
-
-    This moves the OSM tag ahead of desc (the pre-existing correction): a surveyed building outranks either
-    of the model's own two self-reported points, api or desc, not just the staler of the two. BNGE_3DMR_NO_
-    REPOSITION skips level 2 only (osm_polygon_position checks it itself) - override/fix predate any network
-    lookup and stay on; buildings._custom_tile_entries' own nearest-footprint level (level "3" in the owner's
-    own numbering, between osm and desc/api here) checks the same switch before it runs."""
-    override = position_override(model_id)
-    if override is not None:
-        olat, olon, _oyaw = override
-        return olat, olon, True, "override"
-    fix = position_fix(model_id)
-    if fix is not None:
-        flat, flon = fix
-        return flat, flon, True, "fix"
-    info = model_info(model_id, cache_dir, iface=iface, timeout=timeout)
-    lat, lon = float(info["lat"]), float(info["lon"])
-    poly = osm_polygon_position(lat, lon, model_id, cache_dir, iface=iface, timeout=timeout, offline=offline)
-    if poly is not None:
-        plat, plon = poly
-        log.info(
-            "3dmr model %s: positioned by its tagged OSM way (api point was %.5f,%.5f)",
-            model_id, lat, lon,
-        )
-        return plat, plon, True, "osm"
-    desc_ll = desc_position(info)
-    if desc_ll is not None:
-        dlat, dlon = desc_ll
-        dist = _latlon_dist_m(lat, lon, dlat, dlon)
-        if dist > POSITION_CORRECT_M:
-            log.warning(
-                "3dmr model %s: desc coords %.5f,%.5f are %.0f m from the api point %.5f,%.5f - "
-                "using the desc ones",
-                model_id,
-                dlat,
-                dlon,
-                dist,
-                lat,
-                lon,
-            )
-            return dlat, dlon, True, "desc"
-    return lat, lon, False, "api"
+    return _position_api.threed_model_position(globals(), model_id, cache_dir, iface, timeout, offline)
 
 
 _near_memo = {}  # cache directory -> native index of corrected, offline model positions
 
 
 def _credit_position(path, cache_dir, model_id):
-    with open(path) as f:
-        json.load(f)  # ignore an incomplete info file, even for a model with a shipped position override
-    return model_position(int(model_id), cache_dir, offline=True)[:2]
+    return _position_api.threed_credit_position(globals(), path, cache_dir, model_id)
 
 
 def credited_near(lat, lon, range_m, cache_dir):
@@ -676,76 +548,6 @@ def _angle_histogram(angles_deg, weights):
     np.add.at(hist, bins, weights)
     centers = np.arange(YAW_BINS, dtype=np.float64) * YAW_BIN_DEG
     return centers, hist
-
-
-def _edge_histogram(points_xy):
-    """(bin centres, weights) of a closed ring's own edges (points_xy (n, 2), already local metres; the last
-    point need not repeat the first - wraparound is implicit), each edge's angle mod 90 weighted by its
-    length: the longer, straighter runs of a building's own walls outweigh a few short jogs."""
-    p = np.asarray(points_xy, np.float64)
-    d = np.roll(p, -1, axis=0) - p
-    lengths = dnp.hypot(d[:, 0], d[:, 1])
-    angles = np.degrees(dnp.arctan2(d[:, 1], d[:, 0]))
-    return _angle_histogram(angles, lengths)
-
-
-def _knn_edge_histogram(
-    points_xy, cutoff=YAW_KNN_CUTOFF_M, max_points=YAW_MAX_MODEL_POINTS
-):
-    """(bin centres, weights) of a point cloud's own dominant edge direction: each point paired with its
-    nearest neighbour (within cutoff), weighted by that distance. A model's vertices carry no edge list of
-    their own at the footprint level (gltf_mesh's triangles mix roof and wall edges in) - kNN over just the
-    lowest tier approximates the straight runs of its base instead. Subsampled to max_points first (evenly,
-    not randomly: deterministic across calls)."""
-    p = np.asarray(points_xy, np.float64)
-    if len(p) > max_points:
-        idx = np.linspace(0, len(p) - 1, max_points).astype(np.int64)
-        p = p[idx]
-    if len(p) < 2:
-        return _angle_histogram([], [])
-    diff = p[:, None, :] - p[None, :, :]
-    dist = dnp.hypot(diff[:, :, 0], diff[:, :, 1])
-    np.fill_diagonal(dist, np.inf)
-    nearest = np.argmin(dist, axis=1)
-    nearest_dist = dist[np.arange(len(p)), nearest]
-    keep = nearest_dist <= cutoff
-    if not keep.any():
-        return _angle_histogram([], [])
-    d = p[nearest[keep]] - p[keep]
-    angles = np.degrees(dnp.arctan2(d[:, 1], d[:, 0]))
-    return _angle_histogram(angles, nearest_dist[keep])
-
-
-def _dominant_angle(centers, weights, near=None):
-    """The centre of the histogram's dominant bin. With `near` given (an already-known angle, e.g. the OSM
-    side's A_osm) and a second bin present, picks whichever of the two best bins lies closer to `near`
-    (circular, mod 90) instead of always the single heaviest one - a 90-degree-symmetric footprint's edges
-    split near-evenly between two adjacent (or wraparound-adjacent, 0/90) bins as often as they land cleanly
-    in one (observed on the Eiffel Tower's own base: bins 0 and 85 nearly tied), and either could be "the"
-    dominant one on weight alone. The second bin only counts as a real contender if it holds at least half
-    the top bin's weight - otherwise it's noise (a stray near-duplicate point or two) that would otherwise
-    override a clear single peak just for lying closer to `near`. None if every bin is empty (no ring, or no
-    point closer than the cutoff)."""
-    if not weights.any():
-        return None
-    order = np.argsort(weights, kind="stable")[::-1]
-    top = float(centers[order[0]])
-    if near is None or len(order) < 2 or weights[order[1]] < 0.5 * weights[order[0]]:
-        return top
-    second = float(centers[order[1]])
-
-    def circ(a):
-        dd = abs(a - near) % 90.0
-        return min(dd, 90.0 - dd)
-
-    return top if circ(top) <= circ(second) else second
-
-
-def _yaw_from_angles(a_osm, a_model):
-    """The yaw (-45..45 degrees) that rotates a_model (the model's own dominant edge angle, mod 90) onto
-    a_osm (the OSM polygon's): normalized into (-45, 45] so a square-symmetric footprint's two equally valid
-    90-degree-apart corrections land on the same value either way round."""
-    return ((a_osm - a_model + 45.0) % 90.0) - 45.0
 
 
 def _osm_building_ring(lat, lon, model_id, iface, timeout):
@@ -812,12 +614,6 @@ def _osm_building_ring(lat, lon, model_id, iface, timeout):
     return np.array(list(zip(e, n)), np.float64), is_tagged
 
 
-def _ring_cache_path(cache_dir, lat, lon):
-    cache = os.path.join(cache_dir, "threedmr_cache")
-    rlat, rlon = round(float(lat), 4), round(float(lon), 4)
-    return cache, os.path.join(cache, f"yaw_{rlat}_{rlon}.json")
-
-
 _osm_down_until = 0.0      # time.time() before which a failed OSM /map fetch is not tried again (_osm_ring_cached)
 OSM_RETRY_S = 3600.0
 
@@ -859,30 +655,6 @@ def _osm_ring_cached(lat, lon, model_id, cache_dir, iface=None, timeout=30.0, of
     return ring_xy, tagged
 
 
-def _seed_ring_cache(cache_dir, lat, lon, ring_xy, tagged):
-    """Copies an already-fetched ring into the cache file for a SECOND (lat, lon) key - osm_polygon_position's
-    own use, once it has turned a tagged ring into a corrected position: a later osm_yaw call for the same
-    model, centred on that corrected position (not the api point the ring was originally fetched around),
-    would otherwise round to a different cache file and re-fetch the same ring over the network. A no-op if
-    that key already has a ring cached (e.g. the two points round to the same key)."""
-    _cache, path = _ring_cache_path(cache_dir, lat, lon)
-    try:
-        with open(path) as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        data = {}
-    if "ring" in data:
-        return
-    data["ring"] = ring_xy.tolist() if ring_xy is not None else None
-    data["tagged"] = tagged
-    cache = os.path.dirname(path)
-    os.makedirs(cache, exist_ok=True)
-    tmp = staging.tmp_for(path)
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-    staging.replace(tmp, path)
-
-
 OSM_POLYGON_GATE_M = 500.0  # a tagged OSM way's centroid farther than this from the model's own api point is
 # not trusted as this model's own building (osm_polygon_position) - in practice always comfortably inside
 # this (OSM_BBOX_DEG's own search box cannot turn up a tagged way farther than ~300 m out to begin with), but
@@ -891,109 +663,67 @@ OSM_POLYGON_GATE_M = 500.0  # a tagged OSM way's centroid farther than this from
 
 
 def osm_polygon_position(lat, lon, model_id, cache_dir, iface=None, timeout=30.0, offline=False):
-    """(lat, lon) of the OSM way tagged 3dmr=<model_id> around a model's own api point (lat, lon here), its
-    ring's centroid - model_position's level 2, ahead of its desc/api fallback: probe/position_audit.json
-    found 8 of 3dmr.eu's own models placed by their own api point 10-109 m from this surveyed tag (Baghdad's
-    Al-Shaheed Monument, id 24, 7 m - now in POSITION_OVERRIDES instead, measured more precisely by hand).
-    None with BNGE_3DMR_NO_REPOSITION set, the OSM fetch failing, no way carrying the exact tag (_osm_
-    building_ring's own looser "nearest building" fallback is good enough for osm_yaw's rotation but not
-    trusted here - the wrong neighbouring building would silently relocate the model), or a centroid farther
-    than OSM_POLYGON_GATE_M from (lat, lon) (logged as a warning: not this model's own way after all).
-
-    Shares its OSM /map fetch and cache file with osm_yaw (_osm_ring_cached, keyed on (lat, lon) - the
-    model's api point here) and seeds that same ring under its own corrected answer's key too (_seed_ring_
-    cache), so a later osm_yaw call centred on THIS function's own (lat, lon) result also hits the cache."""
-    if os.environ.get(NO_REPOSITION_ENV):
-        return None
-    ring_xy, tagged = _osm_ring_cached(lat, lon, model_id, cache_dir, iface, timeout, offline=offline)
-    if ring_xy is None or not tagged or len(ring_xy) < 3:
-        return None
-    ce, cn = float(ring_xy[:, 0].mean()), float(ring_xy[:, 1].mean())
-    dist = math.hypot(ce, cn)
-    if dist > OSM_POLYGON_GATE_M:
-        log.warning(
-            "3dmr model %s: tagged OSM way centroid is %.0f m from the api point - not trusted, ignored",
-            model_id,
-            dist,
-        )
-        return None
-    coslat = dmath.cos(math.radians(lat))
-    clat = lat + cn / 111132.0
-    clon = lon + ce / (111320.0 * coslat)
-    _seed_ring_cache(cache_dir, clat, clon, ring_xy, tagged)
-    return clat, clon
+    return _position_api.threed_osm_polygon_position(globals(), lat, lon, model_id, cache_dir, iface, timeout, offline)
 
 
-def osm_yaw(lat, lon, model_id, points_xy, cache_dir, iface=None, timeout=30.0):
-    """The yaw (degrees, -45..45) to rotate a 3dmr.eu model so its own footprint's dominant edge direction
-    (mod 90; points_xy: the model's lower tier, local XY, e.g. buildings._custom_tile_entries' pos[z <= 10%
-    of its height range][:, :2]) matches its OSM building way's (_osm_building_ring, _edge_histogram). 0.0 -
-    no rotation, the model placed as downloaded - when BNGE_3DMR_NO_YAW is set (a fallback if OSM
-    is not reachable from a session), the OSM lookup fails or finds no way, or either side has fewer than 4
-    points to measure an edge direction from; logged, never raises (a tile must still build without this).
-
-    Cached forever per rounded (lat, lon) under <cache_dir>/threedmr_cache/yaw_<lat>_<lon>.json's own "yaw"
-    field (_osm_ring_cached keeps the ring itself, shared with osm_polygon_position, in the same file), including
-    a 0.0 ("no footprint") result - an OSM building's own footprint does not change day to day, so a repeat
-    visit to the same model is not worth another network round trip either way. BNGE_3DMR_NO_YAW is checked
-    ahead of the cache: the override must not depend on what an earlier, network-reachable run wrote
-    there."""
-    if os.environ.get(NO_YAW_ENV):
-        return 0.0
-    _cache, path = _ring_cache_path(cache_dir, lat, lon)
-    try:
-        with open(path) as f:
-            cached = json.load(f)
-        if "yaw" in cached:
-            return float(cached["yaw"])
-    except (OSError, ValueError):
-        cached = {}
-
-    ring_xy, _tagged = _osm_ring_cached(lat, lon, model_id, cache_dir, iface, timeout)
-
-    yaw = 0.0
-    points_xy = np.asarray(points_xy, np.float64)
-    if ring_xy is not None and len(ring_xy) >= 4 and len(points_xy) >= 4:
-        a_osm = _dominant_angle(*_edge_histogram(ring_xy))
-        a_model = _dominant_angle(*_knn_edge_histogram(points_xy), near=a_osm)
-        if a_osm is not None and a_model is not None:
-            yaw = _yaw_from_angles(a_osm, a_model)
-        else:
-            log.info("3dmr model %s: no OSM footprint, yaw 0", model_id)
-    else:
-        log.info("3dmr model %s: no OSM footprint, yaw 0", model_id)
-
-    cache = os.path.dirname(path)
-    try:
-        with open(path) as f:
-            cached = json.load(f)
-    except (OSError, ValueError):
-        cached = {}
-    cached["yaw"] = yaw
-    os.makedirs(cache, exist_ok=True)
-    tmp = staging.tmp_for(path)
-    with open(tmp, "w") as f:
-        json.dump(cached, f)
-    staging.replace(tmp, path)
-    return yaw
-
-
-def rotate_xz(positions, yaw_deg):
-    """positions (n, 3) rotated yaw_deg degrees about the vertical axis (column 2; BeamNG Z-up, gltf_mesh's
-    convention) - columns 0/1 only, before write_model centres and offsets them (rotating after centering
-    would leave the mesh off its anchor; rotating the already-ground-biased Z would tilt it)."""
-    if not yaw_deg:
-        return np.asarray(positions, np.float64)
-    rad = math.radians(yaw_deg)
-    c, s = dmath.cos(rad), dmath.sin(rad)
-    p = np.array(positions, np.float64, copy=True)
-    x, y = p[:, 0].copy(), p[:, 1].copy()
-    p[:, 0] = x * c - y * s
-    p[:, 1] = x * s + y * c
-    return p
+# The kernel runs these without the way back through Python; a replacement under one of the names is still called.
+_position_stock = (position_override, _position_fixes, position_fix, desc_position, _latlon_dist_m,
+                   osm_polygon_position, model_position)
 
 
 # --- GLB / glTF decoding -----------------------------------------------------------------
+# The build reads metadata before the native module is available.
+try:
+    if not callable(getattr(fast, "model_shape_api", None)):
+        raise fast.NativeMissing("Missing model geometry interface check.")
+    _shape_api = fast.model_shape_api()
+except fast.NativeMissing:
+    _shape_api = None
+
+    def _missing_shape(*args, **kwargs):
+        fast.require(fast.MIN_VERSION, "model geometry")
+        raise fast.NativeMissing(f"Missing THREED_SHAPE_ABI 1. {fast.REBUILD}{fast._loaded()}")
+
+    _wedge_mask = _support_z = rotate_xz = _missing_shape
+    _load_stl = load_local_model = _missing_shape
+else:
+    _shape_api._host = _shape_sys.modules[__name__]
+    _shape_api._norm = getattr(dnp, "norm", None)
+    _wedge_mask = _shape_api._wedge_mask
+    _support_z = _shape_api._support_z
+    rotate_xz = _shape_api.rotate_xz
+    _load_stl = _shape_api._load_stl
+    load_local_model = _shape_api.load_local_model
+
+
+# The build reads metadata before the native module is available.
+try:
+    if not callable(getattr(fast, "model_yaw_api", None)):
+        raise fast.NativeMissing("Missing model orientation interface check.")
+    _yaw_api = fast.model_yaw_api()
+except fast.NativeMissing:
+    _yaw_api = None
+
+    def _missing_yaw(*args, **kwargs):
+        fast.require(fast.MIN_VERSION, "model orientation")
+        raise fast.NativeMissing(f"Missing THREED_YAW_ABI 1. {fast.REBUILD}{fast._loaded()}")
+
+    _knn_edge_histogram = _edge_histogram = _dominant_angle = _missing_yaw
+    _yaw_from_angles = _ring_cache_path = _seed_ring_cache = _missing_yaw
+    osm_yaw = _missing_yaw
+else:
+    _yaw_api._host = _shape_sys.modules[__name__]
+    _yaw_api._hypot = getattr(dnp, "hypot", None)
+    _yaw_api._arctan2 = getattr(dnp, "arctan2", None)
+    _knn_edge_histogram = _yaw_api._knn_edge_histogram
+    _edge_histogram = _yaw_api._edge_histogram
+    _dominant_angle = _yaw_api._dominant_angle
+    _yaw_from_angles = _yaw_api._yaw_from_angles
+    _ring_cache_path = _yaw_api._ring_cache_path
+    _seed_ring_cache = _yaw_api._seed_ring_cache
+    osm_yaw = _yaw_api.osm_yaw
+
+
 _COMPONENT_DTYPE = {
     5120: np.int8,
     5121: np.uint8,
@@ -1260,67 +990,6 @@ _WEDGE_MIN_AREA_M2 = 500.0
 _WEDGE_MAX_ISOLATED_USES = 4
 _WEDGE_BBOX_CORNER_TOL = 0.02
 _WEDGE_NEIGHBOR_AREA_M2 = 10.0
-
-
-def _wedge_mask(positions, tris):
-    """Boolean (m,) mask over tris, True = drop: a triangle this decoder judges to be an author's stray giant
-    flat "wedge" rather than real building geometry (observed on 3dmr.eu id 3, Petronas: two triangles,
-    23967 sq m, all 4 distinct vertices sitting exactly on the model's own bbox corners at its lowest Z - a
-    screenshot shows it as a white wedge slicing through the whole complex).
-
-    A triangle only qualifies when it is flat (its own Z range under _WEDGE_MAX_FLAT_M), large
-    (_WEDGE_MIN_AREA_M2) and isolated (none of its 3 vertex indices is reused more than
-    _WEDGE_MAX_ISOLATED_USES times across the whole mesh - real building geometry shares vertices far more
-    than that). Real ground-plate/mockup geometry (3dmr.eu id 6: a whole district mockup, hundreds of flat
-    isolated plates well over this area) is just as flat, large and isolated by that alone, so one of two
-    further signatures is required before actually dropping: either every one of the triangle's 3 vertices
-    sits within _WEDGE_BBOX_CORNER_TOL of the mesh's own bbox on every axis (id 3's own signature), or - short
-    of that - none of its vertices is shared with any other triangle of real size (_WEDGE_NEIGHBOR_AREA_M2): a
-    plate that is part of a mockup touches (or is touched by) the rest of that mockup's geometry, a stray
-    wedge touches nothing."""
-    tris = np.asarray(tris, np.int64)
-    if len(tris) == 0:
-        return np.zeros(0, bool)
-    positions = np.asarray(positions, np.float64)
-    tri_pos = positions[tris]  # (m, 3, 3)
-
-    flat = (tri_pos[:, :, 2].max(1) - tri_pos[:, :, 2].min(1)) < _WEDGE_MAX_FLAT_M
-    e0 = tri_pos[:, 1] - tri_pos[:, 0]
-    e1 = tri_pos[:, 2] - tri_pos[:, 0]
-    area = 0.5 * dnp.norm(np.cross(e0, e1), axis=1)
-    candidate = flat & (area > _WEDGE_MIN_AREA_M2)
-    if not candidate.any():
-        return candidate
-
-    counts = np.bincount(tris.reshape(-1), minlength=int(tris.max()) + 1)
-    candidate &= (counts[tris] <= _WEDGE_MAX_ISOLATED_USES).all(1)
-    if not candidate.any():
-        return candidate
-
-    bbox_min, bbox_max = positions.min(0), positions.max(0)
-    tol = _WEDGE_BBOX_CORNER_TOL * np.maximum(bbox_max - bbox_min, 1e-9)
-    near_bound = (
-        np.minimum(np.abs(tri_pos - bbox_min), np.abs(bbox_max - tri_pos)) <= tol
-    )
-    bbox_corners = near_bound.all(2).all(1)  # every vertex near the bbox on every axis
-
-    vert_to_tris = defaultdict(list)
-    for ti, tri in enumerate(tris):
-        for v in tri:
-            vert_to_tris[int(v)].append(ti)
-
-    mask = np.zeros(len(tris), bool)
-    for ti in np.nonzero(candidate)[0]:
-        if bbox_corners[ti]:
-            mask[ti] = True
-            continue
-        neighbors = set()
-        for v in tris[ti]:
-            neighbors.update(vert_to_tris[int(v)])
-        neighbors.discard(ti)
-        if not any(area[t] > _WEDGE_NEIGHBOR_AREA_M2 for t in neighbors):
-            mask[ti] = True
-    return mask
 
 
 def carve_bridge_deck_mask(
@@ -2422,37 +2091,6 @@ SUPPORT_DZ_CAP = (
 )
 SUPPORT_SHARE = 0.05  # _support_z's threshold: a layer needs at least this share of the mesh's own vertex
 # count to count as a real floor/plate rather than noise
-
-
-def _support_z(z):
-    """The Z height write_model beds a mesh on, in the mesh's own local Z (before any ground offset):
-    scanning upward from the mesh's own floor (z.min()) in SUPPORT_BIN_M layers, the first layer that holds
-    at least SUPPORT_SHARE of the mesh's own vertices - a real floor/plate/deck, as opposed to a handful of
-    stray low vertices (observed on several 3dmr.eu models: a mapper modeled a terrace/plaza plate around
-    their building, but left 1-2 leftover vertices tens of metres below it - georeferencing debris that used
-    to BE z.min() and get bedded on the ground itself, launching the whole building 16-20 m into the air;
-    on id 22, a dragon bridge, the same pattern comes from its own piers reaching down into the riverbed
-    below the actual deck, which left the bridge's ends floating over the water instead of resting on it).
-    Plain z.min() (the old behaviour, unchanged) when no layer anywhere reaches that share - an ordinary
-    building's own foundation/floor slab is normally dense enough on its own to win on the first layer, and a
-    shape with no flat floor at all (a dome, a cylinder's rounded cap) has no single layer to prefer over
-    z.min() either."""
-    zmin = float(z.min())
-    threshold = SUPPORT_SHARE * len(z)
-    bins = np.floor(z / SUPPORT_BIN_M).astype(np.int64)
-    order = np.argsort(bins, kind="stable")
-    sorted_bins = bins[order]
-    counts = np.bincount(sorted_bins - sorted_bins.min())
-    csum = np.cumsum(counts)
-    # the support plane sits at most SUPPORT_DZ_CAP above the bare minimum: enough to bury
-    # georeferencing debris (id 31's stray vertices 16 m below its terrace plate) without ever
-    # burying an openwork tower's own legs (id 4's mass - its first platform - sits ~60 m up,
-    # which is the tower standing on its legs, not debris)
-    k = int(np.searchsorted(csum, threshold))
-    if k >= len(counts):
-        return zmin
-    support = float((sorted_bins.min() + k) * SUPPORT_BIN_M)
-    return support if support - zmin <= SUPPORT_DZ_CAP else zmin
 
 
 def write_model(
