@@ -504,11 +504,12 @@ local function probe()
   lastProbe.hit=hit and hit.distance
   local legal=bound.graph[a][b].speedLimit
   local ego={id=obj:getId(),width=width,length=length,height=obj:getInitialHeight(),surface=surface}
+  -- (the oncoming pass planner, starting a pass or in one, goes by the road's own limit, not by our cruise offset: a
+  -- slower offset must not shorten the gap a pass needs)
+  local road=beamngEarth_autodrive and beamngEarth_autodrive.roadLimit
+  local roadLegal=road and road(bound.graph[a][b]) or legal
   if oncoming and oncoming.active() then
-    -- (oncoming cars go by the road's own limit, not by our cruise offset: a slower offset must not shorten the
-    -- gap a pass needs)
-    local road=beamngEarth_autodrive and beamngEarth_autodrive.roadLimit
-    return oncoming.update(M,bound,path,c,hit,ego,trafficObjects(),cast,speed,road and road(bound.graph[a][b]) or legal,a,b)
+    return oncoming.update(M,bound,path,c,hit,ego,trafficObjects(),cast,speed,roadLegal,a,b)
   end
   local distance=goal and M.alongRoute(c,goal.point)
   if goal and (not distance or distance < -length-1) then goal=nil end
@@ -557,7 +558,7 @@ local function probe()
       extensions.load('beamngEarth_oncomingPass');oncoming=beamngEarth_oncomingPass
     end
     if oncoming then
-      local result=oncoming.update(M,bound,path,c,hit,ego,objects,cast,speed,legal,a,b)
+      local result=oncoming.update(M,bound,path,c,hit,ego,objects,cast,speed,roadLegal,a,b)
       if result then return result end
     end
   end

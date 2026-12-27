@@ -258,6 +258,21 @@ do
  near(seen or 0,25,'oncoming traffic is judged by the road limit, not by our offset')
  beamngEarth_autodrive=nil;seen=nil;bind();tick()
  near(seen or 0,13,'without autodrive: the edge limit')
+ -- the call that decides whether to start a pass: no pass active yet, our lane blocked and the next one taken
+ local started=0
+ beamngEarth_autodrive={roadLimit=function(e)return e and 25 end}
+ beamngEarth_oncomingPass.active=function()started=started+1;return false end
+ objects={[11]={pos=vec3(4.65,30,.8),vel=vec3(0,0,0),active=false}}
+ function obj:getSurfaceHeightBelow()return 0 end
+ function obj:castRayStatic(o,d,len)
+  local t=d.y>0 and o.y<=30 and (30-o.y)/d.y
+  local x=t and o.x+d.x*t
+  return t and t<=len and x>1.3 and x<1.8 and t or len
+ end
+ M.reset();ai.routeSpeed,ai.speedMode=nil,'legal';seen=nil;bind()
+ check(tick().reason=='no clear legal corridor' and started>0 and seen,'the planner is asked to start a pass')
+ near(seen,25,'starting a pass is judged by the road limit too')
+ objects={}
  beamngEarth_autodrive,beamngEarth_oncomingPass=ap,op
 end
 print(string.format('static obstacle controller: %d checks passed',n))
