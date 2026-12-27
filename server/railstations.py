@@ -21,6 +21,7 @@ import os
 import numpy as np
 import fast
 import dmath
+import dnp
 
 import busstations as bs
 
@@ -376,17 +377,17 @@ def track_parts(xy, levels, centre, reach):
     one of them). Pure."""
     xy = np.asarray(xy, np.float64)[:, :2]
     d = np.diff(xy, axis=0)
-    s = np.concatenate(([0.0], np.cumsum(np.sqrt(d[:, 0] ** 2 + d[:, 1] ** 2))))
+    s = np.concatenate(([0.0], np.cumsum(np.sqrt(dnp.sq(d[:, 0]) + dnp.sq(d[:, 1])))))
     out = []
     for a, b in _reach_spans(xy, centre, reach):
         inner = (s > a + 1e-6) & (s < b - 1e-6)
-        ends = [[float(np.interp(v, s, xy[:, k])) for k in (0, 1)] for v in (a, b)]
+        ends = [[float(dnp.interp(v, s, xy[:, k])) for k in (0, 1)] for v in (a, b)]
         off = {}
         for t0, t1, lv in levels:
             if lv != 0.0:
                 off[lv] = off.get(lv, 0.0) + max(min(b, t1 * s[-1]) - max(a, t0 * s[-1]), 0.0) / (b - a)
         lv = max(sorted(off), key=off.get) if sum(off.values()) > 0.5 else 0.0
-        mid = np.array([float(np.interp((a + b) / 2.0, s, xy[:, k])) for k in (0, 1)])
+        mid = np.array([float(dnp.interp((a + b) / 2.0, s, xy[:, k])) for k in (0, 1)])
         out.append((np.vstack([ends[:1], xy[inner], ends[1:]]), lv, mid))
     return out
 
@@ -415,7 +416,7 @@ def _station_tracks(items, frame, cells, centre, reach):
                 continue
             xy = np.column_stack(frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))[:2])
             d = np.diff(xy, axis=0)
-            ln = float(np.sqrt(d[:, 0] ** 2 + d[:, 1] ** 2).sum())
+            ln = float(np.sqrt(dnp.sq(d[:, 0]) + dnp.sq(d[:, 1])).sum())
             fid = str(feats.ids[i])
             if fid not in lines or ln > lines[fid][0]:
                 rows = [] if rule is None else [(float(rule.start[j]), float(rule.end[j]), float(rule.value[j]))
