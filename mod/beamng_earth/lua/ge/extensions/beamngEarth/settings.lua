@@ -703,11 +703,24 @@ function M.memoryLine(m)
   local function gb(mb) return string.format('%.1f GB', (tonumber(mb) or 0) / 1024) end
   local line = gb(m.usedMB) .. ' of ' .. gb(m.limitMB)
   if (tonumber(m.setting) or 0) > 0 then line = line .. ' (set)' else line = line .. ' (Auto)' end
-  if (tonumber(m.effMB) or 0) > 0 and (tonumber(m.effMB) or 0) < (tonumber(m.limitMB) or 0) - 1 then
+  local setting, limit, eff = tonumber(m.setting) or 0, tonumber(m.limitMB) or 0, tonumber(m.effMB) or 0
+  local lowered = eff > 0 and eff < limit - 1
+  if lowered then
     line = line .. ', lowered to ' .. gb(m.effMB) .. ' while the computer is short of memory'
   end
   line = line .. string.format(', %d processes', tonumber(m.processes) or 0)
-  if m.tooLow then line = line .. '. Too low for this place: the world loads slowly, raise it' end
+  if m.tooLow then
+    -- (what helps, as the server's own note: memwatch._note. The highest limit: the last choice, or one held to 90 % of
+    -- the computer's memory; raising it changes nothing, GitHub #1695)
+    local choices = M.SCHEMA.maxRamGb.values
+    if lowered then
+      line = line .. '. The world loads slowly: close other programs, or lower the game\'s graphics settings'
+    elseif setting > 0 and (setting >= tonumber(choices[#choices]) or limit < setting * 1024 - 1) then
+      line = line .. '. The world loads slowly: this place needs more, but this is the highest limit for this computer'
+    else
+      line = line .. '. Too low for this place: the world loads slowly, raise it'
+    end
+  end
   if m.restart then line = line .. '. Restart BeamNG.Earth to resize its caches and processes' end
   return line
 end
