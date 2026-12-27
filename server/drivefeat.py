@@ -33,7 +33,8 @@ RAIL_PROPS = os.environ.get("BNE_RAIL_PROPS", "off").strip().lower() in _ON
 LAMP_TAGS = os.environ.get("BNE_LAMP_TAGS", "off").strip().lower() in _ON
 # the switches that read the drive shards (their build in MapData.versions() only then)
 SHARDS = CALMING or UNPAVED or ENDS or RAIL_PROPS
-VERSION = 1                 # the rules' version (MapData.versions()' "drive" entry): bumped when one changes output
+VERSION = 2                 # the rules' version (MapData.versions()' "drive" entry): bumped when one changes output
+                            # (2: BNE_NODE_MARKINGS restyles or drops the junctions' crosswalks by the mapped crossings)
 
 SWITCHES = ("BNE_CALMING", "BNE_UNPAVED", "BNE_ROAD_BARRIERS", "BNE_ROAD_ENDS", "BNE_NODE_MARKINGS", "BNE_RAIL_PROPS",
             "BNE_LAMP_TAGS")
@@ -110,8 +111,50 @@ def _double_dash(lines):
     return out
 
 
+STYLE_NEAR_M = SAME_CROSSWALK_M     # m from a crosswalk's line (kerb to kerb) a mapped crossing node is that crossing
+
+
+def restyle(crosswalks, styles):
+    """crosswalks (junctions.find's and the mapped zebras: dicts a, b, w; stop lines kept as they are) as the map's
+    crossing nodes say they are painted (styles: secrossings.nodes' [(x, y, mapped_style)]): a crosswalk and a node
+    each the other's nearest within STYLE_NEAR_M are one crossing; "none" drops the crosswalk (its kerb ramps stay:
+    an unmarked crossing's kerbs are lowered too), any other style is kept on it ("style": roads.build_tile draws
+    zebra bars without the ladder's lines, a ladder with them, lines as the two lines alone). A crosswalk without such
+    a node is drawn as guessed. Ties: the first (the lists' order, the nodes' as read). A new list; the dicts copied
+    where changed."""
+    import dnp
+    import numpy as np
+    crosswalks = list(crosswalks)
+    idx = [j for j, cw in enumerate(crosswalks) if not cw.get("stop")]
+    if not styles or not idx:
+        return crosswalks
+    P = np.array([(x, y) for x, y, _ in styles], np.float64)
+    d = np.empty((len(idx), len(P)))
+    for r, j in enumerate(idx):             # (each node's distance to the crosswalk's kerb-to-kerb segment)
+        a = np.asarray(crosswalks[j]["a"], np.float64)[:2]
+        ab = np.asarray(crosswalks[j]["b"], np.float64)[:2] - a
+        L2 = ab[0] * ab[0] + ab[1] * ab[1]
+        t = np.zeros(len(P)) if L2 <= 1e-12 else \
+            np.clip(((P[:, 0] - a[0]) * ab[0] + (P[:, 1] - a[1]) * ab[1]) / L2, 0.0, 1.0)
+        d[r] = dnp.hypot(P[:, 0] - (a[0] + t * ab[0]), P[:, 1] - (a[1] + t * ab[1]))
+    best_node = np.argmin(d, axis=1)
+    best_cw = np.argmin(d, axis=0)
+    drop = set()
+    for r, j in enumerate(idx):
+        k = int(best_node[r])
+        if float(d[r, k]) > STYLE_NEAR_M or int(best_cw[k]) != r:
+            continue
+        what = styles[k][2]
+        if what == "none":
+            drop.add(j)
+        else:
+            crosswalks[j] = {**crosswalks[j], "style": what}
+    return [cw for j, cw in enumerate(crosswalks) if j not in drop]
+
+
 def mapped_marks(roads, found, crosswalks, jlines, signals, country, left_hand):
-    """(crosswalks, teeth, jlines, the zebras added) with the mapped nodes' paint added (found: secrossings.nodes of the tile's cells):
+    """(crosswalks, teeth, jlines, the zebras added) with the mapped nodes' paint added (found: secrossings.nodes of the tile's cells),
+    every crosswalk restyled (or dropped where unmarked) by its mapped crossing (restyle):
     a zebra at each mapped striped crossing (secrossings.marked) not already drawn (SAME_CROSSWALK_M), a stop line on
     each junction arm with a mapped stop node that has none, give-way paint on each arm with a mapped give-way node
     (shark's teeth, markings.give_way_lines; TSRGD 1003's double broken line in DOUBLE_DASH countries) in place of a
@@ -134,6 +177,8 @@ def mapped_marks(roads, found, crosswalks, jlines, signals, country, left_hand):
             continue
         crosswalks.append(cw)
         added.append(cw)
+    # (the crosswalks as the map's crossings say they are painted, or none where it says unmarked: restyle)
+    crosswalks = restyle(crosswalks, found.get("styles") or [])
     pr = found["priority"]
     stops_at = pr[pr[:, 2] == 1.0][:, :2] if len(pr) else np.zeros((0, 2))
     yields_at = pr[pr[:, 2] == 0.0][:, :2] if len(pr) else np.zeros((0, 2))
