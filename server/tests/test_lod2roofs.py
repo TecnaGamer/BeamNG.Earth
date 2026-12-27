@@ -5,6 +5,7 @@ import io
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -67,6 +68,36 @@ class FillTest(Base):
         rec, _ = self.records([(LAT, LON, 3100, 9.4, 3.2)])
         at = rec.fill({"roof_shape": "hipped", "height": 12.0, "roof_height": 2.0}, *ring(0, 0))
         self.assertEqual((at["roof_shape"], at["height"], at["roof_height"]), ("hipped", 12.0, 2.0))
+
+    def test_the_survey_replaces_a_machine_learned_height(self):
+        """Overture merges Microsoft's and Google's guesses onto OSM footprints: not the map's own value (in Freising 6.0 m
+        under the surveyed height at the median, OSM's own 0.7 m), so two-storey houses were drawn as bungalows."""
+        rec, _ = self.records([(LAT, LON, 3100, 9.4, 3.2)])
+        for src in bld.ML_HEIGHT_SOURCES:
+            at = rec.fill({"height": np.float32(4.7), "height_src": src}, *ring(0, 0))
+            self.assertAlmostEqual(at["height"], 9.4, 3)
+            self.assertNotIn(at["height_src"], bld.ML_HEIGHT_SOURCES)
+        at = rec.fill({"height": 7.0, "height_src": "OpenStreetMap"}, *ring(0, 0))
+        self.assertEqual((at["height"], at["height_src"]), (7.0, "OpenStreetMap"))
+        far = rec.fill({"height": 4.7, "height_src": "Microsoft ML Buildings"}, *ring(40, 0))   # (no record: as it was)
+        self.assertEqual((far["height"], far["height_src"]), (4.7, "Microsoft ML Buildings"))
+
+    def test_a_surveyed_height_is_not_checked_as_a_guess(self):
+        """plan drops a machine-learned height that does not fit the mapped floors: not the survey's in its place."""
+        rec, _ = self.records([(LAT, LON, 1000, 13.0, 0.0)])
+        e, n = ring(0, 0)
+        at = rec.fill({"class": "house", "height": 5.0, "height_src": "Microsoft ML Buildings", "num_floors": 2,
+                       "seed_id": "a"}, e, n)
+        spec = bld.plan(np.stack([e, n], 1), at)
+        self.assertAlmostEqual(spec.floors * spec.floor_h, 13.0, 1)
+    def test_a_swiss_height_fills_but_replaces_nothing(self):
+        lat, lon = 47.499, 8.729
+        frame = geodesy.EnuFrame(lat, lon)
+        guess = {"height": 6.0, "height_src": "Microsoft ML Buildings"}
+        with mock.patch.object(lr, "SOURCES", lr.SOURCES[1:2]):
+            rec = lr.Source(None, Fetcher(shard([(lat, lon, 3100, 14.7, 4.0)]))).tile(frame, -200, -200, 200, 200)
+        self.assertEqual(rec.fill(dict(guess), *ring(0, 0))["height"], 6.0)
+        self.assertAlmostEqual(rec.fill({"height": None}, *ring(0, 0))["height"], 14.7, 3)
 
     def test_a_mixed_roof_gives_its_height_but_no_shape(self):
         rec, _ = self.records([(LAT, LON, 5000, 8.0, 3.0)])
