@@ -338,6 +338,7 @@ M.SCHEMA = {
   -- cpupin.full_split, read at each teleport; the user, 2026-10-31)
   teleportPriority = { kind = 'bool', default = false, label = 'Full priority loading (joining, teleports)' },
   narrowRoadAvoidance = { kind = 'bool', default = false, label = 'Narrow-road avoidance adjustment' },
+  reversingYield = { kind = 'bool', default = false, label = 'Yield after reversing' },
   autodriveOncomingPass = { kind = 'bool', default = false, label = 'Autodrive opposing-lane passing' },
   autodriveObstacles = { kind = 'bool', default = false, label = 'Autodrive obstacle avoidance' },
   -- the most memory the world server may hold, all its processes together (server budget.py / memwatch.py; read from
@@ -363,7 +364,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'seasonDate', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
-  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
+  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite',
   'hudVisible', 'statusBar', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
@@ -819,6 +820,34 @@ local function airTrafficApply()
   if at and at.applySettings and at.enabled then at.applySettings() end
 end
 
+-- The AI helpers of traffic and Autodrive cars (PR #1281), each loaded into a vehicle only while its setting is on.
+local CLEARANCE = { { 'narrowRoadAvoidance', 'beamngEarth_oncomingClearance' }, { 'reversingYield', 'beamngEarth_maneuverClearance' } }
+
+-- The vehicle Lua that loads and binds the helpers that are on; '' with both off (nothing to queue).
+function M.clearanceCommand()
+  local out = ''
+  for _, c in ipairs(CLEARANCE) do
+    if M.get(c[1]) == true then
+      out = out .. "if not " .. c[2] .. " then extensions.load('" .. c[2] .. "') end; if " .. c[2] .. " then "
+        .. c[2] .. ".bindMap() end; "
+    end
+  end
+  return out
+end
+
+local function clearanceApply(key, on)
+  if not (be and be.queueAllObjectLua) then return end
+  if on then
+    be:queueAllObjectLua("if ai and (ai.mode == 'traffic' or ai.mode == 'manual') then " .. M.clearanceCommand() .. 'end')
+    return
+  end
+  for _, c in ipairs(CLEARANCE) do
+    if c[1] == key then -- (its onExtensionUnloaded gives back what it holds)
+      be:queueAllObjectLua('if ' .. c[2] .. " then extensions.unload('" .. c[2] .. "') end")
+    end
+  end
+end
+
 M.APPLY = {
   -- the live air traffic: on only with the consent given (airtraffic.setEnabled checks it again)
   airTraffic = function(v)
@@ -832,11 +861,8 @@ M.APPLY = {
   airTrafficRoutes = airTrafficApply, airTrafficRangeNm = airTrafficApply, airTrafficLabels = airTrafficApply,
   airTrafficContrails = airTrafficApply, airTrafficSounds = airTrafficApply, airTrafficVolume = airTrafficApply,
   airTrafficGround = airTrafficApply, airTrafficSizeBoost = airTrafficApply, airTrafficMaxModels = airTrafficApply,
-  narrowRoadAvoidance = function(v)
-    if be and be.queueAllObjectLua then
-      be:queueAllObjectLua("if beamngEarth_oncomingClearance and beamngEarth_oncomingClearance.setEnabled then beamngEarth_oncomingClearance.setEnabled(" .. tostring(v) .. ') end')
-    end
-  end,
+  narrowRoadAvoidance = function(v) clearanceApply('narrowRoadAvoidance', v) end,
+  reversingYield = function(v) clearanceApply('reversingYield', v) end,
   autodriveOncomingPass = function(v)
     if be and be.queueAllObjectLua then
       be:queueAllObjectLua("if beamngEarth_oncomingPass and beamngEarth_oncomingPass.setEnabled then beamngEarth_oncomingPass.setEnabled(" .. tostring(v) .. ') end')

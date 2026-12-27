@@ -1,8 +1,8 @@
 -- On narrow roads, stock AI can use the shoulder to separate oncoming vehicles. Its
 -- node-spaced clearance rays can miss a pole between nodes. Keep normal braking and
 -- path planning, but reduce lateral avoidance while a moving oncoming car is close.
+-- Loaded only while the setting narrowRoadAvoidance is on (settings.lua clearanceCommand).
 local M = {}
-M.enabled = false
 M.AVOIDANCE_SCALE = 0.25
 M.CLEARANCE_M = 0.8
 M.SAMPLE_S = 0.1
@@ -49,18 +49,6 @@ local function restore()
   end
 end
 
-function M.setEnabled(on)
-  M.enabled = on == true
-  if not M.enabled then restore() end
-  elapsed = M.SAMPLE_S
-end
-
-function M.onExtensionLoaded()
-  if obj and obj.queueGameEngineLua then
-    obj:queueGameEngineLua("local S=beamngEarth_settings or package.loaded['beamngEarth/settings'];if S and be then local v=be:getObjectByID("..obj:getId()..");if v then v:queueLuaCommand(\"if beamngEarth_oncomingClearance and beamngEarth_oncomingClearance.setEnabled then beamngEarth_oncomingClearance.setEnabled(\"..tostring(S.get('narrowRoadAvoidance')==true)..\") end\")end end")
-  end
-end
-
 function M.bindMap()
   local md = mapmgr and mapmgr.mapData
   if md ~= boundMap then restore(); boundMap, elapsed = md, M.SAMPLE_S end
@@ -92,10 +80,6 @@ local function probe()
 end
 
 function M.updateGFX(dt)
-  if not M.enabled then
-    if saved ~= nil then restore() end
-    return
-  end
   if not ai or (ai.mode ~= 'traffic' and ai.mode ~= 'manual') or not boundMap
     or not mapmgr or mapmgr.mapData ~= boundMap or not ai.getParameters or not ai.setParameters then
     restore(); return
@@ -113,7 +97,7 @@ function M.updateGFX(dt)
   if current ~= applied then ai.setParameters({ awarenessForceCoef = applied }) end
 end
 
-function M.status() return { enabled = M.enabled, holding = saved ~= nil, bound = boundMap ~= nil, holds = holds } end
+function M.status() return { holding = saved ~= nil, bound = boundMap ~= nil, holds = holds } end
 function M.onReset() restore(); elapsed = M.SAMPLE_S end
 function M.onExtensionUnloaded() restore(); boundMap = nil end
 

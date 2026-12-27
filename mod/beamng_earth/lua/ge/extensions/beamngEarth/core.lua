@@ -4791,6 +4791,11 @@ M.onClientPreStartMission = onClientPreStartMission
 M.onNavgraphReloaded = function() navgraph.onReloaded() end
 M.onVehicleMapmgrUpdate = function(id)
   gps.onVehicleMapmgrUpdate(id)
+  local clearance = st.inOurLevel and settings.clearanceCommand() or ''       -- (PR #1281; '' with its settings off)
+  local vehicle = clearance ~= '' and getObjectByID(id)
+  if vehicle then
+    vehicle:queueLuaCommand("if ai and (ai.mode == 'traffic' or ai.mode == 'manual') then " .. clearance .. 'end')
+  end
 end
 M.onAiRouteDone = function(id) gps.onAiRouteDone(id) end
 M.onVehicleSwitched = function(oldId, newId, player)
@@ -4830,18 +4835,6 @@ M.onModDeactivated = function(mod)
   -- the swap below and the server copy's deletion leave in place: beammp.lua), whatever copy the server sent
   pcall(beammp.onModDeactivated, mod)
   pcall(M._codeswap.check, 'turned off: ' .. tostring(type(mod) == 'table' and mod.modname or '?'), true)
-end
-
--- Preserve the GPS and optional traffic acknowledgement when adding vehicle policies.
-M._clearanceMapAck = M.onVehicleMapmgrUpdate
-M.onVehicleMapmgrUpdate = function(id)
-  M._clearanceMapAck(id)
-  local vehicle = st.inOurLevel and getObjectByID(id)
-  if vehicle then vehicle:queueLuaCommand([[
-    if not ai or (ai.mode ~= 'traffic' and ai.mode ~= 'manual') then return end
-    if not beamngEarth_oncomingClearance then extensions.load('beamngEarth_oncomingClearance') end; beamngEarth_oncomingClearance.bindMap()
-    if not beamngEarth_maneuverClearance then extensions.load('beamngEarth_maneuverClearance') end; beamngEarth_maneuverClearance.bindMap()
-  ]]) end
 end
 
 return M

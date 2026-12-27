@@ -788,13 +788,16 @@ end
 -- Tests only (tools/autodrive_perf.py --ai-mph): drive at this speed (m/s) instead of the legal one.
 M.speedOverride = nil
 
--- Pure: the vehicle Lua that sets its AI on a path of node ids (nil: off).
+-- The vehicle Lua that sets its AI on a path of node ids (nil: off).
 function M.aiCommand(ids, aggression, brake)
   local load = 'if not beamngEarth_autodrive then extensions.load("beamngEarth_autodrive") end; '
   if not ids then return load .. (brake and 'beamngEarth_autodrive.arrive()' or 'beamngEarth_autodrive.stop("disabled")') end
   local q = {}
   for i, id in ipairs(ids) do q[i] = string.format('%q', tostring(id)) end
   local speed = tonumber(M.speedOverride)
+  -- (the clearance helpers that are on, PR #1281: the car had no AI when its map was acknowledged)
+  local s = rawget(_G, 'beamngEarth_settings')
+  if s and s.clearanceCommand then load = load .. s.clearanceCommand() end
   return load .. 'local result = beamngEarth_autodrive.drive({' .. table.concat(q, ',') .. '}, '
     .. tostring(routeVersion) .. ', ' .. tostring(autoForce) .. ', '
     .. (speed and string.format('%.2f', speed) or 'nil') .. ', '

@@ -1,8 +1,6 @@
 local dir = arg[0]:match('^(.*)[/\\]') or '.'
 local T = dofile(dir .. '/testlib.lua')
 local C = dofile(dir .. '/../beamng_earth/lua/vehicle/extensions/beamngEarth/oncomingClearance.lua')
-T.check(C.enabled == false, 'experimental narrow-road adjustment defaults off')
-C.setEnabled(true)
 local road = {halfWidth=2.5,lanes='-+',oneWay=false}
 local ego = {id=1,pos={x=0,y=0,z=0},dir={x=0,y=1},width=2,speed=8}
 local car = {pos={x=2,y=20,z=0},dirVec={x=0,y=-1},vel={x=0,y=-8},active=false}
@@ -63,15 +61,6 @@ mapmgr.mapData=md;C.bindMap();C.updateGFX(.1);ai.mode='disabled';C.updateGFX(.1)
 T.check(parameters.awarenessForceCoef==.4,'manual driving restores the original configuration')
 ai.mode='manual';C.updateGFX(.1)
 T.check(parameters.awarenessForceCoef==.1,'Autodrive manual-path mode receives the same protection')
-C.setEnabled(false)
-T.check(parameters.awarenessForceCoef==.4 and not C.status().holding,'disabling restores the owned coefficient')
-local oldProbe=mapmgr.findBestRoad
-mapmgr.findBestRoad=function()error('disabled clearance sensing ran')end
-for _=1,100 do C.updateGFX(.1) end
-T.check(parameters.awarenessForceCoef==.4,'disabled updates skip all road and traffic sensing')
-mapmgr.findBestRoad=oldProbe
-C.setEnabled(true);C.updateGFX(.1)
-T.check(parameters.awarenessForceCoef==.1,'re-enabling uses the current map binding')
 C.onExtensionUnloaded()
 T.check(parameters.awarenessForceCoef==.4 and not C.status().bound,'unloading releases its own setting and map binding')
 T.done('oncoming clearance')

@@ -1,5 +1,6 @@
 -- Yield to crossing traffic before pulling forward out of an AI reversing
 -- manoeuvre. Hold only at rest; the stock AI keeps its route and steering.
+-- Loaded only while the setting reversingYield is on (settings.lua clearanceCommand).
 local M={SAMPLE_S=.05,HORIZON_S=2,FORWARD_M=3,REST_MPS=.15,MAX_HOLD_S=15}
 local bound,owned,recent,elapsed,threat,holds,probeError=false,false,0,0,nil,0,nil
 local suspended=false
@@ -56,6 +57,18 @@ function M.crossing(ego,objects,heldId)
   return nearest,when
 end
 
+-- Can a tracked car matter at all: from its tracked position and velocity, before any engine call for its box.
+-- MARGIN_M: both cars' half lengths, the launch and the clearance, with room for a long trailer.
+M.MARGIN_M=30
+function M.near(p,o,held)
+  if held or not vector(o.pos)or not vector(o.vel)then return true end
+  local speed=math.sqrt(dot(o.vel,o.vel))
+  if speed<=1 then return false end -- (crossing() asks for 1 m/s across)
+  local dx,dy,dz=o.pos.x-p.x,o.pos.y-p.y,o.pos.z-p.z
+  local reach=M.MARGIN_M+speed*M.HORIZON_S
+  return dx*dx+dy*dy+dz*dz<=reach*reach
+end
+
 local function release()
   if owned and controller and controller.isFrozen and controller.setFreeze then controller.setFreeze(0)end
   owned,threat,heldFor=false,nil,0
@@ -77,7 +90,7 @@ local function probe()
   local ego={id=obj:getId(),pos=vec3(obj:getObjectCenterPositionXYZ(obj:getId())),dir=heading,up=obj:getDirectionVectorUp(),
     width=obj:getInitialWidth(),length=obj:getInitialLength(),height=obj:getInitialHeight()}
   local objects={}
-  for id,o in pairs(tracked)do if tonumber(id)~=ego.id then
+  for id,o in pairs(tracked)do if tonumber(id)~=ego.id and M.near(ego.pos,o,id==threat)then
     objects[id]={pos=vec3(obj:getObjectCenterPositionXYZ(id)),dirVec=vec3(obj:getObjectDirectionVectorXYZ(id)),
       dirVecUp=vec3(obj:getObjectDirectionVectorUpXYZ(id)),vel=o.vel,width=obj:getObjectInitialWidth(id),
       length=obj:getObjectInitialLength(id),height=obj:getObjectInitialHeight(id)}
@@ -91,6 +104,10 @@ end
 
 function M.updateGFX(dt)
   if owned and controller and not controller.isFrozen then owned,threat,recent,suspended=false,nil,0,false;return end
+  if owned then -- (a hold kept over a streamed-route pause too: the pause's own stop stays in control)
+    heldFor=heldFor+(dt or 0)
+    if heldFor>=M.MAX_HOLD_S then release();recent,suspended=0,false;return end
+  end
   if suspended then
     if ai and(ai.mode=='stop'or ai.mode=='disabled')then return end
     M.onReset() -- an external mode change did not resume through the owning helper
@@ -98,10 +115,6 @@ function M.updateGFX(dt)
   if not bound or not ai or(ai.mode~='manual'and ai.mode~='traffic')or not controller or not controller.setFreeze then
     if owned or recent>0 or suspended or probeError then M.onReset() end
     return
-  end
-  if owned then
-    heldFor=heldFor+(dt or 0)
-    if heldFor>=M.MAX_HOLD_S then release();recent=0;return end
   end
   if not owned then recent=math.max(0,recent-(dt or 0))end
   elapsed=elapsed+(dt or 0);if elapsed<M.SAMPLE_S then return end;elapsed=0

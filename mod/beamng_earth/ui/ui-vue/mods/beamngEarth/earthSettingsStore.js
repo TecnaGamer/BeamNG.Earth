@@ -99,6 +99,7 @@ export const settingsSchema = [
       { id: "autodriveObstacles", type: "bool", default: false, name: "settings.item.autodriveObstacles.name", desc: "settings.item.autodriveObstacles.desc" },
       { id: "autodriveOncomingPass", type: "bool", default: false, name: "settings.item.autodriveOncomingPass.name", desc: "settings.item.autodriveOncomingPass.desc" },
       { id: "narrowRoadAvoidance", type: "bool", default: false, name: "settings.item.narrowRoadAvoidance.name", desc: "settings.item.narrowRoadAvoidance.desc" },
+      { id: "reversingYield", type: "bool", default: false, name: "settings.item.reversingYield.name", desc: "settings.item.reversingYield.desc" },
       { id: "rebaseDistance", type: "float", min: 2000, max: 16000, step: 100, default: 15000, name: "settings.item.rebaseDistance.name", desc: "settings.item.rebaseDistance.desc" },
     ],
   },

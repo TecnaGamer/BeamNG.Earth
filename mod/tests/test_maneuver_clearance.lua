@@ -111,4 +111,21 @@ M.updateGFX(M.MAX_HOLD_S)
 check(not controller.isFrozen and not M.status().holding,'the maximum hold hands control back to the stock AI')
 tick()
 check(not M.status().holding,'the timed-out encounter cannot immediately reacquire the same hold')
+-- a route that stays missing: the hold ends at its limit during the pause too
+M.onReset();M.bindMap();ai.mode='manual';velocity=-1;tick();velocity=0;tick();H.hold()
+check(M.status().holding and M.status().suspended,'a hold carried into a streamed-route pause')
+ai.mode='disabled';M.updateGFX(M.MAX_HOLD_S/2);check(M.status().holding,'kept below its limit')
+M.updateGFX(M.MAX_HOLD_S/2+.1)
+check(not controller.isFrozen and not M.status().holding and not M.status().suspended,'released at the limit while the route is still missing')
+check(ai.mode=='disabled','the streamed-route stop stays in control')
+
+-- far or standing cars: no engine call for their boxes
+M.onReset();ai.mode='traffic'
+local asked={}
+local lengthOf=obj.getObjectInitialLength;obj.getObjectInitialLength=function(o,id)asked[id]=true;return lengthOf(o,id)end
+objects[3]={pos=p(400,0),vel=p(-8,0)};objects[4]={pos=p(5,5),vel=p(0,0)};objects[5]={vel=p(8,0)}
+velocity=-1;tick();velocity=0;tick()
+check(M.status().holding and asked[2],'the crossing car is still found')
+check(not asked[3] and not asked[4],'a far and a standing car are skipped on their tracked state')
+check(asked[5],'a car without a tracked position is looked at')
 print(string.format('manoeuvre clearance: %d checks passed',n))
