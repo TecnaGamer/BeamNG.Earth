@@ -17,6 +17,7 @@ from contextlib import ExitStack
 from pathlib import Path
 import tempfile
 import collections
+import contextlib
 import json
 import math
 import logging
@@ -2791,10 +2792,11 @@ def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, 
     _stages, mark = _stage_clock()
     frame = geodesy.EnuFrame(lat, lon)
     g, _ = _s.anchor(aid, lat, lon)
-    P = _tile_parts(mark, frame, (tx, ty), zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
-                    country, q, (aid, lat, lon), (lat, lon),
-                    pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=out_dir, vfs_dir=vfs_dir,
-                    de_junctions=de_junctions, towns_on=towns_on, wear=wear, seat=seat)
+    with _covered():
+        P = _tile_parts(mark, frame, (tx, ty), zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
+                        country, q, (aid, lat, lon), (lat, lon),
+                        pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=out_dir, vfs_dir=vfs_dir,
+                        de_junctions=de_junctions, towns_on=towns_on, wear=wear, seat=seat)
     mesh = roadmeshmod.build(frame, P.chunks, P.elev, P.origin, lift, clip=P.box, follow=True, q=q, drawn=P.drawn,
                              context=P.ctx)
     mark("mesh")
@@ -3216,10 +3218,11 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
             g = _frame_grader(tile.frame)
             walks_raw = []
-            P = _tile_parts(mark, tile.frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
-                            country, None, ("g", tile.key), geotiles.centre(gx, gy), GEO_SKIN_MARGIN_M, walks_raw,
-                            pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
-                            vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear)
+            with _covered():
+                P = _tile_parts(mark, tile.frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
+                                country, None, ("g", tile.key), geotiles.centre(gx, gy), GEO_SKIN_MARGIN_M, walks_raw,
+                                pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
+                                vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear)
             P.walks_raw = walks_raw
             # (a fault of its picnic tables alone, tq532, leaves the skin whole: it reads no props)
             P.surface_short = getattr(P, "surface_short", False) or bool((f0.n - getattr(P, "picnic_faults", 0))
@@ -3477,6 +3480,13 @@ def _clip_mesh(mesh, origin, quad):
     return P2[used], remap[T2], UV2[used], mats, np.asarray(M)[src]
 
 
+def _covered():
+    """A road tile's reads of the land cover wait for the cells a first visit still misses (surface.Surface.covered:
+    which streets are a town's, their widths and sidewalks)."""
+    wait = getattr(getattr(_s, "surface", None), "covered", None)
+    return contextlib.nullcontext() if wait is None else wait()
+
+
 def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, ckey=None, wear=None, input_dir=None):
     """_geo_skin_build, kept in the revisit cache (kind "rskin", since 2026-11-13: keyed by its content's key ckey, the
     anchor and the skin's own settings; teleport anchors are snapped, so a place visited again asks for the same
@@ -3516,7 +3526,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
     parent = staging.staging_dir(os.path.join(out_dir, "x")) or out_dir
     os.makedirs(parent, exist_ok=True)
     with scratchdir.owned(".rskin-", parent) as private:
-        with revisit.scope() as f0:
+        with revisit.scope() as f0, _covered():
             res = _geo_skin_build(aid, lat, lon, zoom, gx, gy, private, vfs_dir, sidewalks, lift, q, content, wear,
                                   seat=seat, input_dir=input_dir or out_dir)
         if res is None:
