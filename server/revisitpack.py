@@ -27,6 +27,7 @@ before it goes. Small packs of earlier runs are merged into one (fewer files and
 """
 import errno
 import hashlib
+import logging
 import os
 import struct
 import threading
@@ -56,6 +57,7 @@ CAP_BYTES = 2000e6              # the revisit cache's size (revisit.MAX_MB sets 
 LIVE_PRUNE_S = 60.0             # throttled mid-session prune check cadence across worker processes
 PROTECT_S = 600.0               # packs / side files active within this window are protected from live eviction
 _START = int(time.time())
+log = logging.getLogger("earthd.revisitpack")
 
 assert REC.size == 48 and ENT.size == 48
 
@@ -344,7 +346,11 @@ class Store:
                     listing = {de.name[:-len(INDEX_SUFFIX)] for de in it if de.name.endswith(INDEX_SUFFIX)} - self.dead
             except OSError:
                 listing = set()
-            gone = [n for n in self.packs if n not in listing and not self.packs[n].mine]
+            # (this process's own too: live_prune takes a finished one, and an idle writer's; has() said yes to its items
+            # for the rest of the run, and its open files kept the disk space)
+            gone = [n for n in self.packs if n not in listing]
+            if self.w is not None and self.w.pack.name in gone:
+                self._close_writer()
             changed = bool(gone)
             for n in gone:
                 p = self.packs.pop(n)
@@ -594,9 +600,11 @@ class Store:
     def _bg_live_prune(self):
         try:
             import revisit
-            revisit.live_prune(self.cache_dir)
-        except Exception:
-            pass
+            n, left = revisit.live_prune(self.cache_dir)
+            if n:
+                log.info("cache: revisit cut back while running: %d packs / files removed, %.2f GB left", n, left / 1e9)
+        except Exception as e:      # (a trim never stops the process; the next pack started tries again)
+            log.warning("cache: revisit not cut back while running: %s", e, exc_info=True)
         finally:
             with self.lock:
                 self._pruning = False
@@ -836,7 +844,8 @@ def _active_head_packs(packs, local_writer_name=None):
 def live_prune(cache_dir, max_bytes=None, pinned=None, protect_s=PROTECT_S, files_match=None, now=None, force=False):
     """Throttled mid-session pack eviction: OS-locked with FILE_SHARE_DELETE, running at most once per LIVE_PRUNE_S
     across all worker processes, protecting packs/files active within protect_s, active writer heads, and pinned
-    saved areas. -> (units removed, bytes left; -1 when skipped by throttle or lock)."""
+    saved areas. -> (units removed, bytes left; -1 when skipped by throttle or lock, or when the saved areas' lists
+    (pinned None: read here) could not be read)."""
     max_bytes = CAP_BYTES if max_bytes is None else float(max_bytes)
     if max_bytes <= 0:
         return 0, 0
@@ -850,7 +859,7 @@ def live_prune(cache_dir, max_bytes=None, pinned=None, protect_s=PROTECT_S, file
             try:
                 os.lseek(lfd, 0, os.SEEK_SET)
                 stamp_raw = os.read(lfd, 64).decode("ascii", errors="ignore").strip()
-                if stamp_raw and wall_now - float(stamp_raw) < LIVE_PRUNE_S:
+                if stamp_raw and 0 <= wall_now - float(stamp_raw) < LIVE_PRUNE_S:   # (< 0: the clock was set back)
                     return 0, -1
             except (OSError, ValueError):
                 pass
@@ -901,12 +910,13 @@ def live_prune(cache_dir, max_bytes=None, pinned=None, protect_s=PROTECT_S, file
         for name, size, mtime in packs:
             units.append((mtime, size, None, name))
 
-        if pinned is None:
+        if pinned is None:          # (not known which items the saved areas need: nothing removed now)
             try:
                 import areas
-                pinned = areas.pinned_world(cache_dir)
-            except Exception:
-                pinned = ()
+                pinned = areas.pinned_world(cache_dir, strict=True)
+            except Exception as e:
+                log.warning("cache: revisit not cut back while running: the saved areas' lists: %s", e)
+                return 0, -1
         pinned_set = set(pinned or ())
         pinned20 = {key20(k) for k in pinned_set}
 
@@ -930,6 +940,10 @@ def live_prune(cache_dir, max_bytes=None, pinned=None, protect_s=PROTECT_S, file
                 ents = entries_of(cache_dir, name)
                 keep = {e[0] for e in ents} & pinned20
                 if keep:
+                    # (mostly a saved area's: left to the start-up prune, or saved areas over the cap were written
+                    # again and again while driving, each copy under a new date)
+                    if 2 * sum(REC.size + ENT.size + e[4] for e in ents if e[0] in keep) > size:
+                        continue
                     try:
                         total += copy_out(cache_dir, name, ents, keep)[1]
                     except OSError:

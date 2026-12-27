@@ -69,6 +69,93 @@ class RevisitLivePruneTest(unittest.TestCase):
             finally:
                 revisitpack._unlock_file(fd)
 
+    def _packs(self, td, keys, size=2048):
+        """A pack per key (written by this process), then a last one; all but the last made an hour old."""
+        st = revisitpack.store_for(td)
+        self.addCleanup(self._drop, td)
+        with mock.patch.object(revisitpack, "PACK_BYTES", 512):
+            for i, k in enumerate((*keys, "e" * 40)):
+                st.put("far", k, os.urandom(size))
+        packs, _ = revisitpack.list_packs(td)
+        old = time.time() - 3600.0
+        head = st.w.pack.name
+        for name, _sz, _mt in packs:
+            if name != head:
+                for suf in (revisitpack.PACK_SUFFIX, revisitpack.INDEX_SUFFIX):
+                    os.utime(os.path.join(st.dir, name + suf), (old, old))
+        return st
+
+    @staticmethod
+    def _drop(td):
+        st = revisitpack._stores.pop(os.path.abspath(td), None)
+        if st is not None:
+            st._close_writer()
+            for p in st.packs.values():
+                p.close()
+
+    def _tmp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        return td.name
+
+    def test_saved_areas_unknown_removes_nothing(self):
+        """The saved areas' lists cannot be read (pinned None): no pack goes, a saved area's may be in any."""
+        import areas
+        td = self._tmp()
+        st = self._packs(td, ("a" * 40, "b" * 40))
+        with mock.patch.object(areas, "pinned_world", side_effect=PermissionError("held")), \
+                self.assertLogs("earthd.revisitpack", "WARNING"):
+            self.assertEqual(revisitpack.live_prune(td, max_bytes=100, force=True), (0, -1))
+        self.assertIsNotNone(st.get("far", "a" * 40))
+        self.assertIsNotNone(st.get("far", "b" * 40))
+        self.assertGreater(revisitpack.live_prune(td, max_bytes=100, force=True)[0], 0, "no saved areas: cut back")
+
+    def test_one_unreadable_area_list_is_an_error_when_strict(self):
+        import areas
+        td = self._tmp()
+        self.assertEqual(areas.pinned_world(td, strict=True), set())
+        os.makedirs(os.path.join(td, areas.SUBDIR, "x.world"))      # (opening a folder: an OSError on every system)
+        self.assertEqual(areas.pinned_world(td), set())
+        with self.assertRaises(OSError):
+            areas.pinned_world(td, strict=True)
+
+    def test_mostly_pinned_pack_is_not_written_again(self):
+        td = self._tmp()
+        self._packs(td, ("a" * 40, "b" * 40))
+        before = {n for n, _s, _m in revisitpack.list_packs(td)[0]}
+        removed, _left = revisitpack.live_prune(td, max_bytes=100, pinned={"a" * 40}, force=True)
+        after = {n for n, _s, _m in revisitpack.list_packs(td)[0]}
+        self.assertEqual(removed, 1)
+        self.assertLess(after, before, "the saved area's pack stays as it is: no copy in a new one")
+        self.assertEqual(len(after), 2)
+
+    def test_own_finished_pack_removed_is_a_miss(self):
+        td = self._tmp()
+        st = self._packs(td, ("b" * 40,))
+        self.assertTrue(st.has("far", "b" * 40))
+        self.assertEqual(revisitpack.live_prune(td, max_bytes=100, pinned=(), force=True)[0], 1)
+        self.assertFalse(st.has("far", "b" * 40), "its item is gone: has() must not say it is kept")
+        self.assertIsNone(st.get("far", "b" * 40))
+        self.assertTrue(st.has("far", "e" * 40))
+
+    def test_idle_writer_whose_pack_was_removed_starts_another(self):
+        td = self._tmp()
+        st = self._packs(td, ())
+        self.assertTrue(revisitpack.remove_pack(td, st.w.pack.name))    # (another process's live_prune)
+        st.refresh(force=True)
+        self.assertFalse(st.has("far", "e" * 40))
+        st.put("far", "f" * 40, b"new")
+        self.assertEqual(st.get("far", "f" * 40), b"new")
+        self.assertEqual(len(revisitpack.list_packs(td)[0]), 1)
+
+    def test_clock_set_back_does_not_hold_the_prune(self):
+        td = self._tmp()
+        self._packs(td, ("a" * 40,))
+        now = time.time()
+        revisitpack.live_prune(td, max_bytes=1e9, pinned=(), now=now + 86400.0)
+        self.assertNotEqual(revisitpack.live_prune(td, max_bytes=1e9, pinned=(), now=now), (0, -1))
+
+
 
 if __name__ == "__main__":
     unittest.main()
