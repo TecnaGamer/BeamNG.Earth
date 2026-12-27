@@ -15,6 +15,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Mapped footpath slabs (experimental, off by default; set BNE_MAPPED_FOOTPATHS=on with sidewalks on): separately mapped sidewalks and paved footways can be low, textured slabs with openings at driveways and crossings (thanks rohansouthwell-glitch, #1614). Checked in a game.
 - German road bridges (experimental, off by default; set BNE_BRIDGE_RAILINGS=on): their edges should get a raised concrete cap, a guard rail outside towns and a steel railing in place of the concrete parapet (thanks Tachy, #1587). Checked in a game on two bridges.
 - Australia: local streets, main roads and freeways should each have their own LED street lamp, taller and with longer arms on larger roads (thanks rohansouthwell-glitch, #1801). Not yet checked in a game by us.
+- Settings > Experimental > "Standalone paths and residential driveways" (off by default; restart the world server to apply): mapped footpaths, cycleways and promenades away from streets should show on the ground, without bushes, benches or bins on them, with street lamps along the ones OpenStreetMap marks as lit, and more houses should get a short driveway (thanks Maverick568, #1362). Not yet checked in a game by us.
 
 ### Changed
 - Reports sent with "Send to the developers": the send window, the README and TELEMETRY.md now say that the developers read them with the help of AI tools, including cloud-hosted ones. They stay private and unpublished, and are kept 90 days as before.
@@ -29,6 +30,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - India: more of the houses along the roads and in the far skyline should now be drawn. A house the Google or Microsoft building data puts up to 2.5 m into a road's lanes (and no more than 80 % of it) is cut back to the lane edge instead of being left out, so the roadside houses of Indian towns should no longer be missing; the skyline beyond the far buildings keeps houses down to 20 m2 instead of 40 m2 (about a third more buildings and mesh vertices in the far ring of the Shahjahanpur test area). Outside India both are as before (thanks yyppsk, #1842). Not yet checked in a game.
 
 ### Fixed
+- Street lamps by the edge of a map cell: a road there should less often get guessed lamps beside the mapped ones just across the edge (found by Maverick568, #1362).
 - Reduced the chance of a road tile failing to build on very narrow paved roads (1.6 to 2.0 m wide, as on some Philadelphia streets): they now get no dip (sag) puddles, while their gutter and wheel-path puddles stay (thanks focalfury, #1795). Not yet checked in a game.
 - Ghost Traffic 1.7 should keep spawning cars as you drive into newly loaded areas, without restarting traffic (thanks MihneaTeodorStoica, #1769). Not yet checked in a game.
 - Traffic should no longer drive both ways round a roundabout that has a bridge or viaduct passing over it (GitHub #1703, thanks Nukeys, #1724). Checked with new tests and in a game.
@@ -76,7 +78,6 @@ Not re-run for this release: the game itself is unchanged from 1.11.5 beta apart
 ### Known issues
 - The first visit to each place after updating from an earlier release should be slower than usual, once (see the 1.11.5 beta re-plan entry): in the US it may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate. Places you visit again afterwards should load as before.
 - Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
-- In Experimental, turn on Standalone paths and residential driveways to see paths away from roads and short driveways inferred near homes. Walking and cycling routes marked as lit in OpenStreetMap get lamps where mapped lamps are missing. Off by default. Restart the world server to apply. Not yet tested in game.
 
 ## 1.11.5 beta (2026-12-20)
 
