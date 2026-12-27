@@ -818,6 +818,7 @@
     "dist": {"type": "num"},
     "dur": {"type": "num"},
     "error": {"type": "str", "optional": true},
+    "retryAt": {"type": "int", "optional": true, "doc": "the daily routing quota resets at this Unix time"},
     "elev": {"type": ["list", "dict"], "optional": true, "doc": "OSRM; elev: the map's profile (routing.resample, dem.sample)"},
     "legs": {"type": "list", "optional": true, "doc": "with via: [[dist_m, dur_s], ...] per leg"},
     "steps": {"type": "list", "optional": true, "doc": "OSRM maneuvers (routing.parse; the API's gpsRoute().steps)"},

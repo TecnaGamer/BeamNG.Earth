@@ -85,7 +85,8 @@
           <span v-else-if="ms.gps.remaining != null" class="gps-dist">{{ fmtMiles(ms.gps.remaining) }}<template
             v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template><template
             v-if="ms.gps.queue"> {{ t('map.stops.next') }}</template></span>
-          <span v-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">{{ t('map3d.noRoadRouteHeadingStraight') }}</span>
+          <span v-if="ms.gps.routeRetryAt" class="gps-warn" :title="ms.gps.routeError">daily road-routing limit reached (resets at 00:00 UTC)</span>
+          <span v-else-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">{{ t('map3d.noRoadRouteHeadingStraight') }}</span>
           <button class="map-btn small" @click="flyTo(ms.gps.lat, ms.gps.lon)">{{ t('map3d.show') }}</button>
           <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">{{ criticalText("map3d.teleport", "Teleport") }}</button>
           <button class="map-btn small" :class="{ primary: ms.gps.autodrive }" @click="setAutodrive(!ms.gps.autodrive)"

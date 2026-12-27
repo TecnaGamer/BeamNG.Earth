@@ -360,7 +360,8 @@
         <span v-else-if="state.gps.remaining != null" class="gps-dist">{{ fmtMiles(state.gps.remaining) }}<template
           v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template><template
           v-if="state.gps.queue"> {{ t('map.stops.next') }}</template></span>
-        <span v-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">{{ t('map.noRoadRouteHeadingStraight') }}</span>
+        <span v-if="state.gps.routeRetryAt" class="gps-warn" :title="state.gps.routeError">daily road-routing limit reached (resets at 00:00 UTC)</span>
+        <span v-else-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">{{ t('map.noRoadRouteHeadingStraight') }}</span>
         <span v-else-if="state.gps.avoidHighways && state.gps.avoided === false && routePts.length" class="gps-warn"
               :title="t('map.onlyAMotorwayReachesThis')">{{ t('map.noRouteWithoutHighways') }}</span>
         <span v-if="state.gps.routeDownload && state.gps.routeDownload.active" class="gps-download"

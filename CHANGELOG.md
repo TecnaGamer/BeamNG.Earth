@@ -54,6 +54,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Japan: there should no longer be cars parked along the curbs of streets, where on-street parking is rare and needs a permit. Mapped car parks keep theirs (thanks gorevyoneticisi, #2176). Not yet checked in a game.
 - Autodrive obstacle avoidance (off by default): reduced the chance that the car lets off the throttle every few seconds on long, clear straights (speed swinging between about 70 and 95 km/h). A late obstacle check now keeps to the distance the previous check found clear instead of stopping (GitHub #1729, thanks Gamepall27, #1776). Not yet checked in a game by us.
 - Reduced the chance of distant ground staying invisible, or of old distant tiles staying drawn, after the world origin moves while new far tiles are still loading (thanks MihneaTeodorStoica, #1477). Checked with new tests only; not yet checked in a game.
+- GPS: flying off a planned road route should no longer ask for a new one again and again (which used up the daily limit of the free routing service); it asks again below about 100 m. If that daily limit is reached, the map now says so and waits for the reset instead of asking on (thanks MihneaTeodorStoica, #1480). Not yet checked in a game by us.
 
 ## 1.11.6 beta (2026-12-21)
 
