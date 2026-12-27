@@ -7,6 +7,9 @@ mod miss;
 mod surface;
 pub mod terrain;
 
+// What the reader accepts is what a download has to leave on disk.
+pub(super) use {local::raw_file, miss::offline as recorded_miss};
+
 use earth_world::terrain::resident::{Error, TileSource, Tiles};
 use std::{
     collections::BTreeMap,

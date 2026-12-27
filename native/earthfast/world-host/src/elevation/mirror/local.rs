@@ -205,7 +205,7 @@ impl Files {
     }
 }
 
-pub(super) fn raw_file(path: &std::path::Path) -> Option<Vec<u8>> {
+pub(in crate::elevation) fn raw_file(path: &std::path::Path) -> Option<Vec<u8>> {
     if !fs::metadata(path).ok()?.is_file() {
         return None;
     }
