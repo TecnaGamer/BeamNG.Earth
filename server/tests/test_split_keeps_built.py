@@ -91,9 +91,11 @@ class SplitKeepsBuilt(unittest.TestCase):
             md._dec_dir = lambda key, layer: d
             md._dec_store(key, "roads", "k", g, [(near, False)], {"osm_tags": "W1"})
             self.assertFalse(rc.has(d, "k"), "kept on a neighbour not read whole")
+            md._dec_store(key, "roads", "k", g, [(near, True)], {"osm_tags": "W1"}, {near: "1 9"})
+            self.assertFalse(rc.has(d, "k"), "kept though its neighbour's file was written again after it was read")
             md._dec_store(key, "roads", "k", g, [(near, True)], {"osm_tags": "W2"})
             self.assertFalse(rc.has(d, "k"), "kept under another build's key")
-            md._dec_store(key, "roads", "k", g, [(near, True)], {"osm_tags": "W1"})
+            md._dec_store(key, "roads", "k", g, [(near, True)], {"osm_tags": "W1"}, {near: "2 2"})
             back = md._dec_load(key, "roads", "k")
             self.assertIsNotNone(back, "a split cell not kept")
             self.assertEqual(list(back.attrs), list(g.attrs))

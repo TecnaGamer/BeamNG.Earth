@@ -129,14 +129,14 @@ def make_md(script):
     return md
 
 
-def decode(md, script, mode=""):
+def decode(md, script, mode="", read=None):
     """One cell's decode's lane sections, in its reader's build scope and the decode's own local scope (as a pool
     task of _decoded_layer carries its reader's scopes: revisit.task): (ctx, bad, the decode's scope)."""
     script.mode = mode
     f = SimpleNamespace(attrs={railtags.LANE_PARTS: None})
     ctx, bad = [], []
     with revisit.scope(), revisit.scope(local=True) as rd:
-        md._lane_sections(KEY, "roads", "demand", None, f, ctx, bad)
+        md._lane_sections(KEY, "roads", "demand", None, f, ctx, bad, read)
     return ctx, bad, rd
 
 
@@ -319,7 +319,10 @@ class Controls(Patched):
         self.script.stamp = None
         self.md.layer_arrays, arrays = (lambda *a: (setattr(self.script, "stamp", "3 3"), arrays(*a))[1],
                                         self.md.layer_arrays)
-        self.run_decode(0, "")
+        read = {}
+        self.tl.i = 0
+        decode(self.md, self.script, "", read)
+        self.assertEqual(read, {str(owner_of(0)): "3 3"}, "the stamp of the file it read, for _dec_store")
         self.run_decode(0, "")
         self.assertEqual(self.script.reads, 1)
 
