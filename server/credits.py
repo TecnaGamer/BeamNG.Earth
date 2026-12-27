@@ -64,6 +64,7 @@ IMAGERY = {
 }
 IMAGERY.update({n: v[1] for n, v in __import__("imagery_regional").REGIONAL.items()})   # their own wording
 IMAGERY["bcortho"] = __import__("bcortho").ATTRIBUTION
+IMAGERY["nzortho"] = __import__("nzortho").ATTRIBUTION
 # (the project's own tile host, cdn.py: ESA WorldCover's Sentinel-2 composite, CC BY 4.0's required notice)
 IMAGERY["bngs2"] = "Contains modified Copernicus Sentinel data 2021 (ESA WorldCover Sentinel-2 composite, CC BY 4.0)"
 IMAGERY["bngaer"] = "BeamNG.Earth aerial packs: USDA NAIP (public domain) and open national orthophotos"
@@ -100,7 +101,7 @@ SHORT = {
     "img:de_rp": "GeoBasis-DE/LVermGeoRP",
     "img:japan": "GSI Japan", "img:hongkong": "LandsD Hong Kong",
     "img:au_nsw": "Spatial Services NSW", "img:au_tas": "theLIST Tasmania",
-    "img:ontario": "Ontario GEO", "img:bcortho": "LidarBC photos",
+    "img:ontario": "Ontario GEO", "img:bcortho": "LidarBC photos", "img:nzortho": "LINZ aerial photos",
     "img:bngs2": "ESA WorldCover Sentinel-2 2021 (Copernicus)",
     f"dem:{demmod.MAPTERHORN['name']}": "Mapterhorn", f"dem:{demmod.AWS['name']}": "AWS Terrain Tiles / Mapzen",
     f"dem:{polardem.SOURCE}": "Copernicus DEM (DLR, Airbus)",
