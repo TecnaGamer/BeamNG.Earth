@@ -32,6 +32,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Roads near long railway bridges should spend less time loading (GitHub #1327, thanks sudo65536, #1718). Not yet checked in a game.
 - Reduced the chance of motorways and trunk roads showing the wrong number of lanes where the lanes change within one stretch; this comes with the next weekly lane data, not with the update itself (thanks IliasR, #1523). Not yet checked in a game.
 - With the experimental closed (watertight) meshes on (off by default), sidewalks and curbs should no longer get stretched faces across driveways and crossings (thanks rohansouthwell-glitch, #1614). Not yet checked in a game.
+- Large buildings mapped as rings round a courtyard should keep the courtyard open and their roofs at the mapped height, instead of one solid block or a slope up to its middle. A storey-high top band on a taller building should keep its windows instead of turning into blank sheet metal. Not yet checked in a game.
+- Reduced the chance of a monument's column (a small, tall footprint with no building type in the map) being drawn as a narrow house with rows of windows; it should now be a plain stone shaft. Not yet checked in a game.
 - Models from 3dmr.eu placed by a building's outline should stand over it when the outline is not symmetrical (a five-sided one could be about 20 m off). Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)

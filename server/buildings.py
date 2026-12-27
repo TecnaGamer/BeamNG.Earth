@@ -133,6 +133,7 @@ GLASSHOUSE = "bne_bld_glasshouse"   # greenhouse glazing in aluminium bars (tool
 STONE = "bne_bld_stone"     # dressed stone (old villages and towns of southern and central Europe: Gordes came out as
                             # grey plaster, 2026-10-15)
 STONE_FLOORS = 4            # stone walls on buildings this low at most
+BIG_BOX_TOP_M = 12.0         # m: a part of a building taller than this is no big box of its own (two tall storeys)
 BIG_BOX_M2 = 1200.0         # m2: a low commercial building this big is a big box (blank walls, one storefront)
 CHURCH_CLASSES = ("church", "chapel", "cathedral")
 BARN_CLASSES = {"barn", "farm_auxiliary", "stable", "cowshed"}
@@ -790,6 +791,14 @@ MAST_MAX_M2 = 100.0         # m2: a mast's footprint at most ...
 MAST_MIN_H = 20.0           # ... this tall ...
 MAST_MATERIALS = ("metal", "steel")     # ... of steel, or slender past MAST_SLENDER (height / sqrt(area))
 MAST_SLENDER = 8.0
+# A freestanding shaft (a monument's column, a pillar, an obelisk): mapped by OSM on under SHAFT_MAX_M2, SHAFT_SLENDER
+# times as tall as it is wide or more, with no class, use, storeys or roof shape: too thin for rooms. In a dense town
+# such a footprint counted as a row house (6 m wide, 17 m tall: six storeys of windows). Its outline as one plain
+# solid in its mapped material (SHAFT_LOOKS) and colour, else stone.
+SHAFT_MAX_M2 = 40.0
+SHAFT_SLENDER = 3.0         # height / sqrt(area)
+SHAFT_LOOKS = {"brick": BRICK_WALL, "concrete": CONCRETE, "cement": CONCRETE, "precast": CONCRETE,
+               "metal": METALWALL, "steel": METALWALL, "bronze": METALWALL, "copper": METALWALL}
 MAST_TOP_SHARE = 0.9        # a building part is a mast only reaching this share of its building's top (or mapped metal)
 CROWN_MIN_M = 60.0          # m: a part of a building this tall with a sloped or curved top and no roof material: metal
 MAST_RGB = (0.62, 0.64, 0.66)
@@ -1328,6 +1337,16 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                     roof_mat=ROOF_FLAT, facade=f"{STEEL}|{pt}" if pt else STEEL, band=None, shop=False, plain=True,
                     seed=seed, min_h=0.0,
                     wall=None, windows=False, steeple=False, porch=False, cls=cls, deck=False, pitch=None)
+    if not (part or cls or church or terminal or garage or neighbours or attrs.get("ml")) and h is not None \
+            and nf is None and str(attrs.get("subtype") or "") in ("", "entertainment") \
+            and (attrs.get("roof_shape") or "flat").lower() == "flat" \
+            and 0.0 < area <= SHAFT_MAX_M2 and h >= SHAFT_SLENDER * math.sqrt(max(area, 1.0)):
+        fc = parse_color(attrs.get("facade_color"))
+        kind = SHAFT_LOOKS.get(mat_, STONE)
+        look = custom_look(kind, facade_tone(fc)) if fc is not None else f"{kind}|0"
+        return Spec(ring=ring, floors=1, floor_h=h, height=h, roof="flat", roof_mat=look, facade=look, band=None,
+                    shop=False, plain=True, seed=seed, min_h=0.0, wall=None, windows=False, steeple=False, porch=False,
+                    cls="column", deck=False, pitch=None)
     floor_h = FLOOR_M
     if industrial:
         floor_h = 4.5
@@ -1448,6 +1467,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             skel, skel_pitch = True, math.degrees(dmath.atan(k_))
             skel_cap = None if rh_ else SKEL_CAP_M
             shw = min(s1, (SKEL_CAP_M / k_) if skel_cap else s1)     # (the roof_rise below: the skeleton's)
+    if hf and holed and not skel:
+        # (a heightfield roof covers the yard: a skillion, or a ring the skeleton fails on, such as a regular pentagon
+        # round a concentric one, was one slope up to its middle, 23 m over the walls; flat, the yard open)
+        roof, hf, across = "flat", False, False
     # a city tower's ground floor is shops or a lobby (Midtown, 2026-10-14: most towers have no class, and their
     # curtain wall came down to the pavement)
     tall = (nf or (h or 0) / FLOOR_M) >= TOWER_SHOP_FLOORS
@@ -1650,7 +1673,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     windows = True
     if not (shed or barn or row or house or terminal or garage or church) and nf <= 2 and roof == "flat" \
             and (area >= BIG_BOX_M2 or industrial) and not (low and cls in NZ_SCHOOL_CLASSES) \
-            and cls not in HOUSE_CLASSES and cls != "apartments":
+            and cls not in HOUSE_CLASSES and cls != "apartments" \
+            and not (part and h >= FLOOR_M and top_ > BIG_BOX_TOP_M):
+        # (a storey-high part of a taller building keeps its building's windows: a 4 m top band round a five-storey
+        # block was bare metal sheet over windowed walls. One lower than a storey stays blank: no windows fit it)
         kind = METALWALL if industrial else PANEL
         wall = f"{kind}|{int(_hash01(seed, 'wc') * len(WALL_TINTS[kind]))}"
         facade, windows = wall, False
@@ -2577,13 +2603,14 @@ HF_MAX_VERTS = 48
 COURTYARD_MIN_M2 = 6.0      # m2: a smaller inner ring (a light well, a mapping slip) is left covered
 
 
-def _holed_lid(m, ring, holes, z, mat, uv_on=True):
-    """A flat lid over ring with its holes (courtyards) left open (fast.triangulate_holes)."""
+def _holed_lid(m, ring, holes, z, mat, uv_on=True, down=False):
+    """A flat lid over ring with its holes (courtyards) left open (fast.triangulate_holes); down: facing down (an
+    underside)."""
     fast.require(177, "triangulate_holes")
     pts, tris = fast._ef.triangulate_holes(np.ascontiguousarray(np.asarray(ring, np.float64)[:, :2]),
                                            [np.ascontiguousarray(np.asarray(h, np.float64)[:, :2]) for h in holes])
     for a, b, c in tris.tolist():
-        P = [(float(pts[i, 0]), float(pts[i, 1]), z) for i in (a, b, c)]
+        P = [(float(pts[i, 0]), float(pts[i, 1]), z) for i in ((c, b, a) if down else (a, b, c))]
         uv = [(p[0] / ROOF_UV_M, p[1] / ROOF_UV_M) for p in P] if uv_on else [(0.0, 0.0)] * 3
         m.tri(P[0], P[1], P[2], uv[0], uv[1], uv[2], mat)
 
@@ -3420,7 +3447,9 @@ def build(specs_and_ground, lite=False):
         _walls(m, spec, ring, z0, z_eave, mat_idx, lite)
         for hole in (spec.holes or ()):               # (a courtyard's walls, facing the yard: the hole clockwise)
             _walls(m, spec, hole, z0, z_eave, mat_idx, lite, hole=True)
-        if mh > 0.5:                                  # a part standing on another / over a street: its underside
+        if mh > 0.5 and spec.holes:                   # (its underside: open under a courtyard too)
+            _holed_lid(m, ring, spec.holes, float(z0), mat_idx[spec.facade], uv_on=False, down=True)
+        elif mh > 0.5:                                # a part standing on another / over a street: its underside
             _bld.bld_lid(m, np.asarray(ring, np.float64), float(z0), None, True, mat_idx[spec.facade])
         _roof(m, spec, ring, z_eave, mat_idx, lite)
         if spec.roof == "flat" and not spec.plain and spec.floors <= 6 and not lite:
@@ -3530,7 +3559,9 @@ def collision_mesh(specs_and_ground):
             _holed_lid(m, ring, spec.holes, z1, tok, uv_on=False)
         else:
             m.poly([(p[0], p[1], z1) for p in ring], [zero] * len(ring), tok)
-        if mh > 0.5:                # over a street: its underside
+        if mh > 0.5 and spec.holes:
+            _holed_lid(m, ring, spec.holes, z0, tok, uv_on=False, down=True)
+        elif mh > 0.5:              # over a street: its underside
             m.poly([(p[0], p[1], z0) for p in ring[::-1]], [zero] * len(ring), tok)
     if m.n == 0:
         return None
@@ -4195,7 +4226,12 @@ def _passages(rings, attrs, looks, mins, bridges_xy, decks=None, ground_at=None)
             piece = _clip_half(ring, p0 + nrm * edge, nrm * sgn, True)
             piece = clean_ring(piece) if piece is not None else None    # (closed rings: roofs half triangulated)
             if piece is not None and cut > low + 0.5:
-                R.append(piece), A.append(dict(at, height=(cut - low) if own else cut)), L.append(look), M.append(low)
+                pat = dict(at, height=(cut - low) if own else cut)
+                if own and at.get("_holes"):    # (a part's yard the way cut into, or beyond it: none of this piece's)
+                    from polygon import Path
+                    pth = Path(piece)
+                    pat["_holes"] = [q for q in at["_holes"] if pth.contains_points(q).all()] or None
+                R.append(piece), A.append(pat), L.append(look), M.append(low)
         if top > cut + 1.0:
             R.append(ring), A.append(dict(at, height=(top - cut) if own else top)), L.append(look), M.append(cut)
     return R, A, L, M
@@ -4942,6 +4978,17 @@ def _parts_tops(f):
     return tops
 
 
+def yard_rings(inner, origin):
+    """The courtyards of a footprint or a part: its inner rings [(k, 2)] (closed, anchor frame) relative to origin,
+    COURTYARD_MIN_M2 or larger, clockwise (their walls face the yard)."""
+    out = []
+    for r in inner:
+        hr = clean_ring(np.asarray(r, np.float64) - origin)
+        if hr is not None and abs(_area2(hr)) / 2 >= COURTYARD_MIN_M2:
+            out.append(hr if _area2(hr) < 0 else hr[::-1])
+    return out
+
+
 class _PartsOf:
     """The building parts of a tile's cells by building id, each [(ring in the anchor frame, _part_heights)], made
     when asked for: a tile needs those of its own buildings, and the toll booths (booths), not all the cells' parts
@@ -4969,6 +5016,9 @@ class _PartsOf:
         own = {k: (a[k][i] if k in a else None) for k in PART_OWN}
         if self.colours is not None and "src_record" in a:
             own = self.colours.fill(own, a["src_record"][i])
+        # (its inner rings, in the anchor frame as its outline: a part round a yard is no solid block, yard_rings)
+        own["_holes"] = [np.stack(mapgeom.enu_xy(f, self.frame, np.asarray(r, np.float64)), 1)
+                         for r in pp[0][1:] if len(r) >= 4]
         return np.stack([e, n], 1), _part_heights(a, i), own
 
     def get(self, bid, default=None):
@@ -5660,6 +5710,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                   "bridge_masonry": str(at.get("facade_material") or "").lower()
                                   if _on_support(r, supports) is not None and str(at.get("facade_material") or "")
                                   .lower() not in STEEL_MATERIALS else None})
+                    yards = yard_rings(pat.get("_holes") or (), np.array([x0, y0]))
+                    if yards:           # (a ring-shaped part: open in the middle, as a building's own courtyard)
+                        attrs[-1]["_holes"] = yards
                     if nyc_group is not None:
                         attrs[-1]["_photo_group"] = nyc_group
                     looks.append(look)
@@ -5713,14 +5766,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if len(pieces) == 1 and len(parts[0]) > 1:
                 # (its courtyards: the inner rings, research 2026-11-10: only the outer ring was drawn, a Berlin block
                 # solid over its yard)
-                holes_ = []
-                for inner in parts[0][1:]:
-                    if len(inner) < 4:
-                        continue
-                    he, hn = mapgeom.enu_xy(f, frame, np.asarray(inner, np.float64))
-                    hr = clean_ring(np.stack([he - x0, hn - y0], 1))
-                    if hr is not None and abs(_area2(hr)) / 2 >= COURTYARD_MIN_M2:
-                        holes_.append(hr if _area2(hr) < 0 else hr[::-1])       # (clockwise: walls face the yard)
+                holes_ = yard_rings([np.stack(mapgeom.enu_xy(f, frame, np.asarray(inner, np.float64)), 1)
+                                     for inner in parts[0][1:] if len(inner) >= 4], np.array([x0, y0]))
                 if holes_:
                     at = dict(at, _holes=holes_)
             if len(pieces) > 1:         # (a piece: its region's style before its own rules, Style.pieces; the
