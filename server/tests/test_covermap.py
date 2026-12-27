@@ -8,9 +8,11 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import covermap  # noqa: E402
+import dem as demmod  # noqa: E402
 import mapcells  # noqa: E402
 import mapdata as mapdatamod  # noqa: E402
 import revisit  # noqa: E402
@@ -119,6 +121,26 @@ class CoverMapTest(unittest.TestCase):
         cm3 = self.make([k for k in keys if not k.startswith("mapdata")])
         self.assertEqual(levels(cm3, 14, x, y, x, y, "summary")[0], [2], "no map data: far view only")
         self.assertEqual(levels(self.make([]), 14, x, y, x, y, "summary")[0], [0])
+
+    def test_dem_zoom_by_each_rows_latitude(self):
+        """The near terrain's DEM zoom is the cell's latitude's, not the view centre's: from ~58.45 deg the ~1 m
+        pixels are z15's, and a place there has no z16 tiles; a view centred farther south (a wide one shows the
+        whole of Scotland) must not ask for them, nor one centred farther north be content with z15 in the south."""
+        z, x = 14, 7950
+        north, south = mapcells.cell_of(58.6, 0.0, z).y, mapcells.cell_of(57.0, 0.0, z).y
+        keys = []
+        for y in (north, south):
+            keys += [f"dem/mapterhorn/0.0.13/15/{2 * x + i}/{2 * y + j}.webp" for i in range(2) for j in range(2)]
+            keys += [f"imagery/usgs/16/{4 * x + i}/{4 * y + j}.jpg" for i in range(4) for j in range(4)]
+            keys += [layer_key(n, x, y) for n in covermap.DRIVE_LAYERS]
+        cm = self.make(keys)
+        cm.idx.set_dem_caps([(x >> 8, y >> 8, 17) for y in (north, south)], 12)
+        cm.caps_id = "fixed"
+        with mock.patch.object(demmod, "cached_coverage", return_value=None):
+            for y0, y1 in ((north, north), (north, south), (north - 100, south), (north, south + 100), (south, south)):
+                cells, _ = levels(cm, z, x, y0, x, y1, "summary")
+                got = [cells[y - y0] for y in (north, south) if y0 <= y <= y1]
+                self.assertEqual(got, [v for y, v in ((north, 3), (south, 2)) if y0 <= y <= y1], (y0, y1))
 
     def test_map_data_layers(self):
         x, y = 4680, 6260

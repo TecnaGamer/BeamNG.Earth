@@ -13,12 +13,12 @@ detail zoom), map data (some layers / every layer a drive needs), world (what wa
 version and settings, or an older one; not in the map's UI yet).
 """
 import base64
+import itertools
 import logging
 import os
 import threading
 
 import fast
-import dmath
 import missindex
 import revisit
 
@@ -342,8 +342,6 @@ class CoverMap:
         """The cache_map_result fields for the zoom-z cells x0..x1, y0..y1 (inclusive; clipped to the world):
         {z, x0, y0, w, h, cells (base64 of w * h levels, north row first), gen, ready}. ValueError on a bad ask."""
         import math
-
-        import dem as demmod
         if self.cache is not None and hasattr(self.cache, "walk_soon"):
             self.cache.walk_soon()              # (the view needs the cache's walk: it waits WALK_DELAY_S otherwise)
         if isinstance(z, bool) or not isinstance(z, int) or not GRID_MIN_Z <= z <= GRID_MAX_Z:
@@ -374,15 +372,35 @@ class CoverMap:
         self._drain()
         self._sidecars()
         self._caps()
-        lat = math.degrees(dmath.atan(dmath.sinh(math.pi * (1 - 2 * (y0 + h / 2) / n))))
-        hm = demmod.zoom_for(lat, 1.25, demmod.FINE_ZOOM)
-        world = self.world_classes() if m == MODES["world"] else []
-        with self.lock:
-            cells = self.idx.grid(z, x0, y0, w, h, m, dem=DEM, img=IMG, layers=self.layers,
-                                  drive_mask=self.drive_mask, hm_zoom=hm, far_dem=FAR_DEM_Z, drive_img=DRIVE_IMG_Z,
-                                  far_img=FAR_IMG_Z, some_dem=SOME_DEM_Z, some_img=SOME_IMG_Z, world=world)
+        if m == MODES["summary"]:
+            cells = self._summary(z, x0, y0, w, h)
+        else:
+            world = self.world_classes() if m == MODES["world"] else []
+            with self.lock:
+                cells = self.idx.grid(z, x0, y0, w, h, m, dem=DEM, img=IMG, layers=self.layers,
+                                      drive_mask=self.drive_mask, world=world)
         out.update(cells=base64.b64encode(cells).decode("ascii"), gen=self.gen)
         return out
+
+    def _summary(self, z, x0, y0, w, h):
+        """The summary's levels (bytes, w * h) of the zoom-z cells from x0, y0. What "ready to drive" asks of a cell
+        depends on its latitude (the near terrain's DEM zoom, as the anchor's there: earthd.new_anchor), not on the
+        view's: the rows with the same thresholds are one grid (a view crosses very few of these limits)."""
+        import dem as demmod
+        import imagery as imagerymod
+        out = []
+        for hm, rows in itertools.groupby(range(y0, y0 + h), key=lambda y: demmod.zoom_for(
+                imagerymod.tile_lat(z, y + 0.5), 1.25, demmod.FINE_ZOOM)):
+            rows = list(rows)
+            out.append(self._levels(z, x0, rows[0], w, len(rows), hm))
+        return b"".join(out)
+
+    def _levels(self, z, x0, y0, w, h, hm):
+        """The summary's levels (bytes) of a block of cells with one set of thresholds."""
+        with self.lock:
+            return self.idx.grid(z, x0, y0, w, h, MODES["summary"], dem=DEM, img=IMG, layers=self.layers,
+                                 drive_mask=self.drive_mask, hm_zoom=hm, far_dem=FAR_DEM_Z, drive_img=DRIVE_IMG_Z,
+                                 far_img=FAR_IMG_Z, some_dem=SOME_DEM_Z, some_img=SOME_IMG_Z)
 
     def close(self):
         if self._miss_event in missindex.listeners:
