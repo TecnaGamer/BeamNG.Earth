@@ -54,6 +54,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - Reduced the chance of mapped paved driveways getting road-lane wear or dirt edges that run out onto the street, also round the corners where they meet it (thanks rohansouthwell-glitch, #2162). Checked in a game by the author on one residential street; the corners with a new test only.
 - Japan: there should no longer be cars parked along the curbs of streets, where on-street parking is rare and needs a permit. Mapped car parks keep theirs (thanks gorevyoneticisi, #2176). Not yet checked in a game.
 - The "Max RAM is too low for this place" note should no longer appear when the server's memory only touched its limit and then stayed under it, and should go away right after you raise the limit if that was enough. It should now ask you to raise Max RAM only where a higher setting exists and would count: on a PC low on free memory it says so instead, and at the highest limit it says that (GitHub #1695). This changes the note, not how much memory the world server uses. Not yet checked in a game.
+- Large buildings mapped as rings round a courtyard should keep the courtyard open and their roofs at the mapped height, instead of one solid block or a slope up to its middle. A storey-high top band on a taller building should keep its windows instead of turning into blank sheet metal. Not yet checked in a game.
+- Reduced the chance of a monument's column (a small, tall footprint with no building type in the map) being drawn as a narrow house with rows of windows; it should now be a plain stone shaft. Not yet checked in a game.
+- Models from 3dmr.eu placed by a building's outline should stand over it when the outline is not symmetrical (a five-sided one could be about 20 m off). Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
