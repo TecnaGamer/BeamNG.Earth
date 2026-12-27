@@ -65,6 +65,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - 3D map: the view's height should now be shown in kilometres and metres when the game is set to metric units. Not yet checked in a game.
 - 3D map: the messages for saving a view, for why a teleport is not possible yet and for a GPS change that came too late should now be in your language. Not yet checked in a game.
 - 3D map: country, state and district names in capitals should no longer keep small accented letters ("CURAÇAO", not "CURAçAO"); Greek and Cyrillic district names should be in capitals too. Not yet checked in a game.
+- 3D map: street, place, district and town names should no longer stay at sea level (hidden inside mountains or off their place) when the ground under them loads late. Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 

@@ -538,11 +538,42 @@ end
 -- the rows' places in the anchor's world: x, y, z (the ground, read from the drawn world close in; sea level far
 -- out) and a street's direction along its road
 local NEAR_KINDS = {street = true, poi = true, district = true, town = true}
+-- The near labels' ground: a pass over those still without it (labels.todo), GROUND_PER_FRAME a frame. Where nothing is
+-- loaded yet the engine answers 0 (its flat surface, from above) or -1e20 (from below it), and past the block the land's
+-- height comes from the app some frames after it was first asked for (ground.lua): those are kept for another pass, so
+-- one never found (the sea) holds up none behind it. The wait between passes doubles, up to GROUND_RETRY_MAX_S.
+M.GROUND_PER_FRAME = 60
+M.GROUND_RETRY_S, M.GROUND_RETRY_MAX_S = 0.25, 4
+local function groundLabels()
+  local todo = labels.todo
+  if #todo == 0 or not be then return end
+  local now = os.clock()
+  if now < labels.askAt then return end
+  local last, moved = math.min(#todo, labels.asked + M.GROUND_PER_FRAME), false
+  for i = labels.asked + 1, last do
+    local p = todo[i]
+    local z = be:getSurfaceHeightBelow(vec3(p.x, p.y, p.z + 9000))
+    if z and z == z and z ~= 0 and z > p.z - 600 and z < p.z + 9000 then
+      p.z = z + 2
+      moved = true
+    else
+      labels.again[#labels.again + 1] = p
+    end
+  end
+  labels.asked = last
+  if last == #todo then
+    labels.todo, labels.again, labels.asked = labels.again, {}, 0
+    labels.askAt, labels.wait = now + labels.wait, math.min(M.GROUND_RETRY_MAX_S, labels.wait * 2)
+  end
+  if moved then labels.version = labels.version + 1 end
+end
+
 local function placeLabels(a)
   if labels.anchor ~= a then
+    labels.todo, labels.again, labels.asked, labels.askAt, labels.wait = {}, {}, 0, 0, M.GROUND_RETRY_S
     for _, p in ipairs(labels.rows) do
       p.x, p.y, p.z = a:geodeticToEnu(p.lat, p.lon, 0)
-      p.ground = not NEAR_KINDS[p.k]      -- (far kinds stay at sea level)
+      if NEAR_KINDS[p.k] then labels.todo[#labels.todo + 1] = p end      -- (far kinds stay at sea level)
       if p.b then
         local br = math.rad(p.b)
         local x2, y2, z2 = a:geodeticToEnu(p.lat + math.cos(br) * 30 / 111320,
@@ -553,18 +584,7 @@ local function placeLabels(a)
     labels.anchor = a
     labels.version = labels.version + 1
   end
-  -- the ground under the near ones, a few each frame (the drawn far tiles and blocks)
-  local n = 0
-  for _, p in ipairs(labels.rows) do
-    if not p.ground and be then
-      local z = be:getSurfaceHeightBelow(vec3(p.x, p.y, p.z + 9000))
-      if z and z == z and z > p.z - 600 and z < p.z + 9000 then p.z = z + 2 end
-      p.ground = true
-      n = n + 1
-      if n >= 60 then break end
-    end
-  end
-  if n > 0 then labels.version = labels.version + 1 end
+  groundLabels()
 end
 
 local function hook(name, data)
