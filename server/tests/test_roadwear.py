@@ -69,6 +69,14 @@ class RoadWearTest(unittest.TestCase):
         self.assertEqual(roadwear.tile_chunks(driveway, {"drive": (tagged, 0)}, BOX, 2), [])
         self.assertTrue(roadwear.tile_chunks(driveway, {"drive": (ordinary, 0)}, BOX, 2))
 
+    def test_driveway_still_cuts_neighbouring_lane_wear(self):
+        street = ("street", spec(cls="secondary", width=8, lanes=2, urban=True), line(-100, 128, 356, 128), 0.0)
+        driveway = ("drive", spec(cls="service", width=4, lanes=1, urban=True), line(128, 128, 128, 356), 0.0)
+        tags = SimpleNamespace(attrs={"osm_service": ["driveway"]}, rules={})
+        with_drive = roadwear.tile_chunks([street, driveway], {"drive": (tags, 0)}, BOX, 2)
+        self.assertTrue(with_drive)
+        self.assertNotEqual(roadwear.tile_chunks([street], {}, BOX, 2), with_drive)
+
     def test_basic_tier_is_polish_and_joints_only(self):
         rd = [("a", spec(lanes=2), line(-500, 128, 800, 128), 0.0),
               ("c", spec(surf="concrete", lanes=4, cls="motorway", width=16.0), line(128, -500, 128, 800), 0.0)]
