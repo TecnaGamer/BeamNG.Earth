@@ -562,6 +562,31 @@ class RunFileTest(unittest.TestCase):
         np.testing.assert_array_equal(g.apply(la, lo, z), want.apply(la, lo, z))
         self.assertEqual(airportgrade.area_tags(g, la, lo), airportgrade.area_tags(want, la, lo))
 
+    def test_the_run_files_rows_are_the_table(self):
+        """The run file's runways are made when asked for (airports.RunwayRows): each the table's own, value and type,
+        the same object every time, and none made by reading the file."""
+        import airports
+        db = one_runway(45.0, 7.0, more=((102, 45.004, 7.0), (103, 46.0, 8.0)))
+        rows = airports.read_run(*airports.write_run(self.tmp.name, db.lean())).runways
+        self.assertIsInstance(rows, airports.RunwayRows)
+        self.assertEqual(rows._made, {})
+        self.assertTrue(rows)
+        self.assertEqual(len(rows), 3)
+        self.assertIs(rows[np.int64(1)], rows[1])
+        self.assertIs(rows[-1], rows[2])
+        self.assertEqual(sorted(rows._made), [1, 2])
+        self.assertEqual(repr(list(rows)), repr(list(db.runways)))
+        self.assertEqual(list(rows), list(db.runways))
+        with self.assertRaises(IndexError):
+            rows[3]
+        self.assertIsInstance(db.runways, list, "the server's own table as it was")
+        import pickle
+        bad = db.lean()
+        bad.runways = airports.RunwayRows(db.runways[::-1])
+        body = pickle.dumps(bad)
+        with self.assertRaisesRegex(ValueError, "not unique and ascending"):
+            pickle.loads(body)      # (as read_run does: ids not ascending are refused by the reader)
+
     def test_a_bad_hash_raises_loudly(self):
         import airports
         import blockworker
