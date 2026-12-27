@@ -57,6 +57,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Map, Cache layer: places in the far north (from about 58 degrees) should now show the same state on a wide map as when zoomed in. Not yet checked in a game.
 - Map, Cache layer: a pre-cached place should now show "Ready to drive" also where there are no aerial photos, and with the generated ground (GitHub #1215). Not yet checked in a game.
 - Map, Cache layer: roads, buildings and water downloaded as compact cells should now count as cached (GitHub #1215). Not yet checked in a game.
+- Map, Cache layer: files removed from the cache while the map is being moved should no longer stay shown as cached until the next start. Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 

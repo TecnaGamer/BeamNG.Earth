@@ -259,6 +259,25 @@ class CoverMapTest(unittest.TestCase):
         cm.close()
         self.assertIsNone(cache.on_change)
 
+    def test_questions_at_once_keep_the_order_of_the_keys(self):
+        """A file added and removed again, each taken in by another question: gone, whichever gets the index first."""
+        cm = self.make([])
+        key, lock = "imagery/usgs/16/1/2.jpg", cm.lock
+
+        class Second:                       # (the second question, the moment the first one asks for the index)
+            def __enter__(self):
+                cm.lock = lock
+                cm.cache.on_change(key, False)
+                cm._drain()
+                lock.acquire()
+
+            def __exit__(self, *exc):
+                lock.release()
+        cm.cache.on_change(key, True)
+        cm.lock = Second()
+        cm._drain()
+        self.assertEqual(cm.idx.count(covermap.IMG), (0, 0))
+
 
 class HeldIndex:
     """The view's index (cm.idx) that takes a call only under the view's lock: the Rust object refuses a second caller

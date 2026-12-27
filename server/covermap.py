@@ -296,7 +296,8 @@ class CoverMap:
             log.info("cache map: %d of %d cached files indexed by place in %.2f s", n, len(keys),
                      time.perf_counter() - t0)
         revisit.COMPACTED.wait(120.0 if wait is None else wait)
-        self._sidecars(force=True)
+        with self.lock:
+            self._sidecars(force=True)
         self.ready = True
         self.gen += 1
         return True
@@ -306,16 +307,15 @@ class CoverMap:
         cache = self.cache
         if cache is None:
             return
-        with cache._lock:
-            got, self.pending = self.pending, []
-        if not got:
-            return
-        with self.lock:
-            self._apply(self._ops(got))
-        self.gen += 1
+        with self.lock:                     # (taken and applied in one: two questions at once keep the keys' order)
+            with cache._lock:
+                got, self.pending = self.pending, []
+            if got:
+                self._apply(self._ops(got))
+                self.gen += 1
 
     def _sidecars(self, force=False):
-        """New lines of the revisit sidecar files into the index's world rows."""
+        """New lines of the revisit sidecar files into the index's world rows. Under self.lock."""
         import time
         now = time.monotonic()
         if not force and now - self.sidecar_at < SIDECAR_EVERY_S:
@@ -348,8 +348,7 @@ class CoverMap:
                 gid = self.groups.setdefault((r[0], r[1]), len(self.groups))
                 rows.append((WORLD0 + 2 * gid + (1 if r[2] in revisit.NEAR_KINDS else 0), r[6], r[7], r[8], r[9]))
         if rows:
-            with self.lock:
-                self.idx.add_rects(rows, 1)
+            self.idx.add_rects(rows, 1)
             self.gen += 1
 
     def freshen(self, z, x0, y0, w, h):
@@ -413,8 +412,8 @@ class CoverMap:
             with self.lock:
                 ops = self._ops(cols)
                 self._apply(ops)
-            if ops:
-                self.gen += 1
+                if ops:
+                    self.gen += 1
         return len(new)
 
     def _caps(self):
@@ -471,7 +470,8 @@ class CoverMap:
             log.debug("cache map: freshen: %s", e)
         self._drain()
         self._cip_cells(z, x0, y0, w, h)
-        self._sidecars()
+        with self.lock:
+            self._sidecars()
         self._caps()
         if m == MODES["summary"]:
             cells = self._summary(z, x0, y0, w, h)
