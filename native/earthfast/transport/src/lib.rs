@@ -654,10 +654,36 @@ mod tests {
             assert!(Instant::now() < until, "reader never reached its pause");
             std::thread::yield_now();
         }
+        let start = Instant::now();
         host.shutdown();
+        assert!(start.elapsed() < TIMEOUT, "took {:?}", start.elapsed());
         assert!(matches!(host.shared.inbox().evs.first(), Some(Ev::Connect(_))));
         drop(host);
         assert!(weak.upgrade().is_none(), "queued connection retained the host");
+    }
+
+    /// The client keeps its end open and does nothing (a frozen game): this side must still end at once.
+    #[test]
+    fn a_silent_client_does_not_hold_up_the_end() {
+        for (what, end) in [
+            ("close", WireCore::close as fn(&WireCore)),
+            ("abort", WireCore::abort),
+            ("abort of a full writer", |w| {
+                w.write_owned(vec![0; 64 << 20]);
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(w.pending() > 0, "the client's buffers took everything");
+                w.abort();
+            }),
+        ] {
+            let (host, _client) = connected();
+            let Some(Ev::Connect(wire)) = host.wait(TIMEOUT).pop() else { panic!("missing connection") };
+            std::thread::sleep(Duration::from_millis(50)); // (the reader blocks in its read by now)
+            let start = Instant::now();
+            end(&wire);
+            assert!(matches!(host.wait(TIMEOUT).as_slice(), [Ev::End(n, None)] if *n == wire.id), "{what}");
+            host.shutdown();
+            assert!(start.elapsed() < TIMEOUT, "{what} took {:?}", start.elapsed());
+        }
     }
 
     #[test]

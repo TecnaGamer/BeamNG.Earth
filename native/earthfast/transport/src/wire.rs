@@ -217,7 +217,16 @@ impl WireCore {
         }
         self.out_cv.notify_one();
         self.read_cv.notify_all();
+        self.cut();
+    }
+
+    /// Shuts the socket down and wakes this side's own reader and writer when they are blocked in it.
+    fn cut(&self) {
         let _ = self.sock.shutdown(Shutdown::Both);
+        // (Linux wakes them itself. Windows leaves them blocked until the peer closes too, or for 120 s. A call that
+        // starts after the shutdown fails at once, so cancelling after it misses none.)
+        #[cfg(windows)]
+        cancel_blocked(&self.sock);
     }
 
     /// The writer thread's body.
@@ -245,7 +254,7 @@ impl WireCore {
                         o.gone = true;
                         drop(o);
                         // (flushed: the socket goes; the reader sees its end)
-                        let _ = self.sock.shutdown(Shutdown::Both);
+                        self.cut();
                         return;
                     }
                     o = self.out_cv.wait(o).unwrap_or_else(|p| p.into_inner());
@@ -295,7 +304,7 @@ impl WireCore {
     /// The socket failed under a write: the queue goes, a waiting drain wakes (and raises), the reader ends with it.
     fn fail(&self, e: &std::io::Error) {
         self.mark_lost(os_error(e));
-        let _ = self.sock.shutdown(Shutdown::Both);
+        self.cut();
     }
 
     /// The connection failed (a write or a read): nothing more is sent, a waiting drain wakes and raises.
@@ -365,7 +374,7 @@ impl WireCore {
         if let Some(e) = &end {
             if !e.protocol {
                 self.mark_lost((e.errno, e.text.clone()));
-                let _ = self.sock.shutdown(Shutdown::Both);
+                self.cut();
             }
         }
         self.shared.push(Ev::End(self.id, end));
@@ -374,6 +383,19 @@ impl WireCore {
             self.close();
         }
     }
+}
+
+/// Ends the calls that any thread of this process is blocked in on this socket (its clones included).
+#[cfg(windows)]
+fn cancel_blocked(sock: &TcpStream) {
+    use std::os::windows::io::{AsRawSocket, RawHandle};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CancelIoEx(file: RawHandle, overlapped: *mut std::ffi::c_void) -> i32;
+    }
+    // SAFETY: the borrowed socket stays open during the call; a null pointer stands for all its requests.
+    // (it reports failure when nothing was blocked)
+    unsafe { CancelIoEx(sock.as_raw_socket() as RawHandle, std::ptr::null_mut()) };
 }
 
 /// How a connection's reading ended, for Python: protocol.ProtocolError(text), or OSError(errno, text)
