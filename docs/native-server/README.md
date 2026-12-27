@@ -15,12 +15,12 @@ Working notes for moving the world server to Rust and removing Python. Written w
 
 ## Progress
 
-As of 2026-12-27, 08:30 UTC. Nothing of this is merged. #2224 is on top of #2120. #2227 and #2229 are each on top of #2224.
+As of 2026-12-27, 08:50 UTC. Nothing of this is merged. #2224 is on top of #2120. #2227 and #2229 are each on top of #2224.
 
 | Step | State |
 | --- | --- |
 | N1: build and test the native crates in CI | Draft #2224, CI green on Linux and Windows. The first run found two faults, both fixed there: on Linux the launcher could refuse to start the game, on Windows the server did not stop while a client stayed connected |
 | N2: compare the native with the Python server in CI, list of copied Python code | Draft #2227, CI green. Equal on Linux and Windows for 12 terrain blocks and 1,800 ground heights |
-| N3, first part: repairs | Draft #2229, CI running. Six faults, among them joins that failed at many places between about 51 and 58.4 degrees of latitude |
+| N3, first part: repairs | Draft #2229, CI green. Six faults, among them joins that failed at many places between about 51 and 58.4 degrees of latitude |
 | N3, second part: copies that are behind `dev` | Waits until `dev` with the road PRs is in #2120's branch |
 | N5: seam to Python workers | In work, not published. Published only after the maintainers answer whether they want a separate native server (asked in #2224) |
