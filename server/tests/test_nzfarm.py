@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 import numpy as np
@@ -11,6 +12,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import buildings as B  # noqa: E402
 import linz  # noqa: E402
+import mapdata  # noqa: E402
+import revisit  # noqa: E402
 import nzfarm  # noqa: E402
 
 BELTS = {"features": [{"geometry": {"type": "LineString", "coordinates": [[176.5700, -40.0120], [176.5710, -40.0120]]}}]}
@@ -85,6 +88,49 @@ class SafetyTest(unittest.TestCase):
         self.assertTrue(fake.open.call_args[0][0].startswith("https://data.linz.govt.nz/services;key="))
 
 
+class KeyTest(unittest.TestCase):
+    def read(self, data):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "linz_api_key.txt")
+            with open(path, "wb") as f:
+                f.write(data)
+            with mock.patch.object(linz, "KEY_FILES", (path,)), mock.patch.dict(os.environ, {"LINZ_API_KEY": ""}):
+                return linz._read_key()
+
+    def test_a_key_file_in_another_encoding_does_not_stop_the_start(self):
+        self.assertEqual(self.read("abc123".encode("utf-16")), "")
+        self.assertEqual(self.read("abc123".encode("utf-8-sig")), "abc123")
+
+    def test_a_refused_key_switches_linz_off_for_the_run(self):
+        for code in (401, 403):
+            refused = urllib.error.HTTPError("https://data.linz.govt.nz", code, "no", {}, None)
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(linz, "ON", True), \
+                    mock.patch.object(linz, "_rejected_at", [0.0]), mock.patch.object(linz, "_failed_at", [0.0]), \
+                    mock.patch.object(linz, "_request", side_effect=refused) as request:
+                before = revisit.faults()
+                self.assertEqual(linz.lines(d, "fences", -40.0125, 176.5695, -40.0095, 176.5715), [])
+                self.assertFalse(linz.ON)
+                self.assertFalse(linz.active())
+                self.assertGreater(revisit.faults(), before, "the build that asked is not kept")
+                linz.lines(d, "belts", -40.0125, 176.5695, -40.0095, 176.5715)
+                self.assertEqual(request.call_count, 1, "not asked again")
+
+
+class VersionsTest(unittest.TestCase):
+    def test_linz_is_in_the_cache_keys_only_while_on(self):
+        with tempfile.TemporaryDirectory() as d:
+            md = mapdata.MapData(d)
+            with mock.patch.object(linz, "ON", False):
+                off = md.versions()
+            with mock.patch.object(linz, "ON", True):
+                on = md.versions()
+                with mock.patch.object(linz, "VERSION", linz.VERSION + 1):
+                    newer = md.versions()
+        self.assertNotIn("linz", off)
+        self.assertEqual(on, dict(off, linz=linz.VERSION))
+        self.assertNotEqual(on, newer)
+
+
 class CreditTest(LinzTest):
     def test_linz_is_credited_where_its_data_is_on_disk_only(self):
         bounds = (176.5695, -40.0125, 176.5715, -40.0095)
@@ -95,6 +141,13 @@ class CreditTest(LinzTest):
             self.assertTrue(linz.credited(self.tmp.name, bounds))
             linz._credit_memo.clear()
             self.assertFalse(linz.credited(self.tmp.name, (0.0, 51.0, 0.1, 51.1)), "outside New Zealand")
+
+    def test_blocks_with_nothing_in_them_are_not_credited(self):
+        bounds = (176.5695, -40.0125, 176.5715, -40.0095)
+        with mock.patch.object(linz, "_credit_memo", {}), \
+                mock.patch.object(linz, "_request", lambda *a: {"features": []}):
+            self.assertEqual(self.get(), [])
+            self.assertFalse(linz.credited(self.tmp.name, bounds))
 
 
 class FenceTest(unittest.TestCase):

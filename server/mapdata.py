@@ -1146,6 +1146,8 @@ class MapData:
             # (the cells from Overture's tiles: their own key, so plans, cell facts and tiles built from them never mix
             # with the parquet cells'; BNGE_MAP_SOURCE=parquet keeps the keys as before)
             v["mapsrc"] = pmtiles.source_key()
+        if linz.ON:                             # (New Zealand's LINZ fences and shelter belts: keyed only while on)
+            v["linz"] = linz.VERSION
         if roadsmooth.ON:                       # (a key only while on: what is built without it keeps its cache keys)
             v["roadsmooth"] = roadsmooth.VERSION
         import lanesections

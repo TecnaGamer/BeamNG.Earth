@@ -22,7 +22,6 @@ import dmath
 import dnp
 import linz
 
-ON = linz.ON
 
 # the fence
 SPAN_M = 5.0
@@ -286,7 +285,7 @@ def tile_meshes(frame, box, fences, ground, roads, access, rings, cover, mats):
 def tile_parts(frame, tx, ty, md, ground, items):
     """The meshes of road tile (tx, ty)'s farm fences (tile_meshes), [] where there are none: outside New Zealand, with
     no LINZ key (linz.ON) or beyond the tile's parts. items: the tile's buildings (their outlines keep the fences out)."""
-    if not ON:
+    if not linz.ON and not linz.active():
         return []
     import buildings as B
     import roads

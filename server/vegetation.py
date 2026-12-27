@@ -38,6 +38,7 @@ import leaftype
 import natural
 import dmath
 import dnp
+import linz
 
 import mapcells
 import pacer
@@ -975,7 +976,7 @@ class Vegetation:
         rows = vineyard_items(lu, chm, blocked, bounds, self._heights if self.dem is not None else None)
         bales = bale_items(lu, chm, blocked, bounds)
         extra = []
-        if nzfarm.ON and in_nz:        # (New Zealand's shelter belts: LINZ's lines, trees along them)
+        if in_nz and linz.active():        # (New Zealand's shelter belts: LINZ's lines, trees along them)
             belts = self._belt_trees(nzfarm.belt_items(getattr(self.md, "cache_dir", None), (lon0, lat0, lon1, lat1)),
                                      tree, blocked | road, chm)
             if belts is not None:

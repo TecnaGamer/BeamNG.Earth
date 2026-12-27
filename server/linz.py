@@ -48,9 +48,12 @@ def _read_key():
     if not key:
         for path in KEY_FILES:
             try:
-                with open(path, encoding="utf-8") as f:
+                with open(path, encoding="utf-8-sig") as f:     # (-sig: Notepad's byte order mark)
                     key = f.read().strip()
             except OSError:
+                continue
+            except UnicodeError:            # (UTF-16, as Windows PowerShell's ">" writes it)
+                log.warning("linz: the key file %s is not UTF-8 text: ignored", os.path.basename(path))
                 continue
             if key:
                 break
@@ -62,6 +65,25 @@ ON = bool(_KEY) and os.environ.get("BNE_LINZ", "on").lower() not in ("0", "off",
 _lock = threading.Lock()
 _block_locks = {}
 _failed_at = [0.0]
+_rejected_at = [0.0]
+
+
+def active():
+    """ON, read where a build is about to use LINZ. Just after the key was rejected the build is marked short too: its
+    cache keys may have been made while LINZ was on."""
+    if ON:
+        return True
+    if _rejected_at[0] and time.monotonic() - _rejected_at[0] < RETRY_S:
+        revisit.fault(here=True)
+    return False
+
+
+def _reject(code):
+    """LINZ refused the key: off for the rest of the run (MapData.versions() then carries no "linz" entry)."""
+    global ON
+    ON = False
+    _rejected_at[0] = time.monotonic()
+    log.error("linz: the key was refused (HTTP %s): LINZ data is off until the server restarts with a good key", code)
 
 
 def in_nz(lat, lon):
@@ -123,12 +145,18 @@ def _block(cache_dir, layer, ix, iy):
                 return json.load(f)
         except (OSError, ValueError):
             pass
+        if not ON:                              # (refused while this thread waited: not asked again)
+            return None
         if time.monotonic() - _failed_at[0] < RETRY_S and _failed_at[0]:
             return None
         s, w = iy * BLOCK_DEG, ix * BLOCK_DEG
         try:
             lines = _lines(_request(LAYERS[layer], s, w, s + BLOCK_DEG, w + BLOCK_DEG))
         except urllib.error.HTTPError as e:         # (the code only: an error's text may hold the request)
+            if e.code in (401, 403):
+                if ON:
+                    _reject(e.code)
+                return None
             log.warning("linz: %s block %s,%s: HTTP %s", layer, ix, iy, e.code)
             _failed_at[0] = time.monotonic()
             return None
@@ -165,8 +193,9 @@ def credited(cache_dir, bounds):
             for ix in range(math.floor(lon0 / BLOCK_DEG), math.floor(lon1 / BLOCK_DEG) + 1):
                 for iy in range(math.floor(lat0 / BLOCK_DEG), math.floor(lat1 / BLOCK_DEG) + 1):
                     try:
-                        found = found or os.path.getsize(_path(cache_dir, layer, ix, iy)) > 40     # (an empty block: ~25 bytes)
-                    except OSError:
+                        with gzip.open(_path(cache_dir, layer, ix, iy), "rb") as f:
+                            found = found or len(f.read(3)) > 2                         # (an empty block is "[]")
+                    except (OSError, EOFError):
                         pass
     _credit_memo[key] = (now, found)
     return found
