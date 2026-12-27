@@ -306,7 +306,8 @@ M.SCHEMA = {
   -- town / state / country names from Photon (komoot), sent the position rounded to ~1 km
   placeNamesOnline = { kind = 'bool', default = true, label = 'Place names in the status bar' },
   -- photos of places for add-ons (api.placePhotos, server placephotos.py): each lookup sends the place's position and
-  -- name to Wikimedia Commons (its position to Mapillary), so it is off until the player turns it on
+  -- name to Wikimedia Commons (its position to Mapillary), so it is off until the player turns it on (the server
+  -- reads the saved value itself: placephotos.allowed)
   addonPhotos = { kind = 'bool', default = false, label = 'Photos of places for add-ons' },
   -- BeamMP started by the BeamNG.Earth app with the game (launcher.py reads this file: bmplaunch.on_launch; its
   -- "don't ask again" writes it off)

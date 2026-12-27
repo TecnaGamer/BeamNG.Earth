@@ -14,6 +14,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -133,6 +134,15 @@ class FakeNet:
         return types.SimpleNamespace(status=200, body=body)
 
 
+class Photos(pp.Photos):
+    """find() as an add-on's batch that is allowed and in time: (photos, missing)."""
+
+    def find(self, wanted, token=None, job=None):
+        found, missing, error = super().find(wanted, token, job or pp.Job(lambda: True))
+        assert error is None or job is not None, error
+        return found, missing
+
+
 class Lookups(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -142,7 +152,7 @@ class Lookups(unittest.TestCase):
         self.tmp.cleanup()
 
     def photos(self, net, t=NOW):
-        return pp.Photos(net, self.root, clock=lambda: t)
+        return Photos(net, self.root, clock=lambda: t)
 
     def test_commons_first_and_the_file(self):
         net = FakeNet(commons={"query": {"pages": {"1": page("Aberdeen Pavilion 2019.jpg", artist="Ross")}}})
@@ -169,7 +179,7 @@ class Lookups(unittest.TestCase):
         pp.IMG_MAX_PIXELS = 1024 * 768 - 1          # (the fake's picture: one pixel over)
         try:
             net2 = FakeNet(commons={"query": {"pages": {"1": page("Aberdeen Pavilion 2019.jpg")}}})
-            found2, missing2 = pp.Photos(net2, os.path.join(self.root, "b"), clock=lambda: NOW).find([("p1", *SHOP, "Aberdeen Pavilion")], "")
+            found2, missing2 = Photos(net2, os.path.join(self.root, "b"), clock=lambda: NOW).find([("p1", *SHOP, "Aberdeen Pavilion")], "")
         finally:
             pp.IMG_MAX_PIXELS = old
         self.assertEqual((found2, missing2), ([], ["p1"]))
@@ -228,15 +238,29 @@ class Lookups(unittest.TestCase):
         self.assertFalse(any("evil.example.com" in u for u, _ in net.calls), "only photo hosts are downloaded")
 
     def test_prune(self):
-        p = self.photos(FakeNet())
-        os.makedirs(p.dir)
-        for i in range(12):
-            for ext in (".jpg", ".json"):
-                f = os.path.join(p.dir, f"k{i:02d}{ext}")
-                open(f, "w").close()
-                os.utime(f, (NOW + i, NOW + i))
-        self.assertEqual(p.prune(keep=5), 14)
-        self.assertEqual(sorted(n for n in os.listdir(p.dir) if n.endswith(".jpg")), [f"k{i:02d}.jpg" for i in range(7, 12)])
+        """The photos longest unused go first, with their notes; "none" notes have a cap of their own; a file nothing
+        names goes; nothing young goes."""
+        net = FakeNet(commons={"query": {"pages": {"1": page("Aberdeen Pavilion.jpg")}}})
+        p = self.photos(net)
+        files = []
+        for i in range(6):
+            found, _ = p.find([("p", SHOP[0] + i, SHOP[1], "Aberdeen Pavilion")])
+            files.append(os.path.basename(found[0]["file"]))
+        for i in range(5):
+            p.find([("p", SHOP[0] + i, SHOP[1], "Nothing Here")])
+        for n in ("0" * 20 + ".00000000.jpg", "x.tmp"):
+            open(os.path.join(p.dir, n), "w").close()
+        self.assertEqual(p.prune(keep=3, keep_none=2), 0, "all young")
+        old = NOW - 2 * pp.RECENT_S
+        for n in os.listdir(p.dir):
+            os.utime(os.path.join(p.dir, n), (old, old))
+        p.find([("p", *SHOP, "Aberdeen Pavilion")])         # (shown again: the first is the newest now)
+        self.assertEqual(p.prune(keep=3, keep_none=2), 2 * 3 + 3 + 2)
+        left = [n for n in os.listdir(p.dir) if n.endswith(".jpg")]
+        self.assertEqual(len(left), 3)
+        self.assertIn(files[0], left)
+        for n in left:
+            self.assertTrue(os.path.exists(os.path.join(p.dir, n.split(".")[0] + ".json")))
 
 
 class Earthd(unittest.TestCase):
@@ -246,11 +270,14 @@ class Earthd(unittest.TestCase):
         c = object.__new__(earthd.Connection)
         sent = []
         c.send = sent.append
-        c.s = types.SimpleNamespace(net=net, root=root, api_photo_pool=ThreadPoolExecutor(1), place_photos=None)
+        pool = ThreadPoolExecutor(1)
+        self.addCleanup(pool.shutdown)
+        c.s = types.SimpleNamespace(net=types.SimpleNamespace(offline_flag=False), root=root, user_dir=root,
+                                    photo_lookups=(pp.Photos(net, root), pool), photo_jobs=pp.Jobs())
         return c, sent
 
     def test_answer_and_refusal(self):
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory() as root, unittest.mock.patch.object(pp, "allowed", lambda user_dir: True):
             net = FakeNet(commons={"query": {"pages": {"1": page("Aberdeen Pavilion.jpg")}}})
             c, sent = self.conn(net, root)
             asyncio.run(c.place_photos({"id": 7, "places": [{"id": "p1", "lat": SHOP[0], "lon": SHOP[1],
@@ -280,9 +307,9 @@ class ServerAttributes(unittest.TestCase):
                 for e in (tg.elts if isinstance(tg, ast.Tuple) else [tg]):
                     if isinstance(e, ast.Attribute):
                         counts[e.attr] = counts.get(e.attr, 0) + 1
-        for name in ("api_photo_pool",):
+        for name in ("photo_jobs", "details_pool"):
             self.assertEqual(counts.get(name), 1, name)
-        for name in ("place_photos",):       # set once in __init__, once on the first request
+        for name in ("photo_lookups",):      # set once in __init__, once on the first request
             self.assertEqual(counts.get(name), 2, name)
 
 

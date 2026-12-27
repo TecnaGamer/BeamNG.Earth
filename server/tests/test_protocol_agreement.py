@@ -331,7 +331,7 @@ class AgreementTableTest(unittest.TestCase):
         spec = TABLE["server_to_mod"]["hello"]["fields"]["apiCaps"]
         self.assertEqual(spec["type"], "list")
         self.assertTrue(spec.get("optional"))
-        self.assertEqual(list(earthd.API_CAPS), ["placeDetails"])
+        self.assertEqual(list(earthd.API_CAPS), ["placeDetails", "placePhotos"])
         self.assertEqual(earthd.PROTOCOL, 4)
         api = (LUA / "api.lua").read_text(encoding="utf-8")
         self.assertIn("apiCaps", api)
@@ -371,7 +371,7 @@ class SessionsAgreementTest(test_server.ServerHarness):
                      "sessions": [old, self.server.sid]})
         m, _ = self.c.until(lambda m: m["type"] == "hello", 10)
         self.assertNotIn("sessions", m, "the server's hello is unchanged")
-        self.assertEqual(m.get("apiCaps"), ["placeDetails"], "the modding API calls this server answers")
+        self.assertEqual(m.get("apiCaps"), ["placeDetails", "placePhotos", "placePhotosToken"], "the modding API calls this server answers")
         self.assertEqual(self.conn().sessions, {old})
         self.c.send({"type": "pose", "anchorId": 99, "x": 0, "y": 0, "z": 0, "vx": 0, "vy": 0, "lat": test_server.LAT,
                      "lon": test_server.LON, "speed": 0, "held": [], "sessions": [old]})
