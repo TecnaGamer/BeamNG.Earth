@@ -555,6 +555,11 @@ class RoofsAndLampsTest(unittest.TestCase):
             busstations.stations_near = orig
         self.assertEqual([r[0] for r in got], ["streetlight", "bench"])
 
+    def test_australias_own_lamps_count_as_stock_lamps(self):
+        import citylamps
+        self.assertTrue(citylamps.AU_LAMP_H)
+        self.assertLessEqual(set(citylamps.AU_LAMP_H), self.bf._lamp_groups())
+
     def test_utility_poles_and_their_wires_on_the_stations_ground_are_dropped(self):
         import busstations
         import busyard
@@ -818,6 +823,8 @@ class AdditionsTest(unittest.TestCase):
             self.assertFalse(s is not None and abs(s[0] - b[0]) < 0.01 and abs(s[1] - b[1]) < 0.01)
             rows = self.sg.board_rows(st, "CZ")
             self.assertEqual(rows[0][0], "Odjezdy")
+            self.assertEqual(self.sg.board_rows(st, "FR")[0], ("Départs", "Departures"))
+            self.assertEqual(self.sg.board_rows(st, "US")[0], ("Departures", ""))
             self.assertEqual(len(rows), self.sg.BOARD_ROWS + 1)
             times = [r[0].split()[0] for r in rows[1:]]
             self.assertEqual(times, sorted(times))

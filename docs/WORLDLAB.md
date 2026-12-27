@@ -99,7 +99,7 @@ would be in the game.
 
 | Finding | Means |
 |---|---|
-| `hole`, `drop` | Nothing solid under a wheel, or under the road as it is drawn; or the ground suddenly lower |
+| `hole`, `drop` | Nothing solid under a wheel, or under the road as it is drawn; or the ground suddenly lower, or a deck that begins high over it |
 | `blocked`, `low` | Something solid in the lane, or too little height |
 | `item` | A tree, post or barrier placed in the lane |
 | `step`, `scrape` | A ledge or sharp kink under a wheel; the underbody or nose hits something |
@@ -118,10 +118,13 @@ text the first four of each kind.
 
 It does not know tyres, springs, steering or turning room. Each road is followed straight on through a junction, turns
 are not driven. Each lane is driven one way: a ledge or a drop is found from either side. A tunnel has the lanes and width of
-the road that leads into it, and one middle lane if none does; its height is the built floor's, and the summary says for
-how much of it no floor was found, only the hill it goes through or nothing (a tunnel under water may not be built at all):
-there only the beginning and the end are judged, or all of it where the ground runs level onto the tunnel's floor. Roads
-outside the terrain block or without their tile yet are counted as not judged. The limits are at the top of `tools/worldlab/drive.py`.
+the road that leads into it, and one middle lane if none does. Its height is that of its built floor, told from its roof,
+the hill and other tunnels that cross it; the graph's height at a tunnel's mouth, which can be the hill's, is put right from
+it (and still told as `graph`). The summary says for how much of it no floor was found, only the hill it goes through or
+nothing (a tunnel under water may not be built at all): there only the beginning and the end are judged, or all of it where
+the ground runs level onto the tunnel's floor. Roads outside the terrain block or without their tile yet are counted as
+not judged, and so is the gap before such a tile where a bridge's deck is missing: the deck can be that tile's. The limits
+are at the top of `tools/worldlab/drive.py`.
 
 ### Road faults before and after a change
 

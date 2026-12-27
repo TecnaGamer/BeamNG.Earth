@@ -61,6 +61,10 @@ HUMP_M = 0.8                # ... but the road's own hump scrapes up to this
 VIEW_M = 10.0               # a finding's camera stands this far before it on the lane
 ROOM_M = 2.5                # a surface with another one nearer over it than this is not one to drive on
 ROOF_M = 8.0                # a tunnel's roof is less than this over its floor
+FLOOR_GAP_M = 2.0           # a tunnel's floor goes on beyond a gap of this
+PORTAL_M = 30.0             # a tunnel's floor begins within this of its mouth
+PORTAL_SLOPE = 0.12         # the graph's height near a mouth is believed where it is within this slope of the floor inside
+BRIDGE_M = 100.0            # so far before a tile that has not come, a missing deck can be that tile's
 APART_M = 15.0              # what is found nearer together than this is one place
 TRACK = 0.3                 # under it a farm or forest track: twice the steps and the lean are to be expected
 MAJOR = 0.7                 # the graph's drivability of a street and up; service roads, lanes and tracks are under it
@@ -305,19 +309,20 @@ def lanes(sc, graph, v, back=None):
 
 
 def _judged(sc, x, y):
-    """Where the world is there to be driven on: inside the terrain block, on squares whose road tile has come whole."""
+    """(where the world is there to be driven on: inside the terrain block, on squares whose road tile has come whole;
+    where such a tile has not come)."""
     import geodesy
     import geotiles
     b = sc.block
     w = (b.n - 1) * b.s
     ok = (x > b.x0 + EDGE_M) & (y > b.y0 + EDGE_M) & (x < b.x0 + w - EDGE_M) & (y < b.y0 + w - EDGE_M)
-    k = np.nonzero(ok)[0]
-    if len(k):
-        lat, lon, _ = geodesy.EnuFrame(*sc.origin).enu_to_geodetic(x[k], y[k], np.zeros(len(k)))
+    come = np.ones(len(x), bool)
+    if len(x):
+        lat, lon, _ = geodesy.EnuFrame(*sc.origin).enu_to_geodetic(x, y, np.zeros(len(x)))
         tiles, which = np.unique(np.stack(geotiles.tile_of(lat, lon), 1), axis=0, return_inverse=True)
         got = [sc.road.get(geotiles.key(*t)) for t in tiles]
-        ok[k] = np.array([bool(r and r["skin"]) for r in got])[which.ravel()]
-    return ok
+        come = np.array([bool(r and r["skin"]) for r in got])[which.ravel()]
+    return ok & come, ~come
 
 
 # --- driving --------------------------------------------------------------------------------------------------------------
@@ -366,16 +371,123 @@ class Solid:
                 yield q, i
 
 
-def follow(hits, graph_z, ok, floors=frozenset()):
+def _chained(runs):
+    """[[(sample, height)]] of pieces of surfaces -> the longest lines of them, each along one floor: from piece to piece
+    over a gap no longer than PORTAL_M, no steeper than PORTAL_SLOPE."""
+    out, runs = [], sorted(runs, key=lambda r: r[0][0])
+    while runs:
+        length, before = [len(r) for r in runs], [None] * len(runs)
+        for n, r in enumerate(runs):
+            for k in range(n):
+                gap = (r[0][0] - runs[k][-1][0]) * DS
+                if 0 < gap <= PORTAL_M and abs(r[0][1] - runs[k][-1][1]) <= max(REACH_M, PORTAL_SLOPE * gap) and length[k] + len(r) > length[n]:
+                    length[n], before[n] = length[k] + len(r), k
+        n, used = int(np.argmax(length)), []
+        while n is not None:
+            used.append(n)
+            n = before[n]
+        out.append([at for n in reversed(used) for at in runs[n]])
+        runs = [r for n, r in enumerate(runs) if n not in used]
+    return out
+
+
+def bore_floor(bore, ok, faces, built, decks, graph_z):
+    """The height of a tunnel's own floor along a lane (NaN: not known), told from its roof, from the hill over it and from
+    a tunnel or bridge that crosses: a line of surfaces with a built roof over them, along half of the tunnel or from its
+    mouth in, that goes on where its roof ends, as only the way in and out does. Of more than one, the one that goes on at
+    both ends, then the one the road outside is at, then a deck (a lining can be the roof of a tunnel under this one), then
+    the longest, then the lowest. bore: which samples are in a tunnel, ok: which are judged; faces: for each sample every
+    (height, object, does it look up) under the lane's wheels, those just outside too; built: the objects tunnels are made
+    of, decks: those of them that are decks."""
+    out = np.full(len(bore), np.nan)
+    for a, b in _runs(bore & ok):
+        runs = {True: [], False: []}                    # of decks, of linings: [[(sample, height)]]
+        for i in range(a, b):
+            roofs = [h for h, o, _ in faces[i] if o in built]
+            top = max((h for h, o, _ in faces[i] if o in built and o not in decks), default=-np.inf)       # (a bridge over it is no roof)
+            for h, deck in sorted({(h, o in decks) for h, o, up in faces[i] if up and o in built and top - h > ROOM_M
+                                   and any(ROOM_M < r - h < ROOF_M for r in roofs)}):
+                run = next((r for r in reversed(runs[deck]) if 0 <= i - r[-1][0] <= FLOOR_GAP_M / DS and abs(h - r[-1][1]) <= REACH_M), None)
+                if run is None:
+                    runs[deck].append([(i, h)])
+                elif run[-1][0] < i:
+                    run.append((i, h))
+        ends = [(i, graph_z[k]) for i, k in ((a, a - 1), (b - 1, b)) if 0 <= k < len(bore) and np.isfinite(graph_z[k])]
+
+        def off(line, near=PORTAL_M):                   # how far from the road outside, if it is near it at all
+            d = min((abs(p[1] - g) for i, g in ends for p in (line[0], line[-1]) if abs(p[0] - i) * DS < near), default=OFF_GRAPH_M)
+            return min(d, OFF_GRAPH_M)
+
+        def goes_on(line):                              # how many of its ends do (or are at the edge of what is judged)
+            count = 0
+            for (i, h), step in ((line[0], -1), (line[-1], 1)):
+                for _ in range(int(FLOOR_GAP_M / DS)):
+                    i += step
+                    if not 0 <= i < len(bore) or not ok[i]:
+                        break
+                    beside = [q for q, _, up in faces[i] if up and abs(q - h) <= REACH_M]
+                    if not beside:
+                        h = None
+                        break
+                    h = min(beside, key=lambda q: abs(q - h))
+                count += h is not None
+            return count
+
+        def own(line):                                  # (not only where another tunnel crosses)
+            return 2 * len(line) >= b - a or min(line[0][0] - a, b - 1 - line[-1][0]) * DS < PORTAL_M and \
+                (len(line) * DS >= PORTAL_M or off(line) < AT_GRAPH_M)
+        lines = []                                      # [(how good it is, the least is the best; line)]
+        for deck in (True, False):
+            for line in _chained(runs[deck]):
+                on = goes_on(line) if own(line) else 0
+                if on:
+                    mean = sum(h for _, h in line) / len(line)
+                    lines.append(((-on, round(off(line), 1), round(off(line, np.inf), 1), not deck, -round(len(line) / (b - a), 1), mean), line))
+        while lines:
+            most = max(len(line) for _, line in lines)
+            _, best = min((e for e in lines if 2 * len(e[1]) >= most or off(e[1]) < AT_GRAPH_M), key=lambda e: e[0])
+            for i, h in best:
+                out[i] = h
+            lines = [e for e in lines if e[1][0][0] > best[-1][0] or e[1][-1][0] < best[0][0]]
+    return out
+
+
+def portal_heights(bore, floor, graph_z):
+    """The graph's heights with those at a tunnel's mouth put right: the node there can have the height of the hill over
+    it. From the floor inside out to where the graph can have come from it at a road's slope; if it never does, the road is
+    at another height out there, and the graph is left as it is."""
+    out = graph_z.copy()
+    for a, b in _runs(bore):
+        for k, step in ((a - 1, -1), (b, 1)):
+            if not (0 <= k < len(bore)) or not np.isfinite(graph_z[k]):
+                continue
+            inside = np.arange(k - step, k - step * (int(PORTAL_M / DS) + 1), -step)
+            inside = inside[(inside >= a) & (inside < b)]
+            there = inside[np.isfinite(floor[inside])]
+            if not len(there) or abs(graph_z[k] - floor[there[0]]) <= LOST_M:
+                continue
+            f, j = floor[there[0]], k
+            while 0 <= j < len(bore) and np.isfinite(graph_z[j]) and abs(graph_z[j] - f) > PORTAL_SLOPE * abs(j - there[0]) * DS:
+                j += step
+            if 0 <= j < len(bore) and np.isfinite(graph_z[j]):
+                at = np.arange(k, j, step)
+                out[at] = f + (graph_z[j] - f) * np.abs(at - there[0]) / max(abs(j - there[0]), 1)
+    return out
+
+
+def follow(hits, graph_z, ok, floors=frozenset(), floor_z=None, told_z=None):
     """The surface under one wheel along a lane. hits: for each sample its [(height, object)], the highest first; graph_z:
     the graph's height (NaN in a tunnel, where the start is on one of `floors`, the tunnels' shapes). A wheel that got
-    off the road (over a ledge, up a wall) is put back on it where a surface is at the graph's height again.
+    off the road (over a ledge, up a wall) is put back on it where a surface is at the graph's height again; in a tunnel at
+    floor_z (bore_floor()). told_z: the graph's height as it was told, where graph_z is put right (portal_heights()).
     -> (height, NaN: none; object; events [(kind, sample, metres, object landed on)])."""
     n, need, need_edge = len(hits), int(round(HOLE_M / DS)), int(round(EDGE_GAP_M / DS))
     z, obj, events = np.full(n, np.nan), np.zeros(n, int), []
     last, gone, lost = None, 0, None            # lost: the height before the road was lost, for finding it again
     said = False                                # that nothing is at the road's height here
     since = 0                                   # samples in a row with nothing to start on
+    told_z = graph_z if told_z is None else told_z
+    road_z = graph_z if floor_z is None else np.where(np.isfinite(graph_z), graph_z, floor_z)
 
     def within(i, h):
         return next(((a, o) for a, o in hits[i] if h - REACH_M <= a <= h + REACH_M), None)
@@ -385,14 +497,40 @@ def follow(hits, graph_z, ok, floors=frozenset()):
 
     def start(i):
         if np.isfinite(graph_z[i]):
-            found = [e for e in hits[i] if abs(e[0] - graph_z[i]) < LOST_M]
-            return min(found, key=lambda e: (not clear(i, e[0]), abs(e[0] - graph_z[i])), default=None)
+            for g in (graph_z[i], told_z[i]):
+                found = [e for e in hits[i] if abs(e[0] - g) < LOST_M]
+                if found:
+                    return min(found, key=lambda e: (not clear(i, e[0]), abs(e[0] - g)))
+            return None
+        if np.isfinite(road_z[i]):              # (in a tunnel: its floor, not its roof nor the hill)
+            found = [e for e in hits[i] if abs(e[0] - road_z[i]) < AT_GRAPH_M]
+            if found:
+                return min(found, key=lambda e: abs(e[0] - road_z[i]))
         if lost is not None:                    # (the far side of a gap: a floor not far up or down, not the hill over it)
             got = min((e for e in hits[i] if abs(e[0] - lost) < LOST_M), key=lambda e: (e[1] not in floors, abs(e[0] - lost)), default=None)
             if got is None or abs(got[0] - lost) <= REACH_M:
                 return got
             return next((e for e in hits[i] if e[1] in floors and ROOM_M < got[0] - e[0] < ROOF_M), got)       # (else on its roof)
         return next((e for e in reversed(hits[i]) if e[1] in floors), None)
+
+    def in_the_air(i, h, o):
+        """Tell where the deck the wheel is put on at sample i begins, if that is high over the ground the wheel was on, or
+        under it: no way leads onto it. (Not over another deck: the two of a bridge.)"""
+        if o not in floors:
+            return
+        j, k = i, i - 1                         # (over slits, as where two tiles meet)
+        while k >= 0 and ok[k] and j - k <= FLOOR_GAP_M / DS:
+            got = within(k, h)
+            if got:
+                j, h = k, got[0]
+            k -= 1
+        q = next((q for q in range(j, -1, -1) if np.isfinite(z[q])), None)     # (where the wheel last was)
+        if k < 0 or not ok[k] or q is None or q <= k and lost is None:
+            return
+        was, far = z[q] if q > k else lost, (j - q) * DS
+        if abs(h - was) > max(LOST_M, PORTAL_SLOPE * far) and not (obj[q] in floors and (q == j or lost is None)):
+            events.append(("drop", j, abs(h - was), int(obj[j])))
+
     for i in range(n):
         if not ok[i]:
             last, gone, lost, said, since = None, 0, None, False, 0
@@ -405,6 +543,8 @@ def follow(hits, graph_z, ok, floors=frozenset()):
                     a, o = min(hits[i - 1], key=lambda e: abs(e[0] - got[0]))      # (the same edge, from its other side)
                     if got[0] - a > REACH_M:
                         events.append(("drop", i, got[0] - a, o))
+                if lost is not None:
+                    in_the_air(i, *got)
                 z[i], obj[i] = got
                 last, lost, gone, said, since = z[i], None, 0, False, 0
             elif np.isfinite(graph_z[i]) and hits[i]:
@@ -418,12 +558,15 @@ def follow(hits, graph_z, ok, floors=frozenset()):
                 events.append(("hole", i - need + 1, HOLE_M, None))
                 said = True
             continue
-        off = abs(last - graph_z[i])
-        if off > REACH_M and within(i, last):               # (not where its own surface ends: a fall)
-            road, o = min(hits[i], key=lambda e: abs(e[0] - graph_z[i]))
-            if abs(road - graph_z[i]) < min(AT_GRAPH_M, off - REACH_M) and clear(i, road):
+        off = abs(last - road_z[i])
+        if off > REACH_M and not abs(last - told_z[i]) <= REACH_M and within(i, last):      # (not where its own surface ends: a fall)
+            road, o = min(hits[i], key=lambda e: abs(e[0] - road_z[i]))
+            if abs(road - road_z[i]) < min(AT_GRAPH_M, off - REACH_M) and clear(i, road):
                 if road - last > REACH_M and ok[i - 1] and not within(i - 1, road):         # (it begins here, too high)
                     events.append(("blocked" if road - last < 2.5 else "drop", i, road - last, o))
+                else:                                           # (the road was there all along: no step the car would feel)
+                    in_the_air(i, road, o)
+                    events.append(("seat", i, 0.0, None))
                 last = road
         got = within(i, last)
         if got is None and any(within(j, last) for j in range(i + 1, min(i + need, n)) if ok[j]):
@@ -434,7 +577,7 @@ def follow(hits, graph_z, ok, floors=frozenset()):
             if below is not None and (face is None or last - below[0] < face):
                 was = events.pop()[2] if events and events[-1][:2] == ("drop", i - 1) else 0.0          # (one fall, over some samples)
                 events.append(("drop", i, was + last - below[0], below[1]))
-                if abs(below[0] - (graph_z[i] if np.isfinite(graph_z[i]) else last)) >= LOST_M:
+                if abs(below[0] - (road_z[i] if np.isfinite(road_z[i]) else last)) >= LOST_M:
                     lost, last, said = last, None, True     # (what it would meet down there is no fault of the road)
                     continue
                 got = below
@@ -496,16 +639,15 @@ class Run:
         self.every += more(sc, graph, v, self.every) if more else []
         self.lanes = self.every
         self.length = dict(ZERO)
-        for ln in self.lanes:
-            ln["ok"] = ln["ok"] & (np.hypot(ln["x"] - near[0], ln["y"] - near[1]) <= near[2] if near else True)
         if self.lanes:
             x, y, ok = (np.concatenate([ln[k] for ln in self.lanes]) for k in ("x", "y", "ok"))
-            there = np.zeros(len(x), bool)
-            there[ok] = _judged(sc, x[ok], y[ok])
+            known, away = (ok & k for k in _judged(sc, x, y))
+            ok = ok & (np.hypot(x - near[0], y - near[1]) <= near[2] if near else True)
+            there, away = known & ok, away & ok
             self.length = {**ZERO, "driven_km": there.sum() * DS / 1000, "not_there_km": (ok & ~there).sum() * DS / 1000}
             at = np.r_[0, np.cumsum([len(ln["x"]) for ln in self.lanes])]
             for ln, a, b in zip(self.lanes, at[:-1], at[1:]):
-                ln["ok"] = there[a:b]
+                ln["ok"], ln["away"], ln["known"] = there[a:b], away[a:b], known[a:b]
             self.lanes = [ln for ln in self.lanes if ln["ok"].sum() * DS >= 2.0]
         if self.lanes:
             self._wheels()
@@ -533,6 +675,12 @@ class Run:
         y = np.concatenate([ln["y"] + s * ln["tx"] * half for ln in self.lanes for s in (1, -1)])
         self.solid = Solid(self.sc, x, y)
         pt, z, obj, up = self.solid.over(x, y)
+        wide = np.ones(2 * int(FLOOR_GAP_M / DS) + 1, bool)
+        bored = np.concatenate([np.convolve(ln["bore"], wide)[len(wide) // 2:][:len(ln["bore"])] > 0 for ln in self.lanes for _ in (0, 1)])
+        faces = collections.defaultdict(list)           # in the tunnels: every face, those that look down too
+        k = np.nonzero(bored[pt])[0]
+        for p, *face in zip(pt[k].tolist(), z[k].tolist(), obj[k].tolist(), up[k].tolist()):
+            faces[p].append(face)
         pt, z, obj = pt[up], z[up], obj[up]
         order = np.lexsort((-z, pt))
         pt, pairs = pt[order], list(zip(z[order].tolist(), obj[order].tolist()))
@@ -544,8 +692,17 @@ class Run:
         for n, ln in enumerate(self.lanes):
             m = len(ln["x"])
             hits = [[pairs[at[k + s * m + i]:at[k + s * m + i + 1]] for i in range(m)] for s in (0, 1)]
+            ln["told_z"], ln["floor_z"] = ln["graph_z"], np.full(m, np.nan)
+            if ln["bore"].any():
+                both = [faces.get(k + i, []) + faces.get(k + m + i, []) for i in range(m)]
+                ln["floor_z"] = bore_floor(ln["bore"], ln["known"], both, built, built - floors, ln["graph_z"])
+                ln["graph_z"] = portal_heights(ln["bore"], ln["floor_z"], ln["graph_z"])
             k += 2 * m
-            ln["z"], ln["obj"], found = zip(*(follow(h, ln["graph_z"], ln["ok"], built) for h in hits))
+            judged = self._to_the_edge(ln, hits, built)
+            short = float((ln["ok"] & ~judged).sum()) * DS / 1000
+            self.length["driven_km"], self.length["not_there_km"] = self.length["driven_km"] - short, self.length["not_there_km"] + short
+            ln["ok"] = judged
+            ln["z"], ln["obj"], found = zip(*(follow(h, ln["graph_z"], ln["ok"], built, ln["floor_z"], ln["told_z"]) for h in hits))
             a, b = ln["z"]
             moved = set()
             for i in np.nonzero(np.abs(a - b) > FLOORS_M)[0]:       # on two floors: both on the one that is under both
@@ -561,17 +718,29 @@ class Run:
             ln["floor"] = np.isfinite(ln["mid"])
             bare = np.array([b and not any(o in built for w in (0, 1) for q, o in hits[w][i] if not q < ln["z"][w][i])
                              for i, b in enumerate(ln["bore"] & ln["floor"])], bool)
-            ln["hill"], edge = np.zeros(m, bool), int(1.0 / DS)
+            ln["hill"], ramps, edge = np.zeros(m, bool), np.zeros(m, bool), int(1.0 / DS)
             for i, j in _runs(bare):
                 # (ground that runs level onto a floor is the tunnel's own open ramp)
                 ramp = any(ln["bore"][q] and ln["floor"][q] and not bare[q] and abs(ln["mid"][q] - ln["mid"][e]) < REACH_M
                            for e, near in ((i, range(max(i - 4, 0), i)), (j - 1, range(j, min(j + 4, m)))) for q in near)
+                ramps[i:j] = ramp
                 if (j - i) * DS > LEAD_M and not ramp:
                     ln["floor"][i:j] = False
                     ln["hill"][i + edge:j - edge] = True
+            for a, b in _runs(ln["bore"]):      # over the tunnel's own floor, however short: the hill
+                known = a + np.nonzero(np.isfinite(ln["floor_z"][a:b]))[0]
+                if len(known):                  # (before its roof begins, a bank can lie on the ramp)
+                    i = np.arange(a, b)
+                    high = np.where((i > known[0]) & (i < known[-1]), ROOM_M, np.where(ramps[a:b], np.inf, 2 * ROOM_M))
+                    over = i[bare[a:b] & (ln["mid"][a:b] - np.interp(i, known, ln["floor_z"][known]) > high)]
+                    ln["floor"][over], ln["hill"][over] = False, True
+            ln["seat"] = np.zeros(m, bool)
             for w, events in enumerate(found):
                 other = ln["z"][1 - w]
                 for kind, i, value, onto in events:
+                    if kind == "seat":
+                        ln["seat"][i] = True
+                        continue
                     if (w, i) in moved or (w, i - 1) in moved:          # (of the floor it is not on)
                         continue
                     more = {} if onto is None else {"on": self.solid.names[onto]}
@@ -583,18 +752,37 @@ class Run:
                     self.add(kind, n, i, abs(value), **more)
         self._drawn_only()
 
+    def _to_the_edge(self, ln, hits, built):
+        """Which samples to judge: not a stretch with no road at the graph's height that goes on to where the world is not
+        there yet. What is over the edge of two tiles, a bridge say, belongs to the one that has not come."""
+        ok = ln["ok"].copy()
+        for a, b in _runs(ln["ok"]):
+            for k, step, more in ((a, 1, a > 0 and ln["away"][a - 1]), (b - 1, -1, b < len(ok) and ln["away"][b])):
+                j = cut = k                             # (cut: up to there no road is anywhere near)
+                while more and a <= j < b and abs(j - k) * DS < BRIDGE_M and np.isfinite(ln["graph_z"][j]):
+                    there = [(h - ln["graph_z"][j], o) for w in hits for h, o in w[j]]
+                    if any(abs(h) < OFF_GRAPH_M or o == 0 and h > 0 for h, o in there):
+                        if any(abs(h) < OFF_GRAPH_M and o in built for h, o in there):
+                            cut = j                     # (the deck begins here: it was missing low over the ground too)
+                        break
+                    if cut == j and not any(abs(h) < LOST_M for h, _ in there):
+                        cut += step
+                    j += step
+                ok[np.arange(k, cut, step)] = False
+        return ok
+
     def _drawn_only(self):
         """The road as it is drawn, over the wheels and with nothing solid at it: a bridge one sees and falls through, where
         the way down is gentle enough for the wheels to follow."""
         there = {o.id for o in solids(self.sc)}
         drawn = [o for o in self.sc.objs if o.id.startswith(("roads:", "skin:")) and o.what in ("road", "deck") and o.id not in there]
-        x, y, mid, g = (np.concatenate([ln[k] for ln in self.lanes]) for k in ("x", "y", "mid", "graph_z"))
-        some = np.nonzero(np.abs(mid - g) > FLOORS_M)[0]
+        x, y, mid, g, told = (np.concatenate([ln[k] for ln in self.lanes]) for k in ("x", "y", "mid", "graph_z", "told_z"))
+        some = np.nonzero((np.abs(mid - g) > FLOORS_M) | (np.abs(mid - told) > FLOORS_M))[0]
         if not drawn or not len(some):
             return
         pt, z, _, up = Solid(self.sc, x[some], y[some], drawn).over(x[some], y[some])
         i = some[pt]
-        k = np.nonzero(up & (np.abs(z - g[i]) < OFF_GRAPH_M) & (z - mid[i] > FLOORS_M))[0]
+        k = np.nonzero(up & (np.fmin(np.abs(z - g[i]), np.abs(z - told[i])) < OFF_GRAPH_M) & (z - mid[i] > FLOORS_M))[0]
         if not len(k):
             return
         seen = np.full(len(x), np.nan)
@@ -614,25 +802,29 @@ class Run:
         v, wb, c = self.v, int(round(self.v.wheelbase / DS)), int(LIFT_M / DS)
         for n, ln in enumerate(self.lanes):
             rough = np.where(np.array([e[6] for e in ln["edge"]])[ln["which"]] < TRACK, 2.0, 1.0)
+            seats = np.r_[0, np.cumsum(ln["seat"])]
+
+            def seated(k):                      # for each sample: is a wheel put back on the road in the k after it
+                return seats[k + 1:] > seats[1:-k]
             for z, o in zip(ln["z"], ln["obj"]):
                 h = int(STEP_M / DS)
                 jump = np.abs(z[:-2 * h] - 2 * z[h:-h] + z[2 * h:])
-                for i in np.nonzero(jump > v.step * rough[h:-h])[0]:
+                for i in np.nonzero((jump > v.step * rough[h:-h]) & ~seated(2 * h))[0]:
                     on = sorted({self.solid.names[k] for k in o[i:i + 2 * h + 1]})
                     self.add("step", n, i + h, jump[i], on=" / ".join(on))
             mid = ln["mid"]
             if len(mid) > wb:
                 g = np.abs(mid[wb:] - mid[:-wb]) / v.wheelbase
-                for i in np.nonzero(g > v.grade)[0]:
+                for i in np.nonzero((g > v.grade) & ~seated(wb))[0]:
                     self.add("grade", n, i + wb // 2, g[i])
             lean = np.abs(ln["z"][0] - ln["z"][1]) / v.track
             for i in np.nonzero(lean > v.lean * rough)[0]:
                 self.add("lean", n, i, lean[i])
             if len(mid) > 2 * c:
                 g = ln["speed"][c:-c] ** 2 * -(mid[:-2 * c] - 2 * mid[c:-c] + mid[2 * c:]) / LIFT_M ** 2 / G
-                for i in np.nonzero(g > LIFT_G)[0]:
+                for i in np.nonzero((g > LIFT_G) & ~seated(2 * c))[0]:
                     self.add("crest", n, i + c, g[i], speed_kmh=round(float(ln["speed"][i + c]) * 3.6))
-            off = np.where(ln["node"], mid - ln["graph_z"], 0.0)
+            off = np.where(ln["node"], mid - ln["told_z"], 0.0)
             for i in np.nonzero(np.abs(off) > OFF_GRAPH_M)[0]:
                 self.add("graph", n, i, abs(off[i]), surface_minus_graph_m=round(float(off[i]), 2))
 
@@ -650,7 +842,7 @@ class Run:
             k = k[k % BODY == 0]
             rows.append(np.stack([np.full(len(k), n), k, ln["x"][k], ln["y"][k], ln["tx"][k], ln["ty"][k], low[k], high[k],
                                   mid[k], lean[k]], 1))
-        if not rows:
+        if not sum(map(len, rows)):
             return
         r = np.concatenate(rows)
         side = np.linspace(-reach + 0.05, reach - 0.05, int(v.width / 0.4) + 1)
