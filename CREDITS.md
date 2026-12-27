@@ -200,6 +200,14 @@ work used AI assistance. The Polish in-game check covered the interface and key 
 | LINZ aerial imagery (`s3://nz-imagery`, read once while developing; not downloaded by the game) | Toitū Te Whenua Land Information New Zealand | New Zealand's roof colour proportions (`NZ_ROOF_PAINTS`): 5,359 roofs in nine towns; only the proportions and median colours are in the code | CC BY 4.0 | "LINZ aerial imagery (CC BY 4.0)" | in use (2026-11-27) |
 | Mapillary street-level imagery (viewed once while developing; no photos kept or distributed) | Mapillary (Meta) | New Zealand's wall colour and material proportions (`NZ_WALL_PAINTS`, `NZ_HOUSE_WALLS`, `NZ_HOUSE_BRICK`): noted by eye for 260 houses in nine towns' suburbs (colours from the 220 not brick) | photos CC BY-SA 4.0; viewing through the API for this use confirmed by Mapillary support (2026-11) | "Building colour proportions derived from street-level imagery on Mapillary (https://www.mapillary.com)" | in use (2026-11-28) |
 
+### Instruction files the player supplies (experiment, off by default)
+
+With `BNE_O3I_DIR` set, the server reads an [open3dEarth](https://github.com/TecnaGamer/open3dEarth) site from a folder on the
+player's PC. BeamNG.Earth neither ships nor downloads one. Each site has its own sources and licences, listed on its credits
+page (`credits/index.html`). Its building outlines and ids come from OpenStreetMap: **© OpenStreetMap contributors**, ODbL-1.0.
+Whoever gives a site to others must pass on its credits and licences (docs/INSTRUCTION_FILES.md). The small site in
+`server/tests/data/o3i` is made up for the tests and holds no map data.
+
 ## Software and libraries
 
 | Software | Used for | Licence | Status |
@@ -230,6 +238,8 @@ work used AI assistance. The Polish in-game check covered the interface and key 
 | Streets GL (https://github.com/StrandedKitty/streets-gl, `CurvedRoofBuilder`) | the domes' build ported to Rust (`native/earthfast/src/domes.rs`, called by `server/buildings.py` `_dome`): the dome's centre at the outline's centroid, or its pole of inaccessibility where the centroid lies outside it, and every corner joined to it up the dome's profile. Its licence notice is kept in full at the top of `domes.rs` | MIT, Copyright (c) 2020-2023 StrandedKitty | buildings-landmark-rules (2026-11-14) |
 | Symphonia 0.6.1 (https://github.com/pdeljanov/Symphonia; crates symphonia, -core, -common, -metadata, -bundle-mp3, -codec-aac, -codec-vorbis, -format-ogg, -bundle-flac, unmodified from crates.io) | Earth Radio: decoding station streams (MP3, AAC, Ogg Vorbis, FLAC) in `native/weathersynth`'s live process (`native/radio/src/stream/decode.rs`) | MPL-2.0 (file-level copyleft; the source of every file is the published crate) | weathersynth release builds (Earth Radio R1 S6), off until the radio is turned on |
 | rustls 0.23.46, rustls-webpki 0.103.16, ring 0.17.14, webpki-roots 1.0.11 (Mozilla's CA list) | Earth Radio: TLS to station streams in `native/weathersynth`'s live process (`native/radio/src/stream/http`) | Apache-2.0 / ISC / MIT (rustls), ISC (rustls-webpki), Apache-2.0 AND ISC (ring), CDLA-Permissive-2.0 (webpki-roots data) | weathersynth release builds (Earth Radio R1 S6), off until the radio is turned on |
+| open3dEarth's reader, crates `o3e-reader` and `o3e-reader-host` (https://github.com/TecnaGamer/open3dEarth; exact copies in `native/o3i/vendor`, the commit and digests in its `SOURCE.json`) | reading open3dEarth instruction files from a folder the player chooses (`native/o3i`, `server/o3i.py`, `BNE_O3I_DIR`; docs/INSTRUCTION_FILES.md) | MIT, Copyright (c) 2026 Open3DEarth contributors (`native/o3i/vendor/LICENSE`) | experiment, off by default; not in a release yet |
+| Rust crates of `native/o3i`: `brotli-decompressor` 4.0.3, `alloc-no-stdlib` 2.0.4, `alloc-stdlib` 0.2.4 (Dropbox); `libm` 0.2.16 (rust-lang); `sha2` 0.10.9, `digest` 0.10.7, `block-buffer` 0.10.4, `crypto-common` 0.1.7, `cpufeatures` 0.2.17 (RustCrypto); `generic-array` 0.14.7, `typenum` 1.20.1, `cfg-if` 1.0.5, `version_check` 0.9.5; on ARM computers `libc` 0.2.191 (rust-lang); unmodified from crates.io | unpacking and checking the instruction files | BSD-3-Clause OR MIT (brotli-decompressor), BSD-3-Clause (alloc-*), MIT (libm, generic-array), MIT OR Apache-2.0 (the others) | experiment, off by default; not in a release yet |
 | Git, GitHub, GitHub CLI | version control and hosting | GPL-2.0 (git) / MIT (gh) | in use |
 
 ## Tools

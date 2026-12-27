@@ -516,6 +516,9 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_TELEMETRY",
                 "BNE_LANGUAGE",             # (PR #1484: the launcher's interface language, forwarded to the server; no world output)
                 "BNE_NVDB_MARKINGS",        # road tile content keys include it only in Norway
+                # (the open3dEarth instruction files, o3i.py: the building tiles near them hold their digests and the
+                # vertex budget, blockworker._nyc_key; no other key holds the folder, the pin or the budget)
+                "BNE_O3I_DIR", "BNE_O3I_PIN", "BNE_O3I_VERTS",
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
                 "BNE_ROADSYS_TUNNELS",      # (retired 2026-12-03, tq259 round 14: the record-built tunnels are removed;
                                             # nothing reads it, a leftover value keys as unset: the default's items)

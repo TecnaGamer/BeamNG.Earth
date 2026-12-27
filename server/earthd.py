@@ -14152,6 +14152,9 @@ async def main_async(args, restart=None):
     snow_pack = None
     if snowmod.WINTER and snowmod.MODE == "real":
         snow_pack = await asyncio.get_running_loop().run_in_executor(None, snowmod.load_pack, net, args.cache_dir)
+    if os.environ.get("BNE_O3I_DIR"):           # (likewise: the instruction files' build this run reads, or none: o3i.py)
+        import o3i
+        await asyncio.get_running_loop().run_in_executor(None, o3i.freeze, log)
     plancachemod.start_run(args.cache_dir)      # (before the workers: they inherit the run's id)
     if not sharing_machine() and not os.environ.get("BNE_STAGE_SHARE"):
         # (likewise: no shared road stages on a small machine, here and in the workers; sharing_machine)

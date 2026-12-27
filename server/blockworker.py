@@ -1736,6 +1736,23 @@ def _md_versions(buildings=False):
 
 
 def _nyc_key(frame, box, cache_dir=None):
+    """The data sets with buildings of their own near ENU box (x0, y0, x1, y1) of frame, for the key of a tile that draws
+    buildings there: _nyc_shards_key's part as it is (the key as before), or (that, o3i.key_part's) where the open3dEarth
+    instruction files (BNE_O3I_DIR) have buildings near: the digests of the cells it may read, never the folder."""
+    old = _nyc_shards_key(frame, box, cache_dir)
+    if not os.environ.get("BNE_O3I_DIR"):
+        return old
+    import o3i
+    import revisit
+    with revisit.scope() as asked:
+        part = o3i.key_part(frame, box)
+    if part is None and asked.n:
+        # (not readable now: the build may read them after all, so its tile is not the one without them)
+        part = ("o3i", "unread", os.environ.get("BNE_O3I_PIN"))
+    return old if part is None else (old, part)
+
+
+def _nyc_shards_key(frame, box, cache_dir=None):
     """New York's shard datasets' identities (nycmassing's setbacks, nyctanks' tanks) for the key of a tile that draws
     buildings over ENU box (x0, y0, x1, y1) in frame: None far from the five boroughs (nycshards.identity_near: the key
     as before), else the builds this process froze ("none" before one is pinned, "off" when off). cache_dir: where

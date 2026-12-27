@@ -1,0 +1,30 @@
+[package]
+name = "o3e-reader"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+sha2 = { version = "=0.10.9", default-features = false }
+libm = { version = "=0.2.16", default-features = false }
+
+[features]
+harness = []
+r25-harness = []
+
+[[bin]]
+name = "r2_geo"
+required-features = ["harness"]
+
+[[bin]]
+name = "r2_blob"
+required-features = ["harness"]
+
+[[bin]]
+name = "r25_decode"
+required-features = ["r25-harness"]

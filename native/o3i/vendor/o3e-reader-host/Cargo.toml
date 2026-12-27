@@ -1,0 +1,22 @@
+[package]
+name = "o3e-reader-host"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "o3e_reader_host"
+
+[[bin]]
+name = "o3e-reader-host"
+path = "src/main.rs"
+
+[[bin]]
+name = "o3e-audit"
+path = "src/bin/audit.rs"
+
+[dependencies]
+o3e-reader = { path = "../o3e-reader" }
+brotli-decompressor = "=4.0.3"

@@ -879,7 +879,8 @@ class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
                  "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
-                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp")
+                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp",
+                 "o3i")         # (o3i: the instruction files' record its near mesh is drawn from, o3i.py; None: ours)
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -1958,14 +1959,14 @@ TWIN_STEP_M = 1.0           # m between footprint_twins' samples
 def _twin_rank(at, mh):
     """footprint_twins' rank of a footprint: a mapped height or floor count before one machine-learned from photos
     (ML_HEIGHT_SOURCES: Berners Street's twin had Microsoft's 25.8 m, an office tower's glass, over a 5-storey stone
-    store mapped with its floors), then the taller."""
+    store mapped with its floors), then the taller. One the instruction files draw (o3i.py) before every other."""
     h, nf = at.get("height"), at.get("num_floors")
     h = float(h) if h is not None and np.isfinite(h) and h > 0 else None
     nf = float(nf) if nf is not None and np.isfinite(nf) and nf > 0 else None
     ml = h is not None and str(at.get("height_src") or "") in ML_HEIGHT_SOURCES
     mapped = (h is not None and not ml) or nf is not None
     top = h if h is not None and not (ml and nf is not None) else (nf * FLOOR_M + mh if nf is not None else (h or 0.0))
-    return (1000.0 if mapped else 0.0) + top
+    return (1e6 if at.get("_o3i") is not None else 1000.0 if mapped else 0.0) + top
 
 
 def _drop_twins(rings, attrs, looks, mins):
@@ -3086,11 +3087,13 @@ def _concat(meshes):
 
 
 @profile_step('Building mesh assembly')
-def build_parts(specs_and_ground, lite=False, max_verts=MAX_MESH_VERTS, with_lod=False):
+def build_parts(specs_and_ground, lite=False, max_verts=MAX_MESH_VERTS, with_lod=False, slots=None):
     """build() split into meshes of at most max_verts vertices each (whole buildings per mesh): a list, [] if empty.
     Each building is built once (build draws them one by one) and the meshes joined. with_lod: each mesh carries the
     lite mesh of its buildings as a 7th element (write: the shape's coarse detail). A building too big for one
-    standard mesh travels alone to the exporter, which can split it without losing its shading or LOD."""
+    standard mesh travels alone to the exporter, which can split it without losing its shading or LOD. slots: the most
+    meshes the caller has room for (roads.BLD_PARTS_MAX): with a building of the instruction files among them the
+    meshes grow until all fit (o3i.shape_verts), so none is left out; without one it changes nothing."""
     parts, cur, cur_lite, lod_items, n = [], [], [], [], 0
     if not isinstance(specs_and_ground, (list, tuple)):
         specs_and_ground = list(specs_and_ground)
@@ -3103,6 +3106,12 @@ def build_parts(specs_and_ground, lite=False, max_verts=MAX_MESH_VERTS, with_lod
     if make_lod and prepared is None:
         import shells
         batch_lod = not shells.ON  # watertight shells must still close each footprint separately
+    ones = None
+    if slots and not lite and any(item[0].o3i is not None for item in specs_and_ground):
+        import o3i
+        ones = [prepared[i][0] if prepared is not None else build([item], lite)
+                for i, item in enumerate(specs_and_ground)]
+        max_verts = o3i.shape_verts([len(one[0]) for one in ones if one is not None], slots)
 
     def flush():
         if cur:
@@ -3113,7 +3122,7 @@ def build_parts(specs_and_ground, lite=False, max_verts=MAX_MESH_VERTS, with_lod
             parts.append(mesh)
 
     for i, item in enumerate(specs_and_ground):
-        one = prepared[i][0] if prepared is not None else build([item], lite)
+        one = ones[i] if ones is not None else prepared[i][0] if prepared is not None else build([item], lite)
         if one is None:
             continue
         if cur and n + len(one[0]) > max_verts:
@@ -3394,6 +3403,10 @@ def build(specs_and_ground, lite=False):
         if spec.cls == landmarks.LANDMARK:
             landmarks.build(m, spec, gmin, _landmark_token(spec), lite, _landmark_tokens())
             continue
+        if spec.o3i is not None and not lite:       # (the instruction files' own mesh; not had now: ours, below)
+            import o3i
+            if o3i.draw(m, spec) is not False:
+                continue
         mat_idx = _Looks(spec.seed)
         if spec.fr_house:
             import francehouse_mesh
@@ -4129,7 +4142,8 @@ def _passages(rings, attrs, looks, mins, bridges_xy, decks=None, ground_at=None)
     lines = [d[0] for d in decks] if decks else bridges_xy
     for ring, at, look, mh in zip(rings, attrs, looks, mins):
         bridge_own = bool(at.get("bridge_part") or at.get("bridge_masonry"))
-        if not lines or road_through(ring, lines) < 3.0 or (not decks and (not bridge_own or mh > PASSAGE_BOTTOM_M)):
+        if not lines or at.get("_o3i") is not None or road_through(ring, lines) < 3.0 \
+                or (not decks and (not bridge_own or mh > PASSAGE_BOTTOM_M)):
             R.append(ring), A.append(at), L.append(look), M.append(mh)
             continue
         c = ring.mean(0)
@@ -4311,7 +4325,7 @@ def _road_passages(rings, attrs, looks, mins, lines):
         h = at.get("height")
         r = np.asarray(ring, np.float64)
         spans = []
-        if (look is None and mh <= 0.5 and h is not None and np.isfinite(h)
+        if (look is None and mh <= 0.5 and h is not None and np.isfinite(h) and at.get("_o3i") is None
                 and not any(at.get(k) for k in ROAD_PASSAGE_SKIP_ATTRS)
                 and not (at.get("garage") and abs(_area2(r)) / 2 <= ROAD_PASSAGE_GARAGE_M2)):
             lo, hi = r.min(0), r.max(0)
@@ -4717,9 +4731,10 @@ def carriageway_segments(frame, road_layers, x0, y0, size=256.0, margin=60.0, ur
 
 def _clearable(spec):
     """A building the road clearance may cut or leave out: on the ground, not a canopy driven under, a bridge's frame,
-    a ship, a toll booth, a landmark's model, a parking deck or a tunnel's portal building."""
+    a ship, a toll booth, a landmark's model, a parking deck, a tunnel's portal building or one the instruction files
+    draw (none is taken from them where a road runs through it: o3i.match_layer)."""
     return ((spec.min_h or 0.0) <= 0.5 and spec.cls not in ROAD_CLEAR_SKIP_CLS and not spec.deck and not spec.portal
-            and not spec.ship)
+            and not spec.ship and spec.o3i is None)
 
 
 def _ground_up(frame, x0, y0, elev, rings):
@@ -5468,12 +5483,61 @@ def ml_box_centres(f, frame):
     return got
 
 
+O3I_ROADS_MARGIN_M = 300.0      # m round a tile its file_roads reach: a long building's two tiles see the same roads
+
+
+def _instruction_files(frame, box):
+    """server/o3i.py where the open3dEarth instruction files (BNE_O3I_DIR) have buildings near ENU box (x0, y0, x1, y1)
+    of frame, else None: the setting unset (nothing of it is loaded), the files refused, or the tile far from them.
+    The same test as in the tile's key (blockworker._nyc_key): a tile keyed without the files never reads them."""
+    if not os.environ.get("BNE_O3I_DIR"):
+        return None
+    import o3i
+    return o3i if o3i.key_part(frame, box) is not None else None
+
+
+def file_roads(frame, road_layers, x0, y0, size, urban_fn=None, widths=None, left_hand=False):
+    """tile_buildings' file_roads: the ways a building of ours is cut or lifted for, as carriageway_segments' (seg,
+    half) or None: the ground carriageways (the clearance on or off), the roads inside footprints (_road_passages),
+    the bridges and the tunnels, O3I_ROADS_MARGIN_M round the tile, the same lines for a near and a far tile."""
+    m = O3I_ROADS_MARGIN_M
+    got = carriageway_segments(frame, road_layers, x0, y0, size, m, urban_fn, widths, left_hand, force=True)
+    segs, halves = [[a] for a in got] if got is not None else ([], [])
+    for lines in (road_lines(frame, road_layers, x0, y0, m, size, ROAD_PASSAGE_CLASSES, ROAD_PASSAGE_SKIP),
+                  bridge_lines(frame, road_layers, x0, y0, m, size), tunnel_lines(frame, road_layers, x0, y0, m, size)):
+        for ln in lines:
+            ln = np.asarray(ln, np.float64)[:, :2]
+            segs.append(np.concatenate([ln[:-1], ln[1:]], 1))
+            halves.append(np.full(len(ln) - 1, ROAD_PASSAGE_W / 2))
+    if not segs:
+        return None
+    return np.ascontiguousarray(np.concatenate(segs), np.float64), np.ascontiguousarray(np.concatenate(halves), np.float64)
+
+
+def _file_stats_log():
+    """This process's counts of the instruction files' buildings (o3i.stats) in the log, where they changed."""
+    global _file_stats
+    if not os.environ.get("BNE_O3I_DIR"):
+        return
+    import json
+    import logging
+    import o3i
+    got = o3i.stats()
+    if got and got != _file_stats:
+        _file_stats = got
+        logging.getLogger("earthd.buildings").info("instruction files: buildings so far in this process: %s",
+                                                   json.dumps(got, sort_keys=True))
+
+
+_file_stats = None
+
+
 def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=(), west_town=False, roads_xy=None,
                    tunnels_xy=None, garages_xy=None, supports=None, bridges_xy=None, water_xy=None, decks=None,
                    ml_roads_xy=None, ways_xy=None, skip=frozenset(), min_size=None, own=None, house_land_layers=(),
                    passage_xy=None, rails_xy=None, roofs=None, photo=None, bag3d=None, tanks=None,
                    industrial=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
-                   colours=None, structures=None):
+                   colours=None, structures=None, file_roads=None):
     """[(Spec, gmin, gmax)] of the buildings whose footprint centroid is in the tile [x0, x1) x [y0, y1) (own: the
     tile's box when it says which points are its own, roads.box_owns: a geotile's)
     (anchor frame), rings relative to (x0, y0). layers: mapgeom.Features of buildings (one per map cell; a
@@ -5491,12 +5555,18 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     takes the record's parts (its setbacks), drawn as the map's parts are. carriageways: carriageway_segments' roads,
     the footprints kept off them (road_clearance; clear_stats its counts). years: osmyears.Fetch, OSM's construction
     years by way (a building's _year, its parts' too: era, tower_era). colours: osmcolours.Fetch, OSM's colours by way
-    or relation, a building's or a part's facade_color / roof_color where Overture's is empty."""
+    or relation, a building's or a part's facade_color / roof_color where Overture's is empty. file_roads: () -> the
+    roads no building of the instruction files (o3i.py, BNE_O3I_DIR) may stand on (file_roads), asked near those files
+    only; None: carriageways. Such a building is drawn whole from the files, by the tile its centre is in; the map says
+    which buildings stand. Not in the skyline (min_size)."""
     year_idx = years.years() if years is not None else None
     col_idx = osmcolours.Index(colours.colours()) if colours is not None else None
     # building id -> [(ring in the anchor frame, (own height, bottom), own attrs)]
     parts_of = _PartsOf(frame, part_layers, col_idx if col_idx is not None and col_idx.c is not None else None)
     nyc_idx = nyc.index() if nyc is not None else None
+    files = _instruction_files(frame, (x0, y0, x1, y1)) if min_size is None else None
+    if files is not None:
+        file_ways = file_roads() if file_roads is not None else carriageways
     seen = set()
     turbines = None                             # (turbine_points, looked up at the first building)
     # the decks' and the tunnels' floors at their heights (decks): a building such a floor runs through gets its way at
@@ -5534,6 +5604,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         # (New York's measured massing: the rows whose outline takes a record, nycmassing.Records)
         nyc_rows = nyc_idx.match_layer(f, frame, rows) if nyc_idx is not None and isinstance(f, mapgeom.Features) \
             else None
+        # (the rows the instruction files draw, {row: record}: o3i.py)
+        o3i_rows = files.match_layer(f, frame, rows, x0=x0, y0=y0, elev=elev, carriageways=file_ways) \
+            if files is not None and isinstance(f, mapgeom.Features) else None
         # (OSM's construction years of the rows' ways: osmyears.py)
         row_years = dict(zip(rows, osmyears.lookup(year_idx, [a["src_record"][i] for i in rows]).tolist())) \
             if year_idx is not None and a.get("src_record") is not None else None
@@ -5564,7 +5637,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if edge and (min_size is not None or float(dnp.hypot(np.ptp(e), np.ptp(n))) < SPLIT_MIN_L
                          or (a.get("src_record") is not None and landmarks.of(a["src_record"][i]) is not None)
                          or (key is not None and parts_of.get(str(key)))
-                         or (nyc_rows and i in nyc_rows and nycmassing.takes(a, i))):
+                         or (nyc_rows and i in nyc_rows and nycmassing.takes(a, i))
+                         or (o3i_rows and i in o3i_rows)):
                 continue                # (its centre's tile's: only a long one's pieces may be this tile's)
             if min_size is not None:
                 h_ = a["height"][i] if a.get("height") is not None else None
@@ -5616,6 +5690,26 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if hh_ is not None and np.isfinite(hh_) and 0 < hh_ < FLAT_FOOTPRINT_M and not parts_of.get(str(key)):
                 continue                # a mapped area, not a building (the Golden Gate toll plaza's 0.01 m footprint
                                         # drew a slab with a rim round the booths, 2026-10-21)
+            rec = o3i_rows.get(i) if o3i_rows else None
+            if rec is not None:         # drawn from the instruction files (o3i.py): whole, the parts left out
+                ring = clean_ring(np.stack([e - x0, n - y0], 1))
+                mh = at.get("min_height")
+                mh = float(mh) if mh is not None and np.isfinite(mh) and mh > 0 else 0.0
+                # (left out where ours is: too small, on a railway's bed, on a bridge over the water)
+                if ring is None or _area2(ring) / 2 < MIN_AREA_M2 or (rails_xy and on_rail_bed(ring, rails_xy)) \
+                        or (on_bridge_over_water(ring, lv, water_xy, mh, (0.0, 0.0, x1 - x0, y1 - y0))
+                            and _on_support(ring, supports) is None):
+                    continue
+                at = files.attrs(at, rec)
+                if str(at.get("class") or "").lower() in CANOPY_CLASSES:
+                    at["class"] = None  # (the files' walls: a closed block from afar and for the car, not a roof on posts)
+                rings.append(ring)
+                attrs.append(at)
+                looks.append(None)
+                mins.append(0.0)
+                if key is not None:
+                    seen.add(key)
+                continue
             bparts = parts_of.get(str(key)) if key is not None else None
             nyc_group = None
             if not bparts and nyc_rows and i in nyc_rows and nycmassing.takes(a, i):
@@ -5851,7 +5945,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     # a quay structure alongside a moored ship: a low deck (its scanned height is the ship's flank). The ship may be
     # the next tile's: those are looked for only when this tile has water and a long thin candidate
     piers = [k_ for k_, (r, at) in enumerate(zip(rings, attrs)) if not at.get("ship") and not at.get("ml")
-             and looks[k_] is None and mins[k_] <= 0.5 and ships.pier_shaped(r)] if water_xy else []
+             and at.get("_o3i") is None and looks[k_] is None and mins[k_] <= 0.5 and ships.pier_shaped(r)] \
+        if water_xy else []
     if piers:
         hulls = [r for r, at in zip(rings, attrs) if at.get("ship")] +             _hulls_nearby(frame, layers, x0, y0, x1, y1, water_xy)
         for k_ in piers:
@@ -5944,7 +6039,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         from polygon import Path
         land_paths = [Path(np.asarray(r, np.float64)) for r in industrial]
     for k, (ring, at, sh, look, mh) in enumerate(zip(rings, attrs, shared, looks, mins)):
-        if roof_rgb is not None and np.isfinite(roof_rgb[k]).all() and not at.get("roof_color"):
+        rec = at.get("_o3i")            # (the instruction files' record: its own height, roof and colours)
+        if roof_rgb is not None and rec is None and np.isfinite(roof_rgb[k]).all() and not at.get("roof_color"):
             at = dict(at, _roof_photo=tuple(float(v) for v in roof_rgb[k]))
         i0, i1 = (ends[k - 1] if k else 0), ends[k]
         if land_paths is not None:
@@ -5956,12 +6052,14 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             for t_, tp in enumerate(tank_paths):
                 if tp.contains_points(cxy[None])[0]:
                     tank_used.add(t_)
+                    if rec is not None:
+                        break
                     t_at = tanks[t_][1]
                     at = dict(at, **{k_: v_ for k_, v_ in t_at.items()
                                      if k_ == "class" or at.get(k_) is None})
                     break
         valid_ground = ok[i0:i1].all()
-        if bag_match is not None and look is None and mh <= 0.5 and valid_ground:
+        if bag_match is not None and rec is None and look is None and mh <= 0.5 and valid_ground:
             import threedbag
             at = threedbag.apply(at, bag_match.match(float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean()),
                                                      abs(_area2(ring)) / 2, at.get("bag_id")))
@@ -5972,7 +6070,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 continue
             hlat, hlon = float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean())
             at = dict(at, _fr_location=(hlat, hlon), _fr_altitude=float(np.nanmean(g_all[i0:i1])),
-                      _fr_part=look is not None or mh > .5, _fr_neighbours=int(sh),
+                      _fr_part=look is not None or mh > .5 or rec is not None, _fr_neighbours=int(sh),
                       _fr_residential=bool(house_res[k]) if house_res is not None else False)
         spec = plan(ring, at, int(sh) if look is None else 0, clat, clon, look, town, dense, west_town, alpine, cover)
         spec.min_h = mh
@@ -5989,6 +6087,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             spec.holes = at["_holes"]
         spec.portal = bool(at.get("portal"))
         spec.ml = bool(at.get("ml"))
+        if rec is not None:
+            files.finish(spec, rec)
+            spec.deck = False           # (no open parking decks behind the files' walls)
         if not valid_ground:
             continue
         g = up_all[i0:i1].copy()
@@ -6004,7 +6105,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if got is not None:
                 if got[0]:              # over the deck's lanes: a vehicle, a booth on the road
                     continue
-                g = np.full(len(g), got[1])     # its floor on the deck (a pier's bait shop stood on the seabed)
+                if rec is None:         # (the files' heights are absolute: they were checked against the ground)
+                    g = np.full(len(g), got[1])     # its floor on the deck (a pier's bait shop stood on the seabed)
         spec.gring = g              # the ground at each corner (door_ground: the door's, not the footprint's highest)
         out.append((spec, float(g.min()), float(g.max())))
     if tanks:
@@ -6306,6 +6408,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     rows = []
     others = [(spec, spec.ring + np.array([x0, y0])) for spec, _, _ in items if (spec.min_h or 0.0) <= 0.5]
     for spec, gmin, gmax in items:
+        if spec.o3i is not None:
+            continue            # (the instruction files' building has its own doors)
         if (spec.min_h or 0.0) > 0.5:
             continue            # (off the ground: a bridge's building over the street, a passage's part over its way; its
                                 # door stood alone in the road under it, London's Sherwood Street, 2026-11-12)
@@ -7031,6 +7135,8 @@ def road_tile_items(
         carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0, x1 - x0,
                                           urban_fn=urban_fn, widths=widths, left_hand=left_hand),
         clear_stats=clear_stats,
+        file_roads=lambda: file_roads(frame, [c.layers.get("roads") for c in cds], x0, y0, x1 - x0, urban_fn, widths,
+                                      left_hand),
     )
     if custom is None:
         custom = tile_models(frame, tx, ty, cache_dir)
@@ -7506,7 +7612,8 @@ def road_tile(
         items = _suppress_under_models(items, radii, x0, y0)
     if props is not None and lines:
         props.extend(doors(items, lines, x0, y0))
-    meshes = build_parts(items, with_lod=True)
+    meshes = build_parts(items, with_lod=True, slots=roads.BLD_PARTS_MAX)
+    _file_stats_log()
     bld = (
         (meshes, collider_boxes(items, x0, y0), collision_mesh(items))
         if meshes
@@ -7590,7 +7697,10 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
                            ways_xy=way_lines(frame, [c.layers.get("roads") for c in cds], x0, y0, size=x1 - x0),
                            carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0,
                                                              x1 - x0, urban_fn=urban_fn, widths=widths,
-                                                             left_hand=left_hand))
+                                                             left_hand=left_hand),
+                           file_roads=lambda: file_roads(frame, [c.layers.get("roads") for c in cds], x0, y0, x1 - x0,
+                                                         urban_fn, widths, left_hand))
+    _file_stats_log()
     size = max(x1 - x0, y1 - y0)
     lamps = far_lamps(frame, [c.layers.get("roads") for c in cds], x0, y0, size,
                       built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own)

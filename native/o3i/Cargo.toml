@@ -1,0 +1,34 @@
+[package]
+name = "o3i"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Buildings of open3dEarth's instruction files for server/o3i.py: a plain C interface over the project's own reader (vendor/, tools/vendor_o3e.py)"
+
+[lib]
+name = "o3i_native"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+o3e-reader = { path = "vendor/o3e-reader" }
+o3e-reader-host = { path = "vendor/o3e-reader-host" }
+# the colours' power function, the same bits on every platform (as earthfast's); already the reader's own
+libm = { version = "=0.2.16", default-features = false }
+
+[workspace]
+resolver = "2"
+
+# what the vendored crates inherit: the values of open3dEarth's native/Cargo.toml
+[workspace.package]
+edition = "2021"
+license = "MIT"
+rust-version = "1.80"
+
+# overflow-checks: the reader counts on them (an overflow is a panic, answered with code 4, never a wrapped number)
+[profile.release]
+opt-level = 3
+overflow-checks = true
+codegen-units = 1
+panic = "unwind"

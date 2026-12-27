@@ -51,3 +51,7 @@ native/weathersynth/assets/tex_bank.bin
 server/earthfast.FAST-BUILD-do-not-commit
 *.prof
 native/dempack/target/
+# the instruction files' reader, built for this machine by tools/build_o3i.py
+native/o3i/target/
+native/o3i/o3i_native.so
+native/o3i/o3i_native.dll

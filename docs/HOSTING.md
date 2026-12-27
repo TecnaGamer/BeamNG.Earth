@@ -833,6 +833,16 @@ launcher or `run_server.sh` / `run_server.bat`. With the launcher you can also p
 | `BNGE_SERVER_LIST_URL` | `https://earth.tgforever.net/servers` | the BeamMP server list shown in the game; a custom host gets the server-list rate limits unless it already has a network policy |
 | `BNGE_REPORT_URL` | `https://earth.tgforever.net/report` | where in-game reports go |
 
+### A local folder of instruction files (experiment)
+
+Off by default and not yet checked in a game. These files are not on the CDN, and nothing downloads them: the server only
+reads a folder on the same PC. Hosting them needs a signed release first. See [INSTRUCTION_FILES.md](INSTRUCTION_FILES.md).
+
+| variable | default | what it does |
+|---|---|---|
+| `BNE_O3I_DIR` | not set (off) | the folder of an open3dEarth site; its buildings are drawn where the map has the same ones |
+| `BNE_O3I_VERTS` | `560000` | how many vertices those buildings may use in one near tile before some get flat windows and doors |
+
 The collector's own settings are listed in [hosting/README.md](../hosting/README.md).
 
 ## Run your own CDN, step by step

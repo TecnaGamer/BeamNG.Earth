@@ -263,6 +263,10 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   Switzerland and Liechtenstein (swissBUILDINGS3D), Estonia and Vienna. Where a model
   has no roof type, the shape is read from its roof faces when the data is built. A small file per ~25 km, fetched
   once per area; `BNE_LOD2_ROOFS=off` turns it off.
+- Experimental, off by default, not yet checked in a game: buildings from a folder of
+  [open3dEarth](https://github.com/TecnaGamer/open3dEarth) instruction files, with their own walls, windows, doors and
+  roofs, where the map has the same building (`BNE_O3I_DIR=<folder>`; it needs a library you build yourself, and no such
+  folder comes with the app). See [docs/INSTRUCTION_FILES.md](docs/INSTRUCTION_FILES.md).
   `BNE_GRADE_GUARD=on` (off by default; Settings > Experimental > Road steepness limit) adds a last pass over a cell's road plans: roads that meet at a node get one height
   and ease to it smoothly at a grade fit for their class, and the grades the earlier passes made stay under a ceiling per class.
   `BNE_BATTER=vanilla` (off by default and not on the settings page yet: still to be checked in game) rolls the ground
