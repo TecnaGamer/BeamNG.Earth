@@ -1309,7 +1309,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
         import franceroads
         import mappedpoles
         sp = by_fid.get(fid, (None, None))[0]
-        if mappedpoles.mapped_only(country, town or (sp is not None and sp.urban)):
+        if mappedpoles.mapped_only(country, sp is not None and sp.urban):
             return False
         if sp is not None and franceroads.enabled(sp) and not sp.urban:
             return False

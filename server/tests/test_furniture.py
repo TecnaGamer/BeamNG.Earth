@@ -101,7 +101,13 @@ class LampTest(unittest.TestCase):
     def test_guessed_poles_remain_rural_and_global_only_mode_is_available(self):
         r = road("rural", "tertiary", False)
         box = (0, 0, 256, 256)
-        self.assertIn(furniture.G_POLE, [row[0] for row in furniture.place([r], [], box, country="AU")])
+        for town in (False, True):
+            wires = []
+            rows = furniture.place([r], [], box, country="AU", town=town, wires=wires)
+            self.assertIn(furniture.G_POLE, [row[0] for row in rows])
+            self.assertTrue(wires)
+        with mock.patch.object(mappedpoles, "MODE", "on"):
+            self.assertIn(furniture.G_POLE, [row[0] for row in furniture.place([r], [], box, country="US")])
         with mock.patch.object(mappedpoles, "MODE", "only"):
             wires = []
             rows = furniture.place([r], [], box, country="US", wires=wires)
