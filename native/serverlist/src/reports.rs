@@ -19,6 +19,11 @@
 //! GET  /reports/<id>/<file>   (token) one stored file: meta.json, report.json, hardware.json, server.json,
 //!                screenshot.jpg, logs.gz
 //!
+//! Two keys open these two GETs (Keys): the main token (BNGE_TELEMETRY_TOKEN, also the private statistics') and, when
+//! set, a read-only one for triage by AI agents (BNGE_REPORTS_READ_TOKEN, 32 characters or more, not the main one; the
+//! user, 2026-12-27), which opens nothing else and is limited to READS_HOUR reads an hour. Every read with either key
+//! writes one log line (time, key, report id, file name). Revoke the read key: remove the variable and restart.
+//!
 //! Stored in <dir>/<YYYY-MM-DD>/<ID>/ (dir: BNGE_REPORTS_DIR, default "reports" next to the binary): the parts as sent
 //! plus meta.json (the server-made id, the time received, the version, the install id, kind, title, file sizes).
 //! Removed after KEEP_DAYS (the hourly sweep).
@@ -576,6 +581,92 @@ pub fn authorized(token: &Option<String>, header: Option<&str>) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+pub const READ_KEY_MIN: usize = 32;
+pub const READS_HOUR: usize = 300; // reads an hour with the read key (a report is up to 6 files; the list 500 per page)
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    Main,
+    Reader,
+}
+
+/// The keys of GET /reports/...
+#[derive(Clone, Default)]
+pub struct Keys {
+    main: Option<String>,
+    reader: Option<String>,
+}
+
+impl Keys {
+    /// The keys from the environment's values, and why a given read key is refused (never its value).
+    pub fn new(main: Option<String>, reader: Option<String>) -> (Keys, Option<&'static str>) {
+        let reader = reader.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+        let bad = reader.as_ref().and_then(|r| {
+            if r.len() < READ_KEY_MIN || !r.bytes().all(|c| c.is_ascii_graphic()) {
+                Some("shorter than 32 characters, or not plain ASCII")
+            } else if main.as_deref().map(str::trim) == Some(r.as_str()) {
+                Some("the same as BNGE_TELEMETRY_TOKEN")
+            } else {
+                None
+            }
+        });
+        (Keys { main, reader: reader.filter(|_| bad.is_none()) }, bad)
+    }
+
+    pub fn none(&self) -> bool {
+        self.main.is_none() && self.reader.is_none()
+    }
+
+    pub fn has_reader(&self) -> bool {
+        self.reader.is_some()
+    }
+
+    /// The key a request carries (both compared, each in constant time).
+    pub fn which(&self, header: Option<&str>) -> Option<Key> {
+        let (m, r) = (authorized(&self.main, header), authorized(&self.reader, header));
+        if m { Some(Key::Main) } else if r { Some(Key::Reader) } else { None }
+    }
+}
+
+/// The read key's reads of the last hour (kept in memory: a restart starts over).
+#[derive(Default)]
+pub struct Reads {
+    at: VecDeque<u64>,
+    last_log: Option<u64>,
+}
+
+impl Reads {
+    /// One more read, or the seconds until there is room and whether to log it (once every 10 minutes: a loop must
+    /// not fill the log). A refused read is not counted.
+    pub fn take(&mut self, now: u64) -> Result<(), (u64, bool)> {
+        while self.at.front().is_some_and(|t| now.saturating_sub(*t) >= 3600) {
+            self.at.pop_front();
+        }
+        if self.at.len() < READS_HOUR {
+            self.at.push_back(now);
+            return Ok(());
+        }
+        let log = self.last_log.is_none_or(|t| now.saturating_sub(t) >= 600);
+        if log {
+            self.last_log = Some(now);
+        }
+        Err(((self.at[0] + 3600).saturating_sub(now).max(1), log))
+    }
+}
+
+/// The log line of one read: nothing from the client but a well-formed id and one of the fixed file names.
+pub fn read_line(now: u64, key: Key, path: &str, code: u16) -> String {
+    let key = if key == Key::Main { "main" } else { "reader" };
+    let what = if path == "/reports/list" {
+        "list".to_string()
+    } else {
+        let (id, name) = path.strip_prefix("/reports/").and_then(|p| p.split_once('/')).unwrap_or(("", ""));
+        format!("{} {}", norm_id(id).map(|i| show_id(&i)).unwrap_or_else(|| "?".into()),
+                FILES.iter().find(|f| **f == name).unwrap_or(&"?"))
+    };
+    format!("reports: read {} key={key} {what} {code}", stamp(now))
+}
+
 /// "a=1&b=2" -> map (percent-decoding not needed: ids, dates and versions are plain).
 pub fn query(url: &str) -> HashMap<String, String> {
     url.split_once('?')
@@ -716,6 +807,54 @@ mod tests {
         assert!(!authorized(&None, Some("Bearer x")));
         let q = query("/reports/list?from=2025-11-01&limit=5&x");
         assert_eq!((q["from"].as_str(), q["limit"].as_str(), q.len()), ("2025-11-01", "5", 2));
+    }
+
+    #[test]
+    fn read_keys() {
+        let main = Some("main-token-0123456789".to_string());
+        let r = "r".repeat(READ_KEY_MIN);
+        let bearer = |k: &str| format!("Bearer {k}");
+        let (k, bad) = Keys::new(main.clone(), Some(format!("{r}\n")));
+        assert!(bad.is_none() && k.has_reader() && !k.none());
+        assert_eq!(k.which(Some(&bearer(&r))), Some(Key::Reader));
+        assert_eq!(k.which(Some(&bearer("main-token-0123456789"))), Some(Key::Main));
+        for wrong in [bearer(&r[1..]), bearer(&format!("{r}r")), bearer(&"x".repeat(READ_KEY_MIN)), r.clone(), bearer("")] {
+            assert_eq!(k.which(Some(&wrong)), None, "{wrong}");
+        }
+        assert_eq!(k.which(None), None);
+        // unset or empty: off; too short, not ASCII, or the main token: refused, the main token keeps working
+        for (reader, refused) in [(None, false), (Some(String::new()), false), (Some(r[1..].to_string()), true),
+                                  (Some("\u{e9}".repeat(READ_KEY_MIN)), true)] {
+            let (k, bad) = Keys::new(main.clone(), reader.clone());
+            assert_eq!((k.has_reader(), bad.is_some()), (false, refused), "{reader:?}");
+            assert_eq!(k.which(Some(&bearer(reader.as_deref().unwrap_or("")))), None);
+            assert_eq!(k.which(Some(&bearer("main-token-0123456789"))), Some(Key::Main));
+        }
+        let (k, bad) = Keys::new(Some(r.clone()), Some(r.clone()));
+        assert!(bad.is_some() && !k.has_reader());
+        assert_eq!(k.which(Some(&bearer(&r))), Some(Key::Main));
+        assert!(Keys::new(None, None).0.none());
+        assert!(!Keys::new(None, Some(r)).0.none());
+    }
+
+    #[test]
+    fn read_limit_and_log_line() {
+        let mut q = Reads::default();
+        let now = 1_762_905_600;
+        for i in 0..READS_HOUR as u64 {
+            q.take(now + i).unwrap();
+        }
+        let t = now + READS_HOUR as u64;
+        assert_eq!(q.take(t), Err((3600 - READS_HOUR as u64, true)));
+        assert!(matches!(q.take(t + 1), Err((_, false))), "logged once");
+        assert!(matches!(q.take(t + 600), Err((_, true))), "and again 10 minutes later");
+        assert!(q.take(now + 3600).is_ok(), "the first read is an hour old");
+        assert!(q.take(now + 3600).is_err(), "only that one");
+        assert_eq!(read_line(now, Key::Reader, "/reports/abcd-efgh/report.json", 200),
+                   "reports: read 2025-11-12T00:00:00Z key=reader ABCD-EFGH report.json 200");
+        assert_eq!(read_line(now, Key::Main, "/reports/list", 200), "reports: read 2025-11-12T00:00:00Z key=main list 200");
+        assert_eq!(read_line(now, Key::Reader, "/reports/x%0Ay/../../etc", 404),
+                   "reports: read 2025-11-12T00:00:00Z key=reader ? ? 404");
     }
 
     fn stored(r: &mut Reports, ip: &str, install: &str, now: u64) -> Result<String, Err> {

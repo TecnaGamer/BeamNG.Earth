@@ -17,6 +17,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Australia: local streets, main roads and freeways should each have their own LED street lamp, taller and with longer arms on larger roads (thanks rohansouthwell-glitch, #1801). Not yet checked in a game by us.
 
 ### Changed
+- Reports sent with "Send to the developers": the send window, the README and TELEMETRY.md now say that the developers read them with the help of AI tools, including cloud-hosted ones. They stay private and unpublished, and are kept 90 days as before.
 - With "Adaptive traffic amount" on (off by default), the number of cars should now also follow the kind of road, its lane count and the time of day: more on motorways, fewer on residential streets and at night (thanks OmdevShastri, #1381). Not yet checked in a game; in small towns or at night it may drop to one car or none.
 - In driver and passenger views, nearby raindrops now fade out farther from the camera, which should keep rain out of the cabin while leaving it visible beyond the windshield (thanks MihneaTeodorStoica, #1764). Not yet checked in a game by us.
 - Updating the mod should now replace only the files that changed, so a game that is already running should no longer briefly lose the BeamNG.Earth level during an update (thanks Madderose, #1419).

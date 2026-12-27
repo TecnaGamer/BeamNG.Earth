@@ -72,9 +72,32 @@ The collector downloads DB-IP's free IP-to-country table next to its binary and 
 | `BNGE_LIST_GEOIP` | `dbip-country-lite.csv.gz` next to the binary | the country table |
 | `BNGE_TELEMETRY_DIR` | next to the binary | telemetry totals |
 | `BNGE_TELEMETRY_TOKEN` | none (admin views off) | a private token for the admin views, made by the deploy script in `telemetry.env` (mode 600); never commit or share it |
+| `BNGE_REPORTS_READ_TOKEN` | none (off) | a second, read-only key for the player reports alone ("A read-only key for the reports" below); 32 characters or more, not the token above |
 | `BNGE_REPORTS_DIR` | `reports` next to the binary | player reports (private, kept 90 days) |
 | `BNGE_REPORTS_MAX_GB` | 5 | disk cap for player reports, in GB (the deploy script sets 2) |
 | `BNGE_AERIAL_SPOOL` | unset: aerial requests are refused | the spool folder the builder reads |
+
+### A read-only key for the reports
+
+For AI agents that triage player reports. It opens `GET /reports/list` and `GET /reports/<id>/<file>` (whole reports,
+screenshots and logs included) and nothing else, at most 300 reads an hour. Every read, with either key, writes a line
+to the unit's log (`journalctl --user -u bnge-serverlist | grep 'reports: read'`): time, key, report id, file name.
+
+Make it on the machine itself; the deploy script's unit reads the file when it exists. This prints nothing:
+
+```sh
+cd ~/bnge-serverlist
+(umask 077; printf 'BNGE_REPORTS_READ_TOKEN=%s\n' "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" > reader.env)
+systemctl --user restart bnge-serverlist
+journalctl --user -u bnge-serverlist -n 20 | grep 'read key'    # "reports: the read key is on"
+```
+
+In a Claude cloud environment, store the value as a network secret for the collector's host (header `Authorization`,
+prefix `Bearer`): the sessions never hold it, and run `python3 tools/pull_reports.py list --proxy-auth`. Everyone who
+can start a session in that environment can then read the reports, so keep it a personal environment.
+
+**Revoke** it: `rm ~/bnge-serverlist/reader.env`, restart the unit, and delete the network secret. **Replace** it: the
+commands above again, then the new value in the environment.
 
 ## The on-demand aerial builder
 
@@ -153,5 +176,5 @@ the bucket. **Off:** leave `decisions` out of the switch file; the builder only 
 
 ## Keep secrets off the repo
 
-Never commit `r2.env`, `telemetry.env` or a decision signing key, and never put their values on a command line, in a
+Never commit `r2.env`, `telemetry.env`, `reader.env` or a decision signing key, and never put their values on a command line, in a
 log or in an issue. The scripts here read them only from files with mode 600 and never print them.

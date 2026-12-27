@@ -797,11 +797,12 @@ would be sent, with the files to read, and nothing is sent until you click **Sen
 
 User names, home folders, e-mail and IP addresses are removed from all of it, also from the copy kept on your
 computer. Reports are sent **privately** to the BeamNG.Earth developers (the project's own server,
-`earth.tgforever.net`) and are **not published**; they are kept 90 days. A random install id (no name or account)
-goes with each report so reports from one computer can be told apart. Sending is your choice each time, so it works
-with the usage statistics off too. The send runs in the background, is retried, and a report not sent yet goes at the
-next start; the window then shows a short report id (like `K7QD-3M9X`) to quote on Discord or GitHub. **Open GitHub
-issue page** still opens a ready-to-post public issue if you prefer that. Details: [TELEMETRY.md](TELEMETRY.md#reports-you-send).
+`earth.tgforever.net`) and are **not published**; they are kept 90 days. The developers read them with the help of AI
+tools, including cloud-hosted ones. A random install id (no name or account) goes with each report so reports from one
+computer can be told apart. Sending is your choice each time, so it works with the usage statistics off too. The send
+runs in the background, is retried, and a report not sent yet goes at the next start; the window then shows a short
+report id (like `K7QD-3M9X`) to quote on Discord or GitHub. **Open GitHub issue page** still opens a ready-to-post
+public issue if you prefer that. Details: [TELEMETRY.md](TELEMETRY.md#reports-you-send).
 
 ## Data sources and attribution
 The repository contains only code; all map data is downloaded at runtime and cached locally.
