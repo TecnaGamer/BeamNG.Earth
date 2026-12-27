@@ -16532,13 +16532,15 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     # stood across the asphalt between the stall rows, Canton, 2026-10-28)
     lot_aisles = {fid for fid, (f, i, sp) in seen.items()
                   if sp.kind == "paved" and _rule_value(f.rules.get("subclass"), i) == "parking_aisle"}
+    # nor along a mapped paved driveway, nor round the corners of its mouth
+    no_edge = lot_aisles | {fid for fid, (f, i, sp) in seen.items() if is_driveway(f, i, sp)}
     # rounded corners where curbless paved roads meet (roadcorners.py, from PR #363): their fills when the roads are
     # meshes (else painted into the ground: surface.py), the gravel edge decal along each arc and a curved edge line
     # where both roads have them; corner_cuts end those road sides' straight edge lines and decals at the tangents
     import roadcorners
     corner_chunks, corner_cuts = roadcorners.tile(
         roads, box, not ROADS_IN_GROUND, line_country, left_hand,
-        rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=lot_aisles, exact=wexact)
+        rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=no_edge, exact=wexact)
     chunks.extend(corner_chunks)
     import rampmerges, roadmarkings
     merge_layouts = rampmerges.ground(frame, cells, urban_fn, widths, left_hand)
@@ -16717,8 +16719,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             if (look.get("kind") == "edge" or look["m"] == EDGE_DECAL["m"]) and (fid, side) in corner_cuts:
                 pieces = [cp for p in pieces for cp, _ in junctions.apply_cuts(p, corner_cuts[(fid, side)])]
             if look["m"] == EDGE_DECAL["m"]:
-                mapped_driveway = spec.kind in BUILT and fid in seen and is_driveway(seen[fid][0], seen[fid][1], spec)
-                if fid in lot_aisles or mapped_driveway:
+                if fid in no_edge:
                     continue
                 # no gravel edge where another carriageway is near: a ramp's gore and a narrow median are paved
                 pieces = [r for pc in pieces for r in cut_outside(pc, decal_blockers, 0.5)]
