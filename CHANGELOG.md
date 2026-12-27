@@ -63,6 +63,11 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: the earth under a raised ramp should also keep out of a lane that the map draws partly under the ramp's shoulder (Kennedy Expressway, #1785). Not checked in game.
 - Revamped roads: there should no longer be a hole in a bridge where the raised ground at its end stops beside the road (Interstate 90 in the south of Chicago, #1782). Not checked in game.
 - Revamped roads: a road should no longer stay at its old height beside a bridge that stands at the new one, a wall up to 2 m high across the lanes. Ground built while a part of the heights could not be read was kept for the whole visit; it should now be built again (Cincinnati, Columbus and Chicago). Not checked in game.
+- Bridges built after the area's lidar survey should no longer lie on the motorway they cross where ditches beside that motorway hid the fault, and the ramps beside them should climb with them (GitHub #2156). Measured offline. Not checked in game.
+- Revamped roads: the girders under a bridge should no longer stand up through the road over the bridge's last metres, where the road comes down to the ground (GitHub #2172). Measured offline. Not checked in game.
+- Revamped roads: where a motorway's two carriageways lie side by side behind a bridge, the inner lanes of one should no longer drop to the height of the other (0.6 m, #1125). Measured offline. Not checked in game.
+- Revamped roads: where a motorway bridge that no lidar survey measured is raised over its surroundings, the road before it should now climb with it instead of meeting it in a short, steep rise (Perth, #511). Measured offline. Not checked in game.
+- Revamped roads: there should be fewer steps and gaps where one bridge joins another or splits from it (Perth, #514; one step of 0.36 m and a 2 m gap are gone, three dips of about 0.3 m are left). Measured offline. Not checked in game.
 
 ## 1.11.6 beta (2026-12-21)
 
