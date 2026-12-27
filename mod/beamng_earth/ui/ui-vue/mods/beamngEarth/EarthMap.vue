@@ -1,5 +1,5 @@
 <template>
-  <div class="earth-map" :dir="direction" :class="{ embedded }" @keydown.esc.stop="onEscape" tabindex="-1" ref="rootEl"
+  <div class="earth-map" :dir="direction" :class="{ embedded }" :style="{ '--panel-top': panelTop + 'px' }" @keydown.esc.stop="onEscape" tabindex="-1" ref="rootEl"
        v-bng-on-ui-nav:action_2,context="onNavDeclared">
     <!-- the map itself: tiles, the lat/lon grid, markers -->
     <div
@@ -43,10 +43,10 @@
       </div>
       <div v-if="selectRect" class="area-rect selecting"
            :style="{ left: selectRect.x + 'px', top: selectRect.y + 'px', width: selectRect.w + 'px', height: selectRect.h + 'px' }" />
-      <div v-if="selecting" class="pad-hint" :class="{ 'below-gps': !!state.gps }">{{ selectHint }}</div>
+      <div v-if="selecting" class="pad-hint" :class="{ 'beside-panel': panelOpen }" :style="{ top: hintTop + 'px' }">{{ selectHint }}</div>
       <!-- a controller: the point A picks (the centre; padTick) -->
       <div v-if="padMode" class="pad-cross" />
-      <div v-if="padMode && !selecting" class="pad-hint" :class="{ 'below-gps': !!state.gps }">{{ t('map.rightStickMoveLTRT', { state: state.gps ? "clear GPS" : "set GPS here", state2: state.gps &&
+      <div v-if="padMode && !selecting" class="pad-hint" :class="{ 'beside-panel': panelOpen }" :style="{ top: hintTop + 'px' }">{{ t('map.rightStickMoveLTRT', { state: state.gps ? "clear GPS" : "set GPS here", state2: state.gps &&
         state.gps.autodrive ? t('map.hintStopAutodrive') : t('map.hintAutodrive') }) }}</div>
       <svg class="map-grid" :width="w" :height="h">
         <g v-if="layersOn" :transform="lineTransform">
@@ -172,7 +172,7 @@
     </div>
 
     <!-- top bar: title, search, buttons -->
-    <div class="map-top">
+    <div class="map-top" ref="barEl">
       <div class="map-title">{{ t('map.beamNGEarthMap') }}</div>
       <!-- the player's local time + weather (settings.uiMapState's weather: sky.lua's real clock for the lat/lon,
            weather.lua's last message), 2026-10-27 -->
@@ -237,6 +237,8 @@
           <div class="search-credit">{{ t('map.searchOpenStreetMapContributorsNominatimOverpass') }}</div>
         </div>
       </div>
+      <!-- (one group: on a window too narrow for one row all the buttons go to a second one) -->
+      <div class="map-buttons" :class="{ wrapped: barWrapped }" ref="buttonsEl">
       <button class="map-btn" @click="nearestStation" :title="t('map.routeTheGPSToThe')">{{ t('map.nearest') }}</button>
       <button class="map-btn" @click="zoomBy(1)" :title="t('map.zoomIn')">+</button>
       <button class="map-btn" @click="zoomBy(-1)" :title="t('map.zoomOut')">-</button>
@@ -251,7 +253,7 @@
           <span v-if="followedPlayer" class="following">{{ t('map.following', { name: followedPlayer.name }) }}</span>
           <template v-else>{{ t('map.players', { length: otherList.length }) }}</template>
         </button>
-        <div v-if="playersPanel" class="layers-panel players-panel" :style="{ maxHeight: `calc(${h}px - 74px - 6.5vh)` }"
+        <div v-if="playersPanel" class="layers-panel players-panel" :style="{ right: menuRight + 'px', maxHeight: `calc(${h - panelTop - 18}px - 6.5vh)` }"
              @mousedown.stop @wheel.stop @dblclick.stop>
           <div class="players-head">
             <span class="panel-sub">{{ t('map.otherPlayers') }}</span>
@@ -274,7 +276,7 @@
       </div>
       <div class="layers-wrap">
         <button class="map-btn" :class="{ on: layersPanel }" @click="layersPanel = !layersPanel; playersPanel = false" :title="t('map.baseMapAndOverlays')">{{ t('map.layers') }}</button>
-        <div v-if="layersPanel" class="layers-panel" @mousedown.stop @wheel.stop @dblclick.stop>
+        <div v-if="layersPanel" class="layers-panel" :style="{ right: menuRight + 'px' }" @mousedown.stop @wheel.stop @dblclick.stop>
           <div class="panel-sub">{{ t('map.baseMap') }}</div>
           <label class="layer-opt"><input type="radio" value="sat" v-model="baseLayer" /> {{ t('map.satellite') }}</label>
           <label class="layer-opt"><input type="radio" value="map" v-model="baseLayer" /> {{ t('map.map') }}</label>
@@ -309,6 +311,7 @@
       </div>
       <button v-if="!embedded" class="map-btn" @click="open3d" :title="t('map.the3DMapExperimentalFly')">{{ t('map.3DMap') }}</button>
       <button v-if="!embedded" class="map-btn close" @click="close" :title="t('map.closeEscM')">{{ t('map.close') }}</button>
+      </div>
     </div>
 
     <!-- fast pre-cache running (server areas.py fast mode): the game paused meanwhile -->
@@ -352,7 +355,7 @@
     </div>
 
     <!-- the GPS destination -->
-    <div v-if="state.gps" class="gps-stack" @mousedown.stop>
+    <div v-if="state.gps" class="gps-stack" ref="gpsEl" @mousedown.stop>
     <div class="gps-chip">
       <div class="gps-chip-row">
         <span>{{ t('map.routeDestination', { state: state.gps.name || fmtLatLon(state.gps.lat, state.gps.lon) }) }}</span>
@@ -470,12 +473,12 @@
     </div>
 
     <!-- Places (moved here from the settings page, 2026-10-14): save, go, rename, delete; recent places -->
-    <div class="places-panel" :class="{ open: panelOpen }" @mousedown.stop @wheel.stop @dblclick.stop>
-      <button class="map-btn panel-toggle" @click="panelOpen = !panelOpen"
-              :title="panelOpen ? t('map.hidePlaces') : t('map.showPlaces')">
-        {{ panelOpen ? t('map.placesOpen') : t('map.placesClosed') }}
+    <div class="places-panel" :class="{ open: panelOpen, covered: menuOverButton }" @mousedown.stop @wheel.stop @dblclick.stop>
+      <button class="map-btn panel-toggle" ref="placesBtnEl" @click="placesShown ? (panelOpen = false) : showPlaces()"
+              :title="placesShown ? t('map.hidePlaces') : t('map.showPlaces')">
+        {{ placesShown ? t('map.placesOpen') : t('map.placesClosed') }}
       </button>
-      <div v-if="panelOpen" class="panel-body">
+      <div v-if="panelOpen" v-show="placesShown" class="panel-body">
         <div v-if="state.cannotGo" class="panel-msg warn">{{ t('map.goIsOff', { cannotGo: mapMessage(state.cannotGo) }) }}</div>
         <div v-if="placesMsg" class="panel-msg" :class="{ warn: placesMsgError }">{{ mapMessage(placesMsg) }}</div>
 
@@ -1058,7 +1061,7 @@ const grid = computed(() => {
     const lon = mm.wrapLon(k * step)
     const x = screen(v.lat, lon).x
     out.push({ key: "x" + k, x1: x, y1: 0, x2: x, y2: h.value, cls: Math.abs(lon) < 1e-9 ? "meridian" : "",
-      label: `${Math.abs(lon).toFixed(dec)}°${lon < 0 ? "W" : lon > 0 ? "E" : ""}`, lx: x + 4, ly: 74 })   // under the top bar (the bottom has the game's footer)
+      label: `${Math.abs(lon).toFixed(dec)}°${lon < 0 ? "W" : lon > 0 ? "E" : ""}`, lx: x + 4, ly: panelTop.value + 18 })   // under the top bar (the bottom has the game's footer)
   }
   for (let k = Math.ceil(br.lat / step); k * step <= tl.lat && out.length < 400; k++) {
     const lat = k * step
@@ -1344,9 +1347,9 @@ function showAllPlayers() {
   if (!pts.length) return
   closePlayers()
   follow.value = false
-  const right = panelOpen.value ? 376 : 0
-  const v = mm.fitView(pts, w.value - right, h.value, 80)
-  view.value = { ...mm.pan(v.lat, v.lon, v.z, -right / 2, 0), z: v.z }
+  const right = panelOpen.value ? mm.PLACES_W : 0, top = panelTop.value - mm.PANEL_TOP     // (a second row of the bar)
+  const v = mm.fitView(pts, w.value - right, h.value - top, 80)
+  view.value = { ...mm.pan(v.lat, v.lon, v.z, -right / 2, top / 2), z: v.z }
 }
 
 // ---- controller (settings.lua mapControls: the stock big map's actions and bindings while this map is open) ---------
@@ -2081,7 +2084,7 @@ function confirmArea() {
         if (!res.ok && res.stale && a.route) { askRoute(a.half); return }   // (another leg since: estimated again)
         if (!res.ok) { areaAsk.value = { ...a, busy: false, error: String(res.error || "Not saved") }; return }
         cancelSelect()
-        panelOpen.value = true
+        showPlaces()
         areaMsg.value = areaFast.value ? translatedNotice('map.preCacheFastRunning')
           : a.route ? t('map.preCacheRouteRunning') : t('map.preCacheAreaRunning')
         areaMsgError.value = false
@@ -2261,7 +2264,7 @@ function ctxSave() {
   if (!ctx.value) return
   const c = ctx.value
   closeCtx()
-  panelOpen.value = true
+  showPlaces()
   placesCall(`uiPlaceAdd("", ${luaStr(`${c.lat.toFixed(6)}, ${c.lon.toFixed(6)}`)})`, translatedNotice("map.saveSuccess"))
 }
 // decimal "lat, lon" (pasteable into Google Maps etc.), not the N/S/E/W display format
@@ -2766,11 +2769,54 @@ function measure() {
   h.value = el.clientHeight || 720
 }
 
+// The top bar's real height places what is under it (--panel-top: the GPS box, Places, the notices), and the open menu
+// (Layers or Players) is placed clear of the GPS box. Where it would lie over the Places list the list is out of the
+// way while the menu is open (its button too, where the menu reaches that): closing the menu, or the Places button,
+// brings it back.
+const barEl = ref(null), buttonsEl = ref(null), gpsEl = ref(null), placesBtnEl = ref(null)
+const panelTop = ref(mm.PANEL_TOP), barWrapped = ref(false), gpsBottom = ref(0)
+const menuRight = ref(0), menuOverPlaces = ref(false), menuOverButton = ref(false)
+const placesShown = computed(() => panelOpen.value && !menuOverPlaces.value)
+function showPlaces() {
+  if (menuOverPlaces.value) layersPanel.value = playersPanel.value = false
+  panelOpen.value = true
+}
+const hintTop = computed(() => mm.hintTop(state.value.gps ? gpsBottom.value : 0, panelTop.value, h.value))
+function layout() {
+  const bar = barEl.value, gps = gpsEl.value
+  if (!bar) return
+  panelTop.value = mm.panelTop(bar.offsetHeight)
+  barWrapped.value = buttonsEl.value.offsetTop > 0
+  gpsBottom.value = gps ? panelTop.value + gps.offsetHeight : 0
+  const menu = bar.querySelector(".layers-panel")
+  if (!menu) { menuOverPlaces.value = menuOverButton.value = false; return }
+  const wrap = menu.parentElement, left = bar.offsetLeft + wrap.offsetLeft, right = left + wrap.offsetWidth
+  const place = mm.menuPlace({ left, right }, menu.offsetWidth, gps ? gps.offsetLeft + gps.offsetWidth : 0, w.value)
+  menuRight.value = right - place.x - menu.offsetWidth
+  menuOverPlaces.value = place.overPlaces
+  menuOverButton.value = place.x + menu.offsetWidth > w.value - 10 - placesBtnEl.value.offsetWidth
+}
+let layoutObs = null
+watch([layersPanel, playersPanel, barWrapped, w, () => !!state.value.gps], () => {
+  layout()
+  observeLayout()
+}, { flush: "post" })
+function observeLayout() {
+  if (!layoutObs) return
+  layoutObs.disconnect()
+  for (const el of [barEl.value, buttonsEl.value, gpsEl.value, barEl.value && barEl.value.querySelector(".layers-panel")]) {
+    if (el) layoutObs.observe(el)
+  }
+}
+
 onMounted(() => {
   measure()
+  layout()
   if (window.ResizeObserver) {
     resizeObs = new ResizeObserver(measure)
     resizeObs.observe(viewEl.value)
+    layoutObs = new ResizeObserver(layout)
+    observeLayout()
   }
   viewEl.value.addEventListener("mousemove", onHover)
   engineLua("if beamngEarth_settings and beamngEarth_settings.mapOpened then beamngEarth_settings.mapOpened(true) end")
@@ -2783,6 +2829,7 @@ onMounted(() => {
 onUnmounted(() => {
   clearInterval(pollTimer)
   if (resizeObs) resizeObs.disconnect()
+  if (layoutObs) layoutObs.disconnect()
   window.removeEventListener("mousemove", onMove)
   window.removeEventListener("mouseup", onUp)
   if (padFrame && window.cancelAnimationFrame) window.cancelAnimationFrame(padFrame)
@@ -2807,18 +2854,18 @@ const fmtLatLon = mm.fmtLatLon
 .pad-cross::before { left: 15px; top: -9px; width: 2px; height: 50px; }
 .pad-cross::after { top: 15px; left: -9px; height: 2px; width: 50px; }
 .pad-hint {
-  position: absolute; left: 50%; top: 3.4em; transform: translateX(-50%); padding: 0.35em 0.9em;
+  position: absolute; left: 50%; transform: translateX(-50%); padding: 0.35em 0.9em; box-sizing: border-box;
   background: rgba(0, 0, 0, 0.6); color: #fff; border-radius: 4px; font-size: 0.9em; pointer-events: none;
-  white-space: nowrap; z-index: 5;
+  width: max-content; max-width: calc(100% - 20px); text-align: center; z-index: 5;
 }
+/* (centred over the crosshair, so the Places panel's width is kept free on both sides) */
+.pad-hint.beside-panel { max-width: calc(100% - 752px); }
 /* the element a controller has selected (the menu's focus: the game marks it .focus-visible), plain to see (the user,
    2026-10-21: "it can be hard to see what is selected using the menu buttons") */
 .earth-map .focus-visible, .earth-map :focus-visible {
   outline: 3px solid #ffb54a !important; outline-offset: 2px; box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.55), 0 0 14px 4px rgba(255, 181, 74, 0.7) !important;
 }
 .earth-map .map-btn.focus-visible { background: rgba(224, 118, 28, 0.9); border-color: #ffb54a; }
-/* under the GPS box (left: 10px, top: 56px, one row of buttons), which it partly covered (the user, 2026-10-21) */
-.pad-hint.below-gps { top: 100px; }
 .earth-map {
   position: absolute;
   inset: 0;
@@ -2980,8 +3027,13 @@ const fmtLatLon = mm.fmtLatLon
 }
 
 .map-top {
-  position: absolute; left: 12px; right: 12px; top: 12px; display: flex; gap: 8px; align-items: flex-start; z-index: 10;
+  position: absolute; left: 12px; right: 12px; top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start;
+  z-index: 10;
 }
+/* the bar's buttons: in the search box's row while they fit, else in a row of their own, at the right like Close */
+.map-buttons { display: flex; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; gap: 8px; align-items: flex-start; }
+.map-buttons.wrapped { justify-content: flex-end; }
+.map-buttons.wrapped .close { margin-left: 0; }
 .map-title {
   padding: 7px 12px; background: rgba(0, 0, 0, 0.7); border-radius: 4px; font-weight: 600; white-space: nowrap;
 }
@@ -2989,7 +3041,8 @@ const fmtLatLon = mm.fmtLatLon
   display: flex; gap: 7px; align-items: center; padding: 7px 12px; background: rgba(0, 0, 0, 0.7);
   border-radius: 4px; white-space: nowrap; font-size: 13px;
 }
-.search { position: relative; flex: 1; min-width: 240px; max-width: 460px; }
+/* (it takes the row's free room before the buttons do) */
+.search { position: relative; flex: 1000 1 0; min-width: 240px; max-width: 460px; }
 .search-field { position: relative; }
 .search-input {
   width: 100%; box-sizing: border-box; padding: 9px 32px 9px 10px; font-size: 14px; color: #fff;
@@ -2998,7 +3051,7 @@ const fmtLatLon = mm.fmtLatLon
 .search-input:focus { border-color: #ff9a3c; }
 .search-clear { position: absolute; right: 3px; top: 3px; padding: 2px 7px; border: 0; border-radius: 3px;
   background: transparent; color: #b8c2cb; font-size: 22px; cursor: pointer; }
-.search-panel { position: absolute; top: 42px; left: 0; width: min(460px, calc(100vw - 32px)); min-width: 100%;
+.search-panel { position: absolute; top: 42px; left: 0; z-index: 11; width: min(460px, calc(100vw - 32px)); min-width: 100%;
   display: flex; flex-direction: column; max-height: calc(100vh - 150px - 6.5vh);
   background: rgba(20, 24, 29, 0.97); border: 1px solid #46515c; border-radius: 6px;
   box-shadow: 0 6px 20px #0007; overflow: hidden; box-sizing: border-box; }
@@ -3042,10 +3095,10 @@ const fmtLatLon = mm.fmtLatLon
   font-size: 12px; overflow-wrap: anywhere; }
 .search-preview.outside .preview-name { max-width: 140px; }
 @media (max-width: 1100px) { .map-title { display: none; } .search { min-width: 210px; } }
-@media (max-width: 850px) { .map-top { flex-wrap: wrap; } .search { order: -1; flex-basis: 100%; max-width: none; }
+@media (max-width: 850px) { .search { order: -1; flex-basis: 100%; max-width: none; }
   .search-panel { width: 100%; } }
 .map-btn {
-  padding: 7px 12px; min-width: 34px; font-size: 14px; color: #fff; cursor: pointer;
+  padding: 7px 12px; min-width: 34px; font-size: 14px; color: #fff; cursor: pointer; white-space: nowrap;
   background: rgba(0, 0, 0, 0.7); border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 4px;
 }
 .map-btn:hover { background: rgba(60, 60, 60, 0.9); }
@@ -3071,10 +3124,11 @@ const fmtLatLon = mm.fmtLatLon
 .map-btn.danger { background: #a3302a; border-color: #a3302a; }
 
 .places-panel {
-  position: absolute; right: 10px; top: 56px; z-index: 6; display: flex; flex-direction: column; align-items: flex-end;
+  position: absolute; right: 10px; top: var(--panel-top); z-index: 6; display: flex; flex-direction: column; align-items: flex-end;
   /* ends above the game's info bar (controller hints: 6.5vh, as .map-bottom) */
-  max-height: calc(100% - 56px - 6.5vh - 24px);
+  max-height: calc(100% - var(--panel-top) - 6.5vh - 24px);
 }
+.places-panel.covered { visibility: hidden; }     /* (still measured: layout) */
 .panel-toggle { margin-bottom: 6px; }
 .panel-body {
   width: 340px; overflow-y: auto; padding: 10px 12px; background: rgba(15, 18, 22, 0.88);
@@ -3111,11 +3165,11 @@ const fmtLatLon = mm.fmtLatLon
 .ctx-item.disabled { opacity: 0.45; cursor: default; }
 .ctx-item.disabled:hover { background: none; }
 .gps-stack {
-  position: absolute; left: 10px; top: 56px; z-index: 6; display: flex; flex-direction: column; gap: 6px;
-  align-items: flex-start;
+  position: absolute; left: 10px; top: var(--panel-top); z-index: 6; display: flex; flex-direction: column; gap: 6px;
+  align-items: flex-start; max-width: calc(100% - 386px);   /* ends left of the Places panel */
 }
 .gps-chip {
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: 6px; max-width: 100%; box-sizing: border-box;
   padding: 5px 8px 5px 12px; font-size: 13px; background: rgba(15, 18, 22, 0.88); border: 1px solid #36a3ff; border-radius: 5px;
 }
 .elev-box {
@@ -3124,7 +3178,7 @@ const fmtLatLon = mm.fmtLatLon
 }
 .elev-title { font-size: 12px; color: #c8d2dc; }
 .elev-climb { margin-left: 6px; color: #9aa4ae; }
-.gps-chip-row { display: flex; gap: 8px; align-items: center; }
+.gps-chip-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .gps-dist { color: #9fd3ff; }
 .elev-profile { display: flex; gap: 8px; align-items: flex-end; }
 .elev-svg { display: block; flex-shrink: 0; }
@@ -3191,7 +3245,7 @@ const fmtLatLon = mm.fmtLatLon
 }
 
 .map-notice {
-  position: absolute; left: 50%; top: 60px; transform: translateX(-50%); z-index: 9;
+  position: absolute; left: 50%; top: calc(var(--panel-top) + 4px); transform: translateX(-50%); z-index: 9;
   padding: 7px 14px; background: rgba(120, 40, 30, 0.85); border-radius: 4px; font-size: 13px;
 }
 .map-toast {

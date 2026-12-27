@@ -58,6 +58,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Map, Cache layer: a pre-cached place should now show "Ready to drive" also where there are no aerial photos, and with the generated ground (GitHub #1215). Not yet checked in a game.
 - Map, Cache layer: roads, buildings and water downloaded as compact cells should now count as cached (GitHub #1215). Not yet checked in a game.
 - Map, Cache layer: files removed from the cache while the map is being moved should no longer stay shown as cached until the next start. Not yet checked in a game.
+- 2D map: on smaller windows (1280x720) and in longer languages the top bar's buttons should now stay readable, on a second row if needed, and the GPS box, Places and the Layers and Players menus should no longer cover each other. Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 

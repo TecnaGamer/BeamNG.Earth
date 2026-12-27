@@ -491,3 +491,32 @@ export function fmtRes(m, metric) {
   const ft = m * 3.28084
   return ft < 10 ? `${ft.toFixed(1)} ft` : `${Math.round(ft)} ft`
 }
+
+// ---- the 2D map's boxes under its top bar (EarthMap.vue layout: px, from the map's top left) -------------------------
+export const PANEL_TOP = 56       // the GPS box and Places under a bar of one row
+export const PLACES_W = 376       // the Places panel's part of the right edge
+const BAR_TOP = 12, GAP = 8       // (.map-top)
+
+// Where the boxes under a bar of this height start: a second row of it moves them down.
+export function panelTop(barHeight) {
+  return Math.max(PANEL_TOP, BAR_TOP + barHeight + GAP)
+}
+
+// The left edge x of a menu `width` wide under a bar button { left, right }: its right edge under the button's, moved
+// right to be clear of the GPS box, which ends at gpsRight (0: none), or left to be clear of the Places panel, while
+// still under the button. overPlaces: it reaches over Places all the same.
+export function menuPlace(button, width, gpsRight, w) {
+  const x0 = button.right - width
+  const clear = gpsRight ? gpsRight + GAP : GAP, places = w - PLACES_W - GAP
+  let x = gpsRight ? Math.max(x0, Math.min(button.right - 30, clear)) : x0
+  if (x + width > places && places >= button.left + 30 && places - width >= clear) x = places - width
+  x = Math.max(GAP, Math.min(w - 10 - width, x))
+  return { x, overPlaces: x + width > places }
+}
+
+// The controller hint's top: under the GPS box (gpsBottom, 0: none, then right under the bar), or under the crosshair in
+// the map's centre when it would reach that.
+export function hintTop(gpsBottom, top, h) {
+  const y = gpsBottom ? gpsBottom + GAP : top - 7
+  return y + 52 > h / 2 - 30 ? h / 2 + 34 : y      // (52: two lines of it; 30: the crosshair's arm)
+}
