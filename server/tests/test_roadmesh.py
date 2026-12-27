@@ -12,6 +12,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import cdae  # noqa: E402
+import fast  # noqa: E402
 import roadmesh  # noqa: E402
 import math  # noqa: E402
 from test_roads import FRAME, LAT, LON, M_LAT, M_LON  # noqa: E402
@@ -319,6 +320,134 @@ class FollowTest(unittest.TestCase):
         self.assertLessEqual(Q[step, 2].max(), 0.4 + roadmesh.FOLLOW_MAX_UP + 1e-9, "held down at the step")
         flat = Q[:, 0] < 3.95 * sq
         self.assertGreater(Q[flat, 2].max(), 0.25, "the slope before it followed")
+
+
+@unittest.skipUnless(hasattr(fast._ef, "deck_ground_cover"), "needs a kernel with deck_ground_cover")
+class GroundOverDeckTest(unittest.TestCase):
+    """The ground standing over a deck's road (roadmesh._over_decks): bare ground showed inside a lane where a
+    carriageway on the ground runs beside a deck a few cm lower."""
+
+    DECK_Z = 10.0
+
+    def deck(self, **kw):
+        return {**chunk("road_asphalt_2lane", 12.0, [(0.0, 0.0, self.DECK_Z), (40.0, 0.0, self.DECK_Z)]),
+                "fixed": True, "deck": True, "fid": "deck", **kw}
+
+    def line(self, y):
+        return {**chunk("line_white", 0.15, [(0.0, y, self.DECK_Z), (40.0, y, self.DECK_Z)]), "p": 6, "fixed": True}
+
+    def beside(self, step):
+        """The ground of a road north of the deck, graded: step over the deck's top at the deck's edge (y 6), falling
+        away 1 : 40 under the deck."""
+        def elev(la, lo):
+            n = (np.asarray(la) - LAT) * M_LAT
+            return self.DECK_Z + step + np.minimum(n - 6.0, 0.0) / 40.0
+        return elev
+
+    def build(self, elev, chunks, **kw):
+        return roadmesh.build(FRAME, chunks, elev, (0.0, 0.0, 0.0), 0.025, follow=True, q=1 / 256, **kw)
+
+    def top(self, mesh, xy, material):
+        """The highest surface of the material over each point (-inf: none)."""
+        P, T, _uv, mats, M = mesh
+        if material not in mats:
+            return np.full(len(xy), -np.inf)
+        a, b, c = P[T[np.asarray(M) == mats.index(material)]].transpose(1, 0, 2)
+        e, f = b - a, c - a
+        dx, dy = (xy[:, None, :] - a[None, :, :2]).transpose(2, 0, 1)
+        det = e[:, 0] * f[:, 1] - e[:, 1] * f[:, 0]
+        s, t = (dx * f[:, 1] - dy * f[:, 0]) / det, (dy * e[:, 0] - dx * e[:, 1]) / det
+        ok = (s >= -1e-7) & (t >= -1e-7) & (s + t <= 1.0 + 1e-7)
+        return np.where(ok, a[:, 2] + s * e[:, 2] + t * f[:, 2], -np.inf).max(axis=1)
+
+    def points(self):
+        x, y = np.meshgrid(np.linspace(1.13, 38.9, 23), np.linspace(-5.87, 5.83, 41))
+        return np.c_[x.ravel(), y.ravel()]
+
+    def test_no_bare_ground_in_a_lane(self):
+        elev, xy = self.beside(0.06), self.points()
+        ground = roadmesh.drawn_ground(FRAME, elev, xy, 1 / 256)
+        self.assertGreater(float((ground - self.DECK_Z).max()), 0.05, "the ground stands over the deck's edge")
+        mesh = self.build(elev, [self.deck()])
+        top = self.top(mesh, xy, "road_asphalt_2lane")
+        self.assertGreater(float((top - ground).min()), 0.0, "asphalt over the ground everywhere on the deck")
+        want = np.maximum(ground, self.DECK_Z) + roadmesh.DECK_SKIN
+        np.testing.assert_allclose(top, want, rtol=0, atol=2e-3, err_msg="the higher of the two, no step between")
+
+    def test_the_ground_of_a_carriageway_beside_the_deck(self):
+        # the input the grading gives: a carriageway on the ground whose edge lies 1 m over the deck's, 15 cm higher.
+        # Its shoulder and slope (grading.grade_points, which knows no deck) stand over 3 m more of the deck
+        import grading
+        xs = np.arange(-60.0, 101.0, 2.0)
+        plan = grading.Plan(np.c_[xs, np.full(len(xs), 14.0)], np.full(len(xs), self.DECK_Z + 0.15),
+                            9.0 + grading.SHOULDER_M, road_half=9.0)
+
+        def elev(la, lo):
+            la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+            e, n, _ = FRAME.geodetic_to_enu(la.ravel(), lo.ravel(), 0.0)
+            z = grading.grade_points(e, n, np.full(la.size, self.DECK_Z - 0.1), [plan], lift=grading.ROAD_LIFT)
+            return np.asarray(z).reshape(la.shape)
+        xy = self.points()
+        ground = roadmesh.drawn_ground(FRAME, elev, xy, 1 / 256)
+        lane = xy[:, 1] < 5.0                       # (off the other road's own pavement)
+        self.assertGreater(float((ground[lane] - self.DECK_Z).max()), 0.1)
+        top = self.top(self.build(elev, [self.deck()]), xy, "road_asphalt_2lane")
+        self.assertGreater(float((top - ground)[lane].min()), 0.0)
+
+    def test_the_markings_there_too(self):
+        elev = self.beside(0.06)
+        xy = np.c_[np.linspace(1.1, 38.7, 40), np.full(40, 5.5)]
+        mesh = self.build(elev, [self.deck(), self.line(5.5)])
+        up = self.top(mesh, xy, "line_white") - self.top(mesh, xy, "road_asphalt_2lane")
+        np.testing.assert_allclose(up, roadmesh.LIFT["mark"], rtol=0, atol=1e-6)
+
+    def test_a_deck_given_as_faces(self):
+        # Revamped roads' decks: triangles at their own heights (deck_z), the markings' with their lift in it
+        def faces(m, layer, y0, y1, up):
+            xy = np.array([[0.0, y0], [40.0, y0], [40.0, y1], [0.0, y1]])
+            return {"m": m, "tl": 10.0, "p": 20, "w": 0.0, "n": [], "layer": layer, "tri": True, "fixed": True,
+                    "xy": xy, "T": np.array([[0, 1, 2], [0, 2, 3]]), "uv": xy / 10.0,
+                    "deck_z": np.full(4, self.DECK_Z + up)}
+        elev, xy = self.beside(0.06), self.points()
+        mesh = self.build(elev, [faces("road_asphalt_2lane", "base", -6.0, 6.0, 0.0),
+                                 faces("line_white", "mark", 5.4, 5.6, roadmesh.LIFT["mark"])])
+        ground = roadmesh.drawn_ground(FRAME, elev, xy, 1 / 256)
+        np.testing.assert_allclose(self.top(mesh, xy, "road_asphalt_2lane"),
+                                   np.maximum(ground, self.DECK_Z) + roadmesh.DECK_SKIN, rtol=0, atol=2e-3)
+        at = np.c_[np.linspace(1.1, 38.7, 40), np.full(40, 5.5)]
+        up = self.top(mesh, at, "line_white") - self.top(mesh, at, "road_asphalt_2lane")
+        np.testing.assert_allclose(up, roadmesh.LIFT["mark"], rtol=0, atol=1e-6)
+
+    def test_ground_under_the_deck_changes_nothing(self):
+        import roadsys
+        chunks = [self.deck(), self.line(5.5)]
+        with patch.object(roadmesh, "_over_decks", lambda *a: None):
+            low, high = (self.build(self.beside(step), chunks) for step in (-0.02, 0.06))
+        with patch.object(roadsys, "CEIL", True):       # (Revamped roads lower the ground there: left to that)
+            revamped = self.build(self.beside(0.06), chunks)
+        for got, want in ((self.build(self.beside(-0.02), chunks), low), (revamped, high)):
+            for a, b in zip(got, want):
+                np.testing.assert_array_equal(a, b)
+
+    def test_a_bank_stays_ground(self):
+        xy = self.points()
+        mesh = self.build(self.beside(1.5), [self.deck()])
+        np.testing.assert_allclose(self.top(mesh, xy, "road_asphalt_2lane"), self.DECK_Z + roadmesh.DECK_SKIN,
+                                   rtol=0, atol=1e-6)
+
+    def test_a_tunnels_floor_is_no_deck(self):
+        for chunks in ([self.deck(tunnel=True)], [self.deck(tunnel=True), self.line(5.5)]):
+            P, _T, _uv, _mats, _M = self.build(self.beside(0.06), chunks)
+            self.assertLess(float(P[:, 2].max()), self.DECK_Z + roadmesh.DECK_SKIN + 0.01)
+
+    def test_cut_at_the_tiles_edge(self):
+        box = (3.3, -4.4, 20.2, 5.1)
+        poly = [(3.3, -4.4), (20.2, -4.4), (20.2, 5.1), (3.3, 5.1)]
+        P, T, _uv, _mats, _M = self.build(self.beside(0.06), [self.deck()], clip=box, clip_poly=poly)
+        used = P[np.unique(T)]
+        self.assertGreaterEqual(float(used[:, 0].min()), box[0] - 1e-6)
+        self.assertLessEqual(float(used[:, 1].max()), box[3] + 1e-6)
+        self.assertGreater(float(used[:, 2].max()), self.DECK_Z + 0.03)
 
 
 class TrimOverlapsTest(unittest.TestCase):
