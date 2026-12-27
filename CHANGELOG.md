@@ -15,6 +15,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Mapped footpath slabs (experimental, off by default; set BNE_MAPPED_FOOTPATHS=on with sidewalks on): separately mapped sidewalks and paved footways can be low, textured slabs with openings at driveways and crossings (thanks rohansouthwell-glitch, #1614). Checked in a game.
 - German road bridges (experimental, off by default; set BNE_BRIDGE_RAILINGS=on): their edges should get a raised concrete cap, a guard rail outside towns and a steel railing in place of the concrete parapet (thanks Tachy, #1587). Checked in a game on two bridges.
 - Australia: local streets, main roads and freeways should each have their own LED street lamp, taller and with longer arms on larger roads (thanks rohansouthwell-glitch, #1801). Not yet checked in a game by us.
+- Ukrainian and Czech: most of the interface and the launcher's messages should show in these languages; newer texts still show in English. Players whose game uses the community Russian or Polish translation should get BeamNG.Earth in their language instead of English, and the launcher should follow the language chosen in the game's options (thanks Robitnik, #1607). The translations were made with AI help and need a native speaker's review. Not yet checked in a game.
 
 ### Changed
 - Reports sent with "Send to the developers": the send window, the README and TELEMETRY.md now say that the developers read them with the help of AI tools, including cloud-hosted ones. They stay private and unpublished, and are kept 90 days as before.

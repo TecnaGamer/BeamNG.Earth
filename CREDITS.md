@@ -12,7 +12,7 @@ only, nothing redistributed. Licence notes marked *(verify)* must be re-checked 
 
 ## Interface translations
 
-These are BeamNG.Earth translations contributed in PR #1484, based on the mod's English text.
+These are BeamNG.Earth translations contributed in PR #1484 and PR #1607, based on the mod's English text.
 The locale codes match BeamNG.drive so language selection works with the game. The translation
 work used AI assistance. The Polish in-game check covered the interface and key gameplay flows.
 
@@ -30,6 +30,8 @@ work used AI assistance. The Polish in-game check covered the interface and key 
 | `ru-RU` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
 | `zh-Hans` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
 | `zh-Hant` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `uk-UA` | Robitnik (PR #1607) | AI-assisted translation from English | Partial: messages added or reworded since show in English. Native-speaker review pending |
+| `cs-CZ` | Robitnik (PR #1607) | AI-assisted translation from English | Partial: messages added or reworded since show in English. Native-speaker review pending |
 
 ## Regional furniture experiment (bundled, opt-in)
 

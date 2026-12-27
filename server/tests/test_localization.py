@@ -53,6 +53,40 @@ class LocalizationTests(unittest.TestCase):
             from localization import t
             self.assertEqual(t("launcher.label.worldServer"), "Server světa")
 
+    def test_the_launcher_asks_the_game_folder_for_the_language(self):
+        """main() passes the game's user folder to configure (PR #1607 had only the reading half): --user-dir, else the
+        folder found, else none; a language chosen for the launcher itself is not overruled; no folder is created."""
+        args = SimpleNamespace(language=None, user_dir="given")
+        with patch.dict("os.environ", {"BNE_LANGUAGE": ""}), \
+                patch.object(launcher, "known_user_folder", return_value="found") as known:
+            self.assertEqual(launcher.language_folder(args), "given")
+            args.user_dir = None
+            self.assertEqual(launcher.language_folder(args), "found")
+            known.side_effect = OSError("no")
+            self.assertIsNone(launcher.language_folder(args))
+            known.reset_mock(side_effect=True)
+            args.language = "de"
+            self.assertIsNone(launcher.language_folder(args))
+            with patch.dict("os.environ", {"BNE_LANGUAGE": "fr"}):
+                self.assertIsNone(launcher.language_folder(SimpleNamespace(language=None, user_dir="given")))
+            known.assert_not_called()
+        self.assertIn("configure_locale(args.language, game=language_folder(args))",
+                      (ROOT / "launcher.py").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher, "IS_WIN", False), \
+                patch.object(launcher.apppaths, "saved_user_dir", return_value=None), \
+                patch("install.candidate_user_dirs", return_value=[]), \
+                patch.dict("os.environ", {"HOME": tmp, "USERPROFILE": tmp}):
+            self.assertIsNone(launcher.known_user_folder())
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_damaged_game_settings_leave_the_system_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud = Path(tmp, "settings", "cloud")
+            cloud.mkdir(parents=True)
+            for content in (b"{", b"[1]", b"\xff\xfe\x00", b'{"userLanguage": 5}', b'{"userLanguage": ["uk"]}'):
+                (cloud / "settings.json").write_bytes(content)
+                self.assertIsNone(game_language(tmp), content)
+
     def test_path_prompt_is_localized_and_keeps_input_unchanged(self):
         configure("pl-PL")
         self.addCleanup(configure, "en")
