@@ -35,6 +35,7 @@ rail tags, lane tags, sign tags (railtags.Shards), the OSM tag / year / colour /
 (osmtagshards, osmyears ...), New York's shards (nycshards: session_take) and the regional scenery (regionaldata) read
 their manifests and fetch their files through the one state machine here.
 """
+from functools import cache
 import json
 import logging
 import os
@@ -56,6 +57,15 @@ PAGES_CHECK_S = 60.0            # s a look at Pages' manifest (Manifest.fetch's 
 SAME_DEPLOY_S = 1800.0          # s between two files' Last-Modified on Pages within which they are one deploy
 
 
+@cache
+def _native():
+    import fast
+    fast.require(703, "dataset hosts")
+    if getattr(fast._ef, "PAGES_ABI", None) != 1:
+        raise fast.NativeMissing("dataset hosts need PAGES_ABI 1. Rebuild the native module.")
+    return fast._ef
+
+
 def read_pin(d):
     """(the manifest pinned in folder d, its age s), or (None, None)."""
     try:
@@ -72,8 +82,7 @@ def data_url(m):
     them on the project's tile host, R2 behind Cloudflare's cache, data/<dataset>/<build>/, the same paths as on
     Pages), or None: the files beside the manifest on Pages. (2026-11-11: ~1.15 TB a month of players' reads against
     Pages' 100 GB soft limit.)"""
-    d = m.get("data") if isinstance(m, dict) else None
-    return d.rstrip("/") if isinstance(d, str) and d.startswith("https://") and len(d) > 8 else None
+    return _native().pages_data_url(m)
 
 
 def fetch_data(fetcher, data, pages, rel, kind="demand"):
@@ -82,18 +91,7 @@ def fetch_data(fetcher, data, pages, rel, kind="demand"):
     (old clients read them there); that failing too raises the data host's error, never a NotFound (no "none
     there" from a copy that may be gone). Not bound to a build: only for files checked against their manifest's entry
     (nycshards: each shard's sha256); a dataset's Manifest.fetch reads Pages only while Pages serves the run's build."""
-    if not data:
-        return fetcher.get(f"{pages}/{rel}", kind=kind).body
-    try:
-        return fetcher.get(f"{data}/{rel}", kind=kind).body
-    except (netfetch.NotFound, netfetch.Deferred):
-        raise
-    except Exception as e:
-        first = e
-    try:
-        return fetcher.get(f"{pages}/{rel}", kind=kind).body
-    except Exception:
-        raise first from None
+    return _native().pages_fetch_data(netfetch, fetcher, data, pages, rel, kind)
 
 
 def write_atomic(path, body):
@@ -163,7 +161,7 @@ def _last_modified(resp):
 
 def build_of(manifest):
     """The build ("built") a manifest names, or None."""
-    return manifest.get("built") if isinstance(manifest, dict) else None
+    return _native().pages_build_of(manifest)
 
 
 class OtherBuild(netfetch.FetchFailed):
@@ -610,58 +608,27 @@ class Manifest:
         that failing, not a 404: that answers for the build) Pages, while Pages serves this run's build (_from_pages);
         both failing raises the data host's error, never a NotFound (no "none there" from a copy that may be
         another). Ask current()/build() first: self.data is what the manifest in use names, None before one is read."""
-        data = self.data
-        if not data:
-            return self._from_pages(rel, kind)
-        try:
-            return self.fetcher.get(f"{data}/{rel}", kind=kind).body
-        except (netfetch.NotFound, netfetch.Deferred):
-            raise
-        except Exception as e:
-            first = e
-        try:
-            return self._from_pages(rel, kind)
-        except Exception:
-            raise first from None
+        return _native().pages_fetch(netfetch, self, rel, kind)
+
+    def _read_pages_seen(self):
+        with self.lock:
+            return self._pages_seen
+
+    def _save_pages_seen(self, seen):
+        with self.lock:
+            self._pages_seen = seen
 
     def _pages_look(self, kind, force=False):
         """(Pages' build of the dataset now, its manifest's Last-Modified), each None when not known; looked at again
         after PAGES_CHECK_S (force: now). Not pinned: only compared."""
-        now = time.monotonic()
-        with self.lock:
-            at, b, lm = self._pages_seen
-        if force or now - at >= PAGES_CHECK_S:
-            try:
-                r = self.fetcher.get(f"{self.base}/manifest.json", kind=kind)
-                got = json.loads(r.body.decode("utf-8"))
-                b, lm = (self.key(got) if isinstance(got, dict) else None), _last_modified(r)
-            except Exception as e:
-                log.debug("%s: Pages' manifest: %s: %s", self.name, type(e).__name__, e)
-                b, lm = None, None
-            with self.lock:
-                self._pages_seen = (now, b, lm)
-        return b, lm
+        return _native().pages_look(self, kind, force, time, json, log, _last_modified, PAGES_CHECK_S)
 
     def _from_pages(self, rel, kind):
         """rel's bytes from the dataset's Pages folder, when Pages' manifest names this run's build and the file is of
         the same Pages deploy as that manifest (their Last-Modified within SAME_DEPLOY_S, when both say). Else
         OtherBuild: Pages' files are of whatever build it serves now, and kept under this run's they mixed two builds
         under one key (R3: a stale pin in use while Pages served the next week's)."""
-        url = f"{self.base}/{rel}"
-        if self.any_build:
-            return self.fetcher.get(url, kind=kind).body
-        b, lm = self._pages_look(kind)
-        if b is None or b != self.built:
-            raise OtherBuild(f"{self.name}: Pages serves build {b!r}, this run reads {self.built!r}: {rel} not "
-                             "read there", url, netfetch.host_of(url))
-        r = self.fetcher.get(url, kind=kind)
-        ls = _last_modified(r)
-        if lm is not None and ls is not None and abs(ls - lm) > SAME_DEPLOY_S:
-            b, lm = self._pages_look(kind, force=True)
-            if b != self.built or lm is None or abs(ls - lm) > SAME_DEPLOY_S:
-                raise OtherBuild(f"{self.name}: {rel} is of another Pages deploy than its manifest's ({b!r}, this run "
-                                 f"reads {self.built!r})", url, netfetch.host_of(url))
-        return r.body
+        return _native().pages_from_pages(self, rel, kind, _last_modified, OtherBuild, netfetch, SAME_DEPLOY_S)
 
     def build(self):
         """The build in use ("built" of its manifest), or None (no data this run)."""
