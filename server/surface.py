@@ -551,6 +551,24 @@ PHOTO_ROAD_TONE = {"dirt": (70.0, 150.0, 0.45, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0, 0.
                    "cobble": (80.0, 150.0, 0.22, 0.75, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0),
                    "concrete": (70.0, 205.0, 0.12, 0.8, 12.0, 215.0, 0.0, 0.0, 0.0, 4.0),
                    "paved": (55.0, 135.0, 0.14, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11, 4.0)}
+# Paved over the generated ground (genground.ON): the picture under the paint is Sentinel-2's, 10 m a pixel. A street
+# is narrower than a pixel, so its "pavement tone" is mostly the ground beside it, and the light band, tuned on 1 m
+# aerials, kept that ground's brightness as if it were pale concrete: a synthetic asphalt street on pale sand came out
+# beige (146, 141, 133), against (106, 104, 101) over a 1 m aerial. Wide paving too: the packs' display curve
+# (tools/build_s2_packs.py TONE) shows a reflectance of 0.10 to 0.15 at 147 to 180, inside the band meant for concrete
+# (from 150). So no light band here (the paved cap, 135, holds) and little of the picture's hue. Runways, car parks
+# and pads are painted with the same row, so real pale concrete is darker here too, unless it is a road the map says
+# is concrete (its own row). paintlist.style takes photo_road_tones(); raise genground.PAINT_VERSION when these
+# numbers change.
+GEN_PAVED_TONE = (55.0, 135.0, 0.05, 0.75, 12.0, 215.0, 0.0, 0.0, 0.0, 4.0)
+
+
+def photo_road_tones():
+    """PHOTO_ROAD_TONE for the picture the roads are painted on: the aerial photos', or the generated ground's."""
+    import genground
+    return {**PHOTO_ROAD_TONE, "paved": GEN_PAVED_TONE} if genground.ON else PHOTO_ROAD_TONE
+
+
 PHOTO_ROADS_MAX_TEXEL = 2.0     # m per texel: coarser far tiles keep the photo's own roads (far, under a pixel wide)
 PHOTO_ROAD_EDGE_M = 0.2         # m the photo's asphalt reaches past the drawn edge, under the edge decal's inner sliver (its
                                 # antialiased rim left a pale hair between the edge line and the decal)
