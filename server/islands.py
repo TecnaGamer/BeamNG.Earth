@@ -119,7 +119,7 @@ def ring_directions(roads_list, left_hand=False):
     both decide the same. Mapped one-way directions take precedence; missing directions follow the ring's mapped
     circulation, or the driving side when none is mapped. Sorting makes inference independent of cell/load order."""
     edges, adj = _graph(sorted(roads_list, key=lambda r: r[0]))
-    boxes = _edge_boxes(edges)
+    boxes, flat = _edge_boxes(edges), []
     out = {}
     for cyc in _cycles(edges, adj, RING_MAX_EDGES, RING_MAX_LOOP_M):
         L = sum(edges[k][5] for k, _ in cyc)
@@ -138,7 +138,7 @@ def ring_directions(roads_list, left_hand=False):
         if rnd >= RING_ROUND_ANY or (rnd >= RING_ROUND and oneway_ok):
             # A through road makes this a connected road loop, not a roundabout with a central island.
             members = {k for k, _ in cyc}
-            if any(_crosses(poly, edges[j][2]) for j in _near_edges(boxes, poly) if j not in members):
+            if _crossed_by_any(boxes, edges, poly, members, flat):
                 continue
             forward = along[0] if along else (signed_area > 0) != bool(left_hand)
             for k, fwd in cyc:
@@ -186,7 +186,7 @@ def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False))
     geometry)}, "ring": (k, 3) curb line counter-clockwise or None}] of roads_list [(fid, spec, pts (k, 3), lon)].
     structures: building centres (x, y); a loop round one is a block, not an island."""
     edges, adj = _graph(roads_list)
-    boxes = _edge_boxes(edges)
+    boxes, flat = _edge_boxes(edges), []
     found = []
     for cyc in _cycles(edges, adj, MAX_EDGES, MAX_LOOP_M):
         key = {k for k, _ in cyc}
@@ -210,7 +210,7 @@ def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False))
             continue
         if any(_inside(poly, c) for c in structures):
             continue                                # a building inside: a city block, not an island
-        if any(_crosses(poly, edges[j][2]) for j in _near_edges(boxes, poly) if j not in key):
+        if _crossed_by_any(boxes, edges, poly, key, flat):
             continue                                # a road through it (a turn lane across the triangle, not
                                                     # joined at its corners): the AI drove into the island's curb
                                                     # and backed out, twice (Timisoara 2026-10-15)
@@ -267,6 +267,19 @@ def _near_edges(boxes, poly):
     lo, hi = poly.min(0), poly.max(0)
     return np.flatnonzero((boxes[:, 0] <= hi[0]) & (boxes[:, 1] <= hi[1]) & (boxes[:, 2] >= lo[0])
                           & (boxes[:, 3] >= lo[1])).tolist()
+
+
+def _crossed_by_any(boxes, edges, poly, members, flat):
+    """Does an edge that is none of members (indices) run through loop poly (_crosses)? flat: the caller's list, empty
+    at first: the edges' points one after another, made at the first question."""
+    if not hasattr(fast._ef, "loop_crossed_any"):       # (a module without it: each near one asked about)
+        return any(_crosses(poly, edges[j][2]) for j in _near_edges(boxes, poly) if j not in members)
+    if not flat:
+        xy = [np.asarray(e[2], np.float64)[:, :2] for e in edges]
+        flat += [np.r_[0, np.cumsum([len(p) for p in xy])].astype(np.int64),
+                 np.ascontiguousarray(np.concatenate(xy) if xy else np.zeros((0, 2)))]
+    return fast._ef.loop_crossed_any(np.ascontiguousarray(poly, np.float64), boxes, flat[0], flat[1],
+                                     sorted(members), float(CROSS_MARGIN_M))
 
 
 def _crosses(poly, pts):
