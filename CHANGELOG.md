@@ -28,8 +28,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Settings > Experimental > "Standalone paths and residential driveways" (off by default; restart the world server to apply): mapped footpaths, cycleways and promenades away from streets should show on the ground, without bushes, benches or bins on them, with street lamps along the ones OpenStreetMap marks as lit, and more houses should get a short driveway (thanks Maverick568, #1362). Not yet checked in a game by us.
 - Settings > Experimental > "Trail and roadside landmarks" (off by default; restart the world server to apply): mapped picnic tables, picnic huts and fire pits outside parks, wayside crosses and shrines, memorials, hiking guideposts with plates and arrows, and information boards should show where OpenStreetMap has them (thanks Robitnik, #1154). The first visit to a place downloads more map data with it on, and the arrows' distances are estimates. Not yet checked in a game with its present textures.
 - Autodrive's cruise speed: while Autodrive is on, buttons on both maps should make the car drive faster or slower than each road's limit, in steps of 5 mph (10 km/h with metric units); it should still brake for bends, traffic and stops (thanks cody196, #1453). Not yet checked in a game by us.
-- - Experimental, off by default: mapped fences, walls and hedges are drawn as they are on the map, with openings where the map has a gate. For now it is only for testing, with `BNE_MAPPED_BOUNDARIES=on` set before the start (thanks @teddante, #1129).
-- - The same test switch draws hedges with the game's own hedge plants where one fits the mapped height and width, and with leafy clipped hedges elsewhere (thanks @teddante, #1130).
+- Experimental, off by default: mapped fences, walls and hedges are drawn as they are on the map, with openings where the map has a gate. For now it is only for testing, with `BNE_MAPPED_BOUNDARIES=on` set before the start (thanks @teddante, #1129).
+- The same test switch draws hedges with the game's own hedge plants where one fits the mapped height and width, and with leafy clipped hedges elsewhere (thanks @teddante, #1130).
 
 ### Changed
 - The world server's worker processes should use less memory after visiting new places: up to about 60 MB less for each one that reads remote map files (on PCs where the server is not already in its low-memory mode), as they now share one copy of those files (thanks josh-abrams, #1221).
@@ -113,7 +113,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - A concrete barrier or guard rail mapped between two ramps that run side by side should now stand as one smooth line instead of a staggered double row partly in the lanes, and barriers mapped in several pieces should meet where the pieces join (thanks S-moreo, #1490). Checked with new tests; not yet seen in a game by us.
 - Credits that were missing for fixes of earlier releases: teddante also found and fixed the uncovered far terrain during swaps (GitHub #1560), and Madlykeanu the ground textures left behind by ended sessions (GitHub #1394); the releases have versions of their own of both.
 - AI traffic should no longer take short consecutive pieces of one two-way street for the two sides of a divided road, which could leave it false one-way dead ends (thanks Madlykeanu, #1286). Not yet checked in a game by us.
-- - Imported bridge models of the 3D Model Repository should meet the road without the step at their ends: the approach follows the mapped road, with its bends and lane markings. Not checked in the game by us yet (thanks @rohansouthwell-glitch, #1615).
+- Imported bridge models of the 3D Model Repository should meet the road without the step at their ends: the approach follows the mapped road, with its bends and lane markings. Not checked in the game by us yet (thanks @rohansouthwell-glitch, #1615).
+- Where a long motorway viaduct begins close to its slip roads, the motorway should now rise early enough for them to pass under it instead of running into its side (thanks @Mob1K7105, #1502).
+- Hong Kong: road heights should follow the real roads better on approaches, bridges and in gaps of the height data (thanks @glki6, #1449).
 
 #### Bridges and ramps
 
