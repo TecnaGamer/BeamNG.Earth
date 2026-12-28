@@ -8392,14 +8392,16 @@ class _Planner:
             np.array([p[2] for p in portals], np.float64).reshape(-1), np.ascontiguousarray(flat.reshape(-1)), offs, lxy, lst,
             float(subsea.APPROACH_JOIN_M), MOUTH_ARM_COS, MOUTH_ARM_M, MOUTH_ARM_OFF_M), np.float64).reshape(-1, 3)
         of = [int(a[0]) for a in arms]      # (an arm's portal)
+        trail = np.zeros((0, 4))            # [arm's approach, line it follows, from m, to m]: they do not cross it there
         if of:
             portals += [(portals[n][0], portals[n][1], [*portals[n][2][:2], dx, dy, MOUTH_STEP_M], portals[n][3])
                         for n, dx, dy in zip(of, arms[:, 1].tolist(), arms[:, 2].tolist())]
-            f2, o2 = fast._ef.tunnel_approach_lines(
+            f2, o2, trail = fast._ef.tunnel_approach_walks(
                 np.array([p[2] for p in portals[mains:]], np.float64).reshape(-1), lxy, lst, float(APPROACH_REACH_M),
                 float(subsea.APPROACH_JOIN_M), float(subsea.APPROACH_NODE_M), float(APPROACH_COS))
             flat = np.concatenate([flat, np.asarray(f2, np.float64).reshape(-1, 2)])
             offs = np.concatenate([offs, offs[-1] + np.asarray(o2, np.int64)[1:]])
+            trail = np.asarray(trail, np.float64) + [mains, 0, 0, 0]
         ways = [np.concatenate([[p[2][:2]], flat[offs[n]:offs[n + 1]]]) for n, p in enumerate(portals)]
         xy = np.concatenate(ways)
         la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
@@ -8450,13 +8452,15 @@ class _Planner:
 
         dry = [n for n, w in enumerate(wet) if not w]
 
-        def ramps(ns):
-            """{portal: its line} of the portals ns, with one another alone."""
+        def ramps(ns, z0=None):
+            """{portal: its line} of the portals ns, with one another alone. z0: the height of the portal ns forks off at."""
             if not ns:
                 return {}
             here = {n: q for q, n in enumerate(ns)}
             beside = np.array([(here[int(n)], k, v, w) for n, k, v, w in side[:, :4]
                                if int(n) in here and not wet[int(n)]], np.float64).reshape(-1, 4)
+            walked = np.array([(here[int(n)], k, a, b) for n, k, a, b in trail if int(n) in here],
+                              np.float64).reshape(-1, 4)    # (gxy's lines are lxy's, in their order)
             z, zs, apart = fast._ef.tunnel_mouth_ramps(
                 np.ascontiguousarray(np.concatenate([ways[n] for n in ns]).reshape(-1)),
                 np.concatenate([MOUTH_STEP_M * np.arange(len(ways[n])) for n in ns]),
@@ -8466,7 +8470,8 @@ class _Planner:
                           for n in ns], np.float64).reshape(-1),
                 np.array([here.get(at.get(portals[n][3] ^ 1, -1), -1) for n in ns], np.int64),
                 np.array([long[n] for n in ns], np.float64), gxy, gst, [float(v) for v in MOUTH_RULES], own[ns], beside,
-                np.where(np.isin(ns, dry), deep[ns], np.nan))
+                np.where(np.isin(ns, dry), deep[ns], np.nan), None if z0 is None else np.full(len(ns), z0),
+                walked)
             z, zs = np.asarray(z, np.float64), np.asarray(zs, np.int64)
             room.update({n: tubes[portals[n][0]][0].width / 2 for n, q in here.items() if apart[q]})
             return {n: z[zs[q]:zs[q + 1]] for n, q in here.items() if zs[q + 1] > zs[q]}
@@ -8474,12 +8479,9 @@ class _Planner:
         # (an underwater tunnel's among themselves, as its floor's portals are read: a dry tunnel's portal beside them
         # that keeps its height held their road up in one of two cells, 5 m over the Harbor Tunnel's north entrances)
         got = {n: h for n, h in ramps(list(range(mains))).items() if not wet[n]}
-        for q, n in enumerate(of, mains):       # (an arm: cut only with its portal, from its portal's height on)
+        for q, n in enumerate(of, mains):       # (an arm: cut only with its portal, from its portal's height on, held up as it is)
             if n in got:
-                h = ramps([q]).get(q)
-                if h is not None:
-                    got[q] = np.asarray(fast._ef.tunnel_arm_heights(MOUTH_STEP_M * np.arange(len(h)), np.ascontiguousarray(h),
-                                                                    float(got[n][0]), float(portals[q][1])))
+                got.update(ramps([q], float(got[n][0])))
         if not roadsmod.UNDERWATER_BOX:
             got.update(ramps([n for n, w in enumerate(wet[:mains]) if w]))
         out = []
