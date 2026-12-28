@@ -504,7 +504,8 @@ end
 function M._rimInfo()
   local tr = st.groundMsg
   if type(tr) ~= 'table' or type(tr.ter) ~= 'string' then return nil end
-  return { terPath = tr.ter, base = nearVisual == 'detail' and terrain.base() or nil,
+  return { terPath = tr.ter, banks = M._rockReady and nearVisual == 'detail' and tr.cutBanks or nil,
+    base = nearVisual == 'detail' and terrain.base() or nil,
     N = terrain.SIZE, sq = st.groundSq, x0 = st.groundX, y0 = st.groundY,
     zBase = tonumber(tr.zBase), maxH = st.groundMaxH, session = st.groundSession, aid = st.groundAid }
 end
@@ -1607,6 +1608,7 @@ local function onMessage(msg)
     require('beamngEarth/clifftalus').configure(msg.cliffs)
     local rockReady = require('beamngEarth/cliffmaterials').configure(msg.cliffs)
     require('beamngEarth/cliffcontact').configure(msg.cliffs)
+    M._rockReady = rockReady == true
     roads.configureCliffs(msg.cliffs, rockReady)     -- (the cliff parts in the tile loops: only when on)
     if msg.streamLease == 1 and type(msg.leaseId) == 'string' then
       net.serverHello(msg.sessionId, msg.leaseId, msg)

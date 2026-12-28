@@ -424,6 +424,12 @@ class RenderTest(Base):
         np.testing.assert_array_equal(raster.ground_stretch(view), [[0., 1., np.inf, 0.]])
         np.testing.assert_array_equal(raster.stretched_ground(view), [[False, False, True, False]])
 
+        vertical = np.isinf(raster.ground_stretch(view))
+        item.uv = pos[:, :2].copy()
+        np.testing.assert_array_equal(raster.collapsed_uvs(view, vertical), vertical)
+        item.uv[3] = [1., 0.]
+        self.assertFalse(raster.collapsed_uvs(view, vertical).any())
+
     def test_wrapped_rock_uv_and_tint(self):
         eye, target, half = scene.camera_at(self.sc, 'top:100')
         view = raster.View(eye, target, size=(24, 24), ortho=half)

@@ -37,6 +37,9 @@ M.INSET = 0.01                -- m: the outer edge inside the block's edge
 M.DROP = 8                    -- m: the curtain's bottom below zBase
 M.HOLE = 255
 M.SIDES = { 'S', 'N', 'W', 'E' }
+-- The optional cut banks share the same ownership, visibility and write budgets.
+-- They use their own material and never occupy a row in the rim atlas.
+local PARTS = { 'S', 'N', 'W', 'E', 'banks' }
 M.SIZES = { [512] = true, [1024] = true, [2048] = true }
 M.TEMPLATE_DIR = '/levels/beamng_earth/art/shapes/beamngEarth/rim/'
 M.POOL_DIR = '/temp/beamngEarth/rim/'
@@ -47,8 +50,8 @@ M.COLOR = '1 1 1 1'           -- baseColorFactor: the vertex colours carry the g
 M.TER_DIR = '/temp/beamngEarth/'
 M.TER_NAMES = { '^hm_%d+_%-?%d+_%-?%d+_%d+%.ter$', '^hm_%d+_%-?%d+_%-?%d+_%d+_wet%.ter$' }
 M._rimPending = false         -- cached: work waits (core's beginFrame demand; ctx.onPending mirrors it)
--- Disk caps (tq566 owner requirement: no ~150 MB of placeholder churn per drive). The pool is 8 fixed paths (4 sides x
--- a/b, overwritten in place), so its footprint is at most 8 files + one .tmp: 9 x 951,375 B at N = 2048 (~8.6 MB).
+-- Disk caps (tq566 owner requirement: no ~150 MB of placeholder churn per drive). The pool is 10 fixed paths (4 sides + banks x
+-- a/b, overwritten in place), so its footprint is at most 10 files + one .tmp (<10 MB at N = 2048).
 -- MAX_POOL_BYTES is the enforced backstop (a write that would pass it is refused); the write rate is capped too: a side
 -- whose content equals the retired generation's same side reuses that object (no write), and past WRITE_CAP_BYTES in the
 -- last WRITE_WINDOW_MS the queued sides wait (deferred, never dropped; state().deferring).
@@ -1132,7 +1135,7 @@ end
 -- Every rim_* file in the pool folder that no object holds deleted (crash leftovers, a stray .tmp, a pool file from an
 -- earlier run): core calls it when the setting turns on, clear(true) at the level's end / setting off. Never creates
 -- the folder. Each deletion is checked: a file still there is counted in the footprint (R.leftover), so the hard bound
--- holds against it. When the folder cannot be listed, the pool's own 8 names (and format 1's) and their .tmp are
+-- holds against it. When the folder cannot be listed, the pool's own 10 names (and format 1's) and their .tmp are
 -- checked instead. Returns the files deleted.
 function M.sweepPool()
   if not (FS and FS.fileExists) then return 0 end
@@ -1142,7 +1145,7 @@ function M.sweepPool()
   if not ok or type(found) ~= 'table' then
     warn('sweepList', 'pool folder not listed: its own names checked')
     found = {}
-    for _, side in ipairs(M.SIDES) do
+    for _, side in ipairs(PARTS) do
       for _, w in ipairs({ 'a', 'b' }) do
         -- (and format 1's names: rim_<side>_<a|b>.cdae)
         for _, p in ipairs({ M.poolPath(side, w), dir .. 'rim_' .. side .. '_' .. w .. '.cdae' }) do
@@ -1350,7 +1353,7 @@ function M.onInstall(info)
   R.retired = deleteAll(R.retired)
   local old = R.cur
   if old then
-    for _, side in ipairs(M.SIDES) do
+    for _, side in ipairs(PARTS) do
       local e = old.sides[side]
       if e and e.id then
         local o = objById(e.id)
@@ -1377,6 +1380,12 @@ function M.onInstall(info)
     x0 = info.x0, y0 = info.y0, zBase = info.zBase, maxH = info.maxH,
     sides = {}, queue = { 'S', 'N', 'W', 'E' }, done = false,
   }
+  -- Only the server-owned companion of this exact terrain revision.
+  local stem = info.terPath:gsub('_wet%.ter$', '.ter')
+  if info.banks == stem:gsub('%.ter$', '_banks.cdae') then
+    R.cur.banks = info.banks
+    R.cur.queue[#R.cur.queue + 1] = 'banks'
+  end
   -- (r3 b) shown from the terrain's state now: setRenderEnabled returns early when unchanged, so no later callback
   local re = ctx.isRenderEnabled and ctx.isRenderEnabled()
   local vf = ctx.inViewFrame and ctx.inViewFrame()
@@ -1415,7 +1424,7 @@ end
 function M.clear(withMaterial)
   local list = {}
   if R.cur then
-    for _, side in ipairs(M.SIDES) do
+    for _, side in ipairs(PARTS) do
       local e = R.cur.sides[side]
       if owns(e) then list[#list + 1] = e end
     end
@@ -1455,7 +1464,7 @@ end
 -- shown (while hiding, the rest are still hidden). Returns true, or (false, why): the caller abandons the generation.
 local function showSides(cur, on)
   local objs = {}
-  for _, side in ipairs(M.SIDES) do
+  for _, side in ipairs(PARTS) do
     local e = cur.sides[side]
     if e and not e.empty then
       local o = e.id and objById(e.id)
@@ -1629,10 +1638,18 @@ function M.buildSide(cur, side)
     warn('patch', 'patch: ' .. tostring(data))
     return false, 'patch'
   end
-  local n = #t.bytes      -- (the patched file's exact length)
+  return M.writePart(cur, side, key, data, #t.bytes)
+end
+
+-- Use the same bounded pair of paths as the four regular parts. Avoid
+-- retaining a new engine mesh resource for every moving-block revision.
+function M.writePart(cur, side, key, data, n)
   yield('write')
   -- (step checks the window before resuming a write: this only catches a clock that moved in between)
-  while windowBytes() + n > M.WRITE_CAP_BYTES do yield('deferred') end
+  while windowBytes() + n > M.WRITE_CAP_BYTES do
+    if side == 'banks' then return false, 'budget' end
+    yield('deferred')
+  end
   local path = freePath(side)
   if not path then return false, 'pool' end
   -- the hard bound: the pool after this write, with its .tmp beside the old file while it is written (a leftover the
@@ -1709,6 +1726,13 @@ function M.buildSide(cur, side)
   return true, 'built'
 end
 
+local function installBanks(cur)
+  if reuse(cur, 'banks', cur.banks) then return true end
+  local data = readBytes(cur.banks)
+  if type(data) ~= 'string' or #data == 0 or #data > 320 * 1024 then return false end
+  return M.writePart(cur, 'banks', cur.banks, data, #data)
+end
+
 -- Governor charging (the governor passed in; nil: run unpaced, tests). One unit of kind: false when the governor
 -- refuses; else true and fn's pcall results, its time charged either way.
 function M.runUnit(gov, kind, fn, ...)
@@ -1737,7 +1761,7 @@ function abandon(cur, side, why)  -- (the local declared above publish)
   warn('abandon' .. tostring(why), 'generation ' .. cur.gen .. ' abandoned at side ' .. side .. ': ' .. tostring(why))
   R.abandoned = R.abandoned + 1
   local list = {}
-  for _, s in ipairs(M.SIDES) do
+  for _, s in ipairs(PARTS) do
     local e = cur.sides[s]
     if owns(e) then list[#list + 1] = e end
   end
@@ -1755,7 +1779,7 @@ function M.step(gov)
   if cur and #cur.queue > 0 then
     local job = cur.job
     -- a write due and the write window full: wait without a unit (no governor try); the side keeps its work so far
-    if job and (job.next == 'write' or job.next == 'deferred') then
+    if job and job.side ~= 'banks' and (job.next == 'write' or job.next == 'deferred') then
       local t = R.tpl[cur.N]
       if windowBytes() + (t and #t.bytes or 0) > M.WRITE_CAP_BYTES then
         R.deferring, R.deferredFrames = true, R.deferredFrames + 1
@@ -1767,7 +1791,19 @@ function M.step(gov)
       local side = cur.queue[1]
       job = { side = side, next = R.tpl[cur.N] == nil and 'tpl' or 'read', units = 0 }
       job.co = coroutine.create(function()
-        local ok, why = M.buildSide(cur, side)
+        local ok, why
+        if side == 'banks' then
+          local ran, installed = pcall(installBanks, cur)
+          if not ran or not installed then
+            -- Keep the four gap fillers even if the optional shape failed.
+            local e = cur.sides[side]
+            if owns(e) and not deleteObj(e) then R.retired[#R.retired + 1] = e end
+            cur.sides[side] = nil
+          end
+          ok = true
+        else
+          ok, why = M.buildSide(cur, side)
+        end
         if ok and #cur.queue == 1 and (cur.edges or R.atlas) and R.material then
           yield('texture')
           if cur.edges and cur.nextBase then

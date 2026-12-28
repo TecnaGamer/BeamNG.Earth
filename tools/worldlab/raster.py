@@ -460,6 +460,23 @@ def ground_stretch(view):
     return out
 
 
+def collapsed_uvs(view, mask):
+    """Test actual UV area separately from geometric slope on vertical LOD stitching."""
+    out = np.zeros_like(mask)
+    for i in np.unique(view.owner[mask]):
+        if i < 0:
+            continue
+        item = view.items[i]
+        pixels = mask & (view.owner == i)
+        if item.uv is None:
+            out[pixels] = True
+            continue
+        a, b, c = item.uv[item.tris[view.tri[pixels]]].transpose(1, 0, 2)
+        u, v = b - a, c - a
+        out[pixels] = u[:, 0] * v[:, 1] == u[:, 1] * v[:, 0]
+    return out
+
+
 def stretched_ground(view, factor=4., below=None):
     """Where top-down texture area expands by at least factor, optionally below an upper limit."""
     stretch = ground_stretch(view)

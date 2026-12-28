@@ -15,6 +15,64 @@ import modtextures
 import sheerrock
 
 
+class BankTest(unittest.TestCase):
+    def setUp(self):
+        import surface
+        self.q = np.full((64, 64), 33000, np.uint16)
+        self.q[:, 32:] -= 1024
+        self.idx = np.full_like(self.q, surface.GRASS, np.uint8)
+
+    def mesh(self):
+        import cutbanks
+        return cutbanks.mesh(self.q, self.idx, 1., 1/256, (-32., -32., -10.))
+
+    def test_sharp_step_feathers_with_bounded_stretch(self):
+        import cutbanks
+        before = self.q.copy()
+        mesh = self.mesh()
+        np.testing.assert_array_equal(before, self.q)
+        tris = mesh['tris']
+        self.assertLessEqual(len(tris), 2*cutbanks.MAX_CELLS)
+        fade = mesh['uvs2'][:, 0]
+        self.assertEqual(fade.max(), .5)
+        self.assertEqual(fade.min(), 0.)
+        self.assertTrue((fade[tris] > 0).any(axis=1).all())
+        # Dropping the dominant normal axis bounds the projected area loss.
+        p, q, r = mesh['positions'][tris].transpose(1, 0, 2)
+        a, b, c = mesh['uvs'][tris].transpose(1, 0, 2) * cutbanks.REPEAT_M
+        u, v = b-a, c-a
+        area = np.abs(u[:, 0]*v[:, 1] - u[:, 1]*v[:, 0])
+        self.assertTrue(np.all(np.linalg.norm(np.cross(q-p, r-p), axis=1) < 1.74*area))
+
+    def test_exclusions_and_cost_limits(self):
+        import cutbanks
+        import surface
+        with patch.object(cutbanks, 'MAX_CELLS', 5):
+            self.assertIsNone(self.mesh())
+        for code in (surface.ASPHALT, surface.MUD, surface.SNOW, 255):
+            self.idx[24:36] = code
+            mesh = self.mesh()
+            y = mesh['positions'][mesh['tris'], 1].mean(axis=1)
+            self.assertFalse(((y >= 24) & (y < 36)).any())
+        self.q[:] = 65534
+        self.assertIsNone(self.mesh())
+        self.q[:] = np.arange(64)*768
+        self.assertIsNone(self.mesh())
+
+    def test_publication_only_for_projected_quality(self):
+        import cutbanks
+        import tempfile
+        info = dict(heightmap='hm_1_0_0_1.png', cx=0, cy=0, maxHeight=256, zBase=-10.)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings()):
+                cutbanks.write(info, tmp, self.q, self.idx)
+            self.assertNotIn('cutBanks', info)
+            with patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings(projected=True)):
+                cutbanks.write(info, tmp, self.q, self.idx)
+            self.assertEqual(info['cutBanks'], 'hm_1_0_0_1_banks.cdae')
+            self.assertLessEqual((Path(tmp)/info['cutBanks']).stat().st_size, cutbanks.MAX_BYTES)
+
+
 class WallTest(unittest.TestCase):
     def setUp(self):
         self.tile = geotiles.geobox(68419, 46324)

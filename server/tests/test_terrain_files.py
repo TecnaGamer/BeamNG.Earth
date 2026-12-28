@@ -50,6 +50,22 @@ class TerrainFilesTest(unittest.IsolatedAsyncioTestCase):
             p.write_bytes(p.name.encode())
         return info, paths
 
+    def test_optional_bank_mesh_follows_the_heightmap_ticket(self):
+        c = self.game()
+        info, _ = self.revision(2)
+        name = info["cutBanks"] = "hm_1_0_0_2_banks.cdae"
+        bank = Path(self.s.out_dir, name)
+        bank.write_bytes(b"mesh")
+        msg = c.terrain_msg((1, 0, 0), info)
+        self.assertEqual(msg["cutBanks"], self.s.vfs_dir + "/" + name)
+        self.assertTrue(earthd.BLOCK_REVISION.fullmatch(name))
+        self.s.retire_terrain(earthd.block_files(info))
+        self.s.removes_flush()
+        self.assertTrue(bank.exists())
+        c.dispatch(dict(type="terrain_release", tickets=[msg["terrainTicket"]]))
+        self.s.removes_flush()
+        self.assertFalse(bank.exists())
+
     def test_release_requires_every_delivery_and_cache_retirement(self):
         a, b = self.game(), self.game()
         key = 1, 0, 0

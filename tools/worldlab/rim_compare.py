@@ -137,6 +137,18 @@ def projected(sc, view, maps):
     rock, ramp = maps
     fades = dict(edge_fades(sc))
     count = triangles = 0
+    block = sc.block
+    if block and block.cut_banks:
+        shape = sc.cap.shape(block.cut_banks)
+        rot, origin = sc.block_offset()
+        pos = (shape.pos + [block.x0, block.y0, block.msg['zBase']]) @ rot.T + origin
+        item = raster.Item('cutBanks', 'cliff', pos, shape.tris, uv=shape.uv, image=rock,
+                           wrap=True, vertex_colours=shape.colors[:, :3])
+        item.opacity = (shape.uv2, ramp)
+        view.draw(item, pos, shape.tris)
+        count += 1
+        triangles += len(shape.tris)
+        print('block bank triangles', triangles)
     for obj in sc.objs:
         if obj.kind != 'cliff':
             continue
@@ -199,6 +211,8 @@ def main():
         # Preserve the historical total, but distinguish LOD stitching
         # from real slopes. A vertical skirt has zero ground footprint.
         distant = np.isin(view.owner, [i for i, it in enumerate(view.items) if it.kind == 'ground'])
+        vertical = np.isinf(stretch) & distant
+        collapsed = raster.collapsed_uvs(view, vertical)
         first = len(view.items)
         alpha = np.zeros_like(view.depth)
         for i, item in enumerate(view.items):
@@ -231,6 +245,8 @@ def main():
             print('uncovered pixels by surface: '
                   f'block {(missed & ~distant).sum()}, distant slope {(missed & distant & ~skirts).sum()}, '
                   f'vertical skirt {(missed & skirts).sum()}')
+            print('vertical skirt pixels with collapsed UVs: '
+                  f'{(collapsed & missed).sum()} of {(vertical & missed).sum()} without rock')
             weak = steep & (alpha < .25)
             _, _, labels = colormatch._components(weak)
             largest = np.unique(labels, return_counts=True)[1].max(initial=0)

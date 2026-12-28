@@ -343,6 +343,28 @@ class TileGeometryTest(unittest.TestCase):
         return self.frame.surface_enu(np.asarray(x, float), np.asarray(y, float),
                                       lambda la, lo: (dem or self.dem).sample(la, lo, z))[5]
 
+    def test_skirt_coordinates_follow_depth_and_keep_surface(self):
+        import imagery
+        b, _, _ = self.build(ff.Tile(0, 0, 0))
+        for tile in (b, ff.clip_built(b, np.array([[-.1, .05], [.75, -.1], [.65, .9], [-.2, .8]])*b.size)):
+            original = tile.planar.copy()
+            for px in (None, 256):
+                uv = tile.planar if px is None else imagery.gutter_uv(tile.planar, px)
+                expected_uv = uv.copy()
+                photo, detail = ff._skirt_uvs(tile, uv, tile.detail_uvs)
+                np.testing.assert_array_equal(original, tile.planar)
+                a, c, d = tile.positions[tile.tris].transpose(1, 0, 2)
+                vertical = np.abs(np.cross(c-a, d-a)[:, 2]) < 1.e-10
+                self.assertTrue(vertical.any())
+                surface = tile.tris[~vertical]
+                for coords, expected in ((photo, expected_uv), (detail, tile.detail_uvs)):
+                    np.testing.assert_array_equal(coords[surface], expected[surface])
+                    a, c, d = coords[tile.tris[vertical]].transpose(1, 0, 2)
+                    u, v = c-a, d-a
+                    self.assertTrue(np.all(np.abs(u[:, 0]*v[:, 1] - u[:, 1]*v[:, 0]) > 1.e-14))
+                self.assertGreaterEqual(photo.min(), 0.)
+                self.assertLessEqual(photo.max(), 1.)
+
     def test_tile_geometry(self):
         nc, nv = self.n, (self.n + 1) ** 2
         for tile in (ff.Tile(0, 4, 0), ff.Tile(3, -2, 1), ff.Tile(7, 1, -2)):

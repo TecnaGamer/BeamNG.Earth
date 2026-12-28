@@ -370,6 +370,7 @@ class Block:
         self.materials = [x[0] if isinstance(x, list) else x for x in tr.get("materials") or []]
         self.graded = m["type"] != "anchor_ready"
         self.cap, self.blob, self.ter = cap, files.get(tr.get("heightmap")), files.get(tr.get("ter"))
+        self.cut_banks = files.get(tr.get("cutBanks"))
         self.n = int(tr.get("size") or 1024)
 
     @functools.cached_property

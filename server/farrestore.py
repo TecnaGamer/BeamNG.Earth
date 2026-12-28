@@ -54,7 +54,7 @@ def key(base_key, px, name_len, photo=None, *, global_tile=False):
     # Projected rock affects the anchor mesh only. Global horizon shapes
     # can still share the ordinary cache across quality changes.
     if SETTINGS.projected and not global_tile:
-        return revisit.key(KIND, base_key, int(px), int(name_len), "projected-far-v5")
+        return revisit.key(KIND, base_key, int(px), int(name_len), "projected-far-v7")
     return revisit.key(KIND, base_key, int(px), int(name_len), *SETTINGS.cache_parts, *((photo,) if SETTINGS.natural else ()))
 
 

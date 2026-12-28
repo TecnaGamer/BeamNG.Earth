@@ -2662,7 +2662,7 @@ class Server:
             # A worker can fail after it published the height PNG or some masks. It has now
             # stopped writing, and this private revision was never handed to the cache or game.
             masks = surfacemod.mask_names(os.path.splitext(names[0])[0])
-            self.remove_revision_files(os.path.join(self.out_dir, n) for n in (*names, *masks))
+            self.remove_revision_files(os.path.join(self.out_dir, n) for n in (*names, *masks, names[0][:-4] + "_banks.cdae"))
             raise
 
     def build_veg_tile(self, aid, tx, ty, flat=False):
@@ -5448,7 +5448,10 @@ class Server:
             return idx
 
         def holes(idx, info):
-            return self._tunnel_holes(anchor, elev, keep, cx, cy, idx, info)
+            import cutbanks
+            idx = self._tunnel_holes(anchor, elev, keep, cx, cy, idx, info)
+            cutbanks.write(info, self.out_dir, keep["qgrid"], idx)
+            return idx
 
         fast.require(564, "terrain block build")
         info = fast._ef.build_block(heights, paint, None if provisional else holes, anchor.frame, (cx, cy),
@@ -9446,7 +9449,7 @@ def provisional_cells_ready(s, anchor, key):
 
 def block_files(info):
     """The height, terrain and all mask files owned exclusively by this build. Photos have a separate lifetime."""
-    return [n for n in (info.get("heightmap"), info.get("ter"), *(info.get("layers") or ())) if n]
+    return [n for n in (info.get("heightmap"), info.get("ter"), info.get("cutBanks"), *(info.get("layers") or ())) if n]
 
 
 # Per-anchor tile files (besides far_ / hm_) that prune() deletes with their anchor
@@ -9454,7 +9457,7 @@ def block_files(info):
 # instead of 15-60 s on a fresh place) and replaced by the graded one when that is built (terrain_refresh)
 GROUND_STANDIN = re.compile(r"hm_\d+_-?\d+_-?\d+_base_g\d+\.(?:jpg|png)")
 BASE_PHOTO = re.compile(r"hm_\d+_-?\d+_-?\d+_base(?:_q|_r\d+)?\.(?:jpg|png)")     # base_name, quick_base_name
-BLOCK_REVISION = re.compile(r"hm_\d+_-?\d+_-?\d+_\d+(?:\.ter|(?:_m\d+)?\.png)")
+BLOCK_REVISION = re.compile(r"hm_\d+_-?\d+_-?\d+_\d+(?:\.ter|_banks\.cdae|(?:_m\d+)?\.png)")
 PROVISIONAL_FIRST = os.environ.get("BNGE_PROVISIONAL", "1") != "0"
 PROVISIONAL_KEEP_S = 60.0   # existing grace for the separately updated ground stand-in photo
 BLOCK_DELETE_RETRY_S = 5.0
@@ -11924,6 +11927,8 @@ class Connection:
         fast.require(578, "terrain message")
         out = fast._ef.terrain_message(self, key, info, heightmap.SQUARE,
                                        surfacemod.message_materials(info.get("layers")))
+        if info.get("cutBanks"):
+            out["cutBanks"] = self.s.vfs_dir + "/" + info["cutBanks"]
         cover = self.far_cover(key, info)
         if cover:
             out["cover"] = cover

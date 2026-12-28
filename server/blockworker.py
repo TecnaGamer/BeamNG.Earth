@@ -1214,7 +1214,10 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         return idx
 
     def holes(idx, info):
-        return _tunnel_holes(aid, frame, elev, keep, cx, cy, idx, info, g)
+        import cutbanks
+        idx = _tunnel_holes(aid, frame, elev, keep, cx, cy, idx, info, g)
+        cutbanks.write(info, out_dir, keep["qgrid"], idx)
+        return idx
 
     import fast
     fast.require(564, "terrain block build")
