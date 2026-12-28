@@ -40,9 +40,10 @@ log = logging.getLogger("earthd.gradesep")
 MODE = os.environ.get("BNE_GRADESEP", "tunnels")
 ON = MODE == "on"
 TUNNELS = MODE in ("on", "tunnels")
-VERSION = 4             # in MapData.versions(): every cell's ranges (cell_facts) and tiles made again on a change (3: a ring of
+VERSION = 5             # in MapData.versions(): every cell's ranges (cell_facts) and tiles made again on a change (3: a ring of
                         # tunnel pieces closed on itself is no underpass; 4: LID_GAP_M, _rails_over_portals, and the
-                        # tunnels' ends of roads.level_ranges)
+                        # tunnels' ends of roads.level_ranges; 5: _rim_to_rim, and roads.deck_profile_once's
+                        # envelope under an inferred deck: the plans are keyed by this too, PLANS_FORMAT as it was)
 DEM_ZOOM = 15
 SEP_M = 4.0             # m the upper line's ground stands above the lower one's (medians of four heights each)
 SIDE_M = 2.0            # m ... at least, on each side of each line
@@ -67,6 +68,11 @@ PORTAL_OUT_M = 10.0         # is an underpass: ground under the line over it, wh
 CUT_SIDE_M = (15.0, 25.0, 35.0, 45.0)  # m along the line over a longer one's crossing where its ground is read either
                             # side: a cutting (SEP_M over the crossing's ground somewhere on both) makes it an underpass
                             # (a dual carriageway's cutting is 40 m wide and more: Highway 3 at Hameenlinna)
+RIMS = os.environ.get("BNE_GRADESEP_RIMS", "on") != "off"   # a span over an underpass goes on over the kept carriageway
+                        # by its end to the cut's rim (_rim_to_rim; off: for A/B only, the caches are not keyed by it)
+RIM_REACH_M = 45.0      # (_rim_to_rim) m past a span's end a rim is looked for (CUT_SIDE_M's reach)
+RIM_STEP_M = 2.0        # m between the heights read along the line
+RIM_GRADE = 0.15        # the ground past a rim climbs no steeper (a cut's wall is; a hillside going on is no rim)
 JOINED_ENDS = os.environ.get("BNE_GRADESEP_JOINED", "on") != "off"   # a junction over a tunnel: its arms' crossings
                             # within END_M of the node count for the underpass test (_underpasses)
 NEAR_M = 60.0           # m round the cell's own lines that neighbours' lines are taken from
@@ -398,6 +404,13 @@ def _spans(md, key, feats):
             return {}
     sp = fast._ef.gradesep_spans(pts, starts, kinds, halves, cand, np.ascontiguousarray(z.reshape(-1, 8)), np.array(
         [SEP_M, SIDE_M, CLEAR_M, MIN_HALF_M, MIN_SIN, TOUCH_M, TURN_COS], np.float64)) if len(cand) else []
+    if RIMS and len(sp):
+        try:
+            sp = _rim_to_rim(md, frame, pts, starts, sp, every, tubes)
+        except Exception as e:
+            log.debug("gradesep %s rims: %s: %s", key, type(e).__name__, e)
+            revisit.fault()
+            return {}
     got = []
     own = (pts, starts, oi_l, oa_l, ob_l)
     full = every[:2] + tuple(v.tolist() for v in every[5:])
@@ -471,6 +484,72 @@ def _underpasses(md, frame, pts, starts, kinds, groups):
         np.ascontiguousarray(kinds, np.int64), np.ascontiguousarray(groups, np.int64),
         [TOUCH_M, END_M, PORTAL_OUT_M, SHORT_ROAD_TUNNEL_M, UNDERPASS_COVER_M, roads.TUNNEL_OPEN_COVER, SEP_M]
         + ([1.0] if JOINED_ENDS else []), list(CUT_SIDE_M), ground), bool)
+
+
+def _rim_to_rim(md, frame, pts, starts, sp, every, tubes):
+    """sp (rows (line, from m, to m, how)) with each span over an underpass (how 1) lengthened over a parallel
+    carriageway of the road below that was kept as a tunnel (tubes: a mask of the lines of every, as _spans has them),
+    to the rim of the cut they lie in: an end on the cut's floor (its ground under SIDE_M over the lowest ground under
+    the span) with a kept tunnel crossing its line from CLEAR_M before it to MIN_HALF_M past it (the span that one
+    would get itself) goes on along the line to the first ground SEP_M over the floor that has stopped climbing
+    (RIM_GRADE on), within RIM_REACH_M and the line. _underpasses opens only the carriageways whose whole tunnel is an
+    underpass (a 740 m tunnel going on under a city is kept), so the span ended on the floor by the other carriageway
+    and the street dived 5 m into the cut (I-395 under F Street NW, Washington). No rim that side (an underpass under
+    an embankment, a hillside still climbing, the line's end), an end on the cut's wall or no kept tunnel by it: the
+    end stays (every how-1 span to its rims moved 7 of the 30 drivability sites, Paris's Porte Maillot for the worse).
+    The DEM read here, once for all spans, and only in a cell with a kept tunnel."""
+    rows = [(int(ln), float(s0), float(s1), int(how)) for ln, s0, s1, how in sp]
+    n = int(round(RIM_REACH_M / RIM_STEP_M))
+    tube = [np.asarray(every[0][every[1][t]:every[1][t + 1]], np.float64).reshape(-1, 2)
+            for t in np.flatnonzero(tubes).tolist()]
+    if not tube:
+        return rows
+    jobs, xs, ys = [], [], []
+    for r, (ln, s0, s1, how) in enumerate(rows):
+        p = np.asarray(pts[starts[ln]:starts[ln + 1]], np.float64).reshape(-1, 2)
+        if how != 1 or len(p) < 2 or not s1 > s0:
+            continue
+        cum = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(p, axis=0).T))])
+        inner = np.append(np.arange(s0, s1, RIM_STEP_M), s1)
+        before = s0 - RIM_STEP_M * np.arange(1, n + 1)
+        after = s1 + RIM_STEP_M * np.arange(1, n + 1)
+        before, after = before[before >= 0.0], after[after <= float(cum[-1])]
+        arcs = np.concatenate([inner, before, after])
+        jobs.append((r, len(xs), len(inner), before, after, cum, p))
+        xs.extend(np.interp(arcs, cum, p[:, 0]).tolist())
+        ys.extend(np.interp(arcs, cum, p[:, 1]).tolist())
+    if not jobs:
+        return rows
+    la, lo, _ = frame.enu_to_geodetic(np.asarray(xs, np.float64), np.asarray(ys, np.float64), 0.0)
+    z = np.asarray(_dem(md).sample(np.asarray(la), np.asarray(lo), DEM_ZOOM), np.float64)
+    found = []                          # (row, side, the end's new arc, the line from the old end's zone to it)
+    for r, at, ni, before, after, cum, p in jobs:
+        zi = z[at:at + ni]
+        if not np.isfinite(zi).all():
+            continue
+        floor, (_ln, s0, s1, _how) = float(zi.min()), rows[r]
+        nb = at + ni + len(before)
+        for side, z_end, arcs, zo in ((0, float(zi[0]), before, z[at + ni:nb]),
+                                      (1, float(zi[-1]), after, z[nb:nb + len(after)])):
+            if not z_end - floor < SIDE_M:      # (not on the floor: on the cut's wall or past it)
+                continue
+            for k in range(len(arcs) - 1):
+                if not (np.isfinite(zo[k]) and np.isfinite(zo[k + 1])):
+                    break
+                if zo[k] - floor >= SEP_M and zo[k + 1] - zo[k] <= RIM_GRADE * RIM_STEP_M:
+                    new = float(arcs[k])
+                    a, b = ((max(new, s0 - MIN_HALF_M), min(s0 + CLEAR_M, s1)) if side == 0
+                            else (max(s1 - CLEAR_M, s0), min(new, s1 + MIN_HALF_M)))
+                    on = np.append(np.arange(a, b, RIM_STEP_M), b)
+                    found.append((r, side, new, np.stack([np.interp(on, cum, p[:, 0]), np.interp(on, cum, p[:, 1])],
+                                                         axis=1)))
+                    break
+    if found:
+        for (r, side, new, _on), cr in zip(found, roads._crossings_by(tube, [f[3] for f in found])):
+            if cr:
+                ln, s0, s1, how = rows[r]
+                rows[r] = (ln, new, s1, how) if side == 0 else (ln, s0, new, how)
+    return rows
 
 
 def _under_raceways(frame, lays, pts, starts, kinds):

@@ -5939,7 +5939,7 @@ def _profile_ground_cache(sample):
 
 
 def deck_profile(lines, ground_fn, crossings=(), clear=None, grade=None, lift=None, levels=None, widths=None, pins=None,
-                 crest=None, fast=False, level_clear=None):
+                 crest=None, fast=False, level_clear=None, inferred=False):
     """deck_profile_once, then repeated with the deck-over-deck requirements: where two parts of
     different levels cross, the higher one clears the lower one's deck by `clear` (2026-10-11: crossing
     decks clipped into each other). pins: points where a ground road goes on from a joint of decks (abutments too: _pin).
@@ -5948,8 +5948,19 @@ def deck_profile(lines, ground_fn, crossings=(), clear=None, grade=None, lift=No
     more than DECK_K_GRADE more steeply on any of its segments than the chain without them (_no_worse; a branch leaving
     a trunk with a longer crest took a steeper start: an M5 deck at Almondsbury 4.2 -> 4.9 %), else the chain without.
     fast: a motorway's or trunk's chain (deck_curve's FAST_DECK_ENDS rule). level_clear: per part the clearance a
-    higher part asks over it (LEVEL_SPACING: its own road's class, a RoadClear), or None: `clear`. Pure given
-    ground_fn."""
+    higher part asks over it (LEVEL_SPACING: its own road's class, a RoadClear), or None: `clear`. inferred: a chain
+    the map has no bridge for (gradesep's span over a cut): never lower over anything it crosses than the ground
+    envelope's profile puts it (_lower_over; the curve mode is a free curve between its ends, and an inferred deck's
+    ends are where a rule put them, not where a surveyor did: 0.9 m lower over I-395 under F Street NW, Washington).
+    Pure given ground_fn."""
+    if inferred and len(crossings):
+        got = deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, widths, pins, crest, fast,
+                           level_clear)
+        if not got or bridge_profile_mode() != "curve":
+            return got
+        env = _deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, widths, pins, None, fast,
+                            level_clear, curve=False)
+        return env if env and _lower_over(lines, got, env, crossings) else got
     if DECK_K_SPEED and crest is not None:
         base = _deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, widths, pins, None, fast,
                              level_clear)
@@ -5982,10 +5993,29 @@ def _no_worse(lines, base, new):
     return True
 
 
+INFERRED_OVER_M = 0.05  # m an inferred deck may lie under the ground envelope's over a crossing (the solvers' noise)
+
+
+def _lower_over(lines, zs, env, crossings, tol=None):
+    """Whether the profile zs lies more than tol (INFERRED_OVER_M) under the profile env at any of the crossings
+    ((part index, arc m, ...)). Pure."""
+    tol = INFERRED_OVER_M if tol is None else tol
+    for c in crossings:
+        k = int(c[0])
+        xy = np.asarray(lines[k], np.float64)[:, :2]
+        if len(xy) < 2 or len(zs[k]) != len(xy) or len(env[k]) != len(xy):
+            continue
+        cum = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))])
+        if float(np.interp(float(c[1]), cum, zs[k])) < float(np.interp(float(c[1]), cum, env[k])) - tol:
+            return True
+    return False
+
+
 def _deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, widths, pins, crest, fast=False,
-                  level_clear=None):
-    """deck_profile's solve (crest as there, used as given)."""
-    zs = deck_profile_once(lines, ground_fn, crossings, clear, grade, lift, pins=pins, crest=crest, fast=fast)
+                  level_clear=None, curve=True):
+    """deck_profile's solve (crest as there, used as given; curve False: the ground envelope's profile)."""
+    zs = deck_profile_once(lines, ground_fn, crossings, clear, grade, lift, pins=pins, curve=curve, crest=crest,
+                           fast=fast)
     n_road = len(crossings)
     if levels is None or len(lines) < 2:
         return zs
@@ -6013,7 +6043,7 @@ def _deck_profile(lines, ground_fn, crossings, clear, grade, lift, levels, width
         if not extra:
             break
         new = deck_profile_once(lines, ground_fn, list(crossings) + extra, clear, grade, lift, n_road=n_road,
-                                levels=levels, pins=pins, crest=crest, fast=fast)
+                                levels=levels, pins=pins, curve=curve, crest=crest, fast=fast)
         if all(np.allclose(a, b, atol=0.02, equal_nan=True) for a, b in zip(new, zs)):
             zs = new
             break
@@ -9777,6 +9807,10 @@ class BridgeProfiles:
                             glv = structures.part_levels(feats, i, spans, len(lvls) // max(1, len(spans)))
                         best = {}
                         kd = _keyed(self.keys_of, self.parts_of, feats, i)
+                        # (a deck the map has no bridge for at all: gradesep's, deck_profile's inferred)
+                        if kd and self.INFERRED and not any(c == "bridge" for _a, _b, c in tag_level_ranges(feats, i)):
+                            with self.lock:
+                                self.__dict__.setdefault("_inferred", set()).add(fid)
                         xys = mapgeom.enu_rings(feats, self.frame, [ring for _pk, ring in kd])    # (one call)
                         for j, (pk, ring) in enumerate(kd):
                             if (fid, pk) in best and len(ring) <= best[(fid, pk)][4]:
@@ -9818,6 +9852,7 @@ class BridgeProfiles:
             return cache[str(key)]
 
     END_JOINS = True        # (TunnelProfiles: none)
+    INFERRED = True         # the decks the map has no bridge for are told (deck_profile's inferred; TunnelProfiles: none)
     STRUCTURES = True       # the chain's structure groups (structures.py; TunnelProfiles: none)
     MEMBERS = True          # its piers and truss members; False (on the instance): a store read for heights and depths alone
     READS_LIMITS = True     # the height limits of the roads under (road_sign_at; TunnelProfiles: none)
@@ -10148,10 +10183,13 @@ class BridgeProfiles:
         fast = FAST_DECK_ENDS and any(str(getattr(pool[k][0], "cls", "")) in FAST_DECK_CLASSES
                                       and not getattr(pool[k][0], "link", False) for k in comp)
 
+        # (a chain of nothing but decks the map has no bridge for)
+        inferred = bool(comp) and all(k[0] in self.__dict__.get("_inferred", ()) for k in comp)
+
         def solve(ground_fn):
             return deck_profile(lines, ground_fn, required + rails + water, clear=deck_road_clear(depth),
                                 levels=levels, widths=[pool[k][0].width for k in comp], pins=pins, crest=crest,
-                                fast=fast, level_clear=level_clear)
+                                fast=fast, level_clear=level_clear, inferred=inferred)
         base = self._landing_ground(lines, gl)
         if crest is not None:
             base = _profile_ground_cache(base)
@@ -11296,6 +11334,7 @@ class TunnelProfiles(BridgeProfiles):
     keys_of = staticmethod(lambda feats, i: part_keys(feats, i, "tunnel"))
     levels_of = staticmethod(lambda feats, i: [-1.0] * len(tunnel_parts(feats, i)))
     END_JOINS = False
+    INFERRED = False
     STRUCTURES = False
     READS_LIMITS = False                        # (no clearance over a road to hold)
     CANON_LOAD = False                          # (its ground made canonical in _resolve; its parts' order as before)
