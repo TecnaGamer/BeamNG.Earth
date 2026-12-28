@@ -99,7 +99,7 @@ NO_COLLIDE = frozenset((    # trees.lua: the placed items a car drives through (
 def solid_part(what, parts):
     """Does the mod give this part of a road tile a collision, the tile having these parts? (roads.lua: a collision mesh of
     its own, where there is one, takes the drawn shape's place)"""
-    if (what in ("road", "puddle", "bank", "wire", "modelRamp") or scenemod.part_kind(what) in ("sign", "hedge")
+    if (what in ("road", "puddle", "bank", "wire") or scenemod.part_kind(what) in ("sign", "hedge")
             or CLIFF_DRAWN.fullmatch(what)):
         return False
     if what == "deck":
