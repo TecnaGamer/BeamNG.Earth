@@ -1645,6 +1645,7 @@ local function onMessage(msg)
     require('beamngEarth/cliffmaterials').configure(msg.cliffs)
     require('beamngEarth/cliffcontact').configure(msg.cliffs)
     roads.configureCliffs(msg.cliffs)     -- (the cliff parts in the tile loops: only when on)
+    roads.configureBoundaries(msg.boundaries)     -- (the mapped boundaries' parts, the same)
     if msg.streamLease == 1 and type(msg.leaseId) == 'string' then
       net.serverHello(msg.sessionId, msg.leaseId, msg)
     else

@@ -1067,6 +1067,13 @@ def _facts_key(feats, kind, extra):
         kind = f"{kind}.mapped5"        # (2, t1j: the tunnels' specs by the mapped ranges, _bridge_specs; 3: mapped_ranges;
                                         # 4: END_HOME_M, whose test builds kept their shorter ranges as mapped3;
                                         # 5: END_NODE_M, a bridge not carried on past a road joined at its end)
+    try:
+        import roadz
+        tags = roadz.hk_tags(tuple(int(v) for v in str(cid[0]).split("/")))
+    except ValueError:                  # (a test's name)
+        tags = ()
+    if tags:    # (Hong Kong's level ranges hold its source's elevated stretches, _lidar_answers: by its cells' tag too)
+        return revisit.format_key("cellfacts", FACTS_FORMAT, kind, cid, extra, tags)
     return revisit.format_key("cellfacts", FACTS_FORMAT, kind, cid, extra)
 
 
@@ -1125,20 +1132,23 @@ def _facts_baked(feats, kind, extra):
     if cid is None or revisit.CACHE_DIR is None:
         return None
     import bakepack
+    import decisions
+    import roadz
     try:
         versions = json.loads(cid[2])
+        if roadz.hk_cell(decisions._cell_tuple(cid[0])):
+            # (Hong Kong's measured heights: never shared, and the packs are made with them off, bakepack.CELL_SCOPED,
+            # so a pack's level ranges hold none of its stretches; as plancache._baked; review of PR 1449)
+            if decisions.enabled():
+                decisions.note_ineligible("hk")
+            return None
     except (ValueError, IndexError, TypeError):
         return None
     got = bakepack.find(revisit.CACHE_DIR, bakepack.facts_key(kind, extra, cid[0]),
                         {"bake_format": bakepack.BAKE_FORMAT, "facts_format": FACTS_FORMAT, "versions": versions,
                          "switches": bakepack.switches()})
     if got is None:
-        import decisions        # (the shared decision archives: built by the project's builder, signed, checked)
-        if decisions.enabled():
-            import roadz
-            if roadz.hk_cell(decisions._cell_tuple(cid[0])):
-                decisions.note_ineligible("hk")
-                return None     # (Hong Kong's measured heights: never shared, roadz.hk_cell)
+        if decisions.enabled():     # (the shared decision archives: built by the project's builder, signed, checked)
             # (the asking layer's alone: never stored under any key, nor shared, tq557 D3 S6)
             got = decisions.facts(revisit.CACHE_DIR, feats, cid, kind, extra)
     return got
@@ -1878,13 +1888,19 @@ def _level_rows(feats):
     return got
 
 
-def lidar_gap_candidates(feats):
+def lidar_gap_candidates(feats, found=None):
     """[(fid, line lon/lat (k, 2) from the deck's end outward, LIDAR_GAP_REACH_M at most, half width m)] of the drawn
     roads' ground pieces (rule_level_ranges) with an end within LIDAR_GAP_TOUCH_M of a bridge piece's end (any road's).
-    Pure given feats (earthfast.LevelLayer.lidar_lines); kept on it."""
+    Pure given feats (earthfast.LevelLayer.lidar_lines); kept on it. found ({fid: [(lon / lat from, to)]}, as
+    _lidar_answers): the candidates with those stretches made deck too, so the pieces going on from their ends as
+    well (every feature's ranges; not kept)."""
     def make():
         n = len(feats)
         rules = rule_level_ranges_near(feats)       # (the others: no bridge of their own, none ending at them)
+        if found:
+            idx = list(range(n))
+            rules = dict(zip(idx, _level_steps(feats, idx, _rule_many(feats, idx), _STEP_LIDAR | _STEP_GAPS,
+                                               [found.get(str(feats.ids[i])) or () for i in idx])))
         have = np.zeros(n, np.uint8)
         have[list(rules)] = 1
         off, rng, kinds = _ranges_flat([rules.get(i, ()) for i in range(n)])
@@ -1894,19 +1910,20 @@ def lidar_gap_candidates(feats):
                                                                          LIDAR_GAP_REACH_M]))
         co = co.tolist()
         return [(str(feats.ids[f]), pts[co[c]:co[c + 1]], float(half[c])) for c, f in enumerate(cf.tolist())]
-    return _layer_memo(feats, "_lidar_gap_candidates", make)
+    return make() if found else _layer_memo(feats, "_lidar_gap_candidates", make)
 
 
 def _lidar_cell(cid):
-    """May the lidar know cell cid ("z/x/y", or a test's name: yes)? (No candidates looked for elsewhere.)"""
+    """The sources that may know cell cid's elevated stretches ("z/x/y", or a test's name: the lidar): "lidar", "hk".
+    (No candidates looked for elsewhere.)"""
     try:
         z, x, y = (int(v) for v in str(cid).split("/"))
     except ValueError:
-        return True
+        return ["lidar"]
     import mapcells
     import roadz
     la, lo = mapcells.CellKey(z, x, y).center()
-    return "lidar" in roadz.sources_at(la, lo, True)
+    return [s for s in roadz.sources_at(la, lo, True) if s in roadz.DEFERRED]
 
 
 def _answers_hit(st, got):
@@ -1942,15 +1959,21 @@ def _lidar_answers(feats):
                 import roadz
                 prov = roadz.PROVIDER
                 cid = st.get("_bnge_cell")
-                if (LIDAR_GAPS_ON and prov is not None and prov.enabled and prov.lidar and cid is not None
-                        and hasattr(prov, "gap_answers") and _lidar_cell(cid[0])):
+                srcs = ([s for s in _lidar_cell(cid[0]) if s != "lidar" or prov.lidar]
+                        if LIDAR_GAPS_ON and prov is not None and prov.enabled and cid is not None
+                        and hasattr(prov, "gap_answers") else [])
+                if srcs:
+                    import mapcells
                     cands = lidar_gap_candidates(feats)
-                    if cands:
-                        import mapcells
-                        owners = sorted({mapcells.cell_of(float(c[1][0, 1]), float(c[1][0, 0])) for c in cands},
-                                        key=str)
-                        fids = {c[0] for c in cands}
-                        ans = prov.gap_answers(owners)
+                    owners = {mapcells.cell_of(float(c[1][0, 1]), float(c[1][0, 0])) for c in cands}
+                    fids = {c[0] for c in cands}
+                    for src in srcs:
+                        # (hk: the pieces going on too, and the cells round whose stretches may go on to a road at home
+                        # here though no candidate of this cell's leads there, roadz.hk_chain_owners)
+                        ask = sorted(owners if src == "lidar" else owners | roadz.hk_chain_owners(feats), key=str)
+                        if not ask:
+                            continue
+                        ans = prov.gap_answers(ask) if src == "lidar" else prov.gap_answers(ask, src)
                         short = getattr(ans, "short", ())
                         for key, gaps in ans.items():
                             if gaps is None:
@@ -1959,7 +1982,7 @@ def _lidar_answers(feats):
                                 else:
                                     st["_lidar_rule"] = True
                             for fid, a, b in gaps or ():
-                                if fid in fids:
+                                if fid in fids or src != "lidar":
                                     got.setdefault(fid, []).append((tuple(a), tuple(b)))
             except Exception as ex:             # (the rule rather than no ranges; this making's alone)
                 log.debug("lidar gaps: %s: %s", type(ex).__name__, ex)
@@ -3251,13 +3274,14 @@ DUAL_ANGLE_DEG = 25.0       # ... parallel within this
 
 
 
-def dual_carriageways(feats, specs, left_hand=False):
+def dual_carriageways(feats, specs, left_hand=False, alongside=False):
     """specs with the two carriageways of a divided road made one-way when the map says neither is (Boston St,
     Baltimore: two "primary" roads either side of a wide median, each with its own double yellow centre line, the
     user's report 2026-10-14). Two roads of one name and class running side by side DUAL_GAP_M apart over most of
     the shorter one; each runs so that the other is on its left (driving on the right) or right. Nameless one-way
     pieces (Sweden's 2+1 roads) are only kept from overlapping. Pure (earthfast.RoadRules.dual_carriageways; road_specs
-    pairs its own in the same kernel)."""
+    pairs its own in the same kernel). alongside: paired by the stretch where they really run side by side
+    (roadnet/dualpair.rs), as the Revamped roads always are."""
     import europewalks
     if feats.attrs.get("name") is None:
         return specs
@@ -3266,9 +3290,33 @@ def dual_carriageways(feats, specs, left_hand=False):
     import fast
     fast.require(381, "dual_cols")
     cols = fast._ef.dual_cols(list(specs), pos)
-    d = _road_rules().dual_carriageways(inp["geo"], inp["cols"], inp["built"], cols, _spec_prm(feats),
+    prm = _spec_prm(feats)
+    if alongside:
+        prm["STREET_DUAL_OVERLAP"] = 1.0
+    d = _road_rules().dual_carriageways(inp["geo"], inp["cols"], inp["built"], cols, prm,
                                         europewalks.enabled(), bool(left_hand))
     return fast._ef.dual_apply(list(specs), d)
+
+
+def navigation_specs(feats, specs, left_hand=False):
+    """road_specs' specs with the directions the AI graph takes (navgraph.build), the drawn widths and medians as they are.
+    The drawn roads pair a road with one other whole line, so the next pieces of the same two-way street, joined at their
+    ends, passed as its other carriageway: consecutive pieces one-way against each other, dead ends to the traffic
+    (GitHub #1286, a street in Chicago). A direction only the pairing gave stays where the two really run side by side."""
+    import lanegraph
+    if lanegraph.MODE == "surface" or feats.attrs.get("name") is None:      # (paired that way already)
+        return specs
+    mapped = np.asarray(_spec_inputs(feats)["cols"]["has_ow"], bool)
+    paired = [i for i, sp in enumerate(specs) if sp is not None and sp.oneway and not mapped[i]]
+    if not paired:
+        return specs
+    out, asked = list(specs), list(specs)
+    for i in paired:
+        asked[i] = asked[i]._replace(oneway=False, dir=0)
+    read = dual_carriageways(feats, asked, left_hand, alongside=True)
+    for i in paired:
+        out[i] = out[i]._replace(oneway=read[i].oneway, dir=read[i].dir)
+    return out
 
 
 URBAN_MEDIAN_M = 1.5    # m: a city's divided road (centre lines within URBAN_MEDIAN_GAP_M): a narrow concrete median,
@@ -20178,6 +20226,10 @@ def shape_files(aid, tx, ty, deck_pieces=True):
     if cliffsettings.SETTINGS.enabled:      # (PR #1412's cliffs, BNE_CLIFFS: no extra names, no staging stat, when off)
         import cliffscene
         out.update(cliffscene.shape_files(aid, tx, ty))
+    import fences
+    if fences.MAPPED_BOUNDARIES_ON:         # (PR #1129's boundaries: the same)
+        import barriers
+        out.update({what: f"{what}_{aid}_{tx}_{ty}.cdae" for what in barriers.FIELDS})
     return out
 
 
@@ -20284,7 +20336,8 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
                props=None, wires=None, park=None, tunnel_mesh=None, fuel=None,
                rail_mesh=None, garage_sound=(), wells=(), guardrail_rows=None, custom_entries=None, decals=True,
                bld_none=False, barrier_mesh=None, barrier_chunks=(), turbines=(), signs=None, towns=None,
-               walk_ground=None, speed_traps=(), bus_col=None, cliff_mesh=None):
+               walk_ground=None, speed_traps=(), bus_col=None, cliff_mesh=None, boundary_meshes=None,
+               hedge_props=None):
     """Write a tile's chunks (atomically), its sidewalk mesh (walks: build_tile's runs, if any:
     `walks_<a>_<tx>_<ty>.cdae`, announced in the tile as "walk": {shape, pos}) and its road mesh
     (road_mesh: roadmesh.build's result: `road_<a>_<tx>_<ty>.cdae`, "road": {shape, pos}; the mod then
@@ -20401,6 +20454,16 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
                    collision_only=True)
         data["buscol"] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
         boxes["buscol"] = bus_col[1]
+    if hedge_props:
+        data["hedges"] = {"groups": ["mapped_hedge"], "items": [[0] + row[1:] for row in hedge_props]}
+    if boundary_meshes:
+        x0, y0, _, _ = tile_bbox(tx, ty)
+        for what, (mesh, bounds) in boundary_meshes.items():
+            shape = f"{what}_{aid}_{tx}_{ty}.cdae"      # (as shape_files has it)
+            roadmesh.write(os.path.join(out_dir, shape), mesh)
+            data[what] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
+            if what.startswith("boundary"):
+                boxes[what] = bounds
     if "walk" in boxes and data.get("walkcol"):
         boxes["walkcol"] = boxes["walk"]
     if bld is None and bld_none:

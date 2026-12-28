@@ -35,6 +35,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - The Add-ons page and its install notice should now be shown in the game's language as well, in the same languages as the rest of the interface (thanks ProGraMajster, #1484). Not yet checked in a game.
 - New experimental setting **Storefronts** (off by default; restart the world server to apply): mapped shops, restaurants and malls should now get a sign, a painted front and an entrance (thanks doichoiboi, #1512). Every name, colour and logo is made up: a known chain gets an invented name, and any other business only shows what it is, such as Bank or Bookshop.
 - New experimental setting **Sports pitch markings** (off by default; restart the world server to apply): mapped football pitches and tennis, basketball and volleyball courts should now have their white lines, at the size and direction they are mapped, on mown grass or paved ground without tall grass through them (thanks Robitnik, #1156). A field shared by several sports, or whose shape does not fit its sport, keeps its plain outline. Goals and floodlights are still to come. Not yet checked in a game. GitHub #303, #708, #1173, #1530
+- Autodrive's cruise speed: while Autodrive is on, buttons on both maps should make the car drive faster or slower than each road's limit, in steps of 5 mph (10 km/h with metric units); it should still brake for bends, traffic and stops (thanks cody196, #1453). Not yet checked in a game by us.
+- Experimental, off by default: mapped fences, walls and hedges are drawn as they are on the map, with openings where the map has a gate. For now it is only for testing, with `BNE_MAPPED_BOUNDARIES=on` set before the start (thanks @teddante, #1129).
+- The same test switch draws hedges with the game's own hedge plants where one fits the mapped height and width, and with leafy clipped hedges elsewhere (thanks @teddante, #1130).
 
 ### Changed
 - The world server's worker processes should use less memory after visiting new places: up to about 60 MB less for each one that reads remote map files (on PCs where the server is not already in its low-memory mode), as they now share one copy of those files (thanks josh-abrams, #1221).
@@ -133,6 +136,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - After a teleport, the car should no longer start under the ground where a graded road or slope is higher than the raw elevation data (thanks Madderose, #1421). Old buildings of the place you left and tunnel roofs do not count as ground there. Checked with new tests; not yet seen in a game.
 - A concrete barrier or guard rail mapped between two ramps that run side by side should now stand as one smooth line instead of a staggered double row partly in the lanes, and barriers mapped in several pieces should meet where the pieces join (thanks S-moreo, #1490). Checked with new tests; not yet seen in a game by us.
 - Credits that were missing for fixes of earlier releases: teddante also found and fixed the uncovered far terrain during swaps (GitHub #1560), and Madlykeanu the ground textures left behind by ended sessions (GitHub #1394); the releases have versions of their own of both.
+- AI traffic should no longer take short consecutive pieces of one two-way street for the two sides of a divided road, which could leave it false one-way dead ends (thanks Madlykeanu, #1286). Not yet checked in a game by us.
+- Where a long motorway viaduct begins close to its slip roads, the motorway should now rise early enough for them to pass under it instead of running into its side (thanks @Mob1K7105, #1502).
+- Hong Kong: road heights should follow the real roads better on approaches, bridges and in gaps of the height data (thanks @glki6, #1449).
 
 #### Bridges and ramps
 

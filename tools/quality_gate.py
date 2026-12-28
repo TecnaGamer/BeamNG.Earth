@@ -28,6 +28,7 @@ MODULES = (
     "test_rail_crossing_assets",
     "test_native_stress",
     "test_bridge_level_spans",
+    "test_barriers", "test_boundary_rendering",
     "test_container",
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
     "test_check_locales_tool", "test_i18n_readable",
@@ -36,6 +37,7 @@ MODULES = (
     "test_hkbuildings",
     "test_worldlab",
     "test_pull_reports", "test_check_player_reports",
+    "test_stock_hedges",
 )
 
 
