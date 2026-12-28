@@ -2,14 +2,17 @@
 pixels, the same every time; a vegetation cell takes them in France only and is not kept when built without them."""
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bdtopo  # noqa: E402
 import hedgerows  # noqa: E402
 import mapcells  # noqa: E402
 import vegetation as veg  # noqa: E402
@@ -98,6 +101,52 @@ class CellTest(unittest.TestCase):
             v, items, _fx, key = self.cell(PROVENCE, d, fail=True)
             self.assertFalse((items.group == veg.G_CYPRESS).any())
             self.assertTrue(v.is_short(key))
+
+    def test_an_outage_does_not_build_the_cell_again_before_it_is_asked_again(self):
+        """Short of the hedges alone, a cell was built again a minute later though the source asks again only after
+        bdtopo.RETRY_S: the same trees, at the full cost, for as long as IGN was down."""
+        with tempfile.TemporaryDirectory() as d:
+            now = [1000.0]
+            clock = SimpleNamespace(**{n: getattr(time, n) for n in ("perf_counter", "sleep", "strftime", "gmtime")},
+                                    time=lambda: 1.7e9 + now[0], monotonic=lambda: now[0])
+            with mock.patch.object(bdtopo, "time", clock), mock.patch.object(veg, "time", clock):
+                v, _items, fx, key = self.cell(PROVENCE, d, fail=True)
+                self.assertTrue(v.is_short(key))
+                self.assertEqual(fx.calls, 1)
+                with mock.patch.object(v, "_build", wraps=v._build) as build:
+                    now[0] += veg.SHORT_RETRY_S + 30.0
+                    self.assertTrue(v.ready(key))
+                    v.cell(key)
+                    self.assertEqual(build.call_count, 0, "nothing new to be had: not built again")
+                    self.assertTrue(v.is_short(key), "and still short: what takes it is not kept")
+                    now[0] += bdtopo.RETRY_S
+                    fx.fail = False
+                    self.assertFalse(v.ready(key))
+                    items = v.cell(key)
+                    self.assertEqual((build.call_count, fx.calls), (1, 2))
+                self.assertTrue((items.group == veg.G_CYPRESS).any())
+                self.assertFalse(v.is_short(key))
+
+    def test_a_cell_short_of_something_else_too_is_built_again_soon(self):
+        with tempfile.TemporaryDirectory() as d:
+            real = veg.Vegetation._measured
+
+            def other(v, *a):
+                v._short()
+                return real(v, *a)
+            with mock.patch.object(veg.Vegetation, "_measured", other):
+                v, _items, _fx, key = self.cell(PROVENCE, d, fail=True)
+            with mock.patch.object(veg, "SHORT_RETRY_S", -1.0):
+                self.assertFalse(v.ready(key))
+
+    def test_a_layer_that_cannot_be_made_leaves_the_other_trees(self):
+        """A native module without hedge_items: the whole cell had no trees (the error left _build)."""
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(bdtopo, "native", side_effect=RuntimeError("earthfast has no hedge_items")), \
+                    self.assertLogs(veg.log, "WARNING"):
+                v, items, _fx, key = self.cell(PROVENCE, d)
+            self.assertFalse((items.group == veg.G_CYPRESS).any())
+            self.assertTrue(v.is_short(key), "not kept")
 
     def test_nothing_is_asked_outside_france(self):
         with tempfile.TemporaryDirectory() as d:

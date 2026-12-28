@@ -464,7 +464,7 @@ class Vegetation:
         import standalonepaths
         self._standalone_paths = standalonepaths.enabled()
         self._mem = OrderedDict()       # (folder, x, y) -> Items (_folder: the inputs' key)
-        self._short_at = {}             # the _mem keys built short (_short): time.monotonic() when built
+        self._short_at = {}             # the _mem keys built short (_short): (time.monotonic() when built, the least s it is kept: _load)
         self._lock = threading.Lock()
         self._cell_locks = {}
         self._tl = threading.local()    # per build thread: .short (a read the build made failed: _load keeps no cell)
@@ -492,13 +492,14 @@ class Vegetation:
                 if got is not None:
                     return got
             self._tl.short = False
+            self._tl.keep_s = 0.0
             items = self._load(*k, folder=folder)
             short = bool(getattr(self._tl, "short", False))
             with self._lock:
                 self._mem[mk] = items
                 self._mem.move_to_end(mk)
                 if short:
-                    self._short_at[mk] = time.monotonic()
+                    self._short_at[mk] = (time.monotonic(), self._tl.keep_s)
                 else:
                     self._short_at.pop(mk, None)
                 while len(self._mem) > MEM_CELLS:
@@ -510,15 +511,21 @@ class Vegetation:
         kept either); past SHORT_RETRY_S it is dropped, to be built again."""
         if mk not in self._mem:
             return None
-        at = self._short_at.get(mk)
-        if at is not None:
-            if time.monotonic() - at > SHORT_RETRY_S:
+        if mk in self._short_at:
+            if self._short_over(mk):
                 del self._mem[mk]
                 del self._short_at[mk]
                 return None
             revisit.fault(here=True)
         self._mem.move_to_end(mk)
         return self._mem[mk]
+
+    def _short_over(self, mk):
+        """(self._lock held) Is the cell kept under mk one built short whose time to be built again has come:
+        SHORT_RETRY_S, longer when all it was short of are measured layers that are not asked for again before
+        (_load)?"""
+        got = self._short_at.get(mk)
+        return got is not None and time.monotonic() - got[0] > max(SHORT_RETRY_S, got[1])
 
     def warm_around(self, lat, lon, radius_m=WARM_M):
         """Build the cells within radius_m of (lat, lon) in the background (nearest first): the tiles
@@ -603,8 +610,7 @@ class Vegetation:
             if mk in self._mem:
                 # (a cell built short is not ready past SHORT_RETRY_S: the warm thread and genground's build_soon then
                 # build it again, which cell() alone did; Codex r384-vegkey P2)
-                at = self._short_at.get(mk)
-                return at is None or time.monotonic() - at <= SHORT_RETRY_S
+                return not self._short_over(mk)
         p = self._path(*k, folder=folder)
         if p is None:
             return False
@@ -737,6 +743,7 @@ class Vegetation:
                 return got
         self._tl.short = False
         self._tl.rs = []
+        self._tl.late = []
         with revisit.scope() as b:
             items = self._build(x, y)
             if self._standalone_paths and self._folder() != folder:
@@ -749,6 +756,11 @@ class Vegetation:
         # was built: not kept under the old key)
         if not b.complete:
             self._tl.short = True
+        # (measured layers that failed (_measured_late): short too, but where nothing else was missing a build before
+        # they are asked for again finds the same: an outage at IGN had every French cell built again each minute)
+        if self._tl.late:
+            self._tl.keep_s = 0.0 if self._tl.short else max(self._tl.late)
+            self._short()
         if p and not self._tl.short and self._folder() == folder:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
@@ -787,12 +799,31 @@ class Vegetation:
 
     def _measured(self, sources, name, key):
         """The records of a layer _measured_start named, waited for a bounded time (bdtopo.Source.wait), or None: the
-        cell is then served without them and not kept (_short)."""
+        cell is then served without them and not kept (_short; _measured_late when their download failed)."""
         src = sources[name]
         got = src.cached(key) if src.wait([key]) else None
         if got is None:
-            self._short()
+            self._measured_late(src.retry_in(key))
         return got
+
+    def _measured_late(self, retry_s):
+        """The cell being built is short of a measured layer that is not there for retry_s more seconds (0: it may
+        come any moment, as any input a cell is short of)."""
+        if retry_s > 0.0 and getattr(self._tl, "late", None) is not None:
+            self._tl.late.append(retry_s)       # (_load says it short)
+        else:
+            self._short()
+
+    def _measured_use(self, name, make, none):
+        """make(), what a measured layer adds to the cell being built, or none when it fails (a native module without
+        its function, a bad record): the cell has its other trees, and is not kept."""
+        try:
+            return make()
+        except Exception as e:
+            import bdtopo
+            log.warning("vegetation: %s left out: %s: %s", name, type(e).__name__, e)
+            self._measured_late(bdtopo.RETRY_S)
+            return none
 
     def _build(self, x, y):
         paths = _PathClearance()
@@ -863,7 +894,8 @@ class Vegetation:
                     lands[(dx, dy)] = self._land(kk)
         if "bdtopo" in measured:            # (France's buildings the map lacks: bdtopo.extras draws them)
             import bdtopo
-            _mask_polys(bdtopo.tree_mask(self._measured(measured, "bdtopo", key), blds), blocked, chm, 1.0)
+            recs = self._measured(measured, "bdtopo", key)
+            _mask_polys(self._measured_use("bdtopo", lambda: bdtopo.tree_mask(recs, blds), None), blocked, chm, 1.0)
         try:                                # (the verdicts' home cells: the file's check, _load)
             self._tl.rs = rs_cells(road_cells)
         except Exception as e:              # (unknown: the cell not kept)
@@ -916,7 +948,9 @@ class Vegetation:
         hedgerow = hedge_mask = None        # (France's mapped hedges, hedgerows.py: the canopy's tops on them are them)
         if "haie" in measured:
             import hedgerows
-            hedgerow, hedge_mask = hedgerows.items(self._measured(measured, "haie", key), chm, hs, blocked, cd.bounds)
+            haies = self._measured(measured, "haie", key)
+            hedgerow, hedge_mask = self._measured_use(
+                "haie", lambda: hedgerows.items(haies, chm, hs, blocked, cd.bounds), (None, None))
             if hedge_mask is not None:
                 tops &= ~hedge_mask
         jj, ii = np.nonzero(tops)
@@ -1016,7 +1050,8 @@ class Vegetation:
         fields, planted_map = None, None    # (France's vineyards and orchards the map lacks: cropland.py)
         if "rpg" in measured:
             import cropland
-            fields = cropland.layer(self._measured(measured, "rpg", key), lu)
+            parcels = self._measured(measured, "rpg", key)
+            fields = self._measured_use("rpg", lambda: cropland.layer(parcels, lu), None)
             if fields is not None:
                 planted_map = orchard | vines       # (none of their rows on the map's own fields)
                 fclass = fields.attrs["class"].astype(str)

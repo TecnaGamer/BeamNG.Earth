@@ -677,6 +677,16 @@ class Source:
                 return feats
         raise IOError(f"{self.NAME} {key}: more than {PAGES * PAGE} features")
 
+    def retry_in(self, key):
+        """Seconds until a cell whose download failed is asked for again; 0.0: it did not fail, or is being asked."""
+        key = _key(key)
+        k = (key.z, key.x, key.y)
+        with self._lock:
+            at = self._failed.get(k)
+            if at is None or k in self._pending:
+                return 0.0
+            return min(max(RETRY_S - (time.time() - at), 0.0), RETRY_S)
+
     # ---- a tile's wait ----
     def wait(self, keys):
         """Wait for these cells' records together (their downloads started now if not yet), at most WAIT_S (SLOW_WAIT_S
