@@ -321,6 +321,7 @@ const SEA_KEEP: f64 = 0.5;         // m over the sea (heights are above it) a di
 const SEA_POLDER: f64 = -1.0;      // m: ground this far under the sea is behind dikes (the water tiles split off it): dug as before
 const SEA_NEAR: usize = 4;         // knots to each side whose ground a smoothed road may come down to by the sea
 const SEA_ROUGH: f64 = 0.3;        // m under its own ground it may at most
+const SEA_MOUTH_M: f64 = 150.0;    // m before a tunnel's mouth a road's way down is no dig under a bridge: not held off the sea
 const OPEN_MIN: f64 = 2.5;         // (QP 10, R1) m a deck's landing opens over the road's ground at most for no dig to be credited (the audit's opening_blocked height)
 const LANDING_STEP_M: f64 = 0.5;   // (QP 10) m past a structure interval's end its stroke is looked at for another structure going on
 const OBS_W: f64 = 50.0;
@@ -851,6 +852,12 @@ fn off_sea_smooth(gs: &[f64], i: usize, low: f64) -> f64 {
     if hold > low { hold } else { low }
 }
 
+/// (QP 17) Whether station s of a stroke lies within SEA_MOUTH_M of one of its tunnels: a harbour tunnel's ramp goes under
+/// the sea by design, and held at SEA_KEEP to its mouth the tube began that much higher and steeper.
+fn to_mouth(st: &crate::net::Stroke, s: f64) -> bool {
+    st.sup.iter().any(|u| u.kind == SUP_TUNNEL && s >= u.s0 - SEA_MOUTH_M && s <= u.s1 + SEA_MOUTH_M)
+}
+
 /// The objective and limits of stroke spans: DEM following, smoothing, grade, comfort, deck over ground, tunnel cover.
 /// tied: the strokes of one component, solved together, where a ramp gives way before the road it joins does. Its grade and
 /// comfort limits weigh W_RAMP, so it gets some 2 % steeper than its limit before the other road's ground is left (RAMP_OVER at the most); and
@@ -891,7 +898,7 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
             }
             // (M2: a ground road dips at most DIG_MAX under its ground: a floor out of reach is relaxed, not dug)
             if sup.kind == SUP_GROUND {
-                qp.cons.push(Ineq { f: mklin(&[(var(i), 1.0)]), bound: off_sea_smooth(gs, i, gs[i] - DIG_MAX), ge: true, w: W_SIDE, kind: 3, orig: f64::NAN });
+                qp.cons.push(Ineq { f: mklin(&[(var(i), 1.0)]), bound: if to_mouth(st, s) { gs[i] - DIG_MAX } else { off_sea_smooth(gs, i, gs[i] - DIG_MAX) }, ge: true, w: W_SIDE, kind: 3, orig: f64::NAN });
             }
             // (M5: an end the structure goes on past is no abutment: deck over ground holds up to it)
             let (ca, cb) = (cont[sp.si].0 && sup.s0 <= END_CONT_M, cont[sp.si].1 && sup.s1 >= st.len() - END_CONT_M);
@@ -2442,6 +2449,26 @@ mod tests {
                 let far = over(base, amp).iter().zip(&high).map(|(a, b)| absf(a - b)).fold(0.0, f64::max);
                 assert!(far < 0.05, "ground {base}, bumps {amp}: {far}");
             }
+        }
+    }
+
+    /// (QP 17) The way down to a tunnel by the sea is the one it has on high ground, not held over the sea to its mouth.
+    #[test]
+    fn a_tunnels_way_down_by_the_sea_is_as_elsewhere() {
+        let mut p = seg("p", &[[-600.0, 0.0], [600.0, 0.0]], None);
+        p.tunnel = vec![(0.35, 0.65)];
+        p.level = vec![(0.35, 0.65, -1.0)];
+        let place = crate::io::Place { segs: vec![p], ..Default::default() };
+        let net = crate::net::build(&place, &[0]);
+        let over = |base: f64| -> Vec<f64> {
+            let pr = solve(&net, &|pts: &[P2]| vec![base; pts.len()], None);
+            (0..240).map(|k| pr.at(0, 5.0 * k as f64) - base).collect()
+        };
+        let high = over(20.0);
+        assert!(high.iter().take(84).copied().fold(0.0, f64::min) < -0.6, "the ramp goes down before the mouth");
+        for base in [1.0, 0.2] {
+            let far = over(base).iter().zip(&high).map(|(a, b)| absf(a - b)).fold(0.0, f64::max);
+            assert!(far < 0.02, "ground {base}: {far}");
         }
     }
 
