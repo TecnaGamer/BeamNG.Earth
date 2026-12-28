@@ -170,7 +170,8 @@ def simplify(pts, tol=LEAN_TOL_M):
         return np.arange(k)
     import fast
     kernel = getattr(fast._ef, "line_thin", None)
-    if kernel is not None and pts.ndim == 2 and 2 <= pts.shape[1] <= 8:     # (the loop below in Rust, linethin.rs)
+    # (the loop below in Rust, linethin.rs; not with 8 columns or more: np.sum does not add those left to right)
+    if kernel is not None and pts.ndim == 2 and 2 <= pts.shape[1] < 8:
         return kernel(pts, float(tol))
     keep = np.zeros(k, bool)
     keep[0] = keep[-1] = True

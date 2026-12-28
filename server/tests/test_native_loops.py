@@ -74,6 +74,17 @@ class ThinTest(unittest.TestCase):
 
 
 class SegDistTest(unittest.TestCase):
+    def test_lines_of_five_to_nine_columns(self):
+        rng = np.random.default_rng(8)
+        for k in range(400):
+            pts = np.cumsum(rng.normal(0, 1.0, (30, 5 + k % 5)), axis=0)
+            j = 20        # (a tolerance at a distance of the line itself: the last bit decides)
+            t = float(np.dot(pts[j] - pts[0], pts[-1] - pts[0]) / np.dot(pts[-1] - pts[0], pts[-1] - pts[0]))
+            tol = float(np.sqrt((((pts[j] - pts[0]) - np.clip(t, 0, 1) * (pts[-1] - pts[0])) ** 2).sum()))
+            got = sidewalks.simplify(pts, tol)
+            with without("line_thin"):
+                np.testing.assert_array_equal(got, sidewalks.simplify(pts, tol))
+
     def test_the_same_distances(self):
         rng = np.random.default_rng(7)
         for _ in range(2000):
