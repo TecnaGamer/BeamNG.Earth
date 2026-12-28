@@ -26,6 +26,7 @@ import landmarks
 import mapgeom
 import osmml
 import nycmassing
+import nzfarm
 import osmcolours
 import osmyears
 import ships
@@ -8012,8 +8013,12 @@ def road_tile(
     if props is not None and lines:
         props.extend(doors(items, lines, x0, y0))
     meshes = build_parts(items, with_lod=True)
+    farm = nzfarm.tile_parts(frame, tx, ty, md, ground, items)
+    if farm:                    # (New Zealand's farm fences: parts of their own, drawn only)
+        import roads as _roads
+        meshes = list(meshes) + farm[:max(0, _roads.BLD_PARTS_MAX - len(meshes))]
     bld = (
-        (meshes, collider_boxes(items, x0, y0), collision_mesh(items))
+        (meshes, collider_boxes(items, x0, y0), collision_mesh(items) or (nzfarm.no_collision() if farm else None))
         if meshes
         else None
     )
