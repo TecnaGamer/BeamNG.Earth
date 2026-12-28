@@ -8217,8 +8217,8 @@ class _Planner:
 
         dry = [n for n, w in enumerate(wet) if not w]
 
-        def ramps(ns):
-            """{portal: its line} of the portals ns, with one another alone."""
+        def ramps(ns, z0=None):
+            """{portal: its line} of the portals ns, with one another alone. z0: the height of the portal ns forks off at."""
             if not ns:
                 return {}
             here = {n: q for q, n in enumerate(ns)}
@@ -8233,7 +8233,7 @@ class _Planner:
                           for n in ns], np.float64).reshape(-1),
                 np.array([here.get(at.get(portals[n][3] ^ 1, -1), -1) for n in ns], np.int64),
                 np.array([long[n] for n in ns], np.float64), gxy, gst, [float(v) for v in MOUTH_RULES], own[ns], beside,
-                np.where(np.isin(ns, dry), deep[ns], np.nan))
+                np.where(np.isin(ns, dry), deep[ns], np.nan), None if z0 is None else np.full(len(ns), z0))
             z, zs = np.asarray(z, np.float64), np.asarray(zs, np.int64)
             room.update({n: tubes[portals[n][0]][0].width / 2 for n, q in here.items() if apart[q]})
             return {n: z[zs[q]:zs[q + 1]] for n, q in here.items() if zs[q + 1] > zs[q]}
@@ -8241,12 +8241,9 @@ class _Planner:
         # (an underwater tunnel's among themselves, as its floor's portals are read: a dry tunnel's portal beside them
         # that keeps its height held their road up in one of two cells, 5 m over the Harbor Tunnel's north entrances)
         got = {n: h for n, h in ramps(list(range(mains))).items() if not wet[n]}
-        for q, n in enumerate(of, mains):       # (an arm: cut only with its portal, from its portal's height on)
+        for q, n in enumerate(of, mains):       # (an arm: cut only with its portal, from its portal's height on, held up as it is)
             if n in got:
-                h = ramps([q]).get(q)
-                if h is not None:
-                    got[q] = np.asarray(fast._ef.tunnel_arm_heights(MOUTH_STEP_M * np.arange(len(h)), np.ascontiguousarray(h),
-                                                                    float(got[n][0]), float(portals[q][1])))
+                got.update(ramps([q], float(got[n][0])))
         if not roadsmod.UNDERWATER_BOX:
             got.update(ramps([n for n, w in enumerate(wet[:mains]) if w]))
         out = []

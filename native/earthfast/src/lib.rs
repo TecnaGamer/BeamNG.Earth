@@ -8132,7 +8132,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_lines, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_deck_ahead, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_portal_arms, m)?)?;
-    m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_arm_heights, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_brow_up, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_profile_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_apply, m)?)?;

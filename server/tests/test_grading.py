@@ -2317,6 +2317,28 @@ class MouthCutTest(unittest.TestCase):
         self.assertEqual(len(z), 2)
         self.assertLess(max(z), 12.5, z)
 
+    def test_a_street_across_a_forks_arm_holds_it_up(self):
+        """The arm's cut under a street that crosses it is no deeper than the main road's may be (MOUTH_RULES[6]): it
+        climbs steeper up to the street, and right at the mouth it is not cut at all."""
+        def ground(la, lo):     # (a shelf 5 m up north of the road, and the hill's face at the portal)
+            e, n, _u = FRAME.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
+            return 10.0 + 5.0 * np.maximum(np.asarray(n) > 10.0, np.clip((np.asarray(e) + 25.0) / 25.0, 0.0, 1.0))
+
+        def arm(street):
+            """(m from the portal, height, cut) of the arm's line, None where it is not cut"""
+            f = features([[(-400, 0), (0, 0)], [(-300, 160), (-32, 24), (-20, 15), (0, 0)], [(0, 0), (300, 0)]] + street,
+                         ["trunk"] * 3 + ["residential"] * len(street), flags=[(2, "is_tunnel", 0.0, 1.0)])
+            cuts = grading._Planner(FRAME, FakeMD(f), ground)._mouth_ramps(mapcells.cell_of(LAT, LON))
+            self.assertTrue(any(abs(c[0][-1][1]) < 1.0 for c in cuts), "the main road is cut as ever")
+            got = [c for c in cuts if c[0][-1][1] > 1.0]
+            return (grading.MOUTH_STEP_M * np.arange(len(got[0][1])), got[0][1], -got[0][2]) if got else None
+        d, free, cut = arm([])
+        self.assertGreater(float(cut[(d >= 25) & (d <= 30)].max()), 1.5)
+        d, held, cut = arm([[(-30.6, 4.2), (2.4, 48.2)]])           # (across it 27 m out)
+        self.assertLessEqual(float(cut[(d >= 25) & (d <= 30)].max()), 1.5)
+        self.assertEqual(float(held[0]), float(free[0]))            # (from the same portal)
+        self.assertIsNone(arm([[(-7.1, 2.2), (18.4, 36.2)]]), "a street right at the mouth")
+
     def test_the_portal_makes_room_for_the_street_over_it(self):
         """(GitHub #2202, Prague) the town 4 m over the road: a street 20 m in leaves no room for the tunnel's roof, so
         the road comes in lower; with no street over it, it stays."""

@@ -581,17 +581,6 @@ pub fn arm_heights(d: &[f64], z: &[f64], z0: f64, grade: f64) -> Vec<f64> {
     d.iter().zip(z).map(|(&d, &z)| z.clamp(z0 - grade * d, z0 + grade * d)).collect()
 }
 
-/// arm_heights for Python.
-#[pyfunction]
-pub fn tunnel_arm_heights<'py>(py: Python<'py>, d: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray1<'py, f64>, z0: f64,
-                               grade: f64) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let (d, z) = (d.as_slice()?, z.as_slice()?);
-    if d.len() != z.len() || !(grade >= 0.0) || !z0.is_finite() || d.iter().any(|v| !(*v >= 0.0)) {
-        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_arm_heights: arguments do not fit"));
-    }
-    Ok(arm_heights(d, z, z0, grade).into_pyarray(py))
-}
-
 /// The line that goes on from a tunnel's end p along way (its way out, a unit vector): the one with an end within reach m
 /// of p that leads away along it (cos at least; over its first reach m), the nearest: (line, 0 its first point or 1 its
 /// last). None: none does. Pure.
