@@ -35,7 +35,7 @@ EYE_M = 2.0                 # and so high over the floor
 MOST = 4                    # places of each change in the text
 CHANGES = {                 # {change: what the text calls it}, the graver first
     "floor_lost": "floor lost", "headroom_lost": "headroom lost", "road_lost": "drawn road lost", "floor_lowered": "floor lowered",
-    "floor_raised": "floor raised", "road_lowered": "drawn road lowered (not its floor)", "road_raised": "drawn road raised (not its floor)",
+    "floor_raised": "floor raised", "road_lowered": "drawn road lowered against floor", "road_raised": "drawn road raised against floor",
     "floor_gained": "floor gained", "headroom_gained": "headroom gained", "road_gained": "drawn road gained"}
 KINDS = list(CHANGES)
 FULL = ("floor_lost", "headroom_lost")      # on the road these are told however narrow they are
@@ -147,6 +147,7 @@ class Side:
         i, d = _nearest(road["pt"], road["z"], lv["pt"][can], lv["z"][can])
         lv["road"][can[i[d <= CARRIES_M]]] = True
         lv["real"] = lv["floor"] & ((lv["room"] >= CLEAR_M) | lv["road"])
+        lv["raw"] = lv["room"].copy()
         # a building, a rail or a barrier stands on it: its underside is there, or it has none and the next thing up is its top
         if len(cut):
             lid = np.logical_and.reduceat(body & ~base, cut)
@@ -192,7 +193,18 @@ def pairs(a, b):
     i, j = i[a["of"][i] == 0], j[b["of"][j] == 0]
     _, m, n = np.intersect1d(a["pt"][i], b["pt"][j], assume_unique=True, return_indices=True)
     got.append((i[m], j[n]))
-    return tuple(np.concatenate(v) for v in zip(*got))
+    i, j = (np.concatenate(v) for v in zip(*got))
+    k = np.nonzero((a["of"][i] != 0) & (b["of"][j] != 0))[0]
+    i[k], j[k] = np.sort(i[k]), np.sort(j[k])           # (both go by point and height: what was over another stays over it)
+    return i, j
+
+
+def _built_over(f, theirs, k, z):
+    """Which of the floors k of the one world, paired with floors at z in the other, are still there too, with that other one
+    built over what was over them."""
+    raw, f = _of(theirs, theirs["floor"]), _of(f, k)
+    d = _nearest(f["pt"], f["z"], raw["pt"], raw["z"])[1]
+    return (d <= BURIED_M) & (z > f["z"] + f["raw"]) & (z > f["z"] + BURIED_M)
 
 
 def cover(p, x0, y0, n, step=CELL_M):
@@ -235,17 +247,17 @@ def _covered(p, tris, x0, y0, mask):
 
 class Changes:
     """What differs, square by square."""
-    FIELDS = (("kind", int), ("i", int), ("j", int), ("z", float), ("a", float), ("b", float), ("road", bool), ("on", int), ("side", int))
+    FIELDS = (("kind", int), ("i", int), ("j", int), ("za", float), ("zb", float), ("a", float), ("b", float), ("road", bool), ("on", int), ("side", int))
 
     def __init__(self):
         self.rows = []
 
-    def add(self, kind, ij, z, a, b, road, on, side):
-        """a, b: the sizes in each capture; on: a name's number on that side (0: a, 1: b)."""
-        n = len(z)
+    def add(self, kind, ij, za, zb, a, b, road, on, side):
+        """za, zb: the height in each capture; a, b: the size in each; on: a name's number on that side (0: a, 1: b)."""
+        n = len(za)
         if n:
             self.rows.append([np.broadcast_to(np.asarray(v, t), n) for v, (_, t) in
-                              zip((KINDS.index(kind), ij[0], ij[1], z, a, b, road, on, side), self.FIELDS)])
+                              zip((KINDS.index(kind), ij[0], ij[1], za, zb, a, b, road, on, side), self.FIELDS)])
 
     def all(self):
         cols = [np.concatenate(c) for c in zip(*self.rows)] if self.rows else [np.zeros(0, t) for _, t in self.FIELDS]
@@ -264,19 +276,20 @@ def _window(a, b, x, y, ij, covers, out):
     def add(kind, k, pt, *what):
         out.add(kind, (ij[0][pt[k]], ij[1][pt[k]]), *(v[k] if isinstance(v, np.ndarray) else v for v in what))
 
-    def moved(pt, za, zb, road, on, names=("floor_lowered", "floor_raised")):
-        dz = zb - za
-        for kind, k in zip(names, (dz <= -MOVED_M, dz >= MOVED_M)):
-            add(kind, k, pt, zb, 0.0, dz, road, on, 1)
+    def moved(pt, za, zb, by, road, on, names=("floor_lowered", "floor_raised")):
+        for kind, k in zip(names, (by <= -MOVED_M, by >= MOVED_M)):
+            add(kind, k, pt, za, zb, 0.0, by, road, on, 1)
 
     def rooms(pt, za, zb, room_a, room_b, road, under_a, under_b):
         room_a, room_b = np.minimum(room_a, HIGH_M), np.minimum(room_b, HIGH_M)
-        add("headroom_lost", room_b <= room_a - ROOM_M, pt, zb, room_a, room_b, road, under_b, 1)
-        add("headroom_gained", room_b >= room_a + ROOM_M, pt, za, room_a, room_b, road, under_a, 0)
+        add("headroom_lost", room_b <= room_a - ROOM_M, pt, za, zb, room_a, room_b, road, under_b, 1)
+        add("headroom_gained", room_b >= room_a + ROOM_M, pt, za, zb, room_a, room_b, road, under_a, 0)
     i, j = pairs(fa, fb)
+    ok = ~(_built_over(fa, lb, i, fb["z"][j]) | _built_over(fb, la, j, fa["z"][i]))
+    i, j = i[ok], j[ok]
     pa, pb = _of(fa, i), _of(fb, j)
     road = pa["road"] | pb["road"]
-    moved(pa["pt"], pa["z"], pb["z"], road, pb["of"])
+    moved(pa["pt"], pa["z"], pb["z"], pb["z"] - pa["z"], road, pb["of"])
     rooms(pa["pt"], pa["z"], pb["z"], pa["room"], pb["room"], road, pa["under"], pb["under"])
     for mine, theirs, paired, side, own, its, word in ((fa, lb, i, 0, ga, gb, "floor_lost"), (fb, la, j, 1, gb, ga, "floor_gained")):
         f = _of(mine, np.delete(np.arange(len(mine["pt"])), paired))
@@ -289,7 +302,7 @@ def _window(a, b, x, y, ij, covers, out):
         g, r = _of(f, there), _of(raw, n[there])
         one, two = (g, r) if side == 0 else (r, g)
         k = _of({"g": ground}, there)["g"]
-        moved(g["pt"][k], one["z"][k], two["z"][k], g["road"][k], 0)
+        moved(g["pt"][k], one["z"][k], two["z"][k], (two["z"] - one["z"])[k], g["road"][k], 0)
         rooms(g["pt"], one["z"], two["z"], one["room"], two["room"], g["road"], one["under"], two["under"])
         # how far down the next thing is in the other one: nan: nothing; -1: it lies under the ground there, and did not here
         f = _of(f, ~there)
@@ -299,22 +312,23 @@ def _window(a, b, x, y, ij, covers, out):
             ok = (n >= 0) & (theirs["pt"][n] == f["pt"])
             below[ok] = np.maximum(f["z"] - theirs["z"][n], 0.0)[ok]
         below[np.isnan(below) & (its[f["pt"]] > f["z"]) & (own[f["pt"]] <= f["z"] + BURIED_M)] = -1.0
-        add(word, slice(None), f["pt"], f["z"], below, below, f["road"], f["of"], side)
+        add(word, slice(None), f["pt"], f["z"], f["z"], below, below, f["road"], f["of"], side)
     for v in (ra, rb):
         v["road"] = np.zeros(len(v["pt"]), bool)
     # (a road's number is never the ground's)
     i, j = pairs(ra, rb)
     qa, qb = _of(ra, i), _of(rb, j)
-    o = np.lexsort((pa["z"], pa["pt"]))
-    n, d = _nearest(qa["pt"], qa["z"], pa["pt"][o], pa["z"][o])
-    alone = np.ones(len(qa["pt"]), bool)
-    if len(o):
-        alone = (d > CARRIES_M) | (np.abs((pb["z"] - pa["z"])[o][n] - (qb["z"] - qa["z"])) > MOVED_M)
-    qa, qb = _of(qa, alone), _of(qb, alone)
-    moved(qa["pt"], qa["z"], qb["z"], True, qb["of"], ("road_lowered", "road_raised"))
+    # by how much more than its floor, where it has one in both
+    by, on, over = qb["z"] - qa["z"], np.ones(len(qa["pt"]), bool), []
+    for q, lv in ((qa, la), (qb, lb)):
+        f = _of(lv, lv["floor"])
+        n, d = _nearest(q["pt"], q["z"], f["pt"], f["z"])
+        on &= d <= CARRIES_M
+        over.append(np.where(d <= CARRIES_M, d if not len(f["pt"]) else q["z"] - f["z"][n], 0.0))
+    moved(qa["pt"], qa["z"], qb["z"], np.where(on, over[1] - over[0], by), True, qb["of"], ("road_lowered", "road_raised"))
     for v, paired, side, kind in ((ra, i, 0, "road_lost"), (rb, j, 1, "road_gained")):
         v = _of(v, np.delete(np.arange(len(v["pt"])), paired))
-        add(kind, slice(None), v["pt"], v["z"], np.nan, np.nan, True, v["of"], side)
+        add(kind, slice(None), v["pt"], v["z"], v["z"], np.nan, np.nan, True, v["of"], side)
 
 
 def _wide(c):
@@ -337,8 +351,8 @@ def _places(c):
         return (c["kind"][k] << 48) + ((bi[k] + di + 2 ** 22) << 24) + bj[k] + dj + 2 ** 22
     beside = np.unique(np.concatenate([block(di, dj, large) for di in (-1, 0, 1) for dj in (-1, 0, 1)]))
     group = c["kind"] * 2 + np.isin(block(0, 0, slice(None)), beside)          # (its own slopes are part of it)
-    o = np.lexsort((c["z"], bj, bi, group))
-    g, bi, bj, z = group[o], bi[o], bj[o], c["z"][o]
+    o = np.lexsort((c["zb"], bj, bi, group))
+    g, bi, bj, z = group[o], bi[o], bj[o], c["zb"][o]
     if not len(o):
         return np.zeros(0, int)
     new = np.r_[True, (g[1:] != g[:-1]) | (bi[1:] != bi[:-1]) | (bj[1:] != bj[:-1]) | (z[1:] - z[:-1] > PAIR_M)]
@@ -395,7 +409,12 @@ class Eyes:
     point is (x, y, its height in a, in b)."""
 
     def __init__(self, a, b):
-        self.sides, self.near = (a, b), {}
+        self.sides, self.near, self.houses = (a, b), {}, []
+        for s in self.sides:                    # (as they are drawn: their collision shapes are plainer)
+            got = [(o.world(s.sc) @ (s.move[0].T if s.move else np.eye(3)) + (s.move[1] if s.move else 0.0), s.sc.cap.shape(o.blob).tris)
+                   for o in s.sc.objs if o.kind == "building" and o.what != "b3dmr" and o.id.startswith("roads:")
+                   and not isinstance(s.sc.cap.shape(o.blob), str) and len(s.sc.cap.shape(o.blob).tris)]
+            self.houses.append([(v[t], v.min(0), v.max(0)) for v, t in got])
 
     def _near(self, n, x, y):
         """The side's triangles a view of this point can meet (some more, too: kept for the places beside it)."""
@@ -405,15 +424,18 @@ class Eyes:
         k = self.near[n, i, j]
         return k[_touch(self.sides[n], k, x - m, y - m, 2 * m)]
 
+    def _ground(self, n, x, y):
+        """The drawn ground's height in the capture itself (nan: a hole, or nothing)."""
+        s = self.sides[n]
+        if s.move:
+            x, y = s.sc.world_of(*s.first.latlon_of(x, y))
+        return float(s.sc.ground(x, y)[0])
+
     def _spec(self, n, eye, to):
         """render's camera there: heights go by the drawn ground of the capture itself."""
-        s = self.sides[n]
-        x, y = eye[:2]
-        lat, lon = s.first.latlon_of(x, y)
-        if s.move:
-            x, y = s.sc.world_of(lat, lon)
-        g = float(s.sc.ground(x, y)[0])
-        g = g if math.isfinite(g) else float(s.sc.ground_z or 0.0)
+        g = self._ground(n, eye[0], eye[1])
+        g = g if math.isfinite(g) else float(self.sides[n].sc.ground_z or 0.0)
+        lat, lon = self.sides[n].first.latlon_of(eye[0], eye[1])
         d = to - eye
         return (f"eye:{lat:.6f},{lon:.6f},{eye[2] - g:.1f},{math.degrees(math.atan2(d[0], d[1])) % 360:.1f},"
                 f"{math.degrees(math.atan2(d[2], math.hypot(d[0], d[1]))):.1f}")
@@ -423,14 +445,17 @@ class Eyes:
         if that is not the place's own one, "no_clear_view": the captures it is hidden in}. point: the place's own; others:
         more of its squares; along: the place's direction."""
         far = min(max(1.5 * length, 40.0), 300.0)
-        for p in [point, *others]:
-            got = self._beside(p, along, (0, 1)) or self._above(p, far, (0, 1))
-            if got:
-                if p is not point:
+
+        def view(p, sides):
+            return self._beside(p, along, sides) or self._above(p, far, sides)
+        if (one := view(point, (0, 1))):
+            return one
+        got = [view(point, (n,)) for n in (0, 1)]
+        if not all(got):
+            for p in others:
+                if (one := view(p, (0, 1))):
                     lat, lon = self.sides[0].first.latlon_of(p[0], p[1])
-                    got["camera_of"] = [round(lat, 6), round(lon, 6)]
-                return got
-        got = [self._beside(point, along, (n,)) or self._above(point, far, (n,)) for n in (0, 1)]
+                    return {**one, "camera_of": [round(lat, 6), round(lon, 6)]}
         blind = "".join(name for name, g in zip("ab", got) if not g)
         if blind == "ab":
             lat, lon = self.sides[0].first.latlon_of(point[0], point[1])
@@ -452,7 +477,9 @@ class Eyes:
             return False
         lo, hi = np.minimum(eye, to), np.maximum(eye, to)
         k = k[(box[0] <= hi[0]) & (box[2] >= lo[0]) & (box[1] <= hi[1]) & (box[3] >= lo[1])]
-        return not _hit(s.p[k], eye, to, 1.0 - 0.25 / float(np.linalg.norm(to - eye)))
+        end = 1.0 - 0.25 / float(np.linalg.norm(to - eye))
+        return not _hit(s.p[k], eye, to, end) and not any((lo <= top).all() and (hi >= low).all() and _hit(p, eye, to, end)
+                                                          for p, low, top in self.houses[n])
 
     def _above(self, point, far, sides):
         """From the air, high first."""
@@ -464,7 +491,7 @@ class Eyes:
                 t, h = math.radians(turn), math.radians(up)
                 eye = np.array([x, y, max(zs.values())]) + far * np.array([math.sin(t) * math.cos(h), math.cos(t) * math.cos(h), math.sin(h)])
                 for n in sides:
-                    if not self._free(n, wide[n], eye, np.array([x, y, zs[n] + 0.3])):
+                    if not self._free(n, wide[n], eye, np.array([x, y, zs[n] + 0.3])) or self._ground(n, eye[0], eye[1]) > eye[2] - 1.0:
                         break
                 else:
                     return self._both([self._spec(n, eye, np.array([x, y, zs[n]])) for n in sides])
@@ -542,10 +569,11 @@ def compare(sa, sb, near=None):
     late = {k for s, o in ((a, b), (b, a)) if s.loading for k in o.come - s.come}
     (ka, va), (kb, vb) = a.keys(), b.keys()
     ka, kb = ka[~np.isin(va, vb)], kb[~np.isin(vb, va)]
-    unsure = []
+    unsure, sure = [], []
     for s, k in ((a, ka), (b, kb)):
         is_late = np.array([n > 0 and s.tile[name] in late for n, name in enumerate(s.names)])
         unsure.append(k[is_late[s.of[k]]])
+        sure.append(k[~is_late[s.of[k]]])
     blk, side = sa.block, WINDOW * CELL_M
     w = (blk.n - 1) * blk.s
     at = None if near is None else (*sa.world_of(near[0], near[1]), near[2])
@@ -593,9 +621,9 @@ def compare(sa, sb, near=None):
     if _area(common) < 0.97 * whole:
         out["notes"].append(f"only {_area(common):.0f} m2 " + ("of what is that near the place are" if at else "of a's terrain block are")
                             + " in the terrain blocks of both: the rest was not looked at")
-    beyond = sum(int((~np.logical_and.reduce([_touch(s, k, *area) for area in (_judged(a), _judged(b))])).sum()) for s, k in ((a, ka), (b, kb)))
+    beyond = sum(int((~np.logical_and.reduce([_touch(s, k, *area) for area in (_judged(a), _judged(b))])).sum()) for s, k in zip((a, b), sure))
     if beyond and not at:
-        out["notes"].append(f"{beyond} triangles of roads outside the terrain block differ too: not judged, a car cannot drive there yet")
+        out["notes"].append(f"{beyond} triangles of road tiles outside the terrain block differ too: not judged, a car cannot drive there yet")
     out.update(judged=True, looked_at_m2=_area(looked), not_judged_m2=_area(missed))
     if missed:
         out["notes"].append(f"{_area(missed):g} m2 not judged: road tiles that had not come yet in one of the two")
@@ -660,14 +688,15 @@ def _told(kind, c, k, sides, eyes):
     moved = kind.endswith(("raised", "lowered"))
 
     def point(m):
-        z = float(c["z"][m])
-        return float(c["i"][m] + 0.5) * CELL_M, float(c["j"][m] + 0.5) * CELL_M, z - float(c["b"][m]) if moved else z, z
+        return float(c["i"][m] + 0.5) * CELL_M, float(c["j"][m] + 0.5) * CELL_M, float(c["za"][m]), float(c["zb"][m])
     x, y = point(w)[:2]
     lat, lon = sides[0].first.latlon_of(x, y)
     e = {"change": kind, "m2": _area(len(k)), "road_m2": _area(int(c["road"][k].sum())),
          "length_m": round(float(np.ptp(along) + 1) * CELL_M, 1), "lat": round(lat, 6), "lon": round(lon, 6)}
     e.update(eyes.find(point(w), [point(m) for m in _others(kind, c, k, w, along)], math.atan2(axes[1, 1], axes[0, 1]), e["length_m"]))
     on = collections.Counter(zip(c["side"][k].tolist(), c["on"][k].tolist())).most_common(1)[0][0]
+    if kind.startswith("headroom"):         # (what is over the told spot, not over most of the place)
+        on = c["side"][w], c["on"][w]
     name = sides[on[0]].names[on[1]] if on[1] != NONE else None
     road = k[c["road"][k]]
     if moved:

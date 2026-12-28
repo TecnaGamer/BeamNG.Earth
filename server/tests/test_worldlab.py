@@ -1576,6 +1576,32 @@ class SurfacesTest(Base):
         self.assertEqual(self.told(d)["floor_raised"], (1, 400.0, 400.0))
         self.assertEqual((set(d["m2"]), d["m2"]["headroom_gained"]["road_m2"]), ({"floor_raised", "headroom_gained"}, 0.0))
 
+    def test_two_surfaces_of_one_deck(self):
+        """0.3 m apart, and all 0.3 m higher: what was on top is still, and nothing hangs over the road."""
+        def deck(h):
+            return {"parts": {"deck": self.slab(-20, 20, z=6 + h), "walk": self.slab(-20, 20, 4, 16, z=6.3 + h)},
+                    "skin": {"road": self.slab(-20, 20, 6, 14, z=6.32 + h)}}
+        for h in (0.2, 0.3, 0.5):
+            d = self.versus(deck(0), deck(h))
+            self.assertEqual(set(d["m2"]), {"floor_raised"}, h)
+            self.assertEqual({p["most_m"] for p in d["places"]}, {h})
+
+    def test_a_road_that_moved_against_its_floor(self):
+        def road(h, over):
+            return {"parts": {"deck": self.slab(-20, 20, z=6 + h)}, "skin": {"road": self.slab(-20, 20, 6, 14, z=6 + h + over)}}
+        self.assertEqual(set(self.versus(road(0, 0.02), road(2, 0.05))["m2"]), {"floor_raised"})
+        d = self.versus(road(0, 0.02), road(2, 0.22))
+        self.assertEqual(next(p["most_m"] for p in d["places"] if p["change"] == "road_raised"), 0.2)
+
+    def test_a_floor_built_over(self):
+        """A low street that got lower still, with a new floor on what is over it: its room was lost, whatever is up there."""
+        skin = {"road": self.slab(-20, 20, 6, 14, z=0.02)}
+        d = self.versus({"parts": {"bld": self.slab(-20, 20, z=1.4, thick=0.5)}, "skin": skin},
+                        {"parts": {"tunnel": self.slab(-20, 20, z=1.4, thick=1.25)}, "skin": skin})
+        self.assertEqual(self.told(d), {"headroom_lost": (1, 320.0, 320.0), "floor_gained": (1, 400.0, 0.0)})
+        self.assertEqual(d["places"][0]["room_m_b"], 0.15)
+        self.assertIn("tunnel", d["places"][0]["under"])
+
     def test_moved(self):
         """The least that is told; the same file at another height; the most, its place, and the most on the road."""
         def deck(h):
@@ -1629,6 +1655,15 @@ class SurfacesTest(Base):
         self.assertEqual(self.seen(p, 1)[0], "deck")
         self.assertLess(self.seen(p, 1)[1], 1.5)
         self.assertNotIn("no_clear_view", p)
+        # not from under the ground: it came up over the road by 8 m in b
+        d = self.versus({"parts": {"deck": self.slab(-20, 20, z=2, thick=0.2)}}, {"z": np.full((N, N), Z + 8.0)})
+        p = next(p for p in d["places"] if p["change"] == "floor_lost")
+        self.assertEqual(p["no_clear_view"], "b")
+        self.assertEqual(self.seen(p, 0)[0], "deck")
+        # a house whose collision shape is smaller than it is drawn
+        tall = {"bld": (box(4, 30), (0, 10, Z)), "bldcol": self.slab(60, 61)}
+        d = self.versus({"parts": tall}, {"parts": {**tall, "deck": self.slab(-2, 2, 8, 12, z=0.5)}})
+        self.assertEqual({p.get("no_clear_view") for p in d["places"]}, {"ab"})
         lid = {"bld": (box(6, 3), (0, 10, Z))}                                         # (nothing can look in)
         d = self.versus({"parts": lid}, {"parts": {**lid, "deck": self.slab(-2, 2, 8, 12, z=0.5)}})
         self.assertEqual({p.get("no_clear_view") for p in d["places"]}, {"ab"})
@@ -1669,6 +1704,8 @@ class SurfacesTest(Base):
         d = self.versus(a, {"tiles": -1, "settled": False})
         self.assertEqual((d["places"], d["not_judged_m2"]), ([], 400.0))
         self.assertIn("400 m2 not judged", surfaces.text(d))
+        d = self.versus({"tiles": -1, "settled": False}, a)
+        self.assertEqual((d["places"], d["not_judged_m2"]), ([], 400.0))
         d = self.versus({**a, "tiles": 0}, {"tiles": -1})
         self.assertEqual(self.told(d)["floor_lost"], (1, 400.0, 0.0))
 

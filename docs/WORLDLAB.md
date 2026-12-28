@@ -167,9 +167,9 @@ much of it is on a road, and for each place where it is, a camera and the sizes.
 |---|---|
 | floor lost, gained | Something solid to drive or stand on is in one and not in the other within 3 m up or down. Ground is lost only where there is a hole. `above_next_m` is how far under it the next solid thing is in the other capture, `nothing_below_m2` for how much of it there is none, `under_ground_m2` for how much of it the ground is now over it (a bridge that became a bank). |
 | floor lowered, raised | By 0.05 m or more; the ground by any height. `most_m` is the most, and there the place's position is; `mean_m` the mean, `most_on_road_m` the most on the road if that is another. |
-| headroom lost, gained | The room over a floor changed by 0.1 m or more. Room over 5 m counts as 5. `room_m_a`, `room_m_b` are those of the lowest spot, `on_road_m` those of the lowest on the road if that is another; `under` is what hangs or stands over it. Room 0: a building, a rail or a barrier stands on it. |
+| headroom lost, gained | The room over a floor changed by 0.1 m or more. Room over 5 m counts as 5. `room_m_a`, `room_m_b` are those of the lowest spot, `on_road_m` those of the lowest on the road if that is another; `under` is what hangs or stands over that lowest spot. Room 0: a building, a bridge's rail or a wall stands on it. |
 | drawn road lost, gained | The road as it is drawn. Whether there is a floor under it is told apart. |
-| drawn road lowered, raised | Only where its floor did not move with it. |
+| drawn road lowered, raised | Against its floor: the sizes are by how much more it moved than the floor under it. Where one capture has no floor under it, by how much it moved. |
 
 A floor is the terrain, a deck, a tunnel, a sidewalk: what `drive` takes for solid and what looks up, has 1 m of room (0.2 m
 where it carries the drawn road), and is no building, rail or barrier. "On a road" is where the drawn road lies on it.
@@ -177,9 +177,10 @@ The text shows four places of each change, those with the most road first; `--js
 
 `camera` is for both captures (`render A --camera ...`, `render B --camera ...`): beside the place where that has a clear view,
 else from the air. Where the two need other ones, `camera` is for B and `camera_a` for A. `camera_of` is there when the
-place's own position is hidden and the camera shows another part of it. `no_clear_view` names the captures in which something
-solid is before it (`ab`: none was found, and `camera` is only a look from straight above; try `--hide deck`). Trees do not
-count. `--near LAT,LON[,M]` looks only there.
+place's own position is hidden in one of them and the camera shows another part of it. `no_clear_view` names the captures in
+which something solid is before it (`ab`: none was found, and `camera` is only a look from straight above; `--hide
+deck,road,building` takes away what is over it, but also the place itself where that is a deck). Trees do not count.
+`--near LAT,LON[,M]` looks only there.
 
 These are differences, not faults, and do not change the exit status: a new bridge is a floor gained. Whether one can drive on
 it is what `--drive` tells.
@@ -193,7 +194,9 @@ Limits:
 - An upright wall has no area seen from above. A new one on a road is told where its top is wide enough.
 - Which floor of the one world is which of the other goes by height and by which carries the road. A road moved by more than
   3 m is a floor lost and one gained.
-- Trees, street furniture and snowbanks are not looked at (`drive` does the first two).
+- Trees, street furniture, placed guard rails and jersey barriers, and snowbanks are not looked at (`drive` tells all but the
+  snowbanks as `item`).
+- A part of a building that has no underside, such as the edge beam of a parking garage, counts as standing on the floor.
 
 It takes some seconds, and up to a minute where nearly everything in a big city differs.
 
