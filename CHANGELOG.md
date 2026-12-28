@@ -140,6 +140,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - A tunnel under city streets whose entrance lay a metre or two too high should no longer be an open pit under the streets over its first metres: the road before it should come in lower instead, so that the tunnel has room for its roof (Prague, 120 m under three streets). Measured offline; not seen in a game yet (GitHub #2202).
 - Where a road forks right at a tunnel entrance, the slip road should now come down to the entrance with the main road, instead of holding one side of it up to 4 m higher (Prague). Measured offline; not seen in a game yet (GitHub #2202).
 - A block of ground up to 6 m high should no longer stand in the last metres of a lane before a tunnel entrance where another tunnel runs close beside it (Prague). Measured offline; not seen in a game yet (GitHub #2202).
+- A street that runs edge to edge beside the ramp down to a tunnel should no longer lean its slope into the ramp's lanes (Prague, about 1 m at the entrance). Measured offline; not seen in a game yet (GitHub #2202).
 
 ## 1.11.6 beta (2026-12-21)
 
