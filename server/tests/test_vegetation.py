@@ -780,9 +780,9 @@ class CellKeyTest(unittest.TestCase):
             self.assertEqual(text, self.ISO1_IDENT)
             self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1, forest=[self.FOREST]))
             self.assertEqual(v._folder(), self.ISO1_FOLDER)
-            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v36",
+            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v37",
                                                                  self.ISO1_FOLDER, str(KEY.x), f"{KEY.y}.npz"))
-            old = os.path.join(self.tmp.name, "vegetation", "v36", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
+            old = os.path.join(self.tmp.name, "vegetation", "v37", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
             built = []
 
             def build(x, y):
@@ -1115,6 +1115,97 @@ class ClumpTest(unittest.TestCase):
         self.assertEqual(int(np.sum(it.group[keep] == veg.G_CONIFER)), 5)
         self.assertEqual(int(np.sum(it.group[keep] == veg.G_CONIFER_CLUMP)), 3)
         self.assertTrue(np.all(np.diff(keep) > 0))
+
+
+class TrunkThinTest(unittest.TestCase):
+    """_thin_trunks: the tall trees' trunks TRUNK_MIN_M apart, _thin's count kept where the canopy has room, every
+    tree on the canopy, none moved."""
+
+    def _canopy(self, n=200, h=22.0):
+        hs = np.full((n, n), h, np.float32)          # a flat canopy plateau, 1 m pixels (Web Mercator, at the equator)
+        mx = (np.arange(n) + 0.5) * 1.0
+        my = 1000.0 - (np.arange(n) + 0.5) * 1.0
+        return hs, mx, my
+
+    def _nn(self, jj, ii):
+        d = np.hypot(jj[:, None] - jj[None, :], ii[:, None] - ii[None, :]).astype(float)
+        np.fill_diagonal(d, 1e9)
+        return d.min(axis=1)
+
+    def test_lattice_spaced_count_kept(self):
+        hs, mx, my = self._canopy()
+        g = np.arange(60, 140, 2)                    # a flat canopy's lattice: tops 2 m apart, 2500 / ha
+        jj, ii = [a.ravel() for a in np.meshgrid(g, g, indexing="ij")]
+        jj, ii = jj[::8], ii[::8]                    # (310 / ha: room for them at 3.5 m)
+        valid = np.zeros(hs.shape, bool)
+        valid[60:140, 60:140] = True
+        oj, oi = veg._thin_trunks(jj, ii, hs, valid, 1.0, 0.0, mx, my)
+        self.assertGreater(float(self._nn(oj, oi).min()), veg.TRUNK_MIN_M * 0.99, "no two trunks nearer")
+        self.assertGreater(len(oj), 0.9 * len(jj), "the count kept (the canopy has room)")
+        self.assertTrue(valid[oj, oi].all(), "every tree on the canopy")
+
+    def test_never_off_canopy(self):
+        hs, mx, my = self._canopy()
+        jj = np.array([100, 101, 100, 101]); ii = np.array([100, 100, 101, 101])
+        valid = np.zeros(hs.shape, bool)
+        valid[99:103, 99:103] = True                 # a single crown: no room for four trunks
+        oj, oi = veg._thin_trunks(jj, ii, hs, valid, 1.0, 0.0, mx, my)
+        self.assertEqual(len(oj), 1, "one trunk where only one fits")
+        self.assertTrue(valid[oj, oi].all())
+
+    def test_short_untouched_deterministic(self):
+        hs, mx, my = self._canopy(h=5.0)
+        jj, ii = np.array([100, 101, 102]), np.array([100, 100, 100])
+        valid = np.zeros(hs.shape, bool)
+        oj, oi = veg._thin_trunks(jj, ii, hs, valid, 1.0, 0.0, mx, my)
+        self.assertEqual(sorted(zip(oj.tolist(), oi.tolist())), [(100, 100), (101, 100), (102, 100)])
+        hs, mx, my = self._canopy()
+        rng = np.random.default_rng(1)
+        jj, ii = rng.integers(50, 150, 900), rng.integers(50, 150, 900)
+        valid = np.ones(hs.shape, bool)
+        a = veg._thin_trunks(jj, ii, hs, valid, 1.0, 0.0, mx, my)
+        b = veg._thin_trunks(jj, ii, hs, valid, 1.0, 0.0, mx, my)
+        self.assertTrue(np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1]))
+
+    def test_refill_drops_no_kept_tree_and_every_square_keeps_its_count_or_less(self):
+        """A square short of trees is filled round its neighbours' trees, never in their place."""
+        hs, mx, my = self._canopy(n=240)
+        rng = np.random.default_rng(5)
+        jj = np.concatenate([rng.integers(41, 79, 400), np.arange(42, 80, 5).repeat(8)])      # crowded | loose squares
+        ii = np.concatenate([rng.integers(41, 80, 400), np.tile(np.arange(80, 118, 5), 8)])
+        valid = np.ones(hs.shape, bool)
+        first = {}
+        ef = veg.fast._ef
+
+        class Kernel:
+            def __getattr__(self, name):
+                return getattr(ef, name)
+
+            def thin_tops(self, j, i, *a):
+                keep = ef.thin_tops(j, i, *a)
+                first.setdefault("kept", set(zip(np.asarray(j)[keep].tolist(), np.asarray(i)[keep].tolist())))
+                return keep
+        from unittest import mock
+        with mock.patch.object(veg.fast, "_ef", Kernel()):
+            oj, oi = veg._thin_trunks(jj, ii, hs, valid, 1.0, 0.0, mx, my)
+        out = set(zip(oj.tolist(), oi.tolist()))
+        self.assertTrue(first["kept"] <= out, "no kept tree swapped or dropped")
+        self.assertGreater(len(out), len(first["kept"]), "the crowded square filled")
+        self.assertGreater(float(self._nn(oj, oi).min()), veg.TRUNK_MIN_M * 0.99)
+        k = lambda j, i: np.bincount((j // 40) * 6 + i // 40, minlength=36)      # noqa: E731
+        self.assertTrue((k(oj, oi) <= k(jj, ii)).all(), "no square over its count")
+
+    def test_ground_distance_at_49_north(self):
+        """The raster's pixels are Web Mercator's: the distance is kept on the ground."""
+        dx, lat = 1.194328566955879, 49.6
+        n = 240
+        hs = np.full((n, n), 25.0, np.float32)
+        mx, my = 2.0e6 + np.arange(n) * dx, 6.3e6 - np.arange(n) * dx
+        jj, ii = (a.ravel() for a in np.mgrid[20:220:2, 20:220:2])
+        oj, oi = veg._thin_trunks(jj, ii, hs, np.ones(hs.shape, bool), dx, lat, mx, my)
+        near = float(self._nn(oj, oi).min()) * dx * np.cos(np.radians(lat))
+        self.assertGreater(near, veg.TRUNK_PER_H * 25.0 * 0.99)
+        self.assertLess(near, veg.TRUNK_PER_H * 25.0 + 2 * dx)
 
 
 class WarmTest(unittest.TestCase):
@@ -1609,6 +1700,10 @@ class ElsewhereParityTest(unittest.TestCase):
         no_forest = mock.patch.object(veg.leaftype, "evergreen_share", return_value=np.nan)
         no_forest.start()
         cls.addClassCleanup(no_forest.stop)
+        # Nor the trunks' spacing, which moves the baseline's trees worldwide (TrunkThinTest).
+        no_spacing = mock.patch.object(veg, "_thin_trunks", side_effect=lambda jj, ii, *a: (jj, ii))
+        no_spacing.start()
+        cls.addClassCleanup(no_spacing.stop)
 
     @classmethod
     def place(cls, lat, lon):
