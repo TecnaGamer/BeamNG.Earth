@@ -21,6 +21,7 @@ import math
 import os
 import re
 import threading
+import unicodedata
 
 import numpy as np
 
@@ -123,6 +124,25 @@ def clean(text):
     return " ".join(str(text).split())
 
 
+CAPS_KINDS = frozenset(("continent", "country", "state", "land", "district"))     # drawn in capitals, as streets are
+
+
+def capitals(text):
+    """A label's text in capitals, as the map draws CAPS_KINDS and streets: here and not in the mod, whose Lua knows the
+    capitals of ASCII letters only ("CURAçAO"). A letter and its combining mark are made one where Unicode has the pair
+    (the game's text drawing does not put them together), and Georgian stays as it is: it is written without capitals
+    (Unicode's upper() gives the headline forms, U+1C90, that few fonts have)."""
+    return unicodedata.normalize("NFC", "".join(c if "\u10d0" <= c <= "\u10ff" else c.upper() for c in text))
+
+
+def written(rows):
+    """Label rows with the texts of CAPS_KINDS in capitals (changed in place; streets come so from street_text)."""
+    for r in rows:
+        if r[0] in CAPS_KINDS:
+            r[1] = capitals(r[1])
+    return rows
+
+
 def _norm(name):
     return re.sub(r"[^a-z0-9]", "", str(name).lower())
 
@@ -167,7 +187,7 @@ def street_text(name):
         words[-1] = _ABBREV[words[-1].lower()]
     if len(words) > 2 and words[-1].lower() in _DIRS:
         words[-1] = _DIRS[words[-1].lower()]
-    return " ".join(words).upper()
+    return capitals(" ".join(words))
 
 
 def street_spacing(zoom):
