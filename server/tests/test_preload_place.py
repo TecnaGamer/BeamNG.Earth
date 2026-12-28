@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import earthd  # noqa: E402
@@ -479,6 +480,63 @@ class ConnectionTest(unittest.TestCase):
         earthd.Connection.preload_place(conn, {"lat": "x", "lon": 2.0})
         earthd.Connection.preload_place(conn, {"lat": 95.0, "lon": 2.0})
         self.assertEqual([(round(a, 3), round(b, 3), m) for a, b, m in got], [(40.7, 2.0, "hover"), (40.7, 2.0, "pick")])
+
+
+class ModelsPrefetchTest(unittest.TestCase):
+    """Server.models_prefetch: one early 3dmr fetch at a time, the newest place wins, nothing of it on the caller's thread."""
+
+    def server(self, **kw):
+        s = SimpleNamespace(buildings=True, net=SimpleNamespace(offline_flag=False), out_dir="/nowhere/temp/x", **kw)
+        s._models_ahead = lambda: earthd.Server._models_ahead(s)
+        return s, lambda lat, lon: earthd.Server.models_prefetch(s, lat, lon)
+
+    def test_newest_wins_one_at_a_time(self):
+        s, ask = self.server()
+        began, go, seen, threads = threading.Semaphore(0), threading.Event(), [], set()
+        running, most = [0], [0]
+
+        def near(lat, lon, cache_dir, wanted):
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+            threads.add(threading.current_thread().name)
+            self.assertTrue(wanted())
+            began.release()
+            go.wait(10)
+            seen.append((lat, wanted()))
+            running[0] -= 1
+            return 1
+        with mock.patch("threedmr.prefetch_near", side_effect=near), \
+                mock.patch("threedmr.enabled", side_effect=lambda: threads.add(threading.current_thread().name) or True):
+            ask(48.1, 2.1)
+            self.assertTrue(began.acquire(timeout=30))
+            for lat in (10.1, 20.1, 30.1):
+                ask(lat, 2.1)
+            go.set()
+            end = time.monotonic() + 30
+            while s._models_busy and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertEqual(seen, [(48.1, False), (30.1, True)])
+            ask(40.1, 2.1)              # (idle again: a new thread)
+            while s._models_busy and time.monotonic() < end:
+                time.sleep(0.01)
+        self.assertEqual(seen[2:], [(40.1, True)])
+        self.assertEqual((most[0], threads), (1, {"3dmr-place"}))
+
+    def test_off_offline_and_a_failure(self):
+        s, ask = self.server()
+        with mock.patch("threedmr.prefetch_near", side_effect=RuntimeError("x")) as near:
+            s.net.offline_flag = True
+            ask(1.0, 2.0)
+            self.assertNotIn("_models_busy", s.__dict__)
+            s.net.offline_flag = False
+            for enabled in (False, True):
+                with mock.patch("threedmr.enabled", return_value=enabled):
+                    ask(1.0, 2.0)
+                    end = time.monotonic() + 30
+                    while s._models_busy and time.monotonic() < end:
+                        time.sleep(0.01)
+                self.assertFalse(s._models_busy)
+                self.assertEqual(near.call_count, int(enabled))
 
 
 class AnchorIdTest(unittest.TestCase):
