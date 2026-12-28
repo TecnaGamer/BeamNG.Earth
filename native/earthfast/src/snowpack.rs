@@ -2174,8 +2174,9 @@ mod tests {
         assert!(parse_index(b"{\"builds\":[],\"format\":\"bsnp\",\"version\":1").is_err());
     }
 
-    /// Shared with the Python binding test on both CI platforms.
-    const SELFTEST_1_6: u64 = 6_581_596_832_940_474_639;
+    /// Shared with the Python binding test on both CI platforms. Was 6581596832940474639 until tq712: the sample's roads
+    /// start by the live replays' rule (cold_roads), and the start under another depth moves their bytes.
+    const SELFTEST_1_6: u64 = 3_874_082_706_092_066_711;
 
     #[test]
     fn selftest_golden() {
