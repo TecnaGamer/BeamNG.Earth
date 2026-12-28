@@ -10,7 +10,6 @@ local M = {}
 
 M.enabled = true         -- settings navHud
 M.voice = 'voice'        -- settings navVoice: 'off' | 'chime' | 'voice'
-M.heard = 'voice'        -- (the last one that is not off: the maps' switch turns it on again)
 M.limit = 'route'        -- settings navLimit: 'off' | 'route' | 'always'
 M.SEND_S = 0.25
 M.LIMIT_S = 1.0          -- the road under the car is looked up this often
@@ -109,7 +108,7 @@ function M.build(g, sign, metric, at)
     if type(lanes) == 'table' and #lanes > 1 and #lanes <= M.LANES_MAX and g.dist <= M.LANES_M then
       v.lanes = {}
       for k, l in ipairs(lanes) do
-        v.lanes[k] = { arrow = guidance.svg(guidance.laneStrokes(l.indications)), ok = l.valid and true or false }
+        v.lanes[k] = { arrow = guidance.svg(guidance.laneStrokes(l.indications, n.step.driving_side)), ok = l.valid and true or false }
       end
     end
   end
@@ -124,11 +123,6 @@ function M.build(g, sign, metric, at)
     lanesKey, v.left, v.time or '', v.arrival or '', v.stop or '', v.on or '', v.rerouting or '',
     sign and (sign.text .. tostring(sign.over) .. tostring(sign.sure)) or '' }, '|')
   return v
-end
-
-function M.setVoice(v)
-  M.voice = v
-  if v ~= 'off' then M.heard = v end
 end
 
 local function letters(s) return select(2, s:gsub('[^\128-\191]', '')) end      -- (UTF-8: not its bytes)
@@ -179,7 +173,8 @@ function M.update(now, shown, player, gps, api)
     return
   end
   local metric = gps.metric()
-  if g and g.next and M.voice ~= 'off' and not g.rerouting and not g.lost and g.speed > 0.5 then
+  -- (nor while it drives against the route: back at a turn it has made, it was told to make it again)
+  if g and g.next and M.voice ~= 'off' and not (g.rerouting or g.lost or g.unsure) and g.speed > 0.5 and (g.pace or 0) > -0.5 then
     local when = guidance.due(mem, g.version .. ':' .. g.index, g.dist, g.speed, metric)
     if when then M.say(M.sentence(g, when, metric)) end
   end
@@ -334,7 +329,7 @@ end
 
 function M._reset()
   view, mem, nextAt, limitAt, limitNow, broken, cols = nil, {}, -math.huge, -math.huge, nil, false, {}
-  M.enabled, M.voice, M.heard, M.limit, M.lastSaid = true, 'voice', 'voice', 'route', nil
+  M.enabled, M.voice, M.limit, M.lastSaid = true, 'voice', 'route', nil
   fitted, nFitted = {}, 0
 end
 

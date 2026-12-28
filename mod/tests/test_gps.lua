@@ -603,6 +603,56 @@ do
     'standing beside the road (a car park): no plan')
   T.check(select(2, G.strayed(3, 44, 20, 9)) == nil, 'back within 45 m: forgotten')
 
+  -- driving back along the route, standing, off it: the guess between two checks goes the car's way, or nowhere
+  G.clear()
+  clock = clock + 1000
+  player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+  G.setDestination(0, 10, 'East')
+  plan(east, 10000, steps)
+  player.x, player.lon, player.vx = 500, 0.5, -10
+  G.update(anchor, player)
+  T.near(G.guide(clock + 1).dist, 510, 1e-3, 'driving back: the turn is further away')
+  T.check(G.guide(clock).pace == -10, 'and known to drive against the route')
+  player.vx = 0
+  G.update(anchor, player)
+  T.near(G.guide(clock + 1).eta, G.guide(clock).eta, 1e-9, 'standing: the time left stands too')
+  -- past the exit, 50 m off for less than 4 s, then under the road the route goes on by: still off it, still the same 4 s
+  local over = { { 0, 0 }, { 0, 1 }, { 0.3, 1.2 }, { 0.3, 1.6 }, { -1, 1.6 } }
+  G.clear()
+  clock = clock + 1000
+  player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+  G.setDestination(-1, 1.6, 'South')
+  plan(over, 2680, { { type = 'depart', offset = 0, distance = 1000, duration = 50, location = at(0, 0) },
+    { type = 'off ramp', modifier = 'slight left', offset = 1000, distance = 1680, duration = 100, location = at(0, 1) },
+    { type = 'arrive', offset = 2680, distance = 0, duration = 0, location = at(-1, 1.6) } })
+  local function on(x, dt)
+    clock = clock + (dt or 1)
+    player.x, player.lon, player.vx = x, x / 1000, 36
+    G.update(anchor, player)
+    return G.guide(clock)
+  end
+  on(980, 100)
+  requests = 0
+  T.check(not on(1016).unsure, 'on the route')
+  T.check(on(1100).unsure and not G.guide(clock).lost, 'off it, not yet long enough for a new plan: unsure at once')
+  T.check(on(1590).unsure and requests == 0, 'under the bridge: not back on it')
+  on(1626); on(1662); on(1698)
+  T.check(requests == 1, 'planned again 4 s after it left the route, bridge or not')
+
+  -- a round trip that ends a hair nearer to the car than it starts, the car standing: at its start
+  G.clear()
+  clock = clock + 1000
+  player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+  G.setRoute({ { lat = 0, lon = 2 }, { lat = 0, lon = 0.001 } })
+  G.update(anchor, player)
+  answer = { points = { { 0, 0.004 }, { 0, 2 }, { 0, 0.001 } }, dist = 3995, dur = 300, steps = {
+    { type = 'depart', offset = 0, distance = 1996, duration = 150, location = at(0, 0.004) },
+    { type = 'arrive', offset = 1996, distance = 0, duration = 0, location = at(0, 2) },
+    { type = 'depart', offset = 1996, distance = 1999, duration = 150, location = at(0, 2) },
+    { type = 'arrive', offset = 3995, distance = 0, duration = 0, location = at(0, 0.001) } } }
+  G.update(anchor, player)
+  T.check(G.status() and G.status().remaining > 3900 and not G.guide(clock).next.final, 'the whole trip ahead')
+
   -- a round trip on one road, 5 km out and back: a rebase on the way back keeps the way back
   G.clear()
   player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }

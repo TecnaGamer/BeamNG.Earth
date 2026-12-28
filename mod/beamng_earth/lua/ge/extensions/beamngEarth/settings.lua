@@ -363,6 +363,8 @@ M.SCHEMA = {
   routeAvoidHighways = { kind = 'bool', default = false, label = 'GPS: avoid highways' },     -- (GitHub #330)
   devOutlineKm = { kind = 'number', default = 3, min = 0.5, max = 20, label = 'Dev outlines radius (km)' },
   devMapKm = { kind = 'number', default = 10, min = 1, max = 80, label = 'Dev mini-map radius (km)' },
+  -- not on the page: what the maps' switch turns the announcements on to again (M.uiGpsVoice)
+  navVoiceOn = { kind = 'enum', default = 'voice', values = { 'chime', 'voice' }, label = 'Turn announcements, when on' },
   -- not on the page (not in ORDER): the welcome version last shown (EarthWelcome.vue)
   welcomeSeen = { kind = 'number', default = 0, min = 0, max = 1000, label = 'Welcome page seen (version)' },
   -- not on the page: the newer version whose update notice the player dismissed (core.lua drawUpdateNotice)
@@ -391,7 +393,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
 
 -- Stored but not on the settings page
 M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, qualityDetected = true, telemetryChoice = true,
-  airTrafficConsent = true }
+  airTrafficConsent = true, navVoiceOn = true }
 
 -- The quality presets: each sets these knobs at once ('high' = the defaults before presets existed, 2026-10-28). A
 -- Steam Deck on Handheld in a forest (Patapsco, 2026-10-28): low 37.0 fps, high 31.5, ultra 30.9; 'medium' (its first-run
@@ -1039,7 +1041,7 @@ M.APPLY = {
   statusBar = function(v) require('beamngEarth/statusbar').enabled = v and true or false end,
   navHud = function(v) require('beamngEarth/navhud').enabled = v and true or false end,
   navLimit = function(v) require('beamngEarth/navhud').limit = v end,
-  navVoice = function(v) require('beamngEarth/navhud').setVoice(v) end,
+  navVoice = function(v) require('beamngEarth/navhud').voice = v end,
   creditsCorner = function(v) credits.setCorner(v) end,
   creditsSize = function(v) credits.setSize(v) end,
   cacheCapGb = function()
@@ -1085,6 +1087,7 @@ function M.set(key, v, fromPage)
     end
   end
   values[key] = val
+  if key == 'navVoice' and val ~= 'off' then values.navVoiceOn = val end
   local follows = false
   for _, k in ipairs(M.PRESET_KEYS) do if k == key then follows = true end end
   if follows then values.quality = M.matchingPreset() or 'custom' end     -- (a knob moved: Custom, or the preset it now is)
@@ -1515,7 +1518,7 @@ end
 
 -- The maps' switch for the turn announcements: off, or on again as they were (a chime stays a chime).
 function M.uiGpsVoice(on)
-  return M.uiSet('navVoice', on and require('beamngEarth/navhud').heard or 'off')
+  return M.uiSet('navVoice', on and values.navVoiceOn or 'off')
 end
 
 -- The planned route's directions for the maps' list (navhud.list), or nil.

@@ -267,11 +267,12 @@ function M.strokes(step, out)
   return arrow(ANGLE[m] or 0)
 end
 
--- One lane's arrows from its indications ({ 'straight', 'right' }...): each way it may go, from one stem.
-function M.laneStrokes(indications)
+-- One lane's arrows from its indications ({ 'straight', 'right' }...): each way it may go, from one stem. drivingSide:
+-- the step's (a U-turn's way).
+function M.laneStrokes(indications, drivingSide)
   local out = {}
   for _, ind in ipairs(indications or {}) do
-    if ind == 'uturn' then for _, s in ipairs(M.strokes({ type = 'turn', modifier = 'uturn' })) do out[#out + 1] = s end
+    if ind == 'uturn' then for _, s in ipairs(M.strokes({ type = 'turn', modifier = 'uturn', driving_side = drivingSide })) do out[#out + 1] = s end
     elseif ANGLE[ind] then
       local deg = ANGLE[ind]
       if deg == 0 then
@@ -367,12 +368,13 @@ end
 M.FAR = { { mps = 22, m = 2000, mi = 1609.344 }, { mps = 13, m = 800, mi = 804.672 } }   -- first word, by speed (~80, ~47 km/h)
 M.NEAR_S, M.NEAR_M = 13, 150        -- second word: this many s ahead, at least this far
 M.NOW_S, M.NOW_M = 4, 35            -- at the turn
+M.AGAIN = 0.6                       -- the second word: at this share of the first one's distance, at most
 
--- mem: what was said for the maneuver ahead ({ key, far, near, now }: kept by the caller, changed here). key: the
+-- mem: what was said for the maneuver ahead ({ key, far, farAt, near, now }: kept by the caller, changed here). key: the
 -- maneuver (its index and the route's version). dist m to it at speed m/s. -> 'far', 'near', 'now' or nil. Each is said
 -- once; a later one leaves the earlier ones out (a route that starts 100 m before a turn says only "turn right").
 function M.due(mem, key, dist, speed, metric)
-  if mem.key ~= key then mem.key, mem.far, mem.near, mem.now = key, nil, nil, nil end
+  if mem.key ~= key then mem.key, mem.far, mem.farAt, mem.near, mem.now = key, nil, nil, nil, nil end
   local nowAt = math.max(M.NOW_M, speed * M.NOW_S)
   if dist <= nowAt then
     if mem.now then return nil end
@@ -382,9 +384,13 @@ function M.due(mem, key, dist, speed, metric)
   local nearAt = math.max(M.NEAR_M, speed * M.NEAR_S)
   if dist <= nearAt then
     if mem.near then return nil end
-    mem.far, mem.near = true, true
+    mem.far = true
     -- (just before "turn right": "in 50 m, turn right" would run into it)
-    if dist < nowAt * 1.5 then return nil end
+    if dist < nowAt * 1.5 then mem.near = true return nil end
+    -- (a little later: at a distance that can be said, and well past the first word: a car that sped up after "in 300
+    -- metres" heard it twice)
+    if not M.spokenFits(dist, metric) or (mem.farAt and dist > M.AGAIN * mem.farAt) then return nil end
+    mem.near = true
     return 'near'
   end
   for _, f in ipairs(M.FAR) do
@@ -393,7 +399,7 @@ function M.due(mem, key, dist, speed, metric)
       if mem.far then return nil end
       if dist <= at and dist < nearAt * 1.4 then mem.far = true
       elseif dist <= at and M.spokenFits(dist, metric) then       -- (else a little later, at a distance that can be said)
-        mem.far = true
+        mem.far, mem.farAt = true, dist
         return 'far'
       end
       return nil

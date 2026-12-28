@@ -1234,4 +1234,14 @@ do
   T.check(has(s, 'close other programs') and not has(s, 'raise it'), 'the computer short of memory: not Max RAM')
   T.check(not has(settings.memoryLine({ usedMB = 1, limitMB = 2, effMB = 2, setting = 32 }), 'slowly'), 'not over: nothing')
 end
+-- the maps' switch for the turn announcements: a chime is a chime again, the next day too
+do
+  settings.uiSet('navVoice', 'chime')
+  settings.uiGpsVoice(false)
+  T.check(settings.get('navVoice') == 'off' and files[settings.FILE].navVoiceOn == 'chime', 'off, the chime in the file')
+  settings.load()
+  settings.uiGpsVoice(true)
+  T.check(settings.get('navVoice') == 'chime', 'on again: the chime')
+  settings.uiSet('navVoice', 'voice')
+end
 T.done('test_settings')

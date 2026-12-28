@@ -101,6 +101,8 @@ for _, t in ipairs({ 'turn', 'fork', 'merge', 'on ramp', 'off ramp', 'roundabout
   end
 end
 T.check(N.svg({ { 1, 2, 3, 4 }, { 5, 6, 7, 8 } }) == 'M1.0 2.0L3.0 4.0M5.0 6.0L7.0 8.0', 'as an SVG path')
+T.check(N.svg(N.laneStrokes({ 'uturn' }, 'left')) == N.svg(N.strokes({ type = 'turn', modifier = 'uturn', driving_side = 'left' }))
+  and N.svg(N.laneStrokes({ 'uturn' }, 'left')) ~= N.svg(N.laneStrokes({ 'uturn' })), 'a U-turn lane turns the way the traffic drives')
 T.check(#N.laneStrokes({ 'straight', 'right' }) == 4 and #N.laneStrokes({ 'none' }) == 1, "a lane's arrows")
 local right = N.strokes({ type = 'turn', modifier = 'right' })[1]
 T.check(right[5] > right[3] and N.strokes({ type = 'turn', modifier = 'left' })[1][5] < 12, 'right is right')
@@ -133,6 +135,28 @@ T.check(drive(3000, 8) == 'near:150 now:30' or drive(3000, 8) == 'near:150 now:4
 T.check(drive(100, 8) == 'near:100 now:40' or drive(100, 8) == 'near:100 now:30', 'a turn soon after the last: ' .. drive(100, 8))
 T.check(drive(50, 10) == 'now:40', 'right after the start: only the turn itself: ' .. drive(50, 10))
 T.check(drive(1700, 30) == 'far:1180 near:390 now:120', 'started 1.7 km before the turn: said at a distance that is true: ' .. drive(1700, 30))
+do   -- out of a turn 310 m before the next one, speeding up: "in 300 metres" once
+  local mem, d, v, out = {}, 310, 14, {}
+  while d > 0 do
+    local w = N.due(mem, 'a', d, v, true)
+    if w then out[#out + 1] = w .. ' ' .. select(2, N.spoken(d, true)) end
+    v = math.min(22, v + 0.5); d = d - v * 0.25
+  end
+  T.check(out[1] == 'far 300' and out[2] == 'near 200' and out[3]:match('^now') and #out == 3, 'not twice: ' .. table.concat(out, ', '))
+end
+for _, metric in ipairs({ true, false }) do     -- at every speed: the second word and the last, at a true distance
+  local bad = {}
+  for v = 3, 85 do
+    local mem, d, said = {}, 5000, {}
+    while d > 0 do
+      local w = N.due(mem, 'a', d, v, metric)
+      if w then said[w] = true; if w ~= 'now' and not N.spokenFits(d, metric) then bad[#bad + 1] = v end end
+      d = d - v * 0.25
+    end
+    if not (said.near and said.now) then bad[#bad + 1] = -v end
+  end
+  T.check(#bad == 0, 'm/s with a wrong or missing prompt: ' .. table.concat(bad, ' '))
+end
 T.check(N.spokenFits(1609, false) and not N.spokenFits(1190, false) and N.spokenFits(900, false), 'half a mile is not 0.7')
 do
   local mem = {}

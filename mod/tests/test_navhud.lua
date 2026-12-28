@@ -121,16 +121,14 @@ do
   local l = H.list(there(0)).steps
   T.check(l[1].text == 'Your stop' and l[2].text == 'Your destination is on the right', 'and listed so')
 end
--- off the route with no plan coming: quiet, and not "finding a new route"
-do
-  H._reset(); sent, s = {}, along[2] - 100
-  local lost = { metric = gps.metric, guide = function() local x = gps.guide(); x.lost = true; return x end }
-  H.update(1, true, player, lost, api)
-  T.check(#sent == 0 and H.current().rerouting == nil and H.current().action, 'lost: nothing said')
+-- off the route with no plan coming, beside it, driving against it: quiet, and not "finding a new route"
+for key, value in pairs({ lost = true, unsure = true, pace = -10 }) do
+  H._reset(); sent, s = {}, along[2] - 20
+  H.update(1, true, player, { metric = gps.metric, guide = function() local x = gps.guide(); x[key] = value; return x end }, api)
+  T.check(#sent == 0 and H.current().rerouting == nil and H.current().action, key .. ': nothing said')
 end
--- the maps' switch: a chime stays a chime
-H.setVoice('chime'); H.setVoice('off')
-T.check(H.voice == 'off' and H.heard == 'chime', 'off, and on again as it was')
+H.update(2, true, player, gps, api)
+T.check(#sent == 1, 'and said once it drives along it')
 H._reset()
 
 -- the sign

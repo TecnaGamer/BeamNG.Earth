@@ -45,6 +45,7 @@ M.OFF_NEAR_MPS = 3
 M.REROUTE_S = 8
 M.REROUTE_MAX_S = 60
 M.REROUTE_MOVED_M = 30   -- (a car standing off the route, on an airfield: one plan from there, not one after another)
+M.LEAP_M = 30            -- (back on the route after so far along it, where it was met again)
 M.SETTLED_OFF_M = 30
 M.SETTLED_M = 200
 local REROUTE_MAX_AGL_M = 100 -- don't keep asking for road plans while flying above them
@@ -148,6 +149,7 @@ local autoBlocked = false
 local stillSince = nil
 local progRemaining, progAt = nil, nil   -- the remaining route distance last seen go down, and when (AUTO_NOPROGRESS_S)
 local strayedAt = nil       -- the car is OFF_NEAR_M off the route since then
+local leaptS = nil          -- ... and was then found by another part of the route: where on it (nil: no)
 local reroutes, acceptedS = 0, nil   -- off-route plans in a row (rerouteWait), and the route distance the last plan began at
 local rerouting = false     -- the plan asked for is one of those
 local askedAt = nil         -- where the car was when the last plan was asked for { lat, lon }
@@ -364,7 +366,7 @@ local function newLeg()
   autoFinished = nil
   route, routeError, pendingId, enu, progress, info, progressS = nil, nil, nil, nil, 1, nil, nil
   leastRemaining, routeFails, routeRetryAt = nil, 0, nil
-  strayedAt, reroutes, acceptedS, rerouting = nil, 0, nil, false
+  strayedAt, leaptS, reroutes, acceptedS, rerouting = nil, nil, 0, nil, false
   routedTo, lastCheck, lastRequest = nil, -math.huge, -math.huge     -- plan and route at the next update
   downloadProgress = nil         -- the previous destination's bar, not this one's (its own push is coming)
   autoForce = true
@@ -475,21 +477,24 @@ end
 -- Turn-by-turn now (nil without a planned route with steps): { version, index, next, after, dist, afterDist, on, left, eta,
 -- off, rerouting, lost, stop }. next / after: the maneuver ahead and the one past it (guidance.lua's entries), dist /
 -- afterDist m to them, on: the step being driven, left m and eta s to the end of this leg, stop: it ends at a stop of the
--- maps' queue, rerouting: a new plan is on its way, lost: off the route. Between two checks the car is taken on along the route at its speed.
+-- maps' queue, rerouting: a new plan is on its way, lost: off the route,
+-- unsure: beside it, or found by another part of it (nothing is announced). pace: m/s along the route, negative against it:
+-- between two checks the car is taken on by it.
 function M.guide(now)
   local g = route and route.guide
   if not g or not info or not info.along then return nil end
   local dt = math.max(0, math.min(1.5, (now or os.clock()) - info.clock))
-  local at = info.along + ((info.off or 0) <= M.OFF_NEAR_M and info.speed or 0) * dt
+  local pace = (info.off or 0) <= M.OFF_NEAR_M and info.pace or 0
+  local at = math.max(0, info.along + pace * dt)
   local nxt, after, on, index = guidance.at(g, math.min(at, g.total))
   -- (a maneuver is passed when a check finds the car past it, not by the guess between two)
   local seen, seenAfter, _, seenIndex = guidance.at(g, info.along)
   if seenIndex ~= index then nxt, after, index = seen, seenAfter, seenIndex end
   return { version = route.version, guide = g, index = index, next = nxt, after = after,
     dist = nxt and math.max(0, nxt.at - at), afterDist = nxt and after and after.at - nxt.at, on = g.steps[on],
-    left = math.max(0, info.remaining - (at - info.along)), eta = info.eta and math.max(0, info.eta - dt),
+    left = math.max(0, info.remaining - (at - info.along)), eta = info.eta and math.max(0, info.eta - (pace > 0.5 and dt or 0)),
     off = info.off, rerouting = info.rerouting or pendingId ~= nil, lost = info.strayed == true, stop = chained or nil,
-    speed = info.speed }
+    unsure = (info.off or 0) > M.OFF_NEAR_M or leaptS ~= nil, pace = pace, speed = info.speed }
 end
 
 -- The planned route for the map: { version, points = {{lat, lon}...}, dist, dur, elev = {{distM, elevM}...} } or nil.
@@ -1538,9 +1543,9 @@ local function step(anchor, player)
         route.along = guidance.along(route.points, route.dist)
         route.guide = guidance.prepare(route.points, route.along, route.steps)
         if rerouting then reroutes = reroutes + 1 end
-        strayedAt, acceptedS, rerouting = nil, nil, false
+        strayedAt, leaptS, acceptedS, rerouting = nil, nil, nil, false
         routeError, enu, routedTo, leastRemaining, routeFails = nil, nil, nil, nil, 0
-        progress, progressS = 1, nil       -- (the car's place on the old route is not one on this one)
+        progress, progressS = 1, 0         -- (a plan starts at the car: a round trip's end beside it is not its place)
         autoForce = true
       else
         routeError = r.error or 'no route'
@@ -1603,6 +1608,7 @@ local function step(anchor, player)
   if route then
     local e = toEnu(anchor)
     local n = #e.x
+    local wasS = progressS
     local vx, vy = player.vx or 0, player.vy or 0
     local i, t, off = M.routePosition(e.x, e.y, e.cum, player.x, player.y, vx, vy, progressS, progress - 5,
       progress + 400)
@@ -1623,8 +1629,19 @@ local function step(anchor, player)
     local back
     back, leastRemaining = M.backtracking(leastRemaining, info.remaining, speed)
     info.speed = physicsRunning and speed or 0      -- (paused: M.guide does not take the car on)
+    -- (the speed along the route: M.guide)
+    local sx, sy = e.x[i + 1] - e.x[i], e.y[i + 1] - e.y[i]
+    local sl = math.sqrt(sx * sx + sy * sy)
+    info.pace = physicsRunning and (sl > 0 and (vx * sx + vy * sy) / sl or speed) or 0
+    -- Off the route, and near it again further along: on it only once the car follows it there. (Past an exit, under the
+    -- bridge of the crossroad the route goes on by, a motorway's car was "back on it", and planned again that much later.)
+    if strayedAt and not leaptS and wasS and off <= M.OFF_NEAR_M and math.abs(progressS - wasS) > M.LEAP_M + 3 * speed then
+      leaptS = progressS
+    end
+    if leaptS and math.abs(progressS - leaptS) >= M.LEAP_M then leaptS = nil end
     local strayed
-    strayed, strayedAt = M.strayed(strayedAt, off, speed, now)
+    strayed, strayedAt = M.strayed(strayedAt, leaptS and math.max(off, M.OFF_NEAR_M + 1) or off, speed, now)
+    if not strayedAt then leaptS = nil end
     info.strayed = strayed
     -- off the route: is a new plan coming? (not the daily limit's wait, a failed plan's, from the air, or from where the
     -- last plan was made)
