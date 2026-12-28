@@ -1127,7 +1127,7 @@ def cmd_pins(a):
     if wait_weekly(md) is None:
         raise Drift("the weekly datasets' manifests could not be had")
     osm = md.osm_tags_build() if hasattr(md, "osm_tags_build") else None
-    if osm in (None, "layercake", "none"):
+    if not decisions.immutable_osm(osm):
         raise Drift(f"the OSM road tags' build is {osm!r}, not a shard build")
     cip_now = check_cip(cfg["cip"], md)                 # (the reader by the configured mode; its real data builds)
     required = decide_weekly(md)                        # (each weekly manifest itself, not the CIP pin's answer)

@@ -1,0 +1,268 @@
+{
+  "bne_lp_wood": {
+    "name": "bne_lp_wood",
+    "mapTo": "bne_lp_wood",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "fdc2eb17-690f-5fdc-b83e-276ff4194037",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.866,
+          0.805,
+          0.746,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "baseColorMap": "/assets/materials/tileable/wood/ut_bld_wood_old/t_ut_bld_wood_old_b.color.dds",
+        "normalMap": "/assets/materials/tileable/wood/ut_bld_wood_old/t_ut_bld_wood_old_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/wood/ut_bld_wood_old/t_ut_bld_wood_old_r.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_lp_shingle": {
+    "name": "bne_lp_shingle",
+    "mapTo": "bne_lp_shingle",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "5433ad78-fb0f-5f6b-a729-cec48a910a38",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.334,
+          0.382,
+          0.338,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "baseColorMap": "/assets/materials/tileable/roofing/eca_bld_wood_rooftiles/t_eca_bld_wood_rooftiles_b.color.dds",
+        "normalMap": "/assets/materials/tileable/roofing/eca_bld_wood_rooftiles/t_eca_bld_wood_rooftiles_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/roofing/eca_bld_wood_rooftiles/t_eca_bld_wood_rooftiles_r.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_lp_stone": {
+    "name": "bne_lp_stone",
+    "mapTo": "bne_lp_stone",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "9e24de6c-440a-5180-915d-75cac0a5ed7a",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.748,
+          0.709,
+          0.652,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "baseColorMap": "/assets/materials/tileable/plaster/m_worn_brushed_plaster/t_worn_brushed_plaster_b.color.dds",
+        "normalMap": "/assets/materials/tileable/plaster/m_worn_brushed_plaster/t_worn_brushed_plaster_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/plaster/m_worn_brushed_plaster/t_worn_brushed_plaster_r.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_lp_ash": {
+    "name": "bne_lp_ash",
+    "mapTo": "bne_lp_ash",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "fb634363-340c-5069-a2c2-aa2eac08e951",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.196,
+          0.187,
+          0.193,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 1.0,
+        "baseColorMap": "/assets/materials/tileable/soil/m_dirt/t_gm_dirt_d.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_lp_oak": {
+    "name": "bne_lp_oak",
+    "mapTo": "bne_lp_oak",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "76912d8b-5a01-50e9-8128-dba83cb35dc3",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.396,
+          0.319,
+          0.242,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "baseColorMap": "/assets/materials/tileable/wood/t_wood_old_pole/t_wood_old_pole_b.color.dds",
+        "normalMap": "/assets/materials/tileable/wood/t_wood_old_pole/t_wood_old_pole_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/wood/t_wood_old_pole/t_wood_old_pole_r.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_lp_iron": {
+    "name": "bne_lp_iron",
+    "mapTo": "bne_lp_iron",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "06bdfdff-c4a5-5e85-bc53-c8d4a8fdb21b",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.079,
+          0.082,
+          0.094,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.6,
+        "baseColorMap": "/assets/materials/tileable/metal/metal_paint/metal_paint_d.color.dds",
+        "normalMap": "/assets/materials/tileable/metal/metal_paint/metal_paint_nm.normal.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_lp_tin": {
+    "name": "bne_lp_tin",
+    "mapTo": "bne_lp_tin",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "89c721ff-fc9f-521c-ae7f-eed98dc1e401",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.338,
+          0.442,
+          0.388,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.7,
+        "baseColorMap": "/assets/materials/tileable/metal/metal_paint/metal_paint_d.color.dds",
+        "normalMap": "/assets/materials/tileable/metal/metal_paint/metal_paint_nm.normal.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_lp_paint": {
+    "name": "bne_lp_paint",
+    "mapTo": "bne_lp_paint",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "91d4a729-94df-57c9-aede-2d0bb31e7c40",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.8,
+          0.81,
+          0.8,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.6
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_lp_niche": {
+    "name": "bne_lp_niche",
+    "mapTo": "bne_lp_niche",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "36cfb79e-402b-58d3-84a9-3cf35cd00fe0",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.04,
+          0.04,
+          0.04,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.9
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_lp_galv": {
+    "name": "bne_lp_galv",
+    "mapTo": "bne_lp_galv",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "f35ff26c-5ac2-568b-af1d-50d2dca75505",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.62,
+          0.64,
+          0.65,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.45
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_lp_granite": {
+    "name": "bne_lp_granite",
+    "mapTo": "bne_lp_granite",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "f8dc906b-ac6b-5970-addf-f9935fd258b7",
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.18,
+          0.18,
+          0.19,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.35
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  }
+}

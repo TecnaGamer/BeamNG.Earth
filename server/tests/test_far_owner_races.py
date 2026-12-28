@@ -2422,6 +2422,55 @@ class AnchorPinLifetime(unittest.TestCase):
             self.assertEqual(getattr(ca, "anchor_pins", {}), {})
         asyncio.run(run())
 
+    def test_a_late_rebase_and_its_resend_are_both_kept_until_one_commits(self):
+        """A rebase asked again (prevId, core.lua _resendLateRebase): the mod commits whichever answer comes. The older
+        one's anchor was let go at its reply, being no longer the newest: its commit was then ignored as unknown."""
+        async def run():
+            for first_errors in (False, True):
+                a = self.anchor()
+                ca, cb = self.conn(a.id), self.conn(None)
+                tasks = {}
+
+                async def ask(req, prev=None):
+                    before = set(self.gates)
+                    msg = dict(self.msg(req, "rebase"), **({} if prev is None else {"prevId": prev}))
+                    tasks[req] = asyncio.ensure_future(ca.prepare_anchor(msg))
+                    await asyncio.sleep(0.01)
+                    (aid,) = set(self.gates) - before
+                    return aid
+                old = await ask(1)
+                new = await ask(2, 1)
+                if first_errors:        # (the re-send fails, the first still builds: asked again, the first kept on)
+                    self.gates[new].set_exception(RuntimeError("no terrain"))
+                    with self.assertLogs(earthd.log, "ERROR"):
+                        await tasks[2]
+                    new = await ask(3, 1)
+                self.gates[old].set_result(True)
+                await tasks[1]
+                self.assertEqual(self.ready(ca, 1), old)
+                self.other_prunes(cb)
+                self.assertIn(old, self.s.anchors, "the late request's anchor was pruned before its commit")
+                ca.commit_anchor(old)
+                self.assertEqual(ca.active, old)
+                self.gates[new].set_result(True)
+                await tasks[3 if first_errors else 2]
+                await ca.prepare_anchor(self.msg(9, "view"))       # (the next request: neither is wanted any more)
+                self.assertEqual(set(ca.anchor_pins), {self.ready(ca, 9)})
+        asyncio.run(run())
+
+    def test_an_older_request_without_a_resend_is_let_go(self):
+        async def run():
+            a = self.anchor()
+            ca = self.conn(a.id)
+            t1 = asyncio.ensure_future(ca.prepare_anchor(self.msg(1, "rebase")))
+            await asyncio.sleep(0.01)
+            (old,) = self.gates
+            await ca.prepare_anchor(self.msg(2, "view"))
+            self.gates[old].set_result(True)
+            await t1
+            self.assertNotIn(old, ca.anchor_pins)
+        asyncio.run(run())
+
     def test_s4_failed_ground_prepare_unpins(self):
         """A ground prepare that fails after inserting its anchor (the awaited ground height): anchor_error sent, Lua
         drops the request; the anchor was pinned until a later ground prepare or the disconnect."""

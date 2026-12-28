@@ -151,6 +151,8 @@ report.onUpdate()
 T.check(#netSent == 0 and not files[folder .. 'send.json'], 'an unreadable button cannot queue the report')
 T.check(table.concat(shown, ' '):find('Sent privately to the BeamNG.Earth developers', 1, true) ~= nil,
   'the English privacy disclosure remains visible')
+T.check(table.concat(shown, ' '):find('with the help of AI tools, including cloud-hosted ones', 1, true) ~= nil,
+  'the window says that AI tools help to read reports')
 -- (Codex r1 P2-2 on #1484 slice a) an ellipsis, a zero-width space or a Hangul filler is no more readable than the em dash
 -- (Codex r2 finding 1: nor Japanese punctuation, U+30FB x3, or a lone combining mark, U+3099)
 for _, unreadable in ipairs({'…', '\226\128\139', '\227\133\164', '\227\131\187\227\131\187\227\131\187',

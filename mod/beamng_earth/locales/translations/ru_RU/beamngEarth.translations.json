@@ -15,6 +15,8 @@
   "beamngEarth.controls.reportNote.desc": "Сохраняет снимок экрана, местоположение, показатели производительности и сведения об оборудовании. Открывает окно для описания ошибки карты, проблемы с производительностью, сбоя или идеи. Готовит обращение для GitHub (Ctrl+Shift+E).",
   "beamngEarth.controls.reportBench.title": "BeamNG.Earth: профилирование производительности (30 с)",
   "beamngEarth.controls.reportBench.desc": "Записывает время отрисовки кадров в течение 30 секунд поездки, затем открывает форму отчёта о производительности (Ctrl+Shift+Y).",
+  "beamngEarth.controls.busLines.title": "BeamNG.Earth: автобусные маршруты",
+  "beamngEarth.controls.busLines.desc": "Открывает окно автобусных маршрутов: найдите настоящие маршруты поблизости (из OpenStreetMap) и проедьте по одному из них, с остановками по порядку на табло городского автобуса.",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth: маршрут до ближайшей станции",
   "beamngEarth.controls.nearestStation.desc": "Задаёт в GPS ближайшую заправку или зарядную станцию для электромобиля (Ctrl+Shift+Q). Клавиша указана в предупреждении о низком уровне топлива.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: карта мира",

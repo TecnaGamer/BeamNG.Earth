@@ -88,7 +88,10 @@ BOARD_W_M = 1.5                # the departures board's width (every row the sam
 BOARD_CAP_M = 0.13
 BOARD_ROWS = 5
 BOARD_TITLE = {"CZ": "Odjezdy", "SK": "Odchody", "PL": "Odjazdy", "DE": "Abfahrt", "AT": "Abfahrt", "CH": "Abfahrt",
-               "HU": "Indulás", "UA": "Відправлення", "SI": "Odhodi", "HR": "Polasci", "NL": "Vertrek"}
+               "HU": "Indulás", "UA": "Відправлення", "SI": "Odhodi", "HR": "Polasci", "NL": "Vertrek",
+               "BE": "Vertrek - Départs", "FR": "Départs", "LU": "Départs", "IT": "Partenze", "ES": "Salidas",
+               "PT": "Partidas", "RO": "Plecări", "BG": "Заминаващи", "DK": "Afgange", "SE": "Avgångar",
+               "NO": "Avganger", "FI": "Lähtevät"}
 FACADE_CAP_M = 0.55            # the name on the hall's wall
 FACADE_MOUNT_M = 3.4           # its bottom over the ground (over the door)
 

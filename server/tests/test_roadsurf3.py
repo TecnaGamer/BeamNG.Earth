@@ -124,6 +124,23 @@ class Kernel(unittest.TestCase):
         self.assertGreater(names.count("stripe"), 4)
         got_eu = roadsurf3.run_kernel(inputs([(rows, t, (1, 2, 3))], country="DE"))
         self.assertGreater([n for n, *_ in got_eu["lines"]].count("stripe"), 0)
+        # Belgium: the circular's chevrons, 1.00 m wide and 2.00 m apart, as quads between the two channelizing lines
+        got_be = roadsurf3.run_kernel(inputs([(rows, t, (1, 2, 3))], country="BE"))
+        be = [xy for name, xy, *_ in got_be["lines"] if name == "stripe"]
+        self.assertGreater(len(be), 3 * names.count("stripe") // 2)
+        arms = roadsurf3._gore_arms(be, 1.0)
+        self.assertEqual(len(arms), len(be))
+        short = roadsurf3._gore_arms(be[1:], 1.0)       # (an arm without its other one: the others still in pairs)
+        self.assertEqual(len(short), len(be) - 2)
+        self.assertTrue(np.allclose(short, arms[2:]))
+        tip = [np.array([[5.0, 0.0], [4.6, y]]) for y in (0.45, -0.45)]
+        self.assertEqual(len(roadsurf3._gore_arms(tip + be, 1.0)), len(be), "narrower than the stripe: left out")
+        for one, two in zip(arms[::2], arms[1::2]):
+            both = np.concatenate([one, two])[:, :2]
+            line = [xy for name, xy, *_ in got_be["lines"] if name == "channel"]
+            top, low = (np.interp(both[:, 0], c[np.argsort(c[:, 0]), 0], c[np.argsort(c[:, 0]), 1]) for c in
+                        sorted(line, key=lambda c: -c[:, 1].mean())[:2])
+            self.assertTrue(np.all(both[:, 1] <= top + 0.08) and np.all(both[:, 1] >= low - 0.08), "inside the gore")
         # before the gore opens the through / branch boundary is one exit line, not two channel lines
         ex = [xy for name, xy, *_ in got["lines"] if name == "exit"]
         self.assertTrue(ex and min(float(xy[0, 0]) for xy in ex) < 30.0)
@@ -199,6 +216,17 @@ class BuildFaults(unittest.TestCase):
                 got, box, "CA", 0., terrain_pavement=painted) if c["layer"] == "base"])
         self.assertEqual(len(base(False)), 2)
         np.testing.assert_array_equal(base(True), base(False)[1:])
+
+    def test_slip_lane_lines_take_the_countrys_dash_and_width(self):
+        import roads
+        got = {"pieces": [(None, roads.Spec(11., "paved", False, "motorway", True, lanes=2))], "roads": [],
+               "lines": [("exit", np.array([[0., 0.], [50., 0.]]), 0., 0)], "kept": [], "outlines": [],
+               "mesh": {"v": np.zeros((0, 2)), "tri": np.zeros((0, 3), np.int64), "uv": np.zeros((0, 2)),
+                        "owner": np.zeros(0, np.int64), "kind": np.zeros(0)}}
+        for country, dash, width in (("BE", (1., 1.5), .30), ("DE", (6., 6.), .20), ("FR", (3., 3.), .20)):
+            with self.subTest(country=country):
+                chunks = roadsurf3.surface_chunks(got, (-10, -10, 60, 10), country, 4.5)
+                self.assertEqual({(tuple(c["dash"]), c["w"]) for c in chunks}, {(dash, width)})
 
     def test_kerbed_street_beyond_urban_land_cover_uses_terrain(self):
         import roads

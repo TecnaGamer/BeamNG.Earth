@@ -115,6 +115,27 @@ class GroundRulesTest(unittest.TestCase):
             self.assertNotEqual(a, b, kind)
 
 
+    def test_belgiums_sign_tiles_hold_the_border_data(self):
+        """Belgium's speed signs post the limits by law of its regions, which ask the border data (navgraph._be_kmh): a
+        tile made before the data came is not taken for one made with it. Elsewhere the key does not ask it."""
+        import germany
+        import revisit
+        md = types.SimpleNamespace(highway_signs=types.SimpleNamespace(version=lambda: "1"), versions=lambda: {})
+        state = types.SimpleNamespace(**dict(BASE, md=md, cache_dir="fixture", dem=None))
+
+        class CacheRead(Exception):
+            pass
+        keys = {}
+        with mock.patch.object(revisit, "ON", True), mock.patch.object(blockworker, "_s", state), \
+                mock.patch.object(revisit, "load", side_effect=CacheRead) as load:
+            for country in ("BE", "FR"):
+                for sig in ("one", "one:absent"):
+                    with mock.patch.object(germany, "signature", lambda s=sig: s), self.assertRaises(CacheRead):
+                        blockworker.signs_tile(1, 0., 0., 15, 0, 0, "", "", country=country)
+                    keys[country, sig] = load.call_args.args[2]
+        self.assertNotEqual(keys["BE", "one"], keys["BE", "one:absent"])
+        self.assertEqual(keys["FR", "one"], keys["FR", "one:absent"])
+
     def test_the_trees_geotiles_hold_their_cells_key(self):
         # (Codex r384-vegkey P1: the vegg key had the map data's versions and the rules, not what else moves the cell's
         # trees: the build switches, the DEM; none: not kept)
