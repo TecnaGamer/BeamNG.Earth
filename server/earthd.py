@@ -2204,27 +2204,33 @@ class Server:
         folder is elsewhere (moved in BeamNG's launcher, its own -userpath, a folder name the launcher misread) never
         finds our tiles: the car on a flat plane, "loading terrain" for good (GitHub #770). Told to the player, and
         saved for the launcher's next start (apppaths.set_user_dir) when it is one the game has run in (its log is
-        there) and is apart from the app's own folder."""
+        there), is apart from the app's own folder and is no other folder inside the present one."""
         if not isinstance(game_path, str) or not game_path.strip():
             return
         game = os.path.normpath(game_path.strip())
-        if not os.path.isdir(game):     # (a path we cannot see: Proton's C:/users/steamuser/..., a Flatpak sandbox's
-            return                      # home: not ours to judge)
+        apppaths = None
         try:
             apppaths, _ = _app_modules()
-            same = apppaths.same_dir(game, self.user_dir)
-        except Exception:           # (no apppaths: compared as text)
-            apppaths, same = None, os.path.normcase(game) == os.path.normcase(os.path.normpath(self.user_dir))
+            if not apppaths.on_a_drive(game):   # (a network path: not looked up)
+                return
+        except Exception:           # (no apppaths: compared as text below)
+            pass
+        if not os.path.isdir(game):     # (a path we cannot see: Proton's C:/users/steamuser/..., a Flatpak sandbox's
+            return                      # home: not ours to judge)
+        same = apppaths.same_dir(game, self.user_dir) if apppaths is not None else \
+            os.path.normcase(game) == os.path.normcase(os.path.normpath(self.user_dir))
         if same:
             return
         keep = False
         if apppaths is not None:
             dd = apppaths.data_dir()
             keep = (os.path.isfile(os.path.join(game, "beamng.log")) and not apppaths.inside(game, dd)
-                    and not apppaths.in_user_folder(dd, game))
+                    and not apppaths.in_user_folder(dd, game)
+                    and not apppaths.other_user_folder(game, self.user_dir))
         log.error("the game's user folder is %s, but this server writes into %s: the game cannot find the world's "
                   "files (GitHub #770)%s", game, self.user_dir,
-                  "; the next start uses the game's folder" if keep else "; not kept: no game log there, or the app's folder")
+                  "; the next start uses the game's folder" if keep else
+                  "; not kept: no game log there, the app's folder, or a folder inside this one")
         if keep:
             try:
                 apppaths.set_user_dir(game)
@@ -15009,13 +15015,19 @@ def set_app_path(what, path, user_dir, approvals, picked=False):
         return {"what": what, "ok": ok, "text": text}
     cache = what == "cache"
     default = cache and path.strip().strip('"').lower() in ("", "default")      # (set_cache_dir's)
-    full = ap.clean(path) if cache else bm.launcher_at(path)
+    full = typed = ap.clean(path)
     if not default:
         bad = ap.drive_relative_problem(path) if cache else None
         if bad:
             return answer(False, bad)
+        if not (picked or ap.on_a_drive(typed)):    # (before anything is looked up there)
+            return answer(False, "a network path cannot be typed here: choose it in your system's window")
+        if not picked and len(typed) > ap.SHOWN_MAX:
+            return answer(False, "this path is too long to type here: choose it in your system's window")
+        if not cache:
+            full = bm.launcher_at(typed)
         if not full:
-            return answer(False, f"no {bm.EXE} in {ap.clean(path)}")
+            return answer(False, f"no {bm.EXE} in {typed}")
         # (a path the window cannot show as it is, or that would be read as another one when it is saved)
         if not full.isprintable() or ap.clean(full) != full:
             return answer(False, "this path has characters that cannot be used here")

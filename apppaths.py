@@ -12,12 +12,14 @@ the settings page's text box in the game). confirm() asks a yes / no question in
 Approvals keeps the answers (approvals.json in data_dir(): docs/ADDONS.md, "Permission to run a program"). Beside
 launcher.py (the server imports it from one folder up)."""
 import base64
+import html
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 
@@ -26,6 +28,8 @@ APP_SETTINGS = "app.json"       # in data_dir(): the launcher's own remembered c
 PICK_S = 900                    # a file window left open this long: given up (the caller asks for text)
 APPROVALS = "approvals.json"    # in data_dir(): the player's answers to confirm() (Approvals)
 CONFIRM_S = 75                  # a question left open this long is closed: no answer
+CONFIRM_HOLD_S = 3              # its buttons work from this long after it opened (Windows)
+SHOWN_MAX = 300                 # a longer path is not asked about: the window shows all of it
 ASK_MAX = 4                     # questions refused or left unanswered in one run of the app: then no more are asked
 ASK_TIMEOUTS = 2                # ... and one question left unanswered this often is not asked again
 GAME_WIN = "BeamNG.drive.exe"
@@ -140,6 +144,20 @@ def in_user_folder(path, user_dir):
     there belongs to the game and its mods: no program and no download cache is taken from it."""
     import gameinstall
     return inside(path, gameinstall.user_base(user_dir))
+
+
+def other_user_folder(path, user_dir):
+    """Is path a folder in user_dir's user folder other than a version folder of it ("current", a numbered one)? The
+    game keeps its files in a version folder, so such a path is not a user folder of its own."""
+    import gameinstall
+    base = gameinstall.user_base(user_dir)
+    return inside(path, base) and (same_dir(path, base) or not same_dir(gameinstall.user_base(path), base))
+
+
+def on_a_drive(path):
+    """Is the absolute path on one of this computer's drives, by its spelling alone (nothing is looked up)? Not a
+    network one: \\\\host\\share, //host/share."""
+    return bool(re.match(r"[A-Za-z]:[\\/]", path)) if IS_WIN else not path.startswith(("//", "\\\\"))
 
 
 # --- the download cache ---------------------------------------------------------------------------
@@ -382,13 +400,54 @@ def pick(want, title, start=None, name=None, run=None):
 
 # --- a yes / no question outside the game -----------------------------------------------------------
 
+# Allow needs its box ticked first, and nothing in the window works for the first CONFIRM_HOLD_S. The box is not beside
+# the buttons in one panel, so the arrow keys do not reach it from them. The window closes by itself at the time limit
+# and when the server that asked is gone.
 PS_ASK = r"""
+$ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms
-$owner = New-Object System.Windows.Forms.Form -Property @{TopMost = $true; ShowInTaskbar = $false}
-$text, $title = $env:BNGE_ASK_TEXT, $env:BNGE_ASK_TITLE
-$r = [System.Windows.Forms.MessageBox]::Show($owner, $text, $title, "YesNo", "Warning", "Button2")
-[Console]::Out.Write($r.ToString())
+Add-Type -AssemblyName System.Drawing
+$hold, $limit, $server = [double]$env:BNGE_ASK_HOLD, [double]$env:BNGE_ASK_LIMIT, [int]$env:BNGE_ASK_SERVER
+$a = @{got = "Timeout"; clock = [Diagnostics.Stopwatch]::StartNew()}
+$form = New-Object System.Windows.Forms.Form -Property @{Text = $env:BNGE_ASK_TITLE; TopMost = $true; AutoSize = $true
+    AutoSizeMode = "GrowAndShrink"; StartPosition = "CenterScreen"; FormBorderStyle = "FixedDialog"
+    MinimizeBox = $false; MaximizeBox = $false}
+$page = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{FlowDirection = "TopDown"; WrapContents = $false
+    AutoSize = $true; AutoSizeMode = "GrowAndShrink"; Padding = (New-Object System.Windows.Forms.Padding 12)}
+$row = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{AutoSize = $true; AutoSizeMode = "GrowAndShrink"}
+$text = New-Object System.Windows.Forms.Label -Property @{Text = $env:BNGE_ASK_TEXT; UseMnemonic = $false
+    AutoSize = $true; MaximumSize = (New-Object System.Drawing.Size 520, 0)}
+$sure = New-Object System.Windows.Forms.CheckBox -Property @{Text = $env:BNGE_ASK_SURE; UseMnemonic = $false
+    AutoSize = $true; Enabled = $false; Margin = (New-Object System.Windows.Forms.Padding 3, 14, 3, 10)}
+$no = New-Object System.Windows.Forms.Button -Property @{Text = $env:BNGE_ASK_NO; UseMnemonic = $false
+    AutoSize = $true; Enabled = $false; DialogResult = "Cancel"}
+$yes = New-Object System.Windows.Forms.Button -Property @{Text = $env:BNGE_ASK_YES; UseMnemonic = $false
+    AutoSize = $true; Enabled = $false}
+$row.Controls.AddRange(@($no, $yes))
+$page.Controls.AddRange(@($text, $sure, $row))
+$form.Controls.Add($page)
+$form.CancelButton = $no
+$sure.Add_CheckedChanged({ $yes.Enabled = $sure.Checked })
+$yes.Add_Click({ if ($sure.Checked) { $a.got = "Yes"; $form.Close() } })
+$timer = New-Object System.Windows.Forms.Timer -Property @{Interval = 250}
+$timer.Add_Tick({
+    $s = $a.clock.Elapsed.TotalSeconds
+    if ($s -ge $limit -or -not (Get-Process -Id $server -ErrorAction SilentlyContinue)) {
+        $a.got = "Timeout"
+        $form.Close()
+    } elseif ($s -ge $hold -and -not $no.Enabled) {
+        $a.got = "No"
+        $no.Enabled = $true
+        $sure.Enabled = $true
+        [void]$no.Focus()
+    }
+})
+$form.Add_Shown({ $a.clock.Restart(); $timer.Start(); $form.Activate() })
+[void]$form.ShowDialog()
+$timer.Stop()
+[Console]::Out.Write($a.got)
 """
+SURE = "I asked for this myself"        # the box to tick before Allow (Windows)
 
 # a dialog program that did not start (the loader's or the toolkit's own messages): not an answer
 DIALOG_BROKEN = re.compile(r"error while loading shared libraries|symbol lookup error|version `[^']*' not found|"
@@ -402,21 +461,26 @@ def _confirm_commands(title, text, yes, no):
         if os.environ.get("WINEPREFIX") or not ps:
             return []
         enc = base64.b64encode(PS_ASK.encode("utf-16-le")).decode("ascii")
-        # (its buttons are Yes and No, whatever the caller calls them: the text ends with what Yes means)
         return [("powershell", [ps, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc],
-                 {"BNGE_ASK_TITLE": title, "BNGE_ASK_TEXT": f"{text}\n\n{yes} this?"})]
-    # (kdialog reads \n and \\ in its text, and a text with a tag as rich text; its yes / no question cannot
-    # preselect No, a list can)
+                 {"BNGE_ASK_TITLE": title, "BNGE_ASK_TEXT": text, "BNGE_ASK_YES": yes, "BNGE_ASK_NO": no,
+                  "BNGE_ASK_SURE": SURE, "BNGE_ASK_HOLD": str(CONFIRM_HOLD_S), "BNGE_ASK_LIMIT": str(CONFIRM_S),
+                  "BNGE_ASK_SERVER": str(os.getpid())})]
+    # (lists, not yes / no questions: the answer is chosen and then confirmed. Both programs read \n and \\ in their
+    # text; zenity's list reads it as Pango markup and does not wrap it, kdialog takes a text with a tag as rich text)
+    lines = "\n".join(textwrap.fill(line, 90) for line in text.split("\n"))
+    marked = html.escape(lines, quote=False).replace("\\", "\\\\")
     plain = text.replace("\\", "\\\\").replace("<", "\u2039")
-    argv = {"zenity": ["zenity", "--question", "--default-cancel", "--no-markup", "--title", title, "--text", text,
-                       "--ok-label", yes, "--cancel-label", no, "--width", "480", "--timeout", str(CONFIRM_S)],
-            "kdialog": ["kdialog", "--title", title, "--radiolist", plain, "no", no, "on", "yes", yes, "off"]}
+    limit = ["timeout", str(CONFIRM_S)] if shutil.which("timeout") else []      # (kdialog has no time limit of its own)
+    argv = {"zenity": ["zenity", "--list", "--radiolist", "--title", title, "--text", marked, "--column", "",
+                       "--column", "", "--hide-header", "--width", "560", "--height", "440", "--timeout",
+                       str(CONFIRM_S), "TRUE", no, "FALSE", yes],
+            "kdialog": limit + ["kdialog", "--title", title, "--radiolist", plain, "no", no, "on", "yes", yes, "off"]}
     return [(tool, argv[tool], {}) for tool in _linux_tools(("zenity", "kdialog"))]
 
 
 def confirm(title, text, yes, no, run=None):
     """Ask the player in a window of the system's, outside the game: "yes", "no", "timeout" (closed after CONFIRM_S) or
-    "none" (no such window here). Only the player's own click on yes gives "yes"."""
+    "none" (no such window here). Only yes chosen and then confirmed gives "yes"."""
     run = run or subprocess.run
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
     for tool, argv, extra in _confirm_commands(title, text, yes, no):
@@ -431,11 +495,11 @@ def confirm(title, text, yes, no, run=None):
         if DIALOG_BROKEN.search((r.stderr or b"").decode("utf-8", "replace")):
             continue
         if tool == "powershell":
-            got = {"Yes": "yes", "No": "no"}.get(out) if r.returncode == 0 else None
+            got = {"Yes": "yes", "No": "no", "Timeout": "timeout"}.get(out) if r.returncode == 0 else None
         elif tool == "zenity":
-            got = {0: "yes", 1: "no", 5: "timeout"}.get(r.returncode)
-        else:
-            got = ("yes" if out == "yes" else "no") if r.returncode == 0 else "no" if r.returncode == 1 else None
+            got = {0: "yes" if out == yes else "no", 1: "no", 5: "timeout"}.get(r.returncode)
+        else:                           # (124: timeout's own code)
+            got = {0: "yes" if out == "yes" else "no", 1: "no", 124: "timeout"}.get(r.returncode)
         if got:
             return got
     return "none"

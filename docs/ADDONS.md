@@ -724,10 +724,12 @@ entry without `run` is downloads only.
 | the local list, written by hand or by a setup program | no |
 | Add from GitHub (`added: true` in the local list) | once per repository |
 
-The question is a window of the system's, outside the game (`apppaths.confirm`: a message box on Windows, zenity or
-kdialog on Linux), before the download, at **Start**, or when the app starts for a program that starts with it. It names
-the repository and the file; no answer within 75 seconds counts as no. One **Allow** (**Yes** on Windows) covers that
-repository's later installs, updates and starts, and is kept in `<data>/approvals.json` (`apppaths.Approvals`).
+The question is a window of the system's, outside the game (`apppaths.confirm`: a small form on Windows, a list in
+zenity or kdialog on Linux), before the download, at **Start**, or when the app starts for a program that starts with
+it. It names the repository and the file; no answer within 75 seconds counts as no. **Allow** takes two steps: tick the
+box, then press it (Windows; the window takes input from 3 seconds after it opens), or choose it and press OK (Linux).
+It covers that repository's later installs, updates and starts, and is kept in `<data>/approvals.json`
+(`apppaths.Approvals`).
 **Remove** forgets it. After a No the same question comes again only once BeamNG.Earth itself was closed and started
 again, and that program's **Starts with BeamNG.Earth** is turned off if the No was given at the app's start; a question
 left unanswered can be asked once more. The notice's agreement in the game (`consent`) is separate and does not count
@@ -785,7 +787,7 @@ added from GitHub: at its root):
 | field | meaning |
 |---|---|
 | `key` | `[a-z][A-Za-z0-9_]*`, at most 16 options |
-| `type` | `int` (with `min` / `max`), `bool`, `text` (200 characters), `choice` (with `choices`) |
+| `type` | `int` (with `min` / `max`), `bool`, `text` (200 characters; with `arg`, not one that begins with `-`), `choice` (with `choices`) |
 | `label`, `help` | what the tab shows |
 | `default` | its value until the player changes it (checked like any value) |
 | `arg` | a program beside the game gets `arg value` (a bool: `arg` alone when on) |

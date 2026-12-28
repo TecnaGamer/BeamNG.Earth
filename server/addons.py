@@ -330,7 +330,9 @@ def _opt_value(opt, v):
     if t == "bool":
         return isinstance(v, bool), v
     if t == "text":
-        return (isinstance(v, str) and len(v) <= 200 and not any(c in v for c in "\0\n\r")), v
+        # (passed after its arg as a word of its own: one with a - in front would be read as another arg)
+        return (isinstance(v, str) and len(v) <= 200 and not any(c in v for c in "\0\n\r")
+                and not (opt["arg"] and v.startswith("-"))), v
     return (isinstance(v, str) and v in opt["choices"]), v
 
 

@@ -534,6 +534,24 @@ class PermissionTest(unittest.TestCase):
         with mock.patch.object(a.runner, "running", side_effect=[True, True, False]):
             self.refused("did not start again", a.set_options, "tool", {"port": 6})
 
+    def test_a_text_value_is_no_other_arg(self):
+        a = self.make(self.entry(options=[{"key": "host", "type": "text", "arg": "--host"},
+                                          {"key": "note", "type": "text"}]))
+        self.assertFalse(a.set_options("tool", {"host": "a-b", "note": "-x"}))
+        with self.assertRaisesRegex(addons.AddonError, "not a valid value"):
+            a.set_options("tool", {"host": "--other"})
+        self.assertEqual(a.run_args(a.entry("tool"))[0], ["--host", "a-b"])
+
+    def test_states_saved_together(self):
+        r = addonrun.Runner(os.path.join(self.data, "addons"))
+        r.save_state("tool", file="tool.py")
+        ts = [threading.Thread(target=r.save_state, args=("tool",), kwargs={f"k{i}": i}) for i in range(16)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(20)
+        self.assertEqual({k: v for k, v in r.state("tool").items() if k != "file"}, {f"k{i}": i for i in range(16)})
+
     def test_start_when_not_installed_opens_no_window(self):
         self.release(self.REPO, "v1")
         self.local(self.entry(added=True))

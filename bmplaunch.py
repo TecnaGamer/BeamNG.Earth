@@ -214,12 +214,15 @@ def _listdir(d):
         return []
 
 
-def find(data_dir, env=None):
+def find(data_dir, env=None, user_dir=None):
     """The launcher to start: BEAMMP_LAUNCHER when set, else the newest one found (by file time: an old build next to a
     new one cannot talk to BeamMP's current mod, which every launcher downloads; a v2.7.0 left in ~/BeamMP-Launcher was
-    picked over a v2.8.1 build, 2026-10-24, and the game reconnected every 2 s: "Invalid lua communication")."""
+    picked over a v2.8.1 build, 2026-10-24, and the game reconnected every 2 s: "Invalid lua communication").
+    None from the game's user folder (user_dir; apppaths.in_user_folder)."""
+    import apppaths
     env = os.environ if env is None else env
-    found = [p for p in candidates(data_dir, env=env) if os.path.isfile(p) and (IS_WIN or os.access(p, os.X_OK))]
+    found = [p for p in candidates(data_dir, env=env) if os.path.isfile(p) and (IS_WIN or os.access(p, os.X_OK))
+             and not apppaths.in_user_folder(p, user_dir)]
     if not found:
         return None
     for chosen in (env.get("BEAMMP_LAUNCHER"), remembered(data_dir)):

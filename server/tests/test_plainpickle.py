@@ -125,6 +125,14 @@ class PlainPickleTest(unittest.TestCase):
         with self.assertRaises(pickle.UnpicklingError, msg="a class only its own caller names"):
             read(pickle.dumps(Counter("ab")))
 
+    def test_a_class_keeps_its_own_state(self):
+        for name in ("collections\nCounter", "airports\nAirport", "airports\nAirportDB"):
+            # (the class itself with a state (None, {"probe": 7}) set on it)
+            data = b"\x80\x04c" + name.encode() + b"\nN}(X\x05\x00\x00\x00probeK\x07u\x86b."
+            with self.subTest(name), self.assertRaises(pickle.UnpicklingError):
+                read(data, airports.PARSED_TYPES)
+        self.assertFalse([c for c in (Counter, airports.Airport, airports.AirportDB) if hasattr(c, "probe")])
+
     def test_a_dtype_keeps_its_own_state(self):
         # (numpy.dtype("f8", False, True) with another state set on it: this file's array and the next one's as ever)
         data = (b"\x80\x04cnumpy\ndtype\n(X\x02\x00\x00\x00f8\x89\x88tR(K\x03X\x01\x00\x00\x00|NNNK\x01K\x01K?tb.")

@@ -71,6 +71,19 @@ class CheckTest(unittest.TestCase):
                 self.assertEqual([m["type"] for m in self.check(d)], ["user_dir_mismatch"], "still told")
                 self.assertIsNone(apppaths.saved_user_dir(), "not kept")
 
+    def test_a_folder_inside_the_present_one_is_not_kept(self):
+        for parts, kept in ((("x",), False), (("x", "current"), False), (("..",), False), (("..", "0.41"), True)):
+            d = os.path.normpath(os.path.join(self.ours, *parts))
+            os.makedirs(d, exist_ok=True)
+            self.log(d)
+            with self.subTest(d):
+                self.assertEqual([m["type"] for m in self.check(d)], ["user_dir_mismatch"], "still told")
+                self.assertEqual(apppaths.saved_user_dir(), d if kept else None)
+
+    def test_a_network_folder_is_not_looked_up(self):
+        with mock.patch.object(earthd.os.path, "isdir", side_effect=AssertionError):
+            self.assertEqual(self.check("//host/share/current"), [])
+
     def test_a_folder_we_cannot_see_is_not_judged(self):
         """Proton's C:/users/steamuser/..., a Flatpak sandbox's home: not the host's paths."""
         self.assertEqual(self.check("C:/users/steamuser/AppData/Local/BeamNG/BeamNG.drive/current/"), [])

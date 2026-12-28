@@ -3542,7 +3542,7 @@ def confirm_beammp(dd, user_dir, ask=None, approvals=None):
     exe = bmplaunch.unconfirmed(dd)
     if not exe or not os.path.isfile(exe):
         return
-    if not exe.isprintable() or apppaths.in_user_folder(exe, user_dir):
+    if not exe.isprintable() or len(exe) > apppaths.SHOWN_MAX or apppaths.in_user_folder(exe, user_dir):
         bmplaunch.forget_launcher(dd)
         say(f"  BeamMP launcher {exe!r}: not used (it is in the game's user folder, or its name cannot be shown)")
         return
@@ -3614,7 +3614,7 @@ def beammp_up(user_dir, build, args, launch=None):
     if mine and apppaths.in_user_folder(mine, user_dir):
         bmplaunch.forget_launcher(dd)
         say(f"  BeamMP launcher {mine}: not used, it is in the game's user folder; move it elsewhere")
-    exe = bmplaunch.find(dd)
+    exe = bmplaunch.find(dd, user_dir=user_dir)
     if exe and not IS_WIN and bmplaunch.rebuild_due(dd) and exe == os.path.join(dd, "beammp", bmplaunch.EXE):
         if beammp_disclosure(False) is None:
             say(localized_prompt("launcher.multiplayer.noticeUnavailable") or _BEAMMP_REFUSAL)

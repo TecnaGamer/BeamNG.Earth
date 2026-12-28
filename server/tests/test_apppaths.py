@@ -3,6 +3,7 @@ file window or typed (the user, 2026-10-25: "Open the explorer for that operatin
 the path as fallback")."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -129,6 +130,20 @@ class InsideTest(unittest.TestCase):
             current = os.path.join(folder, "current")
             self.assertTrue(apppaths.in_user_folder(os.path.join(folder, "x"), current), "beside the version folder")
             self.assertFalse(apppaths.in_user_folder(folder + "2", current))
+            for path, want in ((current, False), (os.path.join(folder, "0.41"), False), (folder, True), (d, False),
+                               (os.path.join(current, "x"), True), (os.path.join(current, "x", "current"), True)):
+                self.assertIs(apppaths.other_user_folder(path, current), want, path)
+            own = folder + "2"              # (a user folder that is no version folder)
+            self.assertFalse(apppaths.other_user_folder(os.path.join(own, "current"), own))
+            self.assertTrue(apppaths.other_user_folder(os.path.join(own, "x"), own))
+
+    def test_on_a_drive(self):
+        for windows, path, want in ((True, "C:\\x", True), (True, "d:/x", True), (True, "\\\\host\\share", False),
+                                    (True, "//host/share", False), (True, "\\\\?\\UNC\\host\\x", False),
+                                    (True, "\\??\\UNC\\host\\x", False), (True, "C:x", False),
+                                    (False, "/home/x", True), (False, "//host/share", False)):
+            with mock.patch.object(apppaths, "IS_WIN", windows):
+                self.assertIs(apppaths.on_a_drive(path), want, path)
 
     @unittest.skipIf(apppaths.IS_WIN, "links need rights there")
     def test_through_a_link(self):
@@ -139,7 +154,7 @@ class InsideTest(unittest.TestCase):
 
 
 class ConfirmTest(unittest.TestCase):
-    """apppaths.confirm: only a click on yes is a yes."""
+    """apppaths.confirm: only yes chosen and confirmed is a yes."""
 
     def ask(self, answers, tools=("zenity", "kdialog"), windows=False):
         """confirm() with {tool: (exit code, stdout, stderr) or an exception}; self.argv: the commands run."""
@@ -148,7 +163,7 @@ class ConfirmTest(unittest.TestCase):
         def run(argv, **kw):
             self.argv.append(argv)
             self.env = kw["env"]
-            got = answers["powershell" if windows else argv[0]]
+            got = answers["powershell" if windows else argv[2] if argv[0] == "timeout" else argv[0]]
             if isinstance(got, Exception):
                 raise got
             return subprocess.CompletedProcess(argv, got[0], stdout=got[1], stderr=got[2])
@@ -159,11 +174,14 @@ class ConfirmTest(unittest.TestCase):
             return apppaths.confirm("T", "a\\n <b>", "Allow", "Don't allow", run=run)
 
     def test_zenity(self):
-        for code, want in ((0, "yes"), (1, "no"), (5, "timeout")):
-            self.assertEqual(self.ask({"zenity": (code, b"", b"")}), want)
+        for got, want in (((0, b"Allow\n", b""), "yes"), ((0, b"Don't allow\n", b""), "no"), ((0, b"", b""), "no"),
+                          ((1, b"Allow", b""), "no"), ((5, b"", b""), "timeout")):
+            self.assertEqual(self.ask({"zenity": got}), want, got)
         self.assertEqual(len(self.argv), 1)
-        for option in ("--default-cancel", "--no-markup", "--timeout"):
-            self.assertIn(option, self.argv[0])
+        argv = self.argv[0]
+        self.assertEqual(argv[argv.index("TRUE"):], ["TRUE", "Don't allow", "FALSE", "Allow"], "No preselected")
+        self.assertIn("--timeout", argv)
+        self.assertEqual(argv[argv.index("--text") + 1], "a\\\\n &lt;b&gt;", "shown as written")
         self.assertEqual(self.ask({"zenity": subprocess.TimeoutExpired("zenity", 1)}), "timeout")
 
     def test_the_next_tool_when_one_does_not_start(self):
@@ -179,13 +197,18 @@ class ConfirmTest(unittest.TestCase):
         argv = self.argv[0]
         self.assertEqual(argv[argv.index("no"):], ["no", "Don't allow", "on", "yes", "Allow", "off"], "No preselected")
         self.assertEqual(argv[argv.index("--radiolist") + 1], "a\\\\n \u2039b>")
+        self.assertEqual(self.ask({"kdialog": (124, b"", b"")}, tools=("kdialog", "timeout")), "timeout")
+        self.assertEqual(self.argv[0][:3], ["timeout", str(apppaths.CONFIRM_S), "kdialog"])
 
     def test_windows(self):
         for got, want in (((0, b"Yes", b""), "yes"), ((0, b"No", b""), "no"), ((0, b"", b""), "none"),
-                          ((0, b"Yes, No", b""), "none"), ((1, b"Yes", b""), "none")):
+                          ((0, b"Timeout", b""), "timeout"), ((0, b"Yes, No", b""), "none"),
+                          ((1, b"Yes", b""), "none")):
             self.assertEqual(self.ask({"powershell": got}, windows=True), want, got)
-        self.assertTrue(self.env["BNGE_ASK_TEXT"].endswith("Allow this?"))
-        self.assertIn('"Button2"', apppaths.PS_ASK)
+        self.assertEqual([self.env["BNGE_ASK_" + k] for k in ("TEXT", "YES", "NO", "SERVER")],
+                         ["a\\n <b>", "Allow", "Don't allow", str(os.getpid())])
+        for name in set(re.findall(r"\$env:(BNGE_ASK_\w+)", apppaths.PS_ASK)):
+            self.assertIn(name, self.env)
 
     def test_no_window_here(self):
         self.assertEqual(self.ask({}, tools=()), "none")
@@ -339,6 +362,14 @@ class SetAppPathTest(unittest.TestCase):
             self.assertIn("user folder", self.set("beammp", self.program(self.user, "mods"), "yes", picked)["text"])
             self.assertIn("user folder", self.set("cache", os.path.join(self.user, "..", "c"), "yes", picked)["text"])
         self.assertIn("characters", self.set("cache", self.cache + "\u202e", "yes")["text"])
+        self.assertIn("too long", self.set("cache", os.path.join(self.cache, "x" * apppaths.SHOWN_MAX), "yes")["text"])
+        self.assertEqual(self.texts, [])
+
+    def test_a_typed_network_path_is_not_looked_up(self):
+        with mock.patch.object(self.bm, "launcher_at", side_effect=AssertionError), \
+                mock.patch.object(apppaths, "in_user_folder", side_effect=AssertionError):
+            for what in ("beammp", "cache"):
+                self.assertIn("network", self.set(what, "//host/share/x", "yes")["text"])
         self.assertEqual(self.texts, [])
 
     def test_picked_is_the_windows_path(self):

@@ -6,6 +6,7 @@ The files are written by pickle.dumps as before. What a new kind of value in the
 class in the caller's classes. Text arrays (dtype U) and object arrays are not read; a numpy str is. The files are the
 same PC's: native byte order, so an array in the other one must not be written."""
 import pickle
+from collections import Counter
 
 import numpy as np
 
@@ -78,6 +79,17 @@ class _Scalar:
         return np.frombuffer(data, dtype=dtype)[0]
 
 
+class _Counter:
+    """collections.Counter as its pickle calls it, for a caller's classes (COUNTER)."""
+    __slots__ = ()
+
+    def __call__(self, counts):
+        if type(counts) is not dict:
+            raise pickle.UnpicklingError("not a Counter's own data")
+        return Counter(counts)
+
+
+COUNTER = _Counter()
 _NDARRAY = _NdArray()
 _NAMES = {("numpy", "dtype"): _DType(), ("numpy", "ndarray"): _NDARRAY}
 for _core in ("numpy._core", "numpy.core"):         # (numpy 2's name and numpy 1's)
@@ -99,8 +111,9 @@ class _Reader(pickle.Unpickler):
 
 
 def load(f, classes=None):
-    """The object pickled in the open file f. classes: {(module, name): class} it may hold besides the plain values.
-    pickle.UnpicklingError for anything else in it and for a damaged file (EOFError when it is cut short)."""
+    """The object pickled in the open file f. classes: {(module, name): class} it may hold besides the plain values
+    (COUNTER for collections.Counter). pickle.UnpicklingError for anything else in it and for a damaged file (EOFError
+    when it is cut short)."""
     try:
         return _Reader(f, classes or {}).load()
     except (pickle.UnpicklingError, EOFError, OSError, MemoryError):

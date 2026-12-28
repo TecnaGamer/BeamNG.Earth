@@ -119,6 +119,7 @@ class Runner:
         self.procs = {}                     # id -> (Popen, started)
         self.exits = {}                     # id -> the last run's exit code
         self.lock = threading.Lock()
+        self.saving = threading.Lock()      # one save_state at a time
         self.starting = threading.Lock()    # one start at a time (the autostart's thread and the page's Start)
 
     def dir(self, aid):
@@ -134,13 +135,14 @@ class Runner:
             return None
 
     def save_state(self, aid, **kw):
-        d = self.state(aid) or {}
-        d.update(kw)
         p = os.path.join(self.dir(aid), STATE)
-        os.makedirs(self.dir(aid), exist_ok=True)
-        with open(p + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(d, f)
-        os.replace(p + ".tmp", p)
+        with self.saving:
+            d = self.state(aid) or {}
+            d.update(kw)
+            os.makedirs(self.dir(aid), exist_ok=True)
+            with open(p + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(d, f)
+            os.replace(p + ".tmp", p)
 
     def installed(self, aid):
         st = self.state(aid)

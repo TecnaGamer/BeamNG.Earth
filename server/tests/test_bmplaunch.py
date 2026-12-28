@@ -189,6 +189,17 @@ class ElsewhereInHome(unittest.TestCase):
                 self.assertEqual(bmplaunch.find(data, env={}), newer, "gone: the others again")
 
 
+    def test_none_from_the_games_user_folder(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as data:
+            user = os.path.join(home, "BeamNG.drive", "current")
+            there = self.exe(home, "BeamNG.drive", "BeamMP-Launcher")
+            ours = self.exe(data, "beammp")
+            os.utime(ours, (1_000_000, 1_000_000))
+            with mock.patch.object(bmplaunch, "candidates", return_value=[there, ours]):
+                self.assertEqual(bmplaunch.find(data, env={}), there)
+                self.assertEqual(bmplaunch.find(data, env={}, user_dir=user), ours)
+                self.assertEqual(bmplaunch.find(data, env={"BEAMMP_LAUNCHER": there}, user_dir=user), ours)
+
     def test_unconfirmed_path_is_not_used(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as data:
             mine = self.exe(home, "somewhere", "odd")

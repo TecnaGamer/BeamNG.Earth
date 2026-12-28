@@ -73,6 +73,7 @@ import geodesy
 import airportsmooth
 import mapcells
 import netfetch
+import plainpickle
 import runwaygeom
 
 log = logging.getLogger("earthd.airports")
@@ -1060,7 +1061,7 @@ def snapshot_id(airports_csv, runways_csv):
 
 
 # what the parsed copy holds besides plain values (Store._parsed, plainpickle.load)
-PARSED_TYPES = {("collections", "Counter"): Counter,
+PARSED_TYPES = {("collections", "Counter"): plainpickle.COUNTER,
                 **{("airports", c.__name__): c for c in (AirportDB, Airport, Runway, RunwayEnd, Helipad)}}
 
 
@@ -1207,7 +1208,6 @@ class Store:
 
     def _parsed(self, d):
         import pickle
-        import plainpickle
         path = os.path.join(d, f"parsed.v{self.PARSED_V}.pickle")
         try:
             with open(path, "rb") as f:
