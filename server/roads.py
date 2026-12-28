@@ -10358,6 +10358,7 @@ class BridgeProfiles:
         # it) is a measurement from before the bridge: a diverging diamond's new second deck over I-75 in Ohio, the
         # lidar flown before it was built, sat 0.7 m over the interstate (GitHub #1045; grading's approach lift
         # likewise: OBS_STALE_LIFT_M)
+        import fast
         if level > 0:
             for i, (o, z, ln) in enumerate(zip(obs, zs, lines)):
                 z = np.asarray(z, np.float64)
@@ -10370,7 +10371,12 @@ class BridgeProfiles:
                 if not np.isfinite(g).any():
                     continue
                 over_o, over_z = float(np.nanmax(o - g)), float(np.nanmax(z - g))
-                if over_o < OBS_NO_DECK_M and over_z - over_o > OBS_STALE_M:
+                # (or on the ground where the solve stands highest, whatever it is over a ditch beside the road there:
+                # GitHub #2156, earthfast surveyage.rs)
+                older = getattr(fast._ef, "survey_older", None)
+                if (over_o < OBS_NO_DECK_M and over_z - over_o > OBS_STALE_M) or (
+                        older is not None and older(np.ascontiguousarray(o, np.float64), np.ascontiguousarray(z),
+                                                    np.ascontiguousarray(g))):
                     log.debug("observed deck %s: %.1f m over the ground, the solve %.1f m: from before the bridge, "
                               "the solve kept", comp[i], over_o, over_z)
                     obs[i] = None
@@ -10384,7 +10390,6 @@ class BridgeProfiles:
             got = [(o[0] if a == node else o[-1]) for o, (a, b) in zip(obs, ends) if o is not None and node in (a, b)]
             if got:
                 target[node] = float(np.mean(got))
-        import fast
         out = []
         for k, (ln, z, o, (a, b)) in enumerate(zip(lines, zs, obs, ends)):
             z = np.asarray(z, np.float64)

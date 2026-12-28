@@ -297,6 +297,10 @@ MOUTH_FOOT = {"footway", "path", "steps", "cycleway", "pedestrian", "bridleway"}
 MOUTH_ROOM = 0.75           # of two carriageways' half widths: their middles this far apart, one may climb beside the other's cut
                             # (the map's lines and widths are not that exact), which keeps its full width (Plan.tunnel_ramp)
 MOUTH_HIGH_M = 0.8          # m a road's plan stands over that line at the portal, at least, for it to be lowered to it
+MOUTH_ARM_COS = 0.5         # a road that leaves a dry portal beside the approach followed there (a fork right at the mouth), within ...
+MOUTH_ARM_M = 10.0          # ... 60 degrees of the way out and off that line this far along, is cut into the hill with it ...
+MOUTH_ARM_OFF_M = 1.5       # ... if it stands this far off it there
+MOUTH_ROOM_M = 2.6          # m a dry portal is lowered by at most to have streets over its tunnel on its roof (_portal_room)
 MOUTH_ROUND_M = 15.0        # m either side over which what a road is lowered by is meaned (no crest where it ends)
 PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields to the ramped approach (the ramp's reach)
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
@@ -541,6 +545,7 @@ TWIN_M = 60.0               # m: another abutment this near whose approach runs 
 TWIN_TOP_TOL_M = 1.0        # m: ... or stands within this of its top already (its fill at the same level)
 OVERHEAD_END_M = 60.0       # m: a bridge mapped a level higher over an overpass's ramp, its ends this far off, caps no ramp
 TWIN_SHARE = 0.5            # ... and is raised at least this share as much rises with it (no cap between them)
+RISING_BESIDE_M = 20.0      # m: a road this near an abutment caps it, also where it caps no twin (_end_lift_calc)
 APPROACH_CAP_GRADE = 0.10   # steepest grade a ramp falls at where a road beside it caps it (a cap alone dropped 3 m
                             # in 8 m by a side road north of the I-20 bridge near Temple, GA, 2026-10-20)
 
@@ -4291,9 +4296,11 @@ class _Planner:
             return None
         return float(np.min(z[ok]))
 
-    def _measured_over(self, bridge, z_at):
+    def _measured_over(self, bridge, z_at, cs=None):
         """The measured deck's most over the ground under it (m), along the bridge every DECK_STEP (a straight overpass is
-        often mapped as two points, both on the ground); None when nothing is measured."""
+        often mapped as two points, both on the ground); None when nothing is measured. cs (cells, their _cell_enu): 0
+        where it lies on the ground at each freeway the bridge crosses, from before the bridge, whatever it is over a
+        ditch beside them (GitHub #2156: earthfast surveyage.rs)."""
         import roadz
         prov = roadz.PROVIDER
         if prov is None:                # (no survey: nothing measured, as its handler answered before)
@@ -4311,7 +4318,15 @@ class _Planner:
         ok = np.isfinite(z)
         if not ok.any():
             return None
-        return float(np.nanmax(z[ok] - np.asarray(z_at(line[ok]), np.float64)))
+        g = np.full(len(z), np.nan)
+        g[ok] = np.asarray(z_at(line[ok]), np.float64)
+        import fast
+        if cs is not None and hasattr(fast._ef, "survey_older_at"):
+            at = [float(c[1]) for cr in self._freeway_crossings(line, cs) for c in cr]
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
+            if at and fast._ef.survey_older_at(np.ascontiguousarray(z), g, s, np.asarray(at, np.float64)):
+                return 0.0
+        return float(np.nanmax(z[ok] - g[ok]))
 
     def _coarse(self, key):
         """Is cell key's elevation only the coarse global model (dem.coarse_at its centre)? False without a DEM."""
@@ -4510,13 +4525,18 @@ class _Planner:
     def _crosses_freeway(self, bridge, cs):
         """Does the bridge line (k, 2) itself cross a freeway's carriageway (JUNCTION_UNDER_CLASSES, not a link) among
         the ground roads of the cells cs (their _cell_enu)?"""
+        return any(self._freeway_crossings(bridge, cs))
+
+    @staticmethod
+    def _freeway_crossings(bridge, cs):
+        """Where the bridge line (k, 2) crosses freeways (_crosses_freeway): per carriageway roads._crossings_by's."""
         b = np.asarray(bridge, np.float64)[:, :2]
         lo_, hi_ = b.min(0) - 5.0, b.max(0) + 5.0
         fw = [np.asarray(line, np.float64)[:, :2] for c in cs
               for (line, _h, cls), lk in zip(c["ground"], c.get("ground_link") or [False] * len(c["ground"]))
               if cls in JUNCTION_UNDER_CLASSES and not lk and len(line) >= 2
               and not ((np.asarray(line)[:, :2].max(0) < lo_).any() or (np.asarray(line)[:, :2].min(0) > hi_).any())]
-        return bool(fw) and any(cr for cr in roadsmod._crossings_by([b], fw))
+        return roadsmod._crossings_by([b], fw) if fw else []
 
     def _jr_at(self, xy, computed=False):
         """Does the bridge whose abutment is at xy span a freeway (JUNCTION_UNDER_CLASSES: _end_lift_raw found it)?
@@ -6712,7 +6732,7 @@ class _Planner:
             raise LookupError("a cell's road parts round it could not be read")
         if not len(cand):
             return got
-        keep, lifts = [], {}
+        keep, lifts, rising = [], {}, []
 
         def ground_z(p):
             la_, lo_, _ = self.frame.enu_to_geodetic(np.array([p[0]]), np.array([p[1]]), 0.0)
@@ -6734,6 +6754,10 @@ class _Planner:
                         if FAST_DECK_GROUND and other is not None and not other[3] and \
                                 not (len(other) > 5 and other[5]) and self._end_never_raised(cand[k]):
                             lift_o = 0.0        # (asked, never raised: its road stays down beside this ramp)
+                        if JUNCTION_RAISE_ON and JR_CAPS and other is not None and len(other) == len(got) == 4 and \
+                                lift_o >= max(JUNCTION_MIN_LIFT, TWIN_SHARE * float(got[0])) and \
+                                self._jr_at(cand[k], computed=True):
+                            rising.append({_line_key(ln) for ln, _h in other[1]})
                         lifts[kk] = (lift_o, ground_z(cand[k]) + lift_o)
                     # (raised as much, or standing as high already: its approach's fill is at this one's level, no
                     # conflict between them: Overpass Road's westbound deck starts 9 m higher than the eastbound's,
@@ -6743,6 +6767,14 @@ class _Planner:
                          and self._jr_at(xy, computed=True) and lifts[kk][1] >= top - TWIN_TOP_TOL_M)
             if not twin:
                 keep.append((line, half))
+        # (a road that does not cap such a twin rises with it, or has its junction raised by it: it does not cap this ramp
+        # either. A busway between a street's two carriageways, all three onto new bridges over I-94, crosses their
+        # junction without a node of its own: its ramp fell back to the old ground, 4 m under the lanes beside it, GitHub
+        # #2156; one that passes right beside this abutment stands at its own ground there and caps it as before: the
+        # lanes beside a street's end at Porte Maillot in Paris, GitHub #1083)
+        if rising:
+            keep = [(ln, h) for ln, h in keep if all(_line_key(ln) in r for r in rising) or
+                    _seg_dist(np.asarray(ln, np.float64)[:, :2], np.asarray(xy, np.float64)[:2]) <= RISING_BESIDE_M]
         return (got[0], keep) + tuple(got[2:])
 
     @_marked("_xsolve_cache", lambda self, bridge: (
@@ -7898,7 +7930,7 @@ class _Planner:
             # (nor a bridge a source measured: its height is known, the clearance rules' guess at an end its measurement
             # does not reach was 10 m too high for a JFX ramp's deck at Penn Station in Baltimore; a "measurement" lying
             # on the ground, from before the bridge, is none: GitHub #1045)
-            over = self._measured_over(bridge, z_at)
+            over = self._measured_over(bridge, z_at, cs)
             if over is not None and over < OBS_NO_DECK_M:
                 # (measured on the ground: from before the bridge only where its own line crosses a freeway, as no real
                 # deck lies on one; a JFX ramp's short deck at Penn Station, measured 0.06 m over the bare earth on its
@@ -7979,7 +8011,7 @@ class _Planner:
                 break
         seen = self._observed_lift(bridge, xy, z_at)
         if seen is not None and seen[0] < APPROACH_MIN_LIFT and best is not None and best >= OBS_STALE_LIFT_M \
-                and (self._measured_over(bridge, z_at) or 0.0) < OBS_NO_DECK_M and self._crosses_freeway(bridge, cs):
+                and (self._measured_over(bridge, z_at, cs) or 0.0) < OBS_NO_DECK_M and self._crosses_freeway(bridge, cs):
             # (a "deck" measured nowhere OBS_NO_DECK_M over the ground under it, its own line over a freeway, where the
             # clearance over the road under it needs this lift: a measurement from before the bridge was built: a
             # diverging diamond's new deck over I-75 in Ohio sat 0.7 m over the interstate, GitHub #1045. A real deck
@@ -8352,6 +8384,22 @@ class _Planner:
             np.array([p[2] for p in portals], np.float64).reshape(-1), lxy, lst, float(APPROACH_REACH_M),
             float(subsea.APPROACH_JOIN_M), float(subsea.APPROACH_NODE_M), float(APPROACH_COS))
         flat, offs = np.asarray(flat, np.float64).reshape(-1, 2), np.asarray(offs, np.int64)
+        # (a road that forks right at a portal: its other arms too, each from the same portal. Prague: the
+        # slip road kept the hill's height there and drew the portal up with it, 4 m over the road, GitHub #2202)
+        fast.require(0, "tunnel_portal_arms")
+        mains = len(portals)
+        arms = np.asarray(fast._ef.tunnel_portal_arms(
+            np.array([p[2] for p in portals], np.float64).reshape(-1), np.ascontiguousarray(flat.reshape(-1)), offs, lxy, lst,
+            float(subsea.APPROACH_JOIN_M), MOUTH_ARM_COS, MOUTH_ARM_M, MOUTH_ARM_OFF_M), np.float64).reshape(-1, 3)
+        of = [int(a[0]) for a in arms]      # (an arm's portal)
+        if of:
+            portals += [(portals[n][0], portals[n][1], [*portals[n][2][:2], dx, dy, MOUTH_STEP_M], portals[n][3])
+                        for n, dx, dy in zip(of, arms[:, 1].tolist(), arms[:, 2].tolist())]
+            f2, o2 = fast._ef.tunnel_approach_lines(
+                np.array([p[2] for p in portals[mains:]], np.float64).reshape(-1), lxy, lst, float(APPROACH_REACH_M),
+                float(subsea.APPROACH_JOIN_M), float(subsea.APPROACH_NODE_M), float(APPROACH_COS))
+            flat = np.concatenate([flat, np.asarray(f2, np.float64).reshape(-1, 2)])
+            offs = np.concatenate([offs, offs[-1] + np.asarray(o2, np.int64)[1:]])
         ways = [np.concatenate([[p[2][:2]], flat[offs[n]:offs[n + 1]]]) for n, p in enumerate(portals)]
         xy = np.concatenate(ways)
         la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
@@ -8371,7 +8419,7 @@ class _Planner:
             top = np.asarray(self.elev(np.asarray(la), np.asarray(lo)), np.float64).reshape(-1)
             for n in np.flatnonzero(wet & (top > ground[starts[:-1]] + MOUTH_WALL_M)):
                 own[n], face[starts[n]] = ground[starts[n]], top[n]
-        at = {p[3]: n for n, p in enumerate(portals)}       # (an end of a part -> its portal: ends come in pairs)
+        at = {p[3]: n for n, p in enumerate(portals[:mains])}   # (an end of a part -> its portal: ends come in pairs)
         long = [dnp.hypot(*np.diff(tubes[p[0]][2], axis=0).T).sum() for p in portals]
         # (the roads that may hold an approach up: without their own ends in their own tunnels, and where they run on
         # beside a dry one their ground there)
@@ -8395,7 +8443,12 @@ class _Planner:
             side = np.c_[side[:, :2], [-np.inf if foot[int(k)] else v for k, v in zip(side[:, 1], z)],
                          [MOUTH_ROOM * (tubes[portals[int(n)][0]][0].width / 2 + half[int(k)]) for n, k in side[:, :2]]]
 
+        deep = self._portal_room(portals[:mains], tubes, ground[starts[:-1]], lines, [str(whose[k][0].attrs["class"][whose[k][1]])
+                                                                                          for k in names])
+        deep = np.r_[deep, np.full(len(portals) - mains, np.nan)]
         room = {}               # portal -> m from its approach's line a road beside it has its own room from
+
+        dry = [n for n, w in enumerate(wet) if not w]
 
         def ramps(ns):
             """{portal: its line} of the portals ns, with one another alone."""
@@ -8412,21 +8465,50 @@ class _Planner:
                 np.array([[portals[n][1], portals[n][1] + MOUTH_STEEPER, 0.0 if wet[n] else MOUTH_BESIDE_M]
                           for n in ns], np.float64).reshape(-1),
                 np.array([here.get(at.get(portals[n][3] ^ 1, -1), -1) for n in ns], np.int64),
-                np.array([long[n] for n in ns], np.float64), gxy, gst, [float(v) for v in MOUTH_RULES], own[ns], beside)
+                np.array([long[n] for n in ns], np.float64), gxy, gst, [float(v) for v in MOUTH_RULES], own[ns], beside,
+                np.where(np.isin(ns, dry), deep[ns], np.nan))
             z, zs = np.asarray(z, np.float64), np.asarray(zs, np.int64)
             room.update({n: tubes[portals[n][0]][0].width / 2 for n, q in here.items() if apart[q]})
             return {n: z[zs[q]:zs[q + 1]] for n, q in here.items() if zs[q + 1] > zs[q]}
 
         # (an underwater tunnel's among themselves, as its floor's portals are read: a dry tunnel's portal beside them
         # that keeps its height held their road up in one of two cells, 5 m over the Harbor Tunnel's north entrances)
-        got = {n: h for n, h in ramps(list(range(len(portals)))).items() if not wet[n]}
+        got = {n: h for n, h in ramps(list(range(mains))).items() if not wet[n]}
+        for q, n in enumerate(of, mains):       # (an arm: cut only with its portal, from its portal's height on)
+            if n in got:
+                h = ramps([q]).get(q)
+                if h is not None:
+                    got[q] = np.asarray(fast._ef.tunnel_arm_heights(MOUTH_STEP_M * np.arange(len(h)), np.ascontiguousarray(h),
+                                                                    float(got[n][0]), float(portals[q][1])))
         if not roadsmod.UNDERWATER_BOX:
-            got.update(ramps([n for n, w in enumerate(wet) if w]))
+            got.update(ramps([n for n, w in enumerate(wet[:mains]) if w]))
         out = []
         for n, h in sorted(got.items()):
             m, w = len(h), wet[n]
             out.append((ways[n][:m], h, np.minimum(h - ground[starts[n]:starts[n] + m], 0.0), bool(w), room.get(n, 0.0)))
         return out
+
+    def _portal_room(self, portals, tubes, ground, lines, classes):
+        """Per portal of _mouth_ramps (its ground there) the height it needs for the streets over the first metres of its
+        tunnel to have the closed tunnel's roof under them (earthfast tunnel_portal_room), NaN: none."""
+        streets = [v for v, c in zip(lines, classes) if c in roadsmod.BURY_STREETS]
+        if not streets or not roadsmod.BURY_ON:
+            return np.full(len(portals), np.nan)
+        import fast
+        fast.require(0, "tunnel_portal_room")
+        inner = [np.asarray(tubes[p[0]][2], np.float64)[::-1 if p[3] % 2 else 1] for p in portals]
+        long = np.array([dnp.hypot(*np.diff(v, axis=0).T).sum() for v in inner], np.float64)
+        xy, st = fast._ef.tunnel_first_metres(np.ascontiguousarray(np.concatenate(inner).reshape(-1)),
+                                              np.r_[0, np.cumsum([len(v) for v in inner])].astype(np.int64),
+                                              MOUTH_STEP_M, APPROACH_REACH_M)
+        p = np.asarray(xy, np.float64).reshape(-1, 2)
+        la, lo, _ = self.frame.enu_to_geodetic(p[:, 0], p[:, 1], 0.0)
+        g = np.ascontiguousarray(self.elev(np.asarray(la), np.asarray(lo)), np.float64).reshape(-1)
+        return np.asarray(fast._ef.tunnel_portal_room(
+            xy, g, st, MOUTH_STEP_M, np.ascontiguousarray(ground[:len(portals)], np.float64), long,
+            np.ascontiguousarray(np.concatenate(streets).reshape(-1)),
+            np.r_[0, np.cumsum([len(v) for v in streets])].astype(np.int64), float(roadsmod.BURY_OPEN_M),
+            float(roadsmod.MAJOR_LOW_H), float(roadsmod.BURY_MAX_GRADE), MOUTH_ROOM_M), np.float64)
 
     @staticmethod
     def _mouth_high(plans, appr):
@@ -10397,6 +10479,11 @@ def bridge_chain_ends_free(line, all_bridges, xy):
     line = np.asarray(line, np.float64)
     end = line[0, :2] if dnp.hypot(*(line[0, :2] - xy[:2])) <= dnp.hypot(*(line[-1, :2] - xy[:2])) else line[-1, :2]
     return not fast._ef.plan_bridges_joined(_f64_lines(all_bridges), line, end[None], 0.75, False)[0]
+
+
+def _line_key(line):
+    """A line's key whatever cell's copy it is (_end_lift_calc): its ends to 0.1 m and its points."""
+    return deck_key(line, 0.0)
 
 
 def deck_key(line, half):

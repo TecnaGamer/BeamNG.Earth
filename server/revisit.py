@@ -988,9 +988,15 @@ ROADSYS_SURFACE_VERSION = 34
 # BNE_RURAL_BANK 1 (PR #1528): the banked country roads' own version, so a later change to how the road's lean is read
 # (grading.RURAL_*, earthfast ruralbank.rs) keys its plans apart. BNE_ROAD_LIDAR 1: likewise the roads as the
 # lidar shows them (grading.ROAD_LIDAR_ON).
+# BNE_ROADSYS 27 (SQ_FORMAT 14, QP_FORMAT 16), the seventh bridge batch, 2026-12-27:
+#  - GitHub #1125: two raised carriageways side by side share the ground between their lines (pins.rs TWO_LINES_M);
+#  - GitHub #511: where a fast road's bridge that no survey measured is lifted off the ground, its approach takes half of
+#    the climb (square.rs FILL_LIFT_SHARE);
+#  - GitHub #514: a bridge that joins another is drawn at its own height up to the join (part.rs join_at), and a fork's
+#    nose stands where the trunk's bridge has begun (net.rs nose_past).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 26, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 27, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 

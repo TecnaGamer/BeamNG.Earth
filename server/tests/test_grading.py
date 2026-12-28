@@ -2151,6 +2151,52 @@ class ContinuationHoldTest(unittest.TestCase):
         self.assertNotEqual(ra.tolist(), rb.tolist())
 
 
+class PortalMadeDeeperTest(unittest.TestCase):
+    """tunnel_mouth_ramps' deep (GitHub #2202): a portal lowered for the streets over its tunnel, on level ground at 10 m."""
+
+    def ramps(self, deep, streets=(), sides=(), other=(-1, -1), long=300.0):
+        """The heights and the `apart` of two approaches 200 m apart, each 100 m long; deep: the first one's."""
+        import fast
+        fast.require(0, "tunnel_portal_room")
+        d = 5.0 * np.arange(21)
+        way = np.r_[np.c_[d, np.zeros(21)], np.c_[-200.0 - d, np.zeros(21)]]
+        lines = [np.asarray(v, np.float64) for v in streets] or [np.array([[0.0, 900.0], [1.0, 900.0]])]
+        z, to, apart = fast._ef.tunnel_mouth_ramps(
+            way.reshape(-1), np.r_[d, d], np.full(42, 10.0), np.array([0, 21, 42], np.int64),
+            np.array([0.06, 0.1, 12.0] * 2), np.array(other, np.int64), np.full(2, long),
+            np.concatenate(lines).reshape(-1), np.r_[0, np.cumsum([len(v) for v in lines])].astype(np.int64),
+            [float(v) for v in grading.MOUTH_RULES], np.full(2, np.nan), np.array(sides, np.float64).reshape(-1, 4),
+            np.array([deep, np.nan]))
+        z, to = np.asarray(z), np.asarray(to)
+        return z[to[0]:to[1]], z[to[1]:to[2]], [bool(v) for v in apart]
+
+    def test_it_is_lowered_and_comes_back_up(self):
+        near, far, apart = self.ramps(7.9)
+        flat, same, _apart = self.ramps(np.nan)     # (the line holds a road down: over the ground, from it on, upward)
+        self.assertEqual((float(flat[0]), bool((flat >= 10.0).all())), (10.0, True))
+        np.testing.assert_allclose(near, np.minimum(7.9 + 0.06 * 5.0 * np.arange(len(near)), flat), atol=1e-9)
+        np.testing.assert_array_equal(far, same)
+        self.assertEqual(apart, [False, False])
+
+    def test_a_street_across_it_keeps_the_road_at_its_height(self):
+        near, _far, _apart = self.ramps(7.9, streets=[[[3.0, -40.0], [3.0, 40.0]]])
+        np.testing.assert_array_equal(near, self.ramps(np.nan)[0])
+
+    def test_a_tunnel_too_short_for_it_keeps_both_ends(self):
+        near, far, _apart = self.ramps(7.9, other=(1, 0), long=15.0)
+        for got, flat in zip((near, far), self.ramps(np.nan)):
+            np.testing.assert_array_equal(got, flat)
+
+    def test_the_former_line_is_asked_for_itself(self):
+        """A road past the portal, as low as the deeper line but not as the former one: given up, there is none."""
+        beside = [[-60.0, 4.0], [60.0, 4.0]]
+        side = [(0, 0, 8.0, 3.0)]
+        near, _far, _apart = self.ramps(7.9, streets=[beside], sides=side)
+        self.assertAlmostEqual(float(near[0]), 7.9)
+        near, _far, _apart = self.ramps(7.9, streets=[beside], sides=side, other=(1, 0), long=15.0)
+        self.assertEqual(len(near), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -2250,6 +2296,40 @@ class MouthCutTest(unittest.TestCase):
         for kw in ({"cls": "residential"}, {"cls": "motorway", "tunnel": False}):
             a, b = self._plan(cut=False, **kw), self._plan(**kw)
             self.assertEqual(a[1].tobytes(), b[1].tobytes(), kw)
+
+    def _portal_heights(self, f, ground):
+        """The heights at the portal (0, 0) of the ground roads of f that end there from the west."""
+        g = grading._Planner(FRAME, FakeMD(f), ground)
+        _f, plans, _k = g._make_cell_roads(mapcells.cell_of(LAT, LON))
+        out = []
+        for _fid, p in plans:
+            xy, z = np.asarray(p.xy, np.float64), np.asarray(p.z, np.float64)
+            k = int(np.argmin(np.hypot(xy[:, 0], xy[:, 1])))
+            if xy[:, 0].max() < 1.0 and np.hypot(*xy[k]) < 1.5:
+                out.append(float(z[k]))
+        return out
+
+    def test_every_arm_of_a_fork_at_the_portal_is_cut(self):
+        """(GitHub #2202, Prague) the slip road that joins right at the mouth kept the hill's height there."""
+        f = features([[(-400, 0), (0, 0)], [(-300, -160), (-40, -28), (0, 0)], [(0, 0), (300, 0)]],
+                     ["trunk", "trunk", "trunk"], flags=[(2, "is_tunnel", 0.0, 1.0)])
+        z = self._portal_heights(f, self._ground)
+        self.assertEqual(len(z), 2)
+        self.assertLess(max(z), 12.5, z)
+
+    def test_the_portal_makes_room_for_the_street_over_it(self):
+        """(GitHub #2202, Prague) the town 4 m over the road: a street 20 m in leaves no room for the tunnel's roof, so
+        the road comes in lower; with no street over it, it stays."""
+        def ground(la, lo):
+            e, _n, _u = FRAME.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
+            return np.where(np.asarray(e) > 3.0, 14.0, 10.0)
+        z = []
+        for street in (True, False):
+            f = features([[(-400, 0), (0, 0)], [(0, 0), (300, 0)]] + ([[(20, -200), (20, 200)]] if street else []),
+                         ["trunk", "trunk"] + (["secondary"] if street else []), flags=[(1, "is_tunnel", 0.0, 1.0)])
+            z.append(min(self._portal_heights(f, ground)))
+        self.assertLess(z[0], z[1] - 0.8, z)
+        self.assertGreater(z[0], z[1] - grading.MOUTH_ROOM_M - 0.1, z)
 
 
 class ApproachPlansTest(unittest.TestCase):
