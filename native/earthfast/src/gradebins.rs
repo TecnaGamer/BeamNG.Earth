@@ -51,10 +51,10 @@ pub const OPEN_TUNNEL: u8 = 2;
 /// streets along the Holland Tunnel's ramps. A larger road or a railway over a ramp blends as before: it is a bridge the map leaves
 /// out, and giving way it fell 8 to 10 m into the trench (F Street over I-395 in Washington, Porte Maillot in Paris).
 /// The small street stays where such a road lies over the ramp too.
-/// A road of any size that runs beside the ramp (within 30 degrees, its line outside the ramp's lanes) gives way past its
-/// own carriageway: its ground there is the slope between the two, which leaned 2 m into the lanes before a mouth where
-/// the map draws them edge to edge, 5 m apart in height (Prague, GitHub #2202). The two fork from one road there and have
-/// its id, so that the rule for two roads (carid) leaves them.
+/// An arm of the ramp's own road that runs beside it (within 30 degrees, its line outside the ramp's lanes) gives way past
+/// its own carriageway, whatever its size: its ground there is the slope between the two, which leaned 2 m into the lanes
+/// before a mouth where the map draws them edge to edge, 5 m apart in height (Prague, GitHub #2202). The two fork from one
+/// road and have its id, so that the rule for two roads (carid) leaves them. Not where a carriageway lies over the ramp.
 pub const TUNNEL_RAMP: u8 = 8;
 /// m past wall_cut over a ramp's lanes where a road gives way whole.
 const RAMP_FADE_M: f64 = 0.5;
@@ -171,6 +171,10 @@ pub struct Pt {
     ramprk: i64,
     // ... its direction there, its carriageway's half width and the way from its line to the point
     rampdx: f64, rampdy: f64, ramprh: f64, rampox: f64, rampoy: f64,
+    // ... and its road id
+    rampid: i64,
+    // the highest road, not a ramp, whose carriageway holds the point: its height there (NaN: none)
+    overz: f64,
     // the highest road larger than RAMP_MINOR, or railway, whose core holds the point: its height there (NaN: none)
     largez: f64,
     // the highest rank of a plan leading onto a bridge (abut) whose carriageway holds the point within ARANK_NEAR_M of
@@ -187,7 +191,7 @@ impl Pt {
             num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
-            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, rampz: f64::NAN, ramprk: -1, rampdx: 0.0, rampdy: 0.0, ramprh: 0.0, rampox: 0.0, rampoy: 0.0, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
+            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, rampz: f64::NAN, ramprk: -1, rampdx: 0.0, rampdy: 0.0, ramprh: 0.0, rampox: 0.0, rampoy: 0.0, rampid: -1, overz: f64::NAN, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
         }
     }
 
@@ -384,7 +388,6 @@ fn target(g: &Seg, qx: f64, qy: f64, tu: f64, t: f64, along: f64, rh: f64, p: &P
     (target, past, g.cut[co], g.cut[co + 1], g.cut[co + 2])
 }
 
-/// Pass 0 of one pair: the carriageway, rank, abutment, cutting and core state.
 /// The way from the segment's line (carried on past its ends) to the point (qx, qy from its start).
 #[inline(always)]
 fn off_line(g: &Seg, qx: f64, qy: f64) -> (f64, f64) {
@@ -393,6 +396,7 @@ fn off_line(g: &Seg, qx: f64, qy: f64) -> (f64, f64) {
     (side * y, -side * x)
 }
 
+/// Pass 0 of one pair: the carriageway, rank, abutment, cutting and core state.
 #[inline(always)]
 fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     let (qx, qy, d) = (q.qx, q.qy, q.d);
@@ -430,10 +434,14 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     if g.ramp && car && d <= q.rh && !(st.rampz <= target) {
         st.rampz = target;
         st.ramprk = g.rk;
+        st.rampid = g.rid;
         st.rampdx = g.abx / g.len.max(1e-9);
         st.rampdy = g.aby / g.len.max(1e-9);
         st.ramprh = q.rh;
         (st.rampox, st.rampoy) = off_line(g, qx, qy);
+    }
+    if !g.ramp && d <= q.rh && !(st.overz >= target) {
+        st.overz = target;
     }
     if !g.ramp && !(0..=RAMP_MINOR).contains(&g.rk) && d <= q.h && !(st.largez >= target) {
         st.largez = target;
@@ -560,8 +568,9 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         && !(st.largez - st.rampz > p.wall_cut) {
         yf = yf.max(smooth((target - st.rampz - p.wall_cut) / RAMP_FADE_M));
     }
-    // (beside it: past its own carriageway)
-    if !g.ramp && g.rk >= 0 && d > q.rh && target - st.rampz > p.wall_cut
+    // (an arm of its own road beside it: past its own carriageway)
+    if !g.ramp && g.rk >= 0 && g.rid >= 0 && g.rid == st.rampid && d > q.rh && target - st.rampz > p.wall_cut
+        && !(st.overz - st.rampz > p.wall_cut)
         && (g.abx * st.rampdx + g.aby * st.rampdy).abs() >= RAMP_BESIDE_COS * g.len
         && {
             let (ox, oy) = off_line(g, q.qx, q.qy);

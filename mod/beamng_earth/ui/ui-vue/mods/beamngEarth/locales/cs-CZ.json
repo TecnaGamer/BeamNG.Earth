@@ -702,8 +702,6 @@
   "settings.item.expRoughDirt.name": "Rozbité polní cesty",
   "settings.item.expStaleRevisit.desc": "Experimentální. Po aktualizaci ukazují dříve navštívená místa silnice, stromy, značky a fotky země předchozí verze, zatímco je nová verze staví, místo načítání jako při první návštěvě.",
   "settings.item.expStaleRevisit.name": "Ukazovat starší svět během přestavby",
-  "settings.item.expSubseaTunnels.desc": "Experimentální. Staví podmořské tunely, které běžná pravidla vynechávají, protože jejich konce přesně nesedí k terénu.",
-  "settings.item.expSubseaTunnels.name": "Víc podmořských tunelů",
   "settings.item.expSurfaceOverlay.desc": "Experimentální, stále se opravuje. Druhá vrstva povrchu na silnicích: záplaty, opotřebení a prolnuté okraje, se značením ležícím těsně nad asfaltem. V některých městech může být pod zemí. Dříve navštívená místa se jednou přestaví.",
   "settings.item.expSurfaceOverlay.name": "Překryv povrchu silnic",
   "settings.item.expTerrainBumps.desc": "Experimentální. Malé nerovnosti v otevřené krajině mimo silnice, aby pole a krajnice nebyly dokonale hladké. Trochu prodlouží stavění světa.",
