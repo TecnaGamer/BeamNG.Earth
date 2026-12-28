@@ -86,6 +86,31 @@ class RimToRimTest(unittest.TestCase):
                                       (np.zeros(len(halves), np.int64), halves, groups))
         return row
 
+    def test_an_open_road_on_the_floor_left_before_the_rim(self):
+        # the west end (x -10) stays on the floor, 14 m from its rim (the ground is off the floor from x -21.6):
+        # it does so only while no open road is on that floor
+        sp = (0, 70.0, 91.5, 1)
+        slip = [[-15.0, -90.0], [-15.0, 90.0]]
+        stay = self.among([], sp=sp)
+        self.assertEqual((stay[1], round(stay[2] - 80.0, 6)), (70.0, 37.5))
+        self.assertEqual(self.among([(slip, 3.0)], sp=sp), sp, "a slip road crossing the strip")
+        arms = [([[-15.0, 0.0], [-15.0, 90.0]], 3.0), ([[-15.0, -90.0], [-15.0, 0.0]], 3.0)]
+        self.assertEqual(self.among(arms, sp=sp), sp, "the same one split at the street")
+        # past the strip (x -40, on the rim), under the span (x 0) or short of the street: no matter
+        for other in ([[-40.0, -90.0], [-40.0, 90.0]], [[0.0, -90.0], [0.0, 90.0]], [[-15.0, 8.0], [-15.0, 90.0]]):
+            self.assertEqual(self.among([(other, 3.0)], sp=sp), stay, f"{other}")
+        # off the floor, up the wall (x -23: 9.2 m over 5.4)
+        self.assertEqual(self.among([([[-23.0, -90.0], [-23.0, 90.0]], 3.0)], sp=sp), stay)
+        # ... the same at the other end, the street drawn the other way: the cut mirrored
+        gx, gz = [-x for x in CUT[0]][::-1], CUT[1][::-1]
+        ground = ([*gx, 100.0], [*gz, gz[-1]])
+        sp = (0, 68.5, 90.0, 1)
+        stay = self.among([], sp=sp, ground=ground, kept=((-11.6, 9),))
+        self.assertEqual(stay[2], 90.0)
+        self.assertLess(stay[1], 68.5)
+        self.assertEqual(self.among([([[15.0, -90.0], [15.0, 90.0]], 3.0)], sp=sp, ground=ground,
+                                    kept=((-11.6, 9),)), sp)
+
     def test_the_streets_own_next_way_is_no_road_on_the_rim(self):
         # the street's way ends on the rim (x 40) and goes on as another feature: to the rim (37.5), as if it were one way
         rim = self.among([])[2]

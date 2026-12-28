@@ -509,7 +509,8 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes, ground=None):
     And only when the span then ends on the rims: with the other end left on the floor more than RIM_FOOT_M from a
     rim of its own (no kept tunnel that side to take it there; or the floor going on, a road IN the cut) nothing
     moves (Porte Maillot's street, 33 m of the trench's floor before its span, took a deck from the floor 7 m up
-    the trench's wall: 1.7-1.9 m steps on the trunk roads by it).
+    the trench's wall: 1.7-1.9 m steps on the trunk roads by it). Nor when an open road crosses or meets the street on
+    the floor left before that rim (_open_road_by: a slip road inside the RIM_FOOT_M: the street is at its level there).
     A lengthened end stops RIM_CLEAR_M short of the carriageway of another line drawn on the ground that it would
     reach (ground: the lines' kinds, half widths and groups; a drawn road or railway, kinds 0 and 1, of another
     feature that is not the street itself going on past its end (_goes_on), or a kept tunnel of another feature, drawn
@@ -563,7 +564,8 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes, ground=None):
                     break
             rims.append((z_end - floor < SIDE_M, rim, abs(rim - end) if rim is not None else None))
         sides[r] = rims
-        outs[r] = ((before, z[at + ni:nb]), (after, z[nb:nb + len(after)]), floor, cum, p)
+        outs[r] = ((before, z[at + ni:nb]), (after, z[nb:nb + len(after)]), floor, cum, p,
+                   (float(zi[0]), float(zi[-1])))
         for side, (low, new, _far) in enumerate(rims):
             if not low or new is None:          # (not on the floor: on the cut's wall or past it; or no rim)
                 continue
@@ -584,12 +586,51 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes, ground=None):
             # (a street OVER the cut ends on its rims: the end that stays is off the floor or at its rim's foot. One
             # left on the floor with the floor going on is a road IN the cut, or a deck that would climb from the
             # floor to the other rim: nothing moves)
-            if any(low and side not in moves[r] and not (far is not None and far <= RIM_FOOT_M)
-                   for side, (low, _rim, far) in enumerate(sides[r])):
+            if any(low and side not in moves[r] and (not (far is not None and far <= RIM_FOOT_M)
+                                                     or _open_road_by(pts, starts, ground, rows[r], side, rim, outs[r]))
+                   for side, (low, rim, far) in enumerate(sides[r])):
                 continue
             ln, s0, s1, how = rows[r]
             rows[r] = (ln, moves[r].get(0, s0), moves[r].get(1, s1), how)
     return rows
+
+
+def _open_road_by(pts, starts, ground, row, side, rim, out):
+    """Whether another line drawn on the ground (_short_of's: a road or railway of another feature, not the street's own
+    next way) crosses the street, or ends on it (within TOUCH_M: a slip road split at the joint, whichever way it is
+    split), between a span's end that stays on the cut's floor (side 0 its start) and its rim (an arc), where the ground
+    is on the floor (under SIDE_M over it). out: _short_of's. Pure."""
+    if ground is None:
+        return False
+    kinds, halves, groups = ground
+    ln, s0, s1, _how = row
+    arcs, zo = out[side]
+    floor, cum, p, z_end = out[2:]
+    k = int(np.flatnonzero(arcs == rim)[0]) + 1
+    a, b = (rim, s0) if side == 0 else (s1, rim)
+    at = np.concatenate([[a], cum[(cum > a) & (cum < b)], [b]])
+    strip = np.stack([np.interp(at, cum, p[:, 0]), np.interp(at, cum, p[:, 1])], axis=1)
+    own = _goes_on(pts, starts, kinds, halves, ln, side == 1)
+    lines = [np.asarray(pts[starts[j]:starts[j + 1]], np.float64).reshape(-1, 2)
+             for j in np.flatnonzero(np.isin(kinds, (0, 1)) & (groups != groups[ln])).tolist() if j not in own]
+    lines = [g for g in lines if len(g) >= 2]
+    if not lines:
+        return False
+    met = [a + float(c[1]) for cr in roads._crossings_by([strip], lines) for c in cr]
+    ends = np.concatenate([g[[0, -1]] for g in lines])
+    v, d = strip[:-1], np.diff(strip, axis=0)
+    dd = (d * d).sum(axis=1)
+    w = ends[:, None, :] - v[None]
+    t = np.clip((w * d[None]).sum(axis=2) / np.where(dd > 0.0, dd, 1.0), 0.0, 1.0)
+    e = w - t[:, :, None] * d[None]
+    far = np.sqrt((e * e).sum(axis=2))
+    for i in np.flatnonzero(far.min(axis=1) < TOUCH_M).tolist():
+        j = int(far[i].argmin())
+        met.append(float(at[j]) + float(t[i, j]) * float(at[j + 1] - at[j]))
+    xs, zs = np.r_[s0 if side == 0 else s1, arcs[:k]], np.r_[z_end[side], zo[:k]]      # (from the end to its rim)
+    if side == 0:
+        xs, zs = xs[::-1], zs[::-1]
+    return any(float(np.interp(m, xs, zs)) - floor < SIDE_M for m in met)
 
 
 def _goes_on(pts, starts, kinds, halves, ln, last):
@@ -629,13 +670,13 @@ def _short_of(pts, starts, ground, tube, row, side, new, out):
     RIM_CLEAR_M short of the first other carriageway on the ground the line reaches (tube: the kept tunnels' (line,
     half width); the distance taken as linear between two steps); None: that arc is within a step of the old end,
     or its ground is still on the floor or more than RIM_NEAR_M under the rim's. out: _rim_to_rim's ((arcs, heights) outwards from each end, the floor, the
-    line's arcs, its points)."""
+    line's arcs, its points, the ends' own heights)."""
     if ground is None:
         return new
     kinds, halves, groups = ground
     ln, s0, s1, _how = row
     arcs, zo = out[side]
-    floor, cum, p = out[2:]
+    floor, cum, p = out[2:5]
     k = int(np.flatnonzero(arcs == new)[0]) + 1
     at = np.concatenate([[s0 if side == 0 else s1], arcs[:k]])
     q = np.stack([np.interp(at, cum, p[:, 0]), np.interp(at, cum, p[:, 1])], axis=1)
