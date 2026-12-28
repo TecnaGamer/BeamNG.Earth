@@ -2154,8 +2154,8 @@ class ContinuationHoldTest(unittest.TestCase):
 class PortalMadeDeeperTest(unittest.TestCase):
     """tunnel_mouth_ramps' deep (GitHub #2202): a portal lowered for the streets over its tunnel, on level ground at 10 m."""
 
-    def ramps(self, deep, streets=(), sides=(), other=(-1, -1), long=300.0):
-        """The heights and the `apart` of two approaches 200 m apart, each 100 m long; deep: the first one's."""
+    def ramps(self, deep, streets=(), sides=(), other=(-1, -1), long=300.0, fork=np.nan):
+        """The heights and the `apart` of two approaches 200 m apart, each 100 m long; deep, fork: the first one's."""
         import fast
         fast.require(0, "tunnel_portal_room")
         d = 5.0 * np.arange(21)
@@ -2166,7 +2166,7 @@ class PortalMadeDeeperTest(unittest.TestCase):
             np.array([0.06, 0.1, 12.0] * 2), np.array(other, np.int64), np.full(2, long),
             np.concatenate(lines).reshape(-1), np.r_[0, np.cumsum([len(v) for v in lines])].astype(np.int64),
             [float(v) for v in grading.MOUTH_RULES], np.full(2, np.nan), np.array(sides, np.float64).reshape(-1, 4),
-            np.array([deep, np.nan]))
+            np.array([deep, np.nan]), np.array([fork, np.nan]))
         z, to = np.asarray(z), np.asarray(to)
         return z[to[0]:to[1]], z[to[1]:to[2]], [bool(v) for v in apart]
 
@@ -2195,6 +2195,28 @@ class PortalMadeDeeperTest(unittest.TestCase):
         self.assertAlmostEqual(float(near[0]), 7.9)
         near, _far, _apart = self.ramps(7.9, streets=[beside], sides=side, other=(1, 0), long=15.0)
         self.assertEqual(len(near), 0)
+
+    def test_a_forks_arm_is_asked_for_at_its_portals_height(self):
+        """An arm of a fork at a portal 3 m down (fork): the line it gets there is the one checked against the roads
+        across it and beside its tunnel, not the ramp of its own ground, which has no cut here."""
+        flat = self.ramps(np.nan)[0]
+
+        def climbs(near, grade):
+            np.testing.assert_allclose(near, np.minimum(7.0 + grade * 5.0 * np.arange(len(near)), flat), atol=1e-9)
+        near, far, _apart = self.ramps(np.nan, fork=7.0)
+        climbs(near, 0.06)
+        np.testing.assert_array_equal(far, flat)                                    # (no fork's: as it was)
+        across = [[[17.0, -40.0], [17.0, 40.0]]]
+        climbs(self.ramps(np.nan, streets=across, fork=7.0)[0], 0.12)               # (up under the street in time)
+        across = [[[3.0, -40.0], [3.0, 40.0]]]
+        self.assertEqual(len(self.ramps(np.nan, streets=across, fork=7.0)[0]), 0)   # (no way up: not cut)
+        past = [[[-60.0, 4.0], [60.0, 4.0]]]        # (a road that goes on beside the tunnel, 4 m off, on the ground ...)
+        near, _far, apart = self.ramps(np.nan, streets=past, sides=[(0, 0, 10.0, 5.0)], fork=7.0)
+        self.assertEqual((len(near), apart[0]), (0, False))                         # (... with no room beside the cut)
+        near, _far, apart = self.ramps(np.nan, streets=past, sides=[(0, 0, 10.0, 3.0)], fork=7.0)
+        climbs(near, 0.06)
+        self.assertTrue(apart[0])                                                   # (... with its own room)
+        climbs(self.ramps(np.nan, streets=past, sides=[(0, 0, 8.0, 5.0)], fork=7.0)[0], 0.06)   # (... down in the cut too)
 
 
 if __name__ == "__main__":

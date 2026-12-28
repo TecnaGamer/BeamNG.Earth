@@ -391,10 +391,11 @@ pub fn lowered(p: &[[f64; 2]], z: &[f64], to: &[f64], half: f64) -> Vec<f64> {
 /// hill behind it (NaN: it is its own), sides rows [approach, line, a height of that line's ground
 /// past the portal, the metres between the two roads' middles from which they have room beside each other]
 /// (tunnel_mouth_sides; the lowest counts), deep per approach the height its portal needs for the streets over its tunnel
-/// (tunnel_portal_room; NaN: none), from per approach the
-/// height of the portal it forks off at (arm; NaN: it is no fork's other arm). Also per approach whether such a road keeps its own height beside the cut. (the lines' heights one after another, their n + 1 offsets).
+/// (tunnel_portal_room; NaN: none), fork per approach the height of the portal it forks off at (arm; NaN: it is no fork's
+/// other arm). Also per approach whether such a road keeps its own height beside the cut. (the lines' heights one after
+/// another, their n + 1 offsets).
 #[pyfunction]
-#[pyo3(signature = (xy, d, g, starts, classes, other, long, lxy, lstarts, rules, own=None, sides=None, deep=None, from=None))]
+#[pyo3(signature = (xy, d, g, starts, classes, other, long, lxy, lstarts, rules, own=None, sides=None, deep=None, fork=None))]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, d: PyReadonlyArray1<'py, f64>,
@@ -403,7 +404,7 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
                                long: PyReadonlyArray1<'py, f64>, lxy: PyReadonlyArray1<'py, f64>,
                                lstarts: PyReadonlyArray1<'py, i64>, rules: [f64; 9],
                                own: Option<PyReadonlyArray1<'py, f64>>, sides: Option<PyReadonlyArray2<'py, f64>>,
-                               deep: Option<PyReadonlyArray1<'py, f64>>, from: Option<PyReadonlyArray1<'py, f64>>)
+                               deep: Option<PyReadonlyArray1<'py, f64>>, fork: Option<PyReadonlyArray1<'py, f64>>)
                                -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<bool>>)> {
     let bad = |m: &str| pyo3::exceptions::PyValueError::new_err(format!("tunnel_mouth_ramps: {m}"));
     let pairs = |a: PyReadonlyArray1<'py, f64>| -> Vec<[f64; 2]> {
@@ -423,9 +424,9 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
                                                 |a| a.as_array().iter().map(|&v| v.is_finite().then_some(v)).collect());
     let deep: Vec<Option<f64>> = deep.map_or_else(|| vec![None; cls.len()],
                                                   |a| a.as_array().iter().map(|&v| v.is_finite().then_some(v)).collect());
-    let from: Vec<Option<f64>> = from.map_or_else(|| vec![None; cls.len()],
+    let fork: Vec<Option<f64>> = fork.map_or_else(|| vec![None; cls.len()],
                                                   |a| a.as_array().iter().map(|&v| v.is_finite().then_some(v)).collect());
-    if deep.len() != cls.len() || from.len() != cls.len() || d.len() != xy.len() || g.len() != xy.len() || cls.len() + 1 != st.len() || other.len() != cls.len()
+    if deep.len() != cls.len() || fork.len() != cls.len() || d.len() != xy.len() || g.len() != xy.len() || cls.len() + 1 != st.len() || other.len() != cls.len()
         || long.len() != cls.len() || own.len() != cls.len() || other.iter().any(|&o| o >= cls.len() as i64) || st.windows(2).any(|w| w[0] == w[1]) {
         return Err(bad("the approaches' arrays do not fit"));
     }
@@ -469,8 +470,8 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
                 }
                 None
             }
-            Ok((line, m)) if from[n].is_some() => {
-                let to = from[n].and_then(|z0| arm(&line, m, arcs, h, z0, c[0], &free));
+            Ok((line, m)) if fork[n].is_some() => {
+                let to = fork[n].and_then(|z0| arm(&line, m, arcs, h, z0, c[0], &free));
                 to.map(|(line, beside)| {
                     apart[n] = beside;
                     line
