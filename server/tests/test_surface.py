@@ -863,9 +863,14 @@ class SurfaceTest(unittest.TestCase):
         with s.covered(2.0):
             s._wait.left = 0.05
             self.assertFalse(s.urban(*at).any())
+        self.assertEqual(s._cover_rest, 0.0)
         gate.set()
+        s._cover_pool.shutdown()                        # (its fetch ended)
+        s._cover_pool = None
+        md.prefetched.clear()
         with s.covered(5.0):
             self.assertTrue(s.urban(*at).all())
+        self.assertEqual(s._cover_rest, 0.0)
         md.prefetched.clear()
         md.layer_arrays = unittest.mock.Mock(side_effect=OSError("no network"))
         with s.covered(5.0):
