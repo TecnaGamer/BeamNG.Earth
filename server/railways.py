@@ -2065,6 +2065,7 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
     return _one_post(rows, moved)
 
 
+CROSSING_LOOK_M = 60.0      # m from a crossing: the tracks and roads a post moved out may meet
 CROSSING_NEAR_M = 15.0      # m from a crossing's posts to the track's place in the road
 CROSSING_POST_FREE_M = 2.5  # m from a track's axis to a crossing's posts (a wagon is 1.6 m wide each side, more in a bend)
 
@@ -2078,17 +2079,27 @@ def _posts_clear(rows, kit, pt, line, sp, roads, tracks, own, device, ground):
     line = line[np.r_[True, dnp.sq(np.diff(line, axis=0)).sum(1) > 1e-6]]
     d = np.diff(line, axis=0)
     s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*d.T))])
+    tracks = [(n, xy) for n, xy in enumerate(tracks) if _line_gap(xy, pt) < CROSSING_LOOK_M]
+    if len(d) == 0 or not any(_line_gap(xy, r_[1:3]) < CROSSING_POST_FREE_M for r_ in rows for _n, xy in tracks):
+        return rows, moved
+    roads = [v for v in roads if _line_gap(v[2], pt) < CROSSING_LOOK_M]
     for row in rows:
         q = np.array(row[1:3], np.float64)
         along, off = float(((q - pt) * r).sum()), float(r[0] * (q - pt)[1] - r[1] * (q - pt)[0])
         for k, aside in [(0, 0.0)] + [(k, v) for k in range(1, 33) for v in (0.0, 2.0, 4.0)]:
             if k:                       # (0.5 m on, beside the road as it runs there; straight on past its end, where it
-                                        # may stand in the way that goes on: further aside)
+                                        # may stand in the way that goes on: further aside, never over a track)
                 a = _arc_at(line, s, pt) + along + (0.5 * k if along > 0.0 else -0.5 * k)
+                if aside and 0.0 <= a <= s[-1]:
+                    continue
                 i = min(max(int(np.searchsorted(s, a, "right")) - 1, 0), len(d) - 1)
                 u = d[i] / max(s[i + 1] - s[i], 1e-9)
-                q = line[i] + u * (a - s[i]) + np.array([-u[1], u[0]]) * (off + (aside if off > 0.0 else -aside))
-            by = [n for n, xy in enumerate(tracks) if _line_gap(xy, q) < CROSSING_POST_FREE_M]
+                q = line[i] + u * (a - s[i]) + np.array([-u[1], u[0]]) * off
+                out_ = np.array([-u[1], u[0]]) * (1.0 if off > 0.0 else -1.0)
+                if aside and any(_line_gap(xy, q + out_ * v) < 0.51 for _n, xy in tracks for v in np.arange(0.0, aside + 0.5, 1.0)):
+                    continue
+                q = q + out_ * aside
+            by = [n for n, xy in tracks if _line_gap(xy, q) < CROSSING_POST_FREE_M]
             if not aside and any(KIT_RANK.index(device(n, q) or "") >= KIT_RANK.index(kit) for n in by if n != own):
                 break
             if by or k and any(_line_gap(xy, q) < w.width / 2 for _f, w, xy in roads):

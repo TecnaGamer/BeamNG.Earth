@@ -1278,9 +1278,10 @@ railparts.onSet = function(t, what, solid)
 end
 -- (a key) The next railway switch ahead of the player's train set the other way.
 function M.throwRailSwitch()
+  if M.railsHeld then return end
   local own = be:getPlayerVehicle(0)
   local v
-  for _, c in ipairs(own and not M.railsHeld and railparts.count() > 0 and railVehicles() or {}) do if c.id == own:getID() then v = c end end
+  for _, c in ipairs(own and railparts.count() > 0 and railVehicles() or {}) do if c.id == own:getID() then v = c end end
   local vel = v and own:getVelocity()
   local way = v and railparts.throw(v, vel.x, vel.y)
   local i18n = require('beamngEarth/i18n')

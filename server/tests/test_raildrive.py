@@ -185,6 +185,22 @@ class StationCrossingTest(unittest.TestCase):
             top = max(p[1] for x, c in zip(lines, classes) if c == SG for p in x)
             self.assertTrue(a <= 97.5 and b >= top + 2.4, (name, rows))
 
+    def test_gates_at_a_skewed_crossing_stand_before_the_track(self):
+        """(moved aside over their own track, a driver met them behind it)"""
+        for cls in ("primary", "secondary", "residential"):
+            for deg in range(30, 151, 5):
+                for cut in (False, True):
+                    u = np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg))])
+                    c = np.array([120.0, 120.0])
+                    road = [tuple(c - 150 * u), tuple(c + 150 * u)]
+                    ways = [[road[0], tuple(c + 9 * u)], [tuple(c + 9 * u), road[1]]] if cut else [road]
+                    rows = self.rows([[(-150.0, 120.0), (400.0, 120.0)]] + ways, [SG] + [cls] * len(ways))
+                    for r in rows:
+                        # (a post's yaw is its right hand's: a driver towards it goes a quarter turn left of that)
+                        a = np.radians(r[4] + 90.0)
+                        way = np.array([np.cos(a), np.sin(a)])
+                        self.assertLess((np.array(r[1:3]) - 0.9973 * c) @ np.array([0.0, 1.0]) * np.sign(way[1]), 0.0, (cls, deg, cut, r))
+
     def test_a_siding_that_ends_beside_the_road_costs_no_gate(self):
         for end in (113.0, 115.0, 117.0):
             tracks = [[(-50.0, 100.0), (300.0, 100.0)], [(-50.0, 104.5), (end, 104.5)]]
