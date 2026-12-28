@@ -268,7 +268,10 @@ class LaneConsumers(unittest.TestCase):
         gore = markings.gores(rows)
         stripe = [p for k, _w, p in gore if k == "stripe"]
         self.assertTrue(stripe)
-        self.assertTrue(all(np.max(p[:, 1]) <= -5.4 + .1 for p in stripe))
+        main = rows[2][1]                       # (its right edge line: the outer shoulder is the wider one)
+        edge = main.width / 2 - roads.edge_inset(main, -1)
+        self.assertAlmostEqual(edge, main.lanes * roads.LANE_W['motorway'] / 2 - roads.driving_offset(main))
+        self.assertTrue(all(np.max(p[:, 1]) <= -edge + .1 for p in stripe))
 
     def test_placement_only_source_way_is_left_to_placement(self):
         """One lane count along the whole segment: no sections; roads.Placement moves it as any placed road."""

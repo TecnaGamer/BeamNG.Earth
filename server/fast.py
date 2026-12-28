@@ -162,6 +162,7 @@ _MODEL_POSITION_CALLS = (
     "threed_model_position",
     "threed_credit_position",
     "threed_osm_polygon_position",
+    "threed_box_centre",
     "threed_desc_position",
     "threed_latlon_dist_m",
 )

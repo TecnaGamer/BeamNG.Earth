@@ -18,6 +18,7 @@ const DESC: usize = 3;
 const DISTANCE: usize = 4;
 const POLYGON: usize = 5;
 const MODEL: usize = 6;
+const BOX: usize = 7;
 
 /// threedmr's own wrappers, whatever its names hold now.
 fn stock<'py>(host: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {

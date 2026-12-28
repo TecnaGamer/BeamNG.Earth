@@ -2,9 +2,11 @@
 checks find (and do not find on a sound world), the report, the browser replay, and what a capture refuses to touch."""
 import base64
 import contextlib
+import gzip
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -17,6 +19,7 @@ import threading
 import time
 import warnings
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -30,8 +33,11 @@ for p in (ROOT / "tools" / "worldlab", ROOT / "server"):
 import capture  # noqa: E402
 import cdae  # noqa: E402
 import checks  # noqa: E402
+import drive  # noqa: E402
+import faults  # noqa: E402
 import geotiles  # noqa: E402
 import heightmap  # noqa: E402
+import pack  # noqa: E402
 import raster  # noqa: E402
 import replay  # noqa: E402
 import report  # noqa: E402
@@ -44,6 +50,12 @@ V = capture.VFS + "s1/"
 LUA = ROOT / "mod" / "beamng_earth" / "lua" / "ge" / "extensions" / "beamngEarth"
 N, BASE = 256, 100.0        # the block: 256 samples of 1 m round the origin, flat at 110 m
 Z = 110.0
+
+
+def lua_number(s, names=None):
+    """A Lua number, or `a - b` of two, names being those of the module's."""
+    a, *b = ((names or {}).get(w.strip(), w) for w in s.split(" - "))
+    return float(a) - sum(float(v) for v in b)
 
 
 def sheet(half, z=0.0, material="bngEarthFar_v3", **kw):
@@ -65,7 +77,7 @@ class World:
         os.makedirs(os.path.join(self.user, V.strip("/")))
         os.makedirs(self.dir)
         self.rec = capture.Recorder(self.dir, self.user)
-        self.meta = {"format": 1, "lat": LAT, "lon": LON, "settled": settled, "seconds": 9.0, "drive": {}}
+        self.meta = {"format": capture.FORMAT, "lat": LAT, "lon": LON, "settled": settled, "seconds": 9.0, "drive": {}}
         self.n = 0
 
     def file(self, data, ext="cdae", name=None):
@@ -128,11 +140,12 @@ class World:
                       "err": 0.5, "texture": self.file(photo.getvalue(), "png")})
             self.add({"type": "far_swap", "anchorId": 1, "add": [f"3_{i}_0"], "remove": []})
 
-    def road(self, key, parts, typ="roads_tile", rows=None, slots=None, **kw):
+    def road(self, key, parts, typ="roads_tile", rows=None, slots=None, listed=None, **kw):
         """parts: {what: (shape bytes, pos)}; a skin's pos is in the anchor's world, a tile's in its key's frame."""
         data = {w: {"shape": self.file(b), "pos": list(p), "pivot": p[2]} for w, (b, p) in parts.items()}
         if rows:
             data["props"] = rows
+        data.update(listed or {})
         self.add({"type": typ, "anchorId": 1, "key": key, "data": data, "slots": slots or {}, **kw})
 
     def done(self):
@@ -286,13 +299,18 @@ class ReplayTest(Base):
         w.add({"type": "roads_exact", "anchorId": 1, "key": key, "parts": {"tunnel": w.file(box(5, 3))}})
         both = w.t
         w.add({"type": "roads_exact", "anchorId": 1, "key": key, "parts": {"deck": False}})
+        w.add({"type": "roads_exact", "anchorId": 2, "key": key, "parts": {"tunnel": False}})       # (not the origin yet)
+        w.add({"type": "anchor_ready", "requestId": 2, "anchorId": 2, "lat": LAT, "lon": LON, "terrain": w.block()})
+        w.add({"type": "commit_anchor", "anchorId": 2}, "out")
+        moved = w.t
+        w.add({"type": "roads_exact", "anchorId": 2, "key": key, "parts": {"tunnel": False}})
         cap = w.done()
 
         def tall(t):
             sc = scene.Scene(cap, t)
             return {o.what: round(float(np.ptp(o.world(sc)[:, 2]))) for o in sc.objs}
-        self.assertEqual([tall(t) for t in (first, both, None)], [{"deck": 2, "tunnel": 1}, {"deck": 2, "tunnel": 3},
-                                                                  {"deck": 1, "tunnel": 3}])
+        self.assertEqual([tall(t) for t in (first, both, moved, None)],
+                         [{"deck": 2, "tunnel": 1}, {"deck": 2, "tunnel": 3}, {"deck": 1, "tunnel": 3}, {"deck": 1, "tunnel": 1}])
 
     def test_the_parts_are_the_mods(self):
         """Every part the mod's Lua shows is known here by its kind, so nothing new is dropped or misnamed unnoticed."""
@@ -451,8 +469,8 @@ class RenderTest(Base):
 
 
 class ChecksTest(Base):
-    def found(self, cap):
-        return {(f["check"], f["severity"]): f for f in checks.run(cap)}
+    def found(self, cap, t=None):
+        return {(f["check"], f["severity"]): f for f in checks.run(cap, t)}
 
     def test_a_sound_world_has_no_findings(self):
         self.assertEqual(checks.run(self.sound().done()), [])
@@ -512,21 +530,82 @@ class ChecksTest(Base):
                 w.add({"type": "load_progress", "anchorId": 1, "roads": want, "far": [2, 2]})
             self.assertIn(("near-detail", sev), self.found(w.done()), want)
 
+    def test_an_early_look_does_not_miss_what_is_on_its_way(self):
+        w = self.world()
+        w.anchor()
+        w.surround()
+        w.add({"type": "load_progress", "anchorId": 1, "roads": [0, 9], "far": [2, 2]})
+        early = w.t
+        w.road(centre_key(), {"road": (sheet(4), (0, 0, Z))})
+        w.add({"type": "load_progress", "anchorId": 1, "roads": [9, 9], "far": [2, 2]})
+        cap = w.done()
+        got = {(f["check"], f["severity"]): f["title"] for f in checks.run(cap, early)}
+        self.assertNotIn(("near-detail", "error"), got)
+        self.assertIn("still loading (done / wanted: {'roads': [0, 9]})", got[("session", "warning")])
+
+    def test_the_old_origins_count_is_not_the_new_ones(self):
+        w = self.world()
+        w.anchor()
+        w.surround()
+        w.add({"type": "load_progress", "anchorId": 1, "roads": [9, 9], "far": [2, 2]})
+        w.add({"type": "anchor_ready", "requestId": 2, "anchorId": 2, "lat": LAT, "lon": LON, "groundZ": Z, "terrain": w.block()})
+        w.add({"type": "commit_anchor", "anchorId": 2}, "out")
+        moved = w.t
+        w.add({"type": "load_progress", "anchorId": 2, "roads": [0, 9], "far": [2, 2]})
+        later = w.t
+        w.add({"type": "load_progress", "anchorId": 2, "roads": [9, 9], "far": [2, 2]})
+        cap = w.done()
+        for t, said in ((moved, "nothing counted yet"), (later, "{'roads': [0, 9]}")):
+            got = self.found(cap, t)
+            self.assertIn(said, got[("session", "warning")]["title"])
+            self.assertNotIn(("near-detail", "error"), got)
+
+    def test_an_early_look_at_far_ground_on_its_way(self):
+        """No far tile there yet, in a capture that settles later: a warning; one that never came: an error."""
+        for came in (True, False):
+            w = self.world(f"early{came}")
+            w.anchor()
+            w.add({"type": "load_progress", "anchorId": 1, "roads": [0, 0], "far": [0, 8]})
+            early = w.t
+            if came:
+                w.surround()
+            w.add({"type": "load_progress", "anchorId": 1, "roads": [0, 0], "far": [8, 8]})
+            cap = w.done()
+            self.assertIn(("ground", "warning"), self.found(cap, early))
+            self.assertNotIn(("ground", "error"), self.found(cap, early))
+            self.assertEqual(("ground", "error") in self.found(cap), not came)
+
+    def test_captures_of_other_versions(self):
+        cap = self.sound().done()
+        for n, ends in ((1, False), (capture.FORMAT, False), (capture.FORMAT + 1, True)):
+            capture.write_meta(cap.path, dict(cap.meta, format=n))
+            with mock.patch("sys.stderr", io.StringIO()) as said:
+                if ends:
+                    with self.assertRaisesRegex(SystemExit, "newer worldlab"):
+                        scene.Capture(cap.path)
+                else:
+                    scene.Capture(cap.path)
+            self.assertEqual("older worldlab" in said.getvalue(), n == 1)
+
     def test_what_is_not_drawn_is_said(self):
         w, key = self.sound(), centre_key()
         w.road(key, {"newpart": (box(1, 1), local(key, 0, 0, Z))}, h="n")
         w.road(key, {}, "roads_skin")
         w.add({"type": "turbines_tile", "anchorId": 1, "key": "g15_1_1", "data": {"turbines": [{"x": 0, "y": 0, "z": 0}] * 3}})
+        w.road(geotiles.key(*np.add(geotiles.tile_of(LAT, LON), 5)), {}, h="f",
+               listed={"fuel": [{"id": 1}, {"id": 2}], "park": [[0, 0, Z, 0]] * 4})
         w.road("s0_0", {}, rows={"groups": ["lampglow"], "items": [[0, 0, 0, Z + 7, 0, 1, 1, 0.5]] * 2})
         got = self.found(w.done())
-        self.assertEqual(got[("left-out", "info")]["examples"], [{"what": "wind turbines", "count": 3}])
+        self.assertEqual(got[("left-out", "info")]["examples"], [
+            {"what": "parking spots (where the game may put cars)", "count": 4}, {"what": "wind turbines", "count": 3},
+            {"what": "gas and charging stations (canopies, pumps)", "count": 2}])
         self.assertEqual(got[("left-out", "warning")]["examples"], [{"part": "newpart", "count": 1}])
         self.assertEqual(got[("items", "info")]["examples"], [{"groups": "lampglow 2"}])
 
     def test_a_server_that_never_started(self):
         out = os.path.join(self.tmp, "dead")
         os.makedirs(out)
-        capture.write_meta(out, {"format": 1, "lat": LAT, "lon": LON, "settled": False, "error": "the server did not start"})
+        capture.write_meta(out, {"format": capture.FORMAT, "lat": LAT, "lon": LON, "settled": False, "error": "the server did not start"})
         cap = scene.Capture(out)
         self.assertEqual([f["severity"] for f in checks.run(cap)], ["error", "error"])
         self.assertIn("did not start", report.text(report.build(cap)))
@@ -574,6 +653,701 @@ class ChecksTest(Base):
         self.assertEqual(got[("log", "info")]["count"], 1)       # (called off: no error, one entry with its traceback)
 
 
+class DriveTest(Base):
+    """A two-lane road along y = 10 across a flat block, and what is put in its way (its lanes: y = 8.25 and 11.75)."""
+    ROAD = {"a": [-60, 10, Z, 3.5], "b": [0, 10, Z, 3.5], "c": [60, 10, Z, 3.5]}
+
+    def drive(self, z=None, holes=None, parts=None, rows=None, nodes=None, near=None, edge=(0, 1, 1, 15.0, 1.0, 3.5), tiles=2,
+              edges=("ab", "bc"), lines=(), minor=(), models=(), more=None, **kw):
+        w, key = self.world(f"cap{len(os.listdir(self.tmp))}"), centre_key()
+        w.anchor(z, holes)
+        cx, cy = geotiles.tile_of(LAT, LON)
+        for i in range(-tiles, tiles + 1):
+            for j in range(-tiles, tiles + 1):
+                k = geotiles.key(cx + i, cy + j)
+                w.road(k, {n: (b, local(key, *at)) for n, (b, at) in (parts or {}).items()} if k == key else {},
+                       rows=rows if k == key else None,
+                       listed={"b3dmr": [{**m, "shape": w.file(m["shape"]), "pos": local(key, *m["pos"])} for m in models]} if k == key else None)
+                w.road(k, {}, "roads_skin")
+        graph = {"nodes": nodes or self.ROAD, "lines": list(lines),
+                 "edges": [[a, b, *edge] for a, b in edges] + [[a, b, 0, 1, 1, 5.0, 0.4, 1.75] for a, b in minor]}
+        if more:
+            more(w)
+        w.add({"type": "navgraph", "anchorId": 1, "path": w.file(json.dumps(graph).encode(), "json")})
+        return drive.run(w.done(), near=near, **kw)
+
+    def kinds(self, r):
+        return {f["check"]: (f["severity"], f["examples"][0]["vehicle"]) for f in r["findings"]}
+
+    def grid(self, fn):
+        y, x = np.mgrid[0:N, 0:N] - N / 2.0
+        return fn(x, y)
+
+    def test_a_flat_road(self):
+        r = self.drive()
+        self.assertEqual(r["findings"], [])
+        for v in ("car", "truck"):
+            self.assertAlmostEqual(r["vehicles"][v]["driven_km"], 0.24, 2)
+        self.assertEqual(self.drive(edge=(0, 1, 1, 5.0, 0.2, 3.5))["vehicles"]["truck"],
+                         {**drive.ZERO, "not_sent_km": 0.12})
+        near = self.drive(near=(LAT, LON, 20.0))["vehicles"]["car"]["driven_km"]
+        self.assertTrue(0.05 < near < 0.08, near)
+
+    def test_a_hole_and_what_fills_it(self):
+        holes = np.zeros((N, N), bool)
+        holes[130:146, 138:144] = True
+        r = self.drive(holes=holes)
+        self.assertEqual(self.kinds(r), {"hole": ("error", "car, truck")})
+        x, _ = scene.Scene(scene.Capture(os.path.join(self.tmp, "cap0"))).world_of(*(r["findings"][0]["examples"][0][k] for k in ("lat", "lon")))
+        self.assertTrue(9 < x < 17, x)
+        plate = {"road": (sheet(12), (13, 10, Z)), "bld": (sheet(12), (13, 10, Z)), "bldcol": (sheet(2), (13, 40, Z))}
+        self.assertIn("hole", self.kinds(self.drive(holes=holes, parts=plate)))         # (all only drawn there)
+        self.assertEqual(self.drive(holes=holes, parts={"deck": (sheet(12), (13, 10, Z))})["findings"], [])
+        plate = {"deck": (sheet(12), (13, 10, Z)), "deckCol1": (sheet(2), (13, 40, Z))}
+        self.assertIn("hole", self.kinds(self.drive(holes=holes, parts=plate)))         # (the deck's own collider has a gap)
+
+    def plates(self, spans, z):
+        """A part: a piece of road 10 m wide from x to x of each span, z over the ground (or a function of x)."""
+        p = np.array([[x, y, z(x) if callable(z) else z] for a, b in spans for x, y in ((a, -5), (b, -5), (b, 5), (a, 5))], float)
+        t = np.array([[4 * k + i for i in tri] for k in range(len(spans)) for tri in ((0, 1, 2), (0, 2, 3))])
+        return cdae.encode(p, t, material="asphalt"), (0, 10, Z)
+
+    def versus(self, a, b, **kw):
+        """The road faults of two worlds (drive()'s arguments) against each other."""
+        caps = []
+        for world in (a, b):
+            name = f"cap{len(os.listdir(self.tmp))}"
+            self.drive(**world)
+            caps.append(scene.Capture(os.path.join(self.tmp, name)))
+        self.both = [c.path for c in caps]
+        return faults.compare(*caps, **kw)
+
+    def said(self, d):
+        """{state: {kind: severity}} of what is not the same."""
+        return {s: {p["check"]: p["severity"] for p in ps} for s, ps in d["faults"].items() if ps and s != "same"}
+
+    KERB = (box(0.5, 1.0), (20.0, 8.25, Z))
+
+    def test_compare_drives_the_same(self):
+        d = self.versus({"parts": {"barrier": self.KERB}}, {"parts": {"barrier": self.KERB}})
+        self.assertEqual(self.said(d), {})
+        self.assertGreater(d["counts"]["same"]["error"], 0)
+        self.assertFalse(faults.failed(d))
+        # the same road told the other way round, and in other pieces
+        turned = {"parts": {"barrier": self.KERB}, "edges": ("cb", "ba")}
+        self.assertEqual(self.said(self.versus({"parts": {"barrier": self.KERB}}, turned)), {})
+        self.assertEqual(self.said(self.versus({}, {})), {})
+
+    def test_compare_a_road_told_from_its_other_end(self):
+        """A side road, or other names of its nodes, turns a road round: a ledge from the one side is a drop from the other."""
+        ledge = {"z": self.grid(lambda x, y: np.where(x > 20, Z + 2.0, Z))}
+        gap = {"parts": {"deck": self.plates(((-70, 10), (40, 70)), 10.0)}}
+        high = {k: [*v[:2], Z + 10, 3.5] for k, v in self.ROAD.items()}
+        pit = {"holes": self.grid(lambda x, y: (x > 10) & (x < 30) & (np.abs(y - 10) < 6))}
+        for world, road in ((ledge, self.ROAD), (pit, self.ROAD), (gap, high)):
+            there = {**world, "nodes": road}
+            d = self.versus(there, {**world, "nodes": {"a": road["c"], "b": road["b"], "c": road["a"]}})
+            self.assertEqual(self.said(d), {}, world.keys())
+            self.assertGreater(d["counts"]["same"]["error"], 0)
+            self.assertEqual(d["vehicles"]["a"], d["vehicles"]["b"])       # (what is driven both ways counts once)
+        # cut in two at another place, before a junction: the lead through it is not as long
+        nodes = {"w": [-60.1, 10, Z, 3.5], "m": [-20, 10, Z, 3.5], "j": [0, 10, Z, 3.5], "e": [60, 10, Z, 3.5], "s": [0, -50, Z, 3.5]}
+        slit = {"holes": self.grid(lambda x, y: (x > 10) & (x < 40) & (np.abs(y - 10) < 6)), "nodes": nodes,
+                "parts": {"deck": self.plates(((5, 20), (20.7, 45)), 0.0)}}
+        d = self.versus({**slit, "edges": ("js", "je", "wj")}, {**slit, "edges": ("js", "je", "wm", "mj")})
+        self.assertEqual(self.said(d), {})
+
+    def test_compare_where_side_roads_come_and_go(self):
+        """The two halves of a road can run away from each other in the one graph and be one road in the other."""
+        nodes = {"m": [-60, 10, Z, 3.5], "a": [20, 10, Z, 3.5], "z": [60, 10, Z, 3.5], "s": [20, 60, Z, 3.5]}
+        split = {"nodes": nodes, "edges": ("am", "az", "as")}
+        one = {"nodes": {"m": nodes["m"], "n": nodes["a"], "z": nodes["z"]}, "edges": ("mn", "nz")}
+        pit = {"holes": self.grid(lambda x, y: (x > 5) & (x < 35) & (np.abs(y - 10) < 6))}
+        wall = {"parts": {"barrier": (box(0.5, 1.0), (30.5, 8.25, Z))}}         # (where a lead ends)
+        for world, kind in ((pit, "hole"), (wall, "blocked")):
+            self.assertEqual(self.said(self.versus(split, {**one, **world})), {"new": {kind: "error"}})
+            d = self.versus({**one, **wall}, {**split, **wall})
+            self.assertEqual((self.said(d), d["counts"]["same"]["error"] > 0), ({}, True))
+        # a side road at the mouth of a tunnel that was not built: a lane begins inside it
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z, 3.5], "c": [60, 10, Z, 3.5], "s": [-34, -50, Z, 3.5]}
+        bored = {"nodes": ends, "lines": [[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]]}
+        self.assertEqual(self.said(self.versus({**bored, "edges": ("ap", "qc")}, {**bored, "edges": ("ap", "qc", "sp")})), {})
+
+    def test_compare_roads_over_each_other(self):
+        """Two decks, a street over a tunnel, a ramp whose deck is not there: which road a fault is on, whichever way it runs."""
+        def decks(up, low):
+            return {"nodes": {up[0]: [-70, 10, Z + 10, 3.5], up[1]: [70, 10, Z + 10, 3.5],
+                              low[0]: [-70, 10, Z, 3.5], low[1]: [70, 10, Z, 3.5]}, "edges": ("ab", "dc"),
+                    "parts": {"deck": self.plates(((-80, 20),), 10.0), "deck2": self.plates(((20, 80),), 12.0)}}
+        d = self.versus(decks("ab", "dc"), decks("ba", "cd"), vehicles=("car",))
+        self.assertEqual((self.said(d), d["counts"]["same"]["error"]), ({}, 1))
+
+        def ramp(foot, top):
+            return {"nodes": {foot: [-70, 10, Z, 3.5], "b": [0, 10, Z + 5, 3.5], top: [70, 10, Z + 10, 3.5]},
+                    "parts": {"barrier": (box(0.5, 1.2), (45, 8.25, Z))}}
+        for pair in ((ramp("c", "a"), ramp("a", "c")), (ramp("a", "c"), ramp("c", "a"))):
+            self.assertEqual(self.said(self.versus(*pair, vehicles=("car",))), {})
+
+        def street(over, floors):
+            ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z, 3.5], "c": [60, 10, Z, 3.5],
+                    "u": [-60, 10, Z + 9, 3.5], "v": [60, 10, Z + 9, 3.5]}
+            return {"nodes": ends, "edges": ("ap", "qc", "uv"), "holes": self.grid(lambda x, y: (np.abs(x) <= 32) & (np.abs(y - 10) < 8)),
+                    "lines": [[-34.0, 10.0, 0.0, 10.0, 1.0, 15.0], [0.0, 10.0, 34.0, 10.0, 1.0, 15.0]],
+                    "parts": {"tunnel": self.plates(floors, 0.0), "deck": self.plates(over, 9.0)}}
+        gap, whole, open_street = ((-32, -10), (10, 32)), ((-70, 70),), ((-70, -6), (6, 70))
+        self.assertEqual(self.said(self.versus(street(whole, gap), street(open_street, gap))), {"new": {"hole": "error"}})
+        self.assertEqual(self.said(self.versus(street(open_street, ((-32, 32),)), street(open_street, gap))), {"new": {"hole": "error"}})
+
+    def test_compare_a_new_fault_beside_an_old_one(self):
+        """`drive` makes one place of what is near together: a bank by an old kerb must not go for the kerb."""
+        old = {"barrier": self.KERB}
+        for new, state, what in (((box(0.5, 2.4), (26.0, 8.25, Z)), "worse", "blocked"),        # higher, on the same lane
+                                 ((box(0.5, 1.0), (32.0, 8.25, Z)), "new", "blocked"),          # as high, further on
+                                 ((box(0.5, 1.0), (20.0, 11.75, Z)), "new", "blocked")):        # as high, on the other lane
+            d = self.versus({"parts": old}, {"parts": {**old, "barrier2": new}})
+            self.assertEqual(self.said(d).get(state, {}).get(what), "error", (new[1], self.said(d)))
+            self.assertNotIn("fixed", self.said(d))
+            self.assertTrue(faults.failed(d))
+            back = self.versus({"parts": {**old, "barrier2": new}}, {"parts": old})
+            self.assertEqual(self.said(back).get({"new": "fixed", "worse": "better"}[state], {}).get(what), "error")
+            self.assertFalse(faults.failed(back))
+        # something else in the way, lower than what was there: new too
+        d = self.versus({"parts": {"barrier": (box(0.5, 2.4), (20.0, 8.25, Z))}},
+                        {"parts": {"barrier": (box(0.5, 2.4), (20.0, 8.25, Z)), "bld": (box(0.5, 1.0), (24.0, 8.25, Z))}})
+        self.assertEqual(self.said(d)["new"]["blocked"], "error")
+        # the lanes of a narrow road are nearer together than LANE_M
+        narrow = {"edge": (0, 1, 1, 15.0, 1.0, 1.9)}
+        one, two = (box(0.3, 1.0), (20.0, 8.7, Z)), (box(0.3, 1.0), (20.0, 11.3, Z))
+        d = self.versus({**narrow, "parts": {"barrier": one}}, {**narrow, "parts": {"barrier": one, "barrier2": two}})
+        self.assertEqual(self.said(d), {"new": {"blocked": "error"}})
+        # a higher one on the minor road that goes on from there does not make it a warning
+        minor = {"edges": ("ab",), "minor": ()}
+        nodes = {**self.ROAD, "b": [0, 10, Z, 3.5]}
+        walls = {"barrier": (box(0.5, 1.0), (-1.0, 8.25, Z)), "barrier2": (box(0.5, 1.2), (1.0, 8.25, Z))}
+        d = self.versus({"nodes": nodes, **minor, "minor": ("bc",)}, {"nodes": nodes, **minor, "minor": ("bc",), "parts": walls}, vehicles=("car",))
+        self.assertTrue(faults.failed(d), self.said(d))
+        # a short hole near a long one, and a wall just before it
+        def pit(*spans):
+            return self.grid(lambda x, y: np.any([(x > a) & (x < b) for a, b in spans], axis=0) & (np.abs(y - 10) < 6))
+        d = self.versus({"holes": pit((10, 40))}, {"holes": pit((10, 40), (4, 7))})
+        self.assertEqual(self.said(d), {"new": {"hole": "error"}})
+        d = self.versus({"holes": pit((20, 30))}, {"holes": pit((20, 30)), "parts": {"barrier": (box(0.1, 1.0), (20.6, 8.25, Z))}})
+        self.assertEqual(self.said(d)["new"]["blocked"], "error")
+        # one that begins on a minor road and goes on over the major one
+        roads = {"nodes": {"c": [-60, 10, Z, 3.5], "b": [0, 10, Z, 3.5], "a": [60, 10, Z, 3.5], "s": [0, 60, Z, 3.5]},
+                 "edges": ("bc",), "minor": ("ab", "bs")}
+        d = self.versus(roads, {**roads, "holes": pit((-20, 20))}, vehicles=("car",))
+        self.assertTrue(faults.failed(d), self.said(d))
+        # and another kind: a hole by the kerb
+        holes = self.grid(lambda x, y: (np.abs(x - 27) < 2) & (np.abs(y - 8) < 5))
+        d = self.versus({"parts": old}, {"parts": old, "holes": holes})
+        self.assertEqual(self.said(d)["new"]["hole"], "error")
+        self.assertIn("blocked 1", d["faults"]["new"][0]["a_has"])
+
+    def test_compare_sizes(self):
+        def hole(length):
+            return {"holes": self.grid(lambda x, y: (x > 10) & (x < 10 + length) & (np.abs(y - 10) < 6))}
+        worse = self.versus(hole(5), hole(20))
+        p = worse["faults"]["worse"][0]
+        self.assertEqual((p["check"], p["severity"]), ("hole", "error"))
+        self.assertTrue(p["missing_m_a"] < 8 < 18 < p["missing_m_b"] < 23, p)
+        self.assertEqual(self.said(self.versus(hole(20), hole(5))), {"better": {"hole": "error"}})
+        self.assertEqual(self.said(self.versus(hole(20), hole(20.9))), {})
+        self.assertEqual(self.said(self.versus(hole(20), {})), {"fixed": {"hole": "error"}})
+
+        # one that begins in the old one and goes on far past it
+        def pit(a, b):
+            return {"holes": self.grid(lambda x, y: (x > a) & (x < b) & (np.abs(y - 10) < 6))}
+        self.assertEqual(self.said(self.versus(pit(-20, 20), pit(0, 55))), {"worse": {"hole": "error"}})
+        self.assertEqual(self.said(self.versus(pit(10, 30), pit(20, 30))), {"better": {"hole": "error"}})
+
+        def bridge(b):                                  # (the fall is as deep, the gap is not as long)
+            return {"nodes": {k: [*v[:2], Z + 10, 3.5] for k, v in self.ROAD.items()}, "parts": {"deck": self.plates(((-70, 10), (b, 70)), 10.0)}}
+        p = self.versus(bridge(13), bridge(40))["faults"]["worse"][0]
+        self.assertEqual((p["check"], p["severity"], p["missing_m_a"], p["missing_m_b"]), ("drop", "error", 3.0, 30.0))
+
+        def under_one_wheel(b):
+            return {"holes": self.grid(lambda x, y: (x > 10) & (x < b) & (y > 2) & (y < 8.3))}
+        p = self.versus(under_one_wheel(13), under_one_wheel(40))["faults"]["worse"][0]
+        self.assertTrue(p["check"] == "hole" and p["missing_m_a"] < 4 and p["missing_m_b"] > 25, p)
+
+        # a road that is only drawn, for longer
+        dip, drawn = self.grid(lambda x, y: Z - np.interp(np.abs(x - 20), [0, 26], [3.2, 0])), self.plates(((-70, 70),), 0.02)
+        p = self.versus({"z": dip, "parts": {"road": drawn, "deck": self.plates(((14, 70),), 0.0)}},
+                        {"z": dip, "parts": {"road": drawn}})["faults"]["worse"][0]
+        self.assertTrue(p["check"] == "hole" and p["missing_m_a"] < 15 and p["missing_m_b"] > 30, p)
+
+        def roof(z):                                    # (the lower it is the worse)
+            return {"parts": {"deck": self.plates(((10, 20),), z)}, "vehicles": ("truck",)}
+        self.assertEqual(self.said(self.versus(roof(3.6), roof(3.0), vehicles=("truck",)))["worse"]["low"], "warning")
+        self.assertEqual(self.said(self.versus(roof(3.0), roof(3.6), vehicles=("truck",)))["better"]["low"], "warning")
+
+    def test_compare_says_what_was_not_driven(self):
+        """A fault where the other capture did not drive is neither new nor fixed."""
+        far = {"parts": {"barrier": self.KERB}, "tiles": 0}
+        cut = self.grid(lambda x, y: (x > 40) & (x < 50))
+
+        def west(w):
+            cx, cy = geotiles.tile_of(LAT, LON)
+            for kind in ("roads_tile", "roads_skin"):
+                w.road(geotiles.key(cx - 1, cy), {}, kind)
+        d = self.versus({"tiles": -1, "more": west}, far)
+        self.assertGreater(d["vehicles"]["a"]["car"]["driven_km"], 0)
+        self.assertEqual(self.said(d), {"only_b": {"blocked": "error"}})
+        self.assertIn("not judged there", d["faults"]["only_b"][0]["why"])
+        self.assertFalse(d["counts"]["new"]["error"])
+        # at the edge of a tile, and a hole that goes on over it
+        cx, cy = geotiles.tile_of(LAT, LON)
+        edge = next(x for x in np.arange(-60, 60, 0.25) if geotiles.tile_of(LAT, LON + x / 85394.0)[0] >= cx)
+
+        def east(w):
+            for i in range(0, 3):
+                for j in range(-2, 3):
+                    for kind in ("roads_tile", "roads_skin"):
+                        w.road(geotiles.key(cx + i, cy + j), {}, kind)
+        part = {"tiles": -1, "more": east}
+        wall = {"z": self.grid(lambda x, y: np.where(np.abs(x - edge + 1) < 0.6, Z + 1.2, Z))}
+        self.assertEqual({s: ps.get("blocked") for s, ps in self.said(self.versus(wall, {**wall, **part})).items()}, {"only_a": "error"})
+        self.assertFalse(faults.failed(self.versus({**wall, **part}, wall)))
+        pit = {"holes": self.grid(lambda x, y: (np.abs(x - edge) < 15) & (np.abs(y - 10) < 6))}
+        for pair in (({**pit, **part}, pit), (pit, {**pit, **part})):       # (the same, or not to be told)
+            self.assertLessEqual(set(self.said(self.versus(*pair))), {"only_a", "only_b"})
+        # (and of a road that a does not have, nothing is said of how much of it was missing)
+        high = {k: [*v[:2], Z + 10, 3.5] for k, v in self.ROAD.items()}
+        d = self.versus({"nodes": high, "edges": ("bc",), "parts": {"deck": self.plates(((-80, 80),), 10.0)}},
+                        {"nodes": high, "parts": {"deck": self.plates(((-80, -50), (-30, 80)), 10.0)}})
+        p = next(p for p in d["faults"]["new"] if p["check"] == "drop")
+        self.assertEqual((p["missing_m_b"], "missing_m_a" in p), (20.0, False))
+        # a road that only became fit for the truck
+        low = {"parts": {"deck": self.plates(((30, 40),), 2.0)}}
+        d = self.versus({"edges": ("ab",), "minor": ("bc",)}, low)
+        self.assertEqual(self.said(d)["new"]["blocked"], "error")
+        self.assertIn("truck", next(p for p in d["faults"]["new"] if p["check"] == "blocked")["vehicle"])
+        # a tunnel that was not built is no floor that was missing
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z, 3.5], "c": [60, 10, Z, 3.5]}
+        caps = []
+        for make in (lambda: self.drive(nodes=ends, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]]),
+                     lambda: self.tunnel((-32, -10), (10, 32))):
+            caps.append(os.path.join(self.tmp, f"cap{len(os.listdir(self.tmp))}"))
+            make()
+        d = faults.compare(*map(scene.Capture, caps))
+        self.assertEqual((self.said(d), d["faults"]["only_b"][0]["why"]), ({"only_b": {"hole": "error"}}, "the tunnel was not built there"))
+        # under a floor that is missing there nothing is fixed; and that it is missing is new
+        wall = {"barrier": (box(0.5, 1.0), (45.0, 8.25, Z))}
+        d = self.versus({"parts": wall}, {"parts": wall, "holes": self.grid(lambda x, y: (x > 30) & (x < 58))})
+        self.assertEqual(self.said(d)["new"]["hole"], "error")
+        self.assertNotIn("fixed", self.said(d))
+        # a road that was not there: its faults are new
+        d = self.versus({"edges": ("ab",), "holes": cut}, {"holes": cut})
+        self.assertEqual(self.said(d), {"new": {"hole": "error"}})
+        self.assertIn("no road", d["faults"]["new"][0]["why"])
+
+    def test_compare_drives_command(self):
+        self.versus({}, {"parts": {"barrier": self.KERB}})
+        a, b = self.both
+        for args, code in (((a, b), 0), ((a, b, "--drive"), 1), ((b, a, "--drive"), 0), ((a, b, "--drive", "--near", f"{LAT},{LON},10"), 0),
+                           ((a, b, "--drive", "--vehicle", "car"), 1)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(worldlab_main().main(["compare", *args]), code, args)
+            self.assertEqual("road faults" in out.getvalue(), "--drive" in args)
+            with contextlib.redirect_stdout(out := io.StringIO()):
+                worldlab_main().main(["compare", *args, "--json"])
+            self.assertEqual("drive" in json.loads(out.getvalue()), "--drive" in args)
+        with self.assertRaises(SystemExit):
+            worldlab_main().main(["compare", a, b, "--vehicle", "car"])
+
+    def test_a_floor_that_goes_on_higher_up(self):
+        """No floor for 50 m and a plate over the gap, from its edge on: the ledge and the fall at its end are both told."""
+        holes = np.zeros((N, N), bool)
+        holes[130:146, 108:158] = True
+        for high in (0.4, 0.5, 1.2, 2.4):
+            f = self.drive(holes=holes, parts={"deck": self.plates(((-20, 30),), high)}, vehicles=("car",))["findings"]
+            got = {x["check"]: [e.get("height_m") or e.get("drop_m") for e in x["examples"]] for x in f if x["severity"] == "error"}
+            self.assertEqual(got, {"drop": [high], "blocked": [high]})
+
+    def test_nothing_to_judge(self):
+        r = self.drive(edge=(0, 1, 1, 5.0, 0.2, 3.5), vehicles=("truck",))
+        self.assertIn("NOTHING WAS JUDGED", drive.text(r))
+        self.assertNotIn("NOTHING WAS JUDGED", drive.text(self.drive()))
+        cap = os.path.join(self.tmp, "cap0")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual([worldlab_main().main(["drive", cap, "--vehicle", v]) for v in ("truck", "car")], [1, 0])
+
+    def test_a_fall_is_told_once(self):
+        """Off a broken bridge 10 m up: not what stands on the ground below; and it goes on where the bridge does."""
+        high = {n: [x, y, Z + 10, w] for n, (x, y, _, w) in self.ROAD.items()}
+        below, on = {"barrier": (box(0.5, 1.0), (10, 8.25, Z))}, {"barrier": (box(0.5, 1.0), (40, 8.25, Z + 10))}
+        gap = {"deck": self.plates(((-70, 0), (20, 70)), 10.0)}
+        f = self.drive(parts={**gap, **below}, nodes=high)["findings"]
+        self.assertEqual([(x["check"], x["severity"], x["count"]) for x in f], [("drop", "error", 1)])
+        self.assertEqual(self.kinds(self.drive(parts={**gap, **on}, nodes=high)),
+                         {"drop": ("error", "car, truck"), "blocked": ("error", "car, truck")})
+        f = self.drive(parts=below, nodes=high)["findings"]             # no bridge at all: the ground is not the road
+        self.assertEqual([x["check"] for x in f], ["graph"])
+        self.assertAlmostEqual(f[0]["examples"][0]["surface_minus_graph_m"], -10.0, 1)
+
+    def test_back_on_the_road(self):
+        """A wheel that got off the road, over a ledge or up a wall, does not stay off it."""
+        for h, x in ((0.6, 70), (2.5, 70)):             # a ledge at a bridge's start; then a gap in it
+            up = {"a": [-60, 10, Z, 3.5], "b": [-40, 10, Z + h, 3.5], "c": [x, 10, Z + h, 3.5]}
+            f = self.drive(parts={"deck": self.plates(((-40, 10), (20, 75)), h)}, nodes=up)["findings"]
+            at = {x["check"]: x["count"] for x in f if x["severity"] == "error"}
+            self.assertEqual(at.get("blocked", 0) + at.get("drop", 0), 2, (h, at))
+            self.assertAlmostEqual(max(e["drop_m"] for x in f if x["check"] == "drop" for e in x["examples"]), h, 1)
+        bank = self.grid(lambda x, y: Z + np.clip(np.minimum(x - 10, 5.0), 0, None) * (x < 30))
+        r = self.drive(bank, parts={"deck": self.plates(((8, 32),), 0.0)})          # (the road goes on under it)
+        self.assertNotIn("drop", self.kinds(r))
+        self.assertEqual(self.kinds(r)["blocked"][0], "error")
+
+    def test_a_bridge_that_is_not_all_there(self):
+        high = {n: [x, y, Z + 10, w] for n, (x, y, _, w) in self.ROAD.items()}
+        for span in ((-70, 0), (0, 70)):                # its end or its beginning, whichever way the lane runs
+            f = self.drive(parts={"deck": self.plates((span,), 10.0)}, nodes=high)["findings"]
+            self.assertEqual((f[0]["check"], f[0]["severity"], f[0]["examples"][0]["drop_m"]), ("drop", "error", 10.0), span)
+        p = np.array([[-70, -2.4, 10], [70, -2.4, 10], [70, 5, 10], [-70, 5, 10]], float)       # one wheel over its side
+        side = {"deck": (cdae.encode(p, np.array([[0, 1, 2], [0, 2, 3]]), material="asphalt"), (0, 10, Z)),
+                "barrier": (box(1.0, 1.0), (40, 8.4, Z + 10))}
+        r = self.drive(parts=side, nodes=high)
+        self.assertEqual(self.kinds(r)["drop"][0], "error")
+        self.assertIn("blocked", {**self.kinds(r), **{k: 1 for f in r["findings"] for e in f["examples"] for k in e.get("also", "").split(", ")}})
+        dip = self.grid(lambda x, y: Z - np.interp(np.abs(x - 30), [0, 26], [3.2, 0]))        # drawn, not solid; gentle sides
+        self.assertEqual(self.kinds(self.drive(dip, parts={"road": self.plates(((-70, 70),), 0.02)}))["hole"], ("error", "car, truck"))
+        self.assertNotIn("hole", self.kinds(self.drive(dip, parts={"road": self.plates(((-70, 70),), 0.02), "deck": self.plates(((0, 60),), 0.0)})))
+
+    def test_places(self):
+        """What is on a street is not told under what is on a service road beside it, nor a bridge's under its underpass."""
+        holes = np.zeros((N, N), bool)
+        holes[146:152, 144:152] = True
+        r = self.drive(holes=holes, parts={"barrier": (box(0.5, 1.0), (20, 8.25, Z))}, minor=("st",),
+                       nodes={**self.ROAD, "s": [-60, 21, Z, 1.75], "t": [60, 21, Z, 1.75]})
+        self.assertEqual(self.kinds(r), {"blocked": ("error", "car, truck")})
+        self.assertIn("hole", r["findings"][0]["examples"][0]["also"])
+        self.assertLess(r["findings"][0]["examples"][0]["samples"], 20)         # (of the lanes, not points of the thing)
+        holes = np.zeros((N, N), bool)
+        holes[132:144, 140:146] = True
+        r = self.drive(holes=holes, parts={"deck": self.plates(((-70, 10), (20, 70)), 10.0)}, edges=("ab", "bc", "de"), nodes={
+            **{n: [x, y, Z + 10, w] for n, (x, y, _, w) in self.ROAD.items()}, "d": [15, -60, Z, 3.5], "e": [15, 60, Z, 3.5]})
+        self.assertEqual({k: v[0] for k, v in self.kinds(r).items()}, {"hole": "error", "drop": "error"})
+
+    def test_what_is_solid_of_what_is_placed(self):
+        model = {"shape": box(2, 3), "pos": (20, 8.25, Z)}
+        self.assertEqual(self.kinds(self.drive(models=[model])), {"blocked": ("error", "car, truck")})
+        self.assertEqual(self.drive(models=[{**model, "col": False}])["findings"], [])
+
+        def items(kind, group, *row, stride=8):
+            return lambda w: w.add({"type": kind, "anchorId": 1, "key": centre_key(), "slots": {}, "path": w.file(json.dumps(
+                {"groups": [group], "stride": stride, "flat": [0, *row]}).encode(), "json")})
+        for group, solid in (("poplar", True), ("leafoff_n", True), ("rock", True), ("shrub", False), ("tuft", False)):
+            r = self.drive(more=items("veg_tile", group, *local(centre_key(), 20, 8.25, Z), 0, 1, 8, 0.5))
+            self.assertEqual(self.kinds(r), {"item": ("warning", "car, truck")} if solid else {}, group)
+        lua = (LUA / "trees.lua").read_text(encoding="utf-8")
+        said = lua[lua.index("M.NO_COLLIDE = {"):]
+        self.assertEqual(set(re.findall(r"(\w+) = true", said[:said.index("}")])), drive.NO_COLLIDE)
+
+    def tunnel(self, *floors, road=((-32, 32),), roof=None, **kw):
+        """The road through a hill 12 m high from x = -30 to 30, its tunnel's floor from x to x of `floors`."""
+        hill = self.grid(lambda x, y: Z + 12.0 * ((x >= -30) & (x <= 30)))
+        holes = np.zeros((N, N), bool)
+        for i in (N // 2 - 31, N // 2 + 30):                # (the squares of the hill's two faces: the portals)
+            holes[130:146, i] = True
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z, 3.5], "c": [60, 10, Z, 3.5]}
+        parts = {"tunnel": self.plates(floors, 0.0), "road": self.plates(road, 0.02)}
+        if roof is not None:
+            parts["deck"] = self.plates(((-5, 5),), roof)
+        return self.drive(hill, holes, parts, nodes=ends, edges=("ap", "qc"),
+                          lines=[[-34.0, 10.0, 0.0, 10.0, 1.0, 15.0], [0.0, 10.0, 34.0, 10.0, 1.0, 15.0]], **kw)
+
+    def test_a_tunnel(self):
+        r = self.tunnel((-32, 32))
+        self.assertEqual(r["findings"], [])
+        self.assertAlmostEqual(r["vehicles"]["car"]["tunnel_km"], 2 * 0.068, 2)             # (both lanes of the road that leads in)
+        r = self.tunnel((-32, -10), (10, 32))               # 20 m of its floor gone, the drawn road still there
+        self.assertEqual(self.kinds(r), {"hole": ("error", "car, truck")})
+        self.assertAlmostEqual(r["vehicles"]["car"]["tunnel_without_floor_km"], 2 * 0.020, 2)
+        self.assertEqual(self.kinds(self.tunnel((-32, 0), (1, 32))), {"hole": ("error", "car, truck")})        # a slot of 1 m
+        self.assertEqual(self.tunnel((-32, 0), (0.3, 32))["findings"], [])                  # (a wheel rolls over this one)
+        r = self.tunnel((-34, -33), near=(LAT, LON, 25.0))          # no floor, and the lane begins in it
+        self.assertEqual(self.kinds(r), {"hole": ("error", "car, truck")})
+        self.assertAlmostEqual(r["vehicles"]["car"]["tunnel_without_floor_km"], 0.09, 2)
+        hill = self.grid(lambda x, y: Z + np.clip(20.0 - 0.5 * np.abs(x), 0, 12))       # not built: the way is over the hill
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z + 3, 3.5], "q": [34, 10, Z + 3, 3.5], "c": [60, 10, Z, 3.5]}
+        v = self.drive(hill, nodes=ends, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]])["vehicles"]["car"]
+        self.assertEqual((v["tunnel_km"], v["tunnel_without_floor_km"]), (0.0, 0.14))
+
+    def test_nothing_but_the_ends_of_a_tunnel_not_built(self):
+        """The hill in its place, with a sidewalk and a post on it, is no road of the tunnel's."""
+        hill = self.grid(lambda x, y: Z + np.clip(20.0 - 0.5 * np.abs(x), 0, 12))
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z + 3, 3.5], "q": [34, 10, Z + 3, 3.5], "c": [60, 10, Z, 3.5]}
+        parts = {"walkcol": self.plates(((-3, 0), (6, 9)), 12.1), "barrier": (box(0.4, 1.0), (2, 10, Z + 12))}
+        r = self.drive(hill, nodes=ends, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]], parts=parts)
+        self.assertEqual(r["vehicles"]["car"]["tunnel_km"], 0.0)
+        at = [abs(e["lon"] - LON) * 85394 for f in r["findings"] for e in f["examples"]]
+        self.assertGreater(min(at), 30.0, r["findings"])            # (the hill's feet, where the road runs into it)
+
+    def test_a_tunnels_open_ramp(self):
+        """Bare ground that runs level onto a tunnel's floor is judged, however long; the tunnel's lane has no graph height."""
+        ledge = self.grid(lambda x, y: Z + 0.6 * (np.abs(x + 12) < 2))
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z, 3.5], "c": [60, 10, Z, 3.5]}
+        r = self.drive(ledge, nodes=ends, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]],
+                       parts={"tunnel": self.plates(((0, 70),), 0.05)})
+        self.assertIn("step", self.kinds(r))
+        r = self.drive(ledge, nodes=ends, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]])         # (no floor at all)
+        self.assertEqual(r["findings"], [])
+
+    def test_a_portal_under_a_hill(self):
+        """The graph's node at a tunnel's mouth has the height of the hill 9 m over the road, the portal's roof is near it.
+        The car goes in on the road, through the tunnel on its floor, and out; only the node's height is told."""
+        hill = self.grid(lambda x, y: Z + 9.0 * (np.abs(x) < 30))
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z + 8.6, 3.5], "q": [34, 10, Z + 8.6, 3.5], "c": [60, 10, Z, 3.5]}
+        bore = {"nodes": ends, "edges": ("ap", "qc"), "lines": [[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]]}
+        floor, roof = {"deck": self.plates(((-34, 34),), 0.05)}, {"tunnel": self.plates(((-36, 36),), 7.0)}
+        r = self.drive(hill, parts={**floor, **roof}, **bore)
+        self.assertEqual({k: v[0] for k, v in self.kinds(r).items()}, {"graph": "warning"}, r["findings"])
+        self.assertEqual((r["vehicles"]["car"]["tunnel_km"], r["vehicles"]["car"]["tunnel_without_floor_km"]), (0.14, 0.0))
+        # begun at the very portal: on the road too
+        near = self.drive(hill, parts={**floor, **roof}, near=(LAT, LON - 34 / 85280, 14.0), **bore)
+        self.assertEqual(set(self.kinds(near)) - {"graph"}, set(), near["findings"])
+        # a floor that is not there is found missing, the hill over it is none
+        gap = {"deck": self.plates(((-34, -10), (10, 34)), 0.05)}
+        r = self.drive(hill, holes=self.grid(lambda x, y: np.abs(x) < 12), parts={**gap, **roof}, **bore)
+        self.assertIn("hole", self.kinds(r))
+
+    def test_bore_floor(self):
+        def floor(faces, graph=(), n=40, outside=0.0):
+            road = [[(outside, 0, True)]] * 10
+            bore, told = np.r_[[False] * 10, [True] * n, [False] * 10], np.full(n + 20, np.nan)
+            told[9:9 + len(graph)] = graph
+            return drive.bore_floor(bore, np.ones(n + 20, bool), road + faces + road, {1, 2}, {2}, told).tolist()[10:-10]
+        lined = [(9.0, 0, True), (6.5, 1, True), (6.0, 1, False), (0.0, 2, True), (-1.0, 2, False)]
+        self.assertEqual(floor([lined] * 40), [0.0] * 40)
+        gap = floor([lined] * 10 + [[(9.0, 0, True)]] * 4 + [lined] * 26)
+        self.assertEqual((gap[9], np.isnan(gap[10:14]).all(), gap[14]), (0.0, True, 0.0))
+        deeper = [(-3.0, 1, True), (-3.5, 1, False), (-9.0, 2, True)]           # (a wide one crosses under it, the hill's height outside)
+        self.assertEqual(floor([lined] * 9 + [lined + deeper] * 22 + [lined] * 9, [9.0]), [0.0] * 40)
+        crossing = [*lined, (-6.0, 1, True), (-12.0, 2, True)]
+        self.assertEqual(floor([lined] * 15 + [crossing] * 10 + [lined] * 15), [0.0] * 40)
+        two = [(12.5, 1, False), (6.0, 2, True), (5.5, 2, False), (0.0, 2, True)]
+        self.assertEqual(floor([two] * 40), [0.0] * 40)
+        self.assertEqual(floor([two] * 40, [6.2], outside=6.0), [6.0] * 40)     # (the road outside is at the upper deck)
+        under = [*lined, (-3.0, 1, True), (-3.5, 1, False), (-8.0, 1, True)]        # (a tunnel close under it, its deck not under us)
+        self.assertEqual(floor([under] * 8 + [[f for f in under if f[1] != 1 or f[0] < 0]] * 4 + [under] * 28)[20:], [0.0] * 20)
+        roof = [(5.0, 1, True), (4.5, 1, False), (2.0, 1, True), (1.5, 1, False), (0.0, 2, True), (-1.0, 2, False)]
+        self.assertEqual(floor([roof] * 30 + [lined] * 10), [0.0] * 40)         # (a crossing one's roof between floor and roof)
+        bare = [(6.5, 1, True), (6.0, 1, False), (0.0, 1, True), (-0.5, 1, False)]
+        self.assertEqual(floor([bare] * 40), [0.0] * 40)                # (no deck: the lining's own floor)
+        self.assertEqual(floor([bare] * 15 + [bare + deeper] * 10 + [bare] * 15), [0.0] * 40)          # (nor where one crosses)
+        self.assertTrue(np.isnan(floor([[]] * 100 + [lined] * 40 + [[]] * 100, n=240)).all())          # (only one that crosses)
+        split = [[f for f in two if k not in range(14, 26) or f[0] != 0.0] for k in range(40)]          # (its lower deck has a gap)
+        self.assertEqual([h for h in floor(split, [0.1]) if h == h], [0.0] * 28)
+        self.assertTrue(np.isnan(floor([[(9.0, 0, True)]] * 40)).all())         # (only the hill)
+
+    def test_a_long_open_ramp(self):
+        """High over the tunnel's floor, but down to it: judged like any road. Not so the hill beside no ramp."""
+        slope = self.grid(lambda x, y: Z + np.interp(x, [-80, 0], [9, 0]))
+        ledge = slope + self.grid(lambda x, y: 0.6 * (np.abs(x + 60) < 2))
+        way = {"nodes": {"a": [-100, 10, Z + 9, 3.5], "p": [-80, 10, Z + 9, 3.5], "q": [60, 10, Z, 3.5], "c": [90, 10, Z, 3.5]},
+               "edges": ("ap", "qc"), "lines": [[-80.0, 10.0, 60.0, 10.0, 1.0, 15.0]],
+               "parts": {"deck": self.plates(((0, 60),), 0.05), "tunnel": self.plates(((0, 60),), 7.0)}}
+        r = self.drive(slope, **way)
+        self.assertEqual((r["findings"], r["vehicles"]["car"]["tunnel_without_floor_km"]), ([], 0.0))
+        self.assertIn("step", self.kinds(self.drive(ledge, **way)))
+
+    def test_what_crosses_a_tunnel_is_not_its_floor(self):
+        hill = self.grid(lambda x, y: Z + 9.0 * (np.abs(x) < 20))
+
+        def bore(node, **more):
+            ends = {"a": [-60, 10, Z, 3.5], "p": [-22, 10, Z + node, 3.5], "q": [22, 10, Z + node, 3.5], "c": [60, 10, Z, 3.5]}
+            return self.drive(more.pop("ground", hill), nodes=ends, edges=("ap", "qc"), lines=[[-22.0, 10.0, 22.0, 10.0, 1.0, 15.0]], **more)
+        # a wide tunnel under it, with the hill's height at the nodes, and where only its middle is looked at
+        under = {"deck": self.plates(((-24, 24),), 0.05), "deckCol2": self.plates(((-17, 17),), -6.5),
+                 "tunnel": self.plates(((-24, 24),), 6.5), "tunnel2": self.plates(((-18, 18),), -1.0)}
+        self.assertEqual(set(self.kinds(bore(8.6, parts=under))), {"graph"})
+        self.assertEqual(bore(0.0, parts=under, near=(LAT, LON, 17.0))["findings"], [])
+        # a gap in its own deck there is a fall onto the other one, though that is as long as what is looked at
+        gap = {**under, "deck": self.plates(((-24, -2), (2, 24)), 0.05)}
+        self.assertIn("drop", self.kinds(bore(0.0, parts=gap, holes=self.grid(lambda x, y: np.abs(x) < 24), near=(LAT, LON, 17.0))))
+        # an underpass on the ground under a bridge with two decks
+        over = {"deck": self.plates(((-12, 12),), 6.0), "deckCol2": self.plates(((-12, 12),), 12.0)}
+        self.assertEqual(bore(0.0, parts=over, ground=self.grid(lambda x, y: Z + 0.0 * x))["findings"], [])
+
+    def test_a_road_drawn_high_over_a_tunnels_mouth(self):
+        """Its nodes are right and it has nothing solid: a fault, not a wrong height of the graph."""
+        nodes = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z + 3.5, 3.5], "c": [60, 10, Z + 3.5, 3.5]}
+        r = self.drive(nodes=nodes, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]],
+                       parts={"deck": self.plates(((-34, 34),), 0.05), "tunnel": self.plates(((-34, 34),), 6.5), "road": self.plates(((34, 62),), 3.5)})
+        self.assertIn("hole", self.kinds(r))
+
+    def test_the_far_side_of_a_gap_on_a_slope(self):
+        """It is higher as the road is, not a deck that begins in the air: one fall, not two."""
+        nodes = {"a": [-60, 10, Z + 8.0, 3.5], "b": [0, 10, Z + 12.8, 3.5], "c": [60, 10, Z + 17.6, 3.5]}
+        r = self.drive(nodes=nodes, parts={"deck": self.plates(((-65, -20), (22, 65)), lambda x: 12.8 + 0.08 * x)})
+        self.assertEqual([len(f["examples"]) for f in r["findings"] if f["check"] == "drop"], [1], r["findings"])
+
+    def test_the_road_goes_on_at_another_height(self):
+        """The tunnel's floor ends 11 m under the bridge that takes over: told as such, not as the few steps down to the ground."""
+        nodes = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z + 11, 3.5], "c": [90, 10, Z + 11, 3.5]}
+        r = self.drive(self.grid(lambda x, y: Z - 2.0 * (x > 36)), nodes=nodes, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]],
+                       parts={"deck": self.plates(((-36, 36),), 0.05), "deckCol2": self.plates(((44, 95),), 11.0), "tunnel": self.plates(((-36, 36),), 7.0)})
+        self.assertGreater(max(e["drop_m"] for f in r["findings"] if f["check"] == "drop" for e in f["examples"]), 10.0)
+
+    def test_a_bridge_that_ends_before_the_edge_of_the_world(self):
+        high = {"a": [-60, 10, Z + 8, 3.5], "b": [0, 10, Z + 8, 3.5], "c": [200, 10, Z + 8, 3.5]}
+        self.assertIn("drop", self.kinds(self.drive(parts={"deck": self.plates(((-70, 40),), 8.0)}, nodes=high)))
+
+    def test_a_bridge_of_a_tile_that_has_not_come(self):
+        """Its road is up there and its deck is not: nothing to judge as far as the edge, an error elsewhere."""
+        west = (geotiles.tile_of(LAT, LON)[0] / 2 ** 16 * 180 - 180 - LON) * math.radians(6378137.0) * math.cos(math.radians(LAT))
+        self.assertTrue(-30 < west < -20)
+        high = {"a": [-100, 10, Z + 8, 3.5], "b": [0, 10, Z + 8, 3.5], "c": [60, 10, Z + 8, 3.5]}
+        span = {"deck": self.plates(((west + 20, 70),), 8.0)}
+        self.assertEqual(self.drive(parts=span, nodes=high, tiles=0)["findings"], [])
+        self.assertIn("drop", self.kinds(self.drive(parts=span, nodes=high)))
+        # a road on the ground, its graph somewhat off, is there
+        off = {"a": [-100, 10, Z + 1.7, 3.5], "b": [0, 10, Z + 1.7, 3.5], "c": [60, 10, Z + 1.7, 3.5]}
+        self.assertIn("blocked", self.kinds(self.drive(parts={"barrier": (box(0.5, 1.0), (20.0, 8.25, Z))}, nodes=off, tiles=0)))
+
+    def test_follow(self):
+        """One wheel, sample by sample: (height, object) of what is under it, the highest first."""
+        def follow(hits, graph, floors=()):
+            z, _, events = drive.follow(hits, np.asarray(graph, float), np.ones(len(hits), bool), frozenset(floors))
+            return z.tolist(), [(k, i, round(v, 2), o) for k, i, v, o in events]
+        n = 40
+        # the graph lies nearer to the ground under the deck: the wheel stays on the deck, and begins on it
+        self.assertEqual(follow([[(0.45, 1), (0.0, 0)]] * n, [-0.05] * n), ([0.45] * n, []))
+        self.assertEqual(follow([[(0.0, 1)]] * 9 + [[(1.8, 1), (0.0, 0)]] * n, [0.0] * 9 + [1.8] * n)[0][-1], 1.8)
+        # a bank half a metre high in front, a deep underpass under it: no fall
+        self.assertEqual(follow([[(0.0, 0)]] * 20 + [[(0.52, 0), (-3.2, 1)]] * 20, [0.0] * n)[1], [("blocked", 20, 0.52, 0)])
+        self.assertEqual(follow([[(0.0, 1)]] * 20 + [[(2.4, 2), (-0.6, 0)]] * 20, [0.0] * n)[1], [("drop", 20, 0.6, 0)])      # (a roof over it)
+        # in a tunnel, beyond a gap: its deck, though the roof is a tunnel's shape and the deck is not
+        z, events = follow([[(0.0, 2)]] * 10 + [[(6.0, 0)]] * 10 + [[(5.0, 2), (0.1, 1)]] * 20, [np.nan] * n, {2})
+        self.assertEqual((z[-1], [e[0] for e in events]), (0.1, ["hole"]))
+        # ... and its floor, not its roof; but in the upper one of two tunnels, the upper floor
+        def beyond(*under):
+            return follow([[(0.0, 2)]] * 10 + [[(9.0, 0)]] * 10 + [list(under)] * 20, [np.nan] * n, {1, 2})[0][-1]
+        self.assertEqual(beyond((2.6, 2), (-2.4, 1)), -2.4)
+        self.assertEqual(beyond((0.1, 1), (-5.0, 1)), 0.1)
+        # one fall over three samples is one, as deep as all of it
+        z, events = follow([[(0.0, 0)]] * 10 + [[(-0.6, 0)], [(-1.4, 0)]] + [[(-2.0, 0)]] * 28, [0.0] * n)
+        self.assertEqual((z[-1], events), (-2.0, [("drop", 12, 2.0, 0)]))
+        # the graph changes to the upper one of two floors that were there all along: put on it, no ledge
+        z, events = follow([[(0.0, 1), (-3.0, 0)]] * n, [-3.0] * 20 + [0.0] * 20)
+        self.assertEqual((z[19], z[20], [e[:2] for e in events]), (-3.0, 0.0, [("seat", 20)]))
+
+    def test_the_way_back_onto_the_road(self):
+        """A lane whose graph climbs off the surface it is on, and is put on the one at the graph's height: no step, no slope."""
+        nodes = {"a": [-60, 10, Z, 3.5], "b": [0, 10, Z, 3.5], "c": [40, 10, Z + 2.0, 3.5], "d": [70, 10, Z + 2.0, 3.5]}
+        r = self.drive(nodes=nodes, edges=("ab", "bc", "cd"), parts={"deck": self.plates(((20, 80),), 2.0)})
+        self.assertLessEqual(set(self.kinds(r)), {"graph", "low", "blocked"}, r["findings"])
+
+    def test_one_wheel_against_a_bank(self):
+        """Ground high over the road under one wheel is a bank, no fall; and what is told is of the floor both are on."""
+        bank = self.grid(lambda x, y: Z + 4.0 * (np.abs(y - 7.0) < 0.9))
+        k = self.kinds(self.drive(bank))
+        self.assertNotIn("drop", k)
+        self.assertEqual(k["blocked"][0], "error")
+
+    def test_a_tunnels_place_is_not_the_streets_over_it(self):
+        ev = [{"kind": k, "x": 0.0, "y": 0.0, "z": z, "value": 1.0, "drivability": 1.0, "vehicle": "car", "road": k, "lane": None, "i": 0}
+              for k, z in (("hole", -8.0), ("drop", 0.0))]
+        self.assertEqual({k: len(v) for k, v in drive._places({e["kind"]: [e] for e in ev}).items()}, {"hole": 1, "drop": 1})
+        with mock.patch.object(drive, "_places", side_effect=lambda e: self.assertTrue(
+                all(np.isfinite(x["z"]) for v in e.values() for x in v)) or {}) as seen:
+            self.tunnel((-32, -10), (10, 32))
+        self.assertIn("hole", seen.call_args.args[0])
+
+    def test_a_tunnels_roof(self):
+        for h, want in ((0.42, {"blocked": ("error", "car, truck")}), (3.8, {"low": ("warning", "truck")}), (4.3, {})):
+            r = self.tunnel((-32, 32), roof=h)
+            self.assertEqual(self.kinds(r), want, h)
+        r = self.tunnel((-32, 32), roof=0.42)
+        self.assertEqual(r["findings"][0]["examples"][0]["from_m"], 0.42)
+        # its camera: in the lane, 2 m over the floor, 10 m under the hill
+        lat, lon, height, heading, pitch = map(float, r["findings"][0]["examples"][0]["camera"].removeprefix("eye:").split(","))
+        self.assertAlmostEqual(height, 2.0 - 12.0, 1)
+        self.assertTrue(heading in (90, 270) and -20 < pitch < 0, (heading, pitch))
+
+    def test_what_stands_in_the_lane(self):
+        wall = {"barrier": (box(0.5, 1.0), (20, 8.25, Z))}
+        f = self.drive(parts=wall)["findings"]
+        self.assertEqual([(x["check"], x["severity"], x["count"]) for x in f], [("blocked", "error", 1)])
+        self.assertEqual(f[0]["examples"][0]["on"], f"roads:{centre_key()}:barrier")
+        self.assertEqual(self.drive(parts={"barrier": (box(0.5, 1.0), (20, 14.5, Z))})["findings"], [])        # (beside it)
+        service = self.drive(parts=wall, edge=(0, 1, 1, 5.0, 0.4, 3.5))
+        self.assertEqual(self.kinds(service), {"blocked": ("warning", "car")})
+        post = {"groups": ["streetlight"], "items": [[0, *local(centre_key(), 20, 8.25, Z), 0, 1, 8, 0]]}
+        self.assertEqual(self.kinds(self.drive(rows=post)), {"item": ("warning", "car, truck")})
+
+    def test_a_low_bridge_stops_the_truck_only(self):
+        r = self.drive(parts={"deck": (sheet(6), (20, 10, Z + 3.0))})
+        self.assertEqual(self.kinds(r), {"low": ("warning", "truck")})
+        self.assertAlmostEqual(r["findings"][0]["examples"][0]["height_m"], 3.0, 1)
+        self.assertEqual(self.drive(parts={"deck": (sheet(6), (20, 10, Z + 4.5))})["findings"], [])
+
+    def test_the_shape_of_the_road(self):
+        def one(fn, **kw):
+            return self.kinds(self.drive(self.grid(fn), **kw))
+        slope = {n: [x, y, Z + 0.25 * (x + 128), h] for n, (x, y, _, h) in self.ROAD.items()}
+        self.assertEqual(one(lambda x, y: Z + 0.25 * (x + 128), nodes=slope), {"grade": ("warning", "truck")})
+        self.assertEqual(one(lambda x, y: Z + 0.18 * (y - 10)), {"lean": ("warning", "truck")})
+        self.assertEqual(one(lambda x, y: Z + 0.3 * (x > 20))["step"], ("warning", "car, truck"))
+        self.assertEqual(one(lambda x, y: Z + 3.0 * (x > 20))["blocked"][0], "error")
+        self.assertEqual(one(lambda x, y: Z - 2.0 * (x > 20))["drop"][0], "error")
+        hump = self.grid(lambda x, y: Z + 0.6 * np.exp(-(x - 20) ** 2 / 50))
+        self.assertEqual(self.kinds(self.drive(hump)), {})
+        self.assertEqual(set(self.kinds(self.drive(hump, edge=(0, 1, 1, 30.0, 1.0, 3.5)))), {"crest"})
+
+    def test_a_slope_goes_on_past_the_worlds_edge(self):
+        nodes = {n: [x, 10, Z + 0.17 * (x + 128), 3.5] for n, x in (("a", 0), ("b", 60), ("c", 200))}
+        r = self.drive(self.grid(lambda x, y: Z + 0.17 * (x + 128)), nodes=nodes)
+        self.assertEqual(r["findings"], [])
+        self.assertGreater(r["vehicles"]["truck"]["not_there_km"], 0.1)
+
+    def test_the_graph_off_the_ground(self):
+        up = {n: [x, y, z + 5, h] for n, (x, y, z, h) in self.ROAD.items()}
+        r = self.drive(nodes=up)
+        self.assertEqual(set(self.kinds(r)), {"graph"})
+        self.assertEqual(r["findings"][0]["examples"][0]["surface_minus_graph_m"], -5.0)
+
+    def test_only_what_has_come_is_judged(self):
+        holes = np.zeros((N, N), bool)
+        holes[130:146, :] = True
+        r = self.drive(holes=holes, tiles=-1)
+        self.assertEqual((r["findings"], r["vehicles"]["car"]["driven_km"]), ([], 0.0))
+        self.assertGreater(r["vehicles"]["car"]["not_there_km"], 0.2)
+        with self.assertRaisesRegex(SystemExit, "no AI road graph"):
+            self.drive(t=4.5)
+
+    def test_the_grounds_diagonals(self):
+        z = np.full((N, N), 0.0)
+        z[100, 101] = z[100, 102] = 1.0         # (two squares side by side, a corner of each up)
+        b = SimpleNamespace(x0=0.0, y0=0.0, s=1.0, z=z, holes=None)
+        self.assertEqual(drive.terrain_height(b, np.array([100.5, 101.5]), np.array([100.5, 100.5])).tolist(), [0.0, 0.5])
+
+    def test_roads_run_from_junction_to_junction(self):
+        at = {"a": (0, 0), "b": (50, 0), "c": (100, 0), "d": (50, 50), "r": (0, 90), "s": (30, 90), "t": (15, 110)}
+        g = {"nodes": {n: [*p, 0.0, 3.0] for n, p in at.items()},
+             "edges": [[a, b, 0, 1, 1, 10, 1.0, 3.0] for a, b in ("ab", "bc", "bd", "rs", "st", "tr")]}
+        got = sorted("".join(n) for n, _ in drive.chains(g))
+        self.assertEqual(len(got), 4)
+        self.assertEqual({frozenset(n) for n in got}, {frozenset("abc"), frozenset("bd"), frozenset("rst")})     # (ab leads on to c)
+
+    def test_solid_parts_are_the_mods(self):
+        lua = (LUA / "roads.lua").read_text(encoding="utf-8")
+        rule = lua[lua.index("local function geoRenderOnly"):]
+        rule = rule[:rule.index("\nend")]
+        for piece in ("what == 'deck' and parts.deckCol1", "M.isCliff(what) or M.isCliffStrip(what)", "what == 'wire'", "what == 'signs'",
+                      "parts.bldcol ~= nil and what:sub(1, 3) == 'bld'", "hasRailCol(parts) and isRailDrawn(what)"):
+            self.assertIn(piece, rule)          # (changed there: change drive.solid_part too)
+        for what, parts, solid in (("deck", "deck", True), ("deck", "deck deckCol1", False), ("deckCol2", "deck deckCol2", True),
+                                   ("walk", "walk", True), ("walk", "walk walkcol", False), ("walkcol", "walkcol", True),
+                                   ("bld2", "bld2 bldcol", False), ("bldcol", "bldcol", True), ("rail", "rail railcol2", False),
+                                   ("railcol2", "railcol2", True), ("tunnel", "", True), ("barrier", "", True), ("road", "", False),
+                                   ("wire", "", False), ("speeds", "", False), ("cliff2", "", False), ("cliffStrip1", "", False),
+                                   ("cliffCol1", "", True), ("buscol", "", True)):
+            self.assertEqual(drive.solid_part(what, set(parts.split())), solid, (what, parts))
+
+
 class ReportTest(Base):
     def test_sent_again_unchanged(self):
         w = self.sound()
@@ -613,11 +1387,26 @@ class ReportTest(Base):
             d = report.compare(*caps)
         self.assertEqual((len(d["changed"]), d["changed_total"]), (1, 2))
         self.assertNotIn("WARNING", report.compare_text(json.loads(json.dumps(d))))
-        caps[1].meta.update(settled=False, settings={"expRoadRevamp": True}, experimental=["expRoadRevamp"])
+        off, on = {"BNE_WET_ROADS": "off"}, {"BNE_WINTER": "on"}
+        fixed, july = dict(capture.STEADY), {**capture.STEADY, "seasonDate": "07-01"}
+        for days, (settings, switches, extra), want in (
+                (("26", "27"), ({}, on, []), True), (("26", "26"), ({}, on, []), False), (("26", "27"), (fixed, off, []), False),
+                (("26", "27"), (july, {}, []), False), (("26", "27"), (fixed, on, []), True), (("26", "27"), (fixed, {"BNE_WET_ROADS": "on"}, []), True),
+                (("26", "27"), (fixed, {"BNE_WINTER": "heavy"}, []), False), (("26", "27"), ({}, off, ["--season", "fall"]), False),
+                (("26", "27"), ({}, off, ["--season=auto"]), True), (("26", "27"), (fixed, None, []), True)):
+            for c, d in zip(caps, days):
+                c.meta.update(started=f"2026-12-{d}T23:00:00Z", settings=settings, switches=switches, extra=extra)
+            self.assertEqual("made on different days" in report.compare_text(report.compare(*caps)), want, (days, settings, switches, extra))
+        for c in caps:
+            for k in ("started", "switches", "extra"):
+                c.meta.pop(k)
+        caps[0].meta.update(map_release="2026-11-18.0", settings={})
+        caps[1].meta.update(map_release="2026-12-16.0", settled=False, settings={"expRoadRevamp": True}, experimental=["expRoadRevamp"])
         said = report.compare_text(report.compare(*caps)).splitlines()
         self.assertIn("settings changed: none", said[0])
         self.assertIn("expRoadRevamp=True; switches on: expRoadRevamp", said[1])
         self.assertIn("b had not finished loading", said[2])
+        self.assertEqual(said[3], "map data: Overture 2026-11-18.0 / 2026-12-16.0")
 
     def test_compare(self):
         a, w = self.sound("a").done(), self.sound("b")
@@ -634,6 +1423,14 @@ class ReportTest(Base):
         self.assertEqual(d["terrain"]["changed_samples"], 1)
         self.assertAlmostEqual(d["terrain"]["max_m"], 0.5, 2)
         report.compare_text(d)
+
+
+def worldlab_main():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("worldlab_main", ROOT / "tools" / "worldlab" / "__main__.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class CaptureTest(Base):
@@ -682,8 +1479,8 @@ class CaptureTest(Base):
         self.assertIn("M.SNAP_DEG = 0.01\nM.SNAP_MAX_LAT = 85.0\n", lua)
         follow = (LUA / "follow.lua").read_text(encoding="utf-8")
         for big, tag in ((True, "1024"), (False, "512")):
-            said = [eval(re.search(rf"^M\.{n}_{tag} = (\d+ - M\.EDGE\S+|[\d.]+)", follow, re.M).group(1).replace("M.EDGE_MARGIN_", "E"),
-                         {}, {"E1024": 600, "E512": 250})
+            said = [lua_number(re.search(rf"^M\.{n}_{tag} = (\d+ - M\.EDGE\S+|[\d.]+)", follow, re.M).group(1),
+                               {"M.EDGE_MARGIN_1024": 600, "M.EDGE_MARGIN_512": 250})
                     for n in ("GRID", "PREPARE_DIST", "COMMIT_DIST", "REACH", "LOOKAHEAD_S", "MIN_LEAD")]
             self.assertEqual(tuple(said), capture.FOLLOW[big])
         self.assertEqual([capture.follow_target(*a) for a in ((0, 0), (300, -70), (0, 0, 20, 0), (0, 0, 0, 100))],
@@ -696,6 +1493,76 @@ class CaptureTest(Base):
         self.assertEqual((ask["lat"], ask["lon"], ask["cx"], ask["cy"]), (39.28, -76.59, -256.0, 384.0))
         np.testing.assert_allclose([ask["px"], ask["py"]], [p.x, p.y])
         np.testing.assert_allclose([p.x, p.y], [-293.4, 377.5], atol=1.0)
+
+    def test_the_origin_moves_as_the_mods(self):
+        """rebase.lua: asked for 300 m before the distance, shown at it, asked again 5 s after an error, and again when
+        the block that came is not round the car."""
+        lua = (LUA / "rebase.lua").read_text(encoding="utf-8")
+        self.assertEqual([float(capture._lua_assigned(lua, n)) for n in ("PREFETCH_MARGIN", "RETRY_S", "LATENCY_S", "LEAD_EXTRA_S", "STALE_DIST_1024",
+                                                                         "STALE_DIST_512", "KEEP_EDGE_512")],
+                         [capture.REBASE_ASK_M, capture.RETRY_S, 1.0, capture.REBASE_LEAD_S, capture.STALE_M[True], capture.STALE_M[False],
+                          capture.KEEP_EDGE_M])
+        import geodesy
+        sent, clock = [], [100.0]
+        p = self.player(sent)
+        p.aid, p.anchor, p.block = 1, geodesy.EnuFrame(LAT, LON), (14592.0, 0.0, 1024.0)
+
+        def go(x, dt=1.0):
+            p.x = x
+            clock[0] += dt
+            p.follow(30.0, 0.0)
+            return [m for m in sent if m.get("purpose") == "rebase"]
+
+        def ready(ask, **terrain):
+            t = {"cx": ask["cx"], "cy": ask["cy"], "size": 1024, "squareSize": 1, **terrain}
+            p.on({"type": "anchor_ready", "requestId": ask["requestId"], "anchorId": 2, "lat": ask["lat"], "lon": ask["lon"], "terrain": t})
+        with mock.patch.object(capture.time, "monotonic", lambda: clock[0]):
+            self.assertEqual(go(14699.0), [])
+            ask, = go(14701.0)
+            self.assertEqual((ask["lat"], ask["lon"]), capture.snap_anchor(ask["lat"], ask["lon"]))
+            p.on({"type": "anchor_error", "requestId": ask["requestId"]})
+            self.assertEqual(len(go(14750.0, 4.0)), 1)
+            ask = go(14780.0, 1.5)[1]
+            ready(ask)
+            self.assertEqual((len(go(14999.0)), p.aid), (2, 1))
+            go(15001.0)
+            self.assertEqual(p.aid, 2)
+            self.assertLess(max(abs(p.x - ask["cx"]), abs(p.y - ask["cy"])), 260)
+            self.assertIn({"type": "commit_anchor", "anchorId": 2}, sent)
+            p.aid, p.anchor, p.block = 3, geodesy.EnuFrame(LAT, LON), (14592.0, 0.0, 1024.0)
+            p.y = 0.0
+            ask = go(14800.0)[2]
+            ready(ask, cx=ask["cx"] + 1024.0)
+            go(15001.0)
+            self.assertEqual((p.aid, len(go(15002.0))), (3, 4))
+
+    def test_only_settings_a_capture_reads(self):
+        def of(**given):
+            return capture.Settings(capture.SERVER, given)
+        s = of(quality="ultra", terrainDetail="low")
+        self.assertEqual((s.after_hello()[-1]["buildingScale"], s.after_hello()[-1]["lodScale"]), (1.5, 0.75))
+        self.assertEqual(s.given, {"quality": "ultra", "terrainDetail": "low"})
+        user = tempfile.mkdtemp(dir=self.tmp)
+        of(quality="low").write(user)
+        with open(os.path.join(user, "settings", "beamngEarth.json"), encoding="utf-8") as f:
+            self.assertEqual({k: v for k, v in json.load(f).items() if k in ("groundGrid", "viewDistanceKm", "quality")},
+                             {"groundGrid": "2", "viewDistanceKm": 40, "quality": "low"})
+        with mock.patch("sys.stderr", io.StringIO()) as said:
+            self.assertEqual([of(**{k: v}).values[k] for k, v in (("rebaseDistance", "50"), ("rebaseDistance", 9e9), ("viewDistanceKm", 0), ("lodPx", 9))],
+                             [2000, 16000, 1, 8])
+        self.assertIn("out of the mod's range", said.getvalue())
+        for bad in ({"quality": "auto"}, {"quality": "custom"}, {"clouds": "false"}, {"trees": "low"}, {"lodPx": "nan"},
+                    {"seasonDate": "13-01"}, {"viewDistanceKm": 20, "viewDistanceMode": "horizon"}, {"expWinter": "false", "expLeafCycle": "true"},
+                    {**capture.STEADY, "expLocalSnow": "true"}, {"roadSigns": "false", "expNlRoadSigns": "true"}):
+            with self.assertRaises(SystemExit):
+                of(**bad)
+        self.assertEqual(of(teleportPriority="true").given, {"teleportPriority": True})     # (the server reads it, no game needed)
+        self.assertEqual(of(expWinter="true", expLocalSnow="true").given, {"expWinter": True, "expLocalSnow": True})
+        with mock.patch("sys.stderr", io.StringIO()) as said:                   # (alone it would do nothing)
+            self.assertEqual(of(viewDistanceKm=20).after_hello()[-1]["viewM"], 20000)
+            self.assertEqual(of(quality="high", viewDistanceKm=20).given["viewDistanceMode"], "fixed")
+        self.assertIn("viewDistanceMode set to fixed", said.getvalue())
+        self.assertEqual(of(quality="low", viewDistanceKm=20).after_hello()[-1]["viewM"], 20000)
 
     def test_the_settings_are_a_new_players(self):
         s = capture.Settings(capture.SERVER)
@@ -713,6 +1580,33 @@ class CaptureTest(Base):
             with self.assertRaises(SystemExit):
                 capture.Settings(capture.SERVER, bad)
 
+    def capture_args(self, *argv, run=False):
+        """The command line's own parse of `capture LAT LON ... argv`; run: and the capture."""
+        a = worldlab_main().parser().parse_args(["capture", str(LAT), str(LON), "--out", os.path.join(self.tmp, "out"),
+                                                 "--cache", os.path.join(self.tmp, "cache"), *argv])
+        return capture.capture(a) if run else a
+
+    def test_the_command_lines_settings(self):
+        def of(*argv):
+            return capture.Settings(capture.SERVER, capture.chosen(self.capture_args(*argv)))
+        quick = {"viewDistanceMode": "fixed", "viewDistanceKm": capture.QUICK_VIEW_KM}
+        self.assertEqual(of().given, {})
+        self.assertEqual(of("--quick").given, quick)
+        self.assertEqual(of("--quick").after_hello()[-1]["viewM"], capture.QUICK_VIEW_KM * 1000)
+        self.assertEqual(of("--quick", "--setting", "viewDistanceMode=horizon").after_hello()[-1]["viewM"], 0)
+        self.assertEqual(of("--steady").given, capture.STEADY)
+        self.assertEqual(of("--steady", "--revamped-roads", "--setting", "seasonDate=07-01").given,
+                         {**capture.STEADY, "seasonDate": "07-01", "expRoadRevamp": True})
+        for gb, want in ((64, "4"), (17, "4"), (8, None), (12, None)):          # (Max RAM is only ever lowered)
+            with mock.patch("sys.stderr", io.StringIO()) as said:
+                self.assertEqual(of("--small", "--env", f"BNGE_TOTAL_GB={gb}").given, {**quick, **({"maxRamGb": want} if want else {})}, gb)
+                self.assertEqual("left at auto" in said.getvalue(), want is None)
+        self.assertEqual(of("--small", "--env", "BNGE_TOTAL_GB=64", "--setting", "maxRamGb=6").given["maxRamGb"], "6")
+        other = tempfile.mkdtemp(dir=self.tmp)                                  # (another checkout's own rule)
+        for mb, want in ((2000.0, None), (9000.0, "4")):
+            Path(other, "budget.py").write_text(f"def limit_mb(setting): return {mb}", encoding="utf-8")
+            self.assertEqual(capture.small_ram(other, {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}), want)
+
     def test_the_switches_are_a_players(self):
         """start.py's own code puts the switches into the server's environment; one set by hand stays."""
         import experimental
@@ -720,14 +1614,65 @@ class CaptureTest(Base):
         for given, extra in (({}, {}), ({"expRoadRevamp": True}, {"BNE_WINTER": "off"})):
             user = tempfile.mkdtemp(dir=self.tmp)
             capture.Settings(capture.SERVER, given).write(user)
-            env, ids = capture.server_env(capture.SERVER, user, dict(clean, **extra))
+            env, ids, release, _why = capture.server_env(capture.SERVER, user, dict(clean, BNGE_OVERTURE_RELEASE="2026-10-21.0", **extra),
+                                                         ["--cache-dir", self.tmp, "--offline"])
+            self.assertEqual((release, env["BNGE_OVERTURE_RELEASE"]), ("2026-10-21.0",) * 2)
             want = experimental.apply(dict(extra), user)
             self.assertEqual(ids, want)
             self.assertEqual("expRoadRevamp" in ids, bool(given))
             self.assertEqual(env.get("BNE_ROADSYS"), "surface" if given else None)
             self.assertEqual(env["BNE_WINTER"], extra.get("BNE_WINTER", "on"))
             self.assertNotIn("BNGEARTH_RESTARTABLE", env)
+        # (the release's pick is told --extra's options too: --offline among them asks no network)
+        with mock.patch.object(capture.subprocess, "run", side_effect=RuntimeError("not run")) as run, self.assertRaises(RuntimeError):
+            self.capture_args("--extra=--offline", run=True)
+        self.assertEqual(run.call_args_list[0].args[0][-3:], ["--cache-dir", os.path.join(self.tmp, "cache"), "--offline"])
+        # (the release as start.py picks it: offline with nothing kept, the build's own)
+        import overturepick
+        user = tempfile.mkdtemp(dir=self.tmp)
+        capture.Settings(capture.SERVER, capture.STEADY).write(user)
+        env, ids, release, why = capture.server_env(capture.SERVER, user, {k: v for k, v in clean.items() if k != "BNGE_OVERTURE_RELEASE"},
+                                                    ["--cache-dir", self.tmp, "--offline"])
+        self.assertEqual((release, env["BNGE_OVERTURE_RELEASE"], bool(why)), (overturepick.RELEASE, overturepick.RELEASE, True))
+        self.assertEqual({i for i in ids if re.search("Winter|Wet|Snow|Leaf|RoadState", i)}, set())       # (--steady)
         self.assertEqual(capture.switches_of({"BNE_A": "1", "BNE_X_TOKEN": "s", "PATH": "p"}), {"BNE_A": "1", "BNE_X_TOKEN": "(set)"})
+        plain = {"A": "1", "BNE_UNDERPASS": "on", "BNE_ROAD_PASSAGE": "off", "PATH": "/bin", "BNE_PATCH": "1", "URL": "https://a.example/x@2"}
+        hidden = {"my_password": "s", "X_AUTH": "s", "CREDS": "s", "cookie": "s", "GH_PAT": "s", "https_proxy": "s", "URL": "http://me:pw@a.example/"}
+        self.assertEqual(capture.without_secrets(plain), plain)
+        self.assertEqual(capture.without_secrets(hidden), dict.fromkeys(hidden, "(set)"))
+        self.assertEqual(capture.options_without_secrets(["--trees", "off", "--api-key", "s", "--auth=s", "--url", "http://me:pw@a", "--season=fall"]),
+                         ["--trees", "off", "--api-key", "(set)", "--auth=(set)", "--url", "(set)", "--season=fall"])
+
+    def test_the_commit_and_what_is_not_in_it(self):
+        root = os.path.join(self.tmp, "repo")
+        for d in ("server", "docs"):
+            os.makedirs(os.path.join(root, d))
+            Path(root, d, "a.txt").write_text("a")
+
+        def git(*a):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-C", root, *a],
+                           check=True, capture_output=True)
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-q", "-m", "a")
+        server = os.path.join(root, "server")
+        state = capture.git_state(server)
+        self.assertRegex(state["commit"], r"^[0-9a-f]{40}$")
+        Path(root, "docs", "a.txt").write_text("b")
+        self.assertEqual(capture.git_state(server), {**state, "dirty": False})
+        self.assertTrue(capture.git_state(server, ("docs",))["dirty"])
+        Path(server, "a.txt").write_text("b")
+        self.assertEqual(capture.git_state(server), {**state, "dirty": True})
+
+    def test_an_older_captures_secrets_are_not_shown(self):
+        cap = self.sound().done()
+        path = os.path.join(cap.path, "meta.json")
+        meta = {**cap.meta, "env": {"GH_PAT": "hush"}, "switches": {"BNE_SRC": "http://me:hush@a.example"}, "extra": ["--auth=hush"]}
+        Path(path).write_text(json.dumps(meta), encoding="utf-8")
+        old = scene.Capture(cap.path)
+        other = self.sound("other").done()
+        self.assertNotIn("hush", json.dumps([report.build(old), report.compare(old, other)], default=str))
+        self.assertIn("GH_PAT", json.dumps(report.build(old), default=str))
 
     def test_extra_cannot_name_the_players_cache(self):
         for bad in ("--cache-dir=/x", "--cache-d", "--user-dir", "--port=1"):
@@ -848,13 +1793,9 @@ class ViewTest(Base):
 
 class CommandTest(Base):
     def run_cli(self, *argv):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("worldlab_main", ROOT / "tools" / "worldlab" / "__main__.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = mod.main(list(argv))
+            code = worldlab_main().main(list(argv))
         return code, out.getvalue()
 
     def test_commands(self):
@@ -869,12 +1810,371 @@ class CommandTest(Base):
         self.assertEqual(self.run_cli("check", cap), (0, "nothing found\n"))
         self.assertEqual(json.loads(self.run_cli("compare", cap, cap, "--json")[1])["changed"], [])
         self.assertTrue(json.loads(self.run_cli("report", cap, "--json")[1])["settled"])
+        with self.assertRaisesRegex(SystemExit, "no AI road graph"):
+            self.run_cli("drive", cap, "--vehicle", "car", "--near", f"{LAT},{LON}")
         self.assertEqual({p: hashlib.sha256(Path(cap, p).read_bytes()).hexdigest() for p in before}, before)
 
     def test_check_fails_on_an_error(self):
         w = self.sound()
         w.road("s1_1", {"exits": (b"not a shape", (0, 0, Z))})
         self.assertEqual(self.run_cli("check", w.done().path, "--only", "shapes")[0], 1)
+
+
+class PackTest(Base):
+    """Map data packs, on a made-up cache of a few bytes a file."""
+    REL, BUILD, GEN, H32, AT = "2026-12-16.0", "0" * 16, "20261227T064731Z-0d36", "ab" * 16, "2026_12_22T12_54_49Z"
+    PIN = b'"483d-5565"\n29176553563\n1.5\n'
+
+    def raw(self):
+        cip = f"mapdata/raw/cip/{self.REL}/{self.BUILD}"
+        return {
+            "dem/mapterhorn/0.0.13/12/1/2.webp": "mapterhorn", "dem/mapterhorn/0.0.13/12/1/_misses": "mapterhorn",
+            "dem/mapterhorn/0.0.13/download_urls.json": "mapterhorn", f"dem/mtarchive/v2/{self.H32}/leaf/10_20": "mapterhorn",
+            "dem/mtarchive/v2/bindings.json": "index", "cdn/cdn.json": "index", "imagery/bngs2/9/1/2.jpg": "s2-esa",
+            "imagery/eox2016/14/1/2.jpg": "s2-eox", f"{cip}/cells/index.json": "cip", f"{cip}/cells/tiles/14/3/4.cip": "cip",
+            f"mapdata/raw/bnwt/{self.REL}/transportation/tiles/12/1/2.bnwt": "overture", "mapdata/raw/osmtags/pinned": "osm",
+            f"mapdata/raw/osmtags/{self.H32}_5565/3.blk": "osm", "mapdata/raw/worldcover/v200-2021/N36W099/0.blk": "worldcover",
+            "mapdata/raw/chm/v2-ml3/23/404": "canopy", f"pagesdata/fra/{self.AT}/29_48.json.gz": "fra",
+            f"pagesdata/osmtags/{self.AT}/tiles/9_-1.otg": "osm", "airports/ourairports/current.json": "ourairports",
+            f"airports/ourairports/{self.GEN}/airports.csv": "ourairports", f"airports/ourairports/{self.GEN}/runways.csv": "ourairports"}
+
+    MADE = ("VERSION", "index.tsv", "telemetry_id", "blocks/02/x.npz", "plans/a/b.npz", "dem/decoded/v5m3/12/1/2.npy", "imagery/fin1-aa/9/1/2.jpg",
+            "mapdata/v2/x/y.npz", "airports/run/a.pickle", "netgate/a.gate", "revisit/a", "dem/mapterhorn/0.0.13/_misses_migrated",
+            "roadz/v3/a.npz", "pagesdata/session/x.json")
+
+    def cache(self, more=(), **contents):
+        root = tempfile.mkdtemp(dir=self.tmp)
+        for p in [*self.raw(), *more]:
+            data = contents.get(p.rsplit("/", 1)[-1].split(".")[0]) or (
+                self.PIN if p.endswith("pinned") else json.dumps({"gen": self.GEN, "checked": 1, "attempt": 1}).encode()
+                if p.endswith("current.json") else b"{}" if p.endswith(".json") else b"" if p.endswith((".cip", "404"))
+                else gzip.compress(p.encode(), mtime=0) if p.endswith(".gz") else p.encode())
+            os.makedirs(os.path.dirname(os.path.join(root, p)), exist_ok=True)
+            Path(root, p).write_bytes(data)
+        return root
+
+    def pack(self, cache=None, **about):
+        cache, path = cache or self.cache(), os.path.join(tempfile.mkdtemp(dir=self.tmp), "p.zip")
+        pack.write(path, cache, pack.select(cache), {"lat": 38.85, "lon": -98.2, "radius_km": 8.0, "overture_release": self.REL,
+                                                     "cip_build": self.BUILD, **about})
+        return path
+
+    def test_what_goes_in(self):
+        self.assertEqual(pack.select(self.cache(self.MADE)), self.raw())          # (empty files too: they say nothing is there)
+        self.assertEqual(set(self.raw().values()) - set(pack.SOURCES), set())
+        for p in ("decisions/a.npz", "gravity/egm2008.tar.bz2", "dem/aws-terrarium/7/1/2.png", "seacarve/bathy/a.tif", "threedmr_cache/1.glb",
+                  "mapdata/raw/osmtags/unreachable", "roadz/v3/ept/a.laz", f"airports/ourairports/{self.GEN}/x.pickle", "something/new.bin"):
+            with self.assertRaisesRegex(pack.Refused, re.escape(p)):
+                pack.select(self.cache([p]))
+        with self.assertRaisesRegex(pack.Refused, "one build, not of 2"):
+            pack.builds([f"mapdata/raw/cip/{self.REL}/{b * 16}/cells/index.json" for b in "01"])
+        import cip
+        import mapcells
+        key, prov = mapcells.CellKey(14, 3, 4), {"datasets": [{"dataset": "Esri Community Maps", "license": "CC-BY-4.0", "features": 3},
+                                                              {"dataset": "x", "license": "Secret-1.0", "features": 1}]}
+        cache = self.cache(**{"4": b"cell"})
+        with mock.patch.object(cip, "cell_sections", return_value=[("q", 1), ("m:roads", 1)]), \
+                mock.patch.object(cip, "decode_cell", return_value={"m:roads": {"provenance": json.dumps(prov)}}) as read:
+            for d, licence, ok in (("x", "Secret-1.0", False), ("USGS Lidar", "LicenseRef-Public-Domain-US", True), ("x", "LicenseRef-Public-Domain-US", False)):
+                prov["datasets"][1].update(dataset=d, license=licence)
+                read.return_value = {"m:roads": {"provenance": json.dumps(prov)}}
+                with contextlib.nullcontext() if ok else self.assertRaisesRegex(pack.Refused, re.escape(f"{licence} ({d})")):
+                    self.assertEqual(len(pack.cell_data(cache, pack.select(cache))), 2)
+            prov["datasets"].pop()
+            read.return_value = {"m:roads": {"provenance": json.dumps(prov)}, "m:water": {}}
+            data = pack.cell_data(cache, pack.select(cache))
+            self.assertEqual(data, [{"dataset": "Esri Community Maps", "licence": "CC-BY-4.0", "features": 3}])
+            # road heights: USGS's go in, another country's do not
+            import fra
+            for name, usa, ok in (("z:lidar", True, True), ("z:lidar", False, False), ("z:hk3", True, False), ("z:ign", False, False)):
+                with mock.patch.object(cip, "cell_sections", return_value=[("m:roads", 1), (name, 1)]), mock.patch.object(fra, "in_us", return_value=usa), \
+                        contextlib.nullcontext() if ok else self.assertRaisesRegex(pack.Refused, "road heights " + name):
+                    pack.cell_data(cache, pack.select(cache))
+        with zipfile.ZipFile(self.pack(cell_data=data, overture={"places": "Data from Meta."})) as z:
+            text = z.read("ATTRIBUTION.txt").decode()
+        self.assertIn("- Esri Community Maps: CC-BY-4.0", text)
+        self.assertIn("- places: Data from Meta.", text)
+        self.assertEqual((read.call_args.args[0], read.call_args.args[2]), (key, ["m:roads"]))
+
+    def test_there_and_back(self):
+        cache, to = self.cache(), tempfile.mkdtemp(dir=self.tmp)
+        path = self.pack(cache)
+        self.assertEqual(Path(path).read_bytes(), Path(self.pack(cache)).read_bytes())
+        m = pack.unpack(path, to)
+        self.assertEqual((m["lat"], m["radius_km"], sorted(m["sources"])), (38.85, 8.0, sorted(set(self.raw().values()))))
+        self.assertTrue(all(v["licence"] for v in m["sources"].values()))
+        self.assertEqual(sorted(pack.files_in(to)), sorted(self.raw()))
+        dated = {"mapdata/raw/osmtags/pinned", "airports/ourairports/current.json"}
+        for p in set(self.raw()) - dated:
+            self.assertEqual(Path(to, p).read_bytes(), Path(cache, p).read_bytes(), p)
+        etag, size, when = Path(to, "mapdata/raw/osmtags/pinned").read_text().split("\n")[:3]
+        now = json.loads(Path(to, "airports/ourairports/current.json").read_text())
+        self.assertEqual((etag, size, now["gen"]), ('"483d-5565"', "29176553563", self.GEN))
+        for t in (float(when), now["checked"], now["attempt"]):         # (as if just asked: they would be asked again else)
+            self.assertLess(abs(time.time() - t), 60)
+        with zipfile.ZipFile(path) as z:
+            self.assertIn("© OpenStreetMap contributors", z.read("ATTRIBUTION.txt").decode())
+
+    def test_packs_that_are_not_opened(self):
+        good = self.pack()
+        with zipfile.ZipFile(good) as z:
+            parts = {i.filename: z.read(i) for i in z.infolist()}
+        tile = "dem/mapterhorn/0.0.13/12/1/2.webp"
+
+        def changed(fn, how=zipfile.ZIP_DEFLATED):
+            files, m = dict(parts), json.loads(parts["manifest.json"])
+            fn(files, m, next(f for f in m["files"] if f["path"] == tile))
+            files.setdefault("manifest.json", b"")
+            files["manifest.json"] = json.dumps(m).encode()
+            path = os.path.join(tempfile.mkdtemp(dir=self.tmp), "bad.zip")
+            with zipfile.ZipFile(path, "w", how) as z:
+                for n, d in files.items():
+                    z.writestr(n, d)
+            return path
+
+        def renamed(to):
+            def fn(files, m, f):
+                files["files/" + to] = files.pop("files/" + tile)
+                f["path"] = to
+            return fn
+
+        def holding(name, data):
+            def fn(files, m, _):
+                f = next(f for f in m["files"] if f["path"] == name)
+                files["files/" + name] = data
+                f.update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            return fn
+        gen = lambda g: holding("airports/ourairports/current.json", json.dumps({"gen": g}).encode())  # noqa: E731
+        bad = {
+            "up": renamed("dem/mapterhorn/../12/1/2.webp"), "absolute": renamed("/etc/passwd"), "drive": renamed("C:/x.webp"),
+            "backslash": renamed("dem\\mapterhorn/0.0.13/12/1/2.webp"), "a pickle": renamed(f"airports/ourairports/{self.GEN}/parsed.v5.pickle"),
+            "a result": renamed("plans/a.npz"), "a dot at the end": renamed("dem/mapterhorn/0.0.13/12/1./2.webp"),
+            "wrong bytes": lambda files, m, f: files.update({"files/" + tile: b"x" * f["bytes"]}),
+            "wrong size": lambda files, m, f: f.update(bytes=f["bytes"] + 1),
+            "one more": lambda files, m, f: files.update({"files/x": b""}), "one less": lambda files, m, f: files.pop("files/" + tile),
+            "twice": lambda files, m, f: m["files"].append(dict(f)), "in other case": lambda files, m, f: m["files"].append({**f, "path": tile.upper()}),
+            "another source": lambda files, m, f: f.update(source="osm"), "a source of its own": lambda files, m, f: f.update(source=None),
+            "format": lambda files, m, f: m.update(format=9), "place": lambda files, m, f: m.update(lat="38"), "far off": lambda files, m, f: m.update(lat=91),
+            "release": lambda files, m, f: m.update(overture_release="x"), "build": lambda files, m, f: m.update(cip_build="1" * 16),
+            "too big a file": lambda files, m, f: f.update(bytes=pack.MOST_FILE + 1),
+            "too big a JSON file": holding("cdn/cdn.json", b"[" + b" " * pack.MOST_JSON + b"]"),
+            "a JSON file too deep": holding("cdn/cdn.json", b"[" * 200_000 + b"]" * 200_000),
+            "too many files": lambda files, m, f: m["files"].extend({**f, "path": f"dem/mapterhorn/0.0.13/12/1/{i}.webp"} for i in range(10, 10 + pack.MOST_FILES)),
+            "less than nothing": lambda files, m, f: f.update(bytes=-1),
+            "a gzip bomb": holding(f"pagesdata/fra/{self.AT}/29_48.json.gz", gzip.compress(b"{}" + b" " * (1 << 20)) * 4),
+            "half a gzip file": holding(f"pagesdata/fra/{self.AT}/29_48.json.gz", gzip.compress(b"{}" * 99)[:-9]),
+            "no credits": lambda files, m, f: files.update({"ATTRIBUTION.txt": b""}), "no sources": lambda files, m, f: m.pop("sources"),
+            "a licence taken out": lambda files, m, f: m["sources"]["osm"].update(licence=""),
+            "a share": gen("\\\\evil\\share\\x"), "a folder up": gen("..\\..\\y"), "a folder not there": gen("20200101T000000Z-00"),
+            "a path in a list": holding("dem/mapterhorn/0.0.13/download_urls.json", b'{"items": [{"name": "../../x"}]}'),
+            "no JSON": holding("cdn/cdn.json", b"x"), "a pin": holding("mapdata/raw/osmtags/pinned", b"../x\n1\n1\n")}
+        for why, fn in bad.items():
+            with self.subTest(why), self.assertRaises(pack.Refused), mock.patch.object(pack, "MOST_FILE", 2 << 20):
+                pack.unpack(changed(fn), tempfile.mkdtemp(dir=self.tmp))
+        for how in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            with self.assertRaisesRegex(pack.Refused, "does not write"):
+                pack.unpack(changed(lambda files, m, f: None, how), tempfile.mkdtemp(dir=self.tmp))
+        # a manifest of another size than the zip's directory says: no more of it is read than may be
+        liar = Path(good).read_bytes()
+        at = liar.rindex(b"PK\x01\x02", 0, liar.rindex(b"manifest.json"))
+        Path(self.tmp, "liar.zip").write_bytes(liar[:at + 24] + struct.pack("<I", 100) + liar[at + 28:])
+        with self.assertRaises(pack.Refused):
+            pack.unpack(os.path.join(self.tmp, "liar.zip"), tempfile.mkdtemp(dir=self.tmp))
+        pack.unpack(changed(lambda files, m, f: None), tempfile.mkdtemp(dir=self.tmp))
+        Path(self.tmp, "x.zip").write_bytes(b"no zip")
+        with self.assertRaises(pack.Refused):
+            pack.unpack(os.path.join(self.tmp, "x.zip"), self.tmp)
+
+    def test_a_capture_from_one(self):
+        """It starts the server without a network, on a new cache with the pack's files alone, for its builds."""
+        path, out = self.pack(None, env={"BNE_EVIL": "1"}, extra=["--port=1"]), os.path.join(self.tmp, "out")
+        seen = {}
+
+        def capture_(a):
+            seen.update(vars(a), files=sorted(pack.files_in(a.cache)))
+            os.makedirs(a.out)
+            return {"settled": True}
+        a = worldlab_main().parser().parse_args(["capture", "--pack", path, "--out", out, "--setting", "roads=false"])
+        with mock.patch.object(capture, "capture", side_effect=capture_), mock.patch.object(pack, "decode") as decode:
+            meta = pack.capture(a)
+        self.assertEqual((decode.call_args.args[0], decode.call_args.args[2:]), (seen["cache"], (capture.SERVER, seen["own_env"])))
+        self.assertEqual((seen["lat"], seen["lon"], seen["offline"], seen["files"]), (38.85, -98.2, True, sorted(self.raw())))
+        self.assertEqual((seen["own_env"]["BNGE_OVERTURE_RELEASE"], seen["own_env"]["BNE_V2_CIP_BUILD"]), (self.REL, self.BUILD))
+        self.assertRegex(seen["own_env"]["https_proxy"], r"^http://127\.0\.0\.1:\d+$")
+        self.assertEqual(seen["setting"][-1], "roads=false")
+        self.assertNotIn("EVIL", json.dumps([seen["env"], seen["own_env"]]))
+        self.assertNotIn("--port=1", seen["extra"])
+        self.assertFalse(os.path.exists(seen["cache"]))
+        self.assertEqual((meta["pack"]["asked_total"], meta["pack"]["sha256"]), (0, hashlib.sha256(Path(path).read_bytes()).hexdigest()))
+        given = capture.chosen(SimpleNamespace(**seen))
+        self.assertEqual((given["models3dmr"], given["viewDistanceKm"], given["seasonDate"]), ("false", "8.0", "10-15"))
+        capture.Settings(capture.SERVER, {k: v for k, v in given.items() if k != "roads"})          # (the mod has them all)
+        for wrong in (["--cache", self.tmp], ["1", "2"]):
+            with self.assertRaises(SystemExit):
+                pack.capture(worldlab_main().parser().parse_args(["capture", *wrong, "--pack", path, "--out", out + "2"]))
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.startswith("wl-")], [])
+
+    def test_an_older_capture_is_kept_until_the_new_one_is_sure(self):
+        old = self.sound("old").done().path
+        os.makedirs(os.path.join(old, "renders"))
+        Path(old, "renders", "a.png").write_bytes(b"x")
+        good = self.pack()
+        for file, more in (("nope.zip", []), (good, ["--setting", "bogus=1"])):
+            with self.assertRaises(SystemExit), mock.patch.object(pack, "decode"):
+                pack.capture(worldlab_main().parser().parse_args(["capture", "--pack", file, "--out", old, "--force", *more]))
+            self.assertTrue(os.path.isfile(os.path.join(old, "messages.jsonl")) and os.path.isdir(os.path.join(old, "blobs")), file)
+        a = pack._args(worldlab_main().parser().parse_args(["capture", "--out", "x", "--setting", "viewDistanceMode=horizon"]), "x", "c", 1.0, 2.0, 8.0)
+        self.assertEqual(capture.Settings(capture.SERVER, capture.chosen(a)).values["viewDistanceMode"], "horizon")
+
+    def test_the_land_cover_is_decoded_first(self):
+        """By the server's own code, from raw files alone and with no network; what is not there is left out."""
+        import mapdata
+        import netfetch
+        sys.path.insert(0, str(ROOT / "server" / "tests"))
+        import mapfixtures as mf
+        online, cache = tempfile.mkdtemp(dir=self.tmp), tempfile.mkdtemp(dir=self.tmp)
+        mapdata.MapData(online, netfetch.Fetcher(transport=mf.Transport(mf.rasters()))).cell(mf.CELL, ("landcover", "canopy"))
+        raw = [p for p in pack.files_in(online) if pack.source_of(p)]
+        self.assertEqual({pack.source_of(p) for p in raw}, {"worldcover", "canopy"})
+        for p in raw:
+            os.makedirs(os.path.dirname(os.path.join(cache, p)), exist_ok=True)
+            shutil.copy2(os.path.join(online, p), os.path.join(cache, p))
+        lon0, lat0, lon1, lat1 = mf.CELL.bounds()
+        m = {"lat": (lat0 + lat1) / 2, "lon": (lon0 + lon1) / 2, "radius_km": 0.1}
+        env = {"HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9"}
+        self.assertEqual(pack.decode(cache, m, capture.SERVER, env), 2)
+        off = mapdata.MapData(cache, netfetch.Fetcher(offline=True))
+        self.assertTrue(off.has(mf.CELL, "landcover") and off.has(mf.CELL, "canopy"))
+        self.assertEqual(pack.select(cache), {p: pack.source_of(p) for p in raw})       # (what it made never gets into a pack)
+        with self.assertRaisesRegex(pack.Refused, "could not be decoded"):
+            pack.decode(cache, m, self.tmp, env)
+
+    def test_the_proxy_that_refuses(self):
+        import urllib.error
+        import urllib.request
+        net = pack.NoNetwork()
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": net.env()["HTTP_PROXY"]}))
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                opener.open("http://a.invalid/x?key=1", timeout=10)
+            e.exception.close()
+            self.assertEqual(net.asked, ["GET http://a.invalid/x"])
+        finally:
+            net.close()
+
+    def traced(self, *records, log="", name="cap", **meta):
+        w = self.sound(name)
+        w.meta.update(pack={"asked_total": 0}, **meta)
+        cap = w.done()
+        os.makedirs(os.path.join(cap.path, "jobtrace"))
+        Path(cap.path, "jobtrace", "jt-1.jsonl").write_text("".join(json.dumps({"t": i, **r}) + "\n" for i, r in enumerate(records)))
+        with open(os.path.join(cap.path, "server.log"), "a") as f:
+            f.write(log)
+        return cap
+
+    def test_what_was_missing(self):
+        good = [{"ev": "mem", "trace_dropped": 0}, {"ev": "queue"}, {"ev": "queue"}, {"ev": "dispatch"}, {"ev": "finish"}, {"ev": "plan", "cell": "a", "whole": False},
+                {"ev": "plan", "cell": "a", "whole": True}, {"ev": "roadgeo", "gx": 1, "gy": 2, "got": True, "short": True},
+                {"ev": "roadgeo", "gx": 1, "gy": 2, "got": True, "short": False}]         # (built again whole: all is there)
+        self.assertEqual(checks.run(self.traced(*good, name="good"), only=["pack"]), [])
+        no = {"ev": "netfault", "err": "Offline", "host": "a.example", "fault": False}
+        for i, (more, kw, said) in enumerate((
+                ([no], {}, "downloads the server wanted"), ([{"ev": "net", "host": "b.example", "ok": False}], {}, "went out all the same"),
+                ([], {"pack": {"asked_total": 1, "asked": ["GET x"]}}, "went out all the same"), ([{"ev": "dispatch"}], {}, "still at work"),
+                ([{"ev": "plan", "cell": "a", "whole": False}], {}, "road plans made short"),
+                ([{"ev": "roadgeo", "gx": 1, "gy": 2, "got": True, "short": True}], {}, "road tiles made short"),
+                ([{"ev": "mem", "trace_dropped": 3}], {}, "lines were lost"),
+                ([{"ev": "dropped", "n": 3}], {}, "lines were lost"), ([{"ev": "cap"}], {}, "file was full"), ([], {"settled": False}, "did not settle"),
+                ([], {"log": "2026-12-27 06:00:00,1 INFO cdn: no switch file (x): off\n"}, "a poorer source"))):
+            log = kw.pop("log", "")
+            cap = self.traced(*good, *more, log=log, name=f"bad{i}")
+            cap.meta.update(kw)
+            f = checks.run(cap, only=["pack"])
+            self.assertEqual([(x["severity"], said in x["title"]) for x in f], [("error", True)], (said, f))
+        self.assertIn("nobody knows", checks.run(self.traced(name="none"), only=["pack"])[0]["title"])
+        self.assertEqual(checks.run(self.sound("plain").done(), only=["pack"]), [])         # (an ordinary capture)
+
+    def test_the_same_world(self):
+        def world(name, *more):
+            w = self.sound(name)
+            w.add({"type": "navgraph", "anchorId": 1, "path": w.file(json.dumps({"nodes": {}, "edges": list(more)}).encode(), "json")})
+            return w
+        a = world("a").done()
+        self.assertEqual(report.differences(a, world("b").done()), [])
+        self.assertEqual(report.differences(a, world("c", 1).done()), ["1 navgraph message"])
+        w = world("d")
+        w.far("0_5_5", 700, 700, 20)
+        self.assertEqual(report.differences(a, w.done()), ["1 ground objects"])
+        for i, m in enumerate(({"type": "deck_spans", "spans": [1]}, {"type": "sea", "tiles": [[1]]}, {"type": "something_new", "x": 1})):
+            w = world(f"m{i}")
+            w.add({"anchorId": 1, **m})
+            self.assertEqual(report.differences(a, w.done()), [f"1 {m['type']} message"])
+        photos = []
+        for i, data in enumerate((b"one", b"other", b"one")):
+            w = world(f"p{i}")
+            w.add({"type": "block_base", "anchorId": 1, "cx": 0.0, "cy": 0.0, "base": w.file(data, "jpg"), "baseSize": 1024.0})
+            photos.append(w.done())
+        self.assertEqual((report.differences(photos[0], photos[1]), report.differences(photos[0], photos[2])), (["1 block_base message"], []))
+        z = np.full((N, N), Z)
+        z[10, 20] += 0.5
+        w = world("e")
+        w.add({"type": "terrain_refresh", "anchorId": 1, **w.block(z)})
+        self.assertEqual(report.differences(a, w.done()), ["1 heights and 0 holes of the terrain block", "1 terrain_refresh message"])
+
+    def test_making_one(self):
+        """Online until nothing new comes, then two captures from the pack that are whole and the same as the online one."""
+        made, new = [], [["dem/mapterhorn/0.0.13/12/1/9.webp"], [], []]
+
+        def capture_(a, other=()):
+            n = len(made)
+            made.append((a.offline, a.own_env.get("BNE_V2_CIP_BUILD"), sorted(pack.files_in(a.cache))))
+            if not a.offline:
+                src = self.cache(new[n] if n < len(new) else ())
+                shutil.copytree(src, a.cache, dirs_exist_ok=True)
+                os.makedirs(os.path.join(a.cache, "plans"), exist_ok=True)
+                Path(a.cache, "plans", "x.npz").write_bytes(b"")
+            cap = self.traced({"ev": "queue"}, {"ev": "finish"}, *other, name=f"m{time.monotonic_ns()}")
+            shutil.copytree(cap.path, a.out)
+            return {**cap.meta}
+
+        def make(**kw):
+            made.clear()
+            out = os.path.join(tempfile.mkdtemp(dir=self.tmp), "k.zip")
+            a = worldlab_main().parser().parse_args(["pack", "38.85", "-98.2", "--out", out])
+            with mock.patch.object(capture, "capture", side_effect=lambda b: capture_(b, **kw)), mock.patch.object(pack, "decode"), \
+                    mock.patch.object(pack, "cell_data", return_value=[{"dataset": "Foursquare", "licence": "Apache-2.0", "features": 1}]), \
+                    mock.patch.object(capture, "git_state", return_value={"commit": "c", "dirty": False}):
+                return out, pack.make(a, say=lambda s: None)
+        out, m = make()
+        raw = sorted([*self.raw(), "dem/mapterhorn/0.0.13/12/1/9.webp"])
+        self.assertEqual(made, [(False, None, []), (False, self.BUILD, raw), *[(True, self.BUILD, raw)] * 2])
+        self.assertEqual((m["files"], len(m["before_you_publish"]), os.listdir(os.path.dirname(out))), (len(raw), 1, ["k.zip"]))
+        with self.assertRaisesRegex(SystemExit, "is there already"):
+            pack.make(SimpleNamespace(out=out))
+        for place in ((91.0, 0.0, 8.0), (1.0, 181.0, 8.0), (1.0, 1.0, 0.5), (1.0, 1.0, 60.0)):
+            with self.assertRaisesRegex(SystemExit, "a place on the map"):
+                pack.make(SimpleNamespace(out=out + "2", **dict(zip(("lat", "lon", "radius"), place))))
+        with self.assertRaisesRegex(SystemExit, "smaller --radius"):            # (up there the map's cells are small)
+            pack.make(SimpleNamespace(out=out + "2", lat=80.0, lon=10.0, radius=30.0))
+        with self.assertRaisesRegex(pack.Refused, "its job trace is not whole"):
+            make(other=[{"ev": "cap"}])
+        with self.assertRaisesRegex(pack.Refused, r"downloads failed: a\.example \(1\)"):
+            make(other=[{"ev": "netfault", "err": "Timeout", "host": "a.example", "fault": True, "stage": "logical"}])
+        with mock.patch.object(report, "differences", return_value=["3 road objects"]), self.assertRaisesRegex(pack.Refused, "3 road objects"):
+            make()
+
+
+class PackGzipMembers(unittest.TestCase):
+    def test_a_file_of_very_many_members_is_refused_at_once(self):
+        """Empty members add nothing to the size, but each copied the rest of the file: a small pack hung for hours."""
+        import pack
+        one = gzip.compress(b"")
+        self.assertTrue(pack._gz_fits(gzip.compress(b"heights" * 1000)))
+        self.assertTrue(pack._gz_fits(one * pack.MOST_MEMBERS))
+        self.assertFalse(pack._gz_fits(one * (pack.MOST_MEMBERS + 1)))
+        began = time.monotonic()
+        self.assertFalse(pack._gz_fits(one * 1_000_000))
+        self.assertLess(time.monotonic() - began, 5)
 
 
 if __name__ == "__main__":

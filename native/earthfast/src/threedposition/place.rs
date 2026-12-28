@@ -3,7 +3,7 @@
 //! beyond reading or seeding the local cache.
 use super::{desc, fix, replaced, stock, unpack};
 use crate::dm::Dm;
-use numpy::{PyArray2, PyArrayMethods};
+use numpy::{PyArray1, PyArray2, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::{
     intern,
     prelude::*,
@@ -138,21 +138,69 @@ fn threed_model_position<'py>(
     Ok((lat, lon, false, intern!(py, "api").clone()))
 }
 
-// The corrected point for a plain ring in reach of finite coordinates. None
+// The middle of a plain ring's box. None leaves to NumPy what only it decides:
+// other types and layouts, no rows, NaN, infinities, the signs of zeros, and
+// overflow and underflow (np.errstate).
+fn box_middle(ring: &Obj<'_>) -> Option<[f64; 2]> {
+    let ring = ring.cast_exact::<PyArray2<f64>>().ok()?;
+    let width = ring.shape()[1];
+    if width < 2 || !ring.is_c_contiguous() {
+        return None;
+    }
+    let view = ring.readonly();
+    let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for corner in view.as_slice().ok()?.chunks_exact(width) {
+        for ((&v, low), high) in corner.iter().zip(&mut low).zip(&mut high) {
+            if !v.is_finite() {
+                return None;
+            }
+            *low = if v < *low { v } else { *low };
+            *high = if v > *high { v } else { *high };
+        }
+    }
+    let middle = |low: f64, high: f64| {
+        let v = (low + high) / 2.;
+        (v.is_normal() || (low < 0. && low == -high)).then_some(v)
+    };
+    Some([middle(low[0], high[0])?, middle(low[1], high[1])?])
+}
+
+/// The middle (2,) of a footprint ring's (k, 2) axis-aligned box: the point of a building where write_model stands
+/// the middle of the model's own box. (The mean of its corners is another point on any outline that is not symmetric:
+/// 23 m off on a 460 m pentagon, the model that far beside its building, and it moves with how the corners were
+/// mapped.)
+#[pyfunction]
+fn threed_box_centre<'py>(host: &Obj<'py>, ring: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let py = host.py();
+    if let Some(middle) = box_middle(ring) {
+        return Ok(PyArray1::from_slice(py, &middle).into_any());
+    }
+    // (np.asarray(ring, np.float64)[:, :2]; (r.min(0) + r.max(0)) / 2.0)
+    let np = host.get_item(intern!(py, "np"))?;
+    let float64 = np.getattr(intern!(py, "float64"))?;
+    let slice = py.get_type::<PySlice>();
+    let r = np
+        .call_method1(intern!(py, "asarray"), (ring, float64))?
+        .get_item((slice.call1((py.None(),))?, slice.call1((2,))?))?;
+    let low = r.call_method1(intern!(py, "min"), (0,))?;
+    let high = r.call_method1(intern!(py, "max"), (0,))?;
+    low.add(high)?.div(2.0)
+}
+
+// The corrected point for a box middle in reach of finite coordinates. None
 // leaves other types, hooks, warnings and a refused ring to the calls below.
-fn near_centroid(
+fn near_middle(
     host: &Obj<'_>,
     lat: &Obj<'_>,
     lon: &Obj<'_>,
-    ring: &Obj<'_>,
+    [east, north]: [f64; 2],
 ) -> PyResult<Option<(f64, f64)>> {
     let py = host.py();
     let gate = host.get_item(intern!(py, "OSM_POLYGON_GATE_M"))?;
-    let (Ok(lat), Ok(lon), Ok(gate), Ok(ring)) = (
+    let (Ok(lat), Ok(lon), Ok(gate)) = (
         lat.cast_exact::<PyFloat>(),
         lon.cast_exact::<PyFloat>(),
         gate.cast_exact::<PyFloat>(),
-        ring.cast_exact::<PyArray2<f64>>(),
     ) else {
         return Ok(None);
     };
@@ -167,17 +215,6 @@ fn near_centroid(
     {
         return Ok(None);
     }
-    let view = ring.readonly();
-    let view = view.as_array();
-    if view.ncols() < 2 {
-        return Ok(None);
-    }
-    let mean = |axis| {
-        let column = crate::dmmatmul::collected(view.column(axis).iter().copied())?;
-        // NumPy's reduction adds the pairwise sum to the additive identity.
-        PyResult::Ok((0. + crate::levels::np_pairwise(&column)) / column.len() as f64)
-    };
-    let (east, north) = (mean(0)?, mean(1)?);
     let (lat, lon) = (lat.value(), lon.value());
     let dist = crate::py_hypot(east, north);
     if !lat.is_finite() || !lon.is_finite() || !(dist <= gate.value()) {
@@ -224,23 +261,29 @@ fn threed_osm_polygon_position<'py>(
     if ring.is_none() || !tagged.is_truthy()? || ring.len()? < 3 {
         return Ok(None);
     }
-    // Retain NumPy's exact reduction order on non-contiguous column views.
-    if let Some((clat, clon)) = near_centroid(host, lat, lon, &ring)? {
+    let centre = replaced(host, &stock(host)?, intern!(py, "box_centre"), super::BOX)?;
+    let near = match box_middle(&ring) {
+        Some(middle) if centre.is_none() => near_middle(host, lat, lon, middle)?,
+        _ => None,
+    };
+    if let Some((clat, clon)) = near {
         let clat = PyFloat::new(py, clat).into_any();
         let clon = PyFloat::new(py, clon).into_any();
         host.get_item(intern!(py, "_seed_ring_cache"))?
             .call1((cache_dir, &clat, &clon, ring, tagged))?;
         return Ok(Some((clat, clon)));
     }
-    let all = py.get_type::<PySlice>().call1((py.None(),))?;
-    let mean = |axis: i32| -> PyResult<Obj<'py>> {
-        let v = ring
-            .get_item((&all, axis))?
-            .call_method0(intern!(py, "mean"))?;
-        py.get_type::<PyFloat>().call1((v,))
+    // ce, cn = (float(v) for v in box_centre(ring_xy))
+    let middle = match centre {
+        Some(f) => f.call1((&ring,))?,
+        None => threed_box_centre(host, &ring)?,
     };
-    let east = mean(0)?;
-    let north = mean(1)?;
+    let floats = middle
+        .try_iter()?
+        .take(3)
+        .map(|v| py.get_type::<PyFloat>().call1((v?,)))
+        .collect::<PyResult<Vec<_>>>()?;
+    let [east, north] = unpack(&PyTuple::new(py, floats)?.into_any())?;
     let math = host.get_item(intern!(py, "math"))?;
     let dist = math.call_method1(intern!(py, "hypot"), (&east, &north))?;
     if dist.gt(host.get_item(intern!(py, "OSM_POLYGON_GATE_M"))?)? {
@@ -260,5 +303,6 @@ fn threed_osm_polygon_position<'py>(
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(threed_credit_position, m)?)?;
     m.add_function(wrap_pyfunction!(threed_model_position, m)?)?;
+    m.add_function(wrap_pyfunction!(threed_box_centre, m)?)?;
     m.add_function(wrap_pyfunction!(threed_osm_polygon_position, m)?)
 }

@@ -64,6 +64,7 @@ import numpy as np
 
 import dnp
 import fast
+import lod2roofs
 import mapcells
 import revisit
 import season as seasonmod
@@ -1087,7 +1088,8 @@ def _imagery_key(imagery):
 # - the ground by its bytes (the DEM's nodes, dn as sampled, before the relief gate: its source, version, the lidar,
 #   the ground filter), or "none" without a DEM;
 # - the occluders' map data (_occluders, read only on a miss): MapData.versions(buildings=True) (Overture's release,
-#   the pipeline, the canopy model's release, the elevation id, the sources' keys ...) and, per cell it reads, the
+#   the pipeline, the canopy model's release, the elevation id, the sources' keys ...; of the measured roofs' builds
+#   those of the countries the square lies in, lod2roofs.tile_versions) and, per cell it reads, the
 #   stamp (size and time, or the CIP build) of its buildings and canopy layer files; a cell in France's BD TOPO area
 #   (its measured heights joined into the outlines once its records are on disk, apart from the file) keeps no fit.
 #   The stamps are read again after the fit is made: changed meanwhile, the fit is not kept; and every layer it read
@@ -1160,14 +1162,15 @@ def _occluder_keys(fr, x0, y0, size):
     return mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
 
 
-def fit_disk_key(key, md, rgb_b, dn, stamps):
+def fit_disk_key(key, md, rgb_b, dn, stamps, fr, box):
     """The revisit key of cell key's fit made from photo rgb_b, the DEM's nodes dn (None: no DEM) and the occluders'
-    map data (stamps: _occluder_stamps), or None when it cannot be kept (revisit off, no cache folder, no stamps). See
-    FIT_KIND's note."""
+    map data (stamps: _occluder_stamps) in the square box (x0, y0, x1, y1) of frame fr, or None when it cannot be kept
+    (revisit off, no cache folder, no stamps). See FIT_KIND's note."""
     if not fit_disk_on() or stamps is None:
         return None
     try:
         ver = md.versions(buildings=True) if md is not None else None
+        ver = lod2roofs.tile_versions(ver, fr, box)     # (a new build of a country's measured roofs: not the world's fits)
         return revisit.key(FIT_KIND, FIT_DISK_VERSION, str(key), SHADE_VERSION, _digest(rgb_b), _digest(dn),
                            json.dumps(ver, sort_keys=True, default=str), stamps)
     except Exception as e:      # (no key: made here, not kept)
@@ -1308,7 +1311,7 @@ def _cell_sun(key, imagery, md, dem, now, b, pending, missing):
     dk = stamps = None
     if not partial and fit_disk_on():
         stamps = _occluder_stamps(md, okeys)
-        dk = fit_disk_key(key, md, rgb_b, dn_raw, stamps)
+        dk = fit_disk_key(key, md, rgb_b, dn_raw, stamps, fr, (x0, y0, x0 + size, y0 + size))
         got = _fit_load(dk) if dk is not None else None
         if got is not None:
             row, info = got
@@ -1641,6 +1644,9 @@ def _render(imagery, frame, x0, y0, size, px, md, surface, widths, pending, veg,
 # c18ac2f5, showed as nested squares). No GEN_PENDING (a square made without all of its map data is a revisit fault
 # and made again after FAR_RETRY_S).
 FAR_VERSION = 3
+# The pavement's tone over the generated ground (surface.GEN_PAVED_TONE): in the far tiles' key (far_key) and the block
+# photo's (earthd.Server.base_revisit_key, whose stale lookup sees past the code key). 1: no light band, a grey cap
+PAINT_VERSION = 1
 FAR_SQ_M = 1024.0
 FAR_MIN_T = 2.0
 FAR_MAX_T = 2.0
@@ -1685,7 +1691,7 @@ def far_key(md, trees):
     except Exception:
         ver = None
     return ("genfar", FAR_VERSION, FAR_SQ_M, FAR_MIN_T, FAR_MAX_T, FAR_MAX_LEVEL, tuple(sorted(FAR_STRENGTH.items())),
-            FADE_NEAR_M, FADE_FAR_M, ver, bool(trees))
+            FADE_NEAR_M, FADE_FAR_M, ver, bool(trees), ("paint", PAINT_VERSION))
 
 
 def _far_square(imagery, frame, i, j, ts, md, surface, widths, veg, share=1.0):

@@ -121,7 +121,82 @@ class ImageryCase(unittest.TestCase):
         self.tmp.cleanup()
 
 
+class ShutdownTest(ImageryCase):
+    def test_wait_drains_deferred_batches_before_rejecting_submissions(self):
+        im = imagery.Imagery(self.tmp.name, chain=("usgs",), fetch_workers=1)
+        im._load_kind = lambda *args: None
+        im._later_pool = futures.ThreadPoolExecutor(1)
+        draining = threading.Event()
+        key = (im.chain[0], 12, 0, 0)
+
+        def batch():
+            if not draining.wait(3):
+                raise AssertionError("deferred queue did not drain")
+            with im._lock:
+                return im._future(key, "background")
+
+        queued = im._later_pool.submit(batch)
+        shutdown = im._later_pool.shutdown
+
+        def drain(**kw):
+            draining.set()
+            shutdown(**kw)
+
+        with mock.patch.object(im._later_pool, "shutdown", side_effect=drain):
+            im.close(wait=True)
+        self.assertIsNone(queued.result().result(timeout=1))
+        self.assertFalse(im._inflight)
+        with im._lock:
+            with self.assertRaises(RuntimeError):
+                im._future(key, "urgent")
+
+    def test_cancellation_cannot_overlap_fetch_submission(self):
+        im = imagery.Imagery(self.tmp.name, chain=("usgs",), fetch_workers=1)
+        im._load_kind = lambda *args: None  # no network even if cancellation regresses
+        key = (im.chain[0], 12, 0, 0)
+        gate = threading.Event()
+        active = threading.Event()
+
+        def occupy():
+            active.set()
+            gate.wait(5)
+
+        pool = im.pool.of(netfetch.host_of(key[0].url))
+        pool.submit(occupy)
+        try:
+            self.assertTrue(active.wait(2))
+            with im._lock:
+                queued = im._future(key)
+            shutdown = im.pool.shutdown
+
+            def cancel(**kw):
+                # Exercise the submission side at the last safe point before
+                # shutdown takes the executor lock. Never deadlock a failed test.
+                with im._lock:
+                    with self.assertRaises(RuntimeError):
+                        im._future((key[0], 12, 0, 1))
+                shutdown(**kw)
+
+            with mock.patch.object(im.pool, "shutdown", side_effect=cancel):
+                im.close()
+            self.assertTrue(queued.cancelled())
+            self.assertFalse(im._inflight)
+        finally:
+            gate.set()
+
+
 class ReprojectionTest(ImageryCase):
+    def test_mercator_px_of_a_number_is_the_arrays(self):
+        """One place (route_keys, on the event loop) worked out without arrays: the same bits, or a tile's key moves."""
+        rng = np.random.default_rng(1328)
+        lat = np.concatenate([rng.uniform(-85.05, 85.05, 4000), [0.0, -0.0, 1e-12, 85.05, -85.05]])
+        lon = np.concatenate([rng.uniform(-180.0, 180.0, 4000), [0.0, -180.0, 180.0, 1e-12, 179.999999]])
+        for z in (0, 9, 16, 19, 23):
+            fx, fy = imagery.mercator_px(lat, lon, z)
+            got = np.array([imagery.mercator_px(float(a), float(b), z) for a, b in zip(lat, lon)])
+            self.assertEqual(got[:, 0].tobytes(), np.ascontiguousarray(fx).tobytes())
+            self.assertEqual(got[:, 1].tobytes(), np.ascontiguousarray(fy).tobytes())
+
     def landmark_server(self, lat, lon):
         """Tiles with a 3 x 3 white mark centred on the pixel that contains (lat, lon)."""
         def serve(name, z, x, y):
