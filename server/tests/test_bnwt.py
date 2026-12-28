@@ -278,9 +278,18 @@ class Archives(unittest.TestCase):
 
     def test_the_licence_texts_go_with_the_places(self):
         """An archive of the places has the texts CDLA-Permissive-2.0 and Foursquare's notice ask for beside its
-        attribution, named in the attribution and in the manifest's files; its index does not change."""
-        import json
+        attribution, named in the attribution and in the manifest's files (its index names none), also when it is
+        assembled from the shards' records, as the hosted ones are."""
         _, d = self.build("p", archive="places")
+        self.check_texts(d)
+        for i in range(2):
+            _, d = self.build("s", "--shard", f"{i}/2", "--shard-parts", archive="places")
+        self.assertEqual(list(d.glob("*.txt")), [])         # (the last step writes them)
+        self.build("s", "--assemble", "--from-shards", "2", archive="places")
+        self.check_texts(d)
+
+    def check_texts(self, d):
+        import json
         att = "ATTRIBUTION-overture-places.txt"
         for n, says in (("Apache-2.0.txt", "Version 2.0, January 2004"),
                         ("CDLA-Permissive-2.0.txt", "Community Data License Agreement - Permissive - Version 2.0"),
