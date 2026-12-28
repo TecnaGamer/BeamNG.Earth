@@ -438,7 +438,7 @@ class FieldTest(FieldFakes, unittest.TestCase):
 
 class RoadShareTest(FieldFakes, unittest.TestCase):
     """The near cells' road shares (snowfield.SnowField._road_shares, settle_roads): a plowed main road is not drawn as
-    white as the fields. The anchor's own cell has the fake DEM's peak: its roads are at the cell's median ground."""
+    white as the fields. The anchor's own cell has the fake DEM's peak: its roads are at its white land's median."""
 
     AT = (39.9, -105.1)
 
@@ -469,12 +469,14 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
         return self.field(-3.0, 0.0, 4, **kw)
 
     def fixed(self, f, **slots):
-        """The field's raw shares from here on: every class' lanes 0 0 5 6 8 but for the slots given (s0=.. s14=..)."""
+        """The field's raw shares from here on: every class' lanes 0 0 5 6 8 but for the slots given (s0=.. s14=..);
+        returns what a table takes of them."""
+        import snowfield
         v = [0, 0, 5, 6, 8] + [0, 0, 2, 2, 6] + [5, 5, 8, 8, 8]
         for k, x in slots.items():
             v[int(k[1:])] = x
         f._road_shares = lambda *a: tuple(v)
-        return tuple(v)
+        return tuple(snowfield.ROAD_SNAP[x] for x in v)
 
     def hour(self, f, at=None, dt=3600.0):
         self.now += dt
@@ -495,7 +497,8 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
         self.assertIn((0.5 * (s + n), 0.5 * (w + e)), self.regimes, "the regime at the cell's centre")
 
     def test_the_shares_are_the_single_tables(self):
-        """The same shares as the one-table path (snow.message, w2_table) at the cell's median ground."""
+        """The one-table path's shares (snow.message, w2_table) at the cell's median ground (all of it white here), each
+        at its coarse level."""
         import snow
         import snowcover
         import snowroad
@@ -511,7 +514,7 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
                 snow.message(recs, 240, times[240], *c.point, int(z[z.size // 2]), z_cell, 2, raw=raw)
                 want = snow.w2_table(raw, [-1] * 8)[1]
                 self.assertEqual(len(want), 15 if on else 5)
-                self.assertEqual(list(c.table.road), snowcover.road_slots(want))
+                self.assertEqual(list(c.table.road), [sf.ROAD_SNAP[v] for v in snowcover.road_slots(want)])
 
     def test_the_shares_do_not_follow_the_player(self):
         sf, f = self.white(near_km=45.0, far_km=70.0)
@@ -530,9 +533,54 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
         k = sf.cell_of(*self.AT)
         self.run_ring(f, *self.AT)
         c = f.cells[k]
-        z = f._road_height(c)
+        z = f._road_height(c, c.table.rows)
         c.ground = tuple(np.zeros(0, a.dtype) for a in c.ground[:7]) + c.ground[7:]
-        self.assertLess(abs(f._road_height(c) - z), 60)
+        self.assertLess(abs(f._road_height(c, c.table.rows) - z), 60)
+
+    def mountain(self, ims):
+        """A 700 m plain with a 2,700 m peak in the anchor's cell, +1 C at 1,000 m: the kernel's snow lies from about
+        1,000 m, its small roads keep some from 1,400 m. ims: the satellites' map, 2 bare, 4 white everywhere."""
+        sf, f = self.field(-3.0, 0.0, ims)
+        base = self.om
+
+        def om(n, *_):
+            one = base(1, 1.0, 0.0)[0]
+            one["elevation"] = 1000.0
+            return [one] * n
+        self.om = om
+
+        class Dem:
+            def sample(_s, la, lo, zoom):
+                la, lo = np.broadcast_arrays(np.asarray(la, float), np.asarray(lo, float))
+                d2 = ((la - 39.875) / 0.06) ** 2 + ((lo + 105.125) / 0.06) ** 2
+                return (700.0 + 2000.0 * np.exp(-d2)).astype(np.float32)
+        f.dem = Dem()
+        self.run_ring(f, *self.AT)
+        return sf, f, f.cells[sf.cell_of(*self.AT)]
+
+    def test_roads_above_the_snow_line_are_the_white_lands(self):
+        """The cell's median ground is below the snow line: its roads were bare at every height, an unplowed pass road
+        black through full snow. The shares are those of the land its rows call white."""
+        for ims, plain_cover in ((2, 0), (4, 7)):
+            sf, f, c = self.mountain(ims)
+            rows = {r[0]: r for r in c.table.rows}
+            z = np.sort(c.ground[0][c.ground[0] > 0])
+            plain = int(z[z.size // 2])
+            self.assertLess(plain, 900)
+            self.assertEqual((rows[750][1], rows[1950][1], rows[1950][3]), (plain_cover, 8, 8), c.table.rows)
+            road = c.table.road
+            self.assertGreaterEqual(road[4], 5, f"an unplowed road keeps its snow: {road}")
+            self.assertEqual((road[0], road[5]), (0, 0), f"a main road is plowed: {road}")
+            self.assertGreater(f._road_height(c, c.table.rows), 1200)
+            # a pure function of the place and its rows: the same round another anchor
+            sf, g = self.field(-3.0, 0.0, ims)
+            g.dem = f.dem
+            self.run_ring(g, 39.9, -105.3)
+            self.assertEqual(g.cells[c.key].table, c.table)
+        # without land white on both sides, the land with any cover; with none, all of it
+        thin = tuple((r[0], 7 if r[0] >= 1500 else 0, 2, 0, 0, 0) for r in c.table.rows)
+        self.assertGreater(f._road_height(c, thin), 1350)
+        self.assertEqual(f._road_height(c, tuple((r[0], 0, 0, 0, 0, 0) for r in c.table.rows)), plain)
 
     def test_unchanged_weather_publishes_nothing(self):
         sf, f = self.white()
@@ -558,20 +606,42 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
         self.assertEqual(self.hour(f), [], "the flicker before does not count")
         # (the ring again in the same hour, round the next cell: not another evaluation in time)
         self.assertNotIn(k, self.hour(f, (39.9, -105.3), 60.0))
-        lasting = self.fixed(f, s4=3)
-        self.assertIn(k, self.hour(f))
+        lasting = self.fixed(f, s4=2)
+        self.assertIn(k, self.hour(f), "3 the hour before, 2 now: one level")
         self.assertEqual(f.cells[k].table.road, lasting)
         self.assertEqual(self.hour(f), [])
 
-    def test_an_eighth_alone_never_republishes(self):
-        """Coarse steps: a share an eighth off (a wheel track wearing in) comes with the next real change."""
+    def test_coarse_levels(self):
+        import snowfield as sf
+        self.assertEqual([sf.ROAD_SNAP[v] for v in sf.ROAD_LEVELS], list(sf.ROAD_LEVELS))
+        self.assertEqual((sf.ROAD_SNAP[0], sf.ROAD_SNAP[8]), (0, 8), "bare is bare, unplowed is unplowed")
+        self.assertLessEqual(max(abs(v - s) for v, s in enumerate(sf.ROAD_SNAP)), 1)
+        # (a share off by the step is another level: what settles is never what was drawn)
+        self.assertTrue(all(sf.ROAD_SNAP[v] != lv for lv in sf.ROAD_LEVELS for v in range(9)
+                            if abs(v - lv) >= sf.ROAD_STEP))
+
+    def test_light_showers_do_not_republish(self):
+        """An edge that a little snow fills and the traffic clears again, two hours each, 6 and 8 eighths, 5 and 6 (the
+        kernel's shares in twelve days of light showers): the table stays; what is drawn is always a coarse level."""
         sf, f = self.white()
-        self.fixed(f)
-        self.run_ring(f, *self.AT)
+        self.fixed(f, s12=6, s13=8)
+        self.assertTrue(self.run_ring(f, *self.AT))
+        t = f.cells[sf.cell_of(*self.AT)].table
+        self.assertLessEqual(set(t.road), set(sf.ROAD_LEVELS))
+        for s12, s13 in ((5, 6), (6, 8), (6, 6)) * 2:
+            self.fixed(f, s12=s12, s13=s13)
+            for _ in range(2):
+                self.assertEqual(self.hour(f), [], (s12, s13))
+
+    def test_small_steps_never_republish(self):
+        """A share a little off its drawn level (a wheel track wearing in) comes with the next real change."""
+        sf, f = self.white()
         self.fixed(f, s9=5)
+        self.run_ring(f, *self.AT)
+        self.fixed(f, s9=3)
         for _ in range(4):
             self.assertEqual(self.hour(f), [])
-        both = self.fixed(f, s9=5, s12=5)
+        both = self.fixed(f, s9=3, s12=5)
         self.assertEqual(self.hour(f), [])
         self.assertTrue(self.hour(f))
         self.assertEqual(f.cells[sf.cell_of(*self.AT)].table.road, both)
@@ -642,6 +712,37 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
         self.assertEqual(sorted(tuple(c[1:16]) for c in counts.tolist()), sorted([road, (8,) * 15]))
         self.assertTrue(sc.look_changes(plain, mixed, box, True))
         self.assertFalse(sc.look_changes(plain, mixed, box, False))
+
+    def test_a_texture_without_roads_is_not_keyed_by_them(self):
+        """The spec of a texture that draws no roads holds none: the same key whatever the near cells' shares, the key
+        of a field without any (NO_ROAD: the far cells', the textures kept before), the same picture as with them."""
+        import geodesy
+        import snowcover as sc
+        from unittest import mock
+        rows = ((0, 4, 2, 6, 3, 0), (1500, 8, 3, 8, 3, 0))
+        box = (39.8, -105.2, 39.95, -105.05)
+        k = (int((box[1] + 180) / 0.25), int((90 - box[2]) / 0.25))
+        cells = [(k[0] + i, k[1] + j) for i in (0, 1) for j in (0, 1)]
+        a, b = (0, 0, 5, 5, 8) + (0, 0, 2, 2, 5) + (5, 5, 8, 8, 8), (0, 0, 2, 5, 8) + (0, 0, 2, 2, 5) + (5, 5, 8, 8, 8)
+        frame = geodesy.EnuFrame(39.875, -105.0)
+        rgb = np.full((64, 64, 3), (110, 120, 80), np.uint8)
+        yy, xx = np.mgrid[0:17, 0:17]
+        u = 900.0 + 60.0 * xx + 20.0 * yy
+        sigs, pics = {True: [], False: []}, []
+        with mock.patch.multiple(sc, ON=True, MODE="real"):
+            self.addCleanup(sc.set_provider, None)
+            for shares in ((sc.NO_ROAD,) * 4, (a, a, b, sc.NO_ROAD), (b, a, a, a)):
+                fld = sc.Field(0.25, cells={c: sc.Table(rows, r, 0) for c, r in zip(cells, shares)})
+                sc.set_provider(lambda *_: fld)
+                for roads in (True, False):
+                    sp = sc.spec_for_square(frame, -8000.0, -8000.0, 16000.0, roads=roads)
+                    sigs[roads].append(sp.sig)
+                    pics.append(sc.apply(sp, rgb, frame, -8000.0, -8000.0, 16000.0, u, -8000.0, -8000.0, 1000.0))
+        self.assertEqual(len(set(sigs[True])), 3)
+        self.assertEqual(set(sigs[False]), {sigs[True][0]}, "NO_ROAD's own key")
+        self.assertTrue((pics[0] != rgb).any())
+        for p in pics[1:]:
+            self.assertTrue((p == pics[0]).all())
 
 
 class WiringTest(unittest.TestCase):

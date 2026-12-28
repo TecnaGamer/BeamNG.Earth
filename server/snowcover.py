@@ -373,11 +373,34 @@ def perm_possible(south, west, north, east):
                                             float(east)))
 
 
-def spec_for_box(south, west, north, east):
-    """The snow a texture over the box (deg) is made with, or None (no snow can lie there: no key part)."""
+def _without_roads(win):
+    """A field window (_window) as a texture that draws no roads reads it: every road share a far cell's NO_ROAD, the
+    tables that differed in their shares alone one, whichever cells have them (in the raster's order: the same snow, the
+    same bytes; a window without road shares is itself)."""
+    res, ci0, cj0, idx, tables, counts = win
+    counts = counts.copy()
+    counts[:, 1:16] = road_slots(NO_ROAD)
+    first, keep = {}, []
+    at = np.empty(len(counts) + 1, np.int32)
+    at[-1] = -1                 # (idx -1: no table there)
+    for n, (c, t) in enumerate(zip(counts, tables)):
+        k = (c.tobytes(), t.tobytes())
+        if k not in first:
+            first[k] = len(keep)
+            keep.append(n)
+        at[n] = first[k]
+    return (res, ci0, cj0, at[idx], tables[keep], counts[keep])
+
+
+def spec_for_box(south, west, north, east, roads=True):
+    """The snow a texture over the box (deg) is made with, or None (no snow can lie there: no key part). roads: whether
+    its render gives the snow a road mask (masks: its texels fine enough, surface.far_photo_roads); without one nothing
+    reads the road shares, and neither its key nor its field has them."""
     if not ON or MODE == "none":
         return None
     win = _window(field_for(south, west, north, east), south, west, north, east)
+    if win is not None and not roads:
+        win = _without_roads(win)
     perm = climate_snow() and perm_possible(south, west, north, east)
     if win is None and not perm:
         return None
@@ -401,15 +424,9 @@ def _look_of(win, roads):
     coarse for the roads' plow classes, no road mask) without its road shares. None: no cover there."""
     if win is None:
         return None
-    res, ci0, cj0, idx, tables, counts = win
-    if not roads:
-        # (tables that differ in their road shares alone are one here, whichever cells have them: else a share moving in
-        # one cell of the snow field changed every coarse texture round it)
-        first = {}                  # (in the raster's order: the same look, the same bytes)
-        at = np.array([first.setdefault((int(c[0]), int(c[16]), t.tobytes()), len(first))
-                       for c, t in zip(counts, tables)] + [-1], np.int32)
-        return (res, ci0, cj0, idx.shape, at[idx].tobytes(), tables.shape[1:], tuple(first))
-    return (res, ci0, cj0, idx.shape, idx.tobytes(), tables.tobytes(), counts.tobytes())
+    # (without: else a share moving in one cell of the snow field changed every coarse texture round it)
+    res, ci0, cj0, idx, tables, counts = win if roads else _without_roads(win)
+    return (res, ci0, cj0, idx.shape, idx.tobytes(), tables.shape, tables.tobytes(), counts.tobytes())
 
 
 def look_changes(old, new, box, roads):
@@ -443,11 +460,11 @@ def box_of(frame, x0, y0, size):
     return float(lat.min()), float(lon.min()), float(lat.max()), float(lon.max())
 
 
-def spec_for_square(frame, x0, y0, size):
+def spec_for_square(frame, x0, y0, size, roads=True):
     """spec_for_box of a frame's square (None at once while winter is off: no geodesy)."""
     if not ON or MODE == "none":
         return None
-    return spec_for_box(*box_of(frame, x0, y0, size))
+    return spec_for_box(*box_of(frame, x0, y0, size), roads=roads)
 
 
 def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):

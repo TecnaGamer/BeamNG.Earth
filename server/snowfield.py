@@ -22,9 +22,9 @@ S1 tables by 0.25-degree cell (the pack's cells, so S1b slots in).
                TABLE_TTL_S is dropped (S-6: yesterday's snow at the same place may show while today's loads, never
                another place's: a table is its own cell's)
   roads        a near cell's road shares by plow class and zone (_road_shares: the road kernel on the cell's own
-               forcing at its own median ground), so the photos' plowed roads agree with the grip, the markings and
-               the snowbanks; they move in coarse steps and settle (settle_roads). A far cell has none (NO_ROAD: its
-               texels are too coarse for a road mask)
+               forcing at its own white land's height), so the photos' plowed roads agree with the grip, the markings
+               and the snowbanks; they are kept as a few coarse levels (ROAD_LEVELS) and settle (settle_roads). A far
+               cell has none (NO_ROAD: its texels are too coarse for a road mask)
 
 Real winter uses the pinned pack first. The live field is only selected when the Experimental part names it.
 Never in plans, cell facts or the decision archives (revisit.NOT_SWITCHES): the snow photos are keyed by their tables.
@@ -40,6 +40,7 @@ import urllib.parse
 import numpy as np
 
 import dmath
+import dnp
 import fast
 
 log = logging.getLogger("earthd.snowfield")
@@ -74,9 +75,14 @@ PACK_VISIBLE_MAX = 128
 PACK_RETRY_S = 30.0
 RETRY_S = (15.0, 300.0)         # a failed ring's next try: from 15 s doubling to 5 min
 GROUND_VERSION = 1
-# A cell's road shares move only when one of them is this many eighths off for two hours running (settle_roads): every
-# move renders the cell's photos and near tiles again, and the wheel tracks wear in by single eighths for days
-ROAD_STEP = 2
+# The eighths a cell's road shares are drawn at, each the nearest to the kernel's (ROAD_SNAP by its value): few, so the
+# photos' keys come back hour after hour and after a restart
+ROAD_LEVELS = (0, 2, 5, 8)
+ROAD_SNAP = tuple(min(ROAD_LEVELS, key=lambda lv: abs(lv - v)) for v in range(9))
+# They move only when the kernel's share is this many eighths off the drawn level for two hours running (settle_roads):
+# every move renders the cell's photos and near tiles again, the wheel tracks wear in by single eighths for days, and
+# each light shower takes the edges from 6 to 8 and back
+ROAD_STEP = 3
 IMS_URL = "https://noaadata.apps.nsidc.org/NOAA/G02156/GIS/1km/{y}/ims{y}{doy:03d}_1km_GIS_v1.3.tif.gz"
 IMS_DAYS_BACK = 4               # the newest file is looked for this many days back
 IMS_KEEP = 3                    # day files kept on disk
@@ -159,12 +165,13 @@ def ims_url(day):
     return IMS_URL.format(y=day.year, doy=day.timetuple().tm_yday)
 
 
-def settle_roads(road, pending, new, hour):
-    """(the shares to draw, what waits) of a cell drawn with shares road whose forcing now gives new (evaluated for the
-    hour that starts at hour); pending: what waited, (shares, their hour) or None. A share ROAD_STEP or more off is
-    taken when the evaluation of an earlier hour gave the same one, with all the other new shares (the photos are made
-    again anyway); a second evaluation in the same hour (the anchor moved a cell) counts for nothing."""
-    off = [k for k, (a, b) in enumerate(zip(road, new)) if abs(a - b) >= ROAD_STEP]
+def settle_roads(road, pending, raw, hour):
+    """(the shares to draw, what waits) of a cell drawn with shares road (ROAD_LEVELS) whose forcing now gives raw
+    (evaluated for the hour that starts at hour); pending: what waited, (levels, their hour) or None. A share ROAD_STEP
+    or more off is taken when the evaluation of an earlier hour gave the same level, with all the other new ones (the
+    photos are made again anyway); a second evaluation in the same hour (the anchor moved a cell) counts for nothing."""
+    new = tuple(ROAD_SNAP[v] for v in raw)
+    off = [k for k, (a, b) in enumerate(zip(road, raw)) if abs(a - b) >= ROAD_STEP]
     if not off:
         return road, None
     if pending is not None and pending[1] != hour and any(pending[0][k] == new[k] for k in off):
@@ -549,36 +556,44 @@ class SnowField:
             del self.fcache[k]
         return [self.fcache[(self._pkey(q), ring, slot)] for q in points]
 
-    def _road_height(self, cell):
-        """The height (m) a near cell's roads are evaluated at: its median land height, the player's never. From the IMS
-        pixels' ground; past the IMS grid (the south) the GIBS pixels', a speck of land its relief's middle."""
+    def _road_height(self, cell, rows):
+        """The height (m) a near cell's roads are evaluated at, the player's never: the median of its land that its
+        table's rows (S1) call white, as the shares only show in snow and one set serves the whole cell (at the median
+        of all its land, below the snow line, a pass road was drawn bare through full snow). White: 8/8 on both sides;
+        with none, any cover (a thin cover the maps saw reaches down to land where the kernel has no snow at all); with
+        none, all the land. From the IMS pixels' ground; past the IMS grid (the south) the GIBS pixels', a speck of land
+        its relief's middle."""
+        at = [r[0] for r in rows]
+        both = [r[1] + r[3] for r in rows]
         for ground in (self._ground, self._gibs_ground):
             z = ground(cell)[0]
             z = np.sort(z[z > 0])
             if z.size:
+                cover = dnp.interp(z, at, both)     # (linear between the rows, held past their ends: snowlook.rs)
+                z = next(v for v in (z[cover >= 16], z[cover > 0], z) if v.size)
                 return int(z[z.size // 2])
         return (cell.ground[7] + cell.ground[8]) // 2
 
-    def _road_shares(self, cell, recs, times, upto, z_cell):
+    def _road_shares(self, cell, rows, recs, times, upto, z_cell):
         """A near cell's 15 road shares (snowcover.Table.road) from its own forcing, as the single table has them
-        (snow.py message, w2_table): at its _road_height, under its centre's plow regime."""
+        (snow.py message, w2_table): at its _road_height by its new rows, under its centre's plow regime."""
         import snow as snowmod
         import snowcover
         raw = {}
-        snowmod.message(recs, upto, times[upto], *cell.point, self._road_height(cell), int(z_cell),
+        snowmod.message(recs, upto, times[upto], *cell.point, self._road_height(cell, rows), int(z_cell),
                         snowmod.regime_lookup(*cell.point)[0], raw=raw)
         # (5 shares with BNE_WINTER_ROADS=off: always the 15 here, so a far cell's NO_ROAD is told from a near one's)
         return tuple(snowcover.road_slots(snowmod.w2_table(raw, [-1] * 8)[1]))
 
     def _roads(self, cell, look, now, recs, times, upto, z_cell):
-        """(road shares, what waits) of a near cell's new table with rows look. Its first table (or one in place of an
-        expired or a far one) and one whose rows changed take the new shares at once: the photos are made again for it
-        anyway; else they settle."""
-        new = self._road_shares(cell, recs, times, upto, z_cell)
+        """(road shares as ROAD_LEVELS, what waits) of a near cell's new table with rows look. Its first table (or one
+        in place of an expired or a far one) and one whose rows changed take the new shares at once: the photos are made
+        again for it anyway; else they settle."""
+        raw = self._road_shares(cell, look, recs, times, upto, z_cell)
         old = cell.table
-        if old is None or now - cell.made > TABLE_TTL_S or len(old.road) != len(new) or old.rows != look:
-            return new, None
-        return settle_roads(old.road, cell.road_next, new, times[upto])
+        if old is None or now - cell.made > TABLE_TTL_S or len(old.road) != len(raw) or old.rows != look:
+            return tuple(ROAD_SNAP[v] for v in raw), None
+        return settle_roads(old.road, cell.road_next, raw, times[upto])
 
     def _make(self, cells, forcing, obs_days, staged):
         """The tables of cells (each with its forcing (records, times, z_cell)); the region's seed from all of them.
