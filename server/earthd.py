@@ -1169,6 +1169,44 @@ class Anchor:
     ramp: bool = False                             # a teleport's: its far field coarse first (FIRST_RAMP)
 
 
+class CanopyLater:
+    """The canopy version of a kept photo (Server._canopy_blob), decoded when a stand-in first pastes that photo: most
+    photos of a road driven before are never pasted, and decoding each with its photo made that one wait."""
+
+    def __init__(self, rgb, blobs):
+        self.rgb, self.blobs, self.made = rgb, blobs, None
+
+    @classmethod
+    def of(cls, rgb, blobs):
+        """That of the kept photo rgb from its blobs (read now: the store may drop them later), or None without one."""
+        got = {}
+        for name in ("canopy.mask", "canopy.jpg"):
+            b = blobs.get(name)
+            if b is None:
+                return None
+            try:
+                got[name] = b.read() if isinstance(b, revisitmod.Side) else b
+            except Exception as e:      # (as _canopy_blob: its stand-ins unfaded then)
+                log.debug("revisit: canopy version: %s: %s", type(e).__name__, e)
+                return None
+        return cls(rgb, got)
+
+    def get(self):
+        if self.made is None:
+            self.made = (Server._canopy_blob(self.rgb, self.blobs),)
+        return self.made[0]
+
+
+def canopy_now(entry, aid, cx, cy, size):
+    """Entry (aid, cx, cy, rgb, canopy) of Server.recent_full with its canopy version decoded where the block at
+    (cx, cy) may paste it, else without one (BlockPhotoOverlap leaves out another anchor's and one without overlap)."""
+    canopy = entry[4] if len(entry) > 4 else None
+    if not isinstance(canopy, CanopyLater):
+        return entry
+    beside = entry[0] != aid or max(abs(cx - entry[1]), abs(cy - entry[2])) > size
+    return entry[:4] + (None if beside else canopy.get(),)
+
+
 PIECE_PARTS = 24            # nodes whose geometry and texture the server keeps for their other pieces (Server.piece_parts)
 # The far tiles' server key of a global tile (farfield.GTile, geotiles phase 3b): (GLOBAL_AID, key), the same under
 # every anchor (anchor ids start at 1)
@@ -1820,6 +1858,8 @@ class Server:
         self.liveaudio = liveaudiomod.LiveAudio()
         # Real gravity at the player (gravity.py): a gravitymod.Provider, or None (--gravity off)
         self.gravity = gravity
+        if gravity is not None:
+            gravity.busy = self.live_busy   # (its one large download waits for the world to load)
         # On-screen data credits (credits.py): a creditsmod.Credits, or None (--credits off; Server()'s default)
         self.credits = credits
         self.surface = surface      # surface.Surface: ground models under the physics block (--surface on)
@@ -6017,7 +6057,7 @@ class Server:
             if rgb.shape[:2] != (self.base_px, self.base_px):
                 return None
             revisitmod.place(ph, path)              # (a Side hard-linked: the game only reads it)
-            canopy = Server._canopy_blob(rgb, blobs)
+            canopy = CanopyLater.of(rgb, blobs)
             if "base.dds" in blobs:         # (after the photo: the cache entry must be the newer file; its own copy)
                 b = blobs["base.dds"]
                 os.makedirs(terraincache.cache_dir(self.user_dir), exist_ok=True)
@@ -6043,9 +6083,10 @@ class Server:
         """{blob name: bytes} of the canopy version of photo rgb (both exact, as write_base made them)."""
         import zlib
         rgb, canopy = np.asarray(rgb, np.uint8), np.asarray(canopy, np.uint8)
-        diff = (canopy != rgb).any(axis=2)
+        d = canopy != rgb
+        diff = d[..., 0] | d[..., 1] | d[..., 2]
         return {"canopy.mask": zlib.compress(np.packbits(diff).tobytes(), 6),
-                "canopy.jpg": terraincache.stored_photo(np.where(diff[..., None], canopy, rgb))}
+                "canopy.jpg": terraincache.stored_photo(canopy)}
 
     @staticmethod
     def _canopy_blob(rgb, blobs):
@@ -6592,6 +6633,7 @@ class Server:
             tq = [("start", time.perf_counter())]
             with self.base_lock:
                 recent = list(self.recent_full)
+            recent = [canopy_now(r, anchor.id, cx, cy, size) for r in recent]
             fast.require(564, "terrain base overlap")
             overlap = fast._ef.BlockPhotoOverlap(recent, anchor.id, cx, cy, n, sc)
             fill = None

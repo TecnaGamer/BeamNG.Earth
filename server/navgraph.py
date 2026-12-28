@@ -1515,8 +1515,14 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
                         q = next((at for at in (np.array([px, py]) + side * (spec.width / 4 * share)
                                                 for share in (1.0, 0.75, 0.5, 0.25)) if own(at)), np.array([px, py]))
             phase = 0 if abs(float(dnp.matmul(u, axis))) > 0.7 else 1
+            last = []               # ((x, y), its height): the spot taken is the last one asked
+
             def support(x, y):
-                return float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15 if ground is not None else jz + 0.15
+                if ground is None:
+                    return jz + 0.15
+                if not last or last[0] != (x, y):
+                    last[:] = [(x, y), float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15]
+                return last[1]
             # the head's prop where furniture.junction_props stands it (the switchable stock boom replaces it); none
             # where no spot is clear of the carriageways (no prop there either)
             pp = None
@@ -1565,6 +1571,7 @@ def road_rules(country):
             "country": c, "mph": c in MPH_COUNTRIES}
 
 
+NEAREST_LOOK_M = 100e3      # _nearest_runway looks among the runways this near first (the database's latitude index)
 _NEAREST = {}       # (id(db), lat, lon) -> (db, runway index): geo_rules asks country_near then region_near there
 
 
@@ -1575,7 +1582,16 @@ def _nearest_runway(db, lat, lon):
     if hit is not None and hit[0] is db:
         return hit[1]
     import airports
-    i = int(np.argmin(airports._hav(lat, lon, db._mid[:, 0], db._mid[:, 1])))
+    i = None
+    near = getattr(db, "_near_mid", None)
+    c = near(lat, lon, NEAREST_LOOK_M) if near is not None else None
+    if c is not None and len(c):        # (in ascending order: the first of two as near stays the first)
+        d = airports._hav(lat, lon, db._mid[c, 0], db._mid[c, 1])
+        k0 = int(np.argmin(d))
+        if d[k0] <= NEAREST_LOOK_M - 1000.0:       # (none outside the look can be nearer)
+            i = int(c[k0])
+    if i is None:                       # (none that near: all of them)
+        i = int(np.argmin(airports._hav(lat, lon, db._mid[:, 0], db._mid[:, 1])))
     if len(_NEAREST) > 64:
         _NEAREST.clear()
     _NEAREST[k] = (db, i)

@@ -724,6 +724,18 @@ class MaskTest(unittest.TestCase):
             self.assertFalse([f for f in os.listdir(tmp) if f.endswith(".tmp")])
 
 
+    def test_a_mask_with_nothing_in_it_is_the_same_file_as_encoded_alone(self):
+        """write_masks encodes the empty mask once: every file is still the bytes its own mask encodes to."""
+        idx = np.full((64, 64), 3, np.uint8)
+        idx[5:9, 7:30] = 6
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, name in enumerate(sf.write_masks(idx, tmp, "hm_1_0_0")):
+                own = os.path.join(tmp, "own.png")
+                Image.fromarray(((idx == i) * 255).astype(np.uint8), "L").save(own, format="PNG", compress_level=1)
+                with open(own, "rb") as a, open(os.path.join(tmp, name), "rb") as b:
+                    self.assertEqual(a.read(), b.read(), name)
+
+
 class FakeMapData:
     """The parts of mapdata.MapData the Surface uses: path / _load / has / prefetch, in memory."""
 
@@ -1595,6 +1607,26 @@ class GolfSurfaceTest(unittest.TestCase):
         self.assertTrue(np.array_equal(out[40, 40], expect))
         self.assertTrue(np.array_equal(out[2, 2], [40, 40, 40]))
         self.assertTrue(np.array_equal(rgb[40, 40], [40, 40, 40]))
+
+
+class RasterSampleTest(unittest.TestCase):
+    def test_all_inside_as_with_some_outside(self):
+        import genground
+        from maprasters import Raster
+        rng = np.random.default_rng(6)
+        r = Raster(rng.integers(0, 200, (90, 70)).astype(np.uint8), "EPSG:3857", 1000.0, 5000.0, 2.5, 2.0, nodata=255)
+        x, y = rng.uniform(1000.0, 1000.0 + 174.0, (40, 30)), rng.uniform(5000.0 - 179.0, 5000.0, (40, 30))
+        got = r.sample(x, y)
+        far = r.sample(np.append(x.ravel(), -1e9), np.append(y.ravel(), 0.0))      # (one outside: point by point)
+        self.assertEqual((got.dtype, got.shape, int(far[-1])), (np.uint8, x.shape, 255))
+        np.testing.assert_array_equal(got.ravel(), far[:-1])
+        self.assertTrue((r.sample(np.array([np.nan, 1001.0]), np.array([4999.0, 4999.0])) == [255, r.data[0, 0]]).all())
+        self.assertEqual(r.sample(np.zeros(0), np.zeros(0)).shape, (0,))
+        np.testing.assert_array_equal(genground.canopy_grid(x, y, [None, r]), got)
+        x[0, 0] = 0.0
+        part = genground.canopy_grid(x, y, [r])
+        self.assertEqual(part[0, 0], genground.CANOPY_NODATA)
+        np.testing.assert_array_equal(part.ravel()[1:], got.ravel()[1:])
 
 
 if __name__ == "__main__":

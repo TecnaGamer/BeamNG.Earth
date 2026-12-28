@@ -1116,6 +1116,30 @@ class SignalsTest(unittest.TestCase):
         self.assertLess(lh["cS"][1], 0.0, "northbound stop point on the west (left) half")
         self.assertGreater(rh["cS"][1], 0.0, "and on the east half for right-hand traffic")
 
+    def test_a_heads_ground_is_asked_once(self):
+        """The ground under a head's spot (0.3 ms a question on real ground) is not asked again for its height."""
+        import furniture
+        import roads
+        sp = roads.Spec(10.0, "paved", True, "tertiary", False)
+        nodes = {"cJ": [0.0, 0.0, 0.0, 4], "cN": [0.0, 40.0, 0.0, 2], "cS": [0.0, -40.0, 0.0, 2],
+                 "cW": [-40.0, 0.0, 0.0, 2]}
+        arms = {"cJ": [("n", sp, np.array([0.0, 1.0]), 0.0, 1), ("s", sp, np.array([0.0, -1.0]), 0.0, 0),
+                       ("w", sp, np.array([-1.0, 0.0]), 0.0, 1)]}
+        approaches = {("cJ", "n", 1): ("cN", True), ("cJ", "s", 0): ("cS", True), ("cJ", "w", 1): ("cW", True)}
+        asked = []
+
+        def ground(x, y):
+            asked.append((x, y))
+            return np.array([0.01 * x - 0.02 * y])
+        with mock.patch.object(furniture, "junction_controls",
+                               lambda a, k, *_a, **_kw: [(x, furniture.G_SIGNAL) for x in a]):
+            app = navgraph._signals(arms, approaches, nodes, ground=ground)[0]["app"]
+        self.assertEqual(len(app), 3)
+        for ap in app:
+            self.assertAlmostEqual(ap[9], 0.01 * ap[7] - 0.02 * ap[8] + 0.15, delta=0.011)
+        self.assertTrue(asked)
+        self.assertTrue(all(a != b for a, b in zip(asked, asked[1:])), "asked twice in a row for one spot")
+
 
 class ShortLinkClassStopTest(unittest.TestCase):
     """A class-rule stop the road tiles leave off a short link (`furniture._stop_link_check`, PR #1756) is left out of
@@ -1839,6 +1863,29 @@ class RulesTest(unittest.TestCase):
         self.assertFalse(navgraph.road_rules("BZ")["rightHandDrive"], "Belize: mph, on the right")
         self.assertTrue(navgraph.road_rules("NF")["rightHandDrive"], "Norfolk Island drives on the left")
         self.assertFalse(navgraph.road_rules("FR")["mph"])
+
+
+class NearestRunwayTest(unittest.TestCase):
+    def test_the_index_finds_the_same_one(self):
+        import airports
+        rng = np.random.default_rng(3)
+        mid = np.concatenate([np.stack([rng.uniform(-89.9, 89.9, 1500), rng.uniform(-180, 180, 1500)], -1),
+                              np.stack([rng.uniform(38, 41, 300), rng.uniform(-78, -75, 300)], -1)])
+        mid[700] = mid[20]                      # (two as near: the first)
+        order = np.argsort(mid[:, 0], kind="stable")
+        db = SimpleNamespace(_mid=mid)
+        db._near_mid = lambda la, lo, r: airports._band(mid[order, 0], order, la, lo, mid[:, 1], r)
+        asked = [tuple(mid[700]), (89.99, 10.0), (-89.99, -170.0), (0.0, 179.99), (0.0, -180.0)]
+        asked += list(zip(rng.uniform(-90, 90, 300), rng.uniform(-180, 180, 300)))
+        asked += list(zip(rng.uniform(38, 41, 300), rng.uniform(-78, -75, 300)))
+        near = 0
+        for la, lo in asked:
+            navgraph._NEAREST.clear()
+            d = airports._hav(la, lo, mid[:, 0], mid[:, 1])
+            near += d.min() < navgraph.NEAREST_LOOK_M - 1000.0
+            self.assertEqual(navgraph._nearest_runway(db, la, lo), int(np.argmin(d)))
+        self.assertGreater(near, 300)
+        self.assertLess(near, len(asked) - 50)
 
 
 if __name__ == "__main__":

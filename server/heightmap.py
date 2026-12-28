@@ -155,6 +155,7 @@ class ChunkCache:
         self.geo = OrderedDict()                # (kx, ky) lattice chunk -> ((CHUNK, CHUNK) lat, (CHUNK, CHUNK) lon)
         self.dirty = set()                      # chunks computed in a build that read something short (blockcache.py:
                                                 # never kept on disk, nor any block made with them)
+        self.wet = OrderedDict()                # (kx, ky) lattice chunk -> (CHUNK, CHUNK) bool: under water (WetGrid)
         self.lock = threading.Lock()
 
     def get(self, k):
@@ -222,6 +223,50 @@ class ChunkCache:
             self.chunks.clear()
             self.geo.clear()
             self.dirty.clear()
+            self.wet.clear()
+
+
+class WetGrid:
+    """The sea carver as a block's paint asks it (terrainblock build_block: depth(lat, lon) > min_depth over the block's
+    grid), through its anchor's ChunkCache: the lookup is each point's own, and a 1 km block that moved by a grid step
+    shares 7/8 of them with the last (0.2 s each over a harbour; of a 2 km block's 256 chunks only half are kept). A
+    lookup that read something short is not kept."""
+
+    def __init__(self, sea, chunks, cx, cy, size, min_depth):
+        self.sea, self.chunks, self.at, self.min_depth = sea, chunks, block_chunks(cx, cy, size), min_depth
+
+    def depth(self, lat, lon):
+        """True where the floor lies deeper than min_depth (True > min_depth, False is not: build_block's test)."""
+        if self.at is None:
+            return self.sea.depth(lat, lon)
+        import revisit
+        wet, c = self.chunks.wet, CHUNK
+        with self.chunks.lock:
+            got = {k: wet[k] for _, _, k in self.at if k in wet}
+        out, need = np.empty(lat.shape, bool), []
+        for ci, cj, k in self.at:
+            s = np.s_[cj * c:(cj + 1) * c, ci * c:(ci + 1) * c]
+            if k in got:
+                out[s] = got[k]
+            else:
+                need.append((k, s))
+        with revisit.scope(local=True) as b:
+            if len(need) == len(self.at):       # (nothing kept: the block as it is)
+                out = self.sea.depth(lat, lon) > self.min_depth
+            elif need:
+                d = self.sea.depth(np.concatenate([lat[s].ravel() for _, s in need]),
+                                   np.concatenate([lon[s].ravel() for _, s in need]))
+                for (_, s), w in zip(need, (d > self.min_depth).reshape(-1, c, c)):
+                    out[s] = w
+        with self.chunks.lock:
+            if b.complete:
+                wet.update((k, out[s].copy()) for k, s in need)
+            for _, _, k in self.at:
+                if k in wet:
+                    wet.move_to_end(k)
+            while len(wet) > CHUNK_GEO_CACHE:
+                wet.popitem(last=False)
+        return out
 
 
 def block_chunks(cx, cy, size=SIZE):

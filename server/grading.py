@@ -4485,13 +4485,17 @@ class _Planner:
         (crossings.trusted_under: past half + its gap, either way along the road); z_at elsewhere (a track). An
         elevation model that holds the deck, or lidar's fill under it, reads the deck's height over the road under."""
         lines = [np.asarray(ln, np.float64)[:, :2] for ln in ground if len(ln) >= 2]
+        # (every line's box once: each point's near lines at one test; the test below again only on those)
+        lo = np.array([ln.min(0) for ln in lines], np.float64).reshape(-1, 2)
+        hi = np.array([ln.max(0) for ln in lines], np.float64).reshape(-1, 2)
 
         def under_z(p):
             p = np.asarray(p, np.float64).reshape(-1, 2)
             z = np.asarray(z_at(p), np.float64).reshape(-1).copy()
             for k, q in enumerate(p):
                 best, bl = JR_UNDER_ON_M, None
-                for ln in lines:
+                far = (lo > q + best).any(1) | (hi < q - best).any(1)
+                for ln in [lines[i] for i in np.flatnonzero(~far).tolist()]:
                     if (ln.min(0) > q + best).any() or (ln.max(0) < q - best).any():
                         continue
                     d = _seg_dist(ln, q)
@@ -6385,15 +6389,27 @@ class _Planner:
         another region's) made a portal's height depend on the order cells were planned in, on whether their plans came
         from the plan cache and on the planner they were made in (tq425). Kept in memory (PORTAL_DECKS_KEPT) only when
         made complete (revisit.saveable, rule K); else used for this read alone (its faults are in the reader's scopes
-        already) and made again at the next (_deck_patches' retry times)."""
+        already) and made again at the next (_deck_patches' retry times). The complete ones also in the revisit cache
+        (plancache.portal_store: half a second of a road process per cell, in each process of every session)."""
         import revisit
         kept = self.__dict__.setdefault("_portal_decks", OrderedDict())
         with self.lock:
             if key in kept:
                 kept.move_to_end(key)
                 return kept[key], True
+        disk = self.shared if DECK_GROUND_ON and hasattr(self.shared, "portal_load") else None
+        item, dg = disk.portal_load(key, self.region) if disk is not None else (None, None)
+        if dg is not None:
+            with self.lock:
+                dg = kept.setdefault(key, dg)
+                kept.move_to_end(key)
+                while len(kept) > PORTAL_DECKS_KEPT:
+                    kept.popitem(last=False)
+            return dg, True
         with revisit.scope() as made:
             dg = self._cell_deck_patches(key)
+        if item is not None and revisit.saveable(made) and made.until is None:
+            disk.portal_store(item, key, self.region, dg)
         stats = self.__dict__.setdefault("_dg_stats", {"batches": 0, "faulted": 0, "alone": 0, "short": 0,
                                                        "portal_made": 0})
         with self.lock:
@@ -9217,6 +9233,10 @@ def mapped_plan(p, fn):
     return q
 
 
+REGION_BOX_MIN = 4096       # points from which planners_of tries the points' box first
+REGION_BOX_PAD = 1e-9       # degrees (~0.1 mm): far over the rounding of a point's tile coordinates (~1e-13)
+
+
 class PlanStore:
     """Every road plan of a process, whatever the anchor: one _Planner per planning region (geotiles.PLAN_Z), made on
     first use. mapdata, elev (lat, lon -> m at PROFILE_ZOOM, raw), widths as the Grader's; wet, dem, shared (the
@@ -9271,6 +9291,15 @@ class PlanStore:
         import geotiles
         lat = np.asarray(lat, np.float64).ravel()
         lon = np.asarray(lon, np.float64).ravel()
+        if len(lat) > REGION_BOX_MIN and len(lat) == len(lon):
+            # (a block's million points: their box, a hair wider than any rounding of a point's tile, in one region is
+            # all of them in it; the tile of each point was ~40 ms, 2-3 times a block)
+            la0, la1, lo0, lo1 = float(lat.min()), float(lat.max()), float(lon.min()), float(lon.max())
+            if la1 - la0 < 1.0 and lo1 - lo0 < 1.0:     # (not with a NaN)
+                bx, by = geotiles.region_of(np.array([la0 - REGION_BOX_PAD, la1 + REGION_BOX_PAD]),
+                                            np.array([lo0 - REGION_BOX_PAD, lo1 + REGION_BOX_PAD]))
+                if bx[0] == bx[1] and by[0] == by[1]:
+                    return [(self.planner((int(bx[0]), int(by[0]))), None)]
         rx, ry = geotiles.region_of(lat, lon)
         rx, ry = np.atleast_1d(rx), np.atleast_1d(ry)
         if len(rx) and (rx == rx[0]).all() and (ry == ry[0]).all():
@@ -10185,8 +10214,9 @@ def ground_under_deck(deck, half, crossings, z_at):
     pts = np.concatenate(rows)
     z = np.asarray(z_at(pts), np.float64).reshape(len(crossings), len(offs))
     out = np.empty(len(crossings))
+    one = _Decks([(deck, half)])        # (its box and segments made once for all its crossings)
     for i, r in enumerate(rows):
-        out[i] = float(np.asarray(deck_capped(r, z[i], [(deck, half)]), np.float64)[mid])
+        out[i] = float(np.asarray(deck_capped(r, z[i], one), np.float64)[mid])
     return np.minimum(out, z[:, mid])
 
 

@@ -1205,8 +1205,7 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
             continue
         if feats.attrs.get("class") is None and feats.attrs.get("tags") is None:
             continue
-        boxes = feats.boxes(frame)
-        for i in range(len(feats)):
+        for i in mapgeom.rows_near(feats.boxes(frame), (x0, y0, x1, y1), BBOX_PAD_M):
             fid = str(feats.ids[i])
             if fid in seen or int(feats.kind[i]) != mapgeom.LINE:
                 continue
@@ -1215,10 +1214,6 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                 continue
             module = KINDS[kind]
             rail = kind == "guard_rail"
-            b = boxes[i]
-            if (b[2] < x0 - BBOX_PAD_M or b[0] > x1 + BBOX_PAD_M or
-                    b[3] < y0 - BBOX_PAD_M or b[1] > y1 + BBOX_PAD_M):
-                continue
             seen.add(fid)
             two_sided = rail and _is_two_sided(feats, i)
             deck_hint = _deck_level_hint(feats, i)

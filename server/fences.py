@@ -668,7 +668,9 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
         if feats is None or not len(feats) or feats.attrs.get("class") is None and feats.attrs.get("tags") is None:
             continue
         boxes = feats.boxes(frame)
-        for i in range(len(feats)):
+        # (a mapped bridge's outline with decks: wherever it is in the cell, as before the box test)
+        also = np.asarray(feats.kind) == mapgeom.POLYGON if decks else False
+        for i in mapgeom.rows_near(boxes, (x0, y0, x1, y1), BBOX_PAD_M, also):
             fid = str(feats.ids[i])
             if fid in seen or int(feats.kind[i]) not in (mapgeom.LINE, mapgeom.POLYGON):
                 continue
@@ -1092,13 +1094,9 @@ def stone_walls(frame, infra_fn, box, elev, roads=()):
             continue
         if feats is None or not len(feats) or feats.attrs.get("class") is None and feats.attrs.get("tags") is None:
             continue
-        boxes = feats.boxes(frame)
-        for i in range(len(feats)):
+        for i in mapgeom.rows_near(feats.boxes(frame), (x0, y0, x1, y1), BBOX_PAD_M):
             fid = str(feats.ids[i])
             if fid in seen or int(feats.kind[i]) not in (mapgeom.LINE, mapgeom.POLYGON):
-                continue
-            b = boxes[i]
-            if b[2] < x0 - BBOX_PAD_M or b[0] > x1 + BBOX_PAD_M or b[3] < y0 - BBOX_PAD_M or b[1] > y1 + BBOX_PAD_M:
                 continue
             h = stone_height(feats, i)
             if h is None:

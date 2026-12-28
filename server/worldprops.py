@@ -389,7 +389,7 @@ def _memo(feats, name, frame, make):
 
 def _layer(md, keys, name):
     """[(feats, rows)] of the cells' layers: rows the ones not in an earlier cell (ascending), None for all."""
-    out, seen = [], []
+    out, seen, last = [], set(), None
     for key in keys:
         try:
             feats = md.cell(key, layers=(name,), kind="demand").layers.get(name)
@@ -401,15 +401,13 @@ def _layer(md, keys, name):
         if ids is None:
             out.append((feats, None))
             continue
-        # (each id once over the cells, the first cell's: as a numpy test, not a set per row: a Manhattan tile's
-        # buildings were ~0.04 s of it, 2026-11-03)
-        ids = np.asarray([str(x) for x in ids.tolist()]) if not isinstance(ids, np.ndarray) or ids.dtype.kind != "U" \
-            else ids
+        # (each id once over the cells, the first cell's: a set of them, made only once a further cell asks; np.isin
+        # sorts the strings, ~13 ms a call over a Fells Point tile's buildings)
         n = len(feats.kind)
-        ids = ids[:n]
-        fresh = ~np.isin(ids, np.concatenate(seen)) if seen else np.ones(n, bool)
-        keep = np.flatnonzero(fresh)
-        seen.append(ids[keep])
+        if last is not None:
+            seen.update(map(str, last.tolist()))
+        last = ids[:n]
+        keep = np.flatnonzero([str(x) not in seen for x in last.tolist()]) if seen else np.arange(n)
         if len(keep) == n or (len(keep) and not isinstance(feats, mapgeom.Features)):
             out.append((feats, None))
         elif len(keep):
@@ -547,7 +545,8 @@ def _billboards(frame, feats, rows, box, roads_xy, placed):
     ids = getattr(feats, "ids", None)
     if feats.attrs.get("tags") is None:
         return
-    got = _memo(feats, "boards", frame, lambda: _centres(frame, feats, _board_rows(feats)))
+    got = _memo(feats, "boards", frame,
+                lambda: _centres(frame, feats, _memo(feats, "board_rows", None, lambda: _board_rows(feats))))
     pick = _picked(feats, rows, [g[0] for g in got])
     for k, (i, x, y) in enumerate(got):
         if pick is not None and not pick[k]:
@@ -638,10 +637,11 @@ def _containers(frame, feats, rows, box, bld_rings, roads_xy, placed):
         near &= pick
     for k in np.flatnonzero(near).tolist():
         kind, fid, c, yaw, pxy, inside = yards[k]
-        keep = inside.copy()
+        keep = inside & (pxy[:, 0] >= x0) & (pxy[:, 0] < x1) & (pxy[:, 1] >= y0) & (pxy[:, 1] < y1)
+        if not keep.any():          # (none in this tile: the buildings and roads round the yard are not asked for)
+            continue
         keep &= ~_in_rings(pxy, bld_rings())
         keep &= ~_near_roads(pxy, roads_xy(), CONT_ROAD_M)
-        keep &= (pxy[:, 0] >= x0) & (pxy[:, 0] < x1) & (pxy[:, 1] >= y0) & (pxy[:, 1] < y1)
         pxy = pxy[keep]
         if len(pxy) == 0:
             continue
@@ -683,18 +683,18 @@ def _yards(frame, feats):
         fid = ids[i] if ids is not None else (round(float(c[0]), 1), round(float(c[1]), 1))
         v = np.array([-float(u[1]), float(u[0])])
         yaw = furniture._yaw(float(v[0]), float(v[1]))
-        pts = []
+        ab = []
         ia = range(-int(hl / CONT_ALONG_M), int(hl / CONT_ALONG_M) + 1)
         ib = range(-int(hw / CONT_ACROSS_M), int(hw / CONT_ACROSS_M) + 1)
         for a in ia:
             for b in ib:
                 if _hash(fid, int(a), int(b), "keep") >= CONT_KEEP:
                     continue
-                p = c + u * (a * CONT_ALONG_M) + v * (b * CONT_ACROSS_M)
-                pts.append(p)
-        if not pts:
+                ab.append((a, b))
+        if not ab:
             continue
-        pxy = np.asarray(pts, np.float64)
+        ab = np.asarray(ab, np.float64)
+        pxy = c + u * (ab[:, :1] * CONT_ALONG_M) + v * (ab[:, 1:] * CONT_ACROSS_M)
         inside = np.asarray(Path(xy).contains_points(pxy), bool)
         if not inside.any():
             continue
