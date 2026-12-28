@@ -19,6 +19,17 @@
 //! GET  /reports/<id>/<file>   (token) one stored file: meta.json, report.json, hardware.json, server.json,
 //!                screenshot.jpg, logs.gz
 //!
+//! Two keys open these two GETs (Keys): the main token (BNGE_TELEMETRY_TOKEN, also the private statistics') and, when
+//! set, a read-only one for triage by AI agents (BNGE_REPORTS_READ_TOKEN, 32 characters or more, not the main one; the
+//! user, 2026-12-27), which opens nothing else and is limited to READS_HOUR reads an hour and READS_DAY a day. Every
+//! read with either key writes one log line (time, key, report id, file name). Revoke the read key: remove the variable
+//! and restart.
+//!
+//! BNGE_REPORTS_READ_FROM_VERSION (optional): the read key sees only reports made and sent with this app version or a
+//! newer one (Version), the first whose send window says that AI tools read reports. By version and not by date: an
+//! older app shows the old text for as long as it is used. Any other report, also one whose version is not known, does
+//! not exist for this key (list, totals, files). A value that is no version turns the read key off.
+//!
 //! Stored in <dir>/<YYYY-MM-DD>/<ID>/ (dir: BNGE_REPORTS_DIR, default "reports" next to the binary): the parts as sent
 //! plus meta.json (the server-made id, the time received, the version, the install id, kind, title, file sizes).
 //! Removed after KEEP_DAYS (the hourly sweep).
@@ -114,6 +125,7 @@ pub struct Parsed {
     pub kind: String,
     pub title: String,
     pub sent: Sent,
+    pub made: String,
     pub files: Vec<(&'static str, Vec<u8>)>, // (fixed name, bytes)
 }
 
@@ -133,6 +145,10 @@ pub struct Meta {
     /// The sender's country (ISO code from the connection's address, "" unknown; the address itself is not kept).
     #[serde(default)]
     pub country: String,
+    /// The app version when the report was made (server.json; v: when it was sent, up to 14 days later). "": unknown;
+    /// None: stored before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<String>,
     pub files: BTreeMap<String, u64>,
 }
 
@@ -196,6 +212,48 @@ fn json_part(v: serde_json::Value, max: usize) -> Result<Vec<u8>, Err> {
     serde_json::to_vec_pretty(&v).map_err(|_| (400, "bad json"))
 }
 
+/// The app version server.json names (its build.app, written as the report is made), "" without one.
+fn made_with(server: Option<&serde_json::Value>) -> String {
+    server.and_then(|s| s.get("build")?.get("app")?.as_str()).map(|v| printable(v, 40)).unwrap_or_default()
+}
+
+/// An app version in its order (semver's, as server/updates.py): 1.12.0-beta < 1.12.0-beta.dev.9 < 1.12.0-beta.dev.10
+/// < 1.12.0.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    core: [u64; 3],
+    release: bool, // (without a pre-release part: above every one with)
+    pre: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    Number(u64),
+    Text(String),
+}
+
+impl Version {
+    /// "1.12.0", "1.12.0-beta", "1.12.0-beta.dev.785" (a tag's "v" before it and a "+build" after it allowed), else None.
+    pub fn parse(s: &str) -> Option<Version> {
+        let number = |p: &str| p.bytes().all(|c| c.is_ascii_digit()).then(|| p.parse::<u64>().ok()).flatten();
+        let s = s.trim();
+        let s = s.strip_prefix('v').unwrap_or(s);
+        let s = s.split_once('+').map_or(s, |x| x.0);
+        let (core, pre) = s.split_once('-').map_or((s, None), |(c, p)| (c, Some(p)));
+        let core: Vec<u64> = core.split('.').map(number).collect::<Option<_>>()?;
+        let pre = pre.map_or(Some(Vec::new()), |p| p.split('.').map(|x| {
+            if x.is_empty() || !x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+                None
+            } else if x.bytes().all(|c| c.is_ascii_digit()) {
+                number(x).map(Part::Number)
+            } else {
+                Some(Part::Text(x.to_string()))
+            }
+        }).collect())?;
+        Some(Version { core: core.try_into().ok()?, release: pre.is_empty(), pre })
+    }
+}
+
 /// The body checked and decoded (pure: tests).
 pub fn parse(body: &[u8], lim: &Limits) -> Result<Parsed, Err> {
     if body.len() > lim.max_body {
@@ -215,6 +273,7 @@ pub fn parse(body: &[u8], lim: &Limits) -> Result<Parsed, Err> {
         return Err((400, "bad kind"));
     }
     let title = b.report.get("title").and_then(|t| t.as_str()).map(|t| printable(t, 200)).unwrap_or_default();
+    let made = made_with(b.server.as_ref());
     let mut files: Vec<(&'static str, Vec<u8>)> = vec![("report.json", json_part(b.report, lim.max_json)?)];
     if let Some(h) = b.hardware {
         files.push(("hardware.json", json_part(h, lim.max_json)?));
@@ -252,7 +311,7 @@ pub fn parse(body: &[u8], lim: &Limits) -> Result<Parsed, Err> {
     if files.iter().map(|f| f.1.len()).sum::<usize>() > lim.max_total {
         return Err((413, "too big"));
     }
-    Ok(Parsed { install, v, kind, title, sent: b.sent.unwrap_or_default(), files })
+    Ok(Parsed { install, v, kind, title, sent: b.sent.unwrap_or_default(), made, files })
 }
 
 /// A report id as typed by a player ("abcd-efgh", "ABCDEFGH") in its stored form, or None.
@@ -344,6 +403,7 @@ pub struct Reports {
     dir: PathBuf,
     pub lim: Limits,
     index: BTreeMap<String, Meta>, // id -> meta
+    reader_from: Option<Version>,  // the read key's oldest version (None: every report)
     used: u64,
     reserved: u64,
     by_install: HashMap<String, VecDeque<u64>>,
@@ -361,10 +421,35 @@ pub struct Ticket {
 
 impl Reports {
     pub fn new(dir: PathBuf, lim: Limits) -> Reports {
-        let mut r = Reports { dir, lim, index: BTreeMap::new(), used: 0, reserved: 0, by_install: HashMap::new(),
-                              by_ip: HashMap::new(), attempts: HashMap::new(), global: VecDeque::new(), last_full_log: 0 };
+        let mut r = Reports { dir, lim, index: BTreeMap::new(), reader_from: None, used: 0, reserved: 0,
+                              by_install: HashMap::new(), by_ip: HashMap::new(), attempts: HashMap::new(), global: VecDeque::new(), last_full_log: 0 };
         r.load();
         r
+    }
+
+    /// The read key's cut-off (BNGE_REPORTS_READ_FROM_VERSION).
+    pub fn set_reader_from(&mut self, from: Option<Version>) {
+        self.reader_from = from;
+        self.fill_made();
+    }
+
+    /// The versions of the reports stored before meta.json held them, read from their server.json (only for a cut-off).
+    fn fill_made(&mut self) {
+        if self.reader_from.is_none() {
+            return;
+        }
+        for m in self.index.values_mut().filter(|m| m.made.is_none()) {
+            let p = self.dir.join(&m.date).join(&m.id).join("server.json");
+            let v = fs::read(p).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+            m.made = Some(made_with(v.as_ref()));
+        }
+    }
+
+    /// Whether the report exists for the key: every one for the main key; for the read key with a cut-off those both
+    /// made and sent with that version or a newer one (a report waits up to 14 days, over updates, and is sent then).
+    fn visible(&self, m: &Meta, key: Key) -> bool {
+        let Some(from) = self.reader_from.as_ref().filter(|_| key == Key::Reader) else { return true };
+        [Some(m.v.as_str()), m.made.as_deref()].iter().all(|v| v.and_then(Version::parse).is_some_and(|v| v >= *from))
     }
 
     fn load(&mut self) {
@@ -392,6 +477,7 @@ impl Reports {
             }
         }
         self.used = dir_bytes(&self.dir);
+        self.fill_made();
     }
 
     pub fn used(&self) -> u64 {
@@ -476,7 +562,7 @@ impl Reports {
         files.insert("meta.json".into(), 0);
         Meta { id: t.id.clone(), date: t.date.clone(), received: now, received_at: stamp(now), v: p.v.clone(),
                install: p.install.clone(), kind: p.kind.clone(), title: p.title.clone(), sent: p.sent.clone(),
-               country: country.to_string(), files }
+               country: country.to_string(), made: Some(p.made.clone()), files }
     }
 
     /// The write's outcome: listed, or its reservation (and its rate-limit hits stay: a failed write is rare).
@@ -488,14 +574,18 @@ impl Reports {
         }
     }
 
-    /// The private list: newest first, filtered, paged by the last id of the previous page.
-    pub fn list(&self, q: &HashMap<String, String>) -> serde_json::Value {
+    /// The private list: newest first, filtered, paged by the last id of the previous page. A report the key may not
+    /// see counts nowhere in it.
+    pub fn list(&self, key: Key, q: &HashMap<String, String>) -> serde_json::Value {
         let from = q.get("from").or(q.get("date")).and_then(|d| day_of(d));
         let to = q.get("to").or(q.get("date")).and_then(|d| day_of(d));
         let limit = q.get("limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(50).clamp(1, 500);
-        let mut all: Vec<&Meta> = self
-            .index
-            .values()
+        let cut = key == Key::Reader && self.reader_from.is_some();
+        let seen: Vec<&Meta> = self.index.values().filter(|m| self.visible(m, key)).collect();
+        // (the disk use of all would tell of the others)
+        let bytes = if cut { seen.iter().flat_map(|m| m.files.values()).sum() } else { self.used };
+        let mut all: Vec<&Meta> = seen
+            .into_iter()
             .filter(|m| {
                 let d = day_of(&m.date).unwrap_or(0);
                 from.is_none_or(|f| d >= f)
@@ -513,13 +603,14 @@ impl Reports {
         };
         let page: Vec<&Meta> = all.iter().skip(start).take(limit).copied().collect();
         let next = (start + page.len() < total).then(|| page.last().map(|m| m.id.clone())).flatten();
-        serde_json::json!({"reports": page, "next": next, "total": total, "bytes": self.used})
+        serde_json::json!({"reports": page, "next": next, "total": total, "bytes": bytes})
     }
 
     /// The stored file of a report: only the fixed names, the folder found through the index (no client text in a path).
-    pub fn file(&self, id: &str, name: &str) -> Option<(PathBuf, &'static str)> {
+    /// None alike for one that is not there and one the key may not see.
+    pub fn file(&self, key: Key, id: &str, name: &str) -> Option<(PathBuf, &'static str)> {
         let id = norm_id(id)?;
-        let m = self.index.get(&id)?;
+        let m = self.index.get(&id).filter(|m| self.visible(m, key))?;
         let fixed = *FILES.iter().find(|f| **f == name)?;
         let ctype = match fixed {
             "screenshot.jpg" => "image/jpeg",
@@ -574,6 +665,102 @@ pub fn authorized(token: &Option<String>, header: Option<&str>) -> bool {
         return false;
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+pub const READ_KEY_MIN: usize = 32;
+pub const READS_HOUR: usize = 300; // reads an hour with the read key (a report is up to 6 files; the list 500 per page)
+pub const READS_DAY: usize = 1500; // ... and in 24 hours
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    Main,
+    Reader,
+}
+
+/// The keys of GET /reports/...
+#[derive(Clone, Default)]
+pub struct Keys {
+    main: Option<String>,
+    reader: Option<String>,
+}
+
+impl Keys {
+    /// The keys from the environment's values, and why a given read key is refused (never its value).
+    pub fn new(main: Option<String>, reader: Option<String>) -> (Keys, Option<&'static str>) {
+        let reader = reader.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+        let bad = reader.as_ref().and_then(|r| {
+            if r.len() < READ_KEY_MIN || !r.bytes().all(|c| c.is_ascii_graphic()) {
+                Some("shorter than 32 characters, or not plain ASCII")
+            } else if main.as_deref().map(str::trim) == Some(r.as_str()) {
+                Some("the same as BNGE_TELEMETRY_TOKEN")
+            } else {
+                None
+            }
+        });
+        (Keys { main, reader: reader.filter(|_| bad.is_none()) }, bad)
+    }
+
+    pub fn none(&self) -> bool {
+        self.main.is_none() && self.reader.is_none()
+    }
+
+    pub fn has_reader(&self) -> bool {
+        self.reader.is_some()
+    }
+
+    /// The key a request carries (both compared, each in constant time).
+    pub fn which(&self, header: Option<&str>) -> Option<Key> {
+        let (m, r) = (authorized(&self.main, header), authorized(&self.reader, header));
+        if m { Some(Key::Main) } else if r { Some(Key::Reader) } else { None }
+    }
+}
+
+/// The read key's reads of the last 24 hours (kept in memory: a restart starts over).
+#[derive(Default)]
+pub struct Reads {
+    at: VecDeque<u64>,
+    last_log: Option<u64>,
+}
+
+impl Reads {
+    /// One more read, or the seconds until there is room under both limits and whether to log it (once every 10
+    /// minutes: a loop must not fill the log). A refused read is not counted.
+    pub fn take(&mut self, now: u64) -> Result<(), (u64, bool)> {
+        while self.at.front().is_some_and(|t| now.saturating_sub(*t) >= 86400) {
+            self.at.pop_front();
+        }
+        // (each limit: the n-th last read must be its period old)
+        let room = |n: usize, period: u64| self.at.len().checked_sub(n).map_or(0, |i| (self.at[i] + period).saturating_sub(now));
+        let wait = room(READS_HOUR, 3600).max(room(READS_DAY, 86400));
+        if wait == 0 {
+            self.at.push_back(now);
+            return Ok(());
+        }
+        let log = self.last_log.is_none_or(|t| now.saturating_sub(t) >= 600);
+        if log {
+            self.last_log = Some(now);
+        }
+        Err((wait, log))
+    }
+}
+
+/// A request path's report id and file name as sent ("/reports/<id>/<file>"): the one split both the answer and its log
+/// line use.
+pub fn split_path(path: &str) -> Option<(&str, &str)> {
+    path.strip_prefix("/reports/")?.split_once('/')
+}
+
+/// The log line of one read: nothing from the client but a well-formed id and one of the fixed file names.
+pub fn read_line(now: u64, key: Key, path: &str, code: u16) -> String {
+    let key = if key == Key::Main { "main" } else { "reader" };
+    let what = if path == "/reports/list" {
+        "list".to_string()
+    } else {
+        let (id, name) = split_path(path).unwrap_or(("", ""));
+        format!("{} {}", norm_id(id).map(|i| show_id(&i)).unwrap_or_else(|| "?".into()),
+                FILES.iter().find(|f| **f == name).unwrap_or(&"?"))
+    };
+    format!("reports: read {} key={key} {what} {code}", stamp(now))
 }
 
 /// "a=1&b=2" -> map (percent-decoding not needed: ids, dates and versions are plain).
@@ -718,6 +905,137 @@ mod tests {
         assert_eq!((q["from"].as_str(), q["limit"].as_str(), q.len()), ("2025-11-01", "5", 2));
     }
 
+    #[test]
+    fn read_keys() {
+        let main = Some("main-token-0123456789".to_string());
+        let r = "r".repeat(READ_KEY_MIN);
+        let bearer = |k: &str| format!("Bearer {k}");
+        let (k, bad) = Keys::new(main.clone(), Some(format!("{r}\n")));
+        assert!(bad.is_none() && k.has_reader() && !k.none());
+        assert_eq!(k.which(Some(&bearer(&r))), Some(Key::Reader));
+        assert_eq!(k.which(Some(&bearer("main-token-0123456789"))), Some(Key::Main));
+        for wrong in [bearer(&r[1..]), bearer(&format!("{r}r")), bearer(&"x".repeat(READ_KEY_MIN)), r.clone(), bearer("")] {
+            assert_eq!(k.which(Some(&wrong)), None, "{wrong}");
+        }
+        assert_eq!(k.which(None), None);
+        // unset or empty: off; too short, not ASCII, or the main token: refused, the main token keeps working
+        for (reader, refused) in [(None, false), (Some(String::new()), false), (Some(r[1..].to_string()), true),
+                                  (Some("\u{e9}".repeat(READ_KEY_MIN)), true)] {
+            let (k, bad) = Keys::new(main.clone(), reader.clone());
+            assert_eq!((k.has_reader(), bad.is_some()), (false, refused), "{reader:?}");
+            assert_eq!(k.which(Some(&bearer(reader.as_deref().unwrap_or("")))), None);
+            assert_eq!(k.which(Some(&bearer("main-token-0123456789"))), Some(Key::Main));
+        }
+        let (k, bad) = Keys::new(Some(r.clone()), Some(r.clone()));
+        assert!(bad.is_some() && !k.has_reader());
+        assert_eq!(k.which(Some(&bearer(&r))), Some(Key::Main));
+        assert!(Keys::new(None, None).0.none());
+        assert!(!Keys::new(None, Some(r)).0.none());
+    }
+
+    #[test]
+    fn read_limit_and_log_line() {
+        let mut q = Reads::default();
+        let now = 1_762_905_600;
+        for i in 0..READS_HOUR as u64 {
+            q.take(now + i).unwrap();
+        }
+        let t = now + READS_HOUR as u64;
+        assert_eq!(q.take(t), Err((3600 - READS_HOUR as u64, true)));
+        assert!(matches!(q.take(t + 1), Err((_, false))), "logged once");
+        assert!(matches!(q.take(t + 600), Err((_, true))), "and again 10 minutes later");
+        assert!(q.take(now + 3600).is_ok(), "the first read is an hour old");
+        assert!(q.take(now + 3600).is_err(), "only that one");
+        // the day's limit: READS_DAY in 24 hours however they are spread, a refused read not counted
+        let (mut q, mut n) = (Reads::default(), 0);
+        for hour in 0..24 {
+            for _ in 0..READS_HOUR + 5 {
+                n += q.take(now + hour * 3600).is_ok() as usize;
+            }
+        }
+        assert_eq!(n, READS_DAY);
+        assert_eq!(q.take(now + 23 * 3600).unwrap_err().0, 3600, "until the first hour's reads are a day old");
+        assert!(q.take(now + 86400).is_ok());
+        assert_eq!(read_line(now, Key::Reader, "/reports/abcd-efgh/report.json", 200),
+                   "reports: read 2025-11-12T00:00:00Z key=reader ABCD-EFGH report.json 200");
+        assert_eq!(read_line(now, Key::Main, "/reports/list", 200), "reports: read 2025-11-12T00:00:00Z key=main list 200");
+        assert_eq!(read_line(now, Key::Reader, "/reports/x%0Ay/../../etc", 404),
+                   "reports: read 2025-11-12T00:00:00Z key=reader ? ? 404");
+        assert_eq!(split_path("/reports/ABCD-EFGH/report.json"), Some(("ABCD-EFGH", "report.json")));
+        assert_eq!(split_path("/reports//reports/ABCD-EFGH/report.json"), Some(("", "reports/ABCD-EFGH/report.json")));
+    }
+
+    #[test]
+    fn versions_in_order() {
+        let v = |s: &str| Version::parse(s).unwrap_or_else(|| panic!("{s}"));
+        let order = ["0.9.9", "1.9.1-beta", "1.11.6-beta", "1.11.6-beta.dev.99", "1.11.6-beta.dev.780", "1.11.6-dev.3", "1.11.6",
+                     "1.11.10-beta", "1.12.0-1", "1.12.0-beta", "1.12.0-beta.2", "1.12.0-beta.11", "1.12.0-beta.dev.1", "1.12.0",
+                     "2.0.0-beta"];
+        for w in order.windows(2) {
+            assert!(v(w[0]) < v(w[1]), "{} < {}", w[0], w[1]);
+        }
+        assert_eq!(v("v1.12.0-beta"), v(" 1.12.0-beta+abc "));
+        for bad in ["", "0", "1.12", "1.12.0.1", "1.12.x", "1.12.0-", "1.12.0-beta..1", "1.12.0-be_ta", "beta", "-1.0.0", "1..0",
+                    "99999999999999999999.0.0", "1.12.0 beta", "1.+2.0"] {
+            assert_eq!(Version::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_read_keys_cut_off() {
+        let dir = tmpdir("cutoff");
+        let mut r = Reports::new(dir.clone(), Limits::default());
+        let now = 1_762_905_600;
+        // (sent with, made with, visible from 1.12.0-beta on)
+        let cases = [("1.11.6-beta", Some("1.11.6-beta"), false), ("1.11.6-beta.dev.780", Some("1.11.6-beta.dev.780"), false),
+                     ("1.12.0-beta", Some("1.12.0-beta"), true), ("1.12.0-beta.dev.800", Some("1.12.0-beta.dev.800"), true),
+                     ("1.12.0", Some("1.12.0"), true), ("1.12.0-beta", Some("1.11.6-beta"), false), ("1.12.0-beta", None, false),
+                     ("dev", Some("1.12.0"), false), ("1.12.0", Some("?"), false)];
+        let mut ids = Vec::new();
+        for (i, (sent, made, _)) in cases.iter().enumerate() {
+            let mut b: serde_json::Value = serde_json::from_slice(&body(serde_json::json!({}))).unwrap();
+            b["install"] = format!("{i:032x}").into();
+            b["v"] = (*sent).into();
+            b["server"] = made.map_or(serde_json::json!({}), |m| serde_json::json!({"build": {"app": m}}));
+            let p = parse(&serde_json::to_vec(&b).unwrap(), &r.lim).unwrap();
+            let t = r.admit(&p, "203.0.113.9".parse().unwrap(), now + i as u64).unwrap();
+            let mut m = Reports::meta(&p, &t, now + i as u64, "");
+            if i % 2 == 0 {
+                m.made = None; // (as an older collector stored it: read from server.json again)
+            }
+            Reports::write(&r.path_of(&t), &p, &m).unwrap();
+            ids.push(t.id.clone());
+            r.finish(t, Some(m));
+        }
+        let from = Version::parse("1.12.0-beta");
+        let shown: Vec<&String> = ids.iter().zip(&cases).filter(|(_, c)| c.2).map(|(id, _)| id).collect();
+        let hidden: Vec<&String> = ids.iter().filter(|i| !shown.contains(i)).collect();
+        let q = |s: &str| query(&format!("/reports/list?{s}"));
+        assert_eq!(r.list(Key::Reader, &q(""))["total"], cases.len(), "no cut-off: every report");
+        r.set_reader_from(from.clone());
+        let mut again = Reports::new(dir.clone(), Limits::default()); // (and after a restart)
+        again.set_reader_from(from);
+        for r in [&r, &again] {
+            let l = r.list(Key::Reader, &q(""));
+            assert_eq!((l["total"].as_u64(), l["reports"].as_array().unwrap().len()), (Some(3), 3));
+            let text = l.to_string();
+            assert!(shown.iter().all(|i| text.contains(*i)) && !hidden.iter().any(|i| text.contains(*i)), "{text}");
+            assert!(l["bytes"].as_u64().unwrap() < r.used() && l["bytes"] != r.list(Key::Main, &q(""))["bytes"]);
+            assert_eq!(r.list(Key::Reader, &q("version=1.11.6"))["total"], 0);
+            let one = r.list(Key::Reader, &q("limit=1"));
+            assert_eq!(one["total"], 3);
+            for (i, id) in ids.iter().enumerate() {
+                assert_eq!(r.file(Key::Reader, id, "report.json").is_some(), cases[i].2, "{:?}", cases[i]);
+                assert_eq!(r.file(Key::Reader, id, "meta.json").is_some(), cases[i].2);
+                assert!(r.file(Key::Main, id, "report.json").is_some(), "the main key is not affected");
+            }
+            // paging after a hidden id answers as after one that never was
+            assert_eq!(r.list(Key::Reader, &q(&format!("after={}", hidden[0]))), r.list(Key::Reader, &q("after=00000000")));
+            assert_eq!(r.list(Key::Main, &q(""))["total"], cases.len());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn stored(r: &mut Reports, ip: &str, install: &str, now: u64) -> Result<String, Err> {
         let mut b: serde_json::Value = serde_json::from_slice(&body(serde_json::json!({}))).unwrap();
         b["install"] = install.into();
@@ -783,22 +1101,22 @@ mod tests {
         assert_eq!(stored(&mut r, "203.0.113.4", &format!("{:032x}", 999), day0 + 86500).unwrap_err().0, 507);
         assert!(r.used() <= 12_000 + 2048);
         // the private list and a file
-        let l = r.list(&query("/reports/list?date=2025-11-12"));
+        let l = r.list(Key::Main, &query("/reports/list?date=2025-11-12"));
         assert_eq!(l["total"], 1);
         assert_eq!(l["reports"][0]["id"], a.as_str());
-        let l = r.list(&query("/reports/list?limit=1"));
+        let l = r.list(Key::Main, &query("/reports/list?limit=1"));
         assert_eq!(l["reports"][0]["date"], "2025-11-13");
-        let l2 = r.list(&query(&format!("/reports/list?limit=1&after={}", l["next"].as_str().unwrap())));
+        let l2 = r.list(Key::Main, &query(&format!("/reports/list?limit=1&after={}", l["next"].as_str().unwrap())));
         assert_ne!(l2["reports"][0]["id"], l["reports"][0]["id"]);
-        assert!(r.list(&query("/reports/list?version=1.9.1-beta"))["total"].as_u64().unwrap() >= 2);
-        assert_eq!(r.list(&query("/reports/list?version=1.8"))["total"], 0);
-        let (p, ct) = r.file(&show_id(&b).to_ascii_lowercase(), "report.json").unwrap();
+        assert!(r.list(Key::Main, &query("/reports/list?version=1.9.1-beta"))["total"].as_u64().unwrap() >= 2);
+        assert_eq!(r.list(Key::Main, &query("/reports/list?version=1.8"))["total"], 0);
+        let (p, ct) = r.file(Key::Main, &show_id(&b).to_ascii_lowercase(), "report.json").unwrap();
         assert_eq!(ct, "application/json");
         assert!(p.starts_with(&dir) && fs::read_to_string(p).unwrap().contains("Floating"));
-        assert!(r.file(&a, "../meta.json").is_none());
-        assert!(r.file(&a, "screenshot.jpg").is_none(), "not sent");
-        assert!(r.file("../../etc", "report.json").is_none());
-        assert!(r.file(&a, "meta.json").is_some());
+        assert!(r.file(Key::Main, &a, "../meta.json").is_none());
+        assert!(r.file(Key::Main, &a, "screenshot.jpg").is_none(), "not sent");
+        assert!(r.file(Key::Main, "../../etc", "report.json").is_none());
+        assert!(r.file(Key::Main, &a, "meta.json").is_some());
         // a restart reads the index back
         let r2 = Reports::new(dir.clone(), Limits { disk_cap: 12_000, ..Limits::default() });
         assert_eq!(r2.count(), r.count());
@@ -807,8 +1125,8 @@ mod tests {
         // retention: day0's folder goes 90 days later, day0 + 1 stays
         assert_eq!(r.sweep(day0 + 89 * 86400), 0);
         assert_eq!(r.sweep(day0 + 90 * 86400), 1);
-        assert!(r.file(&a, "report.json").is_none());
-        assert!(r.file(&b, "report.json").is_some());
+        assert!(r.file(Key::Main, &a, "report.json").is_none());
+        assert!(r.file(Key::Main, &b, "report.json").is_some());
         assert!(dir.join("not-a-date").is_dir(), "only date folders are removed");
         assert!(stored(&mut r, "203.0.113.4", &format!("{:032x}", 999), day0 + 90 * 86400).is_ok(), "room again");
         let _ = fs::remove_dir_all(&dir);

@@ -220,7 +220,7 @@ class Source:
 
     def __init__(self, md):
         self.md = md
-        self._memo = OrderedDict()          # str(cell) -> counts blob (None: its layers could not be had)
+        self._memo = OrderedDict()          # (cell, joined road tag build) -> counts blob
         self._lock = threading.Lock()
         self.stats = dict(stored=0, made=0, short=0)
 
@@ -228,7 +228,8 @@ class Source:
         """Cell key's counts blob from its layers (as the server reads them: the CIP cell's sections, the cache, the
         sources), or None (a layer could not be had, or only its parquet stand-in)."""
         import mapdata
-        k = str(key)
+        build = self.md.osm_tags_build(network=False)
+        k = (str(key), build)
         with self._lock:
             if k in self._memo:
                 self._memo.move_to_end(k)
@@ -249,6 +250,9 @@ class Source:
         except Exception as e:      # (a source failed: no record this time)
             log.info("quality %s: %s: %s", key, type(e).__name__, e)
             return None
+        # A first join can establish the Layercake ETag, or a stale pin can change during the read.
+        if build is None or build != self.md.osm_tags_build(network=False):
+            return blob
         with self._lock:
             self._memo[k] = blob
             while len(self._memo) > MEMO:
@@ -260,7 +264,8 @@ class Source:
         layers could not be had."""
         key = mapcells.check(key)
         r = getattr(self.md, "cip", None)
-        if r is not None and r.data_builds().get("osmtags") == self.md.osm_tags_build():
+        pinned = r.data_builds().get("osmtags") if r is not None else None
+        if pinned is not None and pinned == self.md.osm_tags_build():
             # (counted with the OSM road tags of the run's build only: the roads' tags are joined at the decode)
             sec = r.one(key, SECTION, kind)
             if sec is not None and stored_ok(sec):

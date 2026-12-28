@@ -140,9 +140,10 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 | NOAA IMS snow cover (NSIDC) | `noaadata.apps.nsidc.org` | The satellites' daily 1 km snow map of the Northern Hemisphere, for where snow lies (Experimental "Local snow" only): one file a day, kept for three days. The daily budgets are our own politeness caps. | Nothing but the day's file name. | The snow comes from the weather alone. | optional |
 | Photon (komoot) | `photon.komoot.io` | The map's address and place search. (The status bar's town names no longer come from it: they are read from the Overture Maps data.) | What you type, and your position (to rank nearby results first). | Search says it is unavailable for a moment. | optional |
 | Nominatim (OpenStreetMap) | `nominatim.openstreetmap.org` | The map's street and address search, only when you press Enter (its usage policy forbids autocomplete). What you typed is sent to it, with an area around your position as a bias. |
+| Place photos for add-ons (Wikimedia Commons, Mapillary) | `commons.wikimedia.org`, `upload.wikimedia.org`, `thumb.wikimedia.org`, `graph.mapillary.com`, Mapillary's image CDN (`*.fbcdn.net`, `*.mapillary.com`) | Only once the player turns on Settings > Interface > Photos of places for add-ons (off by default), and then only when an add-on asks (`api.placePhotos`, modding API 1.16) for places it shows: the place's position goes to Commons (its name is not sent: it is compared with the photos' titles on your computer), and to Mapillary (only with the player's own Mapillary token, sent to Mapillary in a header and kept nowhere). The photos keep their photographers' free licences (CC BY-SA on Mapillary; CC BY, CC BY-SA, CC0 or public domain on Commons) and each comes with its credit and link for the add-on to show. |
 | Wikipedia, Wikidata | `en.wikipedia.org`, `de.wikipedia.org`, `fr.wikipedia.org`, `it.wikipedia.org`, `es.wikipedia.org`, `pt.wikipedia.org`, `nl.wikipedia.org`, `pl.wikipedia.org`, `cs.wikipedia.org`, `sk.wikipedia.org`, `sv.wikipedia.org`, `no.wikipedia.org`, `da.wikipedia.org`, `fi.wikipedia.org`, `hu.wikipedia.org`, `ro.wikipedia.org`, `el.wikipedia.org`, `tr.wikipedia.org`, `ru.wikipedia.org`, `uk.wikipedia.org`, `ja.wikipedia.org`, `ko.wikipedia.org`, `zh.wikipedia.org`, `hr.wikipedia.org`, `sl.wikipedia.org`, `bg.wikipedia.org`, `sr.wikipedia.org`, `www.wikidata.org` | Landmarks in the map's search as you type (what you typed is sent; not your position). The answers to "highest bridge in Switzerland" ship with the app (`server/superlatives_data.py`, from Wikidata, CC0). |
 | OSRM routing (FOSSGIS) | `routing.openstreetmap.de` | GPS routes over long distances on the map. | The start and the destination of the route. | No new route until it answers. | optional |
-| Valhalla routing (FOSSGIS) | `valhalla1.openstreetmap.de` | GPS routes without highways, when "Avoid highways" is on. | The start and the destination of the route, and the heading. | The normal route instead. | optional |
+| Valhalla routing (FOSSGIS) | `valhalla1.openstreetmap.de` | GPS routes without highways, when "Avoid highways" is on, and the route of a bus line you drive (Bus lines). | The start and the destination of the route, and the heading. | The normal route instead. | optional |
 | adsb.lol | `api.adsb.lol` | Live air traffic (off by default; Settings, Air traffic): the aircraft around you, about every 15 seconds while it is on and you are in the world. Aircraft data © adsb.lol contributors (ODbL). | Your approximate area only: a point on a 0.25 degree grid (about 17 miles / 28 km), never your exact position, and a search radius. | The aircraft stay where they are predicted; airplanes.live or adsb.fi stand in. | optional |
 | airplanes.live, adsb.fi | `api.airplanes.live`, `opendata.adsb.fi` | Stand-ins for live air traffic, asked only while adsb.lol is slow, refusing or rate-limiting ([adsb.fi](https://adsb.fi) asks for this credit with a link). | The same coarse point and radius. | No new aircraft until a source answers. | optional |
 | adsbdb | `api.adsbdb.com` | Where each airline flight is going, only with Flight routes on; kept in memory only, never saved. | The flight numbers of the aircraft around you (not your position). | No routes in the labels. | optional |
@@ -204,8 +205,18 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 
 ## Never contacted
 
-The server never asks OSM's vector tiles or Protomaps at runtime. Overpass is used only for category searches,
-never for terrain streaming or bulk downloads.
+The server never asks OSM's vector tiles or Protomaps at runtime. Overpass is used only for category searches
+and for the bus lines the player asks for, never for terrain streaming or bulk downloads.
+
+## Bus lines on request
+
+`overpass-api.de` supplies the bus and trolleybus routes (OpenStreetMap contributors, ODbL) with a stop near the player when
+they press **Find lines here** in the Bus lines window: one request, never while driving, ahead of need or by itself. The position is
+rounded to 0.005 degrees (about a third of a mile). The query finds the nearby stops first, then their routes, and asks for no road
+geometry (25-second and 16 MiB limits on the server). Its own policy (`overpass-api.de#bus`): one request at a time, one per 30 seconds,
+20/day soft budget (30 hard), 4-second connection and 30-second read timeout, 16 MiB answer limit, no retry, no second server.
+Answers are kept for 30 days in the download cache (`buslines/`); when Overpass or the network is down, the lines of an earlier
+lookup nearby are shown instead.
 
 ## Category search on Enter
 

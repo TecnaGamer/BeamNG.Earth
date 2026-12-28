@@ -194,7 +194,7 @@ for descriptor overflow. [Distant traffic](../docs/DISTANT_TRAFFIC.md) maps the 
 | Message | Notes |
 |---|---|
 | `{"type":"hello","protocol":4,"format":4,"modVersion":"…","sessions":["…"]}` | `format` = the newest tile format the mod reads (the v1.4 mod reads 3 and 4; a v1.3.1 mod sends 3). A different `protocol`, or a `format` below the server's, gets a `status` warning. `sessions` (optional; a list, or `{}` for an empty Lua table): the session folders whose files the mod's objects still use (shapes of every tile object, textures of its imagery materials; `farfield.heldSessions`). An earlier run's folder named here is adopted (see "Run"); the server's own id and unknown names are ignored. The server's `hello` is unchanged. `vegFlat` (optional, `true`): the mod reads a vegetation tile as one flat array (`--trees`); without it the server sends the rows. `geoTiles` (optional, `17`): the mod places geotiles itself (`--geo-tiles`); the server's `hello` answers `geoTiles: 17` when it sends them. `roadGeo` (optional, `1`): it places road geotiles too (`roads.lua`); the server answers `roadGeo: 1` when its road tiles are geotiles. `farGeo` (optional, `1`): it places far geotiles too (far buildings, skyline, far bridges: `roads.lua`); the server answers `farGeo: 1` when they are (with `roadGeo` only). |
-| `{"type":"prepare_anchor","requestId":N,"lat":d,"lon":d,"cx":m,"cy":m}` | `cx`,`cy` optional (default 0): centre of the anchor's first terrain in the **new** anchor's frame, snapped to 256 m (`--block 512`: 128 m; clamped to ±21 km). |
+| `{"type":"prepare_anchor","requestId":N,"lat":d,"lon":d,"cx":m,"cy":m}` | `cx`,`cy` optional (default 0): centre of the anchor's first terrain in the **new** anchor's frame, snapped to 256 m (`--block 512`: 128 m; clamped to ±21 km). `prevId` optional: the request this one asks again for (a rebase unanswered for 60 s); the answer to either may be committed. |
 | `{"type":"commit_anchor","anchorId":A}` | Switches the far field to A and commits A's first terrain (from `anchor_ready`). Tiles of the previous anchor that were sent but never swapped in are forgotten: the mod drops them. |
 | `{"type":"prepare_terrain","requestId":N,"anchorId":A,"cx":m,"cy":m}` | `cx`,`cy` multiples of 256 (`--block 512`: 128; other values are snapped). For the active anchor this block becomes the **pending** block: in terrain mode the far field is refined to L0 over it at once and its 64 L0 tiles are built first (mesh mode: no tile depends on a block). |
 | `{"type":"commit_terrain","anchorId":A,"cx":m,"cy":m}` | The committed block. **No far-tile key changes**; in terrain mode only the forced-L0 area moves, in mesh mode nothing at all changes. For a newer known anchor it implies `commit_anchor`. |
@@ -534,6 +534,7 @@ built in `main_async` and handed to `Dem`, `Imagery`, `weather.fetch` and `gravi
 | `stac.overturemaps.org` (map data: the Overture STAC index) | 5/s, 10 | 2 | 5,000 | above half a bucket | 30 days |
 | `overturemaps-us-west-2.s3.us-west-2.amazonaws.com`, `overturemapswestus2.blob.core.windows.net` (Overture GeoParquet, AWS then the Azure mirror), `esa-worldcover.s3.eu-central-1.amazonaws.com`, `dataforgood-fb-data.s3.amazonaws.com` (canopy height) | 20/s, 40 | 4 | — | above half a bucket | never |
 | `overpass-api.de` (map category search, on Enter only: interactive, no retries, breaker after one failure) | 0.1/s, 1 | 1 | 50 (hard 100) | no | 1 day |
+| `overpass-api.de#bus` (Bus lines, on the button only: interactive, no retries, its own breaker, 30 s timeout) | 1 per 30 s, 1 | 1 | 20 (hard 30) | no | 30 days |
 | `vector.openstreetmap.org`, `build.protomaps.com` | never at runtime (`PolicyDenied`) | | | | |
 | any other host | 2/s, 4 | 2 | 5,000 | no | 30 days |
 
@@ -1079,6 +1080,24 @@ Cross-component (server ↔ mod):
   `CALM_TIMEOUT`, so poses would go out meanwhile).
   `test_protocol_agreement.SessionsAgreementTest`: `sessions` on both sides (the mod's constructors,
   `farfield.folderOf` against the server's paths, adoption and release over the protocol).
+
+## Bus lines
+
+`buslines.py` (message `bus_lines`, answer `bus_lines_result`; `busline.lua` in the mod). Open **Bus lines** from the radial
+menu's Other ring or its key, stop the car, press **Find lines here**, then **Drive**. The window lists the nearest 40 bus and trolleybus
+route variants with a stop within 700 m of the player. One Overpass request per place (snapped to 0.005 degrees, with a margin so
+the edge of a cell hides no stop), kept on disk for 30 days; `reason` says why there was no answer.
+
+Nodes, platform ways (including `highway=platform`) and platform relations with centres are read; ordered stop and platform
+members, blank roles on tagged stops, and legacy directional and numbered stop roles. Route masters supply missing labels, operators
+and colours. A platform listed just before or after a stop position is paired with it only within 60 m.
+
+Limits: OpenStreetMap must have the route's stops in order; some names exist only in stop-area relations, which the lookup skips;
+long routes return up to 120 stops around the nearest one. The GPS joins the stops with Valhalla's bus profile (`routing.plan`
+`profile="bus"`) and falls back to the car route, so it may use other roads than the service does. The stock destination sign has
+ASCII letters only: other scripts stay readable in the window and in the stop screen's stop names; a destination without any is `-` on both.
+
+Tagging reference: [OSM bus routes](https://wiki.openstreetmap.org/wiki/Tag:route%3Dbus).
 
 ## Attribution
 

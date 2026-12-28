@@ -2616,6 +2616,64 @@ class TasksPerChildTest(unittest.TestCase):
         finally:
             p.shutdown(wait=True)
 
+    def test_a_small_process_goes_on(self):
+        """tasks_keep_mb: past its jobs a process goes on while it is small, looked at after each further one; one that
+        has grown, one whose size cannot be read, and any while the server is over its memory limit is replaced."""
+        import budget
+        self.assertEqual(pools.tasks_per_child_kw(40, 800.0), {"tasks_per_child": 40, "tasks_keep_mb": 800.0})
+        self.assertEqual(pools.tasks_per_child_kw(40, 0), {"tasks_per_child": 40})
+        self.assertEqual(pools.tasks_per_child_kw(0, 800.0), {})
+        size, asked = [100.0], []
+
+        def process_mb(pid):
+            asked.append(pid)
+            if isinstance(size[0], Exception):
+                raise size[0]
+            return size[0]
+        p = pools.RespawningPool("test", 1, mp_context=SPAWN, **pools.tasks_per_child_kw(2, 800.0))
+
+        def run(n):
+            return [p.submit(os.getpid).result(timeout=120) for _ in range(n)]
+        try:
+            with unittest.mock.patch.object(budget, "process_mb", process_mb), \
+                    unittest.mock.patch.object(budget, "OVER_LIMIT", False):
+                first = run(1)
+                self.assertEqual(asked, [], "not looked at before it has had its jobs")
+                first += run(5)
+                self.assertEqual((len(set(first)), p.rotations), (1, 0), first)
+                self.assertEqual(set(asked), set(first))
+                for why, value in (("grown", 800.0), ("size unknown", None), ("size not read", OSError("gone"))):
+                    before = run(1)
+                    n = p.rotations
+                    size[0] = value
+                    run(1)                              # (the job after which it is looked at)
+                    after = run(1)
+                    self.assertNotEqual(before, after, why)
+                    self.assertEqual(p.rotations, n + 1, why)
+                    size[0] = 100.0
+                before = run(3)
+                self.assertEqual(len(set(before)), 1, before)
+                budget.OVER_LIMIT = True
+                run(1)
+                self.assertNotEqual(run(1), before[-1:], "over the memory limit: replaced after its jobs, as before")
+        finally:
+            p.shutdown(wait=True)
+
+    def test_a_small_process_goes_on_with_its_queue(self):
+        """The same with the jobs waiting in the pool, two processes and a job's own error among them."""
+        import budget
+        p = pools.RespawningPool("test", 2, mp_context=SPAWN, **pools.tasks_per_child_kw(2, 800.0))
+        try:
+            with unittest.mock.patch.object(budget, "process_mb", lambda pid: 100.0):
+                bad = p.submit(int, "x")
+                pids = [f.result(timeout=120) for f in [p.submit(os.getpid) for _ in range(20)]]
+                with self.assertRaises(ValueError):
+                    bad.result(timeout=120)
+                self.assertLessEqual(len(set(pids)), 2, pids)
+                self.assertEqual(p.rotations, 0)
+        finally:
+            p.shutdown(wait=True)
+
     def test_two_processes_errors_and_cancels(self):
         import time
         p = pools.RespawningPool("test", 2, mp_context=SPAWN, **pools.tasks_per_child_kw(2))
@@ -2728,6 +2786,10 @@ class TasksPerChildTest(unittest.TestCase):
             self.assertEqual(budget.tasks_per_child(), 0)
         with unittest.mock.patch.dict(os.environ, {"BNGE_TASKS_PER_CHILD": "7"}):
             self.assertEqual(budget.tasks_per_child(), 7)
+        with unittest.mock.patch.object(budget, "SHED_MB", 1400):
+            self.assertAlmostEqual(budget.tasks_keep_mb(), 1000.0)
+        with unittest.mock.patch.object(budget, "SHED_MB", 0):
+            self.assertEqual(budget.tasks_keep_mb(), 0.0, "no ceiling: by its jobs alone")
 
 
 _TOKENS = itertools.count()
@@ -3117,6 +3179,17 @@ class TransitionTableTest(unittest.TestCase):
         self.assertEqual((len(p._gen), p._gen_active, p._gen_jobs, p.rotations), (0, 0, 2, 0))
         return p
 
+    def s_tpc_kept(self, w):            # (a generation past its jobs, its processes small: it goes on)
+        with unittest.mock.patch.object(pools.RespawningPool, "_small", lambda self, cell: True):
+            p = w.top(pools.RespawningPool("t", 1, tasks_per_child=2, tasks_keep_mb=800.0))
+            w.jobs(p, 4)
+            for _ in range(2):
+                w.pump()
+                w.run_one()
+            w.pump()
+        self.assertEqual((len(p._gen), p._gen_active, p._gen_jobs, p.rotations), (1, 1, 3, 0))
+        return p
+
     def s_tpc_broken(self, w):
         p = self.s_tpc_queue(w)
         p._pool.die()
@@ -3405,7 +3478,7 @@ class TransitionTableTest(unittest.TestCase):
 
     def test_every_event_in_every_state(self):
         states, events = self._names("s_"), self._names("e_")
-        self.assertEqual((len(states), len(events)), (21, 29))
+        self.assertEqual((len(states), len(events)), (22, 29))
         played = 0
         for state in states:
             for event in events:

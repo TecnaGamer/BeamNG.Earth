@@ -8,6 +8,7 @@ message keys. (Codex r1 finding 7 and P3 on #1484.)
 Run: python3 -B server/tests/test_check_locales_tool.py (the quality gate runs it: tools/quality_gate.py MODULES)."""
 import copy
 import json
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -36,6 +37,37 @@ class MissingEnglishReferences(unittest.TestCase):
 
     def issues(self, catalogs):
         return cl.report(required="all", catalogs=catalogs)["issues"]
+
+    def test_a_partial_catalog_may_lack_messages_and_no_other(self):
+        """"partial": true (catalogs.json) is what lets uk-UA and cs-CZ fall back to English; its other checks stay."""
+        catalogs = copy.deepcopy(self.catalogs)
+        key = next(k for k in catalogs["uk-UA"] if k in catalogs["de-DE"])
+        del catalogs["uk-UA"][key]
+        self.assertEqual(self.issues(catalogs), [])
+        report = cl.report(required="all", catalogs=catalogs)["locales"]
+        self.assertIn(key, report["uk-UA"]["missing"])
+        self.assertTrue(report["uk-UA"]["partial"] and not report["de-DE"]["partial"])
+        catalogs["uk-UA"][key] = "{nope}"
+        self.assertTrue([i for i in self.issues(catalogs) if i.startswith("uk-UA/" + key)])
+        del catalogs["de-DE"][key]
+        self.assertIn("de-DE: 1 required messages missing", self.issues(catalogs))
+
+    def test_a_complete_catalog_marked_partial_is_named(self):
+        catalogs = copy.deepcopy(self.catalogs)
+        catalogs["cs-CZ"] = copy.deepcopy(catalogs["pl-PL"])
+        self.assertEqual(self.issues(catalogs), ["cs-CZ: marked partial in catalogs.json, but complete"])
+
+    def test_two_catalogs_cannot_claim_one_game_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, content in {"en": {"test.a": "A"}, "ru-RU": {"test.a": "A"}, "uk-UA": {"test.a": "A"}, "catalogs": {
+                    "en": {"name": "English", "direction": "ltr"},
+                    "ru-RU": {"name": "R", "direction": "ltr", "gameLocales": ["ru_community", "../x"]},
+                    "uk-UA": {"name": "U", "direction": "ltr", "gameLocales": ["RU_community"]}}}.items():
+                (root / (name + ".json")).write_text(json.dumps(content), encoding="utf-8")
+            issues = cl.report(root)["issues"]
+        self.assertEqual(issues, ["ru-RU: invalid or duplicate gameLocales entry: '../x'",
+                                  "uk-UA: invalid or duplicate gameLocales entry: 'RU_community'"])
 
     def test_the_shipped_catalogs_pass(self):
         self.assertEqual(self.issues(copy.deepcopy(self.catalogs)), [])
