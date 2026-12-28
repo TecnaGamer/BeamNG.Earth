@@ -186,6 +186,17 @@ class ShutdownTest(ImageryCase):
 
 
 class ReprojectionTest(ImageryCase):
+    def test_mercator_px_of_a_number_is_the_arrays(self):
+        """One place (route_keys, on the event loop) worked out without arrays: the same bits, or a tile's key moves."""
+        rng = np.random.default_rng(1328)
+        lat = np.concatenate([rng.uniform(-85.05, 85.05, 4000), [0.0, -0.0, 1e-12, 85.05, -85.05]])
+        lon = np.concatenate([rng.uniform(-180.0, 180.0, 4000), [0.0, -180.0, 180.0, 1e-12, 179.999999]])
+        for z in (0, 9, 16, 19, 23):
+            fx, fy = imagery.mercator_px(lat, lon, z)
+            got = np.array([imagery.mercator_px(float(a), float(b), z) for a, b in zip(lat, lon)])
+            self.assertEqual(got[:, 0].tobytes(), np.ascontiguousarray(fx).tobytes())
+            self.assertEqual(got[:, 1].tobytes(), np.ascontiguousarray(fy).tobytes())
+
     def landmark_server(self, lat, lon):
         """Tiles with a 3 x 3 white mark centred on the pixel that contains (lat, lon)."""
         def serve(name, z, x, y):

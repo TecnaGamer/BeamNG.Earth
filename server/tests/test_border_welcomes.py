@@ -78,6 +78,23 @@ class BorderWelcomesTest(unittest.TestCase):
         with mock.patch.object(signstates,'states',side_effect=states),mock.patch.object(boards,'boundary_near',return_value=True):
             return boards.border_welcomes(roads)
 
+    def test_a_places_outlines_answer_as_all_of_them(self):
+        """boundary_near with a place (only the outline edges in it are looked at) answers as with every state's."""
+        rng=np.random.default_rng(5);seen=set()
+        for lat,lon in ((39.72,-75.79),(41.,-104.05),(39.29,-76.6),(37.,-109.05),(45.,-111.),(30.,-95.),(0.,0.)):
+            for span in (.002,.05):
+                paths=[np.array([lon,lat])+rng.uniform(-span,span,(3,2))+rng.uniform(-3*span,3*span,2) for _ in range(60)]
+                near=(*np.min([p.min(0) for p in paths],axis=0).tolist(),*np.max([p.max(0) for p in paths],axis=0).tolist())
+                for p in paths:
+                    want=boards.boundary_near(p);seen.add(want)
+                    self.assertEqual(boards.boundary_near(p,near),want)
+        # (a box that just touches an edge's corner still counts)
+        _,_,edges=boards._state_edges();lows,highs=edges[0]
+        for corner in np.concatenate([lows[:40],highs[:40]]):
+            p=np.array([corner,corner+[1e-4,1e-4]])
+            self.assertEqual(boards.boundary_near(p,(*p.min(0).tolist(),*p.max(0).tolist())),boards.boundary_near(p))
+        self.assertEqual(seen,{True,False})
+
     def test_unmapped_crossing_has_receiving_state_in_both_directions(self):
         result=self.crossings(rows())
         self.assertEqual({o['travelboard']['state'] for o in result},{'CO','WY'})

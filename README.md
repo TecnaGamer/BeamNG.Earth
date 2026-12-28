@@ -119,6 +119,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   crossings and name boards (`BNE_RAILSTATIONS=off` turns them off). The catenary runs on through way joints and
   switches, with portals over three tracks or more, droppers and per-class wire materials. Opt-in: a physics
   collider at the rails for riding them (Settings > Experimental > Solid railway rails, or `BNE_RAIL_COLLIDE=on`) and rail tunnels as tubes (Settings > Experimental > Railway tunnels, or `BNE_RAIL_TUNNELS=on`).
+- Real bus lines (from OpenStreetMap): **Bus lines** in the radial menu's Other ring lists the ones near you; the city bus
+  shows the line and its next stops on its signs, the GPS follows the stops, and served and missed stops are counted.
 - Gas stations with pumps, canopies and forecourts in the region's style, where the stock refuel prompt fills the
   tank.
 - Golf courses: mapped greens, fairways, rough and bunkers painted into the ground, and a flag at each mapped hole
@@ -380,7 +382,9 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   **+ Stop**; neither is offered before a destination is set) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
   can move, remove or clear them. The GPS goes to each stop in turn like a destination (distance and time are to the
   next stop; Autodrive should stop at each one; unit-tested only so far); a stop you arrive at leaves the list; a destination set on either map keeps the stops, while the radial menu's **Nearest station** replaces the destination and empties them, and **Clear stops** keeps the destination.
-- **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic).
+- **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic). While it is on, the
+  buttons under the GPS box on either map make it cruise faster or slower than each road's limit, in steps of 5 mph
+  (10 km/h with metric units); it should still brake for bends, traffic and stops. The choice is kept.
 - Saved places and recent places; "Where you left off" in the level select puts you back where you last drove (it
   is saved as you drive, at teleports and when the game closes).
 
@@ -667,7 +671,7 @@ docstring; for the .exe run `tools/build_bootloader.py` first: a bootloader buil
 false positives); GitHub Actions (`.github/workflows/release.yml`) builds both and publishes the release `v<VERSION>`
 whenever `main` gets a `VERSION` without one. Release zip of the source: `python3 tools/package.py`.
 
-BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages. Each language's catalog covers all 1,210 shared keys of the in-game interface and the launcher; anything missing falls back to English. The launcher follows the system language (`--language pl-PL` or `BNE_LANGUAGE=pl-PL` chooses another). The Add-ons page is still in English. [Localization guide](docs/LOCALIZATION.md)
+BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages, and Ukrainian and Czech (most texts; the rest in English). Each of the 13 catalogs covers all 1,260 shared keys of the in-game interface and the launcher; anything missing falls back to English. The launcher follows the language chosen in the game's options, else the system language (`--language pl-PL` or `BNE_LANGUAGE=pl-PL` chooses another). The Add-ons page is still in English. [Localization guide](docs/LOCALIZATION.md)
 
 Tests: `cd server && python3 -m unittest discover -s tests -t tests` and
 `cd mod/tests && for f in test_*.lua; do luajit $f; done` (no luajit: `pip install lupa`, then
@@ -797,11 +801,12 @@ would be sent, with the files to read, and nothing is sent until you click **Sen
 
 User names, home folders, e-mail and IP addresses are removed from all of it, also from the copy kept on your
 computer. Reports are sent **privately** to the BeamNG.Earth developers (the project's own server,
-`earth.tgforever.net`) and are **not published**; they are kept 90 days. A random install id (no name or account)
-goes with each report so reports from one computer can be told apart. Sending is your choice each time, so it works
-with the usage statistics off too. The send runs in the background, is retried, and a report not sent yet goes at the
-next start; the window then shows a short report id (like `K7QD-3M9X`) to quote on Discord or GitHub. **Open GitHub
-issue page** still opens a ready-to-post public issue if you prefer that. Details: [TELEMETRY.md](TELEMETRY.md#reports-you-send).
+`earth.tgforever.net`) and are **not published**; they are kept 90 days. The developers read them with the help of AI
+tools, including cloud-hosted ones. A random install id (no name or account) goes with each report so reports from one
+computer can be told apart. Sending is your choice each time, so it works with the usage statistics off too. The send
+runs in the background, is retried, and a report not sent yet goes at the next start; the window then shows a short
+report id (like `K7QD-3M9X`) to quote on Discord or GitHub. **Open GitHub issue page** still opens a ready-to-post
+public issue if you prefer that. Details: [TELEMETRY.md](TELEMETRY.md#reports-you-send).
 
 ## Data sources and attribution
 The repository contains only code; all map data is downloaded at runtime and cached locally.

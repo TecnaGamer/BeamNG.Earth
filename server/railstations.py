@@ -17,6 +17,7 @@ country's norm (norm()).
 """
 import math
 import os
+import time
 
 import numpy as np
 import fast
@@ -336,6 +337,7 @@ import threading
 from collections import OrderedDict
 
 _memo = OrderedDict()
+_short = {}     # key -> (when, its faults, stations): groups laid out from stand-in cells (_group)
 _memo_lock = threading.Lock()
 MEMO_N = 64     # groups kept (about 20 kB each). 12 were too few in a city of stations: nine road tiles in central
                 # Sydney use 18 groups, and each one pushed out was laid out again for the next tile (their median 2.9 s
@@ -446,13 +448,20 @@ def _group(md, frame, group):
         if key in _memo:
             _memo.move_to_end(key)
             return _memo[key]
+        short = _short.get(key)
     import countrybounds
     import mapcells
+    import mapdata
+    import revisit
+    if short is not None and time.monotonic() - short[0] < mapdata.STAND_IN_S:
+        revisit.taken(short[1])
+        return short[2]
     lons = np.array([g[0] for g in group])
     lats = np.array([g[1] for g in group])
     cells = mapcells.cells_for_points(lats, lons, pad_lat=GROUP_PAD_DEG[1], pad_lon=GROUP_PAD_DEG[0], max_cells=64)
     names = ("infrastructure", "buildings", "roads")
-    cds = mapcells.load_cells(md, cells, names)
+    with revisit.scope(local=True) as read:
+        cds = mapcells.load_cells(md, cells, names)
     layers = {name: [cd.layers.get(name) for cd in cds] for name in names}
     e, n, _ = frame.geodetic_to_enu(lats, lons, np.zeros(len(lats)))
     centre = (float(np.mean(e)), float(np.mean(n)))
@@ -466,6 +475,12 @@ def _group(md, frame, group):
     for st in found:
         st.country = country
     with _memo_lock:
+        if read.n:      # (laid out from stand-in cells: again once they may have come, and short for every reader)
+            _short[key] = (time.monotonic(), (read.n, read.lidar, read.until), found)
+            while len(_short) > MEMO_N:
+                _short.pop(next(iter(_short)))
+            return found
+        _short.pop(key, None)
         _memo[key] = found
         while len(_memo) > MEMO_N:
             _memo.popitem(last=False)
@@ -487,6 +502,8 @@ def stations_near(md, frame, box, shared=False):
     except Exception as ex:
         logging.getLogger("earthd.railstations").warning("rail stations of the tile at %s: %s: %s",
                                                          tuple(round(float(v)) for v in box[:2]), type(ex).__name__, ex)
+        import revisit
+        revisit.fault()         # (what is built without them is not kept)
         return []
     return fast._ef.rail_stations_near(found, frame, bounds)
 
