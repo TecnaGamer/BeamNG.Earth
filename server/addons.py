@@ -810,6 +810,8 @@ class Addons:
                 raise AddonError("already downloading")
             self._busy.add(aid)
         try:
+            with self.runner.starting:          # (taken off the list before this, or after it: forget)
+                e, removes = self.entry(aid), self.runner.removes(aid)
             rels, _, _ = self._releases(e, fresh=True)
             best = offered(e, rels)
             if best is None:
@@ -837,7 +839,11 @@ class Addons:
             if why:
                 _remove(part)
                 raise AddonError(why)
-            os.replace(part, tmp)
+            with self.runner.starting:
+                if self.runner.removes(aid) != removes:
+                    _remove(part)
+                    raise AddonError(REMOVED)
+                os.replace(part, tmp)
             op = "update" if inst["installed"] else "install"
             log.info("add-ons: %s %s %s (%s, %d bytes, sha256 %s) staged as %s", op, aid, best["tag"], a["name"],
                      a["size"], a["sha256"][:12], os.path.basename(tmp))
@@ -960,7 +966,23 @@ class Addons:
 
     def _forgets(self, e):
         """_ask's since, taken as an action begins: a Remove from then on ends its question."""
-        return self.approvals.forgets(_apppaths().addon_key(e["repo"])) if self.approvals is not None else None
+        with self.runner.starting:              # (a Remove comes before this, or after it)
+            return self.approvals.forgets(_apppaths().addon_key(e["repo"])) if self.approvals is not None else None
+
+    def _take_back(self, e):
+        """Entry e's permission to run forgotten (its installed file's repository's too), and a question open for it
+        ended. OSError when that could not be saved."""
+        if self.approvals is None:
+            return
+        src = (self.runner.state(e["id"]) or {}).get("source")
+        key, failed = _apppaths().addon_key, None           # (key: None for a damaged record's repository)
+        for k in {key(e["repo"]), key(src.get("repo") if isinstance(src, dict) else None)} - {None}:
+            try:
+                self.approvals.forget(k)
+            except OSError as err:
+                failed = err                                # (the other one all the same)
+        if failed is not None:
+            raise failed
 
     def _start(self, e, progress=None):
         """Start entry e's installed file, the player asked first when it needs that. Raises AddonError / RuntimeError."""
@@ -987,7 +1009,9 @@ class Addons:
                 raise AddonError("already downloading")
             self._busy.add(aid)
         try:
-            since, removes = self._forgets(e), self.runner.removes(aid)     # (before GitHub is read)
+            with self.runner.starting:          # (before GitHub is read; a Remove comes before all of this, or after)
+                e = self.entry(aid)             # (still on the list: forget)
+                since, removes = self._forgets(e), self.runner.removes(aid)
             rels, _, _ = self._releases(e, fresh=True)
             best = offered(e, rels)
             if best is None:
@@ -1032,12 +1056,14 @@ class Addons:
             log.info("add-ons: %s %s %s (%s, %d bytes, sha256 %s) in %s", "update" if inst else "install", aid,
                      best["tag"], a["name"], a["size"], a["sha256"][:12], d)
             if was:
-                try:
-                    self.runner.start(aid, *self.run_args(e))
-                except RuntimeError as err:
+                args = self.run_args(e)
+                with self.runner.starting:
                     if self.runner.removes(aid) != removes:
-                        raise AddonError(REMOVED) from err
-                    raise AddonError(f"installed, but it did not start: {err}") from err
+                        raise AddonError(REMOVED)
+                    try:
+                        self.runner.start(aid, *args)
+                    except RuntimeError as err:
+                        raise AddonError(f"installed, but it did not start: {err}") from err
             return None
         finally:
             with self.lock:
@@ -1054,17 +1080,15 @@ class Addons:
             elif op == "stop":
                 self.runner.stop(aid)
             elif op == "uninstall":
-                src = (self.runner.state(aid) or {}).get("source")
-                self.runner.stop(aid)
-                if self.approvals is not None:      # (its permission goes with it: installed again, it is asked again)
-                    try:                            # (first: when that cannot be saved, the files stay for a new try)
-                        key = _apppaths().addon_key         # (None for a damaged record's repository)
-                        for k in {key(e["repo"]), key(src.get("repo") if isinstance(src, dict) else None)} - {None}:
-                            self.approvals.forget(k)
+                with self.runner.starting:
+                    self.runner.end_installs(aid)   # (whatever comes next: an update under way is over)
+                    self.runner.stop(aid)
+                    try:                            # (its permission goes with it: installed again, it is asked again)
+                        self._take_back(e)          # (first: when that cannot be saved, the files stay for a new try)
                     except OSError as err:
                         raise AddonError(f"stopped, but not removed: its permission to run could not be taken back "
                                          f"({err}). Press Remove again when the disk has space and can be written") from err
-                self.runner.remove(aid)
+                    self.runner.remove(aid)
                 log.info("add-ons: %s removed", aid)
             elif op in ("autostart_on", "autostart_off"):
                 if not self.runner.installed(aid):
@@ -1258,17 +1282,29 @@ class Addons:
         return aid
 
     def forget(self, aid):
-        """An entry the player added taken off the local list (not while installed). Raises AddonError."""
-        e = self.entry(aid)
-        if not e["added"]:
-            raise AddonError("only add-ons you added can be removed from the list")
-        if (e["kind"] == "beamng-mod" and self.installed(e)["installed"]) or \
-                (e["kind"] == "companion" and self.runner.installed(aid)):
-            raise AddonError("remove it first")
-        doc = self._read_local()
-        doc["addons"] = [a for a in doc["addons"] if a.get("id") != aid]
-        self._write_local(doc)
-        self.entries = self._merge(self.bundled)
+        """An entry the player added taken off the local list (not while installed). An install under way ends with
+        nothing put in place, a question open for it with no Yes kept. Raises AddonError."""
+        with self.runner.starting:              # (an install begins before all of this, or finds no entry)
+            e = self.entry(aid)
+            if not e["added"]:
+                raise AddonError("only add-ons you added can be removed from the list")
+            if (e["kind"] == "beamng-mod" and self.installed(e)["installed"]) or \
+                    (e["kind"] == "companion" and self.runner.installed(aid)):
+                raise AddonError("remove it first")
+            self.runner.end_installs(aid)
+            try:
+                if e["kind"] == "companion":
+                    self._take_back(e)          # (first: when that cannot be saved, it stays on the list for a new try)
+                    self.runner.remove(aid)
+                elif e["kind"] == "beamng-mod":
+                    _remove(os.path.join(self.mods, e["modFile"] + TMP))    # (one the game has not taken yet)
+                doc = self._read_local()
+                doc["addons"] = [a for a in doc["addons"] if a.get("id") != aid]
+                self._write_local(doc)
+            except OSError as err:
+                raise AddonError(f"not taken off the list: that could not be saved ({err}). Try again when the disk has "
+                                 "space and can be written") from err
+            self.entries = self._merge(self.bundled)
         log.info("add-ons: %s taken off the list", aid)
 
     def _read_local(self):

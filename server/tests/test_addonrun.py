@@ -597,6 +597,88 @@ class PermissionTest(unittest.TestCase):
                         self.assertTrue(a.runner.installed("tool"), "Install pressed again")
                         a.run_op("tool", "uninstall")
 
+    def test_a_remove_that_cannot_be_saved_ends_an_update(self):
+        self.release(self.REPO, "v1", b"print(1)")
+        self.local(self.entry(added=True))
+        a = self.make()
+        a.stage("tool", consent=True)
+        self.release(self.REPO, "v2", b"print(2)")
+        key, fetch, args = apppaths.addon_key(self.REPO), a._fetch, a.run_args
+
+        def remove():
+            with mock.patch.object(a.approvals, "_write", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(addons.AddonError, "not removed.*disk full"):
+                    a.run_op("tool", "uninstall")
+
+        def fetched(*b):
+            fetch(*b)
+            remove()
+
+        def swapped(e):                     # (the new file is in place, not started yet)
+            remove()
+            return args(e)
+        for name, during, tag in (("_fetch", fetched, "v1"), ("run_args", swapped, "v2")):
+            with self.subTest(name):
+                a.run_op("tool", "start")
+                with mock.patch.object(a, name, side_effect=during):
+                    self.refused(f"^{addons.REMOVED}$", a.stage, "tool", consent=True)
+                self.assertFalse(a.runner.running("tool"), "stopped, and not started again")
+                self.assertEqual(a.runner.installed("tool")["tag"], tag)
+                self.assertFalse([f for f in os.listdir(a.runner.dir("tool")) if f.endswith(addons.PART)])
+                self.assertTrue(a.approvals.allowed(key), "the files and their permission stay together")
+        a.run_op("tool", "uninstall")
+        self.assertFalse(a.approvals.allowed(key) or os.path.exists(a.runner.dir("tool")))
+
+    def test_off_the_list_during_an_install(self):
+        self.release(self.REPO, "v1")
+        key = apppaths.addon_key(self.REPO)
+        for when in ("github", "question", "download"):
+            with self.subTest(when):
+                texts = []
+
+                def window(title, text, yes, no):
+                    texts.append(text)
+                    if when == "question" and len(texts) == 1:
+                        a.forget(aid)
+                    return "yes"
+                a = self.make(window=window)
+                aid = a.add_repo(self.REPO)
+                get, fetch = a.github.get, a._fetch
+
+                def reading(*b, **k):
+                    a.forget(aid)
+                    return get(*b, **k)
+
+                def fetched(*b):
+                    fetch(*b)
+                    a.forget(aid)
+                with mock.patch.object(a.github, "get", side_effect=reading if when == "github" else get), \
+                        mock.patch.object(a, "_fetch", side_effect=fetched if when == "download" else fetch):
+                    self.refused("Remove was pressed", a.stage, aid, consent=True)
+                self.assertEqual(len(texts), int(when != "github"))
+                self.assertEqual(a.entries, [])
+                self.assertFalse(a.approvals.allowed(key))
+                self.assertFalse(os.path.exists(a.runner.dir(aid)))
+                self.assertEqual(a.add_repo(self.REPO), aid)
+                self.refused("not installed", a.run_op, aid, "start")
+                a.stage(aid, consent=True)
+                self.assertEqual(len(texts), 1 + int(when != "github"), "added again: asked again")
+                a.run_op(aid, "uninstall")
+                a.forget(aid)
+
+    def test_off_the_list_when_it_cannot_be_saved(self):
+        self.release(self.REPO, "v1")
+        a = self.make()
+        aid, key = a.add_repo(self.REPO), apppaths.addon_key(self.REPO)
+        a.approvals.allow(key)
+        for obj, name in ((a.approvals, "_write"), (a, "_write_local")):
+            with self.subTest(name), mock.patch.object(obj, name, side_effect=OSError("disk full")):
+                self.refused("not taken off the list.*disk full", a.forget, aid)
+                self.assertEqual(a.entry(aid)["repo"], self.REPO)
+        a.forget(aid)
+        self.assertFalse(a.approvals.allowed(key))
+        self.assertEqual(a.entries, [])
+
     def test_remove_before_an_update_starts_it_again(self):
         self.release(self.REPO, "v1", b"print(1)")
         a = self.make(self.entry())
