@@ -460,10 +460,19 @@ class Poland(unittest.TestCase):
         """Review of 6588a0a: the road signs kept off speed signs placed in the Vienna style, which Poland (and Sweden)
         never put up (a 30-to-35 change is no sign there)."""
         seen = []
-        with patch.object(roadsigns.speedsigns, "place", lambda *a, **k: seen.append(a[-1]) or np.zeros((0, 9))):
+        with patch.object(roadsigns.speedsigns, "place", lambda *a, **k: seen.append(a[6 - 1]) or np.zeros((0, 9))):
             roadsigns.speed_signs(None, (0.0, 0.0, 1.0, 1.0), None, False, False, roadsigns.speedsigns.STYLE_POLAND)
             roadsigns.speed_signs(None, (0.0, 0.0, 1.0, 1.0), None, False, False)
         self.assertEqual(seen, [roadsigns.speedsigns.STYLE_POLAND, roadsigns.speedsigns.STYLE_VIENNA])
+
+    def test_speed_signs_kept_clear_are_belgiums_law(self):
+        """The road signs keep off the speed signs that stand: Belgium's post its limits by law (speedsigns.law_of)."""
+        seen = []
+        with patch.object(roadsigns.speedsigns, "place", lambda *a, **k: seen.append(a[5:8]) or np.zeros((0, 9))):
+            for country in ("BE", "FR"):
+                roadsigns.speed_signs(None, (0.0, 0.0, 1.0, 1.0), None, False, False, "face",
+                                      roadsigns.speedsigns.law_of(country))
+        self.assertEqual(seen, [("face", "BE"), ("face", None)])
 
     def test_the_shipped_atlas_has_the_polish_cells(self):
         """tools/build_sign_atlas.py --paint drew them into the shipped source (mod/texture_sources)."""

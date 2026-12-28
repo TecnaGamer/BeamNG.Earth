@@ -63,7 +63,11 @@ local function fixture(path, y, radius, configure)
     end,
   } end
   beamngEarth_core = {
-    requestRoute = function() f.answer = f.route; return true end,
+    requestRoute = function()
+      f.routeRequests = (f.routeRequests or 0) + 1
+      f.answer = f.route
+      return true
+    end,
     takeRoute = function() local answer = f.answer; f.answer = nil; return answer end,
     serverHealthy = function() return f.healthy end,
     autodriveReady = function()
@@ -926,6 +930,78 @@ do
  f:step(2)
  T.check(recoveries==0 and f.gps.noProgressReplans==retries+1,'a later genuine stall starts with a retry after the hold')
  spawn,quatFromDir,log=oldSpawn,oldQuat,oldLog
+end
+
+-- A road route is useful for planning even in flight, but falling away from
+-- that route in the air must not keep consuming the shared provider quota.
+do
+  local oldRay = castRayStatic
+  castRayStatic = function(p, _, length) return math.min(p.z, length) end
+  local f = fixture()
+  f.gps.setAutodrive(false)
+  local calls = f.routeRequests
+  f.y, f.z = 300, 3400
+  f:step(f.gps.REROUTE_S + 1)
+  T.check(f.routeRequests == calls and f.gps.route() ~= nil, 'preserve the route without replanning from the air')
+  f.z = 2
+  f:step()
+  T.check(f.routeRequests == calls + 1, 'the same off-route position replans close to the surface')
+  castRayStatic = oldRay
+end
+
+-- Changing a destination must not restart requests against a daily limit;
+-- the first eligible check after the reset should plan the new destination.
+do
+  local oldTime = os.time
+  local wall = 80000
+  os.time = function() return wall end
+  local f = fixture()
+  f.gps.setAutodrive(false)
+  local good = f.route
+  f.route = { points = {}, error = 'daily limit reached', retryAt = 86400 }
+  f.gps.setDestination(0, 0.08, 'first destination')
+  f:step(); f:step()
+  local calls = f.routeRequests
+  f.gps.setDestination(0, 0.09, 'new destination')
+  f:step(f.gps.ROUTE_RETRY_MAX_S + 1)
+  T.check(f.routeRequests == calls + 1, 'a new destination asks once in the quota wait (our server drops the old route)')
+  f:step()
+  T.check(f.gps.status().routeRetryAt == 86400 and f.gps.route() == nil, 'and learns the wait goes on')
+  for _ = 1, 5 do f:step(f.gps.ROUTE_RETRY_MAX_S + 1) end
+  T.check(f.routeRequests == calls + 1 and not f.gps.status().planning, 'no retry before the reset')
+  calls = calls + 1
+  f.route, wall = good, 86400
+  f:step(); f:step()
+  T.check(f.routeRequests == calls + 1 and f.gps.route() ~= nil and f.gps.status().routeRetryAt == nil,
+    'road guidance and normal status resume at the UTC quota reset')
+  -- a reset time already past (the refusing day ended meanwhile): an ordinary failure with its backoff
+  f.route = { points = {}, error = 'daily limit reached', retryAt = 86400 }
+  f.gps.setDestination(0, 0.07, 'third destination')
+  f:step(); f:step()
+  calls = f.routeRequests
+  T.check(f.gps.status().routeRetryAt == nil, 'a past reset time is no wait')
+  f:step()
+  T.check(f.routeRequests == calls, 'and no request every check')
+  os.time = oldTime
+end
+
+-- A first request that gets no answer is a failed one: the height guard and the backoff hold for the next.
+do
+  local oldRay = castRayStatic
+  castRayStatic = function(p, _, length) return math.min(p.z, length) end
+  local f = fixture()
+  f.gps.setAutodrive(false)
+  f.route = nil                               -- (the server never answers)
+  f.z = 3400
+  f.gps.setDestination(0, 0.08, 'from the air')
+  f:step()
+  local calls = f.routeRequests
+  for _ = 1, 10 do f:step(31) end
+  T.check(f.routeRequests == calls and f.gps.status().routeError == 'no answer', 'no answer in the air: not asked again and again')
+  f.z = 2
+  f:step(f.gps.ROUTE_RETRY_MAX_S + 1)
+  T.check(f.routeRequests == calls + 1, 'asked again near the ground')
+  castRayStatic = oldRay
 end
 
 os.clock, package.loaded['beamngEarth/navgraph'] = savedClock, savedNav

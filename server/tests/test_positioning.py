@@ -146,6 +146,16 @@ class OsmPolygonPositionTest(unittest.TestCase):
         self.assertIsNone(pos)
         self.assertTrue(any("not trusted" in m for m in cm.output))
 
+    def test_a_lopsided_way_gives_the_middle_of_its_box(self):
+        """write_model stands the middle of the model's box there, not the mean of its corners (a triangle here)."""
+        ring = np.array([[0.0, 0.0], [30.0, 0.0], [0.0, 30.0]])
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch("threedmr._osm_ring_cached", return_value=(ring, True)), \
+             mock.patch("threedmr._seed_ring_cache"):
+            lat, lon = threedmr.osm_polygon_position(0.0, 0.0, 9, d)
+        self.assertAlmostEqual(lat * 111132.0, 15.0, delta=1e-6)
+        self.assertAlmostEqual(lon * 111320.0, 15.0, delta=1e-6)
+
     def test_untagged_ring_not_used_for_position(self):
         # _osm_building_ring's own "nearest building" fallback (tagged=False) is good enough for osm_yaw's
         # rotation but never for placing the model - the wrong neighbour would silently relocate it
@@ -224,6 +234,26 @@ class NearestBuildingFootprintTest(unittest.TestCase):
         self.assertIsNotNone(fp)
         self.assertAlmostEqual(fp[0], 50.0, delta=0.01)
         self.assertAlmostEqual(fp[1], 60.0, delta=0.01)
+
+    def test_a_lopsided_outline_puts_the_model_over_it(self):
+        """write_model stands the middle of the model's box on the point: a model of the very outline must cover it
+        (a 460 m pentagon's corners' mean is 23 m from there)."""
+        a = np.radians(110.0 + 72.0 * np.arange(5))
+        ring = np.stack([300.0 + 239.0 * np.cos(a), 300.0 + 239.0 * np.sin(a)], 1)
+        size = float(np.ptp(ring, axis=0).max())
+        items = [(bld.Spec(ring=ring, height=24.0, min_h=0.0, cls=""), 0.0, 24.0)]
+        fp = bld._nearest_building_footprint(items, 0.0, 0.0, 300.0, 300.0, model_major_m=size)
+        model = bld._centred(np.c_[ring, np.zeros(5)])[:, :2] + fp      # (the same shape, as write_model centres it)
+        self.assertLess(float(np.abs(model - ring).max()), 1e-6)
+
+    def test_corners_mapped_closer_on_one_side_do_not_move_it(self):
+        even = rect(0.0, 0.0, 60.0, 40.0)
+        dense = np.r_[even[:1], [[x, 0.5] for x in range(10, 51, 10)], even[1:]]
+        for ring in (even, dense):
+            items = [(bld.Spec(ring=ring, height=9.0, min_h=0.0, cls=""), 0.0, 9.0)]
+            fp = bld._nearest_building_footprint(items, 0.0, 0.0, 30.0, 20.0, model_major_m=60.0)
+            self.assertAlmostEqual(fp[0], 30.0, delta=1e-9)
+            self.assertAlmostEqual(fp[1], 20.0, delta=1e-9)
 
     def test_too_far_is_not_used(self):
         items = [(bld.Spec(ring=rect(195.0, 195.0, 10.0, 10.0), height=6.0, min_h=0.0, cls=""), 0.0, 6.0)]

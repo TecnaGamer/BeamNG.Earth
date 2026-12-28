@@ -1643,6 +1643,9 @@ def _render(imagery, frame, x0, y0, size, px, md, surface, widths, pending, veg,
 # c18ac2f5, showed as nested squares). No GEN_PENDING (a square made without all of its map data is a revisit fault
 # and made again after FAR_RETRY_S).
 FAR_VERSION = 3
+# The pavement's tone over the generated ground (surface.GEN_PAVED_TONE): in the far tiles' key (far_key) and the block
+# photo's (earthd.Server.base_revisit_key, whose stale lookup sees past the code key). 1: no light band, a grey cap
+PAINT_VERSION = 1
 FAR_SQ_M = 1024.0
 FAR_MIN_T = 2.0
 FAR_MAX_T = 2.0
@@ -1687,7 +1690,7 @@ def far_key(md, trees):
     except Exception:
         ver = None
     return ("genfar", FAR_VERSION, FAR_SQ_M, FAR_MIN_T, FAR_MAX_T, FAR_MAX_LEVEL, tuple(sorted(FAR_STRENGTH.items())),
-            FADE_NEAR_M, FADE_FAR_M, ver, bool(trees))
+            FADE_NEAR_M, FADE_FAR_M, ver, bool(trees), ("paint", PAINT_VERSION))
 
 
 def _far_square(imagery, frame, i, j, ts, md, surface, widths, veg, share=1.0):

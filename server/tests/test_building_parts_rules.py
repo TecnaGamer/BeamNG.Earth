@@ -801,5 +801,174 @@ class LandmarkRegressionTest(unittest.TestCase):
             self.assertEqual(a[2].tobytes(), b[2].tobytes())
 
 
+class Holed(Feats):
+    """A layer whose features have inner rings: rings = [[outer, inner, ...]]."""
+
+    def __init__(self, ids, polys, attrs):
+        super().__init__(ids, [p[0] for p in polys], attrs)
+        self.polys = [[np.asarray(r, np.float64) for r in p] for p in polys]
+
+    def parts(self, i):
+        return [self.polys[i]]
+
+
+def ngon(r, n=5, jitter=0.0):
+    """A regular n-gon of circumradius r; jitter: m its corners are off, as a mapper's are."""
+    a = np.radians(110.0 + 360.0 / n * np.arange(n))
+    p = np.stack([r * np.cos(a), r * np.sin(a)], 1)
+    return p + jitter * np.stack([np.sin(7.0 * a + r), np.cos(5.0 * a + r)], 1)
+
+
+def top_at(mesh, x, y):
+    """The highest surface of a mesh over (x, y), or None."""
+    best = None
+    P = np.asarray(mesh[0], np.float64)
+    for t in P[np.asarray(mesh[2], np.int64)]:
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = t
+        d = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        if abs(d) < 1e-9:
+            continue
+        u = ((x - ax) * (cy - ay) - (y - ay) * (cx - ax)) / d
+        v = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / d
+        if u >= 0 and v >= 0 and u + v <= 1:
+            z = az + u * (bz - az) + v * (cz - az)
+            best = z if best is None or z > best else best
+    return best
+
+
+class RingBuildingTest(unittest.TestCase):
+    """A large pentagon round a courtyard, mapped as an outline with an inner ring and concentric ring-shaped parts
+    (synthetic shapes): the parts lost their inner rings, so each was a solid block over the yard."""
+
+    RINGS = [(239.0, 212.0), (204.0, 180.0), (111.0, 82.0)]
+
+    def _items(self, parts, jitter=0.0):
+        """parts: [(outer radius, inner radius or None, attrs)] of one 24 m building."""
+        f, _ = frame_and_lonlat()
+
+        def ll(r):
+            r = np.r_[r, r[:1]]
+            la, lo, _h = f.enu_to_geodetic(r[:, 0], r[:, 1], 0.0)
+            return np.stack([lo, la], 1)
+
+        def poly(o, i):
+            return [ll(ngon(o, jitter=jitter))] + ([ll(ngon(i, jitter=jitter))] if i else [])
+        b = Holed(["B"], [poly(239.0, 82.0)], {"class": [None], "height": [24.0], "num_floors": [5],
+                                                "min_height": [None], "src_dataset": ["OpenStreetMap"]})
+        keys = sorted({k for p in parts for k in p[2]} | {"height", "min_height"})
+        pl = Holed([f"p{k}" for k in range(len(parts))], [poly(o, i) for o, i, _ in parts],
+                   {"building_id": ["B"] * len(parts), **{k: [p[2].get(k) for p in parts] for k in keys}})
+        return tile(f, b, pl)
+
+    def _open_yard(self, items):
+        for mesh in (bld.build(items), bld.build(items, lite=True), bld.collision_mesh(items)):
+            self.assertIsNone(top_at(mesh, 256.0, 256.0), "nothing over the courtyard")
+            # (over the innermost ring itself there is a roof)
+            self.assertIsNotNone(top_at(mesh, 256.0 + 78.0, 256.0))
+
+    def test_ring_shaped_parts_leave_the_courtyard_open(self):
+        items = self._items([(o, i, {"height": 24.0}) for o, i in self.RINGS])
+        self.assertEqual(len(items), 3)
+        for spec, _, _ in items:
+            self.assertEqual(len(spec.holes or ()), 1)
+        self._open_yard(items)
+
+    def test_pitched_rings_keep_their_own_roofs(self):
+        """Hipped rings mapped 4 m of roof: 24 m high at most, and each roof over its own walls. Without the inner
+        ring each roof rose to the middle of the whole pentagon, 23 m over the mapped top."""
+        for jitter in (0.0, 0.3):       # (exactly regular: the straight skeleton fails there, the ring is flat)
+            items = self._items([(o, i, {"height": 24.0, "roof_shape": "hipped", "roof_height": 4.0})
+                                 for o, i in self.RINGS], jitter)
+            self._open_yard(items)
+            for it in items:
+                self.assertEqual(it[0].roof, "hipped" if jitter else "flat")
+                P = np.asarray(bld.build([it], lite=True)[0], np.float64)
+                self.assertLess(float(P[:, 2].max()), 24.6)
+                off = np.r_[P[:, :2].min(0) - it[0].ring.min(0), it[0].ring.max(0) - P[:, :2].max(0)]
+                self.assertGreater(float(off.min()), -1.0, "no roof edge past its own walls but the eaves")
+
+    def test_a_raised_ring_is_open_from_below_too(self):
+        """A band round the roof's edge (20 to 24 m): its underside is no floor across the yard."""
+        items = self._items([(239.0, 82.0, {"height": 20.0}), (239.0, 224.0, {"height": 24.0, "min_height": 20.0})])
+        band = [it for it in items if it[0].min_h > 0.5]
+        self.assertEqual(len(band), 1)
+        for mesh in (bld.build(band), bld.collision_mesh(band)):
+            self.assertIsNone(top_at(mesh, 256.0, 256.0))
+            P, T = np.asarray(mesh[0], np.float64), np.asarray(mesh[2], np.int64)
+            t = P[T]
+            low = (np.abs(t[:, :, 2] - (band[0][1] + 20.0)) < 0.01).all(1)
+            area = 0.5 * ((t[:, 1, 0] - t[:, 0, 0]) * (t[:, 2, 1] - t[:, 0, 1])
+                          - (t[:, 2, 0] - t[:, 0, 0]) * (t[:, 1, 1] - t[:, 0, 1]))
+            want = (239.0 ** 2 - 224.0 ** 2) * 2.5 * math.sin(math.radians(72.0))
+            under = area[low]
+            self.assertAlmostEqual(float(-under[under < 0].sum()), want, delta=0.01 * want)
+
+    def test_a_skillion_ring_does_not_roof_the_courtyard(self):
+        items = self._items([(239.0, 82.0, {"height": 24.0, "roof_shape": "skillion", "roof_height": 4.0})])
+        self._open_yard(items)
+
+    def test_a_small_inner_ring_stays_covered(self):
+        items = self._items([(239.0, 1.0, {"height": 24.0})])       # (2.4 m2, under COURTYARD_MIN_M2)
+        self.assertFalse(items[0][0].holes)
+
+    def test_a_low_band_on_a_taller_building_is_no_big_box(self):
+        """The top storey of a five-storey block as a part of its own: its building's facade, not a warehouse's sheet
+        metal without windows. A low building's part, and a band too thin for a window, stay as they were."""
+        def band(h0, h1):
+            parts = [(239.0, 82.0, {"height": h0})] if h0 else []
+            its = self._items(parts + [(239.0, 224.0, {"height": h1, "min_height": h0 or None})])
+            return its[-1][0], its[0][0]
+        s, body = band(20.0, 24.0)
+        self.assertNotEqual(s.windows, False)
+        self.assertEqual(base(s.facade), base(body.facade))
+        self.assertIs(band(23.0, 24.0)[0].windows, False)
+
+
+class PartYardPassageTest(unittest.TestCase):
+    def test_a_way_through_a_ring_part_keeps_no_yard_outside_a_piece(self):
+        ring = np.array([[0.0, 0.0], [60.0, 0.0], [60.0, 60.0], [0.0, 60.0]])
+        cut = np.array([[20.0, 20.0], [20.0, 40.0], [40.0, 40.0], [40.0, 20.0]])
+        side = np.array([[2.0, 2.0], [2.0, 6.0], [6.0, 6.0], [6.0, 2.0]])
+        at = {"height": 30.0, "_holes": [cut, side]}
+        line = np.array([[-50.0, 30.0], [110.0, 30.0]])
+        R, A, _L, _M = bld._passages([ring], [at], [0.5], [0.0], None, [(line, np.array([8.0, 8.0]), 8.0)],
+                                     lambda r, low=False: 0.0)
+        for r, a in zip(R, A):
+            if len(r) == 4 and np.ptp(r[:, 1]) > 59.0:
+                continue                # (the whole of it, under or over the way)
+            for h in a.get("_holes") or ():
+                self.assertTrue(PolyPath(r).contains_points(h).all())
+        self.assertTrue(any(a.get("_holes") and len(a["_holes"]) == 1 for a in A), "the piece round the small yard")
+
+
+class ColumnTest(unittest.TestCase):
+    """A monument's column mapped as a building (no class, use, storeys or roof shape): a plain shaft. In a dense town
+    it was a row house, six storeys of windows on 28 m2."""
+
+    def _plan(self, r=3.0, n=12, neighbours=0, **at):
+        at = {"class": None, "height": 17.0, **at}
+        return bld.plan(ngon(r, n), at, neighbours, 45.43, 12.34, dense=True)
+
+    def test_a_column_is_a_plain_shaft(self):
+        s = self._plan()
+        self.assertEqual((s.cls, s.plain, s.windows, s.shop, s.floors), ("column", True, False, False, 1))
+        self.assertEqual(base(s.facade), bld.STONE)
+        self.assertEqual(s.height, 17.0)
+        P = np.asarray(bld.build([(s, 0.0, 0.0)])[0], np.float64)
+        self.assertAlmostEqual(float(P[:, 2].max()), 17.0, places=3)
+        self.assertLess(float(np.abs(P[:, :2]).max()), 3.01, "on its own outline, no cornice")
+
+    def test_its_mapped_material_and_colour(self):
+        self.assertEqual(base(self._plan(facade_material="metal").facade), bld.METALWALL)
+        self.assertIn("|c_", self._plan(facade_color="#C08040").facade)
+
+    def test_what_is_a_building_stays_one(self):
+        for kw in ({"class": "house"}, {"num_floors": 5}, {"subtype": "residential"}, {"roof_shape": "hipped"},
+                   {"neighbours": 1}, {"r": 4.5}, {"height": 9.0}, {"height": None}, {"ml": True},
+                   {"building_height": 17.0}):
+            with self.subTest(**kw):
+                self.assertNotEqual(self._plan(**kw).cls, "column")
+
+
 if __name__ == "__main__":
     unittest.main()

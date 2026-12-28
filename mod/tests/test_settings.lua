@@ -836,6 +836,8 @@ do
     'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
   local inOrder, defaultOn = {}, {}
   for _, k in ipairs(settings.ORDER) do inOrder[k] = true end
+  exp[#exp + 1] = 'standalonePaths'
+  exp[#exp + 1] = 'localPois'
   for k, since in pairs(settings.DEFAULT_ON) do defaultOn[k] = true; T.check(since == 5, 'default on since version 5: ' .. k) end
   T.check(defaultOn.roadSigns and defaultOn.expDropRails and defaultOn.expCliffWalls, 'default on: the three plan-neutral switches')
   T.check(defaultOn.expWinter and defaultOn.expWetRoads and defaultOn.expLeafCycle and defaultOn.expLocalSnow
@@ -1215,5 +1217,21 @@ do
   settings.set('propDistance', 'normal')
   T.check(trees.propDistance == 'normal' and rawequal(trees.capsNow, trees.GROUP_MAX_M), 'back to normal: the registry')
   T.check(files[settings.FILE].version == 5, 'still version 5')
+end
+-- the server memory line: raising Max RAM is asked for only where it can help (server memwatch._note; GitHub #1695)
+do
+  local function line(setting, limitGb, effGb)
+    return settings.memoryLine({ usedMB = 26000, limitMB = limitGb * 1024, effMB = effGb * 1024, setting = setting,
+      processes = 12, tooLow = true })
+  end
+  local function has(s, what) return s:find(what, 1, true) ~= nil end
+  T.check(has(line(0, 24, 24), 'raise it') and has(line(24, 24, 24), 'raise it'), 'Auto and 24 GB: raise it')
+  for _, c in ipairs({ { 32, 32 }, { 48, 48 }, { 48, 26.8 }, { 16, 13.4 } }) do
+    local s = line(c[1], c[2], c[2])
+    T.check(has(s, 'highest limit') and not has(s, 'raise it'), 'nothing higher to pick: ' .. c[1] .. ' GB')
+  end
+  local s = line(32, 32, 8)
+  T.check(has(s, 'close other programs') and not has(s, 'raise it'), 'the computer short of memory: not Max RAM')
+  T.check(not has(settings.memoryLine({ usedMB = 1, limitMB = 2, effMB = 2, setting = 32 }), 'slowly'), 'not over: nothing')
 end
 T.done('test_settings')
