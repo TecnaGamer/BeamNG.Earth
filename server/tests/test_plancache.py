@@ -647,7 +647,8 @@ class RoadStageTest(unittest.TestCase):
         path = a._stage_path(KEY)
         with open(path + ".claim") as fh:
             f = fh.read().split()
-        f[5] = "0"                                      # (taken long ago on the uptime clock)
+        up = self.uptime_ms()       # (taken long ago on the uptime clock; a machine up for less than the lease, 300 s:
+        f[5] = "0" if up > 300_000 else str(up + 600_000)       # before its restart, past the lease as well)
         with open(path + ".claim", "w") as fh:
             fh.write(" ".join(f))
         self.assertEqual(b.stage_claim(KEY), (None, True), "past its lease: taken over")

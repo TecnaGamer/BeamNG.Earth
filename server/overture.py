@@ -146,7 +146,7 @@ def tolerant(spec, present, layer=""):
             log.warning("mapdata %s: the release has no column %s: read as empty", layer, name)
     return out
 
-# Overture's attribution (https://docs.overturemaps.org/attribution/, read 2026-10-11): the line its
+# Overture's attribution (https://docs.overturemaps.org/attribution/, read 2026-12-28): the line its
 # own viewer shows, and each theme's licence with the sources that ask for credit, whole (the CC BY
 # sources at the end need their credit as much as the first ones; re-read it when RELEASE changes).
 ATTRIBUTION = "© OpenStreetMap contributors, Overture Maps Foundation"
@@ -159,13 +159,13 @@ THEME_LICENCES = {
                  "under CC BY 4.0. USGS 3D Elevation Program Digital Elevation Program. Qian Shi, et al. A "
                  "First High-quality Vector Data of Buildings in East Asian Countries Based on a Comprehensive "
                  "Large-scale Mapping Framework. Zenodo, 22 July 2023, doi:10.5281/zenodo.8174931. Available "
-                 "under CC BY 4.0. Work derived from BTN 2024 ign.es. Available under CC BY 4.0",
+                 "under CC BY 4.0. Work derived from BTN 2024 ign.es. Available under CC BY 4.0. Contains information "
+                 "licensed under the Open Government Licence – Vancouver from the City of Vancouver, BC, Canada.",
     "base": "ODbL. © OpenStreetMap contributors. Available under the Open Database License. Data from the "
             "Daylight Map Distribution. ESA WorldCover. © ESA WorldCover project 2020 / Contains modified "
             "Copernicus Sentinel data (2020) processed by ESA WorldCover consortium. Available under CC BY "
             "4.0 DEED. Data products from ETOPO1. Available under Open Data Commons Public Domain Dedication "
             "and License. Data from GLOBathy. Available under CC0 1.0 (assumed).",
-    # (read 2026-10-23)
     "places": "Data from Meta. Available under CDLA Permissive 2.0. Data from Microsoft. Available under CDLA "
               "Permissive 2.0. Data from PinMeTo. Available under CDLA Permissive 2.0. Data from Krick. Available "
               "under CDLA Permissive 2.0. Data from RenderSEO. Available under CDLA Permissive 2.0. Data from DAC. "
@@ -175,10 +175,10 @@ THEME_LICENCES = {
               "Copyright 2024 Foursquare Labs, Inc. All rights reserved. Available under Apache 2.0. Foursquare data "
               "was transformed to the Overture schema. Changed: 2026-03-18. NOTICE.txt. Data from AllThePlaces. "
               "Available under CC0 1.0.",
-    # (read 2026-10-28)
     "divisions": "ODbL. © OpenStreetMap contributors. Available under the Open Database License. geoBoundaries. "
                  "Available under CC BY 4.0. Esri Community Maps contributors. Available under CC BY 4.0. Land "
-                 "Information New Zealand (LINZ). Available under CC BY 4.0.",
+                 "Information New Zealand (LINZ). Available under CC BY 4.0. © Microsoft - Maps Entity Variant Names. "
+                 "Available under the Open Database License.",
 }
 
 _SRC = "sources[1].dataset AS src_dataset, sources[1].record_id AS src_record"
