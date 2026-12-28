@@ -120,7 +120,8 @@ class WallTest(unittest.TestCase):
             wall = self.build()
             np.testing.assert_array_equal(wall['colors'], self.build()['colors'])
         uv = wall['uvs2']
-        self.assertTrue((uv[:, 1] == .5).all())
+        # A grid address fits within the two identical central mask rows.
+        self.assertTrue((np.abs(uv[:, 1] - .5) < 1 / 256).all())
         self.assertTrue(((uv[:, 0] >= 0.) & (uv[:, 0] <= .5)).all())
         self.assertEqual(uv[:, 0].min(), 0)
         self.assertEqual(uv[:, 0].max(), .5)
@@ -128,6 +129,27 @@ class WallTest(unittest.TestCase):
         self.assertGreater(np.ptp(wall['colors'][:, 0]), 25)
         self.assertTrue((wall['colors'][:, 3] == 255).all())
         self.assertTrue((uv[wall['tris'], 0] > 0.).any(axis=1).all())
+
+    def test_stream_patch_addresses_survive_vertex_reordering(self):
+        import cdae
+        mesh = self.build()
+        raw, (offset, count, cells, band, sides) = sheerrock.stream_shape(mesh)
+        self.assertFalse(cdae.is_packed(raw))
+        self.assertEqual((cells, band, sides), (27, 6, 12))  # south and north
+        uv = np.frombuffer(raw, '<f4', count * 2, offset).reshape(count, 2)
+        arrays = cdae.mesh_arrays(cdae.decode(raw)['meshes'][0])
+        np.testing.assert_array_equal(uv, arrays['tverts2'])
+        j, i = np.divmod((uv[:, 1] - .5) * 1048576, cells + 1)
+        self.assertTrue(((i >= 0) & (i <= cells) & (j >= 0) & (j <= cells)).all())
+        np.testing.assert_array_equal(i, np.floor(i))
+        y = arrays['verts'][:, 1]
+        np.testing.assert_array_equal(j == 0, y <= y.min() + .1)
+        np.testing.assert_array_equal(j == cells, y >= y.max() - .1)
+        # An interior patch has no neighbours to track.
+        mesh['uvs2'][:, 1] = .5 - (14 * 28 + 14) / 1048576
+        raw, spec = sheerrock.stream_shape(mesh)
+        self.assertIsNone(spec)
+        self.assertEqual(cdae.is_packed(raw), cdae.PACKED)
 
     def test_full_rock_tile_stays_within_budget(self):
         def plane(lat, lon, zoom, cached_only):
@@ -144,7 +166,7 @@ class WallTest(unittest.TestCase):
         def edge(wall, limit):
             xyz = wall['positions']
             idx = np.flatnonzero(np.abs(xyz[:, 1] - limit(xyz[:, 1])) < .1)
-            attrs = np.column_stack((wall['uvs'], wall['uvs2'], wall['colors']))
+            attrs = np.column_stack((wall['uvs'], wall['uvs2'][:, 0], wall['colors']))
             return attrs[idx[np.argsort(xyz[idx, 0])]]
         delta = edge(south, max) - edge(north, min)
         self.assertGreater(len(delta), 2)

@@ -2884,10 +2884,13 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
             data = json.loads(f.read())
         files = roadsmod.shape_files(0, tile, None)
         if getattr(P, "sheer", None) is not None:
-            import cdae
+            import sheerrock
             files["cliff"] = "cliff.cdae"
-            cdae.write(os.path.join(tmpdir, files["cliff"]), **P.sheer)
+            raw, edge = sheerrock.stream_shape(P.sheer)
+            _write_bytes(os.path.join(tmpdir, files["cliff"]), raw)
             data["cliff"] = {"pos": [*tile.box[:2], 0.0]}
+            if edge:
+                data["cliff"]["edge"] = edge
         parts = {}
         for what, fname in files.items():
             e = data.get(what)

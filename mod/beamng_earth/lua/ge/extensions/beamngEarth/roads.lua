@@ -463,6 +463,7 @@ local function slotMade(id, path, water)
   slotLive[n] = (slotLive[n] or 0) + 1
 end
 local function slotObjGone(id)
+  if M._cliffEdge then M._cliffEdge.deleted(id) end
   local water = objectWater[id]
   if water then
     objectWater[id] = nil
@@ -666,6 +667,7 @@ local function dropTile(key)
   if t.turbines then require('beamngEarth/windturbines').dropKey(key) end
   sea.release(t.waterguard)
   tiles[key] = nil
+  if t.cliffEdge then M._cliffEdge.changed(t.cliffEdge.links, tiles, walkQ) end
 end
 
 -- A far tile's street lamps (server buildings.far_lamps: { {x, y, z}, ... }, the far and skyline tiles' streets past
@@ -1347,6 +1349,12 @@ function M.onGeoTile(msg, currentAnchor, a)
   end
   geoRows(key, t, data)
   queueGeoParts(key, t, data)
+  if M._projected and t.parts.cliff then
+    local links = M._cliffEdge.neighbours(t.gkey)
+    if links then
+      t.cliffEdge = { links = links, spec = data.cliff.edge }
+    end
+  end
   if M.onKeepupTile then M.onKeepupTile(t, false) end
   M.geoStats.tiles = M.geoStats.tiles + 1
   return true
@@ -2892,6 +2900,7 @@ function M.configureCliffs(flags, rockReady)
   local on = projected or type(flags) == 'table' and (flags.natural == true or flags.roadCuts == true) or false
   if on == M._cliffsOn and projected == M._projected then return end
   M._cliffsOn, M._projected = on, projected
+  if projected then M._cliffEdge = require('beamngEarth/cliffedge') end
   local function rebuild(list, base, extra)
     for i = #list, 1, -1 do list[i] = nil end
     for _, w in ipairs(base) do list[#list + 1] = w end
@@ -3186,6 +3195,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   end
   sinceUrgent = sinceUrgent + 1
   local dueSaid = false
+  local joinedCliffs
   while #walkQ > 0 do
     -- (lanes, governor.lua: a mesh within NEAR_FIRST_M of the car, or a forced one, is 'near'; the rest 'mid', which
     -- shares with the far tiles while they wait)
@@ -3250,18 +3260,39 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       parked[#parked + 1] = q
       t = nil
     end
+    if t and q.edgeRefresh then
+      local e = t.cliffEdge
+      e.queued = nil
+      if not M._projected or not t.cliff or t.exactShape.cliff
+          or e.mask == M._cliffEdge.mask(e.links, e.spec, tiles) then t = nil end
+    end
     local walk = q.walk
     if t and q.geo then walk = M.geoWalk(t, q.what) end      -- (a geotile's part: placed as the tile is now)
     if t and walk then
       local t0 = now()
       loadMaterials()
       -- The ground behind a projected wall already casts its shadow.
-      if M._projected and q.what == 'cliff' then walk.noShadow = true end
+      local edgeMask, edgeSlot
+      if M._projected and q.what == 'cliff' then
+        walk.noShadow = true
+        if t.cliffEdge and t.cliffEdge.spec then
+          t.cliffEdge.queued = nil
+          edgeMask, edgeSlot = M._cliffEdge.prepare(t, tiles, walk)
+        end
+      end
       local isRoad = q.what == 'road' or q.what == 'wire' or q.renderOnly   -- render-only meshes
       -- the buildings' and sidewalks' lean meshes are a collision detail (server cdae collision_only): never drawn
       local collide = (M.DECK_PIECE_SET[q.what] or q.what == 'bldcol' or q.what == 'walkcol' or M.isRailCol(q.what) or q.what == 'buscol' or (M._cliffsOn and M.isCliffCollider(q.what))) and 'Collision Mesh' or not isRoad
       local ok, id = pcall(createWalk, walk, staged and 'None' or collide, q.what:sub(1, 3) == 'bld',
         M.DECK_PIECE_SET[q.what])
+      if ok and q.what == 'cliff' and t.cliffEdge and not q.edgeRefresh and not q.swap then
+        joinedCliffs = joinedCliffs or {}
+        joinedCliffs[#joinedCliffs+1] = t.cliffEdge.links
+      end
+      if ok and edgeMask then
+        M._cliffEdge.installed(t, id, edgeMask, edgeSlot)
+        if q.edgeRefresh then M._retire(t.cliff) end
+      end
       if ok then slotMade(id, walk.shape, (q.what == 'deck' or q.what == 'tunnel' or M.DECK_PIECE_SET[q.what]) and t.waterguard or nil) end
       if ok and q.what == 'puddle' and not M.puddlesShown then          -- (dry: drawn not at all, M.setPuddles)
         local o = scenetree.findObjectById(id)
@@ -3321,6 +3352,11 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     end
   end
   if sortQ == true then M._selClear() end   -- (the frame's selection does not outlive the walk loop; no work without one)
+  -- Restore existing neighbours only once the new wall is registered.
+  -- Don't append to walkQ while this frame's heap is still in use.
+  if joinedCliffs then
+    for _, links in ipairs(joinedCliffs) do M._cliffEdge.changed(links, tiles, walkQ) end
+  end
   step('walks')
   M.stepRetiring()              -- dropped tiles' buildings whose far LOD is ready: handed over this frame (flushFar)
   updateFar(gov)                -- far buildings: only with the near meshes all made (they share the budget)
@@ -4285,6 +4321,7 @@ function M.reset()
   end
   for n, d in pairs(slotDropped) do slotsGone[#slotsGone + 1] = { n, d[1], d[2] } end
   objSlot, slotLive, slotDropped = {}, {}, {}
+  if M._cliffEdge then M._cliffEdge.reset() end
   M._dropRetiring()         -- (their objects went with the level: the delete queue is emptied below)
   tiles, createQ, deleteQ, walkQ, anchorId, loadedMaterials = {}, {}, {}, {}, nil, false
   M.townBrickLoaded = false

@@ -177,7 +177,10 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
     weight += .32 * (patina + .6 * vein) * weight * (1. - weight)
     # The shared road fade map's U goes from clear (0) to solid (.5).
     # Vertex alpha alone tints BeamNG's base colour.
-    fade = np.column_stack((.5 * weight, np.full_like(weight, .5)))
+    # The centre rows of the ramp are identical. Store the unshifted grid address in
+    # its low bits, within .001 of the centre row. Float32 stores this
+    # exactly even after the CDAE V flip. UV chart splits share an address.
+    fade = np.column_stack((.5 * weight, .5 - used / 1048576.))
     # Remove whole repeats per chart before converting to float32.
     for axis in (0, 1):
         subset = keys % 2 == axis
@@ -185,6 +188,33 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
             uv[subset] -= np.floor(uv[subset].min(axis=0))
     return dict(positions=pos[vtx], tris=out.reshape(-1, 3), normals=normals[vtx],
                 uvs=uv, uvs2=fade[vtx], colors=colors[vtx], material=MATERIAL, close=False)
+
+
+def stream_shape(mesh):
+    """Expose just the opacity vector of a projected wall to the client.
+
+    One small plain shape allows a local fade at the stream frontier without
+    prebuilding edge combinations. Interior-only faces keep normal compression.
+    """
+    import cdae
+    raw = cdae.encode(**mesh, packed=False)
+    count, size, data = cdae.decode(raw)["meshes"][0]["tverts2"]
+    at = raw.find(data)
+    if size != 8 or not 0 < count <= 2 * (CELLS + 1) * (CELLS + 1) or at < 0:
+        return cdae.pack(raw), None
+    uv = np.frombuffer(data, "<f4").reshape(count, 2)
+    j, i = np.divmod(((uv[uv[:, 0] > 0, 1] - .5) * 1048576).astype(np.int32), CELLS + 1)
+    # Only request updates on sides and corners within the blend band.
+    # Bit order matches cliffedge.lua. Grid j grows north, tile y south.
+    band = 6
+    w, e, s, n = i < band, i > CELLS - band, j < band, j > CELLS - band
+    # A wall ending naturally short of the border already fades. The
+    # corners can still meet the exposed side of an adjacent wall.
+    sides = (i == 0, i == CELLS, j == 0, j == CELLS, w & s, e & s, w & n, e & n)
+    mask = sum(1 << k for k, side in enumerate(sides) if side.any())
+    if not mask:
+        return cdae.pack(raw), None
+    return raw, [at, count, CELLS, band, mask]
 
 
 def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):

@@ -92,6 +92,37 @@ def contrast(img, mask):
     return f'{np.median(rows):.2f} across {len(rows)} rows' if rows else 'no narrow crossings'
 
 
+def edge_fades(sc):
+    """Replay the mod's settled neighbour mask and byte patch, including corners."""
+    lua = LuaRuntime(encoding=None)
+    patch = lua.execute(b"""
+        package.path = 'mod/beamng_earth/lua/ge/extensions/?.lua;' .. package.path
+        local edge = require('beamngEarth/cliffedge')
+        local tiles = {}
+        return function(key, bytes, spec)
+          if not bytes then
+            tiles['g:' .. key] = {parts={cliff=true}, cliffEdge={spec=spec}}
+            return
+          end
+          local mask = edge.mask(edge.neighbours(key), spec, tiles)
+          if mask ~= 0 then return assert(edge.patch(bytes, spec, mask)) end
+        end
+    """)
+    specs = {}
+    for key, row in sc.road.items():
+        part = (sc.cap.json_of(row["at"][1]) or {}).get("cliff")
+        if part:
+            spec = lua.table_from(part["edge"]) if part.get("edge") else None
+            patch(key.encode(), None, spec)
+            if spec and not row["exact"].get("cliff"):
+                specs[key] = spec
+    for obj in sc.objs:
+        if obj.what == "cliff" and obj.key in specs:
+            data = patch(obj.key.encode(), sc.cap.blob(obj.blob), specs[obj.key])
+            if data:
+                yield obj.id, scene.decode_shape(data).uv2
+
+
 def projected(sc, view, mod):
     """Replay the actual streamed shapes with the installed rock material's base DDS.
     Worldlab does not simulate game normal maps or texture anisotropy."""
@@ -99,6 +130,7 @@ def projected(sc, view, mod):
     with Image.open(root / 'natural_base.color.dds') as im:
         rock = np.asarray(im.convert('RGB'))
     ramp = None
+    fades = dict(edge_fades(sc))
     count = triangles = 0
     for obj in sc.objs:
         if obj.kind != 'cliff':
@@ -115,7 +147,7 @@ def projected(sc, view, mod):
                 with Image.open(root.parent / 'dirt_fade_o.data.dds') as im:
                     # All vertices sample the central row of the installed mask.
                     ramp = np.asarray(im.convert('RGB'), float)[im.height // 2, :, 0] / 255
-            item.opacity = (shape.uv2, ramp)
+            item.opacity = (fades.get(obj.id, shape.uv2), ramp)
         view.draw(item, pos, shape.tris)
         count += 1
         triangles += len(shape.tris)
