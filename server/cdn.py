@@ -92,7 +92,7 @@ def _tp_native():
     import fast
     import sys
     fast.require(703, "tile packs and dataset selection")
-    if getattr(fast._ef, "TILE_PACKS_ABI", None) != 1:
+    if getattr(fast._ef, "TILE_PACKS_ABI", None) != 2:
         raise fast.NativeMissing("Rebuild earthfast for tile packs. " + fast.REBUILD)
     _tp_ctx = sys.modules[__name__]
     _tp_api = fast._ef
@@ -111,7 +111,23 @@ def switch(fetcher, cache_dir):
     """The switch file's dict (from the net at most every SWITCH_TTL_S, else the copy on disk), {} when unknown.
     An older copy on disk is used when the net fails (stale-if-error: no build faulted, netfetch.stale_ok), and the net
     is asked again only after a backoff (the server's start reads the switch four times: one try, not four)."""
-    return (_tp_api or _tp_native()).tp_switch(_tp_ctx, fetcher, cache_dir)
+    # (the lock and the request wait here, not under a native call: a daemon thread's Rust frames hold up the exit)
+    native = _tp_api or _tp_native()
+    path, doc, old = native.tp_switch_copy(_tp_ctx, cache_dir)
+    if doc is not None:
+        return doc
+    with netfetch.request_lock(_refresh["lock"]):
+        if not native.tp_switch_due(_tp_ctx, old is not None):
+            return old
+        try:
+            with netfetch.stale_ok(old is not None):
+                doc = overturepick.get_switch(
+                    lambda url: fetcher.get(url, kind="demand", max_bytes=overturepick.SWITCH_MAX_BYTES).body)
+            return native.tp_switch_keep(_tp_ctx, path, doc)
+        except netfetch.RequestCancelled:
+            raise
+        except Exception as e:
+            return native.tp_switch_failed(_tp_ctx, old, e)
 
 
 _clouds = {"lock": threading.Lock(), "thread": None, "next": 0.0}
@@ -131,7 +147,12 @@ def clouds_on(cache_dir, fetcher=None):
 def _refresh_clouds(fetcher, cache_dir):
     """switch() in a daemon thread, one at a time and at most every CLOUDS_RETRY_S (its backoff then decides whether
     the net is asked at all)."""
-    return (_tp_api or _tp_native()).tp_refresh_clouds(_tp_ctx, fetcher, cache_dir)
+    def run():
+        try:
+            switch(fetcher, cache_dir)
+        except Exception as e:          # (switch() keeps the copy on disk; the next check tries again)
+            log.info("cdn: the cloud switch's refresh: %s: %s", type(e).__name__, e)
+    return (_tp_api or _tp_native()).tp_refresh_clouds(_tp_ctx, run)
 
 
 AER = "bngaer"
@@ -144,27 +165,33 @@ def _max_lat(on, max_zoom):
 
 def chain(names, fetcher, cache_dir):
     """The imagery chain (source names) with the CDN's sources the switch turns on, each where it belongs."""
-    return (_tp_api or _tp_native()).tp_chain(_tp_ctx, names, fetcher, cache_dir)
+    names = list(names)
+    doc = switch(fetcher, cache_dir)
+    return (_tp_api or _tp_native()).tp_chain(_tp_ctx, names, doc)
 
 
 def dem_release(fetcher, cache_dir):
     """The Mapterhorn pack release the switch turns on ("dem" -> "bngmt"), or None."""
-    return (_tp_api or _tp_native()).tp_dem_release(_tp_ctx, fetcher, cache_dir)
+    doc = switch(fetcher, cache_dir)
+    return (_tp_api or _tp_native()).tp_dem_release(_tp_ctx, doc)
 
 
 def decisions_on(fetcher, cache_dir):
     """Does the switch turn the shared decision archives on ({"decisions": {"enabled": true}}: decisions.py)?"""
-    return (_tp_api or _tp_native()).tp_decisions_on(_tp_ctx, fetcher, cache_dir)
+    doc = switch(fetcher, cache_dir)
+    return (_tp_api or _tp_native()).tp_decisions_on(_tp_ctx, doc)
 
 
 def lidarz_on(fetcher, cache_dir):
     """Does the switch turn the lidar road heights product on ({"lidarz": {"enabled": true}}: lidarz.py)?"""
-    return (_tp_api or _tp_native()).tp_lidarz_on(_tp_ctx, fetcher, cache_dir)
+    doc = switch(fetcher, cache_dir)
+    return (_tp_api or _tp_native()).tp_lidarz_on(_tp_ctx, doc)
 
 
 def snowpack_version(fetcher, cache_dir):
     """The snow pack version enabled by the shared CDN switch."""
-    return (_tp_api or _tp_native()).tp_snowpack_version(_tp_ctx, fetcher, cache_dir)
+    doc = switch(fetcher, cache_dir)
+    return (_tp_api or _tp_native()).tp_snowpack_version(_tp_ctx, doc)
 
 
 def _word_ok(v):
@@ -174,10 +201,12 @@ def _word_ok(v):
 def bnwt_base(fetcher, cache_dir, release):
     """The tile host's base URL when the switch turns the BNWT archives of this process's Overture release on
     ({"bnwt": {"enabled": true, "release": ...}}), else None (the sources as before)."""
-    return (_tp_api or _tp_native()).tp_bnwt_base(_tp_ctx, fetcher, cache_dir, release)
+    doc = switch(fetcher, cache_dir)
+    return (_tp_api or _tp_native()).tp_bnwt_base(_tp_ctx, doc, release)
 
 
 def cip_build(fetcher, cache_dir, release):
     """(base URL, build or None) when the switch turns the CIP cells of this process's Overture release on
     ({"cip": {"enabled": true, "release": ..., "build": ...}}), else None. No "build": the release's latest.json."""
-    return (_tp_api or _tp_native()).tp_cip_build(_tp_ctx, fetcher, cache_dir, release)
+    doc = switch(fetcher, cache_dir)
+    return (_tp_api or _tp_native()).tp_cip_build(_tp_ctx, doc, release)

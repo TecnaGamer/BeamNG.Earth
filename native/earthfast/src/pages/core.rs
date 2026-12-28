@@ -7,59 +7,9 @@ pub(super) fn data_root(url: &str) -> Option<&str> {
     }
 }
 
-pub(super) enum Failure<E> {
-    Terminal(E),
-    Retry(E),
-}
-
-pub(super) enum FetchError<E> {
-    Single(E),
-    Both { primary: E, pages: E },
-}
-
-/// A missing shard or deferred request is authoritative. Only a transient host
-/// failure can use Pages, and a failed retry must preserve the original fault.
-pub(super) fn fetch<T, E>(
-    has_host: bool,
-    host: impl FnOnce() -> Result<T, Failure<E>>,
-    pages: impl FnOnce() -> Result<T, Failure<E>>,
-) -> Result<T, FetchError<E>> {
-    let primary = if has_host {
-        match host() {
-            Ok(bytes) => return Ok(bytes),
-            Err(Failure::Terminal(e)) => return Err(FetchError::Single(e)),
-            Err(Failure::Retry(e)) => Some(e),
-        }
-    } else {
-        None
-    };
-    pages().map_err(|failure| match (primary, failure) {
-        (Some(primary), Failure::Retry(pages)) => FetchError::Both { primary, pages },
-        (_, Failure::Terminal(e) | Failure::Retry(e)) => FetchError::Single(e),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn mirror_must_not_hide_first_error() {
-        let result = fetch::<(), _>(
-            true,
-            || Err(Failure::Retry(503)),
-            || Err(Failure::Retry(404)),
-        );
-        assert!(matches!(
-            result,
-            Err(FetchError::Both {
-                primary: 503,
-                pages: 404
-            })
-        ));
-        let result = fetch::<(), _>(true, || Err(Failure::Terminal(404)), || panic!());
-        assert!(matches!(result, Err(FetchError::Single(404))));
-        assert_eq!(fetch::<_, ()>(false, || panic!(), || Ok(7)).ok(), Some(7));
-    }
     #[test]
     fn preserve_original_url_rules() {
         assert_eq!(data_root("https://"), None);

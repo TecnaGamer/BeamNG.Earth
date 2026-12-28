@@ -63,8 +63,8 @@ SAME_DEPLOY_S = 1800.0          # s between two files' Last-Modified on Pages wi
 def _native():
     import fast
     fast.require(703, "dataset hosts")
-    if getattr(fast._ef, "PAGES_ABI", None) != 1:
-        raise fast.NativeMissing("dataset hosts need PAGES_ABI 1. Rebuild the native module.")
+    if getattr(fast._ef, "PAGES_ABI", None) != 2:
+        raise fast.NativeMissing("dataset hosts need PAGES_ABI 2. Rebuild the native module.")
     return fast._ef
 
 
@@ -87,13 +87,32 @@ def data_url(m):
     return _native().pages_data_url(m)
 
 
+def _host_first(get, data, rel, pages):
+    """rel from the data host (get(url)), else pages(). Every request waits here, none under a native call: a daemon
+    thread that has Rust frames then holds up the interpreter's exit, and could crash it (3.12)."""
+    if not data:
+        return pages()
+    try:
+        return get(f"{data}/{rel}")
+    except Exception as e:
+        if not _native().pages_may_retry(netfetch, e):
+            raise
+        first = e
+    try:
+        return pages()
+    except Exception:
+        raise first from None
+
+
 def fetch_data(fetcher, data, pages, rel, kind="demand"):
     """rel's bytes from a dataset's data host (data: data_url's, or None) else its Pages folder (pages). The data
     host failing (not a 404: that answers for the build) is asked of Pages as well, while Pages still has the files
     (old clients read them there); that failing too raises the data host's error, never a NotFound (no "none
     there" from a copy that may be gone). Not bound to a build: only for files checked against their manifest's entry
     (nycshards: each shard's sha256); a dataset's Manifest.fetch reads Pages only while Pages serves the run's build."""
-    return _native().pages_fetch_data(netfetch, fetcher, data, pages, rel, kind)
+    def get(url):
+        return fetcher.get(url, kind=kind).body
+    return _host_first(get, data, rel, lambda: get(f"{pages}/{rel}"))
 
 
 def write_atomic(path, body):
@@ -380,7 +399,8 @@ class Manifest:
         that failing, not a 404: that answers for the build) Pages, while Pages serves this run's build (_from_pages);
         both failing raises the data host's error, never a NotFound (no "none there" from a copy that may be
         another). Ask current()/build() first: self.data is what the manifest in use names, None before one is read."""
-        return _native().pages_fetch(netfetch, self, rel, kind)
+        return _host_first(lambda url: self.fetcher.get(url, kind=kind).body, self.data, rel,
+                           lambda: self._from_pages(rel, kind))
 
     def _read_pages_seen(self):
         with self.lock:
@@ -393,14 +413,39 @@ class Manifest:
     def _pages_look(self, kind, force=False):
         """(Pages' build of the dataset now, its manifest's Last-Modified), each None when not known; looked at again
         after PAGES_CHECK_S (force: now). Not pinned: only compared."""
-        return _native().pages_look(self, kind, force, time, json, log, _last_modified, PAGES_CHECK_S)
+        now = time.monotonic()
+        at, b, lm = self._read_pages_seen()
+        if not _native().pages_due(now, at, PAGES_CHECK_S, force):
+            return b, lm
+        try:
+            r = self.fetcher.get(f"{self.base}/manifest.json", kind=kind)
+            b, lm = _native().pages_seen(self, r, json, _last_modified)
+        except Exception as e:
+            log.debug("%s: Pages' manifest: %s: %s", self.name, type(e).__name__, e)
+            b, lm = None, None
+        self._save_pages_seen((now, b, lm))
+        return b, lm
 
     def _from_pages(self, rel, kind):
         """rel's bytes from the dataset's Pages folder, when Pages' manifest names this run's build and the file is of
         the same Pages deploy as that manifest (their Last-Modified within SAME_DEPLOY_S, when both say). Else
         OtherBuild: Pages' files are of whatever build it serves now, and kept under this run's they mixed two builds
         under one key (R3: a stale pin in use while Pages served the next week's)."""
-        return _native().pages_from_pages(self, rel, kind, _last_modified, OtherBuild, netfetch, SAME_DEPLOY_S)
+        url = f"{self.base}/{rel}"
+        if self.any_build:
+            return self.fetcher.get(url, kind=kind).body
+        b, lm = self._pages_look(kind)
+        no = _native().pages_refusal(self, netfetch, OtherBuild, rel, url, b, None)
+        if no is not None:
+            raise no
+        r = self.fetcher.get(url, kind=kind)
+        ls = _last_modified(r)
+        if _native().pages_skewed(lm, ls, SAME_DEPLOY_S):
+            b, lm = self._pages_look(kind, force=True)
+            no = _native().pages_refusal(self, netfetch, OtherBuild, rel, url, b, (lm, ls, SAME_DEPLOY_S))
+            if no is not None:
+                raise no
+        return r.body
 
     def build(self):
         """The build in use ("built" of its manifest), or None (no data this run)."""

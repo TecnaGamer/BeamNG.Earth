@@ -1,11 +1,13 @@
 //! CDN switch freshness, stale-if-error, and nonblocking pose checks.
 //! Share the launcher's bounded switch reader and the fetcher's cancellation
 //! and backoff protocols while those services still live in the host.
+//! The request itself is cdn.py's: a daemon thread waiting for the network with
+//! Rust frames below it delays the interpreter's exit and can crash it.
 use pyo3::{
-    exceptions::{PyException, PyOSError, PyValueError},
+    exceptions::{PyOSError, PyValueError},
     intern,
     prelude::*,
-    types::{PyCFunction, PyDict, PyTuple},
+    types::PyDict,
 };
 
 type Obj<'py> = Bound<'py, PyAny>;
@@ -63,46 +65,50 @@ fn age<'py>(cx: &Bound<'py, PyModule>, path: &Obj<'py>) -> PyResult<Option<Obj<'
     }
 }
 
-fn refresh<'py>(
+/// The switch file's path, its document when the copy on disk is fresh, else the copy at any age.
+#[pyfunction]
+pub(super) fn tp_switch_copy<'py>(
     cx: &Bound<'py, PyModule>,
-    fetcher: &Obj<'py>,
-    path: &Obj<'py>,
-    backoff: &Obj<'py>,
-    have_copy: bool,
-) -> PyResult<Obj<'py>> {
+    cache_dir: &Obj<'py>,
+) -> PyResult<(Obj<'py>, Option<Obj<'py>>, Option<Obj<'py>>)> {
     let py = cx.py();
-    let stale = cx
-        .getattr("netfetch")?
-        .call_method1("stale_ok", (have_copy,))?;
-    let doc = with_lock(cx, stale, || {
-        let host = cx.clone().unbind();
-        let client = fetcher.clone().unbind();
-        let get = PyCFunction::new_closure(
-            py,
-            Some(c"get"),
-            None,
-            move |args: &Bound<'_, PyTuple>,
-                  _: Option<&Bound<'_, PyDict>>|
-                  -> PyResult<Py<PyAny>> {
-                let py = args.py();
-                let get = client.bind(py).getattr("get")?;
-                let options = PyDict::new(py);
-                options.set_item("kind", "demand")?;
-                options.set_item(
-                    "max_bytes",
-                    host.bind(py)
-                        .getattr("overturepick")?
-                        .getattr("SWITCH_MAX_BYTES")?,
-                )?;
-                Ok(get
-                    .call((args.get_item(0)?,), Some(&options))?
-                    .getattr("body")?
-                    .unbind())
-            },
-        )?;
-        cx.getattr("overturepick")?
-            .call_method1("get_switch", (get,))
-    })?;
+    let path = switch_path(cx, cache_dir)?;
+    let read = || -> PyResult<Option<Obj<'py>>> {
+        let doc = cx
+            .getattr(intern!(py, "overturepick"))?
+            .call_method1(intern!(py, "read_switch_file"), (&path,))?;
+        Ok((!doc.is_none()).then_some(doc))
+    };
+    if let Some(elapsed) = age(cx, &path)? {
+        if elapsed.lt(cx.getattr(intern!(py, "SWITCH_TTL_S"))?)? {
+            if let Some(doc) = read()? {
+                return Ok((path, Some(doc), None));
+            }
+        }
+    }
+    // Read again after an invalid fresh copy; another process may replace the file.
+    let old = read()?;
+    Ok((path, None, old))
+}
+
+/// Is the net asked (under the refresh lock)? Always without a copy, else once the backoff is over.
+#[pyfunction]
+pub(super) fn tp_switch_due(cx: &Bound<'_, PyModule>, have_copy: bool) -> PyResult<bool> {
+    if !have_copy {
+        return Ok(true);
+    }
+    let backoff = cx.getattr("_refresh")?.get_item("backoff")?;
+    let now = cx.getattr("time")?.call_method0("monotonic")?;
+    backoff.call_method1("due", (now,))?.is_truthy()
+}
+
+/// Keep the document the net answered with; None (not an object, too large) is an error like a failed request.
+#[pyfunction]
+pub(super) fn tp_switch_keep<'py>(
+    cx: &Bound<'py, PyModule>,
+    path: &Obj<'py>,
+    doc: Obj<'py>,
+) -> PyResult<Obj<'py>> {
     let pick = cx.getattr("overturepick")?;
     if doc.is_none() {
         let limit = pick.getattr("SWITCH_MAX_BYTES")?.str()?;
@@ -111,72 +117,40 @@ fn refresh<'py>(
         )));
     }
     pick.call_method1("keep_switch", (path, &doc))?;
-    backoff.call_method0("ok")?;
+    cx.getattr("_refresh")?
+        .get_item("backoff")?
+        .call_method0("ok")?;
     Ok(doc)
 }
 
+/// The switch after a failed request (called in Python's except block, so the log sees the active
+/// exception): the copy on disk and a backoff, else everything off.
 #[pyfunction]
-pub(super) fn tp_switch<'py>(
+pub(super) fn tp_switch_failed<'py>(
     cx: &Bound<'py, PyModule>,
-    fetcher: &Obj<'py>,
-    cache_dir: &Obj<'py>,
+    old: Obj<'py>,
+    error: &Obj<'py>,
 ) -> PyResult<Obj<'py>> {
     let py = cx.py();
-    let path = switch_path(cx, cache_dir)?;
-    let pick = cx.getattr(intern!(py, "overturepick"))?;
-    if let Some(elapsed) = age(cx, &path)? {
-        if elapsed.lt(cx.getattr(intern!(py, "SWITCH_TTL_S"))?)? {
-            let doc = pick.call_method1(intern!(py, "read_switch_file"), (&path,))?;
-            if !doc.is_none() {
-                return Ok(doc);
-            }
-        }
-    }
-    // Read again after an invalid fresh copy; another process may replace the file.
-    let old = pick.call_method1("read_switch_file", (&path,))?;
-    let net = cx.getattr("netfetch")?;
-    let lock = cx.getattr("_refresh")?.get_item("lock")?;
-    with_lock(cx, net.call_method1("request_lock", (lock,))?, || {
+    let log = cx.getattr("log")?;
+    if !old.is_none() {
         let backoff = cx.getattr("_refresh")?.get_item("backoff")?;
-        if !old.is_none() {
-            let now = cx.getattr("time")?.call_method0("monotonic")?;
-            if !backoff.call_method1("due", (now,))?.is_truthy()? {
-                return Ok(old);
-            }
-        }
-        match refresh(cx, fetcher, &path, &backoff, !old.is_none()) {
-            Ok(doc) => Ok(doc),
-            Err(e) if e.is_instance(py, &net.getattr("RequestCancelled")?) => Err(e),
-            Err(e) if e.is_instance_of::<PyException>(py) => {
-                let error = e.value(py);
-                let handle = cx.getattr("_tp_switch_except")?;
-                let log = cx.getattr("log")?;
-                if !old.is_none() {
-                    let now = handle.call1((error, cx.getattr("time")?.getattr("monotonic")?))?;
-                    handle.call1((
-                        error,
-                        net.getattr("refresh_failed")?,
-                        log,
-                        backoff,
-                        now,
-                        "cdn: the switch file",
-                        error,
-                    ))?;
-                    Ok(old)
-                } else {
-                    handle.call1((
-                        error,
-                        log.getattr("info")?,
-                        "cdn: no switch file (%s: %s): off",
-                        error.get_type().name()?,
-                        error,
-                    ))?;
-                    Ok(PyDict::new(py).into_any())
-                }
-            }
-            Err(e) => Err(e),
-        }
-    })
+        let now = cx.getattr("time")?.call_method0("monotonic")?;
+        cx.getattr("netfetch")?.call_method1(
+            "refresh_failed",
+            (log, backoff, now, "cdn: the switch file", error),
+        )?;
+        return Ok(old);
+    }
+    log.call_method1(
+        "info",
+        (
+            "cdn: no switch file (%s: %s): off",
+            error.get_type().name()?,
+            error,
+        ),
+    )?;
+    Ok(PyDict::new(py).into_any())
 }
 
 #[pyfunction]
@@ -202,11 +176,11 @@ pub(super) fn tp_clouds_on<'py>(
     pick.call_method1(intern!(py, "radar_clouds"), (doc,))
 }
 
+/// Start the refresh `run` (Python's: it waits for the network) in a daemon thread, one at a time.
 #[pyfunction]
 pub(super) fn tp_refresh_clouds<'py>(
     cx: &Bound<'py, PyModule>,
-    fetcher: &Obj<'py>,
-    cache_dir: &Obj<'py>,
+    run: &Obj<'py>,
 ) -> PyResult<Obj<'py>> {
     let py = cx.py();
     let state = cx.getattr("_clouds")?;
@@ -219,35 +193,6 @@ pub(super) fn tp_refresh_clouds<'py>(
             return Ok(py.None().into_bound(py));
         }
         state.set_item("next", now.add(cx.getattr("CLOUDS_RETRY_S")?)?)?;
-        let host = cx.clone().unbind();
-        let client = fetcher.clone().unbind();
-        let dir = cache_dir.clone().unbind();
-        let run = PyCFunction::new_closure(
-            py,
-            Some(c"run"),
-            None,
-            move |args: &Bound<'_, PyTuple>, _: Option<&Bound<'_, PyDict>>| -> PyResult<()> {
-                let py = args.py();
-                let host = host.bind(py);
-                if let Err(e) = host.call_method1("switch", (client.bind(py), dir.bind(py))) {
-                    if !e.is_instance_of::<PyException>(py) {
-                        return Err(e);
-                    }
-                    let error = e.value(py);
-                    host.call_method1(
-                        "_tp_switch_except",
-                        (
-                            error,
-                            host.getattr("log")?.getattr("info")?,
-                            "cdn: the cloud switch's refresh: %s: %s",
-                            error.get_type().name()?,
-                            error,
-                        ),
-                    )?;
-                }
-                Ok(())
-            },
-        )?;
         let options = PyDict::new(py);
         options.set_item("target", run)?;
         options.set_item("name", "cdn-clouds-switch")?;

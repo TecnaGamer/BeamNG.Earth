@@ -8,7 +8,7 @@ mod policy;
 mod switch;
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("TILE_PACKS_ABI", 1)?;
+    m.add("TILE_PACKS_ABI", 2)?;
     m.add_function(wrap_pyfunction!(codec::tp_pack_of, m)?)?;
     m.add_function(wrap_pyfunction!(codec::tp_tile_at, m)?)?;
     m.add_function(wrap_pyfunction!(codec::tp_path, m)?)?;
@@ -18,7 +18,10 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(index::tp_index_build, m)?)?;
     m.add_function(wrap_pyfunction!(index::tp_index_check, m)?)?;
     m.add_function(wrap_pyfunction!(index::tp_index_has, m)?)?;
-    m.add_function(wrap_pyfunction!(switch::tp_switch, m)?)?;
+    m.add_function(wrap_pyfunction!(switch::tp_switch_copy, m)?)?;
+    m.add_function(wrap_pyfunction!(switch::tp_switch_due, m)?)?;
+    m.add_function(wrap_pyfunction!(switch::tp_switch_keep, m)?)?;
+    m.add_function(wrap_pyfunction!(switch::tp_switch_failed, m)?)?;
     m.add_function(wrap_pyfunction!(switch::tp_clouds_on, m)?)?;
     m.add_function(wrap_pyfunction!(switch::tp_refresh_clouds, m)?)?;
     m.add_function(wrap_pyfunction!(policy::tp_max_lat, m)?)?;

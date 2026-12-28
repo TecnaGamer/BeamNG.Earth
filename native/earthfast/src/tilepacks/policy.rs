@@ -1,4 +1,5 @@
-//! Select tile products from the cached CDN switch. Preserve the startup order:
+//! Select tile products from the CDN switch's document (cdn.py reads it first: a request never waits
+//! with Rust frames on its thread, see switch.rs). Preserve the startup order:
 //! workers inherit request settings and zoom limits through the environment.
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
@@ -30,18 +31,6 @@ fn or_empty<'py>(value: Obj<'py>) -> PyResult<Obj<'py>> {
 
 fn enabled(on: &Obj<'_>) -> PyResult<bool> {
     Ok(on.is_instance_of::<PyDict>() && get(on, "enabled")?.is_truthy()?)
-}
-
-fn setting<'py>(
-    cx: &Ctx<'py>,
-    fetcher: &Obj<'py>,
-    cache_dir: &Obj<'py>,
-    key: &str,
-) -> PyResult<Obj<'py>> {
-    get(
-        &cx.call_method1(intern!(cx.py(), "switch"), (fetcher, cache_dir))?,
-        key,
-    )
 }
 
 fn environ<'py>(cx: &Ctx<'py>) -> PyResult<Obj<'py>> {
@@ -100,8 +89,7 @@ pub(super) fn tp_max_lat<'py>(
 pub(super) fn tp_chain<'py>(
     cx: &Ctx<'py>,
     names: &Obj<'py>,
-    fetcher: &Obj<'py>,
-    cache_dir: &Obj<'py>,
+    doc: &Obj<'py>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let py = cx.py();
     let s2 = cx
@@ -117,7 +105,7 @@ pub(super) fn tp_chain<'py>(
         }
     }
 
-    let imagery = or_empty(setting(cx, fetcher, cache_dir, "imagery")?)?;
+    let imagery = or_empty(get(doc, "imagery")?)?;
     let aerial = or_empty(imagery.call_method1(intern!(cx.py(), "get"), (&aer,))?)?;
     let flag = env(cx, "BNGE_AERIAL")?.call_method0(intern!(cx.py(), "lower"))?;
     if flag.eq("on")? || (!flag.eq("off")? && enabled(&aerial)?) {
@@ -211,12 +199,8 @@ pub(super) fn tp_chain<'py>(
 }
 
 #[pyfunction]
-pub(super) fn tp_dem_release<'py>(
-    cx: &Ctx<'py>,
-    fetcher: &Obj<'py>,
-    cache_dir: &Obj<'py>,
-) -> PyResult<Option<Obj<'py>>> {
-    let dem = or_empty(setting(cx, fetcher, cache_dir, "dem")?)?;
+pub(super) fn tp_dem_release<'py>(cx: &Ctx<'py>, doc: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+    let dem = or_empty(get(doc, "dem")?)?;
     let on = or_empty(get(&dem, "bngmt")?)?;
     if !enabled(&on)? {
         return Ok(None);
@@ -247,12 +231,8 @@ pub(super) fn tp_dem_release<'py>(
 }
 
 #[pyfunction]
-pub(super) fn tp_decisions_on<'py>(
-    cx: &Ctx<'py>,
-    fetcher: &Obj<'py>,
-    cache_dir: &Obj<'py>,
-) -> PyResult<bool> {
-    let on = or_empty(setting(cx, fetcher, cache_dir, "decisions")?)?;
+pub(super) fn tp_decisions_on<'py>(cx: &Ctx<'py>, doc: &Obj<'py>) -> PyResult<bool> {
+    let on = or_empty(get(doc, "decisions")?)?;
     let active = enabled(&on)?;
     if active {
         cx.getattr(intern!(cx.py(), "log"))?.call_method1(
@@ -268,12 +248,8 @@ pub(super) fn tp_decisions_on<'py>(
 }
 
 #[pyfunction]
-pub(super) fn tp_lidarz_on<'py>(
-    cx: &Ctx<'py>,
-    fetcher: &Obj<'py>,
-    cache_dir: &Obj<'py>,
-) -> PyResult<bool> {
-    let active = enabled(&or_empty(setting(cx, fetcher, cache_dir, "lidarz")?)?)?;
+pub(super) fn tp_lidarz_on<'py>(cx: &Ctx<'py>, doc: &Obj<'py>) -> PyResult<bool> {
+    let active = enabled(&or_empty(get(doc, "lidarz")?)?)?;
     if active {
         cx.getattr(intern!(cx.py(), "log"))?
             .call_method1(intern!(cx.py(), "info"), ("cdn: lidar road heights on",))?;
@@ -284,10 +260,9 @@ pub(super) fn tp_lidarz_on<'py>(
 #[pyfunction]
 pub(super) fn tp_snowpack_version<'py>(
     cx: &Ctx<'py>,
-    fetcher: &Obj<'py>,
-    cache_dir: &Obj<'py>,
+    doc: &Obj<'py>,
 ) -> PyResult<Option<Obj<'py>>> {
-    let on = setting(cx, fetcher, cache_dir, "snowpack")?;
+    let on = get(doc, "snowpack")?;
     // Only JSON true opts in. An invalid version is distinct from opting out.
     if !on.is_instance_of::<PyDict>() || !get(&on, "enabled")?.is(&PyBool::new(cx.py(), true)) {
         return Ok(None);
@@ -312,11 +287,10 @@ pub(super) fn tp_word_ok(cx: &Ctx<'_>, v: &Obj<'_>) -> PyResult<bool> {
 #[pyfunction]
 pub(super) fn tp_bnwt_base<'py>(
     cx: &Ctx<'py>,
-    fetcher: &Obj<'py>,
-    cache_dir: &Obj<'py>,
+    doc: &Obj<'py>,
     release: &Obj<'py>,
 ) -> PyResult<Option<Obj<'py>>> {
-    let on = or_empty(setting(cx, fetcher, cache_dir, "bnwt")?)?;
+    let on = or_empty(get(doc, "bnwt")?)?;
     if !enabled(&on)? {
         return Ok(None);
     }
@@ -350,11 +324,10 @@ pub(super) fn tp_bnwt_base<'py>(
 #[pyfunction]
 pub(super) fn tp_cip_build<'py>(
     cx: &Ctx<'py>,
-    fetcher: &Obj<'py>,
-    cache_dir: &Obj<'py>,
+    doc: &Obj<'py>,
     release: &Obj<'py>,
 ) -> PyResult<Option<Obj<'py>>> {
-    let on = or_empty(setting(cx, fetcher, cache_dir, "cip")?)?;
+    let on = or_empty(get(doc, "cip")?)?;
     if !enabled(&on)? {
         return Ok(None);
     }
