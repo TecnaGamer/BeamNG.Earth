@@ -72,8 +72,8 @@ function M.patch(bytes, spec, mask)
   if mask == 0 then return bytes end
   local at, count, cells, band = spec[1], spec[2], spec[3], spec[4]
   if #bytes > MAX_BYTES or bytes:sub(1,4) ~= '\31\0\124\0'
-      or at < 8 or at % 1 ~= 0 or count < 1 or count > 2048 or count % 1 ~= 0
-      or at + 8 * count > #bytes or cells ~= 27 or band < 1 or band > cells then return end
+      or at < 8 or at % 1 ~= 0 or count < 1 or count > 2500 or count % 1 ~= 0
+      or at + 8 * count > #bytes or (cells ~= 24 and cells ~= 27) or band < 1 or band > cells then return end
   local uv = ffi.new('float[?]', 2 * count)
   ffi.copy(uv, bytes:sub(at + 1, at + count * 8), count * 8)
   for p = 0, 2 * count - 2, 2 do

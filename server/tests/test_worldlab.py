@@ -415,6 +415,10 @@ class RenderTest(Base):
         view = SimpleNamespace(items=[item], owner=np.array([[-1, 0, 0, 0]]),
                                tri=np.array([[-1, 0, 1, 2]]))
         np.testing.assert_array_equal(raster.stretched_ground(view), [[False, False, True, False]])
+        np.testing.assert_array_equal(raster.stretched_ground(view, 1., 2.), [[False, True, False, False]])
+        pos[3, 2] = .75  # exactly 1.25 times the footprint
+        np.testing.assert_array_equal(raster.stretched_ground(view, 1.25, 2.), [[False, False, True, False]])
+        np.testing.assert_array_equal(raster.stretched_ground(view, 1., 1.25), [[False, True, False, False]])
 
     def test_wrapped_rock_uv_and_tint(self):
         eye, target, half = scene.camera_at(self.sc, 'top:100')

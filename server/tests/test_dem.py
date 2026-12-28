@@ -44,6 +44,32 @@ class FlakyDem(demmod.Dem):
 
 
 class DemCacheTest(unittest.TestCase):
+    def test_raw_decode_reuse_is_bounded_and_tracks_the_actual_bytes(self):
+        with tempfile.TemporaryDirectory() as d:
+            dem = demmod.Dem(d)
+            self.addCleanup(dem.pool.shutdown)
+            decoded = {}
+
+            def sample():
+                return dem.sample([46.58], [7.92], 16, cached_only=True, decoded=decoded)[0]
+
+            def decode(raw, size):
+                return np.full((size, size), int(raw), np.float32)
+
+            with mock.patch.object(dem, '_mirror_get', return_value=None), \
+                    mock.patch.object(dem, '_cached_raw', return_value=b'1') as disk, \
+                    mock.patch.object(demmod, 'decode_terrarium', side_effect=decode) as codec:
+                self.assertEqual(sample(), 1)
+                self.assertEqual(sample(), 1)
+                self.assertEqual(codec.call_count, 1)
+                for n in range(2, 8):
+                    disk.return_value = str(n).encode()
+                    self.assertEqual(sample(), n)
+                self.assertEqual(len(decoded), 4)
+                disk.return_value = b'1'
+                self.assertEqual(sample(), 1)
+                self.assertEqual(codec.call_count, 7)
+
     def test_failed_fetch_is_retried(self):
         with tempfile.TemporaryDirectory() as d:
             dem = FlakyDem(d)

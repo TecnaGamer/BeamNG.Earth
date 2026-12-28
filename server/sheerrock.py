@@ -11,16 +11,18 @@ import dnp
 
 MATERIAL = 'bne_sheer_rock'
 # One grid covers the wall and its foot. Keep an integral number of
-# cells per colour sample and cap even a full tile at 1,458 triangles.
-CELLS = 27
+# cells per colour sample. The wider apron still fits in 1,152 triangles.
+CELLS = 24
 PROBE = 9
+COLOUR_CELLS = 8
 MAX_CELLS = CELLS * CELLS
 MIN_GRADE = 1.4
+APRON_GRADE = .48
 CORE_GRADE = 3.2
-MAX_OFFSET = 4.9
-SHOULDER = 3
-APRON = 3
-FEATHER = 3
+MAX_OFFSET = 6.0
+SHOULDER = 1
+APRON = 6
+FEATHER = 4
 BORDER = SHOULDER + APRON + 2 + FEATHER
 REPEAT = 168.0
 log = logging.getLogger('earthd.sheerrock')
@@ -37,7 +39,7 @@ def _tint(cache_dir, lat, lon, used, up):
     high-frequency tree/road detail that would streak down the wall."""
     import cliffcolors
     from cliffmaterial import FAR_STRATA_MEDIAN_SRGB
-    step = (lat.shape[1] - 1) // PROBE
+    step = (lat.shape[1] - 1) // COLOUR_CELLS
     sample = np.s_[::step, ::step]
     rgb = cliffcolors._samples(cache_dir, lat[sample], lon[sample]) if cache_dir else None
     reference = FAR_STRATA_MEDIAN_SRGB * 255
@@ -47,7 +49,7 @@ def _tint(cache_dir, lat, lon, used, up):
     j, i = np.divmod(used, lat.shape[1])
 
     def weights(k):
-        base = np.minimum(k // step, PROBE - 1)
+        base = np.minimum(k // step, COLOUR_CELLS - 1)
         return base, (k / step - base)[:, None]
 
     y, v = weights(j)
@@ -62,7 +64,7 @@ def _tint(cache_dir, lat, lon, used, up):
     # Pick up more of the local hue on the approach to the ground.
     # Keep the near-vertical part neutral in deep satellite shadows.
     blend = np.clip((up[:, None] - .25) / .55, 0., 1.)
-    gain = np.clip(ambient - .045 * blend + (.32 + .57 * blend) * (photo - light) / reference, .50, 1.)
+    gain = np.clip(ambient - .075 * blend + (.32 + .86 * blend) * (photo - light) / reference, .50, 1.)
     return np.column_stack((np.rint(255 * gain), np.full(len(used), 255))).astype(np.uint8)
 
 
@@ -86,28 +88,32 @@ def _coverage(steps, up):
     A hollow at the foot is not evidence of flat ground: feeding the
     overhead photo back into a tall triangle stretches it vertically."""
     wall = np.clip((.82 - up) / .63, 0., 1.)
-    depth = np.minimum(1., steps / FEATHER * (1.35 + 1.4 * wall))
+    depth = np.minimum(1., steps / FEATHER * (1. + 3.2 * wall))
     # One-cell-wide vertical jumps can span hundreds of metres and have
     # no interior vertices. Preserve their cover even at the last vertex.
     vertical = np.clip((.17 - up) / .10, 0., 1.)
     # Carry detail across the rock paint in the photo, then dissolve on
     # the gentler apron. Level ground has no rock even inside the mask.
     apron = np.clip((1. - up) / .16, 0., 1.)
-    return np.maximum((.72 + .28 * wall) * depth * apron, vertical)
+    return np.maximum((.83 + .17 * wall) * depth * apron, vertical)
 
 
 def _offset(up, step):
     """Bound the visual skin's clearance in metres. Only steep
     terrain needs the extra half-cell to clear coarser terrain triangles."""
     base = np.clip(2.08 - 2.25 * up, 0., 1.75)
-    # A little clearance over sloping ground keeps the fade visible.
-    base = np.maximum(base, .65 * np.clip((1. - up) / .12, 0., 1.))
-    return base + np.clip((.62 - up) / .22, 0., 1.) * np.minimum(.48 * step, MAX_OFFSET - 1.75)
+    # Prevent the finer terrain from poking through on a convex foot.
+    # Return to ground level as the projected layer fades.
+    base = np.maximum(base, 1.4 * np.clip((1. - up) / .23, 0., 1.))
+    # A near-vertical fold can lose almost half a cell to the terrain
+    # between samples. Only those folds need the extra clearance.
+    limit = MAX_OFFSET - 1.75 - 1.1 * np.clip((up - .10) / .10, 0., 1.)
+    return base + np.clip((.62 - up) / .22, 0., 1.) * np.minimum(.5 * step, limit)
 
 
 def _compact(indices):
     """Equivalent to unique with inverse for bounded grid and chart IDs.
-    No sorting. Largest possible ID is below 2 * (CELLS + 1)**2."""
+    No sorting. Largest possible ID is below 4 * (CELLS + 1)**2."""
     used = np.flatnonzero(np.bincount(indices))
     lut = np.empty(used[-1] + 1, dtype=np.int32)
     lut[used] = np.arange(len(used))
@@ -143,20 +149,34 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
     normals /= dnp.norm(normals, axis=1, keepdims=True)
     colors = _tint(cache_dir, grid_lat, grid_lon, used, normals[:, 2])
     # Ease the offset back into the slope on shallow shoulders.
-    pos += normals * _offset(normals[:, 2], step)[:, None]
+    offset = normals * _offset(normals[:, 2], step)[:, None]
+    pos += offset
     pos -= [*tile.box[:2], 0]
     weight = _coverage(steps.ravel()[used], normals[:, 2])
     # Invisible primitives can still write depth on the translucent path.
     tris = tris[np.any(weight[tris] > 0., axis=1)]
     if not len(tris):
         return None
-    # Split only where projection changes. Use real elevation for V.
+    # Elevation alone collapses the texture at the foot. Tilt each wall
+    # projection uphill so V includes horizontal run as the slope eases.
+    # Choose one sign per triangle. Opposite faces need separate UVs, but
+    # both use geographic coordinates so a tile boundary adds no phase.
     axes = farcliffs.projection_axes(pos, tris, np.zeros(len(tris), np.int8))
-    keys, out = _compact((2 * tris + axes[:, None]).ravel())
-    vtx = keys // 2
-    along = np.where(keys % 2, lat[vtx], lon[vtx]) * 111320.
+    downhill = normals[tris, (~axes).astype(np.intp)[:, None]]
+    charts = axes + 2 * (downhill.sum(axis=1) > 0)
+    keys, out = _compact((4 * tris + charts[:, None]).ravel())
+    vtx = keys // 4
+    chart = keys % 4
+    along = np.where(chart % 2, lat[vtx], lon[vtx]) * 111320.
     u = (along + 0.14 * z[vtx]) / REPEAT
-    v = (z[vtx] - 0.09 * along) / REPEAT
+    # Project the displaced surface, too. At the bend the shift can
+    # change the length of a single apron edge by several metres.
+    across = np.where(chart % 2, lon[vtx], lat[vtx]) * 111320.
+    # Approximate longitude scale at mid latitudes. A fixed scale
+    # keeps phase continuous along north/south tile joins.
+    across *= np.where(chart % 2, .34, .47)
+    across += .47 * np.where(chart % 2, offset[vtx, 0], offset[vtx, 1])
+    v = (.94 * (z[vtx] + offset[vtx, 2]) + np.where(chart < 2, across, -across) - .09 * along) / REPEAT
     # Vary bed thickness and lateral scale over several repeats. Smooth
     # long waves avoid kinks on triangles spanning a large height change.
     a = along / REPEAT
@@ -173,8 +193,8 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
     colors[:, :3] = np.clip(np.rint(colors[:, :3] * gain[:, None]), 0, 255)
 
     # Break up the fade along the same mineral bands, with no change
-    # at either endpoint. The maximum adjustment is .128 at half opacity.
-    weight += .32 * (patina + .6 * vein) * weight * (1. - weight)
+    # at either endpoint. The maximum adjustment is .196 at half opacity.
+    weight += .49 * (patina + .6 * vein) * weight * (1. - weight)
     # The shared road fade map's U goes from clear (0) to solid (.5).
     # Vertex alpha alone tints BeamNG's base colour.
     # The centre rows of the ramp are identical. Store the unshifted grid address in
@@ -182,8 +202,8 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
     # exactly even after the CDAE V flip. UV chart splits share an address.
     fade = np.column_stack((.5 * weight, .5 - used / 1048576.))
     # Remove whole repeats per chart before converting to float32.
-    for axis in (0, 1):
-        subset = keys % 2 == axis
+    for axis in range(4):
+        subset = chart == axis
         if subset.any():
             uv[subset] -= np.floor(uv[subset].min(axis=0))
     return dict(positions=pos[vtx], tris=out.reshape(-1, 3), normals=normals[vtx],
@@ -200,7 +220,7 @@ def stream_shape(mesh):
     raw = cdae.encode(**mesh, packed=False)
     count, size, data = cdae.decode(raw)["meshes"][0]["tverts2"]
     at = raw.find(data)
-    if size != 8 or not 0 < count <= 2 * (CELLS + 1) * (CELLS + 1) or at < 0:
+    if size != 8 or not 0 < count <= 4 * (CELLS + 1) * (CELLS + 1) or at < 0:
         return cdae.pack(raw), None
     uv = np.frombuffer(data, "<f4").reshape(count, 2)
     j, i = np.divmod(((uv[uv[:, 0] > 0, 1] - .5) * 1048576).astype(np.int32), CELLS + 1)
@@ -224,10 +244,14 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
     south, west, north, east = geotiles.info(tile.gx, tile.gy, tile.z)[2:]
     x0, y0, x1, y1 = tile.box
 
+    # The detailed grid usually reads the same elevation tiles as the
+    # probe. Keep their raw decodes only through this pair of samples.
+    decoded = {}
+
     def sample(n, border=0):
         steps = np.arange(-border, n + 1 + border) / n
         lon, lat = np.meshgrid(west + (east - west) * steps, south + (north - south) * steps)
-        h = dem.sample(lat, lon, zoom, cached_only=True)
+        h = dem.sample(lat, lon, zoom, cached_only=True, decoded=decoded)
         if not np.isfinite(h).all():
             import revisit
             revisit.fault(here=True)
@@ -240,6 +264,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
     # Include the entire stencil on both sides of a geotile edge. A wall
     # just outside this tile can still seed the shoulder inside it.
     la, lo, heights = sample(CELLS, border=BORDER)
+    decoded.clear()
     lat, lon, h = (a[BORDER:-BORDER, BORDER:-BORDER] for a in (la, lo, heights))
     halo = heights[BORDER-1:1-BORDER, BORDER-1:1-BORDER]
     g = _grade(heights, (x1 - x0) / CELLS, (y1 - y0) / CELLS)
@@ -260,7 +285,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
         apron = g[edge:-edge, edge:-edge]
         adjacent = (keep[1:-1, 1:-1] | keep[2:, 1:-1] | keep[:-2, 1:-1]
                     | keep[1:-1, 2:] | keep[1:-1, :-2])
-        keep = adjacent & (apron >= .4 * .4) & np.isfinite(apron)
+        keep = adjacent & (apron >= APRON_GRADE * APRON_GRADE) & np.isfinite(apron)
     j, i = np.nonzero(keep)
     if len(i) < 24:
         return None

@@ -432,8 +432,8 @@ def opacity_at(view, item, mask):
     return np.interp(u * len(opacity) - .5, np.arange(len(opacity)), opacity)
 
 
-def stretched_ground(view, factor=4.):
-    """Where top-down texture area on the current surface expands by at least factor."""
+def stretched_ground(view, factor=4., below=None):
+    """Where top-down texture area expands by at least factor, optionally below an upper limit."""
     out = np.zeros(view.owner.shape, bool)
     for i in np.unique(view.owner):
         if i < 0:
@@ -445,6 +445,8 @@ def stretched_ground(view, factor=4.):
         normals = np.cross(b - a, c - a)
         area = np.linalg.norm(normals, axis=1)
         steep = (area > 0) & (np.abs(normals[:, 2]) * factor <= area)
+        if below is not None:
+            steep &= np.abs(normals[:, 2]) * below > area
         out[mask] = steep[remap]
     return out
 

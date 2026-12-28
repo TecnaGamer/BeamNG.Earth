@@ -608,9 +608,9 @@ do  -- The north wall arrives and goes. Only the visual edge is replaced.
   local ffi = require('ffi')
   local edge = require('beamngEarth/cliffedge')
   local originalOpen, mkdir = io.open, FS.directoryCreate
-  local v = ffi.new('float[6]', {.5,.5+27*28/1048576, .4,.5+24*28/1048576, .5,.5+21*28/1048576})
+  local v = ffi.new('float[6]', {.5,.5+24*25/1048576, .4,.5+21*25/1048576, .5,.5+18*25/1048576})
   local src = '\31\0\124\0head' .. ffi.string(v, 24) .. 'tail'
-  local spec = {8,3,27,6,8}
+  local spec = {8,3,24,6,8}
   local writes = 0
   T.check(not edge.patch(src:sub(1, 30), spec, 8), 'a truncated vector cannot be patched')
   T.check(edge.patch(src, spec, 0) == src, 'interior keeps the original bytes')
@@ -619,13 +619,18 @@ do  -- The north wall arrives and goes. Only the visual edge is replaced.
   ffi.copy(out, patched:sub(9,32), 24)
   T.check(out[0] == 0 and out[2] == v[2]/2 and out[4] == .5 and patched:sub(33) == 'tail',
     'only the exposed edge fades, with a smooth halfway point')
+  local old = ffi.new('float[2]', {.5,.5+27*28/1048576})
+  local oldSrc = src:sub(1,8) .. ffi.string(old, 8)
+  local oldFade = edge.patch(oldSrc, {8,1,27,6,8}, 8)
+  T.check(oldFade and oldFade:sub(9,12) == string.rep(string.char(0), 4), 'previous grid still fades')
+  T.check(not edge.patch(src, {8,3,25,6,8}, 8), 'unsupported grid rejected')
   local links = edge.neighbours(key)
   local neighbours = {}
   for i, k in ipairs(links) do
-    neighbours[k] = { parts={cliff=true}, cliffEdge={spec={8,3,27,6,255}} }
+    neighbours[k] = { parts={cliff=true}, cliffEdge={spec={8,3,24,6,255}} }
   end
   neighbours[links[7]] = nil
-  T.check(edge.mask(links, {8,3,27,6,255}, neighbours) == 64, 'missing NW corner tapers on both joined sides')
+  T.check(edge.mask(links, {8,3,24,6,255}, neighbours) == 64, 'missing NW corner tapers on both joined sides')
   T.check(edge.patch(src, spec, 64) == patched, 'corner and adjacent wall agree along the shared edge')
   FS.directoryCreate = function() end
   io.open = function(path, mode)
@@ -636,7 +641,7 @@ do  -- The north wall arrives and goes. Only the visual edge is replaced.
   local north = geotile.key(gx, gy-1)
   local function send(k, name, sides)
     return roads.onTile({anchorId=1, key=k, h=name, data={cliff={shape=name, pos={-110,-110,0},
-      edge={8,3,27,6,sides}}}}, 1, A)
+      edge={8,3,24,6,sides}}}}, 1, A)
   end
   T.check(send(key, '/s/wall.cdae', 8), 'projected wall accepted')
   run(1, A)
