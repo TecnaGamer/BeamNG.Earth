@@ -1,4 +1,4 @@
-"""bgsigns: Bulgaria's С7 bend boards and Д11 / Д12 town signs (Наредба № РД-02-21-1 от 2023), the Transliteration
+"""bgsigns: Bulgaria's С7 bend boards and rail beacons (Наредба № РД-02-21-1 от 2023), the Transliteration
 Act's Latin names."""
 import json
 import math
@@ -36,11 +36,6 @@ class TransliterationTest(unittest.TestCase):
         self.assertEqual(bgsigns.translit("Ия"), "Ia", "final ия: ia (Art. 5 (2))")
         self.assertEqual(bgsigns.translit("Ияново"), "Iyanovo", "not at the end: и-я")
         self.assertEqual(bgsigns.translit("ЖАБА"), "ZHABA")
-
-    def test_every_letter_of_a_name_is_in_the_atlas(self):
-        glyphs = bgsigns.lettering()["glyphs"]
-        for name in ("Стара Загора", "Велико Търново", "Гоце Делчев", "Ѝ"):
-            self.assertTrue(all(c in glyphs for c in name + bgsigns.translit(name)), name)
 
 
 class C7Test(unittest.TestCase):
@@ -82,56 +77,8 @@ class C7Test(unittest.TestCase):
         self.assertTrue(all(len(b) == 1 and b[0][1] == -1 for _, b, _ in one), "one-way: one board, pointing left")
 
 
-class TownTest(unittest.TestCase):
-    LINE = np.array([[0.0, 0.0], [1000.0, 0.0]])
-
-    def built(self, start, end):
-        p, s = bgsigns._resample(self.LINE, bgsigns.TOWN_STEP_M)
-        return (s >= start) & (s < end)
-
-    def test_town_edges(self):
-        self.assertEqual(bgsigns.town_edges(self.LINE, self.built(400.0, 900.0)), [(400.0, 1)])
-        self.assertEqual(bgsigns.town_edges(self.LINE, self.built(0.0, 600.0)), [(600.0, -1)], "leaving: in against")
-        self.assertEqual(bgsigns.town_edges(self.LINE, self.built(400.0, 460.0)), [], "a short run is not a town")
-        flicker = self.built(400.0, 900.0)
-        flicker[50:53] = False
-        self.assertEqual(bgsigns.town_edges(self.LINE, flicker), [(400.0, 1)], "a gap in the land cover is bridged")
-        self.assertEqual(bgsigns.town_edges(self.LINE, self.built(60.0, 900.0)), [], "too little road outside it")
-        speckle = self.built(400.0, 900.0)
-        speckle[20:26] = [True, False, True, False, True, False]
-        speckle[60:66] = [False, True, False, True, False, True]
-        self.assertEqual(bgsigns.town_edges(self.LINE, speckle), [(400.0, 1)], "speckled land cover: one edge")
-
-    def test_d11_and_d12(self):
-        got = bgsigns.town_signs(self.LINE, 7.0, "primary", False, 1, self.built(400.0, 900.0),
-                                 lambda q: "Стара Загора" if q[0] > 400 else "")
-        self.assertEqual(sorted(g["kind"] for g in got), ["d11", "d12"])
-        d11 = next(g for g in got if g["kind"] == "d11")
-        np.testing.assert_allclose(d11["travel"], [1.0, 0.0])
-        np.testing.assert_allclose(d11["point"], [400.0 - bgsigns.TOWN_BEFORE_M, -3.5 - bgsigns.TOWN_SIDE_M],
-                                   err_msg="before the built-up area, on the right")
-        d12 = next(g for g in got if g["kind"] == "d12")
-        self.assertGreater(d12["point"][1], 0.0, "the traffic coming out: its right")
-        self.assertEqual(d11["latin"], "Stara Zagora", "a republican road: in Latin too")
-        local = bgsigns.town_signs(self.LINE, 5.0, "unclassified", False, 1, self.built(400.0, 900.0),
-                                   lambda q: "Ряхово")
-        self.assertEqual({g["latin"] for g in local}, {""}, "a municipal road: Cyrillic only")
-        self.assertEqual(bgsigns.town_signs(self.LINE, 7.0, "primary", False, 1, self.built(400.0, 900.0),
-                                            lambda q: ""), [], "no place known: no sign")
-        oneway = bgsigns.town_signs(self.LINE, 7.0, "primary", True, 1, self.built(400.0, 900.0), lambda q: "Х")
-        self.assertEqual([g["kind"] for g in oneway], ["d11"])
-
-
 class MeshTest(unittest.TestCase):
     def test_signs_are_drawn(self):
-        m = bgsigns.Mesh((0.0, 0.0, 0.0))
-        m.town({"kind": "d12", "point": np.zeros(2), "travel": np.array([0.0, 1.0]), "name": "Стара Загора",
-                "latin": "Stara Zagora"}, 0.0, 0.0)
-        p, t, uv, mats, mi = m.result()
-        self.assertEqual(mats, bgsigns.MATERIALS)
-        self.assertEqual(set(mi.tolist()), {bgsigns.WHITE, bgsigns.RED, bgsigns.METAL, bgsigns.LETTERS, bgsigns.BLACK})
-        face = [k for k in range(len(t)) if mi[k] == bgsigns.WHITE]
-        self.assertGreater(p[t[face].ravel(), 2].min(), bgsigns.TOWN_BOTTOM_M - 0.01, "its lower edge 1.5 m up")
         m = bgsigns.Mesh((0.0, 0.0, 0.0))
         m.c7(np.zeros(2), [(np.array([-0.7071, -0.7071]), -1), (np.array([0.7071, -0.7071]), 1)],
              np.array([0.0, 1.0]), 0.0, 0.0)
@@ -158,32 +105,13 @@ class MeshTest(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             mats = json.load(f)
         self.assertLessEqual(set(bgsigns.MATERIALS), set(mats))
-        atlas = mats["bne_bg_letters_black"]["Stages"][0]["opacityMap"]
-        self.assertTrue(atlas.endswith(".dds"), "the game loads only DDS (tools/mod_textures_dds.py)")
-        # (made at install from its lossless source: modtextures' manifest and mod/texture_sources)
-        import sys
-        sys.path.insert(0, str(ROOT))
-        import modtextures
-        rel = atlas.lstrip("/")
-        self.assertIn(rel, modtextures.manifest(), atlas)
-        self.assertTrue((ROOT / "mod" / "texture_sources" / rel).with_suffix(".webp").exists(), atlas)
 
 
 class TileTest(unittest.TestCase):
-    def test_rows_of_a_rural_bend_and_a_town(self):
-        class Frame:
-            enu_to_geodetic = staticmethod(lambda x, y, z: (np.asarray(y) * 1e-5, np.asarray(x) * 1e-5, z))
-        sp = roads.Spec(7.0, "paved", False, "primary", False)
-        line = np.array([[0.0, 0.0], [1000.0, 0.0]])
-        urban = lambda la, lo: np.asarray(lo) * 1e5 >= 400.0     # noqa: E731
-        posts, towns = bgsigns.rows([("a", sp, bend(100.0, 90.0)), ("b", sp, line)], Frame, urban,
-                                    lambda la, lo: "Ихтиман")
-        self.assertTrue(posts)
-        self.assertEqual(sorted(t["kind"] for t in towns), ["d11", "d12"])
-        self.assertEqual(towns[0]["latin"], "Ihtiman")
-        town_road = roads.Spec(7.0, "paved", True, "primary", False)
-        posts, _ = bgsigns.rows([("a", town_road, bend(100.0, 90.0))], Frame, None, None)
-        self.assertEqual(posts, [], "no С7 in a town")
+    def test_a_rural_bends_posts(self):
+        rural, town = (roads.Spec(7.0, "paved", urban, "primary", False) for urban in (False, True))
+        self.assertTrue(bgsigns.bend_posts([("a", rural, bend(100.0, 90.0))]))
+        self.assertEqual(bgsigns.bend_posts([("a", town, bend(100.0, 90.0))]), [], "no С7 in a town")
 
 
 class RailBeaconTest(unittest.TestCase):
@@ -273,7 +201,7 @@ class RailBeaconTest(unittest.TestCase):
 
         sp = roads.Spec(7.0, "paved", False, "primary", False)
         mesh = bgsigns.build_tile(Frame, (0.0, -50.0, 250.0, 50.0), lambda la, lo: np.zeros_like(la),
-                                  [("r", sp, self.ROAD)], None, None, rail_lines=[self.RAIL])
+                                  [("r", sp, self.ROAD)], None, rail_lines=[self.RAIL])
         self.assertIsNotNone(mesh)
         _p, _t, _uv, _mats, mi = mesh
         self.assertEqual(set(mi.tolist()), {bgsigns.WHITE, bgsigns.RED, bgsigns.METAL})
@@ -293,7 +221,7 @@ class ReviewTest(unittest.TestCase):
         road = np.array([[0.0, 0.0], [600.0, 0.0]])
         rail = RailBeaconTest.RAIL
         build = lambda at: bgsigns.build_tile(self.Frame, (0.0, -50.0, 250.0, 50.0),  # noqa: E731
-                                              lambda la, lo: np.zeros_like(la), [("r", sp, road)], None, None,
+                                              lambda la, lo: np.zeros_like(la), [("r", sp, road)], None,
                                               rail_lines=[rail], country_at=at)
         self.assertIsNotNone(build(lambda la, lo: "BG"))
         self.assertIsNotNone(build(lambda la, lo: None), "no border data there: kept")
@@ -302,27 +230,30 @@ class ReviewTest(unittest.TestCase):
         self.assertIsNotNone(part)
         self.assertLess(float(part[0][:, 0].max()), 125.0, "only the Bulgarian side's")
 
-    def test_places_not_on_disk_yet_fault_the_build(self):
-        """A place cell not ready gave "" (no town signs) and the tile was kept without them."""
-        from types import SimpleNamespace
+    def test_no_place_name_boards_of_its_own(self):
+        """With Town signs off it drew its own boards at the town edges, and a tile whose place names were not on disk
+        was built again at every visit: a road into a town gets nothing here, and no fault."""
         from unittest import mock
-        import placenames
         import revisit
-        pn = mock.Mock()
-        pn.ready.return_value = False
-        with mock.patch.object(placenames, "PlaceNames", return_value=pn), \
-                mock.patch.object(revisit, "fault") as fault:
-            place = bgsigns.places(SimpleNamespace(cache_dir="/nonexistent-bg-test"))
-            self.assertEqual(place(42.69, 23.32), "")
-        fault.assert_called_once_with(here=True)
-        bgsigns._place_names.pop("/nonexistent-bg-test", None)
+        import signstream
+        sp = roads.Spec(7.0, "paved", False, "primary", False)
+        line = np.array([[0.0, 0.0], [1000.0, 0.0]])
+        context = mock.Mock(urban=lambda la, lo: np.asarray(lo) * 1e5 >= 400.0)
+        with mock.patch.object(bgsigns, "roads_near", return_value=[("r", sp, line)]), \
+                mock.patch.object(bgsigns, "rail_crossings", return_value=[]), \
+                mock.patch.object(roads, "tile_bbox", return_value=(0.0, -50.0, 1000.0, 50.0)), \
+                mock.patch.object(signstream.log, "warning") as warned, mock.patch.object(revisit, "fault") as fault:
+            self.assertIsNone(signstream._bulgaria(self.Frame, 0, 0, lambda la, lo: np.zeros_like(la), context, [],
+                                                   False))
+        warned.assert_not_called()
+        fault.assert_not_called()
 
     def test_a_failed_tile_is_not_kept(self):
         from unittest import mock
         import signstream
         with mock.patch.object(bgsigns, "roads_near", side_effect=RuntimeError("boom")), \
                 mock.patch.object(signstream, "_short") as short:
-            self.assertIsNone(signstream._bulgaria(None, self.Frame, 0, 0, None, None, [], False))
+            self.assertIsNone(signstream._bulgaria(self.Frame, 0, 0, None, None, [], False))
         short.assert_called_once()
 
 

@@ -93,9 +93,9 @@ def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, width
     autobahn = _autobahn(md, frame, tx, ty, elev, context, left_hand) if german else None
     speeds = _speeds(frame, tx, ty, elev, context, decks, left_hand, mph, speedsigns.style(country, us), dej, towns,
                      country)
-    if str(country or '').upper() in bgsigns.COUNTRIES:      # (Bulgaria's С7, and its Д11 / Д12 unless the town signs
-        # (townentry, Settings > World > Town signs) are on: they sign the same town edges)
-        speeds = bgsigns.merge(speeds, _bulgaria(md, frame, tx, ty, elev, context, decks, left_hand, towns is None))
+    if str(country or '').upper() in bgsigns.COUNTRIES:      # (its bend boards and rail beacons; the towns' boards are
+        # townentry's, and none stand with Settings > World > Town signs off)
+        speeds = bgsigns.merge(speeds, _bulgaria(frame, tx, ty, elev, context, decks, left_hand))
     dir_mesh, dir_faces = (_dirs(md, frame, tx, ty, elev, context, decks, left_hand, mph, out_dir, vfs_dir, aid,
                                  autobahn=german) if dirs else (None, {}))
     rsign_mesh = _rsigns(md, frame, tx, ty, elev, context, decks, left_hand, mph, country) if rsigns else None
@@ -144,15 +144,14 @@ _warned = -float('inf')
 _bg_warned = -float('inf')
 
 
-def _bulgaria(md, frame, tx, ty, elev, context, decks, left_hand, town_signs=True):
-    """bgsigns.build_tile, or None: optional scenery never stops the other signs. town_signs: the Д11 / Д12 too (not
-    while townentry's town signs are on)."""
+def _bulgaria(frame, tx, ty, elev, context, decks, left_hand):
+    """bgsigns.build_tile, or None: optional scenery never stops the other signs."""""
     global _bg_warned
     try:
         box = roads.tile_bbox(tx, ty)
         import navgraph
         return bgsigns.build_tile(frame, box, elev, bgsigns.roads_near(frame, box, context, left_hand),
-                                  context.urban, bgsigns.places(md) if town_signs else None, decks,
+                                  context.urban, decks,
                                   rail_lines=bgsigns.rail_crossings(frame, box, context),
                                   country_at=navgraph.border_country)
     except Exception as error:

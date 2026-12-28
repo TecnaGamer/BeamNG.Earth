@@ -262,26 +262,21 @@ class RoadsTest(unittest.TestCase):
         parts = signs([road("a", x1=195.0)], self.VILLAGE) + signs([road("b", x0=195.0)], self.VILLAGE)
         self.assertEqual(sorted((r[0], r[1], r[2]) for r in parts), sorted((r[0], r[1], r[2]) for r in whole))
 
-    def test_cross_segment_short_gap_and_blip_smoothing(self):
-        """drop_short_gaps across connected road segments: a 120 m gap (< MAX_GAP_M) and a < MIN_RUN_M blip straddling
-        a segment join are dropped, while a 400 m gap (> MAX_GAP_M) keeps both crossings."""
-        def split_gap(built_half):
-            v = commune("V", -1500, -1500, 1500, 1500,
-                        lambda x, y: ~((np.asarray(x) > -built_half) & (np.asarray(x) < built_half)))
-            return signs([road("a", x0=-500.0, x1=0.0), road("b", x0=0.0, x1=500.0)], [v])
-
-        # 200 m unbuilt strip -> ~120 m agglo gap (< MAX_GAP_M = 300 m) across the join at x = 0
-        self.assertEqual(split_gap(100.0), [])
-        # 480 m unbuilt strip -> 400 m agglo gap (> MAX_GAP_M = 300 m): both exit and re-entry kept
-        kept = split_gap(240.0)
-        self.assertEqual(sorted(r[0] for r in kept), [ts.G_ENTRY, ts.G_ENTRY, ts.G_EXIT, ts.G_EXIT])
-        self.assertEqual(sorted({round(r[1]) for r in kept}), [-200, 200])
-
-        # ~69 m inside-town blip (< MIN_RUN_M = 100 m) straddling the join at (0, 30)
-        corner = commune("V", -1500, -1500, 1500, 1500, lambda x, y: (np.asarray(x) >= 0.0) & (np.asarray(y) <= 0.0))
-        a = poly_road("a", [(-300.0, -270.0), (0.0, 30.0)])
-        b = poly_road("b", [(0.0, 30.0), (300.0, 330.0)])
-        self.assertEqual(signs([a, b], [corner]), [])
+    def test_two_streets_off_a_bypass_keep_their_signs(self):
+        """Two streets lead from a bypass into the same town, 100 to 200 m apart: each has its own entry and exit
+        sign (a pass over connected roads took them for one short gap in the town, review of PR #1509)."""
+        for country in ("FR", "BG"):
+            for apart in (100.0, 150.0, 200.0):
+                v = commune("V", -1500, -1500, 1500, 1500, lambda x, y: np.asarray(y) >= 80.0)
+                v = v._replace(country=country)
+                bypass = [poly_road("w", [(-500.0, 0.0), (0.0, 0.0)], cls="secondary"),
+                          poly_road("m", [(0.0, 0.0), (apart, 0.0)], cls="secondary"),
+                          poly_road("e", [(apart, 0.0), (700.0, 0.0)], cls="secondary")]
+                streets = [poly_road("a", [(0.0, 0.0), (0.0, 500.0)], cls="tertiary"),
+                           poly_road("b", [(apart, 0.0), (apart, 500.0)], cls="tertiary")]
+                got = signs(bypass + streets, [v])
+                self.assertEqual(sorted(r[0] for r in got), [ts.G_ENTRY, ts.G_ENTRY, ts.G_EXIT, ts.G_EXIT],
+                                 (country, apart))
 
     def test_the_same_signs_whichever_tile_draws_them(self):
         r = road("r")
