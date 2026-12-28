@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compare the elevation that the native server downloads itself with the Python server's. By hand, not in CI.
 
-Both get the same files from a small tile host on this computer: packs made here, or with --packs real ones (a folder
-as below the tile host's dem/mapterhorn/0.0.13). For each place, equal must be:
+Both get the same files from a small tile host on this computer: packs and regional archives made here, or with --packs
+real packs (a folder as below the tile host's dem/mapterhorn/0.0.13). For each place, equal must be:
   A  the requests, and the files that they leave in an empty cache (Python: dem.Dem for the points of the survey, of
      both blocks and of a ground question; native: earth-launcher --server with BNGEARTH_FETCH_ELEVATION=1);
   B  both terrain blocks, their numbers and the ground heights: native from its own downloads, native and the Python
@@ -10,8 +10,10 @@ as below the tile host's dem/mapterhorn/0.0.13). For each place, equal must be:
   C  the same from the cache that native filled: the Python server offline, and native offline with the option;
   D  a ground question that reads a coarse tile which only a tile of zoom 13 can decide (made packs only): no answer
      while that tile is not there, and the Python server's when it is.
-A place that the file list gives finer tiles must fail without a request for a zoom 12 pack. So must a place where the
-Python server asks for Canada's lidar mosaic, and only such a place.
+A place whose archive the file list names without its MD5 must fail without a request for a zoom 12 pack. So must a
+place where the Python server asks for Canada's lidar mosaic, and only such a place.
+Two differences in A are known (see agreed): native loads a tile or two of zoom 13 where no table says what a coarser
+one is made from, and joins the requests for zoom 13 and 14 at a place that has nothing finer.
 
     .venv/bin/python tools/native_elevation_check.py [--program EARTH_LAUNCHER] [--packs FOLDER] [--place NAME]...
         [--within KM] [--controls] [--server FOLDER] [--keep FOLDER]
@@ -20,6 +22,7 @@ With the real file list a far question can need finer tiles, as in D. Then it ge
 """
 import argparse
 from collections import Counter
+import gzip
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -29,6 +32,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -42,18 +46,26 @@ from native_worker_check import Peer, SERVER, compared    # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = "0.0.13"
 AT = f"/dem/mapterhorn/{RELEASE}/"
+BINDINGS = "/dem/mapterhorn/archives.json"
 # Papeete: the class of its tiles is unknown, so the file list decides. Reykjavik and Torshavn: lidar, but no tile
-# finer than zoom 12. Four packs meet at the corner, at zoom 10 and at zoom 12. Lisbon has finer tiles. At Norilsk the
-# points near the anchor need zoom 11, in the south zoom 10. Taupo: lidar also at the coarse zooms.
+# finer than zoom 12. Four packs meet at the corner, at zoom 10 and at zoom 12. At Norilsk the points near the anchor
+# need zoom 11, in the south zoom 10. Taupo: lidar also at the coarse zooms. Those of ARCHIVES have finer tiles: Lisbon
+# all of them, Sydney only up to zoom 14. At Folkestone many are absent, and what answers is of zoom 15, 13 or 12. Two
+# archives meet near Dole, one of them without an entry in archives.json. At Hagatna, up to zoom 13, the class of two
+# survey tiles is unknown. Berlin's archive has no MD5 in the list.
 PLACES = {"Athens": (37.98, 23.73), "Cape Town": (-33.93, 18.42), "Reykjavik": (64.15, -21.94), "Male": (4.175, 73.51),
           "Santorini": (36.42, 25.43), "Papeete": (-17.54, -149.57), "corner": (-24.527135, -67.5),
           "Torshavn": (62.012, -6.772), "Lisbon": (38.72, -9.14), "Norilsk": (69.35, 88.2), "south": (-79.0, 20.0),
           "Delhi": (28.61, 77.21), "Taupo": (-38.7, 176.1), "date line": (0.01, 179.99), "Boston": (42.36, -71.06),
           "Seattle": (47.61, -122.33), "Iqaluit": (63.75, -68.52), "south of the outline": (44.827, -73.17),
-          "edge of the outline": (44.8499, -73.17), "Toronto": (43.65, -79.38)}
+          "edge of the outline": (44.8499, -73.17), "Toronto": (43.65, -79.38),
+          "Sydney": (-33.87, 151.21), "Folkestone": (50.96, 1.14), "Dole": (47.3, 5.625), "Hagatna": (13.45, 144.75),
+          "Berlin": (52.52, 13.405)}
 # At the outline (hrdem.covers) the limit is 44.85 degrees north, and the zoom 12 tile that reaches across it begins at
 # 44.8403. All of that tile belongs to the outline. (Only the made file list has no finer tiles at Boston and Seattle.)
-LISTED = "Lisbon"
+LISTED = "Berlin"
+ARCHIVES = {"Lisbon": 17, "Sydney": 14, "Folkestone": 17, "Dole": 17, "Hagatna": 13}         # (and their deepest zoom)
+UNBOUND = "6-33-22.pmtiles"
 CANADA = ("Toronto", "edge of the outline")
 FLAGS = [flag for flag in SERVER if flag != "--offline"] + ["--surface", "off", "--roads", "off", "--grading", "off"]
 OPTION = {"BNGEARTH_FETCH_ELEVATION": "1"}
@@ -125,6 +137,7 @@ def made_tile(zoom, x, y):
     u, v = (u + x) * s * 7, (v + y) * s * 7
     h = 90 + 100 * np.sin(u * 1.1) * np.cos(v * 0.9) + 50 * np.sin(u * 5 + v) + 30 * np.cos(v * 9)
     h[(np.floor(u * 11) + np.floor(v * 11)) % 9 == 0] += 25
+    h += 7 * max(0, zoom - 12)      # (so that the zoom which answers shows in the heights)
     if zoom < 12 and zoom != 10:
         wide = 2 * dem.hole_px(zoom, y)
         column = np.arange(512) % (2 * wide + 10)
@@ -149,10 +162,91 @@ def made_files():
             tiles[i] = tiles.get(i) or made_tile(*key)
     files = {tilepack.path(*pack): tilepack.build(*pack, min(3, pack[0]), tiles) for pack, tiles in packs.items()}
     files["index.bin"] = tilepack.index_build(3, 12, packs)
-    cell = "6-%d-%d" % tuple(int(v) for v in tile_xy(*PLACES[LISTED], 6))
-    items = [{"name": "planet.pmtiles", "max_zoom": 12}, {"name": cell + ".pmtiles", "max_zoom": 17}]
+    items = [{"name": "planet.pmtiles", "max_zoom": 12},
+             {"name": "6-%d-%d.pmtiles" % tuple(int(v) for v in tile_xy(*PLACES[LISTED], 6)), "max_zoom": 17}]
+    bound = {}
+    for name, depth, keys in made_archives():
+        body = Archive.of({key: made_tile(*key) for key in keys}, depth)
+        md5 = hashlib.md5(body).hexdigest()
+        items.append({"name": name, "md5sum": md5, "size": len(body), "min_zoom": 13, "max_zoom": depth})
+        body.tag = f'"{md5}-7"'
+        files["/mapterhorn/mapterhorn/" + name] = body
+        if name == UNBOUND:         # (here the first host has another version)
+            files["/" + name] = other = Archive(body)
+            other.tag, other.tiles = f'"{md5}"', body.tiles
+        else:
+            bound[name] = {"md5": md5, "size": len(body), "mirrors": {"data.source.coop": body.tag}}
     files["download_urls.json"] = json.dumps({"version": RELEASE, "items": items}).encode()
+    files[BINDINGS] = json.dumps({"format": 1, "archives": bound}).encode()
     return files
+
+
+def children(keys):
+    """The two tiles of zoom 13 for each of these whose class is unknown. They show whether it is made from lidar."""
+    import dem
+    classes, out = dem._class12_decoded(), {}           # (two bits for each tile of zoom 12)
+    for zoom, x, y in (key for key in keys if key[0] <= 12):
+        x, y = middle(zoom, x, y)
+        if classes[1024 * y + x // 4] >> x % 4 * 2 & 3 == 0:
+            out[x, y] = [(13, 2 * x + i, 2 * y + i) for i in (0, 1)]
+    return out
+
+
+def made_archives():
+    """(name, deepest zoom, tiles) of each: what the blocks and the points at its places read, and all above it."""
+    cells = {}
+    for place, depth in ARCHIVES.items():
+        at = PLACES[place]
+        points = answering(at)
+        keys = {key for key in points if key[0] > 12} | reach(at, 16, 1700)
+        keys = {(z, x >> k - z, y >> k - z) for k, x, y in keys for z in range(13, min(k, depth) + 1)}
+        if place == "Folkestone":
+            keys = {(z, x, y) for z, x, y in keys if (z == 16 and (x // 2 + y // 2) % 3 and (x + 2 * y) % 7) or
+                    (z == 15 and (x + y) % 3 == 0) or (z == 13 and x % 2)}
+        for (x, y), pair in children(reach(at, 10, 15100) | points).items():
+            keys -= set(pair)
+            keys |= set((pair[:1], pair[1:], ())[(x + y) % 3])
+        for z, x, y in keys:
+            cells.setdefault((x >> z - 6, y >> z - 6), (set(), depth))[0].add((z, x, y))
+    return [("6-%d-%d.pmtiles" % cell, depth, keys) for cell, (keys, depth) in cells.items()]
+
+
+class Archive(bytes):
+    """A PMTiles file with an ETag. Its directory is a second read, behind the first 16 KiB."""
+    tag, tiles = None, {}
+
+    @classmethod
+    def of(cls, tiles, depth):
+        import fast
+        rows, offset = [], 0
+        for number, key in sorted((fast._ef.pmt_tile_id(*key), key) for key in tiles):
+            rows.append((number, 1, len(tiles[key]), offset, key))
+            offset += len(tiles[key])
+
+        def directory(rows):
+            steps = [b[0] - a[0] for a, b in zip([(0,), *rows], rows)]
+            values = [len(rows), *steps, *(r[1] for r in rows), *(r[2] for r in rows), *(r[3] + 1 for r in rows)]
+            out = bytearray()
+            for v in values:
+                while v > 127:
+                    out.append(v & 127 | 128)
+                    v >>= 7
+                out.append(v)
+            return gzip.compress(bytes(out), mtime=0)
+
+        leaf = directory(rows)
+        root = directory([(rows[0][0], 0, len(leaf), 0)])
+        start = 16384 + len(leaf)
+        head = b"PMTiles\x03" + struct.pack("<11Q", 127, len(root), 127, 0, 16384, len(leaf), start, offset,
+                                            *[len(rows)] * 3) + bytes([1, 2, 1, 4, 13, depth])
+        self = cls(head.ljust(127, b"\0").__add__(root).ljust(16384, b"\0") + leaf + b"".join(tiles[r[4]] for r in rows))
+        self.tiles = {start + r[3]: r[4] for r in rows}
+        return self
+
+    def within(self, span):
+        """The tiles in a range."""
+        first, last = (int(v) for v in span.removeprefix("bytes=").split("-"))
+        return [key for at, key in self.tiles.items() if first <= at <= last]
 
 
 class Host:
@@ -165,14 +259,24 @@ class Host:
             protocol_version = "HTTP/1.1"
 
             def do_GET(self):
-                body = files.get(self.path.removeprefix(AT)) if self.path.startswith(AT) else None
-                self.send_response(404 if body is None else 200)
+                body, more = files.get(self.path.removeprefix(AT)), {}
+                status, tag = 404 if body is None else 200, getattr(body, "tag", None)
+                span = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+                if tag and self.headers.get("If-Match", tag) != tag:
+                    status, body = 412, b""
+                elif tag and span:
+                    first, end, whole = int(span[1]), min(int(span[2]) + 1, len(body)), len(body)
+                    status, body = 206, body[first:end]
+                    more = {"ETag": tag, "Content-Range": f"bytes {first}-{end - 1}/{whole}"}
+                self.send_response(status)
+                for header, value in more.items():
+                    self.send_header(header, value)
                 self.send_header("Content-Length", str(len(body or b"")))
                 self.end_headers()
                 self.wfile.write(body or b"")
 
             def log_request(self, *_):
-                asked.append((self.command, self.path, *map(self.headers.get, ("Range", "User-Agent",
+                asked.append((self.command, self.path, *map(self.headers.get, ("Range", "If-Match", "User-Agent",
                                                                                "Accept-Encoding"))))
 
             def log_message(self, *_):
@@ -265,6 +369,8 @@ def fill(base, cache, lat, lon):
     import earthd
     import geodesy
     import heightmap
+    import mtarchive
+    mtarchive.MIRRORS = base + "/mapterhorn/mapterhorn/{name}", base + "/{name}"
     store = dem.Dem(cache + "/dem", fetcher=netfetch.Fetcher(stats_dir=cache + "/netstats"))
     frame, zoom = geodesy.EnuFrame(lat, lon), dem.zoom_for(lat, 1.25, dem.FINE_ZOOM)
     earthd.survey_q(frame, store, 2048 * heightmap.SQUARE)
@@ -291,6 +397,9 @@ def python_fill(server, top, host, place):
 def stored(cache):
     """{name: digest, or the rows of a column's index of absent tiles without their times}."""
     out = {}
+    bindings = cache / "dem" / "mtarchive" / "v2" / "bindings.json"
+    if bindings.exists():
+        out[bindings.name] = hashlib.sha256(bindings.read_bytes()).hexdigest()
     for top in (cache / "dem" / "mapterhorn", cache / "dem" / "bngmt"):
         for path in top.rglob("*"):
             name = path.relative_to(cache).as_posix()
@@ -301,6 +410,34 @@ def stored(cache):
     return out
 
 
+def agreed(python, native, place, files):
+    """Both sides without the known differences, the names of the tiles that native loads for a class, and what is
+    wrong with them. Tiles of zoom 13 and 14 count as files only: for a place that has nothing finer the Python server
+    asks for each alone, and for that of zoom 13 also when it has the one of zoom 14."""
+    (asked, theirs), (asked2, own), folder = python, native, f"dem/mapterhorn/{RELEASE}/"
+    theirs, extra = {k: list(v) if isinstance(v, list) else v for k, v in theirs.items()}, []
+    for pair in children(reach(place, 10, 15100) | reach(place, 12, 1700) | answering(place)).values():
+        names = [f"{folder}13/{x}/{y}.webp" for _, x, y in pair]
+        extra += [name for name in names if name in own and name not in theirs]
+        (_, x, y), column = pair[1], f"{folder}13/{pair[1][1]}/_misses"
+        if names[0] in own and y in theirs.get(column, []) and y not in own.get(column, []):
+            theirs[column].remove(y)                    # (native does not look for the second after the first)
+    for name in [name for name in theirs if name not in own and re.search(r"/13/\d+/\d+.webp$", name)]:
+        x, y = (int(v) for v in re.findall(r"\d+", name)[-2:])
+        if any(f"{folder}14/{2 * x + i}/{2 * y + j}.webp" in own for i in (0, 1) for j in (0, 1)):
+            del theirs[name]
+
+    def coarse(k):
+        zooms = {key[0] for key in files[k[1]].within(k[2])} if k[2] and k[1] in files else set()
+        return bool(zooms) and max(zooms) < 15
+
+    counts = [sum(map(coarse, side)) for side in (asked, asked2)]
+    why = [f"requests: {counts[1]} for tiles of zoom 13 and 14, Python {counts[0]}"
+           ] if counts[1] > counts[0] + len(extra) else []
+    return (([k for k in asked if not coarse(k)], {k: v for k, v in theirs.items() if v}),
+            ([k for k in asked2 if not coarse(k)], {k: v for k, v in own.items() if k not in extra}), extra, why)
+
+
 def differ(python, native):
     """What is not equal in A, named."""
     (asked, files), (asked2, files2) = python, native
@@ -308,7 +445,7 @@ def differ(python, native):
     if set(asked) != set(asked2):
         bad.append(f"requests: {sorted(set(asked) ^ set(asked2), key=str)[:4]}")
     # (Python's threads may ask for index.bin at once: dem._cdn_index has no lock)
-    bad += [f"requests: native asked {n} times for {k[1]}" for k, n in Counter(asked2).items() if n > 1]
+    bad += [f"requests: native asked {n} times for {k[1:3]}" for k, n in Counter(asked2).items() if n > 1]
     for name in sorted(files.keys() | files2.keys()):
         if files.get(name) != files2.get(name):
             bad.append(f"{'rows' if name.endswith('_misses') else 'file'}: {name}")
@@ -396,9 +533,14 @@ def main():
         want = asked, stored(theirs / "cache")
         rows = sum(len(v) for v in want[1].values() if isinstance(v, list))
         report(not fault, f"{name}: the Python server's cache is filled", [fault])
-        why = differ(want, a)
-        report(not why and len(asked) > 3, f"{name}: A: {len(set(asked))} addresses (Python {len(asked)} requests, "
-               f"native {len(a[0])}), {len(want[1])} files, {rows} absent tiles", why)
+        count, ranges = len(a[0]), [sum(k[2] is not None for k in side) for side in (asked, a[0])]
+        both = want, a
+        want, a, more, why = agreed(want, a, place, files)
+        why, deep = why + differ(want, a), Counter(k.split("/")[3] for k in want[1] if k.endswith(".webp"))
+        report(not why and len(asked) > 3 and (name not in ARCHIVES or args.packs or any(int(z) > 12 for z in deep)),
+               f"{name}: A: {len(set(asked))} addresses (Python {len(asked)} requests with {ranges[0]} ranges, "
+               f"native {count} with {ranges[1]}), {len(want[1])} files {dict(sorted(deep.items()))}, "
+               f"{rows} absent tiles, {len(more)} more tiles for a class", why)
         expect = session([*python, "--offline"], folder(f"{name} python offline", theirs), place, {})
         ter = [expect[k]["files"][".ter"][:16] for k in ("first", "next")] if "error" not in expect else None
         heights = expect.get("ground", [])
@@ -408,6 +550,9 @@ def main():
         report(own == expect, f"{name}: B: native from its downloads", unlike(own, expect))
         raw = folder(f"{name} python without decoded", theirs)       # (only the tiles as they were downloaded)
         shutil.rmtree(raw / "cache" / "dem" / "decoded")
+        for path in more:                       # (without them native cannot tell offline)
+            (raw / "cache" / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(mine / "cache" / path, raw / "cache" / path)
         for text, command, cache, more in (
                 ("B: native offline from Python's cache", native, theirs, {}),
                 ("B: native offline from the originals in Python's cache", native, raw, OPTION),
@@ -417,14 +562,16 @@ def main():
             got = session([*command, "--offline"], folder(f"{name} {text[3:]}", cache), place,
                           {**more, "BNGE_CDN_BASE": silent.base} if command is native else more)
             report(got == expect and not silent.asked, f"{name}: {text}", unlike(got, expect) + silent.asked)
-        if not args.packs:
+        if not args.packs and name not in ARCHIVES:
             def run(tag, command, cache, more):
                 command = native if command == "native" else python
                 return session([*command, "--offline"], folder(f"{name} {tag}", cache), place, more)
 
             undecided(name, place, raw, expect, report, run)
-        if rows and "error" not in own and control is None:
-            control = name, place, mine, want, a, own
+        if args.controls and name in ("Lisbon", "Folkestone") and not args.packs:
+            archive_controls(name, place, files, own, report, download)
+        if rows and "error" not in own and control is None and name not in ARCHIVES:
+            control = name, place, mine, *both, own
         elif not bad and not args.keep:             # (a gigabyte for some places)
             for path in top.glob(name.replace(" ", "-") + "-*"):
                 shutil.rmtree(path)
@@ -450,6 +597,8 @@ def undecided(name, place, raw, expect, report, run):
     path = top / "download_urls.json"
     listed = json.loads(path.read_bytes())
     listed["items"] += [{"name": f"6-{x >> 6}-{y >> 6}.pmtiles", "max_zoom": 13} for x, y in middles]
+    before = [(top / "13" / f"{2 * x + i}/{2 * y + i}.webp").exists() for x, y in middles for i in (0, 1)]
+    shutil.rmtree(top / "13", ignore_errors=True)       # (what an archive brought)
     path.write_text(json.dumps(listed))
     want = {**expect, "ground": []}
     got = run("native undecided", "native", raw, OPTION)
@@ -461,8 +610,28 @@ def undecided(name, place, raw, expect, report, run):
         child.write_bytes(made_tile(13, 2 * x, 2 * y))
     want, got = (run(f"{kind} decided", kind, raw, OPTION if kind == "native" else {}) for kind in ("python", "native"))
     changed = sum(a != b for a, b in zip(want.get("ground", []), expect["ground"]))
-    report(got == want and changed, f"{name}: D: with their zoom 13 there, which changes {changed} heights",
+    report(got == want and (changed or any(before)), f"{name}: D: with their zoom 13 there, which changes {changed} heights",
            unlike(got, want))
+
+
+def archive_controls(name, place, files, own, report, download):
+    """A failure of an archive must not lead to zoom 12, and one bit in a tile must show."""
+    path = "/mapterhorn/mapterhorn/6-%d-%d.pmtiles" % tuple(int(v) for v in tile_xy(*place, 6))
+    good = files[path]
+    other = Archive(good)
+    other.tag = '"another"'
+    _, (asked, stored_), got = download(f"control {name} 412", place, {**files, path: other})
+    deep = [k for k in stored_ if re.search(r"/1[2-6]/", k)] + [k[1] for k in asked if k[1].startswith(AT + "12/")]
+    report("error" in got and "HTTP 412" in got["log"] and not deep, f"control: {name} with another file: "
+           f"{got.get('error')}", [got, deep])
+    x, y = tile_xy(*place, 16)
+    at = min((abs(k[1] + .5 - x) + abs(k[2] + .5 - y), at) for at, k in good.tiles.items() if k[0] == 16)[1]
+    changed = bytearray(good)
+    changed[at + 60] ^= 1
+    changed = Archive(changed)
+    changed.tag = good.tag
+    _, (_, stored_), got = download(f"control {name} one bit", place, {**files, path: changed})
+    report(got != own, f"control: {name} with one bit in a tile: {got.get('error') or 'other heights'}", [got])
 
 
 def controls(place_, files, report, folder, download):
@@ -470,12 +639,17 @@ def controls(place_, files, report, folder, download):
     import dem
     import tilepack
     name, place, mine, want, a, own = place_
+
+    def found(native):
+        want_, native, _, why = agreed(want, native, place, files)
+        return why + differ(want_, native)
+
     key = (12, *(int(v) for v in tile_xy(*place, 12)))
 
     def changed(tag, kind, edit):
         where = folder(f"control {tag}", mine)
         edit(where / "cache" / "dem" / "mapterhorn" / RELEASE)
-        why = differ(want, (a[0], stored(where / "cache")))
+        why = found((a[0], stored(where / "cache")))
         report(len(why) == 1 and why[0].startswith(kind), f"control: {tag}: {why}")
 
     def one_byte(top):
@@ -488,12 +662,12 @@ def controls(place_, files, report, folder, download):
         path = min(top.rglob("_misses"))
         path.write_bytes(b"".join(path.read_bytes().splitlines(True)[1:]))
 
-    report(not differ(want, a), f"control: {name} without a change is equal")
+    report(not found(a), f"control: {name} without a change is equal")
     changed("one byte of a tile", "file: ", one_byte)
     changed("one row of _misses", "rows: ", one_row)
     host = Host(files)
     urllib.request.build_opener(urllib.request.ProxyHandler({})).open(host.base + AT + "index.bin").read()
-    why = differ(want, (a[0] + host.take(), a[1]))
+    why = found((a[0] + host.take(), a[1]))
     report(bool(why) and all(w.startswith("requests: ") for w in why), f"control: one more request: {len(why)} finding")
     # One height at the place, in what native gets.
     pack, i = tilepack.pack_of(*key, 3)
@@ -503,7 +677,7 @@ def controls(place_, files, report, folder, download):
     heights[y, x] -= 5
     body = tilepack.build(*pack, 3, {**tiles, i: image(heights)})
     _, seen, got = download("control one height", place, {**files, tilepack.path(*pack): body})
-    why = differ(want, seen)
+    why = found(seen)
     same = got.get("first") == own["first"]
     report(len(why) == 1 and "error" not in got and not same, f"control: one height: {why}, the block is "
            f"{'equal' if same else 'different'}, groundZ {ground(got)} for {ground(own)}", [got])
@@ -512,7 +686,7 @@ def controls(place_, files, report, folder, download):
     listed = json.loads(files["download_urls.json"])
     listed["items"].append({"name": cell + ".pmtiles", "max_zoom": 13})
     _, seen, got = download("control list", place, {**files, "download_urls.json": json.dumps(listed).encode()})
-    report("error" in got and bool(differ(want, seen)), f"control: a list with zoom 13: {got.get('error')}", [got])
+    report("error" in got and bool(found(seen)), f"control: a list with zoom 13: {got.get('error')}", [got])
 
 
 if __name__ == "__main__":
