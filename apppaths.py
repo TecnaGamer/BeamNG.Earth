@@ -13,7 +13,6 @@ Approvals keeps the answers (approvals.json in data_dir(): docs/ADDONS.md, "Perm
 launcher.py (the server imports it from one folder up)."""
 import base64
 import contextlib
-import html
 import json
 import os
 import re
@@ -449,6 +448,8 @@ $timer.Stop()
 [Console]::Out.Write($a.got)
 """
 SURE = "I asked for this myself"        # the box to tick before Allow (Windows)
+ALLOW_WORD = "allow"                    # the word to type for a Yes (Linux): the driving keys do not spell it
+TYPE_IT = f"To allow it, type the word {ALLOW_WORD} below and press Enter. Anything else, or nothing, means no."
 
 # a dialog program that did not start (the loader's or the toolkit's own messages): not an answer
 DIALOG_BROKEN = re.compile(r"error while loading shared libraries|symbol lookup error|version `[^']*' not found|"
@@ -456,7 +457,7 @@ DIALOG_BROKEN = re.compile(r"error while loading shared libraries|symbol lookup 
 
 
 def _confirm_commands(title, text, yes, no):
-    """[(tool, argv, extra environment)] that ask it here, in the order to try; No is preselected in each."""
+    """[(tool, argv, extra environment)] that ask it here, in the order to try; each opens with No as its answer."""
     if IS_WIN:
         ps = shutil.which("powershell") or shutil.which("powershell.exe")
         if os.environ.get("WINEPREFIX") or not ps:
@@ -466,22 +467,21 @@ def _confirm_commands(title, text, yes, no):
                  {"BNGE_ASK_TITLE": title, "BNGE_ASK_TEXT": text, "BNGE_ASK_YES": yes, "BNGE_ASK_NO": no,
                   "BNGE_ASK_SURE": SURE, "BNGE_ASK_HOLD": str(CONFIRM_HOLD_S), "BNGE_ASK_LIMIT": str(CONFIRM_S),
                   "BNGE_ASK_SERVER": str(os.getpid())})]
-    # (lists, not yes / no questions: the answer is chosen and then confirmed. Both programs read \n and \\ in their
-    # text; zenity's list reads it as Pango markup and does not wrap it, kdialog takes a text with a tag as rich text)
-    lines = "\n".join(textwrap.fill(line, 90) for line in text.split("\n"))
-    marked = html.escape(lines, quote=False).replace("\\", "\\\\")
-    plain = lines.replace("\\", "\\\\").replace("<", "\u2039")
+    # (an empty text box, not buttons or a list: there arrows, Space and Enter could choose Allow. Both programs read \n
+    # and \\ in their text. zenity's entry takes it as plain text, no markup, with _ marking a shortcut key; kdialog's
+    # takes & as that mark and a text with a tag as rich text)
+    lines = "\n".join(textwrap.fill(line, 90) for line in f"{text}\n\n{TYPE_IT}".split("\n")).replace("\\", "\\\\")
     limit = ["timeout", str(CONFIRM_S)] if shutil.which("timeout") else []      # (kdialog has no time limit of its own)
-    argv = {"zenity": ["zenity", "--list", "--radiolist", "--title", title, "--text", marked, "--column", "",
-                       "--column", "", "--hide-header", "--width", "560", "--height", "440", "--timeout",
-                       str(CONFIRM_S), "TRUE", no, "FALSE", yes],
-            "kdialog": limit + ["kdialog", "--title", title, "--radiolist", plain, "no", no, "on", "yes", yes, "off"]}
+    argv = {"zenity": ["zenity", "--entry", "--title", title, "--text", lines.replace("_", "__"), "--timeout",
+                       str(CONFIRM_S)],
+            "kdialog": limit + ["kdialog", "--title", title, "--inputbox",
+                                lines.replace("&", "&&").replace("<", "\u2039"), ""]}
     return [(tool, argv[tool], {}) for tool in _linux_tools(("zenity", "kdialog"))]
 
 
 def confirm(title, text, yes, no, run=None):
     """Ask the player in a window of the system's, outside the game: "yes", "no", "timeout" (closed after CONFIRM_S) or
-    "none" (no such window here). Only yes chosen and then confirmed gives "yes"."""
+    "none" (no such window here). yes, no: the buttons' texts on Windows; on Linux only ALLOW_WORD typed gives "yes"."""
     run = run or subprocess.run
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
     for tool, argv, extra in _confirm_commands(title, text, yes, no):
@@ -497,10 +497,9 @@ def confirm(title, text, yes, no, run=None):
             continue
         if tool == "powershell":
             got = {"Yes": "yes", "No": "no", "Timeout": "timeout"}.get(out) if r.returncode == 0 else None
-        elif tool == "zenity":
-            got = {0: "yes" if out == yes else "no", 1: "no", 5: "timeout"}.get(r.returncode)
-        else:                           # (124: timeout's own code)
-            got = {0: "yes" if out == "yes" else "no", 1: "no", 124: "timeout"}.get(r.returncode)
+        else:                           # (zenity's own time limit: 5; the timeout program's, for kdialog: 124)
+            got = {0: "yes" if out.lower() == ALLOW_WORD else "no", 1: "no",
+                   5 if tool == "zenity" else 124: "timeout"}.get(r.returncode)
         if got:
             return got
     return "none"
@@ -626,7 +625,10 @@ class Approvals:
             self._write(allowed, items)
 
     def forget(self, key):
+        """Take a Yes back (OSError when the file cannot be read or written: the Yes may still be there)."""
         with _locked(self.path):
+            with contextlib.suppress(FileNotFoundError):
+                open(self.path, "rb").close()       # (_read takes a file it cannot open for an empty one)
             allowed, items = self._read()
             if allowed.pop(key, None) is not None:
                 self._write(allowed, items)

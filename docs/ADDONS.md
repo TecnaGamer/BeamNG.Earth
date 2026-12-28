@@ -90,8 +90,8 @@ folder's real files:
 1. **Install / Update** the first time for an add-on shows a notice: who made it, that BeamNG.Earth did not make it
    (and whether it reviewed that version), that it runs like any mod with the same access, where it comes from, and
    which older copies are removed. The agreement is kept per add-on and author (`/settings/beamngEarth_addons.json`);
-   a new author in the registry asks again. The server refuses an install without it too. (A program beside the game
-   that was added from GitHub is asked about outside the game as well: "Permission to run a program".)
+   a new author in the registry asks again. The server refuses an install without it too. A program that runs beside
+   the game and was added from GitHub also needs a Yes in a window outside the game: see "Permission to run a program".
 2. The server picks the newest release that is not a pre-release and has the file (with `trust: reviewed`: a reviewed
    file only), downloads it to `<mods>/<modFile>.bnge-part`, checks its size and the SHA-256 digest GitHub publishes
    for the asset, that it is a readable zip with no absolute or `..` names and the game's folders at its top, then
@@ -724,16 +724,18 @@ entry without `run` is downloads only.
 | the local list, written by hand or by a setup program | no |
 | Add from GitHub (`added: true` in the local list) | once per repository |
 
-The question is a window of the system's, outside the game (`apppaths.confirm`: a small form on Windows, a list in
-zenity or kdialog on Linux), before the download, at **Start**, or when the app starts for a program that starts with
-it. It names the repository and the file; no answer within 75 seconds counts as no. **Allow** takes two steps: tick the
-box, then press it (Windows; the window takes input from 3 seconds after it opens), or choose it and press OK (Linux).
-It covers that repository's later installs, updates and starts, and is kept in `<data>/approvals.json`
+The question is a window of the system's, outside the game (`apppaths.confirm`: a small form on Windows, a text box
+in zenity or kdialog on Linux), before the download, at **Start**, or when the app starts for a program that starts with
+it. It names the repository and the file; no answer within 75 seconds counts as no. To allow it on Windows, tick the
+box, then press **Allow** (the window takes input from 3 seconds after it opens). On Linux, type the word `allow` and
+press Enter; anything else, or an empty box, is a No (on a Steam Deck in Desktop Mode, Steam + X opens the keyboard).
+A Yes covers that repository's later installs, updates and starts, and is kept in `<data>/approvals.json`
 (`apppaths.Approvals`).
-**Remove** forgets it. After a No the same question comes again only once BeamNG.Earth itself was closed and started
-again, and that program's **Starts with BeamNG.Earth** is turned off if the No was given at the app's start; a question
-left unanswered can be asked once more. The notice's agreement in the game (`consent`) is separate and does not count
-as this permission.
+**Remove** stops the program, forgets the Yes, then deletes the files; when the Yes cannot be taken back (a full disk),
+the files stay and the page says to press Remove again. After a No the same question comes again only once
+BeamNG.Earth itself was closed and started again, and that program's **Starts with BeamNG.Earth** is turned off if the
+No was given at the app's start; a question left unanswered can be asked once more. The notice's agreement in the game
+(`consent`) is separate and does not count as this permission.
 
 Where no window can be shown (Steam's Game Mode, a desktop without zenity and kdialog), start BeamNG.Earth once in
 Desktop Mode and press the button there, or start it once with `--allow-addon OWNER/NAME`. A permission given once
@@ -744,7 +746,8 @@ every start (`addonrun.Runner.start`, its `allow` check) compares the file on di
 repository. A copy without a matching record (installed by an older version, changed since, or its entry replaced by
 another repository's) gets one when its SHA-256 is that of the entry's local file or of one of its repository's last
 releases; otherwise it does not start until **Update**, which the page offers for a changed file of the latest release
-too (the add-on's own data stays).
+too (the add-on's own data stays). While GitHub cannot be reached for that check, the copy stays off and **Start** says
+so; it is checked again at the next **Start**, or when the app starts for a program that starts with it.
 
 For authors: `uiAddonInstall(id, true)` and `uiAddonManage(id, 'start')` work as before. While the window waits the
 add-on's status stays `progress` (with a text that says so), for up to about 80 seconds more than the download takes; a

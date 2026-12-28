@@ -449,6 +449,24 @@ class PermissionTest(unittest.TestCase):
         b.stage("tool", consent=True)
         self.assertEqual(len(self.window.texts), 2, "removed: its permission went with it")
 
+    def test_remove_takes_the_permission_back_first(self):
+        self.release(self.REPO, "v1")
+        self.local(self.entry(added=True))
+        a = self.make()
+        a.stage("tool", consent=True)
+        a.run_op("tool", "start")
+        with mock.patch.object(a.approvals, "_write", side_effect=OSError("disk full")):
+            self.refused("not removed.*disk full", a.run_op, "tool", "uninstall")
+        self.assertTrue(a.runner.installed("tool"), "still there, for a new try")
+        self.assertFalse(a.runner.running("tool"))
+        key, seen, remove = apppaths.addon_key(self.REPO), [], a.runner.remove
+        self.assertTrue(a.approvals.allowed(key))
+        with mock.patch.object(a.runner, "remove", side_effect=lambda aid: (seen.append(a.approvals.allowed(key)),
+                                                                            remove(aid))):
+            a.run_op("tool", "uninstall")
+        self.assertEqual(seen, [False], "taken back before the files go")
+        self.assertIsNone(a.runner.installed("tool"))
+
     def test_no_approvals_no_added_program(self):
         self.release(self.REPO, "v1")
         self.local(self.entry(added=True))
@@ -534,6 +552,20 @@ class PermissionTest(unittest.TestCase):
         a.run_op("tool", "start")
         self.assertEqual(a.runner.state("tool")["source"]["repo"], self.REPO)
         self.assertEqual(self.window.texts, [])
+
+    def test_an_old_install_while_github_does_not_answer(self):
+        self.release(self.REPO, "v1")
+        a = self.make(self.entry())
+        self.old_install(a, b"print(1)", autostart=True)
+        with mock.patch.object(a.github, "get", side_effect=addons.AddonError("GitHub did not answer (timed out)")):
+            self.refused("not been able to check.*timed out.*Start again", a.run_op, "tool", "start")
+            a.autostart()
+        self.popen.assert_not_called()
+        self.assertTrue(a.runner.state("tool")["autostart"], "tried again at the next start")
+        with mock.patch.object(a.github, "get", side_effect=lambda *b, **k: ("[]", 9e4, True)):     # (an old copy)
+            self.refused("not been able to check", a.run_op, "tool", "start")
+        a.run_op("tool", "start")
+        self.assertEqual((self.popen.call_count, self.window.texts), (1, []))
 
     def test_an_older_versions_update_leaves_no_valid_source(self):
         """An older BeamNG.Earth writes the file and its sha256, and leaves "source" as it was."""

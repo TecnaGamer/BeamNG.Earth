@@ -154,9 +154,9 @@ class InsideTest(unittest.TestCase):
 
 
 class ConfirmTest(unittest.TestCase):
-    """apppaths.confirm: only yes chosen and confirmed is a yes."""
+    """apppaths.confirm: only the deliberate answer is a yes."""
 
-    def ask(self, answers, tools=("zenity", "kdialog"), windows=False):
+    def ask(self, answers, tools=("zenity", "kdialog"), windows=False, text="a\\n <b>"):
         """confirm() with {tool: (exit code, stdout, stderr) or an exception}; self.argv: the commands run."""
         self.argv = []
 
@@ -171,32 +171,45 @@ class ConfirmTest(unittest.TestCase):
                 mock.patch.object(apppaths.shutil, "which", side_effect=lambda n: n if windows or n in tools else None), \
                 mock.patch.dict(os.environ, {"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "KDE", "WINEPREFIX": "",
                                              "GAMESCOPE_WAYLAND_DISPLAY": ""}):
-            return apppaths.confirm("T", "a\\n <b>", "Allow", "Don't allow", run=run)
+            return apppaths.confirm("T", text, "Allow", "Don't allow", run=run)
 
     def test_zenity(self):
-        for got, want in (((0, b"Allow\n", b""), "yes"), ((0, b"Don't allow\n", b""), "no"), ((0, b"", b""), "no"),
-                          ((1, b"Allow", b""), "no"), ((5, b"", b""), "timeout")):
-            self.assertEqual(self.ask({"zenity": got}), want, got)
+        for got, want in (((0, b"allow\n", b""), "yes"), ((0, b"\n", b""), "no"), ((0, b"", b""), "no"),
+                          ((1, b"allow", b""), "no"), ((5, b"allow\n", b""), "timeout")):
+            self.assertEqual(self.ask({"zenity": got}, text="a\\n <b> & c_d"), want, got)
         self.assertEqual(len(self.argv), 1)
         argv = self.argv[0]
-        self.assertEqual(argv[argv.index("TRUE"):], ["TRUE", "Don't allow", "FALSE", "Allow"], "No preselected")
-        self.assertIn("--timeout", argv)
-        self.assertEqual(argv[argv.index("--text") + 1], "a\\\\n &lt;b&gt;", "shown as written")
+        self.assertEqual(argv[:2], ["zenity", "--entry"])
+        self.assertNotIn("--entry-text", argv, "the box is empty at first")
+        self.assertEqual(argv[argv.index("--timeout") + 1:], [str(apppaths.CONFIRM_S)])
+        shown = argv[argv.index("--text") + 1]
+        self.assertTrue(shown.startswith("a\\\\n <b> & c__d\n\n"), "shown as written: " + shown)
+        self.assertIn("type the word allow", shown)
         self.assertEqual(self.ask({"zenity": subprocess.TimeoutExpired("zenity", 1)}), "timeout")
+
+    def test_only_the_word_typed_is_a_yes(self):
+        for tool in ("zenity", "kdialog"):
+            for typed, want in (("allow", "yes"), (" Allow ", "yes"), ("ALLOW", "yes"), ("", "no"), ("yes", "no"),
+                                ("wasd", "no"), ("aw", "no"), ("   ", "no"), ("allow it", "no"), ("don't allow", "no")):
+                with self.subTest(tool=tool, typed=typed):
+                    self.assertEqual(self.ask({tool: (0, typed.encode() + b"\n", b"")}, tools=(tool,)), want)
+        self.assertFalse(set(apppaths.ALLOW_WORD) <= set("wasd "), "more than the driving keys")
 
     def test_the_next_tool_when_one_does_not_start(self):
         for broken in ((1, b"", b"zenity: error while loading shared libraries: x"), (255, b"", b"unknown option"),
                        (-11, b"", b""), OSError()):
-            self.assertEqual(self.ask({"zenity": broken, "kdialog": (0, b"yes\n", b"")}), "yes")
+            self.assertEqual(self.ask({"zenity": broken, "kdialog": (0, b"allow\n", b"")}), "yes")
             self.assertEqual(self.ask({"zenity": broken}, tools=("zenity",)), "none")
 
     def test_kdialog(self):
-        for got, want in (((0, b"yes\n", b""), "yes"), ((0, b"no\n", b""), "no"), ((0, b"", b""), "no"),
-                          ((1, b"yes", b""), "no"), ((254, b"yes", b""), "none")):
-            self.assertEqual(self.ask({"kdialog": got}, tools=("kdialog",)), want, got)
+        for got, want in (((0, b"allow\n", b""), "yes"), ((0, b"\n", b""), "no"), ((0, b"", b""), "no"),
+                          ((1, b"allow", b""), "no"), ((254, b"allow", b""), "none")):
+            self.assertEqual(self.ask({"kdialog": got}, tools=("kdialog",), text="a\\n <b> & c_d"), want, got)
         argv = self.argv[0]
-        self.assertEqual(argv[argv.index("no"):], ["no", "Don't allow", "on", "yes", "Allow", "off"], "No preselected")
-        self.assertEqual(argv[argv.index("--radiolist") + 1], "a\\\\n \u2039b>")
+        shown, *start = argv[argv.index("--inputbox") + 1:]
+        self.assertEqual(start, [""], "the box is empty at first")
+        self.assertTrue(shown.startswith("a\\\\n \u2039b> && c_d\n\n"), "shown as written: " + shown)
+        self.assertIn("type the word allow", shown)
         self.assertEqual(self.ask({"kdialog": (124, b"", b"")}, tools=("kdialog", "timeout")), "timeout")
         self.assertEqual(self.argv[0][:3], ["timeout", str(apppaths.CONFIRM_S), "kdialog"])
 
@@ -243,6 +256,20 @@ class ApprovalsTest(unittest.TestCase):
         self.assertFalse(self.make().allowed("a"))
         self.assertEqual(self.make("yes").ask("p", "t", keep=False), "yes")
         self.assertFalse(b.allowed("p"), "keep=False: for this once")
+
+    def test_forget_says_when_it_could_not(self):
+        a = self.make("yes")
+        a.forget("a")                   # (no file yet: nothing to take back)
+        a.ask("a", "t")
+        with mock.patch.object(a, "_write", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            a.forget("a")
+        self.assertTrue(a.allowed("a"))
+        a.forget("a")
+        self.assertFalse(a.allowed("a"))
+        os.remove(a.path)
+        os.makedirs(a.path)             # (a file that cannot be opened)
+        with self.assertRaises(OSError):
+            a.forget("a")
 
     def test_a_no_holds_for_the_run(self):
         self.assertEqual(self.make("no").ask("a", "t"), "no")

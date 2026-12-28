@@ -47,8 +47,8 @@ any; a .py: a program beside the game; else downloads only) and the entry goes i
 Permission to run (docs/ADDONS.md, "Permission to run a program"): a companion with added: true needs one Yes per
 repository in a window outside the game (apppaths.Approvals; _ask, before its download, at Start and at autostart).
 Each install records the file's source (installed.json "source": repository, SHA-256, added), and every start checks
-the file on disk against it and against the entry (_blocked, the runner's allow check). Nothing the game sends
-(consent, added) counts as that Yes.
+the file on disk against it and against the entry (_blocked, the runner's allow check). The game's own messages
+(consent, added) are not taken as that Yes: it comes from the window's answer or the app's --allow-addon option.
 
 Options (the user, 2026-11-07: "add an options tab that addons can make use of, for example ... the port"): an
 add-on declares them (its entry's options, a game mod's beamngEarth_addon.json in its zip, a pasted repository's at
@@ -135,6 +135,8 @@ ASK_RUN = ("A mod or the Add-ons page in the game wants to run a program on this
            "Only allow it if you asked for it and trust its author.")
 NO_SOURCE = ("BeamNG.Earth cannot tell where the installed copy came from: press Update to install its latest release "
              "(its own data stays)")
+NOT_CHECKED = ("BeamNG.Earth has not been able to check the installed copy yet: {why}. Press Start again once GitHub "
+               "can be reached")
 NO_PERMISSION = "it needs your permission first: press Start"
 
 
@@ -883,20 +885,24 @@ class Addons:
     def _find_source(self, e):
         """The installed file's source recorded when it has none (see _source) or another repository's, but its SHA-256
         is that of entry e's local file or of one of its repository's releases: then that is what it is. Else it stays
-        as it is and does not start (NO_SOURCE)."""
+        as it is and does not start (NO_SOURCE). Returns "", or NOT_CHECKED's text when GitHub's present releases could
+        not be read to tell (a local file has its Update without them)."""
         st = self.runner.installed(e["id"])
         if st is None or self._own_source(e, st):
-            return
+            return ""
         try:
             sha = sha256_file(os.path.join(self.runner.dir(e["id"]), st["file"]))
-            rels, _, _ = self._releases(e)
+            rels, _, stale = self._releases(e)
         except (AddonError, OSError) as err:
             log.info("add-ons: %s: its installed copy's source not found: %s", e["id"], err)
-            return
+            return NOT_CHECKED.format(why=err) if isinstance(err, AddonError) else ""
         for r in rels:
             if r["asset"] and r["asset"]["sha256"] == sha and not self._game_folder_file(r["asset"]):
                 self.runner.save_state(e["id"], source=self._record(e, sha))
-                return
+                return ""
+        if stale and not any(r.get("local") for r in rels):
+            return NOT_CHECKED.format(why="GitHub did not answer")
+        return ""
 
     def _ask(self, e, file, progress=None):
         """The player's Yes to running programs of entry e's repository: kept from before, or asked now in a window
@@ -913,7 +919,9 @@ class Addons:
 
     def _start(self, e, progress=None):
         """Start entry e's installed file, the player asked first when it needs that. Raises AddonError / RuntimeError."""
-        self._find_source(e)
+        why = self._find_source(e)
+        if why:
+            raise AddonError(why)
         if self.runner.installed(e["id"]) and self._blocked(e["id"]) == NO_PERMISSION:
             self._ask(e, self.runner.state(e["id"])["file"], progress)
         self.runner.start(e["id"], *self.run_args(e))
@@ -982,10 +990,15 @@ class Addons:
                 self.runner.stop(aid)
             elif op == "uninstall":
                 src = (self.runner.state(aid) or {}).get("source")
-                self.runner.remove(aid)
+                self.runner.stop(aid)
                 if self.approvals is not None:      # (its permission goes with it: installed again, it is asked again)
-                    for repo in {e["repo"], src.get("repo") if isinstance(src, dict) else None}:
-                        self.approvals.forget(_apppaths().addon_key(repo))
+                    try:                            # (first: when that cannot be saved, the files stay for a new try)
+                        for repo in {e["repo"], src.get("repo") if isinstance(src, dict) else None}:
+                            self.approvals.forget(_apppaths().addon_key(repo))
+                    except OSError as err:
+                        raise AddonError(f"stopped, but not removed: its permission to run could not be taken back "
+                                         f"({err}). Press Remove again when the disk has space and can be written") from err
+                self.runner.remove(aid)
                 log.info("add-ons: %s removed", aid)
             elif op in ("autostart_on", "autostart_off"):
                 if not self.runner.installed(aid):
