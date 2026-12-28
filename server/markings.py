@@ -21,10 +21,13 @@ import dnp
 # a broken one; double_gap: the space between the two lines of a double line; edge_pattern: a broken edge line (dash,
 # gap) off the main roads; warning: the broken line in place of a double solid one on a narrow road; w_urban: a line's
 # width in town (else w); solid_centre: the material of a solid centre line where it is not the broken one's (New
-# Zealand's yellow no-passing lines; a double one then two lines).
+# Zealand's yellow no-passing lines; a double one then two lines); bus: the broken line beside a bus lane (width, dash,
+# gap), None: a solid line of the lanes' width; bar: a zebra crossing's bars and the gaps between them (m), None: the
+# texture's own 0.60 (crosswalk_look).
 Style = namedtuple("Style", "centre w w_motorway edge edge_motorway centre_rural centre_urban lane_rural lane_urban "
                             "lane_motorway left_edge double_centre_urban double_gap min_centre_m edge_classes ladder "
-                            "edge_pattern warning w_urban solid_centre", defaults=(None, False, None, None, None, None))
+                            "edge_pattern warning w_urban solid_centre bus bar",
+                   defaults=(None, False, None, None, None, None, None, None))
 
 _US = Style(centre="line_yellow", w=0.12, w_motorway=0.15, edge=0.12, edge_motorway=0.15,
             centre_rural=(3.05, 9.14), centre_urban=(3.05, 9.14), lane_rural=(3.05, 9.14), lane_urban=(3.05, 9.14),
@@ -51,6 +54,17 @@ _DE = Style(centre="line_white", w=0.12, w_motorway=0.15, edge=0.12, edge_motorw
 _FR = Style(centre="line_white", w=0.12, w_motorway=0.15, edge=0.15, edge_motorway=0.225,
             centre_rural=(3.0, 10.0), centre_urban=(1.5, 5.0), lane_rural=(3.0, 10.0), lane_urban=(1.5, 5.0),
             lane_motorway=(3.0, 10.0), left_edge=None, double_centre_urban=False, double_gap=0.12, min_centre_m=5.5)
+# Belgium. Ministerieel besluit van 11 oktober 1976 (minimum dimensions and placement of road signs), consolidated on
+# codex.vlaanderen.be: art. 14.2-14.3 solid and broken lines 0.20 m on motorways, 0.15 m elsewhere, the dashes 2.50 m
+# and 10 m apart on every road, in town too; art. 14.1 no lane under 2.75 m (so no centre line under 5.5 m); art. 14.4
+# a solid line beside a broken one 0.10 m apart (0.20 m on motorways, not told apart here); art. 14.5 a bus lane's
+# line 0.30 m, 2.50 / 1.00 m; art. 17.1 the line on the carriageway's real edge 0.15 m, 0.30 m on motorways (17.2's
+# 0.25 m line, with parking beyond it, is not either); art. 18.3 a zebra's bars about 0.50 m wide and apart. The same
+# figures in the Flemish circular "Deel III Wegmarkeringen" (MOW/AWV/2022/8) 1.1, 2.2-2.7.
+_BE = Style(centre="line_white", w=0.15, w_motorway=0.20, edge=0.15, edge_motorway=0.30,
+            centre_rural=(2.5, 10.0), centre_urban=(2.5, 10.0), lane_rural=(2.5, 10.0), lane_urban=(2.5, 10.0),
+            lane_motorway=(2.5, 10.0), left_edge=None, double_centre_urban=False, double_gap=0.10, min_centre_m=5.5,
+            bus=(0.30, 2.5, 1.0), bar=0.50)
 # Sweden. Lengths: TSFS 2010:171 2 kap. 3, 6, 8 §§ (M1 3 m, M2 1 m, M3 9 m); gaps: Vägmärkesförordningen 2007:90 4 kap.
 # (M1 1:3, in town 1:1; M2 1:2; M3 3:1); double lines: their gap the line's width (18, 21 §§). Widths and where: VGU 2024
 # 12.2.1, tables 12.4-12.9 (TRVINFRA-00396, remiss version 0.9, 2024-07-01): rural 0.15, town 0.10, motorway edge solid
@@ -62,6 +76,14 @@ _SE = Style(centre="line_white", w=0.15, w_motorway=0.15, edge=0.15, edge_motorw
 # M6, the line between a bus lane and the others (TSFS 2010:171 2 kap. 11 §: 3.0 m dashes, 0.20, 0.30 or 0.40 m wide and
 # at least the width of the stretch's M1; its gaps 3.0 m, VGU 2024 figure 12.2.1.3.6-1)
 M6_W, M6_PATTERN = 0.20, (3.0, 3.0)
+ZEBRA_BARS = 4              # bars in one repeat of the stock crossing's texture (junctions.CROSSWALK)
+
+
+def crosswalk_look(look, st):
+    """The zebra crossings' look (junctions.CROSSWALK's form) with style st's bars (Style.bar), or look itself."""
+    return look if st.bar is None else dict(look, tl=2 * ZEBRA_BARS * st.bar)
+
+
 MIN_LANE_M = 2.75           # no line leaving a lane narrower than the least VGU 2024 allows (K233046; K233040: under 5.5 m none)
 WARNING_BELOW_M = 6.5       # a narrower road has a warning line, not a double solid one (TSFS 2010:171 2 kap. 7 §)
 # a 2+1 road (VGU 2024 table 12.5, K237686): no centre line, a solid left edge line each side of the barrier, its outer
@@ -97,7 +119,7 @@ _NO = _YELLOW._replace(left_edge="line_yellow")
 # broken ones white
 _NZ = _AU._replace(solid_centre="line_yellow")
 STYLES = {"US": _US, "CA": _CA, "GB": _GB, "IE": _GB, "IM": _GB, "JE": _GB, "GG": _GB, "DE": _DE, "AT": _DE,
-          "CH": _DE, "LI": _DE, "LU": _DE, "FR": _FR, "MC": _FR, "BE": _FR, "NL": _NL, "JP": _JP, "AU": _AU, "NZ": _NZ,
+          "CH": _DE, "LI": _DE, "LU": _DE, "FR": _FR, "MC": _FR, "BE": _BE, "NL": _NL, "JP": _JP, "AU": _AU, "NZ": _NZ,
           "SE": _SE, "NO": _NO, "HK": _HK, "PL": _PL}
 # where centre lines are yellow (outside the US and Canada): the Americas, Norway, Finland, South Korea, China, Taiwan,
 # Thailand (research table 4.4)
@@ -159,7 +181,8 @@ def _bus_flags(osm, n, *keys):
 
 
 def _bus_boundary(flags, a, b):
-    """"bus" (a solid line, but Sweden's M6) where a bus lane meets a general lane (the two flags differ), else False."""
+    """"bus" (a solid line, but Sweden's M6 and a Style's bus) where a bus lane meets a general lane (the two flags
+    differ), else False."""
     return "bus" if flags is not None and bool(flags[a]) != bool(flags[b]) else False
 
 
@@ -416,6 +439,7 @@ def gores(roads_, country=None):
 # Sweden's give-way line M14: "ska utföras där märke B1, väjningsplikt, är uppsatt", triangles 0.70 m high on a base of
 # 0.50 m, 0.50 m apart (TSFS 2010:171 4 kap. 5, 7 §§), at least 1.0 m from the crossing road's edge (VGU 2024 12.2.1.4.2)
 M14_H, M14_BASE, M14_GAP, M14_KERB_M = 0.70, 0.50, 0.50, 1.0
+BE_TEETH_GAP = 0.20     # Belgium's: the same triangle, the points 0.70 m apart (ministerieel besluit 11 October 1976, 18.2)
 M14_LOOK_M = 40.0       # m along an arm a crosswalk moves the line
 M14_CROSSWALK_M = 1.0   # m it stands before a crosswalk (junctions.STOP_GAP, the stop line's)
 CAR_ROOM_M = 5.0        # m from the line to a crossing behind it, for a car between them: with less the line goes before
@@ -514,12 +538,17 @@ def wait_lines(arms, crosswalks, left_hand=False):
     return out, cuts
 
 
-def give_way_lines(arms, crosswalks, left_hand=False):
+def teeth_gap(country):
+    """m between two triangles of a country's give-way line."""
+    return BE_TEETH_GAP if str(country or "").upper() == "BE" else M14_GAP
+
+
+def give_way_lines(arms, crosswalks, left_hand=False, gap=M14_GAP):
     """(triangles [(3, 3) array], indices of the crosswalks rows that go) of arms [(fid, spec, centreline from the
     junction, half the crossing road's width)] (furniture.give_way_arms): across the lanes coming in, points to the
     drivers; past a crosswalk on the arm, and in place of its stop line (M13 is for B2 and signals: 4 kap. 1, 3 §§)."""
     teeth, gone = [], set()
-    pitch = M14_BASE + M14_GAP
+    pitch = M14_BASE + gap
     for _, spec, line, wide in arms:
         s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line[:, :2], axis=0).T))]
         if s[-1] < 1.0:
@@ -537,12 +566,60 @@ def give_way_lines(arms, crosswalks, left_hand=False):
         if at + M14_H + 2.0 > s[-1]:
             continue                        # (a stub: nowhere to stop)
         c, t, n, (lo, hi) = _way_in(line, s, at, spec, left_hand)
-        count = int((hi - lo + M14_GAP) // pitch)
+        count = int((hi - lo + gap) // pitch)
         for k in range(count):
             mid = c[:2] + n * ((lo + hi) / 2 + (k - (count - 1) / 2) * pitch)
             tri = [mid + n * M14_BASE / 2, mid - n * M14_BASE / 2, mid - t * M14_H]
             teeth.append(np.c_[np.array(tri), np.full(3, c[2])])
     return teeth, gone
+
+
+HALT_NEAR_M = 25.0      # m from a mapped signal or stop sign a stop line of no known junction arm is that one's
+
+
+def halts(signals, priority):
+    """(n, 2) xy of the mapped traffic signals (furniture.mapped_signals') and stop signs (secrossings.nodes' priority)."""
+    got = [np.asarray(signals, np.float64).reshape(-1, 2)] if signals is not None else []
+    if priority is not None and len(priority):
+        got.append(priority[priority[:, 2] == 1.0][:, :2])
+    return np.concatenate(got) if got else np.zeros((0, 2))
+
+
+def _arm_lines(arms, crosswalks):
+    """Indices of the crosswalks rows that are a stop line on one of arms (give_way_lines' form), on the half of it (at
+    most M14_LOOK_M) that is its junction's."""
+    rows = [(j, 0.5 * (cw["a"][:2] + cw["b"][:2])) for j, cw in enumerate(crosswalks) if cw.get("stop")]
+    out = set()
+    for _, spec, line, _wide in arms if rows else ():
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line[:, :2], axis=0).T))]
+        if s[-1] < 1.0:
+            continue
+        st = np.arange(0.0, min(s[-1] / 2, M14_LOOK_M), 1.0)
+        along = np.stack([dnp.interp(st, s, line[:, k]) for k in range(2)], 1)
+        out |= {j for j, mid in rows if dnp.hypot(*(along - mid).T).min() < spec.width / 2 + 1.0}
+    return out
+
+
+def belgian_lines(giving, stopping, crosswalks, left_hand=False, arms=(), halts=None):
+    """(triangles, crosswalks) of Belgium's junctions: giving, the arms that give way (furniture.give_way_arms), get the
+    triangles; crosswalks without the stop lines where no driver must stop (MB 11 October 1976 art. 18.1; the
+    crosswalks' own, junctions.find, stand before every one, also where nobody has a sign). Those of stopping (its
+    stops: a mapped B5, traffic lights; None: not known, only giving's go) stay. Another one goes on an arm of a
+    junction (arms, furniture.junction_arms), and anywhere else unless a mapped signal or stop sign is within
+    HALT_NEAR_M (halts, (n, 2) xy: a crossing with lights between junctions, a junction on a road the map does not
+    split there)."""
+    teeth, gone = give_way_lines(giving, crosswalks, left_hand, teeth_gap("BE"))
+    if stopping is not None:
+        stays = give_way_lines([a[:4] for a in stopping], crosswalks, left_hand)[1]
+        on_arm = _arm_lines(arms, crosswalks)
+        halts = np.asarray(halts if halts is not None else (), np.float64).reshape(-1, 2)
+        for j, cw in enumerate(crosswalks):
+            if not cw.get("stop") or j in stays:
+                continue
+            mid = 0.5 * (cw["a"][:2] + cw["b"][:2])
+            if j in on_arm or not len(halts) or float(dnp.hypot(*(halts - mid).T).min()) > HALT_NEAR_M:
+                gone.add(j)
+    return teeth, [cw for j, cw in enumerate(crosswalks) if j not in gone]
 
 
 # M20 at 7.5 m long, a road above 60 km/h (TSFS 2010:171 5 kap. 4 §; VGU 2024 figure 12.2.1.5.3-2, whose dimensions give

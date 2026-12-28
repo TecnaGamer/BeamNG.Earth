@@ -114,7 +114,9 @@ class BlockKeyTest(unittest.TestCase):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         # (no photo verdicts, pinned: none read from the default cache's either; Codex r8 P2-2)
-        with mock.patch.dict(os.environ, dict(_plain_env(), BNGE_BLOCKCACHE="on"), clear=True), \
+        # (and no build switch of the caller's, as the gate's BNE_ROADSURF=off: blockcache._own_run keys those per run)
+        env = {k: v for k, v in _plain_env().items() if not k.startswith("BNE_")}
+        with mock.patch.dict(os.environ, dict(env, BNGE_BLOCKCACHE="on"), clear=True), \
                 mock.patch.object(revisit, "CACHE_DIR", d), \
                 mock.patch.object(roadsurf, "area_tags", lambda *a: ()), \
                 mock.patch.object(roadsurf, "cell_tags", lambda k: ()), \

@@ -61,6 +61,22 @@
       "description": "Identify mapped picnic tables and picnic sites."
     },
     {
+      "path": "server/localpoi.py",
+      "keys": [
+        "historic",
+        "description",
+        "leisure",
+        "amenity",
+        "information",
+        "hiking",
+        "bicycle",
+        "board_type",
+        "direction",
+        "ele"
+      ],
+      "description": "Experimental, off by default: place picnic huts, fire pits, wayside crosses and shrines, memorials, hiking guideposts and information boards."
+    },
+    {
       "path": "server/windturbines.py",
       "keys": [
         "power",
