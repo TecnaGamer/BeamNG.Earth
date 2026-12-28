@@ -8017,8 +8017,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // observed cover; server/snowfield.py, tools/snowobs_probe.py)
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
-    // (lake ice, tq728; its own VERSION when it lands): snowice.rs (snowice_rows / snowice_ims / snowice_selftest) and
-    // SnowLook's S1 tables of 8 columns, each row's lake ice in the last two (server/snowfield.py, server/snowcover.py)
+    // 713 (tq728): lake ice, snowice.rs (snowice_rows / snowice_ims / snowice_selftest) and SnowLook's S1 tables of 8
+    // columns, each row's lake ice in the last two (server/snowfield.py ICE_NATIVE, server/snowcover.py LOOK_NATIVE)
     snowice::py::register(m)?;
     snowpack::py::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
@@ -8102,6 +8102,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // and sidewalk_mesh2's kind 2, a slab with a vertical back (PR #1614, BNE_MAPPED_FOOTPATHS only).
     // 712 (tq712; 705-711 are taken): the winter road kernels' results (snow.rs, snowpack.rs, roadstate.rs) changed under
     // 704, no new interface: a 704 module from before them must not pass fast.MIN_VERSION.
-    m.add("VERSION", 712)?;  // (703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // 713 (tq728): lake ice (snowice.rs; SnowLook reads S1 tables of 8 columns, not of 6).
+    m.add("VERSION", 713)?;  // (703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

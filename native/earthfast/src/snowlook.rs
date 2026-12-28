@@ -1450,3 +1450,77 @@ impl SnowLook {
         px >= 2 && self.coarse(px).is_some()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RES: f64 = 0.25;
+    const CELL: (i64, i64) = (400, 170);        // the raster's north-west cell
+
+    /// An S1 field of nj x ni cells, each (the maps know lakes in it, its small lakes' share, its wide lakes'): full snow
+    /// at 150 to 450 m.
+    fn field(ni: usize, cells: &[(bool, i32, i32)]) -> SnowField {
+        let n = cells.len();
+        let tables = Array3::from_shape_fn((n, 3, S1_COLS), |(t, r, q)| {
+            [150 * (r as i32 + 1), 8, 4, 8, 4, 0, cells[t].1, cells[t].2][q]
+        });
+        let counts = Array2::from_shape_fn((n, COUNTS), |(t, k)| match k {
+            0 => 3,
+            k if k == COUNTS - 1 => cells[t].0 as i32,
+            _ => 0,
+        });
+        let idx = Array2::from_shape_fn((n / ni, ni), |(j, i)| (j * ni + i) as i32);
+        SnowField::new(RES, CELL.0, CELL.1, idx.view(), tables.view(), counts.view()).unwrap()
+    }
+
+    /// (small, wide) at 183 m, x cells east and y cells south of the north-west cell's centre.
+    fn ice(f: &SnowField, x: f64, y: f64) -> (f64, f64) {
+        let lon = (CELL.0 as f64 + 0.5 + x) * RES - 180.0;
+        let lat = 90.0 - (CELL.1 as f64 + 0.5 + y) * RES;
+        let rd = f.at_s1(f.s1.as_ref().unwrap(), lat, lon, 183.0, 0.0).3;
+        (rd[ICE_SLOT], rd[ICE_WIDE])
+    }
+
+    #[test]
+    fn a_seen_lake_is_not_iced_by_the_cell_next_door() {
+        // hard frost everywhere; a great lake's cell seen open, the shore's cells south and east of it without a lake
+        // on the maps: their wide share is the model's
+        let f = field(2, &[(true, 8, 0), (false, 8, 6), (false, 8, 6), (false, 8, 6)]);
+        assert!(ice(&f, 0.0, 0.22).1 < 1e-9, "a fifth of a cell south of its centre: {:?}", ice(&f, 0.0, 0.22));
+        for a in 0..=10 {
+            for b in 0..=10 {
+                let (x, y) = (a as f64 * 0.05, b as f64 * 0.05);
+                let got = ice(&f, x, y);
+                assert!((got.0 - 1.0).abs() < 1e-9 && got.1 < 1e-9, "in its own cell, {x} {y}: {got:?}");
+            }
+        }
+        assert!(ice(&f, 0.0, 0.6).1 < 1e-9, "its bay past the cell's edge: {:?}", ice(&f, 0.0, 0.6));
+        assert!((ice(&f, 0.0, 1.0).1 - 0.75).abs() < 1e-9, "a lake in the middle of the other cell: the model's");
+        // ... and a lake seen frozen is not opened by them
+        let f = field(2, &[(true, 0, 6), (false, 0, 0), (false, 0, 0), (false, 0, 0)]);
+        for (x, y) in [(0.0, 0.22), (0.3, 0.45), (0.5, 0.5), (0.6, 0.0)] {
+            assert!((ice(&f, x, y).1 - 0.75).abs() < 1e-9, "{x} {y}: {:?}", ice(&f, x, y));
+        }
+    }
+
+    #[test]
+    fn wide_ice_blends_without_a_step() {
+        let cells = [(true, 8, 0), (false, 8, 6), (true, 8, 4), (false, 8, 8)];
+        let f = field(2, &cells);
+        for line in 0..=8 {
+            let y = line as f64 / 8.0;
+            let mut last = ice(&f, 0.0, y).1;
+            for k in 1..=1000 {
+                let v = ice(&f, k as f64 / 1000.0, y).1;
+                assert!((v - last).abs() < 0.01, "{y} {k}: {last} {v}");
+                last = v;
+            }
+        }
+        // two cells the maps know: between them; none: the model's, as every other share
+        let f = field(2, &[(true, 8, 0), (true, 8, 8)]);
+        assert!((ice(&f, 0.25, 0.0).1 - 0.25).abs() < 1e-9);
+        let f = field(2, &[(false, 8, 0), (false, 8, 8)]);
+        assert!((ice(&f, 0.25, 0.0).1 - 0.25).abs() < 1e-9);
+    }
+}

@@ -148,7 +148,7 @@ class Field:
 S1_SNOW_COLS = 6
 S1_COLS = S1_SNOW_COLS + 2
 S1_ROWS = 40
-LOOK_NATIVE = 712               # snowlook.rs with S1 tables of 8 columns [the number it lands with]
+LOOK_NATIVE = 713               # snowlook.rs with S1 tables of 8 columns
 
 
 def _is_s1(t):
