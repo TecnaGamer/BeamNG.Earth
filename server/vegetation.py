@@ -46,7 +46,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 37          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -65,7 +65,7 @@ VERSION = 36          #(the cached cells hold their groups: 14 for the regional 
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
                       # _leaf_typed; 36: NZ's mapped needle-leaved forests pines, and fewer untyped conifers in
-                      # predominantly deciduous woods)
+                      # predominantly deciduous woods; 37: the tall trees' trunks at least TRUNK_MIN_M apart, _thin_trunks)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -890,6 +890,10 @@ class Vegetation:
         gy0 = np.floor((20037508.342789244 - my[jj]) / chm.dy).astype(np.int64)
         tie = (_hash01(gx0, gy0, 29) * 1e-3).astype(np.float32)
         jj, ii = _thin(jj, ii, hs[jj, ii] + tie, chm.dx, k)
+        valid = (hs >= TRUNK_TALL_M) & ~blocked        # (where a tall top may stand: as the tops above)
+        valid[~rj, :] = False
+        valid[:, ~ci] = False
+        jj, ii = _thin_trunks(jj, ii, hs, valid, chm.dx, (lat0 + lat1) / 2.0, mx, my)
         th = hs[jj, ii]
         tlon, tlat = _to4326(mx[ii], my[jj])
         is_tree = th >= TREE_MIN_M
@@ -1354,6 +1358,112 @@ def _thin(jj, ii, h, px, k=1.0):
     keep = fast._ef.thin_tops(np.ascontiguousarray(sj, np.int64), np.ascontiguousarray(si, np.int64),
                               np.ascontiguousarray(h, np.float32), float(CROWN_SPACING), float(px))
     return jj[keep], ii[keep]
+
+
+TRUNK_MIN_M = 3.0       # two trees of TRUNK_TALL_M or more at least this far apart (ground m): a flat canopy
+TRUNK_PER_H = 0.14      # ... and taller ones TRUNK_PER_H of their height (a 25 m oak: 3.5 m; its stock shape, a 16 m one
+#                         scaled up 1.6-1.8 times, has a trunk 2-2.6 m wide at the ground)
+TRUNK_TALL_M = 8.0      # plateau's tops are a lattice of the thinning radius, 2 m apart
+TRUNK_BLOCK_M = 40.0    # _thin's count of tall trees kept in every square this big (ground m)
+TRUNK_CAND_M = 2.5      # a removed tree's replacement: one canopy pixel at a hashed spot of every square this big
+
+
+def _trunk_v(h, u):
+    """_thin_trunks' heights for thin_tops: 0.12 v + 1 = the trunk distance (ground m) of a tree of height h
+    (TRUNK_MIN_M, or TRUNK_PER_H x h when more), plus h / 1000 and u (a hash 0..1) / 10000 so the taller rank first
+    and equal heights by the hash (exact in float32 up to ~60 m: 4e-6)."""
+    h = np.asarray(h, np.float64)
+    return (np.maximum(TRUNK_MIN_M, TRUNK_PER_H * h) - 1.0) / 0.12 + h * 1e-3 + np.asarray(u, np.float64) * 1e-4
+
+
+def _thin_trunks(jj, ii, hs, valid, dx, lat, mx, my):
+    """The thinned tops (pixel rows jj, columns ii of the smoothed canopy hs) with the trees of TRUNK_TALL_M or
+    more re-chosen so no two of the cell stand within their trunk distance on the ground (TRUNK_MIN_M, TRUNK_PER_H of the taller's
+    height when more), and as many of them in every TRUNK_BLOCK_M
+    square as _thin left where the canopy has room. Those tops are kept tallest first (ties by a hash of the
+    pixel); in a square that lost some, canopy pixels (valid: tall canopy, not blocked; one at a hashed spot of
+    every TRUNK_CAND_M square) fill the free spots, the taller first. No tree moves and none stands off the canopy. _thin
+    leaves a flat canopy's tops a lattice 2 m apart; a wider thinning alone would drop many of the trees. Shorter tops
+    untouched. A neighbour cell's trees are not seen: a pair over the cells' edge can stand closer. earthfast thin_tops,
+    its radius the trunk distance (_trunk_v)."""
+    h = hs[jj, ii]
+    tall = h >= TRUNK_TALL_M
+    if tall.sum() < 2:
+        return jj, ii
+    fast.require(64, "thin_tops")
+    px_m = dx * max(0.05, dmath.cos(dmath.radians(min(abs(float(lat)), 85.0))))    # (a pixel on the ground)
+    blk = max(1, int(round(TRUNK_BLOCK_M / px_m)))
+    dj, di = jj[tall], ii[tall]
+    # thin_tops' radius spacing x (0.12 v + 1) / px set to the trunk distance by the height: v from it, the height and
+    # a hash added so the taller go first and equal heights by the hash (not by position: a lattice)
+    tx = np.floor((mx[di] + 20037508.342789244) / dx).astype(np.int64)
+    ty = np.floor((20037508.342789244 - my[dj]) / dx).astype(np.int64)
+    v_d = _trunk_v(h[tall], _hash01(tx, ty, 29))
+    first = fast._ef.thin_tops(np.ascontiguousarray(dj, np.int64), np.ascontiguousarray(di, np.int64),
+                               np.ascontiguousarray(v_d, np.float32), float(1.0 / px_m), 1.0)
+    # the blocks short of _thin's count after it: there, one canopy pixel (valid) at a hashed spot of every
+    # TRUNK_CAND_M square is a candidate
+    kj, ki = dj[first], di[first]
+    n_r, n_c = valid.shape
+    bw = n_c // blk + 2
+    nb = (n_r // blk + 2) * bw
+    quota = np.bincount((dj // blk) * bw + di // blk, minlength=nb)
+    short = quota > np.bincount((kj // blk) * bw + ki // blk, minlength=nb)
+    if not short.any():
+        return np.concatenate([jj[~tall], kj]), np.concatenate([ii[~tall], ki])
+    c = max(1, int(round(TRUNK_CAND_M / px_m)))
+    sy, sx = np.meshgrid(np.arange(0, n_r, c), np.arange(0, n_c, c), indexing="ij")
+    sy, sx = sy.ravel(), sx.ravel()
+    gx = np.floor((mx[sx] + 20037508.342789244) / dx).astype(np.int64) // c
+    gy = np.floor((20037508.342789244 - my[sy]) / dx).astype(np.int64) // c
+    cj = np.minimum(sy + (_hash01(gx, gy, 37) * c).astype(np.int64), n_r - 1)
+    ci_ = np.minimum(sx + (_hash01(gx, gy, 38) * c).astype(np.int64), n_c - 1)
+    ok = valid[cj, ci_] & short[(cj // blk) * bw + ci_ // blk]
+    cj, ci_ = cj[ok], ci_[ok]
+    v_c = _trunk_v(hs[cj, ci_].astype(np.float64), _hash01(gx[ok], gy[ok], 39))
+    # the kept trees stay: a candidate within the trunk distance of one is out, then the candidates thin each other
+    free = _clear_of(cj, ci_, _trunk_px(v_c, px_m), kj, ki, _trunk_px(v_d[first], px_m), hs.shape)
+    cj, ci_, v_c = cj[free], ci_[free], v_c[free]
+    keep = fast._ef.thin_tops(np.ascontiguousarray(cj, np.int64), np.ascontiguousarray(ci_, np.int64),
+                              np.ascontiguousarray(v_c, np.float32), float(1.0 / px_m), 1.0)
+    cj, ci_, v_c = cj[keep], ci_[keep], v_c[keep]
+    # each square takes as many of them as it had lost, the highest priorities first
+    lost = quota - np.bincount((kj // blk) * bw + ki // blk, minlength=nb)
+    bkey = (cj // blk) * bw + ci_ // blk
+    o = np.lexsort((ci_, cj, -v_c, bkey))
+    if len(o):
+        kb = bkey[o]
+        grp = np.r_[0, np.flatnonzero(kb[1:] != kb[:-1]) + 1]
+        start = np.repeat(grp, np.diff(np.r_[grp, len(o)]))
+        o = np.sort(o[(np.arange(len(o)) - start) < lost[kb]])
+    return np.concatenate([jj[~tall], kj, cj[o]]), np.concatenate([ii[~tall], ki, ci_[o]])
+
+
+def _trunk_px(v, px_m):
+    """The trunk distance in pixels of px_m ground m of _trunk_v's values (thin_tops' own radius for them)."""
+    return (0.12 * np.asarray(v, np.float64) + 1.0) / px_m
+
+
+def _clear_of(cj, ci, cr, kj, ki, kr, shape):
+    """Per candidate pixel (cj, ci; its distance cr in pixels): no kept pixel (kj, ki; theirs kr) within the larger of
+    the two distances. The kept ones on a raster, read at every offset the longest distance reaches."""
+    if not len(cj) or not len(kj):
+        return np.ones(len(cj), bool)
+    reach = int(math.ceil(max(float(cr.max()), float(kr.max()))))
+    at = np.full((shape[0] + 2 * reach, shape[1] + 2 * reach), -1.0, np.float32)
+    at[kj + reach, ki + reach] = kr
+    flat, w = at.ravel(), at.shape[1]
+    pos = (cj + reach) * w + ci + reach
+    left = np.arange(len(cj))               # (the candidates still clear: most go at the nearest offsets)
+    near = sorted((dj * dj + di * di, dj * w + di) for dj in range(-reach, reach + 1) for di in range(-reach, reach + 1))
+    for d2, off in near:
+        if d2 > reach * reach or not len(left):
+            break
+        r = flat[pos[left] + off]
+        left = left[~((r >= 0.0) & (dnp.sq(np.maximum(r, cr[left])) >= d2))]
+    clear = np.zeros(len(cj), bool)
+    clear[left] = True
+    return clear
 
 
 SOURCE_FIELDS = ("source", "gsource", "hsource")
