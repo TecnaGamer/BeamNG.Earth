@@ -12,6 +12,10 @@ coarse cover's far tiles (the horizon the player sees from the provisional groun
 - After the ground (or GROUND_MAX_S after the request, whichever is first) near jobs start freely; far tiles take the
   threads the near jobs leave (max(1, threads - 1 - near jobs running or waking), plus idle ones) for FAR_AFTER_S
   more, then they start freely too: a far tile starts at the latest GROUND_MAX_S + FAR_AFTER_S after the request.
+- A cover tile queued while the cover was under way is built as the cover's (its slot, its few photos) also after
+  the ramp's end (earthd's Server.cover_jobs); one only a prebuild asked for whose player teleported on is not built
+  (Left, at its start or its next look: no thread, no slot kept from the next cover).
+- With other players only the anchor's own jobs wait; judged at every look (a player joining during a hold).
 - A block that failed, was left by a teleport or whose request ended before its graded block was started (drop)
   releases everything at once. No hold for a resync (a restarted server: the game is paused for the near roads).
 Scheduling only: what a job makes, its inputs and its keys are as before; jobs already running finish as they are.
@@ -32,6 +36,10 @@ POLL_S = 0.25           # s a waiting job sleeps between two looks (a time limit
 IDLE_GROW = 0.75        # idle threads from which waiting jobs get more slots ...
 IDLE_SHRINK = 0.25      # ... and under which one of those is taken back (per reading)
 NEAR, FAR, COARSE = "near", "far", "coarse"
+
+
+class Left(RuntimeError):
+    """A held job nobody waits for any more (a coarse cover's tile after its player teleported on): not run."""
 
 
 def _threads():
@@ -86,7 +94,7 @@ class Gate:
         self.clock, self.threads = clock, threads
         self.idle = idle if idle is not None else IdleMeter(clock)
         self.cv = threading.Condition()
-        self.holds = {}                 # aid -> [t0, ground_t or None, solo, cells or None]
+        self.holds = {}                 # aid -> [t0, ground_t or None, solo (or a function giving it), cells or None]
         self.running = {NEAR: 0, FAR: 0, COARSE: 0}
         self.waiting = {NEAR: 0, FAR: 0, COARSE: 0}
         self.bonus = 0                  # slots beyond the fixed ones (threads measured idle)
@@ -96,15 +104,15 @@ class Gate:
     # -- the holds ------------------------------------------------------------------------------------------------
     def begin(self, aid, solo=True, cells=None, now=None):
         """A teleport's first block asked for. solo: one player on this server (every near and far job waits);
-        else only anchor aid's own jobs do (another player's driving is never held). cells: the block's map cells
-        (warm_keys)."""
+        else only anchor aid's own jobs do (another player's driving is never held); a function is asked at every
+        look (a player joining in the middle of a hold is not held by it). cells: the block's map cells (warm_keys)."""
         if not ON:
             return
         with self.cv:
             if not self.holds:
                 self.bonus, self.sampled = 0, None
                 self.idle()             # (the meter's first reading: the next one is over this hold's time only)
-            self.holds[aid] = [self.clock() if now is None else now, None, bool(solo),
+            self.holds[aid] = [self.clock() if now is None else now, None, solo if callable(solo) else bool(solo),
                                None if cells is None else frozenset(tuple(int(v) for v in k) for k in cells)]
 
     def ground(self, aid, now=None):
@@ -136,7 +144,7 @@ class Gate:
             if now >= near_end + FAR_AFTER_S:
                 del self.holds[a]
                 continue
-            if not (h[2] or (aid is not None and aid == a)):
+            if not ((aid is not None and aid == a) or (h[2]() if callable(h[2]) else h[2])):
                 continue
             if h[1] is None and now < near_end:
                 st = 1
@@ -208,18 +216,24 @@ class Gate:
                 self.cv.notify_all()
 
     @contextlib.contextmanager
-    def turn(self, kind, aid=None):
-        """Context manager round a near / far job: waits for its turn (never longer than the holds' time limits)."""
+    def turn(self, kind, aid=None, alive=None):
+        """Context manager round a near / far job: waits for its turn (never longer than the holds' time limits).
+        alive(): False once nobody waits for the job; asked at its start and at every look while it waits: Left is
+        raised then, the job not run (it holds no thread and no slot)."""
         if not ON:
             yield
             return
         with self.cv:
+            if alive is not None and not alive():
+                raise Left(f"a {kind} job nobody waits for")
             if not self._try(kind, aid, self.clock()):
                 t0 = self.clock()
                 self.waiting[kind] += 1
                 try:
                     while True:
                         self.cv.wait(POLL_S)
+                        if alive is not None and not alive():
+                            raise Left(f"a {kind} job nobody waits for")
                         if self._try(kind, aid, self.clock()):
                             break
                 finally:
@@ -260,9 +274,10 @@ def wanted(provisional, purpose=None):
     return bool(ON and provisional and purpose != "resync")
 
 
-def held(kind, aid_of=None):
+def held(kind, aid_of=None, alive=None):
     """Decorator: the method is a near / far job (GATE.turn round it). kind: NEAR, FAR, COARSE, or a function of the
-    call's arguments giving one (taken once, at the job's start). aid_of(*args, **kwargs): its anchor id."""
+    call's arguments giving one (taken once, at the job's start). aid_of(*args, **kwargs): its anchor id.
+    alive(*args, **kwargs): Gate.turn's (False: Left raised in place of the call)."""
     def deco(fn):
         import functools
 
@@ -271,7 +286,8 @@ def held(kind, aid_of=None):
             if not ON:
                 return fn(*args, **kwargs)
             k = kind(*args, **kwargs) if callable(kind) else kind
-            with GATE.turn(k, aid_of(*args, **kwargs) if aid_of is not None else None):
+            with GATE.turn(k, aid_of(*args, **kwargs) if aid_of is not None else None,
+                           None if alive is None else lambda: alive(*args, **kwargs)):
                 return fn(*args, **kwargs)
         return run
     return deco

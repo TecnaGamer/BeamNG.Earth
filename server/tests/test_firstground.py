@@ -176,6 +176,48 @@ class OrderTest(unittest.TestCase):
         self.assertEqual([j for j in w.queue if j[1] != 2], [], "the driving player's jobs and the global tiles start")
         self.assertEqual(len([j for j in w.queue if j[1] == 2]), 3, "anchor 2's own wait (the slots are taken)")
 
+    def test_a_player_joining_in_the_middle_of_a_hold(self):
+        """(review P3) solo is asked at every look: the second player's jobs, and the far tiles, are free at once."""
+        g, c, _ = gate()
+        players = [1]
+        g.begin(1, solo=lambda: len(players) <= 1)
+        g.running[N] = 1                            # the one near slot taken
+        self.assertFalse(g.try_enter(N, 2))
+        self.assertFalse(g.try_enter(F))
+        players.append(2)
+        self.assertTrue(g.try_enter(N, 2), "another player's job is not held")
+        self.assertTrue(g.try_enter(F), "nor a global far tile")
+        self.assertFalse(g.try_enter(N, 1), "the teleporting player's own still are")
+        self.assertTrue(g.pending(1))
+        self.assertFalse(g.pending(2))
+        players.pop()
+        self.assertFalse(g.try_enter(N, 2), "alone again: held again")
+
+    def test_a_job_nobody_waits_for_is_not_run(self):
+        """(review P2) alive() False at the job's start or at a look while it waits: Left, no slot, no thread kept."""
+        g = fg.Gate(threads=lambda: 4, idle=lambda: None)
+        g.begin(1)
+        with self.assertRaises(fg.Left):
+            with g.turn(C, None, lambda: False):
+                self.fail("run")
+        self.assertEqual(g.running, ZERO)
+        alive, out = [True], []
+
+        def job():
+            try:
+                with g.turn(C, None, lambda: alive[0]):
+                    out.append("run")
+            except fg.Left:
+                out.append("left")
+        g.running[C], g.waiting[N] = 1, 1           # the cover's slot busy, a near job waiting
+        t = threading.Thread(target=job)
+        t.start()
+        time.sleep(0.1)
+        self.assertEqual((out, g.waiting[C]), ([], 1))
+        alive[0] = False
+        t.join(5)
+        self.assertEqual((out, g.waiting[C], g.running[C]), (["left"], 0, 1))
+
     def test_warm_keys(self):
         g, c, _ = gate()
         keys = [(15, 1, 1), (15, 1, 2), (15, 2, 2)]
@@ -460,7 +502,8 @@ class HooksTest(unittest.TestCase):
         seen = []
         tile = farfield.GTile(5, 1, 2, 3, (), 1000.0)
         key = tile.key
-        srv = types.SimpleNamespace(coarse_keys={key}, far_gate=threading.Lock(),
+        srv = types.SimpleNamespace(coarse_keys={key}, cover_jobs={}, connections=[], far_gate=threading.Lock(),
+                                    cover_waited=lambda t: earthd.Server.cover_waited(srv, t),
                                     _make_tile=lambda a, t, p: seen.append(dict(g.running)))
         with patch.object(fg, "GATE", g), \
                 patch.object(earthd.urgencymod, "wait_turn", lambda: None):
@@ -470,10 +513,154 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(seen, [{N: 0, F: 0, C: 1}, {N: 0, F: 1, C: 0}])
         self.assertEqual(g.running, ZERO)
 
+    def test_a_tile_queued_as_the_cover_s_stays_it(self):
+        """(review P1) The ramp given up (coarse_keys cleared) while a cover tile waits: the cover's slot and size."""
+        import earthd
+        import farfield
+        g = fg.Gate(threads=lambda: 4, idle=lambda: None)
+        seen = []
+        tile = farfield.GTile(5, 1, 2, 3, (), 1000.0)
+        srv = types.SimpleNamespace(coarse_keys=set(), cover_jobs={tile.key: None}, connections=[],
+                                    far_gate=threading.Lock(), tex_size=lambda level: 2048,
+                                    pvs_px_many=lambda a, ts, pxs: pxs,
+                                    cover_waited=lambda t: earthd.Server.cover_waited(srv, t),
+                                    _make_tile=lambda a, t, p: seen.append(dict(g.running)))
+        with patch.object(fg, "GATE", g), patch.object(earthd.urgencymod, "wait_turn", lambda: None):
+            earthd.Server.make_tile(srv, None, tile)
+            px = earthd.Server.tile_tex_px_many(srv, types.SimpleNamespace(id=1), [tile])
+            del srv.cover_jobs[tile.key]            # (built)
+            full = earthd.Server.tile_tex_px_many(srv, types.SimpleNamespace(id=1), [tile])
+        self.assertEqual(seen, [{N: 0, F: 0, C: 1}])
+        self.assertEqual(full, [2048])
+        self.assertLess(px[0], 2048, "the cover's few photos")
+        with patch.object(fg, "ON", False):
+            srv.cover_jobs[tile.key] = None
+            self.assertEqual(earthd.Server.tile_tex_px_many(srv, types.SimpleNamespace(id=1), [tile]), [2048],
+                             "off: coarse_keys alone, as before")
+
     def test_gated_jobs(self):
         import earthd
         for name in ("make_tile", "build_roads_geo", "build_veg_geo"):
             self.assertTrue(hasattr(getattr(earthd.Server, name), "__wrapped__"), name)
+
+
+class Stop(Exception):
+    pass
+
+
+class CoverJobsTest(unittest.TestCase):
+    """Server.tile's cover jobs (review P1, P2) on a real Server: fake builds (_make_tile), a fake clock's gate."""
+
+    def setUp(self):
+        import tempfile
+        import earthd
+        import farfield
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.srv = srv = earthd.Server(tmp.name, tmp.name)
+        self.addCleanup(lambda: [p.shutdown(wait=True) for p in (srv.tile_pool, srv.hm_pool, srv.restore_pool)])
+        self.g, self.clock, _ = gate()
+        for q in (patch.object(fg, "ON", True), patch.object(fg, "GATE", self.g),
+                  patch.object(earthd.urgencymod, "wait_turn", lambda: None)):
+            q.start()
+            self.addCleanup(q.stop)
+        self.built = []
+
+        def release():                      # (before the pools' shutdown: no job of a failed test sleeps on)
+            with self.g.cv:
+                self.g.holds.clear()
+                self.g.cv.notify_all()
+        self.addCleanup(release)
+
+        def make(anchor, tile, prev):
+            self.built.append((tile.key, anchor.id, dict(self.g.running), srv.tile_tex_px(anchor, tile)))
+            raise Stop()                    # (nothing published: the test ends at the build's start)
+        srv._make_tile = make
+        srv.pvs_px_many = lambda a, ts, pxs: pxs
+        srv.tex_size = lambda level: 2048
+        self.tiles = [farfield.GTile(5, 1, 2 + i, 3, (), 1000.0) for i in range(3)]
+        self.a1, self.a2 = (types.SimpleNamespace(id=i, lat=0.0, lon=0.0) for i in (1, 2))
+        self.conn = type("Conn", (), dict(active=None, preparing_aid=1, teleport_pending=True, first_ramp=None))()
+        srv.connections.add(self.conn)
+        srv.anchors_preparing[1] = self.a1
+        srv.coarse_keys.update(t.key for t in self.tiles)
+        # the first block is awaited, a near job waits and the cover's slot is busy: every cover tile waits
+        self.g.begin(1)
+        self.g.waiting[N] = 1
+        self.g.running[C] = 1
+
+    def free(self):
+        with self.g.cv:
+            self.g.running[C] = 0
+            self.g.cv.notify_all()
+
+    def test_ramp_given_up_while_queued(self):
+        import asyncio
+        srv, t = self.srv, self.tiles[0]
+
+        async def go():
+            fut = srv.tile(self.a1, t, shield=False)
+            self.assertEqual(srv.cover_jobs, {t.key: 1})
+            await asyncio.sleep(0.1)
+            self.assertEqual(self.built, [], "it waits for the cover's slot")
+            srv.coarse_keys.clear()             # (FIRST_RAMP_MAX_S: the ramp given up, the full selection next)
+            self.conn.active, self.conn.preparing_aid, self.conn.teleport_pending = 1, None, False
+            self.free()
+            with self.assertRaises(Stop):
+                await fut
+            await asyncio.sleep(0)
+            self.assertEqual(srv.cover_jobs, {}, "listed until built only")
+        asyncio.run(go())
+        full = srv.tile_tex_px(self.a1, t)
+        self.assertEqual([(b[0], b[2]) for b in self.built], [(t.key, {N: 0, F: 0, C: 1})], "the cover's slot")
+        self.assertLess(self.built[0][3], full, "at the cover's size, not its full one")
+        self.assertEqual(self.g.running, {N: 0, F: 0, C: 0})
+
+    def test_cover_left_by_a_second_teleport(self):
+        import asyncio
+        srv = self.srv
+        ta, tb, tc = self.tiles
+
+        async def go():
+            futs = [srv.tile(self.a1, t, shield=False) for t in self.tiles]
+            self.conn.active, self.conn.preparing_aid, self.conn.teleport_pending = 1, None, False   # committed
+            del srv.anchors_preparing[1]
+            srv.tile(self.a1, tc, shield=False)         # (its selection asks for one: a join)
+            self.assertEqual(srv.cover_jobs, {ta.key: 1, tb.key: 1, tc.key: None})
+            await asyncio.sleep(0.4)
+            self.assertFalse(any(f.done() for f in futs), "waited for: they keep their place")
+            # the second teleport: the new place prepared, its cover has one tile of the old one's
+            self.conn.preparing_aid, self.conn.teleport_pending = 2, True
+            srv.anchors_preparing[2] = self.a2
+            srv.tile(self.a2, tb, shield=False)
+            with self.assertRaises(fg.Left):
+                await asyncio.wait_for(futs[0], 5)
+            self.assertEqual(self.built, [], "skipped at its look, nothing built")
+            self.assertEqual(srv.cover_jobs, {tb.key: 2, tc.key: None})
+            self.assertEqual(self.g.waiting[C], 2)
+            self.free()
+            for f in futs[1:]:
+                with self.assertRaises(Stop):
+                    await asyncio.wait_for(f, 5)
+            await asyncio.sleep(0)
+            self.assertEqual(srv.cover_jobs, {})
+        asyncio.run(go())
+        self.assertEqual(sorted(b[0] for b in self.built), sorted([tb.key, tc.key]))
+        self.assertEqual(self.g.running, {N: 0, F: 0, C: 0})
+        self.assertEqual(self.g.waiting[C], 0)
+
+    def test_off_lists_nothing(self):
+        import asyncio
+        srv, t = self.srv, self.tiles[0]
+
+        async def go():
+            with patch.object(fg, "ON", False):
+                fut = srv.tile(self.a1, t, shield=False)
+                self.assertEqual(srv.cover_jobs, {})
+                with self.assertRaises(Stop):
+                    await asyncio.wait_for(fut, 5)
+        asyncio.run(go())
+        self.assertEqual(len(self.built), 1)
 
 
 if __name__ == "__main__":

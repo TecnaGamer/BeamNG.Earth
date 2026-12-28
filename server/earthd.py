@@ -1733,6 +1733,9 @@ class Server:
                           "set_s": 0.0, "rings_s": 0.0}
         self.anchors_preparing = {}     # id -> Anchor whose first block is building (prepare_anchor: its grid early)
         self.coarse_keys = set()        # global far tiles of a teleport's coarse cover: FIRST_RAMP_TEX_PX (tile_tex_px)
+        # (BNE_FIRST_GROUND: a cover's tile queued and not built yet, tile key -> the anchor whose prebuild alone asked
+        # for it, None once a selection waits for it. As in coarse_keys until built, whatever the ramp does: tile())
+        self.cover_jobs = {}
         self.horizon_inflight = {}          # anchorId -> (future, half-size)
         self.horizon_failed = {}            # anchorId -> monotonic time of the last failed build
         self.horizon_blocks = OrderedDict()     # (zoom, x, y, block) -> block maxima, LRU
@@ -4748,7 +4751,8 @@ class Server:
         except Exception as e:      # (the cells ahead are not narrowed then)
             log.debug("first ground: cells: %s: %s", type(e).__name__, e)
             cells = None
-        firstgroundmod.GATE.begin(anchor.id, solo=len(self.connections) <= 1, cells=cells)
+        # (solo asked at every look: a player joining in the middle of the hold is not held by it)
+        firstgroundmod.GATE.begin(anchor.id, solo=lambda: len(self.connections) <= 1, cells=cells)
         log.info("anchor %s: first ground first (threads %d)", anchor.id, server_threads())
 
     def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None):
@@ -7213,7 +7217,8 @@ class Server:
         pxs = []
         for tile in bases:
             px = self.tex_size(tile.level)
-            if isinstance(tile, farfield.GTile) and tile.key in self.coarse_keys:
+            if isinstance(tile, farfield.GTile) and (
+                    tile.key in self.coarse_keys or (firstgroundmod.ON and tile.key in self.cover_jobs)):
                 # (a teleport's coarse cover: a few photos, sharpened later)
                 px = min(px, FIRST_RAMP_NEAR_PX if tile.level <= farfield.GLOBAL_MIN_LEVEL else FIRST_RAMP_TEX_PX)
             pxs.append(px)
@@ -7576,11 +7581,25 @@ class Server:
                 return got
         return imagerymod.render_far(self.imagery.render, frame, *sq, px, pending=pending, gutter=True)
 
-    # (a coarse cover's tile, as tile_tex_px tells it: the cover's own slot while a first ground is awaited)
+    def cover_waited(self, tile):
+        """Worker thread (BNE_FIRST_GROUND): does somebody wait for this far tile's build? Always, but for a coarse
+        cover's tile only its anchor's prebuild asked for (cover_jobs) once no connection prepares that anchor or
+        stands on it without teleporting away: a second teleport's cover is not built behind the first one's."""
+        own = self.cover_jobs.get(tile.key)
+        if own is None:
+            return True
+        return any(getattr(c, "preparing_aid", None) == own
+                   or (getattr(c, "active", None) == own and not getattr(c, "teleport_pending", False))
+                   for c in list(self.connections))
+
+    # (a coarse cover's tile, as tile_tex_px tells it: the cover's own slot while a first ground is awaited; one queued
+    # as the cover's stays it after the ramp's end (cover_jobs), one of a cover left is not built: cover_waited)
     @firstgroundmod.held(lambda self, anchor, tile, prev=None: (
-        firstgroundmod.COARSE if isinstance(tile, farfield.GTile) and tile.key in self.coarse_keys
+        firstgroundmod.COARSE if isinstance(tile, farfield.GTile) and (
+            tile.key in self.coarse_keys or tile.key in self.cover_jobs)      # (held: the switch is on)
         else firstgroundmod.FAR), lambda self, anchor, tile, prev=None: (
-        None if isinstance(tile, farfield.GTile) else getattr(anchor, "id", None)))
+        None if isinstance(tile, farfield.GTile) else getattr(anchor, "id", None)),
+        lambda self, anchor, tile, prev=None: self.cover_waited(tile))
     def make_tile(self, anchor, tile, prev=None):
         urgencymod.wait_turn()          # (a block the game waits for first: urgency.py)
         with self.far_gate:
@@ -7668,7 +7687,8 @@ class Server:
         lvl = tile.level
         px_t = self.tile_tex_px(anchor, tile)       # (the 3D map: as fine as it is on screen)
         full_px = self.tex_size(lvl)
-        if self.pvs_fields and px_t < full_px and tile.key not in self.coarse_keys and not self.map_on():
+        cover = tile.key in self.coarse_keys or (firstgroundmod.ON and tile.key in self.cover_jobs)
+        if self.pvs_fields and px_t < full_px and not cover and not self.map_on():
             # (a smaller texture by the far PVS, farpvs.py: behind terrain, or all the screen resolves of it)
             self.pvs_stats["hidden" if self.pvs_hidden(anchor, tile) else "screen"] += 1
             self.pvs_stats["texels_saved_M"] += (full_px * full_px - px_t * px_t) / 1e6
@@ -7691,8 +7711,7 @@ class Server:
         if is_global:
             zoom = farfield.global_dem_zoom(tile.z, self.layout.cells)
             gref = farfield.global_dem_zoom(tile.z + 1, self.layout.cells)
-            if self.far_pool is not None and self.imagery is not None and tile.key in self.coarse_keys and \
-                    not quick:
+            if self.far_pool is not None and self.imagery is not None and cover and not quick:
                 coarse = self.coarse_texture(anchor, tile, ck, zoom, gref, px_t)
             if coarse is not None:
                 built, done = coarse
@@ -8560,14 +8579,24 @@ class Server:
             prev = self.tiles[ck]           # --colormatch: its texture is rendered again
         if holder is not None and holder.kind != "restore":
             fut = holder.fut                # (its one writer: joined)
+            if firstgroundmod.ON and tile.key in self.cover_jobs:
+                # (a cover's queued tile: this anchor's prebuild's now, or a selection waits for it: cover_waited)
+                self.cover_jobs[tile.key] = anchor.id if anchor.id in self.anchors_preparing else None
         elif holder is not None or ck in self.far_deleting:
             # a restore writes the slot, or a delete of its old files runs: asked again once that is done (the
             # restored record then serves it, else a build starts), never a second writer meanwhile (farowner O3)
             fut = farowner.after(self, ck, lambda: self.tile(anchor, tile, shield=False))
         else:
+            cover = firstgroundmod.ON and prev is None and isinstance(tile, farfield.GTile) and \
+                tile.key in self.coarse_keys
+            if cover:
+                # (queued as the cover's: built as it, whatever the ramp does meanwhile; cover_jobs)
+                self.cover_jobs[tile.key] = anchor.id if anchor.id in self.anchors_preparing else None
             try:
                 lease = farowner.start(self, ck, "build", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
             except Exception as e:
+                if cover:
+                    self.cover_jobs.pop(tile.key, None)
                 # refused (a shut tile pool, no thread to start): fn never runs, ck stays free. A failed future, not a
                 # raise: native FarState.pump calls this with `?`, so the raise ended the game's far stream
                 # (Connection.stream); a failed tile is marked failed (asked again after a regroup or rebase)
@@ -8581,6 +8610,8 @@ class Server:
                     log.warning("far tile build not started: %r", e)
                 return f
             fut = lease.fut
+            if cover:       # (before _tile_done: a build that one starts anew is listed after this)
+                fut.add_done_callback(lambda _f, k=tile.key: self.cover_jobs.pop(k, None))
             fut.add_done_callback(lambda f: self._tile_done(ck, f, lease))
         if not shield:
             return fut
