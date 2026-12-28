@@ -1,5 +1,5 @@
-//! The developer option BNGEARTH_FETCH_ELEVATION: this server downloads the
-//! Mapterhorn zoom 0-12 packs of its release itself, as the Python server does.
+//! The developer option BNGEARTH_FETCH_ELEVATION: this server downloads
+//! Mapterhorn's tiles of its release itself, as the Python server does.
 use super::{
     invalid,
     layout::{self, Layout},
@@ -53,6 +53,7 @@ pub(super) fn mode(plan: &Plan, get: impl Fn(&str) -> Option<OsString>) -> io::R
             return refuse(format!("choose either {name} or {OPTION}"));
         }
     }
+    archives(get)?;
     if matches!(plan.get("--offline"), Some(Value::Boolean(true))) {
         return Ok(Mode::Disk);
     }
@@ -71,6 +72,19 @@ pub(super) fn mode(plan: &Plan, get: impl Fn(&str) -> Option<OsString>) -> io::R
         return refuse(format!("{OPTION} needs --weather off --imagery off --surface off --airports off --near-visual terrain --roads off --grading off, or --offline"));
     }
     Ok(Mode::Download)
+}
+
+/// Two settings of the Python server for the regional archives. It has another
+/// source without them, and reads their bindings from any address or file.
+fn archives(get: impl Fn(&str) -> Option<OsString>) -> io::Result<()> {
+    if get("BNGE_DEM_ARCHIVES").is_some_and(|v| v == "0") {
+        let why = "this server has no other source of regional lidar";
+        return Err(invalid(&format!("BNGE_DEM_ARCHIVES=0: {why}")));
+    } else if get("BNGE_MT_BINDINGS").is_some_and(|v| !v.is_empty()) {
+        let why = "this server reads archives.json only from BNGE_CDN_BASE";
+        return Err(invalid(&format!("BNGE_MT_BINDINGS: {why}")));
+    }
+    Ok(())
 }
 
 /// The folders of the session, and what brings the tiles that they lack.
@@ -349,6 +363,29 @@ mod web {
             }
             assert!(start.elapsed() < Duration::from_secs(10));
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn settings_of_the_archives_that_python_alone_follows_are_refused() {
+    let set = |name: &str, value: &str| {
+        let result = archives(|key| (key == name).then(|| value.into()));
+        result.map_err(|e| e.to_string())
+    };
+    for (name, value) in [
+        ("BNGE_DEM_ARCHIVES", "1"),
+        ("BNGE_DEM_ARCHIVES", ""),
+        ("BNGE_MT_BINDINGS", ""),
+    ] {
+        assert_eq!(set(name, value), Ok(()));
+    }
+    for (name, value) in [
+        ("BNGE_DEM_ARCHIVES", "0"),
+        ("BNGE_MT_BINDINGS", "https://a.example/b.json"),
+        ("BNGE_MT_BINDINGS", "0"), // a file with this name
+    ] {
+        assert!(set(name, value).unwrap_err().contains(name), "{value}");
     }
 }
 

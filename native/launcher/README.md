@@ -326,7 +326,7 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
   --user-dir "$TEST_PROFILE" --cache-dir "$TEST_CACHE"
 ```
 
-- Without `--offline` the server needs all of these flags. The option does not go with `BNGE_PINNED_DEM`, `BNGEARTH_JOB_WORKER`, `BNGE_ROAD_RELEASE`, `BNGE_LIVE_WEATHER`, `BNGE_SLOPE_ONLY` and `BNGE_WORLDCOVER`. Anything else ends the start with an error.
+- Without `--offline` the server needs all of these flags. The option does not go with `BNGE_PINNED_DEM`, `BNGEARTH_JOB_WORKER`, `BNGE_ROAD_RELEASE`, `BNGE_LIVE_WEATHER`, `BNGE_SLOPE_ONLY` and `BNGE_WORLDCOVER`, nor with two settings of the Python server that this one cannot follow: `BNGE_DEM_ARCHIVES=0` and `BNGE_MT_BINDINGS`. Anything else ends the start with an error.
 - `BNGE_DEM_CDN` names the release if the cache has no `cdn/cdn.json`. `BNGE_CDN_BASE` names another tile host. It needs https, except on this computer.
 - With `--offline` the option sends no request. It lets the server read the downloaded file list, which shows that a place has no finer tiles than zoom 12. A cache that this server filled needs the option for that, also offline.
 - Regional lidar (zoom 13 and deeper) is not downloaded. A block there fails, and the log names the zoom 6 cell. So does a survey with a coast in a tile near such lidar. Blocks in Canada up to 62 degrees north and about 17 km south of its border, in Hong Kong and the polar areas, and at sea where Mapterhorn has no tile, fail without a line in the log. Most of the United States is outside of that, but has regional lidar.
