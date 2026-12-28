@@ -1545,6 +1545,104 @@ class SurfacesTest(Base):
         self.assertEqual(low["most_m"], -1.0)
         self.assertEqual(sorted(p["most_m"] for p in up), [0.2, 6.0])
 
+    def seen(self, p, k):
+        """(what is in the middle of the picture of a place's camera in capture k, how far that is from the place)."""
+        sc = self.scenes[k]
+        eye, to, half = scene.camera_at(sc, p.get("camera_a", p["camera"]) if k == 0 else p["camera"])
+        got = raster.pick(raster.draw_scene(sc, raster.View(eye, to, size=(101, 101), fov=60, ortho=half)), sc, 50, 50)
+        return got and got["kind"], got and math.dist(sc.world_of(got["lat"], got["lon"]), self.at(p))
+
+    def test_the_ground_that_comes_up_to_a_bridge(self):
+        """A bridge that became a bank: its ground is higher, not lost."""
+        z = np.full((N, N), Z)
+        z[128:150, 100:140] = Z + 5.5
+        road = {"road": self.slab(-20, 8, 6, 14, z=6.02)}
+        d = self.versus({"parts": {"deck": self.slab(-20, 8, z=6, thick=0.5)}, "skin": road}, {"z": z, "skin": road})
+        self.assertNotIn("floor_lost", d["m2"])
+        self.assertEqual({p["most_m"] for p in d["places"] if p["change"] == "floor_raised"}, {5.5})
+        self.assertAlmostEqual(next(p["most_m"] for p in d["places"] if p["change"] == "floor_lowered"), -0.5, 1)
+        # one that is lost under the ground
+        z[128:150, 100:140] = Z + 12
+        d = self.versus({"parts": {"deck": self.slab(-20, 8, z=6, thick=0.5)}, "skin": road}, {"z": z})
+        p = next(p for p in d["places"] if p["change"] == "floor_lost")
+        self.assertEqual((p["m2"], p["under_ground_m2"]), (280.0, 280.0))
+        self.assertNotIn("nothing_below_m2", p)
+
+    def test_a_road_and_its_ground(self):
+        """A road on a deck 1 m over the ground, all 1 m higher: the ground under it, now with room, is not where the road went."""
+        def road(h):
+            return {"parts": {"deck": self.slab(-20, 20, z=h)}, "skin": {"road": self.slab(-20, 20, z=h + 0.02)}}
+        d = self.versus(road(0.9), road(1.9))
+        self.assertEqual(self.told(d)["floor_raised"], (1, 400.0, 400.0))
+        self.assertEqual((set(d["m2"]), d["m2"]["headroom_gained"]["road_m2"]), ({"floor_raised", "headroom_gained"}, 0.0))
+
+    def test_moved(self):
+        """The least that is told; the same file at another height; the most, its place, and the most on the road."""
+        def deck(h):
+            return {"parts": {"deck": (sheet(5), (0, 10, Z + 6 + h))}}
+        self.assertEqual(self.told(self.versus(deck(0), deck(0.04))), {})
+        self.assertEqual(self.told(self.versus(deck(0), deck(0.07)))["floor_raised"], (1, 100.0, 0.0))
+        self.assertEqual(self.versus(deck(0), deck(2))["places"][0]["most_m"], 2.0)
+        x = np.arange(N) - N / 2
+        z = np.tile(Z + np.clip(0.4 * (np.abs(x) - 4), 0.2, 4.0), (N, 1)).T        # (0.2 m under the road, up to 4 m beside it)
+        d = self.versus({"skin": {"road": self.slab(-60, 60, -4, 4, z=0.02)}}, {"z": z, "skin": {"road": self.slab(-60, 60, -4, 4, z=0.22)}})
+        p = max(d["places"], key=lambda p: p["m2"])
+        self.assertEqual((p["change"], p["most_m"], p["most_on_road_m"]), ("floor_raised", 4.0, 0.2))
+        self.assertTrue(0.2 < p["mean_m"] < 4.0)
+        self.assertGreater(abs(self.at(p)[1]), 13)
+
+    def test_a_building_on_the_road(self):
+        street = {"skin": {"road": self.slab(-60, 60, 6, 14, z=0.02)}}
+        for what, high in (("bldcol", 8.0), ("bld", 3.0), ("rail", 0.8)):
+            for base in (0.0, 0.004, 0.1):
+                there = {**street, "parts": {what: (box(3, high), (20, 10, Z + base)), "walkcol": self.slab(60, 61)}}
+                d = self.versus(street, there)
+                self.assertEqual(self.told(d), {"headroom_lost": (1, 36.0, 36.0)}, (what, base))
+                self.assertLessEqual(d["places"][0]["room_m_b"], 0.1 if base else 0.0)
+        d = self.versus({}, {"parts": {"bldcol": (box(3, 8.0), (20, 40, Z))}})         # (no floor on its roof)
+        self.assertEqual(self.told(d), {"headroom_lost": (1, 36.0, 0.0)})
+        self.assertEqual(self.told(self.versus(there, street)), {"headroom_gained": (1, 36.0, 36.0)})
+
+    def test_what_becomes_of_a_floor(self):
+        """The same faces as a building's: the next solid thing is at the floor's own height."""
+        roof = self.slab(-5, 5, z=6)
+        d = self.versus({"parts": {"deck": roof}}, {"parts": {"bld": roof}})
+        self.assertEqual(next(p["above_next_m"] for p in d["places"] if p["change"] == "floor_lost"), 0.0)
+
+    def test_cameras(self):
+        """What was changed is in the middle of the picture, in both captures: ground deep under what it was, a deck high up with
+        no floor beside it, and behind a wall."""
+        x = np.arange(N) - N / 2
+        dish = Z - np.clip(12 - np.hypot(*np.meshgrid(x - 20, x + 10)), 0, 5)
+        d = self.versus({}, {"z": dish})
+        self.assertEqual(d["places"][0]["most_m"], -5.0)
+        for k in (0, 1):
+            self.assertLess(self.seen(d["places"][0], k)[1], 1.0)
+        d = self.versus({"parts": {"deck": self.slab(-3, 3, 7, 13, z=40)}}, {"parts": {"walkcol": self.slab(60, 61)}})
+        self.assertEqual(self.seen(d["places"][0], 0)[0], "deck")
+        self.assertLess(self.seen(d["places"][0], 0)[1], 1.0)
+        walls = cdae.encode(np.array([(a, b, h) for a, b in ((-6, 3), (6, 3), (6, 17), (-6, 17)) for h in (0, 30)], float),
+                            np.array([t for k in range(4) if k != 2 for t in ((2 * k, 2 * k + 1, (2 * k + 2) % 8), (2 * k + 1, (2 * k + 3) % 8, (2 * k + 2) % 8))]),
+                            material="bne_bld_facade"), (0, 0, Z)
+        d = self.versus({"parts": {"bld": walls}}, {"parts": {"bld": walls, "deck": self.slab(-2, 2, 8, 12, z=0.5)}})
+        p = next(p for p in d["places"] if p["change"] == "floor_raised")
+        self.assertEqual(self.seen(p, 1)[0], "deck")
+        self.assertLess(self.seen(p, 1)[1], 1.5)
+        self.assertNotIn("no_clear_view", p)
+        lid = {"bld": (box(6, 3), (0, 10, Z))}                                         # (nothing can look in)
+        d = self.versus({"parts": lid}, {"parts": {**lid, "deck": self.slab(-2, 2, 8, 12, z=0.5)}})
+        self.assertEqual({p.get("no_clear_view") for p in d["places"]}, {"ab"})
+
+    def test_what_was_not_looked_at(self):
+        deck = {"parts": {"deck": self.slab(124.5, 126.5, z=6)}}
+        self.assertIn("2 triangles", surfaces.text(self.versus(deck, {})))
+        d = self.versus(deck, {}, near=(LAT + 0.01, LON, 50.0))
+        self.assertFalse(d["judged"])
+        self.assertIn("NOTHING WAS JUDGED", surfaces.text(d))
+        d = self.versus(deck, {}, near=(LAT, LON + 0.0014, 50.0))
+        self.assertTrue(d["judged"])
+        self.assertIn("the rest was not looked at", surfaces.text(d))
+
     def test_the_drawn_road(self):
         def skin(z, a=-20, b=20):
             return {"road": self.slab(a, b, 6, 14, z=z)}
