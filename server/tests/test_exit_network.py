@@ -127,6 +127,11 @@ CHILD = textwrap.dedent("""
         farowner.dispatch(loop, types.SimpleNamespace(submit=jobs.append), ask)
         return jobs[0]
 
+    def share_tick():
+        import mpshare
+        hub = mpshare.Hub(lambda msg: None, cache, ask)
+        return lambda: hub.tick(None, None)
+
     # (made before the thread starts: the slow imports are not part of the exit)
     callbacks = {{
         "session_take": lambda: lambda: pagesdata.session_take(cache, "a|https://pages.example/a", ask),
@@ -142,6 +147,7 @@ CHILD = textwrap.dedent("""
         "bus_keep": bus_keep,
         "bus_ground": bus_ground,
         "far_writer": far_writer,
+        "share_tick": share_tick,
         "turbine_cover": lambda: turbine(lambda wt, frame, t: wt.worldcover_built_fn(Cells())(t.lat, t.lon)),
         "turbine_keep": lambda: turbine(lambda wt, frame, t: wt.keep([t], ask)),
         "turbine_rows": lambda: turbine(lambda wt, frame, t: wt.rows_for_features(frame, [t], ask)),
@@ -176,7 +182,7 @@ CASES = ("clouds", "switch", "chain", "dem_release", "decisions_on", "lidarz_on"
 CALLBACKS = ("session_take", "load_cells", "load_cells_many", "layer", "lamp", "osm_geometry", "turbine_cover",
              "turbine_keep", "turbine_rows", "turbine_tile", "drive_infra", "drive_ground",
              "verges", "bake_get", "bus_keep", "bus_ground",
-             "far_writer")
+             "far_writer", "share_tick")
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")
