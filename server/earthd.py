@@ -5412,8 +5412,11 @@ class Server:
         these two threads, the next blocks' kept photos behind it)."""
         t1 = time.perf_counter()
         photo = []
+        gen0 = getattr(self, "snow_gen", 0)
         snow = Server.base_snow(self, anchor, cx, cy)       # (its key's snow, handed on: _base_photo)
         name, _bk = Server._base_from_revisit(self, anchor, cx, cy, photo, snow=snow)
+        if name is not None:
+            Server._base_snow_note(self, name, gen0)
         return name, photo, time.perf_counter() - t1, snow
 
     def _revisit_base_pool(self):
@@ -5997,16 +6000,13 @@ class Server:
         return False
 
     def _snow_roads_of(self, tile, info):
-        """Can the road shares change a far tile's snow (snow_masks: its texels fine enough for the roads' plow classes,
-        at the size it has or may be rendered at)? Called as Server._snow_roads_of(self, ...)."""
+        """Do the road shares change far tile info's snow (_snow_draws_roads at the size its texture was rendered at; not
+        known: its level's)? A render under way at another size (the 3D map's follow the screen) is judged by its own
+        record when it is in (_tile_done, by its lease's generation). Called as Server._snow_roads_of(self, ...)."""
         try:
-            if isinstance(tile, farfield.GTile):
-                return False
             node = tile.base if isinstance(tile, farfield.Piece) else tile
-            if callable(getattr(self, "map_on", None)) and self.map_on():
-                return True             # (the 3D map's textures as fine as the screen: any)
-            px = max(int(getattr(info, "tex_px", 0) or 0), int(self.tex_size(node.level)))
-            return bool(surfacemod.far_photo_roads(node.size, px))
+            px = int(getattr(info, "tex_px", 0) or 0) or int(self.tex_size(node.level))
+            return Server._snow_draws_roads(tile, px)
         except Exception:
             return True
 
@@ -6057,14 +6057,27 @@ class Server:
                                   self.surface if roadsmod.ROADS_IN_GROUND else None, self.road_widths, self.mapdata,
                                   pads=list(pads or ()))
 
-    def far_snow(self, anchor, tile):
-        """The snow a far tile's texture is made with (snowcover.spec_for_square over tile_where's square; None while
-        winter is off): one spec per render, handed to its revisit key (tex_key, blockworker._far_tile_key) and to the
-        texture (finish_tile_texture, tex["snow"])."""
+    @staticmethod
+    def _snow_draws_roads(tile, px):
+        """Does a far tile's render at px give its snow a road mask (snow_masks, blockworker._far_tile_: the masks' own
+        rule, surface.far_snow_roads)? A global tile's never (blockworker.far_global_tile)."""
+        if isinstance(tile, farfield.GTile):
+            return False
+        node = tile.base if isinstance(tile, farfield.Piece) else tile
+        return bool(surfacemod.far_snow_roads(node.size, px))
+
+    def far_snow(self, anchor, tile, px=None):
+        """The snow a far tile's texture of px texels is made with (snowcover.spec_for_square over tile_where's square;
+        None while winter is off): one spec per render, handed to its revisit key (tex_key, blockworker._far_tile_key)
+        and to the texture (finish_tile_texture, tex["snow"]). Its road shares only where the render draws roads: a
+        coarser texture's key does not move with them. px None: no one size, the shares kept (the bulk restore,
+        restore_tiles.rs, which looks for several: blockworker.far_restore_find takes each size's own; a global tile
+        never has any)."""
         if not snowcovermod.ON:
             return None
         frame, x0, y0, size = self.tile_where(anchor, tile)
-        return snowcovermod.spec_for_square(frame, x0, y0, size)
+        roads = not isinstance(tile, farfield.GTile) if px is None else Server._snow_draws_roads(tile, px)
+        return snowcovermod.spec_for_square(frame, x0, y0, size, roads=roads)
 
     def _base_pad_digest(self, anchor, cx, cy):
         """The gas station / frontage pads a block's photo is painted with (block_fuel_pads' box: surface.pad_digest,
@@ -7833,7 +7846,7 @@ class Server:
         sq = imagerymod.gutter_square(x0q, y0q, size_q, px)
         tex = {"path": os.path.join(self.out_dir, texture), "px": px, "mask": None,
                "chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-               "season_mode": im.season_mode, "quick": False, "snow": self.far_snow(anchor, tile)}
+               "season_mode": im.season_mode, "quick": False, "snow": self.far_snow(anchor, tile, px)}
         args = (blockworker.far_global_tile, tile.z, tile.x, tile.y, zoom, gref, self.layout, tex)
         fut = self.far_pool.submit(*args)           # (its geometry meanwhile: kept, a second call reads it back)
         try:
@@ -7874,7 +7887,7 @@ class Server:
         node = tile.base if isinstance(tile, farfield.Piece) else tile
         ck = self.far_ck(anchor.id, tile.key)
         path = os.path.join(self.out_dir, self.tile_name(*ck))
-        snow = self.far_snow(anchor, tile)     # (one spec: the texture's key and its render, here or in the worker)
+        snow = self.far_snow(anchor, tile, px_t)   # (one spec: the texture's key and its render, here or in the worker)
         pads_snap = []          # (the pads round the node's square, taken once when a render needs them: tile_pads)
 
         def tile_pads():        # (one snapshot per render, here and in the worker alike: its keys and paint, tq276)
@@ -8605,7 +8618,7 @@ class Server:
         px = max(self.tile_tex_px(anchor, tile), self.__dict__.get("retex_want", {}).get(
             self.far_ck(anchor.id, tile.key), 0))
         pending = set()
-        snow = self.far_snow(anchor, tile)     # (one spec: the texture and its key)
+        snow = self.far_snow(anchor, tile, px)     # (one spec: the texture and its key)
         # (one pad snapshot for the render, wherever it is made, and its key: tq276; a global tile paints none)
         pads = None if isinstance(tile, farfield.GTile) else \
             self.tile_pads(anchor, tile.base if isinstance(tile, farfield.Piece) else tile, px)
@@ -8719,7 +8732,7 @@ class Server:
                 edge = sum(math.hypot(q[(2 * k + 2) % 8] - q[2 * k], q[(2 * k + 3) % 8] - q[2 * k + 1])
                            for k in range(4)) / 4
                 t = farfield.GTile(z, x, y, level, q, float(edge))
-                if revisitmod.has(self.cache_dir, "fartex", self.tex_key(anchor, t, px, self.far_snow(anchor, t))):
+                if revisitmod.has(self.cache_dir, "fartex", self.tex_key(anchor, t, px, self.far_snow(anchor, t, px))):
                     skipped += 1
                     return
                 try:
@@ -8880,7 +8893,7 @@ class Server:
                 fut.exception()             # (retrieved: no "never retrieved" warning)
             return
         gen0 = lease.snow_gen
-        moved = gen0 is not None and gen0 != getattr(self, "snow_gen", 0)
+        moved = gen0 != getattr(self, "snow_gen", 0)
         if fut.cancelled() or fut.exception() is not None:
             prev = self.tiles.get(ck)
             if lease.kind == "retex" and prev is not None:
@@ -8940,10 +8953,12 @@ class Server:
             self.retex_request(ck, pump=False)
         for rk, st in events:
             self._cm_settle(ck, rk, st, pump=False)
-        if moved and info.material is not None and info.texture is not None and not info.stale and \
+        if moved and info.material is not None and info.texture is not None and \
                 Server._snow_since(self, gen0, ck, info):
-            # (submitted before a snow change that changes its look, a first build too: it may have read the old
-            # state; stale before the far stream sends it, which then asks for its re-render: farstate.rs)
+            # (submitted before a snow change that changes its look, a first build or a restore too: it may have read
+            # the old state; stale before the far stream sends it, which then asks for its re-render: farstate.rs. One
+            # stale for a region's correction too: at the RETEX_REPEAT cap _retex_pick dropped it and the old snow
+            # stayed. The count starts over once a change: the next render is admitted under the new generation)
             info.stale, info.retex_repeat = True, 0
             self.retex_request(ck, pump=False)
         self._far_redo(lease, pump=False)
@@ -13777,7 +13792,7 @@ class Connection:
             finally:
                 self.pads_busy = False
             info = Server.current_revision(s, key, info)
-            s.base_stale.discard(key)           # (its photo built with them too)
+            # (its photo, built with them too, set or cleared its own mark: _base_kept, _base_snow_recheck)
             s.hm_sent.append(key)
             log.info("block %s built again with its gas station pads", key)
             self.send({"type": "terrain_refresh", "anchorId": key[0], **self.terrain_msg(key, info)})
