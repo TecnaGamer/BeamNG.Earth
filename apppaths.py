@@ -470,7 +470,7 @@ def _confirm_commands(title, text, yes, no):
     # text; zenity's list reads it as Pango markup and does not wrap it, kdialog takes a text with a tag as rich text)
     lines = "\n".join(textwrap.fill(line, 90) for line in text.split("\n"))
     marked = html.escape(lines, quote=False).replace("\\", "\\\\")
-    plain = text.replace("\\", "\\\\").replace("<", "\u2039")
+    plain = lines.replace("\\", "\\\\").replace("<", "\u2039")
     limit = ["timeout", str(CONFIRM_S)] if shutil.which("timeout") else []      # (kdialog has no time limit of its own)
     argv = {"zenity": ["zenity", "--list", "--radiolist", "--title", title, "--text", marked, "--column", "",
                        "--column", "", "--hide-header", "--width", "560", "--height", "440", "--timeout",

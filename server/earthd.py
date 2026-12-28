@@ -2212,18 +2212,17 @@ class Server:
         apppaths = None
         try:
             apppaths, _ = _app_modules()
-            if not apppaths.on_a_drive(game):   # (a network path: not looked up)
-                return
+            network = not apppaths.on_a_drive(game)     # (a network path: compared as text, never looked up or kept)
         except Exception:           # (no apppaths: compared as text below)
-            pass
-        if not os.path.isdir(game):     # (a path we cannot see: Proton's C:/users/steamuser/..., a Flatpak sandbox's
-            return                      # home: not ours to judge)
-        same = apppaths.same_dir(game, self.user_dir) if apppaths is not None else \
+            network = False
+        if not network and not os.path.isdir(game):     # (a path we cannot see: Proton's C:/users/steamuser/..., a
+            return                                      # Flatpak sandbox's home: not ours to judge)
+        same = apppaths.same_dir(game, self.user_dir) if apppaths is not None and not network else \
             os.path.normcase(game) == os.path.normcase(os.path.normpath(self.user_dir))
         if same:
             return
         keep = False
-        if apppaths is not None:
+        if apppaths is not None and not network:
             dd = apppaths.data_dir()
             keep = (os.path.isfile(os.path.join(game, "beamng.log")) and not apppaths.inside(game, dd)
                     and not apppaths.in_user_folder(dd, game)
@@ -2231,7 +2230,7 @@ class Server:
         log.error("the game's user folder is %s, but this server writes into %s: the game cannot find the world's "
                   "files (GitHub #770)%s", game, self.user_dir,
                   "; the next start uses the game's folder" if keep else
-                  "; not kept (no game log there, the app's folder, or a folder inside this one): start with "
+                  "; not kept (a network folder, no game log there, the app's folder, or a folder inside this one): start with "
                   "--user-dir and that folder to use it")
         if keep:
             try:

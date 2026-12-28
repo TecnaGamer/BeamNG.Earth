@@ -88,7 +88,9 @@ class CheckTest(unittest.TestCase):
 
     def test_a_network_folder_is_not_looked_up(self):
         with mock.patch.object(earthd.os.path, "isdir", side_effect=AssertionError):
-            self.assertEqual(self.check("//host/share/current"), [])
+            self.assertEqual([(m["type"], m["kept"]) for m in self.check("//host/share/current")],
+                             [("user_dir_mismatch", False)], "told, but not looked up and not kept")
+        self.assertIsNone(apppaths.saved_user_dir())
 
     def test_a_folder_we_cannot_see_is_not_judged(self):
         """Proton's C:/users/steamuser/..., a Flatpak sandbox's home: not the host's paths."""
