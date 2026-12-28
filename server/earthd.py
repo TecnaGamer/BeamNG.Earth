@@ -3140,6 +3140,7 @@ class Server:
         if anchor is None or source is None:
             return None
         source.version()            # (the sign data's build, learnt here off the event loop: Connection.on_pose)
+        source.fetch_routes(anchor.frame, tx, ty)       # (a US tile: the weekly route memberships, once a run)
         if Server.is_abandoned(self, aid):      # (through the class: the tests' stand-in servers)
             return None
         if self.sign_pool is not None:
@@ -10361,7 +10362,7 @@ class Connection:
             rows += (maplabelsmod.street_labels(cells, lat, lon, zoom, r) if layer == "roads"
                      else maplabelsmod.hood_labels(cells, lat, lon, r) if layer == "hoods"
                      else maplabelsmod.poi_labels(cells, lat, lon, r))
-        return rows, complete
+        return maplabelsmod.written(rows), complete
 
     async def map_labels(self, msg):
         """The 3D map's labels {"id", "lat", "lon", "zoom", "radius"} -> map_labels_result {"id", "rows": [[kind, text,
@@ -14584,7 +14585,7 @@ async def main_async(args, restart=None):
     try:            # the map's cache view: its index built in the background from the cache's keys (covermap.py)
         server.disk_cache = disk            # (net_note: a drive short of its free reserve, cache.disk_short)
         server.covermap = covermapmod.CoverMap(disk, args.cache_dir, mapdata if args.roads == "on" else None,
-                                               server.world_signature).start()
+                                               server.world_signature, imagery=lambda: server.imagery).start()
     except Exception as e:      # (the map's view stays empty; never the server)
         log.warning("cache map: %s", e)
 
