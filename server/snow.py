@@ -37,8 +37,8 @@ WINTER = _RAW in _YES or _RAW in PRESETS
 MODE = ("real" if _RAW in _YES else _RAW) if WINTER else ("real" if WET_ROADS else None)
 ON = MODE is not None
 # the request's window (hours before the current one, after it): the pack's memory with winter, a day for wet roads
-WINDOW_WINTER = (240, 6)
-WINDOW_WET = (24, 6)
+WINDOW_WINTER = (240, weather.SNOW_AHEAD_H)
+WINDOW_WET = (24, weather.SNOW_AHEAD_H)
 VERSION = 1                 # snowstate.v: the message layout
 NATIVE = 624                # earthfast: snow_state / snow_preset / snow_regime
 NATIVE_RELIEF = 644         # earthfast: snow_band_table_relief
@@ -640,7 +640,7 @@ class Service:
             if local:
                 utc = k[2] * 3600
                 row = hour_index(times, utc)
-                start, end = row - past - 1, row + ahead
+                start, end = row - past - 1, row + ahead + 1
                 if not (times[row] <= utc < times[row] + 3600 and start >= 0 and end <= len(times)):
                     raise IOError("snow: incomplete forcing window for requested UTC hour")
                 times, recs = times[start:end], recs[start:end]

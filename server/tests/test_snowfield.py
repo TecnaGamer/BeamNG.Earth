@@ -233,7 +233,9 @@ class FieldFakes:
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
             n = len(q["latitude"][0].split(","))
             self.calls.append(n)
-            return self.om(n, t, p, depth_m)
+            # (as Open-Meteo answers: the forecast hours count from the current one, which is the first of them)
+            a, b = 240 - int(q["past_hours"][0]), 240 + int(q["forecast_hours"][0])
+            return [dict(one, hourly={k: v[a:b] for k, v in one["hourly"].items()}) for one in self.om(n, t, p, depth_m)]
 
         def reader(_body, boxes):
             return [np.full((b[1] - b[0] + 1, b[3] - b[2] + 1), ims_class, np.uint8) for b in boxes]
@@ -516,6 +518,16 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
                 self.assertEqual(len(want), 15 if on else 5)
                 self.assertEqual(list(c.table.road), [sf.ROAD_SNAP[v] for v in snowcover.road_slots(want)])
 
+    def test_the_roads_see_the_sixth_hour(self):
+        """The road crews' look-ahead (snow.rs SNOW_LOOKAHEAD) has all its hours in the field's own forcing."""
+        import weather
+        sf, f = self.white()
+        seen, real = set(), f._road_shares
+        f._road_shares = lambda c, rows, recs, times, upto, z: \
+            seen.add((len(recs) - 1 - upto, (times[-1] - times[upto]) // 3600)) or real(c, rows, recs, times, upto, z)
+        self.run_ring(f, *self.AT)
+        self.assertEqual(seen, {(weather.SNOW_AHEAD_H,) * 2})
+
     def test_the_shares_do_not_follow_the_player(self):
         sf, f = self.white(near_km=45.0, far_km=70.0)
         self.run_ring(f, *self.AT)
@@ -610,6 +622,19 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
         self.assertIn(k, self.hour(f), "3 the hour before, 2 now: one level")
         self.assertEqual(f.cells[k].table.road, lasting)
         self.assertEqual(self.hour(f), [])
+
+    def test_one_hour_each_of_two_slots_does_not_republish(self):
+        """A slot settles by its own two hours: 8, 5 drawn, then 5, 3 (the first off) and 8, 2 (the second)."""
+        sf, f = self.white()
+        self.fixed(f, s4=8, s9=5)
+        self.assertTrue(self.run_ring(f, *self.AT))
+        k = sf.cell_of(*self.AT)
+        for s4, s9 in ((5, 3), (8, 2), (5, 3), (8, 2)):
+            self.fixed(f, s4=s4, s9=s9)
+            self.assertEqual(self.hour(f), [], (s4, s9))
+        both = self.fixed(f, s4=7, s9=2)
+        self.assertIn(k, self.hour(f), "the second slot's second hour")
+        self.assertEqual(f.cells[k].table.road, both)
 
     def test_coarse_levels(self):
         import snowfield as sf

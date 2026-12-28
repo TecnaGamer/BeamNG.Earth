@@ -79,7 +79,7 @@ GROUND_VERSION = 1
 # photos' keys come back hour after hour and after a restart
 ROAD_LEVELS = (0, 2, 5, 8)
 ROAD_SNAP = tuple(min(ROAD_LEVELS, key=lambda lv: abs(lv - v)) for v in range(9))
-# They move only when the kernel's share is this many eighths off the drawn level for two hours running (settle_roads):
+# They move only when a kernel's share is this many eighths off its drawn level for two hours running (settle_roads):
 # every move renders the cell's photos and near tiles again, the wheel tracks wear in by single eighths for days, and
 # each light shower takes the edges from 6 to 8 and back
 ROAD_STEP = 3
@@ -146,17 +146,18 @@ def rings(lat, lon, near_km=NEAR_KM, far_km=FAR_KM):
     return [c for _d, c in near], blocks
 
 
-def om_weight(n_locations, n_vars=12, hours=246):
+def om_weight(n_locations, n_vars=12, hours=247):
     """Open-Meteo's weight of a request (its source: max(1, v/10, v/10 x days/14) a location, summed)."""
     v = float(n_vars)
     return n_locations * max(1.0, v / 10.0, v / 10.0 * (hours / 24.0) / 14.0)
 
 
-def hourly_url_many(points, past_hours=240, forecast_hours=6):
-    """The snow kernel's request (weather.hourly_url's) for many locations at once."""
+def hourly_url_many(points, past_hours=240, ahead=None):
+    """The snow kernel's request (weather.hourly_url's, its hours ahead) for many locations at once."""
     import weather
+    ahead = weather.SNOW_AHEAD_H if ahead is None else ahead
     q = {"latitude": ",".join(f"{p[0]:.4f}" for p in points), "longitude": ",".join(f"{p[1]:.4f}" for p in points),
-         "hourly": ",".join(weather.SNOW_HOURLY), "past_hours": int(past_hours), "forecast_hours": int(forecast_hours),
+         "hourly": ",".join(weather.SNOW_HOURLY), "past_hours": int(past_hours), "forecast_hours": int(ahead) + 1,
          "wind_speed_unit": "ms", "timeformat": "unixtime", "timezone": "auto", "cell_selection": "land"}
     return weather.API + "?" + urllib.parse.urlencode(q, safe=",")
 
@@ -167,16 +168,17 @@ def ims_url(day):
 
 def settle_roads(road, pending, raw, hour):
     """(the shares to draw, what waits) of a cell drawn with shares road (ROAD_LEVELS) whose forcing now gives raw
-    (evaluated for the hour that starts at hour); pending: what waited, (levels, their hour) or None. A share ROAD_STEP
-    or more off is taken when the evaluation of an earlier hour gave the same level, with all the other new ones (the
-    photos are made again anyway); a second evaluation in the same hour (the anchor moved a cell) counts for nothing."""
+    (evaluated for the hour that starts at hour); pending: what waited, (levels, their hour) or None: a level only for
+    the shares that were off, None for the rest. A share ROAD_STEP or more off is taken when it was off to the same
+    level at the evaluation of an earlier hour, with all the other new ones (the photos are made again anyway); a second
+    evaluation in the same hour (the anchor moved a cell) counts for nothing."""
     new = tuple(ROAD_SNAP[v] for v in raw)
     off = [k for k, (a, b) in enumerate(zip(road, raw)) if abs(a - b) >= ROAD_STEP]
     if not off:
         return road, None
     if pending is not None and pending[1] != hour and any(pending[0][k] == new[k] for k in off):
         return new, None
-    return road, (new, hour)
+    return road, (tuple(v if k in off else None for k, v in enumerate(new)), hour)
 
 
 class _Deferred(Exception):

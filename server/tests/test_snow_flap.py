@@ -265,33 +265,44 @@ class LookChangeTest(unittest.TestCase):
         self.assertNotIn((1, "bare"), queued)
 
     def test_a_far_tile_is_keyed_by_the_roads_it_draws(self):
-        """far_snow's spec holds the road shares exactly where the render has a road mask (snow_masks): by the tile and
-        the size it is rendered at, the 3D map's too (_snow_roads_of there says yes to any: it only re-renders)."""
+        """far_snow's spec holds the road shares, and a share's change makes the texture again, exactly where the
+        render's snow has a road mask (snow_masks, snowcover.masks over real roads): by the tile
+        and the size it is rendered at, texels up to 2 m with paint and no mask among them."""
         import earthd
         import farfield
         import surface
+        from test_paintlist import FakeSurface
+        from test_roads import FRAME, features
         if not surface.far_photo_roads(256.0, 1024):
             self.skipTest("roads not painted in the ground (BNGE_ROADS_IN_GROUND=0)")
-        node = farfield.Tile(3, 0, 0)
-        srv = SimpleNamespace(tile_where=lambda a, t: (None, 0.0, 0.0, 1000.0), surface=None, road_widths=None,
-                              mapdata=None, map_on=lambda: True, tex_size=lambda level: 1024)
-        srv.tile_tex_px = lambda a, t: 1024
-        anchor = SimpleNamespace(frame=None)
-        fine = next(px for px in (2 ** k for k in range(6, 15)) if surface.far_photo_roads(node.size, px))
-        g = farfield.GTile(8, 1, 1, 4, (0.0,) * 8, 1000.0)
-        piece = farfield.Piece(3, 0, 0, 8, 1, 1, (), (0.0,) * 8)
-        asked, drawn = [], []
-        with mock.patch.object(snowcover, "ON", True), \
-                mock.patch.object(snowcover, "spec_for_square", lambda *a, roads=True: asked.append(roads) or "spec"), \
-                mock.patch.object(snowcover, "masks", lambda *a, **k: drawn.append(1) or (None, None)):
-            for tile in (node, piece, g):
-                for px in (fine // 4, fine // 2, fine, 2 * fine):
-                    asked.clear()
-                    drawn.clear()
-                    self.assertEqual(earthd.Server.far_snow(srv, anchor, tile, px), "spec")
-                    earthd.Server.snow_masks(srv, anchor, tile, px, "spec", None)
-                    self.assertEqual(asked, [bool(drawn)], (tile, px))
-                    self.assertEqual(asked, [tile is not g and px >= fine], (tile, px))
+        roads = features([[(-900, y), (900, y)] for y in (-600, -300, -100, 100, 300, 600)], ["residential"] * 6)
+        srv = SimpleNamespace(surface=FakeSurface([roads], [], []), road_widths=None, mapdata=None, map_on=lambda: False,
+                              tex_size=lambda level: 64)
+        srv.tile_where = lambda a, t: (FRAME, *(t.base if isinstance(t, farfield.Piece) else t).bbox[:2], 1000.0)
+        anchor = SimpleNamespace(frame=FRAME)
+        tiles = [farfield.Tile(0, 0, 0), farfield.Tile(1, 0, 0), farfield.Tile(2, 0, 0),
+                 farfield.Piece(1, 0, 0, 8, 1, 1, (), (0.0,) * 8), farfield.GTile(8, 1, 1, 4, (0.0,) * 8, 1000.0)]
+        plowed, white = table(self.ROWS, (0, 5, 5, 5, 8) * 3), table(self.ROWS)
+        self.addCleanup(snowcover.set_provider, None)
+        seen = set()
+        for snow_roads in (True, False):
+            with mock.patch.object(snowroad, "ON", snow_roads), \
+                    mock.patch.multiple(snowcover, ON=True, MODE="real"):
+                for tile in tiles:
+                    for px in (128, 256, 512, 1024):
+                        what = (snow_roads, tile.key, px)
+                        mask, _water = earthd.Server.snow_masks(srv, anchor, tile, px, "spec", None)
+                        sigs = []
+                        for f in (plowed, white):
+                            snowcover.set_provider(lambda *_, f=f: f)
+                            sigs.append(earthd.Server.far_snow(srv, anchor, tile, px).sig)
+                        self.assertEqual(sigs[0] != sigs[1], mask is not None, what)
+                        self.assertEqual(earthd.Server._snow_roads_of(srv, tile, SimpleNamespace(tex_px=px)),
+                                         mask is not None, what)
+                        if not isinstance(tile, farfield.GTile):
+                            node = tile.base if isinstance(tile, farfield.Piece) else tile
+                            seen.add((surface.far_photo_roads(node.size, px), mask is not None))
+        self.assertEqual(seen, {(False, False), (True, False), (True, True)})
 
     def server(self, tiles=None):
         import earthd

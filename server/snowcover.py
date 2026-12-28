@@ -192,8 +192,10 @@ def field_for(south, west, north, east):
 
 # field: (res, ci0, cj0, idx int32 (nj, ni), tables, counts) or None; leaf, wsh: the winter packs' grids round the box
 # (pack_grid: (values uint8, north, west, res, scale, nodata)) or None; credits: the data credits' ids of what it used
-Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short", defaults=(None, None, frozenset(), None, False))
-# (short: a pack read failed for it (_pack_grids); not in sig: its render records a fault in look(), not kept, rule K)
+Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head",
+                  defaults=(None, None, frozenset(), None, False, b""))
+# (short: a pack read failed for it (_pack_grids); not in sig: its render records a fault in look(), not kept, rule K;
+# head: what sig hashes before the field, _sig)
 
 # The winter packs (winterpacks.py, the data repo's leaftype / watershare: ESA CCI's evergreen share, JRC's water share),
 # set by the server's main process (set_packs); without them the climate's evergreen share and the photo's water.
@@ -392,22 +394,9 @@ def _without_roads(win):
     return (res, ci0, cj0, at[idx], tables[keep], counts[keep])
 
 
-def spec_for_box(south, west, north, east, roads=True):
-    """The snow a texture over the box (deg) is made with, or None (no snow can lie there: no key part). roads: whether
-    its render gives the snow a road mask (masks: its texels fine enough, surface.far_photo_roads); without one nothing
-    reads the road shares, and neither its key nor its field has them."""
-    if not ON or MODE == "none":
-        return None
-    win = _window(field_for(south, west, north, east), south, west, north, east)
-    if win is not None and not roads:
-        win = _without_roads(win)
-    perm = climate_snow() and perm_possible(south, west, north, east)
-    if win is None and not perm:
-        return None
-    leaf, wsh, credits, versions, trees, short = _pack_grids(south, west, north, east)
-    # (the packs' versions, and whether each was had for this box: what the texture is made with)
-    h = hashlib.sha1(repr(("snow", LOOK_VERSION, PARAMS.tobytes(), GEO_N, perm, versions, leaf is not None,
-                           wsh is not None)).encode())
+def _sig(head, win):
+    """A spec's signature: head and its field window (_window), or None."""
+    h = hashlib.sha1(head)
     if win is not None:
         res, ci0, cj0, idx, tables, counts = win
         # (an S1 field's tables carry their own shape: the kind is in the key, never one table read as the other)
@@ -416,7 +405,34 @@ def spec_for_box(south, west, north, east, roads=True):
         h.update(idx.tobytes())
         h.update(tables.tobytes())
         h.update(counts.tobytes())
-    return Spec(("snow", h.hexdigest()[:20]), win, perm, leaf, wsh, credits, trees, short)
+    return "snow", h.hexdigest()[:20]
+
+
+def without_roads(spec):
+    """A spec (spec_for_box's, or None) for a texture of the same box that draws no roads: spec_for_box's with roads
+    False."""
+    if spec is None or spec.field is None:
+        return spec
+    win = _without_roads(spec.field)
+    return spec._replace(sig=_sig(spec.head, win), field=win)
+
+
+def spec_for_box(south, west, north, east, roads=True):
+    """The snow a texture over the box (deg) is made with, or None (no snow can lie there: no key part). roads: whether
+    its render gives the snow a road mask (masks: its texels fine enough, surface.far_snow_roads); without one nothing
+    reads the road shares, and neither its key nor its field has them."""
+    if not ON or MODE == "none":
+        return None
+    win = _window(field_for(south, west, north, east), south, west, north, east)
+    perm = climate_snow() and perm_possible(south, west, north, east)
+    if win is None and not perm:
+        return None
+    leaf, wsh, credits, versions, trees, short = _pack_grids(south, west, north, east)
+    # (the packs' versions, and whether each was had for this box: what the texture is made with)
+    head = repr(("snow", LOOK_VERSION, PARAMS.tobytes(), GEO_N, perm, versions, leaf is not None,
+                 wsh is not None)).encode()
+    spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head)
+    return spec if roads else without_roads(spec)
 
 
 def _look_of(win, roads):

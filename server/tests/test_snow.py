@@ -325,6 +325,48 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(w.get(46.79, 9.84, 1560)["winter"])
         self.assertEqual(f.window, snow.WINDOW_WINTER)
 
+    def test_the_sixth_hour_is_in_the_records(self):
+        """The records reach the road crews' whole look-ahead: Open-Meteo's forecast_hours count the current hour
+        (asked for 6, it gave 5 after it), whether the hour turns between the ask and the answer or not."""
+        from urllib.parse import parse_qs, urlsplit
+        utc = 1768910400
+        self.assertEqual({snow.WINDOW_WINTER[1], snow.WINDOW_WET[1]}, {weather.SNOW_AHEAD_H})
+        for winter in (True, False):
+            for local, paired, turned in ((False, False, 0), (True, False, 0), (True, True, 0), (True, True, 1),
+                                          (True, False, -1)):
+                def fetch(lat, lon, past, ahead):
+                    q = parse_qs(urlsplit(weather.hourly_url(lat, lon, past, ahead)).query)
+                    h = utc + 3600 * turned
+                    times = list(range(h - 3600 * int(q["past_hours"][0]), h + 3600 * int(q["forecast_hours"][0]), 3600))
+                    return {"elevation": 300, "hourly": {"time": times, "temperature_2m": [1.0] * len(times),
+                                                         "precipitation": [0.0] * len(times)}}
+                svc = snow.Service(fetch=fetch, mode="real", clock=lambda: utc + 600, winter=winter)
+                svc.local_roads = local
+                recs, times = svc.forcing(46.79, 9.84, paired=paired)[:2]
+                what = (winter, local, paired, turned)
+                self.assertEqual((times[0] - utc) // 3600, -svc.window[0] - int(paired), what)
+                self.assertEqual((times[-1] - utc) // 3600, weather.SNOW_AHEAD_H, what)
+                self.assertEqual(len(recs), len(times), what)
+
+    def test_the_road_kernel_reads_that_many_hours_ahead(self):
+        """weather.SNOW_AHEAD_H is the kernel's own look-ahead (snow.rs SNOW_LOOKAHEAD): a road with some ice left is
+        salted for snow in the last of those hours, not for the hour after."""
+        def roads(at, p, gap, ahead):
+            r = np.full((48 + ahead + 1, len(snow.F)), snow.MISSING, np.int32)
+            for name, v in (("T2M", -700), ("TD", -1300), ("TSURF", -700), ("WIND", 20), ("SW", 0), ("CLOUD", 100),
+                            ("RH", 70), ("MONTH", 1), ("DEPTH", 0), ("PRECIP", 0), ("SNOWWE", 0)):
+                r[:, snow.F["F_" + name]] = v
+            r[:, snow.F["F_HOUR"]] = (np.arange(len(r)) + 12) % 24
+            r[48 - gap, snow.F["F_PRECIP"]] = p                         # (freezing drizzle, some hours ago)
+            if at is not None:
+                r[48 + at, [snow.F["F_PRECIP"], snow.F["F_SNOWWE"]]] = 200
+            m = snow.message(r, 48, 0, 45.0, 8.0, 300, 300, 2)
+            return m["roads"], m["bridges"]
+        n = weather.SNOW_AHEAD_H
+        cases = [(p, gap) for p in (5, 10, 20, 30) for gap in range(1, 25)]
+        self.assertTrue(any(roads(n, *c, n) != roads(None, *c, n) for c in cases))
+        self.assertTrue(all(roads(n + 1, *c, n + 1) == roads(None, *c, n + 1) for c in cases))
+
     def test_preset_needs_no_network(self):
         f = FakeHourly(fail=True)
         m = snow.Service(fetch=f, mode="ice").get(40.0, -75.0, 10)

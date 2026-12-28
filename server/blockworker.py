@@ -5441,17 +5441,22 @@ def far_restore_find(aid, lat, lon, specs):
     """The far tiles of specs that the revisit cache holds finished (farrestore.py): per spec (loc, {side: kept
     file}, texture px) or None. A spec: ("tile", tile, zoom, q, ref_zoom, with_sink, layout, tex, pxs) (far_tile's
     arguments; tex with keep_fin) or ("global", z, x, y, zoom, ref_zoom, layout, pxs, name_len, photo_identity); pxs: the texture
-    sizes to look for, the first found. Nothing is read but the packs' indexes."""
+    sizes to look for, the first found, each by its own snow: tex["snow"] has the road shares (earthd.Server.far_snow),
+    a size that draws no roads is keyed without them. Nothing is read but the packs' indexes."""
     import farrestore
     import revisit
+    import snowcover
+    import surface as surfacemod
     out = []
     for sp in specs:
         got = None
         try:
             if sp[0] == "tile":
                 _, tile, zoom, q, ref_zoom, with_sink, layout, tex, pxs = sp
+                snow = tex.get("snow")
+                bare = snowcover.without_roads(snow)
                 for px in pxs:
-                    t = dict(tex, px=px)
+                    t = dict(tex, px=px, snow=snow if surfacemod.far_snow_roads(tile.size, px) else bare)
                     k = _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, t)
                     got = farrestore.locate(_s.cache_dir, farrestore.key(k, px, tex["keep_fin"]))
                     if got is not None:
