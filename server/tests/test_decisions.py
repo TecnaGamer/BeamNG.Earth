@@ -730,7 +730,7 @@ class SliceRuleKeyTest(unittest.TestCase):
                             "a rule-2 archive never mixes with a rule-1 one")
 
     VKEY_RULE2 = "f2527037db973eff93a4785778ba1603"      # (the frozen 1.11.4 doc + slice_rule 2; tq557, pinned once)
-    VKEY_LIVE = "5df43adf624f7ef13dbe193f2e43970b"      # (the same with PLANS_FORMAT 172 and FACTS_FORMAT 47)
+    VKEY_LIVE = "f3f011bfd7a160299790f4e00deef2bc"      # (the same with PLANS_FORMAT 172 and FACTS_FORMAT 47)
 
     def test_vkey_doc_live_default_env(self):
         """PLAN-v6 8 / 9: in a fresh interpreter with a default player's environment (build_decisions.player_env,

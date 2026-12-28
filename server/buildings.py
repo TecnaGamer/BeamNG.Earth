@@ -7624,13 +7624,9 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None, solids=None):
             read = []       # (its mesh, read once for both answers below)
 
             def mesh(_c=c, _read=read):
-                if _read and _read[1]:
-                    revisit.fault()     # (turned without its outline: neither answer is kept, threedmr.osm_yaw)
                 if not _read:
-                    before = revisit.thread_faults()
                     pos, _uvs, tris, _nrm, _tex, _tm = _model_mesh(_c, cache_dir)
                     _read.append((_centred(pos), tris, _is_bridge(pos, threedmr.cached_info(_c["id"], cache_dir))))
-                    _read.append(revisit.thread_faults() != before)
                 return _read[0]
 
             def placed(_mesh=mesh):

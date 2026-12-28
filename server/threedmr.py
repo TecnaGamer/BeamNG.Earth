@@ -885,8 +885,6 @@ def _osm_rings_cached(lat, lon, model_id, cache_dir, iface=None, timeout=30.0, o
     forever (including a "no ring" miss) under its own "ring"/"tagged" fields (and "near": the rings after the first)
     in the SAME _ring_cache_path file osm_yaw keeps its "yaw" answer in - between it and osm_polygon_position, a
     model's OSM lookup at a given (lat, lon) costs at most one network request, however many of them ask for it."""
-    import revisit
-
     cache, path = _ring_cache_path(cache_dir, lat, lon, model_id)
     try:
         with open(path) as f:
@@ -898,19 +896,14 @@ def _osm_rings_cached(lat, lon, model_id, cache_dir, iface=None, timeout=30.0, o
         return [np.asarray(ring, np.float64) for ring in kept], bool(data.get("tagged", False))
     # offline: the cache only (credits.feature_ids asks from the server's event loop every second: a request there
     # held every game message); and a failed fetch is not kept as "no ring" for good, only not asked again for a while
-    # (what is built meanwhile, where and how the model stands, is not kept: revisit.fault)
     global _osm_down_until
-    if offline:
-        return [], False
-    if time.time() < _osm_down_until:
-        revisit.fault()
+    if offline or time.time() < _osm_down_until:
         return [], False
     try:
         rings, tagged = _osm_building_rings(lat, lon, model_id, iface, timeout)
     except (urllib.error.URLError, OSError) as e:
         log.info("3dmr model %s: OSM fetch failed (%s); asked again in %.0f min", model_id, e, OSM_RETRY_S / 60)
         _osm_down_until = time.time() + OSM_RETRY_S
-        revisit.fault()
         return [], False
     data["ring"] = rings[0].tolist() if rings else None
     data["tagged"] = tagged
@@ -1053,8 +1046,6 @@ def osm_yaw(lat, lon, model_id, points_xy, cache_dir, iface=None, timeout=30.0, 
     visit to the same model is not worth another network round trip either way. BNGE_3DMR_NO_YAW is checked
     ahead of the cache: the override must not depend on what an earlier, network-reachable run wrote
     there."""
-    import revisit
-
     if os.environ.get(NO_YAW_ENV):
         return 0.0
     _cache, path = _ring_cache_path(cache_dir, lat, lon, model_id)
@@ -1066,10 +1057,7 @@ def osm_yaw(lat, lon, model_id, points_xy, cache_dir, iface=None, timeout=30.0, 
     except (OSError, ValueError):
         cached = {}
 
-    before = revisit.thread_faults()
     rings, tagged = _osm_rings_cached(lat, lon, model_id, cache_dir, iface, timeout)
-    if revisit.thread_faults() != before:
-        return 0.0      # (the outline could not be read: no answer to keep, asked again)
     ring_xy = rings[0] if rings else None
 
     yaw = 0.0
@@ -1981,22 +1969,18 @@ def bridge_footprint(model_id, cache_dir, mesh):
     frame of the mesh as baked (mesh(): (positions, tris) after the yaw, centred on their bbox like write_model,
     called only when not cached). Every tile near the model reads the same answer (no race with the tile that
     bakes it, which is what the old bridge_boxes.json had: a neighbour built first kept its stub)."""
-    import revisit
     path = os.path.join(cache_dir, "threedmr_cache", f"bridge_{model_id}_v{FEATURE_VERSION}.json")
     try:
         with open(path) as f:
             return json.load(f)
     except (OSError, ValueError):
         pass
-    before = revisit.thread_faults()
     pos, tris, is_bridge = mesh()
     fp = {"bridge": False}
     if is_bridge:
         surf = bridge_deck_surface(pos, tris)
         if surf is not None:
             fp = dict(bridge_footprint_of(surf), bridge=True)
-    if revisit.thread_faults() != before:
-        return fp       # (turned without its outline: osm_yaw; not kept)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = staging.tmp_for(path)
     with open(tmp, "w") as f:
@@ -2035,14 +2019,11 @@ def model_plan(model_id, cache_dir, at, mesh):
     covers (earthfast model_silhouette, in the frame of the mesh as baked: turned, centred on its box) or None for one
     too wide to be placed}, cached per model as bridge_footprint is. at: its position (model_position); a
     record made for another is made again. mesh(): (positions, tris) or None (too wide), called only then."""
-    import revisit
-
     path = _plan_path(cache_dir, model_id)
     at = [float(at[0]), float(at[1])]
     rec = _plan_read(path)
     if rec is not None and rec.get("at") == at:
         return rec
-    before = revisit.thread_faults()
     got = mesh()
     plan = None
     if got is not None:
@@ -2050,8 +2031,6 @@ def model_plan(model_id, cache_dir, at, mesh):
         plan = fast._ef.model_silhouette(np.ascontiguousarray(np.asarray(got[0], np.float64)[:, :2]),
                                          np.ascontiguousarray(np.asarray(got[1], np.int64).reshape(-1, 3)), False)
     rec = {"at": at, "plan": plan}
-    if revisit.thread_faults() != before:
-        return rec      # (as bridge_footprint)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = staging.tmp_for(path)
     with open(tmp, "w") as f:

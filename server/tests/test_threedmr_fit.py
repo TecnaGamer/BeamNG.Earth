@@ -190,42 +190,6 @@ class YawTest(unittest.TestCase):
             self.assertEqual({m: round(float(np.ptp(r[:, 0]))) for m, (r, _t) in got.items()}, {1: 40, 2: 10})
 
 
-class OutageTest(unittest.TestCase):
-    """OpenStreetMap out of reach: the model stands as downloaded for now, and nothing of that is kept."""
-
-    def test_nothing_made_without_the_outline_is_kept(self):
-        import revisit
-        pos, tris = slab(YawTest.PENTAGON)
-        osm = Osm()
-        osm.way(turned(YawTest.PENTAGON, 30.0), building="yes")
-        got = (pos, np.zeros((len(pos), 2)), tris, None, [], np.zeros(len(tris), np.int64))
-        frame = geodesy.EnuFrame(LAT, LON)
-        tx, ty = roads.tile_of(0.0, 0.0) if hasattr(roads, "tile_of") else (0, 0)
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(threedmr, "_osm_down_until", 0.0), \
-                mock.patch("threedmr.fetch_model", return_value=b"glb"), \
-                mock.patch("threedmr.gltf_mesh", return_value=got), \
-                mock.patch("threedmr.cached_info", return_value={}), \
-                mock.patch("threedmr.region_ids", return_value=[MODEL]), \
-                mock.patch("threedmr.model_position", return_value=(LAT, LON, False, "api")), \
-                mock.patch("threedmr._urllib_fetch", side_effect=OSError("no network")) as fetch:
-            def build():
-                before, solids = revisit.thread_faults(), []
-                bld.bridge_footprints(frame, tx, ty, d, solids=solids)
-                return solids, revisit.thread_faults() - before
-            blind, faults = build()
-            self.assertEqual(len(blind), 1)
-            self.assertGreater(faults, 0)
-            self.assertGreater(build()[1], 0)                      # (not asked again yet: still not kept)
-            cache = os.path.join(d, "threedmr_cache")
-            self.assertEqual(os.listdir(cache) if os.path.isdir(cache) else [], [])
-            threedmr._osm_down_until = 0.0
-            fetch.side_effect, fetch.return_value = None, osm.xml()
-            right, faults = build()
-            self.assertEqual(faults, 0)
-            self.assertNotEqual(right[0][0], blind[0][0])
-            self.assertEqual(build(), (right, 0))
-
-
 class NextDoorTest(unittest.TestCase):
     """A model in tile (0, 0) whose building's own centre is in tile (1, 0)."""
     AT = (roads.TILE - 6.0, 60.0)
