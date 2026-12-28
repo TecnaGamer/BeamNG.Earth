@@ -12,7 +12,7 @@
 //! Pure: comparisons, IEEE products, sums and sqrt only; every choice by a fixed order (distance in mm, the straighter
 //! line, the lower index).
 
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadwriteArray1};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadwriteArray1};
 use pyo3::prelude::*;
 
 const MIN_RUN_M: f64 = 0.5;         // m of a line left the walk's way for the walk to take it
@@ -90,15 +90,26 @@ fn pick(lines: &[Vec<[f64; 2]>], used: &[bool], c: [f64; 2], dir: [f64; 2], tol:
 /// straight line out of a portal leaves the trench and reads its walls in the elevation.
 pub fn approach_lines(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64, join_m: f64, node_m: f64,
                       cos_par: f64) -> Vec<Vec<[f64; 2]>> {
+    approach_walks(portals, lines, reach, join_m, node_m, cos_par).into_iter().map(|w| w.0).collect()
+}
+
+/// A line an approach was read from: (its index, from this many m from the portal, to this many).
+pub type Walked = (usize, f64, f64);
+
+/// approach_lines, each with the lines it follows in their order: an approach's own road is told by these, not by how a
+/// line lies to it (tunnelmouth's crossed).
+pub fn approach_walks(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64, join_m: f64, node_m: f64,
+                      cos_par: f64) -> Vec<(Vec<[f64; 2]>, Vec<Walked>)> {
     let mut out = Vec::with_capacity(portals.len());
     for pr in portals {
         let (p, step) = ([pr[0], pr[1]], pr[4]);
         let ol = (pr[2] * pr[2] + pr[3] * pr[3]).sqrt();
         if !(ol > 0.0) || !(step > 0.0) || !p[0].is_finite() || !p[1].is_finite() {
-            out.push(Vec::new());
+            out.push((Vec::new(), Vec::new()));
             continue;
         }
         let mut dir = [pr[2] / ol, pr[3] / ol];
+        let mut walked: Vec<Walked> = Vec::new();
         let mut used = vec![false; lines.len()];
         let mut path: Vec<[f64; 2]> = vec![p];
         let mut total = 0.0f64;
@@ -121,7 +132,7 @@ pub fn approach_lines(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64,
             };
             // (the walk's point on the line, then its vertices on that way; the first step's heading is the line's own
             // there, not the jog from the portal onto it)
-            let before = dir;
+            let (before, from) = (dir, total);
             push(q, &mut path, &mut total, &mut dir);
             dir = before;
             if fwd {
@@ -135,6 +146,7 @@ pub fn approach_lines(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64,
                     if total >= reach { break; }
                 }
             }
+            walked.push((li, from, total));
         }
         let total = total.min(reach);
         let n = (total / step + 1e-9).floor() as usize;
@@ -151,7 +163,7 @@ pub fn approach_lines(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64,
             let t = if sl > 0.0 { ((at - acc) / sl).clamp(0.0, 1.0) } else { 0.0 };
             pts.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
         }
-        out.push(pts);
+        out.push((pts, walked));
     }
     out
 }
@@ -506,6 +518,27 @@ pub fn tunnel_approach_lines<'py>(py: Python<'py>, portals: PyReadonlyArray1<'py
         offs.push(offs.last().unwrap() + l.len() as i64);
     }
     (flat.into_pyarray(py), offs.into_pyarray(py))
+}
+
+/// tunnel_approach_lines with the lines each approach follows (approach_walks): (the approaches' samples flat, k + 1
+/// offsets in samples, rows [approach, line, from this many m from its portal, to this many]).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
+pub fn tunnel_approach_walks<'py>(py: Python<'py>, portals: PyReadonlyArray1<'py, f64>, xy: PyReadonlyArray1<'py, f64>,
+                                  starts: PyReadonlyArray1<'py, i64>, reach: f64, join_m: f64, node_m: f64, cos_par: f64)
+                                  -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray2<f64>>)> {
+    let pr: Vec<[f64; 5]> = portals.as_slice()?.chunks_exact(5).map(|c| [c[0], c[1], c[2], c[3], c[4]]).collect();
+    let lines = lines_of(xy.as_slice()?, starts.as_slice()?);
+    let (mut flat, mut offs, mut rows) = (Vec::new(), vec![0i64], Vec::new());
+    for (n, (l, walked)) in approach_walks(&pr, &lines, reach, join_m, node_m, cos_par).iter().enumerate() {
+        flat.extend(l.iter().flatten().copied());
+        offs.push(flat.len() as i64 / 2);
+        rows.extend(walked.iter().flat_map(|&(k, a, b)| [n as f64, k as f64, a, b]));
+    }
+    let rows = numpy::ndarray::Array2::from_shape_vec((rows.len() / 4, 4), rows)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    Ok((flat.into_pyarray(py), offs.into_pyarray(py), rows.into_pyarray(py)))
 }
 
 /// The other roads that leave a tunnel's portal: where the road forks right at its mouth, approach_lines follows one arm

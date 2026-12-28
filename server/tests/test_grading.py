@@ -2154,19 +2154,20 @@ class ContinuationHoldTest(unittest.TestCase):
 class PortalMadeDeeperTest(unittest.TestCase):
     """tunnel_mouth_ramps' deep (GitHub #2202): a portal lowered for the streets over its tunnel, on level ground at 10 m."""
 
-    def ramps(self, deep, streets=(), sides=(), other=(-1, -1), long=300.0, fork=np.nan):
-        """The heights and the `apart` of two approaches 200 m apart, each 100 m long; deep, fork: the first one's."""
+    def ramps(self, deep, streets=(), sides=(), other=(-1, -1), long=300.0, fork=np.nan, first=None, walked=()):
+        """The heights and the `apart` of two approaches 200 m apart, each 100 m long; deep, fork, first (its samples),
+        walked: the first one's."""
         import fast
         fast.require(0, "tunnel_portal_room")
         d = 5.0 * np.arange(21)
-        way = np.r_[np.c_[d, np.zeros(21)], np.c_[-200.0 - d, np.zeros(21)]]
+        way = np.r_[np.c_[d, np.zeros(21)] if first is None else first, np.c_[-200.0 - d, np.zeros(21)]]
         lines = [np.asarray(v, np.float64) for v in streets] or [np.array([[0.0, 900.0], [1.0, 900.0]])]
         z, to, apart = fast._ef.tunnel_mouth_ramps(
             way.reshape(-1), np.r_[d, d], np.full(42, 10.0), np.array([0, 21, 42], np.int64),
             np.array([0.06, 0.1, 12.0] * 2), np.array(other, np.int64), np.full(2, long),
             np.concatenate(lines).reshape(-1), np.r_[0, np.cumsum([len(v) for v in lines])].astype(np.int64),
             [float(v) for v in grading.MOUTH_RULES], np.full(2, np.nan), np.array(sides, np.float64).reshape(-1, 4),
-            np.array([deep, np.nan]), np.array([fork, np.nan]))
+            np.array([deep, np.nan]), np.array([fork, np.nan]), np.array(walked, np.float64).reshape(-1, 4))
         z, to = np.asarray(z), np.asarray(to)
         return z[to[0]:to[1]], z[to[1]:to[2]], [bool(v) for v in apart]
 
@@ -2217,6 +2218,27 @@ class PortalMadeDeeperTest(unittest.TestCase):
         climbs(near, 0.06)
         self.assertTrue(apart[0])                                                   # (... with its own room)
         climbs(self.ramps(np.nan, streets=past, sides=[(0, 0, 8.0, 5.0)], fork=7.0)[0], 0.06)   # (... down in the cut too)
+
+    def test_a_forks_arm_is_not_held_up_by_its_own_bend(self):
+        """The arm's own line among the roads: it turns 45 degrees 11.5 m out, between two samples, whose straight step
+        leaves it at 32 degrees. Told by the line's index (walked): another one drawn just there holds the arm up."""
+        own = [[0.0, 0.0], [11.5, 0.0], [111.5, 100.0]]
+        d = 5.0 * np.arange(21)
+        past = np.maximum(d - 11.5, 0.0) * np.sqrt(0.5)
+        kw = {"fork": 7.0, "first": np.c_[np.minimum(d, 11.5) + past, past]}
+        walked = [(0, 0, 0.0, 150.0)]
+        free = self.ramps(np.nan, fork=7.0)[0]
+        self.assertEqual(float(free[0]), 7.0)
+        self.assertEqual(len(self.ramps(np.nan, streets=[own], **kw)[0]), 0)            # (not known as its own)
+        np.testing.assert_array_equal(self.ramps(np.nan, streets=[own], walked=walked, **kw)[0], free)
+        for street in (own, [[7.0, -40.0], [7.0, 40.0]]):
+            self.assertEqual(len(self.ramps(np.nan, streets=[own, street], walked=walked, **kw)[0]), 0)
+        # (a street over the cut that the arm joins 60 m out is no road of its own at the cut)
+        walked = [(0, 0, 0.0, 60.0), (0, 1, 60.0, 150.0)]
+        over = [[7.0, -40.0], [7.0, 40.0]]
+        self.assertEqual(len(self.ramps(np.nan, streets=[own, over], walked=walked, **kw)[0]), 0)
+        with self.assertRaises(ValueError):
+            self.ramps(np.nan, streets=[own], walked=[(0, 1, 0.0, 150.0)], **kw)        # (no such line)
 
 
 if __name__ == "__main__":
@@ -2360,6 +2382,34 @@ class MouthCutTest(unittest.TestCase):
         self.assertLessEqual(float(cut[(d >= 25) & (d <= 30)].max()), 1.5)
         self.assertEqual(float(held[0]), float(free[0]))            # (from the same portal)
         self.assertIsNone(arm([[(-7.1, 2.2), (18.4, 36.2)]]), "a street right at the mouth")
+
+    def test_a_forks_arm_that_bends_is_cut(self):
+        """An arm that turns 45 degrees between two samples in its cut, with no other road there: its own line held it up
+        at the hill's height. A street across it at the same place still does."""
+        def ground(la, lo):     # (as above, the shelf from 2 m beside the road on: level under the arm)
+            e, n, _u = FRAME.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
+            return 10.0 + 5.0 * np.maximum(np.asarray(n) > 2.0, np.clip((np.asarray(e) + 25.0) / 25.0, 0.0, 1.0))
+
+        def cuts(bend, way, street=()):
+            """(the main road's line, the arm's or None): it leaves at 53 degrees, from `bend` m out on it goes `way`"""
+            at = (-0.6 * bend, 0.8 * bend)
+            f = features([[(-400, 0), (0, 0)], [(at[0] + 100.0 * way[0], at[1] + 100.0 * way[1]), at, (0, 0)],
+                          [(0, 0), (300, 0)], *street],
+                         ["trunk"] * 3 + ["residential"] * len(street), flags=[(2, "is_tunnel", 0.0, 1.0)])
+            got = grading._Planner(FRAME, FakeMD(f), ground)._mouth_ramps(mapcells.cell_of(LAT, LON))
+            main, arm = ([c for c in got if (abs(c[0][-1][1]) < 1.0) == on] for on in (True, False))
+            self.assertEqual(len(main), 1)
+            return main[0], arm[0] if arm else None
+        # (several bends: whether a step's end lies on the arm's line or a hair beside it is the rounding's)
+        for way in ((-0.98995, 0.14142), (0.14142, 0.98995)):       # (45 degrees to the left, to the right)
+            for bend in (11.3, 11.5, 11.8, 12.1):
+                with self.subTest(way=way, bend=bend):
+                    main, arm = cuts(bend, way)
+                    self.assertIsNotNone(arm)
+                    self.assertEqual(float(arm[1][0]), float(main[1][0]))
+                    self.assertGreater(float(-arm[2][2]), 1.5)      # (10 m out)
+        across = [(-14.9, 3.2), (25.1, 33.2)]
+        self.assertIsNone(cuts(11.5, (-0.98995, 0.14142), [across])[1], "a street across it at its bend")
 
     def test_the_portal_makes_room_for_the_street_over_it(self):
         """(GitHub #2202, Prague) the town 4 m over the road: a street 20 m in leaves no room for the tunnel's roof, so
