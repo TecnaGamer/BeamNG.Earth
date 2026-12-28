@@ -403,8 +403,12 @@ def _look_of(win, roads):
         return None
     res, ci0, cj0, idx, tables, counts = win
     if not roads:
-        counts = counts.copy()
-        counts[:, 1:16] = 0
+        # (tables that differ in their road shares alone are one here, whichever cells have them: else a share moving in
+        # one cell of the snow field changed every coarse texture round it)
+        first = {}                  # (in the raster's order: the same look, the same bytes)
+        at = np.array([first.setdefault((int(c[0]), int(c[16]), t.tobytes()), len(first))
+                       for c, t in zip(counts, tables)] + [-1], np.int32)
+        return (res, ci0, cj0, idx.shape, at[idx].tobytes(), tables.shape[1:], tuple(first))
     return (res, ci0, cj0, idx.shape, idx.tobytes(), tables.tobytes(), counts.tobytes())
 
 
