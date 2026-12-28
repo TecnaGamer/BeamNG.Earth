@@ -600,6 +600,40 @@ do
   deckZ, tilesIn, loading = 8, true, false
   pass(200)
   T.check(near(veh.pos.z, 0.5) and st.deckWait == nil, 'land under a viaduct, a slow load: stays down')
+  -- the sea data late: a roll on the sea bed does not end the wait; on land a car moved 3 m is never lifted
+  for _, c in ipairs({ { 0, true }, { nil, false } }) do
+    g = go({ 1.6 })
+    local x, y, x0 = st.placeX, st.placeY, veh.pos.x
+    water(nil)
+    graph, ground, veh.pos.z, loading = g, -4.4, -3.4, true
+    frames(25)
+    veh.pos.x = x0 + 3
+    pass(60)
+    T.check(st.deckWait ~= nil, 'no sea yet, moved 3 m: still waiting')
+    deckZ, tilesIn = 1.6, true
+    frames(25)
+    T.check(near(veh.pos.z, -3.4), 'no sea yet: not lifted')
+    if c[1] then water(c[1], x, y) else veh.pos.x = x0 end   -- (on land: even once back on its spot)
+    frames(25)
+    loading = false
+    frames(25)
+    T.check(near(veh.pos.z, c[2] and 2.6 or -3.4) and st.deckWait == nil,
+      string.format('the sea late, water %s: at %.1f', tostring(c[2]), veh.pos.z))
+  end
+
+  -- paused: no time runs and nothing is lifted
+  g = go({ 1.6 })
+  graph, ground, veh.pos.z = g, -4.4, -3.4
+  frames(25)
+  local function paused(n)
+    for _ = 1, n do st.clock = st.clock + 5; core.onUpdate(0.05, 0) end
+  end
+  paused(240)                  -- (20 minutes)
+  deckZ, tilesIn = 1.6, true
+  paused(5)
+  T.check(near(veh.pos.z, -3.4) and st.deckWait ~= nil, 'paused 20 minutes: still waiting, not lifted')
+  frames(25)
+  T.check(near(veh.pos.z, 2.6), string.format('unpaused: up onto the deck (%.1f)', veh.pos.z))
   lpm.active = active
 
   water(nil)
@@ -638,6 +672,29 @@ do
       T.check(st.floorZ == nil and veh.pos.z < 1110, string.format('a tunnel loading 265 s: down (%.1f)', veh.pos.z))
     end
   end
+  -- a red light 12 m on, on the street over the tunnel, the tiles in at minute 8: not pulled down
+  local lpm = require('beamngEarth/loadprogress')
+  local active, loading = lpm.active, false
+  lpm.active = function() return loading end
+  for i, busy in ipairs({ false, true }) do
+    tiles, loading = false, true
+    core.teleport(43.8 + i / 20, 6.0)
+    answer(1180, { floorZ = 1100 })
+    local n = #received('commit_anchor')
+    T.check(pumpUntil(function() return #received('commit_anchor') == n + 1 end), 'commit (a red light)')
+    T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed (a red light)')
+    frames(25)
+    veh.pos.x = veh.pos.x + 12
+    for _ = 1, 96 do st.clock = st.clock + 5; frames(1) end
+    local z = veh.pos.z
+    tiles, loading = true, busy
+    frames(25)
+    T.check(near(veh.pos.z, z), 'a red light over the tunnel: not pulled down')
+    loading = false
+    frames(25)
+    T.check(near(veh.pos.z, z) and st.floorZ == nil, 'a red light over the tunnel: the wait is over')
+  end
+  lpm.active = active
   roadsMod.settledFor = settled
 end
 

@@ -1322,22 +1322,32 @@ end
 
 -- The two waits after a teleport (a tunnel's floor, a bridge's deck), checked every WAIT_EVERY_S. The FLOOR_WAIT_S do
 -- not run while the place still loads (the loading line on, or the road tiles round the spot not in): the Lake
--- Pontchartrain Causeway took 265 s on a first visit (2026-12-27). Never longer than WAIT_MAX_S.
+-- Pontchartrain Causeway took 265 s on a first visit (2026-12-27). Never longer than WAIT_MAX_S. Neither runs while
+-- the game is paused, and nothing is lifted then.
 M.WAIT_EVERY_S, M.WAIT_MAX_S = 1, 900
 function M.waitStart() return { hard = st.clock + M.WAIT_MAX_S, left = FLOOR_WAIT_S, at = 0 } end
 
--- A due check: w, or nil (not due yet, or the wait is over: time up, another car, or our car moved away: more than
--- movedM from where it was set down, or DECK_WET_MOVED_M while under our water). Then the spot, our car's place.
-function M.waitStep(key, movedM)
+-- A due check: w, then the spot and our car's place; or nil: not due, paused, undecided, or over (time up, another
+-- car, or our car moved: more than DECK_MOVED_M from where it was set down, DECK_WET_MOVED_M while under our water).
+-- Undecided: it moved that little while the place still loads and no water is known where it is (the server's first
+-- plans lack water still being built): no lift, judged again, and it counts as moved even if it comes back.
+function M.waitStep(key)
   local w = st[key]
   if st.clock < w.at then return end
   local x, y = st.placeX or 0, st.placeY or 0     -- (the teleport's spot: a snapped anchor's is off the origin)
   local settled = roads.settledFor(st.anchorId, x, y)
-  if w.last and settled and not loadprogress.active() then w.left = w.left - (st.clock - w.last) end
+  local loading = not settled or loadprogress.active()
+  if st.paused then
+    w.hard = w.hard + st.clock - (w.last or st.clock)
+  elseif w.last and not loading then
+    w.left = w.left - (st.clock - w.last)
+  end
   w.last, w.at = st.clock, st.clock + M.WAIT_EVERY_S
+  if st.paused then return end
   local veh = M._deckCtx.getVeh()       -- (BeamMP: our own car, or none)
   local p = veh and veh:getPosition()
   local why = (w.left <= 0 or st.clock > w.hard) and 'time up' or nil
+  local undecided = false
   if p then
     local car = tostring(veh.getID and veh:getID()) .. ' ' .. tostring(veh.getJBeamFilename and veh:getJBeamFilename())
     if not w.car then                   -- (its reference point need not be the spot itself; far off: set down elsewhere)
@@ -1347,9 +1357,13 @@ function M.waitStep(key, movedM)
       why = 'car changed'
     end
     local d2 = (p.x - w.x) ^ 2 + (p.y - w.y) ^ 2
-    if d2 > movedM ^ 2 then
-      local top = d2 <= M.DECK_WET_MOVED_M ^ 2 and sea.surfaceZ(st.anchorId, p.x, p.y)
-      if not top or p.z >= top then why = 'car moved' end
+    if d2 > M.DECK_MOVED_M ^ 2 or w.strayed then
+      local top = sea.surfaceZ(st.anchorId, p.x, p.y)
+      if d2 > M.DECK_WET_MOVED_M ^ 2 or (top and p.z >= top) or (not top and not loading) then
+        why = 'car moved'
+      elseif not top then
+        w.strayed, undecided = true, true
+      end
     end
   elseif w.car or getPlayerVehicle(0) then
     why = 'car changed'
@@ -1359,13 +1373,14 @@ function M.waitStep(key, movedM)
     log('I', 'beamngEarth', 'teleport: no longer waiting (' .. key .. '): ' .. why)
     return
   end
+  if undecided then return end
   return w, x, y, p, settled
 end
 
 -- A teleport into a tunnel: once a ray down from just over its floor (floorZ) meets collision at the floor (the tube's
 -- road tile is in), the player goes down onto it; when the wait is over it stays where it is (on the ground over it).
 function M.floorCheck()
-  local w, x, y, _, settled = M.waitStep('floorWait', M.DECK_WET_MOVED_M)
+  local w, x, y, _, settled = M.waitStep('floorWait')
   if not w then
     if not st.floorWait then st.floorZ = nil end
     return
@@ -1396,7 +1411,7 @@ M.DECK_RAY_M, M.DECK_OVER_M, M.DECK_WATER_M, M.DECK_MOVED_M = 2, 1, 0.5, 2
 M.DECK_WET_MOVED_M = 15
 function M.deckCheck()
   if st.floorZ then st.deckWait = nil return end
-  local dw, x, y, p, settled = M.waitStep('deckWait', M.DECK_MOVED_M)
+  local dw, x, y, p, settled = M.waitStep('deckWait')
   if not dw then return end
   local g, ray = navgraph.currentGraph(), rawget(_G, 'castRayStatic')
   if not ray or not g or g.anchor ~= st.anchorId or not settled then return end
