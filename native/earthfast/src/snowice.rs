@@ -7,9 +7,14 @@
 //!   - thickness by freezing degree-days, snow.rs lake_ice's formula, but from the LOWEST sum of the last 24 hours: ice
 //!     that a mild afternoon takes away again is never drawn (at 0 degC, +-6, the hourly sum changed the share twice a
 //!     day, and every change makes photos again);
+//!   - once a day: always the DAY_H hours up to the last midnight UTC (day_window), whatever the hour, so a cell's rows,
+//!     which cross their edges at any hour, all move at one;
 //!   - the share by snow::lake_share, its 15 % hysteresis from the share last published;
 //!   - a wide lake needs WIDE_FDD times the degree-days (its size and, unknown to us, its depth), and where the IMS maps
-//!     saw it on both of the newest two days, open water or ice, they beat the model.
+//!     saw it on both of the newest two days, open water or ice, they beat the model. That answer outlives the maps by
+//!     SEEN_KEEP_D days (observe): a day's map missing, or two that disagree, move no lake;
+//!   - and it stands beyond its cell: a cell in which the maps have no lake (Lakes.known) does not bring the model's ice
+//!     into a lake next door (snowlook.rs wide_ice, by the flag in the cell's table).
 //!
 //! The rule (the user, 2026-11-27) holds: never from the season, the calendar or the climate.
 //!
@@ -41,6 +46,14 @@ pub const OPEN_MAX: i64 = 400;
 pub const FROZEN_MIN: i64 = 600;
 /// The least share of a wide lake seen frozen.
 pub const SEEN_ICE: i64 = 6;
+/// Days the maps' last answer stands after the newer of its two maps, while they give no other. The newest map is mostly
+/// a day old, and one up to 4 days old still counts as the newest (snowfield.py IMS_DAYS_BACK), so an answer from maps
+/// the snow itself would use never lapses, and one more day: one missing map (it takes two days to have an agreeing pair
+/// again) never does either. No longer: a wide lake can freeze over or break up within a week.
+pub const SEEN_KEEP_D: i64 = 5;
+/// The hours of forcing the ice of a day is made from: the 240 before now that every evaluation has (snowfield.py PAST_H)
+/// less the up to 23 since midnight and the one before.
+pub const DAY_H: usize = 216;
 
 /// A band row's shares 0..8 of its (small, wide) lakes frozen: (row k, [small, wide]).
 pub type IceRow = (i32, [i64; 2]);
@@ -92,8 +105,8 @@ pub fn ims_pixels(pixels: impl Iterator<Item = (u8, i32)>) -> (u32, u32) {
     (water, ice)
 }
 
-/// The newest two days' (water, ice) pixels (newest first) as one answer: only when both days have OBS_MIN_PIX pixels
-/// and agree; else None, the model's.
+/// The newest two maps' (water, ice) pixels (newest first) as one answer: only when both have OBS_MIN_PIX pixels and
+/// agree; else None.
 pub fn seen(days: &[(u32, u32)]) -> Option<Seen> {
     let day = |i: usize| -> Option<Seen> {
         let &(water, ice) = days.get(i)?;
@@ -110,6 +123,45 @@ pub fn seen(days: &[(u32, u32)]) -> Option<Seen> {
     };
     let today = day(0)?;
     (day(1)? == today).then_some(today)
+}
+
+/// A cell's wide lakes by the maps, kept from one evaluation to the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lakes {
+    /// The maps have a lake in the cell (OBS_MIN_PIX pixels of water or ice in the newest one).
+    pub known: bool,
+    /// Their last answer, and the day (a running number) of the newer of its two maps.
+    pub seen: Option<Seen>,
+    pub day: i64,
+}
+
+/// What the maps say of a cell's wide lakes today (a day number), from the newest ones had (their day, water and ice
+/// pixels; newest first) and what they said before: two that agree, a new answer; none, one or two that do not, the last
+/// one for SEEN_KEEP_D days from its map, then the model's. A cell without a lake on the newest map has no answer.
+pub fn observe(maps: &[(i64, u32, u32)], today: i64, last: Lakes) -> Lakes {
+    let known = maps.first().map_or(last.known, |m| m.1 as i64 + m.2 as i64 >= OBS_MIN_PIX);
+    let kept = last.seen.filter(|_| (0..=SEEN_KEEP_D).contains(&(today - last.day)));
+    let days: Vec<(u32, u32)> = maps.iter().map(|m| (m.1, m.2)).collect();
+    match (known, seen(&days)) {
+        (false, _) => Lakes::default(),
+        (true, Some(s)) => Lakes { known, seen: Some(s), day: maps[0].0 },
+        (true, None) => Lakes { known, seen: kept, day: if kept.is_some() { last.day } else { 0 } },
+    }
+}
+
+/// The records the ice of an hour is made from: the DAY_H up to the last midnight UTC, from the current one's index and
+/// its hour of the day UTC. The same ones all day long.
+pub fn day_window(upto: usize, utc_hour: usize) -> std::ops::Range<usize> {
+    let end = (upto + 1).saturating_sub(utc_hour);
+    end.saturating_sub(DAY_H)..end
+}
+
+/// The lowest and the highest ground (m) of a cell's map pixels (their mean heights z, their centres 1e-5 deg) in a box
+/// (south, west, north, east, 1e-5 deg), or None: no pixel there.
+pub fn heights(z: impl Iterator<Item = (i32, i32, i32)>, bbox: (i32, i32, i32, i32)) -> Option<(i32, i32)> {
+    let (s, w, n, e) = bbox;
+    z.filter(|&(_, la, lo)| la >= s && la <= n && lo >= w && lo <= e)
+        .fold(None, |m, (z, _, _)| Some(m.map_or((z, z), |(a, b): (i32, i32)| (a.min(z), b.max(z)))))
 }
 
 /// The shares of the rows k_lo.. (one per settled depth bin of flat ground in `bins`) of a cell at z_cell m, latitude
@@ -157,10 +209,16 @@ pub fn selftest(seed: u64, cells: usize) -> u64 {
         let (z_cell, lat_e2) = (next(3000) as i32, (next(15000) - 7500) as i32);
         let k_lo = z_cell / BAND_M - next(6) as i32;
         let bins: Vec<i64> = (0..1 + next(24)).map(|_| next(7)).collect();
-        let days: Vec<(u32, u32)> = (0..next(3)).map(|_| (next(12) as u32, next(12) as u32)).collect();
         let mut prev: Vec<IceRow> = Vec::new();
-        for upto in [23, 120, 239] {
-            prev = lake_rows(&recs, upto, z_cell, lat_e2, k_lo, &bins, seen(&days), &prev);
+        let mut lakes = Lakes::default();
+        for (i, upto) in [60, 120, 239, 245].into_iter().enumerate() {
+            let maps: Vec<(i64, u32, u32)> = (0..next(3)).map(|d| (3 * i as i64 - d, next(12) as u32, next(12) as u32))
+                .collect();
+            lakes = observe(&maps, 3 * i as i64 + 1, lakes);
+            let w = day_window(upto, next(24) as usize);
+            prev = lake_rows(&recs[w], usize::MAX, z_cell, lat_e2, k_lo, &bins, lakes.seen, &prev);
+            h.add(lakes.known as i64 + 2 * lakes.seen.map_or(0, |s| 1 + s as i64));
+            h.add(lakes.day);
             for (k, s) in &prev {
                 h.add(*k as i64);
                 h.add(s[0]);
@@ -181,15 +239,21 @@ pub mod py {
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
 
-    /// A cell's lake ice: forcing [n x NF] int32 (snow.rs layout), the current row, the cell (model ground m, latitude
-    /// x 100), its snow table (k_lo and the rows of snowfield_table), the newest days' snowice_ims, newest first, and
-    /// the rows last published (this function's, or none). Returns [(row k, small lakes' share 0..8, wide lakes')].
+    /// (known, the answer: -1 none, 0 open, 1 frozen, its day): Lakes as Python keeps it.
+    type LakesArg = (bool, i32, i64);
+
+    /// A cell's lake ice today: forcing [n x NF] int32 (snow.rs layout), the current row and its hour of the day UTC, the
+    /// cell (model ground m, latitude x 100), its snow table (k_lo and the rows of snowfield_table), the newest maps
+    /// (their day number, snowice_ims of them), newest first, today's day number, what they said last (this function's,
+    /// or None) and the rows last published (this function's, or none). Returns ([(row k, small lakes' share 0..8, wide
+    /// lakes')], what the maps say now).
     #[pyfunction]
-    #[pyo3(signature = (forcing, upto, z_cell, lat_e2, k_lo, table, ims=Vec::new(), prev=Vec::new()))]
-    #[allow(clippy::too_many_arguments)]
-    pub fn snowice_rows(forcing: PyReadonlyArray2<'_, i32>, upto: usize, z_cell: i32, lat_e2: i32, k_lo: i32,
-                        table: Vec<Vec<i64>>, ims: Vec<(u32, u32)>, prev: Vec<(i32, i64, i64)>)
-                        -> PyResult<Vec<(i32, i64, i64)>> {
+    #[pyo3(signature = (forcing, upto, utc_hour, z_cell, lat_e2, k_lo, table, maps=Vec::new(), today=0, last=None,
+                        prev=Vec::new()))]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub fn snowice_rows(forcing: PyReadonlyArray2<'_, i32>, upto: usize, utc_hour: usize, z_cell: i32, lat_e2: i32,
+                        k_lo: i32, table: Vec<Vec<i64>>, maps: Vec<(i64, u32, u32)>, today: i64, last: Option<LakesArg>,
+                        prev: Vec<(i32, i64, i64)>) -> PyResult<(Vec<(i32, i64, i64)>, LakesArg)> {
         let a = forcing.as_array();
         if a.ncols() != NF {
             return Err(PyValueError::new_err(format!("snowice_rows: forcing needs {NF} columns, has {}", a.ncols())));
@@ -197,12 +261,37 @@ pub mod py {
         if table.iter().any(|r| r.len() != ROW_COLS) {
             return Err(PyValueError::new_err(format!("snowice_rows: the table's rows need {ROW_COLS} columns")));
         }
+        if upto >= a.nrows().max(1) || utc_hour > 23 {
+            return Err(PyValueError::new_err("snowice_rows: the current row past the forcing, or an hour past 23"));
+        }
         let f: Vec<i32> = a.iter().copied().collect();
+        let recs = crate::snow::rows(&f);
+        let w = day_window(upto, utc_hour);
+        let recs = &recs[w.start.min(recs.len())..w.end.min(recs.len())];
         // (a lake is flat: between the slopes facing the pole and the equator)
         let bins: Vec<i64> = table.iter().map(|r| (r[2] + r[4]) / 2).collect();
         let prev: Vec<IceRow> = prev.iter().map(|&(k, s, w)| (k, [s, w])).collect();
-        Ok(lake_rows(&crate::snow::rows(&f), upto, z_cell, lat_e2, k_lo, &bins, seen(&ims), &prev)
-            .into_iter().map(|(k, [s, w])| (k, s, w)).collect())
+        let last = last.map_or(Lakes::default(), |(known, s, day)| Lakes {
+            known,
+            seen: match s { 0 => Some(Seen::Open), 1 => Some(Seen::Frozen), _ => None },
+            day,
+        });
+        let now = observe(&maps, today, last);
+        let out = lake_rows(recs, usize::MAX, z_cell, lat_e2, k_lo, &bins, now.seen, &prev);
+        Ok((out.into_iter().map(|(k, [s, w])| (k, s, w)).collect(),
+            (now.known, now.seen.map_or(-1, |s| s as i32), now.day)))
+    }
+
+    /// heights() of a cell's map pixels (z m, latitude and longitude 1e-5 deg: snowobs_ground_ims) in a box (south, west,
+    /// north, east, 1e-5 deg).
+    #[pyfunction]
+    pub fn snowice_heights(z: PyReadonlyArray1<'_, i32>, lat: PyReadonlyArray1<'_, i32>, lon: PyReadonlyArray1<'_, i32>,
+                           bbox: (i32, i32, i32, i32)) -> PyResult<Option<(i32, i32)>> {
+        let (z, la, lo) = (z.as_array(), lat.as_array(), lon.as_array());
+        if z.len() != la.len() || z.len() != lo.len() {
+            return Err(PyValueError::new_err("snowice_heights: z, lat and lon differ in length"));
+        }
+        Ok(heights(z.iter().zip(la.iter()).zip(lo.iter()).map(|((&z, &a), &o)| (z, a, o)), bbox))
     }
 
     /// The (water, ice) pixels of a cell in one IMS day: the window's classes as the file has them (snowobs_ims_windows,
@@ -230,6 +319,7 @@ pub mod py {
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(snowice_rows, m)?)?;
         m.add_function(wrap_pyfunction!(snowice_ims, m)?)?;
+        m.add_function(wrap_pyfunction!(snowice_heights, m)?)?;
         m.add_function(wrap_pyfunction!(snowice_selftest, m)?)?;
         Ok(())
     }
@@ -375,6 +465,69 @@ mod tests {
         assert_eq!(seen(&[(4, 6), (0, 4)]), Some(Seen::Frozen));
         assert_eq!(seen(&[(599, 401), (6, 4)]), None);
         assert_eq!(seen(&[(401, 599), (4, 6)]), None);
+    }
+
+    #[test]
+    fn a_missing_day_keeps_what_the_maps_said() {
+        let (open, ice) = (|d: i64| (d, 9, 1), |d: i64| (d, 1, 9));
+        let first = observe(&[open(10), open(9)], 11, Lakes::default());
+        assert_eq!(first, Lakes { known: true, seen: Some(Seen::Open), day: 10 });
+        // day 11 has no map; day 12 has one, but not the day before it; day 13's makes a pair again
+        let gap = observe(&[open(10), open(9)], 12, first);
+        let one = observe(&[open(12)], 13, gap);
+        assert_eq!((gap, one), (first, first));
+        assert_eq!(observe(&[open(13), open(12)], 14, one), Lakes { day: 13, ..first });
+        // none at all (the host down), and maps that disagree or half and half: the same, for SEEN_KEEP_D days
+        for maps in [&[][..], &[ice(14), open(13)], &[(14, 5, 5), (13, 5, 5)], &[ice(14)]] {
+            assert_eq!(observe(maps, 10 + SEEN_KEEP_D, first), first, "{maps:?}");
+            let late = observe(maps, 10 + SEEN_KEEP_D + 1, first);
+            assert_eq!(late, Lakes { known: true, seen: None, day: 0 }, "{maps:?}");
+            assert_eq!(observe(maps, 40, late), late);
+        }
+        // the lake freezes: two days of ice are a new answer at once
+        assert_eq!(observe(&[ice(12), ice(11)], 13, first), Lakes { known: true, seen: Some(Seen::Frozen), day: 12 });
+        // a clock set back is no reason to keep one; a cell without a lake has no answer
+        assert_eq!(observe(&[], 9, first).seen, None);
+        assert_eq!(observe(&[(12, 2, 1), (11, 9, 0)], 13, first), Lakes::default());
+        assert_eq!(observe(&[], 0, Lakes::default()), Lakes::default());
+        // the reader's case: Lake Superior at -10 degC, open on the maps, then one day's map missing
+        let f = series(&[-1000; 240]);
+        assert_eq!(at_cell(&f, 239, one.seen, &[(0, [8, 0])]), [(0, [8, 0])]);
+        assert_eq!(at_cell(&f, 239, None, &[(0, [8, 0])]), [(0, [8, 6])], "(without the memory)");
+    }
+
+    #[test]
+    fn one_answer_a_day() {
+        // the same hours whatever the hour of the day, once ten days are had
+        let w = day_window(240, 0);
+        assert_eq!((w.clone(), w.len()), (25..241, DAY_H));
+        for h in 0..24 {
+            assert_eq!(day_window(240 + h, h), w);
+            assert_eq!(day_window(240, h).len(), DAY_H, "the window begins ten days before now");
+        }
+        assert_eq!((day_window(5, 0), day_window(5, 6), day_window(5, 9)), (0..6, 0..0, 0..0));
+        // a cold front, hour by hour: every row's changes come at midnight, and the ice never waits past the next one
+        let f = series(&(0..480).map(|h: usize| 600 - 9 * h.clamp(200, 300) as i32 + 1800 + DAY[h % 24] / 2).collect::<Vec<_>>());
+        let all = rows(&f);
+        let (mut prev, mut n) = (Vec::new(), 0);
+        for now in 240..480 {
+            let r = &all[now - 240..=now];
+            let new = lake_rows(&r[day_window(240, now % 24)], usize::MAX, 450, 4500, 2, &[0; 12], None, &prev);
+            if !prev.is_empty() && new != prev {
+                assert_eq!(now % 24, 0, "hour {now}");
+                n += 1;
+            }
+            prev = new;
+        }
+        assert!((2..=9).contains(&n), "{n} days with a change");
+    }
+
+    #[test]
+    fn heights_of_a_box() {
+        let px = [(183, 0, 0), (420, 10, 10), (900, 50, 50)];
+        assert_eq!(heights(px.into_iter(), (0, 0, 10, 10)), Some((183, 420)));
+        assert_eq!(heights(px.into_iter(), (5, 5, 60, 60)), Some((420, 900)));
+        assert_eq!(heights(px.into_iter(), (11, 11, 20, 20)), None);
     }
 
     #[test]

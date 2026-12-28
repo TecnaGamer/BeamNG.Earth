@@ -7028,6 +7028,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(snowlook::snow_ela, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snow_evergreen, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snow_perm_possible, m)?)?;
+    m.add_function(wrap_pyfunction!(snowlook::snow_lakes_in, m)?)?;
+    m.add_function(wrap_pyfunction!(snowlook::snow_ice_as_read, m)?)?;
     m.add_function(wrap_pyfunction!(fartex::dds_levels, m)?)?;
     m.add_function(wrap_pyfunction!(leafon::season_amounts, m)?)?;
     m.add_function(wrap_pyfunction!(phenology::leaf_calendar, m)?)?;
@@ -8017,8 +8019,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // observed cover; server/snowfield.py, tools/snowobs_probe.py)
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
-    // 713 (tq728): lake ice, snowice.rs (snowice_rows / snowice_ims / snowice_selftest) and SnowLook's S1 tables of 8
-    // columns, each row's lake ice in the last two (server/snowfield.py ICE_NATIVE, server/snowcover.py LOOK_NATIVE)
+    // 713 (tq728): lake ice, snowice.rs (snowice_rows / snowice_ims / snowice_heights / snowice_selftest), snow_lakes_in /
+    // snow_ice_as_read and SnowLook's S1 tables of 8 columns, each row's lake ice in the last two (server/snowfield.py ICE_NATIVE, server/snowcover.py LOOK_NATIVE)
     snowice::py::register(m)?;
     snowpack::py::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
