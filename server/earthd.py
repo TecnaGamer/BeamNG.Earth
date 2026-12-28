@@ -116,6 +116,7 @@ import perfstats  # noqa: E402
 import rails as railsmod  # noqa: E402
 import randomplace as randomplacemod  # noqa: E402
 import urgency as urgencymod  # noqa: E402
+import firstground as firstgroundmod  # noqa: E402
 import placepreview as placepreviewmod  # noqa: E402
 import placenames as placenamesmod  # noqa: E402
 import maplabels as maplabelsmod  # noqa: E402
@@ -1791,6 +1792,9 @@ class Server:
                           "set_s": 0.0, "rings_s": 0.0}
         self.anchors_preparing = {}     # id -> Anchor whose first block is building (prepare_anchor: its grid early)
         self.coarse_keys = set()        # global far tiles of a teleport's coarse cover: FIRST_RAMP_TEX_PX (tile_tex_px)
+        # (BNE_FIRST_GROUND: a cover's tile queued and not built yet, tile key -> the anchor whose prebuild alone asked
+        # for it, None once a selection waits for it. As in coarse_keys until built, whatever the ramp does: tile())
+        self.cover_jobs = {}
         self.horizon_inflight = {}          # anchorId -> (future, half-size)
         self.horizon_failed = {}            # anchorId -> monotonic time of the last failed build
         self.horizon_blocks = OrderedDict()     # (zoom, x, y, block) -> block maxima, LRU
@@ -2768,6 +2772,7 @@ class Server:
     global_far = True       # --global-far: far levels >= 3 as global tiles (geotiles phase 3b; the mod must place them)
     geo_tiles = True        # --geo-tiles: content in the global tiles' frames, kept by the mod across rebases (geotiles.py)
 
+    @firstgroundmod.held(firstgroundmod.NEAR, lambda self, gx, gy, flat=False, aid=None: aid)
     def build_veg_geo(self, gx, gy, flat=False, aid=None):
         """vegetation.geo_tile_items: geotile (gx, gy)'s trees, bushes and rocks in its own frame, written to the
         session folder: (vfs path, n, frame (lat, lon), pivot) or None. No anchor in it: the ground is the graded one
@@ -3585,6 +3590,7 @@ class Server:
             Server.wear_arg(self, (gx, gy), local_skin=local_skin)), ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, anchor.id))
         return bool(got and got.get("content") and got.get("skin"))
 
+    @firstgroundmod.held(firstgroundmod.NEAR, lambda self, aid, *a, **k: aid)
     def build_roads_geo(self, aid, gx, gy, content=True, skin=True, exact=None, local_skin=True, deck_follow=None):
         """blockworker.roads_geo in a road process: geotile (gx, gy)'s content (once: kept by the mod across
         rebases), anchor aid's skin and exact variants. Its gas station pads kept for the ground's painters. None
@@ -4833,6 +4839,20 @@ class Server:
                  "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
         return n
 
+    def first_ground_begin(self, anchor, cx, cy):
+        """A teleport's first block asked for: the near and far jobs yield to its graded block from now on
+        (firstground.py; BNE_FIRST_GROUND). With other players here only this anchor's own jobs do."""
+        if not firstgroundmod.ON:
+            return
+        try:
+            cells = blockworker.first_cells(anchor.lat, anchor.lon, cx, cy, self.layout.block * heightmap.SQUARE / 2)
+        except Exception as e:      # (the cells ahead are not narrowed then)
+            log.debug("first ground: cells: %s: %s", type(e).__name__, e)
+            cells = None
+        # (solo asked at every look: a player joining in the middle of the hold is not held by it)
+        firstgroundmod.GATE.begin(anchor.id, solo=lambda: len(self.connections) <= 1, cells=cells)
+        log.info("anchor %s: first ground first (threads %d)", anchor.id, server_threads())
+
     def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None):
         """Queue the road plans of the cells the physics block will cover along the player's straight path
         (WARM_STEPS_S; the block's half width + the grading pad), then those within WARM_AROUND. tree: the car's
@@ -4875,6 +4895,8 @@ class Server:
         # the planned ones into its memory, WARM_SPLIT: its own warm thread planned every cell round the player beside a first visit's
         # graded block, under one interpreter lock: 21 cells' plans, ~30 CPU-s, in the process whose block and whose
         # road tiles waited for 4 of them, the prefetch lane's process beside it planning none; York PA, 2026-11-12)
+        # (first ground first: while the anchor's graded first block is awaited, that block's own cells only)
+        keys = firstgroundmod.GATE.warm_keys(anchor.id, keys)
         bp = self.block_pools
         split = WARM_SPLIT and len(bp) > LANE_PREFETCH and bp[LANE_PREFETCH][0] is not bp[LANE_REQUEST][0]
         for lane, (_, q) in {id(q_): (n_, (p_, q_)) for n_, (p_, q_) in enumerate(self.block_pools)}.values():
@@ -7369,7 +7391,8 @@ class Server:
         pxs = []
         for tile in bases:
             px = self.tex_size(tile.level)
-            if isinstance(tile, farfield.GTile) and tile.key in self.coarse_keys:
+            if isinstance(tile, farfield.GTile) and (
+                    tile.key in self.coarse_keys or (firstgroundmod.ON and tile.key in self.cover_jobs)):
                 # (a teleport's coarse cover: a few photos, sharpened later)
                 px = min(px, FIRST_RAMP_NEAR_PX if tile.level <= farfield.GLOBAL_MIN_LEVEL else FIRST_RAMP_TEX_PX)
             pxs.append(px)
@@ -7736,6 +7759,25 @@ class Server:
                 return got
         return imagerymod.render_far(self.imagery.render, frame, *sq, px, pending=pending, gutter=True)
 
+    def cover_waited(self, tile):
+        """Worker thread (BNE_FIRST_GROUND): does somebody wait for this far tile's build? Always, but for a coarse
+        cover's tile only its anchor's prebuild asked for (cover_jobs) once no connection prepares that anchor or
+        stands on it without teleporting away: a second teleport's cover is not built behind the first one's."""
+        own = self.cover_jobs.get(tile.key)
+        if own is None:
+            return True
+        return any(getattr(c, "preparing_aid", None) == own
+                   or (getattr(c, "active", None) == own and not getattr(c, "teleport_pending", False))
+                   for c in list(self.connections))
+
+    # (a coarse cover's tile, as tile_tex_px tells it: the cover's own slot while a first ground is awaited; one queued
+    # as the cover's stays it after the ramp's end (cover_jobs), one of a cover left is not built: cover_waited)
+    @firstgroundmod.held(lambda self, anchor, tile, prev=None: (
+        firstgroundmod.COARSE if isinstance(tile, farfield.GTile) and (
+            tile.key in self.coarse_keys or tile.key in self.cover_jobs)      # (held: the switch is on)
+        else firstgroundmod.FAR), lambda self, anchor, tile, prev=None: (
+        None if isinstance(tile, farfield.GTile) else getattr(anchor, "id", None)),
+        lambda self, anchor, tile, prev=None: self.cover_waited(tile))
     def make_tile(self, anchor, tile, prev=None):
         urgencymod.wait_turn()          # (a block the game waits for first: urgency.py)
         with self.far_gate:
@@ -7823,7 +7865,8 @@ class Server:
         lvl = tile.level
         px_t = self.tile_tex_px(anchor, tile)       # (the 3D map: as fine as it is on screen)
         full_px = self.tex_size(lvl)
-        if self.pvs_fields and px_t < full_px and tile.key not in self.coarse_keys and not self.map_on():
+        cover = tile.key in self.coarse_keys or (firstgroundmod.ON and tile.key in self.cover_jobs)
+        if self.pvs_fields and px_t < full_px and not cover and not self.map_on():
             # (a smaller texture by the far PVS, farpvs.py: behind terrain, or all the screen resolves of it)
             self.pvs_stats["hidden" if self.pvs_hidden(anchor, tile) else "screen"] += 1
             self.pvs_stats["texels_saved_M"] += (full_px * full_px - px_t * px_t) / 1e6
@@ -7846,8 +7889,7 @@ class Server:
         if is_global:
             zoom = farfield.global_dem_zoom(tile.z, self.layout.cells)
             gref = farfield.global_dem_zoom(tile.z + 1, self.layout.cells)
-            if self.far_pool is not None and self.imagery is not None and tile.key in self.coarse_keys and \
-                    not quick:
+            if self.far_pool is not None and self.imagery is not None and cover and not quick:
                 coarse = self.coarse_texture(anchor, tile, ck, zoom, gref, px_t)
             if coarse is not None:
                 built, done = coarse
@@ -8717,14 +8759,24 @@ class Server:
             prev = self.tiles[ck]           # --colormatch: its texture is rendered again
         if holder is not None and holder.kind != "restore":
             fut = holder.fut                # (its one writer: joined)
+            if firstgroundmod.ON and tile.key in self.cover_jobs:
+                # (a cover's queued tile: this anchor's prebuild's now, or a selection waits for it: cover_waited)
+                self.cover_jobs[tile.key] = anchor.id if anchor.id in self.anchors_preparing else None
         elif holder is not None or ck in self.far_deleting:
             # a restore writes the slot, or a delete of its old files runs: asked again once that is done (the
             # restored record then serves it, else a build starts), never a second writer meanwhile (farowner O3)
             fut = farowner.after(self, ck, lambda: self.tile(anchor, tile, shield=False))
         else:
+            cover = firstgroundmod.ON and prev is None and isinstance(tile, farfield.GTile) and \
+                tile.key in self.coarse_keys
+            if cover:
+                # (queued as the cover's: built as it, whatever the ramp does meanwhile; cover_jobs)
+                self.cover_jobs[tile.key] = anchor.id if anchor.id in self.anchors_preparing else None
             try:
                 lease = farowner.start(self, ck, "build", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
             except Exception as e:
+                if cover:
+                    self.cover_jobs.pop(tile.key, None)
                 # refused (a shut tile pool, no thread to start): fn never runs, ck stays free. A failed future, not a
                 # raise: native FarState.pump calls this with `?`, so the raise ended the game's far stream
                 # (Connection.stream); a failed tile is marked failed (asked again after a regroup or rebase)
@@ -8738,6 +8790,8 @@ class Server:
                     log.warning("far tile build not started: %r", e)
                 return f
             fut = lease.fut
+            if cover:       # (before _tile_done: a build that one starts anew is listed after this)
+                fut.add_done_callback(lambda _f, k=tile.key: self.cover_jobs.pop(k, None))
             fut.add_done_callback(lambda f: self._tile_done(ck, f, lease))
         if not shield:
             return fut
@@ -12357,6 +12411,7 @@ class Connection:
         """A prepare request's every exit: its anchor's pin goes unless it replied anchor_ready and is still the
         newest request, or the late one that asks again for (then it goes at the commit, at the next request or at the
         disconnect)."""
+        firstgroundmod.settle(progress)     # (a first-ground hold no graded block's task took: nothing waits for it)
         seq = progress.get("seq")
         self.__dict__.setdefault("_prep_running", set()).discard(seq)
         aid = progress.get("aid")
@@ -12477,6 +12532,13 @@ class Connection:
             anchor.stale_fut = self.s.ui_pool.submit(self.s.stale_probe, anchor, cx, cy)
             anchor.stale_fut.add_done_callback(
                 lambda f, a=anchor: loop_.call_soon_threadsafe(self.stale_start, a))
+        # a teleport's first block without its road plans, the graded one sent when built (make_provisional)
+        provisional = teleport and PROVISIONAL_FIRST and self.s.grading
+        if firstgroundmod.wanted(provisional, msg.get("purpose")):
+            # (first ground first, before the coarse cover's builds start: they are counted as the cover's from their
+            # start. The hold is this request's until its graded block's task has it: _prep_end drops it otherwise)
+            self.s.first_ground_begin(anchor, cx, cy)
+            firstgroundmod.claim(progress, anchor.id)
         if teleport and FIRST_RAMP and not (self.map_view or self.map_open):
             # the coarse cover to the horizon built while the first block is (FIRST_RAMP: the global tiles, the same for
             # any anchor; they were only asked for at the commit, 4-11 s later), its horizon grid now too (it was asked
@@ -12500,8 +12562,6 @@ class Connection:
             self.s.models_prefetch(lat, lon)
         self.status(f"Building terrain at {lat:.5f}, {lon:.5f}...")
         t0 = time.perf_counter()
-        # a teleport's first block without its road plans, the graded one sent when built (make_provisional)
-        provisional = teleport and PROVISIONAL_FIRST and self.s.grading
         if provisional:     # (the graded one's cells planned meanwhile, a process each: Server.plan_first)
             try:
                 self.s.plan_first(anchor, cx, cy)
@@ -12575,7 +12635,9 @@ class Connection:
             # even if this connection disconnects before its refinement task gets its first turn.
             self.s.retire_terrain(block_files(info))
             self.note_provisional(anchor, key, info)
-            self.spawn(self.refine_first(anchor, cx, cy, info, t0))
+            task = self.spawn(self.refine_first(anchor, cx, cy, info, t0))
+            if task is not None:        # (the hold is its task's from here: firstground.settle)
+                firstgroundmod.settle(progress, task)
 
     async def tunnel_floor_late(self, anchor, place, gz):
         """A teleport's spot in a tunnel: its floor (more than TUNNEL_FLOOR_UNDER_M under the ground gz there) sent as
@@ -12597,6 +12659,7 @@ class Connection:
         self.refining.add(key)              # (the loading line's ground: send_progress)
         try:
             info = await self.s.terrain(anchor, cx, cy)
+            firstgroundmod.GATE.ground(anchor.id)       # (out: the near jobs first now, then the far tiles)
         except poolsmod.Abandoned:
             log.info("graded first block %s dropped: a teleport left it", key)
             return
@@ -12606,6 +12669,7 @@ class Connection:
         finally:
             self.refining.discard(key)
             if info is None:
+                firstgroundmod.GATE.drop(anchor.id)     # (failed or left: nothing waits for it)
                 self.retire_provisional(key, provisional)
         self.s.hm_sent.append(key)
         log.info("anchor %d: graded first block in %.2f s after the request", anchor.id, time.perf_counter() - t0)
@@ -12755,10 +12819,10 @@ class Connection:
             self.teleport_pending = False
             self.wake.set()
         self.abandoned_from = None          # (committed: the places left stay left)
-        if getattr(self, "preparing_aid", None) == aid:
-            self.preparing_aid = None
         anchor = self.s.anchors.get(aid)
         if anchor is None:
+            if getattr(self, "preparing_aid", None) == aid:
+                self.preparing_aid = None
             log.warning("commit of unknown anchor %r ignored", aid)
             self._commit_unpin(aid)
             return
@@ -12801,6 +12865,9 @@ class Connection:
         # anchor's: the mod keeps them loading, placed into the new anchor; not after a resync, old is None)
         self.far.commit(self.active, old is not None)
         self.active = aid
+        # (after `active`: a cover tile's thread that looked in between found nobody waiting for it, Server.cover_waited)
+        if getattr(self, "preparing_aid", None) == aid:
+            self.preparing_aid = None
         self._commit_unpin(aid)             # (after `active`: a raise before it left the anchor neither pinned nor active)
         self.desired = {}
         old_grid = self.s.horizon_grids.get(old.id) if old is not None else None
