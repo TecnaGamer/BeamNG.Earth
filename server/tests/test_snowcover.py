@@ -354,7 +354,7 @@ class LookTest(unittest.TestCase):
         """An S1 table's two lake shares: a river and the sea open, a small lake by the small lakes' share, the middle
         of a wide one (the water share pack's 3 x 3 cells) by the wide ones'; both in the key; the same lake as bright
         with the map's mask (near) as without one (far)."""
-        water_rgb = (40, 60, 90)
+        water_rgb = (30, 40, 60)    # (dark blue, not green: the far photo's own rule must take it for water)
         img = np.zeros((256, 256, 3), np.uint8)
         img[...] = water_rgb
         mask = np.full((256, 256), snowcover.WATER_STILL, np.uint8)
@@ -434,20 +434,81 @@ class LookTest(unittest.TestCase):
                 self.assertTrue(sc.look_changes(*fields, box, False, True), name)
                 bare = sc.Field(0.25, uniform=sc.Table(((150, 0, 0, 0, 0, 0, 8, 8),), sc.NO_ROAD, 0))
                 self.assertTrue(sc.look_changes(fields[0], bare, box, False, False), "the snow itself")
+            # (a large one too: its pack window has all a render reads)
             sc.set_packs(self.water_packs(packs["dry"]))
             sc.spec_for_box(39.0, -90.0, 41.0, -88.0)
-            self.assertTrue(sc.look_changes(*fields, (39.0, -90.0, 41.0, -88.0), False, False),
-                            "a render reaching past the pack's window reads the photo's own water there")
+            self.assertFalse(sc.look_changes(*fields, (39.0, -90.0, 41.0, -88.0), False, False))
             sc.set_packs(None)
+
+    def test_only_a_wide_lake_reads_the_wide_ice(self):
+        """With a map mask too: without a wide lake in the pack the wide lakes' share is in no key, and changes no byte."""
+        sq = (self.frame, -2000.0, -2000.0, 4000.0)
+        img = np.full((256, 256, 3), (30, 40, 60), np.uint8)
+        mask = np.full((256, 256), snowcover.WATER_STILL, np.uint8)
+        U = np.full((65, 65), 300.0)
+        with winter("real") as sc:
+            box = sc.box_of(*sq)
+            for name, share, wide in (("ponds", 200, False), ("a great lake", 250, True), ("no pack", None, False)):
+                sc.set_packs(None if share is None else
+                             self.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, share)))
+                sigs, fields, pics = set(), [], []
+                for ice in ((8, 0), (8, 8)):
+                    self.s1(sc, *ice)
+                    fields.append(sc.field_for(*box))
+                    sp = sc.spec_for_square(*sq)
+                    sigs.add(sp.sig)
+                    pics.append(sc.look(sp, *sq, U, -2000.0, -2000.0, 4000.0 / 64, None, mask).apply(img).tobytes())
+                self.assertEqual((len(sigs), len(set(pics))), (2, 2) if wide else (1, 1), name)
+                self.assertEqual(sc.look_changes(*fields, box, True, True), wide, name)
+            sc.set_packs(None)
+
+    def test_ice_out_of_reach_is_not_keyed(self):
+        """A town at 1,500 m under a cell's heights at 2,900 m: their lakes' ice is in none of its keys and makes no
+        photo again, with a map mask too; a row it reaches does; the picture is the whole table's, byte for byte."""
+        sq = (self.frame, -2000.0, -2000.0, 4000.0)
+        img = np.full((256, 256, 3), (30, 40, 60), np.uint8)
+        mask = np.full((256, 256), snowcover.WATER_STILL, np.uint8)
+        zs = range(1350, 3001, 150)
+        with winter("real") as sc:
+            box = sc.box_of(*sq)
+            cell = (int((PLAINS[1] + 180) / 0.25), int((90 - PLAINS[0]) / 0.25))
+            near = np.array([1480, 1520, 1600], np.int32), *(np.array([int(v * 1e5)] * 3, np.int32) for v in PLAINS)
+            far = np.array([2900], np.int32), np.array([int((PLAINS[0] + 0.1) * 1e5)], np.int32), \
+                np.array([int(PLAINS[1] * 1e5)], np.int32)
+            both = tuple(np.concatenate(v) for v in zip(near, far))
+            low = lambda z: 2 if z < 1500 else 4 if z <= 1800 else 6
+            def state(ice, ground):
+                rows = tuple((z, 8, 4, 8, 4, 0, ice(z), 0) for z in zs)
+                cells = {(cell[0] + i, cell[1] + j): sc.Table(rows, sc.NO_ROAD, 0) for i in (-1, 0, 1) for j in (-1, 0, 1)}
+                f = sc.Field(0.25, cells=cells, ground=None if ground is None else {k: ground for k in cells})
+                sc.set_provider(lambda *_: f)
+                return f, sc.spec_for_square(*sq)
+            a, b = state(low, both), state(lambda z: 8 if z > 2000 else low(z), both)
+            self.assertEqual(a[0].lake_heights(*box), (1180, 1900))
+            self.assertEqual(a[1].sig, b[1].sig)
+            for water in (True, False):
+                self.assertFalse(sc.look_changes(a[0], b[0], box, False, water))
+            c = state(lambda z: 8 if z == 1650 else low(z), both)
+            self.assertNotEqual(a[1].sig, c[1].sig)
+            self.assertTrue(sc.look_changes(a[0], c[0], box, False, True))
+            # the ground not known (a cell not loaded, the south): every row counts; the sea has none
+            whole = state(low, None)
+            self.assertNotEqual(whole[1].sig, a[1].sig)
+            self.assertTrue(sc.look_changes(whole[0], state(lambda z: 8 if z > 2000 else low(z), None)[0], box, False, True))
+            self.assertIsNone(state(low, ())[0].lake_heights(*box))
+            U = np.linspace(1480.0, 1600.0, 65)[None, :].repeat(65, 0)
+            pic = lambda sp: sc.look(sp, *sq, U, -2000.0, -2000.0, 4000.0 / 64, None, mask).apply(img)
+            self.assertTrue((pic(a[1]) == pic(whole[1])).all())
+            self.assertFalse((pic(a[1]) == pic(c[1])).all())
 
     def test_a_dry_texture_is_the_same_with_any_ice(self):
         """... and its bytes are: blue water in the photo, all four specs."""
         sq = (self.frame, -2000.0, -2000.0, 4000.0)
         img = np.zeros((256, 256, 3), np.uint8)
-        img[:128], img[128:] = (40, 60, 90), (110, 120, 80)
+        img[:128], img[128:] = (30, 40, 60), (110, 120, 80)
         U = np.full((65, 65), 300.0)
         with winter("real") as sc:
-            sc.set_packs(self.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, 62)))  # (at DRY_SHARE)
+            sc.set_packs(self.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, 74)))  # (just no lake)
             pics = []
             for ice in (0, 8):
                 self.s1(sc, ice, ice)

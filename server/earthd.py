@@ -5955,7 +5955,7 @@ class Server:
         None while winter is off): one spec per render, handed to its revisit key (tex_key, blockworker._far_tile_key)
         and to the texture (finish_tile_texture, tex["snow"]). Its road shares only where the render draws roads: a
         coarser texture's key does not move with them; nor with the lakes' ice where the render has no water mask and
-        no lake can be in it (snowcover._is_dry). px None: no one size, the shares kept (the bulk restore,
+        no lake can be in it (snowcover.without_ice). px None: no one size, the shares kept (the bulk restore,
         restore_tiles.rs, which looks for several: blockworker.far_restore_find takes each size's own; a global tile
         never has any)."""
         if not snowcovermod.ON:
