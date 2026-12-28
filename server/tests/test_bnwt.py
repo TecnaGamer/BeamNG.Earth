@@ -273,6 +273,27 @@ class Archives(unittest.TestCase):
         self.assertEqual(man["licence"]["licence"], "ODbL-1.0")
         self.assertLess(man["contents"], man["tiles"])          # (the two open-sea cells: one tile kept)
         self.assertTrue(Path(b, "ATTRIBUTION-overture-odbl.txt").read_text().startswith("BeamNG.Earth"))
+        self.assertEqual(man["files"], ["ATTRIBUTION-overture-odbl.txt"])
+        self.assertEqual([n for n in build_bnwt.PLACES_TEXTS if Path(b, n).exists()], [])   # (no places in it)
+
+    def test_the_licence_texts_go_with_the_places(self):
+        """An archive of the places has the texts CDLA-Permissive-2.0 and Foursquare's notice ask for beside its
+        attribution, named in the attribution and in the manifest's files; its index does not change."""
+        import json
+        _, d = self.build("p", archive="places")
+        att = "ATTRIBUTION-overture-places.txt"
+        for n, says in (("Apache-2.0.txt", "Version 2.0, January 2004"),
+                        ("CDLA-Permissive-2.0.txt", "Community Data License Agreement - Permissive - Version 2.0"),
+                        ("Foursquare-OS-Places-NOTICE.txt", "Foursquare Labs, Inc. All rights reserved.")):
+            self.assertIn(n, build_bnwt.PLACES_TEXTS)
+            got = Path(d, n).read_bytes().decode("utf-8")
+            self.assertIn(says, got)
+            self.assertNotIn("\r", got)
+            self.assertEqual(got, Path(build_bnwt.ROOT, "docs", "licenses", n).read_text(encoding="utf-8"))
+            self.assertIn(n, Path(d, att).read_text(encoding="utf-8"))
+        man, idx = (json.loads(Path(d, f"places.c1.{k}.json").read_text()) for k in ("manifest", "index"))
+        self.assertEqual(man["files"], [att, *build_bnwt.PLACES_TEXTS])
+        self.assertNotIn("files", idx)
 
     def test_shards_and_parts(self):
         _, a = self.build("a")
