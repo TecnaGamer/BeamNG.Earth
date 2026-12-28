@@ -7,19 +7,21 @@ shared across terrain swaps. No road grading, collision, or online requests.
 import logging
 import numpy as np
 
+import dnp
+
 MATERIAL = 'bne_sheer_rock'
-# A single grid covers both the main wall and the rock below it. Half the
-# former linear resolution leaves room for a wider transition without a
-# second shape or a resolution change between sparse and dense tiles.
-CELLS = 36
-PROBE = 12
-MAX_CELLS = CELLS ** 2
+# One grid covers the wall and its foot. Keep an integral number of
+# cells per colour sample and cap even a full tile at 1,458 triangles.
+CELLS = 27
+PROBE = 9
+MAX_CELLS = CELLS * CELLS
 MIN_GRADE = 1.4
-CORE_GRADE = 5.5
-MAX_OFFSET = 4.5
-SHOULDER = 6
+CORE_GRADE = 3.2
+MAX_OFFSET = 4.9
+SHOULDER = 3
+APRON = 3
 FEATHER = 3
-BORDER = SHOULDER + 2 + FEATHER
+BORDER = SHOULDER + APRON + 2 + FEATHER
 REPEAT = 168.0
 log = logging.getLogger('earthd.sheerrock')
 
@@ -30,7 +32,7 @@ def _grade(h, dx, dy):
     return gx * gx + gy * gy
 
 
-def _tint(cache_dir, lat, lon, used):
+def _tint(cache_dir, lat, lon, used, up):
     """Use a coarse, geographically continuous colour field, never the
     high-frequency tree/road detail that would streak down the wall."""
     import cliffcolors
@@ -57,7 +59,10 @@ def _tint(cache_dir, lat, lon, used):
     # in deep shade without painting the wall blue from indirect skylight.
     light = photo.mean(axis=1, keepdims=True)
     ambient = .64 + .29 * np.sqrt(light / reference.mean())
-    gain = np.clip(ambient + .32 * (photo - light) / reference, .60, 1.)
+    # Pick up more of the local hue on the approach to the ground.
+    # Keep the near-vertical part neutral in deep satellite shadows.
+    blend = np.clip((up[:, None] - .25) / .55, 0., 1.)
+    gain = np.clip(ambient - .045 * blend + (.32 + .57 * blend) * (photo - light) / reference, .50, 1.)
     return np.column_stack((np.rint(255 * gain), np.full(len(used), 255))).astype(np.uint8)
 
 
@@ -81,18 +86,23 @@ def _coverage(steps, up):
     A hollow at the foot is not evidence of flat ground: feeding the
     overhead photo back into a tall triangle stretches it vertically."""
     wall = np.clip((.82 - up) / .63, 0., 1.)
-    depth = np.minimum(1., steps / FEATHER * (1. + 1.75 * wall))
+    depth = np.minimum(1., steps / FEATHER * (1.35 + 1.4 * wall))
     # One-cell-wide vertical jumps can span hundreds of metres and have
     # no interior vertices. Preserve their cover even at the last vertex.
     vertical = np.clip((.17 - up) / .10, 0., 1.)
-    return np.maximum((.12 + .88 * wall) * depth, vertical)
+    # Carry detail across the rock paint in the photo, then dissolve on
+    # the gentler apron. Level ground has no rock even inside the mask.
+    apron = np.clip((1. - up) / .16, 0., 1.)
+    return np.maximum((.72 + .28 * wall) * depth * apron, vertical)
 
 
 def _offset(up, step):
     """Bound the visual skin's clearance in metres. Only steep
     terrain needs the extra half-cell to clear coarser terrain triangles."""
     base = np.clip(2.08 - 2.25 * up, 0., 1.75)
-    return base + np.clip((.40 - up) / .20, 0., 1.) * np.minimum(.48 * step, MAX_OFFSET - 1.75)
+    # A little clearance over sloping ground keeps the fade visible.
+    base = np.maximum(base, .65 * np.clip((1. - up) / .12, 0., 1.))
+    return base + np.clip((.62 - up) / .22, 0., 1.) * np.minimum(.48 * step, MAX_OFFSET - 1.75)
 
 
 def _compact(indices):
@@ -118,19 +128,20 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
     vals = h.ravel()[used][q]
     high = vals[:, 0] + vals[:, 2] >= vals[:, 1] + vals[:, 3]
     tris = np.where(high[:, None], q[:, [0, 1, 2, 0, 2, 3]], q[:, [0, 1, 3, 1, 2, 3]]).reshape(-1, 3)
-    colors = _tint(cache_dir, lat, lon, used)
+    grid_lat, grid_lon = lat, lon
     lat, lon, z = lat.ravel()[used], lon.ravel()[used], h.ravel()[used]
     pos = np.column_stack(tile.frame.geodetic_to_enu(lat, lon, z))
     # Central differences from a shared one-sample border. An edge vertex
     # gets the same offset on both tiles even if one chart ends at the join.
     # Evaluate the Mercator scale at each vertex. Using tile.box here
     # gives the same border two slightly different normals and opacities.
-    step = (2 * np.pi * 6378137. / (1 << tile.z)) * np.cos(np.radians(lat)) / (width - 1)
+    step = (2 * np.pi * 6378137. / (1 << tile.z)) * dnp.cos(np.radians(lat)) / (width - 1)
     j, i = np.divmod(used, width)
     dx = (halo[j+1, i+2] - halo[j+1, i]) / (2 * step)
     dy = (halo[j+2, i+1] - halo[j, i+1]) / (2 * step)
     normals = np.column_stack((-np.nan_to_num(dx), -np.nan_to_num(dy), np.ones_like(dx)))
-    normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+    normals /= dnp.norm(normals, axis=1, keepdims=True)
+    colors = _tint(cache_dir, grid_lat, grid_lon, used, normals[:, 2])
     # Ease the offset back into the slope on shallow shoulders.
     pos += normals * _offset(normals[:, 2], step)[:, None]
     pos -= [*tile.box[:2], 0]
@@ -149,18 +160,21 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
     # Vary bed thickness and lateral scale over several repeats. Smooth
     # long waves avoid kinks on triangles spanning a large height change.
     a = along / REPEAT
-    uv = np.column_stack((u + .23 * np.sin(1.63*a) + .048 * np.sin(3.2*a + .47*v),
-                          v + .064 * np.sin(1.53*a + .63*v) + .032 * np.sin(4.3*a - .21*v)))
+    uv = np.column_stack((u + .23 * dnp.sin(1.63*a) + .048 * dnp.sin(3.2*a + .47*v),
+                          v + .064 * dnp.sin(1.53*a + .63*v) + .032 * dnp.sin(4.3*a - .21*v)))
 
     # Mineral variation in geographic metres, independent of the chart and
     # tile. Bake it once into existing vertex colours, including at UV splits.
     x, y = lon * 111320., lat * 111320.
-    fold = np.sin(.019*x + .024*y + .013*z)
-    vein = np.sin(.034*z + .008*y - .011*x + 1.8*fold)
-    patina = np.sin(.042*y - .037*x + .017*z + 1.5*vein)
+    fold = dnp.sin(.019*x + .024*y + .013*z)
+    vein = dnp.sin(.034*z + .008*y - .011*x + 1.8*fold)
+    patina = dnp.sin(.042*y - .037*x + .017*z + 1.5*vein)
     gain = 1. + .115*fold + .085*vein + .085*patina
     colors[:, :3] = np.clip(np.rint(colors[:, :3] * gain[:, None]), 0, 255)
 
+    # Break up the fade along the same mineral bands, with no change
+    # at either endpoint. The maximum adjustment is .128 at half opacity.
+    weight += .32 * (patina + .6 * vein) * weight * (1. - weight)
     # The shared road fade map's U goes from clear (0) to solid (.5).
     # Vertex alpha alone tints BeamNG's base colour.
     fade = np.column_stack((.5 * weight, np.full_like(weight, .5)))
@@ -189,9 +203,9 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
             revisit.fault(here=True)
         return lat, lon, h
 
-    # Flat tiles leave after 169 cached samples, before land cover or roads.
+    # Flat tiles leave after 100 cached samples, before land cover or roads.
     probe = _grade(sample(PROBE)[2], (x1 - x0) / PROBE, (y1 - y0) / PROBE)
-    if not (probe > 2.0 ** 2).any():
+    if not (probe > 2.4 * 2.4).any():
         return None
     # Include the entire stencil on both sides of a geotile edge. A wall
     # just outside this tile can still seed the shoulder inside it.
@@ -199,24 +213,24 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
     lat, lon, h = (a[BORDER:-BORDER, BORDER:-BORDER] for a in (la, lo, heights))
     halo = heights[BORDER-1:1-BORDER, BORDER-1:1-BORDER]
     g = _grade(heights, (x1 - x0) / CELLS, (y1 - y0) / CELLS)
-    steep = (g >= MIN_GRADE ** 2) & np.isfinite(g)
+    steep = (g >= MIN_GRADE * MIN_GRADE) & np.isfinite(g)
     # Require a run of very steep cells, not a single noisy DEM sample.
-    core = (g >= CORE_GRADE ** 2) & steep
+    core = (g >= CORE_GRADE * CORE_GRADE) & steep
     n = len(g) - 4
     support = sum(core[j:j+n, i:i+n].astype(np.uint8) for j in range(5) for i in range(5))
-    keep = core[2:-2, 2:-2] & (support >= 4)
-    for k in range(SHOULDER - 1):
+    keep = core[2:-2, 2:-2] & (support >= 5)
+    for k in range(SHOULDER):
         n -= 2
         edge = k + 3
         keep = steep[edge:-edge, edge:-edge] & np.logical_or.reduce(
             [keep[j:j+n, i:i+n] for j in range(3) for i in range(3)])
-    # Allow one last row to fade onto the gentler apron. Only cross
-    # shared edges here so a diagonal touch cannot seed a new patch.
-    edge = BORDER - FEATHER
-    apron = g[edge:-edge, edge:-edge]
-    adjacent = (keep[1:-1, 1:-1] | keep[2:, 1:-1] | keep[:-2, 1:-1]
-                | keep[1:-1, 2:] | keep[1:-1, :-2])
-    keep = adjacent & (apron >= .4 ** 2) & np.isfinite(apron)
+    # Carry the fade across the slope where the photo switches to rock.
+    # Each pass crosses one shared edge, never an isolated diagonal.
+    for edge in range(3 + SHOULDER, 3 + SHOULDER + APRON):
+        apron = g[edge:-edge, edge:-edge]
+        adjacent = (keep[1:-1, 1:-1] | keep[2:, 1:-1] | keep[:-2, 1:-1]
+                    | keep[1:-1, 2:] | keep[1:-1, :-2])
+        keep = adjacent & (apron >= .4 * .4) & np.isfinite(apron)
     j, i = np.nonzero(keep)
     if len(i) < 24:
         return None
@@ -240,7 +254,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
         segs = roads._Segs({k: (pts[:, :2], spec.width / 2) for k, (_, spec, pts, _) in enumerate(lines)})
         # Reserve the old road clearance even for a shifted corner of
         # a larger cell. The road check measures from cell centres.
-        radius = .5 * np.hypot(x1 - x0, y1 - y0) / CELLS
+        radius = .5 * dnp.hypot(x1 - x0, y1 - y0) / CELLS
         allowed &= ~segs.near(xy, 10. + radius + MAX_OFFSET)
     keep[j, i] = allowed
     steps = _edge_field(keep)
