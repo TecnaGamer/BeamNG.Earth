@@ -96,6 +96,7 @@ fn start_error(e: StartError) -> io::Error {
     }
 }
 
+#[cfg(any(feature = "weather-http", test))]
 fn wet_roads(live: bool, wet: &str, winter: &str) -> bool {
     let enabled = |name: &str| matches!(name, "on" | "1" | "true" | "real" | "yes");
     live && enabled(wet) && !enabled(winter) && !matches!(winter, "light" | "heavy" | "ice")
@@ -350,6 +351,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
             "offline surface terrain needs BNE_WINTER=off, light, heavy or ice",
         ));
     }
+    #[cfg(feature = "weather-http")]
     let wet = wet_roads(live, &mode("BNE_WET_ROADS"), &winter);
     let hourly = live_winter(live, &winter, &mode("BNGE_SNOWPACK"));
     #[cfg(feature = "snowpack-reader")]
@@ -403,20 +405,16 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
     let mut attribution = String::from(
         "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen",
     );
+    attribution.push_str(" | ");
+    attribution.push_str(earth_world_host::climate::CREDIT);
     let made = |key| Ok::<_, io::Error>(program.is_some() && text(plan, key)? == "on");
     if cover_enabled || made("--surface")? {
         attribution.push_str(" | ");
         attribution.push_str(earth_world_host::cover::CREDIT);
-        attribution.push_str(" | Climate: Beck et al. (2023), Köppen-Geiger, CC BY 4.0");
     }
     if live {
         attribution.push_str(" | ");
         attribution.push_str(earth_world_host::weather::derive::CREDIT);
-        if wet || hourly {
-            attribution.push_str(
-                " | Climate: Beck et al. (2023), Köppen-Geiger, CC BY 4.0 (coastal votes)",
-            );
-        }
     }
     if roads.is_some() || made("--roads")? || made("--sea")? {
         attribution.push_str(" | © OpenStreetMap contributors, Overture Maps Foundation. ODbL. © OpenStreetMap contributors. Available under the Open Database License. Data from TomTom. https://docs.overturemaps.org/attribution/");
@@ -606,6 +604,7 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
             host.finish_weather();
         }
         backend::finish(&mut host);
+        host.report_preparing();
         if swept.elapsed() >= Duration::from_secs(30) {
             swept = Instant::now();
             // This mode tracks only its own session. The file worker

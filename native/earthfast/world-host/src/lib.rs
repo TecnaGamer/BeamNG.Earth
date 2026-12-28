@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-#[cfg(feature = "wet-roads")]
+#[cfg(any(feature = "wet-roads", feature = "worldcover"))]
 pub mod climate;
 #[cfg(feature = "worldcover")]
 pub mod cover;

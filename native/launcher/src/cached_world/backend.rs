@@ -1,6 +1,7 @@
 use super::files::Files;
 use earth_transport::End;
 use earth_world_host::{
+    climate::class,
     streams::Changes,
     world::{first::Completion, first_pool::Pool, Backend, Client, Description, Request, World},
     Message, Reply, Server,
@@ -9,6 +10,7 @@ use serde_json::{json, value::to_raw_value, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io::Write,
+    time::Instant,
 };
 
 pub(super) struct Pending {
@@ -162,6 +164,10 @@ impl Backend for Cached {
                     } else if let Some(wet) = &self.wet {
                         wet.pose(&mut r);
                     }
+                    if r.client.active.is_some_and(|id| aid == id as f64) {
+                        // No refresh follows a block of this server.
+                        r.load_progress(true, Instant::now());
+                    }
                 }
             }
             "prepare_anchor" => {
@@ -222,7 +228,8 @@ pub(super) fn finish(host: &mut Host) {
     for _ in 0..b.blocked.len() {
         let done = host.service_mut().backend.blocked.pop_front().unwrap();
         let id = done.connection();
-        match host.finish_raw_first(done, None) {
+        let koppen = done.coordinates().map(|(lat, lon)| class(lat, lon));
+        match host.finish_raw_first(done, koppen) {
             Err(retry) => host.service_mut().backend.blocked.push_back(retry),
             Ok(Some(first)) => {
                 // A delayed retirement must respect the preparation pin,

@@ -13,6 +13,7 @@ mod notices;
 mod pose;
 pub mod preparations;
 pub mod prepare;
+mod progress;
 pub mod provisional;
 pub mod revision;
 mod view;
@@ -79,6 +80,7 @@ pub struct Client {
     blocks: follow::Blocks,
     pub view: handoff::View,
     pub preparations: preparations::Preparations,
+    loading: progress::Loading,
     sessions: BTreeSet<String>,
 }
 

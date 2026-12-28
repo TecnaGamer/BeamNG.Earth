@@ -23,6 +23,8 @@ use std::{
 #[cfg(feature = "elevation-http")]
 #[path = "cached_join/fetch.rs"]
 mod fetch;
+#[path = "cached_join/messages.rs"]
+mod messages;
 #[path = "cached_join/worker.rs"]
 mod worker;
 

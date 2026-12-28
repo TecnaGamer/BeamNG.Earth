@@ -4,6 +4,7 @@ use super::{
     materials::Surface,
     preparations::Sequence,
     prepare::{self, Plan},
+    progress::Waiting,
     provisional::{self, Terrain},
     revision::Session,
     Backend, Description, Request, World,
@@ -23,6 +24,7 @@ use std::{
     io,
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 enum Target {
@@ -128,6 +130,7 @@ impl Request<'_> {
         if old.is_some() && !(plan.declared || plan.carback || plan.rebase) {
             return Ok(None);
         }
+        let started = Instant::now();
         self.progress(&plan.request_id)?;
         let state = &mut self.client.preparations;
         let seq = state.begin().ok_or(SendError::Disconnected)?;
@@ -144,6 +147,7 @@ impl Request<'_> {
             state.end(seq, false);
             return Err(SendError::Disconnected);
         }
+        state.waiting = Some(Waiting::new(plan.request_id.clone(), started));
         Ok(Some(First {
             connection: self.id,
             target: Target::Anchor(seq, plan),
@@ -405,6 +409,14 @@ impl Completion {
     }
     pub fn error(&self) -> Option<&Error> {
         self.result.as_ref().err()
+    }
+
+    /// Latitude and longitude of a new anchor, for its climate class.
+    pub fn coordinates(&self) -> Option<(f64, f64)> {
+        match &self.job.target {
+            Target::Anchor(_, plan) => Some((plan.lat, plan.lon)),
+            Target::Follow { .. } => None,
+        }
     }
 
     /// The tile that ended this job before it wrote a file.
