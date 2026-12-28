@@ -253,7 +253,8 @@ def _row_content(style, row, table, pl, factor, rounding, show_en, plates=True):
 
 def _face(out_dir, vfs_dir, style, plate_keys, kind, content, face):
     """(material name, vfs texture path, width m, height m) of a board's face: drawn once (by its hash)."""
-    plates = [style["plates"][k] for k in plate_keys]
+    by_kind = style.get("plates_by_kind", {}).get(kind, {})
+    plates = [by_kind.get(k, style["plates"][k]) for k in plate_keys]
     board = style["board"][kind]
     flat = [*board["bg"], *board["ink"], *board["trim"], face["cap_m"], face["en_share"], face["min_w_m"],
             face["max_w_m"], face["inset_m"], face["trim_w_m"], 0.0, 0.0, 0.0]

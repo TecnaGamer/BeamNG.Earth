@@ -124,6 +124,7 @@ AGGLO_CHUNK = 1 << 19
 CLOSE_M = 60.0                  # m the built-up land is grown and shrunk back by: gaps up to ~2x closed
 OPEN_M = 20.0                   # m the closed area is shrunk and grown back by: strips up to ~3 cells wide out
 MIN_AGGLO_M2 = 50000.0          # m2: a smaller piece of built-up land is no agglomeration (5 ha)
+BG_SATELLITE_SHARE = 0.25       # drop isolated industrial/warehouse pockets smaller than 25% of a Bulgarian town's main body
 # m the area reaches past its last built-up land: a road along a town's last houses is in it (Val-Cenis' street along
 # the Arc, 30-60 m from Lanslebourg's houses, went in and out of the area in 100-200 m stretches: 10 signs, 2026-10-28),
 # and the entry sign stands a little before the first houses, as on the real roads
@@ -461,14 +462,15 @@ def _cells(w):
     return (w[1] - w[0]) * (w[3] - w[2])
 
 
-def agglomeration(lonlat_parts, urban_fn, box=None):
+def agglomeration(lonlat_parts, urban_fn, box=None, anchor=None, main_share=0.0):
     """The Agglo of a commune (lonlat_parts: its parts in lon/lat, as inside's), or None when the land cover has no
     built-up land in or near it (the whole commune is then its agglomeration) or its grid would be larger than
     AGGLO_MAX_CELLS (urban_fn never called). urban_fn(lat, lon) -> bool array: the land cover's built-up class
     (roads.road_specs'), a function of each point alone (read AGGLO_CHUNK points at a time). box: (lon0, lat0, lon1,
     lat1) of the commune's part the grid covers (a village's, commune_agglomeration), the commune's own box when
     None. A commune whose box is over AGGLO_MAX_CELLS has a grid of each group of its parts instead
-    (agglomeration_parts: an AggloParts)."""
+    (agglomeration_parts: an AggloParts). anchor: optional (lon, lat) point identifying the main piece when main_share >
+    0 drops satellite pockets smaller than main_share of its size (a grid of its own parts keeps them all)."""
     lattice = _lattice(lonlat_parts)
     if lattice is None:
         return None
@@ -478,7 +480,7 @@ def agglomeration(lonlat_parts, urban_fn, box=None):
         pts = np.concatenate([r for rings in lonlat_parts for r in rings[:1] if len(r)])
     w = _window(pts, lattice)
     if _cells(w) <= AGGLO_MAX_CELLS:
-        return _agglo_grid(w, lattice, urban_fn)
+        return _agglo_grid(w, lattice, urban_fn, anchor, main_share)
     return agglomeration_parts(lonlat_parts, urban_fn) if box is None else None
 
 
@@ -513,8 +515,9 @@ def agglomeration_parts(lonlat_parts, urban_fn):
     return AggloParts(grids) if grids else None
 
 
-def _agglo_grid(w, lattice, urban_fn):
-    """The Agglo of the grid cells w (i0, i1, j0, j1) of lattice (_lattice's), or None without built-up land."""
+def _agglo_grid(w, lattice, urban_fn, anchor=None, main_share=0.0):
+    """The Agglo of the grid cells w (i0, i1, j0, j1) of lattice (_lattice's), or None without built-up land. anchor,
+    main_share: agglomeration's."""
     i0, i1, j0, j1 = w
     dlat, dlon = lattice[:2]
     lat = (np.arange(i0, i1) + 0.5) * dlat
@@ -541,6 +544,19 @@ def _agglo_grid(w, lattice, urban_fn):
     keep[0] = False
     if not keep.any():
         keep[int(np.argmax(sizes[1:])) + 1] = True  # (no piece that large: the largest, the village's bourg)
+    if main_share > 0.0 and int(keep.sum()) > 1:
+        main_id = 0
+        if anchor is not None:
+            ai = int(math.floor((float(anchor[1]) - i0 * dlat) / dlat))
+            aj = int(math.floor((float(anchor[0]) - j0 * dlon) / dlon))
+            if 0 <= ai < lab.shape[0] and 0 <= aj < lab.shape[1]:
+                cid = int(lab[ai, aj])
+                if cid > 0 and keep[cid]:
+                    main_id = cid
+        if main_id == 0:
+            main_id = int(np.argmax(np.where(keep, sizes, 0)))
+        keep &= sizes >= main_share * sizes[main_id]
+        keep[main_id] = True
     area = keep[lab]
     # the land it encloses is in it too (a field or a park inside the town: no exit sign at its edge on every street
     # around it, Boisset-et-Gaujac 2026-10-28): the outside's pieces that do not reach the grid's edge
@@ -637,6 +653,9 @@ def latin_name(names, name, country):
         v = str(names.get(col, "") or "")
         if v and _LATIN.match(v):
             return v
+    if country == "BG":
+        import bgsigns
+        return bgsigns.translit(name) if bgsigns.cyrillic(name) else ""
     return ""
 
 
@@ -1175,7 +1194,7 @@ def commune_agglomeration(c, urban_fn):
     if c.sites is None:
         if _km2(c.lonlat) > WHOLE_MAX_KM2:          # (too large for one grid: no town of it)
             return None
-        return agglomeration(c.lonlat, urban_fn)
+        return agglomeration(c.lonlat, urban_fn, main_share=BG_SATELLITE_SHARE if c.country == "BG" else 0.0)
     pts = np.concatenate([r for rings in c.lonlat for r in rings[:1]])
     lon0, lat0 = pts.min(axis=0)
     lon1, lat1 = pts.max(axis=0)
@@ -1208,8 +1227,13 @@ def commune_agglomeration(c, urban_fn):
             return None
         box = (max(box[0], lo[built].min() - 2 * dlon), max(box[1], la[built].min() - 2 * dlat),
                min(box[2], lo[built].max() + 2 * dlon), min(box[3], la[built].max() + 2 * dlat))
-    return agglomeration(c.lonlat, lambda lat, lon: np.asarray(urban_fn(lat, lon), bool)
-                         & (nearest_site(c.sites, lat, lon) == c.site), box=box)
+    return agglomeration(
+        c.lonlat,
+        lambda lat, lon: np.asarray(urban_fn(lat, lon), bool) & (nearest_site(c.sites, lat, lon) == c.site),
+        box=box,
+        anchor=p if c.country == "BG" else None,
+        main_share=BG_SATELLITE_SHARE if c.country == "BG" else 0.0,
+    )
 
 
 # the countries whose villages grown into their commune's centre are named after the commune: Italy's frazioni in a
@@ -1549,6 +1573,183 @@ def _stem(lines, changed, node, length):
     return None if best is None else (best[1], best[2])
 
 
+def _end_tangents(poly):
+    """Unit tangents (at start, at end) along polyline poly (k, 3), or (None, None) if degenerate."""
+    xy = np.asarray(poly, np.float64)[:, :2]
+    t0 = t1 = None
+    for k in range(1, len(xy)):
+        v = xy[k] - xy[0]
+        n = float(dnp.hypot(*v))
+        if n > 1e-6:
+            t0 = v / n
+            break
+    for k in range(len(xy) - 2, -1, -1):
+        v = xy[-1] - xy[k]
+        n = float(dnp.hypot(*v))
+        if n > 1e-6:
+            t1 = v / n
+            break
+    return t0, t1
+
+
+def drop_short_gaps(lines, changes, communes):
+    """changes with short outside gaps (< MAX_GAP_M) and short inside blips (< MIN_RUN_M) that straddle
+    adjacent road segments dropped (shortest pair first, each change paired at most once). Pure."""
+    if len(changes) < 2:
+        return changes
+    import heapq
+    town = _towns(communes)
+    n_lines = len(lines)
+    lengths = [_length(poly) for _, poly in lines]
+    tangents = [_end_tangents(poly) if lengths[i] > 0 else (None, None) for i, (_, poly) in enumerate(lines)]
+
+    cell = JUNCTION_NODE_M
+    grid = {}
+    pts = [None] * n_lines
+    for i, (_, poly) in enumerate(lines):
+        if lengths[i] <= 0 or tangents[i][0] is None:
+            continue
+        p0 = (float(poly[0][0]), float(poly[0][1]))
+        p1 = (float(poly[-1][0]), float(poly[-1][1]))
+        pts[i] = (p0, p1)
+        for end, (x, y) in ((0, p0), (1, p1)):
+            grid.setdefault((math.floor(x / cell), math.floor(y / cell)), []).append((i, end, x, y))
+
+    adj_cache = {}
+
+    def neighbors(i, end_out):
+        key = (i, end_out)
+        cached = adj_cache.get(key)
+        if cached is not None:
+            return cached
+        if pts[i] is None:
+            adj_cache[key] = ()
+            return ()
+        x, y = pts[i][end_out]
+        t0_i, t1_i = tangents[i]
+        u_out = t1_i if end_out == 1 else -t0_i
+        gx, gy = math.floor(x / cell), math.floor(y / cell)
+        out = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j, end_in, xj, yj in grid.get((gx + dx, gy + dy), ()):
+                    if j == i and end_in == end_out:
+                        continue
+                    gd = math.hypot(xj - x, yj - y)
+                    if gd > JUNCTION_NODE_M:
+                        continue
+                    t0_j, t1_j = tangents[j]
+                    v_in = t0_j if end_in == 0 else -t1_j
+                    if float(u_out[0] * v_in[0] + u_out[1] * v_in[1]) < -0.25:
+                        continue
+                    out.append((j, end_in, gd))
+        adj_cache[key] = out
+        return out
+
+    seg_changes = {}
+    for k, (li, s, _, _) in enumerate(changes):
+        seg_changes.setdefault(li, []).append((s, k))
+    pos_in_seg = {}
+    for li, cs in seg_changes.items():
+        cs.sort()
+        for idx, (_, k) in enumerate(cs):
+            pos_in_seg[k] = idx
+
+    def next_sense(i, dir_i, sense):
+        spec = lines[i][0]
+        if not spec.oneway:
+            return sense, True
+        f = -1 if (spec.dir or 1) < 0 else 1
+        s_i = 1 if dir_i == f else -1
+        if sense != 0 and s_i != sense:
+            return sense, False
+        return s_i, True
+
+    def states_along(k, dir_k):
+        _, _, a, b = changes[k]
+        ta, tb = int(town[a]), int(town[b])
+        return (ta, tb) if dir_k > 0 else (tb, ta)
+
+    best_pair = {}
+
+    def consider(k, m, prev_t, curr_t, dir_m, d, limit):
+        if m == k or d >= limit:
+            return
+        np_t, nc_t = states_along(m, dir_m)
+        if np_t == curr_t and nc_t == prev_t:
+            key = (k, m) if k < m else (m, k)
+            if d < best_pair.get(key, float("inf")):
+                best_pair[key] = d
+
+    for k, (li, s, _, _) in enumerate(changes):
+        if lengths[li] <= 0 or tangents[li][0] is None:
+            continue
+        cs = seg_changes[li]
+        idx = pos_in_seg[k]
+        for dir_k in (1, -1):
+            prev_t, curr_t = states_along(k, dir_k)
+            if prev_t >= 0 and curr_t == -1:
+                limit = MAX_GAP_M
+            elif prev_t == -1 and curr_t >= 0:
+                limit = MIN_RUN_M
+            else:
+                continue
+
+            if dir_k > 0:
+                if idx + 1 < len(cs):
+                    s_m, m = cs[idx + 1]
+                    consider(k, m, prev_t, curr_t, 1, s_m - s, limit)
+                    continue
+                end_out = 1
+                d0 = lengths[li] - s
+            else:
+                if idx - 1 >= 0:
+                    s_m, m = cs[idx - 1]
+                    consider(k, m, prev_t, curr_t, -1, s - s_m, limit)
+                    continue
+                end_out = 0
+                d0 = s
+
+            if d0 >= limit:
+                continue
+            sense0, ok = next_sense(li, dir_k, 0)
+            if not ok:
+                continue
+
+            heap = [(d0, li, end_out, sense0)]
+            visited = {(li, end_out, sense0): d0}
+            while heap:
+                dist, cur_i, cur_end, cur_sense = heapq.heappop(heap)
+                if dist > visited.get((cur_i, cur_end, cur_sense), float("inf")):
+                    continue
+                for j, end_in, gd in neighbors(cur_i, cur_end):
+                    dir_j = 1 if end_in == 0 else -1
+                    nsense, ok = next_sense(j, dir_j, cur_sense)
+                    if not ok:
+                        continue
+                    d_enter = dist + gd
+                    if d_enter >= limit:
+                        continue
+                    jcs = seg_changes.get(j)
+                    if jcs:
+                        s_m, m = jcs[0] if dir_j > 0 else jcs[-1]
+                        d_hit = d_enter + (s_m if dir_j > 0 else lengths[j] - s_m)
+                        consider(k, m, prev_t, curr_t, dir_j, d_hit, limit)
+                        continue
+                    far_end = 1 - end_in
+                    d_far = d_enter + lengths[j]
+                    if d_far < limit and d_far < visited.get((j, far_end, nsense), float("inf")):
+                        visited[(j, far_end, nsense)] = d_far
+                        heapq.heappush(heap, (d_far, j, far_end, nsense))
+
+    dropped = set()
+    for _, k1, k2 in sorted((d, k1, k2) for (k1, k2), d in best_pair.items()):
+        if k1 not in dropped and k2 not in dropped:
+            dropped.add(k1)
+            dropped.add(k2)
+    return [c for idx, c in enumerate(changes) if idx not in dropped]
+
+
 def town_signs(roads, communes, frame, box, left_hand=False, rings=(), mapped=None, urban=None):
     """Sign rows [group, x, y, z, yaw, scale, height, rank, name, local, country, ...] (furniture's prop rows, the
     commune's name, its regional name and its country, then _sign's) of a tile box (x0, y0, x1, y1): on the roads of
@@ -1582,6 +1783,7 @@ def town_signs(roads, communes, frame, box, left_hand=False, rings=(), mapped=No
         changes, signs = mapped_signs(lines, changes, communes, frame, mapped, urban, mlines)
     judged = {}
     lines, changes = merge_junctions(lines, changes, communes, frame, judged)
+    changes = drop_short_gaps(lines, changes, communes)
     for li, s, a, b in changes:
         spec, line = lines[li]
         if a >= 0 and b >= 0 and judged.get(li, spec.cls) not in INTERTOWN_CLASSES:
@@ -1830,6 +2032,17 @@ def _font(size, text=""):
             except OSError:
                 continue
     return ImageFont.load_default(size=size)
+
+
+@functools.lru_cache(maxsize=64)
+def _bg_font(size):
+    """Fira Sans Condensed Medium at size px for Bulgarian signs; _font fallback without the file."""
+    from PIL import ImageFont
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "fonts", "FiraSansCondensed-Medium.ttf")
+    try:
+        return ImageFont.truetype(path, size)
+    except OSError:
+        return _font(size, "А")
 
 
 # (and Icelandic's ð and þ and Maltese's ħ, that no accent makes either: Ólafsfjörður drew a box, 2026-10-30;
@@ -2899,7 +3112,7 @@ def _face_plain(name, group, local="", country="", style=None, **_):
         """lines centred in the box, one size, as large as size and the box allow."""
         lines = [mark_text(t) for t in lines]
         while size > 8:
-            fonts = [_font(size, t) for t, _ in lines]          # (each line's: a Cyrillic one the system's)
+            fonts = [_bg_font(size) for _ in lines] if country == "BG" else [_font(size, t) for t, _ in lines]
             boxes = [_marks_box(d, t, mk, f, size) for (t, mk), f in zip(lines, fonts)]
             gap = 0.15 * size
             th = sum(bx[3] - bx[1] for bx in boxes) + gap * (len(boxes) - 1)
@@ -2972,9 +3185,15 @@ def _face_plain(name, group, local="", country="", style=None, **_):
         sw = min(inner[2] - inner[0], (inner[3] - inner[1]) * 2.4)
         _silhouette(d, (w - sw) / 2, inner[1] + 0.05 * h, (w + sw) / 2, inner[3], st.ink)
     if group == G_EXIT and st.exit_bar:
-        d.line([(m + b, bottom - b), (w - 1 - m - b, top + b)], fill=FACE_RED, width=round(0.09 * h))
+        bars = [((m + b, top + b, w - 1 - m - b, bottom - b), round(0.09 * h))]
         if st.layout == "name_panel":       # (the name panel's own: E-18a)
-            d.line([(m + b, split - 2 - b), (w - 1 - m - b, m + b)], fill=FACE_RED, width=round(0.05 * h))
+            bars.append(((m + b, m + b, w - 1 - m - b, split - 2 - b), round(0.05 * h)))
+        for (x0, y0, x1, y1), bw in bars:
+            layer = img.copy()
+            ImageDraw.Draw(layer).line([(x0, y1), (x1, y0)], fill=FACE_RED, width=bw)
+            mask = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(mask).rounded_rectangle([x0, y0, x1, y1], radius=max(1, r - b), fill=255)
+            img = Image.composite(layer, img, mask)
     return img
 
 

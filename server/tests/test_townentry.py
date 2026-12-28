@@ -188,6 +188,36 @@ class AgglomerationTest(unittest.TestCase):
         far = commune("LOIN", 5000, 5000, 6000, 6000, east_of(0.0))
         self.assertEqual(signs([road("r")], [far]), [])
 
+    def test_bulgaria_drops_isolated_satellite_pockets(self):
+        """A Bulgarian town's isolated industrial/warehouse pocket (< BG_SATELLITE_SHARE of the main body) is
+        dropped while a substantial second half (>= BG_SATELLITE_SHARE) and non-BG defaults keep both."""
+        xy = [[np.array([(-1000.0, -1000.0), (2200.0, -1000.0), (2200.0, 1000.0), (-1000.0, 1000.0)], np.float64)]]
+        ll = [[r / M for r in rings] for rings in xy]
+        main_center = (0.0, 0.0)
+
+        def built_fn(sat_half_m):
+            def built(lat, lon):
+                x = np.asarray(lon) * M
+                y = np.asarray(lat) * M
+                main = (np.abs(x) <= 500.0) & (np.abs(y) <= 500.0)  # 100 ha
+                sat = (x >= 900.0) & (x <= 900.0 + 2 * sat_half_m) & (np.abs(y) <= sat_half_m)
+                return main | sat
+            return built
+
+        # 10 ha satellite pocket (320 m x 320 m = 10.24 ha >= 5 ha MIN_AGGLO_M2) 400 m east of main
+        small_urban = built_fn(160.0)
+        small_pts = ([0.0, 0.0], [0.0, 1060.0 / M])
+        default_agg = ts.agglomeration(ll, small_urban, main_share=0.0)
+        self.assertEqual(ts.on_agglo(default_agg, *small_pts).tolist(), [True, True])
+        bg_agg = ts.agglomeration(ll, small_urban, anchor=main_center, main_share=ts.BG_SATELLITE_SHARE)
+        self.assertEqual(ts.on_agglo(bg_agg, *small_pts).tolist(), [True, False])
+
+        # 40 ha second half (640 m x 640 m = 40.96 ha >= 25% of main) 400 m east of main
+        big_urban = built_fn(320.0)
+        big_pts = ([0.0, 0.0], [0.0, 1220.0 / M])
+        half_agg = ts.agglomeration(ll, big_urban, anchor=main_center, main_share=ts.BG_SATELLITE_SHARE)
+        self.assertEqual(ts.on_agglo(half_agg, *big_pts).tolist(), [True, True])
+
 
 class RoadsTest(unittest.TestCase):
     VILLAGE = None
@@ -231,6 +261,27 @@ class RoadsTest(unittest.TestCase):
         whole = signs([road("r")], self.VILLAGE)
         parts = signs([road("a", x1=195.0)], self.VILLAGE) + signs([road("b", x0=195.0)], self.VILLAGE)
         self.assertEqual(sorted((r[0], r[1], r[2]) for r in parts), sorted((r[0], r[1], r[2]) for r in whole))
+
+    def test_cross_segment_short_gap_and_blip_smoothing(self):
+        """drop_short_gaps across connected road segments: a 120 m gap (< MAX_GAP_M) and a < MIN_RUN_M blip straddling
+        a segment join are dropped, while a 400 m gap (> MAX_GAP_M) keeps both crossings."""
+        def split_gap(built_half):
+            v = commune("V", -1500, -1500, 1500, 1500,
+                        lambda x, y: ~((np.asarray(x) > -built_half) & (np.asarray(x) < built_half)))
+            return signs([road("a", x0=-500.0, x1=0.0), road("b", x0=0.0, x1=500.0)], [v])
+
+        # 200 m unbuilt strip -> ~120 m agglo gap (< MAX_GAP_M = 300 m) across the join at x = 0
+        self.assertEqual(split_gap(100.0), [])
+        # 480 m unbuilt strip -> 400 m agglo gap (> MAX_GAP_M = 300 m): both exit and re-entry kept
+        kept = split_gap(240.0)
+        self.assertEqual(sorted(r[0] for r in kept), [ts.G_ENTRY, ts.G_ENTRY, ts.G_EXIT, ts.G_EXIT])
+        self.assertEqual(sorted({round(r[1]) for r in kept}), [-200, 200])
+
+        # ~69 m inside-town blip (< MIN_RUN_M = 100 m) straddling the join at (0, 30)
+        corner = commune("V", -1500, -1500, 1500, 1500, lambda x, y: (np.asarray(x) >= 0.0) & (np.asarray(y) <= 0.0))
+        a = poly_road("a", [(-300.0, -270.0), (0.0, 30.0)])
+        b = poly_road("b", [(0.0, 30.0), (300.0, 330.0)])
+        self.assertEqual(signs([a, b], [corner]), [])
 
     def test_the_same_signs_whichever_tile_draws_them(self):
         r = road("r")
@@ -714,7 +765,9 @@ class LatinTest(unittest.TestCase):
         names = {"name_srlatn": "Beograd", "name_alt": "Belgrade"}
         self.assertEqual(ts.latin_name(names, "Београд", "RS"), "Beograd")
         self.assertEqual(ts.latin_name({"name_srlatn": "Sofija", "name_alt": "Sofia"}, "София", "BG"), "Sofia")
-        self.assertEqual(ts.latin_name({"name_alt": "Сердика"}, "София", "BG"), "", "an alternate not Latin")
+        self.assertEqual(ts.latin_name({"name_alt": "Скопје"}, "Скопје", "MK"), "", "an alternate not Latin")
+        self.assertEqual(ts.latin_name({"name_alt": "Сердика"}, "София", "BG"), "Sofia")
+        self.assertEqual(ts.latin_name({}, "Шипка", "BG"), "Shipka")
         self.assertEqual(ts.latin_name({"name_alt": "", "name_en": "Kalabaka"}, "Καλαμπάκα", "GR"), "Kalabaka",
                          "no alternate: the English name, a small place's transliteration")
         self.assertEqual(ts.latin_name({"name_alt": "Mostar"}, "Mostar", "RS"), "", "a Latin name already")
@@ -765,6 +818,27 @@ class NorthAndBalkansTest(unittest.TestCase):
         self.assertTrue(red("IS", "Kópavogur"))
         self.assertTrue(red("HR", "Split"))
         self.assertEqual(ts.mark_text("Ólafsfjörður"), ("Ólafsfjörður", {}))
+
+    def test_bulgaria_town_sign_exit_bar_stays_inside_border(self):
+        """Bulgaria's Д11 / Д12 signs render both scripts cleanly and clip the G_EXIT red bar inside the border."""
+        entry = ts.face_image("Враца", ts.G_ENTRY, local="Vratsa", country="BG")
+        exit_ = ts.face_image("Враца", ts.G_EXIT, local="Vratsa", country="BG")
+        expected_size = (round(ts.plate_w("BG") * ts.FACE_PX_PER_M), round(ts.PLATE_H * ts.FACE_PX_PER_M))
+        self.assertEqual(entry.size, expected_size)
+        self.assertEqual(exit_.size, expected_size)
+        entry_arr, exit_arr = np.asarray(entry), np.asarray(exit_)
+        self.assertFalse((entry_arr == ts.FACE_RED).all(axis=2).any())
+        self.assertTrue((exit_arr == ts.FACE_RED).all(axis=2).any())
+        w, h = exit_.size
+        m, b = round(ts.MARGIN_FRAC * h), max(2, round(ts.PLAINS["BG"].border_frac * h))
+        corners = [
+            (0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1),
+            (m + b, m + b), (w - 1 - m - b, m + b), (m + b, h - 1 - m - b), (w - 1 - m - b, h - 1 - m - b),
+        ]
+        for x, y in corners:
+            self.assertNotEqual(exit_.getpixel((x, y)), ts.FACE_RED, (x, y))
+        for strip in (exit_arr[:m + b, :], exit_arr[h - m - b:, :], exit_arr[:, :m + b], exit_arr[:, w - m - b:]):
+            self.assertFalse((strip == ts.FACE_RED).all(axis=2).any())
 
     def test_seats_and_neighbours_signs(self):
         """A bashkia's, an opština's, a Kosovar komuna's seat (one of its names); Andorra's, Liechtenstein's and San
