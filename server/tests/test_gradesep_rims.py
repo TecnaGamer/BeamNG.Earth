@@ -63,11 +63,25 @@ class RimToRimTest(unittest.TestCase):
         # an underpass under an embankment: the street's ground is flat either side
         flat = ([-80.0, 60.0], [20.0, 20.5])
         self.assertEqual(self.spans(flat, [(0, 61.0, 91.5, 1)]), [(0, 61.0, 91.5, 1)])
-        # a rim one side only: that end alone moves
+        # a rim one side only, the floor going on past the other end: a road in the cut, nothing moves
         one = ([-80.0, -30.0, -20.0, 60.0], [11.3, 11.3, 5.4, 5.4])
-        (_, a, b, _), = self.spans(one, [(0, 61.0, 91.5, 1)], kept=(-22.0, 11.6))
-        self.assertLess(a, 61.0)
-        self.assertEqual(b, 91.5)
+        self.assertEqual(self.spans(one, [(0, 61.0, 91.5, 1)], kept=(-22.0, 11.6)), [(0, 61.0, 91.5, 1)])
+        # ... the other end on that side's wall (not on the floor): the end on the floor moves to its rim
+        wall = ([-80.0, -30.0, -20.0, 28.0, 36.0, 60.0], [11.3, 11.3, 5.4, 5.4, 12.2, 12.2])
+        (_, a, b, _), = self.spans(wall, [(0, 55.0, 91.5, 1)])
+        self.assertEqual(a, 55.0)
+        self.assertTrue(34.0 <= b - 80.0 <= 40.0, f"{b - 80.0}")
+
+    def test_a_road_along_the_floor_stays(self):
+        # (Porte Maillot: 139 m along a trench's floor, over a tube 1 m lower, then the trench's 8 m wall with a kept tunnel)
+        gx, gz = [-80.0, 8.0, 14.0, 17.0, 20.0, 60.0], [34.3, 34.3, 33.2, 33.7, 41.3, 41.3]
+        self.assertEqual(self.spans((gx, gz), [(0, 78.0, 96.0, 1)], kept=(18.0,)), [(0, 78.0, 96.0, 1)])
+        # ... as it is: a rim 33 m before the span, the floor between (the deck would climb from the floor to the far rim)
+        gx, gz = [-80.0, -37.0, -31.0, 8.0, 14.0, 17.0, 20.0, 60.0], [39.5, 39.5, 34.2, 34.3, 33.2, 33.7, 41.3, 41.3]
+        self.assertEqual(self.spans((gx, gz), [(0, 78.0, 96.0, 1)], kept=(18.0,)), [(0, 78.0, 96.0, 1)])
+        # with a kept tunnel that side too both ends go to their rims
+        (_, a, b, _), = self.spans((gx, gz), [(0, 78.0, 96.0, 1)], kept=(-6.0, 18.0))
+        self.assertTrue(a - 80.0 <= -31.0 and b - 80.0 >= 19.0, f"{a - 80.0} {b - 80.0}")
 
     def test_hillside_still_climbing_is_no_rim(self):
         hill = ([-80.0, -20.0, 12.0, 60.0], [5.4, 5.4, 5.4, 29.4])      # 50 % on and on past the span's end
@@ -86,6 +100,38 @@ class RimToRimTest(unittest.TestCase):
     def test_version(self):
         self.assertGreaterEqual(gradesep.VERSION, 5)
         self.assertTrue(gradesep.RIMS)
+
+
+class SwitchKeyTest(unittest.TestCase):
+    """BNE_GRADESEP_RIMS changes the spans (the cell facts, the plans, the tiles): it is a build switch in every key
+    the BNE_* switches enter, the plans' and facts' (revisit.plans_switches_key) included."""
+    NAME = "BNE_GRADESEP_RIMS"
+
+    def keys(self, value):
+        import revisit
+        env = {k: v for k, v in os.environ.items() if k != self.NAME}
+        if value is not None:
+            env[self.NAME] = value
+        with mock.patch.dict(os.environ, env, clear=True):
+            revisit._switches.clear()
+            try:
+                return revisit.switches_key(), revisit.plans_switches_key()
+            finally:
+                revisit._switches.clear()
+
+    def test_the_switch_is_in_the_switch_keys_of_the_plans_too(self):
+        import revisit
+        self.assertTrue(revisit.keyed_env(self.NAME))
+        for exempt in ("NOT_SWITCHES", "PLAN_NEUTRAL", "ON_ONLY", "UNKEYED_VALUES", "KEYED_ONLY_OFF"):
+            self.assertNotIn(self.NAME, getattr(revisit, exempt), exempt)
+        unset, off = self.keys(None), self.keys("off")
+        self.assertNotEqual(unset[0], off[0], "switches_key (code_key's switches)")
+        self.assertNotEqual(unset[1], off[1], "plans_switches_key: the plans' and cell facts' keys, archives, packs")
+        self.assertEqual(self.keys("off"), off)
+
+    def test_the_module_reads_that_name(self):
+        with open(gradesep.__file__, encoding="utf-8") as f:
+            self.assertIn('RIMS = os.environ.get("BNE_GRADESEP_RIMS", "on") != "off"', f.read())
 
 
 class InferredDeckTest(unittest.TestCase):
@@ -111,6 +157,9 @@ class InferredDeckTest(unittest.TestCase):
         self.assertGreaterEqual(self.at(got), self.at(env) - roads.INFERRED_OVER_M)
         self.assertTrue(roads._lower_over([self.XY], [curve], [env], self.CROSS))
         self.assertFalse(roads._lower_over([self.XY], [env], [env], self.CROSS))
+        # a curve that leaves a van's height under its girders is kept, lower than the envelope or not
+        self.assertFalse(roads._lower_over([self.XY], [curve], [env], [(0, 15.0, self.at(curve) - 2.2 - 3.01)]))
+        self.assertTrue(roads._lower_over([self.XY], [curve], [env], [(0, 15.0, self.at(curve) - 2.2 - 2.9)]))
 
     def test_a_mapped_deck_and_a_higher_curve_stay(self):
         curve = roads.deck_profile([self.XY], self.ground, self.CROSS)

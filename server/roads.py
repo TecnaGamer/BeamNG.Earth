@@ -5949,8 +5949,8 @@ def deck_profile(lines, ground_fn, crossings=(), clear=None, grade=None, lift=No
     a trunk with a longer crest took a steeper start: an M5 deck at Almondsbury 4.2 -> 4.9 %), else the chain without.
     fast: a motorway's or trunk's chain (deck_curve's FAST_DECK_ENDS rule). level_clear: per part the clearance a
     higher part asks over it (LEVEL_SPACING: its own road's class, a RoadClear), or None: `clear`. inferred: a chain
-    the map has no bridge for (gradesep's span over a cut): never lower over anything it crosses than the ground
-    envelope's profile puts it (_lower_over; the curve mode is a free curve between its ends, and an inferred deck's
+    the map has no bridge for (gradesep's span over a cut): where its curve leaves a road it crosses less than
+    INFERRED_FREE_M, not lower there than the ground envelope's profile puts it (_lower_over; the curve mode is a free curve between its ends, and an inferred deck's
     ends are where a rule put them, not where a surveyor did: 0.9 m lower over I-395 under F Street NW, Washington).
     Pure given ground_fn."""
     if inferred and len(crossings):
@@ -5994,19 +5994,25 @@ def _no_worse(lines, base, new):
 
 
 INFERRED_OVER_M = 0.05  # m an inferred deck may lie under the ground envelope's over a crossing (the solvers' noise)
+INFERRED_FREE_M = 3.0   # m free under the curve's girders over a crossing from which the envelope is not asked (a car
+                        # and a van pass; the envelope's 0.2-0.7 m more over Porte Maillot's tubes, 3.2-4.7 m free
+                        # under the curve, cost its primary's crest 3.8 -> 4.4 g)
 
 
-def _lower_over(lines, zs, env, crossings, tol=None):
+def _lower_over(lines, zs, env, crossings, tol=None, free=None):
     """Whether the profile zs lies more than tol (INFERRED_OVER_M) under the profile env at any of the crossings
-    ((part index, arc m, ...)). Pure."""
+    ((part index, arc m, road height, ...)) that it leaves less than `free` (INFERRED_FREE_M) under its girders. Pure."""
     tol = INFERRED_OVER_M if tol is None else tol
+    free = INFERRED_FREE_M if free is None else free
     for c in crossings:
         k = int(c[0])
         xy = np.asarray(lines[k], np.float64)[:, :2]
         if len(xy) < 2 or len(zs[k]) != len(xy) or len(env[k]) != len(xy):
             continue
         cum = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))])
-        if float(np.interp(float(c[1]), cum, zs[k])) < float(np.interp(float(c[1]), cum, env[k])) - tol:
+        z = float(np.interp(float(c[1]), cum, zs[k]))
+        if z < float(np.interp(float(c[1]), cum, env[k])) - tol \
+                and z - roadmesh.DECK_DEPTH - roadmesh.GIRDER_D - float(c[2]) < free:
             return True
     return False
 

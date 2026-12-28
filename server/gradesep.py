@@ -69,9 +69,12 @@ CUT_SIDE_M = (15.0, 25.0, 35.0, 45.0)  # m along the line over a longer one's cr
                             # side: a cutting (SEP_M over the crossing's ground somewhere on both) makes it an underpass
                             # (a dual carriageway's cutting is 40 m wide and more: Highway 3 at Hameenlinna)
 RIMS = os.environ.get("BNE_GRADESEP_RIMS", "on") != "off"   # a span over an underpass goes on over the kept carriageway
-                        # by its end to the cut's rim (_rim_to_rim; off: for A/B only, the caches are not keyed by it)
+                        # by its end to the cut's rim (_rim_to_rim; off: keyed as every BNE_* build switch is, by
+                        # revisit's code_key, switches_key and plans_switches_key: the plans, cell facts, archives, packs)
 RIM_REACH_M = 45.0      # (_rim_to_rim) m past a span's end a rim is looked for (CUT_SIDE_M's reach)
 RIM_STEP_M = 2.0        # m between the heights read along the line
+RIM_FOOT_M = 20.0       # an end left on the floor is this near its rim at most: the floor between is narrower than a
+                        # carriageway with its shoulders (I-395 under F Street: 15 m; Porte Maillot's street: 33 m)
 RIM_GRADE = 0.15        # the ground past a rim climbs no steeper (a cut's wall is; a hillside going on is no rim)
 JOINED_ENDS = os.environ.get("BNE_GRADESEP_JOINED", "on") != "off"   # a junction over a tunnel: its arms' crossings
                             # within END_M of the node count for the underpass test (_underpasses)
@@ -497,6 +500,10 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes):
     and the street dived 5 m into the cut (I-395 under F Street NW, Washington). No rim that side (an underpass under
     an embankment, a hillside still climbing, the line's end), an end on the cut's wall or no kept tunnel by it: the
     end stays (every how-1 span to its rims moved 7 of the 30 drivability sites, Paris's Porte Maillot for the worse).
+    And only when the span then ends on the rims: with the other end left on the floor more than RIM_FOOT_M from a
+    rim of its own (no kept tunnel that side to take it there; or the floor going on, a road IN the cut) nothing
+    moves (Porte Maillot's street, 33 m of the trench's floor before its span, took a deck from the floor 7 m up
+    the trench's wall: 1.7-1.9 m steps on the trunk roads by it).
     The DEM read here, once for all spans, and only in a cell with a kept tunnel."""
     rows = [(int(ln), float(s0), float(s1), int(how)) for ln, s0, s1, how in sp]
     n = int(round(RIM_REACH_M / RIM_STEP_M))
@@ -522,33 +529,46 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes):
         return rows
     la, lo, _ = frame.enu_to_geodetic(np.asarray(xs, np.float64), np.asarray(ys, np.float64), 0.0)
     z = np.asarray(_dem(md).sample(np.asarray(la), np.asarray(lo), DEM_ZOOM), np.float64)
-    found = []                          # (row, side, the end's new arc, the line from the old end's zone to it)
+    found, sides = [], {}               # (row, side, the end's new arc, the line from the old end's zone to it)
     for r, at, ni, before, after, cum, p in jobs:
         zi = z[at:at + ni]
         if not np.isfinite(zi).all():
             continue
         floor, (_ln, s0, s1, _how) = float(zi.min()), rows[r]
         nb = at + ni + len(before)
-        for side, z_end, arcs, zo in ((0, float(zi[0]), before, z[at + ni:nb]),
-                                      (1, float(zi[-1]), after, z[nb:nb + len(after)])):
-            if not z_end - floor < SIDE_M:      # (not on the floor: on the cut's wall or past it)
-                continue
+        rims = []                       # per side: (on the floor, the rim's arc or None, m from the end to it)
+        for end, z_end, arcs, zo in ((s0, float(zi[0]), before, z[at + ni:nb]),
+                                     (s1, float(zi[-1]), after, z[nb:nb + len(after)])):
+            rim = None
             for k in range(len(arcs) - 1):
                 if not (np.isfinite(zo[k]) and np.isfinite(zo[k + 1])):
                     break
                 if zo[k] - floor >= SEP_M and zo[k + 1] - zo[k] <= RIM_GRADE * RIM_STEP_M:
-                    new = float(arcs[k])
-                    a, b = ((max(new, s0 - MIN_HALF_M), min(s0 + CLEAR_M, s1)) if side == 0
-                            else (max(s1 - CLEAR_M, s0), min(new, s1 + MIN_HALF_M)))
-                    on = np.append(np.arange(a, b, RIM_STEP_M), b)
-                    found.append((r, side, new, np.stack([np.interp(on, cum, p[:, 0]), np.interp(on, cum, p[:, 1])],
-                                                         axis=1)))
+                    rim = float(arcs[k])
                     break
+            rims.append((z_end - floor < SIDE_M, rim, abs(rim - end) if rim is not None else None))
+        sides[r] = rims
+        for side, (low, new, _far) in enumerate(rims):
+            if not low or new is None:          # (not on the floor: on the cut's wall or past it; or no rim)
+                continue
+            a, b = ((max(new, s0 - MIN_HALF_M), min(s0 + CLEAR_M, s1)) if side == 0
+                    else (max(s1 - CLEAR_M, s0), min(new, s1 + MIN_HALF_M)))
+            on = np.append(np.arange(a, b, RIM_STEP_M), b)
+            found.append((r, side, new, np.stack([np.interp(on, cum, p[:, 0]), np.interp(on, cum, p[:, 1])], axis=1)))
     if found:
+        moves = {}
         for (r, side, new, _on), cr in zip(found, roads._crossings_by(tube, [f[3] for f in found])):
             if cr:
-                ln, s0, s1, how = rows[r]
-                rows[r] = (ln, new, s1, how) if side == 0 else (ln, s0, new, how)
+                moves.setdefault(r, {})[side] = new
+        for r in sorted(moves):
+            # (a street OVER the cut ends on its rims: the end that stays is off the floor or at its rim's foot. One
+            # left on the floor with the floor going on is a road IN the cut, or a deck that would climb from the
+            # floor to the other rim: nothing moves)
+            if any(low and side not in moves[r] and not (far is not None and far <= RIM_FOOT_M)
+                   for side, (low, _rim, far) in enumerate(sides[r])):
+                continue
+            ln, s0, s1, how = rows[r]
+            rows[r] = (ln, moves[r].get(0, s0), moves[r].get(1, s1), how)
     return rows
 
 
