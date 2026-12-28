@@ -239,8 +239,8 @@ class GroundTest(unittest.TestCase):
         self.assertEqual(kinds.tolist(), [genground.TURF] * 3)
         self.assertEqual(sorted(dirs[:, 2].tolist()), [0.0, 1.0, 1.0])
         with mock.patch.object(pitches, "ON", False):
-            self.assertEqual(genground.polygons(frame, -128.0, -128.0, 256.0, 256, [("land_use", f, k)])[2][:, 2].tolist(),
-                             [0.0, 0.0, 0.0])
+            off = genground.polygons(frame, -128.0, -128.0, 256.0, 256, [("land_use", f, k)])[2]
+        np.testing.assert_array_equal(off, dirs[:, :2])         # (off: the ground's inputs are the ones from before)
 
     def test_the_outline(self):
         import genground
