@@ -123,6 +123,7 @@ mod photojpeg;
 mod leafon;
 mod phenology;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
+mod snowice; // local weather S1: the small and the wide lakes' ice per band row (server/snowfield.py)
 mod snowlook;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
 mod snowpack; // local weather S1b: the planet snow pack's format (decode, checks, replay, the builder's encoder)
@@ -8016,6 +8017,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // observed cover; server/snowfield.py, tools/snowobs_probe.py)
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
+    // (lake ice, tq728; its own VERSION when it lands): snowice.rs (snowice_rows / snowice_ims / snowice_selftest) and
+    // SnowLook's S1 tables of 8 columns, each row's lake ice in the last two (server/snowfield.py, server/snowcover.py)
+    snowice::py::register(m)?;
     snowpack::py::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
     // Gallaway's rain film), the sun's evaporation at the Penman radiation share, the air's by the vapour deficit,

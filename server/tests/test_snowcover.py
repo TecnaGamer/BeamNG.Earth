@@ -56,6 +56,8 @@ class OffTest(unittest.TestCase):
             self.assertEqual(sc.MODE, "none")
             self.assertIsNone(sc.spec_for_box(46.0, 7.0, 47.0, 8.0))
             self.assertIsNone(sc.spec_for_square(geodesy.EnuFrame(*ALPS), -500, -500, 1000))
+            self.assertIsNone(sc.spec_for_square(geodesy.EnuFrame(*ALPS), -500, -500, 1000, water=False))
+            self.assertEqual(sc.key_parts(sc.without_ice(None)), ())
             self.assertEqual(sc.key_parts(None), ())
             self.assertIsNone(sc.hello())
 
@@ -320,6 +322,143 @@ class LookTest(unittest.TestCase):
                 sc.set_provider(lambda s_, w, n, e, ice=ice: sc.Field(0.1, uniform=T(((0, 8, 4, 0),), sc.NO_ROAD, ice)))
                 sigs.add(sc.spec_for_box(40.0, -89.0, 40.1, -88.9).sig)
             self.assertEqual(len(sigs), 3, "the ice share is keyed")
+
+    @staticmethod
+    def water_packs(at):
+        """A water share pack alone: at(lat, lon) of its cells' centres -> their values (0..250, 255 no data)."""
+        import winterpacks
+
+        class Packs:
+            def versions(self):
+                return {"leaftype": None, "watershare": "v1-0000000000000001"}
+
+            def leaf_grid(self):
+                return None
+
+            def water_grid(self, south, west, north, east):
+                j0, i0 = int((90.0 - north) * 250), int((west + 180.0) * 250)
+                rows, cols = int((90.0 - south) * 250) - j0 + 1, int((east + 180.0) * 250) - i0 + 1
+                la = 90.0 - (j0 + np.arange(rows) + 0.5) / 250
+                lo = (i0 + np.arange(cols) + 0.5) / 250 - 180.0
+                v = np.broadcast_to(at(la[:, None], lo[None, :]), (rows, cols)).astype(np.uint8)
+                return winterpacks.WaterGrid(v, 90.0 - j0 / 250, i0 / 250 - 180.0, 1 / 250, 250, 255)
+        return Packs()
+
+    def s1(self, sc, small, wide, cover=8):
+        """An S1 state everywhere: snow at every height, the lakes' ice as given (small None: rows without it)."""
+        ice = () if small is None else (small, wide)
+        rows = tuple((z, cover, 4, cover, 4, 0) + ice for z in (150, 300, 450))
+        sc.set_provider(lambda *_: sc.Field(0.25, uniform=sc.Table(rows, sc.NO_ROAD, 0)))
+
+    def test_lake_ice_by_size(self):
+        """An S1 table's two lake shares: a river and the sea open, a small lake by the small lakes' share, the middle
+        of a wide one (the water share pack's 3 x 3 cells) by the wide ones'; both in the key; the same lake as bright
+        with the map's mask (near) as without one (far)."""
+        water_rgb = (40, 60, 90)
+        img = np.zeros((256, 256, 3), np.uint8)
+        img[...] = water_rgb
+        mask = np.full((256, 256), snowcover.WATER_STILL, np.uint8)
+        mask[:, :48], mask[:, 232:] = snowcover.WATER_MOVING, snowcover.WATER_SEA
+        size = 8000.0               # (31 m a texel; the pack's cells 340 m: the wide lake from the middle to the east)
+        U = np.full((65, 65), 300.0)
+        parts = {"river": (8, 40), "small": (56, 92), "wide": (168, 224), "sea": (240, 256)}
+        got, sigs = {}, set()
+        with winter("real") as sc:
+            sc.set_packs(self.water_packs(lambda la, lo: np.where(lo > PLAINS[1], 250, 0)))
+            for ice in ((0, 0), (8, 0), (8, 8), (4, 4)):
+                self.s1(sc, *ice)
+                sp = sc.spec_for_square(self.frame, -size / 2, -size / 2, size)
+                sigs.add(sp.sig)
+                for near in (True, False):
+                    out = sc.look(sp, self.frame, -size / 2, -size / 2, size, U, -size / 2, -size / 2, size / 64, None,
+                                  mask if near else None).apply(img)
+                    got[ice, near] = {k: float(out[:, a:b].mean()) for k, (a, b) in parts.items()}
+        self.assertEqual(len(sigs), 4, "both shares are keyed")
+        for ice in ((0, 0), (8, 0), (8, 8), (4, 4)):
+            for k in ("river", "sea"):
+                self.assertLess(got[ice, True][k], np.mean(water_rgb), (k, ice))
+            self.assertAlmostEqual(got[ice, True]["wide"], got[ice, False]["wide"], delta=12, msg=f"near, far {ice}")
+        dark, white = np.mean(water_rgb), 200
+        self.assertLess(got[(0, 0), True]["small"], dark, "an open lake dark under a winter sky")
+        self.assertLess(got[(0, 0), True]["wide"], dark)
+        self.assertGreater(got[(8, 0), True]["small"], white)
+        self.assertLess(got[(8, 0), True]["wide"], dark, "the wide lake open while the small one is frozen")
+        self.assertLess(got[(8, 0), False]["wide"], dark)
+        self.assertGreater(got[(8, 8), True]["wide"], white)
+        self.assertGreater(got[(8, 8), False]["wide"], white)
+
+    def test_s1_rows_without_ice_are_open_lakes(self):
+        with winter("real") as sc:
+            box = (40.0, -89.0, 40.02, -88.98)
+            sigs = {}
+            for ice in ((None, None), (0, 0), (0, 8), (8, 0)):
+                self.s1(sc, *ice)
+                sp = sc.spec_for_box(*box)
+                self.assertEqual(sp.field[4].shape, (1, 3, 8))
+                self.assertEqual(sp.field[4][0, :, 6:].tolist(), [[v or 0 for v in ice]] * 3)
+                sigs[ice] = sp.sig
+            self.assertEqual(sigs[None, None], sigs[0, 0], "the snow pack's rows")
+            self.assertEqual(len(set(sigs.values())), 3)
+            for bad in ((9, 0), (0, 9), (-1, 0)):
+                self.s1(sc, *bad)
+                with self.assertRaises(ValueError):
+                    sc.spec_for_box(*box)
+
+    def test_ice_is_keyed_only_where_a_lake_can_be(self):
+        """A coarse texture (no water mask) without a lake in the water share pack reads no lake ice: one key whatever
+        the ice, and no re-render of it; with a lake, a hole in the pack, no pack or a mask, the ice counts."""
+        sq = (self.frame, -2000.0, -2000.0, 4000.0)
+        near = lambda la, lo: (np.abs(la - PLAINS[0]) < 0.004) & (np.abs(lo - PLAINS[1]) < 0.004)
+        packs = {"dry": lambda la, lo: np.full(np.broadcast(la, lo).shape, 40),
+                 "lake": lambda la, lo: np.where(near(la, lo), 250, 0),
+                 "hole": lambda la, lo: np.where(near(la, lo), 255, 0), "none": None}
+        with winter("real") as sc:
+            box = sc.box_of(*sq)
+            fields = []
+            for ice in (0, 8):
+                self.s1(sc, ice, ice)
+                fields.append(sc.field_for(*box))
+            for name, at in packs.items():
+                sc.set_packs(None if at is None else self.water_packs(at))
+                self.assertTrue(sc.look_changes(*fields, box, False, False), f"{name}: no spec yet, not known")
+                sigs = {True: set(), False: set()}
+                for f in fields:
+                    sc.set_provider(lambda *_, f=f: f)
+                    full = sc.spec_for_square(*sq)
+                    for water in (True, False):
+                        sigs[water].add(sc.spec_for_square(*sq, water=water).sig)
+                    self.assertEqual(sc.without_ice(full).sig, sc.spec_for_square(*sq, water=False).sig, name)
+                self.assertEqual(len(sigs[True]), 2, name)
+                self.assertEqual(len(sigs[False]), 1 if name == "dry" else 2, name)
+                self.assertEqual(sc.look_changes(*fields, box, False, False), name != "dry", name)
+                self.assertTrue(sc.look_changes(*fields, box, False, True), name)
+                bare = sc.Field(0.25, uniform=sc.Table(((150, 0, 0, 0, 0, 0, 8, 8),), sc.NO_ROAD, 0))
+                self.assertTrue(sc.look_changes(fields[0], bare, box, False, False), "the snow itself")
+            sc.set_packs(self.water_packs(packs["dry"]))
+            sc.spec_for_box(39.0, -90.0, 41.0, -88.0)
+            self.assertTrue(sc.look_changes(*fields, (39.0, -90.0, 41.0, -88.0), False, False),
+                            "a render reaching past the pack's window reads the photo's own water there")
+            sc.set_packs(None)
+
+    def test_a_dry_texture_is_the_same_with_any_ice(self):
+        """... and its bytes are: blue water in the photo, all four specs."""
+        sq = (self.frame, -2000.0, -2000.0, 4000.0)
+        img = np.zeros((256, 256, 3), np.uint8)
+        img[:128], img[128:] = (40, 60, 90), (110, 120, 80)
+        U = np.full((65, 65), 300.0)
+        with winter("real") as sc:
+            sc.set_packs(self.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, 62)))  # (at DRY_SHARE)
+            pics = []
+            for ice in (0, 8):
+                self.s1(sc, ice, ice)
+                for water in (True, False):
+                    sp = sc.spec_for_square(*sq, water=water)
+                    self.assertTrue(sp.dry)
+                    pics.append(sc.look(sp, *sq, U, -2000.0, -2000.0, 4000.0 / 64).apply(img))
+            sc.set_packs(None)
+        self.assertTrue((pics[0] != img).any())
+        for p in pics[1:]:
+            self.assertTrue((p == pics[0]).all())
 
     def test_winter_packs(self):
         """The winter packs (winterpacks.py) in place of the fallbacks: the leaf type's evergreen share decides a crown

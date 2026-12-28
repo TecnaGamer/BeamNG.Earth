@@ -308,6 +308,8 @@ class LookChangeTest(unittest.TestCase):
                         self.assertEqual(sigs[0] != sigs[1], mask is not None, what)
                         self.assertEqual(earthd.Server._snow_roads_of(srv, tile, SimpleNamespace(tex_px=px)),
                                          mask is not None, what)
+                        self.assertEqual(earthd.Server._snow_water_of(srv, tile, SimpleNamespace(tex_px=px)),
+                                         water is not None, what)
                         if not isinstance(tile, farfield.GTile):
                             node = tile.base if isinstance(tile, farfield.Piece) else tile
                             painted = surface.far_photo_roads(node.size, px)

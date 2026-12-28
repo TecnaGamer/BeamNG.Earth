@@ -25,6 +25,8 @@ S1 tables by 0.25-degree cell (the pack's cells, so S1b slots in).
                forcing at its own white land's height), so the photos' plowed roads agree with the grip, the markings
                and the snowbanks; they are kept as a few coarse levels (ROAD_LEVELS) and settle (settle_roads). A far
                cell has none (NO_ROAD: its texels are too coarse for a road mask)
+  lake ice     per row, the share of its small and of its wide lakes frozen (_lake_ice; snowice.rs): the cell's own
+               frost at the row's height, and on the wide lakes the IMS days' open water or ice before it
 
 Real winter uses the pinned pack first. The live field is only selected when the Experimental part names it.
 Never in plans, cell facts or the decision archives (revisit.NOT_SWITCHES): the snow photos are keyed by their tables.
@@ -49,7 +51,8 @@ SWITCH = "BNE_LOCAL_WEATHER"
 PARTS = frozenset(p.strip() for p in os.environ.get("BNE_LOCAL_WEATHER", "").lower().replace(";", ",").split(",")
                   if p.strip())
 ON = bool(PARTS & {"snowfield=om", "snowfield"})
-NATIVE = 655
+NATIVE = 655                    # (in the kept ground's paths too: not raised with the kernels below)
+ICE_NATIVE = 712                # snowice.rs, and snowlook.rs's S1 tables of 8 columns [the number they land with]
 
 CELL_DEG = 0.25
 BLOCK_DEG = 1.0
@@ -200,7 +203,7 @@ class _Deferred(Exception):
 
 class _Cell:
     __slots__ = ("key", "point", "ground", "table", "made", "states", "z_cell", "rows", "far", "gground",
-                 "road_next")
+                 "road_next", "ice")
 
     def __init__(self, key, point):
         self.key, self.point = key, point
@@ -213,6 +216,7 @@ class _Cell:
         self.z_cell = None
         self.rows = None            # the last rows (logs)
         self.road_next = None       # road shares waiting for a second hour (settle_roads' pending)
+        self.ice = []               # the lakes' last shares: [(row k, small, wide)] (snowice_rows' hysteresis)
 
 
 class SnowField:
@@ -223,7 +227,7 @@ class SnowField:
     IMS windows (earthfast snowobs_ims_windows). Tests pass fakes."""
 
     def __init__(self, dem, fetch_json, fetch_bytes, cache_dir, clock=time.time, ims_reader=None):
-        fast.require(NATIVE, "the snow field (BNE_LOCAL_WEATHER=snowfield)")
+        fast.require(ICE_NATIVE, "the snow field (BNE_LOCAL_WEATHER=snowfield)")
         self.dem, self.fetch_json, self.fetch_bytes = dem, fetch_json, fetch_bytes
         self.dir = cache_dir
         self.clock = clock
@@ -250,7 +254,8 @@ class SnowField:
 
     # -- observations
     def _ims_day(self, day, box):
-        """The IMS window (r0, c0, classes) of a day round box (r0, r1, c0, c1), or None (no file)."""
+        """The IMS window (r0, c0, classes, box, the file's own values) of a day round box (r0, r1, c0, c1), or None (no
+        file)."""
         hit = self.ims.get(day)
         if hit is not None and hit[3] == box:
             return hit
@@ -271,7 +276,7 @@ class SnowField:
             self._prune_ims()
         r0, r1, c0, c1 = box
         win = self.ims_reader(body, [box])[0]
-        out = (r0, c0, fast._ef.snowobs_classes(win.ravel(), "ims").reshape(win.shape), box)
+        out = (r0, c0, fast._ef.snowobs_classes(win.ravel(), "ims").reshape(win.shape), box, win)
         self.ims[day] = out
         while len(self.ims) > IMS_KEEP:
             self.ims.pop(min(self.ims))
@@ -498,7 +503,7 @@ class SnowField:
         g = cell.ground
         if not g or g[0].size == 0 or day_win is None:
             return None
-        r0, c0, win, _box = day_win
+        r0, c0, win = day_win[:3]
         rr, cc = g[5] - r0, g[6] - c0
         ok = (rr >= 0) & (cc >= 0) & (rr < win.shape[0]) & (cc < win.shape[1])
         obs = np.zeros(g[0].size, np.uint8)
@@ -506,6 +511,16 @@ class SnowField:
         s, w, nn, e = cell_box(*cell.key)
         box = (int(round(s * 1e5)), int(round(w * 1e5)), int(round(nn * 1e5)), int(round(e * 1e5)))
         return fast._ef.snowobs_cell_counts(g[0], g[1], g[2], g[3], g[4], obs, box, k0, n).astype(np.int64)
+
+    def _lake_ice(self, cell, obs_days, recs, upto, z_cell, lat_e2, k_lo, rows):
+        """The cell's lake ice [(row k, small lakes' share 0..8, wide lakes')] for its snow table's rows: snowice.rs, with
+        the newest two IMS days' water and ice pixels among the cell's."""
+        ef, g, ims = fast._ef, cell.ground, []
+        if g[0].size:
+            z, r, c = (np.ascontiguousarray(a, t) for a, t in ((g[0], np.int32), (g[5], np.int64), (g[6], np.int64)))
+            for _day, (r0, c0, _classes, _box, raw) in obs_days[:2]:
+                ims.append(ef.snowice_ims(np.ascontiguousarray(raw, np.uint8), int(r0), int(c0), r, c, z))
+        return ef.snowice_rows(recs, upto, z_cell, lat_e2, k_lo, rows, ims, cell.ice)
 
     # -- forcing and tables
     def _slot(self, ring):
@@ -615,8 +630,8 @@ class SnowField:
 
     def _make(self, cells, forcing, obs_days, staged):
         """The tables of cells (each with its forcing (records, times, z_cell)); the region's seed from all of them.
-        Staged (staged["tables"][key] = (table, states, z_cell, rows, made, road_next)): published on the event loop
-        with the renders' invalidation (publish), never here."""
+        Staged (staged["tables"][key] = (table, states, z_cell, rows, made, road_next, ice)): published on the event
+        loop with the renders' invalidation (publish), never here."""
         import snow as snowmod
         import snowcover
         ef = fast._ef
@@ -630,7 +645,7 @@ class SnowField:
                 continue
             g = self._ground(cell)
             if not g:
-                out[cell.key] = (None, [], None, None, now, None)
+                out[cell.key] = (None, [], None, None, now, None, [])
                 continue
             zmin, zmax = g[7], g[8]
             k0, n = ef.snowfield_rows(zmin, zmax)
@@ -646,14 +661,16 @@ class SnowField:
             k_lo, rows, states, _runs = ef.snowfield_table(recs, upto, int(z_cell), lat_e2, zmin, zmax, seed,
                                                            today, k0, before, k0, cell.states, clear=clear,
                                                            k0_clear=k0)
-            look = tuple(tuple(int(v) for v in (r[0], r[1], r[2], r[3], r[4], r[6])) for r in rows)
+            ice = self._lake_ice(cell, obs_days, recs, upto, int(z_cell), lat_e2, k_lo, rows)
+            look = tuple(tuple(int(v) for v in (r[0], r[1], r[2], r[3], r[4], r[6], *lakes[1:]))
+                         for r, lakes in zip(rows, ice))
             new = road_next = None
             if any(r[1] > 0 or r[3] > 0 for r in look):
                 road = snowcover.NO_ROAD
                 if not cell.far:
                     road, road_next = self._roads(cell, look, now, recs, times, upto, z_cell)
                 new = snowcover.Table(look, road, 0)
-            out[cell.key] = (new, states, int(z_cell), rows, now, road_next)
+            out[cell.key] = (new, states, int(z_cell), rows, now, road_next, ice)
 
     def _ring_key(self, ring, lat, lon):
         return (cell_of(lat, lon), self._slot(ring))
@@ -761,11 +778,12 @@ class SnowField:
                 c = self.cells.pop(k, None)
                 if c is not None and c.table is not None:
                     changed.append(k)
-            for k, (table, states, z_cell, rows, made, road_next) in staged.get("tables", {}).items():
+            for k, (table, states, z_cell, rows, made, road_next, ice) in staged.get("tables", {}).items():
                 c = self.cells.get(k)
                 if c is None:
                     continue
                 c.states, c.z_cell, c.rows, c.made, c.road_next = states, z_cell, rows, made, road_next
+                c.ice = ice
                 if table != c.table:
                     c.table = table
                     changed.append(k)

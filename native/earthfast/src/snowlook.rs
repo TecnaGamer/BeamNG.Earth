@@ -26,9 +26,9 @@ use crate::dm::Dm;
 pub const ROWS: usize = 8;          // band rows per table at most (W2's tables)
 /// The local weather S1 tables (snowfield.rs, BNE_LOCAL_WEATHER=snowfield): rows on the absolute 150 m grid where
 /// the cell has ground, at most this many, each (z m, cover facing the pole 0..8, its depth bin, cover facing the
-/// equator, its depth bin, age class)
+/// equator, its depth bin, age class, the share of the small and of the wide lakes there frozen 0..8: snowice.rs)
 pub const S1_ROWS: usize = 40;
-pub const S1_COLS: usize = 6;
+pub const S1_COLS: usize = 8;
 /// m: an S1 table's weight fades to nothing this far beyond its first and last rows (its cell's relief: a table
 /// never claims snow where its cell has no ground, PLAN_FINAL S-2)
 const S1_FADE_M: f64 = 150.0;
@@ -38,8 +38,17 @@ const S1_SHADE_FULL: f64 = 0.4226;
 pub const ROAD_CLASSES: usize = 5;  // plow classes P0..P4: the share of the ground's cover a road keeps, 0..8 ...
 pub const ROAD_ZONES: usize = 3;    // ... per zone (W3, snowroad.rs: lanes, wheel tracks, edge)
 pub const ROAD_SLOTS: usize = ROAD_CLASSES * ROAD_ZONES; // a road mask texel 1 + zone * 5 + class
-const ICE_SLOT: usize = ROAD_SLOTS; // ... and then the share of still water frozen and snow-covered (lake ice), 0..8
-const RD: usize = ROAD_SLOTS + 1;
+/// ... and then the share of still water frozen and snow-covered (lake ice), 0..8: a small lake's and a wide one's
+const ICE_SLOT: usize = ROAD_SLOTS;
+const ICE_WIDE: usize = ROAD_SLOTS + 1;
+const RD: usize = ROAD_SLOTS + 2;
+/// A table's counts as snowcover.py packs them: its rows, its road shares, its one lake ice (the W2 tables': the same
+/// for every lake; an S1 table's is in its rows)
+const COUNTS: usize = 1 + ROAD_SLOTS + 1;
+/// The wide lakes: the water share of the 3 x 3 cells round a texel (PackGrid.wide, about 1.3 km) from which its ice is
+/// the wide lakes' (their shores, below it, are small water: they freeze first) [guess: LAKE-ICE-PLAN 3.3]. In
+/// snowcover.LOOK_VERSION.
+const WIDE_LAKE: (f64, f64) = (0.9, 1.0);
 /// A road's snow by zone (lanes, wheel tracks, edge): older than the ground's (age classes added: traffic's grime;
 /// packed grey lanes, brown-grey tracks, the edge's thrown snow a little grey) and the tracks a touch darker still
 /// (W3; Minneapolis / Montreal winter street photos: packed residential streets grey-white, their tracks brown)
@@ -143,13 +152,13 @@ pub struct SnowField {
     s1: Option<Vec<Vec<[f64; S1_COLS]>>>,
 }
 
-/// (cover facing the pole, facing the equator (0..1), their depth bins, age) of an S1 table at height h, linear
-/// between rows, held past the ends (the weight of a table past its ends: s1_weight).
-fn s1_table_at(t: &[[f64; S1_COLS]], h: f64) -> [f64; 5] {
-    let row = |r: &[f64; S1_COLS]| [r[1] / 8.0, r[3] / 8.0, r[2], r[4], r[5]];
+/// (cover facing the pole, facing the equator (0..1), their depth bins, age, the small and the wide lakes' ice (0..1))
+/// of an S1 table at height h, linear between rows, held past the ends (the weight of a table past its ends: s1_weight).
+fn s1_table_at(t: &[[f64; S1_COLS]], h: f64) -> [f64; 7] {
+    let row = |r: &[f64; S1_COLS]| [r[1] / 8.0, r[3] / 8.0, r[2], r[4], r[5], r[6] / 8.0, r[7] / 8.0];
     let n = t.len();
     if n == 0 {
-        return [0.0; 5];
+        return [0.0; 7];
     }
     if h <= t[0][0] {
         return row(&t[0]);
@@ -164,7 +173,8 @@ fn s1_table_at(t: &[[f64; S1_COLS]], h: f64) -> [f64; 5] {
             let any_a = a[1] > 0.0 || a[3] > 0.0;
             let any_b = b[1] > 0.0 || b[3] > 0.0;
             let g = if !any_a { b[5] } else if !any_b { a[5] } else { lerp(a[5], b[5]) };
-            return [lerp(a[1], b[1]) / 8.0, lerp(a[3], b[3]) / 8.0, d(a[1], b[1], a[2], b[2]), d(a[3], b[3], a[4], b[4]), g];
+            return [lerp(a[1], b[1]) / 8.0, lerp(a[3], b[3]) / 8.0, d(a[1], b[1], a[2], b[2]), d(a[3], b[3], a[4], b[4]), g,
+                    lerp(a[6], b[6]) / 8.0, lerp(a[7], b[7]) / 8.0];
         }
     }
     row(&t[n - 1])
@@ -205,12 +215,12 @@ fn table_at(t: &[[f64; 4]; ROWS], n: usize, h: f64) -> (f64, f64, f64) {
 impl SnowField {
     pub fn new(res: f64, ci0: i64, cj0: i64, idx: ArrayView2<i32>, tables: ArrayView3<i32>,
                nrows: ArrayView2<i32>) -> PyResult<SnowField> {
-        // nrows: (n, 1 + RD): the row count, then the table's road shares, then its lake ice
+        // nrows: (n, COUNTS): the row count, then the table's road shares, then its lake ice (every lake's)
         let n = tables.shape()[0];
         if tables.shape()[2] == S1_COLS {
             return SnowField::new_s1(res, ci0, cj0, idx, tables, nrows);
         }
-        if !(res > 0.0) || tables.shape()[1] != ROWS || tables.shape()[2] != 4 || nrows.shape() != [n, 1 + RD]
+        if !(res > 0.0) || tables.shape()[1] != ROWS || tables.shape()[2] != 4 || nrows.shape() != [n, COUNTS]
             || idx.is_empty() {
             return Err(PyValueError::new_err("snow field: res > 0, tables (n, 8, 4), counts (n, 17), a cell raster"));
         }
@@ -234,9 +244,10 @@ impl SnowField {
             tabs.push(tab);
             counts.push(c as usize);
             let mut rd = [0.0f64; RD];
-            for (k, v) in rd.iter_mut().enumerate() {
+            for (k, v) in rd.iter_mut().enumerate().take(ICE_WIDE) {
                 *v = (nrows[[t, 1 + k]] as f64 / 8.0).clamp(0.0, 1.0);
             }
+            rd[ICE_WIDE] = rd[ICE_SLOT];
             road.push(rd);
         }
         if idx.iter().any(|&i| i >= n as i32) {
@@ -250,8 +261,8 @@ impl SnowField {
               -> PyResult<SnowField> {
         let n = tables.shape()[0];
         let rmax = tables.shape()[1];
-        if !(res > 0.0) || rmax > S1_ROWS || nrows.shape() != [n, 1 + RD] || idx.is_empty() {
-            return Err(PyValueError::new_err("snow field (S1): res > 0, tables (n, <= 40, 6), counts (n, 17), a cell raster"));
+        if !(res > 0.0) || rmax > S1_ROWS || nrows.shape() != [n, COUNTS] || idx.is_empty() {
+            return Err(PyValueError::new_err("snow field (S1): res > 0, tables (n, <= 40, 8), counts (n, 17), a cell raster"));
         }
         let mut tabs = Vec::with_capacity(n);
         let mut road = Vec::with_capacity(n);
@@ -272,8 +283,9 @@ impl SnowField {
                 tab.push(row);
             }
             tabs.push(tab);
+            // (its lake ice is by height: at_s1 reads the rows')
             let mut rd = [0.0f64; RD];
-            for (k, v) in rd.iter_mut().enumerate() {
+            for (k, v) in rd.iter_mut().enumerate().take(ROAD_SLOTS) {
                 *v = (nrows[[t, 1 + k]] as f64 / 8.0).clamp(0.0, 1.0);
             }
             road.push(rd);
@@ -288,7 +300,7 @@ impl SnowField {
     /// The S1 field at (lat, lon, h) on a slope of this shade (+ facing the pole): the four nearest cells' tables
     /// blended bilinearly, each weighted by its reach at h (s1_weight; when none reaches h, the bilinear weights
     /// alone: the nearest tables' ends held), the pole and equator columns mixed by the shade (the kernel's runs are a
-    /// 25-degree slope each way: flat ground their mean).
+    /// 25-degree slope each way: flat ground their mean). The lake ice at h goes into the shares' ice slots.
     fn at_s1(&self, tabs: &[Vec<[f64; S1_COLS]>], lat: f64, lon: f64, h: f64, shade: f64)
              -> (f64, f64, f64, [f64; RD]) {
         let (nj, ni) = (self.idx.shape()[0] as i64, self.idx.shape()[1] as i64);
@@ -323,13 +335,15 @@ impl SnowField {
             if w <= 0.0 {
                 continue;
             }
-            let [cp, ce, dp, de, tg] = s1_table_at(&tabs[t], h);
+            let [cp, ce, dp, de, tg, small, wide] = s1_table_at(&tabs[t], h);
             c += w * (cp * wp + ce * (1.0 - wp));
             d += w * (dp * wp + de * (1.0 - wp));
             g += w * tg;
-            for (k, r) in rd.iter_mut().enumerate() {
+            for (k, r) in rd.iter_mut().enumerate().take(ROAD_SLOTS) {
                 *r += w * self.road[t][k];
             }
+            rd[ICE_SLOT] += w * small;
+            rd[ICE_WIDE] += w * wide;
             wr += w;
         }
         if wr > 0.0 {
@@ -1044,6 +1058,11 @@ impl SnowLook {
                     None => (r, g, b, v, 0.0),
                 };
                 let tree = hl(5);
+                // (the share of a lake frozen here: the small lakes', the wide ones' in a wide body's middle)
+                let ice = || {
+                    let small = hr(ICE_SLOT);
+                    small + (hr(ICE_WIDE) - small) * smooth(hl(15), WIDE_LAKE.0, WIDE_LAKE.1)
+                };
                 // water first (it wins over a crown): the map's where known; else the photo's dark blue water, or a
                 // hydro-flattened DEM surface where the photo is no brighter than water (a lake whatever its colour)
                 let mut keep_mul = 1.0;
@@ -1054,7 +1073,14 @@ impl SnowLook {
                     // the map's water: authoritative where it is known
                     match wm[i * px + j] {
                         WATER_MOVING | WATER_SEA => { keep_mul = 0.0; is_water = 1.0; open_w = 1.0; }
-                        WATER_STILL => { keep_mul *= hr(ICE_SLOT); is_water = 1.0; }
+                        // (its ice as bright, its open part as dark as the far photos', the branches below)
+                        WATER_STILL => {
+                            let frozen = ice();
+                            keep_mul *= frozen;
+                            is_water = 1.0;
+                            ice_w = frozen;
+                            open_w = 1.0 - frozen;
+                        }
                         _ => {}
                     }
                 } else if self.wsh.is_some() && hl(13) >= 0.0 {
@@ -1077,7 +1103,7 @@ impl SnowLook {
                         // reservoir whose level moves are still water; a river 200 m wide is not)
                         let lake = smooth(hl(15), 0.3, 0.5);
                         let sea = hl(14).max(1.0 - smooth(hl(8), p.sea_h.0, p.sea_h.1));
-                        let frozen = lake * hr(ICE_SLOT) * (1.0 - sea);
+                        let frozen = lake * ice() * (1.0 - sea);
                         keep_mul *= 1.0 - water * (1.0 - frozen);
                         is_water = water;
                         ice_w = water * frozen;
@@ -1096,9 +1122,10 @@ impl SnowLook {
                         // ice share; W6 makes it drivable)
                         let lake = smooth(hl(7), p.lake_frac.0, p.lake_frac.1);
                         let sea = 1.0 - smooth(hl(8), p.sea_h.0, p.sea_h.1);
-                        let frozen = lake * hr(ICE_SLOT) * (1.0 - sea);
+                        let frozen = lake * ice() * (1.0 - sea);
                         keep_mul *= 1.0 - water * (1.0 - frozen);
                         is_water = water;
+                        ice_w = water * frozen;
                         open_w = water * (1.0 - frozen);
                     }
                 }
@@ -1360,8 +1387,8 @@ impl SnowLook {
     /// area (x0, y0, size): the texture's square (frame m); origin (lat0, lon0): the frame's; u: the height grid
     /// (frame z, [j north, i east]) at uarea (ux0, uy0, spacing); geo (lat, lon, zoff, ela): G x G grids over the
     /// square (row 0 north, corner to corner); field: None or (res, ci0, cj0, idx (nj, ni) int32, tables (n, 8, 4)
-    /// int32, counts (n, 17) int32: rows, then the road shares of the 15 (zone, class) slots in eighths, then lake
-    /// ice); params: snowcover.PARAMS; road: the texture's road slot per texel (px x px uint8: 0 none, 1 + zone * 5 +
+    /// int32 (S1's (n, rows, 8)), counts (n, 17) int32: rows, then the road shares of the 15 (zone, class) slots in
+    /// eighths, then lake ice (S1's is in its rows)); params: snowcover.PARAMS; road: the texture's road slot per texel (px x px uint8: 0 none, 1 + zone * 5 +
     /// class), or None.
     #[new]
     #[pyo3(signature = (area, origin, u, uarea, geo, field, params, road=None, water=None, leaf=None, wsh=None,

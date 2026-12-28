@@ -1689,6 +1689,15 @@ position; vehicles see water they drive into, but not water that appears around 
   `seatiles.plan_lakes` gives the water tiles within 2.5 km: 512 m squares holding lake water, split down
   to 16 m while one holds land more than 1 m lower than the lake (a valley below a dam) or two levels;
   at most 60, nearest first. Loch Raven: 61 tiles (before the cap), Patterson Park's boat lake: 21.
+- **Lake ice in the ground photos (winter, 2026-12-28):** a lake is drawn frozen and white by a share 0..8. A
+  `snowcover.Table` of the W2 kind (the presets, the single-site state) has one share for all its lakes, `ice`, the 17th
+  value of the spec's counts. The snow field's S1 tables (`server/snowfield.py`) have two in every 150 m row, for small and
+  for wide lakes (`snowice.rs`): the frost at the row's height that lasted the past 24 hours, three times as much of it
+  for a wide lake, whose share is 0 where the two newest IMS maps both show open water and at least 6 where both show ice.
+  `snowlook.rs` blends the two by the water share of the 3 x 3 pack cells round a texel (from 0.9 to 1). Rivers and the
+  sea stay open, and so does a lake where no snow lies. The snow pack's rows have no lake ice yet (six columns: read as
+  open). A coarse texture without a water mask and without a lake in the water share pack is keyed without the ice
+  (`snowcover._is_dry`). The water objects near the player do not freeze.
 - **Rivers (2026-10-13):** Overture `river` / `stream` polygons (not drains or ditches; canals with
   locks broke into dozens of 16 m tiles, so they wait for River objects). Their level follows the DEM
   pixel by pixel: the DEM every 4th pixel, the lowest of the 3 x 3 samples around (the flattened

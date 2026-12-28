@@ -17,6 +17,9 @@ F = {"t": 0, "td": 1, "p": 3, "swe": 4, "wind": 5, "sw": 6, "ts": 7, "depth": 9,
      "cloud": 13}
 # a golden hash of snowfield.rs selftest(1, 24): the same number on Linux and Windows (the kernel is integer-only)
 SELFTEST = 16759692160481620274     # (Linux release build, 2026-11-27)
+# ... and of snowice.rs selftest(1, 24) (its GOLDEN is the same number). NOT YET COMPUTED: written without a build, so
+# test_ice_selftest fails until the first one fills it in
+ICE_SELFTEST = None
 
 
 def window(spec, depth_mm=0, month=1):
@@ -106,6 +109,39 @@ class ObsTest(unittest.TestCase):
                          [1, 1, 2, 2, 0, 0])
 
 
+class IceKernelTest(unittest.TestCase):
+    """snowice.rs through its bindings (its rules: its own tests)."""
+
+    def test_rows_and_maps(self):
+        ef = need()
+        f = window([(246, 200, 0, 0)])                  # +2 degC at 1,500 m, ten days
+        k, rows, _st, _runs = ef.snowfield_table(f, 239, 1500, 3987, 1500, 3500, [(1500, 0)])
+        ice = ef.snowice_rows(f, 239, 1500, 3987, k, rows)
+        self.assertEqual([r[0] * 150 for r in ice], [r[0] for r in rows])
+        self.assertEqual((ice[0][1:], ice[-1][1]), ((0, 0), 8), "the valley open, the alpine lake frozen")
+        for (_, s0, w0), (_, s1, w1) in zip(ice, ice[1:]):
+            self.assertTrue(s0 <= s1 and w0 <= w1, ice)
+        self.assertTrue(all(w == 0 for _, _, w in ef.snowice_rows(f, 239, 1500, 3987, k, rows, [(9, 0), (9, 0)])))
+        self.assertTrue(all(w >= 6 for _, _, w in ef.snowice_rows(f, 239, 1500, 3987, k, rows, [(0, 9), (0, 9)])))
+        self.assertEqual(ef.snowice_rows(f, 239, 1500, 3987, k, rows, [(9, 0), (0, 9)], ice), ice, "the maps disagree")
+
+    def test_map_pixels(self):
+        ef = need()
+        win = np.array([[1, 3, 3], [2, 4, 0]], np.uint8)
+        at = [(10, 20), (10, 21), (10, 22), (11, 20), (11, 21), (9, 20), (12, 20), (10, 23), (10, 19)]
+        r, c = (np.array(v, np.int64) for v in zip(*at))
+        self.assertEqual(ef.snowice_ims(win, 10, 20, r, c, np.full(len(at), 183, np.int32)), (1, 2))
+        self.assertEqual(ef.snowice_ims(win, 10, 20, r, c, np.array([2] + [183] * 8, np.int32)), (0, 2), "the sea")
+        with self.assertRaises(ValueError):
+            ef.snowice_ims(win, 10, 20, r, c[1:], np.zeros(len(at), np.int32))
+
+    def test_ice_selftest(self):
+        ef = need()
+        a = ef.snowice_selftest(1, 24)
+        self.assertEqual(a, ef.snowice_selftest(1, 24))
+        self.assertEqual(a, ICE_SELFTEST, "write it into ICE_SELFTEST and snowice.rs GOLDEN, on both platforms alike")
+
+
 class LookTest(unittest.TestCase):
     """The photos read an S1 table by the texel's aspect (the kernel's pole / equator runs) and never beyond a table's
     own relief when another table reaches the height."""
@@ -115,10 +151,10 @@ class LookTest(unittest.TestCase):
         import snowcover
         n, g = u.shape[0], 9
         geo = (np.full((g, g), lat), np.full((g, g), lon), np.zeros((g, g)), np.full((g, g), 1e9), np.zeros((g, g)))
-        t = np.zeros((len(tables), max(len(x) for x in tables), 6), np.int32)
+        t = np.zeros((len(tables), max(len(x) for x in tables), snowcover.S1_COLS), np.int32)
         counts = np.zeros((len(tables), 17), np.int32)
         for i, rows in enumerate(tables):
-            t[i, :len(rows)] = rows
+            t[i, :len(rows), :len(rows[0])] = rows     # (no lake ice)
             counts[i, 0] = len(rows)
         field = (0.25, ci0, cj0, np.array(idx, np.int32), t, counts)
         size = 1000.0
@@ -178,7 +214,7 @@ class CoverTest(unittest.TestCase):
             frame = geodesy.EnuFrame(lat, lon)
             sp = sc.spec_for_square(frame, -500, -500, 1000)
             self.assertIsNotNone(sp)
-            self.assertEqual(sp.field[4].shape, (1, 4, 6))
+            self.assertEqual(sp.field[4].shape, (1, 4, 8))
             v = np.linspace(100, 350, 65)
             facing_eq = np.tile(v[:, None], (1, 65))
             facing_pole = facing_eq[::-1].copy()
@@ -300,12 +336,59 @@ class FieldTest(FieldFakes, unittest.TestCase):
         fld = f.provider(39.0, -106.0, 41.0, -104.0)
         self.assertIsNotNone(fld)
         t = next(iter(fld.cells.values()))
-        self.assertTrue(all(len(r) == 6 for r in t.rows))
+        self.assertTrue(all(len(r) == 8 for r in t.rows))
         self.assertTrue(any(r[2] in (1, 2) for r in t.rows))
         # nothing to do again within the hour: no request
         n = len(self.calls)
         self.assertEqual(self.run_ring(f, 39.9, -105.1), [])
         self.assertEqual(len(self.calls), n)
+
+    def cell_rows(self, sf, f):
+        self.run_ring(f, 39.9, -105.1)
+        return f.cells[sf.cell_of(39.9, -105.1)].table.rows
+
+    def test_valley_open_and_alpine_lake_frozen_in_one_cell(self):
+        sf, f = self.field(2.0, 0.0, 4)
+        rows = self.cell_rows(sf, f)
+        self.assertEqual(rows[0][6:], (0, 0), rows)
+        self.assertEqual(rows[-1][6], 8, rows)
+        self.assertTrue(0 < rows[-1][7] <= 8, rows)
+        c = f.cells[sf.cell_of(39.9, -105.1)]
+        self.assertEqual([r[1:] for r in c.ice], [r[6:] for r in rows], "published with the table, for the next hour")
+
+    def test_the_maps_beat_the_model_on_wide_lakes(self):
+        # (0: no map there; 1 open water, 3 ice: the lakes' pixels only)
+        ice = {}
+        for name, cls in (("none", 0), ("open", 1), ("ice", 3)):
+            sf, f = self.field(-6.0, 0.0, cls, depth_m=0.5)
+            ice[name] = [r[6:] for r in self.cell_rows(sf, f)]
+        self.assertTrue(all(w > 0 for _s, w in ice["none"]), ice)
+        self.assertTrue(all(w == 0 for _s, w in ice["open"]), ice)
+        self.assertTrue(all(w >= 6 for _s, w in ice["ice"]), ice)
+        self.assertEqual([s for s, _w in ice["open"]], [s for s, _w in ice["none"]], "the small ones: the model's")
+        # one day open, the other frozen: the model
+        sf, f = self.field(-6.0, 0.0, 0, depth_m=0.5)
+        days = []
+
+        def reader(_body, boxes):
+            days.append(1)
+            return [np.full((b[1] - b[0] + 1, b[3] - b[2] + 1), 1 if len(days) == 1 else 3, np.uint8) for b in boxes]
+        f.ims_reader = reader
+        self.assertEqual([r[6:] for r in self.cell_rows(sf, f)], ice["none"])
+        self.assertEqual(len(days), 2)
+
+    def test_a_failed_ring_keeps_the_lakes_ice(self):
+        sf, f = self.field(2.0, 0.0, 4)
+        rows = self.cell_rows(sf, f)
+        c = f.cells[sf.cell_of(39.9, -105.1)]
+        ice = list(c.ice)
+
+        def down(url, kind="background"):
+            raise OSError("down")
+        f.fetch_json = down
+        self.now += 3600.0
+        self.assertEqual(self.run_ring(f, 39.9, -105.1), [])
+        self.assertEqual((c.table.rows, c.ice), (rows, ice))
 
     def test_a_clear_satellite_day_overrules_ims(self):
         """IMS white everywhere, the clear VIIRS day before (GIBS) bare: no snow (the clear-satellite rule)."""
@@ -685,6 +768,7 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
     def test_unchanged_weather_publishes_nothing(self):
         sf, f = self.white()
         self.assertTrue(self.run_ring(f, *self.AT))
+        self.assertTrue(any(r[6] for r in f.cells[sf.cell_of(*self.AT)].table.rows), "(with its lakes' ice)")
         seen = []
         real = f._road_shares
         f._road_shares = lambda *a: seen.append(1) or real(*a)
@@ -766,7 +850,7 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
         self.run_ring(f, *self.AT)
         k = sf.cell_of(*self.AT)
         c = f.cells[k]
-        c.table = c.table._replace(rows=c.table.rows[:-1] + ((c.table.rows[-1][0], 8, 6, 8, 6, 3),))
+        c.table = c.table._replace(rows=c.table.rows[:-1] + ((c.table.rows[-1][0], 8, 6, 8, 6, 3, 8, 8),))
         new = self.fixed(f, s4=3)
         self.assertIn(k, self.hour(f))
         self.assertEqual((c.table.road, c.road_next), (new, None))

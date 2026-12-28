@@ -5751,7 +5751,8 @@ class Server:
             roads = Server._snow_roads_of(self, tile, info)
             if uni is not None:
                 return uni[0] if roads else uni[1]
-            return snowcovermod.look_changes(fields[0], fields[1], Server._snow_tile_box(self, ck, tile), roads)
+            return snowcovermod.look_changes(fields[0], fields[1], Server._snow_tile_box(self, ck, tile), roads,
+                                             Server._snow_water_of(self, tile, info))
         except Exception as e:          # (no frame for it: as before, made again)
             log.debug("snow change: %s: %s", type(e).__name__, e)
             return True
@@ -5828,6 +5829,15 @@ class Server:
         except Exception:
             return True
 
+    def _snow_water_of(self, tile, info):
+        """May far tile info's snow have a water mask (_snow_draws_water, at _snow_roads_of's size)?"""
+        try:
+            node = tile.base if isinstance(tile, farfield.Piece) else tile
+            px = int(getattr(info, "tex_px", 0) or 0) or int(self.tex_size(node.level))
+            return Server._snow_draws_water(tile, px)
+        except Exception:
+            return True
+
     def _snow_tile_box(self, ck, tile):
         """(south, west, north, east) of a far tile's texture square (tile_where), for snowcover.look_changes."""
         anchor = self.anchors.get(ck[0])
@@ -5884,18 +5894,30 @@ class Server:
         node = tile.base if isinstance(tile, farfield.Piece) else tile
         return bool(surfacemod.far_snow_roads(node.size, px))
 
+    @staticmethod
+    def _snow_draws_water(tile, px):
+        """May a far tile's render at px give its snow a water mask (snow_masks, blockworker._far_tile_: the masks' own
+        rule, surface.far_photo_roads)? A global tile's never."""
+        if isinstance(tile, farfield.GTile):
+            return False
+        node = tile.base if isinstance(tile, farfield.Piece) else tile
+        return bool(surfacemod.far_photo_roads(node.size, px))
+
     def far_snow(self, anchor, tile, px=None):
         """The snow a far tile's texture of px texels is made with (snowcover.spec_for_square over tile_where's square;
         None while winter is off): one spec per render, handed to its revisit key (tex_key, blockworker._far_tile_key)
         and to the texture (finish_tile_texture, tex["snow"]). Its road shares only where the render draws roads: a
-        coarser texture's key does not move with them. px None: no one size, the shares kept (the bulk restore,
+        coarser texture's key does not move with them; nor with the lakes' ice where the render has no water mask and
+        no lake can be in it (snowcover._is_dry). px None: no one size, the shares kept (the bulk restore,
         restore_tiles.rs, which looks for several: blockworker.far_restore_find takes each size's own; a global tile
         never has any)."""
         if not snowcovermod.ON:
             return None
         frame, x0, y0, size = self.tile_where(anchor, tile)
-        roads = not isinstance(tile, farfield.GTile) if px is None else Server._snow_draws_roads(tile, px)
-        return snowcovermod.spec_for_square(frame, x0, y0, size, roads=roads)
+        near = not isinstance(tile, farfield.GTile)
+        roads = near if px is None else Server._snow_draws_roads(tile, px)
+        water = near if px is None else Server._snow_draws_water(tile, px)
+        return snowcovermod.spec_for_square(frame, x0, y0, size, roads=roads, water=water)
 
     def _base_pad_digest(self, anchor, cx, cy):
         """The gas station / frontage pads a block's photo is painted with (block_fuel_pads' box: surface.pad_digest,

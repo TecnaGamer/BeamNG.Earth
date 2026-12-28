@@ -12,7 +12,8 @@ where the kernel's forcing put it; mapped glaciers and ice are the terrain's own
 The snow state: a FIELD of band tables per forcing cell (the interface with W1's kernel and W5's pack). A Table is up to
 8 rows (band elevation m, cover 0..8, depth bin 0..6, age 0..3), lowest first, linear in elevation between rows and
 held past the ends, and the road shares (eighths of the ground's cover a road keeps) per plow class P0..P4 and zone
-(W3, snowroad.py: lanes, wheel tracks, edge; five values: the lanes' share for every zone). A Field is a resolution (deg) and the
+(W3, snowroad.py: lanes, wheel tracks, edge; five values: the lanes' share for every zone), and the share of its still
+water frozen (ice; an S1 table has it by height, in its rows). A Field is a resolution (deg) and the
 tables by cell (ci, cj) = (floor((lon + 180) / res), floor((90 - lat) / res)), or one table everywhere. Where it comes
 from (BNE_SNOW):
   none                  nothing (the keys are today's exactly);
@@ -41,7 +42,7 @@ ON = os.environ.get("BNE_WINTER", "off").strip().lower() in ("on", "1", "yes", "
 MODE = (os.environ.get("BNE_SNOW", "") or ("real" if ON else "none")).strip().lower()
 # The look's own version: in every spec's key part (bump it with any change of PARAMS, the kernel's snow term or how a
 # spec is cut from a field)
-LOOK_VERSION = 2          # (2: W3's road zones)
+LOOK_VERSION = 3          # (2: W3's road zones; 3: S1's lake ice by height, the map's open lakes dark as the photo's)
 GEO_N = 9               # nodes a side of the geodetic grid over a texture (lat, lon, curvature drop, snowline)
 FIELD_PAD_CELLS = 1     # cells past the square a spec holds (the texels near its edge blend with them)
 
@@ -140,14 +141,18 @@ class Field:
 
 
 # The local weather S1 tables (snowfield.py, BNE_LOCAL_WEATHER=snowfield): rows of S1_COLS (z m on the absolute 150 m
-# grid, cover facing the pole 0..8, its depth bin, cover facing the equator, its depth bin, age 0..3), at most S1_ROWS,
-# only where the cell has ground; snowlook.rs reads them by the texel's aspect (S1_COLS of a spec's tables: an S1 field)
-S1_COLS = 6
+# grid, cover facing the pole 0..8, its depth bin, cover facing the equator, its depth bin, age 0..3, the share of the
+# small and of the wide lakes there frozen 0..8: snowice.rs), at most S1_ROWS, only where the cell has ground;
+# snowlook.rs reads them by the texel's aspect (S1_COLS of a spec's tables: an S1 field). Rows of the S1_SNOW_COLS alone
+# (the snow pack's, which knows no lake ice yet) are open lakes; a table's own ice is not read
+S1_SNOW_COLS = 6
+S1_COLS = S1_SNOW_COLS + 2
 S1_ROWS = 40
+LOOK_NATIVE = 712               # snowlook.rs with S1 tables of 8 columns [the number it lands with]
 
 
 def _is_s1(t):
-    return t is not None and bool(t.rows) and len(t.rows[0]) == S1_COLS
+    return t is not None and bool(t.rows) and len(t.rows[0]) in (S1_SNOW_COLS, S1_COLS)
 
 
 def _has_cover(t):
@@ -192,10 +197,10 @@ def field_for(south, west, north, east):
 
 # field: (res, ci0, cj0, idx int32 (nj, ni), tables, counts) or None; leaf, wsh: the winter packs' grids round the box
 # (pack_grid: (values uint8, north, west, res, scale, nodata)) or None; credits: the data credits' ids of what it used
-Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head",
-                  defaults=(None, None, frozenset(), None, False, b""))
+Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry",
+                  defaults=(None, None, frozenset(), None, False, b"", False))
 # (short: a pack read failed for it (_pack_grids); not in sig: its render records a fault in look(), not kept, rule K;
-# head: what sig hashes before the field, _sig)
+# head: what sig hashes before the field, _sig; dry: without a water mask its lake ice is never read, _is_dry)
 
 # The winter packs (winterpacks.py, the data repo's leaftype / watershare: ESA CCI's evergreen share, JRC's water share),
 # set by the server's main process (set_packs); without them the climate's evergreen share and the photo's water.
@@ -207,6 +212,7 @@ def set_packs(p):
     """The server's winterpacks.Packs (None: none)."""
     global _packs
     _packs = p
+    _dry.clear()
 
 
 def _pack_window(values, north, west, res, south, west_, north_, east, pad):
@@ -321,8 +327,8 @@ def _window(f, south, west, north, east):
 
 
 def _window_s1(res, ci0, cj0, idx, tabs):
-    """_window's arrays of S1 tables: tables (n, rows, S1_COLS) int32 (rows: the longest table's), counts as _window's.
-    A field mixes no table kinds (a W2 table among S1 ones is an error)."""
+    """_window's arrays of S1 tables: tables (n, rows, S1_COLS) int32 (rows: the longest table's), counts as _window's,
+    their ice 0 (it is in the rows). A field mixes no table kinds (a W2 table among S1 ones is an error)."""
     if not all(_is_s1(t) for t in tabs):
         raise ValueError("snow field: S1 and W2 tables mixed")
     nr = max(len(t.rows) for t in tabs)
@@ -331,15 +337,16 @@ def _window_s1(res, ci0, cj0, idx, tabs):
     tables = np.zeros((len(tabs), nr, S1_COLS), np.int32)
     counts = np.zeros((len(tabs), 17), np.int32)
     for n, t in enumerate(tabs):
-        rows = sorted(tuple(int(v) for v in r) for r in t.rows)
+        rows = sorted(tuple(int(v) for v in r) + ((0, 0) if len(r) == S1_SNOW_COLS else ()) for r in t.rows)
         for r, row in enumerate(rows):
-            if not (0 <= row[1] <= 8 and 0 <= row[2] <= 6 and 0 <= row[3] <= 8 and 0 <= row[4] <= 6
-                    and 0 <= row[5] <= 3) or (r and row[0] <= rows[r - 1][0]):
+            if len(row) != S1_COLS or not (
+                    0 <= row[1] <= 8 and 0 <= row[2] <= 6 and 0 <= row[3] <= 8 and 0 <= row[4] <= 6
+                    and 0 <= row[5] <= 3 and 0 <= row[6] <= 8 and 0 <= row[7] <= 8) \
+                    or (r and row[0] <= rows[r - 1][0]):
                 raise ValueError(f"snow table (S1) row out of range or out of order: {row}")
             tables[n, r] = row
         counts[n, 0] = len(rows)
         counts[n, 1:16] = road_slots(t.road)
-        counts[n, 16] = min(max(int(t.ice), 0), 8)
     return (res, ci0, cj0, idx, tables, counts)
 
 
@@ -379,9 +386,23 @@ def _without_roads(win):
     """A field window (_window) as a texture that draws no roads reads it: every road share a far cell's NO_ROAD, the
     tables that differed in their shares alone one, whichever cells have them (in the raster's order: the same snow, the
     same bytes; a window without road shares is itself)."""
-    res, ci0, cj0, idx, tables, counts = win
-    counts = counts.copy()
+    counts = win[5].copy()
     counts[:, 1:16] = road_slots(NO_ROAD)
+    return _merged(*win[:4], win[4], counts)
+
+
+def _without_ice(win):
+    """A field window as a texture that reads no lake ice (a dry one: _is_dry) has it: an S1 field's ice columns 0, its
+    tables merged as _without_roads'. A W2 field is itself."""
+    if win[4].shape[2] != S1_COLS or not win[4][:, :, S1_SNOW_COLS:].any():
+        return win
+    tables = win[4].copy()
+    tables[:, :, S1_SNOW_COLS:] = 0
+    return _merged(*win[:4], tables, win[5])
+
+
+def _merged(res, ci0, cj0, idx, tables, counts):
+    """A field window with its equal tables one (in the raster's order)."""
     first, keep = {}, []
     at = np.empty(len(counts) + 1, np.int32)
     at[-1] = -1                 # (idx -1: no table there)
@@ -417,10 +438,46 @@ def without_roads(spec):
     return spec._replace(sig=_sig(spec.head, win), field=win)
 
 
-def spec_for_box(south, west, north, east, roads=True):
+def without_ice(spec):
+    """A spec (spec_for_box's, or None) for a texture of the same box whose render has no water mask: spec_for_box's with
+    water False."""
+    if spec is None or spec.field is None or not spec.dry:
+        return spec
+    win = _without_ice(spec.field)
+    return spec if win is spec.field else spec._replace(sig=_sig(spec.head, win), field=win)
+
+
+# A render reaches at most this share of its square past it (the gutter, 3 % a side, and snowlook.rs's coarse grid, a
+# step of at most a sixteenth of the texture past its last texel) and reads the water share there
+DRY_REACH = 0.12
+# The greatest water share (of a pack cell, 0..1) with which no texel's water is a lake: snowlook.rs draws one from 0.3
+# of its 3 x 3 cells' mean
+DRY_SHARE = 0.25
+DRY_KEEP = 20000
+_dry = {}       # box -> was the last spec made for it dry (look_changes: on the event loop, where no pack is read)
+
+
+def _is_dry(south, west, north, east, wsh):
+    """Has a texture over the box, made without a water mask, no lake for the kernel whatever its photo: the water share
+    pack had (wsh, _pack_grids'), everywhere the render reads it (outside, the photo's own water), with data, and never
+    as much as a lake's? Its tables' ice then changes no byte."""
+    if wsh is None:
+        return False
+    v, n0, w0, res, scale, nodata = wsh
+    # (the kernel holds the window's edge cells for half a cell past them: PackGrid.at)
+    dy, dx = DRY_REACH * (north - south) - 0.4 * res, DRY_REACH * (east - west) - 0.4 * res
+    if not (north + dy <= n0 and south - dy >= n0 - v.shape[0] * res
+            and west - dx >= w0 and east + dx <= w0 + v.shape[1] * res):
+        return False
+    return not bool((v == nodata).any()) and float(v.max()) <= DRY_SHARE * scale
+
+
+def spec_for_box(south, west, north, east, roads=True, water=True):
     """The snow a texture over the box (deg) is made with, or None (no snow can lie there: no key part). roads: whether
     its render gives the snow a road mask (masks: its texels fine enough, surface.far_snow_roads); without one nothing
-    reads the road shares, and neither its key nor its field has them."""
+    reads the road shares, and neither its key nor its field has them. water: whether it may give it a water mask
+    (surface.far_photo_roads); without one, and with no lake in the water share pack there (_is_dry), nothing reads the
+    lakes' ice, and neither has it."""
     if not ON or MODE == "none":
         return None
     win = _window(field_for(south, west, north, east), south, west, north, east)
@@ -431,26 +488,36 @@ def spec_for_box(south, west, north, east, roads=True):
     # (the packs' versions, and whether each was had for this box: what the texture is made with)
     head = repr(("snow", LOOK_VERSION, PARAMS.tobytes(), GEO_N, perm, versions, leaf is not None,
                  wsh is not None)).encode()
-    spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head)
-    return spec if roads else without_roads(spec)
+    dry = _is_dry(south, west, north, east, wsh)
+    if len(_dry) >= DRY_KEEP:
+        _dry.clear()            # (not known: look_changes counts the ice until the box's next spec)
+    _dry[(south, west, north, east)] = dry
+    spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head, dry)
+    if not roads:
+        spec = without_roads(spec)
+    return spec if water else without_ice(spec)
 
 
-def _look_of(win, roads):
+def _look_of(win, roads, ice=True):
     """What of a field window (_window) a texture's snow look reads: the window as it is, or (roads False: texels too
-    coarse for the roads' plow classes, no road mask) without its road shares. None: no cover there."""
+    coarse for the roads' plow classes, no road mask) without its road shares, or (ice False) without its lakes' ice.
+    None: no cover there."""
     if win is None:
         return None
     # (without: else a share moving in one cell of the snow field changed every coarse texture round it)
-    res, ci0, cj0, idx, tables, counts = win if roads else _without_roads(win)
+    win = win if roads else _without_roads(win)
+    res, ci0, cj0, idx, tables, counts = win if ice else _without_ice(win)
     return (res, ci0, cj0, idx.shape, idx.tobytes(), tables.shape, tables.tobytes(), counts.tobytes())
 
 
-def look_changes(old, new, box, roads):
+def look_changes(old, new, box, roads, water=True):
     """Does a texture over box (south, west, north, east deg) look different under Field new than under Field old
     (either None: no snow known)? Its spec's other parts (the permanent snow, the winter packs) are the same under both:
-    only the tables round it count, the road shares only with roads (its texels fine enough for them). No cover before
-    and after: no change (the server's snow_changed re-renders only where this is True)."""
-    return _look_of(_window(old, *box), roads) != _look_of(_window(new, *box), roads)
+    only the tables round it count, the road shares only with roads (its texels fine enough for them), the lakes' ice
+    unless water is False (no water mask) and its last spec was dry. No cover before and after: no change (the server's
+    snow_changed re-renders only where this is True)."""
+    ice = bool(water) or not _dry.get(tuple(box), False)
+    return _look_of(_window(old, *box), roads, ice) != _look_of(_window(new, *box), roads, ice)
 
 
 def uniform_changes(old, new):
@@ -476,11 +543,11 @@ def box_of(frame, x0, y0, size):
     return float(lat.min()), float(lon.min()), float(lat.max()), float(lon.max())
 
 
-def spec_for_square(frame, x0, y0, size, roads=True):
+def spec_for_square(frame, x0, y0, size, roads=True, water=True):
     """spec_for_box of a frame's square (None at once while winter is off: no geodesy)."""
     if not ON or MODE == "none":
         return None
-    return spec_for_box(*box_of(frame, x0, y0, size), roads=roads)
+    return spec_for_box(*box_of(frame, x0, y0, size), roads=roads, water=water)
 
 
 def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):
@@ -497,7 +564,7 @@ def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):
     U = np.ascontiguousarray(np.asarray(U, np.float64))
     if U.ndim != 2 or min(U.shape) < 2:
         return None
-    fast.require(640, "SnowLook")      # (640: the road mask by (class, zone): 15 slots)
+    fast.require(LOOK_NATIVE, "SnowLook")
     t = np.linspace(0.0, 1.0, GEO_N)
     e, n = np.meshgrid(x0 + t * size, y0 + size - t * size)       # row 0 north
     lat, lon, h = frame.enu_to_geodetic(e.ravel(), n.ravel(), 0.0)

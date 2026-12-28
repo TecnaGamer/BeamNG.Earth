@@ -261,6 +261,8 @@ class ReaderTest(unittest.TestCase):
         with patch.object(snowcover, "_provider", lambda *box: snowcover.Field(cells=expected)):
             self.assertEqual(snowcover.key_parts(snowcover.spec_for_box(*box)), packed_key)
         self.assertTrue(packed_key)
+        # (the pack knows no lake ice: its rows of six columns are open lakes)
+        self.assertFalse(snowcover._window(field, *box)[4][:, :, snowcover.S1_SNOW_COLS:].any())
         self.assertFalse(snowcover.key_parts(snowcover.spec_for_box(*snowfield.cell_box(1151, 208))))
 
         _, _, _, k_lo, rows, *_ = shard.info(ci, cj)
