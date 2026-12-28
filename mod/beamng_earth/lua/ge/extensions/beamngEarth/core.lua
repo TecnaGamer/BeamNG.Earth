@@ -297,6 +297,20 @@ local function startTeleport()
   end
   return defaultStart()
 end
+-- Where startTeleport will go, without going there: lat, lon, or nil (a random start: the server picks it). The same
+-- order as startTeleport and defaultStart above: change them together (test_initial_load.lua compares them). (A field:
+-- the main chunk is at LuaJIT's 200 locals.)
+function M._startPlace()
+  local choice = levelinfo.chosen()
+  local id = levelinfo.placeId(choice)
+  local p = id and places.find(id)
+  if not p then
+    if choice == levelinfo.RANDOM then return nil end
+    p = places.lastPosition() or (not ui.hasLatLon() and places.recentList()[1])
+  end
+  if p then return p.lat, p.lon end
+  return ui.getLatLon(DEFAULT_LAT, DEFAULT_LON)
+end
 
 -- cx, cy: where the anchor's first terrain should be centred in the NEW frame
 -- ((0,0) for a teleport, snap256(predicted) for a rebase; V1_1_SPEC 3).
@@ -4062,10 +4076,16 @@ function M.onBeamMPServerLeave() pcall(beammp.onServerLeave); pcall(mpsession.re
 function M.hudApp(name, on) return hudapps.setMounted(name, on) end
 
 -- Before the level loads (freeroam spawns its traffic at camera-ready, which can come before our
--- onClientStartMission): the player's traffic choice, for our level only.
+-- onClientStartMission): the player's traffic choice, for our level only. And the place the level start will teleport
+-- to is told to the server, which loads it while the level loads (earthd preload_place): what the server read itself
+-- (startplace.py) is from before the player chose in the level select. Not in BeamMP (the start goes to the others).
 local function onClientPreStartMission(levelPath)
   if type(levelPath) == 'string' and levelPath:find('/' .. LEVEL_ID .. '/', 1, true) then
     navgraph.takeChoice(rawget(_G, 'freeroam_freeroam') and freeroam_freeroam.spawningOptionsHelper)
+    if not beammp.inSession() and not st.releaseHold then
+      local ok, lat, lon = pcall(M._startPlace)
+      if ok and tonumber(lat) and tonumber(lon) then pcall(M.preloadPlace, tonumber(lat), tonumber(lon)) end
+    end
   end
 end
 
