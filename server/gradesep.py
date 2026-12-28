@@ -546,8 +546,8 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes, ground=None):
         before, after = before[before >= 0.0], after[after <= float(cum[-1])]
         arcs = np.concatenate([inner, before, after])
         jobs.append((r, len(xs), len(inner), before, after, cum, p))
-        xs.extend(np.interp(arcs, cum, p[:, 0]).tolist())
-        ys.extend(np.interp(arcs, cum, p[:, 1]).tolist())
+        xs.extend(dnp.interp(arcs, cum, p[:, 0]).tolist())
+        ys.extend(dnp.interp(arcs, cum, p[:, 1]).tolist())
     if not jobs:
         return rows
     la, lo, _ = frame.enu_to_geodetic(np.asarray(xs, np.float64), np.asarray(ys, np.float64), 0.0)
@@ -579,7 +579,7 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes, ground=None):
             a, b = ((max(new, s0 - MIN_HALF_M), min(s0 + CLEAR_M, s1)) if side == 0
                     else (max(s1 - CLEAR_M, s0), min(new, s1 + MIN_HALF_M)))
             on = np.append(np.arange(a, b, RIM_STEP_M), b)
-            found.append((r, side, new, np.stack([np.interp(on, cum, p[:, 0]), np.interp(on, cum, p[:, 1])], axis=1)))
+            found.append((r, side, new, np.stack([dnp.interp(on, cum, p[:, 0]), dnp.interp(on, cum, p[:, 1])], axis=1)))
     if found:
         moves = {}
 
@@ -621,7 +621,7 @@ def _open_road_by(pts, starts, ground, row, side, rim, out, tube=()):
     k = int(np.flatnonzero(arcs == rim)[0]) + 1
     a, b = (rim, s0) if side == 0 else (s1, rim)
     at = np.concatenate([[a], cum[(cum > a) & (cum < b)], [b]])
-    strip = np.stack([np.interp(at, cum, p[:, 0]), np.interp(at, cum, p[:, 1])], axis=1)
+    strip = np.stack([dnp.interp(at, cum, p[:, 0]), dnp.interp(at, cum, p[:, 1])], axis=1)
     own = _goes_on(pts, starts, kinds, halves, ln, side == 1)
     lines = [np.asarray(pts[starts[j]:starts[j + 1]], np.float64).reshape(-1, 2)
              for j in np.flatnonzero(np.isin(kinds, (0, 1)) & (groups != groups[ln])).tolist() if j not in own]
@@ -642,7 +642,7 @@ def _open_road_by(pts, starts, ground, row, side, rim, out, tube=()):
     xs, zs = np.r_[s0 if side == 0 else s1, arcs[:k]], np.r_[z_end[side], zo[:k]]      # (from the end to its rim)
     if side == 0:
         xs, zs = xs[::-1], zs[::-1]
-    return any(float(np.interp(m, xs, zs)) - floor < SIDE_M for m in met)
+    return any(float(dnp.interp(m, xs, zs)) - floor < SIDE_M for m in met)
 
 
 def _goes_on(pts, starts, kinds, halves, ln, last):
@@ -708,7 +708,7 @@ def _short_of(pts, starts, ground, tube, row, side, new, out):
     floor, cum, p = out[2:5]
     k = int(np.flatnonzero(arcs == new)[0]) + 1
     at = np.concatenate([[s0 if side == 0 else s1], arcs])          # (the old end, the steps to the rim, to the reach)
-    q = np.stack([np.interp(at, cum, p[:, 0]), np.interp(at, cum, p[:, 1])], axis=1)
+    q = np.stack([dnp.interp(at, cum, p[:, 0]), dnp.interp(at, cum, p[:, 1])], axis=1)
     own = _goes_on(pts, starts, kinds, halves, ln, side == 1)       # (the street's next ways: no carriageway it crosses)
     lines = [(np.asarray(pts[starts[j]:starts[j + 1]], np.float64).reshape(-1, 2), float(halves[j]))
              for j in np.flatnonzero(np.isin(kinds, (0, 1)) & (groups != groups[ln])).tolist() if j not in own]

@@ -6217,8 +6217,8 @@ def _lower_over(lines, zs, env, crossings, tol=None, free=None):
         if len(xy) < 2 or len(zs[k]) != len(xy) or len(env[k]) != len(xy):
             continue
         cum = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))])
-        z = float(np.interp(float(c[1]), cum, zs[k]))
-        if z < float(np.interp(float(c[1]), cum, env[k])) - tol \
+        z = float(dnp.interp(float(c[1]), cum, zs[k]))
+        if z < float(dnp.interp(float(c[1]), cum, env[k])) - tol \
                 and z - roadmesh.DECK_DEPTH - roadmesh.GIRDER_D - float(c[2]) < free:
             return True
     return False
