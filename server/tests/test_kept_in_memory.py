@@ -25,7 +25,10 @@ FRAMES = [geodesy.EnuFrame(35.44, 139.63, 0.0), geodesy.EnuFrame(35.46, 139.66, 
 class ConvertedCoordinates(unittest.TestCase):
     def setUp(self):
         mapgeom._xy_kept.clear()
-        mapgeom._xy_bytes[0] = 0
+        mapgeom._xy_bytes[0], mapgeom._xy_last[0] = 0, None
+        idle = mock.patch.object(mapgeom, "XY_IDLE_S", 0.0)     # (the limit alone; what was just asked for: below)
+        idle.start()
+        self.addCleanup(idle.stop)
 
     def test_the_same_bits_whatever_was_dropped(self):
         rng = np.random.default_rng(1)
@@ -44,6 +47,31 @@ class ConvertedCoordinates(unittest.TestCase):
                         "_xy_in" in f.__dict__ for f in layers) else 0
                     held += sum(f.__dict__["_ecef"].nbytes for f in layers if "_ecef" in f.__dict__)
                     self.assertLessEqual(held, max(limit, 2) * 1.5 * one)
+
+    def test_layers_read_in_turn_are_not_converted_at_every_ring(self):
+        """enu_xy asks per ring: two layers over the limit read in turn dropped each other's array each time."""
+        made = []
+
+        class Counted(geodesy.EnuFrame):
+            def geodetic_to_enu(self, *a):
+                made.append(1)
+                return super().geodetic_to_enu(*a)
+        rng, fr = np.random.default_rng(3), Counted(35.44, 139.63, 0.0)
+        pair = layer(rng), layer(rng)
+        with mock.patch.object(mapgeom, "XY_MEMO_MB", 0.5 * pair[0].lonlat.nbytes / 1e6), \
+                mock.patch.object(mapgeom, "XY_IDLE_S", 60.0):
+            for _ in range(20):
+                for f in pair:
+                    mapgeom.enu_xy(f, fr, f.parts(7)[0][0])
+        self.assertEqual(len(made), 2)
+        self.assertEqual(mapgeom._xy_bytes[0], sum(n for _r, n, _t in mapgeom._xy_kept.values()))
+
+    def test_a_frame_the_layer_drops_itself_is_not_counted_on(self):
+        f = layer(np.random.default_rng(4))
+        with mock.patch.object(mapgeom, "XY_IDLE_S", 60.0):
+            for fr in FRAMES:           # (a layer keeps its last two frames)
+                f.xy_in(fr)
+        self.assertEqual(mapgeom._xy_bytes[0], sum(a.nbytes for a in f.__dict__["_xy_in"].values()) + f.__dict__["_ecef"].nbytes)
 
     def test_a_layer_gone_is_no_layer_to_drop_from(self):
         rng = np.random.default_rng(2)

@@ -66,7 +66,8 @@ class Packed:
 
     def whole(self):
         out = dict(self.rest)
-        for name, (kind, start, n, v) in self.arrays.items():
+        # (the "next" ones last: they are made from their start's whole array, whatever the order of the pack's names)
+        for name, (kind, start, n, v) in sorted(self.arrays.items(), key=lambda kv: kv[1][0] == "next"):
             if kind == "next":
                 s = out[start]
                 a = np.empty(s.shape, s.dtype)

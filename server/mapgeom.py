@@ -19,6 +19,7 @@ order dependence (features come sorted by id from the reader).
 import math
 import struct
 import threading
+import time
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
@@ -39,24 +40,47 @@ _NO_ROWS = np.zeros(0, np.int64)
 # lonlat when asked for). Without it each layer kept its last two frames' and its ECEF, in
 # no limit's count: 107 MB of arrays in a road worker after one Yokohama map cell (2026-12-23).
 XY_MEMO_MB = 16.0
-_xy_kept = OrderedDict()            # (id(layer), frame key, "_ecef" for the ECEF) -> (weak reference to it, bytes)
+# ... but an array asked for in the last XY_IDLE_S stays, over the limit or not: enu_xy asks once per ring, so a loop going
+# back and forth between two city cells' buildings (8 MB each) converted a whole layer again at every ring.
+XY_IDLE_S = 2.0
+_xy_kept = OrderedDict()            # (id(layer), frame key, "_ecef" for the ECEF) -> (weak reference to it, bytes, asked at)
 _xy_bytes = [0]
+_xy_last = [None]                   # the key asked last (a loop over one layer's rings asks for the same one)
 _xy_lock = threading.Lock()
 
 
 def _xy_keep(f, key, nbytes):
-    """Count layer f's converted coordinates under key as just used; the least recently used past XY_MEMO_MB go."""
+    """Count layer f's converted coordinates under key as just used; past XY_MEMO_MB the least recently used go."""
+    k = (id(f), key)
+    if _xy_last[0] == k:
+        had = _xy_kept.get(k)
+        if had is not None and had[0]() is f:
+            return
+    now = time.monotonic()
     with _xy_lock:
-        k = (id(f), key)
         old = _xy_kept.pop(k, None)
-        _xy_kept[k] = (weakref.ref(f), nbytes)
+        _xy_kept[k] = (weakref.ref(f), nbytes, now)
+        _xy_last[0] = k
         _xy_bytes[0] += nbytes - (old[1] if old is not None else 0)
         while _xy_bytes[0] > XY_MEMO_MB * 1e6 and len(_xy_kept) > 1:
-            (_, gone), (ref, n) = _xy_kept.popitem(last=False)
-            _xy_bytes[0] -= n
+            first = next(iter(_xy_kept))
+            ref, n, at = _xy_kept[first]
             g = ref()
+            if g is not None and now - at < XY_IDLE_S:
+                break                   # (all the others were asked for later still)
+            del _xy_kept[first]
+            _xy_bytes[0] -= n
             if g is not None:
+                gone = first[1]
                 (g.__dict__ if gone == "_ecef" else g.__dict__.get("_xy_in", {})).pop(gone, None)
+
+
+def _xy_gone(f, key):
+    """Layer f's converted coordinates under key were dropped by the layer itself: no longer counted."""
+    with _xy_lock:
+        old = _xy_kept.pop((id(f), key), None)
+        if old is not None:
+            _xy_bytes[0] -= old[1]
 
 
 @dataclass
@@ -170,7 +194,9 @@ class Features:
                 e, n, _ = frame.geodetic_to_enu(self.lonlat[:, 1], self.lonlat[:, 0], 0.0)
                 got = np.stack([e, n], axis=1)
             if len(memo) >= 2:                  # an anchor or two at a time
-                memo.pop(next(iter(memo), None), None)
+                first = next(iter(memo), None)
+                memo.pop(first, None)
+                _xy_gone(self, first)
             memo[key] = got
         _xy_keep(self, key, got.nbytes)
         return got
