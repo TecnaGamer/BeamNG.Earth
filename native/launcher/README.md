@@ -297,6 +297,14 @@ In either offline surface preview you can replace `BNE_WINTER=off` with `light`,
 
 The worker lists a snow slot when the original terrain could receive deep snow. The slope preview reserves five file paths per job, including the snow mask. WorldCover already budgets for snow. Existing snow retains its own mask and loose-ground fallback. A reserved slot alone has an empty mask and does not add loose ground. No imagery is rendered and the server does not repaint the terrain or switch winter modes during play.
 
+## What the game shows while it waits
+
+All modes of the server send these as the Python server does:
+
+- `anchor_progress` at once and then every two seconds until the answer to `prepare_anchor`. A newer request ends the messages of the older one. The server looks five times a second, so a message can be up to 0.2 s late.
+- `koppen` in `anchor_ready`, the climate class of the place for the seasons of the trees. The class map is part of the program, and the greeting names its source.
+- `load_progress` after a pose of the active anchor, only when it changes and at most twice a second. This server has no roads, trees or far tiles to count and sends no better block later, so the counts are always complete. Without the message the mod shows "Loading" for ten minutes after each teleport. The numbers of running downloads stay at zero, even in a session that downloads its elevation.
+
 ## Finished terrain from a Python worker
 
 `BNGEARTH_JOB_WORKER` is for developers of a direct offline `cached-world` server. All terrain blocks of the session, first and next ones, then come from one Python process, with roads, grading, land cover and sea as the server options ask for, and equal the finished blocks of the Python server. The value is a JSON list with the program and its first arguments. The program needs an absolute path:
@@ -310,7 +318,7 @@ cargo run --release --locked --manifest-path native/launcher/Cargo.toml \
 
 - The server starts to listen when the worker is ready. A wrong value, a program that is missing or is no worker, a two-metre grid, and the previews `BNGE_SLOPE_ONLY`, `BNGE_WORLDCOVER` and `BNGE_ROAD_RELEASE` end the start with an error. There is no fallback to native blocks.
 - The worker reads map data from the cache and downloads nothing. Fill the cache with the Python server first. Ground queries still read the elevation as described above.
-- There is no provisional block before a finished one and no refresh after it. A block that lacked map data or land cover stays as it is, and the log names it. Unlike the Python server, the replies have no climate class (`koppen`), no `fuelShapes` with `--gas-stations on`, and only one `anchor_progress`. The greeting names no Overture release. With a car position (`px`, `py`) on the block, `groundZ` is the finished block's height there, not the ungraded ground. Sea and lakes are carved, but no water is sent.
+- There is no provisional block before a finished one and no refresh after it. A block that lacked map data or land cover stays as it is, and the log names it. Unlike the Python server, the replies have no `fuelShapes` with `--gas-stations on`. The greeting names no Overture release. With a car position (`px`, `py`) on the block, `groundZ` is the finished block's height there, not the ungraded ground. Sea and lakes are carved, but no water is sent.
 - A worker that dies or hangs is replaced and its block repeated once. After that the game gets the usual error and can ask again. After a block, a worker that holds more memory than `BNGE_ROTATE_MB` is replaced. Its default is the Python server's for its block workers, by the RAM tier: 800 MB (emergency), 1000 MB (lean), 1800 MB (small), and 1800 to 4000 MB (desktop).
 - The worker gets this server's environment, the saved RAM limit, and as `BNGE_NATIVE_THREADS` the server's share of the CPUs. It uses the block cache's default size, or a tenth of `--cache-cap`. The cap saved on the settings page is not read.
 
