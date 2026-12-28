@@ -190,6 +190,38 @@ class YawTest(unittest.TestCase):
             self.assertEqual({m: round(float(np.ptp(r[:, 0]))) for m, (r, _t) in got.items()}, {1: 40, 2: 10})
 
 
+class OutageTest(unittest.TestCase):
+    """The first visit after an update to YAW_FORMAT 2, with OpenStreetMap out of reach."""
+
+    def yaw(self, d, **fetch):
+        pos, tris = slab(YawTest.PENTAGON)
+        with mock.patch.object(threedmr, "_osm_down_until", 0.0), mock.patch("threedmr._urllib_fetch", **fetch):
+            return threedmr.osm_yaw(LAT, LON, MODEL, pos[pos[:, 2] <= 2.0][:, :2], d, mesh=(pos[:, :2], tris))
+
+    def test_the_outline_an_older_version_kept_still_turns_the_model(self):
+        ring = turned(YawTest.PENTAGON, 30.0)
+        osm = Osm()
+        osm.way(ring, building="yes")
+        with tempfile.TemporaryDirectory() as d:
+            right = self.yaw(d, return_value=osm.xml())
+        self.assertGreater(abs(right), 1.0)
+        for fetch in ({"side_effect": OSError("no network")}, {"return_value": b"<osm><way"}):
+            with tempfile.TemporaryDirectory() as d:
+                self.assertEqual(self.yaw(d, **fetch), 0.0)
+            with tempfile.TemporaryDirectory() as d:
+                os.makedirs(os.path.join(d, "threedmr_cache"))
+                with open(os.path.join(d, "threedmr_cache", f"yaw_{LAT}_{LON}.json"), "w") as f:
+                    json.dump({"ring": ring.tolist(), "tagged": False, "yaw": 0.0}, f)
+                self.assertAlmostEqual(self.yaw(d, **fetch), right, places=3)
+
+    def test_an_answer_of_today_wins_over_the_old_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "threedmr_cache"))
+            with open(os.path.join(d, "threedmr_cache", f"yaw_{LAT}_{LON}.json"), "w") as f:
+                json.dump({"ring": turned(YawTest.PENTAGON, 30.0).tolist(), "tagged": False, "yaw": 0.0}, f)
+            self.assertEqual(self.yaw(d, return_value=Osm().xml()), 0.0)
+
+
 class NextDoorTest(unittest.TestCase):
     """A model in tile (0, 0) whose building's own centre is in tile (1, 0)."""
     AT = (roads.TILE - 6.0, 60.0)

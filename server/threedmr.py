@@ -797,17 +797,17 @@ def _osm_building_rings(lat, lon, model_id, iface, timeout):
     enough for osm_yaw's own rotation (any nearby building is oriented about the same way as the real one),
     but never trusted for osm_polygon_position's placement (the wrong neighbour, tagged or not, would
     silently relocate the model, not just mis-rotate it); up to OUTLINES_NEAR of them, and any other the
-    position is in: osm_yaw, which knows the model's size, takes its own. ([], False) if the map call fails, or no
-    such outline is found at all."""
+    position is in: osm_yaw, which knows the model's size, takes its own. ([], False) if no
+    such outline is found at all, (None, False) if the map call fails."""
     d = OSM_BBOX_DEG
     url = f"{OSM_MAP_URL}?bbox={lon - d:.6f},{lat - d:.6f},{lon + d:.6f},{lat + d:.6f}"
     data = _fetch_retry(url, iface, timeout, what=f"osm map (model {model_id})")
     if not data:
-        return [], False
+        return None, False
     try:
         root = ET.fromstring(data)
     except ET.ParseError:
-        return [], False
+        return None, False
     nodes = {
         n.get("id"): (float(n.get("lat")), float(n.get("lon")))
         for n in root.findall("node")
@@ -870,6 +870,22 @@ def _ring_cache_path(cache_dir, lat, lon, model_id):
     return cache, os.path.join(cache, f"yaw{YAW_FORMAT}_{model_id}_{rlat}_{rlon}.json")
 
 
+def _outline_before(cache_dir, lat, lon):
+    """(rings, tagged) as a version before YAW_FORMAT 2 kept them for this place (yaw_<lat>_<lon>.json), ([], False)
+    without: what a lookup that fails now falls back on, or an update made while OpenStreetMap is out of reach would
+    turn a model that stood right."""
+    path = os.path.join(cache_dir, "threedmr_cache", f"yaw_{round(float(lat), 4)}_{round(float(lon), 4)}.json")
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        ring = np.asarray(data["ring"], np.float64)
+        if ring.ndim == 2 and len(ring) >= 4 and ring.shape[1] == 2 and np.isfinite(ring).all():
+            return [ring], bool(data.get("tagged", False))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return [], False
+
+
 _osm_down_until = 0.0      # time.time() before which a failed OSM /map fetch is not tried again (_osm_ring_cached)
 OSM_RETRY_S = 3600.0
 
@@ -897,14 +913,18 @@ def _osm_rings_cached(lat, lon, model_id, cache_dir, iface=None, timeout=30.0, o
     # offline: the cache only (credits.feature_ids asks from the server's event loop every second: a request there
     # held every game message); and a failed fetch is not kept as "no ring" for good, only not asked again for a while
     global _osm_down_until
-    if offline or time.time() < _osm_down_until:
+    if offline:
         return [], False
+    if time.time() < _osm_down_until:
+        return _outline_before(cache_dir, lat, lon)
     try:
         rings, tagged = _osm_building_rings(lat, lon, model_id, iface, timeout)
     except (urllib.error.URLError, OSError) as e:
         log.info("3dmr model %s: OSM fetch failed (%s); asked again in %.0f min", model_id, e, OSM_RETRY_S / 60)
         _osm_down_until = time.time() + OSM_RETRY_S
-        return [], False
+        return _outline_before(cache_dir, lat, lon)
+    if rings is None:
+        rings, tagged = _outline_before(cache_dir, lat, lon)
     data["ring"] = rings[0].tolist() if rings else None
     data["tagged"] = tagged
     if len(rings) > 1:
