@@ -126,6 +126,36 @@ def stored_photo(rgb):
     return fast.photo_jpeg(rgb, PHOTO_QUALITY, True)
 
 
+def write_photo(f, rgb):
+    """Store the four edge scanlines with the photo so the mod never decodes a full image for the rim.
+    JPEG APP15 after JFIF, or a private ancillary PNG chunk after IHDR. Both travel with a cache hit,
+    a quick photo and a refresh. Ordinary decoders still see the original image. See rimskirt.readPhoto.
+    """
+    photo = stored_photo(rgb)
+    h, w = rgb.shape[:2]
+    if h != w or w not in (1024, 2048, 4096):
+        f.write(photo)
+        return
+    # 1024 RGB samples per edge, S/N west to east, W/E south to north (image row zero is north).
+    # Take the middle of each run. The game scales these to its 512, 1024 or 2048 terrain squares.
+    stride = w // 1024
+    start = stride // 2
+    edge = b"BNERIM01" + b"".join(line[start::stride].tobytes() for line in
+                                 (rgb[-1], rgb[0], rgb[::-1, 0], rgb[::-1, -1]))
+    if PHOTO_PNG:
+        import zlib
+        at = 33  # signature and 13-byte IHDR
+        chunk = b"bnER" + edge
+        marker = struct.pack(">I", len(edge)) + chunk + struct.pack(">I", zlib.crc32(chunk))
+    else:
+        at = 20 if photo.startswith(b"\xff\xd8\xff\xe0\x00\x10JFIF") else 2
+        marker = b"\xff\xef" + struct.pack(">H", len(edge) + 2) + edge
+    # The caller already writes atomically. Keep the large compressed payload in place.
+    f.write(photo[:at])
+    f.write(marker)
+    f.write(memoryview(photo)[at:])
+
+
 def base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value, fade=None):
     """Write the packed base texture (RGB = the photo, A = the flat AO value) into the game's cache, atomically.
     Call after the photo file itself is written (the cache must be the newer one). fade (canopy rgb, texel m): the

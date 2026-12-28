@@ -504,7 +504,8 @@ end
 function M._rimInfo()
   local tr = st.groundMsg
   if type(tr) ~= 'table' or type(tr.ter) ~= 'string' then return nil end
-  return { terPath = tr.ter, N = terrain.SIZE, sq = st.groundSq, x0 = st.groundX, y0 = st.groundY,
+  return { terPath = tr.ter, base = nearVisual == 'detail' and terrain.base() or nil,
+    N = terrain.SIZE, sq = st.groundSq, x0 = st.groundX, y0 = st.groundY,
     zBase = tonumber(tr.zBase), maxH = st.groundMaxH, session = st.groundSession, aid = st.groundAid }
 end
 -- The anchor switch (teleport, rebase): gen = the generation this switch's own load installed, nil clears the rim.
@@ -1389,7 +1390,7 @@ function M.applyBaseLater()
   M._baseLater = nil
   local b = st.block
   if bl.anchorId ~= st.anchorId or not b or b.cx ~= bl.cx or b.cy ~= bl.cy or not FS:fileExists(bl.base) then return false end
-  terrain.setBase(bl.base, bl.size)
+  if terrain.setBase(bl.base, bl.size) and M._rim then M._rimCall('onPhoto', bl.base) end
   st.baseRefreshes = (st.baseRefreshes or 0) + 1
   return true
 end
@@ -1967,6 +1968,7 @@ local function onMessage(msg)
           M._baseLater = nil
           if terrain.setBase(msg.base, tonumber(msg.baseSize)) then
             M._blockPhotoInstalled(msg.base)
+            if M._rim then M._rimCall('onPhoto', msg.base) end
             st.baseRefreshes = (st.baseRefreshes or 0) + 1
           end
         end
