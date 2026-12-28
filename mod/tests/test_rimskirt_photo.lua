@@ -121,6 +121,17 @@ for k, side in ipairs(R.SIDES) do
   R.planSide(p, hq, mat, split, nrm, nil, 0, 3)
   R.planSide(p, hq, mat, split, nrm, nil, 3, N)
   T.check(ffi.string(pos, 12 * nv) == ffi.string(split, 12 * nv), 'same lip across plan slices ' .. side)
+  local previous = hq.inner[2]
+  hq.inner[2] = hq[2] + 12
+  R.planSide(p, hq, mat, split, nrm, nil, 2, 3)
+  local first = 4 * R.quadIndex(2, 0, N)
+  for v = first, first + 3 do
+    if split[3 * v + axis] ~= inner and split[3 * v + 1 - axis] == 2 then
+      local expected = low and hq.inner[2] or hq[2]
+      T.check(split[3 * v + 2] == expected, 'trust measured cliff, reject isolated extrapolation ' .. side)
+    end
+  end
+  hq.inner[2] = previous
   local key = R.sideKey(N, 1, 65536, hq, mat, nil, p.edge)
   local bytes = {}
   for i = 0, N - 1 do

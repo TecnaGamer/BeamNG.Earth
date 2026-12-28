@@ -356,23 +356,34 @@ end
 -- Continue the last terrain square to the lip. A horizontal shelf exposes the
 -- neighbouring tile's vertical skirt on rising ground. Limit sharp grade
 -- changes and keep the shared corner vertices fixed on both incident sides.
-local function border(hq, i, outer)
+local function border(hq, i, outer, scale, sq)
   if outer then return hq.inner[i] end
-  return 2 * hq[i] - hq.inner[i]
+  -- Avoid doubling an isolated spike when extrapolating the missing
+  -- north/east sample. Only extend a steep grade its neighbours support.
+  local d = hq[i] - hq.inner[i]
+  if math.abs(d) * scale > sq / 2 then
+    local a, b = hq[i - 1] - hq.inner[i - 1], hq[i + 1] - hq.inner[i + 1]
+    d = max(min(0, a, b), min(max(0, a, b), d))
+  end
+  return hq[i] + d
 end
 
 local function lip(hq, i, N, h, scale, sq, outer)
   if i <= 1 or i >= N - 1 then return h end
-  local q = border(hq, i, outer)
+  local q
   -- The finest neighbouring tile samples the block's two-metre lattice.
   if sq == 1 and i % 2 == 1 then
-    q = (border(hq, i - 1, outer) + border(hq, i + 1, outer)) * 0.5
+    q = (border(hq, i - 1, outer, scale, sq) + border(hq, i + 1, outer, scale, sq)) * 0.5
+  else
+    q = border(hq, i, outer, scale, sq)
   end
+  -- Never clip the measured south/west heights to an estimated grade.
+  if outer then return q * scale end
   local rise = q * scale - h
   -- On rising N/E ground the far skirt can show through by up to two
   -- height quanta from rounding the three samples of a straight slope.
   -- Limit the overlap to a fraction of the rise and 1/16 of a square.
-  if not outer and rise > 0 then rise = rise + min(2 * scale, rise * 0.25, sq / 16) end
+  if rise > 0 then rise = rise + min(2 * scale, rise * 0.25, sq / 16) end
   return max(0, min(65535 * scale, h + max(-3 * sq, min(3 * sq, rise))))
 end
 
