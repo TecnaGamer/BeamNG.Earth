@@ -22,7 +22,7 @@ use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 use numpy::ndarray::Array2;
-use numpy::{IntoPyArray, PyArray1};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -1235,6 +1235,8 @@ fn polygons(rings: Vec<Vec<P>>) -> Vec<Vec<Vec<P>>> {
 struct Need {
     want: BTreeSet<(i64, i64)>,
     have: BTreeSet<(i64, i64)>,
+    far: BTreeSet<(i64, i64)>, // past the cap, for the lines whose rules nothing else places (far_tiles)
+    asks: usize,               // open ends that asked for a tile (a line is cut where its own ends did)
 }
 
 /// BNE_PMT_ANCHOR=off: the rule ranges of a cut line as the tiles give them (fractions of the whole segment)
@@ -1273,6 +1275,7 @@ impl Need {
                     if self.have.contains(&n) {
                         continue;       // (fetched, no piece goes on there: the line ends on the edge)
                     }
+                    self.asks += 1;
                     for k in 1..=1 + LOOKAHEAD {
                         self.want.insert((t.x + k * dx, t.y + k * dy));
                     }
@@ -1280,6 +1283,54 @@ impl Need {
             }
         }
     }
+}
+
+/// A cut line whose connectors do not place its rules (a motorway 10 km and more between two junctions has only the two
+/// at its ends; pmt_cut_lines finds them, pmt_layer's `only` asks for them) is followed past the cap, up to this ring:
+/// its `between` fractions are shares of the whole segment, and laid on the part we have they put a bridge up to 1 km
+/// off (the Ohio Turnpike over Skadden Road, 20 m in one cell and 1 km in the next).
+pub const FAR_CAP: i64 = 40;
+/// tiles asked for in one round past the cap: those on the line's own heading, this far on from its open end
+const FAR_AHEAD: f64 = 4.0;
+/// m the rules may be off by where connectors close together place those far along the line (a connector is a point of
+/// the tile's grid, so its place is good to about one grid step)
+const TIE_MAX_ERR_M: f64 = 5.0;
+
+/// The tiles the open ends of a line's chains run into, FAR_AHEAD tiles on along each end's heading (from the point a
+/// tile's length back along the chain). An end inside a fetched tile, or at one that holds nothing more, asks for none.
+fn far_tiles(lines: &[Vec<Vec<P>>], have: &BTreeSet<(i64, i64)>, out: &mut BTreeSet<(i64, i64)>) {
+    let tile = |x: f64, y: f64| ((x / EXT).floor() as i64, (y / EXT).floor() as i64);
+    for c in lines.iter().filter_map(|l| l.first()).filter(|c| c.len() >= 2) {
+        for rev in [false, true] {
+            let at = |k: usize| if rev { c[k] } else { c[c.len() - 1 - k] };
+            let e = at(0);
+            let (mut run, mut back) = (0.0, at(1));
+            for k in 1..c.len() {
+                let (a, b) = (at(k - 1), at(k));
+                run += ((b[0] - a[0]).sq() + (b[1] - a[1]).sq()).sqrt();
+                back = b;
+                if run >= EXT {
+                    break;
+                }
+            }
+            let (dx, dy) = (e[0] - back[0], e[1] - back[1]);
+            let l = (dx * dx + dy * dy).sqrt();
+            if l <= 0.0 || have.contains(&tile(e[0] + dx / l, e[1] + dy / l)) {
+                continue;
+            }
+            for k in 0..=(FAR_AHEAD * 4.0) as i64 {
+                let d = 1.0 + k as f64 * EXT / 4.0;
+                out.insert(tile(e[0] + dx / l * d, e[1] + dy / l * d));
+            }
+        }
+    }
+}
+
+/// Has a road or railway a rule on a part of its length (a bridge, a surface, one of its OpenStreetMap ways)?
+fn ranged(p: &Props) -> bool {
+    matches!(p.s("subtype").as_deref(), Some("road" | "rail"))
+        && ["level_rules", "road_flags", "rail_flags", "road_surface", "width_rules", "sources"].iter()
+            .any(|k| p.json(k).as_array().map_or(false, |a| a.iter().any(|x| between(x).is_some())))
 }
 
 fn whole_line(id_tiles: &[(usize, usize)], tiles: &[Tile], parts_of: &HashMap<(usize, usize), Vec<Vec<P>>>,
@@ -1511,9 +1562,10 @@ fn junction_vertices(lines: &mut [Vec<Vec<P>>], p: &Props, conns: &HashMap<Strin
 }
 
 /// The anchors (Anchors) of a line made of lines[..][0] in order: its connectors with 0 <= at <= 1 that are vertices of
-/// it (junction_vertices put the mid-line ones in), in `at` order, each at its arc along the line. None where there
-/// are fewer than two, or where they agree with the identity to ANCHOR_MIN_DEV_M (a line that came whole).
-fn line_anchors(lines: &[Vec<Vec<P>>], p: &Props, conns: &HashMap<String, P>, tz: u8) -> Option<Anchors> {
+/// it (junction_vertices put the mid-line ones in), in `at` order, each at its arc along the line; and whether they
+/// place the whole line to TIE_MAX_ERR_M. None where there are fewer than two; no Anchors where they agree with the
+/// identity to ANCHOR_MIN_DEV_M (a line that came whole).
+fn line_anchors(lines: &[Vec<Vec<P>>], p: &Props, conns: &HashMap<String, P>, tz: u8) -> Option<(Option<Anchors>, bool)> {
     let js = p.json("connectors");
     let mut cs: Vec<(f64, P)> = vec![];
     for x in js.as_array()? {
@@ -1567,10 +1619,12 @@ fn line_anchors(lines: &[Vec<Vec<P>>], p: &Props, conns: &HashMap<String, P>, tz
     let lat = lonlat(pts[0], tz)[1].to_radians();
     let m_unit = 2.0 * std::f64::consts::PI * 6378137.0 * lat.dcos() / ((1u64 << tz) as f64 * EXT);
     let dev = (0..n).map(|k| (fr[k] - at[k]).abs()).fold(0.0, f64::max) * total * m_unit;
+    let past = fr[0].max(1.0 - fr[n - 1]) / (fr[n - 1] - fr[0]);
+    let tied = past * m_unit <= TIE_MAX_ERR_M;
     if dev < ANCHOR_MIN_DEV_M {
-        return None;
+        return Some((None, tied));
     }
-    Some(Anchors { at, fr })
+    Some((Some(Anchors { at, fr }), tied))
 }
 
 /// Where a whole feature is owned (mapdata: the cell holding its cx / cy, the bbox centre): the bbox centre, unless
@@ -1633,7 +1687,7 @@ struct Out {
     partial_ids: Vec<String>,
 }
 
-fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) -> Out {
+fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64, only: Option<&BTreeSet<String>>) -> Out {
     let sh = cell.0 as i64 - tz as i64;
     let center = (cell.1 >> sh, cell.2 >> sh);
     let cs = EXT / (1i64 << sh) as f64;
@@ -1657,6 +1711,9 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
                 Some(s) => s,
                 None => continue,
             };
+            if only.map_or(false, |o| !o.contains(&id)) {
+                continue;
+            }
             if !is_center && !targets.contains(&id) {
                 continue;               // (a neighbour's feature: the targets' pieces only; the centre tile comes first)
             }
@@ -1669,7 +1726,8 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
         }
     }
     let conns = if tiles.iter().any(|t| t.conn.as_ref().map_or(false, |c| c.is_some())) { Some(connector_points(tiles)) } else { None };
-    let mut need = Need { want: BTreeSet::new(), have: tiles.iter().map(|t| (t.x, t.y)).collect() };
+    let mut need = Need { want: BTreeSet::new(), have: tiles.iter().map(|t| (t.x, t.y)).collect(), far: BTreeSet::new(),
+                          asks: 0 };
     let mut feats = vec![];
     let mut partial = 0usize;
     let mut partial_ids: Vec<String> = vec![];
@@ -1678,7 +1736,7 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
         let (ti0, fi0) = occ[0];
         let f0 = &tiles[ti0].lay().unwrap().feats[fi0];
         let kind = f0.gtype;
-        let before = need.want.len();
+        let before = need.asks;
         let mut anchors: Option<Anchors> = None;
         let (parts, clipped) = match kind {
             POINT => {
@@ -1698,14 +1756,18 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
             }
             LINE => {
                 let mut l = whole_line(occ, tiles, &parts_of, &mut need);
+                let p = Props { lay: tiles[ti0].lay().unwrap(), tags: &f0.tags };
+                let mut tie = None;
                 if let Some(cp) = &conns {
-                    let lay = tiles[ti0].lay().unwrap();
-                    let p = Props { lay, tags: &f0.tags };
                     junction_vertices(&mut l, &p, cp);
                     if spec.road_rules && anchors_on() {
-                        anchors = line_anchors(&l, &p, cp, tz);
+                        tie = line_anchors(&l, &p, cp, tz);
                     }
                 }
+                if only.is_some() && need.asks > before && !matches!(tie, Some((_, true))) && ranged(&p) {
+                    far_tiles(&l, &need.have, &mut need.far);
+                }
+                anchors = tie.and_then(|t| t.0);
                 (l, false)
             }
             POLYGON if spec.clip => {
@@ -1715,7 +1777,7 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
             POLYGON => (whole_polygon(occ, tiles, &parts_of, &mut need), false),
             _ => continue,
         };
-        if need.want.len() > before {
+        if need.asks > before {
             partial += 1;
             partial_ids.push(id.clone());
         }
@@ -1751,10 +1813,13 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
     }
     let have: BTreeSet<(i64, i64)> = tiles.iter().map(|t| (t.x, t.y)).collect();
     let n = 1i64 << tz;
-    let nd: Vec<(i64, i64)> = need.want.into_iter()
-        .filter(|&(x, y)| x >= 0 && y >= 0 && x < n && y < n && !have.contains(&(x, y))
-            && (x - center.0).abs() <= cap && (y - center.1).abs() <= cap)
+    // (past the cap only the far lines' tiles; within it their straight-on ones are asked anyway)
+    let ring = |x: i64, y: i64| (x - center.0).abs().max((y - center.1).abs());
+    let nd: BTreeSet<(i64, i64)> = need.want.into_iter().filter(|&(x, y)| ring(x, y) <= cap)
+        .chain(need.far.into_iter().filter(|&(x, y)| ring(x, y) > cap && ring(x, y) <= FAR_CAP))
+        .filter(|&(x, y)| x >= 0 && y >= 0 && x < n && y < n && !have.contains(&(x, y)))
         .collect();
+    let nd: Vec<(i64, i64)> = nd.into_iter().collect();
     Out { need: nd, feats, partial, partial_ids }
 }
 
@@ -1762,18 +1827,20 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
 /// empty bytes); cell: the map cell (z, x, y); tz: the tiles' zoom; text / float / bool: the layer's columns
 /// (overture.LAYERS); clip: polygons cut to the cell; road_rules: the roads layer's rule tables; src_own: the
 /// feature's own source for src_* (the roads'); cap: the farthest ring of tiles (from the cell's) a feature is
-/// followed into; fetch: fetch([(z, x, y)]) -> [bytes] (b"": none in the archive), called with the tiles the
+/// followed into; only: these features alone, a road or railway whose rules its connectors do not place followed to
+/// FAR_CAP; fetch: fetch([(z, x, y)]) -> [bytes] (b"": none in the archive), called with the tiles the
 /// features still need, at most max_rounds - 1 times (each tile decoded once in the call); cache_key: the archive's
 /// identity (release, theme, ETag): its decompressed tiles kept per process (RAWS), none when empty. The result also
 /// says which tiles were read ("tiles"), the rounds, and the features still cut at the end ("partial_ids").
 #[pyfunction]
 #[pyo3(signature = (layer, mvt_layer, tiles, cell, tz, text, float, boolean, clip, road_rules, src_own, cap,
-                    fetch=None, max_rounds=8, cache_key=String::new()))]
+                    fetch=None, max_rounds=8, cache_key=String::new(), only=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn pmt_layer<'py>(py: Python<'py>, layer: String, mvt_layer: String, tiles: Vec<(u8, i64, i64, Bound<'py, PyBytes>)>,
                       cell: (u8, i64, i64), tz: u8, text: Vec<String>, float: Vec<String>, boolean: Vec<String>,
                       clip: bool, road_rules: bool, src_own: bool, cap: i64, fetch: Option<Bound<'py, PyAny>>,
-                      max_rounds: usize, cache_key: String) -> PyResult<Bound<'py, PyDict>> {
+                      max_rounds: usize, cache_key: String, only: Option<Vec<String>>) -> PyResult<Bound<'py, PyDict>> {
+    let only: Option<BTreeSet<String>> = only.map(|o| o.into_iter().collect());
     if cell.0 < tz {
         return Err(PyValueError::new_err("the cell's zoom is below the tiles'"));
     }
@@ -1792,7 +1859,7 @@ pub fn pmt_layer<'py>(py: Python<'py>, layer: String, mvt_layer: String, tiles: 
             all.extend(sorted_tiles(std::mem::take(&mut new), &mvt_layer, center, conn, &cache_key)?);
             all.sort_by_key(|t| (if (t.x, t.y) == center { 0 } else { 1 }, t.z, t.x, t.y));
             all.dedup_by_key(|t| (t.z, t.x, t.y));
-            let out = build(&all, cell, tz, &spec, cap);
+            let out = build(&all, cell, tz, &spec, cap, only.as_ref());
             Ok((all, out))
         }).map_err(PyValueError::new_err)?;
         ts = got;
@@ -1824,6 +1891,85 @@ pub fn pmt_layer<'py>(py: Python<'py>, layer: String, mvt_layer: String, tiles: 
     d.set_item("tiles", read)?;
     columns(py, &d, &ts, &out.feats, tz, &spec)?;
     Ok(d)
+}
+
+/// The lines of a roads layer as pmt_layer gave it (part / ring / coord offsets, lon/lat; feat, start, end of its
+/// "connectors" rule and of the rules that hold for a part of a line) that were cut at the cap with nothing placing
+/// those rules: an end on the outer edge of the cell's cap ring of tiles, a rule on part of the length, and either all
+/// of the segment's connectors still in the table (line_anchors drops those off a line it could place) or ones so close
+/// together that they place the rest worse than TIE_MAX_ERR_M. Ascending.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn pmt_cut_lines(part_off: PyReadonlyArray1<i64>, ring_off: PyReadonlyArray1<i64>, coord_off: PyReadonlyArray1<i64>,
+                     lonlat: PyReadonlyArray2<f64>, conn: (PyReadonlyArray1<i32>, PyReadonlyArray1<f32>),
+                     rules: (PyReadonlyArray1<i32>, PyReadonlyArray1<f32>, PyReadonlyArray1<f32>),
+                     cell: (u8, i64, i64), tz: u8, cap: i64) -> PyResult<Vec<usize>> {
+    let (po, ro, co) = (part_off.as_slice()?, ring_off.as_slice()?, coord_off.as_slice()?);
+    let (ll, cf, cs) = (lonlat.as_array(), conn.0.as_slice()?, conn.1.as_slice()?);
+    let (rf, rs, re) = (rules.0.as_slice()?, rules.1.as_slice()?, rules.2.as_slice()?);
+    let bad = || PyValueError::new_err("pmt_cut_lines: the arrays do not fit together");
+    if po.is_empty() || cell.0 < tz || ll.ncols() < 2 || cf.len() != cs.len() || rf.len() != rs.len() || rf.len() != re.len() {
+        return Err(bad());
+    }
+    let n = po.len() - 1;
+    let sh = cell.0 - tz;
+    let (cx, cy) = (cell.1 >> sh, cell.2 >> sh);
+    let world = (1u64 << tz) as f64;
+    let at_cap = |k: usize| -> bool {
+        let (lon, lat) = (ll[[k, 0]], ll[[k, 1]].to_radians());
+        let x = (lon + 180.0) / 360.0 * world;
+        let y = (0.5 - (lat.dtan() + 1.0 / lat.dcos()).dln() / (2.0 * std::f64::consts::PI)) * world;
+        [(x, cx), (y, cy)].iter().any(|&(v, c)| (v - (c - cap) as f64).abs() < 1e-6 || (v - (c + cap + 1) as f64).abs() < 1e-6)
+    };
+    let mut part_rule = vec![false; n];
+    for k in 0..rf.len() {
+        if rf[k] >= 0 && (rf[k] as usize) < n && (rs[k] > 0.0 || re[k] < 1.0) {
+            part_rule[rf[k] as usize] = true;
+        }
+    }
+    let mut ends: Vec<(usize, f64, f64)> = vec![(0, f64::INFINITY, f64::NEG_INFINITY); n];
+    for k in 0..cf.len() {
+        if cf[k] >= 0 && (cf[k] as usize) < n {
+            let e = &mut ends[cf[k] as usize];
+            *e = (e.0 + 1, e.1.min(cs[k] as f64), e.2.max(cs[k] as f64));
+        }
+    }
+    let mut out = vec![];
+    for i in 0..n {
+        if !part_rule[i] {
+            continue;
+        }
+        let (a, b) = (po[i] as usize, po[i + 1] as usize);
+        if a >= b || b >= ro.len() || ro[b] as usize >= co.len() {
+            if a < b { return Err(bad()); }
+            continue;
+        }
+        let (r0, r1) = (ro[a] as usize, ro[b] as usize);
+        let (mut cut, mut len) = (false, 0.0);
+        for r in r0..r1 {
+            let (c0, c1) = (co[r] as usize, co[r + 1] as usize);
+            if c1 > ll.nrows() || c1 < c0 {
+                return Err(bad());
+            }
+            if c1 - c0 < 2 {
+                continue;
+            }
+            cut |= at_cap(c0) || at_cap(c1 - 1);
+            let k = ll[[c0, 1]].to_radians().dcos();
+            for j in c0 + 1..c1 {
+                len += (((ll[[j, 0]] - ll[[j - 1, 0]]) * k).sq() + (ll[[j, 1]] - ll[[j - 1, 1]]).sq()).sqrt() * 111320.0;
+            }
+        }
+        if !cut || len <= 0.0 {
+            continue;
+        }
+        let (m, lo, hi) = ends[i];
+        let grid = 2.0 * std::f64::consts::PI * 6378137.0 * ll[[co[r0] as usize, 1]].to_radians().dcos() / (world * EXT);
+        if m < 2 || lo <= 0.0 && hi >= 1.0 || lo.max(1.0 - hi) * grid > TIE_MAX_ERR_M * (hi - lo) {
+            out.push(i);
+        }
+    }
+    Ok(out)
 }
 
 fn columns(py: Python<'_>, d: &Bound<'_, PyDict>, tiles: &[Tile], feats: &[Built], tz: u8, spec: &Spec)

@@ -1856,6 +1856,57 @@ class MapData:
         self.osmfuel.warm(kind)
 
     def layer_arrays(self, key, layer, kind="demand"):
+        """(arrays, hit) of one cell's layer (_stored_arrays); the roads with their long lines whole (_whole_roads)."""
+        arrays, hit = self._stored_arrays(key, layer, kind)
+        return self._whole_roads(_key(key), arrays, hit, kind) if layer == "roads" else (arrays, hit)
+
+    def _made_whole(self, key, arrays, kind):
+        """A roads layer's arrays with its cut lines followed to their ends (pmtiles.cut_lines / whole_lines), marked
+        "whole"; None where it has none (or they are the parquet files', always whole). A road longer than the tiles
+        read round a cell has its bridges as shares of its whole length: they stood up to about 1 km off, another place
+        in each cell (GitHub #1768). The cells on disk, on the CDN (cip.py, bnwt.py) and in the tiles all have such
+        lines, so they are looked for here, after any of them. Raises what the tiles' reads raise."""
+        if isinstance(arrays, StandIn) or "whole" in arrays or "ids" not in arrays or not self._pmt("roads"):
+            return None
+        f = mapgeom.Features.from_arrays("roads", {k: v for k, v in arrays.items()
+                                                   if k not in ("provenance", "en.local")}, "")
+        cut = self.pmtiles.cut_lines(key, f)
+        if not cut:
+            return None
+        g = self.pmtiles.whole_lines(key, f.ids[cut], kind)
+        ox, oy = mapcells.owner(g.attrs["cx"], g.attrs["cy"], key.z)
+        g.own = (ox == key.x) & (oy == key.y)
+        out = _layer_arrays(mapgeom.swap(f, g))
+        out["provenance"], out["whole"] = arrays["provenance"], np.array(True)
+        return out
+
+    def _whole_roads(self, key, arrays, hit, kind):
+        """layer_arrays' answer for the roads: arrays, or _made_whole's, stored as the cell's file (read before its CIP
+        cell). Where the tiles cannot be read: arrays as a StandIn, asked again after STAND_IN_S."""
+        path = self.path(key, "roads")
+        late = path + "#whole"
+        try:
+            got = self._stand_in_get(late, kind)
+            if got is not None:
+                return got, False
+            with self._key_lock(key, "roads"):
+                made = self._made_whole(key, arrays, kind)
+                if made is None:
+                    return arrays, hit
+                self._store(path, made)
+            self._stand_in_drop(late)
+            return self._mirrored(key, "roads", path, made), False
+        except Exception as e:
+            if refusal_raises(e, kind):
+                raise
+            log.warning("mapdata roads %s: a long road's tiles failed (%s: %s): its bridges may stand off their places",
+                        key, type(e).__name__, e)
+            revisit.fault()
+            got = StandIn(arrays)
+            since = self._stand_in_put(late, got, None, kind) if kind in _FALLBACK_KINDS else None
+            return (_fresh(got, since) if since is not None else got), False
+
+    def _stored_arrays(self, key, layer, kind="demand"):
         """(arrays, hit) of one cell's layer: from the cache, or built and cached. A StandIn (a dict) when the tiles
         failed and these are the parquet cell's, stored or built now, with or without a provenance record
         (_decoded_layer marks the layer); that fallback's outcome, its arrays or its error, kept STAND_IN_S
@@ -2555,6 +2606,8 @@ class MapData:
                 return False
             try:
                 arrays = self._build(key, layer, "predownload")
+                if layer == "roads" and "_fallback" not in arrays:
+                    arrays = self._made_whole(key, arrays, "predownload") or arrays
                 dest = path
                 if arrays.pop("_fallback", None) is not None:
                     dest = self.path(key, layer, parquet=True)      # (as layer_arrays: with the parquet cells)

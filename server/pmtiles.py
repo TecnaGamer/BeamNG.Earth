@@ -71,7 +71,9 @@ CAP = {14: 6, 13: 3}        # rings of tiles round the cell's a feature is follo
 POINT_LAYERS = ("connectors", "places")    # (their cell's tile alone; the others ask its 8 neighbours with it: most
                                            # features that cross its edges end in them, one round instead of two)
 MAX_ROUNDS = 8              # fetch rounds per layer (each the tiles the features still need)
+FAR_ROUNDS = 16             # the same for whole_lines, which follows them past CAP (about four tiles a round)
 HEAD_BYTES = 16384          # the first read of an archive: header (127 B) + root directory
+PART_RULES = ("flags", "level", "surface", "width", "src_ways")     # (what a cut line's lost place spoils: cut_lines)
 MERGE_GAP = 64 * 1024       # tiles closer than this in the archive are read in one range
 RANK_TTL_S = 6 * 3600.0
 DEMOTE_S = 300.0
@@ -482,6 +484,42 @@ class Reader:
         log.debug("pmtiles %s %s: %d tiles in %d rounds, %.2f s, %d partial", layer, cell, len(r["tiles"]),
                   r["rounds"], time.perf_counter() - t0, len(r["partial_ids"]))
         return self._features(layer, spec, r)
+
+    def cut_lines(self, cell, f):
+        """The indices of roads Features f (cell's, as query gave it) cut at CAP whose bridges, surfaces and lanes lie
+        off their places: those are shares of the whole segment, and nothing says which part of it f has
+        (earthfast.pmt_cut_lines). [] with a kernel that cannot follow them."""
+        if not hasattr(fast._ef, "pmt_cut_lines") or not len(f):
+            return []
+        i64 = lambda a: np.ascontiguousarray(a, np.int64)       # noqa: E731
+        cat = lambda c, t: np.ascontiguousarray(                # noqa: E731
+            np.concatenate([np.asarray(getattr(f.rules[k], c)) for k in PART_RULES if k in f.rules] or [np.zeros(0)]), t)
+        con = f.rules.get("connectors")
+        con = (np.zeros(0, np.int32), np.zeros(0, np.float32)) if con is None else \
+            (np.ascontiguousarray(con.feature, np.int32), np.ascontiguousarray(con.start, np.float32))
+        tz = THEME_ZOOM["transportation"]
+        cut = fast._ef.pmt_cut_lines(i64(f.part_off), i64(f.ring_off), i64(f.coord_off),
+                                     np.ascontiguousarray(f.lonlat, np.float64).reshape(-1, 2), con,
+                                     (cat("feature", np.int32), cat("start", np.float32), cat("end", np.float32)),
+                                     (cell.z, cell.x, cell.y), tz, CAP[tz])
+        return [i for i in cut if str(f.attrs["subtype"][i]) in ("road", "rail")]
+
+    def whole_lines(self, cell, ids, kind="demand"):
+        """The roads Features ids of cell followed past CAP to their ends (pmtiles.rs FAR_CAP at most)."""
+        spec = overture.LAYERS["roads"]
+        theme, first = self.tiles_for("roads", cell)
+        arch, tz = self.archive(theme), THEME_ZOOM[theme]
+
+        def fetch(need):
+            got = arch.tiles([tuple(t) for t in need], kind)
+            return [got[tuple(t)] for t in need]
+        r = fast._ef.pmt_layer("roads", spec["type"], [(z, x, y, b) for (z, x, y), b in sorted(arch.tiles(first, kind).items())],
+                               (cell.z, cell.x, cell.y), tz, text=list(spec.get("text", ())),
+                               float=list(spec.get("float", ())), boolean=list(spec.get("bool", ())),
+                               clip=bool(spec["clip"]), road_rules=True, src_own=True, cap=CAP[tz], fetch=fetch,
+                               max_rounds=FAR_ROUNDS, cache_key=f"{self.release}/{theme}/{arch.head(kind)[2] or ''}",
+                               only=[str(i) for i in ids])
+        return self._features("roads", spec, r)[0]
 
     @staticmethod
     def _features(layer, spec, r):

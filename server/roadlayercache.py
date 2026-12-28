@@ -31,7 +31,7 @@ import mapgeom
 log = logging.getLogger("earthd.roadlayercache")
 
 ON = os.environ.get("BNE_ROADS_DEC", "on") not in ("off", "0", "false")
-FORMAT = 2                  # (2: the OSM road tags' build in the key, joined at the decode: mapdata roads 10)
+FORMAT = 3                  # (3: a long road's lanes from its ways in the cell, osmtags.join, GitHub #1768; 2: the OSM road tags' build in the key, joined at the decode: mapdata roads 10)
 # kept on the layer beside its arrays (_lane_section_joints: lanesections' joints as the split made them, before
 # the bends were rounded: read from the rounded lines instead, a slip road's mouth stood elsewhere and one building of
 # an I-83 tile was cut differently, 2026-11-12)

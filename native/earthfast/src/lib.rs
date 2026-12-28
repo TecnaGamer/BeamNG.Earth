@@ -7166,6 +7166,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pmtiles::pmt_header, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_find, m)?)?;
     m.add_function(wrap_pyfunction!(pmtiles::pmt_layer, m)?)?;
+    m.add_function(wrap_pyfunction!(pmtiles::pmt_cut_lines, m)?)?;
     // 206: pmtiles (Overture's own PMTiles archives: header, directories, MVT decode, a cell's layer whole from its
     // tiles, server/pmtiles.py; 205 left to another branch)
     // 207: farglobal::far_normal_err and far_global_mesh's 11th value err_n (the far terrain's pixel-error LOD, the
@@ -7696,6 +7697,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(textcol::text_column, m)?)?;
     // 454: the full port's mapgeom.text_column (textcol: the decode's text attributes as one "<U" array)
     m.add_function(wrap_pyfunction!(osmjoin::osm_join, m)?)?;
+    m.add_function(wrap_pyfunction!(osmjoin::osm_own_way_lanes, m)?)?;      // (no VERSION: osmtags asks for the name)
     // 455: the full port's osmtags.join columns (osmjoin: way ids, the same-named ways, the float and text columns,
     // the lanes of the same-named way going the same way; roadlanes.join stays Python)
     m.add_function(wrap_pyfunction!(lanesjoin::lane_count, m)?)?;

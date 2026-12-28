@@ -655,6 +655,7 @@ def join(feats, tags, geometry=None):
     be one carriageway of the road the segment draws. A way without a lane count takes the count of the same-named way
     around it going the same way (one-way or not): OpenStreetMap's lanes ahead of the class's width (Portland's
     arterials carry lanes on some of their ways only, the rest were drawn at the class's guess, the user 2026-10-27).
+    A segment of several ways whose main one is not in the cell takes the count of those that are (osm_own_way_lanes).
     earthfast osmjoin::osm_join; roadlanes.join after it. Input contract (R2a): feats.attrs an exact dict whose
     src_record / name / class columns are of the contract, tags osm_tags' exact dict of int way ids -> exact dicts,
     int64 offsets and a float64 (k, 2) lonlat; anything else TypeError."""
@@ -665,6 +666,11 @@ def join(feats, tags, geometry=None):
     ids = fast._ef.osm_join(feats.attrs, tags, len(feats), feats.part_off, feats.ring_off, feats.coord_off,
                             feats.lonlat, list(FLOATS), list(TEXTS), sorted(roadlanes.HIGHWAYS), list(ONEWAY_YES),
                             way_id, mg.text_column)
+    lane_ids, src = ids, feats.rules.get("src_ways")
+    if src is not None and len(src) and hasattr(fast._ef, "osm_own_way_lanes"):
+        lane_ids = fast._ef.osm_own_way_lanes(feats.attrs, tags, ids, np.ascontiguousarray(src.feature, np.int32),
+                                              src.value, np.ascontiguousarray(src.start, np.float32),
+                                              np.ascontiguousarray(src.end, np.float32), way_id)
     # Road cells store source IDs; direct lighting is resolved at decode with the current OSM tags.
     import standalonepaths
     if standalonepaths.enabled() and "class" in feats.attrs:
@@ -681,5 +687,5 @@ def join(feats, tags, geometry=None):
                      for i, record, start, end in zip(sources.feature, sources.value, sources.start, sources.end)
                      if path_mask[i]]
             feats.rules["osm_lighting"] = mg.rule_table(spans)
-    roadlanes.join(feats, tags, ids, geometry)
+    roadlanes.join(feats, tags, lane_ids, geometry)
     return feats

@@ -482,6 +482,91 @@ class LongLineTest(Base):
         self.assertEqual(len(f.rules["connectors"].for_feature(i)), 5)
 
 
+class LongRoadTest(Base):
+    """A motorway of 21 tiles between two junctions, its only connectors its two ends' (GitHub #1768, the Ohio Turnpike):
+    read from a cell in its middle it comes cut at CAP, and its bridge, a share of the whole segment, stood off its
+    place, another one in each cell. The roads layer has it whole."""
+    N, AT = 21, (0.52, 0.53)
+
+    def setUp(self):
+        super().setUp()
+        if not hasattr(fast._ef, "pmt_cut_lines"):
+            self.skipTest("an earthfast without pmt_cut_lines (cut lines stay as before)")
+        self.enterContext(mock.patch.object(mapdata, "MAP_SOURCE", "pmtiles"))
+        xs = [CELL.x + k for k in range(self.N)]
+        self.x0, self.x1 = xs[0] * EXT + 100, xs[-1] * EXT + 3996
+        props = {"id": "road-long", "subtype": "road", "class": "motorway",
+                 "connectors": [{"connector_id": "k0", "at": 0.0}, {"connector_id": "k1", "at": 1.0}],
+                 "road_flags": [{"values": ["is_bridge"], "between": list(self.AT)}],
+                 "level_rules": [{"value": 1, "between": list(self.AT)}],
+                 "sources": [{"dataset": "OpenStreetMap", "license": "ODbL-1.0", "record_id": "w9@1"}]}
+        short = {"id": "road-short", "subtype": "road", "class": "residential",
+                 "sources": [{"dataset": "OpenStreetMap", "license": "ODbL-1.0", "record_id": "w8@1"}]}
+        tiles = {}
+        for k, x in enumerate(xs):
+            a, b = 100 if k == 0 else -64, 3996 if k == self.N - 1 else 4160
+            seg = [(2, [[(a, 2048), (b, 2048)]], props), (2, [[(500, 500), (900, 700)]], dict(short, id=f"road-short-{k}"))]
+            tiles[(14, x, CELL.y)] = mvt({"segment": seg})
+        self.files = {"transportation.pmtiles": archive(tiles)}
+        self.keys = [mapcells.CellKey(14, xs[k], CELL.y) for k in (0, 9, 11)]
+
+    def md(self):
+        f = FakeFetcher(self.files)
+        md = mapdata.MapData(cache_dir=self.tmp, fetcher=f)
+        self.addCleanup(md.close)
+        md._osm_read = lambda key, kind: ({}, [], lambda need: {}, "layercake")
+        md._osm_warm = lambda key, kind: None
+        md.osmtags = mock.Mock()
+        return md, f
+
+    def bridge_x(self, arrays):
+        """x (world units) of the bridge's two ends as the layer puts them."""
+        f = mg.Features.from_arrays("roads", {k: v for k, v in arrays.items() if k != "provenance"}, "")
+        i = f.index("road-long")
+        a, b = LongLineTest.span(f, i)
+        (_, s, e), = f.rules["level"].for_feature(i)
+        return a + float(s) * (b - a), a + float(e) * (b - a)
+
+    def test_every_cell_has_the_bridge_in_its_place(self):
+        want = [self.x0 + v * (self.x1 - self.x0) for v in self.AT]
+        r, _ = self.reader(self.files)
+        f, _ = r.query("roads", self.keys[2])
+        a, b = LongLineTest.span(f, f.index("road-long"))
+        self.assertLess(b - a, self.x1 - self.x0 - EXT, "the case: the cell's own tiles give it cut")
+        self.assertEqual(r.cut_lines(self.keys[2], f), [f.index("road-long")])
+        md, _ = self.md()
+        for key in self.keys:
+            arrays, _hit = md.layer_arrays(key, "roads")
+            self.assertNotIsInstance(arrays, mapdata.StandIn)
+            for got, w in zip(self.bridge_x(arrays), want):
+                self.assertAlmostEqual(got, w, delta=EXT * 0.01, msg=str(key))
+
+    def test_kept_and_not_asked_again(self):
+        md, f = self.md()
+        first, _ = md.layer_arrays(self.keys[1], "roads")
+        n = len(f.seen)
+        again, hit = md.layer_arrays(self.keys[1], "roads")
+        self.assertTrue(hit)
+        self.assertEqual(len(f.seen), n)
+        self.assertEqual(self.bridge_x(first), self.bridge_x(again))
+        self.assertEqual(sorted(map(str, first["ids"])), ["road-long"] + [f"road-short-{k}" for k in (9,)])
+
+    def test_a_saved_area_has_it_whole(self):
+        md, _ = self.md()
+        self.assertIs(md.predownload(self.keys[2], "roads"), True)
+        self.assertIn("whole", np.load(md.path(self.keys[2], "roads")))
+
+    def test_tiles_down_the_cut_one_stands_in(self):
+        md, _ = self.md()
+        import revisit
+        before = revisit.faults()
+        with mock.patch.object(md.pmtiles, "whole_lines", side_effect=netfetch.HostUnavailable("down", "u", "h")):
+            arrays, _hit = md.layer_arrays(self.keys[2], "roads")
+        self.assertIsInstance(arrays, mapdata.StandIn)
+        self.assertGreater(revisit.faults(), before)
+        self.assertNotIn("whole", np.load(md.path(self.keys[2], "roads")), "the cell's file stays to be made whole")
+
+
 class BuildingsTest(Base):
     def test_polygon_across_the_edge_is_whole(self):
         r, _ = self.reader({"buildings.pmtiles": archive(buildings())})
