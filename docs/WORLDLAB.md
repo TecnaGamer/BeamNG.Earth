@@ -25,7 +25,8 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
 4. `pick X Y` with the same camera and `--size` says what a pixel is: object id, material, triangle, height, latitude
    and longitude, when it came, and the number of its message in `messages.jsonl` (counted from 0).
 5. Change the code, `capture` again to another folder, `compare` the two. `--server-dir` runs another checkout's server;
-   `--env NAME=VALUE` tries a server setting. For a change of the roads, `compare A B --drive`.
+   `--env NAME=VALUE` tries a server setting. `compare` says where floor, road or headroom was lost, gained or moved; for a
+   change of the roads add `--drive`.
 
 **The world is a new player's.** The server gets the settings a player has who changed none: `start.py`'s own code puts
 the switches that are on by default into its environment and picks the map data's release, and the view distance (to the
@@ -62,7 +63,7 @@ All but `view` take `--json`. `COMMAND --help` lists every option.
 | `check DIR` | Findings; exit status 1 when one is an error. `--only roads,items`. |
 | `drive DIR` | Drives a car and a truck down every lane of the AI's roads; exit status 1 when an error was found or nothing could be judged. `--vehicle car`, `--near LAT,LON,M`. See below. |
 | `report DIR` | When each kind of tile came and how far round the car it was complete, tiles sent again (and how many of those were unchanged), triangles / materials / MB on screen, the server's CPU, memory, jobs, waits and downloads. |
-| `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ. `--drive` also drives both and says which road faults are new, worse, better or fixed; exit status 1 when one that is new or worse is an error, or nothing could be judged. See [below](#road-faults-before-and-after-a-change). |
+| `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ; where floor, drawn road or headroom was lost, gained or moved ([below](#floor-road-and-headroom-before-and-after-a-change)). `--drive` also drives both and says which road faults are new, worse, better or fixed; exit status 1 when one that is new or worse is an error, or nothing could be judged. See [below](#road-faults-before-and-after-a-change). |
 | `pack LAT LON --out FILE` | Keeps the downloads one place is built from in one zip file, and proves it: see [Map data packs](#map-data-packs-captures-without-a-network). |
 | `capture --pack FILE --out DIR` | The world of a pack, from its files alone and with no network. Exit status 1 when anything was missing. |
 | `view DIR` | Serves the recording to the browser viewer's page ([VIEWER.md](VIEWER.md)) on 127.0.0.1. No earthd and no Rust build. |
@@ -154,6 +155,51 @@ Limits:
 - A few centimetres can make one kind of fault another: a 0.33 m kerb is a `scrape`, one of 0.36 m is `blocked`, and so new.
   `a_has` shows what it was. A road whose nodes moved a little can do that too, as it is looked at every 0.25 m.
 - A fault that only became an error because its road is now a major one is the same.
+
+## Floor, road and headroom before and after a change
+
+`compare A B` also looks straight down on both worlds, in squares of 0.5 m, wherever a solid shape, the drawn road or the
+terrain block is not the same, and pairs what it finds there by height. So a deck and the street under it are two floors,
+and a shape that is only cut up or named in another way is no difference. It says how many m² of each change there are, how
+much of it is on a road, and for each place where it is, a camera and the sizes.
+
+| Change | Means |
+|---|---|
+| floor lost, gained | Something solid to drive or stand on is in one and not in the other within 3 m up or down. Ground is lost only where there is a hole. `above_next_m` is how far under it the next solid thing is in the other capture, `nothing_below_m2` for how much of it there is none, `under_ground_m2` for how much of it the ground is now over it (a bridge that became a bank). |
+| floor lowered, raised | By 0.05 m or more; the ground by any height. `most_m` is the most, and there the place's position is; `mean_m` the mean, `most_on_road_m` the most on the road if that is another. |
+| headroom lost, gained | The room over a floor changed by 0.1 m or more. Room over 5 m counts as 5. `room_m_a`, `room_m_b` are those of the lowest spot, `on_road_m` those of the lowest on the road if that is another; `under` is what hangs or stands over that lowest spot. Room 0: a building, a railway's track (`rail`, `railcol`) or a wall stands on it. |
+| drawn road lost, gained | The road as it is drawn. Whether there is a floor under it is told apart. |
+| drawn road lowered, raised | Against its floor: the sizes are by how much more it moved than the floor under it. Where one capture has no floor under it, by how much it moved. |
+
+A floor is the terrain, a deck, a tunnel, a sidewalk: what `drive` takes for solid and what looks up, has 1 m of room (0.2 m
+where it carries the drawn road), and is no building, rail or barrier. "On a road" is where the drawn road lies on it.
+The text shows four places of each change, those with the most road first; `--json` has all, under `surfaces`.
+
+`camera` is for both captures (`render A --camera ...`, `render B --camera ...`): beside the place where that has a clear view,
+else from the air. Where the two need other ones, `camera` is for B and `camera_a` for A. `camera_of` is there when the
+place's own position is hidden in one of them and the camera shows another part of it. `no_clear_view` names the captures in
+which something solid is before it. With `ab` none was found, and `camera` is only a look from straight above: `pick` at its
+middle names what is over the place, and `--hide` with that kind takes it away, but also the place itself where that is of the
+same kind, such as a deck under a deck. Trees do not count.
+`--near LAT,LON[,M]` looks only there.
+
+These are differences, not faults, and do not change the exit status: a new bridge is a floor gained. Whether one can drive on
+it is what `--drive` tells.
+
+Limits:
+- Only the terrain block without its outer 4 m is looked at, and only where both captures have it. Road triangles that differ
+  outside it are counted in a note.
+- What a road tile brings that has not come yet in a capture that had not finished loading is not judged, and is counted.
+- Strips under 1 m wide are only counted, unless they are floor or headroom lost on a road; so are spots under 0.5 m². A slot
+  narrower than 0.5 m can fall between two squares: `--drive` finds those where a wheel goes.
+- An upright wall has no area seen from above. A new one on a road is told where its top is wide enough.
+- Which floor of the one world is which of the other goes by height and by which carries the road. A road moved by more than
+  3 m is a floor lost and one gained.
+- Trees, street furniture, placed guard rails and jersey barriers, and snowbanks are not looked at (`drive` tells all but the
+  snowbanks as `item`).
+- A part of a building that has no underside, such as the edge beam of a parking garage, counts as standing on the floor.
+
+It takes some seconds, and up to a minute where nearly everything in a big city differs.
 
 ## Map data packs: captures without a network
 
