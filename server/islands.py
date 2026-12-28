@@ -133,7 +133,7 @@ def ring_directions(roads_list, left_hand=False):
     both decide the same. Mapped one-way directions take precedence; missing directions follow the ring's mapped
     circulation, or the driving side when none is mapped. Sorting makes inference independent of cell/load order."""
     edges, adj = _graph(sorted(roads_list, key=lambda r: r[0]))
-    boxes = _edge_boxes(edges)
+    boxes, flat = _edge_boxes(edges), []
     out = {}
     for cyc in _cycles(edges, adj, RING_MAX_EDGES, RING_MAX_LOOP_M):
         L = sum(edges[k][5] for k, _ in cyc)
@@ -152,7 +152,7 @@ def ring_directions(roads_list, left_hand=False):
         if rnd >= RING_ROUND_ANY or (rnd >= RING_ROUND and oneway_ok):
             # A through road makes this a connected road loop, not a roundabout with a central island.
             members = {k for k, _ in cyc}
-            if any(_crosses(poly, edges[j][2]) for j in _near_edges(boxes, poly) if j not in members):
+            if _crossed_by_any(boxes, edges, poly, members, flat):
                 continue
             forward = along[0] if along else (signed_area > 0) != bool(left_hand)
             for k, fwd in cyc:
@@ -202,7 +202,7 @@ def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False))
     structures: building centres (x, y); a loop round one is a block, not an island. rings False: no curb line traced
     ("ring" and "band" None), for who reads the loops alone."""
     edges, adj = _graph(roads_list)
-    boxes = _edge_boxes(edges)
+    boxes, flat = _edge_boxes(edges), []
     found = []
     for cyc in _cycles(edges, adj, MAX_EDGES, MAX_LOOP_M):
         key = {k for k, _ in cyc}
@@ -226,7 +226,7 @@ def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False))
             continue
         if any(_inside(poly, c) for c in structures):
             continue                                # a building inside: a city block, not an island
-        if any(_crosses(poly, edges[j][2]) for j in _near_edges(boxes, poly) if j not in key):
+        if _crossed_by_any(boxes, edges, poly, key, flat):
             continue                                # a road through it (a turn lane across the triangle, not
                                                     # joined at its corners): the AI drove into the island's curb
                                                     # and backed out, twice (Timisoara 2026-10-15)
@@ -278,23 +278,18 @@ def _edge_boxes(edges):
     return np.concatenate([np.minimum.reduceat(xy, first), np.maximum.reduceat(xy, first)], axis=1)
 
 
-def _near_edges(boxes, poly):
-    """Indices (ascending) of the edges whose box meets loop poly's: only those can have a point inside it (_crosses
-    of every edge for every candidate loop was ~390k calls on one Las Vegas road tile, 2026-11-01)."""
-    if not len(boxes):
-        return ()
-    lo, hi = poly.min(0), poly.max(0)
-    return np.flatnonzero((boxes[:, 0] <= hi[0]) & (boxes[:, 1] <= hi[1]) & (boxes[:, 2] >= lo[0])
-                          & (boxes[:, 3] >= lo[1])).tolist()
-
-
-def _crosses(poly, pts):
-    """Does road pts (k, 3) run through the inside of loop poly (k, 2) (points every ~2 m, those within CROSS_MARGIN_M
-    of the loop's line not counted: roads joining at its corners)?"""
-    xy = np.asarray(pts, np.float64)[:, :2]
-    fast.require(1, "loop_crossed")
-    return fast._ef.loop_crossed(np.ascontiguousarray(poly, np.float64), np.ascontiguousarray(xy),
-                                 float(CROSS_MARGIN_M))
+def _crossed_by_any(boxes, edges, poly, members, flat):
+    """Does an edge that is none of members (indices) run through the inside of loop poly (k, 2) (its points every ~2 m,
+    those within CROSS_MARGIN_M of the loop's line not counted: roads joining at its corners)? Only the edges whose box
+    (_edge_boxes) meets the loop's are walked. flat: the caller's list, empty at first: the edges' points one after
+    another, made at the first question."""
+    fast.require(713, "loop_crossed_any")
+    if not flat:
+        xy = [np.asarray(e[2], np.float64)[:, :2] for e in edges]
+        flat += [np.r_[0, np.cumsum([len(p) for p in xy])].astype(np.int64),
+                 np.ascontiguousarray(np.concatenate(xy) if xy else np.zeros((0, 2)))]
+    return fast._ef.loop_crossed_any(np.ascontiguousarray(poly, np.float64), boxes, flat[0], flat[1],
+                                     sorted(members), float(CROSS_MARGIN_M))
 
 
 def _seg_dist(pts, p):

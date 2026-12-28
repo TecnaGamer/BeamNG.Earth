@@ -33,7 +33,42 @@ use pyo3::prelude::*;
 const MAGIC: &[u8; 8] = b"BNECB\x01\0\0";
 const CACHE_BANDS: usize = 96;
 
-struct Run { ring: u32, pts: Vec<(i32, i32)> }
+struct Run { ring: u32, pts: Vec<(i32, i32)>, b: [i32; 4] }       // (b: x0, y0, x1, y1 of the points)
+
+impl Run {
+    fn new(ring: u32, pts: Vec<(i32, i32)>) -> Run {
+        let mut b = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        for &(x, y) in &pts {
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        }
+        Run { ring, pts, b }
+    }
+
+    /// Whether an odd number of its edges cross the ray from (x, y) (microdegrees) eastward. A run wholly to one side
+    /// of the point needs no walk: a band holds the borders all round the globe, and each lookup walked every edge of
+    /// it.
+    fn odd(&self, x: f64, y: f64) -> bool {
+        let above = |i: usize| self.pts[i].1 as f64 > y;
+        // (a crossing's longitude is its edge's, to far less than the microdegree left here)
+        if self.pts.len() < 2 || y < self.b[1] as f64 || y >= self.b[3] as f64 || (self.b[2] as f64) < x - 1.0 {
+            return false;
+        }
+        if self.b[0] as f64 > x + 1.0 {
+            return above(0) != above(self.pts.len() - 1);       // (every change of side is a crossing)
+        }
+        self.walked(x, y)
+    }
+
+    fn walked(&self, x: f64, y: f64) -> bool {
+        let mut n = 0u32;
+        for w in self.pts.windows(2) {
+            let (x0, y0) = (w[0].0 as f64, w[0].1 as f64);
+            let (x1, y1) = (w[1].0 as f64, w[1].1 as f64);
+            if (y0 > y) != (y1 > y) && x0 + (y - y0) * (x1 - x0) / (y1 - y0) > x { n += 1; }
+        }
+        n % 2 == 1
+    }
+}
 
 pub(crate) struct Map {
     path: String,
@@ -123,7 +158,7 @@ impl Map {
                     o += 8;
                     pts.push((x, y));
                 }
-                runs.push(Run { ring, pts });
+                runs.push(Run::new(ring, pts));
             }
         }
         let b = Arc::new(runs);
@@ -144,13 +179,7 @@ impl Map {
         for r in runs.iter() {
             let c = self.ring_centre[r.ring as usize];
             let x = (lon + 360.0 * ((c - lon) / 360.0).round()) * 1e6;
-            let mut n = 0u32;
-            for w in r.pts.windows(2) {
-                let (x0, y0) = (w[0].0 as f64, w[0].1 as f64);
-                let (x1, y1) = (w[1].0 as f64, w[1].1 as f64);
-                if (y0 > y) != (y1 > y) && x0 + (y - y0) * (x1 - x0) / (y1 - y0) > x { n += 1; }
-            }
-            if n % 2 == 1 { let e = parity.entry(r.ring).or_insert(false); *e = !*e; }
+            if r.odd(x, y) { let e = parity.entry(r.ring).or_insert(false); *e = !*e; }
         }
         // per part: inside its outer ring and none of its holes
         let mut part_in: HashMap<u32, (bool, bool)> = HashMap::new();
@@ -245,6 +274,22 @@ mod tests {
     }
 
     fn sq(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<(f64, f64)> { vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)] }
+
+    #[test]
+    fn a_run_to_one_side_is_counted_without_a_walk() {
+        let mut s = 5u64;
+        let mut rnd = |n: u64| { s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((s >> 33) % n) as i32 };
+        let mut odd = 0;
+        for _ in 0..20000 {
+            let n = 1 + rnd(9) as usize;
+            let at = rnd(60);
+            let run = Run::new(0, (0..n).map(|_| (at + rnd(20), rnd(12))).collect());
+            let (x, y) = (rnd(160) as f64 / 2.0, rnd(26) as f64 / 2.0);
+            assert_eq!(run.odd(x, y), run.walked(x, y));
+            odd += run.odd(x, y) as u32;
+        }
+        assert!(odd > 1000, "{odd}");
+    }
 
     #[test]
     fn parts_holes_overlaps_and_the_date_line() {

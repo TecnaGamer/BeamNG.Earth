@@ -202,6 +202,8 @@ mod stageshare;
 mod terrainpacks;
 mod classgrid;
 mod frontage;
+mod frontrefine;
+mod linethin;
 mod furnstations;
 mod delineators;
 mod stationgeom;
@@ -789,7 +791,9 @@ fn segment_crossings_lists(py: Python<'_>, parts: Vec<PyReadonlyArray2<'_, f64>>
 pub(crate) fn segment_crossings_core(pa: numpy::ndarray::ArrayView2<f64>, ps: numpy::ndarray::ArrayView1<i64>,
                                      ga: numpy::ndarray::ArrayView2<f64>, gs: numpy::ndarray::ArrayView1<i64>)
                                      -> Vec<(usize, usize, f64, f64, f64)> {
-    segment_crossings_scan::<false>(pa, ps, ga, gs)
+    // (a part's runs of segments the ground segment cannot cross passed over, as for the railways: the same arithmetic
+    // bounded, so the same crossings; a viaduct's 600 segments were each tried against every street round it)
+    segment_crossings_scan::<true>(pa, ps, ga, gs)
 }
 
 fn segment_crossings_scan<const RAIL_RUNS: bool>(pa: numpy::ndarray::ArrayView2<f64>, ps: numpy::ndarray::ArrayView1<i64>,
@@ -3504,8 +3508,31 @@ fn polyline_min_dist(l: &numpy::ndarray::ArrayView2<f64>, px: f64, py: f64) -> f
 /// ~2 m inside the loop (even-odd) and farther than margin from the loop's closed line.
 #[pyfunction]
 fn loop_crossed(poly: PyReadonlyArray2<f64>, pts: PyReadonlyArray2<f64>, margin: f64) -> bool {
-    let pl = poly.as_array();
-    let p = pts.as_array();
+    loop_crossed_by(&poly.as_array(), &pts.as_array(), margin)
+}
+
+/// Whether one of the roads (road k: xy[off[k]..off[k + 1]], its box boxes[k] x0, y0, x1, y1) but those of skip runs
+/// through the inside of the loop poly: loop_crossed of each whose box meets the loop's. (islands.find asked road by
+/// road: the hundreds of thousands of loops of a bundle of one-way streets.)
+#[pyfunction]
+fn loop_crossed_any(poly: PyReadonlyArray2<f64>, boxes: PyReadonlyArray2<f64>, off: PyReadonlyArray1<i64>,
+                    xy: PyReadonlyArray2<f64>, skip: Vec<usize>, margin: f64) -> PyResult<bool> {
+    let (pl, b, off, xy) = (poly.as_array(), boxes.as_array(), off.as_slice()?, xy.as_array());
+    if b.ncols() != 4 || off.len() != b.nrows() + 1 || off.windows(2).any(|w| w[0] < 0 || w[0] > w[1])
+        || off[off.len() - 1] as usize > xy.nrows() {
+        return Err(pyo3::exceptions::PyValueError::new_err("loop_crossed_any: inconsistent roads"));
+    }
+    let (mut lx, mut ly, mut hx, mut hy) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for r in pl.rows() {
+        lx = lx.min(r[0]); hx = hx.max(r[0]);
+        ly = ly.min(r[1]); hy = hy.max(r[1]);
+    }
+    Ok((0..b.nrows()).any(|k| b[[k, 0]] <= hx && b[[k, 1]] <= hy && b[[k, 2]] >= lx && b[[k, 3]] >= ly
+        && !skip.contains(&k)
+        && loop_crossed_by(&pl, &xy.slice(numpy::ndarray::s![off[k] as usize..off[k + 1] as usize, ..]), margin)))
+}
+
+fn loop_crossed_by(pl: &numpy::ndarray::ArrayView2<f64>, p: &numpy::ndarray::ArrayView2<f64>, margin: f64) -> bool {
     let n = pl.nrows();
     if n == 0 || p.nrows() == 0 {
         return false;
@@ -6943,6 +6970,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mip_levels, m)?)?;
     m.add_function(wrap_pyfunction!(srgb_monotonic, m)?)?;
     m.add_function(wrap_pyfunction!(loop_crossed, m)?)?;
+    m.add_function(wrap_pyfunction!(loop_crossed_any, m)?)?;
     m.add_function(wrap_pyfunction!(any_within, m)?)?;
     m.add_function(wrap_pyfunction!(shared_walls, m)?)?;
     m.add_function(wrap_pyfunction!(tangents, m)?)?;
@@ -7004,6 +7032,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(deck_edges_covered, m)?)?;
     m.add_function(wrap_pyfunction!(points_near_segments, m)?)?;
     m.add_function(wrap_pyfunction!(openclear::over_tunnel, m)?)?;
+    m.add_function(wrap_pyfunction!(openclear::over_tunnels, m)?)?;
     m.add_function(wrap_pyfunction!(veg_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(follow_tris, m)?)?;
     m.add_function(wrap_pyfunction!(sharp_probes, m)?)?;
@@ -8010,6 +8039,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(townwalk::town_brick, m)?)?;
     m.add_function(wrap_pyfunction!(townwalk::town_slab, m)?)?;
     m.add_function(wrap_pyfunction!(frontage::town::town_paving, m)?)?;
+    m.add_function(wrap_pyfunction!(frontrefine::frontage_refine, m)?)?;
+    m.add_function(wrap_pyfunction!(linethin::line_thin, m)?)?;
+    m.add_function(wrap_pyfunction!(linethin::line_thin_xy, m)?)?;
+    m.add_function(wrap_pyfunction!(linethin::seg_dists, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_area_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_weld, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::town::town_outline, m)?)?;
@@ -8264,6 +8297,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 712 (tq712; 705-711 are taken): the winter road kernels' results (snow.rs, snowpack.rs, roadstate.rs) changed under
     // 704, no new interface: a 704 module from before them must not pass fast.MIN_VERSION.
     // 716 (2026-12-28): 711 and 712 together, no other change: a module of only one of them must not pass.
-    m.add("VERSION", 716)?;  // (716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // 717 (the lanes of 2026-12-28 together): 713 (PRs #2272-#2279): frontage_refine, line_thin, line_thin_xy, seg_dists,
+    // ring_area2 (their Python is gone), loop_crossed_any, openclear::over_tunnels; and without a new call: deckground.rs'
+    // and segment_crossings' boxes, countrymap.rs' run boxes, islands.rs' way home, restore_tiles.rs' photo digest.
+    m.add("VERSION", 717)?;  // (717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }
