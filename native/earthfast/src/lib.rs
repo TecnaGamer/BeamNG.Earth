@@ -80,6 +80,7 @@ mod roadsmooth;
 mod roadshape;
 mod shore;
 mod photofill;
+mod pitches;
 mod ambience;
 mod snow; // winter W1 (BNE_WINTER): the hourly integer snow kernel (server/snow.py)
 mod gradeguard;
@@ -7796,6 +7797,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railspans::rail_span_clip, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_hits, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_distance, m)?)?;
+    m.add_function(wrap_pyfunction!(railspans::rail_bridge_ends, m)?)?;
     // 487: the full port's railways._span_underpasses / _clip / _underpass_masks / _underpass_distance (railspans: a
     // node window's parts over the road tunnels and cut to the window in one call)
     m.add_function(wrap_pyfunction!(structures::heights::structure_heights, m)?)?;
@@ -8000,6 +8002,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::block_height_at, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_dry_west, m)?)?;
     // 564: merged
+    // (PR #1556, the next number): rail_bridge_ends, bus_wall_run; rail_pier_obstacles keeps a motorway's or trunk road's piers off the verge beyond its carriageway
+    // (railways.PIER_SHOULDER_ON)
     railmesh::register(m)?;
     railstations::register(m)?;
     catenary::register(m)?;
@@ -8082,6 +8086,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // seat_plan: roadsys_seat_plan; roadsys_handover_zone's zpre / tops, RoadsysEnds.seat_band)
     m.add_function(wrap_pyfunction!(embank::embank_lift, m)?)?;
     m.add_function(wrap_pyfunction!(embank::embank_along, m)?)?;
+    pitches::register(m)?;       // (sports pitches' lines: pitch_tags / pitch_lines / pitch_within / pitch_chunks)
     // 644: snow::snow_band_table_relief (W2's band table cut to the cell's real relief; 642 / 643 are taken by the
     // tunnels' and the roads' branches)
     // 647: airtraffic::adsb_compact / adsbdb_route (live air traffic: an ADS-B network's answer as the mod's rows, an

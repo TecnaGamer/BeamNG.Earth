@@ -177,21 +177,22 @@ const DETAIL: [Detail; NKINDS] = [
 /// A kind's pattern along its polygon's rows (stage 2): u along the rows, v across them (m, world-locked; phase m
 /// added across), the texel's distance into its region (m): a luminance factor and a colour to lerp to with a weight
 /// (pitch lines, headstones). Deterministic: hashes and arithmetic.
-fn pattern(k: u8, u: f64, v: f64, inside_m: f64, phase: f64) -> (f32, [f32; 3], f32) {
+fn pattern(k: u8, u: f64, v: f64, inside_m: f64, phase: f64, own_lines: bool) -> (f32, [f32; 3], f32) {
     let none = (1.0f32, [0.0f32; 3], 0.0f32);
     let line = [226.0f32, 226.0, 220.0];
     let v = v + phase;
     match k {
         TURF | ARTTURF => {
             // the pitch's outline 1.5-3 m in (inside the border's antialiasing); mown stripes 6 m wide along the rows
-            if (1.5..3.0).contains(&inside_m) {
+            // (own_lines: the pitch has its sport's real lines on the road mesh, pitches.rs)
+            if !own_lines && (1.5..3.0).contains(&inside_m) {
                 return (1.0, line, 0.75);
             }
             let s = (v / 6.0).floor() as i64;
             (if s.rem_euclid(2) == 0 { 1.05 } else { 0.95 }, [0.0; 3], 0.0)
         }
         CLAY | TARTAN | COURT => {
-            if (1.5..3.0).contains(&inside_m) { (1.0, line, 0.7) } else { none }
+            if !own_lines && (1.5..3.0).contains(&inside_m) { (1.0, line, 0.7) } else { none }
         }
         ORCHARD => {
             // trees every 5 m in rows 6 m apart: crowns 1.9 m round their middle, darker
@@ -1157,7 +1158,9 @@ fn gen_ground_impl<'py>(py: Python<'py>, s2: PyReadonlyArray3<'py, u8>, kind: Py
     let region: Vec<u32> = region.iter().copied().collect();
     let canopy: Vec<u8> = canopy.iter().copied().collect();
     let poly: Vec<u32> = poly.iter().copied().collect();
-    let dirs: Vec<(f64, f64, f64)> = (0..pphase.len()).map(|p| (pdir[[p, 0]], pdir[[p, 1]], pphase[p])).collect();
+    let own_lines = |p: usize| pdir.shape()[1] > 2 && pdir[[p, 2]] > 0.5;
+    let dirs: Vec<(f64, f64, f64, bool)> =
+        (0..pphase.len()).map(|p| (pdir[[p, 0]], pdir[[p, 1]], pphase[p], own_lines(p))).collect();
     // (water and the surfaces (MIX): the region's colour everywhere, not the photo's inside)
     let flat = |k: u8| k == WATER || MIX[k as usize] > 0.0;
     if floor.as_ref().is_some_and(|f| f.len() != n * n) {
@@ -1407,9 +1410,9 @@ fn gen_ground_impl<'py>(py: Python<'py>, s2: PyReadonlyArray3<'py, u8>, kind: Py
                 let rows_of = if p > 0 && (p as usize) <= dirs.len()
                     && (PITCH_KINDS.contains(&k) || (ORCHARD..=CEMETERY).contains(&k)) {
                     // the polygon's rows (world-locked: blocks and the polygon's pieces agree)
-                    let (dx, dy, ph) = dirs[p as usize - 1];
+                    let (dx, dy, ph, own) = dirs[p as usize - 1];
                     let (u, v) = (wx * dx + wy * dy, -wx * dy + wy * dx);
-                    Some(pattern(k, u, v, d as f64 / 3.0 * t, ph))
+                    Some(pattern(k, u, v, d as f64 / 3.0 * t, ph, own))
                 } else {
                     None
                 };

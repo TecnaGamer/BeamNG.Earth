@@ -657,7 +657,9 @@ def switch_on(name, log=None):
 # (genground.py, its OFF_VALUES the same): the generated ground is the default since 2026-11-27, so unset and every
 # other value ("on", "1", "enabled") are the default's keys, and the settings page's Aerial photos one namespace.
 KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false"),
-                  "BNE_DECK_PIECES": ("off", "0", "no", "false")}
+                  "BNE_DECK_PIECES": ("off", "0", "no", "false"),
+                  # (on by default: a rail bridge's piers kept off a motorway's verge, railways.PIER_SHOULDER_ON)
+                  "BNE_PIER_SHOULDER": ("off", "0", "no", "false")}
 
 
 def keyed_env(k):

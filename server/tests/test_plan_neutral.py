@@ -121,6 +121,8 @@ PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARE
               # (the Revamped roads setting: tapers, deck K, level spacing, footbridges, rail lifecycle, raceways)
               "BNE_DECK_K_SPEED", "BNE_RACEWAY_DIG", "BNE_FAST_DECK_ENDS", "BNE_FAST_GAP", "BNE_FAST_DECK_GROUND", "BNE_RAIL_LIFECYCLE",
               "BNE_RAIL_SEAM_NATURAL",
+              # (railways.END_CLEAR_ON: a rail bridge's end carried on, the rail beds the plans are graded to)
+              "BNE_RAIL_END_CLEAR",
               "BNE_SPEED_TAPERS",
               # (grading.RURAL_BANK_ON: the plans' cross slopes)
               "BNE_RURAL_BANK",
@@ -133,8 +135,15 @@ PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARE
               "BNE_ROADSYS", "BNE_ROADSYS_AREAS", "BNE_ROADSYS_XSEC")
 # Experimental switches the planning does not read that are still NOT on the list, and why (each keeps its keys)
 NOT_LISTED = {
+    "BNE_FOOT_CLEAR": "railway tiles only (railways.FOOT_CLEAR: a footbridge that cannot clear drops its walls over the "
+                      "road); not yet proven plan-neutral both ways, so it stays keyed with the Revamped roads setting",
+    "BNE_PLATFORM_ON_GROUND": "station platforms' meshes only (railstationmesh.ON_GROUND); not proven plan-neutral, so it "
+                              "stays keyed with the Revamped roads setting",
     "BNE_STANDALONE_PATHS": "changes path surfaces and vegetation cells",
     "BNE_LOCALPOI": "props and signs of the road and sign tiles only (localpoi); needs more columns of the POI file",
+    "BNE_PITCHES": "the ground's paint, the road tiles' lines and the generated ground (pitches.ON); not proven plan-neutral, so "
+                   "it stays keyed",
+    "BNE_STOREFRONTS": "the road tiles' buildings and models (streamedstores); it reads the places too, so it stays keyed",
     "BNE_ROAD_STATE": "local levels are keyed per road skin, outside generation plans",
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
     "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "
@@ -155,8 +164,6 @@ NOT_LISTED = {
     "BNE_TUNNEL_ROAD_OVER": "road tiles' tunnel entrances only (portals.fit: the headwall's top under a road crossing "
                             "over the mouth); not yet proven plan-neutral both ways, so it stays keyed with the "
                             "Revamped roads setting",
-    "BNE_FOOT_CLEAR": "railway tiles only (railways.FOOT_CLEAR: a footbridge that cannot clear drops its walls over the "
-                      "road); not yet proven plan-neutral both ways, so it stays keyed with the Revamped roads setting",
     "BNE_RACEWAY_PROPS": "road tiles' props only (furniture.RACEWAY_PROPS: no street poles, wires or lamps along a "
                          "racetrack); comes with the Revamped roads setting, whose other switches the plans read, so "
                          "not proving it plan-neutral costs no shared plans; it stays keyed",

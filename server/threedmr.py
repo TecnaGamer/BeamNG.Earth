@@ -528,6 +528,9 @@ def local_signature(cache_dir):
             out.append((json.dumps(entry, sort_keys=True), st.st_size, st.st_mtime_ns))
         except (OSError, TypeError, ValueError):
             out.append((repr(entry), None, None))
+    if os.environ.get("BNE_STOREFRONTS") == "1":    # (the Experimental storefronts stand in the same list of models)
+        import storeidentity
+        out.append(storeidentity.signature())
     return tuple(out)
 
 
@@ -2610,6 +2613,7 @@ def write_model(
     tex_cache_dir=None,
     tilt=None,
     support_z=None,
+    authored_floor=False,
 ):
     """Write threedmr_<id>.cdae (and its texture(s)) into out_dir, atomically. positions are centered on the
     mesh's own bbox center first (glTFs are not origin-centered: some carry their original georeferenced
@@ -2667,8 +2671,8 @@ def write_model(
     P[:, 0] += offset_xy[0]
     P[:, 1] += offset_xy[1]
     zmin = float(P[:, 2].min())
-    if support_z is None:
-        support_z = _support_z(P[:, 2])
+    if support_z is None:   # (authored_floor: a storefront, drawn with its floor at z 0)
+        support_z = 0.0 if authored_floor else _support_z(P[:, 2])
     support_dz = support_z - zmin
     P[:, 2] += (ground_z - 0.2) - support_z
     if tilt is not None:    # (a model bridge leaned onto its ground roads: bridge_tilt, in the centred frame)
