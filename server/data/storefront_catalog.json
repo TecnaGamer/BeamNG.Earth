@@ -783,7 +783,7 @@
    ]
   },
   "little_ember_grill": {
-   "label": "Winnie's",
+   "label": "Squarepatty Sue's",
    "style": "counter",
    "paint": "denim",
    "layout": "cap",
@@ -869,7 +869,7 @@
    ]
   },
   "pfc": {
-   "label": "PFC",
+   "label": "Henfry Bucket",
    "style": "counter",
    "paint": "plum",
    "layout": "frame",
@@ -897,7 +897,7 @@
    ]
   },
   "copper_finch_coffee": {
-   "label": "Dippin'",
+   "label": "Glazewell",
    "style": "cafe",
    "paint": "teal",
    "layout": "split",
@@ -941,7 +941,7 @@
    ]
   },
   "corner_peel_pizza": {
-   "label": "Pizza Loft",
+   "label": "Doughgable",
    "style": "pizzeria",
    "paint": "denim",
    "layout": "rail",
@@ -1214,7 +1214,7 @@
    ]
   },
   "iflip": {
-   "label": "IFLIP",
+   "label": "Griddlefold",
    "style": "diner",
    "paint": "ochre",
    "layout": "split",
@@ -1229,7 +1229,7 @@
    ]
   },
   "benny_s": {
-   "label": "Benny's",
+   "label": "Nightgriddle",
    "style": "diner",
    "paint": "moss",
    "layout": "cap",
@@ -1244,7 +1244,7 @@
    ]
   },
   "ember_s": {
-   "label": "Ember's",
+   "label": "Pepperwick Grill",
    "style": "dining_room",
    "paint": "denim",
    "layout": "frame",
@@ -1303,7 +1303,7 @@
    ]
   },
   "cedar_table": {
-   "label": "Rowan's Roadhouse",
+   "label": "Knotty Axle Grill",
    "style": "roadhouse",
    "paint": "teal",
    "layout": "frame",
@@ -1368,7 +1368,7 @@
    ]
   },
   "linden_basket": {
-   "label": "ALLDEEZ",
+   "label": "Turnipcrate",
    "style": "market",
    "paint": "moss",
    "layout": "split",
@@ -1462,7 +1462,7 @@
    ]
   },
   "h_a_y": {
-   "label": "H-A-Y",
+   "label": "Tumblecart",
    "style": "market",
    "paint": "moss",
    "layout": "split",
@@ -1647,7 +1647,7 @@
    ]
   },
   "marcy_s": {
-   "label": "Marcy's",
+   "label": "Thimblewick",
    "style": "department_store",
    "paint": "pine",
    "layout": "frame",
@@ -1665,7 +1665,7 @@
    ]
   },
   "keel_s": {
-   "label": "Keel's",
+   "label": "Dunmarrow",
    "style": "department_store",
    "paint": "pine",
    "layout": "rail",
@@ -1719,7 +1719,7 @@
    ]
   },
   "mariners": {
-   "label": "Mariners",
+   "label": "Racksby",
    "style": "department_store",
    "paint": "teal",
    "layout": "rail",
@@ -1773,7 +1773,7 @@
    ]
   },
   "rafter_house": {
-   "label": "Loft's",
+   "label": "Plankworth",
    "style": "hardware",
    "paint": "teal",
    "layout": "rail",
@@ -1791,7 +1791,7 @@
    ]
   },
   "millwheel_hardware": {
-   "label": "Apex Hardware",
+   "label": "Boltwhistle Tools",
    "style": "hardware",
    "paint": "olive",
    "layout": "cap",
@@ -1845,7 +1845,7 @@
    ]
   },
   "room_rill": {
-   "label": "IDRA",
+   "label": "Flatpakka",
    "style": "showroom",
    "paint": "moss",
    "layout": "frame",
@@ -2052,7 +2052,7 @@
    ]
   },
   "north_fork_field_supply": {
-   "label": "Dex's Sporting Goods",
+   "label": "Fieldwhistle Sports",
    "style": "outfitter",
    "paint": "rust",
    "layout": "rail",
@@ -2164,7 +2164,7 @@
    ]
   },
   "loom_latch": {
-   "label": "L&L",
+   "label": "Threadnorth",
    "style": "fashion",
    "paint": "pine",
    "layout": "cap",
@@ -2276,7 +2276,7 @@
    ]
   },
   "pigment_post": {
-   "label": "Mitchell's",
+   "label": "Gluepot & Easel",
    "style": "shopfront",
    "paint": "olive",
    "layout": "cap",
@@ -2332,7 +2332,7 @@
    ]
   },
   "paper_gantry": {
-   "label": "Binders",
+   "label": "Paperquill",
    "style": "large_retail",
    "paint": "denim",
    "layout": "rail",
@@ -2350,7 +2350,7 @@
    ]
   },
   "alderwell_pharmacy": {
-   "label": "RXS",
+   "label": "Pillwick",
    "style": "corner_shop",
    "paint": "denim",
    "layout": "frame",
@@ -2378,7 +2378,7 @@
    ]
   },
   "lantern_reel": {
-   "label": "ARC Theatres",
+   "label": "Velvetrow Theatres",
    "style": "cinema",
    "paint": "olive",
    "layout": "rail",
@@ -2396,7 +2396,7 @@
    ]
   },
   "arcway_pictures": {
-   "label": "Crown Cinemas",
+   "label": "Plumcurtain Cinemas",
    "style": "cinema",
    "paint": "slate",
    "layout": "frame",

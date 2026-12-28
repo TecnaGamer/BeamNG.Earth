@@ -44,11 +44,33 @@ def build(folder, name, tenants=(), kind="supermarket"):
     return custom, {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
 
 
+# Labels the first version had that are real businesses or marks, or read as the chain they stand for
+REAL = ("L&L", "Binders", "Benny's", "Winnie's", "Marcy's", "Mitchell's", "Mariners", "Crown Cinemas", "ARC Theatres", "HAY",
+        "Loft's", "Loft", "Keel's", "Keells", "Ember's", "Dippin'", "Pizza Loft", "Apex Hardware", "PFC", "IDRA", "RXS",
+        "Rowan's Roadhouse", "Dex's Sporting Goods", "ALLDEEZ", "IFLIP")
+
+
 class OwnNames(unittest.TestCase):
     def test_no_label_is_a_real_name(self):
         real = {storeidentity.normalized_name(n) for n in storeidentity.SOURCES}
         for identity in storeidentity.SOURCES.values():
             self.assertNotIn(storeidentity.normalized_name(identity.label), real)
+
+    def test_no_label_is_another_business_or_a_letter_off_its_chain(self):
+        """The review of #1512: a made-up name was another real business (REAL: found by name, not a full search), or
+        its chain's with a letter or two changed (PFC, IDRA, ARC Theatres, Benny's)."""
+        import difflib
+
+        def letters(name):
+            return "".join(c for c in name.casefold() if c.isalnum())
+        real = {letters(n) for n in REAL}
+        for name, identity in storeidentity.SOURCES.items():
+            label, source = letters(identity.label), letters(name)
+            with self.subTest(name, label=identity.label):
+                self.assertNotIn(label, real)
+                self.assertLess(difflib.SequenceMatcher(None, label, source, autojunk=False).ratio(), 0.8)
+                if len(source) <= 4:        # (initials: a letter kept in its place is the chain's look)
+                    self.assertLessEqual(sum(a == b for a, b in zip(label, source)), 1)
 
     def test_a_mapped_name_is_never_lettered(self):
         labels = {i.label for i in storeidentity.SOURCES.values()} | set(storeidentity.GENERIC_LABELS.values()) \
