@@ -91,7 +91,7 @@ impl Cached {
 
     fn has_room(&self, r: &Request<'_>) -> bool {
         let jobs = self.pool.pending() + self.blocked.len();
-        jobs < self.capacity
+        self.pool.busy() + self.blocked.len() < self.capacity
             && self.pool.can_submit(r.id)
             && self.files.can_build(r.resources.terrain.held_paths(), jobs)
     }
@@ -239,5 +239,164 @@ pub(super) fn finish(host: &mut Host) {
             }
             Ok(None) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use earth_transport::{frame, Options};
+    use earth_world_host::{
+        elevation::mirror::{Key, Refused, Roots, Supply},
+        world::revision::Session,
+    };
+    use std::{
+        fs,
+        net::{Ipv4Addr, TcpStream},
+        path::{Path, PathBuf},
+        sync::Arc,
+        thread::sleep,
+        time::{Duration, Instant},
+    };
+
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    /// Every download hangs until its job ends.
+    struct Hangs;
+
+    impl Supply for Hangs {
+        fn unlisted(&self, _: Key) -> bool {
+            true
+        }
+        fn prepare(&self, _: &[Key], _: bool, end: &dyn Fn() -> bool) -> Result<(), Refused> {
+            while !end() {
+                sleep(Duration::from_millis(1));
+            }
+            Err(Refused::Cancelled)
+        }
+        fn blocked(&self, _: Key) {}
+    }
+
+    #[derive(Clone)]
+    struct Empty(PathBuf, Arc<dyn Supply>);
+
+    impl Roots for Empty {
+        fn directory(&self, _: u32, _: i64, _: i64) -> &Path {
+            &self.0
+        }
+        fn raw_directory(&self, _: u32, _: i64, _: i64) -> Option<&Path> {
+            Some(&self.0)
+        }
+        fn supply(&self) -> Option<&Arc<dyn Supply>> {
+            Some(&self.1)
+        }
+    }
+
+    /// One worker and room for one job.
+    fn host(root: &Path) -> Host {
+        let dir = root.join("temp/beamngEarth/s");
+        fs::create_dir_all(&dir).unwrap();
+        let marker = fs::File::create_new(dir.join(".earthd-session")).unwrap();
+        let session = Arc::new(Session::new(&dir).unwrap());
+        let folder = Empty(root.to_owned(), Arc::new(Hangs));
+        let info = Description {
+            session: "s".into(),
+            version: "test".into(),
+            app_version: "test".into(),
+            privacy_region: "test".into(),
+            release: String::new(),
+            far_format: "cdae".into(),
+            near_visual: "terrain".into(),
+            attribution: String::new(),
+            format: 3,
+            cells: 32,
+            block: 2048,
+            square: 1.,
+            clouds: false,
+            sea: false,
+            extra: Default::default(),
+            available: Default::default(),
+        };
+        let service = Cached {
+            wet: None,
+            winter: None,
+            gravity: None,
+            profile: root.to_owned(),
+            info,
+            pool: Pool::new(session, folder, 4, 1, 1).unwrap(),
+            files: Files::start(dir, marker, 2).unwrap(),
+            capacity: 1,
+            fine: 14,
+            blocked: Default::default(),
+            awaiting: Default::default(),
+            ignored: Default::default(),
+        };
+        let world = World::new(service, Default::default());
+        Host::bind(0, Options::default(), world).unwrap_or_else(|_| panic!("bind"))
+    }
+
+    fn wait(host: &mut Host, done: impl Fn(&mut Host) -> bool) {
+        let start = Instant::now();
+        while !done(host) {
+            assert!(start.elapsed() < LIMIT);
+            host.poll(Duration::from_millis(10));
+        }
+    }
+
+    /// Send this. The type of the next answer.
+    fn ask(host: &mut Host, player: &mut TcpStream, msg: Value) -> String {
+        let body = serde_json::to_vec(&msg).unwrap();
+        player.write_all(&frame::frame(&body)).unwrap();
+        player.set_nonblocking(true).unwrap();
+        wait(host, |_| player.peek(&mut [0]).is_ok());
+        player.set_nonblocking(false).unwrap();
+        let body = frame::read_frame(player).unwrap().unwrap();
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        answer["type"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn a_job_that_waits_keeps_its_files_and_a_result_its_room() {
+        let root = std::env::temp_dir().join(format!("earth-room-{}", std::process::id()));
+        let mut host = host(&root);
+        let hello = json!({"type":"hello","protocol":4,"format":3,"streamLease":1,"terrainFiles":1,
+            "leaseSession":"s","slotSession":"s","leaseId":null,"slotsHeld":[],"terrainHeld":[]});
+        let mut players: Vec<_> = (0..4)
+            .map(|_| TcpStream::connect((Ipv4Addr::LOCALHOST, host.port())).unwrap())
+            .collect();
+        for player in &mut players {
+            assert_eq!(ask(&mut host, player, hello.clone()), "hello");
+        }
+        let place = json!({"type":"prepare_anchor","requestId":1,"lat":0.0,"lon":45.0});
+        let mut go = |host: &mut Host, i: usize| ask(host, &mut players[i], place.clone());
+        let pool = |host: &mut Host| {
+            let pool = &host.service_mut().backend.pool;
+            (pool.pending(), pool.busy())
+        };
+        // Both wait, so the only worker is free, but no files are left.
+        let held = (0..super::super::files::PATH_LIMIT - 4).map(|i| i.to_string());
+        let held: Vec<_> = held.collect();
+        let terrain = &mut host.service_mut().resources.terrain;
+        let ticket = terrain.hold("game".into(), held);
+        for i in 0..2 {
+            assert_eq!(go(&mut host, i), "anchor_progress");
+            wait(&mut host, |host| pool(host) == (i + 1, 0));
+        }
+        assert_eq!(go(&mut host, 2), "anchor_error");
+        let terrain = &mut host.service_mut().resources.terrain;
+        terrain.release("game", vec![ticket]);
+        // The result of a job that has ended fills the only place.
+        let backend = &mut host.service_mut().backend;
+        (1..=2).for_each(|id| backend.pool.cancel(id));
+        let start = Instant::now();
+        while backend.pool.pending() > 0 {
+            assert!(start.elapsed() < LIMIT);
+            backend.blocked.extend(backend.pool.try_recv());
+        }
+        assert_eq!(go(&mut host, 3), "anchor_error");
+        finish(&mut host);
+        assert_eq!(go(&mut host, 3), "anchor_progress");
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
     }
 }

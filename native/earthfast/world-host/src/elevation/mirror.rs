@@ -107,6 +107,53 @@ impl Roots for PathBuf {
     }
 }
 
+/// The same folders with another supply.
+pub(crate) struct With<'a>(pub &'a dyn Roots, pub Option<Arc<dyn Supply>>);
+
+impl Roots for With<'_> {
+    fn directory(&self, zoom: u32, x: i64, y: i64) -> &Path {
+        self.0.directory(zoom, x, y)
+    }
+    fn survey_rounds(&self, x: i64, y: i64) -> Option<u8> {
+        self.0.survey_rounds(x, y)
+    }
+    fn lidar12(&self, x: i64, y: i64) -> Option<bool> {
+        self.0.lidar12(x, y)
+    }
+    fn probe_radius(&self, y: i64) -> Option<u8> {
+        self.0.probe_radius(y)
+    }
+    fn raw_directory(&self, zoom: u32, x: i64, y: i64) -> Option<&Path> {
+        self.0.raw_directory(zoom, x, y)
+    }
+    fn supply(&self) -> Option<&Arc<dyn Supply>> {
+        self.1.as_ref()
+    }
+}
+
+/// For a job that has its tiles: what the file list proves, and no download.
+pub(crate) struct Settled(pub Arc<dyn Supply>);
+
+impl Supply for Settled {
+    fn unlisted(&self, key: Key) -> bool {
+        self.0.unlisted(key)
+    }
+    fn deeper(
+        &self,
+        _: &[Key],
+        _: &dyn Fn(Key) -> bool,
+        _: &dyn Fn() -> bool,
+    ) -> Result<(), Refused> {
+        Err(Refused::Failed)
+    }
+    fn prepare(&self, _: &[Key], _: bool, _: &dyn Fn() -> bool) -> Result<(), Refused> {
+        Err(Refused::Failed)
+    }
+    fn blocked(&self, key: Key) {
+        self.0.blocked(key);
+    }
+}
+
 struct Cached {
     files: local::Files,
     /// Only as proof of absence. A lookup has no cancel for a download.
@@ -140,15 +187,10 @@ pub fn points(
     }
     let plan = Tiles::new(zoom)?.plan_points(lat, lon, &cancel)?;
     let window = Window::pinned(root, zoom, plan.cells(), budget_mib, now)?;
-    let keys = || window.cells.keys().map(|&(x, y)| (zoom, x, y));
-    if root.supply().is_some() && download::deeper(root, keys(), &cancel).is_ok() {
-        for key in keys() {
-            // The sampler needs every one of these. After a tile that does not
-            // come, do not wait for the next one: others wait for this worker.
-            if download::read(root, key, now, &cancel).is_none() {
-                break;
-            }
-        }
+    if root.supply().is_some() {
+        // The sampler needs every one of these, and says which one it lacks.
+        let keys = window.cells.keys().map(|&(x, y)| (zoom, x, y));
+        let _ = download::bring(root, keys, now, &cancel);
     }
     plan.sample(&window.tiles()?, cancel)
 }
