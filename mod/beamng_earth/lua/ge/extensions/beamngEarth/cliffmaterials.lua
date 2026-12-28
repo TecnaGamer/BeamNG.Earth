@@ -27,12 +27,17 @@ function M.configure(flags)
   if flags and flags.projected then
     local dir = '/levels/beamng_earth/art/shapes/beamngEarth/cliff/'
     local base, normal = dir..'natural_base.color.dds', dir..'natural_near.normal.dds'
-    if not (FS:fileExists(base) and FS:fileExists(normal)) then
+    local fade = '/levels/beamng_earth/art/shapes/beamngEarth/dirt_fade_o.data.dds'
+    if not (FS:fileExists(base) and FS:fileExists(normal) and FS:fileExists(fade)) then
       log('W', 'beamngEarth.cliffmaterials', 'Rock maps unavailable. Relaunch with High or above to install them.')
       return false
     end
     local name = 'bne_sheer_rock'
-    loadSession({[name]={name=name, mapTo=name, class='Material', version=1.5, Stages={{
+    -- As on the dirt roads, UV1 reads a shared opacity ramp. Keep depth
+    -- writes so a face on the far side cannot bleed through a nearer wall.
+    loadSession({[name]={name=name, mapTo=name, class='Material', version=1.5,
+      translucent=true, translucentZWrite=true, Stages={{
+      opacityMap=fade, opacityMapUseUV=1, opacityFactor=1,
       baseColorMap=base, normalMap=normal, metallicFactor=0, roughnessFactor=0.94,
       useAnisotropic=true, vertColor=true, baseColorFactor={1,1,1,1}
     }}}})

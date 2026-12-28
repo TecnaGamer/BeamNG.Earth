@@ -211,6 +211,7 @@ class Item:
         self.id, self.kind, self.pos, self.tris, self.t = oid, kind, pos, tris, t
         self.colours, self.level, self.uv, self.image, self.names = colours, level, uv, image, names
         self.vertex_colours, self.normals, self.wrap = vertex_colours, normals, wrap
+        self.opacity = None
         self.obj, self.sub = obj, sub           # sub: per triangle, which row of a Rows
 
 
@@ -424,7 +425,7 @@ def _at(view, item, m, values):
     return v[:, 0] * b[:, :1] + v[:, 1] * b[:, 1:2] + v[:, 2] * (1 - b[:, :1] - b[:, 1:2])
 
 
-def picture(view, scene, mode="look", wire=False):
+def picture(view, scene, mode="look", wire=False, underlay=None):
     """(image (H, W, 3) uint8, legend [(label, colour)]) in one of MODES."""
     img = np.empty((view.h, view.w, 3), np.float64)
     img[:] = HOLE if view.ortho else SKY
@@ -492,6 +493,12 @@ def picture(view, scene, mode="look", wire=False):
                     c = it.image[np.clip((uv[:, 1] * h).astype(int), 0, h - 1), np.clip((uv[:, 0] * w).astype(int), 0, w - 1), :3]
                 light = 0.8 + 0.2 * light
         img[m] = np.broadcast_to(c, (len(tri), 3)) * light[:, None]
+        if it.opacity is not None and underlay is not None and mode == "look":
+            uv2, opacity = it.opacity
+            u = _at(view, it, m, uv2)[:, 0]
+            alpha = np.interp(u * len(opacity) - .5, np.arange(len(opacity)), opacity)[:, None]
+            # Approximate linear-light compositing of the visible layer over the ground.
+            img[m] = np.sqrt(alpha * img[m]**2 + (1 - alpha) * underlay[m].astype(float)**2)
     if wire:
         o, t = view.owner, view.tri
         edge = np.zeros(o.shape, bool)

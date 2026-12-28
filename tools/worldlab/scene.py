@@ -144,9 +144,9 @@ class Capture:
 
 class Shape:
     """A decoded .cdae's drawn triangles: positions (n, 3) float32, tris (m, 3) counter-clockwise, tri_mat (m,) into
-    materials (names, -1: none), uv (n, 2) or None, colors (n, 4) uint8 or None; lods: triangles per detail level."""
+    materials (names, -1: none), uv and uv2 (n, 2) or None, colors (n, 4) uint8 or None; lods: triangles per detail level."""
 
-    __slots__ = ("pos", "tris", "tri_mat", "materials", "uv", "colors", "lods", "bad_index", "bad_pos")
+    __slots__ = ("pos", "tris", "tri_mat", "materials", "uv", "uv2", "colors", "lods", "bad_index", "bad_pos")
 
     @property
     def bounds(self):
@@ -159,6 +159,7 @@ def decode_shape(data):
     s = cdae.decode(data)
     objects = np.frombuffer(s["objects"][2], "<i4").reshape(s["objects"][0], -1)
     pos, tris, mats, uvs, cols, lods, nv = [], [], [], [], [], collections.Counter(), 0
+    uv2s = []
     out = Shape()
     out.bad_index = out.bad_pos = 0
     drawn, collision = [], []
@@ -185,6 +186,7 @@ def decode_shape(data):
                                 np.int32))
         pos.append(v)
         uvs.append(np.frombuffer(m["tverts"][2], "<f4").reshape(-1, 2) if m["tverts"][0] == n else None)
+        uv2s.append(np.frombuffer(m["tverts2"][2], "<f4").reshape(-1, 2) if m["tverts2"][0] == n else None)
         cols.append(np.frombuffer(m["colors"][2], "u1").reshape(-1, 4) if m["colors"][0] == n else None)
         nv += n
     out.pos = np.concatenate(pos) if pos else np.zeros((0, 3), "f4")
@@ -198,6 +200,7 @@ def decode_shape(data):
         out.pos = np.where(finite[:, None], out.pos, 0.0).astype("f4")
     out.materials = [m["name"] for m in s["materials"]]
     out.uv = _joined(uvs, pos, 2, "f4", 0)
+    out.uv2 = _joined(uv2s, pos, 2, "f4", 0)
     out.colors = _joined(cols, pos, 4, "u1", 255)
     out.lods = dict(sorted(lods.items()))
     return out

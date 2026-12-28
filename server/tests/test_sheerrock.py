@@ -56,6 +56,40 @@ class WallTest(unittest.TestCase):
         self.assertGreater(len(ratio), 0)
         self.assertTrue(((ratio > .55) & (ratio < 1.45)).all())
 
+    def test_feather_includes_holes_and_survives_shared_edge(self):
+        keep = np.ones((20, 20), bool)
+        keep[8, 8] = False
+        fade = sheerrock._edge_field(keep)
+        self.assertEqual(fade.shape, (15, 15))
+        np.testing.assert_equal(fade[5, 2:10], [3, 2, 1, 0, 0, 1, 2, 3])
+        # An adjoining tile with continuous cliff must not introduce an outline.
+        np.testing.assert_equal(fade[:, 0], sheerrock.FEATHER)
+        self.assertFalse(keep[8, 8])
+
+    def test_vertical_faces_and_concave_foot(self):
+        # A narrow but tall face gets detail even on an edge. A concave
+        # foot can be covered by the coarser LOD and should feather first.
+        h = np.full((30, 30), 1000.)
+        cells = np.array([2, 3, 4])
+        z = np.array([1000., 1000., 940.])
+        weight = sheerrock._coverage(np.array([0, 3, 3]), np.array([.02, .09, .09]),
+                                    h, cells, cells, sheerrock.CELLS + 1, z)
+        self.assertGreater(weight[0], .9)
+        self.assertGreater(weight[1], .8)
+        self.assertLess(weight[2], .01)
+
+    def test_blend_and_colour_are_baked(self):
+        wall = self.build()
+        uv = wall['uvs2']
+        self.assertTrue((uv[:, 1] == .5).all())
+        self.assertEqual(uv[:, 0].min(), 0)
+        self.assertEqual(uv[:, 0].max(), .5)
+        self.assertTrue(((uv[:, 0] > 0) & (uv[:, 0] < .5)).any())
+        self.assertGreater(np.ptp(wall['colors'][:, 0]), 25)
+        self.assertTrue((wall['colors'][:, 3] == 255).all())
+        self.assertTrue((uv[wall['tris'], 0] > 0.).any(axis=1).all())
+        np.testing.assert_array_equal(wall['colors'], self.build()['colors'])
+
     def test_full_rock_tile_coarsens_within_budget(self):
         def plane(lat, lon, zoom, cached_only):
             return 1500 + (lon - self.tile.frame.lon0) * 800000
@@ -71,10 +105,12 @@ class WallTest(unittest.TestCase):
         def edge(wall, limit):
             xyz = wall['positions']
             idx = np.flatnonzero(np.abs(xyz[:, 1] - limit(xyz[:, 1])) < .1)
-            return wall['uvs'][idx[np.argsort(xyz[idx, 0])]]
+            attrs = np.column_stack((wall['uvs'], wall['uvs2'], wall['colors']))
+            return attrs[idx[np.argsort(xyz[idx, 0])]]
         delta = edge(south, max) - edge(north, min)
         self.assertGreater(len(delta), 2)
-        self.assertTrue(np.allclose(delta, np.rint(delta), atol=1.e-5))
+        self.assertTrue(np.allclose(delta[:, :2], np.rint(delta[:, :2]), atol=1.e-5))
+        np.testing.assert_allclose(delta[:, 2:], 0, atol=1.e-5)
 
     def test_missing_dem_does_not_cache_a_hole(self):
         with patch.object(self, 'sample', side_effect=lambda lat, *a, **kw: np.full_like(lat, np.nan)), \

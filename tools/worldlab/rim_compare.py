@@ -98,6 +98,7 @@ def projected(sc, view, mod):
     root = mod / 'levels/beamng_earth/art/shapes/beamngEarth/cliff'
     with Image.open(root / 'natural_base.color.dds') as im:
         rock = np.asarray(im.convert('RGB'))
+    ramp = None
     count = triangles = 0
     for obj in sc.objs:
         if obj.kind != 'cliff':
@@ -109,6 +110,12 @@ def projected(sc, view, mod):
         tint = shape.colors[:, :3] if shape.colors is not None else None
         item = raster.Item(obj.id, obj.kind, pos, shape.tris, uv=shape.uv, image=rock, wrap=True,
                            vertex_colours=tint)
+        if shape.uv2 is not None:
+            if ramp is None:
+                with Image.open(root.parent / 'dirt_fade_o.data.dds') as im:
+                    # All vertices sample the central row of the installed mask.
+                    ramp = np.asarray(im.convert('RGB'), float)[im.height // 2, :, 0] / 255
+            item.opacity = (shape.uv2, ramp)
         view.draw(item, pos, shape.tris)
         count += 1
         triangles += len(shape.tris)
@@ -149,7 +156,7 @@ def main():
         print(name, contrast(img, mask), flush=True)
     if args.rock_mod:
         projected(sc, view, args.rock_mod)
-        after, _ = raster.picture(view, sc)
+        after, _ = raster.picture(view, sc, underlay=img)
         raster.save(str(args.out / 'rock.png'), after)
         print('changed pixels', np.count_nonzero((after != img).any(axis=2)))
 

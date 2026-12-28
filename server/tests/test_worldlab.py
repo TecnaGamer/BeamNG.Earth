@@ -422,6 +422,15 @@ class RenderTest(Base):
         item.uv += [-10., 42.]
         np.testing.assert_allclose(raster.picture(view, self.sc)[0], original, atol=1)
 
+        ground = np.full_like(original, 200)
+        uv2 = np.full((3, 2), .5)
+        item.opacity = (uv2, np.array([0., 1.]))
+        for u, alpha in ((0., 0.), (.5, .5), (1., 1.)):
+            uv2[:, 0] = u
+            result = raster.picture(view, self.sc, underlay=ground)[0][12, 12]
+            expected = np.sqrt(alpha * original[12, 12].astype(float)**2 + (1 - alpha) * 200**2)
+            np.testing.assert_allclose(result, expected, atol=1)
+
     def test_pick_names_what_is_there(self):
         v = self.view("top:100")            # (1 px = 1 m; north up)
         got = raster.pick(v, self.sc, 130, 60)

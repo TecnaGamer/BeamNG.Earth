@@ -38,6 +38,11 @@ T.check(materials.configure({projected=true}) and selected.bne_sheer_rock and no
 local wall = selected.bne_sheer_rock.Stages[1]
 T.check(wall.vertColor and wall.normalMap:match('natural_near.normal.dds$') and wall.baseColorMap:match('natural_base.color.dds$'),
   'uses installed DDS pair and baked rock tint')
-ground = false
+T.check(selected.bne_sheer_rock.translucent and selected.bne_sheer_rock.translucentZWrite
+  and wall.opacityMapUseUV==1 and wall.opacityMap:match('dirt_fade_o%.data%.dds$'),
+  'same depth-writing UV1 fade as dirt roads')
+FS.fileExists = function(_, path) return not path:match('dirt_fade_o%.data%.dds$') end
+T.check(not materials.configure({projected=true}) and loads==3, 'missing opacity map leaves terrain visible')
+FS.fileExists = function() return false end
 T.check(not materials.configure({projected=true}) and loads==3, 'missing DDS keeps the terrain fallback')
 T.done('test_cliffmaterials')
