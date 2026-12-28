@@ -168,34 +168,8 @@ def simplify(pts, tol=LEAN_TOL_M):
     k = len(pts)
     if k <= 2:
         return np.arange(k)
-    import fast
-    kernel = getattr(fast._ef, "line_thin", None)
-    # (the loop below in Rust, linethin.rs; not with 8 columns or more: np.sum does not add those left to right)
-    if kernel is not None and pts.ndim == 2 and 2 <= pts.shape[1] < 8:
-        return kernel(pts, float(tol))
-    keep = np.zeros(k, bool)
-    keep[0] = keep[-1] = True
-    stack = [(0, k - 1)]
-    while stack:
-        a, b = stack.pop()
-        if b - a < 2:
-            continue
-        seg = pts[b] - pts[a]
-        rel = pts[a + 1:b] - pts[a]
-        L2 = float(dnp.matmul(seg, seg))
-        if L2 > 0:
-            t = np.clip(dnp.matmul(rel, seg) / L2, 0.0, 1.0)
-            d = rel - t[:, None] * seg
-        else:
-            d = rel
-        d2 = (d * d).sum(1)
-        i = int(np.argmax(d2))
-        if d2[i] > tol * tol:
-            m = a + 1 + i
-            keep[m] = True
-            stack.append((a, m))
-            stack.append((m, b))
-    return np.nonzero(keep)[0]
+    fast.require(713, "line_thin")      # (linethin.rs; under 8 columns: the callers' lines have 2 to 6)
+    return fast._ef.line_thin(pts, float(tol))
 
 
 def _soft_parts(p):

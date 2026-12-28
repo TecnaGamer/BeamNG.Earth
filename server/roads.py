@@ -6817,16 +6817,8 @@ def offset_polyline(pts, d):
 def _seg_dist(p, a, b):
     """Distance from points p (N, 2) to segments a-b (M, 2): (N, M)."""
     import fast
-    kernel = getattr(fast._ef, "seg_dists", None)
-    if kernel is not None and p.dtype == a.dtype == b.dtype == np.float64 and p.ndim == a.ndim == 2 \
-            and p.shape[1] == a.shape[1] == 2 and a.shape == b.shape:
-        return kernel(p, a, b)          # (the numpy below in one call, linethin.rs)
-    ab = b - a
-    L2 = np.maximum(np.sum(ab * ab, axis=1), 1e-12)
-    ap = p[:, None, :] - a[None, :, :]
-    t = np.clip(np.sum(ap * ab[None], axis=2) / L2[None], 0.0, 1.0)
-    q = a[None] + t[..., None] * ab[None]
-    return dnp.hypot(p[:, None, 0] - q[..., 0], p[:, None, 1] - q[..., 1])
+    fast.require(713, "seg_dists")      # (linethin.rs)
+    return fast._ef.seg_dists(np.asarray(p, np.float64), np.asarray(a, np.float64), np.asarray(b, np.float64))
 
 
 def _length(pts):
@@ -7713,36 +7705,8 @@ def simplify(pts, tol=None, ztol=None):
     if len(pts) < 3:
         return pts
     import fast
-    kernel = getattr(fast._ef, "line_thin_xy", None)
-    if kernel is not None and type(pts) is np.ndarray and pts.ndim == 2 and pts.dtype == np.float64:
-        return pts[kernel(pts, float(tol), None if ztol is None else float(ztol))]      # (the loop below in Rust)
-    keep = np.zeros(len(pts), bool)
-    keep[0] = keep[-1] = True
-    stack = [(0, len(pts) - 1)]
-    while stack:
-        i, j = stack.pop()
-        a, b = pts[i, :2], pts[j, :2]
-        ab = b - a
-        L = math.hypot(ab[0], ab[1])
-        seg = pts[i + 1:j, :2]
-        if len(seg) == 0:
-            continue
-        if L < 1e-9:
-            d = dnp.hypot(seg[:, 0] - a[0], seg[:, 1] - a[1])
-        else:
-            d = np.abs(ab[0] * (seg[:, 1] - a[1]) - ab[1] * (seg[:, 0] - a[0])) / L
-        if ztol is not None and pts.shape[1] >= 3:
-            t = (np.clip(((seg[:, 0] - a[0]) * ab[0] + (seg[:, 1] - a[1]) * ab[1]) / (L * L), 0.0, 1.0)
-                 if L >= 1e-9 else np.zeros(len(seg)))
-            dz = np.abs(pts[i + 1:j, 2] - (pts[i, 2] + t * (pts[j, 2] - pts[i, 2])))
-            d = np.maximum(d, dz * (tol / ztol))
-        k = int(np.argmax(d))
-        if d[k] > tol:
-            m = i + 1 + k
-            keep[m] = True
-            stack.append((i, m))
-            stack.append((m, j))
-    return pts[keep]
+    fast.require(713, "line_thin_xy")   # (linethin.rs)
+    return pts[fast._ef.line_thin_xy(np.asarray(pts, np.float64), float(tol), None if ztol is None else float(ztol))]
 
 
 def densify(pts, spacing=MAX_SPACING):

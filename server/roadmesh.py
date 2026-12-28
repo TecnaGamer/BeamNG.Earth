@@ -1309,8 +1309,8 @@ FRONTAGE_STEP_M = 1.4       # m between the points of a pavement triangle's edge
 
 
 def _frontage_edges(tris, mask):
-    """_frontage_mesh's weights along the edges of each of tris (m, 3, 2), all read from the mask at once: a list, None
-    for a triangle _frontage_mesh leaves as it is."""
+    """The fade (_frontage_weight) at the points every FRONTAGE_STEP_M along the edges of each of tris (m, 3, 2), all read
+    from the mask at once: a list, None for a triangle that stays as it is (solid all round, or an edge without length)."""
     step = np.roll(tris, -1, axis=1) - tris
     distance = dnp.hypot(step[:, :, 0].ravel(), step[:, :, 1].ravel())
     count = np.maximum(1, np.ceil(distance / FRONTAGE_STEP_M).astype(int))
@@ -1321,41 +1321,6 @@ def _frontage_edges(tris, mask):
     first = ends[::3]
     whole = np.logical_and.reduceat(weight >= .99, first[:-1]) | ~(distance.reshape(-1, 3) > 1e-6).all(axis=1)
     return [None if w else weight[a:b] for w, a, b in zip(whole.tolist(), first[:-1].tolist(), first[1:].tolist())]
-
-
-def _frontage_mesh(poly, fan, mask, weight=None):
-    """Insert an inner row only at a pavement boundary. Keep the broad interior light. weight: _frontage_edges'."""
-    from buildings import _area2
-
-    step = np.roll(poly, -1, axis=0) - poly
-    distance = dnp.hypot(*step.T)
-    good = distance > 1e-6
-    if not good.all():
-        return poly, fan
-    samples = [np.arange(n) / n for n in np.maximum(1, np.ceil(distance / FRONTAGE_STEP_M).astype(int))]
-    if weight is None:
-        weight = _frontage_weight(np.concatenate([a + t[:, None] * d for a, d, t in zip(poly, step, samples)]), mask)
-    if np.all(weight >= .99):
-        return poly, fan
-    # Pull both ends of each edge inwards far enough to put a vertex behind the fade.
-    centre = poly.mean(axis=0)
-    normal = np.c_[-step[:, 1], step[:, 0]] * (1 if _area2(poly) > 0 else -1) / distance[:, None]
-    clearance = np.sum((centre - poly) * normal, axis=1)
-    share = np.minimum(.8, .45 / np.maximum(clearance, .02))
-    inner = poly + (centre - poly) * np.maximum(share, np.roll(share, 1))[:, None]
-    ends = np.r_[0, np.cumsum([len(t) for t in samples])]
-    outer, inset = [], []
-    for i, t in enumerate(samples):
-        j = (i + 1) % len(poly)
-        if np.all(weight[ends[i]:ends[i + 1]] >= .99) and weight[ends[j]] >= .99:
-            t = t[:1]
-        outer.extend(poly[i] + t[:, None] * step[i])
-        inset.extend(inner[i] + t[:, None] * (inner[j] - inner[i]))
-    k = len(outer)
-    i = np.arange(k)
-    j = (i + 1) % k
-    tri = np.concatenate((np.c_[i, j, j + k], np.c_[i, j + k, i + k], np.c_[i + k, j + k, np.full(k, 2 * k)]))
-    return np.vstack((outer, inset, centre)), tri
 
 
 def _refine_frontage(P, T, UV, M, RI, material, mask, repeat):
@@ -1377,44 +1342,19 @@ def _refine_frontage(P, T, UV, M, RI, material, mask, repeat):
         return P, T, UV, M, RI
     keep = np.ones(len(T), bool)
     import fast
-    kernel = getattr(fast._ef, "frontage_refine", None)
-    if kernel is not None:              # (the loop below in one call: thousands of triangles a town's road tile)
-        pts = np.asarray(P[T[candidates], :3], np.float64)
-        weights = _frontage_edges(pts[:, :, :2], mask)
-        size = np.array([0 if w is None else len(w) for w in weights], np.int64)
-        off = np.concatenate((np.zeros(1, np.int64), np.cumsum(size)))
-        flat = np.concatenate([w for w in weights if w is not None]) if off[-1] else np.empty(0)
-        done, new_xyz, new_uv, added = kernel(pts, flat, off, FRONTAGE_STEP_M, float(repeat), len(P))
-        if not len(added):
-            return P, T, UV, M, RI
-        keep[candidates[np.array(done, bool)]] = False
-        return (np.concatenate((P, new_xyz)), np.concatenate((T[keep], added)), np.concatenate((UV, new_uv)),
-                np.r_[M[keep], np.full(len(added), material)], np.r_[RI[keep], np.full(len(added), -1)])
-    xyz, tris, uvs = [P], [], [UV]
-    n = len(P)
-    fan = np.array([[0, 1, 2]])
-    for j, weight in zip(candidates, _frontage_edges(P[T[candidates], :2], mask)):
-        if weight is None:
-            continue
-        pts = P[T[j]]
-        edge = pts[1:] - pts[0]
-        determinant = edge[0, 0] * edge[1, 1] - edge[0, 1] * edge[1, 0]
-        if abs(determinant) < 1e-7:
-            continue
-        vertices, tri = _frontage_mesh(pts[:, :2], fan, mask, weight)
-        if len(vertices) == 3:
-            continue
-        gradient = dnp.solve(edge[:, :2], edge[:, 2])
-        xyz.append(np.c_[vertices, pts[0, 2] + dnp.matmul(vertices - pts[0, :2], gradient)])
-        uvs.append(vertices / repeat)
-        tris.append(tri + n)
-        n += len(vertices)
-        keep[j] = False
-    if not tris:
+    fast.require(713, "frontage_refine")    # (frontrefine.rs: thousands of triangles a town's road tile)
+    pts = np.asarray(P[T[candidates], :3], np.float64)
+    weights = _frontage_edges(pts[:, :, :2], mask)
+    off = np.r_[0, np.cumsum([0 if w is None else len(w) for w in weights])].astype(np.int64)
+    flat = np.concatenate([w for w in weights if w is not None]) if off[-1] else np.empty(0)
+    done, new_xyz, new_uv, added = fast._ef.frontage_refine(pts, flat, off, FRONTAGE_STEP_M, float(repeat), len(P))
+    if not len(added):
         return P, T, UV, M, RI
-    added = np.concatenate(tris)
-    return (np.concatenate(xyz), np.concatenate((T[keep], added)), np.concatenate(uvs),
+    keep[candidates[np.array(done, bool)]] = False
+    return (np.concatenate((P, new_xyz)), np.concatenate((T[keep], added)), np.concatenate((UV, new_uv)),
             np.r_[M[keep], np.full(len(added), material)], np.r_[RI[keep], np.full(len(added), -1)])
+
+
 def _marks_on_decks(P, T, M, mats, fixed, cell=2.0):
     """The markings on decks (triangles on fixed heights in a material only ever drawn in the "mark" layer) put on the
     deck surface drawn under them (fixed base triangles: the deck asphalt, retriangulated over a junction by

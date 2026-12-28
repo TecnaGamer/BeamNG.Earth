@@ -1,5 +1,5 @@
 """The searches that measure only what is near give what measuring everything gave (exact, never close to): buildings and
-rails, ground and corrected bridge decks, roads under a deck, loops, tunnels, gores, signs, pavement fades."""
+rails, ground and corrected bridge decks, roads under a deck, loops, tunnels, gores, signs."""
 import os
 import sys
 import types
@@ -81,7 +81,8 @@ class NearOnlyRandom(unittest.TestCase):
                      for k in range(8)]
             members = set(self.rng.integers(0, 8, 2).tolist())
             boxes = islands._edge_boxes(edges)
-            want = any(islands._crosses(poly, edges[j][2]) for j in islands._near_edges(boxes, poly) if j not in members)
+            want = any(fast._ef.loop_crossed(poly, np.ascontiguousarray(e[2][:, :2]), islands.CROSS_MARGIN_M)
+                       for j, e in enumerate(edges) if j not in members)
             some += want
             self.assertEqual(islands._crossed_by_any(boxes, edges, poly, members, []), want)
         self.assertTrue(20 < some < 280, some)

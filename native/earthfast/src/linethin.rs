@@ -44,15 +44,15 @@ fn thin(k: usize, mut far: impl FnMut(usize, usize) -> Option<usize>) -> Vec<i64
     (0..k).filter(|&i| keep[i]).map(|i| i as i64).collect()
 }
 
-/// sidewalks.simplify: the indices kept of pts (k, 2..=8), the distance over all the columns.
+/// sidewalks.simplify: the indices kept of pts (k, 2..8), the distance over all the columns.
 #[pyfunction]
 pub fn line_thin<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, tol: f64) -> PyResult<Bound<'py, PyArray1<i64>>> {
     let p = pts.as_array();
     let (k, n) = p.dim();
-    if k < 2 || !(2..=8).contains(&n) {
-        return Err(PyValueError::new_err("line_thin: 2 or more points of 2 to 8 columns"));
+    if k < 2 || !(2..8).contains(&n) {
+        return Err(PyValueError::new_err("line_thin: 2 or more points of 2 to 7 columns"));
     }
-    // (np.sum over up to 8 columns and dnp.matmul: left to right)
+    // (np.sum under 8 columns and dnp.matmul: left to right; np.sum adds 8 and more pairwise)
     let sum = |f: &dyn Fn(usize) -> f64| (1..n).fold(f(0), |s, c| s + f(c));
     let t2 = tol * tol;
     let mut seg = [0.0; 8];
@@ -114,23 +114,32 @@ pub fn line_thin_xy<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, tol: 
     Ok(kept.into_pyarray(py))
 }
 
-/// roads._seg_dist: the distances (n, m) from points p (n, >= 2) to the segments a - b (m, >= 2).
+/// roads._seg_dist: the xy distances (n, m) from points p (n, 2..8) to the segments a - b (m, as many columns); the place
+/// along a segment is by all the columns, as the numpy had it.
 #[pyfunction]
 pub fn seg_dists<'py>(py: Python<'py>, p: PyReadonlyArray2<'py, f64>, a: PyReadonlyArray2<'py, f64>,
                       b: PyReadonlyArray2<'py, f64>) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let (p, a, b) = (p.as_array(), a.as_array(), b.as_array());
-    if a.dim() != b.dim() || a.ncols() != 2 || p.ncols() != 2 {
-        return Err(PyValueError::new_err("seg_dists: points and segment ends of 2 columns"));
+    let n = a.ncols();
+    if a.dim() != b.dim() || p.ncols() != n || !(2..8).contains(&n) {
+        return Err(PyValueError::new_err("seg_dists: points and segment ends of the same 2 to 7 columns"));
     }
-    let seg: Vec<[f64; 5]> = (0..a.nrows()).map(|k| {
-        let (x, y) = (b[[k, 0]] - a[[k, 0]], b[[k, 1]] - a[[k, 1]]);
-        let l2 = x * x + y * y;
-        [a[[k, 0]], a[[k, 1]], x, y, if l2 >= 1e-12 || l2.is_nan() { l2 } else { 1e-12 }]
-    }).collect();
-    let out = Array2::from_shape_fn((p.nrows(), seg.len()), |(i, k)| {
-        let ([ax, ay, x, y, l2], px, py) = (seg[k], p[[i, 0]], p[[i, 1]]);
-        let t = (((px - ax) * x + (py - ay) * y) / l2).clamp(0.0, 1.0);
-        (px - (ax + t * x)).dhypot(py - (ay + t * y))
+    let out = crate::release(py, p.nrows() * a.nrows() * 4, || {
+        let seg: Vec<([f64; 7], [f64; 7], f64)> = (0..a.nrows()).map(|k| {
+            let (mut at, mut ab) = ([0.0; 7], [0.0; 7]);
+            for c in 0..n {
+                at[c] = a[[k, c]];
+                ab[c] = b[[k, c]] - a[[k, c]];
+            }
+            let l2 = (1..n).fold(ab[0] * ab[0], |s, c| s + ab[c] * ab[c]);
+            (at, ab, if l2 >= 1e-12 || l2.is_nan() { l2 } else { 1e-12 })
+        }).collect();
+        Array2::from_shape_fn((p.nrows(), seg.len()), |(i, k)| {
+            let (at, ab, l2) = &seg[k];
+            let along = (1..n).fold((p[[i, 0]] - at[0]) * ab[0], |s, c| s + (p[[i, c]] - at[c]) * ab[c]);
+            let t = (along / l2).clamp(0.0, 1.0);
+            (p[[i, 0]] - (at[0] + t * ab[0])).dhypot(p[[i, 1]] - (at[1] + t * ab[1]))
+        })
     });
     Ok(out.into_pyarray(py))
 }

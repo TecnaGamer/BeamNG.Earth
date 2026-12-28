@@ -5823,7 +5823,7 @@ class _Planner:
                     near, short = self._decks_in(cells)
                 # (per cell set: another set's copy of a neighbour deck is another cell's, and a deck's patch then
                 # depended on the decks patched with it)
-                idx = np.arange(len(masks), len(masks) + len(near))
+                idx = np.arange(len(masks), len(masks) + len(near), dtype=np.int64)
                 masks += [v for _k, v in sorted(near.items())]
                 mbox.append(_line_boxes([ml for ml, _mh in masks[len(masks) - len(near):]]))
                 mh = np.array([h for _ml, h in masks[len(masks) - len(near):]], np.float64).reshape(-1, 1)
@@ -8365,8 +8365,6 @@ class _Planner:
             zones = _Planner._zones_of(self, self.keeps, keys)
         if not zones or not len(e):
             return None
-        import fast
-        fast.require(0, "over_tunnel")
         return _over_lines(e, n, zones, 0.0)
 
     def _over_tunnels(self, e, n, keys=None):
@@ -8376,8 +8374,6 @@ class _Planner:
             zones = _Planner._zones_of(self, self.covers, keys)
         if not zones or not len(e):
             return None
-        import fast
-        fast.require(0, "over_tunnel")      # (Rust: per segment near the points, without the GIL)
         return _over_lines(e, n, zones, float(TUNNEL_KEEP_IN_M))
 
 
@@ -8399,18 +8395,15 @@ def _reaching(cell, xy, reach):
 
 def _over_lines(e, n, zones, keep_in):
     """(k,) bool: the points (e, n) over one of zones [(xy (k, 2+), half width)], from keep_in m inside its ends
-    (earthfast.over_tunnel), or None when none is."""
+    (earthfast.over_tunnels: all of them on one reading of the points, without the GIL), or None when none is."""
     import fast
+    fast.require(713, "over_tunnels")
     mask = np.zeros(len(e), bool)
     ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
     lines = [np.asarray(xy, np.float64)[:, :2] for xy, _hw in zones]
-    if hasattr(fast._ef, "over_tunnels"):       # (all of them on one reading of the points)
-        fast._ef.over_tunnels(mask, ee, nn, np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64),
-                              np.ascontiguousarray(np.concatenate(lines)), np.array([hw for _xy, hw in zones], np.float64),
-                              keep_in)
-    else:
-        for ln, (_xy, hw) in zip(lines, zones):
-            fast._ef.over_tunnel(mask, ee, nn, np.ascontiguousarray(ln), float(hw), keep_in)
+    fast._ef.over_tunnels(mask, ee, nn, np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64),
+                          np.ascontiguousarray(np.concatenate(lines)), np.array([hw for _xy, hw in zones], np.float64),
+                          keep_in)
     return mask if mask.any() else None
 
 
