@@ -26,7 +26,9 @@ S1 tables by 0.25-degree cell (the pack's cells, so S1b slots in).
                and the snowbanks; they are kept as a few coarse levels (ROAD_LEVELS) and settle (settle_roads). A far
                cell has none (NO_ROAD: its texels are too coarse for a road mask)
   lake ice     per row, the share of its small and of its wide lakes frozen (_lake_ice; snowice.rs): the cell's own
-               frost at the row's height, and on the wide lakes the IMS days' open water or ice before it
+               frost at the row's height up to the last midnight UTC (it moves once a day), and on the wide lakes what
+               the IMS days said last, open water or ice, before it. Table.ice: 1 where the maps have a lake in the
+               cell (snowlook.rs wide_ice)
 
 Real winter uses the pinned pack first. The live field is only selected when the Experimental part names it.
 Never in plans, cell facts or the decision archives (revisit.NOT_SWITCHES): the snow photos are keyed by their tables.
@@ -203,7 +205,7 @@ class _Deferred(Exception):
 
 class _Cell:
     __slots__ = ("key", "point", "ground", "table", "made", "states", "z_cell", "rows", "far", "gground",
-                 "road_next", "ice")
+                 "road_next", "ice", "lakes", "pixels")
 
     def __init__(self, key, point):
         self.key, self.point = key, point
@@ -217,6 +219,8 @@ class _Cell:
         self.rows = None            # the last rows (logs)
         self.road_next = None       # road shares waiting for a second hour (settle_roads' pending)
         self.ice = []               # the lakes' last shares: [(row k, small, wide)] (snowice_rows' hysteresis)
+        self.lakes = None           # what the maps said last of its wide lakes (snowice_rows': kept over missing days)
+        self.pixels = None          # its ground for snowcover.Field.ground: (z, lat_e5, lon_e5), () the sea, None not known
 
 
 class SnowField:
@@ -292,7 +296,9 @@ class SnowField:
                 pass
 
     def _ims_newest(self, box):
-        """The newest two IMS days round box: [(day, window), ...] newest first (fewer when missing)."""
+        """The newest two IMS days had round box: [(day, window), ...] newest first (fewer when missing). They may be
+        days apart (a day missing between them): the snow's 2-day rule takes the second only as the day before the
+        first (_make); the lakes' ice takes them as they are."""
         today = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).date()
         out = []
         for back in range(IMS_DAYS_BACK + 1):
@@ -306,8 +312,6 @@ class SnowField:
                 out.append((day, w))
                 if len(out) == 2:
                     break
-            elif out:
-                break           # (the day before the newest missing: no 2-day rule today)
         return out
 
     # -- ground
@@ -512,15 +516,19 @@ class SnowField:
         box = (int(round(s * 1e5)), int(round(w * 1e5)), int(round(nn * 1e5)), int(round(e * 1e5)))
         return fast._ef.snowobs_cell_counts(g[0], g[1], g[2], g[3], g[4], obs, box, k0, n).astype(np.int64)
 
-    def _lake_ice(self, cell, obs_days, recs, upto, z_cell, lat_e2, k_lo, rows):
-        """The cell's lake ice [(row k, small lakes' share 0..8, wide lakes')] for its snow table's rows: snowice.rs, with
-        the newest two IMS days' water and ice pixels among the cell's."""
+    def _lake_ice(self, cell, obs_days, recs, upto, utc, z_cell, lat_e2, k_lo, rows):
+        """The cell's lake ice [(row k, small lakes' share 0..8, wide lakes')] for its snow table's rows, and what the maps
+        say of its wide lakes now: snowice.rs, with the newest two IMS days' water and ice pixels among the cell's.
+        utc: the current row's time (s)."""
         ef, g, ims = fast._ef, cell.ground, []
         if g[0].size:
             z, r, c = (np.ascontiguousarray(a, t) for a, t in ((g[0], np.int32), (g[5], np.int64), (g[6], np.int64)))
-            for _day, (r0, c0, _classes, _box, raw) in obs_days[:2]:
-                ims.append(ef.snowice_ims(np.ascontiguousarray(raw, np.uint8), int(r0), int(c0), r, c, z))
-        return ef.snowice_rows(recs, upto, z_cell, lat_e2, k_lo, rows, ims, cell.ice)
+            for day, (r0, c0, _classes, _box, raw) in obs_days[:2]:
+                ims.append((day.toordinal(),
+                            *ef.snowice_ims(np.ascontiguousarray(raw, np.uint8), int(r0), int(c0), r, c, z)))
+        today = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).date().toordinal()
+        return ef.snowice_rows(recs, upto, int(utc // 3600 % 24), z_cell, lat_e2, k_lo, rows, ims, today, cell.lakes,
+                               cell.ice)
 
     # -- forcing and tables
     def _slot(self, ring):
@@ -620,18 +628,20 @@ class SnowField:
 
     def _roads(self, cell, look, now, recs, times, upto, z_cell):
         """(road shares as ROAD_LEVELS, what waits) of a near cell's new table with rows look. Its first table (or one
-        in place of an expired or a far one) and one whose rows changed take the new shares at once: the photos are made
-        again for it anyway; else they settle."""
+        in place of an expired or a far one) and one whose snow changed take the new shares at once: the photos are made
+        again for it anyway; else they settle (over a change of the lakes' ice alone too: few photos follow that)."""
+        import snowcover
         raw = self._road_shares(cell, look, recs, times, upto, z_cell)
         old = cell.table
-        if old is None or now - cell.made > TABLE_TTL_S or len(old.road) != len(raw) or old.rows != look:
+        snow = lambda t: [r[:snowcover.S1_SNOW_COLS] for r in t]
+        if old is None or now - cell.made > TABLE_TTL_S or len(old.road) != len(raw) or snow(old.rows) != snow(look):
             return tuple(ROAD_SNAP[v] for v in raw), None
         return settle_roads(old.road, cell.road_next, raw, times[upto])
 
     def _make(self, cells, forcing, obs_days, staged):
         """The tables of cells (each with its forcing (records, times, z_cell)); the region's seed from all of them.
-        Staged (staged["tables"][key] = (table, states, z_cell, rows, made, road_next, ice)): published on the event
-        loop with the renders' invalidation (publish), never here."""
+        Staged (staged["tables"][key] = (table, states, z_cell, rows, made, road_next, (ice, lakes, pixels))): published
+        on the event loop with the renders' invalidation (publish), never here."""
         import snow as snowmod
         import snowcover
         ef = fast._ef
@@ -645,12 +655,13 @@ class SnowField:
                 continue
             g = self._ground(cell)
             if not g:
-                out[cell.key] = (None, [], None, None, now, None, [])
+                out[cell.key] = (None, [], None, None, now, None, ([], None, ()))
                 continue
             zmin, zmax = g[7], g[8]
             k0, n = ef.snowfield_rows(zmin, zmax)
             today = self._counts(cell, obs_days[0][1] if obs_days else None, k0, n)
-            before = self._counts(cell, obs_days[1][1] if len(obs_days) > 1 else None, k0, n)
+            pair = len(obs_days) > 1 and (obs_days[0][0] - obs_days[1][0]).days == 1
+            before = self._counts(cell, obs_days[1][1] if pair else None, k0, n)
             clear = None
             if not cell.far:            # (the clear-satellite rule: the near ring's cells)
                 try:
@@ -661,16 +672,16 @@ class SnowField:
             k_lo, rows, states, _runs = ef.snowfield_table(recs, upto, int(z_cell), lat_e2, zmin, zmax, seed,
                                                            today, k0, before, k0, cell.states, clear=clear,
                                                            k0_clear=k0)
-            ice = self._lake_ice(cell, obs_days, recs, upto, int(z_cell), lat_e2, k_lo, rows)
-            look = tuple(tuple(int(v) for v in (r[0], r[1], r[2], r[3], r[4], r[6], *lakes[1:]))
-                         for r, lakes in zip(rows, ice))
+            ice, lakes = self._lake_ice(cell, obs_days, recs, upto, times[upto], int(z_cell), lat_e2, k_lo, rows)
+            look = tuple(tuple(int(v) for v in (r[0], r[1], r[2], r[3], r[4], r[6], *i[1:])) for r, i in zip(rows, ice))
             new = road_next = None
             if any(r[1] > 0 or r[3] > 0 for r in look):
                 road = snowcover.NO_ROAD
                 if not cell.far:
                     road, road_next = self._roads(cell, look, now, recs, times, upto, z_cell)
-                new = snowcover.Table(look, road, 0)
-            out[cell.key] = (new, states, int(z_cell), rows, now, road_next, ice)
+                new = snowcover.Table(look, road, int(lakes[0]))
+            out[cell.key] = (new, states, int(z_cell), rows, now, road_next,
+                             (ice, lakes, (g[0], g[2], g[3]) if g[0].size else None))
 
     def _ring_key(self, ring, lat, lon):
         return (cell_of(lat, lon), self._slot(ring))
@@ -783,7 +794,7 @@ class SnowField:
                 if c is None:
                     continue
                 c.states, c.z_cell, c.rows, c.made, c.road_next = states, z_cell, rows, made, road_next
-                c.ice = ice
+                c.ice, c.lakes, c.pixels = ice
                 if table != c.table:
                     c.table = table
                     changed.append(k)
@@ -816,9 +827,10 @@ class SnowField:
         import snowcover
         with self.lock:
             cells = {k: c.table for k, c in self.cells.items() if c.table is not None}
+            ground = {k: c.pixels for k, c in self.cells.items() if c.pixels is not None}
         if not cells:
             return None
-        return snowcover.Field(CELL_DEG, cells=cells)
+        return snowcover.Field(CELL_DEG, cells=cells, ground=ground)
 
 
 def make(dem, net, cache_dir):
