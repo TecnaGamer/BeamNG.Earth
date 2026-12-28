@@ -5820,11 +5820,11 @@ class Server:
         try:
             if isinstance(tile, farfield.GTile):
                 return False
-            node = tile.base if isinstance(tile, farfield.Piece) else tile
             if callable(getattr(self, "map_on", None)) and self.map_on():
                 return True             # (the 3D map's textures as fine as the screen: any)
+            node = tile.base if isinstance(tile, farfield.Piece) else tile
             px = max(int(getattr(info, "tex_px", 0) or 0), int(self.tex_size(node.level)))
-            return bool(surfacemod.far_photo_roads(node.size, px))
+            return Server._snow_draws_roads(tile, px)
         except Exception:
             return True
 
@@ -5865,24 +5865,35 @@ class Server:
         """A near far tile's paved ground (plow classes) and mapped water for its snow (snowcover.masks over its
         texture's square, gutter included): (None, None) with no snow, a global tile, texels too coarse. pads: the
         render's pad rings (_pad_rings of its tile_pads snapshot), never the pads kept since (tq276)."""
-        if snow is None or isinstance(tile, farfield.GTile):
+        if snow is None or not Server._snow_draws_roads(tile, px):
             return None, None
         node = tile.base if isinstance(tile, farfield.Piece) else tile
-        if not surfacemod.far_photo_roads(node.size, px):
-            return None, None
         x, y, _, _ = node.bbox
         return snowcovermod.masks(anchor.frame, *imagerymod.gutter_square(x, y, node.size, px), px,
                                   self.surface if roadsmod.ROADS_IN_GROUND else None, self.road_widths, self.mapdata,
                                   pads=list(pads or ()))
 
-    def far_snow(self, anchor, tile):
-        """The snow a far tile's texture is made with (snowcover.spec_for_square over tile_where's square; None while
-        winter is off): one spec per render, handed to its revisit key (tex_key, blockworker._far_tile_key) and to the
-        texture (finish_tile_texture, tex["snow"])."""
+    @staticmethod
+    def _snow_draws_roads(tile, px):
+        """Does a far tile's render at px give its snow a road mask (snow_masks, blockworker._far_tile_)? A global
+        tile's never (blockworker.far_global_tile). By the size it is rendered at, whatever view it is for:
+        _snow_roads_of asks about any size it may have."""
+        if isinstance(tile, farfield.GTile):
+            return False
+        node = tile.base if isinstance(tile, farfield.Piece) else tile
+        return bool(surfacemod.far_photo_roads(node.size, px))
+
+    def far_snow(self, anchor, tile, px=None):
+        """The snow a far tile's texture of px texels is made with (snowcover.spec_for_square over tile_where's square;
+        None while winter is off): one spec per render, handed to its revisit key (tex_key, blockworker._far_tile_key)
+        and to the texture (finish_tile_texture, tex["snow"]). Its road shares only where the render draws roads: a
+        coarser texture's key does not move with them. px None: tile_tex_px's."""
         if not snowcovermod.ON:
             return None
         frame, x0, y0, size = self.tile_where(anchor, tile)
-        return snowcovermod.spec_for_square(frame, x0, y0, size)
+        if px is None:
+            px = self.tile_tex_px(anchor, tile)
+        return snowcovermod.spec_for_square(frame, x0, y0, size, roads=Server._snow_draws_roads(tile, px))
 
     def _base_pad_digest(self, anchor, cx, cy):
         """The gas station / frontage pads a block's photo is painted with (block_fuel_pads' box: surface.pad_digest,
@@ -7613,7 +7624,7 @@ class Server:
         sq = imagerymod.gutter_square(x0q, y0q, size_q, px)
         tex = {"path": os.path.join(self.out_dir, texture), "px": px, "mask": None,
                "chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-               "season_mode": im.season_mode, "quick": False, "snow": self.far_snow(anchor, tile)}
+               "season_mode": im.season_mode, "quick": False, "snow": self.far_snow(anchor, tile, px)}
         args = (blockworker.far_global_tile, tile.z, tile.x, tile.y, zoom, gref, self.layout, tex)
         fut = self.far_pool.submit(*args)           # (its geometry meanwhile: kept, a second call reads it back)
         try:
@@ -7653,7 +7664,7 @@ class Server:
         node = tile.base if isinstance(tile, farfield.Piece) else tile
         ck = self.far_ck(anchor.id, tile.key)
         path = os.path.join(self.out_dir, self.tile_name(*ck))
-        snow = self.far_snow(anchor, tile)     # (one spec: the texture's key and its render, here or in the worker)
+        snow = self.far_snow(anchor, tile, px_t)   # (one spec: the texture's key and its render, here or in the worker)
         pads_snap = []          # (the pads round the node's square, taken once when a render needs them: tile_pads)
 
         def tile_pads():        # (one snapshot per render, here and in the worker alike: its keys and paint, tq276)
@@ -8383,7 +8394,7 @@ class Server:
         px = max(self.tile_tex_px(anchor, tile), self.__dict__.get("retex_want", {}).get(
             self.far_ck(anchor.id, tile.key), 0))
         pending = set()
-        snow = self.far_snow(anchor, tile)     # (one spec: the texture and its key)
+        snow = self.far_snow(anchor, tile, px)     # (one spec: the texture and its key)
         # (one pad snapshot for the render, wherever it is made, and its key: tq276; a global tile paints none)
         pads = None if isinstance(tile, farfield.GTile) else \
             self.tile_pads(anchor, tile.base if isinstance(tile, farfield.Piece) else tile, px)
@@ -8497,7 +8508,7 @@ class Server:
                 edge = sum(math.hypot(q[(2 * k + 2) % 8] - q[2 * k], q[(2 * k + 3) % 8] - q[2 * k + 1])
                            for k in range(4)) / 4
                 t = farfield.GTile(z, x, y, level, q, float(edge))
-                if revisitmod.has(self.cache_dir, "fartex", self.tex_key(anchor, t, px, self.far_snow(anchor, t))):
+                if revisitmod.has(self.cache_dir, "fartex", self.tex_key(anchor, t, px, self.far_snow(anchor, t, px))):
                     skipped += 1
                     return
                 try:

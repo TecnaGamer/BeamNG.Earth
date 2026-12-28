@@ -150,6 +150,17 @@ class MessageTest(unittest.TestCase):
         self.assertEqual(snow.regime_at(44.97, -93.26), 2)        # Minneapolis-St Paul: Dfa
         self.assertEqual(snow.regime_at(1.35, 103.82), 0)         # Singapore: Af
 
+    def test_a_missing_climate_map_is_said_once(self):
+        """The snow field asks for every near cell's regime every hour: one warning a process, M2 and not complete each
+        time."""
+        import climate
+        from unittest import mock
+        with mock.patch.object(climate, "koppen_at", side_effect=FileNotFoundError("koppen")), \
+                mock.patch.object(snow, "_regime_warned", False), self.assertLogs(snow.log, "WARNING") as said:
+            for k in range(5):
+                self.assertEqual(snow.regime_lookup(40.0 + k, -105.0), (2, False))
+        self.assertEqual(len(said.output), 1, said.output)
+
 
 class FakeCover:
     """W2's snowcover interface (its branch claude-winter-w2: set_provider, Field, Table) without its renders."""

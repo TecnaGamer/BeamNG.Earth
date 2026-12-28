@@ -116,13 +116,22 @@ def regime_at(lat, lon):
     return regime_lookup(lat, lon)[0]
 
 
+_regime_warned = False
+
+
 def regime_lookup(lat, lon):
+    """(the plow regime at a point, whether the climate map had it): M2 without the map, said once a process (the snow
+    field asks for every near cell, every hour)."""
+    global _regime_warned
     import climate
     fast.require(NATIVE, "snow regime")
     try:
         k = climate.koppen_at(lat, lon)
     except Exception as e:      # (the climate map missing: a source install without it)
-        log.warning("snow: no climate class at %.3f, %.3f (%s): regime M2", lat, lon, e)
+        if not _regime_warned:
+            _regime_warned = True
+            log.warning("snow: no climate class at %.3f, %.3f (%s): regime M2, there and wherever it is missing",
+                        lat, lon, e)
         return 2, False
     return int(fast._ef.snow_regime(int(k))), True
 

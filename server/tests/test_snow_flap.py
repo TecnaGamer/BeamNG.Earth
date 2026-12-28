@@ -264,6 +264,35 @@ class LookChangeTest(unittest.TestCase):
         self.assertTrue(tiles[(1, "far")].stale)
         self.assertNotIn((1, "bare"), queued)
 
+    def test_a_far_tile_is_keyed_by_the_roads_it_draws(self):
+        """far_snow's spec holds the road shares exactly where the render has a road mask (snow_masks): by the tile and
+        the size it is rendered at, the 3D map's too (_snow_roads_of there says yes to any: it only re-renders)."""
+        import earthd
+        import farfield
+        import surface
+        if not surface.far_photo_roads(256.0, 1024):
+            self.skipTest("roads not painted in the ground (BNGE_ROADS_IN_GROUND=0)")
+        node = farfield.Tile(3, 0, 0)
+        srv = SimpleNamespace(tile_where=lambda a, t: (None, 0.0, 0.0, 1000.0), surface=None, road_widths=None,
+                              mapdata=None, map_on=lambda: True, tex_size=lambda level: 1024)
+        srv.tile_tex_px = lambda a, t: 1024
+        anchor = SimpleNamespace(frame=None)
+        fine = next(px for px in (2 ** k for k in range(6, 15)) if surface.far_photo_roads(node.size, px))
+        g = farfield.GTile(8, 1, 1, 4, (0.0,) * 8, 1000.0)
+        piece = farfield.Piece(3, 0, 0, 8, 1, 1, (), (0.0,) * 8)
+        asked, drawn = [], []
+        with mock.patch.object(snowcover, "ON", True), \
+                mock.patch.object(snowcover, "spec_for_square", lambda *a, roads=True: asked.append(roads) or "spec"), \
+                mock.patch.object(snowcover, "masks", lambda *a, **k: drawn.append(1) or (None, None)):
+            for tile in (node, piece, g):
+                for px in (fine // 4, fine // 2, fine, 2 * fine):
+                    asked.clear()
+                    drawn.clear()
+                    self.assertEqual(earthd.Server.far_snow(srv, anchor, tile, px), "spec")
+                    earthd.Server.snow_masks(srv, anchor, tile, px, "spec", None)
+                    self.assertEqual(asked, [bool(drawn)], (tile, px))
+                    self.assertEqual(asked, [tile is not g and px >= fine], (tile, px))
+
     def server(self, tiles=None):
         import earthd
         queued = []
