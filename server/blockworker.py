@@ -499,7 +499,7 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
         threading.Thread(target=_warm_loop, daemon=True, name="roads-ahead").start()
 
 
-LATE_RUN = "-late"
+LATE_RUN = xproc.LATE_RUN
 _LATE = [False]             # this is a process of the late pool (init_late)
 _LATE_JOB = [0]             # a late job is running in it (late_job; one job at a time in a pool's process)
 

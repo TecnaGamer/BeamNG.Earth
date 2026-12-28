@@ -64,6 +64,7 @@ RUN_ENV = "BNGE_ROADZ_SESSION"      # (earthd's; not BNE_: those are part of the
 WAIT_ENV = "BNGE_XPROC_WAITS"       # per-run folder of active external lock waits (pools.py watchdog)
 WAIT_PREFIX = "bnge_waits_"
 RUN_KEEP_S = 86400.0
+LATE_RUN = "-late"  # what the late pool's processes add to the server run's name (blockworker.late_env)
 LOCAL_ENV = "BNGE_XPROC_LOCAL"      # this run's folder for lock files ("" or unset: beside their work), set by earthd
 ROOT_ENV = "BNGE_XPROC_ROOT"        # the cache folder it was decided for: only locks under it move (set by earthd)
 SWITCH_ENV = "BNGE_LOCKS_LOCAL"     # the player's switch: auto (the default) / on / off
@@ -1372,17 +1373,22 @@ def _remove(lock, retry_s=None):
             time.sleep(0.01)
 
 
-def run_dir(root):
+def run_dir(root, late=True):
     """root/<this server run>, made (its processes share RUN_ENV; a process alone: its own); the folders of runs older
-    than RUN_KEEP_S under root removed."""
+    than RUN_KEEP_S under root removed, but for this run's two: a server up for longer than that lost its own
+    decisions to the first late process started after (and the late pool its, to a new road process). late=False: the
+    late pool's processes are given the server's folder, not one of their own (LATE_RUN)."""
     sid = re.sub(r"[^A-Za-z0-9_.-]", "_", os.environ.get(RUN_ENV) or f"p{os.getpid()}.{int(time.time())}")
+    run = sid.removesuffix(LATE_RUN)
+    if not late:
+        sid = run
     got = os.path.join(root, sid)
     os.makedirs(got, exist_ok=True)
     try:
         now = time.time()
         for name in os.listdir(root):
             q = os.path.join(root, name)
-            if name != sid and now - os.path.getmtime(q) > RUN_KEEP_S:
+            if name not in (run, run + LATE_RUN) and now - os.path.getmtime(q) > RUN_KEEP_S:
                 shutil.rmtree(q, ignore_errors=True)
     except OSError:
         pass
