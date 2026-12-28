@@ -5061,6 +5061,23 @@ def _far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
             far_tag(_s.airports, lat, lon, tile, grading=bool(getattr(_s, "grading", False)), rules=_ground_rules))
 
 
+def _far_planes(a, grid, *, restore=False):
+    """Group matching bytes across vertices for the pack's zstd frame.
+
+    Each row is one vertex or face. Grid heights are scalar samples. Keep
+    dtype (including byte order) and shape in the NPY header, but only
+    interpret the payload as bytes until the transpose is undone.
+    """
+    a = np.ascontiguousarray(a)
+    if a.ndim != 2 or a.dtype.kind not in "fiu":
+        raise ValueError("unexpected far geometry array")
+    rows = a.size if grid else a.shape[0]
+    stride = a.dtype.itemsize * (1 if grid else a.shape[1])
+    shape = (stride, rows) if restore else (rows, stride)
+    data = a.view(np.uint8).reshape(shape).T.copy()
+    return data.ravel().view(a.dtype).reshape(a.shape)
+
+
 def _built_blob(built):
     """(npz bytes, meta) of a farfield.Built (_built_from reads them back)."""
     import io
@@ -5068,7 +5085,7 @@ def _built_blob(built):
     arrays = {n: getattr(built, n) for n in ("positions", "normals", "uvs", "planar", "tris")}
     if built.grid is not None:
         arrays["grid"] = built.grid
-    np.savez(buf, **arrays)
+    np.savez(buf, **{"planes1_" + name: _far_planes(a, name == "grid") for name, a in arrays.items()})
     meta = {"pos": [float(v) for v in built.pos], "err": float(built.err),
             "sink": None if built.sink is None else float(built.sink), "skirt": float(built.skirt),
             "size": float(built.size), "err_n": None if built.err_n is None else float(built.err_n)}
@@ -5077,8 +5094,14 @@ def _built_blob(built):
 
 def _built_from(blob, meta):
     import io
-    with np.load(io.BytesIO(blob)) as z:
-        a = {n: z[n] for n in z.files}
+    with np.load(io.BytesIO(blob), allow_pickle=False) as z:
+        prefix = "planes1_" if "planes1_positions" in z.files else ""
+        a = {}
+        for name in ("positions", "normals", "uvs", "planar", "tris", "grid"):
+            if name == "grid" and prefix + name not in z.files:
+                continue
+            value = z[prefix + name]
+            a[name] = _far_planes(value, name == "grid", restore=True) if prefix else value
     return farfield.Built(pos=list(meta["pos"]), positions=a["positions"], normals=a["normals"], uvs=a["uvs"],
                           planar=a["planar"], tris=a["tris"], grid=a.get("grid"), err=meta["err"], sink=meta["sink"],
                           skirt=meta["skirt"], size=meta["size"], err_n=meta.get("err_n"))

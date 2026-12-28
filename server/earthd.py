@@ -14283,6 +14283,9 @@ async def main_async(args, restart=None):
         if mapdata is not None:
             # (versions()' weekly builds decided before the first builds are keyed on them, and before the workers)
             manifests_wait = mapdata.freeze_manifests()
+            # Carry the resolved target through worker spawns, including late replacements.
+            if mapdata.cip is not None and mapdata.cip.updates is not None:
+                os.environ["BNE_V2_CIP_BUILD"] = mapdata.cip.build
     except BaseException:
         try:
             if mapdata is not None:
@@ -14291,7 +14294,8 @@ async def main_async(args, restart=None):
             net.close()
         raise
     log.info("startup: opening the download cache")
-    disk = cachemod.Cache(args.cache_dir, args.cache_cap)
+    disk = cachemod.Cache(args.cache_dir, args.cache_cap,
+                          map_release=mapdata.release if mapdata is not None and not args.offline else None)
     blockcachemod.configure(disk.cap)       # (the block cache's share of the cap, for the workers too: before they start)
     blockcachemod.warm()
     # (this run's generation in the revisit cache's list: a later version shows this one's places while it builds its own)

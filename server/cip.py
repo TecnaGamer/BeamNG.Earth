@@ -50,6 +50,7 @@ import time
 import numpy as np
 
 import bnwt
+import cipupdates
 import fast
 import mapcells
 import netfetch
@@ -222,19 +223,24 @@ class Reader(bnwt.Reader):
 
     BLOCK = ZOOM            # (bnwt's 4 x 4 block of a cold cell: ~24 MB in Midtown with every section)
 
-    def __init__(self, raw_dir, fetcher, release, base=None, build=None):
+    def __init__(self, raw_dir, fetcher, release, base=None, build=None, delta=None):
         fast.require(NATIVE, "cip")
         self.base = (base or base_url()).rstrip("/")
         self.root = os.path.join(raw_dir, "cip")
         self.fetcher, self.release = fetcher, release
-        self.build = build or BUILD or None
+        self.pinned_build = build or BUILD or None  # stable even when latest.json resolves later
+        self.build = self.pinned_build
+        self.updates = None
+        if getattr(fast._ef, "CIP_DELTA_ABI", 0) == 1 and cipupdates.valid(delta, release, self.build):
+            self.updates = cipupdates.Updates(self, delta)
         self._arch = {}
         self._lock = threading.Lock()
         self._mem = pmtiles.OrderedDict()
         self._mem_bytes = 0
         from concurrent.futures import ThreadPoolExecutor
         self.pool = ThreadPoolExecutor(pmtiles.FETCH_THREADS, thread_name_prefix="cip-fetch")
-        self.stats = dict(cells=0, fallbacks=0, decode_s=0.0, sections=0)
+        self.stats = dict(cells=0, fallbacks=0, decode_s=0.0, sections=0,
+                          delta_index_misses=0, delta_misses=0, delta_cells=0, delta_bytes=0)
         self._inflight = {}
         self._down = None
         self._dec = pmtiles.OrderedDict()   # (cell, section) -> decoded section (DECODED_MB)
@@ -244,6 +250,25 @@ class Reader(bnwt.Reader):
         self._dec_lock = threading.Lock()
         self._noted = set()
         self._heads = {}                    # cell -> its tile's section names (has_section)
+
+    def _read_squares(self, arch, squares, kind, stats, progress):
+        # Called inside BNWT's in-flight ownership, on demand and on ring prefetch.
+        trace = os.environ.get("BNGE_CIP_TRACE") == "1"
+        if trace:
+            start, size, requests, fetched = time.monotonic(), stats["bytes"], stats["requests"], stats["fetched"]
+        done = ()
+        if self.updates is not None:
+            done = self.updates.restore(arch, squares, kind, stats)
+            if done:
+                if progress is not None:
+                    progress(stats)
+                squares = [sq for sq in squares if sq not in done]
+        if squares:
+            super()._read_squares(arch, squares, kind, stats, progress)
+        if trace:
+            log.info("CIP transfer cells=%d updates=%d bytes=%d requests=%d ms=%.2f",
+                     stats["fetched"] - fetched, len(done), stats["bytes"] - size,
+                     stats["requests"] - requests, 1000 * (time.monotonic() - start))
 
     def _resolve(self, kind):
         """The build in use (BNE_V2_CIP_BUILD, else latest.json of the release), or Unavailable."""
@@ -535,13 +560,13 @@ listeners = []                      # fn(path): a cell file this process downloa
 
 
 def switched(fetcher, cache_dir, release):
-    """(base URL, build or None) when cdn.json turns the CIP cells of this release on and the environment leaves it
+    """(base URL, build or None, optional update pin) when cdn.json turns the CIP cells of this release on and the environment leaves it
     to the switch (BNE_V2_CIP unset), else None. Never raises: a switch that cannot be read is the sources."""
     if ENV:
         return None
     try:
         import cdn
-        return cdn.cip_build(fetcher, cache_dir, release)
+        return cdn.cip_build(fetcher, cache_dir, release, updates=True)
     except Exception as e:      # (offline, a fetcher without the switch)
         log.info("cip: the CDN switch not read (%s: %s): off", type(e).__name__, e)
         return None
@@ -557,10 +582,12 @@ def reader(cache_dir, fetcher, release, use_switch=False):
     with _RLOCK:
         r = _READERS.get(k)
         if r is None:
-            base, build = sw or (None, None)
+            base, build, delta = sw or (None, None, None)
+            if BUILD and BUILD != build:
+                delta = None
             try:
                 r = Reader(os.path.join(cache_dir, "mapdata", "raw"), fetcher, release,
-                           base=BASE_URL or base, build=BUILD or build)
+                           base=BASE_URL or base, build=BUILD or build, delta=delta)
             except fast.NativeMissing as e:
                 if ON:
                     raise                   # (asked for by hand: said so)

@@ -595,6 +595,11 @@ class AreasTest(unittest.TestCase):
             area = {"id": "a1", "s": BOX[0], "w": BOX[1], "n": BOX[2], "e": BOX[3], "route": None, "mode": "data"}
             v = a.validity(area)
             self.assertEqual(v, a.validity(dict(area)))
+            with mock.patch.object(md, "cip", mock.Mock(release="2026-12-16.0", pinned_build="1"*16)):
+                pinned = a.validity(area)
+                self.assertIsNotNone(pinned)
+                md.cip.pinned_build = "2"*16
+                self.assertNotEqual(a.validity(area), pinned)
             with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", "0.0.14"):
                 self.assertNotEqual(a.validity(area), v)
             with mock.patch.dict(mapdatamod.LAYER_VERSIONS, {"roads": mapdatamod.LAYER_VERSIONS.get("roads", 0) + 1}):

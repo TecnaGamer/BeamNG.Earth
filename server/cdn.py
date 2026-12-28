@@ -268,7 +268,7 @@ def bnwt_base(fetcher, cache_dir, release):
     return CDN_BASE
 
 
-def cip_build(fetcher, cache_dir, release):
+def cip_build(fetcher, cache_dir, release, *, updates=False):
     """(base URL, build or None) when the switch turns the CIP cells of this process's Overture release on
     ({"cip": {"enabled": true, "release": ..., "build": ...}}), else None. No "build": the release's latest.json."""
     on = switch(fetcher, cache_dir).get("cip") or {}
@@ -282,4 +282,4 @@ def cip_build(fetcher, cache_dir, release):
         log.info("cdn: CIP build %r not used", build)
         return None
     log.info("cdn: CIP cells %s on (%s%s)", rel, CDN_BASE, f", build {build}" if build else "")
-    return CDN_BASE, build
+    return (CDN_BASE, build, on.get("delta")) if updates else (CDN_BASE, build)

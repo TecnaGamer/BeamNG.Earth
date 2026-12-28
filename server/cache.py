@@ -29,7 +29,8 @@ per request: one dict update under a lock. At start a background thread walks th
 this module) and merges it with the index; until then ready is False and nothing is evicted.
 
 Eviction (a background thread): when the tracked bytes exceed the cap, least recently used files go
-until LOW_WATER (90 %) of the cap is left, at most every EVICT_S. The active Mapterhorn release and AWS raw tiles
+until LOW_WATER (90 %) of the cap is left, at most every EVICT_S. Online, older raw Overture downloads
+go first, in LRU order, when the active map release is known. The active Mapterhorn release and AWS raw tiles
 are passed over while they are at most KEEP_SHARE of that (dear to download again, small beside the rest). Never evicted: gravity/, files this
 server process used within PROTECT_S (an hour: the area around the player), and markers (_marker: empty files such
 as "no seams", and the tile columns' miss indexes, missindex.py: they save requests; clear() removes them).
@@ -57,6 +58,7 @@ import math
 import os
 import ioprofiler
 import missindex
+import overturepick
 from mtrelease import mapterhorn_cache_prefix
 import shutil
 import sys
@@ -247,14 +249,16 @@ class Cache(NoCache):
     cheap (any producer thread); evict(), clear() and save() take a while (the background thread, or
     an executor for clear)."""
 
-    def __init__(self, root, cap_gb=None, now=time.time, start=True):
+    def __init__(self, root, cap_gb=None, now=time.time, start=True, *, map_release=None):
         """cap_gb: the cap (GB, 0 = unlimited); None = the cap saved in the index (the last one the mod
         set), else DEFAULT_CAP_GB. start: run the walk and the eviction thread (False: the caller calls
-        scan() / tick() itself, the tests)."""
+        scan() / tick() itself, the tests). map_release: the online server's frozen
+        Overture release. Leave unset to retain plain LRU for map inputs offline."""
         self.root = os.path.abspath(root)
         self._prefix = self.root + os.sep
         self.now = now
         self.started = now()
+        self._map_order = overturepick.order(map_release) if overturepick.valid(map_release) else None
         self._lock = threading.Lock()
         self._entries = {}          # "dem/mapterhorn/12/1/2.webp" -> [bytes or None (not known yet), last use s]
         self._used = 0              # bytes of the entries with a known size
@@ -573,6 +577,15 @@ class Cache(NoCache):
         self._wake.set()
         return True
 
+    def _ordinary_priority(self, item):
+        """Stable partition of the LRU list. Leave compact update bases, other sources,
+        unversioned entries and releases newer than this session in their usual order."""
+        _, key = item
+        if not key.startswith(("mapdata/raw/overture/", "mapdata/raw/overture-pmtiles/")):
+            return True
+        release, slash, _ = key.split("/", 3)[3].partition("/")
+        return not (slash and overturepick.valid(release) and overturepick.order(release) < self._map_order)
+
     def evict(self, target=None):
         """Remove least recently used files until the tracked bytes are at most target (default:
         LOW_WATER of the cap; nothing while under the cap). Returns (files, bytes) removed."""
@@ -591,6 +604,8 @@ class Cache(NoCache):
         order = sorted((e[1], k) for k, e in entries.items() if self._evictable(k, e[0]) and e[1] < floor)
         del entries
         order = self._unpinned(order, lambda item: item[1])
+        if self._map_order is not None:
+            order.sort(key=self._ordinary_priority)
         self._last_evict = self.now()
         n = b = 0
         held = []

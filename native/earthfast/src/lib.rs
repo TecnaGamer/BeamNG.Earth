@@ -237,6 +237,7 @@ mod tilecuts;
 mod bldclear;
 mod bnwt;
 mod cip;
+mod cip_delta;
 mod quality;
 mod aerialcov;
 mod decisions;
@@ -7930,6 +7931,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 604 (603 and 605 kept for other branches): cip (architecture v2's compact per-cell inputs: the lossless cell
     // codec of named arrays and blobs; cip_encode_cell, cip_cell_info, cip_decode; server/cip.py, tools/build_cip.py)
     cip::register(m)?;
+    cip_delta::register(m)?;
     // 610: RoadsysSegments(xsec=...): the road system's cross-sections from OSM's street tags (native/roadsys xsec.rs,
     // BNE_ROADSYS_XSEC=on)
     // 608: OSM's mapped road areas (area:highway=*): roadareas::oah_decode (a tile of tools/build_osm_road_areas.py,
