@@ -2776,7 +2776,7 @@ class _Planner:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
             covers = [(run, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, z, k in _twin_trimmed(secs) if k
-                      for run in self._shallow_runs(key, xy, z)]
+                      for run in self._shallow_runs(xy, z)]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -7390,20 +7390,16 @@ class _Planner:
         with holder.lock:
             return holder.__dict__.setdefault("_tunnel_cs", cs)
 
-    def _shallow_runs(self, key, xy, z):
+    def _shallow_runs(self, xy, z):
         """[(k, 2)]: the stretches of a covered tunnel (xy (n, 2), its floor z) whose ground a road's cutting could cut
-        down to the tube, in cell key's box; all of it outside the box (another cell's ground). Over the Gotthard road
-        tunnel, some 100 m down, a slip road in a cutting at Hospental kept its bare ground for the tunnel's width, a
-        1.8 m step at each edge (GitHub #1648)."""
+        down to the tube. Over the Gotthard road tunnel, some 100 m down, a slip road in a cutting at Hospental kept its
+        bare ground for the tunnel's width, a 1.8 m step at each edge (GitHub #1648). All of the tunnel, not the cell's
+        part of it: a block's points take the covers of every cell they reach (_zones_of)."""
         xy, z = np.asarray(xy, np.float64), np.asarray(z, np.float64)
         if len(xy) < 2:
             return [xy]
-        x0, y0, x1, y1 = self._clip_box(key, TUNNEL_OWN_MARGIN_M)
-        at = np.flatnonzero((xy[:, 0] >= x0) & (xy[:, 0] <= x1) & (xy[:, 1] >= y0) & (xy[:, 1] <= y1))
-        deep = np.zeros(len(xy), bool)
-        if len(at):
-            la, lo, _ = self.frame.enu_to_geodetic(xy[at, 0], xy[at, 1], 0.0)
-            deep[at] = np.asarray(self.elev(la, lo), np.float64) - z[at] > TUNNEL_DEEP_M    # (NaN: kept)
+        la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        deep = np.asarray(self.elev(la, lo), np.float64) - z > TUNNEL_DEEP_M        # (NaN: kept)
         if not deep.any():
             return [xy]
         seg = np.r_[False, ~(deep[1:] & deep[:-1]), False]      # (a segment with an end that is not deep stays whole)

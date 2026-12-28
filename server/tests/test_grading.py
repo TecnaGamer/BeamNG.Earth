@@ -1179,7 +1179,7 @@ class DeepTunnelTest(unittest.TestCase):
         g = grading._Planner(FRAME, FakeMD(None), lambda la, lo: top(FRAME.geodetic_to_enu(la, lo, 0.0)[0]))
         x = np.arange(-60.0, 61.0, 4.0)
         xy = np.stack([x, np.zeros(len(x))], axis=1)
-        return xy, g._shallow_runs(mapcells.cell_of(LAT, LON), xy, np.zeros(len(x)))
+        return xy, g._shallow_runs(xy, np.zeros(len(x)))
 
     def test_a_shallow_tunnel_keeps_all_its_ground(self):
         xy, got = self.runs(lambda e: np.full(np.shape(e), 12.0))
