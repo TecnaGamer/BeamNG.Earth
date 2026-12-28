@@ -3,7 +3,7 @@ frame may be on that thread then. fast.py's exit hook waits up to EXIT_WAIT_S fo
 kernel, and a request that ended just after that wait was unwound through the kernel's frames: with the requests made
 from Rust, the packaged app's Python 3.12 left 3 s late, and crashed (SIGABRT, SIGSEGV) when the answer came at 3.31 s
 (PRs 2160 and 2145, 2026-12-27). The map cells, elevations and manifests that other ports asked their callers' functions
-for wait the same way (PRs 2147, 2171, 2207, 2209 and 2210: CALLBACKS). Each case is a child process whose request is still open when its main thread ends.
+for wait the same way (PRs 2147, 2167, 2171, 2207, 2209 and 2210: CALLBACKS). Each case is a child process whose request is still open when its main thread ends.
 Python 3.14 registers no hook, so the child runs it itself there: the wait shows the frames on every version."""
 import os
 import subprocess
@@ -80,6 +80,17 @@ CHILD = textwrap.dedent("""
         tags = {{99: {{"lanes": 4, "lane_hw": "motorway", "osm_oneway": "yes"}}}}
         return lambda: osmtags.join(f, tags, ask)
 
+    def parking_cells():
+        import parking
+        from test_roads import FRAME
+        return lambda: parking.tile_lot_spots(FRAME, 0, 0, Cells(), ask)
+
+    def parking_ground(name):
+        import numpy as np
+        import parking
+        lot = np.array([(10.0, 10.0), (90.0, 10.0), (90.0, 60.0), (10.0, 60.0)])
+        return lambda: getattr(parking, name)([lot], (0.0, 0.0, 256.0, 256.0), ask)
+
     # (made before the thread starts: the slow imports are not part of the exit)
     callbacks = {{
         "session_take": lambda: lambda: pagesdata.session_take(cache, "a|https://pages.example/a", ask),
@@ -92,6 +103,9 @@ CHILD = textwrap.dedent("""
         "turbine_keep": lambda: turbine(lambda wt, frame, t: wt.keep([t], ask)),
         "turbine_rows": lambda: turbine(lambda wt, frame, t: wt.rows_for_features(frame, [t], ask)),
         "turbine_tile": lambda: turbine(lambda wt, frame, t: wt.tile_turbines(frame, 0, 0, ask)),
+        "parking_cells": parking_cells,
+        "parking_spots": lambda: parking_ground("lot_spots"),
+        "parking_lines": lambda: parking_ground("lot_markings"),
     }}
     run = callbacks[case]() if case in callbacks else {{
         "clouds": lambda: cdn._refresh_clouds(net, cache),
@@ -120,7 +134,7 @@ CHILD = textwrap.dedent("""
 CASES = ("clouds", "switch", "chain", "dem_release", "decisions_on", "lidarz_on", "snowpack_version", "bnwt_base",
          "cip_build", "data", "pages", "pages_any", "data_plain", "pages_plain")
 CALLBACKS = ("session_take", "load_cells", "load_cells_many", "layer", "lamp", "osm_geometry", "turbine_cover",
-             "turbine_keep", "turbine_rows", "turbine_tile")
+             "turbine_keep", "turbine_rows", "turbine_tile", "parking_cells", "parking_spots", "parking_lines")
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")
