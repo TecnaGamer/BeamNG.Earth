@@ -541,6 +541,31 @@ class TwinTunnels(unittest.TestCase):
         self.assertFalse(m[mid_row, (xs > 20) & (xs < 200)].any())
 
 
+class LineNearTest(unittest.TestCase):
+    def test_many_points_at_once_are_the_same_as_one_by_one(self):
+        r = np.random.default_rng(1)
+        for k in range(60):
+            xy, ln = (np.cumsum(r.normal(0, 3, (int(n), 2)), 0) for n in (r.integers(1, 90), r.integers(2, 60)))
+            if k % 3 == 0:                      # (ties: the first of equal segments)
+                xy, ln = np.round(xy), np.round(ln)
+            with mock.patch.object(roads, "LINE_NEAR_CELLS", int(r.choice([1, 100, 1 << 16]))):
+                d, q = roads._line_near(xy, ln)
+            one = [roads._line_near(xy[i:i + 1], ln) for i in range(len(xy))]
+            self.assertEqual(d.tobytes(), b"".join(o[0].tobytes() for o in one))
+            self.assertEqual(q.tobytes(), b"".join(o[1].tobytes() for o in one))
+            a, v = ln[:-1], np.diff(ln, axis=0)
+            for p, e in zip(xy, d):
+                t = np.clip(((p - a) * v).sum(1) / np.maximum((v * v).sum(1), 1e-12), 0.0, 1.0)
+                self.assertAlmostEqual(np.hypot(*(a + t[:, None] * v - p).T).min(), e, places=9)
+
+    def test_lines_apart_by_their_boxes(self):
+        a, b, c = line(0, 100), line(0, 100, y=30.0) + [150.0, 0.0], line(0, 10)
+        c[1] = np.nan
+        g = roads._box_gaps([a, b, c, a[:0]])
+        self.assertEqual((g[0, 1], g[1, 0], g[0, 0]), (50.0, 50.0, 0.0))
+        self.assertTrue(np.isnan(g[2:]).all() and np.isnan(g[:, 2:]).all(), "not known: looked at")
+
+
 class FloorAt(unittest.TestCase):
     def test_in_the_tube_and_beside_it(self):
         # a teleport into a park arch: the car on its floor, not the soil over it

@@ -114,6 +114,12 @@ class LaneClearTest(unittest.TestCase):
         # (one segment across the tile, both its ends far off: looked at)
         over = ("t", None, np.array([[-900.0, 50.0], [900.0, 50.0]]), np.zeros(2), 0.0)
         self.assertEqual(len(laneclear.street_tunnels([over], flat, box)[0][2]), 2)
+        # (a height not known far off: the run is no road here either, as in the tile it lies in)
+        z = np.zeros(len(x))
+        z[0] = np.nan
+        z[1:3] = 0.5
+        torn = laneclear.street_tunnels([("t", None, part[2], z, 0.0)], flat, box)
+        self.assertEqual([len(r[2]) for r in torn], [len(x)])
 
     @unittest.skipUnless(hasattr(laneclear.fast._ef, "tunnel_street_runs"), "the loaded earthfast has no street runs")
     def test_a_motorways_own_shallow_underpass_gets_no_median(self):

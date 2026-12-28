@@ -66,7 +66,7 @@ def street_tunnels(parts, ground, box=None):
         xy, z = np.asarray(xy, np.float64)[:, :2], np.ascontiguousarray(np.asarray(z, np.float64))
         if len(xy) < 2 or len(z) != len(xy):
             continue
-        if box is not None:
+        if box is not None and np.isfinite(xy).all() and np.isfinite(z).all():      # (else whole: ways leaves such a run out)
             near = _near(xy, box)
             if near is None:
                 continue

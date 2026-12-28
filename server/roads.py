@@ -15307,12 +15307,11 @@ def _goes_on(xa, xb):
     return False
 
 
-LINE_NEAR_CELLS = 1 << 14       # points times segments _line_near takes in one numpy pass (its arrays stay in the cache)
+LINE_NEAR_CELLS = 1 << 16       # points times segments _line_near takes in one numpy pass (its arrays stay in the cache)
 
 
 def _line_near(xy, other):
-    """Per point of xy (k, 2): (distance to the polyline other (m, 2), the nearest point on it, its index t along it
-    as a float segment index). Pure."""
+    """Per point of xy (k, 2): (distance to the polyline other (m, 2), the nearest point on it). Pure."""
     a, b = other[:-1], other[1:]
     d = b - a
     L2 = np.maximum((d * d).sum(1), 1e-12)
@@ -15324,7 +15323,7 @@ def _line_near(xy, other):
         q = a + t[..., None] * d
         off = q - p
         dd = dnp.hypot(off[..., 0], off[..., 1])
-        j = np.argmin(dd, axis=1)
+        j = np.argmin(dd, axis=1)           # (the first of equals, as for one point)
         n = np.arange(len(j))
         out_d[i:i + step], out_q[i:i + step] = dd[n, j], q[n, j]
     return out_d, out_q
