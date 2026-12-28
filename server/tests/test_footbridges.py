@@ -311,6 +311,7 @@ class FootbridgeTest(unittest.TestCase):
                 return False
             P = mesh[0]
             return bool(((P[:, 0] > 105) & (P[:, 0] < 155) & (np.abs(P[:, 1] - 128.0) < 3.0)).any())
+        self.assertFalse(railways.foot_clear(), "off by default until looked at in the game")
         with unittest.mock.patch.object(railways, "FOOT_CLEAR", False):
             self.assertTrue(slab(railways.tile_mesh(FRAME, 0, 0, [f], valley)), "as before: the slab over the street")
         with unittest.mock.patch.object(railways, "FOOT_CLEAR", True):

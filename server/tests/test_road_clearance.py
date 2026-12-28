@@ -155,6 +155,27 @@ class RoadClearanceTest(unittest.TestCase):
                                   stations=st)
         self.assertEqual(stats, {"osm_passage": 1})
 
+    def test_a_real_terminus_over_its_own_tracks_stays_by_default(self):
+        """The review of #1556 (2026-12-27): the rule's evidence (a large outline, its tracks and a platform inside it)
+        describes a real terminus hall too, and one service road no cut clears then deleted it. The sizes and heights
+        are the map's of the buildings that went; no switch patched: what a player gets."""
+        for name, w, d, h in (("London Paddington", 120.0, 252.0, 6.6), ("Kyoto", 100.0, 206.0, 24.0),
+                              ("Amsterdam Centraal", 100.0, 168.0, 6.6)):
+            hall = ll(10, 100.0 - d / 2, w, d)
+            st = stations_of([((30, -60), (30, 300)), ((40, -60), (40, 300))], [ll(32, 40, 6, 100)])
+            with self.subTest(name):
+                out, stats = items_of([hall], street(), heights=[h], classes=["train_station"], stations=st)
+                self.assertNotIn("osm_station_dropped", stats)
+                self.assertGreater(sum(abs(bld._area2(np.asarray(s.ring)[:, :2])) / 2 for s, _a, _b in out), 0.8 * w * d)
+                # (its evidence is the rule's: with it on the hall goes, why it is in no setting)
+                with mock.patch.object(bld, "ROAD_CLEAR_STATION_ON", True):
+                    self.assertEqual(items_of([hall], street(), heights=[h], classes=["train_station"], stations=st)[1],
+                                     {"osm_station_dropped": 1})
+
+    def test_the_station_rule_is_in_no_setting(self):
+        import experimental
+        self.assertNotIn("BNE_ROAD_CLEAR_STATION", open(experimental.__file__, encoding="utf-8").read())
+
     def test_a_station_a_public_street_runs_through_stands_over_it_as_before(self):
         """A public street through the outline for ROAD_THROUGH_M or more makes it a structure over the street
         (tile_buildings' over-road lift), before road_clearance: the station rule never sees it."""

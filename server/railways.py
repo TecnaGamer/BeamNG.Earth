@@ -77,12 +77,12 @@ FOOTBRIDGES_ON = os.environ.get("BNE_FOOTBRIDGES", "on") != "off"     # (footbri
 # line is near, so a footbridge over a motorway near a railway saw no road under it and its slab stood 0.5-1.9 m over
 # the lanes (Brisbane's Ipswich Motorway, a 72 m footway over a secondary road near Hofheim). With BNE_FOOT_CLEAR=on it
 # gets every carriageway (and tunnel) near the tile: one that cannot clear them is left out, as footbridges.py
-# intends. On by default: Decatur Street's sidewalk in Atlanta, mapped as its own bridge beside the street's over
+# intends. Off by default until reviewed in game (on with the Revamped roads setting). What it is for (PR #1556):
+# Decatur Street's sidewalk in Atlanta, mapped as its own bridge beside the street's over
 # the Downtown Connector, sloped from the Connector's cut up to the far abutment 0.3-4 m over its lanes (33.74975,
-# -84.38259), and the Buford-Spring Connector's at Peachtree (33.79905, -84.39162) the same. BNE_FOOT_CLEAR=off: the
-# rail's crossers only, as before. Rail tiles only (earthfast rail_tile_mesh reads foot_clear(), the planning never
-# does): plan-neutral, keyed only when off (revisit.PLAN_NEUTRAL, KEYED_ONLY_OFF; its "off" spellings the same).
-FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "on").strip().lower() not in ("off", "0", "false", "no")
+# -84.38259), and the Buford-Spring Connector's at Peachtree (33.79905, -84.39162) the same. Rail tiles only (earthfast
+# rail_tile_mesh reads foot_clear()), but not proven plan-neutral on the portcheck corpus, so it stays keyed.
+FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "off") == "on"
 
 
 def foot_clear():

@@ -5034,8 +5034,12 @@ ROAD_CLEAR_CLASSES = THROUGH_CLASSES | {"service", "raceway", "unknown"}
 # (_station_outline): a railway track inside it for STATION_TRACK_M and a mapped platform or station inside it
 # (station_marks), and the building not mapped over the ground (level >= 1, a min_height: a real concourse over a
 # street, Buckhead's over GA-400, level 1, keeps its passage). A failed trim or a road crossing alone keeps the passage /
-# pieces rule. BNE_ROAD_CLEAR_STATION=off: a passage as before.
-ROAD_CLEAR_STATION_ON = os.environ.get("BNE_ROAD_CLEAR_STATION", "on").strip().lower() not in ("off", "0", "false", "no")
+# pieces rule.
+# Off by default, and in no setting: BNE_ROAD_CLEAR_STATION=on, for tests only. The evidence above describes a real
+# terminus hall drawn over its own tracks just as well, and one service road inside it then deletes the building: with
+# the rule on, London Paddington's 30,238 m2, a 20,581 m2 building of Kyoto's and 16,830 m2 of Amsterdam Centraal's went
+# (the review of 2026-12-27, 4 of 22 stations). Before it is turned on it must tell an open complex from a building.
+ROAD_CLEAR_STATION_ON = os.environ.get("BNE_ROAD_CLEAR_STATION", "off") == "on"
 ROAD_CLEAR_STATION_CLASSES = {"train_station"}      # (not "transportation": bus terminals a road runs under)
 ROAD_CLEAR_STATION_MIN_M2 = 2500.0      # m2 an outline has at least (Lenox's: about 6,000 m2 in its 137 x 197 m
                                         # box): a station building a road clips keeps its passage
