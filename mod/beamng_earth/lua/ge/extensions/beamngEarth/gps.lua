@@ -18,6 +18,7 @@
 -- (a message, waypointReached, autodrive stops there with the brakes). routeArrived only at the destination.
 -- Messages and API events fire after the check (a listener may set or clear the GPS, and that stays).
 local i18n = require('beamngEarth/i18n')
+local guidance = require('beamngEarth/guidance')      -- (turn-by-turn: the maneuvers along the planned route)
 local M = {}
 
 M.MAX_VIA = 10          -- (server routing.MAX_VIA)
@@ -33,7 +34,18 @@ M.VIA_M = 250           -- the arrows' path is pinned to the route by a waypoint
                         -- its own shortest way to the target: Fells Point 2026-10-14, a loop round a block)
 M.VIA_TURN_COS = math.cos(math.rad(30)) -- also pin both sides of sharper planned bends between distance-based pins
 M.OFF_ROUTE_M = 120     -- farther from the route: planned again ...
-M.REROUTE_S = 20        -- ... at most this often
+-- ... as is a car driving this far from it for OFF_NEAR_S: a missed turn is known as soon as the road taken leaves the
+-- route's (120 m was up to 10 s of town driving down the wrong street, with 20 s between two plans on top)
+M.OFF_NEAR_M = 45
+M.OFF_NEAR_S = 4
+M.OFF_NEAR_MPS = 3
+-- ... at most this often, twice as long after each plan that did not bring the car back onto the route, up to
+-- REROUTE_MAX_S (across fields, a track the map does not have: the routing service's fair use); back on it (within
+-- SETTLED_OFF_M, SETTLED_M driven along it) it is quick again
+M.REROUTE_S = 8
+M.REROUTE_MAX_S = 60
+M.SETTLED_OFF_M = 30
+M.SETTLED_M = 200
 local REROUTE_MAX_AGL_M = 100 -- don't keep asking for road plans while flying above them
 -- Driving back along the route (turned round on the same road: never OFF_ROUTE_M off it, GitHub #623): the route's
 -- remaining distance grown by BACKTRACK_M over the least it was since the plan, moving faster than BACKTRACK_MPS:
@@ -59,6 +71,7 @@ M.TAIL_STEP_M = 25
 -- path, in its lane, minding traffic, at the legal speed. Compatible updates extend the vehicle's current plan;
 -- graph replacement and recovery need a fresh lane-aware start.
 M.AUTO_STALL_S = 6
+M.AUTO_STUCK_S = 25         -- s it stands with nowhere to go before the player is told
 M.SIGNAL_WAIT_MAX_S = 180   -- s a red-light stop excuses a standstill at most: a light whose phase never changes (or a
                             -- stale signals table) is then a stall like any other (Codex review of PRs #1280 / #1282)
 M.AUTO_NOPROGRESS_S = 30  -- the route's remaining distance not down by AUTO_PROGRESS_M in this long: the path given again
@@ -133,6 +146,9 @@ local autoForce = true -- restart after a stall/recovery, destination change or 
 local autoBlocked = false
 local stillSince = nil
 local progRemaining, progAt = nil, nil   -- the remaining route distance last seen go down, and when (AUTO_NOPROGRESS_S)
+local strayedAt = nil       -- the car is OFF_NEAR_M off the route since then
+local reroutes, acceptedS = 0, nil   -- off-route plans in a row (rerouteWait), and the route distance the last plan began at
+local rerouting = false     -- the plan asked for is one of those
 local leastRemaining = nil  -- the least remaining route distance since the route came (BACKTRACK_M)
 local routeFails = 0        -- route requests failed in a row (ROUTE_RETRY_S)
 local stuckTries = 0     -- AUTO_NOPROGRESS_S spells in a row without progress
@@ -345,6 +361,7 @@ local function newLeg()
   autoFinished = nil
   route, routeError, pendingId, enu, progress, info, progressS = nil, nil, nil, nil, 1, nil, nil
   leastRemaining, routeFails, routeRetryAt = nil, 0, nil
+  strayedAt, reroutes, acceptedS, rerouting = nil, 0, nil, false
   routedTo, lastCheck, lastRequest = nil, -math.huge, -math.huge     -- plan and route at the next update
   downloadProgress = nil         -- the previous destination's bar, not this one's (its own push is coming)
   autoForce = true
@@ -443,13 +460,33 @@ function M.status()
   return { lat = dest.lat, lon = dest.lon, name = dest.name, dist = info and info.dist, bearing = info and info.bearing,
            metric = metric(),
            remaining = info and info.remaining, eta = info and info.eta, routeVersion = route and route.version or 0,
-           progress = progress, planning = pendingId ~= nil, routeError = routeError, routeRetryAt = routeRetryAt,
+           progress = progress, along = info and info.along, planning = pendingId ~= nil, routeError = routeError, routeRetryAt = routeRetryAt,
            pendingId = pendingId,
            autodrive = auto, autoNodes = autoPath and #autoPath or nil, off = info and info.off, arrows = routedTo,
            avoided = route and route.avoided, avoidHighways = avoidHighways(),
            routeDownload = downloadProgress, replans = M.noProgressReplans, recoveries = M.autoRecoveries,
            waypoints = #vias > 0 and M.waypoints() or nil, legs = route and route.legs or nil,
            queue = chained or nil, stopsRev = stopsRev }  -- (queue: remaining, eta and the route are to the next stop)
+end
+
+-- Turn-by-turn now (nil without a planned route with steps): { version, index, next, after, dist, afterDist, on, left, eta,
+-- off, rerouting, stop }. next / after: the maneuver ahead and the one past it (guidance.lua's entries), dist /
+-- afterDist m to them, on: the step being driven, left m and eta s to the end of this leg, stop: it ends at a stop of the
+-- maps' queue. Between two checks the car is taken on along the route at its speed.
+function M.guide(now)
+  local g = route and route.guide
+  if not g or not info or not info.along then return nil end
+  local dt = math.max(0, math.min(1.5, (now or os.clock()) - info.clock))
+  local at = info.along + ((info.off or 0) <= M.OFF_NEAR_M and info.speed or 0) * dt
+  local nxt, after, on, index = guidance.at(g, math.min(at, g.total))
+  -- (a maneuver is passed when a check finds the car past it, not by the guess between two)
+  local seen, seenAfter, _, seenIndex = guidance.at(g, info.along)
+  if seenIndex ~= index then nxt, after, index = seen, seenAfter, seenIndex end
+  return { version = route.version, guide = g, index = index, next = nxt, after = after,
+    dist = nxt and math.max(0, nxt.at - at), afterDist = nxt and after and after.at - nxt.at, on = g.steps[on],
+    left = math.max(0, info.remaining - (at - info.along)), eta = info.eta and math.max(0, info.eta - dt),
+    off = info.off, rerouting = (info.strayed == true) or (pendingId ~= nil), stop = chained or nil,
+    speed = info.speed }
 end
 
 -- The planned route for the map: { version, points = {{lat, lon}...}, dist, dur, elev = {{distM, elevM}...} } or nil.
@@ -466,8 +503,9 @@ local function toEnu(anchor)
     xs[i], ys[i] = anchor:geodeticToEnu(p[1], p[2], 0)
     if i > 1 then cum[i] = cum[i - 1] + math.sqrt((xs[i] - xs[i - 1]) ^ 2 + (ys[i] - ys[i - 1]) ^ 2) end
   end
-  enu = { anchor = anchor, x = xs, y = ys, cum = cum }
-  progress = 1
+  -- (the car's place on the route is kept: a rebase moves the frame, not the car. From the route's start again, a round
+  -- trip that passes the same road twice was found on its way out, and the way back began anew)
+  enu = { anchor = anchor, x = xs, y = ys, cum = cum, along = route.along }
   return enu
 end
 
@@ -671,6 +709,22 @@ function M.addRest(rp, rest)
   rp.distance = (rp.distance or 0) + rest
 end
 
+-- Pure: the route still ahead past distance s of polyline e (cum: its lengths in the flat frame round the car, good
+-- near it), by the route's real distances (e.along, guidance.along) where it has them.
+function M.restAfter(e, s)
+  local n, a = #e.cum, e.along
+  if not a or #a ~= n then return math.max(0, e.cum[n] - s) end
+  if s >= e.cum[n] then return 0 end
+  local lo, hi = 1, n - 1
+  while lo < hi do
+    local mid = math.floor((lo + hi) / 2)
+    if e.cum[mid + 1] < s then lo = mid + 1 else hi = mid end
+  end
+  local seg = e.cum[lo + 1] - e.cum[lo]
+  local t = seg > 0 and math.max(0, math.min(1, (s - e.cum[lo]) / seg)) or 0
+  return a[n] - (a[lo] + t * (a[lo + 1] - a[lo]))
+end
+
 -- The planner's path (core_groundMarkers.routePlanner.path, {pos, distToTarget, wp, fixed}) goes on along the
 -- route from s0: no node of it fixed (a fixed node behind the car would make the planner re-plan back to it).
 local function appendTail(gm, e, s0, z0)
@@ -689,8 +743,7 @@ local function appendTail(gm, e, s0, z0)
     rp.path[#rp.path + 1] = { pos = vec3(x, y, z) }
   end
   rp:calcDistance()
-  local total = e.cum[#e.x]
-  M.addRest(rp, total - math.min(s0 + M.TAIL_M, total))
+  M.addRest(rp, M.restAfter(e, s0 + M.TAIL_M))
 end
 
 -- Restore only nodes the marker planner could merge into one point (within 1 m in 3D).
@@ -1177,8 +1230,7 @@ local function setLineArrows(e, s0, z0)
   for j = 1, #path do rp.path[j] = { pos = path[j] } end
   for j = #rp.path, #path + 1, -1 do rp.path[j] = nil end
   if rp.calcDistance then pcall(rp.calcDistance, rp) end
-  local total = e.cum[#e.x]
-  M.addRest(rp, total - math.min(s0 + M.LINE_M, total))
+  M.addRest(rp, M.restAfter(e, s0 + M.LINE_M))
   gm.endWP = { path[#path] }
   if gm.sendToApp then pcall(gm.sendToApp) end        -- (the minimap's and the navigation app's route line)
   if key == lineKey then M.lineRefreshes = (M.lineRefreshes or 0) + 1 end
@@ -1290,6 +1342,14 @@ local function autoKeep(nodes, now)
   end
   if autoBlocked then routedTo = nil end
   if stillSince and now - stillSince > M.AUTO_STALL_S then autoForce = true end
+  -- Standing with no road the AI can drive ahead (its graph ends: a tunnel, a missing link): say so once. It stood there
+  -- "on" for good without a word (GitHub #1390).
+  if not stillSince then M._stuckSaid = nil
+  elseif not M._stuckSaid and now - stillSince > M.AUTO_STUCK_S and (autoFinished or surfaceGap or not autoPath) then
+    M._stuckSaid = true
+    if ui_message then pcall(ui_message, i18n.t('navigation.autodriveStuck', nil,
+      'Autodrive has stopped: it finds no road to follow ahead. Turn it off and drive on yourself.'), 8, 'beamngEarthGps') end
+  end
 end
 
 M.RECOVER_RAY_UP_M = 3.5    -- m over the chosen edge's graph height the recovery's ground ray starts (under a bridge's
@@ -1403,6 +1463,20 @@ function M.arrived(dist, left, off)
   return dist < M.ARRIVE_M and off > M.ARRIVE_M
 end
 
+-- Off the route so that it is planned again? since: OFF_NEAR_M off it from then on (nil: on it), off: m from it now,
+-- speed: the car's (m/s). -> due, since. Pure.
+function M.strayed(since, off, speed, now)
+  if off > M.OFF_ROUTE_M then return true, since or now end
+  if off <= M.OFF_NEAR_M or speed < M.OFF_NEAR_MPS then return false, nil end
+  since = since or now
+  return now - since >= M.OFF_NEAR_S, since
+end
+
+-- s between two off-route plans after n of them in a row. Pure.
+function M.rerouteWait(n)
+  return math.min(M.REROUTE_MAX_S, M.REROUTE_S * 2 ^ math.max(0, n or 0))
+end
+
 -- Driving back along the route? least: the least remaining distance seen (nil: none yet), remaining: now, speed: the
 -- car's (m/s). -> backtracking, the least remaining to keep. Pure.
 function M.backtracking(least, remaining, speed)
@@ -1458,6 +1532,10 @@ local function step(anchor, player)
         routeVersion = routeVersion + 1
         route = { points = r.points, dist = r.dist, dur = r.dur, version = routeVersion, elev = r.elev, legs = r.legs,
         avoided = r.avoided, steps = r.steps }
+        route.along = guidance.along(route.points, route.dist)
+        route.guide = guidance.prepare(route.points, route.along, route.steps)
+        if rerouting then reroutes = reroutes + 1 end
+        strayedAt, acceptedS, rerouting = nil, nil, false
         routeError, enu, routedTo, leastRemaining, routeFails = nil, nil, nil, nil, 0
         progress, progressS = 1, nil       -- (the car's place on the old route is not one on this one)
         autoForce = true
@@ -1531,19 +1609,32 @@ local function step(anchor, player)
     progress = i
     progressS = e.cum[i] + t * (e.cum[i + 1] - e.cum[i])
     local remaining = e.cum[n] - (e.cum[i] + t * (e.cum[i + 1] - e.cum[i]))
-    info.remaining = remaining + off
+    -- (what is left as shown: the route's real distances; the flat frame's are right near the car, for the arrival)
+    local along = route.along
+    local hereAlong = along[i] + t * (along[i + 1] - along[i])
+    info.remaining = along[n] - hereAlong + off
     info.off = off
+    info.along, info.clock = hereAlong, now
     if not ahead and M.arrived(dist, remaining, off) then arrive() return end
     local speed = math.sqrt(vx * vx + vy * vy)
     local back
     back, leastRemaining = M.backtracking(leastRemaining, info.remaining, speed)
-    if (back or off > M.OFF_ROUTE_M) and not pendingId and now - lastRequest > M.REROUTE_S
+    info.speed = physicsRunning and speed or 0      -- (paused: M.guide does not take the car on)
+    local strayed
+    strayed, strayedAt = M.strayed(strayedAt, off, speed, now)
+    info.strayed = strayed
+    acceptedS = acceptedS or progressS
+    if reroutes > 0 and off <= M.SETTLED_OFF_M and progressS - acceptedS >= M.SETTLED_M then reroutes = 0 end
+    if (back or strayed) and not pendingId and now - lastRequest > M.rerouteWait(reroutes)
       and (routeFails == 0 or M.retryRoute(false, now - lastRequest, routeFails))
       and not routeRetryAt and canReplanFrom(player) then
       if back then leastRemaining = nil end
       requestRoute(player)
+      rerouting = pendingId ~= nil
     end
-    if route.dist and route.dist > 0 and route.dur then info.eta = route.dur * remaining / route.dist end
+    -- (each step's own time: a share of the whole trip's took a drive's last 10 km through a city at its motorway pace)
+    info.eta = route.guide and guidance.timeLeft(route.guide, hereAlong)
+      or (route.dist and route.dist > 0 and route.dur and route.dur * (along[n] - hereAlong) / along[n]) or nil
     local tg
     if auto then
       local differentRoadLoaded
