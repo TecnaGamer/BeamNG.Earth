@@ -140,7 +140,7 @@ class WallTest(unittest.TestCase):
         self.assertTrue((weight[:3] > .9).all())
         self.assertTrue((np.diff(weight[2:]) < 0).all())
         self.assertGreater(weight[5], .6)
-        self.assertLess(weight[6], .2)
+        self.assertLess(weight[6], .02)
         self.assertEqual(weight[-1], 0.)
         self.assertEqual(sheerrock._coverage(0, .55), 0.)
 
@@ -154,6 +154,36 @@ class WallTest(unittest.TestCase):
         self.assertEqual(offsets[-1], 0.)
         self.assertTrue((np.diff(offsets) <= 0.).all())
         self.assertLess(sheerrock._offset(.01, 2.), offsets[0])
+
+    def test_apron_closes_small_dents_but_preserves_open_ground_and_missing_data(self):
+        n = 40
+        grade = np.full((n, n), 4.)
+        grade[13:15, 13:15] = 0.
+        grade[22:26, 22:26] = 0.
+        grade[24, 14] = np.nan
+        mask = sheerrock._apron(grade > 1., grade)
+        pad = sheerrock.APRON + 2 * sheerrock.GAP
+        expected = (grade > 1.)[pad:-pad, pad:-pad].copy()
+        expected[13-pad:15-pad, 13-pad:15-pad] = True
+        np.testing.assert_array_equal(mask, expected)
+        # The halo must make independently built neighbouring tiles agree.
+        for start in (0, 6):
+            part = grade[:, start:start+34]
+            np.testing.assert_array_equal(sheerrock._apron(part > 1., part), mask[:, start:start+34-2*pad])
+
+    def test_diagonal_fade_needs_a_connected_shoulder(self):
+        grade = np.zeros((40, 40))
+        grade[14, 14:18] = 4.
+        grade[15, 18] = grade[16, 19] = grade[17, 20] = 1.
+        grade[18, 21] = 1.  # beyond six steps
+        core = np.zeros_like(grade, bool)
+        core[14, 14] = True
+        pad = sheerrock.APRON + 2 * sheerrock.GAP
+        mask = sheerrock._apron(core, grade)
+        self.assertTrue(mask[17-pad, 20-pad])
+        self.assertFalse(mask[18-pad, 21-pad])
+        grade[14, 15] = 0.
+        self.assertEqual(sheerrock._apron(core, grade).sum(), 1)
 
     def test_apron_has_a_bounded_fade_on_connected_slopes(self):
         # A tall strip between two gentle slopes. Gently sloped ground

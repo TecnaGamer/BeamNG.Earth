@@ -59,8 +59,14 @@ def _samples(cache_dir, lat, lon):
             indices = np.flatnonzero(remaining)
             x, y = imagery.mercator_px(lat.flat[indices], lon.flat[indices], zoom)
             tx, ty = np.floor(x/256).astype(int), np.floor(y/256).astype(int)
-            keys, inverse = np.unique(np.column_stack((tx, ty)), axis=0, return_inverse=True)
-            for k, (ix, iy) in enumerate(keys):
+            # Group a photo lattice by scalar tile ID. Avoid building
+            # and sorting structured rows at every source and zoom.
+            first_y = int(ty.min())
+            stride = int(ty.max()) - first_y + 1
+            keys, inverse = np.unique(tx.astype(np.int64) * stride + (ty - first_y), return_inverse=True)
+            for k, key in enumerate(keys):
+                ix, dy = divmod(int(key), stride)
+                iy = first_y + dy
                 path = os.path.join(folder, str(ix), f'{iy}.jpg')
                 try:
                     im = _tile(path, os.stat(path).st_mtime_ns)

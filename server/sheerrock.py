@@ -19,13 +19,14 @@ PROBE_GRADE = 1.56
 COLOUR_CELLS = 8
 MAX_CELLS = CELLS * CELLS
 MIN_GRADE = 1.4
-APRON_GRADE = .48
+APRON_GRADE = .53
 CORE_GRADE = 1.73  # 60 degrees, where the surface spans twice its overhead footprint
 MAX_OFFSET = 6.0
 SHOULDER = 1
 APRON = 6
 FEATHER = 4
-BORDER = SHOULDER + APRON + 2 + FEATHER
+GAP = 1
+BORDER = 2 + SHOULDER + APRON + 2 * GAP + FEATHER
 REPEAT = 168.0
 log = logging.getLogger('earthd.sheerrock')
 
@@ -70,6 +71,31 @@ def _tint(cache_dir, lat, lon, used, up):
     return np.column_stack((np.rint(255 * gain), np.full(len(used), 255))).astype(np.uint8)
 
 
+def _apron(keep, grade):
+    """Extend an established wall over connected slopes, before exclusions."""
+    import colormatch
+    sloped = (grade >= APRON_GRADE * APRON_GRADE) & np.isfinite(grade)
+    for k in range(APRON):
+        # Start over shared edges. Let the outer fade follow diagonal
+        # contours too, without increasing its reach along either axis.
+        if k < APRON // 2:
+            adjacent = (keep[1:-1, 1:-1] | keep[2:, 1:-1] | keep[:-2, 1:-1]
+                        | keep[1:-1, 2:] | keep[1:-1, :-2])
+        else:
+            adjacent = colormatch.dilate(keep)[1:-1, 1:-1]
+        sloped = sloped[1:-1, 1:-1]
+        keep = adjacent & sloped
+
+    # One shallow cell otherwise zeros four vertices and restarts the
+    # full feather around each. Close narrow gaps, then discard the
+    # filter halo. Roads and excluded land are cut out after this step.
+    near = colormatch.dilate(keep, GAP)
+    closed = ~colormatch.dilate(~near, GAP)
+    pad = 2 * GAP
+    trim = APRON + pad
+    return closed[pad:-pad, pad:-pad] & np.isfinite(grade[trim:-trim, trim:-trim])
+
+
 def _edge_field(mask):
     """Vertex distance to uncovered ground, including holes and across tile
     borders. The extra cells are discarded only after measuring the fade."""
@@ -94,23 +120,23 @@ def _coverage(steps, up):
     # One-cell-wide vertical jumps can span hundreds of metres and have
     # no interior vertices. Preserve their cover even at the last vertex.
     vertical = np.clip((.17 - up) / .10, 0., 1.)
-    # Carry detail across the rock paint in the photo, then dissolve on
-    # the gentler apron. Level ground has no rock even inside the mask.
-    apron = np.clip((1. - up) / .16, 0., 1.)
+    # Smoothly ease out on the grass, keeping detail where the grade
+    # is still high. Flat shelves stay clear even inside a gap.
+    apron = np.clip((.985 - up) / .18, 0., 1.)
+    apron *= apron * (3. - 2. * apron)
     return np.maximum((1. - .17 * (1. - wall) * (1. - wall)) * depth * apron, vertical)
 
 
 def _offset(up, step):
     """Bound the visual skin's clearance in metres. Only steep
     terrain needs the extra half-cell to clear coarser terrain triangles."""
-    base = np.clip(2.08 - 2.25 * up, 0., 1.75)
-    # Prevent the finer terrain from poking through on a convex foot.
-    # Return to ground level as the projected layer fades.
-    base = np.maximum(base, 1.4 * np.clip((1. - up) / .23, 0., 1.))
+    # Let the skin clear the finer ground at convex shoulders. Retain
+    # the same 1.75 m cap and return to zero clearance on level ground.
+    base = 1.75 * np.clip((1. - up) / .18, 0., 1.)
     # A near-vertical fold can lose almost half a cell to the terrain
     # between samples. Only those folds need the extra clearance.
     limit = MAX_OFFSET - 1.75 - 1.1 * np.clip((up - .10) / .10, 0., 1.)
-    return base + np.clip((.62 - up) / .22, 0., 1.) * np.minimum(.5 * step, limit)
+    return base + np.clip((.62 - up) / .19, 0., 1.) * np.minimum(.5 * step, limit)
 
 
 def _compact(indices):
@@ -183,7 +209,9 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
     j, i = np.divmod(used, width)
     dx = (halo[j+1, i+2] - halo[j+1, i]) / (2 * step)
     dy = (halo[j+2, i+1] - halo[j, i+1]) / (2 * step)
-    normals = np.column_stack((-np.nan_to_num(dx), -np.nan_to_num(dy), np.ones_like(dx)))
+    normals = np.column_stack((-dx, -dy, np.ones_like(dx)))
+    if not np.isfinite(normals).all():
+        np.nan_to_num(normals, copy=False)
     normals /= dnp.norm(normals, axis=1, keepdims=True)
     colors = _tint(cache_dir, grid_lat, grid_lon, used, normals[:, 2])
     # Ease the offset back into the slope on shallow shoulders.
@@ -221,12 +249,16 @@ def stream_shape(mesh):
     prebuilding edge combinations. Interior-only faces keep normal compression.
     """
     import cdae
-    raw = cdae.encode(**mesh, packed=False)
-    count, size, data = cdae.decode(raw)["meshes"][0]["tverts2"]
-    at = raw.find(data)
-    if size != 8 or not 0 < count <= 4 * (CELLS + 1) * (CELLS + 1) or at < 0:
+    # Use the writer's exact offsets. Re-decoding every finished wall
+    # and searching its bytes can also pick UV0 if both vectors match.
+    spans = []
+    raw = cdae.encode(**mesh, packed=False, uv2_spans=spans)
+    if len(spans) != 1:
         return cdae.pack(raw), None
-    uv = np.frombuffer(data, "<f4").reshape(count, 2)
+    at, count = spans[0]
+    if not 0 < count <= 4 * (CELLS + 1) * (CELLS + 1):
+        return cdae.pack(raw), None
+    uv = np.frombuffer(raw, "<f4", count=2 * count, offset=at).reshape(count, 2)
     j, i = np.divmod(((uv[uv[:, 0] > 0, 1] - .5) * 1048576).astype(np.int32), CELLS + 1)
     # Only request updates on sides and corners within the blend band.
     # Bit order matches cliffedge.lua. Grid j grows north, tile y south.
@@ -256,7 +288,11 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
         steps = np.arange(-border, n + 1 + border) / n
         if inset:
             steps = inset + (1. - 2. * inset) * steps
-        lon, lat = np.meshgrid(west + (east - west) * steps, south + (north - south) * steps)
+        # Dense row-major arrays pass directly to the DEM sampler.
+        lat = np.empty((len(steps), len(steps)))
+        lon = np.empty_like(lat)
+        lat[:] = (south + (north - south) * steps)[:, None]
+        lon[:] = west + (east - west) * steps
         h = dem.sample(lat, lon, zoom, cached_only=True, decoded=decoded)
         if not np.isfinite(h).all():
             import revisit
@@ -281,7 +317,10 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
     # Require a run of very steep cells, not a single noisy DEM sample.
     core = (g >= CORE_GRADE * CORE_GRADE) & steep
     n = len(g) - 4
-    support = sum(core[j:j+n, i:i+n].astype(np.uint8) for j in range(5) for i in range(5))
+    # The same 5x5 support count in two passes. At most 25 votes.
+    votes = core.astype(np.uint8)
+    rows = sum(votes[:, i:i+n] for i in range(5))
+    support = sum(rows[j:j+n] for j in range(5))
     # Short outcrops above a long cliff can occupy only two cells.
     # Require a steeper grade in that case, and never seed a lone spike.
     outcrop = (support >= 2) & (g[2:-2, 2:-2] > 2. * 2.)
@@ -291,13 +330,8 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
         edge = k + 3
         keep = steep[edge:-edge, edge:-edge] & np.logical_or.reduce(
             [keep[j:j+n, i:i+n] for j in range(3) for i in range(3)])
-    # Carry the fade across the slope where the photo switches to rock.
-    # Each pass crosses one shared edge, never an isolated diagonal.
-    for edge in range(3 + SHOULDER, 3 + SHOULDER + APRON):
-        apron = g[edge:-edge, edge:-edge]
-        adjacent = (keep[1:-1, 1:-1] | keep[2:, 1:-1] | keep[:-2, 1:-1]
-                    | keep[1:-1, 2:] | keep[1:-1, :-2])
-        keep = adjacent & (apron >= APRON_GRADE * APRON_GRADE) & np.isfinite(apron)
+    trim = 2 + SHOULDER
+    keep = _apron(keep, g[trim:-trim, trim:-trim])
     j, i = np.nonzero(keep)
     if len(i) < 24:
         return None
@@ -310,7 +344,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
         revisit.fault(here=True)
     # Forest-labelled pixels include tree crowns above a vertical face.
     # Reject water, urban, crops, permanent ice and unclassified land.
-    allowed = np.isin(classes, (10, 20, 30, 60))
+    allowed = (classes == 10) | (classes == 20) | (classes == 30) | (classes == 60)
     if not allowed.any():
         return None
     import roads

@@ -216,7 +216,15 @@ def main():
         # Compare against a fixed denominator too, including both surfaces.
         steep = bands[1][1] | bands[2][1]
         if steep.any():
+            # A faint wash can hide a hole in the zero-opacity count
+            # while leaving a visible patch of stretched photo. Measure
+            # contiguous patches on the final depth-tested image as well.
+            import colormatch
             print(f'2x+ ground with no rock: {np.count_nonzero(steep & (alpha == 0))} of {steep.sum()} pixels')
+            weak = steep & (alpha < .25)
+            _, _, labels = colormatch._components(weak)
+            largest = np.unique(labels, return_counts=True)[1].max(initial=0)
+            print(f'2x+ ground below 25% rock: {weak.sum()} pixels, largest patch {largest} pixels')
         outside = steep & (streamed == 0)
         if outside.any():
             print(f'2x+ ground outside streamed rock: {outside.sum()} pixels, '

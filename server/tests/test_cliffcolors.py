@@ -29,6 +29,29 @@ class CliffColorTests(unittest.TestCase):
             Image.new('RGB', (4, 4), (103, 103, 103)).save(tile)
             np.testing.assert_array_equal(cliffcolors._samples(directory, zero, zero), [[[103] * 3]])
 
+    def test_tile_groups_preserve_repeated_samples_and_distinct_rows(self):
+        import imagery
+        import tempfile
+        from types import SimpleNamespace
+        from PIL import Image
+
+        source = SimpleNamespace(bounds=(), min_zoom=3, max_zoom=3)
+        # Unsorted coordinates, repeated tile, nonzero row origin and a
+        # missing photo. The highest row ID must not alias the next column.
+        x = np.array([4, 3, 3, 4, 4])
+        y = np.array([2, 6, 2, 2, 6])
+        zero = np.zeros_like(x, float)
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(imagery, 'DEFAULT_CHAIN', ('local',)), \
+             patch.dict(imagery.SOURCES, local=source), \
+             patch.object(imagery, 'mercator_px', return_value=(256*x, 256*y)):
+            for col, row in ((4, 2), (3, 6), (3, 2)):
+                tile = Path(directory) / 'imagery' / 'local' / '3' / str(col) / f'{row}.jpg'
+                tile.parent.mkdir(parents=True, exist_ok=True)
+                Image.new('RGB', (4, 4), (10*col + row,) * 3).save(tile)
+            got = cliffcolors._samples(directory, zero, zero)
+            np.testing.assert_array_equal(got[:, 0], [42, 36, 32, 42, 0])
+
     def test_disjoint_queries_allocate_only_needed_nodes(self):
         probes, indices, weights = fast._ef.cliff_photo_queries(
             np.array([36., -20.]), np.array([-114., 130.]), 64., 64.)
