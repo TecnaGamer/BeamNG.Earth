@@ -138,7 +138,6 @@ import roadwidth as roadwidthmod  # noqa: E402
 import revisit as revisitmod  # noqa: E402
 import latework  # noqa: E402
 import farrestore as farrestoremod  # noqa: E402
-import farowner  # noqa: E402
 import signstream  # noqa: E402
 import roadsigns as roadsignsmod  # noqa: E402
 import designs as designsmod  # noqa: E402
@@ -193,6 +192,7 @@ import cpupin  # noqa: E402
 import netstate as netstatemod  # noqa: E402
 import netfetch  # noqa: E402
 import fast  # noqa: E402
+farowner = getattr(fast._ef, "farowner", None)  # checked in run() before the first writer
 import protocol  # noqa: E402
 msgs = protocol.ef  # noqa: E402  (made in Rust: far_tile, far_swap, far_remove, far_done, status, load_progress)
 import weather as weathermod  # noqa: E402
@@ -1490,7 +1490,7 @@ def make_models_ahead(server):
 
 
 class Server:
-    FAR_LEASE_ABI = farowner.FAR_LEASE_ABI      # (native restore / renewal check it: the far lease interface)
+    FAR_LEASE_ABI = fast.FAR_LEASE_ABI      # (native restore / renewal check it: the far lease interface)
     host = None                 # the game connection's protocol.HostServer (BNGE_HOST=on, main_async), else None
 
     def __init__(self, user_dir, cache_dir, tile_workers=3, kfun=None,
@@ -1839,7 +1839,7 @@ class Server:
         self.hm_sent = _SentLog(maxlen=HM_KEEP_SENT)
         # Far tiles: (anchorId, key) -> TileInfo, LRU order; files are far_<anchorId>_<key>.<fmt>.
         self.tiles = OrderedDict()
-        # Who writes a far tile slot: ONE lease table (farowner.py); tile_inflight / restoring / renewing are its views
+        # Who writes a far tile slot: ONE lease table (farowner.rs); tile_inflight / restoring / renewing are its views
         # (restoring also written by the restore reservation: farowner's docstring).
         self.renewing = set()
         self.tile_inflight = {}
@@ -15377,6 +15377,9 @@ def _local_locks(ap, cache_dir):
 def run(ap, args):
     try:            # first, before any startup work (the CDN lookups below fetch): a mixed install never serves
         fast.require_far_lease("the world server")      # (with fast.require(MIN_VERSION): every kernel it calls)
+        fast.slot_api()
+        fast.rockface_api()
+        fast.far_owner_api()
     except fast.NativeMissing as ex:
         log.error("startup refused: %s", ex)            # (the launcher's "Last error": server_start_diagnostic)
         raise SystemExit(str(ex))

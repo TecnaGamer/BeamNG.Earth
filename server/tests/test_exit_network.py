@@ -118,6 +118,15 @@ CHILD = textwrap.dedent("""
         busstations.stations_near = lambda *a, **kw: [st]
         return lambda: busstationpark.rows(FRAME, Cells, (-9.0, -9.0, 9.0, 9.0), ask)
 
+    def far_writer():
+        import asyncio
+        import types
+        import farowner
+        loop = asyncio.new_event_loop()
+        jobs = []                   # (what a pool's worker would run: a real pool's threads are joined at the exit)
+        farowner.dispatch(loop, types.SimpleNamespace(submit=jobs.append), ask)
+        return jobs[0]
+
     # (made before the thread starts: the slow imports are not part of the exit)
     callbacks = {{
         "session_take": lambda: lambda: pagesdata.session_take(cache, "a|https://pages.example/a", ask),
@@ -132,6 +141,7 @@ CHILD = textwrap.dedent("""
         "bake_get": bake_get,
         "bus_keep": bus_keep,
         "bus_ground": bus_ground,
+        "far_writer": far_writer,
         "turbine_cover": lambda: turbine(lambda wt, frame, t: wt.worldcover_built_fn(Cells())(t.lat, t.lon)),
         "turbine_keep": lambda: turbine(lambda wt, frame, t: wt.keep([t], ask)),
         "turbine_rows": lambda: turbine(lambda wt, frame, t: wt.rows_for_features(frame, [t], ask)),
@@ -165,7 +175,8 @@ CASES = ("clouds", "switch", "chain", "dem_release", "decisions_on", "lidarz_on"
          "cip_build", "data", "pages", "pages_any", "data_plain", "pages_plain")
 CALLBACKS = ("session_take", "load_cells", "load_cells_many", "layer", "lamp", "osm_geometry", "turbine_cover",
              "turbine_keep", "turbine_rows", "turbine_tile", "drive_infra", "drive_ground",
-             "verges", "bake_get", "bus_keep", "bus_ground")
+             "verges", "bake_get", "bus_keep", "bus_ground",
+             "far_writer")
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")

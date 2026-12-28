@@ -150,6 +150,7 @@ mod townwalk;
 mod roadz;
 mod nvdb_marks;
 mod fartex;
+mod rock_inputs;
 mod photojpeg;
 mod missindex;
 mod leafon;
@@ -169,6 +170,7 @@ mod deshadow;
 mod colormatch;
 mod finished_tile;
 mod farglobal;
+mod farowner;
 mod farlocal;
 mod farpvs;
 mod farsel;
@@ -3291,7 +3293,6 @@ fn rock_core(img: numpy::ndarray::ArrayView3<u8>, u: numpy::ndarray::ArrayView2<
     Some(out)
 }
 
-#[pyfunction]
 fn rock<'py>(py: Python<'py>, rgb: PyReadonlyArray3<'py, u8>, u: PyReadonlyArray2<'py, f64>, area: RockArea)
              -> PyResult<Option<Bound<'py, numpy::PyArray3<u8>>>> {
     let (img, u) = (rgb.as_array(), u.as_array());
@@ -6947,7 +6948,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(median_profile, m)?)?;
     m.add_function(wrap_pyfunction!(seg_dist_min, m)?)?;
     m.add_function(wrap_pyfunction!(contains_points, m)?)?;
-    m.add_function(wrap_pyfunction!(rock, m)?)?;
+    rock_inputs::register(m)?;
     m.add_function(wrap_pyfunction!(mip_levels, m)?)?;
     m.add_function(wrap_pyfunction!(srgb_monotonic, m)?)?;
     m.add_function(wrap_pyfunction!(loop_crossed, m)?)?;
@@ -7547,6 +7548,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pmtiles::pmt_ranges, m)?)?;
     // 306: genground::gg_fill_polys / gg_regions / gen_ground (the generated ground, BNE_GEN_GROUND: a block's 1 m base
     // colour from Sentinel-2 and the map's regions instead of a 1 m aerial photo; server/genground.py)
+    farowner::register(m)?;
     genground::register(m)?;
     host::register(m)?;
     netfetch::register(m)?;

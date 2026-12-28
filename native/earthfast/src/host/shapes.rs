@@ -1,6 +1,7 @@
 //! Shape links are made alongside each tile build. An unpublished slot belongs to the
 //! build result (including while a swap holds it); a published one belongs to the lease.
 use pyo3::exceptions::PyOSError;
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::collections::BTreeMap;
@@ -44,7 +45,7 @@ impl PreparedShapes {
         filename: String,
         aliases: Option<&BTreeMap<String, String>>,
     ) -> PyResult<()> {
-        let dir = s.getattr("out_dir")?.extract::<PathBuf>()?;
+        let dir = s.getattr(intern!(s.py(), "out_dir"))?.extract::<PathBuf>()?;
         let source = match aliases {
             Some(files) => match files.get(&filename) {
                 Some(safe) => safe,
@@ -57,10 +58,9 @@ impl PreparedShapes {
             return Ok(());
         }
         let py = s.py();
-        let place = py.import("matslots")?.getattr("place")?;
         let n = pool.reserve(py)?;
         let dst = dir.join(format!("slot_{n:05}.cdae"));
-        if let Err(e) = place.call1((src, dst)) {
+        if let Err(e) = super::staging::place_shape(py, src, dst) {
             self.returned.lock().unwrap().push(n);
             if !e.is_instance_of::<PyOSError>(py) {
                 return Err(e);
@@ -80,22 +80,22 @@ impl PreparedShapes {
         let py = conn.py();
         let out = PyDict::new(py);
         if conn
-            .getattr("closing")
+            .getattr(intern!(py, "closing"))
             .is_ok_and(|v| v.is_truthy().unwrap_or(false))
         {
             return Ok(out);
         }
-        if let Some(l) = conn.getattr("lease").ok().filter(|v| !v.is_none()) {
-            if !l.getattr("connection")?.is(conn) {
+        if let Some(l) = conn.getattr(intern!(py, "lease")).ok().filter(|v| !v.is_none()) {
+            if !l.getattr(intern!(py, "connection"))?.is(conn) {
                 return Ok(out);
             }
         }
-        let s = conn.getattr("s")?;
-        let pool_obj = s.getattr("matslots")?;
+        let s = conn.getattr(intern!(py, "s"))?;
+        let pool_obj = s.getattr(intern!(py, "matslots"))?;
         let pool: PyRef<'_, MatSlots> = pool_obj.extract()?;
-        let serials = s.getattr("slot_serial")?;
-        let holds = conn.getattr("slot_holds")?;
-        let dir = s.getattr("vfs_dir")?.extract::<String>()?;
+        let serials = s.getattr(intern!(py, "slot_serial"))?;
+        let holds = conn.getattr(intern!(py, "slot_holds"))?;
+        let dir = s.getattr(intern!(py, "vfs_dir"))?.extract::<String>()?;
         for (what, file) in files {
             let Some(nums) = self.files.get_mut(&file.extract::<String>()?) else {
                 continue;
@@ -114,8 +114,8 @@ impl PreparedShapes {
                     Some(serial) => serial,
                     None => {
                         // The original counter advanced for both the transient owner and the send.
-                        serials.call_method0("__next__")?;
-                        serials.call_method0("__next__")?.extract()?
+                        serials.call_method0(intern!(py, "__next__"))?;
+                        serials.call_method0(intern!(py, "__next__"))?.extract()?
                     }
                 };
                 if reserve_serials {
@@ -245,10 +245,10 @@ pub(super) fn prepare_shape_files(
     s: &Obj<'_>,
     files: &Bound<'_, PyDict>,
 ) -> PyResult<PreparedShapes> {
-    let pool_obj = s.getattr("matslots")?;
+    let pool_obj = s.getattr(intern!(s.py(), "matslots"))?;
     let pool: PyRef<'_, MatSlots> = pool_obj.extract()?;
     let mut prepared = PreparedShapes::new(&pool);
-    if s.getattr("far_format")?.eq("cdae")? {
+    if s.getattr(intern!(s.py(), "far_format"))?.eq("cdae")? {
         for (_, name) in files {
             prepared.stage(s, &pool, name.extract()?, None)?;
         }

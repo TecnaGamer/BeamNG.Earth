@@ -139,6 +139,33 @@ def require_far_lease(what):
     require(MIN_VERSION, what)          # (its other checks: road_swap_snapshot)
 
 
+def far_owner_api():
+    """Reject a stale extension before admitting the first far tile writer."""
+    require_far_lease("far tile ownership")
+    api = getattr(_ef, "farowner", None)
+    if (getattr(_ef, "FAR_OWNER_ABI", None) != 2 or
+            getattr(api, "FAR_LEASE_ABI", None) != FAR_LEASE_ABI or
+            not all(callable(getattr(api, name, None)) for name in (
+                "Lease", "AnchorGone", "init", "busy", "admit", "bind", "holds", "regen", "release", "join",
+                "deleting", "deleted", "waiting", "wake", "drain", "dispatch", "start", "after"))):
+        raise NativeMissing(f"Missing FAR_OWNER_ABI 2. {REBUILD}{_loaded()}")
+    return api
+
+
+def run_claimed(cf, job, args):
+    """What a pool's worker runs for farowner.dispatch: job(*args) unless cf was cancelled first, the answer or the error
+    (even a BaseException, as concurrent.futures' own work item) to cf. Python, not Rust: a far tile build waits for
+    downloads, and a Rust frame on a waiting thread holds the exit up (fast.EXIT_WAIT_S) or crashes it."""
+    if not cf.set_running_or_notify_cancel():
+        return                      # (refused, or cancelled before a worker took it: never runs)
+    try:
+        result = job(*args)
+    except BaseException as e:
+        cf.set_exception(e)
+    else:
+        cf.set_result(result)
+
+
 class _Missing:
     """In place of the module when it is missing or too old: every function raises NativeMissing when called (so that
     importing a module that binds kernels at import time still works, e.g. in the launcher)."""
@@ -150,6 +177,24 @@ class _Missing:
         def missing(*_a, **_k):
             require(self.version, f"{self.what} ({name})")
         return missing
+
+
+def slot_api():
+    """Check the pooled shape writer before the server starts any work."""
+    require(714, "pooled shape publication")
+    if getattr(_ef, "SLOT_PLACE_ABI", None) != 1 or not callable(getattr(_ef, "slot_place", None)):
+        raise NativeMissing(f"Missing SLOT_PLACE_ABI 1. {REBUILD}{_loaded()}")
+    return _ef
+
+
+def rockface_api():
+    """The same namespace for the main server, spawned workers and source tools."""
+    require(714, "far tile rock inputs")
+    api = getattr(_ef, "rockface", None)
+    if (getattr(_ef, "ROCK_INPUTS_ABI", None) != 1 or
+            not all(callable(getattr(api, name, None)) for name in ("inputs", "tile_inputs", "rock"))):
+        raise NativeMissing(f"Missing ROCK_INPUTS_ABI 1. {REBUILD}{_loaded()}")
+    return api
 
 
 def native(version, what):
