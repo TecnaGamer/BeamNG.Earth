@@ -11,6 +11,24 @@ import fast
 
 
 class CliffColorTests(unittest.TestCase):
+    def test_absent_zoom_skips_projection_and_new_photos_are_picked_up(self):
+        import imagery
+        import tempfile
+        from types import SimpleNamespace
+        from PIL import Image
+
+        zero = np.zeros((1, 1))
+        source = SimpleNamespace(bounds=(), min_zoom=1, max_zoom=1)
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(imagery, 'DEFAULT_CHAIN', ('local',)), \
+             patch.dict(imagery.SOURCES, local=source):
+            with patch.object(imagery, 'mercator_px', side_effect=AssertionError('unused zoom')):
+                self.assertFalse(cliffcolors._samples(directory, zero, zero).any())
+            tile = Path(directory) / 'imagery' / 'local' / '1' / '1' / '1.jpg'
+            tile.parent.mkdir(parents=True)
+            Image.new('RGB', (4, 4), (103, 103, 103)).save(tile)
+            np.testing.assert_array_equal(cliffcolors._samples(directory, zero, zero), [[[103] * 3]])
+
     def test_disjoint_queries_allocate_only_needed_nodes(self):
         probes, indices, weights = fast._ef.cliff_photo_queries(
             np.array([36., -20.]), np.array([-114., 130.]), 64., 64.)

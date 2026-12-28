@@ -212,7 +212,12 @@ def main():
         for label, pixels in bands:
             if pixels.any():
                 print(f'{label} ground: {pixels.sum()} pixels, mean rock opacity {alpha[pixels].mean():.1%}')
-        outside = (bands[1][1] | bands[2][1]) & (streamed == 0)
+        # The streamed footprint changes when the cliff detector improves.
+        # Compare against a fixed denominator too, including both surfaces.
+        steep = bands[1][1] | bands[2][1]
+        if steep.any():
+            print(f'2x+ ground with no rock: {np.count_nonzero(steep & (alpha == 0))} of {steep.sum()} pixels')
+        outside = steep & (streamed == 0)
         if outside.any():
             print(f'2x+ ground outside streamed rock: {outside.sum()} pixels, '
                   f'mean rock opacity {alpha[outside].mean():.1%}')

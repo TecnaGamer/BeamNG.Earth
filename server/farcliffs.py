@@ -233,7 +233,10 @@ def _wall_weight(built, step, up):
     # At the shared edge trust the slope itself, then ease into the apron.
     edge = np.minimum(built.planar, 1 - built.planar).min(axis=1) * built.size
     blend = np.clip(edge / 22., 0., 1.)
-    wall = np.clip((.89 - up) / .47, 0., 1.)
+    # Keep the same 2x stretch threshold as the streamed rock, including
+    # narrow ledges too small to survive the blurred coverage mask alone.
+    wall = np.clip((.89 - up) / .39, 0., 1.)
+    coverage = np.maximum(coverage, np.clip((.66 - up) / .16, 0., 1.))
     return (wall + blend * (coverage - wall)) * np.clip((.99 - up) / .22, 0., 1.)
 
 

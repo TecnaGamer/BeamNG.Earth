@@ -2163,7 +2163,7 @@ class Dem:
         """Read only resident, mirrored or raw local tiles. A miss never enters the terrain fetch pool."""
         with self._lock:
             resident = [(self._lru.get(k), self._lru_short.get(k)) for k in keys]
-        missing = np.full((TILE, TILE), np.nan, np.float32)
+        missing = None
         out = []
         for k, (tile, marks) in zip(keys, resident):
             _replay(marks)
@@ -2187,6 +2187,8 @@ class Dem:
                         tile = fast._ef.dem_aws(self, AWS, k, MAX_ZOOM, TILE, True)
                 except (OSError, ValueError):
                     pass
+            if tile is None and missing is None:
+                missing = np.full((TILE, TILE), np.nan, np.float32)
             out.append(missing if tile is None else np.asarray(tile, np.float32))
         return out
 

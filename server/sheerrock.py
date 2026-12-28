@@ -13,12 +13,14 @@ MATERIAL = 'bne_sheer_rock'
 # One grid covers the wall and its foot. Keep an integral number of
 # cells per colour sample. The wider apron still fits in 1,152 triangles.
 CELLS = 24
-PROBE = 9
+PROBE = 16
+PROBE_INSET = .008
+PROBE_GRADE = 1.56
 COLOUR_CELLS = 8
 MAX_CELLS = CELLS * CELLS
 MIN_GRADE = 1.4
 APRON_GRADE = .48
-CORE_GRADE = 3.2
+CORE_GRADE = 1.73  # 60 degrees, where the surface spans twice its overhead footprint
 MAX_OFFSET = 6.0
 SHOULDER = 1
 APRON = 6
@@ -95,7 +97,7 @@ def _coverage(steps, up):
     # Carry detail across the rock paint in the photo, then dissolve on
     # the gentler apron. Level ground has no rock even inside the mask.
     apron = np.clip((1. - up) / .16, 0., 1.)
-    return np.maximum((.83 + .17 * wall) * depth * apron, vertical)
+    return np.maximum((1. - .17 * (1. - wall) * (1. - wall)) * depth * apron, vertical)
 
 
 def _offset(up, step):
@@ -250,8 +252,10 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
     # probe. Keep their raw decodes only through this pair of samples.
     decoded = {}
 
-    def sample(n, border=0):
+    def sample(n, border=0, inset=0.):
         steps = np.arange(-border, n + 1 + border) / n
+        if inset:
+            steps = inset + (1. - 2. * inset) * steps
         lon, lat = np.meshgrid(west + (east - west) * steps, south + (north - south) * steps)
         h = dem.sample(lat, lon, zoom, cached_only=True, decoded=decoded)
         if not np.isfinite(h).all():
@@ -259,9 +263,12 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
             revisit.fault(here=True)
         return lat, lon, h
 
-    # Flat tiles leave after 100 cached samples, before land cover or roads.
-    probe = _grade(sample(PROBE)[2], (x1 - x0) / PROBE, (y1 - y0) / PROBE)
-    if not (probe > 2.4 * 2.4).any():
+    # A coarse probe averages away narrow ledges. Sample more closely
+    # but keep bilinear taps inside the tile so the quick check needn't
+    # decode neighbouring elevation images just to reject ordinary ground.
+    span = (1. - 2. * PROBE_INSET) / PROBE
+    probe = _grade(sample(PROBE, inset=PROBE_INSET)[2], (x1 - x0) * span, (y1 - y0) * span)
+    if not (probe > PROBE_GRADE * PROBE_GRADE).any():
         return None
     # Include the entire stencil on both sides of a geotile edge. A wall
     # just outside this tile can still seed the shoulder inside it.
@@ -275,7 +282,10 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
     core = (g >= CORE_GRADE * CORE_GRADE) & steep
     n = len(g) - 4
     support = sum(core[j:j+n, i:i+n].astype(np.uint8) for j in range(5) for i in range(5))
-    keep = core[2:-2, 2:-2] & (support >= 5)
+    # Short outcrops above a long cliff can occupy only two cells.
+    # Require a steeper grade in that case, and never seed a lone spike.
+    outcrop = (support >= 2) & (g[2:-2, 2:-2] > 2. * 2.)
+    keep = core[2:-2, 2:-2] & ((support >= 4) | outcrop)
     for k in range(SHOULDER):
         n -= 2
         edge = k + 3

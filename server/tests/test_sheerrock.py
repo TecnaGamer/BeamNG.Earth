@@ -40,6 +40,34 @@ class WallTest(unittest.TestCase):
         self.assertIsNone(self.build())
         self.assertEqual(self.sizes, [(sheerrock.PROBE + 1)**2])
 
+    def test_narrow_upper_ledge_survives_the_probe(self):
+        # About two full-resolution cells on a gentler mountainside.
+        # The old coarse probe averaged this away with the shoulder.
+        def ledge(lat, lon, zoom, *, cached_only, decoded):
+            x = (lon - self.tile.frame.lon0) * 77000
+            return 1200 + .63 * x + 1.64 * np.clip(x, 0., 19.)
+
+        with patch.object(self, 'sample', side_effect=ledge):
+            wall = self.build()
+        self.assertIsNotNone(wall)
+        self.assertGreater(wall['uvs2'][:, 0].max(), .46)
+        self.assertLess(len(wall['tris']), 2 * sheerrock.MAX_CELLS)
+
+    def test_probe_avoids_neighbour_reads_but_full_grid_crosses_edges(self):
+        calls = []
+        sample = self.sample
+
+        def record(lat, lon, zoom, **kw):
+            calls.append((lat, lon))
+            return sample(lat, lon, zoom, **kw)
+
+        with patch.object(self, 'sample', side_effect=record):
+            self.build()
+        self.assertEqual(len(calls), 2)
+        for i, (lat, lon) in enumerate(calls):
+            x, y = geotiles.tile_of(lat, lon, 16)
+            self.assertEqual(len(np.unique(x)) == len(np.unique(y)) == 1, i == 0)
+
     def test_decode_reuse_ends_with_the_current_cliff(self):
         original, decodes = self.sample, []
 

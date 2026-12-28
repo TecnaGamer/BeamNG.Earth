@@ -7,6 +7,7 @@ path changes surface geometry or initiates imagery downloads.
 """
 from cliffsettings import CLIFF_KERNEL
 from functools import lru_cache
+import os
 from pathlib import Path
 
 import numpy as np
@@ -36,25 +37,33 @@ def _samples(cache_dir, lat, lon):
     import imagery
     result = np.zeros((*lat.shape, 3), float)
     remaining = np.ones(lat.shape, bool)
+    if not lat.size:
+        return result
+    bottom, top = lat.min(), lat.max()
+    left, right = lon.min(), lon.max()
     root = Path(cache_dir)/'imagery'
     for name in imagery.DEFAULT_CHAIN:
         src = imagery.SOURCES[name]
         if src.bounds:
             south, west, north, east = src.bounds
-            if lat.max() < south or lat.min() > north or lon.max() < west or lon.min() > east:
+            if top < south or bottom > north or right < west or left > east:
                 continue
         # Near photos first, then cached coarser coverage. Never initiate a fetch.
         for zoom in range(src.max_zoom, max(src.min_zoom, src.max_zoom-3)-1, -1):
+            # Most regional providers and zooms are absent. Check once
+            # before projecting and grouping samples. Never cache a miss
+            # across builds, since the next tile can finish downloading.
+            folder = os.path.join(root, name, str(zoom))
+            if not os.path.isdir(folder):
+                continue
             indices = np.flatnonzero(remaining)
-            if not len(indices):
-                return result
             x, y = imagery.mercator_px(lat.flat[indices], lon.flat[indices], zoom)
             tx, ty = np.floor(x/256).astype(int), np.floor(y/256).astype(int)
             keys, inverse = np.unique(np.column_stack((tx, ty)), axis=0, return_inverse=True)
             for k, (ix, iy) in enumerate(keys):
-                path = root/name/str(zoom)/str(ix)/f'{iy}.jpg'
+                path = os.path.join(folder, str(ix), f'{iy}.jpg')
                 try:
-                    im = _tile(str(path), path.stat().st_mtime_ns)
+                    im = _tile(path, os.stat(path).st_mtime_ns)
                 except (OSError, ValueError):
                     continue
                 take = inverse == k
@@ -66,6 +75,8 @@ def _samples(cache_dir, lat, lon):
                 target = indices[take][valid]
                 result.reshape(-1, 3)[target] = rgb[valid]
                 remaining.flat[target] = False
+            if not remaining.any():
+                return result
     return result
 
 

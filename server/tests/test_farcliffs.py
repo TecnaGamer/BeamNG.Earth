@@ -433,6 +433,16 @@ class FarCliffsTest(unittest.TestCase):
             finally:
                 revisitpack.reset()
 
+    def test_short_steep_ledge_keeps_detail_across_the_tile_edge(self):
+        tile = built(slope=.5)
+        up = np.ones(len(tile.positions))
+        # An isolated ledge beside the main wall may not appear in the
+        # smoothed mask. It must have the same ramp inside and at a join.
+        up[[0, 40]] = .5
+        weight = fc._wall_weight(tile, 16., up)
+        np.testing.assert_allclose(weight[[0, 40]], 1.)
+        self.assertFalse(weight[up == 1.].any())
+
     def test_projected_preserves_ground_skirts_and_fades_to_photo(self):
         from PIL import Image
         b = built(slope=4)

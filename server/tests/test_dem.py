@@ -44,6 +44,21 @@ class FlakyDem(demmod.Dem):
 
 
 class DemCacheTest(unittest.TestCase):
+    def test_cached_sample_only_allocates_missing_heights_on_a_miss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dem = demmod.Dem(directory)
+            self.addCleanup(dem.pool.shutdown)
+            key = (16, 10, 20)
+            tile = np.zeros((demmod.TILE, demmod.TILE), np.float32)
+            dem._lru[key] = tile
+            with mock.patch.object(demmod.np, 'full', side_effect=AssertionError('unneeded NaN tile')):
+                self.assertIs(dem._cached_sample_tiles([key])[0], tile)
+            with mock.patch.object(dem, '_mirror_get', return_value=None), \
+                 mock.patch.object(dem, '_cached_raw', return_value=None):
+                a, b = dem._cached_sample_tiles([(16, 11, 20), (16, 12, 20)])
+            self.assertIs(a, b)
+            self.assertTrue(np.isnan(a).all())
+
     def test_raw_decode_reuse_is_bounded_and_tracks_the_actual_bytes(self):
         with tempfile.TemporaryDirectory() as d:
             dem = demmod.Dem(d)
