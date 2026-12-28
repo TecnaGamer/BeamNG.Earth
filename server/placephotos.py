@@ -7,7 +7,8 @@ UI can show it by path (/temp/beamngEarth/photos/<key>.jpg), as it does the worl
 CC BY-SA, both credited in the answer:
 
   * Wikimedia Commons: a file within COMMONS_M of the place whose title names it (half the name's words, one of
-    them more than a kind of place: "church" alone never matches). Most landmarks, churches, parks, museums.
+    them more than a kind of place: "church" alone never matches). Only the position is sent: the titles that come
+    back are compared with the name here (rank_commons). Most landmarks, churches, parks, museums.
   * Mapillary street-level photos, with the player's own client token (read only; an add-on passes it, it goes in
     the request's Authorization header and is never written anywhere): the photo taken from the road MLY_NEAR_M -
     MLY_FAR_M from the storefront, best MLY_BEST_AIM_DEG off the camera's heading (straight ahead the shop is far

@@ -64,6 +64,7 @@ import numpy as np
 
 import dnp
 import fast
+import lod2roofs
 import mapcells
 import revisit
 import season as seasonmod
@@ -1091,7 +1092,8 @@ def _imagery_key(imagery):
 # - the ground by its bytes (the DEM's nodes, dn as sampled, before the relief gate: its source, version, the lidar,
 #   the ground filter), or "none" without a DEM;
 # - the occluders' map data (_occluders, read only on a miss): MapData.versions(buildings=True) (Overture's release,
-#   the pipeline, the canopy model's release, the elevation id, the sources' keys ...) and, per cell it reads, the
+#   the pipeline, the canopy model's release, the elevation id, the sources' keys ...; of the measured roofs' builds
+#   those of the countries the square lies in, lod2roofs.tile_versions) and, per cell it reads, the
 #   stamp (size and time, or the CIP build) of its buildings and canopy layer files; a cell in France's BD TOPO area
 #   (its measured heights joined into the outlines once its records are on disk, apart from the file) keeps no fit.
 #   The stamps are read again after the fit is made: changed meanwhile, the fit is not kept; and every layer it read
@@ -1164,14 +1166,15 @@ def _occluder_keys(fr, x0, y0, size):
     return mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
 
 
-def fit_disk_key(key, md, rgb_b, dn, stamps):
+def fit_disk_key(key, md, rgb_b, dn, stamps, fr, box):
     """The revisit key of cell key's fit made from photo rgb_b, the DEM's nodes dn (None: no DEM) and the occluders'
-    map data (stamps: _occluder_stamps), or None when it cannot be kept (revisit off, no cache folder, no stamps). See
-    FIT_KIND's note."""
+    map data (stamps: _occluder_stamps) in the square box (x0, y0, x1, y1) of frame fr, or None when it cannot be kept
+    (revisit off, no cache folder, no stamps). See FIT_KIND's note."""
     if not fit_disk_on() or stamps is None:
         return None
     try:
         ver = md.versions(buildings=True) if md is not None else None
+        ver = lod2roofs.tile_versions(ver, fr, box)     # (a new build of a country's measured roofs: not the world's fits)
         return revisit.key(FIT_KIND, FIT_DISK_VERSION, str(key), SHADE_VERSION, _digest(rgb_b), _digest(dn),
                            json.dumps(ver, sort_keys=True, default=str), stamps)
     except Exception as e:      # (no key: made here, not kept)
@@ -1312,7 +1315,7 @@ def _cell_sun(key, imagery, md, dem, now, b, pending, missing):
     dk = stamps = None
     if not partial and fit_disk_on():
         stamps = _occluder_stamps(md, okeys)
-        dk = fit_disk_key(key, md, rgb_b, dn_raw, stamps)
+        dk = fit_disk_key(key, md, rgb_b, dn_raw, stamps, fr, (x0, y0, x0 + size, y0 + size))
         got = _fit_load(dk) if dk is not None else None
         if got is not None:
             row, info = got
