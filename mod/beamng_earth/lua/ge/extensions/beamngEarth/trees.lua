@@ -1183,8 +1183,14 @@ local function setup()
   return true
 end
 
--- Other vehicles' collision foci (collisionfoci.lua, through core.lua): solid trees round the ones with trees.
-function M.setFoci(f) foci = f or {} end
+-- Other vehicles' collision foci (collisionfoci.lua, through core.lua): solid trees round the ones with trees. Only
+-- those are kept: AI traffic has none, and a focus here runs every pass (passSkips). The last one gone: a pass at once.
+function M.setFoci(f)
+  local out = {}
+  for _, v in ipairs(f or {}) do if v.trees then out[#out + 1] = v end end
+  if #foci > 0 and #out == 0 then dirty = true end
+  foci = out
+end
 
 -- Pure: the item type's name of a shape, solid (collides) or not.
 function M.typeName(shape, solid)
@@ -1780,7 +1786,7 @@ end
 function M.refreshNear(anchor, x, y, r)
   for _, t in pairs(tiles) do
     if t.anchor == anchor and math.abs(t.cx - x) <= 128 + r and math.abs(t.cy - y) <= 128 + r then
-      t.pending, t.scan = true, nil
+      t.pending, t.scan, dirty = true, nil, true
     end
   end
 end
