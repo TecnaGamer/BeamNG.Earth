@@ -236,6 +236,62 @@ class FarRestoreTest(unittest.TestCase):
                              Path(srv.out_dir, srv.tile_name(*ck)).read_bytes())
             np.testing.assert_array_equal(info.grid, np.asarray(self.built.grid, np.float32))
 
+    def test_restore_finds_a_global_tile_kept_with_its_photo(self):
+        """Natural cliffs on: a global tile's shape is kept under its photo's digest (blockworker._keep_fin_global); the
+        bulk restore (native restore_tiles.rs) asks with the digest of the texture it found, and finds it. Off: kept
+        and asked for without one, as before. A shape kept with another photo is not taken."""
+        import types
+        from concurrent.futures import Future
+        from unittest import mock
+        import blockworker
+        import cliffsettings
+        import earthd
+
+        tile = ff.GTile(9, 101, 150, 4, (0, 0, 128, 0, 128, 128, 0, 128), 128.)
+        anchor = types.SimpleNamespace(id=7, lat=LAT0, lon=LON0, zooms=[14, 13])
+        for natural, other, found in ((True, False, True), (True, True, False), (False, False, True)):
+            with self.subTest(natural=natural, other=other), tempfile.TemporaryDirectory() as root, \
+                    mock.patch.object(cliffsettings, "SETTINGS", cliffsettings.CliffSettings(natural, False)):
+                revisitpack.reset()
+                srv = earthd.Server(root, os.path.join(root, "cache"), cells=64, imagery=None)
+                self.addCleanup(srv.tile_pool.shutdown)
+                self.addCleanup(srv.hm_pool.shutdown)
+                srv.imagery = types.SimpleNamespace(chain=[], leaf_on=True, season_mode="auto")
+                srv.fin_name_len = lambda: len(self.NAME)
+                srv.tile_tex_px = lambda a, t: self.PX
+                srv.tex_key = lambda a, t, px, *rest, **k: f"tex{px}"
+                Path(srv.out_dir).mkdir(parents=True, exist_ok=True)
+                Path(srv.out_dir, "made.dds").write_bytes(Path(self.tex_src).read_bytes())
+                srv.keep_texture(f"tex{self.PX}", "made.dds", 850, {"usgs": 2}, set(), revisit.Build())
+                photo = None
+                if natural:
+                    p = os.path.join(root, "photo.dds")
+                    Path(p).write_bytes(b"another" if other else Path(self.tex_src).read_bytes())
+                    photo = farrestore.photo_identity(p)
+                kg = revisit.key("fargeo", "restore-fixture")
+                self.assertTrue(farrestore.keep(srv.cache_dir, farrestore.key(kg, self.PX, len(self.NAME), photo),
+                                                self.built, self.PX, len(self.NAME)))
+                revisitpack.reset()
+                specs_seen = []
+
+                def submit(fn, aid, lat, lon, specs):
+                    specs_seen.extend(specs)
+                    f = Future()
+                    with mock.patch.object(blockworker, "_s", types.SimpleNamespace(cache_dir=srv.cache_dir)), \
+                            mock.patch.object(blockworker, "_far_global_key", return_value=("restore-fixture",)):
+                        f.set_result(blockworker.far_restore_find(aid, lat, lon, specs))
+                    return f
+                srv.far_pool = types.SimpleNamespace(submit=submit)
+                published = []
+                loop = types.SimpleNamespace(call_soon_threadsafe=lambda cb, keys, infos: published.append(infos))
+                srv.restore_far(anchor, [tile], loop, {})
+                self.assertEqual([len(s) for s in specs_seen], [10 if natural else 9])
+                infos = {k: v for d in published for k, v in d.items()}
+                self.assertEqual(len(infos), 1 if found else 0)
+                for info in infos.values():
+                    self.assertEqual(Path(srv.out_dir, info.texture).read_bytes(), Path(self.tex_src).read_bytes())
+        revisitpack.reset()
+
     def test_stamp_matches_write_built(self):
         plain = ff.built_shape(self.built, farrestore.placeholder(len(self.NAME)), self.PX, packed=False)
         ref = os.path.join(self.root, "ref.cdae")
