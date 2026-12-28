@@ -1,5 +1,5 @@
-"""The grid of LINZ's aerial photo tiles, and the index of which flight has which tile (nzortho.py, and the roofs build
-tool tools/build_lidar_roofs.py, which runs without the server's native modules: this file imports numpy only).
+"""The grid of LINZ's aerial photo tiles, and the index of which flight has which tile (nzortho.py; this file
+imports numpy only, for build tools that run without the server's native modules).
 
 LINZ cuts New Zealand into map sheets of 24 km x 36 km (the Topo50 grid, named BL38: two letters for the row of sheets, I
 and O left out, two digits for the column), and every survey is tiled in 1:500 .. 1:10000 tiles of 100 / 50 / 25 / 10 / 5
@@ -16,6 +16,7 @@ SHEET_W, SHEET_H = 24000.0, 36000.0
 ORIGIN_E, ORIGIN_N = 988000.0, 6810000.0       # the sheet grid's: sheet column n starts at ORIGIN_E + n * SHEET_W,
 #                                                sheet row number L (below) has its top at ORIGIN_N - L * SHEET_H
 LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"            # the sheet row's letters skip I and O: "BL" is row 24 + 10 = 34
+
 
 def tile_box(sheet, scale, row, col):
     """(xmin, ymin, xmax, ymax) in NZTM of tile (row, column) (1-based, row 1 north) of a scale's tiling of a sheet

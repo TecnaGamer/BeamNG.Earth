@@ -469,6 +469,8 @@ class Cog:
         gives its first three bands (RGB), or with alpha its fourth too (0 outside the image: not there)."""
         nb = min(self.bands, 4 if alpha else 3)
         out = np.full((h, w) + ((nb,) if self.bands > 1 else ()), self._fill(), self.dtype.newbyteorder("="))
+        if nb == 4:
+            out[..., 3] = 0         # (whatever the file's nodata value is)
         c0, r0 = max(0, col0), max(0, row0)
         c1, r1 = min(self.width, col0 + w), min(self.height, row0 + h)
         if c1 <= c0 or r1 <= r0:

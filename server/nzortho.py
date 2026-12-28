@@ -6,8 +6,8 @@ the country's aerial photo flights as Cloud-Optimised GeoTIFFs in an open bucket
 
     https://nz-imagery.s3-ap-southeast-2.amazonaws.com/<region>/<flight>/rgb/2193/<tile>.tiff
 
-NZTM2000 (EPSG:2193), WebP-compressed 512 px blocks with overviews (cog.py reads them), one flight per survey: 314 colour
-urban and rural flights since 2001, hundreds overlapping any place, from 4 cm to 1 m.
+NZTM2000 (EPSG:2193), WebP-compressed 512 px blocks with overviews (cog.py reads them), one flight per survey: 274 colour
+urban and rural flights since 2008, several overlapping most places, from 4 cm to 50 cm. Off by default: BNE_NZORTHO=1.
 
     no = NZOrtho(cache_dir, fetcher)
     rgb, ok = no.render(bbox, size)      # an EPSG:3857 box (minx, miny, maxx, maxy) as size x size RGB, and validity
@@ -16,7 +16,7 @@ The tile a point is in is a formula, not a lookup: LINZ cuts New Zealand into ma
 named BL38: two letters for the row of sheets, I and O left out, two digits for the column), and a flight is tiled in 1:500 .. 1:10000
 tiles of 100 / 50 / 25 / 10 / 5 per side (<sheet>_<scale>_<row><column>, 480 x 720 m at scale 1000, as the scale says).
 tile_box() is that grid; the index (nzortho_index.json.gz, tools/build_nzortho_index.py) holds, per flight, its year,
-resolution and a bitmap of the tiles it has per sheet. Verified against 14 tiles from 8 flights (tests/test_nzortho.py).
+resolution and a bitmap of the tiles it has per sheet. Verified against 8 tiles of 7 flights (tests/test_nzortho.py).
 
 Flights are tried finest-first in two tiers (<= FINE_GSD m, then coarser), newest first within a tier: a point takes the
 newest fine flight that has photo there, black / transparent edges (alpha 0, the flights' nodata) fall to the next flight and
@@ -30,6 +30,7 @@ import logging
 import math
 import os
 import threading
+import zlib
 from collections import OrderedDict
 
 import numpy as np
@@ -87,7 +88,7 @@ class NZOrtho:
                         if doc.get("version") != INDEX_VERSION:
                             raise ValueError(f"index version {doc.get('version')}")
                         fl = [Flight(d) for d in doc["flights"]]
-                    except (OSError, ValueError, KeyError) as e:
+                    except (OSError, ValueError, KeyError, EOFError, zlib.error) as e:      # (a damaged file too)
                         log.warning("LINZ aerial photo index unavailable (%s): off", e)
                         fl = []
                     fl.sort(key=lambda f: (f.gsd > FINE_GSD, -f.year, f.gsd, f.path))

@@ -284,9 +284,16 @@ class IndexTest(unittest.TestCase):
         for f, name, box in c:
             self.assertTrue(box[0] <= e < box[2] and box[1] < n <= box[3], (f.path, name))
 
-    def test_source_is_in_the_default_chain_after_bcortho(self):
-        ch = imagery.DEFAULT_CHAIN
-        self.assertEqual(ch.index("nzortho"), ch.index("bcortho") + 1)
+    def test_a_damaged_index_is_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "i.json.gz")
+            with open(nzortho.INDEX_PATH, "rb") as f, open(path, "wb") as out:
+                out.write(f.read()[:5000])
+            self.assertEqual(nzortho.NZOrtho(None, None, index_path=path).flights(), [])
+
+    def test_source_is_opt_in(self):
+        on = os.environ.get("BNE_NZORTHO", "").strip().lower() in ("1", "on", "true", "yes")
+        self.assertEqual("nzortho" in imagery.DEFAULT_CHAIN, on)
         s = imagery.SOURCES["nzortho"]
         self.assertTrue(s.lazy and s.export == 2 and s.bounds == nzortho.BOUNDS)
 

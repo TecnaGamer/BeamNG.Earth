@@ -296,11 +296,12 @@ for _n, (_url, _attr, _bounds, _kind, _leaf) in imagery_regional.REGIONAL.items(
 # fetched as images): after the regional services, like an export source
 SOURCES["bcortho"] = Source("bcortho", bcorthomod.URL, 17, bcorthomod.ATTRIBUTION, min_zoom=17, export=2, lazy=True,
                             bounds=(47.9, -130.1, 51.1, -121.9), nodata="black")
-# New Zealand's aerial photos (nzortho.py: LINZ's 5-30 cm flights, rendered from its open GeoTIFFs): the same way
+# New Zealand's aerial photos (nzortho.py: LINZ's flights, rendered from its open GeoTIFFs): the same way. Off by default
+# (a new download host): BNE_NZORTHO=1 puts it in the chain; the roofs' photo colours follow the chain (_photo_sources)
 SOURCES["nzortho"] = Source("nzortho", nzorthomod.URL, 17, nzorthomod.ATTRIBUTION, min_zoom=17, export=2, lazy=True,
                             bounds=nzorthomod.BOUNDS, nodata="black")
 DEFAULT_CHAIN = ("md6in", *imagery_regional.REGIONAL, *(("bcortho",) if os.environ.get("BNE_BCORTHO", "1") != "0" else ()),
-                 *(("nzortho",) if os.environ.get("BNE_NZORTHO", "1") != "0" else ()),
+                 *(("nzortho",) if os.environ.get("BNE_NZORTHO", "").strip().lower() in ("1", "on", "true", "yes") else ()),
                  "naipusda", "naip", "usgs", "eox2016")
 # Names --imagery still accepts and leaves out: EOX's 2023 mosaic (CC BY-NC-SA 4.0, dropped 2026-11-23)
 RETIRED = ("eox2023",)
