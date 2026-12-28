@@ -34,7 +34,7 @@
 -- northern hemisphere's (the south half a year later); the server's fixed season (seasonlook mode) picks its month.
 -- Performance: a
 -- GroundCover's work at a block move is its element count whether or not its layer is there (each element a try at
--- a random point), so every profile spends at most the generic one's elements (M.budget; test_groundcover), and an
+-- a random point), so every profile's elements stay near the generic one's (M.budget; test_groundcover's limit), and an
 -- object is only made once a block lists one of its layers (M.ensure: no cattails' tries where no block has
 -- wetland). Console: beamngEarth_groundcover.setEnabled(bool), .status(), .setClimate(k), .setMonth(m), .setDay(d)
 
@@ -303,8 +303,9 @@ M.PROFILES = {
     -- irrigated town lawns
     E('lawn', 'wcusa', 'mown_grass_close', LAWN, 0.6),
   }, wetland(0.05, 0.15, 0.01), fields({ young = span(12, 3), ripe = span(4, 5), stubble = span(6, 8), ripeShare = 0.6 })),
-  -- (2026-11-24) Csb and Csc on the Atlantic (ATLANTIC_CSB: Galicia, northern Portugal, over 1000 mm a year): a shorter dry season (July to September) and some green through it, the
-  -- grass's 0.3 as 0.12; California's and the meseta's Csb keep the Mediterranean's golden summer
+  -- Csb and Csc among temperate forests (server vegetation.grass_climate: Galicia, the Pacific Northwest, Valdivia): a
+  -- shorter dry season (July to September) and some green through it, the grass's 0.3 as 0.12; California's and the
+  -- meseta's Csb keep the Mediterranean's golden summer
   mediterranean_oceanic = join({
     smallGrass(0.3, 0.27, 0.27, 0.1, { months = span(10, 6) }),
     smallGrass(0.12, 0.1, 0.1, 0, { id = 'smallSummer', months = span(7, 9) }),
@@ -464,15 +465,10 @@ for _, e in ipairs(M.BUSH_DEFS) do M.DEFS[#M.DEFS + 1] = e end     -- (the gener
 local KOPPEN = { 'tropical', 'tropical', 'savanna', 'desert_hot', 'desert_cold', 'steppe', 'steppe',
   'mediterranean', 'mediterranean', 'mediterranean', 'subtropical', 'temperate', 'temperate', 'subtropical',
   'temperate', 'temperate', 'continental', 'continental', 'boreal', 'boreal', 'continental', 'continental', 'boreal',
-  'boreal', 'continental', 'continental', 'boreal', 'boreal', 'tundra', 'tundra' }
--- the Atlantic's Csb / Csc (mediterranean_oceanic): northwestern Iberia, west of the meseta's dry interior
-M.ATLANTIC_CSB = { lat0 = 39.5, lat1 = 44.5, lon0 = -10.0, lon1 = -6.5 }
-function M.profileOf(k, biome, lat, lon)
+  'boreal', 'continental', 'continental', 'boreal', 'boreal', 'tundra', 'tundra',
+  [39] = 'mediterranean_oceanic', [40] = 'mediterranean_oceanic' }     -- (Csb, Csc + the server's GRASS_OCEANIC)
+function M.profileOf(k, biome)
   k = tonumber(k)
-  local a, la, lo = M.ATLANTIC_CSB, tonumber(lat), tonumber(lon)
-  if (k == 9 or k == 10) and la and lo and la >= a.lat0 and la <= a.lat1 and lo >= a.lon0 and lo <= a.lon1 then
-    return 'mediterranean_oceanic'
-  end
   if k and KOPPEN[k] then return KOPPEN[k] end
   if type(biome) == 'table' then
     local set, var = tonumber(biome[1]), tonumber(biome[2]) or 0
@@ -582,8 +578,7 @@ local lastBlock = nil     -- the latest block's layer names
 local climate = { k = nil, biome = nil }
 local profile = 'generic'
 local month = nil         -- the profile day (DAY_STEP steps) the objects were made for
-local lat = nil
-local lon = nil         -- (the anchor's: the Atlantic's Csb, M.profileOf)
+local lat = nil           -- (the anchor's)
 local keepSeen = false    -- (remake: the same place, the layers seen kept)
 M.dayOverride = nil       -- (console: a calendar day of the year instead of today's)
 local bushSeen = false     -- the block last loaded lists the bush layer
@@ -823,7 +818,7 @@ end
 -- ambience set): another profile makes the objects again (at a climate border, seldom: the vote holds its choice).
 function M.setClimate(k, biome)
   climate.k, climate.biome = tonumber(k), biome
-  local p = M.profileOf(k, biome, lat, lon)
+  local p = M.profileOf(k, biome)
   if p == profile then return false end
   profile = p
   remake()
@@ -832,13 +827,9 @@ end
 
 -- The anchor's latitude (core, every frame: the season's hemisphere); a new profile day makes the objects again.
 local monthCheck = -math.huge
-function M.setLatitude(v, w)
+function M.setLatitude(v)
   local was = lat
-  lat, lon = tonumber(v), tonumber(w)
-  if climate.k then     -- (the Atlantic's Csb by the anchor's place: a new place may change the profile)
-    local p = M.profileOf(climate.k, climate.biome, lat, lon)
-    if p ~= profile then profile = p; remake(); return end
-  end
+  lat = tonumber(v)
   if #created == 0 or not month then return end
   -- (looked at once a minute, or at once when the hemisphere changes: os.date each frame is waste)
   local now = os.clock()

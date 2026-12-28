@@ -108,7 +108,7 @@ M.GROUND_RGB = {
   bngEarthGroundLawn = { 88, 112, 62 }, bngEarthGroundGolfRough = { 86, 108, 58 },
   bngEarthGroundGolfFairway = { 96, 128, 66 }, bngEarthGroundGolfGreen = { 100, 136, 70 },
   bngEarthGroundGolfBunker = { 214, 200, 160 }, bngEarthGroundBush = { 62, 70, 42 },
-  beamngEarthDirt = { 126, 118, 102 },
+  bngEarthGroundWet = { 96, 88, 72 }, beamngEarthDirt = { 126, 118, 102 },
 }
 -- Terrain materials GROUND_RGB has no entry for, by the material they look like (same texture or the same kind of
 -- ground): sand = the bunker's sand, forest floor = the bush's, brick = cobble, crop = dirt, dry grass = dusty.
@@ -116,7 +116,7 @@ M.GROUND_RGB = {
 M.GROUND_ALIAS = {
   bngEarthGroundSand = 'bngEarthGroundGolfBunker', bngEarthGroundForest = 'bngEarthGroundBush',
   bngEarthGroundBrick = 'bngEarthGroundCobble', bngEarthGroundCrop = 'beamngEarthDirt',
-  bngEarthGroundDryGrass = 'bngEarthGroundDusty',
+  bngEarthGroundDryGrass = 'bngEarthGroundDusty', bngEarthGroundLavender = 'beamngEarthDirt',
 }
 -- Paved ground (server/surface.py groundmodel ASPHALT_OLD): drawn grey, not its own (dark) tone (M.sideColour)
 M.ROAD = { bngEarthGroundAsphalt = true, bngEarthGroundPavers = true }

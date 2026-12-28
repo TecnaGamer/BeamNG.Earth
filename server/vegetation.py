@@ -3057,8 +3057,8 @@ AUDIO_SOUND = [g for g in range(len(GROUPS)) if g not in (G_ROCK, G_DESERT_ROCK,
 
 def _ambience(group, e, n, z, height, lat, lon):
     """(audio, biome) of a tile's items: audio its sound nodes as one flat list of [x, y, z, depth, size, count] rows
-    (earthfast.audio_nodes), biome its ambience set and variant (earthfast.audio_biome) and the Koppen class at the
-    tile (climate.koppen_at: the ground cover's climate)."""
+    (earthfast.audio_nodes), biome its ambience set and variant (earthfast.audio_biome) and the ground
+    cover's climate at the tile (grass_climate)."""
     fast.require(80, "audio_nodes")
     f64 = lambda a: np.ascontiguousarray(a, np.float64)     # noqa: E731
     g = np.ascontiguousarray(group, np.uint8)
@@ -3069,8 +3069,22 @@ def _ambience(group, e, n, z, height, lat, lon):
     import climate
     k = int(climate.koppen_at(float(lat), float(lon)))
     biome = fast._ef.audio_biome(g, float(lat), float(lon), [G_DESERT_SHRUB, G_DESERT_ROCK, G_JUNIPER], k)
-    # the tile's Koppen class third: the mod's ground cover picks its grasses and flowers by it (groundcover.lua)
-    return nodes.ravel().tolist(), list(biome) + [k]
+    # the tile's ground cover climate third: the mod picks its grasses and flowers by it (groundcover.lua)
+    return nodes.ravel().tolist(), list(biome) + [grass_climate(k, lat, lon)]
+
+
+GRASS_OCEANIC = 30          # added to the Koppen class (1-30) of a dry-summer climate (Csb, Csc) among temperate forests
+
+
+def grass_climate(k, lat, lon):
+    """The ground cover's climate at a point: its Koppen class k, a cool dry-summer one (Csb 9, Csc 10) + GRASS_OCEANIC
+    where the ecoregion is a temperate forest's (RESOLVE biomes 4, 5: Galicia, the Pacific Northwest, Valdivia), not the
+    Mediterranean's or a steppe's: rain enough that the summer is short of golden. Pure."""
+    if k not in (9, 10):
+        return k
+    import ecoregion as er
+    b = int(er.biome_of(er.eco_many(np.array([float(lat)]), np.array([float(lon)])))[0])
+    return k + GRASS_OCEANIC if b in (er.B_TEMP_BROAD, er.B_TEMP_CONIFER) else k
 
 
 def _no_items(as_json, lat, lon):

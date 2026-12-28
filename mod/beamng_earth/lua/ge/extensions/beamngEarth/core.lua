@@ -3895,7 +3895,7 @@ local function onUpdate(dtReal, dtSim)
   if not M._mpMarked then M._mpMarked = true; pcall(mpsession.setMark, mark, hitchClock) end
   updateBeamMP(dtReal)
   t = mark('beammp', t)
-  groundcover.setLatitude(st.anchor and st.anchor.lat, st.anchor and st.anchor.lon)    -- (the grass's season and place)
+  groundcover.setLatitude(st.anchor and st.anchor.lat)    -- (the grass's season: the hemisphere)
   -- Lua garbage collection pacing (gcpace.lua): the engine's full collections kept out of play, after the frame's own
   -- work; hidden frames (the loading cover, paused, the 3D map) may take the unavoidable one
   if st.inOurLevel and not M._gcBroken then

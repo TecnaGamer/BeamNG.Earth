@@ -239,7 +239,7 @@ function M.update(inOurLevel, lat, koppen, leaf)
   end
   for _, sp in ipairs(M.SPECIES) do
     local tint, t = M.speciesTint(sp, mode, doy, lat)
-    t = t * f
+    if not sp.always then t = t * f end        -- (a constant tint: in climates without seasons too)
     for _, n in ipairs(sp.mats) do pcall(tintOne, n, 'baseColorFactor', tint, t) end
     for _, n in ipairs(sp.merged) do pcall(tintOne, n, 'diffuseColor', tint, t) end
   end

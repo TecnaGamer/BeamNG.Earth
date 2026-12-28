@@ -774,6 +774,20 @@ class DilateTest(unittest.TestCase):
         self.assertTrue(d[2:7, 2:7].all())
 
 
+class GrassClimateTest(unittest.TestCase):
+    """grass_climate: the Koppen class, + GRASS_OCEANIC for a dry-summer climate among temperate forests."""
+
+    def test_places(self):
+        import climate
+        for lat, lon, k, oceanic, where in ((42.88, -8.55, 9, True, "Santiago"), (47.6, -122.3, 9, True, "Seattle"),
+                                            (37.8, -122.4, 9, False, "San Francisco"), (40.9, -4.1, 9, False, "Segovia"),
+                                            (52.23, 21.0, None, False, "Warsaw")):
+            got = int(climate.koppen_at(lat, lon))
+            if k is not None:
+                self.assertEqual(got, k, where)
+            self.assertEqual(veg.grass_climate(got, lat, lon), got + (veg.GRASS_OCEANIC if oceanic else 0), where)
+
+
 class PalmFitTest(unittest.TestCase):
     """The town palms by the sea and low (species.rs palm_factor): none on Valensole's plateau (550 m), full on the
     coast."""
