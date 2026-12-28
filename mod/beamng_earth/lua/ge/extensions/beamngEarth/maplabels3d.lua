@@ -181,6 +181,7 @@ function M._draw(view, rows, dt, W, H, scale, ox, oy)
   for _, s in ipairs(cands) do
     local it = s.it
     local kind, size, caps, spc, c, mark = styleOf(it)
+    -- (caps: already in capitals from the server, maplabels.capitals; Lua's upper knows ASCII letters only)
     local text = caps and it.t:upper() or it.t
     if it.k == 'state' and it.e ~= '' and zoom < it.mz + 1.6 then text = it.e end
     if spc and #text < 40 then text = spaced(text) end

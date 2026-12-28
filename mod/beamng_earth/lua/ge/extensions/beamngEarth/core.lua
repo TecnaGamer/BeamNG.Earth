@@ -132,7 +132,7 @@ local SKY_INTERVAL = 5.0       -- TimeOfDay lat/lon follow
 local VISIBLE_DISTANCE = 100000
 local LAG_PROBE_FRAMES = 10   -- simulated frames to watch for a rebase's vehicle move to show up
 local PLACE_DELAY_FRAMES = 2   -- let the collision rebuild settle before placing the vehicle
-local FLOOR_WAIT_S = 180       -- s a teleport into a tunnel waits for the tube's floor before giving up (car stays on top)
+local FLOOR_WAIT_S = 180       -- s a teleport waits for a tunnel's floor or a bridge's deck once the place is loaded (waitStep)
 local TELEPORT_RETRY_MAX_S = 60 -- s at most between the tries of a teleport whose first block failed (anchor_error)
 local FLOOR_HIT_M = 0.8        -- m the static collision found under floorZ + 2 may differ from floorZ: the tube is there
 local PRE_LIFT = 5             -- m above groundZ + 1 to hold the vehicle until it is placed
@@ -213,7 +213,7 @@ local function resetState()
     camAt = nil,             -- no car: where a teleport put the camera, until it reads back there (heldCamera)
     placedCam = nil,         -- where a teleport's placement put the free camera (cameraStill)
     floorZ = nil,            -- a teleport into a tunnel: its floor (the car moved down once the tube collides)
-    floorUntil = nil,
+    floorWait = nil,
     poseTimer = 0,
     skyTimer = SKY_INTERVAL,
     autoTeleportDone = false,
@@ -783,9 +783,9 @@ local function commitTeleport(msg)
   -- in a tunnel: set down on the ground over it first (placed in the tube before its road tile came, the car fell
   -- through the world under the one-sided terrain), moved down onto the floor once that collides (2026-10-17)
   st.floorZ = msg.floorZ
-  st.floorUntil = msg.floorZ and (st.clock + FLOOR_WAIT_S) or nil
+  st.floorWait = msg.floorZ and M.waitStart() or nil
   -- on a bridge over water: up onto its deck once that collides (deckCheck)
-  st.deckWait = st.deckWanted and not st.floorZ and { till = st.clock + FLOOR_WAIT_S, at = 0 } or nil
+  st.deckWait = st.deckWanted and not st.floorZ and M.waitStart() or nil
   st.deckWanted, st.deckLifted = nil, nil
   st.placedCam = nil          -- (an earlier teleport's camera spot: not this one's, cameraStill)
   -- The player's old coordinates may now lie anywhere on the new terrain.
@@ -1320,22 +1320,79 @@ function M.fallGuard()
   end
 end
 
--- A teleport into a tunnel: once a ray down from just over its floor (floorZ) meets collision at the floor (the tube's
--- road tile is in), the player goes down onto it; after FLOOR_WAIT_S it stays where it is (on the ground over it).
-function M.floorCheck()
-  if st.clock > (st.floorUntil or 0) then
-    st.floorZ, st.floorUntil = nil, nil
+-- The two waits after a teleport (a tunnel's floor, a bridge's deck), checked every WAIT_EVERY_S. The FLOOR_WAIT_S do
+-- not run while the place still loads (the loading line on, or the road tiles round the spot not in): the Lake
+-- Pontchartrain Causeway took 265 s on a first visit (2026-12-27). Never longer than WAIT_MAX_S. Neither runs while
+-- the game is paused, and nothing is lifted then.
+M.WAIT_EVERY_S, M.WAIT_MAX_S = 1, 900
+function M.waitStart() return { hard = st.clock + M.WAIT_MAX_S, left = FLOOR_WAIT_S, at = 0 } end
+
+-- A due check: w, then the spot and our car's place; or nil: not due, paused, undecided, or over (time up, another
+-- car, or our car moved: more than DECK_MOVED_M from where it was set down, DECK_WET_MOVED_M while under our water).
+-- Undecided: it moved that little while the place still loads and no water is known where it is (the server's first
+-- plans lack water still being built): no lift, judged again, and it counts as moved even if it comes back.
+function M.waitStep(key)
+  local w = st[key]
+  if st.clock < w.at then return end
+  local x, y = st.placeX or 0, st.placeY or 0     -- (the teleport's spot: a snapped anchor's is off the origin)
+  local settled = roads.settledFor(st.anchorId, x, y)
+  local loading = not settled or loadprogress.active()
+  if st.paused then
+    w.hard = w.hard + st.clock - (w.last or st.clock)
+  elseif w.last and not loading then
+    w.left = w.left - (st.clock - w.last)
+  end
+  w.last, w.at = st.clock, st.clock + M.WAIT_EVERY_S
+  if st.paused then return end
+  local veh = M._deckCtx.getVeh()       -- (BeamMP: our own car, or none)
+  local p = veh and veh:getPosition()
+  local why = (w.left <= 0 or st.clock > w.hard) and 'time up' or nil
+  local undecided = false
+  if p then
+    local car = tostring(veh.getID and veh:getID()) .. ' ' .. tostring(veh.getJBeamFilename and veh:getJBeamFilename())
+    if not w.car then                   -- (its reference point need not be the spot itself; far off: set down elsewhere)
+      w.car, w.x, w.y = car, p.x, p.y
+      if math.abs(p.x - x) + math.abs(p.y - y) > 15 then why = 'car elsewhere' end
+    elseif w.car ~= car then
+      why = 'car changed'
+    end
+    local d2 = (p.x - w.x) ^ 2 + (p.y - w.y) ^ 2
+    if d2 > M.DECK_MOVED_M ^ 2 or w.strayed then
+      local top = sea.surfaceZ(st.anchorId, p.x, p.y)
+      if d2 > M.DECK_WET_MOVED_M ^ 2 or (top and p.z >= top) or (not top and not loading) then
+        why = 'car moved'
+      elseif not top then
+        w.strayed, undecided = true, true
+      end
+    end
+  elseif w.car or getPlayerVehicle(0) then
+    why = 'car changed'
+  end
+  if why then
+    st[key] = nil
+    log('I', 'beamngEarth', 'teleport: no longer waiting (' .. key .. '): ' .. why)
     return
   end
-  local x, y = st.placeX or 0, st.placeY or 0     -- (the teleport's spot: a snapped anchor's is off the origin)
-  if not roads.settledFor(st.anchorId, x, y) then return end
+  if undecided then return end
+  return w, x, y, p, settled
+end
+
+-- A teleport into a tunnel: once a ray down from just over its floor (floorZ) meets collision at the floor (the tube's
+-- road tile is in), the player goes down onto it; when the wait is over it stays where it is (on the ground over it).
+function M.floorCheck()
+  local w, x, y, _, settled = M.waitStep('floorWait')
+  if not w then
+    if not st.floorWait then st.floorZ = nil end
+    return
+  end
+  if not settled then return end
   local ray = rawget(_G, 'castRayStatic')
   if not ray then return end
   local from = vec3(x, y, st.floorZ + 2)
   local d = ray(from, vec3(0, 0, -1), 6)
   if d and math.abs((from.z - d) - st.floorZ) < FLOOR_HIT_M then
     local z = st.floorZ
-    st.floorZ, st.floorUntil = nil, nil
+    st.floorZ, st.floorWait = nil, nil
     log('I', 'beamngEarth', string.format('teleport: down onto the tunnel floor at %.1f', z))
     placePlayer(z + 1.0, true)
   end
@@ -1346,37 +1403,18 @@ end
 -- where our water (sea.surfaceZ) stands DECK_WATER_M over the block's ground at the spot: over land the car stays down
 -- (a car park or a path under a viaduct is not in the AI graph, so the graph alone cannot tell them from the bridge).
 -- The deck: the lowest road of the AI graph over the spot (navgraph.lowestRoadZ), met by a ray from DECK_RAY_M over that
--- road's own height, never from high above, DECK_OVER_M over the ground. Given up after FLOOR_WAIT_S, once our own car
--- has moved DECK_MOVED_M from where it was set down (DECK_WET_MOVED_M while it is under water: it rolls as it sinks,
--- and the graded block took 43 s at the causeway), or for a tunnel's floor (floorZ). The lift is to the spot asked for.
+-- road's own height, never from high above, DECK_OVER_M over the ground. Given up as waitStep says, DECK_MOVED_M the
+-- distance (DECK_WET_MOVED_M while it is under water: it rolls as it sinks, and the graded block took 43 s at the
+-- causeway), or for a tunnel's floor (floorZ). The lift is to the spot asked for.
 -- Only a player's teleport (teleportTo): not a level start, a test tool or the far cars' switch.
-M.DECK_RAY_M, M.DECK_OVER_M, M.DECK_WATER_M, M.DECK_MOVED_M, M.DECK_EVERY_S = 2, 1, 0.5, 2, 0.25
+M.DECK_RAY_M, M.DECK_OVER_M, M.DECK_WATER_M, M.DECK_MOVED_M = 2, 1, 0.5, 2
 M.DECK_WET_MOVED_M = 15
 function M.deckCheck()
-  local dw = st.deckWait
-  local x, y = st.placeX or 0, st.placeY or 0
-  local veh = M._deckCtx.getVeh()       -- (BeamMP: our own car, or none)
-  local p = veh and veh:getPosition()
-  local gone = false
-  if p then
-    if not dw.x then                    -- (its reference point need not be the spot itself; far off: set down elsewhere)
-      dw.x, dw.y = p.x, p.y
-      gone = math.abs(p.x - x) + math.abs(p.y - y) > 15
-    end
-    local d2 = (p.x - dw.x) ^ 2 + (p.y - dw.y) ^ 2
-    if d2 > M.DECK_MOVED_M ^ 2 then
-      local top = d2 <= M.DECK_WET_MOVED_M ^ 2 and sea.surfaceZ(st.anchorId, p.x, p.y)
-      gone = not top or p.z >= top
-    end
-  end
-  if st.floorZ or st.clock > dw.till or (not veh and getPlayerVehicle(0)) or gone then
-    st.deckWait = nil
-    return
-  end
-  if st.clock < dw.at then return end
-  dw.at = st.clock + M.DECK_EVERY_S
+  if st.floorZ then st.deckWait = nil return end
+  local dw, x, y, p, settled = M.waitStep('deckWait')
+  if not dw then return end
   local g, ray = navgraph.currentGraph(), rawget(_G, 'castRayStatic')
-  if not ray or not g or g.anchor ~= st.anchorId or not roads.settledFor(st.anchorId, x, y) then return end
+  if not ray or not g or g.anchor ~= st.anchorId or not settled then return end
   if dw.graph ~= g then dw.graph, dw.z = g, navgraph.lowestRoadZ(g, x, y) end
   local ground = dw.z and M._deckCtx.groundAt(x, y)
   local water = ground and sea.surfaceZ(st.anchorId, x, y)
@@ -1820,7 +1858,7 @@ local function onMessage(msg)
     local vp = veh and veh:getPosition()
     if msg.anchorId == st.anchorId and tonumber(msg.floorZ) and not st.deckLifted and (not vp
         or math.abs(vp.x - (st.placeX or 0)) + math.abs(vp.y - (st.placeY or 0)) < 15) then
-      st.floorZ, st.floorUntil = tonumber(msg.floorZ), st.clock + FLOOR_WAIT_S
+      st.floorZ, st.floorWait = tonumber(msg.floorZ), M.waitStart()
       st.deckWait = nil
     end
   elseif t == 'space_clouds' then        -- the clouds seen from space (spaceclouds.lua / server spaceclouds.py)
@@ -4176,6 +4214,7 @@ teleportTo = function(lat, lon, name, kind, heading)
   st.placeSnapped = place ~= nil and not (okA and adLat)
   st.deckWanted = kind == 'teleport' and not (okA and adLat)     -- (up onto a bridge's deck: deckCheck)
   st.teleportRetry = nil       -- (a new teleport replaces a failed one's retry)
+  st.deckWait, st.floorWait, st.floorZ = nil, nil, nil     -- (and ends the last one's waits)
   if requestAnchor(aLat, aLon, 'teleport', cx, cy, place) then
     -- (degrees clockwise from true north) for this request only: taken when its anchor commits (commitTeleport), so a
     -- placement before that (the level start's flat ground) or another request never uses it (Codex on 2ffc2fcc)
