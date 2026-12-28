@@ -400,6 +400,16 @@ class Reader:
     def close(self):
         self.pool.shutdown(wait=False)
 
+    def _mem_mb(self):
+        """MB of tiles as stored this reader keeps (cip.Reader: its own)."""
+        return MEM_TILES_MB
+
+    def clear_memory(self):
+        """The tiles kept in memory let go (MapData.clear_memory); read again from disk when asked."""
+        with self._lock:
+            self._mem.clear()
+            self._mem_bytes = 0
+
     def mem_get(self, k):
         with self._lock:
             b = self._mem.get(k)
@@ -414,7 +424,7 @@ class Reader:
                 self._mem_bytes -= len(old)
             self._mem[k] = b
             self._mem_bytes += len(b)
-            while self._mem_bytes > MEM_TILES_MB * 1e6 and len(self._mem) > 1:
+            while self._mem_bytes > self._mem_mb() * 1e6 and len(self._mem) > 1:
                 _, o = self._mem.popitem(last=False)
                 self._mem_bytes -= len(o)
 

@@ -80,7 +80,11 @@ ORDER = ("q", "m:connectors", "m:roads", "m:road_routes", "m:water", "m:land_use
          "m:places", "m:canopy", "m:land", "m:bathymetry")   # (the natural layers last: natural.py)
 ROADZ_SRCS = ("lidar", "lidar-nogaps", "hk3", "ign", "nvdb")
 DECODED_MB = 96            # decoded sections kept per process (MapData keeps its own decoded layers: these are the
-                           # side reads, slices, lidar answers, rows, and layers between their reads)
+                           # side reads, slices, lidar answers, rows, and layers between their reads; budget.apply:
+                           # SMALL_CIP_DECODED_MB on the small tiers)
+TILES_MB = 96              # the cells' files as stored kept in memory (at most pmtiles.MEM_TILES_MB): a cell's sections
+                           # are asked one after another, reading the file again is ~0.1 ms (budget.apply:
+                           # SMALL_CIP_TILES_MB on the small tiers)
 LANE = "cip"                # netfetch's lane of the build's host (its policy: the CDN's, given up quickly)
 
 
@@ -191,8 +195,7 @@ class Archive(bnwt.Archive):
         self.dir = os.path.join(reader.root, reader.release, reader.build, name)
         self.meta = None
         self._cover = []
-        self._parts = []
-        self._firsts = []
+        self._no_parts()
         self._down = None
         self._lock = threading.Lock()
 
@@ -213,6 +216,12 @@ class Archive(bnwt.Archive):
 
     def has_layer(self, layer):
         return True
+
+
+class _Decode(threading.Event):
+    """A section's decode under way: set when it is over; got: the section, None when it failed. Handed to those who
+    waited: kept a few MB at a time, it may be out of _dec again before they wake."""
+    got = None
 
 
 class Reader(bnwt.Reader):
@@ -240,10 +249,22 @@ class Reader(bnwt.Reader):
         self._dec = pmtiles.OrderedDict()   # (cell, section) -> decoded section (DECODED_MB)
         self._dec_sizes = {}
         self._dec_bytes = 0
-        self._decoding = {}                 # (cell, section) -> Event of the decode under way
+        self._decoding = {}                 # (cell, section) -> _Decode under way
         self._dec_lock = threading.Lock()
         self._noted = set()
         self._heads = {}                    # cell -> its tile's section names (has_section)
+
+    def _mem_mb(self):
+        return min(TILES_MB, super()._mem_mb())
+
+    def clear_memory(self):
+        """The decoded sections and the cells' files let go (MapData.clear_memory); read and decoded again when asked. A
+        decode under way is kept when it is done."""
+        with self._dec_lock:
+            self._dec.clear()
+            self._dec_sizes.clear()
+            self._dec_bytes = 0
+        super().clear_memory()
 
     def _resolve(self, kind):
         """The build in use (BNE_V2_CIP_BUILD, else latest.json of the release), or Unavailable."""
@@ -347,13 +368,16 @@ class Reader(bnwt.Reader):
             ev = self._decoding.get(k)
             mine = ev is None
             if mine:
-                ev = self._decoding[k] = threading.Event()
+                ev = self._decoding[k] = _Decode()
         if not mine:
             ev.wait(60.0)
             with self._dec_lock:
                 got = self._dec.get(k)
+            if got is None:
+                got = ev.got
             if got is not None:
                 return got
+        got = None
         try:
             names = self.names(key, kind)
             if names is None or name not in names:
@@ -366,9 +390,14 @@ class Reader(bnwt.Reader):
             if got is not None:
                 n = len(got) if isinstance(got, bytes) else sum(a.nbytes for a in got.values())
                 with self._dec_lock:
-                    self._dec[k] = got
-                    self._dec_bytes += n
-                    self._dec_sizes[k] = n
+                    kept = self._dec.get(k)
+                    if kept is not None:        # (decoded by two at once, the first caller's having failed or taken
+                        self._dec.move_to_end(k)        # over 60 s: the one kept for both, counted once)
+                        got = kept
+                    else:
+                        self._dec[k] = got
+                        self._dec_sizes[k] = n
+                        self._dec_bytes += n
                     while self._dec_bytes > DECODED_MB * 1e6 and len(self._dec) > 1:
                         old, _ = self._dec.popitem(last=False)
                         self._dec_bytes -= self._dec_sizes.pop(old, 0)
@@ -388,6 +417,7 @@ class Reader(bnwt.Reader):
             if mine:
                 with self._dec_lock:
                     self._decoding.pop(k, None)
+                ev.got = got
                 ev.set()
 
     def sections(self, key, kind="demand"):
