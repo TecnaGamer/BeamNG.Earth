@@ -219,7 +219,7 @@ class RoutingTest(unittest.TestCase):
                     "maneuver": {"type": kind, "location": [lon, 64.1], **maneuver}}
         depart = step("depart", 900, -21.9, bearing_after=90)
         turn = step("roundabout", 100, -21.89, modifier="right", exit=3, bearing_before=90, bearing_after=180)
-        turn.update(ref="1", driving_side="right", intersections=[
+        turn.update(ref="1", driving_side="right", exits="12A;12B", mode="ferry", intersections=[
             {"lanes": [{"indications": ["straight", "right"], "valid": True},
                        {"indications": ["left"], "valid": False}]},
             {"lanes": [{"indications": ["left"], "valid": True}]}])
@@ -236,6 +236,8 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual([s["offset"] for s in got["steps"]], [0, 900, 1000, 1000, 1500])
         s = got["steps"][1]
         self.assertEqual((s["name"], s["ref"], s["modifier"], s["exit"]), ("Laugavegur", "1", "right", 3))
+        self.assertEqual((s["exits"], s["mode"]), ("12A;12B", "ferry"), "the exit's number; a ferry is said")
+        self.assertNotIn("mode", got["steps"][0], "(driving is not)")
         self.assertEqual((s["distance"], s["duration"], s["bearingBefore"], s["bearingAfter"]), (100, 10, 90, 180))
         self.assertEqual(s["location"], {"lat": 64.1, "lon": -21.89})
         self.assertEqual(s["lanes"], turn["intersections"][0]["lanes"], "only the maneuver's lanes")
