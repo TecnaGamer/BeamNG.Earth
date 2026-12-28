@@ -638,7 +638,8 @@ M.TALL_FIRS = {
   { SNM .. 'trees/trees_douglasfir/tree_tall_douglasfir_large_b', 35.5 },
 }
 -- (the lists themselves, not the names: an add-on's registration may stand in for a group's list when setup runs)
-local TALL_LISTS = { M.CATALOG.conifer, M.CATALOG.fir, M.CATALOG.pine_west }
+-- (spruce: the species rules' group, which most of Eurasia's old spruce and fir woods are in)
+local TALL_LISTS = { M.CATALOG.conifer, M.CATALOG.fir, M.CATALOG.pine_west, M.CATALOG.spruce }
 -- The tall firs whose file exists(path) finds, added to the lists; returns how many shapes. A second call adds none.
 function M.addTall(exists)
   local n = 0
@@ -948,10 +949,6 @@ for _, g in ipairs({ 'deciduous', 'oak', 'birch', 'beech', 'pine_west', 'mediter
   local out = {}
   for _, v in ipairs(M.CATALOG[g]) do
     if not M.forestOnly(v[1]) then out[#out + 1] = v end
-  end
-  if g == 'tropical' then     -- (its tall trees all hang with vines or are fillers: two of the island's without)
-    out[#out + 1] = { JRI .. 'trees/trees_tropical_2/tro_tree_2_tiny', 6.06 }
-    out[#out + 1] = { JRI .. 'trees/trees_tropical_2/tro_tree_2_tall_02', 26.8 }
   end
   M.CATALOG[g .. '_open'] = out
   M.TREE_GROUPS[g .. '_open'] = true

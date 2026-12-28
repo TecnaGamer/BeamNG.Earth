@@ -1686,7 +1686,7 @@ do -- New Zealand's trees are trees: their saplings under TREE_SOLID_MIN_M pass 
 end
 -- the tall firs (Snowy Mountain, game 0.41+): added only when the game has them, only for trees of about 25 m or more
 do
-  local groups = { 'conifer', 'fir', 'pine_west' }
+  local groups = { 'conifer', 'fir', 'pine_west', 'spruce' }
   local function tallPicks(g, h)
     local n = 0
     for i = 0, 99 do
@@ -1712,7 +1712,9 @@ do
     for _, h in ipairs({ 4, 10, 18, 24 }) do T.check(tallPicks(g, h) == 0, g .. ': none for a ' .. h .. ' m tree') end
     T.check(tallPicks(g, 34) > 0, g .. ': a 34 m tree can be one')
   end
-  T.check(tallPicks('fir', 34) == 100 and tallPicks('conifer', 34) == 100, 'a 34 m fir is always one')
+  T.check(tallPicks('fir', 34) == 100 and tallPicks('conifer', 34) == 100 and tallPicks('spruce', 34) == 100,
+    'a 34 m fir or spruce is always one')
+  T.check(tallPicks('spruce_open', 34) == 0, 'none by a road or in town')
   local n = tallPicks('pine_west', 36)
   T.check(n > 0 and n < 100, 'the western giants stay mixed with the redwoods')
   for h = 26, 44 do
