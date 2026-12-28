@@ -7,7 +7,7 @@
   python tools/worldlab pick    build/lab/a 640 400 --camera ...        what is at that pixel of the picture
   python tools/worldlab drive   build/lab/a                             a car and a truck down every road the AI uses
   python tools/worldlab rails   build/lab/a                             a wheelset round every railway switch and crossing
-  python tools/worldlab compare build/lab/a build/lab/b                 what a change of the code changed
+  python tools/worldlab compare build/lab/a build/lab/b                 what a change of the code changed, and which floor, road or headroom
   python tools/worldlab view    build/lab/a                             walk round it in a browser
   python tools/worldlab pack    38.85 -98.2 --out build/lab/kansas.zip  a place's map data in one file, for
   python tools/worldlab capture --pack build/lab/kansas.zip --out ...   ... captures without a network
@@ -201,15 +201,18 @@ def do_report(a):
 def do_compare(a):
     import report
     import scene
-    if not a.drive and (a.vehicle or a.near):
-        raise SystemExit("--vehicle and --near are for --drive")
+    import surfaces
+    if not a.drive and a.vehicle:
+        raise SystemExit("--vehicle is for --drive")
     caps = scene.Capture(a.a), scene.Capture(a.b)
-    d = report.compare(*caps)
+    scenes = [scene.Scene(c) for c in caps]
+    d = {**report.compare(*caps, scenes), "surfaces": surfaces.compare(*scenes, a.near)}
+    del scenes
     if a.drive:
         import drive
         import faults
         d["drive"] = faults.compare(*caps, list(drive.VEHICLES) if a.vehicle in (None, "both") else [a.vehicle], a.near)
-    print(json.dumps(d, indent=1) if a.json else "\n".join([report.compare_text(d)] + (["", faults.text(d["drive"])] if a.drive else [])))
+    print(json.dumps(d, indent=1) if a.json else "\n".join([report.compare_text(d), "", surfaces.text(d["surfaces"])] + (["", faults.text(d["drive"])] if a.drive else [])))
     return 1 if a.drive and faults.failed(d["drive"]) else 0
 
 
@@ -322,13 +325,13 @@ def parser():
     p = add("report", do_report, "Load times, weights, the server's jobs and downloads.")
     p.add_argument("capture")
 
-    p = add("compare", do_compare, "What differs between two captures of one place.")
+    p = add("compare", do_compare, "What differs between two captures of one place, and where floor, road or headroom was lost, gained or moved.")
     p.add_argument("a")
     p.add_argument("b")
     p.add_argument("--drive", action="store_true", help="also drive both (as `drive` does) and say which road faults are new, worse, "
                    "better or fixed in b; exit status 1 when there is a new or worse error, or nothing could be judged")
     p.add_argument("--vehicle", choices=("car", "truck", "both"), help="with --drive (both)")
-    p.add_argument("--near", type=_near, metavar="LAT,LON[,M]", help="with --drive: only the roads this near a place (150 m)")
+    p.add_argument("--near", type=_near, metavar="LAT,LON[,M]", help="surfaces, and the roads of --drive, only this near a place (150 m)")
 
     for name, p in sub.choices.items():
         p.add_argument("--json", action="store_true", help="JSON, for scripts and agents")
