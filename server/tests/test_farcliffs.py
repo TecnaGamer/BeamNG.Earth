@@ -443,6 +443,36 @@ class FarCliffsTest(unittest.TestCase):
         np.testing.assert_allclose(weight[[0, 40]], 1.)
         self.assertFalse(weight[up == 1.].any())
 
+    def test_short_far_outcrop_samples_only_the_candidate_neighbourhood(self):
+        from PIL import Image
+        tile = built(slope=4)
+        tile.normals[:] = (0., 0., 1.)
+        patch = np.arange(81).reshape(9, 9)[2:7, 2:7].ravel()
+        tile.normals[patch] = [-.8, 0., .45]
+        seen = []
+
+        class Local(Cover):
+            def classes(self, lat, lon, *, fetch):
+                seen.append(len(lat))
+                return super().classes(lat, lon, fetch=fetch)
+
+        with tempfile.TemporaryDirectory() as directory:
+            photo = Path(directory) / 'ground.png'
+            Image.new('RGB', (32, 32), (85, 99, 121)).save(photo)
+            def project(code):
+                return fc.projected(tile, self.frame, tile.planar, tile.detail_uvs, 'ground', Local(code), photo)
+
+            self.assertIsNone(project(10))
+            self.assertEqual(seen, [])
+            tile.normals[patch[:10]] = [-.96, 0., .28]
+            self.assertIsNone(project(80))
+            rock = project(10)
+            self.assertIsNotNone(rock)
+            self.assertEqual(len(rock['tris']), len(tile.tris))
+            self.assertTrue(all(len(patch) < n < len(tile.positions) for n in seen))
+            self.assertEqual(len(seen), 2)
+            self.assertEqual(rock['tri_materials'].sum(), np.isin(tile.tris, patch).any(axis=1).sum())
+
     def test_projected_preserves_ground_skirts_and_fades_to_photo(self):
         from PIL import Image
         b = built(slope=4)

@@ -13,14 +13,14 @@ MATERIAL = 'bne_sheer_rock'
 # One grid covers the wall and its foot. Keep an integral number of
 # cells per colour sample. The wider apron still fits in 1,152 triangles.
 CELLS = 24
-PROBE = 16
+PROBE = CELLS + 2
 PROBE_INSET = .008
-PROBE_GRADE = 1.56
+PROBE_GRADE = 1.7
 COLOUR_CELLS = 8
 MAX_CELLS = CELLS * CELLS
-MIN_GRADE = 1.4
-APRON_GRADE = .53
-CORE_GRADE = 1.73  # 60 degrees, where the surface spans twice its overhead footprint
+MIN_GRADE = 1.15
+APRON_GRADE = .58
+CORE_GRADE = 1.35
 MAX_OFFSET = 6.0
 SHOULDER = 1
 APRON = 6
@@ -31,10 +31,17 @@ REPEAT = 168.0
 log = logging.getLogger('earthd.sheerrock')
 
 
-def _grade(h, dx, dy):
-    gx = ((h[:-1, 1:] - h[:-1, :-1]) + (h[1:, 1:] - h[1:, :-1])) / (2 * dx)
-    gy = ((h[1:, :-1] - h[:-1, :-1]) + (h[1:, 1:] - h[:-1, 1:])) / (2 * dy)
-    return gx * gx + gy * gy
+def _rise_squared(h):
+    """Steepest corner of each grid cell, in squared metres per cell.
+
+    The largest east-west and north-south rises meet at one corner.
+    Averaging opposite edges instead can erase a ridge or saddle.
+    """
+    x = np.abs(h[:, 1:] - h[:, :-1])
+    y = np.abs(h[1:] - h[:-1])
+    dx = np.maximum(x[:-1], x[1:])
+    dy = np.maximum(y[:, :-1], y[:, 1:])
+    return dx * dx + dy * dy
 
 
 def _tint(cache_dir, lat, lon, used, up):
@@ -178,14 +185,13 @@ def chart(pos, tris, normals, lat, lon, z, offset):
                           v + .064 * dnp.sin(1.53*a + .63*v) + .032 * dnp.sin(4.3*a - .21*v)))
 
     # Remove whole repeats per chart before converting to float32.
-    for axis in range(4):
-        subset = chart == axis
-        if subset.any():
-            uv[subset] -= np.floor(uv[subset].min(axis=0))
+    origins = np.full((4, 2), np.inf)
+    np.minimum.at(origins, chart, uv)
+    uv -= np.floor(origins)[chart]
     return vtx, out.reshape(-1, 3), uv
 
 
-def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
+def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise):
     if np.count_nonzero(keep) < 24:
         return None
     j, i = np.nonzero(keep)
@@ -214,8 +220,14 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
         np.nan_to_num(normals, copy=False)
     normals /= dnp.norm(normals, axis=1, keepdims=True)
     colors = _tint(cache_dir, grid_lat, grid_lon, used, normals[:, 2])
-    # Ease the offset back into the slope on shallow shoulders.
-    offset = normals * _offset(normals[:, 2], step)[:, None]
+    # The smoothed normal is for shading. At a sharp bend it can
+    # underestimate the clearance needed by the finer terrain. Use
+    # the four incident cells, including those across the tile edge.
+    peak = np.fmax.reduce((rise[j, i], rise[j+1, i], rise[j, i+1], rise[j+1, i+1]))
+    up = normals[:, 2]
+    corner = step / np.sqrt(step * step + peak)
+    clearance = up + np.clip((1. - up) * 5., 0., .8) * (corner - up)
+    offset = normals * _offset(clearance, step)[:, None]
     pos += offset
     pos -= [*tile.box[:2], 0]
     weight = _coverage(steps.ravel()[used], normals[:, 2])
@@ -299,12 +311,12 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
             revisit.fault(here=True)
         return lat, lon, h
 
-    # A coarse probe averages away narrow ledges. Sample more closely
-    # but keep bilinear taps inside the tile so the quick check needn't
-    # decode neighbouring elevation images just to reject ordinary ground.
-    span = (1. - 2. * PROBE_INSET) / PROBE
-    probe = _grade(sample(PROBE, inset=PROBE_INSET)[2], (x1 - x0) * span, (y1 - y0) * span)
-    if not (probe > PROBE_GRADE * PROBE_GRADE).any():
+    # Use slightly finer spacing than the mesh to catch ledges
+    # straddling a cell. The inset keeps probe taps inside this tile.
+    width = .5 * ((x1 - x0) + (y1 - y0))
+    span = width * (1. - 2. * PROBE_INSET) / PROBE
+    probe = _rise_squared(sample(PROBE, inset=PROBE_INSET)[2])
+    if not (probe > dnp.sq(PROBE_GRADE * span)).any():
         return None
     # Include the entire stencil on both sides of a geotile edge. A wall
     # just outside this tile can still seed the shoulder inside it.
@@ -312,19 +324,18 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
     decoded.clear()
     lat, lon, h = (a[BORDER:-BORDER, BORDER:-BORDER] for a in (la, lo, heights))
     halo = heights[BORDER-1:1-BORDER, BORDER-1:1-BORDER]
-    g = _grade(heights, (x1 - x0) / CELLS, (y1 - y0) / CELLS)
+    rise = _rise_squared(heights)
+    g = rise / dnp.sq(width / CELLS)
     steep = (g >= MIN_GRADE * MIN_GRADE) & np.isfinite(g)
-    # Require a run of very steep cells, not a single noisy DEM sample.
+    # Within a confirmed cliff tile a short ledge may have just
+    # one steep cell. Require a second sloping cell within two steps.
     core = (g >= CORE_GRADE * CORE_GRADE) & steep
     n = len(g) - 4
     # The same 5x5 support count in two passes. At most 25 votes.
-    votes = core.astype(np.uint8)
+    votes = steep.astype(np.uint8)
     rows = sum(votes[:, i:i+n] for i in range(5))
     support = sum(rows[j:j+n] for j in range(5))
-    # Short outcrops above a long cliff can occupy only two cells.
-    # Require a steeper grade in that case, and never seed a lone spike.
-    outcrop = (support >= 2) & (g[2:-2, 2:-2] > 2. * 2.)
-    keep = core[2:-2, 2:-2] & ((support >= 4) | outcrop)
+    keep = core[2:-2, 2:-2] & (support >= 2)
     for k in range(SHOULDER):
         n -= 2
         edge = k + 3
@@ -360,7 +371,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
     keep[j, i] = allowed
     steps = _edge_field(keep)
     keep = keep[FEATHER:-FEATHER, FEATHER:-FEATHER]
-    return _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps)
+    return _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise[BORDER-1:1-BORDER, BORDER-1:1-BORDER])
 
 
 def tile_mesh(*args):

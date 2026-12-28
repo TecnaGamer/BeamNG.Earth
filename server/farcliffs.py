@@ -250,31 +250,38 @@ def projected(built, frame, uv, uv2, material, surface, texture):
     step = built.size / (len(built.grid) - 1)
     if not 0 < step <= 16:
         return None
-    # Require a sustained wall (3x vertical stretch) before doing any
-    # land-cover lookup, image decode or chart work. Normals already exist.
+    # A short outcrop can span only a few samples at the next LOD.
+    # Require both a steep core and a wider supporting slope before
+    # requesting any land cover. Normals already exist.
     up = built.normals[:, 2]
-    if np.count_nonzero(up < 1 / 3) < 64:
+    core = up < 1 / 3
+    steep = up < .5
+    if np.count_nonzero(core) < 8 or np.count_nonzero(steep) < 16:
         return None
     fast.require(CLIFF_KERNEL, "distant cliff projection")
     p = np.ascontiguousarray(built.positions, float)
     t = np.ascontiguousarray(built.tris, np.int64)
     weight = _wall_weight(built, step, up)
-    # Sample the cover once per vertex. The same geodetic coordinates
-    # also anchor the rock chart and its tint across tile boundaries.
-    lat, lon, height = frame.enu_to_geodetic(*(p + built.pos).T)
+    # Restrict geographic conversion and land-cover sampling to the
+    # candidate triangles. Include all three corners for exclusions.
+    active = weight > 0
+    a, b, c = t.T
+    idx = np.flatnonzero(active[a] | active[b] | active[c])
+    if len(idx) < 48:
+        return None
+    sample = np.flatnonzero(np.bincount(t[idx].ravel()))
+    lat, lon, height = frame.enu_to_geodetic(*(p[sample] + built.pos).T)
     cover, complete = surface.classes(lat, lon, fetch=False)
     if not complete:
         import revisit
         revisit.fault(here=True)
     # A top-down forest label can include a wall. Exclude water, buildings,
     # crops, snow and unknown land cover from the surrounding apron.
-    eligible = np.isin(cover, (*EXPOSED_CLASSES, FOREST_CLASS))
-    weight[~eligible] = 0.
-    if np.count_nonzero((up < 1 / 3) & eligible) < 48:
+    eligible = np.zeros(len(p), bool)
+    eligible[sample] = np.isin(cover, (*EXPOSED_CLASSES, FOREST_CLASS))
+    if np.count_nonzero(core & eligible) < 8 or np.count_nonzero(steep & eligible) < 16:
         return None
-    active = weight > 0
-    a, b, c = t.T
-    idx = np.flatnonzero(active[a] | active[b] | active[c])
+    weight[~eligible] = 0.
     # Skirts have zero horizontal area. Preserve the original photo UVs
     # there and on triangles that touch an excluded ground class.
     a, b, c = t[idx].T
@@ -296,7 +303,8 @@ def projected(built, frame, uv, uv2, material, surface, texture):
     if rgb is None:
         return None
     pos = p[ids]
-    lat, lon, height = lat[ids], lon[ids], height[ids]
+    local = np.searchsorted(sample, ids)
+    lat, lon, height = lat[local], lon[local], height[local]
     vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos))
     photo = cliffcolors.srgb(rgb) * 255
     gain = weight[:, None]

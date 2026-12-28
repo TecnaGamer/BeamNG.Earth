@@ -40,6 +40,30 @@ class WallTest(unittest.TestCase):
         self.assertIsNone(self.build())
         self.assertEqual(self.sizes, [(sheerrock.PROBE + 1)**2])
 
+    def test_corner_slope_retains_saddles_and_is_rotation_invariant(self):
+        # Opposing edges cancel in an averaged gradient. The slope of
+        # a planar patch must still be the ordinary squared gradient.
+        for heights, expected in (([[0., 2.], [2., 0.]], 8.),
+                                  ([[0., 3.], [4., 7.]], 25.),
+                                  ([[0., 0.], [0., 5.]], 50.)):
+            for k in range(4):
+                rise = sheerrock._rise_squared(np.rot90(heights, k))
+                np.testing.assert_array_equal(rise, [[expected]])
+
+    def test_short_ridge_between_probe_rows(self):
+        # A short, oblique break above a grass slope. The coarse
+        # probe used to average this into the hillside.
+        def ridge(lat, lon, zoom, cached_only, decoded):
+            x = (lon - self.tile.frame.lon0) * 77000
+            y = (lat - self.tile.frame.lat0) * 111320
+            return 1200 + .65*x + np.clip(1.75*(x + .5*y), 0., 11.)
+
+        with patch.object(self, 'sample', side_effect=ridge):
+            wall = self.build()
+        self.assertIsNotNone(wall)
+        self.assertGreater(wall['uvs2'][:, 0].max(), .38)
+        self.assertLess(len(wall['tris']), 2 * sheerrock.MAX_CELLS)
+
     def test_narrow_upper_ledge_survives_the_probe(self):
         # About two full-resolution cells on a gentler mountainside.
         # The old coarse probe averaged this away with the shoulder.

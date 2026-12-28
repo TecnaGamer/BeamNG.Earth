@@ -85,6 +85,42 @@ class DemCacheTest(unittest.TestCase):
                 self.assertEqual(sample(), 1)
                 self.assertEqual(codec.call_count, 7)
 
+    def test_neighbour_probes_reuse_only_the_same_raw_height_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dem = demmod.Dem(directory, mem_tiles=2)
+            self.addCleanup(dem.pool.shutdown)
+            key = (16, 10, 20)
+
+            def decode(raw, size):
+                if raw == b'bad':
+                    raise ValueError('bad tile')
+                return np.full((size, size), int(raw), np.float32)
+
+            def probe():
+                # A neighbouring build always has a fresh local dictionary.
+                return dem._cached_sample_tiles([key], decoded={})[0]
+
+            with mock.patch.object(dem, '_mirror_get', return_value=None), \
+                 mock.patch.object(dem, '_cached_raw', return_value=b'1') as source, \
+                 mock.patch.object(demmod, 'decode_terrarium', side_effect=decode) as codec:
+                first = probe()
+                self.assertIs(probe(), first)
+                self.assertFalse(first.flags.writeable)
+                self.assertEqual(source.call_count, 2)
+                self.assertEqual(codec.call_count, 1)
+                source.return_value = b'bad'
+                self.assertTrue(np.isnan(probe()).all())
+                self.assertTrue(np.isnan(probe()).all())
+                self.assertEqual(codec.call_count, 3)
+                for raw in (b'2', b'3', b'1'):
+                    source.return_value = raw
+                    self.assertEqual(probe()[0, 0], int(raw))
+                self.assertEqual(codec.call_count, 6)
+                self.assertNotIn(key, dem._lru)
+                dem.clear_memory()
+                self.assertEqual(probe()[0, 0], 1)
+                self.assertEqual(codec.call_count, 7)
+
     def test_failed_fetch_is_retried(self):
         with tempfile.TemporaryDirectory() as d:
             dem = FlakyDem(d)

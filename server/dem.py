@@ -657,6 +657,13 @@ def decode_terrarium(data, size):
     return fast._ef.dem_decode(bytes(data), size, _read_image)
 
 
+def _probe_height(raw, size):
+    """Read-only elevation for cached probes. Only exact source bytes can hit."""
+    tile = decode_terrarium(raw, size)
+    tile.setflags(write=False)
+    return tile
+
+
 def _read_image(data, size):
     """Pillow codec for nonstandard image modes, malformed inputs and resampling."""
     im = Image.open(io.BytesIO(data))
@@ -730,6 +737,10 @@ class Dem:
         self._local = threading.local()
         self.mem_tiles = MEM_TILES if mem_tiles is None else mem_tiles
         self._lru = OrderedDict()       # (z, x, y) -> float32 [TILE, TILE]
+        # Adjacent cliff probes often need the same four Mapterhorn
+        # images. Keep at most one footprint per store (4 MiB of floats).
+        # Do not put ungraded raw heights into the ordinary terrain LRU.
+        self._probe_height = lru_cache(maxsize=min(4, self.mem_tiles))(_probe_height)
         # (z, x, y) -> (faults, lidar rule faults, when made) of a tile in _lru made while something it read failed (a
         # stand-in for a download that failed): whoever reads the kept copy is short of it too (_replay; only its first
         # readers were told: a cell planned later from the kept stand-in counted as complete), and it is made again
@@ -802,6 +813,8 @@ class Dem:
         with self._lock:
             self._lru.clear()
             self._lru_short.clear()
+            self._probe_height.cache_clear()
+
     def _canada(self, key, a):
         """Tile key's heights a with Canada's lidar terrain (hrdem.py) put in where it has data (z13 and deeper)."""
         z, x, y = key
@@ -2179,10 +2192,12 @@ class Dem:
                         if decoded is not None:
                             raw = bytes(raw)
                             tile = decoded.get(raw)
-                        if tile is None:
+                            if tile is None:
+                                tile = self._probe_height(raw, MAPTERHORN["size"])
+                                if len(decoded) < 4:
+                                    decoded[raw] = tile
+                        else:
                             tile = decode_terrarium(raw, MAPTERHORN["size"])
-                            if decoded is not None and len(decoded) < 4:
-                                decoded[raw] = tile
                     elif k[0] <= MAX_ZOOM:
                         tile = fast._ef.dem_aws(self, AWS, k, MAX_ZOOM, TILE, True)
                 except (OSError, ValueError):
