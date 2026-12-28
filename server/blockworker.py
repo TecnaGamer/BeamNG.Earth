@@ -3101,9 +3101,11 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
         import scratchdir
         parent = os.path.dirname(os.path.abspath(scratch))
         os.makedirs(parent, exist_ok=True)
+        import threedmr
         try:
             # (a folder of its own beside the shared one, so models_dir and the revisit key stay the same)
-            with scratchdir.owned(".late-", parent) as tmp_scratch:
+            # (waits: no player's ground, so a 3dmr model's outline is waited for here, threedmr._live)
+            with scratchdir.owned(".late-", parent) as tmp_scratch, threedmr.waits():
                 if wait_gaps:       # (the fast mode's own road processes, the game paused: no live tile waits on them)
                     import roadz
                     with roadz.precache_gaps_wait():

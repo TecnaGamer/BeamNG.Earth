@@ -1884,6 +1884,8 @@ class Server:
         self.areas = None               # saved areas downloaded ahead (areas.Areas; main_async, with a Cache)
         self.fast_pool = None           # the saved areas' fast mode: its own road processes (fast_precache)
         self.make_fast_pool = None      # n -> such a pool (main_async: the road pool's initializer), or None
+        self.models_ahead = None        # threedmr.Ahead (main: the 3dmr models' outlines asked for ahead of the tiles)
+        self.models_looked = -math.inf  # time.monotonic() of models_look's last look
         self.late = None                # latework.LateWork (start_late: road content built short, built again later)
         self.late_pool = None
         # the settings page's "Restart world server" (srvrestart.py): the start-time values of the settings read only
@@ -4832,6 +4834,18 @@ class Server:
         sig = f"w{int(self.road_widths is not None)}s{int(self.sea is not None)}"
         pool = self.__dict__.setdefault("bake_pool", ThreadPoolExecutor(1, thread_name_prefix="bake-packs"))
         pool.submit(bakepack.sync, self.cache_dir, self.net, self.mapdata, float(la), float(lo), sig)
+
+    MODELS_LOOK_S = 2.0     # s between models_look's looks
+
+    def models_look(self, anchor, x, y):
+        """The outlines of the 3dmr models near the player asked for as they move (threedmr.Ahead, a thread of its
+        own: no road tile waits for OpenStreetMap)."""
+        now = time.monotonic()
+        if getattr(self, "models_ahead", None) is None or now - self.models_looked < self.MODELS_LOOK_S:
+            return
+        self.models_looked = now
+        la, lo, _ = anchor.frame.enu_to_geodetic(x, y, 0.0)
+        self.models_ahead.look(float(la), float(lo))
 
     def download_ahead(self, anchor, x, y, vx, vy, tree=None):
         """Fetch the elevation tiles (the blocks' zoom) and the road tiles' map cells along the player's straight
@@ -12331,6 +12345,8 @@ class Connection:
         asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.warm_place, anchor, cx, cy)
         if teleport:        # (and the shared decision archives' blocks there: the planning reads them from the disk)
             asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.decisions_prefetch, lat, lon)
+            if getattr(self.s, "models_ahead", None) is not None:       # (and the 3dmr models' outlines: its own thread)
+                self.s.models_ahead.look(lat, lon)
         self.status(f"Building terrain at {lat:.5f}, {lon:.5f}...")
         t0 = time.perf_counter()
         # a teleport's first block without its road plans, the graded one sent when built (make_provisional)
@@ -12842,6 +12858,7 @@ class Connection:
             self.s.warm_imagery(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
             self.s.download_ahead(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
             self.s.bake_sync(self.s.anchors[aid], *self.focus)
+            self.s.models_look(self.s.anchors[aid], *self.focus)
             self.base_refresh(aid)
             self.pads_refresh(aid)
             self.roads_refresh(aid)
@@ -14495,6 +14512,9 @@ async def main_async(args, restart=None):
                     far_bld_pool=far_bld_pool,
                     sea=seacarvemod.SeaCarver(mapdata, args.cache_dir) if args.sea == "on" else None,
                     vegetation=(vegetationmod.Vegetation(mapdata, args.cache_dir) if args.trees == "on" else None))
+    import threedmr
+    if threedmr.enabled():      # (server.root: the folder the road tiles keep the models in)
+        server.models_ahead = threedmr.Ahead(server.root)
     server.make_fast_pool = make_fast_pool
     if snowmod.ON:
         server.snow = snowmod.make(server.dem, net, args.cache_dir, snow_pack)

@@ -2116,7 +2116,7 @@ class OverRoadTest(unittest.TestCase):
         mx, my = 50.0, 60.0
         mlat, mlon, _ = self.f.enu_to_geodetic(mx, my, 0.0)
 
-        def model_position(mid, cache_dir, iface=None, timeout=30.0):
+        def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
             return (float(mlat), float(mlon), False, "api")
 
         ground = lambda la, lo: np.zeros(np.shape(la))
@@ -2146,7 +2146,7 @@ class OverRoadTest(unittest.TestCase):
         mlat, mlon, _ = self.f.enu_to_geodetic(50.0, 60.0, 0.0)
         ground = lambda la, lo: np.zeros(np.shape(la))
         for err in (ValueError("3dmr info 24: not a usable record"), http.client.IncompleteRead(b"<osm", 4096)):
-            def model_position(mid, cache_dir, iface=None, timeout=30.0):
+            def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
                 if mid == 24:
                     raise err
                 return (float(mlat), float(mlon), False, "api")
@@ -4688,7 +4688,7 @@ class TileModelsTest(unittest.TestCase):
         pos = {24: inside, 25: outside, 26: inside}
         local = {"id": "local_x", "lat": inside[0], "lon": inside[1]}
 
-        def model_position(mid, cache_dir, iface=None, timeout=30.0):
+        def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
             return (pos[mid][0], pos[mid][1], False, "api")
 
         ground = lambda la, lo: np.zeros(np.shape(la))
@@ -4728,7 +4728,7 @@ class TileModelsTest(unittest.TestCase):
         xproc.set_thread_cancel(lambda: flag[0])
         near = self.at(50.0, 60.0)
 
-        def model_position(mid, cache_dir, iface=None, timeout=30.0):
+        def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
             asked.append(mid)
             if mid == cancel_at:
                 flag[0] = True          # (a teleport leaves the place while this model's requests are in flight)
