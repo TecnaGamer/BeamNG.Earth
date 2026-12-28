@@ -2151,6 +2151,52 @@ class ContinuationHoldTest(unittest.TestCase):
         self.assertNotEqual(ra.tolist(), rb.tolist())
 
 
+class PortalMadeDeeperTest(unittest.TestCase):
+    """tunnel_mouth_ramps' deep (GitHub #2202): a portal lowered for the streets over its tunnel, on level ground at 10 m."""
+
+    def ramps(self, deep, streets=(), sides=(), other=(-1, -1), long=300.0):
+        """The heights and the `apart` of two approaches 200 m apart, each 100 m long; deep: the first one's."""
+        import fast
+        fast.require(0, "tunnel_portal_room")
+        d = 5.0 * np.arange(21)
+        way = np.r_[np.c_[d, np.zeros(21)], np.c_[-200.0 - d, np.zeros(21)]]
+        lines = [np.asarray(v, np.float64) for v in streets] or [np.array([[0.0, 900.0], [1.0, 900.0]])]
+        z, to, apart = fast._ef.tunnel_mouth_ramps(
+            way.reshape(-1), np.r_[d, d], np.full(42, 10.0), np.array([0, 21, 42], np.int64),
+            np.array([0.06, 0.1, 12.0] * 2), np.array(other, np.int64), np.full(2, long),
+            np.concatenate(lines).reshape(-1), np.r_[0, np.cumsum([len(v) for v in lines])].astype(np.int64),
+            [float(v) for v in grading.MOUTH_RULES], np.full(2, np.nan), np.array(sides, np.float64).reshape(-1, 4),
+            np.array([deep, np.nan]))
+        z, to = np.asarray(z), np.asarray(to)
+        return z[to[0]:to[1]], z[to[1]:to[2]], [bool(v) for v in apart]
+
+    def test_it_is_lowered_and_comes_back_up(self):
+        near, far, apart = self.ramps(7.9)
+        flat, same, _apart = self.ramps(np.nan)     # (the line holds a road down: over the ground, from it on, upward)
+        self.assertEqual((float(flat[0]), bool((flat >= 10.0).all())), (10.0, True))
+        np.testing.assert_allclose(near, np.minimum(7.9 + 0.06 * 5.0 * np.arange(len(near)), flat), atol=1e-9)
+        np.testing.assert_array_equal(far, same)
+        self.assertEqual(apart, [False, False])
+
+    def test_a_street_across_it_keeps_the_road_at_its_height(self):
+        near, _far, _apart = self.ramps(7.9, streets=[[[3.0, -40.0], [3.0, 40.0]]])
+        np.testing.assert_array_equal(near, self.ramps(np.nan)[0])
+
+    def test_a_tunnel_too_short_for_it_keeps_both_ends(self):
+        near, far, _apart = self.ramps(7.9, other=(1, 0), long=15.0)
+        for got, flat in zip((near, far), self.ramps(np.nan)):
+            np.testing.assert_array_equal(got, flat)
+
+    def test_the_former_line_is_asked_for_itself(self):
+        """A road past the portal, as low as the deeper line but not as the former one: given up, there is none."""
+        beside = [[-60.0, 4.0], [60.0, 4.0]]
+        side = [(0, 0, 8.0, 3.0)]
+        near, _far, _apart = self.ramps(7.9, streets=[beside], sides=side)
+        self.assertAlmostEqual(float(near[0]), 7.9)
+        near, _far, _apart = self.ramps(7.9, streets=[beside], sides=side, other=(1, 0), long=15.0)
+        self.assertEqual(len(near), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 
