@@ -18,6 +18,7 @@ from collections import OrderedDict
 from concurrent.futures import Future
 from threading import Lock
 import math
+import time
 
 import numpy as np
 import dmath
@@ -25,7 +26,8 @@ import dnp
 
 import junctions
 
-_CACHE = OrderedDict()          # key -> (the cells and spec memos it was made from, kept alive: ids, entry)
+# key -> (the cells and spec memos it was made from, kept alive: ids; entry; [monotonic time last asked for])
+_CACHE = OrderedDict()
 _PENDING = {}                   # key -> Future: a build in flight (the photo, mask and material ask at once)
 _LOCK = Lock()
 CACHE_N = 16
@@ -198,6 +200,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         saved = _CACHE.get(key)
         if saved is not None:
             _CACHE.move_to_end(key)
+            saved[2][0] = time.monotonic()
             return saved[1]
         pending = _PENDING.get(key)
         owner = pending is None
@@ -217,7 +220,8 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
             if not short:           # (only a whole build is kept)
                 while len(_CACHE) >= CACHE_N:
                     _CACHE.popitem(last=False)
-                _CACHE[key] = ((cells, memos), entry)       # (the ids in the key stay valid while it is kept)
+                # (the ids in the key stay valid while it is kept)
+                _CACHE[key] = ((cells, memos), entry, [time.monotonic()])
             _PENDING.pop(key, None)
         pending.set_result((entry, short))
         return entry
@@ -236,6 +240,18 @@ def clear_memory():
     same entry (pure in the cells)."""
     with _LOCK:
         _CACHE.clear()
+
+
+def sweep(gone, idle_s):
+    """The kept entries nobody asked for in idle_s with a cell the map data let go of (gone: mapdata.let_go) let go
+    themselves (MapData.sweep_memos: any thread, builds running; an asker keeps the entry it was given). The builds in
+    flight are left alone, as clear_memory leaves them."""
+    now = time.monotonic()
+    with _LOCK:
+        out = [_CACHE.pop(k) for k, v in list(_CACHE.items())
+               if now - v[2][0] >= idle_s and any(gone(f) for f in v[0][0])]
+    while out:                      # (freed outside the lock and one at a time: other threads run in between)
+        out.pop()
 
 
 def _with_ends(entry, rows, frame):

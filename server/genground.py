@@ -187,6 +187,17 @@ _FIELDS_LOCK = threading.Lock()
 _fields_last = []           # [(key, x0, top, rows, cols, {name: array})]
 
 
+def clear_memory():
+    """The last square's fields (~56 MB at 1,024 texels) and the far tiles' squares (38-50 MB) let go
+    (budget.register_shed: the workers' list and the server's own, on its mem-table thread while builds run: a build
+    keeps the arrays it was given). The next ask makes the same ones again: pure in their keys' inputs (one block
+    computes all its fields, a far square is ~0.3-0.6 s); a square made short of something is asked again sooner."""
+    with _FIELDS_LOCK:
+        _fields_last.clear()
+    with _far_lock:
+        _far_sq.clear()
+
+
 def _fields_rect(frame, x0, top, t, rows, cols, surface):
     lat, lon, mx, my = _grid_rect(frame, x0, top, t, rows, cols)
     complete = True

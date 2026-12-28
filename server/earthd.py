@@ -14519,9 +14519,14 @@ async def main_async(args, restart=None):
         budget.register_shed(server.dem.clear_memory)
         if mapdata is not None:
             budget.register_shed(mapdata.clear_memory)
+            budget.register_sweep(mapdata.sweep_memos)
         budget.register_shed(rangeread.clear_memory)
         import roadcorners          # (its entries pin road cells the map data let go: 645 MB at the floor, tq444)
         budget.register_shed(roadcorners.clear_memory)
+        # (the kept Placements pin them too: ~20 road layers in an 8 GB machine's server process, which stayed after a
+        # shed; and the generated ground's fields and far squares, ~90 MB where this process makes them itself)
+        budget.register_shed(roadsmod.clear_placements)
+        budget.register_shed(genground.clear_memory)
     if hasattr(getattr(server.far_pool, "local", server.far_pool), "want"):
         getattr(server.far_pool, "local", server.far_pool).want = server.far_limit     # (ElasticPool: extras on a boost)
     server.update_check = args.update_check == "on"

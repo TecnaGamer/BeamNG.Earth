@@ -324,6 +324,8 @@ MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3
                     # A road tile's layers of Baltimore's 4 cells are ~124 MB by _nbytes (the infrastructure 65):
                     # at 64 every tile decoded them again, 446 loads for 36 tiles (7.5 s of 87 on a Steam Deck)
 
+SWEEP_IDLE_S = 20.0 # s without an asker before a memo of layers MEM_MB dropped goes (MapData.sweep_memos)
+
 
 # The road tiles read a cell's places (gas stations, EV chargers, the development context's pedestrian places) through
 # places_slim: only the rows they use, each at its first point, with their readers' findings made on the whole layer
@@ -2437,6 +2439,27 @@ class MapData:
                      getattr(self, "osm_shards", None)):
             if tags is not None:
                 tags.clear_memory()
+
+    def let_go(self):
+        """gone(f): is f a decoded layer of this map data's that its memory cache does not keep now? A memo keyed by its
+        id can only be hit again by a build that still holds it: the next cell() decodes a new object (sweep_memos)."""
+        with self._mem_lock:
+            kept = {id(v[0]) for v in self._mem.values()}
+        return lambda f: "_bnge_cell" in getattr(f, "__dict__", {}) and id(f) not in kept
+
+    def sweep_memos(self):
+        """The memos keyed by the ids of map layers (roads' Placements, roadcorners' entries) let go of the ones made of
+        layers the memory cache dropped (budget.register_sweep: any thread, builds running): they were kept by count
+        alone (16 each), and an 8 GB machine's server process held 18-20 road layers here past MEM_MB, ~85-98 MB of
+        arrays and ~73-82 MB of what is kept on them. Only those nobody asked for in SWEEP_IDLE_S: a build under way
+        that still holds the old layers asks about a dozen times, and makes its Placement again (12-79 ms) at most
+        once per gap that long. Freed by their reference counts, no collection needed."""
+        gone = None
+        for name, fn in (("roads", "sweep_placements"), ("roadcorners", "sweep")):
+            mod = sys.modules.get(name)             # (not imported by anyone: no memo to sweep)
+            if mod is not None and hasattr(mod, fn):    # (hasattr: another thread is importing it right now)
+                gone = gone or self.let_go()
+                getattr(mod, fn)(gone, SWEEP_IDLE_S)
 
     def _remember(self, k, entry):
         """Keep a decoded layer for the next cell() of it (at most MEM_MB in all, least recently used out)."""
