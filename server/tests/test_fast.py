@@ -63,10 +63,10 @@ class RequireTest(unittest.TestCase):
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 711)
+        self.assertEqual(fast.MIN_VERSION, 714)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=711, SPECIES_ABI=1), True), (ef(VERSION=711), False),
-                           (ef(VERSION=711, SPECIES_ABI=2), False), (ef(VERSION=710, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=714, SPECIES_ABI=1), True), (ef(VERSION=714), False),
+                           (ef(VERSION=714, SPECIES_ABI=2), False), (ef(VERSION=713, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
