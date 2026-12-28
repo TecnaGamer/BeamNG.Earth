@@ -30,8 +30,8 @@ work used AI assistance. The Polish in-game check covered the interface and key 
 | `ru-RU` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
 | `zh-Hans` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
 | `zh-Hant` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
-| `uk-UA` | Robitnik (PR #1607) | AI-assisted translation from English | Partial: messages added or reworded since show in English. Native-speaker review pending |
-| `cs-CZ` | Robitnik (PR #1607) | AI-assisted translation from English | Partial: messages added or reworded since show in English. Native-speaker review pending |
+| `uk-UA` | Robitnik (PR #1607); messages added or reworded since: the project | AI-assisted translation from English | Native-speaker review pending |
+| `cs-CZ` | Robitnik (PR #1607); messages added or reworded since: the project | AI-assisted translation from English | Native-speaker review pending |
 
 ## Regional furniture experiment (bundled, opt-in)
 

@@ -113,6 +113,17 @@ class AddonError(RuntimeError):
     """An add-on action could not be done (the message says why, for the player)."""
 
 
+# (the page shows its own translation of exactly this text: earthAddonsStore.js)
+OFFER_CHANGED = "The add-on offer changed or expired. Review the current offer and try again."
+
+
+class OfferError(AddonError):
+    """The file offered now is not the one the player approved."""
+
+    def __init__(self):
+        super().__init__(OFFER_CHANGED)
+
+
 # --- the registry -----------------------------------------------------------------------------------------------
 
 def parse_registry(data, local=False):
@@ -604,7 +615,7 @@ class Addons:
              "reviewed": False, "installedReviewed": False, "canInstall": False, "busy": e["id"] in self._busy,
              "error": "", "age": None, "stale": False, "tooNew": False, "local": bool(e["local"]),
              "running": False, "autostart": False, "page": "", "lanPage": "", "code": None, "added": e["added"],
-             "options": []}
+             "options": [], "offer": "", "assetName": ""}
         try:
             rels, c["age"], c["stale"] = self._releases(e, fresh)
         except AddonError as err:
@@ -613,7 +624,9 @@ class Addons:
         best = offered(e, rels)
         if best:
             c.update(latest=best["tag"], latestDate=best["date"], size=best["asset"]["size"],
-                     reviewed=best["asset"]["sha256"] in e["reviewed"])
+                     reviewed=best["asset"]["sha256"] in e["reviewed"],
+                     # (what an Install press approves: the page sends it back, _approved)
+                     offer=best["asset"]["sha256"], assetName=best["asset"]["name"])
         if e["kind"] == "companion":
             inst = self.runner.info(e["id"])
             c.update(installed=inst["installed"], running=inst["running"], autostart=inst["autostart"],
@@ -718,12 +731,21 @@ class Addons:
                 except OSError:
                     pass
 
-    def stage(self, aid, consent=False, mp=False, progress=None):
-        """Download the release the page offers for add-on aid into the mods folder and check it. Returns the
-        addon_apply message for the mod ({id, op, file, tmp, old, tag, active, uiApps}). Raises AddonError."""
+    @staticmethod
+    def _approved(best, offer):
+        """The file about to be downloaded is the one the page showed when the player pressed Install: its card's
+        "offer", the file's SHA-256 (the download is checked against it too, _fetch). A release published since then,
+        or a file replaced under the same version, is not installed: the page shows the new one first (PR #1484)."""
+        if not isinstance(offer, str) or offer != best["asset"]["sha256"]:
+            raise OfferError()
+
+    def stage(self, aid, consent=False, mp=False, progress=None, offer=None):
+        """Download the release the page offers for add-on aid (offer: the card's, as the player approved it) into the
+        mods folder and check it. Returns the addon_apply message for the mod ({id, op, file, tmp, old, tag, active,
+        uiApps}). Raises AddonError."""
         e = self.entry(aid)
         if e["kind"] == "companion":
-            return self.install_companion(aid, consent, progress)
+            return self.install_companion(aid, consent, progress, offer)
         if e["kind"] != "beamng-mod":
             raise AddonError("this add-on is not installed from here: see its page")
         if mp:
@@ -739,6 +761,7 @@ class Addons:
             best = offered(e, rels)
             if best is None:
                 raise AddonError("no release with the add-on's file was found")
+            self._approved(best, offer)
             if e["minEarth"] and self.version:
                 import updates
                 if updates.newer(e["minEarth"], self.version):
@@ -793,7 +816,7 @@ class Addons:
             raise AddonError("the file did not match its checksum (deleted)")
 
     # --- companions (a program beside the game: addonrun.Runner) ---
-    def install_companion(self, aid, consent=False, progress=None):
+    def install_companion(self, aid, consent=False, progress=None, offer=None):
         """Install / update a companion: its release's Python file into <data>/addons/<id>/ (a running copy is
         stopped first and started again after). Returns None (no hand-over to the mod). Raises AddonError."""
         e = self.entry(aid)
@@ -810,6 +833,7 @@ class Addons:
             best = offered(e, rels)
             if best is None:
                 raise AddonError("no release with the add-on's file was found")
+            self._approved(best, offer)
             a = best["asset"]
             if not addonrun._SAFE.fullmatch(a["name"]):
                 raise AddonError(f"not a Python file: {a['name']}")

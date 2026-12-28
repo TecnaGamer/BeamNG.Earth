@@ -90,7 +90,9 @@ folder's real files:
 1. **Install / Update** the first time for an add-on shows a notice: who made it, that BeamNG.Earth did not make it
    (and whether it reviewed that version), that it runs like any mod with the same access, where it comes from, and
    which older copies are removed. The agreement is kept per add-on and author (`/settings/beamngEarth_addons.json`);
-   a new author in the registry asks again. The server refuses an install without it too.
+   a new author in the registry asks again. The server refuses an install without it too. Install and Update carry the card's
+   `offer`, the SHA-256 of the file on show: if GitHub offers another file by then, nothing is downloaded and the list is
+   sent again.
 2. The server picks the newest release that is not a pre-release and has the file (with `trust: reviewed`: a reviewed
    file only), downloads it to `<mods>/<modFile>.bnge-part`, checks its size and the SHA-256 digest GitHub publishes
    for the asset, that it is a readable zip with no absolute or `..` names and the game's folders at its top, then

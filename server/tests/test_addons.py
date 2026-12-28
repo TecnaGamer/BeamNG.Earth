@@ -311,6 +311,7 @@ class DetailTest(Base):
 class StageTest(Base):
     def stage(self, a, body=ZIP2, **kw):
         kw.setdefault("consent", True)
+        kw.setdefault("offer", a.card(a.entry("some-mod"), fresh=True)["offer"])
         with mock.patch.object(addons, "_urlopen", lambda req: FakeResp(body)):
             return a.stage("some-mod", **kw)
 
@@ -353,6 +354,24 @@ class StageTest(Base):
         with self.assertRaisesRegex(addons.AddonError, "not installed from here"):
             with mock.patch.object(addons, "_urlopen", lambda req: FakeResp(ZIP2)):
                 lg.stage("some-mod", consent=True)
+
+    def test_only_the_approved_file_is_installed(self):
+        """A release that changed after the page showed it (a new one, or the file replaced under its version) is not
+        downloaded; the card then shows the new file, and approving that one installs it (PR #1484)."""
+        swapped = dict(REL2, assets=[asset("build-2", SHA1, len(ZIP1))])
+        for now, sha, body in ((swapped, SHA1, ZIP1), (REL2, SHA2, ZIP2)):
+            before = REL1 if now is REL2 else REL2
+            a = self.make({r"/releases\?": [(200, {"etag": '"r1"'}, releases_json(before), 0),
+                                            (200, {"etag": '"r2"'}, releases_json(now), 0)]})
+            seen = a.cards()[0]
+            for offer in (seen["offer"], None, "", 5, seen["offer"][:-1]):
+                with self.assertRaisesRegex(addons.OfferError, "changed"):
+                    self.stage(a, body=body, offer=offer)
+            self.assertEqual(self.net.sessions, [], "nothing downloaded")
+            c = a.cards()[0]
+            self.assertEqual((c["offer"], c["assetName"]), (sha, "some-mod.zip"))
+            m = self.stage(a, body=body, offer=c["offer"])
+            os.remove(self.mods(m["tmp"]))
 
     def test_not_a_mod_zip(self):
         bad = mod_zip({"Some Mod/lua/x.lua": b"x"})
@@ -493,8 +512,14 @@ class SessionTest(Base):
             h.c.send({"type": "addon_install", "id": "some-mod", "consent": False})
             m, _ = h.c.until(lambda m: m["type"] == "addon_status" and m["state"] == "error", 20)
             self.assertIn("agreed", m["text"])
+            h.c.send({"type": "addon_install", "id": "some-mod", "consent": True, "mp": False, "offer": "0" * 64})
+            m, _ = h.c.until(lambda m: m["type"] == "addon_status" and m["state"] == "error", 20)
+            self.assertEqual(m["text"], addons.OFFER_CHANGED)
+            m, _ = h.c.until(lambda m: m["type"] == "addons", 20)      # (sent again: what is offered now)
+            offer = m["addons"][0]["offer"]
             with mock.patch.object(addons, "_urlopen", lambda req: FakeResp(ZIP2)):
-                h.c.send({"type": "addon_install", "id": "some-mod", "consent": True, "mp": False})
+                h.c.send({"type": "addon_install", "id": "some-mod", "consent": True, "mp": False,
+                            "offer": offer})
                 m, _ = h.c.until(lambda m: m["type"] == "addon_apply", 20)
             self.assertEqual((m["file"], m["tmp"], m["op"]), ("some-mod.zip", "some-mod.zip.bnge-tmp", "install"))
             os.replace(self.mods(m["tmp"]), self.mods(m["file"]))       # (what the game's mod manager does)

@@ -109,6 +109,8 @@ def require(version, what):
 FAR_LEASE_ABI = 1       # farowner.FAR_LEASE_ABI: the far slot leases' native interface, by name (not the counter)
 SPECIES_ABI = 1         # species.rs' interface by name: 702 alone cannot tell a binary with the species kernels from one
                         # without (tq334's ledger is 702 too; F2 of PR #1545's review)
+LATE_KERNELS = ("foot_landing_points", "foot_landing")   # kernels a module of MIN_VERSION may lack, by name
+                        # (footlanding.rs, PR #1605: the road train's 710 has none; droppable once MIN_VERSION is their rebuild's number)
 
 
 def require_far_lease(what):
@@ -129,6 +131,10 @@ def require_far_lease(what):
                f"the loaded one is version {version} with interface {'none' if have is None else have}"
                f" and species interface {'none' if species is None else species}")
             + f": {REBUILD}{_loaded()}")
+    lacks = [name for name in LATE_KERNELS if not callable(getattr(_ef, name, None))]
+    if lacks:
+        raise NativeMissing(f"{what}: the native module (earthfast version {version}) is older than this Python, "
+                            f"it lacks {', '.join(lacks)}: {REBUILD}{_loaded()}")
     require(MIN_VERSION, what)          # (its other checks: road_swap_snapshot)
 
 

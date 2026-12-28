@@ -96,6 +96,7 @@ export const settingsSchema = [
       { id: "townSigns", type: "bool", default: true, name: "settings.item.townSigns.name", desc: "settings.item.townSigns.desc" },
       { id: "adaptiveTraffic", type: "bool", default: false, name: "settings.item.adaptiveTraffic.name", desc: "settings.item.adaptiveTraffic.desc" },
       { id: "stationBuses", type: "bool", default: true, name: "settings.item.stationBuses.name", desc: "settings.item.stationBuses.desc" },
+      { id: "autodriveSpeedOffsetMph", type: "float", min: -100, max: 100, step: 5, default: 0, name: "settings.item.autodriveSpeedOffsetMph.name", desc: "settings.item.autodriveSpeedOffsetMph.desc" },
       { id: "autodriveObstacles", type: "bool", default: false, name: "settings.item.autodriveObstacles.name", desc: "settings.item.autodriveObstacles.desc" },
       { id: "autodriveOncomingPass", type: "bool", default: false, name: "settings.item.autodriveOncomingPass.name", desc: "settings.item.autodriveOncomingPass.desc" },
       { id: "narrowRoadAvoidance", type: "bool", default: false, name: "settings.item.narrowRoadAvoidance.name", desc: "settings.item.narrowRoadAvoidance.desc" },
