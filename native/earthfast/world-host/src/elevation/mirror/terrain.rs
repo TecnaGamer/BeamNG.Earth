@@ -10,7 +10,7 @@ use earth_world::terrain::{
     slope::Slope,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
@@ -275,10 +275,43 @@ impl Cache<'_> {
         // Only the winning worker allocates survey slots. Drop all
         // survey pixels before admitting the first fine-resolution tile.
         let survey = OnceLock::new();
-        anchor.quantum(
+        let q = anchor.quantum(
             || Tiles::with_provider(10, survey.get_or_init(|| self.pass(cancel))),
             cancel,
-        )
+        )?;
+        self.ahead(anchor, center, square, size, cancel)?;
+        Ok(q)
+    }
+
+    /// Bring the finest tiles of the whole block before its first sample: one by
+    /// one they are many requests. Points 256 m apart touch all tiles, as one of
+    /// zoom 16 is wider where a block uses it. The sampler still asks for a tile
+    /// that they miss.
+    fn ahead(
+        &self,
+        anchor: &Anchor,
+        center: (f64, f64),
+        square: f64,
+        size: usize,
+        cancel: &(impl Fn() -> bool + Sync),
+    ) -> Result<(), Error> {
+        let zoom = anchor.zooms().levels[0];
+        if zoom < 13 || self.root.supply().is_none() {
+            return Ok(());
+        }
+        let step = if square == 1. { 256 } else { 128 };
+        let axis = |center: f64| {
+            let steps = (0..size).step_by(step).chain([size - 1]);
+            steps.map(move |i| center + (i as f64 - size as f64 / 2.) * square)
+        };
+        let row = |north| axis(center.0).map(move |east| anchor.frame().coordinates(east, north));
+        let (lat, lon): (Vec<_>, Vec<_>) = axis(center.1).flat_map(row).unzip();
+        let plan = Tiles::new(zoom)?.plan_points(&lat, &lon, cancel)?;
+        let keys: BTreeSet<_> = plan.cells().map(|(x, y)| (zoom, x, y)).collect();
+        match download::deeper(self.root, keys.into_iter(), cancel) {
+            Err(_) if cancel() => Err(Error::Cancelled),
+            result => result.map_err(|(zoom, x, y)| Error::Missing { zoom, x, y }),
+        }
     }
 
     fn generate(

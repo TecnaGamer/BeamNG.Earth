@@ -42,7 +42,7 @@ impl Probe {
 
 /// Recorded as missing, or not in the release's file list. A file that is
 /// there but cannot be read is never absent.
-fn proven(root: &Path, path: &Path, key: Key, supply: Source<'_>) -> bool {
+pub(super) fn proven(root: &Path, path: &Path, key: Key, supply: Source<'_>) -> bool {
     super::miss::offline(root, path, key.2)
         || (supply.is_some_and(|s| s.unlisted(key)) && matches!(path.try_exists(), Ok(false)))
 }
@@ -251,6 +251,18 @@ impl Files {
         None
     }
 
+    /// The two tiles that `lidar` looks at, with the folder of the originals, if
+    /// no table says what this tile is made from.
+    pub(super) fn children(&self) -> Option<[(&Path, Key); 2]> {
+        let (x, y) = match (&self.probe, self.model) {
+            (Some(probe), _) => (4 * probe.x + 2, 4 * probe.y + 2),
+            (None, Some((x, y, None))) => (x, y),
+            _ => return None,
+        };
+        let root = self.original.as_ref()?.ancestors().nth(3)?;
+        Some([0, 1].map(|i| (root, (13, 2 * x + i, 2 * y + i))))
+    }
+
     /// The keys that a supply has to bring when `read_with` has no answer, and
     /// whether it needs the file list. Err: a processed file that is too old or
     /// damaged hides the original. None: a region with another source.
@@ -286,13 +298,18 @@ impl Files {
     }
 }
 
+/// An original that is not cut short. No proof that it can be decoded.
+pub(super) fn whole(meta: &fs::Metadata) -> bool {
+    meta.is_file() && (25..=MAX_BODY).contains(&meta.len())
+}
+
 pub(in crate::elevation) fn raw_file(path: &std::path::Path) -> Option<Vec<u8>> {
     if !fs::metadata(path).ok()?.is_file() {
         return None;
     }
     let file = File::open(path).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || !(25..=MAX_BODY).contains(&meta.len()) {
+    if !whole(&meta) {
         return None;
     }
     let mut raw = vec![0; meta.len() as usize];

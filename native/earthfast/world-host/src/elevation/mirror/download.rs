@@ -1,7 +1,62 @@
 //! The one place where a tile that is not on disk can start a download. The
 //! download only fills the disk. The reader stays the only judge.
-use super::local::{Body, Files};
-use super::{Key, Roots};
+use super::local::{proven, whole, Body, Files};
+use super::{Key, Roots, Supply};
+use std::{fs, path::Path, sync::Arc};
+
+/// Whether an original is there. None if nothing is known about it.
+fn state(root: &Path, key: Key, supply: &Arc<dyn Supply>) -> Option<bool> {
+    let path = root.join(format!("{}/{}/{}.webp", key.0, key.1, key.2));
+    if fs::metadata(&path).is_ok_and(|meta| whole(&meta)) {
+        return Some(true);
+    }
+    proven(root, &path, key, Some(supply)).then_some(false)
+}
+
+/// Bring those of these tiles that have zoom 13 or more, and in place of an
+/// absent one what the reader looks for above it. Give all tiles of a job at
+/// once: neighbours are one request. Err is the first one that the disk lacks.
+/// Then the job has no answer and must not wait for each of the others again.
+pub(super) fn deeper(
+    root: &(impl Roots + ?Sized),
+    keys: impl Iterator<Item = Key>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), Key> {
+    let Some(supply) = root.supply() else {
+        return Ok(());
+    };
+    // A damaged one hides its original, too. `read` logs that.
+    let processed = |(zoom, x, y): Key| {
+        let path = root.directory(zoom, x, y);
+        let path = path.join(format!("{zoom}/{x}/{y}.f32z"));
+        !matches!(path.try_exists(), Ok(false))
+    };
+    // Above a tile the reader takes a processed one without its original only
+    // at zoom 15 (`Files::read_parent`).
+    let original = |key: Key| {
+        let raw = root.raw_directory(key.0, key.1, key.2);
+        raw.filter(|_| key.0 != 15 || !processed(key))
+    };
+    let lacks = |&(zoom, x, y): &Key| {
+        if zoom < 13 || processed((zoom, x, y)) {
+            return false;
+        }
+        for i in 0..=zoom - 13 {
+            let key = (zoom - i, x >> i, y >> i);
+            match original(key).map(|raw| state(raw, key, supply)) {
+                Some(Some(false)) => {}
+                known => return known == Some(None),
+            }
+        }
+        false
+    };
+    let keys: Vec<Key> = keys.filter(lacks).collect();
+    let Some(&first) = keys.first() else {
+        return Ok(());
+    };
+    let wanted = |key| original(key).is_some();
+    supply.deeper(&keys, &wanted, cancel).map_err(|_| first)
+}
 
 /// Read a tile. If the disk has no answer and the session has a supply, let it
 /// bring what is missing and read once more, never again and again.
@@ -12,18 +67,39 @@ pub(super) fn read(
     cancel: &dyn Fn() -> bool,
 ) -> Option<Body> {
     let files = Files::new(root, zoom, x, y);
-    let body = files.read_with(now, root.supply());
     // A tile without its fill rounds only answers if it has no coast.
-    let lacks = matches!(body, None | Some(Body::Original(_, None)));
-    let Some(supply) = root.supply().filter(|_| lacks) else {
+    let lacks = |body: &Option<Body>| matches!(body, None | Some(Body::Original(_, None)));
+    let mut body = files.read_with(now, root.supply());
+    let Some(supply) = root.supply().filter(|_| lacks(&body)) else {
         return body;
     };
+    if zoom > 12 {
+        // First what is finer: zoom 12 answers only where nothing else is.
+        deeper(root, [(zoom, x, y)].into_iter(), cancel).ok()?;
+        body = files.read_with(now, Some(supply));
+        if body.is_some() {
+            return body;
+        }
+    }
     match files.needs(x, y, now) {
         Some(Ok((keys, list))) if supply.prepare(&keys, list, cancel).is_ok() => {
-            return files.read_with(now, Some(supply));
+            body = files.read_with(now, Some(supply));
         }
-        Some(Err(hidden)) => supply.blocked(hidden),
-        _ => {}
+        Some(Err(hidden)) => {
+            supply.blocked(hidden);
+            return body;
+        }
+        _ => return body,
+    }
+    // Without a class the tiles of zoom 13 decide, the second one only if the
+    // first is absent. These are never shown, so any place may have them.
+    for (raw, key) in files.children().into_iter().flatten() {
+        if !lacks(&body) || body.as_ref().is_some_and(|b| b.decode().is_some()) {
+            break;
+        } else if state(raw, key, supply).is_none() {
+            supply.deeper(&[key], &|_| true, cancel).ok()?;
+            body = files.read_with(now, Some(supply));
+        }
     }
     body
 }
@@ -290,5 +366,151 @@ mod tests {
         });
         root.0.gate.store(0, SeqCst);
         assert_eq!(job(stays), None);
+    }
+
+    /// The host with archives. It has every tile but those that `absent` names.
+    struct Deep {
+        host: Arc<Host>,
+        absent: fn(Key) -> bool,
+        fails: AtomicBool,
+        asked: Mutex<Vec<Vec<Key>>>,
+    }
+
+    impl Supply for Deep {
+        fn unlisted(&self, _: Key) -> bool {
+            false
+        }
+        fn prepare(&self, keys: &[Key], list: bool, end: &dyn Fn() -> bool) -> Result<(), Refused> {
+            self.host.prepare(keys, list, end)
+        }
+        fn deeper(
+            &self,
+            keys: &[Key],
+            wanted: &dyn Fn(Key) -> bool,
+            _: &dyn Fn() -> bool,
+        ) -> Result<(), Refused> {
+            self.asked.lock().unwrap().push(keys.to_vec());
+            if self.fails.load(SeqCst) {
+                return Err(Refused::Failed);
+            }
+            for &(mut z, mut x, mut y) in keys {
+                while z > 12 && wanted((z, x, y)) {
+                    if !(self.absent)((z, x, y)) {
+                        put(&self.host, &format!("{z}/{x}/{y}.webp"), &image(100));
+                        break;
+                    }
+                    let miss = format!("{y} 1\n");
+                    put(&self.host, &format!("{z}/{x}/_misses"), miss.as_bytes());
+                    (z, x, y) = (z - 1, x >> 1, y >> 1);
+                }
+            }
+            Ok(())
+        }
+        fn blocked(&self, key: Key) {
+            self.host.blocked(key);
+        }
+    }
+
+    fn deep(class: Option<bool>, absent: fn(Key) -> bool) -> (Root, Arc<Deep>) {
+        let mut root = root(ALL, class);
+        let deep = Arc::new(Deep {
+            host: root.0.clone(),
+            absent,
+            fails: false.into(),
+            asked: Mutex::default(),
+        });
+        root.1 = deep.clone();
+        (root, deep)
+    }
+
+    #[test]
+    fn a_block_brings_all_its_deep_tiles_at_once_or_ends() {
+        // 58.4 and 74.5 degrees have the narrowest tiles of zoom 16 and 15.
+        for (lat, lon, square) in [
+            (0., 0., 2.),
+            (52.52, 179.999, 1.),
+            (-58.4, 7.3, 1.),
+            (74.5, -30.2, 1.),
+        ] {
+            let (root, deep) = deep(Some(true), |_| false);
+            let block = || {
+                let anchor = Anchor::new(lat, lon, 32, 16, 2048.);
+                let size = 2048 / square as usize;
+                let block = cache(&root).raw_block(&anchor, (512., 0.), square, size, || false);
+                (
+                    block.err(),
+                    std::mem::take(&mut *deep.asked.lock().unwrap()),
+                )
+            };
+            let (end, calls) = block();
+            assert_eq!((end, calls.len()), (None, 1), "the sampler misses none");
+            assert_eq!(block(), (None, vec![]), "all on disk");
+            // One failure ends it: no question for the others, none for zoom 12.
+            deep.fails.store(true, SeqCst);
+            let (zoom, x, y) = calls[0][0];
+            fs::remove_dir_all(root.0.dir.join(zoom.to_string())).unwrap();
+            assert_eq!(block(), (Some(Error::Missing { zoom, x, y }), calls));
+            let ask = points(&root, 14, &[0., 1.], &[0., 1.], 8, 0., || false);
+            assert!(matches!(ask, Err(Error::Missing { zoom: 14, .. })));
+            assert_eq!(deep.asked.lock().unwrap().len(), 1);
+            let (end, asked) = root.read((16, 5, 5));
+            assert!(end.is_none() && !format!(" {asked}").contains(" 12/"));
+        }
+    }
+
+    #[test]
+    fn only_what_the_reader_lacks_is_asked_of_the_archives() {
+        let good = earth_float_cache::pack(&[7.; 512 * 512], 1).unwrap();
+        let (own, up) = (
+            ("16/80/_misses", &b"100 1\n"[..]),
+            ("15/40/_misses", &b"50 1\n"[..]),
+        );
+        // What is on disk, whether the archives are asked, whether it is read.
+        for (i, (files, asked, answer)) in [
+            (&[][..], true, true),
+            (&[("16/80/100.webp", &image(100)[..])], false, true),
+            (&[("16/80/100.webp", b"cut")], true, true),
+            (&[("16/80/100.f32z", b"damaged")], false, false),
+            (&[own, ("15/40/50.f32z", &good)], false, true),
+            (&[own, up], true, true),
+            // This one does not count without its original.
+            (&[own, up, ("14/20/25.f32z", &good)], true, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (root, deep) = deep(Some(true), |_| false);
+            files
+                .iter()
+                .for_each(|(name, data)| put(&root.0, name, data));
+            assert_eq!(root.read((16, 80, 100)).0.is_some(), answer, "{i}");
+            let calls = vec![vec![(16, 80, 100)]; asked.into()];
+            assert_eq!(*deep.asked.lock().unwrap(), calls, "{i}");
+        }
+        // Zoom 12 comes last, and only where nothing is finer.
+        let finer = deep(Some(true), |key| key.0 > 13).0;
+        assert_eq!(finer.read((16, 80, 100)), (LAND, String::new()));
+        let none = deep(Some(true), |_| true).0;
+        assert_eq!(none.read((16, 80, 100)), (LAND, "12/5/6 true".into()));
+    }
+
+    #[test]
+    fn a_tile_without_a_class_asks_for_its_children_at_zoom_13() {
+        const FIRST: Key = (13, 60, 68);
+        // Lidar fills the hole. Without a hole nothing is asked.
+        for (absent, hole, fails, calls, answer) in [
+            ((|_| false) as fn(Key) -> bool, 0, false, 1, LAND),
+            (|key| key == FIRST, 0, false, 2, LAND),
+            (|_| true, 0, false, 2, Some([0., 100.])),
+            (|_| false, 0, true, 1, None),
+            (|_| false, 100, true, 0, LAND),
+        ] {
+            let (root, deep) = deep(None, absent);
+            put(&root.0, "10/7/8.webp", &image(hole));
+            deep.fails.store(fails, SeqCst);
+            assert_eq!(root.read((10, 7, 8)).0, answer);
+            let asked = deep.asked.lock().unwrap().concat();
+            assert_eq!(asked, [FIRST, (13, 61, 69)][..calls]);
+        }
     }
 }

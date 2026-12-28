@@ -140,11 +140,12 @@ pub fn points(
     }
     let plan = Tiles::new(zoom)?.plan_points(lat, lon, &cancel)?;
     let window = Window::pinned(root, zoom, plan.cells(), budget_mib, now)?;
-    if root.supply().is_some() {
-        for &(x, y) in window.cells.keys() {
+    let keys = || window.cells.keys().map(|&(x, y)| (zoom, x, y));
+    if root.supply().is_some() && download::deeper(root, keys(), &cancel).is_ok() {
+        for key in keys() {
             // The sampler needs every one of these. After a tile that does not
             // come, do not wait for the next one: others wait for this worker.
-            if download::read(root, (zoom, x, y), now, &cancel).is_none() {
+            if download::read(root, key, now, &cancel).is_none() {
                 break;
             }
         }
