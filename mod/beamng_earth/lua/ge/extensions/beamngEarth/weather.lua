@@ -1158,13 +1158,18 @@ end
 
 -- The seat camera needs a larger clear space than an exterior camera. Use the same
 -- camera classification as the rain sound. Snow always keeps the normal near fade.
+-- The engine looks the drop shader up only when an object gets ANOTHER datablock (GameBase::setDataBlockProperty skips
+-- the one it has), so the write goes by the other precipitation's block: until #1597 the same name was written back,
+-- the shader stood in the datablock and no drop was ever drawn with it (no near fade, no far fade).
 M.NEAR_FADE = true
 M.NEAR_SHADER = 'bngEarthPrecipNearShader'
 M.CABIN_SHADER = 'bngEarthPrecipCabinShader'
+M.DROP_BLOCKS = { 'bngEarthRainDrop', 'bngEarthSnowflake' }
 local function bindDropShader(o, shader)
   local dbName = o:getField('dataBlock', 0)
   local db = scenetree.findObject(dbName)
-  if not db then return end
+  local other = dbName == M.DROP_BLOCKS[1] and M.DROP_BLOCKS[2] or M.DROP_BLOCKS[1]
+  if not db or not scenetree.findObject(other) then return end
   if not scenetree.findObject(shader) then
     local sd = createObject('ShaderData')
     if not sd then return end
@@ -1176,6 +1181,7 @@ local function bindDropShader(o, shader)
   end
   if db:getField('dropShader', 0) == shader then return false end   -- scene survived a Lua reload
   db:setField('dropShader', 0, shader)
+  o:setField('dataBlock', 0, other)
   o:setField('dataBlock', 0, dbName)
   return true
 end

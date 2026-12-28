@@ -1,7 +1,11 @@
 //*****************************************************************************
 // BeamNG.Earth: the precipitation vertex shader with a near fade (weather phase B). The stock precipV.hlsl fades the
 // drops only far away (fadeStartEnd); a drop passing right in front of the camera was drawn at full opacity, a big
-// soft blob (the "blob drops" of the broker shots). Here a drop also fades out from NEAR_END to NEAR_START metres.
+// soft blob (the "blob drops" of the broker shots). Here a drop also fades out from NEAR_END to NEAR_START metres of
+// view depth: the clip position's w, so what the drop's size on the screen is divided by, at any place in the picture.
+// Only the alpha: the drops are blended by it (source alpha, inverse source alpha), a darker colour would show.
+// The range outside comes from the largest drop (a square of twice its dropSize, 0.14 m): at any depth its share of the
+// view times its opacity stays under 0.5 % (mod/tests/test_weather.lua).
 // A new file under a new ShaderData name (bngEarthPrecipNearShader, weather.lua): no stock file is overridden.
 //*****************************************************************************
 
@@ -11,8 +15,8 @@
 #define NEAR_START 2.5
 #define NEAR_END 4.0
 #else
-#define NEAR_START 0.8
-#define NEAR_END 2.5
+#define NEAR_START 1.2
+#define NEAR_END 3.2
 #endif
 
 struct Vert
@@ -33,7 +37,7 @@ Conn main(Vert In)
     if (fadeStartEnd.x < fadeStartEnd.y) {
         Out.color.a = abs(clamp((distance - fadeStartEnd.x) / (fadeStartEnd.y - fadeStartEnd.x), 0, 1) - 1);
     }
-    Out.color.a *= saturate((distance - NEAR_START) / (NEAR_END - NEAR_START));
+    Out.color.a *= saturate((Out.position.w - NEAR_START) / (NEAR_END - NEAR_START));
 
     return Out;
 }
