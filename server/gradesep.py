@@ -40,10 +40,12 @@ log = logging.getLogger("earthd.gradesep")
 MODE = os.environ.get("BNE_GRADESEP", "tunnels")
 ON = MODE == "on"
 TUNNELS = MODE in ("on", "tunnels")
-VERSION = 5             # in MapData.versions(): every cell's ranges (cell_facts) and tiles made again on a change (3: a ring of
+VERSION = 6             # in MapData.versions(): every cell's ranges (cell_facts) and tiles made again on a change (3: a ring of
                         # tunnel pieces closed on itself is no underpass; 4: LID_GAP_M, _rails_over_portals, and the
                         # tunnels' ends of roads.level_ranges; 5: _rim_to_rim, and roads.deck_profile_once's
-                        # envelope under an inferred deck: the plans are keyed by this too, PLANS_FORMAT as it was)
+                        # envelope under an inferred deck: the plans are keyed by this too, PLANS_FORMAT as it was;
+                        # 6: _rim_to_rim's ends: near the rim's height, the street's own next way, an open road in the
+                        # strip of floor left)
 DEM_ZOOM = 15
 SEP_M = 4.0             # m the upper line's ground stands above the lower one's (medians of four heights each)
 SIDE_M = 2.0            # m ... at least, on each side of each line
@@ -78,6 +80,8 @@ RIM_FOOT_M = 20.0       # an end left on the floor is this near its rim at most:
 RIM_GRADE = 0.15        # the ground past a rim climbs no steeper (a cut's wall is; a hillside going on is no rim)
 RIM_CLEAR_M = 1.0       # a lengthened end stays this far from the carriageway of another ground line it would
                         # reach (a deck's 0.7 m overrun past its span: its end is no kerb across that line's lanes)
+RIM_NEAR_M = 1.0        # ... and its ground at most this far under the rim's (lower: down the cut's wall, a deck's end in
+                        # the wall and the street diving off it)
 JOINED_ENDS = os.environ.get("BNE_GRADESEP_JOINED", "on") != "off"   # a junction over a tunnel: its arms' crossings
                             # within END_M of the node count for the underpass test (_underpasses)
 NEAR_M = 60.0           # m round the cell's own lines that neighbours' lines are taken from
@@ -510,7 +514,7 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes, ground=None):
     reach (ground: the lines' kinds, half widths and groups; a drawn road or railway, kinds 0 and 1, of another
     feature, or a kept tunnel, drawn on the ground as a street is; one whose ground where the line comes nearest is
     off the floor: one on the floor the span goes over; not a line by the old end already), and moves only if the
-    ground there is off the floor (SIDE_M): a rim that lies in the carriageway the line crosses or joins there put
+    ground there is off the floor (SIDE_M) and near the rim's height (RIM_NEAR_M): a rim that lies in the carriageway the line crosses or joins there put
     the deck's end 0.7 m high across a lane of it (the kept tunnel's own, climbing out of the cut by the rim).
     The DEM read here, once for all spans, and only in a cell with a kept tunnel."""
     rows = [(int(ln), float(s0), float(s1), int(how)) for ln, s0, s1, how in sp]
@@ -588,7 +592,7 @@ def _short_of(pts, starts, ground, tube, row, side, new, out):
     """new (the arc a span's end, side 0 its start, would be lengthened to: _rim_to_rim) or the arc before it that is
     RIM_CLEAR_M short of the first other carriageway on the ground the line reaches (tube: the kept tunnels' (line,
     half width); the distance taken as linear between two steps); None: that arc is within a step of the old end,
-    or its ground is still on the floor. out: _rim_to_rim's ((arcs, heights) outwards from each end, the floor, the
+    or its ground is still on the floor or more than RIM_NEAR_M under the rim's. out: _rim_to_rim's ((arcs, heights) outwards from each end, the floor, the
     line's arcs, its points)."""
     if ground is None:
         return new
@@ -626,8 +630,8 @@ def _short_of(pts, starts, ground, tube, row, side, new, out):
     if i < 2:
         return None
     z = float(zo[i - 1]) + back * (float(zo[i - 2]) - float(zo[i - 1]))
-    if not z - floor >= SIDE_M:
-        return None
+    if not (z - floor >= SIDE_M and float(zo[k - 1]) - z <= RIM_NEAR_M):
+        return None                     # (still on the floor, or partway up the cut's wall)
     return float(at[i]) + back * (float(at[i - 1]) - float(at[i]))
 
 

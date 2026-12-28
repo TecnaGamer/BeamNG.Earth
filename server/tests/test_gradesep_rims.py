@@ -64,6 +64,11 @@ class RimToRimTest(unittest.TestCase):
         (_, _, b, _), = self.spans(CUT, [(0, 61.0, 91.5, 1)], streets=((22.0, 2.0),))
         self.assertTrue(34.0 <= b - 80.0 <= 40.0, f"{b - 80.0}")
 
+    def test_end_partway_up_the_wall_does_not_move(self):
+        # a service road along the rim, 6 m either side (x 40): the end short of it (x 33) is off the floor (8.8 m over
+        # 5.4) but 3.4 m under the rim, on the cut's wall: nothing moves
+        self.assertEqual(self.spans(CUT, [(0, 61.0, 91.5, 1)], streets=((40.0, 6.0),)), [(0, 61.0, 91.5, 1)])
+
     def test_kept_tunnel_on_the_rim_is_a_street_one_on_the_floor_is_not(self):
         # a kept tunnel is drawn on the ground: on the rim (x 42, 5 m either side) the end stops short of it
         (_, _, b, _), = self.spans(CUT, [(0, 61.0, 91.5, 1)], kept=(11.6, 42.0), streets=(), kept_half=5.0)
@@ -133,7 +138,7 @@ class RimToRimTest(unittest.TestCase):
         self.assertEqual(self.spans(nan, [(0, 61.0, 91.5, 1)]), [(0, 61.0, 91.5, 1)])
 
     def test_version(self):
-        self.assertGreaterEqual(gradesep.VERSION, 5)
+        self.assertGreaterEqual(gradesep.VERSION, 6)
         self.assertTrue(gradesep.RIMS)
 
 
