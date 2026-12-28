@@ -54,7 +54,7 @@ def _pk_native():
     global _pk_api, _pk_ctx
     import sys
     import fast
-    fast.require(703, "parking plans")
+    fast.require(715, "parking plans")
     if getattr(fast._ef, "PARK_PLAN_ABI", None) != 1:
         raise RuntimeError("Rebuild earthfast for parking plans")
     _pk_ctx = sys.modules[__name__]

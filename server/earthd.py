@@ -2267,7 +2267,7 @@ class Server:
         folder is elsewhere (moved in BeamNG's launcher, its own -userpath, a folder name the launcher misread) never
         finds our tiles: the car on a flat plane, "loading terrain" for good (GitHub #770). Told to the player, and
         saved for the launcher's next start (apppaths.set_user_dir)."""
-        fast.require(703, "user folder check")
+        fast.require(715, "user folder check")
         if getattr(fast._ef, "PROFILE_MSG_ABI", None) != 1:
             raise fast.NativeMissing(f"user folder check needs PROFILE_MSG_ABI 1: {fast.REBUILD}")
         return fast._ef.profile_check_user_dir(self, conn, game_path, os.path, _app_modules, log)

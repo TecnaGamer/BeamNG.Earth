@@ -32,7 +32,7 @@ def _native_kernel(what, *markers):
     if server not in sys.path:
         sys.path.insert(0, server)
     import fast
-    fast.require(703, what)
+    fast.require(715, what)
     for marker in markers:
         if getattr(fast._ef, marker, None) != 1:
             raise fast.NativeMissing(f"{what} needs {marker} 1: {fast.REBUILD}")
