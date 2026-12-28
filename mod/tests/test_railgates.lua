@@ -122,6 +122,7 @@ roads.railsHeld = true
 local x, y = train.x, train.y
 train.x, train.y = x + 9000, y
 run(1, { x = x, y = y, z = train.z })
+T.check(roads.throwRailSwitch() == nil, 'held: no switch is thrown')
 train.x, train.y = x, y
 roads.railsHeld = nil
 run(1)

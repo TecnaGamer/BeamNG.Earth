@@ -185,6 +185,24 @@ class StationCrossingTest(unittest.TestCase):
             top = max(p[1] for x, c in zip(lines, classes) if c == SG for p in x)
             self.assertTrue(a <= 97.5 and b >= top + 2.4, (name, rows))
 
+    def test_a_siding_that_ends_beside_the_road_costs_no_gate(self):
+        for end in (113.0, 115.0, 117.0):
+            tracks = [[(-50.0, 100.0), (300.0, 100.0)], [(-50.0, 104.5), (end, 104.5)]]
+            rows = self.rows(tracks + [[(120.0, 0.0), (120.0, 250.0)]], [SG, SG, "secondary"])
+            self.assertEqual([r[0] for r in rows], ["rrgate"] * 2, end)
+            self.assertTrue(all(railways._line_gap(np.array(t) * 0.9973, r[1:3]) >= 2.2 for r in rows for t in tracks), rows)
+
+    def test_a_gate_beside_a_road_cut_at_its_bend(self):
+        for cut, bend in ((98.0, 16), (98.0, 25), (101.0, -16), (101.0, -25), (107.0, 30), (107.0, -30)):
+            u = np.array([np.sin(np.radians(bend)), np.cos(np.radians(bend))])
+            on = tuple(np.array([120.0, cut]) + 120 * u)
+            for ways in ([[(120.0, 0.0), (120.0, cut)], [(120.0, cut), on]], [[(120.0, 0.0), (120.0, cut), (120.0, cut), on, on]]):
+                rows = self.rows([[(-50.0, y), (300.0, y)] for y in (95.5, 100.0, 104.5)] + ways, [SG] * 3 + ["secondary"] * len(ways),
+                                 ["abandoned", "rail", "abandoned"] + [""] * len(ways))
+                self.assertEqual([r[0] for r in rows], ["rrgate"] * 2, (cut, bend, len(ways)))
+                for r in rows:
+                    self.assertGreaterEqual(min(railways._line_gap(np.array(w[:3]), r[1:3]) for w in ways), 3.9, (cut, bend, r))
+
     def test_a_moved_gate_stands_beside_the_road(self):
         """(a road that bends behind the tracks: it stood in the carriageway)"""
         for bend, y0 in ((b, y) for b in (-40, -25, -15, 15, 25, 40) for y in (105.0, 109.0)):

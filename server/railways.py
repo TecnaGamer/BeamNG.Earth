@@ -2037,8 +2037,12 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
         if kit is None and rcls in CROSSING_DATA_ONLY:
             return None                 # (a tram-like line in the street: only where the data says it has devices)
         return "cross" if w else kit or CROSSING_KIT.get(sp.cls, CROSSING_KIT_DEFAULT)
-    for (rfid, sp, line), crs in zip(roads, roadsmod._crossings_by([xy for _f, xy, _c in rails],
-                                                                     [ln for *_, ln in roads])):
+
+    def crossed(ri, q):
+        """Does a road cross track ri near q (a siding may end beside it)?"""
+        return any(k == ri and dnp.hypot(*(np.asarray(p, np.float64) - q)) < CROSSING_NEAR_M for c in crossings for k, _s, p in c)
+    crossings = roadsmod._crossings_by([xy for _f, xy, _c in rails], [ln for *_, ln in roads])
+    for (rfid, sp, line), crs in zip(roads, crossings):
         for ri, _arc_r, pt in crs:
             pt = np.asarray(pt, np.float64)
             if not roadsmod.box_owns(box, pt[0], pt[1]):
@@ -2055,12 +2059,13 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
             new = _crossing_rows(pt, line, rxy, sp, kit, americas, left_hand, ground)
             if RAIL_COLLIDE:            # (a train can run there)
                 new, far = _posts_clear(new, kit, pt, line, sp, roads, [xy for _f, xy, _c in rails], ri,
-                                        lambda k, q: device(k, q, sp), ground)
+                                        lambda k, q: crossed(k, q) and device(k, q, sp), ground)
                 moved += far
             rows += new
     return _one_post(rows, moved)
 
 
+CROSSING_NEAR_M = 15.0      # m from a crossing's posts to the track's place in the road
 CROSSING_POST_FREE_M = 2.5  # m from a track's axis to a crossing's posts (a wagon is 1.6 m wide each side, more in a bend)
 
 
@@ -2070,19 +2075,21 @@ def _posts_clear(rows, kit, pt, line, sp, roads, tracks, own, device, ground):
     of use: device(track, place)), left out where the next has its own, whose posts stand outside."""
     out, moved = [], []
     r = _unit_at(line, pt)
+    line = line[np.r_[True, dnp.sq(np.diff(line, axis=0)).sum(1) > 1e-6]]
     d = np.diff(line, axis=0)
     s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*d.T))])
     for row in rows:
         q = np.array(row[1:3], np.float64)
         along, off = float(((q - pt) * r).sum()), float(r[0] * (q - pt)[1] - r[1] * (q - pt)[0])
-        for k in range(33):
-            if k:                       # (0.5 m on, beside the road as it runs there; straight on past its end)
+        for k, aside in [(0, 0.0)] + [(k, v) for k in range(1, 33) for v in (0.0, 2.0, 4.0)]:
+            if k:                       # (0.5 m on, beside the road as it runs there; straight on past its end, where it
+                                        # may stand in the way that goes on: further aside)
                 a = _arc_at(line, s, pt) + along + (0.5 * k if along > 0.0 else -0.5 * k)
                 i = min(max(int(np.searchsorted(s, a, "right")) - 1, 0), len(d) - 1)
                 u = d[i] / max(s[i + 1] - s[i], 1e-9)
-                q = line[i] + u * (a - s[i]) + np.array([-u[1], u[0]]) * off
+                q = line[i] + u * (a - s[i]) + np.array([-u[1], u[0]]) * (off + (aside if off > 0.0 else -aside))
             by = [n for n, xy in enumerate(tracks) if _line_gap(xy, q) < CROSSING_POST_FREE_M]
-            if any(KIT_RANK.index(device(n, q) or "") >= KIT_RANK.index(kit) for n in by if n != own):
+            if not aside and any(KIT_RANK.index(device(n, q) or "") >= KIT_RANK.index(kit) for n in by if n != own):
                 break
             if by or k and any(_line_gap(xy, q) < w.width / 2 for _f, w, xy in roads):
                 continue

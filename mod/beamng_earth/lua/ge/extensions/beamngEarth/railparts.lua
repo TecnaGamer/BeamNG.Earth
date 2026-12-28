@@ -53,6 +53,7 @@ local gone = {}           -- key -> { routes, state, last, open, idle, left (s) 
 local choices = {}        -- { left (s), { x, y, z }, ... }: places along the route the player chose, through its switches
 local onTrack = {}        -- vehicle id -> { s it has been on a track, x, y }
 local since, count = 0, 0
+local look = false          -- (something changed: look at once, not in CHECK_S)
 local groups, linked = {}, false      -- { { e, j, q, flip }, .., held = a train is in it }: one switch, its halves in the tiles
 
 function M.count() return count end
@@ -85,7 +86,7 @@ function M.add(key, t, routes)
     end
   end
   tiles[key] = e
-  linked, since = false, M.CHECK_S      -- (looked at in the next frame: before its pieces are made, or a ghost under it goes)
+  linked, look = false, true    -- (looked at in the next frame: before its pieces are made, or a ghost under it goes)
   count = count + 1
 end
 
@@ -100,6 +101,7 @@ end
 
 function M.clear()
   tiles, gone, choices, onTrack, count, since = {}, {}, {}, {}, 0, 0
+  look = false
   groups, linked = {}, false
 end
 
@@ -350,9 +352,9 @@ end
 function M.update(dt, vehicles, place)
   if count == 0 then return end
   since = since + dt
-  if since < M.CHECK_S then return end
+  if since < M.CHECK_S and not look then return end
   local step = since
-  since = 0
+  since, look = 0, false
   if type(vehicles) == 'function' then vehicles = vehicles() end
   for _, e in pairs(tiles) do
     local apply, tag = place(e.t)
@@ -378,7 +380,7 @@ function M.update(dt, vehicles, place)
     if hit then
       local o = onTrack[v.id]
       local s = (o and o[1] or 0) + step
-      seen[v.id] = { s, v.x, v.y }
+      seen[v.id] = { s, v.x, v.y, v.z }
       if s >= M.ON_S then
         v.new = s - step < M.ON_S or math.abs(v.x - o[2]) + math.abs(v.y - o[3]) > M.JUMP_M
         trains[#trains + 1] = v
@@ -451,7 +453,7 @@ function M.transform(xf)
   for _, c in ipairs(choices) do
     for _, p in ipairs(c) do p.x, p.y, p.z = xf:apply(p.x, p.y, p.z) end
   end
-  for _, o in pairs(onTrack) do o[2], o[3] = xf:apply(o[2], o[3], 0) end
+  for _, o in pairs(onTrack) do o[2], o[3], o[4] = xf:apply(o[2], o[3], o[4]) end
 end
 
 -- The places every 2 m along a line from vehicle v on, the way it goes (vx, vy), for m at most.
@@ -547,7 +549,7 @@ function M.throw(v, vx, vy)
   w.way.left = M.CHOICE_S
   keep[#keep + 1] = w.way
   choices = keep
-  since = M.CHECK_S
+  look = true
   local p, o = w.way[#w.way], w.way[math.max(#w.way - 3, 1)]
   local d, _, dx, dy, along = M.foot(w.other, p.x, p.y, p.z)
   if d < 0.1 then return 'left' end
