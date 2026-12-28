@@ -20,6 +20,85 @@ use crate::dm::Dm;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
+// The headwall holds the bank back from the bore. Without a bench behind it, removing the
+// floor-to-hill squares leaves an exposed sawtooth edge many metres above the wall. The bench
+// clears the hole test (crown + 0.5 m); the soil behind the lintel laps over it.
+const BENCH: f64 = 0.65;
+const BACK: f64 = 8.0;
+const BLEND: f64 = 12.0;
+const HOOD: f64 = 4.5; // longest collar, including its rake
+
+fn ease(x: f64) -> f64 {
+    let v = x.clamp(0.0, 1.0);
+    v * v * (3.0 - 2.0 * v)
+}
+
+/// One portal's cut in the graded ground, in the floor's datum. s inwards, d across the bore.
+/// Do not fill hollows, extend the slab out onto the road, or remove the earth over a crossing.
+fn mouth_cut(s: f64, d: f64, half: f64, floor: f64, th: f64, square: f64, z: f64) -> f64 {
+    // All four vertices of a square meeting the threshold, including those outside the collar.
+    let apron = 1.5 * square;
+    let side = d - half - apron;
+    if side >= 2.0 || s <= -HOOD - 2.0 || s >= BACK + BLEND { return z; }
+    let (cap, weight) = if s <= apron {
+        // Leave the actual grading on the approach. A bank several metres high there is not
+        // the approach: bring it down to the road, not a hole in front of the floor slab.
+        if s < 0.0 && z <= floor + 0.15 - 0.12 * s { return z; }
+        (floor - 0.02, ease((s + HOOD + 2.0) / 2.0))
+    } else {
+        (floor + th + BENCH, ease((BACK + BLEND - s) / BLEND))
+    };
+    if z <= cap { return z; }
+    z + weight * ease(1.0 - side / 2.0) * (cap - z)
+}
+
+/// Ends are rows of two consecutive XYZ points (mouth first), wall half-span and roof height.
+/// Grade in one pass over the points near each end. Another road's carriageway and its support
+/// samples stay intact; the approach itself is not in `roads` (roads._portal_neighbours).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn portal_ground(py: Python<'_>, mut z: numpy::PyReadwriteArray1<'_, f64>, x: PyReadonlyArray1<'_, f64>,
+                     y: PyReadonlyArray1<'_, f64>, ends: PyReadonlyArray2<'_, f64>, roads: PyReadonlyArray2<'_, f64>,
+                     half: PyReadonlyArray1<'_, f64>, square: f64) -> PyResult<()> {
+    let (z, x, y, ends, roads, half) = (z.as_slice_mut()?, x.as_slice()?, y.as_slice()?, ends.as_array(),
+                                       roads.as_array(), half.as_slice()?);
+    if z.len() != x.len() || z.len() != y.len() || ends.ncols() != 8 || roads.ncols() != 4 || roads.nrows() != half.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("portal_ground: inconsistent columns"));
+    }
+    py.detach(|| {
+        let mut mouths = Vec::with_capacity(ends.nrows());
+        for e in ends.rows() {
+            let (dx, dy) = (e[3] - e[0], e[4] - e[1]);
+            let len = dx.dhypot(dy);
+            if len < 1e-6 { continue; }
+            let (tx, ty, grade) = (dx / len, dy / len, (e[5] - e[2]) / len);
+            let reach = (BACK + BLEND).dhypot(e[6] + 1.5 * square + 2.0);
+            let mut keep = Vec::new();
+            for (p, &hw) in roads.rows().into_iter().zip(half) {
+                let w = hw + std::f64::consts::SQRT_2 * square;
+                if crate::seg_dist(p[0], p[1], p[2], p[3], e[0], e[1]) <= reach + w {
+                    keep.push([p[0], p[1], p[2], p[3], w]);
+                }
+            }
+            mouths.push((e, tx, ty, grade, reach, keep));
+        }
+        // Overlapping wing slopes (and the same bore in two cells) cut the original bank once.
+        for (i, zi) in z.iter_mut().enumerate() {
+            let base = *zi;
+            for (e, tx, ty, grade, reach, keep) in &mouths {
+                let (rx, ry) = (x[i] - e[0], y[i] - e[1]);
+                if rx.abs() > *reach || ry.abs() > *reach { continue; }
+                let s = tx * rx + ty * ry;
+                let cut = mouth_cut(s, (ty * rx - tx * ry).abs(), e[6], e[2] + s * grade, e[7], square, base);
+                if cut < *zi && !keep.iter().any(|r| crate::seg_dist(r[0], r[1], r[2], r[3], x[i], y[i]) <= r[4]) {
+                    *zi = cut;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
 /// Material codes of the triangles (the glue maps them: roadmesh.tunnel).
 pub const M_FACE: i64 = 0;      // the structure's concrete / stone
 pub const M_SOIL: i64 = 1;      // ground on a cover's top
@@ -401,6 +480,39 @@ fn mesh_out<'py>(py: Python<'py>, m: Mesh) -> (Bound<'py, PyArray2<f64>>, Bound<
      m.m.into_pyarray(py))
 }
 
+/// Soil from the back of a full bore's lintel to the bench, following the first roof grade.
+/// The outer columns keep the same limits as the headwall, including a crossing road's cap.
+fn brow(m: &mut Mesh, f: &Frame, pr: &Prm, face_x: &[f64], face_g: &[f64], profile: [f64; 3]) {
+    if !face_g.iter().any(|&h| h > pr.th + BENCH) { return; }
+    let [grade, length, uv] = profile;
+    let back = BACK.min(length * 0.5) - pr.inner_from;
+    if back <= pr.wall_t { return; }
+    let top = headwall_top(pr, face_x, face_g);
+    let extent = pr.hw + pr.flat.max(pr.collar_t);
+    for pair in top.windows(2) {
+        let ((x0, t0), (x1, t1)) = (pair[0], pair[1]);
+        if x0 < -extent || x1 > extent { continue; }
+        let crown = |s: f64| pr.th + (pr.inner_from + s) * grade;
+        let edge = |x: f64, t: f64, s: f64| {
+            let h = (crown(s) + BENCH + 0.15).min(t - 0.04);
+            (f.w(x, -s, h), [x, s])
+        };
+        // Never put a return across the opening, even on a steep grade under a capped road.
+        let lower = |x: f64, s: f64| (f.w(x, -s, crown(s) + 0.15), [x, s]);
+        if t0.min(t1) < crown(pr.wall_t).max(crown(back)) + 0.2 { continue; }
+        let (a, b) = (edge(x0, t0, pr.wall_t), edge(x1, t1, pr.wall_t));
+        let (c, d) = (edge(x1, t1, back), edge(x0, t0, back));
+        m.quad([a, b, c, d], Look::Dir(f.up()), M_SOIL, uv);
+        m.quad([d, c, lower(x1, back), lower(x0, back)], Look::Dir([-f.o[0], -f.o[1], 0.0]), M_SOIL, uv);
+        for (x, front, rear, sign) in [(x0, a, d, -1.0), (x1, b, c, 1.0)] {
+            if x == sign * extent {
+                m.quad([front, rear, lower(x, back), lower(x, pr.wall_t)],
+                       Look::Dir([sign * f.u[0], sign * f.u[1], 0.0]), M_SOIL, uv);
+            }
+        }
+    }
+}
+
 /// roadmesh.tunnel's portal structure: `portal` for the mouth at p (its floor's centre, the mesh's coordinates) with
 /// unit vectors left / out; prm as Prm::from_slice. (positions (n, 3), triangles (m, 3), uvs (n, 2), material code
 /// per triangle: 0 the structure, 1 soil.)
@@ -419,8 +531,11 @@ pub fn portal_mesh<'py>(py: Python<'py>, p: [f64; 3], left: [f64; 2], out: [f64;
     let sv = sec.as_array();
     let sec: Vec<[f64; 2]> = (0..sv.shape()[0]).map(|i| [sv[[i, 0]], sv[[i, 1]]]).collect();
     let f = Frame { p, u: left, o: out };
-    let m = portal(&f, &prm, &sec, face_x.as_slice()?, face_g.as_slice()?, wing_s.as_slice()?, wing_l.as_slice()?,
-                   wing_r.as_slice()?, road_z.as_slice()?);
+    let mut m = portal(&f, &prm, &sec, face_x.as_slice()?, face_g.as_slice()?, wing_s.as_slice()?, wing_l.as_slice()?,
+                       wing_r.as_slice()?, road_z.as_slice()?);
+    if let Some(&[grade, length, uv, ..]) = pv.get(19..) {
+        brow(&mut m, &f, &prm, face_x.as_slice()?, face_g.as_slice()?, [grade, length, uv]);
+    }
     Ok(mesh_out(py, m))
 }
 

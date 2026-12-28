@@ -2,6 +2,7 @@
 terrain block's holes at the portals."""
 import math
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -58,6 +59,52 @@ class Profile(unittest.TestCase):
 
 
 class Holes(unittest.TestCase):
+    def test_a_diagonal_threshold_keeps_ground_in_front_of_the_slab(self):
+        xy = np.array([[0.2, 0.2], [20.2, 20.2]])
+        u = np.zeros((64, 64))
+        for axis in (xy, xy[::-1]):
+            part = ("a", Spec(7., "paved", False, "primary"), axis, np.zeros(2), 0.)
+            mask = roads.tunnel_hole_mask([part], u, 0., 0., 1.)
+            self.assertFalse(mask[32, 32], "the south-west corner is in front of the floor")
+            self.assertTrue(mask[33, 33], "under the slab")
+
+    def test_an_unextended_copy_does_not_fill_a_lengthened_underpass(self):
+        from test_roads import FRAME, features
+        for direction in (1, -1):
+            f = features([[(-80., 0.), (0., 0.), (14., 0.)][::direction]], ["residential"],
+                         widths=[(0, 5.5)], ids=["a"])
+            parts = [("a.1#0", Spec(5.5, "paved", False, "residential"),
+                      np.array([[0., 0.], [60., 0.]]), np.zeros(2), 0.)]
+            mask = roads.spare_carriageways(np.ones((64, 64), bool), parts, [f], FRAME, 0., 0., 1.)
+            self.assertTrue(mask[32, 35], "the true entrance must stay open")
+            self.assertFalse(mask[32, 10], "keep the ground well before the portal")
+
+    def test_the_approach_end_does_not_restore_a_pillar_but_the_road_over_stays(self):
+        from test_roads import FRAME, features
+        # The mapped ground ends 3.5 m short of the portal. Its 7 m round end reaches
+        # past the face and into the cut, even though no other road is there.
+        f = features([[(-30, 0), (-3.5, 0)], [(15, -30), (15, 30)]], ["motorway", "residential"],
+                     widths=[(0, 14.), (1, 7.)], ids=["a", "cross"])
+        u = np.full((64, 64), 1.)
+        for fid in ("a.1#0", "a~lanes000000000-500000000.1#0"):
+            parts = [(fid, Spec(14., "paved", False, "motorway"), np.array([[0., 0.], [30., 0.]]), np.zeros(2), 0.)]
+            mask = roads.tunnel_hole_mask(parts, u, 0., 0., 1.)
+            mask = roads.spare_carriageways(mask, parts, [f], FRAME, 0., 0., 1.)
+            self.assertTrue(mask[32, 34], "road-to-vault square in the centre of the portal")
+            self.assertFalse(mask[32, 47], "carriageway of another road")
+
+    def test_the_outer_lane_at_a_bend_is_clear_but_the_road_over_it_stays(self):
+        xy = np.array([[-20., 0.], [0., 0.], [14., 14.]])
+        u = np.full((64, 64), 11.)     # a metre of ground in the tube
+        u[28:30, 33:35] = 19.         # a square wholly above its vault
+        for line_ in (xy, xy[::-1]):
+            part = ("t", Spec(9., "paved", False, "primary"), line_, np.full(3, 10.), 0.)
+            m = roads.tunnel_hole_mask([part], u, 0., 0., 1.)
+            self.assertTrue(m[30, 32], "centre (0.5, -1.5) projects outside both segments")
+            self.assertFalse(m[28, 33], "ground above the roof")
+            self.assertFalse(m[25, 36], "outside the tube")
+            self.assertFalse(m[32, 11], "the approach before the portal")
+
     def test_a_cut_into_a_cliff_opens(self):
         # GitHub #403 (Malibu Canyon Road): the road at the cliff's foot, the next sample far over the vault: no sample
         # between floor and vault, yet the square from the road up the cliff stood across the opening. The squares
@@ -117,6 +164,38 @@ class Mesh(unittest.TestCase):
         cen = P[tri].mean(axis=1)
         to_axis = np.c_[np.zeros(len(cen)), -cen[:, 1], 5.0 + roadmesh.TUNNEL_H / 2 - cen[:, 2]]
         self.assertTrue(((nrm * to_axis).sum(1) > -1e-9).all())
+
+    def test_exported_partial_cover_leaves_both_portals_clear(self):
+        import cdae
+        import portals
+        import shells
+
+        xyz = np.c_[line(0, 80), np.full(21, 5.)]
+        ch = roads._chunk(roads.TUNNEL, 9., xyz)
+        ch.update(fixed=True, deck=True, tunnel=True, portal=[True, True],
+                  ground=np.where((xyz[:, 0] < 16) | (xyz[:, 0] > 64), 9., 25.).tolist())
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(shells, "ON", True), mock.patch.object(portals, "ON", True):
+            tube = roadmesh.tunnel([ch], (0., 0., 0.))
+            deck = roadmesh.deck([ch], (0., 0., 0.))
+            roads.write_tile(d, "/v", 1, 0, 0, [ch], deck_mesh=deck, tunnel_mesh=tube)
+
+            def faces(kind):
+                shape = cdae.read(Path(d) / f"{kind}_1_0_0.cdae")
+                arrays = [cdae.mesh_arrays(m) for m in shape["meshes"] if m["type"] == 0]
+                return np.concatenate([a["verts"][a["indices"].reshape(-1, 3)] for a in arrays])
+
+            t = faces("tunnel")
+            slab = faces("deck")
+        for x in (0., 80.):
+            end = t[np.abs(t[:, :, 0] - x).min(1) < 24.]
+            lo, hi = end.min(1), end.max(1)
+            lanes = (lo[:, 1] < 4.) & (hi[:, 1] > -4.)
+            self.assertFalse((lanes & (hi[:, 2] > 5.1) & (lo[:, 2] < 9.5)).any(), x)
+            self.assertTrue((lanes & (lo[:, 2] > 11.)).any(), "vault")
+            self.assertTrue(((lo[:, 2] <= 5.1) & (hi[:, 2] > 9.5)).any(), "walls")
+            floor = slab[np.abs(slab[:, :, 0] - x).min(1) < 1.]
+            self.assertAlmostEqual(float(floor[:, :, 2].max()), 5., delta=.02)
+            self.assertLess(float(floor[:, :, 2].min()), 4.9, "solid slab")
 
     def test_no_tunnel_no_mesh(self):
         ch = roads._chunk(roads.DECK, 7.0, np.c_[line(0, 40), np.full(11, 5.0)])
@@ -233,6 +312,73 @@ class PortalCover(unittest.TestCase):
 
 
 class ArchRaise(unittest.TestCase):
+    def test_a_box_away_from_the_anchor_meets_the_approach_at_both_ends(self):
+        import geodesy
+        import geotiles
+        frame = geodesy.EnuFrame(0., 0.)
+        axis = np.array([[5000., 0.], [5060., 0.]])
+        part = ("a.0#0", Spec(10., "paved", False, "motorway"), axis, np.full(2, 40.), 0.)
+        tun = types.SimpleNamespace(parts=lambda cells, box: [part], heights={part[0]: 5.}, mouths={})
+        for x, inward in ((5000., 1.), (5060., -1.)):
+            # An intact approach, a bank crossing the shoulder before the collar, the
+            # ground supporting the leading edge, then the back of the opening.
+            pts = np.array([[x - inward, 0., 40.], [x - 2 * inward, 5., 47.],
+                            [x + inward, 0., 40.], [x + 5 * inward, 0., 40.]])
+            la, lo, z = geotiles.world_to_geodetic(frame, pts)
+            got = roads._block_arch_raise(tun, lambda key: None, frame, la, lo, z, (4990., -10., 5070., 10.))
+            up = frame.geodetic_to_enu(la, lo, got)[2]
+            np.testing.assert_allclose(up[:3], 40., atol=0.03)
+            self.assertGreater(up[3], 45.5, "intact soil over the box")
+
+    def test_the_portal_bench_preserves_a_crossing_and_the_rest_of_the_hill(self):
+        from test_roads import FRAME, features
+        f = features([[(12., -40.), (12., 40.)]], ["residential"], widths=[(0, 5.)])
+        part = ("b.2#0", Spec(10., "paved", False, "motorway"), np.array([[0., 0.], [80., 0.]]), np.zeros(2), 0.)
+        x = np.array([-3., 0., 4., 12., 24., 4.])
+        y = np.array([4.5, 0., 0., 0., 0., 20.])
+        before = np.full(len(x), 25.)
+        ground = roads.arch_raise([part], {}, x, y, before, frame=FRAME, cells=[f])
+        np.testing.assert_allclose(ground[:2], 0., atol=0.03)
+        self.assertGreater(ground[2], roadmesh.TUNNEL_H + roads.TUNNEL_HOLE_MARGIN)
+        self.assertLess(ground[2], roadmesh.TUNNEL_H + 1.)
+        np.testing.assert_array_equal(ground[3:], before[3:])
+
+    def test_a_motorway_between_tunnels_still_protects_the_road_over_another_bore(self):
+        from test_roads import FRAME, features
+        sp = Spec(10., "paved", False, "motorway")
+        across = ("minor.1#0", sp, np.array([[0., 0.], [80., 0.]]), np.zeros(2), 0.)
+        distant = ("upper.2#0", sp, np.array([[12., 50.], [12., 120.]]), np.full(2, 25.), 0.)
+        for direction in (1, -1):
+            f = features([[(12., -60.), (12., 50.)][::direction]], ["motorway"], widths=[(0, 10.)], ids=["upper"])
+            for parts in ([across], [across, distant], [distant, across]):
+                x = np.array([8., 12., 16., 0.])
+                out = roads.arch_raise(parts, {}, x, np.zeros(4), np.full(4, 25.), frame=FRAME, cells=[f])
+                np.testing.assert_array_equal(out[:3], 25.)
+                self.assertLess(out[3], .05)
+                mask = roads.spare_carriageways(np.ones((64, 64), bool), parts, [f], FRAME, 0., 0., 1.)
+                self.assertFalse(mask[32, 44])
+
+    def test_low_arch_cover_includes_the_outside_of_a_bend(self):
+        xy = np.array([[-12., 0.], [0., 0.], [10., 10.]])
+        for line_ in (xy, xy[::-1]):
+            part = ("a", Spec(6., "paved", False, "residential"), line_, np.full(3, 10.), 0.)
+            ground = roads.arch_raise([part], {"a": 4.}, np.array([.5, .5]), np.array([-2., -10.]), np.full(2, 10.))
+            self.assertGreaterEqual(ground[0], 14.5)
+            self.assertEqual(ground[1], 10.)
+
+    def test_low_arch_uses_the_actual_floor_to_roof_edge_at_a_skew_threshold(self):
+        # The grid was graded at road elevation, but its square coordinates
+        # are projected at zero. A vertex 3 mm beyond the nominal line is low.
+        xy = np.array([[-.003, 0.], [18., 0.]])
+        u = np.full((64, 64), 15.)
+        u[:, :36] = 10.
+        for line_ in (xy, xy[::-1]):
+            part = ("a", Spec(6., "paved", False, "residential"), line_, np.full(2, 10.), 0.)
+            mask = roads.tunnel_hole_mask([part], u, 0., 0., 1., {"a": 4.})
+            self.assertTrue(mask[32, 35])
+            self.assertFalse(mask[32, 36])
+            self.assertFalse(mask[32, 31])
+
     def test_ground_over_a_low_arch_stays_over_its_vault(self):
         xy = np.array([[0.0, 0.0], [30.0, 0.0]])
         part = ("a", Spec(7.0, "paved", False, "residential"), xy, np.array([10.0, 10.0]), 0.0)
@@ -280,6 +426,24 @@ class Sections(unittest.TestCase):
         self.assertTrue((k[(s > 64) & (s < 96)] == 1).all())
         self.assertTrue((k[(s > 204) & (s < 296)] == 2).all())
         self.assertTrue((k[(s < 56) | ((s > 104) & (s < 196)) | (s > 304)] == 0).all())
+
+    @mock.patch.object(roads, "BURY_ON", True)
+    def test_fast_buried_approaches_use_available_run_without_losing_cover(self):
+        s = np.arange(0., 1001., 4.)
+        g = np.full_like(s, 20.)
+        # A long open cutting at each end of a buried middle leaves room to start down earlier.
+        side = np.where((s >= 300.) & (s <= 700.), g, g + 5.)
+        def solve(kmh, ground):
+            return roads.tunnel_sections(s, g, sides=(ground, ground), kmh=kmh)[0]
+        slow, fast = solve(50., side), solve(120., side)
+        self.assertGreater(np.max(np.abs(np.diff(slow))) / 4., 0.055)
+        self.assertLessEqual(np.max(np.abs(np.diff(fast))) / 4., 0.0401)
+        self.assertTrue(np.all(fast <= slow + 1e-8))
+        np.testing.assert_array_equal(fast[[0, -1]], g[[0, -1]])
+        # No open run: a shallower descent would lift the existing box into the street.
+        tight = solve(120., g)
+        np.testing.assert_allclose(tight, solve(None, g), atol=1e-8)
+        self.assertGreater(g[125] - tight[125], 6.)
 
     def test_short_gaps_merge(self):
         s, g = self.ground()
@@ -485,6 +649,20 @@ class TwinTunnels(unittest.TestCase):
 
 
 class FloorAt(unittest.TestCase):
+    def test_curved_floor_has_one_cross_section_on_both_sides_of_a_tile_cut(self):
+        xy = np.array([[-40., -2.], [-8., -.1], [-1., 0.], [1., 0.], [7., -.1], [41., -3.]])
+        for path in (xy, xy[::-1]):
+            part = ("a#0", Spec(8., "paved", False, "primary"), path, np.full(len(path), 12.), 0.)
+            view = types.SimpleNamespace(parts=lambda cells, box: [part], height=lambda fid: 5.)
+            for lo, hi in ((-50., 0.), (0., 50.)):
+                chunks = roads._tunnel_chunks(view, [], (lo, -20., hi, 20.))
+                slab = next(ch for ch in chunks if ch.get("tunnel") and ch.get("deck"))
+                left, right, *_ = roadmesh.ribbons([slab])[0]
+                cut = 0 if slab["n"][0][0] == 0. else -1
+                corners = np.array([left[cut], right[cut]])
+                np.testing.assert_allclose(corners[:, 0], 0., atol=1e-6)
+                np.testing.assert_allclose(sorted(corners[:, 1]), [-4., 4.], atol=1e-6)
+
     def test_in_the_tube_and_beside_it(self):
         # a teleport into a park arch: the car on its floor, not the soil over it
         part = ("a", Spec(7.0, "paved", False, "residential"), np.array([[-20.0, 0.0], [20.0, 0.0]]),
@@ -540,6 +718,95 @@ class PortalClearTest(unittest.TestCase):
             (a, b), = self.ends([[(0, -40), (0, 7)], [(-200, 0), (200, 0)]], ["service", "trunk"], [(0, "is_tunnel")])
         self.assertAlmostEqual(a[1], -40.0, delta=0.1)
         self.assertAlmostEqual(b[1], 7.0, delta=0.1)
+
+
+@mock.patch.object(roads, "MAPPED_RANGES", lambda: True)
+class RoadUnderpass(unittest.TestCase):
+    """Short mapped bores whose ends, and hence sampled portal heights, fall in the upper carriageways."""
+
+    @staticmethod
+    def layer(upper, classes, sign=None):
+        from test_roads import features, rules
+        f = features([[(-180., 0.), (180., 0.)]] + upper, ["unclassified"] + classes,
+                     widths=[(0, 5.5)] + [(i + 1, 12.) for i in range(len(upper))],
+                     flags=[(0, "is_tunnel", .45, .55)])
+        if sign is not None:
+            f.rules["max_height_m"] = rules([(0, sign, .45, .55)], "float")
+        return f
+
+    def test_skew_divided_carriageways_keep_their_cover_and_the_lower_road(self):
+        from test_roads import FRAME, LON, M_LON
+        import navgraph
+        upper = [[(x - 24., -80.), (x + 24., 80.)] for x in (-8., 8.)]
+
+        def ground(la, lo):
+            x = (np.asarray(lo) - LON) * M_LON
+            return np.where(np.abs(x) < 18., 7., np.where(x < 0., 0., 4.))
+
+        for sign in (None, 2.6):
+            with self.subTest(sign=sign):
+                f = self.layer(upper, ["motorway", "motorway"], sign)
+                raw = roads.tag_level_ranges(f, 0)
+                tube, = roads.tunnel_parts(f, 0)
+                start, end = roads.ground_parts(f, 0)
+                np.testing.assert_array_equal(start[-1], tube[0])
+                np.testing.assert_array_equal(end[0], tube[-1])
+                self.assertEqual(roads.tag_level_ranges(f, 0), raw)
+                tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+                box = (-200., -100., 200., 100.)
+                parts = tp.parts([f], box)
+                self.assertFalse(tp.open_parts([f], box), "a trench would grade through the upper road")
+                (fid, spec, xy, z, _), = parts
+                x = xy[:, 0]
+                self.assertLess(x[0], -22.)
+                self.assertGreater(x[-1], 22.)
+                th = tp.heights[fid]
+                vault = roadmesh._tunnel_section(spec.width / 2 + roadmesh.TUNNEL_SHOULDER, th, low=True)[2:-2]
+                edge = np.interp(spec.width / 2, vault[::-1, 0], vault[::-1, 1])
+                self.assertGreaterEqual(edge, sign or roads.CLEAR_MINOR_M)
+                if sign:
+                    self.assertLess(edge, roads.CLEAR_MINOR_M, "do not excavate for an unsigned truck height")
+                # Include both sides of each 12 m road and the far corners of the skewed roof.
+                for centre in (-8., 8.):
+                    at = np.linspace(centre - 7.4, centre + 7.4, 17)
+                    self.assertLessEqual(np.interp(at, x, z).max() + th + roads.BORE_FIT_M, 7.01)
+                self.assertLessEqual((np.abs(np.diff(z)) / np.diff(x)).max(), roads.DIP_GRADE_MAX + 1e-4)
+                row, = tp.approaches.values()
+                self.assertEqual({last for last, *_ in row}, {False, True})
+                for last, la, lo, h, _ in row:
+                    arm_x, _, arm_z = FRAME.geodetic_to_enu(la, lo, h)
+                    i, j = (-1, -2) if last else (0, 1)
+                    self.assertAlmostEqual(arm_z[0], z[i], delta=.001)
+                    into = (z[i] - z[j]) / (x[i] - x[j])
+                    out = (arm_z[1] - arm_z[0]) / (arm_x[1] - arm_x[0])
+                    self.assertLess(abs(into - out), .025, "one grade through each portal")
+                with mock.patch.object(navgraph, "AI_TUNNELS", False):
+                    closed, opened = navgraph.tunnel_floors(tp, [f], box)
+                    graph = navgraph.build(FRAME, [f], ground, (0., 0.), tunnels=closed, open_tunnels=opened)
+                nodes = graph["nodes"]
+                across = [(nodes[a], nodes[b]) for a, b, *_ in graph["edges"]
+                          if abs(nodes[a][1]) < .2 and abs(nodes[b][1]) < .2 and nodes[a][0] * nodes[b][0] <= 0.]
+                self.assertTrue(across, "the covered lower road must not disappear from traffic")
+                inside = [q for edge in across for q in edge if x[0] < q[0] < x[-1]]
+                self.assertTrue(inside, "traffic needs a floor node, not just a chord between approaches")
+                for q in inside:
+                    self.assertAlmostEqual(q[2], np.interp(q[0], x, z), delta=.1)
+
+    def test_a_near_junction_keeps_a_road_up_to_the_portal(self):
+        from test_roads import LON, M_LON
+        f = self.layer([[(10., -80.), (10., 80.)], [(35., 0.), (40., 20.)]], ["motorway", "service"])
+        tube, = roads.tunnel_parts(f, 0)
+        east = (tube[-1, 0] - LON) * M_LON
+        self.assertGreaterEqual(east, 22. - .01, "beyond the shoulder and mouth cut")
+        self.assertLessEqual(east, 23. + .01, "the last twelve metres belong to the approach")
+
+    def test_no_extension_for_parallel_or_incomplete_roads_or_across_a_junction(self):
+        through = [(10., -80.), (10., 80.)]
+        for upper in ([[(-80., 2.), (80., 2.)]], [[(10., -80.), (10., 2.)]],
+                      [through, [(20., 0.), (25., 20.)]]):
+            with self.subTest(upper=upper):
+                f = self.layer(upper, ["motorway", "service"][:len(upper)])
+                self.assertEqual(roads.level_ranges(f, 0), roads.tag_level_ranges(f, 0))
 
 
 class FloorPadTest(unittest.TestCase):

@@ -10,10 +10,10 @@
 //!   long as its grade ceiling and a vertical curve need, so that it changes height smoothly (see `equalise_nodes`);
 //! - a **window rule**: where a point's neighbours `win_n` m before and after stand within `win_h` of each other, the
 //!   point may not stand more than `win_h` outside them (no bump or pit a road of that class could not have);
-//! - a **grade ceiling** per class (`gmax`): the profile of every road is brought under it, and so is the step to the
+//! - a **grade ceiling** per class (`gmax`), tighter at high posted speeds: the profile is brought under it, as is the step to the
 //!   road it joins (the end of a side road is tied to the nearest vertex of the road it meets, within a cross slope);
 //! - what the ground itself has is left alone: a stretch may be as steep as the natural profile (`base`, the plan
-//!   before the later passes) was there plus 2 %, so a real pass road is not flattened, only what the passes added;
+//!   before the later passes) was there plus 2 %. Where speed tightens the limit, allow a sustained climb but no bonus;
 //! - designed shapes (a point more than `designed_tol` from its natural height: an approach fill, an underpass dip) and
 //!   bridge abutments are stiff: the roads around them give way first, so a clearance they were solved for stays.
 //!
@@ -22,6 +22,7 @@
 //! met (a ramp that has no room: the other end of the road is pinned too), the least violated profile is returned and
 //! the worst remaining violation is in the stats, for the caller to log. Pure and deterministic.
 use crate::dm::Dm;
+use roadsys::prof::{comfort_curvature, grade_for_speed};
 
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -67,6 +68,7 @@ pub struct Inp<'a> {
     pub base: &'a [f64],
     pub off: &'a [usize],
     pub gmax: &'a [f64],
+    pub kmh: &'a [f64], // optional mapped limits (km/h). Empty or zero: class policy only.
     pub win_n: &'a [f64],
     pub win_h: &'a [f64],
     pub rank: &'a [i64],
@@ -91,6 +93,7 @@ struct Edge {
     j: usize,
     aim: f64, // allowed |dz| in the first projection
     tol: f64, // allowed |dz| in the end
+    report: f64, // the speed target still counts where a designed shape has priority over it
 }
 
 /// Moves z[i] and z[j] together until |dz| <= tol, each by its share (the stiffer one moves less). Returns the excess.
@@ -157,6 +160,16 @@ fn solve(z: &mut [f64], w: &[f64], chain: &[Edge], links: &[Edge], fin: bool) {
     levels.dedup();
     for &lv in &levels {
         let pts: Vec<usize> = (0..n).filter(|&i| w[i] == lv).collect();
+        // Two abutments can be closer than the run their step needs. Hold both and report the
+        // shortfall rather than projecting the two ends of a short piece away from their decks.
+        if lv >= ABUT_W {
+            for &i in &pts {
+                u[i] = z[i];
+                l[i] = z[i];
+            }
+            relax(&mut u, &mut l, chain, links, fin);
+            continue;
+        }
         for &i in &pts {
             if l[i] > u[i] {
                 z[i] = 0.5 * (l[i] + u[i]); // the stiffer ones disagree here: halfway (the stats show it)
@@ -216,11 +229,63 @@ fn box_blur(d: &mut [f64], r: usize, passes: usize) {
     }
 }
 
+/// Clipping a short rise to a grade ceiling alone leaves two sharp grade breaks. On the free stretch
+/// between holds, bound the rate of change of grade at the segment midpoints. The lower and upper
+/// envelopes both satisfy the curvature limit; blend them to keep the exact rise of each affected
+/// interval. Do not spread an unavoidable steep grade or cut more than the class window allows.
+fn ease_grade_breaks(s: &[f64], z: &mut [f64], grade: f64, curve: f64, max_move: f64, env: &mut Vec<[f64; 2]>) {
+    if z.len() < 3 || max_move <= 0.0 { return; }
+    env.clear();
+    let mut broken = false;
+    for i in 0..z.len() - 1 {
+        let d = s[i + 1] - s[i];
+        if d < 1e-6 { return; }
+        let m = (z[i + 1] - z[i]) / d;
+        let mut pair = [m, m];
+        if i > 0 {
+            let step = 0.5 * (s[i + 1] - s[i - 1]) * curve;
+            pair = [m.min(env[i - 1][0] + step), m.max(env[i - 1][1] - step)];
+            broken |= pair[1] - pair[0] > 1e-10;
+        }
+        env.push(pair);
+    }
+    if !broken { return; }
+    for i in (0..env.len() - 1).rev() {
+        let step = 0.5 * (s[i + 2] - s[i]) * curve;
+        env[i][0] = env[i][0].min(env[i + 1][0] + step);
+        env[i][1] = env[i][1].max(env[i + 1][1] - step);
+    }
+    let mut i = 0;
+    while i < env.len() {
+        if env[i][1] - env[i][0] <= 1e-10 { i += 1; continue; }
+        let start = i;
+        let (mut lo, mut hi, mut peak) = (0.0, 0.0, 0.0_f64);
+        while i < env.len() && env[i][1] - env[i][0] > 1e-10 {
+            let ds = s[i + 1] - s[i];
+            lo += env[i][0] * ds;
+            hi += env[i][1] * ds;
+            peak = peak.max(env[i][1]).max(-env[i][0]);
+            i += 1;
+        }
+        if peak > grade + 0.001 { continue; }
+        let mix = ((z[i] - z[start] - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let (mut h, mut move_m) = (z[start], 0.0_f64);
+        for j in start..i - 1 {
+            let [a, b] = env[j];
+            h += (a + mix * (b - a)) * (s[j + 1] - s[j]);
+            env[j][0] = h - z[j + 1];
+            move_m = move_m.max(env[j][0].abs());
+        }
+        let share = if move_m > max_move { max_move / move_m } else { 1.0 };
+        for j in start..i - 1 { z[j + 1] += share * env[j][0]; }
+    }
+}
+
 /// The worst excess over each edge's final limit, how many edges exceed it, and the point of the worst.
 fn violations(z: &[f64], chain: &[Edge], links: &[Edge]) -> (usize, f64, usize) {
     let (mut n, mut worst, mut at) = (0usize, 0.0f64, 0usize);
     for e in chain.iter().chain(links.iter()) {
-        let ex = (z[e.j] - z[e.i]).abs() - e.tol;
+        let ex = (z[e.j] - z[e.i]).abs() - e.report;
         if ex > 0.02 {
             n += 1;
             if ex > worst {
@@ -303,13 +368,17 @@ fn ease_end(inp: &Inp, nodes: &Ends, s: &[f64], z: &mut [f64], e: usize, step: f
         (h[b] - h[a]).abs() / (s[b] - s[a]).max(1.0)
     };
     let (own, natural) = (own_at(&*z), own_at(inp.base));
-    let allowed = (AIM * inp.gmax[start]).max(natural + NATURAL_SLOPE_ALLOW);
+    let kmh = inp.kmh.get(start).copied().unwrap_or(0.0);
+    let grade = grade_for_speed(inp.gmax[start], kmh);
+    let bonus = if grade < inp.gmax[start] { 0.0 } else { NATURAL_SLOPE_ALLOW };
+    let allowed = (AIM * grade).max(natural + bonus);
     let add = (allowed - own).max(EASE_MIN_ADD);
     let pi = std::f64::consts::PI;
     let end_i = if e % 2 == 0 { o0 } else { o1 - 1 };
     let (now, target) = (z[end_i] - inp.base[end_i], z[end_i] + step - inp.base[end_i]); // over the natural height
     let d = step.abs().max(target.abs().min(now.abs() + step.abs()));
-    let want = (pi * d / (2.0 * add)).max(pi * (d / (2.0 * EASE_CURVATURE)).sqrt()).max(EASE_MIN_M);
+    let curve = EASE_CURVATURE.min(comfort_curvature(kmh));
+    let want = (pi * d / (2.0 * add)).max(pi * (d / (2.0 * curve)).sqrt()).max(EASE_MIN_M);
     // the way along the chain: (plan, entered at its first point?)
     let mut way: Vec<(usize, bool)> = vec![(start, e % 2 == 0)];
     let mut room = 0.0;
@@ -491,7 +560,7 @@ pub fn guard(inp: &Inp, reach: f64, designed_tol: f64, node_max: f64) -> (Vec<f6
                 }
                 if bd <= lim && (inp.base[e] - inp.base[bv]).abs() <= node_max {
                     let tol = LINK_BASE_M + LINK_CROSS * bd;
-                    links.push(Edge { i: e, j: bv, aim: tol, tol });
+                    links.push(Edge { i: e, j: bv, aim: tol, tol, report: tol });
                     linked[e] = true;
                 }
             }
@@ -520,11 +589,24 @@ pub fn guard(inp: &Inp, reach: f64, designed_tol: f64, node_max: f64) -> (Vec<f6
         if inp.gmax[p] <= 0.0 {
             continue;
         }
-        for i in inp.off[p]..inp.off[p + 1].saturating_sub(1) {
+        let grade = grade_for_speed(inp.gmax[p], inp.kmh.get(p).copied().unwrap_or(0.0));
+        let (o0, o1) = (inp.off[p], inp.off[p + 1]);
+        let (mut a, mut b) = (o0, o0);
+        for i in o0..o1.saturating_sub(1) {
             let l = (s[i + 1] - s[i]).max(0.25);
-            let bs = (inp.base[i + 1] - inp.base[i]).abs() / l;
-            let tol = inp.gmax[p].max(bs + NATURAL_SLOPE_ALLOW) * l;
-            let aim = (AIM * inp.gmax[p]).max(bs + NATURAL_SLOPE_ALLOW) * l;
+            let natural = if grade < inp.gmax[p] {
+                // Read a sustained grade, not a two-sample spike. Slide the class window in one pass.
+                let span = inp.win_n[p];
+                while a < i && s[a + 1] <= s[i] - span { a += 1; }
+                b = b.max(i + 1);
+                while b + 1 < o1 && s[b] < s[i + 1] + span { b += 1; }
+                (inp.base[b] - inp.base[a]).abs() / (s[b] - s[a]).max(l)
+            } else {
+                (inp.base[i + 1] - inp.base[i]).abs() / l + NATURAL_SLOPE_ALLOW
+            };
+            let tol = grade.max(natural) * l;
+            let aim = (AIM * grade).max(natural) * l;
+            let target = tol;
             let (mut tol, mut aim) = (tol, aim.min(tol));
             if w[i] >= DESIGNED_W || w[i + 1] >= DESIGNED_W {
                 // a solved shape keeps the grade it was solved at (the passes that made it kept to their own limits)
@@ -532,7 +614,8 @@ pub fn guard(inp: &Inp, reach: f64, designed_tol: f64, node_max: f64) -> (Vec<f6
                 tol = tol.max(own);
                 aim = aim.max(own);
             }
-            chain.push(Edge { i, j: i + 1, aim, tol });
+            let report = if grade < inp.gmax[p] { target } else { tol };
+            chain.push(Edge { i, j: i + 1, aim, tol, report });
         }
     }
 
@@ -599,6 +682,39 @@ pub fn guard(inp: &Inp, reach: f64, designed_tol: f64, node_max: f64) -> (Vec<f6
     // 4. the full ceiling
     solve(&mut z, &w, &chain, &links, true);
 
+    // Keep solved dips, abutments and the joined road's sample as well as the joining end.
+    for e in &links { linked[e.j] = true; }
+    let mut env = Vec::new();
+    for p in 0..np {
+        let kmh = inp.kmh.get(p).copied().unwrap_or(0.0);
+        let grade = grade_for_speed(inp.gmax[p], kmh);
+        let (a, b) = (inp.off[p], inp.off[p + 1]);
+        // A short, free approach may be the entire gap from a bridge to a portal. Its
+        // "natural" profile is then the line to a single hillside sample, not a sustained
+        // climb. Keep the abutment and cut the excess uphill grade before the tunnel reads
+        // this end. Never move a junction, a second deck, or a separately designed dip.
+        if grade > 0.0 && grade <= 0.06 && b >= a + 2 && s[b - 1] < inp.win_n[p]
+            && inp.abut[p][0] != inp.abut[p][1] {
+            let (held, free) = if inp.abut[p][0] { (a, b - 1) } else { (b - 1, a) };
+            if z[free] - z[held] > grade * s[b - 1] && (a..b).all(|i| i == held ||
+                (!linked[i] && (inp.z[i] - inp.base[i]).abs() <= designed_tol)) {
+                let start = z[held];
+                for i in a..b {
+                    z[i] = z[i].min(start + grade * (s[i] - s[held]).abs());
+                }
+            }
+        }
+        if grade >= inp.gmax[p] { continue; }
+        let curve = comfort_curvature(kmh);
+        let (mut start, end) = (inp.off[p], inp.off[p + 1]);
+        for i in start..end {
+            if w[i] >= DESIGNED_W || linked[i] || i + 1 == end {
+                ease_grade_breaks(&s[start..=i], &mut z[start..=i], grade, curve, inp.win_h[p], &mut env);
+                start = i;
+            }
+        }
+    }
+
     let (va, mva, at) = violations(&z, &chain, &links);
     let mut st = Stats {
         viol_before: vb,
@@ -624,10 +740,12 @@ pub fn guard(inp: &Inp, reach: f64, designed_tol: f64, node_max: f64) -> (Vec<f6
 /// gmax (the grade ceiling, <= 0 leaves the plan as it is), win_n / win_h (the window rule, win_n <= 0: none), rank (the
 /// junction rank), half (the carriageway's half width), abut (a bridge at its first / last point). reach: m past a road's
 /// edge an end still joins it; designed_tol: m from the natural height from which a point counts as designed;
-/// node_max: m of natural height difference over which a node is the data's own step and stays.
+/// node_max: m of natural height difference over which a node is the data's own step and stays. kmh: per-plan
+/// posted speeds in km/h (zero or absent: keep the class limits).
 /// stats: changed points, largest change, edges over the ceiling before / their worst excess, after / worst excess,
 /// the global index of the worst point after, nodes levelled.
 #[pyfunction]
+#[pyo3(signature = (xy, z, base, off, gmax, win_n, win_h, rank, half, abut, reach, designed_tol, node_max, kmh=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn grade_guard<'py>(
     py: Python<'py>,
@@ -644,6 +762,7 @@ pub fn grade_guard<'py>(
     reach: f64,
     designed_tol: f64,
     node_max: f64,
+    kmh: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<u8>>)> {
     let xa = xy.as_array();
     let n = xa.nrows();
@@ -655,14 +774,16 @@ pub fn grade_guard<'py>(
     let (rk, hf) = (rank.as_array().to_vec(), half.as_array().to_vec());
     let ab = abut.as_array();
     let np = g.len();
-    if off.len() != np + 1 || zv.len() != n || bv.len() != n || wn.len() != np || wh.len() != np || rk.len() != np
+    let kmh = kmh.as_ref().map(|v| v.as_slice()).transpose()?;
+    if kmh.is_some_and(|v| v.len() != np) || off.len() != np + 1 || zv.len() != n || bv.len() != n
+        || wn.len() != np || wh.len() != np || rk.len() != np
         || hf.len() != np || ab.nrows() != np || off[np] > n
     {
         return Err(pyo3::exceptions::PyValueError::new_err("grade_guard: array sizes differ"));
     }
     let abut_v: Vec<[bool; 2]> = (0..np).map(|k| [ab[[k, 0]] != 0, ab[[k, 1]] != 0]).collect();
     let inp = Inp { xy: &pts, z: &zv, base: &bv, off: &off, gmax: &g, win_n: &wn, win_h: &wh, rank: &rk, half: &hf,
-                    abut: &abut_v };
+                    abut: &abut_v, kmh: kmh.unwrap_or_default() };
     let (out, st) = guard(&inp, reach, designed_tol, node_max);
     let changed: Vec<u8> = (0..np)
         .map(|p| (off[p]..off[p + 1]).any(|i| (out[i] - zv[i]).abs() > 1e-6) as u8)
@@ -696,7 +817,7 @@ mod tests {
             ab.push(*a);
         }
         let inp = Inp { xy: &xy, z: &z, base: &base, off: &off, gmax: &g, win_n: &wn, win_h: &wh, rank: &rk,
-                        half: &hf, abut: &ab };
+                        half: &hf, abut: &ab, kmh: &[] };
         guard(&inp, reach, 0.3, 6.0)
     }
 

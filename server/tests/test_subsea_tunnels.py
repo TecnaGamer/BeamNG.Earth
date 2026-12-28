@@ -259,6 +259,39 @@ class SubseaProfileTest(unittest.TestCase):
             # Full sections survive tile clipping: no water can leak in at a tile border.
             self.assertGreater(np.ptp(xy[:, 1]) * M_LON, 700.)
 
+    def test_water_ceilings_match_the_clipped_slab_and_ground_not_the_tunnel_or_ford(self):
+        tp, f = self.setup_bay()
+        chunks = roads._tunnel_chunks(tp, [f], (-128., -128., 128., 128.))
+        asphalt = dict(m="road_asphalt_2lane", w=12., tl=11., p=20)
+        bridge = dict(asphalt, deck=True, fixed=True, n=[[-40., 4., 9.], [0., 0., 8.], [40., -4., 9.]])
+        origin = (*roads.tile_bbox(1, -1)[:2], 0.)
+        mesh = roadmesh.deck(chunks + [bridge], origin, parapets=[])
+        # These are map control heights, not the drivable ground. The ford is on the other road.
+        cover = [dict(asphalt, n=[[x, y, 99.] for x in range(-48, 49, 12)]) for y in (30., 80.)]
+        drive = {"nodes": [(0., 80., {"ford": "yes"}, 1)]}
+        ground = roads._ground_waterguard(FRAME, cover, lambda la, lo: np.full_like(la, 6.), None, [], drive)
+        with tempfile.TemporaryDirectory() as tmp:
+            roads.write_tile(tmp, "/test", 1, 1, -1, chunks + [bridge], deck_mesh=mesh,
+                             water_frame=FRAME, ground_guard=ground, decals=False)
+            guards = json.loads((Path(tmp) / "roads_1_1_-1.json").read_text())["waterguard"]
+        self.assertTrue(any("h" in g and min(p[2] for p in g["nodes"]) < -30. for g in guards))
+
+        def triangles(kind):
+            g, = [g for g in guards if g["id"].startswith(kind + ":")]
+            points = np.column_stack(geotiles.geodetic_to_world(FRAME, *np.asarray(g["nodes"]).T))
+            return points[np.asarray(g["top"]).reshape(-1, 3) - 1]
+
+        xyz, tris, _uv, materials, mi = mesh
+        drawn = xyz[tris[mi == materials.index(roadmesh.DECK_TOP)]] + origin
+        self.assertGreater(float(drawn[:, :, 2].min()), 7.)
+        np.testing.assert_allclose(triangles("deck"), drawn, atol=.002)
+        road = triangles("ground")
+        np.testing.assert_allclose(road[:, :, 2], 6., atol=.003)
+        x, y = road[:, :, 0], road[:, :, 1]
+        over_centre = (x.min(axis=1) < 1.) & (x.max(axis=1) > -1.)
+        self.assertTrue(np.any(over_centre & (y.min(axis=1) < 40.)))
+        self.assertFalse(np.any(over_centre & (y.max(axis=1) > 70.)))
+
     def test_terrain_painted_surfaces_still_have_an_underground_collision_floor(self):
         for surface in ("grass", "rock"):
             with self.subTest(surface=surface):
