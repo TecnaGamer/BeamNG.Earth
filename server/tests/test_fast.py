@@ -60,6 +60,7 @@ class RequireTest(unittest.TestCase):
         tq557: the decision digests, decisions.SLICE_NATIVE) was the startup minimum of the isolation release, 704 (rail_seg_hits, PR #1718) the next
         one, 710 (the road train with its drives' and pictures' fixes, 2026-12-27; 708 and 709 were never released) is it now."""
         def ef(**kw):
+            kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
         self.assertEqual(fast.MIN_VERSION, 710)
@@ -73,6 +74,25 @@ class RequireTest(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(fast.NativeMissing, "species interface"):
                         fast.require_far_lease("the world server")
+
+    def test_startup_wants_the_footbridge_landings(self):
+        """PR #1605's review: the road train's 710 lacks footlanding.rs, and its number passed the startup guard, so the
+        first tile with a drawn walkway bridge failed with an AttributeError. fast.LATE_KERNELS names the two."""
+        import footbridges
+        def kernel(*_a):
+            return None
+        for have, ok in ((dict(foot_landing_points=kernel, foot_landing=kernel), True), ({}, False),
+                         (dict(foot_landing_points=kernel), False)):
+            module = types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
+                                           VERSION=fast.MIN_VERSION, FAR_LEASE_ABI=1, SPECIES_ABI=1, **have)
+            with self.subTest(have=sorted(have)), mock.patch.object(fast, "_ef", module):
+                if ok:
+                    fast.require_far_lease("the world server")
+                    continue
+                with self.assertRaisesRegex(fast.NativeMissing, "lacks .*foot_landing"):
+                    fast.require_far_lease("the world server")
+                with self.assertRaises(fast.NativeMissing):
+                    footbridges._edges(None, None, None, None, 1., (0, 0, 1, 1), (), None)
 
     def test_shipped_binary_checks_use_the_startup_guard(self):
         """Codex slice B r1 P2: the checked-in binary's preflight (quality.yml runs test_shipped_kernel_meets_server_calls

@@ -303,6 +303,7 @@ def _segments(crossers):
 
 def _edges(xy, u, s, z, half, ex, roads, ground):
     """The heights of a deck's left and right edge: z, its ends landed on the bank (footlanding.rs)."""
+    fast.require_far_lease("footbridge landings")     # (fast.LATE_KERNELS: a module without them says so)
     ends, pts = fast._ef.foot_landing_points(xy, u, s, half, tuple(float(v) for v in ex), ALONE_M, *roads)
     if not any(ends):
         return z, z
