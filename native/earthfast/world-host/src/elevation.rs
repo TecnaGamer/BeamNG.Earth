@@ -2,6 +2,7 @@
 //! provider. No I/O on the session thread or network fallback during sampling.
 pub mod aside;
 pub mod canada;
+#[cfg(feature = "map-tiles")]
 pub mod fetch;
 pub mod mirror;
 

@@ -9,9 +9,11 @@ mod surface;
 pub mod terrain;
 
 // What the reader accepts is what a download has to leave on disk.
-pub(super) use {local::raw_file, miss::offline as recorded_miss};
 #[cfg(feature = "map-tiles")]
-pub(super) use local::MAX_BODY;
+pub(super) use {
+    local::{raw_file, MAX_BODY},
+    miss::offline as recorded_miss,
+};
 
 use earth_world::terrain::resident::{Error, TileSource, Tiles};
 use std::{
@@ -33,14 +35,30 @@ pub enum Refused {
     Failed,
 }
 
-/// Puts original tiles of zoom 0 to 12 on disk. The reader stays the only
-/// judge of what a tile is.
+/// Puts original tiles on disk. The reader stays the only judge of what a tile
+/// is.
 pub trait Supply: Send + Sync {
     /// True only if a loaded file list proves that this tile of zoom 13 or
     /// more does not exist. No I/O.
     fn unlisted(&self, key: Key) -> bool;
-    /// Return when these tiles, or the records of their absence, are on
-    /// disk. With `list` the file list is loaded too. A first key of zoom 12
+    /// Bring these tiles of zoom 13 or more. In place of an absent one bring the
+    /// nearest one above it, down to zoom 13, and the records of the absent ones.
+    /// Ok means that all of this is on disk, or that the file list proves it.
+    /// After an error never show coarser heights. `wanted` is false for a tile
+    /// that the reader never reads from its original, or that it has without it:
+    /// the way up ends there. Give all tiles of a job at once: neighbours are one
+    /// request. Name only tiles that are not on disk: a ground question counts
+    /// as a waiting one meanwhile, and only some may wait.
+    fn deeper(
+        &self,
+        _keys: &[Key],
+        _wanted: &dyn Fn(Key) -> bool,
+        _cancel: &dyn Fn() -> bool,
+    ) -> Result<(), Refused> {
+        Ok(())
+    }
+    /// Return when these tiles of zoom 0 to 12, or the records of their absence,
+    /// are on disk. With `list` the file list is loaded too. A first key of zoom 12
     /// is then the tile, or the ancestor of the tile, whose heights are
     /// wanted: it decides about `Regional`.
     fn prepare(&self, keys: &[Key], list: bool, cancel: &dyn Fn() -> bool) -> Result<(), Refused>;

@@ -123,11 +123,17 @@ impl Store {
         put(&self.index, data, |_| false)
     }
 
+    /// Whether this tile is there. None if nothing is known about it.
+    pub(super) fn stored(&self, key: Key) -> Option<bool> {
+        let path = self.tile(key);
+        let absent = || recorded_miss(&self.tiles, &path, key.2).then_some(false);
+        raw_file(&path).map(|_| true).or_else(absent)
+    }
+
     /// The reader needs nothing more for this tile: it is there, or it is
     /// known to be absent.
     pub(super) fn settled(&self, key: Key) -> bool {
-        let path = self.tile(key);
-        raw_file(&path).is_some() || recorded_miss(&self.tiles, &path, key.2)
+        self.stored(key).is_some()
     }
 
     /// The tiles of one pack, then the misses for its empty ones. When `stop`

@@ -1,18 +1,21 @@
-//! Mapterhorn zoom 0-12 packs of one release from the project's tile host,
-//! stored in the cache as the Python server stores them (server/dem.py).
+//! Mapterhorn's tiles of one release, stored in the cache as the Python server
+//! stores them (server/dem.py): zoom 0-12 in packs from the project's tile host,
+//! the deeper ones from Mapterhorn's regional archives.
 mod client;
+mod lane;
 mod list;
 mod pack;
-#[cfg(feature = "map-tiles")]
-pub mod region;
+mod region;
 mod store;
 
 use super::mirror::{Key, Refused, Supply};
 use client::{Client, Clock, System};
+use lane::{Bound, Cell, Lane};
 use list::List;
 use pack::{Index, Pack, MAX_ZOOM};
+use region::{Bindings, Entry, Hosts};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt,
     io::{self, Write},
     ops::Range,
@@ -81,16 +84,19 @@ pub trait Transport: Send + Sync {
 pub struct Config {
     /// The cache folder of the server, with `dem` in it.
     pub cache: PathBuf,
-    /// The address of the tile host, `dem/mapterhorn/{release}` left out.
+    /// The address of the tile host, `dem/mapterhorn/{release}` left out. With
+    /// plain http it is a host on this computer, and then the two hosts of the
+    /// regional archives are there, too.
     pub base: String,
     pub release: String,
 }
 
-/// One download: a file below the release's address.
+/// One download from the tile host.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Want {
     List,
     Index,
+    Bindings,
     Pack(Pack),
 }
 
@@ -99,6 +105,7 @@ impl fmt::Display for Want {
         match self {
             Self::List => f.write_str("download_urls.json"),
             Self::Index => f.write_str("index.bin"),
+            Self::Bindings => f.write_str("archives.json"),
             Self::Pack(pack) => f.write_str(&pack.path()),
         }
     }
@@ -114,6 +121,7 @@ impl Want {
         match self {
             Self::List => 4 << 20,
             Self::Index => 8 << 20,
+            Self::Bindings => Bindings::LIMIT,
             // 64 tiles of 512 x 512 x 3 bytes are 48 MiB without compression.
             Self::Pack(_) => 64 << 20,
         }
@@ -166,14 +174,20 @@ pub struct Packs(Arc<Inner>);
 struct Inner {
     folder: String,
     release: String,
+    cache: PathBuf,
     store: Store,
     client: Option<Client>,
     clock: Arc<dyn Clock>,
-    list: OnceLock<List>,
+    /// The archives are a second reading of the same file.
+    list: OnceLock<(List, HashMap<Cell, Entry>)>,
     index: OnceLock<Index>,
     /// Never held during a request or a write.
     board: Mutex<Board>,
     changed: Condvar,
+    bound: Mutex<Bound>,
+    hosts: Option<Arc<Hosts>>,
+    lane: Mutex<Lane>,
+    arrived: Condvar,
     stop: AtomicBool,
 }
 
@@ -196,20 +210,36 @@ impl Packs {
         }
         // A damaged file is like none: it is downloaded again.
         let list = store.read_list(Want::List.limit()).ok();
-        let list = list.and_then(|data| List::parse(&data, &release).ok());
+        let list = list.and_then(|data| listed(&data, &release).ok());
         let index = store.read_index(Want::Index.limit()).ok();
         let index = index.and_then(|data| Index::parse(data).ok());
+        let bound = Bindings::read(&cache).map(|(bindings, time)| {
+            let age = clock.wall() - time;
+            (Arc::new(bindings), clock.now() - age)
+        });
         let base = config.base.trim_end_matches('/');
+        let scheme = base.split_once("://").map(|(scheme, _)| scheme);
+        let local = scheme.filter(|s| s.eq_ignore_ascii_case("http"));
+        let local = local.map(|_| base);
+        let hosts = |t: &Arc<_>| Hosts::timed(Arc::clone(t), local, Arc::clone(&clock));
         Ok(Arc::new(Self(Arc::new(Inner {
-            folder: format!("{base}/dem/mapterhorn/{release}"),
+            folder: format!("{base}/dem/mapterhorn"),
             release,
+            cache,
             store,
+            hosts: transport.as_ref().map(hosts),
             client: transport.map(|t| Client::new(t, Arc::clone(&clock))),
             clock,
             list: list.map_or_else(OnceLock::new, OnceLock::from),
             index: index.map_or_else(OnceLock::new, OnceLock::from),
             board: Mutex::default(),
             changed: Condvar::new(),
+            bound: Mutex::new(Bound {
+                now: bound,
+                tried: f64::NEG_INFINITY,
+            }),
+            lane: Mutex::default(),
+            arrived: Condvar::new(),
             stop: AtomicBool::new(false),
         }))))
     }
@@ -218,8 +248,13 @@ impl Packs {
     /// joining the workers. A download on its way is not waited for.
     pub fn stop(&self) {
         self.0.stop.store(true, Ordering::Relaxed);
+        if let Some(hosts) = &self.0.hosts {
+            hosts.stop();
+        }
         let _board = self.0.board();
         self.0.changed.notify_all();
+        let _lane = self.0.lane();
+        self.0.arrived.notify_all();
     }
 
     /// Start what is not on its way, and wait for all of it. A cancelled wait
@@ -265,7 +300,8 @@ impl Packs {
 
 impl Supply for Packs {
     fn unlisted(&self, key: Key) -> bool {
-        self.0.list.get().is_some_and(|list| list.unlisted(key))
+        let list = self.0.list.get();
+        list.is_some_and(|(list, _)| list.unlisted(key))
     }
 
     fn prepare(&self, keys: &[Key], list: bool, cancel: &dyn Fn() -> bool) -> Result<(), Refused> {
@@ -291,11 +327,9 @@ impl Supply for Packs {
         }
         self.bring(&wants, end, cancel)?;
         let wanted = keys.first().filter(|key| list && key.0 >= 10);
-        if let (Some(&key), Some(list)) = (wanted, inner.list.get()) {
-            if list.regional(key) {
-                let up = key.0 - 6;
-                let cell = format!("cell 6/{}/{}", key.1 >> up, key.2 >> up);
-                inner.log(cell, "regional lidar, which this server cannot read yet");
+        if let (Some(&key), Some((list, _))) = (wanted, inner.list.get()) {
+            if list.regional(key) && inner.entry(key).is_none() {
+                inner.regional(key);
                 // Zoom 10 and 11 are read all the same. They fail only at a coast.
                 if key.0 == MAX_ZOOM {
                     return Err(Refused::Regional);
@@ -321,6 +355,15 @@ impl Supply for Packs {
         all.then_some(()).ok_or(Refused::Failed)
     }
 
+    fn deeper(
+        &self,
+        keys: &[Key],
+        wanted: &dyn Fn(Key) -> bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(), Refused> {
+        self.walk(keys, wanted, cancel)
+    }
+
     fn blocked(&self, (zoom, x, y): Key) {
         let cause = "older than 30 days or damaged, and this server cannot make it again";
         self.0.log(format!("{zoom}/{x}/{y}.f32z"), cause);
@@ -329,6 +372,10 @@ impl Supply for Packs {
 
 fn unwritten(e: io::Error) -> String {
     format!("not written to the cache: {e}")
+}
+
+fn listed(data: &[u8], release: &str) -> Result<(List, HashMap<Cell, Entry>), &'static str> {
+    Ok((List::parse(data, release)?, region::entries(data)))
 }
 
 impl Inner {
@@ -386,10 +433,14 @@ impl Inner {
     /// Everything is checked before the first byte goes to the disk.
     fn fetch(&self, want: Want) -> Result<(), String> {
         let client = self.client.as_ref().ok_or("offline")?;
-        let body = client.get(&format!("{}/{want}", self.folder), want.limit(), &self.stop)?;
+        let url = match want {
+            Want::Bindings => format!("{}/{want}", self.folder),
+            _ => format!("{}/{}/{want}", self.folder, self.release),
+        };
+        let body = client.get(&url, want.limit(), &self.stop)?;
         match want {
             Want::List => {
-                let list = List::parse(&body, &self.release)?;
+                let list = listed(&body, &self.release)?;
                 self.store.put_list(&body).map_err(unwritten)?;
                 let _ = self.list.set(list);
             }
@@ -397,6 +448,10 @@ impl Inner {
                 let index = Index::parse(body.clone())?;
                 self.store.put_index(&body).map_err(unwritten)?;
                 let _ = self.index.set(index);
+            }
+            Want::Bindings => {
+                let bindings = Bindings::keep(&self.cache, &body)?;
+                self.bound().now = Some((Arc::new(bindings), self.clock.now()));
             }
             Want::Pack(pack) => {
                 let tiles = pack.read(&body)?;
@@ -406,6 +461,13 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// The file list has an archive here that no rule accepts.
+    fn regional(&self, key: Key) {
+        let (x, y) = lane::cell(key);
+        let cause = "regional lidar, which this server cannot read";
+        self.log(format!("cell 6/{x}/{y}"), cause);
     }
 
     /// The name says which file it was, without the host or a folder.

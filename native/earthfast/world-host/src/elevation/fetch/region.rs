@@ -1,9 +1,9 @@
 //! Mapterhorn's regional archives: PMTiles files of up to 615 GB, each with the
 //! tiles from zoom 13 on in one cell of zoom 6. Which copies of them are right,
 //! and checked reads of small ranges, as in server/mtarchive.py. Only the
-//! project's bindings go to the disk. No session uses this module yet.
+//! project's bindings go to the disk.
 use super::{
-    client::{Client, Clock, System},
+    client::{Client, Clock},
     list::{coordinate, ZOOM},
     store, Transport,
 };
@@ -24,7 +24,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard,
     },
-    time::{Instant, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 /// The zooms of an archive: from this one to that of its entry, 30 at most.
@@ -214,11 +214,7 @@ pub struct Hosts {
 impl Hosts {
     /// With `local`, the address of a tile host on this computer, both hosts are
     /// there: a test never reaches the real ones.
-    pub fn new(transport: Arc<dyn Transport>, local: Option<&str>) -> Arc<Self> {
-        Self::timed(transport, local, Arc::new(System(Instant::now())))
-    }
-
-    fn timed(
+    pub(super) fn timed(
         transport: Arc<dyn Transport>,
         local: Option<&str>,
         clock: Arc<dyn Clock>,
@@ -448,6 +444,13 @@ impl Region {
         }
     }
 
+    /// Forget the directories. The start and which copies are wrong stay. False
+    /// while a thread uses them.
+    pub fn close(&self) -> bool {
+        let archive = self.archive.try_lock();
+        archive.map(|mut archive| *archive = None).is_ok()
+    }
+
     fn named(&self, cause: String) -> String {
         format!("{}: {cause}", self.copies.entry.name)
     }
@@ -518,24 +521,27 @@ impl Region {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         elevation::fetch::{
-            client::tests::{answer, Manual},
+            client::{
+                tests::{answer, Manual},
+                System,
+            },
             store::tests::Temp,
             Answer, Lost, Part,
         },
         pmtiles::archive::{directory_limited, tile_id},
     };
-    use std::{collections::BTreeMap, io::Write};
+    use std::{collections::BTreeMap, io::Write, time::Instant};
 
-    const SUM: &str = "0123456789abcdef0123456789abcdef";
+    pub(in super::super) const SUM: &str = "0123456789abcdef0123456789abcdef";
     const NAME: &str = "6-31-24.pmtiles";
     /// Their folders on the two hosts of the tests.
     const BASES: [&str; 2] = ["http://host/mapterhorn/mapterhorn/", "http://host/"];
 
-    type Rows = Vec<(u64, u64, Vec<u8>)>;
+    pub(in super::super) type Rows = Vec<(u64, u64, Vec<u8>)>;
 
     /// A directory entry: tile ID, run (0 for a leaf), offset and length.
     fn directory(entries: &[(u64, u64, u64, u64)]) -> Vec<u8> {
@@ -561,7 +567,7 @@ mod tests {
 
     /// An archive with these tiles in packed leaves of `each` tiles, which start
     /// at byte `at` or directly after the root.
-    fn made(rows: &Rows, each: usize, at: usize) -> Vec<u8> {
+    pub(in super::super) fn made(rows: &Rows, each: usize, at: usize) -> Vec<u8> {
         let (mut leaves, mut data, mut root) = (Vec::new(), Vec::new(), Vec::new());
         for rows in rows.chunks(each) {
             let mut entries = Vec::new();
@@ -596,7 +602,7 @@ mod tests {
         keys
     }
 
-    fn id((zoom, x, y): Key) -> u64 {
+    pub(in super::super) fn id((zoom, x, y): Key) -> u64 {
         tile_id(zoom as u8, x as u64, y as u64)
     }
 

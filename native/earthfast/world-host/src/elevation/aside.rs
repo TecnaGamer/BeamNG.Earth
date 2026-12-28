@@ -59,6 +59,19 @@ impl Aside {
         self.state().free += 1;
         self.changed.notify_one();
     }
+
+    /// Wait for a download without a place.
+    fn outside(&self, wait: impl FnOnce() -> Result<(), Refused>) -> Result<(), Refused> {
+        let mut state = self.state();
+        if state.waiting == Self::WAITING {
+            return Err(Refused::Failed);
+        }
+        state.waiting += 1;
+        drop(state);
+        self.give();
+        let _wait = Wait(self);
+        wait()
+    }
 }
 
 impl Drop for Place<'_> {
@@ -80,15 +93,16 @@ impl Supply for Aside {
     }
 
     fn prepare(&self, keys: &[Key], list: bool, cancel: &dyn Fn() -> bool) -> Result<(), Refused> {
-        let mut state = self.state();
-        if state.waiting == Self::WAITING {
-            return Err(Refused::Failed);
-        }
-        state.waiting += 1;
-        drop(state);
-        self.give();
-        let _wait = Wait(self);
-        self.supply.prepare(keys, list, cancel)
+        self.outside(|| self.supply.prepare(keys, list, cancel))
+    }
+
+    fn deeper(
+        &self,
+        keys: &[Key],
+        wanted: &dyn Fn(Key) -> bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(), Refused> {
+        self.outside(|| self.supply.deeper(keys, wanted, cancel))
     }
 
     fn blocked(&self, key: Key) {
@@ -120,7 +134,43 @@ mod tests {
             }
             Ok(())
         }
+        fn deeper(
+            &self,
+            keys: &[Key],
+            wanted: &dyn Fn(Key) -> bool,
+            cancel: &dyn Fn() -> bool,
+        ) -> Result<(), Refused> {
+            assert!(wanted(keys[0]) && !wanted((13, 0, 0)) && cancel());
+            self.prepare(keys, false, cancel)
+        }
         fn blocked(&self, _: Key) {}
+    }
+
+    #[test]
+    fn a_wait_for_the_archives_leaves_its_place_too() {
+        let host = Arc::new(Host(0.into(), false.into(), Instant::now()));
+        let aside = &Aside::new(host.clone(), 1);
+        let deeper = || aside.deeper(&[(16, 1, 2)], &|key| key == (16, 1, 2), &|| true);
+        scope(|scope| {
+            let wait = scope.spawn(|| {
+                let _place = aside.place();
+                deeper()
+            });
+            while host.0.load(SeqCst) == 0 {
+                yield_now();
+            }
+            // It waits, and this one has the place.
+            let place = aside.place();
+            assert_eq!((aside.state().waiting, wait.is_finished()), (1, false));
+            aside.state().waiting = Aside::WAITING;
+            assert_eq!(deeper(), Err(Refused::Failed));
+            aside.state().waiting = 1;
+            host.1.store(true, SeqCst);
+            drop(place);
+            assert_eq!(wait.join().unwrap(), Ok(()));
+        });
+        let state = aside.state();
+        assert_eq!((state.free, state.waiting), (1, 0));
     }
 
     #[test]
