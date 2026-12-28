@@ -153,6 +153,8 @@ def _in_box(x, y, box):
 
 def _covered(covers, x, y):
     """True when (x, y) is inside a drawn building footprint and not in one of its holes."""
+    if isinstance(covers, _Covers):
+        covers = covers.near(x, y)
     for xmin, xmax, ymin, ymax, outer, holes in covers:
         if x < xmin or x > xmax or y < ymin or y > ymax:
             continue
@@ -193,44 +195,80 @@ def _drawn_building(feats, i):
 
 
 def _covers(frame, bld_fn, keys):
-    """(xmin, xmax, ymin, ymax, outer, holes) of drawn building footprints in these cells."""
-    covers, seen = [], set()
-    for feats in _load(bld_fn, keys):
-        for fid, got in _kept(feats, "covers", frame, lambda: _layer_covers(frame, feats)):
-            if fid is not None and fid in seen:
-                continue
-            if fid is not None:
-                seen.add(fid)
-            covers.extend(got)
-    return covers
+    """The drawn building footprints in these cells (_Covers; the cells are read here)."""
+    return _Covers(frame, _load(bld_fn, keys))
 
 
-def _layer_covers(frame, feats):
-    """[(id or None, its covers)] of the layer's drawn buildings, in row order."""
-    import buildings
-    out = []
-    ids = getattr(feats, "ids", None)
-    for i in range(len(feats)):
-        if not _drawn_building(feats, i):
-            continue
-        covers = []
-        out.append((str(ids[i]) if ids is not None else None, covers))
-        for part in feats.parts(i):
-            if not part or len(part[0]) < 3:
+class _Covers:
+    """The drawn building footprints of some layers, each made when a point falls in its box: a tile asks a few points
+    of its tens of thousands of buildings. A building id counts once, in its first layer and row that is drawn."""
+
+    def __init__(self, frame, layers):
+        self.frame, self.layers = frame, layers
+
+    def __bool__(self):
+        return bool(self.layers)
+
+    def near(self, x, y):
+        """(xmin, xmax, ymin, ymax, outer, holes) of the footprints whose building's box holds (x, y), in row order."""
+        out = []
+        for k, feats in enumerate(self.layers):
+            b = feats.boxes(self.frame)
+            hit = np.flatnonzero((b[:, 0] <= x) & (b[:, 2] >= x) & (b[:, 1] <= y) & (b[:, 3] >= y))
+            for i in hit.tolist():
+                if _drawn_building(feats, i) and self._first(k, i):
+                    memo = _kept(feats, "covers", self.frame, dict)
+                    got = memo.get(i)
+                    if got is None:
+                        got = memo[i] = _row_covers(self.frame, feats, i)
+                    out.extend(got)
+        return out
+
+    def _first(self, k, i):
+        """No drawn row before row i of layer k has its id."""
+        ids = getattr(self.layers[k], "ids", None)
+        if ids is None:
+            return True
+        fid = str(ids[i])
+        for n, feats in enumerate(self.layers[:k + 1]):
+            if getattr(feats, "ids", None) is None:
                 continue
-            outer = _open(_xy_ring(feats, frame, part[0]))
-            if len(outer) < 3 or _area(outer) < buildings.MIN_AREA_M2:
-                continue
-            holes = []
-            for hole in part[1:]:
-                if len(hole) < 3:
-                    continue
-                h = _open(_xy_ring(feats, frame, hole))
-                if len(h) >= 3:
-                    holes.append(h)
-            covers.append((float(outer[:, 0].min()), float(outer[:, 0].max()),
-                           float(outer[:, 1].min()), float(outer[:, 1].max()), outer, holes))
+            for j in _kept(feats, "rows", None, lambda: _id_rows(feats)).get(fid, ()):
+                if n == k and j >= i:
+                    break
+                if _drawn_building(feats, j):
+                    return False
+        return True
+
+
+def _id_rows(feats):
+    """{id: its rows, ascending} of the layer."""
+    out = {}
+    for i, fid in enumerate(feats.ids):
+        out.setdefault(str(fid), []).append(i)
     return out
+
+
+def _row_covers(frame, feats, i):
+    """The covers of row i, one per part."""
+    import buildings
+    covers = []
+    for part in feats.parts(i):
+        if not part or len(part[0]) < 3:
+            continue
+        outer = _open(_xy_ring(feats, frame, part[0]))
+        if len(outer) < 3 or _area(outer) < buildings.MIN_AREA_M2:
+            continue
+        holes = []
+        for hole in part[1:]:
+            if len(hole) < 3:
+                continue
+            h = _open(_xy_ring(feats, frame, hole))
+            if len(h) >= 3:
+                holes.append(h)
+        covers.append((float(outer[:, 0].min()), float(outer[:, 0].max()),
+                       float(outer[:, 1].min()), float(outer[:, 1].max()), outer, holes))
+    return covers
 
 
 def _xy_ring(feats, frame, ring):
