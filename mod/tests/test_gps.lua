@@ -639,6 +639,25 @@ do
   on(1626); on(1662); on(1698)
   T.check(requests == 1, 'planned again 4 s after it left the route, bridge or not')
 
+  -- round three sides of a block, the car straight along the fourth: back on the route at once, no plan
+  local block = { { 0, 0 }, { 0, 1 }, { 0.1, 1 }, { 0.1, 1.11 }, { 0, 1.11 }, { 0, 3 } }
+  G.clear()
+  clock = clock + 1000
+  player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+  G.setDestination(0, 3, 'East')
+  plan(block, 3200, { { type = 'depart', offset = 0, distance = 3200, duration = 200, location = at(0, 0) },
+    { type = 'arrive', offset = 3200, distance = 0, duration = 0, location = at(0, 3) } })
+  on(990, 100)
+  requests = 0
+  local v = 14
+  for x = 1004, 1200, v do
+    clock = clock + 1
+    player.x, player.lon, player.vx = x, x / 1000, v
+    G.update(anchor, player)
+    if x > 1130 then T.check(not G.guide(clock).unsure and not G.guide(clock).lost, 'on the route again at ' .. x) end
+  end
+  T.check(requests == 0, 'a short cut back onto the route: no new plan')
+
   -- a round trip that ends a hair nearer to the car than it starts, the car standing: at its start
   G.clear()
   clock = clock + 1000
