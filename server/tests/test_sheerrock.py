@@ -66,20 +66,46 @@ class WallTest(unittest.TestCase):
         np.testing.assert_equal(fade[:, 0], sheerrock.FEATHER)
         self.assertFalse(keep[8, 8])
 
-    def test_vertical_faces_and_concave_foot(self):
-        # A narrow but tall face gets detail even on an edge. A concave
-        # foot can be covered by the coarser LOD and should feather first.
-        h = np.full((30, 30), 1000.)
-        cells = np.array([2, 3, 4])
-        z = np.array([1000., 1000., 940.])
-        weight = sheerrock._coverage(np.array([0, 3, 3]), np.array([.02, .09, .09]),
-                                    h, cells, cells, sheerrock.CELLS + 1, z)
-        self.assertGreater(weight[0], .9)
-        self.assertGreater(weight[1], .8)
-        self.assertLess(weight[2], .01)
+    def test_foot_keeps_detail_until_slope_levels_out(self):
+        # A hollow at the bottom used to lose its height projection even
+        # when the slope was still close to vertical. Fade by slope instead.
+        up = np.array([.02, .09, .15, .30, .45, .82])
+        weight = sheerrock._coverage(np.array([0, 3, 3, 3, 3, 3]), up)
+        self.assertTrue((weight[:3] > .9).all())
+        self.assertTrue((np.diff(weight[2:]) < 0).all())
+        self.assertLess(weight[-1], .2)
+        self.assertEqual(sheerrock._coverage(0, .55), 0.)
+
+    def test_extra_clearance_is_limited_to_steep_faces(self):
+        up = np.array([.01, .05, .2, .4, 1.])
+        offsets = sheerrock._offset(up, 10.)
+        self.assertLessEqual(offsets.max(), sheerrock.MAX_OFFSET)
+        self.assertTrue((offsets[3:] <= 1.75).all())
+        self.assertEqual(offsets[-1], 0.)
+        self.assertLess(sheerrock._offset(.01, 2.), offsets[0])
+
+    def test_gentle_apron_only_gets_one_connected_row(self):
+        # A tall strip between two gentle slopes. Gently sloped ground
+        # gets one extra row on each side, level ground gets none.
+        for grade, width in ((.7, 4), (0., 2)):
+            def wall(lat, lon, zoom, cached_only):
+                x = (lon - self.tile.frame.lon0) * 77000
+                return 1000 + grade * x + np.clip(30 * x, -100, 100)
+
+            with patch.object(self, 'sample', side_effect=wall), patch.object(sheerrock, '_mesh') as mesh:
+                self.build()
+                keep = mesh.call_args.args[4]
+                np.testing.assert_array_equal(keep.sum(axis=1), width)
 
     def test_blend_and_colour_are_baked(self):
-        wall = self.build()
+        # A sharp wall ending in a sloping apron, then level ground.
+        def shoulder(lat, lon, zoom, cached_only):
+            x = (lon - self.tile.frame.lon0) * 77000
+            return 1000 + np.clip(22 * x, -160, 160) + np.clip(2 * x, -70, 70)
+
+        with patch.object(self, 'sample', side_effect=shoulder):
+            wall = self.build()
+            np.testing.assert_array_equal(wall['colors'], self.build()['colors'])
         uv = wall['uvs2']
         self.assertTrue((uv[:, 1] == .5).all())
         self.assertEqual(uv[:, 0].min(), 0)
@@ -88,15 +114,14 @@ class WallTest(unittest.TestCase):
         self.assertGreater(np.ptp(wall['colors'][:, 0]), 25)
         self.assertTrue((wall['colors'][:, 3] == 255).all())
         self.assertTrue((uv[wall['tris'], 0] > 0.).any(axis=1).all())
-        np.testing.assert_array_equal(wall['colors'], self.build()['colors'])
 
-    def test_full_rock_tile_coarsens_within_budget(self):
+    def test_full_rock_tile_stays_within_budget(self):
         def plane(lat, lon, zoom, cached_only):
             return 1500 + (lon - self.tile.frame.lon0) * 800000
         with patch.object(self, 'sample', side_effect=plane):
             wall = self.build()
-        self.assertEqual(len(wall['tris']), 2 * (sheerrock.CELLS // 2)**2)
-        self.assertLessEqual(len(wall['tris']), 2 * sheerrock.MAX_CELLS)
+        self.assertEqual(len(wall['tris']), 2 * sheerrock.CELLS**2)
+        self.assertLessEqual(len(wall['tris']), 2592)
 
     def test_chart_crosses_tile_boundary(self):
         south = self.build()

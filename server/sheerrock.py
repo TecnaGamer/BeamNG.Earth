@@ -8,11 +8,16 @@ import logging
 import numpy as np
 
 MATERIAL = 'bne_sheer_rock'
-CELLS = 72
+# A single grid covers both the main wall and the rock below it. Half the
+# former linear resolution leaves room for a wider transition without a
+# second shape or a resolution change between sparse and dense tiles.
+CELLS = 36
 PROBE = 12
-MAX_CELLS = 2048
-MIN_GRADE = 1.65
-SHOULDER = 4
+MAX_CELLS = CELLS ** 2
+MIN_GRADE = 1.4
+CORE_GRADE = 5.5
+MAX_OFFSET = 4.5
+SHOULDER = 6
 FEATHER = 3
 BORDER = SHOULDER + 2 + FEATHER
 REPEAT = 168.0
@@ -70,27 +75,24 @@ def _edge_field(mask):
     return steps
 
 
-def _coverage(steps, up, heights, j, i, width, z):
-    """Feather in plan on shoulders. Near-vertical DEM jumps can climb
-    200 m in one cell, so preserve the interior even on narrow faces."""
-    shear = np.clip((.40 - up) / .34, 0., 1.)
-    depth = steps / FEATHER
-    weight = np.minimum(1., depth * (1. + 2. * shear)) * (.38 + .62 * shear)
-    vertical = np.clip((.11 - up) / .065, 0., 1.)
-    weight = np.maximum(weight, .93 * vertical)
+def _coverage(steps, up):
+    """Carry the height-mapped material down a continuous steep face.
+    Fade over gentler slopes and at the edge of the supported region.
+    A hollow at the foot is not evidence of flat ground: feeding the
+    overhead photo back into a tall triangle stretches it vertically."""
+    wall = np.clip((.82 - up) / .63, 0., 1.)
+    depth = np.minimum(1., steps / FEATHER * (1. + 1.75 * wall))
+    # One-cell-wide vertical jumps can span hundreds of metres and have
+    # no interior vertices. Preserve their cover even at the last vertex.
+    vertical = np.clip((.17 - up) / .10, 0., 1.)
+    return np.maximum((.12 + .88 * wall) * depth, vertical)
 
-    # A coarser terrain mesh bridges concave rock at the foot of a wall.
-    # Ease into that terrain before it intersects the rock. Estimate the
-    # discrepancy in the direction of the surface normal, in metres.
-    stride = CELLS // (width - 1)
-    y, x = j * stride + BORDER, i * stride + BORDER
-    coarse = .25 * (heights[y-3, x-3] + heights[y-3, x+3] +
-                    heights[y+3, x-3] + heights[y+3, x+3])
-    recess = np.nan_to_num(coarse - z) * up
-    # A nearly vertical face may have no intermediate vertices between
-    # crest and foot. Cap the loss there to avoid vertical ghost stripes.
-    toe = np.clip((up - .022) / .016, 0., 1.)
-    return weight * (1. - (.32 + .68 * toe) * np.clip((recess - 1.4) / 2.3, 0., 1.))
+
+def _offset(up, step):
+    """Bound the visual skin's clearance in metres. Only steep
+    terrain needs the extra half-cell to clear coarser terrain triangles."""
+    base = np.clip(2.08 - 2.25 * up, 0., 1.75)
+    return base + np.clip((.40 - up) / .20, 0., 1.) * np.minimum(.48 * step, MAX_OFFSET - 1.75)
 
 
 def _compact(indices):
@@ -102,15 +104,20 @@ def _compact(indices):
     return used, lut[indices]
 
 
-def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, heights):
+def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
     import farcliffs
-    if not 24 <= np.count_nonzero(keep) <= MAX_CELLS:
+    if np.count_nonzero(keep) < 24:
         return None
     j, i = np.nonzero(keep)
     width = h.shape[1]
     ids = j * width + i
     used, idx = _compact((ids[:, None] + [0, 1, width + 1, width]).ravel())
-    tris = idx.reshape(-1, 4)[:, [0, 1, 2, 0, 2, 3]].reshape(-1, 3)
+    # On a saddle, take the higher diagonal. The lower one cuts through
+    # the terrain and can expose a long sliver of the underlying photo.
+    q = idx.reshape(-1, 4)
+    vals = h.ravel()[used][q]
+    high = vals[:, 0] + vals[:, 2] >= vals[:, 1] + vals[:, 3]
+    tris = np.where(high[:, None], q[:, [0, 1, 2, 0, 2, 3]], q[:, [0, 1, 3, 1, 2, 3]]).reshape(-1, 3)
     colors = _tint(cache_dir, lat, lon, used)
     lat, lon, z = lat.ravel()[used], lon.ravel()[used], h.ravel()[used]
     pos = np.column_stack(tile.frame.geodetic_to_enu(lat, lon, z))
@@ -125,9 +132,9 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, heights):
     normals = np.column_stack((-np.nan_to_num(dx), -np.nan_to_num(dy), np.ones_like(dx)))
     normals /= np.linalg.norm(normals, axis=1, keepdims=True)
     # Ease the offset back into the slope on shallow shoulders.
-    pos += normals * np.clip(2.08 - 2.25 * normals[:, 2:], 0., 1.75)
+    pos += normals * _offset(normals[:, 2], step)[:, None]
     pos -= [*tile.box[:2], 0]
-    weight = _coverage(steps.ravel()[used], normals[:, 2], heights, j, i, width, z)
+    weight = _coverage(steps.ravel()[used], normals[:, 2])
     # Invisible primitives can still write depth on the translucent path.
     tris = tris[np.any(weight[tris] > 0., axis=1)]
     if not len(tris):
@@ -194,15 +201,22 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
     g = _grade(heights, (x1 - x0) / CELLS, (y1 - y0) / CELLS)
     steep = (g >= MIN_GRADE ** 2) & np.isfinite(g)
     # Require a run of very steep cells, not a single noisy DEM sample.
-    core = (g >= 9.0 ** 2) & steep
+    core = (g >= CORE_GRADE ** 2) & steep
     n = len(g) - 4
     support = sum(core[j:j+n, i:i+n].astype(np.uint8) for j in range(5) for i in range(5))
-    keep = core[2:-2, 2:-2] & (support >= 5)
-    for k in range(SHOULDER):
+    keep = core[2:-2, 2:-2] & (support >= 4)
+    for k in range(SHOULDER - 1):
         n -= 2
         edge = k + 3
         keep = steep[edge:-edge, edge:-edge] & np.logical_or.reduce(
             [keep[j:j+n, i:i+n] for j in range(3) for i in range(3)])
+    # Allow one last row to fade onto the gentler apron. Only cross
+    # shared edges here so a diagonal touch cannot seed a new patch.
+    edge = BORDER - FEATHER
+    apron = g[edge:-edge, edge:-edge]
+    adjacent = (keep[1:-1, 1:-1] | keep[2:, 1:-1] | keep[:-2, 1:-1]
+                | keep[1:-1, 2:] | keep[1:-1, :-2])
+    keep = adjacent & (apron >= .4 ** 2) & np.isfinite(apron)
     j, i = np.nonzero(keep)
     if len(i) < 24:
         return None
@@ -224,23 +238,14 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
     if lines:
         xy = np.column_stack(tile.frame.geodetic_to_enu(la, lo, np.zeros_like(la))[:2])
         segs = roads._Segs({k: (pts[:, :2], spec.width / 2) for k, (_, spec, pts, _) in enumerate(lines)})
-        allowed &= ~segs.near(xy, 10.)
+        # Reserve the old road clearance even for a shifted corner of
+        # a larger cell. The road check measures from cell centres.
+        radius = .5 * np.hypot(x1 - x0, y1 - y0) / CELLS
+        allowed &= ~segs.near(xy, 10. + radius + MAX_OFFSET)
     keep[j, i] = allowed
     steps = _edge_field(keep)
     keep = keep[FEATHER:-FEATHER, FEATHER:-FEATHER]
-    # A tile full of rock can exceed the budget. Coarsen it once, keeping
-    # only complete groups so exclusions for roads and water still hold.
-    if np.count_nonzero(keep) > MAX_CELLS:
-        half = CELLS // 2
-        steps = steps[::2, ::2].copy()
-        keep = keep.reshape(half, 2, half, 2).all(axis=(1, 3))
-        # All four corners bordering a newly excluded coarse cell fade out.
-        for dy in (0, 1):
-            for dx in (0, 1):
-                steps[dy:dy+half, dx:dx+half][~keep] = 0
-        lat, lon, h = (a[::2, ::2] for a in (lat, lon, h))
-        halo = heights[BORDER-2:2-BORDER:2, BORDER-2:2-BORDER:2]
-    return _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, heights)
+    return _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps)
 
 
 def tile_mesh(*args):

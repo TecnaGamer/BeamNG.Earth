@@ -407,6 +407,15 @@ class RenderTest(Base):
         eye, target, half = scene.camera_at(self.sc, spec)
         return raster.draw_scene(self.sc, raster.View(eye, target, size=size, ortho=half), **kw)
 
+    def test_stretched_ground(self):
+        # Sky, flat ground, a steep slope and a degenerate triangle.
+        pos = np.array([[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 0., 5.]])
+        tris = np.array([[0, 1, 2], [0, 1, 3], [0, 0, 1]])
+        item = raster.Item('wall', 'terrain', pos, tris)
+        view = SimpleNamespace(items=[item], owner=np.array([[-1, 0, 0, 0]]),
+                               tri=np.array([[-1, 0, 1, 2]]))
+        np.testing.assert_array_equal(raster.stretched_ground(view), [[False, False, True, False]])
+
     def test_wrapped_rock_uv_and_tint(self):
         eye, target, half = scene.camera_at(self.sc, 'top:100')
         view = raster.View(eye, target, size=(24, 24), ortho=half)

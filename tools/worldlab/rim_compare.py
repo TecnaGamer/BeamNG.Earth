@@ -155,7 +155,20 @@ def main():
         raster.save(str(args.out / name), img)
         print(name, contrast(img, mask), flush=True)
     if args.rock_mod:
+        # Measure how much overhead imagery remains exposed where surface
+        # area is at least four times its footprint. Exclude the rim curtain.
+        steep = raster.stretched_ground(view) & ~mask
+        first = len(view.items)
         projected(sc, view, args.rock_mod)
+        covered = 0.
+        for i in np.unique(view.owner[steep]):
+            if i >= first:
+                item = view.items[i]
+                visible = steep & (view.owner == i)
+                covered += (raster.opacity_at(view, item, visible).sum()
+                            if item.opacity is not None else visible.sum())
+        if steep.any():
+            print(f'4x ground: {steep.sum()} pixels, mean rock opacity {covered / steep.sum():.1%}')
         after, _ = raster.picture(view, sc, underlay=img)
         raster.save(str(args.out / 'rock.png'), after)
         print('changed pixels', np.count_nonzero((after != img).any(axis=2)))

@@ -425,6 +425,30 @@ def _at(view, item, m, values):
     return v[:, 0] * b[:, :1] + v[:, 1] * b[:, 1:2] + v[:, 2] * (1 - b[:, :1] - b[:, 1:2])
 
 
+def opacity_at(view, item, mask):
+    """Sample the streamed second-UV fade for visible pixels in mask."""
+    uv2, opacity = item.opacity
+    u = _at(view, item, mask, uv2)[:, 0]
+    return np.interp(u * len(opacity) - .5, np.arange(len(opacity)), opacity)
+
+
+def stretched_ground(view, factor=4.):
+    """Where top-down texture area on the current surface expands by at least factor."""
+    out = np.zeros(view.owner.shape, bool)
+    for i in np.unique(view.owner):
+        if i < 0:
+            continue
+        item = view.items[i]
+        mask = view.owner == i
+        ids, remap = np.unique(view.tri[mask], return_inverse=True)
+        a, b, c = item.pos[item.tris[ids]].transpose(1, 0, 2)
+        normals = np.cross(b - a, c - a)
+        area = np.linalg.norm(normals, axis=1)
+        steep = (area > 0) & (np.abs(normals[:, 2]) * factor <= area)
+        out[mask] = steep[remap]
+    return out
+
+
 def picture(view, scene, mode="look", wire=False, underlay=None):
     """(image (H, W, 3) uint8, legend [(label, colour)]) in one of MODES."""
     img = np.empty((view.h, view.w, 3), np.float64)
@@ -494,9 +518,7 @@ def picture(view, scene, mode="look", wire=False, underlay=None):
                 light = 0.8 + 0.2 * light
         img[m] = np.broadcast_to(c, (len(tri), 3)) * light[:, None]
         if it.opacity is not None and underlay is not None and mode == "look":
-            uv2, opacity = it.opacity
-            u = _at(view, it, m, uv2)[:, 0]
-            alpha = np.interp(u * len(opacity) - .5, np.arange(len(opacity)), opacity)[:, None]
+            alpha = opacity_at(view, it, m)[:, None]
             # Approximate linear-light compositing of the visible layer over the ground.
             img[m] = np.sqrt(alpha * img[m]**2 + (1 - alpha) * underlay[m].astype(float)**2)
     if wire:
