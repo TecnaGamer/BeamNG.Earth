@@ -61,14 +61,14 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 30  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 31  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
 # move a model that used to sit at its stale api point; 29, GitHub #1071: a bridge by its 3dmr.eu tags or its
 # turned bounding box, its deck traced along its own axis past its piers, laid onto its mapped bridge, the rail and
 # walkway bridges under it left out too; 30: a model placed by a building's outline stands on its box's centre, not its
-# corners' mean: box_centre)
+# corners' mean: box_centre; 31: a model's outside stairs keep off the carriageways under it, modelstairs)
 # The settings page's "3D models from 3dmr.eu" switch (cpupin.apply_player_settings sets BNE_3DMR=off when it is off;
 # a BNE_ variable, so revisit.code_key keeps what was built with and without the models apart): off, search_ids
 # finds no model (the player's own local models stay)
@@ -2609,6 +2609,7 @@ def write_model(
     alpha_cutoff=None,
     tex_cache_dir=None,
     tilt=None,
+    support_z=None,
 ):
     """Write threedmr_<id>.cdae (and its texture(s)) into out_dir, atomically. positions are centered on the
     mesh's own bbox center first (glTFs are not origin-centered: some carry their original georeferenced
@@ -2651,7 +2652,9 @@ def write_model(
     diagnostic, not a hard failure - a legitimately elevated deck, e.g. a bridge or a viewing platform, is
     also a large support_dz).
 
-    tilt: bridge_tilt's lean of a model bridge (its deck's ends onto the ground roads), added after the bedding."""
+    tilt: bridge_tilt's lean of a model bridge (its deck's ends onto the ground roads), added after the bedding.
+    support_z: the bedding plane (_support_z's) when the caller has it: of the whole model, before its outside stairs
+    were taken off a road (buildings._model_off_roads; offset_xy then keeps the rest where it was)."""
     P = np.array(positions, np.float64).reshape(-1, 3)
     P[:, 0] -= (
         P[:, 0].min() + P[:, 0].max()
@@ -2664,7 +2667,8 @@ def write_model(
     P[:, 0] += offset_xy[0]
     P[:, 1] += offset_xy[1]
     zmin = float(P[:, 2].min())
-    support_z = _support_z(P[:, 2])
+    if support_z is None:
+        support_z = _support_z(P[:, 2])
     support_dz = support_z - zmin
     P[:, 2] += (ground_z - 0.2) - support_z
     if tilt is not None:    # (a model bridge leaned onto its ground roads: bridge_tilt, in the centred frame)

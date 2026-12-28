@@ -2264,7 +2264,7 @@ class FeatureVersionTest(unittest.TestCase):
     come back from the cache without it running."""
 
     def test_version_is_30(self):
-        self.assertEqual(threedmr.FEATURE_VERSION, 30)
+        self.assertEqual(threedmr.FEATURE_VERSION, 31)
 
     def test_revisit_key_changes_with_feature_version(self):
         base = (
