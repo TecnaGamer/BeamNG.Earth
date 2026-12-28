@@ -37,6 +37,7 @@ import os
 import threading
 import time
 import urllib.parse
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -125,14 +126,17 @@ def _km(lat0, lon0, lat1, lon1):
     return math.hypot((lat1 - lat0) * 111.2, (((lon1 - lon0) + 180.0) % 360.0 - 180.0) * 111.2 * k)
 
 
-def rings(lat, lon, near_km=NEAR_KM, far_km=FAR_KM):
+def rings(lat, lon, near_km=NEAR_KM, far_km=FAR_KM, whole_rows=False):
     """(near cells, far cells by their 1-degree block centre {block centre (lat, lon): [cells]}) round a point, each
-    list nearest first (the anchor's own cell first: S-6's urgent table)."""
+    list nearest first (the anchor's own cell first: S-6's urgent table). whole_rows (the pack's): every longitude is
+    looked at where the span is cut short, past 87.1 degrees; the live field's rings there are the cut ones."""
     near, far = [], {}
     span_lat = far_km / 111.2
     span_lon = far_km / (111.2 * max(0.05, dmath.cos(math.radians(min(abs(lat), 89.0)))))
     ci0, cj0 = cell_of(lat + span_lat, lon - span_lon)
     ci1, cj1 = cell_of(lat - span_lat, lon + span_lon)
+    if whole_rows and dmath.cos(math.radians(lat)) < 0.05:
+        ci0, ci1 = 0, int(360 / CELL_DEG) - 1
     for cj in range(max(cj0, 0), min(cj1, int(180 / CELL_DEG) - 1) + 1):
         for ci in range(ci0, ci1 + 1):
             ci_w = ci % int(360 / CELL_DEG)
@@ -241,6 +245,7 @@ class SnowField:
     fetch_json(url) -> the parsed body (Open-Meteo); fetch_bytes(url) -> bytes or None (a 404: not there yet);
     dem: dem.Dem (sample()); cache_dir: where the IMS days and the cells' ground are kept; ims_reader(body, boxes): the
     IMS windows (earthfast snowobs_ims_windows). Tests pass fakes."""
+    standin = False                 # (the pack's alone, _PackLand: a ground just read is short, so not put on disk)
 
     def __init__(self, dem, fetch_json, fetch_bytes, cache_dir, clock=time.time, ims_reader=None):
         fast.require(NATIVE, "the snow field (BNE_LOCAL_WEATHER=snowfield)")
@@ -364,6 +369,8 @@ class SnowField:
             gz = (gz_[keep], ga[keep], gla[keep], glo[keep], gn[keep], r0 + ix // (c1 - c0 + 1),
                   c0 + ix % (c1 - c0 + 1))
         cell.ground = gz + (zmin, zmax)
+        if self.standin:
+            return cell.ground
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.tmp.npz"
         np.savez(tmp, z=gz[0], aspect=gz[1], lat=gz[2], lon=gz[3], n=gz[4], r=gz[5], c=gz[6], zmin=zmin, zmax=zmax)
@@ -473,6 +480,8 @@ class SnowField:
         ix = np.arange(gz.size)[keep]
         cell.gground = (gz[keep], ga[keep], gla[keep], glo[keep], gn[keep], r0 + ix // (c1 - c0 + 1),
                         c0 + ix % (c1 - c0 + 1))
+        if self.standin:
+            return cell.gground
         g = cell.gground
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.tmp.npz"
@@ -839,11 +848,64 @@ def make(dem, net, cache_dir):
     return SnowField(dem, fetch_json, fetch_bytes, os.path.join(cache_dir, "snowfield"))
 
 
+class _NotAsked(OSError):
+    """No ground asked for: the DEM failed just now."""
+
+
+class _PackLand(SnowField):
+    """The heights the pack's cells' roads are evaluated at (height): only the live field's ground and its files, never
+    updated.
+
+    The DEM is read for a cell without a file only. After a failure nothing is read for PACK_RETRY_S, so a DEM that is
+    down costs one wait a pass and not one a cell; the cells on disk are had meanwhile, and the callers ask for the
+    cells in failed last, so a tile that never loads holds no other cell back. Heights that stand in for a failed
+    download (the DEM says so: revisit.fault) are a failure without land, and with land good for now only."""
+
+    def __init__(self, dem, cache_dir):
+        super().__init__(SimpleNamespace(sample=self._sample), None, None, os.path.join(cache_dir, "snowfield"))
+        self.source = dem
+        self.hold = 0.0             # nothing read before this (monotonic)
+        self.failed = {}            # cells whose last read failed, the latest last
+        self.sea = set()            # cells without land (their heights whole)
+
+    def _sample(self, lat, lon, zoom):
+        import revisit
+        if time.monotonic() < self.hold:
+            raise _NotAsked("no ground just now")
+        with revisit.scope() as read:
+            z = self.source.sample(lat, lon, zoom)
+        self.standin = self.standin or read.n > 0
+        return z
+
+    def height(self, cell, rows):
+        """(_road_height of a cell or None without land in our DEM, whether it is final)."""
+        with self.lock:             # (one at a time: the anchor's job and a ring's would write the same file)
+            if cell in self.sea:
+                return None, True
+            self.standin = False
+            land = _Cell(cell, None)
+            try:
+                z = self._road_height(land, rows) if self._ground(land) else None
+                if z is None and self.standin:
+                    raise OSError("no heights but a stand-in's")
+            except _NotAsked:
+                raise
+            except Exception:
+                self.hold = time.monotonic() + PACK_RETRY_S
+                self.failed.pop(cell, None)
+                self.failed[cell] = True
+                raise
+            self.failed.pop(cell, None)
+            if z is None:
+                self.sea.add(cell)
+            return z, not self.standin
+
+
 class PackField:
     """Publish S1 tables from the pinned build as its shards arrive.
 
-    The cells within NEAR_KM of the anchor's cell have their road shares (_cell_roads), the others NO_ROAD: a cell's
-    shares are the pack's, its hour's and its own ground's alone, whoever asks and whenever."""
+    The near cells (_near) of the place the player is at have their road shares (_cell_roads), the others NO_ROAD: a
+    cell's shares are the pack's, its hour's and its own ground's alone, whoever asks and whenever (publish)."""
 
     def __init__(self, pack, dem, cache_dir):
         import snowcover
@@ -856,10 +918,11 @@ class PackField:
         self.field_type = Field
         self.snapshot = (None, {}, None)
         self.refreshed = {}
-        # (never updated: only a cell's ground and its roads' height, _ground and _road_height, the live field's files)
-        self.land = SnowField(dem, None, None, os.path.join(cache_dir, "snowfield"))
-        self.land_retry = 0.0       # no ground asked for before this (monotonic): a DEM that is down costs one wait
-        self.roads = {}             # near cell -> (hour, its roads' height m, shares, what waits): _cell_roads' last
+        self.land = _PackLand(dem, cache_dir)
+        self.roads = {}             # near cell -> (hour, (its roads' height m, final), shares, what waits): _cell_roads
+        self.place = self.shown = None  # the player's cell (_at), and the one the snapshot's shares are for
+        self.pinned = False
+        self.near = (None, frozenset())     # (cell, its _near)
 
     def _read(self, key, hour, kind):
         import snowcover
@@ -881,31 +944,36 @@ class PackField:
             return {}
         return tables
 
-    def _land_height(self, cell, rows):
-        """SnowField._road_height of a cell, None without land in our DEM. A failure (a tile not had) holds every cell's
-        back until the rings' own retry."""
-        with self.land.lock:            # (one at a time: the anchor's job and a ring's would write the same file)
-            if time.monotonic() < self.land_retry:
-                raise OSError("no ground just now")
-            try:
-                land = _Cell(cell, None)
-                return self.land._road_height(land, rows) if self.land._ground(land) else None
-            except Exception:
-                self.land_retry = time.monotonic() + PACK_RETRY_S
-                raise
+    def _at(self, cell, pinned=False):
+        """The player is at cell: pin_home's word (the event loop's, in order); a job's own only without one, as a job
+        may start or end after the player left its place."""
+        if pinned or not self.pinned:
+            self.place, self.pinned = cell, pinned
+
+    def _near(self, cell):
+        """The cells with road shares round a place's cell: the PACK_ROAD_CELLS nearest within NEAR_KM."""
+        of, near = self.near
+        if of != cell:
+            s, w, n, e = cell_box(*cell)
+            cells, _ = rings(0.5 * (s + n), 0.5 * (w + e), NEAR_KM, NEAR_KM, whole_rows=True)
+            near = frozenset(cells[:PACK_ROAD_CELLS])
+            self.near = cell, near
+        return near
 
     def _cell_roads(self, key, cell, rows, hour):
         """The road shares (15, ROAD_LEVELS) of a near cell's table with these rows at the pack's hour: its own replay
         at its _road_height, taken at once in the first hour of the window with these rows and settled over every hour
         since (next_roads), so they never depend on when the cell was first asked for. The last hour's are kept: the
-        next one is one replay more."""
+        next one is one replay more (all of them again at a height that was not final)."""
         import snow as snowmod
         import snowcover
         from snowpack import native_call
 
-        done, z, road, pending = self.roads.get(cell) or (None, None, None, None)
+        done, land, road, pending = self.roads.get(cell) or (None, (None, False), None, None)
         if done == hour:
             return road
+        if not land[1]:
+            done = None
         shard = self.pack.shard(key)
         if shard is None:
             raise OSError("its shard is not there")
@@ -917,8 +985,9 @@ class PackField:
             h += 1
         else:
             old = pending = None
-            z = self._land_height(cell, rows)
+            land = self.land.height(cell, rows)
             road = snowcover.NO_ROAD    # (without land: no road)
+        z = land[0]
         z_cell, regime = (native_call(shard.info, *cell)[i] for i in (0, 5))
         s, w, n, e = cell_box(*cell)
         for h in range(h, hour + 1) if z is not None else ():
@@ -929,49 +998,56 @@ class PackField:
                                    "pack", raw, True, None)
             road, pending = next_roads(old, pending, rows, road_shares(raw), t)
             old = snowcover.Table(rows, road)
-        self.roads[cell] = hour, z, road, pending
+        self.roads[cell] = hour, land, road, pending
         return road
 
-    def _with_roads(self, key, tables, near, hour):
-        """(A shard's tables with the road shares of its cells in near and NO_ROAD for the others, whether all were had:
-        the DEM's tiles may be missing for now)."""
+    def _with_roads(self, tables, near, hour):
+        """(Shards' tables {key: tables} with the road shares of their cells in near and NO_ROAD for the others, whether
+        all were had: the DEM's tiles may be missing for now). The cells whose ground failed come last, the one that
+        waited longest first."""
         import snowcover
         from snowpack import NativePanic
 
-        out, late = {}, []
-        for cell, table in tables.items():
-            road = snowcover.NO_ROAD
-            if cell in near:
-                try:
-                    road = self._cell_roads(key, cell, table.rows, hour)
-                except NativePanic as e:
-                    self.pack.fail_shard(key, e)
-                    return {}, True
-                except Exception as e:      # (the network, a DEM tile: its snow meanwhile, its roads at the retry)
-                    late.append(e)
-            out[cell] = table._replace(road=road)
+        out = {key: shard and {cell: t._replace(road=snowcover.NO_ROAD) for cell, t in shard.items()}
+               for key, shard in tables.items()}
+        turn = {cell: i for i, cell in enumerate(list(self.land.failed), 1)}
+        late = []
+        for key, cell in sorted(((key, cell) for key, shard in out.items() for cell in shard or () if cell in near),
+                                key=lambda k: turn.get(k[1], 0)):
+            table = out[key].get(cell)
+            if table is None:               # (its shard failed)
+                continue
+            try:
+                out[key][cell] = table._replace(road=self._cell_roads(key, cell, table.rows, hour))
+            except NativePanic as e:
+                self.pack.fail_shard(key, e)
+                out[key] = {}
+            except Exception as e:          # (the network, a DEM tile: its snow meanwhile, its roads at the retry)
+                late.append((type(e) is _NotAsked, len(late), e))
         if late:
-            log.info("snow pack: shard %s, no road shares for %d cells yet: %s: %s", key, len(late),
-                     type(late[0]).__name__, late[0])
+            _, _, e = min(late)
+            log.info("snow pack: no road shares for %d cells yet: %s: %s", len(late), type(e).__name__, e)
         return out, not late
 
     def pin_home(self, lat, lon):
-        self.pack.pin_home(self.pack.shard_of(*pack_cell_of(lat, lon)))
+        """(event loop, before a place's jobs) The player is at (lat, lon)."""
+        cell = pack_cell_of(lat, lon)
+        self._at(cell, True)
+        self.pack.pin_home(self.pack.shard_of(*cell))
 
     def anchor(self, lat, lon):
         """Stage the anchor's shard alone, ahead of its first terrain and texture keys: the road shares of the anchor's
         cell and the eight round it (what its near textures read), the near ring's others with the ring."""
         hour = self.pack.hour()
+        ci, cj = pack_cell_of(lat, lon)
+        self._at((ci, cj))
         if hour is None:
             return hour, {}, None
-        ci, cj = pack_cell_of(lat, lon)
         key = self.pack.shard_of(ci, cj)
         cached = self.snapshot[1].get(key)
         tables = cached[1] if cached is not None and cached[0] == hour else self._read(key, hour, "urgent")
-        if tables:
-            tables, _ = self._with_roads(key, tables, {((ci + i) % 1440, cj + j) for i in (-1, 0, 1)
-                                                       for j in (-1, 0, 1)}, hour)
-        return hour, {key: tables}, None
+        near = self._near((ci, cj)) & {((ci + i) % 1440, cj + j) for i in (-1, 0, 1) for j in (-1, 0, 1)}
+        return hour, self._with_roads({key: tables}, near, hour)[0], None
 
     def due(self, lat, lon):
         want = (pack_cell_of(lat, lon), self.pack.hour())
@@ -983,6 +1059,7 @@ class PackField:
         hour = self.pack.hour()
         cell = pack_cell_of(lat, lon)
         want = (cell, hour)
+        self._at(cell)
         if hour is None:
             return hour, {}, (ring, want, True, set())
         old, retry_at = self.refreshed.get(ring, (None, 0))
@@ -1003,10 +1080,8 @@ class PackField:
         _, known, _ = self.snapshot
         tables = {}
         keys = sorted((key != home, distance(key), key) for key in self.pack.refs)
-        s, w, n, e = cell_box(*cell)
-        near = set(rings(0.5 * (s + n), 0.5 * (w + e), NEAR_KM, NEAR_KM)[0][:PACK_ROAD_CELLS])
+        near = self._near(cell)
         self.roads = {k: v for k, v in self.roads.copy().items() if k in near}
-        whole = True
         covered = set()
         for _, (edge, _centre), key in keys[:PACK_VISIBLE_MAX]:
             if edge > FAR_KM:
@@ -1016,13 +1091,15 @@ class PackField:
                 cached = known.get(key)
                 tables[key] = (cached[1] if cached is not None and cached[0] == hour
                                else self._read(key, hour, "urgent" if key == home else "demand"))
-                if tables[key]:
-                    tables[key], had = self._with_roads(key, tables[key], near, hour)
-                    whole = whole and had
+        tables, whole = self._with_roads(tables, near, hour)
         return hour, tables, (ring, want, whole and all(t is not None for t in tables.values()), covered)
 
     def publish(self, staged):
-        """The event loop publishes the new snapshot with its texture invalidations."""
+        """The event loop publishes the new snapshot with its texture invalidations.
+
+        Which cells hold road shares, whichever jobs end in whatever order: the near cells of the player's place (_at)
+        and no others, each those of the last job that had them (an anchor's has only nine cells', and a cell's ground
+        may be late) until a job has new ones."""
         from snowcover import FIELD_PAD_CELLS, NO_ROAD
 
         hour, tables, refresh = staged
@@ -1037,19 +1114,24 @@ class PackField:
         # Hold stale tables only while their shard is still covered by the rings.
         visible = {key: value for key, value in old_tables.items()
                    if hour is not None and (value[0] == hour or covered is None or key in covered)}
-        if hour == old_hour and not tables and len(visible) == len(old_tables):
+        if hour == old_hour and not tables and len(visible) == len(old_tables) and self.place == self.shown:
             return []
         old = field.cells if field is not None else {}
         for key, value in tables.items():
             if value is not None:
-                had_hour, had = visible.pop(key, (None, {}))
-                if refresh is None and had_hour == hour:
-                    # (the anchor's job has shares for its own cells only, and may end after the near ring's)
-                    value = {cell: had[cell] if t.road == NO_ROAD and cell in had else t for cell, t in value.items()}
+                visible.pop(key, None)
                 visible[key] = hour, value
         # Keep a bounded number of visited shards in the visible snapshot, across teleports.
         while len(visible) > PACK_VISIBLE_MAX:
             visible.pop(next(iter(visible)))
+        near = self._near(self.place)
+        drawn = {cell: old[cell].road for cell in near if cell in old and old[cell].road != NO_ROAD}
+        for key, (of, shard) in visible.items():
+            roads = {cell: drawn.get(cell, NO_ROAD) for cell, t in shard.items()
+                     if (cell in drawn if t.road == NO_ROAD else cell not in near)}
+            if roads:
+                visible[key] = of, {cell: t._replace(road=roads.get(cell, t.road)) for cell, t in shard.items()}
+        self.shown = self.place
         cells = {cell: t for key in sorted(visible) for cell, t in visible[key][1].items()}
         self.snapshot = (hour, visible, self.field_type(CELL_DEG, cells=cells) if cells else None)
         changed = [cell for cell in sorted(old.keys() | cells.keys()) if old.get(cell) != cells.get(cell)]

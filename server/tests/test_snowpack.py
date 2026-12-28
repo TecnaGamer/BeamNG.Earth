@@ -576,28 +576,29 @@ class ReaderTest(unittest.TestCase):
         pack.refs = dict.fromkeys((near, far))
         finished = True
         read = []
+        table = lambda hour: snowcover.Table((hour,), snowcover.NO_ROAD)
 
         def read_tables(key, hour, kind):
             read.append((key, hour))
             cell = near_cell if key == near else far_cell
-            return {cell: hour} if key == near or finished else None
+            return {cell: table(hour)} if key == near or finished else None
 
-        # (stand-ins for tables: no road shares)
+        # (tables without road shares: the rows say the hour)
         with patch.object(field, "_read", side_effect=read_tables), \
-                patch.object(field, "_with_roads", side_effect=lambda key, tables, near, hour: (tables, True)):
+                patch.object(field, "_with_roads", side_effect=lambda tables, near, hour: (tables, True)):
             field.publish(field.update(lat, lon, "near"))
             field.publish(field.update(lat, lon, "far"))
-            self.assertEqual(field.snapshot[2].cells, {near_cell: 20, far_cell: 20})
+            self.assertEqual(field.snapshot[2].cells, {near_cell: table(20), far_cell: table(20)})
             self.now += 3600
             self.assertEqual(field.publish(field.update(lat, lon, "near")), [near_cell])
-            self.assertEqual(field.snapshot[2].cells, {near_cell: 21, far_cell: 20})
+            self.assertEqual(field.snapshot[2].cells, {near_cell: table(21), far_cell: table(20)})
             finished = False
             self.assertEqual(field.publish(field.update(lat, lon, "far")), [])
-            self.assertEqual(field.snapshot[2].cells, {near_cell: 21, far_cell: 20})
+            self.assertEqual(field.snapshot[2].cells, {near_cell: table(21), far_cell: table(20)})
             finished = True
             with patch.object(snowfield, "PACK_RETRY_S", 0), patch.object(time, "monotonic", return_value=float("inf")):
                 self.assertEqual(field.publish(field.update(lat, lon, "far")), [far_cell])
-            self.assertEqual(field.snapshot[2].cells, {near_cell: 21, far_cell: 21})
+            self.assertEqual(field.snapshot[2].cells, {near_cell: table(21), far_cell: table(21)})
         self.assertEqual(read, [(near, 20), (far, 20), (near, 21), (far, 21), (far, 21)])
 
     def test_pack_hour_roll_drops_stale_cells_outside_the_rings(self):
@@ -607,16 +608,17 @@ class ReaderTest(unittest.TestCase):
         visited_cell, near_cell = (8, 8), (1144, 219)
         pack.refs = dict.fromkeys((visited, near))
         cells = {visited: visited_cell, near: near_cell}
+        table = lambda hour: snowcover.Table((hour,), snowcover.NO_ROAD)
 
-        with patch.object(field, "_read", side_effect=lambda key, hour, kind: {cells[key]: hour}) as read, \
-                patch.object(field, "_with_roads", side_effect=lambda key, tables, near, hour: (tables, True)):
+        with patch.object(field, "_read", side_effect=lambda key, hour, kind: {cells[key]: table(hour)}) as read, \
+                patch.object(field, "_with_roads", side_effect=lambda tables, near, hour: (tables, True)):
             field.publish(field.update(*self.point(visited_cell), "near"))
             field.publish(field.update(*self.point(near_cell), "near"))
-            self.assertEqual(field.snapshot[2].cells, {visited_cell: 20, near_cell: 20})
+            self.assertEqual(field.snapshot[2].cells, {visited_cell: table(20), near_cell: table(20)})
             self.now += 3600
             changed = field.publish(field.update(*self.point(near_cell), "near"))
             self.assertEqual(changed, [visited_cell, near_cell])
-            self.assertEqual(field.snapshot[2].cells, {near_cell: 21})
+            self.assertEqual(field.snapshot[2].cells, {near_cell: table(21)})
             self.assertNotIn(visited, field.snapshot[1])
             self.assertEqual([call.args[:2] for call in read.call_args_list],
                              [(visited, 20), (near, 20), (near, 21)])
@@ -709,7 +711,8 @@ class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
         h0 = self.T0 // 3600
         pack = SimpleNamespace(h0=h0, refs=dict.fromkeys(shards), hour=lambda: int(self.now // 3600) - h0,
                                shard=lambda key, kind="demand": shards[key], shard_of=fast._ef.snowpack_shard_of,
-                               retryable=lambda key: True, fail_shard=Mock(side_effect=AssertionError))
+                               retryable=lambda key: True, fail_shard=Mock(side_effect=AssertionError),
+                               pin_home=lambda key: None)
         return live, tables, pack
 
     def test_the_live_fields_shares_on_the_same_weather(self):
@@ -782,6 +785,152 @@ class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
         self.assertEqual(field.publish(late), [])
         self.assertEqual(field.snapshot[2].cells, tables[0])
 
+    def retry(self, field, *at):
+        """The near ring's next try, PACK_RETRY_S on."""
+        with patch.object(time, "monotonic", return_value=field.refreshed["near"][1]):
+            field.publish(field.update(*(at or self.AT), "near"))
+        return self.shares(field)
+
+    @staticmethod
+    def shares(field):
+        return {cell for cell, t in field.snapshot[2].cells.items() if t.road != snowcover.NO_ROAD}
+
+    def test_a_tile_that_never_loads_holds_no_other_cell_back(self):
+        _, tables, pack = self.fields(1)
+        bad = [cell for key in pack.refs for cell in pack.shard(key).cells()][:2]
+        good, asked = self.Dem(), []
+
+        def sample(la, lo, zoom):
+            asked.append(any(np.isclose(np.mean(la), 90 - 0.25 * cj - 0.125) and
+                             np.isclose(np.mean(lo), 0.25 * ci - 179.875) for ci, cj in bad))
+            if asked[-1]:
+                raise OSError("no tile")
+            return good.sample(la, lo, zoom)
+        dem = SimpleNamespace(sample=sample)
+        rest = set(tables[0]) - set(bad)
+        # nothing on disk: a pass ends with its first failure, and the next one starts with the cells not tried yet
+        field = snowfield.PackField(pack, dem, os.path.join(self.dir, "other"))
+        field.publish(field.update(*self.AT, "near"))
+        self.assertEqual(asked, [True])
+        self.assertEqual(self.retry(field), set())
+        self.assertEqual(asked, [True, True])
+        self.assertEqual(self.retry(field), rest)
+        self.assertEqual(sum(asked), 3, "one failure a pass")
+        self.assertEqual(self.retry(field), rest)
+        self.assertEqual(sum(asked), 4)
+        self.assertLess(field.refreshed["near"][1], float("inf"), "still asked for")
+        bad.clear()
+        self.assertEqual(self.retry(field), set(tables[0]))
+        self.assertEqual(field.snapshot[2].cells, tables[0])
+        # the others' ground on disk: drawn in the first pass, a DEM that is down asked once
+        first = next(iter(tables[0]))
+        path, = Path(self.dir, "other").rglob(f"{first[0]}_{first[1]}.npz")
+        path.unlink()
+        dem = Mock(sample=Mock(side_effect=OSError("no tile")))
+        field = snowfield.PackField(pack, dem, os.path.join(self.dir, "other"))
+        field.publish(field.update(*self.AT, "near"))
+        self.assertEqual(self.shares(field), set(tables[0]) - {first})
+        dem.sample.assert_called_once()
+
+    def test_a_stand_in_for_a_failed_download_is_no_sea(self):
+        """The DEM's heights when a source failed: 0 m, or another source's, and the reader told (revisit.fault)."""
+        _, tables, pack = self.fields(2)
+        self.assertEqual(tables[0], tables[1])
+        real, z = self.Dem(), 0.0
+
+        def sample(la, lo, zoom):
+            if z is None:
+                return real.sample(la, lo, zoom)
+            revisit.fault(here=True)
+            return np.full(np.broadcast(la, lo).shape, z, np.float32)
+        other = os.path.join(self.dir, "other")
+        field = snowfield.PackField(pack, SimpleNamespace(sample=sample), other)
+        field.publish(field.update(*self.AT, "near"))
+        self.assertEqual(self.shares(field), set())
+        z = 3400.0                          # land: its shares now, but nothing of it kept past the hour
+        self.assertEqual(self.retry(field), set(tables[0]))
+        self.assertEqual(list(Path(other).rglob("*.npz")), [])
+        self.assertNotEqual(field.snapshot[2].cells, tables[0])
+        z = None
+        self.now += 3600
+        field.land.hold = 0.0               # (PACK_RETRY_S later)
+        field.publish(field.update(*self.AT, "near"))
+        self.assertEqual(field.snapshot[2].cells, tables[0])
+        self.assertTrue(list(Path(other).rglob("*.npz")))
+
+    def test_the_sea_is_asked_for_once(self):
+        _, tables, pack = self.fields(2)
+        dem = Mock(sample=Mock(side_effect=lambda la, lo, zoom: np.zeros(np.broadcast(la, lo).shape, np.float32)))
+        field = snowfield.PackField(pack, dem, os.path.join(self.dir, "other"))
+        field.publish(field.update(*self.AT, "near"))
+        self.assertEqual(dem.sample.call_count, len(tables[0]))
+        self.assertEqual(field.refreshed["near"][1], float("inf"), "no failure")
+        self.now += 3600                    # new rows
+        for key in pack.refs:
+            shard = pack.shard(key)
+            shard.look = lambda ci, cj, hour, look=shard.look: look(ci, cj, hour)[hour:]
+        field.publish(field.update(*self.AT, "near"))
+        field.publish(field.update(self.AT[0], self.AT[1] + 1.5, "near"))
+        field.publish(field.update(*self.AT, "near"))
+        self.assertEqual(self.shares(field), set())
+        self.assertEqual(dem.sample.call_count, len(tables[0]))
+
+    def test_only_the_cells_near_the_last_place_have_shares_whatever_ends_last(self):
+        """A teleport 40 mi on within a shard: the jobs of the place left, the anchor's and the ring's, end after it."""
+        _, tables, pack = self.fields(1)
+        field = snowfield.PackField(pack, self.Dem(), self.dir)
+        there = self.AT[0], self.AT[1] + 0.75
+        field.pin_home(*self.AT)
+        anchor, ring = field.anchor(*self.AT), field.update(*self.AT, "near")
+        self.assertTrue(any(t.road != snowcover.NO_ROAD for tables_ in anchor[1].values() for t in tables_.values()))
+        field.pin_home(*there)
+        field.publish(ring)
+        self.assertEqual(self.shares(field), set())
+        for name in ("near", "far"):
+            staged = field.update(*there, name)
+            if staged is not None:
+                field.publish(staged)
+        self.assertEqual(self.shares(field), set())
+        self.assertEqual(field.publish(anchor), [])
+        self.assertEqual(self.shares(field), set())
+        self.assertEqual(set(field.snapshot[2].cells), set(tables[0]), "their snow is")
+        field.pin_home(*self.AT)
+        field.publish(field.update(*self.AT, "near"))
+        self.assertEqual(field.snapshot[2].cells, tables[0])
+
+    def test_the_shares_drawn_stay_until_their_own_job(self):
+        """An anchor first after the hour rolls: the ring's cells past its nine keep theirs, no texture made again."""
+        _, tables, pack = self.fields(2, near_km=60.0)
+        self.assertEqual(tables[0], tables[1])
+        field = snowfield.PackField(pack, self.Dem(), self.dir)
+        field.pin_home(*self.AT)
+        field.publish(field.update(*self.AT, "near"))
+        self.now += 3600
+        self.assertEqual(field.publish(field.anchor(*self.AT)), [])
+        self.assertEqual(field.publish(field.update(*self.AT, "near")), [])
+        self.assertEqual(field.snapshot[2].cells, tables[0])
+
+    def test_the_nearest_cells_at_the_poles(self):
+        """The nearest PACK_ROAD_CELLS within NEAR_KM are the ones with shares, at a pole too, where the rings' span of
+        longitudes is cut short (rings)."""
+        shard = lambda key: SimpleNamespace(
+            cells=lambda: [(key[0] * 16 + i, key[1] * 16 + j) for i in range(16) for j in range(16)
+                           if key[1] * 16 + j < 720], look=lambda ci, cj, hour: [[0, 8, 0, 8, 0, 0]])
+        for cj in (0, 1, 3, 9, 14, 60, 360, 705, 712, 716, 718, 719):
+            with self.subTest(cj=cj):
+                refs = {(x, y): None for x in range(90) for y in range(45) if abs(y - cj // 16) <= 1}
+                pack = SimpleNamespace(refs=refs, hour=lambda: 0, shard=lambda key, kind="demand": shard(key),
+                                       shard_of=fast._ef.snowpack_shard_of, retryable=lambda key: True)
+                field, got = snowfield.PackField(pack, None, "unused"), []
+                with patch.object(field, "_cell_roads", lambda key, cell, rows, hour: got.append(cell) or (8,) * 15):
+                    field.publish(field.update(89.875 - 0.25 * cj, 30.125, "near"))
+                lat = 89.875 - 0.25 * cj
+                d = sorted((snowfield._km(lat, 30.125, 89.875 - 0.25 * j, 0.25 * i - 179.875), (i, j))
+                           for i in range(1440) for j in range(max(cj - 4, 0), min(cj + 5, 720)))
+                want = {cell for km, cell in d[:snowfield.PACK_ROAD_CELLS] if km <= snowfield.NEAR_KM}
+                self.assertEqual(set(got), want)
+                self.assertEqual(self.shares(field), want)
+
     def test_a_panic_in_the_replay_drops_the_shard(self):
         panic = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
         _, tables, pack = self.fields(1)
@@ -801,7 +950,7 @@ class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
         self.assertEqual({t.road for t in field.snapshot[2].cells.values()}, {snowcover.NO_ROAD}, "its snow meanwhile")
         dem.sample.assert_called_once()
         self.assertLess(field.refreshed["near"][1], float("inf"), "asked for again")
-        field.land.dem = self.Dem()
+        field.land.source = self.Dem()
         with patch.object(time, "monotonic", return_value=field.refreshed["near"][1]):
             field.publish(field.update(*self.AT, "near"))
         self.assertEqual(field.snapshot[2].cells, tables[0])
