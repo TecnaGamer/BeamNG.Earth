@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -39,6 +40,7 @@ import geodesy  # noqa: E402
 import geotiles  # noqa: E402
 import heightmap  # noqa: E402
 import pack  # noqa: E402
+import pr  # noqa: E402
 import raster  # noqa: E402
 import replay  # noqa: E402
 import report  # noqa: E402
@@ -101,6 +103,7 @@ class World:
 
     def block(self, z=None, holes=None):
         """holes: a bool grid; the block then has the engine's terrain file too, by the server's writer."""
+        self.last = z, holes
         z = np.full((N, N), Z) if z is None else z
         q = np.round((z - BASE) * 65536 / 100.0).astype(np.uint16)
         buf = io.BytesIO()
@@ -2134,6 +2137,473 @@ class ViewTest(Base):
         head[:4], head[84:88], head[128:132] = b"DDS ", b"DX10", struct.pack("<I", 72)
         got = replay.plain_dds(bytes(head) + b"12345678")
         self.assertEqual((len(got), got[84:88], got[128:]), (136, b"DXT1", b"12345678"))
+
+
+class PrTest(Base):
+    """`worldlab pr`: which two commits, what of a change it can judge, and that nothing but a judged world passes."""
+    ROAD, drive, tunnel, grid = DriveTest.ROAD, DriveTest.drive, DriveTest.tunnel, DriveTest.grid
+    plates, KERB = DriveTest.plates, {"parts": {"wall": DriveTest.KERB}}
+
+    def git(self, *args):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        r = subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@localhost", *args], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def commit(self, **files):
+        for name, body in files.items():
+            path = Path(self.repo, name.replace("__", "/").replace("_dot_", "."))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "x")
+        return self.git("rev-parse", "HEAD")
+
+    def made(self):
+        """A repository: dev, and a branch off it with one change of the server's."""
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        self.git("init", "-q", "-b", "dev")
+        self.first = self.commit(server__a_dot_py="1", docs__x_dot_md="1")
+        self.git("checkout", "-q", "-b", "mine")
+        self.mine = self.commit(server__a_dot_py="2")
+
+    def captured(self, *floors, **world):
+        """A recording of drive()'s world, or of tunnel()'s with these floors, its block shaped for the roads (raw: not yet)."""
+        n, raw = len(os.listdir(self.tmp)), world.pop("raw", False)
+
+        def shaped(w):
+            if not raw:
+                w.add({"type": "terrain_refresh", "anchorId": 1, **w.block(*w.last)})
+        (self.tunnel if floors else self.drive)(*floors, more=shaped, **world)
+        return os.path.join(self.tmp, f"cap{n}")
+
+    def pr(self, *worlds, packs=("p.zip",), out="out", **kw):
+        """pr.run with these captures, two a pack, in place of the server's."""
+        caps = iter(worlds)
+
+        def capture_(pack_, sha, tree, side, path, timeout, say):
+            self.assertEqual(Path(tree, "server", "a.py").read_text(), {self.first: "1"}.get(side["commit"], "2"))
+            w = next(caps)
+            if isinstance(w, Exception):
+                raise w
+            shutil.rmtree(path, True)
+            shutil.copytree(w, path)
+            return 1.0
+        for p in packs:
+            Path(self.tmp, p).write_bytes(b"x")
+        a = SimpleNamespace(**{"base": "dev", "head": "HEAD", "pack": [os.path.join(self.tmp, p) for p in packs], "out": os.path.join(self.tmp, out),
+                               "build": False, "no_pictures": True, "timeout": 1.0, **kw})
+        with mock.patch.object(pr, "capture", capture_), contextlib.redirect_stderr(io.StringIO()):
+            code, r = pr.run(a, root=self.repo)
+        self.assertEqual(json.loads(Path(a.out, "report.json").read_text()), json.loads(json.dumps(r)))
+        self.assertEqual((r["exit"], r["verdict"]), (code, pr.SAYS[code]))
+        pr.text(r, a.out)
+        self.assertFalse(os.path.exists(os.path.join(a.out, "checkouts")))
+        self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
+        return code, r
+
+    def test_the_base_is_where_the_change_left_it(self):
+        self.made()
+        self.git("checkout", "-q", "dev")
+        later = self.commit(server__b_dot_py="other work")
+        self.git("checkout", "-q", "mine")
+        two = pr.sides("dev", "HEAD", self.repo)
+        self.assertEqual((two["base"]["commit"], two["head"]["commit"], two["notes"]), (self.first, self.mine, []))
+        self.assertEqual(pr.changed(self.first, self.mine, self.repo), {"world": ["server/a.py"]})
+        # the branch took the later dev in, and only the remote's branch here has it
+        self.git("update-ref", "refs/remotes/origin/dev", later)
+        self.git("merge", "-q", "--no-edit", later)
+        self.git("branch", "-f", "dev", self.first)
+        two = pr.sides("dev", "HEAD", self.repo)
+        self.assertEqual((two["base"]["commit"], two["base"]["ref"]), (later, "origin/dev"))
+        self.assertEqual(two["notes"], [])
+        # a fork's dev that has part of the change already
+        self.git("update-ref", "refs/remotes/upstream/dev", self.first)
+        self.assertRegex(pr.sides("dev", "HEAD", self.repo)["notes"][0], "held against origin/dev; since upstream/dev the head has .* more commit")
+        for base, head, why in (("nope", "HEAD", "--base nope: no such commit"), ("dev", "nope", "--head nope: no such commit"), ("dev", "--all", "no such commit")):
+            with self.assertRaisesRegex(pr.Unsure, why):
+                pr.sides(base, head, self.repo)
+        self.git("checkout", "-q", "--orphan", "alone")
+        self.commit(server__a_dot_py="3")
+        with self.assertRaisesRegex(pr.Unsure, "no commit in common"):
+            pr.sides("dev", "HEAD", self.repo)
+
+    def test_the_checkout_as_it_is(self):
+        self.made()
+        Path(self.repo, "server", "a.py").write_text("3")
+        Path(self.repo, "server", "new.py").write_text("4")
+        Path(self.repo, "stray.txt").write_text("5")
+        before = self.git("status", "--porcelain"), self.git("rev-parse", "HEAD")
+        self.assertRegex(pr.sides("dev", "HEAD", self.repo)["notes"][0], "not committed")
+        two = pr.sides("dev", ".", self.repo)
+        self.assertEqual(len(two["notes"]), 1)
+        self.assertRegex(two["notes"][0], "1 new file not in git.*stray.txt")
+        self.assertEqual(pr.sides("dev", ".", self.repo)["head"], two["head"])                # (the same files: the same commit)
+        self.assertEqual(self.git("show", two["head"]["commit"] + ":server/a.py"), "3")
+        self.assertEqual(pr.changed(self.first, two["head"]["commit"], self.repo), {"world": ["server/a.py", "server/new.py"]})
+        self.assertEqual((self.git("status", "--porcelain"), self.git("rev-parse", "HEAD")), before)
+        self.git("add", "stray.txt")                    # (staged: it is in)
+        self.assertEqual(pr.sides("dev", ".", self.repo)["notes"], [])
+        self.assertEqual(self.git("show", pr.sides("dev", ".", self.repo)["head"]["commit"] + ":stray.txt"), "5")
+        self.git("reset", "-q")
+        self.git("checkout", "-q", "--", ".")
+        # a file written again at the same size in the second of the index: git tells by the index's time that it has to look
+        path = Path(self.repo, "server", "a.py")
+        path.write_text("5")
+        self.git("add", str(path))
+        index = Path(self.repo, ".git", "index")
+        with open(path, "r+") as f:
+            f.write("7")
+        for p in (path, index):
+            os.utime(p, (path.stat().st_atime, int(index.stat().st_mtime)))
+        time.sleep(1.1)
+        self.assertEqual(self.git("show", pr.sides("dev", ".", self.repo)["head"]["commit"] + ":server/a.py"), "7")
+        self.git("checkout", "-q", "HEAD", "--", ".")
+        os.remove(os.path.join(self.repo, "server", "new.py"))
+        self.assertEqual(pr.sides("dev", ".", self.repo)["head"]["commit"], self.mine)
+
+    def test_what_a_file_reaches(self):
+        lua = "mod/beamng_earth/lua/ge/extensions/beamngEarth/"
+        for path, to in (("server/roads.py", "world"), ("server/earthfast.abi3.so", "world"), ("server/tests/test_a.py", None), ("docs/A.md", None),
+                         ("README.md", None), ("tools/worldlab/pr.py", None), ("native/roadsys/src/lib.rs", "kernel"), ("native/earthfast/README.md", None),
+                         ("native/viewer/src/main.rs", None), (lua + "settings.lua", "world"), (lua + "roads.lua", "world"), (lua + "follow.lua", "game"), (lua + "rebase.lua", "world"),
+                         ("mod/texture_sources/textures.json", "world"),
+                         ("mod/beamng_earth/art/x.dds", "world"), ("mod/tests/test_a.lua", None), ("somewhere/new.txt", "world")):
+            self.assertEqual(pr.reach(path), to, path)
+        for path in pr._read_of_mod():
+            self.assertTrue((ROOT / path).is_file(), path)
+        cargo = (ROOT / "native" / "earthfast" / "Cargo.toml").read_text()
+        own = {f"native/{n}/" for n in re.findall(r'path\s*=\s*"\.\./(\w+)"', cargo)}
+        self.assertEqual(set(pr.KERNEL), own | {"native/earthfast/"})
+
+    def test_only_a_judged_world_passes(self):
+        self.made()
+        good, kerb = self.captured(), self.captured(**self.KERB)
+        code, r = self.pr(good, good)
+        self.assertEqual((code, r["places"][0]["why"], r["places"][0]["same_world"]), (pr.PASS, [], True))
+        code, r = self.pr(good, kerb)
+        self.assertEqual((code, r["places"][0]["verdict"]), (pr.FAULT, "new fault"))
+        self.assertRegex(r["places"][0]["why"][0], "^1 new road error: blocked 1$")
+        self.assertEqual(self.pr(kerb, kerb)[0], pr.PASS)               # (an old one)
+        self.assertEqual(self.pr(kerb, good)[0], pr.PASS)
+        late = self.captured()
+        meta = json.loads(Path(late, "meta.json").read_text())
+        Path(late, "meta.json").write_text(json.dumps({**meta, "settled": False}))
+        for a, b in ((late, good), (good, late), (late, kerb)):
+            code, r = self.pr(a, b)
+            self.assertEqual(code, pr.UNSURE)
+            self.assertRegex(r["places"][0]["why"][0], "^(base|head): the world did not settle")
+        Path(late, "meta.json").write_text(json.dumps({**meta, "error": "RuntimeError: gone"}))
+        self.assertEqual(self.pr(good, late)[0], pr.UNSURE)
+        Path(late, "meta.json").write_text(json.dumps({**meta, "pack": {"file": "p", "sha256": "", "asked": ["example.com"], "asked_total": 1}}))
+        self.assertEqual(self.pr(good, late)[0], pr.UNSURE)             # (it wanted what the pack has not)
+        nothing = self.captured(near=None, tiles=0, nodes={k: [v[0] + 90, v[1] + 90, *v[2:]] for k, v in self.ROAD.items()})
+        self.assertEqual(self.pr(good, nothing)[0], pr.UNSURE)
+        self.assertEqual(self.pr(good, pr.Unsure("no capture: x"))[1]["places"][0]["why"], ["head: no capture: x"])
+        code, r = self.pr(good, ValueError("odd"))
+        self.assertEqual((code, r["places"][0]["why"]), (pr.UNSURE, ["the tool failed: ValueError: odd"]))
+        code, r = self.pr(good, self.captured(raw=True))
+        self.assertEqual(code, pr.UNSURE)
+        self.assertRegex(r["places"][0]["why"][0], "^head: the terrain block is the first one")
+        # more than one place: a fault anywhere is the change's, and one that was not judged is no pass
+        two = {"packs": ("p.zip", "q.zip")}
+        self.assertEqual(self.pr(good, late, good, kerb, **two)[0], pr.FAULT)
+        self.assertEqual(self.pr(good, good, good, late, **two)[0], pr.UNSURE)
+        self.assertEqual(self.pr(good, good, good, good, **two)[0], pr.PASS)
+
+    def test_a_tunnel_that_lost_its_floor(self):
+        self.made()
+        code, r = self.pr(self.captured((-32, 32)), self.captured((-32, -10), (10, 32)), no_pictures=False)
+        self.assertEqual(code, pr.FAULT, r["places"][0]["why"])
+        self.assertIn("hole", r["places"][0]["why"][0])
+        pics = r["places"][0]["pictures"]
+        self.assertEqual([p["what"] for p in pics if p["what"] != "floor_lost"][:4], ["top", "driver", "driver_back", "hole"])
+        self.assertEqual(sum(p["what"] == "tunnel_mouth" for p in pics), 2)
+        self.assertTrue(all(p["changed"] > 0.003 for p in pics if p["what"] in ("hole", "tunnel_mouth")), pics)
+        for p in pics:
+            rows = 2 if p["what"] in ("hole", "floor_lost", "tunnel_mouth") else 1             # (the drawn road hides the hole: the solid world under it)
+            with Image.open(p["path"]) as im:
+                self.assertEqual(im.size, (2 * pr.SIZE[0] + pr.GAP, rows * pr.SIZE[1]))
+        # the camera it names shows the same
+        cap = scene.Scene(scene.Capture(r["places"][0]["captures"]["head"]))
+        p = next(p for p in pics if p["what"] == "tunnel_mouth")
+        eye, to, _ = scene.camera_at(cap, p["camera_head"])
+        img = raster.picture(raster.draw_scene(cap, raster.View(eye, to, size=pr.SIZE)), cap)[0]
+        drawn = np.asarray(Image.open(p["path"]))[40:pr.SIZE[1], pr.SIZE[0] + pr.GAP:]
+        self.assertLess((np.abs(img[40:].astype(int) - drawn).max(2) > pr.OTHER).mean(), 0.03)
+
+    def test_cameras_under_decks(self):
+        over = {"parts": {"deck": (sheet(12), (0, 10, Z + 6))}}
+        got = pr.views(scene.Scene(scene.Capture(self.captured(**over))))
+        self.assertEqual([k for k, *_ in got], ["driver", "driver_back", "deck"])
+        for _, _, eye, to in got[2:]:
+            self.assertAlmostEqual(eye[2], Z + pr.SEAT_M, 1)
+            self.assertAlmostEqual(abs(eye[0]), 24.0, 0)
+            self.assertLess(abs(to[0]), abs(eye[0]))
+        # a bridge with nothing but ground under it: from there
+        low = self.grid(lambda x, y: Z - 8.0 * (np.abs(x) < 40))
+        got = pr.views(scene.Scene(scene.Capture(self.captured(z=low, parts={"deck": self.plates(((-45, 45),), 0.0)}))))
+        self.assertEqual([n for _, n, *_ in got], ["driver", "driver_back", "beside_deck"])
+        self.assertAlmostEqual(got[2][2][2], Z - 6.0, 1)
+
+    def test_what_it_does_not_try(self):
+        self.made()
+        for files, kw, why in (({"docs__x_dot_md": "2"}, {}, "nothing to judge"), ({"native__roadsys__a_dot_rs": "1"}, {}, "--build"),
+                               ({"server__a_dot_py": "2"}, {"head": "gone"}, "no such commit")):
+            self.git("checkout", "-q", "-B", "other", self.first)
+            self.commit(**files)
+            code, r = self.pr(**kw)
+            self.assertEqual((code, r["places"]), (pr.UNSURE, []))
+            self.assertRegex(r["why"][0], why)
+        self.git("checkout", "-q", "mine")
+        self.commit(**{"mod__beamng_earth__lua__x_dot_lua": "1"})
+        good = self.captured()
+        code, r = self.pr(good, good)
+        self.assertEqual(code, pr.PASS)
+        self.assertRegex(r["notes"][0], "1 changed file only the game runs")
+        self.assertRegex(self.pr(packs=("p.zip", "../" + os.path.basename(self.tmp) + "/p.zip"))[1]["why"][0], "two packs of one name")
+        other = os.path.join(self.tmp, "full")
+        os.makedirs(other)
+        Path(other, "mine.txt").write_text("x")
+        with self.assertRaisesRegex(SystemExit, "not empty"):
+            self.pr(out="full")
+        self.assertEqual(os.listdir(other), ["mine.txt"])
+
+    def test_verdict(self):
+        zero = {"car": {**drive.ZERO, "driven_km": 1.0}}
+
+        def d(counts=(), a=None, b=None, road=0, tunnel=0, floor=0):
+            n = {s: {"error": 0, "warning": 3} for s in faults.STATES}
+            for s, k in dict(counts).items():
+                n[s]["error"] = k
+            return {"vehicles": {"a": {"car": {**zero["car"], **(a or {})}}, "b": {"car": {**zero["car"], **(b or {})}}}, "counts": n,
+                    "gone": {"car": {"road_m": road, "floor_m": floor, "tunnel_m": tunnel, "at": [LAT, LON]}},
+                    "faults": {s: [{"check": "drop", "severity": "error"}] * v["error"] for s, v in n.items()}}
+        for what, code in ((d(), pr.PASS), (d({"same": 4, "fixed": 2, "better": 1, "only_a": 1}), pr.PASS), (d({"new": 1}), pr.FAULT), (d({"worse": 1}), pr.FAULT),
+                           (d({"only_b": 1}), pr.UNSURE), (d({"only_b": 1, "new": 1}), pr.FAULT), (d(b={"driven_km": 0.0}), pr.UNSURE),
+                           (d(a={"driven_km": 0.0}), pr.UNSURE), (d(road=100), pr.UNSURE), (d(road=5), pr.PASS), (d(b={"not_there_km": 9.0}), pr.PASS),
+                           (d(road=50, tunnel=50), pr.FAULT), (d(road=50, floor=50), pr.FAULT), (d(road=15, floor=15), pr.PASS), (d(b={"tunnel_without_floor_km": 0.01}), pr.PASS)):
+            got, why = pr.judge(what, [])
+            self.assertEqual((got, bool(why)), (code, code != pr.PASS), what)
+
+    def test_errors_of_check(self):
+        """One is new by what it is about, not by how many there are."""
+        def f(check, *ex, **kw):
+            return checks.finding(check, "error", f"{len(ex)} of these", len(ex), ex, **kw)
+
+        def new(before, after):
+            return [(e["count"], len(e["examples"])) for e in pr.new_errors(before, after)]
+        one, other = {"id": "roads:a:deck"}, {"id": "roads:b:deck"}
+        self.assertEqual(new([], [f("shapes", one)]), [(1, 1)])
+        self.assertEqual(new([f("shapes", one)], [f("shapes", one)]), [])
+        self.assertEqual(new([f("shapes", one, other)], [f("shapes", one)]), [])
+        self.assertEqual(new([f("shapes", one)], [f("shapes", other)]), [(1, 1)])
+        a, b = {"line": 3, "text": "ERROR roads: tile 35332_49538 took 7 s", "times": 1}, {"line": 9, "text": "ERROR roads: no decks", "times": 1}
+        self.assertEqual(new([f("log", a)], [f("log", {**a, "text": "ERROR roads: tile 1_2 took 81 s", "times": 5})]), [])
+        self.assertEqual(new([f("log", a)], [f("log", b)]), [(1, 1)])
+        gone = [{"message": k, "type": "roads_tile", "path": f"/temp/s{k}/deck_{k}.cdae"} for k in range(3)]
+        self.assertEqual(new([f("missing-files", *gone[:2])], [f("missing-files", *gone[1:])]), [])
+        self.assertEqual(new([f("missing-files", *gone[:2])], [f("missing-files", *gone)]), [(1, 1)])
+        here, there = {"lat": LAT, "lon": LON}, {"lat": LAT + 0.01, "lon": LON}
+        self.assertEqual(new([f("ground", here)], [f("ground", {**here, "lat": LAT + 0.0001})]), [])
+        self.assertEqual(new([f("ground", here)], [f("ground", there)]), [(1, 1)])
+        self.assertEqual(new([f("ground", here)], [{**f("ground", here), "count": 40}]), [(40, 1)])
+        self.assertEqual(new([], [f("pack", one), {**f("shapes", one), "severity": "warning"}]), [])
+
+    def test_roads_that_are_gone(self):
+        """A road that is not there has no fault to tell: neither a pass nor the change's fault."""
+        self.made()
+        good = self.captured()
+        half = self.captured(edges=("ab",))
+        code, r = self.pr(good, half)
+        self.assertEqual(code, pr.UNSURE)
+        self.assertRegex(r["places"][0]["why"][0], "^1[01]\\d m of lanes the car drove in the base have no road")
+        self.assertEqual(self.pr(half, good)[0], pr.PASS)
+        self.assertEqual(self.pr(good, self.captured(edge=(0, 1, 1, 15.0, 0.2, 3.5)))[0], pr.UNSURE)            # (a truck is not sent there any more)
+        moved = {k: [x, y + 6, *more] for k, (x, y, *more) in self.ROAD.items()}
+        self.assertEqual(self.pr(good, self.captured(nodes=moved))[0], pr.PASS)         # (beside its old place)
+        up = {k: [x, y, z + 6, w] for k, (x, y, z, w) in self.ROAD.items()}             # (on a deck in its place now)
+        deck = {"deck": self.plates(((-70, 70),), 6.0)}
+        self.assertEqual(self.pr(good, self.captured(nodes=up, parts=deck))[0], pr.PASS)
+        both = self.captured(nodes={**self.ROAD, **{k + "2": v for k, v in up.items()}}, parts=deck, edges=("ab", "bc", ("a2", "b2"), ("b2", "c2")))
+        self.assertEqual(self.pr(good, both)[0], pr.PASS)
+        self.assertEqual(self.pr(both, good)[0], pr.UNSURE)             # (the street under the bridge is not the bridge)
+        # a bridge that was missing, with the car on the street under it, is back
+        nodes = {k: [x, y, z + 6, w] for k, (x, y, z, w) in self.ROAD.items()}
+        ramps = {"parts": {"deck": self.plates(((-70, -30), (30, 70)), 6.0)}, "nodes": nodes}
+        whole = {"parts": {"deck": self.plates(((-70, 70),), 6.0)}, "nodes": nodes}
+        self.assertEqual(self.pr(self.captured(**ramps), self.captured(**whole))[0], pr.PASS)
+        self.assertEqual(self.pr(self.captured(**whole), self.captured(**ramps))[0], pr.FAULT)
+        # the tunnel is a hill again
+        code, r = self.pr(self.captured((-32, 32)), self.captured((-60, -59)))
+        self.assertEqual(code, pr.FAULT, r["places"][0]["why"])
+
+    def test_a_road_that_lost_its_floor(self):
+        """From end to end: no wheel falls, because none was ever on it."""
+        self.made()
+        high = {k: [x, 10, Z + 8, 3.5] for k, x in zip("abmnc", (-100, -50, 0, 50, 100))}
+        world = {"nodes": high, "edges": ("ab", "bm", "mn", "nc")}
+        deck = self.plates(((-120, 120),), 8.0)
+        good = self.captured(parts={"deck": deck}, **world)
+        self.assertEqual(self.pr(good, good)[0], pr.PASS)
+        for parts in ({}, {"road": self.plates(((-120, 120),), 8.02)}):         # (its drawn road gone or still there)
+            code, r = self.pr(good, self.captured(parts=parts, **world))
+            self.assertEqual(code, pr.FAULT, parts.keys())
+            self.assertIn("have no floor any more", " ".join(r["places"][0]["why"]))
+        # over a valley a car can drive through: the wheels are on its ground, not on the road
+        valley = self.grid(lambda X, Y: Z - np.clip((40 - np.abs(X)) * 0.3, 0, 8))
+        world = {"z": valley, "nodes": {k: [x, 10, Z, 3.5] for k, (x, *_) in high.items()}, "edges": ("ab", "bm", "mn", "nc")}
+        self.assertEqual(self.pr(self.captured(parts={"deck": self.plates(((-45, 45),), 0.0)}, **world), self.captured(**world))[0], pr.FAULT)
+
+    def test_a_tunnel_that_became_a_road_over_the_hill(self):
+        self.made()
+        far, long = 60.0, 70.0                          # (the tunnel's mouths, the hill's feet)
+
+        def ground(X):
+            return Z + np.clip((long - np.abs(X)) * 0.3, 0, 12)
+
+        def cut(X, Y, a, b):
+            return (np.abs(Y - 10) < 8) & (np.abs(X) > a) & (np.abs(X) < b)
+        hill = self.grid(lambda X, Y: ground(X))
+        base = self.captured(z=np.where(self.grid(lambda X, Y: cut(X, Y, far, 1e3)), Z, hill), holes=self.grid(lambda X, Y: cut(X, Y, far - 2, far + 2)),
+                             nodes={"a": [-110, 10, Z, 3.5], "p": [-far, 10, Z, 3.5], "q": [far, 10, Z, 3.5], "c": [110, 10, Z, 3.5]}, edges=("ap", "qc"),
+                             lines=[[-far, 10.0, far, 10.0, 1.0, 15.0]], parts={"tunnel": self.plates(((-far - 3, far + 3),), 0.0)})
+        self.assertEqual(self.pr(base, base)[0], pr.PASS)
+        over = {k: [x, 10, float(ground(x)), 3.5] for k, x in zip("auvwyc", (-110, -long, -30, 30, long, 110))}
+        code, r = self.pr(base, self.captured(z=hill, nodes=over, edges=("au", "uv", "vw", "wy", "yc")))
+        self.assertEqual(code, pr.FAULT)
+        self.assertIn("of tunnel lanes the car drove in the base are not built any more", " ".join(r["places"][0]["why"]))
+
+    def test_the_same_line_of_the_log(self):
+        """What a run gives other numbers, folders and turns is the same error; another file or another message is not."""
+        def errors(*lines):
+            path = self.captured()
+            Path(path, "server.log").write_text("".join(f"2026-01-02 03:04:05,678 {n}\n" for n in lines))
+            return checks.run(scene.Capture(path), whole=True)
+
+        def new(before, after):
+            return [e["count"] for e in pr.new_errors(errors(*before), errors(*after)) if e["check"] == "log"]
+        a, b = "ERROR roads: rail of the tile at (-152.9, 33.1) failed", "ERROR roads: rail of the tile at (152.9, 33.1) failed"
+        self.assertEqual((new([a, b], [b, a]), new([a], [b, b])), ([], []))
+        lost = "ERROR x: [Errno 2] No such file or directory: '{}/server/{}.json'"
+        mine, theirs = lost.format("/o/checkouts/base", "deck"), lost.format("/home/me/a longer/way/checkouts/head", "deck")
+        self.assertEqual(new([mine], [lost.format("/o/a/longer/way/checkouts/head", "deck")]), [])
+        self.assertEqual(new([mine], [lost.format("/o/checkouts/head", "roof")]), [1])
+        self.assertEqual(new(["ERROR x: /tmp/wl-abcdefgh went"], ["ERROR x: /tmp/wl-zyxwvuts went"]), [])
+        self.assertEqual(new(["ERROR x: https://a.org/t.png"], ["ERROR x: https://b.org/t.png"]), [1])
+        self.assertEqual(new([], [theirs, a]), [2])
+        said = next(f for f in checks.run(scene.Capture(self.captured_log(a))) if f["check"] == "log")
+        self.assertEqual(set(said["examples"][0]), {"line", "text", "times"})
+
+    def captured_log(self, line):
+        path = self.captured()
+        Path(path, "server.log").write_text(line + "\n")
+        return path
+
+    def test_a_capture_is_used_again(self):
+        good, out, ran = self.captured(), os.path.join(self.tmp, "base"), []
+        side, did = {"commit": "a" * 40, "code": "1", "kernel": "checked in"}, {}
+
+        def server(cmd, **kw):
+            ran.append(cmd)
+            self.assertFalse(os.path.exists(out))
+            if did.get("nothing"):
+                return 1, "Traceback\nImportError: broken\n"
+            shutil.copytree(good, out)
+            meta = json.loads(Path(out, "meta.json").read_text())
+            Path(out, "meta.json").write_text(json.dumps({**meta, "server": {"commit": did["commit"]}, "pack": {"sha256": did["sha"]}}))
+            return 0, ""
+
+        def take(commit="a", sha="s", whole=(), **kw):
+            did.clear()
+            did.update({"commit": commit * 40, "sha": sha, **kw})
+            n = len(ran)
+            with mock.patch.object(pr, "child", server), mock.patch.object(pr, "unwhole", return_value=list(whole)):
+                s = pr.capture("p.zip", sha, "tree", {**side, "commit": commit * 40, "code": {"a": "1", "b": "1", "c": "2"}[commit]}, out, 5.0, lambda s: None)
+            return s, len(ran) - n
+        self.assertEqual(take(), (9.0, 1))
+        self.assertEqual(ran[0][ran[0].index("--server-dir") + 1], os.path.join("tree", "server"))
+        self.assertEqual(take(), (0.0, 0))
+        self.assertEqual(take("b"), (0.0, 0))           # (another commit of the same code)
+        self.assertEqual(take("c"), (9.0, 1))
+        self.assertEqual(take("c", "t"), (9.0, 1))
+        self.assertEqual(take("c", "t", ["the world did not settle"]), (9.0, 1))
+        shutil.rmtree(out)                              # (somebody deleted it, its note is still there)
+        self.assertEqual(take("c", "t"), (9.0, 1))
+        # one that ends before it made anything is not judged by what was there
+        with self.assertRaisesRegex(pr.Unsure, "no capture: ImportError: broken"):
+            take("a", nothing=True)
+        self.assertFalse(os.path.exists(out + ".json"))
+        with self.assertRaisesRegex(pr.Unsure, "the capture is of bbbb"):
+            did_commit = {"commit": "b" * 40}
+            with mock.patch.dict(did, did_commit), mock.patch.object(pr, "child", server), mock.patch.object(pr, "unwhole", return_value=[]):
+                did.update(sha="s", nothing=False)
+                pr.capture("p.zip", "s", "tree", side, out, 5.0, lambda s: None)
+
+    def test_the_code_a_capture_hangs_on(self):
+        self.made()
+        docs = self.commit(docs__x_dot_md="other", tools__y_dot_py="1", server__tests__t_dot_py="1")
+        self.assertEqual(pr.code_of(self.mine, self.repo), pr.code_of(docs, self.repo))
+        self.assertNotEqual(pr.code_of(self.mine, self.repo), pr.code_of(self.first, self.repo))
+
+    def test_it_leaves_others_alone(self):
+        self.made()
+        away, good = os.path.join(self.tmp, "away"), self.captured()
+        self.git("worktree", "add", "-q", "--detach", away, self.first)
+        os.rename(away, away + "2")                     # (another checkout of theirs, on a drive that is not there now)
+        with self.assertRaises(AssertionError):         # (pr()'s own look at the list, which has it)
+            self.pr(good, good)
+        self.assertIn(away, self.git("worktree", "list"))
+        self.git("worktree", "prune")
+        index = Path(self.repo, ".git", "index").read_bytes()           # (from a hook, git points at the user's index)
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": os.path.join(self.repo, ".git", "index"), "GIT_DIR": os.path.join(self.repo, ".git")}):
+            pr.sides("dev", ".", self.repo)
+            with pr.checkouts({"base": self.first}, os.path.join(self.tmp, "o"), self.repo) as t:
+                self.assertEqual(Path(t["base"], "server", "a.py").read_text(), "1")
+        self.assertEqual(Path(self.repo, ".git", "index").read_bytes(), index)
+        # two at once in one folder
+        os.makedirs(os.path.join(self.tmp, "busy"))
+        with pr.alone(os.path.join(self.tmp, "busy")):
+            with self.assertRaisesRegex(SystemExit, "another"):
+                self.pr(good, good, out="busy")
+        self.assertEqual(self.pr(good, good, out="busy")[0], pr.PASS)
+
+    @unittest.skipUnless(os.name == "posix", "signals")
+    def test_a_stopped_run_lets_its_capture_clean_up(self):
+        said = os.path.join(self.tmp, "said")
+        code = ("import sys, time\ntry:\n    open(sys.argv[1], 'w').write('up')\n    time.sleep(60)\nfinally:\n    time.sleep(0.3)\n"
+                "    open(sys.argv[1], 'w').write('clean')\n")
+        script = (f"import signal, sys\nsys.path[:0] = {[str(ROOT / 'tools' / 'worldlab')]!r}\nimport __main__ as me, importlib.util as u\n"
+                  f"s = u.spec_from_file_location('wl', {str(ROOT / 'tools' / 'worldlab' / '__main__.py')!r}); wl = u.module_from_spec(s); s.loader.exec_module(wl)\n"
+                  f"import pr\npr.run = lambda a, say: pr.child([sys.executable, '-c', {code!r}, {said!r}])\n"
+                  "sys.exit(wl.main(['pr', '--pack', 'x', '--out', 'y']))\n")
+        for sign in (signal.SIGTERM, signal.SIGHUP):    # (a cancelled job, a closed terminal)
+            p = subprocess.Popen([sys.executable, "-c", script], stderr=subprocess.DEVNULL)
+            self.addCleanup(p.kill)
+            end = time.monotonic() + 20
+            while not (os.path.exists(said) and Path(said).read_text()) and time.monotonic() < end:
+                time.sleep(0.05)
+            p.send_signal(sign)
+            self.assertEqual((sign, p.wait(20)), (sign, 130))
+            self.assertEqual(Path(said).read_text(), "clean")
+            os.remove(said)
+
+    def test_exit_status_of_the_command(self):
+        main = worldlab_main().main
+        args = ["pr", "--pack", "p.zip", "--out", os.path.join(self.tmp, "out")]
+        for did, code in (({"return_value": (1, {"verdict": "new fault", "exit": 1, "why": [], "notes": [], "places": []})}, 1), ({"side_effect": SystemExit("--out: no")}, 2),
+                          ({"side_effect": ValueError("odd")}, 2)):
+            with mock.patch.object(pr, "run", **did), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(args), code)
+        for flag in ([], ["--json"]):                   # (piped into something that stops reading)
+            r = {"verdict": "new fault", "exit": 1, "why": ["x" * 99] * 9999, "notes": [], "places": []}
+            read, write = os.pipe()
+            os.close(read)
+            with mock.patch.object(pr, "run", return_value=(1, r)), contextlib.redirect_stdout(io.TextIOWrapper(io.FileIO(write, "w"))) as out:
+                self.assertEqual(main(args + flag), 1)
+            with contextlib.suppress(BrokenPipeError):
+                out.close()
 
 
 class CommandTest(Base):

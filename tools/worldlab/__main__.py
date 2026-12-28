@@ -10,10 +10,12 @@
   python tools/worldlab view    build/lab/a                             walk round it in a browser
   python tools/worldlab pack    38.85 -98.2 --out build/lab/kansas.zip  a place's map data in one file, for
   python tools/worldlab capture --pack build/lab/kansas.zip --out ...   ... captures without a network
+  python tools/worldlab pr --pack build/lab/kansas.zip --out build/lab/pr      this branch against dev: exit status 0 pass, 1 new fault, 2 not judged
 
-Only `capture` and `pack` start a server; the others read the recording. Every command but view has --json. docs/WORLDLAB.md.
+Only `capture`, `pack` and `pr` start a server; the others read the recording. Every command but view has --json. docs/WORLDLAB.md.
 """
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -201,6 +203,42 @@ def do_compare(a):
     return 1 if a.drive and faults.failed(d["drive"]) else 0
 
 
+def do_pr(a):
+    def say(s):
+        print(s, file=sys.stderr, flush=True)
+    import signal
+
+    def stop(*_):
+        raise KeyboardInterrupt
+    before = {}
+    for n in filter(None, (getattr(signal, k, None) for k in ("SIGTERM", "SIGHUP"))):       # (a cancelled job and a closed terminal
+        if signal.getsignal(n) != signal.SIG_IGN:                                           # clean up as Ctrl+C does; nohup stays)
+            with contextlib.suppress(ValueError):               # (not the main thread)
+                before[n] = signal.signal(n, stop)
+    try:
+        import pr
+        code, r = pr.run(a, say)
+        out = json.dumps(r, indent=1) if a.json else pr.text(r, a.out)
+    except KeyboardInterrupt:
+        say("stopped")
+        return 130
+    except SystemExit as e:             # (never 1, which says that the change is at fault)
+        say(e)
+        return 2
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return 2
+    finally:
+        for n, h in before.items():
+            signal.signal(n, h)
+    try:
+        print(out, flush=True)
+    except BrokenPipeError:             # (piped into head: the verdict stays)
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())           # (nor does its last flush fail)
+    return code
+
+
 def do_view(a):
     import replay
     srv = replay.serve(_scene(a), a.port)
@@ -310,6 +348,18 @@ def parser():
                    "better or fixed in b; exit status 1 when there is a new or worse error, or nothing could be judged")
     p.add_argument("--vehicle", choices=("car", "truck", "both"), help="with --drive (both)")
     p.add_argument("--near", type=_near, metavar="LAT,LON[,M]", help="surfaces, and the roads of --drive, only this near a place (150 m)")
+
+    p = add("pr", do_pr, "Build a place from the code before and after a change, and say if the roads got worse: exit status 0 pass, 1 a new or worse "
+            "error, 2 could not judge. It runs the code of both sides on this computer.")
+    p.add_argument("--base", default="dev", metavar="REF", help="what the change is for (default %(default)s, or a remote's); the change is held against the "
+                   "commit where it left it")
+    p.add_argument("--head", default="HEAD", metavar="REF", help="the change (default %(default)s; . is the checkout as it is, with what is not committed)")
+    p.add_argument("--pack", action="append", required=True, metavar="FILE", help="a place's map data (worldlab pack; repeatable)")
+    p.add_argument("--out", required=True, metavar="DIR", help="a new folder for report.json, the captures and the pictures, or an earlier run's: "
+                   "a capture whose code did not change is used again")
+    p.add_argument("--build", action="store_true", help="build the server's Rust kernel of both sides (needed when the change is in it; needs Rust, minutes)")
+    p.add_argument("--no-pictures", action="store_true", help="no before and after pictures")
+    p.add_argument("--timeout", type=float, default=900.0, help="give up settling after this many s, each capture (default %(default)s)")
 
     for name, p in sub.choices.items():
         p.add_argument("--json", action="store_true", help="JSON, for scripts and agents")

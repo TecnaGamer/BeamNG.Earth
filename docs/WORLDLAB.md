@@ -26,7 +26,7 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
    and longitude, when it came, and the number of its message in `messages.jsonl` (counted from 0).
 5. Change the code, `capture` again to another folder, `compare` the two. `--server-dir` runs another checkout's server;
    `--env NAME=VALUE` tries a server setting. `compare` says where floor, road or headroom was lost, gained or moved; for a
-   change of the roads add `--drive`.
+   change of the roads add `--drive`. [`pr`](#checking-a-pull-request) does all of it for a branch, from a map data pack.
 
 **The world is a new player's.** The server gets the settings a player has who changed none: `start.py`'s own code puts
 the switches that are on by default into its environment and picks the map data's release, and the view distance (to the
@@ -66,6 +66,7 @@ All but `view` take `--json`. `COMMAND --help` lists every option.
 | `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ; where floor, drawn road or headroom was lost, gained or moved ([below](#floor-road-and-headroom-before-and-after-a-change)). `--drive` also drives both and says which road faults are new, worse, better or fixed; exit status 1 when one that is new or worse is an error, or nothing could be judged. See [below](#road-faults-before-and-after-a-change). |
 | `pack LAT LON --out FILE` | Keeps the downloads one place is built from in one zip file, and proves it: see [Map data packs](#map-data-packs-captures-without-a-network). |
 | `capture --pack FILE --out DIR` | The world of a pack, from its files alone and with no network. Exit status 1 when anything was missing. |
+| `pr --pack FILE --out DIR` | The world before and after a change of the code, and whether its roads got worse: see [Checking a pull request](#checking-a-pull-request). Exit status 0 pass, 1 new or worse error, 2 could not judge. |
 | `view DIR` | Serves the recording to the browser viewer's page ([VIEWER.md](VIEWER.md)) on 127.0.0.1. No earthd and no Rust build. |
 
 `--at-time S` (render, pick, check, drive, view) shows the world S seconds after the teleport. A few of them in a row show how
@@ -242,6 +243,54 @@ to do harm could still fill the memory.
 
 Do not commit a pack. Its size is about 150 MB for 8 km. Where packs are published is the maintainer's decision, and
 whoever publishes one passes on the map data: `pack` names the licence texts that have to go with it.
+
+## Checking a pull request
+
+```sh
+.venv/bin/python tools/worldlab pr --pack build/lab/kansas.zip --out build/lab/pr            # this branch against dev
+.venv/bin/python tools/worldlab pr --pack A.zip --pack B.zip --base dev --head . --out build/lab/pr
+```
+
+It checks out both sides into folders of their own under `--out` (your checkout is not touched, and they are removed at the
+end), builds the place of each [pack](#map-data-packs-captures-without-a-network) from both, and compares the two captures with
+`drive`, `check` and `compare`. `--head .` is the checkout as it is, with what is not committed. The base is the commit where the change
+left `--base` (the local branch or a remote's, whichever the change has more of; a note names another remote's), so later work
+of others on `dev` is not counted. Nothing is fetched: `git fetch` first.
+
+| Exit status | |
+|---|---|
+| 0, pass | Both worlds were built whole and driven, and the head has no new or worse error. Old faults and warnings do not count. |
+| 1, new fault | A new or worse road error, an error of `check` about something the base has no such error about, a tunnel that is not built any more, or over 20 m of lanes that lost their floor. |
+| 2, could not judge | Never a pass. Something was missing from the pack, a world did not settle, over 20 m of lanes the base drove have no road the head can drive near by (taken out on purpose, or lost?), an error is at a spot the base could not drive, or the change is one this cannot see. |
+
+With several packs, one new fault decides; otherwise one that could not be judged does.
+
+`--out` then holds `report.json` (both commits, and for each place the verdict and why, every fault, the surfaces and the
+pictures with their cameras) and `places/PACK/`: the captures `base` and `head`, for `view`, `render` and `pick`, and `pictures`.
+Each picture shows base and head from the same point: from above, from the road next to the car both ways, at each new fault and
+where a road lost floor or headroom, inside tunnel mouths and under bridges. Those of faults, lost surfaces and tunnels have a
+second row with only what is solid, because a drawn road hides that the floor under it is gone. Up to 8 of a kind are drawn, the
+nearest to the car first: of the faults errors before warnings, of lost surfaces the 6 largest, floor, headroom and drawn road in
+turn. The report counts those left out.
+`--no-pictures` skips them. In the lists, `a` is the base and `b` the head.
+
+**A pass is about the packs' places only.** When both worlds are the same the report says so: the change did nothing there, so
+take a place where it does something.
+
+Run it again with the same `--out` after the next commit: a capture is used again when the pack, the tool and every file of the
+commit that gets into a capture are the same. Two runs at once need two folders.
+
+What it cannot judge:
+- **The game's side.** Changed Lua and UI files are named in a note, and a change of nothing else is exit status 2.
+- **The server's Rust kernel**, unless you pass `--build`: the module in the repository is not rebuilt in a pull request, so
+  without it both sides would run the old one. `--build` compiles both sides (minutes the first time, kept in
+  `~/.cache/beamng-earth-worldlab-kernels`) and needs Rust.
+- **A change that reads other map data** than the pack holds. Make a pack with that code.
+- **A road that lost one of its lanes**, or one of two roads within 8 m of each other. The kilometres driven, which it prints for
+  both sides, show that; the verdict does not.
+- Whether a surface that moved is meant: the report lists it, the verdict does not count it.
+
+It runs the code of both sides on your computer, with your rights. Read a stranger's change before you run it.
 
 ## What it shows, and what it cannot
 
