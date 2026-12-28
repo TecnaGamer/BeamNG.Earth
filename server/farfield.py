@@ -1051,6 +1051,12 @@ def _shape_geometry(built, material, uvs, uvs2, cliff_frame=None, cliff_surface=
     """Shared geometry for direct writes and cached shape restoration."""
     from cliffsettings import SETTINGS
     built.cliff_colors = False
+    if SETTINGS.projected and cliff_frame is not None and cliff_texture is not None and uvs2 is not None:
+        import farcliffs
+        cliff = farcliffs.projected(built, cliff_frame, uvs, uvs2, material, cliff_surface, cliff_texture)
+        if cliff is not None:
+            built.cliff_colors = True
+            return cliff
     if SETTINGS.natural and cliff_frame is not None:
         import farcliffs
         cliff = farcliffs.geometry(built, cliff_frame, uvs, uvs2, material,

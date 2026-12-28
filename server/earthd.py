@@ -7158,7 +7158,7 @@ class Server:
                os.path.join(self.out_dir, stem + "_road.dds")]
         out += [os.path.join(self.out_dir, f"{stem}_r{r}{x}.dds") for r in range(1, rev + 1) for x in ("", "_road")]
         import cliffsettings
-        if cliffsettings.SETTINGS.natural:  # (a cliff-coloured shape's photo revisions: Server.retexture, BNE_CLIFFS)
+        if cliffsettings.SETTINGS.natural or cliffsettings.SETTINGS.projected:  # Server.retexture
             out += [os.path.join(self.out_dir, f"{stem}_r{r}.cdae") for r in range(1, rev + 1)]
         if texture is not None and os.path.join(self.out_dir, texture) not in out:
             out.append(os.path.join(self.out_dir, texture))
@@ -7914,6 +7914,9 @@ class Server:
         from cliffsettings import SETTINGS as cliff_settings
         cliff_context = {}
         photo = None
+        if cliff_settings.projected and not is_global and material is not None:
+            cliff_context = dict(cliff_frame=anchor.frame, cliff_surface=self.surface,
+                                 cliff_texture=os.path.join(self.out_dir, texture))
         if cliff_settings.natural:
             cliff_texture = os.path.join(self.out_dir, texture) if material is not None else None
             cliff_context = dict(cliff_frame=self.tile_where(anchor, tile)[0], cliff_surface=self.surface,
@@ -8347,7 +8350,7 @@ class Server:
         """Refresh the photo and, when enabled, its baked cliff colors at a new immutable shape path."""
         info = self._retexture(anchor, tile, prev)
         from cliffsettings import SETTINGS
-        if not SETTINGS.natural or not prev.cliff_colors or self.far_format != "cdae" or \
+        if not (SETTINGS.natural or SETTINGS.projected) or not prev.cliff_colors or self.far_format != "cdae" or \
                 info.rev == prev.rev or info.material is None:
             return info
         built = self._tile_geometry(anchor, tile)

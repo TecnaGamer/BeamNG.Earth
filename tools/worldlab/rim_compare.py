@@ -123,13 +123,18 @@ def edge_fades(sc):
                 yield obj.id, scene.decode_shape(data).uv2
 
 
-def projected(sc, view, mod):
-    """Replay the actual streamed shapes with the installed rock material's base DDS.
-    Worldlab does not simulate game normal maps or texture anisotropy."""
+def rock_maps(mod):
     root = mod / 'levels/beamng_earth/art/shapes/beamngEarth/cliff'
     with Image.open(root / 'natural_base.color.dds') as im:
         rock = np.asarray(im.convert('RGB'))
-    ramp = None
+    with Image.open(root.parent / 'dirt_fade_o.data.dds') as im:
+        ramp = np.asarray(im.convert('RGB'), float)[im.height // 2, :, 0] / 255
+    return rock, ramp
+
+
+def projected(sc, view, maps):
+    """Replay the streamed shapes. No normal maps or texture anisotropy."""
+    rock, ramp = maps
     fades = dict(edge_fades(sc))
     count = triangles = 0
     for obj in sc.objs:
@@ -143,16 +148,12 @@ def projected(sc, view, mod):
         item = raster.Item(obj.id, obj.kind, pos, shape.tris, uv=shape.uv, image=rock, wrap=True,
                            vertex_colours=tint)
         if shape.uv2 is not None:
-            if ramp is None:
-                with Image.open(root.parent / 'dirt_fade_o.data.dds') as im:
-                    # All vertices sample the central row of the installed mask.
-                    ramp = np.asarray(im.convert('RGB'), float)[im.height // 2, :, 0] / 255
             item.opacity = (fades.get(obj.id, shape.uv2), ramp)
         view.draw(item, pos, shape.tris)
         count += 1
         triangles += len(shape.tris)
     print('rock shapes', count, 'triangles', triangles)
-    if not count:
+    if not count and not any(item.rock_blend for item in view.items):
         raise SystemExit('capture contains no projected rock faces')
 
 
@@ -169,7 +170,8 @@ def main():
     if sc.block is None or not sc.block.base:
         parser.error('capture needs a terrain block with a base photo')
     view = raster.View(np.array(args.eye), np.array(args.target), size=(1200, 750), fov=args.fov)
-    raster.draw_scene(sc, view, only=['ground', 'terrain'])
+    maps = rock_maps(args.rock_mod) if args.rock_mod else None
+    raster.draw_scene(sc, view, only=['ground', 'terrain'], rock_maps=maps)
     sides = list(draw_rim(sc, view))
     mask = np.isin(view.owner, [i for i, *_ in sides])
     args.out.mkdir(parents=True, exist_ok=True)
@@ -193,16 +195,27 @@ def main():
                  ('2–4x', raster.stretched_ground(view, 2., 4.) & ~mask),
                  ('4x', raster.stretched_ground(view) & ~mask)]
         first = len(view.items)
-        projected(sc, view, args.rock_mod)
         alpha = np.zeros_like(view.depth)
+        for i, item in enumerate(view.items):
+            if item.rock_blend is not None:
+                pixels, weight = raster.ground_opacity(view, item, view.owner == i)
+                alpha[pixels] = weight
+        streamed = np.zeros_like(alpha)
+        projected(sc, view, maps)
         for i in np.unique(view.owner):
             if i >= first:
                 item = view.items[i]
                 visible = view.owner == i
-                alpha[visible] = raster.opacity_at(view, item, visible) if item.opacity is not None else 1.
+                near = raster.opacity_at(view, item, visible) if item.opacity is not None else 1.
+                streamed[visible] = near
+        alpha += (1 - alpha) * streamed
         for label, pixels in bands:
             if pixels.any():
                 print(f'{label} ground: {pixels.sum()} pixels, mean rock opacity {alpha[pixels].mean():.1%}')
+        outside = (bands[1][1] | bands[2][1]) & (streamed == 0)
+        if outside.any():
+            print(f'2x+ ground outside streamed rock: {outside.sum()} pixels, '
+                  f'mean rock opacity {alpha[outside].mean():.1%}')
         after, _ = raster.picture(view, sc, underlay=img)
         raster.save(str(args.out / 'rock.png'), after)
         print('changed pixels', np.count_nonzero((after != img).any(axis=2)))

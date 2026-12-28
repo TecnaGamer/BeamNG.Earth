@@ -433,6 +433,70 @@ class FarCliffsTest(unittest.TestCase):
             finally:
                 revisitpack.reset()
 
+    def test_projected_preserves_ground_skirts_and_fades_to_photo(self):
+        from PIL import Image
+        b = built(slope=4)
+        with tempfile.TemporaryDirectory() as directory:
+            photo = Path(directory) / 'ground.png'
+            Image.new('RGB', (32, 32), (85, 99, 121)).save(photo)
+            def project(tile, cover):
+                return fc.projected(tile, self.frame, tile.planar, tile.detail_uvs, 'ground', cover, photo)
+            for cover in (None, Cover(0), Cover(50), Cover(70), Cover(80)):
+                self.assertIsNone(project(b, cover))
+            self.assertIsNone(project(built(slope=.5), Cover(60)))
+            coarse = built(slope=4)
+            coarse.size *= 2
+            self.assertIsNone(project(coarse, Cover(60)))
+            # A canopy above a steep rock face can hide the wall from a satellite.
+            out = project(b, Cover(10))
+            self.assertEqual(out['material'], ['ground', fc.PROJECTED])
+            def rows(pts, tris):
+                return Counter(map(tuple, pts[tris].reshape(-1, 9)))
+            self.assertEqual(rows(b.positions, b.tris), rows(out['positions'], out['tris']))
+            self.assertEqual(rows(b.normals, b.tris), rows(out['normals'], out['tris']))
+            skirts, rock = out['tris'][:2], out['tris'][2:]
+            np.testing.assert_array_equal(out['tri_materials'] == 0, np.arange(len(b.tris)) < 2)
+            np.testing.assert_array_equal(out['uvs'][skirts], b.planar[b.tris[-2:]])
+            np.testing.assert_array_equal(out['uvs2'][skirts], b.detail_uvs[b.tris[-2:]])
+            np.testing.assert_allclose(out['uvs2'][rock, 0], .5)
+            self.assertTrue(np.ptp(out['uvs'][rock, 1]) > 1.)
+            class Shore:
+                def classes(_, lat, lon, *, fetch):
+                    return np.where(lon > self.frame.lon0 + .0011, 80, 30), True
+            coast = project(b, Shore())
+            ids = np.unique(coast['tris'][coast['tri_materials'] == 1])
+            boundary = ids[coast['uvs2'][ids, 0] == 0]
+            self.assertGreater(len(boundary), 0)
+            self.assertLess(len(boundary), len(ids))
+            self.assertTrue((coast['colors'][boundary, :3] == [85, 99, 121]).all())
+            self.assertIsNone(fc.projected(b, self.frame, b.planar, b.detail_uvs, 'ground', Cover(60), None))
+
+    def test_projected_worker_uses_paint_cover_and_matches_direct_shape(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from PIL import Image
+        import blockworker, cliffsettings, farrestore, revisit, revisitpack
+        self.addCleanup(revisitpack.reset)
+        with tempfile.TemporaryDirectory() as directory:
+            texture = Path(directory) / 'ground.png'
+            Image.new('RGB', (32, 32), (85, 99, 121)).save(texture)
+            state = SimpleNamespace(cache_dir=directory, surface=None, md=object(), paint_surface=Cover(60))
+            tex = dict(path=str(texture), px=32, keep_fin=20)
+            b = built(slope=4)
+            with patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings()):
+                plain = farrestore.key('anchor', 32, 20)
+            with patch.object(blockworker, '_s', state), \
+                 patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings(projected=True)):
+                blockworker._keep_fin('anchor', b, tex, None, (100, {}), 36.1, -112.1, revisit.Build())
+                self.assertTrue(b.cliff_colors)
+                key = farrestore.key('anchor', 32, 20)
+                self.assertNotEqual(plain, key)
+                self.assertEqual(plain, farrestore.key('anchor', 32, 20, global_tile=True))
+                self.assertTrue(farrestore.has(directory, key))
+                direct = ff.built_shape(b, farrestore.placeholder(20), 32, packed=False,
+                    cliff_frame=self.frame, cliff_surface=state.paint_surface, cliff_texture=str(texture))
+                self.assertEqual(b.shape_plain, (direct, 20, 32))
+
     def test_anchor_worker_keeps_shape_with_finished_photo(self):
         from types import SimpleNamespace
         from unittest.mock import patch

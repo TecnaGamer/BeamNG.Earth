@@ -28,14 +28,23 @@ function M.configure(flags)
     local dir = '/levels/beamng_earth/art/shapes/beamngEarth/cliff/'
     local base, normal = dir..'natural_base.color.dds', dir..'natural_near.normal.dds'
     local fade = '/levels/beamng_earth/art/shapes/beamngEarth/dirt_fade_o.data.dds'
+    -- Far triangles are the ground itself. Keep an opaque vertex-colour
+    -- base even if the installed maps are missing after a preset change.
+    local far = 'bne_sheer_ground'
+    local ground = {name=far, mapTo=far, class='Material', version=1.5, translucent=false,
+      activeLayers=1, Stages={{vertColor=true, baseColorFactor={1,1,1,1}, metallicFactor=0, roughnessFactor=1}}}
     if not (FS:fileExists(base) and FS:fileExists(normal) and FS:fileExists(fade)) then
+      loadSession({[far]=ground})
       log('W', 'beamngEarth.cliffmaterials', 'Rock maps unavailable. Relaunch with High or above to install them.')
       return false
     end
     local name = 'bne_sheer_rock'
     -- As on the dirt roads, UV1 reads a shared opacity ramp. Keep depth
     -- writes so a face on the far side cannot bleed through a nearer wall.
-    loadSession({[name]={name=name, mapTo=name, class='Material', version=1.5,
+    ground.activeLayers = 2
+    ground.Stages[2] = {baseColorMap=base, baseColorFactor={1.6,1.6,1.6,1}, vertColor=true,
+      opacityMap=fade, opacityMapUseUV=1, opacityFactor=1, metallicFactor=0, roughnessFactor=1, useAnisotropic=true}
+    loadSession({[far]=ground,[name]={name=name, mapTo=name, class='Material', version=1.5,
       translucent=true, translucentZWrite=true, Stages={{
       opacityMap=fade, opacityMapUseUV=1, opacityFactor=1,
       baseColorMap=base, normalMap=normal, metallicFactor=0, roughnessFactor=0.94,

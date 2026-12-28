@@ -113,15 +113,51 @@ def _offset(up, step):
 
 def _compact(indices):
     """Equivalent to unique with inverse for bounded grid and chart IDs.
-    No sorting. Largest possible ID is below 4 * (CELLS + 1)**2."""
+    No sorting. Largest possible ID is below four times the vertex count."""
     used = np.flatnonzero(np.bincount(indices))
     lut = np.empty(used[-1] + 1, dtype=np.int32)
     lut[used] = np.arange(len(used))
     return used, lut[indices]
 
 
-def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
+def chart(pos, tris, normals, lat, lon, z, offset):
+    """Map both the near rock skin and existing terrain to the same bedding."""
     import farcliffs
+    # Elevation alone collapses the texture at the foot. Tilt each wall
+    # projection uphill so V includes horizontal run as the slope eases.
+    # Choose one sign per triangle. Opposite faces need separate UVs, but
+    # both use geographic coordinates so a tile boundary adds no phase.
+    axes = farcliffs.projection_axes(pos, tris, np.zeros(len(tris), np.int8))
+    downhill = normals[tris, (~axes).astype(np.intp)[:, None]]
+    charts = axes + 2 * (downhill.sum(axis=1) > 0)
+    keys, out = _compact((4 * tris + charts[:, None]).ravel())
+    vtx = keys // 4
+    chart = keys % 4
+    along = np.where(chart % 2, lat[vtx], lon[vtx]) * 111320.
+    u = (along + 0.14 * z[vtx]) / REPEAT
+    # Project the displaced surface, too. At the bend the shift can
+    # change the length of a single apron edge by several metres.
+    across = np.where(chart % 2, lon[vtx], lat[vtx]) * 111320.
+    # Approximate longitude scale at mid latitudes. A fixed scale
+    # keeps phase continuous along north/south tile joins.
+    across *= np.where(chart % 2, .34, .47)
+    across += .47 * np.where(chart % 2, offset[vtx, 0], offset[vtx, 1])
+    v = (.94 * (z[vtx] + offset[vtx, 2]) + np.where(chart < 2, across, -across) - .09 * along) / REPEAT
+    # Vary bed thickness and lateral scale over several repeats. Smooth
+    # long waves avoid kinks on triangles spanning a large height change.
+    a = along / REPEAT
+    uv = np.column_stack((u + .23 * dnp.sin(1.63*a) + .048 * dnp.sin(3.2*a + .47*v),
+                          v + .064 * dnp.sin(1.53*a + .63*v) + .032 * dnp.sin(4.3*a - .21*v)))
+
+    # Remove whole repeats per chart before converting to float32.
+    for axis in range(4):
+        subset = chart == axis
+        if subset.any():
+            uv[subset] -= np.floor(uv[subset].min(axis=0))
+    return vtx, out.reshape(-1, 3), uv
+
+
+def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
     if np.count_nonzero(keep) < 24:
         return None
     j, i = np.nonzero(keep)
@@ -157,39 +193,10 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
     tris = tris[np.any(weight[tris] > 0., axis=1)]
     if not len(tris):
         return None
-    # Elevation alone collapses the texture at the foot. Tilt each wall
-    # projection uphill so V includes horizontal run as the slope eases.
-    # Choose one sign per triangle. Opposite faces need separate UVs, but
-    # both use geographic coordinates so a tile boundary adds no phase.
-    axes = farcliffs.projection_axes(pos, tris, np.zeros(len(tris), np.int8))
-    downhill = normals[tris, (~axes).astype(np.intp)[:, None]]
-    charts = axes + 2 * (downhill.sum(axis=1) > 0)
-    keys, out = _compact((4 * tris + charts[:, None]).ravel())
-    vtx = keys // 4
-    chart = keys % 4
-    along = np.where(chart % 2, lat[vtx], lon[vtx]) * 111320.
-    u = (along + 0.14 * z[vtx]) / REPEAT
-    # Project the displaced surface, too. At the bend the shift can
-    # change the length of a single apron edge by several metres.
-    across = np.where(chart % 2, lon[vtx], lat[vtx]) * 111320.
-    # Approximate longitude scale at mid latitudes. A fixed scale
-    # keeps phase continuous along north/south tile joins.
-    across *= np.where(chart % 2, .34, .47)
-    across += .47 * np.where(chart % 2, offset[vtx, 0], offset[vtx, 1])
-    v = (.94 * (z[vtx] + offset[vtx, 2]) + np.where(chart < 2, across, -across) - .09 * along) / REPEAT
-    # Vary bed thickness and lateral scale over several repeats. Smooth
-    # long waves avoid kinks on triangles spanning a large height change.
-    a = along / REPEAT
-    uv = np.column_stack((u + .23 * dnp.sin(1.63*a) + .048 * dnp.sin(3.2*a + .47*v),
-                          v + .064 * dnp.sin(1.53*a + .63*v) + .032 * dnp.sin(4.3*a - .21*v)))
-
+    vtx, out, uv = chart(pos, tris, normals, lat, lon, z, offset)
     # Mineral variation in geographic metres, independent of the chart and
     # tile. Bake it once into existing vertex colours, including at UV splits.
-    x, y = lon * 111320., lat * 111320.
-    fold = dnp.sin(.019*x + .024*y + .013*z)
-    vein = dnp.sin(.034*z + .008*y - .011*x + 1.8*fold)
-    patina = dnp.sin(.042*y - .037*x + .017*z + 1.5*vein)
-    gain = 1. + .115*fold + .085*vein + .085*patina
+    gain, patina, vein = mineral(lat, lon, z)
     colors[:, :3] = np.clip(np.rint(colors[:, :3] * gain[:, None]), 0, 255)
 
     # Break up the fade along the same mineral bands, with no change
@@ -201,12 +208,7 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps):
     # its low bits, within .001 of the centre row. Float32 stores this
     # exactly even after the CDAE V flip. UV chart splits share an address.
     fade = np.column_stack((.5 * weight, .5 - used / 1048576.))
-    # Remove whole repeats per chart before converting to float32.
-    for axis in range(4):
-        subset = chart == axis
-        if subset.any():
-            uv[subset] -= np.floor(uv[subset].min(axis=0))
-    return dict(positions=pos[vtx], tris=out.reshape(-1, 3), normals=normals[vtx],
+    return dict(positions=pos[vtx], tris=out, normals=normals[vtx],
                 uvs=uv, uvs2=fade[vtx], colors=colors[vtx], material=MATERIAL, close=False)
 
 
@@ -325,3 +327,13 @@ def tile_mesh(*args):
         revisit.fault(here=True)
         log.exception('Skipping optional projected rock')
         return None
+
+
+def mineral(lat, lon, z):
+    """The same mineral bands across near and distant projections."""
+    x, y = lon * 111320., lat * 111320.
+    fold = dnp.sin(.019*x + .024*y + .013*z)
+    vein = dnp.sin(.034*z + .008*y - .011*x + 1.8*fold)
+    patina = dnp.sin(.042*y - .037*x + .017*z + 1.5*vein)
+    gain = 1. + .115*fold + .085*vein + .085*patina
+    return gain, patina, vein

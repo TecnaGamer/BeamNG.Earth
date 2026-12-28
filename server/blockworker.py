@@ -5412,8 +5412,9 @@ def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None):
     # This path is used only for finished anchor photos. Tint the cached shape
     # from that exact photo, after both fresh rendering and cache restoration.
     context = {}
-    if cliff_settings.natural:
-        context = dict(cliff_frame=geodesy.EnuFrame(lat, lon), cliff_surface=_s.surface,
+    if cliff_settings.natural or cliff_settings.projected:
+        context = dict(cliff_frame=geodesy.EnuFrame(lat, lon),
+                       cliff_surface=_paint_surface() if cliff_settings.projected else _s.surface,
                        cliff_texture=tex["path"], texture_faults=faults)
     farrestore.keep(_s.cache_dir, fk, built, tex["px"], n, sides,
                     {"tex_bytes": int(got[0]), "used": {str(a): int(c) for a, c in (got[1] or {}).items()}},
@@ -5442,7 +5443,7 @@ def _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, n, texture=None
         photo = farrestore.photo_identity(texture)
         context = dict(cliff_frame=geotiles.frame(x, y, z), cliff_surface=_s.surface, cliff_texture=texture,
                        texture_faults=faults)
-    fk = farrestore.key(kg, px, n, photo)
+    fk = farrestore.key(kg, px, n, photo, global_tile=True)
     if farrestore.has(_s.cache_dir, fk):
         return
     farrestore.keep(_s.cache_dir, fk, built, px, n, **context)
@@ -5472,7 +5473,8 @@ def far_restore_find(aid, lat, lon, specs):
                 _, z, x, y, zoom, ref_zoom, layout, pxs, n, *photo = sp
                 kg = revisit.key("fargeo", *_far_global_key(z, x, y, zoom, ref_zoom, layout))
                 for px in pxs:
-                    got = farrestore.locate(_s.cache_dir, farrestore.key(kg, px, n, photo[0] if photo else None))
+                    fk = farrestore.key(kg, px, n, photo[0] if photo else None, global_tile=True)
+                    got = farrestore.locate(_s.cache_dir, fk)
                     if got is not None:
                         got = got + (px,)
                         break

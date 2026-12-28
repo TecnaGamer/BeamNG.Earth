@@ -34,15 +34,23 @@ T.check(selected.bne_cliff_strata and not selected.bne_cliff_roadcut and selecte
 T.check(selected.bne_cliff_roadcut_arid.Stages[1].detailMap==root..'detail.data.dds', 'prepared private detail retained')
 T.check(warnings==1 and loads==2, 'missing detail reports once for its configuration')
 T.check(materials.configure({projected=true}) and selected.bne_sheer_rock and not selected.bne_cliff_strata,
-  'projection prepares only its single material')
+  'projection prepares the streamed rock material')
+local far = selected.bne_sheer_ground
+T.check(far and not far.translucent and far.activeLayers==2 and far.Stages[1].vertColor,
+  'far wall always has an opaque ground layer')
 local wall = selected.bne_sheer_rock.Stages[1]
+T.check(far.Stages[2].baseColorMap==wall.baseColorMap and far.Stages[2].opacityMap==wall.opacityMap
+  and far.Stages[2].opacityMapUseUV==1 and far.Stages[2].vertColor and not far.Stages[2].normalMap,
+  'far wall reuses the same colour and fade maps without the near normal map')
 T.check(wall.vertColor and wall.normalMap:match('natural_near.normal.dds$') and wall.baseColorMap:match('natural_base.color.dds$'),
   'uses installed DDS pair and baked rock tint')
 T.check(selected.bne_sheer_rock.translucent and selected.bne_sheer_rock.translucentZWrite
   and wall.opacityMapUseUV==1 and wall.opacityMap:match('dirt_fade_o%.data%.dds$'),
   'same depth-writing UV1 fade as dirt roads')
 FS.fileExists = function(_, path) return not path:match('dirt_fade_o%.data%.dds$') end
-T.check(not materials.configure({projected=true}) and loads==3, 'missing opacity map leaves terrain visible')
+T.check(not materials.configure({projected=true}) and loads==4, 'missing opacity map leaves terrain visible')
 FS.fileExists = function() return false end
-T.check(not materials.configure({projected=true}) and loads==3, 'missing DDS keeps the terrain fallback')
+T.check(not materials.configure({projected=true}) and loads==5, 'missing DDS keeps the terrain fallback')
+T.check(not selected.bne_sheer_rock and selected.bne_sheer_ground.activeLayers==1
+  and selected.bne_sheer_ground.Stages[1].vertColor, 'opaque geometry still draws without textures')
 T.done('test_cliffmaterials')

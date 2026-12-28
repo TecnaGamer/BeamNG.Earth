@@ -444,6 +444,28 @@ class RenderTest(Base):
             expected = np.sqrt(alpha * original[12, 12].astype(float)**2 + (1 - alpha) * 200**2)
             np.testing.assert_allclose(result, expected, atol=1)
 
+    def test_mixed_rock_and_satellite_ground(self):
+        eye, target, half = scene.camera_at(self.sc, 'top:100')
+        view = raster.View(eye, target, size=(24, 24), ortho=half)
+        pos = np.array([[-60., -60., Z], [60., -60., Z], [60., 60., Z], [-60., 60., Z]])
+        tris = np.array([[0, 1, 2], [0, 2, 3]])
+        item = raster.Item('tile', 'ground', pos, tris, uv=np.zeros((4, 2)),
+                           image=np.array([[[255, 0, 0]]]), names=(['photo', 'bne_sheer_ground'], np.arange(2)))
+        fade = np.ones((4, 2))
+        maps = (np.array([[[0, 255, 0]]]), np.array([0., 1.]))
+        item.rock_blend = (1, np.full((4, 3), 128), fade, maps)
+        view.draw(item, pos, tris)
+        view.tri[view.owner < 0] = 1000  # indices outside this tile belong to other geometry
+        ground, weight = raster.ground_opacity(view, item, view.owner == 0)
+        self.assertTrue(ground.any() and np.allclose(weight, 1.))
+        img = raster.picture(view, self.sc)[0]
+        self.assertGreater(img[ground, 1].min(), 150)
+        self.assertGreater(img[view.tri == 0, 0].min(), 200)
+        fade[:, 0] = 0.
+        fallback = raster.picture(view, self.sc)[0]
+        self.assertTrue(np.all(fallback[ground, 0] == fallback[ground, 1]))
+        np.testing.assert_array_equal(img[~ground], fallback[~ground])
+
     def test_pick_names_what_is_there(self):
         v = self.view("top:100")            # (1 px = 1 m; north up)
         got = raster.pick(v, self.sc, 130, 60)

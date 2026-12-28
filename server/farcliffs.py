@@ -213,3 +213,103 @@ def geometry(built, frame, terrain_uv, terrain_uv2, terrain_material, surface=No
     result={key:np.concatenate(values) for key,values in arrays.items()}
     result['material']=[terrain_material,*MATERIALS]
     return result
+
+
+PROJECTED = 'bne_sheer_ground'
+
+
+def _wall_weight(built, step, up):
+    import colormatch
+    # Reuse the full-resolution slopes from far_local_mesh, even on
+    # simplified tiles. The apron and feather are in metres across LODs.
+    x, y = np.rint(built.planar * (len(built.grid) - 1)).astype(np.intp).T
+    core = np.zeros(built.grid.shape, bool)
+    steep = up < .38
+    core[y[steep], x[steep]] = True
+    apron = colormatch.dilate(core, max(1, round(22. / step)))
+    field = colormatch.dt_blur(apron[:, :, None], max(1., 12. / step))
+    coverage = np.clip((field[y, x, 0] - .045) / .82, 0., 1.)
+    # Neighbouring tiles can have different interiors and grid steps.
+    # At the shared edge trust the slope itself, then ease into the apron.
+    edge = np.minimum(built.planar, 1 - built.planar).min(axis=1) * built.size
+    blend = np.clip(edge / 22., 0., 1.)
+    wall = np.clip((.89 - up) / .47, 0., 1.)
+    return (wall + blend * (coverage - wall)) * np.clip((.99 - up) / .22, 0., 1.)
+
+
+def projected(built, frame, uv, uv2, material, surface, texture):
+    """Use the existing far surface beyond the streamed wall, never its skirts."""
+    import fast
+    import sheerrock
+    import cliffcolors
+    if surface is None or texture is None or built.grid is None or len(built.grid) < 2 or abs(frame.lat0) >= 75:
+        return None
+    step = built.size / (len(built.grid) - 1)
+    if not 0 < step <= 16:
+        return None
+    # Require a sustained wall (3x vertical stretch) before doing any
+    # land-cover lookup, image decode or chart work. Normals already exist.
+    up = built.normals[:, 2]
+    if np.count_nonzero(up < 1 / 3) < 64:
+        return None
+    fast.require(CLIFF_KERNEL, "distant cliff projection")
+    p = np.ascontiguousarray(built.positions, float)
+    t = np.ascontiguousarray(built.tris, np.int64)
+    weight = _wall_weight(built, step, up)
+    # Sample the cover once per vertex. The same geodetic coordinates
+    # also anchor the rock chart and its tint across tile boundaries.
+    lat, lon, height = frame.enu_to_geodetic(*(p + built.pos).T)
+    cover, complete = surface.classes(lat, lon, fetch=False)
+    if not complete:
+        import revisit
+        revisit.fault(here=True)
+    # A top-down forest label can include a wall. Exclude water, buildings,
+    # crops, snow and unknown land cover from the surrounding apron.
+    eligible = np.isin(cover, (*EXPOSED_CLASSES, FOREST_CLASS))
+    weight[~eligible] = 0.
+    if np.count_nonzero((up < 1 / 3) & eligible) < 48:
+        return None
+    active = weight > 0
+    a, b, c = t.T
+    idx = np.flatnonzero(active[a] | active[b] | active[c])
+    # Skirts have zero horizontal area. Preserve the original photo UVs
+    # there and on triangles that touch an excluded ground class.
+    a, b, c = t[idx].T
+    x, y = p[:, 0], p[:, 1]
+    real = (x[b] - x[a]) * (y[c] - y[a]) > (x[c] - x[a]) * (y[b] - y[a]) + 1.e-5
+    labels = np.full(len(t), -1, np.int8)
+    labels[idx[real & eligible[a] & eligible[b] & eligible[c]]] = 0
+    weight[fast._ef.cliff_far_boundaries(p, t, labels)] = 0.
+    idx = idx[(labels[idx] == 0) & ((weight[a] > 0) | (weight[b] > 0) | (weight[c] > 0))]
+    if len(idx) < 48 or len(idx) == len(t):
+        return None
+    ground_mask = np.ones(len(t), bool)
+    ground_mask[idx] = False
+    ids, tris = sheerrock._compact(t[idx].ravel())
+    tris = tris.reshape(-1, 3)
+    normals = built.normals[ids]
+    weight = weight[ids]
+    rgb = terrain_colors(texture, uv[ids], built.size, blur_m=0)
+    if rgb is None:
+        return None
+    pos = p[ids]
+    lat, lon, height = lat[ids], lon[ids], height[ids]
+    vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos))
+    photo = cliffcolors.srgb(rgb) * 255
+    gain = weight[:, None]
+    # The rock layer uses a 1.6 multiplier, so 128 gives a tint of
+    # roughly 205 on the same 255 scale as the near skin.
+    bands, _, _ = sheerrock.mineral(lat, lon, height)
+    tint = np.rint(photo * (1 - gain) + gain * (128. * bands[:, None]))
+    colors = np.full((len(ids), 4), 255, np.uint8)
+    colors[:, :3] = np.clip(tint, 0, 255)
+    fade = np.column_stack((.5 * weight, np.full(len(ids), .5)))
+    ground, remap = sheerrock._compact(t[ground_mask].ravel())
+    return dict(positions=np.vstack((p[ground], pos[vtx])),
+                normals=np.vstack((built.normals[ground], normals[vtx])),
+                tris=np.vstack((remap.reshape(-1, 3), rock + len(ground))),
+                uvs=np.vstack((uv[ground], chart)), uvs2=np.vstack((uv2[ground], fade[vtx])),
+                tangent_uvs=np.vstack((built.planar[ground], chart)),
+                colors=np.vstack((np.full((len(ground), 4), 255, np.uint8), colors[vtx])),
+                material=[material, PROJECTED],
+                tri_materials=np.repeat([0, 1], [len(t) - len(idx), len(idx)]))
