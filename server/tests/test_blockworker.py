@@ -1233,7 +1233,7 @@ class ThreeDmrFirstTest(unittest.TestCase):
             got["solids"] = [(centre, mid) for _plan, centre, mid in solids]
             return rows
 
-        def model_position(mid, cache_dir, iface=None, timeout=30.0):
+        def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
             ev.append(("model_position", int(mid)))
             return (float(mlat), float(mlon), False, "api")
 

@@ -541,6 +541,53 @@ class OnewayStreetDecks(unittest.TestCase):
             self.assertGreaterEqual(self.deck(cls), roads.ONEWAY_DECK_M, cls)
             self.assertGreaterEqual(self.deck(cls, lanes=1), roads.ONEWAY_DECK_M, cls)
 
+    def pair(self, gap, classes=("tertiary", "tertiary"), y=0.0, levels=((0, 1), (1, 1))):
+        f = features([[(0, -100), (0, 100)], [(gap, 100 + y), (gap, -100 + y)]], list(classes), levels=list(levels))
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+        return f
+
+    def test_two_sides_of_a_street_do_not_lie_over_each_other(self):
+        for gap, wide in ((3.0, roads.ONEWAY_STYLE["tertiary"]), (5.0, 5.0), (6.0, 6.0),
+                          (12.0, roads.ONEWAY_DECK_TERTIARY_M)):
+            with self.subTest(gap=gap):
+                f = self.pair(gap)
+                for got in ([s.width for s in roads.bridge_specs(f)], [roads._structure_width(f, i) for i in (0, 1)]):
+                    np.testing.assert_allclose(got, wide, atol=0.05)
+
+    def test_only_a_bridge_beside_it_counts(self):
+        inf = [np.inf, np.inf]
+        room = lambda f: roads._deck_room(f, roads._spec_inputs(f)).tolist()        # noqa: E731
+        self.assertEqual(room(self.pair(5.0, levels=((0, 1),)))[0], np.inf, "a road on the ground")
+        self.assertEqual(room(self.pair(0.0, y=200.0)), inf, "its own next piece")
+        self.assertEqual(room(self.pair(5.0, y=300.0)), inf, "one further on")
+        f = self.pair(5.0)
+        f.rules["oneway"] = rules([(0, 1.0)], "float")
+        self.assertEqual(room(f), inf, "a two-way road's bridge")
+
+    def test_the_room_is_the_same_from_every_map_cell(self):
+        import mapcells
+        from test_roads import LAT, LON, M_LON
+        west = mapcells.cell_of(LAT, LON)
+        lon1 = west.bounds()[2]
+        edge = (lon1 - LON) * M_LON
+        east = mapcells.cell_of(LAT, lon1 + 1e-5)
+
+        def layer(cell, lines):
+            f = features(lines, ["tertiary"] * len(lines), levels=[(i, 1) for i in range(len(lines))])
+            f.rules["oneway"] = rules([(i, 1.0) for i in range(len(lines))], "float")
+            f.ids = np.array([str(line[0][0]) for line in lines])
+            f.__dict__["_bnge_cell"] = (str(cell), "test")
+            return f
+        a, b = [(edge - 2.0, -20.0), (edge - 2.0, 20.0)], [(edge + 3.0, -20.0), (edge + 3.0, 20.0)]
+        across = [(edge - 20.0, -15.0), (edge + 20.0, -15.0)]
+        beside = [(edge + 1.0, -9.0), (edge + 25.0, -9.0)]
+        w, e = layer(west, [a, across]), layer(east, [b, across, beside])
+        w.__dict__["_bnge_neighbours"], e.__dict__["_bnge_neighbours"] = (lambda: [e]), (lambda: [w])
+        rw, re = (roads._deck_room(f, roads._spec_inputs(f)) for f in (w, e))
+        np.testing.assert_allclose([rw[0], re[0]], 5.0, atol=0.05, err_msg="either side of the cells' edge")
+        np.testing.assert_allclose([rw[1], re[1], re[2]], 6.0, atol=0.05)
+        self.assertEqual(rw[1], re[1], "the copies of one road")
+
     def test_a_ground_road_keeps_its_own_width_beside_the_rule(self):
         """_structure_width: the least width is a bridge's, not the ground roads' _mapped_rows reads there too."""
         f = features([[(0, -100), (0, 100)], [(50, -100), (50, 100)]], ["tertiary", "tertiary"], levels=[(0, 1)])

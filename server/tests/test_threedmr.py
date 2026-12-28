@@ -1133,7 +1133,7 @@ with mock.patch("threedmr._urllib_fetch", side_effect=fetch):
                 self.assertLess(max(g[1] for g in got), 5.0)
 
     def test_a_hung_osm_holder(self):
-        # (a ring asked for beside it is kept; none: the holder's late ring counts, else "no ring" is kept as ever (tq520))
+        # (a ring asked for beside it is kept; no answer: the holder's late ring counts, else nothing is kept)
         import xproc
         for late in (False, True):
             for reply in (self.XML, b""):
@@ -1158,8 +1158,7 @@ with mock.patch("threedmr._urllib_fetch", side_effect=fetch):
                             t.join()
                     self.assertLessEqual(fetch.call_args[0][1], 1.0)
                     self.assertEqual(got is not None and tagged, bool(reply) or late)
-                    with open(path) as f:
-                        self.assertEqual(json.load(f)["ring"] is not None, bool(reply) or late)
+                    self.assertEqual("ring" in threedmr._read_ring(path), bool(reply) or late)
 
     def test_writers_of_one_file_never_share_a_temporary_name(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2219,8 +2218,8 @@ def _http_error(code):
 
 
 class FetchFailureTest(unittest.TestCase):
-    """tq515 (fallback D): the failure cases of the OSM /map and 3dmr.eu lookups behave as before tq515 (backlog: a
-    durable failure record with an expiry, ~/bnge-aiops/handoffs/tq515-backlog-real-fix.md)."""
+    """tq515 (fallback D): the failure cases of the 3dmr.eu lookups behave as before tq515; of the OSM /map ones only a
+    refusal is an answer (a failure: test_threedmr_fit.FailedLookupTest)."""
 
     def test_a_4xx_is_an_answer_stored(self):
         # (OSM's 4xx for a box - 400 for too many nodes, say - is its answer: "no ring", stored, not asked again)
