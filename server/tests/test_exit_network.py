@@ -97,6 +97,11 @@ CHILD = textwrap.dedent("""
         rows = [("a", road, [[0.0, 0.0, 0.0], [50.0, 0.0, 0.0]], None)]
         return lambda: roadwear.verges(FRAME, rows, ask, lambda spec: False, 1.0)
 
+    def bake_get():
+        import bakepack
+        import types
+        return lambda: bakepack._get(types.SimpleNamespace(session=ask), "https://pages.example/x", cache + "/x", 1)
+
     # (made before the thread starts: the slow imports are not part of the exit)
     callbacks = {{
         "session_take": lambda: lambda: pagesdata.session_take(cache, "a|https://pages.example/a", ask),
@@ -108,6 +113,7 @@ CHILD = textwrap.dedent("""
         "drive_infra": drive_infra,
         "drive_ground": drive_ground,
         "verges": verges,
+        "bake_get": bake_get,
         "turbine_cover": lambda: turbine(lambda wt, frame, t: wt.worldcover_built_fn(Cells())(t.lat, t.lon)),
         "turbine_keep": lambda: turbine(lambda wt, frame, t: wt.keep([t], ask)),
         "turbine_rows": lambda: turbine(lambda wt, frame, t: wt.rows_for_features(frame, [t], ask)),
@@ -141,7 +147,7 @@ CASES = ("clouds", "switch", "chain", "dem_release", "decisions_on", "lidarz_on"
          "cip_build", "data", "pages", "pages_any", "data_plain", "pages_plain")
 CALLBACKS = ("session_take", "load_cells", "load_cells_many", "layer", "lamp", "osm_geometry", "turbine_cover",
              "turbine_keep", "turbine_rows", "turbine_tile", "drive_infra", "drive_ground",
-             "verges")
+             "verges", "bake_get")
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")
