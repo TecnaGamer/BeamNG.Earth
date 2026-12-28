@@ -632,11 +632,22 @@ os.environ[plancache.RUN_ENV] = {"seed": "prev", "release": "a1_p0"}.get(phase, 
 f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
 f.__dict__["_bnge_cell"] = ("14/4000/6000", "roads", json.dumps({"osm": "o1"}))
 la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
-md = FakeMD(f)
+planned, read = [], set()       # (each cell's planning steps made here: each once a cell; the map cells read)
+for name in ("_make_cell", "_make_cell_roads"):
+    def make(self, key, _o=getattr(grading._Planner, name), _n=name):
+        planned.append([_n, str(key)])
+        return _o(self, key)
+    setattr(grading._Planner, name, make)
+class MD(FakeMD):
+    def cell(self, key, layers=None, kind=None):
+        read.add(str(key))
+        return super().cell(key, layers, kind)
+md = MD(f)
 g = grading.Grader(FRAME, md, lambda a, b: 10.0 + 0.0 * np.asarray(a))
 g.shared = plancache.for_grader(cache, g, None, None)
 z = np.asarray(g.apply(la, lo, np.zeros(50)))
-print(json.dumps({"calls": md.calls, "seen": seen, "loaded": loaded, "skip": sorted(revisit.SKIP), "z": z.tolist()}))
+print(json.dumps({"calls": md.calls, "seen": seen, "loaded": loaded, "skip": sorted(revisit.SKIP), "z": z.tolist(),
+                  "planned": sorted(planned), "read": sorted(read)}))
 """
     RAW_KINDS = frozenset()     # (revisit kinds of raw inputs a job may read: none on the planning path)
 
@@ -664,6 +675,7 @@ print(json.dumps({"calls": md.calls, "seen": seen, "loaded": loaded, "skip": sor
         os.makedirs(cache)
         seed = self._fixture_job("seed", cache)         # (an earlier player run: plans and cell facts kept)
         self.assertGreater(seed["calls"], 0)
+        self.assertEqual({n for n, _k in seed["planned"]}, {"_make_cell", "_make_cell_roads"})
         player = self._fixture_job("player", cache)
         self.assertEqual(player["calls"], 0, "control: a player's run reads the kept plans")
         self.assertIn(["get", "plans"], player["seen"])
@@ -676,7 +688,10 @@ print(json.dumps({"calls": md.calls, "seen": seen, "loaded": loaded, "skip": sor
                          "the job looked up a derived kind in the revisit cache")
         self.assertEqual([k for k, hit in job["loaded"] if hit and k not in self.RAW_KINDS], [],
                          "revisit._load gave the job a derived item (pack store or a loose file)")
-        self.assertEqual(job["calls"], seed["calls"], "the job planned the cell again (nothing reused)")
+        # (not the number of reads: two cells planned side by side read each other's roads once more or less, as one
+        # has kept its own chain candidates before the other looks for them or not, grading._chain_cands)
+        self.assertEqual(job["planned"], seed["planned"], "the job planned every cell again (nothing reused)")
+        self.assertEqual(job["read"], seed["read"], "the job read every map cell again")
         self.assertEqual(job["z"], seed["z"])
         self.assertEqual(job["skip"], ["cellfacts", "plans"])
 
