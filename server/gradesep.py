@@ -512,7 +512,8 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes, ground=None):
     the trench's wall: 1.7-1.9 m steps on the trunk roads by it).
     A lengthened end stops RIM_CLEAR_M short of the carriageway of another line drawn on the ground that it would
     reach (ground: the lines' kinds, half widths and groups; a drawn road or railway, kinds 0 and 1, of another
-    feature, or a kept tunnel, drawn on the ground as a street is; one whose ground where the line comes nearest is
+    feature that is not the street itself going on past its end (_goes_on), or a kept tunnel of another feature, drawn
+    on the ground as a street is; one whose ground where the line comes nearest is
     off the floor: one on the floor the span goes over; not a line by the old end already), and moves only if the
     ground there is off the floor (SIDE_M) and near the rim's height (RIM_NEAR_M): a rim that lies in the carriageway the line crosses or joins there put
     the deck's end 0.7 m high across a lane of it (the kept tunnel's own, climbing out of the cut by the rim).
@@ -522,6 +523,7 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes, ground=None):
     tube = [np.asarray(every[0][every[1][t]:every[1][t + 1]], np.float64).reshape(-1, 2)
             for t in np.flatnonzero(tubes).tolist()]
     halfs = [float(every[3][t]) for t in np.flatnonzero(tubes).tolist()] if len(every) > 3 else [0.0] * len(tube)
+    feat = np.asarray(every[4])[np.flatnonzero(tubes)].tolist() if len(every) > 4 else [None] * len(tube)
     if not tube:
         return rows
     jobs, xs, ys = [], [], []
@@ -573,7 +575,9 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes, ground=None):
         moves = {}
         for (r, side, new, _on), cr in zip(found, roads._crossings_by(tube, [f[3] for f in found])):
             if cr:
-                new = _short_of(pts, starts, ground, list(zip(tube, halfs)), rows[r], side, new, outs[r])
+                me = int(ground[2][rows[r][0]]) if ground is not None else -1
+                new = _short_of(pts, starts, ground, [(t, h) for t, h, g in zip(tube, halfs, feat) if g != me],
+                                rows[r], side, new, outs[r])
                 if new is not None:
                     moves.setdefault(r, {})[side] = new
         for r in sorted(moves):
@@ -586,6 +590,38 @@ def _rim_to_rim(md, frame, pts, starts, sp, every, tubes, ground=None):
             ln, s0, s1, how = rows[r]
             rows[r] = (ln, moves[r].get(0, s0), moves[r].get(1, s1), how)
     return rows
+
+
+def _goes_on(pts, starts, kinds, halves, ln, last):
+    """The lines line ln goes on along past its end (last) or its start, as gradesep.rs's Lines::next takes them: the
+    straightest line of its kind (a road for a road, a railway for a railway, none in a tunnel) with an end within
+    TOUCH_M turning less than TURN_COS, the lowest one of equals; then the one past that, while it begins near enough
+    to the joint to reach ln's end at all (its half width and RIM_CLEAR_M: a next way a few metres long). A cross
+    street split at the joint turns: not one. Pure."""
+    st = np.asarray(starts, np.int64)
+    xy = np.asarray(pts, np.float64).reshape(-1, 2)
+    ok = np.flatnonzero((np.diff(st) >= 2) & np.isin(kinds, (0, 1)) & ((kinds == 1) == (kinds[ln] == 1)))
+    # (each line's start, then its end, in the lines' order: the end's point, and the unit way into the line from it)
+    a = np.stack([st[ok], st[ok + 1] - 1], axis=1).ravel()
+    b = np.stack([st[ok] + 1, st[ok + 1] - 2], axis=1).ravel()
+    of, into = np.repeat(ok, 2), xy[b] - xy[a]
+    into = into / np.maximum(dnp.hypot(into[:, 0], into[:, 1]), 1e-12)[:, None]
+    out, cur, gone = [], int(ln), 0.0
+    while True:
+        e, f = (st[cur + 1] - 1, st[cur + 1] - 2) if last else (st[cur], st[cur] + 1)
+        way = xy[e] - xy[f]
+        way = way / max(float(dnp.hypot(way[0], way[1])), 1e-12)
+        turn = into[:, 0] * way[0] + into[:, 1] * way[1]
+        d = xy[a] - xy[e]
+        near = np.flatnonzero((dnp.hypot(d[:, 0], d[:, 1]) < TOUCH_M) & (of != cur) & (turn >= TURN_COS))
+        if not len(near):
+            return out
+        k = int(near[int(turn[near].argmax())])
+        cur, last = int(of[k]), k % 2 == 0      # (in at its start: on past its end)
+        if cur == ln or cur in out or gone >= float(halves[cur]) + RIM_CLEAR_M:
+            return out
+        out.append(cur)
+        gone += float(dnp.hypot(*np.diff(xy[st[cur]:st[cur + 1]], axis=0).T).sum())
 
 
 def _short_of(pts, starts, ground, tube, row, side, new, out):
@@ -603,8 +639,9 @@ def _short_of(pts, starts, ground, tube, row, side, new, out):
     k = int(np.flatnonzero(arcs == new)[0]) + 1
     at = np.concatenate([[s0 if side == 0 else s1], arcs[:k]])
     q = np.stack([np.interp(at, cum, p[:, 0]), np.interp(at, cum, p[:, 1])], axis=1)
+    own = _goes_on(pts, starts, kinds, halves, ln, side == 1)       # (the street's next ways: no carriageway it crosses)
     lines = [(np.asarray(pts[starts[j]:starts[j + 1]], np.float64).reshape(-1, 2), float(halves[j]))
-             for j in np.flatnonzero(np.isin(kinds, (0, 1)) & (groups != groups[ln])).tolist()]
+             for j in np.flatnonzero(np.isin(kinds, (0, 1)) & (groups != groups[ln])).tolist() if j not in own]
     best = None                         # (the first step reached, how far before it the clear arc lies: 0..1)
     for g, half in lines + list(tube):
         if len(g) < 2:

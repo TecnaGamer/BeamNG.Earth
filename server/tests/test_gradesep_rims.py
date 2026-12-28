@@ -64,6 +64,50 @@ class RimToRimTest(unittest.TestCase):
         (_, _, b, _), = self.spans(CUT, [(0, 61.0, 91.5, 1)], streets=((22.0, 2.0),))
         self.assertTrue(34.0 <= b - 80.0 <= 40.0, f"{b - 80.0}")
 
+    def among(self, others, x1=60.0, kept=((11.6, 9),), own_tunnel=None, sp=(0, 61.0, 91.5, 1), ground=CUT):
+        # the street x -80..x1 (group 0) among other ground lines [(points, half width)], each a feature of its own;
+        # kept: (x, group) of the kept tunnels; own_tunnel: the points of one of the street's own feature
+        pts, starts = street(x1=x1)
+        lines = [np.asarray(p, np.float64) for p, _ in others]
+        tun = [np.array([[x, -100.0], [x, 100.0]]) for x, _ in kept]
+        feat = [g for _, g in kept]
+        if own_tunnel is not None:
+            tun, feat = tun + [np.asarray(own_tunnel, np.float64)], feat + [0]
+
+        def pack(ls):
+            return np.concatenate(ls), np.r_[0, np.cumsum([len(v) for v in ls])].astype(np.int64)
+        halves = np.array([3.1] + [h for _, h in others])
+        groups = np.r_[0, 100 + np.arange(len(others))].astype(np.int64)
+        allp, alls = pack([pts] + tun)
+        every = (allp, alls, None, np.array([3.1] * (1 + len(tun))), np.array([0] + feat, np.int64))
+        pts, starts = pack([pts] + lines)
+        (row,) = gradesep._rim_to_rim(md_of(*ground), FRAME, pts, starts, [sp], every,
+                                      np.array([False] + [True] * len(tun)),
+                                      (np.zeros(len(halves), np.int64), halves, groups))
+        return row
+
+    def test_the_streets_own_next_way_is_no_road_on_the_rim(self):
+        # the street's way ends on the rim (x 40) and goes on as another feature: to the rim (37.5), as if it were one way
+        rim = self.among([])[2]
+        self.assertAlmostEqual(rim - 80.0, 37.5, places=6)
+        on = [[40.0, 0.0], [70.0, 1.0], [100.0, 0.0]]
+        self.assertEqual(self.among([(on, 3.1)], x1=40.0)[2], rim)
+        self.assertEqual(self.among([(on[::-1], 3.1)], x1=40.0)[2], rim, "drawn the other way round")
+        # ... a next way 1 m long, then a wide one: both are the street
+        two = [([[40.0, 0.0], [41.0, 0.0]], 3.1), ([[41.0, 0.0], [100.0, 0.0]], 6.0)]
+        self.assertEqual(self.among(two, x1=40.0)[2], rim)
+        self.assertEqual(self.among(two[::-1], x1=40.0)[2], rim, "the lines' order")
+        # ... on into a tunnel of the street's own feature
+        self.assertEqual(self.among([], x1=40.0, own_tunnel=[[40.0, 0.0], [100.0, 0.0]])[2], rim)
+
+    def test_a_cross_street_split_at_the_joint_is_one(self):
+        # a cross street (3 m either side) of two ways ending at the joint (x 40), the street going on past it: the end
+        # stays RIM_CLEAR_M off its carriageway
+        on = ([[40.0, 0.0], [100.0, 0.0]], 3.1)
+        arms = [([[40.0, 0.0], [40.0, 90.0]], 3.0), ([[40.0, -90.0], [40.0, 0.0]], 3.0)]
+        for others in (arms + [on], [on] + arms, arms):
+            self.assertAlmostEqual(self.among(others, x1=40.0)[2] - 80.0, 40.0 - 3.0 - gradesep.RIM_CLEAR_M, places=6)
+
     def test_end_partway_up_the_wall_does_not_move(self):
         # a service road along the rim, 6 m either side (x 40): the end short of it (x 33) is off the floor (8.8 m over
         # 5.4) but 3.4 m under the rim, on the cut's wall: nothing moves
