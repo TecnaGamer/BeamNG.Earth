@@ -6896,6 +6896,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(meshparts::mesh_parts, m)?)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_slots, m)?)?;
     m.add("MESH_VERTICES_MAX", meshparts::MAX_VERTICES)?;
+    m.add("SNAP_ONEWAY", true)?;        // (snap_junctions' oneway)
     m.add("GORE_FOLLOWS", true)?;       // (lane_graph's gore ends where the mapped branch has left: roadshape/lanes.rs)
     m.add_function(wrap_pyfunction!(mesh_part_ends, m)?)?;
     m.add_function(wrap_pyfunction!(near_crossers, m)?)?;

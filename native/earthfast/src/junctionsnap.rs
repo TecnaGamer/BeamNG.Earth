@@ -75,11 +75,16 @@ fn nearest_on(xy: &[[f64; 2]], z: &[f64], x: f64, y: f64) -> (f64, f64, f64) {
     (bd, z[bi] + (z[bi + 1] - z[bi]) * bt, s.min(np_sum(&seg) - s))
 }
 
+/// m: ends closer than this are one node (grading CHAIN_JOIN_M), at one height already
+const SAME_NODE_M: f64 = 1.0;
+
 /// New heights for the plans' vertices. xy (n, 2), z (n): every plan's vertices one after another, plan j's from
 /// off[j] to off[j + 1]; rank: its road rank; half: its carriageway's half width; abut (plans, 2): an end that is a
 /// bridge abutment (left as it is); bbox (plans, 4): its x0, y0, x1, y1. reach, end_m, taper, max_m: grading's
-/// JUNCTION_* constants; coarse: the crossings too (COARSE_EASE_ON). Returns (z, changed per plan). Pure.
+/// JUNCTION_* constants; coarse: the crossings too (COARSE_EASE_ON); oneway: per plan, one-way (an end of it beside the
+/// end of a two-way of its class joins that; None: no such end does). Returns (z, changed per plan). Pure.
 #[pyfunction]
+#[pyo3(signature = (xy, z, off, rank, half, abut, bbox, reach, end_m, taper_m, max_m, coarse, oneway=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn snap_junctions<'py>(
     py: Python<'py>,
@@ -95,6 +100,7 @@ pub fn snap_junctions<'py>(
     taper_m: f64,
     max_m: f64,
     coarse: bool,
+    oneway: Option<PyReadonlyArray1<'py, u8>>,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<u8>>)> {
     let xa = xy.as_array();
     let n = xa.nrows();
@@ -111,6 +117,14 @@ pub fn snap_junctions<'py>(
     {
         return Err(pyo3::exceptions::PyValueError::new_err("snap_junctions: array sizes differ"));
     }
+    // (a one-way ending at the end of a two-way of its class was moved off its centre line to its own lane, oneway_joins:
+    // no node any more, so nothing held the two at one height; the two-way stands, the one-way comes to it. DN73 at Bran,
+    // a turning lane 1.8 m over the trunk road it leaves, a step across the junction, GitHub #1681)
+    let oneway: Vec<bool> = match &oneway {
+        Some(o) if o.as_array().len() == np => o.as_array().iter().map(|&v| v != 0).collect(),
+        Some(_) => return Err(pyo3::exceptions::PyValueError::new_err("snap_junctions: array sizes differ")),
+        None => vec![false; np],
+    };
     let boxes: Vec<[f64; 4]> = (0..np).map(|k| [bb[[k, 0]], bb[[k, 1]], bb[[k, 2]], bb[[k, 3]]]).collect();
     let mut order: Vec<usize> = (0..np).collect();
     order.sort_by_key(|&j| -rank[j]); // (stable, as Python's sorted)
@@ -148,7 +162,7 @@ pub fn snap_junctions<'py>(
                 if dist > half[k] + reach {
                     continue;
                 }
-                if rank[k] == rank[j] && from_end < end_m {
+                if rank[k] == rank[j] && from_end < end_m && !(oneway[j] && !oneway[k] && dist > SAME_NODE_M) {
                     continue; // the same class end to end: a road's continuation, not a junction
                 }
                 if best.map_or(true, |bst| dist < bst.0) {

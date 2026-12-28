@@ -1673,6 +1673,27 @@ class JunctionTest(unittest.TestCase):
         self.assertEqual((a.z[-1], b.z[0]), (10.0, 11.0))
 
 
+    @unittest.skipUnless(hasattr(__import__("fast")._ef, "SNAP_ONEWAY"), "an earthfast without snap_junctions' oneway")
+    def test_a_one_way_moved_to_its_lane_meets_the_two_way(self):
+        """A one-way link ends 2 m beside the node where two pieces of a trunk road meet (oneway_joins moved it to its own
+        lane): it comes to the trunk's height, the trunk stays; it ended 1.8 m above it, a step across the junction
+        (DN73 at Bran, GitHub #1681)."""
+        def plan(a, b, za, zb):
+            t = np.linspace(0.0, 1.0, 12)[:, None]
+            return grading.Plan(np.array(a) + t * (np.array(b, float) - a), za + t[:, 0] * (zb - za), 4.0, road_half=4.0)
+        two = roads.Spec(8.0, "paved", False, "trunk", False)
+        one = two._replace(oneway=True)
+
+        def end(link_spec, x=0.0, y=2.0):
+            west, east = plan((-60.0, 0.0), (0.0, 0.0), 6.0, 10.0), plan((0.0, 0.0), (60.0, 0.0), 10.0, 14.0)
+            link = plan((x, y), (15.0, 40.0), 11.8, 13.0)
+            grading.snap_junctions([link, west, east], [link_spec, two, two])
+            self.assertEqual((float(west.z[-1]), float(east.z[0]), float(link.z[-1])), (10.0, 10.0, 13.0))
+            return float(link.z[0])
+        self.assertAlmostEqual(end(one), 10.0, delta=0.05)
+        self.assertEqual(end(two), 11.8, "a two-way's end there: a continuation, as before")
+        self.assertEqual(end(one, y=0.5), 11.8, "at the node itself: the chains' and the pins' matter")
+
 
 class DirtEndsTest(unittest.TestCase):
     """PR #677 merge: a worn dirt road's damage and lean are zero at its own ends, short parts too (a junction meets

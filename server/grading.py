@@ -1842,12 +1842,13 @@ def snap_junctions(plans, specs):
     a residential street joining a tertiary road meets it at its already adjusted height. With the coarse easing
     (BNE_COARSE_EASE=1) also the crossings (GitHub #414, Perm: service roads crossing a primary at a shared node stood
     as 4-5 m walls across it): where a road runs over a higher-ranked road's carriageway away from its own ends, it takes
-    that road's height there. plans: [Plan], specs: their Specs. In Rust (earthfast.snap_junctions: 15 CPU-s of a
+    that road's height there. A one-way's end moved to its own lane of a two-way road of its class (oneway_joins) takes
+    that road's height too. plans: [Plan], specs: their Specs. In Rust (earthfast.snap_junctions: 15 CPU-s of a
     teleport's road plans in Python, 2026-10-30)."""
     if not plans:
         return
     rank = np.array([road_rank(sp) for sp in specs], np.int64)
-    js = _Junctions(plans)
+    js = _Junctions(plans, [bool(getattr(sp, "oneway", False)) for sp in specs])
     changed = js.snap(rank)
     # (a road joining one that the hold changed meets it at its new height: snapped again)
     if _hold_junction_corridors(js, rank, changed):
@@ -1860,9 +1861,12 @@ class _Junctions:
     0.2-0.4 CPU-s per 16 road tiles), their heights kept here between the passes; store() puts them back on the plans
     changed."""
 
-    def __init__(self, plans):
+    def __init__(self, plans, oneway=None):
         import fast
         fast.require(144, "the junctions' heights")
+        # (a one-way's end moved to its lane beside a two-way's of its class, oneway_joins, comes to that road's height,
+        # GitHub #1681; an earthfast without SNAP_ONEWAY: as before)
+        self.kw = {"oneway": np.array(oneway, np.uint8)} if oneway is not None and hasattr(fast._ef, "SNAP_ONEWAY") else {}
         self.plans = plans
         n = [len(p.xy) for p in plans]
         self.off = np.concatenate([[0], np.cumsum(n)]).astype(np.int64)
@@ -1879,7 +1883,7 @@ class _Junctions:
         import fast
         self.z, changed = fast._ef.snap_junctions(self.xy, self.z, self.off, rank, self.half, self.abut, self.boxes,
                                                   JUNCTION_REACH_M, JUNCTION_END_M, JUNCTION_TAPER_M, JUNCTION_MAX_M,
-                                                  bool(COARSE_EASE_ON))
+                                                  bool(COARSE_EASE_ON), **self.kw)
         changed = np.asarray(changed, bool)
         self.touched |= changed
         return changed
