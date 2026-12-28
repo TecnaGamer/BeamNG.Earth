@@ -7147,7 +7147,7 @@ def model_roads(frame, md, ground, urban_fn=None, widths=None, left_hand=False):
 
 
 def _model_off_roads(frame, cid, xy, gz, mesh, ground, roads):
-    """A model's mesh (pos, uvs, tris, nrm, tri_materials) with its outside stairs shortened or cut off the carriageways
+    """A model's mesh (pos, uvs, tris, nrm, tri_materials) with its outside stairs cut off at the carriageways
     (modelstairs.clear_roads; roads: model_roads' function), the place (2,) write_model's offset_xy keeps the rest of it
     at, and the height it is bedded on; None where none stands in a road. xy, gz: where it stands."""
     import logging
@@ -7172,9 +7172,9 @@ def _model_off_roads(frame, cid, xy, gz, mesh, ground, roads):
                                   road_z)
     if out is None:
         return None
-    P, tris, uvs, nrm, mats, info = out
+    P, tris, uvs, nrm, mats, cuts = out
     logging.getLogger("earthd.buildings").info(
-        "3dmr model %s: outside stairs off the roads: %d shortened, %d cut", cid, info["shortened"], info["cut"])
+        "3dmr model %s: outside stairs off the roads: %d cut", cid, cuts)
     P[:, 2] -= lift
     return (P, uvs, tris, nrm, mats), (P[:, :2].min(0) + P[:, :2].max(0)) / 2.0, support
 

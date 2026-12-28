@@ -56,57 +56,149 @@ def standing(P, T, x, half):
     return max([float(p[:, 2].max()) for _, p in pieces] + [-9.0])
 
 
+def split(P, T, z):
+    """The mesh with every triangle cut at the height z (a wall whose panels end there)."""
+    V, out = list(P), []
+    for t in T:
+        for below in (True, False):
+            q = modelstairs._clip([P[i] for i in t], 2, z, below)
+            k = len(V)
+            V += q
+            out += [(k, k + i, k + i + 1) for i in range(1, len(q) - 1)]
+    return np.array(V), np.array(out)
+
+
+def open_views(P, T, x, out=1.0):
+    """How many looks from a road at x at the model west of it (east: out -1), straight and from the sides, meet the back
+    of a surface first: an opening. And how many meet the model."""
+    tri = P[T]
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    ok = np.linalg.norm(n, axis=1) > 1e-9
+    tri, n = tri[ok], n[ok]
+    bad = met = 0
+    e1, e2 = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+    for d in ((-1.0, 0.013, 0.007), (-1.0, 0.7, -0.06), (-1.0, -0.7, -0.06), (-1.0, 0.1, -0.2)):
+        d = np.array(d) * [out, 1.0, 1.0]
+        h = np.cross(d, e2)
+        det = (e1 * h).sum(1)
+        use = np.abs(det) > 1e-9
+        for y in np.arange(-9.013, 9.0, 0.31):
+            for z in np.arange(0.033, 2.9, 0.17):
+                s = np.array([x, y, z]) - tri[use][:, 0]
+                u = (s * h[use]).sum(1) / det[use]
+                q = np.cross(s, e1[use])
+                v = (q @ d) / det[use]
+                t = (q * e2[use]).sum(1) / det[use]
+                hit = np.flatnonzero((u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-6))
+                if len(hit):
+                    k = hit[np.argmin(t[hit])]
+                    met += 1
+                    bad += (n[use][k] @ d) > 0.0
+    return bad, met
+
+
 class ModelStairsTest(unittest.TestCase):
     flat = FLAT
 
     def clear(self, P, T, seg, half, **k):
         return modelstairs.clear_roads(P, T, k.get("uv"), k.get("N"), k.get("mats"), seg, half, self.flat)
 
-    def test_shortened_to_the_road(self):
-        P, T = house()                      # its foot at x = 16, the road's free strip from 14.7
-        seg, half = road(17.0)
-        self.assertGreater(standing(P, T, 17.0, 2.0), 0.1)
-        N = np.tile([1.0, 0.0, 0.0], (len(P), 1))
-        P2, T2, _uv, N2, _m, info = self.clear(P, T, seg, half, N=N)
-        self.assertEqual(info, {"shortened": 1, "cut": 0})
-        self.assertLessEqual(standing(P2, T2, 17.0, 2.0), modelstairs.TOL_M)
-        self.assertEqual(len(T2), len(T))
-        self.assertTrue(np.array_equal(P2[:8], P[:8]), "the building stays where it is")
-        self.assertTrue(np.array_equal(P2[:, 1:], P[:, 1:]), "as high and as wide as before")
-        self.assertAlmostEqual(float(P2[:, 0].max()), 14.7, delta=0.02)
-        self.assertTrue(np.allclose(np.linalg.norm(N2, axis=1), 1.0))
+    def same(self, P, T, seg, half, msg="left as it is"):
+        self.assertTrue(self.clear(P, T, seg, half) is None, msg)
 
-    def test_too_steep_is_cut(self):
-        P, T = house()
-        seg, half = road(13.5)              # free up to 11.2: 1.8 m up in 1.2 m
-        P2, T2, _uv, _n, _m, info = self.clear(P, T, seg, half)
-        self.assertEqual(info["shortened"], 0)
-        self.assertGreater(info["cut"], 0)
-        self.assertLessEqual(standing(P2, T2, 13.5, 2.0), modelstairs.TOL_M)
-        tri = P2[T2]                        # a face along the cut, looking at the road
-        n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-        face = np.abs(tri[:, :, 0] - 11.2).max(1) < 1e-6
-        self.assertTrue(face.any())
-        self.assertTrue((n[face, 0] > 0).all())
-        self.assertAlmostEqual(float(tri[face][:, :, 2].max()), 2.6, places=6)
-        self.assertIsNone(self.clear(P2, T2, seg, half), "nothing left to do")
+    def left_alone(self, parts, x, half=2.0):
+        """The model stays as it is, though it does stand in the road."""
+        P, T = join(parts)
+        st = modelstairs._strips(np.array([[x, -60.0, x, 60.0]]), np.array([half]))[0]
+        L = modelstairs._local(P, st)
+        B, _p = modelstairs._pieces(L, T, np.arange(len(T)), st, self.flat)
+        self.assertGreater(float(B[:, 5].max()), modelstairs.TOL_M)
+        self.same(P, T, *road(x, half))
 
-    def test_with_a_terrace_beside_it_is_cut(self):
-        P, T = house()
-        k = len(P)
-        P, T = join([(P, T), box(10, 12, 6, 14, -2, 1.0)])
-        T = np.concatenate([T, [[k - 2, k + 2, k + 6]]])            # (a sheet from the cheek wall's foot to the terrace)
-        seg, half = road(16.0)
-        P2, T2, _uv, _n, _m, info = self.clear(P, T, seg, half)
-        self.assertEqual(info["shortened"], 0)
-        self.assertLessEqual(standing(P2, T2, 16.0, 2.0), modelstairs.TOL_M)
+    def test_steps_are_cut_at_the_road(self):
+        P, T = house()                              # its foot at x = 16
+        for x in (13.5, 17.0):
+            self.assertGreater(standing(P, T, x, 2.0), 0.1)
+            P2, T2, _uv, _n, _m, cuts = self.clear(P, T, *road(x))
+            self.assertGreater(cuts, 0)
+            self.assertLessEqual(standing(P2, T2, x, 2.0), modelstairs.TOL_M)
+            bad, met = open_views(P2, T2, x)
+            self.assertEqual(bad, 0, "every cut is closed")
+            self.assertGreater(met, 1000)
+            tri = P2[T2]                            # a face along the cut, looking at the road
+            n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+            face = np.abs(tri[:, :, 0] - (x - 2.3)).max(1) < 1e-6
+            self.assertTrue(face.any())
+            self.assertTrue((n[face, 0] > 0).all())
+            self.assertAlmostEqual(float(tri[face][:, :, 2].max()), 2.6, places=6)
+            self.same(P2, T2, *road(x), "nothing left to do")
+            # the building: every triangle of it as it was
+            self.assertTrue(np.array_equal(P2[T2[:12]], P[T[:12]]))
 
-    def test_free_road_and_walls_change_nothing(self):
+    def test_a_house_without_steps(self):
+        for x in (18.5, 11.0, 10.0, 0.0):
+            self.same(*box(-10, 10, -15, 15, -2, 12), *road(x))
+        self.same(*house(), *road(18.5), "a free road")
+        self.same(*house(), *road(-10.0), "a road along the wall")
+
+    def test_a_wall_with_plinths(self):
+        # the review's case: a wall 0.4 m wide and 10 m high across the road, a low plinth on each side
+        self.left_alone([box(5, 25, -0.2, 0.2, -2, 10), box(5, 25, -0.7, -0.2, -2, 0.5), box(5, 25, 0.2, 0.7, -2, 0.5)], 17.0)
+        # ... with steps for plinths, and one in the middle of a flight
+        steps = [box(5, 25, s * 0.2 - (0.3 * k + 0.3) * (s < 0), s * 0.2 + (0.3 * k + 0.3) * (s > 0), -2, 0.9 - 0.18 * k)
+                 for s in (-1, 1) for k in range(5)]
+        self.left_alone([box(5, 25, -0.2, 0.2, -2, 10)] + steps, 17.0)
+        self.left_alone([house(), box(10, 20, -0.2, 0.2, -2, 10)], 15.0)
+
+    def test_a_separate_block(self):
         P, T = house()
-        self.assertIsNone(self.clear(P, T, *road(18.5)))
-        self.assertIsNone(self.clear(P, T, *road(-10.0)), "a road along the wall: the wall is no stair")
-        deck = join([box(-10, -8, -5, 5, -2, 12), box(8, 10, -5, 5, -2, 12), box(-10, 10, -5, 5, 5, 12)])
-        self.assertIsNone(self.clear(*deck, *road(0.0)), "an arch over the road")
+        self.left_alone([(P, T), box(15.5, 18.5, -1, 1, -2, 10)], 17.0)
+        self.left_alone([(P, T), box(17.5, 18.5, -1, 1, -2, 2.0)], 17.0)        # (a low one, apart from the steps)
+        # beside the flight: it stays, whole, whatever becomes of the steps
+        B, U = box(15, 19, 12, 16, -2, 10)
+        P2, T2, *_ = self.clear(*join([(P, T), (B, U)]), *road(17.0))
+        self.assertTrue((P2[T2] == B[np.array(U)][:, None]).all((2, 3)).any(1).all())
+
+    def test_a_split_column(self):
+        P, T = split(*join([house(), box(15, 15.6, -0.3, 0.3, -2, 9)]), 3.0)
+        self.left_alone([(P, T)], 16.0)
+        self.left_alone([split(*box(14, 14.6, -0.3, 0.3, -2, 9), 3.0)], 14.0)
+
+    def test_an_upright_surface_only(self):
+        P, T = house()
+        sheet = np.array([[10, 0, -2], [16, 0, -2], [16, 0, 2.8], [10, 0, 2.8]], float), [(0, 1, 2), (0, 2, 3)]
+        self.left_alone([(P, T), sheet], 15.0)
+        # cheek walls without a top
+        n = len(T) - 24
+        keep = [i for i in range(len(T)) if not (i >= n and (P[T[i]][:, 2] > 2.0).all())]
+        self.left_alone([(P, T[keep])], 15.0)
+        self.left_alone([sheet], 15.0)
+
+    def test_arcade_gate_and_bridge(self):
+        pillars = [box(9, 10, y, y + 1, -2, 5) for y in range(-14, 15, 4)]
+        self.left_alone(pillars + [box(-10, 10, -14, 15, 5, 12), box(8.8, 10.2, -14, 15, -2, 0.3)], 9.0)
+        P, T = join([box(-10, -8, -5, 5, -2, 12), box(8, 10, -5, 5, -2, 12), box(-10, 10, -5, 5, 5, 12)])
+        self.same(P, T, *road(0.0), "a gate over the road")
+        self.same(P, T, *road(6.5), "one pier in it")
+        self.left_alone([house(), box(10, 30, -3, 3, 5, 8), box(30, 40, -15, 15, -2, 12)], 15.0)   # (a skyway over the steps)
+
+    def test_what_is_no_flight(self):
+        self.left_alone([box(10, 16, -5, 5, -2, 1.0)], 15.0)                                    # a terrace
+        self.left_alone([box(10, 16 - 2 * k, -5, 5, -2, 0.18 * (k + 1)) for k in range(3)], 15.0)       # deep slabs
+        self.left_alone([box(10, 16 - 0.4 * k, -5, 5, -2, 0.5 * (k + 1)) for k in range(4)], 15.0)      # seats
+        self.left_alone([house(), box(10, 16, 6, 12, -2, 1.0)], 15.0)       # a terrace wider than any cheek wall
+        ramp = np.array([[10, -2, 2], [20, -2, 0], [20, 2, 0], [10, 2, 2]], float), [(0, 1, 2), (0, 2, 3)]
+        self.left_alone([ramp], 15.0)
+
+    def test_a_wall_in_the_edge_beside_the_road(self):
+        """Something high within the 0.3 m beside the carriageway: the cut stays clear of it."""
+        parts = [house(), box(10, 11.35, -6, 6, 5, 8)]                      # a canopy 0.15 m into the edge
+        P, T = join(parts)
+        P2, T2, *_ = self.clear(P, T, *road(13.5))
+        self.assertLessEqual(standing(P2, T2, 13.5, 1.8), modelstairs.TOL_M)
+        self.assertEqual(open_views(P2, T2, 13.5)[0], 0)
+        k = len(house()[1])
+        self.assertTrue((P2[T2] == P[T[k:]][:, None]).all((2, 3)).any(1).all(), "the canopy as it was")
 
     def test_the_roads_order_does_not_matter(self):
         P, T = house()
@@ -118,9 +210,20 @@ class ModelStairsTest(unittest.TestCase):
 
     def test_a_bent_road(self):
         P, T = house()
-        seg = np.array([[18.0, -60.0, 17.0, 0.0], [17.0, 0.0, 18.0, 60.0]])
-        P2, T2, _uv, _n, _m, info = self.clear(P, T, seg, np.array([2.0, 2.0]))
-        self.assertEqual(info, {"shortened": 1, "cut": 0})
+        for turn in (1.0, 10.0, 20.0):
+            seg = np.array([[17.0 + turn, -60.0, 17.0, 0.0], [17.0, 0.0, 17.0 + turn, 60.0]])
+            P2, T2, _uv, _n, _m, cuts = self.clear(P, T, seg, np.array([2.0, 2.0]))
+            self.assertEqual(cuts, 2)
+            bad, met = open_views(P2, T2, 17.5)
+            self.assertLess(bad, met / 500.0)       # (the two faces meet within a millimetre or so)
+            for i in (0, 1):                        # (nothing is left in either piece)
+                st = modelstairs._strips(seg, np.array([2.0, 2.0]))[i]
+                B, _p = modelstairs._pieces(modelstairs._local(P2, st), T2, np.arange(len(T2)), st, self.flat)
+                self.assertLessEqual(float(B[:, 5].max()) if len(B) else 0.0, modelstairs.TOL_M)
+
+    def test_one_stretch_in_doubt_leaves_the_flight(self):
+        """A wall across the flight in the road's second piece: the first piece's stretch stays too."""
+        self.left_alone([house(y=12.0), box(10, 20, 8, 8.4, -2, 10)], 15.0)
 
     def test_attributes_and_materials_follow_a_cut(self):
         P, T = house()
