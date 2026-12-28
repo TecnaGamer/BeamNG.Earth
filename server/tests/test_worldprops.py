@@ -63,6 +63,50 @@ class WorldPropsTest(unittest.TestCase):
         rows, _ = wp.tile_props(FRAME, tx, ty, md, elev, lamps=out)
         return rows, out
 
+    def test_lamp_halo_reads_the_adjacent_map_cell(self):
+        import mapcells
+        import roads
+        from unittest.mock import patch
+        # Put the tile origin just east of a map-cell seam. The western cell
+        # contains one lamp 39 m from the tile and another just outside the halo.
+        west, south, _, north = mapcells.cell_of(FRAME.lat0, FRAME.lon0).bounds()
+        frame = geodesy.EnuFrame((south + north) / 2, west + .0002)
+        with patch(__name__ + ".FRAME", frame):
+            lamps = feats("infrastructure", [
+                ("inside", (-39., 80.), {"class": "street_lamp", "src_record": "n1@1"}),
+                ("outside", (-41., 80.), {"class": "street_lamp", "src_record": "n2@1"}),
+            ], mg.POINT)
+            lat, lon, _ = frame.enu_to_geodetic(-39., 80., 0.)
+            owner = mapcells.cell_of(lat, lon)
+            self.assertNotIn(owner, roads.cells_of_tile(frame, 0, 0))
+            md = FakeMD({})
+            md.cell = lambda k, layers, kind: FakeMD({"infrastructure": lamps} if k == owner else {}).cell(k, layers)
+            _, rows = self.lamps(md)
+            self.assertEqual([row[1] for row in rows], [-39.])
+
+    def test_the_lamp_halo_cell_gives_lamps_alone(self):
+        """A tower the halo's cell has too (its outline clipped there: another centre) is placed from the tile's own
+        cells, as without the halo: each once, at the same place, in the same order."""
+        import mapcells
+        import roads
+        from unittest.mock import patch
+        west, south, _, north = mapcells.cell_of(FRAME.lat0, FRAME.lon0).bounds()
+        frame = geodesy.EnuFrame((south + north) / 2, west + .0002)
+        with patch(__name__ + ".FRAME", frame):
+            own = feats("infrastructure", [("tower", box(6., 80., 12., 12.), {"class": "communication_tower"})], mg.POLYGON)
+            clipped = feats("infrastructure", [("tower", box(3., 80., 6., 12.), {"class": "communication_tower"})],
+                            mg.POLYGON)
+            keys = roads.cells_of_tile(frame, 0, 0)
+            halo = [k for k in roads.cells_of_tile(frame, 0, 0, margin=wp.LAMP_NEAR_M) if k not in keys]
+            self.assertTrue(halo)
+            by_cell = {k: own for k in keys} | {k: clipped for k in halo}
+            md = FakeMD({})
+            md.cell = lambda k, layers, kind: FakeMD({"infrastructure": by_cell[k]} if k in by_cell else {}).cell(k, layers)
+            with_lamps, _ = self.lamps(md)
+            without, _ = wp.tile_props(FRAME, 0, 0, md, elev)
+            self.assertEqual(len(without), 1)
+            self.assertEqual(with_lamps, without)
+
     def test_mapped_lamps_guess_none_along_their_road_only(self):
         import furniture
         from test_furniture import LampTest, road
