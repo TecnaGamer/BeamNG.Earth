@@ -19,14 +19,21 @@ coarse cover's far tiles (the horizon the player sees from the provisional groun
 - A block that failed, was left by a teleport or whose request ended before its graded block was started (drop)
   releases everything at once. No hold for a resync (a restarted server: the game is paused for the near roads).
 Scheduling only: what a job makes, its inputs and its keys are as before; jobs already running finish as they are.
-BNE_FIRST_GROUND=on turns it on (default off until a timing run on the mini PC shows the gain)."""
+On by default (the mini PC's timing runs, 4 threads, 2026-12-28: drivable 41 -> 34 s and 60 -> 54 s, everything
+near 6 s sooner, the far field and the coarse horizon as before); BNE_FIRST_GROUND=off turns it off."""
 import contextlib
 import os
 import sys
 import threading
 import time
 
-ON = os.environ.get("BNE_FIRST_GROUND", "off").strip().lower() in ("on", "1", "true", "yes")
+
+def switch(environ=os.environ):
+    """BNE_FIRST_GROUND: on unless it says off."""
+    return environ.get("BNE_FIRST_GROUND", "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+ON = switch()
 GROUND_MAX_S = 45.0     # s after the request near and far jobs are held at most (the ground late, or never coming)
 FAR_AFTER_S = 15.0      # s after the ground (or after GROUND_MAX_S) far tiles still yield to the near jobs
 RESERVE = 3             # threads left to the critical path: the block's process, its plans' process, this one

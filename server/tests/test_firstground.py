@@ -370,8 +370,13 @@ class KeysTest(unittest.TestCase):
 
 
 class SwitchTest(unittest.TestCase):
-    def test_off_by_default_and_inert(self):
-        self.assertFalse(fg.ON, "off until a timing run shows the gain")
+    def test_on_by_default(self):
+        for v, on in ((None, True), ("on", True), ("off", False), ("0", False), (" OFF ", False), ("no", False)):
+            self.assertEqual(fg.switch({} if v is None else {"BNE_FIRST_GROUND": v}), on, v)
+        self.assertEqual(fg.ON, fg.switch())
+
+    @patch.object(fg, "ON", False)
+    def test_off_is_inert(self):
         g, c, _ = gate()
         g.begin(1)
         self.assertEqual(g.holds, {})

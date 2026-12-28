@@ -26,6 +26,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Autodrive's cruise speed: while Autodrive is on, buttons on both maps should make the car drive faster or slower than each road's limit, in steps of 5 mph (10 km/h with metric units); it should still brake for bends, traffic and stops (thanks cody196, #1453). Not yet checked in a game by us.
 
 ### Changed
+- Teleporting to a place for the first time: the ground you can drive on should come a few seconds sooner on PCs with few CPU threads (about 6 s in our tests on a 4-thread PC); the roads and trees around start after it instead of beside it. Set BNE_FIRST_GROUND=off to turn this off.
 - The world server's worker processes should use less memory after visiting new places: up to about 60 MB less for each one that reads remote map files (on PCs where the server is not already in its low-memory mode), as they now share one copy of those files (thanks josh-abrams, #1221).
 - Traffic: a car that has just respawned should less often be pushed up to road speed straight into a car ahead: the push now looks along its lane first, round bends too, and is tried again for a few seconds while the lane is taken (thanks Madlykeanu, #1277). Not yet checked in a game by us.
 - Reports sent with "Send to the developers": the send window, the README and TELEMETRY.md now say that the developers read them with the help of AI tools, including cloud-hosted ones. They stay private and unpublished, and are kept 90 days as before.
