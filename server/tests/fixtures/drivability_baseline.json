@@ -600,10 +600,10 @@
   }
  },
  "harbor_tunnel_lid": {
-  "steps": 55,
+  "steps": 39,
   "parts": {
    "ground:003ecf8a-4f5d-4d42-b8e7-94f02fb6ede3": {
-    "step_m": 5.5134,
+    "step_m": 2.1053,
     "grade": 0.0,
     "lift_g": 0.0
    },
@@ -669,7 +669,7 @@
    },
    "tunnel:b4e9ad00-a53a-40d6-8e69-a08b2a60ef36~lanes014250623-824949622.14377632#1": {
     "step_m": 0.0162,
-    "grade": 0.0346,
+    "grade": 0.0376,
     "lift_g": 0.4005
    },
    "tunnel:b4e9ad00-a53a-40d6-8e69-a08b2a60ef36~lanes014250623-824949622.4719744#1": {

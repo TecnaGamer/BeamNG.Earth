@@ -7131,6 +7131,14 @@ BURY_STREETS = BURY_CLASSES | {"unclassified", "residential", "living_street"}  
 ROAD_OVER_ON = os.environ.get("BNE_TUNNEL_ROAD_OVER", "on") != "off"  # cover_roads: only roads over the tunnel's level
 BORE_FIT = os.environ.get("BNE_TUNNEL_BORE_FIT", "on") != "off"   # a tube no taller than the room under a road over it
 BORE_FIT_M = 0.7        # m kept between a tube's vault and a road over it (arch_raise's soil + 0.1)
+# ... and between the lowest tube's vault and a road that crosses askew, where its edge reaches out over the tube's side
+# and the lid is carried on under it (_room_over, BNE_TUNNEL_ASKEW_FIT=off: BORE_FIT_M). A section's tube is never lower
+# than its lowest (th = max(fit, low)), so a road with less than BORE_FIT_M over that is built with what there is on the
+# tunnel's own line already; asked for all of it under an edge, a 4 m service lane across the Harbor Tunnel's lid at 45
+# degrees (39.264166, -76.563307; no bridge on the map) lost its whole width into the open cut before the mouth, 4-6 m
+# long and 5.8 m deep, for 7 and 13 cm of room (5.63 and 5.57 m over a floor that climbs out of the mouth; 5.7 asked).
+# 0.5: the ground laid over the vault (ARCH_SOIL_MIN) may stand 0.1 m over the lane's at most.
+ASKEW_FIT_M = 0.5 if os.environ.get("BNE_TUNNEL_ASKEW_FIT", "on") != "off" else BORE_FIT_M
 BORE_FIT_MAX_M = 250.0  # m: covered sections up to this long are fitted under the roads over them
 TUNNEL_FULL_H = 6.8     # m: roadmesh.TUNNEL_H (a full tube's height: the shorter ones are kept in heights)
 DECK_AHEAD_M = 8.0      # m: a bridge that starts this near a tunnel's end and leads on from it (DECK_AHEAD_COS) carries its road
@@ -12901,8 +12909,8 @@ class TunnelProfiles(BridgeProfiles):
 
     def _room_over(self, spec, floor):
         """cover_roads' `over` for a tunnel part of spec at floor (per sample): the graded ground's height over it where its
-        lowest tube fits between them (BORE_FIT_M under a road, as _bore_fit)."""
-        need = (MAJOR_LOW_H if spec is not None and spec.cls in CONCRETE_WALL_CLASSES else TUNNEL_LOW_H) + BORE_FIT_M
+        lowest tube fits between them (ASKEW_FIT_M under the road)."""
+        need = (MAJOR_LOW_H if spec is not None and spec.cls in CONCRETE_WALL_CLASSES else TUNNEL_LOW_H) + ASKEW_FIT_M
 
         def over(q, pts):
             room = np.asarray(self._ground(pts), np.float64) - np.asarray(floor, np.float64)[q]

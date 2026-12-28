@@ -2230,6 +2230,25 @@ class TunnelCoverRoadsTest(unittest.TestCase):
         self.assertTrue((ramp[(low > 0) & (s < got[0])] >= roads.TUNNEL_LOW_H).all())
         self.assertGreater(s[low > 0].min(), got[1])
 
+    def test_a_lid_goes_on_under_a_lane_s_edge_with_half_a_metre_over_the_lowest_tube(self):
+        # (Baltimore's Harbor Tunnel, 39.264166, -76.563307: a service lane on the ground across a lid at 45 degrees, its
+        # edge 5.63 and 5.57 m over the floor before the mouth; 5.7 m was asked and the lane's whole width fell into the
+        # cut. A minor road's tube is lower; under less room nothing is carried on, as before.)
+        from types import SimpleNamespace
+        floor = np.array([-1.56, -1.495])
+        lane = SimpleNamespace(_ground=lambda pts: np.full(len(pts), 4.074))
+        q, pts = np.array([0, 1]), np.zeros((2, 2))
+        for cls, low in (("motorway", roads.MAJOR_LOW_H), ("residential", roads.TUNNEL_LOW_H)):
+            room = roads.TunnelProfiles._room_over(lane, SimpleNamespace(cls=cls), floor)(q, pts)
+            np.testing.assert_allclose(room, 4.074 - floor)
+            self.assertTrue((room >= low + roads.ASKEW_FIT_M).all())
+            sunk = SimpleNamespace(_ground=lambda pts, low=low: np.full(len(pts), floor[0] + low + roads.ASKEW_FIT_M - 0.01))
+            got = roads.TunnelProfiles._room_over(sunk, SimpleNamespace(cls=cls), floor)(q, pts)
+            self.assertTrue(np.isnan(got).all(), "no tube fits under it: no lid")
+        self.assertLess(4.074 - floor[0], roads.MAJOR_LOW_H + roads.BORE_FIT_M)      # (what failed before)
+        self.assertLess(roads.ASKEW_FIT_M, roads.BORE_FIT_M)
+        self.assertGreaterEqual(roads.ASKEW_FIT_M, roads.ARCH_SOIL_MIN - 0.1 - 1e-9)
+
     def test_a_lid_goes_on_under_the_far_edge_of_a_street_before_an_open_cut(self):
         # (Baltimore's I-895 between the Harbor Tunnel's lids: the elevation has the open cut up to the lid's edge, so no
         # cover on the tunnel's own line, and the street over it at 25 degrees fell into the cut with its outer lane)
