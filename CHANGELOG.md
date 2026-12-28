@@ -306,6 +306,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - A mapped footbridge beside a railway that cannot clear the road under it should no longer be built across the lanes with standard roads (as already with Revamped roads): it could block an underpass there (#2138, #2180). Such a footbridge is left out. Checked offline, not yet in a game.
 - Railway stations: where a mapped walkway passes under the railway's bridge beside a road, no closed passage should be dug into the road's cutting any more; its roof lay on the lanes and its walls blocked the underpass (#2138). A platform over such a road should stay level and span it, instead of sagging into the cutting and closing it with its walls. Checked offline, not yet in a game.
 - Revamped roads: the lanes of motorway exits and entrances should now leave the main road where the real ramp does; many ran on beside it for up to 170 m and more and ended in the grass (#2173). Checked offline, not yet in a game.
+- Revamped roads: reduced the chance of a street under a bridge on low ground by the sea being dug below sea level and
+  flooded (Bal Harbour, Miami, under the Haulover bridge). The bridge can keep less headroom instead.
 
 ## 1.11.6 beta (2026-12-21)
 
