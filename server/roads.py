@@ -15307,6 +15307,9 @@ def _goes_on(xa, xb):
     return False
 
 
+LINE_NEAR_CELLS = 1 << 14       # points times segments _line_near takes in one numpy pass (its arrays stay in the cache)
+
+
 def _line_near(xy, other):
     """Per point of xy (k, 2): (distance to the polyline other (m, 2), the nearest point on it, its index t along it
     as a float segment index). Pure."""
@@ -15314,13 +15317,28 @@ def _line_near(xy, other):
     d = b - a
     L2 = np.maximum((d * d).sum(1), 1e-12)
     out_d, out_q = np.empty(len(xy)), np.empty((len(xy), 2))
-    for i, p in enumerate(xy):
-        t = np.clip(((p - a) * d).sum(1) / L2, 0.0, 1.0)
-        q = a + t[:, None] * d
-        dd = dnp.hypot(*(q - p).T)
-        j = int(np.argmin(dd))
-        out_d[i], out_q[i] = dd[j], q[j]
+    step = max(1, LINE_NEAR_CELLS // max(len(a), 1))
+    for i in range(0, len(xy), step):       # (many points at once: a numpy pass for each cost 0.7 s in a block)
+        p = xy[i:i + step, None]
+        t = np.clip(((p - a) * d).sum(2) / L2, 0.0, 1.0)
+        q = a + t[..., None] * d
+        off = q - p
+        dd = dnp.hypot(off[..., 0], off[..., 1])
+        j = np.argmin(dd, axis=1)
+        n = np.arange(len(j))
+        out_d[i:i + step], out_q[i:i + step] = dd[n, j], q[n, j]
     return out_d, out_q
+
+
+def _box_gaps(lines):
+    """(n, n) m between the boxes of the polylines [(k, 2)] along the axis where they are further apart: no two points of
+    two lines are nearer than that. NaN where a line has no points or one that is not finite. Pure."""
+    box = np.full((len(lines), 4), np.nan)
+    for i, xy in enumerate(lines):
+        xy = np.asarray(xy, np.float64)
+        if len(xy) and np.isfinite(xy).all():
+            box[i, :2], box[i, 2:] = xy.min(0), xy.max(0)
+    return np.maximum(box[None, :, :2] - box[:, None, 2:], box[:, None, :2] - box[None, :, 2:]).max(2)
 
 
 def _is_fork(parts, i, j, gap, shared, width, mouths):
@@ -15349,6 +15367,7 @@ def twin_tunnels(parts, mouths=None):
     mouths: which ends are portals (_is_fork); None: not known, no fork is told from a pair. Pure."""
     import roadmesh
     taken, out = set(), []
+    gaps = _box_gaps([p[2] for p in parts])
     for i, (fa, sa, xa, za, _) in enumerate(parts):
         if i in taken or len(xa) < 2:
             continue
@@ -15363,6 +15382,9 @@ def twin_tunnels(parts, mouths=None):
             fb, sb, xb, zb, _ = parts[j]
             if j in taken or len(xb) < 2:
                 continue
+            reach = (sa.width + sb.width) / 2 + 2 * roadmesh.TUNNEL_SHOULDER + 1.0      # their tubes would overlap
+            if gaps[i, j] > reach + 0.01:       # (no point of one is that near the other: 0.01 m far over the rounding)
+                continue
             xb = np.asarray(xb, np.float64)
             # a tunnel's own sections (a low arch at its portal, then the full tube) and a part going on from another's
             # end lie "beside" each other only where they meet: CA-1's northbound Tom Lantos bore (37.5775, -122.5115)
@@ -15370,7 +15392,6 @@ def twin_tunnels(parts, mouths=None):
             # it: its floor in the open inside the mountain (2026-11-09)
             if _tunnel_road(fa) == _tunnel_road(fb) or _goes_on(xa, xb):
                 continue
-            reach = (sa.width + sb.width) / 2 + 2 * roadmesh.TUNNEL_SHOULDER + 1.0      # their tubes would overlap
             d, q = _line_near(P, xb)
             near = d < reach
             if near.mean() < TWIN_SHARE:
