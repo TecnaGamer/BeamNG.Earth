@@ -18,6 +18,9 @@ order dependence (features come sorted by id from the reader).
 """
 import math
 import struct
+import threading
+import weakref
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -31,6 +34,29 @@ POINT, LINE, POLYGON = 1, 2, 3
 
 
 _NO_ROWS = np.zeros(0, np.int64)
+
+# Features.xy_in's arrays kept per process, bytes over every layer together (least recently asked out, made again from
+# lonlat when asked for). Without it each layer kept its last two frames' and its ECEF, in
+# no limit's count: 107 MB of arrays in a road worker after one Yokohama map cell (2026-12-23).
+XY_MEMO_MB = 16.0
+_xy_kept = OrderedDict()            # (id(layer), frame key, "_ecef" for the ECEF) -> (weak reference to it, bytes)
+_xy_bytes = [0]
+_xy_lock = threading.Lock()
+
+
+def _xy_keep(f, key, nbytes):
+    """Count layer f's converted coordinates under key as just used; the least recently used past XY_MEMO_MB go."""
+    with _xy_lock:
+        k = (id(f), key)
+        old = _xy_kept.pop(k, None)
+        _xy_kept[k] = (weakref.ref(f), nbytes)
+        _xy_bytes[0] += nbytes - (old[1] if old is not None else 0)
+        while _xy_bytes[0] > XY_MEMO_MB * 1e6 and len(_xy_kept) > 1:
+            (_, gone), (ref, n) = _xy_kept.popitem(last=False)
+            _xy_bytes[0] -= n
+            g = ref()
+            if g is not None:
+                (g.__dict__ if gone == "_ecef" else g.__dict__.get("_xy_in", {})).pop(gone, None)
 
 
 @dataclass
@@ -138,13 +164,15 @@ class Features:
                 ecef = self.__dict__.get("_ecef")
                 if ecef is None:
                     ecef = self.__dict__["_ecef"] = fast._ef.lonlat_to_ecef(self.lonlat)
+                _xy_keep(self, "_ecef", ecef.nbytes)
                 got = fast._ef.ecef_to_frame(ecef, frame.origin, frame.rot)
             else:
                 e, n, _ = frame.geodetic_to_enu(self.lonlat[:, 1], self.lonlat[:, 0], 0.0)
                 got = np.stack([e, n], axis=1)
             if len(memo) >= 2:                  # an anchor or two at a time
-                memo.pop(next(iter(memo)))
+                memo.pop(next(iter(memo), None), None)
             memo[key] = got
+        _xy_keep(self, key, got.nbytes)
         return got
 
     def outer_centres(self, frame):
@@ -419,6 +447,30 @@ def concat(a, b):
         out.clipped = np.r_[a.clipped if a.clipped is not None else np.zeros(n_a, bool),
                             b.clipped if b.clipped is not None else np.zeros(len(b), bool)]
     return out
+
+
+_nones = np.full(4096, None, object)
+_nones.flags.writeable = False
+
+
+def none_column(n):
+    """An object column of n rows, every one None: read only, a piece of one array all of the process's share. (Most
+    joined tag columns are None all the way down: 30 of the 40 MB of object columns of 102 Yokohama road cells.)"""
+    global _nones
+    a = _nones
+    if len(a) < n:
+        a = np.full(max(n, 2 * len(a)), None, object)
+        a.flags.writeable = False
+        _nones = a
+    return a[:n]
+
+
+def share_nones(attrs):
+    """attrs' object columns holding None alone replaced by none_column's."""
+    for k, v in attrs.items():
+        if (isinstance(v, np.ndarray) and v.dtype == object and v.ndim == 1 and v.base is None and len(v)
+                and v[0] is None and v[-1] is None and all(x is None for x in v.tolist())):
+            attrs[k] = none_column(len(v))
 
 
 def text_column(values):
