@@ -280,6 +280,45 @@ class LeanTierTest(unittest.TestCase):
             self.assertIsNone(budget.memory_notice(4.1), "BNGE_LEAN=off: no notice either")
 
 
+class MallocTest(unittest.TestCase):
+    """budget._malloc_small: glibc's sizes set and the trims' interval by tier; nothing elsewhere."""
+
+    def run_it(self, platform, *a):
+        libc, started = mock.Mock(), []
+        with mock.patch.object(budget, "_trimming", False), mock.patch.object(budget, "_libc", lambda: libc), \
+                mock.patch.object(sys, "platform", platform), \
+                mock.patch("threading.Thread", lambda **k: started.append(k["target"]) or mock.Mock()):
+            budget._malloc_small(*a)
+        return libc, started
+
+    def test_linux(self):
+        libc, started = self.run_it("linux", 5.0)
+        self.assertEqual([c.args for c in libc.mallopt.call_args_list],
+                         [(-8, 2), (-1, 16 << 20), (-3, 2 << 20)])      # (the threshold's own rule is off after either)
+        slept = []
+
+        def sleep(s):
+            slept.append(s)
+            if len(slept) > 2:
+                raise SystemExit
+        with mock.patch("time.sleep", sleep), self.assertRaises(SystemExit):
+            started[0]()
+        self.assertEqual((slept, libc.malloc_trim.call_count), ([5.0] * 3, 2))
+
+    def test_windows(self):
+        libc, started = self.run_it("win32")
+        self.assertFalse(libc.mock_calls or started)
+
+    def test_the_interval_by_tier(self):
+        import subprocess
+        code = ("import budget; got = []; budget._malloc_small = lambda s=None: got.append(s); "
+                "budget.apply(%s); print(got == [budget.%s])")
+        for small, name in ((True, "SMALL_TRIM_S"), (False, "TRIM_S")):
+            out = subprocess.run([sys.executable, "-c", code % (small, name)], capture_output=True, text=True,
+                                 cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            self.assertEqual(out.stdout.strip(), "True", out.stderr[-500:])
+
+
 class CgroupMemoryTest(unittest.TestCase):
     """budget.free_gb / total_gb under a cgroup v2 memory limit (a container, the low-memory tests' capped scopes):
     the room under the limit counts when smaller than the machine's."""
