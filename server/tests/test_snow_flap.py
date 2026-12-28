@@ -258,9 +258,15 @@ class LookChangeTest(unittest.TestCase):
         self.assertTrue(tiles[(1, "hidden")].stale)
         self.assertEqual(srv.base_stale, {(1, 0, 0)})
         self.assertEqual((srv.snow_gen, sorted(srv.snow_hist)), (2, [1, 2]), "each change a generation")
+        # with the 3D map open too: by the size each texture was rendered at, not its level's or the map's
+        for what, px in (("near", 128), ("hidden", 1024), ("far", 1024)):
+            tiles[(1, what)].tex_px, tiles[(1, what)].stale = px, False
+        srv.map_on = lambda: True
+        self.assertEqual(earthd.Server.snow_changed(srv, fields=(b, a)), 1)
+        self.assertEqual([k[1] for k, i in tiles.items() if i.stale], ["hidden"])
         # snow gone: everything with a texture
         queued.clear()
-        self.assertEqual(earthd.Server.snow_changed(srv, fields=(b, None)), 3)
+        self.assertEqual(earthd.Server.snow_changed(srv, fields=(a, None)), 3)
         self.assertTrue(tiles[(1, "far")].stale)
         self.assertNotIn((1, "bare"), queued)
 
@@ -280,7 +286,7 @@ class LookChangeTest(unittest.TestCase):
         river = features([[(-900, 50), (900, 50)]], ["river"], subtypes=["river"])
         water_map = SimpleNamespace(cell=lambda key, layers, kind: SimpleNamespace(layers={"water": river}))
         srv = SimpleNamespace(surface=FakeSurface([roads], [], []), road_widths=None, mapdata=water_map,
-                              map_on=lambda: False, tex_size=lambda level: 64)
+                              map_on=lambda: True, tex_size=lambda level: 1024)     # (the 3D map open: its sizes)
         srv.tile_where = lambda a, t: (FRAME, *(t.base if isinstance(t, farfield.Piece) else t).bbox[:2], 1000.0)
         anchor = SimpleNamespace(frame=FRAME)
         tiles = [farfield.Tile(0, 0, 0), farfield.Tile(1, 0, 0), farfield.Tile(2, 0, 0),
@@ -324,11 +330,33 @@ class LookChangeTest(unittest.TestCase):
         farowner.init(srv)
         return earthd.Server, srv, queued
 
-    def built(self, tile):
+    def built(self, tile, px=0):
         fut = Future()
         fut.set_result(SimpleNamespace(material="m", texture="t.dds", stale=False, retex_repeat=0,
-                                       cm_pending=frozenset(), tile=tile))
+                                       cm_pending=frozenset(), tile=tile, tex_px=px))
         return fut
+
+    def test_a_sharper_render_through_a_change_is_made_again(self):
+        """The 3D map sharpens a tile whose texture draws no roads while a road share changes: the texture it has does
+        not change, the one being rendered does (it may have read the old shares), judged by its own size when it is
+        in."""
+        import surface
+        if not surface.far_photo_roads(256.0, 1024):
+            self.skipTest("roads not painted in the ground (BNGE_ROADS_IN_GROUND=0)")
+        tile, ck = SimpleNamespace(level=0, size=256.0), (1, "k")
+        for px, stale in ((1024, True), (128, False)):
+            old = self.built(tile, 64).result()
+            S, srv, queued = self.server({ck: old})
+            srv.map_on = lambda: True
+            srv._cm_unwait = srv._send_retex = lambda *a: None
+            srv.degraded_fails, srv.degraded_retry = {}, {}
+            lease = farowner.admit(srv, ck, "retex")
+            self.assertEqual(S.snow_changed(srv, fields=(table(self.ROWS, (0, 5, 5, 5, 8) * 3),
+                                                         table(self.ROWS, (0, 5, 5, 6, 8) * 3))), 0)
+            self.assertFalse(old.stale)
+            fut = self.built(tile, px)
+            S._tile_done(srv, ck, fut, lease)
+            self.assertEqual((fut.result().stale, queued), (stale, [ck] * stale), px)
 
     def test_a_first_render_through_a_change_is_made_again(self):
         """Codex on 17fb1d0e: a FIRST build (nothing cached yet) submitted before a snow change read the old state;

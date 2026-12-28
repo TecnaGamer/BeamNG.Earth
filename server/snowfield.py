@@ -67,6 +67,7 @@ SLOT_S = {"near": REFRESH_NEAR_S, "core": REFRESH_NEAR_S, "rest": REFRESH_REST_S
 WEIGHT_CAP = 2000.0             # Open-Meteo weighted calls a day (PLAN_FINAL D-3: Experimental parts)
 LOCATIONS_MAX = 200             # locations a request (Open-Meteo allows 1,000; a near ring holds ~40)
 TABLE_TTL_S = 24 * 3600.0
+PAST_H = 240                    # hours before the current one in every evaluation: its first record seeds the snow
 GROUND_ZOOM = 9
 GROUND_RES = 0.002              # deg a DEM sample under the IMS pixels (~220 m: ~20 a 1 km pixel)
 FAR_GROUND_ZOOM = 8             # ... the far ring's cells (~1,000 of them: a quarter of the tiles, ~5 samples a pixel)
@@ -152,7 +153,7 @@ def om_weight(n_locations, n_vars=12, hours=247):
     return n_locations * max(1.0, v / 10.0, v / 10.0 * (hours / 24.0) / 14.0)
 
 
-def hourly_url_many(points, past_hours=240, ahead=None):
+def hourly_url_many(points, past_hours=PAST_H, ahead=None):
     """The snow kernel's request (weather.hourly_url's, its hours ahead) for many locations at once."""
     import weather
     ahead = weather.SNOW_AHEAD_H if ahead is None else ahead
@@ -162,23 +163,33 @@ def hourly_url_many(points, past_hours=240, ahead=None):
     return weather.API + "?" + urllib.parse.urlencode(q, safe=",")
 
 
+def window(recs, times, now):
+    """(records, times, now's row) of a forcing for an evaluation at now, from the record PAST_H hours before it: a
+    forcing reused for its slot's later hours starts where a fresh one would, its lying snow seeded by the same hour."""
+    import snow as snowmod
+    i = snowmod.hour_index(times, now)
+    first = max(0, i - PAST_H)
+    return recs[first:], times[first:], i - first
+
+
 def ims_url(day):
     return IMS_URL.format(y=day.year, doy=day.timetuple().tm_yday)
 
 
 def settle_roads(road, pending, raw, hour):
     """(the shares to draw, what waits) of a cell drawn with shares road (ROAD_LEVELS) whose forcing now gives raw
-    (evaluated for the hour that starts at hour); pending: what waited, (levels, their hour) or None: a level only for
+    (evaluated for the hour that starts at hour, s); pending: what waited, (levels, their hour) or None: a level only for
     the shares that were off, None for the rest. A share ROAD_STEP or more off is taken when it was off to the same
-    level at the evaluation of an earlier hour, with all the other new ones (the photos are made again anyway); a second
-    evaluation in the same hour (the anchor moved a cell) counts for nothing: what waits stays."""
+    level at the evaluation of the hour before, with all the other new ones (the photos are made again anyway); a second
+    evaluation in the same hour (the anchor moved a cell) counts for nothing: what waits stays; hours missed between
+    the two start the wait again."""
     if pending is not None and pending[1] == hour:
         return road, pending
     new = tuple(ROAD_SNAP[v] for v in raw)
     off = [k for k, (a, b) in enumerate(zip(road, raw)) if abs(a - b) >= ROAD_STEP]
     if not off:
         return road, None
-    if pending is not None and any(pending[0][k] == new[k] for k in off):
+    if pending is not None and hour - pending[1] == 3600 and any(pending[0][k] == new[k] for k in off):
         return new, None
     return road, (tuple(v if k in off else None for k, v in enumerate(new)), hour)
 
@@ -610,10 +621,11 @@ class SnowField:
         import snowcover
         ef = fast._ef
         now = self.clock()
+        forcing = [(*window(recs, times, now), z) for recs, times, z in forcing]
         seed = [(int(z), int(r[0, 9]) if r.shape[0] and r[0, 9] != snowmod.MISSING else snowmod.MISSING)
-                for r, t, z in forcing if t]
+                for r, t, _i, z in forcing if t]
         out = staged["tables"]
-        for cell, (recs, times, z_cell) in zip(cells, forcing):
+        for cell, (recs, times, upto, z_cell) in zip(cells, forcing):
             if not times:
                 continue
             g = self._ground(cell)
@@ -630,7 +642,6 @@ class SnowField:
                     clear = self._clear_counts(cell, k0, n)
                 except Exception as e:      # (GIBS down: IMS alone this time)
                     log.info("snow field: no clear day for %s: %s: %s", cell.key, type(e).__name__, e)
-            upto = snowmod.hour_index(times, now)
             lat_e2 = int(round((cell_box(*cell.key)[0] + CELL_DEG / 2) * 100))
             k_lo, rows, states, _runs = ef.snowfield_table(recs, upto, int(z_cell), lat_e2, zmin, zmax, seed,
                                                            today, k0, before, k0, cell.states, clear=clear,

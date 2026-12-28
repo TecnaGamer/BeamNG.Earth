@@ -545,14 +545,76 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
         self.assertGreaterEqual(min(ahead), weather.SNOW_AHEAD_H)
         self.assertEqual(sf.om_weight(1, hours=240 + max(ahead) + 1), sf.om_weight(1))
 
-    def test_a_second_evaluation_in_the_hour_counts_for_nothing(self):
+    def test_a_reused_forcing_replays_the_hours_a_fresh_one_does(self):
+        """A rest cell's forcing asked at 12:00 and used again at 13:00 and 14:00: every evaluation, the ground's and the
+        roads', starts PAST_H hours before its own, as the core's fresh ones (from the older record a road took the seed
+        of another hour: Codex, tq712). The model's depth differs in each of the first hours, so each seed tells its own."""
+        import snow
+        from unittest import mock
+        sf, f = self.white(near_km=70.0, far_km=80.0)
+        depth = {self.T0 - 3600 * h: d for h, d in ((240, None), (239, 0.1), (238, 0.4))}
+        base = self.om
+
+        def om(n, *a):
+            got = base(n, *a)
+            for one in got:
+                h = one["hourly"]
+                h["snow_depth"] = [depth.get(t, 0.0) for t in h["time"]]
+            return got
+        self.om = om
+        roads, grounds, seeds = [], [], []
+        real, table = f._road_shares, sf.fast._ef.snowfield_table
+        f._road_shares = lambda c, rows, recs, times, upto, z: \
+            roads.append((upto, times[0], int(recs[0, F["depth"]]))) or real(c, rows, recs, times, upto, z)
+
+        def ground(recs, upto, z_cell, lat_e2, zmin, zmax, seed, *a, **kw):
+            grounds.append((upto, int(recs[0, F["depth"]])))
+            seeds.append({d for _z, d in seed})
+            return table(recs, upto, z_cell, lat_e2, zmin, zmax, seed, *a, **kw)
+        self.run_ring(f, *self.AT)
+        for want in (100, 400):
+            self.now += 3600.0
+            del roads[:], grounds[:], seeds[:]
+            with mock.patch.object(sf.fast._ef, "snowfield_table", ground):
+                self.run_ring(f, *self.AT)
+            near = sum(not c.far for c in f.cells.values())
+            self.assertGreater(near, sf.CORE_CELLS)
+            self.assertEqual((len(roads), len(grounds)), (near, near))
+            self.assertEqual(set(roads), {(sf.PAST_H, int(self.now) - 3600 * sf.PAST_H, want)})
+            self.assertEqual(set(grounds), {(sf.PAST_H, want)})
+            self.assertEqual(seeds[0], {want}, "one hour's depths in the region's seed")
+        self.assertEqual(self.calls[1:], [self.calls[1]] + [sf.CORE_CELLS] * 2, "the rest asked once a slot")
+        # the shares of a cell with a reused forcing are those a fresh request gives
+        c = next(c for c in f.cells.values() if not c.far and (f._pkey(c.point), "rest", f._slot("rest")) in f.fcache)
+        recs, times, z_cell, _ = snow.records(self.om(1, -3.0, 0.0)[0])
+        self.assertEqual(times[0], int(self.now) - 3600 * sf.PAST_H)
+        f._road_shares = real
+        old = sf.window(*f.fcache[(f._pkey(c.point), "rest", f._slot("rest"))][:2], self.now)
+        self.assertEqual(f._road_shares(c, c.table.rows, *old, z_cell),
+                         f._road_shares(c, c.table.rows, recs, times, sf.PAST_H, z_cell))
+
+    def test_only_the_next_hours_evaluation_settles(self):
         import snowfield as sf
-        road = (8, 5)
-        self.assertEqual(sf.settle_roads(road, None, (5, 5), 1), (road, ((5, None), 1)))
+        road, h = (8, 5), 3600
+        self.assertEqual(sf.settle_roads(road, None, (5, 5), h), (road, ((5, None), h)))
         for raw in ((8, 5), (0, 5), (8, 2), (5, 5)):
-            self.assertEqual(sf.settle_roads(road, ((5, None), 1), raw, 1), (road, ((5, None), 1)), raw)
-        self.assertEqual(sf.settle_roads(road, ((5, None), 1), (4, 5), 2), ((5, 5), None), "the next hour's settles it")
-        self.assertEqual(sf.settle_roads(road, ((5, None), 1), (8, 5), 2), (road, None))
+            self.assertEqual(sf.settle_roads(road, ((5, None), h), raw, h), (road, ((5, None), h)), raw)
+        self.assertEqual(sf.settle_roads(road, ((5, None), h), (4, 5), 2 * h), ((5, 5), None), "the next hour's settles")
+        self.assertEqual(sf.settle_roads(road, ((5, None), h), (8, 5), 2 * h), (road, None))
+        # hours missed between the two (the field held back, the game paused): the wait starts again
+        for later in (3 * h, 7 * h, 0):
+            self.assertEqual(sf.settle_roads(road, ((5, None), h), (5, 5), later), (road, ((5, None), later)), later)
+
+    def test_a_gap_starts_the_wait_again(self):
+        sf, f = self.white()
+        self.fixed(f)
+        self.assertTrue(self.run_ring(f, *self.AT))
+        k = sf.cell_of(*self.AT)
+        lasting = self.fixed(f, s4=3)
+        self.assertEqual(self.hour(f), [])
+        self.assertEqual(self.hour(f, dt=6 * 3600.0), [], "five refreshes missed")
+        self.assertIn(k, self.hour(f))
+        self.assertEqual(f.cells[k].table.road, lasting)
 
     def test_the_shares_do_not_follow_the_player(self):
         sf, f = self.white(near_km=45.0, far_km=70.0)

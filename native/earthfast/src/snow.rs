@@ -262,14 +262,16 @@ impl Ground {
         self.liquid > 0
     }
 
-    /// The window's first hour seeds the pack with the model's snow depth (mm, at the cell's elevation), moved to the
-    /// site: +15 % per 100 m above (at most 3x), -25 % per 100 m below [guess], at 250 kg/m3.
-    pub fn seed(depth_mm: i64, dz: i64) -> Ground {
-        if depth_mm <= 0 {
-            return Ground { albedo: ALBEDO_FRESH as i32, ..Default::default() };
-        }
+    /// The water (0.01 mm) of the model's snow depth (mm, at the cell's elevation) moved to a site dz m above it:
+    /// +15 % per 100 m above (at most 3x), -25 % per 100 m below [guess], at 250 kg/m3.
+    fn seed_swe(depth_mm: i64, dz: i64) -> i64 {
         let f = if dz >= 0 { clamp(1000 + 150 * dz / 100, 1000, 3000) } else { clamp(1000 + 250 * dz / 100, 0, 1000) };
-        let swe = depth_mm * 25 * f / 1000;
+        depth_mm.max(0) * 25 * f / 1000
+    }
+
+    /// The window's first hour seeds the pack with the model's snow depth, moved to the site (seed_swe).
+    pub fn seed(depth_mm: i64, dz: i64) -> Ground {
+        let swe = Ground::seed_swe(depth_mm, dz);
         if swe <= 0 {
             return Ground { albedo: ALBEDO_FRESH as i32, ..Default::default() };
         }
@@ -878,18 +880,18 @@ pub const SNOW_LOOKAHEAD: usize = 6;
 
 /// Which roads (P0..P4, then their decks) a crew salts this hour by the forecast (Road::step's treat): snow within
 /// SNOW_LOOKAHEAD hours, or the road's own pavement below 0 degC within them (this hour included) while it is wet:
-/// the film it holds, less what evaporates on the way, rain, or frost, as Road::step has them (#1641: a wet deck before a
-/// plain overnight freeze got no salt and iced). Without brine, freezing rain is ice as it falls, and so is what is
-/// left of a film after its hour: they count with the glaze already there, which alone is no reason (a dry night). Per
-/// road, as a deck freezes hours before the road beside it. h: the current hour, next: the hours after it (read only
-/// while a road wants salt).
+/// the film it holds, less what evaporates on the way, rain, or frost, less what the traffic wears off, as Road::step has
+/// them (#1641: a wet deck before a plain overnight freeze got no salt and iced). Without brine, freezing rain is ice as it
+/// falls, and so is what is left of a film after its hour: they count with the glaze already there, and new frost with the
+/// frost already there; those alone are no reason (a dry night). Per road, as a deck freezes hours before the road beside
+/// it. h: the current hour, next: the hours after it (read only while a road wants salt).
 pub fn look_ahead(h: &Hour, next: impl Iterator<Item = Hour>, regime: i64, roads: &[Road; 2 * CLASSES])
                   -> [bool; 2 * CLASSES] {
     let mut due = [false; 2 * CLASSES];
     let mut open: [bool; 2 * CLASSES] = std::array::from_fn(|k| roads[k].wants_salt(regime, k % CLASSES));
     let mut film = roads.map(|r| r.water as i64);
     let mut ice = roads.map(|r| r.ice as i64);
-    let mut frost = [0i64; 2 * CLASSES];
+    let mut frost = roads.map(|r| r.frost as i64);
     let mut hours = std::iter::once(*h).chain(next.take(SNOW_LOOKAHEAD));
     while open.contains(&true) {
         let Some(f) = hours.next() else { break };
@@ -900,21 +902,24 @@ pub fn look_ahead(h: &Hour, next: impl Iterator<Item = Hour>, regime: i64, roads
             if !open[k] {
                 continue;
             }
-            let tp = pavement(&f, AADT[k % CLASSES] * DAY_CURVE[f.hour as usize] / 1000, k >= CLASSES);
+            let veh = AADT[k % CLASSES] * DAY_CURVE[f.hour as usize] / 1000;
+            let tp = pavement(&f, veh, k >= CLASSES);
             let freezes = tp < 0 && !(roads[k].salt > 0 && tp > -900);
+            frost[k] -= frost[k] * veh / (veh + 200);
             if f.rain > 0 && freezes {
                 ice[k] += f.rain;
             } else {
                 let melt = ice[k].min(tp.max(0));
                 ice[k] -= melt;
-                film[k] = (film[k] + melt + f.rain).min(FILM_HOLD + rain_film(f.rain));
+                let hoar = frost[k].min(tp.max(0) - melt);
+                frost[k] -= hoar;
+                film[k] = (film[k] + melt + hoar + f.rain).min(FILM_HOLD + rain_film(f.rain));
             }
             let wet = film[k] > 0 || f.rain > 0;
             if tp < 0 {
-                if f.rain == 0 && tp < f.td && f.wind < 30 {
-                    frost[k] += ((f.td - tp) / 100 + 1).min(5);
-                }
-                if wet && ice[k] + film[k] >= BLACK_ICE_MIN || frost[k] >= FROST_MIN {
+                let dew = if f.rain == 0 && tp < f.td && f.wind < 30 { ((f.td - tp) / 100 + 1).min(5) } else { 0 };
+                frost[k] += dew;
+                if wet && ice[k] + film[k] >= BLACK_ICE_MIN || dew > 0 && frost[k] >= FROST_MIN {
                     due[k] = true;
                     open[k] = false;
                 }
@@ -930,7 +935,7 @@ pub fn look_ahead(h: &Hour, next: impl Iterator<Item = Hour>, regime: i64, roads
     due
 }
 
-/// The deepest lying snow a replay's roads start under, mm: permanent snow or a bad value is no 10 m on a road.
+/// The deepest lying snow a replay's roads start under, mm at the road: permanent snow or a bad value is no 10 m on one.
 const ROAD_SEED_MAX: i64 = 1000;
 
 /// The roads (P0..P4, then their decks) at a window's start, from the snow lying there (depth mm, and dz m to the site,
@@ -940,7 +945,7 @@ const ROAD_SEED_MAX: i64 = 1000;
 /// Without it a road under snow older than the window read bare. A trace (1 cm) is no cover, and from there the
 /// seed fades in to the whole depth at 2 cm. Salted classes start clean.
 pub fn seed_roads(depth_mm: i64, dz: i64, regime: i64) -> [Road; 2 * CLASSES] {
-    let lying = Ground::seed(depth_mm.min(ROAD_SEED_MAX), dz).depth().min(10 * ROAD_SEED_MAX);
+    let lying = (Ground::seed_swe(depth_mm, dz) * 100 / 250).min(10 * ROAD_SEED_MAX);
     let lying = lying.min(2 * (lying - 100)); // (0.1 mm)
     std::array::from_fn(|k| {
         let (mut r, class) = (Road::default(), k % CLASSES);
@@ -1817,7 +1822,8 @@ mod tests {
     fn a_salted_road_takes_the_dew_as_water() {
         // (#1641) air at or above saturation over the pavement: the deposition of the hour melts into the brine, so the
         // salted roads and decks never read frost or ice above -9 degC, on the wet evening's night and through ten
-        // days below 0 degC after it; the unsalted street's deck still does
+        // days below 0 degC after it; the unsalted street's deck still does. gap: the air, saturated, over the surface;
+        // at 0 only the decks are under the dew point, at +0.5 the roads are too
         for gap in [0, 50] {
             let mut spec = wet_evening();
             for hr in 10..250 {
@@ -1827,10 +1833,14 @@ mod tests {
             }
             let mut f = wx(&spec);
             for r in f.chunks_exact_mut(NF).skip(6) {
-                r[F_TD] = r[F_TSURF] + gap;
+                r[F_T2M] = r[F_TSURF] + gap; // (downscale holds the dew point at the air's)
+                r[F_TD] = r[F_T2M];
+                let h = downscale(r, &FLAT);
+                assert_eq!(h.td - h.tsurf, gap as i64);
             }
             let (all, doses) = states(&f, 2);
             let mut unsalted = [0; 2]; // the P3 deck's hours of frost or ice: the first night, the spell
+            let mut street = 0; // ... the P3 road's of frost, in the spell
             for (i, r) in all.iter().enumerate() {
                 let h = downscale(rows(&f)[i], &FLAT);
                 let cond = |k: usize| {
@@ -1841,7 +1851,9 @@ mod tests {
                     assert!(!matches!(cond(k), FROST | BLACK_ICE | ICE | WET_ICE), "road {k} hour {i} +{gap} {:?}", r[k]);
                 }
                 unsalted[(i >= 22) as usize] += matches!(cond(CLASSES + 3), FROST | BLACK_ICE | ICE | WET_ICE) as usize;
+                street += (i >= 46 && r[3].frost > 0) as usize;
             }
+            assert_eq!(street > 0, gap > 0, "the P3 road's frost at +{gap}: {street} hours");
             assert!(unsalted[0] >= 6 && unsalted[1] >= 120, "P3 deck {unsalted:?} hours");
             assert!((0..3).all(|k| doses[CLASSES + k] <= 12), "{doses:?}");
         }
@@ -1904,6 +1916,47 @@ mod tests {
         f.extend_from_slice(&wx(&[(240, -300, -1300, 0, 0, -300, 3)]));
         let (once, all) = (states(&drizzle, 2).1, states(&f, 2).1);
         assert_eq!(all, once);
+    }
+
+    #[test]
+    fn frost_from_before_counts_with_the_nights_next() {
+        // two dew events a night, at 22:00 and 05:00, 0.02 mm each, the hours between dry and below 0 degC: no 6 h
+        // forecast holds both, but the first one's frost still lies at the second
+        let night = |hour: i32| {
+            let td = if hour == 22 || hour == 5 { -200 } else { -1300 };
+            (1usize, -200, td, 0, 0, -300, hour)
+        };
+        let f = wx(&(21..30).map(|h| night(h % 24)).collect::<Vec<_>>());
+        let (all, doses) = states(&f, 2);
+        let out = run_roads(&rows(&f), 8, &FLAT, 2);
+        assert_eq!((out[2].cond, out[3].cond), (DRY, FROST), "{:?} {:?}", all[8][2], all[8][3]);
+        assert_eq!((doses[2], doses[3]), (1, 0));
+        // frost alone is no reason (as a glaze); what thaws on the way does not count
+        let dry = Hour { t: -200, td: -1300, tsurf: -300, wind: 20, hour: 2, month: 1, ..Hour::default() };
+        let frosted = [Road { frost: 2, ..Road::default() }; 2 * CLASSES];
+        let dew = Hour { td: -200, hour: 5, ..dry };
+        let thaw = Hour { t: 100, tsurf: 50, ..dry };
+        assert!(!look_ahead(&dry, std::iter::repeat(dry), 2, &frosted)[2]);
+        assert!(look_ahead(&dry, [dry, dew, dry].into_iter(), 2, &frosted)[2]);
+        assert!(!look_ahead(&dry, [thaw, dew, dry].into_iter(), 2, &frosted)[2]);
+    }
+
+    #[test]
+    fn no_salt_for_frost_the_traffic_wears_off() {
+        // ten calm nights with 0.01 mm of dew an hour, the dew point 0.5 degC over the pavement, dry days: on a motorway
+        // the traffic keeps the hoar under what reads as frost, so no dose; the quieter salted roads get theirs
+        let mut spec = Vec::new();
+        for hr in 12..252 {
+            let night = !(8..18).contains(&(hr % 24));
+            spec.push((1usize, -200, if night { -200 } else { -1300 }, 0, 0, -250, hr % 24));
+        }
+        let f = wx(&spec);
+        let (all, doses) = states(&f, 2);
+        assert_eq!(doses[0], 0);
+        assert!(all.iter().all(|r| (r[0].frost as i64) < FROST_MIN));
+        assert!(doses[1] > 0 && doses[2] > 0, "{doses:?}");
+        assert!(all.iter().all(|r| (r[1].frost.max(r[2].frost) as i64) < FROST_MIN));
+        assert!(all.iter().any(|r| r[3].frost as i64 >= FROST_MIN), "the unsalted street's");
     }
 
     /// The 240 h window from hour s of a long record, its first depth the ground's own there (the model's).
@@ -2027,6 +2080,10 @@ mod tests {
         for (mm, dz) in [(12_000, 0), (12_000, 900), (i32::MAX as i64, 0), (i32::MAX as i64, 3000)] {
             assert_eq!(total(p4(mm, dz)), (10_000, 10_000), "{mm} mm {dz} m");
         }
+        // the height first, then the cap: 2 m at 1,500 m is 50 cm on a road at 1,200, as the pack's rows have it
+        let row = crate::snowfield::seed_at(&crate::snowfield::seed_profile(&[(1500, 2000)]), 1200);
+        assert_eq!((row, total(p4(row, 0))), (500, (5000, 5000)));
+        assert_eq!((p4(2000, -300), p4(i32::MAX as i64, -300).edge), (p4(row, 0), 10_000));
         assert_eq!([p4(0, 0), p4(-5, 0), p4(MISSING as i64, 0)], [Road::default(); 3]);
         assert!(seed_roads(400, 0, 0)[0].packed >= 3990);
         assert_eq!(seed_roads(400, 0, 2)[..3], [Road::default(); 3]);
