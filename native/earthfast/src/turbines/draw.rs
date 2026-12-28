@@ -267,27 +267,44 @@ fn coords<'py>(np: &Obj<'py>, features: &Obj<'py>, typed: bool) -> PyResult<(Obj
     Ok((extract(intern!(py, "lat"))?, extract(intern!(py, "lon"))?))
 }
 
+/// The features' (lat, lon) arrays for windturbines.rows_for_features' terrain sample; None without features.
 #[pyfunction]
+pub(super) fn wt_points<'py>(
+    cx: &Module<'py>,
+    features: &Obj<'py>,
+) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
+    if !features.is_truthy()? {
+        return Ok(None);
+    }
+    let np = cx.getattr(intern!(cx.py(), "np"))?;
+    coords(&np, features, true).map(Some)
+}
+
+/// The rows of features at wt_points' (lat, lon). height: the terrain sample there, which Python takes (it may wait for
+/// a download); error: what it raised, else None.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn wt_rows_for_features<'py>(
     cx: &Module<'py>,
     frame: &Obj<'py>,
     features: &Obj<'py>,
-    elev: &Obj<'py>,
+    lat: Obj<'py>,
+    lon: Obj<'py>,
+    height: &Obj<'py>,
+    error: &Obj<'py>,
     collide: &Obj<'py>,
 ) -> PyResult<Bound<'py, PyList>> {
     let py = cx.py();
     let out = PyList::empty(py);
-    if !features.is_truthy()? {
-        return Ok(out);
-    }
     let np = cx.getattr(intern!(py, "np"))?;
-    let (lat, lon) = coords(&np, features, true)?;
     let fault = || py.import("revisit")?.call_method0(intern!(py, "fault"));
     let sample = || -> PyResult<_> {
-        let h = elev.call1((&lat, &lon))?;
+        if !error.is_none() {
+            return Err(PyErr::from_value(error.clone()));
+        }
         let h = np.call_method1(
             intern!(py, "asarray"),
-            (h, np.getattr(intern!(py, "float64"))?),
+            (height, np.getattr(intern!(py, "float64"))?),
         )?;
         let h = np.call_method1(
             intern!(py, "broadcast_to"),
@@ -423,22 +440,21 @@ fn candidates<'py>(
     )
 }
 
+/// The mapped turbines this road tile owns, in the index's order.
 #[pyfunction]
-pub(super) fn wt_tile_turbines<'py>(
+pub(super) fn wt_tile_owned<'py>(
     cx: &Module<'py>,
     frame: &Obj<'py>,
     tx: &Obj<'py>,
     ty: &Obj<'py>,
-    elev: &Obj<'py>,
-    built_fn: &Obj<'py>,
-) -> PyResult<Obj<'py>> {
+) -> PyResult<Bound<'py, PyList>> {
     let py = cx.py();
     let roads = py.import("roads")?;
     let bbox = roads.call_method1(intern!(py, "tile_bbox"), (tx, ty))?;
     let geo = cx.getattr(intern!(py, "geotiles"))?;
     let features = candidates(cx, &geo, frame, tx, &bbox)?;
     if !features.is_truthy()? {
-        return Ok(PyList::empty(py).into_any());
+        return Ok(PyList::empty(py));
     }
     let np = cx.getattr(intern!(py, "np"))?;
     let (lat, lon) = coords(&np, &features, false)?;
@@ -455,6 +471,5 @@ pub(super) fn wt_tile_turbines<'py>(
             owned.append(t)?;
         }
     }
-    let kept = cx.call_method1(intern!(py, "keep"), (owned, built_fn))?;
-    cx.call_method1(intern!(py, "rows_for_features"), (frame, kept, elev))
+    Ok(owned)
 }

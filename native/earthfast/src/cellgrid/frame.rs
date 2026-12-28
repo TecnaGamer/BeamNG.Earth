@@ -1,9 +1,9 @@
-//! Coverage of road and station footprints and dispatch of their layer reads.
+//! Coverage of road and station footprints. (The cells' loads are mapcells.py's: they may wait for a download.)
 //! Return the caller's ordered cell list unchanged, including on sparse queries.
 use numpy::{PyArrayDescrMethods, PyArrayDyn, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::{
     basic::CompareOp,
-    exceptions::{PyAttributeError, PyTypeError, PyValueError},
+    exceptions::{PyTypeError, PyValueError},
     intern,
     prelude::*,
     types::*,
@@ -274,32 +274,4 @@ fn sparse_query<'py>(
         pad_lon,
         z,
     ))
-}
-
-#[pyfunction]
-pub(super) fn cg_load_cells<'py>(
-    cx: &Ctx<'py>,
-    md: &Obj<'py>,
-    keys: &Obj<'py>,
-    layers: &Obj<'py>,
-    kind: &Obj<'py>,
-) -> PyResult<Obj<'py>> {
-    let py = cx.py();
-    match md.getattr(intern!(py, "cells")) {
-        Ok(many) if !many.is_none() => {
-            let batch = py.get_type::<PyList>().call1((keys,))?;
-            return many.call1((batch, layers, kind));
-        }
-        Err(e) if !e.is_instance_of::<PyAttributeError>(py) => return Err(e),
-        _ => {}
-    }
-    let kw = PyDict::new(py);
-    kw.set_item(intern!(py, "layers"), layers)?;
-    kw.set_item(intern!(py, "kind"), kind)?;
-    let result = PyList::empty(py);
-    for item in keys.try_iter()? {
-        let key = item?;
-        result.append(md.call_method(intern!(py, "cell"), (key,), Some(&kw))?)?;
-    }
-    Ok(result.into_any())
 }

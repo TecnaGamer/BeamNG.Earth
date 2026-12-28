@@ -274,4 +274,9 @@ def owner(lon_c, lat_c, z=ZOOM):
 def load_cells(md, keys, layers, kind="demand"):
     """[md.cell(key, layers, kind) for key in keys] with the cells' layers loaded side by side (MapData.cells); one
     after another for a map data without it (the tests' stand-ins)."""
-    return (_cg_api or _cg_native()).cg_load_cells(_cg_ctx, md, keys, layers, kind)
+    # (no native call round it: a load may wait for a download, and a daemon thread that has Rust frames then holds up
+    # the interpreter's exit, and could crash it on 3.12: tests/test_exit_network.py)
+    many = getattr(md, "cells", None)
+    if many is None:
+        return [md.cell(k, layers=layers, kind=kind) for k in keys]
+    return many(list(keys), layers, kind)

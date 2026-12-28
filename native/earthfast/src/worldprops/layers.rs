@@ -1,7 +1,7 @@
 //! Cell ownership, projected polylines and per-layer two-frame cache.
 use super::shape::unpack;
 use numpy::IntoPyArray;
-use pyo3::{exceptions::PyException, prelude::*, types::*};
+use pyo3::{prelude::*, types::*};
 use std::collections::HashSet;
 
 type Obj<'py> = Bound<'py, PyAny>;
@@ -59,13 +59,9 @@ fn column<'py>(
     Ok(Some((ids.call_method0("tobytes")?.cast_into()?, width)))
 }
 
+/// layers: the cells' layers in their order, loaded by worldprops._layer (a load may wait for a download).
 #[pyfunction]
-pub(super) fn wp_layer<'py>(
-    cx: &Ctx<'py>,
-    md: &Obj<'py>,
-    keys: &Obj<'py>,
-    name: &Obj<'py>,
-) -> PyResult<Bound<'py, PyList>> {
+pub(super) fn wp_layer<'py>(cx: &Ctx<'py>, layers: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
     let py = cx.py();
     let np = cx.getattr("np")?;
     let builtins = py.import("builtins")?;
@@ -73,20 +69,8 @@ pub(super) fn wp_layer<'py>(
     let out = PyList::empty(py);
     let seen = PyList::empty(py);
     let mut index = Some(EarlierCells::default());
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("layers", (name,))?;
-    kwargs.set_item("kind", "demand")?;
-    for key in keys.try_iter()? {
-        let key = key?;
-        let result = md
-            .call_method("cell", (key,), Some(&kwargs))
-            .and_then(|cell| cell.getattr("layers"))
-            .and_then(|layers| layers.call_method1("get", (name,)));
-        let feats = match result {
-            Ok(f) => f,
-            Err(e) if e.is_instance_of::<PyException>(py) => continue,
-            Err(e) => return Err(e),
-        };
+    for feats in layers.try_iter()? {
+        let feats = feats?;
         if feats.is_none()
             || builtins
                 .call_method1("getattr", (&feats, "kind", PyTuple::empty(py)))?

@@ -3,7 +3,7 @@ use numpy::{PyArray1, PyArrayMethods};
 use pyo3::{
     intern,
     prelude::*,
-    types::{PyDict, PyFloat, PyInt, PyList},
+    types::{PyFloat, PyInt, PyList},
     IntoPyObjectExt,
 };
 type Obj<'py> = Bound<'py, PyAny>;
@@ -60,61 +60,40 @@ fn probes<'py>(
     ])
 }
 
+/// The points whose land cover windturbines.worldcover_built_fn asks for (md.cell: it may be a download).
 #[pyfunction]
-fn built<'py>(
+pub(super) fn wt_probes<'py>(
     cx: &Bound<'py, PyModule>,
-    cells: &Obj<'py>,
-    md: &Obj<'py>,
     lat: &Obj<'py>,
     lon: &Obj<'py>,
-) -> PyResult<Obj<'py>> {
-    let py = cx.py();
-    let pts = probes(cx, lat, lon)?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item(intern!(py, "layers"), (intern!(py, "landcover"),))?;
-    kwargs.set_item(intern!(py, "kind"), intern!(py, "demand"))?;
-    let np = cx.getattr(intern!(py, "np"))?;
-    let mut hits = 0usize;
-    for (la, lo) in &pts {
-        // Look the provider's method up before its arguments, as a Python call does.
-        let load = md.getattr(intern!(py, "cell"))?;
-        let cell = cells.call_method1(intern!(py, "cell_of"), (la, lo))?;
-        let layers = load
-            .call((cell,), Some(&kwargs))?
-            .getattr(intern!(py, "layers"))?;
-        let lc = layers.call_method1(intern!(py, "get"), (intern!(py, "landcover"),))?;
-        if lc.is_none() {
-            return Ok(py.None().into_bound(py));
-        }
-        let coord = |v: &Obj<'py>| match v.cast_exact::<PyFloat>() {
-            Ok(v) => Ok(PyArray1::from_slice(py, &[v.value()]).into_any()),
-            Err(_) => np.call_method1(intern!(py, "array"), (PyList::new(py, [v])?,)),
-        };
-        let sample = lc.getattr(intern!(py, "sample"))?;
-        let value = sample.call1((coord(lo)?, coord(la)?))?;
-        let limit = cx.getattr(intern!(py, "URBAN_BUILT"))?;
-        if let (Some(code), Ok(limit)) = (class_code(&value), limit.extract::<i64>()) {
-            hits += usize::from(i64::from(code) == limit);
-            continue;
-        }
-        let code = np
-            .call_method1(intern!(py, "asarray"), (value,))?
-            .call_method0(intern!(py, "ravel"))?
-            .get_item(0)?;
-        let hit = code.rich_compare(limit, pyo3::basic::CompareOp::Eq)?;
-        hits += py.get_type::<PyInt>().call1((hit,))?.extract::<usize>()?;
-    }
-    (hits * 2 > pts.len()).into_bound_py_any(py)
+) -> PyResult<Bound<'py, PyList>> {
+    PyList::new(cx.py(), probes(cx, lat, lon)?)
 }
 
+/// 1 when the land cover layer lc is built-up at (lat, lon), else 0.
 #[pyfunction]
-pub(super) fn wt_worldcover_built_fn<'py>(
+pub(super) fn wt_built_hit<'py>(
     cx: &Bound<'py, PyModule>,
-    md: &Obj<'py>,
-) -> PyResult<Obj<'py>> {
+    lc: &Obj<'py>,
+    lat: &Obj<'py>,
+    lon: &Obj<'py>,
+) -> PyResult<usize> {
     let py = cx.py();
-    let cells = py.import("mapcells")?;
-    let check = wrap_pyfunction!(built, cx)?;
-    py.import("functools")?
-        .call_method1("partial", (check, cx, cells, md))
+    let np = cx.getattr(intern!(py, "np"))?;
+    let coord = |v: &Obj<'py>| match v.cast_exact::<PyFloat>() {
+        Ok(v) => Ok(PyArray1::from_slice(py, &[v.value()]).into_any()),
+        Err(_) => np.call_method1(intern!(py, "array"), (PyList::new(py, [v])?,)),
+    };
+    let sample = lc.getattr(intern!(py, "sample"))?;
+    let value = sample.call1((coord(lon)?, coord(lat)?))?;
+    let limit = cx.getattr(intern!(py, "URBAN_BUILT"))?;
+    if let (Some(code), Ok(limit)) = (class_code(&value), limit.extract::<i64>()) {
+        return Ok(usize::from(i64::from(code) == limit));
+    }
+    let code = np
+        .call_method1(intern!(py, "asarray"), (value,))?
+        .call_method0(intern!(py, "ravel"))?
+        .get_item(0)?;
+    let hit = code.rich_compare(limit, pyo3::basic::CompareOp::Eq)?;
+    py.get_type::<PyInt>().call1((hit,))?.extract::<usize>()
 }

@@ -6,7 +6,7 @@ mod geom;
 mod rows;
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("OSM_TILE_ABI", 1)?;
+    m.add("OSM_TILE_ABI", 2)?;
     m.add_function(wrap_pyfunction!(core::ot_way_id, m)?)?;
     m.add_function(wrap_pyfunction!(core::ot_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(core::ot_rows, m)?)?;

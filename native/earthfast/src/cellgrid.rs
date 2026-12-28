@@ -23,7 +23,6 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(frame::cg_cells_for_coords, m)?)?;
     m.add_function(wrap_pyfunction!(frame::cg_cells_for_frame_box, m)?)?;
     m.add_function(wrap_pyfunction!(frame::cg_cells_for_points, m)?)?;
-    m.add_function(wrap_pyfunction!(frame::cg_load_cells, m)?)?;
     m.add_function(wrap_pyfunction!(xy::cg_tile_xy, m)?)?;
     Ok(())
 }

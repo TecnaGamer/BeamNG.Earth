@@ -439,24 +439,6 @@ fn pin_session_put<'py>(
 }
 
 #[pyfunction]
-fn pin_session_take<'py>(
-    ctx: &Obj<'py>,
-    cache_dir: &Obj<'py>,
-    ident: &Obj<'py>,
-    decide: &Obj<'py>,
-    who: &Obj<'py>,
-) -> PyResult<Obj<'py>> {
-    let entry = ctx.call_method1("session_get", (cache_dir, ident))?;
-    if entry.get_item(0)?.is_truthy()? {
-        return Ok((entry.get_item(1)?, false)
-            .into_pyobject(ctx.py())?
-            .into_any());
-    }
-    let body = decide.call0()?;
-    ctx.call_method1("session_put", (cache_dir, ident, body, who))
-}
-
-#[pyfunction]
 fn pin_seed_session<'py>(
     ctx: &Obj<'py>,
     cache_dir: &Obj<'py>,
@@ -515,6 +497,5 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pin_seed_session, m)?)?;
     m.add_function(wrap_pyfunction!(pin_session_entries, m)?)?;
     m.add_function(wrap_pyfunction!(pin_session_put, m)?)?;
-    m.add_function(wrap_pyfunction!(pin_session_take, m)?)?;
     Ok(())
 }

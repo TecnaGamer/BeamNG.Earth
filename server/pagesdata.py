@@ -266,7 +266,10 @@ def session_take(cache_dir, ident, decide, who=""):
     """Dataset ident's manifest text for this run (None: no data this run): the run's decision, else decide() -> text or
     None, recorded (session_put: the first decision in any process of the run wins). (body, mine): mine when this call
     decided it."""
-    return _pin_native().pin_session_take(sys.modules[__name__], cache_dir, ident, decide, who)
+    have, body = session_get(cache_dir, ident)
+    if have:
+        return body, False
+    return session_put(cache_dir, ident, decide(), who)     # (decide() may wait for the network: not under a native call)
 
 
 # Resolve the extension and its callback module lazily. Only these module

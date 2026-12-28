@@ -55,7 +55,7 @@ def _wt_native():
     global _wt_api
     import fast
     fast.require(703, "wind turbine placement")
-    if getattr(fast._ef, "WIND_TURBINE_ABI", None) != 1:
+    if getattr(fast._ef, "WIND_TURBINE_ABI", None) != 2:
         raise fast.NativeMissing("Rebuild earthfast for wind turbine placement. " + fast.REBUILD)
     _wt_api = fast._ef
     return _wt_api
@@ -174,17 +174,47 @@ def sized(tags):
 def worldcover_built_fn(md):
     """built_fn(lat, lon) -> bool for keep(): WorldCover built-up at most of the probes round the point, from md's
     landcover layer (None: unknown, kept)."""
-    return (_wt_api or _wt_native()).wt_worldcover_built_fn(_wt_ctx, md)
+    import mapcells
+    native = _wt_api or _wt_native()
+
+    def built(lat, lon):
+        pts = native.wt_probes(_wt_ctx, lat, lon)
+        hits = 0
+        for la, lo in pts:      # (a cell may wait for a download: not under a native call)
+            lc = md.cell(mapcells.cell_of(la, lo), layers=("landcover",), kind="demand").layers.get("landcover")
+            if lc is None:
+                return None
+            hits += native.wt_built_hit(_wt_ctx, lc, la, lo)
+        return hits * 2 > len(pts)
+    return built
 
 
 def keep(features, built_fn=None):
     """The features drawn: not small (by their mapped size), nor an unsized one on built-up land (built_fn)."""
-    return (_wt_api or _wt_native()).wt_keep(_wt_ctx, features, built_fn)
+    out = []
+    for t, ask in (_wt_api or _wt_native()).wt_keep(_wt_ctx, features, built_fn is not None):
+        if ask:
+            try:
+                if built_fn(t.lat, t.lon):
+                    continue
+            except Exception as ex:     # (unknown land cover: kept)
+                log.debug("wind turbine land cover: %s: %s", type(ex).__name__, ex)
+        out.append(t)
+    return out
 
 
 def rows_for_features(frame, features, elev, collide=True):
     """One batched terrain sample and coordinate conversion for a set of mapped turbines."""
-    return (_wt_api or _wt_native()).wt_rows_for_features(_wt_ctx, frame, features, elev, collide)
+    native = _wt_api or _wt_native()
+    points = native.wt_points(_wt_ctx, features)
+    if points is None:
+        return []
+    lat, lon = points
+    try:
+        height = elev(lat, lon)     # (may wait for elevation tiles: not under a native call)
+    except Exception as error:
+        return native.wt_rows_for_features(_wt_ctx, frame, features, lat, lon, None, error, collide)
+    return native.wt_rows_for_features(_wt_ctx, frame, features, lat, lon, height, None, collide)
 
 
 def tile_turbines(frame, tx, ty, elev, built_fn=None):
@@ -194,4 +224,5 @@ def tile_turbines(frame, tx, ty, elev, built_fn=None):
     graded terrain elevation at the exact mapped point. No slope normal tilts
     the tower, and no elevation is requested for tiles that do not own it.
     """
-    return (_wt_api or _wt_native()).wt_tile_turbines(_wt_ctx, frame, tx, ty, elev, built_fn)
+    owned = (_wt_api or _wt_native()).wt_tile_owned(_wt_ctx, frame, tx, ty)
+    return rows_for_features(frame, keep(owned, built_fn), elev)

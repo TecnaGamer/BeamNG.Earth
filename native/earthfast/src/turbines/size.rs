@@ -1,6 +1,6 @@
 //! Measured turbine scale and urban filtering, with OSM lengths in metres or feet.
 use pyo3::{
-    exceptions::{PyException, PyUnicodeEncodeError},
+    exceptions::PyUnicodeEncodeError,
     intern,
     prelude::*,
     types::{PyDict, PyInt, PyList, PyString},
@@ -148,11 +148,13 @@ pub(super) fn wt_sized<'py>(cx: &Ctx<'py>, tags: &Obj<'py>) -> PyResult<bool> {
     Ok(false)
 }
 
+/// (feature, is the land cover asked for it) of the features that are not small. windturbines.keep asks: the land cover
+/// may be a download, which no native frame may wait for.
 #[pyfunction]
 pub(super) fn wt_keep<'py>(
     cx: &Ctx<'py>,
     features: &Obj<'py>,
-    built_fn: &Obj<'py>,
+    urban_test: bool,
 ) -> PyResult<Bound<'py, PyList>> {
     let py = cx.py();
     let out = PyList::empty(py);
@@ -166,30 +168,8 @@ pub(super) fn wt_keep<'py>(
         if check(intern!(py, "small"))? {
             continue;
         }
-        if !built_fn.is_none() && !check(intern!(py, "sized"))? {
-            let built = || -> PyResult<bool> {
-                let lat = t.getattr(intern!(py, "lat"))?;
-                let lon = t.getattr(intern!(py, "lon"))?;
-                built_fn.call1((lat, lon))?.is_truthy()
-            };
-            match built() {
-                Ok(true) => continue,
-                Ok(false) => (),
-                Err(e) if e.is_instance_of::<PyException>(py) => {
-                    // Unknown land cover keeps the turbine.
-                    cx.getattr(intern!(py, "log"))?.call_method1(
-                        intern!(py, "debug"),
-                        (
-                            "wind turbine land cover: %s: %s",
-                            e.get_type(py).name()?,
-                            e.value(py),
-                        ),
-                    )?;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        out.append(t)?;
+        let ask = urban_test && !check(intern!(py, "sized"))?;
+        out.append((&t, ask))?;
     }
     Ok(out)
 }

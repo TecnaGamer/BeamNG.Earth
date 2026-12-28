@@ -73,7 +73,7 @@ def _wp_native():
     global _wp_api
     import fast
     fast.require(703, "world prop selection")
-    if getattr(fast._ef, "WORLD_PROPS_ABI", None) != 1:
+    if getattr(fast._ef, "WORLD_PROPS_ABI", None) != 2:
         raise fast.NativeMissing("Rebuild earthfast for world prop selection. " + fast.REBUILD)
     _wp_api = fast._ef
     return _wp_api
@@ -212,7 +212,11 @@ def pedestrian_lamp(tags, squares, x, y, group):
     """Is the mapped lamp at (x, y) a pedestrian lamp: it has no post of its own naming a tall one (group the
     ordinary "streetlight", or lamp_mount in PED_MOUNTS) and it is mapped low (height <= PED_LAMP_MAX_H), or stands in
     a square / pedestrian area (squares: plaza_squares' or a callable making them)?"""
-    return (_wp_api or _wp_native()).wp_pedestrian_lamp(_wp_ctx, tags, squares, x, y, group)
+    own = (_wp_api or _wp_native()).wp_pedestrian_lamp(_wp_ctx, tags, group)
+    if own is not None:
+        return own
+    areas = squares() if callable(squares) else squares     # (making them loads cells: not under a native call)
+    return _in_square(areas, x, y) if areas else False
 LAMP_ROAD_M = 80.0
 LAMP_NEAR_M = 40.0              # m round the tile whose lamps also tell its roads they have mapped ones (furniture.place)
 LAMP_ROAD_CLASSES = {"motorway", "trunk", "primary", "secondary", "tertiary", "residential", "unclassified", "service",
@@ -377,7 +381,14 @@ def _memo(feats, name, frame, make):
 
 def _layer(md, keys, name):
     """[(feats, rows)] of the cells' layers: rows the ones not in an earlier cell (ascending), None for all."""
-    return (_wp_api or _wp_native()).wp_layer(_wp_ctx, md, keys, name)
+    native = _wp_api or _wp_native()
+    layers = []
+    for key in keys:        # (a cell may wait for a download: not under a native call)
+        try:
+            layers.append(md.cell(key, layers=(name,), kind="demand").layers.get(name))
+        except Exception:
+            continue
+    return native.wp_layer(_wp_ctx, layers)
 
 
 def _picked(feats, rows, at):

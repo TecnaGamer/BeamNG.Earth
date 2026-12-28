@@ -6,7 +6,6 @@ use pyo3::{
     intern,
     prelude::*,
     types::{PyDict, PyFloat, PyInt, PyString},
-    IntoPyObjectExt,
 };
 
 type Obj<'py> = Bound<'py, PyAny>;
@@ -236,15 +235,14 @@ pub(super) fn wp_water_scale<'py>(cx: &Ctx<'py>, feats: &Obj<'py>, i: &Obj<'py>)
         .min(bounds.get_item(1)?.extract()?))
 }
 
+/// Is the lamp a pedestrian one by its own tags? None: the squares decide (worldprops.pedestrian_lamp asks for them:
+/// making them loads map cells).
 #[pyfunction]
 pub(super) fn wp_pedestrian_lamp<'py>(
     cx: &Ctx<'py>,
     tags: &Obj<'py>,
-    squares: &Obj<'py>,
-    x: &Obj<'py>,
-    y: &Obj<'py>,
     group: &Obj<'py>,
-) -> PyResult<Obj<'py>> {
+) -> PyResult<Option<bool>> {
     let py = cx.py();
     let mount = tags
         .call_method1(
@@ -257,25 +255,17 @@ pub(super) fn wp_pedestrian_lamp<'py>(
     if !cx.getattr(intern!(py, "PED_MOUNTS"))?.contains(mount)?
         && group.ne(intern!(py, "streetlight"))?
     {
-        return false.into_bound_py_any(py);
+        return Ok(Some(false));
     }
     let h = height(tags)?;
     if h.is_finite() {
         let max: f64 = cx.getattr(intern!(py, "PED_LAMP_MAX_H"))?.extract()?;
         if h > 0.0 && h <= max {
-            return true.into_bound_py_any(py);
+            return Ok(Some(true));
         }
         if h > max {
-            return false.into_bound_py_any(py);
+            return Ok(Some(false));
         }
     }
-    let areas = if squares.is_callable() {
-        squares.call0()?
-    } else {
-        squares.clone()
-    };
-    if !areas.is_truthy()? {
-        return false.into_bound_py_any(py);
-    }
-    cx.call_method1(intern!(py, "_in_square"), (areas, x, y))
+    Ok(None)
 }

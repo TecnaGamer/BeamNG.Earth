@@ -259,19 +259,18 @@ fn path_lighting<'py>(
     Ok(())
 }
 
+/// The tags' columns set on feats; each feature's way ids. The lane matcher after it is osmtags.join's own call: its
+/// geometry callback may download, and no native frame may wait for that.
 #[pyfunction]
 pub(super) fn ot_join<'py>(
     cx: &Module<'py>,
     feats: &Obj<'py>,
     tags: &Obj<'py>,
-    geometry: &Obj<'py>,
 ) -> PyResult<Obj<'py>> {
     let py = cx.py();
     let mg = py.import("mapgeom")?;
     let lanes = py.import("roadlanes")?;
     let list = py.get_type::<PyList>();
-    // Keep the public callback order. The first pass populates raw OSM
-    // columns, then the lane matcher may request additional way geometry.
     let f = cx.getattr("_ot_api")?.getattr("osm_join")?;
     let args = PyTuple::new(
         py,
@@ -294,6 +293,5 @@ pub(super) fn ot_join<'py>(
     )?;
     let ids = f.call1(args)?;
     path_lighting(cx, &mg, feats, tags, &ids)?;
-    lanes.call_method1("join", (feats, tags, ids, geometry))?;
-    Ok(feats.clone())
+    Ok(ids)
 }

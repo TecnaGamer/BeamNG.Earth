@@ -114,7 +114,7 @@ def _ot_native():
     global _ot_api
     import fast
     fast.require(703, "OSM tile decoding and road tags")
-    if getattr(fast._ef, "OSM_TILE_ABI", None) != 1:
+    if getattr(fast._ef, "OSM_TILE_ABI", None) != 2:
         raise fast.NativeMissing("Rebuild earthfast for OSM tile decoding. " + fast.REBUILD)
     _ot_api = fast._ef
     return _ot_api
@@ -527,4 +527,7 @@ def join(feats, tags, geometry=None):
     earthfast osmjoin::osm_join; the lit tags of standalone paths (path_lighting) and roadlanes.join after it. Input contract (R2a): feats.attrs an exact dict whose
     src_record / name / class columns are of the contract, tags osm_tags' exact dict of int way ids -> exact dicts,
     int64 offsets and a float64 (k, 2) lonlat; anything else TypeError."""
-    return _ot_native().ot_join(_ot_ctx, feats, tags, geometry)
+    import roadlanes
+    ids = _ot_native().ot_join(_ot_ctx, feats, tags)
+    roadlanes.join(feats, tags, ids, geometry)      # (geometry() may wait for the network: not under a native call)
+    return feats

@@ -6,7 +6,7 @@ mod shape;
 mod tags;
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("WORLD_PROPS_ABI", 1)?;
+    m.add("WORLD_PROPS_ABI", 2)?;
     m.add_function(wrap_pyfunction!(road::wp_near_roads, m)?)?;
     m.add_function(wrap_pyfunction!(road::wp_road_delta, m)?)?;
     m.add_function(wrap_pyfunction!(tags::wp_tags_of, m)?)?;
