@@ -211,6 +211,10 @@ ONEWAY_STYLE = {"primary": 6.5, "secondary": 6.5, "tertiary": 4.0, "residential"
 # and a shoulder each side at least; a tertiary without a lane count as a secondary's deck (6.5 m and its strips)
 ONEWAY_DECK_M = 5.5
 ONEWAY_DECK_TERTIARY_M = 7.0
+# ... but no wider for it than the distance to a parallel one-way bridge's centre line (_deck_room): the two sides of a
+# street 4-6 m apart lay over each other by up to 3 m. Its own width as before the rule stays the least
+ONEWAY_DECK_APART_M = 0.5       # a line nearer than this is the same road's (its next piece, joined at the end)
+ONEWAY_DECK_SAMPLE_M = 5.0
 
 # Sidewalks and markings (user 2026-10-11, after the first street-view comparison of Fells Point:
 # real streets have concrete sidewalks behind a curb and a double yellow centre line). Stock West
@@ -1650,6 +1654,148 @@ def _spec_widths(feats, specs):
     return got[1]
 
 
+def _tag_decks(feats):
+    """(n,) bool: the features the map gives a bridge."""
+    off, _rng, kinds = _tag_flat(feats)
+    deck = np.zeros(len(feats), bool)
+    deck[np.repeat(np.arange(len(feats)), np.diff(off))[np.asarray(kinds) == _KIND_CODES["bridge"]]] = True
+    return deck
+
+
+def _whole_line(feats, i):
+    """Feature i's (k, 2) lon/lat points."""
+    po, ro, co = feats.part_off, feats.ring_off, feats.coord_off
+    return np.asarray(feats.lonlat[co[ro[po[i]]]:co[ro[po[i + 1]]]], np.float64)[:, :2]
+
+
+def _oneway_decks(feats):
+    """The one-way roads the map gives a bridge (their indices), kept on feats."""
+    got = feats.__dict__.get("_oneway_decks")
+    if got is None:
+        n = len(feats)
+        deck = _tag_decks(feats)
+        if deck.any():
+            a = feats.attrs
+            deck &= np.asarray(_rule_cols(feats.rules.get("oneway"), n)[0], bool) & ~unbuilt_mask(feats)
+            if "subtype" in a:
+                deck &= np.fromiter((str(v) == "road" for v in a["subtype"].tolist()), bool, n)
+            if "class" in a:
+                deck &= np.fromiter((str(v) in STYLE for v in a["class"].tolist()), bool, n)
+        got = feats.__dict__["_oneway_decks"] = np.flatnonzero(deck)
+    return got
+
+
+def _deck_distance(line, ranges, other, limit):
+    """The least distance (m) from lon/lat line, over its ranges [(from, to)] (shares of its length; the whole line
+    without), to line other where that runs beside it (never past one of its ends) and parallel (DUAL_ANGLE_DEG),
+    ONEWAY_DECK_APART_M away at least; limit where that is no less. In metres round line's own first point: the same
+    from every map cell."""
+    lon0, lat0 = float(line[0, 0]), float(line[0, 1])
+    m = np.array([111320.0 * dmath.cos(math.radians(lat0)), 110540.0])
+    a, b = (line - (lon0, lat0)) * m, (other - (lon0, lat0)) * m
+
+    def segments(p):
+        d = p[1:] - p[:-1]
+        size = np.sqrt(d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1])
+        keep = size > 1e-6
+        return p[:-1][keep], d[keep] / size[keep][:, None], size[keep]
+
+    (a0, da, la), (b0, db, lb) = segments(a), segments(b)
+    if not len(la) or not len(lb):
+        return limit
+    arc = np.r_[0.0, np.cumsum(la)]
+    total = float(arc[-1])
+    at = []
+    for u, v in (ranges or [(0.0, 1.0)]):
+        steps = int(math.ceil((v - u) * total / ONEWAY_DECK_SAMPLE_M))
+        at.append(np.linspace(u * total, v * total, max(2, steps + 1)))
+    at = np.concatenate(at)
+    k = np.clip(np.searchsorted(arc, at, side="right") - 1, 0, len(la) - 1)
+    p = a0[k] + da[k] * (at - arc[k])[:, None]
+    rx, ry = p[:, 0][:, None] - b0[:, 0], p[:, 1][:, None] - b0[:, 1]
+    along = rx * db[:, 0] + ry * db[:, 1]
+    held = np.clip(along, 0.0, lb)
+    ex, ey = rx - held * db[:, 0], ry - held * db[:, 1]
+    d = np.sqrt(ex * ex + ey * ey)
+    j = np.argmin(d, axis=1)
+    row = np.arange(len(at))
+    d, u = d[row, j], along[row, j]
+    past = ((j == 0) & (u < 0.0)) | ((j == len(lb) - 1) & (u > lb[-1]))
+    turn = np.abs(da[k][:, 0] * db[j][:, 0] + da[k][:, 1] * db[j][:, 1])
+    ok = ~past & (turn >= dmath.cos(math.radians(DUAL_ANGLE_DEG))) & (d >= ONEWAY_DECK_APART_M)
+    return min(limit, float(d[ok].min())) if ok.any() else limit
+
+
+def _deck_room(feats, inp):
+    """(n,) m: the most ONEWAY_DECK_M and ONEWAY_DECK_TERTIARY_M widen each road's deck to (earthfast deck_least): the
+    distance to the nearest one-way bridge beside its own bridge (beside all of it, for a road that is a deck only by a
+    neighbour's range carried onto it), inf without one. inp: _spec_inputs(feats). The bridges beside it are looked for
+    in every map cell it reaches, not only in feats': a road's copies in the cells it crosses get one answer. (A road
+    that reaches past the eight cells round this one: those at hand.)"""
+    return _layer_memo(feats, "_deck_room", lambda: _deck_room_made(feats, inp))
+
+
+def _deck_room_made(feats, inp):
+    n = len(feats)
+    room = np.full(n, np.inf)
+    limit = max(ONEWAY_DECK_M, ONEWAY_DECK_TERTIARY_M)
+    c, pos = inp["cols"], inp["pos"]
+    mapped = (c["has_w"] & (c["wv"] >= 1.0) & (c["wv"] <= 40.0)) | np.isfinite(c["osm_w"])
+    want = c["elig"] & c["has_ow"] & ~c["link"] & ~mapped & np.isin(
+        c["cls"], [pos[k] for k in sorted(PARKING_CLASSES | {"primary"}) if k in pos])
+    boxes = _feature_boxes(feats)
+    ix = np.flatnonzero(want & np.isfinite(boxes).all(axis=1))
+    if limit <= 0.0 or not len(ix):
+        return room
+    # (their boxes grown by a little more than the widest deck)
+    grow = 1.2 * limit / 110540.0
+    glon = grow / np.maximum(dnp.cos(np.radians(boxes[ix, 1])), 0.01)
+    b = boxes[ix] + np.c_[-glon, np.full(len(ix), -grow), glon, np.full(len(ix), grow)]
+    layers = [(feats, None)] + _deck_neighbours(feats, b)
+    own = None
+    for other, ob in layers:
+        ds = _oneway_decks(other)
+        if not len(ds):
+            continue
+        reach = np.ones(len(ix), bool) if ob is None else \
+            (b[:, 2] >= ob[0]) & (b[:, 0] <= ob[2]) & (b[:, 3] >= ob[1]) & (b[:, 1] <= ob[3])
+        for j in ds.tolist():
+            q = _feature_boxes(other)[j]
+            near = reach & (b[:, 2] >= q[0]) & (b[:, 0] <= q[2]) & (b[:, 3] >= q[1]) & (b[:, 1] <= q[3])
+            for i in ix[near].tolist():
+                if feats.ids[i] == other.ids[j]:
+                    continue
+                if own is None:
+                    own = _tag_ranges_all(feats)
+                ranges = [(u, v) for u, v, kind in own[i] if kind == "bridge"]
+                got = _deck_distance(_whole_line(feats, i), ranges, _whole_line(other, j), limit)
+                if got < limit:
+                    room[i] = min(room[i], got)
+    return room
+
+
+def _deck_neighbours(feats, boxes):
+    """[(layer, its cell's bounds)] of the neighbour cells that lon/lat boxes (m, 4) reach."""
+    import revisit
+    me, hook, cb = feats.__dict__.get("_bnge_cell"), feats.__dict__.get("_bnge_neighbours"), _cell_bounds(feats)
+    if me is None or hook is None or cb is None:
+        return []
+    out = boxes[~((cb[0] <= boxes[:, 0]) & (boxes[:, 2] <= cb[2]) & (cb[1] <= boxes[:, 1]) & (boxes[:, 3] <= cb[3]))]
+    if not len(out):
+        return []
+    try:
+        near = [f for f in _near_layers(hook, _cells_reached(hook, out)) if f is not None and _cell_bounds(f) is not None
+                and f.__dict__["_bnge_cell"][0] != me[0]]
+    except Exception as e:              # (this cell's own; not kept: made again with them, as _gradesep_many)
+        log.debug("deck room: neighbours: %s: %s", type(e).__name__, e)
+        revisit.fault()
+        return []
+    import mapdata
+    if any("_bnge_fallback" in f.__dict__ or mapdata._layer_stale(f) for f in near):
+        revisit.fault(here=True)        # (a stand-in or stale neighbour, as _copy_in)
+    return [(f, _cell_bounds(f)) for f in near]
+
+
 def _structure_widths(feats, idx):
     """(sk (n,) uint8, sw (n,)): _structure_width of features idx as the kernels take it (0 not made, 1 None, 2 its
     width), each made once per layer (kept on feats): the missing ones at once (earthfast.RoadRules.structure_widths).
@@ -1683,10 +1829,8 @@ def _structure_pair(feats, idx, short=False):
         inp = _spec_inputs(feats)
         # (a deck's least width, ONEWAY_DECK_M, for the roads the map gives a bridge: _mapped_rows reads the ground
         # roads' widths here too)
-        off, _rng, kinds = _tag_flat(feats)
-        deck = np.zeros(len(feats), bool)
-        deck[np.repeat(np.arange(len(feats)), np.diff(off))[np.asarray(kinds) == _KIND_CODES["bridge"]]] = True
-        w = _road_rules().structure_widths(inp["geo"], inp["cols"], inp["built"], deck, miss, _flow_fn(feats, inp))
+        w = _road_rules().structure_widths(inp["geo"], dict(inp["cols"], deck_room=_deck_room(feats, inp)), inp["built"],
+                                           _tag_decks(feats), miss, _flow_fn(feats, inp))
     none = np.isnan(w)
     if mk.reason is None:
         sw[miss[~none]] = w[~none]
@@ -5488,7 +5632,8 @@ def _bridge_specs(feats, want="bridge", ground_fallback=None):
     way, Kommunalny Bridge in Perm, GitHub #378 by RiDexSS), Sweden's widths, and one carriageway of a divided road
     (dual_carriageways on its ground specs) one carriageway wide, as its approaches (Baltimore's motorways: 18.8 m
     decks on 12 m roads, the user 2026-10-31: "bridge widths dont always match the road widths"); a one-way street's
-    bridge (not a tunnel) ONEWAY_DECK_M wide at least."""
+    bridge (not a tunnel) ONEWAY_DECK_M wide at least, as far as a parallel one-way bridge leaves it room
+    (_deck_room)."""
     ground = road_specs(feats) if ground_fallback is None else ground_fallback
     inp = _spec_inputs(feats)
     n = len(feats)
@@ -5507,7 +5652,7 @@ def _bridge_specs(feats, want="bridge", ground_fallback=None):
     import fast
     fast.require(381, "ground_med_dir")
     gmed, gdir = fast._ef.ground_med_dir(list(ground))
-    cols = inp["cols"]
+    cols = inp["cols"] if want == "tunnel" else dict(inp["cols"], deck_room=_deck_room(feats, inp))
     import lanegraph
     if lanegraph.MODE == "surface":     # (a divided road's deck as wide as its road: earthfast roadnet::dualpair)
         cols = dict(cols, ground_w=np.array([np.nan if s is None else float(s.width) for s in ground], np.float64))

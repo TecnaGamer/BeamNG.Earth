@@ -295,6 +295,7 @@ struct Layer<'a> {
     se_kind: Vec<i8>,
     se_tok: Vec<i32>,
     aisle: Vec<bool>,
+    deck_room: Option<Vec<f64>>, // roads._deck_room: m to a parallel one-way bridge (inf: none; None: not told)
     region: Option<Vec<i64>>, // roads.WIDTH_REGIONS' index of the feature's region (None: all 0)
     built: [bool; 4],
 }
@@ -336,7 +337,8 @@ impl<'a> Layer<'a> {
             skind: col(d, "skind", n)?, stok: col(d, "stok", n)?, reg_pre: col(d, "reg_pre", n)?,
             name: opt_col(d, "name", n)?, eu_country: col(d, "eu_country", n)?, sides: col(d, "sides", n)?,
             sweden: col(d, "sweden", n)?, se_tag: col(d, "se_tag", n)?, se_kind: col(d, "se_kind", n)?,
-            se_tok: col(d, "se_tok", n)?, aisle: col(d, "aisle", n)?, region: opt_col(d, "region", n)?, built,
+            se_tok: col(d, "se_tok", n)?, aisle: col(d, "aisle", n)?, region: opt_col(d, "region", n)?,
+            deck_room: opt_col(d, "deck_room", n)?, built,
         })
     }
 
@@ -1020,7 +1022,8 @@ fn spec_cols<'py>(py: Python<'py>, d: &Bound<'py, PyDict>, specs: &[Option<Sp>],
 }
 
 /// The base spec of a road (no level ranges, rural: _bridge_specs' / _structure_width's), with free. deck: a bridge's,
-/// not a tunnel's (a one-way street's is deck_least wide at least).
+/// not a tunnel's (a one-way street's is deck_least wide at least, but no wider for it than the distance to a parallel
+/// one-way bridge: Layer::deck_room).
 fn base_bridge(l: &Layer, rules: &RoadRules, i: usize, lanes: Option<i64>, deck: bool) -> (Sp, bool) {
     let c = l.cls[i] as usize;
     let mut rule_w = l.rule_w(i);
@@ -1032,7 +1035,8 @@ fn base_bridge(l: &Layer, rules: &RoadRules, i: usize, lanes: Option<i64>, deck:
     }
     let (mut w, _) = rules.cw(c, l.built(kind), false, rule_w, ow, lanes.map(|v| v as f64), link);
     if deck && rule_w.is_none() {
-        w = w.max(rules.deck_least(c, l.built(kind), ow, lanes, link));
+        let room = l.deck_room.as_ref().map_or(f64::INFINITY, |r| r[i]);
+        w = w.max(rules.deck_least(c, l.built(kind), ow, lanes, link).min(room));
     }
     (Sp { width: w, w32: false, kind, urban: false, cls: c, oneway: ow, dir: l.dir(i), kmh: None, gap: None,
           median: None, lanes, surf: l.stok[i], link, sides: -1, parking: true, mountain: false },
