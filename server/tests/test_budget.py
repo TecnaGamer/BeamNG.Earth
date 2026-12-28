@@ -292,29 +292,28 @@ class MallocTest(unittest.TestCase):
         return libc, started
 
     def test_linux(self):
-        libc, started = self.run_it("linux", 5.0)
-        self.assertEqual([c.args for c in libc.mallopt.call_args_list],
-                         [(-8, 2), (-1, 16 << 20), (-3, 2 << 20)])      # (the threshold's own rule is off after either)
-        slept = []
+        for small, sizes, every in ((True, [(-8, 2), (-1, 16 << 20), (-3, 2 << 20)], 5.0), (False, [(-8, 2)], 20.0)):
+            libc, started = self.run_it("linux", small)
+            self.assertEqual([c.args for c in libc.mallopt.call_args_list], sizes)
+            slept = []
 
-        def sleep(s):
-            slept.append(s)
-            if len(slept) > 2:
-                raise SystemExit
-        with mock.patch("time.sleep", sleep), self.assertRaises(SystemExit):
-            started[0]()
-        self.assertEqual((slept, libc.malloc_trim.call_count), ([5.0] * 3, 2))
+            def sleep(s):
+                slept.append(s)
+                if len(slept) > 2:
+                    raise SystemExit
+            with mock.patch("time.sleep", sleep), self.assertRaises(SystemExit):
+                started[0]()
+            self.assertEqual((slept, libc.malloc_trim.call_count), ([every] * 3, 2))
 
     def test_windows(self):
         libc, started = self.run_it("win32")
         self.assertFalse(libc.mock_calls or started)
 
-    def test_the_interval_by_tier(self):
+    def test_the_tier_is_passed_on(self):
         import subprocess
-        code = ("import budget; got = []; budget._malloc_small = lambda s=None: got.append(s); "
-                "budget.apply(%s); print(got == [budget.%s])")
-        for small, name in ((True, "SMALL_TRIM_S"), (False, "TRIM_S")):
-            out = subprocess.run([sys.executable, "-c", code % (small, name)], capture_output=True, text=True,
+        code = "import budget; got = []; budget._malloc_small = got.append; budget.apply(%s); print(got == [%s])"
+        for small in (True, False):
+            out = subprocess.run([sys.executable, "-c", code % (small, small)], capture_output=True, text=True,
                                  cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             self.assertEqual(out.stdout.strip(), "True", out.stderr[-500:])
 

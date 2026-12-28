@@ -45,7 +45,7 @@ ARENA_MAX = 2               # glibc malloc arenas a process (every profile): one
 TRIM_S = 20.0               # ... and every TRIM_S the freed memory is given back (malloc_trim): a worker held ~1 GB
                             # for ~0.3 GB of Python and numpy objects (traced, a Steam Deck 2026-10-20)
 SMALL_TRIM_S = 5.0          # ... on the small tiers (a call is 2-15 ms)
-MMAP_THRESHOLD = 2 * 2 ** 20    # glibc: a block of this size or more is its own mapping, given back as soon as it is
+MMAP_THRESHOLD = 2 * 2 ** 20    # ... and there, glibc: a block of this size or more is its own mapping, given back as soon as it is
                                 # freed. glibc's own rule raises the size to 32 MB as such blocks are freed: the map
                                 # data's arrays then stayed in the heap, free, until the next trim. (1 MB: three times
                                 # the system time)
@@ -492,7 +492,7 @@ def apply(is_small=None):
             mapdata.MEM_MB = mb
     # every machine: a desktop's server held 13-17 GB in its eleven processes (1-1.5 GB a worker, mostly freed memory
     # its 40-65 threads' arenas kept), next to the game; a 32 GB PC with 4 cores swapped (GitHub #496, 2026-10-30)
-    _malloc_small(SMALL_TRIM_S if is_small else TRIM_S)
+    _malloc_small(is_small)
     return is_small
 
 
@@ -1197,9 +1197,9 @@ def tree_publisher():
     threading.Thread(target=loop, daemon=True, name="mem-table").start()
 
 
-def _malloc_small(trim_s=TRIM_S):
-    """Linux (glibc): at most ARENA_MAX malloc arenas, large blocks mapped alone (MMAP_THRESHOLD), and the freed memory
-    given back every trim_s (a thread).
+def _malloc_small(is_small=False):
+    """Linux (glibc): at most ARENA_MAX malloc arenas, and the freed memory given back every TRIM_S (a thread); on the
+    small tiers every SMALL_TRIM_S, and large blocks mapped alone (MMAP_THRESHOLD).
 
     Nothing like it on Windows, measured there (josh-abrams' PR #1216; a 32-thread PC, four teleports round
     Manhattan, the server's 17 processes two minutes after the last): its heaps keep little freed memory (7.0 GB in
@@ -1215,8 +1215,9 @@ def _malloc_small(trim_s=TRIM_S):
         return
     try:
         libc.mallopt(-8, ARENA_MAX)         # M_ARENA_MAX
-        libc.mallopt(-1, TRIM_THRESHOLD)    # M_TRIM_THRESHOLD
-        libc.mallopt(-3, MMAP_THRESHOLD)    # M_MMAP_THRESHOLD
+        if is_small:
+            libc.mallopt(-1, TRIM_THRESHOLD)    # M_TRIM_THRESHOLD
+            libc.mallopt(-3, MMAP_THRESHOLD)    # M_MMAP_THRESHOLD
     except Exception:
         pass
     import threading
@@ -1224,7 +1225,7 @@ def _malloc_small(trim_s=TRIM_S):
 
     def loop():
         while True:
-            time.sleep(trim_s)
+            time.sleep(SMALL_TRIM_S if is_small else TRIM_S)
             try:
                 libc.malloc_trim(0)
             except Exception:
