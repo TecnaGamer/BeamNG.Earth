@@ -131,7 +131,7 @@ class Runner:
             with open(os.path.join(self.dir(aid), STATE), encoding="utf-8") as f:
                 d = json.load(f)
             return d if isinstance(d, dict) and _SAFE.fullmatch(str(d.get("file", ""))) else None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
 
     def save_state(self, aid, **kw):
@@ -149,10 +149,12 @@ class Runner:
         return st if st and os.path.isfile(os.path.join(self.dir(aid), st["file"])) else None
 
     def remove(self, aid):
-        """Stop it and delete its files (its data folder too: the add-on's own records live beside it)."""
-        self.stop(aid)
+        """Stop it and delete its files (its data folder too: the add-on's own records live beside it). A start under
+        way ends first, so what it started is stopped."""
         import shutil
-        shutil.rmtree(self.dir(aid), ignore_errors=True)
+        with self.starting:
+            self.stop(aid)
+            shutil.rmtree(self.dir(aid), ignore_errors=True)
 
     # --- running ---
     def running(self, aid):

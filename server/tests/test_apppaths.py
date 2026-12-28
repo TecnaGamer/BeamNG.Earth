@@ -196,8 +196,10 @@ class ConfirmTest(unittest.TestCase):
         self.assertFalse(set(apppaths.ALLOW_WORD) <= set("wasd "), "more than the driving keys")
 
     def test_the_next_tool_when_one_does_not_start(self):
-        for broken in ((1, b"", b"zenity: error while loading shared libraries: x"), (255, b"", b"unknown option"),
-                       (-11, b"", b""), OSError()):
+        for broken in ((1, b"", b"zenity: error while loading shared libraries: x"),
+                       (1, b"", b"Gtk-WARNING **: cannot open display: :0"),
+                       (1, b"", b"(zenity:7): Gtk-WARNING **: 10:00:00.000: Failed to open display"),
+                       (255, b"", b"unknown option"), (-11, b"", b""), OSError()):
             self.assertEqual(self.ask({"zenity": broken, "kdialog": (0, b"allow\n", b"")}), "yes")
             self.assertEqual(self.ask({"zenity": broken}, tools=("zenity",)), "none")
 
@@ -270,6 +272,28 @@ class ApprovalsTest(unittest.TestCase):
         os.makedirs(a.path)             # (a file that cannot be opened)
         with self.assertRaises(OSError):
             a.forget("a")
+
+    def test_forgotten_while_the_question_is_open(self):
+        for full in (False, True):
+            with self.subTest(full=full):
+                def confirm(*args):
+                    if full:
+                        with mock.patch.object(a, "_read", side_effect=OSError("disk")), self.assertRaises(OSError):
+                            a.forget("a")
+                    else:
+                        a.forget("a")
+                    return "yes"
+                a = apppaths.Approvals(self.dd, confirm=confirm, run="1")
+                self.assertEqual(a.ask("a", "t"), "removed")
+                self.assertFalse(a.allowed("a"))
+                a.confirm = lambda *args: "yes"
+                since = a.forgets("a")
+                a.forget("b")
+                self.assertEqual(a.ask("a", "t", since=since), "yes", "asked again; another key's does not matter")
+                a.forget("a")
+                a.confirm = mock.Mock(side_effect=AssertionError)
+                self.assertEqual(a.ask("a", "t", since=since), "removed", "forgotten before the window: none opens")
+        self.assertIn("Remove was pressed", apppaths.answer_text("removed", "--x"))
 
     def test_a_no_holds_for_the_run(self):
         self.assertEqual(self.make("no").ask("a", "t"), "no")

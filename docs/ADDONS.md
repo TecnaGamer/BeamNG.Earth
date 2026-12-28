@@ -732,7 +732,8 @@ press Enter; anything else, or an empty box, is a No (on a Steam Deck in Desktop
 A Yes covers that repository's later installs, updates and starts, and is kept in `<data>/approvals.json`
 (`apppaths.Approvals`).
 **Remove** stops the program, forgets the Yes, then deletes the files; when the Yes cannot be taken back (a full disk),
-the files stay and the page says to press Remove again. After a No the same question comes again only once
+the files stay and the page says to press Remove again. A **Remove** pressed while the question is open wins over its
+answer: no Yes is kept and nothing starts. After a No the same question comes again only once
 BeamNG.Earth itself was closed and started again, and that program's **Starts with BeamNG.Earth** is turned off if the
 No was given at the app's start; a question left unanswered can be asked once more. The notice's agreement in the game
 (`consent`) is separate and does not count as this permission.
@@ -747,7 +748,8 @@ repository. A copy without a matching record (installed by an older version, cha
 another repository's) gets one when its SHA-256 is that of the entry's local file or of one of its repository's last
 releases; otherwise it does not start until **Update**, which the page offers for a changed file of the latest release
 too (the add-on's own data stays). While GitHub cannot be reached for that check, the copy stays off and **Start** says
-so; it is checked again at the next **Start**, or when the app starts for a program that starts with it.
+so; it is checked again at the next **Start**, or when the app starts for a program that starts with it. When GitHub has
+no such repository any more, **Start** says that instead.
 
 For authors: `uiAddonInstall(id, true)` and `uiAddonManage(id, 'start')` work as before. While the window waits the
 add-on's status stays `progress` (with a text that says so), for up to about 80 seconds more than the download takes; a

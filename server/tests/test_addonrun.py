@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 import hashlib
@@ -467,6 +468,70 @@ class PermissionTest(unittest.TestCase):
         self.assertEqual(seen, [False], "taken back before the files go")
         self.assertIsNone(a.runner.installed("tool"))
 
+    def test_remove_with_a_damaged_record(self):
+        self.release(self.REPO, "v1")
+        self.local(self.entry(added=True))
+        a = self.make()
+        key, d = apppaths.addon_key(self.REPO), a.runner.dir("tool")
+        records = [json.dumps({"file": "tool.py", "source": s}) for s in
+                   ({"repo": [self.REPO]}, {"repo": {"a": 1}}, {"repo": 3}, {"repo": "no repository"}, {}, [self.REPO],
+                    "x", None)]
+        for text in records + ["{", "[]", '{"file": ["tool.py"]}', "[" * 200000]:
+            with self.subTest(text[:60]):
+                a.stage("tool", consent=True)
+                self.assertTrue(a.approvals.allowed(key))
+                with open(os.path.join(d, addonrun.STATE), "w") as f:
+                    f.write(text)
+                a.run_op("tool", "uninstall")
+                self.assertFalse(os.path.exists(d))
+                self.assertFalse(a.approvals.allowed(key))
+
+    def test_remove_while_the_question_is_open(self):
+        self.release(self.REPO, "v1", b"print(1)")
+        self.release(self.REPO, "v2", b"print(2)")
+        self.local(self.entry(added=True))
+        texts = []
+
+        def window(title, text, yes, no):
+            texts.append(text)
+            a.run_op("tool", "uninstall")
+            return "yes"
+        a = self.make(window=window)
+        key = apppaths.addon_key(self.REPO)
+        for fn, args, kw in ((a.run_op, ("tool", "start"), {}), (a.stage, ("tool",), {"consent": True})):
+            with self.subTest(fn.__name__):
+                self.old_install(a, b"print(1)")
+                self.refused("Remove was pressed", fn, *args, **kw)
+                self.assertFalse(a.approvals.allowed(key))
+                self.assertFalse(os.path.exists(a.runner.dir("tool")))
+        self.assertEqual(len(texts), 2)
+
+        def blocked(aid):                   # (removed after Start's look at the files, before the window)
+            a.run_op("tool", "uninstall")
+            return addons.NO_PERMISSION
+        self.old_install(a, b"print(1)")
+        with mock.patch.object(a, "_blocked", side_effect=blocked):
+            self.refused("Remove was pressed", a.run_op, "tool", "start")
+        self.assertEqual(len(texts), 2, "no window for a program that is gone")
+        self.assertFalse(a.approvals.allowed(key))
+
+    def test_remove_during_a_start_stops_it(self):
+        ts = []
+
+        def allow(aid):
+            ts.append(threading.Thread(target=r.remove, args=(aid,)))
+            ts[0].start()
+            ts[0].join(0.3)
+            return ""
+        r = addonrun.Runner(os.path.join(self.data, "addons"), allow=allow)
+        r.save_state("tool", file="tool.py")
+        with open(os.path.join(r.dir("tool"), "tool.py"), "w") as f:
+            f.write("print(1)")
+        r.start("tool")
+        ts[0].join(20)
+        self.assertFalse(r.running("tool"))
+        self.assertFalse(os.path.exists(r.dir("tool")))
+
     def test_no_approvals_no_added_program(self):
         self.release(self.REPO, "v1")
         self.local(self.entry(added=True))
@@ -566,6 +631,30 @@ class PermissionTest(unittest.TestCase):
             self.refused("not been able to check", a.run_op, "tool", "start")
         a.run_op("tool", "start")
         self.assertEqual((self.popen.call_count, self.window.texts), (1, []))
+
+    def test_an_old_install_of_a_repository_that_is_gone(self):
+        self.release(self.REPO, "v1")
+        a = self.make(self.entry())
+        self.old_install(a, b"print(1)")
+        del a.github.get                    # (GitHubCache's own again, on the answers below)
+        url = a._releases_url(a.entry("tool"))
+        gone = addons.netfetch.NotFound(f"{url}: HTTP 404", url, "api.github.com", status=404)
+        a.github.net = mock.Mock()
+        a.github.net.get.side_effect = gone
+        for copy in (False, True):          # (then with an old copy of its releases on disk)
+            with self.subTest(copy=copy):
+                if copy:
+                    a.github._write({"url": url, "etag": "", "at": 0, "body": "[]"})
+                with self.assertRaises(addons.AddonError) as got:
+                    a.run_op("tool", "start")
+                self.assertIn("no public repository someone/tool", str(got.exception))
+                self.assertNotIn("can be reached", str(got.exception))
+        self.popen.assert_not_called()
+        a.github.net.get.side_effect = None
+        a.github.net.get.return_value = types.SimpleNamespace(
+            status=200, headers={}, body=json.dumps(self.rels[self.REPO]).encode())
+        a.run_op("tool", "start")
+        self.assertEqual((self.popen.call_count, a.github.gone), (1, set()), "there again")
 
     def test_an_older_versions_update_leaves_no_valid_source(self):
         """An older BeamNG.Earth writes the file and its sha256, and leaves "source" as it was."""

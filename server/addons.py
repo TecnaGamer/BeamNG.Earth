@@ -137,6 +137,8 @@ NO_SOURCE = ("BeamNG.Earth cannot tell where the installed copy came from: press
              "(its own data stays)")
 NOT_CHECKED = ("BeamNG.Earth has not been able to check the installed copy yet: {why}. Press Start again once GitHub "
                "can be reached")
+NOT_THERE = ("BeamNG.Earth cannot check the installed copy, so it does not start: GitHub has no public repository "
+             "{repo} now (it was deleted or made private)")
 NO_PERMISSION = "it needs your permission first: press Start"
 
 
@@ -361,6 +363,7 @@ class GitHubCache:
     def __init__(self, folder, net, clock=time.time):
         self.folder, self.net, self.clock = folder, net, clock
         self.lock = threading.Lock()
+        self.gone = set()           # the URLs GitHub's last answer to was "not there" (404 / 410)
 
     def _path(self, url):
         return os.path.join(self.folder, hashlib.sha1(url.encode()).hexdigest()[:20] + ".json")
@@ -412,10 +415,13 @@ class GitHubCache:
                         raise
                     time.sleep(RETRY_S * (attempt + 1))
         except (netfetch.FetchError, OSError) as e:
+            if isinstance(e, netfetch.NotFound):
+                self.gone.add(url)
             if have:
                 log.info("add-ons: %s: %s; the copy on disk (%.0f h old)", url, e, (now - have.get("at", 0)) / 3600)
                 return have["body"], now - have.get("at", 0), True
             raise AddonError(f"GitHub did not answer ({e})") from e
+        self.gone.discard(url)
         if r.status == 304 and have:
             have["at"] = now
         else:
@@ -584,6 +590,9 @@ class Addons:
         with self.lock:
             return url in self._links
 
+    def _releases_url(self, e):
+        return f"{API}{e['repo']}/releases?per_page={RELEASES_N}"
+
     def _releases(self, e, fresh=False):
         """(releases, age, stale): a local entry's file first (the one Install takes), then GitHub's (the changelog;
         none when GitHub does not answer)."""
@@ -598,7 +607,7 @@ class Addons:
                       "asset": {"name": os.path.basename(p), "url": "", "size": st.st_size, "sha256": self._hash(p),
                                 "path": p}}
         try:
-            body, age, stale = self.github.get(f"{API}{e['repo']}/releases?per_page={RELEASES_N}", fresh=fresh)
+            body, age, stale = self.github.get(self._releases_url(e), fresh=fresh)
             rels = releases(e, body)
         except AddonError:
             if lo is None:
@@ -886,7 +895,7 @@ class Addons:
         """The installed file's source recorded when it has none (see _source) or another repository's, but its SHA-256
         is that of entry e's local file or of one of its repository's releases: then that is what it is. Else it stays
         as it is and does not start (NO_SOURCE). Returns "", or NOT_CHECKED's text when GitHub's present releases could
-        not be read to tell (a local file has its Update without them)."""
+        not be read to tell, NOT_THERE's when it has no such repository (a local file has its Update without them)."""
         st = self.runner.installed(e["id"])
         if st is None or self._own_source(e, st):
             return ""
@@ -895,23 +904,29 @@ class Addons:
             rels, _, stale = self._releases(e)
         except (AddonError, OSError) as err:
             log.info("add-ons: %s: its installed copy's source not found: %s", e["id"], err)
-            return NOT_CHECKED.format(why=err) if isinstance(err, AddonError) else ""
+            return self._not_checked(e, err) if isinstance(err, AddonError) else ""
         for r in rels:
             if r["asset"] and r["asset"]["sha256"] == sha and not self._game_folder_file(r["asset"]):
                 self.runner.save_state(e["id"], source=self._record(e, sha))
                 return ""
         if stale and not any(r.get("local") for r in rels):
-            return NOT_CHECKED.format(why="GitHub did not answer")
+            return self._not_checked(e, "GitHub did not answer")
         return ""
 
-    def _ask(self, e, file, progress=None):
+    def _not_checked(self, e, why):
+        if self._releases_url(e) in self.github.gone:
+            return NOT_THERE.format(repo=e["repo"])
+        return NOT_CHECKED.format(why=why)
+
+    def _ask(self, e, file, progress=None, since=None):
         """The player's Yes to running programs of entry e's repository: kept from before, or asked now in a window
-        outside the game. Raises NotAllowed. progress(0, 0, text): told while the window waits."""
+        outside the game. Raises NotAllowed. progress(0, 0, text): told while the window waits. since:
+        Approvals.ask's."""
         ap = _apppaths()
         shown = file if len(file) <= 60 else f"{file[:28]}...{file[-29:]}"
         got = "none" if self.approvals is None else self.approvals.ask(
             ap.addon_key(e["repo"]), ASK_RUN.format(repo=e["repo"], file=shown),
-            opening=(lambda: progress(0, 0, ap.WAITING)) if progress else None)
+            opening=(lambda: progress(0, 0, ap.WAITING)) if progress else None, since=since)
         if got != "yes":
             log.info("add-ons: %s (github.com/%s) not allowed to run: %s", e["id"], e["repo"], got)
             raise NotAllowed(ap.answer_text(got, f"--allow-addon {e['repo']}"), got)
@@ -919,11 +934,14 @@ class Addons:
 
     def _start(self, e, progress=None):
         """Start entry e's installed file, the player asked first when it needs that. Raises AddonError / RuntimeError."""
+        # (before the look at its files: a Remove from here on ends the question)
+        since = self.approvals.forgets(_apppaths().addon_key(e["repo"])) if self.approvals is not None else None
         why = self._find_source(e)
         if why:
             raise AddonError(why)
-        if self.runner.installed(e["id"]) and self._blocked(e["id"]) == NO_PERMISSION:
-            self._ask(e, self.runner.state(e["id"])["file"], progress)
+        st = self.runner.installed(e["id"])
+        if st and self._blocked(e["id"]) == NO_PERMISSION:
+            self._ask(e, st["file"], progress, since)
         self.runner.start(e["id"], *self.run_args(e))
 
     def install_companion(self, aid, consent=False, progress=None):
@@ -993,8 +1011,9 @@ class Addons:
                 self.runner.stop(aid)
                 if self.approvals is not None:      # (its permission goes with it: installed again, it is asked again)
                     try:                            # (first: when that cannot be saved, the files stay for a new try)
-                        for repo in {e["repo"], src.get("repo") if isinstance(src, dict) else None}:
-                            self.approvals.forget(_apppaths().addon_key(repo))
+                        key = _apppaths().addon_key         # (None for a damaged record's repository)
+                        for k in {key(e["repo"]), key(src.get("repo") if isinstance(src, dict) else None)} - {None}:
+                            self.approvals.forget(k)
                     except OSError as err:
                         raise AddonError(f"stopped, but not removed: its permission to run could not be taken back "
                                          f"({err}). Press Remove again when the disk has space and can be written") from err

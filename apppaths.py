@@ -453,7 +453,7 @@ TYPE_IT = f"To allow it, type the word {ALLOW_WORD} below and press Enter. Anyth
 
 # a dialog program that did not start (the loader's or the toolkit's own messages): not an answer
 DIALOG_BROKEN = re.compile(r"error while loading shared libraries|symbol lookup error|version `[^']*' not found|"
-                           r"cannot open display|could not connect to display", re.I)
+                           r"(?:cannot|failed to) open display|could not connect to display", re.I)
 
 
 def _confirm_commands(title, text, yes, no):
@@ -524,6 +524,7 @@ _ANSWERS = {
     "timeout": "No answer in the window outside the game. Press the button again to be asked once more.",
     "busy": "Another question from BeamNG.Earth is already open outside the game. Answer that one first.",
     "unsaved": "Your answer could not be saved (is the disk full?).",
+    "removed": "Remove was pressed in the meantime: nothing was allowed or started.",
     "none": "This needs your permission outside the game, and no window can be shown here. On a Steam Deck, start "
             "BeamNG.Earth once in Desktop Mode and press the button there. Otherwise start it once with {option}."}
 
@@ -591,6 +592,7 @@ class Approvals:
         self.confirm = confirm
         self.run = str(run or os.environ.get("BNGEARTH_PARENT") or os.getpid())
         self._unsaved = None        # this run's refusals when the file could not be written
+        self._forgets = {}          # key -> how often forget() was called for it (forgets)
 
     def _read(self):
         try:
@@ -616,17 +618,26 @@ class Approvals:
         with _locked(self.path):
             return bool(key) and key in self._read()[0]
 
-    def allow(self, key):
-        """Keep a Yes (OSError when it cannot be written)."""
+    def forgets(self, key):
+        """How often key was forgotten here: a Yes asked for before the last time does not count (allow, ask: since)."""
+        return self._forgets.get(key, 0)
+
+    def allow(self, key, since=None):
+        """Keep a Yes (OSError when it cannot be written). since: forgets(key) when it was asked for; False, and
+        nothing kept, when key was forgotten after that."""
         with _locked(self.path):
+            if since is not None and self.forgets(key) != since:
+                return False
             allowed, items = self._read()
             allowed[key] = time.strftime("%Y-%m-%d")
             items.pop(key, None)
             self._write(allowed, items)
+            return True
 
     def forget(self, key):
         """Take a Yes back (OSError when the file cannot be read or written: the Yes may still be there)."""
         with _locked(self.path):
+            self._forgets[key] = self.forgets(key) + 1      # (first: a question open now is over either way)
             with contextlib.suppress(FileNotFoundError):
                 open(self.path, "rb").close()       # (_read takes a file it cannot open for an empty one)
             allowed, items = self._read()
@@ -642,11 +653,14 @@ class Approvals:
             except OSError:
                 self._unsaved = items
 
-    def ask(self, key, text, keep=True, opening=None):
+    def ask(self, key, text, keep=True, opening=None, since=None):
         """The player's answer to text: "yes" at once when key is allowed already, else from the window (opening():
-        called just before it opens). keep: a Yes holds from then on. Otherwise "no", "timeout" (may be asked once
-        more), "limit" (asked enough in this run), "busy" (another question is open), "none" (no window here) or
-        "unsaved"."""
+        called just before it opens). keep: a Yes holds from then on, unless key was forgotten after since
+        (forgets(key), by default as it is now). Otherwise "no", "timeout" (may be asked once more), "limit" (asked
+        enough in this run), "busy" (another question is open), "none" (no window here), "unsaved" or "removed"
+        (forgotten meanwhile)."""
+        if since is None:
+            since = self.forgets(key)
         if keep and self.allowed(key):
             return "yes"
         if not _window.acquire(blocking=False):
@@ -661,12 +675,15 @@ class Approvals:
                 return "no"
             if len(before) >= ASK_TIMEOUTS or sum(len(v) for v in items.values()) >= ASK_MAX:
                 return "limit"
+            if keep and self.forgets(key) != since:
+                return "removed"
             if opening:
                 opening()
             got = self.confirm("BeamNG.Earth", text, "Allow", "Don't allow")
             if got == "yes" and keep:
                 try:
-                    self.allow(key)
+                    if not self.allow(key, since):
+                        return "removed"
                 except OSError:
                     return "unsaved"
             elif got in ("no", "timeout"):
