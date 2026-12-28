@@ -969,11 +969,24 @@ pub fn seed_roads(depth_mm: i64, dz: i64, regime: i64) -> [Road; 2 * CLASSES] {
     })
 }
 
+/// The snow (mm) that lay at s before the hour of the replay's first record r: a depth is the one at the hour's end, the
+/// hour's own fall in it (at the new snow's density), and the replay lays that fall on the roads itself. Counted twice it
+/// stood on the unsalted roads for the one hour the window started at a fall (Codex's third review).
+pub fn depth_before(depth_mm: i64, r: &[i32], s: &Site) -> i64 {
+    let h = downscale(r, s);
+    (depth_mm - (h.snow * 10 / new_density(h.t, h.wind))).max(0)
+}
+
+/// The roads a replay starts with at a site: seed_roads of the snow at the cell's height before the first record's hour.
+pub fn start_roads(first: &[i32], s: &Site, regime: i64) -> [Road; 2 * CLASSES] {
+    let before = depth_before(field(first, F_DEPTH, 0), first, &Site { z: s.z_cell, built: 0, ..*s });
+    seed_roads(before, s.z as i64 - s.z_cell as i64, regime)
+}
+
 /// The road classes P0..P4, then their bridge variants, through the records up to `upto` (inclusive) from the first
-/// record's lying snow (seed_roads; roads keep under 10 days of memory otherwise: the window replays them, plan 2.10).
+/// record's lying snow (start_roads; roads keep under 10 days of memory otherwise: the window replays them, plan 2.10).
 pub fn run_roads(recs: &[&[i32]], upto: usize, s: &Site, regime: i64) -> [RoadOut; 2 * CLASSES] {
-    let first = recs.first().map(|r| field(r, F_DEPTH, 0)).unwrap_or(0);
-    let mut roads = seed_roads(first, s.z as i64 - s.z_cell as i64, regime);
+    let mut roads = recs.first().map(|r| start_roads(r, s, regime)).unwrap_or_default();
     let mut last = Hour::default();
     for (i, r) in recs.iter().enumerate().take(upto + 1) {
         let h = downscale(r, s);
@@ -1315,7 +1328,7 @@ pub fn selftest(seed: u64, n: usize) -> u64 {
     let mut grounds: Vec<Ground> = sites.iter().map(|s| Ground::seed(field(recs[0], F_DEPTH, 0), s.z as i64 - 500))
                                         .collect();
     let road_site = Site { z: 520, z_cell: 500, lat_e2: 4500, built: 300, forest: false, aspect: 0 };
-    let mut roads: [_; 5] = std::array::from_fn(|regime| seed_roads(field(recs[0], F_DEPTH, 0), 20, regime as i64));
+    let mut roads: [_; 5] = std::array::from_fn(|regime| start_roads(recs[0], &road_site, regime as i64));
     let mut bins = vec![-1i64; sites.len()];
     for (i, r) in recs.iter().enumerate() {
         for (k, s) in sites.iter().enumerate() {
@@ -2013,6 +2026,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_windows_first_fall_is_not_counted_twice() {
+        // Codex's third review: 6 mm of water in one hour, then dry at -6 degC. The window that starts at that hour has the
+        // fall in its first record's depth and as its first hour: the unsalted roads lay under both (P4 of M2 at 32, 68 and
+        // 39 mm from hours 23, 24 and 25). It is as the window before it, whether the fall came on bare ground or old snow
+        for (old, hours) in [(0, 1), (300, 10)] {
+            let f = series(&[(14, -600, 0, 0, -600), (hours, -600, old, 1000, -600), (24 - hours, -600, 0, 0, -600),
+                             (1, -600, 600, 1000, -600), (300, -600, 0, 0, -600)]);
+            for regime in 0..=4 {
+                let at = |s: usize| run_roads(&rows(&window(&f, s)), 239, &FLAT, regime);
+                let outs = [37, 38, 39].map(at);
+                for k in (0..2 * CLASSES).filter(|&k| !salted(regime, k % CLASSES)) {
+                    let d = outs.map(|o| o[k].depth);
+                    assert!((d[1] - d[0]).abs() * 10 <= d[0], "old {old} M{regime} road {k}: {d:?}");
+                    assert!((d[2] - d[0]).abs() * 3 <= d[0], "old {old} M{regime} road {k}: {d:?}"); // (as the other tests')
+                }
+            }
+        }
+        // at another height too: 80 mm that all fell in the hour lie on no road before it, up or down the mountain
+        let mut f = series(&[(1, -600, 600, 1000, -600), (239, -600, 0, 0, -600)]);
+        let bare = [-300, 0, 900].map(|dz| run_roads(&rows(&f), 0, &Site { z: 300 + dz, ..FLAT }, 2));
+        f[F_DEPTH] = 80;
+        assert_eq!([-300, 0, 900].map(|dz| run_roads(&rows(&f), 0, &Site { z: 300 + dz, ..FLAT }, 2)), bare);
     }
 
     #[test]

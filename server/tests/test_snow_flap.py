@@ -358,6 +358,45 @@ class LookChangeTest(unittest.TestCase):
             S._tile_done(srv, ck, fut, lease)
             self.assertEqual((fut.result().stale, queued), (stale, [ck] * stale), px)
 
+    def test_a_change_through_a_render_at_the_colour_cap_is_made_again(self):
+        """Codex's third review: a sharper render that is still stale for a colour correction (its region pending though
+        its status says ready) at the last of its RETEX_REPEAT attempts skipped the check for a snow change since its
+        start: the scheduler dropped it and the old road snow stayed. The change starts the count over, once: the
+        renders after it, no snow change among them, stop at the cap again. A change that leaves its look alone starts
+        nothing over."""
+        import earthd
+        import surface
+        if not surface.far_photo_roads(256.0, 1024):
+            self.skipTest("roads not painted in the ground (BNGE_ROADS_IN_GROUND=0)")
+        tile, ck, cap = SimpleNamespace(level=0, size=256.0, distance=lambda *_: 0.0), (1, "k"), earthd.RETEX_REPEAT
+        a, b = table(self.ROWS, (0, 5, 5, 5, 8) * 3), table(self.ROWS, (0, 5, 5, 6, 8) * 3)
+        for px, again in ((1024, cap), (128, 0)):
+            old = self.built(tile, 64).result()
+            old.stale, old.retex_repeat = True, cap - 1
+            S, srv, _queued = self.server({ck: old})
+            srv.anchors = {1: object()}
+            srv._cm_unwait = srv._send_retex = lambda *a: None
+            srv.degraded_fails, srv.degraded_retry, srv.cm_waiting, srv.retex_todo = {}, {}, {}, set()
+            srv.retex_stats = {"dropped": 0}
+            srv._region_status = lambda rk: True
+            srv._retex_viewers = lambda ck: [SimpleNamespace(view_focus=(0.0, 0.0))]
+            srv.retex_request = lambda ck, pump=True: srv.retex_todo.add(ck)
+
+            def render(change=None):
+                srv.retex_todo.discard(ck)
+                lease = farowner.admit(srv, ck, "retex")
+                if change:
+                    self.assertEqual(S.snow_changed(srv, fields=change), 0, "the texture it has draws no roads")
+                fut = self.built(tile, px)
+                fut.result().stale, fut.result().cm_pending = True, frozenset({"region"})
+                S._tile_done(srv, ck, fut, lease)
+            render((a, b))
+            renders = 0
+            while S._retex_pick(srv) == ck and renders < 3 * cap:
+                render()
+                renders += 1
+            self.assertEqual(renders, again, px)
+
     def test_a_first_render_through_a_change_is_made_again(self):
         """Codex on 17fb1d0e: a FIRST build (nothing cached yet) submitted before a snow change read the old state;
         when it is in it is stale (the far stream sends it and asks for its re-render, farstate.rs), unless the change

@@ -104,7 +104,7 @@ fn replay(f: &[i32], upto: usize, site: Site, regime: i64) -> (KeyOut, KeyOut) {
     let hours: Vec<_> = f.chunks_exact(NF).map(|row| snow::downscale(row, &site)).collect();
     let depth = f.get(snow::F_DEPTH).copied().filter(|d| *d != MISSING).unwrap_or(0);
     let mut ground = snow::Ground::seed(depth as i64, (site.z - site.z_cell) as i64);
-    let mut roads = snow::seed_roads(depth as i64, (site.z - site.z_cell) as i64, regime);
+    let mut roads = f.chunks_exact(NF).next().map(|r| snow::start_roads(r, &site, regime)).unwrap_or_default();
     let mut current = KeyOut { levels: [0; NL], wet: 0, bin: -1 };
     let mut previous = current;
     for (i, h) in hours.iter().enumerate().take(upto.saturating_add(1)) {
@@ -503,6 +503,21 @@ mod tests {
         let (f, _r, zc) = synth("snowline", z).unwrap();
         let n = f.len() / NF;
         (f, n - 1, zc)
+    }
+
+    #[test]
+    fn a_fall_in_the_windows_first_hour_counts_once() {
+        // the first record's depth has its own hour's fall in it (snow.rs start_roads): 80 mm of it are that hour's 6 mm of
+        // water, so the first hour's road levels are as over bare ground
+        let levels = |depth: i32| {
+            let mut r = [MISSING; NF];
+            (r[snow::F_T2M], r[snow::F_HOUR], r[snow::F_MONTH], r[snow::F_PRECIP]) = (-600, 0, 1, 600);
+            r[snow::F_DEPTH] = depth;
+            let site = Site { z: 300, z_cell: 300, lat_e2: 4500, ..Site::default() };
+            (0..5).map(|regime| replay(&r, 0, site, regime).1.levels[..P_WALK].to_vec()).collect::<Vec<_>>()
+        };
+        assert_eq!(levels(80), levels(0));
+        assert_ne!(levels(400), levels(0)); // (old snow under it)
     }
 
     #[test]

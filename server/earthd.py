@@ -8719,10 +8719,12 @@ class Server:
             self.retex_request(ck, pump=False)
         for rk, st in events:
             self._cm_settle(ck, rk, st, pump=False)
-        if moved and info.material is not None and info.texture is not None and not info.stale and \
+        if moved and info.material is not None and info.texture is not None and \
                 Server._snow_since(self, gen0, ck, info):
             # (submitted before a snow change that changes its look, a first build or a restore too: it may have read
-            # the old state; stale before the far stream sends it, which then asks for its re-render: farstate.rs)
+            # the old state; stale before the far stream sends it, which then asks for its re-render: farstate.rs. One
+            # stale for a region's correction too: at the RETEX_REPEAT cap _retex_pick dropped it and the old snow
+            # stayed. The count starts over once a change: the next render is admitted under the new generation)
             info.stale, info.retex_repeat = True, 0
             self.retex_request(ck, pump=False)
         self._far_redo(lease, pump=False)

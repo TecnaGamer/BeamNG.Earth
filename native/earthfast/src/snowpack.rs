@@ -1186,7 +1186,8 @@ pub fn sample_inputs(x: &mut u64) -> SampleInputs {
 /// A cell as the builder would make it from at least SAMPLE_LEAD + hours + SNOW_LOOKAHEAD forcing records
 /// and drawn inputs: the S1 field's tables hour by hour (cell_table with its settling chain, warmed 4 evaluations before H0),
 /// the state entering H0 (run_band_state's packs at the record before H0, the chain's bins, the roads from the same
-/// seed depth at the window's start: snow::seed_roads), the window's forcing; satellite days from `x`.
+/// seed depth at the window's start less that hour's own fall: snow::depth_before), the window's forcing; satellite days
+/// from `x`.
 pub fn sample_cell(recs_flat: &[i32], hours: usize, ci: u16, cj: u16, inp: &SampleInputs, x: &mut u64) -> Cell {
     let recs = snow::rows(recs_flat);
     let lat_e2 = lat_e2_of(cj);
@@ -1211,7 +1212,7 @@ pub fn sample_cell(recs_flat: &[i32], hours: usize, ci: u16, cj: u16, inp: &Samp
         let site = band_site(z, z_cell, lat_e2);
         let seed = snowfield::seed_at(&inp.seed, z as i64);
         let (ground, _) = snowfield::run_band_state(&recs, SAMPLE_LEAD - 1, z, z_cell, lat_e2, seed);
-        let mut roads = snow::seed_roads(seed, 0, inp.regime as i64);
+        let mut roads = snow::seed_roads(snow::depth_before(seed, recs[0], &site), 0, inp.regime as i64);
         for r in 0..SAMPLE_LEAD {
             step_roads(&mut roads, &recs, r, &site, inp.regime as i64);
         }
@@ -1687,7 +1688,8 @@ mod tests {
             for row in 0..c.n_rows() {
                 let z = (c.k_lo as i32 + row as i32) * BAND_M;
                 let site = band_site(z, c.z_cell as i32, c.lat_e2());
-                let mut roads = snow::seed_roads(snowfield::seed_at(&inp.seed, z as i64), 0, c.regime as i64);
+                let seed = snow::depth_before(snowfield::seed_at(&inp.seed, z as i64), recs[0], &site);
+                let mut roads = snow::seed_roads(seed, 0, c.regime as i64);
                 let full: Vec<_> = (0..SAMPLE_LEAD + 36).map(|i| {
                     step_roads(&mut roads, &recs, i, &site, c.regime as i64);
                     road_outputs(&roads, &snow::downscale(recs[i], &site))
@@ -1724,6 +1726,27 @@ mod tests {
             assert_eq!((s.loose + s.packed > 0, depth.contains(&o.depth)), (k % CLASSES >= 3, true), "{k} {s:?} {o:?}");
         }
         assert!(check_state(&c.state[row]).is_ok());
+    }
+
+    #[test]
+    fn a_cold_starts_first_fall_counts_once() {
+        // 80 mm at the cold start, all of them that hour's fall (6 mm of water at -6 degC): the roads enter as over bare
+        // ground (snow::depth_before), not under the fall twice
+        let f: Vec<i32> = (0..SAMPLE_LEAD + 48).flat_map(|i| {
+            let mut r = [MISSING; NF];
+            (r[snow::F_T2M], r[snow::F_HOUR], r[snow::F_MONTH]) = (-600, (i % 24) as i32, 1);
+            r[snow::F_PRECIP] = if i == 0 { 600 } else { 0 };
+            r
+        }).collect();
+        let roads = |depth: i32| {
+            let mut x = 17;
+            let inp = SampleInputs { zmin: 0, zmax: 0, z_cell: 0, regime: 2, seed: snowfield::seed_profile(&[(0, depth)]),
+                                     ..sample_inputs(&mut x) };
+            let c = sample_cell(&f, 36, 640, 200, &inp, &mut x);
+            c.state.iter().map(|s| s.roads).collect::<Vec<_>>()
+        };
+        assert_eq!(roads(80), roads(0));
+        assert_ne!(roads(400), roads(0));
     }
 
     #[test]
@@ -2075,7 +2098,7 @@ mod tests {
     }
 
     /// Shared with the Python binding test on both CI platforms.
-    const SELFTEST_1_6: u64 = 9_441_992_807_713_147_589;
+    const SELFTEST_1_6: u64 = 6_581_596_832_940_474_639;
 
     #[test]
     fn selftest_golden() {
