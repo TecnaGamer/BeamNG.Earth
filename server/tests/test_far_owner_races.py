@@ -2349,7 +2349,7 @@ class AnchorPinLifetime(unittest.TestCase):
         s.grading = False
         s.repaint_retry = {}
         s.warm_place = lambda *a: None
-        s.decisions_prefetch = lambda *a: None
+        s.decisions_prefetch = s.models_prefetch = lambda *a: None
         s.anchors.clear()
         s.connections = set()
         self.gz_fails = False
