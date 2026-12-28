@@ -42,7 +42,7 @@ BUILD_SCRIPT = (
     "cmake --build /tmp/b -j\"$(nproc)\" >/dev/null; cp /tmp/b/BeamMP-Launcher /out/BeamMP-Launcher")
 EXE = "BeamMP-Launcher.exe" if IS_WIN else "BeamMP-Launcher"
 SETTINGS = "beammp.json"        # in the app's data folder: {"declined": true} once the player said no; launcher and
-                                # confirmed: the player's own launcher (remember)
+                                # confirmed: the player's own launcher (remember); refused: launchers not to use
 
 
 def _settings(data_dir):
@@ -141,9 +141,22 @@ def forget_launcher(data_dir):
     save_settings(data_dir, launcher=None, confirmed=None)
 
 
+def _refused(data_dir, but=None):
+    """The launchers the player said No to (refuse_launcher), without but."""
+    import apppaths
+    got = _settings(data_dir).get("refused")
+    return [p for p in got if isinstance(p, str) and not apppaths.same_dir(p, but)] if isinstance(got, list) else []
+
+
+def refuse_launcher(data_dir, exe):
+    """The player's No to the saved launcher exe: forgotten, and not found again by itself (find) until the player
+    chooses it or a new one is put there from here (keep_launcher, download, build_linux)."""
+    save_settings(data_dir, launcher=None, confirmed=None, refused=_refused(data_dir, but=exe) + [exe])
+
+
 def keep_launcher(data_dir, exe):
     """Keep exe (launcher_at's) as the launcher the player chose and confirmed."""
-    save_settings(data_dir, launcher=exe, confirmed=exe)
+    save_settings(data_dir, launcher=exe, confirmed=exe, refused=_refused(data_dir, but=exe))
 
 
 def remember(data_dir, path):
@@ -218,11 +231,14 @@ def find(data_dir, env=None, user_dir=None):
     """The launcher to start: BEAMMP_LAUNCHER when set, else the newest one found (by file time: an old build next to a
     new one cannot talk to BeamMP's current mod, which every launcher downloads; a v2.7.0 left in ~/BeamMP-Launcher was
     picked over a v2.8.1 build, 2026-10-24, and the game reconnected every 2 s: "Invalid lua communication").
-    None from the game's user folder (user_dir; apppaths.in_user_folder)."""
+    None from the game's user folder (user_dir; apppaths.in_user_folder), and none the player said No to
+    (refuse_launcher) but for BEAMMP_LAUNCHER's."""
     import apppaths
     env = os.environ if env is None else env
+    refused = _refused(data_dir)
     found = [p for p in candidates(data_dir, env=env) if os.path.isfile(p) and (IS_WIN or os.access(p, os.X_OK))
-             and not apppaths.in_user_folder(p, user_dir)]
+             and not apppaths.in_user_folder(p, user_dir)
+             and (p == env.get("BEAMMP_LAUNCHER") or not any(apppaths.same_dir(p, r) for r in refused))]
     if not found:
         return None
     for chosen in (env.get("BEAMMP_LAUNCHER"), remembered(data_dir)):
@@ -378,6 +394,7 @@ def download(data_dir, user_agent, say=print):
     with open(tmp, "wb") as f:
         f.write(blob)
     os.replace(tmp, dest)
+    save_settings(data_dir, refused=_refused(data_dir, but=dest))
     say(f"BeamMP: launcher {version} installed ({max(1, len(blob) // 1048576)} MB, checksum verified)")
     return dest
 
@@ -475,7 +492,7 @@ def build_linux(data_dir, user_agent, say=print, run=None, tool=None):
         shutil.copyfile(built, dest + ".part")
         os.chmod(dest + ".part", 0o755)
         os.replace(dest + ".part", dest)
-    save_settings(data_dir, builtFrom=sha, rebuild=False)
+    save_settings(data_dir, builtFrom=sha, rebuild=False, refused=_refused(data_dir, but=dest))
     say(f"BeamMP: launcher built from BeamMP's source, commit {sha[:8]}")
     return dest
 

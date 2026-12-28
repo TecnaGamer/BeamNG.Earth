@@ -505,6 +505,25 @@ class PermissionTest(unittest.TestCase):
         a.stage("tool", consent=True)
         a.run_op("tool", "start")
 
+    def test_a_damaged_file_of_the_latest_release_is_put_right_by_update(self):
+        self.release(self.REPO, "v1")
+        a = self.make(self.entry())
+        a.stage("tool", consent=True)
+        self.assertFalse(a.cards()[0]["update"])
+        d = a.runner.dir("tool")
+        with open(os.path.join(d, "drives.json"), "w") as f:
+            f.write("its own data")
+        with open(os.path.join(d, "tool.py"), "wb") as f:
+            f.write(b"print(1")
+        self.refused("press Update", a.run_op, "tool", "start")
+        c = a.cards()[0]
+        self.assertTrue(c["update"] and c["canInstall"], "the page has its Update button")
+        self.assertEqual(c["latest"], c["version"])
+        a.stage("tool", consent=True)
+        self.assertFalse(a.cards()[0]["update"])
+        a.run_op("tool", "start")
+        self.assertTrue(os.path.isfile(os.path.join(d, "drives.json")), "its own data stays")
+
     def test_an_old_install_is_known_by_its_hash_only(self):
         self.release(self.REPO, "v1", b"print(1)")
         self.release(self.REPO, "v2", b"print(2)")
@@ -592,6 +611,29 @@ class PermissionTest(unittest.TestCase):
                 a.autostart()
                 self.assertEqual(self.started(), starts, "those without a question first")
                 self.assertIs(a.runner.state("more")["autostart"], after)
+
+    def test_autostart_reads_the_online_list_only_for_a_program_set_to_start(self):
+        self.release(self.REPO, "v1")
+        a = self.make(self.entry())
+        asked, get = [], a.github.get
+
+        def counted(url, accept=None, fresh=False):
+            asked.append(url)
+            if url == addons.REGISTRY_URL:
+                raise addons.AddonError("no answer")
+            return get(url, accept, fresh)
+        a.github.get = counted
+        online = mock.patch.object(addons, "REGISTRY_URL", "https://pages.example/addons.json")
+        online.start()
+        self.addCleanup(online.stop)
+        a.autostart()
+        self.old_install(a, b"print(1)")
+        a.autostart()
+        self.assertEqual(asked, [], "nothing installed, then nothing set to start")
+        a.runner.save_state("tool", autostart=True)
+        a.autostart()
+        self.assertEqual(asked[0], addons.REGISTRY_URL)
+        self.assertEqual(self.started(), ["tool"])
 
     def test_autostart_does_not_hold_the_server(self):
         import earthd

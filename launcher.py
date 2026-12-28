@@ -3537,13 +3537,14 @@ def beammp_install(user_dir, dd, ask=None):
 
 def confirm_beammp(dd, user_dir, ask=None, approvals=None):
     """A BeamMP launcher saved by an older version (bmplaunch.unconfirmed), asked about once before it is used: in a
-    window, else in this console. Yes keeps it, No forgets it; not answered, it stays unused until the next start."""
+    window, else in this console. Yes keeps it, No leaves it out from then on (bmplaunch.refuse_launcher); not answered,
+    it stays unused until the next start. Not asked while it is the one bmplaunch.find takes without the saved path."""
     import bmplaunch
     exe = bmplaunch.unconfirmed(dd)
-    if not exe or not os.path.isfile(exe):
+    if not exe or not os.path.isfile(exe) or apppaths.same_dir(bmplaunch.find(dd, user_dir=user_dir), exe):
         return
     if not exe.isprintable() or len(exe) > apppaths.SHOWN_MAX or apppaths.in_user_folder(exe, user_dir):
-        bmplaunch.forget_launcher(dd)
+        bmplaunch.refuse_launcher(dd, exe)
         say(f"  BeamMP launcher {exe!r}: not used (it is in the game's user folder, or its name cannot be shown)")
         return
     text = apppaths.ASK_BEAMMP.format(path=exe)
@@ -3556,7 +3557,8 @@ def confirm_beammp(dd, user_dir, ask=None, approvals=None):
     if got == "yes":
         bmplaunch.keep_launcher(dd, exe)
     elif got == "no":
-        bmplaunch.forget_launcher(dd)
+        bmplaunch.refuse_launcher(dd, exe)
+        say(f"  BeamMP launcher {exe}: not used from now on (--beammp-launcher PATH uses it again)")
     else:
         say(f"  BeamMP launcher {exe}: not used until it is confirmed (--beammp-launcher PATH confirms it)")
 

@@ -133,8 +133,8 @@ ASK_RUN = ("A mod or the Add-ons page in the game wants to run a program on this
            "It is not on BeamNG.Earth's own list and nobody here has checked it. It can do anything you can do on this "
            "computer. If you allow it, it can also start and update itself later without asking.\n\n"
            "Only allow it if you asked for it and trust its author.")
-NO_SOURCE = ("BeamNG.Earth cannot tell where the installed copy came from: press Update, or remove it and install it "
-             "again")
+NO_SOURCE = ("BeamNG.Earth cannot tell where the installed copy came from: press Update to install its latest release "
+             "(its own data stays)")
 NO_PERMISSION = "it needs your permission first: press Start"
 
 
@@ -657,7 +657,8 @@ class Addons:
             c.update(installed=inst["installed"], running=inst["running"], autostart=inst["autostart"],
                      version=inst.get("version", ""), canInstall=bool(best) and e["run"] is not None)
             if inst["installed"]:
-                c["update"] = bool(best) and best["asset"]["sha256"] != inst.get("sha256")
+                # (the file itself too: one changed since its install is put right by Update, its own data kept)
+                c["update"] = bool(best) and not (best["asset"]["sha256"] == inst.get("sha256") == self._file_sha(e["id"]))
                 if inst.get("exit") not in (None, 0) and not inst["running"]:
                     c["exitCode"] = inst["exit"]
                     c["logTail"] = self.runner.log_tail(e["id"], 6)
@@ -831,6 +832,14 @@ class Addons:
             raise AddonError("the file did not match its checksum (deleted)")
 
     # --- companions (a program beside the game: addonrun.Runner) ---
+    def _file_sha(self, aid):
+        """The SHA-256 of a companion's installed file as it is now, for the page ("" when it cannot be read)."""
+        st = self.runner.installed(aid)
+        try:
+            return self._hash(os.path.join(self.runner.dir(aid), st["file"])) if st else ""
+        except OSError:
+            return ""
+
     def _source(self, aid, st):
         """The recorded source {repo, sha256, added} of the installed file (st: its state), or None: none recorded (an
         install by an older version), or the file on disk is not the recorded one."""
@@ -992,7 +1001,13 @@ class Addons:
     def autostart(self):
         """The companions set to start with BeamNG.Earth, started (the server's start, in a thread of its own: the
         online list is read first, and a program without the player's permission is asked about). Those that need no
-        question first; a No turns that one's autostart off."""
+        question first; a No turns that one's autostart off. With none set to, nothing is read from the network."""
+        try:
+            ids = os.listdir(self.data)
+        except OSError:
+            ids = []
+        if not any((self.runner.state(i) or {}).get("autostart") is True for i in ids):
+            return
         self.refresh_registry()
         self.entries = self._merge(self.bundled)
         due = [e for e in self.entries

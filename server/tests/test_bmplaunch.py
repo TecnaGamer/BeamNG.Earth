@@ -54,6 +54,12 @@ class Download(unittest.TestCase):
             p = bmplaunch.download(d, "BeamNG.Earth/test", say=lambda m: None)
             self.assertEqual(p, os.path.join(d, "beammp", bmplaunch.EXE))
             self.assertEqual(Path(p).read_bytes(), blob)
+            bmplaunch.refuse_launcher(d, p)
+            with mock.patch.object(bmplaunch, "candidates", return_value=[p]), \
+                    mock.patch.object(bmplaunch, "IS_WIN", True):       # (its download is Windows' only)
+                self.assertIsNone(bmplaunch.find(d, env={}))
+                bmplaunch.download(d, "BeamNG.Earth/test", say=lambda m: None)
+                self.assertEqual(bmplaunch.find(d, env={}), p, "a new one put there is used again")
 
     def test_checksum_mismatch_keeps_nothing(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(bmplaunch, "_get", self.fake_get(b"x", "0" * 64)):
@@ -199,6 +205,24 @@ class ElsewhereInHome(unittest.TestCase):
                 self.assertEqual(bmplaunch.find(data, env={}), there)
                 self.assertEqual(bmplaunch.find(data, env={}, user_dir=user), ours)
                 self.assertEqual(bmplaunch.find(data, env={"BEAMMP_LAUNCHER": there}, user_dir=user), ours)
+
+    def test_a_refused_one_is_not_found_again(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as data:
+            newer, older = self.exe(home, "a"), self.exe(home, "b")
+            os.utime(older, (1_000_000, 1_000_000))
+            bmplaunch.save_settings(data, launcher=newer)
+            with mock.patch.object(bmplaunch, "candidates", return_value=[newer, older]):
+                self.assertEqual(bmplaunch.find(data, env={}), newer)
+                bmplaunch.refuse_launcher(data, newer)
+                self.assertIsNone(bmplaunch.unconfirmed(data))
+                self.assertEqual(bmplaunch.find(data, env={}), older)
+                self.assertEqual(bmplaunch.find(data, env={"BEAMMP_LAUNCHER": newer}), newer)
+                bmplaunch.refuse_launcher(data, older)
+                self.assertIsNone(bmplaunch.find(data, env={}))
+                self.assertEqual(bmplaunch.remember(data, newer), newer)
+                self.assertEqual(bmplaunch.find(data, env={}), newer, "chosen by the player: used again")
+                bmplaunch.forget_launcher(data)
+                self.assertEqual(bmplaunch.find(data, env={}), newer)
 
     def test_unconfirmed_path_is_not_used(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as data:

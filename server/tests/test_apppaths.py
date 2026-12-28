@@ -285,6 +285,33 @@ class ApprovalsTest(unittest.TestCase):
         t.join(20)
         self.assertEqual(got, ["yes"])
 
+    def test_two_processes_keep_all_answers(self):
+        """The launcher and the world server write the same file."""
+        code = ("import sys\nsys.path.insert(0, sys.argv[1])\nimport apppaths\n"
+                "a = apppaths.Approvals(sys.argv[2], run='1')\nprint('ready', flush=True)\nsys.stdin.readline()\n"
+                "for i in range(60):\n    a.allow(f'{sys.argv[3]}{i}')\n"
+                "a._refuse(sys.argv[3], 'no')\n")
+        ps = [subprocess.Popen([sys.executable, "-c", code, str(ROOT), self.dd, name], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, text=True) for name in "ab"]
+        try:
+            for p in ps:
+                self.assertEqual(p.stdout.readline().strip(), "ready")
+            for p in ps:
+                p.stdin.write("go\n")
+                p.stdin.flush()
+            for p in ps:
+                self.assertEqual(p.wait(60), 0)
+        finally:
+            for p in ps:
+                p.kill()
+                p.wait()
+                p.stdin.close()
+                p.stdout.close()
+        got = json.loads(Path(self.dd, apppaths.APPROVALS).read_text(encoding="utf-8"))
+        self.assertEqual(set(got["allowed"]), {f"{n}{i}" for n in "ab" for i in range(60)})
+        self.assertEqual(got["refused"]["items"], {"a": ["no"], "b": ["no"]})
+        self.assertEqual([n for n in os.listdir(self.dd) if n.endswith(".tmp")], [])
+
     def test_a_broken_file_allows_nothing(self):
         os.makedirs(self.dd)
         for text in ("{", "[]", '{"allowed": ["a"], "refused": 3}', json.dumps({"allowed": "a"})):
@@ -404,6 +431,11 @@ class LauncherTest(unittest.TestCase):
         p = mock.patch.object(launcher, "say", side_effect=self.said.append)
         p.start()
         self.addCleanup(p.stop)
+        self.home = os.path.join(self.tmp.name, "home")         # (where bmplaunch.find looks: not this PC's own)
+        p = mock.patch.dict(os.environ, {"HOME": self.home, "USERPROFILE": self.home, "BEAMMP_LAUNCHER": "", "PATH": "",
+                                         "APPDATA": os.path.join(self.home, "AppData", "Roaming")})
+        p.start()
+        self.addCleanup(p.stop)
 
     def confirm(self, answer, *where, typed=None):
         exe = os.path.join(self.tmp.name, *(where or ("tools",)), self.bm.EXE)
@@ -423,6 +455,35 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(self.confirm("none", typed="y"), "used")
         self.assertEqual(self.confirm("none", typed=""), "forgotten", "Enter is no")
         self.assertEqual(self.confirm("yes", "user", "x"), "forgotten", "in the game's user folder")
+
+    def program(self, *parts, age=0):
+        exe = os.path.join(*parts, self.bm.EXE)
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
+        Path(exe).write_bytes(b"x")
+        os.chmod(exe, 0o755)
+        os.utime(exe, (2_000_000 - age, 2_000_000 - age))
+        return exe
+
+    def test_a_saved_one_in_a_place_that_is_looked_in(self):
+        """Found there without the saved path: nothing to ask. Not the one found: asked, and a No holds."""
+        saved = self.program(self.dd, "beammp", age=1000)
+        self.bm.save_settings(self.dd, launcher=saved)
+        asked = []
+
+        def window(*a):
+            asked.append(a)
+            return "no"
+        approvals = apppaths.Approvals(self.dd, confirm=window, run="1")
+        self.launcher.confirm_beammp(self.dd, self.user, approvals=approvals)
+        self.assertEqual((asked, self.bm.find(self.dd, user_dir=self.user)), ([], saved))
+        other = self.program(self.home, *(("AppData", "Roaming", "BeamMP-Launcher") if apppaths.IS_WIN else
+                                          (".local", "bin")))
+        self.launcher.confirm_beammp(self.dd, self.user, approvals=approvals)
+        self.assertEqual((len(asked), self.bm.find(self.dd, user_dir=self.user)), (1, other))
+        os.remove(other)
+        self.assertIsNone(self.bm.find(self.dd, user_dir=self.user), "the No holds")
+        self.launcher.confirm_beammp(self.dd, self.user, approvals=approvals)
+        self.assertEqual(len(asked), 1)
 
     def test_allow_addon(self):
         self.launcher.allow_addon("Some/Tool", self.dd)

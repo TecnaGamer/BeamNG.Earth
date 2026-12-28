@@ -1606,6 +1606,32 @@ T.check(rsM.restartable == false and rsM.relaunch == core.RELAUNCH_TEXT and #rsM
   'restart: a user-folder mismatch hides the button and says relaunch')
 local okM, whyM = core.restartServer()
 T.check(okM == false and whyM == core.RELAUNCH_TEXT, 'restart: ... and the click is refused')
+do -- (the server did not keep the game's folder: a new start alone does not help, so no text says it does)
+  local said, oldGh = {}, rawget(_G, 'guihooks')
+  guihooks = { trigger = function(name, data)
+    if name == 'Message' and type(data) == 'table' and data.category == 'bngEarthUserDir' then said[#said + 1] = data.msg end
+    if oldGh and oldGh.trigger then return oldGh.trigger(name, data) end
+  end }
+  for _, kept in ipairs({ false, true }) do
+    serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b/profile/current', kept = kept })
+    for _ = 1, 40 do
+      core.onUpdate(0.05, 0.05)
+      if core._state().userDirMismatch.kept == kept then break end
+    end
+    local text = core.restartState(rMine, rOrder).relaunch
+    if kept then
+      T.check(text == core.RELAUNCH_TEXT and said[#said]:find('start BeamNG.Earth again', 1, true) ~= nil,
+        'user folder kept: a new start uses it')
+    else
+      T.check(text:find('--user-dir "/b/profile/current"', 1, true) ~= nil and text ~= core.RELAUNCH_TEXT
+        and said[#said]:find('--user-dir "/b/profile/current"', 1, true) ~= nil
+        and said[#said]:find('it will use', 1, true) == nil, 'user folder not kept: the option that names it')
+      local _, why = core.restartServer()
+      T.check(why == text, 'user folder not kept: the refused click says so too')
+    end
+  end
+  guihooks = oldGh
+end
 -- (Codex r279-round2 P2) a level start on the same socket keeps the mismatch (as it keeps the restart capability)
 core._resetKeepingConnection()
 T.check(core._state().userDirMismatch ~= nil and core.restartState(rMine, rOrder).restartable == false,

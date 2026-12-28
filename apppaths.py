@@ -12,6 +12,7 @@ the settings page's text box in the game). confirm() asks a yes / no question in
 Approvals keeps the answers (approvals.json in data_dir(): docs/ADDONS.md, "Permission to run a program"). Beside
 launcher.py (the server imports it from one folder up)."""
 import base64
+import contextlib
 import html
 import json
 import os
@@ -534,7 +535,50 @@ def answer_text(answer, option):
 
 
 _window = threading.Lock()          # one question at a time
-_file = threading.RLock()           # approvals.json's reads and writes
+_file = threading.RLock()           # approvals.json's reads and writes in this process (_locked: every process's)
+LOCK_S = 10                         # another process's lock waited for this long, then done without it
+
+
+def _try_lock(fd, on):
+    """Lock (on) or unlock the open file fd; the lock ends with its process. BlockingIOError / PermissionError: another
+    process has it."""
+    if os.name == "nt":
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK if on else msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB if on else fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def _locked(path):
+    """One reader or writer of path at a time, in this process and the others (the launcher and the world server both
+    keep answers), by a lock on path.lock. Without it where there can be none (a read-only folder)."""
+    with _file:
+        fd, locked = None, False
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+            end = time.monotonic() + LOCK_S
+            while not locked:
+                try:
+                    _try_lock(fd, True)
+                    locked = True
+                except (BlockingIOError, PermissionError):
+                    if time.monotonic() >= end:
+                        break
+                    time.sleep(0.02)
+        except OSError:
+            pass
+        try:
+            yield
+        finally:
+            if fd is not None:
+                if locked:
+                    with contextlib.suppress(OSError):
+                        _try_lock(fd, False)
+                os.close(fd)
 
 
 class Approvals:
@@ -563,31 +607,32 @@ class Approvals:
 
     def _write(self, allowed, items):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        with open(self.path + ".tmp", "w", encoding="utf-8") as f:
+        tmp = f"{self.path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"allowed": allowed, "refused": {"run": self.run, "items": items}}, f, indent=2)
-        os.replace(self.path + ".tmp", self.path)
+        os.replace(tmp, self.path)
         self._unsaved = None
 
     def allowed(self, key):
-        with _file:
+        with _locked(self.path):
             return bool(key) and key in self._read()[0]
 
     def allow(self, key):
         """Keep a Yes (OSError when it cannot be written)."""
-        with _file:
+        with _locked(self.path):
             allowed, items = self._read()
             allowed[key] = time.strftime("%Y-%m-%d")
             items.pop(key, None)
             self._write(allowed, items)
 
     def forget(self, key):
-        with _file:
+        with _locked(self.path):
             allowed, items = self._read()
             if allowed.pop(key, None) is not None:
                 self._write(allowed, items)
 
     def _refuse(self, key, answer):
-        with _file:
+        with _locked(self.path):
             allowed, items = self._read()
             items.setdefault(key, []).append(answer)
             try:
@@ -605,7 +650,7 @@ class Approvals:
         if not _window.acquire(blocking=False):
             return "busy"
         try:
-            with _file:
+            with _locked(self.path):
                 allowed, items = self._read()
             if keep and key in allowed:
                 return "yes"

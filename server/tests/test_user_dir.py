@@ -54,7 +54,7 @@ class CheckTest(unittest.TestCase):
     def test_another_folder_is_told_and_saved(self):
         sent = self.check(self.theirs.replace(os.sep, "/") + "/")
         self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0]["type"], "user_dir_mismatch")
+        self.assertEqual((sent[0]["type"], sent[0]["kept"]), ("user_dir_mismatch", True))
         self.assertEqual(os.path.normpath(sent[0]["game"]), os.path.normpath(self.theirs))
         self.assertEqual(os.path.normpath(apppaths.saved_user_dir()), os.path.normpath(self.theirs))
 
@@ -68,16 +68,22 @@ class CheckTest(unittest.TestCase):
             self.log(d)
         for d in (plain, within, around, self.dd, self.tmp.name):
             with self.subTest(d):
-                self.assertEqual([m["type"] for m in self.check(d)], ["user_dir_mismatch"], "still told")
+                self.assertEqual([(m["type"], m["kept"]) for m in self.check(d)], [("user_dir_mismatch", False)],
+                                 "still told, and that it is not kept")
                 self.assertIsNone(apppaths.saved_user_dir(), "not kept")
 
+    def test_told_when_it_could_not_be_saved(self):
+        with mock.patch.object(apppaths, "set_user_dir", side_effect=OSError("disk full")):
+            self.assertEqual([m["kept"] for m in self.check(self.theirs)], [False])
+
     def test_a_folder_inside_the_present_one_is_not_kept(self):
-        for parts, kept in ((("x",), False), (("x", "current"), False), (("..",), False), (("..", "0.41"), True)):
+        for parts, kept in ((("x",), False), (("x", "current"), False), (("..",), False),
+                            (("..", "profile", "current"), False), (("..", "0.41"), True)):
             d = os.path.normpath(os.path.join(self.ours, *parts))
             os.makedirs(d, exist_ok=True)
             self.log(d)
             with self.subTest(d):
-                self.assertEqual([m["type"] for m in self.check(d)], ["user_dir_mismatch"], "still told")
+                self.assertEqual([(m["type"], m["kept"]) for m in self.check(d)], [("user_dir_mismatch", kept)])
                 self.assertEqual(apppaths.saved_user_dir(), d if kept else None)
 
     def test_a_network_folder_is_not_looked_up(self):

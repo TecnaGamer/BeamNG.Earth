@@ -158,13 +158,18 @@ class CallersTest(unittest.TestCase):
             blockworker._write_bytes(p, pickle.dumps({"h": Folder(made)}, protocol=4))
             built = []
 
-            def content():
-                built.append(1)
-                blockworker._write_bytes(p, pickle.dumps({"h": "again"}, protocol=4))
+            def content(fresh=False):       # (asked for before: its result is there, the file as it was)
+                built.append(fresh)
+                if fresh:
+                    blockworker._write_bytes(p, pickle.dumps({"h": "again"}, protocol=4))
             with self.assertLogs("earthd.blockworker", "WARNING"):
                 self.assertEqual(blockworker._skin_inputs(key, out, content), {"h": "again"})
-            self.assertEqual(built, [1])
+            self.assertEqual(built, [False, True])
             self.assertFalse(os.path.exists(made))
+            for bad in (b"", pickle.dumps([1], protocol=4)):        # (cut short; not a dict)
+                blockworker._write_bytes(p, bad)
+                self.assertEqual(blockworker._skin_inputs(key, out, content), {"h": "again"})
+            self.assertEqual(built, [False, True] * 3)
 
     def test_airports_are_parsed_again(self):
         store = airports.Store.__new__(airports.Store)

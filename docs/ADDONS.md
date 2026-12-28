@@ -743,7 +743,8 @@ Each install records the file's source in the add-on's `installed.json` (`source
 every start (`addonrun.Runner.start`, its `allow` check) compares the file on disk with it and with the entry's
 repository. A copy without a matching record (installed by an older version, changed since, or its entry replaced by
 another repository's) gets one when its SHA-256 is that of the entry's local file or of one of its repository's last
-releases; otherwise it does not start until **Update**, or Remove and Install.
+releases; otherwise it does not start until **Update**, which the page offers for a changed file of the latest release
+too (the add-on's own data stays).
 
 For authors: `uiAddonInstall(id, true)` and `uiAddonManage(id, 'start')` work as before. While the window waits the
 add-on's status stays `progress` (with a text that says so), for up to about 80 seconds more than the download takes; a

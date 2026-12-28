@@ -3098,9 +3098,10 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
 
 @profile_step('Road geometry')
 def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried, lamp_region,
-                 country, pole_profile=None, de_junctions=False, towns_on=False, wear=None):
+                 country, pole_profile=None, de_junctions=False, towns_on=False, wear=None, fresh=False):
     """Geotile (gx, gy)'s content (_write_geo_content), from the revisit cache (kind "roadsg": its key, settings and
-    code; no anchor, no height quantum, no lift) or built in its own frame. (vfs path, chunks, info, fuel pads)."""
+    code; no anchor, no height quantum, no lift) or built in its own frame (fresh: always built, and kept in the cached
+    one's place). (vfs path, chunks, info, fuel pads)."""
     import geotiles
     import revisit
     tile = geotiles.geobox(gx, gy)
@@ -3108,7 +3109,9 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
     lamps = _lamps_key(tile.frame, tile.box)        # (before the key: records that come after it are seen below)
     k = _geo_content_key(tile.key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                          pole_profile=pole_profile, models_dir=os.path.dirname(out_dir), de_junctions=de_junctions, towns_on=towns_on, wear=wear)
-    got = revisit.load(_s.cache_dir, "roadsg", k)
+    if fresh and revisit.stale_only():      # (nothing is built in that scope)
+        raise revisit.StaleMiss("roadsg")
+    got = None if fresh else revisit.load(_s.cache_dir, "roadsg", k)
     if got is not None:
         blobs, extra = got
         for name in sorted(blobs, key=lambda name: (name == names["json"], name)):
@@ -3208,11 +3211,14 @@ def _skin_inputs(key, out_dir, content):
     from (a content restored from the revisit cache or built again, by any road process, replaces it: the German
     junction signs switched back and forth), else its session file, else content() (its content built or loaded
     again, which writes the file). None when there are none. Read as plain data (plainpickle): a file that holds
-    anything else is made again too."""
+    anything else is made again too, by content(True) when content() left or restored the same one: built anew, neither
+    the result it has already nor the revisit cache's."""
     import pickle
     import plainpickle
     p = os.path.join(out_dir, geo_names(key)["inputs"])
+    unread = []         # the last read(): the file is there and is no skin inputs
     def read():
+        unread.clear()
         sig = _file_sig(p)
         if sig is None:
             return None
@@ -3225,12 +3231,14 @@ def _skin_inputs(key, out_dir, content):
             with open(p, "rb") as f:
                 st = os.fstat(f.fileno())
                 got = plainpickle.load(f)
-        except (OSError, EOFError):
+        except OSError:
             return None
-        except pickle.UnpicklingError as e:
+        except (EOFError, pickle.UnpicklingError) as e:
             log.warning("road skin: geotile %s's inputs not read: %s", key, e)
+            unread.append(True)
             return None
         if not isinstance(got, dict):
+            unread.append(True)
             return None
         with _geo_lock:
             _geo_inputs.pop(key, None)
@@ -3246,6 +3254,9 @@ def _skin_inputs(key, out_dir, content):
         # tables alone (its info's "picnic_pending", tq532): the skin reads no props; any other says surface_short)
         revisit.apart(content, drop=_picnic_pending_of)
         got = read()
+        if unread:
+            revisit.apart(lambda: content(True), drop=_picnic_pending_of)
+            got = read()
     if got is not None:
         import revisit
         if got.get("surface_short") or (got.get("surface_until") or float("inf")) <= time.time():
@@ -4107,14 +4118,17 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
 
         near = _geo_near(gx, gy, lat, lon)
 
-        def build_content():
-            if out["content"] is not None:
+        def build_content(fresh=False):
+            if out["content"] is not None and not fresh:
                 return out["content"]
             import buildings as buildingsmod
             with buildingsmod.urgent_photos(near):      # (the tiles round the car: their roof photos first)
-                return _geo_content(gx, gy, gzoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried,
-                                    lamp_region, country, pole_profile, de_junctions=de_junctions, towns_on=towns_on,
-                                    wear=wear)
+                got = _geo_content(gx, gy, gzoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried,
+                                   lamp_region, country, pole_profile, de_junctions=de_junctions, towns_on=towns_on,
+                                   wear=wear, fresh=fresh)
+            if out["content"] is not None:      # (built anew for the skin: this one's files are in out_dir now)
+                out["content"] = got
+            return got
         if content:
             out["content"] = build_content()
             out["stages"]["content"] = last_tile_stages()

@@ -2204,7 +2204,8 @@ class Server:
         folder is elsewhere (moved in BeamNG's launcher, its own -userpath, a folder name the launcher misread) never
         finds our tiles: the car on a flat plane, "loading terrain" for good (GitHub #770). Told to the player, and
         saved for the launcher's next start (apppaths.set_user_dir) when it is one the game has run in (its log is
-        there), is apart from the app's own folder and is no other folder inside the present one."""
+        there), is apart from the app's own folder and is no other folder inside the present one. The message's "kept"
+        says whether it was: only then does a new start put it right (the mod's text)."""
         if not isinstance(game_path, str) or not game_path.strip():
             return
         game = os.path.normpath(game_path.strip())
@@ -2230,13 +2231,15 @@ class Server:
         log.error("the game's user folder is %s, but this server writes into %s: the game cannot find the world's "
                   "files (GitHub #770)%s", game, self.user_dir,
                   "; the next start uses the game's folder" if keep else
-                  "; not kept: no game log there, the app's folder, or a folder inside this one")
+                  "; not kept (no game log there, the app's folder, or a folder inside this one): start with "
+                  "--user-dir and that folder to use it")
         if keep:
             try:
                 apppaths.set_user_dir(game)
             except OSError as e:
+                keep = False
                 log.warning("could not save the game's user folder: %s", e)
-        conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir})
+        conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir, "kept": keep})
 
     def claim_sessions(self, conn, sessions):
         """hello / pose `sessions` of a connection: the session folders whose files the game's objects
