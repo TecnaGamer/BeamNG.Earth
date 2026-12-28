@@ -1,10 +1,11 @@
-"""Measured roof shards that carry a colour (New Zealand's, tools/build_lidar_roofs.py): what lod2roofs reads of them."""
+"""Measured roof shards that carry a colour (New Zealand's): what lod2roofs reads of them."""
 import io
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -34,6 +35,12 @@ def write_shards(rows, out, folder):
 class ServerTest(unittest.TestCase):
     """Shards in the tool's format are found by the server (a local folder, BNE_LOD2_DIR) for a footprint in Wellington."""
     LAT, LON = -41.2810, 174.7759
+
+    def setUp(self):
+        # (as BNE_LOD2_DIR set when the server starts: New Zealand's shards are not published)
+        p = mock.patch.object(lr, "SOURCES", tuple(c for c in lr.SOURCES if c not in lr.UNPUBLISHED) + lr.UNPUBLISHED)
+        p.start()
+        self.addCleanup(p.stop)
 
     def tile(self, rows):
         import geodesy
@@ -103,6 +110,18 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(nz.box[0] < self.LAT < nz.box[2] and nz.box[1] < self.LON < nz.box[3])
         self.assertIn(nz.credit, credits.FEATURES)
         self.assertIn(nz.credit, credits.LONG)
+
+    def test_a_shard_whose_colours_do_not_match_its_records_is_unreadable(self):
+        buf = io.BytesIO()
+        np.savez_compressed(buf, lat=np.zeros(2, np.int32), lon=np.zeros(2, np.int32), code=np.zeros(2, np.int16),
+                            height=np.zeros(2, np.uint16), roof=np.zeros(2, np.uint16), rgb=np.zeros((1, 3), np.uint8))
+        self.assertEqual(lr.decode(buf.getvalue(), False), {})
+
+
+class UnpublishedTest(unittest.TestCase):
+    @unittest.skipIf(os.environ.get("BNE_LOD2_DIR"), "a local folder's shards")
+    def test_an_unpublished_country_is_not_asked_for(self):
+        self.assertFalse({c.folder for c in lr.SOURCES} & {c.folder for c in lr.UNPUBLISHED})
 
 
 if __name__ == "__main__":

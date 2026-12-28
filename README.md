@@ -262,9 +262,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   air-conditioning units spread by roof size on shops, offices and warehouses, each kept inside the roof's outline.
 - Measured roofs from national LoD2 building models: each building's roof shape (flat, gabled, hipped, half-hipped,
   mansard, pyramidal, ...), height and roof rise fill what the map does not say, in Germany (the states' models),
-  Switzerland and Liechtenstein (swissBUILDINGS3D), Estonia and Vienna; in New Zealand measured from LINZ's
-  lidar (surface minus terrain model under LINZ's building outlines), with each roof's colour read from LINZ's
-  aerial photos. Where a model has no roof type, the shape is read from its roof faces when the data is built. A small file per ~25 km, fetched
+  Switzerland and Liechtenstein (swissBUILDINGS3D), Estonia and Vienna. New Zealand's (measured from
+  LINZ's lidar, with each roof's colour from LINZ's aerial photos) are prepared but not published yet. Where a model has no roof type, the shape is read from its roof faces when the data is built. A small file per ~25 km, fetched
   once per area; `BNE_LOD2_ROOFS=off` turns it off.
   `BNE_GRADE_GUARD=on` (off by default; Settings > Experimental > Road steepness limit) adds a last pass over a cell's road plans: roads that meet at a node get one height
   and ease to it smoothly at a grade fit for their class, and the grades the earlier passes made stay under a ceiling per class.
@@ -825,7 +824,7 @@ The repository contains only code; all map data is downloaded at runtime and cac
 - Canada: HRDEM (contains information licensed under the Open Government Licence - Canada, Natural Resources
   Canada); British Columbia: LidarBC terrain, surface models (tree heights) and orthophotos (contains
   information licensed under the Open Government Licence - British Columbia).
-- New Zealand: roof shapes, heights and colours measured from LINZ's lidar models, aerial photos and NZ Building
+- New Zealand (prepared, not published yet): roof shapes, heights and colours measured from LINZ's lidar models, aerial photos and NZ Building
   Outlines (LINZ and the councils that commissioned the surveys, CC BY 4.0), data changed.
 - Roads, buildings, water and places: Overture Maps / OpenStreetMap contributors (lane counts, widths and speed limits from OpenStreetMap via OSM US Layercake); trees from a
   canopy height model; airports from OurAirports.

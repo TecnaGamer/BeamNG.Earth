@@ -26,7 +26,7 @@ has no measured roofs of that country, keys its tiles "@none" and builds them ag
 
 A record joins the footprint it stands in, so the footprints stay the map's. What the map says itself wins: a mapped
 roof:shape or height is kept; a machine-learned height is not a mapped one and gives way to the survey's (OVER_GUESS).
-A shard may also carry the roof's colour (`rgb`, from an aerial photo: tools/build_lidar_roofs.py): it fills
+A shard may also carry the roof's colour (`rgb`, from an aerial photo: New Zealand's): it fills
 roof_color, and for a pitched roof roof_material (roof_material()), where the map has neither.
 Outside the countries' boxes, where a shard is missing, or offline: no records, today's predicted roofs. The sources and
 their licences are in CREDITS.md; each country's credit shows near its shards.
@@ -81,9 +81,15 @@ SOURCES = (
     Country("ch", "lod2-ch", (45.8, 5.9, 47.85, 10.55), "roof:lod2-ch", 1),        # swissBUILDINGS3D: CH and Liechtenstein
     Country("ee", "lod2-ee", (57.45, 21.6, 59.85, 28.25), "roof:lod2-ee", 1),      # Estonia
     Country("wien", "lod2-wien", (48.11, 16.17, 48.33, 16.58), "roof:lod2-wien", 1),   # Vienna (the city's roof model)
+)
+# Countries whose shards are not published: not asked for, so nothing is requested, keyed or credited there. Once the data
+# site has them, move the country into SOURCES (its tiles' key then names its folder: built again with the roofs).
+UNPUBLISHED = (
     # New Zealand: roofs and heights measured from LINZ's 1 m lidar surface and terrain models, with photo colours
     Country("nz", "lod2-nz", (-47.5, 166.3, -34.3, 178.7), "roof:lidar-nz", 1, "corrugated_iron"),
 )
+if os.environ.get("BNE_LOD2_DIR"):      # (a local folder's shards: testing a build before it is published)
+    SOURCES += UNPUBLISHED
 # The countries whose surveyed height replaces a machine-learned one (_guessed). Not Switzerland's: its records' walls come
 # out at 5.2 m a storey on two-storey houses (Winterthur; Freising 3.1, Vienna 3.0), about 4 m too tall a house.
 OVER_GUESS = {"de", "ee", "wien"}
@@ -368,6 +374,8 @@ def decode(body, ridged=True):
                 out["ridge"] = np.full(len(out["lat"]), np.nan, np.float32)
             if "rgb" in z.files:        # (the roof's colour from an aerial photo, uint8 n x 3; 0 0 0: not known; optional)
                 c = z["rgb"].astype(np.float32)
+                if c.shape != (len(out["lat"]), 3):
+                    raise ValueError(f"rgb is {c.shape}, not {(len(out['lat']), 3)}")
                 known = c.any(axis=1)
                 c = c / 255.0
                 c[~known] = np.nan
