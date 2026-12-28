@@ -53,6 +53,42 @@
           </template>
         </div>
       </div>
+      <!-- the other players of a BeamMP session, nearest first: fly to one, or a GPS route to them -->
+      <div v-if="ms.others" class="layers-wrap">
+        <button class="map-btn" :class="{ on: panel === 'players' }" @click="panel = panel === 'players' ? '' : 'players'"
+                :title="t('map.playersHelp')">{{ t('map.players', { length: playerRows.length }) }}</button>
+        <div v-if="panel === 'players'" class="layers-panel m3-places" @mousedown.stop @wheel.stop>
+          <div class="panel-sub">{{ t('map.otherPlayers') }}</div>
+          <div v-for="p in playerRows" :key="p.pid" class="panel-item">
+            <div class="item-text" @click="flyTo(p.lat, p.lon)"><div class="item-name">{{ p.name }}</div>
+              <div class="item-sub">{{ p.dist == null ? "" : t('map.playerDistance', { distance: fmtMiles(p.dist) }) }}</div></div>
+            <div class="item-btns">
+              <button class="map-btn small" @click="flyTo(p.lat, p.lon)">{{ t('map3d.show') }}</button>
+              <button class="map-btn small" @click="setGps(p.lat, p.lon, p.name)" :title="t('map.routeToPlayerTooltip')">{{ t('map.routeToPlayer') }}</button>
+            </div>
+          </div>
+          <div v-if="!playerRows.length" class="panel-empty">{{ t('map.noOtherPlayersOnThe') }}</div>
+        </div>
+      </div>
+      <!-- what the map shows (map3dlayers.lua) -->
+      <div class="layers-wrap">
+        <button class="map-btn" :class="{ on: panel === 'layers' }" @click="toggleLayers" :title="t('map3d.layersHelp')">{{ t('map.layers') }}</button>
+        <div v-if="panel === 'layers'" class="layers-panel m3-layers" @mousedown.stop @wheel.stop>
+          <label class="layer-opt"><input type="checkbox" v-model="layerOn.streets" /> {{ t('map3d.streetNames') }}
+            <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label class="layer-opt"><input type="checkbox" v-model="layerOn.places" /> {{ t('map3d.placeNames') }}
+            <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label class="layer-opt" :title="t('map.gasStationsWhereTheMap')">
+            <input type="checkbox" v-model="layerOn.fuel" /> {{ t('map.gasStations') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label class="layer-opt" :title="t('map.eVChargersWhereTheMap')">
+            <input type="checkbox" v-model="layerOn.ev" /> {{ t('map.eVChargers') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label v-if="airFeature" class="layer-opt" :title="t('map.aircraft.help')">
+            <input type="checkbox" v-model="layerOn.air" /> {{ t('map.aircraft.layer') }} <span class="layer-hint">{{ t('map.aircraft.live') }}</span></label>
+          <label v-if="ms.others" class="layer-opt"><input type="checkbox" v-model="layerOn.players" /> {{ t('map.otherPlayers') }}</label>
+          <div v-if="ms.mapDate" class="map-date">{{ t('map.worldDate', { date: date(ms.mapDate) }) }}
+            <div class="layer-hint">{{ t('map.worldDateHelp') }}</div></div>
+        </div>
+      </div>
       <button class="map-btn" @click="to2d" :title="t('map3d.theFlatWorldMap')">{{ t('map3d.switchTo2D') }}</button>
       <button class="map-btn close" @click="back" :title="t('map3d.flyBackDownToThe')">{{ t('map3d.close') }}</button>
     </div>
@@ -76,9 +112,13 @@
           <span v-if="ms.gps.planning" class="gps-dist">{{ t('map3d.planningRoute') }}</span>
           <span v-else-if="ms.gps.remaining != null" class="gps-dist">{{ fmtMiles(ms.gps.remaining) }}<template
             v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template><template
+            v-if="ms.gps.arrival">, {{ t('map.arrival', { time: ms.gps.arrival }) }}</template><template
             v-if="ms.gps.queue"> {{ t('map.stops.next') }}</template></span>
           <span v-if="ms.gps.routeRetryAt" class="gps-warn" :title="ms.gps.routeError">{{ t('map.dailyRoutingLimit') }}</span>
           <span v-else-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">{{ t('map3d.noRoadRouteHeadingStraight') }}</span>
+          <span v-else-if="ms.gps.avoidHighways && ms.gps.avoided === false && !ms.gps.planning" class="gps-warn"
+                :title="t('map.onlyAMotorwayReachesThis')">{{ t('map.noRouteWithoutHighways') }}</span>
+          <button class="map-btn small" :class="{ primary: ms.gps.avoidHighways }" @click="toggleAvoidHighways">{{ t('map.avoidHighways') }}</button>
           <button class="map-btn small" @click="flyTo(ms.gps.lat, ms.gps.lon)">{{ t('map3d.show') }}</button>
           <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">{{ criticalText("map3d.teleport", "Teleport") }}</button>
           <button class="map-btn small" :class="{ primary: ms.gps.autodrive }" @click="setAutodrive(!ms.gps.autodrive)"
@@ -86,6 +126,7 @@
             {{ ms.gps.autodrive ? (ms.gps.autodriveWaiting ? t('map.autodriveWaiting') : t('map.autodriveOn')) : t('welcome.autodrive') }}</button>
           <button class="map-btn small" @click="clearGps">{{ t('map3d.clear') }}</button>
         </div>
+        <GpsGuide :gps="ms.gps" :fmt="fmtMiles" @show="p => flyTo(p.lat, p.lon)" />
         <!-- the stops on the way (right-click "Add stop here"), in the order driven; a stop passed leaves the list -->
         <div v-if="stops.length" class="gps-stops">
           <div v-for="(s, i) in stops" :key="'gs' + i" class="gps-stop">
@@ -148,12 +189,14 @@
 
 <script setup>
 import { mapMessage } from "./mapMessages.js"
-import { t, criticalText, direction, notice, messageText, number } from "./i18n.js"
+import { t, criticalText, direction, notice, messageText, number, date } from "./i18n.js"
 import AutodriveSpeed from "./AutodriveSpeed.vue"
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
+import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
+import GpsGuide from "./GpsGuide.vue"
 import { LabelLayer, heightText } from "./map3dLabels.js"
 import * as stp from "./mapstops.js"
+import { distanceM } from "./mapmath.js"
 
 const rootEl = ref(null)
 const labelsEl = ref(null)
@@ -235,6 +278,40 @@ function togglePlaces() {
     engineLua("beamngEarth_settings and beamngEarth_settings.uiPlaces and beamngEarth_settings.uiPlaces() or nil", loadPlaces)
   }
 }
+// ---- the Layers panel (map3dlayers.lua), remembered; the stations' and aircraft's switches are the 2D map's own
+const LAYER_KEYS = { streets: "beamngEarth.map3d.streets", places: "beamngEarth.map3d.places", fuel: "beamngEarth.map.fuel", ev: "beamngEarth.map.ev",
+  air: "beamngEarth.map.air", players: "beamngEarth.map3d.players" }
+function storedOn(key) { try { return localStorage.getItem(key) !== "0" } catch (e) { return true } }
+const layerOn = reactive(Object.fromEntries(Object.entries(LAYER_KEYS).map(([name, key]) => [name, storedOn(key)])))
+function sendLayers() {
+  const list = Object.keys(LAYER_KEYS).map(name => `${name}=${layerOn[name] ? "true" : "false"}`).join(",")
+  engineLua(`if beamngEarth_map3d and beamngEarth_map3d.setLayers then beamngEarth_map3d.setLayers({${list}}) end`)
+}
+watch(layerOn, () => {
+  for (const [name, key] of Object.entries(LAYER_KEYS)) {
+    try { localStorage.setItem(key, layerOn[name] ? "1" : "0") } catch (e) { /* storage blocked: not kept */ }
+  }
+  sendLayers()
+})
+const airFeature = ref(false)
+function toggleLayers() {
+  panel.value = panel.value === "layers" ? "" : "layers"
+  if (panel.value !== "layers") return
+  engineLua("beamngEarth_settings and beamngEarth_settings.uiAirTraffic and beamngEarth_settings.uiAirTraffic(false) or nil",
+    r => { airFeature.value = !!(r && r.status && r.status.on) })
+}
+const playerRows = computed(() => {
+  const me = ms.value.player
+  const rows = toArray(ms.value.others).map(o => ({ ...o, pid: o.pid != null ? o.pid : "name:" + o.name,
+    dist: me && me.lat != null ? distanceM(me.lat, me.lon, o.lat, o.lon) : null }))
+  return rows.sort((a, b) => (a.dist || 0) - (b.dist || 0))
+})
+function toggleAvoidHighways() {          // (the GPS plans the route again by itself: gps.lua)
+  const g = ms.value.gps
+  if (!g) return
+  engineLua(`beamngEarth_settings.uiSet('routeAvoidHighways', ${!g.avoidHighways})`)
+  ms.value = { ...ms.value, gps: { ...g, avoidHighways: !g.avoidHighways } }
+}
 function goPlace(p) {
   let lat = p.lat, lon = p.lon
   if (lat == null && p.text) { const m = String(p.text).match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/); if (m) { lat = Number(m[1]); lon = Number(m[2]) } }
@@ -265,6 +342,16 @@ function clearRoute() { sendGps([], null) }
 
 // ---- the 2D map's state, menus and boxes (settings.uiMapState: the GPS, whether a teleport may go now, the car)
 const ms = ref({})
+watch(() => !!ms.value.others, there => {
+  if (there) return
+  if (panel.value === "players") panel.value = ""
+  keepFocus()
+})
+watch(() => !!ms.value.gps, there => { if (!there) keepFocus() })
+// The button or box with the focus went away: the keys work on
+function keepFocus() {
+  nextTick(() => { if (document.activeElement === document.body && rootEl.value) rootEl.value.focus() })
+}
 const ctx = ref(null)
 const ctxEl = ref(null)
 const target = ref(null)
@@ -477,7 +564,9 @@ const KEYS = { w: "up", arrowup: "up", s: "down", arrowdown: "down", a: "left", 
   pageup: "in", pagedown: "out" }
 let keyTimer = null
 function onKey(e, down) {
-  if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return
+  // (typing in a text box moves nothing; the Layers panel's boxes take no text, and a key let go is always let go)
+  const el = e.target
+  if (down && el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && el.type !== "checkbox"))) return
   const k = KEYS[(e.key || "").toLowerCase()]
   if (!k) return
   e.preventDefault()
@@ -514,6 +603,7 @@ function to2d() { engineLua("beamngEarth_map3d.to2d()") }
 onMounted(() => {
   layer = new LabelLayer(labelsEl.value)
   onResize()
+  sendLayers()
   window.addEventListener("resize", onResize)
   // (the labels the map has already: sent again for this screen)
   engineLua("if beamngEarth_map3d and beamngEarth_map3d.resendLabels then beamngEarth_map3d.resendLabels() end")
@@ -718,6 +808,12 @@ onUnmounted(() => {
 .m3-row .map-btn { flex: none; }
 .m3-places { min-width: 280px; max-height: 60vh; overflow-y: auto; }
 .m3-places { right: auto; inset-inline-end: 0; }
+.m3-layers { right: auto; inset-inline-start: 0; box-sizing: border-box; width: max-content; max-width: 260px; max-height: 60vh; overflow-y: auto; }
+.m3-layers .layer-opt { white-space: normal; padding-inline-start: 20px; text-indent: -20px; }
+.layer-opt { display: block; padding: 4px 0; font-size: 13px; white-space: nowrap; cursor: pointer; }
+.layer-opt input { margin: 0 6px 0 0; vertical-align: -2px; cursor: pointer; }
+.layer-hint { font-size: 11px; color: #9aa4ae; }
+.map-date { max-width: 250px; margin-top: 8px; padding-top: 7px; font-size: 12px; border-top: 1px solid rgba(255, 255, 255, 0.12); }
 .gps-stack { max-width: calc(100% - 20px); }
 .gps-chip-row { flex-wrap: wrap; }
 /* (three columns, the outer two as wide as each other: the middle one stays in the middle of the screen) */

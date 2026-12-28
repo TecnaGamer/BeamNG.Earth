@@ -470,7 +470,7 @@ do
   G.update(anchor, player)
   T.check(G.route().version == first.version and G.route().steps[1].modifier == 'right',
     'failed replan retains the current plan and its maneuvers')
-  clock = clock + G.REROUTE_S + 1
+  clock = clock + G.ROUTE_RETRY_S + 1
   G.update(anchor, player)
   answer = { points = { { 0.3, 0 }, { 0, 1 } }, dist = 1100, dur = 70,
     steps = { { type = 'merge', modifier = 'left' } } }
@@ -529,6 +529,194 @@ do
   G.CHECK_S = check
   beamngEarth_core, getPlayerVehicle, core_groundMarkers, castRayStatic = savedCore, savedGet, savedGm, savedRay
   vec3 = savedVec
+end
+-- The maps' distances, times and re-plans along one drive (a flat test anchor: 1 degree of longitude is 1 km).
+do
+  local savedCore, savedGet = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle')
+  local check, savedClock = G.CHECK_S, os.clock
+  local clock = 0
+  os.clock = function() return clock end
+  G.CHECK_S = 0
+  local answer, requests = nil, 0
+  beamngEarth_core = { requestRoute = function() requests = requests + 1 return true end,
+    takeRoute = function() local r = answer; answer = nil return r end }
+  getPlayerVehicle = function() return nil end
+  local anchor = { geodeticToEnu = function(_, lat, lon) return lon * 1000, lat * 1000, 0 end }
+  local player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+  local function plan(points, dist, steps)
+    G.update(anchor, player)
+    answer = { points = points, dist = dist, dur = 1000, steps = steps }
+    G.update(anchor, player)
+    G.update(anchor, player)
+  end
+  local function at(lat, lon) return { lat = lat, lon = lon } end
+  -- 1 km of town in 900 s, then 9 km of motorway in 100 s
+  G.setDestination(0, 10, 'East')
+  local east = { { 0, 0 }, { 0, 1 }, { 0, 10 } }
+  local steps = { { type = 'depart', offset = 0, distance = 1000, duration = 900, name = 'Elm Street', location = at(0, 0) },
+    { type = 'on ramp', modifier = 'right', offset = 1000, distance = 9000, duration = 100, name = '', ref = 'I 95',
+      location = at(0, 1) },
+    { type = 'arrive', modifier = 'left', offset = 10000, distance = 0, duration = 0, location = at(0, 10) } }
+  plan(east, 10000, steps)
+  T.near(G.status().eta, 1000, 1e-6, 'at the start: the whole time')
+  player.x, player.lon, player.vx = 500, 0.5, 20
+  G.update(anchor, player)
+  local g = G.guide(clock)
+  T.check(g.next.step.type == 'on ramp' and g.after.step.type == 'arrive' and g.on.step.name == 'Elm Street',
+    'the ramp next, the arrival after it, on Elm Street')
+  T.near(g.dist, 500, 1e-3, 'in 500 m')
+  T.near(G.guide(clock + 1).dist, 480, 1e-3, 'between two checks the car is taken on at its speed')
+  T.near(G.guide(clock + 60).dist, 470, 1e-3, '... for 1.5 s at most')
+  player.x, player.lon = 1000, 1
+  G.update(anchor, player)
+  T.near(G.status().eta, 100, 1e-3, 'out of town: the motorway at its own speed (its share of the distance said 900 s)')
+  T.near(G.status().remaining, 9000, 1e-3, 'and 9 km left')
+  -- a missed turn: 60 m off the route for 4 s at speed is planned again (120 m, before)
+  requests, clock = 0, clock + 100
+  player.y, player.lat = 60, 0.06
+  G.update(anchor, player)
+  T.check(requests == 0 and not G.guide(clock).rerouting, '60 m off: not yet')
+  clock = clock + G.OFF_NEAR_S
+  G.update(anchor, player)
+  T.check(requests == 1 and G.guide(clock).rerouting, '... for 4 s: planned again, and shown so')
+  -- the new plan does not bring the car back (a track the map does not have): the next one waits longer
+  answer = { points = east, dist = 10000, dur = 1000, steps = steps }
+  G.update(anchor, player)
+  clock = clock + G.REROUTE_S + 1
+  G.update(anchor, player); clock = clock + G.OFF_NEAR_S; G.update(anchor, player)
+  T.check(requests == 1, 'the second in a row: not after 8 s')
+  clock = clock + G.REROUTE_S
+  G.update(anchor, player)
+  T.check(requests == 1 and not G.guide(clock).rerouting and G.guide(clock).lost,
+    '... nor after 16 s while it stands where the last plan was made; and no "new route" is announced')
+  player.x, player.lon = 600, 0.6
+  G.update(anchor, player)
+  T.check(requests == 2 and G.guide(clock).rerouting, '... but once it has driven on')
+  -- the daily limit: no plan is coming, so none is announced
+  answer = { error = 'limit', retryAt = os.time() + 3600 }
+  G.update(anchor, player)
+  clock, player.x, player.lon = clock + 100, 700, 0.7
+  G.update(anchor, player); clock = clock + G.OFF_NEAR_S; G.update(anchor, player)
+  T.check(requests == 2 and not G.guide(clock).rerouting and G.guide(clock).lost, 'the daily limit reached: off the route, no plan')
+  T.check(G.rerouteWait(0) == 8 and G.rerouteWait(2) == 32 and G.rerouteWait(9) == 60, 'never more than a minute')
+  T.check(not G.strayed(nil, 60, 1, 0) and select(2, G.strayed(3, 60, 1, 9)) == nil,
+    'standing beside the road (a car park): no plan')
+  T.check(select(2, G.strayed(3, 44, 20, 9)) == nil, 'back within 45 m: forgotten')
+
+  -- driving back along the route, standing, off it: the guess between two checks goes the car's way, or nowhere
+  G.clear()
+  clock = clock + 1000
+  player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+  G.setDestination(0, 10, 'East')
+  plan(east, 10000, steps)
+  player.x, player.lon, player.vx = 500, 0.5, -10
+  G.update(anchor, player)
+  T.near(G.guide(clock + 1).dist, 510, 1e-3, 'driving back: the turn is further away')
+  T.check(G.guide(clock).pace == -10, 'and known to drive against the route')
+  player.vx = 0
+  G.update(anchor, player)
+  T.near(G.guide(clock + 1).eta, G.guide(clock).eta, 1e-9, 'standing: the time left stands too')
+  -- past the exit, 50 m off for less than 4 s, then under the road the route goes on by: still off it, still the same 4 s
+  local over = { { 0, 0 }, { 0, 1 }, { 0.3, 1.2 }, { 0.3, 1.6 }, { -1, 1.6 } }
+  G.clear()
+  clock = clock + 1000
+  player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+  G.setDestination(-1, 1.6, 'South')
+  plan(over, 2680, { { type = 'depart', offset = 0, distance = 1000, duration = 50, location = at(0, 0) },
+    { type = 'off ramp', modifier = 'slight left', offset = 1000, distance = 1680, duration = 100, location = at(0, 1) },
+    { type = 'arrive', offset = 2680, distance = 0, duration = 0, location = at(-1, 1.6) } })
+  local function on(x, dt)
+    clock = clock + (dt or 1)
+    player.x, player.lon, player.vx = x, x / 1000, 36
+    G.update(anchor, player)
+    return G.guide(clock)
+  end
+  on(980, 100)
+  requests = 0
+  T.check(not on(1016).unsure, 'on the route')
+  T.check(on(1100).unsure and not G.guide(clock).lost, 'off it, not yet long enough for a new plan: unsure at once')
+  T.check(on(1590).unsure and requests == 0, 'under the bridge: not back on it')
+  on(1626); on(1662); on(1698)
+  T.check(requests == 1, 'planned again 4 s after it left the route, bridge or not')
+
+  -- a very long route's line, drawn up to 32 m off its road (the server's slack): the car on the road 60 m beside the
+  -- line is on the route, 100 m beside it is not
+  for _, c in ipairs({ { 32, 60, 0 }, { 32, 100, 1 }, { nil, 60, 1 } }) do
+    G.clear()
+    clock = clock + 1000
+    player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+    G.setDestination(0, 30, 'Far')
+    G.update(anchor, player)
+    answer = { points = { { 0, 0 }, { 0, 30 } }, dist = 30000, dur = 1000, slack = c[1] }
+    G.update(anchor, player)
+    requests = 0
+    for x = 0, 400, 20 do
+      clock = clock + 1
+      player.x, player.lon, player.y, player.lat, player.vx = x, x / 1000, c[2], c[2] / 1000, 20
+      G.update(anchor, player)
+    end
+    T.check((requests > 0) == (c[3] > 0), string.format('slack %s, %d m beside the line: %d plans', tostring(c[1]), c[2], requests))
+  end
+
+  -- round three sides of a block, the car straight along the fourth: back on the route at once, no plan
+  local block = { { 0, 0 }, { 0, 1 }, { 0.1, 1 }, { 0.1, 1.11 }, { 0, 1.11 }, { 0, 3 } }
+  G.clear()
+  clock = clock + 1000
+  player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+  G.setDestination(0, 3, 'East')
+  plan(block, 3200, { { type = 'depart', offset = 0, distance = 3200, duration = 200, location = at(0, 0) },
+    { type = 'arrive', offset = 3200, distance = 0, duration = 0, location = at(0, 3) } })
+  on(990, 100)
+  requests = 0
+  local v = 14
+  for x = 1004, 1200, v do
+    clock = clock + 1
+    player.x, player.lon, player.vx = x, x / 1000, v
+    G.update(anchor, player)
+    if x > 1130 then T.check(not G.guide(clock).unsure and not G.guide(clock).lost, 'on the route again at ' .. x) end
+  end
+  T.check(requests == 0, 'a short cut back onto the route: no new plan')
+
+  -- a round trip that ends a hair nearer to the car than it starts, the car standing: at its start
+  G.clear()
+  clock = clock + 1000
+  player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+  G.setRoute({ { lat = 0, lon = 2 }, { lat = 0, lon = 0.001 } })
+  G.update(anchor, player)
+  answer = { points = { { 0, 0.004 }, { 0, 2 }, { 0, 0.001 } }, dist = 3995, dur = 300, steps = {
+    { type = 'depart', offset = 0, distance = 1996, duration = 150, location = at(0, 0.004) },
+    { type = 'arrive', offset = 1996, distance = 0, duration = 0, location = at(0, 2) },
+    { type = 'depart', offset = 1996, distance = 1999, duration = 150, location = at(0, 2) },
+    { type = 'arrive', offset = 3995, distance = 0, duration = 0, location = at(0, 0.001) } } }
+  G.update(anchor, player)
+  T.check(G.status() and G.status().remaining > 3900 and not G.guide(clock).next.final, 'the whole trip ahead')
+
+  -- a round trip on one road, 5 km out and back: a rebase on the way back keeps the way back
+  G.clear()
+  player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+  beamngEarth_api = nil
+  G.setRoute({ { lat = 0, lon = 5 }, { lat = 0, lon = 0.001 } })
+  local pts = {}
+  for k = 0, 50 do pts[#pts + 1] = { 0, k / 10 } end
+  for k = 49, 0, -1 do pts[#pts + 1] = { 0.001, k / 10 } end
+  plan(pts, 10000)
+  for k = 1, 50 do player.x, player.lon, player.vx = k * 100, k / 10, 20; G.update(anchor, player) end
+  for k = 49, 20, -1 do player.x, player.lon, player.vx = k * 100, k / 10, -20; G.update(anchor, player) end
+  T.near(G.status().remaining, 2000, 20, 'on the way back, 2 km left')
+  local moved = { geodeticToEnu = function(_, lat, lon) return lon * 1000 - 2000, lat * 1000, 0 end }
+  player.x, player.vx = 0, 0      -- (standing at a light: the direction says nothing)
+  G.update(moved, player)
+  T.near(G.status().remaining, 2000, 20, 'after a rebase still 2 km (it was found on the way out again: 8 km)')
+  G.clear()
+  G.CHECK_S, os.clock = check, savedClock
+  beamngEarth_core, getPlayerVehicle = savedCore, savedGet
+end
+-- The rest of a route past the arrows, by its real lengths (NY to LA: the flat frame's own sum is 232 km short)
+do
+  local e = { x = { 0, 100, 200 }, y = { 0, 0, 0 }, cum = { 0, 100, 200 }, along = { 0, 100, 1000 } }
+  T.near(G.restAfter(e, 50), 950, 1e-9, 'rest: near the car'); T.near(G.restAfter(e, 150), 450, 1e-9, 'rest: far along')
+  T.check(G.restAfter(e, 200) == 0 and G.restAfter(e, 900) == 0, 'rest: nothing past the end')
+  T.near(G.restAfter({ x = e.x, y = e.y, cum = e.cum }, 50), 150, 1e-9, 'rest: no real lengths, the frame\'s')
 end
 -- Marker simplification must not remove topology: nearby nodes may still be required edges.
 do

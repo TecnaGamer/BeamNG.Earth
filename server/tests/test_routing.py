@@ -145,6 +145,15 @@ class RoutingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             routing.parse({"code": "NoRoute", "routes": []})
 
+    def test_a_coarser_line_says_how_far_off_its_road_it_may_be(self):
+        # a zigzag of 10 m: more than MAX_POINTS vertices at the usual 4 m, none of them at 16 m
+        zig = [[i * 0.0002, (i % 2) * 0.00009] for i in range(routing.MAX_POINTS + 2)]
+        answer = lambda c: {"code": "Ok", "routes": [{"distance": 1.0, "duration": 1.0, "geometry": {"coordinates": c}}]}
+        r = routing.parse(answer(zig))
+        self.assertLessEqual(len(r["points"]), routing.MAX_POINTS)
+        self.assertGreater(r["slack"], routing.SIMPLIFY_M)
+        self.assertNotIn("slack", routing.parse(answer(zig[:100])), "an ordinary route: the answer as it was")
+
     def test_resample_even_steps(self):
         line = [(39.0, -76.0), (39.0, -75.9)]              # ~8.6 km east, one straight segment
         r = routing.resample(line, max_points=20)
@@ -219,7 +228,7 @@ class RoutingTest(unittest.TestCase):
                     "maneuver": {"type": kind, "location": [lon, 64.1], **maneuver}}
         depart = step("depart", 900, -21.9, bearing_after=90)
         turn = step("roundabout", 100, -21.89, modifier="right", exit=3, bearing_before=90, bearing_after=180)
-        turn.update(ref="1", driving_side="right", intersections=[
+        turn.update(ref="1", driving_side="right", exits="12A;12B", mode="ferry", intersections=[
             {"lanes": [{"indications": ["straight", "right"], "valid": True},
                        {"indications": ["left"], "valid": False}]},
             {"lanes": [{"indications": ["left"], "valid": True}]}])
@@ -236,6 +245,8 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual([s["offset"] for s in got["steps"]], [0, 900, 1000, 1000, 1500])
         s = got["steps"][1]
         self.assertEqual((s["name"], s["ref"], s["modifier"], s["exit"]), ("Laugavegur", "1", "right", 3))
+        self.assertEqual((s["exits"], s["mode"]), ("12A;12B", "ferry"), "the exit's number; a ferry is said")
+        self.assertNotIn("mode", got["steps"][0], "(driving is not)")
         self.assertEqual((s["distance"], s["duration"], s["bearingBefore"], s["bearingAfter"]), (100, 10, 90, 180))
         self.assertEqual(s["location"], {"lat": 64.1, "lon": -21.89})
         self.assertEqual(s["lanes"], turn["intersections"][0]["lanes"], "only the maneuver's lanes")

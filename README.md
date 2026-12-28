@@ -356,6 +356,10 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   globe with its photos, search for places, pick a spot with a click, set a GPS route or teleport there; its compass
   needle turns with the view. The map key opens the 2D or 3D map, whichever you used last, and each has a button for
   the other. Any camera more than about 150 miles up sees the Earth as a globe too.
+  Its **Layers** button turns street names, places, gas stations, EV chargers, aircraft and other players on or off.
+  Layers on both maps also shows the date of the map data the world is built from.
+- **City** HUD app: the city and region you are in, over the minimap's coordinates. If you have changed your HUD layout,
+  add it from the apps menu, under BeamNG.Earth.
 - **Altitude** HUD app (hidden by default; add it from the apps menu, under BeamNG.Earth): height above sea level and
   above the ground, and how fast you climb or fall, in the game's units (feet or metres).
 - GPS routes to any destination (OSRM on OpenStreetMap), with the stock route arrows on the road and the route
@@ -386,6 +390,9 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   **+ Stop**; neither is offered before a destination is set) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
   can move, remove or clear them. The GPS goes to each stop in turn like a destination (distance and time are to the
   next stop; Autodrive should stop at each one; unit-tested only so far); a stop you arrive at leaves the list; a destination set on either map keeps the stops, while the radial menu's **Nearest station** replaces the destination and empties them, and **Clear stops** keeps the destination.
+- **Turn-by-turn navigation** on a GPS route: the next turn with its road, exit number and lanes, the time of arrival and
+  the speed limit on screen (an app in the .Earth HUD layout), spoken in your language or as a chime. The maps' GPS box
+  lists all directions.
 - **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic). While it is on, the
   buttons under the GPS box on either map make it cruise faster or slower than each road's limit, in steps of 5 mph
   (10 km/h with metric units); it should still brake for bends, traffic and stops. The choice is kept.

@@ -206,6 +206,7 @@ Each step has:
 | `exit` | optional roundabout/rotary exit number |
 | `bearingBefore`, `bearingAfter` | optional direction of travel before/after the maneuver, compass degrees |
 | `ref`, `destinations`, `rotary_name`, `driving_side` | optional OSRM road reference, destination text, rotary name and `'left'`/`'right'` driving side |
+| `exits`, `mode` | optional: the numbers of a motorway exit (`'12A'`, several with `;`); `'ferry'` where the step is on a ferry |
 | `lanes` | optional `{ {valid = bool, indications = {'straight', 'right', ...}}, ... }`, left to right in travel direction, at the maneuver's own intersection |
 
 These fields describe the whole planned trip, including stops already passed. They are not a live instruction
