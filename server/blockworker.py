@@ -598,16 +598,17 @@ def _watch_parent(ppid):
 
 
 def _parent_pid():
-    """The server's process id, None where it cannot be known. Windows: multiprocessing's record of the process that
-    started this one (the parent wrote its own id), not os.getppid(): CPython makes that of PssCaptureSnapshot, which
-    Wine does not have, so under Wine / CrossOver the call killed the worker at once (GitHub #1389). A process that
-    multiprocessing did not start still asks os.getppid(), so its parent guard keeps working there."""
-    if os.name == "nt":
-        parent = multiprocessing.parent_process()
-        if parent is not None:
-            return parent.pid
-        # Not a multiprocessing child (a server or test that started this process itself): only os.getppid() knows
-        # the parent. Real Windows has PssCaptureSnapshot; under Wine this path is not reached by the block pools.
+    """The server's process id, None where it cannot be known: multiprocessing's record of the process that started this
+    one (the parent wrote its own id), not os.getppid(). Linux, macOS: where the server died while this worker was still
+    starting, that is already init (or a subreaper), and the worker watched it for ever; against the record _watch_parent
+    exits at once. Windows: CPython makes it of PssCaptureSnapshot, which Wine does not have, so under Wine / CrossOver
+    the call killed the worker at once (GitHub #1389). A process that multiprocessing did not start still asks
+    os.getppid(), so its parent guard keeps working there."""
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        return parent.pid
+    # Not a multiprocessing child (a server or test that started this process itself): only os.getppid() knows
+    # the parent. Real Windows has PssCaptureSnapshot; under Wine this path is not reached by the block pools.
     return os.getppid()
 
 
@@ -1477,11 +1478,18 @@ NAV_GRADED_M = 900.0        # m (Chebyshev) round the AI graph's centre where it
                             # reach (roads.SEND_M + a tile), whose cells they plan anyway; beyond, only planned cells
 
 
+def _nav_bridge_setup(p):
+    """_bridge_setup for the AI graph's own chains: it reads their lines and depths alone, never their piers and trusses
+    (navgraph below)."""
+    _bridge_setup(p)
+    p.MEMBERS = False
+
+
 def _nav_bridges(aid, frame, elev):
     """The AI graph's view of the bridge chains: the road tiles' decks where solved (one profile per chain), else its
     own chains' (elev grades only the planned cells)."""
     import roads as roadsmod
-    return roadsmod.ChainView(_chain_store("nav_bridges", roadsmod.BridgeProfiles, elev, _bridge_setup), frame,
+    return roadsmod.ChainView(_chain_store("nav_bridges", roadsmod.BridgeProfiles, elev, _nav_bridge_setup), frame,
                               prefer=_chain_store("bridges", roadsmod.BridgeProfiles, elev, _bridge_setup))
 
 
@@ -1619,6 +1627,10 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
     de = ()
     if dej:
         de = designs.cache_parts(True, geodesy.EnuFrame(lat, lon), designs.tile_reach(roadsmod_tile_bbox(tx, ty)))
+    import speedsigns
+    if speedsigns.law_of(country):          # (the limits by law ask the border data: Belgium's, navgraph._be_kmh)
+        import germany
+        de = (*de, "law", germany.signature())
     try:
         sv = src.version()
     except Exception:
@@ -2080,8 +2092,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         _s.md.side_prefetch(roadsmod.cells_of_tile(frame, tx, ty))
     _dem_warm(frame, roadsmod.tile_bbox(tx, ty), zoom)     # (its ground too: the buildings' bases waited on it)
     mark("warm")
-    cell_keys = roadsmod.cells_of_tile(frame, tx, ty,
-                                       200 if poleprofiles.kit_enabled(pole_profile) else roadsmod.OVERLAP)
+    import standalonepaths
+    standalone_enabled = buildings and standalonepaths.enabled()
+    road_margin = roadsmod.NEAR_M if standalone_enabled else roadsmod.OVERLAP
+    cell_keys = roadsmod.cells_of_tile(frame, tx, ty, 200 if poleprofiles.kit_enabled(pole_profile) else road_margin)
     import mapcells
 
     def road_cell(key):
@@ -2144,6 +2158,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     _scene = (0, 0.0) if buildings else None
     wrows = []
     mapped_lamps = None
+    path_parts = None
     _custom, _entries = [], []      # the 3dmr.eu / local models in the tile, their baked entries (roads.write_tile)
     _bridge_fps = []                # 3dmr model bridges over the tile: no procedural bridge under them
     _bridge_ends = {}
@@ -2223,7 +2238,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     if de_junctions:                # into Germany)
         import designs
         de_nodes = designs.reads_here(True, frame, designs.tile_reach(box, skin_margin))
-    nodes = secrossings.read(_s.md, frame, near_cells) if secrossings.wanted(country, de_nodes) else None
+    nodes = secrossings.tile_nodes(_s.md, frame, near_cells, country, de_nodes)
     import drivefeat                    # (the mapped driving features' inputs: None with every switch off)
     drive = drivefeat.tile_inputs(_s.md, frame, near_cells, nodes)
     clearance = [] if buildings else None      # (build_tile's RoadClearance, PR #629: the powerlines' too)
@@ -2314,7 +2329,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         props[:] = furniture.off_buildings(props, rings)     # (no street tree in a house)
         if natural.TREES:               # (nor a made-up one by a mapped tree, natural.py)
             props[:] = natural.off_mapped(props, frame, tx, ty, _s.md, (furniture.G_STREET_TREE,))
-        props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR", bands=bands))
+        drive_rings = (buildingsmod.neighbour_drive_rings(frame, tx, ty, _s.md, skip)
+                       if standalone_enabled and items else ())
+        props.extend(buildingsmod.doors(items, lines, x0, y0, drives, drive_rings=drive_rings,
+                                      infer_fences=frontage_country != "FR", bands=bands))
         props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
         drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
         chunks += drives
@@ -2547,6 +2565,16 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             props.extend(picnic.rows(frame, infra_fn, land_fn, box, elev, picnic.osm_fn(osm, pend), bld_fn))
         except Exception as ex:
             log.warning("picnic: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
+        import localpoi
+        if localpoi.enabled():
+            try:
+                props.extend(localpoi.rows(
+                    frame, infra_fn, land_fn, box, elev, picnic.osm_fn(osm, pend), bld_fn,
+                    clearance=clearance[0] if clearance else None, country=country,
+                    roads_fn=lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"),
+                    urban=urban, widths=_s.widths, left_hand=left_hand))
+            except Exception as ex:
+                log.warning("local pois: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
         P.picnic_faults = picnic.pending_fault(pend)    # (cells still being read: not kept, tq532)
         import busfurniture
         import shelters
@@ -2632,6 +2660,14 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     radar_props, P.speed_traps = radars.tile_rows(frame, box, _s.md, elev, _s.widths, urban)
     if radar_props:
         props = (props or []) + radar_props
+    if items is not None and standalone_enabled:
+        import pathlayout
+        import pedestrianlighting
+        layout = pathlayout.parts(frame, box, cells, urban, _s.widths)
+        path_parts = standalonepaths.surface_parts(layout)
+        props.extend(pedestrianlighting.tile_rows(layout, cells, frame, box, _s.md, drawn,
+            props, mapped_lamps, rings, clearance[0] if clearance else None, near_roads,
+            poleprofiles.lamp_country_selector(pole_profile, frame)))
     import racedig                  # (BNE_RACEWAY_DIG: no prop, pole or wire end on a racetrack's band)
     racedig.tile_clear(frame, cells, props, wires, elev, _s.md)
     P.signs = signs
@@ -2646,6 +2682,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             oil_wells = [r for r, hit in zip(oil_wells, bands.points([r[:2] for r in oil_wells])) if not hit]
         if turbine_rows:
             turbine_rows = [r for r, hit in zip(turbine_rows, bands.points([(r["x"], r["y"]) for r in turbine_rows])) if not hit]
+    props = standalonepaths.finish_props(props, frame, box, cells, urban, _s.widths, path_parts=path_parts)
     P.bld, P.props, P.wires, P.park, P.fuel, P.fuel_pads = bld, props, wires, park, fuel, fuel_pads
     P.fuel_tried = fuel_tried
     P.guardrail_rows, P.garage_sound, P.wells = guardrail_rows, garage_sound, oil_wells
@@ -2954,7 +2991,7 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
                  country=None, scratch_vfs="/x", pole_profile=None, wait_gaps=False, de_junctions=False, towns_on=False, wear=None):
     """Saved areas' world phase (areas.py, the user 2026-10-29: "pre generate along a route or area"): geotile (gx, gy)'s
     road content (_geo_content: roads, sidewalks, bridges, buildings, street furniture) built into the revisit cache
-    ahead of play; nothing for the game (its files written to scratch, then removed). The revisit key when the content
+    ahead of play; nothing for the game (its files written to a folder beside scratch, then removed). The revisit key when the content
     is in the cache after (built now or before), else None (something it read was missing: tried again later)."""
     import geotiles
     import revisit
@@ -2968,24 +3005,23 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
                  left_hand, mph, gas_stations, buried, lamp_region, country, scratch_vfs, pole_profile, wait_gaps,
                  de_junctions, towns_on, wear)
     elif not revisit.has(_s.cache_dir, "roadsg", k):
-        os.makedirs(scratch, exist_ok=True)
+        import scratchdir
+        parent = os.path.dirname(os.path.abspath(scratch))
+        os.makedirs(parent, exist_ok=True)
         try:
-            if wait_gaps:       # (the fast mode's own road processes, the game paused: no live tile waits on them)
-                import roadz
-                with roadz.precache_gaps_wait():
-                    _geo_content(gx, gy, zoom, scratch, scratch_vfs, buildings, left_hand, mph, gas_stations, buried,
-                                 lamp_region, country, pole_profile=pole_profile, de_junctions=de_junctions,
+            # (a folder of its own beside the shared one, so models_dir and the revisit key stay the same)
+            with scratchdir.owned(".late-", parent) as tmp_scratch:
+                if wait_gaps:       # (the fast mode's own road processes, the game paused: no live tile waits on them)
+                    import roadz
+                    with roadz.precache_gaps_wait():
+                        _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
+                                     buried, lamp_region, country, pole_profile=pole_profile,
+                                     de_junctions=de_junctions, towns_on=towns_on, wear=wear)
+                else:               # (the live road pool: keep its short lidar wait, live play shares these processes)
+                    _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
+                                 buried, lamp_region, country, pole_profile=pole_profile, de_junctions=de_junctions,
                                  towns_on=towns_on, wear=wear)
-            else:               # (the live road pool: keep its short lidar wait, live play shares these processes)
-                _geo_content(gx, gy, zoom, scratch, scratch_vfs, buildings, left_hand, mph, gas_stations, buried,
-                             lamp_region, country, pole_profile=pole_profile, de_junctions=de_junctions,
-                             towns_on=towns_on, wear=wear)
         finally:
-            for name in geo_names(tile_key).values():
-                try:
-                    os.remove(os.path.join(scratch, name))
-                except OSError:
-                    pass
             with _geo_lock:
                 _geo_inputs.pop(tile_key, None)
     return k if revisit.has(_s.cache_dir, "roadsg", k) else None
@@ -3038,7 +3074,8 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
         return ck, _skin_key(ck, lat, lon, zoom, sidewalks, lift, q, wear, seat)
     with revisit.stale(()), ExitStack() as cleanup:
         if isinstance(wear, dict) and wear.get("isolate_skin"):
-            scratch = cleanup.enter_context(tempfile.TemporaryDirectory(dir=os.path.dirname(scratch)))
+            import scratchdir
+            scratch = cleanup.enter_context(scratchdir.owned(".late-", os.path.dirname(scratch)))
         ck, sk = keys()
         if not (revisit.has(_s.cache_dir, "roadsg", ck) and revisit.has(_s.cache_dir, "rskin", sk)):
             try:
@@ -3080,9 +3117,9 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         _geo_stats["content_hits"] += 1
         return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), extra.get("info") or {},
                 [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs]) for sid, rs in extra.get("pads", [])])
-    import tempfile
+    import scratchdir
     # A sibling keeps custom model caches and material roots at their ordinary locations.
-    with tempfile.TemporaryDirectory(prefix=".roadsg-", dir=os.path.dirname(os.path.abspath(out_dir))) as private:
+    with scratchdir.owned(".roadsg-", os.path.dirname(os.path.abspath(out_dir))) as private:
         _stages, mark = _stage_clock()
         with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
             g = _frame_grader(tile.frame)
@@ -3381,11 +3418,11 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
             _write_bytes(os.path.join(out_dir, revisit.swap(g_, back)), data)
         _geo_stats["skin_hits"] += 1
         return f"{vfs_dir}/{names['json']}", {"lift": float(lift), "h": (extra or {}).get("h")}
-    import tempfile
+    import scratchdir
     from pathlib import Path
     parent = staging.staging_dir(os.path.join(out_dir, "x")) or out_dir
     os.makedirs(parent, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".rskin-", dir=parent) as private:
+    with scratchdir.owned(".rskin-", parent) as private:
         with revisit.scope() as f0:
             res = _geo_skin_build(aid, lat, lon, zoom, gx, gy, private, vfs_dir, sidewalks, lift, q, content, wear,
                                   seat=seat, input_dir=input_dir or out_dir)

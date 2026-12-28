@@ -1,6 +1,6 @@
 import { computed, ref, watch } from "vue"
 import { useSettings } from "@/services/settings"
-import { createTranslator, localeChain, localeRegistry, normalizeLocale, renderCritical, readable, validLocaleList } from "./i18nCore.js"
+import { createTranslator, gameCatalog, localeChain, localeRegistry, normalizeLocale, renderCritical, readable, validLocaleList } from "./i18nCore.js"
 export { readable }
 
 // The locale list (locales/catalogs.json) is read like a catalog, through load() below, and not imported: BeamNG's
@@ -95,7 +95,9 @@ async function applyLocale(retriesLeft = CATALOG_RETRIES) {
   const ready = await readyLocalization()
   if (request !== shared.sequence) return
   // (after the list is read: a saved choice it lacks has just become automatic)
-  const tag = preference.value === "auto" ? gameLocale.value : preference.value
+  // (a game language id is matched here, not when the game reports it: the locale list may not be read yet then)
+  const tag = preference.value === "auto" ? gameCatalog(gameLocale.value, registry.value) || gameLocale.value
+    : preference.value
   let loaded = false
   if (ready) {
     const chain = localeChain(tag, registry.value)

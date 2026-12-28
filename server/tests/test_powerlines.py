@@ -533,7 +533,7 @@ class TowerFootprintTest(unittest.TestCase):
         self.assertTrue(all(abs(t - tops[0]) < 1e-6 for t in tops), tops)
 
     def test_a_span_over_a_crest_clears_the_ground(self):
-        """A span climbing over a ridge between its towers (Breno, the player's report 0XESWVG2: its conductors through
+        """A span climbing over a ridge between its towers (Breno: its conductors through
         the hill): every conductor at least SPAN_CLEAR_M over the ground along it, its towers scaled up where the chord
         alone is under that; a span over flat ground keeps its towers' size and its whole sag."""
         from test_roads import FRAME
@@ -589,7 +589,7 @@ class TowerFootprintTest(unittest.TestCase):
     def test_a_pole_faces_its_conductors_at_a_corner_and_on_a_straight(self):
         """The wooden pole's cross-arm and insulators lie along its model's x (electric_pole_wood_old_01's anchor
         points): each conductor's end at a pole is that far along the pole's x, turned by its row's yaw, at a corner
-        (the bisector: the player's report BTZMCHC4, Drumheller) and on a straight run alike."""
+        (the bisector) and on a straight run alike."""
         props, wires = self.place(tags='{"power":"line","voltage":"72000"}',
                                   pts=((40., 60.), (120., 60.), (120., 200.), (180., 200.)))
         poles = [r for r in props if r[0] == powerlines.G_POLE]

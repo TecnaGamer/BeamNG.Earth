@@ -360,14 +360,16 @@ def pole_params(sys_row):
     return ranks + [float(sys_row.get("max_on_pole", 3)), float(systems["pole"]["join_m"])]
 
 
-def speed_signs(frame, box, context, left_hand, mph, face=None):
+def speed_signs(frame, box, context, left_hand, mph, face=None, law=None):
     """(n, 4) x, y, travel x, travel y of the speed-limit signs in box and 10 m round it: the road signs keep off them.
     face: the speed signs' style (speedsigns.style), the one the visible speed signs are placed with: Sweden and Poland
-    post to 10 km/h, so a 30-to-35 change the Vienna style signs is no sign there (None: the Vienna style)."""
+    post to 10 km/h, so a 30-to-35 change the Vienna style signs is no sign there (None: the Vienna style). law: the
+    country whose limits by law they post (speedsigns.law_of)."""
     x0, y0, x1, y1 = box
     face = speedsigns.STYLE_VIENNA if face is None else face
     try:
-        rows = speedsigns.place(frame, (x0 - 10.0, y0 - 10.0, x1 + 10.0, y1 + 10.0), context, left_hand, mph, face)
+        rows = speedsigns.place(frame, (x0 - 10.0, y0 - 10.0, x1 + 10.0, y1 + 10.0), context, left_hand, mph, face,
+                                law)
     except Exception:       # (optional scenery: the road signs go on without it)
         return np.zeros((0, 4))
     # (speed_sign_place's rows are 9 or, since the German town signs (#892), 12 wide: the first 4 columns whatever the
@@ -378,8 +380,9 @@ def speed_signs(frame, box, context, left_hand, mph, face=None):
     return np.ascontiguousarray(a[:, :4])
 
 
-def place(md, frame, box, context, left_hand, mph, sys_row, face=None):
-    """(k, 11) of road_sign_place's rows in box (x0, y0, x1, y1); face: the speed signs' style (speed_signs)."""
+def place(md, frame, box, context, left_hand, mph, sys_row, face=None, law=None):
+    """(k, 11) of road_sign_place's rows in box (x0, y0, x1, y1); face, law: the speed signs'
+    (speed_signs)."""
     fast.require(KERNEL, "road signs")
     x0, y0, x1, y1 = box
     m = speedsigns.MARGIN_M
@@ -418,7 +421,8 @@ def place(md, frame, box, context, left_hand, mph, sys_row, face=None):
                                     crossings(frame, infra, sys_row.get("crossings")),
                                     signals(frame, infra), open_ends(frame, cells), poly, poly_off, [float(v) for v in box],
                                     bool(left_hand), [float(v) for v in sys_row["lateral"]], float(widest(sizes)),
-                                    params(sys_row), speed_signs(frame, box, context, left_hand, mph, face), pole_params(sys_row),
+                                    params(sys_row), speed_signs(frame, box, context, left_hand, mph, face, law),
+                                    pole_params(sys_row),
                                     np.ascontiguousarray(poi, np.float64))
     if sys_row.get("crossing_left_oneway"):
         got = crossing_left(got, rows, poly, poly_off)
@@ -547,7 +551,7 @@ def build_tile(md, frame, tx, ty, elev, context, decks=(), left_hand=False, mph=
         return None
     box = roads.tile_bbox(tx, ty)
     signs = place(md, frame, box, context, left_hand, mph, sys_row,
-                  speedsigns.style(country, str(country or "").upper() == "US"))
+                  speedsigns.style(country, str(country or "").upper() == "US"), speedsigns.law_of(country))
     signs = supported(signs, sys_row)
     keep = [k for k in range(len(signs)) if not exitsigns._on_deck(signs[k, :2], decks, 1.5)]
     if not keep:
