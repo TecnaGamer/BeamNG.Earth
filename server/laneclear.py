@@ -14,6 +14,8 @@ import roads as roadsmod
 LAMP_OFF_M = 0.6            # m a moved lamp's foot stands beside the carriageway's edge
 DEVICE_OFF_M = 1.2          # m a moved crossing device's (railways.CROSSING_SIGN_OFF_M)
 DEVICES = ("rrcross", "rrflash", "rrgate", "rrwalk")
+STREET_NEAR_M = 150.0       # m round a road tile the underpasses' ground is asked for (street_tunnels): a lamp moves some metres
+#                             and a median's barrier looks 40 m past the tile for roads 50 m off (medians.rs, modules)
 CAP_LENGTH_M = 1.5          # m of a cap's line tested (a run's module: guardrails.MODULE_LENGTH_M)
 
 
@@ -42,11 +44,21 @@ def ways(roads, decks=()):
             np.array(spec, np.float64))
 
 
-def street_tunnels(parts, ground):
+def _near(xy, box):
+    """(first, last) point of the line xy (n, 2) between its first and its last segment within STREET_NEAR_M of box
+    (x0, y0, x1, y1), None without one. Pure."""
+    lo, hi = np.minimum(xy[:-1], xy[1:]), np.maximum(xy[:-1], xy[1:])
+    far = ((hi < np.array(box[:2]) - STREET_NEAR_M) | (lo > np.array(box[2:]) + STREET_NEAR_M)).any(1)
+    at = np.flatnonzero(~far)
+    return (int(at[0]), int(at[-1]) + 1) if len(at) else None
+
+
+def street_tunnels(parts, ground, box=None):
     """The stretches of the tunnels' open parts ((fid, spec, xy, z, lon): TunnelProfiles.open_parts) drawn as a street on the
     ground, as road rows ((fid, spec, line (k, 3), lon)): a short underpass in ground that shows no cutting crosses the
     road over it at its level, and that road's median barrier stood across it (Portici's A3, GitHub #2141). ground:
-    (xy (n, 2)) -> z."""
+    (xy (n, 2)) -> z. box: the road tile's, only a line's stretch near it is looked at (a tunnel's far end lay on an
+    airport, whose ground was smoothed for it: 4 s in one tile of Baltimore's harbour)."""
     if not hasattr(fast._ef, "tunnel_street_runs"):     # (a kernel before it: as before)
         return []
     out = []
@@ -54,6 +66,11 @@ def street_tunnels(parts, ground):
         xy, z = np.asarray(xy, np.float64)[:, :2], np.ascontiguousarray(np.asarray(z, np.float64))
         if len(xy) < 2 or len(z) != len(xy):
             continue
+        if box is not None:
+            near = _near(xy, box)
+            if near is None:
+                continue
+            xy, z = xy[near[0]:near[1] + 1], z[near[0]:near[1] + 1]
         over = np.ascontiguousarray(np.asarray(ground(xy), np.float64).ravel())
         out += [(fid, spec, np.column_stack((xy, z))[a:b + 1], lon) for a, b in fast._ef.tunnel_street_runs(z, over)]
     return out

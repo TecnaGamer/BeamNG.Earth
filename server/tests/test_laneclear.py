@@ -95,6 +95,27 @@ class LaneClearTest(unittest.TestCase):
         self.assertGreater(len(opened), len(whole) / 3)
 
     @unittest.skipUnless(hasattr(laneclear.fast._ef, "tunnel_street_runs"), "the loaded earthfast has no street runs")
+    def test_only_the_ground_near_the_tile_is_asked_for(self):
+        """Baltimore's harbour, tile 37659_49969: a tunnel's far end lay on an airport, whose ground was made for it."""
+        box = (0.0, 0.0, 100.0, 100.0)
+        asked = []
+
+        def flat(p):
+            asked.extend(p[:, 0].tolist())
+            return np.zeros(len(p))
+        x = np.arange(-1000.0, 2001.0, 100.0)
+        part = ("t", None, np.c_[x, np.full(len(x), 50.0)], np.zeros(len(x)), 0.0)
+        (_f, _s, line, _l), = laneclear.street_tunnels([part], flat, box)
+        self.assertEqual((asked[0], asked[-1], len(asked)), (-200.0, 300.0, 6))
+        self.assertEqual(line[:, 0].tolist(), asked)
+        away = ("t", None, part[2] + [0.0, 400.0], part[3], 0.0)
+        self.assertEqual(laneclear.street_tunnels([away], flat, box), [])
+        self.assertEqual(len(asked), 6)
+        # (one segment across the tile, both its ends far off: looked at)
+        over = ("t", None, np.array([[-900.0, 50.0], [900.0, 50.0]]), np.zeros(2), 0.0)
+        self.assertEqual(len(laneclear.street_tunnels([over], flat, box)[0][2]), 2)
+
+    @unittest.skipUnless(hasattr(laneclear.fast._ef, "tunnel_street_runs"), "the loaded earthfast has no street runs")
     def test_a_motorways_own_shallow_underpass_gets_no_median(self):
         import medians
         sides, own = [], []

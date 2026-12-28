@@ -2497,7 +2497,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         try:
             under = laneclear.street_tunnels(
                 tunnels.open_parts(cells, (box[0] - 60, box[1] - 60, box[2] + 60, box[3] + 60)),
-                lambda xy: _ground_at(frame, elev, xy))
+                lambda xy: _ground_at(frame, elev, xy), box)
             median_roads = near_roads + laneclear.crossing_median(under, country)
             barrier_roads = near_roads + under
         except Exception as ex:         # (a barrier may stand across an underpass then: the tile is not kept)
