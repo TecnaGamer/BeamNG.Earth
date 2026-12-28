@@ -35,8 +35,11 @@ const MAX_ZOOM: u64 = 30;
 const RUN: u64 = 4 << 20;
 /// Decoded directories that one archive keeps, about 30 of 128 KiB.
 const LEAVES: usize = 4 << 20;
-/// A host that failed is not asked for so long, in seconds.
-const AWAY: f64 = 300.;
+/// A host that failed is not asked for so long, in seconds. Python waits 300
+/// (DEMOTE_S). It has another source for that time and this server has none, so
+/// nearly every place with regional lidar would fail for as long: 454 of the 458
+/// archives have only one right copy. The circuit breaker is that of Python.
+const AWAY: f64 = 30.;
 /// The name of each host in the bindings, the folder of its copies, requests
 /// per second and how many may come at once (server/netfetch.py). The order is
 /// that of the requests. The caller must not send more than 12 and 6 at once.
@@ -248,6 +251,8 @@ enum Fault {
     Other(String),
     /// Its host is not asked for a while.
     Failed(String),
+    /// The breaker let no request through, which says nothing new.
+    Unsent(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -285,15 +290,17 @@ impl Copies {
         let host = &hosts.each[mirror.host];
         let url = format!("{}{}", host.base, self.entry.name);
         let limit = (bytes.end - bytes.start) as usize;
-        let changed = Cell::new(false);
+        let changed = Cell::new(None);
         let part = host.client.send(limit, &hosts.stop, || {
+            changed.set(Some(false));
             let part = hosts.transport.range(&url, bytes.clone(), &mirror.etag)?;
-            changed.set(part.answer.status == 412);
+            changed.set(Some(part.answer.status == 412));
             Ok(part)
         });
         let part = part.map_err(|cause| match changed.get() {
-            true => Fault::Other(cause),
-            false => Fault::Failed(cause),
+            Some(true) => Fault::Other(cause),
+            Some(false) => Fault::Failed(cause),
+            None => Fault::Unsent(cause),
         })?;
         // What Python checks, in its order. For the breaker all these answers
         // are good ones: the host is well.
@@ -349,6 +356,7 @@ impl Copies {
                     *away() = now() + AWAY;
                     causes.push(cause);
                 }
+                Err(Fault::Unsent(cause)) => causes.push(cause),
             }
         }
         if causes.is_empty() {
@@ -938,6 +946,19 @@ mod tests {
     }
 
     #[test]
+    fn a_request_that_was_not_sent_is_no_failure_of_the_host() {
+        let s = set(made(&rows(), 64, 20_000), 1, |_, _, part| Ok(part));
+        let lost = || Err(Lost::Io(String::new()));
+        let fails = |host: &Host| host.client.send(0, &s.hosts.stop, lost).is_err();
+        // Three attempts each. The fifth opens the breaker for 30 seconds.
+        assert!(fails(&s.hosts.each[0]) && fails(&s.hosts.each[0]));
+        s.clock.sleep(1.);
+        assert!(s.get(&[1]).is_err() && s.asked().is_empty());
+        s.clock.sleep(29.);
+        s.good(&[1]);
+    }
+
+    #[test]
     fn a_run_has_4_mib_at_most() {
         let tile = |i: u64, length| ((13, i as i64, 0), (i * (2 << 20), length));
         let two = 2 << 20;
@@ -972,7 +993,8 @@ mod tests {
     }
 
     /// Requests until the copy is given up, and whether it is asked again after
-    /// 300 s. These are the rules of Region.get and Region._range in Python.
+    /// 30 s. But for that time these are the rules of Region.get and
+    /// Region._range in Python.
     const KINDS: [Kind; 18] = [
         ("whole file", 1, true, |part| {
             let mut part = part;
@@ -1043,7 +1065,7 @@ mod tests {
             expected.extend(vec![tile(1, 1); requests]);
             expected.extend([HEADS[1].into(), tile(2, 1)]);
             assert_eq!(s.good(&[1]), expected.join(" "), "{name}");
-            s.clock.sleep(299.);
+            s.clock.sleep(29.);
             assert_eq!(s.good(&[2]), tile(2, 2), "{name}");
             s.clock.sleep(1.);
             let mut expected = vec![tile(1, 3); if again { requests } else { 0 }];
