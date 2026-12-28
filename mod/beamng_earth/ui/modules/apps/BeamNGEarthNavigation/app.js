@@ -28,7 +28,7 @@ angular.module('beamng.apps')
                 '<div style="font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;">{{ nav.dist }}</div>' +
                 '<div style="font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ nav.road || nav.action }}</div>' +
                 '<div ng-if="nav.road" style="font-size:12px;opacity:.85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
-                  '{{ nav.toward || nav.action }}</div>' +
+                  '{{ nav.action }}<span ng-if="nav.toward"> &#183; {{ nav.toward }}</span></div>' +
               '</div>' +
             '</div>' +
             '<div ng-if="nav.lanes" style="background:rgba(8,66,43,.94);padding:3px 8px;display:flex;justify-content:center;">' +
@@ -50,8 +50,14 @@ angular.module('beamng.apps')
       '</div>',
     replace: true,
     scope: true,
-    link: function (scope) {
+    link: function (scope, element) {
       'use strict'
+      // (as the credits app: the game's host of this app clips at the layout's height; the card grows upward with lanes)
+      setTimeout(function () {
+        var el = element && element[0]
+        var host = el && el.closest && el.closest('.ui-app-host')
+        if (host) host.style.overflow = 'visible'
+      }, 0)
       scope.nav = null
       scope.hidden = false
       var hello = function (on) {

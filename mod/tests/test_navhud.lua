@@ -107,6 +107,32 @@ T.check(H.current().limit.text == '50' and H.current().left == nil and H.current
 H.update(3, false, player, none, api)
 T.check(H.current() == nil, 'another level: nothing')
 
+-- a bus line, an add-on's route through waypoints: every stop but the last is a stop
+do
+  H._reset(); sent = {}
+  local via = N.prepare(pts, along, { steps[1], { type = 'arrive', modifier = 'right', offset = 5000, duration = 0 },
+    { type = 'depart', offset = 5000, duration = 100 }, steps[4] })
+  local function there(at)
+    local nxt, after, on, i = N.at(via, at)
+    return { version = 1, guide = via, index = i, next = nxt, after = after, dist = nxt.at - at, afterDist = after and after.at - nxt.at, left = via.total - at, speed = 14 }
+  end
+  T.check(H.sentence(there(4900), 'now', true) == 'Your stop' and H.sentence(there(14000), 'now', true) == 'Your destination is on the right',
+    'said at a stop, and at the end')
+  local l = H.list(there(0)).steps
+  T.check(l[1].text == 'Your stop' and l[2].text == 'Your destination is on the right', 'and listed so')
+end
+-- off the route with no plan coming: quiet, and not "finding a new route"
+do
+  H._reset(); sent, s = {}, along[2] - 100
+  local lost = { metric = gps.metric, guide = function() local x = gps.guide(); x.lost = true; return x end }
+  H.update(1, true, player, lost, api)
+  T.check(#sent == 0 and H.current().rerouting == nil and H.current().action, 'lost: nothing said')
+end
+-- the maps' switch: a chime stays a chime
+H.setVoice('chime'); H.setVoice('off')
+T.check(H.voice == 'off' and H.heard == 'chime', 'off, and on again as it was')
+H._reset()
+
 -- the sign
 T.check(H.sign({ ms = 65 / 2.236936, mapped = true, unit = 'mph' }, 31, -75).text == '65' and H.sign({ ms = 65 / 2.236936, mapped = true, unit = 'mph' }, 31, -75).over
   and H.sign({ ms = 65 / 2.236936, mapped = true, unit = 'mph' }, 29, -75).us, '65 mph in America, over it at 31 m/s')
@@ -141,6 +167,14 @@ ui_imgui = setmetatable({ ImVec2 = vec, ImVec4 = vec, GetColorU322 = function() 
   ImDrawList_AddText1 = function(_, _, _, t) texts[#texts + 1] = t end }, { __index = function() return function() draws = draws + 1 end end })
 T.check(H.draw(false) and draws > 5 and texts[1]:find('Turn right', 1, true), 'the card drawn')
 T.check(not H.draw(true), 'hidden in menus')
+ui_imgui.CalcTextSize = function(t) return vec(7 * select(2, t:gsub('[^\128-\191]', '')), 12) end
+steps[2].name = 'Straße des 17. Juni und noch viel längerer Name, der auf keine Karte passt'
+H._reset(); texts = {}
+local right = 0
+ui_imgui.ImDrawList_AddRectFilled = function(_, a, b) right = b.x - a.x end
+H.update(1, true, player, gps, api); H.draw(false)
+T.check(right > H.CARD.w and right <= H.CARD.wMax and texts[2]:find('…', 1, true) and 7 * select(2, texts[2]:gsub('[^\128-\191]', '')) <= H.CARD.wMax - 78,
+  'a long name: the card grows, then the name is cut: ' .. texts[2])
 ui_imgui.GetMainViewport = function() error('x') end
 T.check(not H.draw(false), 'an error: off')
 ui_imgui.GetMainViewport = function() return { Pos = vec(0, 0), Size = vec(1920, 1080) } end

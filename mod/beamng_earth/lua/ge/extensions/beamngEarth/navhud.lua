@@ -10,6 +10,7 @@ local M = {}
 
 M.enabled = true         -- settings navHud
 M.voice = 'voice'        -- settings navVoice: 'off' | 'chime' | 'voice'
+M.heard = 'voice'        -- (the last one that is not off: the maps' switch turns it on again)
 M.limit = 'route'        -- settings navLimit: 'off' | 'route' | 'always'
 M.SEND_S = 0.25
 M.LIMIT_S = 1.0          -- the road under the car is looked up this often
@@ -49,9 +50,10 @@ local FAR = {
   miles = 'navigation.say.miles', quarterMile = 'navigation.say.quarterMile', halfMile = 'navigation.say.halfMile',
 }
 
--- A step's words: "Turn right", "Take exit 12". last: the route's own end (not a stop on the way).
-function M.words(step, last)
-  local key, params = guidance.phrase(step, last)
+-- The words of a maneuver e (guidance.prepare's entry): "Turn right", "Take exit 12". stop: the route ends at a stop on
+-- the way.
+function M.words(e, stop)
+  local key, params = guidance.phrase(e.step, e.final == true and not stop)
   return i18n.t(TURN[key], params)
 end
 
@@ -96,12 +98,12 @@ function M.build(g, sign, metric, at)
     local road, to = guidance.onto(g.guide, g.index)
     v.arrow = arrowOf(n)
     v.dist = guidance.distance(g.dist, metric, lang)
-    v.action = M.words(n.step, not g.stop)
+    v.action = M.words(n, g.stop)
     v.road = road or (to and i18n.t('navigation.toward', { place = to })) or nil
     v.toward = road and to and i18n.t('navigation.toward', { place = to }) or nil
     if g.after and g.afterDist <= guidance.THEN_M then
       v.thenArrow = arrowOf(g.after)
-      v.thenText = i18n.t('navigation.thenTurn', { turn = M.words(g.after.step, not g.stop) })
+      v.thenText = i18n.t('navigation.thenTurn', { turn = M.words(g.after, g.stop) })
     end
     local lanes = n.step.lanes
     if type(lanes) == 'table' and #lanes > 1 and #lanes <= M.LANES_MAX and g.dist <= M.LANES_M then
@@ -124,12 +126,17 @@ function M.build(g, sign, metric, at)
   return v
 end
 
+function M.setVoice(v)
+  M.voice = v
+  if v ~= 'off' then M.heard = v end
+end
+
 local function letters(s) return select(2, s:gsub('[^\128-\191]', '')) end      -- (UTF-8: not its bytes)
 
 -- The sentence for a prompt: when = 'far' | 'near' | 'now' (guidance.due).
 function M.sentence(g, when, metric)
   local n = g.next
-  local text = M.words(n.step, not g.stop)
+  local text = M.words(n, g.stop)
   local arrive = n.step.type == 'arrive'
   if not arrive and n.step.mode ~= 'ferry' then
     local road, to = guidance.onto(g.guide, g.index)
@@ -142,7 +149,7 @@ function M.sentence(g, when, metric)
       action = text })
   end
   if g.after and g.afterDist <= guidance.THEN_SAY_M and when ~= 'far' then
-    text = i18n.t('navigation.say.then', { action = text, next = M.words(g.after.step, not g.stop) })
+    text = i18n.t('navigation.say.then', { action = text, next = M.words(g.after, g.stop) })
   end
   return text
 end
@@ -172,7 +179,7 @@ function M.update(now, shown, player, gps, api)
     return
   end
   local metric = gps.metric()
-  if g and g.next and M.voice ~= 'off' and not g.rerouting and g.speed > 0.5 then
+  if g and g.next and M.voice ~= 'off' and not g.rerouting and not g.lost and g.speed > 0.5 then
     local when = guidance.due(mem, g.version .. ':' .. g.index, g.dist, g.speed, metric)
     if when then M.say(M.sentence(g, when, metric)) end
   end
@@ -191,7 +198,7 @@ function M.current() return view end
 ------------------------------------------------------------------------------------------
 -- without the app in the layout: a card of its own, above the minimap's place
 
-M.CARD = { x = 312, w = 300, h = 96, bottom = 92 }
+M.CARD = { x = 312, w = 300, wMax = 440, h = 96, bottom = 92 }
 local cols, broken = {}, false
 local function u32(im, k, r, g, b, a)
   local c = cols[k]
@@ -212,15 +219,42 @@ local function lines(path)
   return strokesOf
 end
 
+-- A text cut to width w with "…" (measured once a text).
+local fitted, nFitted = {}, 0
+local function fit(im, s, w)
+  if not s or s == '' then return nil, 0 end
+  local k = s .. '\1' .. w
+  local f = fitted[k]
+  if not f then
+    if nFitted > 200 then fitted, nFitted = {}, 0 end
+    local t, tw = s, im.CalcTextSize(s).x
+    while tw > w and #t > 0 do
+      t = t:gsub('[^\128-\191][\128-\191]*$', '')
+      tw = im.CalcTextSize(t .. '…').x
+    end
+    f = { t == s and s or t .. '…', tw }
+    fitted[k], nFitted = f, nFitted + 1
+  end
+  return f[1], f[2]
+end
+
 local function drawCard(im, v)
   local vp = im.GetMainViewport()
   if not vp then return false end
   local C = M.CARD
   local h = v.arrow and C.h or 50
-  local x0, y0 = vp.Pos.x + math.min(C.x, math.max(0, vp.Size.x - C.w)), vp.Pos.y + vp.Size.y - C.bottom - h
+  -- as wide as its texts, up to wMax; past that they are cut
+  local rows, w = {}, C.w
+  if v.arrow then
+    for k, s in pairs({ v.dist .. '   ' .. v.action, v.road or '', v.rerouting or v.thenText or v.toward or '' }) do
+      local t, tw = fit(im, s, C.wMax - 78 - (k == 3 and v.limit and 48 or 0))
+      rows[k], w = t, math.max(w, 78 + tw + (k == 3 and v.limit and 48 or 0))
+    end
+  end
+  local x0, y0 = vp.Pos.x + math.min(C.x, math.max(0, vp.Size.x - w)), vp.Pos.y + vp.Size.y - C.bottom - h
   local dl = im.GetBackgroundDrawList1()
   local white, grey = u32(im, 'white', 1, 1, 1, 1), u32(im, 'grey', 0.78, 0.82, 0.87, 1)
-  im.ImDrawList_AddRectFilled(dl, im.ImVec2(x0, y0), im.ImVec2(x0 + C.w, y0 + h), u32(im, 'back', 0.04, 0.05, 0.07, 0.72), 6)
+  im.ImDrawList_AddRectFilled(dl, im.ImVec2(x0, y0), im.ImVec2(x0 + w, y0 + h), u32(im, 'back', 0.04, 0.05, 0.07, 0.72), 6)
   local function text(x, y, s, c) if s and s ~= '' then im.ImDrawList_AddText1(dl, im.ImVec2(x, y), c, s, nil) end end
   local y = y0 + 8
   if v.arrow then
@@ -231,9 +265,9 @@ local function drawCard(im, v)
           white, 4)
       end
     end
-    text(x0 + 66, y, v.dist .. '   ' .. v.action, white)
-    text(x0 + 66, y + 18, v.road, white)
-    text(x0 + 66, y + 36, v.rerouting or v.thenText or v.toward, grey)
+    text(x0 + 66, y, rows[1], white)
+    text(x0 + 66, y + 18, rows[2], white)
+    text(x0 + 66, y + 36, rows[3], grey)
     y = y + 60
   elseif v.rerouting then
     text(x0 + 10, y, v.rerouting, grey)
@@ -242,7 +276,7 @@ local function drawCard(im, v)
     text(x0 + 10, v.arrow and y or y + 18, v.left .. (v.time and '   ' .. v.time or '') .. (v.arrival and '   ' .. v.arrival or ''), grey)
   end
   if v.limit then
-    local cx, cy = x0 + C.w - 24, y0 + h - 24
+    local cx, cy = x0 + w - 24, y0 + h - 24
     im.ImDrawList_AddCircleFilled(dl, im.ImVec2(cx, cy), 20, v.limit.over and u32(im, 'red', 0.86, 0.1, 0.1, 1)
       or v.limit.us and u32(im, 'black', 0.1, 0.1, 0.1, 1) or u32(im, 'ring', 0.8, 0.12, 0.12, 1), 32)
     im.ImDrawList_AddCircleFilled(dl, im.ImVec2(cx, cy), 16, white, 32)
@@ -269,7 +303,7 @@ end
 ------------------------------------------------------------------------------------------
 -- the maps
 
-M.LIST_MAX = 300
+M.LIST_MAX = 5000      -- (Avoid highways across a continent: well over 1,000)
 -- The planned route's directions for the maps' list: { version, steps = { { arrow, text, road, toward, at, lat, lon }... } }, at: m
 -- from the route's start (the page has the car's own place on it from the GPS's state: the list is asked for once a
 -- route). nil without guidance.
@@ -279,7 +313,7 @@ function M.list(g)
   for k = 1, math.min(#turns, M.LIST_MAX) do
     local e = g.guide.steps[turns[k]]
     local road, to = guidance.onto(g.guide, turns[k])
-    out[k] = { arrow = arrowOf(e), text = M.words(e.step, not (g.stop and k == #turns)), road = road,
+    out[k] = { arrow = arrowOf(e), text = M.words(e, g.stop), road = road,
       toward = to and i18n.t('navigation.toward', { place = to }) or nil, at = e.at,
       lat = e.step.location and e.step.location.lat, lon = e.step.location and e.step.location.lon }
   end
@@ -300,7 +334,8 @@ end
 
 function M._reset()
   view, mem, nextAt, limitAt, limitNow, broken, cols = nil, {}, -math.huge, -math.huge, nil, false, {}
-  M.enabled, M.voice, M.limit, M.lastSaid = true, 'voice', 'route', nil
+  M.enabled, M.voice, M.heard, M.limit, M.lastSaid = true, 'voice', 'voice', 'route', nil
+  fitted, nFitted = {}, 0
 end
 
 return M

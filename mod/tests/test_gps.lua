@@ -587,7 +587,17 @@ do
   T.check(requests == 1, 'the second in a row: not after 8 s')
   clock = clock + G.REROUTE_S
   G.update(anchor, player)
-  T.check(requests == 2, '... after 16 s')
+  T.check(requests == 1 and not G.guide(clock).rerouting and G.guide(clock).lost,
+    '... nor after 16 s while it stands where the last plan was made; and no "new route" is announced')
+  player.x, player.lon = 600, 0.6
+  G.update(anchor, player)
+  T.check(requests == 2 and G.guide(clock).rerouting, '... but once it has driven on')
+  -- the daily limit: no plan is coming, so none is announced
+  answer = { error = 'limit', retryAt = os.time() + 3600 }
+  G.update(anchor, player)
+  clock, player.x, player.lon = clock + 100, 700, 0.7
+  G.update(anchor, player); clock = clock + G.OFF_NEAR_S; G.update(anchor, player)
+  T.check(requests == 2 and not G.guide(clock).rerouting and G.guide(clock).lost, 'the daily limit reached: off the route, no plan')
   T.check(G.rerouteWait(0) == 8 and G.rerouteWait(2) == 32 and G.rerouteWait(9) == 60, 'never more than a minute')
   T.check(not G.strayed(nil, 60, 1, 0) and select(2, G.strayed(3, 60, 1, 9)) == nil,
     'standing beside the road (a car park): no plan')

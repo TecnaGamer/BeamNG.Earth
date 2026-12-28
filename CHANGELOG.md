@@ -47,7 +47,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - The macOS guide (docs/MACOS_CROSSOVER.md) should now also help players who use a Sikarugir wrapper with D3DMetal instead of CrossOver (thanks iDomi94 and Deniall, #1585). Tested by iDomi94 on an M1 Pro, not by us.
 
 ### Fixed
-- GPS: after a missed turn, a new route should come within a few seconds instead of only 120 m off the route and at most every 20 seconds. Where a new route does not lead back (fields, tracks), it asks less and less often. Not yet checked in a game.
+- GPS: after a missed turn, a new route should come within a few seconds instead of only 120 m off the route and at most every 20 seconds. Where a new route does not lead back (fields, tracks), it asks less and less often, and a car parked off the route asks only once. Not yet checked in a game.
 - GPS: the distance left on long routes should no longer be too short (New York to Los Angeles by about 230 km), and the time left should follow each road's own speed instead of the trip's average. Not yet checked in a game.
 - GPS: on a round trip that uses the same road both ways, the way back should no longer be taken for the way out when the world's origin moves. Not yet checked in a game.
 - Autodrive should now say when it stopped because it finds no road ahead, instead of just standing there (reported at a tunnel, GitHub #1390). It still cannot drive on by itself there. Not yet checked in a game.

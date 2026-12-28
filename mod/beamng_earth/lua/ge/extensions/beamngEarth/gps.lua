@@ -44,6 +44,7 @@ M.OFF_NEAR_MPS = 3
 -- SETTLED_OFF_M, SETTLED_M driven along it) it is quick again
 M.REROUTE_S = 8
 M.REROUTE_MAX_S = 60
+M.REROUTE_MOVED_M = 30   -- (a car standing off the route, on an airfield: one plan from there, not one after another)
 M.SETTLED_OFF_M = 30
 M.SETTLED_M = 200
 local REROUTE_MAX_AGL_M = 100 -- don't keep asking for road plans while flying above them
@@ -149,6 +150,7 @@ local progRemaining, progAt = nil, nil   -- the remaining route distance last se
 local strayedAt = nil       -- the car is OFF_NEAR_M off the route since then
 local reroutes, acceptedS = 0, nil   -- off-route plans in a row (rerouteWait), and the route distance the last plan began at
 local rerouting = false     -- the plan asked for is one of those
+local askedAt = nil         -- where the car was when the last plan was asked for { lat, lon }
 local leastRemaining = nil  -- the least remaining route distance since the route came (BACKTRACK_M)
 local routeFails = 0        -- route requests failed in a row (ROUTE_RETRY_S)
 local stuckTries = 0     -- AUTO_NOPROGRESS_S spells in a row without progress
@@ -346,6 +348,7 @@ local function requestRoute(player)
   end
   if c.requestRoute(nextId, player.lat, player.lon, to.lat, to.lon, b, via, M._profile) then
     pendingId, lastRequest, routedAvoid = nextId, os.clock(), avoidHighways()
+    askedAt = { player.lat, player.lon }
   end
 end
 
@@ -470,9 +473,9 @@ function M.status()
 end
 
 -- Turn-by-turn now (nil without a planned route with steps): { version, index, next, after, dist, afterDist, on, left, eta,
--- off, rerouting, stop }. next / after: the maneuver ahead and the one past it (guidance.lua's entries), dist /
+-- off, rerouting, lost, stop }. next / after: the maneuver ahead and the one past it (guidance.lua's entries), dist /
 -- afterDist m to them, on: the step being driven, left m and eta s to the end of this leg, stop: it ends at a stop of the
--- maps' queue. Between two checks the car is taken on along the route at its speed.
+-- maps' queue, rerouting: a new plan is on its way, lost: off the route. Between two checks the car is taken on along the route at its speed.
 function M.guide(now)
   local g = route and route.guide
   if not g or not info or not info.along then return nil end
@@ -485,7 +488,7 @@ function M.guide(now)
   return { version = route.version, guide = g, index = index, next = nxt, after = after,
     dist = nxt and math.max(0, nxt.at - at), afterDist = nxt and after and after.at - nxt.at, on = g.steps[on],
     left = math.max(0, info.remaining - (at - info.along)), eta = info.eta and math.max(0, info.eta - dt),
-    off = info.off, rerouting = (info.strayed == true) or (pendingId ~= nil), stop = chained or nil,
+    off = info.off, rerouting = info.rerouting or pendingId ~= nil, lost = info.strayed == true, stop = chained or nil,
     speed = info.speed }
 end
 
@@ -1623,9 +1626,15 @@ local function step(anchor, player)
     local strayed
     strayed, strayedAt = M.strayed(strayedAt, off, speed, now)
     info.strayed = strayed
+    -- off the route: is a new plan coming? (not the daily limit's wait, a failed plan's, from the air, or from where the
+    -- last plan was made)
+    local wait = M.rerouteWait(reroutes) - (now - lastRequest)
+    local again = strayed and not routeRetryAt and (routeFails > 0 or not askedAt
+      or guidance.metres(askedAt[1], askedAt[2], player.lat, player.lon) >= M.REROUTE_MOVED_M)
+    info.rerouting = again and routeFails == 0 and wait <= M.REROUTE_S and canReplanFrom(player)
     acceptedS = acceptedS or progressS
     if reroutes > 0 and off <= M.SETTLED_OFF_M and progressS - acceptedS >= M.SETTLED_M then reroutes = 0 end
-    if (back or strayed) and not pendingId and now - lastRequest > M.rerouteWait(reroutes)
+    if (back or again) and not pendingId and wait < 0
       and (routeFails == 0 or M.retryRoute(false, now - lastRequest, routeFails))
       and not routeRetryAt and canReplanFrom(player) then
       if back then leastRemaining = nil end

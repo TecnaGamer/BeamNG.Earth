@@ -13,7 +13,7 @@
       <button class="guide-btn" :class="{ on: voice }" :title="t('map.gpsVoiceHelp')" @click="toggleVoice">{{ t('map.gpsVoice') }}</button>
     </div>
     <div v-if="open" class="guide-list" @wheel.stop>
-      <div v-for="s in ahead" :key="s.at + s.arrow" class="guide-step" @click="show(s)">
+      <div v-for="s in ahead.slice(0, SHOWN)" :key="s.key" class="guide-step" @click="show(s)">
         <svg viewBox="0 0 24 24" class="guide-arrow"><path :d="s.arrow" /></svg>
         <span class="guide-text">{{ s.text }}<template v-if="s.road || s.toward"><br><span class="guide-road">{{ s.road || s.toward }}<template
           v-if="s.road && s.toward"> &#183; {{ s.toward }}</template></span></template></span>
@@ -31,6 +31,7 @@ import { stepsAhead, toSteps } from "./gpsguide.js"
 // gps: the GPS's state as the map polls it (settings.uiMapState); fmt: the map's own distance text
 const props = defineProps({ gps: { type: Object, required: true }, fmt: { type: Function, required: true } })
 const emit = defineEmits(["show"])
+const SHOWN = 100              // (rows: the next ones; the list moves on with the car)
 const open = ref(false)
 const steps = ref([])
 const asked = ref(null)        // the voice's switch as just pressed, until the next state says it
@@ -52,7 +53,7 @@ const line = s => [s.text, s.road || s.toward].filter(Boolean).join(" · ")
 function show(s) { if (Number.isFinite(s.lat) && Number.isFinite(s.lon)) emit("show", { lat: s.lat, lon: s.lon }) }
 function toggleVoice() {
   asked.value = !voice.value
-  engineLua(`if beamngEarth_settings then beamngEarth_settings.uiSet("navVoice", "${asked.value ? "voice" : "off"}") end`)
+  engineLua(`if beamngEarth_settings then beamngEarth_settings.uiGpsVoice(${asked.value}) end`)
 }
 </script>
 

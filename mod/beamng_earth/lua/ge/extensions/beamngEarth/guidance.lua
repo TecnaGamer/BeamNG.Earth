@@ -38,11 +38,15 @@ function M.along(points, dist)
   return out
 end
 
--- The distance along the route nearest (lat, lon), looked for between the distances from and to only, on segments from
--- index i0 on: the distance and the segment's index.
-local function snap(points, along, lat, lon, from, to, i0)
+M.SAME_M = 8            -- places this near the closest one are as good: the drawn line is simplified (routing.simplify: 4 m)
+
+-- The distance along the route of (lat, lon), about at, looked for between the distances from and to only, on segments
+-- from index i0 on: the distance, the segment's index and the m between. A road driven twice passes it twice: of the
+-- places about as near, the one closest to at (the nearer by a hair put a turn on the way out onto the way back, and the
+-- U-turn after it with it).
+local function snap(points, along, lat, lon, at, from, to, i0)
   local kx, ky = 111320 * math.cos(math.rad(lat)), 111320
-  local best, bs, bi = math.huge, nil, i0
+  local best, found = math.huge, {}
   for i = i0, #points - 1 do
     if along[i] > to then break end
     if along[i + 1] >= from then
@@ -52,11 +56,21 @@ local function snap(points, along, lat, lon, from, to, i0)
       local dx, dy = dlon(b[2]) * kx - ax, (b[1] - lat) * ky - ay
       local L2 = dx * dx + dy * dy
       local t = L2 > 0 and math.max(0, math.min(1, -(ax * dx + ay * dy) / L2)) or 0
-      local d = (ax + t * dx) ^ 2 + (ay + t * dy) ^ 2
-      if d < best - 1e-6 then best, bs, bi = d, along[i] + t * (along[i + 1] - along[i]), i end
+      local d = math.sqrt((ax + t * dx) ^ 2 + (ay + t * dy) ^ 2)
+      if d < best + M.SAME_M then
+        best = math.min(best, d)
+        found[#found + 1] = { along[i] + t * (along[i + 1] - along[i]), i, d }
+      end
     end
   end
-  return bs, bi, math.sqrt(best)
+  local pick, gap = nil, math.huge
+  for _, f in ipairs(found) do
+    -- (its own offset from the line counts too: beside a corner both roads are near)
+    local g = math.abs(f[1] - at) + 4 * (f[3] - best)
+    if f[3] < best + M.SAME_M and g < gap then pick, gap = f, g end
+  end
+  if not pick then return nil end
+  return pick[1], pick[2], pick[3]
 end
 
 -- Steps that only say the road goes on (its name changes, the way out of a roundabout already announced on entering
@@ -72,8 +86,9 @@ function M.announced(step)
   return true
 end
 
--- The route's steps with their places on it: { steps = { {at, dur, step, say}... }, turns = { index... } }, or nil
--- without steps. at: m from the route's start; say: announced.
+-- The route's steps with their places on it: { steps = { {at, dur, step, say, final}... }, turns = { index... } },
+-- or nil without steps. at: m from the route's start; say: announced; final: the arrival at the route's end (a route
+-- through waypoints, a bus line's, arrives at each of them).
 function M.prepare(points, along, steps)
   if type(steps) ~= 'table' or #steps == 0 or type(points) ~= 'table' or #points < 2 then return nil end
   local total = along[#along]
@@ -84,7 +99,7 @@ function M.prepare(points, along, steps)
     local p = st.location
     if at and type(p) == 'table' and tonumber(p.lat) and tonumber(p.lon) then
       local reach = M.SNAP_M + M.SNAP_SHARE * at
-      local s, k, d = snap(points, along, p.lat, p.lon, math.max(last, at - reach), at + reach, seg)
+      local s, k, d = snap(points, along, p.lat, p.lon, at, math.max(last, at - reach), at + reach, seg)
       if s and d <= 100 then at, seg = math.max(last, s), k end
     end
     if at then
@@ -98,6 +113,7 @@ function M.prepare(points, along, steps)
     end
   end
   if #list == 0 then return nil end
+  list[#list].final = list[#list].step.type == 'arrive' or nil
   return { steps = list, turns = turns, total = total }
 end
 
@@ -337,6 +353,14 @@ function M.spoken(m, metric)
   return 'miles', math.max(1, math.floor(m / 1609.344 + 0.5))
 end
 
+local METRES = { metres = 1, kilometres = 1000, feet = 0.3048, quarterMile = 402.3, halfMile = 804.7, miles = 1609.344 }
+M.SPOKEN_SHARE = 0.15
+-- Is the distance as it would be said about right? ("In 2 kilometres" 1.5 km ahead is not.)
+function M.spokenFits(m, metric)
+  local key, count = M.spoken(m, metric)
+  return math.abs((count or 1) * METRES[key] - m) <= M.SPOKEN_SHARE * m
+end
+
 ------------------------------------------------------------------------------------------
 -- when a prompt is due
 
@@ -367,9 +391,10 @@ function M.due(mem, key, dist, speed, metric)
     if speed >= f.mps then
       local at = metric and f.m or f.mi
       if mem.far then return nil end
-      if dist <= at then
+      if dist <= at and dist < nearAt * 1.4 then mem.far = true
+      elseif dist <= at and M.spokenFits(dist, metric) then       -- (else a little later, at a distance that can be said)
         mem.far = true
-        if dist >= nearAt * 1.4 then return 'far' end
+        return 'far'
       end
       return nil
     end

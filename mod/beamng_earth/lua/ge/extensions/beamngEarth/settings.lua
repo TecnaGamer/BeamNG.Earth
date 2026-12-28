@@ -1039,7 +1039,7 @@ M.APPLY = {
   statusBar = function(v) require('beamngEarth/statusbar').enabled = v and true or false end,
   navHud = function(v) require('beamngEarth/navhud').enabled = v and true or false end,
   navLimit = function(v) require('beamngEarth/navhud').limit = v end,
-  navVoice = function(v) require('beamngEarth/navhud').voice = v end,
+  navVoice = function(v) require('beamngEarth/navhud').setVoice(v) end,
   creditsCorner = function(v) credits.setCorner(v) end,
   creditsSize = function(v) credits.setSize(v) end,
   cacheCapGb = function()
@@ -1511,6 +1511,11 @@ end
 -- The GPS's planned route for the map's line: { version, points = {{lat, lon}...}, dist, dur } or nil.
 function M.uiGpsRoute()
   return require('beamngEarth/gps').route()
+end
+
+-- The maps' switch for the turn announcements: off, or on again as they were (a chime stays a chime).
+function M.uiGpsVoice(on)
+  return M.uiSet('navVoice', on and require('beamngEarth/navhud').heard or 'off')
 end
 
 -- The planned route's directions for the maps' list (navhud.list), or nil.

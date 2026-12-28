@@ -42,6 +42,31 @@ test('a voice of the language, else the chime', () => {
   assert.equal(lua.length, 2, 'a browser without speech: the chime')
 })
 
+test('a voice that fails later chimes; a sentence cut off by the next one does not', () => {
+  const lua = []
+  let u
+  const window = { speechSynthesis: { getVoices: () => [{ lang: 'en-US' }], cancel() {}, speak(x) { u = x } },
+    SpeechSynthesisUtterance: function (text) { this.text = text }, bngApi: { engineLua: c => lua.push(c) } }
+  assert.equal(voiceModule(window).say({ text: 'Turn left', language: 'en' }), true)
+  u.onerror({ error: 'interrupted' }); u.onerror({ error: 'canceled' })
+  assert.equal(lua.length, 0)
+  u.onerror({ error: 'not-allowed' })
+  assert.equal(lua.length, 1)
+})
+
+test('a replaced copy of the page stops listening, and cannot stop the new one', () => {
+  const on = new Set()
+  const bus = { on: (n, f) => on.add(f), off: (n, f) => on.delete(f) }
+  const window = {}
+  const a = voiceModule(window), b = voiceModule(window)
+  a.startVoice(bus); b.startVoice(bus)
+  assert.equal(on.size, 1)
+  a.stopVoice()
+  assert.equal(on.size, 1, 'the new copy still listens')
+  b.stopVoice()
+  assert.equal(on.size, 0)
+})
+
 test('it listens once, and stops', () => {
   const on = []
   const bus = { on: (n, f) => on.push([n, f]), off: (n, f) => { const i = on.findIndex(e => e[0] === n && e[1] === f); if (i >= 0) on.splice(i, 1) } }

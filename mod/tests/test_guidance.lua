@@ -52,6 +52,25 @@ do
   T.near(g2.steps[2].at, a2[2] * 1.5, 1, 'the turn on the way back')
 end
 
+-- the destination behind the car: 360 m on, a U-turn, back along the same road. A name step 120 m before the U-turn,
+-- a hair nearer to the way back in the drawn line, stays on the way out, and the U-turn with it
+do
+  local d = 1 / 111195
+  local p2 = { { 0, 0 }, { 2 * d, 180 * d }, { 0, 360 * d }, { -0.5 * d, 240 * d }, { 0, 0 }, { 0, -200 * d } }
+  local a2 = N.along(p2)
+  local g2 = N.prepare(p2, a2, { { type = 'depart', offset = 0, location = at(0, 0) },
+    { type = 'new name', modifier = 'straight', offset = 240, location = at(-0.4 * d, 240 * d) },
+    { type = 'continue', modifier = 'uturn', offset = 360, location = at(0, 360 * d) },
+    { type = 'arrive', offset = 920, location = at(0, -200 * d) } })
+  T.near(g2.steps[2].at, 240, 5, 'the name step on the way out'); T.near(g2.steps[3].at, 360, 5, 'the U-turn at its place')
+end
+-- through waypoints: only the last arrival is the end
+do
+  local g3 = N.prepare(pts, along, { { type = 'depart', offset = 0 }, { type = 'arrive', offset = 2000 }, { type = 'depart', offset = 2000 },
+    { type = 'arrive', offset = 9000 } })
+  T.check(not g3.steps[2].final and g3.steps[4].final, 'an arrival on the way is not the end')
+end
+
 -- names and signs
 T.check(N.road(steps[2]) == 'US 1 Main Street' and N.road({ name = '', ref = 'I 95' }) == 'I 95' and N.road({ name = '' }) == nil
   and N.road({ name = 'A 8', ref = 'A 8' }) == 'A 8', 'the number first, one of them, never twice')
@@ -113,6 +132,8 @@ T.check(drive(3000, 14) == 'far:800 near:180 now:50', 'country road: ' .. drive(
 T.check(drive(3000, 8) == 'near:150 now:30' or drive(3000, 8) == 'near:150 now:40', 'town: ' .. drive(3000, 8))
 T.check(drive(100, 8) == 'near:100 now:40' or drive(100, 8) == 'near:100 now:30', 'a turn soon after the last: ' .. drive(100, 8))
 T.check(drive(50, 10) == 'now:40', 'right after the start: only the turn itself: ' .. drive(50, 10))
+T.check(drive(1700, 30) == 'far:1180 near:390 now:120', 'started 1.7 km before the turn: said at a distance that is true: ' .. drive(1700, 30))
+T.check(N.spokenFits(1609, false) and not N.spokenFits(1190, false) and N.spokenFits(900, false), 'half a mile is not 0.7')
 do
   local mem = {}
   drive(300, 8, 'a', mem)
